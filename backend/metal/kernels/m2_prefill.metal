@@ -887,7 +887,8 @@ inline void flash_attention(device const float *q, device const uchar *k, device
     device const FlashKVSlab *slabs, device const uint *table) {
     if (cachedFlashGroup != 0) {
         threadgroup half *halfShared = (threadgroup half *)shared;
-        if (flashHead == 256) flash_tile<half, 256, 64, 64, false, Paged>(q, k, v, out, s, halfShared, group, tid, sg, lane, slabs, table);
+        if (flashHead == 256 && !largeFlashTile) flash_tile<half, 256, 32, 32, false, Paged>(q, k, v, out, s, halfShared, group, tid, sg, lane, slabs, table);
+        else if (flashHead == 256) flash_tile<half, 256, 64, 64, false, Paged>(q, k, v, out, s, halfShared, group, tid, sg, lane, slabs, table);
         else flash_tile<half, 128, 64, 64, false, Paged>(q, k, v, out, s, halfShared, group, tid, sg, lane, slabs, table);
     } else if (flashHead == 96) {
         if (largeFlashTile) flash_tile<float, 96, 64, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);

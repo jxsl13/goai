@@ -244,16 +244,19 @@ func TestMetalLatentProjection(t *testing.T) {
 
 func TestMetalSymmetricAttention(t *testing.T) {
 	skipNoGPU(t)
-	// With zero scores, one-hot values reveal each key's exact weight.
+	// With zero scores, each channel counts visible keys modulo the head width.
 	// Include both the rectangular fallback and a partial final flash tile.
-	for _, tc := range []struct{ rows, dim, radius int }{{13, 64, 3}, {32, 64, 7}, {65, 256, 1}, {129, 256, 32}, {193, 256, 0}} {
+	for _, tc := range []struct{ rows, dim, radius int }{
+		{13, 64, 3}, {32, 64, 7}, {65, 256, 1}, {129, 256, 32}, {193, 256, 0},
+		{320, 256, 256}, {321, 256, 7}, {512, 256, 0}, {513, 256, 256}, {576, 256, 64}, {577, 256, 256},
+	} {
 		t.Run(fmt.Sprintf("%dx%d/radius%d", tc.rows, tc.dim, tc.radius), func(t *testing.T) {
 			const heads = 3
 			q := profileBuffer(t, make([]float32, tc.rows*heads*tc.dim))
 			k := profileBuffer(t, make([]float32, tc.rows*tc.dim))
 			values := make([]float32, tc.rows*tc.dim)
 			for i := range tc.rows {
-				values[i*tc.dim+i] = 1
+				values[i*tc.dim+i%tc.dim] = 1
 			}
 			v := profileBuffer(t, values)
 			result := make([]float32, tc.rows*heads*tc.dim)
@@ -282,8 +285,10 @@ func TestMetalSymmetricAttention(t *testing.T) {
 					start, end = max(0, row-tc.radius), min(tc.rows, row+tc.radius+1)
 				}
 				want := 0.0
-				if key >= start && key < end {
-					want = 1 / float64(end-start)
+				for j := key; j < end; j += tc.dim {
+					if j >= start {
+						want += 1 / float64(end-start)
+					}
 				}
 				if !(math.Abs(float64(got)-want) < 1e-6) {
 					t.Fatalf("row=%d key=%d: got %g want %g", row, key, got, want)

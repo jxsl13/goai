@@ -81,19 +81,52 @@ func (d *Decoder) encodeGemma(tokens []int) ([]float32, error) {
 	if !ok {
 		return nil, fmt.Errorf("nlp/gpu: recorder lacks symmetric attention")
 	}
+	fused, ok := r.(interface {
+		SupportsEncoderNorm() bool
+		SandwichNorm(residual, update, post, pre, out buffer, rows, dim int, eps float32) error
+		HeadNormRoPE(q, k, qGain, kGain, inv buffer, rows, heads, kvHeads, dim int, eps float32) error
+	})
+	available := ok && fused.SupportsEncoderNorm()
+	canRotate := available && d.dk >= 64 && d.dk <= 256 && d.dk%64 == 0 && d.posDiv == 1
+	canSandwich := available && d.d%256 == 0 && d.d <= 1024
+	project := func(b block) error {
+		if canRotate {
+			return firstErr(
+				d.recordSeparateProjections(r, b, rows),
+				fused.HeadNormRoPE(d.q.b, d.k.b, b.qN, b.kN, b.rotaryInverse, rows, d.h, d.kvH, d.dk, d.eps),
+			)
+		}
+		return firstErr(d.recordSeparateQKV(r, b, rows), d.recordSeparateRotary(r, b, 0, rows, 0))
+	}
+	// The last normalization in each block prepares the next block's
+	// input, or the final hidden states when there is no next block.
+	if err := d.recordAttnNorm(r, d.blocks[0], rows); err != nil {
+		return nil, err
+	}
 	for i, b := range d.blocks {
+		next := d.gFinal.b
+		if i+1 < len(d.blocks) {
+			next = d.blocks[i+1].gAttn
+		}
 		if err := firstErr(
-			d.recordAttnNorm(r, b, rows),
-			d.recordSeparateQKV(r, b, rows),
-			d.recordSeparateRotary(r, b, 0, rows, 0),
+			project(b),
 			attention.MHASymmetric(d.q.b, d.k.b, d.v_.b, d.attn.b, rows, d.h, d.kvH, d.dk, b.attentionWindow/2, d.scale),
-			d.recordAttentionFFN(r, nil, b, rows),
 		); err != nil {
 			return nil, fmt.Errorf("nlp/gpu: EmbeddingGemma layer %d: %w", i, err)
 		}
-	}
-	if err := d.norm(r, d.dx.b, d.gFinal.b, nil, d.xn.b, rows); err != nil {
-		return nil, err
+		if canSandwich {
+			if err := firstErr(
+				b.wo.record(r, d.attn.b, d.ao.b, rows),
+				fused.SandwichNorm(d.dx.b, d.ao.b, b.gAttn2, b.gFFN, d.xn2.b, rows, d.d, d.eps),
+				d.recordGeGLUTanh(r, b, d.xn2.b, rows),
+				b.wD.record(r, d.gate.b, d.mo.b, rows),
+				fused.SandwichNorm(d.dx.b, d.mo.b, b.gFFN2, next, d.xn.b, rows, d.d, d.eps),
+			); err != nil {
+				return nil, err
+			}
+		} else if err := firstErr(d.recordAttentionFFN(r, nil, b, rows), d.norm(r, d.dx.b, next, nil, d.xn.b, rows)); err != nil {
+			return nil, err
+		}
 	}
 	if err := r.Finish(); err != nil {
 		return nil, err
