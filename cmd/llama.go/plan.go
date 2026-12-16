@@ -187,8 +187,12 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 			keptDefault = true
 		}
 	}
-	if cal != nil && request.Paged && user.automaticPool() {
-		capacity = stablePool(model, request, capacity, user.planning.calibratedPool)
+	if cal != nil && request.Paged {
+		if user.automaticPool() {
+			capacity = stablePool(model, request, capacity, user.planning.calibratedPool)
+		}
+		// Report the selected pool in the plan. Live host headroom is
+		// printed separately and can fluctuate even with a fixed pool.
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Shared KV budget %.2f GiB after %.2f GiB host margin",
 			float64(capacity.PoolBytes)/float64(gib), float64(margin)/float64(gib)))
 	} else {
