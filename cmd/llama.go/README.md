@@ -685,6 +685,16 @@ and context shifts can still need separate snapshots. Short intervals
 can reduce replay when requests share a prefix, but cost extra prefill
 passes and can evict older states from the 256 MiB budget sooner.
 
+Use `--ctx-checkpoints N` (`-ctxcp`, `--swa-checkpoints`, or
+`LLAMA_ARG_CTX_CHECKPOINTS`) to bound saved recurrent prompt states
+per slot. The default is 32. The shared 256 MiB budget can evict them
+sooner. A shared checkpoint counts once against the slot that saved it.
+The single-sequence decoder keeps at most one. Set zero to skip prompt
+snapshots, for example when serving unrelated prompts under memory
+pressure. Live forks and state needed for context shifts still work.
+For a Go scheduler, `BatchSchedulerConfig.MaxCheckpoints` uses zero
+for the decoder's shared budget alone and −1 to disable snapshots.
+
 Use `--ignore-eos` to mask the model's end-of-generation tokens for
 fixed-length runs. A request can override it with `"ignore_eos": false`
 or `true`. Stop strings and the output token limit still apply.

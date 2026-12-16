@@ -46,10 +46,11 @@ type singleDecoder struct {
 }
 
 type singleSequence struct {
-	owner    *singleDecoder
-	pos      int
-	verify   greedyVerifier
-	rollback speculativeRollback
+	owner          *singleDecoder
+	pos            int
+	verify         greedyVerifier
+	rollback       speculativeRollback
+	skipCheckpoint bool
 }
 
 func (s *singleSequence) Len() int { return s.pos }
@@ -124,9 +125,11 @@ func (d *singleDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequen
 	return d.seq
 }
 
+func (s *singleSequence) setCheckpointLimit(limit int) { s.skipCheckpoint = limit < 0 }
+
 func (s *singleSequence) RememberPrompt(tokens []int) {
 	d := s.owner
-	if d.seq != s || !d.hybrid || len(tokens) == 0 || len(tokens) != s.pos || slices.Equal(d.prompt, tokens) {
+	if s.skipCheckpoint || d.seq != s || !d.hybrid || len(tokens) == 0 || len(tokens) != s.pos || slices.Equal(d.prompt, tokens) {
 		return
 	}
 	d.checkpoint.Release()

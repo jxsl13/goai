@@ -426,3 +426,33 @@ func TestRecurrentCheckpointSpacing(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointLimitSkipsDiscardedStops(t *testing.T) {
+	for _, tc := range []struct {
+		limit, end int
+		want       []int
+	}{
+		{-1, 257, []int{257}},
+		{1, 257, []int{257}},
+		{2, 257, []int{256, 257}},
+		{3, 257, []int{192, 256, 257}},
+		{3, 256, []int{128, 192, 256}},
+		{3, 224, []int{128, 192, 224}},
+		{3, 225, []int{192, 224, 225}},
+		{0, 225, []int{64, 128, 192, 224, 225}},
+	} {
+		step := batchIteration{checkpointSpacing: 64, checkpointLimit: tc.limit}
+		pos := 0
+		for _, want := range tc.want {
+			got := step.nextQwenPromptCheckpoint(pos, tc.end)
+			if got != want {
+				t.Fatalf("limit %d end %d after %d: got %d, want %d", tc.limit, tc.end, pos, got, want)
+			}
+			pos = got
+		}
+	}
+	if s, err := NewBatchScheduler(&schedulerTestDecoder{slots: 1}, BatchSchedulerConfig{MaxCheckpoints: -2}); err == nil {
+		s.Close()
+		t.Fatal("accepted invalid checkpoint limit")
+	}
+}

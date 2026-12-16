@@ -16,6 +16,7 @@ type metalCachedPage struct {
 	diskDepth  int    // one-based prefix length in pages, zero until eligible
 	idle       *list.Element
 	checkpoint *list.Element
+	owner      int // slot charged for the recurrent checkpoint
 	state      growBuffer
 }
 
@@ -193,7 +194,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 	if entry.state.b != nil {
 		return
 	}
-	state := b.allocatePrefixState()
+	state := seq.promptState()
 	if state.b == nil {
 		return
 	}
@@ -201,6 +202,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		b.releasePrefixState(state)
 		return
 	}
+	entry.owner = seq.slot
 	entry.state = state
 	entry.checkpoint = p.states.PushBack(entry)
 }

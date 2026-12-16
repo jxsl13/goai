@@ -36,6 +36,10 @@ type BatchSchedulerConfig struct {
 	// snapshots in tokens, rounded up to whole 32-token pages. Zero uses
 	// 512. The last full page and shared branches can be saved separately.
 	CheckpointInterval int
+	// MaxCheckpoints limits saved recurrent prompt snapshots per slot.
+	// Zero uses only the decoder's shared memory budget. -1 disables
+	// prompt snapshots without affecting context shifts or live forks.
+	MaxCheckpoints int
 	// Speculative controls prompt lookup for greedy requests on supporting decoders.
 	Speculative SpeculativeMode
 	// LookupLimit pauses adaptive lookup at this many active requests. Zero uses 16.
@@ -225,6 +229,9 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
 	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
+	}
+	if cfg.MaxCheckpoints < -1 {
+		return nil, fmt.Errorf("nlp/gpu: invalid checkpoint limit")
 	}
 	if cfg.CheckpointInterval < 0 || cfg.CheckpointInterval > math.MaxInt-(sharedPromptBlock-1) {
 		return nil, fmt.Errorf("nlp/gpu: invalid checkpoint interval")

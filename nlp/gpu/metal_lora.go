@@ -704,11 +704,5 @@ func reserveLoRA(dec gpudecode.BatchedLlama, r *scheduledBatchRequest) gpudecode
 			return nil
 		}
 	}
-	if seq != nil {
-		r.pos = seq.Len()
-		if !r.preempted {
-			r.stream.cached.Store(int64(r.pos))
-		}
-	}
 	return seq
 }
