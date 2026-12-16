@@ -68,6 +68,18 @@ func (m ModelMemory) PlanMetalMemory(req MetalMemoryRequest) (MetalMemoryCapacit
 		m.KVPerToken = maps.Clone(m.KVPerToken)
 		m.KVPerToken[storage] += kv
 		m.FixedScratch += draft.FixedScratch
+		// Each MTP proposal needs a draft row and a second target
+		// row. Both fit in the verification window, even when more
+		// slots are available for ordinary decoding.
+		proposals := min(req.Slots, batchedLookupRows/2)
+		target := max(req.Slots, min(2*req.Slots, batchedLookupRows))
+		if err := m.reserveLogits(proposals); err != nil {
+			return MetalMemoryCapacity{}, err
+		}
+		if err := m.reserveLogits(target); err != nil {
+			return MetalMemoryCapacity{}, err
+		}
+		m.logitRowBytes = 0 // target storage is already included
 		m.ScratchPerRow += draft.ScratchPerRow
 		m.StatePerStream += draft.StatePerStream
 	}

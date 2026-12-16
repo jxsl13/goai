@@ -307,7 +307,7 @@ func (m *metalNemotronH) stepChunk(tokens []int, pos int, lastOnly, cacheOnly bo
 	var work [4]buffer
 	for i, width := range m.widths {
 		if width > 0 {
-			if work[i], err = m.scratch[i].ensure(d.ops.newBuffer, rows*width); err != nil {
+			if work[i], err = m.scratch[i].ensure(&d.ops, rows*width); err != nil {
 				return err
 			}
 		}
@@ -452,7 +452,7 @@ func (m *metalNemotronH) recordExperts(r recorder, l *metalNemotronMoE, work [4]
 	in, dst := d.xn.b, d.dx.b
 	if l.latentDown != nil {
 		in, dst = work[2], work[3]
-		zero, err := m.zero.ensure(d.ops.newBuffer, rows*m.widths[2])
+		zero, err := m.zero.ensure(&d.ops, rows*m.widths[2])
 		if err != nil {
 			return err
 		}

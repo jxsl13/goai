@@ -45,7 +45,7 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32, predict bool) ([]
 			var capture buffer
 			var err error
 			if seq.mtp != nil {
-				capture, err = b.mtp.capture.ensure(d.ops.newBuffer, len(tokens)*d.d)
+				capture, err = b.mtp.capture.ensure(&d.ops, len(tokens)*d.d)
 			}
 			pos := seq.length + start
 			if err == nil {
@@ -166,7 +166,7 @@ func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitR
 		return fmt.Errorf("nlp/gpu: Metal recorder lacks Qwen3.5 slot prefill")
 	}
 	q := d.qwen35
-	s, err := q.scratch(d.ops.newBuffer, rows)
+	s, err := q.scratch(&d.ops, rows)
 	if err != nil {
 		return err
 	}
@@ -232,13 +232,13 @@ func (b *batchedMetalDecoder) qwen35SpanScratch(spans []metalTokenSpan) (zero, t
 		short = short || span.pos > 0 && span.rows < keep
 	}
 	if fresh {
-		zero, err = b.prefillZero.ensure(d.ops.newBuffer, keep*width)
+		zero, err = b.prefillZero.ensure(&d.ops, keep*width)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
 	if short {
-		temp, err = b.prefillHistory.ensure(d.ops.newBuffer, keep*width)
+		temp, err = b.prefillHistory.ensure(&d.ops, keep*width)
 	}
 	return zero, temp, err
 }
@@ -327,7 +327,7 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 	if err != nil {
 		return err
 	}
-	s, err := d.qwen35.scratch(d.ops.newBuffer, rows)
+	s, err := d.qwen35.scratch(&d.ops, rows)
 	if err != nil {
 		return err
 	}

@@ -29,7 +29,7 @@ func TestDenseProfileContextFit(t *testing.T) {
 		t.Fatal(err)
 	}
 	const kvPerToken = 2 * 2 * 128 * 2 * 2
-	if memory.KVBytes(false) != kvPerToken || memory.KVBytes(true) != 0 || memory.StatePerStream != 0 ||
+	if memory.logitRowBytes != 4*int64(model.Config.Vocab) || memory.KVBytes(false) != kvPerToken || memory.KVBytes(true) != 0 || memory.StatePerStream != 0 ||
 		memory.Weights != 3072 || memory.MetalWeights != 2048 || memory.ScratchPerRow <= 0 {
 		t.Fatalf("unexpected dense profile %+v", memory)
 	}
@@ -163,6 +163,63 @@ func TestDenseLoRAFit(t *testing.T) {
 		}
 		if _, err := base.PlanMetalMemory(req); err != nil {
 			t.Fatalf("paged=%v: base should fit: %v", paged, err)
+		}
+	}
+}
+
+func TestMetalBatchLogitsBudget(t *testing.T) {
+	const vocab = 248320
+	const row = 4 * vocab
+	const ctx = 64
+	m := ModelMemory{Batchable: true, TrainedContext: 4096, FixedScratch: row + 4096, logitRowBytes: row,
+		KVPerToken: map[kvStorage]int64{kvF16: 1024}}
+	for _, slots := range []int{1, 16, 128, 256, 512} {
+		for _, paged := range []bool{false, true} {
+			req := MetalMemoryRequest{Slots: slots, Paged: paged, Context: ctx}
+			scratch := m.FixedScratch
+			if slots > 1 {
+				scratch += int64(slots) * row
+			}
+			req.Budget = max(decoderMemoryReserve, scratch)
+			if paged {
+				req.PoolTokens = ctx
+				req.Budget += ctx*1024 + 4*int64(slots)*int64(metalKVPages(ctx))
+			} else {
+				req.Budget += int64(slots) * ctx * 1024
+			}
+			if _, err := m.PlanMetalMemory(req); err != nil {
+				t.Fatalf("slots=%d paged=%v exact budget: %v", slots, paged, err)
+			}
+			req.Budget--
+			if _, err := m.PlanMetalMemory(req); err == nil {
+				t.Fatalf("slots=%d paged=%v accepted one byte short", slots, paged)
+			}
+			if got := m.ProjectedMetalBytes(ctx, slots); got != m.FixedScratch+int64(slots)*ctx*1024 {
+				t.Fatalf("construction estimate included lazy logits: %d", got)
+			}
+		}
+	}
+	m.logitRowBytes = 4 << 20
+	if _, err := m.fixedMetalBytes(512); err == nil {
+		t.Fatal("accepted a logits buffer exceeding the signed 32-bit Metal byte limit")
+	}
+}
+
+func TestMetalDraftLogitsBudget(t *testing.T) {
+	const row = 1 << 20
+	m := ModelMemory{TrainedContext: 1024, FixedScratch: decoderMemoryReserve, logitRowBytes: row,
+		KVPerToken: map[kvStorage]int64{kvF16: 1024}, Draft: &DraftMemory{KVPerToken: map[kvStorage]int64{kvF16: 128}}}
+	for _, tc := range []struct{ slots, target, draft int }{
+		{1, 2, 0}, {16, 32, 16}, {32, 48, 24}, {128, 128, 24},
+	} {
+		req := MetalMemoryRequest{Slots: tc.slots, Context: 128, UseDraft: true,
+			Budget: decoderMemoryReserve + int64(tc.target+tc.draft)*row + int64(tc.slots)*128*(1024+128)}
+		if _, err := m.PlanMetalMemory(req); err != nil {
+			t.Fatalf("%d slots: %v", tc.slots, err)
+		}
+		req.Budget--
+		if _, err := m.PlanMetalMemory(req); err == nil {
+			t.Fatalf("%d slots accepted a short draft budget", tc.slots)
 		}
 	}
 }

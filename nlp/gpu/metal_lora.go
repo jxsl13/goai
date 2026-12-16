@@ -364,7 +364,7 @@ func (b *batchedMetalDecoder) uploadLoRA(states []uint32) error {
 	}
 	d := b.model
 	for i := range l.scratch {
-		if _, err := l.scratch[i].ensure(d.ops.newBuffer, rows*l.maxR); err != nil {
+		if _, err := l.scratch[i].ensure(&d.ops, rows*l.maxR); err != nil {
 			return err
 		}
 	}
@@ -394,7 +394,7 @@ func (b *batchedMetalDecoder) uploadLoRA(states []uint32) error {
 			continue
 		}
 		m.sparse = zeros >= need/3
-		buf, err := m.buf.ensure(d.ops.newBuffer, need)
+		buf, err := m.buf.ensure(&d.ops, need)
 		if err != nil {
 			return err
 		}

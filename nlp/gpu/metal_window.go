@@ -68,7 +68,7 @@ func (m *metalWindowDecoder) stepChunk(tokens []int, pos int, lastOnly, cacheOnl
 	defer d.selectScratch(old)
 	var bcx buffer
 	if m.taps > 0 {
-		bcx, err = m.bcx.ensure(d.ops.newBuffer, rows*3*d.d)
+		bcx, err = m.bcx.ensure(&d.ops, rows*3*d.d)
 		if err != nil {
 			return err
 		}

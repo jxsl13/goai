@@ -45,6 +45,7 @@ type ModelMemory struct {
 	layers        int
 	f32KV         bool
 	singleHistory int64
+	logitRowBytes int64
 	routedWeights []routedDecodeWeights
 	windowKV      []windowKVMemory
 }
@@ -320,7 +321,8 @@ func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama, adapters
 			m.ScratchPerRow += 4 * int64(mask.r)
 		}
 	}
-	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(width)
+	m.logitRowBytes = 4 * int64(c.Vocab)
+	m.FixedScratch = m.ScratchPerRow + m.logitRowBytes + 2*int64(width)
 	return m, nil
 }
 
@@ -333,11 +335,29 @@ func (m ModelMemory) stateBytes(slots int) int64 {
 	return int64(slots) * m.StatePerStream
 }
 
+// reserveLogits accounts for the separate multi-row buffer retained
+// alongside the resident single row. The Metal bridge takes a signed
+// 32-bit byte length for each allocation.
+func (m *ModelMemory) reserveLogits(rows int) error {
+	if rows <= 1 {
+		return nil
+	}
+	if m.logitRowBytes < 0 || m.logitRowBytes > math.MaxInt32/int64(rows) || m.FixedScratch < 0 ||
+		m.FixedScratch > math.MaxInt64-int64(rows)*m.logitRowBytes {
+		return fmt.Errorf("nlp/gpu: %s batch logits exceed addressable memory", m.architecture)
+	}
+	m.FixedScratch += int64(rows) * m.logitRowBytes
+	return nil
+}
+
 func (m ModelMemory) fixedMetalBytes(slots int) (int64, error) {
 	if slots < 1 || m.StatePerStream < 0 || m.singleHistory < 0 ||
 		m.StatePerStream > math.MaxInt64/int64(slots) ||
 		(slots == 1 && m.singleHistory > math.MaxInt64-m.StatePerStream) {
 		return 0, fmt.Errorf("nlp/gpu: invalid %s decoder memory geometry", m.architecture)
+	}
+	if err := m.reserveLogits(slots); err != nil {
+		return 0, err
 	}
 	reserve := max(decoderMemoryReserve, m.FixedScratch)
 	weights := max(m.Weights, m.MetalWeights)

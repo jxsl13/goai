@@ -500,12 +500,12 @@ type growBuffer struct {
 	n int
 }
 
-func (g *growBuffer) ensure(newBuffer func([]float32) (buffer, error), n int) (buffer, error) {
+func (g *growBuffer) ensure(ops *backendOps, n int) (buffer, error) {
 	if g.b != nil && g.n >= n {
 		return g.b, nil
 	}
 	g.release()
-	b, err := newBuffer(make([]float32, n))
+	b, err := ops.scratchBuffer(n)
 	if err != nil {
 		return nil, err
 	}
@@ -524,7 +524,7 @@ func logitsForRows(ops backendOps, resident buffer, residentRows int, overflow *
 	if rows <= residentRows {
 		return resident, nil
 	}
-	return overflow.ensure(ops.newBuffer, rows*vocab)
+	return overflow.ensure(&ops, rows*vocab)
 }
 
 // newDecoderCommon sets the geometry, RoPE frequencies and scratch buffers shared by the f32 and
@@ -4580,7 +4580,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			err = d.resetQwen35State()
 		}
 		if err == nil {
-			q35, err = d.qwen35.scratch(d.ops.newBuffer, k)
+			q35, err = d.qwen35.scratch(&d.ops, k)
 		}
 		q35.rotaryShift = result.rotaryShift
 		if err == nil && result.visionAngles != nil {

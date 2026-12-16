@@ -3198,3 +3198,46 @@ first wave, so this result only supports a warm latency improvement.
 All 192 GoAI responses matched the baseline, including warmups.
 [llama-server b13372](https://github.com/ggml-org/llama.cpp/releases/tag/b13372)
 (`571cefad8`, macOS arm64) matched 190 of 192 responses.
+
+## Batched logits and native scratch growth (#1928)
+
+At `290e79de1`, growing a logits buffer staged a zero-filled float32
+slice on the Go heap before uploading it. Growable buffers now use
+the backend's native zero allocator when present. The fallback still
+uploads a zero-filled slice. An existing buffer large enough for the
+request is reused without clearing it.
+
+On M2 Pro with Go 1.27.5, the Step 0 Qwen3.5-9B-Q4_K_M vocabulary
+had 248,320 entries. For each width we allocated a fresh logits
+buffer after a Go collection and measured the allocation call, Go
+heap bytes allocated and the Metal allocation delta. Values are
+medians across three processes per build.
+
+| Rows | Before | Revised | Go heap bytes before | Go heap bytes revised | Metal bytes, both |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 2.25 ms | 0.99 ms | 15,892,504 | 24 | 15,892,480 |
+| 64 | 7.70 ms | 3.61 ms | 63,569,944 | 24 | 63,569,920 |
+| 256 | 27.57 ms | 14.41 ms | 254,279,704 | 24 | 254,279,680 |
+| 512 | 49.58 ms | 27.95 ms | 508,559,384 | 24 | 508,559,360 |
+
+The 512-row measurement allocated logits only. In a separate decoder
+with 16 slots and 4,096 shared tokens, active rows grew through 1, 2,
+4, 8 and 16 and stayed at 16 for three further steps. The first
+16-row step allocated 18,265,616 Go heap bytes before and 267,840
+after. All six process hashes of generated IDs and final float32
+logits matched. These measurements concern growth, not steady-state
+throughput.
+
+The planner now includes a full multi-row buffer alongside the resident
+single row when sizing workspace. For 512 rows the Qwen example needs
+509,905,536 bytes including fixed scratch, above the old 128 MiB
+reserve. The reserve still covers smaller batches. Embedded MTP also
+accounts for separate draft and verification rows within its 48-row
+limit. Boundary tests exercise exact and one-byte-short paged and
+contiguous budgets and the per-buffer Metal byte limit.
+
+With `GOAI_MODEL_MEMORY_ROOT` pointing to the local models directory,
+`TestMappedMetalMemoryProfile` compared initial Metal allocation deltas
+for 31 GGUF checkpoints. The largest relative error was 0.41% on
+`tiny-Q4_0.gguf`. System pageouts stayed at 275,819. This construction
+test excludes lazy buffers and does not establish full-context fit.
