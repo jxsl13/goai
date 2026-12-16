@@ -186,7 +186,19 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 	case batched || len(cfg.cpuExpertLayers) > 0 && !cfg.planning.q8KV:
 		options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache)}
 		options = append(options, cfg.batchOptions...)
-		return gpu.NewBatchedMetalFromGGUF(raw, plan.Capacity, plan.MaxContext, options...)
+		if cfg.cacheDisk != "" {
+			if plan.PoolBytes == 0 {
+				return nil, fmt.Errorf("llama.go: --cache-disk needs the paged Metal KV pool, which this model or KV type does not use")
+			}
+			options = append(options, gpu.WithMetalKVDiskCache(cfg.cacheDisk, int64(cfg.cacheDiskMaxMiB)<<20, cfg.cacheDiskMinTokens))
+		}
+		dec, err := gpu.NewBatchedMetalFromGGUF(raw, plan.Capacity, plan.MaxContext, options...)
+		if err != nil && cfg.cacheDisk != "" {
+			err = fmt.Errorf("llama.go: --cache-disk: %w", err)
+		}
+		return dec, err
+	case cfg.cacheDisk != "":
+		return nil, fmt.Errorf("llama.go: --cache-disk needs the paged Metal KV pool, which this model or KV type does not use")
 	case cfg.planning.q8KV:
 		return gpu.NewSingleMetalBatchDecoder(raw, plan.MaxContext, gpu.WithQwen35Q8KV(), gpu.WithQwen35CPUExperts(cfg.cpuExpertLayers))
 	default:

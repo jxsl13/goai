@@ -594,8 +594,24 @@ keeps temporary activations on the GPU and processes each sequence
 independently. Use `-ngl 0` for CPU inference. GGUFs converted with sentence-transformers
 dense layers (`dense_2`, `dense_3`) are refused.
 
-Automatic disk prompt caching (`--cache-disk`) is unavailable. Use
-`--slot-save-path` to save and restore slots explicitly.
+With `--cache-disk DIR` (`-cdisk`, `LLAMA_ARG_CACHE_DISK`), prompt KV
+pages that the Metal pool evicts are written to files in `DIR`. A later
+prompt with the same prefix loads them back instead of evaluating them
+again, also after a restart. A clean shutdown also writes the pages still in
+the pool. Files live under a subdirectory named after the model: the GGUF
+fingerprint, a sample of every tensor, the attention layout and any control
+vector. A different model, quantization or control vector therefore never
+reads them. LoRA mixes get separate hash chains.
+`--cache-disk-max-size N` caps the directory at N MiB and removes the
+oldest files first (default -1, no limit). `--cache-disk-min-tokens N` skips
+loads that would save fewer than N prompt tokens (default 1024).
+
+The cache needs the paged Metal KV pool and an attention-only model. Qwen3.5
+models also checkpoint a recurrent state per prefix, which the cache does
+not store, so llama.go refuses `--cache-disk` for them. With Qwen3-8B Q4_K_M
+and a 3690-token prompt on an M2 Pro, the first answer after a restart took
+0.71 to 0.77 s with the cache, against 12.3 to 12.7 s without it. The output
+was the same, and the cache held 518 MB.
 
 Use `--cache-prompt` or `--no-cache-prompt` to set the default for
 prefix reuse. `LLAMA_ARG_CACHE_PROMPT` also sets the default. A request

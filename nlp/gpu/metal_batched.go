@@ -38,6 +38,7 @@ type batchedMetalDecoder struct {
 	lookupAccepted              []int
 	mtp                         *metalBatchMTP
 	paged                       *metalPagedKV
+	disk                        *metalKVDisk
 	nextDecode                  recorder
 	nextStates                  []uint32 // ordered (cache base, position) pairs of the staged decode
 	lora                        *metalLoRA
@@ -132,6 +133,12 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if err := batch.setupControlVector(config.controlVector); err != nil {
 		batch.Close()
 		return nil, err
+	}
+	if config.disk != nil {
+		if err := batch.setupKVDisk(raw, config); err != nil {
+			batch.Close()
+			return nil, err
+		}
 	}
 	return batch, nil
 }
@@ -270,6 +277,11 @@ func (b *batchedMetalDecoder) Close() {
 		}
 		for i := range b.prefixes {
 			b.dropSlotPrefix(i)
+		}
+		b.flushDisk()
+		if b.disk != nil {
+			b.disk.close()
+			b.disk = nil
 		}
 		if b.paged != nil {
 			for b.paged.states.Len() != 0 {

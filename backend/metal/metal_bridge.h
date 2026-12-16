@@ -555,6 +555,7 @@ int mtl_devbuf_sample_masked_rows(void *handle, const char *source, size_t sourc
 int mtl_devbuf_gather_f32(void *handle, const char *source, size_t source_length,
                           const uint32_t *positions, int count, float *scores);
 int mtl_devbuf_download_range(void *handle, void *dst, size_t offset, size_t length);
+int mtl_devbuf_upload_range(void *handle, const void *src, size_t offset, size_t length);
 // Select k pairs per row in descending score and ascending token-ID order.
 int mtl_devbuf_topk_rows(void *handle, int width, int rows, int k, const int *greedy, int *out_idx, float *out_val);
 const float *mtl_devbuf_sampling_data(void* handle, int n);

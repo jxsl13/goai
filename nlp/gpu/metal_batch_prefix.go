@@ -68,6 +68,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(prefix []int, mtp bool,
 	var shared []uint32
 	var boundary *metalCachedPage
 	if b.paged != nil && !mtp {
+		b.loadDiskPrefix(prefix, key)
 		shared, boundary = b.paged.matchPrefix(prefix, b.model.qwen35 != nil, key)
 	}
 	sharedLength := len(shared) * metalKVPageTokens

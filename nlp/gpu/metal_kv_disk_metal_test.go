@@ -1,0 +1,292 @@
+//go:build darwin && cgo
+
+package gpu
+
+import (
+	"context"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+)
+
+type diskRun struct {
+	token, cached, prefilled int
+	logits                   []float64
+}
+
+// runDiskPrompt serves one prompt on a fresh decoder and closes it, which
+// writes the cached pages when a disk cache is configured.
+func runDiskPrompt(t *testing.T, raw *gguf.RawFileHandle, prompt []int, options ...MetalBatchOption) diskRun {
+	t.Helper()
+	const ctxSize = 256
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, ctxSize, append([]MetalBatchOption{WithMetalKVPoolBytes(32 << 20)}, options...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := &prefixProbeDecoder{batchedMetalDecoder: dec.(*batchedMetalDecoder)}
+	s, err := NewBatchScheduler(probe, BatchSchedulerConfig{ReusePrompt: true, TokenBudget: 64})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	sampler := &prefixProbeSampler{}
+	stream, err := s.Submit(context.Background(), BatchRequest{Prompt: prompt, MaxNew: 1, Sampler: sampler})
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	token, err := stream.Next(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Next(context.Background()); err != io.EOF {
+		t.Fatalf("stream finished with %v", err)
+	}
+	cached := stream.CachedPromptTokens()
+	s.Close()
+	return diskRun{token, cached, probe.prefilled, sampler.logits}
+}
+
+func diskPrompt(n int) []int {
+	prompt := make([]int, n)
+	for i := range prompt {
+		prompt[i] = 3 + i*11%97
+	}
+	return prompt
+}
+
+func sameDiskLogits(t *testing.T, name string, got, want diskRun) {
+	t.Helper()
+	if got.token != want.token || len(got.logits) == 0 || len(got.logits) != len(want.logits) {
+		t.Fatalf("%s: token %d, want %d; %d logits, want %d", name, got.token, want.token, len(got.logits), len(want.logits))
+	}
+	for j, v := range got.logits {
+		if !(math.Abs(v-want.logits[j]) <= 0.008*max(1, math.Abs(want.logits[j]))) {
+			t.Fatalf("%s: logit %d = %g, want %g", name, j, v, want.logits[j])
+		}
+	}
+}
+
+func diskFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestMetalKVDiskCacheAcrossRestarts(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 512, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 1024, Eps: 1e-5, RopeBase: 10000}
+	raw := mappedLlamaFixtureWith(t, cfg, nil)
+	prompt := diskPrompt(3*metalKVPageTokens + 5)
+	dir := t.TempDir()
+
+	cold := runDiskPrompt(t, raw, prompt)
+	first := runDiskPrompt(t, raw, prompt, WithMetalKVDiskCache(dir, 0, 0))
+	if first.cached != 0 {
+		t.Fatalf("empty disk cache reused %d tokens", first.cached)
+	}
+	sameDiskLogits(t, "first", first, cold)
+	// The prompt and its token commit three full pages.
+	if n := len(diskFiles(t, dir)); n != 3 {
+		t.Fatalf("closing wrote %d page files, want 3", n)
+	}
+
+	warm := runDiskPrompt(t, raw, prompt, WithMetalKVDiskCache(dir, 0, 0))
+	if warm.cached != 3*metalKVPageTokens || warm.prefilled != len(prompt)-1-warm.cached {
+		t.Fatalf("restart reused %d tokens and prefilled %d", warm.cached, warm.prefilled)
+	}
+	sameDiskLogits(t, "warm", warm, cold)
+
+	// A stored run shorter than the minimum is not worth loading.
+	short := runDiskPrompt(t, raw, prompt, WithMetalKVDiskCache(dir, 0, 4*metalKVPageTokens))
+	if short.cached != 0 {
+		t.Fatalf("minimum of four pages still reused %d tokens", short.cached)
+	}
+
+	// A damaged file ends the stored run there and is removed.
+	files := diskFiles(t, dir)
+	slices.Sort(files)
+	damaged := files[0]
+	data, err := os.ReadFile(damaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)/3] ^= 0xff
+	data[10] ^= 0xff // inside the namespace
+	if err := os.WriteFile(damaged, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repaired := runDiskPrompt(t, raw, prompt, WithMetalKVDiskCache(dir, 0, 0))
+	sameDiskLogits(t, "damaged", repaired, cold)
+	if repaired.cached%metalKVPageTokens != 0 || repaired.cached > 3*metalKVPageTokens {
+		t.Fatalf("damaged cache reused %d tokens", repaired.cached)
+	}
+
+	// Another checkpoint with the same layout never sees these pages.
+	other, err := nlp.NewLlama(cfg, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(other)
+	otherRaw := mappedQuantFixture(t, meta, tensors, nil)
+	foreign := runDiskPrompt(t, otherRaw, prompt, WithMetalKVDiskCache(dir, 0, 0))
+	if foreign.cached != 0 {
+		t.Fatalf("another checkpoint reused %d tokens", foreign.cached)
+	}
+}
+
+func TestMetalKVDiskCacheSizeCap(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 512, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 1024, Eps: 1e-5, RopeBase: 10000}
+	raw := mappedLlamaFixtureWith(t, cfg, nil)
+	dir := t.TempDir()
+	runDiskPrompt(t, raw, diskPrompt(3*metalKVPageTokens+5), WithMetalKVDiskCache(dir, 0, 0))
+	files := diskFiles(t, dir)
+	info, err := os.Stat(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Room for two pages: the next start trims the oldest file.
+	runDiskPrompt(t, raw, diskPrompt(5), WithMetalKVDiskCache(dir, 2*info.Size(), 0))
+	if n := len(diskFiles(t, dir)); n != 2 {
+		t.Fatalf("%d files under a two-page cap", n)
+	}
+}
+
+// TestMetalKVDiskCacheReloadsEvictedPages fills a small pool so a second
+// prompt evicts the first one's pages; serving the first prompt again
+// loads them back from disk within the same run.
+func TestMetalKVDiskCacheReloadsEvictedPages(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 512, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 1024, Eps: 1e-5, RopeBase: 10000}
+	raw := mappedLlamaFixtureWith(t, cfg, nil)
+	const pageBytes = metalKVPageTokens * 256 * 2 * 2 * 2 // tokens × kvDim × K,V × f16 × layers
+	run := func(dir string) []diskRun {
+		options := []MetalBatchOption{WithMetalKVPoolBytes(8 * pageBytes)}
+		if dir != "" {
+			options = append(options, WithMetalKVDiskCache(dir, 0, 0))
+		}
+		dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 256, options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe := &prefixProbeDecoder{batchedMetalDecoder: dec.(*batchedMetalDecoder)}
+		s, err := NewBatchScheduler(probe, BatchSchedulerConfig{ReusePrompt: true, TokenBudget: 64})
+		if err != nil {
+			dec.Close()
+			t.Fatal(err)
+		}
+		defer s.Close()
+		first := diskPrompt(3*metalKVPageTokens + 5)
+		second := make([]int, 7*metalKVPageTokens+3)
+		for i := range second {
+			second[i] = 100 - i%23
+		}
+		var out []diskRun
+		for _, prompt := range [][]int{first, second, first} {
+			before := probe.prefilled
+			sampler := &prefixProbeSampler{}
+			stream, err := s.Submit(context.Background(), BatchRequest{Prompt: prompt, MaxNew: 1, Sampler: sampler})
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := stream.Next(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stream.Next(context.Background()); err != io.EOF {
+				t.Fatalf("stream finished with %v", err)
+			}
+			out = append(out, diskRun{token, stream.CachedPromptTokens(), probe.prefilled - before, sampler.logits})
+		}
+		return out
+	}
+	plain := run("")
+	if plain[2].cached != 0 {
+		t.Fatalf("the second prompt left %d tokens of the first cached; the pool is too large to evict", plain[2].cached)
+	}
+	disk := run(t.TempDir())
+	if disk[2].cached != 3*metalKVPageTokens {
+		t.Fatalf("reloaded %d evicted tokens, want %d", disk[2].cached, 3*metalKVPageTokens)
+	}
+	for i := range disk {
+		sameDiskLogits(t, "evicted", disk[i], plain[i])
+	}
+}
+
+// TestGGUFKVIdentitySeesMiddleTensors changes one tensor in the middle of
+// a checkpoint, outside the first and last MiB that Fingerprint samples.
+func TestGGUFKVIdentitySeesMiddleTensors(t *testing.T) {
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 512, Heads: 4, KVHeads: 2, Layers: 6, Hidden: 1024, Eps: 1e-5, RopeBase: 10000}
+	base, err := nlp.NewLlama(cfg, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(base)
+	a := mappedQuantFixture(t, meta, tensors, nil)
+	w := tensors["blk.3.ffn_down.weight"]
+	shape := w.Shape()
+	// Only the second half: the tensor's first bytes stay as they were.
+	for i := shape[0] / 2; i < shape[0]; i++ {
+		for j := range shape[1] {
+			w.SetF64(-w.AtF64(i, j), i, j)
+		}
+	}
+	b := mappedQuantFixture(t, meta, tensors, nil)
+	fa, err := a.Fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb, err := b.Fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fa != fb {
+		t.Fatal("the fixture changes bytes that Fingerprint samples; move the change to the middle")
+	}
+	ia, err := ggufKVIdentity(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib, err := ggufKVIdentity(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ia == ib {
+		t.Fatal("KV identity misses a changed middle tensor")
+	}
+}
+
+// Qwen3.5 checkpoints a recurrent state per prefix; the disk cache keeps
+// only attention pages, so it refuses rather than reload a half state.
+func TestMetalKVDiskCacheRefusesRecurrentModels(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 160)
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 160, WithMetalKVPoolBytes(32<<20), WithMetalKVDiskCache(t.TempDir(), 0, 0))
+	if err == nil {
+		dec.Close()
+		t.Fatal("Qwen3.5 accepted a KV disk cache")
+	}
+	if !strings.Contains(err.Error(), "recurrent state") {
+		t.Fatalf("error %v does not name the recurrent state", err)
+	}
+}
