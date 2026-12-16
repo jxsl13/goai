@@ -12,6 +12,7 @@ import (
 	_ "image/png"  // decode PNG image parts
 	"io"
 	"io/fs"
+	"net/http"
 	"strings"
 
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -35,6 +36,10 @@ type Vision struct {
 	// relative to it, as llama-server's --media-path. Use os.Root.FS so
 	// links cannot leave the directory. Files are limited to MaxBytes.
 	Media fs.FS
+	// Remote, when set, downloads http(s) image URLs, at most 10 MiB each.
+	// RemoteImageClient builds llama-server's client, which reaches only
+	// public addresses.
+	Remote *http.Client
 }
 
 // ImageRequest is a generation request whose prompt contains one image.
@@ -140,14 +145,19 @@ func (v *Vision) decodeImage(url string) (image.Image, error) {
 		if data, err = v.readMedia(name); err != nil {
 			return nil, err
 		}
+	} else if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
+		var err error
+		if data, err = v.fetchImage(url); err != nil {
+			return nil, err
+		}
 	} else {
 		rest, ok := strings.CutPrefix(url, "data:")
 		if !ok {
-			return nil, fmt.Errorf("image_url must be a base64 data URL or a file:// URL")
+			return nil, fmt.Errorf("image_url must be a base64 data URL, a file:// URL or an http(s) URL")
 		}
 		meta, payload, ok := strings.Cut(rest, ",")
 		if !ok || !strings.HasSuffix(meta, ";base64") {
-			return nil, fmt.Errorf("image_url must be a base64 data URL or a file:// URL")
+			return nil, fmt.Errorf("image_url must be a base64 data URL, a file:// URL or an http(s) URL")
 		}
 		var err error
 		if data, err = base64.StdEncoding.DecodeString(payload); err != nil {

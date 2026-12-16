@@ -109,3 +109,12 @@ func ExampleImageRequest() {
 	fmt.Println(len(req.Prompt), len(req.Suffix), req.Image.Bounds().Dx())
 	// Output: 22 26 8
 }
+
+// RemoteImageClient fetches http(s) image URLs from public addresses only,
+// unless private addresses are allowed, as llama-server's
+// --media-allow-private-urls.
+func ExampleRemoteImageClient() {
+	vision := &serve.Vision{Remote: serve.RemoteImageClient(false)}
+	fmt.Println(vision.Remote.Timeout)
+	// Output: 10s
+}

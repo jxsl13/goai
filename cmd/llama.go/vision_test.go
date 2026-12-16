@@ -165,6 +165,11 @@ func TestMediaPathSettings(t *testing.T) {
 	if cfg, err := parse("--media-path", dir); err != nil || cfg.mediaPath != dir || len(cfg.compatNotes) != 0 {
 		t.Fatalf("--media-path: %q %q, %v", cfg.mediaPath, cfg.compatNotes, err)
 	}
+	if cfg, err := parseSettings([]string{"-m", "f.gguf"}, io.Discard, func(k string) (string, bool) {
+		return "1", k == "LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS"
+	}); err != nil || !cfg.mediaAllowPrivate || len(cfg.compatNotes) != 0 {
+		t.Fatalf("LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS: %v %q, %v", cfg.mediaAllowPrivate, cfg.compatNotes, err)
+	}
 	file := filepath.Join(dir, "x.png")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)

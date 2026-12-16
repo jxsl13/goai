@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` downloads `http(s)` image URLs as llama-server does (10 MiB, 10 s, five redirects, public addresses only unless `--media-allow-private-urls`); `serve.Vision.Remote` and `serve.RemoteImageClient` provide it (#1877).
+
 - `llama.go --media-path` serves `file://` image URLs relative to a directory, as llama-server does; `serve.Vision.Media` reads them from an `fs.FS` (an `os.Root` in llama.go, so links cannot leave it) (#1877).
 
 - `llama.go --spec-draft-hf` (`-hfd`, `--hf-repo-draft`, `LLAMA_ARG_SPEC_DRAFT_HF_REPO`) downloads the draft model from Hugging Face like `--hf-repo`, as llama-server does (#1877).
