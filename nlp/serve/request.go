@@ -3,6 +3,7 @@ package serve
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,7 +103,8 @@ const maxTopLogprobs = 20
 
 var errContext = errors.New("context length exceeded")
 
-func (s *server) prepare(req completionRequest, chat bool, infill []int) (generationRequest, error) {
+// ctx bounds the download of a remote chat image.
+func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, infill []int) (generationRequest, error) {
 	var out generationRequest
 	out.ignoreEOS = s.cfg.Generation.IgnoreEOS
 	if req.IgnoreEOS != nil {
@@ -144,7 +146,7 @@ func (s *server) prepare(req completionRequest, chat bool, infill []int) (genera
 		if len(req.Prompt) != 0 {
 			return out, fmt.Errorf("chat completions require messages")
 		}
-		prompt, out.tools, out.reasoning, out.image, err = s.chatPrompt(req)
+		prompt, out.tools, out.reasoning, out.image, err = s.chatPrompt(ctx, req)
 		if err == nil {
 			out.prefill, err = s.prefillText(req)
 		}
@@ -546,8 +548,8 @@ func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled 
 	return enabled, effort, nil
 }
 
-func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, *reasoningTags, *imageInput, error) {
-	prompt, tools, text, img, err := s.renderChat(req)
+func (s *server) chatPrompt(ctx context.Context, req completionRequest) ([]int, []json.RawMessage, *reasoningTags, *imageInput, error) {
+	prompt, tools, text, img, err := s.renderChat(ctx, req)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -597,7 +599,7 @@ func (s *server) prefillText(req completionRequest) (*prefillText, error) {
 	return &prefillText{content: content}, nil
 }
 
-func (s *server) renderChat(req completionRequest) ([]int, []json.RawMessage, string, *imageInput, error) {
+func (s *server) renderChat(ctx context.Context, req completionRequest) ([]int, []json.RawMessage, string, *imageInput, error) {
 	tpl := s.cfg.Template
 	if tpl == nil {
 		return nil, nil, "", nil, fmt.Errorf("chat requires a model template; set --chat-template FAMILY")
@@ -744,7 +746,7 @@ func (s *server) renderChat(req completionRequest) ([]int, []json.RawMessage, st
 	if err != nil {
 		return nil, nil, "", nil, err
 	}
-	img, err := s.cfg.Vision.decodeImage(*imageURL)
+	img, err := s.cfg.Vision.decodeImage(ctx, *imageURL)
 	if err != nil {
 		return nil, nil, "", nil, err
 	}
