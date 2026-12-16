@@ -398,6 +398,11 @@ func (r *scheduledBatchRequest) finish(err error) {
 		r.seq = nil
 	}
 	if r.draftSeq != nil {
+		// A stop during verification can finish before rejected guesses
+		// are trimmed. Only publish KV entirely within the accepted prefix.
+		if seq, ok := r.draftSeq.(promptBatchSequence); ok && err == nil && r.reusePrompt && r.draftLen <= r.pos {
+			seq.RememberConsumed(r.history[:r.draftLen])
+		}
 		r.draftSeq.Release()
 		r.draftSeq = nil
 	}

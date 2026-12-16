@@ -143,10 +143,15 @@ func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel
 	}
 	dd := draft.Decoder
 	if r.draftSeq == nil {
-		if r.draftSeq = dd.NewSequence(); r.draftSeq == nil {
+		if cached, ok := dd.(promptBatchDecoder); ok && r.reusePrompt {
+			r.draftSeq = cached.NewSequenceForPrompt(r.history[:r.pos+1])
+		} else {
+			r.draftSeq = dd.NewSequence()
+		}
+		if r.draftSeq == nil {
 			return 0, nil
 		}
-		r.draftLen = 0
+		r.draftLen = r.draftSeq.Len()
 	}
 	seqs := []gpudecode.BatchSequence{r.draftSeq}
 	if r.draftLen > r.pos {

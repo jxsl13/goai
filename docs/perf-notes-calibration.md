@@ -3322,3 +3322,31 @@ on both passes. All eight GoAI responses matched baseline text and draft
 acceptance counts. Six of eight matched llama-server text. An experiment
 using the final draft prefill to predict the first proposal gave a
 smaller gain and was dropped.
+
+### Draft prompt reuse on M2 Pro (#1877)
+
+With prompt caching enabled, the separate draft decoder now reuses its
+own verified prefix. It skips publication on errors and when generation
+stops before the scheduler trims unverified guesses. The API's cached
+token count still measures the target.
+
+Go 1.27.5, baseline `66011b6ab`, Qwen3-8B and Qwen3-4B-Instruct-2507
+Q4_K_M, one Metal slot, 2048 context, draft-simple with maximum 3,
+p-min 0 and draft microbatch 64. GoAI calibration was off. Send four
+258-token prompts twice each in order, streaming 16 greedy tokens via
+`/v1/completions` with `cache_prompt=true`. For prompt i in 0..3, token
+j is `1000 + (17*j + (j >= 240 ? i : 0)) % 1000`. Time from request
+start to first nonempty text and to stream end. Two serial passes in
+opposite server order, excluding an initial overlapping trial.
+
+| Server | Exact repeat, first / total ms (n=8) | Changed suffix, first / total ms (n=6) |
+| --- | ---: | ---: |
+| GoAI baseline | 560 / 1244 | 707 / 1355 |
+| GoAI revised | 103 / 787 | 302 / 963 |
+| [llama-server b13373](https://github.com/ggml-org/llama.cpp/releases/tag/b13373) | 62 / 818 | 160 / 1036 |
+
+Medians exclude each process's first request. Cold first-token times
+were 2141/1439 ms baseline, 1476/2129 ms revised and 1433/1432 ms for
+llama-server. All 16 GoAI texts and usage reports matched baseline.
+Only 8 texts matched llama-server, so total times include different
+generation paths. llama-server retained the first-token lead.
