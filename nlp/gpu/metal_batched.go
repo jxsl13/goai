@@ -21,6 +21,7 @@ type metalBatchAttention interface {
 // resident weights. It serializes decode and prefill calls.
 type batchedMetalDecoder struct {
 	mu                          sync.Mutex
+	cacheWeights                bool
 	model                       *Decoder
 	slots                       []*metalBatchSequence
 	active                      []*metalBatchSequence
@@ -98,7 +99,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		d.Release()
 		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
-	batch := &batchedMetalDecoder{model: d, slots: make([]*metalBatchSequence, maxSequences),
+	batch := &batchedMetalDecoder{model: d, cacheWeights: config.cacheWeights(maxSequences), slots: make([]*metalBatchSequence, maxSequences),
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
 	if d.qwen35 != nil {

@@ -92,6 +92,9 @@ func TestMetalCalibrationMeasuresDecodeAndMixedPrompt(t *testing.T) {
 		cal.WeightCache == nil || cal.WeightCache.Bytes <= 0 || cal.WeightCache.Bytes > cacheBytes {
 		t.Fatalf("calibration failed to measure native probes: %+v", cal)
 	}
+	if cal.WeightCache.Uncached != cal.Prompt[0].Prefill {
+		t.Fatalf("cache comparison repeated the standalone probe: %v vs %v", cal.WeightCache.Uncached, cal.Prompt[0].Prefill)
+	}
 	first, second := dec.NewSequence(), dec.NewSequence()
 	if first == nil || second == nil {
 		t.Fatal("calibration retained live sequences")

@@ -43,27 +43,28 @@ func TestStartupRefreshMemoryUsesLiveAllocation(t *testing.T) {
 	}
 }
 
-func TestCalibrationProbeReservesOneServingContext(t *testing.T) {
+func TestCalibrationProbeFitsLongAnchorAndShortGrid(t *testing.T) {
 	model := plannerFixture(t)
 	perToken := model.KVBytes(false)
 	plan := Plan{Capacity: 128, MaxContext: 40960, PoolTokens: 100000, PoolBytes: 100000 * perToken}
 	got := calibrationProbePlan(plan, model)
-	if got.Capacity != 64 || got.MaxContext != 16384 || got.PoolBytes != (plan.PoolTokens-int64(plan.MaxContext))*perToken {
+	if got.Capacity != 64 || got.MaxContext != 16416 || got.PoolBytes != (plan.PoolTokens-int64(plan.MaxContext))*perToken {
 		t.Fatalf("unexpected calibration pool: %+v", got)
 	}
-	plan.PoolTokens = int64(plan.MaxContext)
-	plan.PoolBytes = plan.PoolTokens * perToken
-	got = calibrationProbePlan(plan, model)
-	const shortGridTokens = 16 * (512 + 32)
-	if got.MaxContext != shortGridTokens || got.PoolBytes != shortGridTokens*perToken {
-		t.Fatalf("narrow pool did not leave room for the short decode grid: %+v", got)
-	}
-	plan.PoolTokens = 4096
-	plan.PoolBytes = plan.PoolTokens * perToken
-	plan.MaxContext = int(plan.PoolTokens)
-	got = calibrationProbePlan(plan, model)
-	if got.MaxContext != plan.MaxContext || got.PoolBytes != plan.PoolBytes {
-		t.Fatalf("short grid exceeded the planned serving pool: %+v", got)
+	for _, tc := range []struct{ slots, context, pool, wantContext, wantPool int }{
+		{1, 262144, 262144, 16416, 16416}, // A single serving slot has no spare pages.
+		{128, 40960, 40960, 16416, 16416},
+		{1, 4096, 4096, 4096, 4096},
+		{16, 4096, 8192, 4096, 8192}, // Short grid capped by the serving pool.
+		{16, 4096, 10240, 4096, 8704},
+		{1, 512, 512, 512, 512},
+	} {
+		pool := int64(tc.pool)
+		plan := Plan{Capacity: tc.slots, MaxContext: tc.context, PoolTokens: pool, PoolBytes: pool * perToken}
+		got := calibrationProbePlan(plan, model)
+		if got.MaxContext != tc.wantContext || got.PoolTokens != int64(tc.wantPool) || got.PoolBytes != int64(tc.wantPool)*perToken {
+			t.Fatalf("slots=%d context=%d: probe context=%d pool=%d", tc.slots, tc.context, got.MaxContext, got.PoolBytes/perToken)
+		}
 	}
 }
 
