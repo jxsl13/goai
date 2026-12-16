@@ -2807,3 +2807,39 @@ decodes and from 2.695 to 2.359 seconds with four. Extending the same
 strategy to eight active decodes changed incoming times by less than
 1.2% in either direction at 65, 129, 257, 513 and 961 prompt tokens.
 The scheduler therefore retains the full long-prompt limit above four.
+
+## M2 Pro mixed Qwen projections (#1928)
+
+On an M2 Pro with Go 1.27.5 and Qwen3.5-9B-Q4_K_M, we compared
+`7e69f6942` with two changes. Wide Q4_K and Q6_K projections load four
+activation tiles together. The 4096-to-64 Q8_0 gates at 16–32 rows
+read quantized weights directly, removing 24 weight expansions and
+their MPS multiplies per 32-row step. Separate Q4 scale-loading and
+Q5_K packing experiments showed no consistent gain and were dropped.
+
+One decode row shared each step with prompt rows. We took the median
+of the last seven of ten steps, then the median across three processes
+per build. At 32 rows the early measurement fell from 116.39 to
+110.04 ms and the later one from 122.44 to 115.90 ms. At 16 rows it
+fell from 75.88 to 71.05 ms. The eight-row control went from 50.72 to
+50.85 ms. Decode logit hashes matched across all 15 paired samples,
+including the 28-row partial tile.
+
+For the HTTP replay, both automatic launches selected 16 slots and a
+32-row limit, including after reloading calibration. We sent a 481-token
+prompt for four greedy outputs after the fourth token of a 48-token
+stream with prompt caching disabled. We ran three pairs per process,
+then repeated in reverse server order. The macOS arm64 build of
+[llama.cpp b13364](https://github.com/ggml-org/llama.cpp/releases/tag/b13364)
+(`d525f61eb`) used 16 slots and 65,536 context tokens. All six response
+pairs matched across servers. Values are medians across the pairs.
+
+| Server | Incoming request | Existing stream, first to last token | Median gap during overlap | Longest gap during overlap |
+| --- | ---: | ---: | ---: | ---: |
+| GoAI baseline | 2.082 s | 2.934 s | 117.15 ms | 119.57 ms |
+| GoAI revised | 1.974 s | 2.817 s | 110.23 ms | 112.94 ms |
+| llama-server b13364 | 1.911 s | 3.305 s | 69.58 ms | 1,570.79 ms |
+
+llama-server finished the incoming request 63 ms sooner and delivered
+a shorter typical gap. GoAI finished the existing stream 488 ms sooner
+and kept its longest pause shorter on this workload.

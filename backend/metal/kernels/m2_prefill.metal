@@ -48,6 +48,24 @@ kernel void pack_prefill_pair(device const float *x [[buffer(0)]],
                        m + 9 < s.tokens ? x[(m + 9) * s.inputs + k] : 0);
 }
 
+// Store four adjacent activation tiles as one 16-byte load per lane.
+kernel void pack_prefill_quad(device const float *x [[buffer(0)]],
+    device uint4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
+    uint id [[thread_position_in_grid]]) {
+    ushort2 pos = fragment_position(id % 32);
+    uint groups = (s.tokens + 31) / 32;
+    uint k = 8 * (id / 32 / groups) + pos.x;
+    uint m = 32 * ((id / 32) % groups) + pos.y;
+    uint4 values;
+    #pragma clang loop unroll(full)
+    for (ushort part = 0; part < 4; part++) {
+        uint r = m + 8 * part;
+        values[part] = as_type<uint>(half2(r < s.tokens ? x[r * s.inputs + k] : 0,
+            r + 1 < s.tokens ? x[(r + 1) * s.inputs + k] : 0));
+    }
+    packed[id] = values;
+}
+
 // A SIMD fragment consumes a transposed [inner, token] activation tile.
 kernel void pack_quant_projection(device const float *x [[buffer(0)]],
     device float2 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
@@ -57,6 +75,37 @@ kernel void pack_quant_projection(device const float *x [[buffer(0)]],
     uint token = 8 * id.y + pos.y;
     packed[ulong(id.y) * 4 * s.inputs + id.x] = float2(token < s.tokens ? x[token * s.inputs + k] : 0,
         token + 1 < s.tokens ? x[(token + 1) * s.inputs + k] : 0);
+}
+
+// Qwen recurrent gates are narrow Q8_0 projections. Assign a SIMD
+// group to each 8x8 output tile, keeping the expanded half-dot order.
+kernel void q8_gate(device const half2 *x [[buffer(0)]], device const uchar *weight [[buffer(1)]],
+    device float *out [[buffer(2)]], constant Shape &s [[buffer(3)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    ushort2 pos = fragment_position(lane);
+    uint row = group.x * 8 + pos.x;
+    uint token = group.y * 8 + pos.y;
+    uint blocks = s.inputs / 32, tiles = (s.tokens + 7) / 8;
+    device const uchar *w = weight + ulong(row) * blocks * 34;
+    float2 sum = 0;
+    for (uint b = 0; b < blocks; b++, w += 34) {
+        float scale = float(*(device const half *)w);
+        #pragma clang loop unroll(full)
+        for (ushort part = 0; part < 4; part++) {
+            half2 values = half2(float2(*(device const char2 *)(w + 2 + part * 8 + pos.y)) * scale);
+            half2 input = x[((b * 4 + part) * tiles + group.y) * 32 + lane];
+            simdgroup_half8x8 a, v;
+            a.thread_elements()[0] = input.x;
+            a.thread_elements()[1] = input.y;
+            v.thread_elements()[0] = values.x;
+            v.thread_elements()[1] = values.y;
+            auto dot = make_filled_simdgroup_matrix<half, 8, 8>(half(0));
+            simdgroup_multiply_accumulate(dot, v, a, dot);
+            sum += float2(dot.thread_elements()[0], dot.thread_elements()[1]);
+        }
+    }
+    if (token < s.tokens) out[token * s.outputs + row] = float(half(sum.x));
+    if (token + 1 < s.tokens) out[(token + 1) * s.outputs + row] = float(half(sum.y));
 }
 
 constant bool legacyQ4 [[function_constant(16)]];
@@ -357,7 +406,11 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     uint kTile = b * 32 + band * 4 + part;
                     bool paired = wideSum && tokenTiles % 2 == 0;
                     half4 activations[2];
-                    if (paired) {
+                    if (paired && tiles == 4) {
+                        uint4 v = ((device const uint4 *)x)[(kTile * tokenTiles + firstTile) / 4 * 32 + lane];
+                        activations[0] = as_type<half4>(v.xy);
+                        activations[1] = as_type<half4>(v.zw);
+                    } else if (paired) {
                         uint base = (kTile * tokenTiles + firstTile) / 2;
                         #pragma clang loop unroll(full)
                         for (ushort p = 0; p < tiles / 2; p++)
