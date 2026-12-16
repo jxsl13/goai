@@ -3453,3 +3453,50 @@ readiness for the short input in two runs and 1375–1950 ms for the
 long input in three. [llama-server b13373](https://github.com/ggml-org/llama.cpp/releases/tag/b13373)
 took 65–73 and 1383–1441 ms respectively. The long outputs differed,
 and the system cache state varied between launches.
+
+### Single-stream greedy prefill without a draft model (#1928)
+
+On the M2 Pro, the mapped Qwen3 Q4_K path can sample the first token
+from the final prefill row even without a separate draft model. This
+requires one active request, a whole prompt within the short tile and
+the scheduler budgets, and greedy sampling without scores or logit bias.
+Prompt lookup starts on the following step. A combined prefill never
+contributes a standalone decode timing sample.
+
+Go 1.27.5, baseline `b3496b570`, Qwen3-8B-Q4_K_M with the Step 0 SHA-256
+verified. Replay the four natural-language prompts above and synthetic
+prompts of lengths 4, 16, 32 and 64 (token j of prompt i, i = 4…7,
+is `1000 + (17*j+i) % 1000`). Send each set twice per process, two
+processes per configuration, 16 greedy outputs, streaming with prompt
+reuse disabled. Only port, model and alias were supplied to the default
+servers. GoAI selected 16 slots and 40,960 context tokens per request.
+The fixed arm used `-np 1 -c 2048 --calibrate off --speculative off`.
+Medians over 32 requests follow. Decode rate excludes first text.
+
+| Configuration | First text ms | End ms | Decode tok/s |
+| --- | ---: | ---: | ---: |
+| Baseline default | 90.16 | 525.38 | 34.48 |
+| Revised default | 64.14 | 502.77 | 34.27 |
+| [llama-server b13373](https://github.com/ggml-org/llama.cpp/releases/tag/b13373) default | 83.61 | 547.93 | 32.28 |
+| Baseline fixed | 90.94 | 527.05 | 34.42 |
+| Revised fixed | 64.70 | 502.67 | 34.27 |
+
+All 64 GoAI texts and usage reports matched baseline. For the 28 default
+responses with identical text across servers, median first text / end
+was 64 / 503 ms for GoAI and 84 / 548 ms for llama-server. The small
+decrease in decode rate was outweighed by earlier first text here.
+
+Two one-output sweeps from 2 through 65 input tokens found one slower
+length in the initial variant. At 33 rows the mapped projection split
+a full 32-row batch, increasing first text from 133 to 150 ms. Keeping
+that case on standalone decode brought it to 129 ms. All 128 first
+tokens in the final sweeps matched baseline. A separate 16-request
+boundary replay with 16 outputs also matched text and usage.
+
+For a separate retention check, alternate automatic and `--parallel 1`
+launches in both orders with the four natural prompts and 64 greedy
+outputs. Median decode rates over eight requests per arm were 34.03 vs
+34.07 tok/s with speculation off (99.89%) and 34.09 vs 34.14 with auto
+(99.87%). All 16 pairs matched text. The automatic shared KV budget
+varied from 66,688 to 69,792 tokens across these launches. This check
+covers only the affected short-input path on Qwen3-8B.
