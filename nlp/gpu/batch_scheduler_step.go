@@ -320,7 +320,7 @@ func (b *batchIteration) admitKV(dec gpudecode.BatchedLlama, running []*schedule
 	reuse := next.reusePrompt && !next.mtp
 	for i, request := range running {
 		reservation := pagedKVReservation{seq: request.seq, tokens: max(request.pos+1, len(request.history))}
-		if reuse && concurrent && prefill && request.reusePrompt && !request.mtp &&
+		if concurrent && prefill && request.reusePrompt && !request.mtp &&
 			len(request.history) > sharedPromptBlock && request.pos < len(request.history)-1 {
 			reservation.prefix = request.history[:len(request.history)-1]
 		}
