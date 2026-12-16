@@ -85,7 +85,9 @@ kernel void q8_gate(device const half2 *x [[buffer(0)]], device const uchar *wei
     ushort2 pos = fragment_position(lane);
     uint row = group.x * 8 + pos.x;
     uint token = group.y * 8 + pos.y;
-    uint blocks = s.inputs / 32, tiles = (s.tokens + 7) / 8;
+    // The narrow gate pipeline is selected only for 4096 input channels.
+    constexpr uint blocks = 4096 / 32;
+    uint tiles = (s.tokens + 7) / 8;
     device const uchar *w = weight + ulong(row) * blocks * 34;
     float2 sum = 0;
     for (uint b = 0; b < blocks; b++, w += 34) {
@@ -351,8 +353,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
     uint firstTile = tileGroup * tiles;
-    // Reuse high words for one- and four-tile batches and full four-tile slices.
-    bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || tiles == 4);
+    // Reuse high words for single tiles, mapped triples and four-tile batches or slices.
+    bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || tiles == 4 ||
+                                  (wideSum && tokenTiles == 3));
     uint blocks = s.inputs / 256;
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
