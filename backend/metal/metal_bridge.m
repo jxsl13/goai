@@ -7697,21 +7697,20 @@ static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight, NSUInte
 }
 
 // Installed once during package initialization. Metal compilation remains lazy.
-static NSString *m2PrefillSource;
-void mtl_set_m2_prefill_source(const char *source, size_t length) {
-    if ([gDevice.name hasPrefix:@"Apple M2"]) {
-        m2PrefillSource = [[NSString alloc] initWithBytes:source length:length
-                                                   encoding:NSUTF8StringEncoding];
-    }
+static NSString *m2Sources[M2LibraryCount];
+void mtl_set_m2_source(M2Library kind, const char *source, size_t length) {
+    m2Sources[kind] = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
 }
 
-static id<MTLLibrary> m2_prefill_library(void) {
-    static dispatch_once_t once;
-    static id<MTLLibrary> library;
-    dispatch_once(&once, ^{
-        library = [gDevice newLibraryWithSource:m2PrefillSource options:nil error:NULL];
+// Keep short quantized prompts independent of the flash attention and
+// dense matrix specializations. Each family compiles on its first use.
+static id<MTLLibrary> m2_library(M2Library kind) {
+    static dispatch_once_t once[M2LibraryCount];
+    static id<MTLLibrary> libraries[M2LibraryCount];
+    dispatch_once(&once[kind], ^{
+        if (m2Sources[kind]) libraries[kind] = [gDevice newLibraryWithSource:m2Sources[kind] options:nil error:NULL];
     });
-    return library;
+    return libraries[kind];
 }
 
 typedef enum {
@@ -7756,11 +7755,11 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSU
 
 int mtl_recorder_rmsnorm_f32_matvec(void *rec, void *x, void *gain, void *weights,
                                     void *normalized, void *out, int k, int n, float eps, int barrierBefore) {
-    if (!m2PrefillSource) return 1;
+    if (!m2Sources[M2Dense]) return 1;
     static dispatch_once_t init;
     static id<MTLComputePipelineState> pipe;
     dispatch_once(&init, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"rmsnorm_f32_matvec"];
+        id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"rmsnorm_f32_matvec"];
         if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 512) return 1;
@@ -7782,7 +7781,7 @@ int mtl_recorder_rmsnorm_f32_matvec(void *rec, void *x, void *gain, void *weight
 
 static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuffer> b, size_t bOff,
                              id<MTLBuffer> out, size_t outOff, int m, int k, int n, int bStride, bool accumulate) {
-    if (!m2PrefillSource || m <= 0 || n <= 0 || k < 32 || bStride < n) return NO;
+    if (!m2Sources[M2Dense] || m <= 0 || n <= 0 || k < 32 || bStride < n) return NO;
     size_t cells = (size_t)m * n;
     size_t aCells = (size_t)m * k, bCells = (size_t)(k - 1) * bStride + n;
     if (cells > UINT32_MAX || aCells > UINT32_MAX || bCells > UINT32_MAX) return NO;
@@ -7797,7 +7796,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
         static dispatch_once_t init;
         static id<MTLComputePipelineState> narrow;
         dispatch_once(&init, ^{
-            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"dense_matvec_narrow"];
+            id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"dense_matvec_narrow"];
             if (fn) narrow = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
         if (narrow.threadExecutionWidth == 32 && narrow.maxTotalThreadsPerThreadgroup >= 512) {
@@ -7838,7 +7837,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
     // Repack on each call since the caller can modify either source.
     if (!packed && m >= 128 && n >= 128 && k >= 128 && MAX(aPacked, bPacked) <= (4u << 20)) {
         dispatch_once(&initPad, ^{
-            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"dense_pack"];
+            id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"dense_pack"];
             if (fn) pad = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
         if (pad) {
@@ -7864,7 +7863,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
         [values setConstantValue:&accumulate type:MTLDataTypeBool atIndex:8];
         uint16_t partitions = parts;
         [values setConstantValue:&partitions type:MTLDataTypeUShort atIndex:9];
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"dense_matmul" constantValues:values error:NULL];
+        id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"dense_matmul" constantValues:values error:NULL];
         if (fn) pipelines[tile][layout][accumulate][slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[tile][layout][accumulate][slot];
@@ -7925,7 +7924,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     // The extra specialization is exclusive to non-causal F32 vision.
     if (dk == 72 && (paged || halfKV || quantizedValues || cachedGroup || radius || causal)) return NO;
     int config = dk == 72 ? 4 : compact_kv_config(dk);
-    if (!m2PrefillSource || sq < (paged ? 16 : 32) || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
+    if (!m2Sources[M2Flash] || sq < (paged ? 16 : 32) || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
     // Six to nine 64-row tiles across three query heads leave an
     // imbalanced final wave on M2 Pro. Split both axes in this range.
     bool splitEncoder = gDeviceIsM2Pro && cachedGroup == 1 && !halfKV && dk == 256 &&
@@ -7981,7 +7980,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         [constants setConstantValue:&cachedGroup type:MTLDataTypeUShort atIndex:18];
         [constants setConstantValue:&banded type:MTLDataTypeBool atIndex:22];
         NSString *name = paged ? @"m2_flash_paged_attention" : @"m2_flash_attention";
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name
+        id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:name
                                                        constantValues:constants error:NULL];
         if (fn) pipelines[large][aligned][ordered][cacheKind][config][groupConfig] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
@@ -7996,7 +7995,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
             uint16_t width = dk;
             MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
             [constants setConstantValue:&width type:MTLDataTypeUShort atIndex:11];
-            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_merge" constantValues:constants error:NULL];
+            id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:@"m2_flash_merge" constantValues:constants error:NULL];
             if (fn) merges[config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
         merge = merges[config];
@@ -8081,7 +8080,7 @@ static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad) {
     dispatch_once(&init[kind], ^{
         NSString *name = tilesPerLoad == 4 ? @"pack_prefill_quad" :
                          tilesPerLoad == 2 ? @"pack_prefill_pair" : @"pack_prefill";
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name];
         if (fn) pack[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     return pack[kind].maxTotalThreadsPerThreadgroup >= 128 ? pack[kind] : nil;
@@ -8103,7 +8102,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
             [values setConstantValue:&wideSum type:MTLDataTypeBool atIndex:21];
             [values setConstantValue:&sliceTiles type:MTLDataTypeUShort atIndex:23];
         }
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
         if (fn) project[kind][tiles - 1][ragged] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
@@ -8112,7 +8111,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
 }
 
 int mtl_prepare_short_mixed_qkv(void) {
-    if (!m2PrefillSource || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1)) return 0;
+    if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1)) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
         if (!short_prefill_project(tiles, false, true, false, 0, false, tiles)) return 0;
     }
@@ -8131,7 +8130,7 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
                                     const struct MixedPrefill *mixed, bool wideSum) {
-    if (!m2PrefillSource || m < 2 || m > 128) return NO;
+    if (!m2Sources[M2Prefill] || m < 2 || m > 128) return NO;
     const bool ragged = n % 8 != 0;
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
     // Even tile counts can share one pack across 16- or 32-row slices.
@@ -8150,6 +8149,16 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     // projection still computes only the three live tiles.
     const bool triple = wideSum && !mixed && tiles == 3;
     const unsigned tilesPerLoad = fourTiles || triple ? 4 : pair ? 2 : 1;
+    // Longer transformer prompts will also need attention. Start building
+    // its library while the first projection compiles.
+    if (m >= 32 && k >= 2048 && n >= 2048) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                @autoreleasepool { m2_library(M2Flash); }
+            });
+        });
+    }
     id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad);
     if (!pack) return NO;
     uint16_t sliceTiles = tiles;
@@ -8219,7 +8228,7 @@ static id<MTLComputePipelineState> q4_short_batch_pipeline(int m, int k, int n) 
         uint16_t rows = m;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:17];
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"q4_0_projection_batch" constantValues:values error:NULL];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"q4_0_projection_batch" constantValues:values error:NULL];
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipeline = pipelines[index];
@@ -8297,11 +8306,11 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     static dispatch_once_t packInit, projectInit[projectionCount];
     static id<MTLComputePipelineState> pack, projects[projectionCount];
     dispatch_once(&packInit, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_quant_projection"];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"pack_quant_projection"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     dispatch_once(&projectInit[kind], ^{
-        id<MTLLibrary> lib = m2_prefill_library();
+        id<MTLLibrary> lib = m2_library(M2Prefill);
         id<MTLFunction> fn;
         if (narrowGate) {
             fn = [lib newFunctionWithName:@"q8_gate"];
@@ -8608,7 +8617,7 @@ int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
     if (tile != 8 && tile != 128) return 0;
     if (qt == 0 || qt == 1)
         return dense_prefill_eligible(rows, k, n, qt) && dense_prefill_eligible(tile, k, n, qt);
-    if (!m2PrefillSource || n % 8 != 0) return 0;
+    if (!m2Sources[M2Prefill] || n % 8 != 0) return 0;
     if (q4k_dq_gemm_f16_eligible(rows, k, n, qt, wcache_limit()) && q4k_dq_gemm_f16_eligible(tile, k, n, qt, wcache_limit())) return 1;
     // At 128 rows, legacy formats use the same expanded-weight GEMM
     // as the full batch. Uncached Q4_0 still uses its direct matrix kernel.
@@ -8910,14 +8919,14 @@ double mtl_probe_encoder_cost(int n, int per, int reps) {
 }
 
 static id<MTLComputePipelineState> gated_pipeline(NSString *name) {
-    id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name];
+    id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name];
     return fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
 }
 
 static id<MTLComputePipelineState> gGateF32, gGateF16, gResidualF16;
 
 int mtl_supports_packed_swiglu(void) {
-    if (!m2PrefillSource) return 0;
+    if (!m2Sources[M2Prefill]) return 0;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         gGateF32 = gated_pipeline(@"swiglu_packed_f32");
@@ -8962,7 +8971,7 @@ static id<MTLComputePipelineState> prefill_half_matmul_pipeline(int m, int k, in
     static dispatch_once_t init;
     static id<MTLComputePipelineState> pipe;
     dispatch_once(&init, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"prefill_half_matmul"];
+        id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"prefill_half_matmul"];
         if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
@@ -9224,7 +9233,7 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
     // The mixed-type MPS product can return non-finite values on an incomplete
     // 64-row tile on M2. Use the transposed expansion for ragged prompt rows.
     if (m % 64 != 0) return false;
-    if (!m2PrefillSource || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
+    if (!m2Sources[M2Prefill] || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
     unsigned q6 = type == 14;
     static dispatch_once_t init[2];
     static id<MTLComputePipelineState> pipelines[2];
@@ -9287,7 +9296,7 @@ static id<MTLComputePipelineState> packed_iq_decode_pipeline(uint16_t type, int 
 static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t offset,
                                    void *out, int k, int n, uint16_t type) {
     int format = iq_grid_format(type);
-    if (format < 0 || !m2PrefillSource || k <= 0 || k % 256 || n < 128) return false;
+    if (format < 0 || !m2Sources[M2Prefill] || k <= 0 || k % 256 || n < 128) return false;
     const bool ternary = type == 19 || type == 29;
     const bool wideIQ1 = ternary && k >= 4096 && n >= (type == 19 ? 65536 : 49152);
     const bool prebiasedIQ1 = (wideIQ1 || (type == 29 && k >= 4096 && n >= 4096)) &&
@@ -9388,7 +9397,7 @@ static bool encode_packed_low_k_decode(void *rec, void *x, void *weights, size_t
 static bool encode_packed_four_decode(void *rec, void *x, void *weights, size_t offset,
                                       void *out, int k, int n, uint16_t type) {
     const bool scaledBlocks = type == 23;
-    if (!m2PrefillSource || k <= 0 || k % (scaledBlocks ? 256 : 32) || n < 128) return false;
+    if (!m2Sources[M2Prefill] || k <= 0 || k % (scaledBlocks ? 256 : 32) || n < 128) return false;
     const unsigned slot = type == 3 ? 0 : scaledBlocks ? 2 : 1;
     static dispatch_once_t init[3];
     static id<MTLComputePipelineState> pipelines[3];
@@ -9440,7 +9449,7 @@ static bool encode_narrow_q5k_decode(void *rec, void *x, void *weights, size_t o
 
 static bool encode_paired_qk_decode(void *rec, void *x, void *weights, size_t offset,
                                     void *out, int k, int n, uint16_t quant, bool add, int barrierBefore) {
-    if (!m2PrefillSource || k % 256 || ![gDevice.name isEqualToString:@"Apple M2 Pro"]) return false;
+    if (!m2Sources[M2Prefill] || k % 256 || ![gDevice.name isEqualToString:@"Apple M2 Pro"]) return false;
     // The existing matrix kernel wins on wide output and most FFN
     // projections. Share weights directly on narrow attention projections
     // and the measured Q6_K feed-forward down projection.
@@ -9454,7 +9463,7 @@ static bool encode_paired_qk_decode(void *rec, void *x, void *weights, size_t of
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:15];
         [values setConstantValue:&add type:MTLDataTypeBool atIndex:19];
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"qk_projection_two_rows" constantValues:values error:NULL];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"qk_projection_two_rows" constantValues:values error:NULL];
         if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[slot];
@@ -12090,7 +12099,7 @@ static int ensure_mha_decode(void) {
         [constants setConstantValue:&reuseScores type:MTLDataTypeBool atIndex:0];
         id<MTLFunction> rect = [lib newFunctionWithName:@"mha_rect_f32" constantValues:constants error:&err];
         if (rect) gMHARect[precision] = [gDevice newComputePipelineStateWithFunction:rect error:&err];
-        if (m2PrefillSource) {
+        if (m2Sources[M2Prefill]) {
             reuseScores = true;
             [constants setConstantValue:&reuseScores type:MTLDataTypeBool atIndex:0];
             rect = [lib newFunctionWithName:@"mha_rect_f32" constantValues:constants error:&err];
@@ -12149,7 +12158,7 @@ static id<MTLComputePipelineState> shared_rect_score_pipeline(bool halfKV) {
     dispatch_once(&init[halfKV], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"shared_cache_scores"
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_scores"
             constantValues:constants error:NULL];
         if (fn) pipelines[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
@@ -12190,14 +12199,14 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     int sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
     // Bound the score workspace even when a large append reaches a long prefix.
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
-    if (tile < 16 || rank % 8 != 0 || !m2PrefillSource) return false;
+    if (tile < 16 || rank % 8 != 0 || !m2Sources[M2Prefill]) return false;
 
     id<MTLComputePipelineState> scorePipe = shared_rect_score_pipeline(halfKV);
     if (!scorePipe) return false;
     static dispatch_once_t init;
     static id<MTLComputePipelineState> softmax;
     dispatch_once(&init, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"shared_cache_softmax"];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_softmax"];
         if (fn) softmax = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     if (softmax.threadExecutionWidth != 32 || softmax.maxTotalThreadsPerThreadgroup < 128) return false;
@@ -12327,7 +12336,7 @@ int mtl_mha_decode_host(const float* Q, const float* K, const float* V, float* O
 static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
                                     id<MTLBuffer> v, id<MTLBuffer> out,
                                     int sq, int sk, int heads, int kvHeads, float scale, bool halfKV) {
-    if (!gFlashMMEnabled || !m2PrefillSource || sk <= sq || sk - sq < 128) return NO;
+    if (!gFlashMMEnabled || !m2Sources[M2Prefill] || sk <= sq || sk - sq < 128) return NO;
     const size_t maxBytes = 16 * 1024 * 1024;
     size_t rowBytes = (size_t)heads * sk * sizeof(float);
     if (!rowBytes || rowBytes > maxBytes / 8) return NO;
@@ -12336,7 +12345,7 @@ static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
     static dispatch_once_t initPipeline[2];
     static id<MTLComputePipelineState> scorePipeline[2], valuePipeline[2];
     dispatch_once(&initPipeline[halfKV], ^{
-        id<MTLLibrary> library = m2_prefill_library();
+        id<MTLLibrary> library = m2_library(M2Prefill);
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
         id<MTLFunction> score = [library newFunctionWithName:@"cached_scores"
@@ -12389,7 +12398,7 @@ static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *o
     bool singleWide = dk == 128 && queries == 1;
     bool cachedBatch64 = dk == 64 && halfKV && queries > 1;
     int maxBatchKeys = cachedBatch64 ? 4096 : (dk == 128 ? 1024 : 127);
-    if (!m2PrefillSource || queries < 1 || keys < queries || (!singleWide && keys > maxBatchKeys) ||
+    if (!m2Sources[M2Prefill] || queries < 1 || keys < queries || (!singleWide && keys > maxBatchKeys) ||
         heads < 1 || kvHeads < 1 || heads % kvHeads) return NO;
     id<MTLBuffer> q = (__bridge id<MTLBuffer>)qh, k = (__bridge id<MTLBuffer>)kh;
     id<MTLBuffer> v = (__bridge id<MTLBuffer>)vh, out = (__bridge id<MTLBuffer>)oh;
@@ -12410,7 +12419,7 @@ static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *o
         if (longCache) [constants setConstantValue:&streamed type:MTLDataTypeBool atIndex:12];
         [constants setConstantValue:&wide type:MTLDataTypeBool atIndex:10];
         NSString *name = longCache ? @"decode_tiled" : @"short_decode";
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name constantValues:constants error:NULL];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name constantValues:constants error:NULL];
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[index];

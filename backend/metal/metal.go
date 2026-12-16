@@ -6443,6 +6443,15 @@ func chainMatMulReLU(a, b []float32, m, k, n int) ([]float32, error) {
 //go:embed kernels/q4k_matmul.metal
 var q4kMMSource string
 
+//go:embed kernels/m2_common.metal
+var m2CommonSource string
+
+//go:embed kernels/m2_dense.metal
+var m2DenseSource string
+
+//go:embed kernels/m2_flash.metal
+var m2FlashSource string
+
 //go:embed kernels/m2_prefill.metal
 var m2PrefillSource string
 
@@ -6462,7 +6471,15 @@ func init() {
 	concurrentDecodeRecorder.Store(true)
 	if Available() {
 		C.mtl_set_q4k_mm_source((*C.char)(unsafe.Pointer(unsafe.StringData(q4kMMSource))), C.size_t(len(q4kMMSource)))
-		C.mtl_set_m2_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(m2PrefillSource))), C.size_t(len(m2PrefillSource)))
+		if strings.HasPrefix(DeviceName(), "Apple M2") {
+			setSource := func(kind C.M2Library, body string) {
+				source := m2CommonSource + body
+				C.mtl_set_m2_source(kind, (*C.char)(unsafe.Pointer(unsafe.StringData(source))), C.size_t(len(source)))
+			}
+			setSource(C.M2Prefill, m2PrefillSource)
+			setSource(C.M2Flash, m2FlashSource)
+			setSource(C.M2Dense, m2DenseSource)
+		}
 		C.mtl_set_low_k_decode_source((*C.char)(unsafe.Pointer(unsafe.StringData(lowKDecodeSource))), C.size_t(len(lowKDecodeSource)))
 		C.mtl_set_iq_grid_source((*C.char)(unsafe.Pointer(unsafe.StringData(iqGridSource))), C.size_t(len(iqGridSource)))
 		C.mtl_set_dense_projection_source((*C.char)(unsafe.Pointer(unsafe.StringData(denseProjectionSource))), C.size_t(len(denseProjectionSource)))

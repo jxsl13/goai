@@ -3414,3 +3414,42 @@ two text events now arrive farther apart. Two of four fresh GoAI
 processes needed 750–756 ms for first text, versus 57–112 ms across
 all four llama-server starts. Repeated synthetic inputs also trailed
 llama-server on first text (68 vs 54 ms).
+
+### M2 shader compilation on first use (#1877)
+
+Sampling the M2 Pro server during a 752 ms first response showed 465
+samples in Metal source compilation under `short_prefill_pack`. The
+original library included the full set of flash attention and dense
+matrix specializations. The three libraries now share the same fragment
+layout. A short quantized projection with at least 32 rows and both
+dimensions at least 2048 starts flash compilation in parallel. This can
+compile attention speculatively if the caller only needs a projection.
+
+All 30 entry points matched the original library. In five rotated
+source compilation trials, median times were 668 ms for the original,
+114 ms for prefill alone, 76 ms for dense alone, and 615 ms serial or
+497 ms parallel for prefill plus flash. Each trial appended a unique
+comment to the Metal source to force a fresh compile without clearing
+the system cache. Only benchmark binaries included this instrumentation.
+
+Go 1.27.5, baseline `ec29ec237`, same Qwen3 8B/4B configuration as
+above, four greedy outputs. Three alternating fresh processes per build
+and input, polling health every 15 ms. The first request used either
+"The capital of France is" or the first 258-token synthetic prompt
+above. Each process also handled one follow-up. Medians in milliseconds
+with forced source compilation follow.
+
+| Input | Build | Launch to ready | Request to first text | Launch to first text |
+| --- | --- | ---: | ---: | ---: |
+| 5 tokens | Baseline | 213 | 748 | 964 |
+| 5 tokens | Revised | 216 | 198 | 413 |
+| 258 tokens | Baseline | 216 | 2086 | 2303 |
+| 258 tokens | Revised | 214 | 1956 | 2172 |
+
+All 12 paired texts and usage reports matched. The short follow-up
+went from 65 to 72 ms and the long follow-up stayed near 301 ms.
+With ordinary system caches the revised server took 47–48 ms after
+readiness for the short input in two runs and 1375–1950 ms for the
+long input in three. [llama-server b13373](https://github.com/ggml-org/llama.cpp/releases/tag/b13373)
+took 65–73 and 1383–1441 ms respectively. The long outputs differed,
+and the system cache state varied between launches.
