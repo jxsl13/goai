@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -207,6 +208,7 @@ func TestBestSibling(t *testing.T) {
 	}{
 		// The closest width to the model's Q4_K_M: Q8_0 over F16 and BF16.
 		{files("m-Q4_K_M.gguf", "mmproj-F16.gguf", "mmproj-Q8_0.gguf", "mmproj-BF16.gguf"), "m-Q4_K_M.gguf", "", "mmproj-Q8_0.gguf"},
+		{files("mmproj-dir/model-Q4.gguf", "mmproj-dir/other.gguf", "mmproj-dir/MMPROJ-Q8_0.GGUF"), "mmproj-dir/model-Q4.gguf", "", "mmproj-dir/MMPROJ-Q8_0.GGUF"},
 		// An exact tag beats a closer width.
 		{files("m-F16.gguf", "mmproj-Q8_0.gguf", "mmproj-F16.gguf"), "m-F16.gguf", "f16", "mmproj-F16.gguf"},
 		{files("m-Q4_K_M.gguf", "mmproj-BF16.gguf", "mmproj-F16.gguf"), "m-Q4_K_M.gguf", "", "mmproj-BF16.gguf"},
@@ -235,10 +237,14 @@ func TestResolveSibling(t *testing.T) {
 	model, projector := testGGUF(1), testGGUF(2)
 	index := hfIndex{Revision: testRevision, Files: []hfFile{
 		indexFile("m-Q4_K_M.gguf", model), indexFile("mmproj-F16.gguf", projector)}}
+	var lookups atomic.Int32
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/api/models/owner/model":
+			lookups.Add(1)
 			json.NewEncoder(w).Encode(index)
+		case "/owner/model/resolve/" + testRevision + "/m-Q4_K_M.gguf":
+			w.Write(model)
 		case "/owner/model/resolve/" + testRevision + "/mmproj-F16.gguf":
 			w.Write(projector)
 		default:
@@ -248,17 +254,40 @@ func TestResolveSibling(t *testing.T) {
 	defer hub.Close()
 	r := resolver{cache: t.TempDir(), hub: hub.URL, http: hub.Client()}
 	src := Source{Repo: "owner/model"}
-	got, err := r.huggingFaceSibling(t.Context(), src, "mmproj")
+	resolved, err := r.huggingFace(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.huggingFaceSibling(t.Context(), src, resolved, "mmproj")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if payload, err := os.ReadFile(got); err != nil || !bytes.Equal(payload, projector) || filepath.Base(got) != "mmproj-F16.gguf" {
 		t.Fatalf("sibling %q: %v", got, err)
 	}
-	if none, err := r.huggingFaceSibling(t.Context(), src, "mtp-"); err != nil || none != "" {
+	if none, err := r.huggingFaceSibling(t.Context(), src, resolved, "mtp-"); err != nil || none != "" {
 		t.Fatalf("missing sibling: %q, %v", none, err)
 	}
-	if none, err := (Source{Path: "local.gguf"}).ResolveSibling(t.Context(), "mmproj"); err != nil || none != "" {
+	if none, err := (Source{Path: "local.gguf"}).ResolveSibling(t.Context(), "local.gguf", "mmproj"); err != nil || none != "" {
 		t.Fatalf("local source: %q, %v", none, err)
+	}
+
+	if lookups.Load() != 1 {
+		t.Fatalf("model and siblings made %d index requests", lookups.Load())
+	}
+	hub.Close()
+	src.Offline = true
+	src.Cache = r.cache
+	if cached, err := src.ResolveSibling(t.Context(), resolved, "mmproj"); err != nil || cached != got {
+		t.Fatalf("offline projector: %q, %v", cached, err)
+	}
+	if _, err := src.ResolveSibling(t.Context(), strings.Replace(resolved, testRevision, strings.Repeat("a", 40), 1), "mmproj"); err == nil {
+		t.Fatal("paired a different model revision")
+	}
+	if err := os.Remove(got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.huggingFaceSibling(t.Context(), src, resolved, "mmproj"); err == nil {
+		t.Fatal("accepted missing offline projector")
 	}
 }

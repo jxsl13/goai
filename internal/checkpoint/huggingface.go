@@ -7,9 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"path"
-
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -183,13 +182,13 @@ func findQuant(candidates []string, quant string) string {
 	return ""
 }
 
-// ResolveSibling downloads the GGUF of a Hugging Face repository source that
+// ResolveSibling uses the model path returned by Resolve to download the GGUF that
 // pairs best with its model among the files whose names contain keyword, as
 // llama.cpp picks an mmproj for -hf: the deepest directory shared with the
 // model, then the exact quantization tag, then the closest quantization
 // width. It returns "" when the source names no repository or the
 // repository has no such file.
-func (s Source) ResolveSibling(ctx context.Context, keyword string) (string, error) {
+func (s Source) ResolveSibling(ctx context.Context, resolvedModel, keyword string) (string, error) {
 	if s.Repo == "" {
 		return "", nil
 	}
@@ -201,22 +200,27 @@ func (s Source) ResolveSibling(ctx context.Context, keyword string) (string, err
 		return "", err
 	}
 	defer done()
-	return r.huggingFaceSibling(ctx, s, keyword)
+	return r.huggingFaceSibling(ctx, s, resolvedModel, keyword)
 }
 
-func (r resolver) huggingFaceSibling(ctx context.Context, s Source, keyword string) (string, error) {
+func (r resolver) huggingFaceSibling(ctx context.Context, s Source, resolvedModel, keyword string) (string, error) {
 	repo, quant, err := splitRepo(s.Repo)
 	if err != nil {
 		return "", err
 	}
 	dir := filepath.Join(r.cache, "hf", filepath.FromSlash(repo))
-	index, err := r.readHFIndex(ctx, repo, filepath.Join(dir, "index.json"), s)
+	// Resolve already saved this index. A second hub lookup could pair the
+	// loaded model with a projector from a different revision.
+	index, err := r.readHFIndex(ctx, repo, filepath.Join(dir, "index.json"), Source{Offline: true})
 	if err != nil {
 		return "", err
 	}
 	model, err := pickModel(index.Files, s.File, quant)
 	if err != nil {
 		return "", err
+	}
+	if !modelPath(model) || filepath.Join(dir, index.Revision, filepath.FromSlash(model)) != filepath.Clean(resolvedModel) {
+		return "", fmt.Errorf("Hugging Face index no longer matches the resolved model snapshot")
 	}
 	file, ok := bestSibling(index.Files, model, keyword, quant)
 	if !ok {
@@ -238,6 +242,7 @@ var ggufTag = regexp.MustCompile(`(?i)[-.]([A-Z0-9_]+)$`)
 // quantBits is the first number of a GGUF file's quantization tag, as
 // llama.cpp reads it: Q4_K_M is 4, F16 and BF16 are 16.
 func quantBits(name string) int {
+	name = strings.ToLower(name)
 	prefix, ok := strings.CutSuffix(name, ".gguf")
 	if !ok {
 		return 0
@@ -268,6 +273,7 @@ func tagBits(tag string) int {
 // bestSibling is llama.cpp's find_best_sibling.
 func bestSibling(files []hfFile, model, keyword, tag string) (hfFile, bool) {
 	tag = strings.ToUpper(tag)
+	keyword = strings.ToLower(keyword)
 	modelBits := quantBits(model)
 	if tag != "" {
 		modelBits = tagBits(tag)
@@ -278,7 +284,7 @@ func bestSibling(files []hfFile, model, keyword, tag string) (hfFile, bool) {
 	var bestDepth, bestDiff int
 	var bestExact, found bool
 	for _, f := range files {
-		if !strings.HasSuffix(f.Name, ".gguf") || !strings.Contains(f.Name, keyword) {
+		if f.Name == model || !modelPath(f.Name) || !strings.Contains(strings.ToLower(path.Base(f.Name)), keyword) {
 			continue
 		}
 		dir := strings.Split(f.Name, "/")

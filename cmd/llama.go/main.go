@@ -267,7 +267,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
 				model.LoRA = cfg.lora
 				release = engine.close
-				projector, projectorErr := cfg.projectorPath(ctx, raw.Metadata)
+				projector, projectorErr := cfg.projectorPath(ctx, modelPath, raw.Metadata)
 				if projectorErr != nil {
 					engine.close(false)
 					return model, nil, props, projectorErr

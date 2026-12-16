@@ -211,7 +211,7 @@ func (b biasedSampler) SampleWithHistory(logits []float64, history []int) int {
 // projectorPath returns the vision projector to load: --mmproj, the
 // download of --mmproj-url, or, for a Qwen3.5 model from --hf-repo, the
 // repository's projector as llama-server's --mmproj-auto picks it.
-func (cfg settings) projectorPath(ctx context.Context, meta map[string]any) (string, error) {
+func (cfg settings) projectorPath(ctx context.Context, modelPath string, meta map[string]any) (string, error) {
 	switch {
 	case cfg.mmproj != "":
 		return cfg.mmproj, nil
@@ -228,8 +228,11 @@ func (cfg settings) projectorPath(ctx context.Context, meta map[string]any) (str
 	if arch, _ := meta["general.architecture"].(string); arch != "qwen35" && arch != "qwen35moe" {
 		return "", nil
 	}
-	path, err := cfg.modelSource.ResolveSibling(ctx, "mmproj")
+	path, err := cfg.modelSource.ResolveSibling(ctx, modelPath, "mmproj")
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		// As in llama-server, a missing projector leaves the server text-only.
 		fmt.Fprintf(os.Stderr, "llama.go: warning: serving text only; the repository's vision projector is unavailable: %v\n", err)
 		return "", nil

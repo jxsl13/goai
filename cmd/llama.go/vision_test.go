@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/jxsl13/goai/nlp/serve"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/jxsl13/goai/nlp/serve"
 )
 
 func TestMMProjSettings(t *testing.T) {
@@ -63,7 +67,7 @@ func TestProjectorPath(t *testing.T) {
 		{"no-mmproj", func() settings { s := settings{mmprojAuto: true, noMMProj: true}; s.modelSource.Repo = "o/m"; return s }(), qwen, ""},
 		{"other arch", func() settings { s := settings{mmprojAuto: true}; s.modelSource.Repo = "o/m"; return s }(), map[string]any{"general.architecture": "gemma3"}, ""},
 	} {
-		got, err := c.cfg.projectorPath(context.Background(), c.meta)
+		got, err := c.cfg.projectorPath(context.Background(), "model.gguf", c.meta)
 		if err != nil || got != c.want {
 			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
 		}
@@ -123,5 +127,31 @@ func TestImageAdmissionCancellation(t *testing.T) {
 	}
 	if len(e.slot) != 0 {
 		t.Fatal("failed admission kept the image slot")
+	}
+}
+
+func TestProjectorURLCache(t *testing.T) {
+	payload := "GGUF" + strings.Repeat("x", 20)
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("sent repository credentials to a projector URL")
+		}
+		io.WriteString(w, payload)
+	}))
+	defer host.Close()
+	cfg := settings{mmprojURL: host.URL + "/projector.gguf"}
+	cfg.modelSource.Cache = t.TempDir()
+	cfg.modelSource.Token = "test-token"
+	first, err := cfg.projectorPath(t.Context(), "model.gguf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(first); err != nil || string(got) != payload {
+		t.Fatalf("projector download: %v, %q", err, got)
+	}
+	host.Close()
+	cfg.modelSource.Offline = true
+	if cached, err := cfg.projectorPath(t.Context(), "model.gguf", nil); err != nil || cached != first {
+		t.Fatalf("offline projector: %q, %v", cached, err)
 	}
 }

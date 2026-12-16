@@ -925,7 +925,7 @@ func (cfg settings) validateNoAdapters() error {
 }
 
 func (cfg settings) validateCPUSettings() error {
-	if cfg.mmproj != "" {
+	if cfg.mmproj != "" || cfg.mmprojURL != "" {
 		return fmt.Errorf("llama.go: --mmproj needs Metal generation")
 	}
 	if cfg.contextShift {

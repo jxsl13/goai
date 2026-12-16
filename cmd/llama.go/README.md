@@ -312,12 +312,13 @@ runs it on the CPU. llama.go checks at startup that the projector fits the
 model.
 
 `--mmproj-url URL` (`-mmu`) downloads the projector into the model cache
-first. A Qwen3.5 model from `--hf-repo` brings its repository's projector
-along, as llama-server's `--mmproj-auto` does: the `mmproj` GGUF in the
-model's directory, preferring the exact quantization tag, then the closest
-width (`ggml-org/Qwen3.5-0.8B-GGUF:Q4_0` gets `mmproj-Qwen3.5-0.8B-Q8_0.gguf`).
-`--no-mmproj-auto` or `--no-mmproj` turns this off; a repository without a
-projector serves text only.
+first. With a Qwen3.5 model from `--hf-repo`, automatic selection uses
+the same repository revision as the model. It looks for an `mmproj`
+GGUF in the model's directory or its nearest matching ancestor, then
+prefers the requested quantization tag or the closest bit width.
+Use `--offline` to reuse the cached snapshot. If no matching projector
+is available, automatic mode serves text only. Use `--no-mmproj-auto`
+to skip automatic selection or `--no-mmproj` to disable vision.
 
 Image projection and generation run one request at a time on a separate
 Qwen3.5 sequence that shares the mapped weights. Text requests use the
