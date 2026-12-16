@@ -73,17 +73,11 @@ func (b *batchIteration) draftStep(dec gpudecode.BatchedLlama, draft *DraftModel
 		dec.Ctx()-r.pos-1, draft.Decoder.Ctx()-r.pos-1)
 	proposed := 0
 	if limit >= max(1, draft.Min) {
-		// A compatible draft vocabulary may have additional padding IDs.
-		// Never feed those IDs to the target verifier.
-		vocab := math.MaxInt
-		switch target := dec.(type) {
-		case *batchedMetalDecoder:
-			vocab = target.model.v
-		case *singleDecoder:
-			vocab = target.dec.v
-		}
+		// A compatible vocabulary may have up to 128 more padding IDs on
+		// either side. Never feed the target the draft's extra IDs, nor
+		// the draft the target's.
 		var err error
-		proposed, err = b.draftTokens(r, draft, limit, vocab)
+		proposed, err = b.draftTokens(r, draft, limit, decoderVocabulary(dec), decoderVocabulary(draft.Decoder))
 		if err != nil {
 			return err
 		}
@@ -115,9 +109,32 @@ func (b *batchIteration) draftStep(dec gpudecode.BatchedLlama, draft *DraftModel
 	return nil
 }
 
+// decoderVocabulary is the number of token IDs a decoder accepts, or
+// math.MaxInt when it does not say.
+func decoderVocabulary(dec gpudecode.BatchedLlama) int {
+	switch d := dec.(type) {
+	case *batchedMetalDecoder:
+		return d.model.v
+	case *singleDecoder:
+		return d.dec.v
+	}
+	return math.MaxInt
+}
+
 // draftTokens catches up the draft's KV and writes the current input
-// followed by its proposed successors into the verification window.
-func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel, limit, vocab int) (int, error) {
+// followed by its proposed successors into the verification window. It
+// drafts nothing while the history holds a token the draft vocabulary
+// lacks, so the request then decodes without drafts.
+func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel, limit, vocab, draftVocab int) (int, error) {
+	from := 0
+	if r.draftSeq != nil {
+		from = min(r.draftLen, r.pos)
+	}
+	for _, token := range r.history[from : r.pos+1] {
+		if uint(token) >= uint(draftVocab) {
+			return 0, nil
+		}
+	}
 	dd := draft.Decoder
 	if r.draftSeq == nil {
 		if r.draftSeq = dd.NewSequence(); r.draftSeq == nil {

@@ -88,6 +88,9 @@ func TestDraftVocabularyMatches(t *testing.T) {
 		"explicit false add_bos":        same(func(d map[string]any) { d["tokenizer.ggml.add_bos_token"] = false }),
 		"padded vocabulary":             same(func(d map[string]any) { d["tokenizer.ggml.tokens"] = append(tokens(10, "x"), "pad") }),
 		"control tokens below 5 differ": same(func(d map[string]any) { v := tokens(10, "x"); v[2] = "other"; d["tokenizer.ggml.tokens"] = v }),
+		// As llama.cpp, the target may have the padding: Qwen2.5-Coder 7B
+		// has 152064 IDs, its 0.5B draft 151936.
+		"target padded": same(func(d map[string]any) { d["tokenizer.ggml.tokens"] = tokens(9, "t") }),
 	} {
 		if err := draftVocabularyMatches(target, draft); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -98,11 +101,19 @@ func TestDraftVocabularyMatches(t *testing.T) {
 		"add_bos":    same(func(d map[string]any) { d["tokenizer.ggml.add_bos_token"] = true }),
 		"token text": same(func(d map[string]any) { d["tokenizer.ggml.tokens"] = tokens(10, "y") }),
 		"smaller":    same(func(d map[string]any) { d["tokenizer.ggml.tokens"] = tokens(9, "x") }),
+		"empty":      same(func(d map[string]any) { d["tokenizer.ggml.tokens"] = []any{} }),
 		"far larger": same(func(d map[string]any) { d["tokenizer.ggml.tokens"] = tokens(200, "x") }),
 	} {
 		if err := draftVocabularyMatches(target, draft); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	big := same(func(d map[string]any) { d["tokenizer.ggml.tokens"] = tokens(200, "x") })
+	if err := draftVocabularyMatches(big, same(func(d map[string]any) { d["tokenizer.ggml.tokens"] = tokens(72, "t") })); err != nil {
+		t.Errorf("draft 128 IDs smaller: %v", err)
+	}
+	if err := draftVocabularyMatches(big, same(func(d map[string]any) { d["tokenizer.ggml.tokens"] = tokens(71, "t") })); err == nil {
+		t.Error("accepted a draft 129 IDs smaller")
 	}
 	bos := same(func(d map[string]any) { d["tokenizer.ggml.add_bos_token"] = true })
 	if err := draftVocabularyMatches(bos, same(func(d map[string]any) {
