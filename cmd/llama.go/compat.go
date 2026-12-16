@@ -182,8 +182,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyCache, true, "slot-prompt-similarity", "sps"),
 	ign("reverse prompts only apply to interactive mode; send stop strings per request", true, "reverse-prompt", "r"),
 	ign(whyBatching, false, "cont-batching", "cb", "no-cont-batching", "nocb"),
-	rej(whyMultimod, true, "mmproj-url", "mmu"),
-	ign("llama.go loads a projector only when --mmproj names it", false, "mmproj-auto", "no-mmproj-auto"),
 	ign(whyMultimod, true, "mmproj-device", "mmdev"),
 	ign(whyMultimod, true, "image-min-tokens"),
 	ign(whyMultimod, true, "image-max-tokens"),
