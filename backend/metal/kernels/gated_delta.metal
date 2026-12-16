@@ -5,6 +5,7 @@ struct DeltaShape {
     uint tokens;
     uint keyHeads;
     uint valueHeads;
+    uint reset;
 };
 
 struct DeltaPreparation {
@@ -133,13 +134,14 @@ kernel void gated_delta128(device const float4 *query [[buffer(0)]],
     const uint row = gid.x / 4, lane = gid.x % 4;
     const uint head = row / 128, feature = row % 128;
     const uint keyHead = head % shape.keyHeads;
-    const uint2 slot = independentRows ? states[gid.y] : uint2(0, 1);
+    const uint slot = independentRows ? states[gid.y].x : 0;
+    const bool reset = independentRows ? states[gid.y].y == 0 : shape.reset != 0;
     const uint firstToken = independentRows ? gid.y : 0;
     const uint endToken = independentRows ? gid.y + 1 : shape.tokens;
-    const uint baseRow = slot.x * (shape.valueHeads * 128) + row;
+    const uint baseRow = slot * (shape.valueHeads * 128) + row;
     float4 state[8];
     for (uint i = 0; i < 8; i++) {
-        state[i] = slot.y == 0 ? float4(0.f) : parent[baseRow * 32 + lane + 4*i];
+        state[i] = reset ? float4(0.f) : parent[baseRow * 32 + lane + 4*i];
     }
     for (uint t = firstToken; t < endToken; t++) {
         const uint pos = t * shape.valueHeads + head;

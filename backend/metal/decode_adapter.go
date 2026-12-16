@@ -591,17 +591,17 @@ func (m decodeRecorder) GatedDeltaPair128(q, k, v, decay, beta, parent, first, n
 }
 
 func (m decodeRecorder) GatedDeltaSlot128(q, k, v, decay, beta, state, out gpudecode.Buffer,
-	tokens, keyHeads, valueHeads, slot, start int) error {
+	tokens, keyHeads, valueHeads, slot, start int, reset bool) error {
 	mem := decodeBuffer(state)
 	return m.r.recordGatedDelta128(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(decay),
-		decodeBuffer(beta), mem, nil, mem, decodeBuffer(out), start, tokens, keyHeads, valueHeads, nil, slot)
+		decodeBuffer(beta), mem, nil, mem, decodeBuffer(out), start, tokens, keyHeads, valueHeads, nil, slot, reset)
 }
 
 func (m decodeRecorder) BatchedGatedDelta128(q, k, v, decay, beta, state, out gpudecode.Buffer,
 	tokens, keyHeads, valueHeads int, states []uint32) error {
 	mem := decodeBuffer(state)
 	return m.r.recordGatedDelta128(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(decay),
-		decodeBuffer(beta), mem, nil, mem, decodeBuffer(out), 0, tokens, keyHeads, valueHeads, states, 0)
+		decodeBuffer(beta), mem, nil, mem, decodeBuffer(out), 0, tokens, keyHeads, valueHeads, states, 0, false)
 }
 
 // GatedDeltaOutputSiLU128 normalizes each 128-wide head of tokens rows and
