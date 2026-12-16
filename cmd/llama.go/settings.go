@@ -391,6 +391,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&jsonSchemaFile, "json-schema-file", "", "file with the default JSON schema")
 	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-simple, draft-mtp, or ngram-* (sets --speculative)")
 	fs.StringVar(&cfg.draft.path, "spec-draft-model", "", "draft model GGUF for --spec-type draft-simple (--speculative draft)")
+	fs.StringVar(&cfg.draft.repo, "spec-draft-hf", "", "Hugging Face draft model as owner/repository[:quant], downloaded like --hf-repo")
 	fs.IntVar(&cfg.draft.max, "spec-draft-n-max", 3, "most tokens to draft per step with --spec-draft-model")
 	fs.IntVar(&cfg.draft.min, "spec-draft-n-min", 0, "drop drafts shorter than this many tokens")
 	fs.Float64Var(&cfg.draft.pMin, "spec-draft-p-min", 0, "end a draft at a token less likely than this among the draft model's top 10")
@@ -500,6 +501,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"xtc-threshold", "", nil},
 		{"spec-type", "", nil},
 		{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
+		{"spec-draft-hf", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", []string{"hfd", "hfrd", "hf-repo-draft"}},
 		{"spec-draft-n-max", "LLAMA_ARG_SPEC_DRAFT_N_MAX", nil},
 		{"spec-draft-n-min", "LLAMA_ARG_SPEC_DRAFT_N_MIN", nil},
 		{"spec-draft-p-min", "LLAMA_ARG_SPEC_DRAFT_P_MIN", []string{"draft-p-min"}},
@@ -730,11 +732,20 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if err := cfg.draft.validate(cfg.speculative); err != nil {
 		return cfg, err
 	}
-	if cfg.draft.path != "" && cfg.speculative != gpu.SpeculativeDraft {
+	if cfg.draft.repo != "" {
+		if err := (checkpoint.Source{Repo: cfg.draft.repo}).Validate(); err != nil {
+			return cfg, fmt.Errorf("llama.go: --spec-draft-hf: %w", err)
+		}
+	}
+	if (cfg.draft.path != "" || cfg.draft.repo != "") && cfg.speculative != gpu.SpeculativeDraft {
 		// llama-server loads a draft model but drafts with it only under
 		// --spec-type draft-simple; llama.go does not load it at all.
-		cfg.compatNotes = append(cfg.compatNotes, "--spec-draft-model has no effect without --spec-type draft-simple")
-		cfg.draft.path = ""
+		option := "--spec-draft-model"
+		if cfg.draft.repo != "" {
+			option = "--spec-draft-hf"
+		}
+		cfg.compatNotes = append(cfg.compatNotes, option+" has no effect without --spec-type draft-simple")
+		cfg.draft.path, cfg.draft.repo = "", ""
 	}
 	cfg.planning.calibrate = calibrationMode(calibrate)
 	switch cfg.planning.calibrate {

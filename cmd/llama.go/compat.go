@@ -128,7 +128,6 @@ var llamaServerCompat = []compatFlag{
 	ign("llama.go samples on the host", false, "backend-sampling", "bs"),
 
 	// Speculative decoding with a separate draft model.
-	rej(whyDraft, true, "spec-draft-hf", "hfd", "hfrd", "hf-repo-draft"),
 	ign(whyDraftCPU, true, "spec-draft-threads", "td", "threads-draft"),
 	ign(whyDraftCPU, true, "spec-draft-threads-batch", "tbd", "threads-batch-draft"),
 	ign(whyDraftCPU, true, "spec-draft-cpu-mask", "Cd", "cpu-mask-draft"),

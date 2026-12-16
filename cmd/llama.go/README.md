@@ -143,6 +143,9 @@ Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-pred
 
 Use `--spec-type draft-simple -md FILE` or
 `--speculative draft --spec-draft-model FILE` for a separate Metal draft.
+`--spec-draft-hf owner/repo[:quant]` (`-hfd`) downloads the draft from
+Hugging Face like `--hf-repo`, for example
+`-hfd ggml-org/Qwen3-0.6B-GGUF:Q4_0` for a Qwen3-8B target.
 The draft must be an attention-only model with compatible token IDs.
 The planner reserves its weights, workspace and one KV slot alongside
 the target. A lone greedy request can propose up to `--spec-draft-n-max`

@@ -32,6 +32,7 @@ import (
 	_ "github.com/jxsl13/goai/backend/metal"
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/checkpoint"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/nlp/serve"
@@ -133,7 +134,14 @@ func run(ctx context.Context, cfg settings) error {
 		if cfg.embedding || cfg.planning.q8KV {
 			return fmt.Errorf("llama.go: separate drafts require batched Metal generation with f16 KV")
 		}
-		cfg.draftRaw, err = gguf.OpenRawModelShards(cfg.draft.path, nil, cfg.loadMode)
+		draftPath := cfg.draft.path
+		if cfg.draft.repo != "" {
+			source := checkpoint.Source{Repo: cfg.draft.repo, Token: cfg.modelSource.Token, Cache: cfg.modelSource.Cache, Offline: cfg.modelSource.Offline}
+			if draftPath, err = source.Resolve(ctx); err != nil {
+				return fmt.Errorf("llama.go: --spec-draft-hf: %w", err)
+			}
+		}
+		cfg.draftRaw, err = gguf.OpenRawModelShards(draftPath, nil, cfg.loadMode)
 		if err != nil {
 			return fmt.Errorf("llama.go: --spec-draft-model: %w", err)
 		}

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --spec-draft-hf` (`-hfd`, `--hf-repo-draft`, `LLAMA_ARG_SPEC_DRAFT_HF_REPO`) downloads the draft model from Hugging Face like `--hf-repo`, as llama-server does (#1877).
+
 - `llama.go --mmproj-url` (`-mmu`) downloads a vision projector into the model cache, and a Qwen3.5 model from `--hf-repo` downloads its repository's projector, as llama-server's `--mmproj-auto` picks it (`--no-mmproj-auto` turns it off); `checkpoint.Source.ResolveSibling` selects and fetches it (#1877).
 
 - `nlp/serve` chat replies to a prompt that ends with a closed, empty thinking block (Qwen's `enable_thinking: false`) start their content after the leading whitespace, and with `reasoning_format: none` carry the prompt's block, as llama-server does (#1877).
