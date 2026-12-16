@@ -280,3 +280,33 @@ func (m decodeRecorder) RowAxpy(dst, src, weights gpudecode.Buffer, rows, cols i
 	}
 	return nil
 }
+
+// SharedExpertAdd projects the gate, applies sigmoid and adds the weighted update.
+func (m decodeRecorder) SharedExpertAdd(input, gate, update, residual gpudecode.Buffer, rows, width int) (bool, error) {
+	// At 32 rows the regular gate already uses the matrix-unit path.
+	if rows < 1 || rows >= 32 || width != 2048 {
+		return false, nil
+	}
+	if m.r == nil || m.r.handle == nil {
+		return false, fmt.Errorf("metal: missing shared expert recorder")
+	}
+	buffers := [...]gpudecode.Buffer{input, gate, update, residual}
+	sizes := [...]int{rows * width, width, rows * width, rows * width}
+	var handles [len(buffers)]unsafe.Pointer
+	for i, buf := range buffers {
+		b, ok := buf.(*DeviceBuffer)
+		if !ok || b == nil || b.handle == nil || b.bytes != 4 || b.n < sizes[i] {
+			return false, fmt.Errorf("metal: invalid shared expert buffers")
+		}
+		handles[i] = b.handle
+	}
+	if handles[3] == handles[1] {
+		return false, fmt.Errorf("metal: shared expert residual aliases gate weights")
+	}
+	used := C.mtl_record_shared_expert(m.r.handle, handles[0], handles[1], handles[2], handles[3], C.int(rows)) != 0
+	runtime.KeepAlive(buffers)
+	if used {
+		m.r.takeBarrier()
+	}
+	return used, nil
+}

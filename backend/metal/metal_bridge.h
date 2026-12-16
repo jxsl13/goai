@@ -18,6 +18,7 @@ int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, 
                     int rows, int tilesCount, int dim, int hidden, int topK, size_t workingSet);
 void mtl_set_resident_moe_source(const char *source, size_t length);
 int mtl_resident_moe_available(int gateType, int downType, int hidden);
+int mtl_record_shared_expert(void *rec, void *input, void *gate, void *update, void *dst, int rows);
 int mtl_recorder_moe_row_axpy(void *rec, void *dst, void *src, void *weights, int rows, int cols, int barrierBefore);
 int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *biasH,
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,

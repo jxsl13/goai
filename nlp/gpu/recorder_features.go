@@ -50,6 +50,10 @@ type expertMixRecorder interface {
 	rowAxpyRecorder
 }
 
+type sharedExpertRecorder interface {
+	SharedExpertAdd(input, gate, update, residual buffer, rows, width int) (bool, error)
+}
+
 type rowAxpyRecorder interface {
 	RowAxpy(dst, src, weights buffer, rows, cols int) error
 }

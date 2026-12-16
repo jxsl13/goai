@@ -2661,3 +2661,66 @@ matched. Median wall times including prefill were 1.982 s on the baseline,
 one slot and a 512-token context. GoAI used `--calibrate off`,
 `--speculative off` and `--fit-target 1024`. An earlier baseline startup
 failed its RAM check. The comparison ran once free memory recovered.
+
+### Shared expert gating on M2 Pro (#1928)
+
+Qwen3.6-35B-A3B UD-Q4_K_M applies a sigmoid gate to a shared
+expert at each of its 40 layers. At `b06dc4b8a`, each gate used
+a single-column MPS matrix multiply followed by a sigmoid and a
+weighted residual add. Those 40 MPS calls were absent from the
+per-kernel timestamp table. A single recorded Metal operation now
+handles the three steps for width 2,048 and batches of 1–31 rows
+on M2 Pro. The fallback covers other devices and shapes.
+
+A parallel reduction changed logits near expert routing boundaries.
+The retained kernel stages the input and weights in parallel, then
+accumulates the dot product in input order. All float32 logits
+matched the baseline for 16 fixed-input steps at each of 1, 2, 4
+and 8 active streams (240 prediction rows total).
+
+On Go 1.27.5, three alternating process pairs used one slot, a 256-token
+paged pool and the prompt “The capital of France is”. We timed 64
+decode steps after the first prediction on the second generation in
+each process. All 65 token IDs matched. Median decode rate rose from
+35.45 to 50.93 tokens/s (+43.7%).
+
+Two additional process pairs reserved 31 slots and ran 16 fixed-input
+steps at each width in increasing order. The table averages the rates
+from the median of the last 11 steps per process. All selected token
+IDs matched at each width.
+
+| Active streams | Baseline tokens/s | Fused tokens/s |
+| ---: | ---: | ---: |
+| 1 | 36.3 | 50.5 |
+| 2 | 47.8 | 74.4 |
+| 4 | 60.6 | 107.6 |
+| 8 | 72.5 | 146.1 |
+| 16 | 96.7 | 151.0 |
+| 31 | 132.0 | 180.4 |
+
+For the localhost comparison we used the same files, one slot,
+512 context tokens, greedy sampling and no prompt cache. GoAI used
+`--calibrate off --fit-target 1024 --speculative off`. Each arm
+served three requests in each of two processes, reversing the
+order on the second pass. Median time including prefill and 65
+output tokens fell from 1.898 to 1.322 seconds. The macOS ARM64
+build of [llama.cpp b13361](https://github.com/ggml-org/llama.cpp/releases/tag/b13361)
+(`96ffc6887`) took 1.562 seconds. All 18 responses matched.
+
+For eight simultaneous requests we used eight slots and a 4,096-token
+context budget. Each request asked for the capital of a different
+country with five prompt tokens and 64 greedy outputs, ignoring EOS.
+There were three bursts per process, again with two launches per arm
+and reversed order. All 144 requests completed.
+
+| Server | Median burst duration | Median output tokens/s |
+| --- | ---: | ---: |
+| GoAI baseline | 7.481 s | 68.44 |
+| GoAI fused | 3.839 s | 133.36 |
+| llama-server b13361 | 5.601 s | 91.43 |
+
+Of 48 paired GoAI replies, 46 matched byte for byte. Both differences
+were on the China prompt. Both GoAI builds produced the same two
+variants across repetitions. llama-server matched 37 of the 48
+baseline replies. The burst comparison measures throughput under
+variable batching. The fixed-input checks above isolate numerical parity.
