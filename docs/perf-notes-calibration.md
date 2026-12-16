@@ -4101,3 +4101,37 @@ ITL of 77.12 ms. All three runs reused 6,079 tokens and agreed on all
 64 response hashes. Each matched 59 of 64 from the older #2193 run.
 This is 87.72% of the historical 215.72 tokens/s tuned reference.
 The 95% concurrency target remains open.
+
+### Paired input tiles for mapped Q4_K and Q6_K (#1928)
+
+For 9–16 token rows, the Metal packer now places two adjacent input
+tiles in one 16-byte vector per lane. The projection loads that vector
+once and consumes its halves in the original order. Scratch size and
+float32 accumulation order stay unchanged.
+
+Compare `edbc8f469` and this change on the M2 Pro with Go 1.27.5 and
+the Qwen3.5-9B Q4_K_M checkpoint above. Each run used 24 slots, 512
+tokens per slot and 8,192 shared KV tokens. After distinct 32-token
+prompts per stream and eight warmup steps, time 32 greedy decode
+steps. Each sweep (16/17/24 and 9/12/16) ran twice in opposite process
+orders. The table shows mean aggregate output tokens/s. All 12 paired
+hashes of generated IDs and final float32 logits matched.
+
+| Streams | Before | Revised |
+| ---: | ---: | ---: |
+| 9 | 124.70 | 126.72 |
+| 12 | 162.38 | 164.90 |
+| 16 | 209.36 | 211.92 |
+| 17 | 170.75 | 170.45 |
+| 24 | 227.28 | 228.83 |
+
+All four 16-stream pairs improved, by 0.59–2.01%. At 17 and 24
+streams the projection uses its original three-tile layout.
+
+Repeating the 64-client short trace above with Transformers 5.27.1,
+both fresh launches selected 16 slots and 31 mixed prompt rows.
+The revised build ran first. Output rose from 189.21 to 191.58
+tokens/s and median per-stream ITL fell from 77.14 to 76.08 ms.
+Both runs reused 6,079 prompt tokens and all 64 response hashes
+matched. This single pair reached 88.81% of the historical fixed-64
+reference, still below the 95% target.
