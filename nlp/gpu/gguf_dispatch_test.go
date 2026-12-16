@@ -20,9 +20,9 @@ func TestGGUFDispatchUnknownArchitecture(t *testing.T) {
 		families []string
 	}{
 		{backend.Metal, func(r *gguf.RawFileHandle, n int) (*Decoder, error) { return NewMetalFromGGUF(r, n) },
-			[]string{"deepseek2", "gemma3", "gemma4", "gpt-oss", "granite", "hunyuan-dense", "inkling2_loop", "k2-horizon", "lfm2", "lfm2moe", "lfm3", "llama", "mixtral", "nemotron_h_moe", "paddleocr", "phi3", "qwen2", "qwen2moe", "qwen3", "qwen35", "qwen35moe", "qwen3moe", "spark2_5"}},
-		{backend.CUDA, NewCUDAFromGGUF, []string{"granite", "llama", "paddleocr", "phi3", "qwen2", "qwen3"}},
-		{backend.Vulkan, NewVulkanFromGGUF, []string{"granite", "llama", "paddleocr", "phi3", "qwen2", "qwen3", "qwen35"}},
+			[]string{"deepseek2", "gemma3", "gemma4", "gpt-oss", "granite", "hunyuan-dense", "inkling2_loop", "k2-horizon", "lfm2", "lfm2moe", "lfm3", "llama", "mixtral", "nemotron_h_moe", "paddleocr", "phi3", "qwen2", "qwen2moe", "qwen3", "qwen35", "qwen35moe", "qwen3moe", "qwen3vl", "spark2_5"}},
+		{backend.CUDA, NewCUDAFromGGUF, []string{"granite", "llama", "paddleocr", "phi3", "qwen2", "qwen3", "qwen3vl"}},
+		{backend.Vulkan, NewVulkanFromGGUF, []string{"granite", "llama", "paddleocr", "phi3", "qwen2", "qwen3", "qwen35", "qwen3vl"}},
 	} {
 		t.Run(string(tc.backend), func(t *testing.T) {
 			if _, err := tc.load(raw, 0); err == nil || !strings.Contains(err.Error(), `architecture "unrecognized"`) ||

@@ -5,19 +5,20 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/mmproj"
 	"github.com/jxsl13/goai/tensor"
 )
 
 func (m *QwenVisionProjector) forward(ctx *backend.Context, patches *tensor.Tensor, coords []image.Point, grid image.Point) (*tensor.Tensor, error) {
-	a, err := m.patches[0].forward(ctx, patches)
+	a, err := m.patches[0].Forward(ctx, patches)
 	if err != nil {
 		return nil, err
 	}
-	b, err := m.patches[1].forward(ctx, patches)
+	b, err := m.patches[1].Forward(ctx, patches)
 	if err != nil {
 		return nil, err
 	}
-	x, err := visionOp(ctx, backend.OpAdd, nil, a, b)
+	x, err := mmproj.Op(ctx, backend.OpAdd, nil, a, b)
 	if err != nil {
 		return nil, err
 	}
@@ -29,7 +30,7 @@ func (m *QwenVisionProjector) forward(ctx *backend.Context, patches *tensor.Tens
 		}
 	}
 	rotary := qwenVisionRotary(coords, m.cfg.width/m.cfg.heads)
-	x, err = m.encoder.forward(ctx, m.raw, x, rotary, m.cfg.heads, m.cfg.hidden)
+	x, err = m.encoder.Forward(ctx, m.raw, x, rotary, m.cfg.heads, m.cfg.hidden)
 	if err != nil {
 		return nil, err
 	}
@@ -41,12 +42,12 @@ func (m *QwenVisionProjector) forward(ctx *backend.Context, patches *tensor.Tens
 	if err != nil {
 		return nil, err
 	}
-	features, err := m.mergeUp.forward(ctx, tiles)
+	features, err := m.mergeUp.Forward(ctx, tiles)
 	if err != nil {
 		return nil, err
 	}
-	visionGELU(features.Storage().F32())
-	return m.mergeOut.forward(ctx, features)
+	mmproj.GELU(features.Storage().F32(), false)
+	return m.mergeOut.Forward(ctx, features)
 }
 
 func addQwenPosition(dst, position []float32, coords []image.Point, grid image.Point, size, width int) {
@@ -88,22 +89,4 @@ func qwenVisionRotary(coords []image.Point, headDim int) []float32 {
 		}
 	}
 	return table
-}
-
-func rotateQwenVision(query, key, table []float32, heads, dim int) {
-	half := dim / 2
-	width := heads * dim
-	for row := range len(table) / dim {
-		angles := table[row*dim:][:dim]
-		for h := range heads {
-			off := row*width + h*dim
-			q, k := query[off:][:dim], key[off:][:dim]
-			for i := range half {
-				cos, sin := angles[2*i], angles[2*i+1]
-				qa, qb, ka, kb := q[i], q[i+half], k[i], k[i+half]
-				q[i], q[i+half] = qa*cos-qb*sin, qa*sin+qb*cos
-				k[i], k[i+half] = ka*cos-kb*sin, ka*sin+kb*cos
-			}
-		}
-	}
 }

@@ -103,7 +103,7 @@ func GeneratePaddleOCRImage(d *Decoder, prefix, suffix []int, projected *tensor.
 	mropeAngles(angles, d.invHost, d.mropeSections, float64(d.posDiv), func(tile int) [3]int {
 		return [3]int{start, start + tile/grid.X, start + tile%grid.X}
 	})
-	tileStage := prefillResult{image: data.Storage().F32()[data.Offset():][:tiles*d.d], visionAngles: angles}
+	tileStage := prefillResult{embeddings: data.Storage().F32()[data.Offset():][:tiles*d.d], visionAngles: angles}
 	if err := d.runPrefillChunk(nil, start, true, len(suffix) > 0, tileStage); err != nil {
 		return nil, err
 	}

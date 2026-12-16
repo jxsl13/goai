@@ -137,6 +137,12 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 	if err != nil {
 		return nil, err
 	}
+	return m.hiddenFromEmbeddings(ctx, x, captureKV)
+}
+
+func (m *QuantLlama) hiddenFromEmbeddings(ctx *backend.Context, x *tensor.Tensor, captureKV func(int, *tensor.Tensor, *tensor.Tensor)) (*tensor.Tensor, error) {
+	cfg, seq := m.Config, x.Shape()[0]
+	var err error
 	// Granite scalars (no-ops for Llama/Qwen/Phi/Gemma where they are 0/1, so this
 	// path stays byte-identical for every non-Granite quantized model): the
 	// inputs_embeds multiplier, the attention_multiplier replacing 1/√headDim, the

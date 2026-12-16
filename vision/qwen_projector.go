@@ -9,6 +9,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/mmproj"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -27,11 +28,11 @@ type QwenVisionProjector struct {
 	mu                sync.RWMutex
 	raw               *gguf.RawFileHandle
 	cfg               qwenVisionGeometry
-	patches           [2]visionLinear
+	patches           [2]mmproj.Linear
 	position          *tensor.Tensor
 	preNorm, postNorm *nn.LayerNorm
-	encoder           visionEncoder
-	mergeUp, mergeOut visionLinear
+	encoder           mmproj.Encoder
+	mergeUp, mergeOut mmproj.Linear
 	weights           []*nn.QuantLinear
 }
 
@@ -57,7 +58,7 @@ func (m *QwenVisionProjector) Close() error {
 	if m.raw == nil {
 		return nil
 	}
-	err := m.encoder.close()
+	err := m.encoder.Close()
 	for _, w := range m.weights {
 		err = errors.Join(err, w.Close())
 	}
@@ -145,50 +146,9 @@ func (m *QwenVisionProjector) load() error {
 		}
 	}
 
-	dense := func(name string, shape tensor.Shape) *tensor.Tensor {
-		if err != nil {
-			return nil
-		}
-		q := m.raw.Tensors[name]
-		if !q.Shape.Equal(shape) {
-			err = fmt.Errorf("vision: %s has shape %v, want %v", name, q.Shape, shape)
-			return nil
-		}
-		var t *tensor.Tensor
-		t, err = q.Dequantize()
-		return t
-	}
-	loadLinear := func(name, biasName string, shape tensor.Shape) visionLinear {
-		if err != nil {
-			return visionLinear{}
-		}
-		q := m.raw.Tensors[name]
-		if !q.Shape.Equal(shape) {
-			err = fmt.Errorf("vision: %s has shape %v, want %v", name, q.Shape, shape)
-			return visionLinear{}
-		}
-		in, out := 1, shape[0]
-		for _, width := range shape[1:] {
-			in *= width
-		}
-		q.Shape = tensor.Shape{out, in}
-		var weight *nn.QuantLinear
-		if pages, off, mapped := m.raw.MappedTensorPages(name); mapped {
-			weight, err = nn.NewMappedQuantLinear(q, pages, off)
-		} else if err = q.GatherRowsF32(nil, nil); err == nil {
-			weight = &nn.QuantLinear{Weight: q.Data, QT: gguf.QuantType(q.GGType), In: in, Out: out}
-		}
-		if err != nil {
-			return visionLinear{}
-		}
-		m.weights = append(m.weights, weight)
-		var bias *tensor.Tensor
-		if biasName != "" {
-			bias = dense(biasName, tensor.Shape{out})
-		}
-		return visionLinear{name, weight, bias}
-	}
-	linear := func(prefix string, in, out int) visionLinear {
+	w := mmproj.Tensors{Raw: m.raw}
+	dense, loadLinear := w.Dense, w.Linear
+	linear := func(prefix string, in, out int) mmproj.Linear {
 		return loadLinear(prefix+".weight", prefix+".bias", tensor.Shape{out, in})
 	}
 	norm := func(prefix string) *nn.LayerNorm {
@@ -196,7 +156,7 @@ func (m *QwenVisionProjector) load() error {
 			Beta: dense(prefix+".bias", tensor.Shape{cfg.width}), Eps: cfg.eps}
 	}
 	patchShape := tensor.Shape{cfg.width, 3, cfg.patch, cfg.patch}
-	m.patches = [2]visionLinear{
+	m.patches = [2]mmproj.Linear{
 		loadLinear("v.patch_embd.weight", "", patchShape),
 		loadLinear("v.patch_embd.weight.1", "v.patch_embd.bias", patchShape),
 	}
@@ -205,16 +165,17 @@ func (m *QwenVisionProjector) load() error {
 		m.preNorm = norm("v.pre_ln")
 	}
 	m.postNorm = norm("v.post_ln")
-	m.encoder.blocks = make([]visionBlock, layers)
-	for i := range m.encoder.blocks {
+	m.encoder.Blocks = make([]mmproj.Block, layers)
+	for i := range m.encoder.Blocks {
 		p := fmt.Sprintf("v.blk.%d.", i)
-		m.encoder.blocks[i] = visionBlock{attnNorm: norm(p + "ln1"), ffnNorm: norm(p + "ln2"),
-			qkv: linear(p+"attn_qkv", cfg.width, 3*cfg.width), out: linear(p+"attn_out", cfg.width, cfg.width),
-			up: linear(p+"ffn_up", cfg.width, cfg.hidden), down: linear(p+"ffn_down", cfg.hidden, cfg.width)}
+		m.encoder.Blocks[i] = mmproj.Block{AttnNorm: norm(p + "ln1"), FFNNorm: norm(p + "ln2"),
+			QKV: linear(p+"attn_qkv", cfg.width, 3*cfg.width), Out: linear(p+"attn_out", cfg.width, cfg.width),
+			Up: linear(p+"ffn_up", cfg.width, cfg.hidden), Down: linear(p+"ffn_down", cfg.hidden, cfg.width)}
 	}
 	m.mergeUp = linear("mm.0", 4*cfg.width, 4*cfg.width)
 	m.mergeOut = linear("mm.2", 4*cfg.width, cfg.output)
-	return err
+	m.weights = w.Weights
+	return w.Err
 }
 
 // Project encodes one RGB still image. Rows of the F32 result are ordered

@@ -286,3 +286,29 @@ func TestQuantLlamaOwnedDecoder(t *testing.T) {
 		t.Fatal("decoder outputs or sequence state were shared")
 	}
 }
+
+func TestQuantLlamaGenerateWithEmbeddings(t *testing.T) {
+	q := tinyQuantLlama(t)
+	defer q.Close()
+	tokens := []int{1, 2, 3, 4, 5}
+	want, err := q.Generate(tokens, 6, nlp.Greedy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, span := range [][2]int{{0, 5}, {1, 4}, {4, 5}, {0, 1}} {
+		lo, hi := span[0], span[1]
+		rows, err := q.TokEmb.Slice(0, lo+1, hi+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := q.GenerateWithEmbeddings(tokens[:lo], tokens[hi:], rows, 6, nil)
+		if err != nil || !slices.Equal(got, want[len(tokens):]) {
+			t.Fatalf("span %v: got %v, %v; want %v", span, got, err, want[len(tokens):])
+		}
+	}
+	for _, bad := range []*tensor.Tensor{nil, tensor.New(tensor.F32, tensor.Shape{2, 13}), tensor.New(tensor.F32, tensor.Shape{16, 32})} {
+		if _, err := q.GenerateWithEmbeddings(tokens, nil, bad, 1, nil); err == nil {
+			t.Fatal("accepted invalid embedding span")
+		}
+	}
+}

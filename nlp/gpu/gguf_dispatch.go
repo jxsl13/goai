@@ -182,6 +182,7 @@ var denseGPUDecoders = map[string]func(map[string]any, map[string]gguf.QuantTens
 	"phi3":      nlp.QuantPhi3FromGGUF,
 	"qwen2":     nlp.QuantQwen2FromGGUF,
 	"qwen3":     nlp.QuantQwen3FromGGUF,
+	"qwen3vl":   nlp.QuantQwen3ASRFromGGUF,
 }
 
 var vulkanGGUFDecoders = func() map[string]ggufDecoder {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/mmproj"
 	"github.com/jxsl13/goai/internal/spatialpad"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -32,11 +33,11 @@ type PaddleOCRProjector struct {
 	raw                 *gguf.RawFileHandle
 	cfg                 qwenVisionGeometry
 	side                int // the position table is side × side
-	patch               visionLinear
+	patch               mmproj.Linear
 	position            *tensor.Tensor
 	postNorm, inputNorm *nn.LayerNorm
-	blocks              []visionBlock
-	mergeUp, mergeOut   visionLinear
+	blocks              []mmproj.Block
+	mergeUp, mergeOut   mmproj.Linear
 	weights             []*nn.QuantLinear
 }
 
@@ -138,48 +139,9 @@ func (m *PaddleOCRProjector) load() error {
 		return fmt.Errorf("vision: PaddleOCR position table of %d rows is not square", positions.Shape[0])
 	}
 
-	dense := func(name string, shape tensor.Shape) *tensor.Tensor {
-		if err != nil {
-			return nil
-		}
-		q, ok := m.raw.Tensors[name]
-		if !ok || !q.Shape.Equal(shape) {
-			err = fmt.Errorf("vision: %s has shape %v, want %v", name, q.Shape, shape)
-			return nil
-		}
-		var t *tensor.Tensor
-		if t, err = q.Dequantize(); err == nil && t.Dtype() != tensor.F32 {
-			t = t.Cast(tensor.F32).Contiguous()
-		}
-		return t
-	}
-	loadLinear := func(name, biasName string, shape tensor.Shape) visionLinear {
-		if err != nil {
-			return visionLinear{}
-		}
-		q, ok := m.raw.Tensors[name]
-		if !ok || !q.Shape.Equal(shape) {
-			err = fmt.Errorf("vision: %s has shape %v, want %v", name, q.Shape, shape)
-			return visionLinear{}
-		}
-		in, out := 1, shape[0]
-		for _, width := range shape[1:] {
-			in *= width
-		}
-		q.Shape = tensor.Shape{out, in}
-		var weight *nn.QuantLinear
-		if pages, off, mapped := m.raw.MappedTensorPages(name); mapped {
-			weight, err = nn.NewMappedQuantLinear(q, pages, off)
-		} else if err = q.GatherRowsF32(nil, nil); err == nil {
-			weight = &nn.QuantLinear{Weight: q.Data, QT: gguf.QuantType(q.GGType), In: in, Out: out}
-		}
-		if err != nil {
-			return visionLinear{}
-		}
-		m.weights = append(m.weights, weight)
-		return visionLinear{name, weight, dense(biasName, tensor.Shape{out})}
-	}
-	linear := func(prefix string, in, out int) visionLinear {
+	w := mmproj.Tensors{Raw: m.raw}
+	dense, loadLinear := w.Dense, w.Linear
+	linear := func(prefix string, in, out int) mmproj.Linear {
 		return loadLinear(prefix+".weight", prefix+".bias", tensor.Shape{out, in})
 	}
 	norm := func(prefix string, width int, eps float64) *nn.LayerNorm {
@@ -190,17 +152,18 @@ func (m *PaddleOCRProjector) load() error {
 	m.position = dense("v.position_embd.weight", tensor.Shape{m.side * m.side, cfg.width})
 	m.postNorm = norm("v.post_ln", cfg.width, cfg.eps)
 	m.inputNorm = norm("mm.input_norm", cfg.width, paddleOCRProjectorNormEps)
-	m.blocks = make([]visionBlock, layers)
+	m.blocks = make([]mmproj.Block, layers)
 	for i := range m.blocks {
 		p := fmt.Sprintf("v.blk.%d.", i)
-		m.blocks[i] = visionBlock{attnNorm: norm(p+"ln1", cfg.width, cfg.eps), ffnNorm: norm(p+"ln2", cfg.width, cfg.eps),
-			q: linear(p+"attn_q", cfg.width, cfg.width), k: linear(p+"attn_k", cfg.width, cfg.width),
-			v: linear(p+"attn_v", cfg.width, cfg.width), out: linear(p+"attn_out", cfg.width, cfg.width),
-			up: linear(p+"ffn_up", cfg.width, cfg.hidden), down: linear(p+"ffn_down", cfg.hidden, cfg.width)}
+		m.blocks[i] = mmproj.Block{AttnNorm: norm(p+"ln1", cfg.width, cfg.eps), FFNNorm: norm(p+"ln2", cfg.width, cfg.eps),
+			Q: linear(p+"attn_q", cfg.width, cfg.width), K: linear(p+"attn_k", cfg.width, cfg.width),
+			V: linear(p+"attn_v", cfg.width, cfg.width), Out: linear(p+"attn_out", cfg.width, cfg.width),
+			Up: linear(p+"ffn_up", cfg.width, cfg.hidden), Down: linear(p+"ffn_down", cfg.hidden, cfg.width)}
 	}
 	m.mergeUp = linear("mm.1", 4*cfg.width, 4*cfg.width)
 	m.mergeOut = linear("mm.2", 4*cfg.width, cfg.output)
-	return err
+	m.weights = w.Weights
+	return w.Err
 }
 
 // OutputWidth is the width of each projected row, the language model's
@@ -250,7 +213,7 @@ func (m *PaddleOCRProjector) projectRGB(ctx *backend.Context, rgb []uint8, size 
 }
 
 func (m *PaddleOCRProjector) forward(ctx *backend.Context, patches *tensor.Tensor, coords []image.Point, grid image.Point) (*tensor.Tensor, error) {
-	x, err := m.patch.forward(ctx, patches)
+	x, err := m.patch.Forward(ctx, patches)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +223,7 @@ func (m *PaddleOCRProjector) forward(ctx *backend.Context, patches *tensor.Tenso
 	}
 	rotary := qwenVisionRotary(coords, m.cfg.width/m.cfg.heads)
 	for i, layer := range m.blocks {
-		if x, err = layer.forward(ctx, x, rotary, m.cfg.heads); err != nil {
+		if x, err = layer.Forward(ctx, x, rotary, m.cfg.heads); err != nil {
 			return nil, fmt.Errorf("vision: PaddleOCR encoder block %d: %w", i, err)
 		}
 	}
@@ -274,14 +237,14 @@ func (m *PaddleOCRProjector) forward(ctx *backend.Context, patches *tensor.Tenso
 	if err != nil {
 		return nil, err
 	}
-	features, err := m.mergeUp.forward(ctx, tiles)
+	features, err := m.mergeUp.Forward(ctx, tiles)
 	if err != nil {
 		return nil, err
 	}
-	if features, err = visionOp(ctx, backend.OpGELU, nil, features); err != nil {
+	if features, err = mmproj.Op(ctx, backend.OpGELU, nil, features); err != nil {
 		return nil, err
 	}
-	return m.mergeOut.forward(ctx, features)
+	return m.mergeOut.Forward(ctx, features)
 }
 
 // addPaddleOCRPosition adds the side × side position table, bilinearly
