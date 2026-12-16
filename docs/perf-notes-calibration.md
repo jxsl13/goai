@@ -2923,3 +2923,39 @@ reproduced its own results. Three prompts per pass differed between
 llama-server and GoAI. The 17-stream decode step still averaged about
 101 ms at the median rate, above the 100 ms balanced admission limit.
 These fixed-width runs do not establish automatic admission performance.
+
+## Reusing Q6_K high bits and specializing the Q8_0 gate (#1928)
+
+Compared with `0c252024a` on M2 Pro, the mapped three-tile Q6_K
+projection now reads each high-bit word once for four bands. The
+Q8_0 gate uses a compile-time block count for its existing 4,096-input
+dispatch. The 2,048- and 8,192-input checks exercise the fallback.
+In two opposite-order pairs of 17-row gate measurements, the median
+of 13 passes over 48 projections fell from 45.60 to 38.36 µs and
+from 50.63 to 40.94 µs per projection. All output hashes matched at
+16, 17, 24 and 32 rows.
+
+Changing DeltaNet threadgroup size from 64 to 32, 128 or 256 threads
+changed 17-row timing by less than 1%. A partially unrolled Q4_K loop
+reduced 16-stream decode from 206.68 to 186.72 tok/s despite a faster
+isolated projection. Both experiments were dropped.
+
+We repeated the three-tile decode protocol above on Qwen3.5-9B-Q4_K_M
+with Go 1.27.5, reversing order in the middle process pair. All nine
+paired token and final logit hashes matched.
+
+| Active streams | Baseline tok/s | Revised tok/s | Median paired change |
+| ---: | ---: | ---: | ---: |
+| 16 | 206.68 | 207.05 | +0.42% |
+| 17 | 168.02 | 169.76 | +0.98% |
+| 24 | 224.99 | 227.13 | +0.95% |
+
+At 17 streams the median rate corresponds to 100.14 ms per step.
+The balanced 100 ms limit remains unchanged. The two HTTP passes
+used the preceding replay protocol with 17 fixed clients and slots
+and 8,704 total context tokens. GoAI rose from 163.39 to 164.10 tok/s
+and from 160.77 to 161.16 tok/s. The run-to-run spread exceeded the
+gain. [llama-server b13368](https://github.com/ggml-org/llama.cpp/releases/tag/b13368)
+(`7b923e60a`, macOS arm64) delivered 99.47 and 99.55 tok/s. All 34
+GoAI response hashes matched the baseline. Two responses per pass
+differed between GoAI and llama-server.

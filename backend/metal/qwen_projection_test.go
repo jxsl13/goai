@@ -63,7 +63,14 @@ func TestQwenNarrowQ8Gate(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro profiling")
 	}
-	const k, n = 4096, 64
+	for _, k := range []int{2048, 4096, 8192} {
+		testQwenGateWidth(t, k)
+	}
+}
+
+func testQwenGateWidth(t *testing.T, k int) {
+	t.Helper()
+	const n = 64
 	w := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range w.Storage().F32() {
 		w.Storage().F32()[i] = float32(math.Sin(float64(i)*.031)) / 16
@@ -81,12 +88,17 @@ func TestQwenNarrowQ8Gate(t *testing.T) {
 	for i := range input {
 		input[i] = float32(math.Cos(float64(i)*.017)) / 8
 	}
+	// Only the 4096-channel shape can use the fixed block count.
+	label := "convert.f16_to_f32"
+	if k == 4096 {
+		label = "qmatmul.q8_0.matrix"
+	}
 	for rows := 16; rows <= 32; rows++ {
-		got := projectQwenRows(t, weight, input, rows, n, true, "qmatmul.q8_0.matrix")
+		got := projectQwenRows(t, weight, input, rows, n, true, label)
 		want := projectQwenRows(t, weight, input, rows, n, false, "")
 		for i, v := range got {
 			if v != want[i] {
-				t.Fatalf("rows=%d element=%d direct=%g expanded=%g", rows, i, v, want[i])
+				t.Fatalf("inputs=%d rows=%d element=%d direct=%g expanded=%g", k, rows, i, v, want[i])
 			}
 		}
 	}
