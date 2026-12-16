@@ -740,7 +740,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if (cfg.draft.path != "" || cfg.draft.repo != "") && cfg.speculative != gpu.SpeculativeDraft {
 		// llama-server loads a draft model but drafts with it only under
 		// --spec-type draft-simple; llama.go does not load it at all.
-		cfg.compatNotes = append(cfg.compatNotes, "--spec-draft-model has no effect without --spec-type draft-simple")
+		option := "--spec-draft-model"
+		if cfg.draft.repo != "" {
+			option = "--spec-draft-hf"
+		}
+		cfg.compatNotes = append(cfg.compatNotes, option+" has no effect without --spec-type draft-simple")
 		cfg.draft.path, cfg.draft.repo = "", ""
 	}
 	cfg.planning.calibrate = calibrationMode(calibrate)

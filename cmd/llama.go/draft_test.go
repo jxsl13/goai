@@ -35,7 +35,13 @@ func TestDraftModelSettings(t *testing.T) {
 	if err != nil || cfg.draft != (draftSettings{repo: "o/d:Q4_0", max: 3}) || len(cfg.compatNotes) != 0 {
 		t.Fatalf("draft repo: %+v %q, %v", cfg.draft, cfg.compatNotes, err)
 	}
-	if cfg, err = parse(nil, "-hfd", "o/d"); err != nil || cfg.draft.repo != "" {
+	for _, flag := range []string{"-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf"} {
+		got, err := parse(nil, flag, "o/d:Q4_K_M", "--offline", "--spec-type", "draft-simple")
+		if err != nil || got.draft.repo != "o/d:Q4_K_M" || !got.modelSource.Offline {
+			t.Errorf("%s: draft %+v, %v", flag, got.draft, err)
+		}
+	}
+	if cfg, err = parse(nil, "-hfd", "o/d"); err != nil || cfg.draft.repo != "" || !strings.Contains(strings.Join(cfg.compatNotes, ";"), "--spec-draft-hf has no effect") {
 		t.Fatalf("draft repo without draft-simple: %+v, %v", cfg.draft, err)
 	}
 	for _, args := range [][]string{
