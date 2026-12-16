@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -160,8 +161,13 @@ func rotateQwenVision(query, key, table []float32, heads, dim int) {
 }
 
 func qwenVisionGELU(values []float32) {
-	for i, v := range values {
-		x := float64(v)
-		values[i] = float32(.5 * x * (1 + math.Tanh(.7978845608028654*x*(1+.044715*x*x))))
-	}
+	// Each patch contributes thousands of independent activations.
+	const chunk = 8192
+	parallel.Rows((len(values)+chunk-1)/chunk, func(lo, hi int) {
+		part := values[lo*chunk : min(hi*chunk, len(values))]
+		for i, v := range part {
+			x := float64(v)
+			part[i] = float32(.5 * x * (1 + math.Tanh(.7978845608028654*x*(1+.044715*x*x))))
+		}
+	})
 }

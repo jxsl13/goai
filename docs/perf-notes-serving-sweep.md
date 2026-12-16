@@ -336,3 +336,25 @@ the four originals, appending one copy of that sentence and the index.
 The servers agreed on all document positions and token counts. The
 largest absolute score difference between updated GoAI and llama.cpp
 was 0.000165 or less. These results cover the three local requests.
+
+## Qwen3.5 image requests on M2 Pro, December 16, 2026
+
+The local chat endpoint served Qwen3.5-2B-Q4_K_M with its F16 projector,
+all layers on Metal, one slot and a 4096-token context. GoAI used Go 1.27.5
+with calibration off. Each process warmed up once, then alternated three
+pairs of solid red (224 × 224) and blue (320 × 200) PNGs as data URLs.
+The prompt was “What color is this image? Answer with one word.” Temperature
+was zero, thinking and prompt caching were off, and the limit was 12 tokens.
+The second pass reversed process order. Times include the HTTP round trip.
+
+| Server | Red median (6) | Blue median (6) | Overall median (12) |
+| --- | ---: | ---: | ---: |
+| GoAI 143c59a8e | 668 ms | 751 ms | 716 ms |
+| GoAI with mapped F16 and parallel GELU | 288 ms | 322 ms | 313 ms |
+| llama.cpp b13358 (08c00f2be) | 175 ms | 182 ms | 182 ms |
+
+Every answer matched the color ignoring case. All servers counted 74 and 85
+prompt tokens respectively. Relative L2 error in the projected features
+against the original GoAI path was 5.21e-5 and 4.68e-5 or less. Parallel
+GELU reproduced the serial Metal path byte for byte. These two fixtures
+check request latency and basic image handling, not general visual accuracy.
