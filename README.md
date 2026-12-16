@@ -186,7 +186,7 @@ further-reading pointers (papers, surveys, textbooks) for going deeper.
 | L1b | `backend/cpu`, `backend/blas`, `backend/cpuq8k`, `backend/metal`, `backend/vulkan`, `backend/cuda` | Concrete CPU and GPU drivers |
 | L2 | `autograd` | reverse-mode tape + VJPs |
 | L3 | `nn`, `ops`, `linalg` | layers, optimizers, losses; eager op API |
-| L4 | `nlp`, `nlp/gpu`, `vision`, `classic`, `rl` | Domain models and algorithms, including device-resident NLP inference |
+| L4 | `nlp`, `nlp/gpu`, `vision`, `audio`, `classic`, `rl` | Domain models and algorithms, including device-resident NLP inference |
 | L5 | `format` | safetensors, GGUF, npy/npz |
 
 ### GPU inference

@@ -598,20 +598,28 @@ With `--cache-disk DIR` (`-cdisk`, `LLAMA_ARG_CACHE_DISK`), prompt KV
 pages that the Metal pool evicts are written to files in `DIR`. A later
 prompt with the same prefix loads them back instead of evaluating them
 again, also after a restart. A clean shutdown also writes the pages still in
-the pool. Files live under a subdirectory named after the model: the GGUF
-fingerprint, a sample of every tensor, the attention layout and any control
-vector. A different model, quantization or control vector therefore never
-reads them. LoRA mixes get separate hash chains.
-`--cache-disk-max-size N` caps the directory at N MiB and removes the
-oldest files first (default -1, no limit). `--cache-disk-min-tokens N` skips
-loads that would save fewer than N prompt tokens (default 1024).
+the pool. Files live in a private subdirectory keyed by the model, effective
+architecture settings, attention layout, control vector and ordered
+LoRA factors. Each mix of adapter scales has its own hash chain. Enabling
+persistence adds a one-time scan of all tensor bytes per launch. The
+reader checks page identity, length and CRC32C before reuse. Treat the
+directory as sensitive prompt data and use a separate location per
+server. The files are unencrypted.
+
+`--cache-disk-max-size N` limits stored pages per model subdirectory to
+N MiB (default -1, unlimited). The oldest entries are discarded first.
+`--cache-disk-min-tokens N` sets the minimum complete-page prefix to
+store and the minimum number of additional tokens to restore (default
+1024).
 
 The cache needs the paged Metal KV pool and an attention-only model. Qwen3.5
 models also checkpoint a recurrent state per prefix, which the cache does
-not store, so llama.go refuses `--cache-disk` for them. With Qwen3-8B Q4_K_M
-and a 3690-token prompt on an M2 Pro, the first answer after a restart took
-0.71 to 0.77 s with the cache, against 12.3 to 12.7 s without it. The output
-was the same, and the cache held 518 MB.
+not store, so llama.go refuses `--cache-disk` for them. On an M2 Pro, a
+1,025-token Qwen3-8B Q4_K_M prompt reused 1,024 tokens on two restarts.
+First text took 78–84 ms after readiness and 834–860 ms from launch.
+With persistence disabled it took 2.98 s and 3.21 s respectively.
+The first launch with an empty disk cache took 4.09 s from launch.
+All four runs returned identical text.
 
 Use `--cache-prompt` or `--no-cache-prompt` to set the default for
 prefix reuse. `LLAMA_ARG_CACHE_PROMPT` also sets the default. A request

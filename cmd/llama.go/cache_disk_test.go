@@ -25,7 +25,11 @@ func TestCacheDiskSettings(t *testing.T) {
 	if defaults.cacheDisk != "" || defaults.cacheDiskMaxMiB != -1 || defaults.cacheDiskMinTokens != 1024 {
 		t.Fatalf("defaults %q, %d MiB, %d tokens", defaults.cacheDisk, defaults.cacheDiskMaxMiB, defaults.cacheDiskMinTokens)
 	}
-	for _, args := range [][]string{{"--cache-disk-max-size", "0"}, {"--cache-disk-max-size", "-2"}, {"--cache-disk-min-tokens", "-1"}} {
+	for _, args := range [][]string{
+		{"--cache-disk-max-size", "0"}, {"--cache-disk-max-size", "-2"},
+		{"--cache-disk-max-size", "8796093022208"}, {"--cache-disk-min-tokens", "-1"},
+		{"--cache-disk", "pages", "-ngl", "0"}, {"--cache-disk", "pages", "--embedding"},
+	} {
 		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment); err == nil || !strings.Contains(err.Error(), "cache-disk") {
 			t.Fatalf("%v accepted: %v", args, err)
 		}

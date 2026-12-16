@@ -214,7 +214,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
 	fs.StringVar(&cfg.cacheDisk, "cache-disk", "", "directory for prompt KV pages evicted from Metal, loaded back by later prompts and after a restart")
 	fs.IntVar(&cfg.cacheDiskMaxMiB, "cache-disk-max-size", -1, "most MiB in --cache-disk, oldest files removed first; -1 for no limit")
-	fs.IntVar(&cfg.cacheDiskMinTokens, "cache-disk-min-tokens", 1024, "fewest prompt tokens a --cache-disk load must save")
+	fs.IntVar(&cfg.cacheDiskMinTokens, "cache-disk-min-tokens", 1024, "minimum prompt tokens to store or reuse on disk")
 	fs.StringVar(&cfg.router.dir, "models-dir", "", "router: directory of GGUF models to serve, as llama-server")
 	fs.StringVar(&cfg.router.presetFile, "models-preset", "", "router: INI file of model presets, as llama-server")
 	fs.IntVar(&cfg.router.max, "models-max", 4, "router: most models loaded at once, 0 for no limit")
@@ -719,7 +719,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.cpuExpertCount < 0 {
 		return cfg, fmt.Errorf("llama.go: --n-cpu-moe must be nonnegative")
 	}
-	if cfg.cacheDiskMaxMiB < -1 || cfg.cacheDiskMaxMiB == 0 {
+	if cfg.cacheDiskMaxMiB < -1 || cfg.cacheDiskMaxMiB == 0 || int64(cfg.cacheDiskMaxMiB) > math.MaxInt64>>20 {
 		return cfg, fmt.Errorf("llama.go: --cache-disk-max-size must be positive, or -1 for no limit")
 	}
 	if cfg.cacheDiskMinTokens < 0 {
@@ -755,6 +755,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		cfg.embedding, cfg.pooling = true, "rank"
 	}
 	if cfg.embedding {
+		if cfg.cacheDisk != "" {
+			return cfg, fmt.Errorf("llama.go: --cache-disk requires paged Metal generation")
+		}
 		if err := cfg.validateNoAdapters(); err != nil {
 			return cfg, err
 		}
@@ -891,6 +894,9 @@ func (cfg settings) validateNoAdapters() error {
 }
 
 func (cfg settings) validateCPUSettings() error {
+	if cfg.cacheDisk != "" {
+		return fmt.Errorf("llama.go: --cache-disk requires paged Metal generation")
+	}
 	if cfg.mmproj != "" || cfg.mmprojURL != "" {
 		return fmt.Errorf("llama.go: --mmproj needs Metal generation")
 	}

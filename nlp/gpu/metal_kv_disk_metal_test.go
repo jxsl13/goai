@@ -125,13 +125,12 @@ func TestMetalKVDiskCacheAcrossRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	data[len(data)/3] ^= 0xff
-	data[10] ^= 0xff // inside the namespace
 	if err := os.WriteFile(damaged, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	repaired := runDiskPrompt(t, raw, prompt, WithMetalKVDiskCache(dir, 0, 0))
 	sameDiskLogits(t, "damaged", repaired, cold)
-	if repaired.cached%metalKVPageTokens != 0 || repaired.cached > 3*metalKVPageTokens {
+	if repaired.cached%metalKVPageTokens != 0 || repaired.cached >= 3*metalKVPageTokens {
 		t.Fatalf("damaged cache reused %d tokens", repaired.cached)
 	}
 
@@ -160,6 +159,18 @@ func TestMetalKVDiskCacheSizeCap(t *testing.T) {
 	info, err := os.Stat(files[0])
 	if err != nil {
 		t.Fatal(err)
+	}
+	shortDir := t.TempDir()
+	runDiskPrompt(t, raw, diskPrompt(65), WithMetalKVDiskCache(shortDir, 0, 96))
+	if files := diskFiles(t, shortDir); len(files) != 0 {
+		t.Fatalf("saved a short prompt in %v", files)
+	}
+	cappedDir := t.TempDir()
+	capped := WithMetalKVDiskCache(cappedDir, 2*info.Size(), 0)
+	prompt := diskPrompt(3*metalKVPageTokens + 5)
+	runDiskPrompt(t, raw, prompt, capped)
+	if got := runDiskPrompt(t, raw, prompt, capped); got.cached != 2*metalKVPageTokens {
+		t.Fatalf("capped prefix reused %d", got.cached)
 	}
 	// Room for two pages: the next start trims the oldest file.
 	runDiskPrompt(t, raw, diskPrompt(5), WithMetalKVDiskCache(dir, 2*info.Size(), 0))
@@ -243,12 +254,9 @@ func TestGGUFKVIdentitySeesMiddleTensors(t *testing.T) {
 	a := mappedQuantFixture(t, meta, tensors, nil)
 	w := tensors["blk.3.ffn_down.weight"]
 	shape := w.Shape()
-	// Only the second half: the tensor's first bytes stay as they were.
-	for i := shape[0] / 2; i < shape[0]; i++ {
-		for j := range shape[1] {
-			w.SetF64(-w.AtF64(i, j), i, j)
-		}
-	}
+	// A single edit outside the middle 4 KiB must also invalidate KV.
+	i, j := shape[0]/4, shape[1]/4
+	w.SetF64(1+w.AtF64(i, j), i, j)
 	b := mappedQuantFixture(t, meta, tensors, nil)
 	fa, err := a.Fingerprint()
 	if err != nil {
@@ -289,4 +297,27 @@ func TestMetalKVDiskCacheRefusesRecurrentModels(t *testing.T) {
 	if !strings.Contains(err.Error(), "recurrent state") {
 		t.Fatalf("error %v does not name the recurrent state", err)
 	}
+}
+
+func TestMetalKVDiskSeparatesAdapterWeights(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 256, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}
+	base, err := nlp.NewLlama(cfg, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(base)
+	raw := mappedQuantFixture(t, meta, tensors, nil)
+	dir := t.TempDir()
+	run := func(seed uint64) diskRun {
+		a := loraFixtureAdapter(t, tensors, cfg.Layers, 4, 8, seed, "attn_k", "attn_v")
+		return runDiskPrompt(t, raw, diskPrompt(70), WithMetalLoRA(a, 1), WithMetalKVDiskCache(dir, 0, 0))
+	}
+	cold, warm, other := run(1), run(1), run(2)
+	if warm.cached != 64 || other.cached != 0 {
+		t.Fatalf("same adapter reused %d, different adapter reused %d", warm.cached, other.cached)
+	}
+	sameDiskLogits(t, "same adapter", warm, cold)
 }

@@ -11,6 +11,7 @@ type metalKVHash [sha256.Size]byte
 type metalCachedPage struct {
 	key        metalKVHash
 	page       uint32
+	diskDepth  int // one-based prefix length in pages, zero until eligible
 	idle       *list.Element
 	checkpoint *list.Element
 	state      growBuffer
@@ -46,6 +47,12 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 	if blocks == 0 {
 		return nil
 	}
+	persist := p.diskMinPages > 0 && blocks >= p.diskMinPages
+	if persist && seq.cachedBlocks < p.diskMinPages {
+		// A longer request can make an already indexed short prefix
+		// eligible. Revisit the chain once as it crosses the threshold.
+		seq.cachedBlocks = 0
+	}
 	if seq.cachedBlocks == 0 {
 		seq.cachedHash = p.rootFor(seq.loraKey())
 	}
@@ -58,6 +65,9 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 			entry := &metalCachedPage{key: key, page: page}
 			p.pageCache[page] = entry
 			p.byHash[key] = entry
+		}
+		if persist {
+			p.byHash[key].diskDepth = index + 1
 		}
 		seq.cachedHash = key
 		seq.cachedBlocks++

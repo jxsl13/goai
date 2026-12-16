@@ -291,6 +291,8 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	model gpu.ModelMemory, tokenizer serve.Tokenizer, log io.Writer) (*gpu.Calibration, error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.planning.calibrateBudget)
 	defer cancel()
+	// Synthetic probe pages must never be published to the serving cache.
+	cfg.cacheDisk = ""
 	probePlan := calibrationProbePlan(plan, model)
 	dec, err := openPlannedDecoder(raw, cfg, probePlan, false)
 	if err != nil {

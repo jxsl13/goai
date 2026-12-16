@@ -6,25 +6,29 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/parallel"
 )
 
 // WithMetalKVDiskCache keeps prompt pages that the paged KV pool evicts in
 // files under dir, and loads them back for a later prompt with the same
-// prefix, also after a restart. maxBytes caps the directory (oldest files
-// go first; zero or less is unlimited). A prompt prefix is loaded only when
-// it saves at least minTokens of prefill. The cache needs paged KV and an
+// prefix, also after a restart. maxBytes caps the model subdirectory (oldest files
+// go first; zero or less is unlimited). Only prefixes of at least minTokens
+// are stored or loaded. The cache needs paged KV and an
 // attention-only model; Qwen3.5 recurrent state is not stored.
 func WithMetalKVDiskCache(dir string, maxBytes int64, minTokens int) MetalBatchOption {
 	return func(cfg *metalBatchConfig) {
@@ -44,8 +48,10 @@ const metalKVDiskVersion = "goai metal kv disk v1"
 
 var metalKVDiskMagic = [8]byte{'G', 'O', 'A', 'I', 'K', 'V', '1', '\n'}
 
-// metalKVDiskHeader is magic, namespace, page key and payload length.
-const metalKVDiskHeader = 8 + sha256.Size + sha256.Size + 8
+// metalKVDiskHeader is magic, namespace, page key, payload length and CRC32C.
+const metalKVDiskHeader = 8 + sha256.Size + sha256.Size + 8 + 4
+
+var pageCRC = crc32.MakeTable(crc32.Castagnoli)
 
 // byteRangeBuffer is the shared-storage access the disk cache needs.
 type byteRangeBuffer interface {
@@ -62,11 +68,11 @@ type metalKVDisk struct {
 	partBytes int // bytes of one page in one K or V slab
 
 	mu      sync.Mutex
-	entries map[metalKVHash]*list.Element // stored or queued pages, oldest first
-	pending map[metalKVHash][]byte        // queued pages not yet written
+	entries map[metalKVHash]*list.Element     // stored or queued pages, oldest first
+	pending map[metalKVHash]*metalKVDiskWrite // queued pages not yet written
 	order   list.List
 	used    int64
-	queue   chan metalKVDiskWrite
+	queue   chan *metalKVDiskWrite
 	done    chan struct{}
 	closed  bool
 	// scratch for loads, used under the decoder lock
@@ -84,9 +90,9 @@ type metalKVDiskWrite struct {
 }
 
 // metalKVNamespace identifies the KV a model computes for a token prefix:
-// the checkpoint, the attention layout and the control vector. Adapters
-// enter through rootFor.
-func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, control [][]float32) (metalKVHash, error) {
+// the checkpoint, attention layout, control vector and ordered adapter
+// weights. Per-request adapter scales enter through rootFor.
+func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, config metalBatchConfig) (metalKVHash, error) {
 	model, err := ggufKVIdentity(raw)
 	if err != nil {
 		return metalKVHash{}, err
@@ -105,12 +111,36 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, control [][]float32) 
 			digest.Write(word[:])
 		}
 	}
-	for _, direction := range control {
-		binary.LittleEndian.PutUint64(word[:], uint64(len(direction)))
+	writeUint := func(v uint64) {
+		binary.LittleEndian.PutUint64(word[:], v)
 		digest.Write(word[:])
-		for _, x := range direction {
-			binary.LittleEndian.PutUint32(word[:4], math.Float32bits(x))
-			digest.Write(word[:4])
+	}
+	var scratch [4096]byte
+	writeFloats := func(values []float32) {
+		writeUint(uint64(len(values)))
+		for len(values) > 0 {
+			n := min(len(values), len(scratch)/4)
+			for i, x := range values[:n] {
+				binary.LittleEndian.PutUint32(scratch[4*i:], math.Float32bits(x))
+			}
+			digest.Write(scratch[:4*n])
+			values = values[n:]
+		}
+	}
+	writeUint(uint64(len(config.controlVector)))
+	for _, direction := range config.controlVector {
+		writeFloats(direction)
+	}
+	for _, a := range config.lora {
+		writeUint(math.Float64bits(a.adapter.Alpha))
+		writeUint(uint64(len(a.adapter.Pairs)))
+		for _, name := range a.adapter.Names() {
+			writeUint(uint64(len(name)))
+			digest.Write([]byte(name))
+			pair := a.adapter.Pairs[name]
+			writeUint(uint64(pair.Rank()))
+			writeFloats(pair.A.Storage().F32())
+			writeFloats(pair.B.Storage().F32())
 		}
 	}
 	var key metalKVHash
@@ -118,10 +148,8 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, control [][]float32) 
 	return key, nil
 }
 
-// ggufKVIdentity extends the checkpoint fingerprint, which samples only the
-// first and last MiB of tensor data, with 4 KiB from the middle of every
-// tensor: a fine-tune that keeps the embedding and output tables changes
-// the others, and reusing its KV would be silently wrong.
+// A persistent hit skips model evaluation. Hash every tensor, including
+// edits outside Fingerprint's samples, and the effective model settings.
 func ggufKVIdentity(raw *gguf.RawFileHandle) (metalKVHash, error) {
 	fingerprint, err := raw.Fingerprint()
 	if err != nil {
@@ -134,15 +162,30 @@ func ggufKVIdentity(raw *gguf.RawFileHandle) (metalKVHash, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	// Metadata overrides such as RoPE scaling can change the computed KV
+	// without changing the original GGUF bytes.
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	settings := make(map[string]any)
+	for name, v := range raw.Metadata {
+		if strings.HasPrefix(name, arch+".") || name == "general.architecture" {
+			settings[name] = v
+		}
+	}
+	if err := json.NewEncoder(digest).Encode(settings); err != nil {
+		return metalKVHash{}, err
+	}
+	sums := make([]metalKVHash, len(names))
+	parallel.Rows(len(names), func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			sums[i] = sha256.Sum256(raw.Tensors[names[i]].Data)
+		}
+	})
 	var word [8]byte
-	for _, name := range names {
-		data := raw.Tensors[name].Data
-		digest.Write([]byte(name))
-		binary.LittleEndian.PutUint64(word[:], uint64(len(data)))
+	for i, name := range names {
+		binary.LittleEndian.PutUint64(word[:], uint64(len(name)))
 		digest.Write(word[:])
-		const sample = 4 << 10
-		mid := max(0, len(data)/2-sample/2)
-		digest.Write(data[mid:min(len(data), mid+sample)])
+		digest.Write([]byte(name))
+		digest.Write(sums[i][:])
 	}
 	var key metalKVHash
 	digest.Sum(key[:0])
@@ -177,11 +220,11 @@ func newMetalKVDisk(cfg *metalKVDiskConfig, namespace metalKVHash, p *metalPaged
 		partBytes: part,
 		pageBytes: 2 * layers * part,
 		entries:   make(map[metalKVHash]*list.Element),
-		pending:   make(map[metalKVHash][]byte),
-		queue:     make(chan metalKVDiskWrite, 32),
+		pending:   make(map[metalKVHash]*metalKVDiskWrite),
+		queue:     make(chan *metalKVDiskWrite, 32),
 		done:      make(chan struct{}),
 	}
-	if err := os.MkdirAll(c.dir, 0o755); err != nil {
+	if err := os.MkdirAll(c.dir, 0o700); err != nil {
 		return nil, fmt.Errorf("nlp/gpu: KV disk cache: %w", err)
 	}
 	if err := c.scan(); err != nil {
@@ -191,8 +234,8 @@ func newMetalKVDisk(cfg *metalKVDiskConfig, namespace metalKVHash, p *metalPaged
 	return c, nil
 }
 
-// scan indexes the files of earlier runs, oldest first, and removes
-// leftovers of interrupted writes.
+// scan indexes the files of earlier runs, oldest first. Temporary files
+// may belong to another live process and are never indexed.
 func (c *metalKVDisk) scan() error {
 	files, err := os.ReadDir(c.dir)
 	if err != nil {
@@ -206,10 +249,6 @@ func (c *metalKVDisk) scan() error {
 	var list []found
 	for _, f := range files {
 		name := f.Name()
-		if filepath.Ext(name) == ".tmp" {
-			os.Remove(filepath.Join(c.dir, name))
-			continue
-		}
 		raw, err := hex.DecodeString(name)
 		if err != nil || len(raw) != sha256.Size || !f.Type().IsRegular() {
 			continue
@@ -249,7 +288,7 @@ func (c *metalKVDisk) store(key metalKVHash, data []byte, wait bool) {
 		c.mu.Unlock()
 		return
 	}
-	w := metalKVDiskWrite{key, data}
+	w := &metalKVDiskWrite{key, data}
 	if !wait {
 		select {
 		case c.queue <- w:
@@ -259,7 +298,7 @@ func (c *metalKVDisk) store(key metalKVHash, data []byte, wait bool) {
 		}
 	}
 	size := int64(metalKVDiskHeader + len(data))
-	c.pending[key] = data
+	c.pending[key] = w
 	c.entries[key] = c.order.PushBack(metalKVDiskEntry{key, size})
 	c.used += size
 	c.trimLocked()
@@ -274,26 +313,40 @@ func (c *metalKVDisk) writer() {
 	defer close(c.done)
 	header := make([]byte, metalKVDiskHeader)
 	for w := range c.queue {
+		c.mu.Lock()
+		current := c.pending[w.key] == w
+		c.mu.Unlock()
+		if !current {
+			continue
+		}
 		copy(header, metalKVDiskMagic[:])
 		copy(header[8:], c.namespace[:])
 		copy(header[8+sha256.Size:], w.key[:])
 		binary.LittleEndian.PutUint64(header[8+2*sha256.Size:], uint64(len(w.data)))
+		binary.LittleEndian.PutUint32(header[metalKVDiskHeader-4:], crc32.Checksum(w.data, pageCRC))
 		err := writeKVDiskFile(c.path(w.key), header, w.data)
 		c.mu.Lock()
-		delete(c.pending, w.key)
-		c.mu.Unlock()
-		if err != nil {
-			c.forget(w.key)
+		// Trimming may have removed or replaced this write while the
+		// temporary file was being filled. The single writer owns rename.
+		if c.pending[w.key] != w {
+			if err == nil {
+				os.Remove(c.path(w.key))
+			}
+		} else if err != nil {
+			c.forgetLocked(w.key)
+		} else {
+			delete(c.pending, w.key)
 		}
+		c.mu.Unlock()
 	}
 }
 
 func writeKVDiskFile(path string, header, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, err := os.CreateTemp(filepath.Dir(path), ".goai-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	_, err = f.Write(header)
 	if err == nil {
 		_, err = f.Write(data)
@@ -313,6 +366,10 @@ func writeKVDiskFile(path string, header, data []byte) error {
 func (c *metalKVDisk) forget(key metalKVHash) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.forgetLocked(key)
+}
+
+func (c *metalKVDisk) forgetLocked(key metalKVHash) {
 	if e := c.entries[key]; e != nil {
 		c.used -= e.Value.(metalKVDiskEntry).size
 		c.order.Remove(e)
@@ -321,17 +378,12 @@ func (c *metalKVDisk) forget(key metalKVHash) {
 	}
 }
 
-// trimLocked removes the oldest files beyond the size cap. A page still
-// queued is removed from the index; its file, written later, is found by
-// the next scan and trimmed then.
+// trimLocked drops the oldest pages, including pending writes.
 func (c *metalKVDisk) trimLocked() {
 	for c.maxBytes > 0 && c.used > c.maxBytes && c.order.Len() > 0 {
 		e := c.order.Front()
 		entry := e.Value.(metalKVDiskEntry)
-		c.order.Remove(e)
-		delete(c.entries, entry.key)
-		delete(c.pending, entry.key)
-		c.used -= entry.size
+		c.forgetLocked(entry.key)
 		os.Remove(c.path(entry.key))
 	}
 }
@@ -340,10 +392,10 @@ func (c *metalKVDisk) trimLocked() {
 // from the index and reported as a miss.
 func (c *metalKVDisk) load(key metalKVHash) ([]byte, bool) {
 	c.mu.Lock()
-	if data := c.pending[key]; data != nil {
+	if w := c.pending[key]; w != nil {
 		c.order.MoveToBack(c.entries[key])
 		c.mu.Unlock()
-		return data, true
+		return w.data, true
 	}
 	c.mu.Unlock()
 	f, err := os.Open(c.path(key))
@@ -360,7 +412,8 @@ func (c *metalKVDisk) load(key metalKVHash) ([]byte, bool) {
 		!bytes.Equal(buf[:8], metalKVDiskMagic[:]) ||
 		!bytes.Equal(buf[8:8+sha256.Size], c.namespace[:]) ||
 		!bytes.Equal(buf[8+sha256.Size:8+2*sha256.Size], key[:]) ||
-		binary.LittleEndian.Uint64(buf[8+2*sha256.Size:]) != uint64(c.pageBytes) {
+		binary.LittleEndian.Uint64(buf[8+2*sha256.Size:]) != uint64(c.pageBytes) ||
+		binary.LittleEndian.Uint32(buf[metalKVDiskHeader-4:]) != crc32.Checksum(buf[metalKVDiskHeader:], pageCRC) {
 		c.forget(key)
 		os.Remove(c.path(key))
 		return nil, false
@@ -437,7 +490,12 @@ func (p *metalPagedKV) writePage(c *metalKVDisk, id uint32, data []byte) error {
 // spillPage stores a cached page. Errors only lose the copy.
 func (b *batchedMetalDecoder) spillPage(entry *metalCachedPage, wait bool) {
 	c := b.disk
-	if c == nil || c.has(entry.key) {
+	if c == nil || entry.diskDepth == 0 || c.has(entry.key) {
+		return
+	}
+	// A page beyond the longest prefix that fits can never be reached
+	// after restart. Keep its ancestors instead.
+	if c.maxBytes > 0 && int64(entry.diskDepth) > c.maxBytes/int64(metalKVDiskHeader+c.pageBytes) {
 		return
 	}
 	data, err := b.paged.readPage(c, entry.page)
@@ -487,7 +545,7 @@ func (b *batchedMetalDecoder) loadDiskPrefix(prefix []int, loraKey string) {
 			p.free = append(p.free, id)
 			return
 		}
-		entry := &metalCachedPage{key: key, page: id}
+		entry := &metalCachedPage{key: key, page: id, diskDepth: len(chain) + 1}
 		p.pageCache[id] = entry
 		p.byHash[key] = entry
 		entry.idle = p.idle.PushBack(entry)
@@ -533,7 +591,7 @@ func (b *batchedMetalDecoder) setupKVDisk(raw *gguf.RawFileHandle, config metalB
 	if b.model.qwen35 != nil {
 		return errors.New("nlp/gpu: KV disk cache does not store Qwen3.5 recurrent state")
 	}
-	namespace, err := metalKVNamespace(raw, b.model, config.controlVector)
+	namespace, err := metalKVNamespace(raw, b.model, config)
 	if err != nil {
 		return fmt.Errorf("nlp/gpu: KV disk cache: %w", err)
 	}
@@ -543,6 +601,7 @@ func (b *batchedMetalDecoder) setupKVDisk(raw *gguf.RawFileHandle, config metalB
 	}
 	// Chains must hash alike across runs to find earlier files.
 	b.paged.rootHash = namespace
+	b.paged.diskMinPages = disk.minPages
 	b.disk = disk
 	return nil
 }
