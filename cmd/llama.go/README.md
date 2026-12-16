@@ -197,6 +197,12 @@ its top ten falls below `--spec-draft-p-min`. Proposals shorter than
 `--spec-draft-n-min` are discarded. The target verifies the remaining
 proposals and the draft rolls back rejected tokens.
 
+Use `--spec-draft-n-ubatch N` or `LLAMA_ARG_SPEC_DRAFT_N_UBATCH` to
+limit how many prompt tokens the separate draft processes in one pass.
+Zero inherits the target prefill chunk. The Metal decoder caps each
+pass at 512 rows and the draft context length. Smaller values can save
+workspace at the cost of more passes. The startup plan reports the limit.
+
 The draft always runs whole on Metal. `--spec-draft-ngl` (`-ngld`,
 `LLAMA_ARG_N_GPU_LAYERS_DRAFT`) accepts `auto`, `all` or a count that
 covers every draft block and the output layer, and `--spec-draft-device`
@@ -306,7 +312,7 @@ the completion routes. To print the plan as JSON and exit, run
 ## llama-server command lines
 
 llama.go recognizes the option spellings and argument counts in the
-`llama-server` b13364 help output. Each option falls into one of four
+`llama-server` b13372 help output. Each option falls into one of four
 groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
@@ -585,6 +591,9 @@ limited to 256 tokens on either side, as in llama.cpp. The Metal encoder
 keeps temporary activations on the GPU and processes each sequence
 independently. Use `-ngl 0` for CPU inference. GGUFs converted with sentence-transformers
 dense layers (`dense_2`, `dense_3`) are refused.
+
+Automatic disk prompt caching (`--cache-disk`) is unavailable. Use
+`--slot-save-path` to save and restore slots explicitly.
 
 Use `--cache-prompt` or `--no-cache-prompt` to set the default for
 prefix reuse. `LLAMA_ARG_CACHE_PROMPT` also sets the default. A request

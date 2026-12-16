@@ -214,3 +214,50 @@ func TestDraftPlacement(t *testing.T) {
 		t.Errorf("25 layers: %v", err)
 	}
 }
+
+func TestDraftMicrobatch(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		args []string
+		want int
+	}{
+		{"", nil, 128},
+		{"64", nil, 64},
+		{"64", []string{"--spec-draft-n-ubatch", "32"}, 32},
+		{"64", []string{"--spec-draft-n-ubatch", "0"}, 128},
+		{"", []string{"--spec-draft-n-ubatch", "2048"}, 512},
+	} {
+		args := append([]string{"-m", "fixture", "-md", "draft", "--spec-type", "draft-simple", "-ub", "128"}, tc.args...)
+		cfg, err := parseSettings(args, io.Discard, func(k string) (string, bool) { return tc.env, k == "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" && tc.env != "" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.draft.prefillRows(choosePrefill(nil, cfg), 2048); got != tc.want || len(cfg.compatNotes) > 0 {
+			t.Errorf("%v env %s: rows=%d, notes=%v", args, tc.env, got, cfg.compatNotes)
+		}
+	}
+	if _, err := parseSettings([]string{"-m", "fixture", "--spec-draft-n-ubatch", "-1"}, io.Discard, noEnvironment); err == nil {
+		t.Fatal("accepted negative draft microbatch")
+	}
+}
+
+func TestDraftMicrobatchReservation(t *testing.T) {
+	target := plannerFixture(t)
+	target.TrainedContext = 2048
+	draft := target
+	draft.StatePerStream = 0
+	draft.ScratchPerRow = 1 << 20
+	cfg := settings{parallel: 1, slotContext: 2048, speculative: gpu.SpeculativeDraft}
+	_, full, err := reserveDraft(target, draft, cfg, 8*gib, 512, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.draft.microBatch = 64
+	ctx, small, err := reserveDraft(target, draft, cfg, 8*gib, 512, true)
+	if err != nil || ctx != 2048 || full-small != 448<<20 {
+		t.Fatalf("context=%d saved=%d err=%v", ctx, full-small, err)
+	}
+	if got := cfg.draft.prefillRows(512, 32); got != 32 {
+		t.Fatalf("draft context limit ignored: %d", got)
+	}
+}

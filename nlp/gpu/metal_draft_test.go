@@ -42,7 +42,7 @@ func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg = BatchSchedulerConfig{Speculative: SpeculativeDraft, Draft: &DraftModel{Decoder: draft, Max: max, MinProbability: pMin}}
+			cfg = BatchSchedulerConfig{Speculative: SpeculativeDraft, Draft: &DraftModel{Decoder: draft, Max: max, MinProbability: pMin, PrefillChunk: 3}}
 		}
 		sch, err := NewBatchScheduler(target, cfg)
 		if err != nil {

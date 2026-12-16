@@ -13,10 +13,11 @@ import (
 // draftSettings are llama-server's --spec-draft-* options for a separate
 // draft model.
 type draftSettings struct {
-	path     string
-	max, min int
-	pMin     float64
-	repo     string // --spec-draft-hf: a Hugging Face repo as owner/model[:quant]
+	path       string
+	max, min   int
+	microBatch int
+	pMin       float64
+	repo       string // --spec-draft-hf: a Hugging Face repo as owner/model[:quant]
 	// layers is --spec-draft-ngl: auto, all or a full-offload count.
 	// device is --spec-draft-device. llama.go keeps the draft whole on
 	// Metal, so both accept only the values that mean that.
@@ -55,6 +56,8 @@ func (d draftSettings) validate(mode gpu.SpeculativeMode) error {
 		return fmt.Errorf("llama.go: set only one of --spec-draft-model and --spec-draft-hf")
 	case mode == gpu.SpeculativeDraft && d.path == "" && d.repo == "":
 		return fmt.Errorf("llama.go: --speculative draft (--spec-type draft-simple) needs --spec-draft-model or --spec-draft-hf")
+	case d.microBatch < 0:
+		return fmt.Errorf("llama.go: --spec-draft-n-ubatch must be nonnegative")
 	case d.max < 1 || d.max > 24 || d.min < 0 || math.IsNaN(d.pMin) || d.pMin < 0 || d.pMin > 1:
 		return fmt.Errorf("llama.go: --spec-draft-n-max must be 1 to 24, --spec-draft-n-min at least 0, and --spec-draft-p-min 0 to 1")
 	}
@@ -99,6 +102,15 @@ func draftVocabularyMatches(target, draft map[string]any) error {
 	return nil
 }
 
+// Draft prefill cannot exceed the dense Metal tile or the draft context.
+func (d draftSettings) prefillRows(targetRows, context int) int {
+	rows := d.microBatch
+	if rows == 0 {
+		rows = targetRows
+	}
+	return min(rows, defaultPrefillRows, context)
+}
+
 // reserveDraft finds the longest draft context that leaves room for the
 // target. Only a lone request drafts. Its attention cache needs one slot,
 // even when the target can serve several requests concurrently.
@@ -111,10 +123,10 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 	if target.Context > 0 {
 		limit = min(limit, target.Context)
 	}
-	// The draft uses the dense prefill graph in chunks of at most 512 rows.
-	request := gpu.MetalMemoryRequest{Slots: 1, ScratchRows: min(defaultPrefillRows, limit)}
+	request := gpu.MetalMemoryRequest{Slots: 1}
 	needed := func(context int) (int64, error) {
 		request.Context = context
+		request.ScratchRows = user.draft.prefillRows(rows, context)
 		return minimumMetalBudget(draft, request)
 	}
 	fit := sort.Search(limit, func(i int) bool {
@@ -142,5 +154,8 @@ func openDraftModel(cfg settings, plan Plan) (*gpu.DraftModel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llama.go: --spec-draft-model: %w", err)
 	}
-	return &gpu.DraftModel{Decoder: dec, Max: cfg.draft.max, Min: cfg.draft.min, MinProbability: float32(cfg.draft.pMin)}, nil
+	return &gpu.DraftModel{
+		Decoder: dec, PrefillChunk: cfg.draft.prefillRows(plan.PrefillChunk, dec.Ctx()),
+		Max: cfg.draft.max, Min: cfg.draft.min, MinProbability: float32(cfg.draft.pMin),
+	}, nil
 }

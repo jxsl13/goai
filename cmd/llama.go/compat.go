@@ -70,9 +70,9 @@ func def(why string, accept []string, names ...string) compatFlag {
 	return compatFlag{names: names, value: true, action: compatDefault, accept: accept, reason: why}
 }
 
-// llamaServerCompat lists every llama-server (b13364) option that llama.go
+// llamaServerCompat lists every llama-server (b13372) option that llama.go
 // does not define as its own flag. TestLlamaServerFlagsClassified checks the
-// list against testdata/llama-server-b13364-help.txt.
+// list against testdata/llama-server-b13372-help.txt.
 var llamaServerCompat = []compatFlag{
 	// Common parameters.
 	{names: []string{"usage"}, action: compatReject, reason: "use --help"},
@@ -138,7 +138,6 @@ var llamaServerCompat = []compatFlag{
 	rej(whyDraft, true, "spec-draft-override-tensor", "otd", "override-tensor-draft"),
 	rej(whyDraft, false, "spec-draft-cpu-moe", "cmoed", "cpu-moe-draft"),
 	rej(whyDraft, true, "spec-draft-n-cpu-moe", "spec-draft-ncmoe", "ncmoed", "n-cpu-moe-draft"),
-	ign(whyLookup, true, "spec-draft-n-ubatch"),
 	rej(whyDraft, true, "spec-synth-len"),
 	rej(whyDraft, true, "spec-synth-rates"),
 	ign(whyLookup, true, "spec-draft-p-split", "draft-p-split"),
@@ -170,6 +169,9 @@ var llamaServerCompat = []compatFlag{
 	ign(whyCache, true, "ctx-checkpoints", "ctxcp", "swa-checkpoints"),
 	ign(whyCache, true, "checkpoint-min-step", "cms"),
 	ign(whyCache, true, "cache-ram", "cram"),
+	rej("automatic disk prompt caching is unavailable, use --slot-save-path for explicit snapshots", true, "cache-disk", "cdisk"),
+	def("disk prompt caching is unavailable", []string{"-1"}, "cache-disk-max-size"),
+	def("disk prompt caching is unavailable", []string{"1024"}, "cache-disk-min-tokens"),
 	ign(whyCache, false, "cache-idle-slots", "no-cache-idle-slots"),
 	ign(whyCache, true, "cache-reuse"),
 	ign(whyCache, true, "slot-prompt-similarity", "sps"),
