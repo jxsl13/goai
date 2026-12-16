@@ -106,6 +106,13 @@ type metalPrefixDigest struct {
 	key    metalKVHash
 }
 
+// matchesParked checks the adapter-specific page chain walked by
+// matchPrefix. Parked states do not pin any of the pages they need.
+func (p *metalPagedKV) matchesParked(saved metalPrefixDigest) bool {
+	index := saved.length/metalKVPageTokens - 1
+	return index >= 0 && index < len(p.matched) && p.pageCache[p.matched[index]].key == saved.key
+}
+
 // attachPromptTail runs under the decoder lock, after matching complete
 // pages. The last token is known but must be replayed for fresh logits.
 func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []int, start int, boundary *metalCachedPage, loraKey string) {
