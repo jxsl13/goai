@@ -37,6 +37,12 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	if err != nil {
 		return startupPlan{}, err
 	}
+	if cfg.mmproj != "" {
+		cfg.planning.vision, err = profileVision(cfg.mmproj, model)
+		if err != nil {
+			return startupPlan{}, err
+		}
+	}
 	if cfg.draftRaw != nil {
 		profile, err := gpu.ProfileGGUF(cfg.draftRaw)
 		if err != nil {

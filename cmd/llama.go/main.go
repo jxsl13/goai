@@ -259,6 +259,11 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			if err := cfg.loadAdapters(raw); err != nil {
 				return model, nil, props, err
 			}
+			projector, err := cfg.projectorPath(ctx, modelPath, raw.Metadata)
+			if err != nil {
+				return model, nil, props, err
+			}
+			cfg.mmproj = projector
 			plan, planErr := makeStartupPlan(ctx, raw, modelPath, cfg, model.Tokenizer, os.Stderr)
 			if planErr != nil {
 				return model, nil, props, planErr
@@ -275,11 +280,6 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
 				model.LoRA = cfg.lora
 				release = engine.close
-				projector, projectorErr := cfg.projectorPath(ctx, modelPath, raw.Metadata)
-				if projectorErr != nil {
-					engine.close(false)
-					return model, nil, props, projectorErr
-				}
 				if projector != "" {
 					images, visionErr := openImageEngine(raw, projector, engine.context, cfg.mmprojOffload)
 					if visionErr != nil {

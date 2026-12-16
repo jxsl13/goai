@@ -31,6 +31,7 @@ func TestCalibrationCacheKeyTracksRevisionModelAndPower(t *testing.T) {
 		name   string
 		update func(*calibrationKey)
 	}{
+		{"vision reservation", func(k *calibrationKey) { k.VisionBytes = 1 << 30 }},
 		{"revision", func(k *calibrationKey) { k.Revision = "new" }},
 		{"model", func(k *calibrationKey) { k.Model = "second" }},
 		{"metadata", func(k *calibrationKey) { k.MetadataOverrides = "override" }},

@@ -314,6 +314,12 @@ counts the image's tiles. The projector runs on Metal. `--no-mmproj-offload`
 runs it on the CPU. llama.go checks at startup that the projector fits the
 model.
 
+Automatic sizing reserves the projector file and one separate image decoder
+before sizing the text pool. Both engines use the same context length. The
+image decoder keeps its own F16 KV cache even with `--kv-type q8` or CPU
+projection. The startup plan and `/props` report this reservation. Explicit
+context lengths that cannot fit both engines fail at startup.
+
 `--mmproj-url URL` (`-mmu`) downloads the projector into the model cache
 first. With a Qwen3.5 model from `--hf-repo`, automatic selection uses
 the same repository revision as the model. It looks for an `mmproj`

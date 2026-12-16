@@ -22,6 +22,7 @@ import (
 const calibrationVersion = 1
 
 type calibrationKey struct {
+	VisionBytes                                    int64  `json:",omitempty"`
 	MetadataOverrides                              string `json:",omitempty"`
 	AdapterLayout                                  string `json:",omitempty"`
 	Version                                        int
@@ -36,7 +37,7 @@ type calibrationKey struct {
 
 func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host, cfg settings) (calibrationKey, error) {
 	key := calibrationKey{
-		Version: calibrationVersion, AdapterLayout: cfg.adapterLayout,
+		VisionBytes: cfg.planning.vision.fixed, Version: calibrationVersion, AdapterLayout: cfg.adapterLayout,
 		GPUName: host.GPUName, GPUCores: host.GPUCores, OSVersion: host.OSVersion,
 		OnBattery: host.OnBattery, LowPower: host.LowPower, Q8: cfg.planning.q8KV,
 		Parallel: cfg.parallel, Context: cfg.totalContext, SlotContext: cfg.slotContext,
