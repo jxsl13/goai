@@ -226,10 +226,35 @@ func TestBatchSchedulerRecomputePreemption(t *testing.T) {
 }
 
 func TestMetalPredictPrompt(t *testing.T) {
-	d := &batchedMetalDecoder{shortPrefillTile: 64}
-	for _, rows := range []int{2, 32, 33, 34, 64, 65} {
+	d := &batchedMetalDecoder{model: &Decoder{}, shortPrefillTile: 64}
+	for _, rows := range []int{2, 32, 33, 34, 48, 49, 50, 64, 65} {
 		if d.predictPrompt(rows, false) != (rows <= 64 && rows != 33) || d.predictPrompt(rows, true) != (rows <= 64) {
 			t.Errorf("unexpected prefill policy for %d rows", rows)
+		}
+	}
+}
+
+func TestRecurrentGreedyPrefillBudget(t *testing.T) {
+	dec := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{}}, shortPrefillTile: 64}
+	for _, tc := range []struct {
+		rows         int
+		reuse, draft bool
+		want         int
+	}{
+		{8, false, false, 8}, {8, true, false, 7}, {8, false, true, 7},
+		{32, false, false, 32}, {33, false, false, 32}, {34, false, false, 34},
+		{48, false, false, 48}, {49, false, false, 48}, {50, false, false, 50},
+		{64, false, false, 64}, {65, false, false, 64},
+	} {
+		step := batchIteration{mixed: dec, prefixCheckpoints: true, draft: &DraftModel{}}
+		r := &scheduledBatchRequest{
+			history: make([]int, tc.rows), promptLen: tc.rows, end: tc.rows + 1,
+			logprobs: -1, reusePrompt: tc.reuse, drafts: tc.draft,
+			stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+		}
+		step.build([]*scheduledBatchRequest{r}, 128, 128, 32, true, true, 128)
+		if got := len(step.groups[0]); got != tc.want {
+			t.Errorf("%+v: got %d rows", tc, got)
 		}
 	}
 }

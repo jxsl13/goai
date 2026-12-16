@@ -3755,3 +3755,71 @@ All 64 response hashes matched the prior automatic run. The server
 reused 5,952 tokens, delivered 188.29 output tokens/s and measured
 77.15 ms median per-stream ITL. The earlier run delivered 187.92
 tokens/s. One replay does not establish a sustained throughput gain.
+
+### First-token and lone-stream Qwen3.5 execution (#1928)
+
+On the M2 Pro, paged dense Qwen3.5 can now sample from the last row
+of an uncached short greedy prompt. This uses the existing mapped
+Q4_K tile policy. The complete prompt must fit within both the prefill
+and scheduler budgets. Prompt reuse still checkpoints the recurrent
+state before the last token. Draft models, MTP, LoRA, sampling with
+penalties or bias, and logprobs retain their separate paths.
+
+Compare with `115b6f0ed` using Go 1.27.5. For each input length n
+from 2 to 65, send IDs `1000 + (17*j+n) % 1000` for zero-based j
+and request one greedy output with prompt caching disabled. Use one
+slot, 2,048 context tokens, calibration off and speculation off.
+The first candidate combined 49 rows. Across six 9B requests per
+build in opposite process orders, median latency at that width rose
+from 203.89 to 214.26 ms. Keeping the 48-row tile and one ordinary
+decode avoids this regression. The existing 33-row exception also
+applies. With these boundaries the Qwen3.5-2B and 9B Q4_K_M F16 KV
+sweeps and the 9B Q8 KV sweep matched baseline text and usage in
+all 192 requests.
+
+A second change lets the active row count select concurrent Metal
+projection recording for a lone stream even with multiple slots
+reserved. Wider batches on those decoders keep serial recording.
+To isolate this change, reserve 16 slots and 8,192 total context
+tokens with speculation and calibration off. Run the four natural
+prompts from the single-stream test above for 64 greedy outputs,
+twice in opposite process order. On 9B, median decode rate over
+eight requests per build rose from 31.58 to 32.03 tokens/s. All
+eight texts and usage reports matched.
+
+For the default server comparison, repeat the four natural prompts and
+four synthetic lengths (4, 16, 32, 64) from the Qwen3-8B experiment
+above twice per process. Each request streams 16 greedy outputs with
+prompt caching disabled. Only the model, port and alias were supplied
+at launch. Two processes per build ran on the same M2 Pro, with the
+final recorder revision measured after the baseline and comparator.
+GoAI chose 16 slots and llama-server chose four. The table gives
+medians over 32 requests. Decode throughput excludes first text.
+
+| Qwen3.5-9B Q4_K_M | First text ms | End ms | Decode tok/s |
+| --- | ---: | ---: | ---: |
+| GoAI baseline | 93.88 | 568.42 | 31.64 |
+| GoAI revised | 66.79 | 536.64 | 32.03 |
+| [llama-server b13378](https://github.com/ggml-org/llama.cpp/releases/tag/b13378) | 159.50 | 671.48 | 29.31 |
+
+All 32 response texts matched across the three builds. GoAI's usage
+reports matched baseline. Four included prompt lookup prediction
+counts absent from llama-server. The macOS arm64 comparator reported
+revision `db1abdd89`.
+
+Interleaving the revised default and `--parallel 1` in both orders
+with four natural prompts and 64 greedy outputs gave the following
+median decode rates over eight requests per arm. All 16 pairs matched
+in both text and usage.
+
+| Speculation | Automatic tok/s | One slot tok/s | Retained |
+| --- | ---: | ---: | ---: |
+| Off | 31.91 | 31.98 | 99.77% |
+| Auto | 32.08 | 32.14 | 99.81% |
+
+With caching enabled, a separate 16-request replay matched baseline
+text and usage. Six of eight immediate repeats reused all but the last
+prompt token. The 32- and 64-token repeats reported zero cached tokens
+on both builds. A separate default Qwen3.8-27B calibration attempt
+needed another 2.76 GiB at 19.03 GiB host availability and a 3.20 GiB
+margin. The retention measurements above cover Qwen3.5-9B only.

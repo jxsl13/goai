@@ -507,6 +507,11 @@ func (b *batchIteration) canPrefillGreedy(r *scheduledBatchRequest) bool {
 	if r.drafts && b.draft.PrefillChunk > 0 && r.promptLen > b.draft.PrefillChunk {
 		return false
 	}
+	// Recurrent prompt reuse needs the state just before the last token.
+	// Keep the separate draft path on its existing verification schedule.
+	if b.prefixCheckpoints && (r.reusePrompt || r.drafts) {
+		return false
+	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
 	return ok && d.predictPrompt(r.promptLen, r.drafts) && r.greedy()
 }

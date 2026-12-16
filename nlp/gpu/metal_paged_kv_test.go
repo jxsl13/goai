@@ -697,6 +697,21 @@ func TestMetalPagedBatchOverlap(t *testing.T) {
 				defer d.Close()
 				b := d.(*batchedMetalDecoder)
 				b.model.ops.asyncEncode = async
+				loneRecordings := 0
+				if arch == "qwen35" {
+					acquire := b.model.ops.newDecodeRecorder
+					if acquire == nil {
+						t.Fatal("missing single-row Qwen3.5 recorder")
+					}
+					// Compare the staged path with a serial reference.
+					b.model.ops.newDecodeRecorder = nil
+					if async {
+						b.model.ops.newDecodeRecorder = func() (recorder, error) {
+							loneRecordings++
+							return acquire()
+						}
+					}
+				}
 				seqs := []gpudecode.BatchSequence{d.NewSequence(), d.NewSequence()}
 				defer seqs[0].Release()
 				defer seqs[1].Release()
@@ -722,6 +737,11 @@ func TestMetalPagedBatchOverlap(t *testing.T) {
 				values := make([]float32, 2*out.Cols())
 				if err := out.DownloadF32(values); err != nil {
 					t.Fatal(err)
+				}
+				// Only the first single-row call and its staged successor
+				// should acquire the concurrent recorder.
+				if arch == "qwen35" && async && loneRecordings != 2 {
+					t.Fatalf("got %d single-row recordings, want 2", loneRecordings)
 				}
 				return values
 			}
