@@ -2068,3 +2068,63 @@ requests completed and all 128 paired response hashes matched.
 
 Mean throughput rose 2.31% and the mean of the two p99 values fell
 3.73%. Both tuned runs still exceeded the 200 ms mixed-step target.
+
+### Mapped Qwen projections for larger prompt batches (#1928)
+
+Compared with `566f642ca`, the M2 Pro now pairs activation loads for
+every supported even number of eight-row tiles. With at least 4,096
+outputs, 57–64 and 121–128 rows use 32-row slices. The 73–80 and
+105–112 row ranges share one activation pack across 16-row slices.
+For 89–96 rows, smaller output grids share a pack while larger grids
+keep three balanced chunks. In the initial sweep, one pack for 96 rows
+increased GPU time by 13.9% for a 4,096-output, 12,288-input Q6_K
+projection. The existing three chunks were faster.
+
+Three alternating process pairs used the same nine-pass rotating
+weight benchmark as the preceding experiment. For 64 rows, the
+12,288-output, 4,096-input Q4_K projection went from 1,467.75 to
+1,322.85 µs. At 128 rows it went from 2,906.03 to 2,591.46 µs. The
+32,768-output, 4,096-input Q6_K case improved 15.0% at 128 rows but
+regressed 3.5% at 112 rows. All 254 output hashes matched for 4,096
+× 4,096 projections at 2–128 rows. The regression tests check every
+tail of the paired tiles and both sides of the output grid threshold.
+
+For each Step 0 Q4_K_M model, the two Go 1.27.5 builds processed the
+same synthetic inputs in a paged sequence. Starting at 1,024 tokens,
+we appended each width seven times in the order shown, discarding the
+first timing and taking the median of six. The baseline ran first on
+Qwen3.5 and second on Qwen3. All 24 follow-up logit vectors matched
+bit for bit. Times below are milliseconds.
+
+| Rows | Qwen3.5-9B before | After | Qwen3-8B before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 118.07 | 118.29 | 111.18 | 111.06 |
+| 63 | 234.16 | 219.28 | 240.31 | 221.58 |
+| 80 | 388.53 | 374.20 | 352.97 | 327.16 |
+| 96 | 397.95 | 397.54 | 367.94 | 363.37 |
+| 112 | 484.47 | 470.12 | 514.56 | 488.42 |
+| 126 | 515.43 | 480.60 | 551.53 | 510.11 |
+| 128 | 527.94 | 498.27 | 585.48 | 551.23 |
+
+The Qwen3.5-9B short replay used Transformers 5.27.1, 64 clients,
+32 arrivals/s, seed 1867, 128 input and 256 output tokens per job.
+The 22,528-token pool, 9,216-token request limit, 2 GiB fit margin,
+256-row microbatch and 32-row mixed chunk were the same throughout.
+All 384 requests completed. Runs are listed in execution order.
+
+| Build | Slots | Calibration | Output tok/s | Median per-stream ITL |
+| --- | --- | --- | ---: | ---: |
+| Baseline | Fixed 64 | Fresh | 191.81 | 295.97 ms |
+| Baseline | Automatic 16 | Fresh | 169.35 | 85.41 ms |
+| Tuned | Automatic 16 | Fresh | 169.41 | 85.44 ms |
+| Tuned | Fixed 64 | Fresh | 204.86 | 274.53 ms |
+| Tuned | Fixed 64 | Cached | 204.18 | 275.95 ms |
+| Baseline | Fixed 64 | Cached | 191.63 | 296.39 ms |
+
+All 192 same-configuration response pairs matched across builds.
+Switching between 16 and 64 slots changed the same six responses
+on both builds. At 64 slots, mean throughput improved 6.68% and the
+mean of the median per-stream gaps fell 7.07%. Automatic throughput
+was essentially unchanged. Relative to the fresh 64-slot result,
+automatic throughput fell from 88.29% to 82.69%, below the 95% goal.
+Only the automatic plan met the 100 ms balanced latency target.
