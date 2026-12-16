@@ -18670,15 +18670,15 @@ int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter,
 }
 
 
-int mtl_record_sigmoid_head_gate(void *rec, void *attention, void *gates, int head_width, int count, int barrier_before) {
-    if (!rec || !attention || !gates || head_width < 1 || count < 1) return -2;
+int mtl_record_sigmoid_head_gate(void *rec, void *attention, void *gates, int head_width, int count, int gate_stride, int barrier_before) {
+    if (!rec || !attention || !gates || head_width < 1 || count < 1 || (gate_stride != 1 && gate_stride < head_width)) return -2;
     if (barrier_before) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"attention.head_gate");
     [enc setComputePipelineState:sigmoid_head_gate_pipeline];
     [enc setBuffer:(__bridge id<MTLBuffer>)attention offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)gates offset:0 atIndex:1];
-    uint32_t width = head_width;
-    [enc setBytes:&width length:sizeof(width) atIndex:2];
+    uint32_t shape[] = {head_width, gate_stride};
+    [enc setBytes:shape length:sizeof(shape) atIndex:2];
     NSUInteger lanes = (NSUInteger)head_width * count;
     NSUInteger threads = MIN(lanes, MIN((NSUInteger)256, sigmoid_head_gate_pipeline.maxTotalThreadsPerThreadgroup));
     [enc dispatchThreads:MTLSizeMake(lanes, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];

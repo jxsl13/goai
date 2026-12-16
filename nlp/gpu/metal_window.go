@@ -20,10 +20,6 @@ type liquidWindowRecorder interface {
 	UpdateLiquidWindow(oldK, oldV, currentK, currentV, nextK, nextV buffer, offset, retained, appended int) error
 }
 
-type headGateRecorder interface {
-	SigmoidHeadGate(attention, gates buffer, headWidth, count int) error
-}
-
 type metalWindowDecoder struct {
 	decoder      *Decoder
 	conv         []metalLFMConv
@@ -164,7 +160,7 @@ func (m *metalWindowDecoder) attention(r recorder, b block, a metalWindowAttenti
 			return missingRecorderFeature(d.ops.name, "sigmoid attention head gate")
 		}
 		if err := firstErr(recordBarrier(r), a.gate.record(r, d.xn.b, d.q.b, rows),
-			recordBarrier(r), gate.SigmoidHeadGate(d.attn.b, d.q.b, d.dk, rows*d.h)); err != nil {
+			recordBarrier(r), gate.SigmoidHeadGate(d.attn.b, d.q.b, d.dk, rows*d.h, 1)); err != nil {
 			return err
 		}
 	}

@@ -23,9 +23,11 @@ type gatedDeltaPairRecorder interface {
 	GatedDeltaPair128(q, k, v, decay, beta, parent, first, next, out buffer, keyHeads, valueHeads int) error
 }
 
+const qwen35ScratchCount = 10
+
 // qwen35Scratch holds the Qwen3.5-specific activations of a batch of rows.
 type qwen35Scratch struct {
-	qg, gate                  buffer // attention: query|gate projection [2·qDim], gate [qDim]
+	qg                        buffer // interleaved query and gate per attention head
 	qkv, z, betaAlpha         buffer // delta net projections; packed QKV may include z
 	q, k, v, decay, beta, out buffer // prepared delta net inputs and the gated output
 	visionAngles              buffer
@@ -40,9 +42,9 @@ type qwen35Decoder struct {
 	prefillRows                int
 	visionSections             [4]int
 	keyHeads, valueHeads, taps int
-	widths                     [11]int // per-row element counts, in qwen35Scratch field order
+	widths                     [qwen35ScratchCount]int // per-row element counts, in qwen35Scratch field order
 	step                       qwen35Scratch
-	wide                       [11]growBuffer
+	wide                       [qwen35ScratchCount]growBuffer
 	checkpoints                map[*Qwen35Checkpoint]struct{}
 	prefix                     *qwen35PrefixCache
 	loadMTP                    func() (*qwen35MetalMTP, error)
@@ -105,8 +107,8 @@ func (s *qwen35Decoder) beginStep(pos int) error {
 	return nil
 }
 
-func (s *qwen35Scratch) fields() [11]*buffer {
-	return [11]*buffer{&s.qg, &s.gate, &s.qkv, &s.z, &s.betaAlpha, &s.q, &s.k, &s.v, &s.decay, &s.beta, &s.out}
+func (s *qwen35Scratch) fields() [qwen35ScratchCount]*buffer {
+	return [qwen35ScratchCount]*buffer{&s.qg, &s.qkv, &s.z, &s.betaAlpha, &s.q, &s.k, &s.v, &s.decay, &s.beta, &s.out}
 }
 
 // scratch returns activation buffers for rows tokens.
@@ -610,7 +612,6 @@ func (d *Decoder) recordQwen35AttentionInputs(r recorder, s qwen35Scratch, b blo
 		recordBarrier(r),
 		// Each head's projection row is [query | gate].
 		r.Copy2D(s.qg, 0, 2*hd, d.q.b, 0, hd, rows*d.h, hd),
-		r.Copy2D(s.qg, hd, 2*hd, s.gate, 0, hd, rows*d.h, hd),
 		recordBarrier(r),
 	)
 	if e != nil {
@@ -641,7 +642,6 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 	}
 	if err := firstErr(
 		d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, kvOff+pos*d.kvDim, rows*d.kvDim),
-		r.Unary(s.gate, s.gate, unarySigmoid),
 		recordBarrier(r),
 	); err != nil {
 		return err
@@ -657,10 +657,30 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 	} else if err := d.recordMHAStorage(r, features, d.q.b, keys, values, d.attn.b, nil, rows, pos+rows, 0, storage); err != nil {
 		return err
 	}
-	return firstErr(
-		recordBarrier(r),
-		d.binElem(r, d.attn.b, s.gate, d.attn.b, binaryMul, rows, d.qDim),
-		recordBarrier(r),
-		d.recordOProj(r, b, rows),
-	)
+	return d.recordQwen35AttentionOutput(r, s, b, rows)
+}
+
+func (d *Decoder) recordQwen35AttentionOutput(r recorder, s qwen35Scratch, b block, rows int) error {
+	if err := recordBarrier(r); err != nil {
+		return err
+	}
+	// Each projected head holds [query | gate]. Read its second half
+	// directly and process only active rows, even after a large prefill.
+	if gate, ok := r.(headGateRecorder); ok {
+		if err := gate.SigmoidHeadGate(d.attn.b, s.qg, d.dk, rows*d.h, 2*d.dk); err != nil {
+			return err
+		}
+	} else {
+		// Attention has consumed the queries, so reuse their storage.
+		if err := firstErr(
+			r.Copy2D(s.qg, d.dk, 2*d.dk, d.q.b, 0, d.dk, rows*d.h, d.dk),
+			recordBarrier(r),
+			r.Unary(d.q.b, d.q.b, unarySigmoid),
+			recordBarrier(r),
+			d.binElem(r, d.attn.b, d.q.b, d.attn.b, binaryMul, rows, d.qDim),
+		); err != nil {
+			return err
+		}
+	}
+	return firstErr(recordBarrier(r), d.recordOProj(r, b, rows))
 }

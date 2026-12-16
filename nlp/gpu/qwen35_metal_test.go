@@ -431,3 +431,61 @@ func TestQuantQwen35MetalMTPPairCommit(t *testing.T) {
 		}
 	}
 }
+
+// Compare the packed gate with the portable recorder sequence after a
+// larger prompt left inactive rows in the query and attention buffers.
+func TestQwen35PackedGateMatchesPortable(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	const heads, width, rows, capacity = 2, 32, 3, 7
+	const dim = heads * width
+	newBuffer := func(n int) *bufSlot {
+		t.Helper()
+		data := make([]float32, n)
+		for i := range data {
+			data[i] = float32(i*17%43-21) / 8
+		}
+		b, err := metal.NewDeviceBufferF32(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.Release)
+		return &bufSlot{b: b}
+	}
+	s := qwen35Scratch{qg: newBuffer(capacity * dim * 2).b}
+	layer := block{wo: f32Linear{w: newBuffer(dim * dim).b, k: dim, n: dim}}
+	run := func(packed bool) []float32 {
+		t.Helper()
+		d := Decoder{
+			d: dim, h: heads, dk: width, qDim: dim,
+			q: newBuffer(capacity * dim), attn: newBuffer(capacity * dim),
+			dx: newBuffer(capacity * dim), ao: newBuffer(capacity * dim),
+		}
+		r, err := (metal.Backend{}).NewDecodeRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Free()
+		if !packed {
+			r = struct{ recorder }{r}
+		}
+		if err := d.recordQwen35AttentionOutput(r, s, layer, rows); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		out := make([]float32, capacity*dim)
+		if err := d.attn.b.DownloadF32(out); err != nil {
+			t.Fatal(err)
+		}
+		return out[:rows*dim]
+	}
+	want, got := run(false), run(true)
+	for i, v := range got {
+		if math.IsNaN(float64(v)) || math.Abs(float64(v-want[i])) > 1e-6 {
+			t.Fatalf("element %d: packed %g, portable %g", i, v, want[i])
+		}
+	}
+}

@@ -482,13 +482,3 @@ func (d *Decoder) recordBatchedQwen35Attention(r recorder, attention metalBatchA
 	}
 	return d.recordQwen35AttentionOutput(r, s, b, rows)
 }
-
-func (d *Decoder) recordQwen35AttentionOutput(r recorder, s qwen35Scratch, b block, rows int) error {
-	return firstErr(
-		r.Unary(s.gate, s.gate, unarySigmoid),
-		recordBarrier(r),
-		d.binElem(r, d.attn.b, s.gate, d.attn.b, binaryMul, rows, d.qDim),
-		recordBarrier(r),
-		d.recordOProj(r, b, rows),
-	)
-}
