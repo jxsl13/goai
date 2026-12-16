@@ -31,6 +31,8 @@ type serverProperties struct {
 	admission       func() admissionStatus
 	// active counts the requests being generated, for GET /slots.
 	active func() int
+	// slots serves POST /slots/{id} with --slot-save-path.
+	slots *slotEngine
 }
 
 type generationSettings struct {
@@ -177,6 +179,13 @@ func withProperties(handler http.Handler, props serverProperties) http.Handler {
 			slots[i] = slotStatus{ID: i, Context: props.Context, IsProcessing: i < active}
 		}
 		writeJSONResponse(w, http.StatusOK, slots)
+	})
+	mux.HandleFunc("POST /slots/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if props.slots == nil {
+			writeNotSupported(w, "This server does not support slots action. Start it with `--slot-save-path`")
+			return
+		}
+		props.slots.serveSlotAction(w, r)
 	})
 	mux.Handle("/", handler)
 	return mux

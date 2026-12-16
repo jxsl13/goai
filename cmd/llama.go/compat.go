@@ -205,7 +205,6 @@ var llamaServerCompat = []compatFlag{
 	rej("peer-to-peer tunnels are not supported", true, "connect-code"),
 	ign("llama.go does not send SSE keep-alive comments", true, "sse-ping-interval"),
 	ign(whyCPU, true, "threads-http"),
-	rej("slot save and restore are not supported", true, "slot-save-path"),
 	rej(whyRouter, true, "models-dir"),
 	rej(whyRouter, true, "models-preset"),
 	rej(whyRouter, true, "models-max"),

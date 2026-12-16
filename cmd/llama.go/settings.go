@@ -21,6 +21,8 @@ import (
 )
 
 type settings struct {
+	// slotSavePath is --slot-save-path, the directory for slot files.
+	slotSavePath                  string
 	draftRaw                      *gguf.RawFileHandle
 	modelSource                   checkpoint.Source
 	loadMode                      gguf.LoadMode
@@ -195,6 +197,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return err
 	})
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
+	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
 	fs.BoolFunc("no-slots", "disable GET /slots", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
@@ -460,6 +463,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 		{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
 		{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
+		{"slot-save-path", "LLAMA_ARG_SLOT_SAVE_PATH", nil},
 		{"context-shift", "LLAMA_ARG_CONTEXT_SHIFT", nil},
 		{"mmproj", "LLAMA_ARG_MMPROJ", []string{"mm"}},
 		{"no-mmproj", "LLAMA_ARG_NO_MMPROJ", nil},

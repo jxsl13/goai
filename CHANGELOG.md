@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- llama.go serves llama-server's `POST /slots/{id}?action=save|restore|erase` with `--slot-save-path`: requests take idle slots by longest shared prefix, a slot file holds the slot's tokens, and restore evaluates them into the prefix cache (#1877).
 - llama.go accepts `--spec-draft-ngl` (`-ngld`) and `--spec-draft-device` (`-devd`) when they keep the draft model whole on Metal, and refuses CPU placement with a reason (#1877).
 
 - Gemma 3 image input. `vision.Gemma3VisionProjector` runs the SigLIP tower of a `gemma3` mmproj GGUF, with llama.cpp's letterboxed bilinear preprocessing, 4×4 pooling and soft-embedding norm. `gpu.GenerateGemma3Image` places the 256 image embeddings with bidirectional attention among them. llama.go serves both through `--mmproj` and `--mmproj-auto`, and adds `--vision-gemma-4b-default` and `--vision-gemma-12b-default`. Metal's float16-cache attention now anchors a sliding window at each query row also for non-causal rows (#1877).
