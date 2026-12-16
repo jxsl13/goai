@@ -3382,3 +3382,35 @@ across servers, median total times for GoAI and llama-server were 702
 and 931 ms on synthetic inputs (n=4), 560 and 739 ms on text (n=6).
 On the first of each pair, llama-server still returned text earlier
 (160 vs 303 ms synthetic, 103 vs 194 ms natural language).
+
+### Short uncached draft prompts on M2 Pro (#1877)
+
+For a single greedy draft request starting at position zero, the target
+can predict the first token in its prefill pass. The draft then catches
+up in one batch. This uses the mapped dense Qwen3 Q4_K short-tile policy
+on M2 Pro. The whole prompt must fit the 64-row tile, target token and
+prefill budgets, and any explicit draft prefill limit. Longer prompts
+keep the existing schedule to bound the pause after first text.
+
+Go 1.27.5, baseline `93b8312fe`, same Qwen3 8B/4B pair and streaming
+settings as above. Run each server twice in reversed order on the four
+text prompts above and on prompts of 4, 16, 32 and 64 tokens (token j
+of prompt i is `1000 + (17*j+i) % 1000`). Send each prompt twice.
+The table reports the first request of each pair, including process
+starts, with zero cached tokens and 16 output tokens. Values are median
+milliseconds to first text, second text and stream end (n=8 per cell).
+
+| Server | Synthetic | Natural language |
+| --- | ---: | ---: |
+| GoAI baseline | 280 / 380 / 974 | 196 / 197 / 741 |
+| GoAI revised | 112 / 272 / 872 | 65 / 200 / 666 |
+| [llama-server b13373](https://github.com/ggml-org/llama.cpp/releases/tag/b13373) | 137 / 305 / 1022 | 103 / 259 / 779 |
+
+All 32 GoAI texts and target cache counts matched baseline, including
+repeats. On the ten initial requests with identical text across servers,
+median first text / total was 87 / 718 vs 133 / 959 ms for synthetic
+inputs and 65 / 688 vs 105 / 787 ms for natural language. The first
+two text events now arrive farther apart. Two of four fresh GoAI
+processes needed 750–756 ms for first text, versus 57–112 ms across
+all four llama-server starts. Repeated synthetic inputs also trailed
+llama-server on first text (68 vs 54 ms).
