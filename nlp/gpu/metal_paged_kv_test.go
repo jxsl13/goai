@@ -1160,68 +1160,70 @@ func TestMetalColdPromptTail(t *testing.T) {
 		t.Skip("requires paged Metal KV")
 	}
 	const limit = 96
-	raw := batchPrefixFixture(t, "llama", limit)
-	for _, tc := range []struct {
-		name string
-		rows int
-		q8   bool
-	}{
-		{"first page", 14, false}, {"partial", 46, false}, {"q8", 46, true}, {"last row", 63, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := []MetalBatchOption{WithMetalKVPoolTokens(3 * limit)}
-			if tc.q8 {
-				opts = append(opts, WithMetalKVQ8())
-			}
-			dec, err := NewBatchedMetalFromGGUF(raw, 3, limit, opts...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			s, err := newBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
-			if err != nil {
-				dec.Close()
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			prompt := make([]int, tc.rows+1)
-			for i := range prompt {
-				prompt[i] = 1 + i%29
-			}
-			// Start all requests before the scheduler runs. They share the
-			// prefill but need separate writable pages for the last token.
-			var streams [3]*BatchStream
-			for i := range streams {
-				prompt[tc.rows] = 41 + i
-				streams[i], err = s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1})
+	for _, arch := range []string{"llama", "qwen35"} {
+		raw := batchPrefixFixture(t, arch, limit)
+		for _, tc := range []struct {
+			name string
+			rows int
+			q8   bool
+		}{
+			{"first page", 14, false}, {"partial", 46, false}, {"q8", 46, true}, {"last row", 63, false},
+		} {
+			t.Run(arch+"/"+tc.name, func(t *testing.T) {
+				opts := []MetalBatchOption{WithMetalKVPoolTokens(3 * limit)}
+				if tc.q8 {
+					opts = append(opts, WithMetalKVQ8())
+				}
+				dec, err := NewBatchedMetalFromGGUF(raw, 3, limit, opts...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s, err := newBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
 				if err != nil {
 					dec.Close()
 					t.Fatal(err)
 				}
-			}
-			go s.run()
-			defer s.Close()
-			for i, stream := range streams {
-				if _, err := stream.Next(ctx); err != nil {
-					t.Fatal(err)
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				prompt := make([]int, tc.rows+1)
+				for i := range prompt {
+					prompt[i] = 1 + i%29
 				}
-				if _, err := stream.Next(ctx); err != io.EOF {
-					t.Fatal(err)
+				// Start all requests before the scheduler runs. They share the
+				// prefill but need separate writable pages for the last token.
+				var streams [3]*BatchStream
+				for i := range streams {
+					prompt[tc.rows] = 41 + i
+					streams[i], err = s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1})
+					if err != nil {
+						dec.Close()
+						t.Fatal(err)
+					}
 				}
-				want := 0
-				if i > 0 {
-					want = tc.rows
+				go s.run()
+				defer s.Close()
+				for i, stream := range streams {
+					if _, err := stream.Next(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := stream.Next(ctx); err != io.EOF {
+						t.Fatal(err)
+					}
+					want := 0
+					if i > 0 {
+						want = tc.rows
+					}
+					if got := stream.CachedPromptTokens(); got != want {
+						t.Fatalf("request %d reused %d rows, want %d", i, got, want)
+					}
 				}
-				if got := stream.CachedPromptTokens(); got != want {
-					t.Fatalf("request %d reused %d rows, want %d", i, got, want)
+				s.Close()
+				m := s.Metrics()
+				if m.PrefillTokens != uint64(tc.rows) || m.PrefillTokensReused != uint64(tc.rows*2) || m.PrefixCacheHits != 2 {
+					t.Fatalf("unexpected prompt work: %+v", m)
 				}
-			}
-			s.Close()
-			m := s.Metrics()
-			if m.PrefillTokens != uint64(tc.rows) || m.PrefillTokensReused != uint64(tc.rows*2) || m.PrefixCacheHits != 2 {
-				t.Fatalf("unexpected prompt work: %+v", m)
-			}
-		})
+			})
+		}
 	}
 }
 

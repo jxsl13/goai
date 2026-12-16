@@ -137,7 +137,13 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	p := &b.prefixes[slot]
 	if b.paged != nil {
 		pool := b.paged
-		if useShared {
+		var peerState buffer
+		if b.model.qwen35 != nil && !mtp && length < limit && limit%metalKVPageTokens != 0 && len(pool.free) > 0 {
+			peerState = b.attachRecurrentPrompt(slot, prefix, key)
+		}
+		if peerState != nil {
+			length, restore, useShared = limit, peerState, false
+		} else if useShared {
 			pool.trim(slot, 0)
 			for _, id := range shared {
 				pool.appendPage(slot, id)
@@ -199,6 +205,29 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	}
 	b.slots[slot] = seq
 	return seq
+}
+
+// attachRecurrentPrompt restores the KV for an exact private checkpoint
+// held by a busy slot. Its live recurrent state may already be further ahead.
+func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key string) buffer {
+	p := b.paged
+	for i, peer := range b.slots {
+		if peer == nil || peer.length < len(prefix) {
+			continue
+		}
+		saved := &b.prefixes[i]
+		if saved.state.b == nil || saved.lora != key || !slices.Equal(saved.prompt, prefix) {
+			continue
+		}
+		tail, ok := b.copyPagedKV(p.pages[i][len(prefix)/metalKVPageTokens])
+		if !ok {
+			return nil
+		}
+		p.installPrefix(slot, i, len(prefix), tail)
+		b.dropSlotPrefix(slot)
+		return saved.state.b
+	}
+	return nil
 }
 
 func (s *metalBatchSequence) RememberPrompt(tokens []int) {
@@ -460,15 +489,34 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 		return err
 	}
 	defer r.Free()
-	for _, fork := range forks {
+	// Reserve tail IDs without changing the pool until the state and
+	// page copies have all completed.
+	var tails []uint32
+	reserved := 0
+	for i := range forks {
+		fork := &forks[i]
 		source, ok := fork.source.(*metalBatchSequence)
 		target, targetOK := fork.target.(*metalBatchSequence)
 		if !ok || !targetOK || source == target || source.decoder != b || target.decoder != b ||
 			b.slots[source.slot] != source || b.slots[target.slot] != target ||
 			source.mtp != nil || target.mtp != nil || fork.length <= target.length || fork.length > source.length ||
-			(b.paged != nil && fork.length%metalKVPageTokens != 0) ||
 			(d.qwen35 != nil && fork.length != source.length) {
 			return fmt.Errorf("nlp/gpu: invalid Metal prompt prefix copy")
+		}
+		if p := b.paged; p != nil && fork.length%metalKVPageTokens != 0 {
+			if reserved == len(p.free) {
+				// A recurrent state cannot be rounded back to a full page.
+				fork.length = target.length
+				continue
+			}
+			if tails == nil {
+				tails = make([]uint32, len(forks))
+			}
+			reserved++
+			tails[i] = p.free[len(p.free)-reserved]
+			if err := b.recordPageCopy(r, p.pages[source.slot][fork.length/metalKVPageTokens], tails[i]); err != nil {
+				return err
+			}
 		}
 		src, dst, n := source.slot*d.maxLen*d.kvDim, target.slot*d.maxLen*d.kvDim, fork.length*d.kvDim
 		for _, layer := range d.blocks {
@@ -500,11 +548,21 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 		}
 		return err
 	}
-	if b.paged != nil {
-		return b.sharePagedPrefixes(forks)
+	if p := b.paged; p != nil {
+		p.free = p.free[:len(p.free)-reserved]
 	}
-	for _, fork := range forks {
+	for i, fork := range forks {
 		target := fork.target.(*metalBatchSequence)
+		if fork.length == target.length {
+			continue
+		}
+		if p := b.paged; p != nil {
+			var tail uint32
+			if tails != nil {
+				tail = tails[i]
+			}
+			p.installPrefix(target.slot, fork.source.(*metalBatchSequence).slot, fork.length, tail)
+		}
 		b.replaceSlotPrefix(target, fork.length)
 	}
 	return nil

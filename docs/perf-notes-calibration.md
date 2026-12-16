@@ -4051,3 +4051,53 @@ repeated all six lengths using only two clients. Across these 24 bursts
 per build, median time was 546.95 ms before and 414.32 ms after, with
 a median paired reduction of 14.27%. All 48 replies matched. The
 initial slowdown did not repeat, but latency varied across launches.
+
+### Qwen3.5 recurrent prompt sharing on Metal (December 16, 2026)
+
+A recurrent checkpoint must describe the exact position of its KV.
+For simultaneous arrivals, the decoder copies the leader's recurrent
+and convolution state together with its partial KV page. Later arrivals
+can use a busy slot's saved prompt checkpoint even if that slot has
+already generated more tokens. Only whole pages share storage. If a
+private page is unavailable, the follower keeps its own prefix.
+
+On M2 Pro with Go 1.27.5, compare c5b0094f9 with this change using
+Qwen3.5-9B Q4_K_M (SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`) and
+[llama.cpp b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+for macOS arm64. Use 16 slots, 8,192 total context, F16 KV and
+prompt caching. Disable GoAI calibration and speculation. After a
+12-token warmup, synchronize concurrent HTTP completions for each
+length L in 15, 33, 46, 87 and 128. Input ID j (zero-based) is
+`1000 + (17*j + 32*L + clients) % 8192`. Generate four greedy tokens.
+Primed runs send one identical request before timing each burst.
+
+Median wall time from releasing the clients until the last reply,
+in milliseconds, over two passes per GoAI build and one for llama.cpp.
+
+| Primed | Clients | GoAI before | GoAI revised | llama-server |
+| --- | ---: | ---: | ---: | ---: |
+| No | 4 | 618.54 | 388.51 | 969.09 |
+| No | 16 | 1,381.67 | 514.29 | 3,046.02 |
+| Yes | 4 | 516.68 | 205.40 | 931.88 |
+| Yes | 16 | 1,211.53 | 348.68 | 3,156.51 |
+
+All 400 revised and 200 comparator texts matched the corresponding
+baseline. At 16 clients, total unprimed prefill rows fell from 3,232
+to 608, excluding the final sampling row. Every primed request reused
+L−1 tokens. With unified KV and 512 tokens per slot on both servers,
+one further unprimed pass measured 513.51 ms for GoAI and 3,040.71 ms
+for llama-server at 16 clients. Both matched all 100 baseline replies.
+
+A separate Q8 pass cut the unprimed 16-client median from 1,387.80
+to 516.78 ms. Changing the final input ID to 2000 plus each client's
+index with F16 KV gave 1,379.65 and 517.69 ms. In each pass all 100
+revised replies matched their individual baselines.
+
+On the 64-client short trace (seed 1867, 32 arrivals/s, 128 input and
+256 output tokens, automatic parallelism, 22,528 total context, 9,216
+per slot, microbatch 256), the parent delivered 189.30 and 189.28
+output tokens/s. This build delivered 189.23 with median per-stream
+ITL of 77.12 ms. All three runs reused 6,079 tokens and agreed on all
+64 response hashes. Each matched 59 of 64 from the older #2193 run.
+This is 87.72% of the historical 215.72 tokens/s tuned reference.
+The 95% concurrency target remains open.
