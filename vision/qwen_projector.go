@@ -20,31 +20,18 @@ type qwenVisionGeometry struct {
 	mean, std                                 [3]float32
 }
 
-type qwenVisionLinear struct {
-	name   string
-	weight *nn.QuantLinear
-	bias   *tensor.Tensor
-}
-
-type qwenVisionBlock struct {
-	attnNorm, ffnNorm  *nn.LayerNorm
-	qkv, out, up, down qwenVisionLinear
-}
-
 // QwenVisionProjector runs a Qwen3.5-style vision tower and projects its
 // spatial tiles into the language model's embedding space. It keeps GGUF
 // matrices in their encoded checkpoint format until the backend uses them.
 type QwenVisionProjector struct {
 	mu                sync.RWMutex
-	residentMu        sync.Mutex
-	resident          map[visionDevice]*visionWeights
 	raw               *gguf.RawFileHandle
 	cfg               qwenVisionGeometry
-	patches           [2]qwenVisionLinear
+	patches           [2]visionLinear
 	position          *tensor.Tensor
 	preNorm, postNorm *nn.LayerNorm
-	blocks            []qwenVisionBlock
-	mergeUp, mergeOut qwenVisionLinear
+	encoder           visionEncoder
+	mergeUp, mergeOut visionLinear
 	weights           []*nn.QuantLinear
 }
 
@@ -70,11 +57,7 @@ func (m *QwenVisionProjector) Close() error {
 	if m.raw == nil {
 		return nil
 	}
-	var err error
-	for _, weights := range m.resident {
-		err = errors.Join(err, weights.close())
-	}
-	m.resident = nil
+	err := m.encoder.close()
 	for _, w := range m.weights {
 		err = errors.Join(err, w.Close())
 	}
@@ -175,14 +158,14 @@ func (m *QwenVisionProjector) load() error {
 		t, err = q.Dequantize()
 		return t
 	}
-	loadLinear := func(name, biasName string, shape tensor.Shape) qwenVisionLinear {
+	loadLinear := func(name, biasName string, shape tensor.Shape) visionLinear {
 		if err != nil {
-			return qwenVisionLinear{}
+			return visionLinear{}
 		}
 		q := m.raw.Tensors[name]
 		if !q.Shape.Equal(shape) {
 			err = fmt.Errorf("vision: %s has shape %v, want %v", name, q.Shape, shape)
-			return qwenVisionLinear{}
+			return visionLinear{}
 		}
 		in, out := 1, shape[0]
 		for _, width := range shape[1:] {
@@ -196,16 +179,16 @@ func (m *QwenVisionProjector) load() error {
 			weight = &nn.QuantLinear{Weight: q.Data, QT: gguf.QuantType(q.GGType), In: in, Out: out}
 		}
 		if err != nil {
-			return qwenVisionLinear{}
+			return visionLinear{}
 		}
 		m.weights = append(m.weights, weight)
 		var bias *tensor.Tensor
 		if biasName != "" {
 			bias = dense(biasName, tensor.Shape{out})
 		}
-		return qwenVisionLinear{name, weight, bias}
+		return visionLinear{name, weight, bias}
 	}
-	linear := func(prefix string, in, out int) qwenVisionLinear {
+	linear := func(prefix string, in, out int) visionLinear {
 		return loadLinear(prefix+".weight", prefix+".bias", tensor.Shape{out, in})
 	}
 	norm := func(prefix string) *nn.LayerNorm {
@@ -213,7 +196,7 @@ func (m *QwenVisionProjector) load() error {
 			Beta: dense(prefix+".bias", tensor.Shape{cfg.width}), Eps: cfg.eps}
 	}
 	patchShape := tensor.Shape{cfg.width, 3, cfg.patch, cfg.patch}
-	m.patches = [2]qwenVisionLinear{
+	m.patches = [2]visionLinear{
 		loadLinear("v.patch_embd.weight", "", patchShape),
 		loadLinear("v.patch_embd.weight.1", "v.patch_embd.bias", patchShape),
 	}
@@ -222,32 +205,16 @@ func (m *QwenVisionProjector) load() error {
 		m.preNorm = norm("v.pre_ln")
 	}
 	m.postNorm = norm("v.post_ln")
-	m.blocks = make([]qwenVisionBlock, layers)
-	for i := range m.blocks {
+	m.encoder.blocks = make([]visionBlock, layers)
+	for i := range m.encoder.blocks {
 		p := fmt.Sprintf("v.blk.%d.", i)
-		m.blocks[i] = qwenVisionBlock{attnNorm: norm(p + "ln1"), ffnNorm: norm(p + "ln2"),
+		m.encoder.blocks[i] = visionBlock{attnNorm: norm(p + "ln1"), ffnNorm: norm(p + "ln2"),
 			qkv: linear(p+"attn_qkv", cfg.width, 3*cfg.width), out: linear(p+"attn_out", cfg.width, cfg.width),
 			up: linear(p+"ffn_up", cfg.width, cfg.hidden), down: linear(p+"ffn_down", cfg.hidden, cfg.width)}
 	}
 	m.mergeUp = linear("mm.0", 4*cfg.width, 4*cfg.width)
 	m.mergeOut = linear("mm.2", 4*cfg.width, cfg.output)
 	return err
-}
-
-func qwenVisionOp(ctx *backend.Context, op backend.Op, attrs backend.Attrs, in ...*tensor.Tensor) (*tensor.Tensor, error) {
-	out, err := backend.Execute(ctx, op, in, attrs)
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
-}
-
-func (l qwenVisionLinear) forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
-	y, err := l.weight.Forward(ctx, x)
-	if err != nil || l.bias == nil {
-		return y, err
-	}
-	return qwenVisionOp(ctx, backend.OpAdd, nil, y, l.bias)
 }
 
 // Project encodes one RGB still image. Rows of the F32 result are ordered

@@ -7856,7 +7856,9 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
                                        int sq, int sk, int heads, int kvHeads, int causal, float scale,
                                        bool ordered, bool halfKV, int dk, uint32_t quantizedValues, uint16_t cachedGroup, NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset,
                                        int queryStride, const struct PagedFlashKV *paged, int radius) {
-    int config = compact_kv_config(dk);
+    // The extra specialization is exclusive to non-causal F32 vision.
+    if (dk == 72 && (paged || halfKV || quantizedValues || cachedGroup || radius || causal)) return NO;
+    int config = dk == 72 ? 4 : compact_kv_config(dk);
     if (!m2PrefillSource || sq < (paged ? 16 : 32) || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
     // Six to nine 64-row tiles across three query heads leave an
     // imbalanced final wave on M2 Pro. Split both axes in this range.
@@ -7899,8 +7901,8 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     bool banded = radius > 0;
     unsigned cacheKind = banded ? 4 : paged ? 3 : (q8KV ? 2 : (unsigned)halfKV);
     unsigned groupConfig = cachedGroup ? 1 + __builtin_ctz(cachedGroup) : 0;
-    static dispatch_once_t init[2][2][2][5][4][4], mergeInit[4];
-    static id<MTLComputePipelineState> pipelines[2][2][2][5][4][4], merges[4];
+    static dispatch_once_t init[2][2][2][5][5][4], mergeInit[5];
+    static id<MTLComputePipelineState> pipelines[2][2][2][5][5][4], merges[5];
     dispatch_once(&init[large][aligned][ordered][cacheKind][config][groupConfig], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
@@ -7985,6 +7987,17 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
     }
     return encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
                                       scale, ordered, halfKV, dk, quantizedValues, 0, qOffset, kvOffset, outOffset, heads*dk, NULL, 0);
+}
+
+// A full SigLIP tower is too expensive for the scalar attention
+// fallback in a single command buffer. Let the caller use eager MPSGraph
+// if the device cannot encode the matrix pipeline.
+int mtl_record_vision_attention(void *rec, void *q, void *k, void *v, void *out,
+                                int rows, int heads, float scale, int barrierBefore) {
+    if (!gFlashMMEnabled) return 1;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    return encode_m2_flash_mm(rec, q, k, v, out, rows, rows, heads, heads, 0, scale,
+                              false, false, 72, 0, 0, 0, 0) ? 0 : 1;
 }
 
 // Segment boundaries are eight-row aligned so every SIMD group reads one weight format.
