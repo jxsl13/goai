@@ -1940,3 +1940,66 @@ streams. Both paths consumed the same tokens over ten steps including
 eight subsequent steps with the new stream. All 1,152 greedy choices
 matched. The largest relative L2 difference in a logits row was 0.18%.
 These checks do not establish identical free-running generations.
+
+### Parallel attention for short appends to long paged prefixes (#1928)
+
+At `0daa5c56c` a 32-row prompt append on Qwen3.5-9B ran only 16
+Metal threadgroups for each full attention layer. Each group scanned
+the whole prefix. On M2 Pro, paged appends of 32–63 rows with head
+dimension 128 or 256 now split the keys once the prefix reaches 1,024
+tokens. The grid targets 384 groups with at most 24 partitions and at
+least 64 prefix tokens per partition. The existing softmax merge and
+44 MiB scratch limit apply. A failed scratch allocation falls back to
+one partition.
+
+Three process pairs alternated order on Go 1.27.5. Each sample timed
+four attention calls, taking the median of seven samples after warmup.
+The grid used 32, 47 and 63 queries, prefixes of 1,023, 1,024, 4,096
+and 8,128 tokens, and four query heads per KV head. The 18 affected
+shapes took 19.4–66.3% less time. All six 1,023-token controls stayed
+within 0.4%. The maximum absolute difference against compact attention
+across the grid was 0.000011. The reordered-slab tests also compare
+against contiguous attention with unrelated rows before and after the
+append.
+
+| Head dimension | Query heads | Prefix | Queries | Before | Split |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 16 | 1,024 | 32 | 1.26 ms | 0.58 ms |
+| 256 | 16 | 8,128 | 32 | 10.16 ms | 3.42 ms |
+| 128 | 32 | 1,024 | 32 | 0.42 ms | 0.33 ms |
+| 128 | 32 | 8,128 | 32 | 3.20 ms | 2.01 ms |
+
+For each Step 0 Q4_K_M model, two processes appended the same synthetic
+tokens to a 7,168-token paged prefix. We tested the baseline first for
+Qwen3.5 and second for Qwen3. Each width advanced the same sequence
+seven times, discarding the first timing and taking the median of six.
+The next 12 fixed inputs per model gave matching greedy choices in all
+24 comparisons. The largest relative L2 difference in logits was 0.061%.
+
+| Model | Appended rows | Before | Split |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-9B | 32 | 185.66 ms | 143.01 ms |
+| Qwen3.5-9B | 47 | 262.88 ms | 237.20 ms |
+| Qwen3.5-9B | 63 | 292.82 ms | 266.25 ms |
+| Qwen3-8B | 32 | 207.67 ms | 170.70 ms |
+| Qwen3-8B | 47 | 403.08 ms | 308.82 ms |
+| Qwen3-8B | 63 | 439.77 ms | 346.89 ms |
+
+Two pairs of 64-client Qwen3.5-9B mixed replays used the same settings
+and Transformers 5.27.1 workload as the short-tail experiment above.
+Both builds selected 16 slots and a 32-row mixed chunk. The split build
+ran first with fresh calibration. We reversed the order for the cached
+pair. All 256 requests completed with the expected token counts.
+
+| Calibration | Build | Output tok/s | Median per-stream ITL | P99 ITL |
+| --- | --- | ---: | ---: | ---: |
+| Fresh | Split | 119.76 | 85.38 ms | 232.94 ms |
+| Fresh | Baseline | 115.16 | 85.39 ms | 272.40 ms |
+| Cached | Baseline | 115.00 | 85.56 ms | 271.78 ms |
+| Cached | Split | 120.01 | 85.77 ms | 229.89 ms |
+
+Mean throughput rose 4.18% and the mean of the two p99 values fell
+14.95%. The split runs still exceeded the 200 ms mixed-step target.
+Response hashes matched in 127 of 128 pairwise comparisons. Request
+38 differed in the cached pair. Splitting changes the reduction order,
+and these measurements do not establish bitwise parity.

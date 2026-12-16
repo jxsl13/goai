@@ -14,11 +14,23 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 	if !(Backend{}).PagedF16KVAvailable() || !RecorderProfilingAvailable() {
 		t.Skip("requires Metal argument buffers and recorder profiling")
 	}
-	const dim, heads, kvHeads = 256, 4, 1
-	const prefix, queries, tableStride = 257, 513, 32
-	const context = prefix + queries
-	const rows = queries + 2
-	const qWidth = heads * dim
+	for _, tc := range []struct {
+		name                 string
+		dim, prefix, queries int
+	}{
+		{"wide", 256, 257, 513},
+		{"short128", 128, 1024, 32},
+		{"short256", 256, 1537, 47},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkPagedFlashSlabs(t, tc.dim, tc.prefix, tc.queries) })
+	}
+}
+
+func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int) {
+	const heads, kvHeads, tableStride = 4, 1, 64
+	context := prefix + queries
+	rows := queries + 2
+	qWidth := heads * dim
 	pages := make([]uint32, (context+31)/32)
 	pages[0] = 2 << 16
 	pages[1] = 1<<16 | 2
@@ -29,7 +41,7 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 	for i, page := range pages {
 		tableData[tableStride+i] = math.Float32frombits(page)
 	}
-	tableData[2*tableStride] = math.Float32frombits(32)
+	tableData[2*tableStride] = math.Float32frombits(63)
 
 	f32 := func(data []float32) *DeviceBuffer {
 		t.Helper()

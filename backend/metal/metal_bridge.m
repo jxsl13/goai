@@ -7879,6 +7879,16 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         if (rows > (16u << 20) / (parts * 66 * sizeof(float))) parts = 1;
     }
 
+    // Short paged appends expose only one or two query tiles per head.
+    // On M2 Pro, split the prefix to target 384 threadgroups while
+    // leaving at least 64 keys per partition to amortize the merge.
+    if (gDeviceIsM2Pro && paged && !large && !cachedGroup && (dk == 128 || dk == 256) &&
+        sk - sq >= 1024 && groups < 384) {
+        size_t limit = m2FlashPartialsLimit / ((dk + 2) * sizeof(float)) / rows;
+        size_t target = MIN((size_t)24, (384 + groups - 1) / groups);
+        parts = (unsigned)MAX((size_t)1, MIN(limit, MIN(target, (size_t)(sk - sq) / 64)));
+    }
+
     if (cachedGroup && sk - sq >= 4096 && groups < 640) {
         size_t limit = m2FlashPartialsLimit / ((dk + 2) * sizeof(float)) / rows;
         size_t target = MAX((size_t)2, MIN((size_t)5, (640 + groups - 1) / groups));
