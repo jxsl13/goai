@@ -34,14 +34,15 @@ kernel void pack_prefill(device const float *x [[buffer(0)]],
                        m + 1 < s.tokens ? x[(m + 1) * s.inputs + k] : 0);
 }
 
-// For 9–16 rows the first eight tokens are always present. Pair each
-// lane's two fragments so the projection can read them in one load.
+// Two or four activation tiles are consumed in pairs. Each pair has
+// a full first tile, including when the final tile is partial.
 kernel void pack_prefill_pair(device const float *x [[buffer(0)]],
     device half4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
     uint id [[thread_position_in_grid]]) {
     ushort2 pos = fragment_position(id % 32);
-    uint k = 8 * (id / 32) + pos.x;
-    uint m = pos.y;
+    uint pairs = (s.tokens + 15) / 16;
+    uint k = 8 * (id / 32 / pairs) + pos.x;
+    uint m = 16 * ((id / 32) % pairs) + pos.y;
     packed[id] = half4(x[m * s.inputs + k], x[(m + 1) * s.inputs + k],
                        m + 8 < s.tokens ? x[(m + 8) * s.inputs + k] : 0,
                        m + 9 < s.tokens ? x[(m + 9) * s.inputs + k] : 0);
@@ -348,11 +349,12 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     w.thread_elements()[1] = pair.y;
                     uint kTile = b * 32 + band * 4 + part;
                     half4 activations;
-                    if (wideSum && tokenTiles == 2)
-                        activations = ((device const half4 *)x)[kTile * 32 + lane];
+                    bool paired = wideSum && (tokenTiles == 2 || tokenTiles == 4);
+                    if (paired)
+                        activations = ((device const half4 *)x)[((kTile * tokenTiles + firstTile) / 2) * 32 + lane];
                     #pragma clang loop unroll(full)
                     for (ushort t = 0; t < tiles; t++) {
-                        half2 activation = wideSum && tokenTiles == 2 ? (t == 0 ? activations.xy : activations.zw) :
+                        half2 activation = paired ? (t == 0 ? activations.xy : activations.zw) :
                             x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
                         simdgroup_half8x8 a;
                         a.thread_elements()[0] = activation.x;

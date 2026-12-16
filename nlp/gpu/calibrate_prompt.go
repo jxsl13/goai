@@ -91,7 +91,7 @@ func (r calibrationRun) promptSample(prefill gpudecode.BatchedLlamaPrefiller, mi
 	}
 	seqs := []gpudecode.BatchSequence{active, prompt}
 	started := r.now()
-	if mixed != nil && 1+len(groups[1]) <= mixed.mixedBatchLimit() {
+	if mixed != nil && mixed.canMix(1, 1+len(groups[1])) {
 		_, _, err := mixed.mixedStep(seqs, groups, 1, true)
 		return r.now().Sub(started), err
 	}
