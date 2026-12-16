@@ -264,6 +264,7 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
         }
         #pragma clang loop unroll(full)
         for (ushort band = 0; band < 8; ++band) {
+            uint4 quad;
             float2 factors = q6 ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
             #pragma clang loop unroll(full)
             for (ushort part = 0; part < 4; ++part) {
@@ -286,17 +287,19 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 w.thread_elements()[0] = T(values.x);
                 w.thread_elements()[1] = T(values.y);
                 uint tile = 32 * b + 4 * band + part;
-                bool triple = q5 && packedHalf && tokenTiles == 3;
-                uint4 quad;
-                if (triple) quad = ((device const uint4 *)x)[tile * 32 + lane];
-                bool paired = singleQ5 && tokenTiles % 2 == 0;
+                // A three-tile input has one padding tile per vector.
+                bool compact = (singleQ5 && tokenTiles <= 2) || (q5 && packedHalf && tokenTiles == 3);
+                ushort stride = tokenTiles == 3 ? 4 : tokenTiles;
+                if (compact && (part * stride) % 4 == 0)
+                    quad = ((device const uint4 *)x)[(tile * stride / 4) * 32 + lane];
+                bool paired = singleQ5 && !compact && tokenTiles % 2 == 0;
                 half4 pair;
                 #pragma clang loop unroll(full)
                 for (ushort t = 0; t < tokenTiles; ++t) {
                     uint offset = packedHalf ? tile * tokenTiles + t : t * (s.inputs / 8) + tile;
                     if (paired && (t & 1) == 0)
                         pair = ((device const half4 *)x)[offset / 2 * 32 + lane];
-                    V activation = triple ? V(as_type<half2>(quad[t])) :
+                    V activation = compact ? V(as_type<half2>(quad[(part * stride + t) % 4])) :
                         paired ? V(t % 2 == 0 ? pair.xy : pair.zw) : x[offset * 32 + lane];
                     a.thread_elements()[0] = activation.x;
                     a.thread_elements()[1] = activation.y;
