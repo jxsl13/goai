@@ -1470,3 +1470,72 @@ func TestMetalRepeatedIdleCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalIdleCheckpointAfterGeneration(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const end = 2 * metalKVPageTokens
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 5, 128, WithMetalKVPoolTokens(384))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	start := func(id, n int) (*metalBatchSequence, []int) {
+		t.Helper()
+		ids := make([]int, n+1)
+		input := make([]int32, n)
+		for i := range input {
+			ids[i], input[i] = id, int32(id)
+		}
+		s := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{s}, [][]int32{input}); err != nil {
+			t.Fatal(err)
+		}
+		return s, ids[:n]
+	}
+	private, prompt := start(1, 7)
+	private.RememberPrompt(prompt)
+	private.RememberConsumed(prompt)
+	private.Release()
+	other, unrelated := start(6, end)
+	other.RememberConsumed(unrelated)
+	other.Release()
+	old, history := start(2, end)
+	old.RememberPrompt(history)
+	recent := b.NewSequenceForPrompt(append(history, 3)).(*metalBatchSequence)
+	if recent.Len() != end {
+		t.Fatal("expected a shared prompt")
+	}
+	readPagedLogits(t, b, old, 5)
+	readPagedLogits(t, b, recent, 3)
+	old.RememberConsumed(append(slices.Clone(history), 5))
+	old.Release()
+	last := append(slices.Clone(history), 3)
+	recent.RememberConsumed(last)
+	recent.Release()
+	leader, ids := start(4, end)
+	defer leader.Release()
+	before := b.checkpointBytes
+	leader.parkPromptCheckpoint(ids)
+	if b.prefixes[old.slot].parked.length != end || len(b.paged.pages[old.slot]) != 0 {
+		t.Fatal("older generation did not yield its slot and KV page")
+	}
+	if before == 0 || b.checkpointBytes != before || !slices.Equal(b.prefixes[private.slot].prompt, prompt) {
+		t.Fatal("private snapshot was lost or another was allocated")
+	}
+	if !slices.Equal(b.prefixes[other.slot].live, unrelated) {
+		t.Fatal("unrelated continuation was lost")
+	}
+	if !slices.Equal(b.prefixes[recent.slot].live, last) {
+		t.Fatal("most recent continuation was lost")
+	}
+	want := readPagedLogits(t, b, leader, 11)
+	next := b.NewSequenceForPrompt(append(ids, 11)).(*metalBatchSequence)
+	defer next.Release()
+	if next.Len() != end || !slices.Equal(readPagedLogits(t, b, next, 11), want) {
+		t.Fatal("recycled state changed continuation logits")
+	}
+}
