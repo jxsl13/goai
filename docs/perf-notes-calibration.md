@@ -2478,3 +2478,46 @@ requested four tokens. Median time to first token on that last request
 fell from 1,962.04 to 35.78 ms with 512 tokens reused instead of zero.
 All nine paired responses matched. This measures a repeated prompt
 after eviction and does not predict sustained decode throughput.
+
+### Admitting prompts that can share pending KV pages (#1928)
+
+At `e55e1529d` the scheduler charged an incoming request for pages
+that a running prompt was about to share. With a tight pool this
+could serialize the requests before the scheduler could recognize
+their common prefix. Metal now considers the longest eligible live
+fork when committed pages alone cannot make the request fit. It
+counts only whole pages, reserves the sampling token, respects
+adapter identity and keeps potentially attached pages in the budget.
+Recurrent state must still be at or before the shared boundary.
+
+On the M2 Pro with Go 1.27.5, two 488-token prompts requested 16
+greedy tokens each in a 544-token pool. Both were queued before the
+first prefill. The matching pair shared 480 tokens. The control
+changed the first token of the second prompt. Times are medians of
+three alternating process pairs from admission to both completions.
+All 12 paired token hashes matched.
+
+| Q4_K_M model | Shared tokens | Before | After | Prefill tokens before / after |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 480 | 4.693 s | 2.642 s | 974 / 494 |
+| Qwen3-8B | 480 | 2.526 s | 2.442 s | 494 / 494 |
+| Qwen3.5-9B | 0 | 4.706 s | 4.709 s | 974 / 974 |
+| Qwen3-8B | 0 | 4.485 s | 4.488 s | 974 / 974 |
+
+The dense decoder could already reuse pages after publication.
+Qwen3.5 also needs a recurrent snapshot at the fork position.
+
+The Qwen3.5-9B HTTP test used Transformers 5.27.1, two 500-token
+chats arriving 50 ms apart, eight output tokens each, 256-row
+microbatches, a 544-token shared pool and speculation off. The
+tokenizer found 489 common tokens. The second request reused 480
+instead of zero. With two fixed slots and calibration off, the median
+of three pairs fell from 4.192 to 2.391 seconds.
+
+Automatic admission selected four slots on both builds. We reversed
+the order between fresh and cached calibration. Mean time for both
+chats fell from 4.195 to 2.400 seconds. Mean first-token latency rose
+from 1.881 to 2.046 seconds for the first chat and fell from 3.916
+to 1.996 seconds for the second. All ten paired HTTP responses matched
+across the fixed and automatic tests. These results apply to overlapping
+prompts under KV pressure. They do not measure steady decode throughput.
