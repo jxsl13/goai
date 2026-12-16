@@ -12,6 +12,7 @@ import (
 	_ "image/png"  // decode PNG image parts
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"strings"
 
@@ -186,17 +187,33 @@ func (v *Vision) readMedia(name string) ([]byte, error) {
 	if !fs.ValidPath(name) || name == "." {
 		return nil, fmt.Errorf("file path is not allowed: %q", name)
 	}
+	// Check the directory entry before opening devices or named pipes.
+	info, err := fs.Stat(v.Media, name)
+	if err != nil {
+		return nil, fmt.Errorf("file does not exist or cannot be opened: %q", name)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("file cannot be read: %q", name)
+	}
+	limit := v.maxBytes()
+	if info.Size() > limit {
+		return nil, fmt.Errorf("file %q exceeds %d bytes", name, limit)
+	}
 	file, err := v.Media.Open(name)
 	if err != nil {
 		return nil, fmt.Errorf("file does not exist or cannot be opened: %q", name)
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, v.maxBytes()+1))
+	// Recheck the opened file and bound reads even if it changes after Stat.
+	if opened, err := file.Stat(); err != nil || !opened.Mode().IsRegular() {
+		return nil, fmt.Errorf("file cannot be read: %q", name)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, min(limit, math.MaxInt64-1)+1))
 	if err != nil {
 		return nil, fmt.Errorf("file cannot be read: %q", name)
 	}
-	if int64(len(data)) > v.maxBytes() {
-		return nil, fmt.Errorf("file %q exceeds %d bytes", name, v.maxBytes())
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file %q exceeds %d bytes", name, limit)
 	}
 	return data, nil
 }

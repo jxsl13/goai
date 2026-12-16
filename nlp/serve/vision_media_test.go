@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,6 +52,16 @@ func TestVisionMediaPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
+	info, err := root.Stat("img/a.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []int64{info.Size(), math.MaxInt64} {
+		v := Vision{Media: root.FS(), MaxBytes: limit}
+		if _, err := v.decodeImage("file://img/a.png"); err != nil {
+			t.Fatalf("file at limit %d: %v", limit, err)
+		}
+	}
 	tpl, err := nlp.NewChatTemplate("qwen35")
 	if err != nil {
 		t.Fatal(err)
