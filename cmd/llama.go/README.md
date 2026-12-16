@@ -314,11 +314,6 @@ counts the image's tiles. The projector runs on Metal. `--no-mmproj-offload`
 runs it on the CPU. llama.go checks at startup that the projector fits the
 model.
 
-With `--media-path DIR`, an image can also be a `file://` URL with a path
-relative to that directory, such as `file://scans/page1.png`, as in
-llama-server. Absolute paths, `..` and links that leave the directory are
-refused. The 32 MiB request limit also applies to files.
-
 `--mmproj-url URL` (`-mmu`) downloads the projector into the model cache
 first. With a Qwen3.5 model from `--hf-repo`, automatic selection uses
 the same repository revision as the model. It looks for an `mmproj`
@@ -328,13 +323,18 @@ Use `--offline` to reuse the cached snapshot. If no matching projector
 is available, automatic mode serves text only. Use `--no-mmproj-auto`
 to skip automatic selection or `--no-mmproj` to disable vision.
 
+With `--media-path DIR`, an image can also be a `file://` URL with a path
+relative to that directory, such as `file://scans/page1.png`, as in
+llama-server. Absolute paths, `..` and links that leave the directory are
+refused; files are limited to the 32 MiB request size.
+
 Image projection and generation run one request at a time on a separate
 Qwen3.5 sequence that shares the mapped weights. Text requests use the
 batched engine. Chat requests can carry up to 32 MiB of JSON. Images
 are limited to 50 million pixels. The projector and that sequence's cache are not part of the memory
 plan (about 0.9 GB more for Qwen3.5-2B at `-c 4096`). One image per request
 is supported, only in user messages. `logprobs` and remote `http` image URLs
-are refused. Audio and video are not supported.
+are refused, and audio and video are not supported.
 
 ## Context shift
 

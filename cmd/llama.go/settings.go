@@ -44,9 +44,9 @@ type settings struct {
 	contextShift                              bool   // --context-shift
 	mmproj                                    string // --mmproj, the vision projector GGUF
 	mmprojOffload                             bool   // run the projector on Metal
-	mediaPath                                 string // --media-path: directory of file:// images
 	mmprojURL                                 string // --mmproj-url
 	mmprojAuto, noMMProj                      bool   // fetch a -hf repo's projector; --no-mmproj
+	mediaPath                                 string // --media-path: directory of file:// images
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
