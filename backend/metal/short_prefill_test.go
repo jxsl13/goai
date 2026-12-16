@@ -402,7 +402,7 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 			}
 			// Check one-tile batches against the same wide reference used
 			// for shared packs, including both sides of the eight-row boundary.
-			for _, rows := range []int{3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 24, 57, 64, 121, 126, 127} {
+			for _, rows := range []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 24, 57, 64, 121, 126, 127} {
 				if tc.qt == gguf.Q5_K && rows > 64 {
 					continue // Q5_K switches to expanded weights above 64 rows.
 				}
@@ -416,25 +416,39 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 	}
 }
 
-// Select adjacent weights from every Q4_K band so swapping the packed
-// bytes or taking the wrong nibble changes a directly observable output.
-func TestMappedQ4KBytePairs(t *testing.T) {
+// Select adjacent weights in every band to expose either swapped
+// bytes or incorrect high bits. Exercise both four- and six-bit blocks.
+func TestMappedQuantBytePairs(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro")
 	}
-	const rows, k, n = 16, 512, 513
-	raw := syntheticQ4K(n, k)
+	const k, n = 512, 513
+	t.Run("Q4_K", func(t *testing.T) { checkQuantBytePairs(t, gguf.Q4_K, syntheticQ4K(n, k), n, k) })
+	raw := syntheticQ6K(n, k)
+	// Small signed scales make each selected integer exactly representable
+	// in the kernel's half precision matrix fragments.
+	for block := 0; block < len(raw); block += 210 {
+		for i := range 16 {
+			raw[block+192+i] = byte(i*2 - 15)
+		}
+	}
+	t.Run("Q6_K", func(t *testing.T) { checkQuantBytePairs(t, gguf.Q6_K, raw, n, k) })
+}
+
+func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) {
+	t.Helper()
+	const rows = 16
 	input := make([]float32, rows*k)
 	for i := range rows {
 		band := i / 2
 		input[i*k+256*(band%2)+32*band+4*band+i%2] = 1
 	}
-	ref, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), raw, gguf.Q4_K, n, k)
+	ref, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), raw, qt, n, k)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dev := metal.Backend{}
-	weight, err := dev.UploadDecodeWeight(raw, uint32(gguf.Q4_K), n, k)
+	weight, err := dev.UploadDecodeWeight(raw, uint32(qt), n, k)
 	if err != nil {
 		t.Fatal(err)
 	}

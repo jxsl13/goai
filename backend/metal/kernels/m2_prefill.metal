@@ -34,6 +34,19 @@ kernel void pack_prefill(device const float *x [[buffer(0)]],
                        m + 1 < s.tokens ? x[(m + 1) * s.inputs + k] : 0);
 }
 
+// For 9–16 rows the first eight tokens are always present. Pair each
+// lane's two fragments so the projection can read them in one load.
+kernel void pack_prefill_pair(device const float *x [[buffer(0)]],
+    device half4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
+    uint id [[thread_position_in_grid]]) {
+    ushort2 pos = fragment_position(id % 32);
+    uint k = 8 * (id / 32) + pos.x;
+    uint m = pos.y;
+    packed[id] = half4(x[m * s.inputs + k], x[(m + 1) * s.inputs + k],
+                       m + 8 < s.tokens ? x[(m + 8) * s.inputs + k] : 0,
+                       m + 9 < s.tokens ? x[(m + 9) * s.inputs + k] : 0);
+}
+
 // A SIMD fragment consumes a transposed [inner, token] activation tile.
 kernel void pack_quant_projection(device const float *x [[buffer(0)]],
     device float2 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
@@ -168,17 +181,15 @@ inline float2 q4_pair(device const uchar *block, float2 factors, ushort band, us
 inline float2 unpack_q6_pair(ushort low, ushort high, ushort quarter, float scale) {
     // Decode both values with one word mask while keeping each result in its byte.
     ushort q = ((low >> (4 * (quarter / 2))) & 0x0f0f) | (((high >> (2 * quarter)) & 0x0303) << 4);
-    return scale * float2(int(q & 255) - 32, int(q >> 8) - 32);
+    return scale * (float2(as_type<uchar2>(q)) - 32.f);
 }
 
 inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort part, ushort offset) {
     ushort quarter = band % 4;
     ushort low = *(device const ushort *)(block + 64 * (band / 4) + 32 * (quarter % 2) + offset);
     ushort high = *(device const ushort *)(block + 128 + 32 * (band / 4) + offset);
-    // Decode both values with one word mask while keeping each result in its byte.
-    ushort q = ((low >> (4 * (quarter / 2))) & 0x0f0f) | (((high >> (2 * quarter)) & 0x0303) << 4);
     float scale = d * ((device const char *)(block + 192))[2 * band + part / 2];
-    return scale * float2(int(q & 255) - 32, int(q >> 8) - 32);
+    return unpack_q6_pair(low, high, quarter, scale);
 }
 
 constant ushort projectionQuant [[function_constant(15)]];
@@ -336,9 +347,13 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     w.thread_elements()[0] = pair.x;
                     w.thread_elements()[1] = pair.y;
                     uint kTile = b * 32 + band * 4 + part;
+                    half4 activations;
+                    if (wideSum && tokenTiles == 2)
+                        activations = ((device const half4 *)x)[kTile * 32 + lane];
                     #pragma clang loop unroll(full)
                     for (ushort t = 0; t < tiles; t++) {
-                        half2 activation = x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
+                        half2 activation = wideSum && tokenTiles == 2 ? (t == 0 ? activations.xy : activations.zw) :
+                            x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
                         simdgroup_half8x8 a;
                         a.thread_elements()[0] = activation.x;
                         a.thread_elements()[1] = activation.y;

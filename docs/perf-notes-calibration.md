@@ -1745,3 +1745,45 @@ order, six HTTP completions per build with 2,061 input tokens and four
 greedy output tokens took 1.443 s median before and 1.391 s after.
 Prompt reuse was disabled. The four-token prefixes matched. This short
 output measures prompt processing and does not establish answer quality.
+
+### Paired activation loads in paged Qwen decode (#1928)
+
+For 9–16 mapped projection rows on M2 Pro, the packer puts the two
+eight-row fragments for each lane next to one another. The Q4_K and
+Q6_K kernels read both with one half4 load. The Q6_K paths also share
+one byte-pair unpacker. Mixed QKV and other widths keep their prior
+activation layout. We compared 4,096 × 4,096 projections against
+`fc48f7e2d` for both formats at every width from 2 to 128. All 254
+output hashes matched.
+
+Go 1.27.5 ran three alternating process pairs per Step 0 checkpoint.
+We verified the file hashes above. Each paged stream started with 32
+prompt tokens and eight warmup steps before 32 timed greedy steps. All
+18 comparisons matched the token IDs and final float32 logits bit for
+bit. Rates are median total tokens/s. Changes are median paired gains.
+
+| Checkpoint | Streams | Before | After | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 4 | 77.98 | 79.01 | +1.02% |
+| Qwen3.5-9B | 8 | 148.80 | 150.33 | +1.03% |
+| Qwen3.5-9B | 16 | 182.22 | 187.72 | +2.99% |
+| Qwen3-8B | 4 | 89.28 | 90.59 | +1.45% |
+| Qwen3-8B | 8 | 176.84 | 178.49 | +0.88% |
+| Qwen3-8B | 16 | 227.80 | 236.26 | +3.72% |
+
+One Qwen3.5-9B short HTTP trace per build used Transformers 5.27.1,
+64 clients, 32 arrivals/s, seed 1867, a 22,528-token pool, a 9,216-token
+request limit and a 256-row microbatch. All 64 requests completed with
+128 input and 256 output tokens. Both automatic plans chose 16 slots
+and 32 mixed prompt rows.
+
+| Build and slots | Output tok/s | Median per-stream ITL |
+| --- | ---: | ---: |
+| fc48f7e2d automatic | 161.56 | 88.95 ms |
+| Paired loads automatic | 166.08 | 86.38 ms |
+| Paired loads, fixed 64 | 179.30 | 296.68 ms |
+
+Automatic throughput was 92.63% of the fixed 64-slot result, short of
+95%. Request 39 differed between the automatic runs. The fixed 64-slot
+run matched all baseline text hashes. The controlled projection and
+decode checks therefore do not imply identical concurrent HTTP output.
