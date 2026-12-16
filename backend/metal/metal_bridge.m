@@ -8080,7 +8080,10 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     // Reuse each unpacked weight across 32 rows when the output grid
     // supplies enough independent work and every slice is the same size.
     const bool fourTiles = pair && largeOutput && tiles % 4 == 0;
-    const unsigned tilesPerLoad = fourTiles ? 4 : pair ? 2 : 1;
+    // Pad three tiles to a single aligned uint4 load per lane. The
+    // projection still computes only the three live tiles.
+    const bool triple = wideSum && !mixed && tiles == 3;
+    const unsigned tilesPerLoad = fourTiles || triple ? 4 : pair ? 2 : 1;
     id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad);
     if (!pack) return NO;
     uint16_t sliceTiles = tiles;
@@ -8094,7 +8097,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
 
     // Reuse storage within a command buffer. Independent recorders can encode
     // concurrently and a pending command keeps its own activation storage alive.
-    size_t bytes = (size_t)tiles * 8 * k * sizeof(uint16_t);
+    size_t bytes = (size_t)(triple ? 4 : tiles) * 8 * k * sizeof(uint16_t);
     id<MTLBuffer> packed = recorder_prefill_scratch(rec, M2PackedProjection, bytes);
     if (!packed) return NO;
 
@@ -8252,12 +8255,14 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         if (fn) projects[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> project = projects[kind];
+    // Use the same padded three-tile layout for half-input Q5_K.
+    const bool triple = q5 && half && tiles == 3;
     const bool paired = singleQ5 && tiles % 2 == 0;
-    id<MTLComputePipelineState> packer = half ? short_prefill_pack(paired ? 2 : 1) : pack;
+    id<MTLComputePipelineState> packer = half ? short_prefill_pack(triple ? 4 : paired ? 2 : 1) : pack;
     if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
-    size_t bytes = (size_t)tiles * 8 * k * (half ? sizeof(uint16_t) : sizeof(float));
+    size_t bytes = (size_t)(triple ? 4 : tiles) * 8 * k * (half ? sizeof(uint16_t) : sizeof(float));
     id<MTLBuffer> packed = rec ? recorder_prefill_scratch(rec, M2PackedProjection, bytes) : pool_buf(bytes);
     if (!packed) return false;
 
@@ -8270,7 +8275,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     [enc setBuffer:x offset:0 atIndex:0];
     [enc setBuffer:packed offset:0 atIndex:1];
     [enc setBytes:shape length:sizeof(shape) atIndex:2];
-    const NSUInteger packedTiles = paired ? tiles / 2 : tiles;
+    const NSUInteger packedTiles = triple ? 1 : paired ? tiles / 2 : tiles;
     [enc dispatchThreads:MTLSizeMake((size_t)4 * k * (half ? packedTiles : 1), half ? 1 : tiles, 1)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     if (rec) {

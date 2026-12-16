@@ -293,6 +293,9 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 w.thread_elements()[0] = T(values.x);
                 w.thread_elements()[1] = T(values.y);
                 uint tile = 32 * b + 4 * band + part;
+                bool triple = q5 && packedHalf && tokenTiles == 3;
+                uint4 quad;
+                if (triple) quad = ((device const uint4 *)x)[tile * 32 + lane];
                 bool paired = singleQ5 && tokenTiles % 2 == 0;
                 half4 pair;
                 #pragma clang loop unroll(full)
@@ -300,7 +303,8 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                     uint offset = packedHalf ? tile * tokenTiles + t : t * (s.inputs / 8) + tile;
                     if (paired && (t & 1) == 0)
                         pair = ((device const half4 *)x)[offset / 2 * 32 + lane];
-                    V activation = paired ? V(t % 2 == 0 ? pair.xy : pair.zw) : x[offset * 32 + lane];
+                    V activation = triple ? V(as_type<half2>(quad[t])) :
+                        paired ? V(t % 2 == 0 ? pair.xy : pair.zw) : x[offset * 32 + lane];
                     a.thread_elements()[0] = activation.x;
                     a.thread_elements()[1] = activation.y;
                     simdgroup_multiply_accumulate(sums[t], w, a, sums[t]);
@@ -404,13 +408,15 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     w.thread_elements()[0] = pair.x;
                     w.thread_elements()[1] = pair.y;
                     uint kTile = b * 32 + band * 4 + part;
-                    bool paired = wideSum && tokenTiles % 2 == 0;
+                    bool triple = wideSum && tokenTiles == 3;
+                    bool packedTiles = triple || (wideSum && tokenTiles % 2 == 0);
                     half4 activations[2];
-                    if (paired && tiles == 4) {
-                        uint4 v = ((device const uint4 *)x)[(kTile * tokenTiles + firstTile) / 4 * 32 + lane];
+                    if (triple || (packedTiles && tiles == 4)) {
+                        uint group = triple ? kTile : (kTile * tokenTiles + firstTile) / 4;
+                        uint4 v = ((device const uint4 *)x)[group * 32 + lane];
                         activations[0] = as_type<half4>(v.xy);
                         activations[1] = as_type<half4>(v.zw);
-                    } else if (paired) {
+                    } else if (packedTiles) {
                         uint base = (kTile * tokenTiles + firstTile) / 2;
                         #pragma clang loop unroll(full)
                         for (ushort p = 0; p < tiles / 2; p++)
@@ -418,7 +424,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     }
                     #pragma clang loop unroll(full)
                     for (ushort t = 0; t < tiles; t++) {
-                        half2 activation = paired ? (t % 2 == 0 ? activations[t/2].xy : activations[t/2].zw) :
+                        half2 activation = packedTiles ? (t % 2 == 0 ? activations[t/2].xy : activations[t/2].zw) :
                             x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
                         simdgroup_half8x8 a;
                         a.thread_elements()[0] = activation.x;

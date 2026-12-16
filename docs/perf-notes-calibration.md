@@ -2876,3 +2876,50 @@ UD-Q4_K_M measured 21.06 GiB of available host RAM and 24.96 GiB of
 available Metal memory. With the default 3.20 GiB margin, the minimum
 4,096-token plan needed another 3.01 GiB. Free host RAM varies between
 launches. CPU expert placement cannot increase available host RAM.
+
+## Three-tile projections at 17–24 streams (#1928)
+
+On the M2 Pro, adding a seventeenth row switches from two eight-row
+activation tiles to three. At `1cb2b7e5d`, each lane read the three
+tiles separately. The revised Q4_K and Q6_K mapped projections and
+half-input Q5_K projections pack three pairs of half values into one
+aligned 16-byte load with a zero fourth pair. They still evaluate only
+three tiles. This adds 16 bytes of reusable scratch per input channel
+at these widths. The same layout applies to three-tile chunks within
+larger prompts. Tests compare all eight widths and split prompts with
+16-row reference projections and check the output guard.
+
+We used Go 1.27.5 and the Step 0 Qwen3.5-9B-Q4_K_M checkpoint
+(SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Each process used 24 slots, 512 context tokens per slot and 8,192
+shared KV tokens. Each stream started with a distinct 32-token prompt
+and eight warmup steps before 32 timed greedy steps. The table shows
+medians over three process pairs, reversing order in the last pair.
+All nine paired hashes of generated IDs and final float32 logits matched.
+
+| Active streams | Before, tok/s | Revised, tok/s | Median paired change |
+| ---: | ---: | ---: | ---: |
+| 16 | 206.37 | 206.70 | +0.20% |
+| 17 | 149.45 | 167.93 | +12.37% |
+| 24 | 201.23 | 225.24 | +11.90% |
+
+For the HTTP replay we used 24 fixed slots, 12,288 total context tokens
+and one four-token warmup. Then 24 simultaneous requests each sent
+one distinct token ID and requested 64 greedy outputs with EOS ignored
+and prompt reuse disabled. GoAI used calibration and speculation off.
+The comparison ran the official macOS arm64 build of
+[llama.cpp b13368](https://github.com/ggml-org/llama.cpp/releases/tag/b13368)
+(`7b923e60a`). GoAI shared its KV pool. llama-server used 512 tokens
+per slot. The second pass reversed launch order.
+
+| Server | First pass, tok/s | Second pass, tok/s |
+| --- | ---: | ---: |
+| GoAI baseline | 195.14 | 195.84 |
+| GoAI revised | 219.33 | 218.51 |
+| llama-server b13368 | 130.38 | 130.89 |
+
+All 48 response hashes matched between GoAI builds. Each server
+reproduced its own results. Three prompts per pass differed between
+llama-server and GoAI. The 17-stream decode step still averaged about
+101 ms at the median rate, above the 100 ms balanced admission limit.
+These fixed-width runs do not establish automatic admission performance.
