@@ -326,7 +326,7 @@ func testColdProjection(t *testing.T, format coldProjectionFormat) {
 }
 
 // Compare one packed activation buffer with the same rows submitted as
-// independent 32-row projections. Exercise both incomplete token tiles
+// independent eight-row projections. Exercise both incomplete token tiles
 // and output widths that do not fill the last group.
 func TestMappedPrefillSharedPack(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
@@ -397,19 +397,27 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 				return dst[:m*n]
 			}
 			var want []float32
-			for i := 0; i < 128; i += 16 {
-				want = append(want, project(input[i*k:(i+16)*k])...)
+			for i := 0; i < 128; i += 8 {
+				want = append(want, project(input[i*k:(i+8)*k])...)
 			}
-			// Check one-tile batches against the same wide reference used
-			// for shared packs, including both sides of the eight-row boundary.
-			for _, rows := range []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 24, 25, 26, 27, 28, 29, 30, 31, 32, 57, 64, 121, 126, 127} {
-				if tc.qt == gguf.Q5_K && rows > 64 {
-					continue // Q5_K switches to expanded weights above 64 rows.
-				}
+			// Cross both dispatch boundaries, including a partial final
+			// output group and every possible tail of the third tile.
+			check := func(rows int) {
+				t.Helper()
 				for i, v := range project(input[:rows*k]) {
 					if math.Float32bits(v) != math.Float32bits(want[i]) {
 						t.Fatalf("%d rows: [%d,%d] got %g, want %g", rows, i/n, i%n, v, want[i])
 					}
+				}
+			}
+			for rows := 3; rows <= 32; rows++ {
+				check(rows)
+			}
+			check(57)
+			check(64)
+			if tc.qt != gguf.Q5_K { // Q5_K expands weights above 64 rows.
+				for _, rows := range []int{121, 126, 127} {
+					check(rows)
 				}
 			}
 		})
