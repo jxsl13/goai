@@ -456,10 +456,7 @@ static void op_end(char* unused) {
 static NSString* const kRMSNormSource =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
-     "inline void rmsnorm_row(device const float* X, device const float* G, device float* O,\n"
-     "                        int base, int dim, float eps, uint lane, uint tgsize, threadgroup float* red) {\n"
-     "  float part=0.0f;\n"
-     "  for (int j=(int)lane;j<dim;j+=(int)tgsize){ float v=X[base+j]; part+=v*v; }\n"
+     "inline float rmsnorm_scale(float part, int dim, float eps, uint lane, uint tgsize, threadgroup float* red) {\n"
      "  // The tree reduction this replaces ran a threadgroup_barrier on EVERY level — eight of them\n"
      "  // for a 256-thread group. At decode (one row, 2048 wide) that barrier latency was the whole\n"
      "  // kernel: 14.96us to move 8 KB, ~0.5 GB/s. simd_sum reduces inside a simdgroup with no\n"
@@ -471,7 +468,13 @@ static NSString* const kRMSNormSource =
      "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
      "  float tot = 0.0f;\n"
      "  for (uint i = 0u; i < nsg; i++) tot += red[i];\n"
-     "  float inv=rsqrt(tot/float(dim)+eps);\n"
+     "  return rsqrt(tot/float(dim)+eps);\n"
+     "}\n"
+     "inline void rmsnorm_row(device const float* X, device const float* G, device float* O,\n"
+     "                        int base, int dim, float eps, uint lane, uint tgsize, threadgroup float* red) {\n"
+     "  float part=0.0f;\n"
+     "  for (int j=(int)lane;j<dim;j+=(int)tgsize){ float v=X[base+j]; part+=v*v; }\n"
+     "  float inv=rmsnorm_scale(part,dim,eps,lane,tgsize,red);\n"
      "  for (int j=(int)lane;j<dim;j+=(int)tgsize){ O[base+j]=X[base+j]*inv*G[j]; }\n"
      "}\n"
      "kernel void rmsnorm(device const float* X [[buffer(0)]], device const float* G [[buffer(1)]],\n"
@@ -480,6 +483,18 @@ static NSString* const kRMSNormSource =
      "                    uint lane [[thread_position_in_threadgroup]], uint tgsize [[threads_per_threadgroup]]) {\n"
      "  if ((int)row >= P[0]) return;\n"
      "  threadgroup float red[32];\n"
+     "  // Keep the 16 inputs owned by each lane through the reduction.\n"
+     "  if (P[1]==4096 && tgsize==256) {\n"
+     "    uint base=row*4096+lane;\n"
+     "    float data[16],part=0;\n"
+     "    for (ushort i=0;i<16;++i) {\n"
+     "      float v=X[base+256*i];\n"
+     "      data[i]=v; part=fma(v,v,part);\n"
+     "    }\n"
+     "    float inv=rmsnorm_scale(part,4096,E[0],lane,256,red);\n"
+     "    for (ushort i=0;i<16;++i) O[base+256*i]=data[i]*inv*G[lane+256*i];\n"
+     "    return;\n"
+     "  }\n"
      "  rmsnorm_row(X,G,O,(int)row*P[1],P[1],E[0],lane,tgsize,red);\n"
      "}\n"
      "kernel void rmsnorm_grouped(device const float* X [[buffer(0)]], device const float* G [[buffer(1)]],\n"
@@ -4590,11 +4605,28 @@ int mtl_recorder_blit(void* rec, void* srcH, size_t srcOff, void* dstH, size_t d
     return 0;
 }
 
-// mtl_recorder_copy2d encodes a strided rows×rowFloats sub-matrix copy src→dst into the
-// recorder's command buffer: row r copies rowFloats f32 from src[srcOff + r·srcStride] to
-// dst[dstOff + r·dstStride] (offsets/strides in ELEMENTS). One blit encoder, `rows` copy
-// commands. This extracts/deposits the q/k/v sub-columns of a fused QKV buffer at prefill
-// (SPEC T613); at rows=1 it degenerates to mtl_recorder_blit.
+// Copy aligned bands in one grid instead of encoding a blit per row.
+// Integer lanes preserve every float bit, including NaNs and signed zeros.
+static id<MTLComputePipelineState> strided_copy_pipeline(void) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&once, ^{
+        NSString *source = @"#include <metal_stdlib>\n"
+            "using namespace metal;\n"
+            "kernel void copy_bands(device const uint4 *src [[buffer(0)]],\n"
+            "                       device uint4 *dst [[buffer(1)]],\n"
+            "                       constant uint2 &stride [[buffer(2)]],\n"
+            "                       uint2 p [[thread_position_in_grid]]) {\n"
+            "    dst[ulong(p.y)*stride.y+p.x] = src[ulong(p.y)*stride.x+p.x];\n"
+            "}\n";
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:source options:nil error:NULL];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"copy_bands"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipeline;
+}
+
+// Strides, offsets and row widths are measured in float32 elements.
 int mtl_recorder_copy2d(void* rec, void* srcH, int srcOff, int srcStride,
                         void* dstH, int dstOff, int dstStride, int rows, int rowFloats) {
     if (rec == NULL || srcH == NULL || dstH == NULL || rows < 1 || rowFloats < 1 ||
@@ -4604,6 +4636,26 @@ int mtl_recorder_copy2d(void* rec, void* srcH, int srcOff, int srcStride,
     NSUInteger sEnd = ((NSUInteger)srcOff + (NSUInteger)(rows-1)*srcStride + rowFloats) * 4;
     NSUInteger dEnd = ((NSUInteger)dstOff + (NSUInteger)(rows-1)*dstStride + rowFloats) * 4;
     if (sEnd > sb.length || dEnd > db.length) return -2;
+    if (gDeviceIsM2Pro && sb != db && rows >= 32 && rowFloats >= 128 && rowFloats <= 1024 &&
+        ((srcOff | dstOff | srcStride | dstStride | rowFloats) & 3) == 0) {
+        id<MTLComputePipelineState> pipe = strided_copy_pipeline();
+        if (pipe.maxTotalThreadsPerThreadgroup >= 128) {
+            uint32_t strides[] = {(uint32_t)srcStride / 4, (uint32_t)dstStride / 4};
+            // Preserve the ordering of an encoder boundary on concurrent recorders.
+            recorder_memory_barrier(rec);
+            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"copy2d.bands");
+            if (!enc) return -3;
+            [enc setComputePipelineState:pipe];
+            [enc setBuffer:sb offset:(NSUInteger)srcOff * 4 atIndex:0];
+            [enc setBuffer:db offset:(NSUInteger)dstOff * 4 atIndex:1];
+            [enc setBytes:strides length:sizeof(strides) atIndex:2];
+            [enc dispatchThreads:MTLSizeMake(rowFloats / 4, rows, 1)
+                threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
+            recorder_end_compute_encoder(rec, enc);
+            recorder_memory_barrier(rec);
+            return 0;
+        }
+    }
     id<MTLBlitCommandEncoder> enc = recorder_blit_encoder(rec, @"copy2d");
     for (int r = 0; r < rows; r++) {
         [enc copyFromBuffer:sb sourceOffset:((NSUInteger)srcOff + (NSUInteger)r*srcStride)*4
