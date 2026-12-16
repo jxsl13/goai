@@ -335,6 +335,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
             for (ushort nibble = 0; nibble < 2; nibble++) {
                 ushort band = 2 * bandPair + nibble;
                 float2 params = sixBit ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
+                // Keep both high nibbles in place. Scaling the band once
+                // by 2^-4 saves a shift for each of its four word pairs.
+                if (!sixBit && nibble) params.x *= 0.0625f;
                 #pragma clang loop unroll(full)
                 for (ushort part = 0; part < 4; part++) {
                     half2 pair;
@@ -345,7 +348,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     } else if (sixBit) {
                         pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
                     } else {
-                        ushort q = (packed[part] >> (4 * nibble)) & 0x0f0f;
+                        ushort q = packed[part] & (nibble ? 0xf0f0 : 0x0f0f);
                         pair = half2(params.x * float2(as_type<uchar2>(q)) - params.y);
                     }
                     simdgroup_half8x8 w;
