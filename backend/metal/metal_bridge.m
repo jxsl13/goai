@@ -6633,6 +6633,9 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
     int gridRows = M;
     int coopRows = 4;
     switch (qtype) {
+        case 1:
+            if (!mapped || !dense_prefill_eligible(M, K, N, 1) || N < 128) return 1;
+            break;
         case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 4; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
         case 6:
@@ -6674,7 +6677,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         bool encoded = false;
-        if (qtype == 30 || (mapped && M >= 2 && (qtype == 12 || qtype == 14))) {
+        if (qtype == 1 || qtype == 30 || (mapped && M >= 2 && (qtype == 12 || qtype == 14))) {
             void* rec = (__bridge void*)cmd;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void*)xb, wbuf, weightOffset,
                 (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch, 1);
