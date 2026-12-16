@@ -3052,3 +3052,48 @@ The two nonstreaming passes improved from 165.55 to 169.32 and from
 [llama-server b13369](https://github.com/ggml-org/llama.cpp/releases/tag/b13369)
 (`e51bee5e5`, macOS arm64) delivered 99.46 and 99.59 tok/s. Two
 responses per pass differed across servers.
+
+## Timing the shared prompt tile before standalone prefill (#1928)
+
+At `eb64b7649`, calibration could spend almost its entire deadline on
+a 256-row standalone median, leaving room for only eight prompt rows
+in the mixed probe. Even a 32-row probe plus one decode row exceeded
+the shared 32-row tile. For decoders that reserve space within that
+tile, calibration now asks the scheduler for the usable prompt width
+and measures that shared step first. On paged dense Qwen this is 31
+prompt rows plus one active decode. Only complete medians are published.
+Standalone measurements still lead the list for the weight-cache test.
+
+We used Go 1.27.5, Transformers 5.27.1, the Apple M2 Pro and
+Qwen3.5-9B-Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+The short trace had 64 clients, 64 requests, 32 arrivals/s, seed 1867,
+128 input tokens and 256 outputs each. All requests completed. Each
+launch used fresh calibration, 22,528 shared tokens, a 9,216-token
+request limit, a 256-row microbatch and a 2 GiB fit margin. The final
+build ran the two slot settings in reverse order from baseline.
+
+| Build | Slots | Calibration | Mixed prompt rows | Output tok/s | Median per-stream gap | Median time to first token |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | Auto 16 | 19.32 s | 8 | 169.82 | 77.33 ms | 29.14 s |
+| Baseline | Fixed 64 | 19.21 s | 8 | 184.74 | 263.89 ms | 16.29 s |
+| Revised | Fixed 64 | 14.31 s | 31 | 214.91 | 264.74 ms | 7.58 s |
+| Revised | Auto 16 | 14.29 s | 31 | 187.33 | 77.27 ms | 24.03 s |
+
+Automatic throughput improved 10.31% and fixed throughput improved
+16.33%. The automatic-to-fixed ratio fell from 91.92% to 87.17%,
+below the 95% target. Only automatic admission met the 100 ms floor
+in this replay. The revised runs agreed on 60 of 64 response hashes
+across the two slot counts. Baseline text hashes were not recorded.
+The revised grid completed the shared median at 106 ms but lacked time
+for a standalone median. The explicit microbatch remained in effect.
+
+With default sizing, a separate `--calibrate only` launch measured
+14.50 s of calibration versus 14.82 s on baseline. Three cached
+invocations returned identical JSON with 16 slots, 262,144 context
+tokens, 263,424 pool tokens, 512 standalone and 31 mixed prompt rows.
+Four cached server launches interleaved with four calibration-off
+launches added 46.84 ms at the median from process start to the first
+successful `/props` response. The cached plans were identical. The
+off launches selected four slots and their pool sizes varied with
+available memory, so the delta includes differences in decoder setup.
