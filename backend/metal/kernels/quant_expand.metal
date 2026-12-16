@@ -164,8 +164,7 @@ inline void expand_low_k(device const uchar *w, device half *out, uint stride, u
 kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
     device half *expanded [[buffer(1)]], constant QuantExpansion &s [[buffer(2)]],
     uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_threadgroup]]) {
-    const bool rowMajor = quantFormat == 10 || quantFormat == 11 || quantFormat == 3 ||
-                          quantFormat == 20 || quantFormat == 23;
+    const bool rowMajor = s.stride == 0;
     const uint column = rowMajor ? group.y : 32 * group.x + lane;
     const uint band = rowMajor ? 32 * group.x + lane : group.y;
     if (column < s.outputs && band < s.inputs / 32) {

@@ -80,6 +80,10 @@ func (d decodeRecorder) DisableExpandedWeightCache() {
 	d.r.noWeightCache = true
 }
 
+// UseRowWeightCache keeps Q4_0 expansions in their original row order.
+// Packed gate/up projections need the default transposed cache instead.
+func (d decodeRecorder) UseRowWeightCache() { d.r.rowWeightCache = true }
+
 // UseFloat32ShortProjections keeps the small projection reductions in float32.
 func (d decodeRecorder) UseFloat32ShortProjections() {
 	d.r.fullPrecisionShort = true
@@ -339,6 +343,12 @@ func (m decodeRecorder) RoPEPairF16KVAppend(qkv, inv, kCache, vCache gpudecode.B
 	)
 }
 
+// MHASymmetric attends to at most radius keys on each side of the query.
+// A zero radius selects global bidirectional attention.
+func (m decodeRecorder) MHASymmetric(q, k, v, o gpudecode.Buffer, rows, heads, kvHeads, dim, radius int, scale float32) error {
+	return m.r.mhaRect(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), rows, rows, heads, kvHeads, dim, dim, 0, 0, radius, scale, true)
+}
+
 // MHASequence records bidirectional attention on one sequence in a packed batch.
 func (m decodeRecorder) MHASequence(q, k, v, o gpudecode.Buffer, offset, rows, heads, dim int, scale float32) error {
 	return m.r.mhaWithOffsets(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o),
@@ -367,7 +377,7 @@ func (m decodeRecorder) PrepareMLALatents(q, compressed, latent, weights, inv, q
 func (m decodeRecorder) AttendMLALatents(queries, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32) error {
 	shared := decodeBuffer(cache)
 	return m.r.mhaRect(decodeBuffer(queries), shared, shared, decodeBuffer(out), sq, sk, heads, 1,
-		rank+rope, rank, rank+rope, 1, 0, scale)
+		rank+rope, rank, rank+rope, 1, 0, scale, false)
 }
 
 func (m decodeRecorder) ProjectMLALatents(latent, weights, out gpudecode.Buffer, rows, heads, rank, width int) error {

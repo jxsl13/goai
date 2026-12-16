@@ -458,7 +458,7 @@ int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
 int mtl_recorder_flashattn(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int seq, int dm, int heads, int dk, int causal, int kvHeads, float scale);
 int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
-    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, float scale, int halfKV, int barrierBefore);
+    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int barrierBefore);
 int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int sq, int sk, int dm, int heads, int kvHeads, int dk,
                      int causal, int window, float scale, int qElemOff, int kvElemOff, int outElemOff, int barrierBefore);
@@ -584,7 +584,7 @@ int mtl_recorder_mapped_gated_ffn(void *rec, void *x, void *gate, size_t gateOff
 
 // mtl_recorder_qmatmul (§T413): record-mode quantized matmul over a DeviceBuffer X/O and a resident
 // quantized weight — the quantized batched-decode building block. Same qtype codes as above.
-enum { MTLProjectionScratch, MTLProjectionCache, MTLProjectionBatchCache };
+enum { MTLProjectionScratch, MTLProjectionCache, MTLProjectionBatchCache, MTLProjectionRowCache };
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf);
 enum {
     MTLPairedQKMaxNarrowOutputs = 1024,

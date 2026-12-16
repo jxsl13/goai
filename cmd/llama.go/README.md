@@ -469,8 +469,9 @@ Use `"encoding_format":"base64"` for
 base64-encoded little-endian float32 vectors.
 
 EmbeddingGemma attends in both directions, with the sliding-window layers
-limited to 256 tokens on either side, as in llama.cpp. It runs on the CPU
-for now, also without `-ngl 0`. GGUFs converted with sentence-transformers
+limited to 256 tokens on either side, as in llama.cpp. The Metal encoder
+keeps temporary activations on the GPU and processes each sequence
+independently. Use `-ngl 0` for CPU inference. GGUFs converted with sentence-transformers
 dense layers (`dense_2`, `dense_3`) are refused.
 
 Use `--cache-prompt` or `--no-cache-prompt` to set the default for

@@ -5,6 +5,8 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/gemmatext"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -13,12 +15,51 @@ import (
 // so its key slice stays near the window rather than the whole input.
 const gemmaEmbeddingBlock = 256
 
-// encode runs EmbeddingGemma (GGUF architecture gemma-embedding) over one
+// QuantEmbeddingModel produces one contextual hidden row per input token.
+type QuantEmbeddingModel interface {
+	ContextLength() int
+	Forward(*backend.Context, []int) (*tensor.Tensor, error)
+	Close() error
+}
+
+type gemmaEmbedding struct{ model *quantGemmaText }
+
+// QuantGemmaEmbeddingFromGGUF opens a bidirectional EmbeddingGemma model.
+// Keep raw open until Close. Forward returns unpooled, normalized hidden states.
+func QuantGemmaEmbeddingFromGGUF(raw *gguf.RawFileHandle) (QuantEmbeddingModel, error) {
+	if raw == nil || raw.RawFile == nil || raw.Metadata["general.architecture"] != "gemma-embedding" {
+		return nil, fmt.Errorf("nlp: expected a gemma-embedding checkpoint")
+	}
+	for _, name := range []string{"dense_2.weight", "dense_3.weight"} {
+		if _, ok := raw.Tensors[name]; ok {
+			return nil, fmt.Errorf("nlp: EmbeddingGemma's sentence-transformers dense layers (%s) are not supported", name)
+		}
+	}
+	m, err := loadQuantGemmaText(raw)
+	if err != nil {
+		return nil, err
+	}
+	if m.topK != 0 {
+		m.Close()
+		return nil, fmt.Errorf("nlp: EmbeddingGemma requires dense layers")
+	}
+	return &gemmaEmbedding{m}, nil
+}
+
+func (e *gemmaEmbedding) ContextLength() int                          { return e.model.context }
+func (e *gemmaEmbedding) Close() error                                { return e.model.Close() }
+func (e *gemmaEmbedding) Gemma3Weights() (gemmatext.DenseModel, bool) { return e.model.Gemma3Weights() }
+
+// Forward runs EmbeddingGemma (GGUF architecture gemma-embedding) over one
 // input, as llama.cpp's llama_model_gemma_embedding: Gemma 3 layers with
 // bidirectional attention, where sliding-window layers see the keys within
 // half the window on either side of each query. It returns the rows after
 // the output norm, ready for pooling.
-func (m *quantGemmaText) encode(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+func (e *gemmaEmbedding) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+	m := e.model
+	if ctx == nil || ctx.Backend == nil {
+		ctx = backend.NewContext()
+	}
 	rows := len(tokens)
 	if rows == 0 || rows > m.context {
 		return nil, fmt.Errorf("nlp: EmbeddingGemma input length %d outside [1,%d]", rows, m.context)
