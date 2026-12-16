@@ -1,0 +1,131 @@
+//go:build darwin && cgo
+
+package metal
+
+import (
+	"math"
+	"slices"
+	"testing"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
+)
+
+func projectQwenRows(t *testing.T, weight *ResidentQWeight, input []float32, rows, outputs int, direct bool, label string) []float32 {
+	t.Helper()
+	x, err := NewDeviceBufferF32(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Release()
+	const guard = -1234567
+	values := make([]float32, (rows+1)*outputs)
+	for i := range values {
+		values[i] = guard
+	}
+	out, err := NewDeviceBufferF32(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Release()
+	rec, err := NewProfilingRecorder(12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Free()
+	rec.noWeightCache = direct
+	if err := rec.QMatMulResident(x, weight, out, rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := rec.Profile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if label != "" && !slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == label }) {
+		t.Fatalf("rows %d missing %s: %v", rows, label, profile.Events)
+	}
+	if err := out.DownloadF32(values); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range values[rows*outputs:] {
+		if x != guard {
+			t.Fatalf("wrote past row %d", rows)
+		}
+	}
+	return values[:rows*outputs]
+}
+
+func TestQwenNarrowQ8Gate(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	const k, n = 4096, 64
+	w := tensor.New(tensor.F32, tensor.Shape{n, k})
+	for i := range w.Storage().F32() {
+		w.Storage().F32()[i] = float32(math.Sin(float64(i)*.031)) / 16
+	}
+	raw, err := gguf.Quantize(w, gguf.Q8_0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weight, err := UploadQWeightQ8_0(raw, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer weight.Close()
+	input := make([]float32, 32*k)
+	for i := range input {
+		input[i] = float32(math.Cos(float64(i)*.017)) / 8
+	}
+	for rows := 16; rows <= 32; rows++ {
+		got := projectQwenRows(t, weight, input, rows, n, true, "qmatmul.q8_0.matrix")
+		want := projectQwenRows(t, weight, input, rows, n, false, "")
+		for i, v := range got {
+			if v != want[i] {
+				t.Fatalf("rows=%d element=%d direct=%g expanded=%g", rows, i, v, want[i])
+			}
+		}
+	}
+}
+
+func TestQwenFourTileProjection(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	const k, n = 512, 4097
+	for _, tc := range []struct {
+		qt    uint32
+		label string
+	}{{qtQ4_K, "qmatmul.short.q4_k"}, {qtQ6_K, "qmatmul.short.q6_k"}} {
+		t.Run(tc.label, func(t *testing.T) {
+			qt := tc.qt
+			raw := mixedQGroupRaw(qt, n, k, 19)
+			weight, err := (Backend{}).UploadQuant(raw, qt, n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer weight.Close()
+			w := weight.(*ResidentQWeight)
+			input := make([]float32, 128*k)
+			for i := range input {
+				input[i] = float32(math.Sin(float64(i)*.037)) / 1024
+			}
+			var want []float32
+			for i := 0; i < 128; i += 16 {
+				want = append(want, projectQwenRows(t, w, input[i*k:], 16, n, true, "")...)
+			}
+			for _, rows := range []int{25, 27, 31, 32, 57, 63, 64, 121, 127, 128} {
+				got := projectQwenRows(t, w, input, rows, n, true, tc.label)
+				for i, v := range got {
+					if v != want[i] {
+						t.Fatalf("rows=%d element=%d quad=%g paired=%g", rows, i, v, want[i])
+					}
+				}
+			}
+		})
+	}
+}
