@@ -14,19 +14,25 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 	if !(Backend{}).PagedF16KVAvailable() || !RecorderProfilingAvailable() {
 		t.Skip("requires Metal argument buffers and recorder profiling")
 	}
+	m2Pro := DeviceName() == "Apple M2 Pro"
 	for _, tc := range []struct {
 		name                 string
 		dim, prefix, queries int
+		wantTiled            bool
 	}{
-		{"wide", 256, 257, 513},
-		{"short128", 128, 1024, 32},
-		{"short256", 256, 1537, 47},
+		{"wide", 256, 257, 513, true},
+		{"short128", 128, 1024, 32, true},
+		{"short256", 256, 1537, 47, true},
+		{"partial128", 128, 1024, 16, m2Pro},
+		{"partial256", 256, 1537, 31, m2Pro},
+		{"shortPrefix", 256, 1023, 31, false},
+		{"shortSpan", 128, 1024, 15, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) { checkPagedFlashSlabs(t, tc.dim, tc.prefix, tc.queries) })
+		t.Run(tc.name, func(t *testing.T) { checkPagedFlashSlabs(t, tc.dim, tc.prefix, tc.queries, tc.wantTiled) })
 	}
 }
 
-func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int) {
+func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int, wantTiled bool) {
 	const heads, kvHeads, tableStride = 4, 1, 64
 	context := prefix + queries
 	rows := queries + 2
@@ -140,7 +146,8 @@ func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int) {
 				compactCalls++
 			}
 		}
-		if tiled && (tiledCalls != 1 || compactCalls != 2) || !tiled && (tiledCalls != 0 || compactCalls != 1) {
+		expectTile := tiled && wantTiled
+		if expectTile && (tiledCalls != 1 || compactCalls != 2) || !expectTile && (tiledCalls != 0 || compactCalls != 1) {
 			t.Fatalf("tiled=%v recorded %d tiled and %d compact dispatches", tiled, tiledCalls, compactCalls)
 		}
 		data := make([]float32, rows*qWidth)

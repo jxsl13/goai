@@ -2257,3 +2257,68 @@ both initial runs. Both hashes also occurred in the earlier paged
 attention experiments. The final replay matched all 64 baseline
 responses. This does not establish deterministic concurrent output.
 The p99 gap remains above the 200 ms mixed-step target.
+
+### Partial query tiles over long paged prefixes (#1928)
+
+At `199829652`, a 31-row append used compact attention while a
+32-row append could partition its keys across GPU threadgroups.
+On M2 Pro, spans of 16–31 consecutive rows now use the same masked
+32-row tile when the prefix has at least 1,024 tokens and heads are
+128 or 256 wide. The backend checks each span independently, including
+the attention window. Shorter spans and prefixes retain the compact
+path. An experimental 16-row tile required a second tile at 17 rows
+and lost to the masked 32-row tile on both head dimensions.
+
+The Go 1.27.5 grid covered 90 combinations of head dimension, prefix
+length and query count, using four query heads per KV head. For each
+build we took the median of seven samples of four calls per process,
+then the median across three alternating process pairs. All 48 changed
+shapes were faster, with reductions of 17.23–74.56%. The largest
+absolute difference against compact attention was 0.00000108 across
+those shapes. Reordered slab tests cover both sides of the thresholds,
+including compact rows before and after the tiled span.
+
+| Head dimension | Prefix tokens | Queries | Before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 1,024 | 16 | 0.63 ms | 0.52 ms |
+| 256 | 8,128 | 31 | 7.23 ms | 3.22 ms |
+| 128 | 1,024 | 16 | 0.57 ms | 0.33 ms |
+| 128 | 8,128 | 31 | 8.25 ms | 2.10 ms |
+
+The Step 0 Q4_K_M models started with 7,168 cached tokens. Each
+process appended each width seven times in the order shown, discarding
+the first sample and taking the median of six. The baseline ran first
+for Qwen3.5 and second for Qwen3. All 24 greedy choices on subsequent
+fixed inputs matched. The largest relative L2 difference in logits
+was 0.078%. Times are milliseconds.
+
+| Appended tokens | Qwen3.5-9B before | After | Qwen3-8B before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 93.45 | 87.47 | 196.63 | 122.50 |
+| 17 | 125.87 | 118.68 | 233.84 | 153.39 |
+| 24 | 137.04 | 120.16 | 295.28 | 156.10 |
+| 31 | 155.37 | 129.24 | 368.47 | 168.18 |
+| 32 | 129.22 | 129.83 | 170.16 | 169.98 |
+
+One mixed replay per configuration used Transformers 5.27.1, the
+Qwen3.5-9B checkpoint, fresh calibration, 64 clients, 16 automatic
+slots, a 32-row mixed chunk and the same 22,528-token pool as above.
+The scheduler experiments used the new attention path. The combined
+limit reserves space for active decode rows within 32 total rows.
+The 24-row experiment limited long prompt chunks when more than
+eight rows were decoding.
+
+| Configuration | Output tok/s | Median per-stream ITL | P99 ITL | Gaps over 200 ms | Texts differing from baseline |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 125.73 | 84.84 ms | 213.87 ms | 2,437 | 0 |
+| Attention only | 126.24 | 84.36 ms | 213.50 ms | 2,391 | 0 |
+| Combined limit throughout | 122.48 | 84.43 ms | 153.92 ms | 0 | 3 |
+| Combined limit after 1,024 tokens | 121.58 | 84.50 ms | 195.95 ms | 55 | 3 |
+| Combined limit after 2,048 tokens | 121.61 | 84.42 ms | 196.94 ms | 60 | 7 |
+| 24 prompt rows | 114.78 | 84.40 ms | 204.21 ms | 937 | 4 |
+
+All 384 requests completed. We kept the existing scheduler because
+every scheduling experiment reduced throughput. Most long-prompt
+chunks in this replay still use the unchanged 32-row path. The small
+end-to-end difference for attention alone needs replication, and p99
+remains above the 200 ms target.

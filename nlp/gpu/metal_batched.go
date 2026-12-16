@@ -683,9 +683,11 @@ func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bo
 		}
 	} else {
 		tiledPrefill := false
-		const tileTail = 2 * (32 - 1)
+		// The Metal backend checks each candidate span against the head
+		// width, cache layout, prefix length and attention window.
+		const tileTail = 2 * (16 - 1)
 		for i := tileTail; i < len(states); i += 2 {
-			if states[i] == states[i-tileTail] && states[i+1] == states[i-tileTail+1]+31 {
+			if states[i] == states[i-tileTail] && states[i+1] == states[i-tileTail+1]+tileTail/2 {
 				tiledPrefill = true
 				break
 			}
