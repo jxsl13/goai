@@ -414,3 +414,66 @@ func TestMetalPagedPendingForkCountsEachPageOnce(t *testing.T) {
 		t.Fatal("one new page should cover the private tail")
 	}
 }
+
+func TestMetalPagedAdmissionNestedPendingForks(t *testing.T) {
+	// All requests share two pages. Each pair shares one more, then
+	// each request needs a private page for its last token.
+	const page = metalKVPageTokens
+	p := &metalPagedKV{layout: metalKVLayout{pages: 8}, pages: make([][]uint32, 4), growthPaused: func() bool { return true }}
+	p.addPages(7)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{qwen35: &qwen35Decoder{}}}
+	requests := make([]*scheduledBatchRequest, 4)
+	for i := range requests {
+		history := make([]int, 3*page+1)
+		history[2*page] = i / 2
+		history[3*page] = i
+		requests[i] = &scheduledBatchRequest{seq: &metalBatchSequence{decoder: d, slot: i}, history: history, reusePrompt: true}
+	}
+	var step batchIteration
+	if !step.admitKV(d, requests[:2], requests[2]) {
+		t.Fatal("charged both pending requests for their shared prefix")
+	}
+	if step.admitKV(d, requests[:3], requests[3]) {
+		t.Fatal("admitted four private tails with only three pages left")
+	}
+	p.addPages(1)
+	if !step.admitKV(d, requests[:3], requests[3]) {
+		t.Fatal("did not account for both branches of the common prefix")
+	}
+	requests[1].reusePrompt = false
+	if step.admitKV(d, requests[:3], requests[3]) {
+		t.Fatal("discounted a private request")
+	}
+}
+
+func TestMetalPagedAdmissionPrivateCandidate(t *testing.T) {
+	// Two pending prompts can share two pages even when the third
+	// request needs three private pages of its own.
+	const page = metalKVPageTokens
+	p := &metalPagedKV{layout: metalKVLayout{pages: 7}, pages: make([][]uint32, 3)}
+	p.addPages(7)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{}, lora: &metalLoRA{defaults: []float32{1}}}
+	history := make([]int, 2*page+1)
+	first := &metalBatchSequence{decoder: d}
+	second := &metalBatchSequence{decoder: d, slot: 1}
+	running := []*scheduledBatchRequest{
+		{seq: first, history: history, reusePrompt: true},
+		{seq: second, history: history, reusePrompt: true},
+	}
+	next := &scheduledBatchRequest{history: history}
+	var step batchIteration
+	if !step.admitKV(d, running, next) {
+		t.Fatal("the candidate's cache policy disabled sharing between existing prompts")
+	}
+	second.lora = []float32{0}
+	if step.admitKV(d, running, next) {
+		t.Fatal("shared pages between different adapter mixes")
+	}
+	second.lora = nil
+	p.pages[1] = []uint32{0}
+	second.length = 1
+	running[1].pos = 1
+	if step.admitKV(d, running, next) {
+		t.Fatal("discounted an attached private page")
+	}
+}

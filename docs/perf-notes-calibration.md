@@ -2521,3 +2521,39 @@ from 1.881 to 2.046 seconds for the first chat and fell from 3.916
 to 1.996 seconds for the second. All ten paired HTTP responses matched
 across the fixed and automatic tests. These results apply to overlapping
 prompts under KV pressure. They do not measure steady decode throughput.
+
+### Accounting for multiple pending prefix forks (#1928)
+
+At `2baf3aa41`, admission could discount a candidate's shared prompt
+but still charged already admitted followers for pages they would
+receive from another slot. With three or more requests this could
+block a second branch until the first branch finished. Under pool
+pressure the scheduler now counts only unallocated shared pages,
+using an earlier eligible leader for each pending follower. Each
+request keeps its own sampling page. The common path that fits
+without sharing still returns before comparing prompt histories.
+
+On M2 Pro with Go 1.27.5, four 488-token prompts requested 16 greedy
+tokens each in an 832-token pool. All prompts shared the first 256
+tokens. Each pair shared 480 tokens. The control changed the first
+token of each prompt. Three alternating process pairs per model gave
+these median completion times. All 12 paired token hashes matched.
+
+| Q4_K_M model | Input | Before | After | Prefill tokens before / after |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-9B | Shared | 5.258 s | 3.566 s | 988 / 732 |
+| Qwen3-8B | Shared | 3.934 s | 3.425 s | 732 / 732 |
+| Qwen3.5-9B | Unrelated | 9.372 s | 9.376 s | 1,948 / 1,948 |
+| Qwen3-8B | Unrelated | 8.929 s | 8.917 s | 1,948 / 1,948 |
+
+Two opposite-order HTTP pairs used Qwen3.5-9B, Transformers 5.27.1,
+four 500-token chats arriving 50 ms apart, eight output tokens per
+chat, a 256-row microbatch, the same pool size and speculation off.
+The tokenizer found 269 tokens common to all four and 489 common
+within each pair. The scheduler reused 1,216 tokens, up from 960.
+Fresh and cached calibration both chose four slots.
+
+Mean elapsed time fell from 4.726 to 3.471 seconds. Mean time to first
+token rose by 1.09 seconds for the first two requests and fell by 1.26
+seconds for the last two. All eight paired responses matched. This
+measures overlapping prompts with a constrained pool.

@@ -44,6 +44,23 @@ func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []
 			seen[id] = true
 		}
 	}
+	// A pending follower still reserves its entire prompt until the
+	// fork commits. Count its unallocated shared pages only once, using
+	// earlier leaders so that peers cannot both claim the same saving.
+	for i, request := range running {
+		if needed <= capacity {
+			return true
+		}
+		if i == 0 || len(request.prefix) == 0 {
+			continue
+		}
+		seq := request.seq.(*metalBatchSequence)
+		attached := len(p.pages[seq.slot])
+		if len(request.prefix)/metalKVPageTokens > attached {
+			shared := b.liveForkPages(running[:i], request.prefix, seq.loraKey(), seq.length)
+			needed -= max(0, shared-attached)
+		}
+	}
 	if reuse && len(prompt) > 0 && needed > capacity {
 		prefix := prompt[:len(prompt)-1]
 		key := b.loraKeyFor(scales)
@@ -62,16 +79,18 @@ func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []
 	return needed <= capacity
 }
 
-// The scheduler holds followers until a leader reaches a shared page
-// boundary. Only one leader can supply a given prefix. Charge any pages
-// the candidate can already attach until the fork replaces them.
-func (b *batchedMetalDecoder) pendingForkPages(running []pagedKVReservation, prefix []int, key string, attached int) int {
+// liveForkPages finds the longest prefix a single leader can provide.
+// Match the scheduler's position ordering and recurrent state constraints.
+func (b *batchedMetalDecoder) liveForkPages(leaders []pagedKVReservation, prefix []int, key string, pos int) int {
 	best := 0
-	for _, request := range running {
-		if len(request.prefix) == 0 {
+	for _, request := range leaders {
+		if len(request.prefix) <= best {
 			continue
 		}
 		seq := request.seq.(*metalBatchSequence)
+		if seq.length < pos {
+			continue
+		}
 		common := sharedPromptTokens(prefix, request.prefix)
 		if common <= best || seq.loraKey() != key {
 			continue
@@ -81,8 +100,18 @@ func (b *batchedMetalDecoder) pendingForkPages(running []pagedKVReservation, pre
 			continue
 		}
 		best = common
+		if best == len(prefix)/metalKVPageTokens*metalKVPageTokens {
+			break
+		}
 	}
-	if best <= attached*metalKVPageTokens {
+	return best / metalKVPageTokens
+}
+
+// Charge pages the candidate can already attach until the live fork
+// replaces them, even if they belong to an idle private slot.
+func (b *batchedMetalDecoder) pendingForkPages(running []pagedKVReservation, prefix []int, key string, attached int) int {
+	best := b.liveForkPages(running, prefix, key, 0)
+	if best <= attached {
 		return 0
 	}
 	for i, slot := range b.prefixes {
@@ -94,5 +123,5 @@ func (b *batchedMetalDecoder) pendingForkPages(running []pagedKVReservation, pre
 		common := max(generation.SharedPrefix(prefix, slot.live), generation.SharedPrefix(prefix, slot.prompt))
 		attached = max(attached, metalKVPages(common))
 	}
-	return max(0, best/metalKVPageTokens-attached)
+	return max(0, best-attached)
 }
