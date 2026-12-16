@@ -305,3 +305,112 @@ func TestMetalPagedPrefixEvictsTailFirst(t *testing.T) {
 		t.Fatalf("wanted only the root after evicting the branch, got %v", pages)
 	}
 }
+
+func TestMetalPagedPendingForkAdmission(t *testing.T) {
+	const page = metalKVPageTokens
+	// Two prompts need six pages separately, or four with two shared pages.
+	p := &metalPagedKV{layout: metalKVLayout{pages: 6, seed: 4, extent: 2}, pages: make([][]uint32, 2),
+		stride: 3, tableHost: make([]float32, 6), byHash: make(map[metalKVHash]*metalCachedPage),
+		growthPaused: func() bool { return true }}
+	p.addPages(4)
+	d := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{}}, paged: p,
+		slots: make([]*metalBatchSequence, 2), prefixes: make([]metalSlotPrefix, 2), lora: &metalLoRA{defaults: []float32{1}}}
+	seq := &metalBatchSequence{decoder: d}
+	d.slots[0] = seq
+	history := make([]int, 2*page+3)
+	for i := range history {
+		history[i] = i + 1
+	}
+	source := &scheduledBatchRequest{seq: seq, history: history, reusePrompt: true}
+	target := &scheduledBatchRequest{history: slices.Clone(history), reusePrompt: true, lora: []float32{1}}
+	target.history[2*page]++
+	var step batchIteration
+	check := func(label string, want bool) {
+		t.Helper()
+		if got := step.admitKV(d, []*scheduledBatchRequest{source}, target); got != want {
+			t.Fatalf("%s: admitted=%t, want %t", label, got, want)
+		}
+	}
+	check("pending", true)
+	target.history[2*page-1]++
+	check("partial second page", false)
+	target.history[2*page-1]--
+	target.lora[0] = 0
+	check("different adapter", false)
+	target.lora[0] = 1
+	source.reusePrompt = false
+	check("source opted out", false)
+	source.reusePrompt = true
+	target.reusePrompt = false
+	check("target opted out", false)
+	target.reusePrompt = true
+	source.mtp = true
+	check("draft source", false)
+	source.mtp = false
+	target.mtp = true
+	check("draft target", false)
+	target.mtp = false
+	// An idle slot can restore part of this prefix before the live fork.
+	// Keep its private page in the budget until sharing actually occurs.
+	d.prefixes[1] = metalSlotPrefix{live: target.history[:1], lora: seq.loraKey()}
+	check("private partial page", false)
+	d.prefixes[1] = metalSlotPrefix{}
+	for range 2 {
+		p.appendPage(0, d.takePagedPage())
+	}
+	seq.length, source.pos = 2*page, 2*page
+	check("at boundary", true)
+	p.appendPage(0, d.takePagedPage())
+	seq.length++
+	source.pos++
+	check("past recurrent boundary", false)
+	d.model.qwen35 = nil
+	check("dense prefix still attachable", true)
+}
+
+func TestMetalPagedPendingForkReservesSamplingRow(t *testing.T) {
+	p := &metalPagedKV{layout: metalKVLayout{pages: 2}, pages: make([][]uint32, 2)}
+	p.addPages(2)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{}}
+	history := make([]int, 2*metalKVPageTokens)
+	source := &scheduledBatchRequest{seq: &metalBatchSequence{decoder: d}, history: history, reusePrompt: true}
+	target := &scheduledBatchRequest{history: history, reusePrompt: true}
+	var step batchIteration
+	if step.admitKV(d, []*scheduledBatchRequest{source}, target) {
+		t.Fatal("counted the page containing the sampling token as shared")
+	}
+}
+
+func TestMetalPagedPendingForkCountsEachPageOnce(t *testing.T) {
+	const page = metalKVPageTokens
+	// Two active requests already share one physical page and each
+	// needs two more. The candidate must still pay for its private tail.
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 6, seed: 5, extent: 1}, stride: 3,
+		pages: make([][]uint32, 3), tableHost: make([]float32, 9),
+		byHash:       make(map[metalKVHash]*metalCachedPage),
+		growthPaused: func() bool { return true },
+	}
+	p.addPages(5)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{}}
+	history := make([]int, 2*page+1)
+	var running []*scheduledBatchRequest
+	root := d.takePagedPage()
+	for i := range 2 {
+		s := &metalBatchSequence{decoder: d, slot: i, length: page}
+		p.appendPage(i, root)
+		p.publishPrefix(s, history[:page])
+		branch := slices.Clone(history)
+		branch[page] = i // Only the first leader shares the second page.
+		running = append(running, &scheduledBatchRequest{seq: s, history: branch, pos: page, reusePrompt: true})
+	}
+	var step batchIteration
+	target := &scheduledBatchRequest{history: history, reusePrompt: true}
+	if step.admitKV(d, running, target) {
+		t.Fatal("counted an already published page or multiple leaders twice")
+	}
+	p.addPages(1)
+	if !step.admitKV(d, running, target) {
+		t.Fatal("one new page should cover the private tail")
+	}
+}

@@ -21,6 +21,7 @@ func withBatchResources(dec gpudecode.BatchedLlama, run func() error) error {
 type pagedKVReservation struct {
 	seq    gpudecode.BatchSequence
 	tokens int
+	prefix []int // eligible for a live fork, excluding the token used for sampling
 }
 
 type pagedKVAdmitter interface {
@@ -312,10 +313,18 @@ func (b *batchIteration) admitKV(dec gpudecode.BatchedLlama, running []*schedule
 		return true
 	}
 	b.kvReservations = slices.Grow(b.kvReservations[:0], len(running))[:len(running)]
+	_, concurrent := dec.(concurrentPromptDecoder)
+	_, prefill := dec.(gpudecode.BatchedLlamaPrefiller)
+	reuse := next.reusePrompt && !next.mtp
 	for i, request := range running {
-		b.kvReservations[i] = pagedKVReservation{request.seq, max(request.pos+1, len(request.history))}
+		reservation := pagedKVReservation{seq: request.seq, tokens: max(request.pos+1, len(request.history))}
+		if reuse && concurrent && prefill && request.reusePrompt && !request.mtp &&
+			len(request.history) > sharedPromptBlock && request.pos < len(request.history)-1 {
+			reservation.prefix = request.history[:len(request.history)-1]
+		}
+		b.kvReservations[i] = reservation
 	}
-	allowed := paged.canAdmitKV(b.kvReservations, next.history, next.reusePrompt, next.lora)
+	allowed := paged.canAdmitKV(b.kvReservations, next.history, reuse, next.lora)
 	clear(b.kvReservations)
 	return allowed
 }

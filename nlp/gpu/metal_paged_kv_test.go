@@ -795,3 +795,56 @@ func TestMetalPagedStagedGrowth(t *testing.T) {
 		t.Fatal("slab growth changed logits")
 	}
 }
+
+func TestMetalPagedAdmissionSharesPendingPrompts(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	const shared = 2 * metalKVPageTokens
+	const capacity = shared + 2*metalKVPageTokens
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			raw := batchPrefixFixture(t, arch, capacity)
+			dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, capacity, WithMetalKVPoolTokens(capacity))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := newBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true, PrefillBatch: 48, Speculative: SpeculativeOff})
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			// Queue both prompts before the leader has published any pages.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			var streams [2]*BatchStream
+			for i := range streams {
+				prompt := make([]int, shared+3)
+				for j := range prompt {
+					prompt[j] = 1 + j%17
+				}
+				prompt[shared] += i
+				streams[i], err = s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1})
+				if err != nil {
+					dec.Close()
+					t.Fatal(err)
+				}
+			}
+			go s.run()
+			defer s.Close()
+			for _, stream := range streams {
+				if _, err := stream.Next(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(ctx); err != io.EOF {
+					t.Fatalf("stream completion: %v", err)
+				}
+			}
+			s.Close()
+			m := s.Metrics()
+			if m.PrefillTokens != shared+4 || m.PrefillTokensReused != shared || m.PrefixCacheHits != 1 {
+				t.Fatalf("expected one shared prefix and two private tails, got %+v", m)
+			}
+		})
+	}
+}
