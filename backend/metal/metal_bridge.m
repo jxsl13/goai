@@ -8368,10 +8368,13 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         if (fn) projects[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> project = projects[kind];
-    // Use the same padded three-tile layout for half-input Q5_K.
+    // The compact packer fills a vector across input tiles at 1–2 tiles
+    // and pads the fourth tile only for three-tile projections.
     const bool triple = q5 && half && tiles == 3;
+    const bool compact = (singleQ5 && tiles <= 2) || triple;
     const bool paired = singleQ5 && tiles % 2 == 0;
-    id<MTLComputePipelineState> packer = half ? short_prefill_pack(triple ? 4 : paired ? 2 : 1) : pack;
+    const unsigned tilesPerLoad = compact ? 4 : paired ? 2 : 1;
+    id<MTLComputePipelineState> packer = half ? short_prefill_pack(tilesPerLoad) : pack;
     if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
@@ -8388,8 +8391,8 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     [enc setBuffer:x offset:0 atIndex:0];
     [enc setBuffer:packed offset:0 atIndex:1];
     [enc setBytes:shape length:sizeof(shape) atIndex:2];
-    const NSUInteger packedTiles = triple ? 1 : paired ? tiles / 2 : tiles;
-    [enc dispatchThreads:MTLSizeMake((size_t)4 * k * (half ? packedTiles : 1), half ? 1 : tiles, 1)
+    const NSUInteger threads = half ? bytes / (2 * tilesPerLoad * sizeof(uint16_t)) : (size_t)4 * k;
+    [enc dispatchThreads:MTLSizeMake(threads, half ? 1 : tiles, 1)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     if (rec) {
         recorder_end_compute_encoder(rec, enc);

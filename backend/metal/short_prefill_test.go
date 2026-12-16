@@ -449,7 +449,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 }
 
 // Select adjacent weights in every band to expose either swapped
-// bytes or incorrect high bits. Exercise both four- and six-bit blocks.
+// bytes or incorrect high bits in Q4_K, Q5_K and Q6_K blocks.
 func TestMappedQuantBytePairs(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro")
@@ -470,6 +470,17 @@ func TestMappedQuantBytePairs(t *testing.T) {
 			}
 		}
 		checkQuantBytePairs(t, gguf.Q4_K, raw, n, k)
+	})
+	t.Run("Q5_K", func(t *testing.T) {
+		// Select the one-SIMD-group Q5_K projection and its compact packer.
+		const k, n = 4096, 4096
+		raw := coldProjectionFixture(t, coldProjectionFormat{"Q5_K", gguf.Q5_K, nil}, n, k, 19)
+		// Unit scale and minimum keep every dequantized integer exact
+		// in half precision, including values with the fifth bit set.
+		for block := 0; block < len(raw); block += 176 {
+			copy(raw[block:], []byte{0, 0x3c, 0, 0x3c})
+		}
+		checkQuantBytePairs(t, gguf.Q5_K, raw, n, k)
 	})
 	raw := syntheticQ6K(n, k)
 	// Small signed scales make each selected integer exactly representable

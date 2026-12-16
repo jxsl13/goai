@@ -4178,3 +4178,57 @@ All 64 GoAI response hashes matched between builds. Both reused
 The single serving pass includes differences in prompt reuse and
 generated text. It measures throughput on this trace and establishes
 neither output quality nor the best hand-tuned configuration.
+
+### Compact Q5_K activation loads on M2 Pro (#1928)
+
+Compared with `b72d3b1c3`, the half-input Q5_K projection now reads
+four activation tiles at a time for 3–16 rows when both matrix
+dimensions reach 4,096. A single token tile shares a vector across
+four input tiles. Two token tiles share one across two input tiles.
+Three token tiles retain the padded layout. Full-precision projections
+and smaller matrices keep their existing layouts.
+
+An exploratory version also changed smaller matrices. At 2,048 × 2,048
+and 16 rows it took 55.86 µs versus 53.42 µs for the parent, so we
+kept the compact path on the existing single-SIMD-group grid. With
+the original layout the same case measured 53.47 versus 53.03 µs.
+Small-grid timing varied, including 45.53 versus 44.06 µs at eight rows.
+
+Go 1.27.5 ran three process pairs, reversing order for the middle
+pair. Rotate 16 resident matrices for the square shape and eight for
+the larger shape. Each cell is the median across processes of nine
+timed passes after warmup, in GPU microseconds per projection.
+
+| Outputs × inputs | Rows | Before | Revised |
+| --- | ---: | ---: | ---: |
+| 4,096 × 4,096 | 8 | 108.96 | 104.77 |
+| 4,096 × 4,096 | 16 | 155.52 | 152.57 |
+| 8,192 × 4,096 | 8 | 187.73 | 183.00 |
+| 8,192 × 4,096 | 16 | 284.12 | 278.78 |
+
+All 285 paired output hashes matched across 32 shape/width cases and
+a separate 2–64 row sweep per pair. The CPU reference test checks
+the fifth bit with exactly representable scales and integer weights.
+
+Using the same 24-slot paged Qwen3.5-9B Q4_K_M decode setup as above,
+all 15 paired token and final logit hashes matched. Median aggregate
+decode across three pairs rose from 164.15 to 165.29 tokens/s at
+eight streams and from 211.94 to 213.02 at 16. The individual
+16-stream gains ranged from 0.30% to 0.53%.
+
+One short HTTP replay per configuration used Transformers 5.27.1,
+64 clients, 32 arrivals/s, seed 1867, 22,528 shared context tokens,
+9,216 tokens per slot, microbatch 256 and a 2 GiB fit target. All
+requests returned 256 output tokens for 128 input tokens. Each run
+reused 6,079 prompt tokens.
+
+| Build and slots | Output tokens/s | Median per-stream ITL (ms) |
+| --- | ---: | ---: |
+| Parent, automatic (16) | 191.69 | 76.09 |
+| Revised, automatic (16) | 192.19 | 75.83 |
+| Revised, fixed 64 | 216.73 | 264.67 |
+
+All 64 automatic response hashes matched between builds. Fixed 64
+matched 61 of 64. Automatic throughput reached 88.68% of fixed 64,
+below the 95% target. Fixed 64 exceeded the balanced 100 ms ITL
+limit. A single replay cannot establish a sustained serving gain.
