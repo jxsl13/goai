@@ -423,6 +423,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-simple, draft-mtp, or ngram-* (sets --speculative)")
 	fs.StringVar(&cfg.draft.path, "spec-draft-model", "", "draft model GGUF for --spec-type draft-simple (--speculative draft)")
 	fs.StringVar(&cfg.draft.repo, "spec-draft-hf", "", "Hugging Face draft model as owner/repository[:quant], downloaded like --hf-repo")
+	fs.IntVar(&cfg.draft.microBatch, "spec-draft-n-ubatch", 0, "maximum draft prefill rows, 0 to inherit the target microbatch")
 	fs.IntVar(&cfg.draft.max, "spec-draft-n-max", 3, "most tokens to draft per step with --spec-draft-model")
 	fs.IntVar(&cfg.draft.min, "spec-draft-n-min", 0, "drop drafts shorter than this many tokens")
 	fs.Float64Var(&cfg.draft.pMin, "spec-draft-p-min", 0, "end a draft at a token less likely than this among the draft model's top 10")
@@ -1087,6 +1088,7 @@ var settingOptions = []settingOption{
 	{"spec-type", "", nil},
 	{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
 	{"spec-draft-hf", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", []string{"hfd", "hfrd", "hf-repo-draft"}},
+	{"spec-draft-n-ubatch", "LLAMA_ARG_SPEC_DRAFT_N_UBATCH", nil},
 	{"spec-draft-n-max", "LLAMA_ARG_SPEC_DRAFT_N_MAX", nil},
 	{"spec-draft-ngl", "LLAMA_ARG_N_GPU_LAYERS_DRAFT", []string{"ngld", "gpu-layers-draft", "n-gpu-layers-draft"}},
 	{"spec-draft-device", "", []string{"devd", "device-draft"}},

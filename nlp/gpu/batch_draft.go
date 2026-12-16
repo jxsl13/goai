@@ -21,6 +21,9 @@ type DraftModel struct {
 	// a dense (non-recurrent) model does. The scheduler closes it with the
 	// target decoder.
 	Decoder gpudecode.BatchedLlama
+	// PrefillChunk limits tokens per call when catching up the draft
+	// cache. Zero lets the draft decoder choose its own chunk size.
+	PrefillChunk int
 	// Max is the most tokens drafted per step. Zero uses 3, llama-server's
 	// --spec-draft-n-max default.
 	Max int
@@ -41,6 +44,9 @@ type draftDecoder interface {
 func (d *DraftModel) validate(target gpudecode.BatchedLlama) error {
 	if d.Decoder == nil {
 		return fmt.Errorf("nlp/gpu: speculative draft mode needs a draft decoder")
+	}
+	if d.PrefillChunk < 0 {
+		return fmt.Errorf("nlp/gpu: negative draft prefill chunk")
 	}
 	if d.Max < 0 || d.Min < 0 || d.Max > servingDraftTokens || math.IsNaN(float64(d.MinProbability)) || d.MinProbability < 0 || d.MinProbability > 1 {
 		return fmt.Errorf("nlp/gpu: invalid draft settings: max %d, min %d, p-min %g", d.Max, d.Min, d.MinProbability)
@@ -149,15 +155,22 @@ func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel
 		}
 		r.draftLen = r.pos
 	}
-	if r.draftLen < r.pos {
-		prompt := make([]int32, r.pos-r.draftLen)
-		for i, token := range r.history[r.draftLen:r.pos] {
-			prompt[i] = int32(token)
+	for r.draftLen < r.pos {
+		if r.ctx != nil && r.ctx.Err() != nil {
+			return 0, r.ctx.Err()
 		}
-		if err := cacheBatchPrompts(dd.(gpudecode.BatchedLlamaPrefiller), seqs, [][]int32{prompt}); err != nil {
+		n := r.pos - r.draftLen
+		if draft.PrefillChunk > 0 {
+			n = min(n, draft.PrefillChunk)
+		}
+		b.draftPrompt = slices.Grow(b.draftPrompt[:0], n)[:n]
+		for i, token := range r.history[r.draftLen : r.draftLen+n] {
+			b.draftPrompt[i] = int32(token)
+		}
+		if err := cacheBatchPrompts(dd.(gpudecode.BatchedLlamaPrefiller), seqs, [][]int32{b.draftPrompt}); err != nil {
 			return 0, err
 		}
-		r.draftLen = r.pos
+		r.draftLen += n
 	}
 	b.draftWindow[0] = r.history[r.pos]
 	for i := range limit {

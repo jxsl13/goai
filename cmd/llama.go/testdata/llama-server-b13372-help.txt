@@ -458,6 +458,17 @@
                                         models, -1 - no limit, 0 - disable)[(more
                                         info)](https://github.com/ggml-org/llama.cpp/pull/16391)
                                         (env: LLAMA_ARG_CACHE_RAM)
+-cdisk, --cache-disk PATH               experimental: directory of the disk prompt cache: the prompts that are
+                                        dropped from the RAM cache are saved there and loaded back when
+                                        needed, also after a restart (default: disabled, requires cache-ram)
+                                        (env: LLAMA_ARG_CACHE_DISK)
+--cache-disk-max-size N                 set the maximum size of the disk prompt cache directory in MiB, the
+                                        oldest files are removed first (default: -1, -1 - no limit)
+                                        (env: LLAMA_ARG_CACHE_DISK_MAX_SIZE)
+--cache-disk-min-tokens N               minimum number of tokens for a prompt to be saved to the disk prompt
+                                        cache, and to gain when one is loaded, fewer tokens are faster to
+                                        process again than to load (default: 1024)
+                                        (env: LLAMA_ARG_CACHE_DISK_MIN_TOKENS)
 -kvu,  --kv-unified, -no-kvu, --no-kv-unified
                                         use single unified KV buffer shared across all sequences (default:
                                         enabled if number of slots is auto)

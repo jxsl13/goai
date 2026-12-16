@@ -3241,3 +3241,37 @@ With `GOAI_MODEL_MEMORY_ROOT` pointing to the local models directory,
 for 31 GGUF checkpoints. The largest relative error was 0.41% on
 `tiny-Q4_0.gguf`. System pageouts stayed at 275,819. This construction
 test excludes lazy buffers and does not establish full-context fit.
+
+## Separate draft prefill limits (#1877)
+
+At `0f788e0a1`, llama.go accepted `--spec-draft-n-ubatch` but the draft
+processed up to 512 prompt tokens per pass regardless of the option.
+The scheduler now fills the draft cache in bounded chunks and reuses
+its token staging slice. The planner reserves scratch for the same
+limit. Zero inherits the target prefill chunk, capped at 512 rows and
+the draft context length.
+
+On an M2 Pro with Go 1.27.5, we served Qwen3-8B-Q4_K_M with
+Qwen3-4B-Instruct-2507-Q4_K_M as the draft. The servers used one slot,
+2,048 context tokens, greedy sampling, no prompt reuse, three draft
+tokens per step and a zero draft probability threshold. GoAI calibration
+was off. Each process received four distinct 258-token prompts for 16
+outputs each. We excluded the first request per process from elapsed
+times and included it in output comparisons.
+
+| Server | Draft row limit | Planned draft reservation | Warm median |
+| --- | ---: | ---: | ---: |
+| Baseline GoAI | 64 requested, ignored | 2.82 GiB | 2.440 s |
+| Revised GoAI | 512 inherited | 2.82 GiB | 2.436 s |
+| Revised GoAI | 128 | 2.75 GiB | 2.363 s |
+| Revised GoAI | 64 | 2.74 GiB | 2.252 s |
+| Revised GoAI | 32 | 2.74 GiB | 2.304 s |
+| llama-server b13372 | 64 | — | 2.139 s |
+
+The 64-row comparison used two processes per server in opposite order.
+The final GoAI build repeated the 64-row setting twice and each other
+limit once. All 20 responses in that sweep matched baseline text and
+accepted/rejected prediction counts. The 64-row setting reduced warm
+median time by 7.7% on this workload. [llama-server b13372](https://github.com/ggml-org/llama.cpp/releases/tag/b13372)
+(`571cefad8`, macOS arm64) was faster and matched six of eight texts.
+The reservation is a planning estimate, not peak resident memory.

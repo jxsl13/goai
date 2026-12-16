@@ -196,6 +196,10 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	plan.PoolBytes, plan.PoolTokens = capacity.PoolBytes, capacity.PoolTokens
 	plan.MaxContext, plan.Capacity = capacity.Context, request.Slots
 	plan.PrefillChunk = min(plan.PrefillChunk, request.ScratchRows)
+	if plan.DraftContext > 0 {
+		rows := user.draft.prefillRows(plan.PrefillChunk, min(plan.MaxContext, plan.DraftContext))
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("draft prefill limited to %d rows", rows))
+	}
 	plan.TokenBudget = max(defaultPrefillRows, plan.PrefillChunk)
 	if user.userSet["batch-size"] || user.userSet["ubatch-size"] || user.explicitBatch {
 		plan.TokenBudget = user.tokenBudget()

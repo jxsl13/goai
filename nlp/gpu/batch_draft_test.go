@@ -26,6 +26,7 @@ func (s *draftTestSequence) Release() { s.owner.active-- }
 type draftTestDecoder struct {
 	slots, active, wrongEvery int
 	decodes, truncations      int
+	prefillRows               []int
 	closed                    bool
 	t                         *testing.T
 }
@@ -52,6 +53,7 @@ func (d *draftTestDecoder) Decode(active []gpudecode.BatchSequence, tokens []int
 }
 func (d *draftTestDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
 	s := active[0].(*draftTestSequence)
+	d.prefillRows = append(d.prefillRows, len(prompts[0]))
 	s.tokens = append(s.tokens, prompts[0]...)
 	return []int32{d.guess(prompts[0][len(prompts[0])-1])}, nil
 }
@@ -149,7 +151,7 @@ func TestBatchSchedulerDraftModel(t *testing.T) {
 	}
 
 	target := &lookupTestDecoder{schedulerTestDecoder{slots: 1}}
-	for _, bad := range []*DraftModel{nil, {}, {Decoder: &draftTestDecoder{}, Max: 25}, {Decoder: &draftTestDecoder{}, MinProbability: 2}} {
+	for _, bad := range []*DraftModel{nil, {}, {Decoder: &draftTestDecoder{}, Max: 25}, {Decoder: &draftTestDecoder{}, PrefillChunk: -1}, {Decoder: &draftTestDecoder{}, MinProbability: 2}} {
 		if _, err := NewBatchScheduler(target, BatchSchedulerConfig{Speculative: SpeculativeDraft, Draft: bad}); err == nil {
 			t.Errorf("accepted draft %+v", bad)
 		}
@@ -228,5 +230,28 @@ func TestDraftSkipsTokensOutsideItsVocabulary(t *testing.T) {
 	defer r.draftSeq.Release()
 	if n, err := b.draftTokens(r, &DraftModel{Decoder: draft}, 2, math.MaxInt, 8); err != nil || n != 2 {
 		t.Errorf("caught-up draft: %d, %v", n, err)
+	}
+}
+
+func TestDraftPrefillChunk(t *testing.T) {
+	for _, tc := range []struct {
+		chunk int
+		want  []int
+	}{
+		{0, []int{7}}, {3, []int{3, 3, 1}}, {1, []int{1, 1, 1, 1, 1, 1, 1}}, {32, []int{7}},
+	} {
+		d := &draftTestDecoder{slots: 1, t: t}
+		draft := &DraftModel{Decoder: d, PrefillChunk: tc.chunk}
+		r := &scheduledBatchRequest{ctx: t.Context(), history: []int{1, 2, 3, 4, 5, 6, 7, 8}, pos: 7}
+		var step batchIteration
+		n, err := step.draftTokens(r, draft, 2, 128, 128)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 2 || !slices.Equal(d.prefillRows, tc.want) || r.draftLen != 9 ||
+			!slices.Equal(r.draftSeq.(*draftTestSequence).tokens, []int32{1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+			t.Fatalf("limit %d: chunks %v, sequence %v, position %d", tc.chunk, d.prefillRows, r.draftSeq, r.draftLen)
+		}
+		r.draftSeq.Release()
 	}
 }

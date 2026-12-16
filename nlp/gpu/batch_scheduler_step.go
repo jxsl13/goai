@@ -102,6 +102,7 @@ type batchIteration struct {
 	observeDecode     func(DecodeTiming)
 	draft             *DraftModel
 	draftWindow       [servingDraftTokens + 1]int
+	draftPrompt       []int32
 	nextPrefill       int
 	tokenBudget       int
 	lookupWindows     [][]int
