@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -246,7 +247,7 @@ func TestRecurrentGreedyPrefillBudget(t *testing.T) {
 		{48, false, false, 48}, {49, false, false, 48}, {50, false, false, 50},
 		{64, false, false, 64}, {65, false, false, 64},
 	} {
-		step := batchIteration{mixed: dec, prefixCheckpoints: true, draft: &DraftModel{}}
+		step := batchIteration{mixed: dec, checkpointSpacing: qwenPromptCheckpointTokens, draft: &DraftModel{}}
 		r := &scheduledBatchRequest{
 			history: make([]int, tc.rows), promptLen: tc.rows, end: tc.rows + 1,
 			logprobs: -1, reusePrompt: tc.reuse, drafts: tc.draft,
@@ -390,6 +391,38 @@ func TestQwenMixedPromptBudget(t *testing.T) {
 	} {
 		if got := other.mixedPromptRows(15, 32, 32); got != 32 {
 			t.Errorf("unrelated decoder limited prompt to %d", got)
+		}
+	}
+}
+
+func TestRecurrentCheckpointSpacing(t *testing.T) {
+	for _, tc := range []struct {
+		request, interval, pos, end, want int
+	}{
+		{0, 512, 0, 511, 511},
+		{0, 512, 512, 569, 544},
+		{1, 32, 0, 121, 32},
+		{33, 64, 47, 150, 64},
+		{65, 96, 96, 221, 192},
+		{128, 128, 128, 169, 160},
+		{1024, 1024, 0, 529, 512},
+		{1024, 1024, 512, 529, 529},
+	} {
+		s, err := NewBatchScheduler(&schedulerTestDecoder{slots: 1}, BatchSchedulerConfig{CheckpointInterval: tc.request})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		step := batchIteration{checkpointSpacing: s.cfg.CheckpointInterval}
+		if got := step.nextQwenPromptCheckpoint(tc.pos, tc.end); step.checkpointSpacing != tc.interval || got != tc.want {
+			t.Errorf("%+v: interval %d, next %d", tc, step.checkpointSpacing, got)
+		}
+	}
+	for _, invalid := range []int{-1, math.MaxInt} {
+		s, err := NewBatchScheduler(&schedulerTestDecoder{slots: 1}, BatchSchedulerConfig{CheckpointInterval: invalid})
+		if err == nil {
+			s.Close()
+			t.Errorf("accepted interval %d", invalid)
 		}
 	}
 }

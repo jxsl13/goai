@@ -71,9 +71,9 @@ func def(why string, accept []string, names ...string) compatFlag {
 	return compatFlag{names: names, value: true, action: compatDefault, accept: accept, reason: why}
 }
 
-// llamaServerCompat lists every llama-server (b13372) option that llama.go
+// llamaServerCompat lists every llama-server (b13385) option that llama.go
 // does not define as its own flag. TestLlamaServerFlagsClassified checks the
-// list against testdata/llama-server-b13372-help.txt.
+// list against testdata/llama-server-b13385-help.txt.
 var llamaServerCompat = []compatFlag{
 	// Common parameters.
 	{names: []string{"usage"}, action: compatReject, reason: "use --help"},
@@ -166,7 +166,6 @@ var llamaServerCompat = []compatFlag{
 
 	// Server.
 	ign(whyCache, true, "ctx-checkpoints", "ctxcp", "swa-checkpoints"),
-	ign(whyCache, true, "checkpoint-min-step", "cms"),
 	ign(whyCache, true, "cache-ram", "cram"),
 	ign(whyCache, false, "cache-idle-slots", "no-cache-idle-slots"),
 	ign(whyCache, true, "cache-reuse"),

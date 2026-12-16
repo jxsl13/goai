@@ -27,6 +27,7 @@ type settings struct {
 	cacheDisk          string
 	cacheDiskMaxMiB    int
 	cacheDiskMinTokens int
+	checkpointMinStep  int
 	// router serves several models through child processes, as
 	// llama-server does when started without a model.
 	router routerSettings
@@ -241,6 +242,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return err
 	})
+	fs.IntVar(&cfg.checkpointMinStep, "checkpoint-min-step", 512, "minimum tokens between periodic recurrent checkpoints, 0 to allow every full page")
 	fs.BoolVar(&cfg.cachePrompt, "cache-prompt", true, "reuse matching prompt prefixes by default")
 	fs.BoolFunc("no-cache-prompt", "evaluate prompts from scratch by default", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -735,6 +737,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.cacheDiskMaxMiB < -1 || cfg.cacheDiskMaxMiB == 0 || int64(cfg.cacheDiskMaxMiB) > math.MaxInt64>>20 {
 		return cfg, fmt.Errorf("llama.go: --cache-disk-max-size must be positive, or -1 for no limit")
 	}
+	if cfg.checkpointMinStep < 0 || cfg.checkpointMinStep > math.MaxInt32 {
+		return cfg, fmt.Errorf("llama.go: --checkpoint-min-step must be between 0 and %d", math.MaxInt32)
+	}
 	if cfg.cacheDiskMinTokens < 0 {
 		return cfg, fmt.Errorf("llama.go: --cache-disk-min-tokens must be nonnegative")
 	}
@@ -1054,6 +1059,7 @@ var settingOptions = []settingOption{
 	{"cors-credentials", "LLAMA_ARG_CORS_CREDENTIALS", nil},
 	{"no-cors-credentials", "", nil},
 	{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
+	{"checkpoint-min-step", "LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT", []string{"cms"}},
 	{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},
 	{"override-tensor", "LLAMA_ARG_OVERRIDE_TENSOR", []string{"ot"}},
 	{"cpu-moe", "LLAMA_ARG_CPU_MOE", []string{"cmoe"}},

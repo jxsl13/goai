@@ -458,16 +458,23 @@ func TestMetalPromptForkCopiesExactState(t *testing.T) {
 }
 
 func TestMetalQwenReusesEarlierIdleCheckpoint(t *testing.T) {
-	checkMetalQwenIdleCheckpoint(t, qwenPromptCheckpointTokens)
+	checkMetalQwenIdleCheckpoint(t, qwenPromptCheckpointTokens, 0)
 }
 
 func TestMetalQwenReusesTerminalPageCheckpoint(t *testing.T) {
 	const checkpoint = qwenPromptCheckpointTokens + sharedPromptBlock
-	t.Run("contiguous", func(t *testing.T) { checkMetalQwenIdleCheckpoint(t, checkpoint) })
-	t.Run("paged", func(t *testing.T) { checkMetalQwenIdleCheckpoint(t, checkpoint, WithMetalKVPoolBytes(32<<20)) })
+	t.Run("contiguous", func(t *testing.T) { checkMetalQwenIdleCheckpoint(t, checkpoint, 0) })
+	t.Run("paged", func(t *testing.T) { checkMetalQwenIdleCheckpoint(t, checkpoint, 0, WithMetalKVPoolBytes(32<<20)) })
 }
 
-func checkMetalQwenIdleCheckpoint(t *testing.T, checkpoint int, options ...MetalBatchOption) {
+func TestMetalQwenCheckpointSpacing(t *testing.T) {
+	// A 65-token minimum rounds to 96. Both requests extend well
+	// past that checkpoint and diverge before the last complete page.
+	t.Run("contiguous", func(t *testing.T) { checkMetalQwenIdleCheckpoint(t, 96, 65) })
+	t.Run("paged", func(t *testing.T) { checkMetalQwenIdleCheckpoint(t, 96, 65, WithMetalKVPoolBytes(32<<20)) })
+}
+
+func checkMetalQwenIdleCheckpoint(t *testing.T, checkpoint, spacing int, options ...MetalBatchOption) {
 	t.Helper()
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
@@ -481,7 +488,12 @@ func checkMetalQwenIdleCheckpoint(t *testing.T, checkpoint int, options ...Metal
 			t.Fatal(err)
 		}
 		probe := &prefixProbeDecoder{batchedMetalDecoder: dec.(*batchedMetalDecoder)}
-		scheduler, err := NewBatchScheduler(probe, BatchSchedulerConfig{ReusePrompt: reuse})
+		cfg := BatchSchedulerConfig{ReusePrompt: reuse, CheckpointInterval: spacing}
+		if spacing > 0 && !reuse {
+			// Compare identical projection widths on the cold path.
+			cfg.PrefillBatch = checkpoint
+		}
+		scheduler, err := NewBatchScheduler(probe, cfg)
 		if err != nil {
 			dec.Close()
 			t.Fatal(err)
@@ -512,17 +524,23 @@ func checkMetalQwenIdleCheckpoint(t *testing.T, checkpoint int, options ...Metal
 	}
 	warm, probe := open(true)
 	cold, _ := open(false)
-	first := append(slices.Clone(prefix), 11, 12, 21, 17)
-	run(warm, first)
-	for _, tail := range [][]int{{24, 15, 32, 41}, {28, 17, 7}} {
+	makePrompt := func(tail ...int) []int {
 		prompt := append(slices.Clone(prefix), tail...)
+		if spacing > 0 {
+			prompt = append(prompt, make([]int, checkpoint+2*sharedPromptBlock+1-len(prompt))...)
+		}
+		return prompt
+	}
+	run(warm, makePrompt(11, 12, 21, 17))
+	for _, tail := range [][]int{{24, 15, 32, 41}, {28, 17, 7}} {
+		prompt := makePrompt(tail...)
 		before := probe.prefilled
 		got, reused, a := run(warm, prompt)
 		want, _, b := run(cold, prompt)
 		prefilled := probe.prefilled - before
 		if reused != checkpoint || prefilled != len(prompt)-1-reused {
 			t.Fatalf("reused %d and prefilled %d, want checkpoint %d and suffix %d",
-				reused, prefilled, checkpoint, len(prompt)-1-qwenPromptCheckpointTokens)
+				reused, prefilled, checkpoint, len(prompt)-1-checkpoint)
 		}
 		if got != want || len(a) == 0 || !slices.Equal(a, b) {
 			t.Fatalf("checkpoint and cold prefill diverged: tokens %d and %d", got, want)

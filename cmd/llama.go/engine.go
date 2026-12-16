@@ -167,6 +167,10 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 		TokenBudget: plan.TokenBudget, PrefillBatch: plan.PrefillChunk, PrefillChunk: plan.PromptChunk,
 		ReusePrompt: cfg.cachePrompt, Speculative: plan.Speculation, LookupLimit: plan.LookupLimit,
 	}
+	if cfg.userSet["checkpoint-min-step"] {
+		// CLI zero allows every page. The Go zero value selects the default.
+		config.CheckpointInterval = max(1, cfg.checkpointMinStep)
+	}
 	if plan.Admission.Adaptive {
 		config.Admit = plan.Admission.permits
 	}

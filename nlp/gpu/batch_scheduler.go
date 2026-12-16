@@ -32,6 +32,10 @@ type BatchSchedulerConfig struct {
 	// ReusePrompt enables prefix reuse by default for supporting decoders.
 	// BatchRequest.CachePrompt overrides it.
 	ReusePrompt bool
+	// CheckpointInterval sets the spacing of periodic recurrent prompt
+	// snapshots in tokens, rounded up to whole 32-token pages. Zero uses
+	// 512. The last full page and shared branches can be saved separately.
+	CheckpointInterval int
 	// Speculative controls prompt lookup for greedy requests on supporting decoders.
 	Speculative SpeculativeMode
 	// LookupLimit pauses adaptive lookup at this many active requests. Zero uses 16.
@@ -222,6 +226,13 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
 	}
+	if cfg.CheckpointInterval < 0 || cfg.CheckpointInterval > math.MaxInt-(sharedPromptBlock-1) {
+		return nil, fmt.Errorf("nlp/gpu: invalid checkpoint interval")
+	}
+	if cfg.CheckpointInterval == 0 {
+		cfg.CheckpointInterval = qwenPromptCheckpointTokens
+	}
+	cfg.CheckpointInterval = (cfg.CheckpointInterval + sharedPromptBlock - 1) / sharedPromptBlock * sharedPromptBlock
 	if cfg.TokenBudget == 0 {
 		cfg.TokenBudget = 512
 	}
