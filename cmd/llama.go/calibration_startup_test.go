@@ -290,3 +290,58 @@ func TestRecoveredPoolToleratesSmallMemoryDrops(t *testing.T) {
 		t.Fatalf("retained unsafe pool %+v, %v", got, err)
 	}
 }
+
+// A brief increase in VM availability used to become the permanent
+// preference, forcing every subsequent launch to use a different live fit.
+func TestCalibratedPoolSurvivesTransientPeak(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 40960
+	for k := range m.KVPerToken {
+		m.KVPerToken[k] = 144 << 10
+	}
+	live := func(tokens int64) (gpu.MetalMemoryRequest, gpu.MetalMemoryCapacity) {
+		t.Helper()
+		req := gpu.MetalMemoryRequest{Paged: true, Slots: 16, ScratchRows: 512, PoolTokens: tokens, Context: m.TrainedContext}
+		var err error
+		req.Budget, err = minimumMetalBudget(m, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.PoolTokens, req.Context = 0, 0
+		fit, err := m.PlanMetalMemory(req)
+		if err != nil || fit.PoolTokens != tokens {
+			t.Fatalf("live fit for %d tokens: %+v, %v", tokens, fit, err)
+		}
+		return req, fit
+	}
+	_, initial := live(62880)
+	req, peak := live(70784)
+	saved := stablePool(m, req, peak, initial.PoolBytes)
+	if saved.PoolTokens <= initial.PoolTokens || saved.PoolTokens > peak.PoolTokens || saved.Context != m.TrainedContext {
+		t.Fatalf("invalid growth: %+v", saved)
+	}
+	t.Logf("shared KV tokens: initial %d, peak %d, saved %d", initial.PoolTokens, peak.PoolTokens, saved.PoolTokens)
+	for _, tokens := range []int64{65760, 65728, 67328, 69792, 66688, 67744, 66880} {
+		req, fit := live(tokens)
+		if got := stablePool(m, req, fit, saved.PoolBytes); got != saved {
+			t.Errorf("live fit %d changed saved plan %+v to %+v", tokens, saved, got)
+		}
+	}
+	for _, tokens := range []int64{48000, 81920} {
+		req, fit := live(tokens)
+		if got := stablePool(m, req, fit, saved.PoolBytes); got != fit {
+			t.Errorf("expected live fit %d under pressure or when a second context fits, got %+v", tokens, got)
+		}
+	}
+	if got := stablePool(m, req, peak, initial.PoolBytes+1); got != peak {
+		t.Fatalf("malformed pool size influenced the plan: %+v", got)
+	}
+	// The last page cannot be shared. Even though 81,888 tokens
+	// exceed twice the trained length, two requests need 81,920.
+	m.TrainedContext = 40941
+	req, two := live(81920)
+	_, short := live(81888)
+	if got := stablePool(m, req, two, short.PoolBytes); got != two {
+		t.Fatalf("missed second full context: %+v", got)
+	}
+}
