@@ -5512,6 +5512,71 @@ static bool encode_decode_rmsnorm(void *rec, void *x, void *g, void *out, void *
     return true;
 }
 
+static NSString *encoderNormSource;
+static id<MTLComputePipelineState> gSandwichNorm, gHeadNormRoPE;
+
+void mtl_set_encoder_norm_source(const char *source, size_t length) {
+    encoderNormSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+static void ensure_encoder_norm(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSError *error = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:encoderNormSource options:nil error:&error];
+        if (!lib) { NSLog(@"GoAI Metal encoder normalization: %@", error); return; }
+        id<MTLFunction> post = [lib newFunctionWithName:@"sandwich_norm"];
+        id<MTLFunction> rotary = [lib newFunctionWithName:@"head_norm_rope"];
+        if (post) gSandwichNorm = [gDevice newComputePipelineStateWithFunction:post error:NULL];
+        if (rotary) gHeadNormRoPE = [gDevice newComputePipelineStateWithFunction:rotary error:NULL];
+    });
+}
+
+int mtl_encoder_norm_available(void) {
+    ensure_encoder_norm();
+    return gHeadNormRoPE.threadExecutionWidth == 32 && gHeadNormRoPE.maxTotalThreadsPerThreadgroup >= 128 &&
+           gSandwichNorm.threadExecutionWidth == 32 && gSandwichNorm.maxTotalThreadsPerThreadgroup >= 256;
+}
+
+int mtl_recorder_head_norm_rope(void *rec, void *q, void *k, void *qGain, void *kGain, void *inv,
+                                 int rows, int heads, int kvHeads, int dim, float eps, int barrierBefore) {
+    if (!mtl_encoder_norm_available()) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.qk.rope");
+    if (!enc) return -3;
+    int shape[] = {heads, kvHeads};
+    [enc setComputePipelineState:gHeadNormRoPE];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)qGain offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kGain offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:4];
+    [enc setBytes:shape length:sizeof(shape) atIndex:5];
+    [enc setBytes:&eps length:sizeof(eps) atIndex:6];
+    [enc dispatchThreadgroups:MTLSizeMake(heads + kvHeads, rows, 1) threadsPerThreadgroup:MTLSizeMake(dim/2, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_sandwich_norm(void *rec, void *residual, void *update, void *post, void *pre, void *out,
+                                int rows, int dim, float eps, int barrierBefore) {
+    if (!mtl_encoder_norm_available()) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.sandwich");
+    if (!enc) return -3;
+    [enc setComputePipelineState:gSandwichNorm];
+    [enc setBuffer:(__bridge id<MTLBuffer>)residual offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)update offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)post offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)pre offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:4];
+    [enc setBytes:&dim length:sizeof(dim) atIndex:5];
+    [enc setBytes:&eps length:sizeof(eps) atIndex:6];
+    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
                                    int rows, int dim, float eps, int barrierBefore) {
     return encode_decode_rmsnorm(rec, residual, gain, out, update, rows, dim, eps, barrierBefore) ? 0 : 1;
@@ -7793,11 +7858,15 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
                                        int queryStride, const struct PagedFlashKV *paged, int radius) {
     int config = compact_kv_config(dk);
     if (!m2PrefillSource || sq < 32 || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
-    bool large = sq >= 64;
+    // Six to nine 64-row tiles across three query heads leave an
+    // imbalanced final wave on M2 Pro. Split both axes in this range.
+    bool splitEncoder = gDeviceIsM2Pro && cachedGroup == 1 && !halfKV && dk == 256 &&
+                        heads == 3 && sq > 320 && sq <= 576;
+    bool large = sq >= 64 && !splitEncoder;
     unsigned tile = large ? 64 : 32;
     unsigned keyTile = dk == 64 && !ordered ? tile : 32;
     if (dk == 256) keyTile = 16;
-    if (cachedGroup) keyTile = 64;
+    if (cachedGroup) keyTile = splitEncoder ? 32 : 64;
     unsigned reuse = MAX(1, cachedGroup), rowsPerHead = tile / reuse;
     bool aligned = sq % rowsPerHead == 0 && sk % keyTile == 0;
     unsigned blocks = ((unsigned)sq + rowsPerHead - 1) / rowsPerHead;

@@ -608,7 +608,7 @@ func (d *Decoder) recordQKVProjWith(r recorder, w linear, bias buffer, rows int)
 	return e
 }
 
-func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
+func (d *Decoder) recordSeparateProjections(r recorder, b block, rows int) error {
 	e := firstErr(
 		b.wq.record(r, d.xn.b, d.q.b, rows),
 		b.wk.record(r, d.xn.b, d.k.b, rows),
@@ -623,6 +623,11 @@ func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
 	if b.vBias != nil {
 		e = firstErr(e, r.AddBias(d.v_.b, b.vBias, d.v_.b, rows, d.kvDim))
 	}
+	return e
+}
+
+func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
+	e := d.recordSeparateProjections(r, b, rows)
 	if e != nil || b.qkNormAfterRoPE {
 		return e
 	}
@@ -1450,6 +1455,16 @@ func (d *Decoder) allocRWKVScratch(mk func(data []float32) *bufSlot) {
 	d.rwCv = mk(make([]float32, d.d))
 }
 
+func (d *Decoder) recordGeGLUTanh(r recorder, b block, in buffer, rows int) error {
+	return firstErr(
+		b.wG.record(r, in, d.gate.b, rows),
+		b.wU.record(r, in, d.up.b, rows),
+		recordBarrier(r),
+		d.binElem(r, d.gate.b, d.up.b, d.gate.b, gpudecode.BinaryGeGLUTanh, rows, d.hidden),
+		recordBarrier(r),
+	)
+}
+
 func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 	if d.ffnGELU || d.ffnReLU2 {
 		act := unaryGELU // 2-layer MLP activation: GELU (GPT-NeoX/Phi/StarCoder2) or squared ReLU (Nemotron)
@@ -1470,13 +1485,7 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 		return e
 	}
 	if d.ffnGeGLUTanh {
-		return firstErr(
-			b.wG.record(r, in, d.gate.b, rows),
-			b.wU.record(r, in, d.up.b, rows),
-			recordBarrier(r),
-			d.binElem(r, d.gate.b, d.up.b, d.gate.b, gpudecode.BinaryGeGLUTanh, rows, d.hidden),
-			recordBarrier(r), d.recordDownProj(r, b, rows),
-		)
+		return firstErr(d.recordGeGLUTanh(r, b, in, rows), d.recordDownProj(r, b, rows))
 	}
 	if d.ffnGEGLU {
 		// GeGLU (Gemma): down(GELU(gate)⊙up). Same 3-matrix gated shape as SwiGLU, but the gate

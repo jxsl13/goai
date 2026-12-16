@@ -61,3 +61,33 @@ key tiles outside the band and stages wide heads in half precision.
 Products and softmax use float32. Repeating a 256-token input 321 times
 produced identical vectors. Sampled resident memory was 251 MiB after
 41 requests and 257 MiB after 321.
+
+### Fused normalization and intermediate attention tiles
+
+A follow-up on the same M2 Pro, Go 1.27.5 and EmbeddingGemma Q4_0
+checkpoint compared llama.cpp b13358, GoAI at 364c9fc78 and the revised
+encoder. Each process warmed up once per length and then ran four
+rounds. The second pass reversed process order. The table shows median
+loopback HTTP times over eight requests per length and engine.
+
+| Tokens | GoAI 364c9fc78 | GoAI revised | llama.cpp b13358 |
+| ---: | ---: | ---: | ---: |
+| 4 | 4.63 ms | 4.18 ms | 5.84 ms |
+| 256 | 20.84 ms | 19.94 ms | 20.84 ms |
+| 513 | 46.05 ms | 41.23 ms | 43.64 ms |
+| 1,200 | 87.73 ms | 84.72 ms | 93.88 ms |
+
+The encoder normalizes and rotates Q and K in one dispatch. A second
+kernel combines output normalization, residual addition and the following
+input normalization. The last layer supplies the final output gain.
+Unsupported devices and shapes use the separate operations.
+
+A 28-length sweep compared 32- and 64-row attention tiles. The smaller
+tiles helped at the measured lengths from 352 through 576 but cost 8%
+at 256. The M2 Pro path uses 32-row tiles for six to nine 64-row blocks
+with three 256-wide heads. Tests cover both sides of the thresholds.
+
+Cosine similarity to llama.cpp exceeded 0.999999 for all four token-ID
+inputs. Another 24 inputs covering English, German, French, Japanese and
+Go source had matching token counts and a minimum cosine of 0.99999956.
+These measurements cover warmed single-input requests on one device.

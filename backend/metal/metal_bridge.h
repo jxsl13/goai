@@ -433,6 +433,12 @@ int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weight
 int mtl_recorder_rmsnorm_f32_matvec(void *rec, void *x, void *gain, void *weights,
                                     void *normalized, void *out, int k, int n, float eps, int barrierBefore);
 
+int mtl_encoder_norm_available(void);
+void mtl_set_encoder_norm_source(const char *source, size_t length);
+int mtl_recorder_head_norm_rope(void *rec, void *q, void *k, void *qGain, void *kGain, void *inv,
+                                 int rows, int heads, int kvHeads, int dim, float eps, int barrierBefore);
+int mtl_recorder_sandwich_norm(void *rec, void *residual, void *update, void *post, void *pre, void *out,
+                                int rows, int dim, float eps, int barrierBefore);
 int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
                                    int rows, int dim, float eps, int barrierBefore);
 int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore);
