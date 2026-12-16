@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"unsafe"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
@@ -42,6 +43,31 @@ func (m decodeRecorder) VisionRotary(queries, keys, angles gpudecode.Buffer, row
 	runtime.KeepAlive(a)
 	if rc != 0 {
 		return fmt.Errorf("metal: vision rotary recording failed (%d)", int(rc))
+	}
+	return nil
+}
+
+// VisionAttention records non-causal attention over the entire image.
+func (m decodeRecorder) VisionAttention(q, k, v, out gpudecode.Buffer, rows, heads, dim int, scale float32) error {
+	if dim == 64 {
+		return m.MHA(q, k, v, out, rows, rows, heads*dim, heads, heads, dim, 0, 0, scale)
+	}
+	if dim != 72 || rows < 32 {
+		return backend.ErrQuantUnsupported
+	}
+	if m.r == nil || m.r.handle == nil || heads <= 0 {
+		return fmt.Errorf("metal: invalid vision attention geometry")
+	}
+	buffers := [...]*DeviceBuffer{decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out)}
+	for _, b := range buffers {
+		if b == nil || b.handle == nil || b.bytes != 4 || rows > b.n/dim/heads {
+			return fmt.Errorf("metal: invalid vision attention buffers")
+		}
+	}
+	rc := C.mtl_record_vision_attention(m.r.handle, buffers[0].handle, buffers[1].handle, buffers[2].handle, buffers[3].handle, C.int(rows), C.int(heads), C.float(scale), m.r.takeBarrier())
+	runtime.KeepAlive(buffers)
+	if rc != 0 {
+		return backend.ErrQuantUnsupported
 	}
 	return nil
 }

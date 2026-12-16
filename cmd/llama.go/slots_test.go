@@ -213,3 +213,23 @@ func TestSlotStreamKeepsSchedulerCounts(t *testing.T) {
 		t.Error("NextToken hidden")
 	}
 }
+
+func TestSlotAlreadyCancelledAtSubmit(t *testing.T) {
+	slots, err := newSlotEngine(&fakeSlotEngine{}, 1, 64, "test", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		stream, err := slots.Submit(ctx, gpu.BatchRequest{Prompt: []int{1}, MaxNew: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		drain(t, stream)
+		if err := slots.claim(0); err != nil {
+			t.Fatal(err)
+		}
+		slots.release(0, nil, false)
+	}
+}

@@ -92,8 +92,7 @@ func (s *slotEngine) Submit(ctx context.Context, req gpu.BatchRequest) (serve.St
 		return stream, err
 	}
 	r := &recordedStream{inner: stream, engine: s, slot: id, tokens: append([]int(nil), req.Prompt...)}
-	stop := context.AfterFunc(ctx, r.end)
-	r.stop = stop
+	r.stop = context.AfterFunc(ctx, r.end)
 	if batch, ok := stream.(*gpu.BatchStream); ok {
 		// Keep the cache and speculation counts serve reads from it.
 		return &batchRecordedStream{BatchStream: batch, rec: r}, nil
@@ -157,11 +156,17 @@ func (r *recordedStream) record(token int, err error) {
 	switch {
 	case err == nil:
 		r.mu.Lock()
-		r.tokens = append(r.tokens, token)
+		// Once the context fills, finish will discard this history.
+		if len(r.tokens) < r.engine.context {
+			r.tokens = append(r.tokens, token)
+		}
 		r.mu.Unlock()
-	case errors.Is(err, io.EOF):
+	default:
+		// Only the consumer can read stop. An already-cancelled
+		// context can invoke end before AfterFunc returns.
+		r.stop()
 		r.mu.Lock()
-		r.done = true
+		r.done = errors.Is(err, io.EOF)
 		r.mu.Unlock()
 		r.end()
 	}
@@ -169,9 +174,6 @@ func (r *recordedStream) record(token int, err error) {
 
 func (r *recordedStream) end() {
 	r.once.Do(func() {
-		if r.stop != nil {
-			r.stop()
-		}
 		r.mu.Lock()
 		tokens, done := r.tokens, r.done
 		r.mu.Unlock()

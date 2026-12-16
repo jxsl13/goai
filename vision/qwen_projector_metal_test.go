@@ -3,6 +3,7 @@
 package vision_test
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"path/filepath"
@@ -34,8 +35,14 @@ func TestQwenVisionRecordedBlocks(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
+	for _, dim := range []int{64, 72} {
+		t.Run(fmt.Sprint(dim), func(t *testing.T) { checkQwenRecorded(t, dim) })
+	}
+}
+
+func checkQwenRecorded(t *testing.T, dim int) {
 	path := filepath.Join(t.TempDir(), "vision.gguf")
-	if err := writeQwenProjector(path, 128, 2, 256, gguf.F16); err != nil {
+	if err := writeQwenProjector(path, 2*dim, 2, 4*dim, gguf.F16); err != nil {
 		t.Fatal(err)
 	}
 	m, err := vision.OpenQwenVisionProjector(path)
