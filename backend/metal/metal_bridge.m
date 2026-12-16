@@ -10186,6 +10186,7 @@ static NSString *residentMoESource;
 static id<MTLLibrary> residentMoELibrary;
 static id<MTLComputePipelineState> gMoERoute, gMoEAdd, gMoEGroupInit, gMoEGroup;
 static id<MTLComputePipelineState> gQMatMulQ5KIndexed;
+static id<MTLLibrary> gQMatMulQ5KLibrary;
 static bool gMoEAppleM2;
 
 void mtl_set_resident_moe_source(const char *source, size_t length) {
@@ -10266,16 +10267,19 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
 static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden, uint32_t *columns) {
     id<MTLComputePipelineState> indexed = moe_indexed_pipeline(qt);
     *columns = 4;
-    if (qt == 12 && hidden == 512 && indexed && [gDevice.name hasPrefix:@"Apple M2"]) {
-        static dispatch_once_t init512;
-        static id<MTLComputePipelineState> down512;
-        dispatch_once(&init512, ^{
-            id<MTLFunction> fn = [gQMatMulQ4KLibrary newFunctionWithName:@"qmatmul_q4k_down512"];
-            if (fn) down512 = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    if (hidden == 512 && indexed && ((qt == 12 && gMoEAppleM2) || (qt == 13 && gDeviceIsM2Pro))) {
+        static dispatch_once_t init512[2];
+        static id<MTLComputePipelineState> down512[2];
+        int kind = qt == 13;
+        dispatch_once(&init512[kind], ^{
+            id<MTLLibrary> lib = kind ? gQMatMulQ5KLibrary : gQMatMulQ4KLibrary;
+            id<MTLFunction> fn = [lib newFunctionWithName:kind ? @"qmatmul_q5k_down512" : @"qmatmul_q4k_down512"];
+            if (fn) down512[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
-        if (down512.threadExecutionWidth == 32 && down512.maxTotalThreadsPerThreadgroup >= 64) {
+        id<MTLComputePipelineState> pipe = down512[kind];
+        if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64) {
             *columns = 8;
-            return down512;
+            return pipe;
         }
     }
     if (qt != 14 || hidden != 768) return indexed;
@@ -10680,6 +10684,7 @@ static NSString* const kQMatMulQ5KSource =
      "    ushort mn=band<4 ? sc[band+4]&63 : (sc[band+4]>>4)|((sc[band]>>6)<<4);\n"
      "    return float2(d*scale,dmin*mn);\n"
      "}\n"
+     "template<bool packed512=false>\n"
      "inline float q5k_indexed_dot(device const float *xrow, device const uchar *weights, int blocks, ushort lane) {\n"
      "    int offset=4*(lane%8);\n"
      "    device const float *input=xrow+offset;\n"
@@ -10704,7 +10709,26 @@ static NSString* const kQMatMulQ5KSource =
      "            sum+=dot(x[16*pair+8],high.x*highQuants-high.y);\n"
      "        }\n"
      "    }\n"
+     "    if (packed512) {\n"
+     "        for (ushort mask=1;mask<16;mask*=2) sum+=simd_shuffle_xor(sum,mask);\n"
+     "        return sum;\n"
+     "    }\n"
      "    return simd_sum(sum);\n"
+     "}\n"
+     // Two Q5_K blocks occupy sixteen lanes. Each half computes its
+     // own pair of output channels using the same reduction order on M2.
+     "kernel void qmatmul_q5k_down512(device const float *X [[buffer(0)]],\n"
+     "    device const uchar *W [[buffer(1)]], device float *O [[buffer(3)]],\n"
+     "    device const uint *expert [[buffer(4)]], constant uint *P [[buffer(5)]],\n"
+     "    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],\n"
+     "    ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "    uint n=P[1], slot=group.y, col=8*group.x+4*simd+2*(lane/16);\n"
+     "    constexpr uint rowBytes=2*176;\n"
+     "    device const float *x=X+ulong(slot)*512;\n"
+     "    device const uchar *row=W+(ulong(expert[slot])*n+col)*rowBytes;\n"
+     "    float a=q5k_indexed_dot<true>(x,row,2,lane%16);\n"
+     "    float b=q5k_indexed_dot<true>(x,row+rowBytes,2,lane%16);\n"
+     "    if (lane%16==0) { O[ulong(slot)*n+col]=a; O[ulong(slot)*n+col+1]=b; }\n"
      "}\n"
      "kernel void qmatmul_q5k_indexed(device const float *X [[buffer(0)]],\n"
      "    device const uchar *W [[buffer(1)]], device const uchar *up [[buffer(2)]],\n"
@@ -10780,6 +10804,7 @@ static int ensure_qmatmul_q5k(void) {
             }
         }
         id<MTLFunction> indexed = [lib newFunctionWithName:@"qmatmul_q5k_indexed"];
+        if (gDeviceIsM2Pro) gQMatMulQ5KLibrary = lib;
         if (indexed) gQMatMulQ5KIndexed = [gDevice newComputePipelineStateWithFunction:indexed error:&err];
     });
     return gQMatMulQ5K != nil ? 0 : -6;

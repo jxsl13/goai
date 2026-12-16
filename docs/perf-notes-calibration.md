@@ -2619,3 +2619,45 @@ down from 2.80. Request 24 in completion order moved from 2.80 to
 fell 1.4%, from 568.5 to 560.6 tokens/s. All 96 paired response hashes
 matched. Only fresh, cacheable calibrations were replayed. Two earlier
 2B candidate calibrations were provisional.
+
+### Indexed 512-wide Q5_K experts on M2 Pro (#1928)
+
+On `cb43c351f`, the Qwen3.6-35B-A3B UD-Q4_K_M checkpoint used Q5_K
+down projections in 37 of 40 routed layers. Each 512-element input
+spans two blocks. Eight lanes process a block, so half of each
+32-lane SIMD group had no weight data. On M2 Pro, the second half
+now computes another pair of output channels. Each half reduces its
+own partial sums in the original order. Other devices and widths
+keep the existing implementation.
+
+Using Go 1.27.5, eight profiled single-token steps after ten warmups
+attributed 3.09 ms per step to all 40 routed down projections before
+the change and 1.78 ms with the packed kernel. These times include
+the three unchanged Q6_K layers. Three fresh pairs of processes
+alternated the build order. The second generation in each process
+gave median decode rates of 33.88 and 35.51 tokens/s (+4.8%).
+Each used a five-token prompt and 64 decode steps after the first
+prediction. All 65 greedy token IDs matched. A preliminary repeat
+overlapped another inference workload and is excluded.
+
+On the same checkpoint and prompt (“The capital of France is”),
+[llama.cpp b13361](https://github.com/ggml-org/llama.cpp/releases/tag/b13361)
+(`96ffc6887`, macOS ARM64) reported a median 43.45 tokens/s for
+those 64 steps across six localhost requests. The text matched.
+This compares GoAI decoder wall time with llama-server's internal
+evaluation timer. Both exclude prompt processing and HTTP overhead.
+
+For a separate numerical check, both builds ran 12 fixed-input steps
+at each of one, two and four active streams. The SHA-256 digests of
+all float32 logits matched at each width. We also compared a two-expert
+fixture against CPU inference. The Q8_0 experiments did not produce
+a consistent additional gain and were dropped.
+
+Two server launches per arm each handled three non-streaming requests
+for 65 greedy output tokens with prompt caching disabled. The order was
+llama-server, baseline, candidate and then the reverse. All 18 responses
+matched. Median wall times including prefill were 1.982 s on the baseline,
+1.892 s on the candidate and 1.556 s on llama-server. Each process used
+one slot and a 512-token context. GoAI used `--calibrate off`,
+`--speculative off` and `--fit-target 1024`. An earlier baseline startup
+failed its RAM check. The comparison ran once free memory recovered.

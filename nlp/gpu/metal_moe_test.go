@@ -238,16 +238,25 @@ func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 }
 
 func TestQuantMixtralMetalQ6Down768(t *testing.T) {
+	testQuantMixtralMetalDown(t, 768, gguf.Q6_K, 1)
+}
+
+func TestQuantMixtralMetalQ5Down512(t *testing.T) {
+	testQuantMixtralMetalDown(t, 512, gguf.Q5_K, 2)
+}
+
+func testQuantMixtralMetalDown(t *testing.T, hidden int, qt gguf.QuantType, topK int) {
+	t.Helper()
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
 	}
 	const vocab = 64
 	m, err := nlp.NewMixtral(nlp.MixtralConfig{Vocab: vocab, Ctx: 16, Dim: 256, Heads: 4, KVHeads: 2,
-		Layers: 1, Hidden: 768, Experts: 2, TopK: 1, Eps: 1e-5, RopeBase: 10000}, 19)
+		Layers: 1, Hidden: hidden, Experts: 2, TopK: topK, Eps: 1e-5, RopeBase: 10000}, 19)
 	if err != nil {
 		t.Fatal(err)
 	}
-	model, err := nlp.QuantizeMixtral(m, gguf.Q6_K)
+	model, err := nlp.QuantizeMixtral(m, qt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +289,7 @@ func TestQuantMixtralMetalQ6Down768(t *testing.T) {
 			magnitude += want * want
 		}
 		if nrmse := math.Sqrt(difference / magnitude); math.IsNaN(nrmse) || nrmse > 0.003 {
-			t.Fatalf("indexed Q6_K at row %d differs from CPU reference: %g", pos, nrmse)
+			t.Fatalf("indexed type %d at row %d differs from CPU reference: %g", qt, pos, nrmse)
 		}
 	}
 }
