@@ -8,6 +8,10 @@ import (
 
 func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlamaPrefiller, capacity, contextLimit int, decodeStep time.Duration) error {
 	mixed, _ := r.dec.(mixedBatchDecoder)
+	shared, err := r.sharedPrompt(prefill, mixed, capacity, contextLimit, decodeStep)
+	if err != nil {
+		return err
+	}
 	estimate := calibrationSteps * min(decodeStep, r.deadline.Sub(r.now())/calibrationSteps)
 	for _, rows := range [...]int{256, 512, 1024} {
 		if rows > contextLimit || !r.hasTime(estimate) {
@@ -26,7 +30,7 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 		if prefillStep > 0 {
 			cal.Prompt = append(cal.Prompt, PromptTiming{Rows: rows, Prefill: prefillStep})
 			prefillEstimate = prefillStep
-		} else if capacity < 2 || len(cal.Prompt) != 0 || prefillEstimate <= 0 {
+		} else if shared.Mixed > 0 || capacity < 2 || len(cal.Prompt) != 0 || prefillEstimate <= 0 {
 			break
 		}
 		if capacity > 1 {
@@ -34,7 +38,7 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 			// only to budget a smaller mixed probe. Never publish a
 			// partial median as a standalone prefill measurement.
 			mixedRows, estimate := r.mixedProbeSize(rows, prefillEstimate, decodeStep)
-			if mixedRows == 0 {
+			if mixedRows == 0 || shared.Mixed > 0 && mixedRows <= defaultMixedPromptRows {
 				break
 			}
 			groups[1] = groups[1][:mixedRows]
@@ -59,7 +63,32 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 			break
 		}
 	}
+	// Keep the first standalone sample first for the weight-cache probe.
+	if shared.Mixed > 0 {
+		cal.Prompt = append(cal.Prompt, shared)
+	}
 	return nil
+}
+
+// A decoder may reserve one row inside the scheduler's default tile for
+// the active sequence. Probe that shared forward before a standalone
+// prefill median can consume the rest of the startup budget.
+func (r calibrationRun) sharedPrompt(prefill gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, capacity, contextLimit int, decodeStep time.Duration) (PromptTiming, error) {
+	if mixed == nil || capacity < 2 || contextLimit < defaultMixedPromptRows || !r.hasSamples(decodeStep, calibrationSteps) {
+		return PromptTiming{}, nil
+	}
+	width := mixed.mixedPromptRows(1, defaultMixedPromptRows, defaultMixedPromptRows)
+	if width <= 0 || width >= defaultMixedPromptRows || !mixed.canMix(1, width+1) {
+		return PromptTiming{}, nil
+	}
+	groups := [][]int32{{r.tokens[0]}, r.sampleTokens(width)}
+	duration, err := r.median(decodeStep, func() (time.Duration, error) {
+		return r.promptSample(prefill, mixed, groups, true)
+	})
+	if err != nil || duration == 0 {
+		return PromptTiming{}, err
+	}
+	return PromptTiming{Rows: width, Active: 1, Mixed: duration}, nil
 }
 
 // A partial median is discarded. When the full mixed tile won't fit,

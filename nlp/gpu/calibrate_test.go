@@ -323,3 +323,52 @@ func TestPromptProbeRecoversMixedTimingAfterIncompletePrefill(t *testing.T) {
 		}
 	}
 }
+
+type sharedPromptDecoder struct {
+	timedPromptDecoder
+	callsMixed int
+}
+
+func (*sharedPromptDecoder) mixedPromptRows(active, limit, pending int) int {
+	return min(limit-active, pending)
+}
+
+func (*sharedPromptDecoder) canMix(active, total int) bool {
+	return active == 1 && total == defaultMixedPromptRows
+}
+
+func (d *sharedPromptDecoder) mixedStep(active []gpudecode.BatchSequence, groups [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error) {
+	if !greedy || decodeRows != 1 || len(active) != 2 || active[0].Len() != 512 || len(groups) != 2 || len(groups[0]) != 1 || len(groups[1]) != defaultMixedPromptRows-1 || len(d.widths) != 0 {
+		return nil, nil, fmt.Errorf("unexpected mixed calibration shape or order")
+	}
+	d.callsMixed++
+	d.now = d.now.Add(100 * time.Millisecond)
+	return []int32{0}, nil, nil
+}
+
+func TestCalibrateSharedPromptFirst(t *testing.T) {
+	shared := PromptTiming{Rows: 31, Active: 1, Mixed: 100 * time.Millisecond}
+	standalone := PromptTiming{Rows: 256, Prefill: 256 * time.Millisecond}
+	for _, tc := range []struct {
+		budget     time.Duration
+		slots      int
+		mixedCalls int
+		want       []PromptTiming
+	}{
+		{time.Second, 2, calibrationWarm, nil},
+		{2 * time.Second, 2, calibrationSteps, []PromptTiming{shared}},
+		{5 * time.Second, 2, calibrationSteps, []PromptTiming{standalone, shared}},
+		{5 * time.Second, 1, 0, []PromptTiming{standalone}},
+		{8 * time.Second, 2, calibrationSteps, []PromptTiming{{Rows: 256, Prefill: 256 * time.Millisecond, Active: 1, Mixed: 256*time.Millisecond + scriptedCalibrationTime(1, 512)}, shared}},
+	} {
+		d := &sharedPromptDecoder{}
+		run := calibrationRun{ctx: t.Context(), dec: d, positioner: d, tokens: []int32{1}, now: func() time.Time { return d.now }, deadline: d.now.Add(tc.budget), reserve: 100 * time.Millisecond}
+		var cal Calibration
+		if err := run.prompts(&cal, d, tc.slots, 1024, 24*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cal.Prompt, tc.want) || d.callsMixed != tc.mixedCalls || d.active != 0 || d.now.After(run.deadline.Add(-run.reserve)) {
+			t.Errorf("budget %v slots %d: got %+v, %d shared calls, %d live, want %+v", tc.budget, tc.slots, cal.Prompt, d.callsMixed, d.active, tc.want)
+		}
+	}
+}
