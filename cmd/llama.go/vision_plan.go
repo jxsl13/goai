@@ -9,7 +9,7 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
-// The image engine serializes requests on a second Qwen decoder. Its
+// The image engine serializes requests on a second decoder. Its
 // contiguous F16 KV is independent of the text pool and its storage type.
 const imagePrefillRows = 1024
 

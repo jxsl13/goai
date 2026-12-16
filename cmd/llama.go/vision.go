@@ -18,31 +18,40 @@ import (
 	"github.com/jxsl13/goai/vision"
 )
 
-// imageEngine serves chat requests with an image (--mmproj). A Qwen vision
-// projector turns the image into embeddings, and a separate Qwen3.5 Metal
-// decoder, which maps the same weights as the batched engine, generates one
-// image request at a time.
+// imageEngine serves chat requests with an image (--mmproj). A vision
+// projector turns the image into embeddings, and a separate Metal decoder,
+// which maps the same weights as the batched engine, generates one image
+// request at a time.
 type imageEngine struct {
-	projector *vision.QwenVisionProjector
-	device    *backend.Context
-	slot      chan struct{} // owns the projector and decoder together
-	decoder   *gpu.Decoder
-	context   int
-	closed    bool
+	device     *backend.Context
+	slot       chan struct{} // owns the projector and decoder together
+	encode     func(*backend.Context, image.Image) (imageGeneration, int, error)
+	release    func()
+	start, end string // the template text around the image
+	context    int
+	closed     bool
 }
 
-// Qwen's chat template surrounds an image with these markers.
-const qwenVisionStart, qwenVisionEnd = "<|vision_start|>", "<|vision_end|>"
+// imageGeneration generates from the prompt around one projected image.
+type imageGeneration func(prefix, suffix []int, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error)
+
+// The chat templates surround an image with these markers.
+const (
+	qwenVisionStart, qwenVisionEnd   = "<|vision_start|>", "<|vision_end|>"
+	gemmaVisionStart, gemmaVisionEnd = "<start_of_image>", "<end_of_image>"
+)
+
+// visionArchitecture reports whether llama.go can serve images for arch.
+func visionArchitecture(arch string) bool {
+	return arch == "qwen35" || arch == "qwen35moe" || arch == "gemma3"
+}
 
 // openImageEngine loads the projector and a decoder for contextLimit tokens.
 // offload runs the projector on Metal, otherwise on the CPU.
 func openImageEngine(raw *gguf.RawFileHandle, path string, contextLimit int, offload bool) (*imageEngine, error) {
-	if arch, _ := raw.Metadata["general.architecture"].(string); arch != "qwen35" && arch != "qwen35moe" {
-		return nil, fmt.Errorf("llama.go: --mmproj supports Qwen3.5 models, not %q", arch)
-	}
-	projector, err := vision.OpenQwenVisionProjector(path)
-	if err != nil {
-		return nil, fmt.Errorf("llama.go: --mmproj: %w", err)
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	if !visionArchitecture(arch) {
+		return nil, fmt.Errorf("llama.go: --mmproj supports Qwen3.5 and Gemma 3 models, not %q", arch)
 	}
 	kind := backend.CPU
 	if offload {
@@ -50,26 +59,83 @@ func openImageEngine(raw *gguf.RawFileHandle, path string, contextLimit int, off
 	}
 	device, ok := backend.Get(kind)
 	if !ok {
-		_ = projector.Close()
 		return nil, fmt.Errorf("llama.go: --mmproj: the %s backend is unavailable", kind)
 	}
-	decoder, err := gpu.NewQuantQwen35MetalFromGGUF(raw, contextLimit, gpu.WithQwen35PrefillChunkSize(imagePrefillRows))
+	e := &imageEngine{slot: make(chan struct{}, 1), device: backend.NewContext().WithBackend(device), context: contextLimit}
+	var err error
+	if arch == "gemma3" {
+		err = e.openGemma(raw, path, contextLimit)
+	} else {
+		err = e.openQwen(raw, path, contextLimit)
+	}
 	if err != nil {
-		_ = projector.Close()
 		return nil, fmt.Errorf("llama.go: --mmproj: %w", err)
 	}
-	e := &imageEngine{slot: make(chan struct{}, 1), projector: projector, device: backend.NewContext().WithBackend(device), decoder: decoder, context: contextLimit}
 	// One step on a small image proves that the projector fits the model.
 	blank := image.NewUniform(color.Gray{Y: 128})
-	features, grid, err := e.projector.Project(e.device, &boundedImage{blank, image.Rect(0, 0, 64, 64)})
+	generate, _, err := e.encode(e.device, &boundedImage{blank, image.Rect(0, 0, 64, 64)})
 	if err == nil {
-		_, err = gpu.GenerateQwen35Image(decoder, []int{0}, []int{0}, features, grid, 1, nil)
+		_, err = generate([]int{0}, []int{0}, 1, nil)
 	}
 	if err != nil {
 		e.close()
 		return nil, fmt.Errorf("llama.go: --mmproj does not fit the model: %w", err)
 	}
 	return e, nil
+}
+
+func (e *imageEngine) openQwen(raw *gguf.RawFileHandle, path string, contextLimit int) error {
+	projector, err := vision.OpenQwenVisionProjector(path)
+	if err != nil {
+		return err
+	}
+	decoder, err := gpu.NewQuantQwen35MetalFromGGUF(raw, contextLimit, gpu.WithQwen35PrefillChunkSize(imagePrefillRows))
+	if err != nil {
+		_ = projector.Close()
+		return err
+	}
+	e.start, e.end = qwenVisionStart, qwenVisionEnd
+	e.release = func() {
+		decoder.Release()
+		_ = projector.Close()
+	}
+	e.encode = func(ctx *backend.Context, img image.Image) (imageGeneration, int, error) {
+		features, grid, err := projector.Project(ctx, img)
+		if err != nil {
+			return nil, 0, err
+		}
+		return func(prefix, suffix []int, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
+			return gpu.GenerateQwen35Image(decoder, prefix, suffix, features, grid, maxNew, sampler, opts...)
+		}, grid.X * grid.Y, nil
+	}
+	return nil
+}
+
+func (e *imageEngine) openGemma(raw *gguf.RawFileHandle, path string, contextLimit int) error {
+	projector, err := vision.OpenGemma3VisionProjector(path)
+	if err != nil {
+		return err
+	}
+	decoder, err := gpu.NewMetalFromGGUF(raw, contextLimit)
+	if err != nil {
+		_ = projector.Close()
+		return err
+	}
+	e.start, e.end = gemmaVisionStart, gemmaVisionEnd
+	e.release = func() {
+		decoder.Release()
+		_ = projector.Close()
+	}
+	e.encode = func(ctx *backend.Context, img image.Image) (imageGeneration, int, error) {
+		embeddings, err := projector.Project(ctx, img)
+		if err != nil {
+			return nil, 0, err
+		}
+		return func(prefix, suffix []int, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
+			return gpu.GenerateGemma3Image(decoder, prefix, suffix, embeddings, maxNew, sampler, opts...)
+		}, embeddings.Shape()[0], nil
+	}
+	return nil
 }
 
 // boundedImage gives a uniform image finite bounds.
@@ -87,8 +153,7 @@ func (e *imageEngine) close() {
 		return
 	}
 	e.closed = true
-	e.decoder.Release()
-	_ = e.projector.Close()
+	e.release()
 }
 
 // SubmitImage projects the image and starts generating once the decoder is
@@ -112,11 +177,11 @@ func (e *imageEngine) SubmitImage(ctx context.Context, req serve.ImageRequest) (
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	features, grid, err := e.projector.Project(e.device, req.Image)
+	generate, tokens, err := e.encode(e.device, req.Image)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", serve.ErrInvalidRequest, err)
 	}
-	prompt := len(req.Prompt) + grid.X*grid.Y + len(req.Suffix)
+	prompt := len(req.Prompt) + tokens + len(req.Suffix)
 	if prompt >= e.context {
 		return nil, fmt.Errorf("%w: the prompt with the image has %d tokens for context %d", serve.ErrInvalidRequest, prompt, e.context)
 	}
@@ -141,7 +206,7 @@ func (e *imageEngine) SubmitImage(ctx context.Context, req serve.ImageRequest) (
 			stream.err = ctx.Err()
 			return
 		}
-		_, stream.err = gpu.GenerateQwen35Image(e.decoder, req.Prompt, req.Suffix, features, grid, req.MaxNew, sampler, options...)
+		_, stream.err = generate(req.Prompt, req.Suffix, req.MaxNew, sampler, options...)
 	}()
 	return stream, nil
 }
@@ -209,7 +274,7 @@ func (b biasedSampler) SampleWithHistory(logits []float64, history []int) int {
 }
 
 // projectorPath returns the vision projector to load: --mmproj, the
-// download of --mmproj-url, or, for a Qwen3.5 model from --hf-repo, the
+// download of --mmproj-url, or, for a Qwen3.5 or Gemma 3 model from --hf-repo, the
 // repository's projector as llama-server's --mmproj-auto picks it.
 func (cfg settings) projectorPath(ctx context.Context, modelPath string, meta map[string]any) (string, error) {
 	switch {
@@ -225,7 +290,7 @@ func (cfg settings) projectorPath(ctx context.Context, modelPath string, meta ma
 	case cfg.modelSource.Repo == "" || !cfg.mmprojAuto || cfg.noMMProj:
 		return "", nil
 	}
-	if arch, _ := meta["general.architecture"].(string); arch != "qwen35" && arch != "qwen35moe" {
+	if arch, _ := meta["general.architecture"].(string); !visionArchitecture(arch) {
 		return "", nil
 	}
 	path, err := cfg.modelSource.ResolveSibling(ctx, modelPath, "mmproj")
