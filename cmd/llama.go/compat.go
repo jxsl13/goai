@@ -50,7 +50,7 @@ const (
 	whyOffload   = "partial or per-tensor offload is not supported; use --n-gpu-layers 0 for CPU or all for Metal"
 	whyOneGPU    = "llama.go uses one GPU"
 	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
-	whyMultimod  = "llama.go serves still images through --mmproj (Qwen3.5) only"
+	whyMultimod  = "llama.go serves still images through --mmproj (Qwen3.5 and Gemma 3) only"
 	whyRouter    = "llama.go serves one model per process"
 	whyTools     = "built-in tools, MCP and agents are not part of llama.go"
 	whyTemplate  = "llama.go renders the GGUF chat template natively"
@@ -223,8 +223,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLog, true, "log-prompts-dir"),
 	rej("text to speech is not served", true, "tts-lang"),
 	rej("text to speech is not served", true, "tts-voice"),
-	rej(whyMultimod, false, "vision-gemma-4b-default"),
-	rej(whyMultimod, false, "vision-gemma-12b-default"),
 }
 
 // compatState collects what the llama-server options did during parsing.

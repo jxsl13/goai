@@ -13,6 +13,30 @@ import (
 // antialiased bicubic interpolation. It uses straight RGB and discards alpha.
 // Source images with nonzero bounds origins are read from their top-left pixel.
 func ResizeRGB(img image.Image, size image.Point) ([]byte, error) {
+	return resizeRGB(img, size, bicubicFilter)
+}
+
+// resampleFilter is a separable Pillow resampling kernel: weight is defined on
+// [-radius, radius] in output-pixel units.
+type resampleFilter struct {
+	radius float64
+	weight func(u float64) float64
+}
+
+var (
+	bicubicFilter = resampleFilter{2, func(u float64) float64 {
+		switch {
+		case u < 1:
+			return ((1.5*u-2.5)*u)*u + 1
+		case u < 2:
+			return ((-.5*u+2.5)*u-4)*u + 2
+		}
+		return 0
+	}}
+	bilinearFilter = resampleFilter{1, func(u float64) float64 { return max(0, 1-u) }}
+)
+
+func resizeRGB(img image.Image, size image.Point, filter resampleFilter) ([]byte, error) {
 	if img == nil {
 		return nil, fmt.Errorf("vision: ResizeRGB needs an image")
 	}
@@ -34,7 +58,7 @@ func ResizeRGB(img image.Image, size image.Point) ([]byte, error) {
 	}
 
 	stage := make([]uint8, 3*size.X*src.Y)
-	horizontal := bicubicTaps(src.X, size.X)
+	horizontal := resampleTaps(src.X, size.X, filter)
 	resizeRows(src.Y, size.X, func(lo, hi int) {
 		for y := lo; y < hi; y++ {
 			in := pix[y*stride:][:src.X*channels]
@@ -61,7 +85,7 @@ func ResizeRGB(img image.Image, size image.Point) ([]byte, error) {
 
 	out := make([]uint8, 3*size.X*size.Y)
 	rowBytes := 3 * size.X
-	vertical := bicubicTaps(src.Y, size.Y)
+	vertical := resampleTaps(src.Y, size.Y, filter)
 	resizeRows(size.Y, size.X, func(lo, hi int) {
 		sums := make([]int32, rowBytes)
 		for y := lo; y < hi; y++ {
@@ -143,32 +167,25 @@ type bicubicTap struct {
 	weights []int32
 }
 
-// bicubicTaps uses 22-bit fixed-point coefficients. Downsampling widens
+// resampleTaps uses 22-bit fixed-point coefficients. Downsampling widens
 // the kernel before normalizing the weights, providing antialiasing.
-func bicubicTaps(src, dst int) []bicubicTap {
+func resampleTaps(src, dst int, filter resampleFilter) []bicubicTap {
 	if src == dst {
 		return nil
 	}
 	ratio := float64(src) / float64(dst)
 	support := max(1, ratio)
 	taps := make([]bicubicTap, dst)
-	scratch := make([]float64, 0, int(min(float64(src), 4*support+1)))
+	scratch := make([]float64, 0, int(min(float64(src), 2*filter.radius*support+1)))
 	var fixed []int32
 	for i := range taps {
 		center := (float64(i) + .5) * ratio
-		start := int(max(0, center-2*support+.5))
-		stop := int(min(float64(src), center+2*support+.5))
+		start := int(max(0, center-filter.radius*support+.5))
+		stop := int(min(float64(src), center+filter.radius*support+.5))
 		weight := scratch[:stop-start]
 		var total float64
 		for j := range weight {
-			u := math.Abs((float64(start+j) + .5 - center) / support)
-			var v float64
-			switch {
-			case u < 1:
-				v = ((1.5*u-2.5)*u)*u + 1
-			case u < 2:
-				v = ((-.5*u+2.5)*u-4)*u + 2
-			}
+			v := filter.weight(math.Abs((float64(start+j) + .5 - center) / support))
 			weight[j], total = v, total+v
 		}
 		begin := len(fixed)
