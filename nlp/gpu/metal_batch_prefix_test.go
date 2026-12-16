@@ -1319,3 +1319,82 @@ func TestMetalCheckpointCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalIdleCheckpoint(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const end = 2 * metalKVPageTokens
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	for _, tc := range []struct {
+		name                      string
+		q8, mismatch, evict, trim bool
+	}{
+		{name: "restore"},
+		{name: "restore Q8", q8: true},
+		{name: "different first page", mismatch: true},
+		{name: "evicted page", evict: true},
+		{name: "limited cache", trim: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(256)}
+			if tc.q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			p := b.paged
+			ids := make([]int, end+1)
+			input := make([]int32, end)
+			for i := range input {
+				ids[i] = 1 + i%29
+				input[i] = int32(ids[i])
+			}
+			leader := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input}); err != nil {
+				t.Fatal(err)
+			}
+			free := len(p.free)
+			leader.parkPromptCheckpoint(ids[:end])
+			if len(p.free) != free || b.checkpointBytes != 0 || p.states.Len() != 0 || len(p.pages[1]) != 0 || b.slots[1] != nil || b.prefixes[1].parked.length != end {
+				t.Fatal("idle checkpoint allocated a snapshot, pinned pages or occupied the spare slot")
+			}
+			want := readPagedLogits(t, b, leader, 11)
+			if tc.mismatch {
+				ids[0]++
+			}
+			if tc.evict || tc.trim {
+				leader.Release()
+				if tc.evict {
+					page := b.evictIdlePage()
+					p.free = append(p.free, page)
+				} else {
+					b.trimPromptCache(2 * p.layout.pageBytes)
+					if b.prefixes[1].parked.length != 0 {
+						t.Fatal("cache retained the idle checkpoint above its budget")
+					}
+				}
+			} else {
+				defer leader.Release()
+			}
+			other := b.NewSequenceForPrompt(ids)
+			if other == nil {
+				t.Fatal("no slot available")
+			}
+			defer other.Release()
+			if tc.mismatch || tc.evict || tc.trim {
+				if other.Len() != 0 {
+					t.Fatalf("restored %d rows from invalid state", other.Len())
+				}
+				return
+			}
+			if other.Len() != end || !slices.Equal(readPagedLogits(t, b, other, 11), want) {
+				t.Fatal("reusing idle state changed the continuation")
+			}
+		})
+	}
+}

@@ -18,6 +18,7 @@ type metalBlockCheckpoint struct {
 }
 
 type metalSlotPrefix struct {
+	parked       metalPrefixDigest
 	live, prompt []int
 	state        growBuffer
 	blocks       []metalBlockCheckpoint
@@ -92,6 +93,16 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			}
 			continue
 		}
+		// A parked state holds no page references. The full chain must
+		// still be present under the same adapter-specific hash.
+		if saved := p.parked; saved.length != 0 {
+			index := saved.length/metalKVPageTokens - 1
+			if !mtp && saved.length > max(length, sharedLength) && index < len(b.paged.matched) &&
+				b.paged.pageCache[b.paged.matched[index]].key == saved.key {
+				slot, length, restore = i, saved.length, nil
+				continue
+			}
+		}
 		if sharedLength != 0 && min(len(prefix), max(len(p.live), len(p.prompt))) <= sharedLength {
 			continue
 		}
@@ -150,6 +161,8 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 				pool.states.MoveToBack(boundary.checkpoint)
 			}
 			b.dropSlotPrefix(slot)
+		} else if p.parked.length != 0 && length == p.parked.length {
+			pool.installPrefix(slot, pool.matched, length, 0)
 		} else {
 			if pool.protectedTail(slot, length) {
 				index := length / metalKVPageTokens
@@ -183,6 +196,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			draft = p.liveMTP
 		}
 	}
+	p.parked = metalPrefixDigest{}
 	p.live, p.liveMTP = nil, nil
 	for len(p.blocks) > 0 && p.blocks[len(p.blocks)-1].length > length {
 		b.releasePrefixState(p.takeBlock(len(p.blocks) - 1))
@@ -270,7 +284,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 			if s.cachedBlocks == 0 {
 				parent = b.paged.rootFor(s.loraKey())
 			}
-			s.promptTail = metalPromptTail{len(tokens), metalPrefixHash(parent, tokens[s.cachedBlocks*metalKVPageTokens:])}
+			s.promptTail = metalPrefixDigest{len(tokens), metalPrefixHash(parent, tokens[s.cachedBlocks*metalKVPageTokens:])}
 		}
 	}
 	if b.model.qwen35 == nil {
@@ -521,7 +535,7 @@ func (b *batchedMetalDecoder) replaceSlotPrefix(target *metalBatchSequence, leng
 		b.dropSlotPrefix(target.slot)
 		b.prefixes[target.slot].lora = key
 	}
-	target.promptTail = metalPromptTail{}
+	target.promptTail = metalPrefixDigest{}
 	target.length = length
 }
 
@@ -587,27 +601,8 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 				return err
 			}
 		}
-		src, dst, n := source.slot*d.maxLen*d.kvDim, target.slot*d.maxLen*d.kvDim, fork.length*d.kvDim
-		for _, layer := range d.blocks {
-			if layer.dnet != nil {
-				state, history := d.qwen35.checkpointSizes()
-				if err := r.Blit(layer.dnet.state, source.slot*state, layer.dnet.state, target.slot*state, state); err != nil {
-					return err
-				}
-				if history > 0 {
-					windows := layer.dnet.history[0]
-					if err := r.Blit(windows, source.slot*history, windows, target.slot*history, history); err != nil {
-						return err
-					}
-				}
-			} else if b.paged == nil {
-				if err := r.Blit(layer.kC, src, layer.kC, dst, n); err != nil {
-					return err
-				}
-				if err := r.Blit(layer.vC, src, layer.vC, dst, n); err != nil {
-					return err
-				}
-			}
+		if err := b.recordSlotCopy(r, source.slot, target.slot, fork.length); err != nil {
+			return err
 		}
 	}
 	if err := r.Finish(); err != nil {
@@ -636,4 +631,82 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 		b.replaceSlotPrefix(target, fork.length)
 	}
 	return nil
+}
+
+// recordSlotCopy copies the recurrent state and convolution windows.
+// Paged attention uses shared page IDs instead of copying contiguous KV.
+func (b *batchedMetalDecoder) recordSlotCopy(r recorder, source, target, length int) error {
+	d := b.model
+	for _, layer := range d.blocks {
+		if layer.dnet != nil {
+			state, history := d.qwen35.checkpointSizes()
+			if err := r.Blit(layer.dnet.state, source*state, layer.dnet.state, target*state, state); err != nil {
+				return err
+			}
+			if history > 0 {
+				windows := layer.dnet.history[0]
+				if err := r.Blit(windows, source*history, windows, target*history, history); err != nil {
+					return err
+				}
+			}
+		} else if b.paged == nil {
+			src, dst, n := source*d.maxLen*d.kvDim, target*d.maxLen*d.kvDim, length*d.kvDim
+			if err := r.Blit(layer.kC, src, layer.kC, dst, n); err != nil {
+				return err
+			}
+			if err := r.Blit(layer.vC, src, layer.vC, dst, n); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// parkPromptCheckpoint retains an otherwise skipped boundary in the
+// existing state of an unused slot. It never displaces a live request or
+// a saved prompt, and pins no KV pages.
+func (s *metalBatchSequence) parkPromptCheckpoint(tokens []int) {
+	b := s.decoder
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.paged == nil || b.model == nil || b.model.qwen35 == nil || b.mtp != nil || b.prefixes == nil ||
+		b.slots[s.slot] != s || s.maxSnapshots < 0 || len(tokens) == 0 || len(tokens) != s.length || s.length%metalKVPageTokens != 0 {
+		return
+	}
+	target := -1
+	for i, peer := range b.slots {
+		if peer != nil || len(b.paged.pages[i]) != 0 {
+			continue
+		}
+		if target < 0 || b.prefixes[i].used < b.prefixes[target].used {
+			target = i
+		}
+	}
+	if target < 0 {
+		return
+	}
+	entry := b.paged.publishPrefix(s, tokens)
+	if entry == nil || entry.state.b != nil {
+		return
+	}
+	saved := metalPrefixDigest{length: s.length, key: entry.key}
+	for i := range b.prefixes {
+		if b.prefixes[i].parked == saved {
+			return
+		}
+	}
+	r, err := b.model.ops.newRecorder()
+	if err != nil {
+		return
+	}
+	defer r.Free()
+	if b.recordSlotCopy(r, s.slot, target, s.length) != nil {
+		return
+	}
+	b.dropSlotPrefix(target)
+	if r.Finish() != nil {
+		return
+	}
+	b.prefixEpoch++
+	b.prefixes[target] = metalSlotPrefix{used: b.prefixEpoch, lora: s.loraKey(), parked: saved}
 }

@@ -700,6 +700,10 @@ passes. If the 256 MiB budget cannot hold all scheduled snapshots,
 GoAI samples the periodic positions across the eligible range and
 prioritizes the end of the prompt. This can improve reuse for earlier
 branches at the cost of replaying more rows for some late branches.
+With paged KV, an otherwise empty slot can retain a skipped page
+boundary in its existing recurrent state. Any new request can take
+the slot. The extra match also disappears if its KV pages are evicted
+or the idle cache budget is too small.
 
 Use `--ctx-checkpoints N` (`-ctxcp`, `--swa-checkpoints`, or
 `LLAMA_ARG_CTX_CHECKPOINTS`) to bound saved recurrent prompt states
