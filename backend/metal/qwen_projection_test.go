@@ -92,7 +92,7 @@ func TestQwenNarrowQ8Gate(t *testing.T) {
 	}
 }
 
-func TestQwenFourTileProjection(t *testing.T) {
+func TestQwenPackedProjection(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro profiling")
 	}
@@ -100,7 +100,11 @@ func TestQwenFourTileProjection(t *testing.T) {
 	for _, tc := range []struct {
 		qt    uint32
 		label string
-	}{{qtQ4_K, "qmatmul.short.q4_k"}, {qtQ6_K, "qmatmul.short.q6_k"}} {
+	}{
+		{qtQ4_K, "qmatmul.short.q4_k"},
+		{qtQ5_K, "qmatmul.q5_k.matrix"},
+		{qtQ6_K, "qmatmul.short.q6_k"},
+	} {
 		t.Run(tc.label, func(t *testing.T) {
 			qt := tc.qt
 			raw := mixedQGroupRaw(qt, n, k, 19)
@@ -114,15 +118,19 @@ func TestQwenFourTileProjection(t *testing.T) {
 			for i := range input {
 				input[i] = float32(math.Sin(float64(i)*.037)) / 1024
 			}
+			widths := []int{17, 18, 19, 20, 21, 22, 23, 24}
+			if qt != qtQ5_K {
+				widths = append(widths, 25, 27, 31, 32, 33, 34, 39, 47, 57, 63, 64, 121, 127, 128)
+			}
 			var want []float32
-			for i := 0; i < 128; i += 16 {
+			for i := 0; i < widths[len(widths)-1]; i += 16 {
 				want = append(want, projectQwenRows(t, w, input[i*k:], 16, n, true, "")...)
 			}
-			for _, rows := range []int{25, 27, 31, 32, 57, 63, 64, 121, 127, 128} {
+			for _, rows := range widths {
 				got := projectQwenRows(t, w, input, rows, n, true, tc.label)
 				for i, v := range got {
 					if v != want[i] {
-						t.Fatalf("rows=%d element=%d quad=%g paired=%g", rows, i, v, want[i])
+						t.Fatalf("rows=%d element=%d packed=%g paired=%g", rows, i, v, want[i])
 					}
 				}
 			}
