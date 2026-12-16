@@ -194,12 +194,13 @@ inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort pa
 }
 
 constant ushort projectionQuant [[function_constant(15)]];
+constant bool singleQ5 [[function_constant(24)]];
 
 template<typename T, typename V, bool packedHalf>
 inline void project_qk(device const V *x, device const uchar *weight, device float *out,
     constant Shape &s, uint group, ushort simd, ushort lane) {
     ushort2 pos = fragment_position(lane);
-    uint row = (2 * group + simd) * 8 + pos.x;
+    uint row = ((singleQ5 ? 1 : 2) * group + simd) * 8 + pos.x;
     uint blocks = s.inputs / 256;
     bool q6 = projectionQuant == 14;
     bool q5 = projectionQuant == 13;
@@ -234,7 +235,8 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                     }
                     ushort q = ((lowBits[part] >> (4 * (band % 2))) & 0x0f0f) |
                                (((highBits[part] >> band) & 0x0101) << 4);
-                    values = factors.x * float2(q & 255, q >> 8) - factors.y;
+                    float2 levels = singleQ5 ? float2(as_type<uchar2>(q)) : float2(q & 255, q >> 8);
+                    values = factors.x * levels - factors.y;
                 } else {
                     values = q4_pair(block, factors, band, part * 8 + pos.y);
                 }
@@ -242,10 +244,14 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 w.thread_elements()[0] = T(values.x);
                 w.thread_elements()[1] = T(values.y);
                 uint tile = 32 * b + 4 * band + part;
+                bool paired = singleQ5 && tokenTiles % 2 == 0;
+                half4 pair;
                 #pragma clang loop unroll(full)
                 for (ushort t = 0; t < tokenTiles; ++t) {
                     uint offset = packedHalf ? tile * tokenTiles + t : t * (s.inputs / 8) + tile;
-                    V activation = x[offset * 32 + lane];
+                    if (paired && (t & 1) == 0)
+                        pair = ((device const half4 *)x)[offset / 2 * 32 + lane];
+                    V activation = paired ? V(t % 2 == 0 ? pair.xy : pair.zw) : x[offset * 32 + lane];
                     a.thread_elements()[0] = activation.x;
                     a.thread_elements()[1] = activation.y;
                     simdgroup_multiply_accumulate(sums[t], w, a, sums[t]);

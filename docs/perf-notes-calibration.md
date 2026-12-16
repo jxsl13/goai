@@ -2179,3 +2179,81 @@ All 256 requests completed and all 128 paired response hashes matched.
 Mean automatic throughput rose 0.82% and the mean of the two p99
 values fell 1.93%. These paired runs do not establish the 95% target
 relative to a new fixed-slot sweep.
+
+### Q5_K matrix projections in Qwen3.5 (#1928)
+
+The Step 0 Qwen3.5-9B Q4_K_M checkpoint includes 24 Q5_K state
+projections and 24 Q5_K query/key/value projections. At `8958fcdd9`
+the 48 dispatches took a median 11.64 ms per profiled 16-stream step
+after 128 prompt tokens per stream. We tried one SIMD group per
+threadgroup, loading two activation tiles together and unpacking
+adjacent quantized values as a byte pair, separately and in combination.
+
+On the M2 Pro, half-input Q5_K projections now use one SIMD group
+when both matrix dimensions reach 4,096 or the batch needs four or
+six eight-row tiles. Even tile counts on that path share a half4 load.
+The shader and packer use the same specialization. An exploratory
+version with only an output threshold slowed four- and eight-stream
+2B decode by 0.22% across five paired 128-step runs. The final rule
+keeps those small decode shapes on the original path.
+
+Go 1.27.5 ran three alternating process pairs using rotating weight
+buffers and nine timed passes after warmup. At 16 rows, median GPU
+time fell from 164.95 to 155.52 µs for 4,096 × 4,096 and from 292.20
+to 284.88 µs for 8,192 × 4,096. At 48 rows these fell from 571.34
+to 393.29 µs and from 1,026.59 to 735.42 µs respectively. All 63
+hashes for 2–64 rows of the square 4,096 projection matched. Tests
+also compare partial tiles with independent eight-row projections,
+check guard rows and exercise both pipeline layouts in one process.
+
+On each Q4_K_M model, three process pairs started with 1,024 cached
+tokens and appended each width seven times in the order shown. Times
+are medians in milliseconds after one warmup at each width. Changes
+are median paired differences. All 72 follow-up logit vectors matched
+bit for bit.
+
+| Model | Appended tokens | Before | After | Time change |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-2B | 16 | 21.80 | 22.00 | +0.03% |
+| Qwen3.5-2B | 24 | 31.64 | 31.67 | +0.25% |
+| Qwen3.5-2B | 32 | 33.04 | 32.46 | -2.10% |
+| Qwen3.5-2B | 48 | 48.36 | 47.02 | -2.76% |
+| Qwen3.5-2B | 64 | 57.15 | 57.36 | +0.86% |
+| Qwen3.5-9B | 16 | 73.04 | 72.37 | -0.78% |
+| Qwen3.5-9B | 24 | 107.32 | 106.65 | -0.63% |
+| Qwen3.5-9B | 32 | 116.80 | 113.80 | -2.56% |
+| Qwen3.5-9B | 48 | 195.64 | 184.11 | -5.91% |
+| Qwen3.5-9B | 64 | 214.61 | 211.87 | -1.33% |
+
+For decode, three alternating pairs started each stream with 32
+prompt tokens, warmed up for eight steps and timed 32 greedy steps.
+The 9B median paired changes at 4, 8 and 16 streams were +0.02%,
+−0.20% and +0.58%. The corresponding 2B changes were −0.36%, −0.25%
+and −1.52%. All 18 paired hashes covering token IDs and final logits
+matched. The 2B matrices have only 2,048 inputs, so at these decode
+widths both builds use the original two-group layout. Five additional
+2B pairs with 128 timed steps gave +0.24%, +0.27% and +0.07%,
+respectively. All 15 hashes matched. The short-run slowdown did
+not repeat.
+
+A Qwen3.5-9B mixed replay used Transformers 5.27.1, 64 clients, 16
+automatic slots, a 32-row mixed chunk and the same 22,528-token
+pool as above. The first pair used fresh calibration and the reverse
+pair used cached calibration. Both trials used the initial selection
+rule. Narrowing the rule for small inputs leaves both 9B Q5_K shapes
+on the same path. We also replayed the final build with fresh
+calibration.
+
+| Build in run order | Output tok/s | Median per-stream ITL | P99 ITL |
+| --- | ---: | ---: | ---: |
+| Baseline | 124.54 | 84.86 ms | 217.74 ms |
+| Initial | 126.16 | 84.27 ms | 215.14 ms |
+| Initial | 126.12 | 84.54 ms | 213.65 ms |
+| Baseline | 124.42 | 85.09 ms | 218.64 ms |
+| Final | 126.22 | 84.26 ms | 213.73 ms |
+
+All 320 requests completed. Request 38 differed from baseline in
+both initial runs. Both hashes also occurred in the earlier paged
+attention experiments. The final replay matched all 64 baseline
+responses. This does not establish deterministic concurrent output.
+The p99 gap remains above the 200 ms mixed-step target.
