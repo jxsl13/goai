@@ -696,6 +696,9 @@ func TestMetalConcurrentLoRAPrefix(t *testing.T) {
 				want := 0
 				if i == 2 || i == 4 {
 					want = 64
+					if paged {
+						want = len(prompt) - 1
+					}
 				}
 				if got := stream.CachedPromptTokens(); got != want {
 					t.Errorf("row %d reused %d tokens, want %d", i, got, want)

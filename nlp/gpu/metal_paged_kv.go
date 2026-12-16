@@ -375,13 +375,22 @@ func (p *metalPagedKV) pageSpan(layer int, id uint32, v, part int) (buffer, int)
 	return p.slabs[layer][2*slab+v], index * part
 }
 
-// copyTail installs a private copy of a matching page at index.
-// Never grow the pool or evict cached pages for this optimization. Until
-// the copy succeeds the destination stays on the free list.
 func (b *batchedMetalDecoder) copyTail(slot, index int, src uint32) bool {
+	dst, ok := b.copyPagedKV(src)
+	if !ok {
+		return false
+	}
+	b.paged.trim(slot, index)
+	b.paged.appendPage(slot, dst)
+	return true
+}
+
+// copyPagedKV copies a page into spare storage without growing the pool
+// or evicting cached pages. Only remove the destination after success.
+func (b *batchedMetalDecoder) copyPagedKV(src uint32) (uint32, bool) {
 	p := b.paged
 	if len(p.free) == 0 {
-		return false
+		return 0, false
 	}
 	dst := p.free[len(p.free)-1]
 	part := metalKVPageTokens * b.model.kvDim
@@ -390,7 +399,7 @@ func (b *batchedMetalDecoder) copyTail(slot, index int, src uint32) bool {
 	}
 	r, err := b.model.ops.newRecorder()
 	if err != nil {
-		return false
+		return 0, false
 	}
 	defer r.Free()
 	for layer := range p.slabs {
@@ -398,17 +407,15 @@ func (b *batchedMetalDecoder) copyTail(slot, index int, src uint32) bool {
 			from, srcOff := p.pageSpan(layer, src, v, part)
 			to, dstOff := p.pageSpan(layer, dst, v, part)
 			if err := r.Blit(from, srcOff, to, dstOff, part); err != nil {
-				return false
+				return 0, false
 			}
 		}
 	}
 	if err := r.Finish(); err != nil {
-		return false
+		return 0, false
 	}
 	p.free = p.free[:len(p.free)-1]
-	p.trim(slot, index)
-	p.appendPage(slot, dst)
-	return true
+	return dst, true
 }
 
 // protectedTail reports whether appending at length would overwrite
@@ -547,6 +554,10 @@ func (b *batchedMetalDecoder) reclaimIdlePagedSlot() bool {
 	return true
 }
 
+func (b *batchedMetalDecoder) canForkPromptTail() bool {
+	return b.paged != nil && b.model.qwen35 == nil
+}
+
 func (b *batchedMetalDecoder) sharePagedPrefixes(forks []promptPrefixFork) error {
 	p := b.paged
 	for _, fork := range forks {
@@ -554,16 +565,32 @@ func (b *batchedMetalDecoder) sharePagedPrefixes(forks []promptPrefixFork) error
 		target, targetOK := fork.target.(*metalBatchSequence)
 		if !ok || !targetOK || source == target || source.decoder != b || target.decoder != b ||
 			b.slots[source.slot] != source || b.slots[target.slot] != target ||
-			fork.length <= target.length || fork.length > source.length || fork.length%metalKVPageTokens != 0 ||
-			(b.model.qwen35 != nil && fork.length != source.length) {
+			fork.length <= target.length || fork.length > source.length ||
+			(b.model.qwen35 != nil && (fork.length != source.length || fork.length%metalKVPageTokens != 0)) {
 			return fmt.Errorf("nlp/gpu: invalid shared Metal KV prefix")
 		}
 	}
-	for _, fork := range forks {
+	for i := range forks {
+		fork := &forks[i]
 		source, target := fork.source.(*metalBatchSequence), fork.target.(*metalBatchSequence)
+		full := fork.length / metalKVPageTokens
+		var tail uint32
+		if fork.length%metalKVPageTokens != 0 {
+			var ok bool
+			tail, ok = b.copyPagedKV(p.pages[source.slot][full])
+			if !ok {
+				fork.length = max(target.length, full*metalKVPageTokens)
+				if fork.length == target.length {
+					continue
+				}
+			}
+		}
 		p.trim(target.slot, 0)
-		for _, id := range p.pages[source.slot][:metalKVPages(fork.length)] {
+		for _, id := range p.pages[source.slot][:full] {
 			p.appendPage(target.slot, id)
+		}
+		if fork.length%metalKVPageTokens != 0 {
+			p.appendPage(target.slot, tail)
 		}
 		b.replaceSlotPrefix(target, fork.length)
 	}

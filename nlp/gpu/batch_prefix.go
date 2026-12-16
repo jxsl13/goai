@@ -7,8 +7,7 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
-// Reuse complete KV blocks. Short prefixes cost less to evaluate and the
-// partial block remains private to each request.
+// Full blocks can be shared directly. A partial block needs a private copy.
 const sharedPromptBlock = 32
 
 // sharedPromptTokens counts only complete KV blocks. Fixed-size array
@@ -38,11 +37,12 @@ func nextQwenPromptCheckpoint(pos, promptEnd int) int {
 
 type promptPrefixFork struct {
 	source, target gpudecode.BatchSequence
-	length         int
+	length         int // requested prefix, reduced to the committed length on fallback
 }
 
 type concurrentPromptDecoder interface {
 	promptForkNeedsLiveState() bool
+	canForkPromptTail() bool
 	promptLoRADefaults() []float32
 	forkPromptPrefixes([]promptPrefixFork) error
 }
@@ -62,10 +62,15 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	if dec == nil || len(running) < 2 {
 		return nil
 	}
+	tails := dec.canForkPromptTail()
+	minimum := sharedPromptBlock
+	if tails {
+		minimum = 1
+	}
 	b.prefixOrder = b.prefixOrder[:0]
 	pending := false
 	for i, r := range running {
-		if r.reusePrompt && !r.mtp && len(r.history)-1 >= sharedPromptBlock {
+		if r.reusePrompt && !r.mtp && len(r.history)-1 >= minimum {
 			b.prefixOrder = append(b.prefixOrder, i)
 			pending = pending || r.pos < len(r.history)-1
 		}
@@ -106,7 +111,14 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 			b.prefixShared[i] = 0
 			continue
 		}
-		b.prefixShared[i] = sharedPromptTokens(prefix(left), prefix(right))
+		a, c := prefix(left), prefix(right)
+		n := sharedPromptTokens(a, c)
+		// Avoid stopping a leader for a short incidental match. Extend
+		// only when the shorter prompt can finish its entire prefill.
+		if end := min(len(a), len(c)); tails && end > n && end-n < sharedPromptBlock && slices.Equal(a[n:end], c[n:end]) {
+			n = end
+		}
+		b.prefixShared[i] = n
 	}
 	b.prefillEnd = slices.Grow(b.prefillEnd, len(running))[:len(running)]
 	b.prefillWait = slices.Grow(b.prefillWait, len(running))[:len(running)]
@@ -126,8 +138,15 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 			if source.pos < target.pos || source.pos == target.pos && j > i {
 				return
 			}
+			// A shorter request must not split a longer prefill for a
+			// partial page. Equal prompts can wait for one leader.
+			if source.pos < shared && len(prefix(i)) != len(prefix(j)) {
+				shared -= shared % sharedPromptBlock
+			}
 			ready := min(shared, source.pos)
-			ready -= ready % sharedPromptBlock
+			if ready < shared {
+				ready -= ready % sharedPromptBlock
+			}
 			if ready > copied && (!exact || ready == source.pos) {
 				copied, readySource = ready, source
 			}
@@ -187,7 +206,9 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	if err := dec.forkPromptPrefixes(b.prefixForks); err != nil {
 		return err
 	}
-	for _, fork := range b.prefixCandidates {
+	for i, fork := range b.prefixCandidates {
+		// A decoder without a spare page may commit only whole blocks.
+		fork.length = b.prefixForks[i].length
 		// A live fork identifies a useful recurrent checkpoint even when
 		// the shared prefix is shorter than the periodic checkpoint interval.
 		if exact && fork.length < qwenPromptCheckpointTokens {

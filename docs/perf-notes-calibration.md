@@ -3997,3 +3997,57 @@ One automatic GoAI pass per build reduced the 16-client median from
 an explicit 512-token slot limit on both servers, the 16-client median
 was 303.16 ms on GoAI and 3,367.06 ms on llama-server. Eight of 120
 texts differed across servers in that pass.
+
+### Sharing a cold prompt across dense Metal slots (#1928)
+
+At `f5f04ef93`, concurrent requests could share complete KV pages,
+but each could still have to process up to 31 remaining prompt rows.
+For dense paged models, the scheduler now lets one request finish a
+matching prefill and supplies a private copy of its last partial page
+to each follower. Every request processes its own final input token.
+When no free page exists or the copy fails, the scheduler counts only
+the rows that the decoder actually attached. Recurrent models retain
+their full-page checkpoint boundaries.
+
+On the M2 Pro, Go 1.27.5, Step 0 Qwen3-8B-Q4_K_M, warm the server
+with 12 copies of ID 111. Release N concurrent requests together for
+each length L = 15, 32, 46, 87, 123 and 128, without priming the
+prompt cache. Use ID `1000 + (17*j+32*L+N) % 8192` at zero-based j.
+Every case has a different first token. At least one request in each
+burst must report zero cached tokens. An earlier input formula reused
+a prefix across cases and was discarded. Each request asks for four
+greedy outputs with caching enabled. Measure from release through
+the last reply.
+
+Two opposite-order process pairs used 16 slots and 8,192 total
+context tokens. GoAI used its shared pool with calibration and
+speculation off. The macOS arm64 release of
+[llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+(`451ada150`) used 512 tokens per slot. Each median covers 12 bursts.
+
+| Clients | GoAI before ms | GoAI revised ms | llama-server ms |
+| ---: | ---: | ---: | ---: |
+| 2 | 446.54 | 503.87 | 616.30 |
+| 4 | 742.66 | 417.25 | 1,006.11 |
+| 8 | 1,096.37 | 420.09 | 1,958.79 |
+| 16 | 1,623.62 | 515.00 | 3,542.46 |
+
+All 360 revised texts matched the GoAI baseline. The comparator
+differed on 16. At 16 clients, total prefill rows across the 12
+bursts fell from 3,415 to 850, counting input tokens less the sampling
+row and reported reuse. Each distinct prompt needed one prefill.
+
+One Q8 pass reduced the 16-client median from 1,313.22 to 503.50 ms.
+One automatic F16 pass per build selected 16 slots and a 40,960-token
+context, with 16-client medians of 2,365.20 and 517.43 ms. All 180
+replies in each comparison matched. A separate 4- and 16-client pass
+replaced the last input with ID 2000 plus the client index. All 120
+texts matched their individual baselines. These results cover concurrent
+matching prompts, not the general 64-client throughput target.
+
+The two-client result in the main table includes one 829 ms revised
+burst at 32 tokens. Four further pairs alternated process order and
+repeated all six lengths using only two clients. Across these 24 bursts
+per build, median time was 546.95 ms before and 414.32 ms after, with
+a median paired reduction of 14.27%. All 48 replies matched. The
+initial slowdown did not repeat, but latency varied across launches.
