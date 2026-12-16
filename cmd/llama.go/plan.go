@@ -157,7 +157,8 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	}
 	request, capacity, err := findPlanMemory(model, user, budget, maxSlots, plan.PrefillChunk, paged)
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, fmt.Errorf("%w (host available %.2f GiB, Metal available %.2f GiB, margin %.2f GiB)", err,
+			float64(host.HostAvailable)/float64(gib), float64(max(0, host.MetalBudget-host.MetalAllocated))/float64(gib), float64(margin)/float64(gib))
 	}
 	if user.planning.vision.fixed != 0 {
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for --mmproj and one image decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context))
@@ -389,16 +390,53 @@ func findPlanMemory(model gpu.ModelMemory, user settings, budget int64, slots, p
 	if user.parallel > 0 {
 		leastSlots = slots
 	}
+	fit := func(count, rows int) (gpu.MetalMemoryRequest, gpu.MetalMemoryCapacity, error) {
+		req := planMemoryRequest(model, user, budget, count, rows, paged)
+		return user.planning.vision.fit(model, req, minimum)
+	}
+	// A total contiguous context is divided by the slot count. Rounding
+	// can make a larger count cheaper, so keep the descending scan there.
+	monotone := paged || user.totalContext == 0 || user.slotContext > 0
 	var last error
 	var failed gpu.MetalMemoryRequest
+search:
 	for rows := prefill; ; rows = max(1, rows/2) {
 		for count := slots; count >= leastSlots; count-- {
-			req := planMemoryRequest(model, user, budget, count, rows, paged)
-			req, capacity, err := user.planning.vision.fit(model, req, minimum)
+			req, capacity, err := fit(count, rows)
 			if err == nil {
 				return req, capacity, nil
 			}
-			last, failed = err, req
+			failed, last = req, err
+			if !monotone {
+				continue
+			}
+			if rows == prefill && rows > 1 && !user.userSet["ubatch-size"] {
+				// A failed minimum rules out all narrower prefill attempts.
+				if smallest, _, err := fit(leastSlots, 1); err != nil {
+					failed, last = smallest, err
+					break search
+				}
+			}
+			if count == leastSlots {
+				break
+			}
+			req, capacity, err = fit(leastSlots, rows)
+			if err != nil {
+				failed, last = req, err
+				break
+			}
+			// The low end fits and the high end failed. Keep the best
+			// result so the winning layout needs no additional probe.
+			for high := count; high-req.Slots > 1; {
+				mid := (high + req.Slots) / 2
+				trial, limit, err := fit(mid, rows)
+				if err != nil {
+					high = mid
+				} else {
+					req, capacity = trial, limit
+				}
+			}
+			return req, capacity, nil
 		}
 		if rows == 1 || user.userSet["ubatch-size"] {
 			break
@@ -406,6 +444,11 @@ func findPlanMemory(model gpu.ModelMemory, user settings, budget int64, slots, p
 	}
 	if user.planning.vision.fixed != 0 {
 		return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, fmt.Errorf("llama.go: text and --mmproj image engines do not fit together: %w", last)
+	}
+	// A failure before even one page fits still needs the entire
+	// minimum context when reporting how much memory to free.
+	if failed.Context == 0 {
+		failed.Context = minimum
 	}
 	allowQ8 := !user.unifiedKV && user.kvPoolBytes == 0 && user.speculative != gpu.SpeculativeMTP
 	return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, memoryPlanError(model, failed, last, allowQ8)
@@ -475,5 +518,5 @@ func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, fail
 			hint += " or set --kv-type q8"
 		}
 	}
-	return fmt.Errorf("llama.go: Metal plan needs %.2f more GiB, %s: %w", float64(lower-original)/float64(gib), hint, failure)
+	return fmt.Errorf("llama.go: Metal plan needs %.2f more GiB for %d tokens per slot, %s: %w", float64(lower-original)/float64(gib), request.Context, hint, failure)
 }

@@ -2843,3 +2843,36 @@ pairs matched across servers. Values are medians across the pairs.
 llama-server finished the incoming request 63 ms sooner and delivered
 a shorter typical gap. GoAI finished the existing stream 488 ms sooner
 and kept its longest pause shorter on this workload.
+
+## Finding the largest feasible slot count (#1928)
+
+On the M2 Pro with Go 1.27.5, we compared `c32c7b8ae` with a search
+that checks the largest candidate first, rejects impossible minimum
+layouts early and bisects the slot range when memory grows with slot
+count. A fixed total context split across contiguous slots retains the
+descending scan because integer division can change the total KV cost.
+
+`BenchmarkFindPlanMemory` uses a synthetic Qwen MoE profile with
+20.61 GiB of weights, 60 MiB of state per stream, 20 KiB per KV token
+and 128 KiB of scratch per row. These are planner timings, excluding
+model loading, calibration and generation. Values are medians of three
+300 ms runs with a 512-row starting width.
+
+| Budget and slot ceiling | Before | Revised | Allocations before / revised |
+| --- | ---: | ---: | ---: |
+| 24 GiB, 16, first candidate fits | 121 ns | 124 ns | 0 / 0 |
+| 22 GiB, 64, reduced slot count | 7.15 µs | 1.18 µs | 135 / 12 |
+| 19 GiB, 16, rejected | 29.34 µs | 5.15 µs | 542 / 78 |
+| 19 GiB, 512, rejected | 790.28 µs | 5.18 µs | 15,422 / 78 |
+
+An exhaustive scan agreed on acceptance and the selected layouts in
+180 cases. When weights alone exceed the budget, the shortfall now
+includes the minimum context. For example, with a budget 1 GiB below
+the synthetic weights, the 32,768-token minimum required 1.81 GiB more.
+The previous estimate of 1.18 GiB omitted almost the entire KV cache.
+
+A separate `--calibrate only` check with the local Qwen3.6-35B-A3B
+UD-Q4_K_M measured 21.06 GiB of available host RAM and 24.96 GiB of
+available Metal memory. With the default 3.20 GiB margin, the minimum
+4,096-token plan needed another 3.01 GiB. Free host RAM varies between
+launches. CPU expert placement cannot increase available host RAM.
