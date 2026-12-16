@@ -252,13 +252,11 @@ func calibrationProbePlan(plan Plan, model gpu.ModelMemory) Plan {
 	probe.Speculation = gpu.SpeculativeAuto
 	if plan.PoolTokens > 0 {
 		perToken := model.KVBytes(false)
-		// A single-slot pool usually has no spare pages. Still allow one
-		// long decode sample so its KV slope is measured across more than
-		// the padding at the end of the short sample. Short probes through
-		// width 16 also fit within this allowance on long-context models.
+		// The long anchor and short grid reuse the same pages. Allow
+		// every probe slot to cross the page boundary at 512 tokens.
+		// The paged pool commits memory only as the grid reaches it.
 		spare := plan.PoolTokens - int64(plan.MaxContext)
-		shortGrid := int64(min(admissionProbeContext, plan.MaxContext)+32) *
-			int64(min(probe.Capacity, 16))
+		shortGrid := int64(min(admissionProbeContext, plan.MaxContext)+32) * int64(probe.Capacity)
 		tokens := min(plan.PoolTokens, max(int64(probe.MaxContext), shortGrid, spare))
 		probe.PoolTokens = tokens
 		probe.PoolBytes = min(plan.PoolBytes, tokens*perToken)

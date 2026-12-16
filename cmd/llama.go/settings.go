@@ -416,6 +416,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.IntVar(&cfg.draft.max, "spec-draft-n-max", 3, "most tokens to draft per step with --spec-draft-model")
 	fs.IntVar(&cfg.draft.min, "spec-draft-n-min", 0, "drop drafts shorter than this many tokens")
 	fs.Float64Var(&cfg.draft.pMin, "spec-draft-p-min", 0, "end a draft at a token less likely than this among the draft model's top 10")
+	fs.StringVar(&cfg.draft.layers, "spec-draft-ngl", "auto", "draft model layers on Metal: auto, all, or a full-offload layer count")
+	fs.StringVar(&cfg.draft.device, "spec-draft-device", "", "draft model device: "+metalDeviceID+" (see --list-devices)")
 	fs.StringVar(&cacheTypeK, "cache-type-k", "", "llama-server KV type for K: f16 or q8_0 (sets --kv-type)")
 	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16 or q8_0 (sets --kv-type)")
 
@@ -631,6 +633,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("llama.go: --speculative must be auto, off, prompt-lookup, mtp, or draft")
 	}
 	if err := cfg.draft.validate(cfg.speculative); err != nil {
+		return cfg, err
+	}
+	if err := cfg.draft.placement(); err != nil {
 		return cfg, err
 	}
 	if cfg.draft.repo != "" {
@@ -888,18 +893,24 @@ func (cfg settings) thinkingDefault(template *nlp.ChatTemplate) *bool {
 }
 
 func (cfg settings) validateOffload(meta map[string]any) error {
-	if cfg.gpuLayers == 0 {
+	return fullOffload("--n-gpu-layers", cfg.gpuLayers, meta)
+}
+
+// fullOffload checks that a layer count covers every block of the
+// checkpoint and its output layer. Zero means no count was given.
+func fullOffload(option string, layers int, meta map[string]any) error {
+	if layers == 0 {
 		return nil
 	}
 	arch, _ := meta["general.architecture"].(string)
 	blocks, ok := metadataInt(meta[arch+".block_count"])
 	if arch == "" || !ok || blocks < 1 {
-		return fmt.Errorf("llama.go: cannot validate --n-gpu-layers %d without a checkpoint block count; use all", cfg.gpuLayers)
+		return fmt.Errorf("llama.go: cannot validate %s %d without a checkpoint block count; use all", option, layers)
 	}
 	// The output projection occupies the slot after the transformer blocks.
-	if cfg.gpuLayers <= blocks {
-		return fmt.Errorf("llama.go: --n-gpu-layers %d cannot fully offload %d blocks and the output layer; use all or at least %d",
-			cfg.gpuLayers, blocks, uint64(blocks)+1)
+	if layers <= blocks {
+		return fmt.Errorf("llama.go: %s %d cannot fully offload %d blocks and the output layer; use all or at least %d",
+			option, layers, blocks, uint64(blocks)+1)
 	}
 	return nil
 }
@@ -1054,6 +1065,8 @@ var settingOptions = []settingOption{
 	{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
 	{"spec-draft-hf", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", []string{"hfd", "hfrd", "hf-repo-draft"}},
 	{"spec-draft-n-max", "LLAMA_ARG_SPEC_DRAFT_N_MAX", nil},
+	{"spec-draft-ngl", "LLAMA_ARG_N_GPU_LAYERS_DRAFT", []string{"ngld", "gpu-layers-draft", "n-gpu-layers-draft"}},
+	{"spec-draft-device", "", []string{"devd", "device-draft"}},
 	{"spec-draft-n-min", "LLAMA_ARG_SPEC_DRAFT_N_MIN", nil},
 	{"spec-draft-p-min", "LLAMA_ARG_SPEC_DRAFT_P_MIN", []string{"draft-p-min"}},
 	{"dry-multiplier", "", nil},

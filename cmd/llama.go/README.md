@@ -154,6 +154,12 @@ its top ten falls below `--spec-draft-p-min`. Proposals shorter than
 `--spec-draft-n-min` are discarded. The target verifies the remaining
 proposals and the draft rolls back rejected tokens.
 
+The draft always runs whole on Metal. `--spec-draft-ngl` (`-ngld`,
+`LLAMA_ARG_N_GPU_LAYERS_DRAFT`) accepts `auto`, `all` or a count that
+covers every draft block and the output layer, and `--spec-draft-device`
+(`-devd`) accepts `MTL0`. `-ngld 0`, smaller counts and `-devd none`,
+which would keep draft layers on the CPU, are refused.
+
 Concurrent requests and requests beyond the draft context use ordinary
 target decoding. The server reports the draft reservation at startup.
 Passing `-md` alone leaves drafting disabled. A large draft can reduce

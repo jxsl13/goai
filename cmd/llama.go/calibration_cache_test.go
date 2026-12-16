@@ -237,3 +237,26 @@ func TestYaRNCalibrationKey(t *testing.T) {
 		seen[key] = true
 	}
 }
+
+func TestCalibrationCachePreservesWideAdmissionKnee(t *testing.T) {
+	cal := &gpu.Calibration{Duration: time.Second}
+	for _, point := range []struct{ width, ms int }{{1, 32}, {2, 49}, {4, 50}, {8, 53}, {16, 79}, {32, 139}, {17, 117}, {64, 281}} {
+		cal.Decode = append(cal.Decode, gpu.DecodeTiming{Streams: point.width, KVTokens: 512 * point.width, Step: time.Duration(point.ms) * time.Millisecond})
+	}
+	for _, width := range []int{1, 4, 16} {
+		cal.Decode = append(cal.Decode, gpu.DecodeTiming{Streams: width, KVTokens: 16384 * width, Step: time.Second, Estimated: true})
+	}
+	path := filepath.Join(t.TempDir(), "wide.json")
+	if err := writeCalibration(path, calibrationRecord{Calibration: cal}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := readCalibration(path)
+	if err != nil || record == nil || !reflect.DeepEqual(record.Calibration, cal) {
+		t.Fatalf("wide grid did not survive cache round trip: %+v, %v", record, err)
+	}
+	policy := AdmissionPolicy{MinStreamTPS: 5.3, MinThroughputGain: 0.01, cost: gpu.FitDecodeCost(record.Calibration.Decode, 0, 0)}
+	state := gpu.AdmissionState{Running: 16, KVTokens: 16 * 512, CandidatePrompt: 512}
+	if policy.permits(state) {
+		t.Fatal("admitted a slower seventeenth stream")
+	}
+}
