@@ -248,7 +248,7 @@ func (r *Recorder) recordGatedDeltaOutput128(input, gate, gain, out *DeviceBuffe
 // other or any input. On a concurrent recorder, use Barrier between dependent
 // dispatches.
 func (r *Recorder) GatedDelta128(q, k, v, decay, beta, state, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int) error {
-	return r.recordGatedDelta128(q, k, v, decay, beta, state, nil, state, out, start, tokens, keyHeads, valueHeads, nil, 0)
+	return r.recordGatedDelta128(q, k, v, decay, beta, state, nil, state, out, start, tokens, keyHeads, valueHeads, nil, 0, false)
 }
 
 // GatedDeltaPair128 evaluates two consecutive tokens in one recorded dispatch.
@@ -260,10 +260,10 @@ func (r *Recorder) GatedDeltaPair128(q, k, v, decay, beta, parent, first, next, 
 	if first == nil {
 		return errors.New("metal: gated delta pair requires a first state buffer")
 	}
-	return r.recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out, start, 2, keyHeads, valueHeads, nil, 0)
+	return r.recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out, start, 2, keyHeads, valueHeads, nil, 0, false)
 }
 
-func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int, states []uint32, slot int) error {
+func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int, states []uint32, slot int, reset bool) error {
 	slots := gatedDeltaSlots(states, tokens)
 	if r == nil || r.handle == nil || slots == 0 || slot < 0 || slot >= 512 || start < 0 || tokens <= 0 || start > math.MaxInt32-tokens ||
 		keyHeads <= 0 || valueHeads < keyHeads || valueHeads%keyHeads != 0 || valueHeads > math.MaxInt32/(128*128)/(slots+slot) {
@@ -300,7 +300,7 @@ func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next
 	}
 	rc := C.mtl_recorder_gated_delta(r.handle, (*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)),
 		q.handle, k.handle, v.handle, decay.handle, beta.handle, parent.handle, firstHandle, next.handle, out.handle,
-		C.int(start), C.int(tokens), C.int(keyHeads), C.int(valueHeads), C.size_t(slot*valueHeads*128*128*4), (*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(states))), boolToCInt(r.pendingBarrier))
+		C.int(start), C.int(tokens), C.int(keyHeads), C.int(valueHeads), C.size_t(slot*valueHeads*128*128*4), (*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(states))), boolToCInt(reset), boolToCInt(r.pendingBarrier))
 	runtime.KeepAlive(q)
 	runtime.KeepAlive(k)
 	runtime.KeepAlive(v)

@@ -13,7 +13,7 @@ type qwen35SlotRecorder interface {
 	gatedDeltaRecorder
 	PrepareGatedDeltaSlot128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta buffer,
 		rows, keyHeads, valueHeads, taps, qkvStride, slot, start int) error
-	GatedDeltaSlot128(q, k, v, decay, beta, state, out buffer, rows, keyHeads, valueHeads, slot, start int) error
+	GatedDeltaSlot128(q, k, v, decay, beta, state, out buffer, rows, keyHeads, valueHeads, slot, start int, reset bool) error
 	MHAF16KVSlot(q, k, v, out buffer, row, kvOff, sq, sk, heads, kvHeads, dk int, scale float32) error
 }
 
@@ -232,7 +232,7 @@ func (b *batchedMetalDecoder) qwen35SpanScratch(spans []metalTokenSpan) (zero, t
 		short = short || span.pos > 0 && span.rows < keep
 	}
 	if fresh {
-		zero, err = b.prefillZero.ensure(d.ops.newBuffer, max(q.valueHeads*128*128, keep*width))
+		zero, err = b.prefillZero.ensure(d.ops.newBuffer, keep*width)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -288,10 +288,8 @@ func (d *Decoder) recordQwen35DeltaSpan(r recorder, gd qwen35SlotRecorder, s qwe
 	historyOff := span.slot * keep * width
 	history, historySlot, readOff := n.history[0], span.slot, historyOff
 	if span.pos == 0 {
-		size := q.valueHeads * 128 * 128
-		if err := r.Blit(zero, 0, n.state, span.slot*size, size); err != nil {
-			return err
-		}
+		// The recurrence starts from zero in registers. Only the
+		// convolution needs a zero history buffer for a fresh slot.
 		history, historySlot, readOff = zero, 0, 0
 	}
 	if err := firstErr(recordBarrier(r),
@@ -319,7 +317,7 @@ func (d *Decoder) recordQwen35DeltaSpan(r recorder, gd qwen35SlotRecorder, s qwe
 	}
 	return firstErr(recordBarrier(r),
 		gd.GatedDeltaSlot128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out,
-			span.rows, q.keyHeads, q.valueHeads, span.slot, span.start),
+			span.rows, q.keyHeads, q.valueHeads, span.slot, span.start, span.pos == 0),
 	)
 }
 

@@ -422,7 +422,7 @@ int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t source
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,
-                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int barrierBefore);
+                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int reset, int barrierBefore);
 int mtl_recorder_grouped_rmsnorm(void *rec, void *x, void *gain, void *out,
     int rows, int dim, int groups, float eps, int barrierBefore);
 int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,

@@ -359,3 +359,58 @@ func TestBatchedQwen35LoneEncodeOverlap(t *testing.T) {
 		t.Fatal("sequence release retained the next recorder")
 	}
 }
+
+// A fresh prompt may start partway through a packed batch in a slot
+// that still contains another request's state. The preceding slot must
+// continue its own history while the new prompt starts from zero.
+func TestQwen35PrefillReusedSlot(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const limit = 64
+	raw := batchPrefixFixture(t, "qwen35", limit)
+	run := func(reuse bool) []float32 {
+		t.Helper()
+		d, err := NewBatchedMetalFromGGUF(raw, 2, limit, WithMetalKVPoolTokens(2*limit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		b := d.(*batchedMetalDecoder)
+		first, second := d.NewSequence(), d.NewSequence()
+		defer first.Release()
+		if err := cacheBatchPrompts(b, []gpudecode.BatchSequence{first}, [][]int32{{1, 7, 9}}); err != nil {
+			t.Fatal(err)
+		}
+		if reuse {
+			if err := cacheBatchPrompts(b, []gpudecode.BatchSequence{second}, [][]int32{{17, 4, 33, 2}}); err != nil {
+				t.Fatal(err)
+			}
+			second.Release()
+			second = d.NewSequence()
+		}
+		defer second.Release()
+		active := []gpudecode.BatchSequence{first, second}
+		if err := cacheBatchPrompts(b, active, [][]int32{{3, 5, 6}, {8, 11}}); err != nil {
+			t.Fatal(err)
+		}
+		q := b.model.qwen35
+		history := (q.taps - 1) * (2*q.keyHeads + q.valueHeads) * 128
+		if b.prefillZero.n != history {
+			t.Fatalf("zero scratch has %d floats, want %d for convolution history", b.prefillZero.n, history)
+		}
+		logits, err := d.Logits(active, []int32{4, 12})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer logits.Free()
+		out := make([]float32, logits.Rows()*logits.Cols())
+		if err := logits.DownloadF32(out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if !slices.Equal(run(false), run(true)) {
+		t.Fatal("prior slot contents changed continuation logits")
+	}
+}

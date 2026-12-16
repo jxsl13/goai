@@ -2322,3 +2322,58 @@ every scheduling experiment reduced throughput. Most long-prompt
 chunks in this replay still use the unchanged 32-row path. The small
 end-to-end difference for attention alone needs replication, and p99
 remains above the 200 ms target.
+
+### Starting fresh DeltaNet prompt slots on Metal (#1928)
+
+At `8f2715098`, each recurrent layer copied a zero matrix to the
+destination slot before processing a fresh prompt span. A batch of
+16 new Qwen3.5-9B sequences issued 384 such copies with a combined
+payload of 768 MiB. The Metal kernel now initializes its private state
+to zero when the span starts at position zero. Appends still read
+the previous matrix. Independent decode rows use their own positions.
+
+Only convolution history needs a zero buffer. On the 9B checkpoint
+that buffer shrank from 2 MiB to 96 KiB. A slot-reuse regression test
+compares logits for a fresh prompt beside a continuing sequence,
+with and without an earlier occupant of the fresh slot. Disabling the
+reset caused this test to fail.
+
+On M2 Pro with Go 1.27.5, three alternating process pairs per Q4_K_M
+checkpoint used 16 paged slots and 8,192 pool tokens. Each iteration
+allocated fresh sequences, timed cache-only prefill, read logits for
+one more token and released the sequences. Each process discarded two
+warmups and took the median of five timings. All 30 paired hashes of
+the seven sets of follow-up logits matched. Times are medians across
+processes in milliseconds. Changes are median paired differences.
+
+| Model | Slots used | Tokens per prompt | Before | After | Time change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 1 | 32 | 108.78 | 108.12 | -0.67% |
+| Qwen3.5-9B | 4 | 8 | 111.68 | 109.15 | -2.29% |
+| Qwen3.5-9B | 16 | 2 | 129.87 | 121.22 | -6.67% |
+| Qwen3.5-9B | 16 | 8 | 470.05 | 462.10 | -1.74% |
+| Qwen3.5-9B | 16 | 16 | 973.91 | 967.68 | -0.67% |
+| Qwen3.5-2B | 1 | 32 | 30.30 | 30.19 | -0.39% |
+| Qwen3.5-2B | 4 | 8 | 31.64 | 30.89 | -2.38% |
+| Qwen3.5-2B | 16 | 2 | 44.51 | 38.68 | -13.08% |
+| Qwen3.5-2B | 16 | 8 | 125.64 | 120.43 | -4.07% |
+| Qwen3.5-2B | 16 | 16 | 200.91 | 196.42 | -2.28% |
+
+Steady decode controls used 32 prompt tokens per stream, eight
+warmups and 32 timed greedy steps. At 4, 8 and 16 streams the median
+paired changes over three pairs ranged from −0.28% to +0.32% across
+both models. All 18 paired token and logit hashes matched.
+
+On the 9B model we also ran two opposite-order bursts of 64 simultaneous
+requests per build with Transformers 5.27.1, 16 fixed slots, calibration
+off and prompt caching disabled. Each request contained 22 or 23 input
+tokens and produced four output tokens. Mean completion time for the
+whole burst fell from 6.464 to 6.413 seconds. All 128 paired responses
+matched. An initial two-token trial had no inter-event timing samples
+and was excluded.
+
+The standard 64-client short replay with automatic admission and prompt
+reuse showed little effect. The baseline with cached calibration reached
+172.32 tokens/s and the revised build with fresh calibration reached
+172.36 tokens/s. Both chose 16 slots and returned identical text on all
+64 requests. This replay does not establish a steady throughput gain.

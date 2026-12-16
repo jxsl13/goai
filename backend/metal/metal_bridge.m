@@ -5343,7 +5343,7 @@ int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t source
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,
-                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int barrierBefore) {
+                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int reset, int barrierBefore) {
     id<MTLComputePipelineState> pipeline = gated_delta_pipeline(source, sourceLen, first != NULL, states != NULL);
     if (!pipeline || pipeline.threadExecutionWidth < 4 || pipeline.maxTotalThreadsPerThreadgroup < 64) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -5359,7 +5359,7 @@ int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
     [enc setBuffer:(__bridge id<MTLBuffer>)beta offset:gateOff atIndex:4];
     [enc setBuffer:(__bridge id<MTLBuffer>)parent offset:stateOffset atIndex:5];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:gateOff * 128 atIndex:6];
-    uint32_t shape[] = {(uint32_t)tokens, (uint32_t)keyHeads, (uint32_t)valueHeads};
+    uint32_t shape[] = {(uint32_t)tokens, (uint32_t)keyHeads, (uint32_t)valueHeads, (uint32_t)reset};
     [enc setBytes:shape length:sizeof(shape) atIndex:7];
     [enc setBuffer:(__bridge id<MTLBuffer>)next offset:stateOffset atIndex:8];
     [enc setBuffer:(__bridge id<MTLBuffer>)(first ?: next) offset:stateOffset atIndex:9];
