@@ -2557,3 +2557,28 @@ Mean elapsed time fell from 4.726 to 3.471 seconds. Mean time to first
 token rose by 1.09 seconds for the first two requests and fell by 1.26
 seconds for the last two. All eight paired responses matched. This
 measures overlapping prompts with a constrained pool.
+
+### Avoiding incomplete calibration samples (#1928)
+
+At `13ed41563`, a probe could spend most of its budget collecting a
+median that it would have to discard. After three warmups the probe now
+checks whether nine more steps at the fastest warmup rate fit before
+the reserved closing anchor. A skipped probe contributes no timing.
+The per-step deadline check still applies if the device slows down.
+
+On M2 Pro with Go 1.27.5 and Qwen3.5-9B Q4_K_M, two opposite-order
+pairs of direct calibration runs used 16 slots and a 104,480-token
+pool. Both builds measured seven decode points and estimated the
+eighth. With a 10-second budget, mean calibration time fell from
+8.96 to 8.00 seconds. One baseline run flagged anchor drift. With
+the default 20-second budget, both builds averaged 18.1 seconds and
+measured 256 standalone prompt rows and 32 mixed rows.
+
+Two opposite-order pairs of `llama.go --calibrate only --calibrate-budget 15s`
+used separate empty caches and four seconds of idle time before each
+launch. The reported times were 13.554 and 13.551 seconds before,
+10.168 and 10.225 seconds after (24.8% less on average). All four
+measured the same six decode points and chose 16 slots, 512 standalone
+rows, 32 mixed rows and automatic speculation. This measures fresh
+calibration time only. A preliminary sequence without idle time hit
+the busy-GPU guard and was excluded in full.

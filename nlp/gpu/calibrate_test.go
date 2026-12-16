@@ -246,3 +246,30 @@ func TestCalibrationMedianCountsStepsBelowClockResolution(t *testing.T) {
 		t.Fatalf("median of unresolved steps = %v, %v", got, err)
 	}
 }
+
+func TestCalibrationSkipsUnaffordableMedianAfterWarmup(t *testing.T) {
+	for _, tc := range []struct {
+		budget time.Duration
+		calls  int
+		want   time.Duration
+	}{
+		{13 * time.Second, calibrationWarm, 0},
+		{14 * time.Second, calibrationSteps, time.Second},
+	} {
+		dec := &scriptedCalibrationDecoder{}
+		run := calibrationRun{ctx: t.Context(), dec: dec, now: func() time.Time { return dec.now }, deadline: dec.now.Add(tc.budget), reserve: time.Second}
+		calls := 0
+		got, err := run.median(time.Millisecond, func() (time.Duration, error) {
+			calls++
+			elapsed := time.Second
+			if calls == calibrationWarm {
+				elapsed += 500 * time.Millisecond
+			}
+			dec.now = dec.now.Add(elapsed)
+			return elapsed, nil
+		})
+		if err != nil || got != tc.want || calls != tc.calls {
+			t.Errorf("budget %v: got %v after %d calls, error %v, want %v after %d calls", tc.budget, got, calls, err, tc.want, tc.calls)
+		}
+	}
+}

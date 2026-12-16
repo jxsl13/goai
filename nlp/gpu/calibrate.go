@@ -266,6 +266,7 @@ func (r calibrationRun) position(active []gpudecode.BatchSequence, position int)
 
 func (r calibrationRun) median(estimate time.Duration, sample func() (time.Duration, error)) (time.Duration, error) {
 	var timed [calibrationRuns]time.Duration
+	fastest := time.Duration(math.MaxInt64)
 	for i := range calibrationSteps {
 		if !r.hasTime(estimate) {
 			return 0, nil
@@ -285,9 +286,16 @@ func (r calibrationRun) median(estimate time.Duration, sample func() (time.Durat
 		// Zero means no sample; a step below the clock's resolution took 1ns.
 		elapsed = max(elapsed, time.Nanosecond)
 		estimate = elapsed + elapsed/4
-		if i >= calibrationWarm {
-			timed[i-calibrationWarm] = elapsed
+		if i < calibrationWarm {
+			// A partial median is discarded. Allow for cold starts by
+			// checking the fastest warmup before timing the whole set.
+			fastest = min(fastest, elapsed)
+			if i+1 == calibrationWarm && !r.hasSamples(fastest, calibrationRuns) {
+				return 0, nil
+			}
+			continue
 		}
+		timed[i-calibrationWarm] = elapsed
 	}
 	slices.Sort(timed[:])
 	return timed[len(timed)/2], nil
