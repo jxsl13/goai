@@ -382,3 +382,46 @@ Projected features had relative L2 errors of 3.75e-5 (red), 2.76e-5
 (blue) and 2.83e-5 (480 × 320 checkerboard with color gradients) against
 the eager baseline. Reusing the device weights preserved the recorded
 features byte for byte on the two solid images.
+
+## Continuous batching switches on M2 Pro (#1877)
+
+Compare `9d56d20ae` and the revised scheduler with llama-server b13418
+(`b06819177`). The upstream help matches the previous b13417 fixture
+byte for byte. The parent accepted both switches and always mixed
+incoming prompt rows into ongoing decode work. With `-nocb` the revised
+scheduler defers prompts while any generated token is ready to decode.
+
+Use Go 1.27.5, Qwen3.5-2B Q4_K_M on the 19-core M2 Pro, two slots,
+4096 context tokens, greedy streaming completions, no prompt reuse,
+no speculation and no multimodal projector. Disable GoAI calibration
+and use full GPU offload and flash attention for llama-server. Request
+128 output tokens with this prompt including a final newline.
+
+```text
+Print the numbers from one to one thousand in order, writing each integer on its own line.
+1
+2
+3
+```
+
+After the eighth nonempty text event, request eight tokens for
+`"Report the last item in this list.\n" + "apple banana fruit tree " * 128 + "\nLast item:"`.
+The two prompts used 26 and 525 tokens. Run parent off, llama-server
+off, llama-server on, parent on, revised on, revised off and then reverse
+the order. Discard one warmup per process. Report medians over six pairs
+for the longest gap between text events in the first stream and time
+to first text for the second request.
+
+| Server | Switch | Longest gap ms | Second request TTFT ms |
+| --- | --- | ---: | ---: |
+| Parent | -cb | 32.38 | 562.54 |
+| Parent | -nocb | 32.38 | 561.16 |
+| Revised | -cb | 32.44 | 564.34 |
+| Revised | -nocb | 9.71 | 1489.72 |
+| llama-server | -cb | 372.87 | 455.46 |
+| llama-server | -nocb | 11.49 | 1630.12 |
+
+All measured response hashes matched. With batching disabled, both
+the revised server and llama-server sent the second request's first
+text after the first stream's last text in every measured pair.
+With batching enabled the streams overlapped throughout the comparison.

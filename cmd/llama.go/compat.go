@@ -55,7 +55,6 @@ const (
 	whyTools     = "built-in tools, MCP and agents are not part of llama.go"
 	whyTemplate  = "llama.go renders the GGUF chat template natively"
 	whyCache     = "llama.go reuses cached prompt pages automatically (--cache-prompt)"
-	whyBatching  = "llama.go always batches continuously"
 	whyAttention = "attention kernels are always fused"
 )
 
@@ -71,9 +70,9 @@ func def(why string, accept []string, names ...string) compatFlag {
 	return compatFlag{names: names, value: true, action: compatDefault, accept: accept, reason: why}
 }
 
-// llamaServerCompat lists every llama-server (b13417) option that llama.go
+// llamaServerCompat lists every llama-server (b13418) option that llama.go
 // does not define as its own flag. TestLlamaServerFlagsClassified checks the
-// list against testdata/llama-server-b13417-help.txt.
+// list against testdata/llama-server-b13418-help.txt.
 var llamaServerCompat = []compatFlag{
 	// Common parameters.
 	ign(whyCPU, true, "threads-batch", "tb"),
@@ -165,7 +164,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyCache, true, "cache-reuse"),
 	ign(whyCache, true, "slot-prompt-similarity", "sps"),
 	ign("reverse prompts only apply to interactive mode; send stop strings per request", true, "reverse-prompt", "r"),
-	ign(whyBatching, false, "cont-batching", "cb", "no-cont-batching", "nocb"),
 	ign(whyMultimod, true, "mmproj-device", "mmdev"),
 	ign(whyMultimod, true, "image-min-tokens"),
 	ign(whyMultimod, true, "image-max-tokens"),

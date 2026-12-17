@@ -166,7 +166,8 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	config := gpu.BatchSchedulerConfig{
 		TokenBudget: plan.TokenBudget, PrefillBatch: plan.PrefillChunk, PrefillChunk: plan.PromptChunk,
 		ReusePrompt: cfg.cachePrompt, Speculative: plan.Speculation, LookupLimit: plan.LookupLimit,
-		Ngram: cfg.ngram,
+		Ngram:                     cfg.ngram,
+		DisableContinuousBatching: cfg.noContinuousBatching,
 	}
 	config.MaxCheckpoints = cfg.ctxCheckpoints
 	if cfg.userSet["ctx-checkpoints"] && cfg.ctxCheckpoints == 0 {

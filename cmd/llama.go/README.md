@@ -303,6 +303,14 @@ checkpoint, the Metal working-set limit, and available host memory.
 `--parallel -1` enables adaptive admission and `--ctx-size 0` lets the planner
 choose the context. A positive `--parallel` fixes the slot count.
 
+By default, `--cont-batching` (`-cb`) lets the batch scheduler process
+incoming prompts while other requests generate tokens. Use
+`--no-cont-batching` (`-nocb`) to defer prompt work while a stream is
+ready to decode a generated token. This can reduce pauses in an active
+stream at the cost of a longer wait for new requests. A stalled reader
+does not block prompt processing. `LLAMA_ARG_CONT_BATCHING` sets the
+default, for example `off`. The last explicit switch wins.
+
 Startup reports the plan and its reasons. `GET /props` returns llama-server's
 fields (slot count, context limit, model, chat template, endpoints) and
 `goai_plan` using the same API prefix and authentication as
@@ -392,7 +400,7 @@ the completion routes. To print the plan as JSON and exit, run
 ## llama-server command lines
 
 llama.go recognizes the option spellings and argument counts in the
-`llama-server` b13417 help output. Each option falls into one of four
+`llama-server` b13418 help output. Each option falls into one of four
 groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
@@ -410,7 +418,7 @@ groups that describe its startup behavior:
   `--kv-type`; K and V must match.
 - **No effect.** Options that only tune CPU placement, logging, the web UI or
   caches llama.go manages itself (for example `--flash-attn`, `--threads-batch`,
-  `--cont-batching`, `--log-file`). llama.go starts and prints one line per
+  `--log-file`). llama.go starts and prints one line per
   such option saying why it has no effect.
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--samplers` with the default order. Other values are refused.

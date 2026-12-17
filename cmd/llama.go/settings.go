@@ -86,6 +86,7 @@ type settings struct {
 	normalize                                 int
 	explicitNormalize                         bool
 	unifiedKV, cachePrompt                    bool
+	noContinuousBatching                      bool
 	speculative                               gpu.SpeculativeMode
 	ngram                                     gpu.NgramLookup
 	completion                                string // bash completion script for --completion-bash
@@ -252,6 +253,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.IntVar(&cfg.ctxCheckpoints, "ctx-checkpoints", 32, "maximum saved recurrent prompt checkpoints per slot, 0 to disable")
 	fs.IntVar(&cfg.checkpointMinStep, "checkpoint-min-step", 512, "minimum tokens between periodic recurrent checkpoints, 0 to allow every full page")
+	fs.BoolFunc("cont-batching", "process incoming prompts during generation (default enabled)", func(value string) error {
+		enabled, err := parseServerBool(value)
+		if err == nil {
+			cfg.noContinuousBatching = !enabled
+		}
+		return err
+	})
+	fs.BoolVar(&cfg.noContinuousBatching, "no-cont-batching", false, "defer prompts while generated tokens are ready to decode")
 	fs.BoolVar(&cfg.cachePrompt, "cache-prompt", true, "reuse matching prompt prefixes by default")
 	fs.BoolFunc("no-cache-prompt", "evaluate prompts from scratch by default", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -914,6 +923,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			}
 		}
 	}
+	delete(cfg.userSet, "no-cont-batching")
 	delete(cfg.userSet, "no-cache-prompt")
 	delete(cfg.userSet, "no-warmup")
 	delete(cfg.userSet, "no-slots")
@@ -1107,6 +1117,8 @@ var settingOptions = []settingOption{
 	{"cors-headers", "LLAMA_ARG_CORS_HEADERS", nil},
 	{"cors-credentials", "LLAMA_ARG_CORS_CREDENTIALS", nil},
 	{"no-cors-credentials", "", nil},
+	{"cont-batching", "LLAMA_ARG_CONT_BATCHING", []string{"cb"}},
+	{"no-cont-batching", "", []string{"nocb"}},
 	{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
 	{"ctx-checkpoints", "LLAMA_ARG_CTX_CHECKPOINTS", []string{"ctxcp", "swa-checkpoints"}},
 	{"checkpoint-min-step", "LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT", []string{"cms"}},
@@ -1200,4 +1212,14 @@ var settingOptions = []settingOption{
 	{"json-schema-file", "", []string{"jf"}},
 	{"cache-type-k", "LLAMA_ARG_CACHE_TYPE_K", []string{"ctk"}},
 	{"cache-type-v", "LLAMA_ARG_CACHE_TYPE_V", []string{"ctv"}},
+}
+
+func parseServerBool(value string) (bool, error) {
+	switch strings.ToLower(value) {
+	case "1", "true", "on", "yes", "enabled":
+		return true, nil
+	case "0", "false", "off", "no", "disabled":
+		return false, nil
+	}
+	return false, fmt.Errorf("invalid boolean %q", value)
 }

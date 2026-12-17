@@ -25,6 +25,9 @@ type BatchSchedulerConfig struct {
 	TokenBudget int
 	// PrefillBatch limits prompt-only iterations. Zero uses TokenBudget.
 	PrefillBatch int
+	// DisableContinuousBatching defers prompt rows while any stream can
+	// decode a generated token. The default allows mixed prompt and decode steps.
+	DisableContinuousBatching bool
 	// PrefillChunk limits prompt rows while decode is active. Zero uses 32.
 	PrefillChunk int
 	// MaxWaiting limits new submissions to the waiting queue. Zero uses 64.

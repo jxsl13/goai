@@ -281,7 +281,7 @@ func renderPreset(fs *flag.FlagSet, section iniSection) (presetOptions, error) {
 			out.model = true
 		}
 		if isBoolFlag(f) {
-			on, err := parsePresetBool(value)
+			on, err := parseServerBool(value)
 			if err != nil {
 				return out, fmt.Errorf("%s: %w", kv[0], err)
 			}
@@ -290,16 +290,6 @@ func renderPreset(fs *flag.FlagSet, section iniSection) (presetOptions, error) {
 		out.args = append(out.args, "--"+key+"="+value)
 	}
 	return out, nil
-}
-
-func parsePresetBool(value string) (bool, error) {
-	switch strings.ToLower(value) {
-	case "1", "true", "on", "yes", "enabled":
-		return true, nil
-	case "0", "false", "off", "no", "disabled":
-		return false, nil
-	}
-	return false, fmt.Errorf("invalid boolean %q", value)
 }
 
 // newModelRouter collects the models from the cache, --models-dir and

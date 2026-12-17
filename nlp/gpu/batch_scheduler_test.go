@@ -651,3 +651,31 @@ func TestDensePromptProjectionRows(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchDefersPromptsDuringDecode(t *testing.T) {
+	request := func(n int) *scheduledBatchRequest {
+		return &scheduledBatchRequest{history: make([]int, n), stream: &BatchStream{tokens: make(chan BatchToken, 2)}}
+	}
+	long, short, active, other := request(12), request(1), request(4), request(3)
+	active.pos, other.pos = 3, 2
+	active.lastToken, other.lastToken = time.Now(), time.Now()
+	running := []*scheduledBatchRequest{long, active, short, other}
+	for _, prefill := range []bool{false, true} {
+		step := batchIteration{deferPrompts: true}
+		step.build(running, 32, 32, 8, prefill, false, 64)
+		if !slices.Equal(step.ready, []*scheduledBatchRequest{active, other}) || len(step.prefill) != 0 || len(step.tokens) != 2 {
+			t.Fatalf("prefiller=%v: got %d ready, %d prompt groups", prefill, len(step.ready), len(step.prefill))
+		}
+	}
+	// A stalled reader and a two-token draft with one free slot cannot
+	// decode. Neither should prevent a pending prompt from making progress.
+	active.stream.tokens <- BatchToken{}
+	active.stream.tokens <- BatchToken{}
+	other.mtp, other.end = true, 16
+	other.stream.tokens <- BatchToken{}
+	step := batchIteration{deferPrompts: true}
+	step.build(running, 32, 32, 8, true, false, 64)
+	if !slices.Equal(step.ready, []*scheduledBatchRequest{short}) || !slices.Equal(step.prefill, []*scheduledBatchRequest{long}) {
+		t.Fatalf("stalled streams held up prompts: %d ready, %d prompt groups", len(step.ready), len(step.prefill))
+	}
+}

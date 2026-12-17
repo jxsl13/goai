@@ -139,3 +139,34 @@ func TestContextCheckpointLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestContinuousBatchingOptions(t *testing.T) {
+	for _, tc := range []struct {
+		args     []string
+		env      string
+		disabled bool
+	}{
+		{nil, "", false},
+		{nil, "0", true},
+		{nil, "disabled", true},
+		{nil, "off", true},
+		{nil, "enabled", false},
+		{nil, "on", false},
+		{[]string{"-cb"}, "false", false},
+		{[]string{"-nocb"}, "true", true},
+		{[]string{"--cont-batching", "--no-cont-batching"}, "", true},
+		{[]string{"--no-cont-batching", "--cont-batching"}, "", false},
+		{[]string{"--no-cont-batching=false"}, "0", false},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.args...), io.Discard, func(k string) (string, bool) {
+			return tc.env, k == "LLAMA_ARG_CONT_BATCHING" && tc.env != ""
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := plannedSchedulerConfig(cfg, Plan{})
+		if got.DisableContinuousBatching != tc.disabled || len(cfg.compatNotes) > 0 || cfg.userSet["cont-batching"] != (len(tc.args) > 0 || tc.env != "") {
+			t.Errorf("args %v env %q: disabled=%t notes=%v flags=%v", tc.args, tc.env, got.DisableContinuousBatching, cfg.compatNotes, cfg.userSet)
+		}
+	}
+}
