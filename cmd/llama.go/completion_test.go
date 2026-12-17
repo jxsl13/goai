@@ -13,7 +13,7 @@ import (
 // against llama-server's help: an option llama-server has must be spelled
 // as llama-server spells it, and refused options must not be offered.
 func TestBashCompletionSpellings(t *testing.T) {
-	help, err := os.ReadFile("testdata/llama-server-b13432-help.txt")
+	help, err := os.ReadFile("testdata/llama-server-b13433-help.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

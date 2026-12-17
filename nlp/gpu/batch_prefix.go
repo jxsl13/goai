@@ -130,35 +130,40 @@ type scheduledPrefixFork struct {
 }
 
 // A recurrent decoder cannot rewind to a branch once prefill passes it.
-// When admission leaves one request running, save the next queued prompt's
-// shared state without allocating a slot or changing admission order.
-func (s *BatchScheduler) planQueuedPrefix(r *scheduledBatchRequest) {
-	if r.queuedPrefix != 0 || !r.reusePrompt || r.mtp || r.pos >= r.promptLen-1 || r.preempted {
-		return
+// Save the best available branch for the queue head, even while other
+// slots are decoding. Compare each new prompt only once.
+func (s *BatchScheduler) planQueuedPrefix(running []*scheduledBatchRequest) {
+	var next, leader *scheduledBatchRequest
+	shared := 0
+	for _, r := range running {
+		if r.queuedPrefix != 0 || !r.reusePrompt || r.mtp || r.pos >= r.promptLen-1 || r.preempted {
+			continue
+		}
+		if next == nil {
+			s.mu.Lock()
+			if len(s.waiting) > 0 {
+				next = s.waiting[0]
+			}
+			s.mu.Unlock()
+			if next == nil {
+				return
+			}
+		}
+		r.queuedPrefix = -1
+		if !next.reusePrompt || next.mtp || next.preempted || !slices.Equal(r.lora, next.lora) {
+			continue
+		}
+		n := generation.SharedPrefix(r.history[:r.promptLen-1], next.history[:next.promptLen-1])
+		if n <= shared || n >= r.promptLen-1 || n < sharedPromptBlock || n != r.pos && n-r.pos < sharedPromptBlock {
+			continue
+		}
+		leader, shared = r, n
 	}
-	s.mu.Lock()
-	if len(s.waiting) == 0 {
-		s.mu.Unlock()
-		return
-	}
-	next := s.waiting[0]
-	s.mu.Unlock()
-	r.queuedPrefix = -1
-	if !next.reusePrompt || next.mtp || next.preempted || !slices.Equal(r.lora, next.lora) {
-		return
-	}
-	n := generation.SharedPrefix(r.history[:r.promptLen-1], next.history[:next.promptLen-1])
-	if n >= r.promptLen-1 {
-		return
-	}
-	switch {
-	case n-r.pos >= sharedPromptBlock:
-		r.queuedPrefix = n
-	case n == r.pos && n >= sharedPromptBlock:
-		// A restored branch may also serve the next request. The waiter
-		// can also arrive just as prefill reaches the branch.
-		r.queuedPrefix = n
-		r.rememberBlockPrefix(n, branchCheckpoint)
+	if leader != nil {
+		leader.queuedPrefix = shared
+		if shared == leader.pos {
+			leader.rememberBlockPrefix(shared, branchCheckpoint)
+		}
 	}
 }
 

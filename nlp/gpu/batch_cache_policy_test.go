@@ -279,7 +279,7 @@ func TestQueuedPrefixEligibility(t *testing.T) {
 			next.history[80] = 1
 			tc.change(next)
 			s := BatchScheduler{waiting: []*scheduledBatchRequest{next}}
-			s.planQueuedPrefix(leader)
+			s.planQueuedPrefix([]*scheduledBatchRequest{leader})
 			if leader.queuedPrefix > 0 {
 				t.Fatalf("unexpected split at %d", leader.queuedPrefix)
 			}
@@ -287,13 +287,36 @@ func TestQueuedPrefixEligibility(t *testing.T) {
 	}
 	leader, next := request(), request()
 	s := BatchScheduler{}
-	s.planQueuedPrefix(leader)
+	s.planQueuedPrefix([]*scheduledBatchRequest{leader})
 	leader.pos = 32
 	next.history[80] = 1
 	s.waiting = append(s.waiting, next)
-	s.planQueuedPrefix(leader)
+	s.planQueuedPrefix([]*scheduledBatchRequest{leader})
 	if leader.queuedPrefix != 80 {
 		t.Fatalf("late arrival should split at 80, got %d", leader.queuedPrefix)
+	}
+}
+
+func TestQueuedPrefixChoosesLongestEligibleLeader(t *testing.T) {
+	request := func(n int) *scheduledBatchRequest {
+		r := &scheduledBatchRequest{history: make([]int, 129), promptLen: 129, reusePrompt: true}
+		r.history[n] = 1
+		return r
+	}
+	next := request(128)
+	short, long, tie, decoding, other := request(64), request(96), request(96), request(112), request(120)
+	decoding.pos = 128
+	other.lora = []float32{1}
+	s := BatchScheduler{waiting: []*scheduledBatchRequest{next}}
+	running := []*scheduledBatchRequest{decoding, short, long, tie, other}
+	s.planQueuedPrefix(running)
+	if long.queuedPrefix != 96 {
+		t.Fatalf("queued boundary = %d, want 96", long.queuedPrefix)
+	}
+	for _, r := range []*scheduledBatchRequest{short, tie, decoding, other} {
+		if r.queuedPrefix > 0 {
+			t.Fatalf("extra split at %d", r.queuedPrefix)
+		}
 	}
 }
 

@@ -1642,7 +1642,7 @@ func TestMetalQueuedRecurrentPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
 		shared, limit, want int
-		cold, q8            bool
+		cold, q8, peer      bool
 	}{
 		{name: "full pages", shared: 64, want: 64},
 		{name: "partial page", shared: 76, want: 76},
@@ -1650,13 +1650,20 @@ func TestMetalQueuedRecurrentPrefix(t *testing.T) {
 		{name: "private only", shared: 76, limit: 1},
 		{name: "cold follower", shared: 76, cold: true},
 		{name: "short branch", shared: 17},
+		{name: "decode peer", shared: 64, want: 64, peer: true},
+		{name: "decode peer partial", shared: 76, want: 76, peer: true},
+		{name: "decode peer cold", shared: 76, peer: true, cold: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := []MetalBatchOption{WithMetalKVPoolTokens(256)}
 			if tc.q8 {
 				opts = append(opts, WithMetalKVQ8())
 			}
-			dec, err := NewBatchedMetalFromGGUF(raw, 1, 128, opts...)
+			slots := 1
+			if tc.peer {
+				slots++
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, slots, 128, opts...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1667,8 +1674,16 @@ func TestMetalQueuedRecurrentPrefix(t *testing.T) {
 				dec.Close()
 				t.Fatal(err)
 			}
-			// Queue both requests before starting the only available slot.
-			ctx := context.Background()
+			// Fill every slot before the follower reaches the queue head.
+			ctx := t.Context()
+			var peer *BatchStream
+			if tc.peer {
+				peer, err = s.Submit(ctx, BatchRequest{Prompt: []int{41}, MaxNew: 8})
+				if err != nil {
+					dec.Close()
+					t.Fatal(err)
+				}
+			}
 			ids := make([]int, 90)
 			for i := range ids {
 				ids[i] = 1 + i%29
@@ -1691,6 +1706,13 @@ func TestMetalQueuedRecurrentPrefix(t *testing.T) {
 				}
 				if _, err := stream.Next(ctx); err != io.EOF {
 					t.Fatalf("end of stream: %v", err)
+				}
+			}
+			if peer != nil {
+				for range 8 {
+					if _, err := peer.Next(ctx); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			if got := second.CachedPromptTokens(); got != tc.want {
