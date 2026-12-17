@@ -22,7 +22,16 @@ import (
 
 const calibrationVersion = 1
 
+type draftCalibrationKey struct {
+	Model      string
+	Q8         bool
+	MicroBatch int
+}
+
 type calibrationKey struct {
+	// The separate draft reserves memory before the target probe runs.
+	Draft *draftCalibrationKey `json:",omitempty"`
+
 	// Fit constraints determine which widths the probe can measure.
 	// An explicit zero margin differs from the automatic host reserve.
 	FitOff       bool   `json:",omitempty"`
@@ -113,19 +122,31 @@ func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host,
 		}
 		key.Revision += fmt.Sprintf("/%d/%d", meta.Size(), meta.ModTime().UnixNano())
 	}
-	if (cfg.modelSource.Repo != "" || cfg.modelSource.Docker != "") && len(cfg.shards) == 0 {
-		// A verified download covers only its own file, not extra shards.
+	if cfg.draftRaw != nil {
+		model, err := calibrationFingerprint(cfg.draftRaw, cfg.draft.path, cfg.draft.repo != "")
+		if err != nil {
+			return key, fmt.Errorf("draft fingerprint: %w", err)
+		}
+		key.Draft = &draftCalibrationKey{Model: model, Q8: cfg.draft.q8KV, MicroBatch: min(cfg.draft.microBatch, defaultPrefillRows)}
+	}
+	// A verified download covers only its own file, not extra shards.
+	verified := (cfg.modelSource.Repo != "" || cfg.modelSource.Docker != "") && len(cfg.shards) == 0
+	var err error
+	key.Model, err = calibrationFingerprint(raw, path, verified)
+	return key, err
+}
+
+func calibrationFingerprint(raw *gguf.RawFileHandle, path string, verified bool) (string, error) {
+	if verified {
 		if sum, ok := checkpoint.VerifiedFingerprint(path); ok {
-			key.Model = "sha256:" + sum
-			return key, nil
+			return "sha256:" + sum, nil
 		}
 	}
 	fingerprint, err := raw.Fingerprint()
 	if err != nil {
-		return key, err
+		return "", err
 	}
-	key.Model = "gguf:" + hex.EncodeToString(fingerprint[:])
-	return key, nil
+	return "gguf:" + hex.EncodeToString(fingerprint[:]), nil
 }
 
 func (key calibrationKey) file(cacheDir string) (string, error) {

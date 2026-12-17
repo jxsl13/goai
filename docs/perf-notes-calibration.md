@@ -5996,3 +5996,53 @@ Using the saved record, alternate twelve pairs of planning calls
 with calibration off and cached, reversing order each pair. With
 the model already open, median added time was 5.29 ms and the
 maximum was 11.20 ms. This measures startup overhead only.
+
+### Preserving target context with a separate draft (#1928)
+
+Compared with `c7564fcd3`, reserve the target's automatic minimum
+before extending the draft. The target continues decoding when the
+draft runs out of context. Test on a 19-core M2 Pro with Go 1.27.5.
+
+| GGUF | SHA-256 |
+| --- | --- |
+| Qwen3-8B-Q4_K_M | `d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785` |
+| Qwen3-4B-Instruct-2507-Q4_K_M | `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597` |
+
+For a controlled planning comparison, use these GGUF profiles with
+32 GiB physical RAM, a 24 GiB Metal budget, the default 3.2 GiB margin,
+F16 KV and `--fit-ctx 40960 --spec-type draft-simple`. Vary available
+host memory in 1 GiB steps. These are simulated budgets.
+
+| Available GiB | Parent target | Revised target | Revised draft |
+| ---: | ---: | ---: | ---: |
+| 15–16 | No fit | No fit | — |
+| 17 | No fit | 40960 | 5202 |
+| 18 | No fit | 40960 | 12484 |
+| 19 | No fit | 40960 | 19765 |
+| 20 | No fit | 40960 | 27047 |
+| 21 | No fit | 40960 | 34329 |
+| 22–24 | 40960 | 40960 | 40960 |
+
+Time only the draft reservation with a 15 GiB net budget and 512
+scratch rows. Take medians of five 250 ms runs. With `-c 8192`
+the full draft fit on the first try, reducing 59.73 µs to 4.77 µs
+and 1018 allocations to 87. With automatic context and the 40960
+minimum the search took 71.06 µs on the parent and 73.34 µs on the
+revised build. The parent reservation left too little for the target.
+
+On live hardware use `--calibrate off --fit-ctx 40960 --kv-type q8
+-ctkd q8_0 --spec-type draft-simple --spec-draft-p-min 0` with the
+4B draft. With 15.23 GiB available, the server selected 40960 target
+and 21664 draft tokens. A single completion with 40928 token IDs
+and 32 greedy outputs finished in 311.35 seconds. System pageouts
+and swapouts were unchanged. This tests target fallback beyond the
+draft context. The F16 pair did not fit 40960 in the live test.
+With a 32768 minimum and 15.20 GiB available the F16 pair served
+a five-token prompt and generated 32 tokens with a 424-token draft.
+
+For cache identity use `-c 8192 --calibrate only --calibrate-budget 6s`.
+The parent reused a Q8 draft measurement for F16 despite a change
+from 3.14 to 3.67 GiB reserved. The revised server measured F16
+and Q8 separately in 5.536 and 5.530 seconds. Switching from
+`-ctkd q8_0` to `--spec-draft-type-v q8_0` hit the Q8 cache.
+Removing the option hit the original F16 cache.

@@ -360,3 +360,44 @@ func TestCalibrationCacheKeyUsesEffectiveSettings(t *testing.T) {
 		t.Fatal("equivalent calibration budgets must share measurements")
 	}
 }
+
+func TestCalibrationTracksSeparateDraft(t *testing.T) {
+	root := t.TempDir()
+	open := func(name string, width int) *gguf.RawFileHandle {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := gguf.WriteFile(path, &gguf.File{Version: 3, Metadata: map[string]any{"general.architecture": "llama"}, Tensors: map[string]*tensor.Tensor{"w": tensor.New(tensor.F32, tensor.Shape{width})}}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := gguf.OpenRawModel(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { raw.Close() })
+		return raw
+	}
+	target := open("target.gguf", 3)
+	first := open("a.gguf", 2)
+	second := open("b.gguf", 4)
+	file := func(raw *gguf.RawFileHandle, rows int, q8 bool) string {
+		t.Helper()
+		cfg := settings{speculative: gpu.SpeculativeDraft, draftRaw: raw, draft: draftSettings{microBatch: rows, q8KV: q8}}
+		k, err := makeCalibrationKey(target, "", hwprobe.Host{}, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := k.file(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	keys := []string{file(first, 0, false), file(second, 0, false), file(first, 0, true), file(first, 64, false), file(first, 512, false)}
+	slices.Sort(keys)
+	if len(slices.Compact(keys)) != len(keys) {
+		t.Fatal("different draft reservations shared a calibration key")
+	}
+	if file(first, 512, false) != file(first, 2048, false) {
+		t.Fatal("equivalent capped draft batches changed identity")
+	}
+}

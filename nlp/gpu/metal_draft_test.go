@@ -31,14 +31,14 @@ func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
 		return mappedQuantFixture(t, meta, tensors, func(string) gguf.QuantType { return gguf.F16 })
 	}
 	targetRaw := open(2, 5)
-	generate := func(draftRaw *gguf.RawFileHandle, max int, pMin float32) ([]int, nlp.SpecStats) {
+	generate := func(draftRaw *gguf.RawFileHandle, draftContext, max int, pMin float32) ([]int, nlp.SpecStats) {
 		target, err := NewBatchedQuantMetalFromGGUF(targetRaw, 1, 128)
 		if err != nil {
 			t.Fatal(err)
 		}
 		cfg := BatchSchedulerConfig{Speculative: SpeculativeOff}
 		if draftRaw != nil {
-			draft, err := NewBatchedQuantMetalFromGGUF(draftRaw, 1, 128)
+			draft, err := NewBatchedQuantMetalFromGGUF(draftRaw, 1, draftContext)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,17 +66,18 @@ func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
 			out = append(out, token)
 		}
 	}
-	want, _ := generate(nil, 0, 0)
+	want, _ := generate(nil, 0, 0, 0)
 	for _, tc := range []struct {
-		name  string
-		draft *gguf.RawFileHandle
-		max   int
+		name         string
+		draft        *gguf.RawFileHandle
+		context, max int
 	}{
-		{"same model", targetRaw, 3},
-		{"same model, long drafts", targetRaw, 8},
-		{"unrelated model", open(1, 99), 4},
+		{"same model", targetRaw, 128, 3},
+		{"draft ends during generation", targetRaw, 16, 3},
+		{"same model, long drafts", targetRaw, 128, 8},
+		{"unrelated model", open(1, 99), 128, 4},
 	} {
-		got, stats := generate(tc.draft, tc.max, 0)
+		got, stats := generate(tc.draft, tc.context, tc.max, 0)
 		t.Logf("%s: %+v", tc.name, stats)
 		if !slices.Equal(got, want) {
 			t.Fatalf("%s: drafted output %v differs from %v", tc.name, got, want)
@@ -89,12 +90,12 @@ func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
 		}
 	}
 
-	got, stats := generate(targetRaw, 3, 0.01)
+	got, stats := generate(targetRaw, 128, 3, 0.01)
 	if !slices.Equal(got, want) || stats.Accepted == 0 {
 		t.Fatalf("probability gate: output %v stats %+v", got, stats)
 	}
 	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "0")
-	host, hostStats := generate(targetRaw, 3, 0.01)
+	host, hostStats := generate(targetRaw, 128, 3, 0.01)
 	if !slices.Equal(host, got) || hostStats.Proposed != stats.Proposed || hostStats.Accepted != stats.Accepted {
 		t.Fatalf("host and resident draft selection disagree: %+v %+v", hostStats, stats)
 	}
