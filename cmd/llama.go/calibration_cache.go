@@ -26,6 +26,7 @@ type calibrationKey struct {
 	// A shorter probe can leave wider decode points unmeasured, limiting
 	// admission even when a later launch has time for the full grid.
 	Budget                                         time.Duration
+	TokenBudget                                    int
 	VisionBytes                                    int64  `json:",omitempty"`
 	MetadataOverrides                              string `json:",omitempty"`
 	BatchLayout                                    string `json:",omitempty"`
@@ -41,7 +42,7 @@ type calibrationKey struct {
 
 func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host, cfg settings) (calibrationKey, error) {
 	key := calibrationKey{
-		Budget:      cfg.planning.calibrateBudget,
+		Budget: cfg.planning.calibrateBudget, TokenBudget: cfg.explicitTokenBudget(),
 		VisionBytes: cfg.planning.vision.fixed, Version: calibrationVersion, BatchLayout: cfg.batchLayout,
 		GPUName: host.GPUName, GPUCores: host.GPUCores, OSVersion: host.OSVersion,
 		OnBattery: host.OnBattery, LowPower: host.LowPower, Q8: cfg.planning.q8KV,

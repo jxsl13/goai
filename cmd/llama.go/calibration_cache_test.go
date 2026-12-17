@@ -328,6 +328,10 @@ func TestCalibrationCacheKeyUsesEffectiveBudget(t *testing.T) {
 		return file
 	}
 	normal := cachePath()
+	narrow := cachePath("-ub", "8")
+	if narrow == normal || narrow == cachePath("-ub", "16") || narrow != cachePath("-b", "8", "-ub", "16") {
+		t.Fatal("calibration identity must follow the effective token budget")
+	}
 	brief := cachePath("--calibrate-budget", "5s")
 	if normal == brief {
 		t.Fatal("abbreviated probe reused the default calibration key")

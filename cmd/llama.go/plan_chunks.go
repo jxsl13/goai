@@ -44,8 +44,16 @@ func incompletePrefillGrid(cal *gpu.Calibration, user settings) bool {
 	return true
 }
 
-func choosePromptChunk(cal *gpu.Calibration, policy AdmissionPolicy, slots, tokenBudget int) (int, string) {
-	limit := max(1, tokenBudget-slots)
+func mixedPromptLimit(tokenBudget, scratchRows, slots int) int {
+	// The scheduler subtracts ready decode rows from the token budget
+	// each step. Only a smaller scratch allocation needs a static reserve.
+	if scratchRows < tokenBudget {
+		return max(1, scratchRows-slots)
+	}
+	return max(1, tokenBudget-1)
+}
+
+func choosePromptChunk(cal *gpu.Calibration, policy AdmissionPolicy, slots, limit int) (int, string) {
 	fallback := min(defaultPromptChunk, limit)
 	stalls := make(map[int]time.Duration)
 	if cal != nil {

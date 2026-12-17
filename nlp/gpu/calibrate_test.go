@@ -67,7 +67,7 @@ func TestCalibrateRecoversDecodeCurve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grid := calibrationGrid(16, dec.Ctx(), 0)
+	grid := CalibrationConfig{Capacity: 16}.grid(dec.Ctx(), 0)
 	if dec.active != 0 || len(cal.Decode) != len(grid) || dec.calls != (len(grid)+1)*calibrationSteps || cal.Provisional {
 		t.Fatalf("unexpected calibration: %+v, %d calls, %d live sequences", cal, dec.calls, dec.active)
 	}
@@ -385,7 +385,7 @@ func TestCalibrationGridSharedPages(t *testing.T) {
 		{127, 4064, context, context},
 	} {
 		var got []int
-		for _, point := range calibrationGrid(16, context, tc.pages) {
+		for _, point := range (CalibrationConfig{Capacity: 16}).grid(context, tc.pages) {
 			if point.position > 512-calibrationMid {
 				got = append(got, point.position+calibrationSteps)
 			}
@@ -412,10 +412,43 @@ func TestCalibrationGridShortPointFitsSharedPages(t *testing.T) {
 		{4, 128, 128, 123},  // Per-request context is tighter.
 		{4, calibrationSteps, 4, calibrationMid},
 	} {
-		grid := calibrationGrid(tc.width, tc.context, tc.pages)
+		grid := CalibrationConfig{Capacity: tc.width}.grid(tc.context, tc.pages)
 		i := slices.IndexFunc(grid, func(p calibrationPoint) bool { return p.streams == tc.width })
 		if i < 0 || grid[i].kvTokens() != tc.width*tc.midpoint {
 			t.Errorf("%+v: unexpected grid %+v", tc, grid)
 		}
+	}
+}
+
+func TestCalibrationTokenBudget(t *testing.T) {
+	for _, limit := range []int{1, 2, 3, 8, 12, 16, 31, 63, 64, 256, 512} {
+		dec := &timedPromptDecoder{}
+		cal, err := calibrate(t.Context(), dec, CalibrationConfig{
+			Capacity: 64, TokenBudget: limit, Budget: time.Minute,
+		}, func() time.Time { return dec.now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		widest := 0
+		for _, point := range cal.Decode {
+			if !point.Estimated {
+				widest = max(widest, point.Streams)
+			}
+		}
+		if widest != min(64, limit) || len(cal.Decode) > 11 {
+			t.Errorf("limit %d: unexpected decode grid %+v", limit, cal.Decode)
+		}
+		if len(cal.Prompt) == 0 || cal.Prompt[0].Rows != min(256, limit) || cal.Prompt[0].Prefill == 0 {
+			t.Fatalf("limit %d: missing standalone probe: %+v", limit, cal.Prompt)
+		}
+		for _, point := range cal.Prompt {
+			if point.Rows+point.Active > limit {
+				t.Errorf("limit %d: oversized probe %+v", limit, point)
+			}
+		}
+	}
+	dec := &timedPromptDecoder{}
+	if _, err := Calibrate(t.Context(), dec, CalibrationConfig{Capacity: 1, TokenBudget: -1}); err == nil {
+		t.Fatal("negative token budget accepted")
 	}
 }

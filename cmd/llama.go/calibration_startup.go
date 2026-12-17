@@ -315,7 +315,7 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	}
 	throughput := 0.8 * peakMetalBandwidth(host)
 	measurements, err := gpu.Calibrate(ctx, dec, gpu.CalibrationConfig{
-		Capacity: probePlan.Capacity, Budget: cfg.planning.calibrateBudget,
+		Capacity: probePlan.Capacity, Budget: cfg.planning.calibrateBudget, TokenBudget: cfg.explicitTokenBudget(),
 		Tokens:         calibrationProbeTokens(prompt, model.RoutedDecode()),
 		InitialCost:    model.DecodeCost(nil, throughput, cfg.planning.q8KV),
 		GPUUtilization: sampleGPU, SpeculationPrompt: prompt, WeightCacheBudget: cacheBudget,
