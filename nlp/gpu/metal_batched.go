@@ -37,6 +37,7 @@ type batchedMetalDecoder struct {
 	checkpointBytes  int
 	prefixEpoch      uint64
 	slotSimilarity   *float32
+	slotOnly         bool
 	lookupCheckpoint growBuffer
 	lookupAccepted   []int
 	mtp              *metalBatchMTP
@@ -81,6 +82,9 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	for _, option := range options {
 		option(&config)
 	}
+	if config.slotOnly && config.disk != nil {
+		return nil, fmt.Errorf("nlp/gpu: slot-only prompt reuse cannot use a disk cache")
+	}
 	if v := config.slotSimilarity; v != nil && !(*v >= 0 && *v <= 1) {
 		return nil, fmt.Errorf("nlp/gpu: slot prompt similarity must be between 0 and 1")
 	}
@@ -114,7 +118,8 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
 	batch := &batchedMetalDecoder{model: d, cacheWeights: config.cacheWeights(maxSequences), slots: make([]*metalBatchSequence, maxSequences),
-		slotSimilarity: config.slotSimilarity, active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
+		slotSimilarity: config.slotSimilarity, slotOnly: config.slotOnly,
+		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
 	// Only mapped projections with a backend tile policy opt in.
 	// Keep dense mixed-step alignment separate from short Qwen prompts.

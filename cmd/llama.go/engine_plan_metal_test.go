@@ -135,7 +135,7 @@ func TestPlannedDecoderStoresQ8Pages(t *testing.T) {
 	}
 }
 
-func TestZeroCacheRAMContiguousSlot(t *testing.T) {
+func TestZeroCacheRAMSlot(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
@@ -148,9 +148,24 @@ func TestZeroCacheRAMContiguousSlot(t *testing.T) {
 		name  string
 		slots int
 		reuse bool
-	}{{"single", 1, true}, {"batched", 2, true}, {"disabled", 2, false}} {
+		paged bool
+	}{
+		{"single", 1, true, false},
+		{"batched", 2, true, false},
+		{"disabled", 2, false, false},
+		{"unified", 2, true, true},
+		{"unified-disabled", 2, false, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"-m", "fixture", "--no-kv-unified", "--cache-ram", "0", "--spec-type", "none"}
+			args := []string{"-m", "fixture", "--cache-ram", "0", "--spec-type", "none"}
+			if tc.paged {
+				if !(metal.Backend{}).PagedF16KVAvailable() {
+					t.Skip("requires paged Metal KV")
+				}
+				args = append(args, "--kv-unified")
+			} else {
+				args = append(args, "--no-kv-unified")
+			}
 			if !tc.reuse {
 				args = append(args, "--no-cache-prompt")
 			}
@@ -159,6 +174,9 @@ func TestZeroCacheRAMContiguousSlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			plan := Plan{Capacity: tc.slots, MaxContext: 32, TokenBudget: 32, PrefillChunk: 32, Speculation: gpu.SpeculativeOff}
+			if tc.paged {
+				plan.PoolBytes = 1 << 20
+			}
 			engine, err := openPlannedEngine(raw, cfg, startupPlan{Plan: plan, Host: planningHost(32)})
 			if err != nil {
 				t.Fatal(err)

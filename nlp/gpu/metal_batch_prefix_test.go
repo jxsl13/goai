@@ -2142,3 +2142,49 @@ func TestMetalReplayUnderSnapshotPressure(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalSlotOnlyCache(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const size = 128
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			raw := batchPrefixFixture(t, arch, size)
+			if dec, err := NewBatchedMetalFromGGUF(raw, 2, size, WithMetalKVPoolTokens(2*size), WithMetalSlotOnlyCache(), WithMetalKVDiskCache(t.TempDir(), -1, 32)); err == nil {
+				dec.Close()
+				t.Fatal("accepted disk persistence with slot-only caching")
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, size, WithMetalKVPoolTokens(2*size), WithMetalSlotOnlyCache())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			prompt := make([]int, 66)
+			input := make([]int32, 65)
+			for i := range input {
+				prompt[i] = 1 + i%19
+				input[i] = int32(prompt[i])
+			}
+			first := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{first}, [][]int32{input}); err != nil {
+				t.Fatal(err)
+			}
+			first.RememberPrompt(prompt[:65])
+			first.RememberConsumed(prompt[:65])
+			first.Release()
+			if len(b.paged.byHash) != 0 || b.checkpointBytes != 0 {
+				t.Fatal("allocated a separate prompt cache")
+			}
+			next := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+			if next.Len() != 65 {
+				t.Fatalf("reused %d tokens, want 65", next.Len())
+			}
+			next.Release()
+			if len(b.paged.free) != len(b.paged.refs) || b.paged.idle.Len() != 0 {
+				t.Fatal("retained detached pages")
+			}
+		})
+	}
+}

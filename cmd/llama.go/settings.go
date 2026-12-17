@@ -224,7 +224,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
 	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
-	fs.IntVar(&cfg.cacheRAMMiB, "cache-ram", 8192, "idle Metal prompt cache in MiB, 0 retains only fixed slot KV, -1 sets no additional limit")
+	fs.IntVar(&cfg.cacheRAMMiB, "cache-ram", 8192, "idle Metal prompt cache in MiB, 0 retains only slot KV, -1 sets no additional limit")
 	fs.StringVar(&cfg.cacheDisk, "cache-disk", "", "directory for prompt KV pages evicted from Metal, loaded back by later prompts and after a restart")
 	fs.IntVar(&cfg.cacheDiskMaxMiB, "cache-disk-max-size", -1, "most MiB in --cache-disk, oldest files removed first; -1 for no limit")
 	fs.IntVar(&cfg.cacheDiskMinTokens, "cache-disk-min-tokens", 1024, "minimum prompt tokens to store or reuse on disk")

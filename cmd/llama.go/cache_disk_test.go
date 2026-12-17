@@ -54,7 +54,7 @@ func TestCacheRAMSettings(t *testing.T) {
 		{nil, "", 8192 << 20},
 		{nil, "512", 512 << 20},
 		{[]string{"-cram", "64"}, "bad", 64 << 20},
-		{[]string{"--cache-ram=0"}, "128", -1},
+		{[]string{"--cache-ram=0"}, "128", 0},
 		{[]string{"--cache-ram=-1"}, "", 0},
 	} {
 		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, func(name string) (string, bool) {
@@ -63,7 +63,11 @@ func TestCacheRAMSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := plannedSchedulerConfig(cfg, Plan{PoolBytes: 64 << 20}).PromptCacheBytes
+		scheduler := plannedSchedulerConfig(cfg, Plan{PoolBytes: 64 << 20})
+		if (scheduler.MaxCheckpoints == -1) != (cfg.cacheRAMMiB == 0) {
+			t.Fatalf("cache-ram %d: checkpoint limit %d", cfg.cacheRAMMiB, scheduler.MaxCheckpoints)
+		}
+		got := scheduler.PromptCacheBytes
 		if got != tc.want || len(cfg.compatNotes) > 0 || cfg.userSet["cache-ram"] != (tc.env != "" || len(tc.args) > 0) {
 			t.Errorf("args %v env %q: budget %d, notes %v, flags %v", tc.args, tc.env, got, cfg.compatNotes, cfg.userSet)
 		}
