@@ -531,6 +531,12 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		add(r, n)
 		remaining -= n
 		b.nextPrefill = j + 1
+		// Let the next mixed step finish a short remainder instead of
+		// rotating past it. Reserve the sampling token as usual.
+		left := len(r.history) - r.pos - n - 1
+		if remaining == 0 && len(b.ready) > 0 && b.mixed != nil && b.checkpointSpacing == 0 && left > 0 && left <= n/8 {
+			b.nextPrefill = j
+		}
 	}
 }
 

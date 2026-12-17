@@ -577,3 +577,59 @@ func TestDenseMetalMixedPromptRows(t *testing.T) {
 		t.Fatalf("unexpected mixed batch: ready=%d prompts=%d groups=%v", len(step.ready), len(step.prefill), step.groups)
 	}
 }
+
+func TestDensePromptSamplingBoundaries(t *testing.T) {
+	d := &batchedMetalDecoder{model: &Decoder{}, denseTile: 64}
+	for _, rows := range []int{2, 8, 9, 16, 17, 32, 33, 48, 49, 64, 65, 112, 113, 114, 127, 128, 129} {
+		want := rows < 128 && rows%8 != 1
+		if d.predictPrompt(rows, false) != want || d.predictPrompt(rows, true) {
+			t.Errorf("unexpected dense prefill policy at %d rows", rows)
+		}
+		d.cacheWeights = true
+		if d.predictPrompt(rows, false) {
+			t.Errorf("cached projection changed at %d rows", rows)
+		}
+		d.cacheWeights = false
+	}
+}
+
+func TestMixedPrefillRotation(t *testing.T) {
+	request := func(pending int) *scheduledBatchRequest {
+		return &scheduledBatchRequest{history: make([]int, pending+1), stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+	}
+	for _, tc := range []struct {
+		name       string
+		remaining  int
+		checkpoint int
+		finish     bool
+	}{
+		{"complete", 0, 0, false},
+		{"short", 2, 0, true},
+		{"boundary", 4, 0, true},
+		{"long", 5, 0, false},
+		{"recurrent", 2, 64, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, next := request(32+tc.remaining), request(100)
+			running := []*scheduledBatchRequest{request(0), first, next}
+			step := batchIteration{mixed: &batchedMetalDecoder{model: &Decoder{}}, checkpointSpacing: tc.checkpoint}
+			step.build(running, 64, 64, 32, true, false, 512)
+			if len(step.prefill) != 1 || step.prefill[0] != first || len(step.groups[1]) != 32 {
+				t.Fatal("wrong first prompt batch")
+			}
+			step.advancePrefill(1)
+			step.build(running, 64, 64, 32, true, false, 512)
+			if tc.finish {
+				if !slices.Equal(step.prefill, []*scheduledBatchRequest{first, next}) || len(step.groups[1]) != tc.remaining || len(step.groups[2]) != 32-tc.remaining {
+					t.Fatal("did not share the next step with the waiting prompt")
+				}
+				step.advancePrefill(1)
+				if first.pos != len(first.history)-1 {
+					t.Fatal("sampling token was consumed")
+				}
+			} else if len(step.prefill) != 1 || step.prefill[0] != next {
+				t.Fatal("did not rotate to the next prompt")
+			}
+		})
+	}
+}

@@ -6722,3 +6722,42 @@ five bursts per process. All 80 responses matched by client. Throughput
 rose from 321.06 to 353.97 tokens/s and median first text fell from
 294.35 to 217.01 ms. The longest gap between nonempty text chunks
 increased from 23.85 to 57.09 ms.
+
+### Finishing short prompt remainders during decode (#1928)
+
+Compared with `34891d02a`, if a mixed step exhausts its prompt budget
+and the last prompt has at most one eighth of its just-processed rows
+left before sampling, start the next pass with that remainder. Keep
+the previous rotation for longer remainders and checkpointed batches.
+This lets another prompt use the rest of the same pass. For uncached
+mapped dense Llama on M2 Pro, include the sampling row in a lone
+greedy prefill below 128 rows if it fits the last eight-row tile.
+Keep the separate draft model on its original schedule.
+
+Repeat the preceding four-slot TinyLlama Q4_K_M copy benchmark on
+M2 Pro, Go 1.27.5, with calibration and prompt reuse disabled and
+`--spec-type ngram-simple`. Run llama-server b13418 (`b06819177`),
+revised, parent and then reverse order. Time seven bursts per process
+after warmup. Each response has 114 input and 64 output tokens.
+
+| Server | 1 client tok/s | Median first text ms | 4 clients tok/s | Median first text ms |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | 558.64 | 64.71 | 675.02 | 247.81 |
+| Revised | 571.19 | 61.60 | 670.59 | 219.43 |
+| llama-server | 479.51 | 66.56 | 669.39 | 214.99 |
+
+All 210 responses matched. The revised four-client median first text
+fell 11.5% at a cost of 0.66% aggregate throughput. The difference
+in throughput from llama-server was under 0.2%. With eight slots,
+16384 shared KV tokens and eight clients, ten bursts per build gave
+453.49 → 351.61 ms median first text and 692.82 → 689.44 tokens/s.
+The slowest first text increased from 475.45 to 491.52 ms. All 240
+responses across four and eight clients in that sweep matched.
+
+The preceding four-client varied-prompt control gave 223.69 → 214.48 ms
+median first text and 354.43 → 356.94 tokens/s. All 80 responses
+matched by client. On TinyLlama and Llama 3.2 3B Instruct Q4_K_M,
+compare full prefill with a separate final decode for lengths 2–127
+excluding one above a multiple of eight. For length N use IDs
+1 + ((53j + 71N) % 13000) from j = 0. All 222 greedy picks and the
+next picks after feeding ID 5 matched across the two paths.
