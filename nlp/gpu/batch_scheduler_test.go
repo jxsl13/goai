@@ -551,9 +551,11 @@ func TestQueuedCheckpointReservation(t *testing.T) {
 	}
 }
 
-func TestCachedMetalMixedPromptRows(t *testing.T) {
-	dec := &batchedMetalDecoder{model: &Decoder{}, cachedTile: 64}
+func TestDenseMetalMixedPromptRows(t *testing.T) {
+	dec := &batchedMetalDecoder{model: &Decoder{}, denseTile: 64}
 	for _, tc := range []struct{ active, limit, pending, want int }{
+		{1, 32, 113, 31}, {4, 32, 113, 28}, {5, 32, 113, 32}, {1, 32, 32, 32},
+		{1, 112, 113, 111}, {3, 112, 109, 109}, {3, 112, 110, 112}, {3, 111, 113, 111},
 		{1, 256, 113, 255}, {16, 256, 113, 240}, {32, 256, 1024, 224},
 		{1, 256, 256, 256}, {16, 256, 241, 256}, {32, 256, 224, 224},
 		{33, 256, 113, 256}, {1, 31, 512, 31}, {1, 255, 512, 255}, {0, 256, 512, 256},

@@ -490,7 +490,7 @@ func TestMetalRecurrentGreedyPrefill(t *testing.T) {
 	}
 }
 
-func TestMetalCachedMixedPromptAlignment(t *testing.T) {
+func TestMetalDenseMixedPromptAlignment(t *testing.T) {
 	raw := schedulerFixture(t)
 	if metal.DeviceName() != "Apple M2 Pro" || raw.Tensors["blk.0.ffn_gate.weight"].GGType != uint32(gguf.Q4_K) {
 		t.Skip("requires mapped Q4_K on M2 Pro")
@@ -503,10 +503,7 @@ func TestMetalCachedMixedPromptAlignment(t *testing.T) {
 		b := d.(*batchedMetalDecoder)
 		rows := b.mixedPromptRows(3, 256, 512)
 		d.Close()
-		want := 256
-		if cached {
-			want -= 3
-		}
+		want := 253
 		if rows != want {
 			t.Fatalf("weight cache %t: got %d mixed prompt rows, want %d", cached, rows, want)
 		}

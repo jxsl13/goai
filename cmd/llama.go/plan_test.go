@@ -439,3 +439,40 @@ func TestAutomaticMicroBatchHonorsBatchLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestDensePromptFallback(t *testing.T) {
+	policy := AdmissionPolicy{StallBudget: 200 * time.Millisecond, cost: gpu.FitDecodeCost(nil, 4e6, 100)}
+	for _, tc := range []struct{ slots, context, limit, want int }{
+		{4, 2048, 512, 112}, {8, 2048, 112, 112}, {4, 2048, 111, 32},
+		{4, 64, 512, 32}, {4, 2048, 15, 15}, {128, 2048, 512, 32},
+	} {
+		got, reason := densePromptFallback(policy, tc.slots, tc.context, tc.limit)
+		if got != tc.want || reason == "" {
+			t.Errorf("%+v: %d rows, %s", tc, got, reason)
+		}
+	}
+	policy.StallBudget = 100 * time.Millisecond
+	if got, _ := densePromptFallback(policy, 4, 2048, 512); got != defaultPromptChunk {
+		t.Fatalf("tight stall budget allowed %d rows", got)
+	}
+}
+
+func TestPlanPreservesMeasuredMixedRows(t *testing.T) {
+	model := plannerFixture(t)
+	model.TrainedContext = 2048
+	cfg := settings{parallel: 4, batchSize: 512, planning: plannerSettings{denseTiles: true, calibrate: calibrationOff}}
+	check := func(cal *gpu.Calibration, want int) {
+		t.Helper()
+		plan, err := MakePlan(planningHost(32), model, cal, cfg)
+		if err != nil || plan.PromptChunk != want {
+			t.Fatalf("want %d rows, plan %+v, error %v", want, plan, err)
+		}
+	}
+	check(nil, 112)
+	check(&gpu.Calibration{Prompt: []gpu.PromptTiming{{Rows: 48, Active: 1, Mixed: 100 * time.Millisecond}}}, 48)
+	cfg.planning.calibrate = calibrationAuto
+	check(nil, defaultPromptChunk)
+	cfg.planning.calibrate = calibrationOff
+	cfg.planning.denseTiles = false
+	check(nil, defaultPromptChunk)
+}

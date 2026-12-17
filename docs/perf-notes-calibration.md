@@ -6674,3 +6674,51 @@ text in milliseconds over individual requests.
 
 All 150 responses matched. GoAI led at one client. The four-client
 comparison still favors llama-server.
+
+### Mixed prompt scheduling for dense Llama on M2 Pro (#1928)
+
+Compared with `62adf4c16`, include active decode rows in the alignment
+of mapped dense Llama batches even without an expanded weight cache.
+Use 16-row alignment for short mixed batches. Keep at least seven
+eighths of the prompt allowance and avoid splitting the longest prompt
+when it would otherwise finish in this step.
+
+With calibration disabled, a paged Q4_K Llama with a wide gate can
+use 112 rows when the scratch, context and stall limits permit it.
+Budget one estimated decode step per eight-row tile with all other
+slots active at the reference context. Reserve half the stall budget
+for other work. Fourteen tiles are the last even count below the
+128-row expansion crossover. In an exploratory four-client sweep
+with one active decode, 63, 95, 111, 127, 191, 255 and 383 prompt rows
+gave 657, 655, 690, 605, 638, 672 and 643 tokens/s respectively.
+The final change leaves the Metal kernels unchanged.
+
+Repeat the preceding TinyLlama Q4_K_M copy test on M2 Pro with
+Go 1.27.5, 114 input IDs, 64 greedy streamed outputs, four slots,
+8192 shared KV tokens, disabled prompt reuse, `ngram-simple` and
+`--calibrate off` on GoAI. Compare with llama-server b13418
+(`b06819177`, macOS arm64). Start llama-server, revised and parent,
+then reverse order. After one warmup, measure seven bursts per client
+count per process. Report median aggregate output tokens/s across
+14 bursts and median time to first nonempty text across requests.
+
+| Server | 1 client tok/s | First text ms | 4 clients tok/s | First text ms |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | 556.80 | 65.15 | 563.70 | 300.75 |
+| Revised | 557.41 | 64.97 | 675.67 | 247.88 |
+| llama-server | 479.12 | 66.62 | 670.48 | 214.96 |
+
+All 210 responses matched. The four-client throughput difference
+against llama-server is under 1%. Its first text still arrived sooner.
+With forced calibration, both GoAI plans selected 256 mixed prompt
+rows. One process per build measured 627.86 and 655.91 tokens/s over
+five four-client bursts, respectively. The revised calibration was
+provisional. All 40 responses matched.
+
+For a separate control, use four prompts with lengths 96 + 9i and
+IDs 1000 + (937i + 71j) % 13000 for client i and position j, both
+zero-based. Ignore EOS and run parent, revised, revised, parent with
+five bursts per process. All 80 responses matched by client. Throughput
+rose from 321.06 to 353.97 tokens/s and median first text fell from
+294.35 to 217.01 ms. The longest gap between nonempty text chunks
+increased from 23.85 to 57.09 ms.

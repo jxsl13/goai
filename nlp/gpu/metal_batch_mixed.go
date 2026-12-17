@@ -12,10 +12,15 @@ const qwenMixedRows = 32
 // prompts, only trade extra iterations for a cheaper shared projection
 // at widths where this improves throughput.
 func (b *batchedMetalDecoder) mixedPromptRows(decodeRows, limit, pending int) int {
-	// Cached dense projections can reuse expanded weights on complete
-	// tiles. Count the decode rows in the tile, keeping at least seven
-	// eighths of the prompt budget and avoiding a separate final pass.
-	if tile := b.cachedTile; tile > 0 && limit <= metalBatchTile && limit%tile == 0 && decodeRows > 0 && decodeRows < tile && decodeRows <= limit/8 {
+	// Dense batches can use complete projection tiles when the active
+	// decodes count toward the tile. Short batches use pairs of eight
+	// rows. Keep at least seven eighths of the prompt allowance and
+	// avoid splitting a prompt that would otherwise finish this pass.
+	tile := b.denseTile
+	if tile > 0 && limit >= 32 && limit < 2*tile {
+		tile = 16
+	}
+	if tile > 0 && limit <= metalBatchTile && limit%tile == 0 && decodeRows > 0 && decodeRows < tile && decodeRows <= limit/8 {
 		aligned := limit - decodeRows
 		if pending <= aligned || pending > limit {
 			return aligned
