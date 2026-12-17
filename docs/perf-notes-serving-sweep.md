@@ -486,3 +486,26 @@ KV or disabling prompt reuse each yielded 0/0/0. These three controls
 used one process each. All 180 one-token responses including warmups
 matched across the corresponding prompts. The results cover contiguous
 slot reuse and leave shared-pool eviction unchanged.
+
+## Small positive RAM limits on fixed Metal slots (#1877)
+
+Repeat the preceding M2 Pro Qwen3-4B-Instruct-2507 Q4_K_M test with
+Go 1.27.5 and `--cache-ram 1` on all servers. At `b7545deab`, raising
+the limit from zero to one MiB discarded every fixed prefix. The
+budget charged KV that the decoder could never return to the allocator.
+The revised scheduler charges extra recurrent snapshots on fixed slots
+and leaves the shared-page accounting unchanged.
+
+| Server | -sps | Cached tokens A/B/A | B ms | Returning A ms | Total ms |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Parent | 0.49 | 0/0/0 | 449.39 | 449.78 | 1346.63 |
+| Revised | 0.49 | 0/128/128 | 221.77 | 221.91 | 893.01 |
+| llama-server b13418 | 0.49 | 0/128/128 | 230.06 | 229.05 | 891.30 |
+| Parent | 0.50 | 0/0/0 | 449.49 | 449.88 | 1348.65 |
+| Revised | 0.50 | 0/0/255 | 447.37 | 20.18 | 916.60 |
+| llama-server b13418 | 0.50 | 0/0/255 | 431.96 | 20.40 | 884.09 |
+
+All 180 responses including warmups and controls matched the corresponding
+one-token outputs. At 0.49 a single contiguous slot reused 0/128/128
+tokens. The unified pool and prompt-disabled controls each reused zero.
+One 32-token page at 144 KiB per token exceeds this shared-pool budget.

@@ -44,9 +44,9 @@ type BatchSchedulerConfig struct {
 	// Zero uses only the decoder's shared memory budget. -1 disables
 	// prompt snapshots without affecting context shifts or live forks.
 	MaxCheckpoints int
-	// PromptCacheBytes caps idle Metal KV and saved recurrent states.
-	// Zero uses the decoder's existing limits. -1 drops idle cache data.
-	// Active requests still use the configured KV pool.
+	// PromptCacheBytes caps idle shared Metal KV pages and saved recurrent
+	// snapshots. Positive limits exclude KV permanently reserved by fixed
+	// slots. Zero uses the decoder's limits. -1 drops all idle prefixes.
 	PromptCacheBytes int64
 	// Speculative controls prompt lookup for greedy requests on supporting decoders.
 	Speculative SpeculativeMode
