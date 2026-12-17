@@ -7239,3 +7239,39 @@ selection and once with temperature 0.8, top-k 40 and seed 1234.
 All 56 paired texts and cache counts matched. These tests cover
 specific prompts and seeds. They do not establish bitwise equality
 of logits computed by different matrix kernels.
+
+### Sampling short recurrent prompts without a replay checkpoint (#1928)
+
+Compared with `b46b9e4de`, a paged Qwen3.5 prompt that fits a single
+Metal tile can pass the last row directly to the sampler. Record the
+rows as a single scan in their physical slot. A reusable prompt still
+needs the recurrent state before its last token, so keep the separate
+decode when checkpoints are enabled. Resumed scans, MTP and drafts
+also retain their previous schedules.
+
+On the 19-core M2 Pro with Go 1.27.5, use Qwen3.5-2B and 9B Q4_K_M
+with the hashes listed above. Use two slots, 4096 context, unified
+KV, no projector, speculation or calibration, and one greedy output
+with `ignore_eos=true` and `cache_prompt=false`. Compare with
+llama-server b13435 (0c93da0d7) using all layers on Metal and flash
+attention enabled. Warm up with IDs 1000 through 1031. Use the
+preceding suffix formula without the 128-token prefix and add width
+49 after 48. Discard the first of four sweeps per process. Report
+median request times across 84 requests per cell (two processes).
+
+| Model | Parent ms | Revised ms | llama-server ms |
+| --- | ---: | ---: | ---: |
+| 2B | 38.08 | 33.97 | 60.30 |
+| 9B | 128.06 | 112.88 | 208.52 |
+
+At 32 tokens, 9B dropped from 128.29 to 101.46 ms. The excluded
+33-row case took 127.91 and 127.81 ms. All GoAI texts matched the
+parent. llama-server differed on two 2B prompts per process, one
+at 49 rows during warmup and one at 64 rows in the next sweep.
+Its median on the remaining 82 timed 2B requests was 60.27 ms.
+All 9B texts matched across servers.
+
+For each GoAI build and model, repeat the warmup and first sweep
+with 16 outputs, first greedy and then with temperature 0.8, top-k
+40 and seed 1234. All 60 paired responses matched on text and cache
+counts. These timings do not measure checkpoint-enabled chat.
