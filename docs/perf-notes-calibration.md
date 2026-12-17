@@ -5300,3 +5300,89 @@ parent texts. The second parent run matched 63.
 The prompt speedup did not improve this decode-heavy trace. Automatic
 throughput fell 0.24% relative to the parent mean and reached 91.95%
 of fixed 64, below the 95% goal. Fixed 64 exceeded 100 ms median ITL.
+
+### Compact Q5_K projections and finite Qwen3.5 gates on M2 Pro (#1928)
+
+Compared with `9648d05e1`, Q5_K projections now group four consecutive
+input tiles per vector through 64 rows. Previously, a 56-row batch
+loaded the activations separately even though a 64-row batch paired
+them. The packer now selects the layout independently of the prompt
+length, so the Q4_K and Q6_K paths can keep their 32-row slices.
+All 317 output hashes matched the parent for 4,096-square projections
+at 2–128 rows for Q4_K and Q6_K and 2–64 rows for Q5_K.
+
+Use Go 1.27.5, the 19-core M2 Pro and Qwen3.5-9B-Q4_K_M with SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`.
+In one process grow the active width through 16, 32, 40, 48, 56 and 64.
+Use a fresh set of sequences at each width with 512 context tokens per
+slot and an 8,192-token shared pool. Give sequence i four input IDs
+`1 + (13*j + 11*i) % 1024` starting at j = 0. Start greedy decoding
+with ID `130 + i`, warm up four steps, time 16 steps, and read the
+next full logits.
+
+**Correctness.** Two of three parent runs at 48 streams returned all
+zero IDs and NaN logits. A diagnostic replay found finite values after
+prefill and nonfinite values in the first recurrent layer after one
+decode. Using the direct 4,096-to-64 Q8_0 gate through 64 rows fixed
+that reproduction. A shorter replay with one decode before reading
+logits also exposed nonfinite results at 56 streams. Extending the
+gate through 256 rows alone still failed the longer replay. Clearing
+the active half output before each uncached Q5_K MPS product at 65–256
+rows fixed the observed failures. The underlying MPS cause is unknown.
+
+Three short and three full revised sweeps produced finite logits at
+all six widths. Every full sweep matched a finite parent hash of the
+generated IDs and final float32 logits. Set `GOAI_TEST_PAGED_QWEN_GGUF`
+to this checkpoint to run `TestQwen35DecodeBatchGrowth`.
+
+| Active streams | Parent tokens/s | Revised tokens/s |
+| ---: | ---: | ---: |
+| 16 | 222.53 | 222.86 |
+| 32 | 247.75 | 250.69 |
+| 40 | 205.48 | 219.72 |
+| 48 | 216.33 | 226.25 |
+| 56 | 201.34 | 230.52 |
+| 64 | 244.47 | 252.14 |
+
+Use the median across three processes per build, excluding the two
+invalid 48-stream parent runs. That row has only one valid parent
+measurement. These are isolated decode rates, excluding prefill,
+queueing and HTTP work.
+
+For HTTP latency, run one slot with 2,048 context tokens, no media,
+one greedy output, EOS ignored and prompt caching disabled. Disable
+GoAI speculation and calibration. Use the macOS arm64 release of
+[llama-server b13408](https://github.com/ggml-org/llama.cpp/releases/tag/b13408)
+(`7dcd1aff8`) with all layers on GPU and flash attention enabled. Run
+parent, revised, llama-server, revised and parent. Send six passes
+over the listed lengths to `/v1/completions`. Use input IDs
+`1000 + (13*j + 73*pass + 29*length) % 8192` with zero-based indices.
+Exclude the first pass of each process. Report median milliseconds to
+the complete response, ten requests per length for each GoAI build and
+five for llama-server.
+
+| Input tokens | Parent | Revised | llama-server |
+| ---: | ---: | ---: | ---: |
+| 33 | 132.53 | 131.46 | 210.02 |
+| 40 | 186.01 | 173.45 | 303.64 |
+| 48 | 203.55 | 193.07 | 305.90 |
+| 49 | 203.71 | 193.15 | 306.75 |
+| 50 | 235.64 | 199.62 | 306.01 |
+| 56 | 254.45 | 218.46 | 307.78 |
+| 57 | 254.62 | 218.28 | 307.81 |
+| 64 | 230.06 | 220.49 | 311.31 |
+
+Including warmup, all 96 revised responses matched the first parent
+process. The second parent matched 48 of 48, and llama-server matched
+46 of 48. Both the prompt length and single output token were checked
+for every response.
+
+Repeat the preceding 64-client short trace with Transformers 5.27.1
+and fresh calibration. Parent and revised automatic serving both
+chose 16 slots and reused 6,767 tokens. They reached 205.11 and
+205.36 output tokens/s with median per-stream ITL of 73.09 and
+73.05 ms. Revised fixed 64 reached 227.10 tokens/s at 255.43 ms.
+All requests completed at the expected lengths. Revised automatic
+and fixed 64 matched 63 and 57 of the 64 parent texts respectively.
+Automatic serving retained 90.4% of fixed throughput in this run.
+The wider projection gains do not resolve the 95% admission target.

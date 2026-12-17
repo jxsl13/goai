@@ -427,6 +427,24 @@ func TestQwen35PrefillReusedSlot(t *testing.T) {
 // A previously used decoder produced nonfinite scores on the 2B Q4_K_M
 // checkpoint when the packed batch grew from 32 to 128 rows.
 func TestQwen35PrefillBatchGrowth(t *testing.T) {
+	run := qwen35GrowthProbe(t, 16, false)
+	run(1, 32)
+	run(4, 8)
+	run(16, 2)
+	run(16, 8)
+}
+
+// Reusing the decoder across these prompt and decode widths produced
+// nonfinite Qwen3.5-9B logits at 48 and 56 slots on M2 Pro.
+func TestQwen35DecodeBatchGrowth(t *testing.T) {
+	run := qwen35GrowthProbe(t, 64, true)
+	for _, slots := range []int{16, 32, 40, 48, 56, 64} {
+		run(slots, 4)
+	}
+}
+
+func qwen35GrowthProbe(t *testing.T, slots int, decode bool) func(int, int) {
+	t.Helper()
 	path := os.Getenv("GOAI_TEST_PAGED_QWEN_GGUF")
 	if path == "" {
 		t.Skip("set GOAI_TEST_PAGED_QWEN_GGUF to a Qwen3.5 checkpoint")
@@ -438,13 +456,13 @@ func TestQwen35PrefillBatchGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer raw.Close()
-	d, err := NewBatchedMetalFromGGUF(raw, 16, 512, WithMetalKVPoolTokens(8192))
+	t.Cleanup(func() { raw.Close() })
+	d, err := NewBatchedMetalFromGGUF(raw, slots, 512, WithMetalKVPoolTokens(8192))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
-	run := func(n, rows int) {
+	t.Cleanup(func() { d.Close() })
+	return func(n, rows int) {
 		t.Helper()
 		seqs := make([]gpudecode.BatchSequence, n)
 		prompts := make([][]int32, n)
@@ -455,17 +473,31 @@ func TestQwen35PrefillBatchGrowth(t *testing.T) {
 				t.Fatal("missing slot")
 			}
 			defer seq.Release()
-			seqs[n-1-i] = seq
+			if decode {
+				seqs[i] = seq
+			} else {
+				seqs[n-1-i] = seq
+			}
 			prompts[i] = make([]int32, rows)
 			for j := range rows {
 				prompts[i][j] = int32(1 + (j*13+i*11)%1024)
 			}
 			input[i] = int32(130 + i)
 		}
-		for range 2 {
-			if err := cacheBatchPrompts(d.(gpudecode.BatchedLlamaPrefiller), seqs, prompts); err != nil {
-				t.Fatal(err)
+		prefiller := d.(gpudecode.BatchedLlamaPrefiller)
+		if err := cacheBatchPrompts(prefiller, seqs, prompts); err != nil {
+			t.Fatal(err)
+		}
+		if decode {
+			for range 20 {
+				next, err := d.Decode(seqs, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				copy(input, next)
 			}
+		} else if err := cacheBatchPrompts(prefiller, seqs, prompts); err != nil {
+			t.Fatal(err)
 		}
 		out, err := d.Logits(seqs, input)
 		if err != nil {
@@ -482,10 +514,6 @@ func TestQwen35PrefillBatchGrowth(t *testing.T) {
 			}
 		}
 	}
-	run(1, 32)
-	run(4, 8)
-	run(16, 2)
-	run(16, 8)
 }
 
 func TestMetalBatchLogitsLifetime(t *testing.T) {
