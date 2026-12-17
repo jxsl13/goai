@@ -5569,3 +5569,40 @@ with 16 slots. A separate fresh control used 22,528 shared tokens and
 9,216 per slot. Both builds chose 16 slots, 256 standalone prefill
 rows and 31 mixed prompt rows. Calibration took 18.65 seconds on the
 parent and 18.63 seconds on the revised build.
+
+### Separating calibration budgets in the cache (#1928)
+
+At `0b5064c5a`, a clean probe with `--calibrate-budget 5s` measured
+through four streams on Qwen3.5-9B. Both subsequent default-budget
+starts reused those measurements and selected four slots. Starting
+with an empty cache at the default budget selected 16. A separate
+3.5-second trial was provisional and correctly left no cache entry.
+
+The cache key now includes the parsed duration. In a fresh cache,
+run `--calibrate only` with `5s`, `5000ms`, the default, `20s`,
+the default again and `5s`. The two fresh probes took 4.41 and
+17.52 seconds. The second launch reused the short probe, both later
+20-second launches reused the 16-slot plan, and returning to five
+seconds restored the four-slot plan. Each distinct budget pays its
+own first-start cost and keeps separate live observations.
+
+Repeat the preceding 16-client short trace with the same 8,192-token
+pool, 4,096 tokens per slot, 256-row GoAI microbatch and 2 GiB fit
+target. Use the same Qwen3.5-9B-Q4_K_M checkpoint, M2 Pro, Go 1.27.5,
+Transformers 5.27.1 and macOS arm64 llama-server b13409. Start both
+automatic builds with the default budget after the short and default
+probe sequence above. Report serving time separately from calibration.
+
+| Server | Slots | Output tokens/s | Median stream ITL (ms) | Median first token (s) | Parent texts matched |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent automatic | 4 | 83.37 | 46.19 | 85.64 | 64 |
+| Revised automatic | 16 | 204.42 | 73.01 | 21.43 | 57 |
+| llama-server | 16 | 103.06 | 126.40 | 46.63 | 11 |
+| Revised fixed 16 | 16 | 204.61 | 73.08 | 21.22 | 56 |
+
+All 64 requests completed at 128 input and 256 output tokens each.
+First token includes queueing. Median cached prompt tokens were 108
+on GoAI and zero on llama-server. Automatic serving reached 99.91%
+of fixed 16. The gain over the parent applies to a cache primed with
+the shorter budget. A full calibration on a clean cache already
+selected 16 slots on the parent.

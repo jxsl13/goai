@@ -298,3 +298,41 @@ func TestStartupCacheRemembersRecoveredPool(t *testing.T) {
 		t.Fatalf("mixed chunk %d: %s", rows, reason)
 	}
 }
+
+func TestCalibrationCacheKeyUsesEffectiveBudget(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "model.gguf")
+	if err := gguf.WriteFile(path, &gguf.File{Version: 3, Metadata: map[string]any{"general.architecture": "llama"},
+		Tensors: map[string]*tensor.Tensor{"w": tensor.New(tensor.F32, tensor.Shape{2})}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	cachePath := func(args ...string) string {
+		t.Helper()
+		cfg, err := parseSettings(append([]string{"-m", path}, args...), io.Discard, noEnvironment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := makeCalibrationKey(raw, path, hwprobe.Host{}, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := key.file(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	normal := cachePath()
+	brief := cachePath("--calibrate-budget", "5s")
+	if normal == brief {
+		t.Fatal("abbreviated probe reused the default calibration key")
+	}
+	if cachePath("--calibrate-budget", "20s") != normal || cachePath("--calibrate", "only", "--calibrate-budget", "5000ms") != brief {
+		t.Fatal("equivalent calibration budgets must share measurements")
+	}
+}
