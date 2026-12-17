@@ -88,6 +88,7 @@ func TestPlanSearchMatchesExhaustiveFit(t *testing.T) {
 	for _, cfg := range []settings{
 		{}, {parallel: 17}, {slotContext: 8192}, {totalContext: 32771},
 		{userSet: map[string]bool{"ubatch-size": true}},
+		{microBatch: 512, userSet: map[string]bool{"ubatch-size": true}},
 		{planning: plannerSettings{vision: visionMemory{fixed: 128 << 20, kv: 20480, scratch: 4096}}},
 	} {
 		for _, paged := range []bool{false, true} {
@@ -107,7 +108,7 @@ func TestPlanSearchMatchesExhaustiveFit(t *testing.T) {
 							break scan
 						}
 					}
-					if cfg.userSet["ubatch-size"] {
+					if cfg.microBatch > 0 {
 						break
 					}
 				}

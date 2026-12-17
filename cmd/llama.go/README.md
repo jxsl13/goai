@@ -296,7 +296,10 @@ the completion routes. To print the plan as JSON and exit, run
   such as `5s` and `5000ms` share an entry.
 - Explicit `--batch-size` and `--ubatch-size` limits bound calibration
   probes and automatic slot counts. The cache uses the effective row
-  limit. A fixed `--parallel` still reserves the requested slots, while
+  limit. With `--ubatch-size 0` (or `LLAMA_ARG_UBATCH=0`), llama.go
+  sizes the prompt batch automatically and reuses the same calibration
+  as when the option is omitted. A separate `--batch-size` still applies.
+  A fixed `--parallel` still reserves the requested slots, while
   each iteration stays within the token budget. Mixed steps can use
   the rows left after active decodes.
 - Only automatic speculation benchmarks prompt lookup against ordinary

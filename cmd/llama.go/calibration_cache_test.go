@@ -345,6 +345,9 @@ func TestCalibrationCacheKeyUsesEffectiveSettings(t *testing.T) {
 	if normal == off || normal != cachePath("--speculative", "auto") || off != cachePath("--spec-type", "none") {
 		t.Fatal("automatic and fixed speculation must use distinct keys, including aliases")
 	}
+	if normal != cachePath("-ub", "0") || cachePath("-b", "64") != cachePath("-b", "64", "--ubatch-size", "0") {
+		t.Fatal("automatic microbatch changed calibration identity")
+	}
 	narrow := cachePath("-ub", "8")
 	if narrow == normal || narrow == cachePath("-ub", "16") || narrow != cachePath("-b", "8", "-ub", "16") {
 		t.Fatal("calibration identity must follow the effective token budget")

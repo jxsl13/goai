@@ -84,7 +84,7 @@ type settings struct {
 	shards                                    []string            // --shard / --ple, extra model GGUFs
 	pooling                                   string
 	normalize                                 int
-	explicitNormalize, explicitBatch          bool
+	explicitNormalize                         bool
 	unifiedKV, cachePrompt                    bool
 	speculative                               gpu.SpeculativeMode
 	completion                                string // bash completion script for --completion-bash
@@ -633,7 +633,6 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	cfg.explicitNormalize = provided["embd-normalize"]
-	cfg.explicitBatch = provided["batch-size"] || provided["b"] || provided["ubatch-size"] || provided["ub"]
 	if provided["batch-size"] || provided["b"] {
 		cfg.infillBatch = cfg.batchSize
 	}
@@ -996,19 +995,16 @@ func fullOffload(option string, layers int, meta map[string]any) error {
 	return nil
 }
 
-// An automatic plan may choose a wider prefill than the CLI default.
+// A zero microbatch requests automatic sizing, even when supplied
+// explicitly. A separate batch limit still bounds the scheduler.
 func (cfg settings) explicitTokenBudget() int {
-	if cfg.explicitBatch || cfg.userSet["batch-size"] || cfg.userSet["ubatch-size"] {
-		return cfg.tokenBudget()
-	}
-	return 0
-}
-
-func (cfg settings) tokenBudget() int {
 	if cfg.microBatch > 0 {
 		return min(cfg.batchSize, cfg.microBatch)
 	}
-	return cfg.batchSize
+	if cfg.userSet["batch-size"] {
+		return cfg.batchSize
+	}
+	return 0
 }
 
 func (cfg settings) listenAddress() (network, address string) {
