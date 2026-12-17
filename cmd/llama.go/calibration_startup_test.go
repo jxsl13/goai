@@ -45,9 +45,13 @@ func TestStartupRefreshMemoryUsesLiveAllocation(t *testing.T) {
 
 func TestCalibrationProbeFitsLongAnchorAndShortGrid(t *testing.T) {
 	model := plannerFixture(t)
+	model.TrainedContext = 262144
 	perToken := model.KVBytes(false)
 	plan := Plan{Capacity: 128, MaxContext: 40960, PoolTokens: 100000, PoolBytes: 100000 * perToken}
-	got := calibrationProbePlan(plan, perToken)
+	got, err := calibrationProbePlan(plan, model, settings{}, 32*gib)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.Capacity != 64 || got.MaxContext != 16416 || got.PoolBytes != (plan.PoolTokens-int64(plan.MaxContext))*perToken {
 		t.Fatalf("unexpected calibration pool: %+v", got)
 	}
@@ -64,7 +68,10 @@ func TestCalibrationProbeFitsLongAnchorAndShortGrid(t *testing.T) {
 	} {
 		pool := int64(tc.pool)
 		plan := Plan{Capacity: tc.slots, MaxContext: tc.context, PoolTokens: pool, PoolBytes: pool * perToken}
-		got := calibrationProbePlan(plan, perToken)
+		got, err := calibrationProbePlan(plan, model, settings{}, 32*gib)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if got.MaxContext != tc.wantContext || got.PoolTokens != int64(tc.wantPool) || got.PoolBytes != int64(tc.wantPool)*perToken {
 			t.Fatalf("slots=%d context=%d: probe context=%d pool=%d", tc.slots, tc.context, got.MaxContext, got.PoolBytes/perToken)
 		}
@@ -355,7 +362,10 @@ func TestCalibratedQ8PoolAndProbe(t *testing.T) {
 		t.Errorf("Q8 preference ignored: %+v", cached)
 	}
 	plan := Plan{Capacity: 16, MaxContext: m.TrainedContext, PoolTokens: tokens, PoolBytes: tokens * perToken}
-	probe := calibrationProbePlan(plan, perToken)
+	probe, err := calibrationProbePlan(plan, m, settings{planning: plannerSettings{q8KV: true}}, 32*gib)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if probe.PoolBytes != probe.PoolTokens*perToken || probe.PoolTokens != tokens-int64(m.TrainedContext) {
 		t.Errorf("Q8 probe reserves %d bytes for %d tokens at %d bytes each", probe.PoolBytes, probe.PoolTokens, perToken)
 	}
@@ -421,5 +431,59 @@ func TestCalibrationInputsRespectSpeculationMode(t *testing.T) {
 				t.Errorf("%s routed=%t: got lookup prompt %v, want %v", mode, routed, lookup, wantLookup)
 			}
 		}
+	}
+}
+
+func TestCalibrationProbeMemoryBounds(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 40960
+	m.ScratchPerRow = 128 << 10
+	for _, q8 := range []bool{false, true} {
+		cfg := settings{planning: plannerSettings{q8KV: q8}, batchSize: 512}
+		req := gpu.MetalMemoryRequest{Slots: 1, Context: 4097, Paged: true, PoolTokens: 4097, Q8: q8, ScratchRows: 64}
+		budget, err := m.MinimumMetalBudget(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := Plan{Capacity: 1, MaxContext: req.Context, PoolTokens: 4128, PoolBytes: 4128 * m.KVBytes(q8)}
+		for _, tc := range []struct {
+			extra        int64
+			batch, limit int
+			cache        int64
+		}{
+			{0, 0, 64, 0}, {-1, 0, 63, m.ScratchPerRow - 1}, {1, 0, 64, 1},
+			{0, 32, 32, 32 * m.ScratchPerRow}, {0, 128, 64, 0},
+			{1024 * m.ScratchPerRow, 0, 0, 63 * m.ScratchPerRow},
+		} {
+			cfg.microBatch = tc.batch
+			probe, err := calibrationProbePlan(plan, m, cfg, budget+tc.extra)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if probe.PoolTokens != plan.PoolTokens || probe.PoolBytes != plan.PoolBytes || probe.MaxContext != plan.MaxContext || probe.TokenBudget != tc.limit || probe.WeightCacheBytes != tc.cache {
+				t.Errorf("Q8=%v case %+v: probe %+v", q8, tc, probe)
+			}
+		}
+	}
+}
+
+func TestCalibrationProbeContiguousScratch(t *testing.T) {
+	model := plannerFixture(t)
+	model.TrainedContext = 8192
+	req := gpu.MetalMemoryRequest{Slots: 4, Context: 4096, ScratchRows: 1}
+	minimum, err := model.MinimumMetalBudget(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := Plan{Capacity: 4, MaxContext: 4096}
+	if _, err := calibrationProbePlan(plan, model, settings{}, minimum-1); err == nil {
+		t.Fatal("probe accepted less than its fixed requirements")
+	}
+	probe, err := calibrationProbePlan(plan, model, settings{}, minimum+31*model.ScratchPerRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probe.TokenBudget != 32 || probe.PoolBytes != 0 || probe.WeightCacheBytes != 0 {
+		t.Fatalf("unexpected contiguous probe %+v", probe)
 	}
 }

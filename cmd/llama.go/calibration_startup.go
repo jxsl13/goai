@@ -266,24 +266,56 @@ func measuredConcurrency(measured *gpu.Calibration, observed []decodeObservation
 	return width
 }
 
-func calibrationProbePlan(plan Plan, perToken int64) Plan {
+// The largest standalone timing in the calibration grid.
+const maxCalibrationPromptRows = 1024
+
+func calibrationProbePlan(plan Plan, model gpu.ModelMemory, cfg settings, budget int64) (Plan, error) {
 	probe := plan
 	probe.Capacity = min(64, plan.Capacity)
 	// Leave a page for the timed steps following the 16K midpoint.
 	probe.MaxContext = min(16*1024+32, plan.MaxContext)
 	probe.Speculation = gpu.SpeculativeAuto
+	req := gpu.MetalMemoryRequest{Slots: probe.Capacity, Context: probe.MaxContext, Q8: cfg.planning.q8KV, Budget: budget}
 	if plan.PoolTokens > 0 {
 		// The long anchor and short grid reuse the same pages. Allow
 		// every probe slot to cross the page boundary at 512 tokens.
 		// The paged pool commits memory only as the grid reaches it.
 		spare := plan.PoolTokens - int64(plan.MaxContext)
 		shortGrid := int64(min(admissionProbeContext, plan.MaxContext)+32) * int64(probe.Capacity)
-		tokens := min(plan.PoolTokens, max(int64(probe.MaxContext), shortGrid, spare))
-		probe.PoolTokens = tokens
-		probe.PoolBytes = min(plan.PoolBytes, tokens*perToken)
-		probe.MaxContext = min(probe.MaxContext, int(tokens))
+		req.Paged = true
+		req.PoolTokens = min(plan.PoolTokens, max(int64(probe.MaxContext), shortGrid, spare))
+		// Size by tokens first. A byte cap would truncate the last partial page.
+		fit, err := model.PlanMetalMemory(req)
+		if err != nil {
+			return Plan{}, err
+		}
+		probe.PoolTokens, probe.PoolBytes = fit.PoolTokens, fit.PoolBytes
 	}
-	return probe
+	// No separate draft or media decoder is open during calibration.
+	// Charge the probe's own KV layout and the first row before sizing
+	// additional scratch. A mixed step can add one decode to 1024 rows.
+	base, err := model.MinimumMetalBudget(req)
+	if err != nil {
+		return Plan{}, err
+	}
+	if base > budget {
+		return Plan{}, fmt.Errorf("llama.go: calibration needs %d more bytes", base-budget)
+	}
+	spare := budget - base
+	probe.TokenBudget = cfg.explicitTokenBudget()
+	rows := probe.TokenBudget
+	if rows == 0 {
+		rows = maxCalibrationPromptRows + 1
+	}
+	if model.ScratchPerRow > 0 {
+		if int64(rows-1) > spare/model.ScratchPerRow {
+			rows = 1 + int(spare/model.ScratchPerRow)
+			probe.TokenBudget = rows
+		}
+		spare -= int64(rows-1) * model.ScratchPerRow
+	}
+	probe.WeightCacheBytes = spare
+	return probe, nil
 }
 
 func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings, plan Plan, host hwprobe.Host,
@@ -292,7 +324,15 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	defer cancel()
 	// Synthetic probe pages must never be published to the serving cache.
 	cfg.cacheDisk = ""
-	probePlan := calibrationProbePlan(plan, model.KVBytes(cfg.planning.q8KV))
+	margin, err := cfg.metalMargin(host)
+	if err != nil {
+		return nil, err
+	}
+	available := model.UnifiedBudget(host.HostAvailable, host.MetalBudget-host.MetalAllocated)
+	probePlan, err := calibrationProbePlan(plan, model, cfg, max(0, available-margin))
+	if err != nil {
+		return nil, err
+	}
 	dec, err := openPlannedDecoder(raw, cfg, probePlan, false)
 	if err != nil {
 		return nil, err
@@ -314,11 +354,12 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	tokens, lookup := calibrationInputs(prompt, model.RoutedDecode(), plan.Speculation)
 	var cacheBudget int64
 	if memory, err := hwprobe.Probe(); err == nil {
-		cacheBudget = max(0, min(memory.HostAvailable, memory.MetalBudget-memory.MetalAllocated)-max(gib, memory.PhysicalRAM/10))
+		free := max(0, min(memory.HostAvailable, memory.MetalBudget-memory.MetalAllocated))
+		cacheBudget = min(probePlan.WeightCacheBytes, max(0, free-margin))
 	}
 	throughput := 0.8 * peakMetalBandwidth(host)
 	measurements, err := gpu.Calibrate(ctx, dec, gpu.CalibrationConfig{
-		Capacity: probePlan.Capacity, Budget: cfg.planning.calibrateBudget, TokenBudget: cfg.explicitTokenBudget(),
+		Capacity: probePlan.Capacity, Budget: cfg.planning.calibrateBudget, TokenBudget: probePlan.TokenBudget,
 		Tokens:         tokens,
 		InitialCost:    model.DecodeCost(nil, throughput, cfg.planning.q8KV),
 		GPUUtilization: sampleGPU, SpeculationPrompt: lookup, WeightCacheBudget: cacheBudget,

@@ -6141,3 +6141,41 @@ sweep supplies the controlled comparison.
 Separately, a default Qwen3.8-27B calibration-only launch with
 20.22 GiB available and the 3.20 GiB reserve still needed another
 1.57 GiB for a 4096-token minimum.
+
+### Calibration scratch and partial pages on M2 Pro (#1928)
+
+Compared with `57009ceb2`, size the temporary decoder's KV pool in
+tokens so the final partial page remains available. Apply the same
+host reserve as serving and charge the probe's weights, state, KV
+and prompt workspace before testing expanded weights.
+
+Use Go 1.27.5, the 19-core M2 Pro and Qwen3.5-9B-Q4_K_M.gguf
+(SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+For a controlled memory test run the real Metal probe with one slot,
+4096 context tokens, speculation off, a 20-second budget and a 4096
+MiB fit target. Set the supplied host availability to that margin
+plus 6015264768 bytes, exactly enough for 64 rows. The machine had
+more memory available. The table shows medians of three runs per
+build. Excess is the projected working set above the supplied limit.
+
+| Build | Measured prompt rows | Excess bytes | Probe time |
+| --- | ---: | ---: | ---: |
+| Parent | 256 | 67731456 | 10.386 s |
+| Revised | 64 | 0 | 3.305 s |
+
+The smaller measurement fits the planned batch. The difference in
+probe time reflects less work during startup. An earlier parent test
+with a ten-second deadline did not finish a prompt median.
+
+With `-np 1 -c 4097 --calibrate only --calibrate-budget 6s
+--speculative off`, the serving pool holds 4128 tokens in both F16
+and Q8. The parent measured the long decode midpoint at 4091 KV
+tokens, the revised build at 4092, leaving the intended five steps
+through token 4097. Both revised repeats hit their respective caches.
+
+With default settings and `--calibrate only`, parent and revised
+calibrations took 18.772 and 18.635 seconds. Both chose 16 slots.
+The revised cold plan selected 249312 context tokens and 256 prefill
+rows. As memory recovered, three subsequent cached launches returned
+identical JSON with 262144 tokens and 512 rows. Their full command
+times were 94, 83 and 90 ms including process startup and GGUF open.

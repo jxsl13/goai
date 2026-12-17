@@ -249,7 +249,7 @@ func cacheableCalibration(cal *gpu.Calibration) bool {
 		anchor = anchor || timing.Streams == 1 && !timing.Estimated
 	}
 	for _, timing := range cal.Prompt {
-		if timing.Rows < 1 || timing.Rows > 1024 || timing.Active < 0 || timing.Active > 64 || timing.Prefill < 0 || timing.Mixed < 0 ||
+		if timing.Rows < 1 || timing.Rows > maxCalibrationPromptRows || timing.Active < 0 || timing.Active > 64 || timing.Prefill < 0 || timing.Mixed < 0 ||
 			(timing.Prefill == 0 && (timing.Mixed == 0 || timing.Active == 0)) {
 			return false
 		}
