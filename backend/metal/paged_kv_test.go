@@ -330,3 +330,106 @@ func BenchmarkRecordPagedAttention(b *testing.B) {
 		}
 	}
 }
+
+// Compare different partition counts against a scalar softmax. Each slot
+// repeats a shared, read-only page and appends to its own private page.
+func TestPagedAttentionLongDecode(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !(Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires M2 Pro paged KV")
+	}
+	const dim, heads, kvHeads = 256, 16, 4
+	const width, kvWidth = heads * dim, kvHeads * dim
+	const rows, stride = 16, 98
+	half := func() *DeviceBuffer {
+		t.Helper()
+		buf, err := NewDeviceBufferF16Zeros((1 + rows) * 32 * kvWidth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(buf.Release)
+		return buf
+	}
+	slabs := []gpudecode.Buffer{half(), half()}
+	table := make([]float32, rows*stride)
+	states := make([]uint32, 2*rows)
+	q := make([]float32, rows*width)
+	for i := range rows {
+		pages := stride - 1 - i
+		table[i*stride+pages] = math.Float32frombits(uint32(i + 1))
+		states[2*i], states[2*i+1] = uint32(i), uint32(pages*32)
+		for h := range heads {
+			q[i*width+h*dim] = float32(h + i - 13)
+		}
+	}
+	k, v := make([]float32, (32+rows)*kvWidth), make([]float32, (32+rows)*kvWidth)
+	for i := range 32 + rows {
+		for h := range kvHeads {
+			off := i*kvWidth + h*dim
+			k[off] = float32((13*i+h)%31-15) / 8
+			for c := range dim {
+				v[off+c] = float32(((7*i+3*h)%29-14)*(c%4+1)) / 64
+			}
+		}
+	}
+	inv := stridedBuffer(t, make([]float32, dim/2))
+	tbl := stridedBuffer(t, table)
+	initial := make([]uint32, 64)
+	for i := range 32 {
+		initial[2*i+1] = uint32(i)
+	}
+	r, err := NewRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Free()
+	if err := (decodeRecorder{r}).RecordPagedKVF16(stridedBuffer(t, k[:32*kvWidth]), stridedBuffer(t, v[:32*kvWidth]),
+		inv, tbl, slabs, initial, kvHeads, dim, dim, kvWidth, 0, 0, stride, 1, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	qb, kb, vb := stridedBuffer(t, q), stridedBuffer(t, k[32*kvWidth:]), stridedBuffer(t, v[32*kvWidth:])
+	got := make([]float32, len(q))
+	out := stridedBuffer(t, got)
+	for count := 1; count <= rows; count++ {
+		step, err := NewRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = (decodeRecorder{step}).RecordPagedAttentionF16KV(qb, kb, vb, inv, out, tbl, slabs, states[:2*count],
+			heads, kvHeads, dim, dim, width, kvWidth, 0, 0, stride, 0, 1, .0625, 1, false, false)
+		if err == nil {
+			err = step.Finish()
+		}
+		step.Free()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := out.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		for i := range count {
+			for h := range heads {
+				kv := h / (heads / kvHeads)
+				var sum, mass float64
+				for j := range 33 {
+					token, repeats := j, int(states[2*i+1])/32
+					if j == 32 {
+						token, repeats = 32+i, 1
+					}
+					off := token*kvWidth + kv*dim
+					weight := float64(repeats) * math.Exp(float64(q[i*width+h*dim]*k[off])/16)
+					mass += weight
+					sum += weight * float64(v[off])
+				}
+				for c := range dim {
+					want := sum / mass * float64(c%4+1)
+					if delta := math.Abs(float64(got[i*width+h*dim+c]) - want); !(delta <= 2e-6) {
+						t.Fatalf("%d rows: slot %d head %d channel %d error %g", count, i, h, c, delta)
+					}
+				}
+			}
+		}
+	}
+}

@@ -5115,3 +5115,87 @@ different available memory than the initial reproduction. A later
 16-client server run with automatic memory sizing had room for
 195,008 tokens. It completed all 64 long jobs at 42.79 output tokens/s
 with 97.35 ms median per-stream ITL and matched all parent texts.
+
+### Long paged decode on M2 Pro (#1928)
+
+Compared with `5e6ed21dc`, compact paged F16 attention on M2 Pro now
+chooses the number of SIMD groups per query head by batch width when
+at least 1,280 keys are visible. This applies to 16 query heads, four
+KV heads and dimension 256. Q8, contiguous caches and batches above
+16 rows retain the existing selection. The threadgroup limit and
+keys-per-chunk bound still apply.
+
+For each width from 1 to 16, compare the original eight partitions
+against alternatives with shared and independent page tables. The
+fastest count did not decrease monotonically with batch width. At
+8,193 keys, five groups worked well at four rows but were slower
+than eight at six rows. Keep eight at widths 3, 6 and 15. Use 24
+and 12 at widths 1 and 2, five at 4, 5 and 10, seven at 7–9, four
+at 11–14 and three at 16. The larger single-stream split uses
+24,768 bytes of threadgroup memory. Several shared cases slowed
+at 1,024 keys, so that length stays on the original path.
+
+On a 19-core M2 Pro with Go 1.27.5, encode three paged attention
+calls per measurement using zero-filled F16 pages, with a private
+final page for each stream. After warmup take the median of seven
+GPU timings and divide by three. The table shows mean microseconds
+per call across two process pairs at 8,192 keys.
+
+| Streams | Shared before | Shared after | Independent before | Independent after |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 626 | 351 | 651 | 382 |
+| 4 | 1,536 | 1,183 | 1,682 | 1,312 |
+| 8 | 2,167 | 1,997 | 2,904 | 2,575 |
+| 12 | 2,940 | 2,743 | 4,287 | 3,988 |
+| 13 | 3,321 | 2,873 | 4,777 | 4,218 |
+| 16 | 3,991 | 3,506 | 6,434 | 5,494 |
+
+Partitioning changes floating-point reduction order. A nonzero
+fixture compared every output channel at widths 1–16 against a
+scalar softmax with repeated shared pages and distinct private
+tails. All absolute errors were at most 0.000002.
+
+Use Go 1.27.5, Transformers 5.27.1 and Qwen3.5-9B Q4_K_M
+(SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use a 22,528-token shared pool, 9,216 tokens per slot, a 2 GiB fit
+target and a four-output warmup. For single-stream serving use the
+first long job from the serving sweep, 8,192 input tokens and 96
+greedy outputs. Disable thinking, GoAI calibration and speculation.
+Alternate parent, revised, [llama-server b13404](https://github.com/ggml-org/llama.cpp/releases/tag/b13404)
+(macOS arm64, `15f00d216`), revised and parent with one slot.
+All five responses matched. Average the reciprocal of time per
+output token after the first token across processes.
+
+| Server | Decode tokens/s | Mean first token (s) |
+| --- | ---: | ---: |
+| Parent | 27.03 | 25.60 |
+| Revised | 29.12 | 25.61 |
+| llama-server | 25.83 | 27.60 |
+
+For concurrency, restore automatic calibration and speculation on
+GoAI. Run 64 long jobs with 32 greedy outputs each, 32 arrivals/s and
+seed 1867. As in the preceding calibration sweep, the requests share
+most of their 8,192-token prompts. Compare automatic throughput with
+the highest fixed throughput measured at each client cap, including
+fixed runs that exceeded the balanced 100 ms median ITL limit.
+
+| Clients | Automatic tokens/s | Fixed tokens/s | Retained | Automatic ITL (ms) | Fixed ITL (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 33.52 | 33.41 | 100.30% | 55.16 | 55.54 |
+| 8 | 42.06 | 42.11 | 99.89% | 64.36 | 64.28 |
+| 16 | 44.19 | 46.08 | 95.91% | 95.57 | 102.46 |
+| 64 | 44.18 | 46.13 | 95.77% | 95.50 | 309.27 |
+
+Use one cached automatic run at four and eight clients. At 16 clients
+average one fresh and two cached runs. At 64 clients average two
+cached runs. ITL is the mean of the per-run median stream latencies.
+The first 16-client launch was provisional and reached
+43.97 tokens/s and 98.46 ms. The next fresh calibration completed in
+18.60 seconds. With 16 clients, automatic serving most often ran 13
+streams, up from 11 or 12 in the two parent processes, which averaged
+42.73 tokens/s. All 64 responses matched the parent in each run.
+
+The fixed controls used as many slots as clients, with two repetitions
+at 16 clients. At 64 clients, fixed 16 and 32 also ran, at 46.07 and
+29.53 tokens/s respectively. These comparisons cover the long trace
+on one 19-core M2 Pro. They do not establish the short or mixed targets.

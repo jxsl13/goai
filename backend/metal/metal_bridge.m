@@ -12757,8 +12757,18 @@ static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pip
     void *q, void *k, void *v, void *out, const struct PagedFlashKV *paged,
     const uint32_t *states, id<MTLBuffer> stateBuffer, int first, int rows, int maxKeys, int heads, int kvHeads, int dk,
     int qStride, int tableStride, int window, float scale, bool q8) {
-    size_t chunks = MIN((size_t)(dk == 128 ? 16 : 8), pipe.maxTotalThreadsPerThreadgroup/32);
     int visible = window == 0 ? maxKeys : MIN(window, maxKeys);
+    size_t limit = dk == 128 ? 16 : 8;
+    // One threadgroup per query head. A narrow batch needs more SIMD
+    // groups per head to cover the GPU. Wider batches can spend less
+    // time merging partial results. The M2 Pro sweep is non-monotonic
+    // across batch widths (see docs/perf-notes-calibration.md).
+    if (gDeviceIsM2Pro && paged && !q8 && dk == 256 && heads == 16 && kvHeads == 4 &&
+        visible >= 1280 && rows >= 1 && rows <= 16) {
+        static const uint8_t partitions[16] = {24, 12, 8, 5, 5, 8, 7, 7, 7, 5, 4, 4, 4, 4, 8, 3};
+        limit = partitions[rows - 1];
+    }
+    size_t chunks = MIN(limit, pipe.maxTotalThreadsPerThreadgroup/32);
     chunks = MIN(chunks, 1 + (size_t)(visible-1)/gSplitKPerChunk);
     struct CompactKVShape shape = {rows, maxKeys, heads, kvHeads, (uint32_t)chunks, 0, 0, scale, 0};
     uint32_t strides[4] = {qStride, tableStride, window, 0};
