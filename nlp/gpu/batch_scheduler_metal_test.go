@@ -816,3 +816,61 @@ func TestMetalSharedPrefillReplay(t *testing.T) {
 		t.Fatal("shared writable sampling page")
 	}
 }
+
+func TestMetalLiveExtensionPrefill(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 1, 128, WithMetalKVPoolTokens(128), WithMetalSlotOnlyCache())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := dec.(*batchedMetalDecoder)
+	b.shortPrefillTile = 8
+	var steps []int
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+		ReusePrompt: true, MaxCheckpoints: -1, Speculative: SpeculativeOff,
+		ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+	})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	prompt := []int{3, 17, 42, 9, 7, 2, 13, 16, 19, 1, 7}
+	var last int
+	for i, tc := range []struct {
+		end, cached int
+		scores      *int
+	}{
+		{5, 0, nil}, {9, 5, nil}, {11, 9, new(2)}, {11, 0, new(2)},
+	} {
+		stream, err := s.Submit(t.Context(), BatchRequest{Prompt: prompt[:tc.end], MaxNew: 1, Logprobs: tc.scores})
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := stream.NextToken(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(t.Context()); err != io.EOF {
+			t.Fatalf("finish: %v", err)
+		}
+		if got := stream.CachedPromptTokens(); got != tc.cached {
+			t.Fatalf("request %d reused %d, want %d", i, got, tc.cached)
+		}
+		if tc.scores != nil && (len(token.Logprobs) != 3 || token.Logprobs[0].ID != token.ID) {
+			t.Fatalf("invalid scores %+v", token)
+		}
+		if i == 3 && token.ID != last {
+			t.Fatalf("fresh token %d, extension token %d", token.ID, last)
+		}
+		last = token.ID
+	}
+	s.Close()
+	// The repeat has no snapshot to rewind to and exceeds the short tile.
+	if !slices.Equal(steps, []int{10}) {
+		t.Fatalf("standalone decode positions %v", steps)
+	}
+}

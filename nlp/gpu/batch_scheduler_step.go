@@ -586,10 +586,12 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int)
 		if r.shiftBoundary(ctxSize) == r.promptLen-1 {
 			return false
 		}
-		if r.drafts || r.preempted || r.pos > 0 && !b.needsReplay(r) {
+		if r.drafts || r.preempted {
 			return false
 		}
-		if b.needsReplay(r) {
+		// An extension continues the live scan at its current position.
+		// It only needs a replay buffer when snapshots are enabled.
+		if r.pos > 0 || b.needsReplay(r) {
 			return d.model.qwen35 != nil && d.canPrefillScores(rows)
 		}
 	}
