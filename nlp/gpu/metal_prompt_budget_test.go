@@ -136,3 +136,61 @@ func TestSlotOnlyReclaimsIdlePagesBeforeGrowth(t *testing.T) {
 		t.Fatalf("pages %v, refs %v, free %v", p.pages, p.refs, p.free)
 	}
 }
+
+func idleSlotCacheFixture() *batchedMetalDecoder {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 3, seed: 3, extent: 3, pageBytes: 1024},
+		stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(3)
+	return &batchedMetalDecoder{
+		model: &Decoder{}, paged: p, slots: make([]*metalBatchSequence, 2),
+		prefixes: make([]metalSlotPrefix, 2),
+	}
+}
+
+func TestIdleSlotCacheAdmission(t *testing.T) {
+	for _, cacheIdle := range []bool{false, true} {
+		b := idleSlotCacheFixture()
+		p := b.paged
+		cfg := BatchSchedulerConfig{PromptCacheBytes: 512, CacheIdleSlots: &cacheIdle}
+		first := &metalBatchSequence{decoder: b, slot: 0, length: 32}
+		b.slots[0] = first
+		first.setPromptLimits(&cfg)
+		p.appendPage(0, b.takePagedPage())
+		first.RememberConsumed(make([]int, 32))
+		first.Release()
+		if len(p.pages[0]) != 1 || len(p.byHash) != 0 {
+			t.Fatal("lost slot before selection or indexed an oversized page")
+		}
+		next := &metalBatchSequence{decoder: b, slot: 1}
+		b.slots[1] = next
+		next.setPromptLimits(&cfg)
+		if (len(p.pages[0]) == 0) != cacheIdle {
+			t.Fatalf("cache idle %v: pages %v", cacheIdle, p.pages)
+		}
+	}
+}
+
+func TestIdleSlotCacheTrimsSnapshots(t *testing.T) {
+	b := idleSlotCacheFixture()
+	p := b.paged
+	state := func() growBuffer {
+		b.checkpointBytes += 64
+		return growBuffer{b: &gptStorageBuffer{n: 16}, n: 16}
+	}
+	var entries [2]*metalCachedPage
+	for i := range entries {
+		p.appendPage(i, b.takePagedPage())
+		entries[i] = p.publishPrefix(&metalBatchSequence{slot: i}, append([]int{i}, make([]int, 31)...))
+		entries[i].state = state()
+		entries[i].checkpoint = p.states.PushBack(entries[i])
+	}
+	b.slots[0] = &metalBatchSequence{decoder: b}
+	b.prefixes[1].state = state()
+	b.trimPagedPrompts(1, true)
+	if b.checkpointBytes != 64 || entries[0].state.b == nil || entries[1].state.b != nil || b.prefixes[1].state.b != nil || len(p.pages[1]) != 1 {
+		t.Fatalf("snapshot trim damaged slot KV or live state: %d bytes, pages %v", b.checkpointBytes, p.pages)
+	}
+}

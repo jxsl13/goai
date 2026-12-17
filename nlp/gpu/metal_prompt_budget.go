@@ -20,14 +20,22 @@ func (p *metalSlotPrefix) snapshotBytes() int64 {
 // trimPromptCache runs under the decoder lock when a slot is released.
 // Return evicted storage to the live pool without resizing its slabs.
 func (b *batchedMetalDecoder) trimPromptCache(limit int64) {
-	p := b.paged
-	if p == nil {
+	if b.paged == nil {
 		b.trimContiguousPrompts(limit)
 		return
 	}
+	b.trimPagedPrompts(limit, false)
+}
+
+func (b *batchedMetalDecoder) trimPagedPrompts(limit int64, keepSlotKV bool) {
+	p := b.paged
 	pageBytes := p.layout.pageBytes
 	used := func() int64 {
-		return int64(len(p.refs)-len(p.free))*pageBytes + int64(b.checkpointBytes)
+		pages := len(p.refs) - len(p.free)
+		if keepSlotKV {
+			pages = p.idle.Len()
+		}
+		return int64(pages)*pageBytes + int64(b.checkpointBytes)
 	}
 	// Parked checkpoints occupy idle slots, outside checkpointBytes.
 	// Avoid scanning live pages unless the combined total exceeds the limit.
@@ -61,7 +69,9 @@ func (b *batchedMetalDecoder) trimPromptCache(limit int64) {
 				continue
 			}
 			seen[id] = true
-			live += pageBytes
+			if !keepSlotKV {
+				live += pageBytes
+			}
 			if entry := p.pageCache[id]; entry != nil {
 				live += int64(entry.state.n) * 4
 			}
@@ -86,6 +96,18 @@ func (b *batchedMetalDecoder) trimPromptCache(limit int64) {
 		if p.idle.Len() > 0 {
 			id := b.evictIdlePage(p.idle.Front())
 			p.free = append(p.free, id)
+		} else if keepSlotKV {
+			// Only snapshots remain chargeable. Never drop slot KV to
+			// free a checkpoint, or remove a state backing a live page.
+			b.trimPrivateSnapshots(used() - live - limit)
+			for e := p.states.Front(); e != nil && used()-live > limit; {
+				entry := e.Value.(*metalCachedPage)
+				e = e.Next()
+				if !seen[entry.page] {
+					b.releasePrefixState(p.takeCheckpoint(entry))
+				}
+			}
+			break
 		} else if !b.reclaimIdlePagedSlot() {
 			break
 		}
@@ -112,7 +134,11 @@ func (b *batchedMetalDecoder) trimContiguousPrompts(limit int64) {
 			used += b.prefixes[i].snapshotBytes()
 		}
 	}
-	for used > limit {
+	b.trimPrivateSnapshots(used - limit)
+}
+
+func (b *batchedMetalDecoder) trimPrivateSnapshots(excess int64) {
+	for excess > 0 {
 		var oldest *metalSlotPrefix
 		for i := range b.prefixes {
 			p := &b.prefixes[i]
@@ -127,7 +153,7 @@ func (b *batchedMetalDecoder) trimContiguousPrompts(limit int64) {
 			break
 		}
 		state := oldest.takePrivateState()
-		used -= int64(state.n) * 4
+		excess -= int64(state.n) * 4
 		b.releasePrefixState(state)
 	}
 }

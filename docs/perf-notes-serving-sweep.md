@@ -899,3 +899,34 @@ its last token. The revised server retained no detached KV pages
 or extra snapshots in the dense and recurrent fixture tests. It
 kept zero hits with `--no-cache-prompt`. All corresponding output
 texts matched. llama-server remained faster over the whole triple.
+
+### Idle slot selection with a one MiB RAM cache (#1877)
+
+Repeat the preceding M2 Pro Qwen3-4B-Instruct-2507 Q4_K_M A/B/A
+test with Go 1.27.5, unified KV and `--cache-ram 1`. A 32-token
+page needs 4.5 MiB. On `7043ac3c0` even the most recent slot lost its
+KV before the next request could select it. The revised server
+selects first, then charges unselected idle slots against the budget
+unless `--no-cache-idle-slots` is set.
+
+Times in ms are medians after discarding one warmup triple per
+process. Each process contributed three measured triples.
+
+| Server | -sps | Cache idle slots | Triples | Hits A/B/A | Returning A | Total |
+| --- | ---: | --- | ---: | --- | ---: | ---: |
+| Parent | 0.49 | default | 6 | 0/0/0 | 450.09 | 1348.84 |
+| Revised | 0.49 | default | 6 | 0/128/128 | 223.30 | 897.82 |
+| llama-server b13435 | 0.49 | default | 6 | 0/128/128 | 229.64 | 892.83 |
+| Parent | 0.50 | default | 3 | 0/0/0 | 449.36 | 1348.61 |
+| Revised | 0.50 | default | 3 | 0/0/0 | 449.62 | 1349.33 |
+| llama-server b13435 | 0.50 | default | 3 | 0/0/0 | 432.57 | 1295.98 |
+| Revised | 0.50 | off | 6 | 0/0/255 | 20.48 | 914.44 |
+| llama-server b13435 | 0.50 | off | 6 | 0/0/255 | 21.12 | 884.93 |
+
+At 0.50 the default selects a different slot for B. The first
+slot exceeds the budget and gets reclaimed. With idle caching off,
+A stays resident until the pool needs space. At 0.49 both servers
+also reused 0/128/128 with idle caching off. With prompt caching
+disabled GoAI reused zero. All 192 responses including controls and
+warmups matched their corresponding texts. The revised server was
+still slower over the full triple than llama-server.

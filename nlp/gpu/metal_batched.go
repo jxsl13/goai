@@ -174,6 +174,7 @@ type metalBatchSequence struct {
 	promptTail   metalPrefixDigest
 	maxSnapshots int
 	cacheBytes   int64
+	keepSlotKV   bool
 	lora         []float32 // adapter scales; nil uses the decoder defaults
 }
 
@@ -199,7 +200,9 @@ func (s *metalBatchSequence) Release() {
 				d.dropSlotPrefix(s.slot)
 			}
 		}
-		if s.cacheBytes != 0 {
+		if s.keepSlotKV {
+			d.trimPagedPrompts(s.cacheBytes, true)
+		} else if s.cacheBytes != 0 {
 			d.trimPromptCache(max(s.cacheBytes, 0))
 		}
 	}

@@ -758,9 +758,17 @@ can extend its live state but cannot rewind it without a checkpoint.
 To evaluate prompts from scratch by default, also set
 `--no-cache-prompt`.
 
-For a positive limit, GoAI counts idle shared KV pages and saved
-recurrent snapshots on slot release. Shared pages count once. Fixed
-slots retain their existing KV and token IDs, just as at zero. The
+With a positive limit and unified KV, the next request can choose a
+matching slot before the server applies the budget to other idle
+slots. This is the default `--cache-idle-slots` policy. With
+`--no-cache-idle-slots` (or `LLAMA_ARG_CACHE_IDLE_SLOTS=0`), pages
+held by idle slots stay available until the pool needs them. Both
+policies charge detached pages and extra recurrent snapshots against
+the budget. Shared pages count once. When a single page exceeds the
+budget and disk caching is off, the decoder skips the page index
+and reuses the selected slot directly.
+
+Fixed slots retain their existing KV and token IDs, just as at zero. The
 scheduler skips fixed-slot snapshots that cannot fit even in an empty
 cache. If only one fits, it reserves that space for the final prompt
 state. Prompt chunk sizes stay the same. When slots compete for space,

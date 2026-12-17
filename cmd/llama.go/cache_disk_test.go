@@ -78,3 +78,31 @@ func TestCacheRAMSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheIdleSlotsSettings(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		env  string
+		want bool
+	}{
+		{nil, "", true},
+		{nil, "0", false},
+		{[]string{"--no-cache-idle-slots"}, "1", false},
+		{[]string{"--no-cache-idle-slots", "--cache-idle-slots"}, "0", true},
+		{[]string{"--cache-idle-slots=false"}, "1", false},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, func(name string) (string, bool) {
+			return tc.env, name == "LLAMA_ARG_CACHE_IDLE_SLOTS" && tc.env != ""
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := plannedSchedulerConfig(cfg, Plan{PoolBytes: 64 << 20}).CacheIdleSlots
+		if got == nil || *got != tc.want || len(cfg.compatNotes) > 0 {
+			t.Fatalf("args %v env %q: cache-idle-slots=%v, notes %v", tc.args, tc.env, cfg.cacheIdleSlots, cfg.compatNotes)
+		}
+		if plannedSchedulerConfig(cfg, Plan{}).CacheIdleSlots != nil {
+			t.Fatal("applied unified cache policy to fixed slots")
+		}
+	}
+}

@@ -139,7 +139,8 @@ func (d *singleDecoder) clearCheckpoint() {
 	d.checkpoint, d.prompt = nil, nil
 }
 
-func (s *singleSequence) setPromptLimits(limit int, cacheBytes int64) {
+func (s *singleSequence) setPromptLimits(cfg *BatchSchedulerConfig) {
+	limit, cacheBytes := cfg.MaxCheckpoints, cfg.PromptCacheBytes
 	s.skipCheckpoint = limit < 0 || cacheBytes > 0 && s.owner.dec.promptSnapshotBytes() > cacheBytes
 	s.cacheBytes = cacheBytes
 }

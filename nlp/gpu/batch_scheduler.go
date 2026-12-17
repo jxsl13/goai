@@ -48,6 +48,11 @@ type BatchSchedulerConfig struct {
 	// snapshots. Positive limits exclude KV permanently reserved by fixed
 	// slots. Zero uses the decoder's limits. -1 drops all idle prefixes.
 	PromptCacheBytes int64
+	// CacheIdleSlots controls when paged Metal slots count against a positive
+	// prompt budget. Nil counts them on release. True waits until the next
+	// admission selects a slot. False charges only detached pages and extra
+	// snapshots. The KV pool can always reclaim idle slots under pressure.
+	CacheIdleSlots *bool
 	// Speculative controls prompt lookup for greedy requests on supporting decoders.
 	Speculative SpeculativeMode
 	// LookupLimit pauses adaptive lookup at this many active requests. Zero uses 16.
@@ -253,6 +258,9 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 	}
 	if cfg.MaxCheckpoints < -1 {
 		return nil, fmt.Errorf("nlp/gpu: invalid checkpoint limit")
+	}
+	if cfg.CacheIdleSlots != nil {
+		cfg.CacheIdleSlots = new(*cfg.CacheIdleSlots)
 	}
 	if cfg.PromptCacheBytes == -1 {
 		cfg.MaxCheckpoints = -1
