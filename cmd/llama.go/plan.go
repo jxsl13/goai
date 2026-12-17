@@ -459,7 +459,7 @@ search:
 			if !monotone {
 				continue
 			}
-			if rows == prefill && rows > 1 && !user.userSet["ubatch-size"] {
+			if rows == prefill && rows > 1 && user.microBatch == 0 {
 				// A failed minimum rules out all narrower prefill attempts.
 				if smallest, _, err := fit(leastSlots, 1); err != nil {
 					failed, last = smallest, err
@@ -487,7 +487,7 @@ search:
 			}
 			return req, capacity, nil
 		}
-		if rows == 1 || user.userSet["ubatch-size"] {
+		if rows == 1 || user.microBatch > 0 {
 			break
 		}
 	}

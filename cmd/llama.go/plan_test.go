@@ -279,6 +279,9 @@ func TestPartialPrefillGridKeepsContextAndOverrides(t *testing.T) {
 		return plan
 	}
 	check(cfg, 512)
+	auto := cfg
+	auto.userSet = map[string]bool{"ubatch-size": true}
+	check(auto, 512)
 	explicit := cfg
 	explicit.microBatch = 256
 	explicit.userSet = map[string]bool{"ubatch-size": true}
@@ -381,6 +384,58 @@ func TestMixedPromptLimitReservesScratch(t *testing.T) {
 	} {
 		if got := mixedPromptLimit(tc.budget, tc.scratch, tc.slots); got != tc.want {
 			t.Errorf("%+v: got %d mixed rows", tc, got)
+		}
+	}
+}
+
+func TestAutomaticMicroBatchFitsTightBudget(t *testing.T) {
+	model := fitModel(t)
+	cfg, err := parseSettings([]string{"-m", "fixture", "-np", "1", "-c", "4096", "-ub", "0"}, io.Discard, noEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := planMemoryRequest(model, cfg, 0, 1, 256, true)
+	budget, err := minimumMetalBudget(model, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := planningHost(32)
+	host.HostAvailable = budget + host.PhysicalRAM/10
+	host.MetalBudget = host.HostAvailable
+	plan, err := MakePlan(host, model, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.PrefillChunk != 256 || plan.MaxContext != 4096 || !plan.UserSet["ubatch-size"] {
+		t.Fatalf("automatic microbatch did not shrink while preserving context and flag: %+v", plan)
+	}
+	cfg.microBatch = 512
+	if _, err := MakePlan(host, model, nil, cfg); err == nil {
+		t.Fatal("fixed microbatch silently shrank")
+	}
+}
+
+func TestAutomaticMicroBatchHonorsBatchLimit(t *testing.T) {
+	cal := &gpu.Calibration{Prompt: []gpu.PromptTiming{
+		{Rows: 256, Prefill: time.Second},
+		{Rows: 1024, Prefill: 2 * time.Second},
+	}}
+	for _, tc := range []struct {
+		args         []string
+		budget, rows int
+	}{
+		{nil, 0, 1024},
+		{[]string{"-b", "384"}, 384, 256},
+		{[]string{"-ub", "128"}, 128, 128},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.args...), io.Discard, func(k string) (string, bool) {
+			return "0", k == "LLAMA_ARG_UBATCH"
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.userSet["ubatch-size"] || cfg.explicitTokenBudget() != tc.budget || choosePrefill(cal, cfg) != tc.rows {
+			t.Fatalf("%v: user-set=%v budget=%d prefill=%d, want explicit microbatch, budget=%d prefill=%d", tc.args, cfg.userSet, cfg.explicitTokenBudget(), choosePrefill(cal, cfg), tc.budget, tc.rows)
 		}
 	}
 }

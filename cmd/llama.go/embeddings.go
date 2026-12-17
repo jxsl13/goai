@@ -144,8 +144,8 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config
 		normalize = -1
 	}
 	batchTokens := 1024
-	if options.explicitBatch {
-		batchTokens = options.tokenBudget()
+	if limit := options.explicitTokenBudget(); limit > 0 {
+		batchTokens = limit
 	}
 	engine := &embeddingEngine{
 		encoder: encoder, width: width, pooling: pooling, normalize: normalize,

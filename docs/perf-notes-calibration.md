@@ -5961,3 +5961,38 @@ Use three iterations per process in parent, revised, revised, parent
 order. Parent rates were 53.24 and 53.12 tokens/s, revised rates
 53.30 and 53.27. The small queue savings have little effect on
 end-to-end generation in this eight-request workload.
+
+### Explicit zero microbatch on M2 Pro (#1928)
+
+Compared with `af571bee6`, `--ubatch-size 0` keeps automatic sizing
+for memory fitting and calibration. The planner still reports the
+explicit flag. A separate batch limit still applies. In a constrained
+Qwen MoE planner fixture the parent refused a 4096-token context
+because it required 512 scratch rows. Automatic fitting now chooses
+256 rows and preserves the context. A fixed 512-row request still
+fails at the same budget.
+
+Use Go 1.27.5, the 19-core M2 Pro and Qwen3.5-9B-Q4_K_M.gguf
+(SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Start with an empty cache per build. Time the entire `--calibrate only`
+process, varying only the microbatch argument in the order shown.
+
+| Argument | Parent wall time | Revised wall time |
+| --- | ---: | ---: |
+| Omitted, cold | 20.503 s | 19.962 s |
+| `-ub 0` | 19.979 s | 0.084 s |
+| `--ubatch-size 0` | 0.089 s | 0.080 s |
+| Omitted again | 0.083 s | 0.085 s |
+
+The parent calibrated twice, taking 18.965 and 18.651 seconds in
+the probe. The revised probe took 18.652 seconds. All three revised
+cache hits selected 16 slots, 215520 shared KV tokens, 256 prompt
+rows and 31 mixed rows. Only the explicit flag report differed.
+In a separate revised run the first probe was provisional. The
+subsequent `-ub 0` probe was fresh, and both following starts hit
+its cache, including the one with the option omitted.
+
+Using the saved record, alternate twelve pairs of planning calls
+with calibration off and cached, reversing order each pair. With
+the model already open, median added time was 5.29 ms and the
+maximum was 11.20 ms. This measures startup overhead only.
