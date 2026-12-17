@@ -5042,3 +5042,76 @@ tokens on the shorter prompts and zero on the longer ones. For the
 longer prompts, the first requests took about 13.8 seconds on both
 revised GoAI and llama-server. The subsequent requests benefited from
 GoAI's cache hits. This trace does not measure adaptive concurrency.
+
+### Long-context calibration in a shared KV pool (#1928)
+
+Compared with `b02af9e57`, the calibration grid can shorten a long
+probe to the whole pages available per stream. It reserves all twelve
+steps and requires at least twice the short context for the reduced
+probe. Infeasible points remain estimates. A grouped prompt lookup
+that finds no draft now reports its ordinary decode time. Speculative
+verification remains excluded.
+
+On M2 Pro with Go 1.27.5, Transformers 5.27.1 and Qwen3.5-9B Q4_K_M
+(SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`),
+replay 64 long jobs at 32 arrivals/s with seed 1867, reasoning off,
+a 22,528-token pool, 9,216 tokens per request and a 2 GiB fit target.
+Use the automatic prefill setting and a four-output warmup. Each job
+consumed 8,192 input tokens and generated 32 greedy outputs.
+
+The parent measured only the single-stream long point. At four and
+sixteen streams it estimated costs at 36,844 and 147,376 KV tokens,
+respectively. The revised grid measured 54.63 ms at 22,508 tokens and
+80.41 ms at 22,448 tokens. Both plans had 16 slots. With 16 clients,
+the most frequent active width rose from 9 to 12. The fresh run
+recorded a mature 12-stream timing bucket and the cached run restored
+it. All 64 responses matched the parent in each comparison at this cap.
+
+| Client cap | Build and setting | Output tokens/s | Median per-stream ITL (ms) | Median first token (s) |
+| ---: | --- | ---: | ---: | ---: |
+| 4 | Revised auto, cached | 32.75 | 58.31 | 41.32 |
+| 4 | Revised fixed 4 | 32.72 | 58.40 | 41.38 |
+| 8 | Revised auto, cached | 41.63 | 66.09 | 34.54 |
+| 8 | Revised fixed 8 | 41.63 | 66.34 | 34.49 |
+| 16 | Parent auto, fresh | 40.00 | 89.34 | 35.98 |
+| 16 | Revised auto, fresh | 42.74 | 96.20 | 33.84 |
+| 16 | Revised auto, cached | 42.76 | 96.24 | 33.83 |
+| 16 | Revised fixed 8 | 41.10 | 66.46 | 34.50 |
+| 16 | Revised fixed 13 | 43.71 | 98.47 | 34.03 |
+| 16 | Revised fixed 16 | 45.68 | 105.11 | 31.51 |
+| 64 | Revised auto, cached | 42.80 | 96.33 | 33.98 |
+| 64 | Revised fixed 64 | 45.97 | 309.44 | 32.43 |
+
+The automatic mean at 16 clients reached 93.59% of fixed 16. At 64
+clients it reached 93.10% of fixed 64. Both automatic runs stayed
+below 100 ms median ITL. The 95% throughput target remains open.
+These are individual trace replays with substantial prompt reuse.
+
+Three cached launches with the fixed pool printed identical JSON.
+To isolate cache overhead, alternate twelve pairs of startup planning
+calls with calibration off and with a saved record, reversing the order
+each pair. Exclude opening the GGUF and launching the process. Median
+added time was 5.59 ms and the maximum was 6.20 ms.
+
+### Stable cached starts below the trained context (#1928)
+
+With no memory overrides, the first calibration-only launch selected
+164,000 tokens. Three cache hits then returned 209,408, 209,408 and
+209,344. The last change represented only 2 MiB. The planner had
+saved a transient maximum when the recovered memory budget still
+could not accommodate the full trained context.
+
+When such a pool grows, the planner now leaves up to 64 MiB free
+if the gain still exceeds the growth threshold. Replaying the same
+budgets in a regression test preserved the recovered preference even
+after a 64 MiB drop. A lower live fit still takes precedence. Explicit
+pool or context settings bypass this preference.
+
+With the same 9B checkpoint and an empty cache, the revised
+`llama.go -m <model> --calibrate only` reported 15.47 s of calibration
+and 156,704 tokens. Three subsequent launches printed byte-identical
+JSON with 196,832 tokens and 16 slots. These live launches used
+different available memory than the initial reproduction. A later
+16-client server run with automatic memory sizing had room for
+195,008 tokens. It completed all 64 long jobs at 42.79 output tokens/s
+with 97.35 ms median per-stream ITL and matched all parent texts.

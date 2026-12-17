@@ -94,7 +94,9 @@ func (d *groupedLookupTestDecoder) verifyLookupBatch(active []gpudecode.BatchSeq
 
 func TestGroupedLookupSharesOneForward(t *testing.T) {
 	dec := &groupedLookupTestDecoder{lookupTestDecoder: lookupTestDecoder{schedulerTestDecoder{slots: 2}}}
-	b := batchIteration{tokenBudget: 6}
+	b := batchIteration{tokenBudget: 6, observeDecode: func(DecodeTiming) {
+		t.Error("speculative verification contributed an ordinary decode timing")
+	}}
 	for i := range 2 {
 		history := []int{1 + i, 2 + i, 3 + i, 4 + i, 5 + i, 6 + i, 7 + i, 1 + i, 2 + i, 3 + i}
 		seq := dec.NewSequence().(*schedulerTestSequence)
@@ -161,5 +163,28 @@ func TestAdaptiveLookupEvidence(t *testing.T) {
 		if draft := r.lookupDraft(4, true); len(draft) != 0 || len(r.lookup.shadow) != 4 {
 			t.Fatalf("expected a shadow probe for %v", history)
 		}
+	}
+}
+
+func TestGroupedLookupObservesOrdinaryFallback(t *testing.T) {
+	dec := &groupedLookupTestDecoder{lookupTestDecoder: lookupTestDecoder{schedulerTestDecoder{slots: 2}}}
+	var samples []DecodeTiming
+	b := batchIteration{tokenBudget: 8, observeDecode: func(s DecodeTiming) { samples = append(samples, s) }}
+	for _, history := range [][]int{{1, 2, 3}, {4, 5, 6, 7}} {
+		seq := dec.NewSequence().(*schedulerTestSequence)
+		seq.pos = len(history) - 1
+		b.seqs = append(b.seqs, seq)
+		b.tokens = append(b.tokens, int32(history[seq.pos]))
+		b.ready = append(b.ready, &scheduledBatchRequest{
+			ctx: t.Context(), seq: seq, history: history, pos: seq.pos, promptLen: len(history),
+			end: 16, lookup: new(promptLookupGate), stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
+		})
+	}
+	used, err := b.groupedLookupStep(dec, dec, SpeculativeAuto)
+	if err != nil || !used || dec.calls != 0 {
+		t.Fatalf("ordinary fallback used=%t, verifications=%d, error=%v", used, dec.calls, err)
+	}
+	if len(samples) != 1 || samples[0].Streams != 2 || samples[0].KVTokens != 5 || samples[0].Step <= 0 {
+		t.Fatalf("expected one pre-decode timing with five KV tokens, got %+v", samples)
 	}
 }

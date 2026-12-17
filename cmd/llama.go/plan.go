@@ -289,15 +289,19 @@ func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.Metal
 	}
 	tolerance := min(gib, previous/6)
 	if fit.PoolBytes-previous > tolerance {
-		// Avoid anchoring future launches to a transient peak once the
-		// full context fits. Keep at least a quarter of the gain.
-		if fit.Context != model.TrainedContext {
-			return fit
+		// Avoid anchoring future launches to a transient peak. While the
+		// context is memory-limited, reserve at most a quarter extent and
+		// only if the smaller fit still clears the growth threshold.
+		headroom := 3 * tolerance / 4
+		minimumGain := int64(0)
+		if fit.Context < model.TrainedContext {
+			headroom = min(headroom, 64<<20)
+			minimumGain = tolerance
 		}
 		trial = req
-		trial.Budget -= 3 * tolerance / 4
+		trial.Budget -= headroom
 		candidate, err = model.PlanMetalMemory(trial)
-		if err != nil || candidate.PoolBytes <= previous {
+		if err != nil || candidate.PoolBytes-previous <= minimumGain {
 			return fit
 		}
 	}

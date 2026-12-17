@@ -293,17 +293,24 @@ the completion routes. To print the plan as JSON and exit, run
   The planner keeps the calibrated pool size when the extra space is at
   most 1 GiB and at most one sixth of the saved pool. It takes the larger
   fit if that enables the full trained context or an additional full
-  request. When a larger gain would raise an already sufficient pool,
-  the planner leaves up to 768 MiB of headroom for fluctuations between
-  starts. Memory loss immediately reduces the limit when necessary.
+  request. When the trained context still exceeds the recovered pool,
+  the planner leaves up to 64 MiB free if the gain still clears the
+  threshold. When a larger gain would raise an already sufficient pool,
+  it leaves up to 768 MiB of headroom for fluctuations between starts.
+  Memory loss immediately reduces the limit when necessary.
   Explicit pool, context and fit constraints take precedence.
 - When calibration only measures a 256-row standalone prefill, the M2 Pro
   planner keeps its 512-row default for non-routed paged models if the
   same context and slots still fit. Explicit batch settings and comparisons
   between measured sizes take precedence. Mixed prompt/decode batches use
   their own stall budget.
+- Long-context calibration divides available KV pages among the streams
+  in each probe. If the full probe cannot fit, GoAI can measure a shorter
+  context when it has room for at least twice the short probe's context.
 - Adaptive serving refines its decode estimate after 32 ordinary iterations in a
-  width and KV-context bucket. An uncontended clean shutdown saves those estimates.
+  width and KV-context bucket. This includes grouped prompt lookup when
+  it finds no draft and runs ordinary decoding. An uncontended clean
+  shutdown saves those estimates.
   Serious thermal pressure limits new admissions to half the planned slots.
   Critical thermal pressure permits one request at a time as existing streams finish.
   `/props` reports the live admission cap and the number of measured buckets.

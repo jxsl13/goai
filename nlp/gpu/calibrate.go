@@ -100,7 +100,11 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 	if contextLimit < calibrationSteps {
 		return cal, fmt.Errorf("nlp/gpu: calibration needs at least %d context tokens", calibrationSteps)
 	}
-	grid := calibrationGrid(cfg.Capacity, contextLimit)
+	poolPages := 0
+	if batch, ok := dec.(*batchedMetalDecoder); ok && batch.paged != nil {
+		poolPages = batch.paged.layout.pages
+	}
+	grid := calibrationGrid(cfg.Capacity, contextLimit, poolPages)
 	initial.weightNanos = max(initial.weightNanos, float64(time.Millisecond))
 	fit := initial
 	anchor := grid[0]
@@ -177,7 +181,7 @@ func fillCalibrationEstimates(points []DecodeTiming, fit DecodeCost, progress fu
 	}
 }
 
-func calibrationGrid(capacity, contextLimit int) []calibrationPoint {
+func calibrationGrid(capacity, contextLimit, poolPages int) []calibrationPoint {
 	// The middle timed step starts after seven increments. Keep enough
 	// room for all twelve calls even at the decoder's context limit.
 	short := min(512-calibrationMid, contextLimit-calibrationSteps)
@@ -194,7 +198,18 @@ func calibrationGrid(capacity, contextLimit int) []calibrationPoint {
 		// Take the narrow long anchor early so budget-limited runs can fit
 		// the KV slope before they reach the wide points.
 		if long > short && (width == 1 || width == 4 || width == 16) {
-			grid = append(grid, calibrationPoint{width, long})
+			// A wide probe can exhaust shared KV before reaching the
+			// per-request limit. Divide whole pages among streams and
+			// leave space for every decode step. Avoid fitting a slope
+			// from nearly identical contexts when the pool is tiny.
+			position := long
+			if poolPages > 0 {
+				available := poolPages / width * metalKVPageTokens
+				if available >= 2*(short+calibrationMid) {
+					position = min(position, available-calibrationSteps)
+				}
+			}
+			grid = append(grid, calibrationPoint{width, position})
 		}
 	}
 	return grid
