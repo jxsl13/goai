@@ -64,8 +64,11 @@ tool-calling and sampling behavior need their own workloads.
   768 real Q4_K and Q6_K outputs agreed with independent GGML Q8_K vector
   dots within 3.6e-7. Using float activations with the same decoded weights
   changed a projection by up to 0.014. This verifies the sampled kernels'
-  arithmetic and leaves the full-model distribution difference visible.
-  Expanding quantized weights preserves
+  arithmetic. A second full-graph control kept independently decoded weights
+  and float32 dot products fixed across 4,256 projections. Rounding just the
+  activations to Q8_K and back raised maximum TV from 0.00000284 to 0.147
+  at the same outlying position. Activation rounding alone can reproduce the
+  failure. Expanding quantized weights preserves
   the checkpoint being tested rather than recovering its original trained
   precision. [Reference-to-reference controls](../internal/benchcompare/ggufparity/testdata/m2-20261217/reference-controls.json)
 - **Batch shape at a ring wrap.** We compared 517 Gemma 3 positions spanning
@@ -89,7 +92,9 @@ tool-calling and sampling behavior need their own workloads.
   TinyLlama serving and different indentation tokens on Gemma 3. Capture
   the actual IDs delivered to the inference engine when testing the fix.
   The GPT-NeoX and Mamba BPE vocabularies also encode a four-space indent
-  as a single added token. Check both its ID and its decoded bytes.
+  as a single added token. Check both its ID and its decoded bytes. The
+  actual completions route matched 27/33 reference token arrays before these
+  fixes and 33/33 after them. [Byte-BPE regression](https://github.com/jxsl13/goai/pull/2305)
   [SentencePiece regression](https://github.com/jxsl13/goai/pull/2301)
 - **Load failures.** A separate Mamba 130M Q8_0 file failed GGUF validation
   in llama.cpp because a 48-element row did not fit a 32-element quantization
@@ -129,6 +134,11 @@ jq '.checkpoints[] | select(.id == "tinyllama") | .inputs' "$fixtures/checkpoint
 go run ./internal/benchcompare/ggufparity -model "$model" -backend metal \
   -inputs /tmp/tinyllama-ids.json -reference /tmp/tinyllama-ref -report /tmp/tinyllama-report.json
 ```
+
+To replay the tokenizer check through the HTTP handler, supply a JSON file
+mapping the chosen checkpoint IDs to their local filenames and run
+`GOAI_TEST_GGUF_PROMPT_MODELS=/path/to/paths.json go test ./cmd/gollama -run '^TestGGUFPromptIDsAgainstLlamaCPP$' -count=1 -v`.
+The engine captures the IDs before any model arithmetic.
 
 For the quantized CPU reference, replace `gpu` with the CPU thread count (six
 in this campaign). For the portable goai control, use `CGO_ENABLED=0` and
