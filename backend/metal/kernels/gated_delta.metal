@@ -13,6 +13,7 @@ struct DeltaPreparation {
 };
 
 constant bool independentRows [[function_constant(1)]];
+constant bool promptSpans [[function_constant(2)]];
 
 // Each SIMD group prepares one head. All token rows read the same
 // immutable prefix, so speculative pairs can be prepared in parallel.
@@ -24,8 +25,19 @@ kernel void gated_delta_prepare128(
     device float *decay [[buffer(9)]], device float *beta [[buffer(10)]],
     constant DeltaPreparation &shape [[buffer(11)]],
     constant uint2 *states [[buffer(12), function_constant(independentRows)]],
-    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
-    const uint head = group.x, token = group.y;
+    constant uint4 *spans [[buffer(13), function_constant(promptSpans)]],
+    uint3 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint head = group.x;
+    uint token = group.y, start = 0, slot = 0;
+    bool reset = false;
+    if (promptSpans) {
+        uint4 span = spans[group.z];
+        if (group.y >= span.y) return;
+        start = span.x;
+        token += start;
+        slot = span.z;
+        reset = span.w == 0;
+    }
     const uint qkHeads = 2 * shape.keyHeads, dataHeads = qkHeads + shape.valueHeads;
     if (head == dataHeads) {
         const uint base = 2 * token * shape.valueHeads;
@@ -58,9 +70,9 @@ kernel void gated_delta_prepare128(
             history[historyBase + (shape.taps - 2) * rowWidth] = current;
     } else {
         for (uint tap = 0; tap < shape.taps; tap++) {
-            const int row = int(token) + int(tap) + 1 - int(shape.taps);
-            const float4 x = row >= 0 ? qkv[uint(row) * (shape.qkvStride / 4) + part]
-                                      : history[uint(row + int(shape.taps) - 1) * rowWidth + part];
+            const int row = int(group.y) + int(tap) + 1 - int(shape.taps);
+            const float4 x = row >= 0 ? qkv[(start + uint(row)) * (shape.qkvStride / 4) + part]
+                : reset ? float4(0.f) : history[(slot * (shape.taps - 1) + uint(row + int(shape.taps) - 1)) * rowWidth + part];
             value = fma(x, filters[tap * rowWidth + part], value);
         }
     }
@@ -147,14 +159,26 @@ kernel void gated_delta128(device const float4 *query [[buffer(0)]],
                            device float4 *next [[buffer(8)]],
                            device float4 *first [[buffer(9)]],
                            constant uint2 *states [[buffer(10), function_constant(independentRows)]],
+                           constant uint4 *spans [[buffer(11), function_constant(promptSpans)]],
                            uint2 gid [[thread_position_in_grid]]) {
     const uint row = gid.x / 4, lane = gid.x % 4;
     const uint head = row / 128, feature = row % 128;
     const uint keyHead = head % shape.keyHeads;
-    const uint slot = independentRows ? states[gid.y].x : 0;
-    const bool reset = independentRows ? states[gid.y].y == 0 : shape.reset != 0;
-    const uint firstToken = independentRows ? gid.y : 0;
-    const uint endToken = independentRows ? gid.y + 1 : shape.tokens;
+    // Each prompt owns a contiguous token range and a distinct state slot.
+    uint slot = 0, firstToken = 0, endToken = shape.tokens;
+    bool reset = shape.reset != 0;
+    if (promptSpans) {
+        uint4 span = spans[gid.y];
+        firstToken = span.x;
+        endToken = firstToken + span.y;
+        slot = span.z;
+        reset = span.w == 0;
+    } else if (independentRows) {
+        slot = states[gid.y].x;
+        reset = states[gid.y].y == 0;
+        firstToken = gid.y;
+        endToken = firstToken + 1;
+    }
     const uint baseRow = slot * (shape.valueHeads * 128) + row;
     float4 state[8];
     for (uint i = 0; i < 8; i++) {

@@ -10,6 +10,9 @@ type qwen35BatchRecorder interface {
 	GatedDeltaHistory(qkv, history buffer, keep, width, stride int, spans [][4]uint32) error
 	PrepareBatchedGatedDelta128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta buffer,
 		rows, keyHeads, valueHeads, taps, qkvStride int, states []uint32) error
+	PrepareGatedDeltaSpans128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta buffer,
+		rows, keyHeads, valueHeads, taps, qkvStride int, spans [][4]uint32) error
+	GatedDeltaSpans128(q, k, v, decay, beta, state, out buffer, rows, keyHeads, valueHeads int, spans [][4]uint32) error
 	BatchedGatedDelta128(q, k, v, decay, beta, state, out buffer, rows, keyHeads, valueHeads int, states []uint32) error
 }
 
@@ -233,28 +236,38 @@ func (b *batchedMetalDecoder) qwen35SpanBatch(spans []metalTokenSpan) (qwen35Del
 		return batch, nil
 	}
 	b.historySpans = slices.Grow(b.historySpans[:0], len(spans))
+	longest, total := 0, 0
+	fresh := false
 	for _, span := range spans {
 		b.historySpans = append(b.historySpans, [4]uint32{uint32(span.start), uint32(span.rows), uint32(span.slot), uint32(span.pos)})
-		if span.pos == 0 && batch.zero == nil {
-			n := (q.taps - 1) * (2*q.keyHeads + q.valueHeads) * 128
-			zero, err := b.prefillZero.ensure(&b.model.ops, n)
-			if err != nil {
-				return qwen35DeltaBatch{}, err
-			}
-			batch.zero = zero
-		}
+		longest = max(longest, span.rows)
+		total += span.rows
+		fresh = fresh || span.pos == 0
 	}
 	batch.history = b.historySpans
+	// Each inline Metal descriptor takes 16 bytes of the 4 KiB limit.
+	// The preparation grid pads to the longest span, unlike the scan.
+	batch.scanTogether = len(spans) > 1 && len(spans) <= 256
+	batch.prepareTogether = batch.scanTogether && longest*len(spans) <= 2*total
+	if fresh && !batch.prepareTogether {
+		n := (q.taps - 1) * (2*q.keyHeads + q.valueHeads) * 128
+		zero, err := b.prefillZero.ensure(&b.model.ops, n)
+		if err != nil {
+			return qwen35DeltaBatch{}, err
+		}
+		batch.zero = zero
+	}
 	return batch, nil
 }
 
 // A mixed batch starts with one token per decoding slot. The remaining
 // rows belong to contiguous prompt spans, each with its own recurrent state.
 type qwen35DeltaBatch struct {
-	states  []uint32 // (slot, position) pairs for the leading decode rows
-	spans   []metalTokenSpan
-	zero    buffer
-	history [][4]uint32
+	prepareTogether, scanTogether bool
+	states                        []uint32 // (slot, position) pairs for the leading decode rows
+	spans                         []metalTokenSpan
+	zero                          buffer
+	history                       [][4]uint32
 }
 
 // Both partitions share the input and output projections for this layer.
@@ -276,14 +289,21 @@ func (d *Decoder) recordQwen35DeltaRows(r recorder, gd qwen35BatchRecorder, s qw
 			return err
 		}
 	}
-	for _, span := range batch.spans {
-		history, slot := n.history[0], span.slot
-		if span.pos == 0 {
-			history, slot = batch.zero, 0
-		}
-		if err := gd.PrepareGatedDeltaSlot128(s.qkv, s.betaAlpha, n.filters, history, n.timeBias, n.rate,
-			s.q, s.k, s.v, s.decay, s.beta, span.rows, q.keyHeads, q.valueHeads, q.taps, qkvStride, slot, span.start); err != nil {
+	if batch.prepareTogether {
+		if err := gd.PrepareGatedDeltaSpans128(s.qkv, s.betaAlpha, n.filters, n.history[0], n.timeBias, n.rate,
+			s.q, s.k, s.v, s.decay, s.beta, rows, q.keyHeads, q.valueHeads, q.taps, qkvStride, batch.history); err != nil {
 			return err
+		}
+	} else {
+		for _, span := range batch.spans {
+			history, slot := n.history[0], span.slot
+			if span.pos == 0 {
+				history, slot = batch.zero, 0
+			}
+			if err := gd.PrepareGatedDeltaSlot128(s.qkv, s.betaAlpha, n.filters, history, n.timeBias, n.rate,
+				s.q, s.k, s.v, s.decay, s.beta, span.rows, q.keyHeads, q.valueHeads, q.taps, qkvStride, slot, span.start); err != nil {
+				return err
+			}
 		}
 	}
 	if err := recordBarrier(r); err != nil {
@@ -299,10 +319,16 @@ func (d *Decoder) recordQwen35DeltaRows(r recorder, gd qwen35BatchRecorder, s qw
 			return err
 		}
 	}
-	for _, span := range batch.spans {
-		if err := gd.GatedDeltaSlot128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out,
-			span.rows, q.keyHeads, q.valueHeads, span.slot, span.start, span.pos == 0); err != nil {
+	if batch.scanTogether {
+		if err := gd.GatedDeltaSpans128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out, rows, q.keyHeads, q.valueHeads, batch.history); err != nil {
 			return err
+		}
+	} else {
+		for _, span := range batch.spans {
+			if err := gd.GatedDeltaSlot128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out,
+				span.rows, q.keyHeads, q.valueHeads, span.slot, span.start, span.pos == 0); err != nil {
+				return err
+			}
 		}
 	}
 	return firstErr(
