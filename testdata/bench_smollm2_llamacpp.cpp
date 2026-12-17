@@ -92,7 +92,7 @@ static void trace_prompts(llama_context *ctx, int vocab, const std::vector<Token
 }
 
 static int benchmark(const char *libdir, const char *path, const char *prompt_file,
-                     const std::filesystem::path &directory, const std::string &mode, int cpu_workers, int repetitions, bool trace_rows) {
+                     const std::filesystem::path &directory, const std::string &mode, int cpu_workers, int repetitions, bool trace_rows, int ubatch) {
     if (mode != "auto" && mode != "off") throw std::invalid_argument("Flash Attention mode must be auto or off");
     ggml_backend_load_all_from_path(libdir);
     auto mp = llama_model_default_params();
@@ -121,6 +121,7 @@ static int benchmark(const char *libdir, const char *path, const char *prompt_fi
 
     auto cp = llama_context_default_params();
     cp.n_ctx = cp.n_batch = cp.n_ubatch = trace_rows ? longest : 256;
+    if (ubatch > 0) cp.n_ubatch = std::min(cp.n_ubatch, static_cast<uint32_t>(ubatch));
     cp.n_threads = cp.n_threads_batch = cpu ? cpu_workers : 8;
     if (trace_rows) cp.n_outputs_max_per_seq = longest;
     if (cpu) {
@@ -140,7 +141,7 @@ static int benchmark(const char *libdir, const char *path, const char *prompt_fi
         manifest.exceptions(std::ios::badbit | std::ios::failbit);
         manifest << nlohmann::json{{"model", path}, {"inputs", prompts}, {"vocab", vocab},
                                   {"requested_gpu_layers", mp.n_gpu_layers}, {"context", llama_n_ctx_seq(ctx)}, {"kv_type", "f32"},
-                                  {"flash_attention", mode}} << '\n';
+                                  {"microbatch", llama_n_ubatch(ctx)}, {"flash_attention", mode}} << '\n';
         manifest.close();
         return 0;
     }
@@ -198,8 +199,8 @@ static int benchmark(const char *libdir, const char *path, const char *prompt_fi
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6 && argc != 8) {
-        std::cerr << "usage: bench LIBDIR MODEL.gguf PROMPTS.json OUTPUT_DIR auto|off [CPU_THREADS|gpu SAMPLES]\n";
+    if (argc != 6 && argc != 8 && argc != 9) {
+        std::cerr << "usage: bench LIBDIR MODEL.gguf PROMPTS.json OUTPUT_DIR auto|off [CPU_THREADS|gpu SAMPLES [MICROBATCH]]\n";
         return 2;
     }
     llama_log_set([](ggml_log_level level, const char *text, void *) {
@@ -208,11 +209,14 @@ int main(int argc, char **argv) {
     llama_backend_init();
     int status;
     try {
-        const bool gpu_rows = argc == 8 && std::string(argv[6]) == "gpu";
-        const int workers = argc == 8 && !gpu_rows ? std::stoi(argv[6]) : 0;
-        const int repetitions = argc == 8 ? std::stoi(argv[7]) : 7;
-        if (argc == 8 && ((!gpu_rows && workers < 1) || repetitions < 1)) throw std::invalid_argument("positive CPU threads and samples required");
-        status = benchmark(argv[1], argv[2], argv[3], argv[4], argv[5], workers, repetitions, argc == 8);
+        const bool trace_rows = argc >= 8;
+        const bool gpu_rows = trace_rows && std::string(argv[6]) == "gpu";
+        const int workers = trace_rows && !gpu_rows ? std::stoi(argv[6]) : 0;
+        const int repetitions = trace_rows ? std::stoi(argv[7]) : 7;
+        if (trace_rows && ((!gpu_rows && workers < 1) || repetitions < 1)) throw std::invalid_argument("positive CPU threads and samples required");
+        const int ubatch = argc == 9 ? std::stoi(argv[8]) : 0;
+        if (argc == 9 && ubatch < 1) throw std::invalid_argument("positive microbatch required");
+        status = benchmark(argv[1], argv[2], argv[3], argv[4], argv[5], workers, repetitions, trace_rows, ubatch);
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         status = 1;

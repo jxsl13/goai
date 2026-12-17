@@ -1,0 +1,48 @@
+{
+  "tinyllama": {
+    "llama_cpu_vs_metal": {
+      "rows": 41,
+      "min_cosine": 0.9927894133608202,
+      "max_tv": 0.21974222606295504,
+      "top1_equal": 37
+    },
+    "llama_cpu_vs_expanded": {
+      "rows": 41,
+      "min_cosine": 0.9934636861613362,
+      "max_tv": 0.24775328094365887,
+      "top1_equal": 38
+    },
+    "llama_metal_vs_expanded": {
+      "rows": 41,
+      "min_cosine": 0.998849786072927,
+      "max_tv": 0.04857704001259654,
+      "top1_equal": 40
+    }
+  },
+  "qwen35": {
+    "llama_cpu_vs_metal": {
+      "rows": 32,
+      "min_cosine": 0.9855933196017075,
+      "max_tv": 0.1589760373210683,
+      "top1_equal": 29
+    },
+    "llama_cpu_vs_expanded": {
+      "rows": 32,
+      "min_cosine": 0.9854048449953289,
+      "max_tv": 0.16194338961862653,
+      "top1_equal": 31
+    },
+    "llama_metal_vs_expanded": {
+      "rows": 32,
+      "min_cosine": 0.9992969835455103,
+      "max_tv": 0.032631681428449286,
+      "top1_equal": 30
+    },
+    "goai_typed_cpu_vs_expanded": {
+      "rows": 32,
+      "min_cosine": 0.9999999999951622,
+      "max_tv": 3.2940484960077337e-06,
+      "top1_equal": 32
+    }
+  }
+}

@@ -50,3 +50,5 @@ The whole-tree pure-Go campaign ran on Darwin arm64 at `6560e9bb9`, Go 1.27.5, w
 | Cross-entropy with ignored targets | 34 | 492 | 34 |
 
 These figures distinguish independent reference generation, compact contract coverage and whole-suite outcomes. A performance result still needs a separate timing run on the intended hardware, dtype, batch shape and checkpoint.
+
+The [trained-checkpoint inference matrix](inference-correctness.md) applies independent full-logit, cache-shape, context and tokenizer checks to real GGUFs.
