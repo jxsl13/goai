@@ -7163,3 +7163,46 @@ from 13015 to 4161 ns and from 8192 to 32 bytes. At eight buckets
 it rose from 135 to 145 ns and fell from 256 to 32 bytes. Per-step
 observation stayed near 20 ns without allocations. These timings
 exclude filesystem locking, JSON and disk I/O.
+
+### Sampling a short suffix after a dense prompt hit (#1928)
+
+Compared with `48512d51a`, choose the Metal greedy prefill path by
+the number of remaining prompt rows. Include the last token when
+the suffix fits the existing tile and step budgets. Count only the
+new rows before that sampling token in prefill metrics. Exact hits
+still replay one row. Recurrent, draft and preempted continuations
+keep the previous schedule.
+
+On a 19-core M2 Pro with Go 1.27.5, serve Qwen3-4B-Instruct-2507
+and Qwen3-8B Q4_K_M with two slots, 4096 context, unified KV,
+calibration and speculation off. Compare with llama-server b13435
+(0c93da0d7) with all layers on Metal and flash attention enabled.
+Seed the slot with IDs 1000 through 1127. Append n tokens with IDs
+`3000 + (1000*i + 7*n + 17*j) % 8192` for positions j from zero
+and passes i from zero through three. Use widths 2, 4, 8, 9, 16, 24,
+32, 33, 40, 48, 56, 64 and 65. Request one greedy output. Discard
+the first sweep in each of two processes per build and model.
+
+| Model | Parent ms | Revised ms | llama-server ms |
+| --- | ---: | ---: | ---: |
+| 4B | 80.52 | 62.89 | 125.04 |
+| 8B | 130.49 | 102.36 | 138.54 |
+
+Medians cover 78 requests per cell. All 624 suffix requests reused
+128 tokens and matched the corresponding text. Each process started
+after three idle GPU samples. Load varied during measurement. In
+particular, the two 4B llama-server process means were 89.97 and
+142.63 ms, so the pooled comparison is not a stable speed ratio.
+At 32 new tokens, 4B dropped from 85.34 to 62.89 ms. The excluded
+65-token control took 126.79 and 126.60 ms.
+
+For a paired check keep both 4B servers loaded and alternate which
+one receives each prompt first. Use the same ID formula at widths
+4, 8, 16, 32, 48, 64 and 65 with 16 streamed greedy outputs and
+normal EOS handling. All 28 pairs matched text and token counts.
+After the first pass, median paired savings over 21 requests were
+20.75 ms to first text and 19.78 ms to completion. With two 8B
+servers the second load exceeded the available budget by 1.31 GiB.
+In separate launches, all 13 suffixes and the seed prompt matched
+over 16 outputs. Use that check only for correctness. Setting
+`ignore_eos` applies a logit bias and bypasses this optimization.
