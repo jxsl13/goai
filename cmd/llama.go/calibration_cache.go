@@ -203,14 +203,19 @@ func writeCalibration(path string, value calibrationRecord) error {
 }
 
 func saveServingCalibration(path string, initial calibrationRecord, observed []decodeObservation) error {
+	unlock, err := lockCalibration(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	latest, err := readCalibration(path)
 	if err == nil && latest != nil {
 		initial = *latest
 	}
 	// Keep the full startup probe alongside the live bucket estimates.
 	combined := collectDecodeObservations(initial.Observed)
-	for bucket, point := range collectDecodeObservations(observed) {
-		combined[bucket] = point
+	for _, point := range observed {
+		combined[decodeBucketAt(point.Streams, point.KVTokens)] = point
 	}
 	initial.Observed = combined.matureSamples()
 	return writeCalibration(path, initial)

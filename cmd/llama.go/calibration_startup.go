@@ -159,25 +159,30 @@ func (s *startupPlan) saveStartupCalibration(cfg settings) error {
 	if s.CachePath == "" {
 		return nil
 	}
-	switch s.Source {
-	case "fresh":
-		if cfg.automaticPool() {
-			s.cache.PoolBytes = s.Plan.PoolBytes
-		}
-	case "cache":
-		// Once a larger fit wins, anchor subsequent starts to it.
-		// Never lower the preference during transient memory pressure.
-		if !cfg.automaticPool() || s.Plan.PoolBytes <= s.cache.PoolBytes {
-			return nil
-		}
+	// Only write a cache hit to anchor a larger automatic pool.
+	grow := s.Source == "cache" && cfg.automaticPool() && s.Plan.PoolBytes > s.cache.PoolBytes
+	if s.Source != "fresh" && !grow {
+		return nil
+	}
+	unlock, err := lockCalibration(s.CachePath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if grow {
 		latest, err := readCalibration(s.CachePath)
 		if err != nil || latest == nil || latest.PoolBytes != s.cache.PoolBytes {
 			return err
 		}
 		s.cache = *latest
+	} else if cfg.planning.calibrate != calibrationForce {
+		// A running server may have saved observations during the probe.
+		if latest, err := readCalibration(s.CachePath); err == nil && latest != nil {
+			s.cache.Observed = latest.Observed
+		}
+	}
+	if cfg.automaticPool() {
 		s.cache.PoolBytes = s.Plan.PoolBytes
-	default:
-		return nil
 	}
 	return writeCalibration(s.CachePath, s.cache)
 }

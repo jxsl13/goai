@@ -341,7 +341,11 @@ the completion routes. To print the plan as JSON and exit, run
   `--spec-type none` and `--speculative off` use the same measurements.
 - Clean measurements are cached under `goai/calibration/v1` in the OS user
   cache directory. When the GPU starts out busy, the planner uses provisional
-  estimates and will try again on a later start.
+  estimates and will try again on a later start. On clean shutdown, an
+  uncontended server merges only mature timings that changed during its
+  session. On macOS and Linux, writers lock the calibration directory
+  while merging and replacing records. Reads remain lock-free. If two
+  servers update the same timing bucket, the last writer wins.
 - With automatic shared KV sizing, each cache hit checks live memory first.
   The planner keeps the calibrated pool size when the extra space is at
   most 1 GiB and at most one sixth of the saved pool. It takes the larger

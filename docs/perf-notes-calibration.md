@@ -7137,3 +7137,29 @@ widths, generated IDs and finite final logits matched bit for bit.
 Fresh calibration selected 16 slots. At 512 KV tokens per stream
 the step took 73.708 ms at 16 and 80.893 ms at 17. The seventeenth
 stream still reduces total throughput.
+
+### Sharing online timings across serving sessions (#1928)
+
+On `c96558b22`, two sessions inherited a 50 ms two-stream step.
+One measured 120 ms for 32 steps. The other measured only single
+requests and exited last, restoring the old two-stream estimate.
+The next session incorrectly admitted a second stream at a 10 tok/s
+floor. Saving only changed mature buckets kept both updates and
+rejected the second stream. Explicit forced calibration still resets
+prior observations.
+
+Atomic replacement alone lost seven of eight concurrent updates in
+each of three trials. With the directory lock, 20 race-enabled runs
+of the concurrent test passed. Five further trials each released eight
+independent macOS processes together to update disjoint stream counts.
+All five records retained every stream count. Writers for the same
+bucket still replace that estimate in save order.
+
+On M2 Pro with Go 1.27.5 and CGO disabled, run
+`BenchmarkOnlineCalibration` for 300 ms per case, five repetitions
+each in parent, revised, revised, parent order. With one changed
+bucket, median in-memory shutdown preparation at 256 buckets fell
+from 13015 to 4161 ns and from 8192 to 32 bytes. At eight buckets
+it rose from 135 to 145 ns and fell from 256 to 32 bytes. Per-step
+observation stayed near 20 ns without allocations. These timings
+exclude filesystem locking, JSON and disk I/O.
