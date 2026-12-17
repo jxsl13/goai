@@ -213,7 +213,10 @@ Use `--spec-draft-n-ubatch N` or `LLAMA_ARG_SPEC_DRAFT_N_UBATCH` to
 limit how many prompt tokens the separate draft processes in one pass.
 Zero inherits the target prefill chunk. The Metal decoder caps each
 pass at 512 rows and the draft context length. Smaller values can save
-workspace at the cost of more passes. The startup plan reports the limit.
+workspace at the cost of more passes. If the two models cannot fit at
+the initial automatic prompt size, the planner retries smaller batches.
+It checks both workspaces before widening a measured batch. Positive
+microbatch overrides still apply. The startup plan reports the limit.
 
 The draft always runs whole on Metal. `--spec-draft-ngl` (`-ngld`,
 `LLAMA_ARG_N_GPU_LAYERS_DRAFT`) accepts `auto`, `all` or a count that

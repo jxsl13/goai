@@ -158,20 +158,24 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		}
 	}
 
+	var draftBytes int64
 	if plan.Speculation == gpu.SpeculativeDraft {
 		if user.planning.draft == nil {
 			return Plan{}, fmt.Errorf("llama.go: missing draft model profile")
 		}
-		context, reserved, err := reserveDraft(model, *user.planning.draft, user, budget, plan.PrefillChunk, paged)
+		// Apply the same automatic row fallback as the target-only search.
+		// Refit both decoders because the draft can inherit the target chunk.
+		for {
+			plan.DraftContext, draftBytes, err = reserveDraft(model, *user.planning.draft, user, budget, plan.PrefillChunk, paged)
+			if err != errDraftBudget || user.microBatch > 0 || plan.PrefillChunk <= 1 {
+				break
+			}
+			plan.PrefillChunk /= 2
+		}
 		if err != nil {
 			return Plan{}, err
 		}
-		budget -= reserved
-		plan.DraftContext = context
-		if user.draft.q8KV {
-			plan.Reasons = append(plan.Reasons, "separate draft uses paged Q8 KV")
-		}
-		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for one draft slot with up to %d tokens", float64(reserved)/float64(gib), context))
+		budget -= draftBytes
 	}
 	request, capacity, err := findPlanMemory(model, user, budget, maxSlots, plan.PrefillChunk, paged)
 	if err != nil {
@@ -190,11 +194,26 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		plan.PrefillChunk == 256 && incompletePrefillGrid(cal, user) {
 		trial := request
 		trial.ScratchRows = max(request.ScratchRows, defaultPrefillRows)
-		if larger, err := model.PlanMetalMemory(trial); err == nil && larger.Context >= capacity.Context {
-			request, capacity = trial, larger
-			plan.PrefillChunk = defaultPrefillRows
-			keptDefault = true
+		// Growing the target must not spend the draft's scratch allowance.
+		var draftErr error
+		largerDraft := draftBytes
+		if plan.DraftContext > 0 {
+			largerDraft, draftErr = user.draft.minimumBudget(*user.planning.draft, defaultPrefillRows, plan.DraftContext)
 		}
+		if draftErr == nil && largerDraft <= trial.Budget+draftBytes {
+			trial.Budget += draftBytes - largerDraft
+			if larger, err := model.PlanMetalMemory(trial); err == nil && larger.Context >= capacity.Context {
+				request, capacity, draftBytes = trial, larger, largerDraft
+				plan.PrefillChunk = defaultPrefillRows
+				keptDefault = true
+			}
+		}
+	}
+	if plan.DraftContext > 0 {
+		if user.draft.q8KV {
+			plan.Reasons = append(plan.Reasons, "separate draft uses paged Q8 KV")
+		}
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for one draft slot with up to %d tokens", float64(draftBytes)/float64(gib), plan.DraftContext))
 	}
 	if cal != nil && request.Paged {
 		if user.automaticPool() {
