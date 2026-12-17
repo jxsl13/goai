@@ -6806,3 +6806,41 @@ process, then take the median of five passes after one warmup at each
 width. Mean time across the two medians fell from 60.81 to 59.00 ms
 at 114 tokens and from 128.77 to 126.91 ms at 256 tokens for one
 sequence. Controls at 8, 16, 24 and 512 rows stayed within 0.5%.
+
+### Ordering the extra dot products at 17 and 18 streams (#1928)
+
+Compared with `ca43602da`, the M2 Pro Q4_K and Q6_K projection
+starts its trailing dot products before the two full matrix tiles.
+One full tile keeps the previous order. The matrix loops initialize,
+accumulate and store only matrix tiles. A separate trial expanding
+the shared tail to float32 slowed the 17-row projections, and
+reassociating the dot products changed output hashes.
+
+Use Go 1.27.5 on the 19-core M2 Pro with Qwen3.5-9B Q4_K_M
+(SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use 64 slots, 512 positions per sequence and 8192 shared KV tokens.
+Prefill four IDs 1 + ((13j + 11i) % 1024) for position j of sequence
+i starting at zero. Start with ID 130 + i. Warm up four greedy steps
+and time 16. Run parent, revised, revised, parent and then reverse
+the build order. Median aggregate output tokens/s follow.
+
+| Streams | Parent | Revised | Change |
+| ---: | ---: | ---: | ---: |
+| 9 | 170.64 | 170.32 | −0.19% |
+| 10 | 164.48 | 164.27 | −0.13% |
+| 16 | 225.22 | 225.36 | +0.06% |
+| 17 | 213.09 | 216.77 | +1.73% |
+| 18 | 204.66 | 210.60 | +2.90% |
+| 24 | 245.49 | 245.55 | +0.02% |
+
+All 1880 generated IDs per process and the final finite float32 logits
+matched bit for bit. So did 317 width checks, 78 projection cases and
+three vocabulary projection checks. For the 248320 × 4096 Q6_K head,
+take the median GPU time of nine passes after warmup and average
+two process medians per build in opposite orders. At 17 rows the
+projection fell from 8468 to 8159 µs. At 18 it fell from 8926 to
+8714 µs. The 16-row control changed by less than 0.1%.
+
+Fresh calibration took 18.549 s and retained 16 slots. With 512 KV
+tokens per stream, 16 streams took 73.688 ms per step and 17 took
+81.883 ms. The seventeenth stream still reduces aggregate throughput.
