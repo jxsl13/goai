@@ -29,12 +29,13 @@ func TestBPEHeapMatchesQuadratic(t *testing.T) {
 		}
 		cases = append(cases, string(bs))
 	}
+	var scratch bpeHeapScratch
 	for ci, s := range cases {
 		p := []byte(s)
 		if len(p) <= bpeHeapThreshold {
 			continue
 		}
-		heapOut := tk.bpeMergeHeapInto(p, nil)
+		heapOut := tk.bpeMergeHeapInto(p, nil, &scratch)
 		// force the quadratic path by calling it directly
 		var parts []bpePart
 		quadOut, _ := tk.bpeMergeQuadInto(p, nil, parts)
@@ -54,7 +55,7 @@ func benchBPEHeapPiece(b *testing.B, rep int) {
 	p := []byte(strings.Repeat("1234567890", rep))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = tk.bpeMergeHeapInto(p, nil)
+		_ = tk.bpeMergeHeapInto(p, nil, &bpeHeapScratch{})
 	}
 }
 

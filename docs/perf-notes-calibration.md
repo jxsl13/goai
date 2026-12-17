@@ -7555,3 +7555,38 @@ reserve left a 3.76 GiB shortfall. A single slot at 4096 tokens
 requires 21.79 GiB of host availability including that reserve, or
 21.67 GiB with Q8 KV. Pageout and swapout counters stayed unchanged
 during the initial fit check. No 27B generation speed was measured.
+
+### Long BPE pieces in serving prompts (#1928)
+
+Compared with `6e3c2b88c`, GGUF and GPT-2 share a heap built from
+the initial pairs in linear time. Each encode call reuses its links
+and heap across long pieces. A merge removes a boundary, so checking
+the end of a pending pair detects obsolete candidates without a
+separate version array.
+
+Repeat the preceding M2 Pro Qwen3.8-27B tokenizer protocol with
+Go 1.27.5, 350 ms samples and four processes per build. Include
+`BenchmarkBPEMergeHeap1000` and `BenchmarkBPEMergeHeap4000` using
+the GPT-2 ranks fixture. Medians follow.
+
+| Input | Parent µs | Revised µs | Parent B/op | Revised B/op |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen code | 257.54 | 254.59 | 40064 | 40064 |
+| Qwen multilingual | 457.58 | 448.45 | 41824 | 41824 |
+| Qwen long | 1548.74 | 1419.44 | 963816 | 105208 |
+| GPT-2 1000 digits | 99.96 | 83.00 | 114625 | 98241 |
+| GPT-2 4000 digits | 503.97 | 438.65 | 453184 | 387648 |
+
+Qwen long dropped from 281 to 18 allocations per encode. For
+additional coverage, generate 64 runs per alphabet using a uint32
+seed of 43. Run i starting at zero has 129 + (73i mod 257) runes.
+Before each rune update the seed to 1664525 × seed + 1013904223
+modulo 2³². Index the alphabet by (seed >> 12) modulo its rune
+count. Append `\nfunc xyz() {}\n` after each run. Encoding time
+fell 14.8% with lowercase ASCII letters, 14.1% with `ab` and 8.4%
+with `日本語`. All 35935 token IDs across the six Qwen inputs matched.
+
+The short-piece control `BenchmarkBPEGGUFEncode` took 1.1% longer
+in the first comparison. Repeating the process order twice at 750 ms
+per sample gave 3.950 versus 3.965 ms with overlapping ranges and
+34 allocations on both builds. These are CPU tokenizer measurements.

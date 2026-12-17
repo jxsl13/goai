@@ -100,32 +100,26 @@ type bpePart struct{ start, rank, id int }
 // candidate pair per iteration. Merge order (leftmost lowest rank) and the final
 // token boundaries are bit-identical to the old scan, so encode parity holds.
 func (t *Tokenizer) bpeMerge(piece []byte) []int {
-	ids, _ := t.bpeMergeInto(piece, nil, nil)
-	return ids
+	return t.bpeMergeInto(piece, nil, &bpeScratch{})
 }
 
-// bpeMergeInto is bpeMerge with caller-owned scratch: it APPENDS the piece's token ids to out and
-// returns the grown out plus the parts buffer for reuse on the next piece. Encode threads one out
-// (the whole result) and one parts scratch across every piece, so a text of N pieces does O(1)
-// heap allocations for the merge instead of O(N) (the parts slice + per-piece ids slice were 40%+60%
-// of encode's allocations in the profile). Numerically identical to bpeMerge — same merge order.
-func (t *Tokenizer) bpeMergeInto(piece []byte, out []int, parts []bpePart) ([]int, []bpePart) {
-	if len(piece) <= 1 {
-		if len(piece) == 0 {
-			return out, parts
-		}
-		return append(out, t.ranks[string(piece)]), parts
+type bpeScratch struct {
+	parts []bpePart
+	long  bpeHeapScratch
+}
+
+func (t *Tokenizer) bpeMergeInto(piece []byte, out []int, scratch *bpeScratch) []int {
+	switch {
+	case len(piece) == 0:
+		return out
+	case len(piece) == 1:
+		return append(out, t.ranks[string(piece)])
+	case len(piece) > bpeHeapThreshold:
+		return t.bpeMergeHeapInto(piece, out, &scratch.long)
+	default:
+		out, scratch.parts = t.bpeMergeQuadInto(piece, out, scratch.parts)
+		return out
 	}
-	// The rescan+shift merge below is O(len²): fine for natural-language pre-tokens (a few bytes) but
-	// quadratic on the long single pieces the GPT-2 pre-tokenizer can emit — a run of digits (\p{N}+),
-	// symbols ([^\s\p{L}\p{N}]+), or whitespace is ONE piece of unbounded length (a 4000-byte number
-	// took ~5ms). tiktoken/llama.cpp are O(n²)-per-piece too; the O(n log n) heap path below beats them
-	// on such inputs. Gate on length so short pieces keep the low-overhead quadratic path (the heap's
-	// per-piece linked-list/heap allocation would lose on a 5-byte word).
-	if len(piece) > bpeHeapThreshold {
-		return t.bpeMergeHeapInto(piece, out), parts
-	}
-	return t.bpeMergeQuadInto(piece, out, parts)
 }
 
 // bpeMergeQuadInto is the O(len²) rescan+shift byte-pair merge for short pieces (the common case:
@@ -208,114 +202,28 @@ func (t *Tokenizer) bpeMergeQuadInto(piece []byte, out []int, parts []bpePart) (
 // quadratic term dominates. Nearly all natural-language pre-tokens are far under this.
 const bpeHeapThreshold = 128
 
-type bpeHeapItem struct{ rank, pos, ver int }
-
-// bpeMergeHeapInto is the O(n log n) byte-pair merge used by bpeMergeInto for LONG pieces. It replaces
-// the quadratic rescan-for-min + array-shift with a min-heap of pair ranks over a doubly-linked list of
-// tokens: each merge is O(log n) (pop the min pair, splice out the absorbed node, push the two adjacent
-// pairs' new ranks), lazy-deleting stale heap entries via a per-node version counter. The selection rule
-// is byte-for-byte the same as the quadratic path — pop the globally lowest rank, ties broken by the
-// leftmost (lowest original) position — so the emitted token ids are IDENTICAL (asserted by
-// TestBPEHeapMatchesQuadratic). Wins ~100x on multi-thousand-byte digit/symbol/whitespace pieces.
-func (t *Tokenizer) bpeMergeHeapInto(piece []byte, out []int) []int {
-	n := len(piece)
-	prev := make([]int, n+1)
-	next := make([]int, n+1)
-	start := make([]int, n+1)
-	id := make([]int, n)
-	ver := make([]int, n) // per-node generation; a stale heap entry has ver != the node's current ver
-	for i := 0; i < n; i++ {
-		prev[i], next[i], start[i] = i-1, i+1, i
-		if t.byteRank != nil {
-			id[i] = t.byteRank[piece[i]]
-		} else {
-			id[i] = t.ranks[string(piece[i:i+1])]
+// A byte starts at its own index. Each successful merge records the
+// rank of the combined span, which is also its output token ID.
+func (t *Tokenizer) bpeMergeHeapInto(piece []byte, out []int, scratch *bpeHeapScratch) []int {
+	links := scratch.merge(len(piece), func(i, _, end int) int {
+		if end-i == 2 && t.pairRank != nil {
+			return t.pairRank[int(piece[i])<<8|int(piece[i+1])]
 		}
-	}
-	prev[n], start[n] = n-1, n // end sentinel: start[n] = len(piece)
-
-	// pairRank(i) = rank of merging token i with its right neighbour = ranks[piece over both tokens'
-	// bytes], or MaxInt if i is the last token or the merged bytes are not a known token.
-	pairRank := func(i int) int {
-		j := next[i]
-		if j >= n {
-			return math.MaxInt
-		}
-		lo, hi := start[i], start[next[j]] // [start of i, end of j) = bytes of i ++ j
-		if hi-lo == 2 && t.pairRank != nil {
-			return t.pairRank[int(piece[lo])<<8|int(piece[lo+1])]
-		}
-		if v, ok := t.ranks[string(piece[lo:hi])]; ok {
+		if v, ok := t.ranks[string(piece[i:end])]; ok {
 			return v
 		}
 		return math.MaxInt
-	}
-
-	// Manual binary min-heap ordered by (rank, pos) — leftmost lowest rank pops first.
-	h := make([]bpeHeapItem, 0, n)
-	push := func(it bpeHeapItem) {
-		h = append(h, it)
-		for c := len(h) - 1; c > 0; {
-			p := (c - 1) / 2
-			if h[p].rank < h[c].rank || (h[p].rank == h[c].rank && h[p].pos <= h[c].pos) {
-				break
-			}
-			h[p], h[c] = h[c], h[p]
-			c = p
-		}
-	}
-	pop := func() bpeHeapItem {
-		top := h[0]
-		h[0] = h[len(h)-1]
-		h = h[:len(h)-1]
-		for c := 0; ; {
-			l, r, sm := 2*c+1, 2*c+2, c
-			if l < len(h) && (h[l].rank < h[sm].rank || (h[l].rank == h[sm].rank && h[l].pos < h[sm].pos)) {
-				sm = l
-			}
-			if r < len(h) && (h[r].rank < h[sm].rank || (h[r].rank == h[sm].rank && h[r].pos < h[sm].pos)) {
-				sm = r
-			}
-			if sm == c {
-				break
-			}
-			h[c], h[sm] = h[sm], h[c]
-			c = sm
-		}
-		return top
-	}
-
-	for i := 0; i < n-1; i++ {
-		if r := pairRank(i); r != math.MaxInt {
-			push(bpeHeapItem{r, i, 0})
-		}
-	}
-	for len(h) > 0 {
-		p := pop()
-		if ver[p.pos] != p.ver { // stale: the node was merged or its pair changed since this was pushed
-			continue
-		}
-		i, j := p.pos, next[p.pos]
-		if j >= n { // no right neighbour any more (defensive; a valid ver implies there is one)
-			continue
-		}
-		id[i] = p.rank // merged token id = rank of its bytes (tiktoken rank == id)
-		nj := next[j]
-		next[i], prev[nj] = nj, i // splice j out (prev[n] may be updated — harmless)
-		ver[i]++
-		ver[j] = -1 // dead node: its heap entries (ver >= 0) can never match again
-		if pi := prev[i]; pi >= 0 {
-			ver[pi]++
-			if r := pairRank(pi); r != math.MaxInt {
-				push(bpeHeapItem{r, pi, ver[pi]})
+	})
+	for i := 0; i < len(piece); i = links[i].next {
+		id := links[i].rank
+		if links[i].next == i+1 {
+			if t.byteRank != nil {
+				id = t.byteRank[piece[i]]
+			} else {
+				id = t.ranks[string(piece[i:i+1])]
 			}
 		}
-		if r := pairRank(i); r != math.MaxInt {
-			push(bpeHeapItem{r, i, ver[i]})
-		}
-	}
-	for i := 0; i != n; i = next[i] { // node 0 is never absorbed (always a left node), so it is the head
-		out = append(out, id[i])
+		out = append(out, id)
 	}
 	return out
 }
@@ -324,11 +232,11 @@ func (t *Tokenizer) bpeMergeHeapInto(piece []byte, out []int) []int {
 // piece.
 func (t *Tokenizer) Encode(text string) []int {
 	var ids []int
-	var parts []bpePart // merge scratch, reused across pieces
-	var pb []byte       // piece bytes, reused across pieces (avoids a []byte(piece) alloc per piece)
+	var scratch bpeScratch
+	var pb []byte // piece bytes, reused across pieces (avoids a []byte(piece) alloc per piece)
 	for piece := range gpt2SplitSeq(text) {
 		pb = append(pb[:0], piece...)
-		ids, parts = t.bpeMergeInto(pb, ids, parts)
+		ids = t.bpeMergeInto(pb, ids, &scratch)
 	}
 	return ids
 }

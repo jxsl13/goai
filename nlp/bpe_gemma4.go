@@ -10,7 +10,7 @@ import (
 func (t *BPETokenizer) encodeGemma4(text string) []int {
 	text = strings.ReplaceAll(text, " ", spaceMeta)
 	var out []int
-	var parts []ggufPart
+	var scratch ggufMergeScratch
 	for len(text) > 0 {
 		end := strings.IndexByte(text, '\n')
 		if end < 0 {
@@ -27,7 +27,7 @@ func (t *BPETokenizer) encodeGemma4(text string) []int {
 				continue
 			}
 		}
-		out, parts = t.bpeInto(text[:end], out, parts)
+		out = t.bpeInto(text[:end], out, &scratch)
 		text = text[end:]
 	}
 	return out
