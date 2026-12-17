@@ -428,12 +428,12 @@ func WithDRYAllowedLength(n int) SamplerOption { return func(s *Sampler) { s.DRY
 // In plain terms: how much of the text so far DRY checks against — the whole thing, or just
 // the recent part.
 //
-// Professional: bounds the DRY history window (an O(window²) scan). Boundary behavior — small
+// Professional: bounds the DRY history window (a linear scan). Boundary behavior — small
 // range only catches local loops and is cheaper; large range catches long-range repetition at
 // higher cost. SPECIAL VALUE: 0 = scan the ENTIRE history.
 //
-// Default 0 = whole history, research-grounded: matches the reference dry_penalty_last_n=0
-// ("whole context") default.
+// The default is 0 for the whole history. The llama.go server maps
+// --dry-penalty-last-n -1 to this setting.
 func WithDRYRange(n int) SamplerOption { return func(s *Sampler) { s.DRYRange = n } }
 
 // WithDRYBreakers sets the token ids that DRY matches may not extend across.
