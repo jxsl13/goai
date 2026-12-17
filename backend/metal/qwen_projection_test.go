@@ -137,10 +137,10 @@ func TestQwenPackedProjection(t *testing.T) {
 			if qt != qtQ5_K {
 				widths = append(widths, 25, 27, 31, 32, 33, 34, 39, 47, 57, 63, 64, 121, 127, 128)
 			}
-			// Compare the two- and three-tile Q4_K unpacking against the
-			// single-tile path, which extracts the two bytes separately.
+			// Compare two- and three-tile Q4_K and Q6_K unpacking against
+			// the single-tile path with independent byte and bias handling.
 			referenceRows := 16
-			if qt == qtQ4_K {
+			if qt == qtQ4_K || qt == qtQ6_K {
 				referenceRows = 8
 				widths = append([]int{9, 10, 11, 12, 13, 14, 15, 16}, widths...)
 			}

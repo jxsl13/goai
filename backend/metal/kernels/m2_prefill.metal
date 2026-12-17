@@ -218,12 +218,13 @@ inline float2 q4_pair(device const uchar *block, float2 factors, ushort band, us
     return factors.x * float2(q & 255, q >> 8) - factors.y;
 }
 
-inline float2 unpack_q6_pair(ushort low, ushort high, ushort quarter, float scale, bool signedBytes = false) {
+inline float2 unpack_q6_pair(ushort low, ushort high, ushort quarter, float scale, bool scaledBias = false) {
     // Decode both values with one word mask while keeping each result in its byte.
     ushort q = ((low >> (4 * (quarter / 2))) & 0x0f0f) | (((high >> (2 * quarter)) & 0x0303) << 4);
-    // The two-tile projection can subtract the bias in signed bytes
-    // before conversion. Both lanes are in [0, 63] after unpacking.
-    if (signedBytes) return scale * float2(as_type<char2>(q) - char2(32));
+    // Two and three tiles can share the scaled bias across both bytes.
+    // The half block scale times an int8 scale and a six-bit level fits
+    // exactly in float32, as does scaling the bias by a power of two.
+    if (scaledBias) return scale * float2(as_type<uchar2>(q)) - 32.f * scale;
     return scale * (float2(as_type<uchar2>(q)) - 32.f);
 }
 
@@ -397,7 +398,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     if (reuseQ6High) {
                         ushort low = *(device const ushort *)(block + 64 * (bandPair / 2) + 32 * nibble + 8 * part + pos.y);
                         float scale = d * ((device const char *)(block + 192))[2 * band + part / 2];
-                        pair = half2(unpack_q6_pair(low, highBits[part], band % 4, scale, tokenTiles == 2));
+                        pair = half2(unpack_q6_pair(low, highBits[part], band % 4, scale,
+                                                    tokenTiles == 2 || tokenTiles == 3));
                     } else if (sixBit) {
                         pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
                     } else {

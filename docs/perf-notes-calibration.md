@@ -5876,3 +5876,59 @@ Cache capacity and generated text also differed.
 The automatic runs calibrated in 18.64 and 18.62 seconds. Revised
 auto reached 83.3% of fixed 64 on this trace. The 95% target remains
 open, and fixed 64 exceeded the 100 ms median stream interval budget.
+
+### Scaling the Q6_K bias at 9–24 rows on M2 Pro (#1928)
+
+Compared with `22f9a8470`, compute the scaled offset once for the
+two six-bit values in each word. The half block multiplier has at most
+11 significant bits. Multiplying it by a signed byte and a six-bit
+level takes at most 24 significant bits, and scaling by 32 is exact.
+The one-tile projection still subtracts the bias before scaling.
+
+Use the same M2 Pro, Go 1.27.5 and Qwen3.5-9B Q4_K_M checkpoint as
+above. Time nine Metal passes after warmup and take the median per
+resident matrix, then the median across two processes per build.
+The table reports microseconds with expanded weight caching disabled.
+
+| Outputs × inputs | Rows | Parent | Revised |
+| --- | ---: | ---: | ---: |
+| 4096 × 12288 | 16 | 421.87 | 409.64 |
+| 4096 × 12288 | 17 | 568.24 | 563.02 |
+| 248320 × 4096 | 16 | 7463.58 | 7297.38 |
+| 248320 × 4096 | 17 | 10022.96 | 9970.50 |
+
+Repeat the preceding greedy decode protocol with four processes per
+build. Run parent, revised, revised, parent, then reverse the build
+order. All generated ID and final logit hashes matched, with no
+nonfinite logits. All 317 projection hashes also matched the parent.
+
+| Streams | Parent tokens/s | Revised tokens/s | Change |
+| ---: | ---: | ---: | ---: |
+| 16 | 224.01 | 225.02 | +0.45% |
+| 17 | 181.69 | 181.89 | +0.11% |
+| 20 | 209.54 | 209.89 | +0.17% |
+| 24 | 245.08 | 245.47 | +0.16% |
+| 32 | 258.14 | 258.06 | −0.03% |
+
+The unchanged 32-stream path is a control. Opening the third tile
+at 17 streams still reduces aggregate throughput. The revised 24-row
+rate recovers once the tile is full, but admitting the seventeenth
+stream would violate the incremental throughput requirement.
+
+Repeat the preceding 64-client short trace with Transformers 5.27.1
+and llama-server b13413 (`b8d32bd4f`). GoAI selected shared KV pools
+of 234080, 219840 and 156416 tokens respectively. All requests
+completed at the expected lengths. Both automatic runs chose 16
+slots and calibrated in 18.67 and 18.69 seconds.
+
+| Server | Output tok/s | Median stream ITL (ms) | p99 ITL (ms) | Parent texts matched |
+| --- | ---: | ---: | ---: | ---: |
+| Parent auto | 205.79 | 72.64 | 96.33 | 64/64 |
+| Revised auto | 206.61 | 72.33 | 96.86 | 64/64 |
+| Revised fixed 64 | 246.54 | 235.99 | 311.70 | 56/64 |
+| llama-server, 16 slots | 102.44 | 126.65 | 132.52 | 11/64 |
+
+These are single HTTP runs. Median prompt reuse was 108 tokens for
+GoAI and zero for llama-server. The comparison includes differences
+in cache capacity and output text. Automatic throughput reached
+83.8% of fixed 64, leaving the 95% target open.
