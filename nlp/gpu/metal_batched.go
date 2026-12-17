@@ -443,6 +443,16 @@ const (
 	prefillScores
 )
 
+// A sampled prefill returns one logit row from one complete tile.
+// Recurrent prompts need the paged scan and must fit its scratch space.
+func (b *batchedMetalDecoder) canPrefillScores(rows int) bool {
+	if rows < 2 || rows > metalBatchTile {
+		return false
+	}
+	q := b.model.qwen35
+	return q == nil || b.paged != nil && b.mtp == nil && rows <= q.prefillRows
+}
+
 func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]int32, mode metalPrefillMode) ([]int32, gpudecode.BatchLogits, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -451,10 +461,8 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		return nil, nil, err
 	}
 	d := b.model
-	// The scheduler requests logits for one complete dense prompt tile.
-	// Keep the row alive until its sampler has consumed it.
-	if mode == prefillScores && (d.qwen35 != nil || len(prompts) != 1 || len(prompts[0]) < 2 || len(prompts[0]) > metalBatchTile) {
-		return nil, nil, fmt.Errorf("nlp/gpu: expected a single dense prompt tile for sampling")
+	if mode == prefillScores && (len(prompts) != 1 || !b.canPrefillScores(len(prompts[0]))) {
+		return nil, nil, fmt.Errorf("nlp/gpu: unsupported Metal sampling tile")
 	}
 	predict := mode != prefillCache
 	oneRowPerSlot := true
@@ -495,7 +503,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		return nil, nil, nil
 	}
 
-	if d.qwen35 != nil {
+	if d.qwen35 != nil && mode != prefillScores {
 		next, err := b.prefillQwen35(prompts, predict)
 		return next, nil, err
 	}
@@ -543,11 +551,18 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 			if err != nil {
 				return nil, nil, err
 			}
-			if err := b.forward(tokens, states, logits.buf, selected, nil, nil); err != nil {
+			s := b.active[0]
+			var spans []metalTokenSpan
+			if d.qwen35 != nil {
+				// Advance a single recurrent slot in prompt order.
+				spans = []metalTokenSpan{{rows: len(tokens), slot: s.slot, pos: s.length}}
+			}
+			if err := b.forward(tokens, states, logits.buf, selected, spans, nil); err != nil {
 				logits.buf.Release()
+				b.invalidateRecurrent(1)
 				return nil, nil, err
 			}
-			b.active[0].length += len(tokens)
+			s.length += len(tokens)
 			return nil, logits, nil
 		}
 		var logits buffer

@@ -288,13 +288,13 @@ func TestPrefillSamplingRow(t *testing.T) {
 		if tc.change != nil {
 			tc.change(r)
 		}
-		b := batchIteration{mixed: &batchedMetalDecoder{shortPrefillTile: 4}}
+		b := batchIteration{mixed: &batchedMetalDecoder{model: &Decoder{}, shortPrefillTile: 4}}
 		b.build([]*scheduledBatchRequest{r}, 4, 4, 4, true, false, 8)
 		if got := len(b.groups[0]); got != tc.rows {
 			t.Errorf("%s: built %d rows, want %d", tc.name, got, tc.rows)
 		}
 	}
-	b := batchIteration{mixed: &batchedMetalDecoder{shortPrefillTile: 4}}
+	b := batchIteration{mixed: &batchedMetalDecoder{model: &Decoder{}, shortPrefillTile: 4}}
 	b.build([]*scheduledBatchRequest{request(), request()}, 8, 8, 8, true, false, 8)
 	if len(b.prefill) != 2 || len(b.groups[0]) != 3 || len(b.groups[1]) != 3 {
 		t.Fatalf("concurrent prompts must reserve their sampling rows: %v", b.groups)
@@ -311,7 +311,7 @@ func TestGreedyPrefillSuffix(t *testing.T) {
 		promptLen: 7, end: 9, logprobs: -1, reusePrompt: true,
 		stream: &BatchStream{tokens: make(chan BatchToken, 1)},
 	}
-	step := batchIteration{mixed: &batchedMetalDecoder{shortPrefillTile: 4}}
+	step := batchIteration{mixed: &batchedMetalDecoder{model: &Decoder{}, shortPrefillTile: 4}}
 	running := []*scheduledBatchRequest{r}
 	step.build(running, 3, 4, 4, true, false, 32)
 	if got := len(step.groups[0]); got != 3 {
@@ -716,5 +716,44 @@ func TestBatchDefersPromptsDuringDecode(t *testing.T) {
 	step.build(running, 32, 32, 8, true, false, 64)
 	if !slices.Equal(step.ready, []*scheduledBatchRequest{short}) || !slices.Equal(step.prefill, []*scheduledBatchRequest{long}) {
 		t.Fatalf("stalled streams held up prompts: %d ready, %d prompt groups", len(step.ready), len(step.prefill))
+	}
+}
+
+func TestRecurrentSampledPrefillBudget(t *testing.T) {
+	dec := &batchedMetalDecoder{
+		model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 64}},
+		paged: &metalPagedKV{}, shortPrefillTile: 64,
+	}
+	step := batchIteration{mixed: dec, checkpointSpacing: qwenPromptCheckpointTokens}
+	r := &scheduledBatchRequest{promptLen: 8, history: make([]int, 8), end: 9, logprobs: 2}
+	if !step.canSamplePrefill(r) {
+		t.Fatal("cold sampled prompt should fit")
+	}
+	r.reusePrompt = true
+	if step.canSamplePrefill(r) {
+		t.Fatal("skipped the replay checkpoint")
+	}
+	step.checkpointLimit = -1
+	if !step.canSamplePrefill(r) {
+		t.Fatal("disabled checkpoints still split the prompt")
+	}
+	r.pos = 2
+	if step.canSamplePrefill(r) {
+		t.Fatal("combined a resumed scan")
+	}
+	r.pos = 0
+	dec.model.qwen35.prefillRows = 7
+	if step.canSamplePrefill(r) {
+		t.Fatal("crossed the recurrent scratch limit")
+	}
+	dec.model.qwen35.prefillRows = 8
+	dec.mtp = new(metalBatchMTP)
+	if step.canSamplePrefill(r) {
+		t.Fatal("bypassed MTP state")
+	}
+	dec.mtp = nil
+	dec.paged = nil
+	if step.canSamplePrefill(r) {
+		t.Fatal("selected paged sampling without a pool")
 	}
 }

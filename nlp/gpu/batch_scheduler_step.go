@@ -584,8 +584,11 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest) bool {
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
-	return ok && d.predictPrompt(r.promptLen-r.pos, r.drafts) &&
-		(r.greedy() || b.checkpointSpacing == 0 && !r.drafts)
+	rows := r.promptLen - r.pos
+	if !ok || !d.predictPrompt(rows, r.drafts) {
+		return false
+	}
+	return r.greedy() || !r.drafts && d.canPrefillScores(rows)
 }
 
 // samplePrefill samples the final prompt row. Keep prefill time out of

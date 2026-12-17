@@ -641,3 +641,73 @@ func TestMetalSampledPrefill(t *testing.T) {
 		t.Fatalf("replay %+v, decode steps %v", replay, steps)
 	}
 }
+
+func TestMetalRecurrentSampledPrefill(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec.(*batchedMetalDecoder).shortPrefillTile = 64
+	// Occupy slot zero to exercise the scan's physical slot index.
+	held := dec.NewSequence()
+	if held == nil {
+		dec.Close()
+		t.Fatal("missing first slot")
+	}
+	var steps []int
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+		ReusePrompt: true, Speculative: SpeculativeOff,
+		ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+	})
+	if err != nil {
+		held.Release()
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer held.Release()
+	prompt := []int{3, 17, 42, 9, 7}
+	var want []int
+	for i, reuse := range []bool{false, true, true} {
+		stream, err := s.Submit(t.Context(), BatchRequest{
+			Prompt: prompt, MaxNew: 4, CachePrompt: &reuse, Logprobs: new(2),
+			LogitBias: map[int]float32{0: float32(math.Inf(-1))},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []int
+		for {
+			token, err := stream.NextToken(t.Context())
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if token.ID == 0 || len(token.Logprobs) != 3 || token.Logprobs[0].ID != token.ID {
+				t.Fatalf("invalid sampled token %+v", token)
+			}
+			ids = append(ids, token.ID)
+		}
+		if i == 0 {
+			want = ids
+		}
+		if len(ids) != 4 || !slices.Equal(ids, want) {
+			t.Fatalf("request %d tokens %v, want %v", i, ids, want)
+		}
+		if got := stream.CachedPromptTokens(); got != []int{0, 0, len(prompt) - 1}[i] {
+			t.Fatalf("request %d reused %d", i, got)
+		}
+	}
+	s.Close()
+	// Only the cold prompt sampled from prefill. Both cache-enabled
+	// requests evaluated the last row separately.
+	if !slices.Equal(steps, []int{5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7}) {
+		t.Fatalf("decode steps %v", steps)
+	}
+}
