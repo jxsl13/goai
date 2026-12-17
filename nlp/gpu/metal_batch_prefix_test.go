@@ -1458,11 +1458,11 @@ func TestMetalRepeatedIdleCheckpoint(t *testing.T) {
 	}
 	const end = 2 * metalKVPageTokens
 	raw := batchPrefixFixture(t, "qwen35", 128)
-	for _, name := range []string{"f16", "q8", "recorder failure", "similarity", "longer history", "live budget", "one byte short"} {
+	for _, name := range []string{"f16", "q8", "recorder failure", "similarity", "exact repeat", "longer history", "live budget", "one byte short"} {
 		t.Run(name, func(t *testing.T) {
 			// Two shared pages plus a private sampling row per active slot.
 			opts := []MetalBatchOption{WithMetalKVPoolTokens(5 * metalKVPageTokens)}
-			if name == "similarity" || name == "longer history" {
+			if name == "similarity" || name == "exact repeat" || name == "longer history" {
 				opts = append(opts, WithMetalSlotPromptSimilarity(.1))
 			}
 			if name == "q8" {
@@ -1487,17 +1487,22 @@ func TestMetalRepeatedIdleCheckpoint(t *testing.T) {
 			}
 			leader.parkPromptCheckpoint(ids[:end])
 			want := readPagedLogits(t, b, leader, 11)
-			if name == "longer history" {
-				// The leader matches one more token than the parked state
-				// but has already processed a different continuation.
+			if name == "exact repeat" || name == "longer history" {
+				// Even an exact repeat must replay the last token to produce
+				// fresh logits. A diverging history also needs a rewind.
 				ids[end] = 11
-				readPagedLogits(t, b, leader, 12)
-				leader.RememberConsumed(append(slices.Clone(ids), 12))
+				history := ids
+				if name == "longer history" {
+					readPagedLogits(t, b, leader, 12)
+					history = append(slices.Clone(ids), 12)
+					ids = append(ids, 13)
+				}
+				leader.RememberConsumed(history)
 				leader.Release()
-				other := b.NewSequenceForPrompt(append(ids, 13)).(*metalBatchSequence)
+				other := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
 				defer other.Release()
 				if other.Len() != end || !slices.Equal(readPagedLogits(t, b, other, 11), want) {
-					t.Fatal("longer history lost the parked prefix or changed its logits")
+					t.Fatal("lost the parked prefix or changed its logits")
 				}
 				return
 			}
@@ -1859,5 +1864,91 @@ func TestMetalSlotSimilarityPreservesSharedPages(t *testing.T) {
 	defer next.Release()
 	if next.slot == source.slot || next.Len() != metalKVPageTokens || b.paged.pages[next.slot][0] != page {
 		t.Fatalf("slot %d reused %d tokens from slot %d", next.slot, next.Len(), source.slot)
+	}
+}
+
+func TestMetalParkEvictedCheckpoint(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const end = 2 * metalKVPageTokens
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"empty", end}, {"older Q8", end}, {"newer", 0}, {"busy", 0}, {"copy failure", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(256), WithMetalSlotPromptSimilarity(.1)}
+			if tc.name == "older Q8" {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			ids := make([]int, end+1)
+			input := make([]int32, end)
+			for i := range input {
+				ids[i] = 1 + i%29
+				input[i] = int32(ids[i])
+			}
+			ids[end] = 11
+			leader := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input}); err != nil {
+				t.Fatal(err)
+			}
+			leader.RememberPrompt(ids[:end])
+			want := readPagedLogits(t, b, leader, 11)
+			leader.RememberConsumed(ids)
+			leader.Release()
+			var busy gpudecode.BatchSequence
+			old := metalPrefixDigest{length: metalKVPageTokens, key: metalKVHash{1}}
+			switch tc.name {
+			case "older Q8", "copy failure":
+				b.prefixes[1].parked = old
+			case "newer":
+				b.prefixes[1] = metalSlotPrefix{parked: old, used: b.prefixEpoch + 1}
+			case "busy":
+				busy = b.NewSequenceForPrompt([]int{71, 72})
+				defer busy.Release()
+			}
+			refs := slices.Clone(b.paged.refs)
+			newRecorder := b.model.ops.newRecorder
+			if tc.name == "copy failure" {
+				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("no recorder") }
+			}
+			// Force the page checkpoint buffer to be reused. Release it before
+			// restoring to prove the saved state is independent of that buffer.
+			bytes := b.checkpointBytes
+			b.checkpointBytes = metalPrefixCheckpointBytes
+			state := b.allocatePrefixState()
+			b.model.ops.newRecorder = newRecorder
+			if state.b == nil || state.n*4 != bytes || b.paged.states.Len() != 0 || !slices.Equal(refs, b.paged.refs) {
+				t.Fatal("checkpoint transfer changed page references or allocated storage")
+			}
+			b.checkpointBytes = bytes
+			b.releasePrefixState(state)
+			if tc.name == "newer" && b.prefixes[1].parked != old {
+				t.Fatal("overwrote a newer checkpoint")
+			}
+			if tc.name == "copy failure" && b.prefixes[1].parked.length != 0 {
+				t.Fatal("failed transfer retained a stale digest")
+			}
+			if busy != nil && b.slots[1] != busy {
+				t.Fatal("overwrote a busy slot")
+			}
+			next := b.NewSequenceForPrompt(ids)
+			defer next.Release()
+			if next.Len() != tc.want {
+				t.Fatalf("restored %d rows, want %d", next.Len(), tc.want)
+			}
+			if tc.want != 0 && !slices.Equal(readPagedLogits(t, b, next, 11), want) {
+				t.Fatal("transferred state changed logits")
+			}
+		})
 	}
 }

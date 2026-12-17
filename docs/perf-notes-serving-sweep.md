@@ -637,3 +637,34 @@ leader prefill. In the serial control, extend the shared prefixes to
 328 and 200 tokens, again using 24 branch IDs. Mean time for five
 follow-ups fell from 1331 to 1139 ms and from 1307 to 1132 ms
 respectively. All revised texts matched the parent.
+
+## Exact repeats after recurrent snapshot eviction (#1877)
+
+On `87beb4bdc`, a full input match hid a shorter checkpoint even
+though the target needed to replay the last token. The revised slot
+selection and admission checks use the decoder's actual reuse limit.
+A separate draft can still consume the entire input. When the shared
+snapshot budget fills, GoAI can also copy the checkpoint for the last
+complete page before the replay token to an empty slot or an older
+parked state. This uses existing recurrent storage and pins no KV pages.
+
+Use the preceding Qwen3.5-9B Q4_K_M setup on M2 Pro with Go 1.27.5,
+16 slots, 12288 shared context tokens, 64-token checkpoint spacing
+and one greedy output token per HTTP request. For each i = 0, 1, 2
+send A, B, A, A in sequence. A contains 512 tokens
+`1000 + (17*j + 301*i) % 8192` and a final 3000. B contains 320 tokens
+`15000 + (13*j + 733*i) % 8192` and a final 3001. Index j starts at
+zero. B needs five checkpoints, displacing A's snapshots on GoAI.
+Report medians over all six trials per build from two fresh processes.
+
+| Build | Tokens reused on return | Returning A ms | Immediate repeat ms | Four requests ms |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | 0 | 1448.01 | 34.56 | 3850.34 |
+| Replay limit only | 320 | 557.82 | 34.19 | 2953.89 |
+| Revised | 512 | 35.49 | 34.06 | 2438.25 |
+| llama-server b13418 | 509 | 72.06 | 64.07 | 2959.78 |
+
+All corresponding one-token texts matched. With four slots and one
+process per GoAI build, the three return visits reused 320, 0 and 0
+tokens on both builds. Median return latency was 1440.18 ms before
+and 1438.28 ms after. The gain depends on available idle state.
