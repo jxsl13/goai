@@ -580,3 +580,64 @@ func checkDensePrefillSelectedRows(t *testing.T, opts ...MetalBatchOption) {
 	defer want.Free()
 	checkMixedLogits(t, got, want)
 }
+
+func TestMetalSampledPrefill(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw := batchPrefixFixture(t, "llama", 128)
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec.(*batchedMetalDecoder).shortPrefillTile = 8
+	var steps []int
+	sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+		ReusePrompt: true, Speculative: SpeculativeOff,
+		ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+	})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer sch.Close()
+	run := func(req BatchRequest, wantCached int) BatchToken {
+		t.Helper()
+		req.MaxNew = 1
+		stream, err := sch.Submit(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := stream.NextToken(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(t.Context()); err != io.EOF {
+			t.Fatalf("finish: %v", err)
+		}
+		if got := stream.CachedPromptTokens(); got != wantCached {
+			t.Fatalf("cached %d, want %d", got, wantCached)
+		}
+		return token
+	}
+	prompt := []int{3, 17, 42, 9, 77}
+	first := run(BatchRequest{Prompt: prompt, Sampler: &nlp.Sampler{Temperature: 1, TopK: 1}}, 0)
+	extended := append(slices.Clone(prompt), 7, 8, 11, 12)
+	forced := (first.ID + 1) % 128
+	req := BatchRequest{Prompt: extended, LogitBias: map[int]float32{first.ID: float32(math.Inf(-1)), forced: 100}, Logprobs: new(2)}
+	got := run(req, len(prompt))
+	if got.ID != forced || len(got.Logprobs) != 3 || got.Logprobs[0].ID != forced {
+		t.Fatalf("biased suffix: %+v", got)
+	}
+	for _, s := range got.Logprobs {
+		if s.ID == first.ID || math.IsNaN(float64(s.Logprob)) {
+			t.Fatalf("invalid score: %+v", s)
+		}
+	}
+	replay := run(req, len(extended)-1)
+	// Sampled decode timing is published after the stream closes.
+	sch.Close()
+	if replay.ID != got.ID || len(replay.Logprobs) != 3 || !slices.Equal(steps, []int{len(extended) - 1}) {
+		t.Fatalf("replay %+v, decode steps %v", replay, steps)
+	}
+}
