@@ -8,14 +8,20 @@ import (
 
 const qwenMixedRows = 32
 
-// Keep prompt and decode rows in one projection when they fit. Above
-// four active decodes, avoid slowing a long prompt with extra iterations.
+// Keep prompt and decode rows in one projection when they fit. For long
+// prompts, only trade extra iterations for a cheaper shared projection
+// at widths where this improves throughput.
 func (b *batchedMetalDecoder) mixedPromptRows(decodeRows, limit, pending int) int {
 	if limit <= 0 || limit > qwenMixedRows || !b.canMix(decodeRows, qwenMixedRows) || b.model.qwen35 == nil {
 		return limit
 	}
 	shared := min(limit, qwenMixedRows-decodeRows)
-	if decodeRows > 4 && pending > limit {
+	maxDecode := 4
+	if b.shortPrefillTile >= qwenMixedRows {
+		// Mapped Q4_K on M2 Pro benefits through eight decode rows.
+		maxDecode = 8
+	}
+	if decodeRows > maxDecode && pending > limit {
 		// Compare ceiling divisions without adding to the prompt length.
 		if (pending-1)/shared > (pending-1)/limit {
 			return limit

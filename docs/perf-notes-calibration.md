@@ -5199,3 +5199,47 @@ The fixed controls used as many slots as clients, with two repetitions
 at 16 clients. At 64 clients, fixed 16 and 32 also ran, at 46.07 and
 29.53 tokens/s respectively. These comparisons cover the long trace
 on one 19-core M2 Pro. They do not establish the short or mixed targets.
+
+### Mixed prompts on mapped Q4_K, 2026-12-17 (#1928)
+
+On the 19-core M2 Pro, allow five through eight decode rows to share
+a 32-row projection with a long prompt even when the prompt needs
+more iterations. The mapped Q4_K gate selects this policy. At higher
+widths keep the previous iteration check. Extending the exception
+through 16 rows reduced throughput at 16 clients from 140.99 to
+138.14 tokens/s. A separate 41–48-row trial reached 136.04 tokens/s.
+
+Compare parent `6d9db45ae` and this change with Go 1.27.5 and
+Qwen3.5-9B-Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use the mixed trace from `internal/benchcompare/serve_compare.py`
+with eight clients, 32 arrivals/s, seed 1867, greedy sampling and
+thinking disabled. After a four-output warmup, send 62 jobs with
+128 input and 256 output tokens and two with 8,192 input and 32
+output tokens. Use 22,528 shared KV tokens, 9,216 per slot and a
+2,048 MiB fit target. GoAI chose 16 slots, 31 mixed prompt rows
+before adjustment and automatic speculation. Fresh calibration took
+15.34 s on the revised automatic run. Exclude startup from throughput.
+
+| Server | Output tokens/s | Median stream ITL (ms) | p99 ITL (ms) |
+| --- | ---: | ---: | ---: |
+| Parent before | 114.37 | 48.77 | 168.56 |
+| Revised automatic | 120.61 | 48.89 | 132.97 |
+| Revised fixed 8 | 120.60 | 48.98 | 132.94 |
+| Parent after | 114.30 | 48.74 | 168.69 |
+| llama-server b13406, fixed 16 | 75.54 | 72.43 | 575.42 |
+
+Use [b13406](https://github.com/ggml-org/llama.cpp/releases/tag/b13406)
+(`2da4b2ec9`, macOS arm64) with unified KV, all layers on GPU and
+flash attention enabled. Each run completed all 64 jobs at the
+requested lengths. Automatic throughput rose 5.5% over the parent
+mean. The revised server processed 9,988 prompt tokens compared with
+10,924 on both parent runs, so prefix reuse contributes to the gain.
+
+Of 64 responses, 57 matched the first parent run byte for byte,
+compared with 59 for the parent repeat. In a separate check, compare
+four mixed steps and four subsequent teacher-forced steps against
+separate prefill and decode at 5, 7 and 8 decode rows. All 172 greedy
+choices matched and maximum relative L2 logit error was below 0.00084.
+This checks selected shapes only. The fixed eight-slot control is one
+comparison point in the wider concurrency sweep.

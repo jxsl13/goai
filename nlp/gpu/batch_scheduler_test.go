@@ -325,6 +325,22 @@ func TestGroupedPrefillSharesRowsAcrossPrompts(t *testing.T) {
 	}
 }
 
+func TestMappedQwenLongPromptBudget(t *testing.T) {
+	dec := &batchedMetalDecoder{
+		model:            &Decoder{qwen35: &qwen35Decoder{}},
+		paged:            &metalPagedKV{},
+		shortPrefillTile: 64,
+	}
+	for _, tc := range []struct{ active, limit, want int }{
+		{5, 32, 27}, {7, 31, 25}, {8, 31, 24}, {8, 32, 24},
+		{8, 16, 16}, {8, 64, 64}, {9, 31, 31}, {15, 32, 32},
+	} {
+		if got := dec.mixedPromptRows(tc.active, tc.limit, 8192); got != tc.want {
+			t.Errorf("%+v: got %d prompt rows", tc, got)
+		}
+	}
+}
+
 func TestQwenMixedPromptBudget(t *testing.T) {
 	dec := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{}}, paged: &metalPagedKV{}}
 	step := batchIteration{mixed: dec}
