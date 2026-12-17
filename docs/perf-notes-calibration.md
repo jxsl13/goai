@@ -7625,3 +7625,45 @@ For 256 consecutive misses after 32768 distinct prompt tokens, the
 median of three 400 ms samples of `BenchmarkNgramMapLookup` was 1.78 ms
 including index construction versus 4.96 ms for repeated suffix scans.
 The index allocated 4.92 MB per request while the scan allocated zero.
+
+### Memory for ngram-map-k histories (#1877)
+
+Compared with `56c3ad3ed`, store a position per key. Allocate repeat
+counts only when the hit threshold exceeds one and a key repeats.
+Record limits only for rejected drafts. For more than 4096 candidate
+windows, sample 256 keys across the history to size the table. The
+sample affects allocation only. Estimating from the first 256 distinct
+keys instead allocated 4.74 MB on a 128K prompt with a diverse prefix
+and a repeated suffix.
+
+Use Go 1.27.5 on M2 Pro, N=12, M=48, a 24-token proposal budget and
+256 successive one-token history extensions. Include index construction
+and report half of each proposal as accepted, rounding down. Use distinct
+ascending IDs, a repeated cycle of IDs 0–63 or 512 ascending IDs followed
+by zeros. For document input, tokenize the parent version of this file
+with the Step 0 Qwen3.8-27B tokenizer and cycle the IDs as needed.
+Run parent, revised, revised, parent and reverse the order. The table
+gives medians over four 250 ms samples per build. MB is decimal.
+
+| Prompt | Parent ms | Revised ms | Parent MB/op | Revised MB/op |
+| --- | ---: | ---: | ---: | ---: |
+| 32768 distinct | 1.652 | 0.570 | 4.920 | 1.192 |
+| 32768 periodic | 0.633 | 0.549 | 0.328 | 0.024 |
+| 32768 document | 1.505 | 0.603 | 3.931 | 1.193 |
+| 32768 document, two hits required | 1.496 | 0.689 | 3.932 | 1.267 |
+| 131072 document | 6.601 | 2.337 | 18.765 | 4.740 |
+| 131072 with 512 distinct at the start | 2.293 | 2.111 | 0.328 | 0.038 |
+| 262144 distinct | 14.497 | 4.482 | 41.657 | 9.468 |
+
+For proposal parity append document tokens 43 through 1399 to its first
+32768 tokens, one at a time. Use N in 1, 2, 4, 12, 35 and 1024, M=32
+and minimum hits in 1, 2 and 7. At history length L allow 1 + L mod 31
+guesses and accept L mod (proposal length + 1). The 18 traces matched
+on every proposal length and all 110871 proposed IDs.
+
+Repeat the preceding 114-token TinyLlama streaming setup with default
+ngram-map-k parameters. Launch parent, revised, llama-server b13435 and
+reverse the order. The mean of two process medians was 591.85, 598.41
+and 497.20 output tokens/s respectively at one client. Four clients
+reached 673.64, 673.47 and 643.65. All 90 timed responses matched.
+The short prompt shows little overall change from the parent.

@@ -44,7 +44,7 @@ func TestNgramMapGeneratedAndCollision(t *testing.T) {
 	if got := idx.draft(cfg, history, 8, 3); !slices.Equal(got, []int{9, 8, 7}) {
 		t.Fatalf("generated match %v", got)
 	}
-	idx.keys[ngramHash([]int{1, 2})] = ngramMatch{start: 2, hits: 1, limit: 3}
+	idx.keys[ngramHash([]int{1, 2})] = 2
 	if got := idx.draft(cfg, history, 8, 3); got != nil {
 		t.Fatalf("hash collision produced %v", got)
 	}
@@ -71,6 +71,95 @@ func BenchmarkNgramMapLookup(b *testing.B) {
 					}
 					if len(draft) != 0 {
 						b.Fatal(draft)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestNgramIndexGrowth(t *testing.T) {
+	// Key zero is valid. Its first two occurrences precede table growth.
+	history := []int{9, 0, 0, 7, 8, 0, 0, 5, 6}
+	for i := range 4 * ngramSample {
+		history = append(history, i+10)
+	}
+	prompt := len(history)
+	history = append(history, 0, 0)
+	cfg := NgramLookup{Size: 2, Draft: 2, MinHits: 2, MapKeys: true}
+	var idx ngramIndex
+	if got := idx.draft(cfg, history, prompt, 2); !slices.Equal(got, []int{5, 6}) {
+		t.Fatalf("lost repeated prompt key after growth: %v", got)
+	}
+	idx.observe(2, 1)
+	if got := idx.draft(cfg, history, prompt, 2); !slices.Equal(got, []int{5}) {
+		t.Fatalf("lost acceptance limit: %v", got)
+	}
+	history = append(history, 0, 0, 1, 2, 3, 0, 0)
+	cfg.MinHits = 3
+	if got := idx.draft(cfg, history, prompt, 2); !slices.Equal(got, []int{5}) {
+		t.Fatalf("generated repeat displaced the prompt or reset its limit: %v", got)
+	}
+}
+
+func TestNgramIndexSparseFeedback(t *testing.T) {
+	cfg := NgramLookup{Size: 2, Draft: 2, MinHits: 1, MapKeys: true}
+	history := []int{0, 1, 2, 3, 4, 1, 2, 5, 6, 9, 1, 2}
+	var idx ngramIndex
+	if got := idx.draft(cfg, history, len(history)-1, 2); !slices.Equal(got, []int{5, 6}) {
+		t.Fatal(got)
+	}
+	idx.observe(2, 2)
+	if idx.repeats != nil || idx.limits != nil {
+		t.Fatal("unneeded feedback allocated")
+	}
+	idx.observe(2, 0)
+	if got := idx.draft(cfg, history, len(history)-1, 2); got != nil {
+		t.Fatalf("rejected key returned %v", got)
+	}
+}
+
+func TestNgramKeyCapacity(t *testing.T) {
+	const n = 12
+	history := make([]int, 131072)
+	for i := range 512 {
+		history[i] = i
+	}
+	last := len(history) - n
+	if got := ngramKeyCapacity(history, n, last); got > 4096 {
+		t.Fatalf("diverse prefix caused oversized reservation: %d", got)
+	}
+	for i := range history {
+		history[i] = i
+	}
+	if got := ngramKeyCapacity(history, n, last); got != last {
+		t.Fatalf("distinct keys: reserved %d, want %d", got, last)
+	}
+}
+
+func BenchmarkNgramMapRepetition(b *testing.B) {
+	cfg := NgramLookup{Size: 12, Draft: 48, MinHits: 1, MapKeys: true}
+	for _, prefix := range []int{0, 512} {
+		name := "periodic"
+		if prefix != 0 {
+			name = "distinct-prefix"
+		}
+		b.Run(name, func(b *testing.B) {
+			const prompt = 131072
+			history := make([]int, prompt+256)
+			for i := range history {
+				if i < prefix {
+					history[i] = i
+				} else if prefix == 0 {
+					history[i] = i % 64
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				var idx ngramIndex
+				for end := prompt + 1; end <= len(history); end++ {
+					if g := idx.draft(cfg, history[:end], prompt, 24); len(g) > 0 {
+						idx.observe(len(g), len(g)/2)
 					}
 				}
 			}
