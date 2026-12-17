@@ -278,7 +278,9 @@ func TestGreedyPrefillSamplingRow(t *testing.T) {
 		{"scores", func(r *scheduledBatchRequest) { r.logprobs = 0 }, 3},
 		{"bias", func(r *scheduledBatchRequest) { r.logitBias = map[int]float32{1: 2} }, 3},
 		{"mtp", func(r *scheduledBatchRequest) { r.mtp = true }, 3},
-		{"partial", func(r *scheduledBatchRequest) { r.pos = 1 }, 2},
+		{"partial", func(r *scheduledBatchRequest) { r.pos = 1 }, 3},
+		{"partial draft", func(r *scheduledBatchRequest) { r.pos, r.drafts = 1, true }, 2},
+		{"partial preempted", func(r *scheduledBatchRequest) { r.pos, r.preempted = 1, true }, 2},
 		{"full context", func(r *scheduledBatchRequest) { r.end = 4; r.deferredTokens = 2 }, 3},
 		{"resumed", func(r *scheduledBatchRequest) { r.promptLen = 3 }, 3},
 	} {
@@ -296,6 +298,43 @@ func TestGreedyPrefillSamplingRow(t *testing.T) {
 	b.build([]*scheduledBatchRequest{request(), request()}, 8, 8, 8, true, false, 8)
 	if len(b.prefill) != 2 || len(b.groups[0]) != 3 || len(b.groups[1]) != 3 {
 		t.Fatalf("concurrent prompts must reserve their sampling rows: %v", b.groups)
+	}
+}
+
+func TestGreedyPrefillSuffix(t *testing.T) {
+	dec := &lookupTestDecoder{schedulerTestDecoder{slots: 1}}
+	seq := dec.NewSequence().(*schedulerTestSequence)
+	defer seq.Release()
+	seq.pos = 3
+	r := &scheduledBatchRequest{
+		ctx: t.Context(), seq: seq, pos: seq.pos, history: []int{1, 2, 3, 4, 5, 6, 7},
+		promptLen: 7, end: 9, logprobs: -1, reusePrompt: true,
+		stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+	}
+	step := batchIteration{mixed: &batchedMetalDecoder{shortPrefillTile: 4}}
+	running := []*scheduledBatchRequest{r}
+	step.build(running, 3, 4, 4, true, false, 32)
+	if got := len(step.groups[0]); got != 3 {
+		t.Fatalf("three-row budget built %d rows", got)
+	}
+	step.checkpointSpacing = qwenPromptCheckpointTokens
+	step.build(running, 4, 4, 4, true, false, 32)
+	if got := len(step.groups[0]); got != 3 {
+		t.Fatalf("recurrent suffix built %d rows", got)
+	}
+	step.checkpointSpacing = 0
+	step.build(running, 4, 4, 4, true, false, 32)
+	if !slices.Equal(step.groups[0], []int32{4, 5, 6, 7}) {
+		t.Fatalf("suffix rows %v", step.groups[0])
+	}
+	if err := step.execute(dec, dec, true, SpeculativeOff); err != nil {
+		t.Fatal(err)
+	}
+	if r.pos != 7 || seq.Len() != 7 || step.metrics.PrefillTokens != 3 || step.metrics.Generated != 1 {
+		t.Fatalf("position %d, sequence %d, metrics %+v", r.pos, seq.Len(), step.metrics)
+	}
+	if got := (<-r.stream.tokens).ID; got != 8 {
+		t.Fatalf("first token %d, want 8", got)
 	}
 }
 

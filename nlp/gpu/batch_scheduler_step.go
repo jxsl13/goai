@@ -545,8 +545,8 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			n = min(n, 1+(remaining-1)/pending)
 			pending--
 		}
-		// Include the sampling row only if the entire initial prompt fits.
-		if len(running) == 1 && n < remaining && n+1 == r.promptLen && b.canPrefillGreedy(r) {
+		// Include the sampling row only if the remaining prompt fits.
+		if len(running) == 1 && n < remaining && r.pos+n+1 == r.promptLen && b.canPrefillGreedy(r) {
 			n++
 		}
 		b.prefill = append(b.prefill, r)
@@ -567,7 +567,12 @@ func (r *scheduledBatchRequest) greedy() bool {
 }
 
 func (b *batchIteration) canPrefillGreedy(r *scheduledBatchRequest) bool {
-	if r.pos != 0 || r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp {
+	if r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp {
+		return false
+	}
+	// A resumed recurrent or draft sequence needs its own checkpoint
+	// and verification schedule. Dense projections depend on suffix width.
+	if r.pos > 0 && (b.checkpointSpacing > 0 || r.drafts || r.preempted) {
 		return false
 	}
 	if r.drafts && b.draft.PrefillChunk > 0 && r.promptLen > b.draft.PrefillChunk {
@@ -579,7 +584,7 @@ func (b *batchIteration) canPrefillGreedy(r *scheduledBatchRequest) bool {
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
-	return ok && d.predictPrompt(r.promptLen, r.drafts) && r.greedy()
+	return ok && d.predictPrompt(r.promptLen-r.pos, r.drafts) && r.greedy()
 }
 
 // prefillGreedy samples the final prompt row. Keep prefill time out of
@@ -591,7 +596,7 @@ func (b *batchIteration) prefillGreedy(prefiller gpudecode.BatchedLlamaPrefiller
 		return err
 	}
 	r.pos = len(r.history)
-	b.metrics.PrefillTokens += uint64(r.pos - 1)
+	b.metrics.PrefillTokens += uint64(len(b.groups[0]) - 1)
 	if err := r.ctx.Err(); err != nil {
 		r.finish(err)
 		return nil
@@ -623,7 +628,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 			return err
 		}
 	}
-	if solo && len(b.prefill) == 1 && len(b.groups[0]) == len(b.prefill[0].history) {
+	if solo && len(b.prefill) == 1 && b.prefill[0].pos+len(b.groups[0]) == len(b.prefill[0].history) {
 		return b.prefillGreedy(prefiller)
 	}
 	rows := len(b.ready)

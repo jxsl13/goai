@@ -414,26 +414,34 @@ func TestMetalGreedyPrefillReuse(t *testing.T) {
 			t.Cleanup(sch.Close)
 			ctx := context.Background()
 			var first int
-			for i, cached := range []int{0, len(prompt) - 1} {
-				stream, err := sch.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1})
+			extended := append(slices.Clone(prompt), 7, 11, 12)
+			for i, tc := range []struct {
+				input  []int
+				cached int
+			}{
+				{prompt, 0}, {prompt, len(prompt) - 1},
+				{extended, len(prompt)}, {extended, len(extended) - 1},
+			} {
+				stream, err := sch.Submit(ctx, BatchRequest{Prompt: tc.input, MaxNew: 1})
 				if err != nil {
 					t.Fatal(err)
 				}
 				token, err := stream.Next(ctx)
-				if err != nil || stream.CachedPromptTokens() != cached {
-					t.Fatalf("request %d reused %d rows, want %d, err %v", i, stream.CachedPromptTokens(), cached, err)
+				if err != nil || stream.CachedPromptTokens() != tc.cached {
+					t.Fatalf("request %d reused %d rows, want %d, err %v", i, stream.CachedPromptTokens(), tc.cached, err)
 				}
 				if _, err := stream.Next(ctx); err != io.EOF {
 					t.Fatalf("terminal error %v", err)
 				}
-				if i == 0 {
+				if i%2 == 0 {
 					first = token
 				} else if token != first {
 					t.Fatalf("cached token %d, prefill token %d", token, first)
 				}
 			}
-			// Only the cached request used a standalone decode.
-			if !slices.Equal(steps, []int{len(prompt) - 1}) {
+			// Only exact repeats need standalone decode. The three-token
+			// extension fits even though the entire prompt exceeds the tile.
+			if !slices.Equal(steps, []int{len(prompt) - 1, len(extended) - 1}) {
 				t.Fatalf("decode timing positions %v", steps)
 			}
 		})
