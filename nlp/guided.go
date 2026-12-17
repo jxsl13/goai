@@ -242,6 +242,33 @@ func (s *guidedSampler) GuidedMask() []uint32 {
 // AcceptGuidedToken advances the guide after a device-side masked draw.
 func (s *guidedSampler) AcceptGuidedToken(id int) { s.advance(id) }
 
+// CanProbeGuidedToken reports whether testing a single greedy candidate can
+// avoid building the current state's device mask.
+func (s *guidedSampler) CanProbeGuidedToken(width int) bool {
+	return width == s.g.tokenCount() && s.masks[s.state] == nil
+}
+
+// TryAcceptGuidedToken advances only when the token is legal. EOS may finish
+// an accepting state even when its vocabulary text does not match the guide.
+func (s *guidedSampler) TryAcceptGuidedToken(id int) bool {
+	if uint(id) >= uint(s.g.tokenCount()) {
+		return false
+	}
+	if id == s.eos {
+		if !s.g.Accepting(s.state) {
+			return false
+		}
+		s.drewEOS = true
+		return true
+	}
+	next := s.g.Advance(s.state, id)
+	if next < 0 {
+		return false
+	}
+	s.state = next
+	return true
+}
+
 func (s *guidedSampler) masked(logits []float64) []float64 {
 	out := append([]float64(nil), logits...)
 	s.g.MaskLogits(s.state, out, s.eos)
