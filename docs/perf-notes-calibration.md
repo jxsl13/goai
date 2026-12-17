@@ -6393,3 +6393,40 @@ The two runs per build overlap in throughput. In the 32-client
 varied-prompt control from the cached projection test, throughput
 rose from 656.82 to 675.23 tokens/s with matching text in all 128
 responses. The ngram-simple copy comparison remains open.
+
+### Final paged attention in Qwen3.5 mixed steps (#1928)
+
+Mixed steps place decode tokens before prompt chunks. In the last
+attention block, write all keys and values but compute attention,
+the head gate and the output projection only for the leading rows
+that need logits. Noncontiguous selections still use the full batch.
+DeltaNet layers update the recurrent state of every row.
+
+On an M2 Pro with 32 GiB and Go 1.27.5, compare 3a2908a67 with this
+change using Qwen3.5-9B Q4_K_M, 17 slots, a 34,816-token context
+and a 40,960-token paged pool. Use fresh sequences, advance each
+decode sequence by 256 positions and the prompt sequence by the
+prefix length with `AdvanceUncomputed`. Time one greedy mixed step,
+including the token readback. Run parent, revised, revised, parent.
+Each cell gives the mean of two seven-step medians in milliseconds
+after one warmup per shape, parent → revised.
+
+| Decode rows | Appended tokens | 512 prefix | 7,168 prefix | 32,768 prefix |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 31 | 105.02 → 105.08 | 123.10 → 120.97 | 196.84 → 185.35 |
+| 4 | 28 | 107.32 → 106.82 | 126.53 → 123.17 | 202.19 → 189.93 |
+| 8 | 24 | 109.18 → 108.77 | 128.25 → 125.38 | 203.64 → 191.18 |
+| 16 | 32 | 158.94 → 158.51 | 177.83 → 174.42 | 260.15 → 246.66 |
+
+The synthetic prefixes isolate the cost of reading long histories.
+At 32,768 positions the step takes 5.2–6.1% less time. At 512 the
+difference stays below 0.5%. These timings exclude prompt ingestion
+and server scheduling.
+
+For correctness, prefill 32 real token IDs per sequence, run four
+mixed steps and then four teacher-forced decodes across all sequences.
+Across nine shapes with 1–16 decode rows, all 756 greedy picks matched
+both the parent and separate prefill plus decode. The logits differed
+in eight shapes. The maximum row-wise relative L2 error against the
+parent was 0.000131. The corresponding maximum against the separate
+execution was 0.001527 for both builds.

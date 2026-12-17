@@ -12,6 +12,7 @@ import (
 // Exercise mixed batches with independent decode rows, a fresh prompt,
 // short appends and an append crossing a KV page boundary.
 func TestQwen35MixedStep(t *testing.T) {
+	t.Run("SingleDecode", func(t *testing.T) { checkQwen35MixedStep(t, 1, 29) })
 	t.Run("Standard", func(t *testing.T) { checkQwen35MixedStep(t, 2, 28) })
 	t.Run("Mapped", func(t *testing.T) { checkQwen35MixedStep(t, 16, 30) })
 }
@@ -46,7 +47,8 @@ func checkQwen35MixedStep(t *testing.T, decode, chunk int) {
 		serial = append(serial, y)
 	}
 	// Place nonadjacent slots in a different order than their physical IDs.
-	combined[0], combined[3] = combined[3], combined[0]
+	last := len(combined) - 1
+	combined[0], combined[last] = combined[last], combined[0]
 	tokens := make([]int32, decode)
 	groups := make([][]int32, len(combined))
 	for i := range tokens {

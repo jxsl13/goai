@@ -383,7 +383,13 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 		if layer.dnet != nil {
 			err = d.recordQwen35DeltaRows(r, native, s, layer, rows, batch)
 		} else if b.paged != nil {
-			err = b.recordPagedQwen35Attention(r, s, layer, i, rows, states, len(spans) > 0)
+			// Mixed steps append KV for every row, but only the leading
+			// decode rows need the final attention and output projection.
+			outputRows := rows
+			if i == len(d.blocks)-1 && len(selected) > 0 && leadingRows(selected) {
+				outputRows = len(selected)
+			}
+			err = b.recordPagedQwen35Attention(r, s, layer, i, outputRows, states, len(spans) > 0)
 		} else if len(spans) > 0 && rows > batchedLookupRows {
 			err = d.recordQwen35SpanAttention(r, native, s, layer, rows, spans)
 		} else {
@@ -459,23 +465,23 @@ func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPage
 	)
 }
 
-func (b *batchedMetalDecoder) recordPagedQwen35Attention(r recorder, s qwen35Scratch, layer block, index, rows int, states []uint32, tiledPrefill bool) error {
+func (b *batchedMetalDecoder) recordPagedQwen35Attention(r recorder, s qwen35Scratch, layer block, index, outputRows int, states []uint32, tiledPrefill bool) error {
 	d := b.model
 	paged, err := b.paged.attention(r)
 	if err != nil {
 		return err
 	}
-	if err := d.recordQwen35AttentionInputs(r, s, layer, rows); err != nil {
+	if err := d.recordQwen35AttentionInputs(r, s, layer, len(states)/2); err != nil {
 		return err
 	}
 	if err := firstErr(
 		recordBarrier(r),
 		paged(d.q.b, d.k.b, d.v_.b, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
-			rows, d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, b.paged.stride, 0, d.posDiv, d.scale, 1, layer.ropeInterleaved, tiledPrefill),
+			outputRows, d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, b.paged.stride, 0, d.posDiv, d.scale, 1, layer.ropeInterleaved, tiledPrefill),
 	); err != nil {
 		return err
 	}
-	return d.recordQwen35AttentionOutput(r, s, layer, rows)
+	return d.recordQwen35AttentionOutput(r, s, layer, outputRows)
 }
 
 func (d *Decoder) recordBatchedQwen35Attention(r recorder, attention metalBatchAttention, s qwen35Scratch, b block, rows int, states []uint32) error {
