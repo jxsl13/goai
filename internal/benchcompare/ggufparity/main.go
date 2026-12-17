@@ -51,6 +51,7 @@ type row struct {
 }
 
 type trace struct {
+	BoundaryAPI         string `json:"full_context_api,omitempty"`
 	Case                int    `json:"case"`
 	Mode                string `json:"mode"`
 	ExpectedRows        int    `json:"expected_rows"`
@@ -278,7 +279,26 @@ func (r *report) checkCase(t *trace, ids []int, d *gpu.Decoder, m nlp.QuantModel
 		return fmt.Errorf("input token outside reference vocabulary of %d", vocab)
 	}
 	check := rowCheck{f: f, vocab: vocab, policy: r.policy, t: t}
-	if t.Mode == "forward" {
+	// Generate reserves space for the sampled token, even though its final
+	// input has valid logits. At full capacity score the inputs directly,
+	// without increasing Ctx and potentially changing the RoPE profile.
+	dense, isDense := m.(*nlp.QuantLlama)
+	full := isDense && dense.Config.Ctx == len(ids)
+	if full && t.Mode == "step" {
+		t.BoundaryAPI = "DecodeStep"
+		ctx, cache := backend.NewContext().WithBackend(cpu), dense.NewCache()
+		for pos, id := range ids {
+			logits, err := dense.DecodeStep(ctx, cache, id, pos)
+			if err != nil {
+				return fmt.Errorf("position %d: %w", pos, err)
+			}
+			if err := checkTensor(&check, logits, 1, pos, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if t.Mode == "forward" || full {
 		forward, ok := m.(batchForwarder)
 		if !ok {
 			return errors.New("this CPU model has no public full-row Forward API")
@@ -287,17 +307,10 @@ func (r *report) checkCase(t *trace, ids []int, d *gpu.Decoder, m nlp.QuantModel
 		if err != nil {
 			return err
 		}
-		if want := (tensor.Shape{len(ids), vocab}); !logits.Shape().Equal(want) || logits.Dtype() != tensor.F32 {
-			return fmt.Errorf("CPU Forward returned %v %v, want float32 %v", logits.Dtype(), logits.Shape(), want)
+		if full {
+			t.BoundaryAPI = "Forward"
 		}
-		x := logits.Contiguous()
-		rows := x.Storage().F32()[x.Offset():][:x.Numel()]
-		for pos := range ids {
-			if err := verify(&check, pos, rows[pos*vocab:(pos+1)*vocab]); err != nil {
-				return err
-			}
-		}
-		return nil
+		return checkTensor(&check, logits, len(ids), 0, t.Mode != "forward")
 	}
 	if d != nil {
 		if t.Mode == "last" {
@@ -346,6 +359,25 @@ func (r *report) checkCase(t *trace, ids []int, d *gpu.Decoder, m nlp.QuantModel
 	}
 	if len(t.Rows) != draws {
 		return fmt.Errorf("expected %d sampled rows, got %d", draws, len(t.Rows))
+	}
+	return nil
+}
+
+func checkTensor(check *rowCheck, logits *tensor.Tensor, count, position int, lastOnly bool) error {
+	want := tensor.Shape{count, check.vocab}
+	if !logits.Shape().Equal(want) || logits.Dtype() != tensor.F32 {
+		return fmt.Errorf("CPU returned %v %v, want float32 %v", logits.Dtype(), logits.Shape(), want)
+	}
+	x := logits.Contiguous()
+	rows := x.Storage().F32()[x.Offset():][:x.Numel()]
+	start := 0
+	if lastOnly {
+		start = count - 1
+	}
+	for i := start; i < count; i++ {
+		if err := verify(check, position+i, rows[i*check.vocab:(i+1)*check.vocab]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
