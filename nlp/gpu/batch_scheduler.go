@@ -199,6 +199,7 @@ type scheduledBatchRequest struct {
 	submitted           time.Time
 	lastToken           time.Time
 	preempted           bool
+	queuedPrefix        int // branch point for the next waiting prompt, or -1 after a miss
 	promptRemembered    bool
 	reusePrompt         bool
 	lookup              *promptLookupGate

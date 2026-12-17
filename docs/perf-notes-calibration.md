@@ -4847,3 +4847,73 @@ the HTTP comparison includes different cache behavior and output text.
 Mean automatic throughput increased from 204.48 to 205.26 tokens/s
 in these runs. This reached 93.42% of fixed 64. The 95% target remains
 open and fixed 64 exceeded the balanced 100 ms limit.
+
+### Recurrent traffic and queued prompt reuse (#1928)
+
+Compared with `ccba2c4e7`, the bandwidth estimate for batched recurrent
+models now includes one state read and one write per active stream.
+With a single measured width, the estimate scales that measurement
+by the traffic ratio, including any routed experts. Two or more
+measured widths still determine the curve without an extra state charge.
+On M2 Pro, an isolated 16-stream DeltaNet update on 32 value heads
+of width 128 took 366 µs per layer at 64 threads per group. That is
+64 MiB of state reads and writes per layer. Trying 32, 128 and 256
+threads gave 367–369 µs. The threadgroup size stays unchanged.
+
+When admission leaves one request running, the scheduler can save
+a recurrent checkpoint for the first queued request before the prompts
+diverge. This uses the existing checkpoint budget. It requires prompt
+reuse on both requests, compatible adapter scales, paged KV and at least
+32 shared rows ahead. The queued request still waits for admission.
+A later arrival can miss the branch if prefill has already passed it.
+
+Use Go 1.27.5, Transformers 5.27.1 and Qwen3.5-9B Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use 22,528 shared context tokens, 9,216 per slot, a 256-row microbatch
+and a 2 GiB fit target. Disable calibration, speculation and thinking.
+Warm up with the first short job and four outputs. Submit eight short
+workload questions together, sized to 512 input tokens instead of 128,
+with 48 greedy outputs each. Time to first token includes queueing.
+
+With a balanced profile and `--min-stream-tps 27.5`, run two fresh
+processes per build. The table shows mean aggregate throughput and
+the median of per-stream median inter-token latencies. The floor
+corresponds to 36.36 ms between tokens.
+
+| Build | Slots | Median cached tokens | Output tokens/s | ITL (ms) | Streams meeting floor |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent | 4 | 492 | 54.79 | 46.34 | 0/16 |
+| State estimate alone | 1 | 0 | 14.54 | 31.46 | 16/16 |
+| Revised | 1 | 492 | 26.18 | 31.46 | 16/16 |
+
+The explicit speed floor trades aggregate throughput for faster
+individual streams. The following latency-profile controls already
+used a single slot. Each row represents one run per build.
+
+| Latency profile | Parent tokens/s | Revised tokens/s | Parent median TTFT (s) | Revised median TTFT (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Automatic | 14.53 | 26.39 | 11.73 | 6.71 |
+| Explicit one slot | 14.55 | 26.40 | 11.73 | 6.64 |
+
+All eight texts matched the corresponding parent in each revised run.
+The extra checkpoint can change prefill batch shapes and rounding.
+
+For the default balanced profile, restore automatic calibration and
+speculation. Repeat the 64-client short trace with 128 inputs, 256
+outputs, 32 arrivals/s and seed 1867. All requests completed. Matches
+compare with the fresh automatic parent.
+
+| Build | Slots | Output tokens/s | Median per-stream ITL (ms) | Matches |
+| --- | ---: | ---: | ---: | ---: |
+| Parent auto | 16 | 205.09 | 73.06 | 64 |
+| Revised auto, fresh | 16 | 205.40 | 72.97 | 64 |
+| Revised auto, cached | 16 | 205.29 | 73.01 | 64 |
+| Revised fixed 64 | 64 | 219.81 | 263.70 | 57 |
+| llama-server b13396 | 16 | 102.30 | 126.70 | 12 |
+
+The revised automatic mean reached 93.42% of fixed 64. The 95% target
+remains open. Fresh calibration took 18.51 seconds. The arm64
+[llama-server b13396](https://github.com/ggml-org/llama.cpp/releases/tag/b13396)
+build (`1d6ca271c`) used unified KV and flash attention. Median reused
+tokens were 108 for GoAI and zero for llama-server. The comparison
+includes differences in cache hits and generated text.

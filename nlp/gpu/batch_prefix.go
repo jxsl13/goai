@@ -109,6 +109,30 @@ type scheduledPrefixFork struct {
 	length         int
 }
 
+// A recurrent decoder cannot rewind to a branch once prefill passes it.
+// When admission leaves one request running, save the next queued prompt's
+// shared state without allocating a slot or changing admission order.
+func (s *BatchScheduler) planQueuedPrefix(r *scheduledBatchRequest) {
+	if r.queuedPrefix != 0 || !r.reusePrompt || r.mtp || r.pos >= r.promptLen-1 || r.preempted {
+		return
+	}
+	s.mu.Lock()
+	if len(s.waiting) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	next := s.waiting[0]
+	s.mu.Unlock()
+	r.queuedPrefix = -1
+	if !next.reusePrompt || next.mtp || next.preempted || !slices.Equal(r.lora, next.lora) {
+		return
+	}
+	n := generation.SharedPrefix(r.history[:r.promptLen-1], next.history[:next.promptLen-1])
+	if n-r.pos >= sharedPromptBlock && n < r.promptLen-1 {
+		r.queuedPrefix = n
+	}
+}
+
 // sharePromptPrefixes either reuses committed state or advances one request
 // to the next shared boundary before its followers run. Higher positions win
 // leadership, with admission order breaking ties, to keep dependencies acyclic.

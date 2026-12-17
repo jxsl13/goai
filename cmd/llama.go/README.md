@@ -282,8 +282,10 @@ the completion routes. To print the plan as JSON and exit, run
 
 - `--calibrate auto` uses compatible saved measurements and calibrates on a
   cache miss. `--calibrate force` refreshes measurements. `--calibrate off`
-  plans from the model and bandwidth estimates. `GOAI_CALIBRATE` sets the
-  default mode, and `--calibrate-budget` defaults to `20s`.
+  plans from the model and bandwidth estimates. For batched recurrent
+  models, that estimate includes reading and writing each active stream's
+  state. `GOAI_CALIBRATE` sets the default mode, and `--calibrate-budget`
+  defaults to `20s`.
 - Clean measurements are cached under `goai/calibration/v1` in the OS user
   cache directory. When the GPU starts out busy, the planner uses provisional
   estimates and will try again on a later start.
@@ -700,6 +702,12 @@ passes. If the 256 MiB budget cannot hold all scheduled snapshots,
 GoAI samples the periodic positions across the eligible range and
 prioritizes the end of the prompt. This can improve reuse for earlier
 branches at the cost of replaying more rows for some late branches.
+When only one request is running with paged KV, GoAI can also save a
+checkpoint where its prompt diverges from the next queued prompt.
+This requires prompt caching on both requests, matching adapters,
+at least one page of shared work left to process and room for two
+checkpoints. Admission order stays the same.
+
 With paged KV, an idle slot can retain a skipped page boundary in its
 existing recurrent state. An older continuation without a private
 snapshot can yield its slot if it shares all but at most two trailing

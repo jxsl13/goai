@@ -1539,3 +1539,69 @@ func TestMetalIdleCheckpointAfterGeneration(t *testing.T) {
 		t.Fatal("recycled state changed continuation logits")
 	}
 }
+
+func TestMetalQueuedRecurrentPrefix(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	for _, tc := range []struct {
+		name                string
+		shared, limit, want int
+		cold, q8            bool
+	}{
+		{name: "full pages", shared: 64, want: 64},
+		{name: "partial page", shared: 76, want: 76},
+		{name: "partial Q8", shared: 76, want: 76, q8: true},
+		{name: "private only", shared: 76, limit: 1},
+		{name: "cold follower", shared: 76, cold: true},
+		{name: "short branch", shared: 17},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(256)}
+			if tc.q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 1, 128, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := newBatchScheduler(dec, BatchSchedulerConfig{
+				ReusePrompt: true, MaxCheckpoints: tc.limit, PrefillBatch: 48,
+			})
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			// Queue both requests before starting the only available slot.
+			ctx := context.Background()
+			ids := make([]int, 90)
+			for i := range ids {
+				ids[i] = 1 + i%29
+			}
+			first, err := s.Submit(ctx, BatchRequest{Prompt: ids, MaxNew: 1})
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			ids[tc.shared]++
+			second, err := s.Submit(ctx, BatchRequest{Prompt: ids, MaxNew: 1, CachePrompt: new(!tc.cold)})
+			go s.run()
+			defer s.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stream := range []*BatchStream{first, second} {
+				if _, err := stream.Next(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(ctx); err != io.EOF {
+					t.Fatalf("end of stream: %v", err)
+				}
+			}
+			if got := second.CachedPromptTokens(); got != tc.want {
+				t.Fatalf("queued request reused %d tokens, want %d", got, tc.want)
+			}
+		})
+	}
+}
