@@ -6844,3 +6844,56 @@ projection fell from 8468 to 8159 µs. At 18 it fell from 8926 to
 Fresh calibration took 18.549 s and retained 16 slots. With 512 KV
 tokens per stream, 16 streams took 73.688 ms per step and 17 took
 81.883 ms. The seventeenth stream still reduces aggregate throughput.
+
+### Single-stream sampling with history penalties (#1928)
+
+Compared with `9d7cb8923`, a single eligible Metal row can apply
+repetition, frequency and presence penalties while selecting top-k
+directly from shared memory. The scheduler reuses token counts and
+clears the entries touched by the current history window. On ARM64,
+skip a 16-logit block only if every count is zero and every input is
+strictly below the float32 representation of the float64 heap cutoff.
+A rounded-up cutoff, a later boosted token, a NaN and a scalar tail
+are covered by the block-scan test. Ambiguous top-k boundaries return
+to the existing sampler before consuming a random draw.
+
+On the M2 Pro with Go 1.27.5, time 300 ms per draw benchmark in each
+of two opposite-order process pairs. Use the synthetic row from
+`BenchmarkMetalSingleRowPenalties`, 64 history IDs, top-k 40, top-p
+0.95, min-p 0.05, temperature 0.8 applied last, top-n-sigma −1,
+repeat penalty 1.1 and frequency penalty 0.25. On the parent include
+the host download and reference draw when the shortlist is unavailable.
+Mean microseconds per draw across processes follow.
+
+| Vocabulary | Parent | Revised | Parent without penalties | Revised without penalties |
+| ---: | ---: | ---: | ---: | ---: |
+| 32000 | 94.11 | 17.57 | 13.65 | 13.54 |
+| 151936 | 426.53 | 32.10 | 23.06 | 22.55 |
+| 248320 | 682.31 | 44.40 | 28.60 | 28.26 |
+
+For streaming HTTP use four slots, 8192 unified context tokens and
+one client. Disable prompt reuse, speculation and GoAI calibration.
+Use llama-server b13418 (`b06819177`, macOS arm64) with full offload
+and flash attention. Keep the filters above, add presence penalty 0.1
+and set the penalty window to 64. Use the following 21-token prompt
+with a newline and four spaces after the comment.
+
+```python
+def merge_sorted(a, b):
+    # Merge two sorted Python lists in ascending order.
+```
+
+Run llama-server, parent, revised and then reverse order. After one
+warmup per process, use seeds starting at 123. For Qwen3.5-2B Q4_K_M
+request 96 outputs for five seeds. For Qwen3.5-9B Q4_K_M request 64
+for three seeds. Median output tokens/s including prompt time follow.
+
+| Model | Parent | Revised | llama-server |
+| --- | ---: | ---: | ---: |
+| 2B, all seeds | 97.60 | 103.54 | 85.93 |
+| 2B, seeds 124–127 | 97.69 | 103.62 | 85.52 |
+| 9B, all seeds | 29.67 | 30.78 | 26.61 |
+
+All 16 paired GoAI replies matched by seed. The two engines generated
+different text. At seed 123 on 2B both GoAI builds stopped at 49
+tokens while llama-server reached 96. All other runs reached the cap.

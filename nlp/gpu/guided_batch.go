@@ -60,6 +60,43 @@ func deviceRowSampler(s nlp.TokenSampler) *nlp.Sampler {
 	return sp
 }
 
+// A single penalized row can use the coherent Metal buffer directly.
+// Keep adjusted scores in float64 until the sampler consumes them.
+func (b *batchIteration) adjustedTopK(l *metalBatchLogits, row batchSamplingRow, sp *nlp.Sampler) ([]int32, bool, error) {
+	top, ok := l.buf.(adjustedTopKIntoer)
+	if !ok || deviceTopKSamplingDisabled() || !finiteSamplingPenalty(sp) || sp.DRYMultiplier != 0 || math.IsNaN(sp.Temperature) {
+		return nil, false, nil
+	}
+	k := 1
+	if sp.Temperature > 0 {
+		if sp.TopK < 1 || sp.TopK >= min(l.cols, residentSamplingCapacity) || !(sp.TopNSigma <= 0) ||
+			sp.DynaTempRange > 0 || sp.XTCProbability != 0 || sp.Epsilon != 0 || sp.Eta != 0 || (sp.Typical != 0 && sp.Typical != 1) {
+			return nil, false, nil
+		}
+		k = sp.TopK + 1
+	}
+	history := samplingHistory(row.history, sp)
+	b.penaltyCounts = slices.Grow(b.penaltyCounts[:0], l.cols)[:l.cols]
+	for _, id := range history {
+		if uint(id) < uint(l.cols) {
+			b.penaltyCounts[id]++
+		}
+	}
+	b.maskedIDs = slices.Grow(b.maskedIDs[:0], k)[:k]
+	b.samplerLogits = slices.Grow(b.samplerLogits[:0], k)[:k]
+	token, used, err := sampleAdjustedTopK(sp, top, b.penaltyCounts, b.maskedIDs, b.samplerLogits)
+	for _, id := range history {
+		if uint(id) < uint(l.cols) {
+			b.penaltyCounts[id] = 0
+		}
+	}
+	if err != nil || !used {
+		return nil, err != nil, err
+	}
+	b.maskedIDs[0] = int32(token)
+	return b.maskedIDs[:1], true, nil
+}
+
 // residentTopK reads candidate scores from completed Metal rows. Check
 // every cutoff before consuming any RNG state, since one ambiguous row
 // sends the entire batch through the regular sampling path.
@@ -87,6 +124,9 @@ func (b *batchIteration) residentTopK(l *metalBatchLogits) ([]int32, bool, error
 			greedy[i] = 1
 			b.sampleSamplers = append(b.sampleSamplers, nil)
 			continue
+		}
+		if sp, ok := row.sampler.(*nlp.Sampler); l.rows == 1 && ok && sp != nil && len(row.history) > 0 && samplerUsesHistory(sp) {
+			return b.adjustedTopK(l, row, sp)
 		}
 		sp, k := fastTopKSampler(row.sampler, l.cols)
 		if sp == nil || !(sp.Temperature > 0) || sp.TopK >= l.cols ||
