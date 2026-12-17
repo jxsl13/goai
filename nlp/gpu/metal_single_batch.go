@@ -33,7 +33,7 @@ func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int, optio
 	if err != nil {
 		return nil, err
 	}
-	return &singleDecoder{dec: dec, reusable: MetalSupportsBatching(ggufdispatch.Family(raw)), hybrid: dec.qwen35 != nil}, nil
+	return &singleDecoder{dec: dec, reusable: dec.eager != nil || MetalSupportsBatching(ggufdispatch.Family(raw)), hybrid: dec.qwen35 != nil}, nil
 }
 
 // Adapt a single-sequence decoder to the scheduler's admission queue.
@@ -109,10 +109,12 @@ func (d *singleDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequen
 	}
 	prefix := prompt[:len(prompt)-1]
 	pos := generation.SharedPrefix(prefix, d.live)
+	// Recurrent state and sliding windows can continue from their live
+	// position. A shorter match would require restoring earlier state.
+	if pos < len(d.live) && (d.hybrid || d.dec.eager != nil) {
+		pos = 0
+	}
 	if d.hybrid {
-		if pos < len(d.live) {
-			pos = 0
-		}
 		if len(d.prompt) > pos && generation.SharedPrefix(prefix, d.prompt) == len(d.prompt) {
 			if err := d.dec.RestoreQwen35(d.checkpoint); err == nil {
 				pos = len(d.prompt)
