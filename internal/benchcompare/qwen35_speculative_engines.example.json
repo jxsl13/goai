@@ -2,7 +2,7 @@
   {
     "name": "goai-off",
     "command": [
-      "./llama.go",
+      "./gollama",
       "--model",
       "./models/speculation/Qwen3.5-9B-Q4_K_M.gguf",
       "--alias",
@@ -22,7 +22,7 @@
     ],
     "model": "qwen35",
     "checkpoint": "unsloth/Qwen3.5-9B-MTP-GGUF@9716a636ee4bddc3fed678220b7a33dd2a4160ae/Qwen3.5-9B-Q4_K_M.gguf sha256:e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
-    "version": "llama.go 3c1ff087cee1158f1dd4fb415a8334d9440d79a0 (go1.27.5)"
+    "version": "local checkout / Go 1.27.5"
   },
   {
     "name": "llama-dflash2-q4",
@@ -71,7 +71,7 @@
   {
     "name": "goai-mtp",
     "command": [
-      "./llama.go",
+      "./gollama",
       "--model",
       "./models/speculation/Qwen3.5-9B-Q4_K_M.gguf",
       "--alias",
@@ -91,7 +91,7 @@
     ],
     "model": "qwen35",
     "checkpoint": "unsloth/Qwen3.5-9B-MTP-GGUF@9716a636ee4bddc3fed678220b7a33dd2a4160ae/Qwen3.5-9B-Q4_K_M.gguf sha256:e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
-    "version": "llama.go 3c1ff087cee1158f1dd4fb415a8334d9440d79a0 (go1.27.5)"
+    "version": "local checkout / Go 1.27.5"
   },
   {
     "name": "llama-base",

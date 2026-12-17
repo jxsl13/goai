@@ -32,7 +32,7 @@ as server defaults change. The example binds vllm-metal’s local
 Gloo process group to `lo0` so startup does not depend on resolving the Mac’s
 hostname.
 
-Build the current GoAI server with `go build -o llama.go ./cmd/llama.go`.
+Build the current GoAI server with `go build -o gollama ./cmd/gollama`.
 Use the current llama-server release and a vllm-metal environment with its
 compatible vLLM release. Install `transformers` and `jinja2` in a Python 3.12
 benchmark environment and give the harness the local tokenizer directory from
@@ -45,7 +45,7 @@ python internal/benchcompare/serve_compare.py \
   --workloads short agent long mixed structured \
   --concurrency 1 2 4 8 16 64 \
   --rate 2 --requests 64 --repeats 3 --seed 1867 \
-  --output /tmp/llama.go-results.json
+  --output /tmp/gollama-results.json
 ```
 
 For the Qwen3.5-9B M2 Pro agent sweep, use the example manifest with the
@@ -58,7 +58,7 @@ python internal/benchcompare/serve_compare.py \
   --workloads agent --concurrency 1 2 4 8 16 64 \
   --requests 64 --rate 32 --context 9216 --agent-prefix 4096 \
   --repeats 1 --seed 1867 --timeout 1500 \
-  --output /tmp/llama.go-agent.json
+  --output /tmp/gollama-agent.json
 ```
 
 The JSON report is updated as each engine finishes a run. After an interruption,

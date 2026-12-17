@@ -1,5 +1,7 @@
 # Build / test artifacts
 /bin/
+/gollama
+/gollama.exe
 *.out
 *.test
 *.prof

@@ -30,7 +30,7 @@ passage 800. Each Metal encoder forward now releases transient Objective-C
 objects in its own autorelease pool. A 2,400-passage check stabilized near
 438 MiB RSS after warmup. The paired run above completed all ten blocks.
 
-The endpoint is POST /v1/embeddings with llama.go --embedding --model FILE.
+The endpoint is POST /v1/embeddings with gollama --embedding --model FILE.
 Issue [#1905](https://github.com/jxsl13/goai/issues/1905) tracks the workload.
 
 ## EmbeddingGemma on M2 Pro, December 16, 2026

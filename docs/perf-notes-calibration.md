@@ -1,4 +1,4 @@
-# llama.go calibration on M2 Pro
+# gollama calibration on M2 Pro
 
 ## Step 0 baseline
 
@@ -2574,7 +2574,7 @@ eighth. With a 10-second budget, mean calibration time fell from
 the default 20-second budget, both builds averaged 18.1 seconds and
 measured 256 standalone prompt rows and 32 mixed rows.
 
-Two opposite-order pairs of `llama.go --calibrate only --calibrate-budget 15s`
+Two opposite-order pairs of `gollama --calibrate only --calibrate-budget 15s`
 used separate empty caches and four seconds of idle time before each
 launch. The reported times were 13.554 and 13.551 seconds before,
 10.168 and 10.225 seconds after (24.8% less on average). All four
@@ -5108,7 +5108,7 @@ after a 64 MiB drop. A lower live fit still takes precedence. Explicit
 pool or context settings bypass this preference.
 
 With the same 9B checkpoint and an empty cache, the revised
-`llama.go -m <model> --calibrate only` reported 15.47 s of calibration
+`gollama -m <model> --calibrate only` reported 15.47 s of calibration
 and 156,704 tokens. Three subsequent launches printed byte-identical
 JSON with 196,832 tokens and 16 slots. These live launches used
 different available memory than the initial reproduction. A later

@@ -1,0 +1,409 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/serve"
+)
+
+// compatAction says how gollama treats a llama-server option it does not
+// implement itself.
+type compatAction int
+
+const (
+	// compatIgnore accepts the option and reports at startup that it has no
+	// effect. Only options that tune performance, logging, process placement or
+	// the web UI are ignored; none of them changes generated text.
+	compatIgnore compatAction = iota
+	// compatDefault accepts the option only with llama-server's default (or an
+	// equivalent) value, which is what gollama already does, and rejects any
+	// other value.
+	compatDefault
+	// compatReject refuses the option with the reason.
+	compatReject
+)
+
+// compatFlag is one llama-server option, with all of its spellings.
+type compatFlag struct {
+	names  []string // canonical name first
+	value  bool     // the option takes an argument
+	action compatAction
+	accept []string // compatDefault: accepted values
+	reason string
+}
+
+// Reasons shared by groups of options.
+const (
+	whyCPU       = "gollama schedules CPU work with the Go runtime; use --threads to cap it"
+	whyLog       = "gollama writes its own log lines to stderr"
+	whyUI        = "gollama has no web UI"
+	whyDraft     = "gollama verifies proposals from a draft model and does not synthesize acceptance rates"
+	whyDraftCPU  = "the --spec-draft-model runs on Metal, not on CPU threads"
+	whyDraftMoE  = "CPU experts need a qwen35moe model, and a separate draft must be attention-only"
+	whyLookup    = "gollama sizes prompt-lookup drafts adaptively"
+	whyOffload   = "only Qwen3.5 MoE routed experts run on the CPU (--cpu-moe, --n-cpu-moe, --override-tensor); dense FFN offload and a Metal expert cache are not supported"
+	whyOneGPU    = "gollama uses one GPU"
+	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
+	whyMultimod  = "gollama supports still images and Qwen3-ASR audio through --mmproj"
+	whyTools     = "built-in tools, MCP and agents are not part of gollama"
+	whyTemplate  = "gollama renders the GGUF chat template natively"
+	whyCache     = "gollama reuses cached prompt pages automatically (--cache-prompt)"
+	whyAttention = "attention kernels are always fused"
+)
+
+func ign(why string, value bool, names ...string) compatFlag {
+	return compatFlag{names: names, value: value, action: compatIgnore, reason: why}
+}
+
+func rej(why string, value bool, names ...string) compatFlag {
+	return compatFlag{names: names, value: value, action: compatReject, reason: why}
+}
+
+func def(why string, accept []string, names ...string) compatFlag {
+	return compatFlag{names: names, value: true, action: compatDefault, accept: accept, reason: why}
+}
+
+// llamaServerCompat lists every llama-server (b13435) option that gollama
+// does not define as its own flag. TestLlamaServerFlagsClassified checks the
+// list against testdata/llama-server-b13435-help.txt.
+var llamaServerCompat = []compatFlag{
+	// Common parameters.
+	ign(whyCPU, true, "threads-batch", "tb"),
+	ign(whyCPU, true, "cpu-mask", "C"),
+	ign(whyCPU, true, "cpu-range", "Cr"),
+	ign(whyCPU, true, "cpu-strict"),
+	ign(whyCPU, true, "prio"),
+	ign(whyCPU, true, "poll"),
+	ign(whyCPU, true, "cpu-mask-batch", "Cb"),
+	ign(whyCPU, true, "cpu-range-batch", "Crb"),
+	ign(whyCPU, true, "cpu-strict-batch"),
+	ign(whyCPU, true, "prio-batch"),
+	ign(whyCPU, true, "poll-batch"),
+	ign(whyCPU, true, "numa"),
+	ign("gollama sizes sliding-window caches itself", false, "swa-full"),
+	ign(whyAttention, true, "flash-attn", "fa"),
+	ign("gollama reports timings in its responses", false, "perf", "no-perf"),
+	ign("escapes only apply to command-line prompts", false, "escape", "e", "no-escape"),
+	ign("the KV cache always lives on the device that runs the model", false, "kv-offload", "kvo", "no-kv-offload", "nkvo"),
+	ign("gollama chooses weight layouts itself", false, "repack", "no-repack", "nr"),
+	ign("gollama chooses host buffers itself", false, "no-host"),
+	ign("gollama reads tensors on demand when mapping the checkpoint", true, "lazy-mode", "lzm"),
+	rej("RPC offload is not supported", true, "rpc"),
+	rej(whyOffload, true, "moe-cache-mib"),
+	rej(whyOffload, true, "moe-cache-cpu-share"),
+	rej(whyOffload, false, "moe-cache-fit"),
+	rej(whyOffload, true, "n-cpu-ffn", "ncffn"),
+	ign(whyOneGPU, true, "split-mode", "sm"),
+	ign(whyOneGPU, true, "tensor-split", "ts"),
+	ign(whyOneGPU, true, "main-gpu", "mg"),
+	ign("gollama validates tensor shapes and offsets when it opens the GGUF", false, "check-tensors"),
+	ign("gollama decides operator placement itself", false, "op-offload", "no-op-offload"),
+	ign(whyLog, false, "log-disable"),
+	ign(whyLog, true, "log-file"),
+	ign(whyLog, false, "log-jsonl", "no-log-jsonl"),
+	ign(whyLog, true, "log-colors"),
+	ign(whyLog, false, "verbose", "v", "log-verbose"),
+	ign(whyLog, true, "verbosity", "lv", "log-verbosity"),
+	ign(whyLog, false, "log-prefix", "no-log-prefix"),
+	ign(whyLog, false, "log-timestamps", "no-log-timestamps"),
+
+	// Sampling.
+	def("gollama applies llama-server's default sampler order", []string{"penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature"}, "samplers"),
+	def("gollama applies llama-server's default sampler order", []string{"edskypmxt"}, "sampling-seq", "sampler-seq"),
+	// llama-server runs adaptive-p only when --samplers lists adaptive_p,
+	// which the default order gollama accepts does not.
+	ign(whyAdaptiveP, true, "adaptive-target"),
+	ign(whyAdaptiveP, true, "adaptive-decay"),
+	ign("gollama samples on the host", false, "backend-sampling", "bs"),
+
+	// Speculative decoding with a separate draft model.
+	ign(whyDraftCPU, true, "spec-draft-threads", "td", "threads-draft"),
+	ign(whyDraftCPU, true, "spec-draft-threads-batch", "tbd", "threads-batch-draft"),
+	ign(whyDraftCPU, true, "spec-draft-cpu-mask", "Cd", "cpu-mask-draft"),
+	ign(whyDraftCPU, true, "spec-draft-cpu-range", "Crd", "cpu-range-draft"),
+	ign(whyDraftCPU, true, "spec-draft-cpu-strict", "cpu-strict-draft"),
+	ign(whyDraftCPU, true, "spec-draft-prio", "prio-draft"),
+	ign(whyDraftCPU, true, "spec-draft-poll", "poll-draft"),
+	ign(whyDraftCPU, true, "spec-draft-cpu-mask-batch", "Cbd", "cpu-mask-batch-draft"),
+	ign(whyDraftCPU, true, "spec-draft-cpu-strict-batch", "cpu-strict-batch-draft"),
+	ign(whyDraftCPU, true, "spec-draft-prio-batch", "prio-batch-draft"),
+	ign(whyDraftCPU, true, "spec-draft-poll-batch", "poll-batch-draft"),
+	rej(whyDraftMoE, true, "spec-draft-override-tensor", "otd", "override-tensor-draft"),
+	rej(whyDraftMoE, false, "spec-draft-cpu-moe", "cmoed", "cpu-moe-draft"),
+	rej(whyDraftMoE, true, "spec-draft-n-cpu-moe", "spec-draft-ncmoe", "ncmoed", "n-cpu-moe-draft"),
+	rej(whyDraft, true, "spec-synth-len"),
+	rej(whyDraft, true, "spec-synth-rates"),
+	ign(whyLookup, true, "spec-draft-p-split", "draft-p-split"),
+	ign("gollama samples on the host", false, "spec-draft-backend-sampling", "no-spec-draft-backend-sampling"),
+	def("gollama drafts greedily", []string{"greedy"}, "spec-draft-sampling"),
+	ign(whyLookup, true, "spec-ngram-mod-n-min"),
+	ign(whyLookup, true, "spec-ngram-mod-n-max"),
+	ign(whyLookup, true, "spec-ngram-mod-n-match"),
+	ign(whyLookup, true, "spec-ngram-map-k-size-n"),
+	ign(whyLookup, true, "spec-ngram-map-k-size-m"),
+	ign(whyLookup, true, "spec-ngram-map-k-min-hits"),
+	ign(whyLookup, true, "spec-ngram-map-k4v-size-n"),
+	ign(whyLookup, true, "spec-ngram-map-k4v-size-m"),
+	ign(whyLookup, true, "spec-ngram-map-k4v-min-hits"),
+	ign(whyLookup, true, "draft", "draft-n", "draft-max"),
+	ign(whyLookup, true, "draft-min", "draft-n-min"),
+	ign(whyLookup, true, "spec-ngram-size-n"),
+	ign(whyLookup, true, "spec-ngram-size-m"),
+	ign(whyLookup, true, "spec-ngram-min-hits"),
+	ign(whyLookup, true, "lookup-cache-static", "lcs"),
+	ign(whyLookup, true, "lookup-cache-dynamic", "lcd"),
+
+	// Server.
+	ign(whyCache, true, "cache-reuse"),
+	ign("reverse prompts only apply to interactive mode; send stop strings per request", true, "reverse-prompt", "r"),
+	ign(whyMultimod, true, "mmproj-device", "mmdev"),
+	ign(whyMultimod, true, "image-min-tokens"),
+	ign(whyMultimod, true, "image-max-tokens"),
+	ign(whyMultimod, true, "mtmd-batch-max-tokens"),
+	ign(whyMultimod, true, "video-fps"),
+	ign(whyMultimod, true, "video-timestamp-interval"),
+	ign(whyMultimod, true, "video-ffmpeg-dir"),
+	ign("tags are informational", true, "tags"),
+	ign(whyUI, true, "path"),
+	ign(whyUI, true, "ui-config", "webui-config"),
+	ign(whyUI, true, "ui-config-file", "webui-config-file"),
+	ign(whyUI, false, "ui-mcp-proxy", "webui-mcp-proxy", "no-ui-mcp-proxy", "no-webui-mcp-proxy"),
+	ign(whyUI, false, "ui-mcp-proxy-allow-private-urls"),
+	rej(whyTools, true, "tools"),
+	rej(whyTools, true, "tools-runtime"),
+	rej(whyTools, false, "allow-unauthenticated-tools"),
+	rej(whyTools, true, "mcp-servers-config"),
+	rej(whyTools, true, "mcp-servers-json"),
+	rej(whyTools, false, "agent", "ag", "no-agent", "no-ag"),
+	ign(whyUI, false, "ui-agent"),
+	ign(whyUI, false, "ui", "webui", "no-ui", "no-webui"),
+	rej("peer-to-peer tunnels are not supported", false, "connect"),
+	rej("peer-to-peer tunnels are not supported", true, "connect-code"),
+	ign(whyCPU, true, "threads-http"),
+	rej("router service sockets require llama-server router mode", true, "service-sock"),
+	ign(whyTemplate, false, "jinja", "no-jinja"),
+	// llama-server parses control tokens in chat messages by default; gollama
+	// never does, so only the switch that turns parsing off is accepted.
+	rej("chat message control-token handling is fixed by the server prompt boundary", false, "chat-input-special"),
+	ign("gollama never parses control tokens in chat messages", false, "no-chat-input-special"),
+	ign("gollama keeps the model loaded", true, "sleep-idle-seconds"),
+	ign(whyLog, true, "log-prompts-dir"),
+	rej("text to speech is not served", true, "tts-lang"),
+	rej("text to speech is not served", true, "tts-voice"),
+}
+
+// compatState collects what the llama-server options did during parsing.
+type compatState struct {
+	notes    []string // one line per ignored option, in command-line order
+	rejected error
+}
+
+// registerCompat defines every llama-server option of llamaServerCompat on
+// fs. Options whose canonical name or alias fs already defines are skipped.
+func registerCompat(fs *flag.FlagSet, st *compatState) {
+	seen := map[string]bool{}
+	for _, c := range llamaServerCompat {
+		for _, name := range c.names {
+			if fs.Lookup(name) != nil {
+				continue
+			}
+			usage := "llama-server compatibility: " + c.reason
+			switch c.action {
+			case compatIgnore:
+				usage = "llama-server compatibility, no effect: " + c.reason
+			case compatDefault:
+				usage = fmt.Sprintf("llama-server compatibility, only %s: %s", strings.Join(c.accept, " or "), c.reason)
+			}
+			apply := func(value string) error {
+				switch c.action {
+				case compatIgnore:
+					if !seen[c.names[0]] {
+						seen[c.names[0]] = true
+						st.notes = append(st.notes, fmt.Sprintf("gollama: --%s has no effect: %s", name, c.reason))
+					}
+				case compatDefault:
+					if !slices.Contains(c.accept, value) && st.rejected == nil {
+						st.rejected = fmt.Errorf("gollama: --%s %s is not supported (accepted: %s): %s", name, value, strings.Join(c.accept, ", "), c.reason)
+					}
+				case compatReject:
+					if st.rejected == nil {
+						st.rejected = fmt.Errorf("gollama: --%s is not supported: %s", name, c.reason)
+					}
+				}
+				return nil
+			}
+			if c.value {
+				fs.Func(name, usage, apply)
+			} else {
+				fs.BoolFunc(name, usage, apply)
+			}
+		}
+	}
+}
+
+// speculativeFromSpecType maps llama-server's --spec-type list to a
+// --speculative mode: none is off, draft-mtp is mtp, and a list of only
+// ngram-* types is prompt lookup.
+func speculativeFromSpecType(list string) (string, error) {
+	types := strings.Split(list, ",")
+	switch {
+	case len(types) == 1 && types[0] == "none":
+		return "off", nil
+	case len(types) == 1 && types[0] == "draft-mtp":
+		return "mtp", nil
+	case len(types) == 1 && types[0] == "draft-simple":
+		return "draft", nil
+	}
+	for _, t := range types {
+		if !strings.HasPrefix(t, "ngram-") {
+			return "", fmt.Errorf("gollama: --spec-type %s is not supported: use none, draft-simple, draft-mtp, or ngram-* types", list)
+		}
+	}
+	return "prompt-lookup", nil
+}
+
+// kvTypeFromCacheTypes maps llama-server's KV cache types to --kv-type. K and
+// V share one cache type in gollama, so they must agree; an empty value
+// follows the other one.
+func kvTypeFromCacheTypes(k, v string) (string, error) {
+	if k == "" {
+		k = v
+	}
+	if v == "" {
+		v = k
+	}
+	if k != v {
+		return "", fmt.Errorf("gollama: K and V cache types must match, got %s and %s", k, v)
+	}
+	switch k {
+	case "f16":
+		return "f16", nil
+	case "q8_0":
+		return "q8", nil
+	}
+	return "", fmt.Errorf("gollama: KV cache type %s is not supported: use f16 or q8_0", k)
+}
+
+// parseLogitBias reads llama-server's --logit-bias TOKEN_ID(+|-)BIAS, for
+// example 15043+1 or 2-inf.
+func parseLogitBias(value string) (int, float32, error) {
+	i := strings.IndexAny(value, "+-")
+	if i <= 0 {
+		return 0, 0, fmt.Errorf("gollama: --logit-bias %q must be TOKEN_ID+BIAS or TOKEN_ID-BIAS", value)
+	}
+	id, err := strconv.Atoi(value[:i])
+	if err != nil {
+		return 0, 0, fmt.Errorf("gollama: --logit-bias %q: invalid token id", value)
+	}
+	bias, err := strconv.ParseFloat(value[i+1:], 32)
+	if err != nil || math.IsNaN(bias) || value[i+1] == '+' || value[i+1] == '-' {
+		return 0, 0, fmt.Errorf("gollama: --logit-bias %q: invalid bias", value)
+	}
+	if value[i] == '-' {
+		bias = -bias
+	}
+	if !(bias >= -100 && bias <= 100) && !math.IsInf(bias, -1) {
+		return 0, 0, fmt.Errorf("gollama: --logit-bias %q: bias must be in [-100, 100] or -inf", value)
+	}
+	return id, float32(bias), nil
+}
+
+// unescapeBreaker resolves the escapes llama-server accepts in
+// --dry-sequence-breaker.
+var unescapeBreaker = strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\r`, "\r", `\"`, `"`, `\'`, "'", `\\`, `\`).Replace
+
+// defaultDRYBreakers are llama-server's sequence breakers when DRY is on and
+// no --dry-sequence-breaker is given.
+var defaultDRYBreakers = []string{"\n", ":", `"`, "*"}
+
+// generationExtras adds the llama-server DRY, logit-bias and grammar defaults
+// to cfg.generation. llama-server reads a DRY window of 0 as "off" while GoAI
+// reads it as the whole history, so 0 disables DRY here and -1 maps to 0.
+func (cfg *settings) generationExtras(multiplier, base float64, allowed, lastN int, breakers []string,
+	bias map[int]float32, grammar, grammarFile, schema, schemaFile string) error {
+	if !(multiplier >= 0) || math.IsInf(multiplier, 0) || !(base >= 1) || math.IsInf(base, 0) {
+		return fmt.Errorf("gollama: --dry-multiplier must be finite and nonnegative and --dry-base finite and at least 1")
+	}
+	if allowed < 1 || lastN < -1 {
+		return fmt.Errorf("gollama: --dry-allowed-length must be positive and --dry-penalty-last-n -1 or more")
+	}
+	if multiplier > 0 && lastN != 0 {
+		if breakers == nil {
+			breakers = defaultDRYBreakers
+		}
+		if slices.Contains(breakers, "none") {
+			if len(breakers) != 1 {
+				return fmt.Errorf("gollama: --dry-sequence-breaker none cannot be combined with other breakers")
+			}
+			breakers = nil
+		}
+		if slices.Contains(breakers, "") {
+			return fmt.Errorf("gollama: --dry-sequence-breaker must not be empty")
+		}
+		cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDRY(multiplier),
+			nlp.WithDRYBase(base), nlp.WithDRYAllowedLength(allowed), nlp.WithDRYRange(max(lastN, 0)))
+		cfg.generation.DRYBreakers = breakers
+	}
+	if len(bias) != 0 {
+		cfg.generation.LogitBias = bias
+	}
+	sources := 0
+	for _, v := range []string{grammar, grammarFile, schema, schemaFile} {
+		if v != "" {
+			sources++
+		}
+	}
+	if sources > 1 {
+		return fmt.Errorf("gollama: use only one of --grammar, --grammar-file, --json-schema and --json-schema-file")
+	}
+	read := func(name, path string) (string, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("gollama: --%s: %w", name, err)
+		}
+		return string(data), nil
+	}
+	var err error
+	switch {
+	case grammarFile != "":
+		grammar, err = read("grammar-file", grammarFile)
+	case schemaFile != "":
+		schema, err = read("json-schema-file", schemaFile)
+	}
+	if err != nil {
+		return err
+	}
+	if schema != "" {
+		if grammar, err = nlp.JSONSchemaToGrammar([]byte(schema)); err != nil {
+			return fmt.Errorf("gollama: --json-schema: %w", err)
+		}
+	}
+	if grammar != "" {
+		if _, err := nlp.NewGrammarGuide(grammar, nil); err != nil {
+			return fmt.Errorf("gollama: --grammar: %w", err)
+		}
+		cfg.generation.Grammar = grammar
+	}
+	return nil
+}
+
+// parseScaledLoRA parses one --lora-scaled item, FNAME:SCALE. The scale
+// follows the last colon, so paths may contain colons.
+func parseScaledLoRA(item string) (serve.LoRAAdapter, error) {
+	i := strings.LastIndexByte(item, ':')
+	if i <= 0 {
+		return serve.LoRAAdapter{}, fmt.Errorf("LoRA %q is not FNAME:SCALE", item)
+	}
+	scale, err := strconv.ParseFloat(item[i+1:], 32)
+	if err != nil || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return serve.LoRAAdapter{}, fmt.Errorf("LoRA %q has an invalid scale", item)
+	}
+	return serve.LoRAAdapter{Path: item[:i], Scale: float32(scale)}, nil
+}
