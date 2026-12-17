@@ -1,6 +1,10 @@
 package nlp
 
-import "math"
+import (
+	"math"
+	"slices"
+	"sync"
+)
 
 // DRY ("Don't Repeat Yourself", p-e-w 2024 — the llama.cpp/koboldcpp repetition
 // sampler, §T573/§R234) penalizes tokens that would EXTEND a sequence already seen
@@ -25,9 +29,13 @@ import "math"
 // it already did before, and the more of it it is about to repeat, the stronger the
 // discouragement.
 
-// applyDRY subtracts the DRY penalty from logits in place, scanning the last
-// s.DRYRange tokens of history (0 = all). O(window²) worst case — windows are
-// bounded by DRYRange in practice.
+// Each draw owns its Z-array scratch until it returns, including when several
+// requests sample concurrently.
+var dryMatchPool = sync.Pool{New: func() any { return new([]int) }}
+
+// applyDRY subtracts repetition penalties in place. Reversing the window
+// conceptually turns every suffix comparison into a prefix comparison. The
+// Z algorithm finds all of these prefix lengths in one linear scan.
 func (s *Sampler) applyDRY(logits []float64, history []int) {
 	if s.DRYMultiplier <= 0 || len(history) == 0 {
 		return
@@ -38,50 +46,69 @@ func (s *Sampler) applyDRY(logits []float64, history []int) {
 	}
 	allowed := s.DRYAllowedLen
 	if allowed <= 0 {
-		allowed = 2 // the reference implementation's default
+		allowed = 2
 	}
 	base := s.DRYBase
 	if base <= 0 {
 		base = 1.75
 	}
+
 	breaker := map[int]bool{}
-	for _, b := range s.DRYBreakers {
-		breaker[b] = true
+	for _, id := range s.DRYBreakers {
+		breaker[id] = true
 	}
-	L := len(window)
-	// Precompute breaker membership for each window position ONCE (L map probes)
-	// so the O(L²) suffix scan below indexes a dense []bool instead of hashing the
-	// breaker map in its innermost loop (was L² map lookups). Bit-identical:
-	// brk[j] == breaker[window[j]] by construction.
-	brk := make([]bool, L)
-	for j, t := range window {
-		//perfscan:ignore PS3007 already-optimized precompute once; tiny sampling window
-		brk[j] = breaker[t]
-	}
-	// For each earlier position i: k = longest common suffix of window[:i] and
-	// window[:L] not crossing a breaker. Continuing with window[i] would extend
-	// that k-repetition, so window[i] is penalized by multiplier·base^(k−allowed).
-	pen := map[int]float64{}
-	//perfscan:ignore PS3003 DRY penalty map; small window, sampling <<forward
-	for i := 0; i < L; i++ {
-		tok := window[i]
-		if tok < 0 || tok >= len(logits) || brk[i] {
-			continue
+	n := len(window)
+	// Matching tokens have identical breaker membership on both sides.
+	// The first breaker in the reversed prefix therefore bounds all matches.
+	limit := n - 1
+	if len(breaker) > 0 {
+		for i := n - 1; i >= 0; i-- {
+			if breaker[window[i]] {
+				limit = min(limit, n-1-i)
+				break
+			}
 		}
-		k := 0 // longest common suffix of window[:i] and window[:L] (overlap allowed,
-		// as in the reference implementation — short-period loops must count fully)
-		for k < i && k < L-1 && window[i-1-k] == window[L-1-k] && !brk[i-1-k] {
+	}
+	if limit < allowed {
+		return
+	}
+
+	scratch := dryMatchPool.Get().(*[]int)
+	defer dryMatchPool.Put(scratch)
+	*scratch = slices.Grow((*scratch)[:0], limit)[:limit]
+	z := *scratch
+	penalties := map[int]float64{}
+	left, right := 0, 0
+	for j := 1; j <= n-allowed; j++ {
+		// [left, right) is the rightmost match of the reversed prefix.
+		// Inside it, the match at j is already known up to right.
+		k := 0
+		if j < right {
+			k = min(z[j-left], right-j)
+		}
+		for k < limit && k < n-j && window[n-1-k] == window[n-1-j-k] {
 			k++
+		}
+		if j+k > right {
+			left, right = j, j+k
+		}
+		// Reuse only ever indexes j-left < right-left <= limit.
+		if j < len(z) {
+			z[j] = k
 		}
 		if k < allowed {
 			continue
 		}
+		id := window[n-j]
+		if uint(id) >= uint(len(logits)) || breaker[id] {
+			continue
+		}
 		p := s.DRYMultiplier * math.Pow(base, float64(k-allowed))
-		if p > pen[tok] {
-			pen[tok] = p
+		if p > penalties[id] {
+			penalties[id] = p
 		}
 	}
-	for tok, p := range pen {
-		logits[tok] -= p
+	for id, p := range penalties {
+		logits[id] -= p
 	}
 }
