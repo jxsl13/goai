@@ -433,10 +433,15 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
+    // With two full tiles, start the independent dot product before
+    // issuing the matrix operations. The single-tile path is faster
+    // with the adjacent tail loaded last. Both orders unroll at compile time.
+    bool tailFirst = tail && tokenTiles == 3;
+    ushort matrixTiles = tiles - (tail != 0);
     float2 extra = 0.f;
     simdgroup_float8x8 sum[8];
     #pragma clang loop unroll(full)
-    for (ushort t = 0; t < tiles; t++)
+    for (ushort t = 0; t < matrixTiles; t++)
         sum[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
 
     // Compact slices read one vector per token tile and band. Advance
@@ -498,6 +503,10 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                             pair = half2(params.x * float2(as_type<uchar2>(q)) - params.y);
                         }
                     }
+                    if (tailFirst) {
+                        trailing.accumulate((device const uint4 *)x, b * 8 + band,
+                                            pos.y, part, tail, pair, extra);
+                    }
                     simdgroup_half8x8 w;
                     w.thread_elements()[0] = pair.x;
                     w.thread_elements()[1] = pair.y;
@@ -508,12 +517,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         activations = ((device const half4 *)x)[base * 32 + lane];
                     }
                     #pragma clang loop unroll(full)
-                    for (ushort t = 0; t < tiles; t++) {
-                        if (tail && t == tiles - 1) {
-                            trailing.accumulate((device const uint4 *)x, b * 8 + band,
-                                                pos.y, part, tail, pair, extra);
-                            continue;
-                        }
+                    for (ushort t = 0; t < matrixTiles; t++) {
                         if (compact && part == 0)
                             inputs[t] = advance ? packedInput[(band * stride + firstTile + t) * 32] :
                                 ((device const uint4 *)x)[(kTile / 4 * tokenTiles + t) * 32 + lane];
@@ -534,6 +538,10 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                             sum[t].thread_elements()[1] += float(dot.thread_elements()[1]);
                         }
                     }
+                    if (tail && !tailFirst) {
+                        trailing.accumulate((device const uint4 *)x, b * 8 + band,
+                                            pos.y, part, tail, pair, extra);
+                    }
                 }
             }
         }
@@ -543,8 +551,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     if (tail) store_tail(out, s, extra, row, pos.y, tail);
     if (ragged && row >= s.outputs) return;
     #pragma clang loop unroll(full)
-    for (ushort t = 0; t < tiles; t++) {
-        if (tail && t == tiles - 1) continue;
+    for (ushort t = 0; t < matrixTiles; t++) {
         uint token = 8 * (firstTile + t) + pos.y;
         float2 pair(sum[t].thread_elements()[0], sum[t].thread_elements()[1]);
         if (!wideSum) pair = float2(half2(pair));
