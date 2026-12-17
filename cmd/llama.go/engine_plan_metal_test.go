@@ -134,3 +134,57 @@ func TestPlannedDecoderStoresQ8Pages(t *testing.T) {
 		t.Fatalf("Q8 pages moved a logit by %g", worst)
 	}
 }
+
+func TestZeroCacheRAMContiguousSlot(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for _, tc := range []struct {
+		name  string
+		slots int
+		reuse bool
+	}{{"single", 1, true}, {"batched", 2, true}, {"disabled", 2, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"-m", "fixture", "--no-kv-unified", "--cache-ram", "0", "--spec-type", "none"}
+			if !tc.reuse {
+				args = append(args, "--no-cache-prompt")
+			}
+			cfg, err := parseSettings(args, io.Discard, noEnvironment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := Plan{Capacity: tc.slots, MaxContext: 32, TokenBudget: 32, PrefillChunk: 32, Speculation: gpu.SpeculativeOff}
+			engine, err := openPlannedEngine(raw, cfg, startupPlan{Plan: plan, Host: planningHost(32)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer engine.close(false)
+			// A recurrent slot can extend its live state, but replaying the
+			// same prompt would require a separately allocated checkpoint.
+			for i, prompt := range [][]int{{1, 3, 5}, {1, 3, 5, 7}, {1, 3, 5, 7}} {
+				stream, err := engine.scheduler.Submit(t.Context(), gpu.BatchRequest{Prompt: prompt, MaxNew: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(t.Context()); err != io.EOF {
+					t.Fatalf("finish: %v", err)
+				}
+				want := 0
+				if i == 1 && tc.reuse {
+					want = 3
+				}
+				if got := stream.CachedPromptTokens(); got != want {
+					t.Fatalf("request %d reused %d tokens, want %d", i, got, want)
+				}
+			}
+		})
+	}
+}

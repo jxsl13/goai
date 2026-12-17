@@ -177,7 +177,13 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	case cfg.cacheRAMMiB > 0:
 		config.PromptCacheBytes = int64(cfg.cacheRAMMiB) << 20
 	case cfg.userSet["cache-ram"] && cfg.cacheRAMMiB == 0:
-		config.PromptCacheBytes = -1
+		// A fixed slot owns its KV for the decoder's lifetime. Keep its
+		// live prefix, but never allocate extra prompt snapshots. Shared
+		// pages can instead return to the pool for another request.
+		config.MaxCheckpoints = -1
+		if plan.PoolBytes > 0 {
+			config.PromptCacheBytes = -1
+		}
 	}
 	if cfg.userSet["checkpoint-min-step"] {
 		// CLI zero allows every page. The Go zero value selects the default.

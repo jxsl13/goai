@@ -458,3 +458,31 @@ This improves the return visit but adds 2.7% to the parent's total on
 this workload. A separate zero-threshold run on both servers reused
 0/0/255 tokens by slot recency. The GoAI CLI default of 0.10 reused
 0/128/128. Shared pages remain eligible independently of slot selection.
+
+## Fixed Metal slots with the RAM cache disabled (#1877)
+
+Repeat the preceding Qwen3-4B-Instruct-2507 Q4_K_M A/B/A trace on
+the M2 Pro with Go 1.27.5, this time setting `--cache-ram 0` on
+every server. Compare `e07083723`, the revised build and llama-server
+b13418 (`b06819177`). Use two fixed slots and 4096 total context tokens
+with unified KV disabled. Run parent and llama-server at 0.50, then
+both at 0.49, then revised at 0.49 and 0.50. Reverse this order for
+the second pass. Discard one warmup triple per process. Report medians
+over six triples for each setting.
+
+| Server | -sps | Cached tokens A/B/A | B ms | Returning A ms | Total ms |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Parent | 0.49 | 0/0/0 | 448.61 | 449.78 | 1345.56 |
+| Revised | 0.49 | 0/128/128 | 221.40 | 221.28 | 891.09 |
+| llama-server | 0.49 | 0/128/128 | 230.02 | 229.26 | 890.87 |
+| Parent | 0.50 | 0/0/0 | 449.74 | 449.79 | 1349.12 |
+| Revised | 0.50 | 0/0/255 | 449.42 | 20.23 | 918.99 |
+| llama-server | 0.50 | 0/0/255 | 431.52 | 20.31 | 882.96 |
+
+Fixed slots retain their token IDs and already reserved KV. The zero
+budget still disables extra prompt snapshots. At 0.49, a single fixed
+slot also reused 0/128/128 tokens. With two slots, enabling unified
+KV or disabling prompt reuse each yielded 0/0/0. These three controls
+used one process each. All 180 one-token responses including warmups
+matched across the corresponding prompts. The results cover contiguous
+slot reuse and leave shared-pool eviction unchanged.
