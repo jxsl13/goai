@@ -1,0 +1,118 @@
+# Finding large inference speedups
+
+Start with a slow request that someone actually makes. A fresh prompt, an
+extension of a conversation, a request to score every input token and a single
+generated token can exercise four different paths in the same decoder. Pick
+one, record its output, and change one variable at a time.
+
+## Establish the baseline
+
+Record the Go revision and toolchain, device, model revision and file hash,
+weight and key/value (KV) cache formats, context, batch width, sampling
+settings and token IDs. Specify what starts and stops the timer. Useful
+boundaries include the first logits from a fresh prompt, a completed HTTP
+response, or a synchronized block of decode steps. For serving, record both
+per-request latency and aggregate throughput at the intended concurrency.
+
+Warm shared weights before measuring steady-state inference. Start the sequence
+at position zero for cold-prompt measurements. For a warm prefix, record how
+many tokens the engine says it reused. Separate model loading, tokenization
+and context setup when the claim concerns decoder time. Retain them when the
+claim concerns the whole user request.
+
+## Count the work and find where it jumps
+
+Follow one call from the public entry point to the selected implementation.
+Count what the caller needs and what the implementation actually computes.
+Compare two cases that differ in one property. Read the dispatch condition at
+the first shape where latency or work counts change. This applies the same
+principle as comparing estimated and actual rows in a database execution
+plan. [PostgreSQL execution plans](https://www.postgresql.org/docs/current/using-explain.html#USING-EXPLAIN-ANALYZE)
+
+| Question | Paired probe | Observable |
+| --- | --- | --- |
+| Does prefill stop batching at a window boundary? | Submit the same suffix immediately before and after the first ring wrap. Also time a complete fresh prompt across the wrap. | Prompt rows per model pass, final logits and continuation state. |
+| Is the decoder replaying usable state? | Try an exact repeat, an exact extension, a one-token divergence and an explicit cache opt-out. Reuse an actual prior answer in a text follow-up. | Returned cached-token count, tokens actually evaluated and complete response time. |
+| Does sparse routing produce sparse execution? | Hold the chosen experts fixed and compare the number selected by the router with the number of expert projections evaluated. | Projection calls, shared-expert cost and full logits in the original reduction order. |
+| Does history content make sampling expensive? | Hold history length fixed. Compare periodic text, the same repetition with a sequence breaker, and ordinary prose. Then vary history length. | Sampler time per draw, complete request time and changes to individual logits. |
+| Was speculation active? | Run ordinary, automatic and explicit draft modes on the same weights. Compare single and concurrent requests. | Accepted **and** rejected proposals, output counts, text and total latency. In goai, masking end-of-sequence via `ignore_eos` adds a logit bias that can make a greedy request ineligible for speculation. |
+
+The Gemma window, eager slot and DRY repetition-penalty investigations are
+worked examples of the first, second and fourth probes. The speculation
+comparison shows how to record proposals, acceptance and performance by
+workload. [Gemma prefill](https://github.com/jxsl13/goai/pull/2291) ·
+[Live Metal slots](https://github.com/jxsl13/goai/pull/2292) ·
+[DRY matching](https://github.com/jxsl13/goai/pull/2290) ·
+[Speculative inference measurements](perf-notes-qwen35-speculation.md)
+
+## Bound the gain before writing a kernel
+
+If a stage takes a fraction `f` of wall time, eliminating it can speed up the
+request by at most `1 / (1 - f)`. A 2× request-level target therefore needs
+at least half the request time to be removable. Profile on the same path,
+shape and input distribution as the slow request.
+
+For batch-one dense decode, count the encoded bytes in the active matrices,
+including the output head. Count tied weights once per pass. For a
+mixture-of-experts model, count the shared and executed experts separately.
+Divide sustained streaming bandwidth by active bytes per step for an
+optimistic token rate under the one-read-per-weight assumption. Add KV
+traffic when studying long contexts. Report this as a model of traffic.
+Hardware counters can measure actual traffic.
+
+On an M2 Pro, the following probe compares small cache-resident reads with
+reads several hundred megabytes in size. Its output illustrates why a single
+small matrix is a poor bandwidth reference for a model-sized working set.
+
+```sh
+go test ./backend/metal -run '^TestDecodeMatmulIsAtMemoryCeiling$' -count=1 -v
+```
+
+A Go CPU profile can locate tokenizer, sampler and host orchestration work.
+Use the Metal timeline to distinguish GPU idle gaps, dispatch overhead,
+occupancy and bandwidth pressure. Confirm timing outside the profiler.
+[Roofline model](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2008/EECS-2008-134.html) ·
+[Apple GPU timeline](https://developer.apple.com/documentation/xcode/analyzing-apple-gpu-performance-using-a-visual-timeline) ·
+[Active benchmarking](https://www.brendangregg.com/activebenchmarking.html)
+
+## Verify the mechanism and the output
+
+1. Run baseline and candidate in the same session and reverse their order.
+   Keep the completed samples, report their range and median, and record
+   background load or throttling. Count real output tokens if generation
+   stops early. A microbenchmark measures the isolated stage. Repeat the
+   experiment through the API or HTTP endpoint used for the claim.
+2. Disable the proposed mechanism or use an input on which it cannot help.
+   A cache win should disappear on a cold replay. A periodic-history win
+   should shrink on ordinary prose. Verify route counters even when the
+   command lines differ.
+3. For an exact optimization, compare every affected value where practical,
+   including cached state, continuation logits, and changed sampling options
+   on a replay. Cover mismatches, cancellation and reset. For a numerical
+   kernel, fix the tolerance before testing, compare full logit distributions
+   and check near-tied token choices. A matching greedy continuation measures
+   only that continuation.
+4. For a quantization change, keep the model revision, tokenizer, runtime,
+   prompt IDs, output boundary and sampling fixed. Feed identical true next
+   tokens to each model and compare held-out log loss as well as tokens per
+   second and memory. Different generated lengths otherwise confound timing.
+   A small scoring fixture can reject a bad candidate but cannot establish
+   general model quality.
+5. Record a faster candidate that fails its quality check as an experiment.
+   Preserve the failing shape and input for the next iteration. Unsloth Zoo's
+   MLX inference code gives an example of qualifying a new fast path on a
+   particular shape against a higher-precision reference before selecting it.
+   [Unsloth Zoo shape qualification](https://github.com/unslothai/unsloth-zoo/blob/288f496917eb2d1644ae372493bb4fcb58166641/unsloth_zoo/mlx/inference.py#L11239-L11275)
+
+For an existing same-binary sampler comparison and the targeted correctness
+checks on macOS, run the following from the repository root.
+
+```sh
+go test ./nlp -run '^TestDRY' -bench '^BenchmarkDRYLongHistory' -benchtime=3x -count=3
+go test ./nlp -run '^TestQuantGemma4PrefillAcrossWindow$' -count=1
+go test ./nlp/gpu -run '^TestSingleMetalEagerPromptContinuation$' -count=1 -v
+```
+
+For the project's measurement contracts and further examples, see the
+[benchmarking guide](benchmarking.md) and
+[performance specification](../performance/.spectackle/spec.md#inference-work-amplification-001).
