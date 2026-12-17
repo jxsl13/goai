@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
 )
 
 func newCheck(t *testing.T, data []float32, vocab int) *rowCheck {
@@ -93,5 +95,49 @@ func TestReferenceTokenMismatchPrecedesInference(t *testing.T) {
 	r := report{config: config{Model: "no-such-model", Backend: string(backend.CPU), Mode: "all", Reference: dir, Inputs: inputs}}
 	if err := r.compare(); err == nil || !strings.Contains(err.Error(), "different token sequence") {
 		t.Fatalf("mismatched reference was not rejected before model load: %v", err)
+	}
+}
+
+func TestCPUFullContextScoresFinalInput(t *testing.T) {
+	const capacity, vocab = 4, 12
+	model, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: vocab, Ctx: capacity, Dim: 32, Heads: 4, KVHeads: 2, Layers: 1, Hidden: 32, Eps: 1e-5, RopeBase: 10000}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(model)
+	var encoded bytes.Buffer
+	if err := gguf.Write(&encoded, &gguf.File{Metadata: meta, Tensors: tensors}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := gguf.ReadRaw(&encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quant, err := nlp.QuantModelFromGGUF(&gguf.RawFileHandle{RawFile: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer quant.Close()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "case-0.f32"), make([]byte, 4*capacity*vocab), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := report{config: config{Reference: dir, policy: policy{MinCosine: -1, MaxTV: 1}}}
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("CPU backend missing")
+	}
+	for _, mode := range []string{"step", "prefill"} {
+		trace := trace{Mode: mode}
+		if err := r.checkCase(&trace, []int{1, 2, 3, 4}, nil, quant, cpu); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		wantRows := capacity
+		if mode == "prefill" {
+			wantRows = 1
+		}
+		if len(trace.Rows) != wantRows || trace.Rows[len(trace.Rows)-1].Position != capacity-1 || quant.(*nlp.QuantLlama).Config.Ctx != capacity {
+			t.Fatalf("%s: expected final row at original capacity, got %+v", mode, trace)
+		}
 	}
 }
