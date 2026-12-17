@@ -157,8 +157,8 @@ func (s *BatchScheduler) run() {
 		if concurrentPrefix != nil && concurrentPrefix.promptForkNeedsLiveState() {
 			step.checkpointSpacing = s.cfg.CheckpointInterval
 			step.checkpointLimit = s.cfg.MaxCheckpoints
-			if budget, ok := s.dec.(interface{ promptCheckpointCapacity() int }); ok {
-				step.checkpointSlots = budget.promptCheckpointCapacity()
+			if budget, ok := s.dec.(interface{ promptCheckpointCapacity(int64) int }); ok {
+				step.checkpointSlots = budget.promptCheckpointCapacity(s.cfg.PromptCacheBytes)
 				if step.checkpointSlots == 0 {
 					step.checkpointLimit = -1
 				}

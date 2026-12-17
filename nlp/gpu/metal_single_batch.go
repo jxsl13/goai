@@ -62,7 +62,7 @@ func (s *singleSequence) Release() {
 		d := s.owner
 		if s.cacheBytes < 0 {
 			d.clearPrompt()
-		} else if s.cacheBytes > 0 && d.checkpoint != nil && int64(d.dec.qwen35StateFloats())*4 > s.cacheBytes {
+		} else if s.cacheBytes > 0 && d.checkpoint != nil && d.dec.promptSnapshotBytes() > s.cacheBytes {
 			d.clearCheckpoint()
 		}
 	}
@@ -140,7 +140,7 @@ func (d *singleDecoder) clearCheckpoint() {
 }
 
 func (s *singleSequence) setPromptLimits(limit int, cacheBytes int64) {
-	s.skipCheckpoint = limit < 0
+	s.skipCheckpoint = limit < 0 || cacheBytes > 0 && s.owner.dec.promptSnapshotBytes() > cacheBytes
 	s.cacheBytes = cacheBytes
 }
 

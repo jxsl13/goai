@@ -1,5 +1,14 @@
 package gpu
 
+// promptSnapshotBytes is the recurrent state copied for one prompt
+// checkpoint. Dense attention reuses the slot's KV without a snapshot.
+func (d *Decoder) promptSnapshotBytes() int64 {
+	if d.qwen35 == nil {
+		return 0
+	}
+	return int64(d.qwen35StateFloats()) * 4
+}
+
 func (p *metalSlotPrefix) snapshotBytes() int64 {
 	n := p.state.n
 	for _, block := range p.blocks {
@@ -26,7 +35,7 @@ func (b *batchedMetalDecoder) trimPromptCache(limit int64) {
 		if b.prefixes[i].parked.length == 0 {
 			continue
 		}
-		size := int64(b.model.qwen35StateFloats()) * 4
+		size := b.model.promptSnapshotBytes()
 		if size > limit-used() {
 			b.dropSlotPrefix(i)
 		} else {

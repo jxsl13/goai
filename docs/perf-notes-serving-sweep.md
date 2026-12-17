@@ -509,3 +509,34 @@ All 180 responses including warmups and controls matched the corresponding
 one-token outputs. At 0.49 a single contiguous slot reused 0/128/128
 tokens. The unified pool and prompt-disabled controls each reused zero.
 One 32-token page at 144 KiB per token exceeds this shared-pool budget.
+
+## Avoiding oversized recurrent snapshots on fixed slots (#1877)
+
+On M2 Pro, one Qwen3.5-9B Q4_K_M recurrent snapshot occupies
+50.25 MiB. At `658491974`, fixed slots copied snapshots during prefill
+even when the entire idle cache budget could not retain one. The
+revised scheduler budgets the checkpoint positions before copying.
+It keeps the prompt chunk boundaries to preserve projection rounding.
+Shared KV still uses its existing policy because live requests can
+share its checkpoints.
+
+Use Go 1.27.5, the Step 0 Qwen3.5-9B Q4_K_M checkpoint (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`)
+and the preceding 256-token A/B/A trace. Use two fixed slots, 4096
+total context tokens, `-cms 32 -sps 0.49`, speculation off and one
+greedy output token. Disable GoAI calibration. Use llama-server b13418
+(`b06819177`) with full offload and flash attention. Run two processes
+per setting, discard the first triple per process and report the
+median of the remaining 12 loopback requests. All returned the same
+text for each corresponding request and reported no reused tokens.
+
+| Idle budget | Parent ms | Revised ms | llama-server ms |
+| --- | ---: | ---: | ---: |
+| 1 MiB | 834.01 | 807.19 | 900.14 |
+| 64 MiB | 828.38 | 808.25 | 900.23 |
+
+As a control, replace B with A and run one process per GoAI setting.
+Both builds reused 255 tokens on all four timed repeat visits at
+64 MiB. Their median latency was 34.26 ms before and 33.91 ms after.
+At 1 MiB neither build reused a checkpoint. These measurements cover
+prompt processing with frequent checkpoint boundaries.

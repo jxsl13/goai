@@ -1250,6 +1250,16 @@ func TestMetalContiguousPromptBudget(t *testing.T) {
 					t.Fatal(err)
 				}
 				seq.(promptBatchSequence).RememberPrompt(ids[:2])
+				var saved bool
+				switch decoder := d.(type) {
+				case *singleDecoder:
+					saved = decoder.checkpoint != nil
+				case *batchedMetalDecoder:
+					saved = decoder.checkpointBytes > 0
+				}
+				if saved != (tc.rewind != 0) {
+					t.Fatalf("limit %d: snapshot allocated before release = %v", tc.limit, saved)
+				}
 				if _, err := d.Decode([]gpudecode.BatchSequence{seq}, []int32{3}); err != nil {
 					t.Fatal(err)
 				}
@@ -1276,7 +1286,34 @@ func TestMetalContiguousPromptBudget(t *testing.T) {
 // Give the small test model the same five-snapshot budget as Qwen3.5-9B.
 type fiveCheckpointDecoder struct{ *batchedMetalDecoder }
 
-func (*fiveCheckpointDecoder) promptCheckpointCapacity() int { return 5 }
+func (*fiveCheckpointDecoder) promptCheckpointCapacity(int64) int { return 5 }
+
+func TestMetalFixedCheckpointCapacity(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	size := int64(b.model.qwen35StateFloats()) * 4
+	for _, tc := range []struct {
+		budget int64
+		want   int
+	}{
+		{size - 1, 1}, {size, 1},
+		{2*size - 1, 1}, {2 * size, 2},
+		{0, metalPrefixCheckpointBytes / int(size)},
+		{math.MaxInt64, metalPrefixCheckpointBytes / int(size)},
+	} {
+		if got := b.promptCheckpointCapacity(tc.budget); got != tc.want {
+			t.Errorf("budget %d: got %d positions, want %d", tc.budget, got, tc.want)
+		}
+	}
+}
 
 func TestMetalCheckpointCoverage(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
@@ -1290,7 +1327,7 @@ func TestMetalCheckpointCoverage(t *testing.T) {
 	}
 	b := d.(*batchedMetalDecoder)
 	bytes := b.model.qwen35StateFloats() * 4
-	if got := b.promptCheckpointCapacity(); got != metalPrefixCheckpointBytes/bytes {
+	if got := b.promptCheckpointCapacity(1); got != metalPrefixCheckpointBytes/bytes {
 		t.Fatalf("capacity %d for %d bytes per state", got, bytes)
 	}
 	b.checkpointBytes = metalPrefixCheckpointBytes - 5*bytes
