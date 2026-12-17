@@ -535,26 +535,9 @@ func planMemoryRequest(model gpu.ModelMemory, user settings, budget int64, slots
 	return req
 }
 
-func minimumMetalBudget(model gpu.ModelMemory, request gpu.MetalMemoryRequest) (int64, error) {
-	lower, upper := int64(0), int64(math.MaxInt64)
-	request.Budget = upper
-	if _, err := model.PlanMetalMemory(request); err != nil {
-		return 0, err
-	}
-	for lower < upper {
-		request.Budget = lower + (upper-lower)/2
-		if _, err := model.PlanMetalMemory(request); err == nil {
-			upper = request.Budget
-		} else {
-			lower = request.Budget + 1
-		}
-	}
-	return lower, nil
-}
-
 func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, failure error, allowQ8 bool) error {
 	original := request.Budget
-	lower, err := minimumMetalBudget(model, request)
+	lower, err := model.MinimumMetalBudget(request)
 	if err != nil {
 		return fmt.Errorf("llama.go: %w", failure)
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/ggufdispatch"
 	"github.com/jxsl13/goai/internal/inkling2"
 	"github.com/jxsl13/goai/internal/lfm"
 	"github.com/jxsl13/goai/nlp"
@@ -118,13 +119,13 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 }
 
 func profileMetalGGUF(raw *gguf.RawFileHandle, adapters []metalLoRAAdapter) (ModelMemory, error) {
+	arch := ggufdispatch.Family(raw)
 	if len(adapters) > 0 {
-		arch, _ := raw.Metadata["general.architecture"].(string)
 		if !MetalSupportsBatching(arch) || arch == "qwen35" || arch == "qwen35moe" || arch == "gemma3" {
 			return ModelMemory{}, fmt.Errorf("nlp/gpu: LoRA requires a dense pre-norm SwiGLU decoder, got %s", arch)
 		}
 	}
-	switch raw.Metadata["general.architecture"] {
+	switch arch {
 	case "deepseek2":
 		model, err := nlp.QuantDeepSeekV2FromMappedGGUF(raw)
 		if err != nil {
@@ -211,8 +212,7 @@ func (m ModelMemory) kvFormat(q8 bool) kvStorage {
 }
 
 func newMemoryProfile(raw *gguf.RawFileHandle, layers int) ModelMemory {
-	arch, _ := raw.Metadata["general.architecture"].(string)
-	m := ModelMemory{architecture: arch, layers: layers}
+	m := ModelMemory{architecture: ggufdispatch.Family(raw), layers: layers}
 	_, separateOutput := raw.Tensors["output.weight"]
 	for name, tensor := range raw.Tensors {
 		m.Weights += int64(len(tensor.Data))
@@ -408,7 +408,8 @@ func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStor
 			// A local cache stops growing when its ring reaches capacity.
 			// Search for the first context that crosses the available budget.
 			context = sort.Search(context, func(i int) bool {
-				return !m.contextFits(i+1, slots, kv, budget-fixed)
+				_, ok := m.contextBytes(i+1, slots, kv, budget-fixed)
+				return !ok
 			})
 		} else if kv > 0 {
 			context = int(min(int64(context), (budget-fixed)/kv))
@@ -424,19 +425,20 @@ func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStor
 	return min(defaultLimit, context), nil
 }
 
-func (m ModelMemory) contextFits(context, slots int, linearKV, budget int64) bool {
+func (m ModelMemory) contextBytes(context, slots int, linearKV, budget int64) (int64, bool) {
+	initial := budget
 	if linearKV > budget/int64(context) {
-		return false
+		return 0, false
 	}
 	budget -= linearKV * int64(context)
 	for _, window := range m.windowKV {
 		rows := int64(min(window.maxTokens, context))
-		if window.bytesPerToken > budget/int64(slots)/rows {
-			return false
+		if rows < 1 || window.bytesPerToken < 0 || window.bytesPerToken > budget/int64(slots)/rows {
+			return 0, false
 		}
 		budget -= window.bytesPerToken * rows * int64(slots)
 	}
-	return true
+	return initial - budget, true
 }
 
 func decoderMemoryBudget(dev any) (int64, bool) {

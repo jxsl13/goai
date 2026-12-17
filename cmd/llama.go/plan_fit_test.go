@@ -67,7 +67,7 @@ func TestPlanShortfallIncludesMinimumContext(t *testing.T) {
 			}
 			req := planMemoryRequest(m, cfg, 0, 1, 1, paged)
 			req.Context = minimum
-			required, err := minimumMetalBudget(m, req)
+			required, err := m.MinimumMetalBudget(req)
 			if err != nil {
 				t.Fatal(err)
 			}

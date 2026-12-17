@@ -108,8 +108,8 @@ func (d *Decoder) uploadQ8Experts(layer int, experts []*nn.SwiGLU) (qweight, err
 }
 
 // NewQuantMixtralMetal uploads a quantized Mixtral to Metal. The router and
-// selected experts run in the same recorded graph as attention. Q4_K and Q6_K
-// expert banks require 256-aligned dimensions and matching gate/up formats
+// selected experts run in the same recorded graph as attention. Q3_K through
+// Q6_K banks require 256-aligned dimensions and matching gate/up formats
 // within each layer. Head widths 64, 96, 128, and 256 use a binary16 KV cache.
 func NewQuantMixtralMetal(m *nlp.QuantMixtral) (*Decoder, error) {
 	return newQuantMoEMetal(m, nil)
@@ -128,7 +128,7 @@ func NewQuantMixtralMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*D
 }
 
 // NewQuantQwen3MoEMetalFromGGUF serves Qwen3-MoE with GPU routing, mapped
-// Q4_K or Q6_K expert banks, and a binary16 KV cache for supported head widths.
+// quantized expert banks, and a binary16 KV cache for supported head widths.
 // Keep raw open until Decoder.Release. A context limit of zero
 // uses the checkpoint's declared context size.
 func NewQuantQwen3MoEMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
@@ -357,7 +357,6 @@ func mappedMoEMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantMixtral, he
 	}
 	var err error
 	m.KVPerToken, err = memoryKVByStorage(heads, headDim, len(model.Blocks), false)
-	m.f32KV = !compactKVHead(headDim)
 	m.f32KV = !compactKVHead(headDim)
 	if err != nil {
 		return ModelMemory{}, err

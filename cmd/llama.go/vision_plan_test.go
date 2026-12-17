@@ -47,11 +47,11 @@ func TestVisionPlanFitsBothDecoders(t *testing.T) {
 		for _, n := range []int{p.MaxContext, p.MaxContext + 1} {
 			req := planMemoryRequest(model, cfg, budget, 1, p.PrefillChunk, paged)
 			req.Context = n
-			textBytes, err := minimumMetalBudget(model, req)
+			textBytes, err := model.MinimumMetalBudget(req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			imageBytes, err := minimumMetalBudget(model, gpu.MetalMemoryRequest{Slots: 1, Context: n, ScratchRows: imagePrefillRows})
+			imageBytes, err := model.MinimumMetalBudget(gpu.MetalMemoryRequest{Slots: 1, Context: n, ScratchRows: imagePrefillRows})
 			if err != nil {
 				t.Fatal(err)
 			}

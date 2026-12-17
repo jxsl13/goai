@@ -341,7 +341,7 @@ func TestCalibratedQ8PoolAndProbe(t *testing.T) {
 	const tokens = 65536
 	// Make the live fit one page larger than the cached preference.
 	req := gpu.MetalMemoryRequest{Paged: true, Q8: true, Slots: 16, Context: m.TrainedContext, PoolTokens: tokens + 32, ScratchRows: 512}
-	budget, err := minimumMetalBudget(m, req)
+	budget, err := m.MinimumMetalBudget(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func livePoolFit(t *testing.T, m gpu.ModelMemory, tokens int64) (gpu.MetalMemory
 	t.Helper()
 	req := gpu.MetalMemoryRequest{Paged: true, Slots: 16, ScratchRows: 512, PoolTokens: tokens, Context: int(min(tokens, int64(m.TrainedContext)))}
 	var err error
-	req.Budget, err = minimumMetalBudget(m, req)
+	req.Budget, err = m.MinimumMetalBudget(req)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/generation"
+	"github.com/jxsl13/goai/internal/ggufdispatch"
 	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -32,8 +33,7 @@ func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int, optio
 	if err != nil {
 		return nil, err
 	}
-	arch, _ := raw.Metadata["general.architecture"].(string)
-	return &singleDecoder{dec: dec, reusable: MetalSupportsBatching(arch), hybrid: dec.qwen35 != nil}, nil
+	return &singleDecoder{dec: dec, reusable: MetalSupportsBatching(ggufdispatch.Family(raw)), hybrid: dec.qwen35 != nil}, nil
 }
 
 // Adapt a single-sequence decoder to the scheduler's admission queue.

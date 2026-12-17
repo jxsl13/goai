@@ -118,3 +118,20 @@ func ExampleModelMemory_UnifiedBudget() {
 	// 22
 	// 20
 }
+
+func ExampleModelMemory_MinimumMetalBudget() {
+	memory := exampleMemoryProfile()
+	request := gpu.MetalMemoryRequest{Slots: 2, Context: 64, Paged: true}
+	bytes, err := memory.MinimumMetalBudget(request)
+	if err != nil {
+		panic(err)
+	}
+	request.Budget = bytes
+	capacity, err := memory.PlanMetalMemory(request)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(capacity.Context, capacity.PoolTokens)
+	// Output:
+	// 64 64
+}
