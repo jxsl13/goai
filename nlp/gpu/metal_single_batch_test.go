@@ -54,8 +54,17 @@ func TestSingleMetalEagerPromptContinuation(t *testing.T) {
 	generated, _ := run(initial, 2, 0, true)
 	extended := slices.Concat(initial, generated, []int{13})
 	warm, a := run(extended, 1, len(initial)+1, true)
-	// Even an identical prompt needs a rewind to predict its last row.
-	cold, b := run(extended, 1, 0, true)
+	// A repeated prompt can sample the live final logits with the new sampler.
+	repeated, replay := run(extended, 1, len(extended), true)
+	if !slices.Equal(warm, repeated) || !slices.Equal(a, replay) {
+		t.Fatal("sampling the resident row changed its logits or token")
+	}
+	continued, _ := run(extended, 4, len(extended), true)
+	recomputed, _ := run(extended, 4, 0, false)
+	if !slices.Equal(continued, recomputed) {
+		t.Fatalf("continuation from the resident row = %v; cold continuation = %v", continued, recomputed)
+	}
+	cold, b := run(extended, 1, 0, false)
 	if !slices.Equal(warm, cold) || len(a) != 64 || len(b) != len(a) {
 		t.Fatalf("warm and cold outputs differ: %v vs %v, %d vs %d logits", warm, cold, len(a), len(b))
 	}

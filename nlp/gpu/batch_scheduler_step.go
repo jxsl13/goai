@@ -53,6 +53,8 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 			prompt = r.history
 		}
 		seq = s.dec.(mtpBatchDecoder).newSequenceForMTP(prompt)
+	} else if single, ok := s.dec.(*singleDecoder); ok && r.reusePrompt {
+		seq = single.newPromptSequence(r.history, !r.preempted && (r.shift == nil || len(r.history) < s.ctxSize))
 	} else if cached, ok := s.dec.(promptBatchDecoder); ok && r.reusePrompt {
 		seq = cached.NewSequenceForPrompt(r.history)
 	} else {
@@ -65,6 +67,10 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 		r.pos = seq.Len()
 		if !r.preempted {
 			r.stream.cached.Store(int64(r.pos))
+		}
+		if one, ok := seq.(*singleSequence); ok && one.residentFinal {
+			// emit consumes the sampling row. Its KV is already at seq.Len().
+			r.pos--
 		}
 	}
 	return seq
@@ -212,7 +218,7 @@ func (s *BatchScheduler) run() {
 			continue
 		}
 		var started time.Time
-		if s.cfg.Admit != nil && len(step.ready) > 0 {
+		if s.cfg.Admit != nil && len(step.ready) > 0 && step.residentPrompt() == nil {
 			started = time.Now()
 		}
 		err := withBatchResources(s.dec, func() error {
@@ -336,7 +342,7 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		s.waiting = slices.Delete(s.waiting, 0, 1)
 		s.mu.Unlock()
 		next.seq = seq
-		step.recordPrefixHit(next.pos)
+		step.recordPrefixHit(seq.Len())
 		running = append(running, next)
 		if admit != nil {
 			tokens := next.admissionTokens()
@@ -407,7 +413,7 @@ func (s *BatchScheduler) preempt(step *batchIteration, running []*scheduledBatch
 		s.waiting = append(slices.Delete(s.waiting, 0, 1), r)
 		s.mu.Unlock()
 		admit.seq = next
-		step.recordPrefixHit(admit.pos)
+		step.recordPrefixHit(next.Len())
 		running[i] = admit
 		return running
 	}
@@ -651,7 +657,25 @@ func cacheBatchPrompts(prefiller gpudecode.BatchedLlamaPrefiller, active []gpude
 	return err
 }
 
+// A single eager slot can reserve the full prompt while leaving the final
+// sampling row pending. This pass only samples; it contributes no decode timing.
+func (b *batchIteration) residentPrompt() *singleSequence {
+	if len(b.ready) == 1 {
+		if seq, ok := b.ready[0].seq.(*singleSequence); ok && seq.residentFinal {
+			return seq
+		}
+	}
+	return nil
+}
+
 func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, solo bool, mode SpeculativeMode) error {
+	if seq := b.residentPrompt(); seq != nil {
+		seq.residentFinal = false
+		b.ready[0].promptRemembered = true
+		d := seq.owner.dec
+		row := residentPromptLogits{&metalBatchLogits{buf: d.logits.b, rows: 1, cols: d.v}}
+		return b.emit(nil, row, false)
+	}
 	if paged, ok := dec.(interface {
 		reserveBatchKV([]gpudecode.BatchSequence, [][]int32) error
 	}); ok {
