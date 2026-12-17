@@ -592,13 +592,20 @@ func BenchmarkMetalBatchSampling(b *testing.B) {
 	}
 	const width = 151936
 	for _, tc := range []struct {
-		rows  int
-		mixed bool
-	}{{1, false}, {4, false}, {16, false}, {4, true}, {16, true}} {
+		rows             int
+		mixed, penalties bool
+	}{
+		{rows: 1}, {rows: 4}, {rows: 16},
+		{rows: 4, mixed: true}, {rows: 16, mixed: true},
+		{rows: 1, penalties: true}, {rows: 4, penalties: true}, {rows: 16, penalties: true},
+	} {
 		rows := tc.rows
 		name := fmt.Sprint(rows)
 		if tc.mixed {
 			name += "/mixed"
+		}
+		if tc.penalties {
+			name += "/penalties"
 		}
 		b.Run(name, func(b *testing.B) {
 			values := make([]float32, rows*width)
@@ -617,7 +624,15 @@ func BenchmarkMetalBatchSampling(b *testing.B) {
 				if tc.mixed && i%2 == 0 {
 					sp = nlp.Greedy()
 				}
-				batch.samplingRows[i] = batchSamplingRow{enabled: true, logprobs: -1, sampler: sp}
+				var history []int
+				if tc.penalties {
+					sp.RepeatPenalty, sp.FreqPenalty, sp.PresencePenalty = 1.1, .25, .1
+					history = make([]int, 64)
+					for j := range history {
+						history[j] = (i + j*7919) % width
+					}
+				}
+				batch.samplingRows[i] = batchSamplingRow{enabled: true, logprobs: -1, sampler: sp, history: history}
 			}
 			host := make([]float32, len(values))
 			scratch := make([]float64, width)
@@ -632,7 +647,7 @@ func BenchmarkMetalBatchSampling(b *testing.B) {
 						b.Fatal(err)
 					}
 					for i, r := range batch.samplingRows {
-						sampleBatchRow(r.sampler, host[i*width:][:width], scratch, nil, nil)
+						sampleBatchRow(r.sampler, host[i*width:][:width], scratch, r.history, nil)
 					}
 				}
 			}
@@ -645,6 +660,11 @@ func TestMetalBatchTopKDraws(t *testing.T) {
 		t.Skip("Metal unavailable")
 	}
 	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "1")
+	t.Run("plain", func(t *testing.T) { checkBatchTopKDraws(t, false) })
+	t.Run("penalties", func(t *testing.T) { checkBatchTopKDraws(t, true) })
+}
+
+func checkBatchTopKDraws(t *testing.T, penalties bool) {
 	const width = 8193
 	ks := []int{1, 40, 17, 40}
 	values := make([]float32, len(ks)*width)
@@ -667,8 +687,14 @@ func TestMetalBatchTopKDraws(t *testing.T) {
 		if i%2 == 1 {
 			opts = append(opts, nlp.WithTemperatureLast(), nlp.WithTopNSigma(-1))
 		}
+		if penalties && i != 1 {
+			opts = append(opts, nlp.WithFrequencyPenalty(.25), nlp.WithPresencePenalty(.1), nlp.WithRepeatPenalty(1.1), nlp.WithPenaltyWindow(8))
+		}
 		samplers[i] = nlp.NewSampler(uint64(i+1), opts...)
 		b.samplingRows[i] = batchSamplingRow{enabled: true, logprobs: -1, sampler: nlp.NewSampler(uint64(i+1), opts...)}
+		if penalties {
+			b.samplingRows[i].history = []int{-1, width, 0, 0, i}
+		}
 	}
 	buf, err := (metal.Backend{}).NewDecodeBuffer(values)
 	if err != nil {
@@ -683,14 +709,22 @@ func TestMetalBatchTopKDraws(t *testing.T) {
 			b.samplingRows[0].sampler = nil
 			b.samplingRows[2].sampler = nlp.Greedy()
 			samplers[0], samplers[2] = nlp.Greedy(), nlp.Greedy()
+			if penalties {
+				samplers[2].FreqPenalty = -.5
+				b.samplingRows[2].sampler.(*nlp.Sampler).FreqPenalty = -.5
+			}
 		}
 		picks, used, err := b.residentTopK(logits)
 		if err != nil || !used || len(picks) != len(ks) {
 			t.Fatalf("step %d: used %v, error %v", step, used, err)
 		}
 		for i, sp := range samplers {
-			if want := sp.Sample(refs[i]); int(picks[i]) != want {
+			row := &b.samplingRows[i]
+			if want := sp.SampleWithHistory(refs[i], row.history); int(picks[i]) != want {
 				t.Fatalf("step %d row %d: got %d want %d", step, i, picks[i], want)
+			}
+			if penalties {
+				row.history = append(row.history, int(picks[i]))
 			}
 		}
 	}
@@ -702,6 +736,11 @@ func TestMetalBatchTopKDraws(t *testing.T) {
 	}
 	if _, used, err := b.residentTopK(logits); used || err != nil {
 		t.Fatalf("tie: used %v error %v", used, err)
+	}
+	for id, count := range b.penaltyCounts {
+		if count != 0 {
+			t.Fatalf("fallback left count %d for token %d", count, id)
+		}
 	}
 	for i, r := range b.samplingRows {
 		if r.sampler != nil && r.sampler.(*nlp.Sampler).DrawUniform() != samplers[i].DrawUniform() {

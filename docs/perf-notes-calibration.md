@@ -6897,3 +6897,32 @@ for three seeds. Median output tokens/s including prompt time follow.
 All 16 paired GoAI replies matched by seed. The two engines generated
 different text. At seed 123 on 2B both GoAI builds stopped at 49
 tokens while llama-server reached 96. All other runs reached the cap.
+
+### Concurrent history penalties on Metal (#1928)
+
+Compared with `6f20f6d41` on M2 Pro, Go 1.27.5. Run
+`BenchmarkMetalBatchSampling` with the added penalty cases on both builds
+at 300 ms per case in parent, revised, revised, parent order. At 151936
+scores per row, mean time for a penalized batch fell from 1.667 to
+0.161 ms for four rows and from 6.755 to 0.706 ms for 16 rows.
+One row took 32.7 and 33.0 µs respectively. One history table serves
+all rows. Each row retains only its candidates until every cutoff passes.
+
+Repeat the streaming test above on Qwen3.5-2B Q4_K_M with 16 slots,
+8192 context tokens, seeds starting at 124 per burst and a 48-token cap.
+Run parent, llama-server b13418, revised and then reverse order.
+For each client count per process, warm up once and time three bursts.
+Report the median of six aggregate output rates, including prompt time.
+
+| Clients | Parent tok/s | Revised tok/s | llama-server tok/s |
+| ---: | ---: | ---: | ---: |
+| 1 | 102.10 | 101.73 | 81.52 |
+| 4 | 216.57 | 253.55 | 159.48 |
+| 16 | 375.99 | 483.68 | 281.13 |
+
+Both GoAI builds produced the same per-seed text hash counts. At 16
+clients one seed produced two variants across bursts on each build.
+Each GoAI burst at 16 clients included one 29-token completion. All
+other responses reached 48 tokens, including all llama-server responses.
+The engines sampled different text. These fixed-slot results leave the
+automatic stream selection target open.

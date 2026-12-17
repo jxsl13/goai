@@ -6777,10 +6777,12 @@ int mtl_devbuf_topk_rows(void *handle, int width, int rows, int k, const int *gr
     return 0;
 }
 
-int mtl_devbuf_adjusted_topk(void *handle, int n, int k, const int *counts, double repetition,
+int mtl_devbuf_adjusted_topk(void *handle, int row, int n, int k, const int *counts, double repetition,
                             double frequency, double presence, int *out_idx, double *out_val) {
-    if (!counts) return -2;
-    return resident_topk(mtl_devbuf_sampling_data(handle, n), n, k, out_idx, out_val, counts,
+    if (!counts || n <= 0 || row < 0 || row >= INT_MAX / n) return -2;
+    const float *input = mtl_devbuf_sampling_data(handle, (row + 1) * n);
+    if (!input) return -2;
+    return resident_topk(input + (size_t)row * n, n, k, out_idx, out_val, counts,
                          repetition, frequency, presence);
 }
 

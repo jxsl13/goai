@@ -60,41 +60,43 @@ func deviceRowSampler(s nlp.TokenSampler) *nlp.Sampler {
 	return sp
 }
 
-// A single penalized row can use the coherent Metal buffer directly.
-// Keep adjusted scores in float64 until the sampler consumes them.
-func (b *batchIteration) adjustedTopK(l *metalBatchLogits, row batchSamplingRow, sp *nlp.Sampler) ([]int32, bool, error) {
+// adjustedTopKRows shares one vocabulary-sized count table across rows.
+// Only the shortlisted float64 scores need to survive until all cutoffs pass.
+func (b *batchIteration) adjustedTopKRows(l *metalBatchLogits, stride int) ([]int32, bool, error) {
 	top, ok := l.buf.(adjustedTopKIntoer)
-	if !ok || deviceTopKSamplingDisabled() || !finiteSamplingPenalty(sp) || sp.DRYMultiplier != 0 || math.IsNaN(sp.Temperature) {
+	if !ok {
 		return nil, false, nil
 	}
-	k := 1
-	if sp.Temperature > 0 {
-		if sp.TopK < 1 || sp.TopK >= min(l.cols, residentSamplingCapacity) || !(sp.TopNSigma <= 0) ||
-			sp.DynaTempRange > 0 || sp.XTCProbability != 0 || sp.Epsilon != 0 || sp.Eta != 0 || (sp.Typical != 0 && sp.Typical != 1) {
-			return nil, false, nil
-		}
-		k = sp.TopK + 1
-	}
-	history := samplingHistory(row.history, sp)
+	size := l.rows * stride
 	b.penaltyCounts = slices.Grow(b.penaltyCounts[:0], l.cols)[:l.cols]
-	for _, id := range history {
-		if uint(id) < uint(l.cols) {
-			b.penaltyCounts[id]++
+	b.maskedIDs = slices.Grow(b.maskedIDs[:0], size)[:size]
+	b.samplerLogits = slices.Grow(b.samplerLogits[:0], size)[:size]
+	for i, sp := range b.sampleSamplers {
+		var history []int
+		if sp != nil && samplerUsesHistory(sp) {
+			history = samplingHistory(b.samplingRows[i].history, sp)
+		}
+		for _, id := range history {
+			if uint(id) < uint(l.cols) {
+				b.penaltyCounts[id]++
+			}
+		}
+		start, end := i*stride, (i+1)*stride
+		used, err := selectAdjustedTopK(sp, top, i, b.penaltyCounts, b.maskedIDs[start:end], b.samplerLogits[start:end])
+		for _, id := range history {
+			if uint(id) < uint(l.cols) {
+				b.penaltyCounts[id] = 0
+			}
+		}
+		if err != nil || !used {
+			return nil, err != nil, err
 		}
 	}
-	b.maskedIDs = slices.Grow(b.maskedIDs[:0], k)[:k]
-	b.samplerLogits = slices.Grow(b.samplerLogits[:0], k)[:k]
-	token, used, err := sampleAdjustedTopK(sp, top, b.penaltyCounts, b.maskedIDs, b.samplerLogits)
-	for _, id := range history {
-		if uint(id) < uint(l.cols) {
-			b.penaltyCounts[id] = 0
-		}
+	for i, sp := range b.sampleSamplers {
+		start, end := i*stride, (i+1)*stride
+		b.maskedIDs[i] = int32(sampleAdjustedTopK(sp, b.maskedIDs[start:end], b.samplerLogits[start:end]))
 	}
-	if err != nil || !used {
-		return nil, err != nil, err
-	}
-	b.maskedIDs[0] = int32(token)
-	return b.maskedIDs[:1], true, nil
+	return b.maskedIDs[:l.rows], true, nil
 }
 
 // residentTopK reads candidate scores from completed Metal rows. Check
@@ -108,6 +110,7 @@ func (b *batchIteration) residentTopK(l *metalBatchLogits) ([]int32, bool, error
 		return nil, false, nil
 	}
 	stride := 0
+	adjusted := false
 	var greedy []int32
 	b.sampleSamplers = b.sampleSamplers[:0]
 	defer func() { clear(b.sampleSamplers) }()
@@ -125,13 +128,26 @@ func (b *batchIteration) residentTopK(l *metalBatchLogits) ([]int32, bool, error
 			b.sampleSamplers = append(b.sampleSamplers, nil)
 			continue
 		}
-		if sp, ok := row.sampler.(*nlp.Sampler); l.rows == 1 && ok && sp != nil && len(row.history) > 0 && samplerUsesHistory(sp) {
-			return b.adjustedTopK(l, row, sp)
-		}
 		sp, k := fastTopKSampler(row.sampler, l.cols)
-		if sp == nil || !(sp.Temperature > 0) || sp.TopK >= l.cols ||
-			sp.DynaTempRange > 0 || sp.XTCProbability != 0 || sp.Epsilon != 0 || sp.Eta != 0 ||
-			(sp.Typical != 0 && sp.Typical != 1) {
+		if sp == nil {
+			sp, ok = row.sampler.(*nlp.Sampler)
+			if !ok || sp == nil || len(row.history) == 0 || !samplerUsesHistory(sp) ||
+				deviceTopKSamplingDisabled() || !finiteSamplingPenalty(sp) || sp.DRYMultiplier != 0 || math.IsNaN(sp.Temperature) {
+				return nil, false, nil
+			}
+			adjusted = true
+			k = 1
+			if sp.Temperature > 0 {
+				if sp.TopK < 1 || sp.TopK >= min(l.cols, residentSamplingCapacity) || !(sp.TopNSigma <= 0) {
+					return nil, false, nil
+				}
+				k = sp.TopK + 1
+			}
+		} else if !(sp.Temperature > 0) || sp.TopK >= l.cols {
+			return nil, false, nil
+		}
+		if sp.Temperature > 0 && (sp.DynaTempRange > 0 || sp.XTCProbability != 0 ||
+			sp.Epsilon != 0 || sp.Eta != 0 || (sp.Typical != 0 && sp.Typical != 1)) {
 			return nil, false, nil
 		}
 		stride = max(stride, k)
@@ -142,9 +158,13 @@ func (b *batchIteration) residentTopK(l *metalBatchLogits) ([]int32, bool, error
 	}
 	// Quantized rows often have a few equal scores at rank k. Keep
 	// extra candidates so one small tie need not stall the whole batch.
-	if l.rows > 1 {
-		stride = min(stride+7, 256, l.cols)
+	if l.rows > 1 && stride > 1 {
+		stride = min(stride+7, residentSamplingCapacity, l.cols)
 	}
+	if adjusted {
+		return b.adjustedTopKRows(l, stride)
+	}
+	stride = min(stride, 256)
 	size := l.rows * stride
 	b.maskedIDs = slices.Grow(b.maskedIDs[:0], size)[:size]
 	b.host = slices.Grow(b.host[:0], size)[:size]
