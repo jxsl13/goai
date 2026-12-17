@@ -3,6 +3,7 @@
 package metal_test
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -299,6 +300,75 @@ func TestMetalTopKRowsInto(t *testing.T) {
 	for _, tc := range []struct{ width, k, n, m int }{{5, 0, 6, 6}, {0, 1, 1, 1}, {5, 3, 5, 5}, {5, 3, 6, 5}, {5, 3, 0, 0}, {6, 3, 6, 6}, {5, 6, 6, 6}, {math.MaxInt, 3, 6, 6}} {
 		if err := buf.TopKRowsInto(tc.width, tc.k, nil, ids[:tc.n], values[:tc.m]); err == nil {
 			t.Errorf("accepted %+v", tc)
+		}
+	}
+}
+
+func TestMetalResidentArgmaxWideRows(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	const rows, width = 17, 32771
+	scores := make([]float32, rows*width)
+	want := make([]int32, rows)
+	for i := range want {
+		row := scores[i*width : (i+1)*width]
+		pos := width - 1 - i*1937
+		row[pos], row[width-1] = 9, 9
+		row[1] = float32(math.NaN())
+		want[i] = int32(pos)
+	}
+	scores[width] = float32(math.NaN())
+	want[1] = 0
+	buf, err := metal.NewDeviceBufferF32(scores)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Release()
+	got := make([]int32, rows)
+	for _, n := range []int{1, 2, 8, rows} {
+		for i := range got {
+			got[i] = -1
+		}
+		if err := buf.ArgmaxRowsInto(width, got[:n]); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got[:n], want[:n]) {
+			t.Fatalf("argmax of %d rows = %v, want %v", n, got[:n], want[:n])
+		}
+		for _, id := range got[n:] {
+			if id != -1 {
+				t.Fatal("argmax wrote past the requested rows")
+			}
+		}
+	}
+}
+
+func BenchmarkMetalResidentArgmaxRows(b *testing.B) {
+	if !metal.Available() {
+		b.Skip("Metal unavailable")
+	}
+	for _, width := range []int{32768, 151936, 248320} {
+		for _, rows := range []int{1, 2, 4, 8, 16, 64} {
+			b.Run(fmt.Sprintf("%dx%d", rows, width), func(b *testing.B) {
+				scores := make([]float32, rows*width)
+				for i := range rows {
+					scores[i*width+(i*7919+width/2)%width] = 1
+				}
+				buf, err := metal.NewDeviceBufferF32(scores)
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer buf.Release()
+				got := make([]int32, rows)
+				b.ReportAllocs()
+				b.SetBytes(int64(len(scores)) * 4)
+				for b.Loop() {
+					if err := buf.ArgmaxRowsInto(width, got); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 		}
 	}
 }

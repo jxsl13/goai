@@ -6204,8 +6204,14 @@ static int greedy_index(const float* input, int n) {
         best = vmaxvq_f32(vmaxq_f32(vmaxq_f32(a, b), vmaxq_f32(c, d)));
         for (; i < n; ++i) if (input[i] > best) best = input[i];
         const float32x4_t peak = vdupq_n_f32(best);
-        for (i = 0; i <= n - 4; i += 4) {
-            if (vmaxvq_u32(vceqq_f32(peak, vld1q_f32(input + i)))) break;
+        // Test sixteen scores before reducing the match mask. Scan
+        // the first matching block in order to preserve the earliest tie.
+        for (i = 0; i <= n - 16; i += 16) {
+            uint32x4_t ab = vorrq_u32(vceqq_f32(peak, vld1q_f32(input + i)),
+                                      vceqq_f32(peak, vld1q_f32(input + i + 4)));
+            uint32x4_t cd = vorrq_u32(vceqq_f32(peak, vld1q_f32(input + i + 8)),
+                                      vceqq_f32(peak, vld1q_f32(input + i + 12)));
+            if (vmaxvq_u32(vorrq_u32(ab, cd))) break;
         }
         for (; i < n; ++i) if (input[i] == best) return i;
         return -5;
@@ -6236,11 +6242,21 @@ int mtl_devbuf_greedy_rows(void* handle, int width, int rows, int* indices) {
     if ((NSUInteger)rows > buf.length / sizeof(float) / (NSUInteger)width) return -3;
     const float* input = (const float*)buf.contents;
     if (input == NULL) return -4;
-    for (int row = 0; row < rows; ++row) {
-        int index = greedy_index(input + (size_t)row * width, width);
-        if (index < 0) return index;
-        indices[row] = index;
+    // Amortize dispatch over large vocabularies. Each worker owns a
+    // contiguous range of rows and finishes before the indices return to Go.
+    if (rows > 1 && (size_t)rows * width >= 262144) {
+        size_t workers = MIN(rows, 8);
+        dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t worker) {
+            size_t end = (worker + 1) * rows / workers;
+            for (size_t row = worker * rows / workers; row < end; ++row)
+                indices[row] = greedy_index(input + row * width, width);
+        });
+    } else {
+        for (int row = 0; row < rows; ++row)
+            indices[row] = greedy_index(input + (size_t)row * width, width);
     }
+    for (int row = 0; row < rows; ++row)
+        if (indices[row] < 0) return indices[row];
     return 0;
 }
 
