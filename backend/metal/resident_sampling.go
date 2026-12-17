@@ -17,15 +17,15 @@ import (
 
 const samplingCandidateLimit = 1024
 
-// AdjustedTopKInto selects resident logits after applying sign-aware repetition
+// AdjustedTopKRowInto selects logits from zero-based row of width n after applying sign-aware repetition
 // and additive frequency and presence penalties. Counts is a vocabulary-indexed
 // history table. Selection and returned scores retain float64 precision.
-func (b *DeviceBuffer) AdjustedTopKInto(n int, counts []int32, repetition, frequency, presence float64, indices []int32, values []float64) (bool, error) {
+func (b *DeviceBuffer) AdjustedTopKRowInto(row, n int, counts []int32, repetition, frequency, presence float64, indices []int32, values []float64) (bool, error) {
 	k := len(indices)
-	if !b.samplingBounds(n, k, len(values)) || len(counts) != n {
+	if !b.samplingBounds(n, k, len(values)) || len(counts) != n || row < 0 || row >= min(b.n, math.MaxInt32)/n {
 		return false, fmt.Errorf("metal: invalid resident adjusted top-k buffers")
 	}
-	rc := C.mtl_devbuf_adjusted_topk(b.handle, C.int(n), C.int(k), (*C.int)(unsafe.Pointer(&counts[0])), C.double(repetition), C.double(frequency), C.double(presence), (*C.int)(unsafe.Pointer(&indices[0])), (*C.double)(unsafe.Pointer(&values[0])))
+	rc := C.mtl_devbuf_adjusted_topk(b.handle, C.int(row), C.int(n), C.int(k), (*C.int)(unsafe.Pointer(&counts[0])), C.double(repetition), C.double(frequency), C.double(presence), (*C.int)(unsafe.Pointer(&indices[0])), (*C.double)(unsafe.Pointer(&values[0])))
 	runtime.KeepAlive(b)
 	if rc < 0 {
 		return false, fmt.Errorf("metal: resident adjusted top-k failed (code %d)", rc)

@@ -54,7 +54,7 @@ func TestAdjustedTopKBlockScan(t *testing.T) {
 		if err := buf.UploadF32(scores); err != nil {
 			t.Fatal(err)
 		}
-		ok, err := buf.AdjustedTopKInto(n, counts, 1, frequency, 0, ids, values)
+		ok, err := buf.AdjustedTopKRowInto(0, n, counts, 1, frequency, 0, ids, values)
 		if err != nil || !ok || ids[0] != want || values[0] != score {
 			t.Fatalf("got %v %v, used=%v err=%v, want %d %g", ids, values, ok, err, want, score)
 		}
@@ -73,7 +73,28 @@ func TestAdjustedTopKBlockScan(t *testing.T) {
 	if err := buf.UploadF32(scores); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := buf.AdjustedTopKInto(n, counts, 1, 0, 0, ids, values); err != nil || ok {
+	if ok, err := buf.AdjustedTopKRowInto(0, n, counts, 1, 0, 0, ids, values); err != nil || ok {
 		t.Fatalf("NaN in skipped block: used=%v, err=%v", ok, err)
+	}
+}
+
+func TestAdjustedTopKRowBounds(t *testing.T) {
+	if !Available() {
+		t.Skip("Metal unavailable")
+	}
+	buf, err := NewDeviceBufferF32([]float32{7, 0, 1, 2, 9, 3, 11})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Release()
+	counts := []int32{0, 1, 0}
+	ids, values := make([]int32, 1), make([]float64, 1)
+	for _, row := range []int{-1, 2, math.MaxInt} {
+		if ok, err := buf.AdjustedTopKRowInto(row, 3, counts, 1, 1, 0, ids, values); err == nil || ok {
+			t.Fatalf("accepted row %d", row)
+		}
+	}
+	if ok, err := buf.AdjustedTopKRowInto(1, 3, counts, 1, 1, 0, ids, values); err != nil || !ok || ids[0] != 1 || values[0] != 8 {
+		t.Fatalf("row 1: %v %v %v %v", ok, err, ids, values)
 	}
 }

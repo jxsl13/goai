@@ -562,7 +562,7 @@ int mtl_devbuf_upload_range(void *handle, const void *src, size_t offset, size_t
 // Select k pairs per row in descending score and ascending token-ID order.
 int mtl_devbuf_topk_rows(void *handle, int width, int rows, int k, const int *greedy, int *out_idx, float *out_val);
 const float *mtl_devbuf_sampling_data(void* handle, int n);
-int mtl_devbuf_adjusted_topk(void* handle, int n, int k, const int* counts, double repetition, double frequency, double presence, int* out_idx, double* out_val);
+int mtl_devbuf_adjusted_topk(void* handle, int row, int n, int k, const int* counts, double repetition, double frequency, double presence, int* out_idx, double* out_val);
 int mtl_devbuf_minp(void* handle, int n, int capacity, double inv_temperature, double min_p, int* indices, float* values);
 enum {
     MTL_NUCLEUS_HEAD_DEPTH = 8,
