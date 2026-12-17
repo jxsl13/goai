@@ -1,0 +1,97 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jxsl13/goai/backend"
+)
+
+func newCheck(t *testing.T, data []float32, vocab int) *rowCheck {
+	t.Helper()
+	var raw bytes.Buffer
+	if err := binary.Write(&raw, binary.LittleEndian, data); err != nil {
+		t.Fatal(err)
+	}
+	return &rowCheck{f: bytes.NewReader(raw.Bytes()), vocab: vocab, t: &trace{}, policy: policy{MinCosine: 0.995, MaxTV: 0.10}}
+}
+
+func TestTeacherReadsEveryReferenceRowAndForcesInput(t *testing.T) {
+	check := newCheck(t, []float32{2, 1, 0, 0, 3, 1, 0, 1, 4}, 3)
+	s := teacher{ids: []int{0, 2, 1}, check: check}
+	// The first row predicts 0. The next input must still be the specified 2.
+	if got := s.Sample([]float64{2, 1, 0}); got != 2 {
+		t.Fatalf("teacher forced token = %d, want 2", got)
+	}
+	if got := s.SampleWithHistory([]float64{0, 3, 1}, []int{0, 2}); got != 1 {
+		t.Fatalf("teacher forced token = %d, want 1", got)
+	}
+	s.Sample([]float64{0, 1, 4})
+	if s.err != nil || len(check.t.Rows) != 3 || check.t.FirstOutOfTolerance != nil || check.t.FirstTopMismatch != nil {
+		t.Fatalf("invalid teacher trace: %+v, error %v", check.t, s.err)
+	}
+	for i, r := range check.t.Rows {
+		if r.Position != i || r.RefTop != i || r.GoTop != i || r.TV != 0 || r.MaxAbs != 0 || r.RelativeL2 != 0 {
+			t.Fatalf("unexpected row %+v", r)
+		}
+	}
+	s.Sample([]float64{0, 1, 4})
+	if s.err == nil {
+		t.Fatal("accepted a fourth sample on a three-token input")
+	}
+}
+
+func TestFirstMismatchAndMaterialErrorCanOccurAtDifferentPositions(t *testing.T) {
+	c := newCheck(t, []float32{1, 0.99, 2, -2, 4, -4}, 2)
+	for i, got := range [][]float32{{0.99, 1}, {-2, 2}, {-4, 4}} {
+		if err := verify(c, i, got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.t.FirstTopMismatch == nil || *c.t.FirstTopMismatch != 0 || c.t.FirstOutOfTolerance == nil || *c.t.FirstOutOfTolerance != 1 {
+		t.Fatalf("unexpected first divergences: %+v", c.t)
+	}
+	if r := c.t.Rows[1]; r.RefMargin != 4 || r.MaxAbs != 4 || r.RelativeL2 != 2 || math.Abs(r.TV-math.Tanh(2)) > 1e-14 {
+		t.Fatalf("unexpected metrics: %+v", r)
+	}
+}
+
+func TestRejectInvalidTrace(t *testing.T) {
+	for _, tc := range []struct {
+		label    string
+		ref, got []float32
+		pos      int
+	}{
+		{"missing row", []float32{1, 2}, []float32{1, 2}, 1},
+		{"wrong width", []float32{1, 2}, []float32{1}, 0},
+		{"candidate NaN", []float32{1, 2}, []float32{1, float32(math.NaN())}, 0},
+		{"reference infinity", []float32{1, float32(math.Inf(-1))}, []float32{1, 2}, 0},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			c := newCheck(t, tc.ref, 2)
+			if err := verify(c, tc.pos, tc.got); err == nil || len(c.t.Rows) != 0 {
+				t.Fatal("accepted invalid trace")
+			}
+		})
+	}
+}
+
+func TestReferenceTokenMismatchPrecedesInference(t *testing.T) {
+	dir := t.TempDir()
+	inputs := filepath.Join(dir, "prompts.json")
+	if err := os.WriteFile(inputs, []byte(`[[1,2],[3]]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "reference.json"), []byte(`{"inputs":[[1,2],[2]],"vocab":4}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := report{config: config{Model: "no-such-model", Backend: string(backend.CPU), Mode: "all", Reference: dir, Inputs: inputs}}
+	if err := r.compare(); err == nil || !strings.Contains(err.Error(), "different token sequence") {
+		t.Fatalf("mismatched reference was not rejected before model load: %v", err)
+	}
+}

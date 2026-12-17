@@ -60,10 +60,10 @@ static const float *logits(llama_context *ctx) {
     return out;
 }
 
-// Each CPU forward starts at position zero and returns all vocabulary rows.
+// Each prompt forward starts at position zero and returns all vocabulary rows.
 // The batch requests every row, so llama.cpp exposes one contiguous host span.
-static void cpu_prompts(llama_context *ctx, int vocab, const std::vector<Tokens> &prompts,
-                        const std::filesystem::path &directory, int repetitions) {
+static void trace_prompts(llama_context *ctx, int vocab, const std::vector<Tokens> &prompts,
+                          const std::filesystem::path &directory, int repetitions) {
     std::ofstream samples(directory / "samples.csv");
     samples.exceptions(std::ios::badbit | std::ios::failbit);
     samples << "case,sample,ns\n";
@@ -92,11 +92,13 @@ static void cpu_prompts(llama_context *ctx, int vocab, const std::vector<Tokens>
 }
 
 static int benchmark(const char *libdir, const char *path, const char *prompt_file,
-                     const std::filesystem::path &directory, const std::string &mode, int cpu_workers, int repetitions) {
+                     const std::filesystem::path &directory, const std::string &mode, int cpu_workers, int repetitions, bool trace_rows) {
     if (mode != "auto" && mode != "off") throw std::invalid_argument("Flash Attention mode must be auto or off");
     ggml_backend_load_all_from_path(libdir);
     auto mp = llama_model_default_params();
     const bool cpu = cpu_workers > 0;
+    if (trace_rows && !cpu && !llama_supports_gpu_offload())
+        throw std::runtime_error("GPU reference requested but no GPU offload backend is available");
     ggml_backend_dev_t no_offload[] = {nullptr};
     if (cpu) mp.devices = no_offload;
     mp.n_gpu_layers = cpu ? 0 : 99;
@@ -107,7 +109,7 @@ static int benchmark(const char *libdir, const char *path, const char *prompt_fi
     const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
     std::ifstream fi(prompt_file);
     std::vector<Tokens> prompts;
-    for (const auto &row : nlohmann::json::parse(fi)) prompts.push_back((cpu ? row : row.at("ids")).get<Tokens>());
+    for (const auto &row : nlohmann::json::parse(fi)) prompts.push_back((trace_rows ? row : row.at("ids")).get<Tokens>());
     if (prompts.empty()) throw std::invalid_argument("empty prompts");
     int longest = 0;
     for (const auto &ids : prompts) {
@@ -118,10 +120,10 @@ static int benchmark(const char *libdir, const char *path, const char *prompt_fi
     }
 
     auto cp = llama_context_default_params();
-    cp.n_ctx = cp.n_batch = cp.n_ubatch = cpu ? longest : 256;
+    cp.n_ctx = cp.n_batch = cp.n_ubatch = trace_rows ? longest : 256;
     cp.n_threads = cp.n_threads_batch = cpu ? cpu_workers : 8;
+    if (trace_rows) cp.n_outputs_max_per_seq = longest;
     if (cpu) {
-        cp.n_outputs_max_per_seq = longest;
         cp.offload_kqv = false;
         cp.op_offload = false;
     }
@@ -132,8 +134,14 @@ static int benchmark(const char *libdir, const char *path, const char *prompt_fi
     auto *ctx = owner.get();
     auto mem = llama_get_memory(ctx);
     std::filesystem::create_directories(directory);
-    if (cpu) {
-        cpu_prompts(ctx, vocab, prompts, directory, repetitions);
+    if (trace_rows) {
+        trace_prompts(ctx, vocab, prompts, directory, repetitions);
+        std::ofstream manifest(directory / "reference.json");
+        manifest.exceptions(std::ios::badbit | std::ios::failbit);
+        manifest << nlohmann::json{{"model", path}, {"inputs", prompts}, {"vocab", vocab},
+                                  {"requested_gpu_layers", mp.n_gpu_layers}, {"context", llama_n_ctx_seq(ctx)}, {"kv_type", "f32"},
+                                  {"flash_attention", mode}} << '\n';
+        manifest.close();
         return 0;
     }
     std::ofstream trace(directory/"traces.csv"), raw(directory/"logits.f32", std::ios::binary);
@@ -191,7 +199,7 @@ static int benchmark(const char *libdir, const char *path, const char *prompt_fi
 
 int main(int argc, char **argv) {
     if (argc != 6 && argc != 8) {
-        std::cerr << "usage: bench LIBDIR MODEL.gguf PROMPTS.json OUTPUT_DIR auto|off [CPU_THREADS SAMPLES]\n";
+        std::cerr << "usage: bench LIBDIR MODEL.gguf PROMPTS.json OUTPUT_DIR auto|off [CPU_THREADS|gpu SAMPLES]\n";
         return 2;
     }
     llama_log_set([](ggml_log_level level, const char *text, void *) {
@@ -200,10 +208,11 @@ int main(int argc, char **argv) {
     llama_backend_init();
     int status;
     try {
-        const int workers = argc == 8 ? std::stoi(argv[6]) : 0;
+        const bool gpu_rows = argc == 8 && std::string(argv[6]) == "gpu";
+        const int workers = argc == 8 && !gpu_rows ? std::stoi(argv[6]) : 0;
         const int repetitions = argc == 8 ? std::stoi(argv[7]) : 7;
-        if (argc == 8 && (workers < 1 || repetitions < 1)) throw std::invalid_argument("positive CPU threads and samples required");
-        status = benchmark(argv[1], argv[2], argv[3], argv[4], argv[5], workers, repetitions);
+        if (argc == 8 && ((!gpu_rows && workers < 1) || repetitions < 1)) throw std::invalid_argument("positive CPU threads and samples required");
+        status = benchmark(argv[1], argv[2], argv[3], argv[4], argv[5], workers, repetitions, argc == 8);
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         status = 1;

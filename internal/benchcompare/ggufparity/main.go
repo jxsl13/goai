@@ -1,0 +1,375 @@
+// Command ggufparity compares goai's public decoder on explicit token IDs
+// with full vocabulary rows from testdata/bench_smollm2_llamacpp.cpp.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	_ "github.com/jxsl13/goai"
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
+	"github.com/jxsl13/goai/tensor"
+)
+
+type policy struct {
+	MinCosine float64 `json:"min_cosine"`
+	MaxTV     float64 `json:"max_tv"`
+}
+
+type batchForwarder interface {
+	Forward(*backend.Context, []int) (*tensor.Tensor, error)
+}
+
+type config struct {
+	Context        int    `json:"requested_context,omitempty"`
+	Model          string `json:"model"`
+	Inputs         string `json:"inputs"`
+	Reference      string `json:"reference"`
+	ReferenceLabel string `json:"reference_label,omitempty"`
+	Backend        string `json:"backend"`
+	Mode           string `json:"requested_mode"`
+	policy
+}
+
+type row struct {
+	Position   int     `json:"position"`
+	RefTop     int     `json:"ref_top"`
+	GoTop      int     `json:"go_top"`
+	RefMargin  float64 `json:"ref_margin"`
+	Cosine     float64 `json:"cosine"`
+	RelativeL2 float64 `json:"relative_l2"`
+	MaxAbs     float64 `json:"max_abs"`
+	TV         float64 `json:"tv"`
+}
+
+type trace struct {
+	Case                int    `json:"case"`
+	Mode                string `json:"mode"`
+	ExpectedRows        int    `json:"expected_rows"`
+	Rows                []row  `json:"rows"`
+	FirstTopMismatch    *int   `json:"first_top_mismatch,omitempty"`
+	FirstOutOfTolerance *int   `json:"first_out_of_tolerance,omitempty"`
+	Error               string `json:"error,omitempty"`
+}
+
+type referenceDetails struct {
+	Context            int     `json:"context,omitempty"`
+	Model              string  `json:"model"`
+	Inputs             [][]int `json:"inputs"`
+	Vocab              int     `json:"vocab"`
+	RequestedGPULayers int     `json:"requested_gpu_layers"`
+	KVType             string  `json:"kv_type"`
+	FlashAttention     string  `json:"flash_attention"`
+}
+
+type report struct {
+	RegisteredBackends      []backend.Name    `json:"registered_backends"`
+	DefaultBackend          backend.Name      `json:"default_backend"`
+	Qwen35ProjectionBackend backend.Name      `json:"qwen35_projection_backend,omitempty"`
+	DecoderContext          int               `json:"decoder_context,omitempty"`
+	ReferenceDetails        *referenceDetails `json:"reference_details,omitempty"`
+	config
+	Architecture string   `json:"architecture"`
+	Vocab        int      `json:"vocab"`
+	Traces       []*trace `json:"traces"`
+	Error        string   `json:"error,omitempty"`
+	Passed       bool     `json:"passed"`
+}
+
+func main() {
+	var c config
+	var dest string
+	flag.StringVar(&c.Model, "model", "", "GGUF checkpoint")
+	flag.StringVar(&c.Inputs, "inputs", "", "JSON array of nonempty arrays of input token IDs")
+	flag.StringVar(&c.Reference, "reference", "", "directory of case-N.f32 raw llama.cpp output files")
+	flag.StringVar(&c.ReferenceLabel, "reference-label", "", "reference build/backend description for provenance")
+	flag.IntVar(&c.Context, "context", 0, "effective reference context; new reference manifests supply it automatically")
+	flag.StringVar(&c.Backend, "backend", string(backend.CPU), "goai backend: cpu or metal")
+	flag.StringVar(&c.Mode, "mode", "all", "trace to compare: all, step, prefill, last, or forward")
+	flag.StringVar(&dest, "report", "", "write JSON report to this path (default stdout)")
+	flag.Float64Var(&c.MinCosine, "min-cos", 0.995, "minimum acceptable per-row cosine")
+	flag.Float64Var(&c.MaxTV, "max-tv", 0.10, "maximum acceptable per-row total variation distance")
+	flag.Parse()
+	r := report{config: c}
+	if err := r.compare(); err != nil {
+		r.Error = err.Error()
+	}
+	r.Passed = r.Error == "" && len(r.Traces) != 0
+	for _, t := range r.Traces {
+		r.Passed = r.Passed && t.Error == "" && len(t.Rows) == t.ExpectedRows && t.FirstOutOfTolerance == nil
+	}
+	data, err := json.MarshalIndent(r, "", "  ")
+	if err == nil {
+		data = append(data, '\n')
+		if dest != "" {
+			err = os.WriteFile(dest, data, 0644)
+		} else {
+			_, err = os.Stdout.Write(data)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if !r.Passed {
+		os.Exit(1)
+	}
+}
+
+func (r *report) compare() error {
+	if r.Model == "" || r.Inputs == "" || r.Reference == "" || (backend.Name(r.Backend) != backend.CPU && backend.Name(r.Backend) != backend.Metal) {
+		return errors.New("provide -model, -inputs, -reference, and a cpu or metal backend")
+	}
+	if r.Context < 0 {
+		return errors.New("context must be nonnegative")
+	}
+	if !slices.Contains([]string{"all", "step", "prefill", "last", "forward"}, r.Mode) {
+		return errors.New("invalid mode: use all, step, prefill, last, or forward")
+	}
+	if !(r.MinCosine >= -1 && r.MinCosine <= 1 && r.MaxTV >= 0 && r.MaxTV <= 1) {
+		return errors.New("invalid acceptance thresholds")
+	}
+	input, err := os.ReadFile(r.Inputs)
+	if err != nil {
+		return err
+	}
+	var prompts [][]int
+	if err = json.Unmarshal(input, &prompts); err != nil {
+		return err
+	}
+	if len(prompts) == 0 {
+		return errors.New("no prompts")
+	}
+	metadata, err := os.ReadFile(filepath.Join(r.Reference, "reference.json"))
+	if err == nil {
+		var ref referenceDetails
+		if err := json.Unmarshal(metadata, &ref); err != nil {
+			return fmt.Errorf("reference metadata: %w", err)
+		}
+		if ref.Vocab < 1 || !slices.EqualFunc(prompts, ref.Inputs, slices.Equal[[]int]) {
+			return errors.New("reference metadata contains a different token sequence or invalid vocabulary")
+		}
+		r.ReferenceDetails = &ref
+		r.Vocab = ref.Vocab
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	raw, err := gguf.OpenRawModel(r.Model)
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+	r.Architecture, _ = raw.Metadata["general.architecture"].(string)
+	if vocab, ok := raw.Metadata["tokenizer.ggml.tokens"].([]any); ok {
+		if r.Vocab > 0 && len(vocab) != r.Vocab {
+			return fmt.Errorf("GGUF has %d vocabulary entries, reference has %d", len(vocab), r.Vocab)
+		}
+		r.Vocab = len(vocab)
+	}
+	longest := 0
+	for i, ids := range prompts {
+		if len(ids) == 0 || slices.Min(ids) < 0 {
+			return fmt.Errorf("case %d: empty input or negative token ID", i)
+		}
+		longest = max(longest, len(ids))
+	}
+	contextLimit := r.Context
+	if ref := r.ReferenceDetails; ref != nil && ref.Context > 0 {
+		if contextLimit > 0 && contextLimit != ref.Context {
+			return fmt.Errorf("requested context %d differs from reference %d", contextLimit, ref.Context)
+		}
+		contextLimit = ref.Context
+	}
+	if contextLimit > 0 && contextLimit < longest {
+		return fmt.Errorf("context %d does not fit %d prompt tokens", contextLimit, longest)
+	}
+	r.RegisteredBackends = backend.Available()
+	if backend.Name(r.Backend) == backend.CPU {
+		backend.SetPreference(backend.CPU)
+	}
+	r.DefaultBackend = backend.Default().Name()
+	var d *gpu.Decoder
+	var m nlp.QuantModel
+	var cpu backend.Backend
+	if backend.Name(r.Backend) == backend.Metal {
+		d, err = gpu.NewMetalFromGGUF(raw, max(contextLimit, longest))
+		if err != nil {
+			return err
+		}
+		defer d.Release()
+		r.DecoderContext = d.Ctx()
+	} else {
+		var ok bool
+		cpu, ok = backend.Get(backend.CPU)
+		if !ok {
+			return errors.New("CPU backend unavailable")
+		}
+		m, err = nlp.QuantModelFromGGUF(raw)
+		if err != nil {
+			return err
+		}
+		defer m.Close()
+		switch quant := m.(type) {
+		case *nlp.QuantLlama:
+			if contextLimit > 0 {
+				quant.Config.Ctx = contextLimit
+			}
+			r.DecoderContext = quant.Config.Ctx
+		case *nlp.QuantQwen35:
+			// This Generate implementation chooses its quantized projection
+			// context independently of the caller's WithBackend option.
+			r.Qwen35ProjectionBackend = nlp.NewQuantProjectionContext(quant.Out).Backend.Name()
+		}
+	}
+	modes := []string{"step", "prefill"}
+	if d != nil {
+		modes = append(modes, "last")
+	}
+	if _, ok := m.(batchForwarder); ok {
+		modes = append(modes, "forward")
+	}
+	if r.Mode != "all" {
+		modes = []string{r.Mode}
+	}
+	for i, ids := range prompts {
+		for _, mode := range modes {
+			t := &trace{Case: i, Mode: mode, ExpectedRows: len(ids)}
+			if mode == "last" || (mode == "prefill" && m != nil) {
+				t.ExpectedRows = 1
+			}
+			r.Traces = append(r.Traces, t)
+			if err := r.checkCase(t, ids, d, m, cpu); err != nil {
+				t.Error = err.Error()
+			}
+		}
+	}
+	return nil
+}
+
+func (r *report) checkCase(t *trace, ids []int, d *gpu.Decoder, m nlp.QuantModel, cpu backend.Backend) error {
+	path := filepath.Join(r.Reference, fmt.Sprintf("case-%d.f32", t.Case))
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	n := int64(len(ids)) * 4
+	if stat.Size() == 0 || stat.Size()%n != 0 {
+		return fmt.Errorf("reference has %d bytes for %d rows", stat.Size(), len(ids))
+	}
+	vocab := int(stat.Size() / n)
+	if r.Vocab != 0 && r.Vocab != vocab {
+		return fmt.Errorf("reference vocabulary changed from %d to %d", r.Vocab, vocab)
+	}
+	r.Vocab = vocab
+	if slices.Max(ids) >= vocab {
+		return fmt.Errorf("input token outside reference vocabulary of %d", vocab)
+	}
+	check := rowCheck{f: f, vocab: vocab, policy: r.policy, t: t}
+	if t.Mode == "forward" {
+		forward, ok := m.(batchForwarder)
+		if !ok {
+			return errors.New("this CPU model has no public full-row Forward API")
+		}
+		logits, err := forward.Forward(backend.NewContext().WithBackend(cpu), ids)
+		if err != nil {
+			return err
+		}
+		if want := (tensor.Shape{len(ids), vocab}); !logits.Shape().Equal(want) || logits.Dtype() != tensor.F32 {
+			return fmt.Errorf("CPU Forward returned %v %v, want float32 %v", logits.Dtype(), logits.Shape(), want)
+		}
+		x := logits.Contiguous()
+		rows := x.Storage().F32()[x.Offset():][:x.Numel()]
+		for pos := range ids {
+			if err := verify(&check, pos, rows[pos*vocab:(pos+1)*vocab]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if d != nil {
+		if t.Mode == "last" {
+			logits, err := d.StepNLast(ids, 0)
+			if err != nil {
+				return err
+			}
+			return verify(&check, len(ids)-1, logits)
+		}
+		if t.Mode == "prefill" {
+			logits, err := d.StepN(ids, 0)
+			if err != nil {
+				return err
+			}
+			if len(logits)/len(ids) != vocab || len(logits)%len(ids) != 0 {
+				return fmt.Errorf("Metal returned %d logits for %d rows of width %d", len(logits), len(ids), vocab)
+			}
+			for pos := range ids {
+				if err := verify(&check, pos, logits[pos*vocab:(pos+1)*vocab]); err != nil {
+					return err
+				}
+			}
+		} else {
+			for pos, id := range ids {
+				logits, err := d.Step(id, pos)
+				if err != nil {
+					return fmt.Errorf("position %d: %w", pos, err)
+				}
+				if err := verify(&check, pos, logits); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	prompt, draws := ids[:1], len(ids)
+	if t.Mode != "step" {
+		prompt, draws = ids, 1
+	}
+	s := teacher{ids: ids, pos: len(prompt) - 1, check: &check}
+	if _, err := m.Generate(prompt, draws, &s, nlp.WithBackend(cpu)); err != nil {
+		return err
+	}
+	if s.err != nil {
+		return s.err
+	}
+	if len(t.Rows) != draws {
+		return fmt.Errorf("expected %d sampled rows, got %d", draws, len(t.Rows))
+	}
+	return nil
+}
+
+type teacher struct {
+	ids   []int
+	pos   int
+	check *rowCheck
+	err   error
+}
+
+func (s *teacher) SampleWithHistory(logits []float64, _ []int) int { return s.Sample(logits) }
+func (s *teacher) Sample(logits []float64) int {
+	if s.err != nil {
+		return 0
+	}
+	if s.pos >= len(s.ids) {
+		s.err = errors.New("decoder sampled beyond input")
+		return 0
+	}
+	s.err = verify(s.check, s.pos, logits)
+	s.pos++
+	if s.pos < len(s.ids) {
+		return s.ids[s.pos]
+	}
+	return 0
+}

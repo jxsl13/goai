@@ -1,0 +1,45 @@
+# Real GGUF logit parity
+
+This command checks the public CPU and Metal inference APIs against an independent llama.cpp run on the **same GGUF and explicit token IDs**. Each case starts at position zero on the loaded model. Repeating a case after a different prefix also checks that a sequence reset removed previous KV and recurrent state.
+
+## Generate reference rows
+
+Use the repository's [llama.cpp worker](../../../testdata/bench_smollm2_llamacpp.cpp) with matching public headers and shared libraries. The commands below use the llama.cpp b13171 API. Set `upstream` to that source checkout, `libdir` to its built library directory and `model` to the GGUF.
+
+```sh
+c++ -O3 -std=c++17 -I"$upstream/include" -I"$upstream/ggml/include" -I"$upstream/vendor" \
+    testdata/bench_smollm2_llamacpp.cpp -L"$libdir" -Wl,-rpath,"$libdir" \
+    -lllama -lggml -lggml-base -o /tmp/goai-llama-reference
+
+mkdir -p /tmp/goai-parity
+cd /tmp/goai-parity
+printf '%s\n' '[[12,43,72],[51,30,18,19],[12,43,72]]' > prompts.json
+/tmp/goai-llama-reference "$libdir" "$model" prompts.json reference auto 4 1
+# Optional independent all-row run with GPU offload and Flash Attention disabled.
+/tmp/goai-llama-reference "$libdir" "$model" prompts.json reference-gpu off gpu 1
+```
+
+Record the exact model hash, token arrays, llama.cpp build, backend, attention and KV settings with each investigation. The CPU invocation above disables GPU offload and requests F32 K/V. Each `case-N.f32` contains unnormalized float32 logits in position-major order for every vocabulary ID. The worker writes the exact IDs, model path, output vocabulary size, requested GPU layers, effective per-sequence context, KV precision and Flash Attention mode to `reference.json`. The verifier checks the IDs and vocabulary. Retain the worker log as evidence of actual device placement. Older raw files are accepted without this manifest. Pass `-context N` using the reference log’s **allocated** per-sequence context (llama.cpp can round the requested value up). The generic Metal loader accepts that limit, and the CPU QuantLlama family uses it to select context-dependent RoPE profiles. Other CPU families expose their model-defined context through Generate. Use an empty directory for each reference run to avoid mixing outputs. The comparison expects little-endian files.
+
+## Compare goai
+
+From the repository root:
+
+```sh
+go build -o /tmp/goai-gguf-parity ./internal/benchcompare/ggufparity
+cd /tmp/goai-parity
+/tmp/goai-gguf-parity -model "$model" -backend cpu \
+    -inputs prompts.json -reference reference -reference-label "llama.cpp b13171 CPU" -report cpu.json
+/tmp/goai-gguf-parity -model "$model" -backend metal \
+    -inputs prompts.json -reference reference-gpu -reference-label "llama.cpp b13171 Metal" -report metal.json
+```
+
+CPU `step` starts with exactly the first input ID. Its sampler inspects the full output distribution and supplies the next recorded input ID, even when the candidate and reference disagree on the greedy token. The native executable gives CPU precedence in the backend registry and passes `WithBackend(cpu)`. Individual quantized generation implementations may choose a specialized host projection backend. The report lists registered backends, the process default and the selected Qwen3.5 projection backend. Build a separate CPU control with `CGO_ENABLED=0` to omit the native CPUQ8K registration.
+
+CPU `prefill` uses `Generate(prompt, 1, sampler, WithBackend(cpu))` and checks the final row available through that interface. Where the CPU model also exposes `Forward(context, tokenIDs)`, the additional `forward` trace compares its entire output matrix. Metal `step` feeds the same tokens through `Step`, `prefill` checks every row from `StepN`, and `last` checks the optimized `StepNLast` path. Use `-mode step`, `-mode prefill` or `-mode last` to isolate a discrepancy. Full-matrix Metal prefill needs about `4 × vocabulary × rows` bytes for its returned logits.
+
+For each row the report includes both top token IDs, the margin between the reference's first and second logits, maximum absolute difference, relative L2 error, cosine similarity and softmax total variation distance. Relative L2 error is the error's L2 norm divided by the reference norm, with absolute L2 used for a zero reference. Total variation is half the sum of absolute differences between normalized token probabilities.
+
+The default screening policy requires cosine ≥0.995 and total variation ≤0.10 **for each compared row**. Configure `-min-cos` and `-max-tv` before a campaign when the application requires another policy. The report distinguishes the first top-token disagreement from the first row outside tolerance. A changed winner among nearly tied tokens and a large distribution shift warrant different follow-up. A failing trace, invalid row count, missing reference, nonfinite value or exceeded threshold returns a nonzero exit status. Check the errors for each trace.
+
+These thresholds screen numerical drift. Passing them on a handful of prompts establishes coverage of the tested checkpoint, backend, inputs and API modes. A failure can reflect different activation precision, weight packing, cache dtypes or reduction order across runtimes. Rerun the same input IDs on another reference backend before assigning the discrepancy to a particular implementation. Add tokenizer and template checks separately when comparing text-facing APIs.
