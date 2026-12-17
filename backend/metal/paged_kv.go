@@ -20,11 +20,11 @@ import (
 func (Backend) PagedF16KVAvailable() bool { return C.mtl_paged_f16kv_available() != 0 }
 
 func (m decodeRecorder) RecordPagedAttentionF16KV(q, k, v, inv, out, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
-	if heads < 1 {
+	outputRows, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
+	if heads < 1 || outputRows < 1 || outputRows > len(states)/2 {
 		return fmt.Errorf("metal: invalid paged attention geometry")
 	}
-	return m.recordPagedKV(q, k, v, inv, out, table, slabs, states, heads, kvHeads, dk, rotaryDim,
+	return m.recordPagedKV(q, k, v, inv, out, table, slabs, states, outputRows, heads, kvHeads, dk, rotaryDim,
 		qStride, kvStride, kOff, vOff, tableStride, window, posDiv, scale, rotaryGain, interleaved, tiledPrefill, false)
 }
 
@@ -32,18 +32,18 @@ func (m decodeRecorder) RecordPagedAttentionF16KV(q, k, v, inv, out, table gpude
 // for slabs from [Backend.NewDecodePagedQ8KVBuffer]. Each appended row is
 // quantized to signed bytes with one binary16 scale per 32 channels.
 func (m decodeRecorder) RecordPagedAttentionQ8KV(q, k, v, inv, out, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
-	if heads < 1 {
+	outputRows, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
+	if heads < 1 || outputRows < 1 || outputRows > len(states)/2 {
 		return fmt.Errorf("metal: invalid paged attention geometry")
 	}
-	return m.recordPagedKV(q, k, v, inv, out, table, slabs, states, heads, kvHeads, dk, rotaryDim,
+	return m.recordPagedKV(q, k, v, inv, out, table, slabs, states, outputRows, heads, kvHeads, dk, rotaryDim,
 		qStride, kvStride, kOff, vOff, tableStride, window, posDiv, scale, rotaryGain, interleaved, tiledPrefill, true)
 }
 
 // RecordPagedKVQ8 is [decodeRecorder.RecordPagedKVF16] for paged Q8 slabs.
 func (m decodeRecorder) RecordPagedKVQ8(k, v, inv, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
 	kvHeads, dk, rotaryDim, kvStride, kOff, vOff, tableStride int, posDiv, rotaryGain float32, interleaved bool) error {
-	return m.recordPagedKV(nil, k, v, inv, nil, table, slabs, states, 0, kvHeads, dk, rotaryDim,
+	return m.recordPagedKV(nil, k, v, inv, nil, table, slabs, states, 0, 0, kvHeads, dk, rotaryDim,
 		0, kvStride, kOff, vOff, tableStride, 0, posDiv, 0, rotaryGain, interleaved, false, true)
 }
 
@@ -69,12 +69,12 @@ func (Backend) NewDecodePagedQ8KVBuffer(n int) (gpudecode.Buffer, error) {
 // both inputs refer to the same packed QKV projection.
 func (m decodeRecorder) RecordPagedKVF16(k, v, inv, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
 	kvHeads, dk, rotaryDim, kvStride, kOff, vOff, tableStride int, posDiv, rotaryGain float32, interleaved bool) error {
-	return m.recordPagedKV(nil, k, v, inv, nil, table, slabs, states, 0, kvHeads, dk, rotaryDim,
+	return m.recordPagedKV(nil, k, v, inv, nil, table, slabs, states, 0, 0, kvHeads, dk, rotaryDim,
 		0, kvStride, kOff, vOff, tableStride, 0, posDiv, 0, rotaryGain, interleaved, false, false)
 }
 
 func (m decodeRecorder) recordPagedKV(q, k, v, inv, out, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32,
+	outputRows, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32,
 	interleaved, tiledPrefill, q8 bool) error {
 	rows := len(states) / 2
 	r := m.r
@@ -98,7 +98,7 @@ func (m decodeRecorder) recordPagedKV(q, k, v, inv, out, table gpudecode.Buffer,
 	if heads != 0 {
 		qb, ob := decodeBuffer(q), decodeBuffer(out)
 		if qb == nil || qb.handle == nil || qb.bytes != 4 || ob == nil || ob.handle == nil || ob.bytes != 4 ||
-			qStride < qDim || qStride > math.MaxInt32 || qb.n/rows < qStride || ob.n/rows < qDim {
+			qStride < qDim || qStride > math.MaxInt32 || qb.n/rows < qStride || ob.n/outputRows < qDim {
 			return fmt.Errorf("metal: invalid paged attention query or output buffer")
 		}
 		query, output = qb.handle, ob.handle
@@ -109,7 +109,9 @@ func (m decodeRecorder) recordPagedKV(q, k, v, inv, out, table gpudecode.Buffer,
 		if slot >= tb.n/tableStride || (keys-1)/32 >= tableStride {
 			return fmt.Errorf("metal: paged attention sequence exceeds its table")
 		}
-		maxKeys = max(maxKeys, keys)
+		if i < outputRows {
+			maxKeys = max(maxKeys, keys)
+		}
 	}
 	// The bridge copies GPU addresses into the command before returning.
 	r.slabHandles = slices.Grow(r.slabHandles[:0], len(slabs))[:len(slabs)]
@@ -126,7 +128,7 @@ func (m decodeRecorder) recordPagedKV(q, k, v, inv, out, table gpudecode.Buffer,
 		addresses[i] = C.uintptr_t(uintptr(b.handle))
 	}
 	rc := C.mtl_recorder_paged_batch_attn(r.handle, query, kb.handle, vb.handle, ib.handle, output, tb.handle,
-		&addresses[0], C.int(len(addresses)/2), (*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys),
+		&addresses[0], C.int(len(addresses)/2), (*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(outputRows), C.int(maxKeys),
 		C.int(heads), C.int(kvHeads), C.int(dk), C.int(rotaryDim), C.int(qStride), C.int(kvStride), C.int(kOff), C.int(vOff),
 		C.int(tableStride), C.int(window), C.float(posDiv), C.float(scale), C.float(rotaryGain), boolToCInt(interleaved), boolToCInt(tiledPrefill), boolToCInt(q8), r.takeBarrier())
 	runtime.KeepAlive(slabs)

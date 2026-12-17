@@ -127,7 +127,7 @@ func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int, wantTiled bool
 		}
 		defer r.Free()
 		if err := (decodeRecorder{r}).RecordPagedAttentionF16KV(q, k, v, inv, out, table, slabs, states,
-			heads, kvHeads, dim, dim, qWidth, dim, 0, 0, tableStride, 0, 1, scale, 1, false, tiled); err != nil {
+			len(states)/2, heads, kvHeads, dim, dim, qWidth, dim, 0, 0, tableStride, 0, 1, scale, 1, false, tiled); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.Finish(); err != nil {
@@ -260,7 +260,7 @@ func TestPagedKVAppendPackedProjection(t *testing.T) {
 			err = d.RecordPagedKVF16(input, input, freq, table, slabs, states, 1, dim, dim, stride, kOff, vOff, 2, 2, 1.125, interleaved)
 		} else {
 			out := f32(make([]float32, rows*heads*dim))
-			err = d.RecordPagedAttentionF16KV(input, input, input, freq, out, table, slabs, states, heads, 1, dim, dim, stride, stride, kOff, vOff, 2, 0, 2, .125, 1.125, interleaved, false)
+			err = d.RecordPagedAttentionF16KV(input, input, input, freq, out, table, slabs, states, len(states)/2, heads, 1, dim, dim, stride, stride, kOff, vOff, 2, 0, 2, .125, 1.125, interleaved, false)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -313,7 +313,7 @@ func BenchmarkRecordPagedAttention(b *testing.B) {
 	}
 	defer r.Free()
 	record := func() {
-		if err := (decodeRecorder{r}).RecordPagedAttentionF16KV(q, k, v, inv, out, table, slabs, states, heads, 1, dim, dim, heads*dim, dim, 0, 0, 1, 0, 1, .125, 1, false, false); err != nil {
+		if err := (decodeRecorder{r}).RecordPagedAttentionF16KV(q, k, v, inv, out, table, slabs, states, len(states)/2, heads, 1, dim, dim, heads*dim, dim, 0, 0, 1, 0, 1, .125, 1, false, false); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -398,7 +398,7 @@ func TestPagedAttentionLongDecode(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = (decodeRecorder{step}).RecordPagedAttentionF16KV(qb, kb, vb, inv, out, tbl, slabs, states[:2*count],
-			heads, kvHeads, dim, dim, width, kvWidth, 0, 0, stride, 0, 1, .0625, 1, false, false)
+			count, heads, kvHeads, dim, dim, width, kvWidth, 0, 0, stride, 0, 1, .0625, 1, false, false)
 		if err == nil {
 			err = step.Finish()
 		}

@@ -758,11 +758,19 @@ func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bo
 			}
 		}
 		for i, layer := range d.blocks {
-			kvOnly := cacheOnly && i == len(d.blocks)-1
-			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill, kvOnly); err != nil {
+			if i == len(d.blocks)-1 {
+				// Mixed steps put decode rows first. All rows still write
+				// KV, but only the leading rows need the final projections.
+				if cacheOnly {
+					rows = 0
+				} else if capture == nil && len(selected) > 0 && leadingRows(selected) {
+					rows, selected = len(selected), nil
+				}
+			}
+			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill); err != nil {
 				return nil, err
 			}
-			if !kvOnly {
+			if rows > 0 {
 				if err := b.recordControl(r, i, rows); err != nil {
 					return nil, err
 				}
@@ -795,7 +803,17 @@ func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bo
 	return r, nil
 }
 
-func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32, tiledPrefill, kvOnly bool) error {
+func leadingRows(selected []int) bool {
+	for i, row := range selected {
+		if row != i {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, outputRows int, states []uint32, tiledPrefill bool) error {
+	rows := len(states) / 2
 	var adapters loraLayer
 	if b.lora != nil && b.lora.active {
 		adapters = b.lora.layers[index]
@@ -846,7 +864,7 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		// With no logits or hidden-state capture, the last layer only
 		// needs its KV writes. Keep the same projections, adapters, and
 		// normalization as a predicting batch.
-		if kvOnly {
+		if outputRows == 0 {
 			if appendKV, ok := b.paged.appender(r); ok {
 				return appendKV(k, v, d.rotaryInverseFor(layer), b.paged.table, b.paged.slabs[index], states,
 					d.kvH, d.dk, d.rotaryDim, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.rotaryGain, layer.ropeInterleaved)
@@ -856,8 +874,12 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		if err != nil {
 			return err
 		}
+		attendRows := outputRows
+		if attendRows == 0 {
+			attendRows = rows
+		}
 		if err := paged(q, k, v, d.rotaryInverseFor(layer), d.attn.b, b.paged.table, b.paged.slabs[index], states,
-			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, layer.attentionWindow, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
+			attendRows, d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, layer.attentionWindow, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
 			return err
 		}
 	} else if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.rotaryInverseFor(layer), layer.kC, layer.vC, d.attn.b, states,
@@ -865,7 +887,7 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		return err
 	}
 
-	if kvOnly {
+	if outputRows == 0 {
 		return nil
 	}
 	if err := recordBarrier(r); err != nil {
@@ -874,9 +896,9 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 	// Keep the same residual addition order across layers in an adapted
 	// batch, even when an individual projection has no active adapters.
 	if b.lora != nil && b.lora.active {
-		return b.recordLoRAFFN(r, adapters, layer, rows)
+		return b.recordLoRAFFN(r, adapters, layer, outputRows)
 	}
-	if err := d.recordAttentionFFN(r, nil, layer, rows); err != nil {
+	if err := d.recordAttentionFFN(r, nil, layer, outputRows); err != nil {
 		return err
 	}
 	return recordBarrier(r)

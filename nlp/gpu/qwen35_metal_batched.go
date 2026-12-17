@@ -413,14 +413,7 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 }
 
 func (d *Decoder) packQwen35OutputRows(r recorder, selected []int) error {
-	needCopy := false
-	for i, row := range selected {
-		if i != row {
-			needCopy = true
-			break
-		}
-	}
-	if !needCopy {
+	if leadingRows(selected) {
 		return nil
 	}
 	for i, row := range selected {
@@ -478,7 +471,7 @@ func (b *batchedMetalDecoder) recordPagedQwen35Attention(r recorder, s qwen35Scr
 	if err := firstErr(
 		recordBarrier(r),
 		paged(d.q.b, d.k.b, d.v_.b, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
-			d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, b.paged.stride, 0, d.posDiv, d.scale, 1, layer.ropeInterleaved, tiledPrefill),
+			rows, d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, b.paged.stride, 0, d.posDiv, d.scale, 1, layer.ropeInterleaved, tiledPrefill),
 	); err != nil {
 		return err
 	}

@@ -12947,7 +12947,7 @@ static id<MTLComputePipelineState> paged_attention_pipeline(int dk, bool q8) {
 }
 
 int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
-    const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
+    const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int outputRows, int maxKeys, int heads, int kvHeads,
     int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride, int window,
     float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int q8, int barrierBefore) {
     if (!mtl_paged_f16kv_available() || !ensure_compact_kv_library()) return -5;
@@ -13018,7 +13018,7 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
     recorder_memory_barrier(rec);
 
     encode_half_batch_attention(rec, attention, q, NULL, NULL, out, &paged, states, stateBuffer,
-        rows, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, tiledPrefill, q8 != 0);
+        outputRows, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, tiledPrefill, q8 != 0);
     return 0;
 }
 

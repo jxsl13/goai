@@ -23,7 +23,16 @@ func TestMetalMixedStep(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	d, err := NewBatchedMetalFromGGUF(mappedLlamaFixture(t), 4, 32)
+	t.Run("contiguous", func(t *testing.T) { checkMetalMixedStep(t) })
+	if (metal.Backend{}).PagedF16KVAvailable() {
+		t.Run("paged", func(t *testing.T) { checkMetalMixedStep(t, WithMetalKVPoolTokens(128)) })
+		t.Run("pagedQ8", func(t *testing.T) { checkMetalMixedStep(t, WithMetalKVPoolTokens(128), WithMetalKVQ8()) })
+	}
+}
+
+func checkMetalMixedStep(t *testing.T, options ...MetalBatchOption) {
+	t.Helper()
+	d, err := NewBatchedMetalFromGGUF(mappedLlamaFixture(t), 4, 32, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
