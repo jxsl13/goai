@@ -769,3 +769,40 @@ in that order. The first three retained their full prefixes. At 256 the
 revised server reused 192 tokens and latency rose from 226.50 to 400.69 ms.
 The additional 64 rows are the cost of retaining A for an exact return
 when B has no known branch at that position.
+
+## Queued prompt branches during active decode (#1928)
+
+At `d831d3b2f`, the scheduler looked for a shared prefix with the
+queue head only when a single request was running. The revised
+scheduler considers unfinished prompt evaluations after live prefix
+sharing and selects the longest eligible match. The queue order and
+checkpoint budget stay unchanged. A future request that has not yet
+arrived cannot influence which boundaries the scheduler retains.
+
+Use Go 1.27.5, M2 Pro, Qwen3.5-9B Q4_K_M, two slots, 12288 shared
+context tokens and 64-token checkpoint spacing. Disable speculation
+and GoAI calibration. Use greedy sampling with EOS ignored. Run
+parent, llama-server b13433 (`77aef257b`), revised, then reverse.
+The llama-server help fixture matched b13432 byte for byte.
+
+In trial i starting at zero, stream 96 output tokens from 32 copies
+of ID 24000+i. After the first text event submit a 641-token prompt
+containing 640 IDs `1000 + (17*j + 301*i) % 8192` starting at j = 0
+and a final 3000. After 100 ms submit a branch with the first n IDs,
+32 copies of 2000+i and a final 3000. Request four tokens from each.
+Use n = 256, 264, 320 and 256 in that order. Both requests finished
+before the initial stream ended in all trials. Report medians over
+eight trials per build. Pair and remaining stream times start at
+submission of the 641-token request. Branch time includes queueing.
+
+| Server | Reused tokens by trial | Branch ms | Pair ms | Remaining stream ms |
+| --- | --- | ---: | ---: | ---: |
+| Parent | 192, 192, 320, 192 | 3254.29 | 3364.68 | 4973.57 |
+| Revised | 256, 264, 320, 256 | 3001.76 | 3112.01 | 4814.13 |
+| llama-server b13433 | 125 in all cases | 3419.41 | 3527.19 | 6360.78 |
+
+All corresponding texts matched, including the 96-token streams.
+At 256 shared tokens the median pair time fell from 3364.68 to
+3115.62 ms. With the already cached 320-token branch the change
+was 3122.57 to 3114.36 ms. The earlier serial eviction trade-off
+still applies when the branch arrives after prefill.

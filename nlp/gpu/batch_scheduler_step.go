@@ -183,15 +183,15 @@ func (s *BatchScheduler) run() {
 		})
 		running = s.admit(step, running)
 		running = s.shiftContexts(running)
-		if lookAhead && len(running) == 1 {
-			s.planQueuedPrefix(running[0])
-		}
 		if err := step.sharePromptPrefixes(concurrentPrefix, running); err != nil {
 			for _, r := range running {
 				r.finish(err)
 			}
 			running = running[:0]
 			continue
+		}
+		if lookAhead {
+			s.planQueuedPrefix(running)
 		}
 		s.publish(step, running)
 		mode := s.cfg.Speculative
