@@ -27,7 +27,8 @@ type BatchSchedulerConfig struct {
 	PrefillBatch int
 	// PrefillChunk limits prompt rows while decode is active. Zero uses 32.
 	PrefillChunk int
-	// MaxWaiting bounds the admission queue. Zero uses 64.
+	// MaxWaiting limits new submissions to the waiting queue. Zero uses 64.
+	// A retry after KV exhaustion can temporarily exceed the limit.
 	MaxWaiting int
 	// ReusePrompt enables prefix reuse by default for supporting decoders.
 	// BatchRequest.CachePrompt overrides it.
@@ -179,9 +180,10 @@ type BatchScheduler struct {
 	stop     chan struct{}
 	done     chan struct{}
 
-	mu      sync.Mutex
-	closed  bool
-	waiting []*scheduledBatchRequest
+	mu           sync.Mutex
+	closed       bool
+	waiting      []*scheduledBatchRequest
+	checkWaiting bool
 
 	metrics BatchMetrics
 }
@@ -368,7 +370,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		close(t.tokens)
 		return t, nil
 	}
-	if len(s.waiting) == s.cfg.MaxWaiting {
+	if len(s.waiting) >= s.cfg.MaxWaiting {
 		return nil, ErrBatchQueueFull
 	}
 	history := slices.Clone(req.Prompt)
@@ -377,7 +379,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		reusePrompt = *req.CachePrompt
 	}
 	st := &scheduledBatchRequest{
-		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
+		ctx: ctx, stopWake: context.AfterFunc(ctx, s.requestCanceled), stream: t,
 		sampler: req.Sampler, control: control, history: history,
 		end: n + count, deferredTokens: deferredTokens, promptLen: n, submitted: time.Now(), logprobs: logprobs,
 		mtp: mtp, shift: shift, drafts: drafts, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
@@ -409,6 +411,15 @@ func (s *BatchScheduler) Close() {
 	}
 	s.mu.Unlock()
 	<-s.done
+}
+
+// Let the scheduler release canceled requests, including any decoder
+// resources they own. Multiple cancellations can share one queue scan.
+func (s *BatchScheduler) requestCanceled() {
+	s.mu.Lock()
+	s.checkWaiting = true
+	s.mu.Unlock()
+	s.signal()
 }
 
 func (s *BatchScheduler) signal() {

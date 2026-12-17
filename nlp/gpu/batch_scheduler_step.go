@@ -101,6 +101,7 @@ type batchIteration struct {
 	metrics           BatchMetrics
 	decodeEWMA        time.Duration
 	kvReservations    []pagedKVReservation
+	pressureAt        int
 	observeDecode     func(DecodeTiming)
 	draft             *DraftModel
 	draftWindow       [servingDraftTokens + 1]int
@@ -122,7 +123,6 @@ type batchIteration struct {
 
 func (s *BatchScheduler) run() {
 	var running []*scheduledBatchRequest
-	pressureAt := 0
 	defer func() {
 		for _, r := range running {
 			r.finish(ErrBatchSchedulerClosed)
@@ -176,10 +176,7 @@ func (s *BatchScheduler) run() {
 			}
 			return false
 		})
-		if pressureAt == 0 || len(running) < pressureAt {
-			running = s.admit(step, running)
-			pressureAt = 0
-		}
+		running = s.admit(step, running)
 		running = s.shiftContexts(running)
 		if lookAhead && len(running) == 1 {
 			s.planQueuedPrefix(running[0])
@@ -219,7 +216,7 @@ func (s *BatchScheduler) run() {
 		if err != nil {
 			if errors.Is(err, errMetalKVPoolExhausted) && len(running) > 1 {
 				running = s.yieldKVSlot(running)
-				pressureAt = len(running)
+				step.pressureAt = len(running)
 				continue
 			}
 			for _, r := range running {
@@ -256,14 +253,27 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 
 func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRequest) []*scheduledBatchRequest {
 	s.mu.Lock()
-	s.waiting = slices.DeleteFunc(s.waiting, func(r *scheduledBatchRequest) bool {
-		if err := r.ctx.Err(); err != nil {
-			r.finish(err)
-			return true
-		}
-		return false
-	})
+	if s.checkWaiting {
+		s.checkWaiting = false
+		s.waiting = slices.DeleteFunc(s.waiting, func(r *scheduledBatchRequest) bool {
+			if err := r.ctx.Err(); err != nil {
+				r.finish(err)
+				return true
+			}
+			return false
+		})
+	}
+	empty := len(s.waiting) == 0
 	s.mu.Unlock()
+	// After a KV retry, keep draining cancellations while waiting for a
+	// running request to release its slot.
+	if step.pressureAt != 0 && len(running) >= step.pressureAt {
+		return running
+	}
+	step.pressureAt = 0
+	if empty {
+		return running
+	}
 	admit := s.cfg.Admit
 	state := AdmissionState{Running: len(running), StepEWMA: step.decodeEWMA}
 	if admit != nil {
@@ -282,6 +292,13 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 			break
 		}
 		next := s.waiting[0]
+		// The cancellation callback may still be waiting for this lock.
+		if err := next.ctx.Err(); err != nil {
+			s.waiting = slices.Delete(s.waiting, 0, 1)
+			s.mu.Unlock()
+			next.finish(err)
+			continue
+		}
 		suppressDraft := min(s.mtpSlots, s.cfg.TokenBudget) >= batchedLookupSaturation &&
 			len(running)+len(s.waiting) >= batchedLookupSaturation
 		s.mu.Unlock()
