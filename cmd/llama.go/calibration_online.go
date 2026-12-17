@@ -129,7 +129,6 @@ type onlineAdmission struct {
 	host          hwprobe.Host
 	capacity, cap int
 	canPersist    bool
-	changed       bool
 	idleSince     time.Time
 }
 
@@ -159,7 +158,6 @@ func (o *onlineAdmission) observe(timing gpu.DecodeTiming) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.observed.observe(timing)
-	o.changed = o.changed || o.observed[decodeBucketAt(timing.Streams, timing.KVTokens)].Samples >= matureDecodeSamples
 }
 
 func (o *onlineAdmission) sampleHost(sample hwprobe.Host, idle bool, now time.Time) {
@@ -223,10 +221,18 @@ func (o *onlineAdmission) preventSave() {
 func (o *onlineAdmission) persistentSamples() []decodeObservation {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if !o.canPersist || !o.changed {
+	if !o.canPersist {
 		return nil
 	}
-	return o.observed.matureSamples()
+	// Another server may have saved newer timings since startup.
+	// Only merge buckets this session changed. Sort and cap after merging.
+	var changed []decodeObservation
+	for bucket, point := range o.observed {
+		if point.Samples >= matureDecodeSamples && point != o.policy.observed[bucket] {
+			changed = append(changed, point)
+		}
+	}
+	return changed
 }
 
 func (o decodeObservations) matureSamples() []decodeObservation {

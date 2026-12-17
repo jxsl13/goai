@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -156,5 +157,94 @@ func TestOnlineAdmissionColdStart(t *testing.T) {
 				t.Errorf("KV tokens = %d, want %d", got.KVTokens, int(kv/weight))
 			}
 		})
+	}
+}
+
+func TestServingCalibrationKeepsOtherSessionTimings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "record.json")
+	initial := calibrationRecord{Observed: []decodeObservation{
+		{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond, Samples: matureDecodeSamples},
+		{Streams: 2, KVTokens: 1024, Step: 50 * time.Millisecond, Samples: matureDecodeSamples},
+	}}
+	if err := writeCalibration(path, initial); err != nil {
+		t.Fatal(err)
+	}
+	policy := AdmissionPolicy{MinStreamTPS: 10, MinThroughputGain: 0.01,
+		cost:     gpu.FitDecodeCost(nil, float64(30*time.Millisecond), 0),
+		observed: collectDecodeObservations(initial.Observed)}
+	first := newOnlineAdmission(policy, 2, planningHost(32))
+	second := newOnlineAdmission(policy, 2, planningHost(32))
+	state := gpu.AdmissionState{Running: 1, KVTokens: 512, CandidatePrompt: 512}
+	if !second.admit(state) {
+		t.Fatal("expected initial admission")
+	}
+	for range matureDecodeSamples {
+		first.observe(gpu.DecodeTiming{Streams: 2, KVTokens: 1024, Step: 120 * time.Millisecond})
+		second.observe(gpu.DecodeTiming{Streams: 1, KVTokens: 512, Step: 32 * time.Millisecond})
+	}
+	for _, session := range []*onlineAdmission{first, second} {
+		if err := saveServingCalibration(path, initial, session.persistentSamples()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record, err := readCalibration(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.observed = collectDecodeObservations(record.Observed)
+	if policy.permits(state) {
+		t.Fatalf("stale timing admitted a slow second stream: %+v", record.Observed)
+	}
+	if got := policy.stepTime(1, 512); got <= 31*time.Millisecond {
+		t.Fatalf("lost single-stream update: %v", got)
+	}
+}
+
+func BenchmarkOnlineCalibration(b *testing.B) {
+	for _, size := range []int{8, maxPersistedDecodeBuckets} {
+		policy := AdmissionPolicy{observed: make(decodeObservations)}
+		for i := 1; i <= size; i++ {
+			policy.observed[decodeBucketAt(i, 512)] = decodeObservation{Streams: i, KVTokens: 512, Step: 30 * time.Millisecond, Samples: matureDecodeSamples}
+		}
+		ctrl := newOnlineAdmission(policy, size, planningHost(32))
+		timing := gpu.DecodeTiming{Streams: 1, KVTokens: 512, Step: 40 * time.Millisecond}
+		ctrl.observe(timing)
+		b.Run(fmt.Sprintf("Observe/%d", size), func(b *testing.B) {
+			for b.Loop() {
+				ctrl.observe(timing)
+			}
+		})
+		b.Run(fmt.Sprintf("Shutdown/%d", size), func(b *testing.B) {
+			for b.Loop() {
+				ctrl.persistentSamples()
+			}
+		})
+	}
+}
+
+func TestConcurrentServingCalibration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache", "record.json")
+	const sessions = 8
+	start := make(chan struct{})
+	done := make(chan error, sessions)
+	for i := range sessions {
+		go func() {
+			point := decodeObservation{Streams: i + 1, KVTokens: 512, Step: 30 * time.Millisecond, Samples: matureDecodeSamples}
+			<-start
+			done <- saveServingCalibration(path, calibrationRecord{}, []decodeObservation{point})
+		}()
+	}
+	close(start)
+	for range sessions {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	got, err := readCalibration(path)
+	if err != nil || got == nil {
+		t.Fatalf("read calibration: %v, %v", got, err)
+	}
+	if len(got.Observed) != sessions {
+		t.Fatalf("saved %d of %d sessions", len(got.Observed), sessions)
 	}
 }

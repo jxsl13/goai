@@ -434,3 +434,28 @@ func TestCalibrationCacheFullProbeGrid(t *testing.T) {
 		t.Fatalf("lookup limit %d, want 32", limit)
 	}
 }
+
+func TestFreshCalibrationPreservesServingUpdatesUnlessForced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "calibration.json")
+	observed := []decodeObservation{{Streams: 1, KVTokens: 512, Step: 35 * time.Millisecond, Samples: matureDecodeSamples}}
+	if err := saveServingCalibration(path, calibrationRecord{}, observed); err != nil {
+		t.Fatal(err)
+	}
+	cal := &gpu.Calibration{Duration: time.Second, Decode: []gpu.DecodeTiming{{Streams: 1, Step: 30 * time.Millisecond}}}
+	for _, mode := range []calibrationMode{calibrationAuto, calibrationForce} {
+		start := startupPlan{Source: "fresh", CachePath: path, cache: calibrationRecord{Calibration: cal}}
+		if err := start.saveStartupCalibration(settings{planning: plannerSettings{calibrate: mode}}); err != nil {
+			t.Fatal(err)
+		}
+		record, err := readCalibration(path)
+		if err != nil || record == nil || !reflect.DeepEqual(record.Calibration, cal) {
+			t.Fatalf("mode %s: got %+v, %v", mode, record, err)
+		}
+		if mode == calibrationForce {
+			observed = nil
+		}
+		if !slices.Equal(record.Observed, observed) {
+			t.Fatalf("mode %s: got %+v, want %+v", mode, record.Observed, observed)
+		}
+	}
+}
