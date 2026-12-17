@@ -400,7 +400,7 @@ func (t *BPETokenizer) addSpecialTokens(specials map[string]int, userDefined map
 			if ordinary, ok := t.vocab[marker]; ok && ordinary == id {
 				for cut := range marker {
 					if cut > 0 {
-						delete(t.mergeRank, [2]string{marker[:cut], marker[cut:]})
+						t.merges.remove(marker, cut)
 					}
 				}
 			}

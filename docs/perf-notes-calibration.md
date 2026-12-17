@@ -7514,3 +7514,44 @@ At 10 streams the ranges overlapped. The other widths are controls.
 
 Fresh calibration took 18.573 s and kept 16 slots. With 512 KV tokens
 per stream the step grew from 73.732 ms at 16 to 80.776 ms at 17.
+
+### Tokenizer cost before Metal planning (#1928)
+
+Compared with `3aa829a8c`, store BPE pairs of up to 15 bytes in
+a pointer-free key that includes the split and total length. Longer
+pairs use the two original substrings. The Qwen3.8-27B Q4_K_M
+checkpoint in Step 0 has 247587 merge rules, of which 196012 fit
+the compact key. Opening its GGUF and using its tokenizer requires
+no GPU allocation for the decoder.
+
+Set `GOAI_BENCH_QWEN35_GGUF` to that file and run
+`go test ./nlp -run '^$' -bench '^BenchmarkBPEGGUFCheckpoint$' -benchtime=350ms`.
+Use the same benchmark on the parent. On the M2 Pro with Go 1.27.5,
+run parent, revised, revised, parent and reverse the order. Medians
+over four processes per build follow.
+
+| Operation | Parent | Revised |
+| --- | ---: | ---: |
+| Build tokenizer from parsed metadata | 16.85 ms | 13.52 ms |
+| Allocated bytes per build | 43,155,301 | 28,108,099 |
+| Encode code | 314.15 µs | 256.59 µs |
+| Encode multilingual text | 542.45 µs | 450.42 µs |
+| Encode long pieces | 1846.49 µs | 1554.86 µs |
+
+All 6336 prompt IDs matched across the three workloads. Encoding
+allocation counts stayed at 20, 25 and 281 respectively. The 11
+checkpoint fixtures also matched their llama.cpp prompt IDs.
+
+Time `gollama -m MODEL --calibrate=only` from process launch to exit.
+Discard one cold launch per build and repeat the eight-process order
+twice. Median cached planning on Qwen3.5-9B fell from 84.34 to
+80.02 ms. Fresh calibration measured 18.507 and 18.514 s, with 16
+slots in both cases. Including startup and exit took 20.085 and
+20.091 s respectively.
+
+The 27B fit check still refused the model. At 18.03 GiB host
+availability and 24.96 GiB Metal availability, the default 3.20 GiB
+reserve left a 3.76 GiB shortfall. A single slot at 4096 tokens
+requires 21.79 GiB of host availability including that reserve, or
+21.67 GiB with Q8 KV. Pageout and swapout counters stayed unchanged
+during the initial fit check. No 27B generation speed was measured.
