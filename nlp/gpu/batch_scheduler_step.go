@@ -71,6 +71,7 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 }
 
 type batchIteration struct {
+	deferPrompts      bool
 	mixed             mixedBatchDecoder
 	ready, prefill    []*scheduledBatchRequest
 	seqs              []gpudecode.BatchSequence
@@ -143,7 +144,10 @@ func (s *BatchScheduler) run() {
 		}
 		close(s.done)
 	}()
-	step := &batchIteration{observeDecode: s.cfg.ObserveDecode, draft: s.draft}
+	step := &batchIteration{
+		observeDecode: s.cfg.ObserveDecode, draft: s.draft,
+		deferPrompts: s.cfg.DisableContinuousBatching,
+	}
 	prefiller, _ := s.dec.(gpudecode.BatchedLlamaPrefiller)
 	packing, _ := s.dec.(interface{ spreadsPrefill() bool })
 	spreadPrefill := packing != nil && packing.spreadsPrefill()
@@ -421,6 +425,17 @@ func (s *BatchScheduler) yieldKVSlot(running []*scheduledBatchRequest) []*schedu
 	return slices.Delete(running, last, last+1)
 }
 
+func (r *scheduledBatchRequest) hasOutputSpace() bool {
+	space := cap(r.stream.tokens) - len(r.stream.tokens)
+	// A draft can commit two tokens. Wait for room instead of advancing
+	// the target alone and abandoning its draft cache.
+	return space > 0 && (space > 1 || !r.mtp || r.end-len(r.history) <= 1)
+}
+
+func (r *scheduledBatchRequest) readyToDecode() bool {
+	return !r.lastToken.IsZero() && r.pos+1 == len(r.history) && r.hasOutputSpace()
+}
+
 func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefillBatch, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
 	clear(b.ready)
@@ -441,9 +456,15 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		b.groups[groupCount] = group
 		groupCount++
 	}
+	// A one-token prompt also uses the decode kernel. Wait until a
+	// stream has emitted its first token before giving it priority.
+	decodeOnly := b.deferPrompts && slices.ContainsFunc(running, (*scheduledBatchRequest).readyToDecode)
 	decoding := false
 	longestPrompt := 0
 	for _, r := range running {
+		if decodeOnly && !r.readyToDecode() {
+			continue
+		}
 		if b.checkpointSpacing > 0 && r.pos > 0 && r.pos == r.shiftBoundary(ctxSize) {
 			if seq, ok := r.seq.(interface{ rememberShiftState() }); ok {
 				seq.rememberShiftState()
@@ -453,10 +474,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		longestPrompt = max(longestPrompt, pending)
 		final := pending == 0
 		decoding = decoding || final
-		space := cap(r.stream.tokens) - len(r.stream.tokens)
-		if space == 0 || space == 1 && r.mtp && r.end-len(r.history) > 1 {
-			// A draft can commit two tokens. Wait for room instead of
-			// advancing the target alone and abandoning its draft cache.
+		if !r.hasOutputSpace() {
 			continue
 		}
 		if !canPrefill || final {
@@ -464,6 +482,9 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			b.tokens = append(b.tokens, int32(r.history[r.pos]))
 			add(r, 1)
 		}
+	}
+	if decodeOnly {
+		return
 	}
 	remaining := budget - len(b.ready)
 	if decoding {

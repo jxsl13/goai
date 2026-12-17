@@ -35,14 +35,14 @@ type llamaServerOption struct {
 
 var helpName = regexp.MustCompile(`^-{1,2}[A-Za-z0-9][\w.-]*`)
 
-// readLlamaServerHelp parses testdata/llama-server-b13417-help.txt, the
-// output of `llama-server --help` from llama.cpp b13417. An option line starts
+// readLlamaServerHelp parses testdata/llama-server-b13418-help.txt, the
+// output of `llama-server --help` from llama.cpp b13418. An option line starts
 // with "-"; its spellings are separated by commas, and a placeholder after a
 // single space (not two, which start the description) means the option takes
 // a value.
 func readLlamaServerHelp(t *testing.T) []llamaServerOption {
 	t.Helper()
-	f, err := os.Open("testdata/llama-server-b13417-help.txt")
+	f, err := os.Open("testdata/llama-server-b13418-help.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestLlamaServerFlagsClassified(t *testing.T) {
 	for _, c := range llamaServerCompat {
 		for _, name := range c.names {
 			if !known[name] {
-				t.Errorf("llamaServerCompat lists --%s, which llama-server b13417 does not have", name)
+				t.Errorf("llamaServerCompat lists --%s, which llama-server b13418 does not have", name)
 			}
 		}
 		if c.reason == "" || (c.action == compatDefault) != (len(c.accept) > 0) {
