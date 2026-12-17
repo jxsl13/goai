@@ -212,7 +212,7 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 	}
 	b.nextLookup = (b.nextLookup + 1) % rows
 	if drafts == 0 {
-		next, err := dec.Decode(b.seqs[:rows], b.tokens[:rows])
+		next, err := b.decodeOrdinary(dec, rows)
 		if err != nil {
 			return err
 		}

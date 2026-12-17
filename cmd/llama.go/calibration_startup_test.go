@@ -299,36 +299,21 @@ func TestCalibratedPoolSurvivesTransientPeak(t *testing.T) {
 	for k := range m.KVPerToken {
 		m.KVPerToken[k] = 144 << 10
 	}
-	live := func(tokens int64) (gpu.MetalMemoryRequest, gpu.MetalMemoryCapacity) {
-		t.Helper()
-		req := gpu.MetalMemoryRequest{Paged: true, Slots: 16, ScratchRows: 512, PoolTokens: tokens, Context: m.TrainedContext}
-		var err error
-		req.Budget, err = minimumMetalBudget(m, req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.PoolTokens, req.Context = 0, 0
-		fit, err := m.PlanMetalMemory(req)
-		if err != nil || fit.PoolTokens != tokens {
-			t.Fatalf("live fit for %d tokens: %+v, %v", tokens, fit, err)
-		}
-		return req, fit
-	}
-	_, initial := live(62880)
-	req, peak := live(70784)
+	_, initial := livePoolFit(t, m, 62880)
+	req, peak := livePoolFit(t, m, 70784)
 	saved := stablePool(m, req, peak, initial.PoolBytes)
 	if saved.PoolTokens <= initial.PoolTokens || saved.PoolTokens > peak.PoolTokens || saved.Context != m.TrainedContext {
 		t.Fatalf("invalid growth: %+v", saved)
 	}
 	t.Logf("shared KV tokens: initial %d, peak %d, saved %d", initial.PoolTokens, peak.PoolTokens, saved.PoolTokens)
 	for _, tokens := range []int64{65760, 65728, 67328, 69792, 66688, 67744, 66880} {
-		req, fit := live(tokens)
+		req, fit := livePoolFit(t, m, tokens)
 		if got := stablePool(m, req, fit, saved.PoolBytes); got != saved {
 			t.Errorf("live fit %d changed saved plan %+v to %+v", tokens, saved, got)
 		}
 	}
 	for _, tokens := range []int64{48000, 81920} {
-		req, fit := live(tokens)
+		req, fit := livePoolFit(t, m, tokens)
 		if got := stablePool(m, req, fit, saved.PoolBytes); got != fit {
 			t.Errorf("expected live fit %d under pressure or when a second context fits, got %+v", tokens, got)
 		}
@@ -339,8 +324,8 @@ func TestCalibratedPoolSurvivesTransientPeak(t *testing.T) {
 	// The last page cannot be shared. Even though 81,888 tokens
 	// exceed twice the trained length, two requests need 81,920.
 	m.TrainedContext = 40941
-	req, two := live(81920)
-	_, short := live(81888)
+	req, two := livePoolFit(t, m, 81920)
+	_, short := livePoolFit(t, m, 81888)
 	if got := stablePool(m, req, two, short.PoolBytes); got != two {
 		t.Fatalf("missed second full context: %+v", got)
 	}
@@ -374,4 +359,44 @@ func TestCalibratedQ8PoolAndProbe(t *testing.T) {
 	if probe.PoolBytes != probe.PoolTokens*perToken || probe.PoolTokens != tokens-int64(m.TrainedContext) {
 		t.Errorf("Q8 probe reserves %d bytes for %d tokens at %d bytes each", probe.PoolBytes, probe.PoolTokens, perToken)
 	}
+}
+
+func TestPartialContextSurvivesMemoryFluctuations(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 262144
+	for storage := range m.KVPerToken {
+		m.KVPerToken[storage] = 32 << 10
+	}
+	_, initial := livePoolFit(t, m, 164000)
+	req, peak := livePoolFit(t, m, 209408)
+	saved := stablePool(m, req, peak, initial.PoolBytes)
+	if saved.Context <= initial.Context || saved.Context > peak.Context {
+		t.Fatalf("invalid recovered context %d", saved.Context)
+	}
+	for _, tokens := range []int64{209408, 209344, 207360} {
+		req, fit := livePoolFit(t, m, tokens)
+		if got := stablePool(m, req, fit, saved.PoolBytes); got != saved {
+			t.Errorf("live fit %d changed saved plan %+v to %+v", tokens, saved, got)
+		}
+	}
+	req, lower := livePoolFit(t, m, 160000)
+	if got := stablePool(m, req, lower, saved.PoolBytes); got != lower {
+		t.Fatalf("memory loss must take precedence, got %+v", got)
+	}
+}
+
+func livePoolFit(t *testing.T, m gpu.ModelMemory, tokens int64) (gpu.MetalMemoryRequest, gpu.MetalMemoryCapacity) {
+	t.Helper()
+	req := gpu.MetalMemoryRequest{Paged: true, Slots: 16, ScratchRows: 512, PoolTokens: tokens, Context: int(min(tokens, int64(m.TrainedContext)))}
+	var err error
+	req.Budget, err = minimumMetalBudget(m, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.PoolTokens, req.Context = 0, 0
+	fit, err := m.PlanMetalMemory(req)
+	if err != nil || fit.PoolTokens != tokens {
+		t.Fatalf("live fit for %d tokens: %+v, %v", tokens, fit, err)
+	}
+	return req, fit
 }

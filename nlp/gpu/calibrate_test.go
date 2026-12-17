@@ -67,7 +67,7 @@ func TestCalibrateRecoversDecodeCurve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grid := calibrationGrid(16, dec.Ctx())
+	grid := calibrationGrid(16, dec.Ctx(), 0)
 	if dec.active != 0 || len(cal.Decode) != len(grid) || dec.calls != (len(grid)+1)*calibrationSteps || cal.Provisional {
 		t.Fatalf("unexpected calibration: %+v, %d calls, %d live sequences", cal, dec.calls, dec.active)
 	}
@@ -369,6 +369,29 @@ func TestCalibrateSharedPromptFirst(t *testing.T) {
 		}
 		if !slices.Equal(cal.Prompt, tc.want) || d.callsMixed != tc.mixedCalls || d.active != 0 || d.now.After(run.deadline.Add(-run.reserve)) {
 			t.Errorf("budget %v slots %d: got %+v, %d shared calls, %d live, want %+v", tc.budget, tc.slots, cal.Prompt, d.callsMixed, d.active, tc.want)
+		}
+	}
+}
+
+func TestCalibrationGridSharedPages(t *testing.T) {
+	const context = 9216
+	for _, tc := range []struct {
+		pages, one, four, sixteen int
+	}{
+		{0, context, context, context},
+		{704, context, 5632, 1408},
+		{707, context, 5632, 1408}, // Remainder pages cannot extend every stream.
+		{128, 4096, 1024, context}, // Leave the infeasible point for estimation.
+		{127, 4064, context, context},
+	} {
+		var got []int
+		for _, point := range calibrationGrid(16, context, tc.pages) {
+			if point.position > 512-calibrationMid {
+				got = append(got, point.position+calibrationSteps)
+			}
+		}
+		if want := []int{tc.one, tc.four, tc.sixteen}; !slices.Equal(got, want) {
+			t.Errorf("%d pages: long probe ends %v, want %v", tc.pages, got, want)
 		}
 	}
 }
