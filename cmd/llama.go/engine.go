@@ -200,7 +200,10 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 	case batched && cfg.planning.q8KV && plan.PoolBytes == 0:
 		return nil, fmt.Errorf("llama.go: Q8 Metal KV serves several sequences only from the shared KV pool")
 	case batched || len(cfg.cpuExpertLayers) > 0 && !cfg.planning.q8KV:
-		options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache)}
+		options := []gpu.MetalBatchOption{
+			gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache),
+			gpu.WithMetalSlotPromptSimilarity(float32(cfg.slotSimilarity)),
+		}
 		if cfg.planning.q8KV {
 			options = append(options, gpu.WithMetalKVQ8())
 		}

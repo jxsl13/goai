@@ -1740,3 +1740,35 @@ func TestMetalBranchReusesIdlePage(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalSlotSimilarityPreservesSharedPages(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const size = 128
+	raw := batchPrefixFixture(t, "llama", size)
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, size, WithMetalKVPoolTokens(256), WithMetalSlotPromptSimilarity(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	prompt := make([]int, metalKVPageTokens+1)
+	tokens := make([]int32, metalKVPageTokens)
+	for i := range tokens {
+		prompt[i] = i + 1
+		tokens[i] = int32(prompt[i])
+	}
+	source := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+	if _, err := b.Prefill([]gpudecode.BatchSequence{source}, [][]int32{tokens}); err != nil {
+		t.Fatal(err)
+	}
+	source.RememberConsumed(prompt[:metalKVPageTokens])
+	page := b.paged.pages[source.slot][0]
+	source.Release()
+	next := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+	defer next.Release()
+	if next.slot == source.slot || next.Len() != metalKVPageTokens || b.paged.pages[next.slot][0] != page {
+		t.Fatalf("slot %d reused %d tokens from slot %d", next.slot, next.Len(), source.slot)
+	}
+}

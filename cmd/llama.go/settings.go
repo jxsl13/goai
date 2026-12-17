@@ -30,6 +30,7 @@ type settings struct {
 	cacheDiskMinTokens int
 	checkpointMinStep  int
 	ctxCheckpoints     int
+	slotSimilarity     float64
 	// router serves several models through child processes, as
 	// llama-server does when started without a model.
 	router routerSettings
@@ -251,6 +252,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return err
 	})
+	fs.Float64Var(&cfg.slotSimilarity, "slot-prompt-similarity", 0.1, "prefer idle slots matching more than this fraction of the prompt, 0 selects by recency")
 	fs.IntVar(&cfg.ctxCheckpoints, "ctx-checkpoints", 32, "maximum saved recurrent prompt checkpoints per slot, 0 to disable")
 	fs.IntVar(&cfg.checkpointMinStep, "checkpoint-min-step", 512, "minimum tokens between periodic recurrent checkpoints, 0 to allow every full page")
 	fs.BoolFunc("cont-batching", "process incoming prompts during generation (default enabled)", func(value string) error {
@@ -786,6 +788,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.cacheDiskMaxMiB < -1 || cfg.cacheDiskMaxMiB == 0 || int64(cfg.cacheDiskMaxMiB) > math.MaxInt64>>20 {
 		return cfg, fmt.Errorf("llama.go: --cache-disk-max-size must be positive, or -1 for no limit")
 	}
+	if !(cfg.slotSimilarity >= 0 && cfg.slotSimilarity <= 1) {
+		return cfg, fmt.Errorf("llama.go: --slot-prompt-similarity must be between 0 and 1")
+	}
 	if cfg.ctxCheckpoints < 0 || cfg.ctxCheckpoints > math.MaxInt32 {
 		return cfg, fmt.Errorf("llama.go: --ctx-checkpoints must be between 0 and %d", math.MaxInt32)
 	}
@@ -1120,6 +1125,7 @@ var settingOptions = []settingOption{
 	{"cont-batching", "LLAMA_ARG_CONT_BATCHING", []string{"cb"}},
 	{"no-cont-batching", "", []string{"nocb"}},
 	{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
+	{"slot-prompt-similarity", "", []string{"sps"}},
 	{"ctx-checkpoints", "LLAMA_ARG_CTX_CHECKPOINTS", []string{"ctxcp", "swa-checkpoints"}},
 	{"checkpoint-min-step", "LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT", []string{"cms"}},
 	{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},

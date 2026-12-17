@@ -642,3 +642,25 @@ func TestSSEPingInterval(t *testing.T) {
 		}
 	}
 }
+
+func TestSlotPromptSimilarity(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want float64
+	}{
+		{nil, .1},
+		{[]string{"-sps", "0"}, 0},
+		{[]string{"--slot-prompt-similarity", "0.5"}, .5},
+		{[]string{"-sps", "0.2", "--slot-prompt-similarity=1"}, 1},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.args...), io.Discard, noEnvironment)
+		if err != nil || cfg.slotSimilarity != tc.want || len(cfg.compatNotes) > 0 || cfg.userSet["slot-prompt-similarity"] != (len(tc.args) > 0) {
+			t.Fatalf("args %v: got %g, notes %v, error %v", tc.args, cfg.slotSimilarity, cfg.compatNotes, err)
+		}
+	}
+	for _, v := range []string{"-0.1", "1.1", "NaN", "+Inf", "bad"} {
+		if _, err := parseSettings([]string{"-m", "fixture", "-sps", v}, io.Discard, noEnvironment); err == nil {
+			t.Errorf("accepted %q", v)
+		}
+	}
+}
