@@ -35,14 +35,14 @@ type llamaServerOption struct {
 
 var helpName = regexp.MustCompile(`^-{1,2}[A-Za-z0-9][\w.-]*`)
 
-// readLlamaServerHelp parses testdata/llama-server-b13433-help.txt, the
-// output of `llama-server --help` from llama.cpp b13433. An option line starts
+// readLlamaServerHelp parses testdata/llama-server-b13435-help.txt, the
+// output of `llama-server --help` from llama.cpp b13435. An option line starts
 // with "-"; its spellings are separated by commas, and a placeholder after a
 // single space (not two, which start the description) means the option takes
 // a value.
 func readLlamaServerHelp(t *testing.T) []llamaServerOption {
 	t.Helper()
-	f, err := os.Open("testdata/llama-server-b13433-help.txt")
+	f, err := os.Open("testdata/llama-server-b13435-help.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestLlamaServerFlagsClassified(t *testing.T) {
 	for _, c := range llamaServerCompat {
 		for _, name := range c.names {
 			if !known[name] {
-				t.Errorf("llamaServerCompat lists --%s, which llama-server b13433 does not have", name)
+				t.Errorf("llamaServerCompat lists --%s, which llama-server b13435 does not have", name)
 			}
 		}
 		if c.reason == "" || (c.action == compatDefault) != (len(c.accept) > 0) {
@@ -148,6 +148,7 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		{[]string{"--keep", "-2"}, "--keep must be at least -1"},
 		{[]string{"--context-shift", "-ngl", "0"}, "--context-shift needs Metal generation"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
+		{[]string{"--moe-cache-fit"}, whyOffload},
 		{[]string{"--chat-input-special"}, "server prompt boundary"},
 		{[]string{"--repeat-last-n", "-1"}, "--repeat-last-n must be between"},
 		{[]string{"--spec-type", "draft-eagle3"}, "--spec-type draft-eagle3 is not supported"},

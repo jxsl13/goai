@@ -131,26 +131,33 @@ type scheduledPrefixFork struct {
 
 // A recurrent decoder cannot rewind to a branch once prefill passes it.
 // Save the best available branch for the queue head, even while other
-// slots are decoding. Compare each new prompt only once.
+// slots are decoding. Memoize the comparison on the waiting request so
+// admission or cancellation invalidates both matches and misses.
 func (s *BatchScheduler) planQueuedPrefix(running []*scheduledBatchRequest) {
 	var next, leader *scheduledBatchRequest
 	shared := 0
+	checked := false
 	for _, r := range running {
-		if r.queuedPrefix != 0 || !r.reusePrompt || r.mtp || r.pos >= r.promptLen-1 || r.preempted {
+		if !r.reusePrompt || r.mtp || r.pos >= r.promptLen-1 || r.preempted {
 			continue
 		}
-		if next == nil {
+		if !checked {
 			s.mu.Lock()
 			if len(s.waiting) > 0 {
 				next = s.waiting[0]
 			}
 			s.mu.Unlock()
-			if next == nil {
-				return
+			checked = true
+			// A preempted request can return with an old plan.
+			if next != nil && !next.preempted {
+				if next.prefixPlanned {
+					return
+				}
+				next.prefixPlanned = true
 			}
 		}
-		r.queuedPrefix = -1
-		if !next.reusePrompt || next.mtp || next.preempted || !slices.Equal(r.lora, next.lora) {
+		r.queuedPrefix = 0
+		if next == nil || !next.reusePrompt || next.mtp || next.preempted || !slices.Equal(r.lora, next.lora) {
 			continue
 		}
 		n := generation.SharedPrefix(r.history[:r.promptLen-1], next.history[:next.promptLen-1])

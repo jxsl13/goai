@@ -70,9 +70,9 @@ func def(why string, accept []string, names ...string) compatFlag {
 	return compatFlag{names: names, value: true, action: compatDefault, accept: accept, reason: why}
 }
 
-// llamaServerCompat lists every llama-server (b13433) option that llama.go
+// llamaServerCompat lists every llama-server (b13435) option that llama.go
 // does not define as its own flag. TestLlamaServerFlagsClassified checks the
-// list against testdata/llama-server-b13433-help.txt.
+// list against testdata/llama-server-b13435-help.txt.
 var llamaServerCompat = []compatFlag{
 	// Common parameters.
 	ign(whyCPU, true, "threads-batch", "tb"),
@@ -98,6 +98,7 @@ var llamaServerCompat = []compatFlag{
 	rej("RPC offload is not supported", true, "rpc"),
 	rej(whyOffload, true, "moe-cache-mib"),
 	rej(whyOffload, true, "moe-cache-cpu-share"),
+	rej(whyOffload, false, "moe-cache-fit"),
 	rej(whyOffload, true, "n-cpu-ffn", "ncffn"),
 	ign(whyOneGPU, true, "split-mode", "sm"),
 	ign(whyOneGPU, true, "tensor-split", "ts"),

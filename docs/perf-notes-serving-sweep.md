@@ -806,3 +806,38 @@ At 256 shared tokens the median pair time fell from 3364.68 to
 3115.62 ms. With the already cached 320-token branch the change
 was 3122.57 to 3114.36 ms. The earlier serial eviction trade-off
 still applies when the branch arrives after prefill.
+
+### Rechecking the next prompt after admission (2026-12-17)
+
+On a 32 GiB M2 Pro with Go 1.27.5, compare c9e86e8bc,
+the queue change and llama-server b13435 (0c93da0d7) on
+Qwen3.5-9B-Q4_K_M.gguf. Use two slots, 12288 context, 64-token
+microbatches, greedy sampling, ignored EOS and no speculation.
+Disable GoAI calibration and use unified KV with 12288 per slot
+in llama-server.
+
+After the first text from a seven-token stream, submit a 641-token
+prompt. Queue an unrelated 16-token prompt requesting 80 outputs
+65 ms later, then a branch another 55 ms later. The branch shares
+256, 264, 320 or 256 tokens and adds 33 tokens. Both related
+requests generate four tokens. When the short stream ends, the
+unrelated request takes its slot and the branch becomes first in line.
+
+Medians over two passes of four trials per server. Pair time starts
+at main submission and ends when both related requests finish.
+Individual times include waiting from each submission.
+
+| Server | Reused tokens per pass | Main ms | Branch ms | Pair ms | Unrelated ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Parent | 192, 192, 320, 192 | 2785.65 | 3235.67 | 3371.79 | 4645.73 |
+| Revised | 256, 264, 320, 256 | 2783.91 | 2985.98 | 3126.72 | 4506.84 |
+| llama-server b13435 | 125 each | 2658.17 | 3513.51 | 3653.07 | 6203.17 |
+
+All corresponding texts matched. The revised pair finished 7.3%
+sooner than the parent and 14.4% sooner than llama-server.
+llama-server finished the main request sooner. These results cover
+queue rotation during prefill. They do not measure auto-calibration
+or eliminate the serial checkpoint eviction trade-off.
+A separate four-trial pass after guarding against preempted requests
+returning to the queue reproduced all hits and texts at 3123.60 ms
+median pair time.
