@@ -218,9 +218,23 @@ shortens future drafts for that key. The index holds up to 262144 keys
 per request and resets on a context shift.
 
 GoAI enforces the hit threshold. The b13435 llama-server key-only matcher
-parses it but returns a proposal before checking the threshold. In a list
-of n-gram modes GoAI gives `ngram-simple` priority, then `ngram-map-k`.
-Other n-gram modes use the native variable-length lookup.
+parses it but returns a proposal before checking the threshold.
+
+Use `--spec-type ngram-map-k4v` when a key can have several continuations.
+Set `--spec-ngram-map-k4v-size-n`, `--spec-ngram-map-k4v-size-m` and
+`--spec-ngram-map-k4v-min-hits` with the same defaults and ranges as
+`ngram-map-k`. GoAI counts eligible earlier key occurrences, tracks
+the first four distinct continuations and drafts the most frequent
+one only if it occurs at least twice as often as the others combined.
+A rejection shortens future drafts of that continuation alone.
+The target decoder still verifies every proposal.
+
+The proposal sequence can differ from llama-server b13435. Its
+[matcher](https://github.com/ggml-org/llama.cpp/blob/b13435/common/ngram-map.cpp)
+counts lookups toward the hit threshold and copies from the matched
+position after voting. In a list, GoAI prioritizes `ngram-simple`,
+then `ngram-map-k`, then `ngram-map-k4v`. Other n-gram modes use the
+native variable-length lookup.
 
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
 

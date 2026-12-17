@@ -5,12 +5,13 @@ import "slices"
 // The index belongs to one request. Positions refer to its append-only
 // history, so a context shift drops the index with the lookup gate.
 type ngramIndex struct {
-	keys        map[uint64]int // start position of a match, always positive
-	repeats     map[uint64]int // occurrences after the first, only for MinHits > 1
-	limits      map[uint64]int // only keys with a rejected continuation
+	keys        map[uint64]int          // start position of a match, always positive
+	repeats     map[uint64]int          // occurrences after the first, for thresholds or voting
+	limits      map[int]int             // accepted prefix by continuation position
+	values      map[uint64]*ngramValues // only divergent keys in four-value mode
 	indexed     int
 	hash, power uint64
-	pending     uint64
+	pending     int
 }
 
 const (
@@ -79,13 +80,15 @@ func (idx *ngramIndex) draft(cfg NgramLookup, history []int, prompt, limit int) 
 		if !slices.Equal(history[start:start+n], history[i:i+n]) {
 			continue
 		}
-		if cfg.MinHits > 1 {
+		if cfg.MinHits > 1 || cfg.Mode == NgramMapK4V {
 			if idx.repeats == nil {
 				idx.repeats = make(map[uint64]int)
 			}
 			idx.repeats[idx.hash]++
 		}
-		if inPrompt {
+		if cfg.Mode == NgramMapK4V {
+			idx.recordValue(history, start+n, i+n, m)
+		} else if inPrompt {
 			idx.keys[idx.hash] = i
 		}
 	}
@@ -98,26 +101,84 @@ func (idx *ngramIndex) draft(cfg NgramLookup, history []int, prompt, limit int) 
 	if !slices.Equal(history[start:start+n], suffix) {
 		return nil
 	}
-	if accepted, ok := idx.limits[key]; ok {
+	start += n
+	if values := idx.values[key]; values != nil {
+		start = values.dominant()
+		if start == 0 {
+			return nil
+		}
+	}
+	if accepted, ok := idx.limits[start]; ok {
 		if accepted == 0 {
 			return nil
 		}
 		limit = min(limit, accepted)
 	}
-	idx.pending = key
-	start += n
+	idx.pending = start
 	end := start + min(limit, m)
 	return history[start:end:end]
 }
 
-// A rejected continuation bounds future attempts for the same key. A
+// A rejected continuation bounds future attempts for the same value. A
 // completely accepted window may have been shortened by the batch budget.
 func (idx *ngramIndex) observe(proposed, accepted int) {
 	if accepted >= proposed {
 		return
 	}
 	if idx.limits == nil {
-		idx.limits = make(map[uint64]int)
+		idx.limits = make(map[int]int)
 	}
 	idx.limits[idx.pending] = max(0, accepted)
+}
+
+// Save four counters only when a second distinct continuation appears.
+// Before that, every earlier match voted for the original continuation.
+func (idx *ngramIndex) recordValue(history []int, first, next, size int) {
+	values := idx.values[idx.hash]
+	if values == nil {
+		if slices.Equal(history[first:first+size], history[next:next+size]) {
+			return
+		}
+		if idx.values == nil {
+			idx.values = make(map[uint64]*ngramValues)
+		}
+		values = new(ngramValues)
+		values[0].start = first
+		values[0].count = idx.repeats[idx.hash]
+		idx.values[idx.hash] = values
+	}
+	values.add(history, next, size)
+}
+
+// ngramValues holds offsets into the request history, never copies of drafts.
+type ngramValues [4]struct {
+	start, count int
+}
+
+func (v *ngramValues) add(history []int, start, size int) {
+	for i := range v {
+		item := &v[i]
+		if item.count == 0 {
+			item.start = start
+		} else if !slices.Equal(history[item.start:item.start+size], history[start:start+size]) {
+			continue
+		}
+		item.count++
+		return
+	}
+}
+
+// A candidate must occur at least twice as often as all tracked alternatives combined.
+func (v *ngramValues) dominant() int {
+	total, best, start := 0, 0, 0
+	for _, item := range v {
+		total += item.count
+		if item.count > best {
+			best, start = item.count, item.start
+		}
+	}
+	if best/2 < total-best {
+		return 0
+	}
+	return start
 }
