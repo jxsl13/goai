@@ -305,6 +305,10 @@ func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key 
 }
 
 func (s *metalBatchSequence) setPromptLimits(limit int, cacheBytes int64) {
+	b := s.decoder
+	if b.paged == nil && cacheBytes > 0 && b.model.promptSnapshotBytes() > cacheBytes {
+		limit = -1
+	}
 	s.maxSnapshots, s.cacheBytes = limit, cacheBytes
 }
 
@@ -596,14 +600,21 @@ func (b *batchedMetalDecoder) replaceSlotPrefix(target *metalBatchSequence, leng
 	target.length = length
 }
 
-// promptCheckpointCapacity bounds a single request's snapshots before
-// competition from other slots and context shifts.
-func (b *batchedMetalDecoder) promptCheckpointCapacity() int {
-	floats := b.model.qwen35StateFloats()
-	if floats == 0 {
+// promptCheckpointCapacity budgets checkpoint positions for a single
+// request before competition from other slots and context shifts.
+// Paged checkpoints may also serve other requests while the slot is live.
+func (b *batchedMetalDecoder) promptCheckpointCapacity(cacheBytes int64) int {
+	size := b.model.promptSnapshotBytes()
+	if size == 0 || size > metalPrefixCheckpointBytes {
 		return 0
 	}
-	return (metalPrefixCheckpointBytes / 4) / floats
+	capacity := int64(metalPrefixCheckpointBytes) / size
+	if b.paged == nil && cacheBytes > 0 {
+		// Keep the final prompt stop even when setPromptLimits suppresses
+		// its snapshot. Removing stops changes projection widths and rounding.
+		capacity = min(capacity, max(1, cacheBytes/size))
+	}
+	return int(capacity)
 }
 
 func (b *batchedMetalDecoder) promptForkNeedsLiveState() bool {

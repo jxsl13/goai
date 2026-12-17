@@ -742,12 +742,15 @@ from scratch by default, also set `--no-cache-prompt`.
 
 For a positive limit, GoAI counts idle shared KV pages and saved
 recurrent snapshots on slot release. Shared pages count once. Fixed
-slots retain their existing KV and token IDs, just as at zero. When
-a fixed slot has several snapshots, the scheduler evicts the oldest
-blocks first from the least recently used idle slot. Active requests
-and context-shift state stay available. Eviction returns pages to
-the KV pool and releases saved snapshots. The pool retains its
-allocated slabs, so this setting does not cap total device memory.
+slots retain their existing KV and token IDs, just as at zero. The
+scheduler skips fixed-slot snapshots that cannot fit even in an empty
+cache. If only one fits, it reserves that space for the final prompt
+state. Prompt chunk sizes stay the same. When slots compete for space,
+the scheduler evicts older snapshots from the least recently used
+idle slot first. Active requests and context-shift state stay available.
+Eviction returns pages to the KV pool and releases saved snapshots.
+The pool retains its allocated slabs, so this setting does not cap
+total device memory.
 
 With `--cache-disk DIR` (`-cdisk`, `LLAMA_ARG_CACHE_DISK`), prompt KV
 pages that the Metal pool evicts are written to files in `DIR`. A later
