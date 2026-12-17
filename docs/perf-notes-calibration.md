@@ -5932,3 +5932,32 @@ These are single HTTP runs. Median prompt reuse was 108 tokens for
 GoAI and zero for llama-server. The comparison includes differences
 in cache capacity and output text. Automatic throughput reached
 83.8% of fixed 64, leaving the 95% target open.
+
+### Waiting queue under KV pressure (#1928)
+
+Compared with `6bc265e3a`, cancellation wakes the scheduler and marks
+the queue for one scan. The scheduler checks the head before admission
+even when the callback has yet to run. After a KV retry it processes
+cancellations while waiting for a running slot to drain. Retries can
+temporarily push the queue above MaxWaiting. New submissions then
+receive ErrBatchQueueFull until the queue drops below the limit.
+
+On M2 Pro with Go 1.27.5, run `BenchmarkBatchAdmissionBlocked` with
+16 active sequences and an admission hook that holds the next request.
+Median nanoseconds per admission check over five 300 ms runs follow.
+Neither build allocated on the measured path.
+
+| Waiting | Parent | Revised |
+| ---: | ---: | ---: |
+| 0 | 23.89 | 11.59 |
+| 16 | 61.23 | 26.35 |
+| 64 | 174.20 | 26.36 |
+| 1024 | 3211.00 | 27.15 |
+
+For a serving control, run `BenchmarkMetalBatchSchedulerStaggered`
+on TinyLlama Q4_K_M (SHA-256
+`9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0`).
+Use three iterations per process in parent, revised, revised, parent
+order. Parent rates were 53.24 and 53.12 tokens/s, revised rates
+53.30 and 53.27. The small queue savings have little effect on
+end-to-end generation in this eight-request workload.
