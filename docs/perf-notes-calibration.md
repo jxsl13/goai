@@ -6279,3 +6279,61 @@ Throughput rose from 519.13 to 660.42 tokens/s, and median first text
 fell from 1935.85 to 1271.80 ms. All output hashes matched their
 corresponding parent requests. These tests cover short prompts on
 a model whose expanded weights fit in the cache.
+
+### Partial tiles in cached Metal projections (#1928)
+
+Compared with `0a94b857a`, the M2 Pro batch path for Q4_K and Q6_K
+now sends the complete 64-row tiles of a 257–511 row projection to
+the cached row-major MPS product. The remaining 1–63 rows use the
+direct quantized kernel. The split requires an available cache entry
+and permission to use half precision. Below 257 rows, splitting or
+padding slowed several measured shapes. A separate dense kernel for
+the cached expansion also regressed short batches and was discarded.
+
+For each of the 252 affected row counts and both weight formats,
+compare 256-input, 512-output projections to the CPU reference on
+the first and second pass. All 504 cases passed with normalized RMS
+error at most 0.001 per tile, including the final partial tile. The
+output guard remained intact and the expansion was reused. On a
+warm 420-row projection with 2048 inputs and 32000 Q6_K outputs,
+median GPU time fell from 18.91 to 10.19 ms over five passes with
+four projections per pass.
+
+Use Go 1.27.5, TinyLlama Q4_K_M (SHA-256
+`9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0`)
+and the preceding 32-slot server settings. Use a single client.
+GoAI retained 1814036480 bytes of expanded weights in both builds.
+Compare macOS arm64 llama-server b13415 (`77a37b367`) with lookup
+off and with ngram-simple. Run parent, revised, none, ngram-simple,
+then reverse order. Warm each process with 513 input and four output
+tokens. For each of four passes, prepend token IDs
+`1000 + (71*j + 937*i) % 13000` to the 114-token copy prompt to
+reach the desired length. Start j at zero, vary i from 1 to 4, and
+reverse length order on alternate passes. Request 16 greedy outputs.
+All 384 responses matched the corresponding parent text, with zero
+prompt tokens reused.
+
+Median milliseconds to first nonempty streamed text over eight
+requests per length and server follow. GoAI reserves the final input
+token for sampling, so lengths one above a multiple of 64 are
+unchanged controls.
+
+| Input tokens | Parent | Revised | llama-server none | llama-server ngram-simple |
+| ---: | ---: | ---: | ---: | ---: |
+| 257 | 115.37 | 115.10 | 133.93 | 135.55 |
+| 258 | 184.71 | 122.96 | 133.98 | 135.43 |
+| 289 | 186.18 | 133.44 | 147.40 | 148.58 |
+| 320 | 187.12 | 145.98 | 147.78 | 149.28 |
+| 321 | 140.56 | 139.92 | 160.60 | 162.05 |
+| 353 | 212.35 | 157.44 | 174.83 | 176.44 |
+| 385 | 163.90 | 163.99 | 189.97 | 191.46 |
+| 421 | 241.64 | 185.27 | 202.86 | 204.03 |
+| 449 | 189.23 | 189.23 | 217.51 | 219.24 |
+| 480 | 269.19 | 208.08 | 217.21 | 219.02 |
+| 512 | 270.19 | 220.21 | 232.19 | 233.96 |
+| 513 | 213.38 | 213.35 | 238.43 | 240.22 |
+
+Across all lengths the median time to last text was 216.03 ms on
+the parent, 190.17 ms revised, 271.31 ms with llama-server none
+and 214.57 ms with ngram-simple. This test measures one client
+and leaves the concurrent copy comparison open.
