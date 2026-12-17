@@ -259,3 +259,40 @@ func TestSharedPromptTokens(t *testing.T) {
 		b[i]--
 	}
 }
+
+func TestQueuedPrefixEligibility(t *testing.T) {
+	request := func() *scheduledBatchRequest {
+		return &scheduledBatchRequest{history: make([]int, 97), promptLen: 97, reusePrompt: true}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*scheduledBatchRequest)
+	}{
+		{"cold", func(r *scheduledBatchRequest) { r.reusePrompt = false }},
+		{"different adapter", func(r *scheduledBatchRequest) { r.lora = []float32{1} }},
+		{"draft state", func(r *scheduledBatchRequest) { r.mtp = true }},
+		{"preempted", func(r *scheduledBatchRequest) { r.preempted = true }},
+		{"complete hit", func(r *scheduledBatchRequest) { r.history[80] = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leader, next := request(), request()
+			next.history[80] = 1
+			tc.change(next)
+			s := BatchScheduler{waiting: []*scheduledBatchRequest{next}}
+			s.planQueuedPrefix(leader)
+			if leader.queuedPrefix > 0 {
+				t.Fatalf("unexpected split at %d", leader.queuedPrefix)
+			}
+		})
+	}
+	leader, next := request(), request()
+	s := BatchScheduler{}
+	s.planQueuedPrefix(leader)
+	leader.pos = 32
+	next.history[80] = 1
+	s.waiting = append(s.waiting, next)
+	s.planQueuedPrefix(leader)
+	if leader.queuedPrefix != 80 {
+		t.Fatalf("late arrival should split at 80, got %d", leader.queuedPrefix)
+	}
+}

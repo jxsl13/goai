@@ -160,6 +160,8 @@ func (s *BatchScheduler) run() {
 			}
 		}
 	}
+	lookAhead := step.checkpointSlots >= 2 && (step.checkpointLimit == 0 || step.checkpointLimit >= 2) &&
+		concurrentPrefix.canForkPromptTail()
 	step.mixed, _ = s.dec.(mixedBatchDecoder)
 	for {
 		select {
@@ -179,6 +181,9 @@ func (s *BatchScheduler) run() {
 			pressureAt = 0
 		}
 		running = s.shiftContexts(running)
+		if lookAhead && len(running) == 1 {
+			s.planQueuedPrefix(running[0])
+		}
 		if err := step.sharePromptPrefixes(concurrentPrefix, running); err != nil {
 			for _, r := range running {
 				r.finish(err)
@@ -488,6 +493,9 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		if b.checkpointSpacing > 0 {
 			if r.reusePrompt && !r.mtp {
 				n = min(n, b.nextQwenPromptCheckpoint(r.pos, len(r.history)-1)-r.pos)
+				if !r.preempted && r.queuedPrefix > r.pos {
+					n = min(n, r.queuedPrefix-r.pos)
+				}
 			}
 			if boundary := r.shiftBoundary(ctxSize); boundary > r.pos {
 				n = min(n, boundary-r.pos)
@@ -654,6 +662,10 @@ func (b *batchIteration) advancePrefill(rows int) {
 		n := len(b.groups[rows+i])
 		b.metrics.PrefillTokens += uint64(n)
 		r.pos += n
+		if !r.preempted && r.queuedPrefix == r.pos {
+			r.rememberBlockPrefix(r.pos)
+			continue
+		}
 		end := len(r.history) - 1
 		if b.checkpointSpacing == 0 || !r.reusePrompt || r.mtp || r.pos >= end || r.pos != b.nextQwenPromptCheckpoint(r.pos-n, end) {
 			continue

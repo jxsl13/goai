@@ -88,6 +88,7 @@ type DecodeCost struct {
 	anchors       []decodeAnchor
 	weightAtWidth func(int) float64
 	weightNanos   float64
+	stateNanos    float64
 	kvTokenNanos  float64
 }
 
@@ -150,6 +151,11 @@ func (m ModelMemory) DecodeCost(measured []DecodeTiming, bandwidth float64, q8 b
 	cost := DecodeCost{
 		weightNanos:  float64(m.decodeWeightBytes(1)) * nanosPerByte,
 		kvTokenNanos: float64(m.KVBytes(q8)) * nanosPerByte,
+	}
+	// Each independent recurrent slot reads its previous state and writes
+	// the next one, regardless of context length or KV quantization.
+	if m.Batchable {
+		cost.stateNanos = 2 * float64(m.StatePerStream) * nanosPerByte
 	}
 	if m.RoutedDecode() {
 		cost.weightAtWidth = func(streams int) float64 {
@@ -216,13 +222,23 @@ func (c DecodeCost) Measured() bool {
 	return len(c.anchors) > 0
 }
 
+func (c DecodeCost) trafficNanos(streams int) float64 {
+	weights := c.weightNanos
+	if c.weightAtWidth != nil {
+		weights = c.weightAtWidth(streams)
+	}
+	return weights + float64(streams)*c.stateNanos
+}
+
 // StepTime estimates one iteration at the specified width and live context.
 func (c DecodeCost) StepTime(streams, kvTokens int) time.Duration {
 	if streams < 1 || kvTokens < 0 {
 		return 0
 	}
-	nanos := c.weightNanos
-	if n := len(c.anchors); n != 0 {
+	var nanos float64
+	if n := len(c.anchors); n == 0 {
+		nanos = c.trafficNanos(streams)
+	} else {
 		right := sort.Search(n, func(i int) bool { return c.anchors[i].streams >= streams })
 		switch {
 		case right == 0:
@@ -238,16 +254,12 @@ func (c DecodeCost) StepTime(streams, kvTokens int) time.Duration {
 				first := c.anchors[n-2]
 				slope := (last.nanos - first.nanos) / float64(last.streams-first.streams)
 				nanos += slope * float64(streams-last.streams)
-			} else if c.weightAtWidth != nil {
-				// Scale the lone observed anchor by the estimated increase
-				// in expert traffic until a second width can be measured.
-				if base := c.weightAtWidth(last.streams); base > 0 {
-					nanos *= c.weightAtWidth(streams) / base
-				}
+			} else if base := c.trafficNanos(last.streams); base > 0 {
+				// A lone measured width includes its own state and expert
+				// traffic. Scale only by the change in total traffic.
+				nanos *= c.trafficNanos(streams) / base
 			}
 		}
-	} else if c.weightAtWidth != nil {
-		nanos = c.weightAtWidth(streams)
 	}
 	nanos += float64(kvTokens) * c.kvTokenNanos
 	if nanos >= float64(math.MaxInt64) {

@@ -323,3 +323,26 @@ func TestCalibratedFixedPoolReasons(t *testing.T) {
 		t.Fatalf("fixed pool changed with spare memory: %v vs %v", first.Reasons, next.Reasons)
 	}
 }
+
+func TestUncalibratedRecurrentStreamFloor(t *testing.T) {
+	model := plannerFixture(t)
+	model.MetalWeights = 5*gib + 288<<20
+	model.Weights = model.MetalWeights
+	model.StatePerStream = 50<<20 + 256<<10
+	for storage := range model.KVPerToken {
+		model.KVPerToken[storage] = 32 << 10
+	}
+	model.TrainedContext = 8192
+	cfg := settings{parallel: -1, userSet: map[string]bool{"min-stream-tps": true},
+		planning: plannerSettings{minStreamTPS: 27.5}}
+	policy, err := makeAdmission(planningHost(32), model, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slotLimit(model, policy, -1); got != 1 {
+		t.Errorf("bandwidth estimate admitted %d slots, want 1", got)
+	}
+	if got := slotLimit(model, policy, 4); got != 4 {
+		t.Errorf("explicit parallelism changed to %d", got)
+	}
+}

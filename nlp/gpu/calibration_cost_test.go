@@ -65,3 +65,34 @@ func TestRoutedDecodeCostTracksExpertTraffic(t *testing.T) {
 		t.Errorf("measured four-stream step = %v, want %v", got, second.Step)
 	}
 }
+
+func TestDecodeCostRecurrentTraffic(t *testing.T) {
+	model := ModelMemory{
+		Batchable: true, Weights: 800, StatePerStream: 100,
+		KVPerToken: map[kvStorage]int64{kvF16: 4, kvQ8: 2},
+	}
+	const bandwidth = 1e9 // one nanosecond per byte
+	for _, q8 := range []bool{false, true} {
+		cold := model.DecodeCost(nil, bandwidth, q8)
+		want := time.Duration(800 + 4*2*100 + 50*model.KVBytes(q8))
+		if got := cold.StepTime(4, 50); got != want {
+			t.Errorf("cold Q8=%v: got %v, want %v", q8, got, want)
+		}
+	}
+	first := DecodeTiming{Streams: 1, Step: 2 * time.Microsecond}
+	anchor := model.DecodeCost([]DecodeTiming{first}, bandwidth, false)
+	if got := anchor.StepTime(4, 0); got != 3200*time.Nanosecond {
+		t.Errorf("single measured width: got %v, want 3.2µs", got)
+	}
+	second := DecodeTiming{Streams: 4, Step: 5 * time.Microsecond}
+	fit := model.DecodeCost([]DecodeTiming{first, second}, bandwidth, false)
+	if got := fit.StepTime(2, 0); got != 3*time.Microsecond {
+		t.Errorf("measured interpolation charged recurrent state twice: %v", got)
+	}
+	model.MetalWeights = 800
+	model.routedWeights = []routedDecodeWeights{{bytes: 400, largestExpert: 100, experts: 4, topK: 1}}
+	routed := model.DecodeCost(nil, bandwidth, false)
+	if got := routed.StepTime(2, 0); got != time.Microsecond {
+		t.Errorf("expected 600 weight and 400 state bytes, got %v", got)
+	}
+}
