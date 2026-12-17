@@ -65,7 +65,7 @@ type BPETokenizer struct {
 	//                            string allocation (no per-pair concat, no string() — T625 class).
 	unkID    int
 	hasUnk   bool
-	specials specialSet // markers parsed only by EncodeSpecial (§B60)
+	specials specialSet
 	pre      *bpePreset
 	gemma4   bool // raw UTF-8 with metaspace and explicit byte fallback
 }
@@ -342,6 +342,10 @@ func (t *BPETokenizer) appendPiece(out []int, piece string) []int {
 // rules, byte vocabulary and merge ranks. It reuses merge and mapping scratch
 // across pieces. EncodeSpecial also recognizes registered marker text.
 func (t *BPETokenizer) Encode(text string) []int {
+	return t.specials.encodeWith(text, t.specials.whitespace, t.encodeText)
+}
+
+func (t *BPETokenizer) encodeText(text string) []int {
 	if t.gemma4 {
 		return t.encodeGemma4(text)
 	}
@@ -500,9 +504,22 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 		return nil, err
 	}
 	// Control / user-defined / unknown tokens become the EncodeSpecial marker set (§B60).
-	// Plain Encode is unaffected: it still treats every marker as literal text.
+	// Plain Encode recognizes raw whitespace-only USER_DEFINED pieces before the pre-tokenizer.
 	t.pre = preset
 	t.gemma4 = model == "gemma4"
 	t.addSpecialTokens(ggufSpecials(meta, vocab))
+	if !t.gemma4 {
+		// Literal spaces and newlines in added pieces are raw bytes, while
+		// the ordinary decoder table uses the reversible GPT-2 byte alphabet.
+		for _, bucket := range t.specials.whitespace {
+			for _, piece := range bucket {
+				var mapped strings.Builder
+				for i := 0; i < len(piece); i++ {
+					mapped.WriteRune(bpeByteRunes[piece[i]])
+				}
+				t.decoder[t.specials.byText[piece]] = mapped.String()
+			}
+		}
+	}
 	return t, nil
 }

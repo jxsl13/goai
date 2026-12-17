@@ -76,6 +76,7 @@ type specialSet struct {
 	userDefined    map[string]bool
 	byFirst        specialBuckets
 	controlByFirst specialBuckets
+	whitespace     specialBuckets // literal GGUF USER_DEFINED whitespace
 }
 
 type specialBuckets map[byte][]string
@@ -127,6 +128,7 @@ func (s *specialSet) add(specials map[string]int, userDefined map[string]bool) {
 			return bucket[i] < bucket[j] // deterministic tie-break (unreachable: texts are unique)
 		})
 	}
+	s.whitespace = nil
 	s.controlByFirst = s.byFirst
 	if len(s.userDefined) > 0 {
 		s.controlByFirst = make(specialBuckets, len(s.byFirst))
@@ -134,6 +136,11 @@ func (s *specialSet) add(specials map[string]int, userDefined map[string]bool) {
 			for _, text := range bucket {
 				if !s.userDefined[text] {
 					s.controlByFirst[first] = append(s.controlByFirst[first], text)
+				} else if strings.TrimSpace(text) == "" {
+					if s.whitespace == nil {
+						s.whitespace = make(specialBuckets)
+					}
+					s.whitespace[first] = append(s.whitespace[first], text)
 				}
 			}
 		}
@@ -420,7 +427,7 @@ func (t *BPETokenizer) lookupSpecialID(text string) (int, bool) {
 // marker as plain text. When the two are mixed, render the template with this method and
 // encode message bodies with Encode.
 func (t *BPETokenizer) EncodeSpecial(text string) []int {
-	return encodeSpecial(&t.specials, text, t.Encode)
+	return encodeSpecial(&t.specials, text, t.encodeText)
 }
 
 // ContainsSpecialToken reports whether text contains a marker that this
@@ -441,24 +448,7 @@ func (t *BPETokenizer) ContainsControlToken(text string) bool {
 //
 // An explicit registration marks the piece as a control even if the GGUF classified
 // it as user-defined whitespace. Register tokens during setup, before concurrent encoding.
-func (s *SPM) AddSpecialTokens(specials map[string]int) { s.addSpecialTokens(specials, nil) }
-
-func (s *SPM) addSpecialTokens(specials map[string]int, userDefined map[string]bool) {
-	s.specials.add(specials, userDefined)
-	// Preserve the existing longest-first order. Literal whitespace pieces
-	// are matched before a SentencePiece space is escaped to U+2581.
-	s.whitespace = nil
-	for first, bucket := range s.specials.byFirst {
-		for _, piece := range bucket {
-			if s.specials.userDefined[piece] && strings.TrimSpace(piece) == "" {
-				if s.whitespace == nil {
-					s.whitespace = make(specialBuckets)
-				}
-				s.whitespace[first] = append(s.whitespace[first], piece)
-			}
-		}
-	}
-}
+func (s *SPM) AddSpecialTokens(specials map[string]int) { s.specials.add(specials, nil) }
 
 func (s *SPM) lookupSpecialID(text string) (int, bool) {
 	id, ok := s.id[text]

@@ -28,8 +28,7 @@ type SPM struct {
 	dummy  bool           // prepend a ▁ (add_dummy_prefix)
 	byteID [256]int       // id of the <0xNN> byte piece, −1 when absent
 
-	specials   specialSet
-	whitespace specialBuckets // GGUF USER_DEFINED whitespace is ordinary input
+	specials specialSet
 }
 
 // SPMOption configures an SPM tokenizer (functional-options idiom, §C12).
@@ -106,7 +105,7 @@ func NewSPM(vocab []UnigramPiece, opts ...SPMOption) (*SPM, error) {
 // [ContainsSpaceMeta] detects that input; SentencePiece specifies no escape for it and
 // neither does GoAI (see [ContainsSpaceMeta] for why inventing one would be worse).
 func (s *SPM) Encode(text string) []int {
-	return s.specials.encodeWith(text, s.whitespace, s.encodeText)
+	return s.specials.encodeWith(text, s.specials.whitespace, s.encodeText)
 }
 
 func (s *SPM) encodeText(text string) []int {
@@ -432,6 +431,6 @@ func SPMFromGGUF(meta map[string]any) (*SPM, error) {
 	for i, p := range vocab {
 		texts[i] = p.Piece
 	}
-	s.addSpecialTokens(ggufSpecials(meta, texts))
+	s.specials.add(ggufSpecials(meta, texts))
 	return s, nil
 }
