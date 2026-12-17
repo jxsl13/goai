@@ -27,7 +27,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 	}
 	d, s := b.model, b.active[0]
 	rows, pos := len(window), s.length
-	if rows < 2 || rows > servingDraftTokens+1 || rows > d.maxLen-pos {
+	if rows < 2 || rows > batchedLookupRows || rows > d.maxLen-pos {
 		return nil, fmt.Errorf("nlp/gpu: invalid Metal speculative window length %d", rows)
 	}
 	for _, token := range window {
@@ -59,7 +59,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 			return nil, err
 		}
 	} else {
-		var states [2 * (servingDraftTokens + 1)]uint32
+		var states [2 * batchedLookupRows]uint32
 		base := uint32(s.slot * d.maxLen * d.kvDim)
 		for i := range window {
 			states[2*i], states[2*i+1] = base, uint32(pos+i)
@@ -69,7 +69,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 		}
 	}
 
-	var indices [servingDraftTokens + 1]int32
+	var indices [batchedLookupRows]int32
 	if err := batchArgmax(logits, d.v, indices[:rows]); err != nil {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 	var snapshots [batchedLookupRows]int
 	count := 0
 	for i, window := range windows {
-		if len(window) == 0 || len(window) > servingDraftTokens+1 || len(window) > d.maxLen-b.active[i].length ||
+		if len(window) == 0 || len(window) > d.maxLen-b.active[i].length ||
 			len(window) > batchedLookupRows-batch.rows {
 			return nil, fmt.Errorf("nlp/gpu: invalid grouped Metal speculative window at row %d", i)
 		}

@@ -191,3 +191,42 @@ func TestMetalGroupedLookupRestoresOnlyRejectedSlots(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalLookupFullWindow(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	for _, arch := range []string{"llama", "qwen35"} {
+		for _, pool := range []int{0, 256} {
+			t.Run(fmt.Sprintf("%s-pool-%d", arch, pool), func(t *testing.T) {
+				raw := batchPrefixFixture(t, arch, 128)
+				dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(pool))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer dec.Close()
+				b := dec.(*batchedMetalDecoder)
+				a, ref := b.NewSequence(), b.NewSequence()
+				defer a.Release()
+				defer ref.Release()
+				if _, err := b.Prefill([]gpudecode.BatchSequence{a, ref}, [][]int32{{1, 2, 3}, {1, 2, 3}}); err != nil {
+					t.Fatal(err)
+				}
+				next, err := b.Decode([]gpudecode.BatchSequence{ref}, []int32{4})
+				if err != nil {
+					t.Fatal(err)
+				}
+				window := make([]int, batchedLookupRows)
+				window[0], window[1] = 4, (int(next[0])+1)%b.model.v
+				got, err := b.verifyLookup(a, window)
+				if err != nil || len(got) != 1 || got[0] != int(next[0]) || a.Len() != ref.Len() {
+					t.Fatalf("wide rejected draft: %v %v", got, err)
+				}
+				follow, err := b.Decode([]gpudecode.BatchSequence{a, ref}, []int32{5, 5})
+				if err != nil || follow[0] != follow[1] {
+					t.Fatalf("after rollback: %v %v", follow, err)
+				}
+			})
+		}
+	}
+}

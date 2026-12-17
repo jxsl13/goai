@@ -49,6 +49,8 @@ type BatchSchedulerConfig struct {
 	Speculative SpeculativeMode
 	// LookupLimit pauses adaptive lookup at this many active requests. Zero uses 16.
 	LookupLimit int
+	// Ngram selects fixed-length matching for SpeculativePromptLookup.
+	Ngram NgramLookup
 	// Draft is the draft model of SpeculativeDraft. Drafts are verified for
 	// a lone greedy request; concurrent requests decode one token per step.
 	Draft *DraftModel
@@ -205,6 +207,7 @@ type scheduledBatchRequest struct {
 	promptRemembered    bool
 	reusePrompt         bool
 	lookup              *promptLookupGate
+	ngram               NgramLookup
 	mtp                 bool
 	logprobs            int
 	logitBias           map[int]float32
@@ -236,6 +239,9 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
 	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
+	}
+	if n := cfg.Ngram; n != (NgramLookup{}) && (cfg.Speculative != SpeculativePromptLookup || n.Size < 1 || n.Size > 1024 || n.Draft < 1 || n.Draft > 1024 || n.MinHits < 1) {
+		return nil, fmt.Errorf("nlp/gpu: invalid fixed n-gram lookup configuration")
 	}
 	if cfg.PromptCacheBytes < -1 {
 		return nil, fmt.Errorf("nlp/gpu: invalid prompt cache size")
@@ -346,6 +352,10 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	drafts := s.draft != nil && eligible
 	if lookup || drafts {
 		capacity = servingDraftTokens + 1
+		if lookup && s.cfg.Ngram.Draft > servingDraftTokens {
+			// Reserve room for the sampled token after an accepted draft.
+			capacity = min(batchedLookupRows, s.cfg.Ngram.Draft+1)
+		}
 	} else if mtp {
 		capacity = 4
 	}
@@ -386,6 +396,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	}
 	if lookup {
 		st.lookup = new(promptLookupGate)
+		st.ngram = s.cfg.Ngram
 	}
 	s.waiting = append(s.waiting, st)
 	s.signal()

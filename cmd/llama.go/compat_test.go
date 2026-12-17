@@ -35,14 +35,14 @@ type llamaServerOption struct {
 
 var helpName = regexp.MustCompile(`^-{1,2}[A-Za-z0-9][\w.-]*`)
 
-// readLlamaServerHelp parses testdata/llama-server-b13407-help.txt, the
-// output of `llama-server --help` from llama.cpp b13407. An option line starts
+// readLlamaServerHelp parses testdata/llama-server-b13417-help.txt, the
+// output of `llama-server --help` from llama.cpp b13417. An option line starts
 // with "-"; its spellings are separated by commas, and a placeholder after a
 // single space (not two, which start the description) means the option takes
 // a value.
 func readLlamaServerHelp(t *testing.T) []llamaServerOption {
 	t.Helper()
-	f, err := os.Open("testdata/llama-server-b13407-help.txt")
+	f, err := os.Open("testdata/llama-server-b13417-help.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestLlamaServerFlagsClassified(t *testing.T) {
 	for _, c := range llamaServerCompat {
 		for _, name := range c.names {
 			if !known[name] {
-				t.Errorf("llamaServerCompat lists --%s, which llama-server b13407 does not have", name)
+				t.Errorf("llamaServerCompat lists --%s, which llama-server b13417 does not have", name)
 			}
 		}
 		if c.reason == "" || (c.action == compatDefault) != (len(c.accept) > 0) {
@@ -503,5 +503,44 @@ func TestWarmupFlags(t *testing.T) {
 		if err != nil || cfg.warmup != tc.want || cfg.userSet["warmup"] != (len(tc.args) > 0) || cfg.userSet["no-warmup"] {
 			t.Errorf("%v: warmup=%t provided=%v err=%v", tc.args, cfg.warmup, cfg.userSet, err)
 		}
+	}
+}
+
+func TestSimpleNgramOptions(t *testing.T) {
+	parse := func(args ...string) (settings, error) {
+		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment)
+	}
+	for _, tc := range []struct {
+		args []string
+		want gpu.NgramLookup
+	}{
+		{[]string{"--spec-type", "ngram-simple"}, gpu.NgramLookup{Size: 12, Draft: 48, MinHits: 1}},
+		{[]string{"--spec-type=ngram-simple", "--spec-ngram-simple-size-n", "4", "--spec-ngram-simple-size-m", "8", "--spec-ngram-simple-min-hits", "2"}, gpu.NgramLookup{Size: 4, Draft: 8, MinHits: 2}},
+		{[]string{"--spec-type", "ngram-simple", "--spec-ngram-simple-size-n", "1", "--spec-ngram-simple-size-m", "1024"}, gpu.NgramLookup{Size: 1, Draft: 1024, MinHits: 1}},
+		{[]string{"--spec-type", "ngram-mod"}, gpu.NgramLookup{}},
+		{[]string{"--speculative", "prompt-lookup"}, gpu.NgramLookup{}},
+	} {
+		cfg, err := parse(tc.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := Plan{Speculation: cfg.speculative}
+		if got := plannedSchedulerConfig(cfg, plan); got.Ngram != tc.want || got.Speculative != gpu.SpeculativePromptLookup {
+			t.Errorf("%v: got %+v, want %+v", tc.args, got.Ngram, tc.want)
+		}
+	}
+	for _, flag := range []string{"--spec-ngram-simple-size-n", "--spec-ngram-simple-size-m", "--spec-ngram-simple-min-hits"} {
+		for _, value := range []string{"-1", "0", "1025"} {
+			if value == "1025" && strings.HasSuffix(flag, "hits") {
+				continue
+			}
+			if _, err := parse(flag, value); err == nil || !strings.Contains(err.Error(), flag) {
+				t.Errorf("%s %s: %v", flag, value, err)
+			}
+		}
+	}
+	cfg, err := parse("--spec-ngram-simple-size-n", "4")
+	if err != nil || cfg.ngram != (gpu.NgramLookup{}) || !strings.Contains(strings.Join(cfg.compatNotes, " "), "no effect") {
+		t.Fatalf("unused options: %v %v", cfg.compatNotes, err)
 	}
 }

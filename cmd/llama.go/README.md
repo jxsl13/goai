@@ -182,6 +182,21 @@ assistant opener.
 
 The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Calibration compares ordinary and adaptive decoding at 1, 4, 8, 16 and 32 streams when the time, row and KV budgets permit. Lookup pauses at the first slower or mismatched width with proposals. With no such result, a measured win at 16 or 32 streams keeps lookup enabled through that width. The fallback pauses lookup at sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 
+With `--spec-type ngram-simple`, the scheduler looks for the most recent
+earlier match of a fixed suffix. Set `--spec-ngram-simple-size-n` for the
+suffix length (default 12) and `--spec-ngram-simple-size-m` for the maximum
+continuation (default 48). Both take 1 through 1024. The history must
+contain more than N + M + 1 tokens before the latest sample, and the
+match must have at least N tokens available to copy. M below N disables
+proposals. At most 47 draft tokens fit beside the sampled token in a
+48-row verification batch. Concurrent requests share those rows.
+
+`--spec-ngram-simple-min-hits` requires a positive count of earlier
+matches (default 1). GoAI enforces this threshold. llama-server b13417
+parses the option but its simple matcher only uses N and M.
+If a list of n-gram modes contains `ngram-simple`, GoAI uses the simple
+matcher. Other n-gram modes use the native variable-length lookup.
+
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
 
 Use `--spec-type draft-simple -md FILE` or
@@ -371,7 +386,7 @@ the completion routes. To print the plan as JSON and exit, run
 ## llama-server command lines
 
 llama.go recognizes the option spellings and argument counts in the
-`llama-server` b13407 help output. Each option falls into one of four
+`llama-server` b13417 help output. Each option falls into one of four
 groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
@@ -407,7 +422,7 @@ sampling chain.
 `--repeat-last-n` defaults to 64. Zero disables repetition, frequency and
 presence penalties. A chat or completion request can set `repeat_last_n`
 to override the window, including re-enabling penalties. Negative windows
-are rejected as in b13407. For the entire history, use the context size. Use `--repeat-penalty 1`.
+are rejected as in b13417. For the entire history, use the context size. Use `--repeat-penalty 1`.
 `--dry-penalty-last-n 0` turns DRY off, as in llama-server.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.

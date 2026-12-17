@@ -6593,3 +6593,32 @@ projection hashes matched the parent at the same width. Changing from
 test zeros the two full tiles at the original width and checks the
 tail exactly, alongside the float64 reference checks. The measured
 17-stream rate still falls short of the 16-stream rate.
+
+### Explicit ngram-simple lookup on M2 Pro (#1877)
+
+Compare `1f3558ed0` and the revised server built with Go 1.27.5 with
+llama-server b13417 (`da7482f88`, macOS arm64). Use the 114-token
+TinyLlama Q4_K_M code-copy prompt above, 64 greedy streamed outputs,
+four slots, 8192 unified context tokens, and prompt caching disabled.
+Set `--spec-type ngram-simple` on both servers. Disable calibration on
+GoAI. Use full offload, flash attention and a 2048-token per-slot
+cap on llama-server. Run one warmup and five timed bursts at each
+client count per process. Run the parent, revised, llama-server,
+llama-server with N=4 and M=8, and revised with N=4 and M=8, then
+reverse the order after the high-threshold control.
+
+| Server | Suffix N | Draft M | 1 client, tok/s | 4 clients, tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| Parent, native lookup | variable | 24 | 377.92 | 515.73 |
+| Revised | 12 | 48 | 410.76 | 520.56 |
+| llama-server | 12 | 48 | 456.67 | 671.28 |
+| Revised | 4 | 8 | 374.04 | 496.39 |
+| llama-server | 4 | 8 | 343.95 | 455.72 |
+
+Values are median aggregate output tokens/s across ten bursts.
+With N=4 and M=8, raising the GoAI hit count to 99 prevented drafting
+and yielded 150.83 and 309.88 tokens/s over five bursts. All 275
+timed responses matched. The revised server wins at the smaller
+explicit sizes. The default comparison still favors llama-server.
+GoAI reserves one of the 48 verification rows for the sampled token,
+so it can verify at most 47 guesses at once.
