@@ -141,3 +141,114 @@ func TestCPUFullContextScoresFinalInput(t *testing.T) {
 		}
 	}
 }
+
+func TestCPUQ8KSelection(t *testing.T) {
+	const vocab = 64
+	base, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: vocab, Ctx: 8, Dim: 256, Heads: 4, KVHeads: 2, Layers: 1, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(base)
+	formats := make(map[string]gguf.QuantType)
+	for name, value := range tensors {
+		if value.Ndim() == 2 {
+			formats[name] = gguf.Q4_K
+		}
+	}
+	var encoded bytes.Buffer
+	if err := gguf.WriteQuantized(&encoded, &gguf.File{Metadata: meta, Tensors: tensors}, formats); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	r := report{config: config{
+		Backend: string(backend.CPUQ8K), Mode: "step", Reference: dir,
+		Model: filepath.Join(dir, "model.gguf"), Inputs: filepath.Join(dir, "prompts.json"),
+		policy: policy{MinCosine: .999999, MaxTV: 1e-6},
+	}}
+	if err := os.WriteFile(r.Model, encoded.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.Inputs, []byte("[[3,7]]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte(`{"inputs":[[3,7]],"vocab":64,"microbatch":1}`)
+	if err := os.WriteFile(filepath.Join(dir, "reference.json"), manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	q8, ok := backend.Get(backend.CPUQ8K)
+	if !ok {
+		if err := r.compare(); err == nil || !strings.Contains(err.Error(), "not registered") {
+			t.Fatalf("missing backend: %v", err)
+		}
+		return
+	}
+	raw, err := gguf.OpenRawModel(r.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	m, err := nlp.QuantModelFromGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	dense := m.(*nlp.QuantLlama)
+	cache := dense.NewCache()
+	ctx := backend.NewContext().WithBackend(q8)
+	var rows bytes.Buffer
+	for i, token := range []int{3, 7} {
+		out, err := dense.DecodeStep(ctx, cache, token, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := binary.Write(&rows, binary.LittleEndian, out.Storage().F32()[out.Offset():][:vocab]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "case-0.f32"), rows.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := backend.Default().Name()
+	if err := r.compare(); err != nil {
+		t.Fatal(err)
+	}
+	if r.ReferenceDetails == nil || r.ReferenceDetails.Microbatch != 1 {
+		t.Fatalf("missing reference microbatch: %+v", r.ReferenceDetails)
+	}
+	if r.DefaultBackend != backend.CPUQ8K || backend.Default().Name() != before || len(r.Traces) != 1 {
+		t.Fatalf("unexpected backend selection %+v", r)
+	}
+	tr := r.Traces[0]
+	if tr.Error != "" || len(tr.Rows) != 2 || tr.FirstOutOfTolerance != nil {
+		t.Fatalf("explicit Q8_K trace: %+v", tr)
+	}
+}
+
+func TestRequireTop(t *testing.T) {
+	c := newCheck(t, []float32{1, 0.99}, 2)
+	if err := verify(c, 0, []float32{0.99, 1}); err != nil {
+		t.Fatal(err)
+	}
+	c.t.ExpectedRows = 1
+	r := report{Traces: []*trace{c.t}}
+	if !r.passes() || c.t.FirstOutOfTolerance != nil {
+		t.Fatal("near tie failed the distribution check")
+	}
+	r.RequireTop = true
+	if r.passes() {
+		t.Fatal("strict comparison ignored a changed winner")
+	}
+	c.t.FirstTopMismatch = nil
+	if !r.passes() {
+		t.Fatal("matching row failed strict comparison")
+	}
+	c.t.FirstOutOfTolerance = new(0)
+	if r.passes() {
+		t.Fatal("matching winner hid distribution drift")
+	}
+	c.t.FirstOutOfTolerance = nil
+	c.t.ExpectedRows = 2
+	if r.passes() {
+		t.Fatal("accepted a missing row")
+	}
+}

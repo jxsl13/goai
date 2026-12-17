@@ -20,8 +20,9 @@ import (
 )
 
 type policy struct {
-	MinCosine float64 `json:"min_cosine"`
-	MaxTV     float64 `json:"max_tv"`
+	RequireTop bool    `json:"require_top"`
+	MinCosine  float64 `json:"min_cosine"`
+	MaxTV      float64 `json:"max_tv"`
 }
 
 type batchForwarder interface {
@@ -62,6 +63,7 @@ type trace struct {
 }
 
 type referenceDetails struct {
+	Microbatch         int     `json:"microbatch,omitempty"`
 	Context            int     `json:"context,omitempty"`
 	Model              string  `json:"model"`
 	Inputs             [][]int `json:"inputs"`
@@ -93,20 +95,18 @@ func main() {
 	flag.StringVar(&c.Reference, "reference", "", "directory of case-N.f32 raw llama.cpp output files")
 	flag.StringVar(&c.ReferenceLabel, "reference-label", "", "reference build/backend description for provenance")
 	flag.IntVar(&c.Context, "context", 0, "effective reference context; new reference manifests supply it automatically")
-	flag.StringVar(&c.Backend, "backend", string(backend.CPU), "goai backend: cpu or metal")
+	flag.StringVar(&c.Backend, "backend", string(backend.CPU), "goai backend: cpu, cpu-q8k or metal")
 	flag.StringVar(&c.Mode, "mode", "all", "trace to compare: all, step, prefill, last, or forward")
 	flag.StringVar(&dest, "report", "", "write JSON report to this path (default stdout)")
 	flag.Float64Var(&c.MinCosine, "min-cos", 0.995, "minimum acceptable per-row cosine")
 	flag.Float64Var(&c.MaxTV, "max-tv", 0.10, "maximum acceptable per-row total variation distance")
+	flag.BoolVar(&c.RequireTop, "require-top", false, "also require the same highest-scoring token on every row")
 	flag.Parse()
 	r := report{config: c}
 	if err := r.compare(); err != nil {
 		r.Error = err.Error()
 	}
-	r.Passed = r.Error == "" && len(r.Traces) != 0
-	for _, t := range r.Traces {
-		r.Passed = r.Passed && t.Error == "" && len(t.Rows) == t.ExpectedRows && t.FirstOutOfTolerance == nil
-	}
+	r.Passed = r.passes()
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err == nil {
 		data = append(data, '\n')
@@ -125,9 +125,23 @@ func main() {
 	}
 }
 
+func (r *report) passes() bool {
+	if r.Error != "" || len(r.Traces) == 0 {
+		return false
+	}
+	for _, t := range r.Traces {
+		if t.Error != "" || len(t.Rows) != t.ExpectedRows || t.FirstOutOfTolerance != nil ||
+			r.RequireTop && t.FirstTopMismatch != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *report) compare() error {
-	if r.Model == "" || r.Inputs == "" || r.Reference == "" || (backend.Name(r.Backend) != backend.CPU && backend.Name(r.Backend) != backend.Metal) {
-		return errors.New("provide -model, -inputs, -reference, and a cpu or metal backend")
+	name := backend.Name(r.Backend)
+	if r.Model == "" || r.Inputs == "" || r.Reference == "" || (name != backend.CPU && name != backend.CPUQ8K && name != backend.Metal) {
+		return errors.New("provide -model, -inputs, -reference, and a cpu, cpu-q8k or metal backend")
 	}
 	if r.Context < 0 {
 		return errors.New("context must be nonnegative")
@@ -193,14 +207,20 @@ func (r *report) compare() error {
 		return fmt.Errorf("context %d does not fit %d prompt tokens", contextLimit, longest)
 	}
 	r.RegisteredBackends = backend.Available()
-	if backend.Name(r.Backend) == backend.CPU {
-		backend.SetPreference(backend.CPU)
+	var cpu backend.Backend
+	if name != backend.Metal {
+		var ok bool
+		cpu, ok = backend.Get(name)
+		if !ok {
+			return fmt.Errorf("requested backend %q is not registered", name)
+		}
+		defer backend.SetPreference(backend.Preference()...)
+		backend.SetPreference(name)
 	}
 	r.DefaultBackend = backend.Default().Name()
 	var d *gpu.Decoder
 	var m nlp.QuantModel
-	var cpu backend.Backend
-	if backend.Name(r.Backend) == backend.Metal {
+	if name == backend.Metal {
 		d, err = gpu.NewMetalFromGGUF(raw, max(contextLimit, longest))
 		if err != nil {
 			return err
@@ -208,11 +228,6 @@ func (r *report) compare() error {
 		defer d.Release()
 		r.DecoderContext = d.Ctx()
 	} else {
-		var ok bool
-		cpu, ok = backend.Get(backend.CPU)
-		if !ok {
-			return errors.New("CPU backend unavailable")
-		}
 		m, err = nlp.QuantModelFromGGUF(raw)
 		if err != nil {
 			return err
