@@ -335,7 +335,12 @@ the completion routes. To print the plan as JSON and exit, run
   an absolute per-stream rate.
 - `--fit on|off` controls fitting for automatic context selection.
   `--fit-target` sets the unused memory margin in MiB, and `--fit-ctx` sets
-  a minimum automatic context in tokens. `--kv-type q8` stores the shared
+  a minimum automatic context in tokens. Fit settings have separate
+  calibration entries because they can change the number of slots that
+  fit during a probe. Removing a large minimum context lets the next
+  start measure wider batches. An explicit `--fit-target 0` removes the
+  automatic safety margin.
+- `--kv-type q8` stores the shared
   KV pool as signed bytes with one binary16 scale per 32 channels, so the
   same memory holds about 1.88 times as many tokens as binary16. Dense
   models and Qwen3.5 support `--parallel` and the in-memory prompt cache.

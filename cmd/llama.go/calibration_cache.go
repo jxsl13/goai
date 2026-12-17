@@ -23,6 +23,12 @@ import (
 const calibrationVersion = 1
 
 type calibrationKey struct {
+	// Fit constraints determine which widths the probe can measure.
+	// An explicit zero margin differs from the automatic host reserve.
+	FitOff       bool   `json:",omitempty"`
+	FitContext   int    `json:",omitempty"`
+	FitTargetMiB *int64 `json:",omitempty"`
+
 	// A shorter probe can leave wider decode points unmeasured, limiting
 	// admission even when a later launch has time for the full grid.
 	Budget                                         time.Duration
@@ -43,6 +49,7 @@ type calibrationKey struct {
 
 func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host, cfg settings) (calibrationKey, error) {
 	key := calibrationKey{
+		FitOff: cfg.planning.fitOff, FitContext: cfg.planning.fitContext,
 		Budget: cfg.planning.calibrateBudget, TokenBudget: cfg.explicitTokenBudget(), Speculation: cfg.speculative,
 		VisionBytes: cfg.planning.vision.fixed, Version: calibrationVersion, BatchLayout: cfg.batchLayout,
 		GPUName: host.GPUName, GPUCores: host.GPUCores, OSVersion: host.OSVersion,
@@ -50,6 +57,9 @@ func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host,
 		Parallel: cfg.parallel, Context: cfg.totalContext, SlotContext: cfg.slotContext,
 		PoolBytes: cfg.kvPoolBytes, LoadMode: int(cfg.loadMode),
 		Profile: cfg.planning.profile, MinStreamTPS: cfg.planning.minStreamTPS,
+	}
+	if cfg.userSet["fit-target"] {
+		key.FitTargetMiB = new(cfg.planning.fitMarginMiB)
 	}
 	// The checkpoint fingerprint only covers the original file. Include
 	// overrides before either the local or verified-download cache lookup.

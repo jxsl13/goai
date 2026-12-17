@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,18 @@ func TestCalibrationCacheKeyUsesEffectiveSettings(t *testing.T) {
 		return file
 	}
 	normal := cachePath()
+	if normal != cachePath("--fit", "on") || normal != cachePath("--fit-ctx", "0") {
+		t.Fatal("explicit fit defaults changed calibration identity")
+	}
+	fitKeys := []string{normal, cachePath("--fit", "off"), cachePath("--fit-ctx", "32768"),
+		cachePath("--fit-target", "0"), cachePath("--fit-target", "2048")}
+	slices.Sort(fitKeys)
+	if len(slices.Compact(fitKeys)) != len(fitKeys) {
+		t.Fatal("different memory fit settings shared a calibration key")
+	}
+	if cachePath("-fitt", "2048", "-fitc", "8192") != cachePath("--fit-target", "2048", "--fit-ctx", "8192") {
+		t.Fatal("fit aliases changed calibration identity")
+	}
 	off := cachePath("--speculative", "off")
 	if normal == off || normal != cachePath("--speculative", "auto") || off != cachePath("--spec-type", "none") {
 		t.Fatal("automatic and fixed speculation must use distinct keys, including aliases")

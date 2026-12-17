@@ -5784,3 +5784,41 @@ run reached 204.62 tokens/s with 63 matching texts. Revised fixed
 64 reached 246.46 tokens/s at 236.03 ms and matched 57 parent
 texts. Fresh automatic throughput retained 82.8% of fixed 64.
 This leaves the 95% target open.
+
+### Switching memory fit settings on 2026-12-17
+
+Compare parent `914c864a7` with the fit-key change on the 19-core M2 Pro,
+Go 1.27.5, Transformers 5.27.1, Qwen3.5-9B-Q4_K_M.gguf (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use separate empty cache directories and `--no-kv-unified`. Run
+`--calibrate only --fit-ctx 32768`, then repeat twice without the
+minimum. Both builds initially measured eight slots in 14.63 s.
+The parent reused eight slots twice. The revised server measured
+16 in 18.86 s, then reused 16. Restoring the minimum with `-fitc`
+and removing it again retrieved eight and 16 from cache respectively.
+A clean parent start without the minimum also measured 16 in 18.90 s.
+The change prevents a stale limit after switching settings. It adds
+one cold probe for each distinct configuration.
+
+Replay the short trace above at client cap 16 with 64 requests.
+Use the cached automatic plans after removing the minimum. Compare
+with llama-server b13412 (`4fd791031`), the latest published macOS
+arm64 build at measurement time, using `-ngl all --parallel 16
+--ctx-size 8192 --no-kv-unified --flash-attn on --reasoning off`.
+All requests fit within its 512 tokens per slot. GoAI selected context
+from live memory. These runs compare serving configurations with
+different cache capacities.
+
+| Server | Slots | Context/slot | Output tok/s | Median stream ITL (ms) | p99 ITL (ms) | Median TTFT (s) | Texts matching parent |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parent | 8 | 39585 | 142.08 | 49.92 | 145.98 | 43.82 | 64/64 |
+| Revised | 16 | 18731 | 180.81 | 74.72 | 132.26 | 26.35 | 62/64 |
+| llama-server | 16 | 512 | 103.96 | 125.99 | 130.58 | 46.21 | 12/64 |
+
+All requests returned 256 tokens. Throughput rose 27.3% over the
+matched parent with a higher median interval between tokens. These
+are single runs with different generated texts. In an earlier pair,
+available memory differed enough to start the parent at four slots
+and the revised build at eight. The resulting 77.07 and 180.84 tok/s
+are excluded from the matched comparison. This test leaves the
+unrestricted 64-client target open.
