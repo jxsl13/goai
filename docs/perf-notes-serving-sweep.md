@@ -930,3 +930,27 @@ also reused 0/128/128 with idle caching off. With prompt caching
 disabled GoAI reused zero. All 192 responses including controls and
 warmups matched their corresponding texts. The revised server was
 still slower over the full triple than llama-server.
+
+### Evaluating DRY penalties once per candidate (#1877)
+
+On top of the linear suffix scan in `55f2b6035`, choose the strongest
+match length for each candidate before evaluating the power. A base
+below one favors shorter matches. Round the penalty to float64 before
+subtraction to preserve the same result on ARM64 with fused arithmetic.
+
+On M2 Pro with Go 1.27.5 and CGO disabled, run the linear arm of
+`BenchmarkDRYLongHistory` for 300 ms per case and three repetitions
+per process. Run parent, revised, revised, parent. Median time per
+16,384-token history in microseconds follows.
+
+| Input | Parent | Revised |
+| --- | ---: | ---: |
+| Constant | 1029.29 | 133.87 |
+| Period 16 | 111.23 | 61.03 |
+| Period 16 with a breaker | 61.35 | 60.94 |
+| Mixed | 38.01 | 38.24 |
+
+These timings include clearing 32,000 logits and exclude model
+inference. Mixed histories saw no material benefit. The direct
+suffix oracle matched bit for bit across 600 generated cases,
+including overlapping matches, breakers and invalid candidate IDs.
