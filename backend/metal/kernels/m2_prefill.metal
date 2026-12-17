@@ -453,6 +453,16 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));
         float dmin = sixBit ? 0 : float(*(device const half *)(block + 2));
+        // A trailing dot product leaves less room for scalar loads.
+        // Unpack the eight Q4_K scales and minima four bands at a time.
+        uint2 scales, minima;
+        if (!sixBit && tailFirst) {
+            device const uint *header = (device const uint *)block;
+            uint lo = header[1], minLo = header[2], nibbles = header[3];
+            // Bands 4–7 take the top two bits of bands 0–3 and a nibble.
+            scales = uint2(lo & 0x3f3f3f3f, ((lo >> 2) & 0x30303030) | (nibbles & 0x0f0f0f0f));
+            minima = uint2(minLo & 0x3f3f3f3f, ((minLo >> 2) & 0x30303030) | ((nibbles >> 4) & 0x0f0f0f0f));
+        }
         ushort highBits[4];
         #pragma clang loop unroll(full)
         for (ushort bandPair = 0; bandPair < 4; bandPair++) {
@@ -475,7 +485,13 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
             #pragma clang loop unroll(full)
             for (ushort nibble = 0; nibble < 2; nibble++) {
                 ushort band = 2 * bandPair + nibble;
-                float2 params = sixBit ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
+                float2 params = float2(0);
+                if (!sixBit && tailFirst) {
+                    params = float2(d * as_type<uchar4>(scales[band / 4])[band % 4],
+                                    dmin * as_type<uchar4>(minima[band / 4])[band % 4]);
+                } else if (!sixBit) {
+                    params = q4_scale_min(block + 4, band, d, dmin);
+                }
                 // Keep both high nibbles in place. Scaling the band once
                 // by 2^-4 saves a shift for each of its four word pairs.
                 if (!sixBit && nibble) params.x *= 0.0625f;

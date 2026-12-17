@@ -504,6 +504,12 @@ func TestMappedQuantBytePairs(t *testing.T) {
 		}
 		checkQuantBytePairs(t, gguf.Q4_K, raw, n, k)
 	})
+	t.Run("Q4_K_two_row_tail", func(t *testing.T) {
+		// At 18 rows the two-row tail needs at least 4096 inputs and
+		// 1024 outputs. Leave a ragged output group as well.
+		const k, n = 4096, 1025
+		checkQuantBytePairs(t, gguf.Q4_K, syntheticQ4K(n, k), n, k)
+	})
 	t.Run("Q5_K", func(t *testing.T) {
 		// Select the one-SIMD-group Q5_K projection and its compact packer.
 		const k, n = 4096, 4096
