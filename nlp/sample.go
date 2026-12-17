@@ -432,7 +432,7 @@ func WithDRYAllowedLength(n int) SamplerOption { return func(s *Sampler) { s.DRY
 // range only catches local loops and is cheaper; large range catches long-range repetition at
 // higher cost. SPECIAL VALUE: 0 = scan the ENTIRE history.
 //
-// The default is 0 for the whole history. The llama.go server maps
+// The default is 0 for the whole history. The gollama server maps
 // --dry-penalty-last-n -1 to this setting.
 func WithDRYRange(n int) SamplerOption { return func(s *Sampler) { s.DRYRange = n } }
 
