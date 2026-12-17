@@ -401,6 +401,11 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 // Crossing a token tile boundary for just the sampling row can cost
 // as much as a separate decode. A draft can reuse the combined pass.
 func (b *batchedMetalDecoder) predictPrompt(rows int, drafting bool) bool {
+	// Include the sample when it fits in the same direct matrix tile.
+	// At 128 rows narrow KV projections switch to expanded weights.
+	if b.denseTile > 0 && !b.cacheWeights && !drafting && rows < 2*b.denseTile && rows%8 != 1 {
+		return true
+	}
 	if rows > b.shortPrefillTile || rows == 33 && !drafting {
 		return false
 	}
