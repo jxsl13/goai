@@ -6,6 +6,9 @@ import (
 	"io"
 	"testing"
 	"time"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/nlp"
 )
 
 func ExampleAdmissionState() {
@@ -185,5 +188,60 @@ func TestBatchSchedulerObservesOrdinaryDecodePositions(t *testing.T) {
 	case extra := <-observed:
 		t.Fatalf("prompt evaluation generated a decode sample: %+v", extra)
 	default:
+	}
+}
+
+type timingDecoder struct {
+	schedulerTestDecoder
+	result *timingLogits
+}
+
+func (d *timingDecoder) Logits(_ []gpudecode.BatchSequence, _ []int32) (gpudecode.BatchLogits, error) {
+	return d.result, nil
+}
+
+type timingLogits struct {
+	gpudecode.BatchLogits
+	freed bool
+	err   error
+}
+
+func (*timingLogits) Rows() int { return 1 }
+func (*timingLogits) Cols() int { return 2 }
+func (l *timingLogits) DownloadF32(dst []float32) error {
+	dst[1] = 1
+	return l.err
+}
+func (l *timingLogits) Free() { l.freed = true }
+
+func TestBatchSampledDecodeTiming(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		result := &timingLogits{}
+		if fail {
+			result.err = io.ErrUnexpectedEOF
+		}
+		dec := &timingDecoder{result: result}
+		r := &scheduledBatchRequest{
+			ctx: t.Context(), history: []int{1, 1, 1}, pos: 2, end: 6,
+			sampler: nlp.NewSampler(1, nlp.WithTopK(1)), logprobs: -1,
+			stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+		}
+		calls := 0
+		b := batchIteration{
+			ready: []*scheduledBatchRequest{r}, seqs: []gpudecode.BatchSequence{nil}, tokens: []int32{1},
+			observeDecode: func(m DecodeTiming) {
+				calls++
+				if !result.freed || len(r.history) != 4 || r.history[3] != 1 {
+					t.Error("measured before sampling completed")
+				}
+				if m.Streams != 1 || m.KVTokens != 2 || m.Step <= 0 {
+					t.Errorf("unexpected timing %+v", m)
+				}
+			},
+		}
+		err := b.execute(dec, nil, true, SpeculativeOff)
+		if err != result.err || !result.freed || (fail && calls != 0) || (!fail && calls != 1) {
+			t.Fatalf("fail=%v: err=%v freed=%v observations=%d", fail, err, result.freed, calls)
+		}
 	}
 }
