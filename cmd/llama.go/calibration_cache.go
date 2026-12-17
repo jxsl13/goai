@@ -238,7 +238,7 @@ func (r calibrationRecord) cacheable() bool {
 }
 func cacheableCalibration(cal *gpu.Calibration) bool {
 	if cal == nil || cal.Provisional || cal.Duration <= 0 || len(cal.Decode) == 0 || len(cal.Decode) > 11 ||
-		len(cal.Prompt) > 4 || len(cal.Speculation) > 4 {
+		len(cal.Prompt) > 5 || len(cal.Speculation) > 5 {
 		return false
 	}
 	anchor := false

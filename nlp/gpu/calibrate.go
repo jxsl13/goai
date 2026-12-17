@@ -56,6 +56,7 @@ type calibrationRun struct {
 	deadline    time.Time
 	reserve     time.Duration
 	tokenBudget int
+	poolPages   int // zero for decoders without a shared KV pool
 	dec         gpudecode.BatchedLlama
 	positioner  gpudecode.Positioner
 	tokens      []int32
@@ -107,11 +108,10 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 	if contextLimit < calibrationSteps {
 		return cal, fmt.Errorf("nlp/gpu: calibration needs at least %d context tokens", calibrationSteps)
 	}
-	poolPages := 0
 	if batch, ok := dec.(*batchedMetalDecoder); ok && batch.paged != nil {
-		poolPages = batch.paged.layout.pages
+		run.poolPages = batch.paged.layout.pages
 	}
-	grid := cfg.grid(contextLimit, poolPages)
+	grid := cfg.grid(contextLimit, run.poolPages)
 	initial.weightNanos = max(initial.weightNanos, float64(time.Millisecond))
 	fit := initial
 	anchor := grid[0]

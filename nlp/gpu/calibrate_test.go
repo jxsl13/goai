@@ -473,3 +473,37 @@ func TestCalibrationPartialSecondTile(t *testing.T) {
 		}
 	}
 }
+
+func TestCalibrationMixedPromptPageBudget(t *testing.T) {
+	for _, tc := range []struct {
+		pages, context, rows, position int
+	}{
+		{1, 32, 0, 0},
+		{2, 64, 32, 31},
+		{8, 256, 224, 31},
+		{9, 256, 256, 31},
+		{16, 256, 256, 255},
+		{24, 256, 256, 511},
+		{25, 256, 256, 512},
+		{0, 256, 256, 512},
+	} {
+		d := &timedPromptDecoder{}
+		run := calibrationRun{ctx: t.Context(), dec: d, positioner: d, poolPages: tc.pages, tokens: []int32{1}, now: func() time.Time { return d.now }, deadline: d.now.Add(time.Minute)}
+		var cal Calibration
+		if err := run.prompts(&cal, d, 2, tc.context, 24*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if len(cal.Prompt) == 0 || cal.Prompt[0].Rows != tc.context || cal.Prompt[0].Prefill <= 0 || d.active != 0 {
+			t.Fatalf("pages=%d: %v active=%d", tc.pages, cal.Prompt, d.active)
+		}
+		var mixed PromptTiming
+		for _, sample := range cal.Prompt {
+			if sample.Mixed > 0 {
+				mixed = sample
+			}
+		}
+		if mixed.Rows != tc.rows || tc.rows > 0 && mixed.Mixed != time.Duration(tc.rows)*time.Millisecond+scriptedCalibrationTime(1, tc.position) {
+			t.Errorf("pages=%d: mixed=%+v, want %d prompt rows at position %d", tc.pages, mixed, tc.rows, tc.position)
+		}
+	}
+}

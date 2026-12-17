@@ -401,3 +401,36 @@ func TestCalibrationTracksSeparateDraft(t *testing.T) {
 		t.Fatal("equivalent capped draft batches changed identity")
 	}
 }
+
+func TestCalibrationCacheFullProbeGrid(t *testing.T) {
+	cal := &gpu.Calibration{Duration: time.Second, Decode: []gpu.DecodeTiming{{Streams: 1, Step: time.Millisecond}}}
+	for _, rows := range []int{256, 512, 1024} {
+		cal.Prompt = append(cal.Prompt, gpu.PromptTiming{Rows: rows, Prefill: time.Second})
+	}
+	for _, rows := range []int{32, 31} {
+		cal.Prompt = append(cal.Prompt, gpu.PromptTiming{Rows: rows, Active: 1, Mixed: time.Millisecond})
+	}
+	for _, width := range []int{1, 4, 8, 16, 32} {
+		cal.Speculation = append(cal.Speculation, gpu.SpeculationTiming{Streams: width, Proposed: 8, Ordinary: 2 * time.Second, Adaptive: time.Second, MatchesOutput: true})
+	}
+	if _, limit := chooseSpeculation(cal, settings{}); limit != 33 {
+		t.Fatalf("32-stream win stopped at %d", limit)
+	}
+	cal.Speculation[4].Proposed = 0
+	if _, limit := chooseSpeculation(cal, settings{}); limit != 17 {
+		t.Fatalf("empty probe extended 16-stream win to %d", limit)
+	}
+	cal.Speculation[4].Proposed = 8
+	cal.Speculation[4].Adaptive = 3 * time.Second
+	path := filepath.Join(t.TempDir(), "probe.json")
+	if err := writeCalibration(path, calibrationRecord{Calibration: cal}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readCalibration(path)
+	if err != nil || got == nil || !reflect.DeepEqual(got.Calibration, cal) {
+		t.Fatalf("round trip: %+v, %v", got, err)
+	}
+	if _, limit := chooseSpeculation(got.Calibration, settings{}); limit != 32 {
+		t.Fatalf("lookup limit %d, want 32", limit)
+	}
+}

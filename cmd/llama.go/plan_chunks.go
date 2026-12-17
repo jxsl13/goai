@@ -90,14 +90,23 @@ func chooseSpeculation(cal *gpu.Calibration, user settings) (gpu.SpeculativeMode
 	if explicit && user.speculative != gpu.SpeculativeAuto {
 		return user.speculative, 0
 	}
-	limit := 0
+	limit, widest := 0, 0
 	if cal != nil {
 		for _, probe := range cal.Speculation {
-			if probe.Streams > 0 && probe.Proposed > 0 && probe.Ordinary > 0 && probe.Adaptive > 0 &&
-				(!probe.MatchesOutput || probe.Adaptive >= probe.Ordinary) && (limit == 0 || probe.Streams < limit) {
+			if probe.Streams < 1 || probe.Proposed < 1 || probe.Ordinary <= 0 || probe.Adaptive <= 0 {
+				continue
+			}
+			if probe.MatchesOutput && probe.Adaptive < probe.Ordinary {
+				widest = max(widest, probe.Streams)
+			} else if limit == 0 || probe.Streams < limit {
 				limit = probe.Streams
 			}
 		}
+	}
+	// The scheduler pauses at 16 by default. Keep a faster verified
+	// width enabled, without extending the result beyond the last probe.
+	if limit == 0 && widest >= 16 {
+		limit = widest + 1
 	}
 	if limit == 1 && !explicit {
 		return gpu.SpeculativeOff, 0

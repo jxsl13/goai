@@ -18,8 +18,19 @@ func (r calibrationRun) speculation(cal *Calibration, cfg CalibrationConfig, fit
 	if count < 2*servingNgramTokens {
 		return nil
 	}
-	for _, width := range [...]int{1, 4, 8, 16} {
-		if width > cfg.Capacity {
+	// These requests do not share prefixes. Each stream needs private
+	// pages through its last input, including all but the last output.
+	// Otherwise the scheduler can serialize a nominally concurrent sample.
+	capacity := cfg.Capacity
+	if r.poolPages > 0 {
+		capacity = min(capacity, r.poolPages/metalKVPages(len(prompt)+count-1))
+	}
+	if r.tokenBudget > 0 {
+		// Leave at least one row for speculative verification.
+		capacity = min(capacity, r.tokenBudget-1)
+	}
+	for _, width := range [...]int{1, 4, 8, 16, 32} {
+		if width > capacity {
 			break
 		}
 		step := fit.StepTime(width, width*(len(prompt)+count))
