@@ -58,17 +58,16 @@ func (b *batchedMetalDecoder) newSequenceForPrefix(tokens []int, limit int, mtp 
 	return b.newSequenceForPrefixLocked(tokens, limit, mtp, nil)
 }
 
-// preferredPromptSlot chooses a slot before checking which KV state can
-// actually be restored. Count the entire input, including the last token
-// that must be replayed for fresh logits. A negative result leaves the
-// choice to the reusable-prefix search. Return the live match so a long
-// winning prefix need not be scanned again.
+// preferredPromptSlot compares the entire input, including the last token
+// replayed for logits. Return the winning live match to avoid scanning it
+// twice. A negative slot leaves selection to the reusable-prefix search.
 func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, key string) (slot, liveMatch int) {
 	if b.slotSimilarity == nil || len(b.slots) < 2 {
 		return -1, -1
 	}
 	threshold := *b.slotSimilarity
 	oldest, best := -1, -1
+	parked, saved := -1, 0
 	for i, seq := range b.slots {
 		if seq != nil {
 			continue
@@ -80,24 +79,34 @@ func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, key string) (slo
 		if threshold == 0 || p.lora != key || len(tokens) == 0 {
 			continue
 		}
-		live := generation.SharedPrefix(tokens, p.live)
-		common := live
-		parked := p.parked.length > live && b.paged != nil && b.paged.matchesParked(p.parked)
-		if parked {
-			common = p.parked.length
+		if n := generation.SharedPrefix(tokens, p.live); n > liveMatch && float32(n)/float32(len(tokens)) > threshold {
+			best, liveMatch = i, n
 		}
-		// A recurrent slot that ran beyond the common prefix cannot
-		// rewind its live state. Prefer a matching parked checkpoint
-		// on a tie, without relaxing the strict similarity threshold.
-		fraction := float32(common) / float32(len(tokens))
-		if fraction > threshold || (parked && best >= 0 && common == liveMatch && liveMatch < len(b.prefixes[best].live)) {
-			best, threshold, liveMatch = i, fraction, live
+		if n := p.parked.length; n > saved && float32(n)/float32(len(tokens)) > threshold &&
+			b.paged != nil && b.paged.matchesParked(p.parked) {
+			parked, saved = i, n
 		}
 	}
-	if best >= 0 {
-		return best, liveMatch
+	if saved > liveMatch {
+		return parked, 0
 	}
-	return oldest, -1
+	if best < 0 {
+		return oldest, -1
+	}
+	// A recurrent state cannot rewind to the end of a matching run.
+	// Fall back to the longest eligible parked boundary unless the slot
+	// can restore an equal or longer private prompt checkpoint.
+	p := &b.prefixes[best]
+	if parked >= 0 && liveMatch < len(p.live) {
+		if len(p.prompt) < saved || !p.matchesPrompt(tokens[:len(tokens)-1]) {
+			return parked, 0
+		}
+	}
+	return best, liveMatch
+}
+
+func (p *metalSlotPrefix) matchesPrompt(prefix []int) bool {
+	return len(p.prompt) <= len(prefix) && slices.Equal(prefix[:len(p.prompt)], p.prompt)
 }
 
 // limit excludes the token a target must replay for logits. A separate
@@ -168,7 +177,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 					}
 				}
 			}
-			if len(p.prompt) > n && (!mtp || p.promptMTP) && generation.SharedPrefix(prefix, p.prompt) == len(p.prompt) {
+			if len(p.prompt) > n && (!mtp || p.promptMTP) && p.matchesPrompt(prefix) {
 				n, checkpoint = len(p.prompt), p.state.b
 			}
 		}

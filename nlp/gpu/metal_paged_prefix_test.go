@@ -590,6 +590,27 @@ func TestAdmissionParkedPrefixConflicts(t *testing.T) {
 		t.Errorf("slot %d displaced a longer match", slot)
 	}
 	b.prefixes[1].live = append(slices.Clone(prompt[:page]), 77)
+	// One more matching token is not useful when the recurrent state
+	// already ran past it. Reuse the earlier complete page instead.
+	longer := append(slices.Clone(prompt), 11)
+	b.prefixes[1].live = append(slices.Clone(prompt), 12)
+	if slot, _ := b.preferredPromptSlot(longer, ""); slot != 2 {
+		t.Errorf("unusable longer history displaced the checkpoint: slot %d", slot)
+	}
+	if !b.canAdmitKV(running, longer, true, nil) {
+		t.Error("admission missed the restorable page behind a longer history")
+	}
+	b.prefixes[1].prompt = prompt
+	if slot, _ := b.preferredPromptSlot(longer, ""); slot != 1 {
+		t.Errorf("ignored the longer saved prompt: slot %d", slot)
+	}
+	b.prefixes[1].prompt = nil
+	b.slotSimilarity = new(float32(page) / float32(len(longer)))
+	if slot, _ := b.preferredPromptSlot(longer, ""); slot != 1 || b.canAdmitKV(running, longer, true, nil) {
+		t.Errorf("fallback ignored strict threshold: slot %d", slot)
+	}
+	b.slotSimilarity = new(float32(.1))
+	b.prefixes[1].live = append(slices.Clone(prompt[:page]), 77)
 	b.prefixes[2].parked.key[0] ^= 1
 	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 1 {
 		t.Errorf("slot %d won with a stale digest", slot)
