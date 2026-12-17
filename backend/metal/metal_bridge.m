@@ -9731,7 +9731,11 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     // quantized blocks in slices up to the 512-row GEMM crossover.
     // Keep the earlier row-major dispatch and batch weight cache intact.
     const int splitLimit = gDeviceIsM2Pro && cacheWeights == MTLProjectionScratch ? 512 : 256;
-    if (allowHalf && !ordinaryCache && M >= 2 && M < splitLimit && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
+    // Between the cooperative cutoff and the expanded GEMM crossover,
+    // narrow key/value projections otherwise run one thread per output.
+    const bool medium = gDeviceIsM2Pro && M > 64 && M < 128;
+    const bool narrowKV = medium && K >= 2048 && N >= 128;
+    if (allowHalf && !ordinaryCache && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14) && K % 256 == 0) {
         // Keep mapped projections on the same accumulation path as active
         // batches grow or shrink across the eight-row tile boundary.
         const bool wideSum = gDeviceIsM2Pro;
@@ -9739,7 +9743,9 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         if (wideSum && M > 32 && M <= 128 &&
             encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, true)) return 0;
         // Round all but the last chunk to whole eight-row tiles.
-        int limit = wideSum && N >= 4096 ? 64 : 32;
+        // An odd number of tiles above 64 rows cannot share a single
+        // pack. Two aligned slices avoid extra pack and projection passes.
+        int limit = wideSum && (N >= 4096 || medium) ? 64 : 32;
         int chunks = (M + limit - 1) / limit;
         bool encoded = true;
         for (int c = 0, row = 0; c < chunks && encoded; c++) {
