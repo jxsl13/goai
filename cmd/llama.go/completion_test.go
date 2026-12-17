@@ -13,7 +13,7 @@ import (
 // against llama-server's help: an option llama-server has must be spelled
 // as llama-server spells it, and refused options must not be offered.
 func TestBashCompletionSpellings(t *testing.T) {
-	help, err := os.ReadFile("testdata/llama-server-b13385-help.txt")
+	help, err := os.ReadFile("testdata/llama-server-b13407-help.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestBashCompletionSpellings(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"model", "m", "port", "temp", "cors-origins", "adaptive-target", "cache-list", "cl"} {
+	for _, name := range []string{"model", "m", "port", "temp", "cors-origins", "adaptive-target", "cache-list", "cl", "usage"} {
 		if !seen[name] {
 			t.Errorf("does not offer %s", name)
 		}

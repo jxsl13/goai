@@ -336,7 +336,7 @@ the completion routes. To print the plan as JSON and exit, run
 ## llama-server command lines
 
 llama.go recognizes the option spellings and argument counts in the
-`llama-server` b13385 help output. Each option falls into one of four
+`llama-server` b13407 help output. Each option falls into one of four
 groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
@@ -368,8 +368,11 @@ chat requests can override the mode, learning rate and target surprise with
 `mirostat`, `mirostat_eta` and `mirostat_tau`. Mode 0 selects the regular
 sampling chain.
 
-`--repeat-last-n 0` is refused: llama-server reads it as "penalties off",
-while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
+`--usage`, `--help` and `-h` print help to stdout and exit.
+`--repeat-last-n` defaults to 64. Zero disables repetition, frequency and
+presence penalties. A chat or completion request can set `repeat_last_n`
+to override the window, including re-enabling penalties. Negative windows
+are rejected as in b13407. For the entire history, use the context size. Use `--repeat-penalty 1`.
 `--dry-penalty-last-n 0` turns DRY off, as in llama-server.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.

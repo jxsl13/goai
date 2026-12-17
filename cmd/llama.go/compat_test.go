@@ -35,14 +35,14 @@ type llamaServerOption struct {
 
 var helpName = regexp.MustCompile(`^-{1,2}[A-Za-z0-9][\w.-]*`)
 
-// readLlamaServerHelp parses testdata/llama-server-b13385-help.txt, the
-// output of `llama-server --help` from llama.cpp b13385. An option line starts
+// readLlamaServerHelp parses testdata/llama-server-b13407-help.txt, the
+// output of `llama-server --help` from llama.cpp b13407. An option line starts
 // with "-"; its spellings are separated by commas, and a placeholder after a
 // single space (not two, which start the description) means the option takes
 // a value.
 func readLlamaServerHelp(t *testing.T) []llamaServerOption {
 	t.Helper()
-	f, err := os.Open("testdata/llama-server-b13385-help.txt")
+	f, err := os.Open("testdata/llama-server-b13407-help.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestLlamaServerFlagsClassified(t *testing.T) {
 	for _, c := range llamaServerCompat {
 		for _, name := range c.names {
 			if !known[name] {
-				t.Errorf("llamaServerCompat lists --%s, which llama-server b13385 does not have", name)
+				t.Errorf("llamaServerCompat lists --%s, which llama-server b13407 does not have", name)
 			}
 		}
 		if c.reason == "" || (c.action == compatDefault) != (len(c.accept) > 0) {
@@ -149,7 +149,7 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		{[]string{"--context-shift", "-ngl", "0"}, "--context-shift needs Metal generation"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
 		{[]string{"--chat-input-special"}, "server prompt boundary"},
-		{[]string{"--repeat-last-n", "0"}, "--repeat-penalty 1"},
+		{[]string{"--repeat-last-n", "-1"}, "--repeat-last-n must be between"},
 		{[]string{"--spec-type", "draft-eagle3"}, "--spec-type draft-eagle3 is not supported"},
 		{[]string{"-ctk", "q8_0", "-ctv", "f16"}, "must match"},
 		{[]string{"-ctk", "q4_0"}, "q4_0 is not supported"},
@@ -211,12 +211,12 @@ func TestLlamaServerSpeculativeAndKVTypes(t *testing.T) {
 // the added samplers disabled.
 func TestLlamaServerSamplingDefaults(t *testing.T) {
 	cfg, err := parseSettings([]string{"-m", "fixture.gguf", "--typical-p", "0.9", "--top-nsigma", "1.5",
-		"--xtc-probability", "0.5", "--xtc-threshold", "0.2", "--repeat-last-n", "-1"}, io.Discard, noEnvironment)
+		"--xtc-probability", "0.5", "--xtc-threshold", "0.2", "--repeat-last-n", "0"}, io.Discard, noEnvironment)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := samplerFrom(cfg)
-	if s.Typical != 0.9 || s.TopNSigma != 1.5 || s.XTCProbability != 0.5 || s.XTCThreshold != 0.2 || s.PenaltyLastN != 0 {
+	if s.Typical != 0.9 || s.TopNSigma != 1.5 || s.XTCProbability != 0.5 || s.XTCThreshold != 0.2 || cfg.generation.RepeatLastN == nil || *cfg.generation.RepeatLastN != 0 {
 		t.Errorf("sampler %+v", s)
 	}
 	cfg, err = parseSettings([]string{"-m", "fixture.gguf"}, io.Discard, noEnvironment)
@@ -224,7 +224,7 @@ func TestLlamaServerSamplingDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = samplerFrom(cfg)
-	if s.Typical != 1 || s.TopNSigma > 0 || s.XTCProbability != 0 || s.PenaltyLastN != 64 {
+	if s.Typical != 1 || s.TopNSigma > 0 || s.XTCProbability != 0 || cfg.generation.RepeatLastN == nil || *cfg.generation.RepeatLastN != 64 {
 		t.Errorf("default sampler %+v", s)
 	}
 	if len(cfg.compatNotes) != 0 {

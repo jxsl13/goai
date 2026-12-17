@@ -38,10 +38,13 @@ import (
 )
 
 func main() {
-	options, err := parseSettings(os.Args[1:], os.Stderr, os.LookupEnv)
+	var output strings.Builder
+	options, err := parseSettings(os.Args[1:], &output, os.LookupEnv)
 	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(os.Stdout, output.String())
 		return
 	}
+	fmt.Fprint(os.Stderr, output.String())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)

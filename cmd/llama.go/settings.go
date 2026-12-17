@@ -131,6 +131,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var grammar, grammarFile, jsonSchema, jsonSchemaFile string
 	logitBias := map[int]float32{}
 	var loraWithoutApply bool
+	usage := fs.Bool("usage", false, "print usage and exit")
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.BoolVar(&cfg.listDevices, "list-devices", false, "list available offload devices and exit")
 	completionBash := fs.Bool("completion-bash", false, "print a bash completion script and exit")
@@ -350,7 +351,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Float64Var(&repetition, "repeat-penalty", 1, "default repetition penalty, 1 to disable")
 	fs.Float64Var(&presence, "presence-penalty", 0, "default presence penalty")
 	fs.Float64Var(&frequency, "frequency-penalty", 0, "default frequency penalty")
-	fs.IntVar(&repeatLastN, "repeat-last-n", 64, "history tokens the penalties look at, -1 for the whole context")
+	fs.IntVar(&repeatLastN, "repeat-last-n", 64, "history tokens for repetition, presence and frequency penalties, 0 to disable")
 	fs.Float64Var(&typical, "typical", 1, "default locally typical sampling threshold, 1 to disable")
 	fs.Float64Var(&dynaRange, "dynatemp-range", 0, "default dynamic temperature range around --temp, 0 to disable")
 	fs.Float64Var(&dynaExp, "dynatemp-exp", 1, "default dynamic temperature exponent")
@@ -458,6 +459,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if err := fs.Parse(joinLayerRange(args)); err != nil {
 		return cfg, err
 	}
+	if *usage {
+		fs.Usage()
+		return cfg, flag.ErrHelp
+	}
 	if *completionBash {
 		cfg.completion = bashCompletion(fs)
 		return cfg, nil
@@ -556,6 +561,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	cfg.generation = serve.GenerationDefaults{
+		RepeatLastN: &repeatLastN,
 		IgnoreEOS:   ignoreEOS,
 		MaxTokens:   maxNew,
 		Mirostat:    mirostat,
@@ -564,7 +570,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		SamplerOptions: []nlp.SamplerOption{
 			nlp.WithTemperature(temp), nlp.WithTopK(topK), nlp.WithTopP(topP), nlp.WithMinP(minP),
 			nlp.WithRepeatPenalty(repetition), nlp.WithPresencePenalty(presence), nlp.WithFrequencyPenalty(frequency),
-			nlp.WithPenaltyWindow(max(repeatLastN, 0)), nlp.WithTypical(typical), nlp.WithTopNSigma(topNSigma),
+			nlp.WithTypical(typical), nlp.WithTopNSigma(topNSigma),
 			nlp.WithXTC(xtcProbability), nlp.WithXTCThreshold(xtcThreshold),
 			// llama-server's chain filters first and applies the temperature last.
 			nlp.WithTemperatureLast(),
@@ -627,8 +633,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		grammar, grammarFile, jsonSchema, jsonSchemaFile); err != nil {
 		return cfg, err
 	}
-	if repeatLastN < -1 || repeatLastN == 0 {
-		return cfg, fmt.Errorf("llama.go: --repeat-last-n must be -1 or positive; disable penalties with --repeat-penalty 1 instead of 0")
+	if repeatLastN < 0 || repeatLastN > math.MaxInt32 {
+		return cfg, fmt.Errorf("llama.go: --repeat-last-n must be between 0 and %d", math.MaxInt32)
 	}
 	if provided["spec-type"] {
 		mode, err := speculativeFromSpecType(specType)

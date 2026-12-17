@@ -461,6 +461,20 @@ func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenS
 			f.option(*f.value)(sampler)
 		}
 	}
+	if n := cmp.Or(req.RepeatLastN, defaults.RepeatLastN); n != nil {
+		switch {
+		case *n < 0 || *n > math.MaxInt32:
+			return nil, fmt.Errorf("repeat_last_n must be between 0 and %d", math.MaxInt32)
+		case *n == 0:
+			// A zero sampler window means all history. Clear the penalties
+			// instead so greedy decoding can skip history processing.
+			sampler.RepeatPenalty = 1
+			sampler.FreqPenalty = 0
+			sampler.PresencePenalty = 0
+		default:
+			sampler.PenaltyLastN = *n
+		}
+	}
 	mode, eta, tau, err := mirostatParameters(req, defaults)
 	if err != nil {
 		return nil, err
