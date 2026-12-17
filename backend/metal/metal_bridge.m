@@ -8262,7 +8262,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
 
     // Reuse storage within a command buffer. Independent recorders can encode
     // concurrently and a pending command keeps its own activation storage alive.
-    size_t bytes = (size_t)tiles * 8 * k * sizeof(uint16_t);
+    size_t bytes = (size_t)(tail && tiles == 3 ? m : tiles * 8) * k * sizeof(uint16_t);
     id<MTLBuffer> packed = recorder_prefill_scratch(rec, M2PackedProjection, bytes);
     if (!packed) return NO;
 
@@ -8437,7 +8437,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
-    size_t bytes = (size_t)tiles * 8 * k * (half ? sizeof(uint16_t) : sizeof(float));
+    size_t bytes = (size_t)(tail && tiles == 3 ? m : tiles * 8) * k * (half ? sizeof(uint16_t) : sizeof(float));
     id<MTLBuffer> packed = rec ? recorder_prefill_scratch(rec, M2PackedProjection, bytes) : pool_buf(bytes);
     if (!packed) return false;
 

@@ -431,6 +431,21 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			check := func(rows int) {
 				t.Helper()
 				got := project(input[:rows*k])
+				// The packed tail precedes both full tiles. Isolate it without
+				// changing the pipeline or its floating-point reduction order.
+				if rows == 17 || rows == 18 {
+					isolated := make([]float32, rows*k)
+					copy(isolated[16*k:], input[16*k:rows*k])
+					tail := project(isolated)
+					if !slices.Equal(got[16*n:], tail[16*n:]) {
+						t.Fatalf("%d rows: full tiles affected the tail", rows)
+					}
+					for i, v := range tail[:16*n] {
+						if v != 0 {
+							t.Fatalf("%d rows: tail leaked into full tile at %d", rows, i)
+						}
+					}
+				}
 				if (rows == 9 || rows == 17) && (tc.qt != gguf.Q5_K || min(n, k) >= 4096) {
 					start := (rows - 1) * n
 					metal.CheckProjectionTail(t, tc.qt, raw, input[(rows-1)*k:rows*k], got[start:])
