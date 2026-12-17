@@ -507,7 +507,7 @@ func TestWarmupFlags(t *testing.T) {
 	}
 }
 
-func TestSimpleNgramOptions(t *testing.T) {
+func TestFixedNgramOptions(t *testing.T) {
 	parse := func(args ...string) (settings, error) {
 		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment)
 	}
@@ -518,6 +518,9 @@ func TestSimpleNgramOptions(t *testing.T) {
 		{[]string{"--spec-type", "ngram-simple"}, gpu.NgramLookup{Size: 12, Draft: 48, MinHits: 1}},
 		{[]string{"--spec-type=ngram-simple", "--spec-ngram-simple-size-n", "4", "--spec-ngram-simple-size-m", "8", "--spec-ngram-simple-min-hits", "2"}, gpu.NgramLookup{Size: 4, Draft: 8, MinHits: 2}},
 		{[]string{"--spec-type", "ngram-simple", "--spec-ngram-simple-size-n", "1", "--spec-ngram-simple-size-m", "1024"}, gpu.NgramLookup{Size: 1, Draft: 1024, MinHits: 1}},
+		{[]string{"--spec-type", "ngram-map-k"}, gpu.NgramLookup{Size: 12, Draft: 48, MinHits: 1, MapKeys: true}},
+		{[]string{"--spec-type=ngram-map-k", "--spec-ngram-map-k-size-n", "7", "--spec-ngram-map-k-size-m", "3", "--spec-ngram-map-k-min-hits", "2"}, gpu.NgramLookup{Size: 7, Draft: 3, MinHits: 2, MapKeys: true}},
+		{[]string{"--spec-type", "ngram-map-k,ngram-simple"}, gpu.NgramLookup{Size: 12, Draft: 48, MinHits: 1}},
 		{[]string{"--spec-type", "ngram-mod"}, gpu.NgramLookup{}},
 		{[]string{"--speculative", "prompt-lookup"}, gpu.NgramLookup{}},
 	} {
@@ -530,7 +533,10 @@ func TestSimpleNgramOptions(t *testing.T) {
 			t.Errorf("%v: got %+v, want %+v", tc.args, got.Ngram, tc.want)
 		}
 	}
-	for _, flag := range []string{"--spec-ngram-simple-size-n", "--spec-ngram-simple-size-m", "--spec-ngram-simple-min-hits"} {
+	for _, flag := range []string{
+		"--spec-ngram-simple-size-n", "--spec-ngram-simple-size-m", "--spec-ngram-simple-min-hits",
+		"--spec-ngram-map-k-size-n", "--spec-ngram-map-k-size-m", "--spec-ngram-map-k-min-hits",
+	} {
 		for _, value := range []string{"-1", "0", "1025"} {
 			if value == "1025" && strings.HasSuffix(flag, "hits") {
 				continue

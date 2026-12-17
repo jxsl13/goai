@@ -7590,3 +7590,38 @@ The short-piece control `BenchmarkBPEGGUFEncode` took 1.1% longer
 in the first comparison. Repeating the process order twice at 750 ms
 per sample gave 3.950 versus 3.965 ms with overlapping ranges and
 34 allocations on both builds. These are CPU tokenizer measurements.
+
+### Explicit ngram-map-k lookup on M2 Pro (#1877)
+
+Compare `6df6efc17`, the revised server and llama-server b13435
+(`0c93da0d7`, macOS arm64). Repeat the 114-token TinyLlama code-copy
+test from the ngram-simple section using Go 1.27.5, 64 greedy streamed
+outputs, four slots, 8192 unified context tokens and no prompt cache.
+Use `--spec-type ngram-map-k`, disable calibration on GoAI and use full
+offload, flash attention and a 2048-token slot limit on llama-server.
+The parent accepted the options but used variable-length lookup.
+
+Run revised, parent, llama-server and reverse the order for the defaults.
+For N=4 and M=8 run parent, revised, llama-server and reverse the order.
+After one warmup, time three bursts per client count per process. Report
+the mean of the two process medians in aggregate output tokens/s.
+
+| Requested N, M | Server | 1 client | 4 clients |
+| --- | --- | ---: | ---: |
+| 12, 48 | Parent | 520.55 | 666.83 |
+| 12, 48 | Revised | 596.52 | 673.81 |
+| 12, 48 | llama-server | 471.72 | 640.04 |
+| 4, 8 | Parent | 520.88 | 666.93 |
+| 4, 8 | Revised | 511.87 | 643.65 |
+| 4, 8 | llama-server | 345.16 | 455.29 |
+
+Honoring the eight-token draft limit lowered throughput relative to the
+parent. With the same sizes and 99 required hits, GoAI made no proposals
+and measured 168.24 and 357.04 tokens/s. Disabling speculation gave
+168.86 and 356.35 tokens/s. All 210 timed responses including those two
+controls matched. This prompt contains repeated code that favors copying.
+
+For 256 consecutive misses after 32768 distinct prompt tokens, the
+median of three 400 ms samples of `BenchmarkNgramMapLookup` was 1.78 ms
+including index construction versus 4.96 ms for repeated suffix scans.
+The index allocated 4.92 MB per request while the scan allocated zero.

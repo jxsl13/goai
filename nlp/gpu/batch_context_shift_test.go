@@ -151,11 +151,20 @@ func (d *shiftDraftDecoder) NewSequence() gpudecode.BatchSequence {
 }
 
 func TestContextShiftSpeculation(t *testing.T) {
-	for _, mode := range []SpeculativeMode{SpeculativePromptLookup, SpeculativeDraft} {
-		t.Run(string(mode), func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mode  SpeculativeMode
+		ngram NgramLookup
+	}{
+		{"prompt-lookup", SpeculativePromptLookup, NgramLookup{}},
+		{"ngram-map-k", SpeculativePromptLookup, NgramLookup{Size: 2, Draft: 2, MinHits: 1, MapKeys: true}},
+		{"draft", SpeculativeDraft, NgramLookup{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode := tc.mode
 			target := &shiftLookupDecoder{lookupTestDecoder{schedulerTestDecoder{slots: 1}}}
 			draft := &shiftDraftDecoder{draftTestDecoder: draftTestDecoder{slots: 1, t: t}}
-			cfg := BatchSchedulerConfig{Speculative: mode}
+			cfg := BatchSchedulerConfig{Speculative: mode, Ngram: tc.ngram}
 			if mode == SpeculativeDraft {
 				cfg.Draft = &DraftModel{Decoder: draft, Max: 6}
 			}
