@@ -565,6 +565,35 @@ func TestAdmissionParkedPrefixConflicts(t *testing.T) {
 	if b.canAdmitKV(running, prompt, true, nil) {
 		t.Fatal("credited a shared page despite a competing private match")
 	}
+	// An earlier idle slot has the same common prefix, but its recurrent
+	// state has advanced beyond it. Only the parked state can resume here.
+	b.prefixes[1], b.prefixes[2] = b.prefixes[2], b.prefixes[1]
+	b.prefixes[1].live = append(slices.Clone(prompt[:page]), 77)
+	b.slotSimilarity = new(float32(.1))
+	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 2 {
+		t.Errorf("tied prefix chose slot %d, want the parked state in slot 2", slot)
+	}
+	if !b.canAdmitKV(running, prompt, true, nil) {
+		t.Error("rejected a parked hit because of an idle slot that cannot win")
+	}
+	b.slotSimilarity = new(float32(page) / float32(len(prompt)))
+	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 1 || b.canAdmitKV(running, prompt, true, nil) {
+		t.Errorf("an equal-threshold tie overrode the LRU slot: %d", slot)
+	}
+	b.slotSimilarity = new(float32(.1))
+	b.prefixes[1].live = prompt[:page]
+	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 1 {
+		t.Errorf("slot %d displaced a resumable live prefix", slot)
+	}
+	b.prefixes[1].live = prompt
+	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 1 {
+		t.Errorf("slot %d displaced a longer match", slot)
+	}
+	b.prefixes[1].live = append(slices.Clone(prompt[:page]), 77)
+	b.prefixes[2].parked.key[0] ^= 1
+	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 1 {
+		t.Errorf("slot %d won with a stale digest", slot)
+	}
 }
 
 func TestBranchCopyProtectsMatchedIdlePages(t *testing.T) {

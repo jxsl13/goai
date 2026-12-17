@@ -82,10 +82,15 @@ func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, key string) (slo
 		}
 		live := generation.SharedPrefix(tokens, p.live)
 		common := live
-		if p.parked.length > common && b.paged != nil && b.paged.matchesParked(p.parked) {
+		parked := p.parked.length > live && b.paged != nil && b.paged.matchesParked(p.parked)
+		if parked {
 			common = p.parked.length
 		}
-		if fraction := float32(common) / float32(len(tokens)); fraction > threshold {
+		// A recurrent slot that ran beyond the common prefix cannot
+		// rewind its live state. Prefer a matching parked checkpoint
+		// on a tie, without relaxing the strict similarity threshold.
+		fraction := float32(common) / float32(len(tokens))
+		if fraction > threshold || (parked && best >= 0 && common == liveMatch && liveMatch < len(b.prefixes[best].live)) {
 			best, threshold, liveMatch = i, fraction, live
 		}
 	}

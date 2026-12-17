@@ -727,7 +727,9 @@ the threshold (default 0.10). Otherwise the scheduler picks the least
 recently used idle slot. Set zero to always use that selection order.
 This still allows reuse in the chosen slot and through shared KV pages.
 The accepted range is 0 to 1. Only matching adapter configurations
-can reuse a prefix.
+can reuse a prefix. For equally long matches above the threshold, a
+parked recurrent checkpoint takes priority over a live state that
+has advanced beyond the matching tokens and cannot rewind.
 
 Use `--cache-ram N` (`-cram`, `LLAMA_ARG_CACHE_RAM`) to limit idle
 Metal prompt data in MiB. The default is 8192. Set −1 to use only

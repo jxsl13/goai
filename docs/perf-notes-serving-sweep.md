@@ -574,3 +574,40 @@ parks a boundary to isolate restoration from scheduler placement.
 All 120 follower logit vectors were finite and matched the corresponding
 leader bit for bit. These timings apply to overlapping requests with an
 available parked boundary. They exclude the initial prefill.
+
+## Prompt similarity ties with recurrent checkpoints (#1877)
+
+On `d7ad3355c`, an idle slot could tie a parked checkpoint on common
+prefix length even though its recurrent state had advanced beyond the
+match. Selecting the earlier slot forced a shorter restore. Prefer the
+verified parked checkpoint in this tie and omit losing idle slots when
+checking whether the shared pages fit.
+
+Use Go 1.27.5 on M2 Pro with Qwen3.5-9B Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use four slots, 12288 shared context tokens, checkpoint spacing 64,
+greedy sampling, EOS ignored and speculation off. Disable GoAI
+calibration. Use llama-server b13418 (`b06819177`) with unified KV
+and 12288 tokens per slot.
+
+For trial i = 0, 1, 2, stream 96 output tokens from 512 IDs
+`1000 + (17*j + 301*i) % 8192` starting at j = 0, followed by 3000.
+After the first nonempty text event, issue three sequential four-token
+requests. Each shares the first 320 IDs and appends 32 copies of
+2000, 2001 or 2002 respectively, then 3000. All three finished before
+the original stream ended. Run parent, llama-server, revised, revised,
+parent. Medians cover six trials per GoAI build and three for llama-server.
+
+| Server | Reused tokens per follower | Second request ms | Three followers ms | Remaining leader ms |
+| --- | --- | ---: | ---: | ---: |
+| Parent | 320, 256, 320 | 630.98 | 1383.60 | 3632.28 |
+| Revised | 320, 320, 320 | 375.02 | 1127.06 | 3466.08 |
+| llama-server | 0, 0, 0 | 1536.23 | 4624.85 | 7249.69 |
+
+All 15 leader and 45 follower texts matched their corresponding parent
+responses. Timings start after the first leader event. The comparison
+includes differences in cache hits. In a separate serial replay of the
+five-branch protocol in the calibration notes with 64-token spacing,
+mean total time for five follow-ups fell from 1320 to 1149 ms at 320
+shared tokens and from 1304 to 1130 ms at 192. All revised branches
+reused the full shared prefix in both processes.
