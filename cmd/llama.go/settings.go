@@ -87,6 +87,7 @@ type settings struct {
 	explicitNormalize                         bool
 	unifiedKV, cachePrompt                    bool
 	speculative                               gpu.SpeculativeMode
+	ngram                                     gpu.NgramLookup
 	completion                                string // bash completion script for --completion-bash
 	version, listDevices, cacheList           bool
 	device                                    string
@@ -125,6 +126,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var dynaRange, dynaExp float64
 	var repeatLastN, mirostat int
 	var mirostatEta, mirostatTau float64
+	var simple gpu.NgramLookup
 	var specType, cacheTypeK, cacheTypeV, draftTypeK, draftTypeV string
 	var dryMultiplier, dryBase float64
 	var dryAllowed, dryLastN int
@@ -437,6 +439,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&jsonSchema, "json-schema", "", "default JSON schema for requests without response_format")
 	fs.StringVar(&jsonSchemaFile, "json-schema-file", "", "file with the default JSON schema")
 	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-simple, draft-mtp, or ngram-* (sets --speculative)")
+	fs.IntVar(&simple.Size, "spec-ngram-simple-size-n", 12, "ngram-simple suffix length in tokens (1–1024)")
+	fs.IntVar(&simple.Draft, "spec-ngram-simple-size-m", 48, "ngram-simple draft length (1–1024), subject to the verification budget")
+	fs.IntVar(&simple.MinHits, "spec-ngram-simple-min-hits", 1, "minimum earlier matches for ngram-simple")
 	fs.StringVar(&cfg.draft.path, "spec-draft-model", "", "draft model GGUF for --spec-type draft-simple (--speculative draft)")
 	fs.StringVar(&cfg.draft.repo, "spec-draft-hf", "", "Hugging Face draft model as owner/repository[:quant], downloaded like --hf-repo")
 	fs.IntVar(&cfg.draft.microBatch, "spec-draft-n-ubatch", 0, "maximum draft prefill rows, 0 to inherit the target microbatch")
@@ -653,6 +658,18 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		speculative = mode
 		provided["speculative"] = true
+	}
+	switch {
+	case simple.Size < 1 || simple.Size > 1024:
+		return cfg, fmt.Errorf("llama.go: --spec-ngram-simple-size-n must be between 1 and 1024")
+	case simple.Draft < 1 || simple.Draft > 1024:
+		return cfg, fmt.Errorf("llama.go: --spec-ngram-simple-size-m must be between 1 and 1024")
+	case simple.MinHits < 1:
+		return cfg, fmt.Errorf("llama.go: --spec-ngram-simple-min-hits must be at least 1")
+	case slices.Contains(strings.Split(specType, ","), "ngram-simple"):
+		cfg.ngram = simple
+	case provided["spec-ngram-simple-size-n"] || provided["spec-ngram-simple-size-m"] || provided["spec-ngram-simple-min-hits"]:
+		cfg.compatNotes = append(cfg.compatNotes, "ngram-simple options have no effect without --spec-type ngram-simple")
 	}
 	if provided["cache-type-k"] || provided["cache-type-v"] {
 		mode, err := kvTypeFromCacheTypes(cacheTypeK, cacheTypeV)
@@ -1158,6 +1175,9 @@ var settingOptions = []settingOption{
 	{"xtc-probability", "", nil},
 	{"xtc-threshold", "", nil},
 	{"spec-type", "", nil},
+	{"spec-ngram-simple-size-n", "", nil},
+	{"spec-ngram-simple-size-m", "", nil},
+	{"spec-ngram-simple-min-hits", "", nil},
 	{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
 	{"spec-draft-hf", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", []string{"hfd", "hfrd", "hf-repo-draft"}},
 	{"spec-draft-n-ubatch", "LLAMA_ARG_SPEC_DRAFT_N_UBATCH", nil},
