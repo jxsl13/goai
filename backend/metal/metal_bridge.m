@@ -8201,7 +8201,8 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
                                     const struct MixedPrefill *mixed, bool wideSum) {
-    if (!m2Sources[M2Prefill] || m < 2 || m > 128) return NO;
+    // A cached projection can end in a single row after its full tiles.
+    if (!m2Sources[M2Prefill] || m < 1 || (m == 1 && !outOffset) || m > 128) return NO;
     const bool ragged = n % 8 != 0;
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
     const uint16_t tiles = (m + 7) / 8;
@@ -9313,10 +9314,12 @@ static bool recorder_bf16_prefill(void *rec, void *x, void *weights, size_t offs
 }
 
 static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t offset,
-                                          void *out, int m, int k, int n, uint16_t type, bool retain) {
-    // The mixed-type MPS product can return non-finite values on an incomplete
-    // 64-row tile on M2. Use the transposed expansion for ragged prompt rows.
-    if (m % 64 != 0) return false;
+                                          void *out, int m, int k, int n, uint16_t type, bool retain, bool allowHalf) {
+    // Mixed-type MPS products can return non-finite values on partial
+    // 64-row tiles. For large cached batches, project the tail directly
+    // from the quantized weights and keep MPS on complete tiles.
+    const int tail = m % 64;
+    if (tail && (!gDeviceIsM2Pro || !allowHalf || !retain || m <= 256 || m > 512 || !wcache_limit())) return false;
     if (!m2Sources[M2Prefill] || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
     unsigned q6 = type == 14;
     static dispatch_once_t init[2];
@@ -9334,7 +9337,7 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
     int needsFill = 1;
     GOAIWeightExpansion *entry = retain ? wcache_lookup(cmd, source, bytes, offset, true, &needsFill) : nil;
-    if (!entry && (m < 96 || bytes > (64u << 20))) return false;
+    if (!entry && (tail || m < 96 || bytes > (64u << 20))) return false;
     id<MTLBuffer> expanded = entry.buffer ?: recorder_prefill_scratch(rec, M2ExpandWeight, bytes);
     if (!expanded) return false;
     if (needsFill) {
@@ -9349,6 +9352,12 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
             threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         recorder_end_compute_encoder(rec, enc);
         if (entry) wcache_recorded_fill(cmd, entry);
+    }
+    if (tail) {
+        m -= tail;
+        if (!encode_short_prefill_at(rec, (__bridge id<MTLBuffer>)x, (NSUInteger)m * k * sizeof(float),
+                                     source, offset, (__bridge id<MTLBuffer>)out, (NSUInteger)m * n * sizeof(float),
+                                     tail, k, n, type, NULL, true)) return false;
     }
     return recorder_dense_prefill(rec, x, (__bridge void*)expanded, 0, out, m, k, n, 1);
 }
@@ -9582,7 +9591,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     if (M == 1 && encode_packed_iq_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
     if (!ordinaryCache && (qtype == 12 || qtype == 14) &&
         encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
-            cacheWeights == MTLProjectionBatchCache)) return 0;
+            cacheWeights == MTLProjectionBatchCache, allowHalf)) return 0;
     if (qtype == 0 || qtype == 1 || qtype == 30) {
         if (qtype != 30 && recorder_dense_prefill(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
         if (qtype == 30 && recorder_bf16_prefill(rec, xh, wbuf, weightOffset, oh, M, K, N,

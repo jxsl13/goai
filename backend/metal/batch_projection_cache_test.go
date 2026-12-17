@@ -22,6 +22,18 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 	testMappedBatchProjectionCache(t, 64, 512, "qmatmul.wide.expand")
 }
 
+func TestMappedBatchProjectionCacheTail(t *testing.T) {
+	requireMetalProfile(t)
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires Apple M2 Pro")
+	}
+	for _, rows := range []int{257, 288, 319, 420, 511} {
+		t.Run(fmt.Sprint(rows), func(t *testing.T) {
+			testMappedBatchProjectionCache(t, rows, 512, "qmatmul.wide.expand")
+		})
+	}
+}
+
 func TestMappedBatchProjectionCacheFallback(t *testing.T) {
 	requireMetalProfile(t)
 	// A width not divisible by eight forces the transposed expansion,
@@ -60,7 +72,11 @@ func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string)
 				t.Fatal(err)
 			}
 			x := profileBuffer(t, input.Storage().F32())
-			got := make([]float32, rows*n)
+			const guard = -1234567
+			got := make([]float32, (rows+1)*n)
+			for i := range got {
+				got[i] = guard
+			}
 			out := profileBuffer(t, got)
 
 			for run := range 2 {
@@ -77,11 +93,17 @@ func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string)
 				if err := r.Finish(); err != nil {
 					t.Fatal(err)
 				}
-				var fills int
+				var fills, tails int
 				for _, e := range trace.Events {
+					if strings.HasPrefix(e.Label, "qmatmul.short.q") {
+						tails++
+					}
 					if strings.HasPrefix(e.Label, expansion) {
 						fills++
 					}
+				}
+				if rows%64 != 0 && tails != 1 {
+					t.Fatalf("run %d: tail dispatches=%d, want 1", run, tails)
 				}
 				if fills != 1-run || trace.OmittedMPS != 1 {
 					t.Fatalf("run %d: expansion dispatches=%d, GEMMs=%d", run, fills, trace.OmittedMPS)
@@ -89,14 +111,25 @@ func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string)
 				if err := out.DownloadF32(got); err != nil {
 					t.Fatal(err)
 				}
-				var error2, energy2 float64
-				for i, ref := range want.Storage().F32() {
-					delta := float64(got[i] - ref)
-					error2 += delta * delta
-					energy2 += float64(ref) * float64(ref)
+				for _, x := range got[rows*n:] {
+					if x != guard {
+						t.Fatal("projection overwrote the output guard")
+					}
 				}
-				if nrmse := math.Sqrt(error2 / energy2); !(nrmse <= 0.001) {
-					t.Fatalf("run %d: CPU projection NRMSE %.6g", run, nrmse)
+				// Check the final partial tile independently so a single
+				// incorrect row cannot hide behind hundreds of correct ones.
+				wantData := want.Storage().F32()
+				for start := 0; start < rows; start += 64 {
+					var error2, energy2 float64
+					end := min(rows, start+64)
+					for i, ref := range wantData[start*n : end*n] {
+						delta := float64(got[start*n+i] - ref)
+						error2 += delta * delta
+						energy2 += float64(ref) * float64(ref)
+					}
+					if nrmse := math.Sqrt(error2 / energy2); !(nrmse <= 0.001) {
+						t.Fatalf("run %d rows [%d,%d): CPU projection NRMSE %.6g", run, start, end, nrmse)
+					}
 				}
 			}
 			hits, misses, bytes := metal.WeightCacheStats()
