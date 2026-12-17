@@ -509,3 +509,66 @@ func TestMetalDenseMixedPromptAlignment(t *testing.T) {
 		}
 	}
 }
+
+func TestDensePrefillSelectedRows(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	t.Run("contiguous", func(t *testing.T) { checkDensePrefillSelectedRows(t) })
+	if (metal.Backend{}).PagedF16KVAvailable() {
+		t.Run("paged", func(t *testing.T) { checkDensePrefillSelectedRows(t, WithMetalKVPoolTokens(1024)) })
+		t.Run("pagedQ8", func(t *testing.T) { checkDensePrefillSelectedRows(t, WithMetalKVPoolTokens(1024), WithMetalKVQ8()) })
+	}
+}
+
+func checkDensePrefillSelectedRows(t *testing.T, opts ...MetalBatchOption) {
+	t.Helper()
+	raw := batchPrefixFixture(t, "llama", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 8, 128, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	var selected, full []gpudecode.BatchSequence
+	for range 4 {
+		a, c := dec.NewSequence(), dec.NewSequence()
+		defer a.Release()
+		defer c.Release()
+		selected = append(selected, a)
+		full = append(full, c)
+	}
+	// Include a first row already in place, an overlapping sequence of
+	// moves, and prompts that cross KV page boundaries.
+	for _, lengths := range [][4]int{{1, 2, 1, 44}, {35, 8, 33, 12}} {
+		prompts := make([][]int32, len(lengths))
+		for i, n := range lengths {
+			prompts[i] = make([]int32, n)
+			for j := range n {
+				prompts[i][j] = int32(1 + (31*i+j*7)%120)
+			}
+		}
+		b.denseTile = 0
+		want, err := b.Prefill(full, prompts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.denseTile = 64
+		got, err := b.Prefill(selected, prompts)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("prompt lengths %v: got %v, want %v, err %v", lengths, got, want, err)
+		}
+	}
+	tokens := []int32{7, 18, 29, 40}
+	got, err := dec.Logits(selected, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Free()
+	want, err := dec.Logits(full, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Free()
+	checkMixedLogits(t, got, want)
+}

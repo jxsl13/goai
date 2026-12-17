@@ -6761,3 +6761,48 @@ compare full prefill with a separate final decode for lengths 2–127
 excluding one above a multiple of eight. For length N use IDs
 1 + ((53j + 71N) % 13000) from j = 0. All 222 greedy picks and the
 next picks after feeding ID 5 matched across the two paths.
+
+### Selecting dense prompt outputs before the final feed-forward layer (#1928)
+
+Compared with `3098ed8fc`, gather the attention outputs and residuals
+for completed prompts before the last output and feed-forward projections.
+Attention still sees the full batch and all tokens update KV. The path
+requires an uncached mapped dense Llama tile policy, at least 32 input
+rows and at most one selected row per eight inputs. Use whole eight-row
+tiles below 128 rows. At 192, 256, 320, 384 and 448 rows, retain 128
+projection rows for the row-major product. Leave other large widths
+unchanged. Hidden-state capture and adapter paths keep the full batch.
+
+An initial version reduced directly to the selected count. It changed
+one greedy pick at 256 rows on Llama 3.2 3B. Keeping eight rows still
+changed that pick. Keeping 128 rows fixed it. At 512 rows the shorter
+projection also changed rounding, so this width stays on its original
+path. Compare the final policy with full projection at 25 widths
+from 32 to 512, using one and four sequences on each of TinyLlama
+1.1B and Llama 3.2 3B Instruct Q4_K_M. For total width N use IDs
+1 + ((53j + 937i + 71N) % 13000) at sequence i, position j. Split
+rows evenly with the remainder on the last sequence. All 250 output
+rows had zero relative L2 error. Tests also cover scattered selections
+and subsequent cache reads with contiguous, paged F16 and paged Q8 KV.
+
+Repeat the preceding M2 Pro TinyLlama HTTP test with Go 1.27.5 and
+llama-server b13418 (`b06819177`). Use the same 114-token input,
+64 streamed outputs, four slots, no prompt reuse, calibration off
+and `ngram-simple`. Run llama-server, revised, parent, then reverse
+order. After warmup, time seven bursts per client count per process.
+
+| Server | 1 client tok/s | Median first text ms | 4 clients tok/s | Median first text ms |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | 571.72 | 61.86 | 671.25 | 218.64 |
+| Revised | 582.26 | 60.00 | 673.83 | 217.49 |
+| llama-server | 479.51 | 66.61 | 671.40 | 214.49 |
+
+All 210 timed responses matched. The four-client rates differ by
+less than 0.4%, with llama-server returning first text 3 ms sooner.
+
+For the isolated prefill check, run revised, parent, parent, revised
+with four slots and the same KV limits. Discard a full sweep in each
+process, then take the median of five passes after one warmup at each
+width. Mean time across the two medians fell from 60.81 to 59.00 ms
+at 114 tokens and from 128.77 to 126.91 ms at 256 tokens for one
+sequence. Controls at 8, 16, 24 and 512 rows stayed within 0.5%.
