@@ -43,6 +43,11 @@ func openCPUEngine(raw *gguf.RawFileHandle, cfg settings, checkpointContext int)
 	if err != nil {
 		return nil, 0, err
 	}
+	if dense, ok := model.(*nlp.QuantLlama); ok {
+		// Phi-3 chooses its LongRoPE factors from the allocated context.
+		limit = min(limit, dense.Config.Ctx)
+		dense.Config.Ctx = limit
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &cpuEngine{model: model, slots: make(chan struct{}, slots), ctx: ctx, cancel: cancel,
 		disableSpeculation: cfg.speculative == gpu.SpeculativeOff}, limit, nil

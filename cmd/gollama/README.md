@@ -89,6 +89,10 @@ available. Use `--n-gpu-layers 0` or `--device none` to select CPU explicitly.
 of independent CPU generation slots. CPU slots use private state per
 request. CPU-only generation does not use a shared Metal KV pool.
 
+The CPU decoder selects Phi-3 LongRoPE factors using the context available
+to one slot. For example, `--ctx-size 512 --parallel 2` selects the profile
+for 256 tokens, capped at the checkpoint's training context.
+
 For Metal, use `--n-gpu-layers auto`, `--n-gpu-layers all`, or a layer count
 covering the checkpoint's transformer blocks and output projection. For example,
 `-ngl 99` fully offloads a 36-block model. Splitting whole transformer
