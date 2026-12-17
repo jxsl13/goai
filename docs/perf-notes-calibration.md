@@ -6239,3 +6239,43 @@ the same text and reported zero cached tokens.
 Cold GoAI timings varied substantially. Warm throughput improved
 5.7% at 16 clients and 0.9% at 32 in this small sample. Both
 llama-server configurations remained faster on this copy workload.
+
+### Aligning dense mixed steps with cached projections (#1928)
+
+Compared with `f7d3bd770`, count active decode rows inside a full
+Metal projection tile. A 256-row prompt limit with three ready
+decodes now permits 253 prompt rows. This lets the combined forward
+reuse cached row-major weight expansions. Apply the policy only to
+eligible mapped dense projections with expansion caching enabled
+and no adapters. Keep at least seven eighths of the prompt allowance.
+If the longest pending prompt fits only at the original limit, keep
+that limit. The verification row count and FIFO order are unchanged.
+
+Use Go 1.27.5, the 19-core M2 Pro and the preceding TinyLlama Q4_K_M
+checkpoint. Use the same 114 input IDs, 64 greedy outputs, 32 slots,
+8192 shared KV tokens, 2048 per slot and disabled prompt reuse.
+GoAI used a cached 45-second calibration with 512 standalone and
+256 mixed prompt rows and a lookup threshold of 33. Use llama-server
+b13414 (`ce8635e3e`) with full Metal offload and flash attention.
+Warm each process with four generated tokens and send the measured
+wave simultaneously over streaming HTTP. Run ngram-simple, parent,
+revised, none, then reverse order. Report the two-run mean output
+rate including prompt processing and the mean of per-run median
+times to first nonempty text. All 384 responses matched with zero
+prompt tokens reused.
+
+| Server | 16 clients tok/s | 16 clients first text (ms) | 32 clients tok/s | 32 clients first text (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | 513.77 | 1039.51 | 521.62 | 1796.57 |
+| Revised | 641.79 | 701.72 | 669.51 | 1163.92 |
+| llama-server none | 498.11 | 839.42 | 550.94 | 978.94 |
+| llama-server ngram-simple | 714.63 | 930.22 | 728.39 | 1008.56 |
+
+For a second 32-client test, vary the input length from 96 to 127
+tokens. For zero-based request i and position j, send token
+`1000 + (937*i + 71*j) % 13000`. Ignore EOS and generate 64 tokens.
+Run parent, revised, revised, parent. No draft tokens were accepted.
+Throughput rose from 519.13 to 660.42 tokens/s, and median first text
+fell from 1935.85 to 1271.80 ms. All output hashes matched their
+corresponding parent requests. These tests cover short prompts on
+a model whose expanded weights fit in the cache.

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 )
@@ -476,6 +477,29 @@ func TestMetalRecurrentGreedyPrefill(t *testing.T) {
 		}
 		if token != first || stream.CachedPromptTokens() != want || len(steps) != i {
 			t.Fatalf("request %d: token %d (first %d), cached %d (want %d), decode steps %v", i, token, first, stream.CachedPromptTokens(), want, steps)
+		}
+	}
+}
+
+func TestMetalCachedMixedPromptAlignment(t *testing.T) {
+	raw := schedulerFixture(t)
+	if metal.DeviceName() != "Apple M2 Pro" || raw.Tensors["blk.0.ffn_gate.weight"].GGType != uint32(gguf.Q4_K) {
+		t.Skip("requires mapped Q4_K on M2 Pro")
+	}
+	for _, cached := range []bool{false, true} {
+		d, err := NewBatchedMetalFromGGUF(raw, 4, 512, WithMetalKVPoolTokens(2048), WithMetalBatchWeightCache(cached))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := d.(*batchedMetalDecoder)
+		rows := b.mixedPromptRows(3, 256, 512)
+		d.Close()
+		want := 256
+		if cached {
+			want -= 3
+		}
+		if rows != want {
+			t.Fatalf("weight cache %t: got %d mixed prompt rows, want %d", cached, rows, want)
 		}
 	}
 }

@@ -550,3 +550,28 @@ func TestQueuedCheckpointReservation(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedMetalMixedPromptRows(t *testing.T) {
+	dec := &batchedMetalDecoder{model: &Decoder{}, cachedTile: 64}
+	for _, tc := range []struct{ active, limit, pending, want int }{
+		{1, 256, 113, 255}, {16, 256, 113, 240}, {32, 256, 1024, 224},
+		{1, 256, 256, 256}, {16, 256, 241, 256}, {32, 256, 224, 224},
+		{33, 256, 113, 256}, {1, 31, 512, 31}, {1, 255, 512, 255}, {0, 256, 512, 256},
+	} {
+		if got := dec.mixedPromptRows(tc.active, tc.limit, tc.pending); got != tc.want {
+			t.Errorf("%+v: got %d prompt rows", tc, got)
+		}
+	}
+	running := make([]*scheduledBatchRequest, 5)
+	for i := range running {
+		running[i] = &scheduledBatchRequest{history: make([]int, 114), stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+	}
+	running[0].pos = 113
+	running[1].pos = 113
+	running[1].stream.tokens <- BatchToken{}
+	step := batchIteration{mixed: dec}
+	step.build(running, 512, 512, 256, true, false, 2048)
+	if len(step.ready) != 1 || len(step.prefill) != 3 || len(step.groups[1]) != 113 || len(step.groups[2]) != 113 || len(step.groups[3]) != 29 {
+		t.Fatalf("unexpected mixed batch: ready=%d prompts=%d groups=%v", len(step.ready), len(step.prefill), step.groups)
+	}
+}
