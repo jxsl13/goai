@@ -15,6 +15,11 @@ func (b *batchedMetalDecoder) mixedPromptRows(decodeRows, limit, pending int) in
 	if limit <= 0 || limit > qwenMixedRows || !b.canMix(decodeRows, qwenMixedRows) || b.model.qwen35 == nil {
 		return limit
 	}
+	// With two active decode tiles, keep short appends within one
+	// additional tile. Wider passes still pay off for long prompts.
+	if decodeRows > 8 && b.shortPrefillTile >= 48 && pending <= limit {
+		return min(limit, 24-decodeRows)
+	}
 	shared := min(limit, qwenMixedRows-decodeRows)
 	maxDecode := 4
 	if b.shortPrefillTile >= qwenMixedRows {
