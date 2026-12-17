@@ -366,3 +366,56 @@ func TestDraftPreservesTargetMinimum(t *testing.T) {
 		}
 	}
 }
+
+func TestDraftPrefillFitsCombinedBudget(t *testing.T) {
+	target := plannerFixture(t)
+	target.TrainedContext = 8192
+	target.ScratchPerRow = 2 << 20
+	draft := target
+	draft.StatePerStream = 0
+	draft.ScratchPerRow = 1 << 20
+	partial := &gpu.Calibration{Prompt: []gpu.PromptTiming{{Rows: 256, Prefill: 1}}}
+	for _, q8 := range []bool{false, true} {
+		cfg := settings{parallel: 1, batchSize: 512, totalContext: 8192, speculative: gpu.SpeculativeDraft, planning: plannerSettings{draft: &draft}, draft: draftSettings{q8KV: q8}}
+		budget := func(rows, draftRows int) int64 {
+			t.Helper()
+			req := planMemoryRequest(target, cfg, 0, 1, rows, true)
+			a, err := target.MinimumMetalBudget(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dr := gpu.MetalMemoryRequest{Slots: 1, Context: 8192, ScratchRows: draftRows, Paged: q8, Q8: q8}
+			if q8 {
+				dr.PoolTokens = 8192
+			}
+			b, err := draft.MinimumMetalBudget(dr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return a + b
+		}
+		check := func(bytes int64, cal *gpu.Calibration, want int) {
+			t.Helper()
+			host := planningHost(32)
+			host.HostAvailable = bytes + host.PhysicalRAM/10
+			plan, err := MakePlan(host, target, cal, cfg)
+			if want == 0 {
+				if err == nil {
+					t.Errorf("Q8=%v: accepted fixed prefill over budget", q8)
+				}
+				return
+			}
+			if err != nil || plan.PrefillChunk != want || plan.DraftContext != 8192 || plan.MaxContext != 8192 {
+				t.Errorf("Q8=%v: prefill=%d target=%d draft=%d err=%v, want %d rows with both contexts intact", q8, plan.PrefillChunk, plan.MaxContext, plan.DraftContext, err, want)
+			}
+		}
+		check(budget(512, 512)-1, partial, 256)
+		check(budget(512, 512), partial, 512)
+		check(budget(256, 256), nil, 256)
+		cfg.draft.microBatch = 64
+		check(budget(512, 64), partial, 512)
+		check(budget(256, 64), nil, 256)
+		cfg.microBatch = 512
+		check(budget(256, 64), nil, 0)
+	}
+}

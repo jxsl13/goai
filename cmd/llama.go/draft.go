@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -111,6 +112,19 @@ func (d draftSettings) prefillRows(targetRows, context int) int {
 	return min(rows, defaultPrefillRows, context)
 }
 
+var errDraftBudget = errors.New("llama.go: target and draft model do not fit the Metal budget together")
+
+func (d draftSettings) minimumBudget(model gpu.ModelMemory, rows, context int) (int64, error) {
+	req := gpu.MetalMemoryRequest{
+		Slots: 1, Context: context, ScratchRows: d.prefillRows(rows, context),
+		Q8: d.q8KV, Paged: d.q8KV,
+	}
+	if req.Paged {
+		req.PoolTokens = int64(context)
+	}
+	return model.MinimumMetalBudget(req)
+}
+
 // reserveDraft finds the longest draft context that leaves room for the
 // target. Only a lone request drafts. Its attention cache needs one slot,
 // even when the target can serve several requests concurrently.
@@ -130,14 +144,8 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 	if user.draft.q8KV && !draft.SupportsPagedQ8KV {
 		return 0, 0, fmt.Errorf("llama.go: the draft model does not support paged Q8 KV")
 	}
-	request := gpu.MetalMemoryRequest{Slots: 1, Q8: user.draft.q8KV, Paged: user.draft.q8KV}
 	fits := func(context int) (int64, bool) {
-		request.Context = context
-		if request.Paged {
-			request.PoolTokens = int64(context)
-		}
-		request.ScratchRows = user.draft.prefillRows(rows, context)
-		bytes, err := draft.MinimumMetalBudget(request)
+		bytes, err := user.draft.minimumBudget(draft, rows, context)
 		if err != nil || bytes > budget {
 			return 0, false
 		}
@@ -150,16 +158,19 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 		targetBytes, err := model.MinimumMetalBudget(trial)
 		return bytes, err == nil && targetBytes <= left
 	}
-	// A full-length draft needs just one working-set calculation.
-	if limit >= 2 {
-		if bytes, ok := fits(limit); ok {
-			return limit, bytes, nil
-		}
+	// Check the endpoints first. If even two tokens cannot fit, try
+	// smaller automatic prompt chunks without searching every length.
+	if limit < 2 {
+		return 0, 0, errDraftBudget
 	}
-	// The upper bound failed. Keep the reservation of the largest
-	// successful trial so it never needs a second budget search.
-	fit := 1
-	var reserved int64
+	if bytes, ok := fits(limit); ok {
+		return limit, bytes, nil
+	}
+	fit := 2
+	reserved, ok := fits(fit)
+	if !ok {
+		return 0, 0, errDraftBudget
+	}
 	for limit-fit > 1 {
 		mid := fit + (limit-fit)/2
 		if bytes, ok := fits(mid); ok {
@@ -167,9 +178,6 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 		} else {
 			limit = mid
 		}
-	}
-	if fit < 2 {
-		return 0, 0, fmt.Errorf("llama.go: target and draft model do not fit the Metal budget together")
 	}
 	return fit, reserved, nil
 }

@@ -6102,3 +6102,42 @@ The accuracy check compares eight fixed prompt rows against the GoAI
 CPU forward pass. A separate initial timing pair with five llama-bench
 samples measured 1220.66 versus 1218.31 steps/s for Q3_K_M and
 1408.81 versus 1314.04 for Q4_K_M.
+
+### Fitting the target and draft prompt batches together (#1928)
+
+Compared with `cca7ce47e`, retry smaller automatic prompt batches
+if even the shortest draft cannot fit alongside the target. Before
+widening a partial 256-row calibration result to 512 rows on M2 Pro,
+reserve any extra draft workspace. Explicit target and draft limits
+remain independent.
+
+Use Go 1.27.5 and the Qwen3-8B and Qwen3-4B profiles identified in
+the separate draft experiment above. With one slot and 8192 context
+tokens, sweep the net budget from 8000 to 11000 MiB in 1 MiB steps.
+Try F16 and Q8 draft KV with the target on F16. For each combination
+use both an uncalibrated plan and a synthetic calibration containing
+only a 256-row prefill sample. Independently sum the target and draft
+minimum budgets using the selected contexts and actual prompt rows.
+
+| Across 12004 cases | Parent | Revised |
+| --- | ---: | ---: |
+| Plans returned | 9328 | 9688 |
+| Plans exceeding the budget | 94 | 0 |
+| Maximum excess | 46.63 MiB | 0 |
+
+All 9234 previously valid plans retained their row counts, draft
+contexts and combined byte requirements. The revised planner corrected
+the 94 over-budget cases and admitted 360 previously rejected cases.
+
+On the M2 Pro, run the same models with `--calibrate off -np 1
+-c 8192 --fit-ctx 8192 --fit-target 12065 --spec-type draft-simple
+--spec-draft-p-min 0`. The large explicit margin creates a tight
+budget without allocating extra memory. The parent refused startup.
+With 20.18 GiB available the revised server selected 64 target rows
+and a 20-token draft. A five-token prompt generated 32 greedy tokens.
+Available host memory varied between launches, so the fixed-budget
+sweep supplies the controlled comparison.
+
+Separately, a default Qwen3.8-27B calibration-only launch with
+20.22 GiB available and the 3.20 GiB reserve still needed another
+1.57 GiB for a 4096-token minimum.
