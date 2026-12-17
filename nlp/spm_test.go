@@ -1,6 +1,7 @@
 package nlp_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/nlp"
@@ -139,4 +140,51 @@ func TestSPMSpaceMetaHandling(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSPMEmptyInputHasNoDummyPrefix(t *testing.T) {
+	s, err := nlp.NewSPM([]nlp.UnigramPiece{{Piece: "<unk>"}, {Piece: "▁"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Encode(""); len(got) != 0 {
+		t.Fatalf("encoding empty input returned %v", got)
+	}
+}
+
+func TestSPMGGUFWhitespacePieces(t *testing.T) {
+	vocab := []any{"<unk>", "x", "y", "▁", "\n", "\n\n", "  ", "    ", "<ctrl>", "<user>", " \t"}
+	types := []any{int32(2), int32(1), int32(1), int32(1), int32(4), int32(4), int32(4), int32(4), int32(3), int32(4), int32(3)}
+	scores := make([]any, len(vocab))
+	for i := range scores {
+		scores[i] = float32(0)
+	}
+	s, err := nlp.SPMFromGGUF(map[string]any{
+		"tokenizer.ggml.model":  "llama",
+		"tokenizer.ggml.tokens": vocab, "tokenizer.ggml.scores": scores,
+		"tokenizer.ggml.token_type": types, "tokenizer.ggml.add_space_prefix": false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := "x\n\n      y\n"
+	want := []int{1, 5, 7, 6, 2, 4}
+	for _, encode := range []func(string) []int{s.Encode, s.EncodeSpecial} {
+		got := encode(input)
+		if !slices.Equal(got, want) || s.Decode(got) != input {
+			t.Fatalf("whitespace encoded as %v and decoded as %q", got, s.Decode(got))
+		}
+	}
+	for id, marker := range map[int]string{8: "<ctrl>", 9: "<user>", 10: " \t"} {
+		if got := s.Encode(marker); slices.Contains(got, id) {
+			t.Fatalf("plain %q emitted marker ID %d", marker, id)
+		}
+		if got := s.EncodeSpecial(marker); !slices.Equal(got, []int{id}) {
+			t.Fatalf("special %q encoded as %v", marker, got)
+		}
+	}
+	s.AddSpecialTokens(map[string]int{"\n": 4})
+	if slices.Contains(s.Encode("\n"), 4) || !slices.Equal(s.EncodeSpecial("\n"), []int{4}) {
+		t.Fatal("explicit control registration did not override literal whitespace")
+	}
 }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"maps"
+
 	"io"
 	"strings"
 	"testing"
@@ -124,6 +126,22 @@ func TestDraftVocabularyMatches(t *testing.T) {
 	}
 }
 
+func TestDraftMatchesEffectiveSPMBOS(t *testing.T) {
+	target := map[string]any{"tokenizer.ggml.model": "llama", "tokenizer.ggml.tokens": []any{"<unk>", "<s>"}, "tokenizer.ggml.bos_token_id": uint32(1)}
+	draft := maps.Clone(target)
+	draft["tokenizer.ggml.add_bos_token"] = true
+	if err := draftVocabularyMatches(target, draft); err != nil {
+		t.Fatal(err)
+	}
+	draft["tokenizer.ggml.bos_token_id"] = uint32(0)
+	if err := draftVocabularyMatches(target, draft); err == nil {
+		t.Fatal("ignored mismatched implicit BOS IDs")
+	}
+	draft["tokenizer.ggml.add_bos_token"] = false
+	if err := draftVocabularyMatches(target, draft); err == nil {
+		t.Fatal("ignored explicit opt-out")
+	}
+}
 func TestDraftMemoryReservation(t *testing.T) {
 	target := plannerFixture(t)
 	draft := target
