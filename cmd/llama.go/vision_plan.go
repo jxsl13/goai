@@ -25,7 +25,7 @@ func profileVision(path string, model gpu.ModelMemory) (visionMemory, error) {
 	// Each decoder maps the same GGUF pages, but Metal counts both sets
 	// of buffers against its working set. Include the projector file even
 	// with CPU projection because it still occupies unified memory.
-	first, err := minimumMetalBudget(model, gpu.MetalMemoryRequest{Slots: 1, Context: 1, ScratchRows: 1})
+	first, err := model.MinimumMetalBudget(gpu.MetalMemoryRequest{Slots: 1, Context: 1, ScratchRows: 1})
 	if err != nil {
 		return visionMemory{}, err
 	}

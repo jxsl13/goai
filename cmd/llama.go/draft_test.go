@@ -338,7 +338,7 @@ func TestDraftPreservesTargetMinimum(t *testing.T) {
 		cfg.userSet = map[string]bool{"kv-unified": true}
 		req := planMemoryRequest(target, cfg, 0, 1, 512, paged)
 		req.Context = minimum
-		targetBytes, err := minimumMetalBudget(target, req)
+		targetBytes, err := target.MinimumMetalBudget(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -348,7 +348,7 @@ func TestDraftPreservesTargetMinimum(t *testing.T) {
 			if q8 {
 				draftReq.PoolTokens = 2048
 			}
-			draftBytes, err := minimumMetalBudget(draft, draftReq)
+			draftBytes, err := draft.MinimumMetalBudget(draftReq)
 			if err != nil {
 				t.Fatal(err)
 			}

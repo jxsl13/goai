@@ -395,7 +395,7 @@ func TestAutomaticMicroBatchFitsTightBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := planMemoryRequest(model, cfg, 0, 1, 256, true)
-	budget, err := minimumMetalBudget(model, req)
+	budget, err := model.MinimumMetalBudget(req)
 	if err != nil {
 		t.Fatal(err)
 	}

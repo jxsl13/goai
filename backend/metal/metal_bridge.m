@@ -9436,30 +9436,36 @@ static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t of
 }
 
 static NSString *lowKDecodeSource;
+static bool usePackedLowK;
 
 void mtl_set_low_k_decode_source(const char *source, size_t length) {
-    if ([gDevice.name hasPrefix:@"Apple M2"])
-        lowKDecodeSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+    usePackedLowK = [gDevice.name hasPrefix:@"Apple M2"];
+    lowKDecodeSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+static id<MTLLibrary> low_k_library(void) {
+    static dispatch_once_t init;
+    static id<MTLLibrary> lib;
+    dispatch_once(&init, ^{
+        lib = [gDevice newLibraryWithSource:lowKDecodeSource options:nil error:NULL];
+    });
+    return lib;
 }
 
 static bool encode_packed_low_k_decode(void *rec, void *x, void *weights, size_t offset,
                                        void *out, int k, int n, bool q3) {
-    if (!lowKDecodeSource || k <= 0 || k % 256 || n < 128) return false;
+    if (!usePackedLowK || !lowKDecodeSource || k <= 0 || k % 256 || n < 128) return false;
     const NSUInteger groups = 2;
     const NSUInteger rowsPerGroup = q3 ? 16 : 32;
     const bool fullGroups = !q3 && (NSUInteger)n % rowsPerGroup == 0;
     const unsigned slot = q3 ? 2 : fullGroups ? 1 : 0;
-    static dispatch_once_t libInit, init[3];
-    static id<MTLLibrary> lib;
+    static dispatch_once_t init[3];
     static id<MTLComputePipelineState> pipelines[3];
-    dispatch_once(&libInit, ^{
-        lib = [gDevice newLibraryWithSource:lowKDecodeSource options:nil error:NULL];
-    });
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&q3 type:MTLDataTypeBool atIndex:0];
         [values setConstantValue:&fullGroups type:MTLDataTypeBool atIndex:1];
-        id<MTLFunction> fn = [lib newFunctionWithName:@"low_k_decode" constantValues:values error:NULL];
+        id<MTLFunction> fn = [low_k_library() newFunctionWithName:@"low_k_decode" constantValues:values error:NULL];
         if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[slot];
@@ -10397,6 +10403,18 @@ static bool ensure_resident_moe(void) {
 }
 
 static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
+    if (qt == 11 && lowKDecodeSource) {
+        static dispatch_once_t init;
+        static id<MTLComputePipelineState> pipe;
+        dispatch_once(&init, ^{
+            bool q3 = true;
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValue:&q3 type:MTLDataTypeBool atIndex:0];
+            id<MTLFunction> fn = [low_k_library() newFunctionWithName:@"qmatmul_q3k_indexed" constantValues:values error:NULL];
+            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        return pipe;
+    }
     if (qt == 39) {
         if (ensure_qmatmul_mxfp4() != 0) return nil;
         static dispatch_once_t init;

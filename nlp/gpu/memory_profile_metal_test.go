@@ -70,6 +70,11 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 		"dense-metal/granite-4.2-3b-Q4_K_M.gguf",
 		"k2-horizon/Diplodocus-preview-Q4_K_M.gguf",
 		"translation/Hy-MT2-1.8B-Q4_K_M.gguf",
+		"translation/Hy-MT3-1.8B-Q4_K_M.gguf",
+		"translation/Hy-MT3-7B-Q4_K_M.gguf",
+		"hfcache-gemma/hf/*/*/*/gemma-3-4b-it-qat-Q4_0.gguf",
+		"qwen4/run-*/*/Qwen3-30B-A3B-layer*-Q4_K_M.gguf",
+		"qwen4/run-*/*/tiny-mixtral-*.gguf",
 		"gemma3/gemma-3-1b-it-Q4_K_M.gguf",
 		"nemotron/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
 		"gpt-oss/gpt-oss-20b-MXFP4.gguf",
@@ -118,7 +123,7 @@ func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots
 		t.Fatal("Metal memory accounting unavailable")
 	}
 	var loadedContext int
-	switch raw.Metadata["general.architecture"] {
+	switch memory.architecture {
 	case "deepseek2", "gpt-oss", "hunyuan-dense", "inkling2_loop", "lfm2", "lfm2moe", "lfm3", "mixtral", "nemotron_h_moe", "qwen2moe", "qwen3moe", "spark2_5":
 		model, err := NewMetalFromGGUF(raw, context)
 		if err != nil {
@@ -140,6 +145,18 @@ func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots
 	}
 	if loadedContext != wantContext {
 		t.Fatalf("decoder chose %d context tokens, want %d", loadedContext, wantContext)
+	}
+	req := MetalMemoryRequest{Slots: slots, Context: loadedContext}
+	req.Budget, err = memory.MinimumMetalBudget(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memory.PlanMetalMemory(req); err != nil {
+		t.Fatalf("minimum working set: %v", err)
+	}
+	req.Budget--
+	if _, err := memory.PlanMetalMemory(req); err == nil {
+		t.Fatal("accepted one byte below the minimum working set")
 	}
 	_, after, _, ok := metal.MemoryBudget()
 	actual, estimate := after-before, memory.ProjectedMetalBytes(wantContext, slots)

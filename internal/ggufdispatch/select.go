@@ -10,6 +10,18 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 )
 
+// Family resolves the decoder family of an open checkpoint. Mixtral
+// uses the llama tag with routed expert tensors instead of a dense FFN.
+func Family(raw *gguf.RawFileHandle) string {
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	if arch == "llama" {
+		if _, routed := raw.Tensors["blk.0.ffn_gate_exps.weight"]; routed {
+			return "mixtral"
+		}
+	}
+	return arch
+}
+
 // Select chooses a decoder for a raw GGUF and lists the registered families on failure.
 func Select[T any](raw *gguf.RawFileHandle, target string, loaders map[string]T) (T, error) {
 	var zero T
@@ -17,14 +29,7 @@ func Select[T any](raw *gguf.RawFileHandle, target string, loaders map[string]T)
 		return zero, fmt.Errorf("%s: missing raw GGUF", target)
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
-	family := arch
-	if arch == "llama" {
-		// llama.cpp uses the llama architecture tag for Mixtral. A routed
-		// expert projection distinguishes it from a dense Llama checkpoint.
-		if _, routed := raw.Tensors["blk.0.ffn_gate_exps.weight"]; routed {
-			family = "mixtral"
-		}
-	}
+	family := Family(raw)
 	if loader, ok := loaders[family]; ok {
 		return loader, nil
 	}

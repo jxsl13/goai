@@ -137,7 +137,7 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 			request.PoolTokens = int64(context)
 		}
 		request.ScratchRows = user.draft.prefillRows(rows, context)
-		bytes, err := minimumMetalBudget(draft, request)
+		bytes, err := draft.MinimumMetalBudget(request)
 		if err != nil || bytes > budget {
 			return 0, false
 		}
@@ -147,9 +147,8 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 		if !ok {
 			return 0, false
 		}
-		trial.Budget = left
-		_, err = model.PlanMetalMemory(trial)
-		return bytes, err == nil
+		targetBytes, err := model.MinimumMetalBudget(trial)
+		return bytes, err == nil && targetBytes <= left
 	}
 	// A full-length draft needs just one working-set calculation.
 	if limit >= 2 {

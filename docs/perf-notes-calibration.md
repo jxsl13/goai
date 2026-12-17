@@ -6046,3 +6046,59 @@ from 3.14 to 3.67 GiB reserved. The revised server measured F16
 and Q8 separately in 5.536 and 5.530 seconds. Switching from
 `-ctkd q8_0` to `--spec-draft-type-v q8_0` hit the Q8 cache.
 Removing the option hit the original F16 cache.
+
+### Direct Metal working-set calculations and Mixtral (#1928)
+
+Compared with `857ae252a`, the planner computes the minimum budget
+from the same profile and scratch reservations used to size a decoder.
+This replaces a 63-step budget search inside each draft length trial.
+Repeat the preceding Qwen3-8B and Qwen3-4B reservation benchmark on
+M2 Pro with Go 1.27.5. Use the same 15 GiB net budget and five 250 ms
+runs per build. Medians measure planner calls only.
+
+| Target context | Parent | Revised | Parent allocations | Revised allocations |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed 8192 | 4.898 µs | 0.146 µs | 87 | 0 |
+| Automatic, 40960 minimum | 74.575 µs | 1.071 µs | 1317 | 0 |
+
+All ten simulated host budgets from 15 through 24 GiB produced the
+same target context, draft context, slot count and fit decision.
+For each of 336 synthetic layouts the forward planner accepted the
+calculated minimum and rejected one byte less. These checks cover
+F16 and Q8, sliding windows, embedded drafts, shared and contiguous
+KV, and page boundaries.
+
+Run `TestMappedMetalMemoryProfile` with `GOAI_MODEL_MEMORY_ROOT`
+set to the local model directory. All 40 matched GGUF cases and four
+fixture allocations passed both budget boundaries and the 5% initial
+Metal allocation check. The largest observed absolute projection
+error was 0.41%. The working-set budget includes reserves beyond the
+initial allocation.
+
+Two Mixtral files use the llama tag and routed expert tensors.
+The parent profiler attempted to load them as dense models. The
+profiler now uses the decoder's family selection, and indexed expert
+projections can use Q3_K gate, up or down weights. The Q3_K_M and
+Q4_K_M initial allocation errors were 0.18% and 0.17%.
+
+| Tiny Mixtral GGUF | SHA-256 |
+| --- | --- |
+| Q3_K_M | `c350fee247815a2656d5c6c753cf22512d8dd47c7ece0471e52187f3d5fd9a0a` |
+| Q4_K_M | `8652bbba77246fca2a9efed8feb17c0a4d9074649eb92e04add1d1e779713af3` |
+
+For each file run llama-bench b13413 (`b8d32bd4f`), GoAI twice,
+then llama-bench again. Use `-ngl 99 -p 0 -n 128 -r 9 -fa 1`.
+Time five GoAI passes of 128 single-token Step calls after one warmup
+pass with token IDs `1 + (i*917)%1000`. The table gives per-process
+median steps/s. The tools use different input IDs, warmup and timing
+loops. These are small decoder fixtures with variable timings.
+
+| Format | GoAI 1 | GoAI 2 | llama-bench 1 | llama-bench 2 | Metal vs CPU prefill NRMSE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q3_K_M | 1356.79 | 1352.15 | 808.91 | 1211.90 | 0.000564 |
+| Q4_K_M | 1400.50 | 1403.47 | 1314.52 | 1316.31 | 0.000602 |
+
+The accuracy check compares eight fixed prompt rows against the GoAI
+CPU forward pass. A separate initial timing pair with five llama-bench
+samples measured 1220.66 versus 1218.31 steps/s for Q3_K_M and
+1408.81 versus 1314.04 for Q4_K_M.

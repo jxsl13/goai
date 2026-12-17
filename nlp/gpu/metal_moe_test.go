@@ -237,6 +237,11 @@ func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 	}
 }
 
+func TestQuantMixtralMetalQ3K(t *testing.T) {
+	testQuantMixtralMetalDown(t, 768, gguf.Q3_K, 2)
+	testQuantMoEMetalMappedGGUF(t, "llama", 4, 2, gguf.Q3_K)
+}
+
 func TestQuantMixtralMetalQ6Down768(t *testing.T) {
 	testQuantMixtralMetalDown(t, 768, gguf.Q6_K, 1)
 }
@@ -392,6 +397,9 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 			types[name] = gguf.Q4_K
 		}
 	}
+	if arch == "llama" {
+		types["blk.0.ffn_down_exps.weight"] = downType
+	}
 	if arch == "qwen2moe" {
 		types["blk.0.ffn_down_exps.weight"] = downType
 		types["blk.0.attn_v.weight"] = gguf.Q8_0
@@ -413,6 +421,15 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 		t.Fatal(err)
 	}
 	defer raw.Close()
+	if arch == "llama" {
+		profile, err := ProfileGGUF(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if profile.architecture != "mixtral" || profile.Batchable {
+			t.Fatalf("unexpected Mixtral profile: %+v", profile)
+		}
+	}
 	loaded, err := nlp.QuantModelFromGGUF(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -489,7 +506,7 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 	if !slices.Equal(got, want) {
 		t.Fatal("mapped and uploaded experts produced different logits")
 	}
-	if arch != "llama" {
+	if arch != "llama" || downType == gguf.Q3_K {
 		if mapped.kvStorage != kvF16 || (arch == "qwen3moe" && (mapped.qDim != 512 || mapped.dk != 128)) {
 			t.Fatalf("%s Metal geometry: query width %d, head width %d, cache %d", arch, mapped.qDim, mapped.dk, mapped.kvStorage)
 		}
