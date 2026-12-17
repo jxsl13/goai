@@ -113,3 +113,48 @@ func TestServingCalibrationRestoresObservedBuckets(t *testing.T) {
 		t.Fatalf("restored timing = %s, want 30ms", got)
 	}
 }
+
+func TestOnlineAdmissionColdStart(t *testing.T) {
+	policy := AdmissionPolicy{Adaptive: true, MinStreamTPS: 30, MinThroughputGain: .01,
+		cost: gpu.FitDecodeCost(nil, float64(25*time.Millisecond), 0)}
+	state := gpu.AdmissionState{Running: 15, KVTokens: 465, CandidatePrompt: 31, ShortestKV: 31}
+	for _, tc := range []struct {
+		name          string
+		first, steady time.Duration
+		admit         bool
+	}{
+		{"cold start", 511 * time.Millisecond, 25700 * time.Microsecond, true},
+		{"sustained slowdown", 25 * time.Millisecond, 35 * time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := newOnlineAdmission(policy, 16, planningHost(32))
+			var weight, step, kv float64
+			for i := range matureDecodeSamples {
+				d := tc.steady
+				if i == 0 {
+					d = tc.first
+				}
+				ctrl.observe(gpu.DecodeTiming{Streams: 16, KVTokens: 16 * i, Step: d})
+				// Compute the weighted sums directly, independently of the online update.
+				weight = weight*7/8 + 1
+				step = step*7/8 + float64(d)
+				kv = kv*7/8 + float64(16*i)
+			}
+			if got := ctrl.admit(state); got != tc.admit {
+				t.Errorf("admission = %t, want %t", got, tc.admit)
+			}
+			points := ctrl.persistentSamples()
+			if len(points) != 1 {
+				t.Fatalf("observations: %+v", points)
+			}
+			got := points[0]
+			// Integer rounding can accumulate over the effective eight-step window.
+			if delta := got.Step - time.Duration(step/weight); delta < -8 || delta > 8 {
+				t.Errorf("step = %s, want %s", got.Step, time.Duration(step/weight))
+			}
+			if delta := got.KVTokens - int(kv/weight); delta < -8 || delta > 8 {
+				t.Errorf("KV tokens = %d, want %d", got.KVTokens, int(kv/weight))
+			}
+		})
+	}
+}
