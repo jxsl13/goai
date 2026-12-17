@@ -6672,8 +6672,10 @@ const float *mtl_devbuf_sampling_data(void *handle, int n) {
 
 // The coherent Metal buffer can be read after the decoder's command-buffer
 // wait. Selection returns only the shortlisted tokens across the bridge.
-static int resident_topk(const float *input, int n, int k, int *out_idx, double *out_val,
-                         const int *counts, double repetition, double frequency, double presence) {
+// Specialize the two callers so unadjusted draws never inspect counts.
+static inline __attribute__((always_inline)) int
+resident_topk(const float *input, int n, int k, int *out_idx, double *out_val,
+              const int *counts, double repetition, double frequency, double presence) {
 #pragma clang fp contract(off)
     if (!input || !out_idx || !out_val || k < 1 || k > residentTopKMax || k > n) return -2;
 
@@ -6682,6 +6684,23 @@ static int resident_topk(const float *input, int n, int k, int *out_idx, double 
     int size = 0;
     for (int i = 0; i < n; ++i) {
 #if defined(__aarch64__)
+        // A penalized cutoff may lie between two float inputs. Inspect
+        // equal lanes as well as larger ones after rounding it to float.
+        // An unordered lane or any history hit also needs the scalar path.
+        if (counts && size == k && (i & 15) == 0) {
+            const float32x4_t cutoff = vdupq_n_f32((float)heap_values[0]);
+            for (; i <= n - 16; i += 16) {
+                uint32x4_t a = vcltq_f32(vld1q_f32(input + i), cutoff);
+                uint32x4_t b = vcltq_f32(vld1q_f32(input + i + 4), cutoff);
+                uint32x4_t c = vcltq_f32(vld1q_f32(input + i + 8), cutoff);
+                uint32x4_t d = vcltq_f32(vld1q_f32(input + i + 12), cutoff);
+                uint32x4_t below = vandq_u32(vandq_u32(a, b), vandq_u32(c, d));
+                int32x4_t ab = vorrq_s32(vld1q_s32(counts + i), vld1q_s32(counts + i + 4));
+                int32x4_t cd = vorrq_s32(vld1q_s32(counts + i + 8), vld1q_s32(counts + i + 12));
+                if (vmaxvq_u32(vorrq_u32(vmvnq_u32(below), vreinterpretq_u32_s32(vorrq_s32(ab, cd))))) break;
+            }
+            if (i == n) break;
+        }
         // The unadjusted heap contains exact float inputs. Equal scores
         // lose to earlier token IDs, so only a strictly larger lane can
         // change it. Keep scalar ordering until all retained scores are numeric.

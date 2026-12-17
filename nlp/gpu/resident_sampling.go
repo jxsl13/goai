@@ -79,17 +79,29 @@ func finiteSamplingPenalty(s *nlp.Sampler) bool {
 		!math.IsNaN(s.PresencePenalty) && !math.IsInf(s.PresencePenalty, 0)
 }
 
+// sampleAdjustedTopK keeps the cutoff check ahead of the random draw.
+// The resident heap already breaks greedy ties in token-ID order.
+func sampleAdjustedTopK(sp *nlp.Sampler, top adjustedTopKIntoer, counts, ids []int32, values []float64) (int, bool, error) {
+	ok, err := top.AdjustedTopKInto(len(counts), counts, sp.RepeatPenalty, sp.FreqPenalty, sp.PresencePenalty, ids, values)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	if sp.Temperature <= 0 {
+		return int(ids[0]), true, nil
+	}
+	if !completeTopK(sp, values, len(counts)) {
+		return 0, false, nil
+	}
+	sortTopKCandidatesByIndex(ids, values)
+	return int(ids[sp.Sample(values)]), true, nil
+}
+
 func (r *residentSampler) sample() (int, bool, error) {
 	sp := r.sampler
 	indices, raw, values := r.indices[:r.size], r.raw[:r.size], r.values[:r.size]
 	switch {
 	case r.adjusted != nil:
-		ok, err := r.adjusted.AdjustedTopKInto(r.vocab, r.counts, sp.RepeatPenalty, sp.FreqPenalty, sp.PresencePenalty, indices, values)
-		if err != nil || !ok || !completeTopK(sp, values, r.vocab) {
-			return 0, false, err
-		}
-		sortTopKCandidatesByIndex(indices, values)
-		return int(indices[sp.Sample(values)]), true, nil
+		return sampleAdjustedTopK(sp, r.adjusted, r.counts, indices, values)
 	case r.minP != nil:
 		n, err := r.minP.MinPInto(r.vocab, sp.Temperature, sp.MinP, indices, raw)
 		if err != nil || n == 0 {

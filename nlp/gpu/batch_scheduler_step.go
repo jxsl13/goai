@@ -97,6 +97,7 @@ type batchIteration struct {
 	patchCounts       []int32
 	patchEnds         []int
 	historyCounts     map[int]int32
+	penaltyCounts     []int32
 	patchIDs          []int
 	metrics           BatchMetrics
 	decodeEWMA        time.Duration
