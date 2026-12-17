@@ -293,6 +293,10 @@ the completion routes. To print the plan as JSON and exit, run
   limit. A fixed `--parallel` still reserves the requested slots, while
   each iteration stays within the token budget. Mixed steps can use
   the rows left after active decodes.
+- Only automatic speculation benchmarks prompt lookup against ordinary
+  decoding. Fixed modes such as `--speculative off` skip that comparison.
+  Each speculation mode has its own calibration cache entry. For example,
+  `--spec-type none` and `--speculative off` use the same measurements.
 - Clean measurements are cached under `goai/calibration/v1` in the OS user
   cache directory. When the GPU starts out busy, the planner uses provisional
   estimates and will try again on a later start.

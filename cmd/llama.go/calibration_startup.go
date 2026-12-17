@@ -309,6 +309,9 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	if tokenizer != nil {
 		prompt = tokenizer.Encode(calibrationPrompt)
 	}
+	// The probe decoder always uses auto. The serving plan determines
+	// whether a lookup comparison can influence the selected mode.
+	tokens, lookup := calibrationInputs(prompt, model.RoutedDecode(), plan.Speculation)
 	var cacheBudget int64
 	if memory, err := hwprobe.Probe(); err == nil {
 		cacheBudget = max(0, min(memory.HostAvailable, memory.MetalBudget-memory.MetalAllocated)-max(gib, memory.PhysicalRAM/10))
@@ -316,9 +319,9 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	throughput := 0.8 * peakMetalBandwidth(host)
 	measurements, err := gpu.Calibrate(ctx, dec, gpu.CalibrationConfig{
 		Capacity: probePlan.Capacity, Budget: cfg.planning.calibrateBudget, TokenBudget: cfg.explicitTokenBudget(),
-		Tokens:         calibrationProbeTokens(prompt, model.RoutedDecode()),
+		Tokens:         tokens,
 		InitialCost:    model.DecodeCost(nil, throughput, cfg.planning.q8KV),
-		GPUUtilization: sampleGPU, SpeculationPrompt: prompt, WeightCacheBudget: cacheBudget,
+		GPUUtilization: sampleGPU, SpeculationPrompt: lookup, WeightCacheBudget: cacheBudget,
 		Progress: func(timing gpu.DecodeTiming) {
 			source := "measured"
 			if timing.Estimated {
@@ -338,12 +341,12 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 
 // Distinct prompt tokens avoid routing every probe stream to the same
 // experts. Keep the first token as the common single-stream anchor.
-func calibrationProbeTokens(prompt []int, routed bool) []int32 {
+func calibrationInputs(prompt []int, routed bool, mode gpu.SpeculativeMode) (tokens []int32, lookup []int) {
 	limit := 1
 	if routed {
 		limit = maxMetalSlots
 	}
-	tokens := make([]int32, 0, min(len(prompt), limit))
+	tokens = make([]int32, 0, min(len(prompt), limit))
 	for _, token := range prompt {
 		if token >= 0 && token <= math.MaxInt32 && !slices.Contains(tokens, int32(token)) {
 			tokens = append(tokens, int32(token))
@@ -352,7 +355,10 @@ func calibrationProbeTokens(prompt []int, routed bool) []int32 {
 			}
 		}
 	}
-	return tokens
+	if mode == gpu.SpeculativeAuto {
+		lookup = prompt
+	}
+	return tokens, lookup
 }
 
 const calibrationPrompt = `Repeat this Go function verbatim, beginning with func. Do not add a fence.

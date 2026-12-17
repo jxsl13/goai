@@ -5720,3 +5720,67 @@ serving reached 98.79% of revised fixed twelve on this trace. Separate
 startup checks selected eight slots at limits of ten and eleven,
 thirteen at thirteen and sixteen at sixteen. Explicit `-np 12` retained
 twelve slots. This change does not affect the unrestricted grid.
+
+### Calibration with a fixed speculation mode (#1928)
+
+At `98c2829ae`, startup compared adaptive prompt lookup with ordinary
+decode even when a fixed mode made the result irrelevant. The revised
+planner passes the lookup prompt only for automatic speculation.
+All modes still use the same decode tokens, including distinct tokens
+for routing experts. The cache key includes the parsed mode so that
+an abbreviated probe cannot suppress a later automatic comparison.
+
+Use Go 1.27.5 on the 19-core M2 Pro with these Q4_K_M model hashes.
+
+- Qwen3.5-9B `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`
+- Qwen3.5-2B `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`
+
+For each process use a new calibration directory, disable media and
+set `--speculative off` on GoAI. Give 9B an eight-row microbatch,
+8,192 shared context tokens, 4,096 tokens per slot and a 2 GiB fit
+target. Leave 2B sizing automatic. For each model run parent,
+revised, revised and parent. Between the two revised 9B runs, launch
+[llama-server b13411](https://github.com/ggml-org/llama.cpp/releases/tag/b13411)
+(macOS arm64, `f48d38cc2`) with eight slots, the same microbatch and
+context limits, unified KV, all layers on GPU and flash attention.
+
+Poll health every 50 ms, then send three greedy requests for 16
+outputs with prompt caching disabled and EOS ignored. For request j
+use 32 input IDs `1000 + (13*i + 73*j) % 8192`, starting both indices
+at zero. Report mean seconds from process launch to each milestone,
+including first calibration and server warmup. These timings do not
+assume a cold filesystem cache.
+
+| Model | Server | Ready (s) | First response complete (s) |
+| --- | --- | ---: | ---: |
+| 9B | Parent | 17.43 | 18.10 |
+| 9B | Revised | 5.44 | 6.12 |
+| 9B | llama-server | 6.96 | 7.79 |
+| 2B | Parent | 17.72 | 17.91 |
+| 2B | Revised | 16.75 | 16.93 |
+
+All twelve revised responses and three llama-server responses matched
+their initial parent texts and usage. In separate calibration-only
+runs with speculation disabled, the parent recorded lookup comparisons
+at one and four streams for 9B and one stream for 2B. The revised
+build recorded none. Switching to automatic mode calibrated those
+widths and subsequent starts reused the appropriate cache for each
+mode. Switching modes now incurs a first calibration per distinct mode.
+
+With automatic sizing and speculation disabled, a separate 9B
+calibration-only control measured 18.70 seconds on both builds.
+The parent already had insufficient time for a lookup comparison
+after the larger grid. The eight-row startup gain therefore applies
+only when the parent would run unused comparisons.
+
+For the unrestricted 9B short trace, use Transformers 5.27.1, 64
+clients, 64 requests, 32 arrivals/s, seed 1867, 128 input and 256
+greedy output tokens with thinking off. Leave context, batch size,
+fit margin and speculation automatic. Warm up with four outputs.
+The fresh automatic parent and revised runs reached 204.45 and
+204.15 tokens/s with 73.09 and 73.19 ms median stream ITL. Both
+selected 16 slots and all 64 texts matched. A provisional revised
+run reached 204.62 tokens/s with 63 matching texts. Revised fixed
+64 reached 246.46 tokens/s at 236.03 ms and matched 57 parent
+texts. Fresh automatic throughput retained 82.8% of fixed 64.
+This leaves the 95% target open.
