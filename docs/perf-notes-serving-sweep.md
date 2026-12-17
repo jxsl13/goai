@@ -611,3 +611,29 @@ five-branch protocol in the calibration notes with 64-token spacing,
 mean total time for five follow-ups fell from 1320 to 1149 ms at 320
 shared tokens and from 1304 to 1130 ms at 192. All revised branches
 reused the full shared prefix in both processes.
+
+## Restoring a checkpoint behind a longer history (#1877)
+
+Repeat the preceding M2 Pro Qwen3.5-9B HTTP test on `2957a49f2` and
+the revised build. Share 328 tokens and append 24 copies of the branch
+ID before the final token. Both builds see an idle history matching
+328 tokens, but its recurrent state has already advanced past that
+position. The parent skipped a valid checkpoint at 320 tokens and
+replayed from 256. Select the longest qualifying parked checkpoint
+when the winning history cannot rewind and has no equally useful
+private snapshot. Use the same selection for KV admission.
+
+| Server | Reused tokens per follower | Second request ms | Three followers ms | Remaining leader ms |
+| --- | --- | ---: | ---: | ---: |
+| Parent | 320, 256, 320 | 629.64 | 1381.61 | 3626.05 |
+| Revised | 320, 320, 320 | 376.71 | 1129.51 | 3466.21 |
+| llama-server b13418 | 0, 0, 0 | 1549.52 | 4638.21 | 7262.76 |
+
+The six revised sets of three follow-ups finished 18.2% sooner by
+median time. Every follower finished while the leader was generating.
+All 15 leader and 45 follower texts matched across corresponding runs.
+The comparison includes different cache hit rates and excludes initial
+leader prefill. In the serial control, extend the shared prefixes to
+328 and 200 tokens, again using 24 branch IDs. Mean time for five
+follow-ups fell from 1331 to 1139 ms and from 1307 to 1132 ms
+respectively. All revised texts matched the parent.

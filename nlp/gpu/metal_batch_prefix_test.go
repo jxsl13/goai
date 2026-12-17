@@ -1458,11 +1458,11 @@ func TestMetalRepeatedIdleCheckpoint(t *testing.T) {
 	}
 	const end = 2 * metalKVPageTokens
 	raw := batchPrefixFixture(t, "qwen35", 128)
-	for _, name := range []string{"f16", "q8", "recorder failure", "similarity", "live budget", "one byte short"} {
+	for _, name := range []string{"f16", "q8", "recorder failure", "similarity", "longer history", "live budget", "one byte short"} {
 		t.Run(name, func(t *testing.T) {
 			// Two shared pages plus a private sampling row per active slot.
 			opts := []MetalBatchOption{WithMetalKVPoolTokens(5 * metalKVPageTokens)}
-			if name == "similarity" {
+			if name == "similarity" || name == "longer history" {
 				opts = append(opts, WithMetalSlotPromptSimilarity(.1))
 			}
 			if name == "q8" {
@@ -1487,6 +1487,20 @@ func TestMetalRepeatedIdleCheckpoint(t *testing.T) {
 			}
 			leader.parkPromptCheckpoint(ids[:end])
 			want := readPagedLogits(t, b, leader, 11)
+			if name == "longer history" {
+				// The leader matches one more token than the parked state
+				// but has already processed a different continuation.
+				ids[end] = 11
+				readPagedLogits(t, b, leader, 12)
+				leader.RememberConsumed(append(slices.Clone(ids), 12))
+				leader.Release()
+				other := b.NewSequenceForPrompt(append(ids, 13)).(*metalBatchSequence)
+				defer other.Release()
+				if other.Len() != end || !slices.Equal(readPagedLogits(t, b, other, 11), want) {
+					t.Fatal("longer history lost the parked prefix or changed its logits")
+				}
+				return
+			}
 			if name == "live budget" || name == "one byte short" {
 				// Releasing an unrelated slot must not charge the leader's live pages.
 				spare := b.NewSequenceForPrompt([]int{77, 78}).(*metalBatchSequence)

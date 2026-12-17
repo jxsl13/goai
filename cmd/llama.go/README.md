@@ -727,9 +727,10 @@ the threshold (default 0.10). Otherwise the scheduler picks the least
 recently used idle slot. Set zero to always use that selection order.
 This still allows reuse in the chosen slot and through shared KV pages.
 The accepted range is 0 to 1. Only matching adapter configurations
-can reuse a prefix. For equally long matches above the threshold, a
-parked recurrent checkpoint takes priority over a live state that
-has advanced beyond the matching tokens and cannot rewind.
+can reuse a prefix. When the longest matching recurrent history
+has advanced beyond the shared tokens, GoAI can resume from an
+earlier parked checkpoint that also exceeds the threshold. A matching
+private checkpoint of equal or greater length takes priority.
 
 Use `--cache-ram N` (`-cram`, `LLAMA_ARG_CACHE_RAM`) to limit idle
 Metal prompt data in MiB. The default is 8192. Set −1 to use only
