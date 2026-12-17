@@ -193,7 +193,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyUI, false, "ui", "webui", "no-ui", "no-webui"),
 	rej("peer-to-peer tunnels are not supported", false, "connect"),
 	rej("peer-to-peer tunnels are not supported", true, "connect-code"),
-	ign("llama.go does not send SSE keep-alive comments", true, "sse-ping-interval"),
 	ign(whyCPU, true, "threads-http"),
 	rej("router service sockets require llama-server router mode", true, "service-sock"),
 	ign(whyTemplate, false, "jinja", "no-jinja"),

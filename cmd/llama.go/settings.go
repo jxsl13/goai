@@ -53,6 +53,7 @@ type settings struct {
 	cors            *serve.CORS
 	aliases         []string
 	httpTimeout     time.Duration
+	ssePingInterval time.Duration
 	strictModelName bool
 	metrics, warmup bool
 	// slotsEndpoint serves GET /slots; propsEndpoint accepts POST /props.
@@ -118,7 +119,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var ignoreEOS bool
 	var seed int64
 	var maxNew, topK int
-	var timeoutSeconds int64
+	var timeoutSeconds, pingSeconds int64
 	var temp, topP, minP, repetition, presence, frequency float64
 	var typical, topNSigma, xtcProbability, xtcThreshold float64
 	var dynaRange, dynaExp float64
@@ -166,6 +167,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.metrics, "metrics", false, "enable the Prometheus metrics endpoint")
 	fs.StringVar(&cfg.host, "host", "127.0.0.1", "listen IP, hostname, or Unix .sock path")
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
+	fs.Int64Var(&pingSeconds, "sse-ping-interval", 30, "idle seconds between SSE keepalives, -1 to disable")
 	fs.Int64Var(&timeoutSeconds, "timeout", 3600, "HTTP read and write timeout in seconds, 0 to disable")
 	fs.IntVar(&cfg.totalContext, "ctx-size", 0, "total context tokens across parallel generation slots, 0 to plan from the model and available memory")
 	fs.IntVar(&cfg.parallel, "parallel", -1, "number of server slots, -1 for adaptive admission")
@@ -529,6 +531,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("llama.go: --timeout must be a nonnegative duration in seconds")
 	}
 	cfg.httpTimeout = time.Duration(timeoutSeconds) * time.Second
+	if pingSeconds < math.MinInt32 || pingSeconds > math.MaxInt32 {
+		return cfg, fmt.Errorf("llama.go: --sse-ping-interval must fit in a signed 32-bit integer")
+	}
+	if pingSeconds > 0 {
+		cfg.ssePingInterval = time.Duration(pingSeconds) * time.Second
+	}
 	if cfg.device != "" && cfg.device != metalDeviceID && cfg.device != "none" {
 		return cfg, fmt.Errorf("llama.go: unsupported offload device %q; see --list-devices", cfg.device)
 	}
@@ -1052,6 +1060,7 @@ var settingOptions = []settingOption{
 	{"host", "LLAMA_ARG_HOST", nil},
 	{"port", "LLAMA_ARG_PORT", nil},
 	{"timeout", "LLAMA_ARG_TIMEOUT", []string{"to"}},
+	{"sse-ping-interval", "LLAMA_ARG_SSE_PING_INTERVAL", nil},
 	{"rope-freq-base", "LLAMA_ARG_ROPE_FREQ_BASE", nil},
 	{"rope-freq-scale", "LLAMA_ARG_ROPE_FREQ_SCALE", nil},
 	{"rope-scale", "LLAMA_ARG_ROPE_SCALE", nil},
