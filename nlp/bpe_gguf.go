@@ -57,17 +57,15 @@ var bpeByteRunes, bpeRuneBytes = func() ([256]rune, []int16) {
 // the list) is merged, until none remains. Because all 256 byte code points are base
 // tokens, decode∘encode is byte-exact for any input (§V15).
 type BPETokenizer struct {
-	byteToken [256]int          // id + 1 for a one-byte piece; zero when absent
-	vocab     map[string]int    // byte-mapped symbol → id
-	decoder   []string          // id → byte-mapped symbol
-	mergeRank map[[2]string]int // {left, right} → merge priority (list index). A struct key, not
-	//                            "left right", so the O(L²) merge scan looks up a pair with ZERO
-	//                            string allocation (no per-pair concat, no string() — T625 class).
-	unkID    int
-	hasUnk   bool
-	specials specialSet
-	pre      *bpePreset
-	gemma4   bool // raw UTF-8 with metaspace and explicit byte fallback
+	byteToken [256]int       // id + 1 for a one-byte piece; zero when absent
+	vocab     map[string]int // byte-mapped symbol → id
+	decoder   []string       // id → byte-mapped symbol
+	merges    mergeRanks
+	unkID     int
+	hasUnk    bool
+	specials  specialSet
+	pre       *bpePreset
+	gemma4    bool // raw UTF-8 with metaspace and explicit byte fallback
 }
 
 // NewBPE builds a byte-level BPE tokenizer from a vocabulary (byte-mapped token strings
@@ -95,14 +93,7 @@ func newBPE(vocab []string, mergeCount int, mergeAt func(int) string, opts ...BP
 		}
 	}
 	buildRanks := func() {
-		t.mergeRank = make(map[[2]string]int, mergeCount)
-		// Insert earlier rules last so they win when a pair appears twice.
-		for i := mergeCount - 1; i >= 0; i-- {
-			l, r, ok := strings.Cut(mergeAt(i), " ")
-			if ok {
-				t.mergeRank[[2]string{l, r}] = i
-			}
-		}
+		t.merges = newMergeRanks(mergeCount, mergeAt)
 	}
 	// The two indexes are independent. Build large tables concurrently.
 	if len(vocab) >= 1<<15 && mergeCount >= 1<<15 {
@@ -138,28 +129,18 @@ func WithBPEUnkID(id int) BPEOption {
 // byte offset into the immutable mapped string. A part k spans mapped[parts[k].start :
 // parts[k+1].start], and rank caches the merge rank of the pair (part k, part k+1) so
 // each merge recomputes only the two neighbours it touches (mirrors Tokenizer.bpePart).
-// Unlike bpePart it carries no id: GGUF keeps mergeRank and vocab as SEPARATE maps
+// Unlike bpePart it carries no id: GGUF keeps merge ranks separate from token IDs
 // (a merge rank is a list index, NOT a token id), so the final id is resolved by a
 // vocab lookup at emit, not tracked through the merge.
 type ggufPart struct{ start, rank int }
 
-// pairRankAt returns the merge rank of the adjacent pair (part k, part k+1), or
-// math.MaxInt when part k has no right neighbour or the pair is not in mergeRank. The
-// two operands are SUBSTRINGS of mapped, so building the [2]string map key allocates
-// nothing (the Go map lookup hashes the substrings in place) — the whole merge does
-// ZERO string allocations (T625/§T938 class).
+// pairRankAt looks up adjacent symbols in the original mapped string.
 func (t *BPETokenizer) pairRankAt(mapped string, parts []ggufPart, k int) int {
 	if k+2 >= len(parts) {
 		return math.MaxInt
 	}
-	//perfscan:ignore PS3004 zero-alloc substring map lookup, small piece
-	if rk, ok := t.mergeRank[[2]string{
-		mapped[parts[k].start:parts[k+1].start],
-		mapped[parts[k+1].start:parts[k+2].start],
-	}]; ok {
-		return rk
-	}
-	return math.MaxInt
+	start := parts[k].start
+	return t.merges.rank(mapped[start:parts[k+2].start], parts[k+1].start-start)
 }
 
 // bpeInto merges one pre-token's byte-mapped string into symbols by rank, APPENDING the
@@ -172,7 +153,7 @@ func (t *BPETokenizer) pairRankAt(mapped string, parts []ggufPart, k int) int {
 //
 // Byte-OFFSET merge (§T938): parts are boundary offsets into the immutable mapped string,
 // never per-rune substrings, and a merge DROPS a boundary rather than concatenating two
-// strings. Every pair rank comes from substrings of mapped (pairRankAt), so the merge does
+// strings. Every pair rank comes from a slice of mapped (pairRankAt), so the merge does
 // ZERO string allocations. Merge order — repeatedly the LEFTMOST lowest-rank adjacent pair —
 // and the final token boundaries are bit-identical to the old scan (§V15/§V16), so token ids
 // are unchanged for every input. mapped is NOT retained: only map-key lookups on mapped[a:b]
@@ -254,10 +235,8 @@ func (t *BPETokenizer) bpeIntoHeap(mapped string, out []int, parts []ggufPart) [
 			return math.MaxInt
 		}
 		k := next[j] // k may be m (sentinel) → parts[k].start = len(mapped)
-		if rk, ok := t.mergeRank[[2]string{mapped[parts[i].start:parts[j].start], mapped[parts[j].start:parts[k].start]}]; ok {
-			return rk
-		}
-		return math.MaxInt
+		start := parts[i].start
+		return t.merges.rank(mapped[start:parts[k].start], parts[j].start-start)
 	}
 	h := make([]bpeHeapItem, 0, m)
 	push := func(it bpeHeapItem) {
