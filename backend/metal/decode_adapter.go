@@ -183,6 +183,11 @@ func (m decodeRecorder) QKHeadNorm(q, k, qGain, kGain gpudecode.Buffer, seq, str
 	return m.r.QKHeadNorm(decodeBuffer(q), decodeBuffer(k), decodeBuffer(qGain), decodeBuffer(kGain), seq,
 		strideQ, strideK, offsetK, headsQ, headsK, dim, qEps, kEps)
 }
+
+func (m decodeRecorder) GatedQKHeadNorm(qg, q, k, qGain, kGain gpudecode.Buffer, rows, headsQ, headsK, dim int, qEps, kEps float32) error {
+	return m.r.qkHeadNorm(decodeBuffer(qg), decodeBuffer(q), decodeBuffer(k), decodeBuffer(qGain), decodeBuffer(kGain), rows, headsQ*dim, headsK*dim, 0, headsQ, headsK, dim, qEps, kEps)
+}
+
 func (m decodeRecorder) RMSNorm(x, g, o gpudecode.Buffer, rows, dim int, eps float32) error {
 	return m.r.RMSNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(o), rows, dim, eps)
 }

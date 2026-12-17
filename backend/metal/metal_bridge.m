@@ -508,6 +508,7 @@ static NSString* const kRMSNormSource =
      "kernel void rmsnorm_qk(device float* query [[buffer(0)]], device float* keys [[buffer(1)]],\n"
      "                       device const float* qGain [[buffer(2)]], device const float* kGain [[buffer(3)]],\n"
      "                       constant int* shape [[buffer(4)]], constant float* eps [[buffer(5)]],\n"
+     "                       device const float* qg [[buffer(6)]],\n"
      "                       uint2 group [[threadgroup_position_in_grid]], uint2 lane [[thread_position_in_threadgroup]],\n"
      "                       uint2 tgsize [[threads_per_threadgroup]]) {\n"
      "  threadgroup float red[32];\n"
@@ -515,7 +516,16 @@ static NSString* const kRMSNormSource =
      "  int head=int(group.x)-(key?shape[3]:0);\n"
      "  int base=int(group.y)*(key?shape[1]:shape[0])+(key?shape[2]:0)+head*shape[4];\n"
      "  device float* data=key?keys:query;\n"
-     "  rmsnorm_row(data,key?kGain:qGain,data,base,shape[4],eps[key?1:0],lane.x,tgsize.x,red);\n"
+     "  device const float* src = (!key && shape[5]) ? qg + 2*base : data + base;\n"
+     "  device const float* gain=key?kGain:qGain;\n"
+     "  float e=eps[key?1:0];\n"
+     "  if (shape[4]==256) {\n"
+     "    float v=src[lane.x];\n"
+     "    float inv=rmsnorm_scale(v*v,shape[4],e,lane.x,tgsize.x,red);\n"
+     "    data[base+lane.x]=v*inv*gain[lane.x];\n"
+     "    return;\n"
+     "  }\n"
+     "  rmsnorm_row(src,gain,data+base,0,shape[4],e,lane.x,tgsize.x,red);\n"
      "}\n";
 
 static id<MTLComputePipelineState> gRMSNorm = nil, gRMSNormQK = nil, gRMSNormGrouped = nil;
@@ -5713,12 +5723,12 @@ int mtl_recorder_grouped_rmsnorm(void *rec, void *x, void *gain, void *out,
     return 0;
 }
 
-int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,
+int mtl_recorder_qk_head_norm(void *rec, void *qg, void *q, void *k, void *qGain, void *kGain, int seq,
                               int strideQ, int strideK, int offsetK, int headsQ, int headsK, int dim, float qEps, float kEps,
                               int barrierBefore) {
     if (ensure_rmsnorm() != 0 || !gRMSNormQK) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
-    int shape[] = {strideQ, strideK, offsetK, headsQ, dim};
+    int shape[] = {strideQ, strideK, offsetK, headsQ, dim, qg != NULL};
     float eps[] = {qEps, kEps};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.qk");
     [enc setComputePipelineState:gRMSNormQK];
@@ -5728,6 +5738,7 @@ int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kG
     [enc setBuffer:(__bridge id<MTLBuffer>)kGain offset:0 atIndex:3];
     [enc setBytes:shape length:sizeof(shape) atIndex:4];
     [enc setBytes:eps length:sizeof(eps) atIndex:5];
+    [enc setBuffer:(__bridge id<MTLBuffer>)(qg ? qg : q) offset:0 atIndex:6];
     [enc dispatchThreadgroups:MTLSizeMake(headsQ + headsK, seq, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;

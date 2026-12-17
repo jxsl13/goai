@@ -5415,6 +5415,10 @@ func (r *Recorder) RMSNormProjection(x, gain *DeviceBuffer, weight gpudecode.Wei
 // QKHeadNorm normalizes query and key heads in place before rotary embedding.
 // Strides and the key offset are measured in float32 elements.
 func (r *Recorder) QKHeadNorm(q, k, qGain, kGain *DeviceBuffer, seq, strideQ, strideK, offsetK, headsQ, headsK, dim int, qEps, kEps float32) error {
+	return r.qkHeadNorm(nil, q, k, qGain, kGain, seq, strideQ, strideK, offsetK, headsQ, headsK, dim, qEps, kEps)
+}
+
+func (r *Recorder) qkHeadNorm(qg, q, k, qGain, kGain *DeviceBuffer, seq, strideQ, strideK, offsetK, headsQ, headsK, dim int, qEps, kEps float32) error {
 	if r == nil || r.handle == nil || q == nil || k == nil || qGain == nil || kGain == nil ||
 		q.handle == nil || k.handle == nil || qGain.handle == nil || kGain.handle == nil ||
 		q.bytes != 4 || k.bytes != 4 || qGain.bytes != 4 || kGain.bytes != 4 || seq < 1 || dim < 1 || headsQ < 1 || headsK < 1 ||
@@ -5425,7 +5429,17 @@ func (r *Recorder) QKHeadNorm(q, k, qGain, kGain *DeviceBuffer, seq, strideQ, st
 		(q.handle == k.handle && (strideQ != strideK || offsetK < headsQ*dim)) {
 		return errors.New("metal: invalid QK head norm shape or buffer")
 	}
-	rc := C.mtl_recorder_qk_head_norm(r.handle, q.handle, k.handle, qGain.handle, kGain.handle, C.int(seq),
+	// A gated projection stores [query | gate] for each head. Only the
+	// query is normalized into q. The projection remains intact for gating.
+	var src unsafe.Pointer
+	if qg != nil {
+		if qg.handle == nil || qg.bytes != 4 || qg.handle == q.handle || qg.handle == k.handle ||
+			strideQ != headsQ*dim || seq*strideQ > math.MaxInt32/2 || qg.n < 2*seq*strideQ {
+			return errors.New("metal: invalid gated query buffer")
+		}
+		src = qg.handle
+	}
+	rc := C.mtl_recorder_qk_head_norm(r.handle, src, q.handle, k.handle, qGain.handle, kGain.handle, C.int(seq),
 		C.int(strideQ), C.int(strideK), C.int(offsetK), C.int(headsQ), C.int(headsK), C.int(dim), C.float(qEps), C.float(kEps), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder QK head norm failed (%d)", int(rc))

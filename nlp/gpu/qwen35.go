@@ -633,12 +633,18 @@ func (d *Decoder) recordQwen35AttentionInputs(r recorder, s qwen35Scratch, b blo
 		b.wk.record(r, d.xn.b, d.k.b, rows),
 		b.wv.record(r, d.xn.b, d.v_.b, rows),
 		recordBarrier(r),
-		// Each head's projection row is [query | gate].
-		r.Copy2D(s.qg, 0, 2*hd, d.q.b, 0, hd, rows*d.h, hd),
-		recordBarrier(r),
 	)
 	if e != nil {
 		return e
+	}
+	if gated, ok := r.(interface {
+		GatedQKHeadNorm(qg, q, k, qGain, kGain buffer, rows, headsQ, headsK, dim int, qEps, kEps float32) error
+	}); ok && !d.qkNormFull && b.qN != nil && b.kN != nil {
+		return firstErr(gated.GatedQKHeadNorm(s.qg, d.q.b, d.k.b, b.qN, b.kN, rows, d.h, d.kvH, hd, b.qNEps, b.kNEps), recordBarrier(r))
+	}
+	// Each head's projection row is [query | gate].
+	if err := r.Copy2D(s.qg, 0, 2*hd, d.q.b, 0, hd, rows*d.h, hd); err != nil {
+		return err
 	}
 	if used, err := d.recordQKHeads(r, b, d.q.b, d.k.b, rows, d.qDim, d.kvDim, 0); err != nil {
 		return err
