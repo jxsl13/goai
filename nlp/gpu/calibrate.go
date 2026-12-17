@@ -194,20 +194,22 @@ func calibrationGrid(capacity, contextLimit, poolPages int) []calibrationPoint {
 		if width > capacity {
 			continue
 		}
-		grid = append(grid, calibrationPoint{width, short})
+		// Share whole pages evenly and leave room for every step.
+		// With 512 tokens per stream the midpoint moves to 507.
+		// If a stream cannot get a page, retain the point as an estimate.
+		available := poolPages / width * metalKVPageTokens
+		position := short
+		if available >= calibrationSteps {
+			position = min(position, available-calibrationSteps)
+		}
+		grid = append(grid, calibrationPoint{width, position})
 		// Take the narrow long anchor early so budget-limited runs can fit
 		// the KV slope before they reach the wide points.
 		if long > short && (width == 1 || width == 4 || width == 16) {
-			// A wide probe can exhaust shared KV before reaching the
-			// per-request limit. Divide whole pages among streams and
-			// leave space for every decode step. Avoid fitting a slope
-			// from nearly identical contexts when the pool is tiny.
+			// Avoid fitting a slope from nearly identical contexts.
 			position := long
-			if poolPages > 0 {
-				available := poolPages / width * metalKVPageTokens
-				if available >= 2*(short+calibrationMid) {
-					position = min(position, available-calibrationSteps)
-				}
+			if available >= 2*(short+calibrationMid) {
+				position = min(position, available-calibrationSteps)
 			}
 			grid = append(grid, calibrationPoint{width, position})
 		}

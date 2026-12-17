@@ -200,27 +200,36 @@ func TestMetalCalibrationRejectsOversizedPointBeforeGrowth(t *testing.T) {
 	}
 }
 
-func TestMetalCalibrationFitsLongPointToPool(t *testing.T) {
+func TestMetalCalibrationFitsPointsToPool(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires argument-buffer Metal KV")
 	}
-	const slots, contextSize, pool = 4, 2048, 4096
+	const slots, contextSize = 4, 2048
 	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: contextSize, Dim: 256, Heads: 4, KVHeads: 2,
 		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
-	dec, err := NewBatchedMetalFromGGUF(raw, slots, contextSize, WithMetalKVPoolTokens(pool))
-	if err != nil {
-		t.Fatal(err)
+	// At 512 tokens per slot the short point needs to move. At
+	// 1024 tokens per slot the long point can still measure a slope.
+	for _, tc := range []struct {
+		name string
+		pool int
+	}{{"short", slots * 512}, {"long", slots * 1024}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec, err := NewBatchedMetalFromGGUF(raw, slots, contextSize, WithMetalKVPoolTokens(tc.pool))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			cal, err := Calibrate(t.Context(), dec, CalibrationConfig{Capacity: slots, Budget: 10 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.pool - slots*(calibrationSteps-calibrationMid)
+			for _, sample := range cal.Decode {
+				if sample.Streams == slots && sample.KVTokens == want && !sample.Estimated && sample.Step > 0 {
+					return
+				}
+			}
+			t.Fatalf("missing measured four-stream point at %d KV tokens: %+v", want, cal.Decode)
+		})
 	}
-	defer dec.Close()
-	cal, err := Calibrate(t.Context(), dec, CalibrationConfig{Capacity: slots, Budget: 10 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := pool - slots*(calibrationSteps-calibrationMid)
-	for _, sample := range cal.Decode {
-		if sample.Streams == slots && sample.KVTokens == want && !sample.Estimated && sample.Step > 0 {
-			return
-		}
-	}
-	t.Fatalf("missing measured four-stream point at %d KV tokens: %+v", want, cal.Decode)
 }

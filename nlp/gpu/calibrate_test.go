@@ -395,3 +395,27 @@ func TestCalibrationGridSharedPages(t *testing.T) {
 		}
 	}
 }
+
+func TestCalibrationGridShortPointFitsSharedPages(t *testing.T) {
+	for _, tc := range []struct {
+		width, context, pages, midpoint int
+	}{
+		{16, 4096, 0, 512},   // No shared pool.
+		{16, 4096, 272, 512}, // A seventeenth page covers the last steps.
+		{16, 4096, 271, 507}, // Spare pages cannot extend every stream.
+		{16, 4096, 256, 507},
+		{17, 4096, 256, 475},
+		{32, 4096, 256, 251},
+		{64, 4096, 704, 347},
+		{64, 4096, 64, 27},
+		{64, 4096, 63, 512}, // No page for every slot. Leave it for estimation.
+		{4, 128, 128, 123},  // Per-request context is tighter.
+		{4, calibrationSteps, 4, calibrationMid},
+	} {
+		grid := calibrationGrid(tc.width, tc.context, tc.pages)
+		i := slices.IndexFunc(grid, func(p calibrationPoint) bool { return p.streams == tc.width })
+		if i < 0 || grid[i].kvTokens() != tc.width*tc.midpoint {
+			t.Errorf("%+v: unexpected grid %+v", tc, grid)
+		}
+	}
+}

@@ -5520,3 +5520,52 @@ control. The 95% target remains open. In a separate 16-client mixed
 replay of the same scheduling rule, throughput was 148.53 against
 148.68 tokens/s on the parent. P99 ITL was 177.56 against 178.38 ms
 and 56 of 64 response texts matched.
+
+### Short calibration points in small shared KV pools (#1928)
+
+Compared with `ad4688a59`, short decode probes divide whole KV pages
+among the active streams before setting their starting positions.
+The usual midpoint of 512 needs room for five subsequent steps.
+When each stream has exactly 16 pages of 32 tokens, start at 500
+and measure the midpoint at 507. The cost fit receives the actual
+total KV length. A width without a page for every stream remains
+estimated. The three warmup and nine timed steps, throughput gain
+requirement and latency floor are unchanged.
+
+Use Go 1.27.5, Transformers 5.27.1, the 19-core M2 Pro and
+Qwen3.5-9B-Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Run the short trace with 16 clients, 8,192 shared context tokens,
+4,096 per slot, a 2 GiB fit target and a 256-row GoAI microbatch.
+After a four-output warmup, send 64 requests with 128 input and
+256 greedy output tokens, 32 arrivals/s, seed 1867 and thinking off.
+GoAI uses automatic speculation. The macOS arm64 release of
+[llama-server b13409](https://github.com/ggml-org/llama.cpp/releases/tag/b13409)
+(`e2dd959de`) uses unified KV, 16 slots and flash attention.
+
+The parent measured through eight streams and estimated 52.70 ms
+at 16. The revised calibration measured 74.55 ms at 16 streams and
+8,112 KV tokens, 96.55 ms at 17 and 8,075 tokens, and 126.33 ms at
+32 and 8,032 tokens. The seventeenth stream reduced total throughput.
+Fresh automatic calibration grew from 14.14 to 17.51 seconds.
+
+| Server in run order | Slots | Output tokens/s | Median stream ITL (ms) | p99 ITL (ms) | Median first token (s) | Initial parent texts matched |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parent fresh | 8 | 153.76 | 48.54 | 106.78 | 40.32 | 64 |
+| Revised fresh | 16 | 204.24 | 73.08 | 96.66 | 21.31 | 59 |
+| Revised fixed 16 | 16 | 204.50 | 73.02 | 96.71 | 21.19 | 55 |
+| llama-server | 16 | 102.35 | 126.45 | 191.06 | 46.86 | 10 |
+| Revised cached | 16 | 204.65 | 72.97 | 96.93 | 21.18 | 58 |
+| Parent cached | 8 | 154.19 | 48.47 | 106.61 | 40.28 | 60 |
+
+All requests completed at the expected lengths. First token includes
+queueing. Median cached prompt tokens were 108 for GoAI and zero
+for llama-server. Mean automatic throughput rose 32.8% and reached
+99.97% of fixed 16 in this pool. This comparison covers one fixed
+width and does not establish the full concurrency sweep.
+
+Three subsequent `--calibrate only` cache hits returned identical JSON
+with 16 slots. A separate fresh control used 22,528 shared tokens and
+9,216 per slot. Both builds chose 16 slots, 256 standalone prefill
+rows and 31 mixed prompt rows. Calibration took 18.65 seconds on the
+parent and 18.63 seconds on the revised build.
