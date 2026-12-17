@@ -10,6 +10,7 @@ import (
 type metalKVHash [sha256.Size]byte
 
 type metalCachedPage struct {
+	kind       checkpointKind
 	key        metalKVHash
 	page       uint32
 	branchRows uint32 // bit n records a fork after n rows of the next page
@@ -202,7 +203,7 @@ func (b *batchedMetalDecoder) copyBranchPage(src uint32) (uint32, bool) {
 
 // A prompt fork can end between full pages. Keep an evictable copy of
 // the partial page so the leader and all followers can continue writing.
-func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, tokens []int) {
+func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, tokens []int, kind checkpointKind) {
 	p := b.paged
 	entry := p.publishPrefix(seq, tokens)
 	if entry == nil {
@@ -229,6 +230,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		parent.branchRows |= 1 << rows
 	}
 	if entry.state.b != nil {
+		entry.kind = max(entry.kind, kind)
 		p.states.MoveToBack(entry.checkpoint)
 		return
 	}
@@ -240,6 +242,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		b.releasePrefixState(state)
 		return
 	}
+	entry.kind = kind
 	entry.owner = seq.slot
 	entry.state = state
 	entry.checkpoint = p.states.PushBack(entry)

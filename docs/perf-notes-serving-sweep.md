@@ -732,3 +732,40 @@ instead had lost one cached token on each extension and raised the
 In a separate five-branch run, both GoAI builds reused 320 and 192
 tokens on every respective follow-up, with matching texts. The
 five-request totals changed from 1194 to 1141 ms and 1133 to 1137 ms.
+
+## Two-slot recurrent replay under snapshot pressure (#1877)
+
+On M2 Pro, the Qwen3.5-9B checkpoint fits five recurrent snapshots in
+256 MiB. With two slots, a second prompt can take all five buffers
+while neither slot is available for a parked copy. At `6662cdb52` this
+evicted the first prompt's final state. The revised policy can recycle
+a periodic checkpoint to retain the latest idle prompt, provided no
+active sequence has reached the length of that completed history.
+It prefers older idle boundaries, then the most recent periodic stop
+in a running prefill. Known forks, reused boundaries and prompt ends
+are excluded from the alternative victims.
+
+Repeat the preceding M2 Pro test with Go 1.27.5, two slots, 12288 shared
+context tokens and 64-token checkpoint spacing. Use A/B/A with 32 greedy
+output tokens per request. Extend the initial 512 IDs of A by 0, 8, 16
+and 31 IDs before its final token. Use four trials per process and two
+processes per build. The table shows medians across eight trials.
+
+| Server | Tokens reused on return | Returning A ms | Three requests ms |
+| --- | --- | ---: | ---: |
+| Parent | 0 in all cases | 2472.86 | 6824.83 |
+| Revised | 512, 520, 528, 543 | 1013.31 | 5383.77 |
+| llama-server b13432 | 509, 517, 525, 540 | 1131.34 | 6171.91 |
+
+All corresponding texts matched. The revised three-request median fell
+21.1%. In the two-slot five-branch control with 328 and 200 shared
+tokens, both GoAI builds had identical hits and texts. Mean totals
+across two processes changed from 1312 to 1314 ms and 1305 to 1306 ms.
+
+To measure the cost of the displaced checkpoint, use four output tokens,
+no extra IDs in A and replace the return request with the first 64, 128,
+192 or 256 IDs of B, then 32 copies of 5000+i and ID 3002. Run each once
+in that order. The first three retained their full prefixes. At 256 the
+revised server reused 192 tokens and latency rose from 226.50 to 400.69 ms.
+The additional 64 rows are the cost of retaining A for an exact return
+when B has no known branch at that position.

@@ -642,3 +642,33 @@ func TestBranchCopyProtectsMatchedIdlePages(t *testing.T) {
 		t.Fatal("branch copy evicted its own prefix")
 	}
 }
+
+func TestPeriodicCheckpointVictim(t *testing.T) {
+	b := &batchedMetalDecoder{
+		paged:    &metalPagedKV{},
+		slots:    []*metalBatchSequence{nil, nil, {length: 128}},
+		prefixes: []metalSlotPrefix{{live: make([]int, 256), used: 2}, {live: make([]int, 192), used: 1}, {}},
+	}
+	add := func(slot int, kind checkpointKind) *metalCachedPage {
+		entry := &metalCachedPage{owner: slot, kind: kind, state: growBuffer{b: &gptStorageBuffer{n: 16}, n: 16}}
+		entry.checkpoint = b.paged.states.PushBack(entry)
+		return entry
+	}
+	early := add(2, periodicCheckpoint)
+	idle := add(1, periodicCheckpoint)
+	late := add(2, periodicCheckpoint)
+	add(2, branchCheckpoint)
+	add(1, promptCheckpoint)
+	if got := b.recyclePeriodic(1); got.b != nil {
+		t.Fatal("protected a stale history over the latest one")
+	}
+	for _, victim := range []*metalCachedPage{idle, late, early} {
+		want := victim.state.b
+		if got := b.recyclePeriodic(0); got.b != want || victim.checkpoint != nil || victim.state.b != nil {
+			t.Fatal("wrong periodic checkpoint recycled")
+		}
+	}
+	if got := b.recyclePeriodic(0); got.b != nil || b.paged.states.Len() != 2 {
+		t.Fatal("recycled a branch or prompt endpoint")
+	}
+}

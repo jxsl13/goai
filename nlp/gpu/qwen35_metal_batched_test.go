@@ -641,7 +641,7 @@ func TestQwen35BranchPrefillGrowth(t *testing.T) {
 	if err := b.forkPromptPrefixes(forks); err != nil {
 		t.Fatal(err)
 	}
-	seqs[0].(*metalBatchSequence).rememberBlockPrefix(ids)
+	seqs[0].(*metalBatchSequence).rememberBlockPrefix(ids, branchCheckpoint)
 	logits := func() []float32 {
 		t.Helper()
 		fill(seqs, suffixes)
