@@ -143,39 +143,35 @@ func (t *BPETokenizer) pairRankAt(mapped string, parts []ggufPart, k int) int {
 	return t.merges.rank(mapped[start:parts[k+2].start], parts[k+1].start-start)
 }
 
-// bpeInto merges one pre-token's byte-mapped string into symbols by rank, APPENDING the
-// piece's token ids to out and returning the grown out plus the parts scratch for reuse on
-// the next piece (caller-owned scratch, mirrors Tokenizer.bpeMergeInto, §T939). Encode
-// threads one out (the whole result) and one parts scratch across every piece, so a text of
-// N pieces does O(1) heap allocations for the merge instead of O(N) — the per-piece parts
-// slice + the returned ids slice were the residual ~68k allocs/op after T938's byte-offset
-// merge. Numerically identical to the old bpe — same merge order, same boundaries.
-//
-// Byte-OFFSET merge (§T938): parts are boundary offsets into the immutable mapped string,
-// never per-rune substrings, and a merge DROPS a boundary rather than concatenating two
-// strings. Every pair rank comes from a slice of mapped (pairRankAt), so the merge does
-// ZERO string allocations. Merge order — repeatedly the LEFTMOST lowest-rank adjacent pair —
-// and the final token boundaries are bit-identical to the old scan (§V15/§V16), so token ids
-// are unchanged for every input. mapped is NOT retained: only map-key lookups on mapped[a:b]
-// substrings, which never retain the key — so the caller may safely reuse its mapped builder.
-func (t *BPETokenizer) bpeInto(mapped string, out []int, parts []ggufPart) ([]int, []ggufPart) {
-	// parts[k].start = byte offset of part k; the trailing sentinel {len(mapped)}
-	// makes part k span mapped[parts[k].start : parts[k+1].start]. Initial parts are
-	// per-RUNE — range mapped yields each rune's leading byte offset. parts[:0] reuses the
-	// caller's backing array (grows only when a piece is longer than any previously seen).
-	parts = parts[:0]
+// Each encode call owns its scratch. The buffers contain only indices
+// and ranks, so they cannot retain the mapped input.
+type ggufMergeScratch struct {
+	parts []ggufPart
+	long  bpeHeapScratch
+}
+
+// bpeInto appends one pre-token's IDs. Boundary offsets into mapped
+// let both merge paths join adjacent symbols without copying strings.
+func (t *BPETokenizer) bpeInto(mapped string, out []int, scratch *ggufMergeScratch) []int {
+	parts := scratch.parts[:0]
+	// Size the boundary table once for a long piece. Short pieces avoid
+	// the extra pass, and subsequent pieces reuse the existing capacity.
+	if len(mapped) > bpeHeapThreshold && cap(parts) <= len(mapped) {
+		parts = slices.Grow(parts, utf8.RuneCountInString(mapped)+1)
+	}
 	for i := range mapped {
 		parts = append(parts, ggufPart{start: i, rank: math.MaxInt})
 	}
 	parts = append(parts, ggufPart{start: len(mapped), rank: math.MaxInt})
+	scratch.parts = parts
 
 	// Long pieces (unbounded digit/symbol/whitespace runs from the pre-tokenizer) make the O(n²)
 	// rescan+shift below quadratic; dispatch to the O(n log n) heap merge above the threshold (short
 	// pieces keep the low-overhead quadratic path). Mirrors Tokenizer.bpeMergeInto (bpe.go).
 	if len(parts)-1 > bpeHeapThreshold {
-		return t.bpeIntoHeap(mapped, out, parts), parts
+		return t.bpeIntoHeap(mapped, out, scratch)
 	}
-	return t.bpeIntoQuad(mapped, out, parts), parts
+	return t.bpeIntoQuad(mapped, out, parts)
 }
 
 // bpeIntoQuad is the O(n²) rescan+shift merge for short pieces; parts must already be seeded with the
@@ -215,91 +211,16 @@ func (t *BPETokenizer) bpeIntoQuad(mapped string, out []int, parts []ggufPart) [
 	return out
 }
 
-// bpeIntoHeap is the O(n log n) merge for long pieces (mirrors Tokenizer.bpeMergeHeapInto): a min-heap
-// of pair ranks over a doubly-linked list of rune-tokens, each merge O(log n). parts holds the immutable
-// per-rune byte offsets (+ sentinel), so a merge is just splicing a node out of next[] — the surviving
-// node's span [parts[i].start, parts[next[i]].start) automatically covers the absorbed tokens, and the
-// id is resolved by the vocab lookup at emit. Same leftmost-lowest-rank selection ⇒ identical token ids
-// (TestBPEGGUFHeapMatchesQuad). Wins on the long digit/symbol/whitespace pieces the pre-tokenizer emits.
-func (t *BPETokenizer) bpeIntoHeap(mapped string, out []int, parts []ggufPart) []int {
-	m := len(parts) - 1 // rune-token count; parts[m] is the {len(mapped)} sentinel
-	prev := make([]int, m+1)
-	next := make([]int, m+1)
-	ver := make([]int, m)
-	for i := 0; i <= m; i++ {
-		prev[i], next[i] = i-1, i+1
-	}
-	pairRank := func(i int) int {
-		j := next[i]
-		if j >= m {
-			return math.MaxInt
-		}
-		k := next[j] // k may be m (sentinel) → parts[k].start = len(mapped)
+// bpeIntoHeap translates the shared heap’s rune indices to byte offsets.
+func (t *BPETokenizer) bpeIntoHeap(mapped string, out []int, scratch *ggufMergeScratch) []int {
+	parts := scratch.parts
+	m := len(parts) - 1
+	links := scratch.long.merge(m, func(i, j, k int) int {
 		start := parts[i].start
 		return t.merges.rank(mapped[start:parts[k].start], parts[j].start-start)
-	}
-	h := make([]bpeHeapItem, 0, m)
-	push := func(it bpeHeapItem) {
-		h = append(h, it)
-		for c := len(h) - 1; c > 0; {
-			p := (c - 1) / 2
-			if h[p].rank < h[c].rank || (h[p].rank == h[c].rank && h[p].pos <= h[c].pos) {
-				break
-			}
-			h[p], h[c] = h[c], h[p]
-			c = p
-		}
-	}
-	pop := func() bpeHeapItem {
-		top := h[0]
-		h[0] = h[len(h)-1]
-		h = h[:len(h)-1]
-		for c := 0; ; {
-			l, r, sm := 2*c+1, 2*c+2, c
-			if l < len(h) && (h[l].rank < h[sm].rank || (h[l].rank == h[sm].rank && h[l].pos < h[sm].pos)) {
-				sm = l
-			}
-			if r < len(h) && (h[r].rank < h[sm].rank || (h[r].rank == h[sm].rank && h[r].pos < h[sm].pos)) {
-				sm = r
-			}
-			if sm == c {
-				break
-			}
-			h[c], h[sm] = h[sm], h[c]
-			c = sm
-		}
-		return top
-	}
-	for i := 0; i < m-1; i++ {
-		if r := pairRank(i); r != math.MaxInt {
-			push(bpeHeapItem{r, i, 0})
-		}
-	}
-	for len(h) > 0 {
-		p := pop()
-		if ver[p.pos] != p.ver {
-			continue
-		}
-		i, j := p.pos, next[p.pos]
-		if j >= m {
-			continue
-		}
-		nj := next[j]
-		next[i], prev[nj] = nj, i
-		ver[i]++
-		ver[j] = -1
-		if pi := prev[i]; pi >= 0 {
-			ver[pi]++
-			if r := pairRank(pi); r != math.MaxInt {
-				push(bpeHeapItem{r, pi, ver[pi]})
-			}
-		}
-		if r := pairRank(i); r != math.MaxInt {
-			push(bpeHeapItem{r, i, ver[i]})
-		}
-	}
-	for i := 0; i != m; i = next[i] {
-		out = t.appendPiece(out, mapped[parts[i].start:parts[next[i]].start])
+	})
+	for i := 0; i != m; i = links[i].next {
+		out = t.appendPiece(out, mapped[parts[i].start:parts[links[i].next].start])
 	}
 	return out
 }
@@ -329,8 +250,8 @@ func (t *BPETokenizer) encodeText(text string) []int {
 		return t.encodeGemma4(text)
 	}
 	var ids []int
-	var parts []ggufPart // merge scratch, reused across pieces
-	var mapped []byte    // byte→Unicode buffer, reused (truncated) across pieces
+	var scratch ggufMergeScratch
+	var mapped []byte // byte→Unicode buffer, reused (truncated) across pieces
 	emit := func(piece string) bool {
 		// A single input byte maps to one symbol and has no merge partner.
 		if len(piece) == 1 {
@@ -367,7 +288,7 @@ func (t *BPETokenizer) encodeText(text string) []int {
 				}
 			}
 		}
-		ids, parts = t.bpeInto(word, ids, parts)
+		ids = t.bpeInto(word, ids, &scratch)
 		return true
 	}
 	t.pre.mode.emitPieces(text, emit)
