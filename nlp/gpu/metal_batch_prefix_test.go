@@ -1898,7 +1898,18 @@ func TestMetalParkEvictedCheckpoint(t *testing.T) {
 			}
 			ids[end] = 11
 			leader := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
-			if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input}); err != nil {
+			if tc.name == "older Q8" {
+				// A boundary parked during prefill must age before the
+				// completed history, even though its slot was taken later.
+				if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input[:metalKVPageTokens]}); err != nil {
+					t.Fatal(err)
+				}
+				leader.parkPromptCheckpoint(ids[:metalKVPageTokens])
+				if b.prefixes[1].parked.length != metalKVPageTokens {
+					t.Fatal("missing intermediate checkpoint")
+				}
+			}
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input[leader.Len():]}); err != nil {
 				t.Fatal(err)
 			}
 			leader.RememberPrompt(ids[:end])
@@ -1908,7 +1919,7 @@ func TestMetalParkEvictedCheckpoint(t *testing.T) {
 			var busy gpudecode.BatchSequence
 			old := metalPrefixDigest{length: metalKVPageTokens, key: metalKVHash{1}}
 			switch tc.name {
-			case "older Q8", "copy failure":
+			case "copy failure":
 				b.prefixes[1].parked = old
 			case "newer":
 				b.prefixes[1] = metalSlotPrefix{parked: old, used: b.prefixEpoch + 1}
