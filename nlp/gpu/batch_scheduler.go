@@ -200,6 +200,7 @@ type BatchScheduler struct {
 }
 
 type scheduledBatchRequest struct {
+	resident            *metalBatchLogits // borrowed until the next sampling pass
 	ctx                 context.Context
 	stopWake            func() bool
 	stream              *BatchStream

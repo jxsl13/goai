@@ -419,8 +419,8 @@ func TestMetalGreedyPrefillReuse(t *testing.T) {
 				input  []int
 				cached int
 			}{
-				{prompt, 0}, {prompt, len(prompt) - 1},
-				{extended, len(prompt)}, {extended, len(extended) - 1},
+				{prompt, 0}, {prompt, len(prompt)},
+				{extended, len(prompt)}, {extended, len(extended)},
 			} {
 				stream, err := sch.Submit(ctx, BatchRequest{Prompt: tc.input, MaxNew: 1})
 				if err != nil {
@@ -439,9 +439,9 @@ func TestMetalGreedyPrefillReuse(t *testing.T) {
 					t.Fatalf("cached token %d, prefill token %d", token, first)
 				}
 			}
-			// Only exact repeats need standalone decode. The three-token
+			// Exact repeats sample the resident row. The three-token
 			// extension fits even though the entire prompt exceeds the tile.
-			if !slices.Equal(steps, []int{len(prompt) - 1, len(extended) - 1}) {
+			if len(steps) != 0 {
 				t.Fatalf("decode timing positions %v", steps)
 			}
 		})
@@ -488,11 +488,11 @@ func TestMetalRecurrentGreedyPrefill(t *testing.T) {
 		if i == 0 {
 			first = token
 		}
-		want, wantSteps := 0, 0
+		want := 0
 		if i == 2 {
-			want, wantSteps = len(prompt)-1, 1
+			want = len(prompt)
 		}
-		if token != first || stream.CachedPromptTokens() != want || len(steps) != wantSteps {
+		if token != first || stream.CachedPromptTokens() != want || len(steps) != 0 {
 			t.Fatalf("request %d: token %d (first %d), cached %d (want %d), decode steps %v", i, token, first, stream.CachedPromptTokens(), want, steps)
 		}
 	}
@@ -634,10 +634,10 @@ func TestMetalSampledPrefill(t *testing.T) {
 			t.Fatalf("invalid score: %+v", s)
 		}
 	}
-	replay := run(req, len(extended)-1)
+	replay := run(req, len(extended))
 	// Sampled decode timing is published after the stream closes.
 	sch.Close()
-	if replay.ID != got.ID || len(replay.Logprobs) != 3 || !slices.Equal(steps, []int{len(extended) - 1}) {
+	if replay.ID != got.ID || len(replay.Logprobs) != 3 || len(steps) != 0 {
 		t.Fatalf("replay %+v, decode steps %v", replay, steps)
 	}
 }
@@ -844,7 +844,7 @@ func TestMetalLiveExtensionPrefill(t *testing.T) {
 		end, cached int
 		scores      *int
 	}{
-		{5, 0, nil}, {9, 5, nil}, {11, 9, new(2)}, {11, 0, new(2)},
+		{5, 0, nil}, {9, 5, nil}, {11, 9, new(2)}, {11, 11, new(2)},
 	} {
 		stream, err := s.Submit(t.Context(), BatchRequest{Prompt: prompt[:tc.end], MaxNew: 1, Logprobs: tc.scores})
 		if err != nil {
@@ -864,13 +864,83 @@ func TestMetalLiveExtensionPrefill(t *testing.T) {
 			t.Fatalf("invalid scores %+v", token)
 		}
 		if i == 3 && token.ID != last {
-			t.Fatalf("fresh token %d, extension token %d", token.ID, last)
+			t.Fatalf("resident token %d, extension token %d", token.ID, last)
 		}
 		last = token.ID
 	}
 	s.Close()
-	// The repeat has no snapshot to rewind to and exceeds the short tile.
-	if !slices.Equal(steps, []int{10}) {
+	// The resident row needs no rewind even with checkpoints disabled.
+	if len(steps) != 0 {
 		t.Fatalf("standalone decode positions %v", steps)
+	}
+}
+
+func TestMetalResidentReplaySampling(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			raw := batchPrefixFixture(t, arch, 128)
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec.(*batchedMetalDecoder).shortPrefillTile = 8
+			s, err := NewBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			defer s.Close()
+			run := func(req BatchRequest, want int) []int {
+				t.Helper()
+				stream, err := s.Submit(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out []int
+				for {
+					token, err := stream.NextToken(t.Context())
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if req.Logprobs != nil && (len(token.Logprobs) != 3 || token.Logprobs[0].ID != token.ID) {
+						t.Fatalf("invalid scores %+v", token)
+					}
+					out = append(out, token.ID)
+				}
+				if got := stream.CachedPromptTokens(); got != want {
+					t.Fatalf("cached %d, want %d", got, want)
+				}
+				return out
+			}
+			req := BatchRequest{Prompt: []int{1, 2, 3, 4, 5}, MaxNew: 1}
+			first := run(req, 0)[0]
+			forced := (first + 1) % 64
+			req.LogitBias = map[int]float32{first: float32(math.Inf(-1)), forced: 100}
+			req.Logprobs = new(2)
+			if got := run(req, 5)[0]; got != forced {
+				t.Fatalf("replayed %d, want %d", got, forced)
+			}
+			req.LogitBias, req.Logprobs = nil, nil
+			req.MaxNew = 4
+			warm := run(req, 5)
+			req.CachePrompt = new(false)
+			cold := run(req, 0)
+			if !slices.Equal(warm, cold) || warm[0] != first {
+				t.Fatalf("warm %v cold %v", warm, cold)
+			}
+			req.CachePrompt = nil
+			req.MaxNew = 1
+			run(req, 0)
+			run(BatchRequest{Prompt: []int{8, 9, 10, 11, 12}, MaxNew: 1}, 0)
+			if got := run(req, len(req.Prompt)-1)[0]; got != first {
+				t.Fatalf("intervening request changed token to %d", got)
+			}
+		})
 	}
 }

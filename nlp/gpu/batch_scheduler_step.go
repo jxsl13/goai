@@ -61,22 +61,32 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 		seq = s.dec.NewSequence()
 	}
 	if seq != nil {
-		if limited, ok := seq.(interface{ setPromptLimits(*BatchSchedulerConfig) }); ok {
-			limited.setPromptLimits(&s.cfg)
-		}
-		r.pos = seq.Len()
-		if !r.preempted {
-			r.stream.cached.Store(int64(r.pos))
-		}
-		if one, ok := seq.(*singleSequence); ok && one.residentFinal {
-			// emit consumes the sampling row. Its KV is already at seq.Len().
-			r.pos--
-		}
+		s.configureSequence(r, seq)
 	}
 	return seq
 }
 
+func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudecode.BatchSequence) {
+	if limited, ok := seq.(interface{ setPromptLimits(*BatchSchedulerConfig) }); ok {
+		limited.setPromptLimits(&s.cfg)
+	}
+	r.pos = seq.Len()
+	if !r.preempted {
+		r.stream.cached.Store(int64(r.pos))
+	}
+	if one, ok := seq.(*singleSequence); ok && one.residentFinal {
+		d := one.owner.dec
+		r.resident = &metalBatchLogits{buf: d.logits.b, rows: 1, cols: d.v}
+		one.residentFinal = false
+	}
+	if r.resident != nil {
+		// emit consumes the sampling row. Its KV is already at seq.Len().
+		r.pos--
+	}
+}
+
 type batchIteration struct {
+	lastRow           metalReplayRow
 	deferPrompts      bool
 	mixed             mixedBatchDecoder
 	ready, prefill    []*scheduledBatchRequest
@@ -327,7 +337,16 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 			// prefix without building a draft cache it cannot use.
 			next.mtp = false
 		}
-		seq := s.reserve(next)
+		var seq gpudecode.BatchSequence
+		if d, ok := s.dec.(*batchedMetalDecoder); ok && len(running) == 0 && step.lastRow.buf != nil {
+			if replay := d.reserveReplay(next, step.lastRow); replay != nil {
+				seq = replay
+				s.configureSequence(next, seq)
+			}
+		}
+		if seq == nil {
+			seq = s.reserve(next)
+		}
 		if seq == nil {
 			if len(running) != 0 {
 				return s.preempt(step, running)
@@ -344,6 +363,10 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		next.seq = seq
 		step.recordPrefixHit(seq.Len())
 		running = append(running, next)
+		if next.resident != nil {
+			// Sample before another admission can reuse the output buffer.
+			break
+		}
 		if admit != nil {
 			tokens := next.admissionTokens()
 			if state.Running == 0 || tokens < state.ShortestKV {
@@ -643,6 +666,7 @@ func (b *batchIteration) samplePrefill(prefiller gpudecode.BatchedLlamaPrefiller
 		r.promptRemembered = true
 	}
 	b.ready = append(b.ready, r)
+	b.rememberRow(logits)
 	return b.emit(next, logits, greedy)
 }
 
@@ -657,25 +681,22 @@ func cacheBatchPrompts(prefiller gpudecode.BatchedLlamaPrefiller, active []gpude
 	return err
 }
 
-// A single eager slot can reserve the full prompt while leaving the final
-// sampling row pending. This pass only samples; it contributes no decode timing.
-func (b *batchIteration) residentPrompt() *singleSequence {
+// A resident sampling pass does not contribute a decode timing.
+func (b *batchIteration) residentPrompt() *metalBatchLogits {
 	if len(b.ready) == 1 {
-		if seq, ok := b.ready[0].seq.(*singleSequence); ok && seq.residentFinal {
-			return seq
-		}
+		return b.ready[0].resident
 	}
 	return nil
 }
 
 func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, solo bool, mode SpeculativeMode) error {
-	if seq := b.residentPrompt(); seq != nil {
-		seq.residentFinal = false
+	if row := b.residentPrompt(); row != nil {
+		b.ready[0].resident = nil
 		b.ready[0].promptRemembered = true
-		d := seq.owner.dec
-		row := residentPromptLogits{&metalBatchLogits{buf: d.logits.b, rows: 1, cols: d.v}}
-		return b.emit(nil, row, false)
+		return b.emit(nil, residentPromptLogits{row}, false)
 	}
+	// Every model pass can overwrite either decoder-owned output buffer.
+	b.lastRow = metalReplayRow{}
 	if paged, ok := dec.(interface {
 		reserveBatchKV([]gpudecode.BatchSequence, [][]int32) error
 	}); ok {

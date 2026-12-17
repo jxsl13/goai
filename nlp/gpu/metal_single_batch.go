@@ -260,12 +260,6 @@ func (d *singleDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]in
 	return []int32{int32(sampling.Argmax(row))}, nil
 }
 
-// Expose the resident row through the ordinary host sampling path. Its
-// buffer remains owned by the single-slot decoder after sampling.
-type residentPromptLogits struct{ gpudecode.BatchLogits }
-
-func (residentPromptLogits) Free() {}
-
 type singleLogits struct{ row []float32 }
 
 func (s singleLogits) Rows() int { return 1 }

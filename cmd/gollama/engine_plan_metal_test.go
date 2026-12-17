@@ -182,8 +182,8 @@ func TestZeroCacheRAMSlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer engine.close(false)
-			// A recurrent slot can extend its live state, but replaying the
-			// same prompt would require a separately allocated checkpoint.
+			// A batched decoder retains the final logit row for an exact
+			// replay. Both single and batched decoders can extend live KV.
 			for i, prompt := range [][]int{{1, 3, 5}, {1, 3, 5, 7}, {1, 3, 5, 7}} {
 				stream, err := engine.scheduler.Submit(t.Context(), gpu.BatchRequest{Prompt: prompt, MaxNew: 1})
 				if err != nil {
@@ -198,6 +198,8 @@ func TestZeroCacheRAMSlot(t *testing.T) {
 				want := 0
 				if i == 1 && tc.reuse {
 					want = 3
+				} else if i == 2 && tc.reuse && tc.slots > 1 {
+					want = len(prompt)
 				}
 				if got := stream.CachedPromptTokens(); got != want {
 					t.Fatalf("request %d reused %d tokens, want %d", i, got, want)

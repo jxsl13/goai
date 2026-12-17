@@ -7405,3 +7405,44 @@ prefix and one output. Append each of the 14 widths above, request
 eight tokens and mask EOS. Use greedy sampling and temperature 0.8
 with top-k 40 and seed 1234. All 56 eight-token comparisons matched
 between the GoAI builds and each extension reused all 32 input tokens.
+
+### Reusing the last batched Metal logit row (#1928)
+
+Compared with `bd2718169`, a matching idle slot can reuse the
+decoder's last single-row result. The scheduler samples again using
+the new request's settings. It evaluates zero model rows on an exact
+hit, down from one. Any intervening model pass invalidates the row.
+There is no additional persistent copy of KV or vocabulary scores.
+
+On the 19-core M2 Pro with Go 1.27.5, run Qwen3-4B-Instruct-2507
+and Qwen3.5-9B Q4_K_M with two slots, unified KV, context 4096,
+prompt reuse on, calibration and speculation off. Compare with
+llama-server b13435 (0c93da0d7) with flash attention enabled and
+all layers on Metal. For trials i from zero through two, request one
+greedy output for n = 8, 32, 65 and 257 tokens with IDs
+`1000 + (1301*i + 17*j + 11*n) % 8192` at zero-based position j.
+Send each prompt four times before moving on. Discard trial zero.
+Medians in ms cover 16 first requests and 48 repeats per cell over
+two processes.
+
+| Model | Server | First request | Exact repeat |
+| --- | --- | ---: | ---: |
+| 4B | Parent | 92.42 | 19.92 |
+| 4B | Revised | 93.25 | 0.59 |
+| 4B | llama-server | 125.87 | 19.96 |
+| 9B | Parent | 172.87 | 39.36 |
+| 9B | Revised | 157.31 | 0.71 |
+| 9B | llama-server | 272.26 | 72.85 |
+
+All GoAI texts matched. The reference differed on the three repeats
+of one timed 4B prompt and on one 9B warmup prompt including its
+repeats in each process. The revised server reused n tokens on repeat,
+the parent n−1. This measurement is specific to consecutive exact
+repeats. First-request timings varied with GPU activity.
+
+For three 128-token histories per model, request fresh logits, force
+token 1234 then 5678 on successive hits and request three logprobs.
+Remove the bias and generate eight tokens with EOS masked. Each
+continuation matched a fresh generation with caching disabled.
+Bypassing the cache evaluated the full prompt. Earlier KV prefixes
+could still be available to later cache-enabled requests.

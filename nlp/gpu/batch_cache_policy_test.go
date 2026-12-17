@@ -424,3 +424,48 @@ func TestQueuedPrefixHeadChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalResidentReplayEligibility(t *testing.T) {
+	history := []int{1, 2, 3}
+	row := &gptStorageBuffer{n: 64}
+	d := &batchedMetalDecoder{model: &Decoder{v: 64, logits: new(bufSlot)}, slots: make([]*metalBatchSequence, 2), prefixes: make([]metalSlotPrefix, 2), lora: &metalLoRA{defaults: []float32{1}}}
+	d.model.logits.b = row
+	last := metalReplayRow{slot: 1, buf: row}
+	d.prefixes[1] = metalSlotPrefix{live: history, lora: d.loraKeyFor(nil)}
+	for _, change := range []func(*scheduledBatchRequest){
+		func(r *scheduledBatchRequest) { r.history = []int{1, 2, 4} },
+		func(r *scheduledBatchRequest) { r.lora = []float32{0} },
+		func(r *scheduledBatchRequest) { r.preempted = true },
+		func(r *scheduledBatchRequest) { r.reusePrompt = false },
+		func(r *scheduledBatchRequest) { r.drafts = true },
+		func(r *scheduledBatchRequest) { r.mtp = true },
+		func(r *scheduledBatchRequest) { r.deferredTokens = 1 },
+	} {
+		r := &scheduledBatchRequest{history: history, reusePrompt: true}
+		change(r)
+		if d.reserveReplay(r, last) != nil || r.resident != nil {
+			t.Fatalf("unexpected replay for %+v", r)
+		}
+	}
+	r := &scheduledBatchRequest{history: history, reusePrompt: true, lora: []float32{1}}
+	d.model.logits.b = &gptStorageBuffer{n: 64}
+	if d.reserveReplay(r, last) != nil {
+		t.Fatal("replayed replaced buffer")
+	}
+	d.model.logits.b = row
+	d.slotSimilarity = new(float32(0))
+	if d.reserveReplay(r, last) != nil {
+		t.Fatal("overrode recency-only selection")
+	}
+	d.slotSimilarity = new(float32(.1))
+	seq := d.reserveReplay(r, last)
+	if seq == nil || seq.slot != 1 || seq.length != 3 || r.resident == nil || r.resident.buf != row {
+		t.Fatal("matching adapter did not reuse resident row")
+	}
+	// Abandoning the reservation without a successful generation must
+	// prevent a subsequent cache hit.
+	seq.Release()
+	if d.reserveReplay(&scheduledBatchRequest{history: history, reusePrompt: true}, last) != nil {
+		t.Fatal("replayed unpublished history")
+	}
+}
