@@ -546,6 +546,16 @@ func TestAdmissionParkedPrefixConflicts(t *testing.T) {
 	if !b.canAdmitKV(running, prompt, true, nil) {
 		t.Fatal("missed matching parked state")
 	}
+	// A disabled or unmet similarity threshold selects the empty LRU
+	// slot. It cannot attach the other slot's parked recurrent state.
+	b.prefixes[1].used = 1
+	for _, threshold := range []float32{0, 1, .1} {
+		b.slotSimilarity = &threshold
+		if got := b.canAdmitKV(running, prompt, true, nil); got != (threshold == .1) {
+			t.Fatalf("threshold %g: admission = %t", threshold, got)
+		}
+	}
+	b.slotSimilarity = nil
 	b.prefixes[1].lora = "other"
 	if b.canAdmitKV(running, prompt, true, nil) {
 		t.Fatal("credited a different adapter")

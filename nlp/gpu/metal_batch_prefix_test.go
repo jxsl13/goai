@@ -1458,10 +1458,13 @@ func TestMetalRepeatedIdleCheckpoint(t *testing.T) {
 	}
 	const end = 2 * metalKVPageTokens
 	raw := batchPrefixFixture(t, "qwen35", 128)
-	for _, name := range []string{"f16", "q8", "recorder failure"} {
+	for _, name := range []string{"f16", "q8", "recorder failure", "similarity", "live budget", "one byte short"} {
 		t.Run(name, func(t *testing.T) {
 			// Two shared pages plus a private sampling row per active slot.
 			opts := []MetalBatchOption{WithMetalKVPoolTokens(5 * metalKVPageTokens)}
+			if name == "similarity" {
+				opts = append(opts, WithMetalSlotPromptSimilarity(.1))
+			}
 			if name == "q8" {
 				opts = append(opts, WithMetalKVQ8())
 			}
@@ -1484,6 +1487,25 @@ func TestMetalRepeatedIdleCheckpoint(t *testing.T) {
 			}
 			leader.parkPromptCheckpoint(ids[:end])
 			want := readPagedLogits(t, b, leader, 11)
+			if name == "live budget" || name == "one byte short" {
+				// Releasing an unrelated slot must not charge the leader's live pages.
+				spare := b.NewSequenceForPrompt([]int{77, 78}).(*metalBatchSequence)
+				budget := b.model.promptSnapshotBytes()
+				if name == "one byte short" {
+					budget--
+				}
+				spare.setPromptLimits(0, budget)
+				spare.Release()
+				if name == "one byte short" {
+					if b.prefixes[1].parked.length != 0 {
+						t.Fatal("retained parked state over the idle budget")
+					}
+					return
+				}
+				if b.prefixes[1].parked.length != end {
+					t.Fatal("live pages evicted the parked state")
+				}
+			}
 			start := b.model.ops.newRecorder
 			if name == "recorder failure" {
 				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("no recorder") }

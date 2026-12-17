@@ -117,12 +117,17 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	oldest, slot, length := -1, -1, 0
 	var restore buffer
 	for i, seq := range b.slots {
-		if seq != nil || preferred >= 0 && i != preferred {
+		if seq != nil {
 			continue
 		}
 		p := &b.prefixes[i]
 		if oldest < 0 || p.used < b.prefixes[oldest].used {
 			oldest = i
+		}
+		// A preferred checkpoint is the source. Keep track of other
+		// idle destinations so a second follower can still use it.
+		if preferred >= 0 && i != preferred {
+			continue
 		}
 		if p.lora != key {
 			// KV computed under another adapter mix is not reusable.
@@ -179,6 +184,9 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	useShared := sharedLength > length
 	if useShared {
 		slot, length, restore = oldest, sharedLength, boundary.state.b
+		if preferred >= 0 {
+			slot = preferred
+		}
 	}
 	p := &b.prefixes[slot]
 	if b.paged != nil {
