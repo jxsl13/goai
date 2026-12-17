@@ -5,17 +5,19 @@ import "slices"
 // The index belongs to one request. Positions refer to its append-only
 // history, so a context shift drops the index with the lookup gate.
 type ngramIndex struct {
-	keys        map[uint64]ngramMatch
+	keys        map[uint64]int // start position of a match, always positive
+	repeats     map[uint64]int // occurrences after the first, only for MinHits > 1
+	limits      map[uint64]int // only keys with a rejected continuation
 	indexed     int
 	hash, power uint64
 	pending     uint64
 }
 
-type ngramMatch struct {
-	start, hits, limit int
-}
-
-const ngramBase uint64 = 0x9e3779b185ebca87
+const (
+	maxNgramKeys        = 1 << 18
+	ngramSample         = 256
+	ngramBase    uint64 = 0x9e3779b185ebca87
+)
 
 func ngramHash(tokens []int) uint64 {
 	var hash uint64
@@ -23,6 +25,24 @@ func ngramHash(tokens []int) uint64 {
 		hash = hash*ngramBase + uint64(token)
 	}
 	return hash
+}
+
+// Sample across the prompt so a diverse prefix followed by repetitive
+// text doesn't reserve a full table. This is only a capacity hint.
+func ngramKeyCapacity(history []int, n, last int) int {
+	if last <= 4096 {
+		return last
+	}
+	seen := make(map[uint64]struct{}, ngramSample)
+	step := last / ngramSample
+	for i := 1; i <= ngramSample; i++ {
+		start := i * step
+		seen[ngramHash(history[start:start+n])] = struct{}{}
+	}
+	if len(seen) <= ngramSample/2 {
+		return ngramSample
+	}
+	return min(last, maxNgramKeys)
 }
 
 func (idx *ngramIndex) draft(cfg NgramLookup, history []int, prompt, limit int) []int {
@@ -33,7 +53,7 @@ func (idx *ngramIndex) draft(cfg NgramLookup, history []int, prompt, limit int) 
 	// Skip the initial token and leave one token after each full draft.
 	last := past - n - m - 1
 	if idx.keys == nil {
-		idx.keys = make(map[uint64]ngramMatch, min(last, 4096))
+		idx.keys = make(map[uint64]int, ngramKeyCapacity(history, n, last))
 		idx.power = 1
 		for range n {
 			idx.power *= ngramBase
@@ -49,32 +69,44 @@ func (idx *ngramIndex) draft(cfg NgramLookup, history []int, prompt, limit int) 
 		if !inPrompt && i <= prompt {
 			continue
 		}
-		match, ok := idx.keys[idx.hash]
-		if !ok {
-			// Bound each request's table even on inputs with millions of distinct keys.
-			if len(idx.keys) >= 1<<18 {
-				continue
+		start := idx.keys[idx.hash]
+		if start == 0 {
+			if len(idx.keys) < maxNgramKeys {
+				idx.keys[idx.hash] = i
 			}
-			match = ngramMatch{start: i, limit: m}
-		} else if !slices.Equal(history[match.start:match.start+n], history[i:i+n]) {
 			continue
 		}
-		// Prefer the latest prompt occurrence over repetitions in the output.
-		if inPrompt {
-			match.start = i
+		if !slices.Equal(history[start:start+n], history[i:i+n]) {
+			continue
 		}
-		match.hits++
-		idx.keys[idx.hash] = match
+		if cfg.MinHits > 1 {
+			if idx.repeats == nil {
+				idx.repeats = make(map[uint64]int)
+			}
+			idx.repeats[idx.hash]++
+		}
+		if inPrompt {
+			idx.keys[idx.hash] = i
+		}
 	}
 	suffix := history[len(history)-n:]
 	key := ngramHash(suffix)
-	match := idx.keys[key]
-	if match.hits < cfg.MinHits || match.limit == 0 || !slices.Equal(history[match.start:match.start+n], suffix) {
+	start := idx.keys[key]
+	if start == 0 || idx.repeats[key] < cfg.MinHits-1 {
 		return nil
 	}
+	if !slices.Equal(history[start:start+n], suffix) {
+		return nil
+	}
+	if accepted, ok := idx.limits[key]; ok {
+		if accepted == 0 {
+			return nil
+		}
+		limit = min(limit, accepted)
+	}
 	idx.pending = key
-	start := match.start + n
-	end := start + min(limit, match.limit)
+	start += n
+	end := start + min(limit, m)
 	return history[start:end:end]
 }
 
@@ -84,7 +116,8 @@ func (idx *ngramIndex) observe(proposed, accepted int) {
 	if accepted >= proposed {
 		return
 	}
-	match := idx.keys[idx.pending]
-	match.limit = max(0, accepted)
-	idx.keys[idx.pending] = match
+	if idx.limits == nil {
+		idx.limits = make(map[uint64]int)
+	}
+	idx.limits[idx.pending] = max(0, accepted)
 }
