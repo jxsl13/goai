@@ -11,6 +11,7 @@ import (
 type gemmaTextPrefill struct {
 	state, normed []float32
 	rotary        [2][]rotaryPhase
+	window        gemmaTextCache
 }
 
 func (m *quantGemmaText) prefill(ctx *backend.Context, st *gemmaTextDecode, work *gemmaTextPrefill, tokens []int) error {
@@ -41,40 +42,67 @@ func (m *quantGemmaText) prefill(ctx *backend.Context, st *gemmaTextDecode, work
 			work.rotary[mode] = rope
 			rotaryReady[mode] = true
 		}
-		if err := m.decodeLayer(ctx, st, l, &st.cache[i], work.rotary[mode], state, normed, i == len(m.layers)-1); err != nil {
+		cache := &st.cache[i]
+		cachePos := st.position
+		window := l.attention.window
+		width := l.attention.kvHeads * l.attention.width
+		wrapped := window > 0 && rows > 1 && st.position+rows > window
+		if wrapped {
+			// Each query in the tile needs a different window. Stage the
+			// first query's history in time order before appending the tile.
+			cachePos = min(st.position, window-1)
+			work.window.key = gemmaWindowPrefix(work.window.key, cache.key, st.position, cachePos, window, width)
+			work.window.value = gemmaWindowPrefix(work.window.value, cache.value, st.position, cachePos, window, width)
+			cache = &work.window
+		}
+		if err := m.decodeLayer(ctx, st, l, cache, cachePos, work.rotary[mode], state, normed, i == len(m.layers)-1); err != nil {
 			return fmt.Errorf("nlp: Gemma text prefill layer %d: %w", i, err)
+		}
+		if wrapped {
+			ring := &st.cache[i]
+			ring.key = gemmaCommitWindow(ring.key, cache.key[cachePos*width:], st.position+rows, window, width)
+			ring.value = gemmaCommitWindow(ring.value, cache.value[cachePos*width:], st.position+rows, window, width)
 		}
 	}
 	st.position += rows
 	return nil
 }
 
+// Read the most recent past rows of the physical ring in chronological order.
+func gemmaWindowPrefix(dst, ring []float32, pos, past, window, width int) []float32 {
+	start := (pos - past) % window
+	first := min(past, window-start)
+	dst = append(dst[:0], ring[start*width:(start+first)*width]...)
+	return append(dst, ring[:(past-first)*width]...)
+}
+
+// Copy newly computed rows back into their decode slots. A tile wider than the
+// window can drop early rows once all its attention outputs have been computed.
+func gemmaCommitWindow(ring, data []float32, end, window, width int) []float32 {
+	size := window * width
+	ring = slices.Grow(ring, size-len(ring))[:size]
+	rows := min(len(data)/width, window)
+	data = data[len(data)-rows*width:]
+	start := (end - rows) % window
+	n := copy(ring[start*width:], data)
+	copy(ring, data[n:])
+	return ring
+}
+
 // prefillPrefix updates the cache without evaluating the vocabulary head.
-// The portion beyond the first local ring wrap advances a row at a time.
 func (m *quantGemmaText) prefillPrefix(ctx *backend.Context, st *gemmaTextDecode, tokens []int) error {
-	batchEnd := len(tokens)
-	for _, l := range m.layers {
-		if l.attention.window > 0 {
-			batchEnd = min(batchEnd, max(0, l.attention.window-st.position))
-		}
-	}
 	var prefill gemmaTextPrefill
-	offset := 0
-	for offset < batchEnd {
-		count := min(batchEnd-offset, 64)
-		if count < 2 {
-			break
-		}
-		if err := m.prefill(ctx, st, &prefill, tokens[offset:offset+count]); err != nil {
+	for len(tokens) > 1 {
+		count := min(len(tokens), 64)
+		if err := m.prefill(ctx, st, &prefill, tokens[:count]); err != nil {
 			return err
 		}
-		offset += count
+		tokens = tokens[count:]
 	}
 	st.routedRows = gemma4RoutedRows{}
-	for _, token := range tokens[offset:] {
-		if _, err := m.decode(ctx, st, token, false); err != nil {
-			return err
-		}
+	if len(tokens) == 1 {
+		_, err := m.decode(ctx, st, tokens[0], false)
+		return err
 	}
 	return nil
 }
