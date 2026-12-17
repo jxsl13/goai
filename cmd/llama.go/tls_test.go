@@ -67,7 +67,8 @@ func TestTLSFlags(t *testing.T) {
 	if err != nil || config == nil {
 		t.Fatalf("tlsConfig: %v, %v", config, err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	cfg.port = 0
+	listener, err := cfg.listen(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -252,6 +252,15 @@ with `--api-key` or `LLAMA_API_KEY`. Use `--api-key-file` or
 `LLAMA_ARG_API_KEY_FILE` for one token per line, with blank lines and lines
 starting with `#` ignored. The server accepts tokens from both sources.
 
+For a rolling restart on macOS, Linux or supported BSD systems, start
+both instances with `--reuse-port` (or `LLAMA_ARG_REUSE_PORT=1`) and
+the same TCP address. Keep authentication, TLS and model settings
+consistent across instances. Each instance loads its own model and
+maintains its own KV cache. The OS chooses a listener for each new
+connection. Existing connections stay with their original server.
+Use the flag on the public router or single-model listener only.
+Router workers keep exclusive loopback ports. Unix sockets reject it.
+
 Browsers on other origins cannot read llama.go's replies by default: it sends
 no CORS headers unless `--cors-origins` is set. This differs from
 llama-server, whose default `*` lets any website read a local server's

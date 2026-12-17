@@ -233,7 +233,7 @@ func TestRouterModelLimitBusy(t *testing.T) {
 // TestRouterChildArgs drops the options the router keeps, under every
 // spelling, and passes the rest on unchanged.
 func TestRouterChildArgs(t *testing.T) {
-	args := []string{"--host", "0.0.0.0", "--port=9000", "-c", "8192", "--api-key", "k", "--models-max", "2",
+	args := []string{"--host", "0.0.0.0", "--port=9000", "--reuse-port", "-c", "8192", "--api-key", "k", "--models-max", "2",
 		"--no-models-autoload", "-a", "name", "--seed", "-1", "--jinja", "--models-dir=/m", "--cors-origins", "*", "-n", "64"}
 	cfg, err := parseSettings(args, io.Discard, func(string) (string, bool) { return "", false })
 	if err != nil {
@@ -247,7 +247,7 @@ func TestRouterChildArgs(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("child args %q, want %q", got, want)
 	}
-	env := childEnvironment([]string{"LLAMA_ARG_HOST=x", "LLAMA_API_KEY=k", "LLAMA_ARG_MODELS_DIR=/m", "LLAMA_ARG_CTX_SIZE=4", "HOME=/h"})
+	env := childEnvironment([]string{"LLAMA_ARG_HOST=x", "LLAMA_ARG_REUSE_PORT=1", "LLAMA_API_KEY=k", "LLAMA_ARG_MODELS_DIR=/m", "LLAMA_ARG_CTX_SIZE=4", "HOME=/h"})
 	if !slices.Equal(env, []string{"LLAMA_ARG_CTX_SIZE=4", "HOME=/h"}) {
 		t.Fatalf("child env %q", env)
 	}

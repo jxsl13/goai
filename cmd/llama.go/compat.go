@@ -172,7 +172,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyMultimod, true, "video-timestamp-interval"),
 	ign(whyMultimod, true, "video-ffmpeg-dir"),
 	ign("tags are informational", true, "tags"),
-	ign("llama.go binds its listener itself", false, "reuse-port"),
 	ign(whyUI, true, "path"),
 	ign(whyUI, true, "ui-config", "webui-config"),
 	ign(whyUI, true, "ui-config-file", "webui-config-file"),
