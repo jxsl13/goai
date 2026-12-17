@@ -570,17 +570,10 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest) bool {
 	if r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp {
 		return false
 	}
-	// A resumed recurrent or draft sequence needs its own checkpoint
-	// and verification schedule. Dense projections depend on suffix width.
-	if r.pos > 0 && (b.checkpointSpacing > 0 || r.drafts || r.preempted) {
+	if r.pos > 0 && (r.drafts || r.preempted) {
 		return false
 	}
 	if r.drafts && b.draft.PrefillChunk > 0 && r.promptLen > b.draft.PrefillChunk {
-		return false
-	}
-	// Recurrent prompt reuse needs the state just before the last token.
-	// Keep the separate draft path on its existing verification schedule.
-	if b.checkpointSpacing > 0 && (r.drafts || r.reusePrompt && b.checkpointLimit >= 0) {
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
@@ -588,7 +581,21 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest) bool {
 	if !ok || !d.predictPrompt(rows, r.drafts) {
 		return false
 	}
+	if b.checkpointSpacing > 0 {
+		// Full-page checkpoints belong to the shared page index. Keep
+		// their existing stops, as well as draft and shift boundaries.
+		if r.drafts || r.preempted || r.pos > 0 && !b.needsReplay(r) {
+			return false
+		}
+		if b.needsReplay(r) {
+			return d.model.qwen35 != nil && (r.promptLen-1)%sharedPromptBlock != 0 && d.canPrefillScores(rows)
+		}
+	}
 	return r.greedy() || !r.drafts && d.canPrefillScores(rows)
+}
+
+func (b *batchIteration) needsReplay(r *scheduledBatchRequest) bool {
+	return b.checkpointSpacing > 0 && r.reusePrompt && b.checkpointLimit >= 0
 }
 
 // samplePrefill samples the final prompt row. Keep prefill time out of
@@ -599,10 +606,18 @@ func (b *batchIteration) samplePrefill(prefiller gpudecode.BatchedLlamaPrefiller
 	var next []int32
 	var logits gpudecode.BatchLogits
 	var err error
-	if greedy {
+	var replay []int
+	if b.needsReplay(r) {
+		replay = r.history[:len(r.history)-1]
+	}
+	if greedy && replay == nil {
 		next, err = prefiller.Prefill(b.seqs, b.groups[:1])
 	} else {
-		next, logits, err = b.mixed.(*batchedMetalDecoder).prefill(b.seqs, b.groups[:1], prefillScores)
+		mode := prefillScores
+		if greedy {
+			mode = prefillArgmax
+		}
+		next, logits, err = b.mixed.(*batchedMetalDecoder).prefill(b.seqs, b.groups[:1], mode, replay)
 	}
 	if err != nil {
 		return err
@@ -612,7 +627,9 @@ func (b *batchIteration) samplePrefill(prefiller gpudecode.BatchedLlamaPrefiller
 	r.pos = len(r.history) - 1
 	b.metrics.PrefillTokens += uint64(len(b.groups[0]) - 1)
 	if seq, ok := r.seq.(promptBatchSequence); ok && r.reusePrompt && r.ctx.Err() == nil {
-		seq.RememberPrompt(r.history)
+		if replay == nil {
+			seq.RememberPrompt(r.history)
+		}
 		r.promptRemembered = true
 	}
 	b.ready = append(b.ready, r)

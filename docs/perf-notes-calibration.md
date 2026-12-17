@@ -7275,3 +7275,41 @@ For each GoAI build and model, repeat the warmup and first sweep
 with 16 outputs, first greedy and then with temperature 0.8, top-k
 40 and seed 1234. All 60 paired responses matched on text and cache
 counts. These timings do not measure checkpoint-enabled chat.
+
+### Saving recurrent state inside a short prompt tile (#1928)
+
+Compared with `e88ddd8a7`, keep the projections and attention together
+while splitting the gated delta scan before the final sampling row.
+Copy each layer's state and convolution history into the existing
+private prompt checkpoint at that boundary. The last row then advances
+the live slot. Full-page replay boundaries keep the shared checkpoint
+path. Exact repeats still decode one token.
+
+Use the same 19-core M2 Pro, Go 1.27.5, Qwen3.5 Q4_K_M models,
+two slots and 4096 context as above. Enable prompt reuse and ordinary
+EOS handling. Disable the projector, calibration and speculation.
+For each trial i from zero through two, start with 16 tokens, then
+append 8, 2, 4, 9, 16, 24, 32, 33, 40, 48, 49, 56, 64 and 65 tokens
+in turn. Use IDs `1000 + (1301*i + 13*prefixLength + 17*j) % 8192`
+at zero-based position j in each addition. Request one greedy output
+twice per prompt. Discard the first trial and the initial 16-token
+requests. Medians in ms cover 56 extensions and 56 exact repeats
+per model and build across two processes.
+
+| Model | Server | Extension | Repeat |
+| --- | --- | ---: | ---: |
+| 2B | Parent | 39.46 | 10.68 |
+| 2B | Revised | 35.48 | 10.61 |
+| 2B | llama-server b13435 | 56.72 | 20.54 |
+| 9B | Parent | 129.08 | 34.02 |
+| 9B | Revised | 117.79 | 34.18 |
+| 9B | llama-server b13435 | 199.45 | 65.15 |
+
+All 1080 responses including warmups matched on text. Both GoAI builds
+reused the full preceding prompt for extensions and all but one token
+on repeats. llama-server reported different reuse counts on repeats.
+At 32 added tokens the 9B median fell from 128.9 to 104.3 ms.
+For an eight-output check, repeat each prompt with additions of
+16, 8, 9, 31, 34, 48 and 64 tokens and EOS masked. Run greedy and
+temperature 0.8 with top-k 40 and seed 1234. All 56 paired GoAI
+responses matched on text and hit counts.
