@@ -402,11 +402,12 @@ func batchArgmax(logits buffer, vocab int, result []int32) error {
 // one argmax per prompt, in order. All inputs are validated before encoding,
 // and sequence lengths advance only after the whole batch succeeds.
 func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
-	return b.prefill(active, prompts, true)
+	next, _, err := b.prefill(active, prompts, prefillArgmax)
+	return next, err
 }
 
 func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence, prompts [][]int32) error {
-	_, err := b.prefill(active, prompts, false)
+	_, _, err := b.prefill(active, prompts, prefillCache)
 	return err
 }
 
@@ -434,22 +435,36 @@ func (b *batchedMetalDecoder) initialPrefillTile(rows int) int {
 	return metalBatchTile
 }
 
-func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]int32, predict bool) ([]int32, error) {
+type metalPrefillMode uint8
+
+const (
+	prefillCache metalPrefillMode = iota
+	prefillArgmax
+	prefillScores
+)
+
+func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]int32, mode metalPrefillMode) ([]int32, gpudecode.BatchLogits, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dropNextDecode()
 	if err := b.selectSequences(active, len(prompts)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	d := b.model
+	// The scheduler requests logits for one complete dense prompt tile.
+	// Keep the row alive until its sampler has consumed it.
+	if mode == prefillScores && (d.qwen35 != nil || len(prompts) != 1 || len(prompts[0]) < 2 || len(prompts[0]) > metalBatchTile) {
+		return nil, nil, fmt.Errorf("nlp/gpu: expected a single dense prompt tile for sampling")
+	}
+	predict := mode != prefillCache
 	oneRowPerSlot := true
 	for i, prompt := range prompts {
 		if len(prompt) == 0 || len(prompt) > d.maxLen-b.active[i].length {
-			return nil, fmt.Errorf("nlp/gpu: invalid Metal prefill length at row %d", i)
+			return nil, nil, fmt.Errorf("nlp/gpu: invalid Metal prefill length at row %d", i)
 		}
 		for _, token := range prompt {
 			if token < 0 || int(token) >= d.v {
-				return nil, fmt.Errorf("nlp/gpu: Metal prefill token outside vocabulary at row %d", i)
+				return nil, nil, fmt.Errorf("nlp/gpu: Metal prefill token outside vocabulary at row %d", i)
 			}
 		}
 		oneRowPerSlot = oneRowPerSlot && len(prompt) == 1 && b.active[i].mtp == nil
@@ -459,7 +474,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 			b.paged.ends[i] = b.active[i].length + len(prompt)
 		}
 		if err := b.reservePaged(len(prompts)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if oneRowPerSlot {
@@ -469,18 +484,20 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		}
 		rows := len(prompts)
 		if predict {
-			return b.decodePrepared(rows)
+			next, err := b.decodePrepared(rows)
+			return next, nil, err
 		}
 		if err := b.forward(b.tokens[:rows], b.states[:2*rows], nil, nil, nil, nil); err != nil {
 			b.invalidateRecurrent(rows)
-			return nil, err
+			return nil, nil, err
 		}
 		b.advance(rows)
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	if d.qwen35 != nil {
-		return b.prefillQwen35(prompts, predict)
+		next, err := b.prefillQwen35(prompts, predict)
+		return next, nil, err
 	}
 
 	// The driver records up to 512 token rows. Adjacent rows can share a
@@ -496,7 +513,9 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 	var result []int32
 	if predict {
 		selected = make([]int, 0, len(active))
-		result = make([]int32, len(active))
+		if mode == prefillArgmax {
+			result = make([]int32, len(active))
+		}
 	}
 	seq, offset := 0, 0
 	for seq < len(prompts) {
@@ -519,20 +538,32 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 				offset = 0
 			}
 		}
+		if mode == prefillScores {
+			logits, err := b.takeLogits(1)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := b.forward(tokens, states, logits.buf, selected, nil, nil); err != nil {
+				logits.buf.Release()
+				return nil, nil, err
+			}
+			b.active[0].length += len(tokens)
+			return nil, logits, nil
+		}
 		var logits buffer
 		if len(selected) != 0 {
 			var err error
 			logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, len(selected), d.v)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if err := b.forward(tokens, states, logits, selected, nil, nil); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(selected) != 0 {
 			if err := batchArgmax(logits, d.v, result[first:seq]); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -540,7 +571,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 	for i, prompt := range prompts {
 		b.active[i].length += len(prompt)
 	}
-	return result, nil
+	return result, nil, nil
 }
 
 func (b *batchedMetalDecoder) selectSequences(active []gpudecode.BatchSequence, inputs int) error {

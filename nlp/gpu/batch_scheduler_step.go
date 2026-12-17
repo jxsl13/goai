@@ -546,7 +546,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			pending--
 		}
 		// Include the sampling row only if the remaining prompt fits.
-		if len(running) == 1 && n < remaining && r.pos+n+1 == r.promptLen && b.canPrefillGreedy(r) {
+		if len(running) == 1 && n < remaining && r.pos+n+1 == r.promptLen && b.canSamplePrefill(r) {
 			n++
 		}
 		b.prefill = append(b.prefill, r)
@@ -566,7 +566,7 @@ func (r *scheduledBatchRequest) greedy() bool {
 	return r.logprobs < 0 && len(r.logitBias) == 0 && (r.sampler == nil || fastGreedySampler(r.sampler))
 }
 
-func (b *batchIteration) canPrefillGreedy(r *scheduledBatchRequest) bool {
+func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest) bool {
 	if r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp {
 		return false
 	}
@@ -584,29 +584,36 @@ func (b *batchIteration) canPrefillGreedy(r *scheduledBatchRequest) bool {
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
-	return ok && d.predictPrompt(r.promptLen-r.pos, r.drafts) && r.greedy()
+	return ok && d.predictPrompt(r.promptLen-r.pos, r.drafts) &&
+		(r.greedy() || b.checkpointSpacing == 0 && !r.drafts)
 }
 
-// prefillGreedy samples the final prompt row. Keep prefill time out of
+// samplePrefill samples the final prompt row. Keep prefill time out of
 // the ordinary decode measurements used by admission and prompt lookup.
-func (b *batchIteration) prefillGreedy(prefiller gpudecode.BatchedLlamaPrefiller) error {
+func (b *batchIteration) samplePrefill(prefiller gpudecode.BatchedLlamaPrefiller) error {
 	r := b.prefill[0]
-	next, err := prefiller.Prefill(b.seqs, b.groups[:1])
+	greedy := r.greedy()
+	var next []int32
+	var logits gpudecode.BatchLogits
+	var err error
+	if greedy {
+		next, err = prefiller.Prefill(b.seqs, b.groups[:1])
+	} else {
+		next, logits, err = b.mixed.(*batchedMetalDecoder).prefill(b.seqs, b.groups[:1], prefillScores)
+	}
 	if err != nil {
 		return err
 	}
-	r.pos = len(r.history)
+	// emit advances the sampling row and applies the same bias, sampler
+	// and logprob handling as an ordinary decode.
+	r.pos = len(r.history) - 1
 	b.metrics.PrefillTokens += uint64(len(b.groups[0]) - 1)
-	if err := r.ctx.Err(); err != nil {
-		r.finish(err)
-		return nil
-	}
-	if seq, ok := r.seq.(promptBatchSequence); ok && r.reusePrompt {
+	if seq, ok := r.seq.(promptBatchSequence); ok && r.reusePrompt && r.ctx.Err() == nil {
 		seq.RememberPrompt(r.history)
 		r.promptRemembered = true
 	}
-	b.emitToken(r, int(next[0]), nil, time.Now())
-	return nil
+	b.ready = append(b.ready, r)
+	return b.emit(next, logits, greedy)
 }
 
 // cacheBatchPrompts appends prompt rows whose logits will never be sampled.
@@ -629,7 +636,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		}
 	}
 	if solo && len(b.prefill) == 1 && b.prefill[0].pos+len(b.groups[0]) == len(b.prefill[0].history) {
-		return b.prefillGreedy(prefiller)
+		return b.samplePrefill(prefiller)
 	}
 	rows := len(b.ready)
 	greedy := true

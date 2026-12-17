@@ -7206,3 +7206,36 @@ servers the second load exceeded the available budget by 1.31 GiB.
 In separate launches, all 13 suffixes and the seed prompt matched
 over 16 outputs. Use that check only for correctness. Setting
 `ignore_eos` applies a logit bias and bypasses this optimization.
+
+### Sampling the final dense prefill row with token bias (#1928)
+
+Compared with `ca5c225ba`, a single short dense prompt or suffix
+can return the last row's logits directly to the scheduler. The same
+sampler as ordinary decode applies token biases, masks and logprob
+requests. The existing greedy path still uses argmax. Recurrent
+prompts, separate drafts and exact one-row replays keep their
+previous sampling schedules.
+
+Repeat the preceding M2 Pro suffix sweep with Go 1.27.5, the same
+two Qwen3 Q4_K_M models, 128 cached tokens and `ignore_eos=true`.
+This masks EOS with a negative infinite bias. Use two processes per
+model and server, discard the first pass of 13 suffix lengths in
+each, and report median request milliseconds over 78 requests per
+cell. The reference was llama-server b13435 (0c93da0d7).
+
+| Model | Parent ms | Revised ms | llama-server ms |
+| --- | ---: | ---: | ---: |
+| 4B | 80.48 | 63.32 | 79.51 |
+| 8B | 129.72 | 102.72 | 127.39 |
+
+All 624 suffix requests including warmup reused 128 tokens and
+matched the corresponding text. At 32 new tokens, 8B went from
+132.11 to 102.72 ms. At 33 rows the standalone decode path stayed
+in use and measured 129.72 and 128.62 ms.
+
+Compare the two GoAI builds again with 16 outputs, EOS masked, the
+seed prompt and the first pass of 13 suffixes. Run once with greedy
+selection and once with temperature 0.8, top-k 40 and seed 1234.
+All 56 paired texts and cache counts matched. These tests cover
+specific prompts and seeds. They do not establish bitwise equality
+of logits computed by different matrix kernels.

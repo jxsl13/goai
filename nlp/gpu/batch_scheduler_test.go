@@ -260,7 +260,7 @@ func TestRecurrentGreedyPrefillBudget(t *testing.T) {
 	}
 }
 
-func TestGreedyPrefillSamplingRow(t *testing.T) {
+func TestPrefillSamplingRow(t *testing.T) {
 	request := func() *scheduledBatchRequest {
 		return &scheduledBatchRequest{
 			history: []int{1, 2, 3, 4}, promptLen: 4, end: 6, logprobs: -1,
@@ -274,9 +274,9 @@ func TestGreedyPrefillSamplingRow(t *testing.T) {
 	}{
 		{"ordinary", nil, 4},
 		{"lookup", func(r *scheduledBatchRequest) { r.lookup = new(promptLookupGate) }, 4},
-		{"sampling", func(r *scheduledBatchRequest) { r.sampler = &nlp.Sampler{Temperature: 1} }, 3},
-		{"scores", func(r *scheduledBatchRequest) { r.logprobs = 0 }, 3},
-		{"bias", func(r *scheduledBatchRequest) { r.logitBias = map[int]float32{1: 2} }, 3},
+		{"sampling", func(r *scheduledBatchRequest) { r.sampler = &nlp.Sampler{Temperature: 1} }, 4},
+		{"scores", func(r *scheduledBatchRequest) { r.logprobs = 0 }, 4},
+		{"bias", func(r *scheduledBatchRequest) { r.logitBias = map[int]float32{1: 2} }, 4},
 		{"mtp", func(r *scheduledBatchRequest) { r.mtp = true }, 3},
 		{"partial", func(r *scheduledBatchRequest) { r.pos = 1 }, 3},
 		{"partial draft", func(r *scheduledBatchRequest) { r.pos, r.drafts = 1, true }, 2},
