@@ -79,8 +79,7 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 		return nil, nil, err
 	}
 	d := b.model
-	tokens := make([]int, 0, metalBatchTile)
-	states := make([]uint32, 0, metalBatchTile*2)
+	tokens, states := b.promptInputs(metalBatchTile)
 	selected := make([]int, decodeRows)
 	var spans []metalTokenSpan
 	if d.qwen35 != nil {

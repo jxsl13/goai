@@ -435,6 +435,17 @@ func (b *batchedMetalDecoder) initialPrefillTile(rows int) int {
 	return metalBatchTile
 }
 
+// promptInputs reuses the decode staging arrays while the decoder lock
+// is held. Each row has a token and a pair of slot and position indices.
+// Keep the full lengths for indexed writes by the next decode.
+func (b *batchedMetalDecoder) promptInputs(rows int) ([]int, []uint32) {
+	if len(b.tokens) < rows {
+		b.tokens = make([]int, rows)
+		b.states = make([]uint32, 2*rows)
+	}
+	return b.tokens[:0], b.states[:0]
+}
+
 type metalPrefillMode uint8
 
 const (
@@ -518,8 +529,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 	if !predict && len(prompts) == 1 && b.active[0].length == 0 {
 		tile = b.initialPrefillTile(len(prompts[0]))
 	}
-	tokens := make([]int, 0, tile)
-	states := make([]uint32, 0, 2*tile)
+	tokens, states := b.promptInputs(tile)
 	var selected []int
 	var result []int32
 	if predict {

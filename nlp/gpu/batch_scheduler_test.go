@@ -752,8 +752,8 @@ func TestRecurrentSampledPrefillBudget(t *testing.T) {
 		t.Fatal("disabled checkpoints still split the prompt")
 	}
 	r.pos = 2
-	if step.canSamplePrefill(r, 128) {
-		t.Fatal("combined a resumed scan")
+	if !step.canSamplePrefill(r, 128) {
+		t.Fatal("split a live extension with snapshots disabled")
 	}
 	r.pos = 0
 	dec.model.qwen35.prefillRows = 7
@@ -769,5 +769,27 @@ func TestRecurrentSampledPrefillBudget(t *testing.T) {
 	dec.paged = nil
 	if step.canSamplePrefill(r, 128) {
 		t.Fatal("selected paged sampling without a pool")
+	}
+}
+
+func TestMetalPromptInputs(t *testing.T) {
+	b := &batchedMetalDecoder{tokens: make([]int, 4), states: make([]uint32, 8)}
+	tokens, states := b.promptInputs(qwen35BatchPrefillRows)
+	if len(tokens) != 0 || len(states) != 0 {
+		t.Fatal("nonempty staging slices")
+	}
+	tokens = append(tokens, 42)
+	states = append(states, 3, 7)
+	if b.tokens[0] != 42 || b.states[0] != 3 || b.states[1] != 7 {
+		t.Fatal("staging did not reuse decode storage")
+	}
+	if got := testing.AllocsPerRun(100, func() {
+		b.promptInputs(metalBatchTile)
+		b.promptInputs(qwen35BatchPrefillRows)
+	}); got != 0 {
+		t.Fatalf("warmed staging allocated %g times", got)
+	}
+	if len(b.tokens) < qwen35BatchPrefillRows || len(b.states) < 2*qwen35BatchPrefillRows {
+		t.Fatal("staging shortened decode storage")
 	}
 }

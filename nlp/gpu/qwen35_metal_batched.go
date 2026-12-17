@@ -81,8 +81,7 @@ const qwen35BatchPrefillRows = 2048
 
 func (b *batchedMetalDecoder) prefillQwen35Batch(prompts [][]int32, predict bool) ([]int32, error) {
 	d := b.model
-	tokens := make([]int, 0, qwen35BatchPrefillRows)
-	states := make([]uint32, 0, 2*qwen35BatchPrefillRows)
+	tokens, states := b.promptInputs(qwen35BatchPrefillRows)
 	spans := make([]metalTokenSpan, 0, len(prompts))
 	var selected, finished []int
 	var picks, result []int32

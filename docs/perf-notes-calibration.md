@@ -7352,3 +7352,56 @@ separate prompt of 65 minus that width with one output. Extend it to
 greedy and temperature 0.8 with top-k 40 and seed 1234. All 56
 eight-token comparisons matched between GoAI builds. Every exact
 repeat reused 64 tokens.
+
+### Live recurrent extensions with snapshots disabled (#1928)
+
+Compared with `a96fd24a9`, continue a short paged prompt directly
+from its slot's recurrent state and sample the final prefill row.
+No snapshot is needed when the caller has disabled checkpointing.
+Exact repeats still require a fresh pass if the slot cannot rewind.
+Draft, preemption, context shift and projection-width checks remain
+in effect.
+
+Use the same 19-core M2 Pro, Go 1.27.5, Qwen3.5 Q4_K_M models,
+two slots, unified KV and 4096 context. Disable speculation, the
+projector and calibration. Set `--cache-ram 0 --ctx-checkpoints 0`.
+Use the token formula from the private checkpoint experiment. Start
+each trial with 16 tokens, then append 8, 2, 4, 9, 16, 24, 32, 33,
+40, 48, 49, 56, 64 and 65 tokens in turn without repeating the
+prompt. Request one greedy token each time. Discard the first of
+four trials and the initial prompt. Medians in ms cover 84 extensions
+per build and model over two processes.
+
+| Model | Parent | Revised | llama-server b13435 |
+| --- | ---: | ---: | ---: |
+| 2B | 44.27 | 34.90 | 49.88 |
+| 9B | 137.83 | 113.13 | 218.22 |
+
+All 720 responses including warmups matched on text and hit counts.
+GPU activity varied after startup. The 9B process medians were
+142.77 and 128.42 ms for the parent, 112.65 and 113.25 ms for the
+revision, and 251.50 and 187.35 ms for llama-server. The pooled
+latencies reflect this workload and the changing GPU load.
+
+Measure allocation separately on 9B with a 1024-token pool, two
+slots, context 512 and IDs 1000 through 1031. Warm each operation,
+time six iterations from position zero and run parent, revised,
+revised, parent. Reusing the decoder's token and position arrays
+reduced average Go heap bytes per operation as follows.
+
+| Operation | Parent B/op | Revised B/op |
+| --- | ---: | ---: |
+| Cache only | 18752 | 2380 |
+| Greedy prefill | 18749 | 2380 |
+| Prefill with scores | 10616 | 2424 |
+| One decode and 31 prompt rows | 8771 | 4667 |
+
+The arrays retain up to 32 KiB per decoder on arm64. Isolated
+greedy prefill took 100.67 and 100.49 ms respectively. The scheduler
+saves a separate decode on eligible extensions.
+
+For a longer output check, seed each extension with a fresh 32-token
+prefix and one output. Append each of the 14 widths above, request
+eight tokens and mask EOS. Use greedy sampling and temperature 0.8
+with top-k 40 and seed 1234. All 56 eight-token comparisons matched
+between the GoAI builds and each extension reused all 32 input tokens.
