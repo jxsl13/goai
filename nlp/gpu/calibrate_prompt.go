@@ -10,16 +10,17 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 	if r.tokenBudget > 0 {
 		contextLimit = min(contextLimit, r.tokenBudget)
 	}
+	if r.poolPages == 1 {
+		// Prompt and decode sequences cannot share a partial page.
+		capacity = 1
+	}
 	mixed, _ := r.dec.(mixedBatchDecoder)
 	shared, err := r.sharedPrompt(prefill, mixed, capacity, contextLimit, decodeStep)
 	if err != nil {
 		return err
 	}
 	estimate := calibrationSteps * min(decodeStep, r.deadline.Sub(r.now())/calibrationSteps)
-	first := 256
-	if r.tokenBudget > 0 {
-		first = min(first, r.tokenBudget)
-	}
+	first := min(256, contextLimit)
 	for _, rows := range [...]int{first, 512, 1024} {
 		if rows > contextLimit || !r.hasTime(estimate) {
 			break
@@ -47,6 +48,10 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 			mixedRows, estimate := r.mixedProbeSize(rows, prefillEstimate, decodeStep)
 			if r.tokenBudget > 0 {
 				mixedRows = min(mixedRows, r.tokenBudget-1)
+			}
+			if r.poolPages > 0 && metalKVPages(mixedRows) >= r.poolPages {
+				// Leave the active sequence at least one page.
+				mixedRows = (r.poolPages - 1) * metalKVPageTokens
 			}
 			if mixedRows == 0 || shared.Mixed > 0 && mixedRows <= defaultMixedPromptRows {
 				break
@@ -137,7 +142,19 @@ func (r calibrationRun) promptSample(prefill gpudecode.BatchedLlamaPrefiller, mi
 		return 0, errMetalKVPoolExhausted
 	}
 	defer active.Release()
-	if err := r.positioner.AdvanceUncomputed(active, min(512, r.dec.Ctx()-1)); err != nil {
+	// Reserve the prompt pages before positioning the active sequence.
+	// The timed decode appends one more token at this position.
+	position := min(512, r.dec.Ctx()-1)
+	if r.poolPages > 0 {
+		pages := r.poolPages - metalKVPages(len(groups[1]))
+		if pages < 1 {
+			return 0, errMetalKVPoolExhausted
+		}
+		if pages < metalKVPages(position+1) {
+			position = pages*metalKVPageTokens - 1
+		}
+	}
+	if err := r.positioner.AdvanceUncomputed(active, position); err != nil {
 		return 0, err
 	}
 	seqs := []gpudecode.BatchSequence{active, prompt}

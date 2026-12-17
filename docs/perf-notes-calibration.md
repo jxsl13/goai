@@ -6179,3 +6179,63 @@ The revised cold plan selected 249312 context tokens and 256 prefill
 rows. As memory recovered, three subsequent cached launches returned
 identical JSON with 262144 tokens and 512 rows. Their full command
 times were 94, 83 and 90 ms including process startup and GGUF open.
+
+### Shared pages and the lookup crossover (#1928)
+
+Compared with `c095071b8`, calibration budgets private KV pages
+through the final decode input for every stream in a lookup trial.
+The two arms have prefix reuse disabled. If the requests cannot fit
+together, a scheduler can serialize them and report a misleading
+timing for the requested width. A mixed prompt trial now leaves a
+page for the active sequence and shortens its history as needed.
+
+Use TinyLlama Q4_K_M (SHA-256
+`9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0`),
+Go 1.27.5, the 19-core M2 Pro, `--calibrate only -np 32` and the
+built-in code-copy prompt. Its 114 input tokens and 64 outputs need
+177 KV positions per request, or six pages. With `-c 512` there are
+16 pages. The parent recorded widths 1, 4, 8 and 16 despite room for
+only two complete requests. The revised grid measured width 1 and
+recovered a 256-row mixed prompt sample at 145.69 ms. Fresh calibration
+took 17.55 seconds on the parent and 11.53 seconds on the revised
+build. A provisional revised run took 11.55 seconds and was discarded.
+
+With `-c 8192 --calibrate-budget 45s`, the parent stopped at 16
+streams in 29.28 seconds. The revised run took 36.52 seconds, including
+the new 32-stream pair. All five widths matched ordinary output IDs.
+The table reports time after the first token in milliseconds.
+
+| Streams | Ordinary | Adaptive | Proposed tokens |
+| ---: | ---: | ---: | ---: |
+| 1 | 331.0 | 68.5 | 57 |
+| 4 | 497.8 | 191.4 | 214 |
+| 8 | 803.7 | 584.9 | 349 |
+| 16 | 1693.1 | 1487.3 | 549 |
+| 32 | 3516.6 | 3340.6 | 862 |
+
+The cached plan paused lookup at 33 active requests, keeping the
+last measured win enabled. A repeat calibration-only process loaded
+the record in 51 ms including process startup and opening the model.
+
+For the HTTP comparison submit the same 114 input IDs simultaneously
+to `/v1/completions`, with 64 greedy outputs per request. Keep 32 slots,
+8192 shared KV tokens, 2048 tokens per slot and prompt caching off.
+Use the cached GoAI plans above. Compare llama-server b13413
+(`b8d32bd4f`) with full Metal offload, flash attention and either
+`--spec-type none` or `--spec-type ngram-simple`. For each client
+count, run ngram-simple, parent, revised, none, then reverse order.
+Repeat with a four-output warmup before each wave. Report mean
+aggregate output tokens/s across two processes per configuration,
+including prompt processing. All 768 measured responses returned
+the same text and reported zero cached tokens.
+
+| Clients | Warmup | Parent | Revised | llama-server none | llama-server ngram-simple |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 16 | No | 420.07 | 440.32 | 506.34 | 721.37 |
+| 32 | No | 476.11 | 479.26 | 565.51 | 735.67 |
+| 16 | Yes | 477.94 | 504.96 | 509.70 | 728.32 |
+| 32 | Yes | 513.99 | 518.59 | 568.04 | 741.53 |
+
+Cold GoAI timings varied substantially. Warm throughput improved
+5.7% at 16 clients and 0.9% at 32 in this small sample. Both
+llama-server configurations remained faster on this copy workload.
