@@ -19,19 +19,29 @@ const (
 )
 
 type metalBatchConfig struct {
-	disk        *metalKVDiskConfig
-	cpuExperts  map[int]bool
-	weightCache *bool
-	pagedBytes  int64
-	pagedTokens int
-	q8KV        bool
-	lora        []metalLoRAAdapter
+	slotSimilarity *float32
+	disk           *metalKVDiskConfig
+	cpuExperts     map[int]bool
+	weightCache    *bool
+	pagedBytes     int64
+	pagedTokens    int
+	q8KV           bool
+	lora           []metalLoRAAdapter
 	// controlVector holds one residual-stream direction per layer.
 	controlVector [][]float32
 }
 
 // MetalBatchOption configures a batched Metal decoder.
 type MetalBatchOption func(*metalBatchConfig)
+
+// WithMetalSlotPromptSimilarity prefers the idle slot whose common prefix
+// covers the largest fraction of the incoming prompt, strictly above threshold.
+// The threshold must be in [0,1]. Zero selects the least recently used slot.
+// Without this option, the decoder chooses the longest reusable KV prefix.
+// Shared pages remain reusable independently of the selected slot.
+func WithMetalSlotPromptSimilarity(threshold float32) MetalBatchOption {
+	return func(cfg *metalBatchConfig) { cfg.slotSimilarity = &threshold }
+}
 
 // WithMetalKVPoolBytes sets the byte budget for paged attention KV. A zero
 // budget uses contiguous KV. The paged pool adds storage as sequences append.

@@ -296,3 +296,41 @@ func TestQueuedPrefixEligibility(t *testing.T) {
 		t.Fatalf("late arrival should split at 80, got %d", leader.queuedPrefix)
 	}
 }
+
+func TestMetalSlotPromptSimilarity(t *testing.T) {
+	prompt := []int{1, 2, 3, 4}
+	for _, tc := range []struct {
+		name                 string
+		threshold            float32
+		wantSlot, wantLength int
+	}{
+		{"disabled", 0, 0, 1},
+		{"above", .49, 1, 2},
+		{"equal", .5, 0, 1},
+		{"below", .9, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := batchedMetalDecoder{
+				model: &Decoder{}, slotSimilarity: &tc.threshold,
+				slots: []*metalBatchSequence{nil, nil, {}, nil},
+				prefixes: []metalSlotPrefix{
+					{live: []int{1, 9}, used: 1},
+					{live: []int{1, 2, 9}, used: 2},
+					{live: prompt},
+					{live: prompt, lora: "other", used: 3},
+				},
+			}
+			seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+			if seq.slot != tc.wantSlot || seq.length != tc.wantLength {
+				t.Fatalf("slot %d reused %d, want slot %d reusing %d", seq.slot, seq.length, tc.wantSlot, tc.wantLength)
+			}
+		})
+	}
+	// A full match qualifies before the last token is set aside for logits.
+	threshold := float32(.9)
+	b := batchedMetalDecoder{model: &Decoder{}, slotSimilarity: &threshold, slots: make([]*metalBatchSequence, 2),
+		prefixes: []metalSlotPrefix{{}, {live: prompt, used: 1}}}
+	if seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence); seq.slot != 1 || seq.length != 3 {
+		t.Fatalf("exact match: slot %d length %d", seq.slot, seq.length)
+	}
+}

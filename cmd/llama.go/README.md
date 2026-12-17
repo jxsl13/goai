@@ -720,6 +720,15 @@ keeps temporary activations on the GPU and processes each sequence
 independently. Use `-ngl 0` for CPU inference. GGUFs converted with sentence-transformers
 dense layers (`dense_2`, `dense_3`) are refused.
 
+For batched Metal requests with prompt reuse enabled,
+`--slot-prompt-similarity` (`-sps`) sets the minimum common prefix as a
+fraction of the incoming prompt. The longest match must strictly exceed
+the threshold (default 0.10). Otherwise the scheduler picks the least
+recently used idle slot. Set zero to always use that selection order.
+This still allows reuse in the chosen slot and through shared KV pages.
+The accepted range is 0 to 1. Only matching adapter configurations
+can reuse a prefix.
+
 Use `--cache-ram N` (`-cram`, `LLAMA_ARG_CACHE_RAM`) to limit idle
 Metal prompt data in MiB. The default is 8192. Set −1 to use only
 the existing KV pool and recurrent checkpoint budgets. Zero disables

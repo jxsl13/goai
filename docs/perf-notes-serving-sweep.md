@@ -425,3 +425,36 @@ All measured response hashes matched. With batching disabled, both
 the revised server and llama-server sent the second request's first
 text after the first stream's last text in every measured pair.
 With batching enabled the streams overlapped throughout the comparison.
+
+## Idle slot prompt similarity on Metal (#1877)
+
+Compare `7accd1efa` with the revised server and llama-server b13418
+(`b06819177`) on M2 Pro using Go 1.27.5 and Qwen3-4B-Instruct-2507
+Q4_K_M. Use two slots, 4096 total context tokens, contiguous KV,
+one greedy output token and no speculation. Disable GoAI calibration.
+Keep GoAI's default idle slot budget. Use `--cache-ram 0` on llama-server
+to disable its separate RAM cache. That flag on GoAI would also discard
+the idle slots under test.
+
+Submit A, B and A sequentially. In trial i starting at zero, A contains
+256 consecutive token IDs starting at 1000 + 300i. B keeps the first
+128 tokens and appends 128 consecutive IDs starting at 3000 + 300i.
+Use two processes per threshold in opposite threshold orders and
+discard the first of four trials per process. Report medians over six
+trials. Total time is the median sum of all three request durations.
+
+| Server | -sps | Cached tokens A/B/A | B ms | Returning A ms | Total ms |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Parent | 0.49 | 0/128/128 | 221.77 | 221.35 | 892.01 |
+| Revised | 0.49 | 0/128/128 | 221.82 | 221.62 | 892.81 |
+| llama-server | 0.49 | 0/128/128 | 229.97 | 228.57 | 890.56 |
+| Parent | 0.50 | 0/128/128 | 221.95 | 221.78 | 892.85 |
+| Revised | 0.50 | 0/0/255 | 448.50 | 19.88 | 917.12 |
+| llama-server | 0.50 | 0/0/255 | 431.40 | 20.24 | 882.65 |
+
+All responses matched. Exactly half the prompt matches, so a threshold
+of 0.50 preserves the first slot for A while B uses the other slot.
+This improves the return visit but adds 2.7% to the parent's total on
+this workload. A separate zero-threshold run on both servers reused
+0/0/255 tokens by slot recency. The GoAI CLI default of 0.10 reused
+0/128/128. Shared pages remain eligible independently of slot selection.

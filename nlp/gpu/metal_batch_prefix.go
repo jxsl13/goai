@@ -58,6 +58,43 @@ func (b *batchedMetalDecoder) newSequenceForPrefix(tokens []int, limit int, mtp 
 	return b.newSequenceForPrefixLocked(tokens, limit, mtp, nil)
 }
 
+// preferredPromptSlot chooses a slot before checking which KV state can
+// actually be restored. Count the entire input, including the last token
+// that must be replayed for fresh logits. A negative result leaves the
+// choice to the reusable-prefix search. Return the live match so a long
+// winning prefix need not be scanned again.
+func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, key string) (slot, liveMatch int) {
+	if b.slotSimilarity == nil || len(b.slots) < 2 {
+		return -1, -1
+	}
+	threshold := *b.slotSimilarity
+	oldest, best := -1, -1
+	for i, seq := range b.slots {
+		if seq != nil {
+			continue
+		}
+		p := &b.prefixes[i]
+		if oldest < 0 || p.used < b.prefixes[oldest].used {
+			oldest = i
+		}
+		if threshold == 0 || p.lora != key || len(tokens) == 0 {
+			continue
+		}
+		live := generation.SharedPrefix(tokens, p.live)
+		common := live
+		if p.parked.length > common && b.paged != nil && b.paged.matchesParked(p.parked) {
+			common = p.parked.length
+		}
+		if fraction := float32(common) / float32(len(tokens)); fraction > threshold {
+			best, threshold, liveMatch = i, fraction, live
+		}
+	}
+	if best >= 0 {
+		return best, liveMatch
+	}
+	return oldest, -1
+}
+
 // limit excludes the token a target must replay for logits. A separate
 // draft may reuse the entire prompt, including that token.
 func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int, mtp bool, scales []float32) gpudecode.BatchSequence {
@@ -75,11 +112,12 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 		b.loadDiskPrefix(prefix, key)
 		shared, boundary = b.paged.matchPrefix(prefix, b.model.qwen35 != nil, key)
 	}
+	preferred, liveMatch := b.preferredPromptSlot(tokens, key)
 	sharedLength := len(shared) * metalKVPageTokens
 	oldest, slot, length := -1, -1, 0
 	var restore buffer
 	for i, seq := range b.slots {
-		if seq != nil {
+		if seq != nil || preferred >= 0 && i != preferred {
 			continue
 		}
 		p := &b.prefixes[i]
@@ -100,7 +138,10 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 		if sharedLength != 0 && min(len(prefix), max(len(p.live), len(p.prompt))) <= sharedLength {
 			continue
 		}
-		common := generation.SharedPrefix(prefix, p.live)
+		common := min(liveMatch, limit)
+		if common < 0 {
+			common = generation.SharedPrefix(prefix, p.live)
+		}
 		n := common
 		var checkpoint buffer
 		if b.model.qwen35 != nil {
