@@ -183,6 +183,16 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context))
 		budget = request.Budget
 	}
+	// Compare prefill sizes at the pool each would actually serve. A cached
+	// pool can leave enough room for wider scratch even when maximizing
+	// the pool at both sizes would give the narrower prefill more pages.
+	selectPool := func(req gpu.MetalMemoryRequest, fit gpu.MetalMemoryCapacity) gpu.MetalMemoryCapacity {
+		if cal != nil && req.Paged && user.automaticPool() {
+			return stablePool(model, req, fit, user.planning.calibratedPool)
+		}
+		return fit
+	}
+	capacity = selectPool(request, capacity)
 	// On M2 Pro the first standalone sample is slower than the default
 	// on long dense prompts. Use the wider tile only when its scratch
 	// still fits the selected slot count and context.
@@ -199,10 +209,13 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		}
 		if draftErr == nil && largerDraft <= trial.Budget+draftBytes {
 			trial.Budget += draftBytes - largerDraft
-			if larger, err := model.PlanMetalMemory(trial); err == nil && larger.Context >= capacity.Context {
-				request, capacity, draftBytes = trial, larger, largerDraft
-				plan.PrefillChunk = defaultPrefillRows
-				keptDefault = true
+			if larger, err := model.PlanMetalMemory(trial); err == nil {
+				larger = selectPool(trial, larger)
+				if larger.Context >= capacity.Context {
+					request, capacity, draftBytes = trial, larger, largerDraft
+					plan.PrefillChunk = defaultPrefillRows
+					keptDefault = true
+				}
 			}
 		}
 	}
@@ -213,9 +226,6 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for one draft slot with up to %d tokens", float64(draftBytes)/float64(gib), plan.DraftContext))
 	}
 	if cal != nil && request.Paged {
-		if user.automaticPool() {
-			capacity = stablePool(model, request, capacity, user.planning.calibratedPool)
-		}
 		// Report the selected pool in the plan. Live host headroom is
 		// printed separately and can fluctuate even with a fixed pool.
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Shared KV budget %.2f GiB after %.2f GiB host margin",

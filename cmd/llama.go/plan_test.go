@@ -304,6 +304,22 @@ func TestPartialPrefillGridKeepsContextAndOverrides(t *testing.T) {
 	if got := check(cfg, 256); got.MaxContext != model.TrainedContext {
 		t.Fatalf("lost trained context: %+v", got)
 	}
+	// With a cached pool below the trained context, a small memory gain
+	// can fund the wider prefill without losing a single cached page.
+	host.HostAvailable -= 512 << 20
+	cached := check(cfg, 256)
+	cfg.planning.calibratedPool = cached.PoolBytes
+	for _, tc := range []struct {
+		gain int64
+		rows int
+	}{{32 << 20, 256}, {128 << 20, 512}} {
+		host.HostAvailable += tc.gain
+		got := check(cfg, tc.rows)
+		if got.PoolBytes != cached.PoolBytes || got.MaxContext != cached.MaxContext {
+			t.Fatalf("gain %d changed the selected pool: %+v vs %+v", tc.gain, got, cached)
+		}
+		host.HostAvailable -= tc.gain
+	}
 }
 
 func TestCalibratedFixedPoolReasons(t *testing.T) {
