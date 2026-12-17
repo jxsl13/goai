@@ -97,7 +97,9 @@ func (b *batchedMetalDecoder) admitParkedPrefix(prompt []int, key string, shared
 		return shared
 	}
 	for i, slot := range b.prefixes {
-		if slot.lora != key {
+		// With a preferred parked source, no other idle slot can win.
+		// A live peer may still supply a longer private checkpoint.
+		if slot.lora != key || (preferred >= 0 && b.slots[i] == nil) {
 			continue
 		}
 		if len(slot.prompt) >= best && generation.SharedPrefix(prefix, slot.prompt) >= best ||
