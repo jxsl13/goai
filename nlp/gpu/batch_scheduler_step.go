@@ -546,7 +546,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			pending--
 		}
 		// Include the sampling row only if the remaining prompt fits.
-		if len(running) == 1 && n < remaining && r.pos+n+1 == r.promptLen && b.canSamplePrefill(r) {
+		if len(running) == 1 && n < remaining && r.pos+n+1 == r.promptLen && b.canSamplePrefill(r, ctxSize) {
 			n++
 		}
 		b.prefill = append(b.prefill, r)
@@ -566,7 +566,7 @@ func (r *scheduledBatchRequest) greedy() bool {
 	return r.logprobs < 0 && len(r.logitBias) == 0 && (r.sampler == nil || fastGreedySampler(r.sampler))
 }
 
-func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest) bool {
+func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int) bool {
 	if r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp {
 		return false
 	}
@@ -582,13 +582,15 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest) bool {
 		return false
 	}
 	if b.checkpointSpacing > 0 {
-		// Full-page checkpoints belong to the shared page index. Keep
-		// their existing stops, as well as draft and shift boundaries.
+		// A context shift needs a separate private copy at this boundary.
+		if r.shiftBoundary(ctxSize) == r.promptLen-1 {
+			return false
+		}
 		if r.drafts || r.preempted || r.pos > 0 && !b.needsReplay(r) {
 			return false
 		}
 		if b.needsReplay(r) {
-			return d.model.qwen35 != nil && (r.promptLen-1)%sharedPromptBlock != 0 && d.canPrefillScores(rows)
+			return d.model.qwen35 != nil && d.canPrefillScores(rows)
 		}
 	}
 	return r.greedy() || !r.drafts && d.canPrefillScores(rows)

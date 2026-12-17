@@ -7313,3 +7313,42 @@ For an eight-output check, repeat each prompt with additions of
 16, 8, 9, 31, 34, 48 and 64 tokens and EOS masked. Run greedy and
 temperature 0.8 with top-k 40 and seed 1234. All 56 paired GoAI
 responses matched on text and hit counts.
+
+### Sharing a full-page replay checkpoint during prefill (#1928)
+
+Compared with `c1e39ee90`, a short Qwen3.5 extension ending one
+token past a page boundary can save the preceding recurrent state
+directly into the shared cache. Publish the snapshot after the GPU
+finishes. Keep the final writable page private and preserve separate
+stops for context shifts. A second active slot can attach the shared
+page and restore the saved state.
+
+Repeat the preceding M2 Pro Qwen3.5 experiment with Go 1.27.5 and
+llama-server b13435 (0c93da0d7). Use the same token formula, two
+slots, 4096 context, unified KV, one greedy output and exact repeats.
+Start each trial with 17 tokens, append 16, then append 32 seven
+times. Discard the first of three trials and the initial prompt in
+each trial. Medians in ms cover 32 extensions and 32 repeats per
+build and model over two processes.
+
+| Model | Server | Extension | Repeat |
+| --- | --- | ---: | ---: |
+| 2B | Parent | 38.98 | 10.66 |
+| 2B | Revised | 33.13 | 11.12 |
+| 2B | llama-server | 56.58 | 20.51 |
+| 9B | Parent | 128.52 | 33.95 |
+| 9B | Revised | 103.43 | 34.05 |
+| 9B | llama-server | 199.77 | 65.30 |
+
+All 216 paired GoAI responses matched on text and hit counts.
+llama-server differed on two timed 2B prompts and one 9B warmup
+prompt per process, including their repeats. On just the 28 matched
+2B extensions, the parent, revised and reference medians were 38.94,
+33.07 and 56.58 ms. The revised 2B repeat median rose by 0.46 ms.
+
+For each extension width in 2, 4, 8, 9, 16, 24 and 32, seed a
+separate prompt of 65 minus that width with one output. Extend it to
+65 tokens and request eight outputs twice with EOS masked. Compare
+greedy and temperature 0.8 with top-k 40 and seed 1234. All 56
+eight-token comparisons matched between GoAI builds. Every exact
+repeat reused 64 tokens.

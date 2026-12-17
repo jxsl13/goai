@@ -726,43 +726,48 @@ func TestRecurrentSampledPrefillBudget(t *testing.T) {
 	}
 	step := batchIteration{mixed: dec, checkpointSpacing: qwenPromptCheckpointTokens}
 	r := &scheduledBatchRequest{promptLen: 8, history: make([]int, 8), end: 9, logprobs: 2}
-	if !step.canSamplePrefill(r) {
+	if !step.canSamplePrefill(r, 128) {
 		t.Fatal("cold sampled prompt should fit")
 	}
 	r.reusePrompt = true
-	if !step.canSamplePrefill(r) {
+	if !step.canSamplePrefill(r, 128) {
 		t.Fatal("private replay checkpoint should fit inside prefill")
 	}
 	r.pos = 2
-	if !step.canSamplePrefill(r) {
+	if !step.canSamplePrefill(r, 128) {
 		t.Fatal("short extension should save its replay checkpoint")
 	}
 	r.pos, r.promptLen, r.history, r.end = 25, 33, make([]int, 33), 34
-	if step.canSamplePrefill(r) {
-		t.Fatal("bypassed the shared full-page checkpoint")
+	if !step.canSamplePrefill(r, 128) {
+		t.Fatal("short extension should save a full-page checkpoint")
 	}
+	r.shift, r.deferredTokens = &ContextShift{Keep: 32}, 8
+	if step.canSamplePrefill(r, 128) {
+		t.Fatal("bypassed the private context-shift checkpoint")
+	}
+	r.shift, r.deferredTokens = nil, 0
 	r.pos, r.promptLen, r.history, r.end = 0, 8, make([]int, 8), 9
 	step.checkpointLimit = -1
-	if !step.canSamplePrefill(r) {
+	if !step.canSamplePrefill(r, 128) {
 		t.Fatal("disabled checkpoints still split the prompt")
 	}
 	r.pos = 2
-	if step.canSamplePrefill(r) {
+	if step.canSamplePrefill(r, 128) {
 		t.Fatal("combined a resumed scan")
 	}
 	r.pos = 0
 	dec.model.qwen35.prefillRows = 7
-	if step.canSamplePrefill(r) {
+	if step.canSamplePrefill(r, 128) {
 		t.Fatal("crossed the recurrent scratch limit")
 	}
 	dec.model.qwen35.prefillRows = 8
 	dec.mtp = new(metalBatchMTP)
-	if step.canSamplePrefill(r) {
+	if step.canSamplePrefill(r, 128) {
 		t.Fatal("bypassed MTP state")
 	}
 	dec.mtp = nil
 	dec.paged = nil
-	if step.canSamplePrefill(r) {
+	if step.canSamplePrefill(r, 128) {
 		t.Fatal("selected paged sampling without a pool")
 	}
 }

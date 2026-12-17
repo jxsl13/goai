@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"math/bits"
+	"slices"
 )
 
 type metalKVHash [sha256.Size]byte
@@ -229,9 +230,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		}
 		parent.branchRows |= 1 << rows
 	}
-	if entry.state.b != nil {
-		entry.kind = max(entry.kind, kind)
-		p.states.MoveToBack(entry.checkpoint)
+	if p.reuseCheckpoint(entry, kind) {
 		return
 	}
 	state := seq.promptState()
@@ -242,8 +241,38 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		b.releasePrefixState(state)
 		return
 	}
+	p.installCheckpoint(entry, seq.slot, kind, state)
+}
+
+// publishReplay transfers a completed scan snapshot to its cache owner.
+// The final sampling row follows this prefix and stays private to the slot.
+func (b *batchedMetalDecoder) publishReplay(seq *metalBatchSequence, prefix []int, state growBuffer) {
+	p := b.paged
+	entry := p.publishPrefix(seq, prefix)
+	if len(prefix)%metalKVPageTokens != 0 {
+		slot := &b.prefixes[seq.slot]
+		slot.prompt, slot.state = slices.Clone(prefix), state
+		return
+	}
+	if entry == nil || p.reuseCheckpoint(entry, promptCheckpoint) {
+		b.releasePrefixState(state)
+		return
+	}
+	p.installCheckpoint(entry, seq.slot, promptCheckpoint, state)
+}
+
+func (p *metalPagedKV) reuseCheckpoint(entry *metalCachedPage, kind checkpointKind) bool {
+	if entry.state.b == nil {
+		return false
+	}
+	entry.kind = max(entry.kind, kind)
+	p.states.MoveToBack(entry.checkpoint)
+	return true
+}
+
+func (p *metalPagedKV) installCheckpoint(entry *metalCachedPage, owner int, kind checkpointKind, state growBuffer) {
 	entry.kind = kind
-	entry.owner = seq.slot
+	entry.owner = owner
 	entry.state = state
 	entry.checkpoint = p.states.PushBack(entry)
 }
