@@ -202,6 +202,12 @@ func (cfg CalibrationConfig) grid(contextLimit, poolPages int) []calibrationPoin
 	// eight as its widest measured batch.
 	if cfg.TokenBudget > 0 && cfg.TokenBudget < 64 && !slices.Contains(widths, cfg.TokenBudget) {
 		widths = append(widths, cfg.TokenBudget)
+		// Linear interpolation can hide the cost of opening a second
+		// eight-row tile. Probe its first row when the budget leaves
+		// at least half the tile unused.
+		if cfg.TokenBudget > 9 && cfg.TokenBudget <= 12 {
+			widths = append(widths, 9)
+		}
 	}
 	for _, width := range widths {
 		if width > cfg.Capacity {

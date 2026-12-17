@@ -5656,3 +5656,67 @@ planner measured twelve streams and chose ten slots. A subsequent
 `-b 12` reused that plan. With `-ub 256` the planner chose 16 slots and
 31 mixed prompt rows. Explicit `-np 16 -ub 8` retained 16 slots and
 an eight-row budget.
+
+### Measuring the ninth stream with a partial second tile (#1928)
+
+At `7473ca615`, an explicit 12-row limit measured eight streams at
+49.46 ms and twelve at 71.40 ms on Qwen3.5-9B. Linear interpolation
+spread the cost of the second eight-row tile across four streams.
+The automatic plan selected eleven slots. When an explicit budget
+ends at 10–12 rows, calibration now also probes nine streams after
+the endpoint. A nine-row budget already measures that point. The
+extra sample uses the existing deadline, warmups and drift check.
+
+Use the 19-core M2 Pro, Go 1.27.5 and Qwen3.5-9B-Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+For isolated greedy decoding, use 16 slots, 512 context tokens per
+slot and an 8,192-token shared pool. Give sequence i the 128 IDs
+`1 + (13*j + 11*i) % 1024` starting at j = 0. Start with ID
+`130 + i`, warm up eight steps and time 32. The two processes
+matched generated IDs and finite final float32 logits at each width.
+
+| Streams | First tokens/s | Second tokens/s |
+| ---: | ---: | ---: |
+| 8 | 164.62 | 164.17 |
+| 9 | 131.63 | 131.05 |
+| 10 | 144.87 | 144.85 |
+| 11 | 157.08 | 157.27 |
+| 12 | 170.79 | 170.82 |
+| 13 | 183.22 | 183.22 |
+| 14 | 195.29 | 195.87 |
+| 15 | 208.17 | 207.43 |
+| 16 | 219.09 | 219.18 |
+
+Repeat the preceding short serving trace with 16 clients and
+`-ub 12`. The revised startup measured 49.23 ms at eight streams,
+68.99 ms at nine and 71.13 ms at twelve. The ninth stream reduced
+aggregate throughput, so the existing admission policy stopped at
+eight slots. Fresh calibration took 10.72 seconds versus 18.58 on
+the parent. The revised probe completed one speculation comparison
+instead of two within its budget.
+
+| Server | Slots | Output tokens/s | Median stream ITL (ms) | Median first token (s) | Initial parent texts matched |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent fresh | 11 | 143.62 | 69.55 | 40.13 | 64 |
+| Parent fixed 8 | 8 | 147.33 | 48.61 | 44.07 | 58 |
+| Parent fixed 12 | 12 | 149.70 | 70.17 | 40.31 | 61 |
+| Revised fresh | 8 | 147.76 | 48.36 | 43.92 | 58 |
+| Revised cached | 8 | 147.87 | 48.40 | 43.77 | 57 |
+| Parent cached | 11 | 144.89 | 69.51 | 39.64 | 61 |
+| Revised fixed 12 | 12 | 149.63 | 70.22 | 40.29 | 60 |
+| llama-server b13411 | 8 | 76.01 | 71.58 | 88.31 | 12 |
+
+Use Transformers 5.27.1 and the macOS arm64 release of
+[llama-server b13411](https://github.com/ggml-org/llama.cpp/releases/tag/b13411)
+(`f48d38cc2`) with eight slots, unified KV and flash attention.
+Every run completed 64 requests at the expected input and output
+lengths. Median prompt reuse was 108 tokens for GoAI and zero for
+llama-server. The comparison includes differences in generated text.
+
+Averaging fresh and cached automatic runs, output throughput rose
+2.47% and median stream ITL fell 30.42%. Median time to first token
+including queueing rose from 39.88 to 43.84 seconds. Revised automatic
+serving reached 98.79% of revised fixed twelve on this trace. Separate
+startup checks selected eight slots at limits of ten and eleven,
+thirteen at thirteen and sixteen at sixteen. Explicit `-np 12` retained
+twelve slots. This change does not affect the unrestricted grid.
