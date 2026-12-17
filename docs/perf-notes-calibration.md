@@ -6430,3 +6430,48 @@ both the parent and separate prefill plus decode. The logits differed
 in eight shapes. The maximum row-wise relative L2 error against the
 parent was 0.000131. The corresponding maximum against the separate
 execution was 0.001527 for both builds.
+
+### Reading gated queries during head normalization (#1928)
+
+Qwen3.5 stores each query next to its gate. Metal now normalizes the
+query directly into the contiguous query buffer while normalizing keys
+in place. The gate stays available for attention output. For 256-wide
+heads, each lane retains its input across the reduction. Keep the
+runtime threadgroup width in the reduction. Substituting a constant
+changed the result against the separate RMSNorm reference.
+
+On M2 Pro with Go 1.27.5, compare an explicit strided copy followed
+by QK normalization with the fused operation in the same build. Use
+16 query and four key heads, 256 channels per head and a barrier
+between dependent operations. Alternate order, discard two warmups,
+time 11 command buffers per path and divide wall time through Finish
+by min(128, 8192 / rows) repetitions. Values are the mean of the
+two process medians in microseconds per operation.
+
+| Rows | Copy and normalize | Fused |
+| ---: | ---: | ---: |
+| 1 | 50.28 | 7.20 |
+| 16 | 20.78 | 16.02 |
+| 17 | 14.66 | 11.88 |
+| 128 | 47.71 | 40.42 |
+| 512 | 186.93 | 143.53 |
+
+Compare the full decoder against `1357f79c5` on Qwen3.5-9B Q4_K_M
+with 64 slots, 512 positions per sequence and an 8192-token pool.
+Start each sequence with four prompt tokens, warm up four greedy
+steps and time 16 more. Run revised, parent, parent, revised and
+then reverse the build order. The median tokens/s across four
+processes per build changed by less than 0.4% at each width.
+
+| Streams | Parent | Revised |
+| ---: | ---: | ---: |
+| 1 | 32.12 | 32.23 |
+| 8 | 166.97 | 167.30 |
+| 16 | 224.72 | 225.37 |
+| 17 | 182.04 | 181.92 |
+| 24 | 244.85 | 245.46 |
+
+All generated token IDs and final float32 logits matched bit for bit
+at every width. All logits were finite. The isolated operation saves
+time, but full-model variation is comparable to the throughput change.
+The seventeenth stream still reduces aggregate throughput.

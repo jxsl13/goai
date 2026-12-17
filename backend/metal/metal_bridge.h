@@ -432,7 +432,7 @@ int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int spanCount, int reset, int barrierBefore);
 int mtl_recorder_grouped_rmsnorm(void *rec, void *x, void *gain, void *out,
     int rows, int dim, int groups, float eps, int barrierBefore);
-int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,
+int mtl_recorder_qk_head_norm(void *rec, void *qg, void *q, void *k, void *qGain, void *kGain, int seq,
                               int strideQ, int strideK, int offsetK, int headsQ, int headsK, int dim, float qEps, float kEps,
                               int barrierBefore);
 int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weights, size_t offset,
