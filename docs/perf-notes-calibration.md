@@ -5243,3 +5243,60 @@ separate prefill and decode at 5, 7 and 8 decode rows. All 172 greedy
 choices matched and maximum relative L2 logit error was below 0.00084.
 This checks selected shapes only. The fixed eight-slot control is one
 comparison point in the wider concurrency sweep.
+
+### Grouping Qwen3.5 DeltaNet prompt scans on Metal (#1928)
+
+Compared with `f16e5ef27`, each recurrent layer prepares independent
+prompt spans together and advances their recurrent states in one
+dispatch. Each span names its token range, state slot and prior position.
+Fresh spans ignore stale history and state. Preparation uses a rectangular
+grid, so keep separate preparation when padding would more than double
+the work. Single spans and batches above the 256-descriptor inline limit
+retain individual dispatches. Decode rows keep their own dispatch.
+
+Repeat the grouped prompt history experiment on the 19-core M2 Pro,
+Go 1.27.5, with these Q4_K_M model SHA-256 values.
+
+- Qwen3.5-2B `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`
+- Qwen3.5-9B `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`
+
+Use 16 slots in reverse order, 512 context tokens per slot and 8,192
+shared KV tokens. Time a fresh prefill and an equal-length append
+without sampling, then read the next logits. Uneven spans cycle through
+one to four tokens. Average the process medians in milliseconds over
+three parent and two revised processes, each with four repetitions after
+warmup. All 12 shapes matched the parent hashes of float32 logits.
+
+| Model | Slots × rows | Fresh before | Fresh after | Append before | Append after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2B | 1 × 32 | 29.09 | 29.09 | 29.16 | 29.42 |
+| 2B | 4 × 8 | 29.35 | 28.68 | 29.53 | 28.57 |
+| 2B | 16 × 2 | 31.81 | 29.49 | 34.59 | 30.55 |
+| 2B | 16 × 8 | 112.93 | 109.02 | 115.96 | 110.67 |
+| 2B | 16 × 16 | 186.66 | 181.49 | 190.32 | 183.08 |
+| 2B | 16 × uneven | 43.36 | 40.99 | 46.15 | 42.45 |
+| 9B | 1 × 32 | 98.98 | 99.10 | 99.09 | 99.50 |
+| 9B | 4 × 8 | 99.62 | 98.67 | 100.96 | 99.57 |
+| 9B | 16 × 2 | 104.37 | 100.87 | 110.15 | 105.35 |
+| 9B | 16 × 8 | 442.77 | 437.14 | 450.48 | 442.56 |
+| 9B | 16 × 16 | 814.84 | 806.68 | 822.55 | 813.76 |
+| 9B | 16 × uneven | 157.03 | 153.93 | 163.23 | 158.22 |
+
+For the 64-client short trace, use Transformers 5.27.1, seed 1867,
+32 arrivals/s, 128 input and 256 greedy output tokens per request,
+22,528 shared context tokens, 9,216 per slot, a 256-row microbatch
+and a 2 GiB fit target. Run fresh automatic processes in parent then
+revised order, then cached processes in reverse order. Both builds
+selected 16 slots and reused 6,767 tokens. All jobs finished at the
+requested lengths. Both revised automatic runs matched all 64 initial
+parent texts. The second parent run matched 63.
+
+| 9B server | Output tokens/s | Median stream ITL (ms) |
+| --- | ---: | ---: |
+| Parent automatic, mean | 202.75 | 73.81 |
+| Revised automatic, mean | 202.26 | 73.91 |
+| Revised fixed 64, one run | 219.96 | 263.53 |
+
+The prompt speedup did not improve this decode-heavy trace. Automatic
+throughput fell 0.24% relative to the parent mean and reached 91.95%
+of fixed 64, below the 95% goal. Fixed 64 exceeded 100 ms median ITL.

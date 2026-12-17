@@ -422,14 +422,14 @@ int mtl_recorder_gated_delta_history(void *rec, const char *source, size_t sourc
                                     void *qkv, void *history, const uint32_t *spans, int count,
                                     int keep, int width, int stride, int barrierBefore);
 int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
-                                    int start, int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int barrierBefore);
+                                    int start, int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int spanCount, int barrierBefore);
 int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t sourceLen,
                                    void *input, void *gate, void *gain, void *out,
                                    int tokens, int heads, int gateStride, int gateOffset, float eps, int silu, int barrierBefore);
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,
-                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int reset, int barrierBefore);
+                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int spanCount, int reset, int barrierBefore);
 int mtl_recorder_grouped_rmsnorm(void *rec, void *x, void *gain, void *out,
     int rows, int dim, int groups, float eps, int barrierBefore);
 int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,
