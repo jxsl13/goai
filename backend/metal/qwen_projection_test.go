@@ -84,7 +84,7 @@ func testQwenGateWidth(t *testing.T, k int) {
 		t.Fatal(err)
 	}
 	defer weight.Close()
-	input := make([]float32, 32*k)
+	input := make([]float32, 256*k)
 	for i := range input {
 		input[i] = float32(math.Cos(float64(i)*.017)) / 8
 	}
@@ -93,7 +93,10 @@ func testQwenGateWidth(t *testing.T, k int) {
 	if k == 4096 {
 		label = "qmatmul.q8_0.matrix"
 	}
-	for rows := 16; rows <= 32; rows++ {
+	for rows := 16; rows <= 256; rows++ {
+		if rows > 65 && rows%32 != 0 && rows != 129 && rows != 255 {
+			continue
+		}
 		got := projectQwenRows(t, weight, input, rows, n, true, label)
 		want := projectQwenRows(t, weight, input, rows, n, false, "")
 		for i, v := range got {

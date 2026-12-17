@@ -8144,12 +8144,12 @@ struct MixedPrefill {
 };
 
 // Each packed lane contains two half values per activation tile.
-static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad) {
-    static dispatch_once_t init[3];
-    static id<MTLComputePipelineState> pack[3];
-    unsigned kind = __builtin_ctz(tilesPerLoad); // 1, 2 or 4 tiles
+static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad, bool compact) {
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pack[4];
+    unsigned kind = compact ? 3 : __builtin_ctz(tilesPerLoad); // Compact and quad use different layouts.
     dispatch_once(&init[kind], ^{
-        NSString *name = tilesPerLoad == 4 ? @"pack_prefill_quad" :
+        NSString *name = compact ? @"pack_prefill_compact" : tilesPerLoad == 4 ? @"pack_prefill_quad" :
                          tilesPerLoad == 2 ? @"pack_prefill_pair" : @"pack_prefill";
         id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name];
         if (fn) pack[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -8182,7 +8182,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
 }
 
 int mtl_prepare_short_mixed_qkv(void) {
-    if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1)) return 0;
+    if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1, false)) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
         if (!short_prefill_project(tiles, false, true, false, 0, false, tiles)) return 0;
     }
@@ -8229,7 +8229,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
             });
         });
     }
-    id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad);
+    id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad, compact);
     if (!pack) return NO;
     uint16_t sliceTiles = tiles;
     if (fourTiles) sliceTiles = 4;
@@ -8305,6 +8305,13 @@ static id<MTLComputePipelineState> q4_short_batch_pipeline(int m, int k, int n) 
     return pipeline.threadExecutionWidth == 32 && pipeline.maxTotalThreadsPerThreadgroup >= 64 ? pipeline : nil;
 }
 
+// Use the direct gate for decode and short prefill. The fixed block
+// count requires 4096 inputs. Expanding this gate on M2 Pro produced
+// nonfinite state on the first decode after growing to 48 slots.
+static bool qwen_gate_shape(int m, int k, int n) {
+    return m >= 16 && m <= 256 && k == 4096 && n == 64;
+}
+
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
     NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt, bool allowHalf, bool mapped) {
     // Q8 and Q5 specialize their pipelines by the number of token tiles.
@@ -8318,7 +8325,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     bool q4 = qt == 12;
     bool q5 = qt == 13;
     bool q6 = qt == 14;
-    bool narrowGate = qt == 8 && mapped && m >= 16 && m <= 32 && k == 4096 && n == 64;
+    bool narrowGate = qt == 8 && mapped && qwen_gate_shape(m, k, n);
     if (q4 || q5 || q6) {
         if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || m > (q5 ? 64 : 8))
             return false;
@@ -8343,7 +8350,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         // The expanded-weight cache pays off above 120 rows on M2 Pro.
         if (m > 120 && wcache_limit() != 0) return false;
     } else {
-        if (!gQMatMulQ8RowsLibrary || m < 3 || m > 8 * q8MatrixTiles) return false;
+        if (!gQMatMulQ8RowsLibrary || m < 3 || (!narrowGate && m > 8 * q8MatrixTiles)) return false;
         // A 1024-wide mapped projection otherwise expands its weights on
         // every append. Square matrices stop benefiting after four tiles.
         bool narrow = mapped && m >= 8 && MIN(k, n) == 1024 && MAX(k, n) <= 6144 &&
@@ -8367,7 +8374,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     half |= mappedTile;
     unsigned kind = q4 ? q4Matrix : q6 ? q6Matrix : (q5 ? q5MatrixBase : 0) + tiles - 1;
     // Large Q5_K matrices benefit from one SIMD group per threadgroup.
-    // Four and six tiles also benefit from paired loads on small matrices.
+    // Four and six tiles also use this grid on small matrices.
     const bool singleQ5 = q5 && half && (MIN(k, n) >= 4096 || tiles == 4 || tiles == 6);
     if (singleQ5) kind = singleQ5Base + tiles - 1;
     else if (mappedTile) kind = mappedQ5Tile;
@@ -8401,11 +8408,9 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     });
     id<MTLComputePipelineState> project = projects[kind];
     // Use the compact input layout on the same grids as the shader.
-    const bool triple = q5 && half && tiles == 3;
-    const bool compact = (singleQ5 && tiles <= 2) || triple;
-    const bool paired = singleQ5 && tiles % 2 == 0;
-    const unsigned tilesPerLoad = compact ? 4 : paired ? 2 : 1;
-    id<MTLComputePipelineState> packer = half ? short_prefill_pack(tilesPerLoad) : pack;
+    const bool compact = singleQ5 || (q5 && half && tiles >= 3);
+    const unsigned tilesPerLoad = compact ? 4 : 1;
+    id<MTLComputePipelineState> packer = half ? short_prefill_pack(tilesPerLoad, compact) : pack;
     if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
@@ -8519,6 +8524,16 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
         return recorder_dense_prefill(rec, (__bridge void*)x, (__bridge void*)dense, 0,
             (__bridge void*)out, m, k, n, 1);
     recorder_encode_cvt(rec, gCvtF32ToH, x, packedX, m * k, @"convert.f32_to_f16");
+    // Clearing newly allocated scratch alone did not prevent NaNs on
+    // M2 Pro when a mapped Q5_K prefill grew to 224 rows. Clear the
+    // active output range before reusing it for the next MPS product.
+    if (gDeviceIsM2Pro && qt == 13 && !cacheWeights && m > 64 && m <= 256) {
+        recorder_end_active_compute_encoder(rec);
+        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        if (!blit) return false;
+        [blit fillBuffer:packedOut range:NSMakeRange(0, (size_t)m * n * sizeof(uint16_t)) value:0];
+        [blit endEncoding];
+    }
     recorder_matmul_f16(rec, packedX, dense, packedOut, m, k, n);
     recorder_encode_cvt(rec, gCvtHToF32, packedOut, out, m * n, @"convert.f16_to_f32");
     return true;
@@ -9662,7 +9677,8 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     id<MTLComputePipelineState> q4Batch = qtype == 2 && cooperative ? q4_short_batch_pipeline(M, K, N) : nil;
     // Q4_0 matrix projections can reuse weights above the cooperative matvec cutoff.
     bool q4Matrix = qtype == 2 && M > 64 && q4_0_cooperative_enabled();
-    bool q8Matrix = qtype == 8 && !ordinaryCache && M > 64 && M <= 128 && q8_0_cooperative_enabled();
+    bool q8Matrix = qtype == 8 && !ordinaryCache && M > 64 &&
+        (M <= 128 || qwen_gate_shape(M, K, N)) && q8_0_cooperative_enabled();
     bool shortMatrix = q4Matrix || q8Matrix || (cooperative && (qtype == 2 || qtype == 8 || qtype == 13));
     if (q4Batch) {
         pipe = q4Batch;

@@ -437,8 +437,8 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				check(rows)
 			}
 			if tc.qt == gguf.Q5_K {
-				// Cross between paired and unpaired tiles on both output
-				// grids. Q5_K expands weights above 64 rows.
+				// Exercise every tail of the wider compact projections on
+				// both output grids. Q5_K expands weights above 64 rows.
 				for rows := 33; rows <= 64; rows++ {
 					check(rows)
 				}
@@ -526,12 +526,16 @@ func TestMappedQuantBytePairs(t *testing.T) {
 
 func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) {
 	t.Helper()
-	const rows = 24
+	rows := 24
+	if qt == gguf.Q5_K {
+		rows = 64
+	}
 	input := make([]float32, rows*k)
 	for i := range rows {
 		band := i / 2 % 8
-		// Select different input blocks for the first and third tiles.
-		block := (band + i/16) % 2
+		// Vary the input block across token tiles so a repeated vector
+		// cannot silently produce the expected level.
+		block := (band + i/16) % (k / 256)
 		input[i*k+256*block+32*band+4*band+i%2] = 1
 	}
 	ref, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), raw, qt, n, k)
@@ -576,5 +580,10 @@ func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) 
 	}
 	for _, width := range []int{7, 9, 16, 17, 23, 24} {
 		check(0, width)
+	}
+	if qt == gguf.Q5_K {
+		for _, width := range []int{25, 32, 33, 40, 48, 49, 56, 57, 64} {
+			check(0, width)
+		}
 	}
 }
