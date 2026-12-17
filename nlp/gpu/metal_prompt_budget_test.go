@@ -72,28 +72,37 @@ func TestPromptCacheEvictsCheckpointWithIdlePage(t *testing.T) {
 }
 
 func TestContiguousPromptCacheBudget(t *testing.T) {
-	// Two binary16 caches, 64 channels each.
-	d := &Decoder{kvDim: 64, kvStorage: kvF16, blocks: []block{{kC: &gptStorageBuffer{}}, {dnet: &deltaNetBlock{}}}}
-	b := &batchedMetalDecoder{model: d, slots: make([]*metalBatchSequence, 3), prefixes: make([]metalSlotPrefix, 3)}
+	// Fixed KV survives eviction. Only the extra snapshots can be freed.
+	b := &batchedMetalDecoder{model: &Decoder{}, slots: make([]*metalBatchSequence, 3), prefixes: make([]metalSlotPrefix, 3)}
+	state := func() growBuffer {
+		b.checkpointBytes += 64
+		return growBuffer{b: &gptStorageBuffer{n: 16}, n: 16}
+	}
 	for i := range b.prefixes {
-		b.prefixes[i] = metalSlotPrefix{live: make([]int, 32), used: uint64(i)}
+		b.prefixes[i] = metalSlotPrefix{live: []int{1, 2, 3}, used: uint64(i), prompt: []int{1, 2}, state: state(), lora: "a"}
 	}
+	b.prefixes[0].blocks = []metalBlockCheckpoint{{length: 1, state: state()}}
 	b.slots[2] = &metalBatchSequence{}
-	b.trimPromptCache(2 * 32 * 64 * 4)
-	if len(b.prefixes[0].live) != 32 {
-		t.Fatal("charged a live slot or a recurrent-only layer")
+	b.trimPromptCache(3 * 64)
+	if b.checkpointBytes != 4*64 {
+		t.Fatal("charged a live slot")
 	}
-	b.trimPromptCache(32 * 64 * 4)
-	if b.prefixes[0].live != nil || b.prefixes[1].live == nil {
-		t.Fatal("wrong contiguous slot evicted")
+	b.trimPromptCache(3*64 - 1)
+	if b.checkpointBytes != 3*64 || len(b.prefixes[0].blocks) != 0 || b.prefixes[0].state.b == nil {
+		t.Fatal("expected only the oldest block to be evicted")
+	}
+	b.trimPromptCache(64)
+	if b.checkpointBytes != 2*64 || b.prefixes[0].state.b != nil || b.prefixes[0].prompt != nil || b.prefixes[1].state.b == nil {
+		t.Fatal("wrong idle snapshot evicted")
+	}
+	for _, p := range b.prefixes {
+		if len(p.live) != 3 || p.lora != "a" {
+			t.Fatal("eviction invalidated fixed slot state")
+		}
 	}
 	b.trimPromptCache(0)
-	if b.prefixes[1].live != nil || b.prefixes[2].live == nil {
-		t.Fatal("zero budget changed a live slot or kept an idle slot")
-	}
-	d.kvStorage = kvQ8
-	if got := d.promptKVBytes(32); got != 64*68 {
-		t.Fatalf("Q8 bytes = %d", got)
+	if b.checkpointBytes != 64 || b.prefixes[0].live != nil || b.prefixes[1].live != nil || b.prefixes[2].state.b == nil || b.prefixes[2].live == nil {
+		t.Fatal("disabled reuse must clear only idle slots")
 	}
 }
 

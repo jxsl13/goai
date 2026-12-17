@@ -59,15 +59,11 @@ func (s *singleSequence) Release() {
 	if s.owner.seq == s {
 		s.rollback.release()
 		s.owner.seq = nil
-		if s.cacheBytes != 0 {
-			d := s.owner
-			used := d.dec.promptKVBytes(max(len(d.live), len(d.prompt)))
-			if d.checkpoint != nil {
-				used += int64(d.dec.qwen35StateFloats()) * 4
-			}
-			if used > s.cacheBytes {
-				d.clearPrompt()
-			}
+		d := s.owner
+		if s.cacheBytes < 0 {
+			d.clearPrompt()
+		} else if s.cacheBytes > 0 && d.checkpoint != nil && int64(d.dec.qwen35StateFloats())*4 > s.cacheBytes {
+			d.clearCheckpoint()
 		}
 	}
 }
@@ -127,17 +123,20 @@ func (d *singleDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequen
 	}
 	d.live = nil
 	if pos < len(d.prompt) {
-		d.checkpoint.Release()
-		d.checkpoint, d.prompt = nil, nil
+		d.clearCheckpoint()
 	}
 	d.seq = &singleSequence{owner: d, pos: pos}
 	return d.seq
 }
 
 func (d *singleDecoder) clearPrompt() {
-	d.live, d.prompt = nil, nil
+	d.live = nil
+	d.clearCheckpoint()
+}
+
+func (d *singleDecoder) clearCheckpoint() {
 	d.checkpoint.Release()
-	d.checkpoint = nil
+	d.checkpoint, d.prompt = nil, nil
 }
 
 func (s *singleSequence) setPromptLimits(limit int, cacheBytes int64) {
@@ -150,8 +149,7 @@ func (s *singleSequence) RememberPrompt(tokens []int) {
 	if s.skipCheckpoint || d.seq != s || !d.hybrid || len(tokens) == 0 || len(tokens) != s.pos || slices.Equal(d.prompt, tokens) {
 		return
 	}
-	d.checkpoint.Release()
-	d.checkpoint, d.prompt = nil, nil
+	d.clearCheckpoint()
 	if checkpoint, err := d.dec.CheckpointQwen35(); err == nil {
 		d.checkpoint, d.prompt = checkpoint, slices.Clone(tokens)
 	}

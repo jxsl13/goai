@@ -1,17 +1,5 @@
 package gpu
 
-// promptKVBytes counts the committed rows in a contiguous cache, not
-// the unused capacity reserved for the next request.
-func (d *Decoder) promptKVBytes(rows int) int64 {
-	layers := 0
-	for i := range d.blocks {
-		if d.blocks[i].kC != nil {
-			layers++
-		}
-	}
-	return 2 * int64(layers) * d.kvStorage.bytesFor(int64(rows)*int64(d.kvDim))
-}
-
 func (p *metalSlotPrefix) snapshotBytes() int64 {
 	n := p.state.n
 	for _, block := range p.blocks {
@@ -81,30 +69,42 @@ func (b *batchedMetalDecoder) trimPromptCache(limit int64) {
 	}
 }
 
+// A fixed slot owns its KV and live recurrent state for the lifetime of
+// the decoder. Only extra snapshots can return memory to the allocator.
 func (b *batchedMetalDecoder) trimContiguousPrompts(limit int64) {
+	if limit == 0 {
+		for i := range b.prefixes {
+			if b.slots[i] == nil {
+				b.dropSlotPrefix(i)
+			}
+		}
+		return
+	}
+	if int64(b.checkpointBytes) <= limit {
+		return
+	}
 	var used int64
 	for i := range b.prefixes {
 		if b.slots[i] == nil {
-			p := &b.prefixes[i]
-			used += b.model.promptKVBytes(max(len(p.live), len(p.prompt))) + p.snapshotBytes()
+			used += b.prefixes[i].snapshotBytes()
 		}
 	}
 	for used > limit {
-		oldest := -1
+		var oldest *metalSlotPrefix
 		for i := range b.prefixes {
 			p := &b.prefixes[i]
-			if b.slots[i] != nil || len(p.live)+len(p.prompt)+len(p.blocks) == 0 && p.state.b == nil {
+			if b.slots[i] != nil || (p.state.b == nil && len(p.blocks) == 0) {
 				continue
 			}
-			if oldest < 0 || p.used < b.prefixes[oldest].used {
-				oldest = i
+			if oldest == nil || p.used < oldest.used {
+				oldest = p
 			}
 		}
-		if oldest < 0 {
+		if oldest == nil {
 			break
 		}
-		p := &b.prefixes[oldest]
-		used -= b.model.promptKVBytes(max(len(p.live), len(p.prompt))) + p.snapshotBytes()
-		b.dropSlotPrefix(oldest)
+		state := oldest.takePrivateState()
+		used -= int64(state.n) * 4
+		b.releasePrefixState(state)
 	}
 }

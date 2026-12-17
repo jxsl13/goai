@@ -740,13 +740,14 @@ for reuse by a matching request. A recurrent model can extend that
 state but cannot rewind it without a checkpoint. To evaluate prompts
 from scratch by default, also set `--no-cache-prompt`.
 
-For a positive limit, GoAI counts idle KV and saved recurrent states
-on slot release.
-Shared pages count once. Active pages and context-shift state stay
-available to their requests. Eviction returns pages to the KV pool
-and releases saved checkpoints. The pool retains its allocated slabs,
-so this setting does not cap total process or device memory.
-Contiguous decoders discard whole idle prefixes.
+For a positive limit, GoAI counts idle shared KV pages and saved
+recurrent snapshots on slot release. Shared pages count once. Fixed
+slots retain their existing KV and token IDs, just as at zero. When
+a fixed slot has several snapshots, the scheduler evicts the oldest
+blocks first from the least recently used idle slot. Active requests
+and context-shift state stay available. Eviction returns pages to
+the KV pool and releases saved snapshots. The pool retains its
+allocated slabs, so this setting does not cap total device memory.
 
 With `--cache-disk DIR` (`-cdisk`, `LLAMA_ARG_CACHE_DISK`), prompt KV
 pages that the Metal pool evicts are written to files in `DIR`. A later

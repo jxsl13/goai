@@ -1236,22 +1236,38 @@ func TestMetalContiguousPromptBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer d.Close()
-			s, err := newBatchScheduler(d, BatchSchedulerConfig{PromptCacheBytes: 1})
-			if err != nil {
-				t.Fatal(err)
-			}
-			ids := []int{1, 2, 3, 4}
-			seq := s.reserve(&scheduledBatchRequest{history: ids, reusePrompt: true, stream: new(BatchStream)})
-			if _, err := d.(gpudecode.BatchedLlamaPrefiller).Prefill([]gpudecode.BatchSequence{seq}, [][]int32{{1, 2, 3}}); err != nil {
-				t.Fatal(err)
-			}
-			seq.(promptBatchSequence).RememberPrompt(ids[:3])
-			seq.(promptBatchSequence).RememberConsumed(ids[:3])
-			seq.Release()
-			next := d.(promptBatchDecoder).NewSequenceForPrompt(ids)
-			defer next.Release()
-			if next.Len() != 0 {
-				t.Fatalf("restored %d rows over a one-byte limit", next.Len())
+			for _, tc := range []struct {
+				limit  int64
+				rewind int
+			}{{1, 0}, {metalPrefixCheckpointBytes, 2}} {
+				s, err := newBatchScheduler(d, BatchSchedulerConfig{PromptCacheBytes: tc.limit})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids := []int{1, 2, 3, 4}
+				seq := s.reserve(&scheduledBatchRequest{history: ids, reusePrompt: true, stream: new(BatchStream)})
+				if _, err := d.(gpudecode.BatchedLlamaPrefiller).Prefill([]gpudecode.BatchSequence{seq}, [][]int32{{1, 2}}); err != nil {
+					t.Fatal(err)
+				}
+				seq.(promptBatchSequence).RememberPrompt(ids[:2])
+				if _, err := d.Decode([]gpudecode.BatchSequence{seq}, []int32{3}); err != nil {
+					t.Fatal(err)
+				}
+				seq.(promptBatchSequence).RememberConsumed(ids[:3])
+				seq.Release()
+				// The live state can extend the consumed prefix at either
+				// budget. Rewinding needs the separate checkpoint.
+				next := d.(promptBatchDecoder).NewSequenceForPrompt(ids)
+				if next.Len() != 3 {
+					t.Fatalf("lost fixed KV: restored %d rows, want 3", next.Len())
+				}
+				next.(promptBatchSequence).RememberConsumed(ids[:3])
+				next.Release()
+				shorter := d.(promptBatchDecoder).NewSequenceForPrompt(ids[:3])
+				if shorter.Len() != tc.rewind {
+					t.Fatalf("limit %d: rewound %d rows, want %d", tc.limit, shorter.Len(), tc.rewind)
+				}
+				shorter.Release()
 			}
 		})
 	}
