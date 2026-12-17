@@ -54,7 +54,7 @@ func TestAdjustedTopKBlockScan(t *testing.T) {
 		if err := buf.UploadF32(scores); err != nil {
 			t.Fatal(err)
 		}
-		ok, err := buf.AdjustedTopKRowInto(0, n, counts, 1, frequency, 0, ids, values)
+		ok, err := buf.AdjustedTopKRowInto(0, n, counts, nil, nil, 1, frequency, 0, ids, values)
 		if err != nil || !ok || ids[0] != want || values[0] != score {
 			t.Fatalf("got %v %v, used=%v err=%v, want %d %g", ids, values, ok, err, want, score)
 		}
@@ -73,7 +73,7 @@ func TestAdjustedTopKBlockScan(t *testing.T) {
 	if err := buf.UploadF32(scores); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := buf.AdjustedTopKRowInto(0, n, counts, 1, 0, 0, ids, values); err != nil || ok {
+	if ok, err := buf.AdjustedTopKRowInto(0, n, counts, nil, nil, 1, 0, 0, ids, values); err != nil || ok {
 		t.Fatalf("NaN in skipped block: used=%v, err=%v", ok, err)
 	}
 }
@@ -90,11 +90,42 @@ func TestAdjustedTopKRowBounds(t *testing.T) {
 	counts := []int32{0, 1, 0}
 	ids, values := make([]int32, 1), make([]float64, 1)
 	for _, row := range []int{-1, 2, math.MaxInt} {
-		if ok, err := buf.AdjustedTopKRowInto(row, 3, counts, 1, 1, 0, ids, values); err == nil || ok {
+		if ok, err := buf.AdjustedTopKRowInto(row, 3, counts, nil, nil, 1, 1, 0, ids, values); err == nil || ok {
 			t.Fatalf("accepted row %d", row)
 		}
 	}
-	if ok, err := buf.AdjustedTopKRowInto(1, 3, counts, 1, 1, 0, ids, values); err != nil || !ok || ids[0] != 1 || values[0] != 8 {
+	if ok, err := buf.AdjustedTopKRowInto(1, 3, counts, nil, nil, 1, 1, 0, ids, values); err != nil || !ok || ids[0] != 1 || values[0] != 8 {
 		t.Fatalf("row 1: %v %v %v %v", ok, err, ids, values)
+	}
+}
+
+func TestAdjustedTopKSparseBias(t *testing.T) {
+	if !Available() {
+		t.Skip("Metal unavailable")
+	}
+	const n = 99
+	scores := make([]float32, n)
+	scores[0], scores[63], scores[98] = 10, -1, 1
+	buf, err := NewDeviceBufferF32(scores)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Release()
+	counts := make([]int32, n)
+	counts[63] = 2
+	ids, values := make([]int32, 2), make([]float64, 2)
+	selectRow := func(tokens []uint32, bias []float32) (bool, error) {
+		return buf.AdjustedTopKRowInto(0, n, counts, tokens, bias, 2, .25, .5, ids, values)
+	}
+	// Bias flips the sign before repetition scaling. The last token wins by
+	// less than a float32 ULP after both history penalties.
+	ok, err := selectRow([]uint32{0, 63, 98}, []float32{float32(math.Inf(-1)), 5, 0x1p-30})
+	if !ok || err != nil || ids[0] != 98 || ids[1] != 63 || values[0] != 1+0x1p-30 || values[1] != 1 {
+		t.Fatalf("IDs %v scores %v used=%v err=%v", ids, values, ok, err)
+	}
+	for _, tokens := range [][]uint32{{0}, {3, 3}, {4, 3}, {1, n}} {
+		if ok, err := selectRow(tokens, []float32{1, 1}); ok || err == nil {
+			t.Fatalf("accepted invalid bias IDs %v", tokens)
+		}
 	}
 }

@@ -6955,3 +6955,25 @@ admitted the biased sixteenth stream in both runs. The revised
 observations of 35.10 and 34.58 ms held it back in both runs.
 Resident draws passed on both builds. This isolates the speed floor
 with a controlled initial cost. The default profile uses a lower floor.
+
+### Sparse logit bias in resident Metal sampling (#1928)
+
+Repeat the online sampled decode test above on the M2 Pro with
+Go 1.27.5. Parent `649b5bb16` has the same tree as `8e591a2a6`.
+Sort up to 1024 bias IDs per row and stop the SIMD skip loop before
+each affected block. Apply each bias in float64 before repetition,
+frequency and presence penalties. Hard masks replace the score with
+negative infinity. Larger bias maps retain the general sampling path.
+
+| Qwen3.5-2B Q4_K_M, 16 streams | Parent median ms | Revised median ms |
+| --- | ---: | ---: |
+| History penalties | 25.505 | 25.433 |
+| History penalties and −1 on token 8 | 34.617 | 25.538 |
+
+All four processes matched generated token hashes for each setting.
+The biased case completed steps 26.2% faster by elapsed time. The
+30 tokens/s replay held back stream 16 on both parent runs and admitted
+it on both revised runs. The unbiased case passed on three of four
+runs. Its first parent step took 511 ms, lifting the 32-sample moving
+average to 33.43 ms despite a steady median near 25.5 ms. The replay
+includes startup while the median excludes four warmup steps.

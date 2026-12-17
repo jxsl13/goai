@@ -560,7 +560,7 @@ func TestMetalSingleRowSampling(t *testing.T) {
 	// These requests need the full row or a separate sampling policy.
 	for _, row := range []batchSamplingRow{
 		{enabled: true, logprobs: 0, sampler: nlp.NewSampler(1, nlp.WithTopK(40))},
-		{enabled: true, logprobs: -1, sampler: nlp.NewSampler(1, nlp.WithTopK(40)), bias: map[int]float32{2: 1}},
+		{enabled: true, logprobs: -1, sampler: nlp.NewSampler(1, nlp.WithTopP(.9)), bias: map[int]float32{2: 1}},
 		{enabled: true, logprobs: -1, sampler: nlp.NewSampler(1, nlp.WithTopK(40), nlp.WithTopNSigma(2))},
 		{enabled: true, logprobs: -1, sampler: nlp.NewSampler(1, nlp.WithTopK(40), nlp.WithRepeatPenalty(1.2))},
 		{enabled: true, logprobs: -1, sampler: nlp.NewSampler(1, nlp.WithTopK(40), nlp.WithDynamicTemperature(.3, 1))},
@@ -660,11 +660,13 @@ func TestMetalBatchTopKDraws(t *testing.T) {
 		t.Skip("Metal unavailable")
 	}
 	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "1")
-	t.Run("plain", func(t *testing.T) { checkBatchTopKDraws(t, false) })
-	t.Run("penalties", func(t *testing.T) { checkBatchTopKDraws(t, true) })
+	t.Run("plain", func(t *testing.T) { checkBatchTopKDraws(t, false, false) })
+	t.Run("penalties", func(t *testing.T) { checkBatchTopKDraws(t, true, false) })
+	t.Run("bias", func(t *testing.T) { checkBatchTopKDraws(t, false, true) })
+	t.Run("biasWithPenalties", func(t *testing.T) { checkBatchTopKDraws(t, true, true) })
 }
 
-func checkBatchTopKDraws(t *testing.T, penalties bool) {
+func checkBatchTopKDraws(t *testing.T, penalties, biased bool) {
 	const width = 8193
 	ks := []int{1, 40, 17, 40}
 	values := make([]float32, len(ks)*width)
@@ -694,6 +696,17 @@ func checkBatchTopKDraws(t *testing.T, penalties bool) {
 		b.samplingRows[i] = batchSamplingRow{enabled: true, logprobs: -1, sampler: nlp.NewSampler(uint64(i+1), opts...)}
 		if penalties {
 			b.samplingRows[i].history = []int{-1, width, 0, 0, i}
+		}
+		if biased {
+			// Promote a token beyond the first SIMD block and mask an early ID.
+			id := 64 + i
+			bias := map[int]float32{0: float32(math.Inf(-1)), id: float32(.125 - refs[i][id]), width - 1: -.5, width: 100}
+			b.samplingRows[i].bias = bias
+			for token, v := range bias {
+				if token < width {
+					refs[i][token] += float64(v)
+				}
+			}
 		}
 	}
 	buf, err := (metal.Backend{}).NewDecodeBuffer(values)
