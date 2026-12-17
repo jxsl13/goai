@@ -393,15 +393,13 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 	return err
 }
 
-// At 33 rows the mapped projection splits a full 32-row batch into
-// two smaller passes. Only a separate draft model saves enough work
-// on the first step to offset that split on M2 Pro.
+// Crossing a token tile boundary for just the sampling row can cost
+// as much as a separate decode. A draft can reuse the combined pass.
 func (b *batchedMetalDecoder) predictPrompt(rows int, drafting bool) bool {
 	if rows > b.shortPrefillTile || rows == 33 && !drafting {
 		return false
 	}
-	// Qwen3.5 also has a faster 48-row projection. Keep that tile
-	// intact when just one sampling row would push it over the edge.
+	// Qwen3.5 also breaks even at the 48-row boundary.
 	return rows != 49 || b.model.qwen35 == nil
 }
 
