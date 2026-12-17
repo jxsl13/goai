@@ -60,9 +60,19 @@ func (b *batchIteration) nextQwenPromptCheckpoint(pos, promptEnd int) int {
 // keepPromptCheckpoint spreads the available snapshots over the stops
 // selected by nextQwenPromptCheckpoint. Do not merge the intervening
 // prefill chunks: that changes the projection widths and their rounding.
-func (b *batchIteration) keepPromptCheckpoint(pos, end int) bool {
+func (b *batchIteration) keepPromptCheckpoint(pos, end, queued int) bool {
 	capacity := b.checkpointSlots
-	if capacity == 0 || b.checkpointLimit > 0 && b.checkpointLimit <= capacity {
+	if capacity == 0 {
+		return true
+	}
+	if queued > 0 && queued < pos {
+		// Later periodic snapshots must leave room for the known branch
+		// under both the byte budget and the per-slot checkpoint limit.
+		if b.checkpointLimit > 0 {
+			capacity = min(capacity, b.checkpointLimit)
+		}
+		capacity--
+	} else if b.checkpointLimit > 0 && b.checkpointLimit <= capacity {
 		return true
 	}
 	// The final prompt state is saved separately. Reserve another slot
@@ -128,8 +138,17 @@ func (s *BatchScheduler) planQueuedPrefix(r *scheduledBatchRequest) {
 		return
 	}
 	n := generation.SharedPrefix(r.history[:r.promptLen-1], next.history[:next.promptLen-1])
-	if n-r.pos >= sharedPromptBlock && n < r.promptLen-1 {
+	if n >= r.promptLen-1 {
+		return
+	}
+	switch {
+	case n-r.pos >= sharedPromptBlock:
 		r.queuedPrefix = n
+	case n == r.pos && n >= sharedPromptBlock:
+		// A restored branch may also serve the next request. The waiter
+		// can also arrive just as prefill reaches the branch.
+		r.queuedPrefix = n
+		r.rememberBlockPrefix(n)
 	}
 }
 

@@ -144,7 +144,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 		pool := b.paged
 		var peerLength int
 		var peerState buffer
-		if b.model.qwen35 != nil && !mtp && length < limit && len(pool.free) > 0 {
+		if b.model.qwen35 != nil && !mtp && length < limit && (len(pool.free) > 0 || pool.idle.Len() > 0) {
 			peerLength, peerState = b.attachRecurrentPrompt(slot, prefix, key, length)
 		}
 		if peerState != nil {
@@ -241,7 +241,7 @@ func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key 
 	}
 	p := b.paged
 	if n, branch := p.matchBranch(prefix, best); branch != nil {
-		tail, ok := b.copyPagedKV(branch.page)
+		tail, ok := b.copyBranchPage(branch.page)
 		if !ok {
 			return 0, nil
 		}
@@ -346,10 +346,17 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
 // checkpoint is charged once, to the slot that first saved it.
 func (s *metalBatchSequence) promptState() growBuffer {
 	b := s.decoder
+	p := &b.prefixes[s.slot]
+	// A shorter restore can invalidate the saved prompt while leaving its
+	// buffer available. Reuse it before displacing any valid checkpoint.
+	if p.state.b != nil && len(p.prompt) == 0 {
+		state := p.state
+		p.state = growBuffer{}
+		return state
+	}
 	if s.maxSnapshots == 0 {
 		return b.allocatePrefixState()
 	}
-	p := &b.prefixes[s.slot]
 	count := len(p.blocks)
 	if p.state.b != nil {
 		count++
@@ -369,6 +376,11 @@ func (s *metalBatchSequence) promptState() growBuffer {
 			}
 			count++
 			if count == s.maxSnapshots {
+				// As with the global budget, prefer an older private
+				// prompt over a shared branch needed by another request.
+				if p.state.b != nil {
+					return p.takePrivateState()
+				}
 				return b.paged.takeCheckpoint(oldest)
 			}
 		}

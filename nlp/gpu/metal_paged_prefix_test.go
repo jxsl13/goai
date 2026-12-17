@@ -556,3 +556,25 @@ func TestAdmissionParkedPrefixConflicts(t *testing.T) {
 		t.Fatal("credited a shared page despite a competing private match")
 	}
 }
+
+func TestBranchCopyProtectsMatchedIdlePages(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 2, seed: 2, extent: 2},
+		stride: 2, pages: make([][]uint32, 1), tableHost: make([]float32, 2),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(2)
+	b := &batchedMetalDecoder{paged: p}
+	p.appendPage(0, b.takePagedPage())
+	p.appendPage(0, b.takePagedPage())
+	ids := make([]int, 2*metalKVPageTokens)
+	p.publishPrefix(&metalBatchSequence{}, ids)
+	p.trim(0, 0)
+	p.matchPrefix(ids, true, "")
+	if len(p.matched) != 2 || p.idle.Len() != 2 {
+		t.Fatal("expected a full pool holding only the matched chain")
+	}
+	if _, ok := b.copyBranchPage(p.matched[0]); ok || p.idle.Len() != 2 || len(p.byHash) != 2 {
+		t.Fatal("branch copy evicted its own prefix")
+	}
+}

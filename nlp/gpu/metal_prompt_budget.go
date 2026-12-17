@@ -73,7 +73,7 @@ func (b *batchedMetalDecoder) trimPromptCache(limit int64) {
 	}
 	for used()-live > limit {
 		if p.idle.Len() > 0 {
-			id := b.evictIdlePage()
+			id := b.evictIdlePage(p.idle.Front())
 			p.free = append(p.free, id)
 		} else if !b.reclaimIdlePagedSlot() {
 			break

@@ -478,13 +478,41 @@ func TestCheckpointBudgetCoverage(t *testing.T) {
 			if next <= pos || next > tc.end {
 				t.Fatalf("invalid stop %d after %d", next, pos)
 			}
-			if next == tc.end || step.keepPromptCheckpoint(next, tc.end) {
+			if next == tc.end || step.keepPromptCheckpoint(next, tc.end, 0) {
 				got = append(got, next)
 			}
 			pos = next
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("capacity %d limit %d end %d: got %v, want %v", tc.capacity, tc.limit, tc.end, got, tc.want)
+		}
+	}
+}
+
+func TestQueuedCheckpointReservation(t *testing.T) {
+	// Count only snapshots written after the branch. Older states may
+	// use spare space until the next checkpoint displaces them.
+	for _, limit := range []int{0, 2, 3, 5, 32} {
+		for _, capacity := range []int{2, 3, 5} {
+			b := batchIteration{checkpointSpacing: 64, checkpointLimit: limit, checkpointSlots: capacity}
+			budget := capacity
+			if limit != 0 {
+				budget = min(limit, capacity)
+			}
+			for _, end := range []int{511, 512, 513, 1024} {
+				for _, branch := range []int{32, 44, 64, 128, 257, 480} {
+					count := 2 // queued branch and final prompt state
+					for pos := branch; pos < end; {
+						pos = b.nextQwenPromptCheckpoint(pos, end)
+						if pos < end && b.keepPromptCheckpoint(pos, end, branch) {
+							count++
+						}
+					}
+					if count > budget {
+						t.Errorf("limit=%d capacity=%d end=%d branch=%d: need %d snapshots, have %d", limit, capacity, end, branch, count, budget)
+					}
+				}
+			}
 		}
 	}
 }
