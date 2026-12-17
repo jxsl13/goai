@@ -841,3 +841,33 @@ or eliminate the serial checkpoint eviction trade-off.
 A separate four-trial pass after guarding against preempted requests
 returning to the queue reproduced all hits and texts at 3123.60 ms
 median pair time.
+
+### TCP listener handover on M2 Pro (#1877)
+
+On macOS arm64 with Go 1.27.5, start two routers against an empty
+model directory on the same IPv4 loopback address. At `414b92453`
+the second bind failed even with `--reuse-port`. Both the revised
+server and llama-server b13435 (0c93da0d7) rejected a second bind by
+default. With either `--reuse-port` or `LLAMA_ARG_REUSE_PORT=1`,
+both served 100 fresh health connections during overlap and another
+100 after the first process exited.
+
+Repeat with Qwen3.5-2B-Q4_K_M.gguf
+(SHA-256 `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`),
+one slot per process, 1024 context, speculation and projector off,
+GoAI calibration off. Send five token IDs (1000, 1234, 259, 1673,
+301) to /v1/completions with prompt caching disabled, temperature
+zero, ignored EOS and eight outputs. Warm up once after each start.
+Time four sequential requests before overlap, four during overlap
+and four after the first process exits. Run GoAI, llama-server,
+llama-server, GoAI. Median wall time in ms over eight requests per
+stage follows.
+
+| Server | First alone | Both listening | Second alone |
+| --- | ---: | ---: | ---: |
+| llama.go | 85.21 | 85.33 | 85.21 |
+| llama-server b13435 | 102.88 | 101.50 | 102.80 |
+
+All 48 measured texts matched. This checks handover between requests.
+It does not measure load balancing, parallel throughput or continuity
+of an in-flight response when its server exits.

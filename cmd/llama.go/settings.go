@@ -56,6 +56,7 @@ type settings struct {
 	httpTimeout     time.Duration
 	ssePingInterval time.Duration
 	strictModelName bool
+	reusePort       bool
 	metrics, warmup bool
 	// slotsEndpoint serves GET /slots; propsEndpoint accepts POST /props.
 	slotsEndpoint, propsEndpoint              bool
@@ -171,6 +172,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.metrics, "metrics", false, "enable the Prometheus metrics endpoint")
 	fs.StringVar(&cfg.host, "host", "127.0.0.1", "listen IP, hostname, or Unix .sock path")
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
+	fs.BoolVar(&cfg.reusePort, "reuse-port", false, "allow multiple servers to bind the same TCP port")
 	fs.Int64Var(&pingSeconds, "sse-ping-interval", 30, "idle seconds between SSE keepalives, -1 to disable")
 	fs.Int64Var(&timeoutSeconds, "timeout", 3600, "HTTP read and write timeout in seconds, 0 to disable")
 	fs.IntVar(&cfg.totalContext, "ctx-size", 0, "total context tokens across parallel generation slots, 0 to plan from the model and available memory")
@@ -865,6 +867,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.host == "" {
 		return cfg, fmt.Errorf("llama.go: --host must be nonempty")
 	}
+	if cfg.reusePort && strings.HasSuffix(cfg.host, ".sock") {
+		return cfg, fmt.Errorf("llama.go: --reuse-port requires a TCP listener")
+	}
 	if (cfg.sslKeyFile == "") != (cfg.sslCertFile == "") {
 		return cfg, fmt.Errorf("llama.go: HTTPS needs both --ssl-key-file and --ssl-cert-file")
 	}
@@ -1087,6 +1092,7 @@ var settingOptions = []settingOption{
 	{"alias", "LLAMA_ARG_ALIAS", []string{"a"}},
 	{"host", "LLAMA_ARG_HOST", nil},
 	{"port", "LLAMA_ARG_PORT", nil},
+	{"reuse-port", "LLAMA_ARG_REUSE_PORT", nil},
 	{"timeout", "LLAMA_ARG_TIMEOUT", []string{"to"}},
 	{"sse-ping-interval", "LLAMA_ARG_SSE_PING_INTERVAL", nil},
 	{"rope-freq-base", "LLAMA_ARG_ROPE_FREQ_BASE", nil},

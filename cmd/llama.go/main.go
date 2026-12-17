@@ -174,8 +174,7 @@ func run(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return err
 	}
-	network, address := cfg.listenAddress()
-	listener, err := net.Listen(network, address)
+	listener, err := cfg.listen(ctx)
 	if err != nil {
 		return err
 	}
@@ -183,7 +182,7 @@ func run(ctx context.Context, cfg settings) error {
 	if tlsConfig != nil {
 		listener, scheme = tls.NewListener(listener, tlsConfig), "https"
 	}
-	if network == "unix" {
+	if listener.Addr().Network() == "unix" {
 		fmt.Fprintf(os.Stderr, "Serving %s on %s (context %d)\n", model.Model, listener.Addr(), model.Context)
 	} else {
 		fmt.Fprintf(os.Stderr, "Serving %s at %s://%s (context %d)\n", model.Model, scheme, listener.Addr(), model.Context)
@@ -437,4 +436,13 @@ func metadataInt(v any) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func (cfg settings) listen(ctx context.Context) (net.Listener, error) {
+	var lc net.ListenConfig
+	if cfg.reusePort {
+		lc.Control = enablePortReuse
+	}
+	network, address := cfg.listenAddress()
+	return lc.Listen(ctx, network, address)
 }

@@ -26,7 +26,7 @@ import (
 // credentials and model sources. Children listen on loopback with a key
 // of their own, as llama-server's unset_reserved_args.
 var routerReserved = []string{
-	"host", "port", "api-key", "api-key-file", "ssl-key-file", "ssl-cert-file", "api-prefix",
+	"host", "port", "reuse-port", "api-key", "api-key-file", "ssl-key-file", "ssl-cert-file", "api-prefix",
 	"cors-origins", "cors-methods", "cors-headers", "cors-credentials", "no-cors-credentials",
 	"alias", "models-dir", "models-preset", "models-max", "models-memory-margin",
 	"models-autoload", "no-models-autoload",
@@ -449,8 +449,7 @@ func runRouter(ctx context.Context, cfg settings, tlsConfig *tls.Config) error {
 	r.mu.Unlock()
 	defer r.shutdown()
 
-	network, address := cfg.listenAddress()
-	listener, err := net.Listen(network, address)
+	listener, err := cfg.listen(ctx)
 	if err != nil {
 		return err
 	}
