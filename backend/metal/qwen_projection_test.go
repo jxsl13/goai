@@ -198,12 +198,16 @@ func TestQwenProjectionTails(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro profiling")
 	}
-	const k, n = 4096, 1031
-	input := make([]float32, 19*k)
-	for i := range input {
-		input[i] = float32((i*37+i/17*13)%509-254) / 1024
-	}
-	for _, qt := range []uint32{qtQ4_K, qtQ6_K} {
+	const n = 1031
+	for _, tc := range []struct {
+		qt uint32
+		k  int
+	}{{qtQ4_K, 4096}, {qtQ6_K, 4096}, {qtQ6_K, 12288}} {
+		qt, k := tc.qt, tc.k
+		input := make([]float32, 19*k)
+		for i := range input {
+			input[i] = float32((i*37+i/17*13)%509-254) / 1000
+		}
 		raw := mixedQGroupRaw(qt, n, k, 19)
 		weight, err := (Backend{}).UploadQuant(raw, qt, n, k)
 		if err != nil {
@@ -218,8 +222,14 @@ func TestQwenProjectionTails(t *testing.T) {
 			if tail := rows % 8; tail == 1 || tail == 2 {
 				for i := rows - tail; i < rows; i++ {
 					single := project(input[(i-8)*k:], 9)
+					if rows == 18 && k == 12288 {
+						// Check the last output tile in float64 without expanding the full matrix.
+						const sample = 8
+						start := (n - sample) * (len(raw) / n)
+						CheckProjectionTail(t, gguf.QuantType(qt), raw[start:], input[i*k:(i+1)*k], got[(i+1)*n-sample:(i+1)*n])
+					}
 					if !slices.Equal(got[i*n:(i+1)*n], single[8*n:]) {
-						t.Fatalf("quant %d rows %d: tail %d differs from single projection", qt, rows, i)
+						t.Fatalf("quant %d inputs %d rows %d: tail %d differs from single projection", qt, k, rows, i)
 					}
 				}
 				got = got[:(rows-tail)*n]
@@ -228,7 +238,7 @@ func TestQwenProjectionTails(t *testing.T) {
 				count := min(8, (len(got)-start)/n)
 				ref := project(input[start/n*k:], max(3, count))
 				if !slices.Equal(got[start:start+count*n], ref[:count*n]) {
-					t.Fatalf("quant %d rows %d: differing tile at %d", qt, rows, start/n)
+					t.Fatalf("quant %d inputs %d rows %d: differing tile at %d", qt, k, rows, start/n)
 				}
 			}
 		}

@@ -7446,3 +7446,39 @@ Remove the bias and generate eight tokens with EOS masked. Each
 continuation matched a fresh generation with caching disabled.
 Bypassing the cache evaluated the full prompt. Earlier KV prefixes
 could still be available to later cache-enabled requests.
+
+### Long Q6_K reductions at 18 streams (#1928)
+
+Compared with `982cdb3c5`, use the same two trailing dot products
+for long Q6_K projections as for 4096 inputs on M2 Pro. The previous
+exception predated the compact tail layout and paired scale loads.
+On 4096 outputs and 12288 inputs the old matrix tile took 564.34 µs
+and the two dot products took 491.05 µs. Run revised, parent, parent,
+revised and average the two process medians of nine warm measurements.
+
+On the 19-core M2 Pro with Go 1.27.5 and Qwen3.5-9B Q4_K_M, repeat
+the four-token protocol from the dot-product ordering experiment.
+Use 64 slots, 512 positions per stream and an 8192-token shared pool.
+Warm up four steps, then time 16. Run parent, revised, revised,
+parent and reverse that order. Median aggregate output tokens/s follow.
+
+| Streams | Parent | Revised |
+| ---: | ---: | ---: |
+| 16 | 222.90 | 225.21 |
+| 17 | 218.18 | 217.89 |
+| 18 | 211.95 | 214.94 |
+| 24 | 245.06 | 245.31 |
+
+Only 18 streams use the changed path. All four revised runs at that
+width exceeded all four parent runs. All 1500 greedy token IDs per
+process matched. Final logits were finite and identical except for
+the last two rows at 18 streams, where summation order changed.
+Their relative L2 differences from the parent were 0.000355 and
+0.000369. Both winners matched. In the ragged projection test the
+last eight outputs of each trailing row had relative L2 error below
+2.1e-7 against float64 dot products of the same half operands.
+
+Fresh calibration with `--calibrate=only -ub 18` took 13.092 s and
+kept 16 slots. With 512 KV tokens per stream the steps took 73.601,
+80.718 and 86.738 ms at 16, 17 and 18 streams. The seventeenth
+stream still reduces total throughput.
