@@ -37,15 +37,18 @@ kernel void pack_prefill_pair(device const float *x [[buffer(0)]],
 }
 
 // A lane packs four consecutive input tiles for one eight-row token tile.
-inline void pack_compact(device const float *x, device uint4 *packed, constant Shape &s, uint id, bool singleTail) {
+inline void pack_compact(device const float *x, device uint4 *packed, constant Shape &s, uint id, bool hasTail) {
     ushort2 pos = fragment_position(id % 32);
     uint tiles = (s.tokens + 7) / 8;
     uint k = 32 * (id / 32 / tiles) + pos.x;
     uint m = 8 * ((id / 32) % tiles) + pos.y;
-    // A single trailing token uses the weight fragment's column pair.
-    // The four lanes for an output share that row across all eight outputs.
-    if (singleTail && (id / 32) % tiles == tiles - 1) {
-        uint start = (s.tokens - 1) * s.inputs + 32 * (id / 32 / tiles) + pos.y;
+    // The eight outputs share four column pairs per trailing token.
+    // Pack each pair once in the order of the weight fragment.
+    if (hasTail && (id / 32) % tiles == tiles - 1) {
+        uint index = id % 32;
+        uint rows = s.tokens % 8;
+        if (index >= 4 * rows) return;
+        uint start = (s.tokens - rows + index / 4) * s.inputs + 32 * (id / 32 / tiles) + 2 * (index % 4);
         uint4 row;
         #pragma clang loop unroll(full)
         for (ushort part = 0; part < 4; ++part) {
@@ -259,15 +262,33 @@ inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort pa
     return unpack_q6_pair(low, high, quarter, scale);
 }
 
-constant bool singleRowTail [[function_constant(25)]];
+constant ushort tailRows [[function_constant(25)]];
+
+// Each uint4 contains four half pairs for one 32-channel band.
+struct TailInputs {
+    uint4 first, second;
+
+    inline void accumulate(device const uint4 *packed, uint tile, ushort column,
+                           ushort part, ushort rows, half2 weight, thread float2 &sum) {
+        if (part == 0) {
+            uint index = tile * 32 + column / 2;
+            first = packed[index];
+            if (rows == 2) second = packed[index + 4];
+        }
+        sum.x += dot(float2(weight), float2(as_type<half2>(first[part])));
+        if (rows == 2) sum.y += dot(float2(weight), float2(as_type<half2>(second[part])));
+    }
+};
 
 // A row's four pairs belong to lanes differing in bits 0 and 3.
 // All lanes must participate before the ragged output guard.
-inline void store_tail(device float *out, constant Shape &s, float value, uint row, ushort column) {
+inline void store_tail(device float *out, constant Shape &s, float2 value, uint row, ushort column, ushort rows) {
     value += simd_shuffle_xor(value, 1);
     value += simd_shuffle_xor(value, 8);
-    if (column == 0 && row < s.outputs)
-        out[ulong(s.tokens - 1) * s.outputs + row] = value;
+    if (column == 0 && row < s.outputs) {
+        out[ulong(s.tokens - rows) * s.outputs + row] = value.x;
+        if (rows == 2) out[ulong(s.tokens - 1) * s.outputs + row] = value.y;
+    }
 }
 
 constant ushort projectionQuant [[function_constant(15)]];
@@ -283,7 +304,7 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
     bool q5 = projectionQuant == 13;
     uint bytes = q6 ? 210 : q5 ? 176 : 144;
     device const uchar *block = weight + ulong(min(row, s.outputs-1)) * blocks * bytes;
-    float extra = 0.f;
+    float2 extra = 0.f;
     simdgroup_float8x8 sums[8];
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tokenTiles; ++t)
@@ -305,6 +326,7 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
         #pragma clang loop unroll(full)
         for (ushort band = 0; band < 8; ++band) {
             uint4 inputs[8];
+            TailInputs trailing;
             float2 factors = q6 ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
             #pragma clang loop unroll(full)
             for (ushort part = 0; part < 4; ++part) {
@@ -330,14 +352,15 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 #pragma clang loop unroll(full)
                 for (ushort t = 0; t < tokenTiles; ++t) {
                     uint offset = packedHalf ? tile * tokenTiles + t : t * (s.inputs / 8) + tile;
+                    if (tailRows && t == tokenTiles - 1) {
+                        trailing.accumulate((device const uint4 *)x, (b * 8 + band) * tokenTiles + t,
+                                            pos.y, part, tailRows, half2(values), extra);
+                        continue;
+                    }
                     if (compact && part == 0)
                         inputs[t] = advance ? packedInput[(band * tokenTiles + t) * 32] :
                             ((device const uint4 *)x)[(tile / 4 * tokenTiles + t) * 32 + lane];
                     V activation = compact ? V(as_type<half2>(inputs[t][part])) : x[offset * 32 + lane];
-                    if (singleRowTail && t == tokenTiles - 1) {
-                        extra += dot(float2(half2(values)), float2(activation));
-                        continue;
-                    }
                     a.thread_elements()[0] = activation.x;
                     a.thread_elements()[1] = activation.y;
                     simdgroup_multiply_accumulate(sums[t], w, a, sums[t]);
@@ -346,11 +369,11 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
         }
         if (advance && b + 1 < blocks) packedInput += 8 * tokenTiles * 32;
     }
-    if (singleRowTail) store_tail(out, s, extra, row, pos.y);
+    if (tailRows) store_tail(out, s, extra, row, pos.y, tailRows);
     if (row >= s.outputs) return;
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tokenTiles; ++t) {
-        if (singleRowTail && t == tokenTiles - 1) continue;
+        if (tailRows && t == tokenTiles - 1) continue;
         uint token = 8 * t + pos.y;
         if (token < s.tokens)
             out[ulong(token) * s.outputs + row] = sums[t].thread_elements()[0];
@@ -383,7 +406,7 @@ constant ushort prefillSliceTiles [[function_constant(23)]];
 template<bool sixBit>
 inline void project_tile(device const half2 *x, device const uchar *weights,
                          device float *out, constant Shape &s, uint outputRow,
-                         uint weightRow, uint tileGroup, ushort lane, ushort tiles, bool ragged = false, bool wideSum = false, bool tail = false) {
+                         uint weightRow, uint tileGroup, ushort lane, ushort tiles, bool ragged = false, bool wideSum = false, ushort tail = 0) {
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
     uint firstTile = tileGroup * tiles;
@@ -394,7 +417,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
-    float extra = 0.f;
+    float2 extra = 0.f;
     simdgroup_float8x8 sum[8];
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tiles; t++)
@@ -434,6 +457,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 // by 2^-4 saves a shift for each of its four word pairs.
                 if (!sixBit && nibble) params.x *= 0.0625f;
                 uint4 inputs[8];
+                TailInputs trailing;
                 #pragma clang loop unroll(full)
                 for (ushort part = 0; part < 4; part++) {
                     half2 pair;
@@ -467,16 +491,17 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     }
                     #pragma clang loop unroll(full)
                     for (ushort t = 0; t < tiles; t++) {
+                        if (tail && t == tiles - 1) {
+                            trailing.accumulate((device const uint4 *)x, (b * 8 + band) * tokenTiles + t,
+                                                pos.y, part, tail, pair, extra);
+                            continue;
+                        }
                         if (compact && part == 0)
                             inputs[t] = advance ? packedInput[(band * tokenTiles + firstTile + t) * 32] :
                                 ((device const uint4 *)x)[(kTile / 4 * tokenTiles + t) * 32 + lane];
                         half2 activation = compact ? as_type<half2>(inputs[t][part]) :
                             paired ? (t == 0 ? activations.xy : activations.zw) :
                             x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
-                        if (tail && t == tiles - 1) {
-                            extra += dot(float2(pair), float2(activation));
-                            continue;
-                        }
                         simdgroup_half8x8 a;
                         a.thread_elements()[0] = activation.x;
                         a.thread_elements()[1] = activation.y;
@@ -497,7 +522,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
         if (advance && b + 1 < blocks) packedInput += 8 * tokenTiles * 32;
     }
 
-    if (tail) store_tail(out, s, extra, row, pos.y);
+    if (tail) store_tail(out, s, extra, row, pos.y, tail);
     if (ragged && row >= s.outputs) return;
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tiles; t++) {
@@ -529,9 +554,9 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     uint row = 8 * (simds * outputGroup + simd);
     if (row >= s.outputs) return;
     if (q6) {
-        project_tile<true>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, singleRowTail);
+        project_tile<true>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows);
     } else {
-        project_tile<false>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, singleRowTail);
+        project_tile<false>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows);
     }
 }
 
