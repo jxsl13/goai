@@ -401,7 +401,7 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 	}
 	tokens, _ := meta["tokenizer.ggml.tokens"].([]any)
 	cfg.Vocabulary = len(tokens)
-	if addBOS, _ := meta["tokenizer.ggml.add_bos_token"].(bool); addBOS {
+	if ggufAddsBOS(meta) {
 		if id, ok := metadataInt(meta["tokenizer.ggml.bos_token_id"]); ok {
 			cfg.BOS = &id
 		}
@@ -410,6 +410,15 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 	arch, _ := meta["general.architecture"].(string)
 	context, _ := metadataInt(meta[arch+".context_length"])
 	return cfg, context, nil
+}
+
+// SentencePiece GGUFs default to a beginning-of-sequence token unless the
+// checkpoint explicitly disables it.
+func ggufAddsBOS(meta map[string]any) bool {
+	if flag, ok := meta["tokenizer.ggml.add_bos_token"]; ok {
+		return flag == true
+	}
+	return meta["tokenizer.ggml.model"] == "llama"
 }
 
 func ggufTokenizer(meta map[string]any) (serve.Tokenizer, error) {

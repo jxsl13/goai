@@ -84,3 +84,28 @@ func (e *markerTestEngine) Submit(context.Context, gpu.BatchRequest) (serve.Stre
 	e.called = true
 	return nil, errors.New("request reached inference")
 }
+
+func TestSPMDefaultBOS(t *testing.T) {
+	model := chatTemplateModel()
+	model.Metadata["tokenizer.ggml.bos_token_id"] = uint32(1)
+	for _, tc := range []struct {
+		name string
+		flag any
+		want bool
+	}{{"implicit", nil, true}, {"explicit off", false, false}, {"explicit on", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.flag == nil {
+				delete(model.Metadata, "tokenizer.ggml.add_bos_token")
+			} else {
+				model.Metadata["tokenizer.ggml.add_bos_token"] = tc.flag
+			}
+			cfg, _, err := modelConfig(model, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (cfg.BOS != nil) != tc.want || (cfg.BOS != nil && *cfg.BOS != 1) {
+				t.Fatalf("BOS = %v, want token 1 enabled=%v", cfg.BOS, tc.want)
+			}
+		})
+	}
+}

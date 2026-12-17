@@ -73,7 +73,7 @@ func (d draftSettings) validate(mode gpu.SpeculativeMode) error {
 func draftVocabularyMatches(target, draft map[string]any) error {
 	keys := []string{"tokenizer.ggml.model", "tokenizer.ggml.add_bos_token", "tokenizer.ggml.add_eos_token"}
 	// The special IDs matter only when the tokenizer inserts them.
-	if target["tokenizer.ggml.add_bos_token"] == true {
+	if ggufAddsBOS(target) {
 		keys = append(keys, "tokenizer.ggml.bos_token_id")
 	}
 	if target["tokenizer.ggml.add_eos_token"] == true {
@@ -81,8 +81,11 @@ func draftVocabularyMatches(target, draft map[string]any) error {
 	}
 	for _, key := range keys {
 		t, d := target[key], draft[key]
+		if key == "tokenizer.ggml.add_bos_token" {
+			t, d = ggufAddsBOS(target), ggufAddsBOS(draft)
+		}
 		if key != "tokenizer.ggml.model" && t == nil {
-			t = false // an absent add_*_token flag means false
+			t = false
 		}
 		if key != "tokenizer.ggml.model" && d == nil {
 			d = false

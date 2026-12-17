@@ -115,7 +115,7 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config
 		cfg.BOS = &start
 		cfg.EmbeddingSuffix = []int{end}
 	} else {
-		if meta["tokenizer.ggml.add_bos_token"] == true {
+		if ggufAddsBOS(meta) {
 			start, ok := embeddingToken(meta, values, []string{"bos"}, "<|endoftext|>")
 			if !ok {
 				return cfg, nil, fmt.Errorf("gollama: embedding tokenizer is missing its BOS token")
