@@ -89,6 +89,12 @@ available. Use `--n-gpu-layers 0` or `--device none` to select CPU explicitly.
 of independent CPU generation slots. CPU slots use private state per
 request. CPU-only generation does not use a shared Metal KV pool.
 
+For dense Q4_K and Q6_K models, the native CPU decoder can use
+CPUQ8K to quantize activations. Rounding can change the highest-scoring
+token. For a float32 activation control, build with `CGO_ENABLED=0`.
+Use the [GGUF parity verifier](../../internal/benchcompare/ggufparity/README.md)
+to compare both routes on the same token IDs.
+
 The CPU decoder selects Phi-3 LongRoPE factors using the context available
 to one slot. For example, `--ctx-size 512 --parallel 2` selects the profile
 for 256 tokens, capped at the checkpoint's training context.

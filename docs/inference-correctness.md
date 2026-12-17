@@ -154,3 +154,41 @@ the physical batch shape and the exact GGUF hash. This lets another developer
 reproduce the difference before changing a tolerance. For distribution-level
 comparison methods, see the
 [llama.cpp perplexity and KL-divergence guide](https://github.com/ggml-org/llama.cpp/blob/b13171/tools/perplexity/README.md).
+
+## Qwen3 CPU and Metal reference selection
+
+Use Qwen3-4B-Instruct-2507 Q4_K_M from the matrix above on a 19-core
+M2 Pro, Go 1.27.5 and llama.cpp b13435 (`0c93da0d7`). Run the
+[parity worker](../internal/benchcompare/ggufparity/README.md) with
+flash attention off, float32 K/V, four CPU workers or full Metal
+offload. Both references used context 256. The short probe uses
+`[[12,43,72],[51,30,18,19],[12,43,72]]` and microbatch 4. The
+corpus uses the three `qwen3` inputs in
+[checkpoints.json](../internal/benchcompare/ggufparity/testdata/m2-20261217/checkpoints.json)
+and microbatch 12. Report maximum total variation over all three
+API modes, including the final-row checks.
+
+| GoAI backend | llama.cpp reference | Short probe | 32-token corpus |
+| --- | --- | ---: | ---: |
+| cpu | CPU | 0.30454 | 0.26741 |
+| cpu-q8k | CPU | 0.03117 | 0.07669 |
+| metal | CPU | 0.30469 | 0.26742 |
+| cpu | Metal | 0.00331 | 0.00703 |
+| cpu-q8k | Metal | 0.30379 | 0.26742 |
+| metal | Metal | 0.00333 | 0.00718 |
+
+The two llama.cpp references themselves differed by TV 0.22327 and
+0.30353 at the first positions of the two distinct short inputs.
+With either CPU weight repacking disabled or microbatch one, the
+CPU reference still picked token 1124 at both positions. The native
+`gollama` CPU engine selected 1124 for both single-token requests.
+A CGO-disabled build picked 61804 for input 12 and 2210 for input
+51, matching the Metal reference. This comparison shows sensitivity
+to the projection backend. It does not establish which result is
+closer to the unquantized model.
+
+On the 32-token corpus, CPUQ8K passed the default distribution checks
+against llama.cpp CPU. In case 2 at zero-based position 7, step and
+forward selected 595 while the CPU reference selected 2311 with a
+0.154 logit margin. The same row passed the TV limit at 0.05008.
+Use `-require-top` when a change of winner must fail the check.
