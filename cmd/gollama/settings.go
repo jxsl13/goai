@@ -130,7 +130,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var dynaRange, dynaExp float64
 	var repeatLastN, mirostat int
 	var mirostatEta, mirostatTau float64
-	var simple gpu.NgramLookup
+	var simple, mapped gpu.NgramLookup
+	mapped.MapKeys = true
 	var specType, cacheTypeK, cacheTypeV, draftTypeK, draftTypeV string
 	var dryMultiplier, dryBase float64
 	var dryAllowed, dryLastN int
@@ -461,9 +462,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&jsonSchema, "json-schema", "", "default JSON schema for requests without response_format")
 	fs.StringVar(&jsonSchemaFile, "json-schema-file", "", "file with the default JSON schema")
 	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-simple, draft-mtp, or ngram-* (sets --speculative)")
-	fs.IntVar(&simple.Size, "spec-ngram-simple-size-n", 12, "ngram-simple suffix length in tokens (1–1024)")
-	fs.IntVar(&simple.Draft, "spec-ngram-simple-size-m", 48, "ngram-simple draft length (1–1024), subject to the verification budget")
-	fs.IntVar(&simple.MinHits, "spec-ngram-simple-min-hits", 1, "minimum earlier matches for ngram-simple")
+	ngramOptions := []struct {
+		name   string
+		lookup *gpu.NgramLookup
+	}{{"ngram-simple", &simple}, {"ngram-map-k", &mapped}}
+	for _, option := range ngramOptions {
+		prefix := "spec-" + option.name
+		fs.IntVar(&option.lookup.Size, prefix+"-size-n", 12, option.name+" suffix length in tokens (1–1024)")
+		fs.IntVar(&option.lookup.Draft, prefix+"-size-m", 48, option.name+" draft length (1–1024), subject to the verification budget")
+		fs.IntVar(&option.lookup.MinHits, prefix+"-min-hits", 1, "minimum earlier matches for "+option.name)
+	}
 	fs.StringVar(&cfg.draft.path, "spec-draft-model", "", "draft model GGUF for --spec-type draft-simple (--speculative draft)")
 	fs.StringVar(&cfg.draft.repo, "spec-draft-hf", "", "Hugging Face draft model as owner/repository[:quant], downloaded like --hf-repo")
 	fs.IntVar(&cfg.draft.microBatch, "spec-draft-n-ubatch", 0, "maximum draft prefill rows, 0 to inherit the target microbatch")
@@ -681,17 +689,21 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		speculative = mode
 		provided["speculative"] = true
 	}
-	switch {
-	case simple.Size < 1 || simple.Size > 1024:
-		return cfg, fmt.Errorf("gollama: --spec-ngram-simple-size-n must be between 1 and 1024")
-	case simple.Draft < 1 || simple.Draft > 1024:
-		return cfg, fmt.Errorf("gollama: --spec-ngram-simple-size-m must be between 1 and 1024")
-	case simple.MinHits < 1:
-		return cfg, fmt.Errorf("gollama: --spec-ngram-simple-min-hits must be at least 1")
-	case slices.Contains(strings.Split(specType, ","), "ngram-simple"):
-		cfg.ngram = simple
-	case provided["spec-ngram-simple-size-n"] || provided["spec-ngram-simple-size-m"] || provided["spec-ngram-simple-min-hits"]:
-		cfg.compatNotes = append(cfg.compatNotes, "ngram-simple options have no effect without --spec-type ngram-simple")
+	modes := strings.Split(specType, ",")
+	for _, option := range ngramOptions {
+		n, prefix := *option.lookup, "spec-"+option.name
+		switch {
+		case n.Size < 1 || n.Size > 1024:
+			return cfg, fmt.Errorf("gollama: --%s-size-n must be between 1 and 1024", prefix)
+		case n.Draft < 1 || n.Draft > 1024:
+			return cfg, fmt.Errorf("gollama: --%s-size-m must be between 1 and 1024", prefix)
+		case n.MinHits < 1:
+			return cfg, fmt.Errorf("gollama: --%s-min-hits must be at least 1", prefix)
+		case cfg.ngram.Size == 0 && slices.Contains(modes, option.name):
+			cfg.ngram = n
+		case provided[prefix+"-size-n"] || provided[prefix+"-size-m"] || provided[prefix+"-min-hits"]:
+			cfg.compatNotes = append(cfg.compatNotes, option.name+" options have no effect unless "+option.name+" is selected")
+		}
 	}
 	if provided["cache-type-k"] || provided["cache-type-v"] {
 		mode, err := kvTypeFromCacheTypes(cacheTypeK, cacheTypeV)
@@ -1212,6 +1224,9 @@ var settingOptions = []settingOption{
 	{"spec-ngram-simple-size-n", "", nil},
 	{"spec-ngram-simple-size-m", "", nil},
 	{"spec-ngram-simple-min-hits", "", nil},
+	{"spec-ngram-map-k-size-n", "", nil},
+	{"spec-ngram-map-k-size-m", "", nil},
+	{"spec-ngram-map-k-min-hits", "", nil},
 	{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
 	{"spec-draft-hf", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", []string{"hfd", "hfrd", "hf-repo-draft"}},
 	{"spec-draft-n-ubatch", "LLAMA_ARG_SPEC_DRAFT_N_UBATCH", nil},

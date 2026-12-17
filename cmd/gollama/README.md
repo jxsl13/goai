@@ -206,8 +206,21 @@ proposals. At most 47 draft tokens fit beside the sampled token in a
 `--spec-ngram-simple-min-hits` requires a positive count of earlier
 matches (default 1). GoAI enforces this threshold. llama-server b13417
 parses the option but its simple matcher only uses N and M.
-If a list of n-gram modes contains `ngram-simple`, GoAI uses the simple
-matcher. Other n-gram modes use the native variable-length lookup.
+
+With `--spec-type ngram-map-k`, each greedy request indexes fixed-length
+keys as its history grows. Set `--spec-ngram-map-k-size-n` for the key
+length (default 12), `--spec-ngram-map-k-size-m` for the continuation
+length (default 48) and `--spec-ngram-map-k-min-hits` for the minimum
+number of earlier matches (default 1). The same size and verification
+limits apply as for `ngram-simple`. The index prefers the latest complete
+prompt match and checks the actual token IDs before copying. A rejection
+shortens future drafts for that key. The index holds up to 262144 keys
+per request and resets on a context shift.
+
+GoAI enforces the hit threshold. The b13435 llama-server key-only matcher
+parses it but returns a proposal before checking the threshold. In a list
+of n-gram modes GoAI gives `ngram-simple` priority, then `ngram-map-k`.
+Other n-gram modes use the native variable-length lookup.
 
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
 
@@ -448,7 +461,7 @@ groups that describe its startup behavior:
 - **Default only.** Options gollama supports only at llama-server's default,
   such as `--samplers` with the default order. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--media-path`. gollama exits with the reason and, where one
+  feature, such as `--rpc`. gollama exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 
 Mirostat modes 1 and 2 apply temperature followed by adaptive sampling.

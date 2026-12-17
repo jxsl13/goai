@@ -42,6 +42,9 @@ type NgramLookup struct {
 	Draft int
 	// MinHits is the required number of earlier occurrences (at least one).
 	MinHits int
+	// MapKeys indexes earlier continuations and limits each key's draft
+	// to the prefix accepted on a previous rejection.
+	MapKeys bool
 }
 
 // simpleDraft searches backwards, excluding the initial token and the
@@ -107,6 +110,12 @@ func (r *scheduledBatchRequest) lookupDraft(limit int, adaptive bool) []int {
 		return nil
 	}
 	if !adaptive && r.ngram.Size != 0 {
+		if r.ngram.MapKeys {
+			if r.lookup.index == nil {
+				r.lookup.index = new(ngramIndex)
+			}
+			return r.lookup.index.draft(r.ngram, r.history, r.promptLen, limit)
+		}
 		return r.ngram.simpleDraft(r.history, limit)
 	}
 	var guesses []int
@@ -175,6 +184,9 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 func (b *batchIteration) emitVerified(r *scheduledBatchRequest, verified []int, proposed int, start, now time.Time, adaptive bool) {
 	if proposed > 0 {
 		r.stream.proposed.Add(int64(proposed))
+		if r.lookup != nil && r.lookup.index != nil {
+			r.lookup.index.observe(proposed, len(verified)-1)
+		}
 	}
 	if adaptive {
 		r.lookup.observeDraft(len(r.history)-r.promptLen+len(verified), len(verified), now.Sub(start))

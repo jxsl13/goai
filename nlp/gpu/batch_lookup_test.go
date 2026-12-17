@@ -201,15 +201,15 @@ func TestSimpleDraft(t *testing.T) {
 		limit   int
 		want    []int
 	}{
-		{"nearest", history, NgramLookup{2, 4, 1}, 10, []int{3, 4, 5, 6}},
-		{"count", history, NgramLookup{2, 4, 2}, 10, []int{3, 4, 5, 6}},
-		{"missing", history, NgramLookup{2, 4, 3}, 10, nil},
-		{"budget", history, NgramLookup{2, 4, 1}, 1, []int{3}},
-		{"longer key", history, NgramLookup{3, 4, 1}, 10, nil},
-		{"skip initial", []int{1, 2, 3, 4, 5, 6, 7, 8, 1, 2}, NgramLookup{2, 3, 1}, 5, nil},
-		{"short history", []int{0, 1, 2, 3, 4, 1, 2}, NgramLookup{2, 3, 1}, 5, nil},
-		{"short continuation", []int{0, 1, 2, 3, 4, 5, 1, 2, 1, 2}, NgramLookup{2, 3, 1}, 5, nil},
-		{"exclude sample", []int{0, 1, 2, 3, 4, 5, 6, 7, 1, 2}, NgramLookup{2, 5, 1}, 6, []int{3, 4, 5, 6, 7}},
+		{"nearest", history, NgramLookup{Size: 2, Draft: 4, MinHits: 1}, 10, []int{3, 4, 5, 6}},
+		{"count", history, NgramLookup{Size: 2, Draft: 4, MinHits: 2}, 10, []int{3, 4, 5, 6}},
+		{"missing", history, NgramLookup{Size: 2, Draft: 4, MinHits: 3}, 10, nil},
+		{"budget", history, NgramLookup{Size: 2, Draft: 4, MinHits: 1}, 1, []int{3}},
+		{"longer key", history, NgramLookup{Size: 3, Draft: 4, MinHits: 1}, 10, nil},
+		{"skip initial", []int{1, 2, 3, 4, 5, 6, 7, 8, 1, 2}, NgramLookup{Size: 2, Draft: 3, MinHits: 1}, 5, nil},
+		{"short history", []int{0, 1, 2, 3, 4, 1, 2}, NgramLookup{Size: 2, Draft: 3, MinHits: 1}, 5, nil},
+		{"short continuation", []int{0, 1, 2, 3, 4, 5, 1, 2, 1, 2}, NgramLookup{Size: 2, Draft: 3, MinHits: 1}, 5, nil},
+		{"exclude sample", []int{0, 1, 2, 3, 4, 5, 6, 7, 1, 2}, NgramLookup{Size: 2, Draft: 5, MinHits: 1}, 6, []int{3, 4, 5, 6, 7}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.config.simpleDraft(tc.history, tc.limit)
@@ -220,37 +220,48 @@ func TestSimpleDraft(t *testing.T) {
 	}
 }
 
-func TestSimpleLookupScheduler(t *testing.T) {
-	for _, hits := range []int{1, 2} {
-		sch, err := NewBatchScheduler(&lookupTestDecoder{schedulerTestDecoder{slots: 1}}, BatchSchedulerConfig{
-			Speculative: SpeculativePromptLookup, Ngram: NgramLookup{Size: 2, Draft: 3, MinHits: hits},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sch.Close()
-		stream, err := sch.Submit(t.Context(), BatchRequest{Prompt: []int{0, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3}, MaxNew: 5})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for want := 4; want <= 8; want++ {
-			tok, err := stream.Next(t.Context())
-			if err != nil || tok != want {
-				t.Fatalf("hits %d: got %v, %v, want %d", hits, tok, err, want)
+func TestFixedLookupScheduler(t *testing.T) {
+	for _, mapped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("map=%t", mapped), func(t *testing.T) {
+			for _, hits := range []int{1, 2} {
+				sch, err := NewBatchScheduler(&lookupTestDecoder{schedulerTestDecoder{slots: 1}}, BatchSchedulerConfig{
+					Speculative: SpeculativePromptLookup, Ngram: NgramLookup{Size: 2, Draft: 3, MinHits: hits, MapKeys: mapped},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer sch.Close()
+				stream, err := sch.Submit(t.Context(), BatchRequest{Prompt: []int{0, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3}, MaxNew: 5})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for want := 4; want <= 8; want++ {
+					tok, err := stream.Next(t.Context())
+					if err != nil || tok != want {
+						t.Fatalf("hits %d: got %v, %v, want %d", hits, tok, err, want)
+					}
+				}
+				if _, err := stream.Next(t.Context()); !errors.Is(err, io.EOF) {
+					t.Fatal(err)
+				}
+				stats := stream.SpeculationStats()
+				if hits == 1 && (stats.Proposed != 3 || stats.Accepted != 3) || hits == 2 && stats.Proposed != 0 {
+					t.Fatalf("hits %d: %+v", hits, stats)
+				}
 			}
-		}
-		if _, err := stream.Next(t.Context()); !errors.Is(err, io.EOF) {
-			t.Fatal(err)
-		}
-		stats := stream.SpeculationStats()
-		if hits == 1 && (stats.Proposed != 3 || stats.Accepted != 3) || hits == 2 && stats.Proposed != 0 {
-			t.Fatalf("hits %d: %+v", hits, stats)
-		}
+		})
 	}
 }
 
 func TestRejectInvalidNgramLookup(t *testing.T) {
-	for _, c := range []NgramLookup{{-1, 2, 1}, {1025, 2, 1}, {1, 0, 1}, {1, 1025, 1}, {1, 1, 0}} {
+	for _, c := range []NgramLookup{
+		{Size: -1, Draft: 2, MinHits: 1},
+		{Size: 1025, Draft: 2, MinHits: 1},
+		{Size: 1, Draft: 0, MinHits: 1},
+		{Size: 1, Draft: 1025, MinHits: 1},
+		{Size: 1, Draft: 1, MinHits: 0},
+		{MapKeys: true},
+	} {
 		if _, err := newBatchScheduler(&lookupTestDecoder{}, BatchSchedulerConfig{Speculative: SpeculativePromptLookup, Ngram: c}); err == nil {
 			t.Fatalf("accepted %+v", c)
 		}
@@ -292,29 +303,33 @@ func ExampleNgramLookup() {
 	// accepted 3
 }
 
-func TestGroupedSimpleLookupBudget(t *testing.T) {
-	dec := &groupedLookupTestDecoder{lookupTestDecoder: lookupTestDecoder{schedulerTestDecoder{slots: 2}}}
-	b := batchIteration{tokenBudget: 5}
-	for _, hits := range []int{1, 2} {
-		history := []int{0, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3, 4}
-		seq := dec.NewSequence().(*schedulerTestSequence)
-		seq.pos = len(history) - 1
-		b.seqs = append(b.seqs, seq)
-		b.tokens = append(b.tokens, 4)
-		b.ready = append(b.ready, &scheduledBatchRequest{
-			ctx: t.Context(), seq: seq, history: history, pos: seq.pos, promptLen: seq.pos, end: 40,
-			lookup: new(promptLookupGate), ngram: NgramLookup{Size: 2, Draft: 4, MinHits: hits},
-			stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
+func TestGroupedFixedLookupBudget(t *testing.T) {
+	for _, mapped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("map=%t", mapped), func(t *testing.T) {
+			dec := &groupedLookupTestDecoder{lookupTestDecoder: lookupTestDecoder{schedulerTestDecoder{slots: 2}}}
+			b := batchIteration{tokenBudget: 5}
+			for _, hits := range []int{1, 2} {
+				history := []int{0, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3, 4}
+				seq := dec.NewSequence().(*schedulerTestSequence)
+				seq.pos = len(history) - 1
+				b.seqs = append(b.seqs, seq)
+				b.tokens = append(b.tokens, 4)
+				b.ready = append(b.ready, &scheduledBatchRequest{
+					ctx: t.Context(), seq: seq, history: history, pos: seq.pos, promptLen: seq.pos, end: 40,
+					lookup: new(promptLookupGate), ngram: NgramLookup{Size: 2, Draft: 4, MinHits: hits, MapKeys: mapped},
+					stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
+				})
+			}
+			used, err := b.groupedLookupStep(dec, dec, SpeculativePromptLookup)
+			if err != nil || !used || dec.rows != 5 {
+				t.Fatalf("used=%t, rows=%d, err=%v", used, dec.rows, err)
+			}
+			for i, want := range []int{3, 0} {
+				stats := b.ready[i].stream.SpeculationStats()
+				if stats.Proposed != want || stats.Accepted != want {
+					t.Fatalf("row %d: %+v", i, stats)
+				}
+			}
 		})
-	}
-	used, err := b.groupedLookupStep(dec, dec, SpeculativePromptLookup)
-	if err != nil || !used || dec.rows != 5 {
-		t.Fatalf("used=%t, rows=%d, err=%v", used, dec.rows, err)
-	}
-	for i, want := range []int{3, 0} {
-		stats := b.ready[i].stream.SpeculationStats()
-		if stats.Proposed != want || stats.Accepted != want {
-			t.Fatalf("row %d: %+v", i, stats)
-		}
 	}
 }
