@@ -565,6 +565,10 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 	defer b.mu.Unlock()
 	if b.prefixes != nil && b.slots[s.slot] == s && len(tokens) == s.length {
 		slot := &b.prefixes[s.slot]
+		// Other requests and parked checkpoints may have used slots
+		// since admission. Age the completed history from its last use.
+		b.prefixEpoch++
+		slot.used = b.prefixEpoch
 		slot.live, slot.liveMTP = slices.Clone(tokens), s.mtp
 		// Generated pages have no recurrent checkpoint for other slots.
 		// Publishing one would seal the private tail needed to restore

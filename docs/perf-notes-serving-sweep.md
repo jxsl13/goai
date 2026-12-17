@@ -668,3 +668,34 @@ All corresponding one-token texts matched. With four slots and one
 process per GoAI build, the three return visits reused 320, 0 and 0
 tokens on both builds. Median return latency was 1440.18 ms before
 and 1438.28 ms after. The gain depends on available idle state.
+
+## Idle slot age after generation (#1877)
+
+Repeat the preceding Qwen3.5-9B A/B/A/A experiment with four slots
+on M2 Pro using Go 1.27.5. At `dff605e36` a slot kept its admission
+timestamp even after later checkpoints had been parked during prefill.
+The next unrelated request could reclaim the just-completed history
+before its replay boundary could be saved. Refresh the slot's age when
+publishing the consumed tokens. This also handles concurrent requests
+that finish in the opposite order from admission.
+
+Run parent, llama-server b13418, revised, then reverse that order.
+Each process serves three trials. Medians include all six per build.
+
+| Build | Returning A hits by trial | Returning A ms | Immediate repeat ms | Four requests ms |
+| --- | --- | ---: | ---: | ---: |
+| Parent | 320, 0, 0 twice | 1444.52 | 34.24 | 3820.19 |
+| Revised | 512 every time | 35.10 | 34.08 | 2429.60 |
+| llama-server b13418 | 509 every time | 71.72 | 64.06 | 2962.23 |
+
+All corresponding one-token texts matched. The four-request median
+fell 36.4%. This trace exercises checkpoint eviction with spare slot
+state and does not measure sustained decode throughput.
+
+Repeat the longer-history branch control above with 328 and 200 shared
+tokens. Both GoAI builds reused 320 and 192 tokens respectively on
+all five follow-ups in two processes. Mean five-request totals changed
+from 1144.65 to 1154.06 ms and from 1130.93 to 1132.32 ms. During
+the 96-token leader request, the median for three 328-token-prefix
+follow-ups across three trials changed from 1129.46 to 1129.93 ms.
+Both builds reused 320 tokens per follower. All control texts matched.

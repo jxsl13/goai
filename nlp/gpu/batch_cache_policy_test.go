@@ -334,3 +334,21 @@ func TestMetalSlotPromptSimilarity(t *testing.T) {
 		t.Fatalf("exact match: slot %d length %d", seq.slot, seq.length)
 	}
 }
+
+func TestMetalIdleSlotRecency(t *testing.T) {
+	b := batchedMetalDecoder{model: &Decoder{}, slots: make([]*metalBatchSequence, 2), slotSimilarity: new(float32)}
+	first := b.NewSequenceForPrompt([]int{1}).(*metalBatchSequence)
+	second := b.NewSequenceForPrompt([]int{2}).(*metalBatchSequence)
+	// The second request finishes first. Its slot should be the first
+	// reused for an unrelated prompt, even though it started later.
+	second.length = 1
+	second.RememberConsumed([]int{2})
+	second.Release()
+	first.length = 1
+	first.RememberConsumed([]int{1})
+	first.Release()
+	next := b.NewSequenceForPrompt([]int{3}).(*metalBatchSequence)
+	if next.slot != second.slot {
+		t.Fatalf("reused slot %d, want least recently completed slot %d", next.slot, second.slot)
+	}
+}
