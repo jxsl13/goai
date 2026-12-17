@@ -62,7 +62,7 @@ func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []
 		key := b.loraKeyFor(scales)
 		shared, _ := p.matchPrefix(prefix, b.model.qwen35 != nil, key)
 		if b.model.qwen35 != nil && b.mtp == nil && len(p.matched) > len(shared) {
-			shared = b.admitParkedPrefix(prefix, key, shared)
+			shared = b.admitParkedPrefix(prompt, key, shared)
 		}
 		for _, id := range shared {
 			if seen[id] {
@@ -81,9 +81,14 @@ func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []
 // A parked hit attaches the canonical pages, even if they have no
 // separate state buffer. A competing private match can use different
 // page IDs, so do not claim the extra saving when one can win.
-func (b *batchedMetalDecoder) admitParkedPrefix(prefix []int, key string, shared []uint32) []uint32 {
+func (b *batchedMetalDecoder) admitParkedPrefix(prompt []int, key string, shared []uint32) []uint32 {
+	preferred, _ := b.preferredPromptSlot(prompt, key)
+	prefix := prompt[:len(prompt)-1]
 	best := len(shared) * metalKVPageTokens
 	for i, slot := range b.prefixes {
+		if preferred >= 0 && preferred != i {
+			continue
+		}
 		if b.slots[i] == nil && slot.lora == key && slot.parked.length > best && b.paged.matchesParked(slot.parked) {
 			best = slot.parked.length
 		}

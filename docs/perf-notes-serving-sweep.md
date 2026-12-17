@@ -540,3 +540,37 @@ Both builds reused 255 tokens on all four timed repeat visits at
 64 MiB. Their median latency was 34.26 ms before and 33.91 ms after.
 At 1 MiB neither build reused a checkpoint. These measurements cover
 prompt processing with frequent checkpoint boundaries.
+
+## Reusing a parked recurrent state across live requests (#1877)
+
+On `aed3df82d`, prompt similarity hid the spare slot needed to keep
+a parked state available for a second follower. Separately, releasing
+an unrelated slot charged the active leader's pages against the idle
+budget before checking whether the parked state fit. Admission could
+also count a parked hit even when slot selection would skip it.
+
+On M2 Pro with Go 1.27.5 and Qwen3.5-2B Q4_K_M, open three slots with
+512 positions each and 2048 shared KV tokens. For trial i starting at
+zero, prefill 256 consecutive token IDs starting at 1000 + 300i. Park
+the state, then evaluate token 11 on the leader. Keep it live while
+two more sequences request the same prefix and token. Keep the first
+follower live until the second finishes. Time both reservations,
+any missing prefill, the two logit evaluations, downloads and checks.
+
+Run parent, revised, revised, parent. For each case discard the first
+of five trials per process. Report the median of eight timed pairs.
+The similarity case uses the CLI threshold of 0.10. The budget case
+uses the library's reusable-prefix policy and releases an unrelated
+slot with exactly one recurrent state's worth of idle budget. The
+control uses that policy without trimming. This decoder test explicitly
+parks a boundary to isolate restoration from scheduler placement.
+
+| Case | Parent hits (tokens) | Revised hits (tokens) | Parent ms | Revised ms |
+| --- | --- | --- | ---: | ---: |
+| Similarity | 256, 0 | 256, 256 | 210.22 | 23.32 |
+| Idle budget | 0, 0 | 256, 256 | 397.96 | 23.28 |
+| Control | 256, 256 | 256, 256 | 22.97 | 22.96 |
+
+All 120 follower logit vectors were finite and matched the corresponding
+leader bit for bit. These timings apply to overlapping requests with an
+available parked boundary. They exclude the initial prefill.

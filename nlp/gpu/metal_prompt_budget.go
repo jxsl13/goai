@@ -29,20 +29,19 @@ func (b *batchedMetalDecoder) trimPromptCache(limit int64) {
 	used := func() int64 {
 		return int64(len(p.refs)-len(p.free))*pageBytes + int64(b.checkpointBytes)
 	}
-	// A parked checkpoint occupies an existing slot's state, not an
-	// allocated snapshot. Discard these optional hits before evicting KV.
+	// Parked checkpoints occupy idle slots, outside checkpointBytes.
+	// Avoid scanning live pages unless the combined total exceeds the limit.
+	parked := 0
 	for i := range b.prefixes {
-		if b.prefixes[i].parked.length == 0 {
-			continue
-		}
-		size := b.model.promptSnapshotBytes()
-		if size > limit-used() {
-			b.dropSlotPrefix(i)
-		} else {
-			limit -= size
+		if b.prefixes[i].parked.length != 0 {
+			parked++
 		}
 	}
-	if used() <= limit {
+	var stateBytes int64
+	if parked > 0 {
+		stateBytes = b.model.promptSnapshotBytes()
+	}
+	if int64(parked)*stateBytes <= limit-used() {
 		return
 	}
 	// A page shared by several slots is charged once. Any live reference
@@ -65,6 +64,21 @@ func (b *batchedMetalDecoder) trimPromptCache(limit int64) {
 			live += pageBytes
 			if entry := p.pageCache[id]; entry != nil {
 				live += int64(entry.state.n) * 4
+			}
+		}
+	}
+	// Discard optional parked states before evicting idle KV. The pages
+	// still in use by a running request must not count against either.
+	if parked > 0 {
+		idle := used() - live
+		for i := range b.prefixes {
+			if b.prefixes[i].parked.length == 0 {
+				continue
+			}
+			if stateBytes > limit-idle {
+				b.dropSlotPrefix(i)
+			} else {
+				limit -= stateBytes
 			}
 		}
 	}
