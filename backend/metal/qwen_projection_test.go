@@ -193,3 +193,44 @@ func CheckProjectionTail(t *testing.T, qt gguf.QuantType, raw []byte, input, got
 		t.Fatalf("tail relative L2 %.9g", rel)
 	}
 }
+
+func TestQwenTwoRowTail(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	const k, n = 4096, 1031
+	input := make([]float32, 19*k)
+	for i := range input {
+		input[i] = float32((i*37+i/17*13)%509-254) / 1024
+	}
+	for _, qt := range []uint32{qtQ4_K, qtQ6_K} {
+		raw := mixedQGroupRaw(qt, n, k, 19)
+		weight, err := (Backend{}).UploadQuant(raw, qt, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer weight.Close()
+		w := weight.(*ResidentQWeight)
+		project := func(x []float32, rows int) []float32 { return projectQwenRows(t, w, x, rows, n, true, "") }
+		// Revisit each pipeline after a different tail size on the same tile grid.
+		for _, rows := range []int{10, 18, 11, 19, 10, 18} {
+			got := project(input, rows)
+			if rows%8 == 2 {
+				for i := rows - 2; i < rows; i++ {
+					single := project(input[(i-8)*k:], 9)
+					if !slices.Equal(got[i*n:(i+1)*n], single[8*n:]) {
+						t.Fatalf("quant %d rows %d: tail %d differs from single projection", qt, rows, i)
+					}
+				}
+				got = got[:(rows-2)*n]
+			}
+			for start := 0; start < len(got); start += 8 * n {
+				count := min(8, (len(got)-start)/n)
+				ref := project(input[start/n*k:], max(3, count))
+				if !slices.Equal(got[start:start+count*n], ref[:count*n]) {
+					t.Fatalf("quant %d rows %d: differing tile at %d", qt, rows, start/n)
+				}
+			}
+		}
+	}
+}

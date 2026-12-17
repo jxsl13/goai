@@ -436,6 +436,12 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 					metal.CheckProjectionTail(t, tc.qt, raw, input[(rows-1)*k:rows*k], got[start:])
 					got = got[:start]
 				}
+				if k == 4096 && (rows == 10 || rows == 18) {
+					for row := rows - 2; row < rows; row++ {
+						metal.CheckProjectionTail(t, tc.qt, raw, input[row*k:(row+1)*k], got[row*n:(row+1)*n])
+					}
+					got = got[:(rows-2)*n]
+				}
 				for i, v := range got {
 					if math.Float32bits(v) != math.Float32bits(want[i]) {
 						t.Fatalf("%d rows: [%d,%d] got %g, want %g", rows, i/n, i%n, v, want[i])
@@ -574,7 +580,7 @@ func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) 
 	for first := 0; first < rows; first += 8 {
 		check(first, 8)
 	}
-	for _, width := range []int{7, 9, 16, 17, 23, 24, 25, 32, 33, 40, 48, 49, 56, 57, 64} {
+	for _, width := range []int{7, 9, 10, 16, 17, 18, 23, 24, 25, 32, 33, 40, 48, 49, 56, 57, 64} {
 		check(0, width)
 	}
 }

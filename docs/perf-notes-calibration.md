@@ -6517,3 +6517,41 @@ Fresh calibration with `--calibrate=only` took 18.613 s. It measured
 stream. The seventeenth stream still reduces throughput, so the
 automatic plan kept 16 slots. These isolated improvements do not
 establish the 64-client server target.
+
+### Sharing activation pairs at the start of a tile (#1928)
+
+Compared with `fb0856b2c`, pack the four distinct column pairs of a
+trailing token once per 32-channel band. All eight output rows read
+the same four vectors. Two trailing tokens use eight vectors. Keep
+the normal matrix tile for narrow two-row cases and for 18-row Q6_K
+projections with more than 4096 input channels. In an exploratory
+4096 × 12288 Q6_K projection the two-row variant took 572 µs versus
+564 µs with the matrix tile. The Q5_K path requires the wide grid.
+
+Repeat the preceding M2 Pro Qwen3.5-9B Q4_K_M greedy protocol with
+Go 1.27.5. Run parent, revised, revised, parent and then reverse
+the build order. Each cell gives median aggregate output tokens/s
+over four processes per build.
+
+| Streams | Parent | Revised | Change |
+| ---: | ---: | ---: | ---: |
+| 9 | 160.41 | 170.67 | +6.40% |
+| 10 | 148.18 | 164.78 | +11.20% |
+| 16 | 224.00 | 224.38 | +0.17% |
+| 17 | 212.64 | 212.37 | −0.12% |
+| 18 | 190.77 | 201.70 | +5.73% |
+| 24 | 245.24 | 245.56 | +0.13% |
+
+All 1880 generated IDs per process matched and all logits were finite.
+Only the last two rows at 10 and 18 streams changed summation order.
+Final logits for every other row matched bit for bit. Maximum relative
+L2 error against the parent on the changed rows was 0.000657. The
+projection tests cover ragged output sizes, alternating tile shapes,
+independent projections and float64 reference products.
+
+With `--calibrate=only -ub 10`, fresh calibration took 10.77 s and
+selected nine slots. The measured steps at eight, nine and ten streams
+were 49.116, 54.391 and 62.133 ms. With `-ub 18`, calibration took
+14.06 s and selected 16 slots. Steps at 16, 17 and 18 streams were
+73.585, 82.715 and 92.283 ms. The throughput drop at the seventeenth
+stream still prevents a higher automatic limit on this checkpoint.
