@@ -63,7 +63,7 @@ func TestCacheRAMSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := plannedSchedulerConfig(cfg, Plan{}).PromptCacheBytes
+		got := plannedSchedulerConfig(cfg, Plan{PoolBytes: 64 << 20}).PromptCacheBytes
 		if got != tc.want || len(cfg.compatNotes) > 0 || cfg.userSet["cache-ram"] != (tc.env != "" || len(tc.args) > 0) {
 			t.Errorf("args %v env %q: budget %d, notes %v, flags %v", tc.args, tc.env, got, cfg.compatNotes, cfg.userSet)
 		}

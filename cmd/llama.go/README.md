@@ -731,11 +731,17 @@ can reuse a prefix.
 
 Use `--cache-ram N` (`-cram`, `LLAMA_ARG_CACHE_RAM`) to limit idle
 Metal prompt data in MiB. The default is 8192. Set −1 to use only
-the existing KV pool and recurrent checkpoint budgets. Zero disables
-idle reuse and prompt snapshots, and cannot be combined with
-`--cache-disk`. Requests can still share a live prefix.
+the existing KV pool and recurrent checkpoint budgets.
 
-On slot release, GoAI counts idle KV and saved recurrent states.
+`--cache-ram 0` disables extra prompt snapshots and discards idle
+shared KV pages. It cannot be combined with `--cache-disk`. With
+contiguous KV, a slot retains its token IDs and already allocated KV
+for reuse by a matching request. A recurrent model can extend that
+state but cannot rewind it without a checkpoint. To evaluate prompts
+from scratch by default, also set `--no-cache-prompt`.
+
+For a positive limit, GoAI counts idle KV and saved recurrent states
+on slot release.
 Shared pages count once. Active pages and context-shift state stay
 available to their requests. Eviction returns pages to the KV pool
 and releases saved checkpoints. The pool retains its allocated slabs,
