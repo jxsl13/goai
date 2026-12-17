@@ -121,7 +121,7 @@ func cacheDir(cache string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("locate model cache: %w", err)
 	}
-	return filepath.Join(base, "llama.go"), nil
+	return filepath.Join(base, "gollama"), nil
 }
 
 type resolver struct {

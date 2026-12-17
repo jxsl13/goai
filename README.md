@@ -31,6 +31,13 @@ open gaps (vLLM prefill, serving throughput) stated with root causes.
 
 ## Quickstart
 
+To serve a local GGUF model through an OpenAI-compatible API, run
+[`gollama`](cmd/gollama/README.md) from the repository root.
+
+```sh
+go run ./cmd/gollama -m model.gguf
+```
+
 Load a quantized llama.cpp model and generate text — in plain terms: open a
 ready-made model file, ask it a question, print its answer:
 

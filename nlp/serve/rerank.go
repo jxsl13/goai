@@ -94,7 +94,7 @@ func (s *server) rerank(w http.ResponseWriter, r *http.Request) {
 		topN = *request.TopN
 	}
 	// llama-server parses control tokens in the query and the documents;
-	// llama.go refuses them, so a document cannot forge the prompt.
+	// gollama refuses them, so a document cannot forge the prompt.
 	if s.containsReservedMarker(query) || slices.ContainsFunc(documents, s.containsReservedMarker) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "rerank text must not contain control tokens")
 		return

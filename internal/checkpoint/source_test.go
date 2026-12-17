@@ -291,3 +291,17 @@ func TestResolveSibling(t *testing.T) {
 		t.Fatal("accepted missing offline projector")
 	}
 }
+
+func TestModelCacheDirectory(t *testing.T) {
+	override := t.TempDir()
+	if got, err := cacheDir(override); err != nil || got != override {
+		t.Fatalf("explicit cache directory: %q, %v", got, err)
+	}
+	base, err := os.UserCacheDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	if got, err := cacheDir(""); err != nil || got != filepath.Join(base, "gollama") {
+		t.Fatalf("default model cache directory: %q, %v", got, err)
+	}
+}

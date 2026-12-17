@@ -30,7 +30,7 @@ func (s *wordStream) Next(context.Context) (int, error) {
 }
 
 // describeSize answers with the image's dimensions; a real engine runs a
-// vision projector and a decoder (llama.go --mmproj).
+// vision projector and a decoder (gollama --mmproj).
 type describeSize struct{}
 
 func (describeSize) SubmitImage(_ context.Context, req serve.ImageRequest) (serve.Stream, error) {

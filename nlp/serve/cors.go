@@ -96,7 +96,7 @@ func (c CORS) Handler(next http.Handler) http.Handler {
 	})
 }
 
-// allows is llama-server's request_origin_is_allowed. llama.go serves no web
+// allows is llama-server's request_origin_is_allowed. gollama serves no web
 // UI, so no path is a frontend path.
 func (c CORS) allows(r *http.Request) bool {
 	if c.any() {
