@@ -286,6 +286,11 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 	b.masks = slices.Grow(b.masks[:0], rows)[:rows]
 	b.maskedIDs = slices.Grow(b.maskedIDs[:0], rows)[:rows]
 	defer clear(b.masks)
+	if l, ok := logits.(*metalBatchLogits); ok && rows == 1 && scored < 0 && len(b.hostRows) == 0 && len(b.sampleDraws) == 0 {
+		if picked, err := b.probeGuidedGreedy(l); picked || err != nil {
+			return b.maskedIDs, true, err
+		}
+	}
 	for i, guide := range b.guides {
 		if guide != nil {
 			mask := guide.GuidedMask()
@@ -347,6 +352,42 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 		}
 	}
 	return b.maskedIDs, true, nil
+}
+
+// A single greedy request can accept the first legal token in score order.
+// If the shortlist contains no legal candidate, use the complete mask.
+func (b *batchIteration) probeGuidedGreedy(l *metalBatchLogits) (bool, error) {
+	guide, ok := b.guides[0].(interface {
+		CanProbeGuidedToken(int) bool
+		TryAcceptGuidedToken(int) bool
+	})
+	if !ok || !guide.CanProbeGuidedToken(l.cols) {
+		return false, nil
+	}
+	top, ok := l.buf.(interface {
+		TopKRowsInto(int, int, []int32, []int32, []float32) error
+	})
+	if !ok {
+		return false, nil
+	}
+	n := min(32, l.cols)
+	ids := slices.Grow(b.maskedIDs[:0], n)[:n]
+	b.maskedIDs = ids[:1]
+	b.host = slices.Grow(b.host[:0], n)[:n]
+	if err := top.TopKRowsInto(l.cols, n, nil, ids, b.host); err != nil {
+		return false, err
+	}
+	r := b.samplingRows[0]
+	for i, id := range ids {
+		if math.IsNaN(float64(b.host[i])) || math.IsInf(float64(b.host[i]), -1) {
+			break
+		}
+		if !hardLogitMask(r.bias[int(id)]) && r.active() && guide.TryAcceptGuidedToken(int(id)) {
+			b.maskedIDs[0] = id
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (b *batchIteration) drawMaskedRows(device maskedBatchSampler, width int) error {

@@ -1,0 +1,72 @@
+{"build": "newbase", "name": "object", "run": 0, "ttft": 0.10185783300000001, "s": 0.28322770799999997, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 1, "ttft": 0.019898749999999965, "s": 0.140607959, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 2, "ttft": 0.01941995799999996, "s": 0.13247029099999996, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 3, "ttft": 0.018327916000000055, "s": 0.12717129100000002, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 4, "ttft": 0.018437833000000015, "s": 0.12844879200000003, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 5, "ttft": 0.018504499999999924, "s": 0.13046825000000006, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "weather", "run": 0, "ttft": 0.10837991699999994, "s": 0.2936770839999998, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 1, "ttft": 0.018718040999999852, "s": 0.1814434159999998, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 2, "ttft": 0.018875291999999932, "s": 0.1915308750000002, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 3, "ttft": 0.01909325000000006, "s": 0.18897937500000017, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 4, "ttft": 0.0191243339999998, "s": 0.18410195899999993, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 5, "ttft": 0.01864020799999988, "s": 0.18342254199999974, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "object", "run": 0, "ttft": 0.04318758299999992, "s": 0.1560542909999998, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 1, "ttft": 0.01922145899999972, "s": 0.1273884999999999, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 2, "ttft": 0.01873370899999971, "s": 0.12490029199999997, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 3, "ttft": 0.018170916999999953, "s": 0.12143937500000002, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 4, "ttft": 0.017977957999999905, "s": 0.1211461250000001, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 5, "ttft": 0.017997457999999966, "s": 0.1272038750000002, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "weather", "run": 0, "ttft": 0.03171016600000076, "s": 0.16064645800000044, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 1, "ttft": 0.019017124999999524, "s": 0.14655629199999964, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 2, "ttft": 0.018375500000000322, "s": 0.14912191600000035, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 3, "ttft": 0.01834158300000066, "s": 0.14296170800000052, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 4, "ttft": 0.018118792000000106, "s": 0.1422848339999998, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 5, "ttft": 0.018078958000000256, "s": 0.14245466699999998, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "object", "run": 0, "ttft": 0.034831749999999495, "s": 0.14323712499999974, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 1, "ttft": 0.01872837500000024, "s": 0.1270921249999999, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 2, "ttft": 0.01868345799999993, "s": 0.12648220800000054, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 3, "ttft": 0.01814416699999999, "s": 0.1304825420000002, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 4, "ttft": 0.0182832089999998, "s": 0.12487566699999952, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 5, "ttft": 0.018456084000000317, "s": 0.12666308400000048, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "weather", "run": 0, "ttft": 0.031798208999999744, "s": 0.15946445899999961, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 1, "ttft": 0.019590374999999938, "s": 0.1520414169999995, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 2, "ttft": 0.02027820899999977, "s": 0.15332087499999947, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 3, "ttft": 0.023417291999999534, "s": 0.15526758399999974, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 4, "ttft": 0.024098541999999945, "s": 0.15289116699999994, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 5, "ttft": 0.023237083999999797, "s": 0.15128170900000004, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "object", "run": 0, "ttft": 0.11147874999999985, "s": 0.29072704100000024, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 1, "ttft": 0.019528708000000172, "s": 0.13120245800000063, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 2, "ttft": 0.018896625, "s": 0.13023933299999957, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 3, "ttft": 0.0183212079999997, "s": 0.1288121250000005, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 4, "ttft": 0.020178583000001638, "s": 0.13485754100000058, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 5, "ttft": 0.020660792000001038, "s": 0.13294424999999954, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "weather", "run": 0, "ttft": 0.10810429200000016, "s": 0.29613695799999995, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 1, "ttft": 0.019200125000001123, "s": 0.18395316600000022, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 2, "ttft": 0.01931091699999854, "s": 0.1900214999999985, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 3, "ttft": 0.018667917000000145, "s": 0.18669750000000107, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 4, "ttft": 0.01909854200000005, "s": 0.1912814590000007, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 5, "ttft": 0.020191832999998383, "s": 0.18932099999999963, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "object", "run": 0, "ttft": 0.11909708399999985, "s": 0.30654841700000013, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 1, "ttft": 0.019434291999999687, "s": 0.13714974999999896, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 2, "ttft": 0.019839750000000933, "s": 0.1416671659999995, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 3, "ttft": 0.019446166999999903, "s": 0.1437479580000005, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 4, "ttft": 0.01965758400000084, "s": 0.14557495899999928, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "object", "run": 5, "ttft": 0.0194467920000001, "s": 0.14704370900000008, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "newbase", "name": "weather", "run": 0, "ttft": 0.10547124999999902, "s": 0.2954218329999989, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 1, "ttft": 0.019016208000000034, "s": 0.18250287500000084, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 2, "ttft": 0.018463667000000683, "s": 0.18381204200000134, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 3, "ttft": 0.01871604099999935, "s": 0.18153783299999837, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 4, "ttft": 0.019401124999999908, "s": 0.19402962500000065, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "newbase", "name": "weather", "run": 5, "ttft": 0.01935300000000062, "s": 0.20069433399999959, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "object", "run": 0, "ttft": 0.03334916600000071, "s": 0.15272129100000065, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 1, "ttft": 0.019906959000000057, "s": 0.1378359170000003, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 2, "ttft": 0.01837129199999943, "s": 0.1256262079999999, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 3, "ttft": 0.01806104199999936, "s": 0.12657062499999938, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 4, "ttft": 0.01839075000000001, "s": 0.12571541700000033, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "object", "run": 5, "ttft": 0.01848591700000135, "s": 0.1259772090000002, "text": "{\n  \"capital_city\": \"Berlin\",\n  \"capital_country\": \"Germany\"\n}"}
+{"build": "device", "name": "weather", "run": 0, "ttft": 0.03577258400000005, "s": 0.15958625000000026, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 1, "ttft": 0.0180610829999992, "s": 0.14842062499999997, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 2, "ttft": 0.018748667000000552, "s": 0.1470122920000012, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 3, "ttft": 0.01823762499999937, "s": 0.1478376249999993, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 4, "ttft": 0.018679332999999687, "s": 0.14502158300000012, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}
+{"build": "device", "name": "weather", "run": 5, "ttft": 0.01845979199999981, "s": 0.14644562500000013, "text": "{\n\"city\": \"Berlin\",\n\"temperature\": 7,\n\"weather\": \"cloudy\"\n}"}

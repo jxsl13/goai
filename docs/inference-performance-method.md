@@ -75,6 +75,21 @@ occupancy and bandwidth pressure. Confirm timing outside the profiler.
 [Apple GPU timeline](https://developer.apple.com/documentation/xcode/analyzing-apple-gpu-performance-using-a-visual-timeline) ·
 [Active benchmarking](https://www.brendangregg.com/activebenchmarking.html)
 
+## Verify a cheap candidate before doing exhaustive work
+
+When candidates have a known ordering, test the highest-ranked ones against
+the original constraint. The first valid candidate is exact if every
+unexamined candidate ranks lower and tie order is preserved. Keep all state
+changes conditional on accepting it. When no candidate passes, fall back
+to the original algorithm.
+
+For greedy structured output, time the first nonempty content chunk after an
+ordinary model warmup. The first structured request can include vocabulary
+indexing and grammar-mask construction. Repeat the same request in the same
+process with prompt caching disabled to measure the warm grammar separately.
+Compare complete output and response time in both cases.
+[Metal greedy grammar measurements and reproduction](../internal/benchcompare/leadership/evidence/m2-guided-shortlist-20261217/README.md)
+
 ## Verify the mechanism and the output
 
 1. Run baseline and candidate in the same session and reverse their order.
