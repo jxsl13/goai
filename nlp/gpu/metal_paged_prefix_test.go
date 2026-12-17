@@ -570,49 +570,53 @@ func TestAdmissionParkedPrefixConflicts(t *testing.T) {
 	b.prefixes[1], b.prefixes[2] = b.prefixes[2], b.prefixes[1]
 	b.prefixes[1].live = append(slices.Clone(prompt[:page]), 77)
 	b.slotSimilarity = new(float32(.1))
-	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 2 {
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 2 {
 		t.Errorf("tied prefix chose slot %d, want the parked state in slot 2", slot)
 	}
 	if !b.canAdmitKV(running, prompt, true, nil) {
 		t.Error("rejected a parked hit because of an idle slot that cannot win")
 	}
 	b.slotSimilarity = new(float32(page) / float32(len(prompt)))
-	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 1 || b.canAdmitKV(running, prompt, true, nil) {
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 1 || b.canAdmitKV(running, prompt, true, nil) {
 		t.Errorf("an equal-threshold tie overrode the LRU slot: %d", slot)
 	}
 	b.slotSimilarity = new(float32(.1))
 	b.prefixes[1].live = prompt[:page]
-	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 1 {
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 1 {
 		t.Errorf("slot %d displaced a resumable live prefix", slot)
 	}
 	b.prefixes[1].live = prompt
-	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 1 {
-		t.Errorf("slot %d displaced a longer match", slot)
+	// A draft may reuse all tokens. The target needs the preceding
+	// state to evaluate the final token and produce logits.
+	if slot, _ := b.preferredPromptSlot(prompt, len(prompt), ""); slot != 1 {
+		t.Errorf("slot %d displaced a complete draft match", slot)
 	}
-	b.prefixes[1].live = append(slices.Clone(prompt[:page]), 77)
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 2 || !b.canAdmitKV(running, prompt, true, nil) {
+		t.Errorf("exact repeat missed the checkpoint for final-token replay: slot %d", slot)
+	}
 	// One more matching token is not useful when the recurrent state
 	// already ran past it. Reuse the earlier complete page instead.
 	longer := append(slices.Clone(prompt), 11)
 	b.prefixes[1].live = append(slices.Clone(prompt), 12)
-	if slot, _ := b.preferredPromptSlot(longer, ""); slot != 2 {
+	if slot, _ := b.preferredPromptSlot(longer, len(longer)-1, ""); slot != 2 {
 		t.Errorf("unusable longer history displaced the checkpoint: slot %d", slot)
 	}
 	if !b.canAdmitKV(running, longer, true, nil) {
 		t.Error("admission missed the restorable page behind a longer history")
 	}
 	b.prefixes[1].prompt = prompt
-	if slot, _ := b.preferredPromptSlot(longer, ""); slot != 1 {
+	if slot, _ := b.preferredPromptSlot(longer, len(longer)-1, ""); slot != 1 {
 		t.Errorf("ignored the longer saved prompt: slot %d", slot)
 	}
 	b.prefixes[1].prompt = nil
 	b.slotSimilarity = new(float32(page) / float32(len(longer)))
-	if slot, _ := b.preferredPromptSlot(longer, ""); slot != 1 || b.canAdmitKV(running, longer, true, nil) {
+	if slot, _ := b.preferredPromptSlot(longer, len(longer)-1, ""); slot != 1 || b.canAdmitKV(running, longer, true, nil) {
 		t.Errorf("fallback ignored strict threshold: slot %d", slot)
 	}
 	b.slotSimilarity = new(float32(.1))
 	b.prefixes[1].live = append(slices.Clone(prompt[:page]), 77)
 	b.prefixes[2].parked.key[0] ^= 1
-	if slot, _ := b.preferredPromptSlot(prompt, ""); slot != 1 {
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 1 {
 		t.Errorf("slot %d won with a stale digest", slot)
 	}
 }

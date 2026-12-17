@@ -809,7 +809,11 @@ A partial page can reuse idle storage outside the matched prefix
 when no free page remains. Admission order stays the same.
 
 With paged KV, an idle slot can retain a skipped page boundary in its
-existing recurrent state. An older continuation without a private
+existing recurrent state. An exact repeat still needs to replay the
+last token for fresh logits. When a snapshot buffer is reassigned,
+GoAI can preserve the last full page before that token in an empty
+slot or replace an older parked state. The saved state remains useful
+only while the corresponding KV pages are available. An older continuation without a private
 snapshot can yield its slot if it shares all but at most two trailing
 pages with the newest idle continuation. Returning to that older branch
 may require replay. Any new request can take the slot. The extra match

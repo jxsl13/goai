@@ -58,10 +58,11 @@ func (b *batchedMetalDecoder) newSequenceForPrefix(tokens []int, limit int, mtp 
 	return b.newSequenceForPrefixLocked(tokens, limit, mtp, nil)
 }
 
-// preferredPromptSlot compares the entire input, including the last token
-// replayed for logits. Return the winning live match to avoid scanning it
-// twice. A negative slot leaves selection to the reusable-prefix search.
-func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, key string) (slot, liveMatch int) {
+// preferredPromptSlot scores similarity against the entire input, but
+// checks recurrent state against the prefix the decoder can reuse. Return
+// the winning live match to avoid scanning it twice. A negative slot
+// leaves selection to the reusable-prefix search.
+func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, limit int, key string) (slot, liveMatch int) {
 	if b.slotSimilarity == nil || len(b.slots) < 2 {
 		return -1, -1
 	}
@@ -97,8 +98,8 @@ func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, key string) (slo
 	// Fall back to the longest eligible parked boundary unless the slot
 	// can restore an equal or longer private prompt checkpoint.
 	p := &b.prefixes[best]
-	if parked >= 0 && liveMatch < len(p.live) {
-		if len(p.prompt) < saved || !p.matchesPrompt(tokens[:len(tokens)-1]) {
+	if parked >= 0 && min(liveMatch, limit) < len(p.live) {
+		if len(p.prompt) < saved || !p.matchesPrompt(tokens[:limit]) {
 			return parked, 0
 		}
 	}
@@ -126,7 +127,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 		b.loadDiskPrefix(prefix, key)
 		shared, boundary = b.paged.matchPrefix(prefix, b.model.qwen35 != nil, key)
 	}
-	preferred, liveMatch := b.preferredPromptSlot(tokens, key)
+	preferred, liveMatch := b.preferredPromptSlot(tokens, limit, key)
 	sharedLength := len(shared) * metalKVPageTokens
 	oldest, slot, length := -1, -1, 0
 	var restore buffer
@@ -496,10 +497,55 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 		return oldest.takePrivateState()
 	}
 	if b.paged != nil && b.paged.states.Len() > 0 {
-		return b.paged.takeCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))
+		entry := b.paged.states.Front().Value.(*metalCachedPage)
+		b.parkEvictedCheckpoint(entry)
+		return b.paged.takeCheckpoint(entry)
 	}
 	// The budget is held by live context-shift snapshots.
 	return growBuffer{}
+}
+
+// parkEvictedCheckpoint saves the last full page before an idle slot's
+// replay token when another request needs its checkpoint buffer. Use
+// empty slots or older parked states without pinning any KV pages.
+func (b *batchedMetalDecoder) parkEvictedCheckpoint(entry *metalCachedPage) {
+	owner := entry.owner
+	if owner >= len(b.slots) || b.slots[owner] != nil {
+		return
+	}
+	p := &b.prefixes[owner]
+	pages := (len(p.live) - 1) / metalKVPageTokens
+	if pages <= 0 || pages > len(b.paged.pages[owner]) || b.paged.pages[owner][pages-1] != entry.page {
+		return
+	}
+	saved := metalPrefixDigest{length: pages * metalKVPageTokens, key: entry.key}
+	target := -1
+	for i, seq := range b.slots {
+		candidate := &b.prefixes[i]
+		if candidate.parked == saved {
+			return
+		}
+		if seq != nil || len(b.paged.pages[i]) != 0 || len(candidate.live) != 0 ||
+			candidate.state.b != nil || len(candidate.blocks) != 0 {
+			continue
+		}
+		if candidate.parked.length != 0 && candidate.used >= p.used {
+			continue
+		}
+		if target < 0 || candidate.used < b.prefixes[target].used {
+			target = i
+		}
+	}
+	if target < 0 {
+		return
+	}
+	// A failed copy can leave the destination partially overwritten.
+	b.dropSlotPrefix(target)
+	if b.model.copyQwen35State(entry.state.b, target, 0, false, true) != nil {
+		return
+	}
+	b.prefixEpoch++
+	b.prefixes[target] = metalSlotPrefix{parked: saved, lora: p.lora, used: b.prefixEpoch}
 }
 
 func (p *metalSlotPrefix) takeBlock(i int) growBuffer {

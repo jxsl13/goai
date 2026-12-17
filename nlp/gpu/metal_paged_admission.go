@@ -82,8 +82,8 @@ func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []
 // separate state buffer. A competing private match can use different
 // page IDs, so do not claim the extra saving when one can win.
 func (b *batchedMetalDecoder) admitParkedPrefix(prompt []int, key string, shared []uint32) []uint32 {
-	preferred, _ := b.preferredPromptSlot(prompt, key)
 	prefix := prompt[:len(prompt)-1]
+	preferred, _ := b.preferredPromptSlot(prompt, len(prefix), key)
 	best := len(shared) * metalKVPageTokens
 	for i, slot := range b.prefixes {
 		if preferred >= 0 && preferred != i {
