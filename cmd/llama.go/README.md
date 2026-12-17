@@ -303,8 +303,10 @@ the completion routes. To print the plan as JSON and exit, run
   probe cannot limit later starts with a longer budget. Equivalent durations
   such as `5s` and `5000ms` share an entry.
 - Explicit `--batch-size` and `--ubatch-size` limits bound calibration
-  probes and automatic slot counts. The cache uses the effective row
-  limit. With `--ubatch-size 0` (or `LLAMA_ARG_UBATCH=0`), llama.go
+  probes and automatic slot counts. The probe also limits rows to the
+  workspace that fits after reserving weights, state, whole KV pages
+  and the host margin. Only the remaining budget can go toward testing
+  expanded weights. The cache key uses the explicit row limit. With `--ubatch-size 0` (or `LLAMA_ARG_UBATCH=0`), llama.go
   sizes the prompt batch automatically and reuses the same calibration
   as when the option is omitted. A separate `--batch-size` still applies.
   A fixed `--parallel` still reserves the requested slots, while

@@ -97,12 +97,9 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		return Plan{}, fmt.Errorf("llama.go: Q8 KV requires an explicit --kv-type setting")
 	}
 	available := model.UnifiedBudget(host.HostAvailable, host.MetalBudget-host.MetalAllocated)
-	margin := max(gib, host.PhysicalRAM/10)
-	if user.userSet["fit-target"] {
-		if user.planning.fitMarginMiB < 0 || user.planning.fitMarginMiB > math.MaxInt64>>20 {
-			return Plan{}, fmt.Errorf("llama.go: invalid --fit-target memory margin")
-		}
-		margin = user.planning.fitMarginMiB << 20
+	margin, err := user.metalMargin(host)
+	if err != nil {
+		return Plan{}, err
 	}
 	budget := max(0, available-margin)
 	plan := Plan{UserSet: maps.Clone(user.userSet)}
@@ -110,7 +107,6 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("CPU routing and experts use %.2f GiB of host memory outside the Metal working set", float64(model.HostExpertBytes)/float64(gib)))
 	}
 
-	var err error
 	plan.Admission, err = makeAdmission(host, model, cal, user)
 	if err != nil {
 		return Plan{}, err
@@ -441,6 +437,16 @@ func slotLimit(model gpu.ModelMemory, policy AdmissionPolicy, explicit int) int 
 		slots++
 	}
 	return slots
+}
+
+func (cfg settings) metalMargin(host hwprobe.Host) (int64, error) {
+	if !cfg.userSet["fit-target"] {
+		return max(gib, host.PhysicalRAM/10), nil
+	}
+	if cfg.planning.fitMarginMiB < 0 || cfg.planning.fitMarginMiB > math.MaxInt64>>20 {
+		return 0, fmt.Errorf("llama.go: invalid --fit-target memory margin")
+	}
+	return cfg.planning.fitMarginMiB << 20, nil
 }
 
 func (p plannerSettings) minimumContext(trained int) int {
