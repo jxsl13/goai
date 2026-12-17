@@ -23,7 +23,7 @@ type batchedMetalDecoder struct {
 	mu               sync.Mutex
 	cacheWeights     bool
 	shortPrefillTile int
-	cachedTile       int
+	denseTile        int
 	model            *Decoder
 	slots            []*metalBatchSequence
 	active           []*metalBatchSequence
@@ -113,14 +113,14 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
 	// Only mapped projections with a backend tile policy opt in.
-	// Keep the cached mixed-step policy separate from short Qwen prompts.
+	// Keep dense mixed-step alignment separate from short Qwen prompts.
 	if len(config.lora) == 0 && len(d.blocks) > 0 {
 		if gate, ok := d.blocks[0].wG.(quantLinear); ok && !gate.float32Projection {
 			if policy, ok := gate.w.(interface{ ShortPrefillTile() int }); ok {
 				arch := raw.Metadata["general.architecture"]
 				switch {
-				case batch.cacheWeights && d.qwen35 == nil:
-					batch.cachedTile = policy.ShortPrefillTile()
+				case d.qwen35 == nil && (batch.cacheWeights || arch == "llama"):
+					batch.denseTile = policy.ShortPrefillTile()
 				case !batch.cacheWeights && (arch == "qwen3" || arch == "qwen35" && config.usesPagedKV()):
 					batch.shortPrefillTile = policy.ShortPrefillTile()
 				}

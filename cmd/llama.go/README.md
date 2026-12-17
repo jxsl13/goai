@@ -349,6 +349,12 @@ the completion routes. To print the plan as JSON and exit, run
   same context and slots still fit. Explicit batch settings and comparisons
   between measured sizes take precedence. Mixed prompt/decode batches use
   their own stall budget.
+- With `--calibrate off`, a paged dense Llama model on M2 Pro can use
+  up to 112 mixed prompt rows when its mapped Q4_K gate, available
+  scratch and estimated bandwidth permit it. The estimate leaves half
+  the stall budget for attention and scheduling. Otherwise the fallback
+  remains at most 32 rows. Dense batches can count active decode rows
+  inside a projection tile to avoid opening another tile.
 - Long-context calibration divides available KV pages among the streams
   in each probe. If the full probe cannot fit, GoAI can measure a shorter
   context when it has room for at least twice the short probe's context.

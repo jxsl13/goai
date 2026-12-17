@@ -53,6 +53,20 @@ func mixedPromptLimit(tokenBudget, scratchRows, slots int) int {
 	return max(1, tokenBudget-1)
 }
 
+// With calibration disabled, budget one weight read per eight-row
+// tile and leave half the stall budget for attention and scheduling.
+// Fourteen tiles are the last paired width before the 128-row GEMM path.
+func densePromptFallback(policy AdmissionPolicy, slots, context, limit int) (int, string) {
+	const tiles = 14
+	const rows = tiles * 8
+	active := slots - 1
+	step := policy.stepTime(active, active*min(admissionProbeContext, context))
+	if limit < rows || context < rows || step <= 0 || step > policy.StallBudget/(2*tiles) {
+		return choosePromptChunk(nil, policy, slots, limit)
+	}
+	return rows, fmt.Sprintf("using up to %d mixed prompt rows on M2 Pro from a %s bandwidth estimate per tile", rows, step.Round(time.Microsecond))
+}
+
 func choosePromptChunk(cal *gpu.Calibration, policy AdmissionPolicy, slots, limit int) (int, string) {
 	fallback := min(defaultPromptChunk, limit)
 	stalls := make(map[int]time.Duration)

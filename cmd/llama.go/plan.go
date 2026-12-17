@@ -29,6 +29,7 @@ const (
 )
 
 type plannerSettings struct {
+	denseTiles      bool
 	vision          visionMemory
 	draft           *gpu.ModelMemory
 	calibrate       calibrationMode
@@ -243,7 +244,11 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	}
 	var promptReason string
 	limit := mixedPromptLimit(plan.TokenBudget, request.ScratchRows, plan.Capacity)
-	plan.PromptChunk, promptReason = choosePromptChunk(cal, plan.Admission, plan.Capacity, limit)
+	if cal == nil && user.planning.calibrate == calibrationOff && user.planning.denseTiles && request.Paged && plan.Capacity > 1 {
+		plan.PromptChunk, promptReason = densePromptFallback(plan.Admission, plan.Capacity, plan.MaxContext, limit)
+	} else {
+		plan.PromptChunk, promptReason = choosePromptChunk(cal, plan.Admission, plan.Capacity, limit)
+	}
 	if plan.Capacity > 1 {
 		plan.Reasons = append(plan.Reasons, promptReason)
 	}
