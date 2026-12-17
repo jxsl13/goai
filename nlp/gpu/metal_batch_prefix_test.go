@@ -1963,3 +1963,83 @@ func TestMetalParkEvictedCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalEvictedPrivatePrompt(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const end = 2*metalKVPageTokens - 1
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	for _, tc := range []struct {
+		name     string
+		pages    int
+		q8, fail bool
+	}{
+		{"f16", 4, false, false}, {"q8", 4, true, false}, {"full pool", 2, false, false}, {"copy failure", 4, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(tc.pages * metalKVPageTokens), WithMetalSlotPromptSimilarity(.1)}
+			if tc.q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			ids := make([]int, end+1)
+			input := make([]int32, end)
+			for i := range input {
+				ids[i] = 1 + i%29
+				input[i] = int32(ids[i])
+			}
+			ids[end] = 11
+			owner := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{owner}, [][]int32{input}); err != nil {
+				t.Fatal(err)
+			}
+			owner.RememberPrompt(ids[:end])
+			want := readPagedLogits(t, b, owner, 11)
+			owner.RememberConsumed(ids)
+			owner.Release()
+			free := len(b.paged.free)
+			start := b.model.ops.newRecorder
+			if tc.fail {
+				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("no recorder") }
+			}
+			// Force recycling of the private snapshot, then release its buffer.
+			bytes := b.checkpointBytes
+			b.checkpointBytes = metalPrefixCheckpointBytes
+			state := b.allocatePrefixState()
+			b.model.ops.newRecorder = start
+			if state.b == nil || state.n*4 != bytes {
+				t.Fatal("did not recycle the private state")
+			}
+			b.checkpointBytes = bytes
+			b.releasePrefixState(state)
+			if !slices.Equal(b.prefixes[owner.slot].live, ids) {
+				t.Fatal("owner lost its continuation")
+			}
+			if tc.fail || free == 0 {
+				if len(b.paged.free) != free || len(b.paged.pages[1]) != 0 || len(b.prefixes[1].live) != 0 {
+					t.Fatal("failed transfer claimed an idle slot or page")
+				}
+				return
+			}
+			if len(b.paged.free) != free-1 || b.paged.pages[0][0] != b.paged.pages[1][0] || b.paged.pages[0][1] == b.paged.pages[1][1] {
+				t.Fatal("expected one shared full page and independent tails")
+			}
+			repeat := b.NewSequenceForPrompt(ids)
+			defer repeat.Release()
+			if repeat.Len() != end || !slices.Equal(readPagedLogits(t, b, repeat, 11), want) {
+				t.Fatal("replaying the partial page changed logits")
+			}
+			continued := b.NewSequenceForPrompt(append(ids, 12))
+			defer continued.Release()
+			if continued.Len() != len(ids) {
+				t.Fatalf("continuation reused %d, want %d", continued.Len(), len(ids))
+			}
+		})
+	}
+}

@@ -400,7 +400,7 @@ the completion routes. To print the plan as JSON and exit, run
 ## llama-server command lines
 
 llama.go recognizes the option spellings and argument counts in the
-`llama-server` b13418 help output. Each option falls into one of four
+`llama-server` b13432 help output. Each option falls into one of four
 groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
@@ -813,7 +813,15 @@ existing recurrent state. An exact repeat still needs to replay the
 last token for fresh logits. When a snapshot buffer is reassigned,
 GoAI can preserve the last full page before that token in an empty
 slot or replace an older parked state. The saved state remains useful
-only while the corresponding KV pages are available. An older continuation without a private
+only while the corresponding KV pages are available.
+
+For a prompt ending inside a page, a spare slot can keep the state
+before the last token while the original slot keeps its continuation.
+This shares complete pages and copies the writable tail into one free
+page. If no spare slot or page is available, the snapshot is recycled
+without keeping a second copy.
+
+An older continuation without a private
 snapshot can yield its slot if it shares all but at most two trailing
 pages with the newest idle continuation. Returning to that older branch
 may require replay. Any new request can take the slot. The extra match

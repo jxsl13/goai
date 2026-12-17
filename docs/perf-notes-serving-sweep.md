@@ -699,3 +699,36 @@ from 1144.65 to 1154.06 ms and from 1130.93 to 1132.32 ms. During
 the 96-token leader request, the median for three 328-token-prefix
 follow-ups across three trials changed from 1129.46 to 1129.93 ms.
 Both builds reused 320 tokens per follower. All control texts matched.
+
+## Partial-page repeats and continuations (#1877)
+
+Repeat the four-slot Qwen3.5-9B A/B/A/A experiment above on M2 Pro
+with Go 1.27.5. At `d7f34d323`, evicting an unaligned private snapshot
+left a reusable full-page checkpoint. Replaying the partial page cost
+up to 31 extra rows. The revised decoder copies the recurrent state
+and writable tail in one submission when a spare slot and a free page
+are available. The original slot remains available for continuations.
+
+Use four trials per process. Extend the initial 512 IDs of A by 1, 8,
+16 and 31 IDs respectively using the same formula before appending
+3000. Run two processes per build. The table reports medians across
+eight trials. The b13432 llama-server binary is commit `34100709e`.
+Its macOS arm64 help output matched the b13418 fixture byte for byte.
+
+| Server | Reused tokens on return | Return ms | Immediate repeat ms | Four requests ms |
+| --- | --- | ---: | ---: | ---: |
+| Parent | 512 in all cases | 84.03 | 84.51 | 2615.18 |
+| Revised | 513, 520, 528, 543 | 34.28 | 34.13 | 2486.02 |
+| llama-server b13432 | 510, 517, 525, 540 | 71.88 | 64.12 | 3029.04 |
+
+All corresponding one-token texts matched. Median return time fell
+59.2% and the median for all four requests fell 4.9%. As a control,
+append IDs 81, 82 and 83 to both return visits in one process per
+GoAI build. Median first extension time changed from 75.78 to 76.07 ms
+with identical hits and texts. Rewinding the original slot in place
+instead had lost one cached token on each extension and raised the
+31-row case from 75.62 to 104.63 ms, so that variant was discarded.
+
+In a separate five-branch run, both GoAI builds reused 320 and 192
+tokens on every respective follow-up, with matching texts. The
+five-request totals changed from 1194 to 1141 ms and 1133 to 1137 ms.
