@@ -5471,3 +5471,52 @@ The revised automatic plan retained 83.5% of fixed 64 throughput.
 The wider kernels raised fixed throughput more than automatic
 throughput. The 95% target remains open, and fixed 64 exceeded
 the balanced 100 ms limit.
+
+### Short prompt stalls at 9–16 active decodes on M2 Pro (#1928)
+
+Compared with `ff09edbc7`, a mapped dense Qwen3.5 batch with two active
+decode tiles can use a third tile for short appends. Apply this bound
+only when the longest remaining prompt fits within the mixed prompt
+limit of at most 32 rows. Longer prompts keep the previous policy.
+For a 19-row append with 15 decodes the first pass now takes nine
+prompt rows instead of 17. This can add iterations but avoids the
+longer pauses from processing four tiles at once.
+
+Repeat the preceding short trace on the 19-core M2 Pro with Go 1.27.5,
+Transformers 5.27.1 and Qwen3.5-9B-Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use 64 clients, 64 requests, 128 input and 256 greedy output tokens,
+seed 1867, 32 arrivals/s, 22,528 shared context tokens, 9,216 per slot,
+a 2 GiB fit target and a 256-row GoAI microbatch. GoAI used automatic
+speculation. The macOS arm64 [llama-server b13409](https://github.com/ggml-org/llama.cpp/releases/tag/b13409)
+(`e2dd959de`) used 16 slots, unified KV and flash attention. Every
+run completed at the expected lengths with 16,320 inter-token gaps.
+
+| Server | Output tokens/s | Median stream ITL (ms) | p99 ITL (ms) | Gaps over 100 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Parent fresh | 205.69 | 73.09 | 115.29 | 722 |
+| Revised provisional | 204.54 | 73.06 | 97.17 | 58 |
+| Parent cached | 205.82 | 73.07 | 115.45 | 722 |
+| Revised fresh | 204.67 | 73.01 | 96.75 | 58 |
+| llama-server | 102.29 | 126.77 | 132.63 | 16,320 |
+
+The automatic GoAI runs chose 16 slots and 31 mixed prompt rows.
+The revised runs traded 0.6% of mean throughput for 92% fewer gaps
+over 100 ms. Time to first token at p99 rose from about 59.0 to
+59.6 seconds including queueing. Both revised runs matched 58 of
+64 initial parent texts, the parent repeat matched 63 and llama-server
+matched 12. Median cached prompt tokens were 108 for GoAI and zero
+for llama-server. The comparison includes differences in prompt
+reuse and generated text.
+
+A separate check compared 24-row mixed steps with separate prompt
+and decode passes at 9, 10, 12, 14, 15 and 16 decode rows. All 632
+greedy choices matched across four mixed and four teacher-forced
+steps per width. The maximum relative L2 logit error was below 0.00153.
+
+One revised fixed 64-slot run delivered 246.30 tokens/s at 236.00 ms
+median per-stream ITL. Mean automatic throughput was 83.1% of this
+control. The 95% target remains open. In a separate 16-client mixed
+replay of the same scheduling rule, throughput was 148.53 against
+148.68 tokens/s on the parent. P99 ITL was 177.56 against 178.38 ms
+and 56 of 64 response texts matched.
