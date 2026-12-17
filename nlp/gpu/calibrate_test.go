@@ -452,3 +452,24 @@ func TestCalibrationTokenBudget(t *testing.T) {
 		t.Fatal("negative token budget accepted")
 	}
 }
+
+func TestCalibrationPartialSecondTile(t *testing.T) {
+	for _, limit := range []int{8, 9, 10, 11, 12, 13, 16, 17, 64} {
+		dec := &scriptedCalibrationDecoder{}
+		cal, err := calibrate(t.Context(), dec, CalibrationConfig{
+			Capacity: 64, TokenBudget: limit, Budget: time.Minute,
+		}, func() time.Time { return dec.now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var measured []int
+		for _, point := range cal.Decode {
+			if !point.Estimated && point.KVTokens == 512*point.Streams {
+				measured = append(measured, point.Streams)
+			}
+		}
+		if slices.Contains(measured, 9) != (limit >= 9 && limit <= 12) || !slices.Contains(measured, limit) {
+			t.Errorf("limit %d: unexpected widths %v", limit, measured)
+		}
+	}
+}
