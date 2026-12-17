@@ -81,6 +81,22 @@ On the same M2 Pro, each server received the same 1,856-token Qwen3.5-9B request
 
 GoAI selects the idle slot with the longest reusable prefix. Qwen3.5 saves the recurrent matrices and convolution windows at the prompt boundary and can continue directly from the live state when the next prompt extends it. When a request diverges before that checkpoint, it rebuilds its recurrent state from the start. The Llama and Qwen3.5 parity tests also verify a 100-token extension and a diverging prompt.
 
+## Exact prompt replay on a single eager Metal slot
+
+The Liquid, Spark and Nemotron-H eager Metal decoders keep the final vocabulary row beside the live recurrent state. After a successful cache-enabled request, the scheduler can reuse that row when the next prompt exactly matches every consumed token. A one-token completion leaves the consumed history at the end of the prompt. Subsequent output tokens advance the decoder, so repeating the original prompt after a longer answer needs fresh evaluation. A branch, error or cache opt-out also starts fresh. This path requires a resident Metal logits buffer and uses the new request's sampler, bias and logprob settings.
+
+On a 32 GB M2 Pro, the reference was main at `a96fd24a9` plus the append-only prefix reuse change from [#2292](https://github.com/jxsl13/goai/pull/2292). Both builds served LFM2.5-1.2B-Instruct-Q4_K_M at temperature zero with one slot, a 3,072-token context, 128-row prompt microbatches, speculation off and calibration off. Each fresh process processed a short warm-up, then a 1,165-token English document and question. Processes alternated in candidate, reference, reference, candidate order. Times below are median wall time from submitting the loopback HTTP request through receiving the complete JSON response.
+
+| Request | Samples per build | Reference | Resident replay |
+| --- | ---: | ---: | ---: |
+| Initial one-token reply | 2 | 758.3 ms | 766.0 ms |
+| Identical prompt, one-token reply | 6 | 731.5 ms | 1.08 ms |
+| Identical prompt, changed bias and three top logprobs | 2 | 731.1 ms | 2.15 ms |
+| Identical prompt, four-token reply | 2 | 749.7 ms | 19.9 ms |
+| Same four-token request with `cache_prompt:false` | 2 | 763.0 ms | 752.2 ms |
+
+All corresponding answers and requested logprobs matched. The replay reported 1,165 cached tokens in every hit. A separate cache-on versus forced-cold test used the native scheduler, 1,164 prompt tokens without an automatic BOS, and four generated tokens. All 262,144 logits matched exactly. Reproduce the comparison by sending the same `/v1/completions` prompt first with `max_tokens:1` and `cache_prompt:true`, repeating it three times, then changing the request bias or output count. Repeat the longer request with caching disabled for the cold control. The real Metal fixture regression checks whole-vocabulary scores, recurrence through the next decode step and branch invalidation with `go test ./nlp/gpu -run '^TestSingleMetalEagerPromptContinuation$' -count=1`.
+
 ## Prompt lookup for code edits
 
 This comparison used one active greedy request. The selected policy uses up to 24 draft tokens and matches suffixes of up to eight tokens. On a rejected Qwen3.5 window it restores recurrent state and replays the accepted prefix as a cache-only chunk.
