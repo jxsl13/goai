@@ -56,11 +56,11 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 	} else if cached, ok := s.dec.(promptBatchDecoder); ok && r.reusePrompt {
 		seq = cached.NewSequenceForPrompt(r.history)
 	} else {
-		return s.dec.NewSequence()
+		seq = s.dec.NewSequence()
 	}
 	if seq != nil {
-		if limited, ok := seq.(interface{ setPromptLimits(int, int64) }); ok {
-			limited.setPromptLimits(s.cfg.MaxCheckpoints, s.cfg.PromptCacheBytes)
+		if limited, ok := seq.(interface{ setPromptLimits(*BatchSchedulerConfig) }); ok {
+			limited.setPromptLimits(&s.cfg)
 		}
 		r.pos = seq.Len()
 		if !r.preempted {

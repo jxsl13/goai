@@ -176,6 +176,9 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	switch {
 	case cfg.cacheRAMMiB > 0:
 		config.PromptCacheBytes = int64(cfg.cacheRAMMiB) << 20
+		if plan.PoolBytes > 0 {
+			config.CacheIdleSlots = new(cfg.cacheIdleSlots)
+		}
 	case cfg.userSet["cache-ram"] && cfg.cacheRAMMiB == 0:
 		config.MaxCheckpoints = -1
 	}

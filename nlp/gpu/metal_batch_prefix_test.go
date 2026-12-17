@@ -1513,7 +1513,7 @@ func TestMetalRepeatedIdleCheckpoint(t *testing.T) {
 				if name == "one byte short" {
 					budget--
 				}
-				spare.setPromptLimits(0, budget)
+				spare.setPromptLimits(&BatchSchedulerConfig{PromptCacheBytes: budget})
 				spare.Release()
 				if name == "one byte short" {
 					if b.prefixes[1].parked.length != 0 {

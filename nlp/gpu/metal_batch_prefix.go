@@ -341,12 +341,28 @@ func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key 
 	return best, b.prefixes[source].state.b
 }
 
-func (s *metalBatchSequence) setPromptLimits(limit int, cacheBytes int64) {
+func (s *metalBatchSequence) setPromptLimits(cfg *BatchSchedulerConfig) {
 	b := s.decoder
+	limit, cacheBytes := cfg.MaxCheckpoints, cfg.PromptCacheBytes
+	if b.paged != nil && cacheBytes > 0 && cfg.CacheIdleSlots != nil {
+		s.keepSlotKV = true
+		// Selection and prefix attachment have finished. The chosen pages
+		// are now live, so only other slots compete for the cache.
+		b.mu.Lock()
+		b.trimPagedPrompts(cacheBytes, !*cfg.CacheIdleSlots)
+		b.mu.Unlock()
+	}
 	if b.paged == nil && cacheBytes > 0 && b.model.promptSnapshotBytes() > cacheBytes {
 		limit = -1
 	}
 	s.maxSnapshots, s.cacheBytes = limit, cacheBytes
+}
+
+// A sub-page budget cannot hold even one detached page. Keep live KV
+// writable instead of sealing it for an index that cannot retain it.
+func (s *metalBatchSequence) slotOnlyCache() bool {
+	b := s.decoder
+	return b.slotOnly || s.keepSlotKV && b.disk == nil && s.cacheBytes < b.paged.layout.pageBytes
 }
 
 func (s *metalBatchSequence) RememberPrompt(tokens []int) {
@@ -356,7 +372,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	if b.slots[s.slot] != s || b.prefixes == nil || len(tokens) == 0 || len(tokens) != s.length {
 		return
 	}
-	if b.slotOnly || s.maxSnapshots < 0 && b.model.qwen35 != nil {
+	if s.slotOnlyCache() || s.maxSnapshots < 0 && b.model.qwen35 != nil {
 		return
 	}
 	if b.paged != nil {
@@ -401,7 +417,7 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int, kind checkpointKi
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.slotOnly || s.maxSnapshots < 0 || b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
+	if s.slotOnlyCache() || s.maxSnapshots < 0 || b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
 		b.slots[s.slot] != s || s.mtp != nil || len(tokens) != s.length {
 		return
 	}
@@ -677,7 +693,7 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 		// Generated pages have no recurrent checkpoint for other slots.
 		// Publishing one would seal the private tail needed to restore
 		// an earlier prompt when generation crosses a page boundary.
-		if !b.slotOnly && b.paged != nil && b.model.qwen35 == nil {
+		if b.paged != nil && b.model.qwen35 == nil && !s.slotOnlyCache() {
 			b.paged.publishPrefix(s, tokens)
 		}
 	}
@@ -914,7 +930,7 @@ func (s *metalBatchSequence) parkPromptCheckpoint(tokens []int) {
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.slotOnly || b.paged == nil || b.model == nil || b.model.qwen35 == nil || b.mtp != nil || b.prefixes == nil ||
+	if s.slotOnlyCache() || b.paged == nil || b.model == nil || b.model.qwen35 == nil || b.mtp != nil || b.prefixes == nil ||
 		b.slots[s.slot] != s || s.maxSnapshots < 0 || len(tokens) == 0 || len(tokens) != s.length || s.length%metalKVPageTokens != 0 {
 		return
 	}

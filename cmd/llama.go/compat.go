@@ -161,7 +161,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLookup, true, "lookup-cache-dynamic", "lcd"),
 
 	// Server.
-	ign(whyCache, false, "cache-idle-slots", "no-cache-idle-slots"),
 	ign(whyCache, true, "cache-reuse"),
 	ign("reverse prompts only apply to interactive mode; send stop strings per request", true, "reverse-prompt", "r"),
 	ign(whyMultimod, true, "mmproj-device", "mmdev"),

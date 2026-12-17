@@ -27,6 +27,7 @@ type settings struct {
 	cacheDisk          string
 	cacheDiskMaxMiB    int
 	cacheRAMMiB        int
+	cacheIdleSlots     bool
 	cacheDiskMinTokens int
 	checkpointMinStep  int
 	ctxCheckpoints     int
@@ -225,6 +226,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
 	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
 	fs.IntVar(&cfg.cacheRAMMiB, "cache-ram", 8192, "idle Metal prompt cache in MiB, 0 retains only slot KV, -1 sets no additional limit")
+	fs.BoolVar(&cfg.cacheIdleSlots, "cache-idle-slots", true, "apply the unified prompt cache budget to unselected slots on admission")
+	fs.BoolFunc("no-cache-idle-slots", "keep idle slots available until the KV pool needs their pages", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			cfg.cacheIdleSlots = !disabled
+		}
+		return err
+	})
 	fs.StringVar(&cfg.cacheDisk, "cache-disk", "", "directory for prompt KV pages evicted from Metal, loaded back by later prompts and after a restart")
 	fs.IntVar(&cfg.cacheDiskMaxMiB, "cache-disk-max-size", -1, "most MiB in --cache-disk, oldest files removed first; -1 for no limit")
 	fs.IntVar(&cfg.cacheDiskMinTokens, "cache-disk-min-tokens", 1024, "minimum prompt tokens to store or reuse on disk")
@@ -1144,6 +1153,7 @@ var settingOptions = []settingOption{
 	{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
 	{"slot-save-path", "LLAMA_ARG_SLOT_SAVE_PATH", nil},
 	{"cache-ram", "LLAMA_ARG_CACHE_RAM", []string{"cram"}},
+	{"cache-idle-slots", "LLAMA_ARG_CACHE_IDLE_SLOTS", nil},
 	{"cache-disk", "LLAMA_ARG_CACHE_DISK", []string{"cdisk"}},
 	{"cache-disk-max-size", "LLAMA_ARG_CACHE_DISK_MAX_SIZE", nil},
 	{"cache-disk-min-tokens", "LLAMA_ARG_CACHE_DISK_MIN_TOKENS", nil},
