@@ -8155,12 +8155,12 @@ struct MixedPrefill {
 };
 
 // Each packed lane contains two half values per activation tile.
-static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad) {
-    static dispatch_once_t init[3];
-    static id<MTLComputePipelineState> pack[3];
-    unsigned kind = __builtin_ctz(tilesPerLoad); // 1, 2 or 4 tiles
+static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad, bool tail) {
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pack[4];
+    unsigned kind = tail ? 3 : __builtin_ctz(tilesPerLoad); // 1, 2 or 4 tiles
     dispatch_once(&init[kind], ^{
-        NSString *name = tilesPerLoad == 4 ? @"pack_prefill_compact" :
+        NSString *name = tail ? @"pack_prefill_tail" : tilesPerLoad == 4 ? @"pack_prefill_compact" :
                          tilesPerLoad == 2 ? @"pack_prefill_pair" : @"pack_prefill";
         id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name];
         if (fn) pack[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -8168,12 +8168,13 @@ static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad) {
     return pack[kind].maxTotalThreadsPerThreadgroup >= 128 ? pack[kind] : nil;
 }
 
-static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles) {
-    static dispatch_once_t init[10][16][2];
-    static id<MTLComputePipelineState> project[10][16][2];
+static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles, bool tail) {
+    static dispatch_once_t init[12][16][2];
+    static id<MTLComputePipelineState> project[12][16][2];
     int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
     // Distinguish compact slices from two-tile slices at the same batch width.
     if (!grouped && sliceTiles >= 4) kind = 8 + q6;
+    if (tail) kind = 10 + q6;
     dispatch_once(&init[kind][tiles - 1][ragged], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
@@ -8183,6 +8184,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
             [values setConstantValue:&stripe type:MTLDataTypeUShort atIndex:20];
             [values setConstantValue:&wideSum type:MTLDataTypeBool atIndex:21];
             [values setConstantValue:&sliceTiles type:MTLDataTypeUShort atIndex:23];
+            [values setConstantValue:&tail type:MTLDataTypeBool atIndex:25];
         }
         id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
@@ -8193,9 +8195,9 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
 }
 
 int mtl_prepare_short_mixed_qkv(void) {
-    if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1)) return 0;
+    if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1, false)) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
-        if (!short_prefill_project(tiles, false, true, false, 0, false, tiles)) return 0;
+        if (!short_prefill_project(tiles, false, true, false, 0, false, tiles, false)) return 0;
     }
     return 1;
 }
@@ -8239,14 +8241,15 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
             });
         });
     }
-    id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad);
+    const bool tail = mapped && gDeviceIsM2Pro && (m == 9 || m == 17);
+    id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad, tail);
     if (!pack) return NO;
     uint16_t sliceTiles = tiles;
     if (compact && tiles > 8) sliceTiles = tiles / 2;
     else if (!compact && !grouped && tiles >= 4) sliceTiles = mapped ? 2 : tiles / 2;
     // Group all 16-token slices for nearby Q4_K outputs in one stripe.
     uint16_t stripe = qt == 12 && sliceTiles == 2 && tiles > 2 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles);
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -8328,7 +8331,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         q8MatrixTiles = 16, q4Matrix = q8MatrixTiles, q6Matrix, q5MatrixBase,
         mappedQ5Tile = q5MatrixBase + 8, singleQ5Base,
         legacyQ4MatrixBase = singleQ5Base + 8, legacyQ4MatrixTiles = 16,
-        q8GateMatrix = legacyQ4MatrixBase + legacyQ4MatrixTiles + 1, projectionCount
+        q8GateMatrix = legacyQ4MatrixBase + legacyQ4MatrixTiles + 1, q5Tail9, q5Tail17, projectionCount
     };
     bool legacyQ4 = qt == 2;
     bool q4 = qt == 12;
@@ -8385,7 +8388,9 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     // Large Q5_K matrices benefit from one SIMD group per threadgroup.
     // Four and six tiles also use this grid on small matrices.
     const bool singleQ5 = q5 && half && (MIN(k, n) >= 4096 || tiles == 4 || tiles == 6);
-    if (singleQ5) kind = singleQ5Base + tiles - 1;
+    const bool tail = singleQ5 && (m == 9 || m == 17);
+    if (tail) kind = m == 9 ? q5Tail9 : q5Tail17;
+    else if (singleQ5) kind = singleQ5Base + tiles - 1;
     else if (mappedTile) kind = mappedQ5Tile;
     if (legacyQ4) kind = legacyQ4MatrixBase + (half ? tiles : 0);
     if (narrowGate) kind = q8GateMatrix;
@@ -8406,6 +8411,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
             [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:15];
             [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
             [values setConstantValue:&singleQ5 type:MTLDataTypeBool atIndex:24];
+            [values setConstantValue:&tail type:MTLDataTypeBool atIndex:25];
             fn = [lib newFunctionWithName:(half ? @"qk_projection_half_matrix" : @"qk_projection_matrix") constantValues:values error:NULL];
         } else {
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -8419,7 +8425,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     // Use the compact input layout on the same grids as the shader.
     const bool compact = singleQ5 || (q5 && half && tiles >= 3);
     const unsigned tilesPerLoad = compact ? 4 : 1;
-    id<MTLComputePipelineState> packer = half ? short_prefill_pack(tilesPerLoad) : pack;
+    id<MTLComputePipelineState> packer = half ? short_prefill_pack(tilesPerLoad, tail) : pack;
     if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 

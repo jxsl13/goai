@@ -150,6 +150,12 @@ func TestQwenPackedProjection(t *testing.T) {
 			}
 			for _, rows := range widths {
 				got := projectQwenRows(t, w, input, rows, n, true, tc.label)
+				if qt != qtQ5_K && (rows == 9 || rows == 17) {
+					// The last row uses a four-lane dot product instead of matrix tiles.
+					start := (rows - 1) * n
+					CheckProjectionTail(t, gguf.QuantType(qt), raw, input[(rows-1)*k:rows*k], got[start:])
+					got = got[:start]
+				}
 				for i, v := range got {
 					if v != want[i] {
 						t.Fatalf("rows=%d element=%d packed=%g reference=%g", rows, i, v, want[i])
@@ -157,5 +163,33 @@ func TestQwenPackedProjection(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// CheckProjectionTail compares the tail against a float64 dot product of the same half operands.
+// The other rows must still match independent matrix fragments exactly.
+func CheckProjectionTail(t *testing.T, qt gguf.QuantType, raw []byte, input, got []float32) {
+	t.Helper()
+	k := len(input)
+	weights, err := gguf.Dequantize(raw, qt, len(got)*k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := weights.Cast(tensor.F16).Cast(tensor.F32).Storage().F32()
+	x := tensor.WrapFloat32(tensor.Shape{k}, input).Cast(tensor.F16).Cast(tensor.F32).Storage().F32()
+	var diff, energy float64
+	for i, v := range got {
+		var sum float64
+		for j, a := range x {
+			sum += float64(a) * float64(w[i*k+j])
+		}
+		delta := float64(v) - sum
+		diff += delta * delta
+		energy += sum * sum
+	}
+	rel := math.Sqrt(diff / energy)
+	t.Logf("tail relative L2 %.9g", rel)
+	if !(rel < 1e-6) {
+		t.Fatalf("tail relative L2 %.9g", rel)
 	}
 }
