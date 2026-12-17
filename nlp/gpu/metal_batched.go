@@ -763,17 +763,27 @@ func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bo
 			}
 		}
 		for i, layer := range d.blocks {
+			var gather []int
 			if i == len(d.blocks)-1 {
 				// Mixed steps put decode rows first. All rows still write
 				// KV, but only the leading rows need the final projections.
 				if cacheOnly {
 					rows = 0
-				} else if capture == nil && len(selected) > 0 && leadingRows(selected) {
-					rows, selected = len(selected), nil
+				} else if capture == nil && len(selected) > 0 {
+					if leadingRows(selected) {
+						rows, selected = len(selected), nil
+					} else if projections := b.promptProjectionRows(rows, len(selected)); projections < rows {
+						// Prompt ends are scattered. Gather them after
+						// attention but before the final projections.
+						rows, gather, selected = projections, selected, nil
+					}
 				}
 			}
-			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill); err != nil {
+			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill, gather); err != nil {
 				return nil, err
+			}
+			if len(gather) > 0 {
+				rows = len(gather)
 			}
 			if rows > 0 {
 				if err := b.recordControl(r, i, rows); err != nil {
@@ -808,6 +818,23 @@ func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bo
 	return r, nil
 }
 
+// Keep the same matrix kernel family as the full batch. Short prompts
+// use eight-row tiles. Larger aligned prompts can shrink to the first
+// row-major product. At 512 rows some weights switch to expanded GEMM.
+func (b *batchedMetalDecoder) promptProjectionRows(rows, selected int) int {
+	tile := b.denseTile
+	if tile == 0 || b.cacheWeights || rows < 32 || selected == 0 || selected > rows/8 {
+		return rows
+	}
+	if rows < 2*tile {
+		return (selected + 7) &^ 7
+	}
+	if rows < metalBatchTile && rows%tile == 0 {
+		return 2 * tile
+	}
+	return rows
+}
+
 func leadingRows(selected []int) bool {
 	for i, row := range selected {
 		if row != i {
@@ -817,7 +844,7 @@ func leadingRows(selected []int) bool {
 	return true
 }
 
-func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, outputRows int, states []uint32, tiledPrefill bool) error {
+func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, outputRows int, states []uint32, tiledPrefill bool, gather []int) error {
 	rows := len(states) / 2
 	var adapters loraLayer
 	if b.lora != nil && b.lora.active {
@@ -880,7 +907,7 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 			return err
 		}
 		attendRows := outputRows
-		if attendRows == 0 {
+		if attendRows == 0 || len(gather) != 0 {
 			attendRows = rows
 		}
 		if err := paged(q, k, v, d.rotaryInverseFor(layer), d.attn.b, b.paged.table, b.paged.slabs[index], states,
@@ -897,6 +924,19 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 	}
 	if err := recordBarrier(r); err != nil {
 		return err
+	}
+	// Prefill selects prompt ends in increasing order. Each move goes
+	// left, so it cannot overwrite an input needed by a later move.
+	for dst, src := range gather {
+		if src == dst {
+			continue
+		}
+		if err := firstErr(
+			r.Blit(d.attn.b, src*d.qDim, d.attn.b, dst*d.qDim, d.qDim),
+			r.Blit(d.dx.b, src*d.d, d.dx.b, dst*d.d, d.d),
+		); err != nil {
+			return err
+		}
 	}
 	// Keep the same residual addition order across layers in an adapted
 	// batch, even when an individual projection has no active adapters.

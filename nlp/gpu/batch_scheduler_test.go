@@ -633,3 +633,21 @@ func TestMixedPrefillRotation(t *testing.T) {
 		})
 	}
 }
+
+func TestDensePromptProjectionRows(t *testing.T) {
+	b := batchedMetalDecoder{denseTile: 64}
+	for _, tc := range []struct{ rows, selected, want int }{
+		{31, 1, 31}, {32, 1, 8}, {32, 4, 8}, {32, 5, 32}, {96, 9, 16}, {114, 1, 8},
+		{127, 4, 8}, {128, 1, 128}, {129, 1, 129}, {192, 4, 128}, {256, 16, 128},
+		{257, 1, 257}, {448, 8, 128}, {512, 1, 512}, {64, 0, 64},
+	} {
+		if got := b.promptProjectionRows(tc.rows, tc.selected); got != tc.want {
+			t.Errorf("%+v: projected %d rows", tc, got)
+		}
+	}
+	for _, other := range []*batchedMetalDecoder{{}, {denseTile: 64, cacheWeights: true}} {
+		if got := other.promptProjectionRows(64, 1); got != 64 {
+			t.Errorf("unexpected projection reduction to %d", got)
+		}
+	}
+}
