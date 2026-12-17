@@ -9667,7 +9667,11 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     }
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
-    if (allowHalf && !ordinaryCache && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
+    // On M2 Pro, uncached Q4_K and Q6_K projections can stream the
+    // quantized blocks in 32-row slices up to the 512-row GEMM crossover.
+    // Keep the earlier row-major dispatch and batch weight cache intact.
+    const int splitLimit = gDeviceIsM2Pro && cacheWeights == MTLProjectionScratch ? 512 : 256;
+    if (allowHalf && !ordinaryCache && M >= 2 && M < splitLimit && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
         // Keep mapped projections on the same accumulation path as active
         // batches grow or shrink across the eight-row tile boundary.
         const bool wideSum = gDeviceIsM2Pro;
