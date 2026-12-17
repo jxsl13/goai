@@ -131,7 +131,15 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			}
 		}
 	}
+	var stopPings func()
+	if send != nil && s.cfg.SSEPingInterval > 0 {
+		send, stopPings = withPings(ctx, cancel, w, s.cfg.SSEPingInterval, send)
+		defer stopPings()
+	}
 	finish, text, reasoning, tokens, scores, err := s.generate(ctx, stream, prepared, start, send, chat)
+	if stopPings != nil {
+		stopPings()
+	}
 	if err != nil {
 		if req.Stream {
 			if ctx.Err() == nil {

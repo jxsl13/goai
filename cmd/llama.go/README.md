@@ -267,6 +267,12 @@ Set the HTTP request read and response write deadlines in seconds with
 `--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
 Use `0` to disable these deadlines.
 
+During streaming generation, llama.go flushes an empty SSE comment
+after 30 seconds without an event, including while waiting for the
+first token. Set `--sse-ping-interval N` or `LLAMA_ARG_SSE_PING_INTERVAL`
+to change the interval in seconds. Zero or a negative value disables
+keepalives. Comments do not count as tokens or extend the HTTP deadline.
+
 ## What llama.go chooses for you
 
 On Metal, `llama.go -m model.gguf` sizes the context and KV pool from the

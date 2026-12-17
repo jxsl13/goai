@@ -617,3 +617,28 @@ func TestUsageSpelling(t *testing.T) {
 		help = out.String()
 	}
 }
+
+func TestSSEPingInterval(t *testing.T) {
+	for _, tc := range []struct {
+		env, flag string
+		want      time.Duration
+		invalid   bool
+	}{
+		{"", "", 30 * time.Second, false},
+		{"12", "", 12 * time.Second, false},
+		{"12", "5", 5 * time.Second, false},
+		{"12", "-1", 0, false},
+		{"", "0", 0, false},
+		{"", "2147483648", 0, true},
+		{"invalid", "", 0, true},
+	} {
+		args := []string{"-m", "fixture"}
+		if tc.flag != "" {
+			args = append(args, "--sse-ping-interval", tc.flag)
+		}
+		cfg, err := parseSettings(args, io.Discard, func(k string) (string, bool) { return tc.env, k == "LLAMA_ARG_SSE_PING_INTERVAL" && tc.env != "" })
+		if (err != nil) != tc.invalid || cfg.ssePingInterval != tc.want {
+			t.Fatalf("env %q flag %q: interval %s, error %v, want %s (invalid %t)", tc.env, tc.flag, cfg.ssePingInterval, err, tc.want, tc.invalid)
+		}
+	}
+}

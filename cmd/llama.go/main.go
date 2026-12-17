@@ -170,6 +170,7 @@ func run(ctx context.Context, cfg settings) error {
 	clean := false
 	defer func() { release(clean) }()
 	model.DisableMetrics = !cfg.metrics
+	model.SSEPingInterval = cfg.ssePingInterval
 	handler, err := serve.New(model)
 	if err != nil {
 		return err

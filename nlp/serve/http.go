@@ -126,6 +126,9 @@ type GenerationDefaults struct {
 
 // Config configures a single-model HTTP handler.
 type Config struct {
+	// SSEPingInterval sends an SSE comment after this much idle time during
+	// streaming generation. Nonpositive values disable keepalives.
+	SSEPingInterval time.Duration
 	// Model is the name returned in replies and advertised by /v1/models.
 	Model string
 	// Aliases are additional names that route to Model.
