@@ -375,3 +375,52 @@ func TestMetalIdleSlotRecency(t *testing.T) {
 		t.Fatalf("reused slot %d, want least recently completed slot %d", next.slot, second.slot)
 	}
 }
+
+func TestQueuedPrefixHeadChanges(t *testing.T) {
+	request := func(n int) *scheduledBatchRequest {
+		r := &scheduledBatchRequest{ctx: t.Context(), history: make([]int, 161), promptLen: 161, reusePrompt: true}
+		r.history[n] = 1
+		return r
+	}
+	for _, previous := range []int{0, 96} {
+		leader := request(160)
+		running := []*scheduledBatchRequest{leader}
+		head := request(previous)
+		ctx, cancel := context.WithCancel(t.Context())
+		head.ctx = ctx
+		head.stopWake = context.AfterFunc(ctx, func() {})
+		head.stream = &BatchStream{tokens: make(chan BatchToken)}
+		s := BatchScheduler{waiting: []*scheduledBatchRequest{head, request(128)}}
+		s.planQueuedPrefix(running)
+		cancel()
+		if leader.queuedPrefix != previous {
+			t.Fatalf("first split = %d, want %d", leader.queuedPrefix, previous)
+		}
+		leader.pos = 32
+		s.requestCanceled()
+		running = s.admit(&batchIteration{pressureAt: 1}, running)
+		if !errors.Is(head.stream.err, context.Canceled) {
+			t.Fatalf("queue head finished with %v", head.stream.err)
+		}
+		s.planQueuedPrefix(running)
+		if leader.queuedPrefix != 128 {
+			t.Fatalf("after replacing %d-token match: split = %d, want 128", previous, leader.queuedPrefix)
+		}
+		leader.pos = 120
+		s.planQueuedPrefix(running)
+		if leader.queuedPrefix != 128 {
+			t.Fatal("unchanged head lost the imminent split")
+		}
+		if previous == 0 {
+			s.waiting = nil
+		} else {
+			// A previously admitted head can return after preemption.
+			head.preempted = true
+			s.waiting[0] = head
+		}
+		s.planQueuedPrefix(running)
+		if leader.queuedPrefix != 0 {
+			t.Fatal("obsolete split survived a queue change")
+		}
+	}
+}

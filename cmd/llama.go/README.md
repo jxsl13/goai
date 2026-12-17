@@ -400,7 +400,7 @@ the completion routes. To print the plan as JSON and exit, run
 ## llama-server command lines
 
 llama.go recognizes the option spellings and argument counts in the
-`llama-server` b13433 help output. Each option falls into one of four
+`llama-server` b13435 help output. Each option falls into one of four
 groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
@@ -801,7 +801,9 @@ branches at the cost of replaying more rows for some late branches.
 With paged KV, GoAI can also save a checkpoint where a running
 prompt diverges from the next queued prompt, even while other slots
 are generating tokens. Among eligible prompts it chooses the longest
-shared prefix. Both requests must allow prompt caching and use
+shared prefix. When the first waiting request is admitted or cancelled,
+GoAI checks the new queue head and drops any obsolete split.
+Both requests must allow prompt caching and use
 matching adapters.
 GoAI saves a new branch at least one page ahead or retains a branch
 already reached at the current position. Later periodic snapshots
