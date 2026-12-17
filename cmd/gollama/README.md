@@ -842,9 +842,16 @@ least two checkpoints and can displace an older private prompt.
 A partial page can reuse idle storage outside the matched prefix
 when no free page remains. Admission order stays the same.
 
+When the Metal scheduler is idle, an exact repeat can reuse the
+last single-row logits if the entire consumed history and adapter
+settings match. The new request applies its own sampler, biases and
+log probability settings. A hit includes the final input token in
+`cached_tokens`. An intervening model pass invalidates the borrowed
+row. Generating multiple tokens usually advances the live history
+beyond the original prompt, so repeating it will need a replay.
+
 With paged KV, an idle slot can retain a skipped page boundary in its
-existing recurrent state. An exact repeat still needs to replay the
-last token for fresh logits. When a snapshot buffer is reassigned,
+existing recurrent state. When a snapshot buffer is reassigned,
 GoAI can preserve the last full page before that token in an empty
 slot or replace an older parked state. The saved state remains useful
 only while the corresponding KV pages are available.

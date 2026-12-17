@@ -9,6 +9,9 @@ import (
 func (b *batchIteration) decodeOrdinary(dec gpudecode.BatchedLlama, rows int) ([]int32, error) {
 	before, started := b.startDecodeTiming(rows)
 	next, err := dec.Decode(b.seqs[:rows], b.tokens[:rows])
+	if err == nil && rows == 1 {
+		b.rememberRow(nil)
+	}
 	if err == nil && !started.IsZero() {
 		before.Step = max(time.Nanosecond, time.Since(started))
 		b.observeDecode(before)
@@ -24,6 +27,9 @@ func (b *batchIteration) decodeSampled(dec gpudecode.BatchedLlama, rows int) err
 	logits, err := dec.Logits(b.seqs[:rows], b.tokens[:rows])
 	if err != nil {
 		return err
+	}
+	if rows == 1 {
+		b.rememberRow(logits)
 	}
 	if err := b.emit(nil, logits, false); err != nil {
 		return err
