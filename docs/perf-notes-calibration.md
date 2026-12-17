@@ -7007,3 +7007,65 @@ the two process results. Clearing the map every 32 steps measured
 16.8 versus 18.6 ns per observation. Retaining it measured 16.4
 versus 16.8 ns. Neither case allocated per update. This replay
 isolates admission accuracy and does not measure server throughput.
+
+### End-to-end short trace after online warmup changes (#1928)
+
+Run `9751810e3` on the 19-core M2 Pro with Go 1.27.5 and Qwen3.5-9B
+Q4_K_M (SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use Transformers 5.27.1 for the #1926 short workload, 64 clients,
+64 requests, seed 1867, 32 Poisson arrivals/s and one four-token
+warmup per server. Start each arm below 5% GPU activity. Every request
+used 128 input and 256 greedy output tokens. Use the default GoAI
+planner except for the indicated parallel overrides. Use llama-server
+b13418 (`b06819177`) with 16 slots, 8192 shared context tokens, full
+offload, flash attention and reasoning disabled. One run per row follows
+in launch order. ITL is the median of each stream's median token gap.
+The final column counts identical response texts against fresh auto.
+
+| Server | Output tok/s | ITL ms | p99 gap ms | Texts matched |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh auto, 16 slots | 206.90 | 72.30 | 96.01 | 64 |
+| Fixed 64 | 246.64 | 236.18 | 312.12 | 58 |
+| llama-server | 102.35 | 126.73 | 133.46 | 12 |
+| Fixed 24 | 217.43 | 99.62 | 193.16 | 57 |
+| Cached auto, 16 slots | 206.69 | 72.35 | 96.03 | 62 |
+
+GoAI reported 108 median reused prompt tokens and llama-server zero.
+All 320 responses completed. Each stream met the 100 ms median limit
+on both automatic runs and at 24 slots. None did at 64 slots or on
+llama-server. Fresh auto reached 95.15% of fixed 24 and 83.89% of
+fixed 64. The unrestricted 95% target remains open. Fresh calibration
+took 18.89 s. At 512 KV tokens per stream the step grew from 73.57 ms
+at 16 to 81.71 ms at 17, reducing aggregate throughput.
+
+The first three cached launches returned 231072, 262144 and 262144
+context tokens as host availability grew from 17.41 to 17.84 GiB.
+In six subsequent cached launches the complete plan stayed identical.
+Repeat cache, off, off, cache three times and time process launch
+through the first successful loopback /props response. Median times
+were 244.14 ms cached and 196.31 ms off, a 47.83 ms difference.
+The server plans also differed in slot count (16 versus four).
+
+### Cached KV capacity and standalone prefill (#1928)
+
+With only the 256-row standalone point measured, the M2 Pro planner
+compared the maximum possible context at each scratch size before
+applying the cached pool preference. It could reject 512 rows even
+when both sizes would serve exactly the same context. Compare the
+selected pools instead, retaining the existing draft scratch checks.
+
+Replay the fresh calibration above with a 231072-token cached pool
+and 16 slots. At 16.53 GiB of available host memory both builds chose
+256 rows. Forcing 512 would have reduced the context to 228416.
+At 16.75, 17.00, 17.20 and 17.41 GiB, the revised planner chose 512
+instead of 256 with all 231072 tokens retained. At 17.84 GiB both
+chose 512 rows and the full 262144-token trained context.
+
+Isolate the two settings on the same parent binary using 16 slots,
+231072 shared context tokens, calibration off, no prompt reuse and
+speculation off. Send the first long job from #1926 with 8192 input
+tokens and four greedy outputs. Run 256, 512, 512 and 256 rows in
+separate processes. Discard one warmup per process. Across six timed
+requests per setting, median time to first token fell from 25.937 s
+to 25.158 s (3.0%). All 16 response hashes matched. The planner
+replay checks automatic selection separately from this fixed-size test.
