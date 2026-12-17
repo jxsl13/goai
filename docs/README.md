@@ -10,6 +10,7 @@
 |---|---|
 | How fast is GoAI against llama.cpp, vLLM, PyTorch, NumPy, scikit-learn? | [`../BENCHMARKS.md`](../BENCHMARKS.md) — the curated, categorical comparison |
 | Where do all the raw numbers, rules and optimization history live? | [`benchmarking.md`](benchmarking.md) — the running measurement log and the method (§V22) behind every speed claim |
+| How is correctness checked across models and library operations? | [Inference correctness matrix](inference-correctness.md) and [library correctness guide](library-correctness.md) |
 | How can I find and verify a large inference speedup? | [Inference performance investigations](inference-performance-method.md) |
 | What do the inference features (speculative decoding, quantization, watermarking, long context, prefix caching) actually deliver? | [`inference.md`](inference.md) — measured on models the test suite trains from scratch |
 | What do the training features (optimizers, wrappers, diffusion, continual learning, merging, SSL, PEFT) deliver? | [`training.md`](training.md) |

@@ -21,6 +21,8 @@ printf '%s\n' '[[12,43,72],[51,30,18,19],[12,43,72]]' > prompts.json
 
 Record the exact model hash, token arrays, llama.cpp build, backend, attention and KV settings with each investigation. The CPU invocation above disables GPU offload and requests F32 K/V. Each `case-N.f32` contains unnormalized float32 logits in position-major order for every vocabulary ID. The worker writes the exact IDs, model path, output vocabulary size, requested GPU layers, effective per-sequence context, KV precision and Flash Attention mode to `reference.json`. The verifier checks the IDs and vocabulary. Retain the worker log as evidence of actual device placement. Older raw files are accepted without this manifest. Pass `-context N` using the reference log’s **allocated** per-sequence context (llama.cpp can round the requested value up). The generic Metal loader accepts that limit, and the CPU QuantLlama family uses it to select context-dependent RoPE profiles. Other CPU families expose their model-defined context through Generate. Use an empty directory for each reference run to avoid mixing outputs. The comparison expects little-endian files.
 
+The optional final positive integer limits the reference microbatch. For example, append `1` to `off gpu 1` to compare single-token device work with incremental decoding while still saving every row. The manifest records the effective microbatch. The [trained-checkpoint matrix](../../../docs/inference-correctness.md) includes a Gemma window control that uses it.
+
 ## Compare goai
 
 From the repository root:
