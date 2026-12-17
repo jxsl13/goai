@@ -23,7 +23,8 @@ type ModelMemory struct {
 	Weights int64
 	// MetalWeights estimates the weight buffers retained at construction.
 	MetalWeights int64
-	// HostExpertBytes counts checkpoint weights placed exclusively on the CPU.
+	// HostExpertBytes counts checkpoint weights placed exclusively on the CPU:
+	// MoE experts and router gates, and dense FFN matrices.
 	HostExpertBytes int64
 	// KVPerToken stores unbounded KV bytes per token for each storage format.
 	KVPerToken map[kvStorage]int64
@@ -90,6 +91,9 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 		return ModelMemory{}, err
 	}
 	if err := memory.placeCPUExperts(raw, config.cpuExperts); err != nil {
+		return ModelMemory{}, err
+	}
+	if err := memory.placeCPUFFN(raw, config.cpuFFN); err != nil {
 		return ModelMemory{}, err
 	}
 	memory.Batchable = MetalSupportsBatching(memory.architecture) && !memory.f32KV

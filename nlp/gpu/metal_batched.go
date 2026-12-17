@@ -98,6 +98,15 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if len(config.cpuExperts) > 0 && raw.Metadata["general.architecture"] != "qwen35moe" {
 		return nil, fmt.Errorf("nlp/gpu: CPU expert placement requires a qwen35moe checkpoint")
 	}
+	if len(config.cpuFFN) > 0 {
+		switch raw.Metadata["general.architecture"] {
+		case "gemma3", "qwen35", "qwen35moe":
+			return nil, fmt.Errorf("nlp/gpu: CPU FFN placement requires a dense Llama-style checkpoint")
+		}
+		if len(config.lora) > 0 {
+			return nil, fmt.Errorf("nlp/gpu: CPU FFN placement cannot apply LoRA adapters")
+		}
+	}
 	var d *Decoder
 	var err error
 	switch raw.Metadata["general.architecture"] {
@@ -124,7 +133,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	// Only mapped projections with a backend tile policy opt in.
 	// Keep dense mixed-step alignment separate from short Qwen prompts.
 	if len(config.lora) == 0 && len(d.blocks) > 0 {
-		if gate, ok := d.blocks[0].wG.(quantLinear); ok && !gate.float32Projection {
+		if gate, ok := firstMetalGate(d.blocks).(quantLinear); ok && !gate.float32Projection {
 			if policy, ok := gate.w.(interface{ ShortPrefillTile() int }); ok {
 				arch := raw.Metadata["general.architecture"]
 				switch {

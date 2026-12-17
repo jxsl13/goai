@@ -105,7 +105,7 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	budget := max(0, available-margin)
 	plan := Plan{UserSet: maps.Clone(user.userSet)}
 	if model.HostExpertBytes > 0 {
-		plan.Reasons = append(plan.Reasons, fmt.Sprintf("CPU routing and experts use %.2f GiB of host memory outside the Metal working set", float64(model.HostExpertBytes)/float64(gib)))
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("CPU-placed weights use %.2f GiB of host memory outside the Metal working set", float64(model.HostExpertBytes)/float64(gib)))
 	}
 
 	plan.Admission, err = makeAdmission(host, model, cal, user)
