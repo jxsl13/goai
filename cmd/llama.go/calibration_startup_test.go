@@ -400,3 +400,26 @@ func livePoolFit(t *testing.T, m gpu.ModelMemory, tokens int64) (gpu.MetalMemory
 	}
 	return req, fit
 }
+
+func TestCalibrationInputsRespectSpeculationMode(t *testing.T) {
+	prompt := []int{7, 7, 19, 13}
+	for _, mode := range []gpu.SpeculativeMode{gpu.SpeculativeAuto, gpu.SpeculativeOff, gpu.SpeculativePromptLookup, gpu.SpeculativeMTP, gpu.SpeculativeDraft} {
+		for _, routed := range []bool{false, true} {
+			tokens, lookup := calibrationInputs(prompt, routed, mode)
+			want := []int32{7}
+			if routed {
+				want = []int32{7, 19, 13}
+			}
+			if !reflect.DeepEqual(tokens, want) {
+				t.Errorf("%s routed=%t: got decode tokens %v, want %v", mode, routed, tokens, want)
+			}
+			var wantLookup []int
+			if mode == gpu.SpeculativeAuto {
+				wantLookup = prompt
+			}
+			if !reflect.DeepEqual(lookup, wantLookup) {
+				t.Errorf("%s routed=%t: got lookup prompt %v, want %v", mode, routed, lookup, wantLookup)
+			}
+		}
+	}
+}

@@ -299,7 +299,7 @@ func TestStartupCacheRemembersRecoveredPool(t *testing.T) {
 	}
 }
 
-func TestCalibrationCacheKeyUsesEffectiveBudget(t *testing.T) {
+func TestCalibrationCacheKeyUsesEffectiveSettings(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "model.gguf")
 	if err := gguf.WriteFile(path, &gguf.File{Version: 3, Metadata: map[string]any{"general.architecture": "llama"},
@@ -328,6 +328,10 @@ func TestCalibrationCacheKeyUsesEffectiveBudget(t *testing.T) {
 		return file
 	}
 	normal := cachePath()
+	off := cachePath("--speculative", "off")
+	if normal == off || normal != cachePath("--speculative", "auto") || off != cachePath("--spec-type", "none") {
+		t.Fatal("automatic and fixed speculation must use distinct keys, including aliases")
+	}
 	narrow := cachePath("-ub", "8")
 	if narrow == normal || narrow == cachePath("-ub", "16") || narrow != cachePath("-b", "8", "-ub", "16") {
 		t.Fatal("calibration identity must follow the effective token budget")
