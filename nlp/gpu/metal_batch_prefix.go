@@ -228,6 +228,8 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 		} else if useShared {
 			pool.installPrefix(slot, shared, length, 0)
 			if boundary.checkpoint != nil {
+				// A previously periodic stop now serves a real branch.
+				boundary.kind = max(boundary.kind, branchCheckpoint)
 				pool.states.MoveToBack(boundary.checkpoint)
 			}
 			b.dropSlotPrefix(slot)
@@ -359,7 +361,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	}
 	if b.paged != nil {
 		if b.model.qwen35 != nil && len(tokens)%metalKVPageTokens == 0 {
-			b.rememberPagedCheckpoint(s, tokens)
+			b.rememberPagedCheckpoint(s, tokens, promptCheckpoint)
 			return
 		}
 		b.paged.publishPrefix(s, tokens)
@@ -395,7 +397,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 
 // rememberBlockPrefix retains recurrent state at a committed page or fork
 // boundary. Contiguous slots identify the matching KV by their live history.
-func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
+func (s *metalBatchSequence) rememberBlockPrefix(tokens []int, kind checkpointKind) {
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -404,7 +406,7 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
 		return
 	}
 	if b.paged != nil {
-		b.rememberPagedCheckpoint(s, tokens)
+		b.rememberPagedCheckpoint(s, tokens, kind)
 		return
 	}
 	p := &b.prefixes[s.slot]
@@ -507,82 +509,126 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 	}
 	if oldest >= 0 {
 		p := &b.prefixes[oldest]
-		if b.paged != nil && len(p.blocks) == 0 && len(p.prompt) > 0 {
-			b.parkPrivatePrompt(oldest)
+		if b.paged != nil && len(p.blocks) == 0 && len(p.prompt) > 0 && !b.parkPrivatePrompt(oldest) {
+			if state := b.recyclePeriodic(oldest); state.b != nil {
+				return state
+			}
 		}
 		return p.takePrivateState()
 	}
 	if b.paged != nil && b.paged.states.Len() > 0 {
 		entry := b.paged.states.Front().Value.(*metalCachedPage)
-		b.parkEvictedCheckpoint(entry)
+		if !b.parkEvictedCheckpoint(entry) && entry.kind == promptCheckpoint &&
+			entry.owner < len(b.paged.pages) && slices.Contains(b.paged.pages[entry.owner], entry.page) {
+			if state := b.recyclePeriodic(entry.owner); state.b != nil {
+				return state
+			}
+		}
 		return b.paged.takeCheckpoint(entry)
 	}
 	// The budget is held by live context-shift snapshots.
 	return growBuffer{}
 }
 
+// If a completed prompt cannot move into a spare slot, recycle an
+// intermediate checkpoint before losing the entire prompt. Never favor
+// an old conversation over the latest completed one.
+func (b *batchedMetalDecoder) recyclePeriodic(owner int) growBuffer {
+	if owner >= len(b.slots) || b.slots[owner] != nil || len(b.prefixes[owner].live) == 0 {
+		return growBuffer{}
+	}
+	for i, seq := range b.slots {
+		// Do not sacrifice a longer prefill to retain a short history.
+		if seq != nil && seq.length >= len(b.prefixes[owner].live) {
+			return growBuffer{}
+		}
+		if seq == nil && len(b.prefixes[i].live) > 0 && b.prefixes[i].used > b.prefixes[owner].used {
+			return growBuffer{}
+		}
+	}
+	// Prefer an old idle boundary. If the running prefill owns all
+	// periodic states, keep its early coverage and reuse the last stop.
+	var victim *metalCachedPage
+	for e := b.paged.states.Front(); e != nil; e = e.Next() {
+		entry := e.Value.(*metalCachedPage)
+		if entry.kind != periodicCheckpoint {
+			continue
+		}
+		victim = entry
+		if b.slots[entry.owner] == nil {
+			break
+		}
+	}
+	if victim == nil {
+		return growBuffer{}
+	}
+	return b.paged.takeCheckpoint(victim)
+}
+
 // parkPrivatePrompt preserves a partial prompt state without rewinding
 // its owner's continuation. Only the final writable page needs a copy.
-func (b *batchedMetalDecoder) parkPrivatePrompt(owner int) {
+func (b *batchedMetalDecoder) parkPrivatePrompt(owner int) bool {
 	pool := b.paged
 	p := &b.prefixes[owner]
 	n := len(p.prompt)
 	if owner >= len(b.slots) || b.slots[owner] != nil || p.liveMTP != nil || n%metalKVPageTokens == 0 ||
 		len(pool.free) == 0 || len(p.live) <= n || !p.matchesPrompt(p.live) {
-		return
+		return false
 	}
 	target := b.sparePromptSlot(p.used, metalPrefixDigest{})
 	if target < 0 {
-		return
+		return false
 	}
 	pages := pool.pages[owner]
 	tail := pool.free[len(pool.free)-1]
 	r, err := b.model.ops.newRecorder()
 	if err != nil {
-		return
+		return false
 	}
 	defer r.Free()
 	if b.model.recordQwen35StateCopy(r, p.state.b, 0, target, 0, false, true) != nil ||
 		b.recordPageCopy(r, pages[n/metalKVPageTokens], tail) != nil {
-		return
+		return false
 	}
 	// Forget any previous parked state before the copy can overwrite it.
 	// Commit the page reservation only after both copies succeed.
 	b.dropSlotPrefix(target)
 	if r.Finish() != nil {
-		return
+		return false
 	}
 	pool.free = pool.free[:len(pool.free)-1]
 	pool.installPrefix(target, pages, n, tail)
 	b.prefixEpoch++
 	b.prefixes[target] = metalSlotPrefix{live: p.prompt, lora: p.lora, used: b.prefixEpoch}
+	return true
 }
 
 // parkEvictedCheckpoint saves the last full page before an idle slot's
 // replay token when another request needs its checkpoint buffer. Use
 // empty slots or older parked states without pinning any KV pages.
-func (b *batchedMetalDecoder) parkEvictedCheckpoint(entry *metalCachedPage) {
+func (b *batchedMetalDecoder) parkEvictedCheckpoint(entry *metalCachedPage) bool {
 	owner := entry.owner
 	if owner >= len(b.slots) || b.slots[owner] != nil {
-		return
+		return false
 	}
 	p := &b.prefixes[owner]
 	pages := (len(p.live) - 1) / metalKVPageTokens
 	if pages <= 0 || pages > len(b.paged.pages[owner]) || b.paged.pages[owner][pages-1] != entry.page {
-		return
+		return false
 	}
 	saved := metalPrefixDigest{length: pages * metalKVPageTokens, key: entry.key}
 	target := b.sparePromptSlot(p.used, saved)
 	if target < 0 {
-		return
+		return false
 	}
 	// A failed copy can leave the destination partially overwritten.
 	b.dropSlotPrefix(target)
 	if b.model.copyQwen35State(entry.state.b, target, 0, false, true) != nil {
-		return
+		return false
 	}
 	b.prefixEpoch++
 	b.prefixes[target] = metalSlotPrefix{parked: saved, lora: p.lora, used: b.prefixEpoch}
+	return true
 }
 
 func (b *batchedMetalDecoder) sparePromptSlot(used uint64, saved metalPrefixDigest) int {

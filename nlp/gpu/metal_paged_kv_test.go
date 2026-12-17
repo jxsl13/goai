@@ -364,7 +364,7 @@ func TestMetalPagedPrefixRestoresAcrossLiveSlots(t *testing.T) {
 				}
 			}
 			if arch == "qwen35" {
-				source.rememberBlockPrefix(input[:prefixLen])
+				source.rememberBlockPrefix(input[:prefixLen], branchCheckpoint)
 			} else {
 				source.RememberPrompt(input[:prefixLen])
 			}

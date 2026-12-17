@@ -834,7 +834,7 @@ func TestMetalPagedQwenPrivatePromptTail(t *testing.T) {
 				}
 			}
 			appendRows(first, input[:boundary])
-			first.rememberBlockPrefix(ids[:boundary])
+			first.rememberBlockPrefix(ids[:boundary], branchCheckpoint)
 			appendRows(first, input[boundary:prefix])
 			first.RememberPrompt(ids[:prefix])
 			want := readPagedLogits(t, b, first, input[prefix])
@@ -1019,8 +1019,8 @@ func TestMetalPagedQwenBranchCheckpoints(t *testing.T) {
 				if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input[leader.Len():end]}); err != nil {
 					t.Fatal(err)
 				}
-				leader.rememberBlockPrefix(ids[:end])
-				leader.rememberBlockPrefix(ids[:end])
+				leader.rememberBlockPrefix(ids[:end], branchCheckpoint)
+				leader.rememberBlockPrefix(ids[:end], branchCheckpoint)
 				want[end] = readPagedLogits(t, b, leader, input[end])
 			}
 			leader.Release()
@@ -1091,7 +1091,7 @@ func TestMetalPromptCheckpointLimit(t *testing.T) {
 						if end == 97 {
 							seq.RememberPrompt(ids[:end])
 						} else {
-							seq.rememberBlockPrefix(ids[:end])
+							seq.rememberBlockPrefix(ids[:end], branchCheckpoint)
 						}
 						want := (slot*max(limit, 0) + min(max(limit, 0), end/32)) * size
 						if b.checkpointBytes != want {
@@ -1815,7 +1815,7 @@ func TestMetalBranchReusesIdlePage(t *testing.T) {
 			if len(p.free) != 0 || p.idle.Len() != 2 {
 				t.Fatal("expected a full pool with two idle pages")
 			}
-			leader.rememberBlockPrefix(ids[:end])
+			leader.rememberBlockPrefix(ids[:end], branchCheckpoint)
 			want := readPagedLogits(t, b, leader, 11)
 			if p.states.Len() != 1 || len(p.free) != 0 {
 				t.Fatal("failed to save a partial branch in an idle page")
@@ -2039,6 +2039,83 @@ func TestMetalEvictedPrivatePrompt(t *testing.T) {
 			defer continued.Release()
 			if continued.Len() != len(ids) {
 				t.Fatalf("continuation reused %d, want %d", continued.Len(), len(ids))
+			}
+		})
+	}
+}
+
+func TestMetalReplayUnderSnapshotPressure(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const page = metalKVPageTokens
+	raw := batchPrefixFixture(t, "qwen35", 192)
+	for _, tc := range []struct {
+		name       string
+		end, other int
+	}{
+		{"aligned", 3 * page, 3 * page}, {"partial", 3*page + 1, 3 * page}, {"longer prefill", 3 * page, 4 * page},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 192, WithMetalKVPoolTokens(384), WithMetalSlotPromptSimilarity(.1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			// Model a working set with three snapshot buffers and no spare slot.
+			reserved := metalPrefixCheckpointBytes - 3*b.model.qwen35StateFloats()*4
+			b.checkpointBytes = reserved
+			defer func() { b.checkpointBytes -= reserved }()
+			start := func(n, seed int) (*metalBatchSequence, []int) {
+				ids := make([]int, n+1)
+				for i := range ids {
+					ids[i] = seed + i%19
+				}
+				return b.NewSequenceForPrompt(ids).(*metalBatchSequence), ids
+			}
+			prefill := func(seq *metalBatchSequence, ids []int) {
+				t.Helper()
+				var input []int32
+				for _, id := range ids[seq.Len():] {
+					input = append(input, int32(id))
+				}
+				if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{input}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, ids := start(tc.end, 1)
+			prefill(a, ids[:tc.end])
+			a.RememberPrompt(ids[:tc.end])
+			want := readPagedLogits(t, b, a, int32(ids[tc.end]))
+			a.RememberConsumed(ids)
+			a.Release()
+			other, tokens := start(tc.other, 31)
+			defer other.Release()
+			prefill(other, tokens[:page])
+			other.rememberBlockPrefix(tokens[:page], periodicCheckpoint)
+			periodic := b.paged.byHash[other.cachedHash]
+			prefill(other, tokens[:2*page])
+			other.rememberBlockPrefix(tokens[:2*page], branchCheckpoint)
+			branch := b.paged.byHash[other.cachedHash]
+			prefill(other, tokens[:tc.other])
+			other.RememberPrompt(tokens[:tc.other])
+			if b.checkpointBytes != metalPrefixCheckpointBytes || branch.state.b == nil {
+				t.Fatal("lost branch checkpoint or changed the snapshot budget")
+			}
+			next := b.NewSequenceForPrompt(ids)
+			defer next.Release()
+			if tc.other > tc.end {
+				if periodic.state.b == nil || next.Len() != 0 {
+					t.Fatal("short history displaced longer prefill coverage")
+				}
+				return
+			}
+			if periodic.state.b != nil || next.Len() != tc.end {
+				t.Fatalf("restored %d rows, want %d", next.Len(), tc.end)
+			}
+			if !slices.Equal(readPagedLogits(t, b, next, int32(ids[tc.end])), want) {
+				t.Fatal("replaying retained state changed logits")
 			}
 		})
 	}

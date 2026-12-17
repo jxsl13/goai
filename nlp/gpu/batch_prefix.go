@@ -8,6 +8,16 @@ import (
 	"github.com/jxsl13/goai/internal/generation"
 )
 
+// A periodic stop can become a known fork or the end of a prompt.
+// Keep the stronger use when a page serves more than one purpose.
+type checkpointKind uint8
+
+const (
+	periodicCheckpoint checkpointKind = iota
+	branchCheckpoint
+	promptCheckpoint
+)
+
 // Full blocks can be shared directly. A partial block needs a private copy.
 const sharedPromptBlock = 32
 
@@ -148,7 +158,7 @@ func (s *BatchScheduler) planQueuedPrefix(r *scheduledBatchRequest) {
 		// A restored branch may also serve the next request. The waiter
 		// can also arrive just as prefill reaches the branch.
 		r.queuedPrefix = n
-		r.rememberBlockPrefix(n)
+		r.rememberBlockPrefix(n, branchCheckpoint)
 	}
 }
 
@@ -321,7 +331,7 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 				save = fork.length+1 < len(fork.source.history)
 			}
 			if save {
-				fork.source.rememberBlockPrefix(fork.length)
+				fork.source.rememberBlockPrefix(fork.length, branchCheckpoint)
 			}
 		}
 		target := fork.target
