@@ -490,6 +490,24 @@ func TestMappedQuantBytePairs(t *testing.T) {
 			raw[block+192+i] = byte(i*2 - 15)
 		}
 	}
+	// Exercise all 64 levels in each byte lane, in opposite orders.
+	// Repeating the high pair across quarters tests both token tiles.
+	for row := range 64 {
+		for block := range k / 256 {
+			off := (row*(k/256) + block) * 210
+			for i := range 192 {
+				level := row
+				if i%2 != 0 {
+					level = 63 - row
+				}
+				if i < 128 {
+					raw[off+i] = byte(level&15) * 0x11
+				} else {
+					raw[off+i] = byte(level>>4) * 0x55
+				}
+			}
+		}
+	}
 	t.Run("Q6_K", func(t *testing.T) { checkQuantBytePairs(t, gguf.Q6_K, raw, n, k) })
 }
 

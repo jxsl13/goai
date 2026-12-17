@@ -221,9 +221,12 @@ inline float2 q4_pair(device const uchar *block, float2 factors, ushort band, us
     return factors.x * float2(q & 255, q >> 8) - factors.y;
 }
 
-inline float2 unpack_q6_pair(ushort low, ushort high, ushort quarter, float scale) {
+inline float2 unpack_q6_pair(ushort low, ushort high, ushort quarter, float scale, bool signedBytes = false) {
     // Decode both values with one word mask while keeping each result in its byte.
     ushort q = ((low >> (4 * (quarter / 2))) & 0x0f0f) | (((high >> (2 * quarter)) & 0x0303) << 4);
+    // The two-tile projection can subtract the bias in signed bytes
+    // before conversion. Both lanes are in [0, 63] after unpacking.
+    if (signedBytes) return scale * float2(as_type<char2>(q) - char2(32));
     return scale * (float2(as_type<uchar2>(q)) - 32.f);
 }
 
@@ -349,9 +352,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
     uint firstTile = tileGroup * tiles;
-    // Reuse high words for single tiles, mapped triples and four-tile batches or slices.
+    // Reuse high words across the compact mapped tiles and four-tile slices.
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || tiles == 4 ||
-                                  (wideSum && tokenTiles == 3));
+                                  (wideSum && tokenTiles <= 3));
     uint blocks = s.inputs / 256;
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
@@ -401,7 +404,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     if (reuseQ6High) {
                         ushort low = *(device const ushort *)(block + 64 * (bandPair / 2) + 32 * nibble + 8 * part + pos.y);
                         float scale = d * ((device const char *)(block + 192))[2 * band + part / 2];
-                        pair = half2(unpack_q6_pair(low, highBits[part], band % 4, scale));
+                        pair = half2(unpack_q6_pair(low, highBits[part], band % 4, scale, tokenTiles == 2));
                     } else if (sixBit) {
                         pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
                     } else {

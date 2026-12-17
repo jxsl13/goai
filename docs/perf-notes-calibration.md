@@ -4789,3 +4789,61 @@ Hashes matched at 1, 2, 4, 8, 16, 17, 24 and 64 active streams.
 A separate diagnostic replay checked every row against the parent
 selector on the same logits. All 16,388 choices including warmup
 matched, with 16,377 on the parallel path.
+
+### Reusing Q6_K high bits at 9–16 streams (#1928)
+
+Compared with `bad0f02fd`, mapped two-tile projections load the high
+bits once for each four-band group. Each unpacked byte holds a level
+from 0 to 63. Subtracting 32 in signed bytes before conversion to float
+preserves the full range. Applying the same subtraction to every width
+slowed the eight-stream output head, so the change is limited to the
+two-tile path. Unpacking Q4_K scales in groups also regressed several
+shapes and was discarded.
+
+On M2 Pro with Go 1.27.5, time seven Metal passes after warmup and
+take the median per resident matrix. At 16 streams the median across
+five parent and three revised processes fell from 436.30 to 422.23 µs
+for a Q6_K down projection with 12,288 inputs and 4,096 outputs. For
+the 4,096-input, 248,320-output head it fell from 7,490 to 7,463 µs.
+A separate 4,096-square sweep matched all 317 parent output hashes
+for Q4_K and Q6_K at 2–128 rows and Q5_K at 2–64 rows.
+
+Use Qwen3.5-9B Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`),
+24 slots, 512 context tokens per slot and 8,192 shared KV tokens.
+After distinct 32-token prompts and eight warmup steps, time 32 greedy
+steps. Median aggregate output tokens/s across three process pairs
+follow, reversing order in the middle pair. All 15 pairs matched on
+generated IDs and final float32 logits.
+
+| Active streams | Parent | Revised |
+| ---: | ---: | ---: |
+| 8 | 165.31 | 165.13 |
+| 9 | 131.49 | 131.58 |
+| 12 | 170.51 | 171.32 |
+| 16 | 220.31 | 221.13 |
+| 17 | 181.88 | 181.88 |
+
+Repeat the preceding 64-client short trace with Transformers 5.27.1
+and [llama-server b13394](https://github.com/ggml-org/llama.cpp/releases/tag/b13394)
+for macOS arm64 (`f3b8dfce8`). Compare response text to the fresh
+automatic parent.
+
+| Server in run order | Output tokens/s | Median per-stream ITL (ms) | Matches |
+| --- | ---: | ---: | ---: |
+| Parent auto, fresh | 204.58 | 73.28 | 64 |
+| Revised auto, fresh | 205.29 | 73.01 | 63 |
+| Revised fixed 64 | 219.71 | 263.60 | 56 |
+| llama-server, 16 slots | 102.33 | 126.73 | 12 |
+| Revised auto, cached | 205.23 | 73.07 | 63 |
+| Parent auto, cached | 204.38 | 73.32 | 63 |
+
+All six runs completed 64 requests. Both automatic builds selected
+16 slots. Both revised automatic runs matched the cached parent on
+every response. Request 39 varied between the two parent runs. Median
+prompt reuse was 108 tokens for GoAI and zero for llama-server, so
+the HTTP comparison includes different cache behavior and output text.
+
+Mean automatic throughput increased from 204.48 to 205.26 tokens/s
+in these runs. This reached 93.42% of fixed 64. The 95% target remains
+open and fixed 64 exceeded the balanced 100 ms limit.
