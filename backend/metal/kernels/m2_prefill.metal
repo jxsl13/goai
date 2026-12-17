@@ -502,8 +502,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     half2 pair;
                     if (reuseQ6High) {
                         ushort low = *(device const ushort *)(block + 64 * (bandPair / 2) + 32 * nibble + 8 * part + pos.y);
-                        // Two adjacent 16-value groups share a naturally aligned scale pair.
-                        float scale = d * (tailFirst ?
+                        // Read both 16-value scales together on three tiles or a two-row tail.
+                        // Scalar loads are faster on one trailing row after the first tile.
+                        float scale = d * (tokenTiles == 3 || tail == 2 ?
                             ((device const char2 *)(block + 192))[band][part / 2] :
                             ((device const char *)(block + 192))[2 * band + part / 2]);
                         pair = half2(unpack_q6_pair(low, highBits[part], band % 4, scale,

@@ -7482,3 +7482,35 @@ Fresh calibration with `--calibrate=only -ub 18` took 13.092 s and
 kept 16 slots. With 512 KV tokens per stream the steps took 73.601,
 80.718 and 86.738 ms at 16, 17 and 18 streams. The seventeenth
 stream still reduces total throughput.
+
+### Q6_K scale pairs at 10 and 19–24 streams (#1928)
+
+Compared with `f30c65d7f`, load adjacent signed scales together
+for three tiles or two trailing rows. At 9 and 16 streams the same
+change slowed the 248320 × 4096 output head from 5578 to 6054 µs
+and from 7301 to 7376 µs, so both widths retain scalar loads.
+On the final build the head took 6466 versus 6538 µs at 10 streams
+and 9914 versus 9987 µs at 24. These are averages of two opposite-order
+process medians with nine timed passes each.
+
+Repeat the preceding 64-slot Qwen3.5-9B Q4_K_M greedy protocol on
+the 19-core M2 Pro with Go 1.27.5. Run parent, revised, revised,
+parent and reverse that order. Median aggregate output tokens/s follow.
+
+| Streams | Parent | Revised |
+| ---: | ---: | ---: |
+| 9 | 170.63 | 170.64 |
+| 10 | 164.34 | 165.03 |
+| 16 | 224.91 | 225.08 |
+| 17 | 218.03 | 218.00 |
+| 18 | 214.62 | 214.83 |
+| 19 | 200.84 | 201.30 |
+| 24 | 245.27 | 245.71 |
+
+All 2260 greedy IDs and final finite logits per process matched bit
+for bit, as did 317 projection width checks and seven head widths.
+At 19 and 24 streams every revised run exceeded every parent run.
+At 10 streams the ranges overlapped. The other widths are controls.
+
+Fresh calibration took 18.573 s and kept 16 slots. With 512 KV tokens
+per stream the step grew from 73.732 ms at 16 to 80.776 ms at 17.
