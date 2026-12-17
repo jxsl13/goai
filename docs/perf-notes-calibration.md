@@ -7069,3 +7069,37 @@ separate processes. Discard one warmup per process. Across six timed
 requests per setting, median time to first token fell from 25.937 s
 to 25.158 s (3.0%). All 16 response hashes matched. The planner
 replay checks automatic selection separately from this fixed-size test.
+
+### Q4_K scale loads with one or two trailing rows (#1928)
+
+Compared with `7a517e2ef`, unpack four Q4_K scales and minima at
+a time from the three 32-bit words in the block header. Limit this
+to the M2 Pro kernel with two full matrix tiles and a trailing dot
+product. Extending the same loads to 16 streams slowed the large
+Q4_K projections. Advancing a separate tail pointer also slowed Q6_K.
+
+Use the 19-core M2 Pro, Go 1.27.5 and Qwen3.5-9B Q4_K_M
+(SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Repeat the 64-slot, four-token prompt protocol from the dot-product
+ordering experiment above. Warm up four greedy steps and time 16.
+Run parent, revised, revised, parent and reverse that order. Median
+aggregate output rates over four processes per build follow.
+
+| Streams | Parent tok/s | Revised tok/s |
+| ---: | ---: | ---: |
+| 9 | 170.54 | 170.36 |
+| 10 | 164.30 | 164.32 |
+| 16 | 225.31 | 225.28 |
+| 17 | 216.57 | 217.89 |
+| 18 | 210.54 | 211.11 |
+| 24 | 245.38 | 245.43 |
+
+All 1880 generated tokens per process and the final finite float32
+logits matched bit for bit. All 317 width checks and 78 projection
+cases also matched. For 12288 outputs and 4096 inputs, the 17-row
+Q4_K projection fell from 394.78 to 388.89 µs. These are averages
+of two opposite-order process medians over nine timed passes each.
+
+Fresh calibration took 18.49 s and selected 16 slots. At 512 KV
+tokens per stream, 16 streams took 73.559 ms and 17 took 80.764 ms.
+The seventeenth stream still reduces aggregate throughput.
