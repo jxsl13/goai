@@ -6337,3 +6337,59 @@ Across all lengths the median time to last text was 216.03 ms on
 the parent, 190.17 ms revised, 271.31 ms with llama-server none
 and 214.57 ms with ngram-simple. This test measures one client
 and leaves the concurrent copy comparison open.
+
+### Leading decode rows in the last dense layer (#1928)
+
+Compared with `dbb95ed78`, mixed dense Metal steps write KV for
+every input but run the final output projection and feed-forward
+network only for the leading decode rows. Paged F16 and Q8 also
+limit the final attention reduction to those rows. Sparse selections
+and full hidden-state captures keep the full dense computation.
+
+On the 19-core M2 Pro with Go 1.27.5, time one mixed step with
+independent single-token decode sequences and one prompt filling
+the remaining rows. Use TinyLlama Q4_K_M (SHA-256
+`9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0`),
+33 slots, 1024 context per slot, 8192 shared F16 tokens and expanded
+weight caching. Report the mean of two process medians, each with
+one warmup and four timed steps. Timings include producing logits.
+
+| Decode rows | Total rows | Parent ms | Revised ms |
+| ---: | ---: | ---: | ---: |
+| 1 | 32 | 19.19 | 19.09 |
+| 8 | 32 | 19.58 | 18.99 |
+| 16 | 32 | 19.49 | 19.32 |
+| 1 | 256 | 112.74 | 109.06 |
+| 8 | 256 | 112.85 | 109.11 |
+| 16 | 256 | 113.42 | 109.46 |
+| 32 | 256 | 113.75 | 110.12 |
+| 8 | 420 | 186.42 | 179.55 |
+| 16 | 512 | 216.43 | 208.52 |
+
+For Qwen3-4B-Instruct-2507 Q4_K_M (SHA-256
+`3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597`),
+use 8192 context per slot, 12288 shared tokens and no expansion
+cache. Position the prompt at 7168 with AdvanceUncomputed for a
+synthetic long-context timing. At 16 decode rows and 512 total rows,
+one process median fell from 1610.27 to 1569.93 ms. Keeping all
+attention reductions while reducing only projections took 1593.05 ms.
+Across both models all checked greedy choices matched. The changed
+matrix shapes produced current-step logit NRMSE up to 0.001081.
+After feeding the same next token, all logits matched bit for bit,
+including those for the appended prompt.
+
+Repeat the preceding 114-input, 64-output streaming copy comparison
+with llama-server b13415 (`77a37b367`). Keep 32 slots, 8192 shared
+tokens, 2048 per slot, no prompt reuse and the four-output warmup.
+Run ngram-simple, parent, revised, none and then reverse order.
+All 384 responses matched. Mean output tokens/s follow.
+
+| Clients | Parent | Revised | llama-server none | llama-server ngram-simple |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 625.07 | 637.61 | 484.00 | 714.00 |
+| 32 | 661.82 | 677.60 | 550.27 | 727.46 |
+
+The two runs per build overlap in throughput. In the 32-client
+varied-prompt control from the cached projection test, throughput
+rose from 656.82 to 675.23 tokens/s with matching text in all 128
+responses. The ngram-simple copy comparison remains open.

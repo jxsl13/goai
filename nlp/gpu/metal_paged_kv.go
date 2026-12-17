@@ -176,7 +176,7 @@ type metalPagedKVAppender interface {
 
 type metalPagedAttention interface {
 	RecordPagedAttentionF16KV(q, k, v, inv, out, table buffer, slabs []buffer, states []uint32,
-		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
+		outputRows, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
 }
 
 type metalPagedQ8KVAppender interface {
@@ -186,16 +186,16 @@ type metalPagedQ8KVAppender interface {
 
 type metalPagedQ8Attention interface {
 	RecordPagedAttentionQ8KV(q, k, v, inv, out, table buffer, slabs []buffer, states []uint32,
-		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
+		outputRows, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
 }
 
 // metalPagedAppend rotates and stores keys and values without attention.
 type metalPagedAppend func(k, v, inv, table buffer, slabs []buffer, states []uint32,
 	kvHeads, dk, rotaryDim, kvStride, kOff, vOff, tableStride int, posDiv, rotaryGain float32, interleaved bool) error
 
-// metalPagedAttend appends keys and values, then attends over each row's pages.
+// metalPagedAttend appends keys and values, then attends over the leading outputRows.
 type metalPagedAttend func(q, k, v, inv, out, table buffer, slabs []buffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
+	outputRows, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
 
 // appender returns r's KV-only append for the pool's page storage.
 func (p *metalPagedKV) appender(r recorder) (metalPagedAppend, bool) {

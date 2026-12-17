@@ -185,7 +185,7 @@ func TestPagedQ8KVAppendMatchesF16(t *testing.T) {
 				if q8 {
 					record, slabs = decodeRecorder{rec}.RecordPagedAttentionQ8KV, f.q8Slabs
 				}
-				if err := record(input, input, input, freq, out, f.table, slabs, states, heads, kvHeads, dim, tc.rotary,
+				if err := record(input, input, input, freq, out, f.table, slabs, states, len(states)/2, heads, kvHeads, dim, tc.rotary,
 					stride, stride, qDim, qDim+kvDim, f.tableStride, 0, 3, .125, 1.0625, tc.interleaved, false); err != nil {
 					t.Fatal(err)
 				}
@@ -260,7 +260,7 @@ func checkPagedQ8Attention(t *testing.T, dim int) {
 		}
 		defer rec.Free()
 		if err := (decodeRecorder{rec}).RecordPagedAttentionQ8KV(input, input, input, inv, result, f.table, f.q8Slabs, states,
-			heads, kvHeads, dim, dim, stride, stride, qDim, qDim+kvDim, f.tableStride, 0, 1, scale, 1, false, tiled); err != nil {
+			rows, heads, kvHeads, dim, dim, stride, stride, qDim, qDim+kvDim, f.tableStride, 0, 1, scale, 1, false, tiled); err != nil {
 			t.Fatal(err)
 		}
 		if err := rec.Finish(); err != nil {
@@ -362,5 +362,67 @@ func TestPagedQ8KVRejectsBinary16Slabs(t *testing.T) {
 	}
 	if _, err := (Backend{}).NewDecodePagedQ8KVBuffer(32*dim + 32); err == nil {
 		t.Fatal("allocated a partial Q8 page")
+	}
+}
+
+func TestPagedAttentionLeadingOutputs(t *testing.T) {
+	if !(Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	const dim, heads, rows = 64, 2, 65
+	const width = heads * dim
+	states := make([]uint32, 2*rows)
+	for i := range rows {
+		states[2*i+1] = uint32(i)
+	}
+	for _, q8 := range []bool{false, true} {
+		run := func(outputs int) ([]float32, []float32, []float32) {
+			t.Helper()
+			f := newPagedQ8Fixture(t, dim, heads, 1, rows)
+			input := f.f32(pagedQ8Inputs(rows, width, 2))
+			k := f.f32(pagedQ8Inputs(rows, dim, 5))
+			v := f.f32(pagedQ8Inputs(rows, dim, 8))
+			freq := f.f32(make([]float32, dim/2))
+			const guard = -12345
+			data := make([]float32, rows*width)
+			for i := range data {
+				data[i] = guard
+			}
+			out := f.f32(data)
+			rec, err := NewRecorder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Free()
+			record, slabs := decodeRecorder{rec}.RecordPagedAttentionF16KV, f.f16Slabs
+			read := f.f16Rows
+			if q8 {
+				record, slabs, read = decodeRecorder{rec}.RecordPagedAttentionQ8KV, f.q8Slabs, f.q8Rows
+			}
+			for _, n := range []int{-1, 0, rows + 1, outputs} {
+				err = record(input, k, v, freq, out, f.table, slabs, states, n, heads, 1, dim, dim, width, dim, 0, 0, f.tableStride, 0, 1, .125, 1, false, false)
+				if (err == nil) != (n == outputs) {
+					t.Fatalf("Q8=%v output rows %d: %v", q8, n, err)
+				}
+			}
+			if err := rec.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			if err := out.DownloadF32(data); err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range data[outputs*width:] {
+				if x != guard {
+					t.Fatal("attention wrote past selected rows")
+				}
+			}
+			keys, values := read(rows)
+			return data[:outputs*width], keys, values
+		}
+		all, wantK, wantV := run(rows)
+		got, keys, values := run(3)
+		if !slices.Equal(keys, wantK) || !slices.Equal(values, wantV) || !slices.Equal(got, all[:len(got)]) {
+			t.Fatalf("Q8=%v: leading attention changed outputs or KV", q8)
+		}
 	}
 }

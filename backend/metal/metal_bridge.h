@@ -46,7 +46,7 @@ int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *in
     int qStride, int kStride, int vStride, int kOffset, int vOffset, int window, float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore);
 int mtl_paged_f16kv_available(void);
 int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
-    const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
+    const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int outputRows, int maxKeys, int heads, int kvHeads,
     int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride, int window,
     float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int q8, int barrierBefore);
 
