@@ -360,7 +360,8 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			if tc.qt == gguf.Q5_K && n >= 4096 {
 				k = 4096 // Select the wide Q5_K grid with a ragged final group.
 			}
-			weight, err := dev.UploadDecodeWeight(tc.fixture(n, k), uint32(tc.qt), n, k)
+			raw := tc.fixture(n, k)
+			weight, err := dev.UploadDecodeWeight(raw, uint32(tc.qt), n, k)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -429,7 +430,13 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			}
 			check := func(rows int) {
 				t.Helper()
-				for i, v := range project(input[:rows*k]) {
+				got := project(input[:rows*k])
+				if (rows == 9 || rows == 17) && (tc.qt != gguf.Q5_K || min(n, k) >= 4096) {
+					start := (rows - 1) * n
+					metal.CheckProjectionTail(t, tc.qt, raw, input[(rows-1)*k:rows*k], got[start:])
+					got = got[:start]
+				}
+				for i, v := range got {
 					if math.Float32bits(v) != math.Float32bits(want[i]) {
 						t.Fatalf("%d rows: [%d,%d] got %g, want %g", rows, i/n, i%n, v, want[i])
 					}

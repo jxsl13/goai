@@ -6475,3 +6475,45 @@ All generated token IDs and final float32 logits matched bit for bit
 at every width. All logits were finite. The isolated operation saves
 time, but full-model variation is comparable to the throughput change.
 The seventeenth stream still reduces aggregate throughput.
+
+### One trailing row at nine and seventeen streams (#1928)
+
+On the M2 Pro, the ninth and seventeenth tokens each opened an
+eight-row matrix tile with seven empty rows. Pack the last token in
+the order of the weight fragment and accumulate its dot product in
+the four lanes that own each output. This reuses the weights already
+decoded for the full tiles. The path applies to mapped Q4_K and Q6_K
+and the single-SIMD-group Q5_K grid. Each pipeline cache distinguishes
+the tail from ordinary tiles of the same width.
+
+Compare with `ed99cfc36` on a 19-core M2 Pro, Go 1.27.5, Qwen3.5-9B
+Q4_K_M (SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use 64 slots, 512 positions per sequence and 8192 shared KV tokens.
+For sequence i prefill four IDs 1 + (13j + 11i) % 1024, starting
+at j = 0. Start decode with 130 + i. Warm up four greedy steps and
+time the next 16. Run revised, parent, parent, revised and then swap
+the build order. The table gives median aggregate output tokens/s
+over four processes per build.
+
+| Streams | Parent | Revised | Change |
+| ---: | ---: | ---: | ---: |
+| 8 | 167.29 | 167.52 | +0.13% |
+| 9 | 134.55 | 160.59 | +19.35% |
+| 16 | 224.90 | 224.97 | +0.03% |
+| 17 | 181.84 | 213.27 | +17.29% |
+| 18 | 191.63 | 191.41 | −0.12% |
+| 24 | 245.42 | 245.41 | <0.01% |
+
+All 1,840 generated IDs per process matched. All final logits were
+finite. The final row uses a different summation order. Its relative
+L2 error against the parent logits was 0.000657 at nine streams and
+0.000381 at seventeen. Other rows matched bit for bit. Projection
+tests compare the changed row with a float64 dot product of the
+rounded half operands (relative L2 below 0.000001), retain exact
+checks for full tiles and verify guard rows and byte selection.
+
+Fresh calibration with `--calibrate=only` took 18.613 s. It measured
+73.516 ms at 16 streams and 82.511 ms at 17 with 512 KV tokens per
+stream. The seventeenth stream still reduces throughput, so the
+automatic plan kept 16 slots. These isolated improvements do not
+establish the 64-client server target.
