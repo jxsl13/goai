@@ -5822,3 +5822,57 @@ available memory differed enough to start the parent at four slots
 and the revised build at eight. The resulting 77.07 and 180.84 tok/s
 are excluded from the matched comparison. This test leaves the
 unrestricted 64-client target open.
+
+### Q4_K byte positions at 9–24 rows on M2 Pro (#1928)
+
+Compared with `56d9d555b`, the mapped Q4_K kernel for two or three
+eight-row tiles masks both values in their original positions. The
+second value uses a factor of 1/256 before subtracting the minimum.
+The factor is exact in float32. Sharing inputs across two output tiles
+instead slowed the 4096-square projection at 16 rows from 139 to 168 µs,
+so each SIMD group still computes one output tile.
+
+Use Go 1.27.5 on the 19-core M2 Pro with Qwen3.5-9B-Q4_K_M.gguf
+(SHA-256 `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use 64 decoder slots with 512 context per slot and 8192 shared KV
+tokens. Prefill four tokens per slot and decode 20 greedy steps,
+timing the last 16. The table gives median aggregate tokens/s over
+four processes per build in two blocks of parent, revised, revised,
+parent. The first block also tested another unpacking order between
+the parent and revised runs. All generated IDs and final float32
+logits matched across builds and all logits were finite.
+
+| Streams | Parent | Revised | Change |
+| ---: | ---: | ---: | ---: |
+| 8 | 167.15 | 166.85 | −0.18% |
+| 9 | 132.36 | 133.59 | +0.93% |
+| 16 | 222.79 | 224.13 | +0.60% |
+| 24 | 244.21 | 245.25 | +0.42% |
+| 32 | 257.96 | 257.94 | −0.01% |
+
+The 8- and 32-stream paths are unchanged controls. All 317 output
+hashes also matched for 4096-square projections at widths 2–128
+for Q4_K and Q6_K and 2–64 for Q5_K.
+
+Replay the short trace once per configuration with Transformers
+5.27.1, 64 clients, 64 requests, seed 1867, 32 arrivals/s, 128 input
+and 256 greedy output tokens, thinking off and a four-output warmup.
+Use fresh automatic calibration and context on GoAI. The last GoAI
+run sets only the parallelism override. Run llama-server b13412
+(`4fd791031`) with 16 slots, 8192 unified context tokens, full
+offload and flash attention. GoAI selected shared pools of 211744,
+210496 and 130656 tokens respectively.
+
+| Server | Slots | Output tok/s | Median stream ITL (ms) | p99 ITL (ms) | Parent texts matched |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent auto | 16 | 203.59 | 73.30 | 96.83 | 64/64 |
+| Revised auto | 16 | 205.20 | 72.85 | 96.47 | 63/64 |
+| Revised fixed | 64 | 246.39 | 235.96 | 307.39 | 56/64 |
+| llama-server | 16 | 102.40 | 126.70 | 132.41 | 11/64 |
+
+All 64 requests completed at the expected lengths in each run.
+Median cached prompt tokens were 108 for GoAI and zero for llama-server.
+Cache capacity and generated text also differed.
+The automatic runs calibrated in 18.64 and 18.62 seconds. Revised
+auto reached 83.3% of fixed 64 on this trace. The 95% target remains
+open, and fixed 64 exceeded the 100 ms median stream interval budget.

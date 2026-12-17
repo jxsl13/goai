@@ -401,8 +401,16 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     } else if (sixBit) {
                         pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
                     } else {
-                        ushort q = packed[part] & (nibble ? 0xf0f0 : 0x0f0f);
-                        pair = half2(params.x * float2(as_type<uchar2>(q)) - params.y);
+                        ushort q = packed[part];
+                        if (wideSum && (tokenTiles == 2 || tokenTiles == 3)) {
+                            // Keep both nibbles in place and compensate for
+                            // the second byte's position in the scale.
+                            float2 values(q & (nibble ? 0x00f0 : 0x000f), q & (nibble ? 0xf000 : 0x0f00));
+                            pair = half2(params.x * values * float2(1.f, 1.f / 256.f) - params.y);
+                        } else {
+                            q &= nibble ? 0xf0f0 : 0x0f0f;
+                            pair = half2(params.x * float2(as_type<uchar2>(q)) - params.y);
+                        }
                     }
                     simdgroup_half8x8 w;
                     w.thread_elements()[0] = pair.x;
