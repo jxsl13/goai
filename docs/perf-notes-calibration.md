@@ -6926,3 +6926,32 @@ Each GoAI burst at 16 clients included one 29-token completion. All
 other responses reached 48 tokens, including all llama-server responses.
 The engines sampled different text. These fixed-slot results leave the
 automatic stream selection target open.
+
+### Online sampled decode timing (#1928)
+
+At `d9d2f08ec`, online observations stopped at the return from
+`Logits`. That omitted token selection and counted steps even when
+downloading logits subsequently failed. Time ordinary sampled steps
+through emission while keeping the KV count from before decode.
+
+On M2 Pro with Go 1.27.5, use Qwen3.5-2B Q4_K_M with 16 sequences,
+512 positions per sequence and an 8192-token pool. Start sequence i
+at token 130+i with seed 124+i. Use the penalty settings above with
+speculation off. Repeat with a −1 logit bias on token 8 to exercise
+host selection. Run parent, revised, revised, parent. For each path
+discard four warmups and compare the observation to a clock around
+`batchIteration.execute` over 40 steps per process. Token hashes
+matched across builds. Medians in milliseconds follow.
+
+| Selection | Parent observed | Parent elapsed | Revised observed | Revised elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Resident top-k | 24.699 | 25.375 | 25.489 | 25.489 |
+| Host with bias | 24.650 | 34.616 | 34.769 | 34.770 |
+
+Replay the first 32 observations per process into online admission
+with a flat 25 ms initial cost, a 30 tokens/s floor and 1% minimum
+gain. At 15 streams of 31 tokens plus a 31-token prompt, the parent
+admitted the biased sixteenth stream in both runs. The revised
+observations of 35.10 and 34.58 ms held it back in both runs.
+Resident draws passed on both builds. This isolates the speed floor
+with a controlled initial cost. The default profile uses a lower floor.

@@ -659,7 +659,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 			case greedy:
 				next, err = dec.Decode(b.seqs[:rows], b.tokens[:rows])
 			case len(b.prefill) == 0:
-				logits, err = b.decodeLogits(dec, rows)
+				return b.decodeSampled(dec, rows)
 			default:
 				logits, err = dec.Logits(b.seqs[:rows], b.tokens[:rows])
 			}

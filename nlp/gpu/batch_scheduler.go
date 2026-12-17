@@ -57,8 +57,9 @@ type BatchSchedulerConfig struct {
 	// Admit checks the first queued request before reserving a decoder slot.
 	// Returning false leaves the queue in order. A lone request starts immediately.
 	Admit func(AdmissionState) bool
-	// ObserveDecode receives the time for an ordinary decode without prompt
-	// work. It runs on the scheduler goroutine, outside the queue lock.
+	// ObserveDecode receives ordinary decode times including token selection
+	// and excluding prompt work. It runs on the scheduler goroutine outside
+	// the queue lock.
 	ObserveDecode func(DecodeTiming)
 	// Preempt asks the scheduler to return one running sequence to the queue when
 	// no decoder slot is available. The next admission recomputes its cached

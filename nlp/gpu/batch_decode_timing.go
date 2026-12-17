@@ -16,14 +16,23 @@ func (b *batchIteration) decodeOrdinary(dec gpudecode.BatchedLlama, rows int) ([
 	return next, err
 }
 
-func (b *batchIteration) decodeLogits(dec gpudecode.BatchedLlama, rows int) (gpudecode.BatchLogits, error) {
+// decodeSampled includes token selection in the observed step, just as
+// Decode includes the argmax for greedy requests. Capture positions before
+// emit advances them and publish only after the logits were consumed.
+func (b *batchIteration) decodeSampled(dec gpudecode.BatchedLlama, rows int) error {
 	before, started := b.startDecodeTiming(rows)
 	logits, err := dec.Logits(b.seqs[:rows], b.tokens[:rows])
-	if err == nil && !started.IsZero() {
+	if err != nil {
+		return err
+	}
+	if err := b.emit(nil, logits, false); err != nil {
+		return err
+	}
+	if !started.IsZero() {
 		before.Step = max(time.Nanosecond, time.Since(started))
 		b.observeDecode(before)
 	}
-	return logits, err
+	return nil
 }
 
 func (b *batchIteration) startDecodeTiming(rows int) (DecodeTiming, time.Time) {
