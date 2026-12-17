@@ -334,7 +334,7 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 	}
 	requireMetalProfile(t)
 	// Exercise both output grids in one process. Their pipeline keys
-	// must distinguish one four-tile slice from two two-tile slices.
+	// must distinguish compact slices from 16-row slices for the same input.
 	for _, n := range []int{1031, 4097} {
 		t.Run(fmt.Sprintf("outputs=%d", n), func(t *testing.T) {
 			checkMappedPrefillPack(t, n)
@@ -366,7 +366,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			}
 			defer weight.Close()
 			referenceRows := 128
-			if n == 1031 && tc.qt != gguf.Q5_K {
+			if tc.qt != gguf.Q5_K {
 				referenceRows = 512
 			}
 			input := make([]float32, referenceRows*k)
@@ -401,10 +401,14 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 					}
 				}
 				wantPacks := 1
-				if m > 128 {
-					wantPacks = (m + 31) / 32
-				} else if n >= 4096 && m >= 89 && m <= 96 {
-					wantPacks = 3
+				// Above 64 rows, only an even number of tiles can share
+				// one pack across equal slices, up to 128 rows.
+				if m > 128 || m > 64 && (m+7)/8%2 != 0 {
+					limit := 32
+					if n >= 4096 {
+						limit = 64
+					}
+					wantPacks = (m + limit - 1) / limit
 				}
 				if packs != wantPacks {
 					t.Fatalf("%d rows: got %d activation packs, want %d", m, packs, wantPacks)
@@ -423,8 +427,6 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			for i := 0; i < referenceRows; i += 8 {
 				want = append(want, project(input[i*k:(i+8)*k])...)
 			}
-			// Cross both dispatch boundaries, including a partial final
-			// output group and every possible tail of the third tile.
 			check := func(rows int) {
 				t.Helper()
 				for i, v := range project(input[:rows*k]) {
@@ -433,29 +435,19 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 					}
 				}
 			}
-			for rows := 3; rows <= 32; rows++ {
+			// Cover every partial tile and both the shared and split paths.
+			for rows := 3; rows <= 64; rows++ {
 				check(rows)
 			}
 			if tc.qt == gguf.Q5_K {
-				// Exercise every tail of the wider compact projections on
-				// both output grids. Q5_K expands weights above 64 rows.
-				for rows := 33; rows <= 64; rows++ {
-					check(rows)
-				}
-				return
+				return // Q5_K expands weights above 64 rows.
+			}
+			for rows := 65; rows <= 128; rows++ {
+				check(rows)
 			}
 			// Ragged output widths cannot use the row-major MPS path.
-			// Check the old split boundary and the last batch before GEMM.
-			if referenceRows == 512 {
-				for _, rows := range []int{255, 256, 257, 511} {
-					check(rows)
-				}
-			}
-			// Cover every possible tail of the last paired activation tile.
-			for end := 48; end <= 128; end += 16 {
-				for rows := end - 7; rows <= end; rows++ {
-					check(rows)
-				}
+			for _, rows := range []int{129, 159, 191, 224, 255, 256, 257, 511} {
+				check(rows)
 			}
 		})
 	}
@@ -467,7 +459,7 @@ func TestMappedQuantBytePairs(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro")
 	}
-	const k, n = 512, 513
+	const k, n = 512, 4097
 	t.Run("Q4_K", func(t *testing.T) {
 		raw := syntheticQ4K(n, k)
 		// Alternate exact half scales 2^-12 and 2^5 across output rows.
@@ -526,10 +518,7 @@ func TestMappedQuantBytePairs(t *testing.T) {
 
 func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) {
 	t.Helper()
-	rows := 24
-	if qt == gguf.Q5_K {
-		rows = 64
-	}
+	const rows = 64
 	input := make([]float32, rows*k)
 	for i := range rows {
 		band := i / 2 % 8
@@ -578,12 +567,7 @@ func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) 
 	for first := 0; first < rows; first += 8 {
 		check(first, 8)
 	}
-	for _, width := range []int{7, 9, 16, 17, 23, 24} {
+	for _, width := range []int{7, 9, 16, 17, 23, 24, 25, 32, 33, 40, 48, 49, 56, 57, 64} {
 		check(0, width)
-	}
-	if qt == gguf.Q5_K {
-		for _, width := range []int{25, 32, 33, 40, 48, 49, 56, 57, 64} {
-			check(0, width)
-		}
 	}
 }

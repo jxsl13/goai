@@ -8144,12 +8144,12 @@ struct MixedPrefill {
 };
 
 // Each packed lane contains two half values per activation tile.
-static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad, bool compact) {
-    static dispatch_once_t init[4];
-    static id<MTLComputePipelineState> pack[4];
-    unsigned kind = compact ? 3 : __builtin_ctz(tilesPerLoad); // Compact and quad use different layouts.
+static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad) {
+    static dispatch_once_t init[3];
+    static id<MTLComputePipelineState> pack[3];
+    unsigned kind = __builtin_ctz(tilesPerLoad); // 1, 2 or 4 tiles
     dispatch_once(&init[kind], ^{
-        NSString *name = compact ? @"pack_prefill_compact" : tilesPerLoad == 4 ? @"pack_prefill_quad" :
+        NSString *name = tilesPerLoad == 4 ? @"pack_prefill_compact" :
                          tilesPerLoad == 2 ? @"pack_prefill_pair" : @"pack_prefill";
         id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name];
         if (fn) pack[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -8161,8 +8161,8 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
     static dispatch_once_t init[10][16][2];
     static id<MTLComputePipelineState> project[10][16][2];
     int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
-    // The same mapped batch can use either two or four tiles per slice.
-    if (!grouped && sliceTiles == 4) kind = 8 + q6;
+    // Distinguish compact slices from two-tile slices at the same batch width.
+    if (!grouped && sliceTiles >= 4) kind = 8 + q6;
     dispatch_once(&init[kind][tiles - 1][ragged], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
@@ -8182,7 +8182,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
 }
 
 int mtl_prepare_short_mixed_qkv(void) {
-    if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1, false)) return 0;
+    if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1)) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
         if (!short_prefill_project(tiles, false, true, false, 0, false, tiles)) return 0;
     }
@@ -8204,21 +8204,19 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     if (!m2Sources[M2Prefill] || m < 2 || m > 128) return NO;
     const bool ragged = n % 8 != 0;
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
-    // Even tile counts can share one pack across 16- or 32-row slices.
-    // Three 32-row chunks are faster than one 12-tile pack on large matrices.
     const uint16_t tiles = (m + 7) / 8;
-    const bool largeOutput = n >= 4096;
-    const bool pair = wideSum && !mixed && tiles % 2 == 0;
-    const bool wideBatch = pair && tiles >= 6 && !(tiles == 12 && largeOutput);
-    if ((m > 32 && !wideQ4 && !wideBatch) || (mixed && ragged)) return NO;
-    bool q6 = qt == 14;
-    bool grouped = mixed != NULL;
-    // Reuse each unpacked weight across 32 rows when the output grid
-    // supplies enough independent work and every slice is the same size.
-    const bool fourTiles = pair && largeOutput && tiles % 4 == 0;
-    // Pack four input tiles per vector for up to three token tiles.
-    const bool compact = wideSum && !mixed && tiles <= 3;
-    const unsigned tilesPerLoad = fourTiles || compact ? 4 : pair ? 2 : 1;
+    const bool grouped = mixed != NULL;
+    const bool q6 = qt == 14;
+    const bool mapped = wideSum && !grouped;
+    const bool pair = mapped && tiles % 2 == 0;
+    // Up to eight token tiles share a weight load. Longer batches
+    // need two equal slices to use a single activation pack.
+    if (m > 32 && !wideQ4 && !(mapped && (tiles <= 8 || pair))) return NO;
+    if (grouped && ragged) return NO;
+    // With fewer output groups, 16-row slices provide more parallelism
+    // when the token tiles divide evenly.
+    const bool compact = mapped && (tiles <= 3 || !pair || n >= 4096);
+    const unsigned tilesPerLoad = compact ? 4 : pair ? 2 : 1;
     // Longer transformer prompts will also need attention. Start building
     // its library while the first projection compiles.
     if (m >= 32 && k >= 2048 && n >= 2048) {
@@ -8229,12 +8227,11 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
             });
         });
     }
-    id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad, compact);
+    id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad);
     if (!pack) return NO;
     uint16_t sliceTiles = tiles;
-    if (fourTiles) sliceTiles = 4;
-    else if (wideBatch) sliceTiles = 2;
-    else if (!grouped && tiles >= 4) sliceTiles = tiles / 2;
+    if (compact && tiles > 8) sliceTiles = tiles / 2;
+    else if (!compact && !grouped && tiles >= 4) sliceTiles = mapped ? 2 : tiles / 2;
     // Group all 16-token slices for nearby Q4_K outputs in one stripe.
     uint16_t stripe = qt == 12 && sliceTiles == 2 && tiles > 2 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
     id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles);
@@ -8274,7 +8271,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     }
     // On M2 Pro a single SIMD group per threadgroup keeps more
     // independent output tiles in flight for small mapped batches.
-    const bool single = gDeviceIsM2Pro && wideSum && !grouped && (tiles == 2 || tiles == 3 || fourTiles);
+    const bool single = compact && tiles >= 2;
     const NSUInteger outputsPerGroup = single ? 8 : 16;
     NSUInteger groups = ((NSUInteger)n + outputsPerGroup - 1) / outputsPerGroup;
     NSUInteger slices = tiles / sliceTiles;
@@ -8410,7 +8407,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     // Use the compact input layout on the same grids as the shader.
     const bool compact = singleQ5 || (q5 && half && tiles >= 3);
     const unsigned tilesPerLoad = compact ? 4 : 1;
-    id<MTLComputePipelineState> packer = half ? short_prefill_pack(tilesPerLoad, compact) : pack;
+    id<MTLComputePipelineState> packer = half ? short_prefill_pack(tilesPerLoad) : pack;
     if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
@@ -9691,7 +9688,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
     // On M2 Pro, uncached Q4_K and Q6_K projections can stream the
-    // quantized blocks in 32-row slices up to the 512-row GEMM crossover.
+    // quantized blocks in slices up to the 512-row GEMM crossover.
     // Keep the earlier row-major dispatch and batch weight cache intact.
     const int splitLimit = gDeviceIsM2Pro && cacheWeights == MTLProjectionScratch ? 512 : 256;
     if (allowHalf && !ordinaryCache && M >= 2 && M < splitLimit && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
@@ -9701,11 +9698,13 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         // Pack once when all row slices fit the same projection grid.
         if (wideSum && M > 32 && M <= 128 &&
             encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, true)) return 0;
-        // Split other mapped batches into balanced chunks of at most 32 rows.
-        int chunks = (M + 31) / 32;
+        // Round all but the last chunk to whole eight-row tiles.
+        int limit = wideSum && N >= 4096 ? 64 : 32;
+        int chunks = (M + limit - 1) / limit;
         bool encoded = true;
         for (int c = 0, row = 0; c < chunks && encoded; c++) {
             int rows = (M - row) / (chunks - c);
+            if (limit == 64 && c + 1 < chunks) rows = (rows + 7) & ~7;
             encoded = encode_short_prefill_at(rec, xb, (NSUInteger)row * K * sizeof(float), wb, weightOffset,
                                               ob, (NSUInteger)row * N * sizeof(float), rows, K, N, qtype, NULL, wideSum);
             row += rows;

@@ -5386,3 +5386,88 @@ All requests completed at the expected lengths. Revised automatic
 and fixed 64 matched 63 and 57 of the 64 parent texts respectively.
 Automatic serving retained 90.4% of fixed throughput in this run.
 The wider projection gains do not resolve the 95% admission target.
+
+### Sharing Q4_K and Q6_K weights through eight tiles on M2 Pro (#1928)
+
+Compared with `41c2623a8`, the compact Metal path now uses up to
+eight token tiles per weight load. Projections with at least 4,096
+outputs can share up to 64 rows. At 65–128 rows an even tile count
+allows two equal slices to use one packed activation buffer. Other
+longer batches split on eight-row boundaries. Narrow outputs retain
+16-row slices for even tile counts above three. This avoids the
+slowdowns observed with one large slice on small matrices.
+
+Use the preceding Qwen3.5-9B Q4_K_M checkpoint and decode protocol
+on the 19-core M2 Pro with Go 1.27.5. Run parent, revised, revised,
+parent, parent and revised. Median aggregate decode rates exclude
+prompt processing. All final logits were finite. Generated token IDs
+and final float32 logits matched across all six processes at every
+width. A separate 4,096-square projection sweep matched the parent
+bit for bit on all 317 widths and formats from the preceding section.
+
+| Streams | Parent tokens/s | Revised tokens/s | Change |
+| ---: | ---: | ---: | ---: |
+| 16 | 222.28 | 222.63 | +0.16% |
+| 32 | 250.53 | 258.10 | +3.03% |
+| 40 | 219.71 | 261.18 | +18.87% |
+| 48 | 226.15 | 266.71 | +17.94% |
+| 56 | 230.63 | 270.31 | +17.20% |
+| 64 | 251.15 | 267.06 | +6.34% |
+
+Repeat the preceding one-output HTTP comparison, replacing the
+comparator with macOS arm64 [llama-server b13409](https://github.com/ggml-org/llama.cpp/releases/tag/b13409)
+(`e2dd959de`). The table gives median milliseconds. Both revised
+processes matched all 48 parent responses including warmup. The
+comparator matched 46.
+
+| Input tokens | Parent | Revised | llama-server |
+| ---: | ---: | ---: | ---: |
+| 33 | 131.44 | 128.46 | 210.08 |
+| 40 | 173.41 | 149.23 | 304.12 |
+| 48 | 192.72 | 168.45 | 304.93 |
+| 49 | 193.15 | 168.76 | 305.98 |
+| 50 | 199.55 | 187.55 | 305.84 |
+| 56 | 218.17 | 188.10 | 306.62 |
+| 57 | 218.26 | 188.50 | 308.57 |
+| 64 | 220.24 | 206.46 | 310.97 |
+
+With 9–16 decoding rows, the mapped dense Qwen3.5 path now allows
+a combined projection of up to 48 rows. Compare separate and combined
+steps at (decode, prompt) widths (9, 32), (10, 31), (12, 31), (15, 26),
+(15, 31) and (16, 32). Use 256 prior tokens per decode slot and
+512 or 7,168 prior tokens for the prompt. After one warmup, alternate
+order and compare five-sample medians. Separate time divided by
+combined time ranged from 1.069 to 1.103. In a separate quality test,
+all 640 greedy choices matched over four mixed steps and four subsequent
+teacher-forced steps. Maximum relative L2 logit error was 0.00153.
+
+For serving, use Transformers 5.27.1, seed 1867, 32 arrivals/s, a
+256-row microbatch, 22,528 shared context tokens, 9,216 per slot
+and a 2 GiB fit target. Use greedy sampling, automatic speculation,
+thinking disabled and a four-output warmup. The mixed trace has
+62 jobs of 128 input and 256 output tokens and two of 8,192 input
+and 32 output tokens. The short trace has 64 jobs of 128 input and
+256 output tokens. Every request finished at the expected length.
+
+| Mixed, 16 clients, in run order | Tokens/s | Median stream ITL (ms) | p99 ITL (ms) | Parent texts matched |
+| --- | ---: | ---: | ---: | ---: |
+| Revised projections only | 143.64 | 73.07 | 190.35 | 63 |
+| Revised with wider mixed steps | 148.78 | 73.15 | 177.23 | 57 |
+| Parent | 142.56 | 73.04 | 192.73 | 64 |
+| Revised with wider mixed steps, cached | 148.89 | 73.02 | 177.51 | 58 |
+
+All four automatic runs chose 16 slots and reused 14,547 tokens.
+Fresh revised calibration took 18.59 s. Combining steps changes
+batch shapes and can change generated text despite the controlled
+greedy matches above.
+
+| Short, 64 clients | Tokens/s | Median stream ITL (ms) | Parent texts matched |
+| --- | ---: | ---: | ---: |
+| Parent automatic, cached | 205.41 | 73.03 | 64 |
+| Revised automatic, cached | 205.90 | 73.03 | 63 |
+| Revised fixed 64 | 246.58 | 236.11 | 59 |
+
+The revised automatic plan retained 83.5% of fixed 64 throughput.
+The wider kernels raised fixed throughput more than automatic
+throughput. The 95% target remains open, and fixed 64 exceeded
+the balanced 100 ms limit.
