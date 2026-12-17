@@ -704,9 +704,13 @@ prioritizes the end of the prompt. This can improve reuse for earlier
 branches at the cost of replaying more rows for some late branches.
 When only one request is running with paged KV, GoAI can also save a
 checkpoint where its prompt diverges from the next queued prompt.
-This requires prompt caching on both requests, matching adapters,
-at least one page of shared work left to process and room for two
-checkpoints. Admission order stays the same.
+Both requests must allow prompt caching and use matching adapters.
+GoAI saves a new branch at least one page ahead or retains a branch
+already reached at the current position. Later periodic snapshots
+leave room for the branch and final prompt state. This requires at
+least two checkpoints and can displace an older private prompt.
+A partial page can reuse idle storage outside the matched prefix
+when no free page remains. Admission order stays the same.
 
 With paged KV, an idle slot can retain a skipped page boundary in its
 existing recurrent state. An older continuation without a private

@@ -4917,3 +4917,63 @@ remains open. Fresh calibration took 18.51 seconds. The arm64
 build (`1d6ca271c`) used unified KV and flash attention. Median reused
 tokens were 108 for GoAI and zero for llama-server. The comparison
 includes differences in cache hits and generated text.
+
+### Keeping queued branches under checkpoint pressure (#1928)
+
+Compared with `802a49612`, later periodic snapshots leave room for a
+queued branch under both the per-slot limit and the 256 MiB budget.
+A follower that reaches the same branch can retain it for the next
+request. The allocator reuses invalidated private state and prefers
+a shared checkpoint over an older private prompt at the slot limit.
+
+A partial-page branch also needs a KV page to copy. In the 4,097-token
+trace, the pool reached zero free pages with 255 idle pages. The copy
+can now recycle an idle page outside the matched chain that has no
+recurrent snapshot of its own. This can cost a future cache hit.
+If no such page exists, the request can still replay the prompt.
+
+On M2 Pro use Go 1.27.5 and Qwen3.5-9B Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use one slot and 12,288 context tokens, with GoAI calibration and
+speculation off. Enable prompt caching and request four greedy outputs
+with EOS ignored through `/v1/completions`. Compare against arm64
+[llama-server b13398](https://github.com/ggml-org/llama.cpp/releases/tag/b13398)
+(`4e3b93a46`) with unified KV. Warm up with 12 copies of token 111.
+
+Use separate processes for 1,025-token prompts with two checkpoints
+and 4,097-token prompts with each server's default checkpoint limit.
+For each process run shared lengths n = 768 then 780. Submit three
+requests 75 ms apart. For request i starting at zero, concatenate n IDs
+`1000 + (17*j + 301*n) % 8192`, then IDs `12000 + (19*j + 37*i) % 3000`
+until one token remains, then ID 3000. Restart j at zero for each segment.
+Report the third request's HTTP latency including queueing, in seconds.
+
+With both microbatch limits set to 256, average two parent processes
+and use one process each for the final build and llama-server.
+
+| Prompt | Shared | Parent | Revised | llama-server |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,025 | 768 | 11.79 | 6.11 | 5.40 |
+| 1,025 | 780 | 11.59 | 5.73 | 5.40 |
+| 4,097 | 768 | 47.53 | 41.83 | 41.17 |
+| 4,097 | 780 | 47.32 | 41.47 | 41.18 |
+
+Both followers reused the complete shared prefix in all four revised
+cases. The parent reused zero tokens. llama-server reused 765 tokens
+on the shorter prompts and zero on the longer ones. All 12 revised
+and 12 comparator texts matched the parent.
+
+Repeat once per build without a microbatch override. GoAI selected
+512 prefill rows. The table shows third-request latency in seconds.
+
+| Prompt | Shared | Parent | Revised | llama-server |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,025 | 768 | 10.13 | 5.61 | 6.97 |
+| 1,025 | 780 | 10.28 | 5.40 | 6.97 |
+| 4,097 | 768 | 38.05 | 33.63 | 40.55 |
+| 4,097 | 780 | 38.20 | 33.38 | 40.61 |
+
+GoAI retained the same hit lengths as above. llama-server reused 509
+tokens on the shorter prompts and zero on the longer ones. All texts
+matched the parent. The relative performance depends on microbatch
+size and reuse. This one-slot trace does not measure adaptive throughput.

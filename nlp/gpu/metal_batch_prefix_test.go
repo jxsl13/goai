@@ -1370,7 +1370,7 @@ func TestMetalIdleCheckpoint(t *testing.T) {
 			if tc.evict || tc.trim {
 				leader.Release()
 				if tc.evict {
-					page := b.evictIdlePage()
+					page := b.evictIdlePage(p.idle.Front())
 					p.free = append(p.free, page)
 				} else {
 					b.trimPromptCache(2 * p.layout.pageBytes)
@@ -1601,6 +1601,141 @@ func TestMetalQueuedRecurrentPrefix(t *testing.T) {
 			}
 			if got := second.CachedPromptTokens(); got != tc.want {
 				t.Fatalf("queued request reused %d tokens, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMetalQueuedCheckpointBudget(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const ctxSize = 640
+	raw := batchPrefixFixture(t, "qwen35", ctxSize)
+	for _, tc := range []struct {
+		name               string
+		shared, end, limit int
+		extend             bool
+	}{
+		{"reuse discarded private state", 96, 128, 2, false},
+		{"extend private state", 108, 128, 2, true},
+		{"leave room before partial end", 76, 159, 2, false},
+		{"early full page", 96, 512, 32, false},
+		{"early partial page", 108, 512, 32, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := NewBatchedMetalFromGGUF(raw, 1, ctxSize, WithMetalKVPoolTokens(3*ctxSize))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := d.(*batchedMetalDecoder)
+			size := b.model.qwen35StateFloats() * 4
+			reserved := metalPrefixCheckpointBytes - 5*size
+			b.checkpointBytes = reserved
+			s, err := newBatchScheduler(&fiveCheckpointDecoder{b}, BatchSchedulerConfig{
+				ReusePrompt: true, CheckpointInterval: 64, MaxCheckpoints: tc.limit, PrefillBatch: 48,
+			})
+			if err != nil {
+				d.Close()
+				t.Fatal(err)
+			}
+			var streams []*BatchStream
+			// The warmup leaves a private snapshot in the slot.
+			for _, end := range []int{11, tc.end, tc.end, tc.end} {
+				ids := make([]int, end+1)
+				for i := range ids {
+					ids[i] = 1 + i%29
+				}
+				if end != 11 {
+					ids[tc.shared] += len(streams)
+				} else if !tc.extend {
+					ids[0]++
+				}
+				stream, err := s.Submit(t.Context(), BatchRequest{Prompt: ids, MaxNew: 1})
+				if err != nil {
+					d.Close()
+					t.Fatal(err)
+				}
+				streams = append(streams, stream)
+			}
+			go s.run()
+			defer s.Close()
+			for i, stream := range streams {
+				if _, err := stream.Next(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(t.Context()); err != io.EOF {
+					t.Fatalf("end of stream: %v", err)
+				}
+				if got := stream.CachedPromptTokens(); i >= 2 && got != tc.shared {
+					t.Errorf("request %d reused %d tokens, want %d", i, got, tc.shared)
+				}
+			}
+			b.mu.Lock()
+			used := b.checkpointBytes - reserved
+			b.mu.Unlock()
+			if used > min(5, tc.limit)*size {
+				t.Errorf("retained %d snapshots above limit", used/size)
+			}
+		})
+	}
+}
+
+func TestMetalBranchReusesIdlePage(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const end = metalKVPageTokens + 8
+	raw := batchPrefixFixture(t, "qwen35", 96)
+	for _, q8 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("q8=%t", q8), func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(4 * metalKVPageTokens)}
+			if q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 96, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			p := b.paged
+			ids := make([]int, end+1)
+			input := make([]int32, end)
+			for i := range input {
+				ids[i] = 1 + i%29
+				input[i] = int32(ids[i])
+			}
+			leader := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			defer leader.Release()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input}); err != nil {
+				t.Fatal(err)
+			}
+			// Fill the remaining two pages with an unrelated idle prefix.
+			other := b.NewSequence().(*metalBatchSequence)
+			for range 2 {
+				p.appendPage(other.slot, b.takePagedPage())
+			}
+			p.publishPrefix(other, make([]int, 2*metalKVPageTokens))
+			other.Release()
+			if len(p.free) != 0 || p.idle.Len() != 2 {
+				t.Fatal("expected a full pool with two idle pages")
+			}
+			leader.rememberBlockPrefix(ids[:end])
+			want := readPagedLogits(t, b, leader, 11)
+			if p.states.Len() != 1 || len(p.free) != 0 {
+				t.Fatal("failed to save a partial branch in an idle page")
+			}
+			next := b.NewSequenceForPrompt(ids)
+			defer next.Release()
+			if next.Len() != end || !slices.Equal(readPagedLogits(t, b, next, 11), want) {
+				t.Fatal("idle page restore changed the continuation")
+			}
+			if p.states.Len() != 1 || p.idle.Len() != 1 || len(p.free) != 0 {
+				t.Fatal("expected only the branch to remain idle")
+			}
+			if _, ok := b.copyBranchPage(p.idle.Front().Value.(*metalCachedPage).page); ok || p.states.Len() != 1 {
+				t.Fatal("recycled the saved branch itself")
 			}
 		})
 	}

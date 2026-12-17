@@ -165,18 +165,39 @@ func (b *batchedMetalDecoder) takePagedPage() uint32 {
 		p.free = p.free[:n-1]
 		return id
 	}
-	return b.evictIdlePage()
+	return b.evictIdlePage(p.idle.Front())
 }
 
-func (b *batchedMetalDecoder) evictIdlePage() uint32 {
+func (b *batchedMetalDecoder) evictIdlePage(e *list.Element) uint32 {
 	p := b.paged
-	entry := p.idle.Front().Value.(*metalCachedPage)
+	entry := e.Value.(*metalCachedPage)
 	b.spillPage(entry, false)
 	p.idle.Remove(entry.idle)
 	delete(p.byHash, entry.key)
 	p.pageCache[entry.page] = nil
 	b.releasePrefixState(p.takeCheckpoint(entry))
 	return entry.page
+}
+
+// copyBranchPage may recycle an idle page when the pool has no spare.
+// Keep the chain just walked by matchPrefix and all recurrent snapshots
+// intact. The source is either live or a cached branch with a snapshot.
+func (b *batchedMetalDecoder) copyBranchPage(src uint32) (uint32, bool) {
+	p := b.paged
+	if len(p.free) == 0 && p.idle.Len() > 0 {
+		keep := p.seenPages()
+		for _, id := range p.matched {
+			keep[id] = true
+		}
+		for e := p.idle.Front(); e != nil; e = e.Next() {
+			entry := e.Value.(*metalCachedPage)
+			if !keep[entry.page] && entry.state.b == nil {
+				p.free = append(p.free, b.evictIdlePage(e))
+				break
+			}
+		}
+	}
+	return b.copyPagedKV(src)
 }
 
 // A prompt fork can end between full pages. Keep an evictable copy of
@@ -192,7 +213,11 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		key := metalPrefixHash(parent.key, tokens[len(tokens)-rows:])
 		entry = p.byHash[key]
 		if entry == nil {
-			page, ok := b.copyPagedKV(p.pages[seq.slot][len(tokens)/metalKVPageTokens])
+			if len(p.free) == 0 && p.idle.Len() > 0 {
+				// A duplicate prompt may use different physical pages.
+				p.matchPrefix(tokens, true, seq.loraKey())
+			}
+			page, ok := b.copyBranchPage(p.pages[seq.slot][len(tokens)/metalKVPageTokens])
 			if !ok {
 				return
 			}
@@ -204,6 +229,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		parent.branchRows |= 1 << rows
 	}
 	if entry.state.b != nil {
+		p.states.MoveToBack(entry.checkpoint)
 		return
 	}
 	state := seq.promptState()
