@@ -50,8 +50,8 @@ import (
 //
 // Exactly one of the two operator sets is populated per block; [QuantDeepSeekV2.Forward]
 // and [QuantDeepSeekV2.DecodeStep] dispatch on it, and within EACH form the
-// batched Forward and the per-token DecodeStep run one identical kernel sequence
-// per row, so decode logits match Forward bit for bit. Across the two forms the
+// batched Forward and the per-token DecodeStep use the same projections and
+// expert reduction order. Across the two forms the
 // math is algebraically identical but reassociated (the absorption identity), so
 // split-vs-legacy parity is a tolerance gate, not a byte gate.
 //
@@ -67,6 +67,7 @@ type QuantDeepSeekV2 struct {
 	Out    *nn.QuantLinear         // LM head (In=dim, Out=vocab); untied output.weight or tied token_embd bytes
 
 	mappedEmbedding *gguf.QuantTensor
+	boundedExperts  map[*QuantDeepSeekMoE]func() bool // lazily checks frozen GGUF expert banks
 }
 
 // QuantDeepSeekV2Block is one MLA + FFN block with quantized projections. The
@@ -102,18 +103,16 @@ type QuantDeepSeekV2Block struct {
 //	y = Σ_{i∈topk} softmax(x·Router)_i · Scale · Expert_i(x)  +  Shared(x)
 //
 // — raw softmax scores of the selected experts times routed_scaling_factor, NO
-// per-token renormalization. Forward mirrors the float twin's exact kernel
-// sequence: every routed expert is evaluated DENSELY with weight 0 where a token
-// did not select it (numerically identical to sparse dispatch), which keeps the
-// batched Forward and the single-row DecodeStep on ONE kernel sequence per row —
-// the bit-exactness anchor. The sparse used-expert-union trade lives in
-// [QuantMoE]; this twin buys the exact anchor instead, like [QuantJambaMoE].
+// per-token renormalization. Forward evaluates every expert and serves as
+// the dense numerical reference. Single-row CPU decode can omit zero-weight
+// experts when their unweighted activations are known to be finite.
 type QuantDeepSeekMoE struct {
 	Router  *tensor.Tensor    // [dim, E] f32 gate projection — never quantized
 	Experts []*nn.QuantSwiGLU // E quantized routed SwiGLU experts
 	Shared  *nn.QuantSwiGLU   // fused shared expert (width NSharedExperts·MoEHidden)
 	TopK    int               // routed experts per token
 	Scale   float64           // routed_scaling_factor on the selected raw scores (1.0 default)
+
 }
 
 // Forward computes the DeepSeekMoE mixture for x [T, dim]: softmax over ALL E
@@ -121,6 +120,10 @@ type QuantDeepSeekMoE struct {
 // V2's gating), every expert evaluated densely, then the shared expert added
 // unconditionally — [DeepSeekV2.moeFFN] with quantized experts. Inference-only.
 func (m *QuantDeepSeekMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	return m.forward(ctx, x, false)
+}
+
+func (m *QuantDeepSeekMoE) forward(ctx *backend.Context, x *tensor.Tensor, activeOnly bool) (*tensor.Tensor, error) {
 	logits, err := exec1(ctx, backend.OpMatMul, nil, x, m.Router) // [T, E] f32 gate logits
 	if err != nil {
 		return nil, err
@@ -142,11 +145,14 @@ func (m *QuantDeepSeekMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*ten
 		}
 	}
 
-	// Routed mixture, evaluated densely over all E experts — the float twin's
-	// kernel sequence, shared by the batched and single-row paths.
+	// Decode can skip the zero-weight terms for its single token. Sum the
+	// surviving terms in expert order to retain the dense reduction order.
 	var y *tensor.Tensor
-	//perfscan:ignore PS3026 deliberate dense-eval bit-exact anchor; sparse trade is QuantMoE
+	//perfscan:ignore PS3026 the dense reference evaluates every expert; sparse decode keeps expert order
 	for i := range e {
+		if activeOnly && weight.AtF64(0, i) == 0 {
+			continue
+		}
 		out, err := m.Experts[i].Forward(ctx, x) // [T, dim]
 		if err != nil {
 			return nil, err
@@ -173,7 +179,45 @@ func (m *QuantDeepSeekMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*ten
 	if err != nil {
 		return nil, err
 	}
-	return exec1(ctx, backend.OpAdd, nil, y, sh)
+	if activeOnly && y == nil {
+		return m.Forward(ctx, x)
+	}
+	out, err := exec1(ctx, backend.OpAdd, nil, y, sh)
+	if err == nil && activeOnly {
+		// Preserve the sign of a zero result and dense NaN propagation
+		// for exceptional routing weights or shared-expert outputs.
+		for _, v := range out.Storage().F32()[out.Offset():][:out.Numel()] {
+			bits := math.Float32bits(v) & 0x7fffffff
+			if bits == 0 || bits >= 0x7f800000 {
+				return m.Forward(ctx, x)
+			}
+		}
+	}
+	return out, err
+}
+
+// The GGUF bank check bounds each input/output width at 16384 and each
+// decoded coefficient below 65536. For inputs up to 4096 the intermediate
+// gate/up dot products, SwiGLU product, and down dot product are all finite
+// in float32 (the last is bounded by 2^114). A zero-weight expert therefore
+// contributes only a signed zero. Unknown formats and extreme inputs retain
+// the dense path, including its propagation of NaNs.
+func (m *QuantDeepSeekV2) canSkipInactive(ctx *backend.Context, moe *QuantDeepSeekMoE, x *tensor.Tensor) bool {
+	verify := m.boundedExperts[moe]
+	if ctx == nil || ctx.Recorder != nil || ctx.HasOpBackendOverrides() || verify == nil || moe.TopK < 1 || moe.TopK >= len(moe.Experts) ||
+		x.Ndim() != 2 || x.Shape()[0] != 1 || x.Dtype() != tensor.F32 || !x.IsContiguous() {
+		return false
+	}
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok || ctx.Backend != cpu {
+		return false
+	}
+	for _, v := range x.Storage().F32()[x.Offset():][:x.Numel()] {
+		if !(v >= -4096 && v <= 4096) {
+			return false
+		}
+	}
+	return verify()
 }
 
 // Close frees any device-resident weight buffers held by the routed and shared
@@ -574,7 +618,7 @@ func (m *QuantDeepSeekV2) DecodeStep(ctx *backend.Context, cache *QuantDeepSeekV
 		}
 		var ff *tensor.Tensor
 		if b.MoE != nil {
-			ff, err = b.MoE.Forward(ctx, xf)
+			ff, err = b.MoE.forward(ctx, xf, m.canSkipInactive(ctx, b.MoE, xf))
 		} else {
 			ff, err = b.Dense.Forward(ctx, xf)
 		}

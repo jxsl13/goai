@@ -1,7 +1,9 @@
 package nlp
 
 import (
+	"encoding/binary"
 	"fmt"
+	"sync"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nn"
@@ -156,6 +158,9 @@ func quantDeepSeekV2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantT
 	}
 	cfg.Vocab = tok.Shape[0]
 	q := &QuantDeepSeekV2{Config: cfg}
+	if borrowed && cfg.NRoutedExperts > 0 && cfg.Dim <= 16384 && cfg.MoEHidden <= 16384 {
+		q.boundedExperts = make(map[*QuantDeepSeekMoE]func() bool)
+	}
 	if borrowed && tok.GatherRowsF32(nil, nil) == nil {
 		q.mappedEmbedding = &tok
 	} else {
@@ -218,6 +223,21 @@ func quantDeepSeekV2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantT
 			qb.Dense = d
 		} else if qb.MoE, err = quantDeepSeekV2MoEFromGGUF(tensors, p, cfg, borrowed); err != nil {
 			return nil, err
+		} else if q.boundedExperts != nil {
+			// DeepSeek's mapped expert banks remain frozen until Close.
+			// Only the eager CPU decoder needs to inspect their scales.
+			var banks [3]gguf.QuantTensor
+			for i, name := range expertWeightNames {
+				banks[i] = tensors[p+name]
+			}
+			q.boundedExperts[qb.MoE] = sync.OnceValue(func() bool {
+				for _, bank := range banks {
+					if !boundedDeepSeekBank(bank) {
+						return false
+					}
+				}
+				return true
+			})
 		}
 		q.Blocks = append(q.Blocks, qb)
 	}
@@ -367,6 +387,32 @@ func quantDeepSeekV2MoEFromGGUF(tensors map[string]gguf.QuantTensor, p string, c
 	}
 	moe.Shared = sh
 	return moe, nil
+}
+
+// These GGUF layouts have one or two binary16 scales followed by integer
+// codes. With |scale| <= 64 the largest reconstructed coefficient, Q4_K's
+// 64 * (63 * 15 + 63), fits below 65536. The caller has validated alignment
+// and length with loadFusedExperts.
+func boundedDeepSeekBank(bank gguf.QuantTensor) bool {
+	var block, scales int
+	switch gguf.QuantType(bank.GGType) {
+	case gguf.Q4_K:
+		block, scales = 144, 2
+	case gguf.Q5_0:
+		block, scales = 22, 1
+	case gguf.Q8_0:
+		block, scales = 34, 1
+	default:
+		return false
+	}
+	for data := bank.Data; len(data) >= block; data = data[block:] {
+		for i := range scales {
+			if binary.LittleEndian.Uint16(data[2*i:])&0x7fff > 0x5400 { // |d| > 64, Inf or NaN
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // deepseekV2DeinterleavePerm builds [deinterleaveRoPE]'s row permutation as an

@@ -1346,3 +1346,24 @@ baseline on both models. In four 300 ms runs of
 `BenchmarkQwen35AttentionGate`, the 256-element gate median fell from
 1,618 to 461 ns without allocations. This isolated speedup does not
 apply to the whole decoder.
+
+## DeepSeek-V2-Lite single-sequence CPU generation on M2 Pro
+
+DeepSeek-V2-Lite-Chat Q4_K_M selects six of 64 routed experts per token. On the eager CPU decoder, skipping the zero-weight expert terms reduced the median time for a fresh prompt and 24 generated tokens from 40.67 s to 5.41 s. Measurements used Go 1.27.5, CGO disabled, eight Go workers, 32 GB of unified memory and a 12-core M2 Pro. The checkpoint was the 10,364,416,320-byte [second-state GGUF](https://huggingface.co/second-state/DeepSeek-V2-Lite-Chat-GGUF/blob/fbba16c9ee1ba016b0ab083938acb7be061f970f/DeepSeek-V2-Lite-Chat-Q4_K_M.gguf), SHA-256 `30b4fb4ab1fbe1c6a827303ea898296c9faf8f54d6cdf8b9fbdda7a7ebfb292a`.
+
+Each column is a fresh process in execution order. Each request started at position zero. The first generation and tokenizer setup appear separately in the last row. Timings include CPU inference, greedy choice and hashing each full vocabulary of logits.
+
+| Wall time per call | Dense | Sparse | Sparse | Dense |
+| --- | ---: | ---: | ---: | ---: |
+| What is the capital of France? (7 prompt tokens) | 37.03 s | 6.93 s | 5.35 s | 34.85 s |
+| Write a simple Go function. (6 prompt tokens) | 44.31 s | 5.48 s | 4.40 s | 51.06 s |
+| One-token warmup plus tokenizer setup | 7.24 s | 2.19 s | 1.27 s | 2.20 s |
+
+For each prompt, all 24 output token IDs and all 24 complete float32 vocabulary digests agreed across the four runs. All 64 router scores enter softmax, and selected experts retain their original accumulation order. The first eligible decode checks the frozen GGUF bank scales. Inactive experts with nonfinite scales, extreme inputs, operator overrides and recording contexts use the dense reference. The measured decoder operates on CPU and has independent state per call.
+
+To reproduce, build the same [driver](../testdata/quant_cpu_decode/deepseek.go) in each checkout. The baseline was `a96fd24a9`. Set `DRIVER` to the absolute path of the driver, including when building the baseline.
+
+```sh
+CGO_ENABLED=0 go build -o /tmp/deepseek-compare "$DRIVER"
+GOMAXPROCS=8 /tmp/deepseek-compare "$MODEL"
+```
