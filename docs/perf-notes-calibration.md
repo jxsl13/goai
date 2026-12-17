@@ -4729,3 +4729,63 @@ newest short prompt, using a fresh process for each case. Evicting
 by age alone dropped the oldest hit from 257 tokens to zero and
 increased latency from 62 to 863 ms. Requiring shared pages preserved
 both 257-token hits at about 62 ms. All ten responses matched the parent.
+
+### Parallel greedy token selection on Apple Silicon (#1928)
+
+Compared with `02f01f1bb`, the Metal bridge scans independent rows of
+shared logits on up to eight dispatch workers when at least two rows
+contain at least 262,144 scores in total. After the NEON maximum reduction,
+the search checks 16 scores per iteration and resolves ties in the
+first matching block. The dispatch completes before Go reads the results.
+
+On M2 Pro with Go 1.27.5, run `BenchmarkMetalResidentArgmaxRows` in
+three process pairs, reversing order in the middle pair. Median times
+in microseconds per batch at 248,320 scores per row follow. Both
+versions reported zero Go allocations per call.
+
+| Rows | Parent µs | Revised µs |
+| ---: | ---: | ---: |
+| 1 | 35.66 | 30.12 |
+| 2 | 66.79 | 37.52 |
+| 4 | 133.02 | 46.40 |
+| 8 | 274.68 | 69.24 |
+| 16 | 602.56 | 114.59 |
+| 64 | 2,065.74 | 571.73 |
+
+Repeat the 64-client short trace from the 17–24 stream experiment
+with the same Qwen3.5-9B Q4_K_M, Transformers 5.27.1, seed 1867,
+32 arrivals/s, 22,528 shared context tokens, 9,216 per slot and a
+256-row GoAI microbatch. All requests consumed 128 tokens and emitted
+256. Both automatic plans selected 16 slots. Text matches compare
+each run to the parent at the same width, with the fresh automatic
+run as the reference for llama-server.
+
+| Server in run order | Output tokens/s | Median per-stream ITL (ms) | Matches |
+| --- | ---: | ---: | ---: |
+| Parent auto, fresh | 203.58 | 73.43 | 64 |
+| Parent fixed 64 | 219.10 | 264.78 | 64 |
+| Parent auto, cached | 204.26 | 73.43 | 64 |
+| llama-server b13393 | 102.12 | 126.68 | 12 |
+| Revised auto, fresh | 204.28 | 73.34 | 64 |
+| Revised fixed 64 | 220.00 | 263.81 | 64 |
+| Revised auto, cached | 204.60 | 73.26 | 64 |
+
+Mean automatic throughput rose from 203.92 to 204.44 tokens/s in
+these two passes. The revised mean reached 92.93% of fixed 64, below
+the 95% target. Fixed 64 exceeded the balanced 100 ms limit. The
+[llama-server b13393](https://github.com/ggml-org/llama.cpp/releases/tag/b13393)
+arm64 build (`e3ddd015d`) used 16 slots, unified KV and flash attention.
+Its median cached prompt length was zero versus 108 tokens for GoAI.
+The HTTP measurements include differences in caching and output text.
+An earlier parallel-only trial differed on one automatic response.
+The final fresh and cached runs both matched all 64 parent responses.
+
+For a fixed-batch check on Qwen3.5-9B Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`),
+use 64 slots, 512 context tokens per slot and 8,192 shared KV tokens.
+Start each stream with a distinct 32-token prompt. Hash all 40 greedy
+steps and the final float32 logits.
+Hashes matched at 1, 2, 4, 8, 16, 17, 24 and 64 active streams.
+A separate diagnostic replay checked every row against the parent
+selector on the same logits. All 16,388 choices including warmup
+matched, with 16,377 on the parallel path.
