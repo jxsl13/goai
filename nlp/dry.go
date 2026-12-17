@@ -77,7 +77,10 @@ func (s *Sampler) applyDRY(logits []float64, history []int) {
 	defer dryMatchPool.Put(scratch)
 	*scratch = slices.Grow((*scratch)[:0], limit)[:limit]
 	z := *scratch
-	penalties := map[int]float64{}
+	// Only the strongest match for each candidate affects its logit.
+	// Keep its length so a long loop needs just one power per token ID.
+	best := map[int]int{}
+	increasing := base > 1
 	left, right := 0, 0
 	for j := 1; j <= n-allowed; j++ {
 		// [left, right) is the rightmost match of the reversed prefix.
@@ -103,12 +106,16 @@ func (s *Sampler) applyDRY(logits []float64, history []int) {
 		if uint(id) >= uint(len(logits)) || breaker[id] {
 			continue
 		}
-		p := s.DRYMultiplier * math.Pow(base, float64(k-allowed))
-		if p > penalties[id] {
-			penalties[id] = p
+		prev := best[id]
+		if prev == 0 || increasing && k > prev || !increasing && k < prev {
+			best[id] = k
 		}
 	}
-	for id, p := range penalties {
-		logits[id] -= p
+	for id, k := range best {
+		// Round the penalty before subtraction, including on FMA targets.
+		p := float64(s.DRYMultiplier * math.Pow(base, float64(k-allowed)))
+		if p > 0 {
+			logits[id] -= p
+		}
 	}
 }

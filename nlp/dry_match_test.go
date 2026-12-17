@@ -112,3 +112,24 @@ func TestDRYRangeAndThresholdExtremes(t *testing.T) {
 		}
 	}
 }
+
+func TestDRYStrongestMatchPerToken(t *testing.T) {
+	// Candidate 3 follows both a two-token and a longer repeated suffix.
+	// Bases below one reverse the ranking, and a NaN base still has x^0 = 1.
+	for _, history := range [][]int{
+		{1, 2, 3, 4, 1, 2, 3, 4, 1, 2},
+		{4, 1, 2, 3, 1, 2, 3, 4, 1, 2},
+		{2, 2, 2, 2, 2, 2, 2, 2},
+	} {
+		for _, base := range []float64{0.25, 1, 1.75, math.MaxFloat64, math.Inf(1), math.NaN()} {
+			s := Sampler{DRYMultiplier: 0.8, DRYAllowedLen: 2, DRYBase: base}
+			got := []float64{0, 1, 2, 3, 4}
+			want := slices.Clone(got)
+			s.applyDRY(got, history)
+			drySuffixOracle(&s, want, history)
+			if !slices.Equal(got, want) {
+				t.Fatalf("base %v, history %v: got %v, want %v", base, history, got, want)
+			}
+		}
+	}
+}
