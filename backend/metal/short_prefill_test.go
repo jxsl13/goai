@@ -406,7 +406,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				// one pack across equal slices, up to 128 rows.
 				if m > 128 || m > 64 && (m+7)/8%2 != 0 {
 					limit := 32
-					if n >= 4096 {
+					if n >= 4096 || m <= 128 {
 						limit = 64
 					}
 					wantPacks = (m + limit - 1) / limit

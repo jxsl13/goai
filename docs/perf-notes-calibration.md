@@ -6622,3 +6622,55 @@ timed responses matched. The revised server wins at the smaller
 explicit sizes. The default comparison still favors llama-server.
 GoAI reserves one of the 48 verification rows for the sampled token,
 so it can verify at most 47 guesses at once.
+
+### Narrow key and value projections at 65–127 prompt rows (#1928)
+
+Compared with `943aa6ad1`, M2 Pro Q4_K and Q6_K projections with
+128–511 outputs and at least 2048 inputs use the direct matrix kernel
+when the batch permits half operands. Previously they fell back to
+one thread per output after 64 rows. Across the same 65–127 row range,
+an odd number of eight-row tiles now needs only two packs, including
+for wider projections. Full-precision requests retain their old path.
+
+On the 19-core M2 Pro with Go 1.27.5, use four slots, 2048 positions
+per sequence, 8192 shared KV tokens and no expanded weight cache.
+Start fresh sequences with input IDs 1 + (53j % 2048), starting at
+j = 0. Time prefill of all but the final ID and one greedy decode.
+Run parent, revised, revised, parent. For 114 input tokens the mean
+of two five-run medians after one warmup per shape was as follows.
+
+| Q4_K_M model | Parent ms | Revised ms | Reduction |
+| --- | ---: | ---: | ---: |
+| TinyLlama 1.1B | 103.18 | 63.06 | 38.9% |
+| Llama 3.2 3B Instruct | 181.29 | 165.63 | 8.6% |
+| Qwen3 4B Instruct 2507 | 235.33 | 218.20 | 7.3% |
+
+TinyLlama uses 256-output KV projections. The other models use 1024
+outputs and benefit from fewer packs. For a separate numerical check,
+prefill N − 1 IDs 1 + ((53j + 71N) % 13000) at N = 66, 72, 80, 82,
+96, 98, 112, 114, 120 and 128. Read the logits for four teacher-forced
+tokens 130 + 7i starting at i = 0. All 120 greedy picks matched.
+Llama 3.2 and Qwen3 logits matched exactly. TinyLlama's maximum relative
+L2 error was 0.000995 or less. The projection tests check 378 cases
+against the CPU with exactly representable inputs and guard rows.
+
+Checkpoint SHA-256 values follow.
+
+- TinyLlama 1.1B `9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0`
+- Llama 3.2 3B `6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff`
+- Qwen3 4B `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597`
+
+Repeat the preceding 114-token TinyLlama HTTP copy test with default
+`--spec-type ngram-simple` sizes. Run parent, revised, llama-server
+b13417 (`da7482f88`) and then reverse order. The table shows median
+aggregate tokens/s over ten bursts and median time to first nonempty
+text in milliseconds over individual requests.
+
+| Server | 1 client tok/s | First text ms | 4 clients tok/s | First text ms |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | 414.06 | 104.90 | 519.37 | 337.99 |
+| Revised | 561.97 | 64.42 | 562.05 | 306.42 |
+| llama-server | 480.20 | 66.59 | 670.28 | 214.97 |
+
+All 150 responses matched. GoAI led at one client. The four-client
+comparison still favors llama-server.
