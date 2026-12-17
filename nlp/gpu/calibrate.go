@@ -22,6 +22,9 @@ const (
 type CalibrationConfig struct {
 	// Capacity is the maximum number of concurrent sequences in the decoder.
 	Capacity int
+	// TokenBudget caps the total prompt and decode rows per probe step.
+	// Zero uses the full calibration grid.
+	TokenBudget int
 	// Tokens supplies valid vocabulary IDs for decode and prefill timings.
 	// A batch cycles through the list. An empty list uses token zero.
 	Tokens []int32
@@ -48,13 +51,14 @@ func Calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 }
 
 type calibrationRun struct {
-	ctx        context.Context
-	now        func() time.Time
-	deadline   time.Time
-	reserve    time.Duration
-	dec        gpudecode.BatchedLlama
-	positioner gpudecode.Positioner
-	tokens     []int32
+	ctx         context.Context
+	now         func() time.Time
+	deadline    time.Time
+	reserve     time.Duration
+	tokenBudget int
+	dec         gpudecode.BatchedLlama
+	positioner  gpudecode.Positioner
+	tokens      []int32
 }
 
 type calibrationPoint struct {
@@ -68,11 +72,14 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 		return cal, errors.New("nlp/gpu: calibration requires a decoder that can position fresh sequences")
 	}
 	initial := cfg.InitialCost
-	if cfg.Capacity < 1 || cfg.Budget < 0 || initial.weightNanos < 0 || initial.kvTokenNanos < 0 ||
+	if cfg.Capacity < 1 || cfg.TokenBudget < 0 || cfg.Budget < 0 || initial.weightNanos < 0 || initial.kvTokenNanos < 0 ||
 		cfg.WeightCacheBudget < 0 || math.IsNaN(initial.kvTokenNanos) || math.IsInf(initial.kvTokenNanos, 0) ||
 		math.IsNaN(initial.weightNanos) || math.IsInf(initial.weightNanos, 0) ||
 		slices.ContainsFunc(cfg.Tokens, func(token int32) bool { return token < 0 }) {
 		return cal, errors.New("nlp/gpu: invalid calibration configuration")
+	}
+	if cfg.TokenBudget > 0 {
+		cfg.Capacity = min(cfg.Capacity, cfg.TokenBudget)
 	}
 	if cfg.Budget == 0 {
 		cfg.Budget = 20 * time.Second
@@ -87,7 +94,7 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 		tokens = []int32{0}
 	}
 	run := calibrationRun{ctx: ctx, now: now, deadline: deadline, dec: dec, positioner: positioner,
-		tokens: tokens}
+		tokens: tokens, tokenBudget: cfg.TokenBudget}
 	defer func() {
 		cal.Duration = now().Sub(start)
 		cal.Provisional = cal.Provisional || cal.Duration > cfg.Budget
@@ -104,7 +111,7 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 	if batch, ok := dec.(*batchedMetalDecoder); ok && batch.paged != nil {
 		poolPages = batch.paged.layout.pages
 	}
-	grid := calibrationGrid(cfg.Capacity, contextLimit, poolPages)
+	grid := cfg.grid(contextLimit, poolPages)
 	initial.weightNanos = max(initial.weightNanos, float64(time.Millisecond))
 	fit := initial
 	anchor := grid[0]
@@ -181,7 +188,7 @@ func fillCalibrationEstimates(points []DecodeTiming, fit DecodeCost, progress fu
 	}
 }
 
-func calibrationGrid(capacity, contextLimit, poolPages int) []calibrationPoint {
+func (cfg CalibrationConfig) grid(contextLimit, poolPages int) []calibrationPoint {
 	// The middle timed step starts after seven increments. Keep enough
 	// room for all twelve calls even at the decoder's context limit.
 	short := min(512-calibrationMid, contextLimit-calibrationSteps)
@@ -190,8 +197,14 @@ func calibrationGrid(capacity, contextLimit, poolPages int) []calibrationPoint {
 	// Crossing 16 rows can cost much more than linear interpolation
 	// predicts. Measure 32 first so the jump at 17 does not inflate
 	// the estimate used to budget all the wider probes.
-	for _, width := range [...]int{1, 2, 4, 8, 16, 32, 17, 64} {
-		if width > capacity {
+	widths := []int{1, 2, 4, 8, 16, 32, 17, 64}
+	// A 12-row limit, for example, must not leave the planner with
+	// eight as its widest measured batch.
+	if cfg.TokenBudget > 0 && cfg.TokenBudget < 64 && !slices.Contains(widths, cfg.TokenBudget) {
+		widths = append(widths, cfg.TokenBudget)
+	}
+	for _, width := range widths {
+		if width > cfg.Capacity {
 			continue
 		}
 		// Share whole pages evenly and leave room for every step.

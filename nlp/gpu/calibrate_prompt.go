@@ -7,13 +7,20 @@ import (
 )
 
 func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlamaPrefiller, capacity, contextLimit int, decodeStep time.Duration) error {
+	if r.tokenBudget > 0 {
+		contextLimit = min(contextLimit, r.tokenBudget)
+	}
 	mixed, _ := r.dec.(mixedBatchDecoder)
 	shared, err := r.sharedPrompt(prefill, mixed, capacity, contextLimit, decodeStep)
 	if err != nil {
 		return err
 	}
 	estimate := calibrationSteps * min(decodeStep, r.deadline.Sub(r.now())/calibrationSteps)
-	for _, rows := range [...]int{256, 512, 1024} {
+	first := 256
+	if r.tokenBudget > 0 {
+		first = min(first, r.tokenBudget)
+	}
+	for _, rows := range [...]int{first, 512, 1024} {
 		if rows > contextLimit || !r.hasTime(estimate) {
 			break
 		}
@@ -38,6 +45,9 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 			// only to budget a smaller mixed probe. Never publish a
 			// partial median as a standalone prefill measurement.
 			mixedRows, estimate := r.mixedProbeSize(rows, prefillEstimate, decodeStep)
+			if r.tokenBudget > 0 {
+				mixedRows = min(mixedRows, r.tokenBudget-1)
+			}
 			if mixedRows == 0 || shared.Mixed > 0 && mixedRows <= defaultMixedPromptRows {
 				break
 			}
@@ -74,10 +84,14 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 // the active sequence. Probe that shared forward before a standalone
 // prefill median can consume the rest of the startup budget.
 func (r calibrationRun) sharedPrompt(prefill gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, capacity, contextLimit int, decodeStep time.Duration) (PromptTiming, error) {
-	if mixed == nil || capacity < 2 || contextLimit < defaultMixedPromptRows || !r.hasSamples(decodeStep, calibrationSteps) {
+	if mixed == nil || capacity < 2 || contextLimit < 2 || !r.hasSamples(decodeStep, calibrationSteps) {
 		return PromptTiming{}, nil
 	}
-	width := mixed.mixedPromptRows(1, defaultMixedPromptRows, defaultMixedPromptRows)
+	limit := min(defaultMixedPromptRows, contextLimit)
+	width := mixed.mixedPromptRows(1, limit, limit)
+	if r.tokenBudget > 0 {
+		width = min(width, r.tokenBudget-1)
+	}
 	if width <= 0 || width >= defaultMixedPromptRows || !mixed.canMix(1, width+1) {
 		return PromptTiming{}, nil
 	}

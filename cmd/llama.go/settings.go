@@ -988,6 +988,14 @@ func fullOffload(option string, layers int, meta map[string]any) error {
 	return nil
 }
 
+// An automatic plan may choose a wider prefill than the CLI default.
+func (cfg settings) explicitTokenBudget() int {
+	if cfg.explicitBatch || cfg.userSet["batch-size"] || cfg.userSet["ubatch-size"] {
+		return cfg.tokenBudget()
+	}
+	return 0
+}
+
 func (cfg settings) tokenBudget() int {
 	if cfg.microBatch > 0 {
 		return min(cfg.batchSize, cfg.microBatch)

@@ -346,3 +346,41 @@ func TestUncalibratedRecurrentStreamFloor(t *testing.T) {
 		t.Errorf("explicit parallelism changed to %d", got)
 	}
 }
+
+func TestPlanUsesExplicitRowBudget(t *testing.T) {
+	model := plannerFixture(t)
+	model.TrainedContext = 40960
+	for _, tc := range []struct {
+		args          []string
+		slots, budget int
+	}{
+		{[]string{"-b", "8"}, 8, 8},
+		{[]string{"-ub", "12"}, 12, 12},
+		{[]string{"-b", "8", "-ub", "16"}, 8, 8},
+		{[]string{"-b", "32", "-ub", "1"}, 1, 1},
+		{[]string{"-np", "16", "-ub", "8"}, 16, 8},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.args...), io.Discard, noEnvironment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := MakePlan(planningHost(32), model, nil, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Capacity != tc.slots || plan.TokenBudget != tc.budget || plan.PrefillChunk != tc.budget || plan.PromptChunk != max(1, tc.budget-1) {
+			t.Errorf("%v: unexpected plan %+v", tc.args, plan)
+		}
+	}
+}
+
+func TestMixedPromptLimitReservesScratch(t *testing.T) {
+	for _, tc := range []struct{ budget, scratch, slots, want int }{
+		{512, 256, 16, 240}, {512, 17, 16, 1},
+		{8, 8, 4, 7}, {8, 9, 8, 7}, {8, 17, 16, 7}, {1, 2, 1, 1},
+	} {
+		if got := mixedPromptLimit(tc.budget, tc.scratch, tc.slots); got != tc.want {
+			t.Errorf("%+v: got %d mixed rows", tc, got)
+		}
+	}
+}

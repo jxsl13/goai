@@ -56,7 +56,7 @@ func (r calibrationRun) speculation(cal *Calibration, cfg CalibrationConfig, fit
 func (r calibrationRun) speculationSample(prompt []int, count, width int, mode SpeculativeMode) ([][]int, int, time.Duration, error) {
 	ctx, cancel := context.WithDeadline(r.ctx, r.deadline.Add(-r.reserve))
 	defer cancel()
-	scheduler, err := newBatchScheduler(r.dec, BatchSchedulerConfig{Speculative: mode, LookupLimit: width + 1})
+	scheduler, err := newBatchScheduler(r.dec, BatchSchedulerConfig{TokenBudget: r.tokenBudget, Speculative: mode, LookupLimit: width + 1})
 	if err != nil {
 		return nil, 0, 0, err
 	}

@@ -5606,3 +5606,53 @@ on GoAI and zero on llama-server. Automatic serving reached 99.91%
 of fixed 16. The gain over the parent applies to a cache primed with
 the shorter budget. A full calibration on a clean cache already
 selected 16 slots on the parent.
+
+### Explicit row budgets during calibration and serving (#1928)
+
+At `3ae2c3adc`, `-ub 8` limited the scheduler to eight rows but
+calibration still measured up to 32 streams and the automatic plan
+reserved 16 slots. Each Qwen3.5-9B slot accounts for 50.25 MiB of
+recurrent state. Eight unused slots therefore accounted for 402 MiB
+in the plan. Subtracting all reserved slots from the eight-row
+budget also left just one prompt row per mixed iteration.
+
+Use the effective explicit row limit for the cache key, automatic
+slots, decode probes, prompt probes and speculative scheduling.
+Measure the exact limit when it falls between grid points through
+64 streams. For mixed steps, the scheduler already subtracts the
+active decode rows. Reserve all slots statically only when scratch
+is smaller than the token budget. At eight rows, one active decode
+can now share a step with seven prompt rows.
+
+On the 19-core M2 Pro, use Go 1.27.5, Transformers 5.27.1 and
+Qwen3.5-9B-Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Repeat the 16-client short trace with 8,192 shared context tokens,
+4,096 per slot, a 2 GiB fit target and `-ub 8`. Use 32 arrivals/s,
+seed 1867, thinking off and a four-output warmup. Every request
+consumed 128 input tokens and generated 256 greedy outputs. Both
+automatic builds peaked at eight active requests, reused 6,175
+prompt tokens per run and used automatic speculation.
+
+| Server | Slots | Output tokens/s | Median stream ITL (ms) | p99 ITL (ms) | Median first token (s) | Initial parent texts matched |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parent fresh | 16 | 96.67 | 48.36 | 52.79 | 84.37 | 64 |
+| Revised fresh | 8 | 143.54 | 48.58 | 52.64 | 46.86 | 58 |
+| Parent cached | 16 | 96.60 | 48.46 | 52.50 | 84.49 | 64 |
+| Revised cached | 8 | 143.59 | 48.57 | 52.61 | 46.84 | 60 |
+| llama-server b13409 | 8 | 72.21 | 71.97 | 135.24 | 93.79 | 13 |
+| Revised fixed 8 | 8 | 143.97 | 48.54 | 52.53 | 45.90 | 58 |
+
+The macOS arm64 [llama-server b13409](https://github.com/ggml-org/llama.cpp/releases/tag/b13409)
+(`e2dd959de`) run used unified KV, flash attention and all layers on GPU.
+Median cached prompt tokens were 108 for GoAI and zero for llama-server.
+First token includes queueing. Mean automatic throughput rose 48.6% and
+reached 99.72% of fixed eight. These results apply to the eight-row
+limit. They do not measure unrestricted concurrency.
+
+Fresh automatic calibration fell from 17.88 to 17.07 seconds. Both
+`-b 8` and `-b 16 -ub 8` reused the revised cache. With `-ub 12`, the
+planner measured twelve streams and chose ten slots. A subsequent
+`-b 12` reused that plan. With `-ub 256` the planner chose 16 slots and
+31 mixed prompt rows. Explicit `-np 16 -ub 8` retained 16 slots and
+an eight-row budget.

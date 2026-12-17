@@ -115,8 +115,14 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	plan.PrefillChunk = choosePrefill(cal, user)
 	plan.Speculation, plan.LookupLimit = chooseSpeculation(cal, user)
 	maxSlots := slotLimit(model, plan.Admission, user.parallel)
-	if user.parallel < 1 && user.planning.slotCeiling > 0 {
-		maxSlots = min(maxSlots, user.planning.slotCeiling)
+	if user.parallel < 1 {
+		if user.planning.slotCeiling > 0 {
+			maxSlots = min(maxSlots, user.planning.slotCeiling)
+		}
+		// The scheduler needs at least one token row per active slot.
+		if limit := user.explicitTokenBudget(); limit > 0 {
+			maxSlots = min(maxSlots, limit)
+		}
 	}
 	if user.userSet["kv-unified"] && !user.unifiedKV && user.kvPoolBytes > 0 {
 		return Plan{}, fmt.Errorf("llama.go: --kv-pool-bytes requires shared KV")
@@ -214,11 +220,12 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("draft prefill limited to %d rows", rows))
 	}
 	plan.TokenBudget = max(defaultPrefillRows, plan.PrefillChunk)
-	if user.userSet["batch-size"] || user.userSet["ubatch-size"] || user.explicitBatch {
-		plan.TokenBudget = user.tokenBudget()
+	if limit := user.explicitTokenBudget(); limit > 0 {
+		plan.TokenBudget = limit
 	}
 	var promptReason string
-	plan.PromptChunk, promptReason = choosePromptChunk(cal, plan.Admission, plan.Capacity, min(plan.TokenBudget, request.ScratchRows))
+	limit := mixedPromptLimit(plan.TokenBudget, request.ScratchRows, plan.Capacity)
+	plan.PromptChunk, promptReason = choosePromptChunk(cal, plan.Admission, plan.Capacity, limit)
 	if plan.Capacity > 1 {
 		plan.Reasons = append(plan.Reasons, promptReason)
 	}
