@@ -90,6 +90,9 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		user.planning.fitContext < 0 {
 		return Plan{}, fmt.Errorf("llama.go: invalid model or requested Metal capacity")
 	}
+	if user.planning.fitContext > model.TrainedContext {
+		return Plan{}, fmt.Errorf("llama.go: --fit-ctx exceeds the trained context")
+	}
 	if user.planning.q8KV && !user.userSet["kv-type"] {
 		return Plan{}, fmt.Errorf("llama.go: Q8 KV requires an explicit --kv-type setting")
 	}
@@ -421,20 +424,21 @@ func slotLimit(model gpu.ModelMemory, policy AdmissionPolicy, explicit int) int 
 	return slots
 }
 
+func (p plannerSettings) minimumContext(trained int) int {
+	if p.fitOff {
+		return trained
+	}
+	if p.fitContext > 0 {
+		return p.fitContext
+	}
+	return min(4096, trained)
+}
+
 func findPlanMemory(model gpu.ModelMemory, user settings, budget int64, slots, prefill int, paged bool) (gpu.MetalMemoryRequest, gpu.MetalMemoryCapacity, error) {
 	if !model.Batchable && slots > 1 {
 		return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, fmt.Errorf("llama.go: this Metal architecture accepts one sequence")
 	}
-	minimum := user.planning.fitContext
-	if minimum == 0 {
-		minimum = min(4096, model.TrainedContext)
-	}
-	if minimum > model.TrainedContext {
-		return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, fmt.Errorf("llama.go: --fit-ctx exceeds the trained context")
-	}
-	if user.planning.fitOff {
-		minimum = model.TrainedContext
-	}
+	minimum := user.planning.minimumContext(model.TrainedContext)
 	leastSlots := 1
 	if user.parallel > 0 {
 		leastSlots = slots

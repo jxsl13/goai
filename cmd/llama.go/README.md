@@ -191,7 +191,12 @@ Hugging Face like `--hf-repo`, for example
 `-hfd ggml-org/Qwen3-0.6B-GGUF:Q4_0` for a Qwen3-8B target.
 The draft must be an attention-only model with compatible token IDs.
 The planner reserves its weights, workspace and one KV slot alongside
-the target. A lone greedy request can propose up to `--spec-draft-n-max`
+the target. When sizing context automatically, the planner preserves
+the target's minimum context before extending the draft. Generation
+continues on the target alone once the draft context is full.
+Changing the draft checkpoint, KV type or prefill limit selects a
+separate calibration entry because the reservation can change how
+many target slots fit. A lone greedy request can propose up to `--spec-draft-n-max`
 tokens (default 3). The draft stops when a token's probability among
 its top ten falls below `--spec-draft-p-min`. Proposals shorter than
 `--spec-draft-n-min` are discarded. The target verifies the remaining

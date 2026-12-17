@@ -325,3 +325,44 @@ func TestDraftQ8PageReservation(t *testing.T) {
 		t.Fatalf("unsupported draft: %v", err)
 	}
 }
+
+func TestDraftPreservesTargetMinimum(t *testing.T) {
+	target := plannerFixture(t)
+	target.TrainedContext = 16384
+	draft := target
+	draft.StatePerStream = 0
+	const minimum = 8192
+	cfg := settings{parallel: 1, batchSize: 512, microBatch: 512, speculative: gpu.SpeculativeDraft, planning: plannerSettings{draft: &draft, fitContext: minimum}}
+	for _, paged := range []bool{false, true} {
+		cfg.unifiedKV = paged
+		cfg.userSet = map[string]bool{"kv-unified": true}
+		req := planMemoryRequest(target, cfg, 0, 1, 512, paged)
+		req.Context = minimum
+		targetBytes, err := minimumMetalBudget(target, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q8 := range []bool{false, true} {
+			cfg.draft.q8KV = q8
+			draftReq := gpu.MetalMemoryRequest{Slots: 1, Context: 2048, ScratchRows: 512, Q8: q8, Paged: q8}
+			if q8 {
+				draftReq.PoolTokens = 2048
+			}
+			draftBytes, err := minimumMetalBudget(draft, draftReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			budget := targetBytes + draftBytes
+			ctx, reserved, err := reserveDraft(target, draft, cfg, budget, 512, paged)
+			if err != nil || ctx != 2048 || reserved != draftBytes {
+				t.Errorf("paged=%v draft Q8=%v: context=%d reserved=%d, want 2048 and %d: %v", paged, q8, ctx, reserved, draftBytes, err)
+			}
+			host := planningHost(32)
+			host.HostAvailable = budget + host.PhysicalRAM/10
+			plan, err := MakePlan(host, target, nil, cfg)
+			if err != nil || plan.MaxContext < minimum || plan.DraftContext != 2048 {
+				t.Errorf("paged=%v draft Q8=%v: target=%d draft=%d err=%v", paged, q8, plan.MaxContext, plan.DraftContext, err)
+			}
+		}
+	}
+}

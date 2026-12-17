@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -123,37 +122,57 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 	limit := min(model.TrainedContext, draft.TrainedContext)
 	if target.Context > 0 {
 		limit = min(limit, target.Context)
+	} else if target.Context == 0 {
+		// The target can keep generating after the separate draft runs out
+		// of context. Leave room for its minimum before extending the draft.
+		target.Context = user.planning.minimumContext(model.TrainedContext)
 	}
 	if user.draft.q8KV && !draft.SupportsPagedQ8KV {
 		return 0, 0, fmt.Errorf("llama.go: the draft model does not support paged Q8 KV")
 	}
 	request := gpu.MetalMemoryRequest{Slots: 1, Q8: user.draft.q8KV, Paged: user.draft.q8KV}
-	needed := func(context int) (int64, error) {
+	fits := func(context int) (int64, bool) {
 		request.Context = context
 		if request.Paged {
 			request.PoolTokens = int64(context)
 		}
 		request.ScratchRows = user.draft.prefillRows(rows, context)
-		return minimumMetalBudget(draft, request)
-	}
-	fit := sort.Search(limit, func(i int) bool {
-		bytes, err := needed(i + 1)
+		bytes, err := minimumMetalBudget(draft, request)
 		if err != nil || bytes > budget {
-			return true
+			return 0, false
 		}
-		left, ok := user.planning.vision.reserve(budget-bytes, max(target.Context, i+1))
+		trial := target
+		trial.Context = max(target.Context, context)
+		left, ok := user.planning.vision.reserve(budget-bytes, trial.Context)
 		if !ok {
-			return true
+			return 0, false
 		}
-		target.Budget = left
-		capacity, err := model.PlanMetalMemory(target)
-		return err != nil || capacity.Context < i+1
-	})
+		trial.Budget = left
+		_, err = model.PlanMetalMemory(trial)
+		return bytes, err == nil
+	}
+	// A full-length draft needs just one working-set calculation.
+	if limit >= 2 {
+		if bytes, ok := fits(limit); ok {
+			return limit, bytes, nil
+		}
+	}
+	// The upper bound failed. Keep the reservation of the largest
+	// successful trial so it never needs a second budget search.
+	fit := 1
+	var reserved int64
+	for limit-fit > 1 {
+		mid := fit + (limit-fit)/2
+		if bytes, ok := fits(mid); ok {
+			fit, reserved = mid, bytes
+		} else {
+			limit = mid
+		}
+	}
 	if fit < 2 {
 		return 0, 0, fmt.Errorf("llama.go: target and draft model do not fit the Metal budget together")
 	}
-	bytes, err := needed(fit)
-	return fit, bytes, err
+	return fit, reserved, nil
 }
 
 func openDraftModel(cfg settings, plan Plan) (*gpu.DraftModel, error) {
