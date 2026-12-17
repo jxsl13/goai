@@ -48,6 +48,7 @@ type singleDecoder struct {
 type singleSequence struct {
 	owner          *singleDecoder
 	pos            int
+	residentFinal  bool // scheduler will sample the last resident logit row before advancing
 	verify         greedyVerifier
 	rollback       speculativeRollback
 	skipCheckpoint bool
@@ -101,6 +102,10 @@ func (d *singleDecoder) AdvanceUncomputed(sequence gpudecode.BatchSequence, posi
 }
 
 func (d *singleDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequence {
+	return d.newPromptSequence(prompt, false)
+}
+
+func (d *singleDecoder) newPromptSequence(prompt []int, useFinalRow bool) gpudecode.BatchSequence {
 	if d.seq != nil {
 		return nil
 	}
@@ -109,6 +114,13 @@ func (d *singleDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequen
 	}
 	prefix := prompt[:len(prompt)-1]
 	pos := generation.SharedPrefix(prefix, d.live)
+	// All rows of an exact match, including its final logits, are still resident.
+	// Only the scheduler can consume this row before submitting the next token.
+	final := useFinalRow && d.dec.eager != nil && d.dec.logits.b != nil &&
+		pos == len(prefix) && len(d.live) == len(prompt) && d.live[pos] == prompt[pos]
+	if final {
+		pos++
+	}
 	// Recurrent state and sliding windows can continue from their live
 	// position. A shorter match would require restoring earlier state.
 	if pos < len(d.live) && (d.hybrid || d.dec.eager != nil) {
@@ -127,7 +139,7 @@ func (d *singleDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequen
 	if pos < len(d.prompt) {
 		d.clearCheckpoint()
 	}
-	d.seq = &singleSequence{owner: d, pos: pos}
+	d.seq = &singleSequence{owner: d, pos: pos, residentFinal: final}
 	return d.seq
 }
 
@@ -247,6 +259,12 @@ func (d *singleDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]in
 	d.seq.pos += len(tokens)
 	return []int32{int32(sampling.Argmax(row))}, nil
 }
+
+// Expose the resident row through the ordinary host sampling path. Its
+// buffer remains owned by the single-slot decoder after sampling.
+type residentPromptLogits struct{ gpudecode.BatchLogits }
+
+func (residentPromptLogits) Free() {}
 
 type singleLogits struct{ row []float32 }
 
