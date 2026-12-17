@@ -102,6 +102,10 @@ type GenerationDefaults struct {
 	Seed *uint64
 	// SamplerOptions configure the sampler before request-specific options are applied.
 	SamplerOptions []nlp.SamplerOption
+	// RepeatLastN sets the history window for repetition, frequency and
+	// presence penalties. Zero disables them. Nil keeps the sampler window.
+	// A request's repeat_last_n overrides this default.
+	RepeatLastN *int
 	// Mirostat selects the llama.cpp sampling mode. Zero uses the regular sampler.
 	Mirostat int
 	// MirostatEta sets the adaptation rate. Nil uses 0.1.
@@ -253,6 +257,12 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	if cfg.Generation.MirostatTau != nil {
 		cfg.Generation.MirostatTau = new(*cfg.Generation.MirostatTau)
+	}
+	if n := cfg.Generation.RepeatLastN; n != nil {
+		if *n < 0 || *n > math.MaxInt32 {
+			return nil, fmt.Errorf("serve: invalid default repeat_last_n %d", *n)
+		}
+		cfg.Generation.RepeatLastN = new(*n)
 	}
 	cfg.Generation.SamplerOptions = slices.Clone(cfg.Generation.SamplerOptions)
 	cfg.Generation.LogitBias = maps.Clone(cfg.Generation.LogitBias)

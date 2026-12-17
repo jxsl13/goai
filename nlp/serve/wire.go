@@ -18,6 +18,7 @@ type completionRequest struct {
 	FrequencyPenalty    *float64        `json:"frequency_penalty"`
 	PresencePenalty     *float64        `json:"presence_penalty"`
 	RepeatPenalty       *float64        `json:"repeat_penalty"`
+	RepeatLastN         *int            `json:"repeat_last_n"`
 	LogitBias           map[int]float32 `json:"logit_bias"`
 	Seed                *int64          `json:"seed"`
 	N                   *int            `json:"n"`

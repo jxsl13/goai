@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -265,7 +266,7 @@ func TestLlamaServerGenerationFlags(t *testing.T) {
 	}
 	s := nlp.NewSampler(*g.Seed, g.SamplerOptions...)
 	if s.Temperature != 0 || s.TopK != 5 || s.TopP != 0.75 || s.MinP != 0.1 ||
-		s.RepeatPenalty != 1.1 || s.FreqPenalty != 0.1 || s.PresencePenalty != 0.2 || s.PenaltyLastN != 64 {
+		s.RepeatPenalty != 1.1 || s.FreqPenalty != 0.1 || s.PresencePenalty != 0.2 || g.RepeatLastN == nil || *g.RepeatLastN != 64 {
 		t.Fatalf("generation flags did not configure sampler: %+v", s)
 	}
 	for _, args := range [][]string{{"--temp", "NaN"}, {"--top-k", "-1"}, {"--min-p", "2"}, {"-n", "-2"}, {"-s", "-2"}} {
@@ -599,5 +600,20 @@ func TestShardSetting(t *testing.T) {
 	}
 	if _, err := parseSettings([]string{"-m", "m.gguf", "--shard", "a,,b"}, io.Discard, noEnvironment); err == nil {
 		t.Fatal("accepted an empty shard path")
+	}
+}
+
+func TestUsageSpelling(t *testing.T) {
+	var help string
+	for _, arg := range []string{"--help", "-h", "--usage"} {
+		var out strings.Builder
+		_, err := parseSettings([]string{arg}, &out, noEnvironment)
+		if err != flag.ErrHelp || !strings.Contains(out.String(), "-model") {
+			t.Fatalf("%s: expected model help, got %v", arg, err)
+		}
+		if help != "" && help != out.String() {
+			t.Errorf("%s differs from --help", arg)
+		}
+		help = out.String()
 	}
 }

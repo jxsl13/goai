@@ -161,3 +161,51 @@ func TestAdaptivePRequestFieldsAccepted(t *testing.T) {
 		t.Fatalf("unexpected reply: %s", w.Body)
 	}
 }
+
+func TestRepeatLastN(t *testing.T) {
+	window := 0
+	cfg := Config{
+		Model: "qwen", Context: 128, Vocabulary: 256, Tokenizer: bytesTokenizer{},
+		Generation: GenerationDefaults{
+			RepeatLastN:    &window,
+			SamplerOptions: []nlp.SamplerOption{nlp.WithRepeatPenalty(2), nlp.WithTemperature(0)},
+		},
+	}
+	var got int
+	cfg.Engine = testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		s := req.Sampler.(*nlp.Sampler)
+		got = s.SampleWithHistory([]float64{2, 1.5, 0}, []int{0, 2})
+		return &testStream{ids: []int{65}}, nil
+	})
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window = 64 // The handler owns its copy.
+	for _, tc := range []struct {
+		fields string
+		want   int
+	}{
+		{"", 0},
+		{`,"repeat_last_n":2`, 1},
+		{`,"repeat_last_n":1`, 0},
+		{`,"repeat_last_n":0,"repeat_penalty":3`, 0},
+		{"", 0},
+	} {
+		got = -1
+		w := post(h, "/v1/completions", `{"model":"qwen","prompt":"AB","frequency_penalty":1,"presence_penalty":1`+tc.fields+"}")
+		if w.Code != 200 || got != tc.want {
+			t.Errorf("%s: token %d, want %d, response %s", tc.fields, got, tc.want, w.Body)
+		}
+	}
+	for _, n := range []string{"-1", "2147483648"} {
+		w := post(h, "/v1/completions", `{"model":"qwen","prompt":"AB","repeat_last_n":`+n+"}")
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "repeat_last_n") {
+			t.Errorf("window %s: %d %s", n, w.Code, w.Body)
+		}
+	}
+	window = -1
+	if _, err := New(cfg); err == nil {
+		t.Fatal("accepted negative default window")
+	}
+}
