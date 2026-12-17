@@ -761,3 +761,58 @@ func TestMetalRecurrentPrefillReplayLogits(t *testing.T) {
 		replay.Release()
 	}
 }
+
+func TestMetalSharedPrefillReplay(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	prompt := make([]int, metalKVPageTokens+1)
+	tokens := make([]int32, len(prompt))
+	for i := range tokens {
+		prompt[i] = 1 + i%19
+		tokens[i] = int32(prompt[i])
+	}
+	leader := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+	defer leader.Release()
+	leader.maxSnapshots = 1
+	active := []gpudecode.BatchSequence{leader}
+	const start = 17
+	if err := b.prefillBatchCache(active, [][]int32{tokens[:start]}); err != nil {
+		t.Fatal(err)
+	}
+	leader.RememberPrompt(prompt[:start])
+	size := b.checkpointBytes
+	if size == 0 {
+		t.Fatal("missing initial private checkpoint")
+	}
+	_, want, err := b.prefill(active, [][]int32{tokens[start:]}, prefillScores, prompt[:metalKVPageTokens])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Free()
+	if b.checkpointBytes != size || b.paged.states.Len() != 1 || b.prefixes[leader.slot].state.b != nil {
+		t.Fatalf("checkpoint transfer used %d bytes, want %d with one shared state", b.checkpointBytes, size)
+	}
+	// The leader still owns both its KV and the final sampling row.
+	follower := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+	defer follower.Release()
+	if follower.Len() != metalKVPageTokens || b.paged.pages[follower.slot][0] != b.paged.pages[leader.slot][0] {
+		t.Fatalf("follower reused %d tokens, pages %v", follower.Len(), b.paged.pages)
+	}
+	got, err := b.Logits([]gpudecode.BatchSequence{follower}, tokens[metalKVPageTokens:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Free()
+	checkMixedLogits(t, got, want)
+	if b.paged.pages[follower.slot][1] == b.paged.pages[leader.slot][1] {
+		t.Fatal("shared writable sampling page")
+	}
+}

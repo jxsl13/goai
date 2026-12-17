@@ -464,8 +464,8 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 	if (mode == prefillScores || replay != nil) && (len(prompts) != 1 || !b.canPrefillScores(len(prompts[0]))) {
 		return nil, nil, fmt.Errorf("nlp/gpu: unsupported Metal sampling tile")
 	}
-	if replay != nil && (d.qwen35 == nil || mode == prefillCache || len(replay) != b.active[0].length+len(prompts[0])-1 || len(replay)%metalKVPageTokens == 0) {
-		return nil, nil, fmt.Errorf("nlp/gpu: invalid private replay boundary")
+	if replay != nil && (d.qwen35 == nil || mode == prefillCache || len(replay) != b.active[0].length+len(prompts[0])-1) {
+		return nil, nil, fmt.Errorf("nlp/gpu: invalid replay boundary")
 	}
 	predict := mode != prefillCache
 	oneRowPerSlot := true
@@ -549,22 +549,6 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 				offset = 0
 			}
 		}
-		var spans []metalTokenSpan
-		if d.qwen35 != nil {
-			s := b.active[0]
-			span := metalTokenSpan{rows: len(tokens), slot: s.slot, pos: s.length}
-			if replay != nil && !s.slotOnlyCache() && s.maxSnapshots >= 0 {
-				p := &b.prefixes[s.slot]
-				p.prompt = nil
-				if p.state.b == nil {
-					p.state = s.promptState()
-				}
-				if p.state.b != nil {
-					span.replay = &qwen35Replay{data: p.state.b}
-				}
-			}
-			spans = []metalTokenSpan{span}
-		}
 		var logits buffer
 		var owned *metalBatchLogits
 		var err error
@@ -579,17 +563,36 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		if err != nil {
 			return nil, nil, err
 		}
+		var spans []metalTokenSpan
+		var snapshot growBuffer
+		if d.qwen35 != nil {
+			s := b.active[0]
+			span := metalTokenSpan{rows: len(tokens), slot: s.slot, pos: s.length}
+			if replay != nil && !s.slotOnlyCache() && s.maxSnapshots >= 0 {
+				// A partial page replaces the slot's private snapshot. A
+				// complete page can coexist with it if the budget permits.
+				if len(replay)%metalKVPageTokens != 0 {
+					b.prefixes[s.slot].prompt = nil
+				}
+				snapshot = s.promptState()
+				if snapshot.b != nil {
+					span.replay = &qwen35Replay{data: snapshot.b}
+				}
+			}
+			spans = []metalTokenSpan{span}
+		}
 		if err := b.forward(tokens, states, logits, selected, spans, nil); err != nil {
 			if owned != nil {
 				owned.buf.Release()
 			}
+			if snapshot.b != nil {
+				b.releasePrefixState(snapshot)
+			}
 			b.invalidateRecurrent(len(prompts))
 			return nil, nil, err
 		}
-		if replay != nil && spans[0].replay != nil {
-			s := b.active[0]
-			b.paged.publishPrefix(s, replay)
-			b.prefixes[s.slot].prompt = slices.Clone(replay)
+		if snapshot.b != nil {
+			b.publishReplay(b.active[0], replay, snapshot)
 		}
 		if owned != nil {
 			b.active[0].length += len(tokens)
