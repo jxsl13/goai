@@ -37,27 +37,10 @@ kernel void pack_prefill_pair(device const float *x [[buffer(0)]],
 }
 
 // A lane packs four consecutive input tiles for one eight-row token tile.
-inline void pack_compact(device const float *x, device uint4 *packed, constant Shape &s, uint id, bool hasTail) {
+inline void pack_compact(device const float *x, device uint4 *packed, constant Shape &s, uint id, uint tiles) {
     ushort2 pos = fragment_position(id % 32);
-    uint tiles = (s.tokens + 7) / 8;
     uint k = 32 * (id / 32 / tiles) + pos.x;
     uint m = 8 * ((id / 32) % tiles) + pos.y;
-    // The eight outputs share four column pairs per trailing token.
-    // Pack each pair once in the order of the weight fragment.
-    if (hasTail && (id / 32) % tiles == tiles - 1) {
-        uint index = id % 32;
-        uint rows = s.tokens % 8;
-        if (index >= 4 * rows) return;
-        uint start = (s.tokens - rows + index / 4) * s.inputs + 32 * (id / 32 / tiles) + 2 * (index % 4);
-        uint4 row;
-        #pragma clang loop unroll(full)
-        for (ushort part = 0; part < 4; ++part) {
-            uint col = start + 8 * part;
-            row[part] = as_type<uint>(half2(x[col], x[col + 1]));
-        }
-        packed[id] = row;
-        return;
-    }
     uint4 values;
     #pragma clang loop unroll(full)
     for (ushort part = 0; part < 4; part++) {
@@ -71,13 +54,43 @@ inline void pack_compact(device const float *x, device uint4 *packed, constant S
 kernel void pack_prefill_compact(device const float *x [[buffer(0)]],
     device uint4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
     uint id [[thread_position_in_grid]]) {
-    pack_compact(x, packed, s, id, false);
+    pack_compact(x, packed, s, id, (s.tokens + 7) / 8);
 }
 
 kernel void pack_prefill_tail(device const float *x [[buffer(0)]],
     device uint4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
     uint id [[thread_position_in_grid]]) {
-    pack_compact(x, packed, s, id, true);
+    uint rows = s.tokens % 8;
+    uint tiles = s.tokens / 8;
+    uint band, index;
+    if (tiles == 2) {
+        // Store the short rows first so the two full tiles can advance
+        // together through contiguous bands without a padding tile.
+        uint prefix = rows * (s.inputs / 8);
+        if (id >= prefix) {
+            pack_compact(x, packed + prefix, s, id - prefix, tiles);
+            return;
+        }
+        band = id / (4 * rows);
+        index = id % (4 * rows);
+    } else {
+        // One full tile is faster with its tail in the adjacent slot.
+        if (id / 32 % 2 == 0) {
+            pack_compact(x, packed, s, id, 2);
+            return;
+        }
+        band = id / 64;
+        index = id % 32;
+        if (index >= 4 * rows) return;
+    }
+    uint start = (s.tokens - rows + index / 4) * s.inputs + 32 * band + 2 * (index % 4);
+    uint4 row;
+    #pragma clang loop unroll(full)
+    for (ushort part = 0; part < 4; ++part) {
+        uint col = start + 8 * part;
+        row[part] = as_type<uint>(half2(x[col], x[col + 1]));
+    }
+    packed[id] = row;
 }
 
 // A SIMD fragment consumes a transposed [inner, token] activation tile.
@@ -268,10 +281,11 @@ constant ushort tailRows [[function_constant(25)]];
 struct TailInputs {
     uint4 first, second;
 
-    inline void accumulate(device const uint4 *packed, uint tile, ushort column,
+    inline void accumulate(device const uint4 *packed, uint band, ushort column,
                            ushort part, ushort rows, half2 weight, thread float2 &sum) {
         if (part == 0) {
-            uint index = tile * 32 + column / 2;
+            uint offset = tokenTiles == 3 ? band * 4 * rows : band * 64 + 32;
+            uint index = offset + column / 2;
             first = packed[index];
             if (rows == 2) second = packed[index + 4];
         }
@@ -312,7 +326,9 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
     // Each lane reads one vector per token tile for the four parts of a band.
     bool advance = q5 && packedHalf && tokenTiles >= 3;
     bool compact = singleQ5 || advance;
-    device const uint4 *packedInput = (device const uint4 *)x + lane;
+    uint prefix = tokenTiles == 3 ? tailRows * (s.inputs / 8) : 0;
+    uint stride = tailRows ? 2 : tokenTiles;
+    device const uint4 *packedInput = (device const uint4 *)x + prefix + lane;
     for (uint b = 0; b < blocks; ++b, block += bytes) {
         float d = *(device const half *)(block + (q6 ? 208 : 0));
         float dmin = q6 ? 0.f : float(*(device const half *)(block + 2));
@@ -353,12 +369,12 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 for (ushort t = 0; t < tokenTiles; ++t) {
                     uint offset = packedHalf ? tile * tokenTiles + t : t * (s.inputs / 8) + tile;
                     if (tailRows && t == tokenTiles - 1) {
-                        trailing.accumulate((device const uint4 *)x, (b * 8 + band) * tokenTiles + t,
+                        trailing.accumulate((device const uint4 *)x, b * 8 + band,
                                             pos.y, part, tailRows, half2(values), extra);
                         continue;
                     }
                     if (compact && part == 0)
-                        inputs[t] = advance ? packedInput[(band * tokenTiles + t) * 32] :
+                        inputs[t] = advance ? packedInput[(band * stride + t) * 32] :
                             ((device const uint4 *)x)[(tile / 4 * tokenTiles + t) * 32 + lane];
                     V activation = compact ? V(as_type<half2>(inputs[t][part])) : x[offset * 32 + lane];
                     a.thread_elements()[0] = activation.x;
@@ -367,7 +383,7 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 }
             }
         }
-        if (advance && b + 1 < blocks) packedInput += 8 * tokenTiles * 32;
+        if (advance && b + 1 < blocks) packedInput += 8 * stride * 32;
     }
     if (tailRows) store_tail(out, s, extra, row, pos.y, tailRows);
     if (row >= s.outputs) return;
@@ -426,7 +442,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     // Compact slices read one vector per token tile and band. Advance
     // through all eight bands once per 256-input block.
     bool advance = compact && tiles >= 3;
-    device const uint4 *packedInput = (device const uint4 *)x + lane;
+    uint prefix = tokenTiles == 3 ? tail * (s.inputs / 8) : 0;
+    uint stride = tail ? 2 : tokenTiles;
+    device const uint4 *packedInput = (device const uint4 *)x + prefix + lane;
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));
         float dmin = sixBit ? 0 : float(*(device const half *)(block + 2));
@@ -492,12 +510,12 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     #pragma clang loop unroll(full)
                     for (ushort t = 0; t < tiles; t++) {
                         if (tail && t == tiles - 1) {
-                            trailing.accumulate((device const uint4 *)x, (b * 8 + band) * tokenTiles + t,
+                            trailing.accumulate((device const uint4 *)x, b * 8 + band,
                                                 pos.y, part, tail, pair, extra);
                             continue;
                         }
                         if (compact && part == 0)
-                            inputs[t] = advance ? packedInput[(band * tokenTiles + firstTile + t) * 32] :
+                            inputs[t] = advance ? packedInput[(band * stride + firstTile + t) * 32] :
                                 ((device const uint4 *)x)[(kTile / 4 * tokenTiles + t) * 32 + lane];
                         half2 activation = compact ? as_type<half2>(inputs[t][part]) :
                             paired ? (t == 0 ? activations.xy : activations.zw) :
@@ -519,7 +537,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 }
             }
         }
-        if (advance && b + 1 < blocks) packedInput += 8 * tokenTiles * 32;
+        if (advance && b + 1 < blocks) packedInput += 8 * stride * 32;
     }
 
     if (tail) store_tail(out, s, extra, row, pos.y, tail);

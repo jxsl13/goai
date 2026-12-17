@@ -6555,3 +6555,41 @@ were 49.116, 54.391 and 62.133 ms. With `-ub 18`, calibration took
 14.06 s and selected 16 slots. Steps at 16, 17 and 18 streams were
 73.585, 82.715 and 92.283 ms. The throughput drop at the seventeenth
 stream still prevents a higher automatic limit on this checkpoint.
+
+### Dense activation storage for two full tiles and a tail (#1928)
+
+Compared with `b205e99a3`, store the one or two trailing tokens before
+the two complete eight-row tiles. Each 32-channel band of the tail
+uses four vectors per token. The full tiles now read contiguous bands.
+Keep the adjacent layout for a single full tile. Moving the tail to
+the front at nine rows slowed several large projections by 2–5%.
+
+On M2 Pro with Go 1.27.5, start a fresh process for each width and
+build. Upload a Q4_K matrix with 4096 outputs and 12288 inputs, disable
+expanded weight caching and run two eight-row projections. Measure
+the change in Metal currentAllocatedSize while recording a projection
+at the requested width, before committing the command buffer. The
+first 17-row recording grew by 576 KiB on the parent and 416 KiB on
+the revision. At 18 rows the figures were 576 and 432 KiB. Repeating
+each width needed no new allocation. A previously retained larger
+buffer can mask this saving in a running server.
+
+Repeat the preceding Qwen3.5-9B Q4_K_M greedy protocol in two blocks,
+parent, revised, revised, parent and the reverse build order. Median
+aggregate output tokens/s across four processes per build follow.
+
+| Streams | Parent | Revised |
+| ---: | ---: | ---: |
+| 9 | 170.44 | 170.02 |
+| 10 | 164.47 | 164.75 |
+| 16 | 225.22 | 224.94 |
+| 17 | 212.21 | 212.99 |
+| 18 | 201.45 | 203.94 |
+| 24 | 245.37 | 245.49 |
+
+All 1880 generated IDs per process, all final float32 logits and 78
+projection hashes matched the parent at the same width. Changing from
+17 to nine rows can change Q5_K rounding on both builds. The isolation
+test zeros the two full tiles at the original width and checks the
+tail exactly, alongside the float64 reference checks. The measured
+17-stream rate still falls short of the 16-stream rate.
