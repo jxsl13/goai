@@ -48,11 +48,28 @@ func collectDecodeObservations(samples []decodeObservation) decodeObservations {
 	return out
 }
 
+// Normalize the exponential weights over the samples actually seen. Starting
+// with a full window would give the first (often cold) step eight times the
+// weight of a normal observation. Index by the number of prior samples.
+var warmupWeights = func() [matureDecodeSamples]float64 {
+	var weights [matureDecodeSamples]float64
+	var total float64
+	for i := range weights {
+		total = total*7/8 + 1
+		weights[i] = 1 / total
+	}
+	return weights
+}()
+
 func (o decodeObservations) observe(timing gpu.DecodeTiming) {
 	bucket := decodeBucketAt(timing.Streams, timing.KVTokens)
 	point := o[bucket]
 	if point.Samples == 0 {
 		point.Streams, point.KVTokens, point.Step = timing.Streams, timing.KVTokens, timing.Step
+	} else if point.Samples < matureDecodeSamples {
+		weight := warmupWeights[point.Samples]
+		point.KVTokens += int(float64(timing.KVTokens-point.KVTokens) * weight)
+		point.Step += time.Duration(float64(timing.Step-point.Step) * weight)
 	} else {
 		// Track the typical context of the observed steps for the slope correction.
 		point.KVTokens += (timing.KVTokens - point.KVTokens) / 8

@@ -6977,3 +6977,33 @@ it on both revised runs. The unbiased case passed on three of four
 runs. Its first parent step took 511 ms, lifting the 32-sample moving
 average to 33.43 ms despite a steady median near 25.5 ms. The replay
 includes startup while the median excludes four warmup steps.
+
+### Cold first decode in an online timing bucket (#1928)
+
+Compared with `7e3dacfd8`, give each step and its KV position the
+same normalized exponential weight during the first 32 observations.
+For sample j starting at one, use weight 1 / (1 + 7/8 + … + (7/8)^(j−1)).
+This keeps a cold first sample from representing an entire window.
+Mature and restored buckets continue to use 1/8 for each new step.
+
+Replay the twelve 16-stream Qwen3.5-2B traces with complete sampling
+timings from the two tests above. Use both revised runs from the
+timing test and all four runs from the bias test, each with and without
+bias. Apply the same 30 tokens/s admission test to steps 1–32. Compare
+each prediction with median wall time over steps 33–44 as context grows.
+The comparison uses the recorded M2 Pro steps and a flat initial cost.
+
+| Measure | Parent | Revised |
+| --- | ---: | ---: |
+| Estimate after the 511 ms start (next median 25.44 ms) | 33.43 ms | 26.68 ms |
+| Mean absolute error across 12 traces | 0.974 ms | 0.206 ms |
+| Decisions matching the subsequent speed floor | 11/12 | 12/12 |
+| Sustained slow traces held back | 4/4 | 4/4 |
+
+With Go 1.27.5 on M2 Pro, benchmark 32 consecutive updates with
+16 streams, 16 more KV tokens per step and a constant 25 ms duration.
+Run parent, revised, revised, parent at 500 ms per case and average
+the two process results. Clearing the map every 32 steps measured
+16.8 versus 18.6 ns per observation. Retaining it measured 16.4
+versus 16.8 ns. Neither case allocated per update. This replay
+isolates admission accuracy and does not measure server throughput.
