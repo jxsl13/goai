@@ -135,7 +135,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	}
 	var shared []uint32
 	var boundary *metalCachedPage
-	if b.paged != nil && !mtp {
+	if b.paged != nil && !mtp && !b.slotOnly {
 		b.loadDiskPrefix(prefix, key)
 		shared, boundary = b.paged.matchPrefix(prefix, b.model.qwen35 != nil, key)
 	}
@@ -294,7 +294,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	if useShared && length != 0 {
 		seq.cachedBlocks, seq.cachedHash = len(shared), boundary.key
 	}
-	if b.paged != nil && b.model.qwen35 == nil && limit == len(tokens)-1 {
+	if !b.slotOnly && b.paged != nil && b.model.qwen35 == nil && limit == len(tokens)-1 {
 		b.attachPromptTail(seq, tokens, sharedLength, boundary, key)
 	}
 	b.slots[slot] = seq
@@ -356,7 +356,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	if b.slots[s.slot] != s || b.prefixes == nil || len(tokens) == 0 || len(tokens) != s.length {
 		return
 	}
-	if s.maxSnapshots < 0 && b.model.qwen35 != nil {
+	if b.slotOnly || s.maxSnapshots < 0 && b.model.qwen35 != nil {
 		return
 	}
 	if b.paged != nil {
@@ -401,7 +401,7 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int, kind checkpointKi
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if s.maxSnapshots < 0 || b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
+	if b.slotOnly || s.maxSnapshots < 0 || b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
 		b.slots[s.slot] != s || s.mtp != nil || len(tokens) != s.length {
 		return
 	}
@@ -677,7 +677,7 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 		// Generated pages have no recurrent checkpoint for other slots.
 		// Publishing one would seal the private tail needed to restore
 		// an earlier prompt when generation crosses a page boundary.
-		if b.paged != nil && b.model.qwen35 == nil {
+		if !b.slotOnly && b.paged != nil && b.model.qwen35 == nil {
 			b.paged.publishPrefix(s, tokens)
 		}
 	}
@@ -781,7 +781,7 @@ func (b *batchedMetalDecoder) replaceSlotPrefix(target *metalBatchSequence, leng
 // Paged checkpoints may also serve other requests while the slot is live.
 func (b *batchedMetalDecoder) promptCheckpointCapacity(cacheBytes int64) int {
 	size := b.model.promptSnapshotBytes()
-	if size == 0 || size > metalPrefixCheckpointBytes {
+	if b.slotOnly || size == 0 || size > metalPrefixCheckpointBytes {
 		return 0
 	}
 	capacity := int64(metalPrefixCheckpointBytes) / size
@@ -914,7 +914,7 @@ func (s *metalBatchSequence) parkPromptCheckpoint(tokens []int) {
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.paged == nil || b.model == nil || b.model.qwen35 == nil || b.mtp != nil || b.prefixes == nil ||
+	if b.slotOnly || b.paged == nil || b.model == nil || b.model.qwen35 == nil || b.mtp != nil || b.prefixes == nil ||
 		b.slots[s.slot] != s || s.maxSnapshots < 0 || len(tokens) == 0 || len(tokens) != s.length || s.length%metalKVPageTokens != 0 {
 		return
 	}

@@ -20,6 +20,7 @@ const (
 
 type metalBatchConfig struct {
 	slotSimilarity *float32
+	slotOnly       bool
 	disk           *metalKVDiskConfig
 	cpuExperts     map[int]bool
 	weightCache    *bool
@@ -41,6 +42,14 @@ type MetalBatchOption func(*metalBatchConfig)
 // Shared pages remain reusable independently of the selected slot.
 func WithMetalSlotPromptSimilarity(threshold float32) MetalBatchOption {
 	return func(cfg *metalBatchConfig) { cfg.slotSimilarity = &threshold }
+}
+
+// WithMetalSlotOnlyCache limits prompt reuse to the KV and recurrent state
+// still held by a slot. The decoder takes no extra prompt snapshots and
+// releases unreferenced pages immediately. Active requests can still fork
+// a common prefix. This option cannot be combined with a disk cache.
+func WithMetalSlotOnlyCache() MetalBatchOption {
+	return func(cfg *metalBatchConfig) { cfg.slotOnly = true }
 }
 
 // WithMetalKVPoolBytes sets the byte budget for paged attention KV. A zero
@@ -525,6 +534,18 @@ func (b *batchedMetalDecoder) preparePagedSpace(need int) error {
 	p := b.paged
 	if need <= len(p.free) {
 		return nil
+	}
+	// With no separate cache budget, do not grow the pool just to
+	// preserve idle histories. Active slots still own their references.
+	if b.slotOnly {
+		for need > len(p.free) {
+			if !b.reclaimIdlePagedSlot() {
+				break
+			}
+		}
+		if need <= len(p.free) {
+			return nil
+		}
 	}
 	var growthErr error
 	if p.pressured() {

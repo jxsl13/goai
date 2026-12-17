@@ -871,3 +871,31 @@ stage follows.
 All 48 measured texts matched. This checks handover between requests.
 It does not measure load balancing, parallel throughput or continuity
 of an in-flight response when its server exits.
+
+### Unified Metal slots with no extra RAM cache (#1877)
+
+Repeat the idle slot similarity A/B/A trace on the 19-core M2 Pro
+with Go 1.27.5, Qwen3-4B-Instruct-2507 Q4_K_M
+(SHA-256 `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597`),
+two slots, 4096 context, unified KV and `--cache-ram 0`. Use one
+greedy output, no speculation, no projector and GoAI calibration off.
+Compare `f3d2255aa` with the revised binary and llama-server b13435
+(0c93da0d7). Discard one warmup triple in each of two processes per
+setting. Times are medians over six triples. Total is the median
+of each triple's sum.
+
+| Server | -sps | Cached tokens A/B/A | B ms | Returning A ms | Total ms |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Parent | 0.49 | 0/0/0 | 448.73 | 449.35 | 1347.60 |
+| Revised | 0.49 | 0/128/128 | 224.27 | 224.40 | 897.36 |
+| llama-server | 0.49 | 0/128/128 | 230.67 | 229.69 | 893.25 |
+| Parent | 0.50 | 0/0/0 | 448.81 | 449.14 | 1345.31 |
+| Revised | 0.50 | 0/0/255 | 447.40 | 20.67 | 913.72 |
+| llama-server | 0.50 | 0/0/255 | 431.92 | 21.07 | 885.32 |
+
+At 0.49 the common half exceeds the threshold, so B rewrites the
+first slot. At 0.50 it uses the other slot and A can replay just
+its last token. The revised server retained no detached KV pages
+or extra snapshots in the dense and recurrent fixture tests. It
+kept zero hits with `--no-cache-prompt`. All corresponding output
+texts matched. llama-server remained faster over the whole triple.

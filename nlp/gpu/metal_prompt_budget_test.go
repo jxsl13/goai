@@ -114,3 +114,25 @@ func TestPromptCacheRejectsInvalidLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestSlotOnlyReclaimsIdlePagesBeforeGrowth(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 4, seed: 2, extent: 2, pageBytes: 1024},
+		stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(2)
+	b := &batchedMetalDecoder{model: &Decoder{}, paged: p, slotOnly: true, slots: make([]*metalBatchSequence, 2), prefixes: make([]metalSlotPrefix, 2)}
+	shared := b.takePagedPage()
+	p.appendPage(0, shared)
+	p.appendPage(1, shared)
+	p.appendPage(0, b.takePagedPage())
+	b.prefixes[0].live = make([]int, 64)
+	b.slots[1] = &metalBatchSequence{decoder: b, slot: 1, length: 32}
+	if err := b.preparePagedSpace(1); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.refs) != 2 || len(p.free) != 1 || p.refs[shared] != 1 || len(p.pages[1]) != 1 || len(b.prefixes[0].live) != 0 {
+		t.Fatalf("pages %v, refs %v, free %v", p.pages, p.refs, p.free)
+	}
+}
