@@ -81,8 +81,22 @@ func (b *batchIteration) adjustedTopKRows(l *metalBatchLogits, stride int) ([]in
 				b.penaltyCounts[id]++
 			}
 		}
+		// Walk bias IDs in vocabulary order so the vector scan can skip
+		// untouched blocks without reading another vocabulary-sized table.
+		bias := b.samplingRows[i].bias
+		b.patchOffsets = b.patchOffsets[:0]
+		for id, value := range bias {
+			if uint(id) < uint(l.cols) && value != 0 {
+				b.patchOffsets = append(b.patchOffsets, uint32(id))
+			}
+		}
+		slices.Sort(b.patchOffsets)
+		b.patchValues = slices.Grow(b.patchValues[:0], len(b.patchOffsets))[:len(b.patchOffsets)]
+		for j, id := range b.patchOffsets {
+			b.patchValues[j] = bias[int(id)]
+		}
 		start, end := i*stride, (i+1)*stride
-		used, err := selectAdjustedTopK(sp, top, i, b.penaltyCounts, b.maskedIDs[start:end], b.samplerLogits[start:end])
+		used, err := selectAdjustedTopK(sp, top, i, b.penaltyCounts, b.patchOffsets, b.patchValues, b.maskedIDs[start:end], b.samplerLogits[start:end])
 		for _, id := range history {
 			if uint(id) < uint(l.cols) {
 				b.penaltyCounts[id] = 0
@@ -115,8 +129,15 @@ func (b *batchIteration) residentTopK(l *metalBatchLogits) ([]int32, bool, error
 	b.sampleSamplers = b.sampleSamplers[:0]
 	defer func() { clear(b.sampleSamplers) }()
 	for i, row := range b.samplingRows {
-		if !row.active() || row.logprobs >= 0 || len(row.bias) != 0 {
+		if !row.active() || row.logprobs >= 0 || len(row.bias) > residentSamplingCapacity {
 			return nil, false, nil
+		}
+		if len(row.bias) > 0 {
+			if deviceTopKSamplingDisabled() {
+				return nil, false, nil
+			}
+			adjusted = true
+			stride = max(stride, 1)
 		}
 		if row.sampler == nil || fastGreedySampler(row.sampler) {
 			if greedy == nil {

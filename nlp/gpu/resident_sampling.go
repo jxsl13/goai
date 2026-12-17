@@ -7,7 +7,7 @@ import (
 )
 
 type adjustedTopKIntoer interface {
-	AdjustedTopKRowInto(row, n int, counts []int32, repetition, frequency, presence float64, indices []int32, values []float64) (bool, error)
+	AdjustedTopKRowInto(row, n int, counts []int32, biasIDs []uint32, bias []float32, repetition, frequency, presence float64, indices []int32, values []float64) (bool, error)
 }
 
 type residentMinPIntoer interface {
@@ -80,14 +80,14 @@ func finiteSamplingPenalty(s *nlp.Sampler) bool {
 }
 
 // selectAdjustedTopK checks the cutoff without advancing the sampler.
-func selectAdjustedTopK(sp *nlp.Sampler, top adjustedTopKIntoer, row int, counts, ids []int32, values []float64) (bool, error) {
+func selectAdjustedTopK(sp *nlp.Sampler, top adjustedTopKIntoer, row int, counts []int32, biasIDs []uint32, bias []float32, ids []int32, values []float64) (bool, error) {
 	if sp == nil {
-		return top.AdjustedTopKRowInto(row, len(counts), counts, 1, 0, 0, ids[:1], values[:1])
+		return top.AdjustedTopKRowInto(row, len(counts), counts, biasIDs, bias, 1, 0, 0, ids[:1], values[:1])
 	}
 	if sp.Temperature <= 0 {
 		ids, values = ids[:1], values[:1]
 	}
-	ok, err := top.AdjustedTopKRowInto(row, len(counts), counts, sp.RepeatPenalty, sp.FreqPenalty, sp.PresencePenalty, ids, values)
+	ok, err := top.AdjustedTopKRowInto(row, len(counts), counts, biasIDs, bias, sp.RepeatPenalty, sp.FreqPenalty, sp.PresencePenalty, ids, values)
 	return err == nil && ok && (sp.Temperature <= 0 || completeTopK(sp, values, len(counts))), err
 }
 
@@ -105,7 +105,7 @@ func (r *residentSampler) sample() (int, bool, error) {
 	indices, raw, values := r.indices[:r.size], r.raw[:r.size], r.values[:r.size]
 	switch {
 	case r.adjusted != nil:
-		if ok, err := selectAdjustedTopK(sp, r.adjusted, 0, r.counts, indices, values); !ok {
+		if ok, err := selectAdjustedTopK(sp, r.adjusted, 0, r.counts, nil, nil, indices, values); !ok {
 			return 0, false, err
 		}
 		return sampleAdjustedTopK(sp, indices, values), true, nil

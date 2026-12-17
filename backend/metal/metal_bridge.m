@@ -6675,12 +6675,15 @@ const float *mtl_devbuf_sampling_data(void *handle, int n) {
 // Specialize the two callers so unadjusted draws never inspect counts.
 static inline __attribute__((always_inline)) int
 resident_topk(const float *input, int n, int k, int *out_idx, double *out_val,
-              const int *counts, double repetition, double frequency, double presence) {
+              const int *counts, const uint32_t *bias_ids, const float *bias, int bias_count,
+              double repetition, double frequency, double presence) {
 #pragma clang fp contract(off)
     if (!input || !out_idx || !out_val || k < 1 || k > residentTopKMax || k > n) return -2;
 
     double heap_values[residentTopKMax];
     int heap_indices[residentTopKMax];
+    int patch = 0;
+    int next_bias = bias_count ? (int)bias_ids[0] : n;
     int size = 0;
     for (int i = 0; i < n; ++i) {
 #if defined(__aarch64__)
@@ -6689,7 +6692,8 @@ resident_topk(const float *input, int n, int k, int *out_idx, double *out_val,
         // An unordered lane or any history hit also needs the scalar path.
         if (counts && size == k && (i & 15) == 0) {
             const float32x4_t cutoff = vdupq_n_f32((float)heap_values[0]);
-            for (; i <= n - 16; i += 16) {
+            // A positive bias can promote a lane below the raw cutoff.
+            for (; i <= next_bias - 16; i += 16) {
                 uint32x4_t a = vcltq_f32(vld1q_f32(input + i), cutoff);
                 uint32x4_t b = vcltq_f32(vld1q_f32(input + i + 4), cutoff);
                 uint32x4_t c = vcltq_f32(vld1q_f32(input + i + 8), cutoff);
@@ -6718,6 +6722,11 @@ resident_topk(const float *input, int n, int k, int *out_idx, double *out_val,
 #endif
         double v = input[i];
         if (counts) {
+            if (i == next_bias) {
+                double offset = bias[patch++];
+                v = offset == -INFINITY ? -INFINITY : v + offset;
+                next_bias = patch < bias_count ? (int)bias_ids[patch] : n;
+            }
             if (isnan(v)) return 1; // preserve the reference behavior via the host sampler
             if (counts[i] > 0) {
                 if (repetition > 0 && repetition != 1) v = v > 0 ? v / repetition : v * repetition;
@@ -6770,20 +6779,21 @@ int mtl_devbuf_topk_rows(void *handle, int width, int rows, int k, const int *gr
             out_val[row * k] = scores[id];
             continue;
         }
-        int rc = resident_topk(input + row * width, width, k, out_idx + row * k, values, NULL, 0, 0, 0);
+        int rc = resident_topk(input + row * width, width, k, out_idx + row * k, values, NULL, NULL, NULL, 0, 0, 0, 0);
         if (rc) return rc;
         for (int i = 0; i < k; ++i) out_val[row * k + i] = (float)values[i];
     }
     return 0;
 }
 
-int mtl_devbuf_adjusted_topk(void *handle, int row, int n, int k, const int *counts, double repetition,
+int mtl_devbuf_adjusted_topk(void *handle, int row, int n, int k, const int *counts,
+                            const uint32_t *bias_ids, const float *bias, int bias_count, double repetition,
                             double frequency, double presence, int *out_idx, double *out_val) {
     if (!counts || n <= 0 || row < 0 || row >= INT_MAX / n) return -2;
     const float *input = mtl_devbuf_sampling_data(handle, (row + 1) * n);
     if (!input) return -2;
     return resident_topk(input + (size_t)row * n, n, k, out_idx, out_val, counts,
-                         repetition, frequency, presence);
+                         bias_ids, bias, bias_count, repetition, frequency, presence);
 }
 
 int mtl_devbuf_minp(void *handle, int n, int capacity, double inv_temperature, double min_p,
