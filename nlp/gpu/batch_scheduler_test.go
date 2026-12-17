@@ -730,9 +730,18 @@ func TestRecurrentSampledPrefillBudget(t *testing.T) {
 		t.Fatal("cold sampled prompt should fit")
 	}
 	r.reusePrompt = true
-	if step.canSamplePrefill(r) {
-		t.Fatal("skipped the replay checkpoint")
+	if !step.canSamplePrefill(r) {
+		t.Fatal("private replay checkpoint should fit inside prefill")
 	}
+	r.pos = 2
+	if !step.canSamplePrefill(r) {
+		t.Fatal("short extension should save its replay checkpoint")
+	}
+	r.pos, r.promptLen, r.history, r.end = 25, 33, make([]int, 33), 34
+	if step.canSamplePrefill(r) {
+		t.Fatal("bypassed the shared full-page checkpoint")
+	}
+	r.pos, r.promptLen, r.history, r.end = 0, 8, make([]int, 8), 9
 	step.checkpointLimit = -1
 	if !step.canSamplePrefill(r) {
 		t.Fatal("disabled checkpoints still split the prompt")

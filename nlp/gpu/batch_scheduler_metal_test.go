@@ -471,8 +471,8 @@ func TestMetalRecurrentGreedyPrefill(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	var first int
-	// Only the first request can sample directly from prefill. The second
-	// saves the recurrent state needed to replay the third request.
+	// Both fresh requests sample from prefill. The second also saves
+	// the recurrent state needed to replay the third request.
 	for i, reuse := range []bool{false, true, true} {
 		stream, err := s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1, CachePrompt: &reuse})
 		if err != nil {
@@ -488,11 +488,11 @@ func TestMetalRecurrentGreedyPrefill(t *testing.T) {
 		if i == 0 {
 			first = token
 		}
-		want := 0
+		want, wantSteps := 0, 0
 		if i == 2 {
-			want = len(prompt) - 1
+			want, wantSteps = len(prompt)-1, 1
 		}
-		if token != first || stream.CachedPromptTokens() != want || len(steps) != i {
+		if token != first || stream.CachedPromptTokens() != want || len(steps) != wantSteps {
 			t.Fatalf("request %d: token %d (first %d), cached %d (want %d), decode steps %v", i, token, first, stream.CachedPromptTokens(), want, steps)
 		}
 	}
@@ -705,9 +705,59 @@ func TestMetalRecurrentSampledPrefill(t *testing.T) {
 		}
 	}
 	s.Close()
-	// Only the cold prompt sampled from prefill. Both cache-enabled
-	// requests evaluated the last row separately.
-	if !slices.Equal(steps, []int{5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7}) {
+	// Only the exact replay needs a separate final prompt row.
+	if !slices.Equal(steps, []int{5, 6, 7, 5, 6, 7, 4, 5, 6, 7}) {
 		t.Fatalf("decode steps %v", steps)
+	}
+}
+
+func TestMetalRecurrentPrefillReplayLogits(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	// Keep slot zero occupied. Two-row extensions retain convolution
+	// history from the previous request, including across page boundaries.
+	held := b.NewSequence()
+	defer held.Release()
+	var prompt []int
+	for _, width := range []int{2, 2, 3, 27, 32, 2} {
+		start := len(prompt)
+		suffix := make([]int32, width)
+		for j := range suffix {
+			token := 1 + (17*(start+j)+9)%61
+			prompt = append(prompt, token)
+			suffix[j] = int32(token)
+		}
+		seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+		if seq.Len() != start {
+			t.Fatalf("extension at %d got %d cached", start, seq.Len())
+		}
+		prefix := prompt[:len(prompt)-1]
+		_, want, err := b.prefill([]gpudecode.BatchSequence{seq}, [][]int32{suffix}, prefillScores, prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberConsumed(prompt)
+		seq.Release()
+		replay := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+		if replay.Len() != len(prefix) {
+			t.Fatalf("replayed %d tokens, want %d", replay.Len(), len(prefix))
+		}
+		got, err := b.Logits([]gpudecode.BatchSequence{replay}, suffix[width-1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkMixedLogits(t, got, want)
+		got.Free()
+		want.Free()
+		replay.RememberConsumed(prompt)
+		replay.Release()
 	}
 }

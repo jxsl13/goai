@@ -402,12 +402,12 @@ func batchArgmax(logits buffer, vocab int, result []int32) error {
 // one argmax per prompt, in order. All inputs are validated before encoding,
 // and sequence lengths advance only after the whole batch succeeds.
 func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
-	next, _, err := b.prefill(active, prompts, prefillArgmax)
+	next, _, err := b.prefill(active, prompts, prefillArgmax, nil)
 	return next, err
 }
 
 func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence, prompts [][]int32) error {
-	_, _, err := b.prefill(active, prompts, prefillCache)
+	_, _, err := b.prefill(active, prompts, prefillCache, nil)
 	return err
 }
 
@@ -453,7 +453,7 @@ func (b *batchedMetalDecoder) canPrefillScores(rows int) bool {
 	return q == nil || b.paged != nil && b.mtp == nil && rows <= q.prefillRows
 }
 
-func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]int32, mode metalPrefillMode) ([]int32, gpudecode.BatchLogits, error) {
+func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]int32, mode metalPrefillMode, replay []int) ([]int32, gpudecode.BatchLogits, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dropNextDecode()
@@ -461,8 +461,11 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		return nil, nil, err
 	}
 	d := b.model
-	if mode == prefillScores && (len(prompts) != 1 || !b.canPrefillScores(len(prompts[0]))) {
+	if (mode == prefillScores || replay != nil) && (len(prompts) != 1 || !b.canPrefillScores(len(prompts[0]))) {
 		return nil, nil, fmt.Errorf("nlp/gpu: unsupported Metal sampling tile")
+	}
+	if replay != nil && (d.qwen35 == nil || mode == prefillCache || len(replay) != b.active[0].length+len(prompts[0])-1 || len(replay)%metalKVPageTokens == 0) {
+		return nil, nil, fmt.Errorf("nlp/gpu: invalid private replay boundary")
 	}
 	predict := mode != prefillCache
 	oneRowPerSlot := true
@@ -503,7 +506,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		return nil, nil, nil
 	}
 
-	if d.qwen35 != nil && mode != prefillScores {
+	if d.qwen35 != nil && mode != prefillScores && replay == nil {
 		next, err := b.prefillQwen35(prompts, predict)
 		return next, nil, err
 	}
@@ -546,38 +549,55 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 				offset = 0
 			}
 		}
-		if mode == prefillScores {
-			logits, err := b.takeLogits(1)
-			if err != nil {
-				return nil, nil, err
-			}
+		var spans []metalTokenSpan
+		if d.qwen35 != nil {
 			s := b.active[0]
-			var spans []metalTokenSpan
-			if d.qwen35 != nil {
-				// Advance a single recurrent slot in prompt order.
-				spans = []metalTokenSpan{{rows: len(tokens), slot: s.slot, pos: s.length}}
+			span := metalTokenSpan{rows: len(tokens), slot: s.slot, pos: s.length}
+			if replay != nil && !s.slotOnlyCache() && s.maxSnapshots >= 0 {
+				p := &b.prefixes[s.slot]
+				p.prompt = nil
+				if p.state.b == nil {
+					p.state = s.promptState()
+				}
+				if p.state.b != nil {
+					span.replay = &qwen35Replay{data: p.state.b}
+				}
 			}
-			if err := b.forward(tokens, states, logits.buf, selected, spans, nil); err != nil {
-				logits.buf.Release()
-				b.invalidateRecurrent(1)
-				return nil, nil, err
-			}
-			s.length += len(tokens)
-			return nil, logits, nil
+			spans = []metalTokenSpan{span}
 		}
 		var logits buffer
-		if len(selected) != 0 {
-			var err error
-			logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, len(selected), d.v)
-			if err != nil {
-				return nil, nil, err
+		var owned *metalBatchLogits
+		var err error
+		if mode == prefillScores {
+			owned, err = b.takeLogits(1)
+			if err == nil {
+				logits = owned.buf
 			}
+		} else if len(selected) != 0 {
+			logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, len(selected), d.v)
 		}
-		if err := b.forward(tokens, states, logits, selected, nil, nil); err != nil {
+		if err != nil {
 			return nil, nil, err
+		}
+		if err := b.forward(tokens, states, logits, selected, spans, nil); err != nil {
+			if owned != nil {
+				owned.buf.Release()
+			}
+			b.invalidateRecurrent(len(prompts))
+			return nil, nil, err
+		}
+		if replay != nil && spans[0].replay != nil {
+			s := b.active[0]
+			b.paged.publishPrefix(s, replay)
+			b.prefixes[s.slot].prompt = slices.Clone(replay)
+		}
+		if owned != nil {
+			b.active[0].length += len(tokens)
+			return nil, owned, nil
 		}
 		if len(selected) != 0 {
 			if err := batchArgmax(logits, d.v, result[first:seq]); err != nil {
+				b.invalidateRecurrent(len(prompts))
 				return nil, nil, err
 			}
 		}

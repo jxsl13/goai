@@ -91,6 +91,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 
 // A grouped verification step keeps the token rows of each slot contiguous.
 type metalTokenSpan struct {
+	replay      *qwen35Replay // optional state before the sampling row of a single prompt
 	start, rows int
 	slot, pos   int
 }
