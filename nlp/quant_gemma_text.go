@@ -131,7 +131,7 @@ func (m *quantGemmaText) decode(ctx *backend.Context, st *gemmaTextDecode, token
 			rotaryReady[mode] = true
 		}
 		rotary := [1]rotaryPhase{st.rotary[mode]}
-		if err := m.decodeLayer(ctx, st, l, &st.cache[i], rotary[:], st.state, st.normed, i == len(m.layers)-1 && !wantLogits); err != nil {
+		if err := m.decodeLayer(ctx, st, l, &st.cache[i], st.position, rotary[:], st.state, st.normed, i == len(m.layers)-1 && !wantLogits); err != nil {
 			return nil, fmt.Errorf("nlp: Gemma 4 layer %d: %w", i, err)
 		}
 	}
@@ -147,7 +147,7 @@ func (m *quantGemmaText) decode(ctx *backend.Context, st *gemmaTextDecode, token
 	return exec1(ctx, backend.OpSoftCap, backend.SoftCapAttrs{Cap: m.logitCap}, out)
 }
 
-func (m *quantGemmaText) decodeLayer(ctx *backend.Context, st *gemmaTextDecode, l *gemmaTextLayer, cache *gemmaTextCache, rope []rotaryPhase, state, normed []float32, cacheOnly bool) error {
+func (m *quantGemmaText) decodeLayer(ctx *backend.Context, st *gemmaTextDecode, l *gemmaTextLayer, cache *gemmaTextCache, cachePos int, rope []rotaryPhase, state, normed []float32, cacheOnly bool) error {
 	cfg := l.attention
 	rows := len(rope)
 	m.normRows(normed, state, l.attnNorm)
@@ -173,7 +173,7 @@ func (m *quantGemmaText) decodeLayer(ctx *backend.Context, st *gemmaTextDecode, 
 	kvWidth := cfg.width * cfg.kvHeads
 	// Copy the raw V projection before rotating K, including when both
 	// originate from the same raw projection in a global layer.
-	values := gemmaTextStoreKV(&cache.value, st.position, cfg.window, kvWidth, v)
+	values := gemmaTextStoreKV(&cache.value, cachePos, cfg.window, kvWidth, v)
 	if m.normalizeValue {
 		for i := 0; i < len(values); i += cfg.width {
 			head := values[i : i+cfg.width]
@@ -183,7 +183,7 @@ func (m *quantGemmaText) decodeLayer(ctx *backend.Context, st *gemmaTextDecode, 
 	for i := range rows {
 		rope[i].normalizeAndRotate(k[i*kvWidth:][:kvWidth], l.kNorm, cfg.width, m.epsilon)
 	}
-	gemmaTextStoreKV(&cache.key, st.position, cfg.window, kvWidth, k)
+	gemmaTextStoreKV(&cache.key, cachePos, cfg.window, kvWidth, k)
 	if cacheOnly {
 		return nil
 	}
@@ -195,9 +195,13 @@ func (m *quantGemmaText) decodeLayer(ctx *backend.Context, st *gemmaTextDecode, 
 		rope[i].normalizeAndRotate(q[i*qWidth:][:qWidth], l.qNorm, cfg.width, m.epsilon)
 	}
 	kvShape := tensor.Shape{len(cache.key) / kvWidth, kvWidth}
+	window := 0
+	if cfg.window > 0 && kvShape[0] > cfg.window {
+		window = cfg.window
+	}
 	attn, err := exec1(ctx, backend.OpMHA, backend.AttnAttrs{
 		Heads: cfg.heads, KVHeads: cfg.kvHeads, Causal: rows > 1,
-		Scale: cfg.scoreScale,
+		Scale: cfg.scoreScale, Window: window,
 	}, qt, tensor.WrapFloat32(kvShape, cache.key), tensor.WrapFloat32(kvShape, cache.value))
 	if err != nil {
 		return err
