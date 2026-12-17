@@ -74,3 +74,8 @@ WHEN a grouped inner loop meets a group whose members are not uniform, the optim
 
 ## A-SORT-WHOSE-PREFIX-IS-TAKEN-BECOMES-A-SELECTION-001
 WHEN a slice is sorted in full and then cut to a small prefix, the optimizer SHALL replaces the sort with a bounded worst-at-root heap over the prefix length, which is bit-identical when the comparator is a strict total order; on diverse beam search that took the cheap cell down 90.5 percent and the realistic one 42.7.
+
+## INFERENCE-WORK-AMPLIFICATION-001
+WHEN an inference optimization attributes latency to excess work at a routing or cache boundary, the benchmark SHALL report the requested and executed work counts for a matched pair and compare synchronized latency at the public API boundary.
+
+Rationale: Counts such as selected versus evaluated experts, newly supplied versus evaluated prompt tokens, and proposed versus accepted drafts distinguish actual work from configuration. The procedure and controls are in docs/inference-performance-method.md.
