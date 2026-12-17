@@ -4977,3 +4977,68 @@ GoAI retained the same hit lengths as above. llama-server reused 509
 tokens on the shorter prompts and zero on the longer ones. All texts
 matched the parent. The relative performance depends on microbatch
 size and reuse. This one-slot trace does not measure adaptive throughput.
+
+### Direct quantized prefill between 256 and 511 rows (#1928)
+
+Compared with `11ed71a4e`, M2 Pro now uses the existing 32-row
+projection slices for uncached Q4_K and Q6_K batches up to 511 rows
+when the earlier row-major path does not apply. This avoids expanding
+the entire matrix into a transposed half-precision buffer. The batch
+weight cache and the 512-row path retain their previous dispatch.
+Increasing the row-major expansion limit also helped at 256 rows but
+was slower than direct projection there. Extending it to smaller
+batches regressed 128 and 192 rows on Qwen3.5-9B and Qwen3-8B.
+
+On M2 Pro with Go 1.27.5, use two slots with 2,048 context tokens each
+and 4,096 pooled KV tokens. Warm up with 256 prompt rows. For each
+length n, prefill a fresh sequence with token IDs
+`1000 + (17*i + 301*n) % 8192` starting at i = 0. Time prefill alone,
+then evaluate token 3000 for a logit comparison. Mean milliseconds
+from two fresh processes per build follow. All models use Q4_K_M.
+
+| Model | Rows | Parent ms | Revised ms | Throughput change |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 256 | 955.99 | 816.99 | +17.0% |
+| Qwen3.5-9B | 384 | 1,322.11 | 1,198.29 | +10.3% |
+| Qwen3.5-9B | 448 | 1,490.67 | 1,387.34 | +7.4% |
+| Qwen3-8B | 256 | 925.65 | 773.71 | +19.6% |
+| Qwen3-8B | 384 | 1,293.11 | 1,156.39 | +11.8% |
+| Qwen3-8B | 448 | 1,454.18 | 1,333.69 | +9.0% |
+| Qwen2.5-Coder-7B-Instruct | 256 | 872.26 | 739.23 | +18.0% |
+| Qwen2.5-Coder-7B-Instruct | 384 | 1,185.63 | 1,103.08 | +7.5% |
+| Qwen2.5-Coder-7B-Instruct | 448 | 1,366.07 | 1,290.08 | +5.9% |
+
+The grid also included 128, 192, 320 and 512 rows. In a separate
+single pass, Qwen3.5-9B and Qwen3.5-2B covered 257, 288, 319, 351,
+385, 416, 480 and 511 rows. The 2B model at 511 rows ran 1% slower.
+All 58 paired next-token choices matched. Changing the accumulation
+path changes rounding. The largest relative L2 difference in the
+logits was 0.000672.
+
+The following SHA-256 values identify the checkpoints.
+
+- `Qwen3.5-2B-Q4_K_M.gguf` — `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`
+- `Qwen3.5-9B-Q4_K_M.gguf` — `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`
+- `Qwen3-8B-Q4_K_M.gguf` — `d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785`
+- `Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf` — `9a961bb225cb2b9fd84b2297df0d53089895c049d7d9dc5f5f8aebbcd3247872`
+
+Repeat the preceding one-slot queued branch protocol on Qwen3.5-9B
+with both microbatch limits fixed at 256. The comparator was
+[llama-server b13399](https://github.com/ggml-org/llama.cpp/releases/tag/b13399)
+for macOS arm64 (`f25664a24`). Third-request latency in seconds includes
+queueing. Average two runs in opposite orders for 1,025-token prompts.
+The 4,097-token cases used one run per build.
+
+| Prompt | Shared | Parent | Revised | llama-server |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,025 | 768 | 6.08 | 5.25 | 5.40 |
+| 1,025 | 780 | 5.70 | 5.29 | 5.39 |
+| 4,097 | 768 | 41.87 | 36.20 | 41.17 |
+| 4,097 | 780 | 41.55 | 36.07 | 41.16 |
+
+All 18 revised and 18 comparator responses matched the parent. Both
+GoAI builds reused the full shared prefix. llama-server reused 765
+tokens on the shorter prompts and zero on the longer ones. For the
+longer prompts, the first requests took about 13.8 seconds on both
+revised GoAI and llama-server. The subsequent requests benefited from
+GoAI's cache hits. This trace does not measure adaptive concurrency.

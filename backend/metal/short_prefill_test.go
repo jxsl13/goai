@@ -365,7 +365,11 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				t.Fatal(err)
 			}
 			defer weight.Close()
-			input := make([]float32, 128*k)
+			referenceRows := 128
+			if n == 1031 && tc.qt != gguf.Q5_K {
+				referenceRows = 512
+			}
+			input := make([]float32, referenceRows*k)
 			for i := range input {
 				input[i] = float32((i*37+i/17*13)%509-254) / 1024
 			}
@@ -378,7 +382,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				}
 				out := profileBuffer(t, dst)
 				var profile backend.RecorderProfile
-				rec, err := dev.NewDecodeProfilingRecorder(16, &profile)
+				rec, err := dev.NewDecodeProfilingRecorder(2*((m+31)/32)+8, &profile)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -397,7 +401,9 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 					}
 				}
 				wantPacks := 1
-				if n >= 4096 && m >= 89 && m <= 96 {
+				if m > 128 {
+					wantPacks = (m + 31) / 32
+				} else if n >= 4096 && m >= 89 && m <= 96 {
 					wantPacks = 3
 				}
 				if packs != wantPacks {
@@ -414,7 +420,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				return dst[:m*n]
 			}
 			var want []float32
-			for i := 0; i < 128; i += 8 {
+			for i := 0; i < referenceRows; i += 8 {
 				want = append(want, project(input[i*k:(i+8)*k])...)
 			}
 			// Cross both dispatch boundaries, including a partial final
@@ -437,6 +443,13 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 					check(rows)
 				}
 				return
+			}
+			// Ragged output widths cannot use the row-major MPS path.
+			// Check the old split boundary and the last batch before GEMM.
+			if referenceRows == 512 {
+				for _, rows := range []int{255, 256, 257, 511} {
+					check(rows)
+				}
 			}
 			// Cover every possible tail of the last paired activation tile.
 			for end := 48; end <= 128; end += 16 {
