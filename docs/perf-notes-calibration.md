@@ -7103,3 +7103,37 @@ of two opposite-order process medians over nine timed passes each.
 Fresh calibration took 18.49 s and selected 16 slots. At 512 KV
 tokens per stream, 16 streams took 73.559 ms and 17 took 80.764 ms.
 The seventeenth stream still reduces aggregate throughput.
+
+### Paired Q6_K scales for trailing rows on M2 Pro (#1928)
+
+Compared with `59c793c82`, read two signed Q6_K scales together
+for each 32-channel band in the two-tile kernel with a trailing
+dot product. The scale offset (192 bytes) and block stride (210)
+are both even. Four-byte loads did not consistently help. Reject
+the alternate high-bit shifts because some output hashes changed.
+
+Use the same M2 Pro, Go 1.27.5, Qwen3.5-9B Q4_K_M and four-token
+greedy protocol as the preceding Q4_K test. Run parent, revised,
+revised, parent and reverse that order. Median aggregate tok/s
+over four processes per build follow.
+
+| Streams | Parent | Paired scales |
+| ---: | ---: | ---: |
+| 9 | 170.59 | 169.47 |
+| 10 | 164.47 | 164.69 |
+| 16 | 225.24 | 225.12 |
+| 17 | 217.89 | 218.13 |
+| 18 | 211.57 | 212.00 |
+| 24 | 245.50 | 245.33 |
+
+Only the 17- and 18-stream cases use the changed load. The full
+decode changes are small compared with variation in the controls.
+For the 248320 × 4096 Q6_K output projection, the mean of two
+opposite-order process medians (nine passes each) fell from
+8714.73 to 8555.83 µs at 18 rows and 8155.04 to 8144.19 µs at 17.
+All 317 width checks, 78 projection cases, three output projection
+widths, generated IDs and finite final logits matched bit for bit.
+
+Fresh calibration selected 16 slots. At 512 KV tokens per stream
+the step took 73.708 ms at 16 and 80.893 ms at 17. The seventeenth
+stream still reduces total throughput.
