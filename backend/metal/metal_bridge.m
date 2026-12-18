@@ -12500,7 +12500,21 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     int sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
     // Bound the score workspace even when a large append reaches a long prefix.
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
-    if (tile < 16 || rank % 8 != 0 || !m2Sources[M2Prefill]) return false;
+    if (tile < 4 || rank % 8 != 0 || !m2Sources[M2Prefill]) return false;
+    if (gDeviceIsM2Pro && halfKV && heads == 16 && width == 576 && rank == 512) {
+        // A 512-token chunk leaves the sampling token out of prefill.
+        // Accelerate its short tail only with a substantial prefix, keeping
+        // small prompts on their original reduction order.
+        if (sq < 32 && sk < 512) return false;
+        // Four tokens still supply 64 matrix rows across DeepSeek's heads.
+        // Smaller tiles lost to the direct kernel at long contexts.
+        // Prefer aligned products without increasing the 16 MiB budget.
+        if (tile >= 128) tile = 128;
+        else if (tile >= 64) tile = 64;
+        else if (tile >= 32) tile = 32;
+    } else if (sq < 32 || tile < 16) {
+        return false;
+    }
 
     static dispatch_once_t init;
     static id<MTLComputePipelineState> softmax;
@@ -12582,7 +12596,7 @@ int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
     int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window, valueStride, symmetric};
     id<MTLBuffer> scores = nil;
     bool shared = k == v && kvHeads == 1 && valueStride == dqk && dqk % 8 == 0 && dv > 128 && causal && !window;
-    if (shared && sq >= 32 && encode_shared_rect_prefill(rec, q, k, out, params, scale, halfKV)) return 0;
+    if (shared && sq > 8 && encode_shared_rect_prefill(rec, q, k, out, params, scale, halfKV)) return 0;
     if (shared && sq <= 8 && sk >= 64 && gMHARectValues[halfKV].threadExecutionWidth == 32)
         scores = encode_shared_rect_scores(rec, q, k, params, scale, halfKV);
     if (scores && encode_shared_rect_split_values(rec, scores, k, out, params, halfKV)) return 0;

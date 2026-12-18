@@ -264,3 +264,123 @@ intervals can overlap, so their sum cannot determine omitted MPS time.
 The grouped expert and latent projection costs explain little of
 the growth after 1024 keys. Measuring the attention matrix products
 separately would help quantify the remaining long-context gap.
+
+## Score workspace at long prefixes (#2320)
+
+At `446df900d`, a 16 MiB float32 score buffer held
+`floor(262144 / keys)` tokens for a 16-head DeepSeek-V2-Lite prefill.
+The attention path required room for 16 tokens, so adding one key at
+16,384 switched the entire operation from two MPS products per tile
+to direct attention. Each token already contributes 16 matrix rows.
+
+For the M2 Pro with a 576-wide half cache and 512 value channels, the
+revised path accepts four or more tokens per tile. It chooses 32,
+64 or 128 tokens when those sizes fit, retaining the workspace cap.
+Shorter tiles use the available capacity. The direct path still handles
+more than 65,536 keys. An experimental one-token tile took 7.39 s at
+163,840 keys compared with 3.13 s for direct attention.
+
+The table reports GPU time for 32 queries on the same M2 Pro, using
+the isolated attention inputs above. Through 32,769 keys each cell
+is the median of three calls after warmup. The two longer cases are
+single calls after warmup. The maximum absolute difference in the
+attention outputs across these shapes was below 3e-7.
+
+| Visible keys | Parent ms | Revised ms |
+| ---: | ---: | ---: |
+| 16384 | 5.33 | 5.30 |
+| 16385 | 304.48 | 6.98 |
+| 20000 | 372.28 | 8.82 |
+| 24576 | 459.62 | 12.66 |
+| 32768 | 613.22 | 17.63 |
+| 32769 | 615.46 | 21.15 |
+| 49152 | 920.97 | 240.32 |
+| 65536 | 1242.86 | 536.88 |
+
+Run `TestMetalLatentPrefillTiles` for causal output and dispatch checks
+around the boundary. For synchronized timing, run
+
+```sh
+go test ./backend/metal -run '^$' -bench '^BenchmarkMetalMLAAttention$' -benchtime 5x
+```
+
+### Isolating attention costs
+
+For 512 queries at 6144 keys, timing the parent score product alone
+gave 12.68 ms. Including softmax gave 15.43 ms, and the complete call
+took 29.93 ms. These are medians of five GPU calls after two warmups
+with a test-only early exit after the indicated stage. The parent
+workspace allowed 42 tokens per tile. Using 32 instead took 24.87 ms
+in this sweep and returned identical float32 outputs. The measurements
+include encoder overhead. They do not isolate hardware utilization.
+
+### Short final batches
+
+The scheduler reserves one history token for sampling. With 16,416
+input tokens and 512-row chunks, this leaves a final prefill of 31
+rows. Reducing the workspace threshold alone left that call on the
+direct path because MPS also required a batch of at least 32 tokens.
+Two HTTP runs with just the workspace change reached 263.3 and
+264.0 prompt tokens/s. The revised path keeps the one-to-eight-token
+decode kernels. It uses MPS for 9–31 queries starting at 512 visible
+keys. A trial enabling MPS for shorter prompts changed a near-tied
+winner after a nine-token prompt. Short prompts keep their original
+reduction order.
+
+For 31 queries at 16,415 keys, the median of three GPU calls after
+two warmups went from 294.80 to 7.07 ms. Maximum absolute attention
+output difference was 1.76e-7 or less. The eight-query control at
+6144 keys returned identical float32 outputs.
+
+### Trained-model checks
+
+For the fixed-history check, repeat the 6144-token report input to
+cover 16,416 tokens, advance in chunks of 512, then append 32 tokens
+and follow with 16 more fixed IDs. The full 102,400-entry logit vector
+matched bit for bit at 16,384 tokens.
+
+Beyond the cutoff, MPS and direct attention reduce in different orders.
+All 17 greedy winners matched. Maximum row-relative L2 difference was
+0.02270 and maximum total variation distance after softmax was 0.000682.
+The smallest baseline top-two margin was 1.08 logits. This sample
+does not establish agreement on near ties.
+
+For the same prefix followed by 31 tokens, the full decoder append
+went from 8.12 s to 359 ms. All 17 winners again matched. Maximum
+row-relative L2 difference was 0.03045 and maximum total variation
+distance was 0.00158. These times exclude building the prefix.
+
+### HTTP comparison
+
+The full-prompt replay used Go 1.27.5, the same checkpoint and ARM64
+llama.cpp b13435, one slot and 17,408 context tokens. Each input ended
+with the same writing request. Prompt caching, calibration and
+speculation were off. Engines ran in the order parent, llama.cpp,
+revised, then reversed. Rates are median prompt tokens per second
+to the first streamed text, with the two-run range. The last columns
+compare the 16-token greedy completion with the revised build.
+
+| Tokens | Parent | Revised | llama.cpp | Parent match | Peer match |
+| ---: | ---: | ---: | ---: | --- | --- |
+| 64 | 254.8 (251.2–258.4) | 251.8 (248.9–254.6) | 347.9 (344.3–351.4) | yes | yes |
+| 512 | 678.7 (671.0–686.3) | 698.5 (697.9–699.1) | 821.7 (819.7–823.8) | yes | no |
+| 2048 | 683.2 (682.5–683.8) | 684.2 (684.0–684.4) | 792.9 (792.5–793.2) | yes | yes |
+| 6144 | 534.4 (534.1–534.7) | 533.1 (532.7–533.4) | 687.9 (686.7–689.1) | yes | yes |
+| 16416 | 264.4 (263.9–264.8) | 302.1 (301.4–302.7) | 510.1 (510.0–510.2) | yes | yes |
+
+The paired sweep preceded the safeguard for short prompts. None of
+these requests used a 9–31 query batch below 512 keys. In a separate
+replay with the safeguard, all 136 full logit vectors matched the
+parent bit for bit for lengths 9, 17, 31, 64, 127, 511, 2048 and
+6144 and 16 fixed continuations per input. The longer 31-row and
+32-row append checks above exercise a different reduction order.
+
+At 16,416 tokens, the median rate increased by 14.3%. The 64-token
+control was 1.2% slower and the 6144-token rate changed by less than
+1%. The two samples per build do not establish a general speedup
+for shorter requests. The 512-token difference with llama.cpp also
+occurred on the parent.
+
+One further HTTP replay of the final build with the safeguard gave
+245.1, 696.1, 684.7, 532.5 and 302.6 prompt tokens/s respectively.
+The generated text matched the parent at all five lengths.
