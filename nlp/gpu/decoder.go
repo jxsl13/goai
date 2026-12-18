@@ -285,6 +285,9 @@ type backendOps struct {
 	// Metal command buffers are independent objects → true; the vulkan bridge keeps ONE
 	// global recording context → false (pre-encoding there would clobber the in-flight one).
 	asyncEncode bool
+	// hostFFN lists zero-based dense blocks whose SwiGLU feed-forward runs
+	// on the CPU instead of being uploaded. Only quantized Llama decoders read it.
+	hostFFN map[int]bool
 	// fusedGateUp: the backend's recorder implements swiGLUHalvesRecorder, so a SwiGLU FFN's
 	// ffn_gate|ffn_up can be column-fused into ONE GEMV (into the gu buffer) + one SwiGLUHalves op,
 	// instead of two GEMVs + a Binary SwiGLU. Used by CUDA and compatible quantized Metal decoders.
@@ -321,6 +324,7 @@ type moeFFN struct {
 
 type block struct {
 	hostMoE                    *nlp.QuantMoE
+	hostFFN                    *nn.QuantSwiGLU
 	ropeInterleaved            bool
 	qkNormAfterRoPE            bool
 	wq, wk, wv, wo, wG, wU, wD linear
@@ -1497,6 +1501,9 @@ func (d *Decoder) recordGeGLUTanh(r recorder, b block, in buffer, rows int) erro
 }
 
 func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
+	if b.hostFFN != nil {
+		return d.recordHostFFN(r, b, in, rows)
+	}
 	if d.ffnGELU || d.ffnReLU2 {
 		act := unaryGELU // 2-layer MLP activation: GELU (GPT-NeoX/Phi/StarCoder2) or squared ReLU (Nemotron)
 		if d.ffnReLU2 {
@@ -3912,6 +3919,9 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			if err == nil {
 				d.uploadSharedExpert(mk, qlin, &gb, moe)
 			}
+		} else if ops.hostFFN[i] {
+			gb.hostFFN = hostSwiGLU(b.FFN)
+			d.qweights = append(d.qweights, gb.hostFFN)
 		} else {
 			gb.wGU, gb.wD = qfused2(b.FFN.Gate, b.FFN.Up), qlin(b.FFN.Down)
 			if gb.wGU == nil {
@@ -3962,6 +3972,9 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			d.separateQKVOnly = false
 		}
 		d.blocks = append(d.blocks, gb)
+	}
+	if err == nil {
+		err = d.enableHostFFN(ops.hostFFN)
 	}
 	finalGain := flat1D(norm.Gamma)
 	if ops.name == string(backend.Metal) && cfg.LogitsScale != 0 && cfg.LogitsScale != 1 {

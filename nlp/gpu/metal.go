@@ -116,6 +116,9 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
+	if err := memory.placeCPUFFN(raw, pool.cpuFFN); err != nil {
+		return nil, err
+	}
 	pooled := dev.NewDecodeRecorderPool()
 	configure := func(r recorder, err error) (recorder, error) {
 		r, err = uncachedMetalRecorder(r, err)
@@ -140,6 +143,7 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
+	ops.hostFFN = pool.cpuFFN
 	var layout metalKVLayout
 	if pool.usesPagedKV() {
 		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
@@ -195,11 +199,22 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 		return nil, err
 	}
 	d.metalKVLayout = layout
-	d.ops.mapQWeight = nil
+	d.ops.mapQWeight, d.ops.hostFFN = nil, nil
 	if concurrentMetalDecodeEligible(d) {
 		d.ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
 	}
 	return d, nil
+}
+
+// firstMetalGate returns the gate projection of the first block whose
+// feed-forward runs on the device, or nil.
+func firstMetalGate(blocks []block) linear {
+	for i := range blocks {
+		if blocks[i].hostFFN == nil {
+			return blocks[i].wG
+		}
+	}
+	return nil
 }
 
 func mappedMetalWeights(dev gpudecode.MetalFactory, raw *gguf.RawFileHandle) (func(*nn.QuantLinear) (qweight, error), error) {
@@ -350,7 +365,7 @@ func setMetalKVStorage(ops *backendOps, dev gpudecode.MetalFactory, storage kvSt
 // dependencies are explicit in encodeStep. Architectures with biased, parallel, post-norm, MoE,
 // state-space, partial-RoPE, or fused FFN projection graphs retain the established recorder.
 func concurrentMetalDecodeEligible(d *Decoder) bool {
-	if !denseMetalBatchEligible(d) || d.sandwich || d.qkNorm || d.profiledRotary {
+	if !denseMetalBatchEligible(d) || d.sandwich || d.qkNorm || d.profiledRotary || d.hostExperts != nil {
 		return false
 	}
 	for i := range d.blocks {

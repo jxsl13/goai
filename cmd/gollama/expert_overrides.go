@@ -75,3 +75,24 @@ func (o expertOverrides) resolve(raw *gguf.RawFileHandle, first int) ([]int, err
 	}
 	return layers, nil
 }
+
+// cpuFFNLayers lists the first n dense blocks for --n-cpu-ffn. Like
+// llama.cpp, a count past the model depth places every block.
+func cpuFFNLayers(raw *gguf.RawFileHandle, n int) ([]int, error) {
+	if n == 0 {
+		return nil, nil
+	}
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	if _, ok := raw.Tensors["blk.0.ffn_gate_exps.weight"]; ok || arch == "qwen35moe" {
+		return nil, fmt.Errorf("gollama: --n-cpu-ffn places dense FFN weights; use --n-cpu-moe for MoE experts")
+	}
+	blocks, ok := metadataInt(raw.Metadata[arch+".block_count"])
+	if !ok || blocks < 1 {
+		return nil, fmt.Errorf("gollama: --n-cpu-ffn needs the model's block count")
+	}
+	layers := make([]int, min(n, blocks))
+	for i := range layers {
+		layers[i] = i
+	}
+	return layers, nil
+}

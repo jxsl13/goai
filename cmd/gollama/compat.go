@@ -48,7 +48,7 @@ const (
 	whyDraftCPU  = "the --spec-draft-model runs on Metal, not on CPU threads"
 	whyDraftMoE  = "CPU experts need a qwen35moe model, and a separate draft must be attention-only"
 	whyLookup    = "gollama sizes prompt-lookup drafts adaptively"
-	whyOffload   = "only Qwen3.5 MoE routed experts run on the CPU (--cpu-moe, --n-cpu-moe, --override-tensor); dense FFN offload and a Metal expert cache are not supported"
+	whyOffload   = "Qwen3.5 MoE routed experts (--cpu-moe, --n-cpu-moe, --override-tensor) and dense FFN weights (--n-cpu-ffn) run on the CPU; a Metal expert cache is not supported"
 	whyOneGPU    = "gollama uses one GPU"
 	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
 	whyMultimod  = "gollama supports still images and Qwen3-ASR audio through --mmproj"
@@ -99,7 +99,6 @@ var llamaServerCompat = []compatFlag{
 	rej(whyOffload, true, "moe-cache-mib"),
 	rej(whyOffload, true, "moe-cache-cpu-share"),
 	rej(whyOffload, false, "moe-cache-fit"),
-	rej(whyOffload, true, "n-cpu-ffn", "ncffn"),
 	ign(whyOneGPU, true, "split-mode", "sm"),
 	ign(whyOneGPU, true, "tensor-split", "ts"),
 	ign(whyOneGPU, true, "main-gpu", "mg"),

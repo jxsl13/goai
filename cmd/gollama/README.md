@@ -126,6 +126,15 @@ Repeat the flag or separate rules with commas. The rules combine with
 Unmatched patterns, partial groups, draft blocks, other tensors and
 buffer types other than CPU are rejected. The router moves with its group.
 
+For a dense model, use `--n-cpu-ffn 8` (`-ncffn 8`, `LLAMA_ARG_N_CPU_FFN`)
+to keep the gate, up and down weights of the first eight transformer
+blocks on the CPU. The CPU computes those blocks' feed-forward layers.
+Attention, the KV cache and all other blocks stay on Metal. A count
+above the model depth selects every block. This applies to dense
+SwiGLU models served by the batched Metal decoder, such as Llama, dense
+Qwen2 and Qwen3, and Granite. MoE models use `--n-cpu-moe` instead.
+LoRA adapters cannot be combined with it.
+
 This can help when the complete model fits in RAM but exceeds the
 Metal working set. Every CPU layer synchronizes with Metal. Leave
 these flags unset for faster decoding when the model fits. Startup

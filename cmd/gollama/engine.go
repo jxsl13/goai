@@ -125,7 +125,11 @@ func (cfg *settings) loadBatchOptions(raw *gguf.RawFileHandle) error {
 	if err != nil {
 		return err
 	}
-	if len(directions) == 0 && len(cfg.lora) == 0 && len(cfg.cpuExpertLayers) == 0 {
+	cfg.cpuFFNLayers, err = cpuFFNLayers(raw, cfg.cpuFFNCount)
+	if err != nil {
+		return err
+	}
+	if len(directions) == 0 && len(cfg.lora) == 0 && len(cfg.cpuExpertLayers) == 0 && len(cfg.cpuFFNLayers) == 0 {
 		return nil
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
@@ -134,6 +138,10 @@ func (cfg *settings) loadBatchOptions(raw *gguf.RawFileHandle) error {
 	if len(cfg.cpuExpertLayers) > 0 {
 		options = append(options, gpu.WithMetalCPUExperts(cfg.cpuExpertLayers))
 		fmt.Fprintf(layout, "cpu-experts=%v\n", cfg.cpuExpertLayers)
+	}
+	if len(cfg.cpuFFNLayers) > 0 {
+		options = append(options, gpu.WithMetalCPUFFN(cfg.cpuFFNLayers))
+		fmt.Fprintf(layout, "cpu-ffn=%v\n", cfg.cpuFFNLayers)
 	}
 	for layer, dir := range directions {
 		if dir != nil {
@@ -202,7 +210,7 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 	switch {
 	case batched && cfg.planning.q8KV && plan.PoolBytes == 0:
 		return nil, fmt.Errorf("gollama: Q8 Metal KV serves several sequences only from the shared KV pool")
-	case batched || len(cfg.cpuExpertLayers) > 0 && !cfg.planning.q8KV:
+	case batched || (len(cfg.cpuExpertLayers) > 0 || len(cfg.cpuFFNLayers) > 0) && !cfg.planning.q8KV:
 		options := []gpu.MetalBatchOption{
 			gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache),
 			gpu.WithMetalSlotPromptSimilarity(float32(cfg.slotSimilarity)),
