@@ -182,6 +182,24 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
+					if tc.compact {
+						// Replace an unrelated prefix, then append at nonzero positions.
+						if _, err := decoder.StepN([]int{8, 5, 3, 2}, 0); err != nil {
+							t.Fatal(err)
+						}
+						for pos := 0; pos < len(prompt); pos += 2 {
+							if err := decoder.runPrefill(prompt[pos:pos+2], pos, true, true, nil); err != nil {
+								t.Fatal(err)
+							}
+						}
+						cached, err := decoder.Step(nextToken, len(prompt))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !slices.Equal(cached, next) {
+							t.Fatal("cache-only continuation differs from full prefill")
+						}
+					}
 					output := append(got, next...)
 					if len(output) != want.Numel() {
 						t.Fatalf("Metal returned %d logits, want %d", len(output), want.Numel())
@@ -256,36 +274,60 @@ func checkDeepSeekBatch(t *testing.T, raw *gguf.RawFileHandle) {
 						t.Fatal("latent pool did not allocate one slab per extent")
 					}
 				}
-				active := make([]gpudecode.BatchSequence, slots)
-				tokens := make([]int32, slots)
-				for i := range active {
-					active[i] = batch.NewSequence()
-					defer active[i].Release()
-					tokens[i] = int32(7 + i)
-				}
-				_, err = batch.(gpudecode.BatchedLlamaPrefiller).Prefill(active, prompts[:slots])
-				if err != nil {
-					t.Fatal(err)
-				}
-				slices.Reverse(active)
-				slices.Reverse(tokens)
-				logits, err := batch.Logits(active, tokens)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer logits.Free()
-				got := make([]float32, logits.Rows()*logits.Cols())
-				if err := logits.DownloadF32(got); err != nil {
-					t.Fatal(err)
-				}
-				for i, seq := range active {
-					index := slots - i - 1
-					if seq.Len() != len(prompts[index])+1 {
-						t.Fatalf("bad position %d", seq.Len())
+				run := func(cacheOnly bool) []float32 {
+					t.Helper()
+					active := make([]gpudecode.BatchSequence, slots)
+					tokens := make([]int32, slots)
+					for i := range active {
+						active[i] = batch.NewSequence()
+						defer active[i].Release()
+						tokens[i] = int32(7 + i)
 					}
+					if cacheOnly {
+						// Split off one token to exercise appends across a page boundary.
+						prefix, tail := make([][]int32, slots), make([][]int32, slots)
+						for i := range active {
+							n := len(prompts[i]) - 1
+							prefix[i], tail[i] = prompts[i][:n], prompts[i][n:]
+						}
+						b := batch.(*batchedMetalDecoder)
+						if err := b.prefillBatchCache(active, prefix); err != nil {
+							t.Fatal(err)
+						}
+						if err := b.prefillBatchCache(active, tail); err != nil {
+							t.Fatal(err)
+						}
+					} else if _, err := batch.(gpudecode.BatchedLlamaPrefiller).Prefill(active, prompts[:slots]); err != nil {
+						t.Fatal(err)
+					}
+					slices.Reverse(active)
+					slices.Reverse(tokens)
+					logits, err := batch.Logits(active, tokens)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer logits.Free()
+					values := make([]float32, logits.Rows()*logits.Cols())
+					if err := logits.DownloadF32(values); err != nil {
+						t.Fatal(err)
+					}
+					for i, seq := range active {
+						if seq.Len() != len(prompts[slots-i-1])+1 {
+							t.Fatalf("bad position %d", seq.Len())
+						}
+					}
+					return values
+				}
+				cached := run(true)
+				got := run(false)
+				if !slices.Equal(got, cached) {
+					t.Fatal("cache-only batch continuation differs from full prefill")
+				}
+				for i := range slots {
+					index := slots - i - 1
 					var diff, scale float64
 					for j, v := range want[index] {
-						delta := float64(got[i*logits.Cols()+j] - v)
+						delta := float64(got[i*len(want[index])+j] - v)
 						diff += delta * delta
 						scale += float64(v) * float64(v)
 					}

@@ -279,6 +279,9 @@ func (m decodeRecorder) Blit(src gpudecode.Buffer, srcOff int, dst gpudecode.Buf
 func (m decodeRecorder) Copy2D(src gpudecode.Buffer, srcOff, srcStride int, dst gpudecode.Buffer, dstOff, dstStride, rows, rowFloats int) error {
 	return m.r.Copy2D(decodeBuffer(src), srcOff, srcStride, decodeBuffer(dst), dstOff, dstStride, rows, rowFloats)
 }
+func (m decodeRecorder) Copy2DF32ToF16(src gpudecode.Buffer, srcOff, srcStride int, dst gpudecode.Buffer, dstOff, dstStride, rows, width int) error {
+	return m.r.Copy2DF32ToF16(decodeBuffer(src), srcOff, srcStride, decodeBuffer(dst), dstOff, dstStride, rows, width)
+}
 func (m decodeRecorder) Copy2DF32ToF16Pair(
 	kSrc gpudecode.Buffer, kSrcOff, kSrcStride int,
 	vSrc gpudecode.Buffer, vSrcOff, vSrcStride int,
