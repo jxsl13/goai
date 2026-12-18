@@ -128,6 +128,12 @@ suffixes for the synchronous public call through its final logits.
 | 49,152 | 128 | 64 MiB | 8.154–8.156 | 6.698–6.702 |
 | 49,152 | 128 | 96 MiB | 6.621–6.633 | 5.164–5.172 |
 
+Restore the same 49,152-token prefix into the paged server with one slot
+and a 64 MiB score allowance. For 128 new prompt tokens and four greedy
+outputs, the previous loopback responses took 8.105–8.164 s, and the
+native-score responses took 6.701–6.722 s. Each suffix ran twice in
+reversed server order. Text and reported cached-token counts matched.
+
 ### Borrowing routed expert storage
 
 DeepSeek's routed experts keep a private intermediate buffer on the
