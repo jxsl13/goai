@@ -221,3 +221,58 @@ lengths as the layer sweep plus 32, 48, 80, 95, 96, 112, 127, 255 and
 384, taking prefixes of the 512-token prompt for intermediate lengths.
 All 544 full float32 logit vectors were finite and matched the control
 byte for byte. The peer differences above also occurred on the control.
+
+## Grouping routed tokens (#2320)
+
+At `9dddc842f`, each expert scanned all routes twice. In the second
+scan every 32 slots required a SIMD prefix sum and a reduction. The
+revised kernel assigns contiguous ranges to lanes. Each lane retains
+the first 128 match bits, counts all its matches and reserves its
+output range with one prefix sum. Visiting set bits from low to high
+preserves the original slot order. Above 4096 routes only the suffix
+of each lane's range needs a second scan.
+
+### Isolated costs
+
+On the 19-core M2 Pro, use the fixed routing in
+`BenchmarkMetalExpertPrefill` at 512 rows. In a separate instrumented
+run, use a 32-event profiling recorder for each call and take the
+median of 15 samples after two warmups. Each cell below averages the
+two process medians in control, revised, revised, control order.
+Times are microseconds per layer.
+
+| Model | Group before | Group after | Combine before | Combine after |
+| --- | ---: | ---: | ---: | ---: |
+| DeepSeek | 55.15 | 14.08 | 179.71 | 179.42 |
+| Qwen | 74.19 | 17.63 | 224.31 | 221.98 |
+
+The `moe.combine` kernel was unchanged. Attempts to vectorize it gave
+no consistent layer improvement. With the ordinary recorder, three
+samples of 32 iterations per process gave median whole-layer times
+of 15.418 to 15.365 ms for DeepSeek and 11.609 to 11.598 ms for Qwen.
+The ranges overlapped on both models.
+
+### Serving check
+
+Repeat the [server comparison](#server-comparison-for-2320) on Go
+1.27.5 with llama.cpp b13435, control, revised and then the reverse
+order. Each cell shows median prompt tokens/s and range over two
+processes. The last column compares both revised completions with
+both peer completions.
+
+| Model | Input | Control | Revised | llama.cpp | Peer match |
+| --- | ---: | ---: | ---: | ---: | --- |
+| DeepSeek | 64 | 301.6 (300.4–302.8) | 303.0 (300.3–305.6) | 341.4 (337.6–345.2) | yes |
+| DeepSeek | 512 | 728.9 (727.7–730.1) | 730.5 (729.2–731.7) | 820.1 (819.8–820.5) | no |
+| DeepSeek | 2048 | 696.4 (696.1–696.6) | 697.8 (697.4–698.1) | 792.7 (791.9–793.5) | yes |
+| DeepSeek | 6144 | 540.7 (540.6–540.9) | 541.0 (541.0–541.1) | 689.1 (688.3–690.0) | yes |
+| Qwen | 64 | 197.4 (196.4–198.4) | 196.8 (196.7–196.9) | 220.8 (215.1–226.5) | no |
+| Qwen | 512 | 556.5 (556.3–556.7) | 560.8 (558.9–562.7) | 568.8 (564.5–573.1) | yes |
+| Qwen | 2048 | 591.6 (590.6–592.6) | 594.6 (594.5–594.7) | 612.9 (611.7–614.1) | yes |
+| Qwen | 6144 | 560.1 (560.0–560.3) | 562.0 (561.7–562.4) | 585.4 (585.3–585.5) | yes |
+
+All 544 full logit vectors in the [fixed-history check](#time-to-first-text)
+and all greedy responses matched the control. Both peer differences
+already occurred on the control. The grouping improvement accounted
+for less than 1% of layer time. Two runs per engine give limited
+evidence for changes of this size in whole-request performance.
