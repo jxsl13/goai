@@ -105,23 +105,37 @@ inline float expert_mxfp4_scale(uchar e) {
 
 struct ExpertTile { int expert, first, count; };
 
-// Four SIMD groups stage the same 64 output channels. Short expert lists
-// put all groups on distinct channels of the same token rows.
+// A lane of an Apple SIMD 8x8 matrix owns two adjacent columns.
+inline uint2 expert_lane(ushort lane) {
+    return uint2(4*(lane/16) + (lane/2)%4, 4*((lane/8)%2) + 2*(lane%2));
+}
+
+// Four SIMD groups share a 64-channel weight tile. For a 32-row tile
+// each group covers eight rows and all channels. Compact tiles split
+// channels instead, with all groups reading the same token rows.
 template<ushort tokenRows>
 inline void project_expert_tile(device const float *x, device const uchar *w,
                                 device float *out, constant int *p,
                                 device const int *tokens, device const float *bias, ExpertTile tile,
-                                uint group, ushort tid, ushort sg,
-                                threadgroup float *weights, threadgroup float *input) {
-    constexpr ushort fragments = tokenRows / 8;
-    constexpr ushort tokenFragments = fragments < 2 ? fragments : 2;
-    constexpr ushort weightFragments = tokenRows < 32 ? 2 : 4;
+                                uint group, ushort tid, ushort sg, ushort lane,
+                                threadgroup float *weights) {
+    constexpr ushort tokenFragments = tokenRows == 32 ? 1 : tokenRows/8;
+    constexpr ushort weightFragments = tokenRows < 32 ? 2 : 8;
     int k = p[0], n = p[1], pass = p[2];
     int row0 = tile.first, valid = tile.count;
     int col0 = group*64;
     int wr = tid/2, wk = (tid%2)*16;
-    int xr = tid/4, xk = (tid%4)*8;
-    int token = xr >= valid ? -1 : (pass ? tokens[row0+xr] : row0+xr);
+    uint mr = tokenRows < 32 ? 0 : sg*8;
+    uint nc = tokenRows < 32 ? sg*16 : 0;
+    // Each SIMD lane reads two adjacent activation channels. Resolve the
+    // routed row once and clamp inactive lanes to the last valid token.
+    uint2 coord = expert_lane(lane);
+    uint token[tokenFragments];
+    for (ushort v = 0; v < tokenFragments; v++) {
+        uint r = mr + v*8 + coord.x;
+        uint src = row0 + min(r, uint(valid-1));
+        token[v] = pass ? tokens[src] : src;
+    }
     bool legacy = expertQuant == 2 || expertQuant == 6 || expertQuant == 8;
     bool mxfp4 = expertQuant == 39;
     uint blockSize = legacy || mxfp4 ? 32 : 256;
@@ -199,23 +213,20 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
                 weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = factors.x*float(q) - factors.y;
             }
         }
-        if (xr < tokenRows) {
-            threadgroup float *dest = input + ((xk/8)*fragments + xr/8)*64 + (xr%8)*8;
-            for (ushort i = 0; i < 8; i += 4) {
-                float4 a = token < 0 ? float4(0) : *(device const float4 *)(x+token*k+base+xk+i);
-                *(threadgroup float4 *)(dest+i) = a;
-            }
-        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         // All threads stage the tile, but a group covering only absent
         // tokens can skip its matrix multiplies.
-        if (tokenRows == 32 && sg/2*16 >= valid) continue;
+        if (mr >= uint(valid)) continue;
         #pragma clang loop unroll(full)
         for (ushort j = 0; j < 4; j++) {
             simdgroup_float8x8 a[tokenFragments], b[weightFragments];
-            for (ushort i = 0; i < tokenFragments; i++) simdgroup_load(a[i], input+(j*fragments+(tokenRows==32 ? (sg/2)*2 : 0)+i)*64, 8);
-            for (ushort i = 0; i < weightFragments; i++) simdgroup_load(b[i], weights+(j*8+(tokenRows==32 ? (sg%2)*4 : sg*2)+i)*64, 8);
+            for (ushort i = 0; i < tokenFragments; i++) {
+                float2 pair = *(device const float2 *)(x + token[i]*k + base + j*8 + coord.y);
+                a[i].thread_elements()[0] = pair.x;
+                a[i].thread_elements()[1] = pair.y;
+            }
+            for (ushort i = 0; i < weightFragments; i++) simdgroup_load(b[i], weights+(j*8+nc/8+i)*64, 8);
             for (ushort v = 0; v < tokenFragments; v++) {
                 for (ushort u = 0; u < weightFragments; u++) {
                     simdgroup_multiply_accumulate(acc[v][u], a[v], b[u], acc[v][u]);
@@ -223,8 +234,6 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
             }
         }
     }
-    uint mr = tokenRows < 32 ? 0 : (sg/2)*16;
-    uint nc = tokenRows < 32 ? sg*16 : (sg%2)*32;
     if (!mxfp4 && pass < 2 && valid == tokenRows) {
         for (ushort v = 0; v < tokenFragments; v++) {
             for (ushort u = 0; u < weightFragments; u++) {
@@ -274,16 +283,16 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
                            device const float *bias [[buffer(6)]],
                            uint2 group [[threadgroup_position_in_grid]],
                            ushort tid [[thread_index_in_threadgroup]],
-                           ushort sg [[simdgroup_index_in_threadgroup]]) {
+                           ushort sg [[simdgroup_index_in_threadgroup]],
+                           ushort lane [[thread_index_in_simdgroup]]) {
     threadgroup float weights[4*8*64];
-    threadgroup float input[4*4*64];
     ExpertTile tile = tiles[group.y];
     if (compactExpertTiles && tile.count <= 8) {
-        project_expert_tile<8>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,weights,input);
+        project_expert_tile<8>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,lane,weights);
     } else if (compactExpertTiles && tile.count <= 16) {
-        project_expert_tile<16>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,weights,input);
+        project_expert_tile<16>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,lane,weights);
     } else {
-        project_expert_tile<32>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,weights,input);
+        project_expert_tile<32>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,lane,weights);
     }
 }
 
@@ -295,7 +304,8 @@ inline void expert_down_tile(device const float *x, device const uchar *w, devic
     constexpr ushort rows = 2;
     // Each lane owns two adjacent columns of an 8x8 SIMD matrix.
     // Multiply W by transposed activations, then transpose on store.
-    uint row = 4 * (lane / 16) + (lane / 2) % 4, pair = 4 * ((lane / 8) % 2) + 2 * (lane % 2);
+    uint2 coord = expert_lane(lane);
+    uint row = coord.x, pair = coord.y;
     uint stride = k / 32 * blockBytes;
     w += row * stride;
     simdgroup_float8x8 sum[2][rows];

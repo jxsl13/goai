@@ -77,3 +77,64 @@ fewer barriers. At 512 tokens, a single uninstrumented routing run with
 Metal timestamps measured 549.6 to 526.2 ms for DeepSeek grouped
 projections and 531.7 to 515.6 ms for Qwen. The Qwen projections still
 execute about 43% more rows than selected.
+
+## Eight-row SIMD groups for #2320
+
+A 32-row tile now assigns eight rows and 64 output channels to each
+SIMD group. The previous split assigned 16 rows and 32 channels.
+Each lane resolves its routed token once and reads a pair of activation
+values directly into a matrix fragment. All groups still cooperate on
+the same quantized weights. Removing the shared activation tile reduces
+threadgroup storage from 12 to 8 KiB. Short compact tiles still divide
+channels among the four groups.
+
+Using the same 512-token inputs and hardware as above, the following
+counts come from router selections copied in a separate instrumented
+run. The baseline is `ac19497b5`. For each expert the changed kernel
+rounds its count to a multiple of eight. DeepSeek's separate register
+down projection continues to use multiples of 16.
+
+| Model | Selected | Previous rows per projection | New gate or up | New down | Grouped time before | Grouped time after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen | 159,744 | 229,008 | 190,128 | 190,128 | 515.6 ms | 386.1 ms |
+| DeepSeek | 79,872 | 92,016 | 85,616 | 92,016 | 526.3 ms | 422.3 ms |
+
+The times sum the `moe.grouped_mm` events in one `ProfileMetalStepN`
+per build without the router copy. The profiler omitted 247 MPS
+operations for Qwen and 216 for DeepSeek, with zero event overflow.
+The times cover only the grouped projections. The baseline, candidate
+and instrumented build produced identical hashes of all 102 full
+logit vectors on the same fixed histories as above.
+
+In a separate one-layer experiment with fixed synthetic routing, just
+changing the SIMD split reduced median 512-row Qwen time by 2.6%.
+Direct activation loads alone saved 6.4%. Combining both saved 24.0%.
+The indexed 64-token control was unchanged. To run a layer sweep with
+repeatable random scores, set `GOAI_BENCH_QWEN35_GGUF` and
+`GOAI_BENCH_DEEPSEEK_GGUF` to the checkpoints above and run
+
+```sh
+go test ./backend/metal -run '^$' -bench '^BenchmarkMetalExpertPrefill$' -benchtime 20x
+```
+
+The HTTP sweep repeats the server protocol above with fresh processes,
+the same llama.cpp b13435 binary and reversed engine order. Rates are
+median prompt tokens/s with the observed range in parentheses.
+
+| Model | Tokens | Baseline tok/s | Changed tok/s | llama.cpp tok/s | Baseline match | Peer match |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| DeepSeek | 64 | 226.1 (222.5–229.6) | 243.7 (241.4–246.0) | 349.6 (347.9–351.3) | yes | yes |
+| DeepSeek | 512 | 517.3 (513.3–521.2) | 564.0 (561.6–566.3) | 820.2 (817.8–822.6) | yes | no |
+| DeepSeek | 2048 | 502.7 (495.3–510.2) | 549.7 (549.5–549.9) | 792.2 (791.6–792.9) | yes | yes |
+| DeepSeek | 6144 | 420.6 (420.3–420.9) | 447.5 (447.0–447.9) | 688.4 (688.4–688.4) | yes | yes |
+| Qwen | 64 | 195.8 (195.4–196.2) | 176.2 (172.0–180.4) | 216.3 (214.6–218.1) | yes | no |
+| Qwen | 512 | 481.7 (469.7–493.7) | 537.1 (516.1–558.0) | 565.8 (565.0–566.7) | yes | yes |
+| Qwen | 2048 | 518.4 (514.4–522.4) | 591.3 (590.6–591.9) | 611.2 (610.7–611.6) | yes | yes |
+| Qwen | 6144 | 495.7 (494.4–497.0) | 554.6 (549.9–559.3) | 584.3 (584.2–584.5) | yes | yes |
+
+The two 64-token Qwen samples were slower despite using the unchanged
+indexed path. Repeating that control with five requests per process in
+baseline, changed, changed, baseline order gave 192.8 (145.6–194.4)
+and 193.5 (191.8–195.8) prompt tokens/s respectively. All 20 outputs
+matched. At longer lengths, Qwen improved by 11–14% and DeepSeek by
+6–9% across its four measured lengths. Both still trail llama.cpp.
