@@ -75,6 +75,65 @@ the existing prefix. To repeat the trained benchmark, set
 `GOAI_BENCH_MLA_SCORE_MIB=64` and `GOAI_BENCH_DEEPSEEK_GGUF` before
 running `BenchmarkDeepSeekMetalLongPrefill`.
 
+### Verifying finite scores in a wide workspace
+
+On the 19-core M2 Pro, the compact whole-key MPS score product
+occasionally returned NaNs for finite queries and F16 cache values.
+The full native suite on `abddc0542` and on the reconstructed-cache
+change reproduced the same error at 31 queries × 49,183 keys using a
+31-query tile, and at 65 × 65,536 using a 23-query tile. At the first
+shape, returning directly after QK exposed 1,573,888 NaNs in one
+observation, before scaling, softmax or the value product.
+
+Exercise the scorer on fresh allocations in one process. Vary the
+contents of the reusable score and output buffers independently from
+the finite input tensors. Compare every output value with the ordinary
+16 MiB route. At 31 × 49,183 the original produced differing output
+on three of 64 allocation trials. Explicit clearing, subdividing QK
+output columns, and rounding the score stride each still admitted a
+failure in separate controls. Replacing just QK with the existing
+16-head Metal matrix-unit score kernel reproduced the finite control
+bits in all 64 trials. This identifies a failing operation and a
+working substitution on this device. The internal MPS cause is unknown.
+
+Wide whole-key tiles now write each visible score with that kernel.
+The existing softmax applies the scale and masks the causal suffix.
+The weighted value product still runs through MPS. The same buffer
+holds the scores, including when a routed expert operation supplied it.
+The test preloads scores and outputs with NaNs and checks the dispatch
+labels as well as every returned float.
+
+Sweep both dimensions before choosing the score kernel. At 32 queries
+and 32,769 keys, the 16×16 score tile took 11.96 ms for complete
+attention. Sharing a 32-key fragment across 32 query/head rows reduced
+this to 9.69 ms. At 128 queries and 49,280 keys with space for 21
+queries, the same change reduced 253.92 to 239.78 ms. All output bits
+matched the 16×16 control across five tested shapes. The 32×32 tile
+uses the same accumulation order and masks the final partial query
+tile. Single-token and paged decode retain their 16×16 kernels.
+
+For the trained check, build a 32,768-token real report cache, continue
+it to 49,152 tokens with the native scorer, and restore identical KV
+bytes for each comparison. Both snapshots had the same SHA-256 as the
+archived partial-workspace campaign. At each depth append 9, 31, 32, 127
+and 128 report or code tokens. The final prompt row and four fixed
+continuation rows matched the previously recorded finite vectors
+byte for byte at both 64 and 96 MiB allowances (200 row comparisons,
+100 distinct positions). The table gives the range over the two
+suffixes for the synchronous public call through its final logits.
+
+| Cached tokens | New tokens | Score allowance | Previous seconds | Native scores, seconds |
+| ---: | ---: | ---: | ---: | ---: |
+| 32,768 | 128 | 64 MiB | 1.426–1.432 | 1.331–1.339 |
+| 49,152 | 128 | 64 MiB | 8.154–8.156 | 6.698–6.702 |
+| 49,152 | 128 | 96 MiB | 6.621–6.633 | 5.164–5.172 |
+
+Restore the same 49,152-token prefix into the paged server with one slot
+and a 64 MiB score allowance. For 128 new prompt tokens and four greedy
+outputs, the previous loopback responses took 8.105–8.164 s, and the
+native-score responses took 6.701–6.722 s. Each suffix ran twice in
+reversed server order. Text and reported cached-token counts matched.
+
 ### Borrowing routed expert storage
 
 DeepSeek's routed experts keep a private intermediate buffer on the
@@ -82,9 +141,9 @@ current Metal command. After the expert outputs have been combined into
 the residual, the next attention layer can use those bytes for scores.
 The exact M2 Pro compact path borrows this buffer only if it holds at
 least eight complete queries and increases the usable tile. A larger
-caller-owned score buffer still wins. The recorder closes the compute
-encoder before the MPS score product, and the next routed operation
-initializes its intermediates again. Metal tracks directly bound buffers
+caller-owned score buffer still wins. The recorder orders the score and value products after the preceding
+expert computation, and the next routed operation initializes its
+intermediates again. Metal tracks directly bound buffers
 created on the device across encoders on this queue.
 [Metal resource synchronization](https://developer.apple.com/documentation/metal/resource-synchronization)
 

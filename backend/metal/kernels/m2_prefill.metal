@@ -744,28 +744,23 @@ inline device const half *latent_page(device const LatentSlab *slabs, device con
 // One SIMD group scores 16 keys against all 16 heads of a DeepSeek
 // query. Reuse each key fragment across both head tiles and each query
 // fragment across both key tiles. Preserve the 8-channel reduction order.
-kernel void mla_scores(device const float2 *queries [[buffer(0)]],
-    device const half *cache [[buffer(1)]], device float *scores [[buffer(2)]],
-    constant uint *p [[buffer(3)]], constant float &scale [[buffer(4)]],
-    device const LatentSlab *slabs [[buffer(5), function_constant(pagedMLA)]],
-    device const uint *table [[buffer(6), function_constant(pagedMLA)]],
-    constant uint2 *states [[buffer(7), function_constant(pagedMLA)]],
-    uint2 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
-    ushort lane [[thread_index_in_simdgroup]]) {
-    constexpr ushort rows = 2, cols = 2;
-    uint firstRow = group.y * 16;
-    uint firstKey = (4 * group.x + simd) * 16;
-    uint keys = p[1], end = keys - p[0] + group.y + 1;
-    if (pagedMLA) end = states[group.y].y + 1;
+template<ushort rows, ushort cols, bool Paged>
+inline void mla_score_tile(device const float2 *queries, device const half *cache,
+    device float *scores, constant uint *p, float scale, device const LatentSlab *slabs,
+    device const uint *table, constant uint2 *states, uint2 group, ushort simd, ushort lane) {
+    uint firstRow = group.y * (8 * rows);
+    uint firstKey = (4 * group.x + simd) * (8 * cols);
+    uint keys = p[1], end = keys - p[0] + min(p[0], (group.y + 1) * (rows / 2u));
+    if (Paged) end = states[group.y].y + 1;
     if (firstKey >= end) return;
-    // A 16-key fragment never crosses a page boundary.
+    // Paged decode uses 16-key fragments that never cross a page boundary.
     uint limit = keys;
-    if (pagedMLA) {
+    if (Paged) {
         cache = latent_page(slabs, table, states[group.y].x, p[3], firstKey);
         limit = min(32u, end - (firstKey & ~31u));
     }
     ushort2 pos = fragment_position(lane);
-    uint row = firstRow + pos.x, key = (pagedMLA ? firstKey % 32 : firstKey) + pos.y;
+    uint row = firstRow + pos.x, key = (Paged ? firstKey % 32 : firstKey) + pos.y;
     simdgroup_float8x8 sum[rows][cols];
     #pragma clang loop unroll(full)
     for (ushort r = 0; r < rows; r++)
@@ -776,7 +771,9 @@ kernel void mla_scores(device const float2 *queries [[buffer(0)]],
         simdgroup_float8x8 a[rows];
         #pragma clang loop unroll(full)
         for (ushort r = 0; r < rows; r++) {
-            float2 q = queries[(row + 8 * r) * 288 + (d + pos.y) / 2];
+            uint qrow = row + 8 * r;
+            if (rows > 2) qrow = min(qrow, p[0] * 16 - 1);
+            float2 q = queries[qrow * 288 + (d + pos.y) / 2];
             a[r].thread_elements()[0] = q.x;
             a[r].thread_elements()[1] = q.y;
         }
@@ -794,12 +791,34 @@ kernel void mla_scores(device const float2 *queries [[buffer(0)]],
     for (ushort r = 0; r < rows; r++) {
         #pragma clang loop unroll(full)
         for (ushort c = 0; c < cols; c++) {
+            if (rows > 2 && row + 8 * r >= p[0] * 16) continue;
             uint k = firstKey + pos.y + 8 * c;
             uint offset = (row + 8 * r) * keys + k;
             if (k < end) scores[offset] = sum[r][c].thread_elements()[0] * scale;
             if (k + 1 < end) scores[offset+1] = sum[r][c].thread_elements()[1] * scale;
         }
     }
+}
+
+kernel void mla_scores(device const float2 *queries [[buffer(0)]],
+    device const half *cache [[buffer(1)]], device float *scores [[buffer(2)]],
+    constant uint *p [[buffer(3)]], constant float &scale [[buffer(4)]],
+    device const LatentSlab *slabs [[buffer(5), function_constant(pagedMLA)]],
+    device const uint *table [[buffer(6), function_constant(pagedMLA)]],
+    constant uint2 *states [[buffer(7), function_constant(pagedMLA)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    if (pagedMLA) mla_score_tile<2, 2, true>(queries, cache, scores, p, scale, slabs, table, states, group, simd, lane);
+    else mla_score_tile<2, 2, false>(queries, cache, scores, p, scale, nullptr, nullptr, nullptr, group, simd, lane);
+}
+
+// Two complete DeepSeek query tokens share each tile of 32 keys.
+kernel void mla_wide_scores(device const float2 *queries [[buffer(0)]],
+    device const half *cache [[buffer(1)]], device float *scores [[buffer(2)]],
+    constant uint *p [[buffer(3)]], constant float &scale [[buffer(4)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    mla_score_tile<4, 4, false>(queries, cache, scores, p, scale, nullptr, nullptr, nullptr, group, simd, lane);
 }
 
 // Normalize visible keys and zero the masked suffix for the dense value
