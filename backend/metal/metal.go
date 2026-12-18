@@ -5313,10 +5313,22 @@ func (r *Recorder) validateMatMul(a, b, c *DeviceBuffer, m, k, n, stride, offset
 // RMSNorm records O = rmsnorm(X)·gamma into the command buffer over device buffers.
 // x, o are rows×dim; g is the dim-length gamma weight.
 func (r *Recorder) RMSNorm(x, g, o *DeviceBuffer, rows, dim int, eps float32) error {
-	if x.n < rows*dim || o.n < rows*dim || g.n < dim {
-		return fmt.Errorf("metal: Recorder rmsnorm shape mismatch: x=%d o=%d (want %d) g=%d (want %d)", x.n, o.n, rows*dim, g.n, dim)
+	return r.rmsNormRows(x, g, o, rows, dim, dim, eps)
+}
+
+// rmsNormRows reads the leading dim values of each input row and writes
+// compact output. Strided input and output must not alias.
+func (r *Recorder) rmsNormRows(x, g, o *DeviceBuffer, rows, dim, stride int, eps float32) error {
+	if r == nil || r.handle == nil || x == nil || g == nil || o == nil ||
+		x.handle == nil || g.handle == nil || o.handle == nil || x.bytes != 4 || g.bytes != 4 || o.bytes != 4 {
+		return errors.New("metal: rmsnorm requires a live recorder and float32 buffers")
 	}
-	rc := C.mtl_recorder_rmsnorm(r.handle, x.handle, g.handle, o.handle, C.int(rows), C.int(dim), C.float(eps), r.takeBarrier())
+	if rows < 1 || dim < 1 || stride < dim || stride > math.MaxInt32 ||
+		x.n < dim || (x.n-dim)/stride < rows-1 || o.n/dim < rows || g.n < dim ||
+		(stride != dim && x.handle == o.handle) {
+		return fmt.Errorf("metal: Recorder rmsnorm shape mismatch: x=%d o=%d g=%d rows=%d dim=%d stride=%d", x.n, o.n, g.n, rows, dim, stride)
+	}
+	rc := C.mtl_recorder_rmsnorm(r.handle, x.handle, g.handle, o.handle, C.int(rows), C.int(dim), C.int(stride), C.float(eps), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rmsnorm failed (%d)", int(rc))
 	}

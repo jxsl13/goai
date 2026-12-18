@@ -189,3 +189,57 @@ func TestMLAPrefillProducts(t *testing.T) {
 		t.Fatal("latent cache write outside prompt rows")
 	}
 }
+
+// Compare normalization directly on compressed rows against the former
+// copy-and-normalize path, including the 4096-wide specialization.
+func TestLatentRMSNormRows(t *testing.T) {
+	if !Available() {
+		t.Skip("requires Metal")
+	}
+	for _, tc := range []struct{ rows, dim, pad int }{{1, 512, 64}, {3, 13, 7}, {87, 512, 64}, {4, 4096, 32}} {
+		t.Run(fmt.Sprintf("%dx%d", tc.rows, tc.dim), func(t *testing.T) {
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			buf := func(x []float32) *DeviceBuffer {
+				b, err := NewDeviceBufferF32(x)
+				check(err)
+				t.Cleanup(b.Release)
+				return b
+			}
+			stride, n := tc.dim+tc.pad, tc.rows*tc.dim
+			src := bench.RandF32(tensor.Shape{(tc.rows-1)*stride + tc.dim}, 13).Storage().F32()
+			x := buf(src)
+			gain := buf(bench.RandF32(tensor.Shape{tc.dim}, 17).Storage().F32())
+			const guard = -12345
+			got, want := make([]float32, n+1), make([]float32, n+1)
+			got[n], want[n] = guard, guard
+			out, ref := buf(got), buf(want)
+			r, err := NewRecorder()
+			check(err)
+			defer r.Free()
+			if r.rmsNormRows(x, gain, out, tc.rows, tc.dim, tc.dim-1, 1e-6) == nil ||
+				r.rmsNormRows(x, gain, x, tc.rows, tc.dim, stride, 1e-6) == nil ||
+				r.rmsNormRows(x, gain, out, tc.rows+1, tc.dim, stride, 1e-6) == nil {
+				t.Fatal("accepted invalid stride, alias or extent")
+			}
+			check(r.Copy2D(x, 0, stride, ref, 0, tc.dim, tc.rows, tc.dim))
+			check(r.RMSNorm(ref, gain, ref, tc.rows, tc.dim, 1e-6))
+			check(r.rmsNormRows(x, gain, out, tc.rows, tc.dim, stride, 1e-6))
+			check(r.Finish())
+			check(out.DownloadF32(got))
+			check(ref.DownloadF32(want))
+			if got[n] != guard || !slices.Equal(got, want) {
+				t.Fatal("strided normalization differs or wrote past its output")
+			}
+			after := make([]float32, len(src))
+			check(x.DownloadF32(after))
+			if !slices.Equal(src, after) {
+				t.Fatal("input or rotary suffix was modified")
+			}
+		})
+	}
+}

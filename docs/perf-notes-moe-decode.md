@@ -154,3 +154,67 @@ matched the control. Each cell represents one run.
 | 2 | 65.90 | 68.95 |
 | 4 | 91.14 | 92.81 |
 | 8 | 89.93 | 93.48 |
+
+## Latent normalization and value reads (#2323)
+
+DeepSeek-V2-Lite stores 512 latent features followed by 64 rotary
+features in each compressed row. Metal now normalizes the first 512
+features directly at the 576-element input stride. The output remains
+compact. This removes one copy per layer and leaves the rotary band
+untouched. Other recorders can still normalize a compact copy.
+
+The attention value loop resolves one address per 32-token page for
+paged caches. A contiguous cache reads the entire chunk at once.
+Unrolling four successive keys keeps the original accumulation order.
+The narrow float32 projection also unrolls eight successive reads.
+A separate experiment with concurrent encoding did not consistently
+improve on direct normalization and was discarded.
+
+### Fixed histories and dispatches
+
+Use the single-request fixed histories above on the M2 Pro with
+Go 1.27.5. After each prompt and 16 fixed continuation tokens, profile
+the next token. Each revised profile recorded 538 events, down from
+565 on `19f95d1aa`, with no MPS or overflow omissions. The table
+reports summed GPU label durations in ms for one step. The middle
+column isolates the normalization change.
+
+| Prompt | Label | Parent | Direct normalization | Combined |
+| ---: | --- | ---: | ---: | ---: |
+| 600 | `copy2d` | 0.109 | 0 | 0 |
+| 600 | `matvec.f32.narrow` | 0.497 | 0.501 | 0.299 |
+| 600 | `mha.rect.split` | 0.675 | 0.675 | 0.528 |
+| 6144 | `copy2d` | 0.126 | 0 | 0 |
+| 6144 | `matvec.f32.narrow` | 0.489 | 0.482 | 0.276 |
+| 6144 | `mha.rect.split` | 2.993 | 2.955 | 1.709 |
+
+All 34 single-sequence and 192 two- and four-slot DeepSeek logit
+vectors matched the parent bit for bit. The same check passed for
+34 single-sequence Qwen3.6 vectors. `TestLatentRMSNormRows`
+compares the two implementations with a padded input, a guard value
+after the output, odd widths and the 4096-wide specialization.
+
+### Server replay
+
+Repeat the [single-request protocol](#single-request-decode) with the
+same llama.cpp b13435 release and 128 generated tokens. Rates are
+median decode tokens/s with the two-run range. The last columns
+compare complete text against the revised server.
+
+| Prompt | Parent | Combined | llama.cpp | Parent match | Peer match |
+| ---: | ---: | ---: | ---: | --- | --- |
+| 600 | 67.55 (67.20–67.90) | 69.21 (69.17–69.25) | 70.86 (69.99–71.73) | yes | no |
+| 6144 | 52.85 (52.80–52.90) | 58.21 (58.07–58.35) | 44.42 (44.33–44.50) | yes | yes |
+
+The combined change improved median decode throughput by 2.5% at
+600 input tokens and 10.1% at 6144. The short-prompt text difference
+with llama.cpp also occurred on the parent. In a separate paired
+sweep, direct normalization alone moved the median from 67.70 to
+68.45 tokens/s at 600 and from 52.73 to 54.31 at 6144. Each comparison
+has only two runs per build.
+
+One [four-slot serving](#four-slot-serving) pass per build returned
+the same text on all 15 requests. At one, two, four and eight clients
+the parent reached 53.49, 68.76, 92.69 and 93.70 aggregate tokens/s.
+The revised build reached 54.63, 69.01, 92.99 and 93.48 respectively.
+The differences above one client were below 0.4% in either direction.

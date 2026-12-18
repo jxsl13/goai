@@ -451,7 +451,7 @@ int mtl_recorder_sandwich_norm(void *rec, void *residual, void *update, void *po
                                 int rows, int dim, float eps, int barrierBefore);
 int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
                                    int rows, int dim, float eps, int barrierBefore);
-int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore);
+int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, int stride, float eps, int barrierBefore);
 int mtl_recorder_layernorm(void* rec, void* xh, void* gh, void* bh, void* oh, int rows, int dim, float eps);
 int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n, int barrierBefore);
 int mtl_recorder_prepare_mla_latents(void *rec, void *q, void *compressed, void *latent, void *weights, void *inv,

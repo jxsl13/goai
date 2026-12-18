@@ -1160,6 +1160,12 @@ func (d *Decoder) recordMLAInputs(r recorder, b block, pos, rows int, rotate boo
 	if rotate {
 		e = firstErr(e, r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, d.kvLoRA, rows, compW, 1, rope, rope/2, pos, d.mlaPosDiv))
 	}
+	// The rotary suffix belongs to the cache, outside the normalized latent.
+	if norm, ok := r.(interface {
+		RMSNormRows(x, g, out buffer, rows, dim, stride int, eps float32) error
+	}); ok {
+		return firstErr(e, recordBarrier(r), norm.RMSNormRows(d.mlaComp.b, b.gKvA, d.mlaLatent.b, rows, d.kvLoRA, compW, d.eps))
+	}
 	e = firstErr(e,
 		r.Copy2D(d.mlaComp.b, 0, compW, d.mlaLatent.b, 0, d.kvLoRA, rows, d.kvLoRA), // extract kv_latent
 		r.RMSNorm(d.mlaLatent.b, b.gKvA, d.mlaLatent.b, rows, d.kvLoRA, d.eps),
