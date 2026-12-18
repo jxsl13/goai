@@ -219,7 +219,14 @@ func TestMetalCalibrationFitsPointsToPool(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer dec.Close()
-			cal, err := Calibrate(t.Context(), dec, CalibrationConfig{Capacity: slots, Budget: 10 * time.Second})
+			// Keep the Metal decoder and its real page reservations. A slow
+			// runner must not turn a pool-size test into a deadline test.
+			clock := time.Unix(0, 0)
+			now := func() time.Time {
+				clock = clock.Add(time.Millisecond)
+				return clock
+			}
+			cal, err := calibrate(t.Context(), dec, CalibrationConfig{Capacity: slots, Budget: 10 * time.Second}, now)
 			if err != nil {
 				t.Fatal(err)
 			}
