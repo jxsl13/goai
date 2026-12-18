@@ -231,6 +231,37 @@ func ExampleDecoder_ProfileMetalStep() {
 	// Output: profile contains encoder timings
 }
 
+// ExampleDecoder_ProfileMetalStepN times one prefill chunk per Metal encoder label, for prompt
+// processing work that a single decode step does not show.
+func ExampleDecoder_ProfileMetalStepN() {
+	if !metal.Available() || !metal.RecorderProfilingAvailable() {
+		fmt.Println("prefill profile contains encoder timings")
+		return
+	}
+	m, err := nlp.NewLlama(nlp.LlamaConfig{
+		Vocab: 48, Ctx: 32, Dim: 64, Heads: 8, KVHeads: 2, Layers: 2,
+		Hidden: 176, Eps: 1e-5, RopeBase: 10000,
+	}, 42)
+	if err != nil {
+		panic(err)
+	}
+	dec, err := gpu.New(m)
+	if err != nil {
+		panic(err)
+	}
+	defer dec.Release()
+
+	_, profile, err := dec.ProfileMetalStepN([]int{3, 9, 14, 27, 5, 11, 40, 2}, 0, 256)
+	if err != nil {
+		panic(err)
+	}
+	if len(profile.Events) == 0 || profile.CommandDuration <= 0 {
+		panic("empty Metal profile")
+	}
+	fmt.Println("prefill profile contains encoder timings")
+	// Output: prefill profile contains encoder timings
+}
+
 // ExampleNewQuant decodes a quantized model: the projections stay in their 4-8× smaller ggml form
 // on the GPU, so models too big to run as float still decode on the batched path.
 func ExampleNewQuant() {

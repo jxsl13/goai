@@ -411,6 +411,26 @@ func (d *Decoder) ProfileMetalStep(token, pos, maxEvents int) ([]float32, backen
 	if maxEvents < 1 || maxEvents > 2048 {
 		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalStep maxEvents=%d outside [1,2048]", maxEvents)
 	}
+	return d.profileMetal(maxEvents, false, func() ([]float32, error) { return d.Step(token, pos) })
+}
+
+// ProfileMetalStepN runs one Decoder.StepNLast over tokens at pos, as a prefill chunk, through the
+// same timestamp recorder as ProfileMetalStep and returns the last row's logits. It fails when the
+// chunk spans more than one command buffer, because the profile would then cover only part of it.
+func (d *Decoder) ProfileMetalStepN(tokens []int, pos, maxEvents int) ([]float32, backend.RecorderProfile, error) {
+	if d.ops.name != string(backend.Metal) || d.ops.newProfilingRecorder == nil {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalStepN requires the Metal backend, got %s", d.ops.name)
+	}
+	if len(tokens) == 0 || pos < 0 || pos+len(tokens) > d.maxLen {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu(%s): rows [%d,%d) out of [0,%d)", d.ops.name, pos, pos+len(tokens), d.maxLen)
+	}
+	if maxEvents < 1 || maxEvents > 2048 {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalStepN maxEvents=%d outside [1,2048]", maxEvents)
+	}
+	return d.profileMetal(maxEvents, true, func() ([]float32, error) { return d.StepNLast(tokens, pos) })
+}
+
+func (d *Decoder) profileMetal(maxEvents int, single bool, run func() ([]float32, error)) ([]float32, backend.RecorderProfile, error) {
 	d.dropPending()
 	oldNewRecorder, oldNewDecodeRecorder, oldAsyncEncode := d.ops.newRecorder, d.ops.newDecodeRecorder, d.ops.asyncEncode
 	defer func() {
@@ -419,14 +439,19 @@ func (d *Decoder) ProfileMetalStep(token, pos, maxEvents int) ([]float32, backen
 		d.ops.asyncEncode = oldAsyncEncode
 	}()
 	var profile backend.RecorderProfile
+	recorders := 0
 	d.ops.newRecorder = func() (recorder, error) {
+		recorders++
 		return d.ops.newProfilingRecorder(maxEvents, &profile)
 	}
 	d.ops.newDecodeRecorder = d.ops.newRecorder
 	d.ops.asyncEncode = false
-	logits, err := d.Step(token, pos)
+	logits, err := run()
 	if err != nil {
 		return nil, backend.RecorderProfile{}, err
+	}
+	if single && recorders != 1 {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: profiled call used %d command buffers, want 1", recorders)
 	}
 	return logits, profile, nil
 }
