@@ -93,7 +93,7 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		t.Skip("requires Apple M2 matrix units")
 	}
 	var profile backend.RecorderProfile
-	rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(16, &profile)
+	rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(64, &profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +113,9 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		{1, 1024, 16, 512, 64, true},
 		{33, 79, 3, 144, 32, false},
 		{53, 5001, 16, 136, 8, true},
+		// Decode at a real DeepSeek width: three score-row blocks and a short last key chunk.
+		{3, 6700, 16, 512, 64, true},
+		{8, 700, 16, 512, 64, false},
 	} {
 		width := tc.rank + tc.rope
 		queries := bench.RandF32(tensor.Shape{tc.sq, tc.heads * width}, 13)
@@ -176,18 +179,24 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 	if err := rec.Finish(); err != nil {
 		t.Fatal(err)
 	}
-	var scores, softmax int
+	var scores, softmax, split, merge int
 	for _, event := range profile.Events {
 		switch event.Label {
 		case "mha.rect.scores":
 			scores++
 		case "mha.rect.softmax":
 			softmax++
+		case "mha.rect.split":
+			split++
+		case "mha.rect.merge":
+			merge++
 		}
 	}
-	// Three decode calls, one prefill dispatch, and a two-tile append.
-	if scores != 6 || softmax != 3 || profile.OmittedMPS != 3 {
-		t.Fatalf("unexpected shared-cache dispatches: %d scores, %d softmax, %d MPS", scores, softmax, profile.OmittedMPS)
+	// Five decode calls read each latent value row once for all heads (#2319);
+	// one prefill dispatch and a two-tile append use the dense value product.
+	if scores != 8 || softmax != 3 || profile.OmittedMPS != 3 || split != 5 || merge != 5 || profile.OmittedOverflow != 0 {
+		t.Fatalf("unexpected shared-cache dispatches: %d scores, %d softmax, %d MPS, %d split, %d merge",
+			scores, softmax, profile.OmittedMPS, split, merge)
 	}
 	for _, check := range checks {
 		check()
