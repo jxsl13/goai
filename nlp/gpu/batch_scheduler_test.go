@@ -632,6 +632,30 @@ func TestDensePromptSamplingBoundaries(t *testing.T) {
 	}
 }
 
+func TestBlockedDecodePromptBudget(t *testing.T) {
+	blocked := &scheduledBatchRequest{
+		history: []int{1, 2}, pos: 1,
+		stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+	}
+	blocked.stream.tokens <- BatchToken{ID: 2}
+	prompt := &scheduledBatchRequest{
+		history: make([]int, 1024),
+		stream:  &BatchStream{tokens: make(chan BatchToken, 1)},
+	}
+	running := []*scheduledBatchRequest{blocked, prompt}
+	var step batchIteration
+	step.build(running, 512, 512, 32, true, false, 2048)
+	if len(step.ready) != 0 || len(step.prefill) != 1 || step.prefill[0] != prompt || len(step.groups[0]) != 512 {
+		t.Fatalf("standalone prefill got %d ready streams and groups %v", len(step.ready), step.groups[:len(step.seqs)])
+	}
+	step.advancePrefill(0)
+	<-blocked.stream.tokens
+	step.build(running, 512, 512, 32, true, false, 2048)
+	if len(step.ready) != 1 || step.ready[0] != blocked || len(step.prefill) != 1 || len(step.groups[1]) != 32 {
+		t.Fatalf("resumed decode got %d ready streams and groups %v", len(step.ready), step.groups[:len(step.seqs)])
+	}
+}
+
 func TestMixedPrefillRotation(t *testing.T) {
 	request := func(pending int) *scheduledBatchRequest {
 		return &scheduledBatchRequest{history: make([]int, pending+1), stream: &BatchStream{tokens: make(chan BatchToken, 1)}}

@@ -504,7 +504,6 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	// A one-token prompt also uses the decode kernel. Wait until a
 	// stream has emitted its first token before giving it priority.
 	decodeOnly := b.deferPrompts && slices.ContainsFunc(running, (*scheduledBatchRequest).readyToDecode)
-	decoding := false
 	longestPrompt := 0
 	for _, r := range running {
 		if decodeOnly && !r.readyToDecode() {
@@ -518,7 +517,6 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		pending := len(r.history) - r.pos - 1
 		longestPrompt = max(longestPrompt, pending)
 		final := pending == 0
-		decoding = decoding || final
 		if !r.hasOutputSpace() {
 			continue
 		}
@@ -528,23 +526,21 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			add(r, 1)
 		}
 	}
-	if decodeOnly {
+	if decodeOnly || !canPrefill || len(running) == 0 {
 		return
 	}
 	remaining := budget - len(b.ready)
-	if decoding {
-		if b.mixed != nil && len(b.ready) > 0 && longestPrompt > 0 {
+	// A stream with a full output buffer contributes no decode row this pass.
+	if len(b.ready) > 0 {
+		if b.mixed != nil && longestPrompt > 0 {
 			chunk = b.mixed.mixedPromptRows(len(b.ready), chunk, longestPrompt)
 		}
 		remaining = min(remaining, chunk)
 	} else {
 		remaining = min(remaining, prefillBatch)
 	}
-	if !canPrefill || len(running) == 0 {
-		return
-	}
 	pending := 0
-	spreadPrefill = spreadPrefill && !decoding
+	spreadPrefill = spreadPrefill && len(b.ready) == 0
 	if spreadPrefill {
 		for i, r := range running {
 			if len(b.prefillWait) != 0 && b.prefillWait[i] {
