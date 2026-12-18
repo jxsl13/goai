@@ -7818,7 +7818,7 @@ static id<MTLLibrary> m2_library(M2Library kind) {
 
 typedef enum {
     M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE,
-    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2ScratchCount
+    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2ScratchCount
 } M2ScratchKind;
 
 // A five-way split of 512 queries, 16 heads and 256 features takes about 40 MiB.
@@ -12374,6 +12374,62 @@ static id<MTLBuffer> encode_shared_rect_scores(void *rec, void *q, void *k, cons
     return scores;
 }
 
+// Split decode attention over key chunks so each shared latent value row is read
+// once for all query heads instead of once per head (#2319).
+static bool encode_shared_rect_split_values(void *rec, id<MTLBuffer> scores, void *cache, void *out,
+                                            const int *params, bool halfKV) {
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> split[2], merge;
+    dispatch_once(&init[halfKV], ^{
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        bool flag = halfKV;
+        [constants setConstantValue:&flag type:MTLDataTypeBool atIndex:2];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_split_values"
+            constantValues:constants error:NULL];
+        if (fn) split[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        static dispatch_once_t mergeInit;
+        dispatch_once(&mergeInit, ^{
+            id<MTLFunction> m = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_merge_values"];
+            if (m) merge = [gDevice newComputePipelineStateWithFunction:m error:NULL];
+        });
+    });
+    id<MTLComputePipelineState> pipe = split[halfKV];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256 ||
+        merge.maxTotalThreadsPerThreadgroup < 256) return false;
+    uint32_t sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
+    if (rank % 2 != 0 || width % 2 != 0) return false;
+    // About 64 chunks keep the GPU busy without letting partials outgrow the values.
+    uint32_t chunk = MIN(256u, MAX(32u, (sk / 64 + 31) / 32 * 32));
+    uint32_t chunks = (sk + chunk - 1) / chunk, rows = sq * heads;
+    NSUInteger partialBytes = (NSUInteger)rows * chunks * rank * sizeof(float);
+    NSUInteger statBytes = (NSUInteger)rows * chunks * 2 * sizeof(float);
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2SharedValuePartials, partialBytes + statBytes);
+    if (!scratch) return false;
+    uint32_t shape[] = {sq, sk, heads, width, rank, chunk, chunks};
+
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.split");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:scores offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:1];
+    [enc setBuffer:scratch offset:0 atIndex:2];
+    [enc setBuffer:scratch offset:partialBytes atIndex:3];
+    [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake(chunks, (rows + 15) / 16, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    recorder_memory_barrier(rec);
+    enc = recorder_compute_encoder(rec, @"mha.rect.merge");
+    [enc setComputePipelineState:merge];
+    [enc setBuffer:scratch offset:0 atIndex:0];
+    [enc setBuffer:scratch offset:partialBytes atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake((rank + 255) / 256, rows, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out,
                                           const int *params, float scale, bool halfKV) {
     int sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
@@ -12447,6 +12503,7 @@ int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
     if (shared && sq >= 32 && encode_shared_rect_prefill(rec, q, k, out, params, scale, halfKV)) return 0;
     if (shared && sq <= 8 && sk >= 64 && gMHARectValues[halfKV].threadExecutionWidth == 32)
         scores = encode_shared_rect_scores(rec, q, k, params, scale, halfKV);
+    if (scores && encode_shared_rect_split_values(rec, scores, k, out, params, halfKV)) return 0;
     id<MTLComputePipelineState> valuesPipeline = scores ? gMHARectValues[halfKV] : gMHARect[halfKV];
     NSUInteger keyTiles = ((NSUInteger)sk + 31) / 32;
     NSUInteger groups = MIN(keyTiles, MIN(valuesPipeline.maxTotalThreadsPerThreadgroup / 32, sq < 8 ? 8 : 4));

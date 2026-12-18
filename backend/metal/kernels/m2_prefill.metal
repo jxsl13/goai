@@ -754,6 +754,88 @@ kernel void shared_cache_softmax(device float *scores [[buffer(0)]],
     for (uint j = lane; j < sk; j += 32) data[j] = j < end ? data[j] * inv : 0.f;
 }
 
+// Decode reads each shared latent value row once for every query head. A group
+// owns one key chunk and up to sixteen score rows. Every thread keeps two value
+// features for all rows, so one value load feeds sixteen heads. The group writes
+// unnormalized partial sums with their chunk peak and mass; a merge pass
+// combines the chunks.
+constant ushort sharedSplitRows = 16;
+constant ushort sharedSplitChunk = 256;
+
+kernel void shared_cache_split_values(device const float *scores [[buffer(0)]],
+                                      device const uchar *cache [[buffer(1)]],
+                                      device float *partials [[buffer(2)]],
+                                      device float2 *stats [[buffer(3)]],
+                                      constant uint *p [[buffer(4)]],
+                                      uint2 group [[threadgroup_position_in_grid]],
+                                      ushort tid [[thread_index_in_threadgroup]],
+                                      ushort simd [[simdgroup_index_in_threadgroup]],
+                                      ushort lane [[thread_index_in_simdgroup]]) {
+    uint sq = p[0], sk = p[1], heads = p[2], width = p[3], rank = p[4], chunk = p[5];
+    uint rows = sq * heads, chunks = (sk + chunk - 1) / chunk;
+    uint first = group.x * chunk, firstRow = group.y * sharedSplitRows;
+    uint count = min(chunk, sk - first);
+    ushort localRows = ushort(min(uint(sharedSplitRows), rows - firstRow));
+    threadgroup float weights[sharedSplitRows][sharedSplitChunk];
+
+    // Eight simdgroups normalize two rows each against the chunk peak.
+    for (ushort r = simd; r < sharedSplitRows; r += 8) {
+        uint row = firstRow + r;
+        uint end = r < localRows ? min(sk - sq + row / heads + 1, first + count) : first;
+        uint visible = end > first ? end - first : 0;
+        device const float *data = scores + ulong(row) * sk + first;
+        float peak = -INFINITY;
+        for (uint j = lane; j < visible; j += 32) peak = max(peak, data[j]);
+        peak = simd_max(peak);
+        float mass = 0.f;
+        for (uint j = lane; j < count; j += 32) {
+            float e = j < visible ? exp(data[j] - peak) : 0.f;
+            weights[r][j] = e;
+            mass += e;
+        }
+        mass = simd_sum(mass);
+        if (lane == 0 && r < localRows) stats[ulong(row) * chunks + group.x] = float2(peak, mass);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint col = 2 * uint(tid); col < rank; col += 512) {
+        float2 acc[sharedSplitRows];
+        for (ushort r = 0; r < sharedSplitRows; ++r) acc[r] = 0;
+        for (uint j = 0; j < count; ++j) {
+            ulong offset = ulong(first + j) * width + col;
+            float2 value = halfKV ? float2(*(device const half2 *)((device const half *)cache + offset))
+                                  : *(device const float2 *)((device const float *)cache + offset);
+            for (ushort r = 0; r < sharedSplitRows; ++r) acc[r] = fma(weights[r][j], value, acc[r]);
+        }
+        for (ushort r = 0; r < localRows; ++r)
+            *(device float2 *)(partials + (ulong(firstRow + r) * chunks + group.x) * rank + col) = acc[r];
+    }
+}
+
+// Combine the chunk partials of shared_cache_split_values into normalized rows.
+kernel void shared_cache_merge_values(device const float *partials [[buffer(0)]],
+                                      device const float2 *stats [[buffer(1)]],
+                                      device float *out [[buffer(2)]],
+                                      constant uint *p [[buffer(3)]],
+                                      uint2 group [[threadgroup_position_in_grid]],
+                                      ushort tid [[thread_index_in_threadgroup]]) {
+    uint rank = p[4], chunks = p[6];
+    uint row = group.y, col = group.x * 256 + tid;
+    if (col >= rank) return;
+    device const float2 *rowStats = stats + ulong(row) * chunks;
+    float peak = -INFINITY;
+    for (uint c = 0; c < chunks; ++c) peak = max(peak, rowStats[c].x);
+    float mass = 0.f, sum = 0.f;
+    for (uint c = 0; c < chunks; ++c) {
+        float2 st = rowStats[c];
+        if (st.x == -INFINITY) continue;
+        float w = exp(st.x - peak);
+        mass += w * st.y;
+        sum += w * partials[(ulong(row) * chunks + c) * rank + col];
+    }
+    out[ulong(row) * rank + col] = sum / mass;
+}
+
 // Split each value vector into alternating strips of four adjacent features.
 inline ushort cached_value_feature(ushort element, ushort strip) {
     return (element / 4) * 8 + strip * 4 + element % 4;
