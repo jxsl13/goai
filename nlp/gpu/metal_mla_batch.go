@@ -1,0 +1,168 @@
+package gpu
+
+// The MPS value product needs a whole eight-key tile for batched tails.
+const mlaTailRows = 7
+
+// The compact cache has one latent and one rotary band per token. Reuse
+// the ordinary attention scratch for individual spans of a mixed batch.
+func (d *Decoder) setLatentDimensions() {
+	d.kvDim = d.kvLoRA + d.qkRope
+	d.qDim = d.h * max(d.qkHead, d.vHead)
+	d.separateQKVOnly = true
+}
+
+type pagedMLARecorder interface {
+	PagedMLADecode(q, compressed, latent, weights, inv, queries, out, table buffer,
+		slabs []buffer, states []uint32, stride int, posDiv, scale float32) (bool, error)
+}
+
+// Keep projections, routing and expert products batched. Only the attention
+// operation depends on the individual sequence's positions and cache pages.
+func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32) error {
+	d := b.model
+	mla, ok := r.(mlaLatentRecorder)
+	if !ok {
+		return missingRecorderFeature(d.ops.name, "compact MLA attention")
+	}
+	rows := len(states) / 2
+	paged, _ := r.(pagedMLARecorder)
+	if b.paged == nil || d.h != 16 || d.qkNope != 128 || d.qkRope != 64 || d.kvLoRA != 512 {
+		paged = nil
+	}
+	// Rows belonging to one prompt are adjacent. Decode has exactly one per slot.
+	for i := 2; i < len(states); i += 2 {
+		if states[i] == states[i-2] {
+			paged = nil
+			break
+		}
+	}
+	for index, layer := range d.blocks {
+		if err := d.recordMLAInputs(r, layer, 0, rows, false); err != nil {
+			return err
+		}
+		direct := false
+		if paged != nil {
+			var err error
+			direct, err = paged.PagedMLADecode(d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, layer.mlaKeyWeights,
+				d.mlaInv.b, d.mlaLatentQ.b, d.mlaLatentOut.b, b.paged.table, b.paged.slabs[index],
+				states, b.paged.stride, d.mlaPosDiv, d.mlaScale)
+			if err != nil {
+				return err
+			}
+		}
+		if direct {
+			if err := firstErr(recordBarrier(r),
+				mla.ProjectMLALatents(d.mlaLatentOut.b, layer.mlaValueWeights, d.attn.b, rows, d.h, d.kvLoRA, d.vHead),
+				recordBarrier(r)); err != nil {
+				return err
+			}
+		} else {
+			for start := 0; start < rows; {
+				base, pos := states[2*start], states[2*start+1]
+				end := start + 1
+				for end < rows && states[2*end] == base && states[2*end+1] == pos+uint32(end-start) {
+					end++
+				}
+				if err := b.recordMLASpan(r, mla, index, int(base), int(pos), start, end-start); err != nil {
+					return err
+				}
+				start = end
+			}
+		}
+		if err := layer.wo.recordAdd(r, d.attn.b, d.mo.b, d.dx.b, rows, d.d); err != nil {
+			return err
+		}
+		if err := d.recordFFNSublayer(r, nil, layer, rows); err != nil {
+			return err
+		}
+		if err := b.recordControl(r, index, rows); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, index, base, pos, start, n int) error {
+	d := b.model
+	layer := &d.blocks[index]
+	q, comp, latent := d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b
+	if start != 0 {
+		qWidth := d.h * d.qkHead
+		if err := firstErr(
+			r.Blit(q, start*qWidth, d.q.b, 0, n*qWidth),
+			r.Blit(comp, start*d.kvDim, d.k.b, 0, n*d.kvDim),
+			r.Blit(latent, start*d.kvLoRA, d.v_.b, 0, n*d.kvLoRA),
+		); err != nil {
+			return err
+		}
+		q, comp, latent = d.q.b, d.k.b, d.v_.b
+	}
+	// Rounding the query count and key count together leaves every
+	// real row's causal boundary unchanged. Only the live rows are
+	// projected and published. Padding stays in the private window.
+	pad := 0
+	if n > 8 {
+		pad = (-(pos + n)) & mlaTailRows
+	}
+	window := b.paged != nil || base != 0 || pad > 0
+	cache := layer.kC
+	if window {
+		cache = b.latentWindow
+		if err := b.copyLatentRows(r, index, base, 0, pos, false); err != nil {
+			return err
+		}
+	}
+	if pad > 0 {
+		// The last seven rows of the allocation are permanently zero.
+		if err := r.Blit(cache, (d.maxLen+mlaTailRows)*d.kvDim, cache, (pos+n)*d.kvDim, pad*d.kvDim); err != nil {
+			return err
+		}
+	}
+	if err := d.recordLatentSpan(r, mla, layer, q, comp, latent, cache, pos, n, pad); err != nil {
+		return err
+	}
+	if window {
+		if err := b.copyLatentRows(r, index, base, pos, pos+n, true); err != nil {
+			return err
+		}
+	}
+	width := d.h * d.vHead
+	return r.Blit(d.mlaAttn.b, 0, d.attn.b, start*width, n*width)
+}
+
+// Gather a prefix or publish only the appended rows. Merge adjacent pages
+// within a slab into one transfer, preserving shared prefix pages.
+func (b *batchedMetalDecoder) copyLatentRows(r recorder, layer, base, start, end int, write bool) error {
+	d := b.model
+	for start < end {
+		slab, off, next := d.blocks[layer].kC, base+start*d.kvDim, end
+		if p := b.paged; p != nil {
+			page := start / metalKVPageTokens
+			pages := p.pages[base]
+			part := metalKVPageTokens * d.kvDim
+			slab, off = p.pageSpan(layer, pages[page], 0, part)
+			off += start % metalKVPageTokens * d.kvDim
+			addr := p.layout.shaderPage(pages[page])
+			for page+1 < metalKVPages(end) {
+				nextAddr := p.layout.shaderPage(pages[page+1])
+				if nextAddr != addr+1 || nextAddr>>metalKVPageBits != addr>>metalKVPageBits {
+					break
+				}
+				page++
+				addr = nextAddr
+			}
+			next = min(end, (page+1)*metalKVPageTokens)
+		}
+		src, dst := slab, b.latentWindow
+		from, to := off, start*d.kvDim
+		if write {
+			src, dst = dst, src
+			from, to = to, from
+		}
+		if err := r.Blit(src, from, dst, to, (next-start)*d.kvDim); err != nil {
+			return err
+		}
+		start = next
+	}
+	return nil
+}

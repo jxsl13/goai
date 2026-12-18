@@ -225,7 +225,7 @@ func newMetalKVDisk(cfg *metalKVDiskConfig, namespace metalKVHash, p *metalPaged
 		maxBytes:  cfg.maxBytes,
 		minPages:  max(1, metalKVPages(cfg.minTokens)),
 		partBytes: part,
-		pageBytes: 2 * layers * part,
+		pageBytes: p.layout.parts() * layers * part,
 		entries:   make(map[metalKVHash]*list.Element),
 		pending:   make(map[metalKVHash]*metalKVDiskWrite),
 		queue:     make(chan *metalKVDiskWrite, 32),
@@ -456,7 +456,7 @@ func (p *metalPagedKV) readPage(c *metalKVDisk, id uint32) ([]byte, error) {
 		if len(slab) == 0 {
 			continue
 		}
-		for v := range 2 {
+		for v := range p.layout.parts() {
 			buf, offset := p.pageSpan(layer, id, v, c.partBytes)
 			if err := buf.(byteRangeBuffer).DownloadBytesRange(offset, data[at:at+c.partBytes]); err != nil {
 				return nil, err
@@ -473,7 +473,7 @@ func (p *metalPagedKV) writePage(c *metalKVDisk, id uint32, data []byte) error {
 		if len(slab) == 0 {
 			continue
 		}
-		for v := range 2 {
+		for v := range p.layout.parts() {
 			buf, offset := p.pageSpan(layer, id, v, c.partBytes)
 			if err := buf.(byteRangeBuffer).UploadBytesRange(offset, data[at:at+c.partBytes]); err != nil {
 				return err

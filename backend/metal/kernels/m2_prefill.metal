@@ -731,21 +731,41 @@ kernel void shared_cache_scores(device const float *queries [[buffer(0)]],
     if (key + 1 < end) scores[offset + 1] = sum.thread_elements()[1] * scale;
 }
 
+constant bool pagedMLA [[function_constant(26)]];
+struct LatentSlab { device const half *rows; };
+
+// Each page holds 32 compressed rows, with the 64 rotary channels last.
+inline device const half *latent_page(device const LatentSlab *slabs, device const uint *table,
+                                       uint slot, uint stride, uint key) {
+    uint page = table[slot * stride + key / 32];
+    return slabs[page >> 16].rows + (page & 0xffffu) * 32 * 576;
+}
+
 // One SIMD group scores 16 keys against all 16 heads of a DeepSeek
 // query. Reuse each key fragment across both head tiles and each query
 // fragment across both key tiles. Preserve the 8-channel reduction order.
 kernel void mla_scores(device const float2 *queries [[buffer(0)]],
     device const half *cache [[buffer(1)]], device float *scores [[buffer(2)]],
     constant uint *p [[buffer(3)]], constant float &scale [[buffer(4)]],
+    device const LatentSlab *slabs [[buffer(5), function_constant(pagedMLA)]],
+    device const uint *table [[buffer(6), function_constant(pagedMLA)]],
+    constant uint2 *states [[buffer(7), function_constant(pagedMLA)]],
     uint2 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
     ushort lane [[thread_index_in_simdgroup]]) {
     constexpr ushort rows = 2, cols = 2;
     uint firstRow = group.y * 16;
     uint firstKey = (4 * group.x + simd) * 16;
     uint keys = p[1], end = keys - p[0] + group.y + 1;
+    if (pagedMLA) end = states[group.y].y + 1;
     if (firstKey >= end) return;
+    // A 16-key fragment never crosses a page boundary.
+    uint limit = keys;
+    if (pagedMLA) {
+        cache = latent_page(slabs, table, states[group.y].x, p[3], firstKey);
+        limit = min(32u, end - (firstKey & ~31u));
+    }
     ushort2 pos = fragment_position(lane);
-    uint row = firstRow + pos.x, key = firstKey + pos.y;
+    uint row = firstRow + pos.x, key = (pagedMLA ? firstKey % 32 : firstKey) + pos.y;
     simdgroup_float8x8 sum[rows][cols];
     #pragma clang loop unroll(full)
     for (ushort r = 0; r < rows; r++)
@@ -763,8 +783,8 @@ kernel void mla_scores(device const float2 *queries [[buffer(0)]],
         #pragma clang loop unroll(full)
         for (ushort c = 0; c < cols; c++) {
             simdgroup_float8x8 b;
-            b.thread_elements()[0] = float(cache[min(key + 8 * c, keys - 1) * 576 + d + pos.x]);
-            b.thread_elements()[1] = float(cache[min(key + 8 * c + 1, keys - 1) * 576 + d + pos.x]);
+            b.thread_elements()[0] = float(cache[min(key + 8 * c, limit - 1) * 576 + d + pos.x]);
+            b.thread_elements()[1] = float(cache[min(key + 8 * c + 1, limit - 1) * 576 + d + pos.x]);
             #pragma clang loop unroll(full)
             for (ushort r = 0; r < rows; r++)
                 simdgroup_multiply_accumulate(sum[r][c], a[r], b, sum[r][c]);
@@ -774,7 +794,7 @@ kernel void mla_scores(device const float2 *queries [[buffer(0)]],
     for (ushort r = 0; r < rows; r++) {
         #pragma clang loop unroll(full)
         for (ushort c = 0; c < cols; c++) {
-            uint k = key + 8 * c;
+            uint k = firstKey + pos.y + 8 * c;
             uint offset = (row + 8 * r) * keys + k;
             if (k < end) scores[offset] = sum[r][c].thread_elements()[0] * scale;
             if (k + 1 < end) scores[offset+1] = sum[r][c].thread_elements()[1] * scale;
@@ -818,6 +838,9 @@ kernel void shared_cache_split_values(device const float *scores [[buffer(0)]],
                                       device float *partials [[buffer(2)]],
                                       device float2 *stats [[buffer(3)]],
                                       constant uint *p [[buffer(4)]],
+                                      device const LatentSlab *slabs [[buffer(5), function_constant(pagedMLA)]],
+                                      device const uint *table [[buffer(6), function_constant(pagedMLA)]],
+                                      constant uint2 *states [[buffer(7), function_constant(pagedMLA)]],
                                       uint2 group [[threadgroup_position_in_grid]],
                                       ushort tid [[thread_index_in_threadgroup]],
                                       ushort simd [[simdgroup_index_in_threadgroup]],
@@ -825,14 +848,16 @@ kernel void shared_cache_split_values(device const float *scores [[buffer(0)]],
     uint sq = p[0], sk = p[1], heads = p[2], width = p[3], rank = p[4], chunk = p[5];
     uint rows = sq * heads, chunks = (sk + chunk - 1) / chunk;
     uint first = group.x * chunk, firstRow = group.y * sharedSplitRows;
-    uint count = min(chunk, sk - first);
+    uint visibleKeys = pagedMLA ? states[group.y].y + 1 : sk;
+    uint count = min(chunk, max(visibleKeys, first) - first);
     ushort localRows = ushort(min(uint(sharedSplitRows), rows - firstRow));
     threadgroup float weights[sharedSplitRows][sharedSplitChunk];
 
     // Eight simdgroups normalize two rows each against the chunk peak.
     for (ushort r = simd; r < sharedSplitRows; r += 8) {
         uint row = firstRow + r;
-        uint end = r < localRows ? min(sk - sq + row / heads + 1, first + count) : first;
+        uint end = pagedMLA ? first + count :
+            (r < localRows ? min(sk - sq + row / heads + 1, first + count) : first);
         uint visible = end > first ? end - first : 0;
         device const float *data = scores + ulong(row) * sk + first;
         float peak = -INFINITY;
@@ -852,11 +877,19 @@ kernel void shared_cache_split_values(device const float *scores [[buffer(0)]],
     for (uint col = 2 * uint(tid); col < rank; col += 512) {
         float2 acc[sharedSplitRows];
         for (ushort r = 0; r < sharedSplitRows; ++r) acc[r] = 0;
-        for (uint j = 0; j < count; ++j) {
-            ulong offset = ulong(first + j) * width + col;
-            float2 value = halfKV ? float2(*(device const half2 *)((device const half *)cache + offset))
-                                  : *(device const float2 *)((device const float *)cache + offset);
-            for (ushort r = 0; r < sharedSplitRows; ++r) acc[r] = fma(weights[r][j], value, acc[r]);
+        for (uint page = 0; page < count; page += 32) {
+            device const half *base = (device const half *)cache;
+            ulong start = ulong(first + page) * width + col;
+            if (pagedMLA) {
+                base = latent_page(slabs, table, states[group.y].x, p[7], first + page);
+                start = col;
+            }
+            for (uint j = 0; j < min(32u, count - page); ++j) {
+                ulong offset = start + j * width;
+                float2 value = halfKV ? float2(*(device const half2 *)(base + offset))
+                                      : *(device const float2 *)((device const float *)cache + offset);
+                for (ushort r = 0; r < sharedSplitRows; ++r) acc[r] = fma(weights[r][page+j], value, acc[r]);
+            }
         }
         for (ushort r = 0; r < localRows; ++r)
             *(device float2 *)(partials + (ulong(firstRow + r) * chunks + group.x) * rank + col) = acc[r];

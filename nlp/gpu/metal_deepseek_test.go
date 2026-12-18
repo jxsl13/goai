@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/bench"
@@ -33,7 +35,7 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 				return bench.RandF32(tensor.Shape{in, out}, seed)
 			}
 			cfg := nlp.DeepSeekV2Config{
-				Dim: dim, Vocab: vocab, Ctx: 64, Layers: 1, Heads: heads, KVLoraRank: rank, QKNope: nope, QKRope: rope, VHead: value,
+				Dim: dim, Vocab: vocab, Ctx: 256, Layers: 1, Heads: heads, KVLoraRank: rank, QKNope: nope, QKRope: rope, VHead: value,
 				Eps: 1e-6, MoEHidden: tc.hidden, NRoutedExperts: 4, NSharedExperts: 1, TopK: 2, RoutedScale: 1,
 				YaRN: nlp.DeepSeekV2YaRN{Scale: 40, OriginalContext: 4096, LogMultiplier: .0707},
 			}
@@ -91,6 +93,21 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer raw.Close()
+			t.Run("Batch", func(t *testing.T) { checkDeepSeekBatch(t, raw) })
+			t.Run("Disk", func(t *testing.T) {
+				dir := t.TempDir()
+				prompt := diskPrompt(71)
+				for i := range prompt {
+					prompt[i] %= vocab
+				}
+				options := WithMetalKVDiskCache(dir, 0, 0)
+				cold := runDiskPrompt(t, raw, prompt, options)
+				warm := runDiskPrompt(t, raw, prompt, options)
+				if cold.cached != 0 || warm.cached != 64 {
+					t.Fatalf("cached %d cold, %d warm", cold.cached, warm.cached)
+				}
+				sameDiskLogits(t, "latent page reload", warm, cold)
+			})
 			reference, err := nlp.QuantDeepSeekV2FromMappedGGUF(raw)
 			if err != nil {
 				t.Fatal(err)
@@ -183,5 +200,101 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func checkDeepSeekBatch(t *testing.T, raw *gguf.RawFileHandle) {
+	t.Helper()
+	const ctx = 64
+	profile, err := ProfileGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !profile.Batchable || profile.KVBytes(false) != 2*(32+8) || profile.SupportsPagedQ8KV {
+		t.Fatalf("unexpected latent memory plan: %+v", profile)
+	}
+	prompts := make([][]int32, 4)
+	single, err := NewMetalFromGGUF(raw, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want [4][]float32
+	for i, n := range []int{31, 32, 33, 40} {
+		ids := make([]int, n)
+		for j := range ids {
+			ids[j] = 1 + (j*13+i*11)%61
+			prompts[i] = append(prompts[i], int32(ids[j]))
+		}
+		if _, err := single.StepNLast(ids, 0); err != nil {
+			t.Fatal(err)
+		}
+		want[i], err = single.Step(7+i, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	single.Release()
+	for _, slots := range []int{1, 4} {
+		for _, paged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("slots%d/paged%t", slots, paged), func(t *testing.T) {
+				var options []MetalBatchOption
+				if paged {
+					options = append(options, WithMetalKVPoolTokens((metalKVSeedPages+2)*metalKVPageTokens))
+				}
+				batch, err := NewBatchedMetalFromGGUF(raw, slots, ctx, options...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer batch.Close()
+				if paged {
+					b := batch.(*batchedMetalDecoder)
+					if err := b.paged.grow(b.model); err != nil {
+						t.Fatal(err)
+					}
+					if len(b.paged.slabs[0]) != 2 || b.paged.layout.pageBytes != profile.KVBytes(false)*metalKVPageTokens {
+						t.Fatal("latent pool did not allocate one slab per extent")
+					}
+				}
+				active := make([]gpudecode.BatchSequence, slots)
+				tokens := make([]int32, slots)
+				for i := range active {
+					active[i] = batch.NewSequence()
+					defer active[i].Release()
+					tokens[i] = int32(7 + i)
+				}
+				_, err = batch.(gpudecode.BatchedLlamaPrefiller).Prefill(active, prompts[:slots])
+				if err != nil {
+					t.Fatal(err)
+				}
+				slices.Reverse(active)
+				slices.Reverse(tokens)
+				logits, err := batch.Logits(active, tokens)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer logits.Free()
+				got := make([]float32, logits.Rows()*logits.Cols())
+				if err := logits.DownloadF32(got); err != nil {
+					t.Fatal(err)
+				}
+				for i, seq := range active {
+					index := slots - i - 1
+					if seq.Len() != len(prompts[index])+1 {
+						t.Fatalf("bad position %d", seq.Len())
+					}
+					var diff, scale float64
+					for j, v := range want[index] {
+						delta := float64(got[i*logits.Cols()+j] - v)
+						diff += delta * delta
+						scale += float64(v) * float64(v)
+					}
+					rel := math.Sqrt(diff / scale)
+					t.Logf("slot %d relative L2 %g", index, rel)
+					if !(rel < 1e-5) {
+						t.Errorf("slot %d logits differ from single decoder: %g", index, rel)
+					}
+				}
+			})
+		}
 	}
 }

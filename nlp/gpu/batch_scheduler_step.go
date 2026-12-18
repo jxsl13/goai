@@ -284,6 +284,22 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 			return false
 		})
 	}
+	// Give simultaneous MLA prompts a chance to share one large expert
+	// projection instead of splitting later arrivals into mixed steps.
+	// Never delay active decoding or extend the first request's deadline.
+	if d, ok := s.dec.(*batchedMetalDecoder); ok && d.model.mlaCompact && len(running) == 0 &&
+		len(s.waiting) > 0 && len(s.waiting) < len(d.slots) {
+		deadline := s.waiting[0].submitted.Add(500 * time.Microsecond)
+		for len(s.waiting) < len(d.slots) && !s.closed && time.Now().Before(deadline) {
+			s.mu.Unlock()
+			select {
+			case <-s.wake:
+			case <-s.stop:
+			case <-time.After(time.Until(deadline)):
+			}
+			s.mu.Lock()
+		}
+	}
 	empty := len(s.waiting) == 0
 	s.mu.Unlock()
 	// After a KV retry, keep draining cancellations while waiting for a

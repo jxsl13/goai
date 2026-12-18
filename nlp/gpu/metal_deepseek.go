@@ -17,7 +17,7 @@ import (
 // cache uses float32. A context limit of zero uses the model's declared
 // context. Keep raw open until Decoder.Release.
 func NewQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
-	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, false, kvF32)
+	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, false, kvF32, 1, metalBatchConfig{})
 }
 
 // NewQuantDeepSeekV2LatentMetalFromGGUF serves a quantized DeepSeek-V2
@@ -25,17 +25,17 @@ func NewQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) 
 // and value weights into the attention projections. A context limit of
 // zero uses the model's declared context. Keep raw open until Decoder.Release.
 func NewQuantDeepSeekV2LatentMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
-	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true, kvF32)
+	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true, kvF32, 1, metalBatchConfig{})
 }
 
 // NewQuantDeepSeekV2F16LatentMetalFromGGUF serves DeepSeek-V2 with a shared
 // binary16 latent KV cache and float32 attention accumulation. A context
 // limit of zero uses the model's declared context. Keep raw open until Decoder.Release.
 func NewQuantDeepSeekV2F16LatentMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
-	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true, kvF16)
+	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true, kvF16, 1, metalBatchConfig{})
 }
 
-func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, compact bool, storage kvStorage) (*Decoder, error) {
+func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, compact bool, storage kvStorage, slots int, pool metalBatchConfig) (*Decoder, error) {
 	model, err := nlp.QuantDeepSeekV2FromMappedGGUF(raw)
 	if err != nil {
 		return nil, err
@@ -56,12 +56,30 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 		return nil, err
 	}
 	budget, known := decoderMemoryBudget(dev)
-	if _, err := memory.fitContext(model.Config.Ctx, model.Config.Ctx, 1, storage, budget, known, 0); err != nil {
+	var layout metalKVLayout
+	if pool.usesPagedKV() {
+		layout, err = pool.poolLayoutBytes(memory.KVPerToken[kvF16] * metalKVPageTokens)
+		if err != nil {
+			return nil, err
+		}
+		layout.latent = true
+	}
+	if _, err := memory.fitContext(model.Config.Ctx, model.Config.Ctx, slots, storage, budget, known, layout.reserved); err != nil {
 		return nil, err
 	}
 	ops := newMetalDecoderOps(dev)
 	if storage == kvF16 {
-		ops.kvStorage, ops.newKVBuffer = kvF16, dev.NewDecodeF16KVBuffer
+		ctx := model.Config.Ctx
+		ops.kvStorage = kvF16
+		ops.newKVBuffer = func(n int) (buffer, error) {
+			if layout.seed > 0 {
+				return layout.newBuffer(dev, layout.seed*metalKVPageTokens*(n/ctx))
+			}
+			if n < 1 || n > math.MaxInt32/slots {
+				return nil, fmt.Errorf("nlp/gpu: DeepSeek latent cache exceeds Metal buffer limits")
+			}
+			return dev.NewDecodeF16KVBuffer(slots * n)
+		}
 	}
 	if err := configureMappedMetalMoE(&ops, dev, raw); err != nil {
 		return nil, err
@@ -70,6 +88,7 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 	if err != nil {
 		return nil, err
 	}
+	d.metalKVLayout = layout
 	if model.TokEmb == nil {
 		embedding := raw.Tensors["token_embd.weight"]
 		d.mappedEmbed = &embedding
@@ -103,6 +122,9 @@ func newQuantDeepSeekV2Metal(model *nlp.QuantDeepSeekV2, ops backendOps, compact
 		return nil, err
 	}
 	d.mlaCompact = compact
+	if compact {
+		d.setLatentDimensions()
+	}
 	d.kvStorage = ops.kvStorage
 	mk := d.mkBuf(&err)
 	kv := d.mkKVBuf(mk, &err)
@@ -333,10 +355,18 @@ func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSee
 		moe: experts > 0, residentMoE: experts > 0, nExperts: experts, moeSharedWidth: shared,
 		qweights: []qweight{nil},
 	}
+	if compact {
+		d.setLatentDimensions()
+	}
 	d.makeScratch(func(n int) *bufSlot {
 		m.ScratchPerRow += 4 * int64(n)
 		return nil
 	}, 1)
 	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(c.QKRope+c.Dim/c.Heads)
+	m.logitRowBytes = 4 * int64(c.Vocab)
+	if compact {
+		// One contiguous layer window is shared by every batched sequence.
+		m.FixedScratch += 2*(int64(c.Ctx)+2*mlaTailRows)*int64(d.kvDim) + 4*mlaTailRows*int64(d.h)*int64(d.kvDim+d.kvLoRA)
+	}
 	return m, nil
 }

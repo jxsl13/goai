@@ -110,6 +110,7 @@ func MetalSupportsBatching(architecture string) bool {
 
 var batchedMetalGGUFDecoders = func() map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error) {
 	loaders := map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error){
+		"deepseek2":  NewBatchedQuantMetalFromGGUF,
 		"gemma3":     NewBatchedQuantMetalFromGGUF,
 		"k2-horizon": NewBatchedQuantMetalFromGGUF,
 		"qwen35":     NewBatchedQuantMetalFromGGUF,
