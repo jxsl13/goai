@@ -399,3 +399,147 @@ shape. A separate 512-row profile measured gate/up increasing from
 9.66 to 12.05 ms on DeepSeek and 6.23 to 8.28 ms on Qwen. The down
 projection changed by less than 0.02 ms on either model. Both trials
 ended at the routed-layer benchmark.
+
+## Qwen3.6 prompt chunk size and logit drift (#1928, #2320)
+
+On `c0ee78efe`, one fresh M2 Pro calibration completed in 18.31 s for
+Qwen3.6-35B-A3B UD-Q4_K_M and chose 256 prompt rows. It measured 256
+standalone rows in 503 ms. The resulting plan had four slots, a 65,376-token
+context and no expanded-weight cache. The default 20-second calibration
+budget covered only one standalone prompt width on that run.
+
+To compare the two widths at fixed capacity, replay report prefixes on the
+serving scheduler with one slot, context 8,192, F16 KV, a 160 MiB page pool,
+and speculation and calibration off. Each fresh request generated one
+greedy token. These prefixes end in report prose. The earlier comparison
+under #2320 ends with an appended essay request. Run the two chunk settings
+in 256, 512, 512, 256 process order, recording startup and request VM
+counters separately. Each range contains two complete request times. To
+recreate the inputs, build the 650 numbered report paragraphs from the
+[DeepSeek benchmark fixture](../nlp/gpu/metal_deepseek_test.go) and encode
+the text with the Qwen checkpoint tokenizer. Send the first `n` IDs to
+`/v1/completions` with `max_tokens=1`, `temperature=0` and
+`cache_prompt=false`. For the logit check, teacher-force the next four
+IDs from the same encoded report after each prefix.
+
+| Prompt tokens | 256 rows, s | 512 rows, s | Lowest cross-width cosine | Highest cross-width TV | Same top token |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 0.282–0.283 | 0.283–0.284 | 1.00000 | 0.00000 | 5/5 |
+| 512 | 1.064–1.100 | 0.869–0.904 | 0.95672 | 0.14302 | 5/5 |
+| 2,048 | 4.172–4.205 | 3.393–3.406 | 0.86286 | 0.95817 | 4/5 |
+| 6,144 | 13.278–13.292 | 10.896–10.897 | 0.98059 | 0.22974 | 5/5 |
+
+The larger tile increased prompt throughput by 22–23% on the three longer
+inputs. The complete distributions failed the existing 0.995 cosine and
+0.10 total variation gates. Fixing the last prompt row and four subsequent
+input IDs per history allowed all three engines to score the same positions.
+On the final 2,048-token row, the 256-row run selected ID 5395 with a
+0.844 logit margin. The 512-row run selected 10121 with a 1.514 margin.
+Independent llama.cpp b13435 with 512-row batches, Metal flash attention
+and F16 KV selected 2236 with a 2.176 margin. The prompt ends in
+“shares books between local”. The two GoAI runs picked “ staff” and
+“ usage”, respectively. The peer picked “ book”. The next word in the
+held-out report is “ branches” (ID 22371). All 20 full vocabulary rows
+per engine were finite. The test excluded this candidate from an automatic
+chunk-size change.
+
+For the 512-token report prefix, trace the 511 positions processed by
+cache-only prefill. The server evaluates the last prompt token separately
+to obtain its logits. The physical-row settings therefore produced
+256 + 255 rows and 511 rows. Capturing intermediate activations preserved
+all five full logit vectors bit for bit within each width.
+
+* At block 0, the normalized 511 × 2,048 inputs matched bit for bit.
+  Projecting those inputs with the two F32 2,048 × 32 beta and alpha
+  weights produced a maximum difference of 0.00000763 across widths.
+  Both results agreed with a float64 dot product within 0.00000787.
+  Across 11 sampled positions, the prepared DeltaNet Q/K/V rows matched
+  exactly and its scan output differed by at most 0.0000004.
+* Compare the complete top-eight expert sets at every one of the 511
+  positions, using zero-based block and position indices. Blocks 0 and
+  1 selected identical sets. In block 2, position 96, the eighth expert
+  changed from 186 to 85. The eighth-to-ninth logit gaps were 0.000340
+  and 0.0000453. For that position, the relative L2 distance between
+  the two residuals increased from 0.000170 before the routed experts
+  to 0.016177 afterward.
+* Recompute routing in float64 using each captured normalized row and the
+  GGUF router weights. Both top-eight lists matched their corresponding
+  Metal results. Independently dequantizing the selected experts' gate,
+  up and down matrices and evaluating their weighted SwiGLU outputs
+  reproduced each Metal residual within 0.00000031 relative L2. Holding
+  the 256-row expert list fixed for both inputs reduced the cross-width
+  distance to 0.000173. This identifies routing as the amplifier at
+  the first changed expert set. The test did not attribute later
+  differences to a single projection.
+* On dense Qwen3.5-2B-Q4_K_M, which also uses DeltaNet and full-attention
+  blocks, the 512-token report prefix yielded the same five greedy IDs
+  across widths. The minimum cosine was 0.9999995 and the maximum total
+  variation was 0.000000406.
+
+The archived #2320 2,048-token prompt ends with an essay request. Using
+those exact prompt IDs and four fixed continuation IDs (10053, 220, 15,
+13), both GoAI widths and llama.cpp b13435 produced greedy IDs 7734, 220,
+21, 13 and 357. Against llama.cpp the 256-row minimum cosine was 0.995018
+and maximum TV was 0.04861. For 512 rows they were 0.995881 and 0.03589.
+Across GoAI widths, one of the five rows fell below the 0.995 cosine
+threshold (minimum 0.992865), and maximum TV was 0.02991. Keep this
+fixture separate from the report-prefix history in the table above.
+
+One ablation split only the F32 beta/alpha projections into at most 256
+rows. This made all 511 block-0 beta/alpha outputs, post-DeltaNet
+residuals and subsequent normalized router inputs bit-identical.
+Even with identical inputs, the F32 router projections differed by up
+to 0.00002194 across widths. The first expert membership change moved
+to block 4, positions 306 and 469. At 2,048 report-prefix tokens the last
+prompt row picked 3814, with TV 0.97793 against stock 256. At 512 tokens
+the maximum TV across five rows rose from 0.14302 to 0.65720. Changing
+this projection alone failed the end-to-end gate.
+
+A second diagnostic applied the same row split to all three narrow F32
+products (beta/alpha 2,048 → 64, router 2,048 → 256, shared gate
+2,048 → 1). At these row counts, all three call the same F32 matrix
+multiplication. This reproduced the 256-row post-routed residuals exactly
+through blocks 0–2 on all 511 positions. At block 3, the first full
+attention block, all 11 sampled input residuals matched, but three sampled
+post-attention residuals differed. Across all 511 post-attention rows the
+maximum absolute difference was 0.00003052. The first changed expert set
+moved to block 6, position 382. Full-logit TV still reached 0.15150 at
+512 report-prefix tokens and 0.51369 at 2,048. A follow-up can replay
+block 3 with identical Q/K/V projections and compare the paged attention
+output before and after the output projection.
+
+The block-3 replay froze all 511 input residual rows from the 256-row
+run. The projected query/gate, normalized Q and K, and V then matched
+bit for bit. Raw paged attention first differed at token 256, where
+the second 256-row span becomes eligible for grouped-query reuse. Rows
+0–255 matched. All 255 remaining rows differed, by at most
+0.00000120 before the head gate. Limiting only this model shape's
+paged attention span to 256, alongside the three narrow F32 projections,
+restored bitwise equality through the block-3 output projection.
+The full expert and quantized dense matrix products still used 512 rows.
+
+| Fixed history | Stable 512 vs stock 256 minimum cosine / maximum TV | Stable 512 vs llama.cpp minimum cosine / maximum TV |
+| --- | ---: | ---: |
+| 512 report-prefix tokens | 0.999763 / 0.006639 | 0.896969 / 0.965946 |
+| 2,048 report-prefix tokens | 0.99999984 / 0.000135 | 0.834901 / 0.999683 |
+| 6,144 report-prefix tokens | 0.99999999 / 0.000058 | 0.973335 / 0.163245 |
+| 2,048 #2320 essay-request tokens | 0.99999999 / 0.000098 | 0.995021 / 0.048623 |
+
+All 20 greedy IDs and numerical gates matched stock 256. Against
+llama.cpp, the existing GoAI baseline and the stable prototype both
+exceeded the distribution limits on the three report-prefix histories.
+Both passed on the archived 2,048-token essay request. This leaves an
+independent-reference discrepancy to resolve before promoting a new
+automatic width policy.
+
+Repeating llama.cpp b13435 with both logical and physical batch sizes
+set to 256 gave bit-identical float32 logits to b13435 at 512 on all
+15 scored rows: the 512- and 2,048-token report prefixes and the
+2,048-token essay request. All five rows per fixture used identical
+teacher-forced input IDs in both reference processes.
+
+In two reversed-order server comparisons, the stable control processed
+the 512-token report in 0.865–0.867 s versus 1.067–1.068 s for stock
+256, and 2,048 tokens in 3.389–3.394 s versus 4.164–4.176 s. This
+retained about 23% more prompt tokens per second on this single-slot
+configuration while matching the 256-row GoAI baseline.

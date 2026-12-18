@@ -257,6 +257,17 @@ Compare complete output and response time in both cases.
    numerical agreement even when conversion changes its runtime.
    [DeepSeek reconstructed-cache measurements](perf-notes-mla.md#matrix-unit-prefill-for-the-reconstructed-cache)
 
+7. When MoE logits change across prompt chunk sizes, first capture the
+   actual physical calls and replay identical input IDs. Compare residuals
+   at the same absolute positions before and after each attention and expert
+   block. At the first change in the selected expert set, record the router
+   scores and the gap between the last admitted and first excluded expert.
+   Recompute selection and expert outputs independently for each input.
+   Then hold the original expert set fixed on the revised input. Comparing
+   the two residual errors separates a routing decision that amplifies
+   upstream rounding from an error in the expert projection.
+   [Qwen3.6 chunk comparison](perf-notes-grouped-experts.md#qwen36-prompt-chunk-size-and-logit-drift-1928-2320)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
