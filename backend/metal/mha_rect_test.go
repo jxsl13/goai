@@ -193,8 +193,9 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		}
 	}
 	// Five decode calls read each latent value row once for all heads (#2319);
-	// one prefill dispatch and a two-tile append use the dense value product.
-	if scores != 8 || softmax != 3 || profile.OmittedMPS != 3 || split != 5 || merge != 5 || profile.OmittedOverflow != 0 {
+	// one prefill dispatch and a two-tile append compute scores and values
+	// with MPS products, two per tile.
+	if scores != 5 || softmax != 3 || profile.OmittedMPS != 6 || split != 5 || merge != 5 || profile.OmittedOverflow != 0 {
 		t.Fatalf("unexpected shared-cache dispatches: %d scores, %d softmax, %d MPS, %d split, %d merge",
 			scores, softmax, profile.OmittedMPS, split, merge)
 	}

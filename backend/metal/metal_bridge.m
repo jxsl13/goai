@@ -12437,8 +12437,6 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
     if (tile < 16 || rank % 8 != 0 || !m2Sources[M2Prefill]) return false;
 
-    id<MTLComputePipelineState> scorePipe = shared_rect_score_pipeline(halfKV);
-    if (!scorePipe) return false;
     static dispatch_once_t init;
     static id<MTLComputePipelineState> softmax;
     dispatch_once(&init, ^{
@@ -12456,7 +12454,26 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         int keys = sk - sq + (int)first + count;
         NSUInteger rows = (NSUInteger)count * heads;
         int shape[] = {count, keys, heads, 1, width};
-        record_shared_rect_scores(rec, q, first * heads * width * sizeof(float), cache, shape, scale, scores, scorePipe);
+        // MPS reaches 4.3 TFLOP/s on this product at 6.7k keys, the fragment
+        // kernel 1.2 (#2319). The softmax reads only visible keys.
+        {
+            recorder_end_active_compute_encoder(rec);
+            MPSMatrixDescriptor *qa = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:width
+                rowBytes:(NSUInteger)width * sizeof(float) dataType:MPSDataTypeFloat32];
+            MPSMatrixDescriptor *kb = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:width
+                rowBytes:cacheStride dataType:cacheType];
+            MPSMatrixDescriptor *sc = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:keys
+                rowBytes:(NSUInteger)keys * sizeof(float) dataType:MPSDataTypeFloat32];
+            MPSMatrix *qm = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)q
+                offset:first * heads * width * sizeof(float) descriptor:qa];
+            MPSMatrix *km = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)cache descriptor:kb];
+            MPSMatrix *sm = [[MPSMatrix alloc] initWithBuffer:scores descriptor:sc];
+            MPSMatrixMultiplication *qk = [[MPSMatrixMultiplication alloc]
+                initWithDevice:gDevice transposeLeft:NO transposeRight:YES
+                resultRows:rows resultColumns:keys interiorColumns:width alpha:scale beta:0.0];
+            [qk encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:qm rightMatrix:km resultMatrix:sm];
+            recorder_note_mps_omission(rec);
+        }
 
         recorder_memory_barrier(rec);
         id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.softmax");
