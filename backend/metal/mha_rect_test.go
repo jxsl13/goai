@@ -87,6 +87,10 @@ func TestMetalRectangularAttention(t *testing.T) {
 	}
 }
 
+type latentAttention interface {
+	AttendMLALatents(q, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32) error
+}
+
 func TestMetalSharedCacheAttention(t *testing.T) {
 	requireMetalProfile(t)
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
@@ -98,9 +102,7 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rec.Free()
-	shared := rec.(interface {
-		AttendMLALatents(q, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32) error
-	})
+	shared := rec.(latentAttention)
 
 	// Decode and prefill use the same command buffer and reuse the score scratch.
 	var checks []func()
@@ -116,6 +118,8 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		// Decode at a real DeepSeek width: three score-row blocks and a short last key chunk.
 		{3, 6700, 16, 512, 64, true},
 		{8, 700, 16, 512, 64, false},
+		// A short final key tile and a causal boundary between queries.
+		{2, 129, 16, 512, 64, true},
 	} {
 		width := tc.rank + tc.rope
 		queries := bench.RandF32(tensor.Shape{tc.sq, tc.heads * width}, 13)
@@ -179,11 +183,13 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 	if err := rec.Finish(); err != nil {
 		t.Fatal(err)
 	}
-	var scores, softmax, split, merge int
+	var scores, softmax, split, merge, grouped int
 	for _, event := range profile.Events {
 		switch event.Label {
 		case "mha.rect.scores":
 			scores++
+		case "mha.rect.scores.16x16":
+			grouped++
 		case "mha.rect.softmax":
 			softmax++
 		case "mha.rect.split":
@@ -192,10 +198,13 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 			merge++
 		}
 	}
-	// Five decode calls read each latent value row once for all heads (#2319);
-	// one prefill dispatch and a two-tile append compute scores and values
-	// with MPS products, two per tile.
-	if scores != 5 || softmax != 3 || profile.OmittedMPS != 6 || split != 5 || merge != 5 || profile.OmittedOverflow != 0 {
+	// Three of the six decode calls use the 16-head half cache on M2 Pro.
+	// The three prefill tiles each run two MPS products.
+	if metal.DeviceName() == "Apple M2 Pro" && grouped != 3 {
+		t.Fatalf("got %d grouped score dispatches, want 3", grouped)
+	}
+	scores += grouped
+	if scores != 6 || softmax != 3 || profile.OmittedMPS != 6 || split != 6 || merge != 6 || profile.OmittedOverflow != 0 {
 		t.Fatalf("unexpected shared-cache dispatches: %d scores, %d softmax, %d MPS, %d split, %d merge",
 			scores, softmax, profile.OmittedMPS, split, merge)
 	}
@@ -305,5 +314,56 @@ func TestMetalSymmetricAttention(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// BenchmarkMetalMLAAttention measures a complete shared-cache attention call,
+// including score generation, normalization, value projection and the wait.
+func BenchmarkMetalMLAAttention(b *testing.B) {
+	if !metal.Available() {
+		b.Skip("Metal unavailable")
+	}
+	const heads, rank, rope = 16, 512, 64
+	const width = rank + rope
+	data := bench.RandF32(tensor.Shape{16000, width}, 17).Storage().F32()
+	cache, err := metal.NewDeviceBufferF16Zeros(len(data))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(cache.Release)
+	convert, err := metal.NewRecorder()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer convert.Free()
+	if err := convert.CopyF32ToF16(profileBuffer(b, data), 0, cache, 0, len(data)); err != nil {
+		b.Fatal(err)
+	}
+	if err := convert.Finish(); err != nil {
+		b.Fatal(err)
+	}
+	for _, rows := range []int{1, 64} {
+		q := profileBuffer(b, bench.RandF32(tensor.Shape{rows, heads * width}, 13).Storage().F32())
+		out := profileBuffer(b, make([]float32, rows*heads*rank))
+		for _, keys := range []int{600, 2000, 6700, 16000} {
+			b.Run(fmt.Sprintf("rows%d/keys%d", rows, keys), func(b *testing.B) {
+				acquire := (metal.Backend{}).NewDecodeRecorderPool()
+				for b.Loop() {
+					rec, err := acquire(false)
+					if err != nil {
+						b.Fatal(err)
+					}
+					shared := rec.(latentAttention)
+					err = shared.AttendMLALatents(q, cache, out, rows, keys, heads, rank, rope, 1.0/24)
+					if err == nil {
+						err = rec.Finish()
+					}
+					rec.Free()
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }

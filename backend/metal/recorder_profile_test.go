@@ -14,7 +14,7 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 )
 
-func profileBuffer(t *testing.T, values []float32) *metal.DeviceBuffer {
+func profileBuffer(t testing.TB, values []float32) *metal.DeviceBuffer {
 	t.Helper()
 	b, err := metal.NewDeviceBufferF32(values)
 	if err != nil {
