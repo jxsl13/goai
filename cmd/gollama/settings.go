@@ -75,6 +75,8 @@ type settings struct {
 	gpuLayers                                 int
 	cpuExpertCount                            int
 	cpuExpertLayers                           []int
+	cpuFFNCount                               int
+	cpuFFNLayers                              []int
 	tensorOverrides                           expertOverrides
 	cpuOnly, autoOffload                      bool
 	kvPoolBytes                               int64
@@ -332,6 +334,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cpuMoE, "cpu-moe", false, "run all Qwen3.5 MoE routed experts on the CPU")
 	fs.Func("override-tensor", "place Qwen MoE expert groups by tensor pattern (PATTERN=CPU,...)", cfg.tensorOverrides.add)
 	fs.IntVar(&cfg.cpuExpertCount, "n-cpu-moe", 0, "run routed experts in the first N Qwen3.5 MoE layers on the CPU")
+	fs.IntVar(&cfg.cpuFFNCount, "n-cpu-ffn", 0, "keep the dense FFN weights of the first N layers on the CPU (dense models; for MoE experts use --n-cpu-moe)")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, mtp, or draft")
 	fs.StringVar(&calibrate, "calibrate", "auto", "Metal calibration: auto, off, force, or only")
@@ -805,6 +808,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.cpuExpertCount < 0 {
 		return cfg, fmt.Errorf("gollama: --n-cpu-moe must be nonnegative")
 	}
+	if cfg.cpuFFNCount < 0 {
+		return cfg, fmt.Errorf("gollama: --n-cpu-ffn must be nonnegative")
+	}
 	if cfg.cacheRAMMiB < -1 || cfg.cacheRAMMiB > math.MaxInt32 {
 		return cfg, fmt.Errorf("gollama: --cache-ram must be -1 or between 0 and %d MiB", math.MaxInt32)
 	}
@@ -989,6 +995,9 @@ func (cfg settings) validateNoAdapters() error {
 	if cfg.cpuExpertCount > 0 || len(cfg.tensorOverrides) > 0 {
 		return fmt.Errorf("gollama: CPU expert overrides require Metal generation")
 	}
+	if cfg.cpuFFNCount > 0 {
+		return fmt.Errorf("gollama: --n-cpu-ffn requires Metal generation")
+	}
 	if len(cfg.control.files) != 0 {
 		return fmt.Errorf("gollama: control vectors need Metal generation (no --embedding or CPU-only serving)")
 	}
@@ -1162,6 +1171,7 @@ var settingOptions = []settingOption{
 	{"override-tensor", "LLAMA_ARG_OVERRIDE_TENSOR", []string{"ot"}},
 	{"cpu-moe", "LLAMA_ARG_CPU_MOE", []string{"cmoe"}},
 	{"n-cpu-moe", "LLAMA_ARG_N_CPU_MOE", []string{"ncmoe"}},
+	{"n-cpu-ffn", "LLAMA_ARG_N_CPU_FFN", []string{"ncffn"}},
 	{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 	{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 	{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
