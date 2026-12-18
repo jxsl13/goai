@@ -48,6 +48,18 @@ checkpoints. Its Qwen3.5 `Generate` selected CPUQ8K and reached TV 0.14768.
 These short prompts screen for implementation drift. Long-context, chat,
 tool-calling and sampling behavior need their own workloads.
 
+### Replay after the long-prefix MLA change
+
+On the M2 Pro we replayed the same 11 checkpoints, archived b13171 reference
+rows and three prompts at the head of [#2347](https://github.com/jxsl13/goai/pull/2347).
+The nine Metal checkpoints passed on all 635 API rows, with 624 matching top
+tokens, minimum cosine 0.99846 and maximum TV 0.09499. The portable CPU
+build passed all 150 rows for Pythia and Mamba, with 150 matching top tokens
+and maximum TV 0.00113 or less. All 33 HTTP prompt token arrays matched their
+reference. These short-context cases exercise shared decoder and serving
+behavior. DeepSeek's long-prefix dispatch has a separate
+[trained-model comparison](perf-notes-mla.md#complete-decoder-measurements).
+
 ## Controls that changed the interpretation
 
 - **Reference arithmetic.** With llama.cpp's quantized CPU kernels as the
