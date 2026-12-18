@@ -262,6 +262,10 @@ func TestRejectInvalidNgramLookup(t *testing.T) {
 		{Size: 1, Draft: 1, MinHits: 0},
 		{Mode: NgramMapK},
 		{Size: 1, Draft: 1, MinHits: 1, Mode: 99},
+		{Mode: NgramMod, Size: 2, MinDraft: -1, Draft: 4},
+		{Mode: NgramMod, Size: 2, MinDraft: 1025, Draft: 4},
+		{Mode: NgramMod, Size: 2, MinHits: 1, Draft: 4},
+		{Mode: NgramSimple, Size: 2, MinHits: 1, MinDraft: 1, Draft: 4},
 	} {
 		if _, err := newBatchScheduler(&lookupTestDecoder{}, BatchSchedulerConfig{Speculative: SpeculativePromptLookup, Ngram: c}); err == nil {
 			t.Fatalf("accepted %+v", c)
@@ -305,11 +309,16 @@ func ExampleNgramLookup() {
 }
 
 func TestGroupedFixedLookupBudget(t *testing.T) {
-	for _, mode := range []NgramMode{NgramSimple, NgramMapK, NgramMapK4V} {
+	for _, mode := range []NgramMode{NgramSimple, NgramMapK, NgramMapK4V, NgramMod} {
 		t.Run(fmt.Sprintf("mode=%d", mode), func(t *testing.T) {
 			dec := &groupedLookupTestDecoder{lookupTestDecoder: lookupTestDecoder{schedulerTestDecoder{slots: 2}}}
 			b := batchIteration{tokenBudget: 5}
 			for _, hits := range []int{1, 2} {
+				cfg := NgramLookup{Size: 2, Draft: 4, MinHits: hits, Mode: mode}
+				if mode == NgramMod {
+					cfg.MinHits = 0
+					cfg.MinDraft = 4
+				}
 				history := []int{0, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3, 4}
 				seq := dec.NewSequence().(*schedulerTestSequence)
 				seq.pos = len(history) - 1
@@ -317,7 +326,7 @@ func TestGroupedFixedLookupBudget(t *testing.T) {
 				b.tokens = append(b.tokens, 4)
 				b.ready = append(b.ready, &scheduledBatchRequest{
 					ctx: t.Context(), seq: seq, history: history, pos: seq.pos, promptLen: seq.pos, end: 40,
-					lookup: new(promptLookupGate), ngram: NgramLookup{Size: 2, Draft: 4, MinHits: hits, Mode: mode},
+					lookup: new(promptLookupGate), ngram: cfg,
 					stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
 				})
 			}

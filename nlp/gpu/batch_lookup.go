@@ -42,6 +42,8 @@ const (
 	NgramMapK
 	// NgramMapK4V tracks up to four continuations and requires a dominant one.
 	NgramMapK4V
+	// NgramMod chains next-token predictions from successive matching suffixes.
+	NgramMod
 )
 
 // NgramLookup configures fixed-length prompt matching for greedy verification.
@@ -49,13 +51,26 @@ const (
 type NgramLookup struct {
 	// Size is the number of tokens in the suffix to match (1–1024).
 	Size int
-	// Draft is the maximum continuation length (1–1024). The verification
+	// Draft is the maximum continuation length (1–1024, or zero to disable NgramMod). The verification
 	// budget can shorten each proposal.
 	Draft int
-	// MinHits is the required number of earlier occurrences (at least one).
+	// MinHits is the required number of earlier occurrences (at least one, zero for NgramMod).
 	MinHits int
+	// MinDraft is the minimum chain length for NgramMod (0–1024).
+	// A complete Draft also qualifies when MinDraft exceeds Draft.
+	MinDraft int
 	// Mode selects the matching algorithm. The default is NgramSimple.
 	Mode NgramMode
+}
+
+func (n NgramLookup) valid() bool {
+	if n.Size < 1 || n.Size > 1024 || n.Draft > 1024 {
+		return false
+	}
+	if n.Mode == NgramMod {
+		return n.MinHits == 0 && n.Draft >= 0 && n.MinDraft >= 0 && n.MinDraft <= 1024
+	}
+	return n.Mode <= NgramMapK4V && n.Draft > 0 && n.MinHits > 0 && n.MinDraft == 0
 }
 
 // simpleDraft searches backwards, excluding the initial token and the
@@ -121,6 +136,12 @@ func (r *scheduledBatchRequest) lookupDraft(limit int, adaptive bool) []int {
 		return nil
 	}
 	if !adaptive && r.ngram.Size != 0 {
+		if r.ngram.Mode == NgramMod {
+			if r.lookup.mod == nil {
+				r.lookup.mod = new(ngramMod)
+			}
+			return r.lookup.mod.draft(r.ngram, r.history, limit)
+		}
 		if r.ngram.Mode != NgramSimple {
 			if r.lookup.index == nil {
 				r.lookup.index = new(ngramIndex)
@@ -195,8 +216,12 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 func (b *batchIteration) emitVerified(r *scheduledBatchRequest, verified []int, proposed int, start, now time.Time, adaptive bool) {
 	if proposed > 0 {
 		r.stream.proposed.Add(int64(proposed))
-		if r.lookup != nil && r.lookup.index != nil {
-			r.lookup.index.observe(proposed, len(verified)-1)
+		if gate := r.lookup; gate != nil {
+			if gate.mod != nil {
+				gate.mod.observe(proposed, len(verified)-1)
+			} else if gate.index != nil {
+				gate.index.observe(proposed, len(verified)-1)
+			}
 		}
 	}
 	if adaptive {
