@@ -43,6 +43,13 @@ func TestMetalCPUFFNMatchesMetal(t *testing.T) {
 			if host.model.ops.asyncEncode {
 				t.Fatal("host FFN decoder still pre-encodes the next step")
 			}
+			// The concurrent decode recorder cannot wait for the CPU either.
+			if device.model.ops.newDecodeRecorder == nil {
+				t.Fatal("fixture no longer uses the concurrent decode recorder")
+			}
+			if host.model.ops.newDecodeRecorder != nil {
+				t.Fatal("host FFN decoder still uses the concurrent decode recorder")
+			}
 			prompts := [][]int32{make([]int32, 300), make([]int32, 33), make([]int32, 1)}
 			for i, prompt := range prompts {
 				for j := range prompt {
