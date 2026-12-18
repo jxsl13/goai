@@ -40,6 +40,13 @@ func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cache
 		return missingRecorderFeature(d.ops.name, "compact MLA attention")
 	}
 	rows := len(states) / 2
+	if rows > 256 && rows < 512 && rows%64 != 0 &&
+		d.d == 2048 && d.h == 16 && d.kvLoRA == 512 && d.qkNope == 128 && d.qkRope == 64 {
+		if padded, ok := r.(interface{ SetMLAProjectionPadding(bool) }); ok {
+			padded.SetMLAProjectionPadding(true)
+			defer padded.SetMLAProjectionPadding(false)
+		}
+	}
 	paged, _ := r.(pagedMLARecorder)
 	if b.paged == nil || d.h != 16 || d.qkNope != 128 || d.qkRope != 64 || d.kvLoRA != 512 {
 		paged = nil

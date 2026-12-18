@@ -638,3 +638,47 @@ requests. In an instrumented build with the revised scaling, one of
 outputs also gave one failure in 156 requests. The isolated overwrite
 test establishes one source of contamination. The trigger for the
 first invalid token is unresolved.
+
+### Ragged expanded projections on M2 Pro
+
+On `12314d6c5`, a fresh single-slot server with the DeepSeek-V2-Lite-Chat
+Q4_K_M weights returned HTTP 500 and sampler token −1 while prompt lengths
+grew through the range between 256 and 512. The serving path reserves a
+token to sample, so the first failure at 505 input tokens followed a
+504-row prefill. The earlier wide feed-forward-only workaround also
+failed on this workload. Instrumented failures sometimes contained
+nonfinite values in the first layer's KV state.
+
+For the compact batched DeepSeek geometry (width 2048, 16 heads, latent
+rank 512, query width 128 plus 64 rotary channels), the M2 Pro recorder pads the private input
+and result of an expanded half-precision matrix product to a multiple of
+64 rows in this range. It zeroes the extra input rows and converts only
+the logical result rows to float32. Attention, routing, KV and the output
+head retain their original row counts. The observed behavior identifies
+a geometry-dependent MPS failure; it does not identify a driver-internal
+cause.
+
+Use the same [checkpoint](#trained-model-checks) on a 19-core M2 Pro with
+Go 1.27.5. Run the test binary in baseline, candidate, candidate,
+baseline order, each in a fresh process:
+
+```sh
+GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
+  go test ./cmd/gollama -run '^TestMetalRaggedDeepSeekPrefill$' -count=1 -v
+```
+
+The test warms the server, sends 16 growing prefixes from a library-report
+prompt, then repeats the sizes with synthetic token IDs. Each request
+asks for three greedy tokens with the prompt cache and speculation off.
+The first baseline process failed at 473 input tokens; its second process
+completed. Both candidate processes and a third run with the final
+layer-scoped marker completed every request. On a separate HTTP pilot
+the baseline failed at 505 tokens and padding only the wide feed-forward
+projections failed at 281. This is an intermittent correctness issue.
+
+For a numerical control, open `NewBatchedMetalFromGGUF` with one slot
+and `WithMetalKVPoolTokens(8192)`. Prefill a fresh sequence with the
+first 256, 257, 281, 304, 352, 417, 473, 505, 511 or 512 IDs from the
+6144-token report. Feed tokens 3, 5 and 7 after each prompt and download
+the complete logits at each step. All 30 pairs of 102,400-entry vectors
+were finite and bit-identical across the two builds.

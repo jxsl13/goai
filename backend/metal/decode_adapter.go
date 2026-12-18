@@ -84,6 +84,12 @@ func (d decodeRecorder) DisableExpandedWeightCache() {
 // Packed gate/up projections need the default transposed cache instead.
 func (d decodeRecorder) UseRowWeightCache() { d.r.rowWeightCache = true }
 
+// SetMLAProjectionPadding allows the M2 Pro recorder to pad its private half-precision
+// projection buffers for an uneven compact MLA prefill.
+func (d decodeRecorder) SetMLAProjectionPadding(enabled bool) {
+	C.mtl_recorder_pad_mla_projections(d.r.handle, boolToCInt(enabled))
+}
+
 // UseFloat32ShortProjections keeps the small projection reductions in float32.
 func (d decodeRecorder) UseFloat32ShortProjections() {
 	d.r.fullPrecisionShort = true

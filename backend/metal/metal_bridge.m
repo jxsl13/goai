@@ -8550,6 +8550,15 @@ static void recorder_matmul_f16(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<
     recorder_matmul_f16_columns(rec, a, b, c, m, k, n, n);
 }
 
+static char m2PadMLAProjections;
+
+void mtl_recorder_pad_mla_projections(void *rec, int enabled) {
+    if (gDeviceIsM2Pro) {
+        objc_setAssociatedObject(recorder_command_buffer(rec), &m2PadMLAProjections,
+                                 enabled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
     id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows) {
     // Small Q4_0 encoder matrices can keep both activations and results
@@ -8562,10 +8571,18 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
     if (iq >= 0 && !codebook) return false;
     id<MTLComputePipelineState> expand = codebook ? iq_grid_expand_pipeline(qt, iq) : quant_expand_f16_pipeline(qt);
     if (!expand || expand.maxTotalThreadsPerThreadgroup < 32) return false;
+    // Ragged half-precision products in this row range can return NaNs
+    // on M2 Pro during growing DeepSeek prefills. Pad private operands
+    // to a full 64-row block and convert only the logical output rows.
+    int productRows = m;
+    if (!rowMajor && m > 256 && m < 512 && (m % 64) != 0 &&
+        objc_getAssociatedObject(recorder_command_buffer(rec), &m2PadMLAProjections)) {
+        productRows = (m + 63) & ~63;
+    }
     id<MTLBuffer> packedX, packedOut;
     if (!rowMajor) {
-        packedX = recorder_prefill_scratch(rec, M2ExpandInput, (size_t)m * k * sizeof(uint16_t));
-        packedOut = recorder_prefill_scratch(rec, M2ExpandOutput, (size_t)m * n * sizeof(uint16_t));
+        packedX = recorder_prefill_scratch(rec, M2ExpandInput, (size_t)productRows * k * sizeof(uint16_t));
+        packedOut = recorder_prefill_scratch(rec, M2ExpandOutput, (size_t)productRows * n * sizeof(uint16_t));
         if (!packedX || !packedOut) return false;
     }
 
@@ -8600,7 +8617,15 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
         [blit fillBuffer:packedOut range:NSMakeRange(0, (size_t)m * n * sizeof(uint16_t)) value:0];
         [blit endEncoding];
     }
-    recorder_matmul_f16(rec, packedX, dense, packedOut, m, k, n);
+    if (productRows > m) {
+        recorder_end_active_compute_encoder(rec);
+        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        if (!blit) return false;
+        [blit fillBuffer:packedX range:NSMakeRange((size_t)m * k * sizeof(uint16_t),
+            (size_t)(productRows - m) * k * sizeof(uint16_t)) value:0];
+        [blit endEncoding];
+    }
+    recorder_matmul_f16(rec, packedX, dense, packedOut, productRows, k, n);
     recorder_encode_cvt(rec, gCvtHToF32, packedOut, out, m * n, @"convert.f16_to_f32");
     return true;
 }

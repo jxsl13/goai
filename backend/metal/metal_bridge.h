@@ -332,6 +332,7 @@ void mtl_qweight_free(void* handle);
 // back to dst (0 ok, <0 error); mtl_devbuf_free releases the handle.
 int mtl_batch_dispatch_bench(int iters, int oneBuffer);
 int mtl_chain_matmul_relu(const float* A, const float* B, float* Out, int M, int K, int N);
+void mtl_recorder_pad_mla_projections(void *rec, int enabled);
 void mtl_with_decode_resource_scope(uintptr_t handle);
 void* mtl_recorder_begin(void);
 // mtl_recorder_begin_concurrent opens a production recorder whose custom kernels share one
