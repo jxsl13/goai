@@ -12332,45 +12332,52 @@ int mtl_probe_pipeline_occupancy(int* out) {
 
 static const NSUInteger sharedRectScoreLimit = 16u << 20;
 
-static id<MTLComputePipelineState> shared_rect_score_pipeline(bool halfKV) {
-    static dispatch_once_t init[2];
-    static id<MTLComputePipelineState> pipelines[2];
-    dispatch_once(&init[halfKV], ^{
-        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
-        [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
-        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_scores"
-            constantValues:constants error:NULL];
-        if (fn) pipelines[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+static id<MTLComputePipelineState> shared_rect_score_pipeline(bool halfKV, bool grouped) {
+    static dispatch_once_t init[3];
+    static id<MTLComputePipelineState> pipelines[3];
+    int kind = grouped ? 2 : halfKV;
+    dispatch_once(&init[kind], ^{
+        id<MTLLibrary> lib = m2_library(M2Prefill);
+        id<MTLFunction> fn;
+        if (grouped) {
+            fn = [lib newFunctionWithName:@"mla_scores"];
+        } else {
+            MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+            [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
+            fn = [lib newFunctionWithName:@"shared_cache_scores" constantValues:constants error:NULL];
+        }
+        if (fn) pipelines[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipeline = pipelines[halfKV];
+    id<MTLComputePipelineState> pipeline = pipelines[kind];
     return pipeline.threadExecutionWidth == 32 && pipeline.maxTotalThreadsPerThreadgroup >= 128 ? pipeline : nil;
-}
-
-static void record_shared_rect_scores(void *rec, void *q, NSUInteger queryOffset, void *k,
-                                       const int *params, float scale, id<MTLBuffer> scores,
-                                       id<MTLComputePipelineState> pipeline) {
-    NSUInteger rows = (NSUInteger)params[0] * params[2], keys = params[1];
-    recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.scores");
-    [enc setComputePipelineState:pipeline];
-    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:queryOffset atIndex:0];
-    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
-    [enc setBuffer:scores offset:0 atIndex:2];
-    [enc setBytes:params length:5 * sizeof(int) atIndex:3];
-    [enc setBytes:&scale length:sizeof(scale) atIndex:4];
-    [enc dispatchThreadgroups:MTLSizeMake((keys + 31) / 32, (rows + 7) / 8, 1)
-        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-    recorder_end_compute_encoder(rec, enc);
 }
 
 // Compute one score matrix for all value groups of a shared latent cache.
 static id<MTLBuffer> encode_shared_rect_scores(void *rec, void *q, void *k, const int *params, float scale, bool halfKV) {
     NSUInteger rows = (NSUInteger)params[0] * params[2], keys = params[1];
     if (rows > sharedRectScoreLimit / sizeof(float) / keys) return nil;
-    id<MTLComputePipelineState> pipeline = shared_rect_score_pipeline(halfKV);
+    bool grouped = gDeviceIsM2Pro && halfKV && params[2] == 16 && params[4] == 576;
+    id<MTLComputePipelineState> pipeline = shared_rect_score_pipeline(halfKV, grouped);
+    if (!pipeline && grouped) {
+        grouped = false;
+        pipeline = shared_rect_score_pipeline(halfKV, false);
+    }
     if (!pipeline) return nil;
     id<MTLBuffer> scores = recorder_prefill_scratch(rec, M2CachedScores, rows * keys * sizeof(float));
-    if (scores) record_shared_rect_scores(rec, q, 0, k, params, scale, scores, pipeline);
+    if (!scores) return nil;
+
+    NSUInteger tile = grouped ? 16 : 8;
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, grouped ? @"mha.rect.scores.16x16" : @"mha.rect.scores");
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:scores offset:0 atIndex:2];
+    [enc setBytes:params length:5 * sizeof(int) atIndex:3];
+    [enc setBytes:&scale length:sizeof(scale) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake((keys + 4 * tile - 1) / (4 * tile), (rows + tile - 1) / tile, 1)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
     return scores;
 }
 

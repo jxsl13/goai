@@ -731,6 +731,57 @@ kernel void shared_cache_scores(device const float *queries [[buffer(0)]],
     if (key + 1 < end) scores[offset + 1] = sum.thread_elements()[1] * scale;
 }
 
+// One SIMD group scores 16 keys against all 16 heads of a DeepSeek
+// query. Reuse each key fragment across both head tiles and each query
+// fragment across both key tiles. Preserve the 8-channel reduction order.
+kernel void mla_scores(device const float2 *queries [[buffer(0)]],
+    device const half *cache [[buffer(1)]], device float *scores [[buffer(2)]],
+    constant uint *p [[buffer(3)]], constant float &scale [[buffer(4)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr ushort rows = 2, cols = 2;
+    uint firstRow = group.y * 16;
+    uint firstKey = (4 * group.x + simd) * 16;
+    uint keys = p[1], end = keys - p[0] + group.y + 1;
+    if (firstKey >= end) return;
+    ushort2 pos = fragment_position(lane);
+    uint row = firstRow + pos.x, key = firstKey + pos.y;
+    simdgroup_float8x8 sum[rows][cols];
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < rows; r++)
+        for (ushort c = 0; c < cols; c++)
+            sum[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    #pragma clang loop unroll_count(2)
+    for (uint d = 0; d < 576; d += 8) {
+        simdgroup_float8x8 a[rows];
+        #pragma clang loop unroll(full)
+        for (ushort r = 0; r < rows; r++) {
+            float2 q = queries[(row + 8 * r) * 288 + (d + pos.y) / 2];
+            a[r].thread_elements()[0] = q.x;
+            a[r].thread_elements()[1] = q.y;
+        }
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < cols; c++) {
+            simdgroup_float8x8 b;
+            b.thread_elements()[0] = float(cache[min(key + 8 * c, keys - 1) * 576 + d + pos.x]);
+            b.thread_elements()[1] = float(cache[min(key + 8 * c + 1, keys - 1) * 576 + d + pos.x]);
+            #pragma clang loop unroll(full)
+            for (ushort r = 0; r < rows; r++)
+                simdgroup_multiply_accumulate(sum[r][c], a[r], b, sum[r][c]);
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < rows; r++) {
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < cols; c++) {
+            uint k = key + 8 * c;
+            uint offset = (row + 8 * r) * keys + k;
+            if (k < end) scores[offset] = sum[r][c].thread_elements()[0] * scale;
+            if (k + 1 < end) scores[offset+1] = sum[r][c].thread_elements()[1] * scale;
+        }
+    }
+}
+
 // The score kernel writes only visible keys. Normalize each head row and
 // fill its masked suffix with zeros before the dense value projection.
 kernel void shared_cache_softmax(device float *scores [[buffer(0)]],

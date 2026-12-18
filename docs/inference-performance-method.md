@@ -75,6 +75,24 @@ occupancy and bandwidth pressure. Confirm timing outside the profiler.
 [Apple GPU timeline](https://developer.apple.com/documentation/xcode/analyzing-apple-gpu-performance-using-a-visual-timeline) ·
 [Active benchmarking](https://www.brendangregg.com/activebenchmarking.html)
 
+### Rank the measured costs
+
+Use `Decoder.ProfileMetalStep` for one decode token and
+`Decoder.ProfileMetalStepN` for a prefill chunk that fits one command
+buffer. Check the profile's omission counters before quoting shares.
+For example, an unlabelled MPS product can dominate wall time even if
+a different operation accounts for most of the labelled duration.
+
+For each bandwidth-limited label, sum the bytes its dispatches must
+read and divide by their measured time. Compare that rate to a sustained
+rate from the same device. Subtract bytes divided by that reference rate
+from elapsed time to estimate the headroom. Keep the assumed traffic,
+measured time and ceiling in separate columns. For a compute-limited
+kernel use operations and sustained operations per second instead.
+Repeat the request without profiling to check any predicted gain.
+The [DeepSeek MLA and routed expert measurements](perf-notes-mla.md)
+show how the ranking changes with context length.
+
 ## Verify a cheap candidate before doing exhaustive work
 
 When candidates have a known ordering, test the highest-ranked ones against
