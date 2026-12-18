@@ -7667,3 +7667,33 @@ reverse the order. The mean of two process medians was 591.85, 598.41
 and 497.20 output tokens/s respectively at one client. Four clients
 reached 673.64, 673.47 and 643.65. All 90 timed responses matched.
 The short prompt shows little overall change from the parent.
+
+### Four-continuation speculative lookup on M2 Pro (#1877)
+
+Compare `a29376809`, the revised GoAI server and llama-server b13435
+(`0c93da0d7`, macOS arm64). Repeat the 114-token TinyLlama code-copy
+test with Go 1.27.5, 64 greedy streamed outputs, four slots, 8192
+unified context tokens and no prompt cache. Use `--spec-type ngram-map-k4v`,
+disable calibration on GoAI and enable full offload, flash attention and a
+2048-token slot limit on llama-server. The parent used variable-length
+lookup for this mode.
+
+Run parent, revised, llama-server and reverse the order. For N=4
+and M=8 run revised, llama-server, the two GoAI controls below,
+llama-server, revised. Warm up once per client count and time three
+bursts. Report mean process medians in aggregate output tokens/s.
+
+| Server | N | M | 1 client | 4 clients |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | variable | 24 | 513.14 | 665.62 |
+| Revised | 12 | 48 | 597.06 | 674.38 |
+| llama-server | 12 | 48 | 498.89 | 643.41 |
+| Revised | 4 | 8 | 525.52 | 633.02 |
+| llama-server | 4 | 8 | 345.40 | 455.60 |
+
+With N=4, M=8 and 99 required hits, GoAI proposed no drafts and
+measured 166.15 and 356.07 tokens/s. Disabling speculation gave
+167.21 and 356.88. All 180 timed response texts matched. This input
+favors copying. The selection tests separately exercise ties, a
+dominant continuation that differs from the newest match, a fifth
+distinct continuation and a change of winner after a rejection.

@@ -32,6 +32,18 @@ const (
 	batchedLookupRecovery   = 32
 )
 
+// NgramMode selects how a fixed-length suffix produces speculative tokens.
+type NgramMode uint8
+
+const (
+	// NgramSimple searches backwards for the most recent matching suffix.
+	NgramSimple NgramMode = iota
+	// NgramMapK indexes one continuation per key, preferring prompt matches.
+	NgramMapK
+	// NgramMapK4V tracks up to four continuations and requires a dominant one.
+	NgramMapK4V
+)
+
 // NgramLookup configures fixed-length prompt matching for greedy verification.
 // The zero value leaves the scheduler's variable-length lookup in place.
 type NgramLookup struct {
@@ -42,9 +54,8 @@ type NgramLookup struct {
 	Draft int
 	// MinHits is the required number of earlier occurrences (at least one).
 	MinHits int
-	// MapKeys indexes earlier continuations and limits each key's draft
-	// to the prefix accepted on a previous rejection.
-	MapKeys bool
+	// Mode selects the matching algorithm. The default is NgramSimple.
+	Mode NgramMode
 }
 
 // simpleDraft searches backwards, excluding the initial token and the
@@ -110,7 +121,7 @@ func (r *scheduledBatchRequest) lookupDraft(limit int, adaptive bool) []int {
 		return nil
 	}
 	if !adaptive && r.ngram.Size != 0 {
-		if r.ngram.MapKeys {
+		if r.ngram.Mode != NgramSimple {
 			if r.lookup.index == nil {
 				r.lookup.index = new(ngramIndex)
 			}
