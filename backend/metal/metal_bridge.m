@@ -8816,10 +8816,9 @@ static int ensure_q4k_mm(void) {
 static id<MTLLibrary> gExpertLibrary;
 static id<MTLComputePipelineState> gExpertMM, gExpertReduce;
 
-static id<MTLComputePipelineState> make_expert_projection(uint16_t quant, bool compact) {
+static id<MTLComputePipelineState> make_expert_projection(uint16_t quant) {
     MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
     [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:0];
-    [values setConstantValue:&compact type:MTLDataTypeBool atIndex:1];
     id<MTLFunction> fn = [gExpertLibrary newFunctionWithName:@"moe_expert_mm" constantValues:values error:NULL];
     return fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
 }
@@ -8831,7 +8830,7 @@ static bool expert_pipelines(void) {
         opts.preprocessorMacros = @{@"ROUTED": @1};
         gExpertLibrary = [gDevice newLibraryWithSource:kQ4KMMSource options:opts error:NULL];
         if (!gExpertLibrary) return;
-        gExpertMM = make_expert_projection(12, false);
+        gExpertMM = make_expert_projection(12);
         id<MTLFunction> reduce = [gExpertLibrary newFunctionWithName:@"expert_combine"];
         if (reduce) gExpertReduce = [gDevice newComputePipelineStateWithFunction:reduce error:NULL];
     });
@@ -8839,26 +8838,25 @@ static bool expert_pipelines(void) {
            gExpertReduce.maxTotalThreadsPerThreadgroup >= 256;
 }
 
-static id<MTLComputePipelineState> expert_projection_pipeline(int qt, bool compact) {
+static id<MTLComputePipelineState> expert_projection_pipeline(int qt) {
+    if (!expert_pipelines()) return nil;
     unsigned kind;
     switch (qt) {
+        case 12: return gExpertMM;
         case 6: kind = 0; break;
         case 8: kind = 1; break;
-        case 12: kind = 2; break;
-        case 14: kind = 3; break;
-        case 13: kind = 4; break;
-        case 39: kind = 5; break;
-        case 2: kind = 6; break;
+        case 14: kind = 2; break;
+        case 13: kind = 3; break;
+        case 39: kind = 4; break;
+        case 2: kind = 5; break;
         default: return nil;
     }
-    if (!expert_pipelines()) return nil;
-    if (qt == 12 && !compact) return gExpertMM;
-    static dispatch_once_t init[7][2];
-    static id<MTLComputePipelineState> pipelines[7][2];
-    dispatch_once(&init[kind][compact], ^{
-        pipelines[kind][compact] = make_expert_projection((uint16_t)qt, compact);
+    static dispatch_once_t init[6];
+    static id<MTLComputePipelineState> pipelines[6];
+    dispatch_once(&init[kind], ^{
+        pipelines[kind] = make_expert_projection((uint16_t)qt);
     });
-    id<MTLComputePipelineState> pipe = pipelines[kind][compact];
+    id<MTLComputePipelineState> pipe = pipelines[kind];
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
 }
 
@@ -10757,9 +10755,8 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     NSUInteger minimum = qwen30 ? 2 : qwen35 || gptOSS || squared ? 4 : deepseek ? 3 : 8;
     bool canGroup = rows >= 32 && slots >= minimum * experts && (gateType == 12 || gptOSS || squared) &&
                     dim % 64 == 0 && hidden % 64 == 0 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
-    bool compact = gptOSS || squared || ((qwen30 || qwen35 || deepseek) && rows < 256);
-    id<MTLComputePipelineState> downPipe = canGroup ? expert_projection_pipeline(downType, compact) : nil;
-    id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType, compact) : nil;
+    id<MTLComputePipelineState> downPipe = canGroup ? expert_projection_pipeline(downType) : nil;
+    id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType) : nil;
     bool grouped = gatePipe != nil;
     NSUInteger factors = moe_align(slots * sizeof(float));
     NSUInteger active = 2 * factors;

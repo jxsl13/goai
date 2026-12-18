@@ -150,3 +150,74 @@ the third grouped dispatch in each of 26 layers. The general kernel
 executes 85,616 down rows instead of 92,016. At 64 tokens the ranges
 overlapped. The specialized kernel has been removed. See the
 [combined server measurements](perf-notes-mla.md#deepseek-prefill-projections-2320).
+
+## Choosing the tile from each expert's row count (#2320)
+
+On the M2 Pro, the old pipeline chose compact tiles for DeepSeek and
+Qwen3.6 below 256 input rows. One expert could get 8, 16 or 32 rows per
+tile. A 16-row tile made each SIMD group load two activation fragments.
+The revised kernel uses one fragment per group. With up to eight rows
+the four groups split the 64 output channels. With more rows each group
+covers eight rows and all channels. Groups without valid rows still help
+stage the weights. This removes the 16-row case and the extra pipeline
+per quantization type. The number of rows rounded up to eight is unchanged.
+
+### Layer timing
+
+The control is `766f611c8`. Use the same checkpoints and fixed routing
+as in the [layer benchmark](#eight-row-simd-groups-in-2331). Each process
+ran two untimed calls per shape to warm the pipelines and mapped weights,
+then three samples of 12 iterations. The table shows median milliseconds
+over six samples per build in control, revised, revised, control order.
+
+| Rows | DeepSeek control | DeepSeek revised | Qwen control | Qwen revised |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 5.134 | 5.016 | 5.340 | 5.349 |
+| 128 | 6.216 | 5.904 | 8.026 | 7.779 |
+| 160 | 6.829 | 6.376 | 8.237 | 8.049 |
+| 192 | 7.265 | 6.771 | 8.469 | 8.297 |
+| 224 | 8.294 | 7.877 | 9.275 | 9.101 |
+| 256 | 8.438 | 8.509 | 9.550 | 9.430 |
+| 512 | 15.357 | 15.395 | 11.628 | 11.629 |
+
+### Time to first text
+
+Use the [server protocol](#server-comparison-for-2320) above with
+llama.cpp b13435. For each model run llama.cpp, control, revised, then
+reverse the order. The additional lengths from 128 through 256 are
+prefixes of the 512-token input. Cells give median prompt tokens/s
+and the range over the two runs. The last column compares the complete
+16-token greedy text of both revised runs with both peer runs.
+
+| Model | Input | Control | Revised | llama.cpp | Peer match |
+| --- | ---: | ---: | ---: | ---: | --- |
+| DeepSeek | 64 | 297.0 (296.7–297.4) | 301.3 (301.2–301.4) | 345.6 (341.2–350.0) | yes |
+| DeepSeek | 128 | 472.4 (470.5–474.3) | 477.2 (476.5–478.0) | 544.9 (544.5–545.3) | yes |
+| DeepSeek | 160 | 506.2 (505.1–507.3) | 513.8 (512.7–514.9) | 607.4 (604.2–610.6) | yes |
+| DeepSeek | 192 | 568.4 (566.7–570.1) | 578.4 (574.0–582.8) | 651.0 (645.2–656.9) | yes |
+| DeepSeek | 224 | 580.0 (578.0–582.0) | 592.2 (588.7–595.7) | 692.3 (690.8–693.7) | yes |
+| DeepSeek | 256 | 630.3 (630.0–630.5) | 642.0 (641.8–642.3) | 717.3 (715.6–719.0) | yes |
+| DeepSeek | 512 | 730.0 (720.3–739.8) | 738.6 (737.4–739.8) | 826.9 (826.1–827.6) | no |
+| DeepSeek | 2048 | 693.9 (693.7–694.0) | 693.2 (693.2–693.3) | 792.8 (792.7–792.9) | yes |
+| DeepSeek | 6144 | 534.1 (533.7–534.5) | 534.8 (534.1–535.5) | 688.7 (688.6–688.8) | yes |
+| Qwen | 64 | 200.0 (199.2–200.8) | 198.8 (196.6–200.9) | 222.9 (218.6–227.2) | no |
+| Qwen | 128 | 206.3 (202.8–209.7) | 208.8 (207.9–209.6) | 317.4 (308.0–326.9) | no |
+| Qwen | 160 | 304.2 (287.5–320.8) | 325.5 (324.9–326.1) | 380.9 (378.9–382.9) | no |
+| Qwen | 192 | 358.0 (357.9–358.1) | 367.5 (367.4–367.7) | 415.7 (415.4–415.9) | no |
+| Qwen | 224 | 376.1 (374.6–377.5) | 385.0 (384.4–385.6) | 442.3 (440.6–443.9) | no |
+| Qwen | 256 | 408.2 (407.0–409.4) | 415.3 (413.1–417.5) | 466.7 (465.8–467.7) | no |
+| Qwen | 512 | 542.3 (526.1–558.5) | 555.1 (554.9–555.3) | 584.9 (583.5–586.2) | yes |
+| Qwen | 2048 | 590.6 (589.4–591.8) | 593.4 (593.3–593.5) | 613.3 (613.3–613.3) | yes |
+| Qwen | 6144 | 558.5 (558.2–558.9) | 559.7 (559.7–559.8) | 584.6 (584.4–584.9) | yes |
+
+At 192 and 224 tokens the two models gained 1.8–2.7% in prompt rate.
+The Qwen 160-token control has a wide range. At 2048 and 6144 tokens
+the median changes were below 0.5%. The prefill gap remains.
+
+All greedy outputs matched the control. For a separate exact check,
+profile the initial chunk and then feed 16 fixed continuation IDs from
+the 2048-token prompt at the corresponding positions. Use the same input
+lengths as the layer sweep plus 32, 48, 80, 95, 96, 112, 127, 255 and
+384, taking prefixes of the 512-token prompt for intermediate lengths.
+All 544 full float32 logit vectors were finite and matched the control
+byte for byte. The peer differences above also occurred on the control.

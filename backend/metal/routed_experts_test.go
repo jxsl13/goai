@@ -20,13 +20,13 @@ func TestRoutedQ4KSwiGLU(t *testing.T) {
 	if !Available() {
 		t.Skip("Metal unavailable")
 	}
-	const tokens, dim, hidden = 67, 256, 512
+	const tokens, dim, hidden = 75, 256, 512
 	// Expert zero handles every token. Route the second choice in a
-	// noncontiguous order, leaving one valid row in the second, third
-	// and fourth SIMD groups of the first three partial tiles.
+	// noncontiguous order. Exercise a full eight-row tile, then leave
+	// one valid row in the second, third and fourth SIMD groups.
 	var second [tokens]int
 	row := 0
-	for i, count := range [...]int{9, 17, 25, 16} {
+	for i, count := range [...]int{8, 9, 17, 25, 16} {
 		for range count {
 			second[row] = i + 1
 			row = (row + 13) % tokens
@@ -41,7 +41,7 @@ func TestRoutedQ4KSwiGLU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	experts := make([]backend.Q4KExpert, 5)
+	experts := make([]backend.Q4KExpert, 6)
 	makeWeight := func(n, k, seed int) ([]byte, []float32) {
 		v := tensor.New(tensor.F32, tensor.Shape{n, k})
 		for i := range v.Storage().F32() {
