@@ -720,3 +720,12 @@ func ExampleEncoder() {
 	fmt.Printf("%d sequences, hidden width %d\n", len(hidden), len(hidden[0])/len(batch[0]))
 	// Output: 2 sequences, hidden width 64
 }
+
+func ExampleCUDABatchOption() {
+	configure := func(options ...gpu.CUDABatchOption) {
+		fmt.Println("CUDA cache options:", len(options))
+	}
+	// Pass the cache option to gpu.NewBatchedCUDAFromGGUF with a Llama checkpoint.
+	configure(gpu.WithCUDAInt8KV())
+	// Output: CUDA cache options: 1
+}

@@ -63,7 +63,7 @@ func TestGPUFromGGUFConstructorsAreDispatched(t *testing.T) {
 				for _, spec := range d.Specs {
 					v := spec.(*ast.ValueSpec)
 					key := v.Names[0].Name
-					if key != "metalGGUFDecoders" && key != "batchedMetalGGUFDecoders" && key != "denseGPUDecoders" && key != "vulkanGGUFDecoders" {
+					if key != "metalGGUFDecoders" && key != "batchedMetalGGUFDecoders" && key != "batchedCUDAGGUFDecoders" && key != "denseGPUDecoders" && key != "vulkanGGUFDecoders" {
 						continue
 					}
 					for _, value := range v.Values {
@@ -78,7 +78,7 @@ func TestGPUFromGGUFConstructorsAreDispatched(t *testing.T) {
 			}
 		}
 	}
-	for _, entry := range []string{"NewMetalFromGGUF", "NewBatchedMetalFromGGUF", "NewMetalEncoderFromGGUF", "NewCUDAFromGGUF", "NewVulkanFromGGUF"} {
+	for _, entry := range []string{"NewMetalFromGGUF", "NewBatchedMetalFromGGUF", "NewMetalEncoderFromGGUF", "NewCUDAFromGGUF", "NewBatchedCUDAFromGGUF", "NewVulkanFromGGUF"} {
 		delete(declared, entry)
 	}
 	for name := range declared {
