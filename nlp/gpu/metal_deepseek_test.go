@@ -466,6 +466,41 @@ func BenchmarkDeepSeekMetalReconstructedPrefill(b *testing.B) {
 	}
 }
 
+// BenchmarkDeepSeekMetalReconstructedAppend times a short append to a
+// populated reconstructed cache, including retrieval of the final logits.
+func BenchmarkDeepSeekMetalReconstructedAppend(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	d, err := NewMetalFromGGUF(raw, 6400, WithFullMetalGGUFKV())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	report := prompts[6144]
+	out := make([]float32, d.Vocab())
+	pos := 0
+	for _, prefix := range []int{512, 1024, 2048, 6144} {
+		for pos < prefix {
+			if err := d.StepNLastInto(report[pos:pos+512], pos, out); err != nil {
+				b.Fatal(err)
+			}
+			pos += 512
+		}
+		for _, rows := range []int{8, 16, 31, 32} {
+			b.Run(fmt.Sprintf("prefix%d/rows%d", prefix, rows), func(b *testing.B) {
+				appendPrompt := func() {
+					if err := d.StepNLastInto(report[:rows], prefix, out); err != nil {
+						b.Fatal(err)
+					}
+				}
+				appendPrompt()
+				for b.Loop() {
+					appendPrompt()
+				}
+			})
+		}
+	}
+}
+
 // BenchmarkDeepSeekMetalLongPrefill times a prompt append to a populated
 // compact cache. Prefix construction and warmup stay outside each timed call.
 func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {

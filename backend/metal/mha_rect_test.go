@@ -99,7 +99,8 @@ func TestMetalReconstructedCausalPrefill(t *testing.T) {
 	t.Cleanup(func() { metal.SetFlashMM(true) })
 	const heads, keyDim, valueDim = 16, 192, 128
 	const scale = 1.0 / 24
-	for _, shape := range [][2]int{{31, 512}, {32, 255}, {32, 256}, {64, 256}, {65, 259}, {129, 1024}} {
+	for _, shape := range [][2]int{{31, 512}, {32, 255}, {32, 256}, {64, 256}, {65, 259}, {129, 1024},
+		{7, 2055}, {8, 1031}, {8, 1032}, {31, 6175}, {32, 6176}, {33, 6177}} {
 		rows, keys := shape[0], shape[1]
 		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {
 			q := profileBuffer(t, bench.RandF32(tensor.Shape{rows, heads * keyDim}, 7).Storage().F32())
@@ -139,9 +140,14 @@ func TestMetalReconstructedCausalPrefill(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					used := slices.ContainsFunc(trace.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "mha.rect.flash_mm" })
-					if used != (rows >= 32 && keys >= 256) {
-						t.Fatalf("unexpected rectangular prefill dispatch for %d rows: %v", rows, trace.Events)
+					want := "mha.rect"
+					if rows >= 8 && rows <= 32 && keys-rows >= 1024 {
+						want = "mha.rect.flash_mm.split"
+					} else if rows >= 32 && keys >= 256 {
+						want = "mha.rect.flash_mm"
+					}
+					if !slices.ContainsFunc(trace.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == want }) {
+						t.Fatalf("rows %d keys %d: want %s, got %v", rows, keys, want, trace.Events)
 					}
 				}
 				if err := dst.DownloadF32(output); err != nil {

@@ -8053,7 +8053,9 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     bool rectangular = dk == 192 && dv == 128;
     if (dk != dv && !rectangular) return NO;
     int config = rectangular ? 5 : dk == 72 ? 4 : compact_kv_config(dk);
-    if (!m2Sources[M2Flash] || sq < (paged ? 16 : 32) || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
+    bool shortRect = rectangular && gDeviceIsM2Pro && sq >= 8 && sq <= 32 && sk - sq >= 1024;
+    int minRows = shortRect ? 8 : (paged ? 16 : 32);
+    if (!m2Sources[M2Flash] || sq < minRows || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
     // Six to nine 64-row tiles across three query heads leave an
     // imbalanced final wave on M2 Pro. Split both axes in this range.
     bool splitEncoder = gDeviceIsM2Pro && cachedGroup == 1 && !halfKV && dk == 256 &&
@@ -8067,7 +8069,9 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     bool aligned = sq % rowsPerHead == 0 && sk % keyTile == 0;
     unsigned blocks = ((unsigned)sq + rowsPerHead - 1) / rowsPerHead;
     size_t groups = (size_t)(heads / reuse) * blocks, rows = (size_t)heads * sq;
-    unsigned parts = 1;
+    // A single short rectangular tile per head underfills the M2 Pro.
+    // Split the cached keys across eight groups; the merge uses value-width rows.
+    unsigned parts = shortRect ? 8 : 1;
     // A long prefix with few query/head tiles leaves key blocks on the
     // critical path. Split those blocks when a second dispatch pays off.
     if (dk == 64 && !ordered && sk >= 1536 && sk - sq >= 1024 && groups < 512) {
@@ -8121,7 +8125,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     id<MTLComputePipelineState> merge = nil;
     if (parts > 1) {
         dispatch_once(&mergeInit[config], ^{
-            uint16_t width = dk;
+            uint16_t width = dv;
             MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
             [constants setConstantValue:&width type:MTLDataTypeUShort atIndex:11];
             id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:@"m2_flash_merge" constantValues:constants error:NULL];
@@ -8129,7 +8133,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         });
         merge = merges[config];
         if (merge.threadExecutionWidth == 32)
-            tmp = recorder_prefill_scratch(rec, M2FlashPartials, rows * parts * (dk + 2) * sizeof(float));
+            tmp = recorder_prefill_scratch(rec, M2FlashPartials, rows * parts * (dv + 2) * sizeof(float));
         if (merge.threadExecutionWidth != 32 || !tmp) {
             parts = 1;
             tmp = dst;
@@ -8141,6 +8145,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     if (parts > 1) recorder_memory_barrier(rec);
     NSString *label = paged ? (q8KV ? @"mha.paged.q8.flash_mm" : @"mha.paged.f16.flash_mm") : cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
         (rectangular ? @"mha.rect.flash_mm" : dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
+    if (rectangular && parts > 1) label = @"mha.rect.flash_mm.split";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:qOffset atIndex:0];
@@ -8164,7 +8169,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         [enc setBuffer:tmp offset:0 atIndex:0];
         [enc setBuffer:dst offset:outOffset atIndex:1];
         [enc setBytes:&shape length:sizeof(shape) atIndex:2];
-        [enc dispatchThreadgroups:MTLSizeMake(heads, sq, 1) threadsPerThreadgroup:MTLSizeMake(dk / 4, 1, 1)];
+        [enc dispatchThreadgroups:MTLSizeMake(heads, sq, 1) threadsPerThreadgroup:MTLSizeMake(dv / 4, 1, 1)];
     }
     recorder_end_compute_encoder(rec, enc);
     return YES;
@@ -12663,7 +12668,8 @@ int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void 
     int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int fastCached, int barrierBefore) {
     // Short fresh prompts save little on matrix units and can pay a first-use pipeline cost.
     if (gDeviceIsM2Pro && gFlashMMEnabled && !symmetric && causal && !window && !halfKV &&
-        dqk == 192 && dv == 128 && heads == 16 && kvHeads == 16 && valueStride == kvHeads * dv && sq >= 32 && sk >= 256) {
+        dqk == 192 && dv == 128 && heads == 16 && kvHeads == 16 && valueStride == kvHeads * dv && sk >= 256 &&
+        (sq >= 32 || (sq >= 8 && sk - sq >= 1024))) {
         if (barrierBefore) recorder_memory_barrier(rec);
         barrierBefore = 0;
         if (encode_m2_flash_mm_variant(rec, q, k, v, out, sq, sk, heads, kvHeads, causal,
