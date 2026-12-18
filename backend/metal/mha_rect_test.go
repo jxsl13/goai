@@ -3,6 +3,7 @@
 package metal_test
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"os"
@@ -407,6 +408,21 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 			for _, wide := range []bool{false, true} {
 				var scratch gpudecode.Buffer
 				if wide {
+					// Reused score/output buffers may contain nonfinite values.
+					// A finite history must overwrite them on this tile.
+					poison := bytes.Repeat([]byte{0xff}, 64<<10)
+					size := capacity * heads * keys * 4
+					for offset := 0; offset < size; offset += len(poison) {
+						if err := weights.(*metal.DeviceBuffer).UploadBytesRange(offset, poison[:min(len(poison), size-offset)]); err != nil {
+							t.Fatal(err)
+						}
+					}
+					for i := range output {
+						output[i] = float32(math.NaN())
+					}
+					if err := out.UploadF32(output); err != nil {
+						t.Fatal(err)
+					}
 					scratch = weights
 				}
 				var prof backend.RecorderProfile
@@ -425,24 +441,26 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 				if err := out.DownloadF32(output); err != nil {
 					t.Fatal(err)
 				}
-				if !wide {
+				if !wide || capacity < 8 {
 					ordinaryTile := (16 << 20) / (4 * heads * keys)
 					want := (rows + ordinaryTile - 1) / ordinaryTile
-					if len(prof.Events) != want || prof.OmittedMPS != 2*want {
-						t.Fatalf("ordinary tile: %d dispatches and %d MPS products", len(prof.Events), prof.OmittedMPS)
+					if len(prof.Events) != want || prof.Events[0].Label != "mha.rect.softmax" || prof.OmittedMPS != 2*want {
+						t.Fatalf("unexpected ordinary tile dispatch: %+v", prof)
 					}
+				} else {
+					want := (rows + capacity - 1) / capacity
+					if len(prof.Events) != 2*want || prof.OmittedMPS != want {
+						t.Fatalf("unexpected workspace dispatch: %+v", prof)
+					}
+					for i := range want {
+						if prof.Events[2*i].Label != "mha.rect.scores.32x32" || prof.Events[2*i+1].Label != "mha.rect.softmax.wide" {
+							t.Fatalf("unexpected score/softmax pair: %+v", prof.Events)
+						}
+					}
+				}
+				if !wide {
 					ordinary = slices.Clone(output)
 					continue
-				}
-				tile := capacity
-				label := "mha.rect.softmax.wide"
-				if capacity < 8 {
-					tile = (16 << 20) / (4 * heads * keys)
-					label = "mha.rect.softmax"
-				}
-				want := (rows + tile - 1) / tile
-				if len(prof.Events) != want || prof.Events[0].Label != label || prof.OmittedMPS != 2*want {
-					t.Fatalf("unexpected workspace dispatch: %+v", prof)
 				}
 				for i, v := range output {
 					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || math.Float32bits(v) != math.Float32bits(ordinary[i]) {
