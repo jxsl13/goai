@@ -7771,3 +7771,49 @@ It returned 391 in 0.801 s with 28 prompt tokens and four completion
 tokens. System-wide pageouts increased by 14 during startup and stayed
 flat through the request and shutdown. Swapouts stayed flat throughout.
 This short request leaves the concurrent full-context gate open.
+
+### Qwen3.8-27B single-stream retention after a cold start (#1928)
+
+Compared with `82c638c6c`, give the two single-stream decode samples
+the full calibration deadline. Wider batches still reserve the final
+third for other probes. A cold first decode can take longer than the
+time left in the original two-thirds window. Skipping the short sample
+then prevents the closing drift check from validating the run.
+
+In a clock-controlled replay, use one slot, a 20 s budget, a 120 ms
+initial estimate, 112 and 135 ms short and long steps, and 10 ms per
+prompt token. Add an initial delay to the first decode only. At 6, 7
+and 8 s of delay the parent estimated the 512-token point and marked
+calibration provisional. The revised probe measured both points and
+finished in 17.988, 16.428 and 17.428 s. At 9 s both builds remained
+provisional. A separate regression test injects drift after a cold
+start and verifies that the result still stays provisional.
+
+On the 32 GiB M2 Pro with Go 1.27.5, use Qwen3.8-27B Q4_K_M
+(SHA-256 `53c76c79094c8f908c185c12a7b341454be014f18bf43f140c4589890657c8cb`).
+The preliminary `a650bf136` run measured the 16K point but estimated
+the short point. A separate llama-server process started during the
+next launch, which failed. Exclude both from the interleaved comparison.
+The replay isolates the scheduling effect from changes in host load.
+
+On the revised build use the 512-token public-libraries essay prompt
+and 256 greedy streamed outputs. Check for less than 5% GPU activity
+before each launch and request. Use the defaults except for the port,
+`--parallel 1` on the explicit arm and `--speculative off` on the off
+arm. For each of three rounds run off then auto. Start with automatic
+capacity for off and explicit capacity for auto. Reverse those orders
+in round two. Divide 255 by seconds from first to last streamed text
+and take the median over three requests per cell.
+
+| Speculation | Automatic tok/s | Explicit one slot tok/s | Retained |
+| --- | ---: | ---: | ---: |
+| Off | 9.0748 | 9.0761 | 99.99% |
+| Auto | 9.0099 | 8.9343 | 100.85% |
+
+All twelve texts matched. All four initial calibrations were fresh
+(12.605–17.041 s) and the next eight launches hit the cache. Every
+plan chose one slot. Context varied from 34880 to 88128 tokens with
+host availability. Five requests coincided with system-wide pageouts
+and two with swapouts. Both speed comparisons cleared 98%. These
+runs do not establish stable cached plans or the separate concurrent
+maximum-context requirement.
