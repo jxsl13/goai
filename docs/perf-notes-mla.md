@@ -647,6 +647,75 @@ maximum TV 0.00325. The wider scratch increased reported allocation by
 414 MB. The ordinary paged Metal server caps these batches at 512 physical
 rows. A serving comparison must verify the physical batch size.
 
+### Partitioning the retained prefix for short F32 appends
+
+The reconstructed float32 cache has 16 attention heads, with 192 key and
+128 value features per head. At 8–32 new tokens, one query tile per head
+yields only 16 threadgroups. Each walks the full key history. At a prefix
+of at least 1,024 tokens on M2 Pro, split those keys eight ways and merge
+the partial weighted values using each partition's softmax maximum and
+mass. Size and index the partial outputs by the 128 value features.
+At 32 new tokens the partial buffer occupies about 2.03 MiB.
+
+For reconstructed attention
+with 31 queries and 6,144 visible keys, the scalar kernel took 13.13 ms,
+the query tile with one partition 2.84 ms, and the same tile with eight
+partitions 1.63 ms. These synchronized measurements include encoding and
+completion. The latter two agree with the scalar result within 2e−5
+on every tested output component.
+
+Use DeepSeek-V2-Lite-Chat Q4_K_M, Go 1.27.5, one sequence, context 6,400
+and `gpu.WithFullMetalGGUFKV()`. Populate the cache in 512-row chunks of
+the library report. At each depth append either report IDs or tokenized
+source code. Time the synchronous `StepNLastInto` call through its final
+vocabulary row. Each GoAI median spans both suffixes on two runs of each
+build in parent, revised, revised, parent order. The baseline is
+`abddc0542`. For the peer use llama.cpp b13435 with all layers offloaded,
+flash attention enabled, and the same cache capacity and token IDs.
+
+| Cached tokens | New tokens | Previous ms | Revised ms | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 8 | 79.7 | 60.8 | 1.31× |
+| 2,048 | 16 | 147.7 | 98.9 | 1.49× |
+| 2,048 | 31 | 269.2 | 168.9 | 1.59× |
+| 6,144 | 7 | 138.2 | 137.6 | 1.00× |
+| 6,144 | 8 | 141.2 | 86.0 | 1.64× |
+| 6,144 | 16 | 283.2 | 124.7 | 2.27× |
+| 6,144 | 31 | 501.2 | 194.5 | 2.58× |
+| 6,144 | 32 | 192.1 | 160.4 | 1.20× |
+| 6,144 | 33 | 220.7 | 219.8 | 1.00× |
+
+At 6,144 + 31 the revised calls took 193.9–194.7 ms and the previous
+calls 498.7–502.4 ms. The peer took about 210 ms with F16 KV and
+571 ms with F32 KV. At eight new tokens the faster F16 peer took
+about 75 ms versus 86 ms for GoAI. This measures an append to a populated cache.
+The default DeepSeek server uses compact F16 KV.
+
+Compare the last prompt row and four teacher-forced continuation rows at
+prefixes of 512, 1,024, 2,048 and 6,144, with 7, 8, 9, 16, 31, 32 and 33
+new tokens. All 280 complete vocabulary rows were finite and matched
+the parent's top choice. Minimum cosine was 0.998925 and maximum TV
+0.034571. The 130 unchanged control rows matched byte for byte.
+Against the peer, both GoAI builds agreed on 276/280 top choices. The
+original exceeded a distribution threshold on eight rows, and the
+revised exceeded one on six of those same rows. The peer produced
+identical reference rows with physical F16 and F32 KV.
+
+```sh
+GOAI_BENCH_DEEPSEEK_GGUF="$model" go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalReconstructedAppend$' -benchtime=3x
+go test ./backend/metal -run '^TestMetalReconstructedCausalPrefill$' -count=1 -v
+```
+
+A separate compact F16 experiment varied the key block size of the
+opt-in blocked reduction while retaining its 16 MiB scratch cap. The
+maximum and mass consume two floats per query/head. A block of 2,016
+keys fits a 128-query tile where 2,048 keys leave room for only 127
+queries, which the dispatch rounds down to 64. At 49,152 visible keys,
+this changed complete attention time from 48.84 to 46.75 ms at 128
+queries and from 197.90 to 190.37 ms at 512. At 32 queries it went
+from 13.21 to 13.50 ms. The compact path retains its existing block
+size.
+
 ### Short final batches
 
 The scheduler reserves one history token for sampling. With 16,416
