@@ -192,6 +192,10 @@ func (m decodeRecorder) RMSNorm(x, g, o gpudecode.Buffer, rows, dim int, eps flo
 	return m.r.RMSNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(o), rows, dim, eps)
 }
 
+func (m decodeRecorder) RMSNormRows(x, g, o gpudecode.Buffer, rows, dim, stride int, eps float32) error {
+	return m.r.rmsNormRows(decodeBuffer(x), decodeBuffer(g), decodeBuffer(o), rows, dim, stride, eps)
+}
+
 func (m decodeRecorder) RMSNormProjection(x, gain gpudecode.Buffer, w gpudecode.Weight, norm, out gpudecode.Buffer, eps float32) (bool, error) {
 	return m.r.RMSNormProjection(decodeBuffer(x), decodeBuffer(gain), w, decodeBuffer(norm), decodeBuffer(out), eps)
 }

@@ -877,14 +877,18 @@ kernel void shared_cache_split_values(device const float *scores [[buffer(0)]],
     for (uint col = 2 * uint(tid); col < rank; col += 512) {
         float2 acc[sharedSplitRows];
         for (ushort r = 0; r < sharedSplitRows; ++r) acc[r] = 0;
-        for (uint page = 0; page < count; page += 32) {
+        // Resolve a new address only at physical page boundaries. A
+        // contiguous cache can traverse the whole chunk in one loop.
+        const uint span = pagedMLA ? 32 : sharedSplitChunk;
+        for (uint page = 0; page < count; page += span) {
             device const half *base = (device const half *)cache;
             ulong start = ulong(first + page) * width + col;
             if (pagedMLA) {
                 base = latent_page(slabs, table, states[group.y].x, p[7], first + page);
                 start = col;
             }
-            for (uint j = 0; j < min(32u, count - page); ++j) {
+            #pragma clang loop unroll_count(4)
+            for (uint j = 0; j < min(span, count - page); ++j) {
                 ulong offset = start + j * width;
                 float2 value = halfKV ? float2(*(device const half2 *)(base + offset))
                                       : *(device const float2 *)((device const float *)cache + offset);

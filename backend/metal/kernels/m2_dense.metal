@@ -24,6 +24,7 @@ kernel void dense_matvec_narrow(device const float *x [[buffer(0)]],
     constexpr uint groups = 16;
     uint col = group.x * columns + lane % columns;
     float sum = 0.0f;
+    #pragma clang loop unroll_count(8)
     for (uint k = tid / columns; k < s.k; k += groups * 32 / columns) {
         sum = fma(x[group.y*s.k+k], w[k * s.bStride + col], sum);
     }

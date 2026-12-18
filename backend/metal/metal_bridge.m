@@ -482,6 +482,7 @@ static NSString* const kRMSNormSource =
      "                    constant float* E [[buffer(4)]], uint row [[threadgroup_position_in_grid]],\n"
      "                    uint lane [[thread_position_in_threadgroup]], uint tgsize [[threads_per_threadgroup]]) {\n"
      "  if ((int)row >= P[0]) return;\n"
+     "  X += ulong(row) * (P[2] - P[1]);\n"
      "  threadgroup float red[32];\n"
      "  // Keep the 16 inputs owned by each lane through the reduction.\n"
      "  if (P[1]==4096 && tgsize==256) {\n"
@@ -556,7 +557,7 @@ int mtl_rmsnorm_f32(const float* X, const float* G, float* O, int rows, int dim,
         id<MTLBuffer> xb = pool_in(X, xLen);
         id<MTLBuffer> gb = pool_in(G, gLen);
         id<MTLBuffer> ob = pool_buf(xLen);
-        int P[2] = {rows, dim};
+        int P[3] = {rows, dim, dim};
         id<MTLBuffer> pb = pool_in(P, sizeof(P));
         float E[1] = {eps};
         id<MTLBuffer> eb = pool_in(E, sizeof(E));
@@ -5679,10 +5680,10 @@ int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void 
     return encode_decode_rmsnorm(rec, residual, gain, out, update, rows, dim, eps, barrierBefore) ? 0 : 1;
 }
 
-// mtl_recorder_rmsnorm encodes O = rmsnorm(X)·gamma over device buffers xh (rows×dim),
+// mtl_recorder_rmsnorm normalizes dim values per input row at the supplied stride,
 // gh (dim gamma weights), oh (rows×dim) into the recorder's command buffer. Cooperative
 // kernel: one 256-thread threadgroup per row (§T345). No commit.
-int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore) {
+int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, int stride, float eps, int barrierBefore) {
     if (rec == NULL || xh == NULL || gh == NULL || oh == NULL) return -2;
     if (rows == 1 && encode_decode_rmsnorm(rec, xh, gh, oh, NULL, rows, dim, eps, barrierBefore)) return 0;
     if (ensure_rmsnorm() != 0) return -6;
@@ -5690,7 +5691,7 @@ int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int 
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
     id<MTLBuffer> gb = (__bridge id<MTLBuffer>)gh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
-    int P[2] = {rows, dim};
+    int P[3] = {rows, dim, stride};
     float E[1] = {eps};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm");
     [enc setComputePipelineState:gRMSNorm];
