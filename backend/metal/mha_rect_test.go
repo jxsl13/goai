@@ -230,6 +230,11 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 	const heads, rank, rope = 16, 512, 64
 	const width = rank + rope
 	for _, tc := range []struct{ rows, keys, tiles int }{
+		// Eight unrolled loads per lane cover 256 keys. Exercise both
+		// sides of the boundary with a different causal end per query.
+		{32, 255, 1},
+		{32, 257, 1},
+		{33, 257, 2},
 		{9, 511, 0},
 		{9, 512, 1},
 		{31, 16415, 3},

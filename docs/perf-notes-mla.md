@@ -457,3 +457,63 @@ With prompt reuse enabled, a fresh process served 257 tokens with
 zero cache hits. Reopening the disk cache in another process restored
 256 prompt tokens. The first streamed text arrived in 24.5 ms after
 restart versus 429.1 ms cold. These are individual observations.
+
+## Shared-cache softmax traffic (#2320)
+
+For each visible score the previous softmax wrote the exponential
+to the score buffer, read it back, then wrote the final probability.
+The new kernel recomputes the exponential during normalization. This
+saves one float32 store per visible key. Each lane still sums the same
+keys in order. Unrolling eight iterations exposes independent loads.
+A separate loop zeros the masked suffix without evaluating it.
+
+### Attention timing
+
+On the 19-core M2 Pro, compare `0cadab750` with the revised kernel
+using Go 1.27.5. Run the following in control, revised, revised,
+control order. Each cell gives median elapsed ms and range across
+six samples. The benchmark includes both MPS products and the wait.
+
+```sh
+go test ./backend/metal -run '^TestMetalLatentPrefillTiles$' \
+  -bench '^BenchmarkMetalMLAAttention$/^rows512$' -benchtime 12x -count 3
+```
+
+| Visible keys | Control ms | Revised ms |
+| ---: | ---: | ---: |
+| 600 | 2.000 (1.983–2.643) | 1.971 (1.960–2.596) |
+| 2000 | 7.221 (7.194–7.237) | 6.984 (6.970–6.996) |
+| 6700 | 27.517 (27.356–27.771) | 26.519 (26.501–26.535) |
+| 16000 | 84.896 (84.546–85.200) | 77.448 (77.030–77.717) |
+
+Complete attention outputs were byte-identical across 14 random
+shapes with 9–512 queries and 32–32769 visible keys. Profiling twelve
+successive 512-token chunks on DeepSeek-V2-Lite gave a total of 447.8
+versus 304.3 ms for the softmax label. The final chunk alone measured
+83.6 versus 50.4 ms. This was one trace per build. The final chunk
+omitted 1026 MPS operations in each trace, with no overflow or
+unsupported events. All twelve chunk-end logit vectors matched.
+
+### Serving check
+
+Repeat the [grouped expert server comparison](perf-notes-grouped-experts.md#server-comparison-for-2320)
+with llama.cpp b13435, control, revised and then the reverse order.
+Each cell reports median prompt tokens/s and range for two processes.
+The last column compares the 16 greedy output tokens as streamed text.
+Qwen3.6 does not use this shared latent cache. Its results illustrate
+run-to-run variation, especially at short lengths.
+
+| Model | Input | Control | Revised | llama.cpp | Peer match |
+| --- | ---: | ---: | ---: | ---: | --- |
+| DeepSeek | 64 | 300.7 (300.4–301.1) | 302.5 (299.6–305.3) | 346.1 (340.6–351.6) | yes |
+| DeepSeek | 512 | 724.0 (721.6–726.4) | 726.1 (725.7–726.4) | 820.1 (819.6–820.7) | no |
+| DeepSeek | 2048 | 693.2 (693.2–693.3) | 697.1 (696.9–697.3) | 792.4 (791.9–792.8) | yes |
+| DeepSeek | 6144 | 535.5 (535.4–535.5) | 540.6 (540.5–540.7) | 689.1 (688.8–689.3) | yes |
+| Qwen | 64 | 187.1 (181.0–193.2) | 194.8 (194.1–195.4) | 221.0 (219.3–222.7) | no |
+| Qwen | 512 | 528.9 (522.3–535.6) | 560.2 (559.7–560.7) | 564.7 (563.3–566.2) | yes |
+| Qwen | 2048 | 589.9 (587.9–591.9) | 592.8 (592.6–593.1) | 613.2 (613.2–613.3) | yes |
+| Qwen | 6144 | 559.0 (558.7–559.4) | 560.1 (560.1–560.2) | 585.0 (585.0–585.0) | yes |
+
+All generated text matched the GoAI control. Both peer differences
+were present on the control. Repeating the [fixed-history check](perf-notes-grouped-experts.md#time-to-first-text)
+also matched all 544 finite float32 logit vectors byte for byte.
