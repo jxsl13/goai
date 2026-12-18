@@ -59,3 +59,20 @@ See the [Qwen3 backend comparison](../../../docs/inference-correctness.md#qwen3-
 for an example where these criteria give different results.
 
 These thresholds screen numerical drift. Passing them on a handful of prompts establishes coverage of the tested checkpoint, backend, inputs and API modes. A failure can reflect different activation precision, weight packing, cache dtypes or reduction order across runtimes. Rerun the same input IDs on another reference backend before assigning the discrepancy to a particular implementation. Add tokenizer and template checks separately when comparing text-facing APIs.
+
+## Stream a Qwen3.5 FP32 reference
+
+The optional CPU runner loads each decoder block into Hugging Face Transformers. For MoE it decodes each selected expert as the eager Transformers implementation requests it. It reads the embedding rows by token ID and evaluates the vocabulary head in slices. It saves one NumPy float32 array with shape `(1 + held_tokens, vocab)`. Row zero scores the last prompt position. Each subsequent row includes one more held token.
+
+The verified GGUF checkpoints are Qwen3.5-2B-Q4_K_M and Qwen3.6-35B-A3B-UD-Q4_K_M. The runner uses text inputs and eager FP32 CPU execution. The runner streams weights. Eager attention still grows quadratically with sequence length. Tested prompts ranged from 64 to 2,048 tokens. The measured versions were Python 3.14.7, PyTorch 2.12.1, Transformers 5.14.1, NumPy 2.5.1 and gguf 0.19.0.
+
+```sh
+python -m pip install torch==2.12.1 transformers==5.14.1 numpy==2.5.1 gguf==0.19.0
+ids=internal/benchcompare/ggufparity/testdata/m2-20261218/qwen35moe-report-512.json
+python internal/benchcompare/ggufparity/qwen35_hf_reference.py \
+    --model "$model" --ids "$ids" --prompt-length 512 --output reference.npy
+```
+
+Supply a JSON token array containing the prompt followed by the held tokens, or an object keyed by prompt length containing that same array. The optional `--ggml-library "$libdir/libggml-base.dylib"` uses b13435's CPU dequantizers to speed up weight loading. Without it, the runner uses the Python GGUF decoder. The JSON printed on completion includes the greedy token IDs and the negative log-probability, in nats, of each held token.
+
+On the 35B five-row, 512-token report-prefix fixture, a single M2 Pro CPU thread using the native decoder took 27.7 s for the forward pass and vocabulary head. The observed process peak was 1.43 GiB. Against a separately implemented float64 forward pass, all five top IDs matched, minimum cosine exceeded 0.9999999998 and maximum total variation was below 0.000000069.

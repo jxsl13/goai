@@ -543,3 +543,18 @@ the 512-token report in 0.865–0.867 s versus 1.067–1.068 s for stock
 256, and 2,048 tokens in 3.389–3.394 s versus 4.164–4.176 s. This
 retained about 23% more prompt tokens per second on this single-slot
 configuration while matching the 256-row GoAI baseline.
+
+## DeepSeek grouped experts at 28–31 physical prefill rows
+
+On M2 Pro at `7307eb462`, DeepSeek-V2-Lite-Chat Q4_K_M uses indexed expert projections below 32 rows. Forcing grouped Q4_K gate/up and Q5_0 or Q8_0 down projections on real layer-one weights with uniformly sampled routes gave 1.003× at 28 rows and 1.089× at 31. In a separate trace, the 25 full-width routed layers on a 31-token report selected 54.9 distinct experts per layer on average, with 461 padded projection rows. The synthetic layer selected 61 experts with 488 padded rows. Both assigned 186 expert slots per layer. Measure actual router skew before using synthetic timings to discard a borderline candidate.
+
+| Physical rows | Fresh report, stock / grouped ms | After 128 cached report tokens, stock / grouped ms |
+| ---: | ---: | ---: |
+| 27 (control) | 146.0 / 145.3 | 196.7 / 196.4 |
+| 28 | 150.4 / 133.1 | 202.7 / 181.4 |
+| 29 | 154.9 / 134.2 | 209.1 / 183.8 |
+| 30 | 159.8 / 135.5 | 216.3 / 188.0 |
+| 31 | 163.8 / 136.6 | 222.5 / 191.9 |
+| 32 (control) | 131.0 / 131.1 | 128.4 / 128.4 |
+
+Each cell is a median of four complete synchronous `StepNLastInto` calls per arm in interleaved order. Score the final vocabulary row and four fixed continuation IDs on 36 report and code histories. All 120 fresh rows passed the 0.995 cosine and 0.10 total variation limits against stock and llama.cpp b13435. Of 60 cached rows, four failed cosine against stock, all at absolute position 159 on the report. Against llama.cpp, stock passed 55/60 and grouped passed 54/60. All 180 grouped top tokens matched stock. Both GoAI arms matched 179/180 peer top tokens, with the sole difference on the unchanged 27-row report-offset control. The 60 unchanged control rows matched stock bit for bit. Retain the 32-row threshold. The MoE recorder receives physical rows and row slices. The measurements cover direct decoder calls.
