@@ -217,6 +217,14 @@ Replay from the same computed KV bytes, check full continuation logits,
 and verify cached-token counts through the serving endpoint.
 [Partial score storage on M2 Pro](perf-notes-mla.md#a-partial-score-allowance)
 
+When a dedicated workspace cannot grow, inventory buffers already held
+by the same command. Identify the last reader, the next writer, and how
+many complete query rows fit between those operations. Check ownership
+with two live recorders, then run producer → borrower → producer in one
+command and compare both results with independent executions. Measure a
+smaller prompt whose buffer cannot increase the tile as a timing control.
+[Borrowing routed expert storage](perf-notes-mla.md#borrowing-routed-expert-storage)
+
 ## Verify a cheap candidate before doing exhaustive work
 
 When candidates have a known ordering, test the highest-ranked ones against
