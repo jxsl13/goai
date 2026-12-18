@@ -94,7 +94,6 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
 
 #else
 constant ushort expertQuant [[function_constant(0)]];
-constant bool compactExpertTiles [[function_constant(1)]];
 constant float expertMXFP4Values[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
 
 inline float expert_mxfp4_scale(uchar e) {
@@ -110,32 +109,27 @@ inline uint2 expert_lane(ushort lane) {
     return uint2(4*(lane/16) + (lane/2)%4, 4*((lane/8)%2) + 2*(lane%2));
 }
 
-// Four SIMD groups share a 64-channel weight tile. For a 32-row tile
-// each group covers eight rows and all channels. Compact tiles split
-// channels instead, with all groups reading the same token rows.
+// Each SIMD group computes eight rows. When the entire expert tile
+// fits in those rows, split its 64 channels across the four groups.
+// Larger tiles split rows instead, skipping unused groups after staging.
 template<ushort tokenRows>
 inline void project_expert_tile(device const float *x, device const uchar *w,
                                 device float *out, constant int *p,
                                 device const int *tokens, device const float *bias, ExpertTile tile,
                                 uint group, ushort tid, ushort sg, ushort lane,
                                 threadgroup float *weights) {
-    constexpr ushort tokenFragments = tokenRows == 32 ? 1 : tokenRows/8;
-    constexpr ushort weightFragments = tokenRows < 32 ? 2 : 8;
+    constexpr ushort weightFragments = tokenRows == 8 ? 2 : 8;
     int k = p[0], n = p[1], pass = p[2];
     int row0 = tile.first, valid = tile.count;
     int col0 = group*64;
     int wr = tid/2, wk = (tid%2)*16;
-    uint mr = tokenRows < 32 ? 0 : sg*8;
-    uint nc = tokenRows < 32 ? sg*16 : 0;
+    uint mr = tokenRows == 8 ? 0 : sg*8;
+    uint nc = tokenRows == 8 ? sg*16 : 0;
     // Each SIMD lane reads two adjacent activation channels. Resolve the
     // routed row once and clamp inactive lanes to the last valid token.
     uint2 coord = expert_lane(lane);
-    uint token[tokenFragments];
-    for (ushort v = 0; v < tokenFragments; v++) {
-        uint r = mr + v*8 + coord.x;
-        uint src = row0 + min(r, uint(valid-1));
-        token[v] = pass ? tokens[src] : src;
-    }
+    uint src = row0 + min(mr + coord.x, uint(valid-1));
+    uint token = pass ? tokens[src] : src;
     bool legacy = expertQuant == 2 || expertQuant == 6 || expertQuant == 8;
     bool mxfp4 = expertQuant == 39;
     uint blockSize = legacy || mxfp4 ? 32 : 256;
@@ -143,12 +137,10 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
                       expertQuant == 13 ? 176 : expertQuant == 14 ? 210 : 144;
     w += (size_t(tile.expert)*n + col0+wr) * (k/blockSize*blockBytes);
 
-    simdgroup_float8x8 acc[tokenFragments][weightFragments];
+    simdgroup_float8x8 acc[weightFragments];
     #pragma clang loop unroll(full)
-    for (ushort a = 0; a < tokenFragments; a++) {
-        for (ushort b = 0; b < weightFragments; b++) {
-            acc[a][b] = make_filled_simdgroup_matrix<float,8,8>(0.f);
-        }
+    for (ushort i = 0; i < weightFragments; i++) {
+        acc[i] = make_filled_simdgroup_matrix<float,8,8>(0.f);
     }
 
     for (int base = 0; base < k; base += 32) {
@@ -220,35 +212,27 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
         if (mr >= uint(valid)) continue;
         #pragma clang loop unroll(full)
         for (ushort j = 0; j < 4; j++) {
-            simdgroup_float8x8 a[tokenFragments], b[weightFragments];
-            for (ushort i = 0; i < tokenFragments; i++) {
-                float2 pair = *(device const float2 *)(x + token[i]*k + base + j*8 + coord.y);
-                a[i].thread_elements()[0] = pair.x;
-                a[i].thread_elements()[1] = pair.y;
-            }
+            simdgroup_float8x8 a, b[weightFragments];
+            float2 pair = *(device const float2 *)(x + token*k + base + j*8 + coord.y);
+            a.thread_elements()[0] = pair.x;
+            a.thread_elements()[1] = pair.y;
             for (ushort i = 0; i < weightFragments; i++) simdgroup_load(b[i], weights+(j*8+nc/8+i)*64, 8);
-            for (ushort v = 0; v < tokenFragments; v++) {
-                for (ushort u = 0; u < weightFragments; u++) {
-                    simdgroup_multiply_accumulate(acc[v][u], a[v], b[u], acc[v][u]);
-                }
+            for (ushort i = 0; i < weightFragments; i++) {
+                simdgroup_multiply_accumulate(acc[i], a, b[i], acc[i]);
             }
         }
     }
     if (!mxfp4 && pass < 2 && valid == tokenRows) {
-        for (ushort v = 0; v < tokenFragments; v++) {
-            for (ushort u = 0; u < weightFragments; u++) {
-                simdgroup_store(acc[v][u], out+(row0+mr+8*v)*n+col0+nc+8*u, n);
-            }
+        for (ushort i = 0; i < weightFragments; i++) {
+            simdgroup_store(acc[i], out+(row0+mr)*n+col0+nc+8*i, n);
         }
         return;
     }
     // The up projection consumes and replaces the gate at the same index.
     // Reuse the weight tile after the last matrix multiply.
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (ushort v = 0; v < tokenFragments; v++) {
-        for (ushort u = 0; u < weightFragments; u++) {
-            simdgroup_store(acc[v][u], weights+(mr+8*v)*64+nc+8*u, 64);
-        }
+    for (ushort i = 0; i < weightFragments; i++) {
+        simdgroup_store(acc[i], weights+mr*64+nc+8*i, 64);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = 4*tid; i < uint(valid)*64; i += 4*128) {
@@ -287,10 +271,8 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
                            ushort lane [[thread_index_in_simdgroup]]) {
     threadgroup float weights[4*8*64];
     ExpertTile tile = tiles[group.y];
-    if (compactExpertTiles && tile.count <= 8) {
+    if (tile.count <= 8) {
         project_expert_tile<8>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,lane,weights);
-    } else if (compactExpertTiles && tile.count <= 16) {
-        project_expert_tile<16>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,lane,weights);
     } else {
         project_expert_tile<32>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,lane,weights);
     }

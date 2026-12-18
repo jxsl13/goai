@@ -48,7 +48,7 @@ func BenchmarkMetalExpertPrefill(b *testing.B) {
 				b.Fatal(err)
 			}
 			defer bank.Close()
-			for _, rows := range []int{64, 128, 256, 512, 1024} {
+			for _, rows := range []int{64, 128, 160, 192, 224, 256, 512, 1024} {
 				b.Run(fmt.Sprint(rows), func(b *testing.B) {
 					benchmarkExpertRows(b, bank, rows, shape[2], tc.experts, tc.topK)
 				})
@@ -71,8 +71,7 @@ func benchmarkExpertRows(b *testing.B, bank gpudecode.Weight, rows, dim, experts
 	input := profileBuffer(b, x)
 	logits := profileBuffer(b, scores)
 	out := profileBuffer(b, make([]float32, len(x)))
-	b.ReportAllocs()
-	for b.Loop() {
+	step := func() {
 		rec, err := dev.NewDecodeRecorder()
 		if err != nil {
 			b.Fatal(err)
@@ -85,6 +84,12 @@ func benchmarkExpertRows(b *testing.B, bank gpudecode.Weight, rows, dim, experts
 		if err != nil {
 			b.Fatal(err)
 		}
+	}
+	// Compile the projection pipelines and fault in mapped weights before timing.
+	step()
+	b.ReportAllocs()
+	for b.Loop() {
+		step()
 	}
 	b.ReportMetric(float64(rows*topK), "routes/op")
 }
