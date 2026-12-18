@@ -399,9 +399,10 @@ using the page table directly. Scores share each 16-key fragment
 across the 16 heads. The value pass skips chunks beyond each slot's
 visible keys. General shapes, mixed batches and prefill use a private
 one-layer window. They gather the required prefix and publish only
-new rows. The window pads attention to whole eight-key tiles without
+new rows. The window pads MPS attention to 16-key boundaries without
 extending the visible history of real queries. This avoids non-finite
-outputs observed with four simultaneous 127-row prefills.
+outputs observed with four simultaneous 127-row prefills and on
+[reused prefill windows](perf-notes-moe-decode.md#correctness-control).
 
 An idle multi-slot scheduler waits up to 500 µs from the first
 submission for simultaneous requests. Active decodes skip this wait.

@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -296,5 +297,61 @@ func checkDeepSeekBatch(t *testing.T, raw *gguf.RawFileHandle) {
 				}
 			})
 		}
+	}
+}
+
+// With the weight cache disabled, the second prefill reuses the full
+// 512-row workspace for an 87-row tail. The next logit row must be finite.
+func TestDeepSeekLatentWindowReuse(t *testing.T) {
+	path := os.Getenv("GOAI_BENCH_DEEPSEEK_GGUF")
+	if path == "" || !metal.Available() {
+		t.Skip("requires Metal and GOAI_BENCH_DEEPSEEK_GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	_, limit := (metal.Backend{}).DecodeWeightCacheMemory()
+	metal.SetWeightCacheGB(0)
+	t.Cleanup(func() { metal.SetWeightCacheGB(float64(limit) / 1e9) })
+	model, err := NewBatchedMetalFromGGUF(raw, 1, 8192, WithMetalKVPoolTokens(8192))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{PrefillBatch: 512, TokenBudget: 512})
+	if err != nil {
+		model.Close()
+		t.Fatal(err)
+	}
+	defer scheduler.Close()
+	for _, length := range []int{96, 600, 601, 609, 1024} {
+		t.Run(fmt.Sprint(length), func(t *testing.T) {
+			prompt := make([]int, length)
+			for i := range prompt {
+				prompt[i] = 1 + (i*19+7)%21100
+			}
+			sampler := &prefixProbeSampler{}
+			stream, err := scheduler.Submit(t.Context(), BatchRequest{Prompt: prompt, MaxNew: 8, Sampler: sampler})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 8 {
+				if _, err := stream.Next(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := stream.Next(t.Context()); err != io.EOF {
+				t.Fatalf("generation finished with %v", err)
+			}
+			if len(sampler.logits) == 0 {
+				t.Fatal("missing logits")
+			}
+			for i, x := range sampler.logits {
+				if math.IsNaN(x) || math.IsInf(x, 0) {
+					t.Fatalf("nonfinite logit %d: %g", i, x)
+				}
+			}
+		})
 	}
 }

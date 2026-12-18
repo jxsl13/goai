@@ -5929,6 +5929,7 @@ static NSString *const kMLACacheSource =
      "        if (!p[5]) {\n"
      "            device const float *weight=keyWeights+ulong(head)*nope*rank+component;\n"
      "            float sum=0.f;\n"
+     "#pragma clang loop unroll_count(4)\n"
      "            for (uint i=0; i<nope; ++i) sum=fma(source[i],weight[ulong(i)*rank],sum);\n"
      "            dest[component]=sum;\n"
      "        }\n"
@@ -5973,6 +5974,7 @@ static NSString *const kMLACacheSource =
      "    device const float *weight=weights+ulong(head)*rank*width+col;\n"
      "    uint span=(rank+3)/4, first=span*simd, end=min(first+span,rank);\n"
      "    float sum=0.f;\n"
+     "#pragma clang loop unroll_count(4)\n"
      "    for (uint i=first; i<end; ++i) sum=fma(source[i],weight[ulong(i)*width],sum);\n"
      "    threadgroup float partials[4][32];\n"
      "    partials[simd][lane]=sum;\n"
@@ -8002,7 +8004,8 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
     // Wider fragments reuse each input tile across more products. For a
     // short column dimension, small fragments expose more independent rows.
     uint16_t tile = 2;
-    if (n <= 32 || (k < 128 && n <= 64)) tile = 0;
+    if (n <= 32 || (k < 128 && n <= 64) ||
+        (gDeviceIsM2Pro && m <= 4 && n == 64 && k == 2048)) tile = 0;
     else if (m <= 8 || n <= 64) tile = 1;
     else if (m >= 24 && k >= 512 && n >= 512) tile = 3;
     if (m >= 1024 && n >= 1024 && k >= 1536) tile = 4;
@@ -10838,8 +10841,9 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     [enc setBuffer:(__bridge id<MTLBuffer>)logitsH offset:0 atIndex:0];
     [enc setBuffer:scratch offset:0 atIndex:1];
     [enc setBuffer:scratch offset:factors atIndex:2];
+    bool preload = !biasH && gMoEAppleM2 && (experts == 64 || experts == 128 || experts == 256);
     struct { uint32_t experts, topK, raw; float scale; uint32_t preload, biasMode; } routing = {
-        experts, topK, raw, scale, !biasH && gMoEAppleM2 && (experts == 128 || experts == 256) ? experts / 32 : 0,
+        experts, topK, raw, scale, preload ? experts / 32 : 0,
         biasH ? (sigmoid ? 2 : 1) : 0
     };
     [enc setBytes:&routing length:sizeof(routing) atIndex:3];

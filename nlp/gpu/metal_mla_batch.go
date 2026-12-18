@@ -1,7 +1,22 @@
 package gpu
 
-// The MPS value product needs a whole eight-key tile for batched tails.
-const mlaTailRows = 7
+// Reserve a full 16-key alignment tail. Eight-key alignment can produce
+// non-finite MPS results when reusing the window after a 512-row chunk.
+const mlaTailRows = 15
+
+func mlaWindowPadding(pos, rows int) int {
+	if rows <= 8 {
+		return 0
+	}
+	keys := pos + rows
+	// Preserve the original reduction for short prompts. MPS starts
+	// at 32 query rows or 512 visible keys on DeepSeek-V2-Lite.
+	pad := -keys & 7
+	if rows+pad < 32 && keys < 512 {
+		return pad
+	}
+	return -keys & mlaTailRows
+}
 
 // The compact cache has one latent and one rotary band per token. Reuse
 // the ordinary attention scratch for individual spans of a mixed batch.
@@ -100,10 +115,7 @@ func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, i
 	// Rounding the query count and key count together leaves every
 	// real row's causal boundary unchanged. Only the live rows are
 	// projected and published. Padding stays in the private window.
-	pad := 0
-	if n > 8 {
-		pad = (-(pos + n)) & mlaTailRows
-	}
+	pad := mlaWindowPadding(pos, n)
 	window := b.paged != nil || base != 0 || pad > 0
 	cache := layer.kC
 	if window {
@@ -113,7 +125,7 @@ func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, i
 		}
 	}
 	if pad > 0 {
-		// The last seven rows of the allocation are permanently zero.
+		// The last reserved rows of the allocation are permanently zero.
 		if err := r.Blit(cache, (d.maxLen+mlaTailRows)*d.kvDim, cache, (pos+n)*d.kvDim, pad*d.kvDim); err != nil {
 			return err
 		}
