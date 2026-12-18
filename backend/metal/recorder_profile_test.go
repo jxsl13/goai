@@ -39,6 +39,13 @@ func requireMetalProfile(t *testing.T) {
 	probe.Free()
 }
 
+func checkCommandClock(t *testing.T, p backend.RecorderProfile) {
+	t.Helper()
+	if p.HostCommit <= 0 || p.GPUStart < p.HostCommit || p.GPUEnd <= p.GPUStart || p.HostWaitEnd < p.GPUEnd || p.CommandDuration != p.GPUEnd-p.GPUStart {
+		t.Fatalf("inconsistent command timestamps: submit %v, GPU [%v,%v], wait end %v, duration %v", p.HostCommit, p.GPUStart, p.GPUEnd, p.HostWaitEnd, p.CommandDuration)
+	}
+}
+
 func TestRecorderProfileLabelsDurationsAndParity(t *testing.T) {
 	requireMetalProfile(t)
 
@@ -100,6 +107,7 @@ func TestRecorderProfileLabelsDurationsAndParity(t *testing.T) {
 	if p.TimestampFrequency == 0 {
 		t.Fatal("timestamp frequency is zero")
 	}
+	checkCommandClock(t, p)
 	if p.CommandDuration <= 0 {
 		t.Fatal("command duration is zero")
 	}
@@ -227,6 +235,7 @@ func TestRecorderProfileCommitWaitOverflowAndMPSOmission(t *testing.T) {
 		if err != nil || len(p.Events) != 1 || p.Events[0].Label != "unary.relu" {
 			t.Fatalf("Profile after Wait = (%+v, %v)", p, err)
 		}
+		checkCommandClock(t, p)
 	})
 
 	t.Run("overflow", func(t *testing.T) {

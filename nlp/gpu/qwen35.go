@@ -233,8 +233,8 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		}
 	}
 	pooled := dev.NewDecodeRecorderPool()
-	acquire := func(concurrent bool) (recorder, error) {
-		r, err := uncachedMetalRecorder(pooled(concurrent))
+	configure := func(r recorder, err error) (recorder, error) {
+		r, err = uncachedMetalRecorder(r, err)
 		if err == nil && cfg.pool.cacheWeights(slots) {
 			if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
 				cache.SetBatchWeightCache(true)
@@ -242,6 +242,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		}
 		return r, err
 	}
+	acquire := func(concurrent bool) (recorder, error) { return configure(pooled(concurrent)) }
 	ops := metalOpsWithPool(dev, acquire)
 	// Single-token decode can overlap sibling projections within the existing
 	// barriers. Prefill keeps the serial recorder for its GEMM scratch buffers.
@@ -249,7 +250,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
 	}
 	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
-		return uncachedMetalRecorder(dev.NewDecodeProfilingRecorder(maxEvents, dst))
+		return configure(dev.NewDecodeProfilingRecorder(maxEvents, dst))
 	}
 	ops.mapQWeight = func(w *nn.QuantLinear) (qweight, error) {
 		if len(w.Weight) > 0 {

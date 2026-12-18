@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
@@ -229,6 +230,31 @@ func ExampleDecoder_ProfileMetalStep() {
 	}
 	fmt.Println("profile contains encoder timings")
 	// Output: profile contains encoder timings
+}
+
+func ExampleProfileMetalBatchStep() {
+	if !metal.Available() || !metal.RecorderProfilingAvailable() {
+		fmt.Println("profiled 2 rows")
+		return
+	}
+	dec, err := gpu.NewBatchedMetalFromGGUF(exampleQwen35GGUF(), 2, 32)
+	if err != nil {
+		panic(err)
+	}
+	defer dec.Close()
+	a, b := dec.NewSequence(), dec.NewSequence()
+	defer a.Release()
+	defer b.Release()
+	logits, profile, err := gpu.ProfileMetalBatchStep(dec, []gpudecode.BatchSequence{a, b}, []int32{3, 5}, 512)
+	if err != nil {
+		panic(err)
+	}
+	defer logits.Free()
+	if len(profile.Events) == 0 || profile.CommandDuration <= 0 {
+		panic("empty Metal profile")
+	}
+	fmt.Println("profiled", logits.Rows(), "rows")
+	// Output: profiled 2 rows
 }
 
 // ExampleDecoder_ProfileMetalStepN times one prefill chunk per Metal encoder label, for prompt

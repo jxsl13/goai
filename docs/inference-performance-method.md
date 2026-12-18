@@ -93,6 +93,48 @@ Repeat the request without profiling to check any predicted gain.
 The [DeepSeek MLA and routed expert measurements](perf-notes-mla.md)
 show how the ranking changes with context length.
 
+### Trace a batched Metal step
+
+Use `gpu.ProfileMetalBatchStep` for one GPU-resident batch. It advances
+the active sequences, so replay from the same prompts for a comparison.
+The probe below takes a JSON array of token ID arrays, one per sequence.
+Each row must contain a prompt followed by eight decode tokens.
+
+```sh
+go run ./internal/benchcompare/metalprofile -model "$GGUF" -tokens histories.json \
+  -steps 8 -trace slow.trace -slow 30ms > steps.json
+# Only if a step reached the threshold
+go tool trace slow.trace
+```
+
+The probe runs ordinary steps first and rejects nonfinite logits or any
+change in their SHA-256 digest on the profiled replay. The flight recorder
+saves the first slow ordinary call (one-based `TraceStep`, region
+`metalprofile.Logits`) and refuses to overwrite an existing trace.
+Omit `-trace` to avoid tracing overhead.
+
+Times are nanoseconds. Subtract `HostCommit` from `GPUStart` for submission
+delay and `GPUEnd` from `HostWaitEnd` for time until the host resumes.
+These four timestamps use uptime. Skip unavailable timestamps (zero).
+`GPUGapNS` measures the interval between consecutive profiled commands.
+It includes the prior step's logits readback and hashing (`ValidationNS`),
+profile extraction and host preparation. Profiling also disables staging
+of the next step. Measure serving throughput separately.
+
+On an M2 Pro with Go 1.27.5, 128 prompt tokens per sequence, paged F16
+KV and the 30 ms trace threshold above, all 112 output rows matched and
+no events were omitted. These are median milliseconds per batch over
+steps 2–8, excluding the first call.
+
+| GGUF | Sequences | Ordinary | Profiled | GPU command | Commit to GPU start |
+|---|---:|---:|---:|---:|---:|
+| DeepSeek-V2-Lite-Chat Q4_K_M | 1 | 14.04 | 15.90 | 13.73 | 0.51 |
+| DeepSeek-V2-Lite-Chat Q4_K_M | 2 | 22.70 | 24.01 | 20.79 | 0.55 |
+| DeepSeek-V2-Lite-Chat Q4_K_M | 4 | 32.74 | 34.10 | 31.24 | 0.54 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 1 | 19.33 | 22.44 | 19.47 | 0.54 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 2 | 27.45 | 29.36 | 26.24 | 0.56 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 4 | 37.51 | 40.03 | 35.80 | 0.57 |
+
 ## Verify a cheap candidate before doing exhaustive work
 
 When candidates have a known ordering, test the highest-ranked ones against
