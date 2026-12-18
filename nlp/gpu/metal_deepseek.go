@@ -383,7 +383,8 @@ func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSee
 
 func (d *Decoder) attendMLALatents(mla mlaLatentRecorder, cache buffer, rows, keys int) error {
 	var scores buffer
-	if !d.fastCachedAttention && rows > 8 && keys > 32768 && keys <= 65536 && int64(keys)*int64(min(rows, 32))*16*4 <= d.mlaScoreBytes {
+	if !d.fastCachedAttention && rows > 8 && keys >= mlaMinWideKeys && keys <= mlaMaxWideKeys &&
+		int64(keys)*mlaMinWideQueries*mlaScoreBytesPerQueryKey <= d.mlaScoreBytes {
 		if d.mlaScores == nil {
 			b, err := d.ops.newZeroBuffer(int(d.mlaScoreBytes / 4))
 			if err != nil {

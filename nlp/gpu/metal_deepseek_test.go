@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -481,6 +482,13 @@ func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
 	defer d.Release()
 	if !d.mlaCompact || d.h != 16 || d.kvLoRA != 512 || d.qkRope != 64 || d.kvStorage != kvF16 {
 		b.Fatal("benchmark requires the DeepSeek-V2-Lite compact F16 cache")
+	}
+	if text, ok := os.LookupEnv("GOAI_BENCH_MLA_SCORE_MIB"); ok {
+		mib, err := strconv.Atoi(text)
+		if err != nil || mib < 0 || mib > 128 {
+			b.Fatal("GOAI_BENCH_MLA_SCORE_MIB must be between 0 and 128")
+		}
+		d.mlaScoreBytes = min(d.mlaScoreBytes, int64(mib)<<20)
 	}
 	d.SetFastCachedAttention(os.Getenv("GOAI_BENCH_FAST_CACHED_ATTENTION") == "1")
 	out := make([]float32, d.Vocab())

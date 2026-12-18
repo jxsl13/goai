@@ -383,16 +383,16 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro compact latent prefill")
 	}
-	for _, shape := range [][2]int{{33, 32769}, {31, 49183}, {9, 65536}} {
-		rows, keys := shape[0], shape[1]
-		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {
+	for _, shape := range [][3]int{{33, 32769, 32}, {31, 49183, 31}, {9, 65536, 9}, {32, 49152, 7}, {33, 49153, 8}, {31, 49183, 15}, {65, 65536, 23}} {
+		rows, keys, capacity := shape[0], shape[1], shape[2]
+		t.Run(fmt.Sprintf("%dx%d/tile%d", rows, keys, capacity), func(t *testing.T) {
 			const heads, rank, rope = 16, 512, 64
 			const width = rank + rope
 			q := profileBuffer(t, bench.RandF32(tensor.Shape{rows, heads * width}, 13).Storage().F32())
 			cache := latentHalfCache(t, bench.RandF32(tensor.Shape{keys, width}, 17).Storage().F32())
 			output := make([]float32, rows*heads*rank)
 			out := profileBuffer(t, output)
-			weights, err := (metal.Backend{}).NewDecodeF32Zeros(min(rows, 32) * heads * keys)
+			weights, err := (metal.Backend{}).NewDecodeF32Zeros(capacity * heads * keys)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -404,7 +404,7 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 					scratch = weights
 				}
 				var prof backend.RecorderProfile
-				rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(8, &prof)
+				rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(rows, &prof)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -428,9 +428,15 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 					ordinary = slices.Clone(output)
 					continue
 				}
-				want := (rows + 31) / 32
-				if len(prof.Events) != want || prof.Events[0].Label != "mha.rect.softmax.wide" || prof.OmittedMPS != 2*want {
-					t.Fatalf("wide tile was not selected: %+v", prof)
+				tile := capacity
+				label := "mha.rect.softmax.wide"
+				if capacity < 8 {
+					tile = (16 << 20) / (4 * heads * keys)
+					label = "mha.rect.softmax"
+				}
+				want := (rows + tile - 1) / tile
+				if len(prof.Events) != want || prof.Events[0].Label != label || prof.OmittedMPS != 2*want {
+					t.Fatalf("unexpected workspace dispatch: %+v", prof)
 				}
 				for i, v := range output {
 					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || math.Float32bits(v) != math.Float32bits(ordinary[i]) {

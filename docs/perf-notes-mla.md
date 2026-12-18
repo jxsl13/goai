@@ -29,6 +29,52 @@ There are two ways to avoid the skinny products on the 19-core M2 Pro.
   explicit recorder workspace. MPS can allocate additional internal
   resources. This changes floating-point summation order.
 
+### A partial score allowance
+
+A 128-token append to 49,152 cached tokens sees 49,280 keys. One query
+needs 16 × 49,280 float32 scores (3,153,920 bytes). A 64 MiB allowance
+holds 21 queries per pair of matrix products. On `7307eb462` this append
+required room for 32 queries to use the decoder-owned buffer, and fell
+back to five per tile. The M2 Pro decoder now uses the largest tile that
+fits, between eight and 32 queries, for eligible appends. The planner
+can reserve a partial allowance from the bytes remaining after fitting
+the context, slots, KV pool and other reservations. Allocation stays
+lazy and the upper bound stays at 128 MiB.
+
+On the 32 GiB M2 Pro with Go 1.27.5, populate compact F16 KV from
+DeepSeek-V2-Lite-Chat Q4_K_M using the 6,144-token report repeated in
+512-row chunks. Restore the same genuine prefix bytes to both decoders.
+Limit each decoder's optional score storage to 64 MiB before its first
+timed call. This models a memory-constrained plan and keeps the model
+and system load independent from the amount of storage under test.
+The following times cover synchronous `StepNLastInto` calls through
+the vocabulary logits. At 49,152 the median and range include two
+suffix texts and two processes per arm in reversed order. The first
+eligible call in a process can also pay for lazy allocation.
+
+| Cached tokens | New tokens | Previous seconds, median (range) | Partial tile seconds, median (range) |
+| ---: | ---: | ---: | ---: |
+| 49,152 | 32 | 6.684 (6.497–6.778) | 2.380 (1.819–4.184) |
+| 49,152 | 128 | 24.820 (23.947–24.930) | 8.591 (8.169–8.989) |
+
+At two prefix depths (32,768 and 49,152), append 9, 31, 32, 127 and
+128 IDs from either the report or a held-out code suffix. All 100
+complete vocabulary vectors, covering the final prompt position and
+four teacher-forced continuations, matched the previous arithmetic
+byte for byte. The operator regression also exercises storage just
+below eight queries, partial tile boundaries, and a final one-row tile.
+
+For the HTTP check, restore the same prefix rows into ordinary paged
+KV and verify that the server reports exactly 49,152 cached tokens.
+Use one slot, a 50,000-token context, 512-row chunks and four greedy
+outputs. Time the entire loopback response after 128 new prompt tokens.
+In the same reversed process order the previous responses took
+18.72–20.29 s and the revised responses took 8.84–9.38 s. All response
+texts matched. Both the HTTP and decoder intervals exclude computing
+the existing prefix. To repeat the trained benchmark, set
+`GOAI_BENCH_MLA_SCORE_MIB=64` and `GOAI_BENCH_DEEPSEEK_GGUF` before
+running `BenchmarkDeepSeekMetalLongPrefill`.
+
 ### Complete decoder measurements
 
 Use Go 1.27.5, parent `12314d6c5`, the DeepSeek-V2-Lite-Chat Q4_K_M
