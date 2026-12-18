@@ -5865,6 +5865,39 @@ static NSString *const kMLACacheSource =
      "    if (mlaHalfCache) ((device half *)cache)[index]=half(value);\n"
      "    else ((device float *)cache)[index]=value;\n"
      "}\n"
+     "\n"
+     "// Each thread reuses four output columns across eight tokens of one head.\n"
+     "// Keep the scalar FMA order. Query heads include a trailing RoPE band.\n"
+     "kernel void mla_prefill_product(device const float *x [[buffer(0)]],\n"
+     "    device const float *weights [[buffer(1)]], device float *out [[buffer(2)]],\n"
+     "    constant uint *p [[buffer(3)]], uint3 id [[thread_position_in_grid]]) {\n"
+     "    constexpr uint tile = 8;\n"
+     "    uint heads=p[0], k=p[1], n=p[2], pad=p[3], rows=p[4];\n"
+     "    uint first=id.y*tile, col=id.x*4;\n"
+     "    ulong row=ulong(first)*heads+id.z;\n"
+     "    weights += ulong(id.z)*k*n+col;\n"
+     "    x += row*(k+pad);\n"
+     "    out += row*(n+pad)+col;\n"
+     "    float4 sums[tile];\n"
+     "    for (uint j=0; j<tile; ++j) sums[j]=0.f;\n"
+     "    for (uint i=0; i<k; i+=4) {\n"
+     "        float4 w0=*(device const float4 *)(weights+ulong(i)*n);\n"
+     "        float4 w1=*(device const float4 *)(weights+ulong(i+1)*n);\n"
+     "        float4 w2=*(device const float4 *)(weights+ulong(i+2)*n);\n"
+     "        float4 w3=*(device const float4 *)(weights+ulong(i+3)*n);\n"
+     "        for (uint j=0; j<tile; ++j) {\n"
+     "            uint src=min(j,rows-first-1);\n"
+     "            float4 a=*(device const float4 *)(x+ulong(src)*heads*(k+pad)+i);\n"
+     "            sums[j]=fma(float4(a.x),w0,sums[j]);\n"
+     "            sums[j]=fma(float4(a.y),w1,sums[j]);\n"
+     "            sums[j]=fma(float4(a.z),w2,sums[j]);\n"
+     "            sums[j]=fma(float4(a.w),w3,sums[j]);\n"
+     "        }\n"
+     "    }\n"
+     "    for (uint j=0; j<tile; ++j)\n"
+     "        if (first+j<rows) *(device float4 *)(out+ulong(j)*heads*(n+pad))=sums[j];\n"
+     "}\n"
+     "\n"
      "// Project the non-positional query into the latent space and write one shared\n"
      "// cache row. The key weights are [heads, nope, rank], contiguous across lanes.\n"
      "kernel void prepare_mla_latents(device const float *q [[buffer(0)]],\n"
@@ -5881,10 +5914,12 @@ static NSString *const kMLACacheSource =
      "    device float *dest=queries+qHead*stride;\n"
      "    ulong entry=(ulong(pos)+row)*stride;\n"
      "    if (component<rank) {\n"
-     "        device const float *weight=keyWeights+ulong(head)*nope*rank+component;\n"
-     "        float sum=0.f;\n"
-     "        for (uint i=0; i<nope; ++i) sum=fma(source[i],weight[ulong(i)*rank],sum);\n"
-     "        dest[component]=sum;\n"
+     "        if (!p[5]) {\n"
+     "            device const float *weight=keyWeights+ulong(head)*nope*rank+component;\n"
+     "            float sum=0.f;\n"
+     "            for (uint i=0; i<nope; ++i) sum=fma(source[i],weight[ulong(i)*rank],sum);\n"
+     "            dest[component]=sum;\n"
+     "        }\n"
      "        if (head==0) mla_store(cache,entry+component,latent[ulong(row)*rank+component]);\n"
      "    } else if (component-rank<halfRope) {\n"
      "        uint pair=component-rank;\n"
@@ -5943,7 +5978,8 @@ static id<MTLLibrary> mla_cache_library(void) {
 }
 
 typedef enum {
-    MLAPrepareCache, MLAPrepareLatents, MLAProjectLatents, MLAPrepareLatentsF16, MLAProjectLatentsSplit, MLAPipelineCount
+    MLAPrepareCache, MLAPrepareLatents, MLAProjectLatents, MLAPrepareLatentsF16,
+    MLAProjectLatentsSplit, MLAPrefillProduct, MLAPipelineCount
 } MLAPipeline;
 
 static id<MTLComputePipelineState> mla_cache_pipeline(MLAPipeline index) {
@@ -5951,6 +5987,7 @@ static id<MTLComputePipelineState> mla_cache_pipeline(MLAPipeline index) {
     static id<MTLComputePipelineState> pipelines[MLAPipelineCount];
     dispatch_once(&init[index], ^{
         NSString *name = index == MLAPrepareCache ? @"prepare_mla_cache" :
+                         index == MLAPrefillProduct ? @"mla_prefill_product" :
                          index == MLAProjectLatents ? @"project_mla_latents" :
                          index == MLAProjectLatentsSplit ? @"project_mla_latents_split" : @"prepare_mla_latents";
         id<MTLFunction> fn;
@@ -5991,13 +6028,33 @@ int mtl_recorder_prepare_mla_cache(void *rec, void *q, void *compressed, void *k
     return 0;
 }
 
+static bool mla_prefill_product(void *rec, void *x, void *weights, void *out, int rows, int heads,
+                                int k, int n, int pad, NSString *label) {
+    if (!gDeviceIsM2Pro || rows < 16 || k < 128 || n < 128 || k % 4 || n % 4 || pad % 4) return false;
+    id<MTLComputePipelineState> pipe = mla_cache_pipeline(MLAPrefillProduct);
+    if (!pipe || pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 32) return false;
+    uint32_t shape[] = {heads, k, n, pad, rows};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreads:MTLSizeMake(n/4, 1 + (rows-1)/8, heads)
+        threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 int mtl_recorder_prepare_mla_latents(void *rec, void *q, void *compressed, void *latent, void *weights, void *inv,
     void *queries, void *cache, int rows, int heads, int nope, int rope, int rank, int pos, float posDiv, int halfCache, int barrierBefore) {
     id<MTLComputePipelineState> pipeline = mla_cache_pipeline(halfCache ? MLAPrepareLatentsF16 : MLAPrepareLatents);
     if (!pipeline) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
 
-    uint32_t shape[] = {heads, nope, rope, rank, pos};
+    // The two encoders write disjoint bands of each query head.
+    bool tiled = mla_prefill_product(rec, q, weights, queries, rows, heads, nope, rank, rope, @"mla.latent.query.tile");
+    uint32_t shape[] = {heads, nope, rope, rank, pos, tiled};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mla.latent.prepare");
     [enc setComputePipelineState:pipeline];
     [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
@@ -6024,6 +6081,7 @@ int mtl_recorder_project_mla_latents(void *rec, void *latent, void *weights, voi
     if (!pipeline) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
 
+    if (mla_prefill_product(rec, latent, weights, out, rows, heads, rank, width, 0, @"mla.latent.project.tile")) return 0;
     uint32_t shape[] = {heads, rank, width};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, split ? @"mla.latent.project.split" : @"mla.latent.project");
     [enc setComputePipelineState:pipeline];
@@ -8827,23 +8885,6 @@ static bool expert_pipelines(void) {
            gExpertReduce.maxTotalThreadsPerThreadgroup >= 256;
 }
 
-// A DeepSeek tile has 32 token rows. Four SIMD groups cover it in
-// 16-by-16 fragments without staging a second copy of the input.
-static id<MTLComputePipelineState> direct_down_pipeline(int qt) {
-    unsigned kind = qt == 8;
-    static dispatch_once_t init[2];
-    static id<MTLComputePipelineState> pipelines[2];
-    dispatch_once(&init[kind], ^{
-        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
-        uint16_t quant = qt;
-        [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:0];
-        id<MTLFunction> fn = [gExpertLibrary newFunctionWithName:@"moe_expert_down" constantValues:values error:NULL];
-        if (fn) pipelines[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
-    });
-    id<MTLComputePipelineState> pipe = pipelines[kind];
-    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
-}
-
 static id<MTLComputePipelineState> expert_projection_pipeline(int qt, bool compact) {
     unsigned kind;
     switch (qt) {
@@ -10766,9 +10807,6 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     id<MTLComputePipelineState> downPipe = canGroup ? expert_projection_pipeline(downType, compact) : nil;
     id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType, compact) : nil;
     bool grouped = gatePipe != nil;
-    id<MTLComputePipelineState> direct = nil;
-    if (grouped && gDeviceIsM2Pro && deepseek && !downBias && (downType == 6 || downType == 8))
-        direct = direct_down_pipeline(downType);
     NSUInteger factors = moe_align(slots * sizeof(float));
     NSUInteger active = 2 * factors;
     NSUInteger result = active + moe_align(hiddenCount * sizeof(float));
@@ -10800,7 +10838,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
         enc = recorder_compute_encoder(rec, @"moe.group_init");
         [enc setComputePipelineState:gMoEGroupInit];
         [enc setBuffer:scratch offset:groupState atIndex:0];
-        uint32_t gridWidths[] = {hidden/64, dim/(direct ? 32 : 64)};
+        uint32_t gridWidths[] = {hidden/64, dim/64};
         [enc setBytes:gridWidths length:sizeof(gridWidths) atIndex:1];
         [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];
         recorder_end_compute_encoder(rec, enc);
@@ -10825,7 +10863,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
             upOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden,
             squared ? ExpertSquaredUp : ExpertUp, gatePipe, upBias);
         encode_grouped_experts(rec, scratch, active, (__bridge id<MTLBuffer>)downH,
-            downOffset, scratch, result, tokens, tiles, downGrid, hidden, dim, ExpertDown, direct ?: downPipe, downBias);
+            downOffset, scratch, result, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe, downBias);
     } else {
         if (squared) {
             encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, 0,

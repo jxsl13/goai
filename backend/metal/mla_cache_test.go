@@ -103,3 +103,89 @@ func TestPrepareMLACacheMatchesSeparateOperations(t *testing.T) {
 		})
 	}
 }
+
+// Compare a partial final prefill tile with two scalar dispatches. Both
+// reference chunks stay above the split reduction's eight-row limit.
+func TestMLAPrefillProducts(t *testing.T) {
+	if !RecorderProfilingAvailable() {
+		t.Skip("requires Metal timestamp profiling")
+	}
+	const rows, heads, nope, rope, rank, width, pos = 19, 3, 128, 64, 512, 128, 3
+	const stride = rank + rope
+	data := func(n int, seed uint64) []float32 { return bench.RandF32(tensor.Shape{n}, seed).Storage().F32() }
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	buffer := func(x []float32) *DeviceBuffer {
+		t.Helper()
+		b, err := NewDeviceBufferF32(x)
+		check(err)
+		t.Cleanup(b.Release)
+		return b
+	}
+	q := data(rows*heads*(nope+rope), 11)
+	compressed := data(rows*stride, 13)
+	latent := data(rows*rank, 17)
+	values := data(rows*heads*rank, 19)
+	keys := buffer(data(heads*nope*rank, 23))
+	weights := buffer(data(heads*rank*width, 29))
+	inv := buffer(data(rope/2, 31))
+	run := func(start, end int, cache *DeviceBuffer) ([]float32, []float32) {
+		t.Helper()
+		n := end - start
+		queries := make([]float32, n*heads*stride+1)
+		out := make([]float32, n*heads*width+1)
+		const guard = -1234567
+		queries[len(queries)-1], out[len(out)-1] = guard, guard
+		qb, ob := buffer(queries), buffer(out)
+		r, err := NewProfilingRecorder(8)
+		check(err)
+		defer r.Free()
+		check(r.prepareMLALatents(buffer(q[start*heads*(nope+rope):]), buffer(compressed[start*stride:]),
+			buffer(latent[start*rank:]), keys, inv, qb, cache, n, heads, nope, rope, rank, pos+start, 1.25))
+		check(r.projectMLALatents(buffer(values[start*heads*rank:]), weights, ob, n, heads, rank, width))
+		check(r.Finish())
+		p, err := r.Profile()
+		check(err)
+		if DeviceName() == "Apple M2 Pro" {
+			var labels []string
+			for _, e := range p.Events {
+				labels = append(labels, e.Label)
+			}
+			want := []string{"mla.latent.prepare", "mla.latent.project"}
+			if n == rows {
+				want = []string{"mla.latent.query.tile", "mla.latent.prepare", "mla.latent.project.tile"}
+			}
+			if !slices.Equal(labels, want) {
+				t.Fatalf("%d rows: dispatches %v, want %v", n, labels, want)
+			}
+		}
+		check(qb.DownloadF32(queries))
+		check(ob.DownloadF32(out))
+		if queries[len(queries)-1] != guard || out[len(out)-1] != guard {
+			t.Fatal("projection wrote past its output")
+		}
+		return queries[:len(queries)-1], out[:len(out)-1]
+	}
+	initial := data((pos+rows+1)*stride, 37)
+	tiled, scalar := buffer(initial), buffer(initial)
+	gotQ, gotV := run(0, rows, tiled)
+	q1, v1 := run(0, 9, scalar)
+	q2, v2 := run(9, rows, scalar)
+	if !slices.Equal(gotQ, append(q1, q2...)) || !slices.Equal(gotV, append(v1, v2...)) {
+		t.Fatal("tiled projections differ from scalar dispatches")
+	}
+	got, want := make([]float32, len(initial)), make([]float32, len(initial))
+	check(tiled.DownloadF32(got))
+	check(scalar.DownloadF32(want))
+	if !slices.Equal(got, want) {
+		t.Fatal("tiled and scalar latent caches differ")
+	}
+	if !slices.Equal(got[:pos*stride], initial[:pos*stride]) ||
+		!slices.Equal(got[(pos+rows)*stride:], initial[(pos+rows)*stride:]) {
+		t.Fatal("latent cache write outside prompt rows")
+	}
+}
