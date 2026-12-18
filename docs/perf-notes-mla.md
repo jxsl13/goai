@@ -14,8 +14,8 @@ There are two ways to avoid the skinny products on the 19-core M2 Pro.
 
 - The default keeps all keys in each product. Between 32,769 and 65,536
   visible keys, a decoder can use score tiles of up to 32 queries for
-  multi-token appends with more than eight query rows. The optional buffer is limited to 128 MiB and belongs
-  to one decoder. The planner freezes its context, slot count, KV pool and
+  appends with more than eight query rows. The optional buffer belongs
+  to one decoder and is limited to 128 MiB. The planner freezes its context, slot count, KV pool and
   other reservations before spending any spare budget. A decoder with
   insufficient room uses its ordinary score tile. In the 50,000-token
   decoder below the allowance was 102,400,000 bytes. It was allocated on
@@ -69,6 +69,31 @@ suffix at 49,152, the fast choice matched llama.cpp. Across the 48 peer rows
 checked at the two longer prefixes, the parent and default agreed with the
 peer on 46 choices and the fast mode on 47. The remaining 32 short-prefix
 control rows were identical to the parent in both modes.
+
+At 49,152 cached tokens we repeated the default comparison with 9, 17,
+31, 33 and 127 new tokens from each suffix. All 80 additional complete
+vocabulary vectors matched byte for byte. The 31-row case covers the
+serving path that reserves the final prompt token for sampling.
+
+### Serving check
+
+We also timed complete localhost HTTP responses with one slot, a 50,000-token
+context, 512-row prompt chunks, four greedy output tokens and speculation
+and calibration disabled. Each server loaded the same GGUF and evaluated
+the complete 49,152-token prefix before the timed requests. Alternating
+two suffixes kept the hit length at exactly 49,152 tokens on every request.
+The measured interval includes request processing and the four output tokens.
+
+For a 128-token suffix the original path took 24.09–24.15 s. The exact
+wider tile took 6.61–6.66 s, and the explicitly enabled blocked path took
+1.70–1.72 s. All answers had the same byte digest. The control used an
+instrumented single process to alternate the old and blocked paths in
+reverse order. We also ran each revised mode in a separate server with
+ordinary CLI settings and recorded three hits per server. Fresh prompts of 64, 512, 2048 and
+6144 tokens and a 2048-token cached-prefix control showed essentially the
+same times before and after the long-prefix dispatch change. These controls
+measure short contexts. The long-prefix response ratios apply after the
+large prefix has been computed.
 
 To replay the populated-cache benchmark, set `GOAI_BENCH_DEEPSEEK_GGUF` to
 the checkpoint path. Repeat with `GOAI_BENCH_FAST_CACHED_ATTENTION=1` for
