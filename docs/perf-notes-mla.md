@@ -422,6 +422,54 @@ workspace allowed 42 tokens per tile. Using 32 instead took 24.87 ms
 in this sweep and returned identical float32 outputs. The measurements
 include encoder overhead. They do not isolate hardware utilization.
 
+### Query tile size at ordinary prompt lengths
+
+The original #2333 experiment timed an entire attention call for 512 queries
+on the M2 Pro. Each entry is median GPU time in milliseconds over five calls
+after two warmups. The complete float32 output had the same SHA-256 digest
+for all three tile sizes at each key count.
+
+| Visible keys | 32 queries/tile | 64 queries/tile | 128 queries/tile | Tile on main |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 7.774 | 7.477 | 7.344 | 128 |
+| 4,096 | 16.077 | 15.829 | 16.363 | 64 |
+| 6,144 | 24.874 | 24.765 | 26.036 | 32 |
+
+At 6,144 keys, doubling score scratch from 12 to 24 MiB saved 0.11 ms
+per attention call in that experiment. The previously reported 29.93 ms
+was the older 42-query tile. Using it as the baseline today would count
+a gain already shipped in #2333. The sweep predates the softmax and score
+overwrite changes in #2340 and #2344.
+
+### Compact versus reconstructed KV at ordinary prompt lengths
+
+At `12314d6c5`, run the DeepSeek-V2-Lite-Chat Q4_K_M report IDs through
+`NewQuantDeepSeekV2F16LatentMetalFromGGUF` and
+`NewQuantDeepSeekV2MetalFromGGUF`. Both accept batched prompt rows. Use a
+6,208-token context, one untimed 512-row warmup per process, and 512-row
+chunks. Start each prompt at position zero and time all synchronous
+`StepNLastInto` calls through the final vocabulary row. The compact process
+ran first. Each cell contains one observation.
+
+| Prompt tokens | Compact F16 | Reconstructed F32 |
+| ---: | ---: | ---: |
+| 512 | 0.626 s | 0.766 s |
+| 2,048 | 2.805 s | 5.335 s |
+| 6,144 | 11.023 s | 34.614 s |
+
+The reconstructed decoder took 3.14× as long on the 6,144-token prompt.
+Its final chunk took 5.047 s versus 1.225 s with compact KV. Metal reported
+10.63 GB allocated after compact decoder construction and 13.68 GB after
+reconstructed decoder construction. These decimal figures describe allocations
+at one point in time. Across the three prompt ends and four teacher-forced
+continuations per prompt, all 15 full-vocabulary rows were finite and had
+the same top token. Minimum cosine was 0.99920 and maximum TV was 0.04048.
+
+The existing reconstructed implementation increases both time and memory on
+this workload. This comparison varies precision, cache layout, projections
+and attention kernels together. A future design that reconstructs just the
+active tile inside attention would need its own benchmark.
+
 ### Short final batches
 
 The scheduler reserves one history token for sampling. With 16,416
