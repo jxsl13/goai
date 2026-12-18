@@ -507,3 +507,42 @@ func TestCalibrationMixedPromptPageBudget(t *testing.T) {
 		}
 	}
 }
+
+type coldAnchorDecoder struct {
+	timedPromptDecoder
+	cold time.Duration
+}
+
+func (d *coldAnchorDecoder) Decode(active []gpudecode.BatchSequence, tokens []int32) ([]int32, error) {
+	if d.calls == 0 {
+		d.now = d.now.Add(d.cold)
+	}
+	return d.scriptedCalibrationDecoder.Decode(active, tokens)
+}
+
+func TestCalibrationColdAnchor(t *testing.T) {
+	const budget = 4 * time.Second
+	// The cold first call would leave less than its own duration in the
+	// decode grid's share. Subsequent calls run at normal decode speed.
+	for _, drift := range []time.Duration{0, time.Millisecond} {
+		dec := &coldAnchorDecoder{cold: 1400 * time.Millisecond}
+		cfg := CalibrationConfig{
+			Capacity: 1, Budget: budget,
+			InitialCost: FitDecodeCost(nil, float64(23*time.Millisecond), 0),
+			Progress: func(point DecodeTiming) {
+				if point.KVTokens == 512 {
+					dec.drift = drift
+				}
+			},
+		}
+		cal, err := calibrate(t.Context(), dec, cfg, func() time.Time { return dec.now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cal.Provisional != (drift != 0) || cal.Duration > budget || dec.active != 0 ||
+			len(cal.Decode) != 2 || cal.Decode[0].Estimated || cal.Decode[1].Estimated ||
+			cal.Decode[0].Step != scriptedCalibrationTime(1, 512) || cal.Decode[1].Step != scriptedCalibrationTime(1, 16384)+drift {
+			t.Fatalf("drift %v: cold calibration %+v, active %d", drift, cal, dec.active)
+		}
+	}
+}

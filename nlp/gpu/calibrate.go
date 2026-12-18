@@ -127,10 +127,14 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 		return cal, ctx.Err()
 	}
 	prefiller, hasPrefill := dec.(gpudecode.BatchedLlamaPrefiller)
-	if hasPrefill {
-		run.deadline = start.Add(deadline.Sub(start) / 3 * 2)
-	}
 	for i, point := range grid {
+		// The first decode may fault in the entire checkpoint. Give the
+		// single-stream anchors the full deadline so the drift check and
+		// KV slope survive a cold start. Reserve the last third for prompt
+		// probes when adding wider batches.
+		if hasPrefill && point.streams > 1 {
+			run.deadline = start.Add(deadline.Sub(start) / 3 * 2)
+		}
 		sample := &cal.Decode[i]
 		estimate := fit.StepTime(point.streams, sample.KVTokens)
 		sample.Step, err = run.decode(point, estimate)
