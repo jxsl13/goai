@@ -171,9 +171,8 @@ func (m decodeRecorder) FlushForHost() error {
 
 func (m decodeRecorder) Barrier() error { return m.r.Barrier() }
 
-// profileDecodeRecorder is used only by ProfileMetalStep. It captures the completed recorder before the
-// normal Step lifecycle frees it; embedding decodeRecorder keeps the production adapter and operation set
-// identical.
+// profileDecodeRecorder captures a completed profile before the decoder
+// frees the recorder. Embedding keeps the production operation set.
 type profileDecodeRecorder struct {
 	decodeRecorder
 	profile *backend.RecorderProfile

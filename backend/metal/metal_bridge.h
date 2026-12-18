@@ -343,13 +343,6 @@ void* mtl_recorder_begin_concurrent(void);
 // allocation- and sampling-free. Profiling requires Apple stage-boundary timestamp counters.
 int mtl_recorder_profile_support(void);
 void* mtl_recorder_begin_profile(int maxEvents);
-int mtl_recorder_profile_summary(void* rec, int* eventCount, int* omittedMPS,
-                                 int* omittedOverflow, int* omittedUnsupported,
-                                 unsigned long long* timestampFrequency,
-                                 unsigned long long* commandDurationNS);
-int mtl_recorder_profile_event(void* rec, int index, char* label, int labelCapacity,
-                               unsigned long long* startOffsetNS,
-                               unsigned long long* ticks, unsigned long long* durationNS);
 #define MTL_RECORDER_PROFILE_LABEL_CAPACITY 96
 typedef struct {
     char label[MTL_RECORDER_PROFILE_LABEL_CAPACITY];
@@ -357,20 +350,7 @@ typedef struct {
     unsigned long long ticks;
     unsigned long long durationNS;
 } mtl_recorder_profile_event_snapshot;
-// mtl_recorder_profile_snapshot resolves a completed profile and returns a recorder-owned,
-// immutable event array. The array remains valid until mtl_recorder_free; callers must copy any
-// values they retain. Existing summary/event entry points remain available for ABI compatibility.
-int mtl_recorder_profile_snapshot(void* rec,
-                                  mtl_recorder_profile_event_snapshot** events,
-                                  int* eventCount, int* omittedMPS,
-                                  int* omittedOverflow, int* omittedUnsupported,
-                                  unsigned long long* timestampFrequency,
-                                  unsigned long long* commandDurationNS);
-// mtl_recorder_profile_label_tokens returns recorder-owned NSString identity tokens for the
-// already-built multi-event snapshot. Tokens remain valid until mtl_recorder_free.
-int mtl_recorder_profile_label_tokens(void* rec, uintptr_t** tokens);
-// mtl_recorder_profile_view returns the complete immutable snapshot boundary by value so callers
-// that reuse output storage need only one native transition and no pointer out-parameters.
+// The event array and label tokens belong to the recorder until Free.
 typedef struct {
     mtl_recorder_profile_event_snapshot* events;
     uintptr_t* labelTokens;
@@ -379,7 +359,7 @@ typedef struct {
     int omittedOverflow;
     int omittedUnsupported;
     unsigned long long timestampFrequency;
-    unsigned long long commandDurationNS;
+    uint64_t hostCommit, gpuStart, gpuEnd, hostWaitEnd;
     int status;
 } mtl_recorder_profile_snapshot_view;
 mtl_recorder_profile_snapshot_view mtl_recorder_profile_view(void* rec);

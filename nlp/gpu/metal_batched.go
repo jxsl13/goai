@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/sampling"
@@ -362,11 +363,55 @@ func (b *batchedMetalDecoder) Close() {
 	}
 }
 
+// ProfileMetalBatchStep runs one [gpudecode.BatchedLlama.Logits] step on a
+// decoder from [NewBatchedMetalFromGGUF] or [NewBatchedQuantMetalFromGGUF].
+// It advances each active sequence by one token. The caller owns the returned
+// logits and must call Free. Rows follow the order of active.
+//
+// The timestamp recorder samples up to maxEvents encoders (1 to 2048).
+// Check the profile's omission counts before attributing time to individual
+// operations. This diagnostic step discards any staged decode and does not
+// pre-encode the following step. Ordinary calls resume staging automatically.
+// Models with CPU experts or CPU feed-forward blocks require multiple command
+// buffers and cannot be profiled as one step.
+func ProfileMetalBatchStep(dec gpudecode.BatchedLlama, active []gpudecode.BatchSequence, tokens []int32, maxEvents int) (gpudecode.BatchLogits, backend.RecorderProfile, error) {
+	b, ok := dec.(*batchedMetalDecoder)
+	if !ok || b == nil {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalBatchStep requires a batched Metal decoder")
+	}
+	if maxEvents < 1 || maxEvents > 2048 {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalBatchStep maxEvents=%d outside [1,2048]", maxEvents)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.model == nil || b.model.ops.newProfilingRecorder == nil {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: batched Metal profiling unavailable")
+	}
+	if b.model.hostExperts != nil {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: profiling one Metal command buffer requires GPU-resident experts and feed-forward layers")
+	}
+	var profile backend.RecorderProfile
+	r, err := b.model.ops.newProfilingRecorder(maxEvents, &profile)
+	if err != nil {
+		return nil, backend.RecorderProfile{}, err
+	}
+	defer r.Free()
+	logits, err := b.logits(active, tokens, r)
+	if err != nil {
+		return nil, backend.RecorderProfile{}, err
+	}
+	return logits, profile, nil
+}
+
 // Logits advances each listed sequence and returns independent caller-owned
 // rows in the same order as active.
 func (b *batchedMetalDecoder) Logits(active []gpudecode.BatchSequence, tokens []int32) (gpudecode.BatchLogits, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.logits(active, tokens, nil)
+}
+
+func (b *batchedMetalDecoder) logits(active []gpudecode.BatchSequence, tokens []int32, profile recorder) (gpudecode.BatchLogits, error) {
 	if err := b.prepare(active, tokens); err != nil {
 		return nil, err
 	}
@@ -374,7 +419,7 @@ func (b *batchedMetalDecoder) Logits(active []gpudecode.BatchSequence, tokens []
 	if err != nil {
 		return nil, err
 	}
-	if err := b.forwardDecode(len(active), logits.buf); err != nil {
+	if err := b.forwardDecode(len(active), logits.buf, profile); err != nil {
 		logits.buf.Release()
 		b.invalidateRecurrent(len(active))
 		return nil, err
@@ -399,7 +444,7 @@ func (b *batchedMetalDecoder) decodePrepared(rows int) ([]int32, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := b.forwardDecode(rows, logits); err != nil {
+	if err := b.forwardDecode(rows, logits, nil); err != nil {
 		b.invalidateRecurrent(rows)
 		return nil, err
 	}
@@ -721,13 +766,13 @@ func (b *batchedMetalDecoder) dropNextDecode() {
 	b.nextDecode = nil
 }
 
-func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer) error {
+func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer, profile recorder) error {
 	d := b.model
-	if !d.ops.asyncEncode || b.mtp != nil || rows > 1 && b.paged == nil {
+	if profile == nil && (!d.ops.asyncEncode || b.mtp != nil || rows > 1 && b.paged == nil) {
 		return b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, nil)
 	}
 	states := b.states[:2*rows]
-	if b.nextDecode != nil && !slices.Equal(b.nextStates, states) {
+	if b.nextDecode != nil && (profile != nil || !slices.Equal(b.nextStates, states)) {
 		b.dropNextDecode()
 	}
 	scratch, err := d.scratchForRows(rows)
@@ -751,16 +796,26 @@ func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer) error {
 				return err
 			}
 		}
-		r, err = b.encodeHidden(rows, states, true, nil, nil, nil)
+		if profile != nil {
+			r = profile
+			err = b.recordHidden(r, rows, states, true, nil, nil, nil)
+		} else {
+			r, err = b.encodeHidden(rows, states, true, nil, nil, nil)
+		}
 		if err != nil {
 			return err
 		}
 	}
-	defer r.Free()
+	if profile == nil {
+		defer r.Free()
+	}
 	// Bind the output only when the caller is known. Decode reuses the
 	// resident row, while Logits returns a separate caller-owned buffer.
 	if err := d.recordLogits(r, logits, rows); err != nil {
 		return err
+	}
+	if profile != nil {
+		return r.Finish()
 	}
 	if err := r.Commit(); err != nil {
 		return err
@@ -843,7 +898,7 @@ func (b *batchedMetalDecoder) uploadInputs(tokens []int) error {
 	return d.dx.b.UploadF32(host)
 }
 
-func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bool, selected []int, spans []metalTokenSpan, capture buffer) (_ recorder, err error) {
+func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bool, selected []int, spans []metalTokenSpan, capture buffer) (recorder, error) {
 	d := b.model
 	acquire := d.ops.newDecodeRecorder
 	// A lone Qwen3.5 row can overlap projections even when more slots
@@ -855,23 +910,27 @@ func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bo
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err != nil {
-			r.Free()
-		}
-	}()
+	if err := b.recordHidden(r, rows, states, predict, selected, spans, capture); err != nil {
+		r.Free()
+		return nil, err
+	}
+	return r, nil
+}
+
+func (b *batchedMetalDecoder) recordHidden(r recorder, rows int, states []uint32, predict bool, selected []int, spans []metalTokenSpan, capture buffer) error {
+	d := b.model
 	attention, ok := r.(metalBatchAttention)
 	if !ok {
-		return nil, fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
+		return fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
 	}
 	cacheOnly := !predict && capture == nil
 	if d.mlaCompact {
 		if err := b.recordMLALayers(r, states); err != nil {
-			return nil, err
+			return err
 		}
 	} else if d.qwen35 != nil {
 		if err := b.recordQwen35Layers(r, attention, rows, states, spans, selected, cacheOnly); err != nil {
-			return nil, err
+			return err
 		}
 		if selected != nil {
 			rows, selected = len(selected), nil
@@ -905,42 +964,42 @@ func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bo
 				}
 			}
 			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill, gather); err != nil {
-				return nil, err
+				return err
 			}
 			if len(gather) > 0 {
 				rows = len(gather)
 			}
 			if rows > 0 {
 				if err := b.recordControl(r, i, rows); err != nil {
-					return nil, err
+					return err
 				}
 			}
 		}
 	}
 	if capture != nil {
 		if err := r.Blit(d.dx.b, 0, capture, 0, rows*d.d); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if !predict {
-		return r, nil
+		return nil
 	}
 	input := d.dx.b
 	if selected != nil {
 		input, rows = d.mo.b, len(selected)
 		for dst, src := range selected {
 			if err := r.Blit(d.dx.b, src*d.d, input, dst*d.d, d.d); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	if err := d.norm(r, input, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows); err != nil {
-		return nil, err
+		return err
 	}
 	if err := recordBarrier(r); err != nil {
-		return nil, err
+		return err
 	}
-	return r, nil
+	return nil
 }
 
 // Keep the same matrix kernel family as the full batch. Short prompts

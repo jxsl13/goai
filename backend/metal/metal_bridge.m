@@ -11,6 +11,7 @@
 #include <limits.h>
 #include <math.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -100,6 +101,10 @@ int mtl_memory_budget(uint64_t *limit, uint64_t *allocated, uint64_t *registryID
 @property(nonatomic) uint64_t gpuTimestampStart;
 @property(nonatomic) uint64_t cpuTimestampSpan;
 @property(nonatomic) uint64_t gpuTimestampSpan;
+@property(nonatomic) uint64_t hostCommit;
+@property(nonatomic) uint64_t gpuStart;
+@property(nonatomic) uint64_t gpuEnd;
+@property(nonatomic) uint64_t hostWaitEnd;
 @property(nonatomic) BOOL completed;
 @property(nonatomic) BOOL resolved;
 @property(nonatomic) BOOL eventSnapshotReady;
@@ -297,8 +302,11 @@ static void recorder_note_mps_omission(void* rec) {
 static void recorder_complete_profile(void* rec, BOOL completed) {
     if (!recorder_is_profiled(rec)) return;
     GOAIMetalProfilingRecorder* p = recorder_profile(rec);
+    p.hostWaitEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     p.completed = completed;
     if (!completed) return;
+    p.gpuStart = (uint64_t)(p.commandBuffer.GPUStartTime * 1e9);
+    p.gpuEnd = (uint64_t)(p.commandBuffer.GPUEndTime * 1e9);
     MTLTimestamp cpuEnd = 0;
     MTLTimestamp gpuEnd = 0;
     [gDevice sampleTimestamps:&cpuEnd gpuTimestamp:&gpuEnd];
@@ -4391,68 +4399,8 @@ void* mtl_recorder_begin_profile(int maxEvents) {
     return (void*)((uintptr_t)raw | kProfilingRecorderTag);
 }
 
-int mtl_recorder_profile_summary(void* rec, int* eventCount, int* omittedMPS,
-                                 int* omittedOverflow, int* omittedUnsupported,
-                                 unsigned long long* timestampFrequency,
-                                 unsigned long long* commandDurationNS) {
+static int recorder_snapshot(void *rec, mtl_recorder_profile_snapshot_view *view) {
     if (!recorder_is_profiled(rec)) return -8;
-    if (eventCount == NULL || omittedMPS == NULL || omittedOverflow == NULL ||
-        omittedUnsupported == NULL || timestampFrequency == NULL || commandDurationNS == NULL) return -2;
-    GOAIMetalProfilingRecorder* p = recorder_profile(rec);
-    int rc = recorder_resolve_profile(p);
-    if (rc != 0) return rc;
-    *eventCount = (int)recorder_profile_event_count(p);
-    *omittedMPS = (int)p.omittedMPS;
-    *omittedOverflow = (int)p.omittedOverflow;
-    *omittedUnsupported = (int)p.omittedUnsupported;
-    *timestampFrequency = (unsigned long long)(((__uint128_t)p.gpuTimestampSpan * 1000000000ULL) /
-                                                p.cpuTimestampSpan);
-    CFTimeInterval commandSeconds = p.commandBuffer.GPUEndTime - p.commandBuffer.GPUStartTime;
-    *commandDurationNS = commandSeconds > 0 ? (unsigned long long)(commandSeconds * 1000000000.0) : 0;
-    return 0;
-}
-
-int mtl_recorder_profile_event(void* rec, int index, char* label, int labelCapacity,
-                               unsigned long long* startOffsetNS,
-                               unsigned long long* ticks, unsigned long long* durationNS) {
-    if (!recorder_is_profiled(rec)) return -8;
-    if (index < 0 || label == NULL || labelCapacity < 1 || startOffsetNS == NULL ||
-        ticks == NULL || durationNS == NULL) return -2;
-    GOAIMetalProfilingRecorder* p = recorder_profile(rec);
-    int rc = recorder_resolve_profile(p);
-    if (rc != 0) return rc;
-    NSUInteger count = recorder_profile_event_count(p);
-    if ((NSUInteger)index >= count) return -2;
-    const NSUInteger* indices = recorder_profile_event_indices(p);
-    NSUInteger physical = indices[(NSUInteger)index];
-    NSUInteger firstPhysical = indices[0];
-    const MTLCounterResultTimestamp* samples = p.resolvedData.bytes;
-    uint64_t origin = samples[2*firstPhysical].timestamp;
-    uint64_t start = samples[2*physical].timestamp;
-    uint64_t end = samples[2*physical+1].timestamp;
-    uint64_t delta = end - start;
-    NSString* eventLabel = p.labels[physical];
-    const char* utf8 = eventLabel.UTF8String;
-    if (utf8 == NULL) utf8 = "";
-    strncpy(label, utf8, (size_t)labelCapacity - 1);
-    label[labelCapacity - 1] = '\0';
-    *startOffsetNS = (unsigned long long)(((__uint128_t)(start - origin) * p.cpuTimestampSpan) /
-                                           p.gpuTimestampSpan);
-    *ticks = (unsigned long long)delta;
-    *durationNS = (unsigned long long)(((__uint128_t)delta * p.cpuTimestampSpan) /
-                                       p.gpuTimestampSpan);
-    return 0;
-}
-
-int mtl_recorder_profile_snapshot(void* rec,
-                                  mtl_recorder_profile_event_snapshot** events,
-                                  int* eventCount, int* omittedMPS,
-                                  int* omittedOverflow, int* omittedUnsupported,
-                                  unsigned long long* timestampFrequency,
-                                  unsigned long long* commandDurationNS) {
-    if (!recorder_is_profiled(rec)) return -8;
-    if (events == NULL || eventCount == NULL || omittedMPS == NULL || omittedOverflow == NULL ||
-        omittedUnsupported == NULL || timestampFrequency == NULL || commandDurationNS == NULL) return -2;
     GOAIMetalProfilingRecorder* p = recorder_profile(rec);
     int rc = recorder_resolve_profile(p);
     if (rc != 0) return rc;
@@ -4518,39 +4466,25 @@ int mtl_recorder_profile_snapshot(void* rec,
         p.eventSnapshot = data;
         p.eventSnapshotReady = YES;
     }
-    *events = count == 1 ? &p->_inlineEventSnapshot :
+    view->events = count == 1 ? &p->_inlineEventSnapshot :
         (mtl_recorder_profile_event_snapshot*)p.eventSnapshot.bytes;
-    *eventCount = (int)count;
-    *omittedMPS = (int)p.omittedMPS;
-    *omittedOverflow = (int)p.omittedOverflow;
-    *omittedUnsupported = (int)p.omittedUnsupported;
-    *timestampFrequency = (unsigned long long)
+    if (count > 1) view->labelTokens = (uintptr_t*)(view->events + count);
+    view->eventCount = (int)count;
+    view->omittedMPS = (int)p.omittedMPS;
+    view->omittedOverflow = (int)p.omittedOverflow;
+    view->omittedUnsupported = (int)p.omittedUnsupported;
+    view->timestampFrequency = (unsigned long long)
         (((__uint128_t)p.gpuTimestampSpan * 1000000000ULL) / p.cpuTimestampSpan);
-    CFTimeInterval commandSeconds = p.commandBuffer.GPUEndTime - p.commandBuffer.GPUStartTime;
-    *commandDurationNS = commandSeconds > 0 ?
-        (unsigned long long)(commandSeconds * 1000000000.0) : 0;
+    view->hostCommit = p.hostCommit;
+    view->gpuStart = p.gpuStart;
+    view->gpuEnd = p.gpuEnd;
+    view->hostWaitEnd = p.hostWaitEnd;
     return 0;
-}
-
-int mtl_recorder_profile_label_tokens(void* rec, uintptr_t** tokens) {
-    if (!recorder_is_profiled(rec)) return -8;
-    if (tokens == NULL) return -2;
-    GOAIMetalProfilingRecorder* p = recorder_profile(rec);
-    NSUInteger count = recorder_profile_event_count(p);
-    if (!p.eventSnapshotReady || count < 2 || p.eventSnapshot == nil) return -9;
-    *tokens = (uintptr_t*)((const unsigned char*)p.eventSnapshot.bytes +
-                          count * sizeof(mtl_recorder_profile_event_snapshot));
-    return *tokens == NULL ? -3 : 0;
 }
 
 mtl_recorder_profile_snapshot_view mtl_recorder_profile_view(void* rec) {
     mtl_recorder_profile_snapshot_view view = {0};
-    view.status = mtl_recorder_profile_snapshot(
-        rec, &view.events, &view.eventCount, &view.omittedMPS, &view.omittedOverflow,
-        &view.omittedUnsupported, &view.timestampFrequency, &view.commandDurationNS);
-    if (view.status == 0 && view.eventCount > 1) {
-        view.status = mtl_recorder_profile_label_tokens(rec, &view.labelTokens);
-    }
+    view.status = recorder_snapshot(rec, &view);
     return view;
 }
 
@@ -6122,6 +6056,7 @@ int mtl_recorder_finish(void* rec) {
     if (rec == NULL) return -2;
     recorder_end_active_compute_encoder(rec);
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    if (recorder_is_profiled(rec)) recorder_profile(rec).hostCommit = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     [cmd commit];
     [cmd waitUntilCompleted];
     // Same GPU-time capture as mtl_recorder_wait. Prefill submits through THIS entry point, not
@@ -6138,6 +6073,7 @@ int mtl_recorder_commit(void* rec) {
     if (rec == NULL) return -2;
     recorder_end_active_compute_encoder(rec);
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    if (recorder_is_profiled(rec)) recorder_profile(rec).hostCommit = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     [cmd commit];
     return 0;
 }
