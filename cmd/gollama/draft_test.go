@@ -376,7 +376,7 @@ func TestDraftPreservesTargetMinimum(t *testing.T) {
 				t.Errorf("paged=%v draft Q8=%v: context=%d reserved=%d, want 2048 and %d: %v", paged, q8, ctx, reserved, draftBytes, err)
 			}
 			host := planningHost(32)
-			host.HostAvailable = budget + host.PhysicalRAM/10
+			host.HostAvailable = budget + gib
 			plan, err := MakePlan(host, target, nil, cfg)
 			if err != nil || plan.MaxContext < minimum || plan.DraftContext != 2048 {
 				t.Errorf("paged=%v draft Q8=%v: target=%d draft=%d err=%v", paged, q8, plan.MaxContext, plan.DraftContext, err)
@@ -415,7 +415,7 @@ func TestDraftPrefillFitsCombinedBudget(t *testing.T) {
 		check := func(bytes int64, cal *gpu.Calibration, want int) {
 			t.Helper()
 			host := planningHost(32)
-			host.HostAvailable = bytes + host.PhysicalRAM/10
+			host.HostAvailable = bytes + gib
 			plan, err := MakePlan(host, target, cal, cfg)
 			if want == 0 {
 				if err == nil {

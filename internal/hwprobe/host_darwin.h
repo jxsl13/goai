@@ -5,7 +5,9 @@
 #include <stdint.h>
 
 typedef struct {
-    uint64_t physical, available;
+    uint64_t physical, pageSize;
+    uint64_t freePages, inactivePages, purgeablePages, speculativePages;
+    uint64_t wiredPages, compressorPages, anonymousPages, fileBackedPages;
     int cores, utilization, thermal, lowPower, onBattery;
     char osVersion[64];
 } goai_host_snapshot;

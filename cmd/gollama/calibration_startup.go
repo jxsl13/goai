@@ -333,12 +333,11 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	defer cancel()
 	// Synthetic probe pages must never be published to the serving cache.
 	cfg.cacheDisk = ""
-	margin, err := cfg.metalMargin(host)
+	margin, err := cfg.fitMargin()
 	if err != nil {
 		return nil, err
 	}
-	available := model.UnifiedBudget(host.HostAvailable, host.MetalBudget-host.MetalAllocated)
-	probePlan, err := calibrationProbePlan(plan, model, cfg, max(0, available-margin))
+	probePlan, err := calibrationProbePlan(plan, model, cfg, memoryBudget(host, model, margin))
 	if err != nil {
 		return nil, err
 	}
@@ -363,8 +362,7 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	tokens, lookup := calibrationInputs(prompt, model.RoutedDecode(), plan.Speculation)
 	var cacheBudget int64
 	if memory, err := hwprobe.Probe(); err == nil {
-		free := max(0, min(memory.HostAvailable, memory.MetalBudget-memory.MetalAllocated))
-		cacheBudget = min(probePlan.WeightCacheBytes, max(0, free-margin))
+		cacheBudget = min(probePlan.WeightCacheBytes, memoryBudget(memory, gpu.ModelMemory{}, margin))
 	}
 	throughput := 0.8 * peakMetalBandwidth(host)
 	measurements, err := gpu.Calibrate(ctx, dec, gpu.CalibrationConfig{

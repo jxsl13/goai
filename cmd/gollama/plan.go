@@ -97,12 +97,11 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if user.planning.q8KV && !user.userSet["kv-type"] {
 		return Plan{}, fmt.Errorf("gollama: Q8 KV requires an explicit --kv-type setting")
 	}
-	available := model.UnifiedBudget(host.HostAvailable, host.MetalBudget-host.MetalAllocated)
-	margin, err := user.metalMargin(host)
+	margin, err := user.fitMargin()
 	if err != nil {
 		return Plan{}, err
 	}
-	budget := max(0, available-margin)
+	budget := memoryBudget(host, model, margin)
 	plan := Plan{UserSet: maps.Clone(user.userSet)}
 	if model.HostExpertBytes > 0 {
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("CPU routing and experts use %.2f GiB of host memory outside the Metal working set", float64(model.HostExpertBytes)/float64(gib)))
@@ -177,7 +176,8 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	request, capacity, err := findPlanMemory(model, user, budget, maxSlots, plan.PrefillChunk, paged)
 	if err != nil {
 		return Plan{}, fmt.Errorf("%w (host available %.2f GiB, Metal available %.2f GiB, margin %.2f GiB)", err,
-			float64(host.HostAvailable)/float64(gib), float64(max(0, host.MetalBudget-host.MetalAllocated))/float64(gib), float64(margin)/float64(gib))
+			float64(host.HostAvailable)/float64(gib), float64(max(0, host.MetalBudget-host.MetalAllocated))/float64(gib),
+			float64(margin)/float64(gib))
 	}
 	if user.planning.vision.fixed != 0 {
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context))
@@ -228,14 +228,14 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if cal != nil && request.Paged {
 		// Report the selected pool in the plan. Live host headroom is
 		// printed separately and can fluctuate even with a fixed pool.
-		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Shared KV budget %.2f GiB after %.2f GiB host margin",
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Shared KV budget %.2f GiB after %.2f GiB memory margin",
 			float64(capacity.PoolBytes)/float64(gib), float64(margin)/float64(gib)))
 	} else {
 		resource := "Metal"
 		if model.HostExpertBytes > 0 {
 			resource = "Combined CPU and Metal"
 		}
-		plan.Reasons = append(plan.Reasons, fmt.Sprintf("%s budget %.2f GiB after %.2f GiB host margin",
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("%s budget %.2f GiB after %.2f GiB memory margin",
 			resource, float64(budget)/float64(gib), float64(margin)/float64(gib)))
 	}
 	if keptDefault {
@@ -454,14 +454,26 @@ func slotLimit(model gpu.ModelMemory, policy AdmissionPolicy, explicit int) int 
 	return slots
 }
 
-func (cfg settings) metalMargin(host hwprobe.Host) (int64, error) {
+// fitMargin returns the memory left unused on the Metal device and on the
+// host, 1 GiB unless --fit-target sets it, as in llama.cpp. The Metal
+// working-set limit already reserves memory for the system, and reclaimable
+// host memory already excludes the memory of other processes.
+func (cfg settings) fitMargin() (int64, error) {
 	if !cfg.userSet["fit-target"] {
-		return max(gib, host.PhysicalRAM/10), nil
+		return gib, nil
 	}
 	if cfg.planning.fitMarginMiB < 0 || cfg.planning.fitMarginMiB > math.MaxInt64>>20 {
 		return 0, fmt.Errorf("gollama: invalid --fit-target memory margin")
 	}
 	return cfg.planning.fitMarginMiB << 20, nil
+}
+
+// memoryBudget returns the bytes a plan may allocate: the smaller of the
+// Metal working set plus weights placed on the CPU and the reclaimable host
+// memory, less the margin.
+func memoryBudget(host hwprobe.Host, model gpu.ModelMemory, margin int64) int64 {
+	device := model.UnifiedBudget(math.MaxInt64, host.MetalBudget-host.MetalAllocated)
+	return max(0, min(device, max(0, host.HostAvailable))-margin)
 }
 
 func (p plannerSettings) minimumContext(trained int) int {

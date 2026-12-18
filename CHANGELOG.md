@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama plans larger models on a 32 GiB Mac. It subtracted a tenth of physical memory from both the Metal working set, which already reserves memory for the system, and the free, inactive and purgeable host pages, which left out the file cache. Qwen3.8-27B Q4_K_M was refused although llama.cpp served it. The plan now leaves llama.cpp's default 1 GiB `--fit-target` margin, and `hwprobe` counts the file cache, including a model file that was just read, as reclaimable host memory.
 - The GGUF server is now `gollama`. Install it with `go install ./cmd/gollama`. The default model cache is now the `gollama` directory under the OS user cache. Set `LLAMA_CACHE` to use an existing model directory (#1877).
 
 - Metal's shared KV pool can store Q8 pages: `gpu.WithMetalKVQ8` keeps each 32-token page as signed bytes plus one binary16 scale per 32 channels, 53.125% of a binary16 page, for dense models and Qwen3.5. Appends quantize in the RoPE kernel, and decode and tiled prefill attention read the bytes directly. `gollama --kv-type q8` (and `-ctk/-ctv q8_0`) now plans that pool, so Q8 works with `--parallel`, the prompt cache, `--cache-disk` and a separate draft model instead of one contiguous Qwen3.5 slot (#1877).

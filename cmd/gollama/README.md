@@ -434,7 +434,10 @@ the completion routes. To print the plan as JSON and exit, run
   request’s context. `--min-stream-tps` replaces that relative target with
   an absolute per-stream rate.
 - `--fit on|off` controls fitting for automatic context selection.
-  `--fit-target` sets the unused memory margin in MiB, and `--fit-ctx` sets
+  A plan uses the smaller of the Metal working set and the host memory
+  the OS can reclaim without paging out other processes, which includes
+  the file cache. It leaves 1 GiB of that unused by default, as llama.cpp
+  does. `--fit-target` sets this margin in MiB, and `--fit-ctx` sets
   a minimum automatic context in tokens. Fit settings have separate
   calibration entries because they can change the number of slots that
   fit during a probe. Removing a large minimum context lets the next

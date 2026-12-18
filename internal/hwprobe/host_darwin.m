@@ -104,7 +104,15 @@ int goai_read_host(uint64_t registryID, goai_host_snapshot *out) {
         kern_return_t pages = host_page_size(host, &pageSize);
         mach_port_deallocate(mach_task_self(), host);
         if (stats != KERN_SUCCESS || pages != KERN_SUCCESS || !pageSize) return 3;
-        out->available = ((uint64_t)vm.free_count + vm.inactive_count + vm.purgeable_count) * pageSize;
+        out->pageSize = pageSize;
+        out->freePages = vm.free_count;
+        out->inactivePages = vm.inactive_count;
+        out->purgeablePages = vm.purgeable_count;
+        out->speculativePages = vm.speculative_count;
+        out->wiredPages = vm.wire_count;
+        out->compressorPages = vm.compressor_page_count;
+        out->anonymousPages = vm.internal_page_count;
+        out->fileBackedPages = vm.external_page_count;
 
         out->utilization = -1;
         read_gpu(registryID, out);
