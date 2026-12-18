@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -88,11 +89,7 @@ func TestNewDecoderRejectsBlocklessModel(t *testing.T) {
 	}
 }
 
-// TestNewDecoderAcceptsUndeclaredLayerCount is the over-rejection control for the layer-count
-// reconciliation: a config that leaves Layers unset still carries usable blocks, and nothing in
-// newDecoder reads cfg.Layers, so it must NOT be rejected. Only a config that actively claims a
-// different count is a mismatch. The stub backendOps means construction fails later, at the first
-// buffer upload — the assertion is only that it fails somewhere OTHER than the two guards.
+// With real blocks and an undeclared layer count, construction must reach the first buffer upload.
 func TestNewDecoderAcceptsUndeclaredLayerCount(t *testing.T) {
 	cfg := nlp.LlamaConfig{
 		Vocab: 16, Ctx: 8, Dim: 8, Heads: 2, KVHeads: 1, Layers: 2,
@@ -103,17 +100,17 @@ func TestNewDecoderAcceptsUndeclaredLayerCount(t *testing.T) {
 		t.Fatalf("NewLlama: %v", err)
 	}
 	m.Config.Layers = 0 // config does not declare a count; the 2 blocks are real
-	defer func() {
-		// A nil newBuffer in the stub ops panics on the first upload. That is past both guards,
-		// which is exactly what this test asserts.
-		if r := recover(); r == nil {
-			t.Log("construction reached the upload path without panicking")
-		}
-	}()
-	if _, err := newDecoder(m, backendOps{name: "test"}); err != nil {
-		if strings.Contains(err.Error(), "has no blocks") || strings.Contains(err.Error(), "layers but") {
-			t.Fatalf("newDecoder rejected a model with real blocks and an undeclared layer count: %v", err)
-		}
+	uploadErr := errors.New("test buffer upload")
+	d, err := newDecoder(m, backendOps{
+		name:      "test",
+		newBuffer: func([]float32) (buffer, error) { return nil, uploadErr },
+	})
+	if d != nil {
+		d.Release()
+		t.Fatal("newDecoder returned a decoder after a failed upload")
+	}
+	if !errors.Is(err, uploadErr) {
+		t.Fatalf("newDecoder returned %v, want the upload error", err)
 	}
 }
 
