@@ -370,7 +370,7 @@ func (cfg settings) projectorPath(ctx context.Context, modelPath string, meta ma
 			return "", ctx.Err()
 		}
 		// As in llama-server, a missing projector leaves the server text-only.
-		fmt.Fprintf(os.Stderr, "gollama: warning: serving text only; the repository's projector is unavailable: %v\n", err)
+		fmt.Fprintf(atLevel(cfg.log, logWarning), "gollama: warning: serving text only; the repository's projector is unavailable: %v\n", err)
 		return "", nil
 	}
 	return path, nil

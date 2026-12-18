@@ -26,6 +26,8 @@ import (
 // credentials and model sources. Children listen on loopback with a key
 // of their own, as llama-server's unset_reserved_args.
 var routerReserved = []string{
+	"log-file", "log-disable", "log-jsonl", "no-log-jsonl", "log-prefix", "no-log-prefix",
+	"log-timestamps", "no-log-timestamps", "verbose", "verbosity",
 	"host", "port", "reuse-port", "api-key", "api-key-file", "ssl-key-file", "ssl-cert-file", "api-prefix",
 	"cors-origins", "cors-methods", "cors-headers", "cors-credentials", "no-cors-credentials",
 	"alias", "models-dir", "models-preset", "models-max", "models-memory-margin",
@@ -420,7 +422,7 @@ func (r *modelRouter) validate() error {
 
 // runRouter serves llama-server's router mode until ctx ends.
 func runRouter(ctx context.Context, cfg settings, tlsConfig *tls.Config) error {
-	r, err := newModelRouter(cfg, os.Stderr)
+	r, err := newModelRouter(cfg, cfg.log)
 	if err != nil {
 		return err
 	}
@@ -437,10 +439,10 @@ func runRouter(ctx context.Context, cfg settings, tlsConfig *tls.Config) error {
 		return fmt.Errorf("gollama: number of models to load on startup (%d) exceeds --models-max (%d)", len(startup), cfg.router.max)
 	}
 	if len(r.names) == 0 {
-		fmt.Fprintln(os.Stderr, "router: no models found; add GGUF files with --models-dir or --models-preset, or download with --hf-repo")
+		fmt.Fprintln(cfg.log, "router: no models found; add GGUF files with --models-dir or --models-preset, or download with --hf-repo")
 	}
 	for _, name := range r.names {
-		fmt.Fprintf(os.Stderr, "router: %s\n", name)
+		fmt.Fprintf(cfg.log, "router: %s\n", name)
 	}
 	r.mu.Lock()
 	for _, m := range startup {
@@ -457,8 +459,9 @@ func runRouter(ctx context.Context, cfg settings, tlsConfig *tls.Config) error {
 	if tlsConfig != nil {
 		listener, scheme = tls.NewListener(listener, tlsConfig), "https"
 	}
-	fmt.Fprintf(os.Stderr, "Routing %d models at %s://%s\n", len(r.names), scheme, listener.Addr())
+	fmt.Fprintf(cfg.log, "Routing %d models at %s://%s\n", len(r.names), scheme, listener.Addr())
 	srv := &http.Server{
+		ErrorLog:          cfg.log.httpErrors(),
 		Handler:           cfg.wrapHandler(r),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },

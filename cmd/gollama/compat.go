@@ -42,7 +42,7 @@ type compatFlag struct {
 // Reasons shared by groups of options.
 const (
 	whyCPU       = "gollama schedules CPU work with the Go runtime; use --threads to cap it"
-	whyLog       = "gollama writes its own log lines to stderr"
+	whyLog       = "gollama does not color logs or save prompts"
 	whyUI        = "gollama has no web UI"
 	whyDraft     = "gollama verifies proposals from a draft model and does not synthesize acceptance rates"
 	whyDraftCPU  = "the --spec-draft-model runs on Metal, not on CPU threads"
@@ -104,14 +104,7 @@ var llamaServerCompat = []compatFlag{
 	ign(whyOneGPU, true, "main-gpu", "mg"),
 	ign("gollama validates tensor shapes and offsets when it opens the GGUF", false, "check-tensors"),
 	ign("gollama decides operator placement itself", false, "op-offload", "no-op-offload"),
-	ign(whyLog, false, "log-disable"),
-	ign(whyLog, true, "log-file"),
-	ign(whyLog, false, "log-jsonl", "no-log-jsonl"),
 	ign(whyLog, true, "log-colors"),
-	ign(whyLog, false, "verbose", "v", "log-verbose"),
-	ign(whyLog, true, "verbosity", "lv", "log-verbosity"),
-	ign(whyLog, false, "log-prefix", "no-log-prefix"),
-	ign(whyLog, false, "log-timestamps", "no-log-timestamps"),
 
 	// Sampling.
 	def("gollama applies llama-server's default sampler order", []string{"penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature"}, "samplers"),

@@ -77,7 +77,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	}
 	report.CachePath, err = setupCalibrationCache(raw, path, host, cfg)
 	if err != nil {
-		fmt.Fprintf(log, "gollama: warning: calibration cache unavailable: %v\n", err)
+		fmt.Fprintf(atLevel(log, logWarning), "gollama: warning: calibration cache unavailable: %v\n", err)
 	}
 	var record *calibrationRecord
 	if report.CachePath != "" && cfg.planning.calibrate != calibrationForce {
@@ -108,7 +108,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 				return startupPlan{}, ctx.Err()
 			}
 			if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-				fmt.Fprintf(log, "gollama: warning: calibration fell back to bandwidth estimates: %v\n", err)
+				fmt.Fprintf(atLevel(log, logWarning), "gollama: warning: calibration fell back to bandwidth estimates: %v\n", err)
 			}
 			switch {
 			case cacheableCalibration(measured):
@@ -143,14 +143,14 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	cfg.planning.slotCeiling = width
 	chosen, err := MakePlan(host, model, measured, cfg)
 	if err != nil {
-		fmt.Fprintf(log, "gollama: warning: calibrated allocation did not fit: %v\n", err)
+		fmt.Fprintf(atLevel(log, logWarning), "gollama: warning: calibrated allocation did not fit: %v\n", err)
 		report.Source = "bandwidth fallback"
 		report.cache = calibrationRecord{}
 		return report, nil
 	}
 	report.Plan = chosen
 	if err := report.saveStartupCalibration(cfg); err != nil {
-		fmt.Fprintf(log, "gollama: warning: could not write calibration cache: %v\n", err)
+		fmt.Fprintf(atLevel(log, logWarning), "gollama: warning: could not write calibration cache: %v\n", err)
 	}
 	return report, nil
 }
@@ -233,7 +233,7 @@ func (s *startupPlan) refreshAfterCalibration(ctx context.Context, cfg settings,
 func cachedStartupCalibration(path string, log io.Writer) *calibrationRecord {
 	record, err := readCalibration(path)
 	if err != nil {
-		fmt.Fprintf(log, "gollama: warning: ignoring calibration cache: %v\n", err)
+		fmt.Fprintf(atLevel(log, logWarning), "gollama: warning: ignoring calibration cache: %v\n", err)
 	}
 	return record
 }

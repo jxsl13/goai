@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -16,6 +15,7 @@ import (
 )
 
 type metalEngine struct {
+	log          *serverLog
 	scheduler    *gpu.BatchScheduler
 	context      int
 	restoreCache func()
@@ -46,7 +46,7 @@ func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPla
 		}
 	}
 	config := plannedSchedulerConfig(cfg, plan)
-	engine := metalEngine{context: dec.Ctx(), restoreCache: restoreCache, startup: startup}
+	engine := metalEngine{log: cfg.log, context: dec.Ctx(), restoreCache: restoreCache, startup: startup}
 	if plan.Admission.Adaptive {
 		engine.admission = newOnlineAdmission(plan.Admission, plan.Capacity, startup.Host)
 		config.Admit = engine.admission.admit
@@ -109,7 +109,7 @@ func (e metalEngine) close(clean bool) {
 			return
 		}
 		if err := saveServingCalibration(e.startup.CachePath, e.startup.cache, observed); err != nil {
-			fmt.Fprintf(os.Stderr, "gollama: warning: could not save serving calibration: %v\n", err)
+			fmt.Fprintf(atLevel(e.log, logWarning), "gollama: warning: could not save serving calibration: %v\n", err)
 		}
 	}
 }

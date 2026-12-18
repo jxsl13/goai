@@ -191,7 +191,7 @@ func (r *modelRouter) run(m *routedModel) {
 		m.status, m.loadErr = modelUnloaded, err
 		m.endLoad()
 		r.mu.Unlock()
-		fmt.Fprintf(r.log, "router: %s: %v\n", m.name, err)
+		fmt.Fprintf(atLevel(r.log, logError), "router: %s: %v\n", m.name, err)
 	}
 	if err := r.makeRoom(m); err != nil {
 		fail(err)
