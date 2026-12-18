@@ -454,8 +454,8 @@ int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
                              void* kCache, void* vCache, int cacheOff, int barrierBefore);
 int mtl_recorder_flashattn(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int seq, int dm, int heads, int dk, int causal, int kvHeads, float scale);
-int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
-    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int barrierBefore);
+int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void *workspace,
+    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int fastCached, int barrierBefore);
 int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int sq, int sk, int dm, int heads, int kvHeads, int dk,
                      int causal, int window, float scale, int qElemOff, int kvElemOff, int outElemOff, int barrierBefore);

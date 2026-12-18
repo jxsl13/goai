@@ -133,6 +133,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		d.Release()
 		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
+	d.SetFastCachedAttention(config.fastCachedAttention)
 	batch := &batchedMetalDecoder{model: d, cacheWeights: config.cacheWeights(maxSequences), slots: make([]*metalBatchSequence, maxSequences),
 		slotSimilarity: config.slotSimilarity, slotOnly: config.slotOnly,
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),

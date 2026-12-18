@@ -132,6 +132,9 @@ func ExampleModelMemory_MinimumMetalBudget() {
 		panic(err)
 	}
 	fmt.Println(capacity.Context, capacity.PoolTokens)
+	// At the minimum budget there is no spare room for optional MLA scores.
+	fmt.Println(memory.MLAPrefillWorkspace(request, capacity))
 	// Output:
 	// 64 64
+	// 0
 }

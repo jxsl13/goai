@@ -831,6 +831,49 @@ kernel void shared_cache_softmax(device float *scores [[buffer(0)]],
     for (; j < sk; j += 32) data[j] = 0.f;
 }
 
+// Update the online softmax over one key block. The subsequent MPS
+// product adds this block's contribution to the rescaled previous result.
+kernel void shared_cache_block_softmax(device float *scores [[buffer(0)]],
+    constant uint *p [[buffer(1)]], constant float &scale [[buffer(2)]],
+    device float2 *stats [[buffer(3)]], device float *output [[buffer(4)]],
+    uint group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    #pragma clang fp contract(off)
+    uint rows = p[0], keys = p[1], heads = p[2], prefix = p[3], firstKey = p[4], rank = p[5];
+    uint row = group * 4 + simd;
+    if (row >= rows * heads) return;
+    uint visible = prefix + row / heads + 1;
+    uint end = min(keys, visible - min(visible, firstKey));
+    device float *data = scores + ulong(row) * keys;
+    if (end == 0) {
+        for (uint j = lane; j < keys; j += 32) data[j] = 0.f;
+        return;
+    }
+    float peak = -INFINITY;
+    for (uint j = lane; j < end; j += 32) peak = max(peak, data[j] * scale);
+    peak = simd_max(peak);
+    float2 previous = float2(peak, 0.f);
+    if (firstKey) {
+        if (lane == 0) previous = stats[row];
+        previous.x = simd_broadcast_first(previous.x);
+        previous.y = simd_broadcast_first(previous.y);
+    }
+    peak = max(previous.x, peak);
+    float mass = 0.f;
+    for (uint j = lane; j < end; j += 32) mass += exp(data[j] * scale - peak);
+    float retained = previous.y * exp(previous.x - peak);
+    mass = simd_sum(mass) + retained;
+    if (!lane) stats[row] = float2(peak, mass);
+    float inv = 1.f / mass;
+    uint j = lane;
+    for (; j < end; j += 32) data[j] = exp(data[j] * scale - peak) * inv;
+    for (; j < keys; j += 32) data[j] = 0.f;
+    if (firstKey) {
+        device float *prior = output + ulong(row) * rank;
+        for (uint col = lane; col < rank; col += 32) prior[col] *= retained * inv;
+    }
+}
+
 // Decode reads each shared latent value row once for every query head. A group
 // owns one key chunk and up to sixteen score rows. Every thread keeps two value
 // features for all rows, so one value load feeds sixteen heads. The group writes

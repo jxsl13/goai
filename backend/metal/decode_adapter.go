@@ -36,6 +36,9 @@ func (Backend) NewDecodeF16KVBuffer(n int) (gpudecode.Buffer, error) {
 	return b, nil
 }
 
+// SupportsWideMLAPrefill reports support for the larger M2 Pro score tile.
+func (Backend) SupportsWideMLAPrefill() bool { return DeviceName() == "Apple M2 Pro" }
+
 // NewDecodeF32Zeros allocates float32 scratch without staging zeros on the Go heap.
 func (Backend) NewDecodeF32Zeros(n int) (gpudecode.Buffer, error) {
 	b, err := newZeroDeviceBuffer(n, 4)
@@ -374,7 +377,7 @@ func (m decodeRecorder) RoPEPairF16KVAppend(qkv, inv, kCache, vCache gpudecode.B
 // MHASymmetric attends to at most radius keys on each side of the query.
 // A zero radius selects global bidirectional attention.
 func (m decodeRecorder) MHASymmetric(q, k, v, o gpudecode.Buffer, rows, heads, kvHeads, dim, radius int, scale float32) error {
-	return m.r.mhaRect(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), rows, rows, heads, kvHeads, dim, dim, 0, 0, radius, scale, true)
+	return m.r.mhaRect(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), rows, rows, heads, kvHeads, dim, dim, 0, 0, radius, scale, true, false, nil)
 }
 
 // MHASequence records bidirectional attention on one sequence in a packed batch.
@@ -403,9 +406,17 @@ func (m decodeRecorder) PrepareMLALatents(q, compressed, latent, weights, inv, q
 }
 
 func (m decodeRecorder) AttendMLALatents(queries, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32) error {
+	return m.AttendMLALatentsWithOptions(queries, cache, out, sq, sk, heads, rank, rope, scale, false, nil)
+}
+
+func (m decodeRecorder) AttendMLALatentsWithOptions(queries, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32, fast bool, scores gpudecode.Buffer) error {
+	var workspace *DeviceBuffer
+	if scores != nil {
+		workspace = decodeBuffer(scores)
+	}
 	shared := decodeBuffer(cache)
 	return m.r.mhaRect(decodeBuffer(queries), shared, shared, decodeBuffer(out), sq, sk, heads, 1,
-		rank+rope, rank, rank+rope, 1, 0, scale, false)
+		rank+rope, rank, rank+rope, 1, 0, scale, false, fast, workspace)
 }
 
 func (m decodeRecorder) ProjectMLALatents(latent, weights, out gpudecode.Buffer, rows, heads, rank, width int) error {

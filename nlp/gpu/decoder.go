@@ -457,6 +457,8 @@ type Decoder struct {
 	logitsRows                                                     int
 	fullLogits                                                     growBuffer
 	scratchRows                                                    int
+	mlaScoreBytes                                                  int64
+	mlaScores                                                      buffer
 	fullScratch                                                    decoderScratch
 	gu                                                             *bufSlot // fused gate|up GEMV output [·, 2·hidden] (nil unless ops.fusedGateUp)
 	moeGate, moeW, moeCol                                          *bufSlot // sparse-MoE scratch: router logits [·,E], routing weights [·,E], one weight column [·]
@@ -766,14 +768,16 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 	)
 }
 
-// recordMHA runs attention against the configured cache. Initial prefill
-// can pass kvF32 to recordMHAStorage to consume its uncompressed K/V rows.
 // SetFastCachedAttention enables a different float32 softmax reduction for
 // multi-token appends to a binary16 KV cache on Apple M2. It can change
-// logits and generated text. Configure the decoder between forwards.
+// logits and generated text. On M2 Pro this also enables key-blocked prefill
+// for compact DeepSeek-V2-Lite caches beyond 32,768 visible keys. Set it before
+// starting a sequence. Recompute the prefix at position zero to replay a
+// sequence entirely under a different mode.
 // The default preserves the ordinary cached-attention reduction.
 func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
 
+// Initial prefill can pass kvF32 to consume its uncompressed K/V rows.
 func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, vC, o, sinks buffer, sq, sk, window int, storage kvStorage) error {
 	return d.recordMHAMasked(r, features, q, kC, vC, o, sinks, sq, sk, window, storage, true)
 }
@@ -1284,8 +1288,7 @@ func (d *Decoder) recordLatentSpan(r recorder, mla mlaLatentRecorder, layer *blo
 		mla.PrepareMLALatents(q, compressed, latent, layer.mlaKeyWeights, d.mlaInv.b,
 			d.mlaLatentQ.b, cache, rows, d.h, d.qkNope, d.qkRope, d.kvLoRA, pos, d.mlaPosDiv),
 		recordBarrier(r),
-		mla.AttendMLALatents(d.mlaLatentQ.b, cache, d.mlaLatentOut.b,
-			rows+pad, pos+rows+pad, d.h, d.kvLoRA, d.qkRope, d.mlaScale),
+		d.attendMLALatents(mla, cache, rows+pad, pos+rows+pad),
 		recordBarrier(r),
 		mla.ProjectMLALatents(d.mlaLatentOut.b, layer.mlaValueWeights, d.mlaAttn.b, rows, d.h, d.kvLoRA, d.vHead),
 		recordBarrier(r))
@@ -5104,6 +5107,10 @@ func (d *Decoder) Release() {
 		d.hostLogits = nil
 	}
 	d.dropPending()
+	if d.mlaScores != nil {
+		d.mlaScores.Release()
+		d.mlaScores = nil
+	}
 	d.fullLogits.release()
 	d.fullScratch.release()
 	if d.qwen35 != nil {

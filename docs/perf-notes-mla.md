@@ -1,5 +1,88 @@
 # DeepSeek latent attention on the M2 Pro
 
+## Long-prefix prefill on M2 Pro (#2320)
+
+DeepSeek-V2-Lite's compact latent attention uses the same 512 value features
+and 64 rotary features across 16 heads. At 49,152 keys, the 16 MiB score
+buffer accommodates five query tokens per pair of matrix products. A
+32-token append took 237–246 ms in one attention layer. Splitting only the
+QK output columns, with the original global softmax and value product,
+reduced that time to about 220 ms. Splitting the value output columns was
+slower. Both preserved the observed output bits.
+
+There are two ways to avoid the skinny products on the 19-core M2 Pro.
+
+- The default keeps all keys in each product. Between 32,769 and 65,536
+  visible keys, a decoder can use score tiles of up to 32 queries for
+  multi-token appends with more than eight query rows. The optional buffer is limited to 128 MiB and belongs
+  to one decoder. The planner freezes its context, slot count, KV pool and
+  other reservations before spending any spare budget. A decoder with
+  insufficient room uses its ordinary score tile. In the 50,000-token
+  decoder below the allowance was 102,400,000 bytes. It was allocated on
+  the first eligible call.
+- With `Decoder.SetFastCachedAttention(true)` or gollama's
+  `--fast-cached-attention`, the full-key workspace is unnecessary.
+  Once fewer than eight query tokens fit against all keys, MPS processes
+  blocks of 2,048 keys. The softmax keeps a maximum and exponential sum
+  for each query/head, rescales the previous weighted value, and adds the
+  next product. Scores and statistics together use at most 16 MiB of
+  explicit recorder workspace. MPS can allocate additional internal
+  resources. This changes floating-point summation order.
+
+### Complete decoder measurements
+
+Use Go 1.27.5, parent `12314d6c5`, the DeepSeek-V2-Lite-Chat Q4_K_M
+checkpoint from the [trained-model checks](#trained-model-checks), F16 KV and one sequence. Cycle the 6,144-token
+library report from the grouped-expert comparison to populate a real
+cache through each prefix. Compare synchronous calls on the same saved
+cache bytes. Append either the subsequent report IDs or a held-out prefix
+of `nlp/gpu/metal_mla_batch.go` tokenized with the checkpoint vocabulary.
+
+Each GoAI cell gives the range in seconds for those two inputs, measured
+through the public last-logit call in separate baseline, default and fast
+processes. It excludes loading, seeding the prefix and subsequent decode.
+The peer is llama.cpp b13435 with 28/28 layers offloaded and flash attention
+enabled. Its column spans two report-suffix measurements. The peer allocated
+13,230 MiB of KV at its rounded 50,176-token context. GoAI's 50,000-token
+compact cache stores about 1,483 MiB of latent rows.
+
+| Populated prefix | Append | Parent | Default with headroom | Fast mode | llama.cpp |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 32,768 | 32 | 0.705–0.784 | 0.386–0.403 | 0.361–0.370 | 0.267–0.268 |
+| 32,768 | 128 | 2.586–2.589 | 1.290–1.299 | 1.117–1.126 | 0.6536–0.6542 |
+| 49,152 | 32 | 6.520–6.523 | 1.533–1.547 | 0.476–0.495 | 0.340–0.341 |
+| 49,152 | 128 | 24.010–24.105 | 5.876–5.879 | 1.577–1.578 | 0.883–0.891 |
+
+In a separate mechanism check at the 49,152-token prefix, temporarily raising
+the recorder score cap to 64 MiB cut the median 128-token append from 23.86 s
+to 8.22 s. Keeping the original cap and tiling the keys gave 1.56 s.
+Rounding the visible matrix width up to an aligned boundary had little effect.
+
+For each of three prefixes (16,384, 32,768 and 49,152), two suffix texts
+and two append lengths, compare the last prompt row and seven teacher-forced
+continuation rows. **All 96 complete vocabulary vectors matched the parent
+bit for bit in the default mode.** The fast path ran on 64 of the rows.
+Its minimum cosine was 0.99764 and its maximum softmax total variation
+was 0.05760. Of those 64 greedy choices, 63 matched the parent. At the one
+changed position, the fifth continuation token after the 32-token code
+suffix at 49,152, the fast choice matched llama.cpp. Across the 48 peer rows
+checked at the two longer prefixes, the parent and default agreed with the
+peer on 46 choices and the fast mode on 47. The remaining 32 short-prefix
+control rows were identical to the parent in both modes.
+
+To replay the populated-cache benchmark, set `GOAI_BENCH_DEEPSEEK_GGUF` to
+the checkpoint path. Repeat with `GOAI_BENCH_FAST_CACHED_ATTENTION=1` for
+the alternative reduction. The Metal regression also checks a wholly masked
+key-block tail, a change in the running maximum, reused output storage
+containing NaNs, and a 65,537-key causal attention result.
+
+```sh
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalLongPrefill$' -benchtime=3x
+GOAI_BENCH_MLA_LONG=1 go test ./backend/metal -run '^$' -bench '^BenchmarkMetalMLAAttention$' -benchtime=3x
+go test ./backend/metal -run '^TestMetalLatent(PrefillTiles|WideScoreTile|BlockSoftmax|ScoreOverwrite)$' -count=1
+```
+
+
 ## Decode work (#2319)
 
 DeepSeek-V2-Lite has 27 layers and 16 query heads per layer. One

@@ -397,3 +397,80 @@ func TestDeepSeekLatentWindowReuse(t *testing.T) {
 		})
 	}
 }
+
+// BenchmarkDeepSeekMetalLongPrefill times a prompt append to a populated
+// compact cache. Prefix construction and warmup stay outside each timed call.
+func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
+	path := os.Getenv("GOAI_BENCH_DEEPSEEK_GGUF")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		b.Skip("requires M2 Pro and GOAI_BENCH_DEEPSEEK_GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	tokenizer, err := nlp.BPEFromGGUF(raw.Metadata)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var text strings.Builder
+	for i := 0; i < 650; i++ {
+		fmt.Fprintf(&text, "Report %d. A public library shares books between local branches and runs free training sessions. The board is comparing ways to improve access without increasing fixed costs.\n", i)
+	}
+	bos, ok := raw.Metadata["tokenizer.ggml.bos_token_id"].(uint32)
+	if !ok {
+		b.Fatal("missing beginning-of-sequence token")
+	}
+	report := append([]int{int(bos)}, tokenizer.Encode(text.String())...)
+	request := tokenizer.Encode("\nWrite an original essay of at least 900 words comparing the options discussed in this report. Provide concrete examples.\n")
+	if len(report) < 6144 || len(request) >= 6144 {
+		b.Fatal("unexpected report length")
+	}
+	report = append(report[:6144-len(request)], request...)
+	ids := make([]int, 49152+128)
+	for i := range ids {
+		ids[i] = report[i%len(report)]
+	}
+	d, err := NewMetalFromGGUF(raw, len(ids))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	if !d.mlaCompact || d.h != 16 || d.kvLoRA != 512 || d.qkRope != 64 || d.kvStorage != kvF16 {
+		b.Fatal("benchmark requires the DeepSeek-V2-Lite compact F16 cache")
+	}
+	d.SetFastCachedAttention(os.Getenv("GOAI_BENCH_FAST_CACHED_ATTENTION") == "1")
+	out := make([]float32, d.Vocab())
+	pos := 0
+	for _, prefix := range []int{16384, 32768, 49152} {
+		b.Run(fmt.Sprintf("prefix%d", prefix), func(b *testing.B) {
+			for pos < prefix {
+				end := min(prefix, pos+512)
+				if err := d.StepNLastInto(ids[pos:end], pos, out); err != nil {
+					b.Fatal(err)
+				}
+				pos = end
+			}
+			for _, rows := range []int{32, 128} {
+				b.Run(fmt.Sprintf("rows%d", rows), func(b *testing.B) {
+					appendPrompt := func() {
+						if err := d.StepNLastInto(ids[prefix:prefix+rows], prefix, out); err != nil {
+							b.Fatal(err)
+						}
+					}
+					appendPrompt()
+					for b.Loop() {
+						appendPrompt()
+					}
+					b.ReportMetric(float64(rows)*float64(b.N)/b.Elapsed().Seconds(), "tokens/s")
+					for _, v := range out {
+						if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+							b.Fatal("nonfinite prompt logits")
+						}
+					}
+				})
+			}
+		})
+	}
+}

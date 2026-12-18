@@ -195,6 +195,8 @@ func openDraftModel(cfg settings, plan Plan) (*gpu.DraftModel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gollama: --spec-draft-model: %w", err)
 	}
+	// The combined plan reserves optional score space for the target only.
+	limitMLAPrefillWorkspace(dec, 0)
 	return &gpu.DraftModel{
 		Decoder: dec, PrefillChunk: cfg.draft.prefillRows(plan.PrefillChunk, dec.Ctx()),
 		Max: cfg.draft.max, Min: cfg.draft.min, MinProbability: float32(cfg.draft.pMin),

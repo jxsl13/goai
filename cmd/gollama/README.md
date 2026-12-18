@@ -75,6 +75,19 @@ llama-server's `/completion` format (`content`, `stop`, `tokens_predicted`,
 llama-server, the FIM pad, repository and file markers end generation on
 every endpoint.
 
+On M2 Pro, the compact DeepSeek-V2-Lite decoder can use wider score tiles at
+32,769–65,536 visible keys. The planner first fits the context, KV pool and
+other reservations. With enough room it allows up to 128 MiB of additional
+workspace per decoder, allocated on the first qualifying append. A tight
+budget or a failed allocation keeps the smaller tile.
+
+Use `--fast-cached-attention` to allow alternative Metal reductions for
+multi-token appends to supported F16 caches. On M2 Pro, compact DeepSeek-V2-Lite
+prefill then processes blocks of keys above 32,768 visible positions. The
+different accumulation order can change logits, expert routing and generated
+text, including greedy output. The option defaults to off. Calibration entries
+and disk-cache pages are specific to the selected mode.
+
 Use `--load-mode auto|mmap|none` to choose checkpoint loading for the whole
 model. `auto` tries a read-only mapping and falls back to buffered IO.
 `mmap` requires a mapping for each shard. `none` reads each shard into

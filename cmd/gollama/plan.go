@@ -66,7 +66,8 @@ type Plan struct {
 	// PromptChunk limits prompt rows added to an iteration with running decodes.
 	PromptChunk int
 	// WeightCacheBytes reserves optional expanded weights.
-	WeightCacheBytes int64
+	WeightCacheBytes    int64
+	mlaPrefillWorkspace int64
 	// Speculation is the requested or measured default draft mode.
 	Speculation gpu.SpeculativeMode
 	// LookupLimit is the measured width that pauses adaptive lookup.
@@ -263,6 +264,13 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		plan.Reasons = append(plan.Reasons, promptReason)
 	}
 	plan.WeightCacheBytes = chooseWeightCache(model, cal, request, capacity)
+	if host.GPUName == "Apple M2 Pro" && !user.fastCachedAttention {
+		request.WeightCacheBytes = plan.WeightCacheBytes
+		plan.mlaPrefillWorkspace = model.MLAPrefillWorkspace(request, capacity)
+		if plan.mlaPrefillWorkspace > 0 {
+			plan.Reasons = append(plan.Reasons, fmt.Sprintf("long MLA prefill workspace limit %.1f MiB", float64(plan.mlaPrefillWorkspace)/(1<<20)))
+		}
+	}
 
 	source := "bandwidth fallback"
 	switch {

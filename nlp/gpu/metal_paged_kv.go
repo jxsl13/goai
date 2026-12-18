@@ -19,6 +19,8 @@ const (
 )
 
 type metalBatchConfig struct {
+	fastCachedAttention bool
+
 	slotSimilarity *float32
 	slotOnly       bool
 	disk           *metalKVDiskConfig
@@ -35,6 +37,12 @@ type metalBatchConfig struct {
 
 // MetalBatchOption configures a batched Metal decoder.
 type MetalBatchOption func(*metalBatchConfig)
+
+// WithMetalFastCachedAttention enables the same alternative attention
+// reductions as Decoder.SetFastCachedAttention for this batch's lifetime.
+func WithMetalFastCachedAttention() MetalBatchOption {
+	return func(cfg *metalBatchConfig) { cfg.fastCachedAttention = true }
+}
 
 // WithMetalSlotPromptSimilarity prefers the idle slot whose common prefix
 // covers the largest fraction of the incoming prompt, strictly above threshold.

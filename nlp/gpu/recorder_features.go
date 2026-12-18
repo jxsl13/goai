@@ -36,7 +36,7 @@ type mlaCacheRecorder interface {
 type mlaLatentRecorder interface {
 	Copy2DF32ToF16(src buffer, srcOff, srcStride int, dst buffer, dstOff, dstStride, rows, width int) error
 	PrepareMLALatents(q, compressed, latent, weights, inv, queries, cache buffer, rows, heads, nope, rope, rank, pos int, posDiv float32) error
-	AttendMLALatents(queries, cache, out buffer, sq, sk, heads, rank, rope int, scale float32) error
+	AttendMLALatentsWithOptions(queries, cache, out buffer, sq, sk, heads, rank, rope int, scale float32, fast bool, scores buffer) error
 	ProjectMLALatents(latent, weights, out buffer, rows, heads, rank, width int) error
 }
 

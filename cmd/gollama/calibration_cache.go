@@ -29,6 +29,7 @@ type draftCalibrationKey struct {
 }
 
 type calibrationKey struct {
+	FastCachedAttention bool `json:",omitempty"`
 	// The separate draft reserves memory before the target probe runs.
 	Draft *draftCalibrationKey `json:",omitempty"`
 
@@ -58,7 +59,8 @@ type calibrationKey struct {
 
 func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host, cfg settings) (calibrationKey, error) {
 	key := calibrationKey{
-		FitOff: cfg.planning.fitOff, FitContext: cfg.planning.fitContext,
+		FastCachedAttention: cfg.fastCachedAttention,
+		FitOff:              cfg.planning.fitOff, FitContext: cfg.planning.fitContext,
 		Budget: cfg.planning.calibrateBudget, TokenBudget: cfg.explicitTokenBudget(), Speculation: cfg.speculative,
 		VisionBytes: cfg.planning.vision.fixed, Version: calibrationVersion, BatchLayout: cfg.batchLayout,
 		GPUName: host.GPUName, GPUCores: host.GPUCores, OSVersion: host.OSVersion,

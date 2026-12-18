@@ -79,6 +79,12 @@ func (d *singleDecoder) withBatchResources(run func() error) error {
 func (d *singleDecoder) Ctx() int { return d.dec.Ctx() }
 func (d *singleDecoder) Close()   { d.dec.Release() }
 
+// SetFastCachedAttention configures a single-slot adapter before admission.
+func (d *singleDecoder) SetFastCachedAttention(enabled bool) {
+	d.clearPrompt()
+	d.dec.SetFastCachedAttention(enabled)
+}
+
 func (d *singleDecoder) NewSequence() gpudecode.BatchSequence {
 	if d.seq != nil {
 		return nil
