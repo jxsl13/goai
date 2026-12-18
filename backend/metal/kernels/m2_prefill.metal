@@ -802,8 +802,9 @@ kernel void mla_scores(device const float2 *queries [[buffer(0)]],
     }
 }
 
-// The score kernel writes only visible keys. Normalize each head row and
-// fill its masked suffix with zeros before the dense value projection.
+// Normalize visible keys and zero the masked suffix for the dense value
+// projection. Recomputing exp avoids writing intermediate probabilities.
+// Unroll independent loads while retaining each lane's summation order.
 kernel void shared_cache_softmax(device float *scores [[buffer(0)]],
     constant uint *p [[buffer(1)]], uint group [[threadgroup_position_in_grid]],
     ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
@@ -813,16 +814,17 @@ kernel void shared_cache_softmax(device float *scores [[buffer(0)]],
     uint end = sk - sq + row / heads + 1;
     device float *data = scores + ulong(row) * sk;
     float peak = -INFINITY;
+    #pragma clang loop unroll_count(8)
     for (uint j = lane; j < end; j += 32) peak = max(peak, data[j]);
     peak = simd_max(peak);
     float mass = 0.f;
-    for (uint j = lane; j < end; j += 32) {
-        float e = exp(data[j] - peak);
-        mass += e;
-        data[j] = e;
-    }
+    #pragma clang loop unroll_count(8)
+    for (uint j = lane; j < end; j += 32) mass += exp(data[j] - peak);
     float inv = 1.f / simd_sum(mass);
-    for (uint j = lane; j < sk; j += 32) data[j] = j < end ? data[j] * inv : 0.f;
+    uint j = lane;
+    #pragma clang loop unroll_count(8)
+    for (; j < end; j += 32) data[j] = exp(data[j] - peak) * inv;
+    for (; j < sk; j += 32) data[j] = 0.f;
 }
 
 // Decode reads each shared latent value row once for every query head. A group
