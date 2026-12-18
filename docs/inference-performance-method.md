@@ -163,6 +163,19 @@ Repeat the request without profiling to check any predicted gain.
 The [DeepSeek MLA and routed expert measurements](perf-notes-mla.md)
 show how the ranking changes with context length.
 
+### Replay routing before budgeting packed weights
+
+A fixed token count and top-k leave the number of active experts and the rows
+per expert undetermined. Save the ordered expert IDs from one trained block
+before its scratch is reused. Replay them beside a uniform control using
+the same activations and mapped weights. Check the actual IDs after routing,
+count distinct experts, and sum the rows after rounding each expert to the
+kernel tile. For a new weight format, measure packing time, resident bytes
+per layer, and complete decoder latency with as many layers packed as the
+device can afford. Qwen's 128-row experiment saved less than half as much
+layer time on the captured route as on the uniform control.
+[Trained expert replay](perf-notes-grouped-experts.md#replay-the-trained-expert-assignments-2320)
+
 ### Isolate an attention matrix product
 
 Replay the entire attention call with the same queries and KV bytes. Replace
