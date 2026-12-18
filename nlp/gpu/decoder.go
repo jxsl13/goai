@@ -1136,7 +1136,7 @@ func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block
 
 func (d *Decoder) recordMLAInputs(r recorder, b block, pos, rows int, rotate bool) error {
 	H, qkH, nope, rope := d.h, d.qkHead, d.qkNope, d.qkRope
-	qDim, compW := H*qkH, d.kvLoRA+rope
+	qDim := H * qkH
 	e := d.norm(r, d.dx.b, b.gAttn, b.bAttn, d.xn.b, rows) // input_layernorm → xn
 
 	if b.wq != nil {
@@ -1154,9 +1154,12 @@ func (d *Decoder) recordMLAInputs(r recorder, b block, pos, rows int, rotate boo
 		}
 	}
 
-	// KV: compressed = kv_a_proj(xn) → [kv_latent | k_pe]; RoPE the shared k_pe in place; norm the
-	// latent and expand kv = kv_b_proj(kv_a_layernorm(latent)).
-	e = firstErr(e, b.wkvA.record(r, d.xn.b, d.mlaComp.b, rows))
+	return firstErr(e, d.recordMLAKV(r, b, pos, rows, rotate))
+}
+
+func (d *Decoder) recordMLAKV(r recorder, b block, pos, rows int, rotate bool) error {
+	rope, compW := d.qkRope, d.kvLoRA+d.qkRope
+	e := b.wkvA.record(r, d.xn.b, d.mlaComp.b, rows)
 	if rotate {
 		e = firstErr(e, r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, d.kvLoRA, rows, compW, 1, rope, rope/2, pos, d.mlaPosDiv))
 	}
@@ -1171,6 +1174,41 @@ func (d *Decoder) recordMLAInputs(r recorder, b block, pos, rows int, rotate boo
 		r.RMSNorm(d.mlaLatent.b, b.gKvA, d.mlaLatent.b, rows, d.kvLoRA, d.eps),
 	)
 	return e
+}
+
+// A cache-only append stops after the last layer's KV projection. No
+// later layer consumes its queries, attention output or expert activations.
+func (d *Decoder) recordLatentCacheInputs(r recorder, b block, rows int) error {
+	if err := d.norm(r, d.dx.b, b.gAttn, b.bAttn, d.xn.b, rows); err != nil {
+		return err
+	}
+	return d.recordMLAKV(r, b, 0, rows, false)
+}
+
+// Rotate only this span's key suffix at its absolute positions. The latent
+// and rotary bands occupy disjoint columns of each compact cache row.
+func (d *Decoder) appendLatentCache(r recorder, dst buffer, offset, start, pos, rows int) error {
+	rank, rope, stride := d.kvLoRA, d.qkRope, d.kvDim
+	rotary := start*stride + rank
+	if err := firstErr(
+		recordBarrier(r),
+		r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, rotary, rows, stride, 1, rope, rope/2, pos, d.mlaPosDiv),
+		recordBarrier(r),
+	); err != nil {
+		return err
+	}
+	copyRows := r.Copy2D
+	if d.kvStorage == kvF16 {
+		mla, ok := r.(mlaLatentRecorder)
+		if !ok {
+			return missingRecorderFeature(d.ops.name, "compact MLA cache")
+		}
+		copyRows = mla.Copy2DF32ToF16
+	}
+	return firstErr(
+		copyRows(d.mlaLatent.b, start*rank, rank, dst, offset, stride, rows, rank),
+		copyRows(d.mlaComp.b, rotary, stride, dst, offset+rank, stride, rows, rope),
+	)
 }
 
 // recordMLAAttention records DeepSeek-V2 Multi-head Latent Attention for `rows` new tokens at
@@ -4655,6 +4693,13 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			continue
 		}
 		if d.mla { // DeepSeek-V2 MLA prefill: k new tokens at position pos
+			if cacheOnly && d.mlaCompact && index == len(d.blocks)-1 {
+				err := d.recordLatentCacheInputs(r, b, k)
+				if err == nil {
+					err = d.appendLatentCache(r, b.kC, pos*d.kvDim, 0, pos, k)
+				}
+				return finishCachePrefill(r, err)
+			}
 			e := d.recordMLAAttention(r, features.rectangular, b, pos, k)
 			if cacheOnly && index == len(d.blocks)-1 {
 				return finishCachePrefill(r, e)

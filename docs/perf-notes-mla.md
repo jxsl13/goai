@@ -517,3 +517,59 @@ run-to-run variation, especially at short lengths.
 All generated text matched the GoAI control. Both peer differences
 were present on the control. Repeating the [fixed-history check](perf-notes-grouped-experts.md#time-to-first-text)
 also matched all 544 finite float32 logit vectors byte for byte.
+
+## Final-layer cache-only prefill (#2320)
+
+At `47b3bb5ce`, a compact MLA cache append still projected queries
+and evaluated attention in the last layer. The batched path also
+ran the output and expert blocks even when no logits or hidden
+states were requested. The revised path stops after projecting KV,
+normalizing the latent and rotating the shared key suffix. It writes
+the two bands directly to contiguous runs of cache rows. It never
+needs to gather the previous prefix for that layer.
+
+### Cache and continuation checks
+
+Use the 19-core M2 Pro, Go 1.27.5 and DeepSeek-V2-Lite-Chat Q4_K_M.
+Replay the 6144-token library report in control, revised, revised,
+control order. For the single decoder take prefixes of 64, 512,
+609, 2048 and 6144 tokens, in chunks of at most 512, with F16 KV.
+Repeat the first three with F32 KV. Feed eight fixed tokens beginning
+at offset 100 after each prefix.
+
+For each of four slots take the same report starting at offset
+31 times the slot index. Append successive groups of 31, 1, 128 and
+512 prompt tokens per slot. After each group feed four decode steps
+using IDs 3, 5, 7 and 9 respectively for the four slots at each step.
+Repeat with contiguous and paged storage. All 96 continuation tensors
+(192 vocabulary rows) were finite and matched byte for byte in all
+four runs. The following times cover only the indicated cache append.
+
+| Input | Control seconds | Revised seconds |
+| --- | ---: | ---: |
+| Single F16, 6144 tokens | 11.013–11.023 | 10.823–10.832 |
+| Four contiguous slots, 512 each | 2.676–2.677 | 2.582–2.584 |
+| Four paged slots, 512 each | 2.683–2.685 | 2.585–2.586 |
+
+### HTTP prompt throughput
+
+Use the [grouped expert server comparison](perf-notes-grouped-experts.md#server-comparison-for-2320)
+with llama.cpp b13435, control, revised and the reverse order. Each
+cell gives median tokens/s and range over two processes. The last
+column compares both revised responses with both peer responses.
+
+| Model | Input | Control | Revised | llama.cpp | Peer match |
+| --- | ---: | ---: | ---: | ---: | --- |
+| DeepSeek | 64 | 298.9 (294.6–303.2) | 311.2 (309.7–312.8) | 346.1 (343.0–349.3) | yes |
+| DeepSeek | 512 | 731.9 (731.0–732.9) | 756.2 (755.4–757.0) | 821.9 (821.7–822.1) | no |
+| DeepSeek | 2048 | 697.8 (697.4–698.3) | 723.6 (723.0–724.2) | 793.8 (793.4–794.3) | yes |
+| DeepSeek | 6144 | 541.1 (540.8–541.4) | 561.7 (561.4–561.9) | 689.6 (689.6–689.6) | yes |
+| Qwen | 64 | 197.4 (197.1–197.6) | 195.7 (194.6–196.9) | 225.2 (224.2–226.1) | no |
+| Qwen | 512 | 559.6 (557.4–561.9) | 560.0 (559.1–560.8) | 571.4 (569.6–573.2) | yes |
+| Qwen | 2048 | 588.8 (584.6–593.0) | 593.2 (592.0–594.4) | 613.2 (612.8–613.6) | yes |
+| Qwen | 6144 | 561.0 (560.7–561.2) | 560.8 (560.6–560.9) | 584.8 (584.7–584.8) | yes |
+
+DeepSeek gained 3.3–4.1% across these lengths. The Qwen3.6 control
+does not use compact MLA. All greedy text and the 544 full vectors
+from the [fixed-history check](perf-notes-grouped-experts.md#time-to-first-text)
+matched the prior GoAI build. Both peer differences predated the change.

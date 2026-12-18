@@ -33,7 +33,7 @@ type pagedMLARecorder interface {
 
 // Keep projections, routing and expert products batched. Only the attention
 // operation depends on the individual sequence's positions and cache pages.
-func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32) error {
+func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cacheOnly bool) error {
 	d := b.model
 	mla, ok := r.(mlaLatentRecorder)
 	if !ok {
@@ -52,6 +52,23 @@ func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32) error
 		}
 	}
 	for index, layer := range d.blocks {
+		if cacheOnly && index == len(d.blocks)-1 {
+			if err := d.recordLatentCacheInputs(r, layer, rows); err != nil {
+				return err
+			}
+			for start := 0; start < rows; {
+				base, pos, end := mlaSpan(states, start)
+				for start < end {
+					slab, offset, next := b.latentRange(index, base, pos, pos+end-start)
+					if err := d.appendLatentCache(r, slab, offset, start, pos, next-pos); err != nil {
+						return err
+					}
+					start += next - pos
+					pos = next
+				}
+			}
+			return nil
+		}
 		if err := d.recordMLAInputs(r, layer, 0, rows, false); err != nil {
 			return err
 		}
@@ -73,12 +90,8 @@ func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32) error
 			}
 		} else {
 			for start := 0; start < rows; {
-				base, pos := states[2*start], states[2*start+1]
-				end := start + 1
-				for end < rows && states[2*end] == base && states[2*end+1] == pos+uint32(end-start) {
-					end++
-				}
-				if err := b.recordMLASpan(r, mla, index, int(base), int(pos), start, end-start); err != nil {
+				base, pos, end := mlaSpan(states, start)
+				if err := b.recordMLASpan(r, mla, index, base, pos, start, end-start); err != nil {
 					return err
 				}
 				start = end
@@ -95,6 +108,14 @@ func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32) error
 		}
 	}
 	return nil
+}
+
+func mlaSpan(states []uint32, start int) (base, pos, end int) {
+	base, pos, end = int(states[2*start]), int(states[2*start+1]), start+1
+	for end < len(states)/2 && int(states[2*end]) == base && int(states[2*end+1]) == pos+end-start {
+		end++
+	}
+	return
 }
 
 func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, index, base, pos, start, n int) error {
@@ -147,24 +168,7 @@ func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, i
 func (b *batchedMetalDecoder) copyLatentRows(r recorder, layer, base, start, end int, write bool) error {
 	d := b.model
 	for start < end {
-		slab, off, next := d.blocks[layer].kC, base+start*d.kvDim, end
-		if p := b.paged; p != nil {
-			page := start / metalKVPageTokens
-			pages := p.pages[base]
-			part := metalKVPageTokens * d.kvDim
-			slab, off = p.pageSpan(layer, pages[page], 0, part)
-			off += start % metalKVPageTokens * d.kvDim
-			addr := p.layout.shaderPage(pages[page])
-			for page+1 < metalKVPages(end) {
-				nextAddr := p.layout.shaderPage(pages[page+1])
-				if nextAddr != addr+1 || nextAddr>>metalKVPageBits != addr>>metalKVPageBits {
-					break
-				}
-				page++
-				addr = nextAddr
-			}
-			next = min(end, (page+1)*metalKVPageTokens)
-		}
+		slab, off, next := b.latentRange(layer, base, start, end)
 		src, dst := slab, b.latentWindow
 		from, to := off, start*d.kvDim
 		if write {
@@ -177,4 +181,28 @@ func (b *batchedMetalDecoder) copyLatentRows(r recorder, layer, base, start, end
 		start = next
 	}
 	return nil
+}
+
+// latentRange returns the longest physically contiguous part of [start,end).
+func (b *batchedMetalDecoder) latentRange(layer, base, start, end int) (buffer, int, int) {
+	d := b.model
+	slab, off, next := d.blocks[layer].kC, base+start*d.kvDim, end
+	if p := b.paged; p != nil {
+		page := start / metalKVPageTokens
+		pages := p.pages[base]
+		part := metalKVPageTokens * d.kvDim
+		slab, off = p.pageSpan(layer, pages[page], 0, part)
+		off += start % metalKVPageTokens * d.kvDim
+		addr := p.layout.shaderPage(pages[page])
+		for page+1 < metalKVPages(end) {
+			nextAddr := p.layout.shaderPage(pages[page+1])
+			if nextAddr != addr+1 || nextAddr>>metalKVPageBits != addr>>metalKVPageBits {
+				break
+			}
+			page++
+			addr = nextAddr
+		}
+		next = min(end, (page+1)*metalKVPageTokens)
+	}
+	return slab, off, next
 }
