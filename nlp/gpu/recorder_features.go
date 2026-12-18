@@ -51,6 +51,11 @@ type expertMixRecorder interface {
 	rowAxpyRecorder
 }
 
+type moeRowRecorder interface {
+	MoEAddSelected(x, logits, residual, selectionBias buffer, weights qweight, rows int, selected []int, topK int,
+		raw, sigmoid bool, scale float32) error
+}
+
 type sharedExpertRecorder interface {
 	SharedExpertAdd(input, gate, update, residual buffer, rows, width int) (bool, error)
 }

@@ -995,13 +995,19 @@ func (d *Decoder) recordLogits(r recorder, logits buffer, rows int) error {
 // survives attention since recordOProj writes dx, not xn) and adds onto the residual in parallel —
 // no second norm. Both leave dx += FFN(·).
 func (d *Decoder) recordFFNSublayer(r recorder, experts expertMixRecorder, b block, rows int) error {
+	return d.recordFFNRows(r, experts, b, rows, nil)
+}
+
+// selected lists the only rows needed after this block. An empty slice
+// means all rows. Keep dense products at their original batch size.
+func (d *Decoder) recordFFNRows(r recorder, experts expertMixRecorder, b block, rows int, selected []int) error {
 	if b.moeRouter != nil || b.hostMoE != nil {
 		// sparse MoE — per BLOCK (DeepSeek-V2 mixes dense and MoE layers): pre-norm, then route →
 		// per-expert SwiGLU → weighted combine (+ optional shared expert).
 		if e := d.norm(r, d.dx.b, b.gFFN, b.bFFN, d.xn2.b, rows); e != nil {
 			return e
 		}
-		return d.recordMoE(r, experts, b, d.xn2.b, rows)
+		return d.recordMoE(r, experts, b, d.xn2.b, rows, selected)
 	}
 	if d.postNorm {
 		return d.recordFFN(r, b, d.dx.b, rows) // post-norm: FFN reads the raw residual; recordDownProj norms its output
@@ -1024,8 +1030,8 @@ func (d *Decoder) recordFFNSublayer(r recorder, experts expertMixRecorder, b blo
 // recordMoE computes router logits from the normalized input and adds the
 // weighted expert outputs to the residual. Resident expert banks use indexed
 // routing. Individual expert weights use the recorder's per-expert dispatch.
-func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int) error {
-	if err := d.recordRoutedMoE(r, experts, b, in, rows); err != nil {
+func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int, selected []int) error {
+	if err := d.recordRoutedMoE(r, experts, b, in, rows, selected); err != nil {
 		return err
 	}
 	if b.moeShared.wG == nil {
@@ -1064,7 +1070,7 @@ func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in b
 	)
 }
 
-func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int) error {
+func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int, selected []int) error {
 	if b.hostMoE != nil {
 		return d.recordHostExperts(r, b.hostMoE, in, rows)
 	}
@@ -1096,6 +1102,12 @@ func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block
 			}
 			return native.MoEAddBiasedMXFP4(in, d.moeGate.b, d.dx.b,
 				b.expertBias[0], b.expertBias[1], b.expertBias[2], b.moeBank, rows, d.topK, d.routedScale)
+		}
+		if len(selected) > 0 && len(selected) < rows {
+			if partial, ok := r.(moeRowRecorder); ok {
+				return partial.MoEAddSelected(in, d.moeGate.b, d.dx.b, b.moeSelectionBias, b.moeBank,
+					rows, selected, d.topK, d.moeRaw, d.moeSigmoid, d.routedScale)
+			}
 		}
 		native, ok := r.(gpudecode.MoERecorder)
 		if !ok {
@@ -4692,6 +4704,10 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			}
 			continue
 		}
+		var selected []int
+		if lastOnly && capture == nil && index == len(d.blocks)-1 && b.moeBank != nil && k > 1 {
+			selected = []int{k - 1}
+		}
 		if d.mla { // DeepSeek-V2 MLA prefill: k new tokens at position pos
 			if cacheOnly && d.mlaCompact && index == len(d.blocks)-1 {
 				err := d.recordLatentCacheInputs(r, b, k)
@@ -4704,7 +4720,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			if cacheOnly && index == len(d.blocks)-1 {
 				return finishCachePrefill(r, e)
 			}
-			if e := firstErr(e, d.recordFFNSublayer(r, features.experts, b, k)); e != nil {
+			if e := firstErr(e, d.recordFFNRows(r, features.experts, b, k, selected)); e != nil {
 				r.Free()
 				return e
 			}
@@ -4823,7 +4839,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		}
 		e = firstErr(e,
 			d.recordOProj(r, b, rows), // dx += attn·Wo (+ optional o-bias)
-			d.recordFFNSublayer(r, features.experts, b, rows),
+			d.recordFFNRows(r, features.experts, b, rows, selected),
 		)
 		if e != nil {
 			r.Free()

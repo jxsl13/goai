@@ -506,6 +506,13 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 	if !slices.Equal(got, want) {
 		t.Fatal("mapped and uploaded experts produced different logits")
 	}
+	last, err := mapped.StepNLast(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(last, got[len(got)-len(last):]) {
+		t.Fatal("selected expert logits differ from the final full-prefill row")
+	}
 	if arch != "llama" || downType == gguf.Q3_K {
 		if mapped.kvStorage != kvF16 || (arch == "qwen3moe" && (mapped.qDim != 512 || mapped.dk != 128)) {
 			t.Fatalf("%s Metal geometry: query width %d, head width %d, cache %d", arch, mapped.qDim, mapped.dk, mapped.kvStorage)
