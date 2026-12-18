@@ -249,6 +249,14 @@ Compare complete output and response time in both cases.
    particular shape against a higher-precision reference before selecting it.
    [Unsloth Zoo shape qualification](https://github.com/unslothai/unsloth-zoo/blob/288f496917eb2d1644ae372493bb4fcb58166641/unsloth_zoo/mlx/inference.py#L11239-L11275)
 
+6. In a cross-runtime attention comparison record both **cache storage**
+   and **matrix operand precision**. Confirm them from device placement,
+   allocations and the executed graph. Compare full vocabulary rows with
+   each cache type, and include the default cache as a separate control.
+   An unchanged row hash across two storage types can explain a peer's
+   numerical agreement even when conversion changes its runtime.
+   [DeepSeek reconstructed-cache measurements](perf-notes-mla.md#matrix-unit-prefill-for-the-reconstructed-cache)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

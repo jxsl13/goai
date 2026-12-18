@@ -363,3 +363,39 @@ bit. At 127 rows the gate/up and down stages together still took about
 387 ms. Timings on unchanged grouped shapes varied by more than the
 apparent request improvement. Both experiments retain the existing
 dispatch policy on main.
+
+## Paired Q4_K unpack and fused gate/up at 512 rows (#2320)
+
+On the 19-core M2 Pro at `c0ee78efe`, two experiments reused the real
+layer-one expert weights from DeepSeek-V2-Lite-Chat Q4_K_M and
+Qwen3.6-35B-A3B UD-Q4_K_M. The first unpacked two adjacent 32-channel
+Q4_K subblocks together (K64), halving threadgroup barriers. The second
+fused the two K32 gate/up products and shared the activation fragment.
+Both used 16 KiB of threadgroup storage versus 8 KiB for one original
+projection. Earlier trials covered lane layouts, K32 double buffering
+and row-tile choices. [PR #2339](https://github.com/jxsl13/goai/pull/2339)
+[PR #2342](https://github.com/jxsl13/goai/pull/2342)
+
+At 512 rows, fusion removes a logical gate write and read of 34.6 MB
+for DeepSeek and 16.8 MB for Qwen. At 185 GB/s the minimum time to
+transfer those bytes would be 0.19 and 0.09 ms. With gate/up at 60% of
+projection time, it would need at least a 1.18× speedup to raise total
+projection throughput by 10%, before routing and combination.
+
+| Complete routed expert layer, 512 rows | Separate K32 (ms) | Paired K64 (ms) | Separate K32 repeat (ms) | Fused K32 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| DeepSeek | 14.062 | 15.686 | 14.071 | 16.484 |
+| Qwen | 10.310 | 11.795 | 10.299 | 12.394 |
+
+Each cell is the median of four GPU timing blocks, each averaging four
+synchronized `MoEAdd` calls with the residual reset outside the timer.
+Each experiment interleaved original and experimental pipelines in one
+process (A, B, B, A, B, A, A, B) with PCG seed `(2320, 1)` for inputs
+and router scores. The recorder counted two K64 dispatches or one fused
+dispatch at 128, 256 and 512 rows on each model, and zero at the
+16-row indexed control. Each experiment matched all 3,735,552 float32
+output elements bit for bit. Both implementations slowed every grouped
+shape. A separate 512-row profile measured gate/up increasing from
+9.66 to 12.05 ms on DeepSeek and 6.23 to 8.28 ms on Qwen. The down
+projection changed by less than 0.02 ms on either model. Both trials
+ended at the routed-layer benchmark.

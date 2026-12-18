@@ -470,6 +470,84 @@ this workload. This comparison varies precision, cache layout, projections
 and attention kernels together. A future design that reconstructs just the
 active tile inside attention would need its own benchmark.
 
+### Matrix-unit prefill for the reconstructed cache
+
+The reconstructed float32 API uses a 192-feature query and key and a
+128-feature value per head. Its previous rectangular kernel processed
+each query head independently using vector dot products. The M2 Pro
+matrix-unit kernel now carries separate key and value widths through a tile. It uses
+float32 fragments for both products and accumulates the softmax and
+weighted values while the tile is on chip. Each query head addresses its
+own key and value in the interleaved cache. It selects this path with
+at least 32 new tokens and 256 visible keys. In a short-prompt control,
+repeated 64-token calls took 0.172–0.173 s originally and 0.168–0.169 s
+with tiling. A first tiled call at 63 tokens took 0.284 s, then 0.167 s.
+Short fresh prompts retain the previous dispatch.
+
+The following times are seconds from the first prompt chunk to the last
+vocabulary row, including a synchronous read after each 512-row chunk.
+Use the report IDs, one sequence, a 6,208-token context, and one 512-row
+warmup in each fresh process. For GoAI compare the revision
+`c0ee78efe` with the revised implementation in reversed process order.
+The compact column is a separate control. Run llama.cpp b13435 with
+all 28 layers on Metal, flash attention and the same batch size. It
+rounded its KV capacity to 6,400. The peer columns give approximate
+times from two reversed-order runs.
+
+| Fresh prompt | Previous F32 | Tiled F32 | Compact F16 | llama.cpp F32 KV | llama.cpp F16 KV |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 0.765–0.766 | 0.596–0.618 | 0.626 | 0.629 | 0.605 |
+| 2,048 | 5.337–5.338 | 2.550–2.551 | 2.801 | 2.836 | 2.576 |
+| 6,144 | 34.606–34.622 | 9.287–9.291 | 11.009 | 11.093 | 8.931 |
+
+The 6,144-token speedup over the previous F32 implementation was 3.73×.
+Reported Metal allocations after model construction were 13.68 GB with
+reconstructed KV and 10.63 GB with compact KV. The public library selects
+the reconstructed decoder with `gpu.WithFullMetalGGUFKV()`. The default
+server uses the compact layout. At this llama.cpp revision F32 and F16
+KV storage both feed F16 operands to flash attention. The peer produced
+identical complete vocabulary rows with both cache types.
+[llama.cpp attention graph](https://github.com/ggml-org/llama.cpp/blob/b13435/src/llama-graph.cpp#L3294-L3301)
+
+Across report and code histories of 9–2,047 tokens, all 272
+teacher-forced rows passed the baseline distribution gates and selected
+the same top token. Minimum cosine was 0.99647 and maximum TV was
+0.03970. For the 512-, 2,048- and 6,144-token report prompts and four
+continuation steps, the peer agreed on all 15 top tokens. Adding the
+64-token report gave five more matching top tokens. The final row of
+the 512-token prompt fell below the 0.995 cosine threshold for both
+the previous F32 decoder (0.99409) and the tiled decoder (0.99422).
+TV on the 512-token row was 0.00114 and 0.00197, respectively. All
+other peer rows passed both thresholds. At 64, 512, 2,048 and 6,144
+tokens the previous and tiled decoders generated identical 16-token
+greedy continuations. The peer's text matched at three lengths and
+diverged at 512, including on the previous GoAI build.
+
+Run the full-model benchmark with the trained checkpoint in
+`GOAI_BENCH_DEEPSEEK_GGUF`.
+
+```sh
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalReconstructedPrefill$' -benchtime=2x
+go test ./backend/metal -run '^TestMetalReconstructedCausalPrefill$' -count=1 -v
+```
+
+For compact MLA, a separate same-binary experiment packed queries,
+probabilities, or both as F16 MPS inputs, retaining F16 KV and float32
+outputs. At 512 queries and 6,144 keys the complete attention call took
+23.13 ms with the original inputs and 23.00 ms with both packed. The
+best improvement at 2,048 keys was 1.7%. All 4,194,304 output values per
+shape were finite. The largest absolute change with both packed at
+6,144 keys was 0.000011. The compact path retains its existing precision.
+
+A second control varied the compact decoder's physical prompt chunk size.
+At 2,048 prompt tokens the median times for 512-, 1,024- and 2,048-row
+chunks were 2.815, 2.647 and 2.588 s. At 6,144 prompt tokens they were
+11.019, 10.549 and 10.386 s. Profiled calls used one command buffer at
+each width. All ten checked top tokens matched the 512-row baseline, with
+maximum TV 0.00325. The wider scratch increased reported allocation by
+414 MB. The ordinary paged Metal server caps these batches at 512 physical
+rows. A serving comparison must verify the physical batch size.
+
 ### Short final batches
 
 The scheduler reserves one history token for sampling. With 16,416

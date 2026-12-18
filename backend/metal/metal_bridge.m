@@ -8044,11 +8044,14 @@ static void bind_paged_addresses(id<MTLComputeCommandEncoder> enc, const struct 
 
 static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, void *oh,
                                        int sq, int sk, int heads, int kvHeads, int causal, float scale,
-                                       bool ordered, bool halfKV, int dk, uint32_t quantizedValues, uint16_t cachedGroup, NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset,
+                                       bool ordered, bool halfKV, int dk, int dv, uint32_t quantizedValues, uint16_t cachedGroup, NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset,
                                        int queryStride, const struct PagedFlashKV *paged, int radius) {
     // The extra specialization is exclusive to non-causal F32 vision.
     if (dk == 72 && (paged || halfKV || quantizedValues || cachedGroup || radius || causal)) return NO;
-    int config = dk == 72 ? 4 : compact_kv_config(dk);
+    // The reconstructed DeepSeek cache stores 192 key and 128 value features per head.
+    bool rectangular = dk == 192 && dv == 128;
+    if (dk != dv && !rectangular) return NO;
+    int config = rectangular ? 5 : dk == 72 ? 4 : compact_kv_config(dk);
     if (!m2Sources[M2Flash] || sq < (paged ? 16 : 32) || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
     // Six to nine 64-row tiles across three query heads leave an
     // imbalanced final wave on M2 Pro. Split both axes in this range.
@@ -8091,8 +8094,8 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     bool banded = radius > 0;
     unsigned cacheKind = banded ? 4 : paged ? (q8KV ? 5 : 3) : (q8KV ? 2 : (unsigned)halfKV);
     unsigned groupConfig = cachedGroup ? 1 + __builtin_ctz(cachedGroup) : 0;
-    static dispatch_once_t init[2][2][2][6][5][4], mergeInit[5];
-    static id<MTLComputePipelineState> pipelines[2][2][2][6][5][4], merges[5];
+    static dispatch_once_t init[2][2][2][6][6][4], mergeInit[6];
+    static id<MTLComputePipelineState> pipelines[2][2][2][6][6][4], merges[6];
     dispatch_once(&init[large][aligned][ordered][cacheKind][config][groupConfig], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
@@ -8136,7 +8139,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         shape = {sq, sk, heads, kvHeads, parts, causal, scale, quantizedValues, queryStride, radius};
     if (parts > 1) recorder_memory_barrier(rec);
     NSString *label = paged ? (q8KV ? @"mha.paged.q8.flash_mm" : @"mha.paged.f16.flash_mm") : cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
-        (dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
+        (rectangular ? @"mha.rect.flash_mm" : dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:qOffset atIndex:0];
@@ -8173,10 +8176,10 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
         int group = heads / kvHeads;
         uint16_t reuse = group % 4 == 0 ? 4 : group % 2 == 0 ? 2 : 1;
         if (encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
-                                       scale, ordered, halfKV, dk, quantizedValues, reuse, qOffset, kvOffset, outOffset, heads*dk, NULL, 0)) return YES;
+                                       scale, ordered, halfKV, dk, dk, quantizedValues, reuse, qOffset, kvOffset, outOffset, heads*dk, NULL, 0)) return YES;
     }
     return encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
-                                      scale, ordered, halfKV, dk, quantizedValues, 0, qOffset, kvOffset, outOffset, heads*dk, NULL, 0);
+                                      scale, ordered, halfKV, dk, dk, quantizedValues, 0, qOffset, kvOffset, outOffset, heads*dk, NULL, 0);
 }
 
 // A full SigLIP tower is too expensive for the scalar attention
@@ -12637,13 +12640,21 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
 
 int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void *workspace,
     int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int fastCached, int barrierBefore) {
+    // Short fresh prompts save little on matrix units and can pay a first-use pipeline cost.
+    if (gDeviceIsM2Pro && gFlashMMEnabled && !symmetric && causal && !window && !halfKV &&
+        dqk == 192 && dv == 128 && heads == 16 && kvHeads == 16 && valueStride == kvHeads * dv && sq >= 32 && sk >= 256) {
+        if (barrierBefore) recorder_memory_barrier(rec);
+        barrierBefore = 0;
+        if (encode_m2_flash_mm_variant(rec, q, k, v, out, sq, sk, heads, kvHeads, causal,
+            scale, false, false, dqk, dv, 0, 0, 0, 0, 0, heads*dqk, NULL, 0)) return 0;
+    }
     if (symmetric && !halfKV && dqk == dv && sq == sk && valueStride == kvHeads * dv && gFlashMMEnabled) {
         if (barrierBefore) recorder_memory_barrier(rec);
         barrierBefore = 0;
         // A 64-key tile fits 256-wide heads by staging K/V in half precision.
         uint16_t group = dqk == 256 && sq >= 64 ? 1 : 0;
         if (encode_m2_flash_mm_variant(rec, q, k, v, out, sq, sk, heads, kvHeads, 0,
-            scale, false, false, dqk, 0, group, 0, 0, 0, heads*dqk, NULL, window)) return 0;
+            scale, false, false, dqk, dv, 0, group, 0, 0, 0, heads*dqk, NULL, window)) return 0;
     }
     if (ensure_mha_decode() != 0 || !gMHARect[halfKV] || gMHARect[halfKV].threadExecutionWidth != 32) return -5;
     int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window, valueStride, symmetric};
@@ -13140,10 +13151,10 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
                 // offset only selects the Q8 loader.
                 uint32_t quantized = q8 ? 1 : 0;
                 BOOL tiled = encode_m2_flash_mm_variant(rec, q, k, v, out, queries, keys, heads, kvHeads, 1,
-                    scale, false, true, dk, quantized, reuse, qOffset, cacheOffset, outOffset, qStride, paged, 0);
+                    scale, false, true, dk, dk, quantized, reuse, qOffset, cacheOffset, outOffset, qStride, paged, 0);
                 if (!tiled && reuse)
                     tiled = encode_m2_flash_mm_variant(rec, q, k, v, out, queries, keys, heads, kvHeads, 1,
-                        scale, false, true, dk, quantized, 0, qOffset, cacheOffset, outOffset, qStride, paged, 0);
+                        scale, false, true, dk, dk, quantized, 0, qOffset, cacheOffset, outOffset, qStride, paged, 0);
                 if (tiled) {
                     if (first > compactStart)
                         encode_half_batch_compact(rec, compact, q, k, v, out, paged, states, stateBuffer, compactStart,
