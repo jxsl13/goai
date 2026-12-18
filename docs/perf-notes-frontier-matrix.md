@@ -1,0 +1,70 @@
+# Paired Metal serving measurements on the M2 Pro
+
+On 18 December 2026 the [paired probe](inference-performance-method.md#repeat-the-paired-metal-comparison)
+ran on a 19-core GPU with 32 GiB unified memory. Each process served
+one or four slots of 6656 tokens. The 120 measured requests all reported
+zero cached tokens and returned 128 text chunks each. The two samples
+per engine show the direction of a gap. Small differences need more runs.
+
+## Where to optimize
+
+1. **DeepSeek long-prompt prefill** has the largest end-to-end gap.
+   At four streams GoAI generated 9.08 tokens/s overall versus 10.54.
+   The high decode ratio includes differences in when each server
+   starts decoding while other requests are still in prefill. Use the
+   aggregate column for capacity planning.
+2. **Qwen3.6 prefill** also trails. At one stream and 6400 input tokens
+   GoAI processed 559 prompt tokens/s versus 587. Faster decode narrowed
+   the end-to-end gap to 2.3%.
+3. **Dense Qwen3.8** led on aggregate throughput in all four cases.
+   At four streams and 6400 input tokens its median time to first text
+   still trailed. Check scheduling before tuning a matrix kernel.
+
+The short four-stream Qwen prompts produced different text across GoAI
+repeats for three of four MoE requests and one of four dense requests.
+All long-prompt outputs matched across both engines and repeats. Use
+fixed histories and compare full logits for kernel correctness.
+
+## Paired ratios
+
+GoAI / llama.cpp on Apple M2 Pro with 128 output tokens.
+
+- GoAI `gollama 205d0b49e5605199438508c0a9610b59a3125ff9 (go1.27.5)`
+- llama.cpp `version: 1.2.0-dev (build 13435, commit 0c93da0d7)`
+
+| Model | Input | Streams | Prefill | Decode | Aggregate | GoAI repeat | Peer repeat | Cross-engine |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| DeepSeek-V2-Lite-Chat.Q4_K_M.gguf | 600 | 1 | 0.887× | 1.018× | 0.974× | 1/1 | 1/1 | 2/2 |
+| DeepSeek-V2-Lite-Chat.Q4_K_M.gguf | 6400 | 1 | 0.790× | 1.383× | 0.879× | 1/1 | 1/1 | 2/2 |
+| DeepSeek-V2-Lite-Chat.Q4_K_M.gguf | 600 | 4 | 0.766× | 1.328× | 1.081× | 4/4 | 4/4 | 8/8 |
+| DeepSeek-V2-Lite-Chat.Q4_K_M.gguf | 6400 | 4 | 0.512× | 3.286× | 0.862× | 4/4 | 4/4 | 8/8 |
+| Qwen3.6-35B-A3B-UD-Q4_K_M.gguf | 600 | 1 | 0.823× | 1.181× | 1.056× | 1/1 | 1/1 | 0/2 |
+| Qwen3.6-35B-A3B-UD-Q4_K_M.gguf | 6400 | 1 | 0.953× | 1.065× | 0.977× | 1/1 | 1/1 | 2/2 |
+| Qwen3.6-35B-A3B-UD-Q4_K_M.gguf | 600 | 4 | 0.899× | 1.187× | 1.000× | 1/4 | 4/4 | 1/8 |
+| Qwen3.6-35B-A3B-UD-Q4_K_M.gguf | 6400 | 4 | 0.746× | 1.904× | 0.980× | 4/4 | 4/4 | 8/8 |
+| Qwen3.8-27B-Q4_K_M.gguf | 600 | 1 | 1.025× | 1.050× | 1.042× | 1/1 | 1/1 | 2/2 |
+| Qwen3.8-27B-Q4_K_M.gguf | 6400 | 1 | 1.057× | 1.021× | 1.050× | 1/1 | 1/1 | 2/2 |
+| Qwen3.8-27B-Q4_K_M.gguf | 600 | 4 | 1.117× | 1.116× | 1.097× | 3/4 | 4/4 | 3/8 |
+| Qwen3.8-27B-Q4_K_M.gguf | 6400 | 4 | 0.814× | 2.538× | 1.069× | 4/4 | 4/4 | 8/8 |
+
+Aggregate includes queueing and prefill. Each rate averages the two paired ratios.
+The last three columns count exact output text matches for identical prompt IDs.
+
+## Checkpoint SHA-256
+
+| Model | SHA-256 |
+|---|---|
+| DeepSeek-V2-Lite-Chat | `5d33e5f045c7a03351c319aafc8afdad94b69d07bb68f36dc9bb5af340b343a4` |
+| Qwen3.6-35B-A3B | `ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61` |
+| Qwen3.8-27B | `53c76c79094c8f908c185c12a7b341454be014f18bf43f140c4589890657c8cb` |
+
+## Direct expert stores
+
+A separate experiment replaced the shared output tile and two barriers
+in the grouped expert kernel with two direct float stores per lane.
+The full-tile fast path stayed unchanged. Run
+`BenchmarkMetalExpertPrefill` for 32 iterations twice per process in
+baseline, candidate, candidate, baseline order with fixed synthetic routing.
+At 512 rows median layer time went from 11.648 to 11.666 ms on Qwen3.6
+and from 15.404 to 15.406 ms on DeepSeek. At 128 rows both slowed by
+more than 2%. The candidate was discarded.
