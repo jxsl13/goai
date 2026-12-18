@@ -434,6 +434,51 @@ func deepSeekPrefillFixtures(b *testing.B) (*gguf.RawFileHandle, map[int][]int) 
 	return raw, prompts
 }
 
+// BenchmarkDeepSeekMetalPausedStream times a fresh request while another
+// client leaves its output unread. Both sequences share one paged decoder.
+func BenchmarkDeepSeekMetalPausedStream(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	model, err := NewBatchedMetalFromGGUF(raw, 2, 2056, WithMetalKVPoolTokens(2*2056))
+	if err != nil {
+		b.Fatal(err)
+	}
+	scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{
+		TokenBudget: 512, PrefillBatch: 512, PrefillChunk: 32, Speculative: SpeculativeOff,
+	})
+	if err != nil {
+		model.Close()
+		b.Fatal(err)
+	}
+	defer scheduler.Close()
+	paused, err := scheduler.Submit(b.Context(), BatchRequest{Prompt: prompts[64], MaxNew: 8, DisableSpeculation: true})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := paused.Next(b.Context()); err != nil {
+		b.Fatal(err)
+	}
+	firstToken := func(b *testing.B, n int) {
+		stream, err := scheduler.Submit(b.Context(), BatchRequest{Prompt: prompts[n], MaxNew: 1})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := stream.Next(b.Context()); err != nil {
+			b.Fatal(err)
+		}
+	}
+	firstToken(b, 512)
+	if len(paused.tokens) != cap(paused.tokens) {
+		b.Fatal("paused stream did not fill its output buffer")
+	}
+	for _, rows := range []int{512, 2048} {
+		b.Run(fmt.Sprint(rows), func(b *testing.B) {
+			for b.Loop() {
+				firstToken(b, rows)
+			}
+		})
+	}
+}
+
 // BenchmarkDeepSeekMetalReconstructedPrefill measures a fresh prompt through
 // the final vocabulary logits with the public float32 reconstructed cache.
 func BenchmarkDeepSeekMetalReconstructedPrefill(b *testing.B) {

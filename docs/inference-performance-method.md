@@ -68,6 +68,23 @@ tokens. The last three columns count exact output text matches by prompt
 within each engine and across both adjacent pairs.
 See the [M2 Pro results](perf-notes-frontier-matrix.md) for all three model families.
 
+### Distinguish runnable streams from occupied slots
+
+Record times to first text for each client, token intervals after first
+text, and time until every client finishes. Trace the prompt and decode
+rows actually executed in each iteration. A median time to first text
+can move substantially when the scheduler changes which request finishes
+first. Compare it with the elapsed time for the complete batch.
+[Sarathi-Serve scheduling experiments](https://www.usenix.org/conference/osdi24/presentation/agrawal)
+
+Repeat with a second client's output buffer full, then resume that client.
+Check its continuation logits and compare the other request against a
+standalone run. For an HTTP reproduction, hold the response writer on a
+streamed text chunk and confirm that the scheduler's output buffer fills
+before timing the other request. This isolates server backpressure from
+buffering inside the client or TCP stack.
+[DeepSeek scheduler measurements](perf-notes-frontier-matrix.md#prefill-while-another-stream-is-paused)
+
 ## Count the work and find where it jumps
 
 Follow one call from the public entry point to the selected implementation.
