@@ -398,9 +398,8 @@ func TestDeepSeekLatentWindowReuse(t *testing.T) {
 	}
 }
 
-// BenchmarkDeepSeekMetalLongPrefill times a prompt append to a populated
-// compact cache. Prefix construction and warmup stay outside each timed call.
-func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
+func deepSeekPrefillFixtures(b *testing.B) (*gguf.RawFileHandle, map[int][]int) {
+	b.Helper()
 	path := os.Getenv("GOAI_BENCH_DEEPSEEK_GGUF")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		b.Skip("requires M2 Pro and GOAI_BENCH_DEEPSEEK_GGUF")
@@ -409,7 +408,7 @@ func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer raw.Close()
+	b.Cleanup(func() { raw.Close() })
 	tokenizer, err := nlp.BPEFromGGUF(raw.Metadata)
 	if err != nil {
 		b.Fatal(err)
@@ -424,10 +423,53 @@ func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
 	}
 	report := append([]int{int(bos)}, tokenizer.Encode(text.String())...)
 	request := tokenizer.Encode("\nWrite an original essay of at least 900 words comparing the options discussed in this report. Provide concrete examples.\n")
-	if len(report) < 6144 || len(request) >= 6144 {
+	if len(report) < 6144 || len(request) >= 64 {
 		b.Fatal("unexpected report length")
 	}
-	report = append(report[:6144-len(request)], request...)
+	prompts := make(map[int][]int)
+	for _, n := range []int{64, 512, 2048, 6144} {
+		prompts[n] = append(slices.Clone(report[:n-len(request)]), request...)
+	}
+	return raw, prompts
+}
+
+// BenchmarkDeepSeekMetalReconstructedPrefill measures a fresh prompt through
+// the final vocabulary logits with the public float32 reconstructed cache.
+func BenchmarkDeepSeekMetalReconstructedPrefill(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	d, err := NewMetalFromGGUF(raw, 6208, WithFullMetalGGUFKV())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	out := make([]float32, d.Vocab())
+	if err := d.StepNLastInto(prompts[512], 0, out); err != nil {
+		b.Fatal(err)
+	}
+	for _, n := range []int{64, 512, 2048, 6144} {
+		b.Run(fmt.Sprintf("rows%d", n), func(b *testing.B) {
+			for b.Loop() {
+				for pos := 0; pos < n; pos += 512 {
+					if err := d.StepNLastInto(prompts[n][pos:min(pos+512, n)], pos, out); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+			b.ReportMetric(float64(n)*float64(b.N)/b.Elapsed().Seconds(), "tokens/s")
+			for _, value := range out {
+				if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+					b.Fatal("nonfinite prompt logits")
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkDeepSeekMetalLongPrefill times a prompt append to a populated
+// compact cache. Prefix construction and warmup stay outside each timed call.
+func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	report := prompts[6144]
 	ids := make([]int, 49152+128)
 	for i := range ids {
 		ids[i] = report[i%len(report)]

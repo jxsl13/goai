@@ -89,6 +89,77 @@ func TestMetalRectangularAttention(t *testing.T) {
 	}
 }
 
+// DeepSeek's reconstructed cache gives every head a 192-feature key and
+// a 128-feature value. Exercise causal masks, output strides and partial tiles.
+func TestMetalReconstructedCausalPrefill(t *testing.T) {
+	skipNoGPU(t)
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires the M2 Pro rectangular prefill specialization")
+	}
+	t.Cleanup(func() { metal.SetFlashMM(true) })
+	const heads, keyDim, valueDim = 16, 192, 128
+	const scale = 1.0 / 24
+	for _, shape := range [][2]int{{31, 512}, {32, 255}, {32, 256}, {64, 256}, {65, 259}, {129, 1024}} {
+		rows, keys := shape[0], shape[1]
+		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {
+			q := profileBuffer(t, bench.RandF32(tensor.Shape{rows, heads * keyDim}, 7).Storage().F32())
+			k := profileBuffer(t, bench.RandF32(tensor.Shape{keys, heads * keyDim}, 13).Storage().F32())
+			v := profileBuffer(t, bench.RandF32(tensor.Shape{keys, heads * valueDim}, 29).Storage().F32())
+			const guard = -1234567
+			want := make([]float32, rows*heads*valueDim+1)
+			want[len(want)-1] = guard
+			got := slices.Clone(want)
+			for _, fast := range []bool{false, true} {
+				metal.SetFlashMM(fast)
+				output := want
+				if fast {
+					output = got
+				}
+				dst := profileBuffer(t, output)
+				var r *metal.Recorder
+				var err error
+				profile := fast && metal.RecorderProfilingAvailable()
+				if profile {
+					r, err = metal.NewProfilingRecorder(8)
+				} else {
+					r, err = metal.NewRecorder()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Free()
+				if err := r.MHARect(q, k, v, dst, rows, keys, heads, heads, keyDim, valueDim, 1, 0, scale); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				if profile {
+					trace, err := r.Profile()
+					if err != nil {
+						t.Fatal(err)
+					}
+					used := slices.ContainsFunc(trace.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "mha.rect.flash_mm" })
+					if used != (rows >= 32 && keys >= 256) {
+						t.Fatalf("unexpected rectangular prefill dispatch for %d rows: %v", rows, trace.Events)
+					}
+				}
+				if err := dst.DownloadF32(output); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got[len(got)-1] != guard {
+				t.Fatal("rectangular prefill overwrote output guard")
+			}
+			for i, x := range got[:len(got)-1] {
+				if !(math.Abs(float64(x-want[i])) <= 2e-5) {
+					t.Fatalf("value %d: got %g, want %g", i, x, want[i])
+				}
+			}
+		})
+	}
+}
+
 type latentAttention interface {
 	AttendMLALatents(q, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32) error
 }
