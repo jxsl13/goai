@@ -914,6 +914,9 @@ func (b *batchedMetalDecoder) recordSlotCopy(r recorder, source, target, length 
 			if err := r.Blit(layer.kC, src, layer.kC, dst, n); err != nil {
 				return err
 			}
+			if d.mlaCompact {
+				continue
+			}
 			if err := r.Blit(layer.vC, src, layer.vC, dst, n); err != nil {
 				return err
 			}

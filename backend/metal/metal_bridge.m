@@ -5900,11 +5900,16 @@ static NSString *const kMLACacheSource =
      "\n"
      "// Project the non-positional query into the latent space and write one shared\n"
      "// cache row. The key weights are [heads, nope, rank], contiguous across lanes.\n"
+     "constant bool mlaPaged [[function_constant(1)]];\n"
+     "struct MLASlab { device uchar *rows; };\n"
      "kernel void prepare_mla_latents(device const float *q [[buffer(0)]],\n"
      "    device const float *compressed [[buffer(1)]], device const float *latent [[buffer(2)]],\n"
      "    device const float *keyWeights [[buffer(3)]], device const float *inv [[buffer(4)]],\n"
      "    device float *queries [[buffer(5)]], device uchar *cache [[buffer(6)]],\n"
      "    constant uint *p [[buffer(7)]], constant float &posDiv [[buffer(8)]],\n"
+     "    device const MLASlab *slabs [[buffer(9), function_constant(mlaPaged)]],\n"
+     "    device const uint *table [[buffer(10), function_constant(mlaPaged)]],\n"
+     "    constant uint2 *states [[buffer(11), function_constant(mlaPaged)]],\n"
      "    uint3 id [[thread_position_in_grid]]) {\n"
      "    uint heads=p[0], nope=p[1], rope=p[2], rank=p[3], pos=p[4];\n"
      "    uint component=id.x, head=id.y, row=id.z;\n"
@@ -5912,7 +5917,14 @@ static NSString *const kMLACacheSource =
      "    ulong qHead=ulong(row)*heads+head;\n"
      "    device const float *source=q+qHead*(nope+rope);\n"
      "    device float *dest=queries+qHead*stride;\n"
-     "    ulong entry=(ulong(pos)+row)*stride;\n"
+     "    uint position=pos+row;\n"
+     "    ulong entry=ulong(position)*stride;\n"
+     "    if (mlaPaged) {\n"
+     "        position=states[row].y;\n"
+     "        uint page=table[states[row].x*p[6]+position/32];\n"
+     "        cache=slabs[page >> 16].rows;\n"
+     "        entry=ulong((page & 0xffffu)*32+position%32)*stride;\n"
+     "    }\n"
      "    if (component<rank) {\n"
      "        if (!p[5]) {\n"
      "            device const float *weight=keyWeights+ulong(head)*nope*rank+component;\n"
@@ -5923,7 +5935,7 @@ static NSString *const kMLACacheSource =
      "        if (head==0) mla_store(cache,entry+component,latent[ulong(row)*rank+component]);\n"
      "    } else if (component-rank<halfRope) {\n"
      "        uint pair=component-rank;\n"
-     "        float angle=(float(pos+row)/posDiv)*inv[pair];\n"
+     "        float angle=(float(position)/posDiv)*inv[pair];\n"
      "        float c=cos(angle), s=sin(angle);\n"
      "        float qi=source[nope+pair], qih=source[nope+pair+halfRope];\n"
      "        dest[component]=qi*c-qih*s;\n"
@@ -5979,7 +5991,7 @@ static id<MTLLibrary> mla_cache_library(void) {
 
 typedef enum {
     MLAPrepareCache, MLAPrepareLatents, MLAProjectLatents, MLAPrepareLatentsF16,
-    MLAProjectLatentsSplit, MLAPrefillProduct, MLAPipelineCount
+    MLAProjectLatentsSplit, MLAPrefillProduct, MLAPreparePaged, MLAPipelineCount
 } MLAPipeline;
 
 static id<MTLComputePipelineState> mla_cache_pipeline(MLAPipeline index) {
@@ -5991,10 +6003,12 @@ static id<MTLComputePipelineState> mla_cache_pipeline(MLAPipeline index) {
                          index == MLAProjectLatents ? @"project_mla_latents" :
                          index == MLAProjectLatentsSplit ? @"project_mla_latents_split" : @"prepare_mla_latents";
         id<MTLFunction> fn;
-        if (index == MLAPrepareLatents || index == MLAPrepareLatentsF16) {
-            bool halfCache = index == MLAPrepareLatentsF16;
+        if (index == MLAPrepareLatents || index == MLAPrepareLatentsF16 || index == MLAPreparePaged) {
+            bool paged = index == MLAPreparePaged;
+            bool halfCache = paged || index == MLAPrepareLatentsF16;
             MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
             [constants setConstantValue:&halfCache type:MTLDataTypeBool atIndex:0];
+            [constants setConstantValue:&paged type:MTLDataTypeBool atIndex:1];
             fn = [mla_cache_library() newFunctionWithName:name constantValues:constants error:NULL];
         } else {
             fn = [mla_cache_library() newFunctionWithName:name];
@@ -12390,15 +12404,33 @@ int mtl_probe_pipeline_occupancy(int* out) {
 
 static const NSUInteger sharedRectScoreLimit = 16u << 20;
 
-static id<MTLComputePipelineState> shared_rect_score_pipeline(bool halfKV, bool grouped) {
-    static dispatch_once_t init[3];
-    static id<MTLComputePipelineState> pipelines[3];
-    int kind = grouped ? 2 : halfKV;
+typedef struct {
+    const uintptr_t *slabs;
+    const uint32_t *states;
+    void *table;
+    int count, rows;
+    uint64_t addresses[128];
+} MLAPages;
+
+static void bind_mla_pages(id<MTLComputeCommandEncoder> enc, const MLAPages *pages, NSUInteger index, MTLResourceUsage usage) {
+    for (int i = 0; i < pages->count; i++)
+        [enc useResource:(__bridge id<MTLBuffer>)((void *)pages->slabs[i]) usage:usage];
+    [enc setBytes:pages->addresses length:pages->count * sizeof(uint64_t) atIndex:index];
+    [enc setBuffer:(__bridge id<MTLBuffer>)pages->table offset:0 atIndex:index+1];
+    [enc setBytes:pages->states length:pages->rows * 2 * sizeof(uint32_t) atIndex:index+2];
+}
+
+static id<MTLComputePipelineState> shared_rect_score_pipeline(bool halfKV, bool grouped, bool paged) {
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pipelines[4];
+    int kind = paged ? 3 : grouped ? 2 : halfKV;
     dispatch_once(&init[kind], ^{
         id<MTLLibrary> lib = m2_library(M2Prefill);
         id<MTLFunction> fn;
         if (grouped) {
-            fn = [lib newFunctionWithName:@"mla_scores"];
+            MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+            [constants setConstantValue:&paged type:MTLDataTypeBool atIndex:26];
+            fn = [lib newFunctionWithName:@"mla_scores" constantValues:constants error:NULL];
         } else {
             MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
             [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
@@ -12411,14 +12443,14 @@ static id<MTLComputePipelineState> shared_rect_score_pipeline(bool halfKV, bool 
 }
 
 // Compute one score matrix for all value groups of a shared latent cache.
-static id<MTLBuffer> encode_shared_rect_scores(void *rec, void *q, void *k, const int *params, float scale, bool halfKV) {
+static id<MTLBuffer> encode_shared_rect_scores(void *rec, void *q, void *k, const int *params, float scale, bool halfKV, const MLAPages *pages) {
     NSUInteger rows = (NSUInteger)params[0] * params[2], keys = params[1];
     if (rows > sharedRectScoreLimit / sizeof(float) / keys) return nil;
     bool grouped = gDeviceIsM2Pro && halfKV && params[2] == 16 && params[4] == 576;
-    id<MTLComputePipelineState> pipeline = shared_rect_score_pipeline(halfKV, grouped);
-    if (!pipeline && grouped) {
+    id<MTLComputePipelineState> pipeline = shared_rect_score_pipeline(halfKV, grouped, pages != NULL);
+    if (!pipeline && grouped && !pages) {
         grouped = false;
-        pipeline = shared_rect_score_pipeline(halfKV, false);
+        pipeline = shared_rect_score_pipeline(halfKV, false, false);
     }
     if (!pipeline) return nil;
     id<MTLBuffer> scores = recorder_prefill_scratch(rec, M2CachedScores, rows * keys * sizeof(float));
@@ -12433,6 +12465,7 @@ static id<MTLBuffer> encode_shared_rect_scores(void *rec, void *q, void *k, cons
     [enc setBuffer:scores offset:0 atIndex:2];
     [enc setBytes:params length:5 * sizeof(int) atIndex:3];
     [enc setBytes:&scale length:sizeof(scale) atIndex:4];
+    if (pages) bind_mla_pages(enc, pages, 5, MTLResourceUsageRead);
     [enc dispatchThreadgroups:MTLSizeMake((keys + 4 * tile - 1) / (4 * tile), (rows + tile - 1) / tile, 1)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
@@ -12442,23 +12475,26 @@ static id<MTLBuffer> encode_shared_rect_scores(void *rec, void *q, void *k, cons
 // Split decode attention over key chunks so each shared latent value row is read
 // once for all query heads instead of once per head (#2319).
 static bool encode_shared_rect_split_values(void *rec, id<MTLBuffer> scores, void *cache, void *out,
-                                            const int *params, bool halfKV) {
-    static dispatch_once_t init[2];
-    static id<MTLComputePipelineState> split[2], merge;
-    dispatch_once(&init[halfKV], ^{
+                                            const int *params, bool halfKV, const MLAPages *pages) {
+    bool paged = pages != NULL;
+    int kind = paged ? 2 : halfKV;
+    static dispatch_once_t init[3];
+    static id<MTLComputePipelineState> split[3], merge;
+    dispatch_once(&init[kind], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         bool flag = halfKV;
         [constants setConstantValue:&flag type:MTLDataTypeBool atIndex:2];
+        [constants setConstantValue:&paged type:MTLDataTypeBool atIndex:26];
         id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_split_values"
             constantValues:constants error:NULL];
-        if (fn) split[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) split[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         static dispatch_once_t mergeInit;
         dispatch_once(&mergeInit, ^{
             id<MTLFunction> m = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_merge_values"];
             if (m) merge = [gDevice newComputePipelineStateWithFunction:m error:NULL];
         });
     });
-    id<MTLComputePipelineState> pipe = split[halfKV];
+    id<MTLComputePipelineState> pipe = split[kind];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256 ||
         merge.maxTotalThreadsPerThreadgroup < 256) return false;
     uint32_t sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
@@ -12470,7 +12506,7 @@ static bool encode_shared_rect_split_values(void *rec, id<MTLBuffer> scores, voi
     NSUInteger statBytes = (NSUInteger)rows * chunks * 2 * sizeof(float);
     id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2SharedValuePartials, partialBytes + statBytes);
     if (!scratch) return false;
-    uint32_t shape[] = {sq, sk, heads, width, rank, chunk, chunks};
+    uint32_t shape[] = {sq, sk, heads, width, rank, chunk, chunks, params[3]};
 
     recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.split");
@@ -12480,6 +12516,7 @@ static bool encode_shared_rect_split_values(void *rec, id<MTLBuffer> scores, voi
     [enc setBuffer:scratch offset:0 atIndex:2];
     [enc setBuffer:scratch offset:partialBytes atIndex:3];
     [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    if (pages) bind_mla_pages(enc, pages, 5, MTLResourceUsageRead);
     [enc dispatchThreadgroups:MTLSizeMake(chunks, (rows + 15) / 16, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 
@@ -12493,6 +12530,37 @@ static bool encode_shared_rect_split_values(void *rec, id<MTLBuffer> scores, voi
     [enc dispatchThreadgroups:MTLSizeMake((rank + 255) / 256, rows, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return true;
+}
+
+int mtl_recorder_paged_mla(void *rec, void *q, void *compressed, void *latent, void *weights, void *inv,
+    void *queries, void *out, void *table, const uintptr_t *slabs, int count, const uint32_t *states,
+    int rows, int keys, int stride, float posDiv, float scale) {
+    if (!gDeviceIsM2Pro || !mtl_paged_f16kv_available() || count > 128 ||
+        (NSUInteger)rows * 16 * keys * sizeof(float) > sharedRectScoreLimit) return 1;
+    id<MTLComputePipelineState> prepare = mla_cache_pipeline(MLAPreparePaged);
+    if (!prepare || prepare.maxTotalThreadsPerThreadgroup < 128) return 1;
+    MLAPages pages = {.slabs=slabs, .states=states, .table=table, .count=count, .rows=rows};
+    if (@available(macOS 13.0, *)) {
+        for (int i=0; i<count; i++) pages.addresses[i] = ((__bridge id<MTLBuffer>)((void *)slabs[i])).gpuAddress;
+    } else {
+        return 1;
+    }
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mla.paged.prepare");
+    [enc setComputePipelineState:prepare];
+    void *inputs[] = {q, compressed, latent, weights, inv, queries, (void *)slabs[0]};
+    for (int i=0; i<7; i++) [enc setBuffer:(__bridge id<MTLBuffer>)inputs[i] offset:0 atIndex:i];
+    uint32_t shape[] = {16, 128, 64, 512, 0, 0, stride};
+    [enc setBytes:shape length:sizeof(shape) atIndex:7];
+    [enc setBytes:&posDiv length:sizeof(posDiv) atIndex:8];
+    bind_mla_pages(enc, &pages, 9, MTLResourceUsageWrite);
+    [enc dispatchThreads:MTLSizeMake(544,16,rows) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    int params[] = {rows, keys, 16, stride, 576, 512};
+    void *cache = (void *)slabs[0];
+    id<MTLBuffer> scores = encode_shared_rect_scores(rec, queries, cache, params, scale, true, &pages);
+    return scores && encode_shared_rect_split_values(rec, scores, cache, out, params, true, &pages) ? 0 : -5;
 }
 
 static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out,
@@ -12598,8 +12666,8 @@ int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
     bool shared = k == v && kvHeads == 1 && valueStride == dqk && dqk % 8 == 0 && dv > 128 && causal && !window;
     if (shared && sq > 8 && encode_shared_rect_prefill(rec, q, k, out, params, scale, halfKV)) return 0;
     if (shared && sq <= 8 && sk >= 64 && gMHARectValues[halfKV].threadExecutionWidth == 32)
-        scores = encode_shared_rect_scores(rec, q, k, params, scale, halfKV);
-    if (scores && encode_shared_rect_split_values(rec, scores, k, out, params, halfKV)) return 0;
+        scores = encode_shared_rect_scores(rec, q, k, params, scale, halfKV, NULL);
+    if (scores && encode_shared_rect_split_values(rec, scores, k, out, params, halfKV, NULL)) return 0;
     id<MTLComputePipelineState> valuesPipeline = scores ? gMHARectValues[halfKV] : gMHARect[halfKV];
     NSUInteger keyTiles = ((NSUInteger)sk + 31) / 32;
     NSUInteger groups = MIN(keyTiles, MIN(valuesPipeline.maxTotalThreadsPerThreadgroup / 32, sq < 8 ? 8 : 4));

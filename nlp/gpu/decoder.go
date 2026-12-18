@@ -1134,6 +1134,39 @@ func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block
 	return e
 }
 
+func (d *Decoder) recordMLAInputs(r recorder, b block, pos, rows int, rotate bool) error {
+	H, qkH, nope, rope := d.h, d.qkHead, d.qkNope, d.qkRope
+	qDim, compW := H*qkH, d.kvLoRA+rope
+	e := d.norm(r, d.dx.b, b.gAttn, b.bAttn, d.xn.b, rows) // input_layernorm → xn
+
+	if b.wq != nil {
+		e = firstErr(e, b.wq.record(r, d.xn.b, d.mlaQ.b, rows))
+	} else {
+		e = firstErr(e,
+			b.wqA.record(r, d.xn.b, d.mlaCQ.b, rows),
+			r.RMSNorm(d.mlaCQ.b, b.gQA, d.mlaCQ.b, rows, d.qLoRA, d.eps),
+			b.wqB.record(r, d.mlaCQ.b, d.mlaQ.b, rows),
+		)
+	}
+	if rotate {
+		for h := 0; h < H; h++ {
+			e = firstErr(e, r.RoPEAt(d.mlaQ.b, d.mlaInv.b, d.mlaQ.b, h*qkH+nope, rows, qDim, 1, rope, rope/2, pos, d.mlaPosDiv))
+		}
+	}
+
+	// KV: compressed = kv_a_proj(xn) → [kv_latent | k_pe]; RoPE the shared k_pe in place; norm the
+	// latent and expand kv = kv_b_proj(kv_a_layernorm(latent)).
+	e = firstErr(e, b.wkvA.record(r, d.xn.b, d.mlaComp.b, rows))
+	if rotate {
+		e = firstErr(e, r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, d.kvLoRA, rows, compW, 1, rope, rope/2, pos, d.mlaPosDiv))
+	}
+	e = firstErr(e,
+		r.Copy2D(d.mlaComp.b, 0, compW, d.mlaLatent.b, 0, d.kvLoRA, rows, d.kvLoRA), // extract kv_latent
+		r.RMSNorm(d.mlaLatent.b, b.gKvA, d.mlaLatent.b, rows, d.kvLoRA, d.eps),
+	)
+	return e
+}
+
 // recordMLAAttention records DeepSeek-V2 Multi-head Latent Attention for `rows` new tokens at
 // position pos, leaving dx += attn·Wo. It fuses the reference's head-by-head build: input_layernorm →
 // low-rank q/kv latent projections (each with its own RMSNorm) → decoupled RoPE on the per-head q_pe
@@ -1146,33 +1179,7 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 	compW := d.kvLoRA + rope // kv_a output width: [kv_latent | k_pe]
 	cache, fused := r.(mlaCacheRecorder)
 
-	e := d.norm(r, d.dx.b, b.gAttn, b.bAttn, d.xn.b, rows) // input_layernorm → xn
-
-	if b.wq != nil {
-		e = firstErr(e, b.wq.record(r, d.xn.b, d.mlaQ.b, rows))
-	} else {
-		e = firstErr(e,
-			b.wqA.record(r, d.xn.b, d.mlaCQ.b, rows),
-			r.RMSNorm(d.mlaCQ.b, b.gQA, d.mlaCQ.b, rows, d.qLoRA, d.eps),
-			b.wqB.record(r, d.mlaCQ.b, d.mlaQ.b, rows),
-		)
-	}
-	if !fused && !d.mlaCompact {
-		for h := 0; h < H; h++ {
-			e = firstErr(e, r.RoPEAt(d.mlaQ.b, d.mlaInv.b, d.mlaQ.b, h*qkH+nope, rows, qDim, 1, rope, rope/2, pos, d.mlaPosDiv))
-		}
-	}
-
-	// KV: compressed = kv_a_proj(xn) → [kv_latent | k_pe]; RoPE the shared k_pe in place; norm the
-	// latent and expand kv = kv_b_proj(kv_a_layernorm(latent)).
-	e = firstErr(e, b.wkvA.record(r, d.xn.b, d.mlaComp.b, rows))
-	if !fused && !d.mlaCompact {
-		e = firstErr(e, r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, d.kvLoRA, rows, compW, 1, rope, rope/2, pos, d.mlaPosDiv))
-	}
-	e = firstErr(e,
-		r.Copy2D(d.mlaComp.b, 0, compW, d.mlaLatent.b, 0, d.kvLoRA, rows, d.kvLoRA), // extract kv_latent
-		r.RMSNorm(d.mlaLatent.b, b.gKvA, d.mlaLatent.b, rows, d.kvLoRA, d.eps),
-	)
+	e := d.recordMLAInputs(r, b, pos, rows, !fused && !d.mlaCompact)
 	if d.mlaCompact {
 		if e != nil {
 			return e
@@ -1210,15 +1217,22 @@ func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows int) 
 	if !ok {
 		return missingRecorderFeature(d.ops.name, "compact MLA attention")
 	}
-	return firstErr(recordBarrier(r),
-		cache.PrepareMLALatents(d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, b.mlaKeyWeights, d.mlaInv.b,
-			d.mlaLatentQ.b, b.kC, rows, d.h, d.qkNope, d.qkRope, d.kvLoRA, pos, d.mlaPosDiv),
-		recordBarrier(r),
-		cache.AttendMLALatents(d.mlaLatentQ.b, b.kC, d.mlaLatentOut.b, rows, pos+rows, d.h, d.kvLoRA, d.qkRope, d.mlaScale),
-		recordBarrier(r),
-		cache.ProjectMLALatents(d.mlaLatentOut.b, b.mlaValueWeights, d.mlaAttn.b, rows, d.h, d.kvLoRA, d.vHead),
-		recordBarrier(r),
+	return firstErr(
+		d.recordLatentSpan(r, cache, &b, d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, b.kC, pos, rows, 0),
 		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, d.dx.b, rows, d.d))
+}
+
+func (d *Decoder) recordLatentSpan(r recorder, mla mlaLatentRecorder, layer *block,
+	q, compressed, latent, cache buffer, pos, rows, pad int) error {
+	return firstErr(recordBarrier(r),
+		mla.PrepareMLALatents(q, compressed, latent, layer.mlaKeyWeights, d.mlaInv.b,
+			d.mlaLatentQ.b, cache, rows, d.h, d.qkNope, d.qkRope, d.kvLoRA, pos, d.mlaPosDiv),
+		recordBarrier(r),
+		mla.AttendMLALatents(d.mlaLatentQ.b, cache, d.mlaLatentOut.b,
+			rows+pad, pos+rows+pad, d.h, d.kvLoRA, d.qkRope, d.mlaScale),
+		recordBarrier(r),
+		mla.ProjectMLALatents(d.mlaLatentOut.b, layer.mlaValueWeights, d.mlaAttn.b, rows, d.h, d.kvLoRA, d.vHead),
+		recordBarrier(r))
 }
 
 // recordMambaBlock records ONE Mamba selective-state-space block for a single decode token
@@ -1746,8 +1760,12 @@ func (d *Decoder) makeScratch(mk func(int) *bufSlot, rows int) decoderScratch {
 		s.mlaComp = mk(rows * (d.kvLoRA + d.qkRope))
 		s.mlaLatent = mk(rows * d.kvLoRA)
 		if d.mlaCompact {
-			s.mlaLatentQ = mk(rows * d.h * (d.kvLoRA + d.qkRope))
-			s.mlaLatentOut = mk(rows * d.h * d.kvLoRA)
+			attentionRows := rows
+			if rows > 8 {
+				attentionRows += mlaTailRows
+			}
+			s.mlaLatentQ = mk(attentionRows * d.h * (d.kvLoRA + d.qkRope))
+			s.mlaLatentOut = mk(attentionRows * d.h * d.kvLoRA)
 		} else {
 			s.mlaKV = mk(rows * d.h * (d.qkNope + d.vHead))
 		}

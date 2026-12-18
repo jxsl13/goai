@@ -25,6 +25,7 @@ type batchedMetalDecoder struct {
 	shortPrefillTile int
 	denseTile        int
 	model            *Decoder
+	latentWindow     buffer
 	slots            []*metalBatchSequence
 	active           []*metalBatchSequence
 	seen             []bool
@@ -64,7 +65,7 @@ func (b *batchedMetalDecoder) spreadsPrefill() bool {
 	return b.model != nil && b.model.qwen35 != nil && b.mtp == nil
 }
 
-// NewBatchedQuantMetalFromGGUF serves dense Llama-style and Qwen3.5 sequences from a
+// NewBatchedQuantMetalFromGGUF serves dense Llama-style, DeepSeek-V2 and Qwen3.5 sequences from a
 // single set of mapped Metal weights. Keep raw open until Close. Reserve one
 // slot per sequence in [1,512]. A zero context limit uses the model's default.
 // NewSequence returns nil when every slot is live. A failed Qwen3.5 GPU call
@@ -100,7 +101,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	}
 	if len(config.cpuFFN) > 0 {
 		switch raw.Metadata["general.architecture"] {
-		case "gemma3", "qwen35", "qwen35moe":
+		case "deepseek2", "gemma3", "qwen35", "qwen35moe":
 			return nil, fmt.Errorf("nlp/gpu: CPU FFN placement requires a dense Llama-style checkpoint")
 		}
 		if len(config.lora) > 0 {
@@ -110,6 +111,11 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	var d *Decoder
 	var err error
 	switch raw.Metadata["general.architecture"] {
+	case "deepseek2":
+		if config.q8KV || len(config.lora) > 0 {
+			return nil, fmt.Errorf("nlp/gpu: batched DeepSeek requires F16 latent storage without LoRA")
+		}
+		d, err = newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true, kvF16, maxSequences, config)
 	case "gemma3":
 		d, err = newGemma3Decoder(raw, contextLimit, maxSequences, config)
 	case "qwen35", "qwen35moe":
@@ -122,7 +128,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if err != nil {
 		return nil, err
 	}
-	if (d.kvStorage != kvF16 && (d.kvStorage != kvQ8 || !d.metalKVLayout.q8)) || (d.qwen35 == nil && !denseMetalBatchEligible(d)) || d.v > math.MaxInt32/maxSequences {
+	if (d.kvStorage != kvF16 && (d.kvStorage != kvQ8 || !d.metalKVLayout.q8)) || (d.qwen35 == nil && !d.mlaCompact && !denseMetalBatchEligible(d)) || d.v > math.MaxInt32/maxSequences {
 		d.Release()
 		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
@@ -130,6 +136,19 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		slotSimilarity: config.slotSimilarity, slotOnly: config.slotOnly,
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
+	if d.mlaCompact {
+		dev, err := metalFactory()
+		if err != nil {
+			batch.Close()
+			return nil, err
+		}
+		batch.latentWindow, err = dev.NewDecodeF16KVBuffer((d.maxLen + 2*mlaTailRows) * d.kvDim)
+		if err != nil {
+			batch.Close()
+			return nil, err
+		}
+		d.all = append(d.all, batch.latentWindow)
+	}
 	// Only mapped projections with a backend tile policy opt in.
 	// Keep dense mixed-step alignment separate from short Qwen prompts.
 	if len(config.lora) == 0 && len(d.blocks) > 0 {
@@ -762,7 +781,9 @@ func (b *batchedMetalDecoder) stageNextDecode(states []uint32) {
 	b.nextStates = append(b.nextStates[:0], states...)
 	for i := 1; i < len(states); i += 2 {
 		next := int(states[i]) + 1
-		if next >= b.model.maxLen {
+		// A new latent page can change both the table and the bound slabs.
+		// The fallback also needs the host page list while recording.
+		if next >= b.model.maxLen || b.model.mlaCompact && b.paged != nil && next%metalKVPageTokens == 0 {
 			return
 		}
 		b.nextStates[i] = uint32(next)
@@ -844,7 +865,11 @@ func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bo
 		return nil, fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
 	}
 	cacheOnly := !predict && capture == nil
-	if d.qwen35 != nil {
+	if d.mlaCompact {
+		if err := b.recordMLALayers(r, states); err != nil {
+			return nil, err
+		}
+	} else if d.qwen35 != nil {
 		if err := b.recordQwen35Layers(r, attention, rows, states, spans, selected, cacheOnly); err != nil {
 			return nil, err
 		}

@@ -125,7 +125,7 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 func profileMetalGGUF(raw *gguf.RawFileHandle, adapters []metalLoRAAdapter) (ModelMemory, error) {
 	arch := ggufdispatch.Family(raw)
 	if len(adapters) > 0 {
-		if !MetalSupportsBatching(arch) || arch == "qwen35" || arch == "qwen35moe" || arch == "gemma3" {
+		if !MetalSupportsBatching(arch) || arch == "deepseek2" || arch == "qwen35" || arch == "qwen35moe" || arch == "gemma3" {
 			return ModelMemory{}, fmt.Errorf("nlp/gpu: LoRA requires a dense pre-norm SwiGLU decoder, got %s", arch)
 		}
 	}

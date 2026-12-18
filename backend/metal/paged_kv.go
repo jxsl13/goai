@@ -138,3 +138,52 @@ func (m decodeRecorder) recordPagedKV(q, k, v, inv, out, table gpudecode.Buffer,
 	}
 	return nil
 }
+
+// PagedMLADecode appends and attends to one DeepSeek-V2-Lite row per slot.
+// A false result leaves the caller free to use the general latent path.
+func (m decodeRecorder) PagedMLADecode(q, compressed, latent, weights, inv, queries, out, table gpudecode.Buffer,
+	slabs []gpudecode.Buffer, states []uint32, stride int, posDiv, scale float32) (bool, error) {
+	rows := len(states) / 2
+	r := m.r
+	if rows == 0 || rows > 512 || len(states)%2 != 0 || stride < 1 || stride > math.MaxInt32 || len(slabs) == 0 || len(slabs) > 128 || r == nil || r.handle == nil {
+		return false, nil
+	}
+	inputs := [...]gpudecode.Buffer{q, compressed, latent, weights, inv, queries, out, table}
+	sizes := [...]int{rows * 16 * 192, rows * 576, rows * 512, 16 * 128 * 512, 32, rows * 16 * 576, rows * 16 * 512, stride}
+	var handles [8]unsafe.Pointer
+	for i, v := range inputs {
+		b, ok := v.(*DeviceBuffer)
+		if !ok || b == nil || b.handle == nil || b.bytes != 4 || b.n < sizes[i] {
+			return false, fmt.Errorf("metal: invalid MLA input %d", i)
+		}
+		handles[i] = b.handle
+	}
+	maxKeys := 0
+	for i := range rows {
+		slot, pos := int(states[2*i]), int(states[2*i+1])
+		if slot >= decodeBuffer(table).n/stride || pos/32 >= stride || pos >= math.MaxInt32 {
+			return false, fmt.Errorf("metal: MLA state exceeds page table")
+		}
+		maxKeys = max(maxKeys, pos+1)
+	}
+	r.slabHandles = slices.Grow(r.slabHandles[:0], len(slabs))[:len(slabs)]
+	for i, slab := range slabs {
+		b, ok := slab.(*DeviceBuffer)
+		if !ok || b == nil || b.handle == nil || b.bytes != 2 || b.n == 0 || b.n%(32*576) != 0 {
+			return false, fmt.Errorf("metal: invalid MLA cache slab")
+		}
+		r.slabHandles[i] = C.uintptr_t(uintptr(b.handle))
+	}
+	rc := C.mtl_recorder_paged_mla(r.handle, handles[0], handles[1], handles[2], handles[3], handles[4], handles[5], handles[6], handles[7],
+		&r.slabHandles[0], C.int(len(slabs)), (*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys), C.int(stride), C.float(posDiv), C.float(scale))
+	runtime.KeepAlive(inputs)
+	runtime.KeepAlive(slabs)
+	if rc == 1 {
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: paged MLA decode failed (%d)", rc)
+	}
+	r.pendingBarrier = false
+	return true, nil
+}

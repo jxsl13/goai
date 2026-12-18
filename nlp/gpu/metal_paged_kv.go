@@ -95,7 +95,8 @@ type metalKVLayout struct {
 	reserved            int64
 	pageBytes           int64
 	// q8 stores each page as signed bytes plus one binary16 scale per 32 channels.
-	q8 bool
+	q8     bool
+	latent bool // one compressed row per token instead of separate K and V
 }
 
 func (cfg metalBatchConfig) poolLayout(kvHeads, headDim, attentionLayers int) (metalKVLayout, error) {
@@ -111,6 +112,10 @@ func (cfg metalBatchConfig) poolLayout(kvHeads, headDim, attentionLayers int) (m
 	if cfg.q8KV {
 		pageBytes = metalKVPageBytesQ8 * int64(kvHeads) * int64(headDim) * int64(attentionLayers)
 	}
+	return cfg.poolLayoutBytes(pageBytes)
+}
+
+func (cfg metalBatchConfig) poolLayoutBytes(pageBytes int64) (metalKVLayout, error) {
 	pages, reserved, err := metalPoolPages(int64(cfg.pagedTokens), cfg.pagedBytes, pageBytes)
 	if err != nil {
 		return metalKVLayout{}, err
@@ -152,6 +157,13 @@ func (layout metalKVLayout) newBuffer(dev any, n int) (gpudecode.Buffer, error) 
 		return nil, fmt.Errorf("nlp/gpu: Metal driver has no binary16 KV allocator")
 	}
 	return factory.NewDecodeF16KVBuffer(n)
+}
+
+func (layout metalKVLayout) parts() int {
+	if layout.latent {
+		return 1
+	}
+	return 2
 }
 
 func (layout metalKVLayout) shaderPage(id uint32) uint32 {
@@ -306,7 +318,10 @@ func newMetalPagedKV(d *Decoder, slots int, layout metalKVLayout) (*metalPagedKV
 	d.all = append(d.all, p.table)
 	for i, layer := range d.blocks {
 		if layer.dnet == nil {
-			p.slabs[i] = []buffer{layer.kC, layer.vC}
+			p.slabs[i] = []buffer{layer.kC}
+			if !layout.latent {
+				p.slabs[i] = append(p.slabs[i], layer.vC)
+			}
 		}
 	}
 	p.addPages(layout.seed)
@@ -347,7 +362,8 @@ func (p *metalPagedKV) grow(d *Decoder) (err error) {
 	}
 	n := min(p.layout.extent, p.layout.pages-len(p.refs))
 	size := n * metalKVPageTokens * d.kvDim
-	allocated := make([]buffer, 0, len(p.slabs)*2)
+	parts := p.layout.parts()
+	allocated := make([]buffer, 0, len(p.slabs)*parts)
 	defer func() {
 		if err != nil {
 			for _, b := range allocated {
@@ -359,7 +375,7 @@ func (p *metalPagedKV) grow(d *Decoder) (err error) {
 		if len(layer) == 0 {
 			continue
 		}
-		for range 2 {
+		for range parts {
 			if p.pressured() {
 				return errMetalKVGrowthPaused
 			}
@@ -378,8 +394,8 @@ func (p *metalPagedKV) grow(d *Decoder) (err error) {
 	index := 0
 	for i, layer := range p.slabs {
 		if len(layer) != 0 {
-			p.slabs[i] = append(layer, allocated[index:index+2]...)
-			index += 2
+			p.slabs[i] = append(layer, allocated[index:index+parts]...)
+			index += parts
 		}
 	}
 	d.all = append(d.all, allocated...)
@@ -393,7 +409,7 @@ func (p *metalPagedKV) pageSpan(layer int, id uint32, v, part int) (buffer, int)
 	address := p.layout.shaderPage(id)
 	slab := int(address >> metalKVPageBits)
 	index := int(address & (1<<metalKVPageBits - 1))
-	return p.slabs[layer][2*slab+v], index * part
+	return p.slabs[layer][p.layout.parts()*slab+v], index * part
 }
 
 func (b *batchedMetalDecoder) copyTail(slot, index int, src uint32) bool {
@@ -439,7 +455,7 @@ func (b *batchedMetalDecoder) recordPageCopy(r recorder, src, dst uint32) error 
 		if len(slabs) == 0 {
 			continue
 		}
-		for v := range 2 {
+		for v := range p.layout.parts() {
 			from, srcOff := p.pageSpan(layer, src, v, part)
 			to, dstOff := p.pageSpan(layer, dst, v, part)
 			if err := r.Blit(from, srcOff, to, dstOff, part); err != nil {

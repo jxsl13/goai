@@ -384,3 +384,75 @@ occurred on the parent.
 One further HTTP replay of the final build with the safeguard gave
 245.1, 696.1, 684.7, 532.5 and 302.6 prompt tokens/s respectively.
 The generated text matched the parent at all five lengths.
+
+## Batched Metal serving (#2321)
+
+The `deepseek2` decoder shares one set of model weights. A DeepSeek-V2-Lite
+page holds 32 tokens, each with 512 latent and 64 rotary channels per
+layer. At two bytes per channel across 27 layers this costs 995,328
+bytes per page. The paged pool, prefix copies and disk cache use the
+same single-slab layout. The batch path supports F16 KV. Q8 pages and
+LoRA adapters are unavailable for this model.
+
+On M2 Pro, one decode dispatch per stage handles independent slots
+using the page table directly. Scores share each 16-key fragment
+across the 16 heads. The value pass skips chunks beyond each slot's
+visible keys. General shapes, mixed batches and prefill use a private
+one-layer window. They gather the required prefix and publish only
+new rows. The window pads attention to whole eight-key tiles without
+extending the visible history of real queries. This avoids non-finite
+outputs observed with four simultaneous 127-row prefills.
+
+An idle multi-slot scheduler waits up to 500 µs from the first
+submission for simultaneous requests. Active decodes skip this wait.
+Without grouping arrivals the four-request trial reached 58.3 output
+tokens/s. Once one request started decoding, later prompts were
+processed in smaller mixed steps.
+
+### Paired serving comparison
+
+On the 19-core M2 Pro with Go 1.27.5, run the checkpoint identified
+above with `gollama -np 4 -c 8192 --no-cache-prompt --spec-type none
+--calibrate off`. Run ARM64 llama-server b13435 with the same model,
+slot count, context argument and cache and speculation controls, full
+GPU offload and flash attention. Every request fits both servers'
+context limits. Warm each fresh process with 96 input and eight output
+tokens. For each concurrency level, start all clients together. Client
+j takes 128 IDs starting at offset 31 × j in the 2048-token library
+report input. Request 64 greedy tokens using streaming completions and
+ignore EOS. Run llama.cpp, GoAI, GoAI, llama.cpp in one session.
+
+Rates divide all generated tokens by elapsed time from the start
+barrier through the last response, including queueing and prefill.
+The table reports median and range over two runs. Request latency
+in seconds pools both runs, including both waves of eight clients.
+
+| Clients | GoAI tokens/s | llama.cpp tokens/s | GoAI seconds | llama.cpp seconds |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 51.53 (50.88–52.18) | 60.04 (59.80–60.29) | 1.242 (1.226–1.258) | 1.066 (1.062–1.070) |
+| 2 | 66.17 (66.09–66.25) | 72.86 (72.78–72.95) | 1.934 (1.932–1.937) | 1.757 (1.754–1.759) |
+| 4 | 91.36 (91.32–91.40) | 89.38 (89.26–89.50) | 2.802 (2.800–2.803) | 2.864 (2.859–2.868) |
+| 8 | 91.58 (91.35–91.81) | 89.37 (89.21–89.53) | 4.187 (2.779–5.605) | 4.299 (2.873–5.739) |
+
+All 30 completions matched the peer. The final replay after sharing
+the single and batch projection helper reached 51.05, 66.06, 91.10
+and 91.25 tokens/s respectively, with the same outputs. The small
+lead at four and eight clients is specific to this workload. GoAI
+still trails at one and two clients.
+
+### Correctness and reuse
+
+With a 1024-token context, compare against single-sequence prefill
+and 16 fixed continuation IDs for each input. Use lengths 64, 95,
+128 and 193 at offsets 0, 27, 54 and 81 of the same report. Test
+one and four slots with both contiguous and paged storage. The
+one-slot logits matched exactly. At four slots all four prefill
+winners and all 64 continuation winners matched. Batching changes
+projection arithmetic. The maximum row-relative L2 difference was
+0.03740 and maximum total variation distance after softmax was 0.00315
+or less for both storage layouts.
+
+With prompt reuse enabled, a fresh process served 257 tokens with
+zero cache hits. Reopening the disk cache in another process restored
+256 prompt tokens. The first streamed text arrived in 24.5 ms after
+restart versus 429.1 ms cold. These are individual observations.
