@@ -321,9 +321,22 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
                           constant uint2 &p [[buffer(5)]],
                           uint expert [[threadgroup_position_in_grid]],
                           ushort lane [[thread_index_in_simdgroup]]) {
-    uint count = 0;
-    for (uint slot = lane; slot < p.x; slot += 32) count += routes[slot] == expert;
-    count = simd_sum(count);
+    // Contiguous lane ranges preserve slot order with a single prefix sum.
+    // Four masks per lane cover a 512-token chunk with eight routes per token.
+    constexpr uint cachedSlots = 4 * 32;
+    uint perLane = (p.x + 31) / 32;
+    uint begin = lane * perLane;
+    uint end = min(begin + perLane, p.x);
+    uint matches = 0;
+    uint4 bits = 0;
+    #pragma clang loop unroll_count(8)
+    for (uint slot = begin; slot < end; ++slot) {
+        uint j = slot - begin;
+        bool hit = routes[slot] == expert;
+        matches += hit;
+        if (j < cachedSlots) bits[j / 32] |= uint(hit) << (j % 32);
+    }
+    uint count = simd_sum(matches);
     if (!count) return;
     uint tileCount = (count + 31) / 32;
     uint first = 0, firstTile = 0;
@@ -337,17 +350,23 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
     for (uint i = lane; i < tileCount; i += 32) {
         tiles[firstTile + i] = ExpertTile{int(expert), int(first + 32*i), int(min(32u, count - 32*i))};
     }
-    uint position = first;
-    for (uint base = 0; base < p.x; base += 32) {
-        uint slot = base + lane;
-        uint match = (slot < p.x && routes[slot] == expert) ? 1 : 0;
-        uint offset = simd_prefix_exclusive_sum(match);
-        if (match) {
-            uint dest = position + offset;
-            tokens[dest] = slot / p.y;
-            mapping[slot] = dest;
+    uint position = first + simd_prefix_exclusive_sum(matches);
+    if (!matches) return;
+    for (uint i = 0; i < 4; ++i) {
+        uint mask = bits[i];
+        while (mask) {
+            uint slot = begin + 32 * i + ctz(mask);
+            tokens[position] = slot / p.y;
+            mapping[slot] = position++;
+            mask &= mask - 1;
         }
-        position += simd_sum(match);
+    }
+    // Larger batches only need to reread the uncached suffix.
+    for (uint slot = begin + cachedSlots; slot < end; ++slot) {
+        if (routes[slot] == expert) {
+            tokens[position] = slot / p.y;
+            mapping[slot] = position++;
+        }
     }
 }
 

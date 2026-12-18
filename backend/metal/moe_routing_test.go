@@ -4,8 +4,10 @@ package metal_test
 
 import (
 	"math"
+	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
@@ -14,11 +16,12 @@ import (
 
 // Expert i writes the same positive activation to channel i only. This
 // makes the selected IDs and their relative weights observable together.
-func TestMetalRoute64Experts(t *testing.T) {
+func routeBank64(t *testing.T, hidden int) gpudecode.Weight {
+	t.Helper()
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
-	const dim, hidden, count = 256, 32, 64
+	const dim, count = 256, 64
 	quantize := func(rows, cols int, qt gguf.QuantType) []byte {
 		t.Helper()
 		values := make([]float32, rows*cols)
@@ -44,7 +47,14 @@ func TestMetalRoute64Experts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer bank.Close()
+	t.Cleanup(func() { _ = bank.Close() })
+	return bank
+}
+
+func TestMetalRoute64Experts(t *testing.T) {
+	const dim, count = 256, 64
+	dev := metal.Backend{}
+	bank := routeBank64(t, 32)
 	x := make([]float32, dim)
 	x[0] = 1
 	scores := make([]float32, count)
@@ -81,6 +91,77 @@ func TestMetalRoute64Experts(t *testing.T) {
 		for i, v := range result {
 			if got := float64(v / result[63]); !(math.Abs(got-want[i]) <= 1e-6) {
 				t.Fatalf("top %d expert %d: relative weight %g, want %g", k, i, got, want[i])
+			}
+		}
+	}
+}
+
+// Compare grouped routing against indexed dispatches with the same weights.
+// Eight routes per row fill the lane masks at 512 rows. The next row
+// exercises both the uncached suffix and a partially filled final lane.
+func TestMetalGroupedRouteRanges(t *testing.T) {
+	const dim, experts, topK = 256, 64, 8
+	bank := routeBank64(t, 64)
+	for _, rows := range []int{65, 512, 513, 1025} {
+		x := make([]float32, rows*dim)
+		scores := make([]float32, rows*experts)
+		for row := range rows {
+			x[row*dim] = float32(1+row%31) / 32
+			// One hot expert and rotating sparse choices exercise empty lanes
+			// and multiple matches in a single mask.
+			scores[row*experts] = topK
+			for j := 1; j < topK; j++ {
+				scores[row*experts+1+(row*13+j)%61] = float32(topK - j)
+			}
+		}
+		checkGroupedExperts(t, bank, x, scores, rows, topK, 1e-5)
+	}
+}
+
+// Batches below 32 rows use the indexed path regardless of routing density.
+func checkGroupedExperts(t *testing.T, bank gpudecode.Weight, x, scores []float32, rows, topK int, tolerance float64) {
+	t.Helper()
+	dev := metal.Backend{}
+	dim, experts := len(x)/rows, len(scores)/rows
+	run := func(start, end int) []float32 {
+		t.Helper()
+		input := profileBuffer(t, x[start*dim:end*dim])
+		logits := profileBuffer(t, scores[start*experts:end*experts])
+		result := make([]float32, (end-start)*dim)
+		out := profileBuffer(t, result)
+		var rec gpudecode.Recorder
+		var profile backend.RecorderProfile
+		var err error
+		trace := end-start == rows && metal.RecorderProfilingAvailable()
+		if trace {
+			rec, err = dev.NewDecodeProfilingRecorder(32, &profile)
+		} else {
+			rec, err = dev.NewDecodeRecorder()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rec.Free()
+		if err := rec.(gpudecode.MoERecorder).MoEAdd(input, logits, out, nil, bank, end-start, topK, false, false, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		if trace && !slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "moe.group" }) {
+			t.Fatal("expected grouped expert dispatch")
+		}
+		if err := out.DownloadF32(result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	got := run(0, rows)
+	for start := 0; start < rows; start += 31 {
+		for i, want := range run(start, min(rows, start+31)) {
+			idx := start*dim + i
+			if !(math.Abs(float64(got[idx]-want)) <= tolerance*(1+math.Abs(float64(want)))) {
+				t.Fatalf("%d rows, row %d channel %d: grouped %g, indexed %g", rows, idx/dim, idx%dim, got[idx], want)
 			}
 		}
 	}
