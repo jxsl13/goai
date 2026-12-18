@@ -329,6 +329,9 @@ func TestCalibrationCacheKeyUsesEffectiveSettings(t *testing.T) {
 		return file
 	}
 	normal := cachePath()
+	if cachePath("--fast-cached-attention") == normal || cachePath("--fast-cached-attention=false") != normal {
+		t.Fatal("attention reduction must distinguish calibration keys only when enabled")
+	}
 	if normal != cachePath("--fit", "on") || normal != cachePath("--fit-ctx", "0") {
 		t.Fatal("explicit fit defaults changed calibration identity")
 	}

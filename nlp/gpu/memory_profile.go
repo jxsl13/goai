@@ -46,6 +46,9 @@ type ModelMemory struct {
 	// Draft describes the optional embedded next-token predictor.
 	Draft *DraftMemory
 
+	// Layout supports the optional whole-key score workspace.
+	wideMLAPrefill bool
+
 	architecture  string
 	layers        int
 	f32KV         bool

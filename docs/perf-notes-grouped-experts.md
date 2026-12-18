@@ -344,3 +344,22 @@ control, revised, revised, control order gave 301.3 (293.1–314.2)
 and 312.0 (306.5–315.5) tokens/s. All greedy text and all 544
 [fixed-history logit vectors](#time-to-first-text) matched the prior
 GoAI build. Both peer differences also occurred on that build.
+
+### Rechecking the Qwen3.6 crossover at 96–127 prompt rows (#2320)
+
+At `12314d6c5` on M2 Pro, the Qwen3.6-35B-A3B UD-Q4_K_M changes from
+indexed to grouped expert arithmetic at 128 rows on its Q5_K down layers.
+Run `StepNLast` on the first 96, 112, 127 and 128 IDs of the 6144-token
+report above, then score four fixed continuation tokens at each length.
+Use fresh processes in parent, grouped, grouped, parent order. Moving the
+grouped threshold to 96 cut the 127-row call from 557–560 ms to 367–369 ms.
+All 20 greedy choices matched, but the worst vocabulary distribution at
+112 rows moved by 0.387 total variation. At 96 rows the minimum cosine was
+0.952. Both exceeded the study's error limits.
+
+A second experiment used an expert-major slot order with the original
+indexed projections. All 20 full logit vectors matched the parent bit for
+bit. At 127 rows the gate/up and down stages together still took about
+387 ms. Timings on unchanged grouped shapes varied by more than the
+apparent request improvement. Both experiments retain the existing
+dispatch policy on main.

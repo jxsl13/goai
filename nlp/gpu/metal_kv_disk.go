@@ -111,6 +111,9 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, config metalBatchConf
 			digest.Write(word[:])
 		}
 	}
+	if d.fastCachedAttention {
+		digest.Write([]byte("fast cached attention"))
+	}
 	if d.metalKVLayout.q8 {
 		// Q8 pages hold other bytes than binary16 pages of the same prefix.
 		digest.Write([]byte("q8 pages"))

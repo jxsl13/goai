@@ -159,6 +159,31 @@ func (m ModelMemory) MinimumMetalBudget(req MetalMemoryRequest) (int64, error) {
 	return base + pool + table, nil
 }
 
+// MLAPrefillWorkspace returns the optional score buffer size for compact
+// DeepSeek prefill after fixing all selected slot, context and KV capacities.
+// The byte budget already excludes the caller's margin. Failure to fit a
+// 32-query tile at any eligible key length leaves the original workspace.
+func (m ModelMemory) MLAPrefillWorkspace(req MetalMemoryRequest, capacity MetalMemoryCapacity) int64 {
+	if !m.wideMLAPrefill || m.f32KV || req.Q8 || capacity.Context <= 32768 {
+		return 0
+	}
+	req.Context = capacity.Context
+	if req.Paged {
+		req.PoolTokens = 0
+		req.PoolBytes = capacity.PoolBytes
+	}
+	minimum, err := m.MinimumMetalBudget(req)
+	if err != nil || minimum >= req.Budget {
+		return 0
+	}
+	const bytesPerKey = 32 * 16 * 4
+	keys := min(int64(capacity.Context), 65536, (req.Budget-minimum)/bytesPerKey)
+	if keys <= 32768 {
+		return 0
+	}
+	return keys * bytesPerKey
+}
+
 // PlanMetalMemory applies the decoder's working-set check to a prospective
 // layout. It accounts for lazy scratch and optional caches before sizing KV.
 func (m ModelMemory) PlanMetalMemory(req MetalMemoryRequest) (MetalMemoryCapacity, error) {

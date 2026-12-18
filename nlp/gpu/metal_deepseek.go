@@ -88,6 +88,15 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 	if err != nil {
 		return nil, err
 	}
+	// A direct decoder has no serving plan. Reserve the complete KV capacity
+	// and typical prefill scratch before considering extra score storage.
+	if device, ok := dev.(interface{ SupportsWideMLAPrefill() bool }); ok && known && d.ops.newZeroBuffer != nil && device.SupportsWideMLAPrefill() &&
+		memory.wideMLAPrefill && storage == kvF16 {
+		memory.Batchable = true
+		capacity := MetalMemoryCapacity{Context: model.Config.Ctx, PoolBytes: layout.reserved}
+		request := MetalMemoryRequest{Budget: budget, Slots: slots, ScratchRows: min(model.Config.Ctx, 512), Paged: pool.usesPagedKV()}
+		d.mlaScoreBytes = memory.MLAPrefillWorkspace(request, capacity)
+	}
 	d.metalKVLayout = layout
 	if model.TokEmb == nil {
 		embedding := raw.Tensors["token_embd.weight"]
@@ -307,6 +316,7 @@ func packedDeepSeekLatentWeights(cfg nlp.DeepSeekV2Config, b *nlp.QuantDeepSeekV
 func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSeekV2, compact bool) (ModelMemory, error) {
 	c := model.Config
 	m := newMemoryProfile(raw, len(model.Blocks))
+	m.wideMLAPrefill = compact && c.Heads == 16 && c.KVLoraRank == 512 && c.QKRope == 64
 	m.TrainedContext = c.Ctx
 	if c.Dim < 1 || c.Heads < 1 || c.KVLoraRank < 1 || c.QKNope < 1 || c.QKRope < 1 || c.VHead < 1 {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid DeepSeek-V2 memory geometry")
@@ -369,4 +379,31 @@ func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSee
 		m.FixedScratch += 2*(int64(c.Ctx)+2*mlaTailRows)*int64(d.kvDim) + 4*mlaTailRows*int64(d.h)*int64(d.kvDim+d.kvLoRA)
 	}
 	return m, nil
+}
+
+func (d *Decoder) attendMLALatents(mla mlaLatentRecorder, cache buffer, rows, keys int) error {
+	var scores buffer
+	if !d.fastCachedAttention && rows > 8 && keys > 32768 && keys <= 65536 && int64(keys)*int64(min(rows, 32))*16*4 <= d.mlaScoreBytes {
+		if d.mlaScores == nil {
+			b, err := d.ops.newZeroBuffer(int(d.mlaScoreBytes / 4))
+			if err != nil {
+				// Under new memory pressure, use ordinary bounded prefill.
+				d.mlaScoreBytes = 0
+			} else {
+				d.mlaScores = b
+			}
+		}
+		scores = d.mlaScores
+	}
+	return mla.AttendMLALatentsWithOptions(d.mlaLatentQ.b, cache, d.mlaLatentOut.b, rows, keys, d.h, d.kvLoRA, d.qkRope, d.mlaScale, d.fastCachedAttention, scores)
+}
+
+// The serving planner can further restrict a newly constructed decoder
+// before warmup. Its budget also accounts for draft and weight-cache space.
+func (b *batchedMetalDecoder) LimitMLAPrefillWorkspace(bytes int64) {
+	b.model.mlaScoreBytes = min(b.model.mlaScoreBytes, max(0, bytes))
+}
+
+func (s *singleDecoder) LimitMLAPrefillWorkspace(bytes int64) {
+	s.dec.mlaScoreBytes = min(s.dec.mlaScoreBytes, max(0, bytes))
 }

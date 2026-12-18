@@ -93,6 +93,14 @@ workload. [Gemma prefill](https://github.com/jxsl13/goai/pull/2291) ·
 [DRY matching](https://github.com/jxsl13/goai/pull/2290) ·
 [Speculative inference measurements](perf-notes-qwen35-speculation.md)
 
+A fixed-size attention workspace can cause a second boundary at long context.
+Calculate how many queries fit as the key count grows. Time the same suffix
+on either side, holding the populated KV state fixed. Temporarily increasing
+the workspace tests the capacity hypothesis. Changing the dimension that is
+tiled can recover throughput within the original memory limit. When comparing
+the two implementations, check continuation logits through the entire model:
+a small change in attention can alter a later expert-selection decision.
+
 ## Bound the gain before writing a kernel
 
 If a stage takes a fraction `f` of wall time, eliminating it can speed up the

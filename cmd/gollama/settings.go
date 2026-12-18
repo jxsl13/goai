@@ -21,8 +21,9 @@ import (
 )
 
 type settings struct {
-	logging logSettings
-	log     *serverLog
+	fastCachedAttention bool
+	logging             logSettings
+	log                 *serverLog
 	// slotSavePath is --slot-save-path, the directory for slot files.
 	slotSavePath string
 	// cacheDisk is --cache-disk: evicted prompt pages are kept there.
@@ -259,6 +260,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return err
 	})
 	fs.BoolVar(&cfg.propsEndpoint, "props", false, "accept POST /props, as llama-server does; no property can be changed yet")
+	fs.BoolVar(&cfg.fastCachedAttention, "fast-cached-attention", false, "allow alternative Metal F16 cached-attention reductions that can change logits")
 	fs.BoolVar(&cfg.warmup, "warmup", true, "run one model step before accepting requests")
 	fs.BoolFunc("no-warmup", "skip the serving model warmup", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -1027,6 +1029,9 @@ func (cfg settings) validateNoAdapters() error {
 }
 
 func (cfg settings) validateCPUSettings() error {
+	if cfg.fastCachedAttention {
+		return fmt.Errorf("gollama: --fast-cached-attention requires Metal generation")
+	}
 	if cfg.cacheDisk != "" {
 		return fmt.Errorf("gollama: --cache-disk requires paged Metal generation")
 	}

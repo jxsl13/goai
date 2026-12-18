@@ -84,6 +84,25 @@ func diskFiles(t *testing.T, dir string) []string {
 	return files
 }
 
+func TestMetalKVDiskAttentionMode(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 512, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 1024, Eps: 1e-5, RopeBase: 10000}
+	raw := mappedLlamaFixtureWith(t, cfg, nil)
+	prompt := diskPrompt(3*metalKVPageTokens + 5)
+	disk := WithMetalKVDiskCache(t.TempDir(), 0, 0)
+	runDiskPrompt(t, raw, prompt, disk)
+	fast := runDiskPrompt(t, raw, prompt, disk, WithMetalFastCachedAttention())
+	if fast.cached != 0 {
+		t.Fatalf("changed attention mode reused %d tokens", fast.cached)
+	}
+	repeat := runDiskPrompt(t, raw, prompt, disk, WithMetalFastCachedAttention())
+	if repeat.cached != 3*metalKVPageTokens {
+		t.Fatalf("same attention mode reused %d tokens", repeat.cached)
+	}
+}
+
 func TestMetalKVDiskCacheAcrossRestarts(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires Metal tier-2 argument buffers")

@@ -12529,20 +12529,30 @@ int mtl_recorder_paged_mla(void *rec, void *q, void *compressed, void *latent, v
     return scores && encode_shared_rect_split_values(rec, scores, cache, out, params, true, &pages) ? 0 : -5;
 }
 
-static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out,
-                                          const int *params, float scale, bool halfKV) {
+static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out, id<MTLBuffer> workspace,
+                                          const int *params, float scale, bool halfKV, bool fastCached) {
     int sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
-    // Bound the score workspace even when a large append reaches a long prefix.
+    const bool deepseek = gDeviceIsM2Pro && halfKV && heads == 16 && width == 576 && rank == 512;
+    // Once fewer than eight query tokens fit against all keys, MPS repeatedly
+    // streams the full cache for skinny products. Tile both dimensions there.
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
+    const bool blockKeys = fastCached && deepseek && tile < 8 && sq > 8;
+    const bool wide = !fastCached && deepseek && sk > 32768 && sk <= 65536 && sq > 8 &&
+                      workspace.length >= (NSUInteger)MIN(sq, 32) * heads * sk * sizeof(float);
+    if (wide) tile = MIN(sq, 32);
+    const int keyTile = blockKeys ? 2048 : sk;
+    if (blockKeys) {
+        // Store a peak and mass for each score row inside the same 16 MiB limit.
+        tile = MIN((NSUInteger)sq, sharedRectScoreLimit / ((keyTile + 2) * sizeof(float)) / heads);
+    }
     if (tile < 4 || rank % 8 != 0 || !m2Sources[M2Prefill]) return false;
-    if (gDeviceIsM2Pro && halfKV && heads == 16 && width == 576 && rank == 512) {
+    if (deepseek) {
         // A 512-token chunk leaves the sampling token out of prefill.
         // Accelerate its short tail only with a substantial prefix, keeping
         // small prompts on their original reduction order.
         if (sq < 32 && sk < 512) return false;
-        // Four tokens still supply 64 matrix rows across DeepSeek's heads.
-        // Smaller tiles lost to the direct kernel at long contexts.
-        // Prefer aligned products without increasing the 16 MiB budget.
+        // Each token supplies 16 matrix rows. Prefer aligned products
+        // within the existing workspace budget.
         if (tile >= 128) tile = 128;
         else if (tile >= 64) tile = 64;
         else if (tile >= 32) tile = 32;
@@ -12550,76 +12560,83 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         return false;
     }
 
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> softmax;
-    dispatch_once(&init, ^{
-        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_softmax"];
-        if (fn) softmax = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    dispatch_once(&init[blockKeys], ^{
+        NSString *name = blockKeys ? @"shared_cache_block_softmax" : @"shared_cache_softmax";
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name];
+        if (fn) pipelines[blockKeys] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
+    id<MTLComputePipelineState> softmax = pipelines[blockKeys];
     if (softmax.threadExecutionWidth != 32 || softmax.maxTotalThreadsPerThreadgroup < 128) return false;
-    id<MTLBuffer> scores = recorder_prefill_scratch(rec, M2CachedScores, tile * heads * sk * sizeof(float));
+    NSUInteger scoreBytes = tile * heads * keyTile * sizeof(float);
+    NSUInteger statsBytes = blockKeys ? tile * heads * 2 * sizeof(float) : 0;
+    id<MTLBuffer> scores = wide ? workspace : recorder_prefill_scratch(rec, M2CachedScores, scoreBytes + statsBytes);
     if (!scores) return false;
 
     MPSDataType cacheType = halfKV ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
     NSUInteger cacheStride = (NSUInteger)width * (halfKV ? sizeof(uint16_t) : sizeof(float));
     for (NSUInteger first = 0; first < (NSUInteger)sq; first += tile) {
         int count = (int)MIN(tile, (NSUInteger)sq - first);
-        int keys = sk - sq + (int)first + count;
         NSUInteger rows = (NSUInteger)count * heads;
-        int shape[] = {count, keys, heads, 1, width};
-        // With a non-unit alpha, MPS on M2 Pro can propagate NaNs from
-        // reused score storage even with beta zero. Use the overwrite
-        // product and apply the scale in shared_cache_softmax instead.
-        {
+        NSUInteger outOffset = first * heads * rank * sizeof(float);
+        MPSMatrixDescriptor *qa = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:width
+            rowBytes:(NSUInteger)width * sizeof(float) dataType:MPSDataTypeFloat32];
+        MPSMatrix *qm = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)q
+            offset:first * heads * width * sizeof(float) descriptor:qa];
+        MPSMatrixDescriptor *result = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:rank
+            rowBytes:(NSUInteger)rank * sizeof(float) dataType:MPSDataTypeFloat32];
+        MPSMatrix *dst = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out offset:outOffset descriptor:result];
+        int prefix = sk - sq + (int)first;
+        int visible = prefix + count;
+        for (int firstKey = 0; firstKey < visible; firstKey += keyTile) {
+            int keys = MIN(keyTile, visible - firstKey);
+            NSUInteger cacheOffset = (NSUInteger)firstKey * cacheStride;
+            int shape[] = {count, keys, heads, prefix, firstKey, rank};
             recorder_end_active_compute_encoder(rec);
-            MPSMatrixDescriptor *qa = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:width
-                rowBytes:(NSUInteger)width * sizeof(float) dataType:MPSDataTypeFloat32];
             MPSMatrixDescriptor *kb = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:width
                 rowBytes:cacheStride dataType:cacheType];
             MPSMatrixDescriptor *sc = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:keys
                 rowBytes:(NSUInteger)keys * sizeof(float) dataType:MPSDataTypeFloat32];
-            MPSMatrix *qm = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)q
-                offset:first * heads * width * sizeof(float) descriptor:qa];
-            MPSMatrix *km = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)cache descriptor:kb];
+            MPSMatrix *km = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)cache offset:cacheOffset descriptor:kb];
             MPSMatrix *sm = [[MPSMatrix alloc] initWithBuffer:scores descriptor:sc];
+            // A non-unit alpha can propagate stale NaNs from the score buffer
+            // on M2 Pro. Overwrite here and apply scale in the softmax.
             MPSMatrixMultiplication *qk = [[MPSMatrixMultiplication alloc]
                 initWithDevice:gDevice transposeLeft:NO transposeRight:YES
                 resultRows:rows resultColumns:keys interiorColumns:width alpha:1.0 beta:0.0];
             [qk encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:qm rightMatrix:km resultMatrix:sm];
             recorder_note_mps_omission(rec);
+
+            recorder_memory_barrier(rec);
+            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, wide ? @"mha.rect.softmax.wide" : @"mha.rect.softmax");
+            [enc setComputePipelineState:softmax];
+            [enc setBuffer:scores offset:0 atIndex:0];
+            [enc setBytes:shape length:sizeof(shape) atIndex:1];
+            if (blockKeys) {
+                [enc setBuffer:scores offset:scoreBytes atIndex:3];
+                [enc setBuffer:(__bridge id<MTLBuffer>)out offset:outOffset atIndex:4];
+            }
+            [enc setBytes:&scale length:sizeof(scale) atIndex:2];
+            [enc dispatchThreadgroups:MTLSizeMake((rows + 3) / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+            recorder_end_compute_encoder(rec, enc);
+            recorder_end_active_compute_encoder(rec);
+
+            MPSMatrixDescriptor *vd = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:rank
+                rowBytes:cacheStride dataType:cacheType];
+            MPSMatrix *values = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)cache offset:cacheOffset descriptor:vd];
+            MPSMatrixMultiplication *product = [[MPSMatrixMultiplication alloc]
+                initWithDevice:gDevice transposeLeft:NO transposeRight:NO
+                resultRows:rows resultColumns:rank interiorColumns:keys alpha:1.0 beta:(firstKey ? 1.0 : 0.0)];
+            [product encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:sm rightMatrix:values resultMatrix:dst];
+            recorder_note_mps_omission(rec);
         }
-
-        recorder_memory_barrier(rec);
-        id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.softmax");
-        [enc setComputePipelineState:softmax];
-        [enc setBuffer:scores offset:0 atIndex:0];
-        [enc setBytes:shape length:3 * sizeof(int) atIndex:1];
-        [enc setBytes:&scale length:sizeof(scale) atIndex:2];
-        [enc dispatchThreadgroups:MTLSizeMake((rows + 3) / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-        recorder_end_compute_encoder(rec, enc);
-        recorder_end_active_compute_encoder(rec);
-
-        MPSMatrixDescriptor *a = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:keys
-            rowBytes:(NSUInteger)keys * sizeof(float) dataType:MPSDataTypeFloat32];
-        MPSMatrixDescriptor *b = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:rank
-            rowBytes:cacheStride dataType:cacheType];
-        MPSMatrixDescriptor *c = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:rank
-            rowBytes:(NSUInteger)rank * sizeof(float) dataType:MPSDataTypeFloat32];
-        MPSMatrix *prob = [[MPSMatrix alloc] initWithBuffer:scores descriptor:a];
-        MPSMatrix *values = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)cache descriptor:b];
-        MPSMatrix *dst = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out
-            offset:first * heads * rank * sizeof(float) descriptor:c];
-        MPSMatrixMultiplication *product = [[MPSMatrixMultiplication alloc]
-            initWithDevice:gDevice transposeLeft:NO transposeRight:NO
-            resultRows:rows resultColumns:rank interiorColumns:keys alpha:1.0 beta:0.0];
-        [product encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:prob rightMatrix:values resultMatrix:dst];
-        recorder_note_mps_omission(rec);
     }
     return true;
 }
 
-int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
-    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int barrierBefore) {
+int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void *workspace,
+    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int fastCached, int barrierBefore) {
     if (symmetric && !halfKV && dqk == dv && sq == sk && valueStride == kvHeads * dv && gFlashMMEnabled) {
         if (barrierBefore) recorder_memory_barrier(rec);
         barrierBefore = 0;
@@ -12632,7 +12649,7 @@ int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
     int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window, valueStride, symmetric};
     id<MTLBuffer> scores = nil;
     bool shared = k == v && kvHeads == 1 && valueStride == dqk && dqk % 8 == 0 && dv > 128 && causal && !window;
-    if (shared && sq > 8 && encode_shared_rect_prefill(rec, q, k, out, params, scale, halfKV)) return 0;
+    if (shared && sq > 8 && encode_shared_rect_prefill(rec, q, k, out, (__bridge id<MTLBuffer>)workspace, params, scale, halfKV, fastCached)) return 0;
     if (shared && sq <= 8 && sk >= 64 && gMHARectValues[halfKV].threadExecutionWidth == 32)
         scores = encode_shared_rect_scores(rec, q, k, params, scale, halfKV, NULL);
     if (scores && encode_shared_rect_split_values(rec, scores, k, out, params, halfKV, NULL)) return 0;

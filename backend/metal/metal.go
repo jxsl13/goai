@@ -5411,10 +5411,10 @@ func (r *Recorder) mhaWithOffsets(q, k, v, o *DeviceBuffer, qOff, kvOff, outOff,
 // MHARect records float32 attention with separate query/key and value head widths.
 // The key and value buffers can use float32 or binary16 storage.
 func (r *Recorder) MHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
-	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale, false)
+	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale, false, false, nil)
 }
 
-func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, valueStride, causal, window int, scale float32, symmetric bool) error {
+func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, valueStride, causal, window int, scale float32, symmetric, fastCached bool, scores *DeviceBuffer) error {
 	if r == nil || r.handle == nil {
 		return fmt.Errorf("metal: rectangular attention requires a live recorder")
 	}
@@ -5443,10 +5443,14 @@ func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, d
 	if q.n/sq/heads < dqk || k.n/sk/kvHeads < dqk || v.n/sk < valueStride || out.n/sq/heads < dv {
 		return fmt.Errorf("metal: rectangular attention buffers are too small")
 	}
-	rc := C.mtl_recorder_mha_rect(r.handle, q.handle, k.handle, v.handle, out.handle,
+	var workspace unsafe.Pointer
+	if scores != nil {
+		workspace = scores.handle
+	}
+	rc := C.mtl_recorder_mha_rect(r.handle, q.handle, k.handle, v.handle, out.handle, workspace,
 		C.int(sq), C.int(sk), C.int(heads), C.int(kvHeads), C.int(dqk), C.int(dv), C.int(valueStride),
-		boolToCInt(causal != 0), C.int(window), boolToCInt(symmetric), C.float(scale), boolToCInt(k.bytes == 2), r.takeBarrier())
-	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, out})
+		boolToCInt(causal != 0), C.int(window), boolToCInt(symmetric), C.float(scale), boolToCInt(k.bytes == 2), boolToCInt(fastCached), r.takeBarrier())
+	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, out, scores})
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rectangular attention failed (%d)", int(rc))
 	}

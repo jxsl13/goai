@@ -200,9 +200,29 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	return config
 }
 
+func limitMLAPrefillWorkspace(dec gpudecode.BatchedLlama, bytes int64) {
+	if limiter, ok := dec.(interface{ LimitMLAPrefillWorkspace(int64) }); ok {
+		limiter.LimitMLAPrefillWorkspace(bytes)
+	}
+}
+
 // openPlannedDecoder opens the planned Metal decoder. LoRA adapters need the
 // batched decoder, which then serves each request at its own scales.
 func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache bool) (gpudecode.BatchedLlama, error) {
+	dec, err := openPlannedDecoderWithOptions(raw, cfg, plan, cache)
+	if err != nil {
+		return nil, err
+	}
+	limitMLAPrefillWorkspace(dec, plan.mlaPrefillWorkspace)
+	// Batched decoders select the mode before opening their disk namespace.
+	// Single-slot adapters can configure it directly before their first use.
+	if single, ok := dec.(interface{ SetFastCachedAttention(bool) }); ok && cfg.fastCachedAttention {
+		single.SetFastCachedAttention(true)
+	}
+	return dec, nil
+}
+
+func openPlannedDecoderWithOptions(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache bool) (gpudecode.BatchedLlama, error) {
 	if plan.Capacity < 1 || plan.MaxContext < 1 {
 		return nil, fmt.Errorf("gollama: invalid planned Metal capacity")
 	}
@@ -214,6 +234,9 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 		options := []gpu.MetalBatchOption{
 			gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache),
 			gpu.WithMetalSlotPromptSimilarity(float32(cfg.slotSimilarity)),
+		}
+		if cfg.fastCachedAttention {
+			options = append(options, gpu.WithMetalFastCachedAttention())
 		}
 		if cfg.planning.q8KV {
 			options = append(options, gpu.WithMetalKVQ8())
