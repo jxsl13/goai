@@ -12542,8 +12542,9 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         int keys = sk - sq + (int)first + count;
         NSUInteger rows = (NSUInteger)count * heads;
         int shape[] = {count, keys, heads, 1, width};
-        // MPS reaches 4.3 TFLOP/s on this product at 6.7k keys, the fragment
-        // kernel 1.2 (#2319). The softmax reads only visible keys.
+        // With a non-unit alpha, MPS on M2 Pro can propagate NaNs from
+        // reused score storage even with beta zero. Use the overwrite
+        // product and apply the scale in shared_cache_softmax instead.
         {
             recorder_end_active_compute_encoder(rec);
             MPSMatrixDescriptor *qa = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:width
@@ -12558,7 +12559,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
             MPSMatrix *sm = [[MPSMatrix alloc] initWithBuffer:scores descriptor:sc];
             MPSMatrixMultiplication *qk = [[MPSMatrixMultiplication alloc]
                 initWithDevice:gDevice transposeLeft:NO transposeRight:YES
-                resultRows:rows resultColumns:keys interiorColumns:width alpha:scale beta:0.0];
+                resultRows:rows resultColumns:keys interiorColumns:width alpha:1.0 beta:0.0];
             [qk encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:qm rightMatrix:km resultMatrix:sm];
             recorder_note_mps_omission(rec);
         }
@@ -12568,6 +12569,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         [enc setComputePipelineState:softmax];
         [enc setBuffer:scores offset:0 atIndex:0];
         [enc setBytes:shape length:3 * sizeof(int) atIndex:1];
+        [enc setBytes:&scale length:sizeof(scale) atIndex:2];
         [enc dispatchThreadgroups:MTLSizeMake((rows + 3) / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         recorder_end_compute_encoder(rec, enc);
         recorder_end_active_compute_encoder(rec);
