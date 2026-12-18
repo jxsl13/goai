@@ -283,7 +283,23 @@ func TestMappedEagerF16Projection(t *testing.T) {
 			}
 		}
 	}
-	check(resident.QMatMul(x))
+	// Both row counts meet the F16 kernel's geometry requirements. For
+	// this mapped weight the reported capability depends on Apple family 7,
+	// which some virtual Metal devices do not expose.
+	route, ok := resident.(interface{ CanReducePrefillRows(int, int) bool })
+	if !ok {
+		t.Fatal("mapped F16 weight did not report its prefill capability")
+	}
+	native := route.CanReducePrefillRows(rows, 128)
+	if metal.DeviceName() == "Apple M2 Pro" && !native {
+		t.Fatal("M2 Pro must retain its native mapped F16 projection")
+	}
+	got, err := resident.QMatMul(x)
+	if native {
+		check(got, err)
+	} else if !errors.Is(err, backend.ErrQuantUnsupported) {
+		t.Fatalf("unsupported native F16 projection returned %v", err)
+	}
 	narrow, err := x.Slice(0, 0, 31)
 	if err != nil {
 		t.Fatal(err)
@@ -296,5 +312,7 @@ func TestMappedEagerF16Projection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer linear.Close()
-	check(linear.Forward(backend.NewContext().WithBackend(dev), narrow))
+	ctx := backend.NewContext().WithBackend(dev)
+	check(linear.Forward(ctx, x))
+	check(linear.Forward(ctx, narrow))
 }
