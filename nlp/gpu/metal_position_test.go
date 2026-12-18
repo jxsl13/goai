@@ -81,8 +81,10 @@ func TestMetalCalibrationMeasuresDecodeAndMixedPrompt(t *testing.T) {
 	_, originalLimit := (metal.Backend{}).DecodeWeightCacheMemory()
 	metal.SetWeightCacheGB(float64(cacheBytes) / 1e9)
 	t.Cleanup(func() { metal.SetWeightCacheGB(float64(originalLimit) / 1e9) })
+	// Exercise the full native grid, including the final weight-cache probe.
+	// Deadline behavior is tested separately using a controlled clock.
 	cal, err := Calibrate(t.Context(), dec, CalibrationConfig{
-		Capacity: 2, Budget: 10 * time.Second, Tokens: []int32{7}, WeightCacheBudget: cacheBytes,
+		Capacity: 2, Budget: time.Hour, Tokens: []int32{7}, WeightCacheBudget: cacheBytes,
 	})
 	if err != nil {
 		t.Fatal(err)

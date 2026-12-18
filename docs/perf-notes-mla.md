@@ -1192,3 +1192,89 @@ Run `go test ./backend/metal -run '^TestMetalShortLatentScoreTiles$' -count=1`
 to compare against a float64 causal attention calculation at both sides
 of the score limit for two through eight queries. The test checks the
 selected GPU dispatches and all output channels through 262,145 keys.
+
+## Value projection at long prefixes
+
+On the 19-core M2 Pro, the compact DeepSeek-V2-Lite cache stores 512 value
+features and 64 rotary features per key, all in F16. After global softmax
+the value product reads the first 512 features with a 576-element stride.
+A SIMD group now computes 16 query/head rows by 32 features using eight
+FP32 matrix accumulators. Four groups span 128 features. Each group walks
+the keys in ascending order, so the kernel writes the final vector directly
+and requires no partial-sum buffer.
+
+In a single executable based on `41fcb2a66`, compare six SIMD tile shapes
+against the MPS value product. Time the entire unprofiled attention call
+through command completion, including score generation and softmax. For
+each shape and implementation, discard one warmup, take the median of
+three calls, then reverse the order and repeat. Each cell below is the
+mean of those two medians. A zero in the score column selects the
+ordinary 16 MiB recorder buffer. Other values give the number of queries
+that fit in the dedicated buffer.
+
+| Queries | Keys | Dedicated score rows | MPS (ms) | 16 × 32 (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 512 | 6,144 | 0 | 23.65 | 26.47 |
+| 32 | 32,769 | 32 | 9.92 | 12.85 |
+| 31 | 49,183 | 31 | 31.79 | 17.54 |
+| 128 | 49,280 | 21 | 239.39 | 66.96 |
+| 32 | 65,536 | 0 | 524.48 | 80.73 |
+
+All 70 comparisons produced identical output bits and preserved the
+output guard. Reproduce the ordinary-buffer comparison with the following
+command on both revisions. On the baseline, use the same benchmark driver
+so both builds request full-key attention.
+
+```sh
+GOAI_BENCH_MLA_LONG=exact go test ./backend/metal -run '^$' \
+  -bench '^BenchmarkMetalMLAAttention$/^rows32$/^keys(49152|65536)$' -benchtime=3x -count=3
+```
+
+In a second sweep at 32 queries, MPS took 24.23 ms at 40,960 keys
+with a 32-query score buffer and 118.37 ms with the ordinary buffer.
+The native value kernel took 13.41 and 35.31 ms respectively. At
+33,792 keys with the larger buffer MPS still led, 10.71 to 11.01 ms.
+The production threshold is conservative. It selects full-key calls
+with at least 49,152 total keys on the measured compact M2 Pro path.
+The explicit 2,048-key blocked reduction retains its own dispatch.
+
+For the trained check, restore the same 49,152-token report prefix to
+the parent and candidate, using Go 1.27.5, DeepSeek-V2-Lite-Chat
+Q4_K_M and a 64 MiB decoder score allowance. Append report or held-out
+code tokens. Time each synchronous `StepNLastInto` through the final
+logits. The table gives the median and range across both suffixes and
+two processes per build, run in baseline, candidate, candidate,
+baseline order.
+
+| New tokens | Previous seconds | Native seconds | Speedup |
+| ---: | ---: | ---: | ---: |
+| 32 | 1.783 (1.572–1.925) | 0.594 (0.584–0.641) | 3.00× |
+| 128 | 6.745 (6.713–6.750) | 2.031 (2.030–2.059) | 3.32× |
+
+Across appends of 9, 31, 32, 127 and 128 tokens on both suffixes,
+all 50 distinct full-vocabulary vectors matched both the parent and
+the archived trained reference byte for byte. Each case checks the
+last prompt row and four teacher-forced continuation rows with
+102,400 finite logits per row.
+
+Using the same process order, send 128 new prompt tokens to the native
+HTTP server, request four greedy output tokens and time the full loopback
+response. All eight responses reported exactly 49,152 cached tokens and
+the two texts matched on every repeat. Median request time fell from
+6.764 s (6.761–6.765) to 2.164 s (2.131–2.191), a 3.13× speedup.
+These measurements cover reuse of an existing prefix. The fresh-prompt
+comparison against llama.cpp is recorded in the
+[paired serving measurements](perf-notes-frontier-matrix.md).
+
+With the optional score allowance set to zero, both decoders reported
+no owned score buffer. In a separate parent-then-candidate pair, the
+128-token report and code appends took 23.90 and 23.87 s on the parent,
+and 5.96 and 5.95 s with the new kernel. The 32-token pair went from
+6.48 s for both suffixes to 1.64 and 1.60 s. All 20 vocabulary rows
+matched byte for byte.
+
+As an independent operator check, compute causal attention in scalar
+float64 for six query/head rows at each of three shapes: 31 × 49,183,
+65 × 65,536 and 128 × 49,280. Use exactly representable random F16 cache
+values and compare all 512 value channels in each row. Maximum absolute
+error across the 9,216 comparisons was 1.83 × 10⁻⁷.

@@ -313,29 +313,36 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 	}
 	const heads, rank, rope = 16, 512, 64
 	const width = rank + rope
-	for _, tc := range []struct{ rows, keys, tiles int }{
+	for _, tc := range []struct {
+		rows, keys, tiles int
+		fastCached        bool
+	}{
 		// Eight unrolled loads per lane cover 256 keys. Exercise both
 		// sides of the boundary with a different causal end per query.
-		{32, 255, 1},
-		{32, 257, 1},
-		{33, 257, 2},
-		{9, 511, 0},
-		{9, 512, 1},
-		{31, 16415, 3},
-		{129, 512, 2},
-		{65, 6144, 3},
-		{33, 16384, 3},
-		{33, 16385, 3},
-		{32, 32768, 4},
-		{33, 32769, 33},
-		{9, 65537, 33},
+		{32, 255, 1, true},
+		{32, 257, 1, true},
+		{33, 257, 2, true},
+		{9, 511, 0, true},
+		{9, 512, 1, true},
+		{31, 16415, 3, true},
+		{129, 512, 2, true},
+		{65, 6144, 3, true},
+		{33, 16384, 3, true},
+		{33, 16385, 3, true},
+		{32, 32768, 4, true},
+		{33, 32769, 33, true},
+		{9, 65537, 33, true},
+		{31, 49151, 7, false},
+		{31, 49152, 7, false},
+		{31, 49153, 7, false},
 	} {
 		t.Run(fmt.Sprintf("%dx%d", tc.rows, tc.keys), func(t *testing.T) {
 			prefix := tc.keys - tc.rows
 			data := make([]float32, tc.keys*width)
 			for i := prefix; i < tc.keys; i++ {
-				data[i*width] = 64
-				data[i*width+rank-1] = -64
+				for col := range rank {
+					data[i*width+col] = float32(col - rank/2)
+				}
 				data[i*width+rank] = 1
 			}
 			cache := latentHalfCache(t, data)
@@ -353,7 +360,7 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer rec.Free()
-			if err := rec.(selectableLatentAttention).AttendMLALatentsWithOptions(profileBuffer(t, q), cache, out, tc.rows, tc.keys, heads, rank, rope, 1, true, nil); err != nil {
+			if err := rec.(selectableLatentAttention).AttendMLALatentsWithOptions(profileBuffer(t, q), cache, out, tc.rows, tc.keys, heads, rank, rope, 1, tc.fastCached, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := rec.Finish(); err != nil {
@@ -363,6 +370,15 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 				if len(profile.Events) != 1 || profile.Events[0].Label != "mha.rect" || profile.OmittedMPS != 0 {
 					t.Fatalf("short prompt used unexpected dispatches: %+v", profile)
 				}
+			} else if tc.keys >= 49152 && !tc.fastCached {
+				if len(profile.Events) != 2*tc.tiles || profile.OmittedMPS != tc.tiles {
+					t.Fatalf("unexpected long score/value dispatches: %+v", profile)
+				}
+				for i := range tc.tiles {
+					if profile.Events[2*i+1].Label != "mha.rect.values.16x32" {
+						t.Fatalf("missing value kernel: %+v", profile.Events)
+					}
+				}
 			} else if len(profile.Events) != tc.tiles || profile.OmittedMPS != 2*tc.tiles {
 				t.Fatalf("got %d events and %d MPS products for %d tiles", len(profile.Events), profile.OmittedMPS, tc.tiles)
 			}
@@ -371,10 +387,12 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 			}
 			for i := range tc.rows * heads {
 				mass := float64(i/heads+1) * math.Exp(float64(q[i*width+rank]))
-				want := 64 * mass / (float64(prefix) + mass)
-				y := got[i*rank:][:rank]
-				if !(math.Abs(float64(y[0])-want) <= 2e-5*max(1, want)) || y[rank-1] != -y[0] || y[1] != 0 {
-					t.Fatalf("head row %d: got %g, %g, %g, want %g, 0, %g", i, y[0], y[1], y[rank-1], want, -want)
+				fraction := mass / (float64(prefix) + mass)
+				for col, value := range got[i*rank:][:rank] {
+					want := float64(col-rank/2) * fraction
+					if !(math.Abs(float64(value)-want) <= 2e-5*max(1, math.Abs(want))) {
+						t.Fatalf("head row %d, channel %d: got %g, want %g", i, col, value, want)
+					}
 				}
 			}
 			if got[len(got)-1] != guard {
@@ -441,21 +459,28 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 				if err := out.DownloadF32(output); err != nil {
 					t.Fatal(err)
 				}
-				if !wide || capacity < 8 {
-					ordinaryTile := (16 << 20) / (4 * heads * keys)
-					want := (rows + ordinaryTile - 1) / ordinaryTile
-					if len(prof.Events) != want || prof.Events[0].Label != "mha.rect.softmax" || prof.OmittedMPS != 2*want {
-						t.Fatalf("unexpected ordinary tile dispatch: %+v", prof)
-					}
-				} else {
-					want := (rows + capacity - 1) / capacity
-					if len(prof.Events) != 2*want || prof.OmittedMPS != want {
-						t.Fatalf("unexpected workspace dispatch: %+v", prof)
-					}
-					for i := range want {
-						if prof.Events[2*i].Label != "mha.rect.scores.32x32" || prof.Events[2*i+1].Label != "mha.rect.softmax.wide" {
-							t.Fatalf("unexpected score/softmax pair: %+v", prof.Events)
-						}
+				tile := capacity
+				useWide := wide && capacity >= 8
+				if !useWide {
+					tile = (16 << 20) / (4 * heads * keys)
+				}
+				labels := []string{"mha.rect.softmax"}
+				mps := 2
+				if useWide {
+					labels = []string{"mha.rect.scores.32x32", "mha.rect.softmax.wide"}
+					mps--
+				}
+				if keys >= 49152 {
+					labels = append(labels, "mha.rect.values.16x32")
+					mps--
+				}
+				tiles := (rows + tile - 1) / tile
+				if len(prof.Events) != len(labels)*tiles || prof.OmittedMPS != mps*tiles {
+					t.Fatalf("unexpected dispatches: %+v", prof)
+				}
+				for i, event := range prof.Events {
+					if event.Label != labels[i%len(labels)] {
+						t.Fatalf("dispatch %d = %s, expected repeating %v", i, event.Label, labels)
 					}
 				}
 				if !wide {
@@ -706,7 +731,9 @@ func BenchmarkMetalMLAAttention(b *testing.B) {
 	}
 	const heads, rank, rope = 16, 512, 64
 	const width = rank + rope
-	long := os.Getenv("GOAI_BENCH_MLA_LONG") == "1"
+	mode := os.Getenv("GOAI_BENCH_MLA_LONG")
+	blocked := mode == "1"
+	long := blocked || mode == "exact"
 	maxKeys := 16416
 	rowCounts := []int{1, 64, 512}
 	if long {
@@ -733,7 +760,7 @@ func BenchmarkMetalMLAAttention(b *testing.B) {
 						b.Fatal(err)
 					}
 					shared := rec.(selectableLatentAttention)
-					err = shared.AttendMLALatentsWithOptions(q, cache, out, rows, keys, heads, rank, rope, 1.0/24, long, nil)
+					err = shared.AttendMLALatentsWithOptions(q, cache, out, rows, keys, heads, rank, rope, 1.0/24, blocked, nil)
 					if err == nil {
 						err = rec.Finish()
 					}
