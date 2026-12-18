@@ -37,39 +37,55 @@ import (
 	"github.com/jxsl13/goai/nlp/serve"
 )
 
-func main() {
+func main() { os.Exit(mainExit()) }
+
+func mainExit() int {
 	var output strings.Builder
 	options, err := parseSettings(os.Args[1:], &output, os.LookupEnv)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(os.Stdout, output.String())
-		return
+		return 0
 	}
 	fmt.Fprint(os.Stderr, output.String())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-	for _, note := range options.compatNotes {
-		fmt.Fprintln(os.Stderr, note)
+		return 2
 	}
 	if options.completion != "" {
 		fmt.Fprint(os.Stdout, options.completion)
-		return
+		return 0
 	}
 	if options.version {
 		fmt.Fprintln(os.Stdout, buildVersion())
-		return
+		return 0
 	}
 	if options.listDevices {
 		listOffloadDevices(os.Stdout)
-		return
+		return 0
 	}
 	if options.cacheList {
 		if err := listCachedModels(os.Stdout, options.modelSource.Cache); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
+	}
+	// Keep --calibrate only machine-readable on stdout.
+	stdout := os.Stdout
+	if options.planning.calibrate == calibrationOnly {
+		stdout = os.Stderr
+	}
+	logger, file, err := options.logging.open(stdout, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if file != nil {
+		defer file.Close()
+	}
+	options.log = logger
+	for _, note := range options.compatNotes {
+		fmt.Fprintln(logger, note)
 	}
 	if options.threads > 0 {
 		runtime.GOMAXPROCS(options.threads)
@@ -77,9 +93,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, options); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		fmt.Fprintln(atLevel(logger, logError), err)
+		return 1
 	}
+	return 0
 }
 
 func buildVersion() string {
@@ -183,15 +200,16 @@ func run(ctx context.Context, cfg settings) error {
 		listener, scheme = tls.NewListener(listener, tlsConfig), "https"
 	}
 	if listener.Addr().Network() == "unix" {
-		fmt.Fprintf(os.Stderr, "Serving %s on %s (context %d)\n", model.Model, listener.Addr(), model.Context)
+		fmt.Fprintf(cfg.log, "Serving %s on %s (context %d)\n", model.Model, listener.Addr(), model.Context)
 	} else {
-		fmt.Fprintf(os.Stderr, "Serving %s at %s://%s (context %d)\n", model.Model, scheme, listener.Addr(), model.Context)
+		fmt.Fprintf(cfg.log, "Serving %s at %s://%s (context %d)\n", model.Model, scheme, listener.Addr(), model.Context)
 	}
 	headerTimeout := 5 * time.Second
 	if cfg.httpTimeout > 0 {
 		headerTimeout = min(headerTimeout, cfg.httpTimeout)
 	}
 	srv := &http.Server{
+		ErrorLog:          cfg.log.httpErrors(),
 		Handler:           cfg.wrapHandler(withProperties(handler, props)),
 		ReadHeaderTimeout: headerTimeout,
 		ReadTimeout:       cfg.httpTimeout,
@@ -241,7 +259,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			return model, nil, props, err
 		}
 		if model.Template == nil {
-			fmt.Fprintln(os.Stderr, "gollama: warning: no recognized chat template; pass --chat-template FAMILY to enable chat completions")
+			fmt.Fprintln(atLevel(cfg.log, logWarning), "gollama: warning: no recognized chat template; pass --chat-template FAMILY to enable chat completions")
 		}
 		model.Generation = cfg.generation
 		model.Generation.EnableThinking = cfg.thinkingDefault(model.Template)
@@ -296,7 +314,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				return model, nil, props, err
 			}
 			cfg.mmproj = projector
-			plan, planErr := makeStartupPlan(ctx, raw, modelPath, cfg, model.Tokenizer, os.Stderr)
+			plan, planErr := makeStartupPlan(ctx, raw, modelPath, cfg, model.Tokenizer, cfg.log)
 			if planErr != nil {
 				return model, nil, props, planErr
 			}
@@ -308,7 +326,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				if openErr != nil {
 					return model, nil, props, openErr
 				}
-				plan.print(os.Stderr, filepath.Base(modelPath))
+				plan.print(cfg.log, filepath.Base(modelPath))
 				model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
 				model.LoRA = cfg.lora
 				release = engine.close

@@ -491,15 +491,15 @@ groups that describe its startup behavior:
   the `--dry-*` options, `--logit-bias`, `--mirostat`, `--mirostat-lr` and
   `--mirostat-ent`), a default
   grammar (`--grammar`, `--grammar-file`, `--json-schema`,
-  `--json-schema-file`), API keys, and the endpoints. A request's own
+  `--json-schema-file`), API keys, [logging](#server-logs) and the endpoints. A request's own
   `logit_bias` replaces the default bias, and a JSON `response_format`,
   active tools or `ignore_eos` replace the default grammar. `--spec-type none`,
   `draft-simple`, `draft-mtp` and `ngram-*` set `--speculative off`,
   `draft`, `mtp` and `prompt-lookup`. `--cache-type-k`/`--cache-type-v` `f16` or `q8_0` set
   `--kv-type`; K and V must match.
-- **No effect.** Options that only tune CPU placement, logging, the web UI or
+- **No effect.** Options that only tune CPU placement, log colors, the web UI or
   caches gollama manages itself (for example `--flash-attn`, `--threads-batch`,
-  `--log-file`). gollama starts and prints one line per
+  `--log-colors`). gollama starts and prints one line per
   such option saying why it has no effect.
 - **Default only.** Options gollama supports only at llama-server's default,
   such as `--samplers` with the default order. Other values are refused.
@@ -521,6 +521,34 @@ are rejected as in b13417. For the entire history, use the context size. Use `--
 `--dry-penalty-last-n 0` turns DRY off, as in llama-server.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
+
+## Server logs
+
+By default gollama writes plain diagnostics to stderr. Use
+`--log-file server.log` to append a second copy, preserving previous
+runs. New files are private to the current user. The router writes
+child diagnostics through the same logger, with the model name attached.
+
+```sh
+gollama -m model.gguf --log-jsonl --log-file server.jsonl
+```
+
+`--log-jsonl` writes one JSON object per line to stdout. Fields are
+`type` (always `log`), `time` (elapsed microseconds), `level` and `msg`.
+With `--calibrate only`, logs go to stderr to keep the result on stdout
+parseable. `--log-prefix` and `--log-timestamps` add severity and elapsed
+time to plain output. Each of these switches accepts its `--no-` form.
+
+`--verbosity` (`-lv`, `--log-verbosity`) selects errors at 1, warnings
+and errors at 2, and all current messages at 3 or higher. Zero is silent.
+`--verbose` (`-v`, `--log-verbose`) removes the threshold. `--log-disable`
+suppresses server diagnostics and leaves the log file untouched. Command
+output such as help and version, flag parsing errors and log file open
+errors remain separate. Native library diagnostics can still reach stderr.
+
+The environment equivalents are `LLAMA_ARG_LOG_FILE`, `LLAMA_ARG_LOG_JSONL`,
+`LLAMA_ARG_LOG_PREFIX`, `LLAMA_ARG_LOG_TIMESTAMPS` and
+`LLAMA_ARG_LOG_VERBOSITY`. Command-line settings take precedence.
 
 ## Speech input
 

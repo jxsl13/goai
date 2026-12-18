@@ -21,6 +21,8 @@ import (
 )
 
 type settings struct {
+	logging logSettings
+	log     *serverLog
 	// slotSavePath is --slot-save-path, the directory for slot files.
 	slotSavePath string
 	// cacheDisk is --cache-disk: evicted prompt pages are kept there.
@@ -109,6 +111,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var cfg settings
 	fs := flag.NewFlagSet("gollama", flag.ContinueOnError)
 	fs.SetOutput(output)
+	cfg.logging.register(fs)
 	var alias string
 	var keyLists, keyFiles []string
 	var speculative, calibrate, kvType, fit string
@@ -1129,6 +1132,12 @@ type settingOption struct {
 // settingOptions maps llama-server's environment variables and short
 // spellings onto gollama's flags.
 var settingOptions = []settingOption{
+	{"log-file", "LLAMA_ARG_LOG_FILE", nil},
+	{"log-jsonl", "LLAMA_ARG_LOG_JSONL", nil},
+	{"log-prefix", "LLAMA_ARG_LOG_PREFIX", nil},
+	{"log-timestamps", "LLAMA_ARG_LOG_TIMESTAMPS", nil},
+	{"verbosity", "LLAMA_ARG_LOG_VERBOSITY", []string{"lv", "log-verbosity"}},
+	{"verbose", "", []string{"v", "log-verbose"}},
 	{"model", "LLAMA_ARG_MODEL", []string{"m"}},
 	{"device", "LLAMA_ARG_DEVICE", []string{"dev"}},
 	{"load-mode", "LLAMA_ARG_LOAD_MODE", []string{"lm"}},
