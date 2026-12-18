@@ -13,9 +13,9 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 )
 
-// BenchmarkMetalExpertPrefill measures one mapped MoE layer with fixed,
-// uniformly sampled routes. The 64-token Qwen case exercises indexed dispatch.
-// Use a full decoder profile to measure the checkpoint's actual router skew.
+// BenchmarkMetalExpertPrefill measures one mapped MoE layer at fixed routes.
+// Numeric cases use uniformly sampled scores. The Qwen report case replays
+// block one's expert IDs from a trained prompt with synthetic activations.
 func BenchmarkMetalExpertPrefill(b *testing.B) {
 	if !metal.Available() {
 		b.Skip("Metal unavailable")
@@ -50,14 +50,26 @@ func BenchmarkMetalExpertPrefill(b *testing.B) {
 			defer bank.Close()
 			for _, rows := range []int{64, 128, 160, 192, 224, 256, 512, 1024} {
 				b.Run(fmt.Sprint(rows), func(b *testing.B) {
-					benchmarkExpertRows(b, bank, rows, shape[2], tc.experts, tc.topK)
+					benchmarkExpertRows(b, bank, rows, shape[2], tc.experts, tc.topK, nil)
+				})
+			}
+			if tc.name == "Qwen35MoE" {
+				b.Run("128_report", func(b *testing.B) {
+					routes, err := os.ReadFile("testdata/qwen35moe-layer1-report-128.routes")
+					if err != nil {
+						b.Fatal(err)
+					}
+					if len(routes) != 128*tc.topK {
+						b.Fatalf("expected 128 rows of %d expert IDs, got %d bytes", tc.topK, len(routes))
+					}
+					benchmarkExpertRows(b, bank, 128, shape[2], tc.experts, tc.topK, routes)
 				})
 			}
 		})
 	}
 }
 
-func benchmarkExpertRows(b *testing.B, bank gpudecode.Weight, rows, dim, experts, topK int) {
+func benchmarkExpertRows(b *testing.B, bank gpudecode.Weight, rows, dim, experts, topK int, routes []byte) {
 	dev := metal.Backend{}
 	rng := rand.New(rand.NewPCG(2320, 1))
 	x := make([]float32, rows*dim)
@@ -65,8 +77,19 @@ func benchmarkExpertRows(b *testing.B, bank gpudecode.Weight, rows, dim, experts
 		x[i] = rng.Float32()*2 - 1
 	}
 	scores := make([]float32, rows*experts)
-	for i := range scores {
-		scores[i] = rng.Float32()
+	if routes == nil {
+		for i := range scores {
+			scores[i] = rng.Float32()
+		}
+	} else {
+		// Distinct positive scores replay the captured ranking through the router.
+		for i, expert := range routes {
+			at := (i/topK)*experts + int(expert)
+			if scores[at] != 0 {
+				b.Fatalf("expert %d appears twice in row %d", expert, i/topK)
+			}
+			scores[at] = float32(topK - i%topK)
+		}
 	}
 	input := profileBuffer(b, x)
 	logits := profileBuffer(b, scores)

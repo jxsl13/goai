@@ -558,3 +558,58 @@ On M2 Pro at `7307eb462`, DeepSeek-V2-Lite-Chat Q4_K_M uses indexed expert proje
 | 32 (control) | 131.0 / 131.1 | 128.4 / 128.4 |
 
 Each cell is a median of four complete synchronous `StepNLastInto` calls per arm in interleaved order. Score the final vocabulary row and four fixed continuation IDs on 36 report and code histories. All 120 fresh rows passed the 0.995 cosine and 0.10 total variation limits against stock and llama.cpp b13435. Of 60 cached rows, four failed cosine against stock, all at absolute position 159 on the report. Against llama.cpp, stock passed 55/60 and grouped passed 54/60. All 180 grouped top tokens matched stock. Both GoAI arms matched 179/180 peer top tokens, with the sole difference on the unchanged 27-row report-offset control. The 60 unchanged control rows matched stock bit for bit. Retain the 32-row threshold. The MoE recorder receives physical rows and row slices. The measurements cover direct decoder calls.
+
+## Replay the trained expert assignments (#2320)
+
+Uniform routing overstated the benefit of packing Qwen3.6's gate and up
+weights on M2 Pro. On `0db6fea92` with Qwen3.6-35B-A3B UD-Q4_K_M,
+capture the router's eight ordered expert IDs for block 1 over the first
+128 [report token IDs](../internal/benchcompare/ggufparity/testdata/m2-20261218/qwen35moe-report-512.json).
+Copy the IDs before the recorder reuses its scratch. Replay them by
+giving the selected experts distinct positive scores in rank order.
+Read back all 1,024 IDs to check the replay. The benchmark keeps the
+mapped weights and deterministic input activations common to both cases.
+It reproduces the assignments; its scores and activations are synthetic.
+
+| Block 1 at 128 tokens | Uniform | Report |
+| --- | ---: | ---: |
+| Distinct experts among 256 | 251 | 143 |
+| Most assignments to one expert | 10 | 61 |
+| Assigned rows | 1,024 | 1,024 |
+| Rows after rounding each expert up to eight | 2,056 | 1,560 |
+| Original layer, GPU ms | 7.50 | 4.79 |
+| Packed gate/up layer, GPU ms | 6.58 | 4.40 |
+
+The packed experiment stored pairs of Q4_K nibbles in the order consumed
+by a SIMD group, alongside FP32 scales and minima. It dequantized in
+threadgroup memory so multiple query rows could reuse the weights.
+The table reports median GPU time for the complete routed layer.
+Reset the residual before each call, warm the pipelines, then interleave
+four blocks per configuration in both directions. Each block averages
+four synchronized calls. Across the two routes, every output matched the
+original bit for bit. To repeat the original-layer comparison with wall
+timing, set `GOAI_BENCH_QWEN35_GGUF` to the checkpoint and run:
+
+```sh
+go test ./backend/metal -run '^$' \
+  -bench '^BenchmarkMetalExpertPrefill$/^Qwen35MoE$/^(128|128_report)$' -benchtime=16x -count=4
+```
+
+With 512 uniformly routed tokens, packing went from 10.30 to 10.37 ms
+on Qwen and 14.06 to 14.34 ms on DeepSeek-V2-Lite. Expanding gate/up
+to FP32 in advance and loading the matrix fragments directly took 27.26
+and 29.82 ms respectively. Grouping the launch order in bands of 2, 4,
+8, 16 or 32 token tiles also failed to improve either 512-row baseline.
+The results favor sharing dequantized weights across the threadgroup at
+these sizes. They leave room for other representations and kernels.
+
+For the trained decoder, retain the original GGUF for decode and cap
+packing at the first four Qwen blocks. The eight extra buffers totaled
+1.5 GiB and took 1.55 s to construct. Time synchronous `StepNLastInto`
+from position zero on the same report. Exclude one warmup per arm and
+measure four calls per arm in interleaved order. Median wall times in
+milliseconds were 355.5 → 361.3 at 128 tokens, 509.7 → 511.1 at 256,
+and 832.3 → 831.3 at 512. The 512-token ranges overlapped. All 15
+distinct full-vocabulary rows, comprising the final prompt position and
+four teacher-forced continuation positions per length, matched byte for
+byte. Retain the mapped GGUF representation on this 32 GiB machine.
