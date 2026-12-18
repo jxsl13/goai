@@ -27,7 +27,7 @@ func TestStartupRefreshMemoryUsesLiveAllocation(t *testing.T) {
 	}
 	startup := startupPlan{Plan: original, Host: host, Model: model}
 	current := host
-	current.MetalAllocated = 14 * gib
+	current.MetalAllocated = 16 * gib
 	current.HostAvailable -= 3 * gib
 	current.GPUUtilization = 96
 	current.Thermal = hwprobe.ThermalFair
@@ -181,7 +181,7 @@ func TestCalibratedPoolTracksLiveMemory(t *testing.T) {
 		model.KVPerToken[storage] = 32 << 10
 	}
 	host := planningHost(32)
-	host.HostAvailable = host.PhysicalRAM/10 + 11*gib
+	host.HostAvailable = gib + 11*gib
 	cfg := settings{parallel: 4, batchSize: 512, planning: plannerSettings{profile: "balanced"}}
 	cal := &gpu.Calibration{Duration: time.Second, Decode: []gpu.DecodeTiming{{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond}}}
 	plan := func(h hwprobe.Host, user settings) Plan {
@@ -273,7 +273,7 @@ func TestRecoveredPoolToleratesSmallMemoryDrops(t *testing.T) {
 		m.KVPerToken[storage] = 32 << 10
 	}
 	host := planningHost(32)
-	host.HostAvailable = host.PhysicalRAM/10 + 14*gib + (160 << 20)
+	host.HostAvailable = gib + 14*gib + (160 << 20)
 	cfg := settings{parallel: 4, batchSize: 512, planning: plannerSettings{calibratedPool: 4 * gib}}
 	cal := &gpu.Calibration{Decode: []gpu.DecodeTiming{{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond}}}
 	roomy := planningHost(32)

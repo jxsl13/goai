@@ -18,7 +18,7 @@ type Host struct {
 	MetalBudget    int64
 	MetalAllocated int64
 	PhysicalRAM    int64
-	HostAvailable  int64 // bytes in free, inactive and purgeable pages
+	HostAvailable  int64 // bytes the OS can hand out without paging out application memory, including the file cache
 	GPUUtilization int   // percentage, or -1 when the driver does not report it
 	Thermal        ThermalState
 	LowPower       bool

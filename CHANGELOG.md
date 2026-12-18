@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama plans larger models on a 32 GiB Mac. It subtracted a tenth of physical memory from both the Metal working set, which already reserves memory for the system, and the free, inactive and purgeable host pages, which left out the file cache. Qwen3.8-27B Q4_K_M was refused although llama.cpp served it. The plan now leaves llama.cpp's default 1 GiB `--fit-target` margin, and `hwprobe` counts the file cache, including a model file that was just read, as reclaimable host memory.
 - gollama accepts llama-server's `--n-cpu-ffn` (`-ncffn`, `LLAMA_ARG_N_CPU_FFN`): the gate, up and down weights of the first N dense blocks stay on the CPU, which computes their feed-forward layers while attention and the other blocks run on Metal. `gpu.WithMetalCPUFFN` selects the blocks for the batched Metal decoder and `gpu.ProfileGGUF` counts their bytes as host memory, so the plan fits models that exceed the Metal working set. MoE models keep using `--n-cpu-moe` (#1877).
 - The GGUF server is now `gollama`. Install it with `go install ./cmd/gollama`. The default model cache is now the `gollama` directory under the OS user cache. Set `LLAMA_CACHE` to use an existing model directory (#1877).
 

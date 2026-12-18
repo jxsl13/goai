@@ -61,7 +61,7 @@ func TestMakePlanModelAndHostMatrix(t *testing.T) {
 			for _, profile := range []string{"balanced", "latency", "throughput"} {
 				t.Run(fmt.Sprintf("%dGiB/%s/%s", ram, model.name, profile), func(t *testing.T) {
 					cfg := settings{parallel: -1, batchSize: 512, planning: plannerSettings{profile: profile}}
-					budget := host.MetalBudget - max(gib, host.PhysicalRAM/10)
+					budget := memoryBudget(host, m, gib)
 					p, err := MakePlan(host, m, nil, cfg)
 					minimum := max(m.Weights, m.MetalWeights) + m.FixedScratch + m.StatePerStream + m.KVBytes(false)*4096
 					if err != nil {
@@ -186,7 +186,7 @@ func TestMakePlanQ8AndBudgetOverrides(t *testing.T) {
 	if p.PoolBytes != p.PoolTokens*m.KVBytes(true) || p.Admission.MinStreamTPS != 12 || p.Capacity < 2 {
 		t.Fatalf("Q8 or floor override was ignored: %+v", p)
 	}
-	if !strings.Contains(p.Reasons[0], "0.50 GiB host margin") {
+	if !strings.Contains(p.Reasons[0], "0.50 GiB memory margin") {
 		t.Errorf("override margin was ignored: %v", p.Reasons)
 	}
 	// When memory bounds the pool, the same budget holds 1.88 times the tokens.
@@ -300,7 +300,7 @@ func TestPartialPrefillGridKeepsContextAndOverrides(t *testing.T) {
 	for storage := range model.KVPerToken {
 		model.KVPerToken[storage] = 144 << 10
 	}
-	host.HostAvailable = host.PhysicalRAM/10 + model.Weights + model.FixedScratch + 255*model.ScratchPerRow + int64(model.TrainedContext)*model.KVBytes(false) + (2 << 20)
+	host.HostAvailable = gib + model.Weights + model.FixedScratch + 255*model.ScratchPerRow + int64(model.TrainedContext)*model.KVBytes(false) + (2 << 20)
 	if got := check(cfg, 256); got.MaxContext != model.TrainedContext {
 		t.Fatalf("lost trained context: %+v", got)
 	}
@@ -416,7 +416,7 @@ func TestAutomaticMicroBatchFitsTightBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := planningHost(32)
-	host.HostAvailable = budget + host.PhysicalRAM/10
+	host.HostAvailable = budget + gib
 	host.MetalBudget = host.HostAvailable
 	plan, err := MakePlan(host, model, nil, cfg)
 	if err != nil {
@@ -491,4 +491,33 @@ func TestPlanPreservesMeasuredMixedRows(t *testing.T) {
 	cfg.planning.calibrate = calibrationOff
 	cfg.planning.denseTiles = false
 	check(nil, defaultPromptChunk)
+}
+
+// A 27B checkpoint takes about 19 GiB with its state. On a 32 GiB Mac it
+// fits the 24 GiB Metal working set and 21.6 GiB of reclaimable host memory
+// with llama.cpp's 1 GiB default margin. A tenth of physical memory on top
+// of either limit refused it although llama.cpp serves it.
+func TestMakePlanKeepsOneGiBMargin(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 40960
+	m.Weights, m.MetalWeights = 19*gib, 19*gib
+	host := planningHost(32)
+	host.HostAvailable = 21*gib + 600<<20
+	cfg := settings{parallel: 1, batchSize: 512, slotContext: 4096}
+	p, err := MakePlan(host, m, nil, cfg)
+	if err != nil {
+		t.Fatalf("27B weights did not fit: %v", err)
+	}
+	if p.MaxContext < 4096 || !strings.Contains(p.Reasons[0], "1.00 GiB memory margin") {
+		t.Fatalf("plan %+v", p)
+	}
+	host.HostAvailable = 19 * gib
+	if _, err := MakePlan(host, m, nil, cfg); err == nil {
+		t.Fatal("plan ignored reclaimable host memory")
+	}
+	host.HostAvailable = 30 * gib
+	host.MetalBudget = 19 * gib
+	if _, err := MakePlan(host, m, nil, cfg); err == nil {
+		t.Fatal("plan ignored the Metal working set")
+	}
 }
