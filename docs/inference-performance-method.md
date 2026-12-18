@@ -65,8 +65,8 @@ Average the two adjacent GoAI/llama.cpp ratios for each metric. The probe
 rejects token-count mismatches, reported cache hits and streams without
 two distinct content timestamps. Different engines may choose different
 tokens. The last three columns count exact output text matches by prompt
-within each engine and across both adjacent pairs. See the [M2 Pro
-results](perf-notes-frontier-matrix.md) for all three model families.
+within each engine and across both adjacent pairs.
+See the [M2 Pro results](perf-notes-frontier-matrix.md) for all three model families.
 
 ## Count the work and find where it jumps
 
