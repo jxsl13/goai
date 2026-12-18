@@ -204,3 +204,132 @@ against llama.cpp CPU. In case 2 at zero-based position 7, step and
 forward selected 595 while the CPU reference selected 2311 with a
 0.154 logit margin. The same row passed the TV limit at 0.05008.
 Use `-require-top` when a change of winner must fail the check.
+
+## Checking the Qwen3.6 Metal reference (#2320)
+
+Two runtimes using the same GGUF can still disagree because of how they
+observe intermediate results, issue the last prompt token, or decode packed
+weights. We tested these separately for Qwen3.6-35B-A3B UD-Q4_K_M on
+M2 Pro, using GoAI `7307eb462` and llama.cpp b13435. The inputs were the
+[report prefixes and essay prompt](perf-notes-grouped-experts.md#qwen36-prompt-chunk-size-and-logit-drift-1928-2320).
+The comparisons cover all 248,320 logits at the last prompt position and
+four teacher-forced continuation positions.
+
+### Check that tracing preserves the result
+
+Compare the complete output bytes from a traced call with a fresh
+uninstrumented call on the same IDs. A callback that requested many
+intermediate tensors changed a 512-token continuation on its own
+(TV 0.99903). An intermediate routing tap changed the eighth expert at
+block 2, position 96 from 186 to 85. Reading the selected IDs after the
+last operation of the fused routing group retained expert 186. Capturing
+the layer inputs with the public getter also preserved the complete
+output bytes. Replaying only that expert replacement reduced relative
+L2 error against the undisturbed next-layer input from 0.01520 to
+0.000114. Use a verified tap for each tensor used in a diagnosis.
+
+### Match how the terminal token enters the graph
+
+For the 2,048-token report, run four combinations of two choices on
+the peer. Process the terminal token in the last prompt batch or in a
+separate one-row call. In each case, request or suppress intermediate
+output logits. Within a fixed segmentation, requesting logits left all
+five output vectors byte-identical across both repetitions. Processing
+the final token separately changed its winner from 2236 to 460, changed
+two of five winners overall, and produced maximum TV 0.92204. Changing
+the physical chunk width from 256 to 512 while keeping the terminal token
+in the batch gave identical output in the earlier control. Even with
+the terminal call matched, the two runtimes still differed substantially.
+
+### Check both runtimes against the stored weights
+
+At block 0, token 0, a GoAI diagnostic matched both the half-input,
+half-weight Q8 product and the peer's float32 output for the main QKV
+projection. The normalized input to the routed experts and all eight
+selected expert IDs then agreed. The weighted expert output still
+differed. Compare each quantized format independently at this boundary.
+
+The 16,777,216 selected Q4_K gate/up weights decoded identically with
+the GGUF calculation and b13435's CPU decoder. The peer's Metal
+prefill kernel divides the high-nibble block scale by `16.h`, rounding
+the quotient to binary16 before float32 arithmetic. Across the selected
+matrices this changed 40,630 of 65,536 scales. For example, with block
+scale 0.000040531158447265625, nibble 15 and group scale 63, the
+scaled nibble contributes 0.01673269 versus 0.01718330 with the CPU
+calculation before applying the group offset. [Metal dequantization](https://github.com/ggml-org/llama.cpp/blob/b13435/ggml/src/ggml-metal/kernels/dequantize.h#L514)
+· [CPU dequantization](https://github.com/ggml-org/llama.cpp/blob/b13435/ggml/src/ggml-quants.c#L1539)
+
+Using the Metal scale rounding in an offline calculation reproduced the
+peer's prefill expert update to 0.00000034 relative L2. Using the usual
+GGUF weights with the same half operands gave 0.00325. GoAI's expert
+update agreed with its float64 GGUF calculation to 0.00000092. These
+measurements cover the selected weights and one routed update.
+
+Finally, change only that divisor to `16.f` in a temporary peer build.
+Its first prediction on the 2,048-token report changed from 2236 to 22371.
+The GoAI diagnostic matching Q8 and narrow-projection arithmetic also
+chose 22371. Across five full vocabulary rows it matched four top tokens,
+with minimum cosine 0.96934 and maximum TV 0.73019. At 512 tokens the
+maximum TV was 0.50500. The reference change explains a specific arithmetic
+difference, while the full-model distributions still exceed the project
+limits.
+
+
+### Stream the complete model at higher precision
+
+The [optional FP32 runner and fixture](../internal/benchcompare/ggufparity/README.md#stream-a-qwen35-fp32-reference)
+evaluate the same GGUF with unmodified eager Transformers decoder blocks.
+A separate implementation evaluated the recurrent updates, attention,
+routing and matrix products in float64. Both stream actual packed
+weights by layer. At 512 report tokens and four teacher-forced tokens,
+the 35B FP32 forward pass took 27.7 s on one CPU thread with peak
+process RSS of 1.43 GiB. First qualify the adapter on the dense 2B
+model. Across ten full-vocabulary rows at 64 and 512 tokens it matched
+every b13435 top token, with minimum cosine 0.999531 and maximum TV
+0.006147.
+
+| 35B fixture | Matching FP32/FP64 top tokens | Lowest cosine | Highest TV |
+| --- | ---: | ---: | ---: |
+| 512-token report prefix | 5/5 | >0.9999999998 | <0.000000069 |
+| 2,048-token report prefix | 4/5 | 0.992678 | 0.189249 |
+| 512-token essay request | 5/5 | 0.99999988 | 0.000925 |
+| 2,048-token essay request | 5/5 | 0.99944076 | 0.025996 |
+
+At 512 report tokens both references picked 1973, 7459, 8097, 6829 and
+13. The four FP64 held-token losses were 0.00108139, 0.00185139,
+0.00054782 and 0.00055244 nats. The raw prompt plus four held tokens
+is included in the repository. Against this reference, GoAI at
+256/512 physical rows reached maximum TV 0.89454/0.99359. The ordinary
+and scale-modified b13435 paths both exceeded 0.998.
+
+At 2,048 report tokens the CPU references themselves crossed the gates.
+Their first different expert set appeared at block 2, position 1649.
+The gap between ranks eight and nine was about 0.0000014 in FP32 and
+0.0000012 in FP64. Forcing the HF expert selections in the FP64
+calculation recovered all five HF top tokens and reduced maximum TV to
+0.0000182. The autonomous FP64 prompt-last row was stable to 7.2e−14
+when the four continuation tokens were removed from the same forward
+pass. Report these reference controls with any comparisons at 2,048.
+
+### Isolate precision after validating the reference
+
+On the 512-token report, rounding only stored K and V to F16 in the HF
+calculation preserved all five winners. Additionally rounding inputs,
+expanded weights and outputs of the dense Q8_0 products to F16 changed
+the second held prediction from 7459 to 8097, reproducing the stock
+256-row GoAI winner. As a native control, expand the Q8_0 weights to
+F32 one output-column panel at a time, keeping the maximum weight
+scratch size fixed. Leave inputs and outputs in F32. All five top
+tokens then matched the FP64 reference at both GoAI widths. The true
+second token's loss fell from 2.2665/5.3507 nats at 256/512 rows to
+0.0024/0.0030, near the 0.0018514-nat reference.
+
+The prototype still missed the existing report cosine gate. Compared
+with HF using matching F16 KV, minimum cosine was 0.97339/0.97838 and
+maximum TV 0.000876/0.001460. Centering the logits also left cosine
+below the gate. At the same 512-row width, single warmed requests rose
+from 0.898 to 0.970 s at 512 tokens and 3.458 to 3.638 s at 2,048.
+The narrower 256-row control rose from 1.065 to 1.183 s and 4.169 to
+5.003 s. These tests retained one slot, an 8,192-token context and
+disabled speculation and weight caching. The full F32 Q8 trial remains
+a diagnostic.
