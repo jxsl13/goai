@@ -548,26 +548,19 @@ static int ensure_cmd(void) {
     return 0;
 }
 
-// One descriptor pool for the process; each cached pipeline allocates its
-// descriptor set from it once (§T335) and rewrites the buffer bindings per call
-// (legal: the set is never in flight when updated — waitIdle per dispatch).
-static VkDescriptorPool gDescPool = VK_NULL_HANDLE;
+// Each cached pipeline gets a descriptor set once and rewrites its buffer
+// bindings on dispatch (§T335). A new page owns its own descriptor pool.
+#define VK_PIPELINES_PER_PAGE 32
 
-// One cached compute pipeline per distinct shader (keyed by the embedded .spv pointer). Sized
-// above the number of compute shaders the backend ships (matmul, mha, flashattn, mha_bwd,
-// conv2d, conv2d_bwd, qmatmul_q8/q4k/q6k, …) — overflowing it makes pipeline_for fail with -4
-// only once many shaders have run in one process, so keep headroom as kernels are added.
-#define VK_MAX_PIPELINES 48
-
-static int ensure_desc_pool(void) {
-    if (gDescPool) return 0;
-    VkDescriptorPoolSize psize = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * VK_MAX_PIPELINES };
+static int ensure_desc_pool(VkDescriptorPool* pool) {
+    if (*pool) return 0;
+    VkDescriptorPoolSize psize = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * VK_PIPELINES_PER_PAGE };
     VkDescriptorPoolCreateInfo dpci = {0};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpci.maxSets = VK_MAX_PIPELINES;
+    dpci.maxSets = VK_PIPELINES_PER_PAGE;
     dpci.poolSizeCount = 1;
     dpci.pPoolSizes = &psize;
-    if (vkCreateDescriptorPool(gDevice, &dpci, NULL, &gDescPool) != VK_SUCCESS) return -1;
+    if (vkCreateDescriptorPool(gDevice, &dpci, NULL, pool) != VK_SUCCESS) return -1;
     return 0;
 }
 
@@ -577,28 +570,44 @@ static int ensure_desc_pool(void) {
 // layout, shader module, and pipeline are FIXED per shader, so they are created
 // once and cached, keyed by the embedded SPIR-V pointer (stable for the process).
 // Only the data-dependent buffers, descriptor set, and command buffer stay
-// per-call. The backend is synchronous (one queue, waitIdle per call), so no lock
-// is needed on the small cache.
+// per-call. Cache lookups and insertions are serialized by the dispatch lock.
 typedef struct {
     const uint32_t*       spv;
     VkShaderModule        module;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout      plLayout;
     VkPipeline            pipe;
-    VkDescriptorSet       dset; // allocated once from gDescPool, rewritten per call (§T335)
+    VkDescriptorSet       dset; // allocated from the page pool, rewritten per call (§T335)
 } PipeCache;
 
-static PipeCache gPipes[VK_MAX_PIPELINES];
-static int gNPipes = 0;
+// Compound dispatches keep pointers to earlier lookups while compiling another
+// shader. Appending a page leaves all previously returned entries in place.
+typedef struct PipePage {
+    PipeCache entries[VK_PIPELINES_PER_PAGE];
+    int count;
+    VkDescriptorPool pool;
+    struct PipePage* next;
+} PipePage;
+
+static PipePage gPipeHead;
 
 // pipeline_for returns the cached pipeline objects for `spv` (nbuf storage-buffer
 // bindings + pushLen bytes of push constants), creating and caching them on first
 // use. Returns 0 on success (*out set), nonzero on failure.
 static int pipeline_for(const uint32_t* spv, int spvLen, int nbuf, uint32_t pushLen, PipeCache** out) {
-    for (int i = 0; i < gNPipes; ++i) {
-        if (gPipes[i].spv == spv) { *out = &gPipes[i]; return 0; }
+    PipePage* page = &gPipeHead;
+    for (;;) {
+        for (int i = 0; i < page->count; ++i) {
+            if (page->entries[i].spv == spv) { *out = &page->entries[i]; return 0; }
+        }
+        if (!page->next) break;
+        page = page->next;
     }
-    if (gNPipes >= VK_MAX_PIPELINES) return -4;
+    if (page->count == VK_PIPELINES_PER_PAGE) {
+        page->next = calloc(1, sizeof(*page));
+        if (!page->next) return -3;
+        page = page->next;
+    }
     PipeCache pc = {0};
     pc.spv = spv;
 
@@ -654,10 +663,10 @@ static int pipeline_for(const uint32_t* spv, int spvLen, int nbuf, uint32_t push
 
     // The descriptor set lives as long as the pipeline: allocated once here,
     // its buffer bindings rewritten per dispatch (§T335).
-    int descOK = ensure_desc_pool() == 0;
+    int descOK = ensure_desc_pool(&page->pool) == 0;
     VkDescriptorSetAllocateInfo dsai = {0};
     dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool = gDescPool;
+    dsai.descriptorPool = page->pool;
     dsai.descriptorSetCount = 1;
     dsai.pSetLayouts = &pc.dsl;
     if (!descOK ||
@@ -669,9 +678,8 @@ static int pipeline_for(const uint32_t* spv, int spvLen, int nbuf, uint32_t push
         return -3;
     }
 
-    gPipes[gNPipes] = pc;
-    *out = &gPipes[gNPipes];
-    gNPipes++;
+    page->entries[page->count] = pc;
+    *out = &page->entries[page->count++];
     return 0;
 }
 
