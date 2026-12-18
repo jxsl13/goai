@@ -12540,9 +12540,14 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     // streams the full cache for skinny products. Tile both dimensions there.
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
     const bool blockKeys = fastCached && deepseek && tile < 8 && sq > 8;
-    const bool wide = !fastCached && deepseek && sk > 32768 && sk <= 65536 && sq > 8 &&
-                      workspace.length >= (NSUInteger)MIN(sq, 32) * heads * sk * sizeof(float);
-    if (wide) tile = MIN(sq, 32);
+    bool wide = false;
+    if (!fastCached && deepseek && workspace && sk > 32768 && sk <= 65536 && sq > 8) {
+        NSUInteger queries = workspace.length / ((NSUInteger)heads * sk * sizeof(float));
+        if (queries >= 8) {
+            tile = MIN(queries, (NSUInteger)MIN(sq, 32));
+            wide = true;
+        }
+    }
     const int keyTile = blockKeys ? 2048 : sk;
     if (blockKeys) {
         // Store a peak and mass for each score row inside the same 16 MiB limit.

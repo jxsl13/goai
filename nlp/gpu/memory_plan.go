@@ -159,12 +159,20 @@ func (m ModelMemory) MinimumMetalBudget(req MetalMemoryRequest) (int64, error) {
 	return base + pool + table, nil
 }
 
+const (
+	mlaMinWideKeys           = 32769
+	mlaMaxWideKeys           = 65536
+	mlaMinWideQueries        = 8
+	mlaMaxWideQueries        = 32
+	mlaScoreBytesPerQueryKey = 16 * 4 // 16 heads, float32 scores
+)
+
 // MLAPrefillWorkspace returns the optional score buffer size for compact
 // DeepSeek prefill after fixing all selected slot, context and KV capacities.
 // The byte budget already excludes the caller's margin. Failure to fit a
-// 32-query tile at any eligible key length leaves the original workspace.
+// tile of at least eight queries leaves the original workspace.
 func (m ModelMemory) MLAPrefillWorkspace(req MetalMemoryRequest, capacity MetalMemoryCapacity) int64 {
-	if !m.wideMLAPrefill || m.f32KV || req.Q8 || capacity.Context <= 32768 {
+	if !m.wideMLAPrefill || m.f32KV || req.Q8 || capacity.Context < mlaMinWideKeys {
 		return 0
 	}
 	req.Context = capacity.Context
@@ -176,12 +184,12 @@ func (m ModelMemory) MLAPrefillWorkspace(req MetalMemoryRequest, capacity MetalM
 	if err != nil || minimum >= req.Budget {
 		return 0
 	}
-	const bytesPerKey = 32 * 16 * 4
-	keys := min(int64(capacity.Context), 65536, (req.Budget-minimum)/bytesPerKey)
-	if keys <= 32768 {
+	limit := int64(min(capacity.Context, mlaMaxWideKeys)) * mlaMaxWideQueries * mlaScoreBytesPerQueryKey
+	bytes := min(limit, req.Budget-minimum) &^ 3
+	if bytes < mlaMinWideKeys*mlaMinWideQueries*mlaScoreBytesPerQueryKey {
 		return 0
 	}
-	return keys * bytesPerKey
+	return bytes
 }
 
 // PlanMetalMemory applies the decoder's working-set check to a prospective

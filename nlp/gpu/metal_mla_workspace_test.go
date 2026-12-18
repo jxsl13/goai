@@ -22,7 +22,8 @@ func TestMLAPrefillWorkspaceKeepsCapacity(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, trial := range []struct{ headroom, want int64 }{
-			{-1, 0}, {0, 0}, {32768*perKey + perKey - 1, 0},
+			{-1, 0}, {0, 0}, {32769*perKey/4 - 1, 0},
+			{32769 * perKey / 4, 32769 * perKey / 4}, {32<<20 + 3, 32 << 20},
 			{32769*perKey + 1, 32769 * perKey}, {256 << 20, 49152 * perKey},
 		} {
 			req.Budget = minimum + trial.headroom
@@ -92,7 +93,7 @@ func TestMLAPrefillWorkspaceAllocation(t *testing.T) {
 			t.Fatal("fast mode allocated the exact workspace")
 		}
 		d.SetFastCachedAttention(false)
-		for _, shape := range [][2]int{{32, 32768}, {8, 49152}, {32, 49153}, {32, 49152}, {32, 49152}} {
+		for _, shape := range [][2]int{{32, 32768}, {8, 49152}, {32, 65537}, {32, 49153}, {32, 49152}} {
 			if err := d.attendMLALatents(r, nil, shape[0], shape[1]); err != nil {
 				t.Fatal(err)
 			}

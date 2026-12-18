@@ -205,6 +205,18 @@ steps 2–8, excluding the first call.
 | Qwen3.6-35B-A3B UD-Q4_K_M | 2 | 27.45 | 29.36 | 26.24 | 0.56 |
 | Qwen3.6-35B-A3B UD-Q4_K_M | 4 | 37.51 | 40.03 | 35.80 | 0.57 |
 
+### Measure memory-limited dispatch boundaries
+
+For an attention workspace, divide its usable bytes by the size of one
+complete score row, including every head. Test capacities immediately
+above and below the resulting tile boundaries. Record the actual query
+tile, number of products, and end-to-end time at fixed context and slot
+capacity. A middle-sized allocation can expose a large fallback even
+when both the minimum and maximum workspace benchmarks look reasonable.
+Replay from the same computed KV bytes, check full continuation logits,
+and verify cached-token counts through the serving endpoint.
+[Partial score storage on M2 Pro](perf-notes-mla.md#a-partial-score-allowance)
+
 ## Verify a cheap candidate before doing exhaustive work
 
 When candidates have a known ordering, test the highest-ranked ones against
