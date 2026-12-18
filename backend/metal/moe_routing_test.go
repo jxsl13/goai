@@ -166,3 +166,70 @@ func checkGroupedExperts(t *testing.T, bank gpudecode.Weight, x, scores []float3
 		}
 	}
 }
+
+func TestMetalSelectedExpertRows(t *testing.T) {
+	const dim, experts, topK = 256, 64, 8
+	bank := routeBank64(t, 64)
+	dev := metal.Backend{}
+	for _, tc := range []struct {
+		rows     int
+		selected []int
+	}{
+		{31, []int{29, 30}}, // indexed
+		{128, []int{127}},   // grouped even for a single output
+		{128, []int{0, 1, 64, 126, 127}},
+	} {
+		x := make([]float32, tc.rows*dim)
+		scores := make([]float32, tc.rows*experts)
+		initial := make([]float32, len(x))
+		for row := range tc.rows {
+			x[row*dim] = float32(row+1) / 128
+			scores[row*experts+row%experts] = 4
+			initial[row*dim] = float32(row % 7)
+		}
+		input, logits := profileBuffer(t, x), profileBuffer(t, scores)
+		run := func(selected []int) []float32 {
+			t.Helper()
+			out := profileBuffer(t, initial)
+			rec, err := dev.NewDecodeRecorder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Free()
+			if selected == nil {
+				err = rec.(gpudecode.MoERecorder).MoEAdd(input, logits, out, nil, bank, tc.rows, topK, false, false, 1)
+			} else {
+				partial := rec.(interface {
+					MoEAddSelected(x, logits, residual, bias gpudecode.Buffer, bank gpudecode.Weight, rows int, selected []int, topK int, raw, sigmoid bool, scale float32) error
+				})
+				for _, bad := range [][]int{{-1}, {tc.rows}, {0, 0}, {1, 0}} {
+					if err := partial.MoEAddSelected(input, logits, out, nil, bank, tc.rows, bad, topK, false, false, 1); err == nil {
+						t.Fatalf("accepted invalid rows %v", bad)
+					}
+				}
+				err = partial.MoEAddSelected(input, logits, out, nil, bank, tc.rows, selected, topK, false, false, 1)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rec.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]float32, len(initial))
+			if err := out.DownloadF32(got); err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		full, partial := run(nil), run(tc.selected)
+		for row := range tc.rows {
+			want := initial
+			if slices.Contains(tc.selected, row) {
+				want = full
+			}
+			if !slices.Equal(partial[row*dim:(row+1)*dim], want[row*dim:(row+1)*dim]) {
+				t.Fatalf("%d rows, selected %v: incorrect residual at row %d", tc.rows, tc.selected, row)
+			}
+		}
+	}
+}

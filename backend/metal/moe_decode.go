@@ -176,7 +176,41 @@ func mapResidentMoEBanks(model *gguf.RawFileHandle, names [3]string, squared boo
 func (m decodeRecorder) MoEAdd(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
 	rows, topK int, raw, sigmoid bool, scale float32,
 ) error {
-	return m.moeAdd(x, logits, residual, selectionBias, weights, rows, topK, boolToCInt(raw), sigmoid, scale, [3]gpudecode.Buffer{}, false)
+	return m.moeAdd(x, logits, residual, selectionBias, weights, rows, 0, rows, topK, boolToCInt(raw), sigmoid, scale, [3]gpudecode.Buffer{}, false)
+}
+
+// MoEAddSelected computes the requested residual rows in prompt order.
+// Unselected rows are dead. Keep nearby rows together to avoid dispatching
+// a full set of expert kernels for each short prompt.
+func (m decodeRecorder) MoEAddSelected(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
+	rows int, selected []int, topK int, raw, sigmoid bool, scale float32,
+) error {
+	previous := -1
+	for _, row := range selected {
+		if row <= previous || row >= rows {
+			return fmt.Errorf("metal: expected increasing expert rows within batch of %d", rows)
+		}
+		previous = row
+	}
+	const tileRows = 32
+	for len(selected) > 0 {
+		first, last := selected[0], selected[0]
+		selected = selected[1:]
+		for len(selected) > 0 && selected[0]-last <= tileRows {
+			last, selected = selected[0], selected[1:]
+		}
+		if err := m.moeAdd(x, logits, residual, selectionBias, weights, rows, first, last-first+1, topK,
+			boolToCInt(raw), sigmoid, scale, [3]gpudecode.Buffer{}, false); err != nil {
+			return err
+		}
+		if len(selected) > 0 {
+			// The next range reuses the recorder's routing scratch.
+			if err := m.Barrier(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // MoEAddBiasedMXFP4 projects selected experts with their learned biases
@@ -187,7 +221,7 @@ func (m decodeRecorder) MoEAddBiasedMXFP4(x, logits, residual, gateBias, upBias,
 	if gateBias == nil || upBias == nil || downBias == nil {
 		return fmt.Errorf("metal: GPT-OSS experts require all three bias buffers")
 	}
-	return m.moeAdd(x, logits, residual, nil, weights, rows, topK, 0, false, scale,
+	return m.moeAdd(x, logits, residual, nil, weights, rows, 0, rows, topK, 0, false, scale,
 		[3]gpudecode.Buffer{gateBias, upBias, downBias}, false)
 }
 
@@ -202,11 +236,11 @@ func (m decodeRecorder) MoEAddSquaredReLU(x, logits, residual, selectionBias gpu
 	if !normalize {
 		rawMode = 2
 	}
-	return m.moeAdd(x, logits, residual, selectionBias, weights, rows, topK, rawMode, true, scale, [3]gpudecode.Buffer{}, true)
+	return m.moeAdd(x, logits, residual, selectionBias, weights, rows, 0, rows, topK, rawMode, true, scale, [3]gpudecode.Buffer{}, true)
 }
 
 func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
-	rows, topK int, rawMode C.int, sigmoid bool, scale float32, expertBias [3]gpudecode.Buffer, squared bool,
+	rows, first, count, topK int, rawMode C.int, sigmoid bool, scale float32, expertBias [3]gpudecode.Buffer, squared bool,
 ) error {
 	w, ok := weights.(*residentMoE)
 	src, srcOK := x.(*DeviceBuffer)
@@ -217,7 +251,7 @@ func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buff
 		m.r == nil || m.r.handle == nil ||
 		!srcOK || !gateOK || !dstOK || src == nil || gate == nil || dst == nil || src.handle == nil || gate.handle == nil || dst.handle == nil ||
 		src.bytes != 4 || gate.bytes != 4 || dst.bytes != 4 ||
-		rows <= 0 || topK < 1 || topK > w.experts || rows > src.n/w.dim ||
+		rows <= 0 || first < 0 || count <= 0 || first > rows-count || topK < 1 || topK > w.experts || rows > src.n/w.dim ||
 		rows > gate.n/w.experts || rows > dst.n/w.dim ||
 		rows > math.MaxInt32/topK/max(w.dim, 2*w.hidden) {
 		return fmt.Errorf("metal: invalid resident MoE shape or buffers")
@@ -247,7 +281,7 @@ func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buff
 	}
 	rc := C.mtl_recorder_moe_add(m.r.handle, src.handle, gate.handle, dst.handle, biasHandle,
 		w.handles[0], w.offsets[0], w.handles[1], w.offsets[1], w.handles[2], w.offsets[2],
-		biases[0], biases[1], biases[2], C.int(rows), C.int(w.dim), C.int(w.hidden), C.int(w.experts), C.int(topK), C.int(w.gateType), C.int(w.downType),
+		biases[0], biases[1], biases[2], C.int(rows), C.int(first), C.int(count), C.int(w.dim), C.int(w.hidden), C.int(w.experts), C.int(topK), C.int(w.gateType), C.int(w.downType),
 		rawMode, boolToCInt(sigmoid), C.float(scale), boolToCInt(squared), m.r.takeBarrier())
 	runtime.KeepAlive(selectionBias)
 	runtime.KeepAlive(expertBias)

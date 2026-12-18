@@ -276,3 +276,71 @@ and all greedy responses matched the control. Both peer differences
 already occurred on the control. The grouping improvement accounted
 for less than 1% of layer time. Two runs per engine give limited
 evidence for changes of this size in whole-request performance.
+
+## Final-layer expert selection
+
+When only the last logit row is requested, all prompt rows still
+populate the cache. Only the last row needs the final layer's routed
+expert products. The Metal recorder keeps the original batch size for
+kernel selection, then offsets activation, router and residual buffers
+to the requested range. This preserves the grouped reduction even if
+only one row remains. Nearby prompt ends share a dispatch when they
+are at most one 32-row expert tile apart. The router matrix and shared
+experts retain their original shapes.
+
+### Direct API timing
+
+On the 19-core M2 Pro with Go 1.27.5, compare `4146b7e84` and the
+revised build on DeepSeek-V2-Lite-Chat Q4_K_M. Use the first N IDs
+of the 6144-token library report, starting at position zero with a
+1024-token context. For batched `Prefill`, use four available slots
+and a 4096-token F16 page pool. Start prompt i at offset 31 × i.
+After prediction, feed back the winning IDs, download the continuation
+logits and release the slots outside the timed interval.
+
+Run control, revised, revised, control with one warmup and three timed
+calls per shape in each process. Cells show median ms and range over
+six calls. The batched rows list the lengths of concurrent prompts.
+
+| API | Input | Control ms | Revised ms |
+| --- | --- | ---: | ---: |
+| `StepNLast` | 32 | 135.06 (134.84–135.93) | 131.06 (130.49–132.03) |
+| `StepNLast` | 64 | 176.52 (176.06–176.61) | 171.91 (171.57–172.33) |
+| `StepNLast` | 128 | 229.29 (229.13–229.47) | 223.14 (222.29–224.13) |
+| `StepNLast` | 256 | 360.36 (360.19–360.85) | 353.07 (352.25–353.35) |
+| `StepNLast` | 512 | 642.95 (642.32–643.61) | 628.04 (627.64–630.48) |
+| `Prefill` | 512 | 648.57 (647.32–649.53) | 634.16 (633.29–635.80) |
+| `Prefill` | 256, 256 | 640.07 (639.07–640.58) | 626.32 (626.05–627.34) |
+| `Prefill` | 128 × 4 | 637.57 (635.93–638.74) | 625.59 (623.95–626.49) |
+| `Prefill` | 65, 131, 129, 187 | 647.30 (644.88–648.70) | 635.83 (632.97–636.72) |
+
+All single-sequence logits, batch picks and continuation logits
+matched the control. At four 128-token prompts the median fell by
+1.9%. An earlier experiment keeping every row between the first and
+last prompt end saved only 0.4% on the same shape.
+
+### Streaming control
+
+Repeat the [server comparison](#server-comparison-for-2320) with
+llama.cpp b13435, control, revised and the reverse order. Each cell
+shows median prompt tokens/s and range over two processes. The server
+can prefill the cache separately and sample in a decode step, bypassing
+this optimization. The small rate differences do not establish an HTTP
+speedup.
+
+| Model | Input | Control | Revised | llama.cpp | Peer match |
+| --- | ---: | ---: | ---: | ---: | --- |
+| DeepSeek | 64 | 313.3 (311.7–315.0) | 303.4 (295.3–311.5) | 346.0 (345.7–346.3) | yes |
+| DeepSeek | 512 | 754.8 (753.9–755.6) | 756.1 (753.0–759.2) | 820.9 (819.0–822.8) | no |
+| DeepSeek | 2048 | 723.4 (723.2–723.6) | 724.2 (723.7–724.7) | 794.0 (793.7–794.4) | yes |
+| DeepSeek | 6144 | 561.2 (560.8–561.6) | 561.5 (561.2–561.7) | 689.6 (689.4–689.7) | yes |
+| Qwen | 64 | 190.6 (189.6–191.7) | 189.6 (188.6–190.7) | 220.9 (215.0–226.7) | no |
+| Qwen | 512 | 558.0 (552.5–563.6) | 563.4 (562.0–564.7) | 569.5 (567.1–572.0) | yes |
+| Qwen | 2048 | 592.3 (588.8–595.8) | 595.3 (594.6–595.9) | 613.7 (613.4–613.9) | yes |
+| Qwen | 6144 | 560.3 (559.8–560.9) | 561.8 (561.7–561.8) | 584.6 (584.6–584.7) | yes |
+
+Repeating the 64-token DeepSeek control six times per process in
+control, revised, revised, control order gave 301.3 (293.1–314.2)
+and 312.0 (306.5–315.5) tokens/s. All greedy text and all 544
+[fixed-history logit vectors](#time-to-first-text) matched the prior
+GoAI build. Both peer differences also occurred on that build.

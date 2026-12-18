@@ -33,7 +33,7 @@ type pagedMLARecorder interface {
 
 // Keep projections, routing and expert products batched. Only the attention
 // operation depends on the individual sequence's positions and cache pages.
-func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cacheOnly bool) error {
+func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cacheOnly bool, selected []int) error {
 	d := b.model
 	mla, ok := r.(mlaLatentRecorder)
 	if !ok {
@@ -100,7 +100,11 @@ func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cache
 		if err := layer.wo.recordAdd(r, d.attn.b, d.mo.b, d.dx.b, rows, d.d); err != nil {
 			return err
 		}
-		if err := d.recordFFNSublayer(r, nil, layer, rows); err != nil {
+		var outputs []int
+		if index == len(d.blocks)-1 {
+			outputs = selected
+		}
+		if err := d.recordFFNRows(r, nil, layer, rows, outputs); err != nil {
 			return err
 		}
 		if err := b.recordControl(r, index, rows); err != nil {

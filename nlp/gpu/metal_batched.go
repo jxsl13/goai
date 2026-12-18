@@ -925,7 +925,11 @@ func (b *batchedMetalDecoder) recordHidden(r recorder, rows int, states []uint32
 	}
 	cacheOnly := !predict && capture == nil
 	if d.mlaCompact {
-		if err := b.recordMLALayers(r, states, cacheOnly); err != nil {
+		var outputs []int
+		if capture == nil {
+			outputs = selected
+		}
+		if err := b.recordMLALayers(r, states, cacheOnly, outputs); err != nil {
 			return err
 		}
 	} else if d.qwen35 != nil {
