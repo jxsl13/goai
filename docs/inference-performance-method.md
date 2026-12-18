@@ -163,6 +163,23 @@ Repeat the request without profiling to check any predicted gain.
 The [DeepSeek MLA and routed expert measurements](perf-notes-mla.md)
 show how the ranking changes with context length.
 
+### Isolate an attention matrix product
+
+Replay the entire attention call with the same queries and KV bytes. Replace
+one product at a time and synchronize before stopping the timer. For the
+probability–value product, vary how many query/head rows and output channels
+each SIMD group owns while keeping the key reduction order fixed. This
+changes register use and how often the operands are loaded. Benchmark each
+shape in both orders against the original implementation. Include the
+query tail, shorter histories, and a second score-buffer size. A larger
+workspace can change the number of GPU dispatches even at identical input
+dimensions.
+
+Compare every output before timing the trained model. Restore the same
+prefix in each decoder, compare full logits through several fixed next
+tokens, then verify the cache hit count on a timed HTTP request.
+[DeepSeek value-product measurements](perf-notes-mla.md#value-projection-at-long-prefixes)
+
 ### Trace a batched Metal step
 
 Use `gpu.ProfileMetalBatchStep` for one GPU-resident batch. It advances

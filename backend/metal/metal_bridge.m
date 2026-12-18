@@ -12620,6 +12620,19 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     id<MTLBuffer> scores = wide ? workspace : recorder_prefill_scratch(rec, M2CachedScores, scoreBytes + statsBytes);
     if (!scores) return false;
 
+    // Full-key MPS value products slow down at long prefix lengths on M2 Pro.
+    // The blocked path accumulates partial values and needs its own product.
+    id<MTLComputePipelineState> nativeValues = nil;
+    if (deepseek && !blockKeys && sk >= 49152) {
+        static dispatch_once_t initValues;
+        static id<MTLComputePipelineState> pipe;
+        dispatch_once(&initValues, ^{
+            id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"mla_wide_values"];
+            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128)
+            nativeValues = pipe;
+    }
     MPSDataType cacheType = halfKV ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
     NSUInteger cacheStride = (NSUInteger)width * (halfKV ? sizeof(uint16_t) : sizeof(float));
     for (NSUInteger first = 0; first < (NSUInteger)sq; first += tile) {
@@ -12633,9 +12646,12 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
             qm = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)q
                 offset:first * heads * width * sizeof(float) descriptor:qa];
         }
-        MPSMatrixDescriptor *result = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:rank
-            rowBytes:(NSUInteger)rank * sizeof(float) dataType:MPSDataTypeFloat32];
-        MPSMatrix *dst = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out offset:outOffset descriptor:result];
+        MPSMatrix *dst = nil;
+        if (!nativeValues) {
+            MPSMatrixDescriptor *result = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:rank
+                rowBytes:(NSUInteger)rank * sizeof(float) dataType:MPSDataTypeFloat32];
+            dst = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out offset:outOffset descriptor:result];
+        }
         int prefix = sk - sq + (int)first;
         int visible = prefix + count;
         for (int firstKey = 0; firstKey < visible; firstKey += keyTile) {
@@ -12675,6 +12691,18 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
             [enc setBytes:&scale length:sizeof(scale) atIndex:2];
             [enc dispatchThreadgroups:MTLSizeMake((rows + 3) / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
             recorder_end_compute_encoder(rec, enc);
+            if (nativeValues) {
+                recorder_memory_barrier(rec);
+                enc = recorder_compute_encoder(rec, @"mha.rect.values.16x32");
+                [enc setComputePipelineState:nativeValues];
+                [enc setBuffer:scores offset:0 atIndex:0];
+                [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:1];
+                [enc setBuffer:(__bridge id<MTLBuffer>)out offset:outOffset atIndex:2];
+                [enc setBytes:&keys length:sizeof(keys) atIndex:3];
+                [enc dispatchThreadgroups:MTLSizeMake(4, rows / 16, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                recorder_end_compute_encoder(rec, enc);
+                continue;
+            }
             recorder_end_active_compute_encoder(rec);
 
             MPSMatrixDescriptor *vd = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:rank

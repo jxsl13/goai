@@ -821,6 +821,44 @@ kernel void mla_wide_scores(device const float2 *queries [[buffer(0)]],
     mla_score_tile<4, 4, false>(queries, cache, scores, p, scale, nullptr, nullptr, nullptr, group, simd, lane);
 }
 
+// Each SIMD group computes 16 query/head rows by 32 value features. Walk
+// the keys in order so reducing a long prefix needs no partial output buffers.
+kernel void mla_wide_values(device const float *probabilities [[buffer(0)]],
+    device const half *cache [[buffer(1)]], device float *output [[buffer(2)]],
+    constant uint &keys [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    ushort2 pos = fragment_position(lane);
+    uint row = group.y * 16 + pos.x;
+    uint col = (group.x * 4 + simd) * 32 + pos.y;
+    simdgroup_float8x8 sums[2][4];
+    for (ushort r = 0; r < 2; r++)
+        for (ushort c = 0; c < 4; c++)
+            sums[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    for (uint base = 0; base < keys; base += 8) {
+        simdgroup_float8x8 weights[2];
+        for (ushort r = 0; r < 2; r++) {
+            device const float *p = probabilities + (row + 8 * r) * keys;
+            weights[r].thread_elements()[0] = base + pos.y < keys ? p[base + pos.y] : 0.f;
+            weights[r].thread_elements()[1] = base + pos.y + 1 < keys ? p[base + pos.y + 1] : 0.f;
+        }
+        for (ushort c = 0; c < 4; c++) {
+            uint at = min(base + pos.x, keys - 1) * 576 + col + 8 * c;
+            float2 pair = float2(*(device const half2 *)(cache + at));
+            simdgroup_float8x8 values;
+            values.thread_elements()[0] = pair.x;
+            values.thread_elements()[1] = pair.y;
+            for (ushort r = 0; r < 2; r++)
+                simdgroup_multiply_accumulate(sums[r][c], weights[r], values, sums[r][c]);
+        }
+    }
+    for (ushort r = 0; r < 2; r++) {
+        for (ushort c = 0; c < 4; c++) {
+            uint at = (row + 8 * r) * 512 + col + 8 * c;
+            *(device float2 *)(output + at) = float2(sums[r][c].thread_elements()[0], sums[r][c].thread_elements()[1]);
+        }
+    }
+}
+
 // Normalize visible keys and zero the masked suffix for the dense value
 // projection. Recomputing exp avoids writing intermediate probabilities.
 // Unroll independent loads while retaining each lane's summation order.
