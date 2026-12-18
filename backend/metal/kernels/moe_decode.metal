@@ -159,10 +159,10 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         invSum = 1.0f / simd_sum(partial);
     }
 
-    bool parallelSort = p.topK == 8;
+    bool parallelSort = p.topK <= 8;
     uint selectedID = UINT_MAX;
     float selectedWeight = 0.0f;
-    // Keep four or eight scores per lane in registers and clear the
+    // Keep two, four or eight scores per lane in registers and clear the
     // winning slot after each rank.
     bool useRegisters = p.preload != 0;
     bool wide = p.preload == 8;
@@ -170,8 +170,10 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
     uint4 candidateHigh = candidate + 128;
     float4 values = 0;
     float4 valuesHigh = 0;
-    uint remaining = wide ? 255u : 15u;
-    if (useRegisters) {
+    uint remaining = (1u << p.preload) - 1u;
+    if (p.preload == 2) {
+        values.xy = float2(routing_score(logits[lane]), routing_score(logits[lane + 32]));
+    } else if (useRegisters) {
         values = float4(routing_score(logits[candidate[0]]), routing_score(logits[candidate[1]]),
                         routing_score(logits[candidate[2]]), routing_score(logits[candidate[3]]));
     }
@@ -239,14 +241,14 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
     if (p.raw == 2) total = 1.0f;
     if (p.biasMode) total = max(total, 0x1p-14f);
     if (parallelSort) {
-        // The first eight lanes carry one expert each. Count the smaller
-        // IDs to place each expert in the residual reduction's order.
+        // Lanes past topK hold UINT_MAX, so they cannot move a valid
+        // expert when we count smaller IDs for the residual reduction.
         uint index = 0;
         #pragma clang loop unroll(full)
         for (ushort rank = 0; rank < 8; rank++) {
             index += simd_shuffle(selectedID, rank) < selectedID;
         }
-        if (lane < 8) {
+        if (lane < p.topK) {
             experts[index] = selectedID;
             weights[index] = selectedWeight * (p.scale / total);
         }
