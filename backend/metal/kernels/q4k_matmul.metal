@@ -186,12 +186,14 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
             }
         } else {
             float2 factors = q4k_factors(block, sub);
+            // Fold the Q4_K high-nibble shift into the shared scale.
+            if (expertQuant == 12 && sub%2) factors.x *= 0.0625f;
             device const uchar *packed = block + (expertQuant == 13 ? 48 : 16) + 32*(sub/2) + wk;
             device const uchar *high = block + 16 + wk;
             #pragma clang loop unroll(full)
             for (ushort i = 0; i < 16; i++) {
                 uint inner = wk+i;
-                uchar q = sub%2 ? packed[i] >> 4 : packed[i] & 15;
+                uchar q = sub%2 ? (expertQuant == 12 ? packed[i] & 0xf0 : packed[i] >> 4) : packed[i] & 15;
                 if (expertQuant == 13) q |= ((high[i] >> sub) & 1) << 4;
                 uint fragmentIndex = (inner/8)*8 + wr/8;
                 weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = factors.x*float(q) - factors.y;
@@ -283,6 +285,84 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
     } else {
         project_expert_tile<32>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,weights,input);
     }
+}
+
+// The down projection reads compact, contiguous token rows. Each SIMD
+// group multiplies sixteen expert channels by up to sixteen token rows.
+inline void expert_down_tile(device const float *x, device const uchar *w, device float *out, uint k, uint n,
+                             uint valid, ushort lane) {
+    const uint blockBytes = expertQuant == 8 ? 34 : 22;
+    constexpr ushort rows = 2;
+    // Each lane owns two adjacent columns of an 8x8 SIMD matrix.
+    // Multiply W by transposed activations, then transpose on store.
+    uint row = 4 * (lane / 16) + (lane / 2) % 4, pair = 4 * ((lane / 8) % 2) + 2 * (lane % 2);
+    uint stride = k / 32 * blockBytes;
+    w += row * stride;
+    simdgroup_float8x8 sum[2][rows];
+    for (ushort i = 0; i < 2; ++i)
+        for (ushort j = 0; j < rows; ++j)
+            sum[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    for (uint base = 0; base < k; base += 32, w += blockBytes) {
+        float scale[2];
+        uint high[2];
+        for (ushort i = 0; i < 2; ++i) {
+            device const ushort *header = (device const ushort *)(w + i * 8 * stride);
+            scale[i] = float(as_type<half>(header[0]));
+            if (expertQuant == 6) high[i] = uint(header[1]) | (uint(header[2]) << 16);
+        }
+#pragma clang loop unroll(full)
+        for (ushort d = 0; d < 32; d += 8) {
+            simdgroup_float8x8 a[rows];
+            for (ushort j = 0; j < rows; ++j) {
+                uint token = j * 8 + pair;
+                a[j].thread_elements()[0] = x[min(token, valid - 1) * k + base + d + row];
+                a[j].thread_elements()[1] = x[min(token + 1, valid - 1) * k + base + d + row];
+            }
+            for (ushort i = 0; i < 2; ++i) {
+                device const uchar *block = w + i * 8 * stride;
+                float2 values;
+                if (expertQuant == 8) {
+                    values = float2(*(device const char2 *)(block + 2 + d + pair));
+                } else {
+                    // Merge the two Q5 high bits into byte positions 4 and 12.
+                    ushort lo = *(device const ushort *)(block + 6 + d % 16 + pair);
+                    uint bits = high[i] >> (d + pair);
+                    ushort q = ((lo >> (4 * (d / 16))) & 0x0f0f) | ((bits & 1) << 4) | ((bits & 2) << 11);
+                    values = float2(as_type<uchar2>(q)) - 16.f;
+                }
+                simdgroup_float8x8 b;
+                b.thread_elements()[0] = values.x * scale[i];
+                b.thread_elements()[1] = values.y * scale[i];
+                for (ushort j = 0; j < rows; ++j)
+                    simdgroup_multiply_accumulate(sum[i][j], b, a[j], sum[i][j]);
+            }
+        }
+    }
+    for (ushort j = 0; j < rows; ++j) {
+        uint token = j * 8 + pair;
+        for (ushort i = 0; i < 2; ++i) {
+            if (token < valid) out[token * n + row + 8 * i] = sum[i][j].thread_elements()[0];
+            if (token + 1 < valid) out[(token + 1) * n + row + 8 * i] = sum[i][j].thread_elements()[1];
+        }
+    }
+}
+
+kernel void moe_expert_down(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
+                            device float *out [[buffer(2)]], constant int *p [[buffer(3)]],
+                            device const ExpertTile *tiles [[buffer(5)]],
+                            uint2 group [[threadgroup_position_in_grid]],
+                            ushort sg [[simdgroup_index_in_threadgroup]],
+                            ushort lane [[thread_index_in_simdgroup]]) {
+    ExpertTile tile = tiles[group.y];
+    uint k = p[0], n = p[1], first = tile.first, valid = tile.count;
+    uint col = group.x * 32 + (sg % 2) * 16;
+    const uint blockBytes = expertQuant == 8 ? 34 : 22;
+    w += (ulong(tile.expert) * n + col) * (k / 32 * blockBytes);
+    x += first * k;
+    out += first * n + col;
+    uint off = 16 * (sg / 2);
+    if (off >= valid) return;
+    expert_down_tile(x + off * k, w, out + off * n, k, n, min(16u, valid - off), lane);
 }
 
 inline void stage_dense_weight(device const uchar *block, device half *dest, ushort sub, ushort wk) {
