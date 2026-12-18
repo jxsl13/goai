@@ -91,6 +91,27 @@ type latentAttention interface {
 	AttendMLALatents(q, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32) error
 }
 
+func latentHalfCache(t testing.TB, data []float32) *metal.DeviceBuffer {
+	t.Helper()
+	cache, err := metal.NewDeviceBufferF16Zeros(len(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cache.Release)
+	rec, err := metal.NewRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Free()
+	if err := rec.CopyF32ToF16(profileBuffer(t, data), 0, cache, 0, len(data)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	return cache
+}
+
 func TestMetalSharedCacheAttention(t *testing.T) {
 	requireMetalProfile(t)
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
@@ -124,26 +145,12 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		width := tc.rank + tc.rope
 		queries := bench.RandF32(tensor.Shape{tc.sq, tc.heads * width}, 13)
 		cache := bench.RandF32(tensor.Shape{tc.sk, width}, 17)
-		cacheBuffer := profileBuffer(t, cache.Storage().F32())
+		var cacheBuffer *metal.DeviceBuffer
 		if tc.half {
-			half, err := metal.NewDeviceBufferF16Zeros(cache.Numel())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(half.Release)
-			conversion, err := metal.NewRecorder()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conversion.Free()
-			if err := conversion.CopyF32ToF16(cacheBuffer, 0, half, 0, cache.Numel()); err != nil {
-				t.Fatal(err)
-			}
-			if err := conversion.Finish(); err != nil {
-				t.Fatal(err)
-			}
-			cacheBuffer = half
+			cacheBuffer = latentHalfCache(t, cache.Storage().F32())
 			cache = cache.Cast(tensor.F16).Cast(tensor.F32)
+		} else {
+			cacheBuffer = profileBuffer(t, cache.Storage().F32())
 		}
 		values := tensor.New(tensor.F32, tensor.Shape{tc.sk, width})
 		for i := range tc.sk {
@@ -210,6 +217,79 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 	}
 	for _, check := range checks {
 		check()
+	}
+}
+
+// Each appended key has the same score and value. The prefix is zero,
+// so every causal output has a closed form, including across score tiles.
+func TestMetalLatentPrefillTiles(t *testing.T) {
+	requireMetalProfile(t)
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro latent prefill")
+	}
+	const heads, rank, rope = 16, 512, 64
+	const width = rank + rope
+	for _, tc := range []struct{ rows, keys, tiles int }{
+		{9, 511, 0},
+		{9, 512, 1},
+		{31, 16415, 3},
+		{129, 512, 2},
+		{65, 6144, 3},
+		{33, 16384, 3},
+		{33, 16385, 3},
+		{33, 32769, 5},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", tc.rows, tc.keys), func(t *testing.T) {
+			prefix := tc.keys - tc.rows
+			data := make([]float32, tc.keys*width)
+			for i := prefix; i < tc.keys; i++ {
+				data[i*width] = 64
+				data[i*width+rank-1] = -64
+				data[i*width+rank] = 1
+			}
+			cache := latentHalfCache(t, data)
+			q := make([]float32, tc.rows*heads*width)
+			for i := range tc.rows * heads {
+				q[i*width+rank] = float32(i%3 - 1)
+			}
+			got := make([]float32, tc.rows*heads*rank+1)
+			const guard = -12345
+			got[len(got)-1] = guard
+			out := profileBuffer(t, got)
+			var profile backend.RecorderProfile
+			rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(32, &profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Free()
+			if err := rec.(latentAttention).AttendMLALatents(profileBuffer(t, q), cache, out, tc.rows, tc.keys, heads, rank, rope, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := rec.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.tiles == 0 {
+				if len(profile.Events) != 1 || profile.Events[0].Label != "mha.rect" || profile.OmittedMPS != 0 {
+					t.Fatalf("short prompt used unexpected dispatches: %+v", profile)
+				}
+			} else if len(profile.Events) != tc.tiles || profile.OmittedMPS != 2*tc.tiles {
+				t.Fatalf("got %d events and %d MPS products for %d tiles", len(profile.Events), profile.OmittedMPS, tc.tiles)
+			}
+			if err := out.DownloadF32(got); err != nil {
+				t.Fatal(err)
+			}
+			for i := range tc.rows * heads {
+				mass := float64(i/heads+1) * math.Exp(float64(q[i*width+rank]))
+				want := 64 * mass / (float64(prefix) + mass)
+				y := got[i*rank:][:rank]
+				if !(math.Abs(float64(y[0])-want) <= 2e-5*max(1, want)) || y[rank-1] != -y[0] || y[1] != 0 {
+					t.Fatalf("head row %d: got %g, %g, %g, want %g, 0, %g", i, y[0], y[1], y[rank-1], want, -want)
+				}
+			}
+			if got[len(got)-1] != guard {
+				t.Fatal("attention overwrote guard")
+			}
+		})
 	}
 }
 
@@ -325,27 +405,16 @@ func BenchmarkMetalMLAAttention(b *testing.B) {
 	}
 	const heads, rank, rope = 16, 512, 64
 	const width = rank + rope
-	data := bench.RandF32(tensor.Shape{16000, width}, 17).Storage().F32()
-	cache, err := metal.NewDeviceBufferF16Zeros(len(data))
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(cache.Release)
-	convert, err := metal.NewRecorder()
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer convert.Free()
-	if err := convert.CopyF32ToF16(profileBuffer(b, data), 0, cache, 0, len(data)); err != nil {
-		b.Fatal(err)
-	}
-	if err := convert.Finish(); err != nil {
-		b.Fatal(err)
-	}
-	for _, rows := range []int{1, 64} {
+	data := bench.RandF32(tensor.Shape{16416, width}, 17).Storage().F32()
+	cache := latentHalfCache(b, data)
+	for _, rows := range []int{1, 64, 512} {
 		q := profileBuffer(b, bench.RandF32(tensor.Shape{rows, heads * width}, 13).Storage().F32())
 		out := profileBuffer(b, make([]float32, rows*heads*rank))
-		for _, keys := range []int{600, 2000, 6700, 16000} {
+		lengths := []int{600, 2000, 6700, 16000}
+		if rows == 64 {
+			lengths = append(lengths, 16416)
+		}
+		for _, keys := range lengths {
 			b.Run(fmt.Sprintf("rows%d/keys%d", rows, keys), func(b *testing.B) {
 				acquire := (metal.Backend{}).NewDecodeRecorderPool()
 				for b.Loop() {
