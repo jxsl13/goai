@@ -179,3 +179,88 @@ gate/up traffic alone offers limited headroom at short context.
 The split value pass has the largest long-context gap among these
 labels. A routing knockout is still needed to separate routing from
 the rest of the short-context cost.
+
+## DeepSeek prefill projections (#2320)
+
+After [#2331](https://github.com/jxsl13/goai/pull/2331), the
+non-positional query and attention output projections still reread
+each head's weight matrix for every prompt row. The M2 Pro kernel
+now reuses four output columns across eight tokens. It reads four
+input components at once and retains the original float32 FMA order.
+The query projection leaves the trailing RoPE band for the existing
+cache preparation kernel. The output projection has no extra band.
+Short inputs and unaligned shapes keep the previous dispatches.
+
+For DeepSeek-V2-Lite at 512 tokens, both projections together request
+27 × 16 × 512 × (128 × 512 + 512 × 128) float weights before reuse.
+This is 116.0 GB of shader loads, reduced to 14.5 GB by processing
+eight rows per thread. These counts exclude activations and physical
+cache effects. They do not measure DRAM traffic.
+
+The following `ProfileMetalStepN` times in ms sum the two projections
+and cache preparation on `bc2335d7c` and the revised kernel. The
+revised column shows two runs bracketing the baseline. At 512 tokens
+the profiler recorded 27 calls per label and omitted 216 MPS calls
+on both builds, with no overflow or unsupported events.
+
+| Tokens | Baseline ms | Revised ms | Whole command before, ms | Whole command after, ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 31.62 | 7.20–7.53 | 225.6 | 212.0–218.1 |
+| 128 | 52.63 | 10.30–10.36 | 275.4 | 229.3–229.9 |
+| 512 | 200.39 | 39.00–39.21 | 836.0 | 666.7–667.3 |
+
+The first unprofiled sweep isolates the MLA change, retaining the
+separate DeepSeek expert down kernel from #2330. It used the
+[grouped expert protocol](perf-notes-grouped-experts.md) on the same
+19-core M2 Pro with Go 1.27.5, DeepSeek-V2-Lite-Chat Q4_K_M and the
+verified ARM64 build of llama.cpp b13435. The order was llama.cpp,
+baseline, revised, then reversed. Each cell gives median prompt
+tokens/s with the two-run range. The last two columns compare all
+16 greedy output tokens as text against the revised build.
+
+| Tokens | Baseline | Revised | llama.cpp | Baseline match | Peer match |
+| ---: | ---: | ---: | ---: | --- | --- |
+| 64 | 245.8 (245.3–246.2) | 269.5 (269.2–269.7) | 346.4 (345.6–347.2) | yes | yes |
+| 512 | 560.6 (559.8–561.3) | 679.4 (677.6–681.2) | 822.8 (821.1–824.5) | yes | no |
+| 2048 | 550.4 (550.4–550.5) | 669.3 (669.1–669.5) | 790.8 (788.9–792.7) | yes | yes |
+| 6144 | 447.4 (447.2–447.6) | 524.1 (523.8–524.5) | 689.0 (688.8–689.1) | yes | yes |
+
+### Combined prefill results
+
+A second sweep also uses the shared eight-row expert projection
+[measured against the specialized kernel](perf-notes-grouped-experts.md#rechecking-the-deepseek-down-projection).
+The same baseline and peer were rerun in this sweep. Each build used
+the same input IDs, context limit and generation settings.
+
+| Tokens | Baseline | Combined | llama.cpp | Baseline match | Peer match |
+| ---: | ---: | ---: | ---: | --- | --- |
+| 64 | 243.6 (243.1–244.1) | 267.7 (265.1–270.3) | 352.1 (348.6–355.6) | yes | yes |
+| 512 | 562.4 (561.7–563.1) | 697.3 (694.8–699.8) | 817.9 (817.7–818.1) | yes | no |
+| 2048 | 550.2 (550.1–550.3) | 684.4 (683.9–684.8) | 792.8 (792.1–793.6) | yes | yes |
+| 6144 | 447.3 (446.9–447.6) | 534.8 (534.6–534.9) | 688.6 (688.5–688.6) | yes | yes |
+
+Both changes together improved median prompt throughput by 10–24%.
+The baseline and the combined build matched bit for bit over 136
+full float32 logit vectors. We compared the last prompt row and 16
+fixed continuation rows for prompts of 17, 64, 127, 128, 511, 512,
+2048 and 6144 tokens. All logits were finite. The difference with
+llama.cpp at 512 tokens also occurred on the baseline.
+
+### Context growth
+
+One additional 6144-token pass profiled twelve successive 512-row
+chunks. The last logit vector matched the unprofiled pass. The table
+shows durations in ms and counts of MPS operations without timestamps.
+The profiler reported no overflow or unsupported events. Encoder
+intervals can overlap, so their sum cannot determine omitted MPS time.
+
+| Visible keys | Command | Grouped experts | Latent projections and cache | Rectangular attention labels | Omitted MPS |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1024 | 684.6 | 399.3 | 39.1 | 7.0 | 270 |
+| 2048 | 784.6 | 400.1 | 39.1 | 18.8 | 378 |
+| 4096 | 1012.8 | 402.5 | 39.1 | 40.2 | 594 |
+| 6144 | 1247.4 | 411.7 | 39.1 | 74.6 | 864 |
+
+The grouped expert and latent projection costs explain little of
+the growth after 1024 keys. Measuring the attention matrix products
+separately would help quantify the remaining long-context gap.

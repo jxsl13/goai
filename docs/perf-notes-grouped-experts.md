@@ -33,7 +33,7 @@ timing variation. The two samples per cell give a preliminary estimate.
 GoAI still trails the peer at all lengths. The two greedy differences
 also occur on the baseline.
 
-## Kernel changes
+## Kernel changes in #2330
 
 Grouped Q4_K projections scale the high nibble once per shared scale.
 DeepSeek on M2 Pro also reads Q5_0 and Q8_0 down weights directly into
@@ -78,7 +78,7 @@ Metal timestamps measured 549.6 to 526.2 ms for DeepSeek grouped
 projections and 531.7 to 515.6 ms for Qwen. The Qwen projections still
 execute about 43% more rows than selected.
 
-## Eight-row SIMD groups for #2320
+## Eight-row SIMD groups in #2331
 
 A 32-row tile now assigns eight rows and 64 output channels to each
 SIMD group. The previous split assigned 16 rows and 32 channels.
@@ -91,8 +91,8 @@ channels among the four groups.
 Using the same 512-token inputs and hardware as above, the following
 counts come from router selections copied in a separate instrumented
 run. The baseline is `ac19497b5`. For each expert the changed kernel
-rounds its count to a multiple of eight. DeepSeek's separate register
-down projection continues to use multiples of 16.
+rounds its count to a multiple of eight. The separate DeepSeek down
+projection still used multiples of 16 in this measurement.
 
 | Model | Selected | Previous rows per projection | New gate or up | New down | Grouped time before | Grouped time after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -138,3 +138,15 @@ baseline, changed, changed, baseline order gave 192.8 (145.6–194.4)
 and 193.5 (191.8–195.8) prompt tokens/s respectively. All 20 outputs
 matched. At longer lengths, Qwen improved by 11–14% and DeepSeek by
 6–9% across its four measured lengths. Both still trail llama.cpp.
+
+## Rechecking the DeepSeek down projection
+
+After #2331 the general grouped kernel also handles Q5_0 and Q8_0
+down projections in eight-row groups. Repeating the 512-token
+DeepSeek prompt with the same tiled latent attention in both arms
+gave 144.6–144.8 ms for the specialized path and 125.0 ms for the
+general path. Each range covers two runs in reversed order and sums
+the third grouped dispatch in each of 26 layers. The general kernel
+executes 85,616 down rows instead of 92,016. At 64 tokens the ranges
+overlapped. The specialized kernel has been removed. See the
+[combined server measurements](perf-notes-mla.md#deepseek-prefill-projections-2320).
