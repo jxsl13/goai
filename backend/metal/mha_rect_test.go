@@ -298,6 +298,59 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 	}
 }
 
+// Force both products to use the same score storage. Even when beta is
+// zero, scaled MPS products can propagate NaNs from the previous result.
+func TestMetalLatentScoreOverwrite(t *testing.T) {
+	skipNoGPU(t)
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro latent prefill")
+	}
+	const rows, keys, heads, rank, rope = 32, 448, 16, 512, 64
+	const width = rank + rope
+	data := make([]float32, keys*width)
+	data[0] = 2
+	cache := latentHalfCache(t, data)
+	rec, err := (metal.Backend{}).NewDecodeRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Free()
+	record := func(value float32) *metal.DeviceBuffer {
+		t.Helper()
+		q := make([]float32, rows*heads*width)
+		for i := range rows * heads {
+			q[i*width] = value
+		}
+		out := profileBuffer(t, make([]float32, rows*heads*rank))
+		if err := rec.(latentAttention).AttendMLALatents(profileBuffer(t, q), cache, out, rows, keys, heads, rank, rope, 1.0/24); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	poisoned := record(float32(math.NaN()))
+	valid := record(36)
+	if err := rec.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	values := make([]float32, rows*heads*rank)
+	if err := poisoned.DownloadF32(values); err != nil {
+		t.Fatal(err)
+	}
+	if !math.IsNaN(float64(values[0])) {
+		t.Fatal("first attention did not exercise nonfinite scores")
+	}
+	if err := valid.DownloadF32(values); err != nil {
+		t.Fatal(err)
+	}
+	for i := range rows * heads {
+		// The first key scores 2 * 36 / 24. All other visible keys score zero.
+		want := 2 * math.Exp(3) / (math.Exp(3) + float64(keys-rows+i/heads))
+		if v := values[i*rank]; !(math.Abs(float64(v)-want) < 1e-5) {
+			t.Fatalf("head row %d: got %g, want %g", i, v, want)
+		}
+	}
+}
+
 func TestMetalLatentProjection(t *testing.T) {
 	requireMetalProfile(t)
 	const rows, heads, rank, width = 2, 3, 513, 128

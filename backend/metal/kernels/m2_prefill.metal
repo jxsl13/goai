@@ -806,8 +806,12 @@ kernel void mla_scores(device const float2 *queries [[buffer(0)]],
 // projection. Recomputing exp avoids writing intermediate probabilities.
 // Unroll independent loads while retaining each lane's summation order.
 kernel void shared_cache_softmax(device float *scores [[buffer(0)]],
-    constant uint *p [[buffer(1)]], uint group [[threadgroup_position_in_grid]],
+    constant uint *p [[buffer(1)]], constant float &scale [[buffer(2)]],
+    uint group [[threadgroup_position_in_grid]],
     ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    // Round the scaled score before subtracting the peak, as when MPS
+    // stored the scaled product in the float32 score buffer.
+    #pragma clang fp contract(off)
     uint sq = p[0], sk = p[1], heads = p[2];
     uint row = group * 4 + simd;
     if (row >= sq * heads) return;
@@ -815,15 +819,15 @@ kernel void shared_cache_softmax(device float *scores [[buffer(0)]],
     device float *data = scores + ulong(row) * sk;
     float peak = -INFINITY;
     #pragma clang loop unroll_count(8)
-    for (uint j = lane; j < end; j += 32) peak = max(peak, data[j]);
+    for (uint j = lane; j < end; j += 32) peak = max(peak, data[j] * scale);
     peak = simd_max(peak);
     float mass = 0.f;
     #pragma clang loop unroll_count(8)
-    for (uint j = lane; j < end; j += 32) mass += exp(data[j] - peak);
+    for (uint j = lane; j < end; j += 32) mass += exp(data[j] * scale - peak);
     float inv = 1.f / simd_sum(mass);
     uint j = lane;
     #pragma clang loop unroll_count(8)
-    for (; j < end; j += 32) data[j] = exp(data[j] - peak) * inv;
+    for (; j < end; j += 32) data[j] = exp(data[j] * scale - peak) * inv;
     for (; j < sk; j += 32) data[j] = 0.f;
 }
 

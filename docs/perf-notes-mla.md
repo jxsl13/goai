@@ -573,3 +573,68 @@ DeepSeek gained 3.3–4.1% across these lengths. The Qwen3.6 control
 does not use compact MLA. All greedy text and the 544 full vectors
 from the [fixed-history check](perf-notes-grouped-experts.md#time-to-first-text)
 matched the prior GoAI build. Both peer differences predated the change.
+
+## Overwriting reused Metal scores (#2320)
+
+On the M2 Pro, an MPS product with a non-unit scale and zero beta
+propagated NaNs from the previous score matrix. The regression test
+records a nonfinite query followed by a finite one using the same
+score storage. The second call should give the analytical softmax
+result. It failed in three of three runs at `8f636c957` and passed
+ten of ten runs with the revised kernel.
+
+Use a unit-scale matrix product and multiply the scores by the
+attention scale in softmax. Disable contraction there so multiplication
+rounds before subtracting the peak. With contraction enabled, all
+14 random attention output hashes changed. With it disabled all
+matched, including partial tiles and long histories.
+
+```sh
+go test ./backend/metal -run '^TestMetalLatentScoreOverwrite$' -count 10
+```
+
+The [512-query timing procedure](#attention-timing) gave the following
+median milliseconds and ranges over six samples per build. The change
+is for correctness. All median differences were under 0.5%.
+
+| Visible keys | Control ms | Revised ms |
+| ---: | ---: | ---: |
+| 600 | 1.980 (1.970–2.503) | 1.971 (1.950–2.658) |
+| 2000 | 6.986 (6.960–7.010) | 6.978 (6.960–6.990) |
+| 6700 | 26.531 (26.505–26.550) | 26.466 (26.443–26.514) |
+| 16000 | 77.193 (76.972–77.509) | 76.843 (76.535–77.050) |
+
+### Streaming comparison
+
+Use the [grouped expert server protocol](perf-notes-grouped-experts.md#server-comparison-for-2320)
+with Go 1.27.5, llama.cpp b13435, the control and the revision, then
+reverse the order. The table gives median prompt tokens/s and ranges.
+All 544 fixed-history logit vectors and all streamed GoAI text matched
+the control. Both greedy peer differences occurred on both builds.
+
+| Model | Input | Control | Revised | llama.cpp | Peer match |
+| --- | ---: | ---: | ---: | ---: | --- |
+| DeepSeek | 64 | 310.7 (309.6–311.8) | 315.5 (312.3–318.6) | 345.6 (343.1–348.0) | yes |
+| DeepSeek | 512 | 748.1 (746.3–749.9) | 749.1 (744.5–753.6) | 824.1 (823.5–824.8) | no |
+| DeepSeek | 2048 | 723.2 (722.5–724.0) | 725.3 (724.7–726.0) | 792.3 (792.1–792.5) | yes |
+| DeepSeek | 6144 | 561.9 (561.9–561.9) | 564.0 (563.5–564.5) | 688.9 (688.6–689.1) | yes |
+| Qwen | 64 | 192.3 (192.0–192.6) | 192.3 (191.6–193.0) | 221.1 (212.3–230.0) | no |
+| Qwen | 512 | 555.9 (549.4–562.4) | 564.5 (564.4–564.6) | 571.2 (567.4–575.0) | yes |
+| Qwen | 2048 | 589.3 (584.9–593.6) | 594.1 (593.4–594.7) | 612.7 (612.4–613.0) | yes |
+| Qwen | 6144 | 560.0 (558.8–561.1) | 561.3 (561.0–561.5) | 584.5 (584.3–584.7) | yes |
+
+### Remaining stress failure
+
+In a separate single-slot test, send 64, 80, 96, 112, 128, 160, 192,
+224, 256, 320, 384, 448 and 512 input tokens in order. Use the report
+prompts for 64 and 512 and prefixes of the 6144-token report elsewhere.
+Generate 64 tokens per request. Repeat those lengths twice with eight
+outputs and input IDs `1000 + (1301*i + 13*length + 17*j) % 8192`
+for i = 1, 2 and zero-based position j.
+
+One control process returned invalid token −1 for 28 successive
+requests. In an instrumented build with the revised scaling, one of
+156 requests still failed. Clearing partial half-precision projection
+outputs also gave one failure in 156 requests. The isolated overwrite
+test establishes one source of contamination. The trigger for the
+first invalid token is unresolved.
