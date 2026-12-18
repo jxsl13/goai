@@ -1265,3 +1265,16 @@ the two texts matched on every repeat. Median request time fell from
 These measurements cover reuse of an existing prefix. The fresh-prompt
 comparison against llama.cpp is recorded in the
 [paired serving measurements](perf-notes-frontier-matrix.md).
+
+With the optional score allowance set to zero, both decoders reported
+no owned score buffer. In a separate parent-then-candidate pair, the
+128-token report and code appends took 23.90 and 23.87 s on the parent,
+and 5.96 and 5.95 s with the new kernel. The 32-token pair went from
+6.48 s for both suffixes to 1.64 and 1.60 s. All 20 vocabulary rows
+matched byte for byte.
+
+As an independent operator check, compute causal attention in scalar
+float64 for six query/head rows at each of three shapes: 31 × 49,183,
+65 × 65,536 and 128 × 49,280. Use exactly representable random F16 cache
+values and compare all 512 value channels in each row. Maximum absolute
+error across the 9,216 comparisons was 1.83 × 10⁻⁷.
