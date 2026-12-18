@@ -7835,14 +7835,15 @@ typedef enum {
 // A five-way split of 512 queries, 16 heads and 256 features takes about 40 MiB.
 static const NSUInteger m2FlashPartialsLimit = 44u << 20;
 
+static char m2ScratchKeys[M2ScratchCount];
+
 // Each command buffer owns its writable scratch until completion. Keep one
 // completed private buffer per purpose for later recorders.
 static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSUInteger bytes) {
-    static char keys[M2ScratchCount];
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     static id<MTLBuffer> spare[M2ScratchCount];
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-    id<MTLBuffer> buffer = objc_getAssociatedObject(cmd, &keys[kind]);
+    id<MTLBuffer> buffer = objc_getAssociatedObject(cmd, &m2ScratchKeys[kind]);
     if (buffer.length >= bytes) return buffer;
     bool cacheable = bytes <= (kind == M2FlashPartials ? m2FlashPartialsLimit : 16u << 20);
     if (cacheable) {
@@ -7866,7 +7867,7 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSU
             [blit endEncoding];
         }
     }
-    objc_setAssociatedObject(cmd, &keys[kind], buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(cmd, &m2ScratchKeys[kind], buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (cacheable) {
         [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
             os_unfair_lock_lock(&lock);
@@ -12541,10 +12542,25 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
     const bool blockKeys = fastCached && deepseek && tile < 8 && sq > 8;
     bool wide = false;
-    if (!fastCached && deepseek && workspace && sk > 32768 && sk <= 65536 && sq > 8) {
-        NSUInteger queries = workspace.length / ((NSUInteger)heads * sk * sizeof(float));
-        if (queries >= 8) {
-            tile = MIN(queries, (NSUInteger)MIN(sq, 32));
+    bool borrowedMoE = false;
+    if (!fastCached && deepseek && sk > 32768 && sk <= 65536 && sq > 8) {
+        NSUInteger rowBytes = (NSUInteger)heads * sk * sizeof(float);
+        NSUInteger maxTile = (NSUInteger)MIN(sq, 32);
+        NSUInteger fit = MIN(maxTile, workspace.length / rowBytes);
+        if (fit < maxTile) {
+            // Routed projections consume their private scratch within the
+            // command. The score product runs in a later encoder, and the
+            // next routed projection initializes its scratch again.
+            id<MTLBuffer> moe = objc_getAssociatedObject(recorder_command_buffer(rec), &m2ScratchKeys[M2MoE]);
+            NSUInteger moeFit = MIN(maxTile, moe.length / rowBytes);
+            if (moeFit >= 8 && moeFit > fit) {
+                workspace = moe;
+                fit = moeFit;
+                borrowedMoE = true;
+            }
+        }
+        if (fit >= 8) {
+            tile = fit;
             wide = true;
         }
     }
@@ -12617,7 +12633,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
             recorder_note_mps_omission(rec);
 
             recorder_memory_barrier(rec);
-            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, wide ? @"mha.rect.softmax.wide" : @"mha.rect.softmax");
+            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, borrowedMoE ? @"mha.rect.softmax.moe" : wide ? @"mha.rect.softmax.wide" : @"mha.rect.softmax");
             [enc setComputePipelineState:softmax];
             [enc setBuffer:scores offset:0 atIndex:0];
             [enc setBytes:shape length:sizeof(shape) atIndex:1];

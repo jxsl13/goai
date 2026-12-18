@@ -75,6 +75,59 @@ the existing prefix. To repeat the trained benchmark, set
 `GOAI_BENCH_MLA_SCORE_MIB=64` and `GOAI_BENCH_DEEPSEEK_GGUF` before
 running `BenchmarkDeepSeekMetalLongPrefill`.
 
+### Borrowing routed expert storage
+
+DeepSeek's routed experts keep a private intermediate buffer on the
+current Metal command. After the expert outputs have been combined into
+the residual, the next attention layer can use those bytes for scores.
+The exact M2 Pro compact path borrows this buffer only if it holds at
+least eight complete queries and increases the usable tile. A larger
+caller-owned score buffer still wins. The recorder closes the compute
+encoder before the MPS score product, and the next routed operation
+initializes its intermediates again. Metal tracks directly bound buffers
+created on the device across encoders on this queue.
+[Metal resource synchronization](https://developer.apple.com/documentation/metal/resource-synchronization)
+
+On `6749e33a5`, restore the trained DeepSeek-V2-Lite-Chat Q4_K_M
+report prefix at 40,960 tokens on the 19-core M2 Pro and set the
+optional decoder score allowance to zero. At 384 new rows, each
+query's 16 heads need 2,646,016 score bytes. The ordinary 16 MiB
+buffer fits six queries. The routed buffer requests 31,889,180 bytes
+and fits 12. At 128 new rows, the 10,630,428-byte routed buffer fits
+only four queries, leaving the ordinary dispatch in place.
+
+| New rows | Suffix | Original direct call, s | Borrowing enabled, s |
+| ---: | --- | ---: | ---: |
+| 384 | Report | 28.177 | 18.107 |
+| 384 | Code | 28.127 | 17.716 |
+| 128 | Report | 12.071 | 12.460 |
+| 128 | Code | 12.275 | 12.757 |
+
+Each duration is one synchronous `StepNLastInto` call. The candidate
+ran first at 384 rows and second at 128 rows. Replay four additional
+fixed tokens after each suffix. All 20 complete 102,400-entry vocabulary
+rows were finite and bit-identical between builds. Both builds reported
+13,803,601,920 Metal allocation bytes after the 384-row replays and
+13,738,131,456 after the 128-row replays. Neither decoder allocated its
+optional score buffer.
+
+The native HTTP check used one slot, F16 KV, a 50,000-token context,
+512-row physical batches and the same restored prefix. Each request
+had 385 uncached suffix tokens and generated four greedy tokens. Each
+cell gives two complete response times in seconds from fresh processes
+in parent, candidate, candidate, parent order.
+
+| Suffix | Original, s | Borrowing enabled, s |
+| --- | ---: | ---: |
+| Report | 25.991, 25.772 | 17.832, 16.669 |
+| Code | 27.287, 25.741 | 16.634, 16.606 |
+
+All requests reported exactly 40,960 cached tokens, and each suffix
+produced identical text in all four processes. To exercise ownership
+directly, run `go test ./backend/metal -run '^TestMetalLatentBorrowsRoutedScratch$' -count=1`.
+The test keeps two recorders live and compares outputs of MoE, attention
+and another MoE operation on shared scratch with independent results.
+
 ### Complete decoder measurements
 
 Use Go 1.27.5, parent `12314d6c5`, the DeepSeek-V2-Lite-Chat Q4_K_M
