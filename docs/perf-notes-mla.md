@@ -962,3 +962,52 @@ first 256, 257, 281, 304, 352, 417, 473, 505, 511 or 512 IDs from the
 6144-token report. Feed tokens 3, 5 and 7 after each prompt and download
 the complete logits at each step. All 30 pairs of 102,400-entry vectors
 were finite and bit-identical across the two builds.
+
+## Short appends beyond the 16 MiB score limit (#2320)
+
+On M2 Pro, the compact DeepSeek-V2-Lite F16 cache uses one float32 score
+per query, head and visible key. Eight queries across 16 heads fit 32,768
+keys in 16 MiB. On `7307eb462` a public `StepNLastInto` call with eight
+report tokens after a 49,152-token cached prefix fell back to rectangular
+attention and returned Metal recorder error `-4`. The command buffer
+reported `Impacting Interactivity` (IOGPU code 14). The native server
+completed the corresponding cached requests on the same machine.
+
+The recorder now splits up to eight queries when a full score matrix
+exceeds the cap and at least one query fits. At 49,160 visible keys
+it computes the last five queries and then the first three. Each slice
+reads the original prefix, sees only its causal keys and writes its own
+output rows. Processing the largest slice first lets the earlier slice
+reuse both the score and value-reduction buffers.
+
+On the 19-core M2 Pro, restore the same 27-layer F16 cache from the
+trained report prefix before each engine run. Query the native
+`/v1/completions` endpoint with the prefix and nine additional report
+or code tokens, temperature zero, one slot and four generated tokens.
+The scheduler uses eight rows of cache-only prefill and evaluates the
+last token for logits. Check the exact cached-token count on every
+response. Each cell below contains two complete HTTP request times
+in seconds, with process order reversed in the second comparison.
+
+| Cached tokens | Suffix | Original seconds | Tiled seconds |
+| ---: | --- | ---: | ---: |
+| 32,768 | Report | 4.425, 4.340 | 0.342, 0.330 |
+| 32,768 | Code | 4.318, 4.287 | 0.304, 0.281 |
+| 49,152 | Report | 7.245, 6.533 | 0.590, 0.389 |
+| 49,152 | Code | 7.163, 6.524 | 0.393, 0.355 |
+
+The generated text matched across implementations and repetitions in
+all four cases. For the direct decoder, compare every prompt logit row
+and four teacher-forced continuation rows with a separate token-at-a-time
+replay from the same cache. Across 168 full-vocabulary rows, all values
+were finite, all top tokens agreed, minimum cosine was 0.997487 and
+maximum total variation was 0.065872. Ninety rows came from histories
+that exercised the new dispatch. At 32,768 cached tokens, the original
+eight-row direct call also completed. All ten full-vocabulary rows from
+its two suffixes matched the tiled top tokens, with minimum cosine
+0.999995 and maximum total variation 0.001735.
+
+Run `go test ./backend/metal -run '^TestMetalShortLatentScoreTiles$' -count=1`
+to compare against a float64 causal attention calculation at both sides
+of the score limit for two through eight queries. The test checks the
+selected GPU dispatches and all output channels through 262,145 keys.
