@@ -242,8 +242,25 @@ The proposal sequence can differ from llama-server b13435. Its
 [matcher](https://github.com/ggml-org/llama.cpp/blob/b13435/common/ngram-map.cpp)
 counts lookups toward the hit threshold and copies from the matched
 position after voting. In a list, GoAI prioritizes `ngram-simple`,
-then `ngram-map-k`, then `ngram-map-k4v`. Other n-gram modes use the
-native variable-length lookup.
+then `ngram-map-k`, `ngram-map-k4v` and `ngram-mod` in that order.
+Other n-gram modes use the native variable-length lookup.
+
+With `--spec-type ngram-mod` or `--spec-default`, each greedy request
+indexes the next token after each matching suffix. The newest occurrence
+wins. Each predicted token advances the suffix to predict the next token.
+Use `--spec-ngram-mod-n-match` for the suffix length (default 24, range
+1–1024), `--spec-ngram-mod-n-min` for the minimum chain length (default
+48) and `--spec-ngram-mod-n-max` for the maximum (default 64). Both
+lengths accept 0–1024. A zero maximum disables proposals. A chain
+reaching the maximum qualifies even if the minimum is larger.
+
+GoAI checks the minimum before trimming a proposal to the available
+verification rows. A full window can verify 47 guesses alongside the
+sampled token. The index is private to each request, checks matching
+token IDs and holds up to 262144 keys. It clears on a context shift
+or after five consecutive windows with less than 25% acceptance.
+[llama-server b13435](https://github.com/ggml-org/llama.cpp/blob/b13435/common/speculative.cpp)
+shares its prediction table across sequences.
 
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
 

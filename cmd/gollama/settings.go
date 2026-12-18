@@ -463,6 +463,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&jsonSchema, "json-schema", "", "default JSON schema for requests without response_format")
 	fs.StringVar(&jsonSchemaFile, "json-schema-file", "", "file with the default JSON schema")
 	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-simple, draft-mtp, or ngram-* (sets --speculative)")
+	mod := gpu.NgramLookup{Mode: gpu.NgramMod}
+	fs.IntVar(&mod.Size, "spec-ngram-mod-n-match", 24, "ngram-mod suffix length (1–1024)")
+	fs.IntVar(&mod.MinDraft, "spec-ngram-mod-n-min", 48, "minimum ngram-mod chain length (0–1024)")
+	fs.IntVar(&mod.Draft, "spec-ngram-mod-n-max", 64, "maximum ngram-mod chain length (0–1024)")
 	ngramOptions := []struct {
 		name   string
 		lookup gpu.NgramLookup
@@ -710,6 +714,18 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		case provided[prefix+"-size-n"] || provided[prefix+"-size-m"] || provided[prefix+"-min-hits"]:
 			cfg.compatNotes = append(cfg.compatNotes, option.name+" options have no effect unless "+option.name+" is selected")
 		}
+	}
+	switch {
+	case mod.Size < 1 || mod.Size > 1024:
+		return cfg, fmt.Errorf("gollama: --spec-ngram-mod-n-match must be between 1 and 1024")
+	case mod.MinDraft < 0 || mod.MinDraft > 1024:
+		return cfg, fmt.Errorf("gollama: --spec-ngram-mod-n-min must be between 0 and 1024")
+	case mod.Draft < 0 || mod.Draft > 1024:
+		return cfg, fmt.Errorf("gollama: --spec-ngram-mod-n-max must be between 0 and 1024")
+	case cfg.ngram.Size == 0 && slices.Contains(modes, "ngram-mod"):
+		cfg.ngram = mod
+	case provided["spec-ngram-mod-n-match"] || provided["spec-ngram-mod-n-min"] || provided["spec-ngram-mod-n-max"]:
+		cfg.compatNotes = append(cfg.compatNotes, "ngram-mod options have no effect unless ngram-mod is selected")
 	}
 	if provided["cache-type-k"] || provided["cache-type-v"] {
 		mode, err := kvTypeFromCacheTypes(cacheTypeK, cacheTypeV)
@@ -1234,6 +1250,9 @@ var settingOptions = []settingOption{
 	{"xtc-probability", "", nil},
 	{"xtc-threshold", "", nil},
 	{"spec-type", "", nil},
+	{"spec-ngram-mod-n-match", "", nil},
+	{"spec-ngram-mod-n-min", "", nil},
+	{"spec-ngram-mod-n-max", "", nil},
 	{"spec-ngram-simple-size-n", "", nil},
 	{"spec-ngram-simple-size-m", "", nil},
 	{"spec-ngram-simple-min-hits", "", nil},

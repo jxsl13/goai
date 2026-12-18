@@ -7,6 +7,7 @@ import "time"
 // decoder was already going to sample, with no speculative device work.
 type promptLookupGate struct {
 	index     *ngramIndex
+	mod       *ngramMod
 	shadow    []int
 	confirmed int
 	minimum   int

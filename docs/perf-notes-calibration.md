@@ -7697,3 +7697,77 @@ measured 166.15 and 356.07 tokens/s. Disabling speculation gave
 favors copying. The selection tests separately exercise ties, a
 dominant continuation that differs from the newest match, a fifth
 distinct continuation and a change of winner after a rejection.
+
+### Chained ngram-mod lookup on M2 Pro (#1877)
+
+The `--spec-default` preset selects `--spec-type ngram-mod`. Compared
+with `499d86b81`, the scheduler now indexes the latest observed
+successor of each key and chains those predictions. Each request
+checks the matching IDs in its own history. A chain of 48 qualifies
+even when the shared verification budget permits only 47 guesses.
+
+Use Go 1.27.5 with CGO disabled on M2 Pro. Tokenize the parent version
+of this document with the Step 0 Qwen3.8-27B tokenizer. Cycle the IDs
+as needed to form a prompt and 256 following tokens. For the copy case
+replace those 256 tokens with prompt IDs 100 through 355, zero-based.
+Use a 24-token match, minimum 48 and maximum 64. Verify up to 47
+predictions against the supplied continuation, then advance past the
+matches and one ordinary token. Include index construction. Medians
+over three 250 ms samples follow.
+
+| Prompt tokens | Following text, µs | Copy, µs | Copy matched / proposed | MB allocated per replay |
+| ---: | ---: | ---: | ---: | ---: |
+| 4096 | 53.86 | 53.48 | 227 / 227 | 0.148 |
+| 32768 | 511.88 | 452.92 | 226 / 243 | 1.192 |
+| 131072 | 2179.14 | 2270.51 | 224 / 294 | 4.739 |
+
+The unmodified continuations produced no drafts. These figures
+measure CPU matching with recorded IDs under concurrent machine
+load. They exclude model execution.
+
+For the server comparison use the preceding 114-token TinyLlama
+code-copy setup on Go 1.27.5, with four slots, 8192 unified context
+tokens, 64 greedy streamed outputs and no prompt cache. Disable
+calibration on GoAI. Use llama-server b13435 with Metal offload,
+flash attention and a 2048-token per-slot cap. Exclude preliminary
+runs that overlapped other GPU tests. Require three consecutive
+utilization readings below 5% before each launch.
+
+Run parent, revised, llama-server and reverse the order. For a
+four-token match and one to eight predictions, run revised,
+llama-server, the two controls below, llama-server, revised. Use one
+warmup and three timed bursts at each client count. Average the two
+process medians in aggregate output tokens/s.
+
+| Server | Match | Minimum | Maximum | 1 client | 4 clients |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent, variable lookup | variable | — | 24 | 526.48 | 646.27 |
+| Revised | 24 | 48 | 64 | 605.04 | 667.77 |
+| llama-server | 24 | 48 | 64 | 578.25 | 713.95 |
+| Revised | 4 | 1 | 8 | 506.05 | 632.17 |
+| llama-server | 4 | 1 | 8 | 334.47 | 449.64 |
+
+With a four-token match and both draft lengths zero, GoAI made no
+proposals and measured 155.37 and 356.57 tokens/s. Disabling
+speculation gave 169.45 and 360.03. At the default ngram-mod sizes
+llama-server led at four clients. An experiment splitting remaining
+verification rows evenly among active requests lowered four-client
+throughput from 674.07 to 649.74 tokens/s in two opposite-order
+process pairs, so the scheduler keeps its rotating allocation.
+All 240 timed response texts matched, including that experiment.
+
+### Default Qwen3.8-27B startup with file-cache accounting (#1928)
+
+On the tree merged as `40d201e37`, start the Step 0 Qwen3.8-27B
+Q4_K_M file with only `-m` and an unused loopback port. Use an empty
+calibration cache, Go 1.27.5 and the 32 GiB M2 Pro. The server reported
+23.11 GiB available on the host, a 24.96 GiB Metal limit and a 1 GiB
+margin. It selected one slot, 58080 tokens of shared F16 KV and a
+512-row prefill chunk. Calibration was provisional and took 16.755 s.
+The first successful /props response arrived after 18.256 s.
+
+A greedy chat request with thinking disabled asked for 17 times 23.
+It returned 391 in 0.801 s with 28 prompt tokens and four completion
+tokens. System-wide pageouts increased by 14 during startup and stayed
+flat through the request and shutdown. Swapouts stayed flat throughout.
+This short request leaves the concurrent full-context gate open.

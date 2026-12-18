@@ -159,6 +159,7 @@ func TestContextShiftSpeculation(t *testing.T) {
 		{"prompt-lookup", SpeculativePromptLookup, NgramLookup{}},
 		{"ngram-map-k", SpeculativePromptLookup, NgramLookup{Size: 2, Draft: 2, MinHits: 1, Mode: NgramMapK}},
 		{"ngram-map-k4v", SpeculativePromptLookup, NgramLookup{Size: 2, Draft: 2, MinHits: 1, Mode: NgramMapK4V}},
+		{"ngram-mod", SpeculativePromptLookup, NgramLookup{Mode: NgramMod, Size: 2, Draft: 3, MinDraft: 1}},
 		{"draft", SpeculativeDraft, NgramLookup{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -524,7 +524,10 @@ func TestFixedNgramOptions(t *testing.T) {
 		{[]string{"--spec-type=ngram-map-k4v", "--spec-ngram-map-k4v-size-n", "7", "--spec-ngram-map-k4v-size-m", "3", "--spec-ngram-map-k4v-min-hits", "2"}, gpu.NgramLookup{Size: 7, Draft: 3, MinHits: 2, Mode: gpu.NgramMapK4V}},
 		{[]string{"--spec-type", "ngram-map-k4v,ngram-map-k"}, gpu.NgramLookup{Size: 12, Draft: 48, MinHits: 1, Mode: gpu.NgramMapK}},
 		{[]string{"--spec-type", "ngram-map-k,ngram-simple"}, gpu.NgramLookup{Size: 12, Draft: 48, MinHits: 1}},
-		{[]string{"--spec-type", "ngram-mod"}, gpu.NgramLookup{}},
+		{[]string{"--spec-type", "ngram-mod"}, gpu.NgramLookup{Mode: gpu.NgramMod, Size: 24, MinDraft: 48, Draft: 64}},
+		{[]string{"--spec-type", "ngram-mod", "--spec-ngram-mod-n-min", "0", "--spec-ngram-mod-n-max", "0", "--spec-ngram-mod-n-match", "1"}, gpu.NgramLookup{Mode: gpu.NgramMod, Size: 1}},
+		{[]string{"--spec-default", "--spec-ngram-mod-n-match", "1024", "--spec-ngram-mod-n-min", "1024", "--spec-ngram-mod-n-max", "1024"}, gpu.NgramLookup{Mode: gpu.NgramMod, Size: 1024, MinDraft: 1024, Draft: 1024}},
+		{[]string{"--spec-type", "ngram-mod,ngram-map-k"}, gpu.NgramLookup{Mode: gpu.NgramMapK, Size: 12, Draft: 48, MinHits: 1}},
 		{[]string{"--speculative", "prompt-lookup"}, gpu.NgramLookup{}},
 	} {
 		cfg, err := parse(tc.args...)
@@ -543,6 +546,16 @@ func TestFixedNgramOptions(t *testing.T) {
 	} {
 		for _, value := range []string{"-1", "0", "1025"} {
 			if value == "1025" && strings.HasSuffix(flag, "hits") {
+				continue
+			}
+			if _, err := parse(flag, value); err == nil || !strings.Contains(err.Error(), flag) {
+				t.Errorf("%s %s: %v", flag, value, err)
+			}
+		}
+	}
+	for _, flag := range []string{"--spec-ngram-mod-n-match", "--spec-ngram-mod-n-min", "--spec-ngram-mod-n-max"} {
+		for _, value := range []string{"-1", "1025", "0"} {
+			if value == "0" && !strings.HasSuffix(flag, "match") {
 				continue
 			}
 			if _, err := parse(flag, value); err == nil || !strings.Contains(err.Error(), flag) {

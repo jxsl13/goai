@@ -251,8 +251,7 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
 	}
-	if n := cfg.Ngram; n != (NgramLookup{}) && (cfg.Speculative != SpeculativePromptLookup ||
-		n.Size < 1 || n.Size > 1024 || n.Draft < 1 || n.Draft > 1024 || n.MinHits < 1 || n.Mode > NgramMapK4V) {
+	if n := cfg.Ngram; n != (NgramLookup{}) && (cfg.Speculative != SpeculativePromptLookup || !n.valid()) {
 		return nil, fmt.Errorf("nlp/gpu: invalid fixed n-gram lookup configuration")
 	}
 	if cfg.PromptCacheBytes < -1 {
