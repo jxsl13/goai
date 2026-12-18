@@ -20,6 +20,54 @@ many tokens the engine says it reused. Separate model loading, tokenization
 and context setup when the claim concerns decoder time. Retain them when the
 claim concerns the whole user request.
 
+### Repeat the paired Metal comparison
+
+Use the [frontier matrix](../internal/benchcompare/frontier_matrix.py)
+with Python 3.11 or newer on Apple Silicon. Download the latest macOS
+arm64 [llama.cpp build](https://github.com/ggml-org/llama.cpp/releases)
+and verify its checksum. Set `LLAMA_SERVER` to that binary and
+`LLAMA_BUILD` to its exact `b` tag. The script checks the reported build
+before loading any model. Pass one or more local, single-file GGUFs.
+
+```sh
+go build -o ./gollama ./cmd/gollama
+python3 internal/benchcompare/frontier_matrix.py \
+  --goai ./gollama --llama "$LLAMA_SERVER" --build "$LLAMA_BUILD" \
+  --dir measurements -- "$DEEPSEEK" "$QWEN_MOE" "$QWEN_DENSE"
+```
+
+Choose a new output directory. For each checkpoint the reference tokenizer
+prepares fixed prompt IDs outside the timed runs. Each stream count gets
+four fresh servers in GoAI, llama.cpp, llama.cpp, GoAI order. Both engines
+use unified F16 KV, matching slot counts and per-slot limits, greedy
+sampling, and no speculation or prompt reuse. GoAI calibration is off.
+Each server warms up with 64 input and eight output tokens. Before each
+probe the script waits for three consecutive GPU readings below 5%.
+
+The default probes send 600 and 6400 prompt tokens at one and four
+streams and request 128 tokens per stream. Use `--lengths`, `--streams`
+and `--output` before `--` to change those dimensions. The script writes
+server logs, `results.json` with commands, versions, hashes, IDs, GPU
+readings, usage and content timestamps, and a Markdown table in
+`ratios.md`. Copy the table into the benchmark report with the hardware
+and checkpoint hashes. A ratio above one favors GoAI.
+
+- Prefill divides input tokens by time to the first nonempty text chunk.
+  It includes request processing and queueing.
+- Decode divides output tokens after the first by the interval between
+  first and last text chunks. This estimates token rate when chunks
+  coalesce or UTF-8 output is buffered.
+- Aggregate divides all generated tokens by elapsed time from releasing
+  the clients until every request finishes.
+
+For prefill and decode, take the median across clients in each run.
+Average the two adjacent GoAI/llama.cpp ratios for each metric. The probe
+rejects token-count mismatches, reported cache hits and streams without
+two distinct content timestamps. Different engines may choose different
+tokens. The last three columns count exact output text matches by prompt
+within each engine and across both adjacent pairs. See the [M2 Pro
+results](perf-notes-frontier-matrix.md) for all three model families.
+
 ## Count the work and find where it jumps
 
 Follow one call from the public entry point to the selected implementation.
@@ -59,6 +107,20 @@ Divide sustained streaming bandwidth by active bytes per step for an
 optimistic token rate under the one-read-per-weight assumption. Add KV
 traffic when studying long contexts. Report this as a model of traffic.
 Hardware counters can measure actual traffic.
+
+For a roofline estimate, divide useful floating-point operations by
+bytes transferred. Compare that intensity with sustained operations/s
+divided by sustained bytes/s on the same device. The smaller of the
+compute rate and bandwidth times intensity bounds useful throughput.
+For example, one Q4_K block holds 256 weights in 144 bytes. With one
+multiply-add per weight, a single decode row offers at most 3.56 FLOP
+per weight byte, or about 604 GFLOP/s at 170 GB/s. Reusing the block
+across 16 rows raises the ideal intensity to 56.9 FLOP/byte. For routed
+experts use the rows that actually selected each expert. Include
+activation traffic, repeated tile loads and unpacking cost before
+inferring that a prefill kernel reaches the compute limit. Compare the
+[measured label gaps and fixed-routing experiment](perf-notes-moe-decode.md)
+to check how much of that headroom survives at request level.
 
 On an M2 Pro, the following probe compares small cache-resident reads with
 reads several hundred megabytes in size. Its output illustrates why a single
