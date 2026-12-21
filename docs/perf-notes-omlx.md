@@ -32,35 +32,36 @@ and size of the gaps on this workload.
 
 | Engine | Clients | Input tokens | First text (s) | Decode (tokens/s per client) | Batch elapsed (s) | Text matches on repeat |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| GoAI | 1 | 508 | 1.57 | 31.4 | 2.56 | 1/1 |
-| llama.cpp | 1 | 508 | 1.73 | 28.9 | 2.80 | 1/1 |
-| oMLX | 1 | 508 | 2.28 | 36.3 | 3.14 | 1/1 |
-| GoAI | 1 | 2,492 | 7.44 | 30.9 | 8.44 | 1/1 |
-| llama.cpp | 1 | 2,492 | 8.16 | 28.7 | 9.24 | 1/1 |
-| oMLX | 1 | 2,492 | 10.39 | 35.5 | 11.27 | 1/1 |
-| GoAI | 4 | 508 | 5.82 | 17.2 | 8.14 | 3/4 |
-| llama.cpp | 4 | 508 | 6.63 | 15.5 | 8.63 | 4/4 |
-| oMLX | 4 | 508 | 6.49 | 15.2 | 11.15 | 4/4 |
-| GoAI | 4 | 2,492 | 29.38 | 19.1 | 31.21 | 3/4 |
-| llama.cpp | 4 | 2,492 | 32.38 | 11.4 | 35.43 | 4/4 |
-| oMLX | 4 | 2,492 | 27.32 | 16.5 | 43.22 | 4/4 |
+| GoAI | 1 | 508 | 1.87 | 31.5 | 2.85 | 1/1 |
+| llama.cpp | 1 | 508 | 1.73 | 29.1 | 2.79 | 1/1 |
+| oMLX | 1 | 508 | 2.04 | 36.4 | 2.90 | 1/1 |
+| GoAI | 1 | 2,492 | 7.53 | 31.1 | 8.53 | 1/1 |
+| llama.cpp | 1 | 2,492 | 8.16 | 28.9 | 9.23 | 1/1 |
+| oMLX | 1 | 2,492 | 10.33 | 35.9 | 11.19 | 1/1 |
+| GoAI | 4 | 508 | 6.31 | 19.5 | 8.20 | 3/4 |
+| llama.cpp | 4 | 508 | 6.63 | 15.5 | 8.62 | 4/4 |
+| oMLX | 4 | 508 | 6.40 | 15.2 | 11.04 | 3/4 |
+| GoAI | 4 | 2,492 | 29.87 | 21.1 | 31.34 | 3/4 |
+| llama.cpp | 4 | 2,492 | 32.39 | 11.3 | 35.45 | 4/4 |
+| oMLX | 4 | 2,492 | 27.30 | 16.5 | 43.16 | 4/4 |
 
-GoAI delivered first text fastest at one client, while oMLX generated
-subsequent tokens fastest. At four clients and 2,492 input tokens, oMLX
-delivered the median first text 2.06 s earlier than GoAI, while GoAI
-finished all four responses 12.01 s earlier. Across both four-client
-prompt lengths, three of four GoAI texts reproduced on repeat. All four
-reproduced on each peer. Use fixed-history logits to investigate the
-differences before attributing them to a kernel.
+At 2,492 input tokens, GoAI delivered first text fastest at one client,
+while oMLX generated subsequent tokens fastest. At four clients oMLX
+delivered the median first text 2.57 s earlier than GoAI, while GoAI
+finished the batch 11.82 s earlier. At 508 tokens with one client,
+GoAI's two first-text times were 2.14 and 1.59 s, compared with
+1.73 and 1.73 s for llama.cpp. The short-prompt ranking changed
+between repetitions. The warmup exercises a shorter prompt than either
+measured case.
 
-The original five-percent GPU idle check timed out after warmup. These
-runs sampled the utilization counter at one-second intervals for three
-seconds before each request batch and retained those readings. The last
-sample before every batch was 0%. At one client, the oMLX 508-token
-first-text measurements ranged from 2.12 to 2.45 s. GoAI and llama.cpp
-matched generated text on 8/20 paired requests; GoAI and oMLX matched
-on 0/20. Token counts and input hashes matched on all 60 measured
-responses.
+The original five-percent GPU idle check timed out after warmup. The
+published runner sampled the utilization counter at one-second intervals
+for three seconds before each batch and retained those readings. Across
+the 60 measured responses, input hashes, token counts and cold-cache
+checks all matched. GoAI and llama.cpp produced the same complete text
+on 8/20 paired requests, and GoAI and oMLX matched on 0/20.
+Use fixed-history logits to investigate output differences before
+attributing them to a kernel.
 
 ## Test an oMLX kernel choice inside GoAI
 
