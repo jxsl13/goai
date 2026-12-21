@@ -2371,8 +2371,14 @@ This policy applies to complete wide tiles through 65,536 visible keys.
 The smaller and one-row-short tails above 32,768 use the largest complete
 tile that fits followed by ordinary batching. An unrestricted 2,047-row
 experiment at a 49,152-token prefix produced non-finite logits once.
-The saved prefix contained no non-finite binary16 values. Long fast-mode
-decoders using the new schedule have a separate on-disk cache namespace.
+The saved prefix contained no non-finite binary16 values. Five isolated
+replays at that depth remained finite. In a separate diagnostic at 16,384
+cached tokens, filling the private half-precision matrix-product destination
+with NaNs before each ragged projection produced non-finite logits at 2,047
+rows. Rounding the private operands to 2,048 rows recovered finite outputs
+in that diagnostic. The original long-context failure remains unattributed.
+Long fast-mode decoders using the new schedule have a separate on-disk
+cache namespace.
 
 Across 27 append histories the bounded policy passed all 135 parent
 vocabulary comparisons (cosine ≥ 0.995 and softmax total variation ≤ 0.10)
@@ -2383,6 +2389,75 @@ the first sweep through 49,152 cached tokens and 65/75 in the held-out
 sweep. The changed policy recovered the three peer checks lost by the
 unrestricted trial. A 2,048-token append to 63,488 cached tokens took
 16.77 s against 28.92 s on the parent.
+
+For a separate F16 reference through 65,536 tokens, run the split-projection
+graph in llama.cpp b13435. The conversion reproduced all 56,623,104
+dequantized key/value projection coefficients bit for bit against the
+original GoAI loader. On the same short inputs, the two llama.cpp layouts
+passed all 30 vocabulary checks and agreed on all 30 greedy choices.
+The compact peer reserved 1,966.78 MiB of KV at 66,304 context. At cached
+depths of 63,488 through 65,536, the parent passed 31/40 distribution
+checks against this peer and wide prefill passed 33/40. Both matched 34/40
+greedy choices. Two newly passing rows reach the same token history by
+different chunk boundaries. Across all 210 rows the parent passed 190
+distribution checks and wide prefill passed 192. Both matched the peer’s
+greedy choice on the same 202 rows. On one held-out row the cosine moved
+from 0.99510 to 0.99433, crossing the 0.995 threshold. Its total variation
+remained below 0.000001 and the greedy choice matched in all three runs.
+
+To measure first text, start a fresh server for each run, warm it with 96
+tokens, then stream eight greedy tokens per request. Use one slot, 41,472
+context, a 2,048-token batch and microbatch, and zero cache hits. Run wide
+prefill, parent, llama.cpp, then reverse the order. The 40,960-token prompt
+repeats the 6,144-token input. The trained-cache checks above use separate
+code and prose histories. Times are median seconds with the two-run range.
+
+| Prompt tokens | Parent | Wide prefill | llama.cpp b13435 F16 |
+| ---: | ---: | ---: | ---: |
+| 64 | 0.213 (0.190–0.236) | 0.187 (0.186–0.189) | 0.172 (0.170–0.173) |
+| 512 | 0.652 (0.651–0.653) | 0.655 (0.650–0.660) | 0.618 (0.618–0.619) |
+| 2,048 | 2.826 (2.826–2.827) | 2.825 (2.825–2.826) | 2.405 (2.401–2.408) |
+| 6,144 | 8.245 (8.227–8.262) | 8.258 (8.221–8.294) | 8.465 (8.432–8.498) |
+| 40,960 | 159.74 (159.59–159.89) | 135.92 (135.91–135.92) | 129.95 (129.95–129.96) |
+
+At 40,960 tokens, wide prefill removed 23.82 s (14.9%) from the parent's
+time to first text. The released llama.cpp graph reached first text
+5.96 s earlier than wide prefill. All three servers returned the same
+eight-token text for each of the five prompt lengths.
+
+Through the public scheduler, restore the same 32,768 trained tokens into
+each decoder, then extend the input to 65,537 tokens. Time through the
+first sampler callback, excluding initial cache restoration. The parent
+took 364.05 s and wide prefill took 214.05 s. Each build's five complete
+vocabulary rows matched its corresponding replay byte for byte. Repeating
+the request reused 65,536 tokens. During 128 tokens of free greedy
+generation the builds differed at the fifth output and agreed again on the
+other 127 positions. The compact reference chose the parent's fifth token.
+With the preceding tokens fixed, the parent assigned 40.33% to “ not” and
+40.23% to “ got”. Wide prefill assigned 40.07% and 40.46%. Full-vocabulary
+total variation on that row was 0.00495.
+
+Teacher-forcing all 128 parent-generated tokens gave 126/128 distribution
+matches to the parent. The two cosine misses had total variation below
+0.000013 and unchanged greedy choices. On the 128 original source targets
+all 128 distributions passed and 127 greedy choices matched. Mean source
+negative log likelihood was 3.110 nats per token on the parent and 3.118
+on wide prefill.
+
+With a 1,024-row scheduler limit and a separately grown prefix, the two
+builds reused 33,797 tokens of a 40,961-token request. Time to first sample
+fell from 64.52 s to 46.71 s. The ten vocabulary rows from the seed and
+extension passed the parent distribution and greedy checks. The original
+llama.cpp layout passed 9/10 distribution checks for each build. The
+compact peer passed 9/10 for the parent and 10/10 for wide prefill.
+
+An 8,704-token request restored 8,192 disk-cached tokens from the parent
+in a short context. A long-context decoder using the new schedule missed
+the parent's namespace, then restored 34,816 of 36,864 inputs from its own
+pages. The restored vocabulary row matched the fresh row byte for byte
+in both cases. The default-mode architecture replay on eleven checkpoints
+reproduced the previous per-model metrics across all 785 tested positions
+(nine Metal runs and two CPU runs).
 
 ```sh
 export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
