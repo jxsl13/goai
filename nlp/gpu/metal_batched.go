@@ -94,12 +94,13 @@ func (b *batchedMetalDecoder) mlaTile(remaining, pos int) int {
 	return mlaPromptTile(remaining, b.mlaPrefillRows, pos, maxKeys)
 }
 
-// A sampled prefill must reach its final row in one physical pass.
-func (b *batchedMetalDecoder) completeMLATile(rows, pos int) bool {
+// Include the sampling token when it completes a wide tile and holding it
+// back would split the preceding queries across multiple GPU passes.
+func (b *batchedMetalDecoder) sampleMLATile(rows, pos int) bool {
 	if rows > b.mlaPrefillRows || (rows != 1024 && rows != 2048) {
 		return false
 	}
-	return b.mlaTile(rows, pos) == rows
+	return b.mlaTile(rows, pos) == rows && b.mlaTile(rows-1, pos) < rows-1
 }
 
 var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
@@ -567,7 +568,7 @@ func (d *Decoder) shortRoutedSampleRows() int {
 // Crossing a token tile boundary for just the sampling row can cost
 // as much as a separate decode. A draft can reuse the combined pass.
 func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
-	if !drafting && b.completeMLATile(rows, pos) {
+	if !drafting && b.sampleMLATile(rows, pos) {
 		return true
 	}
 	// The last prompt row can use the same routed weights as its neighbors.
@@ -618,7 +619,7 @@ const (
 // Recurrent prompts need the paged scan and must fit its scratch space.
 func (b *batchedMetalDecoder) canPrefillScores(rows, pos int) bool {
 	if rows > metalBatchTile {
-		return b.completeMLATile(rows, pos)
+		return b.sampleMLATile(rows, pos)
 	}
 	if rows < 2 {
 		return false
