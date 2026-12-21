@@ -111,7 +111,7 @@ func checkReconstructedPrefill(t *testing.T, halfKV bool) {
 	const heads, keyDim, valueDim = 16, 192, 128
 	const scale = 1.0 / 24
 	for _, shape := range [][2]int{{31, 512}, {32, 255}, {32, 256}, {64, 256}, {65, 259}, {129, 1024},
-		{1, 1024}, {1, 1025}, {2, 2050}, {7, 24583}, {7, 2055}, {8, 1031}, {8, 1032}, {31, 6175}, {32, 6176}, {33, 6177}, {48, 1071}, {48, 1072}, {63, 6207}, {64, 6208}} {
+		{320, 4096}, {321, 4095}, {321, 4096}, {511, 6143}, {1, 1024}, {1, 1025}, {2, 2050}, {1, 4096}, {1, 4097}, {2, 4098}, {7, 24583}, {7, 2055}, {8, 1031}, {8, 1032}, {31, 6175}, {32, 6176}, {33, 6177}, {48, 1071}, {48, 1072}, {63, 6207}, {64, 6208}} {
 		rows, keys := shape[0], shape[1]
 		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {
 			q := profileBuffer(t, bench.RandF32(tensor.Shape{rows, heads * keyDim}, 7).Storage().F32())
@@ -152,7 +152,9 @@ func checkReconstructedPrefill(t *testing.T, halfKV bool) {
 						t.Fatal(err)
 					}
 					want := "mha.rect"
-					if halfKV && rows <= 8 && keys-rows >= 1024 {
+					if halfKV && rows > 320 && rows <= 512 && keys >= 4096 {
+						want = "mha.rect.prefill.f16"
+					} else if halfKV && rows <= 8 && keys-rows >= 4096 {
 						want = "mha.rect.short"
 					} else if rows >= 8 && rows <= 32 && keys-rows >= 1024 {
 						want = "mha.rect.flash_mm.split"

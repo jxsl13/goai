@@ -8092,7 +8092,7 @@ static BOOL encode_m2_short_rect(void *rec, void *q, void *k, void *v, void *out
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 128 || merge.threadExecutionWidth != 32) return NO;
 
     NSUInteger bytesPerPart = (NSUInteger)sq * heads * (128 + 2) * sizeof(float);
-    NSUInteger keysPerPart = sk <= 4096 ? 64 : 256;
+    const NSUInteger keysPerPart = 256;
     NSUInteger parts = MIN(m2FlashPartialsLimit / bytesPerPart, ((NSUInteger)sk + keysPerPart - 1) / keysPerPart);
     if (parts < 2) return NO;
     id<MTLBuffer> partials = recorder_prefill_scratch(rec, M2FlashPartials, parts * bytesPerPart);
@@ -8122,7 +8122,12 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     // The reconstructed DeepSeek cache stores 192 key and 128 value features per head.
     bool rectangular = dk == 192 && dv == 128;
     if (dk != dv && !rectangular) return NO;
-    int config = rectangular ? 5 : dk == 72 ? 4 : compact_kv_config(dk);
+    // A long reconstructed F16 chunk can keep a 32-query tile busy while
+    // staging each key and value in its stored precision.
+    bool halfRectTile = rectangular && gDeviceIsM2Pro && halfKV && !paged && !quantizedValues &&
+                        !cachedGroup && !radius && causal && heads == 16 && kvHeads == 16 &&
+                        sq > 320 && sq <= 512 && sk >= 4096;
+    int config = halfRectTile ? 6 : rectangular ? 5 : dk == 72 ? 4 : compact_kv_config(dk);
     bool cachedRect = rectangular && gDeviceIsM2Pro && sk - sq >= 1024;
     bool shortRect = cachedRect && sq >= 8 && sq <= 32;
     int minRows = shortRect ? 8 : (paged ? 16 : 32);
@@ -8133,7 +8138,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
                         heads == 3 && sq > 320 && sq <= 576;
     // A single 64-row query tile shares each key/value load across all
     // 33–63 queries. Two 32-row tiles would read the retained prefix twice.
-    bool large = (sq >= 64 || (cachedRect && sq > 32)) && !splitEncoder;
+    bool large = (sq >= 64 || (cachedRect && sq > 32)) && !splitEncoder && !halfRectTile;
     unsigned tile = large ? 64 : 32;
     unsigned keyTile = dk == 64 && !ordered ? tile : 32;
     if (dk == 256) keyTile = 16;
@@ -8172,8 +8177,8 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     bool banded = radius > 0;
     unsigned cacheKind = banded ? 4 : paged ? (q8KV ? 5 : 3) : (q8KV ? 2 : (unsigned)halfKV);
     unsigned groupConfig = cachedGroup ? 1 + __builtin_ctz(cachedGroup) : 0;
-    static dispatch_once_t init[2][2][2][6][6][4];
-    static id<MTLComputePipelineState> pipelines[2][2][2][6][6][4];
+    static dispatch_once_t init[2][2][2][6][7][4];
+    static id<MTLComputePipelineState> pipelines[2][2][2][6][7][4];
     dispatch_once(&init[large][aligned][ordered][cacheKind][config][groupConfig], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
@@ -8185,13 +8190,15 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         [constants setConstantValue:&q8KV type:MTLDataTypeBool atIndex:13];
         [constants setConstantValue:&cachedGroup type:MTLDataTypeUShort atIndex:18];
         [constants setConstantValue:&banded type:MTLDataTypeBool atIndex:22];
-        NSString *name = paged ? @"m2_flash_paged_attention" : @"m2_flash_attention";
+        NSString *name = halfRectTile ? @"m2_flash_rect_f16_prefill" :
+                         paged ? @"m2_flash_paged_attention" : @"m2_flash_attention";
         id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:name
                                                        constantValues:constants error:NULL];
         if (fn) pipelines[large][aligned][ordered][cacheKind][config][groupConfig] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered][cacheKind][config][groupConfig];
-    NSUInteger scratch = dk * (cachedGroup ? keyTile * sizeof(uint16_t) : (keyTile + 4) * sizeof(float));
+    NSUInteger stride = cachedGroup ? keyTile : keyTile + 4;
+    NSUInteger scratch = dk * stride * (cachedGroup || halfRectTile ? sizeof(uint16_t) : sizeof(float));
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < tile * 4 ||
         scratch > gDevice.maxThreadgroupMemoryLength) return NO;
     id<MTLBuffer> dst = (__bridge id<MTLBuffer>)oh, tmp = dst;
@@ -8211,6 +8218,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     NSString *label = paged ? (q8KV ? @"mha.paged.q8.flash_mm" : @"mha.paged.f16.flash_mm") : cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
         (rectangular ? @"mha.rect.flash_mm" : dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
     if (rectangular && parts > 1) label = @"mha.rect.flash_mm.split";
+    if (halfRectTile) label = @"mha.rect.prefill.f16";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:qOffset atIndex:0];
@@ -12967,12 +12975,13 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
 int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void *workspace,
     int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int fastCached, int barrierBefore) {
     // Short fresh prompts save little on matrix units and can pay a first-use pipeline cost.
+    bool shortF16 = halfKV && sq <= 8 && sk - sq >= 4096;
     if (gDeviceIsM2Pro && gFlashMMEnabled && !symmetric && causal && !window &&
         dqk == 192 && dv == 128 && heads == 16 && kvHeads == 16 && valueStride == kvHeads * dv && sk >= 256 &&
-        (sq >= 32 || ((sq >= 8 || halfKV) && sk - sq >= 1024))) {
+        (sq >= 32 || (sq >= 8 && sk - sq >= 1024) || shortF16)) {
         if (barrierBefore) recorder_memory_barrier(rec);
         barrierBefore = 0;
-        if (halfKV && sq <= 8 && encode_m2_short_rect(rec, q, k, v, out, sq, sk, heads, scale)) return 0;
+        if (shortF16 && encode_m2_short_rect(rec, q, k, v, out, sq, sk, heads, scale)) return 0;
         if (encode_m2_flash_mm_variant(rec, q, k, v, out, sq, sk, heads, kvHeads, causal,
             scale, false, halfKV, dqk, dv, 0, 0, 0, 0, 0, heads*dqk, NULL, 0)) return 0;
     }

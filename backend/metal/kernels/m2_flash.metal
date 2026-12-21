@@ -307,6 +307,15 @@ kernel void m2_flash_paged_attention(device const float *q [[buffer(0)]], device
     flash_attention<true>(q,nullptr,nullptr,out,s,shared,group,tid,sg,lane,slabs,table);
 }
 
+// Four SIMD groups stage the reconstructed F16 cache and accumulate in F32.
+kernel void m2_flash_rect_f16_prefill(device const float *q [[buffer(0)]], device const uchar *k [[buffer(1)]],
+                                      device const uchar *v [[buffer(2)]], device float *out [[buffer(3)]],
+                                      constant FlashShape &s [[buffer(4)]], threadgroup half *shared [[threadgroup(0)]],
+                                      uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                                      ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    flash_tile<half, 192, 32, 32, false, false, 128>(q, k, v, out, s, shared, group, tid, sg, lane, nullptr, nullptr);
+}
+
 // Attend to one key partition for up to eight reconstructed DeepSeek queries.
 // Each SIMD group owns a partition. The transposed key fragment and the
 // 128-wide value product stay in registers until the partial result is ready.
