@@ -440,7 +440,7 @@ int mtl_recorder_prepare_mla_latents(void *rec, void *q, void *compressed, void 
 int mtl_recorder_project_mla_latents(void *rec, void *latent, void *weights, void *out,
     int rows, int heads, int rank, int width, int barrierBefore);
 int mtl_recorder_prepare_mla_cache(void *rec, void *q, void *compressed, void *kv, void *inv, void *kCache, void *vCache,
-    int rows, int heads, int nope, int rope, int value, int rank, int pos, float posDiv, int barrierBefore);
+    int rows, int heads, int nope, int rope, int value, int rank, int pos, float posDiv, int halfCache, int barrierBefore);
 int mtl_recorder_rope(void* rec, void* qh, void* invh, void* oh,
                       int seq, int width, int heads, int hd, int half, int posOffset, float posDiv,
                       int elemOff, int barrierBefore);

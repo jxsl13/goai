@@ -2065,3 +2065,93 @@ GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalFloatLatentAppend$/prefix32761/rows8$' -benchtime=2x
 ```
+
+## Reconstructed binary16 cache for DeepSeek-V2
+
+Select the reconstructed binary16 layout with
+`gpu.NewMetalFromGGUF(raw, limit, gpu.WithFullF16MetalGGUFKV())`.
+The decoder reconstructs K/V once as it appends each token. It rounds
+the assembled per-head keys and values to F16 on write, after rotating
+the shared key tail. Query projections and attention accumulators use F32.
+The working-set check charges two bytes for each reconstructed component.
+For DeepSeek-V2-Lite that is 276,480 KV bytes per token across 27 layers.
+The default compact cache uses 31,104 bytes per token.
+
+Measure prefill and subsequent decode on the same loaded decoder. On
+the 19-core M2 Pro, use Go 1.27.5, DeepSeek-V2-Lite-Chat Q4_K_M and a
+25,088-token context. Warm with 96 inputs and four decode steps. For
+each request, hold back the final prompt token, prefill in chunks of at
+most 512, and read the complete final vocabulary row of each chunk.
+Then feed the held token and seven fixed IDs, reading the vocabulary
+after each step. The 24,576-token input repeats the 6,144-token report
+four times. The two established GoAI layouts give medians from two
+processes. The new F16 row is one final-build process. The llama.cpp
+b13435 reference ran once with full Metal offload, F16 KV,
+FlashAttention and the same physical inputs. Allocation is the Metal
+device count after the continuations.
+
+| Layout | Prefill, s | Continuation, ms/token | Allocated GiB |
+| --- | ---: | ---: | ---: |
+| GoAI compact F16 | 102.56 | 25.41 | 12.18 |
+| GoAI reconstructed F32 | 68.27 | 157.91 | 24.26 |
+| GoAI reconstructed F16 | 61.81 | 52.24 | 17.80 |
+| llama.cpp reconstructed F16 | 58.43 | 49.28 | — |
+
+The storage and kernel changes have separate effects. With the new F16
+cache, the original 64-row prefill tile and scalar rectangular attention
+for short appends, the 24,576-token prefill took 66.90 s and the following
+steps took a median 141.11 ms. For one through eight queries after at least 4,096 cached
+tokens, one SIMD group now computes an eight-query by eight-key tile
+in registers and writes its value partial, peak and mass. A second
+dispatch merges partitions. Each partition targets 256 keys. The existing limit on
+partial storage still applies.
+
+At one query and 24,576 keys, a synchronized F16 attention call took
+5.09 ms with rectangular attention and 1.66 ms with the register
+kernel. At seven queries and 24,583 keys it took 13.29 and 1.78 ms.
+Sweep query count, visible keys, cache dtype and keys per partition
+independently. Compare a staged matrix tile, vector loads with several
+lanes per key, and precomputing the scalar scores. Record the full
+attention call including the merge. For one query the lane-based
+alternative took 1.58 ms, but it reread K/V per query and took over
+4 ms at seven. The register kernel reuses each load across the queries.
+[llama.cpp Metal tuning methodology](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/tuning/README.md)
+
+An initial trial started partitioning at 1,024 cached tokens. On a
+two-token source-code append at that boundary, its prompt distribution
+differed from the scalar F16 reduction by 0.1240 total variation and a
+later greedy choice differed. The trial was closer to llama.cpp at both
+positions. Keep the existing reduction at this depth, where the complete
+two-token append saved about 5 ms. Test the final 4,096-token cutoff with
+two suffixes and widths 1, 2, 7 and 8 at 11 prefix depths, including one
+token either side of the cutoff. All 440 prompt-end and teacher-forced
+vocabulary rows met both distribution gates against scalar F16 and had
+the same top token. The worst total variation was 0.00217.
+
+For larger prompts, test the query tile height independently of the
+precision used inside threadgroup memory. At 512 queries and 24,576 keys,
+the 64-row tile took 60.84 ms with F32 staging and 60.90 ms with F16.
+The 32-row tile took 82.84 ms with F32 staging and 52.79 ms with F16.
+All four produced identical output bits with a 32-key tile. At 128
+queries and the same key count, switching to the smaller F16 tile
+increased time from 15.80 to 21.37 ms. Select the 32-row F16 tile for
+321–512 queries and at least 4,096 visible keys on the M2 Pro. This
+uses 13.5 KiB of threadgroup storage for the 192-feature key tile. A separate scalar float64 oracle checked all
+128 value channels at three query/head rows for eight shapes. The
+largest absolute error was 2.84 × 10⁻⁷.
+
+Across seven report and source-code histories, check the last prefill
+vector and eight teacher-forced continuation vectors. All 63 F16
+vectors met cosine ≥ 0.995 and softmax total variation ≤ 0.10 against
+compact GoAI. Against llama.cpp, 62 passed both distribution gates
+and 61 had the same greedy choice. The original short reduction on
+the same reconstructed F16 bytes had the same threshold and greedy
+misses. Against that reduction the register path matched all 63
+greedy choices. Both established GoAI layouts reproduced their parent
+vectors byte for byte.
+
+```sh
+GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalReconstructedF16Append$/prefix24576/rows(1|7|8)$' -benchtime=2x
+```

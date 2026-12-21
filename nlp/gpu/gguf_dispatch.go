@@ -14,6 +14,7 @@ type ggufDecoder func(*gguf.RawFileHandle, int) (*Decoder, error)
 type metalGGUFDecoder struct {
 	defaultCache     ggufDecoder
 	fullCache        ggufDecoder
+	fullF16Cache     ggufDecoder
 	floatLatentCache ggufDecoder
 }
 
@@ -28,6 +29,14 @@ type metalGGUFConfig struct {
 func WithFullMetalGGUFKV() MetalGGUFOption {
 	return func(c *metalGGUFConfig) {
 		c.selectCache = func(d metalGGUFDecoder) ggufDecoder { return d.fullCache }
+	}
+}
+
+// WithFullF16MetalGGUFKV selects DeepSeek-V2's reconstructed binary16 KV cache.
+// It stores one key and value per head at half the size of the full float32 cache.
+func WithFullF16MetalGGUFKV() MetalGGUFOption {
+	return func(c *metalGGUFConfig) {
+		c.selectCache = func(d metalGGUFDecoder) ggufDecoder { return d.fullF16Cache }
 	}
 }
 
@@ -82,8 +91,11 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 		"qwen35moe":      qwen,
 		"inkling2_loop":  {defaultCache: newInkling2Metal},
 		"deepseek2": {
-			defaultCache:     NewQuantDeepSeekV2F16LatentMetalFromGGUF,
-			fullCache:        NewQuantDeepSeekV2MetalFromGGUF,
+			defaultCache: NewQuantDeepSeekV2F16LatentMetalFromGGUF,
+			fullCache:    NewQuantDeepSeekV2MetalFromGGUF,
+			fullF16Cache: func(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
+				return newQuantDeepSeekV2MetalFromGGUF(raw, limit, false, kvF16, 1, metalBatchConfig{})
+			},
 			floatLatentCache: NewQuantDeepSeekV2LatentMetalFromGGUF,
 		},
 	}

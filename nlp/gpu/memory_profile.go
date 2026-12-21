@@ -139,7 +139,7 @@ func profileMetalGGUF(raw *gguf.RawFileHandle, adapters []metalLoRAAdapter) (Mod
 			return ModelMemory{}, err
 		}
 		defer model.Close()
-		return deepSeekMetalMemoryProfile(raw, model, true)
+		return deepSeekMetalMemoryProfile(raw, model, true, kvF16)
 	case "gemma3":
 		model, c, err := loadGemma3MetalWeights(raw)
 		if err != nil {

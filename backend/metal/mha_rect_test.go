@@ -98,15 +98,25 @@ func TestMetalReconstructedCausalPrefill(t *testing.T) {
 		t.Skip("requires the M2 Pro rectangular prefill specialization")
 	}
 	t.Cleanup(func() { metal.SetFlashMM(true) })
+	t.Run("F32", func(t *testing.T) { checkReconstructedPrefill(t, false) })
+	t.Run("F16", func(t *testing.T) { checkReconstructedPrefill(t, true) })
+}
+
+func checkReconstructedPrefill(t *testing.T, halfKV bool) {
+	t.Helper()
+	cacheBuffer := profileBuffer
+	if halfKV {
+		cacheBuffer = latentHalfCache
+	}
 	const heads, keyDim, valueDim = 16, 192, 128
 	const scale = 1.0 / 24
 	for _, shape := range [][2]int{{31, 512}, {32, 255}, {32, 256}, {64, 256}, {65, 259}, {129, 1024},
-		{7, 2055}, {8, 1031}, {8, 1032}, {31, 6175}, {32, 6176}, {33, 6177}, {48, 1071}, {48, 1072}, {63, 6207}, {64, 6208}} {
+		{320, 4096}, {321, 4095}, {321, 4096}, {511, 6143}, {1, 1024}, {1, 1025}, {2, 2050}, {1, 4096}, {1, 4097}, {2, 4098}, {7, 24583}, {7, 2055}, {8, 1031}, {8, 1032}, {31, 6175}, {32, 6176}, {33, 6177}, {48, 1071}, {48, 1072}, {63, 6207}, {64, 6208}} {
 		rows, keys := shape[0], shape[1]
 		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {
 			q := profileBuffer(t, bench.RandF32(tensor.Shape{rows, heads * keyDim}, 7).Storage().F32())
-			k := profileBuffer(t, bench.RandF32(tensor.Shape{keys, heads * keyDim}, 13).Storage().F32())
-			v := profileBuffer(t, bench.RandF32(tensor.Shape{keys, heads * valueDim}, 29).Storage().F32())
+			k := cacheBuffer(t, bench.RandF32(tensor.Shape{keys, heads * keyDim}, 13).Storage().F32())
+			v := cacheBuffer(t, bench.RandF32(tensor.Shape{keys, heads * valueDim}, 29).Storage().F32())
 			const guard = -1234567
 			want := make([]float32, rows*heads*valueDim+1)
 			want[len(want)-1] = guard
@@ -142,10 +152,17 @@ func TestMetalReconstructedCausalPrefill(t *testing.T) {
 						t.Fatal(err)
 					}
 					want := "mha.rect"
-					if rows >= 8 && rows <= 32 && keys-rows >= 1024 {
+					if halfKV && rows > 320 && rows <= 512 && keys >= 4096 {
+						want = "mha.rect.prefill.f16"
+					} else if halfKV && rows <= 8 && keys-rows >= 4096 {
+						want = "mha.rect.short"
+					} else if rows >= 8 && rows <= 32 && keys-rows >= 1024 {
 						want = "mha.rect.flash_mm.split"
 					} else if rows >= 32 && keys >= 256 {
 						want = "mha.rect.flash_mm"
+						if halfKV {
+							want = "mha.f16kv.flash_mm"
+						}
 					}
 					if !slices.ContainsFunc(trace.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == want }) {
 						t.Fatalf("rows %d keys %d: want %s, got %v", rows, keys, want, trace.Events)

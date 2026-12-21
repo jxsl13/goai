@@ -309,6 +309,14 @@ the retained state and record which intermediate actually shrinks. Replay
 the same histories against the compact parent and an independent runtime.
 [DeepSeek reconstruction work and storage](perf-notes-mla.md#reconstruction-work-and-storage-at-24576-tokens)
 
+When changing a cache representation, time the first continuation as well
+as prompt ingestion. Hold the stored bytes fixed to compare the original
+short-query reduction with each replacement. Then repeat against an
+independent model runtime on the same token IDs. Report per-token KV
+storage and observed device allocation separately: weights and scratch
+can dominate the total even when the new cache halves its bytes.
+[Reconstructed binary16 DeepSeek measurements](perf-notes-mla.md#reconstructed-binary16-cache-for-deepseek-v2)
+
 ### Trace a batched Metal step
 
 Use `gpu.ProfileMetalBatchStep` for one GPU-resident batch. It advances

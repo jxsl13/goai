@@ -12,6 +12,15 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 )
 
+func TestDeepSeekMetalCacheOptionsRejectOtherFamilies(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "llama"}}}
+	for _, option := range []MetalGGUFOption{WithFullMetalGGUFKV(), WithFullF16MetalGGUFKV(), WithFloatLatentMetalGGUFKV()} {
+		if _, err := NewMetalFromGGUF(raw, 16, option); err == nil || !strings.Contains(err.Error(), "KV cache option") {
+			t.Fatalf("unexpected cache selection result: %v", err)
+		}
+	}
+}
+
 func TestGGUFDispatchUnknownArchitecture(t *testing.T) {
 	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "unrecognized"}}}
 	for _, tc := range []struct {

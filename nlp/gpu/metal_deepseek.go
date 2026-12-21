@@ -51,7 +51,7 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 	if err != nil {
 		return nil, err
 	}
-	memory, err := deepSeekMetalMemoryProfile(raw, model, compact)
+	memory, err := deepSeekMetalMemoryProfile(raw, model, compact, storage)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 				return layout.newBuffer(dev, layout.seed*metalKVPageTokens*(n/ctx))
 			}
 			if n < 1 || n > math.MaxInt32/slots {
-				return nil, fmt.Errorf("nlp/gpu: DeepSeek latent cache exceeds Metal buffer limits")
+				return nil, fmt.Errorf("nlp/gpu: DeepSeek KV cache exceeds Metal buffer limits")
 			}
 			return dev.NewDecodeF16KVBuffer(slots * n)
 		}
@@ -313,7 +313,7 @@ func packedDeepSeekLatentWeights(cfg nlp.DeepSeekV2Config, b *nlp.QuantDeepSeekV
 	return key, value, nil
 }
 
-func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSeekV2, compact bool) (ModelMemory, error) {
+func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSeekV2, compact bool, storage kvStorage) (ModelMemory, error) {
 	c := model.Config
 	m := newMemoryProfile(raw, len(model.Blocks))
 	m.wideMLAPrefill = compact && c.Heads == 16 && c.KVLoraRank == 512 && c.QKRope == 64
@@ -329,11 +329,8 @@ func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSee
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: DeepSeek-V2 KV memory exceeds addressable size")
 	}
 	cacheValues *= int64(len(model.Blocks))
-	m.KVPerToken = map[kvStorage]int64{kvF32: 4 * cacheValues}
-	m.f32KV = !compact
-	if compact {
-		m.KVPerToken[kvF16] = 2 * cacheValues
-	}
+	m.KVPerToken = map[kvStorage]int64{kvF32: 4 * cacheValues, kvF16: 2 * cacheValues}
+	m.f32KV = storage == kvF32
 	hidden, shared, experts := max(c.FFN, c.MoEHidden), 0, 0
 	for i, layer := range model.Blocks {
 		if compact || layer.WkvB == nil {

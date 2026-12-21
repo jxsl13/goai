@@ -5606,8 +5606,12 @@ func (r *Recorder) prepareMLACache(q, compressed, kv, inv, kCache, vCache *Devic
 	rows, heads, nope, rope, value, rank, pos int, posDiv float32,
 ) error {
 	buffers := [...]*DeviceBuffer{q, compressed, kv, inv, kCache, vCache}
-	if err := r.checkMLABuffers(buffers[:]); err != nil {
+	if err := r.checkMLABuffers(buffers[:4]); err != nil {
 		return err
+	}
+	if kCache == nil || kCache.handle == nil || vCache == nil || vCache.handle == nil ||
+		kCache.bytes != vCache.bytes || (kCache.bytes != 4 && kCache.bytes != 2) {
+		return fmt.Errorf("metal: MLA requires matching f32 or f16 cache storage")
 	}
 	if rows < 1 || heads < 1 || nope < 1 || rope < 2 || rope%2 != 0 || value < 1 || rank < 1 ||
 		pos < 0 || pos > math.MaxInt32-rows || max(heads, nope, rope, value, rank) > math.MaxInt32 ||
@@ -5622,7 +5626,7 @@ func (r *Recorder) prepareMLACache(q, compressed, kv, inv, kCache, vCache *Devic
 
 	rc := C.mtl_recorder_prepare_mla_cache(r.handle, q.handle, compressed.handle, kv.handle, inv.handle,
 		kCache.handle, vCache.handle, C.int(rows), C.int(heads), C.int(nope), C.int(rope),
-		C.int(value), C.int(rank), C.int(pos), C.float(posDiv), r.takeBarrier())
+		C.int(value), C.int(rank), C.int(pos), C.float(posDiv), boolToCInt(kCache.bytes == 2), r.takeBarrier())
 	runtime.KeepAlive(buffers)
 	if rc != 0 {
 		return fmt.Errorf("metal: MLA cache preparation failed (%d)", int(rc))
