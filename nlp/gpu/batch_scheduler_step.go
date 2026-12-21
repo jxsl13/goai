@@ -619,7 +619,7 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int)
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
 	rows := r.promptLen - r.pos
-	if !ok || !d.predictPrompt(rows, r.drafts) {
+	if !ok || !d.predictPrompt(rows, r.pos, r.drafts) {
 		return false
 	}
 	if b.checkpointSpacing > 0 {

@@ -501,6 +501,16 @@ Compare complete output and response time in both cases.
     · [MLX-LM generation loop](https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/generate.py#L421-L432)
     · [DeepSeek physical prefill widths](perf-notes-mla.md#physical-prefill-width-on-m2-pro)
 
+12. Separate expert occupancy from the arithmetic used for each assignment.
+    Freeze the input rows, router choices and quantized bank. Compare a
+    completely indexed dispatch in original and expert order before assigning
+    busy experts to matrix products. Score held-out windows at fixed token
+    histories after the kernel test. For a scheduling change, measure a fresh
+    request, a live-prefix extension and an identical repeat separately.
+    Record the actual reused-token count. An extension and a fresh prompt can
+    have the same number of new rows and different recurrent state.
+    [Qwen short-prompt experiments](perf-notes-grouped-experts.md#first-text-latency-on-short-qwen-moe-prompts)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

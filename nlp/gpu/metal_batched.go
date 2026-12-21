@@ -24,6 +24,7 @@ type batchedMetalDecoder struct {
 	mu               sync.Mutex
 	cacheWeights     bool
 	shortPrefillTile int
+	routedSampleRows int
 	mlaPrefillRows   int
 	denseTile        int
 	model            *Decoder
@@ -182,6 +183,10 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		}
 		d.all = append(d.all, batch.latentWindow)
 	}
+	if config.usesPagedKV() && !config.q8KV && len(config.lora) == 0 && len(config.cpuExperts) == 0 {
+		batch.routedSampleRows = d.shortRoutedSampleRows()
+	}
+
 	// Only mapped projections with a backend tile policy opt in.
 	// Keep dense mixed-step alignment separate from short Qwen prompts.
 	if len(config.lora) == 0 && len(d.blocks) > 0 {
@@ -516,9 +521,32 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 	return err
 }
 
+// A prompt-level choice must fit every routed layer in the decoder.
+func (d *Decoder) shortRoutedSampleRows() int {
+	if d.qwen35 == nil || d.topK != 8 || len(d.blocks) == 0 {
+		return 0
+	}
+	rows := math.MaxInt
+	for i := range d.blocks {
+		bank, ok := d.blocks[i].moeBank.(interface{ ShortPromptSampleRows() int })
+		if !ok {
+			return 0
+		}
+		rows = min(rows, bank.ShortPromptSampleRows())
+		if rows == 0 {
+			return 0
+		}
+	}
+	return rows
+}
+
 // Crossing a token tile boundary for just the sampling row can cost
 // as much as a separate decode. A draft can reuse the combined pass.
-func (b *batchedMetalDecoder) predictPrompt(rows int, drafting bool) bool {
+func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
+	// The last prompt row can use the same routed weights as its neighbors.
+	if pos == 0 && !drafting && rows >= 2 && rows <= b.routedSampleRows {
+		return true
+	}
 	// Include the sample when it fits in the same direct matrix tile.
 	// At 128 rows narrow KV projections switch to expanded weights.
 	if b.denseTile > 0 && !b.cacheWeights && !drafting && rows < 2*b.denseTile && rows%8 != 1 {

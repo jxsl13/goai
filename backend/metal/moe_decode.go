@@ -35,6 +35,16 @@ type residentMoE struct {
 	gateType, downType   uint32
 }
 
+// ShortPromptSampleRows gives the short-prompt row budget for which
+// this expert bank benefits from including the sampling row in prefill.
+func (w *residentMoE) ShortPromptSampleRows() int {
+	if w.dim == 2048 && w.hidden == 512 && w.experts == 256 && w.gateType == uint32(gguf.Q4_K) &&
+		(w.downType == uint32(gguf.Q5_K) || w.downType == uint32(gguf.Q6_K)) && DeviceName() == "Apple M2 Pro" {
+		return 12
+	}
+	return 0
+}
+
 func (w *residentMoE) Close() error {
 	for _, handle := range w.owned {
 		C.mtl_devbuf_free(handle)

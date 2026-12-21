@@ -782,3 +782,47 @@ GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
   -bench '^BenchmarkMetalExpertPrefill$/DeepSeekV2Lite/(511_report_layer1|511_report_layer3)$' \
   -benchtime=8x -count=4
 ```
+
+## First-text latency on short Qwen MoE prompts
+
+On the 19-core M2 Pro, the Qwen3.6-35B-A3B UD-Q4_K_M scheduler at
+`87c7067ac` ordinarily held the final prompt token for a separate decode.
+For a fresh, standalone request with 2–12 input tokens, the paged F16
+decoder can score that row in the same pass as its neighbors. This reuses
+the existing prefill and sampling implementations. The policy checks all
+resident expert banks for the measured 2,048-wide, top-eight-of-256 layout
+with 512-wide experts, Q4_K gate/up and Q5_K or Q6_K down weights. A
+restored prefix keeps its existing sampling policy.
+
+Warm each physical width, disable prompt reuse and calibration, then time
+eight greedy output tokens from the streaming completion endpoint. Compare
+time to first text on report, source and multilingual inputs in two fresh
+processes per engine. With a 512-row scheduler budget, one slot and 8,192
+context, median latency for two tokens fell from 39.1 to 28.2 ms. At eight
+tokens it fell from 65.5 to 50.9 ms. These measurements used the existing
+fast cached attention option on both GoAI builds. llama.cpp b13435 with
+F16 KV took 43.3 and 100.1 ms respectively.
+
+The wider expert-kernel experiment had a different outcome. A 127-row
+prefill profile reported 228 ms in routed gate/up and 102 ms in paired
+down. On a captured block-one route fixture, selecting matrix products for
+experts with at least four assignments and indexed products for the rest
+cut the complete expert layer from 8.79 to 4.52 ms. At 128 request tokens
+the median of three shape-warmed HTTP requests fell from 510 to 339 ms.
+At 112 tokens one fixed-history continuation reached 0.63 softmax total
+variation against the parent. Additional 48–80 token windows also missed
+the cosine or variation gates. Production keeps the existing expert math.
+
+A separate single-layer trial packed each 8-by-8 weight fragment in the
+order its SIMD lanes consume it. With offline-style packing and FP32 scale
+metadata, the 128-row captured fixture took 3.87 ms versus 4.99 ms and
+reproduced every output bit. At 1,024 rows the fastest retained layout
+took 17.92 ms against 16.91 ms. The FP32-metadata layout retained 608 MiB
+for the three converted banks of this layer alongside the original weights.
+These timings exclude conversion. Both the retained bytes and physical
+row distribution matter when pricing a packed layout.
+
+```sh
+GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MoEShortFirstToken$' -benchtime=3x
+```

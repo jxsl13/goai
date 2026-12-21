@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"slices"
@@ -24,6 +25,48 @@ func BenchmarkQuantQwen35Metal(b *testing.B) {
 
 func BenchmarkQuantQwen35MetalQ8(b *testing.B) {
 	benchmarkQuantQwen35Metal(b, WithQwen35Q8KV())
+}
+
+// BenchmarkQwen35MoEShortFirstToken times an uncached scheduler request
+// through the first generated token, including recurrent-state updates.
+func BenchmarkQwen35MoEShortFirstToken(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const capacity = 1024
+	model, err := NewBatchedMetalFromGGUF(raw, 1, capacity, WithMetalKVPoolTokens(capacity))
+	if err != nil {
+		b.Fatal(err)
+	}
+	if model.(*batchedMetalDecoder).routedSampleRows == 0 {
+		model.Close()
+		b.Skip("requires the M2 Pro Qwen MoE short prefill path")
+	}
+	scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{PrefillBatch: 512, TokenBudget: 512, Speculative: SpeculativeOff})
+	if err != nil {
+		model.Close()
+		b.Fatal(err)
+	}
+	defer scheduler.Close()
+	for _, n := range []int{2, 4, 8, 12, 13, 16} {
+		b.Run(fmt.Sprintf("rows%d", n), func(b *testing.B) {
+			request := func() {
+				b.Helper()
+				s, err := scheduler.Submit(b.Context(), BatchRequest{Prompt: tokens[:n], MaxNew: 1})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err = s.Next(b.Context()); err != nil {
+					b.Fatal(err)
+				}
+				if _, err = s.Next(b.Context()); err != io.EOF || s.CachedPromptTokens() != 0 {
+					b.Fatalf("completion error %v, reused %d tokens", err, s.CachedPromptTokens())
+				}
+			}
+			request()
+			for b.Loop() {
+				request()
+			}
+		})
+	}
 }
 
 func openQwen35MetalBenchmark(b *testing.B) (*gguf.RawFileHandle, []int) {
