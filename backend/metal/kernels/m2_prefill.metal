@@ -1404,3 +1404,87 @@ kernel void qk_projection_two_rows(device const float2 *input [[buffer(0)]],
         out[s.outputs + col] = sum.y;
     }
 }
+
+// Write the compact cache once. The reconstructed products consume ordinary
+// per-head queries, with the rotary band in the last 64 columns.
+kernel void mla_stream_prepare(device const float *q [[buffer(0)]], device const float *compressed [[buffer(1)]],
+    device const float *latent [[buffer(2)]], device const float *inv [[buffer(3)]], device half *cache [[buffer(4)]],
+    device float *queries [[buffer(5)]], constant uint &pos [[buffer(6)]], constant float &posDiv [[buffer(7)]],
+    uint3 id [[thread_position_in_grid]]) {
+    uint col = id.x, head = id.y, row = id.z, position = pos + row;
+    ulong entry = ulong(position) * 576, index = (ulong(row) * 16 + head) * 192;
+    queries[index + col] = q[index + col];
+    if (head == 0) {
+        for (uint d = col; d < 512; d += 128) cache[entry + d] = half(latent[row * 512 + d]);
+    }
+    if (col < 32) {
+        float angle = (float(position) / posDiv) * inv[col];
+        float c = cos(angle), s = sin(angle);
+        float a = q[index + 128 + col], b = q[index + 160 + col];
+        queries[index + 128 + col] = a * c - b * s;
+        queries[index + 160 + col] = b * c + a * s;
+        if (head == 0) {
+            a = compressed[row * 576 + 512 + col];
+            b = compressed[row * 576 + 544 + col];
+            cache[entry + 512 + col] = half(a * c - b * s);
+            cache[entry + 544 + col] = half(b * c + a * s);
+        }
+    }
+}
+
+// Project the stored F16 latent using the existing absorbed-attention
+// weights. K weights are [head, column, rank], V weights [head, rank, column].
+kernel void mla_stream_project(device const half *cache [[buffer(0)]], device const float *wk [[buffer(1)]],
+    device const float *wv [[buffer(2)]], device half *keys [[buffer(3)]], device half *values [[buffer(4)]],
+    constant uint &rows [[buffer(5)]], uint3 group [[threadgroup_position_in_grid]],
+    ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    ushort2 xy = fragment_position(lane);
+    uint head = group.z, row = group.y * 32 + (sg / 2) * 16 + xy.x;
+    uint col = (group.x % 2) * 64 + (sg % 2) * 32 + xy.y;
+    bool key = group.x < 2;
+    simdgroup_float8x8 accum[2][4];
+    for (ushort r = 0; r < 2; r++)
+        for (ushort c = 0; c < 4; c++) accum[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    #pragma clang loop unroll_count(2)
+    for (uint d = 0; d < 512; d += 8) {
+        simdgroup_float8x8 a[2];
+        for (ushort r = 0; r < 2; r++) {
+            uint src = min(row + r * 8, rows - 1);
+            float2 pair = float2(*(device const half2 *)(cache + src * 576 + d + xy.y));
+            a[r].thread_elements()[0] = pair.x;
+            a[r].thread_elements()[1] = pair.y;
+        }
+        for (ushort c = 0; c < 4; c++) {
+            uint column = col + c * 8;
+            float2 pair;
+            if (key) {
+                uint i = (head * 128 + column) * 512 + d + xy.x;
+                pair = float2(wk[i], wk[i + 512]);
+            } else {
+                uint i = (head * 512 + d + xy.x) * 128 + column;
+                pair = *(device const float2 *)(wv + i);
+            }
+            simdgroup_float8x8 b;
+            b.thread_elements()[0] = pair.x;
+            b.thread_elements()[1] = pair.y;
+            for (ushort r = 0; r < 2; r++) simdgroup_multiply_accumulate(accum[r][c], a[r], b, accum[r][c]);
+        }
+    }
+    for (ushort r = 0; r < 2; r++) {
+        uint dst = row + r * 8;
+        if (dst >= rows) continue;
+        uint entry = dst * 16 + head;
+        for (ushort c = 0; c < 4; c++) {
+            uint column = col + c * 8;
+            half2 pair = half2(accum[r][c].thread_elements()[0], accum[r][c].thread_elements()[1]);
+            if (key) {
+                *(device half2 *)(keys + entry * 192 + column) = pair;
+                if (column < 64)
+                    *(device half2 *)(keys + entry * 192 + 128 + column) =
+                        *(device const half2 *)(cache + dst * 576 + 512 + column);
+            } else {
+                *(device half2 *)(values + entry * 128 + column) = pair;
+            }
+        }
+    }
+}

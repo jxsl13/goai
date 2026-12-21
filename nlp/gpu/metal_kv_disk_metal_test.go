@@ -84,6 +84,25 @@ func diskFiles(t *testing.T, dir string) []string {
 	return files
 }
 
+func TestMetalKVDiskStreamNamespace(t *testing.T) {
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 512, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 1024}
+	raw := mappedLlamaFixtureWith(t, cfg, nil)
+	key := func(fast, stream bool) metalKVHash {
+		d := Decoder{fastCachedAttention: fast, mlaStreamPrefill: stream}
+		hash, err := metalKVNamespace(raw, &d, metalBatchConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	if key(false, false) != key(false, true) {
+		t.Fatal("stream capability changed the default cache namespace")
+	}
+	if key(true, false) == key(true, true) {
+		t.Fatal("streamed and previous fast prefills share a disk cache namespace")
+	}
+}
+
 func TestMetalKVDiskAttentionMode(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires Metal tier-2 argument buffers")

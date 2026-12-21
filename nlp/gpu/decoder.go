@@ -432,6 +432,7 @@ type Decoder struct {
 	routedScale                                   float32 // DeepSeek-V2 routed-expert weight multiplier (routed_scaling_factor); 1 otherwise
 	mla                                           bool    // true ⇒ DeepSeek-V2 Multi-head Latent Attention (rectangular, low-rank latent KV, decoupled RoPE)
 	mlaCompact                                    bool    // cache one shared normalized latent and rotary key per token
+	mlaStreamPrefill                              bool    // backend supports tiled reconstruction of the compact F16 cache
 	mamba                                         bool    // true ⇒ Mamba selective-state-space blocks (no attention, no KV cache; linear-time recurrent decode)
 	dInner, mambaN, dConv, dtRank                 int     // Mamba block dims: inner width (e·d), SSM state size, conv kernel, Δ low-rank
 	mamba2                                        bool    // true ⇒ Mamba-2 SSD blocks (scalar-per-head decay, grouped B/C, fused in_proj, gated RMSNorm)
@@ -771,7 +772,9 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 // SetFastCachedAttention enables a different float32 softmax reduction for
 // multi-token appends to a binary16 KV cache on Apple M2. It can change
 // logits and generated text. On M2 Pro this also enables key-blocked prefill
-// for compact DeepSeek-V2-Lite caches beyond 32,768 visible keys. Set it before
+// beyond 32,768 visible keys for compact DeepSeek-V2-Lite caches. At 2,048 to
+// 32,768 visible keys it can reconstruct per-head K/V in tiles for large
+// appends, retaining the compact cache for subsequent decode. Set it before
 // starting a sequence. Recompute the prefix at position zero to replay a
 // sequence entirely under a different mode.
 // The default preserves the ordinary cached-attention reduction.
@@ -1284,6 +1287,15 @@ func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows int) 
 
 func (d *Decoder) recordLatentSpan(r recorder, mla mlaLatentRecorder, layer *block,
 	q, compressed, latent, cache buffer, pos, rows, pad int) error {
+	if d.fastCachedAttention && d.mlaStreamPrefill && rows > 320 && rows <= 512 && pos+rows >= 2048 && pos+rows <= 32768 {
+		if stream, ok := r.(mlaStreamRecorder); ok {
+			used, err := stream.StreamMLAPrefill(q, compressed, latent, layer.mlaKeyWeights, layer.mlaValueWeights,
+				d.mlaInv.b, cache, d.mlaLatentQ.b, d.mlaAttn.b, rows, pos, d.mlaPosDiv, d.mlaScale)
+			if used || err != nil {
+				return err
+			}
+		}
+	}
 	return firstErr(recordBarrier(r),
 		mla.PrepareMLALatents(q, compressed, latent, layer.mlaKeyWeights, d.mlaInv.b,
 			d.mlaLatentQ.b, cache, rows, d.h, d.qkNope, d.qkRope, d.kvLoRA, pos, d.mlaPosDiv),

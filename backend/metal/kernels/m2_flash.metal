@@ -100,12 +100,12 @@ inline simdgroup_float8x8 flash_value_tile(threadgroup half *values, ushort stri
 // head can share its staged tile. K is transposed for Q*K^T; V subsequently
 // reuses the storage. Wide F16 caches use contiguous 8x8 fragments so each
 // lane reads a half2 without padding. Products and softmax remain float32.
-template <typename Cache, ushort dim, ushort Rows, ushort Keys, bool Ordered, bool Paged, ushort valueDim = dim>
+template <typename Cache, ushort dim, ushort Rows, ushort Keys, bool Ordered, bool Paged, ushort valueDim = dim, bool Stream = false>
 inline void flash_tile(device const float *q, device const uchar *k,
                        device const uchar *v, device float *out,
                        constant FlashShape &s, threadgroup Cache *shared,
                        uint3 group, ushort tid, ushort sg, ushort lane,
-                       device const FlashKVSlab *slabs, device const uint *table) {
+                       device const FlashKVSlab *slabs, device const uint *table, uint firstKey = 0, uint totalKeys = 0, device float2 *state = nullptr) {
     constexpr ushort strideK = Keys + 4, strideV = valueDim + 4;
     constexpr ushort threads = Rows * 4;
     ushort2 xy = fragment_position(lane);
@@ -129,10 +129,17 @@ inline void flash_tile(device const float *q, device const uchar *k,
     #pragma clang loop unroll(full)
     for (ushort d = 0; d < valueDim / 8; d++) {
         accum[d] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+        if (Stream && firstKey && row < s.queries) {
+            ulong index = (ulong(row) * s.heads + head) * valueDim + d * 8 + xy.y;
+            float2 previous = *(device const float2 *)(out + index);
+            accum[d].thread_elements()[0] = previous.x;
+            accum[d].thread_elements()[1] = previous.y;
+        }
     }
 
-    uint prefix = s.keys - s.queries;
+    uint prefix = (Stream ? totalKeys : s.keys) - s.queries;
     uint visible = s.causal ? prefix + min(first + rowsPerHead, s.queries) : s.keys;
+    if (Stream) visible = min(s.keys, visible - min(visible, firstKey));
     uint blocks = (s.keys + Keys - 1) / Keys;
     uint begin = uint(ulong(blocks) * group.z / s.parts) * Keys;
     uint end = min(visible, uint(ulong(blocks) * (group.z + 1) / s.parts) * Keys);
@@ -142,6 +149,11 @@ inline void flash_tile(device const float *q, device const uchar *k,
         end = min(end, first + rowsPerHead + s.radius);
     }
     float peak = -INFINITY, sum = 0.f;
+    if (Stream && firstKey && row < s.queries) {
+        float2 previous = state[ulong(row) * s.heads + head];
+        peak = previous.x;
+        sum = previous.y;
+    }
     float scale = s.scale * (Ordered ? 1.f : 1.4426950408889634f); // log2(e)
     for (uint j0 = begin; j0 < end; j0 += Keys) {
         for (ushort e = tid; e < Keys * dim / 4; e += threads) {
@@ -188,7 +200,7 @@ inline void flash_tile(device const float *q, device const uchar *k,
         }
 
         bool edge = (bandedFlash && (j0 + s.radius < first + rowsPerHead - 1 || j0 + Keys > first + s.radius + 1)) ||
-                    (!alignedFlashTile && j0 + Keys > s.keys) || (s.causal && j0 + Keys > prefix + first + 1);
+                    (!alignedFlashTile && j0 + Keys > s.keys) || (s.causal && firstKey + j0 + Keys > prefix + first + 1);
         float next = peak;
         #pragma clang loop unroll(full)
         for (ushort b = 0; b < Keys / 8; b++) {
@@ -197,8 +209,8 @@ inline void flash_tile(device const float *q, device const uchar *k,
                 uint j = j0 + b * 8 + xy.y;
                 if (bandedFlash && abs(int(j) - int(row)) > s.radius) val.x = -INFINITY;
                 if (bandedFlash && abs(int(j + 1) - int(row)) > s.radius) val.y = -INFINITY;
-                if ((!alignedFlashTile && j >= s.keys) || (s.causal && j > prefix + row)) val.x = -INFINITY;
-                if ((!alignedFlashTile && j + 1 >= s.keys) || (s.causal && j + 1 > prefix + row)) val.y = -INFINITY;
+                if ((!alignedFlashTile && j >= s.keys) || (s.causal && firstKey + j > prefix + row)) val.x = -INFINITY;
+                if ((!alignedFlashTile && j + 1 >= s.keys) || (s.causal && firstKey + j + 1 > prefix + row)) val.y = -INFINITY;
             }
             scores[b].thread_elements()[0] = val.x;
             scores[b].thread_elements()[1] = val.y;
@@ -249,9 +261,10 @@ inline void flash_tile(device const float *q, device const uchar *k,
         #pragma clang loop unroll(full)
         for (ushort d = 0; d < valueDim / 8; d++) {
             float2 val = float2(accum[d].thread_elements()[0], accum[d].thread_elements()[1]);
-            if (s.parts == 1) val = sum > 0.f ? val / sum : float2(0);
+            if (s.parts == 1 && (!Stream || firstKey + s.keys == totalKeys)) val = sum > 0.f ? val / sum : float2(0);
             *(device float2 *)(out + index * valueDim + d * 8 + xy.y) = val;
         }
+        if (Stream && firstKey + s.keys < totalKeys && xy.y == 0) state[index] = float2(peak, sum);
         if (s.parts > 1 && xy.y == 0) {
             ulong count = ulong(s.parts) * s.queries * s.heads;
             *(device float2 *)(out + count * valueDim + index * 2) = float2(peak, sum);
@@ -314,6 +327,17 @@ kernel void m2_flash_rect_f16_prefill(device const float *q [[buffer(0)]], devic
                                       uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                                       ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
     flash_tile<half, 192, 32, 32, false, false, 128>(q, k, v, out, s, shared, group, tid, sg, lane, nullptr, nullptr);
+}
+
+// Keep each row's online softmax state across reconstructed cache tiles.
+kernel void mla_stream_attention(device const float *q [[buffer(0)]], device const uchar *k [[buffer(1)]],
+                                 device const uchar *v [[buffer(2)]], device float *out [[buffer(3)]],
+                                 constant FlashShape &s [[buffer(4)]], device float2 *state [[buffer(5)]],
+                                 constant uint2 &range [[buffer(6)]], threadgroup half *shared [[threadgroup(0)]],
+                                 uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                                 ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    flash_tile<half, 192, 32, 32, false, false, 128, true>(q, k, v, out, s, shared, group, tid, sg, lane,
+                                                           nullptr, nullptr, range.x, range.y, state);
 }
 
 // Attend to one key partition for up to eight reconstructed DeepSeek queries.

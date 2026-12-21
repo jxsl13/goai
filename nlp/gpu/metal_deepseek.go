@@ -90,12 +90,15 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 	}
 	// A direct decoder has no serving plan. Reserve the complete KV capacity
 	// and typical prefill scratch before considering extra score storage.
-	if device, ok := dev.(interface{ SupportsWideMLAPrefill() bool }); ok && known && d.ops.newZeroBuffer != nil && device.SupportsWideMLAPrefill() &&
+	if device, ok := dev.(interface{ SupportsWideMLAPrefill() bool }); ok && device.SupportsWideMLAPrefill() &&
 		memory.wideMLAPrefill && storage == kvF16 {
-		memory.Batchable = true
-		capacity := MetalMemoryCapacity{Context: model.Config.Ctx, PoolBytes: layout.reserved}
-		request := MetalMemoryRequest{Budget: budget, Slots: slots, ScratchRows: min(model.Config.Ctx, 512), Paged: pool.usesPagedKV()}
-		d.mlaScoreBytes = memory.MLAPrefillWorkspace(request, capacity)
+		d.mlaStreamPrefill = d.qkNope == 128 && d.vHead == 128
+		if known && d.ops.newZeroBuffer != nil {
+			memory.Batchable = true
+			capacity := MetalMemoryCapacity{Context: model.Config.Ctx, PoolBytes: layout.reserved}
+			request := MetalMemoryRequest{Budget: budget, Slots: slots, ScratchRows: min(model.Config.Ctx, 512), Paged: pool.usesPagedKV()}
+			d.mlaScoreBytes = memory.MLAPrefillWorkspace(request, capacity)
+		}
 	}
 	d.metalKVLayout = layout
 	if model.TokEmb == nil {

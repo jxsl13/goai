@@ -2155,3 +2155,83 @@ GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalReconstructedF16Append$/prefix24576/rows(1|7|8)$' -benchtime=2x
 ```
+
+## Streaming per-head K/V during compact prefill
+
+On a 19-core M2 Pro, the compact DeepSeek-V2-Lite cache holds 576 F16
+values per layer and token. For a large append, reconstructing per-head
+keys and values makes the attention products narrower. The fast mode reads
+512 keys at a time, consuming the tile before overwriting it. Each query
+carries an FP32 maximum, exponential sum and unnormalized output across
+tiles. The final tile normalizes the output. Each command reuses up to
+5,308,416 bytes of explicit workspace for the tile and softmax statistics.
+The output accumulator uses the ordinary output buffer. The serving plan
+still reports 30.4 KiB of KV per token across 27 layers.
+
+Unsloth's Llama inference code writes projections into the buffers that
+consume them. Here the same placement principle lets the projection kernel
+write F16 K/V directly in the layout consumed by rectangular attention,
+using the decoder's existing FP32 weights in their two different
+orientations. [Unsloth Llama inference](https://github.com/unslothai/unsloth/blob/bce421a83cf38755f7ff3e1bbf84061a189ed239/unsloth/models/llama.py)
+
+With Go 1.27.5, DeepSeek-V2-Lite-Chat Q4_K_M used one slot, 25,088 context,
+512-token chunks and a warm model. Each request disabled prompt reuse and
+generated eight greedy tokens. The table shows median seconds to first text
+with the range of two fresh processes. GoAI used fast cached attention in
+both builds. Every eight-token text digest matched across the three engines.
+
+| Prompt tokens | Parent `f50c2e140` | Streamed K/V | llama.cpp b13435 F16 |
+| ---: | ---: | ---: | ---: |
+| 64 | 0.189 (0.189–0.189) | 0.183 (0.183–0.184) | 0.172 (0.172–0.172) |
+| 512 | 0.652 (0.651–0.652) | 0.648 (0.648–0.649) | 0.617 (0.616–0.618) |
+| 2,048 | 2.822 (2.815–2.829) | 2.820 (2.815–2.825) | 2.611 (2.611–2.612) |
+| 6,144 | 10.902 (10.890–10.913) | 10.557 (10.152–10.962) | 9.150 (9.142–9.158) |
+| 24,576 | 109.345 (109.212–109.479) | 78.129 (78.068–78.189) | 60.891 (60.866–60.916) |
+
+The 24,576-token input repeats the 6,144-token report four times. Median
+time to first text fell by 28.5% at that length. At 6,144 tokens the two
+candidate runs straddled the parent times.
+
+An MPS prototype repacked the two weights into one FP32 matrix, widened the
+latent tile and split the projected output. It reached 74.54 seconds once
+at 24,576 tokens and needed 15.063 MiB of explicit scratch. The native
+projection uses one third of that scratch and took 3.5 seconds longer in
+the first paired comparison.
+On a 512-row append to 5,632 cached tokens, the command took 1,085 ms,
+including 226 ms for projection, 305 ms for attention and 398 ms for grouped
+expert products. The profiler omitted timestamps for 162 MPS events.
+
+The operator test compares the compact cache bytes and rotated queries to
+independent recorder operations. A float64 reference checks the output on
+both sides of a key-tile boundary. Across two corpora, the candidate and
+parent agreed on 63/63 fixed-history greedy choices and met cosine ≥ 0.995
+and softmax total variation ≤ 0.10 on all 63 vocabulary vectors. Both
+passed 61/63 distribution comparisons to llama.cpp, with the same two
+misses. The new fast mode uses a versioned disk-cache namespace. A real
+8,704-token request restored 8,192 cached tokens and reproduced every fresh
+continuation logit. A separate two-slot test exercises a partial-page fork,
+ragged appends and reversed slot order.
+
+An independent append sweep used prefixes of 1,536, 6,144 and 16,384 tokens,
+five append widths (320, 321, 384, 511 and 512), report and code suffixes,
+and five full vocabulary vectors per case. The parent and candidate agreed
+on all 150 greedy choices. One parent-to-candidate cosine fell below 0.995
+(0.9920, total variation 0.00012). On that row the candidate passed both
+criteria against llama.cpp and the parent missed cosine. The other three
+peer misses occurred below the dispatch threshold with byte-identical GoAI
+outputs. Overall the candidate passed 147/150 and the parent passed 146/150
+against llama.cpp. At 16,384 cached tokens, a 512-row append averaged 2.04 s
+across the two suffixes, down from 3.02 s. The 320-row control took 1.91 s
+in both builds.
+
+The default-path architecture replay covered eleven small checkpoints across
+nine Metal and two CPU runs. All 785 tested positions passed the existing
+reference checks and reproduced the previous build's per-model metrics.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./backend/metal -run '^TestMLAStreamPrefill$' -count=1
+go test ./nlp/gpu -run '^Test(DeepSeekStreamedPrefillFork|MetalKVDiskStreamNamespace)$' -count=1
+GOAI_BENCH_FAST_CACHED_ATTENTION=1 go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalLongPrefill$/prefix24064/rows512$' -benchtime=2x
+```
