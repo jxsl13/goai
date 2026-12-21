@@ -509,7 +509,8 @@ Compare complete output and response time in both cases.
     request, a live-prefix extension and an identical repeat separately.
     Record the actual reused-token count. An extension and a fresh prompt can
     have the same number of new rows and different recurrent state.
-    [Qwen short-prompt experiments](perf-notes-grouped-experts.md#first-text-latency-on-short-qwen-moe-prompts)
+    [Grouped scheduling and load balance](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/grouped_scheduler.md#improving-load-balance-by-sorting-problems)
+    · [Qwen short-prompt experiments](perf-notes-grouped-experts.md#first-text-latency-on-short-qwen-moe-prompts)
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

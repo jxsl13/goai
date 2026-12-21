@@ -795,13 +795,46 @@ with 512-wide experts, Q4_K gate/up and Q5_K or Q6_K down weights. A
 restored prefix keeps its existing sampling policy.
 
 Warm each physical width, disable prompt reuse and calibration, then time
-eight greedy output tokens from the streaming completion endpoint. Compare
-time to first text on report, source and multilingual inputs in two fresh
-processes per engine. With a 512-row scheduler budget, one slot and 8,192
-context, median latency for two tokens fell from 39.1 to 28.2 ms. At eight
-tokens it fell from 65.5 to 50.9 ms. These measurements used the existing
-fast cached attention option on both GoAI builds. llama.cpp b13435 with
-F16 KV took 43.3 and 100.1 ms respectively.
+eight greedy outputs from the streaming completion endpoint. Use three
+different token histories and two fresh processes per engine. All engines
+used 512-token batch limits, one slot and 8,192 context. GoAI used its
+default attention mode. The table gives median milliseconds to first text
+with the range of all six requests. All eight-token text digests agreed
+across the three engines at these widths.
+
+| Input tokens | Parent | Short-prompt sampling | llama.cpp b13435 F16 |
+| ---: | ---: | ---: | ---: |
+| 2 | 39.1 (37.3–39.7) | 28.1 (26.9–29.9) | 44.4 (37.6–48.6) |
+| 4 | 51.9 (49.8–54.7) | 36.3 (35.0–37.5) | 56.3 (55.0–58.0) |
+| 8 | 65.7 (65.0–67.4) | 51.0 (49.1–51.5) | 105.1 (99.3–106.4) |
+| 11 | 82.5 (80.0–83.5) | 68.0 (66.6–69.2) | 117.7 (117.1–118.1) |
+| 12 | 86.5 (85.1–86.7) | 71.3 (70.4–71.5) | 123.2 (121.3–128.0) |
+| 13 | 89.5 (88.8–90.0) | 89.2 (87.7–92.5) | 134.8 (133.5–136.6) |
+| 16 | 101.2 (100.7–101.5) | 101.5 (97.9–103.8) | 152.9 (152.2–154.6) |
+| 64 | 263.6 (262.0–264.0) | 263.9 (260.5–266.0) | 254.5 (240.9–256.0) |
+| 128 | 510.8 (508.7–512.6) | 511.7 (508.0–512.5) | 350.5 (334.6–367.2) |
+
+Freeze the input history at the prompt boundary and teacher-force four more
+tokens. For 216 distinct affected histories spanning every width from two
+through twelve, all 1,080 full vocabulary vectors passed cosine ≥ 0.995
+and softmax total variation ≤ 0.10 against both the parent and llama.cpp.
+All 1,080 greedy choices matched the parent. Both GoAI builds had the
+same single greedy disagreement with llama.cpp. At control widths outside
+the dispatch, all 670 tested vectors matched the parent byte for byte.
+
+An extension test restored a 20-token prefix and appended four tokens.
+Combining the sampling row there passed both distribution gates, but its
+fourth continuation changed the greedy choice relative to both the parent
+and llama.cpp. The fresh-only policy preserves the established extension
+path. Test restored and repeated requests independently of the fresh run.
+
+With the final policy, 940 extension and exact-repeat vocabulary vectors
+matched the parent byte for byte after seeds of 20, 96, 512, 2,048 and
+6,144 tokens. This includes live-slot and saved-checkpoint cases. When
+the seed itself contained 2–12 tokens and used the new pass, all 400
+extension and repeat vectors passed the parent distribution and greedy
+checks. All 200 extension vectors also passed both checks against the
+independently partitioned llama.cpp reference.
 
 The wider expert-kernel experiment had a different outcome. A 127-row
 prefill profile reported 228 ms in routed gate/up and 102 ms in paired
