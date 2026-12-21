@@ -1821,3 +1821,56 @@ GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalFloatLatentAppend$/prefix16352/rows(32|33)$' -benchtime=2x -count=2
 ```
+
+## Reusing expert storage during fresh prefill
+
+On a 19-core M2 Pro, the ordinary 16 MiB buffer fits 32 queries at
+8,192 visible keys, 16 at 16,384, and eight at 32,768. Fresh 512-token
+prefill chunks cross all three capacities. With 511 queries and 32,767
+visible keys, the parent needed 64 score/value product pairs per layer.
+
+Hold the F16 cache and F32 queries fixed and vary query tile size,
+score implementation and value implementation separately. In one
+executable, warm each configuration, take the median of three calls
+through GPU completion, then reverse the order and average the two
+medians. Compare every F32 output bit with the ordinary tile result.
+The table reports full attention time in milliseconds. The 32-query
+experiments supply enough scratch even when the ordinary tile is smaller.
+
+| Queries × keys | Ordinary tile, MPS | 32 queries, MPS | 32 queries, native scores and MPS values |
+| --- | ---: | ---: | ---: |
+| 511 × 12,287 | 59.24 | 49.00 | 50.64 |
+| 512 × 16,384 | 76.23 | 67.17 | 68.53 |
+| 511 × 24,575 | 156.72 | 104.60 | 105.97 |
+| 511 × 32,767 | 244.06 | 142.14 | 143.47 |
+
+The wider tile reduces repeated reads of the same cache. GoAI already
+has a native score kernel for wide tiles that overwrites finite inputs
+reliably on this GPU. Use it with MPS values. From 12,288 through
+32,768 visible keys, take the existing workspace when it fits the
+entire target of up to 32 queries or at least twice as many queries
+as the ordinary tile. The production decoder can borrow scratch
+allocated earlier in the same command by the routed expert layers.
+This requires no additional decoder reservation.
+
+For the full-model check, load DeepSeek-V2-Lite-Chat Q4_K_M under
+Go 1.27.5. Warm each decoder, then start the same report at position
+zero and process 32,768 tokens in 512-row chunks. Retrieve and hash each
+chunk's full 102,400-entry vocabulary row. The cumulative wall times
+include those reads, with one fresh process per build in parent then
+candidate order. All 64 rows matched byte for byte.
+
+| Fresh tokens processed | Parent seconds | Borrowing enabled, seconds |
+| ---: | ---: | ---: |
+| 6,144 | 11.02 | 11.02 |
+| 16,384 | 50.83 | 48.82 |
+| 24,576 | 113.75 | 98.91 |
+| 32,768 | 213.12 | 171.10 |
+
+Run the trained append benchmark to time the final chunk on its own.
+
+```sh
+GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalLongPrefill$/prefix32256/rows(511|512)$' -benchtime=2x
+```

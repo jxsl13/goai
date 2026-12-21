@@ -19,8 +19,23 @@ func TestMetalLatentBorrowsRoutedScratch(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires compact DeepSeek prefill on M2 Pro")
 	}
-	const rows, keys, heads, rank, rope = 16, 32769, 16, 512, 64
-	const moeRows, dim, experts, top = 2048, 256, 64, 8
+	for _, tc := range []struct {
+		name                string
+		rows, keys, moeRows int
+	}{
+		{"medium", 32, 32768, 4096},
+		{"long", 16, 32769, 2048},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkBorrowedMLAScores(t, tc.rows, tc.keys, tc.moeRows)
+		})
+	}
+}
+
+func checkBorrowedMLAScores(t *testing.T, rows, keys, moeRows int) {
+	t.Helper()
+	const heads, rank, rope = 16, 512, 64
+	const dim, experts, top = 256, 64, 8
 	bank := routeBank64(t, 64)
 	dev := metal.Backend{}
 	query := profileBuffer(t, bench.RandF32(tensor.Shape{rows, heads * (rank + rope)}, 19).Storage().F32())
@@ -63,7 +78,17 @@ func TestMetalLatentBorrowsRoutedScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer isolated.Free()
-	attend(isolated, ordinary, nil)
+	var small gpudecode.Buffer
+	if keys == 32768 {
+		// The ordinary tile holds eight queries. Fifteen available rows
+		// still use that tile, while the 32-row workspace below qualifies.
+		small, err = dev.NewDecodeF32Zeros(15 * heads * keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer small.Release()
+	}
+	attend(isolated, ordinary, small)
 	if err := isolated.Finish(); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +96,7 @@ func TestMetalLatentBorrowsRoutedScratch(t *testing.T) {
 	_, initial, _, ok := metal.MemoryBudget()
 	attend(owned, borrowed, nil)
 	_, allocated, _, _ := metal.MemoryBudget()
-	if ok && allocated-initial >= 8*heads*keys*4 {
+	if ok && allocated-initial >= int64(8*heads*keys*4) {
 		t.Fatalf("attention allocated %d bytes with live MoE scratch", allocated-initial)
 	}
 	// A caller-owned workspace that holds more queries stays preferable.
@@ -89,7 +114,10 @@ func TestMetalLatentBorrowsRoutedScratch(t *testing.T) {
 		}
 		return n
 	}
-	if count(isolatedProfile, "mha.rect.softmax") != 3 || count(isolatedProfile, "mha.rect.softmax.moe") != 0 || count(ownedProfile, "mha.rect.softmax.moe") != 2 || count(ownedProfile, "mha.rect.softmax.wide") != 1 {
+	ordinaryTile := (16 << 20) / (heads * keys * 4)
+	ordinaryTiles := (rows + ordinaryTile - 1) / ordinaryTile
+	borrowedTiles := count(ownedProfile, "mha.rect.softmax.moe")
+	if count(isolatedProfile, "mha.rect.softmax") != ordinaryTiles || count(isolatedProfile, "mha.rect.softmax.moe") != 0 || borrowedTiles == 0 || borrowedTiles >= ordinaryTiles || count(ownedProfile, "mha.rect.softmax.wide") != 1 {
 		t.Fatalf("unexpected score dispatches in separate and shared recorders: %+v / %+v", isolatedProfile.Events, ownedProfile.Events)
 	}
 	same := func(a, b *metal.DeviceBuffer, n int) {

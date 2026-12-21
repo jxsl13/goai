@@ -352,6 +352,14 @@ command and compare both results with independent executions. Measure a
 smaller prompt whose buffer cannot increase the tile as a timing control.
 [Borrowing routed expert storage](perf-notes-mla.md#borrowing-routed-expert-storage)
 
+To price widening a score tile, vary its row capacity independently of
+the score and value implementations. A larger allocation in a diagnostic
+build gives a timing target. Repeat with the bytes actually available
+on a trained command, including layers before the first routed expert.
+Measure one complete fresh prompt: a gain in the last chunk affects only
+the portion of the prompt that runs past the crossover.
+[Medium-context DeepSeek prefill](perf-notes-mla.md#reusing-expert-storage-during-fresh-prefill)
+
 ## Verify a cheap candidate before doing exhaustive work
 
 When candidates have a known ordering, test the highest-ranked ones against
