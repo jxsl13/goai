@@ -1394,6 +1394,49 @@ decoder score allowance set to zero, median complete response time was
 16.644 → 0.876 s for 10 new tokens and
 32.668 → 1.565 s for 32.
 
+To isolate the role of the matrix units, keep the ordered score and
+softmax stages and substitute a matrix-unit value product inside each
+of the four partial reductions. Three fragment shapes preserved every
+tested output bit. At 31 queries and 65,567 keys the best took 78.49 ms
+for the whole attention call, versus 47.33 ms with the shipped value
+kernel in the same process. The earlier full matrix variant changed
+several operations and cannot by itself locate the source of logit drift.
+
+For an independent comparison, load the same GGUF in llama.cpp b13435
+and prefill the same 65,536 report IDs in 512-row chunks. Use Metal
+FlashAttention and a 66,048-token context. Restore the prefix by removing
+only the appended tokens between measurements. Repeat the two suffixes
+in reverse order. The table gives median time through the final vocabulary
+row; it excludes prefix construction and subsequent decode.
+
+| Append | GoAI compact F16 | llama.cpp reconstructed Q8_0 K/V |
+| ---: | ---: | ---: |
+| 9 tokens | 0.411 s | 0.384 s |
+| 32 tokens | 1.394 s | 0.568 s |
+
+The peer reserved 9,251.72 MiB for KV. GoAI's 65,536 populated
+latent rows occupied 1,944 MiB across 27 layers in its 67,584-token
+context. These are different cache representations. Both GoAI revisions
+matched llama.cpp on 20/20 top tokens. For both, 18/20 rows passed
+cosine ≥0.995 and total variation ≤0.10. Minimum cosine was 0.99863
+and maximum TV was 0.10686. The faster matrix experiment's highest TV
+against the peer was 0.11074.
+
+Check attention placement separately from weight placement. A trial
+with Q8_0 keys and F16 values reported 28/28 layers on GPU, yet the
+Metal backend rejects unlike cache types for FlashAttention. It reserved
+a 548 MiB CPU compute buffer and split the graph 56 ways. Discard its
+timings. Matching Q8_0 types reduced this to two splits, and the log
+identified the Metal Q8 cache conversion and 192-by-128 attention kernels.
+[llama.cpp Metal support check](https://github.com/ggml-org/llama.cpp/blob/b13435/ggml/src/ggml-metal/ggml-metal-device.m#L1920-L1938)
+
+For the revised nine-token GoAI call, a separate profile recorded all
+243 score dispatches and all 243 value dispatches with zero event
+overflow and zero omitted MPS calls. They accounted for 168 and 161 ms
+of labelled intervals respectively. The full command took 409 ms.
+The 32-token profile overflowed by 188 events; use the unprofiled
+elapsed times above for that shape.
+
 Run the rectangular oracle and the synchronized operator benchmark on
 the target device. Use the same benchmark driver on both revisions.
 
