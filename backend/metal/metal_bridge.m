@@ -10772,6 +10772,17 @@ static void encode_grouped_experts(void *rec, id<MTLBuffer> input, NSUInteger in
     recorder_end_compute_encoder(rec, enc);
 }
 
+// Two routed slots for the same expert share a 512-wide Q5_K down weight row.
+static id<MTLComputePipelineState> paired_q5k_down_pipeline(void) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [gQMatMulQ5KLibrary newFunctionWithName:@"qmatmul_q5k_down_pair"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
+}
+
 int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *biasH,
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
                         void *gateBias, void *upBias, void *downBias,
@@ -10795,16 +10806,23 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     id<MTLComputePipelineState> downPipe = canGroup ? expert_projection_pipeline(downType) : nil;
     id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType) : nil;
     bool grouped = gatePipe != nil;
+    id<MTLComputePipelineState> pairedDown = nil;
+    if (gDeviceIsM2Pro && qwen35 && gateType == 12 && !downBias && rows >= 32 && batchRows < 128 &&
+        gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32) {
+        pairedDown = paired_q5k_down_pipeline();
+    }
+    bool buildTiles = grouped || pairedDown;
+    uint32_t tileRows = pairedDown ? 2 : 32;
     NSUInteger factors = moe_align(slots * sizeof(float));
     NSUInteger active = 2 * factors;
     NSUInteger result = active + moe_align(hiddenCount * sizeof(float));
     NSUInteger tokens = result + moe_align(slots * dim * sizeof(float));
-    NSUInteger mapping = grouped ? tokens + factors : 0;
+    NSUInteger mapping = buildTiles ? tokens + factors : 0;
     NSUInteger tiles = mapping + factors;
-    NSUInteger tileCapacity = (slots + 31)/32 + experts;
+    NSUInteger tileCapacity = (slots + tileRows - 1)/tileRows + experts;
     NSUInteger groupState = tiles + moe_align(tileCapacity * 3 * sizeof(uint32_t));
     id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2MoE,
-        grouped ? groupState + 7 * sizeof(uint32_t) : tokens);
+        buildTiles ? groupState + 7 * sizeof(uint32_t) : tokens);
     if (!scratch) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.route");
@@ -10822,12 +10840,12 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 
-    if (grouped) {
+    if (buildTiles) {
         recorder_memory_barrier(rec);
         enc = recorder_compute_encoder(rec, @"moe.group_init");
         [enc setComputePipelineState:gMoEGroupInit];
         [enc setBuffer:scratch offset:groupState atIndex:0];
-        uint32_t gridWidths[] = {hidden/64, dim/64};
+        uint32_t gridWidths[] = {hidden/64, pairedDown ? dim/8 : dim/64};
         [enc setBytes:gridWidths length:sizeof(gridWidths) atIndex:1];
         [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];
         recorder_end_compute_encoder(rec, enc);
@@ -10839,10 +10857,13 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
         [enc setBuffer:scratch offset:mapping atIndex:2];
         [enc setBuffer:scratch offset:tiles atIndex:3];
         [enc setBuffer:scratch offset:groupState atIndex:4];
-        uint32_t groupParams[] = {(uint32_t)slots, topK};
+        // Grouped gate/up reads token rows. Paired down reads original expert slots.
+        uint32_t groupParams[] = {(uint32_t)slots, pairedDown ? 1u : (uint32_t)topK, tileRows};
         [enc setBytes:groupParams length:sizeof(groupParams) atIndex:5];
         [enc dispatchThreadgroups:MTLSizeMake(experts,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
         recorder_end_compute_encoder(rec, enc);
+    }
+    if (grouped) {
         NSUInteger gateGrid = groupState + sizeof(uint32_t), downGrid = groupState + 4*sizeof(uint32_t);
         if (!squared) {
             encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, inputOffset, (__bridge id<MTLBuffer>)gateH,
@@ -10863,10 +10884,25 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
                 (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
                 scratch, active, scratch, slots, dim, hidden, topK, 2, gateType, gateBias, upBias, false);
         }
-        uint32_t columns;
-        id<MTLComputePipelineState> indexedDown = moe_down_pipeline(downType, hidden, &columns);
-        encode_indexed_experts(rec, indexedDown, scratch, active,
-            (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK, columns, downType, downBias, NULL, false);
+        if (pairedDown) {
+            recorder_memory_barrier(rec);
+            enc = recorder_compute_encoder(rec, @"moe.paired_down");
+            [enc setComputePipelineState:pairedDown];
+            [enc setBuffer:scratch offset:active atIndex:0];
+            [enc setBuffer:(__bridge id<MTLBuffer>)downH offset:downOffset atIndex:1];
+            [enc setBuffer:scratch offset:result atIndex:2];
+            [enc setBuffer:scratch offset:tokens atIndex:3];
+            [enc setBuffer:scratch offset:tiles atIndex:4];
+            [enc setBytes:&dim length:sizeof(dim) atIndex:5];
+            [enc dispatchThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:groupState + 4*sizeof(uint32_t)
+                threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            recorder_end_compute_encoder(rec, enc);
+        } else {
+            uint32_t columns;
+            id<MTLComputePipelineState> indexedDown = moe_down_pipeline(downType, hidden, &columns);
+            encode_indexed_experts(rec, indexedDown, scratch, active,
+                (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK, columns, downType, downBias, NULL, false);
+        }
     }
     recorder_memory_barrier(rec);
     enc = recorder_compute_encoder(rec, @"moe.combine");
@@ -11022,11 +11058,11 @@ static NSString* const kQMatMulQ5KSource =
      "    ushort mn=band<4 ? sc[band+4]&63 : (sc[band+4]>>4)|((sc[band]>>6)<<4);\n"
      "    return float2(d*scale,dmin*mn);\n"
      "}\n"
-     "template<bool packed512=false>\n"
-     "inline float q5k_indexed_dot(device const float *xrow, device const uchar *weights, int blocks, ushort lane) {\n"
+     "template<bool packed512, bool paired>\n"
+     "inline float2 q5k_indexed_dots(device const float *xrow, device const float *other, device const uchar *weights, int blocks, ushort lane) {\n"
      "    int offset=4*(lane%8);\n"
      "    device const float *input=xrow+offset;\n"
-     "    float sum=0.0f;\n"
+     "    float2 sum=0.0f;\n"
      "    for (int block=lane/8; block<blocks; block+=4) {\n"
      "        device const uchar *w=weights+block*176;\n"
      "        device const half *d=(device const half*)w;\n"
@@ -11043,8 +11079,13 @@ static NSString* const kQMatMulQ5KSource =
      "            uint highPlane=((highBits>>(2*pair+1))&0x01010101u)<<4;\n"
      "            float4 lowQuants=float4(as_type<uchar4>(lowNibbles|lowPlane));\n"
      "            float4 highQuants=float4(as_type<uchar4>(highNibbles|highPlane));\n"
-     "            sum+=dot(x[16*pair],low.x*lowQuants-low.y);\n"
-     "            sum+=dot(x[16*pair+8],high.x*highQuants-high.y);\n"
+     "            sum.x+=dot(x[16*pair],low.x*lowQuants-low.y);\n"
+     "            sum.x+=dot(x[16*pair+8],high.x*highQuants-high.y);\n"
+     "            if (paired) {\n"
+     "                device const float4 *y=(device const float4*)(other+offset+block*256);\n"
+     "                sum.y+=dot(y[16*pair],low.x*lowQuants-low.y);\n"
+     "                sum.y+=dot(y[16*pair+8],high.x*highQuants-high.y);\n"
+     "            }\n"
      "        }\n"
      "    }\n"
      "    if (packed512) {\n"
@@ -11052,6 +11093,10 @@ static NSString* const kQMatMulQ5KSource =
      "        return sum;\n"
      "    }\n"
      "    return simd_sum(sum);\n"
+     "}\n"
+     "template<bool packed512=false>\n"
+     "inline float q5k_indexed_dot(device const float *x, device const uchar *w, int blocks, ushort lane) {\n"
+     "    return q5k_indexed_dots<packed512,false>(x,x,w,blocks,lane).x;\n"
      "}\n"
      // Two Q5_K blocks occupy sixteen lanes. Each half computes its
      // own pair of output channels using the same reduction order on M2.
@@ -11067,6 +11112,32 @@ static NSString* const kQMatMulQ5KSource =
      "    float a=q5k_indexed_dot<true>(x,row,2,lane%16);\n"
      "    float b=q5k_indexed_dot<true>(x,row+rowBytes,2,lane%16);\n"
      "    if (lane%16==0) { O[ulong(slot)*n+col]=a; O[ulong(slot)*n+col+1]=b; }\n"
+     "}\n"
+     "// Preserve the indexed half-SIMD shuffle order and write each original slot.\n"
+     "kernel void qmatmul_q5k_down_pair(device const float *x [[buffer(0)]],\n"
+     "    device const uchar *weights [[buffer(1)]], device float *out [[buffer(2)]],\n"
+     "    device const uint *slots [[buffer(3)]], device const packed_int3 *tiles [[buffer(4)]],\n"
+     "    constant uint &n [[buffer(5)]], uint2 group [[threadgroup_position_in_grid]],\n"
+     "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "    int3 tile = tiles[group.y];\n"
+     "    uint col = 8*group.x + 4*simd + 2*(lane/16);\n"
+     "    device const uchar *w = weights + (ulong(tile.x)*n + col)*352;\n"
+     "    uint first = slots[tile.y];\n"
+     "    device const float *x0 = x + ulong(first)*512;\n"
+     "    if (tile.z == 1) {\n"
+     "        float a = q5k_indexed_dot<true>(x0,w,2,lane%16);\n"
+     "        float b = q5k_indexed_dot<true>(x0,w+352,2,lane%16);\n"
+     "        if (lane%16 == 0) { out[ulong(first)*n+col]=a; out[ulong(first)*n+col+1]=b; }\n"
+     "        return;\n"
+     "    }\n"
+     "    uint second = slots[tile.y+1];\n"
+     "    device const float *x1 = x + ulong(second)*512;\n"
+     "    float2 a = q5k_indexed_dots<true,true>(x0,x1,w,2,lane%16);\n"
+     "    float2 b = q5k_indexed_dots<true,true>(x0,x1,w+352,2,lane%16);\n"
+     "    if (lane%16 == 0) {\n"
+     "        out[ulong(first)*n+col]=a.x; out[ulong(first)*n+col+1]=b.x;\n"
+     "        out[ulong(second)*n+col]=a.y; out[ulong(second)*n+col+1]=b.y;\n"
+     "    }\n"
      "}\n"
      "kernel void qmatmul_q5k_indexed(device const float *X [[buffer(0)]],\n"
      "    device const uchar *W [[buffer(1)]], device const uchar *up [[buffer(2)]],\n"

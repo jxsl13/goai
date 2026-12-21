@@ -680,3 +680,49 @@ weight unpacking across two, four or eight same-expert token rows took
 22.83, 28.20 and 31.08 ms against 10.09 ms. That implementation also
 changed the layer output by up to 5.6e-9 in absolute value. These measurements
 support retaining the existing dispatch at this boundary.
+
+## Pairing Q5_K down projections on M2 Pro
+
+Two routed tokens assigned to the same expert need the same packed down
+weights. Group their slots in pairs, unpack each Q5_K weight once, and
+maintain separate FP32 sums for the two inputs. Use the existing 16-lane
+shuffle tree for each sum and scatter both results to their original slots.
+An expert with an odd number of assignments uses the single-input dot for
+its last slot. The Q4_K gate/up projection still consumes the original
+token order. The implementation uses this path on the M2 Pro Qwen geometry
+at 32–127 physical rows and keeps the grouped threshold at 128.
+
+The fixed-route 127-row block benchmark above took 8.79–8.83 ms against
+10.12–10.13 ms on the parent. In the prototype, pairing only the gate/up
+projection increased layer time. Four- and eight-input down projections
+also lost to the two-input version. Re-running the old dot once per slot
+in the new tile order took 10.24–10.26 ms. That control isolates the
+benefit of reusing unpacked weights from the effect of scheduling.
+
+Measure first streamed text for three token histories, eight greedy output
+tokens, a single slot and cold prompt caches. Warm the loaded server at
+each of five prompt lengths. Run parent, candidate, llama.cpp b13435, then
+the reverse order. Each entry is the median of six requests in milliseconds.
+The server holds the final prompt token for sampling, so a 128-token request
+exercises the 127-row prefill path. The parent is `2edf031fd`.
+
+| Request tokens | Parent | Paired down | llama.cpp |
+| ---: | ---: | ---: | ---: |
+| 32 | 169 | 168 | 270 |
+| 64 | 285 | 263 | 266 |
+| 96 | 443 | 408 | 317 |
+| 112 | 504 | 467 | 347 |
+| 127 | 553 | 507 | 362 |
+| 128 | 555 | 508 | 363 |
+| 129 | 362 | 361 | 363 |
+| 256 | 549 | 550 | 542 |
+
+Across all 48 paired requests the candidate reproduced the parent's
+complete output text. It matched llama.cpp on 46. The 129-token control
+accounted for both peer differences.
+
+Hash the full finite float32 vocabulary row after each prefill and each of
+four teacher-forced continuation steps. All 295 rows matched the parent
+byte for byte across 59 cases. These included fresh widths from 1 to 256,
+32/96/127/128-row appends after a 17-token prefix, and the 17 additional
+127-token windows from the projection comparison.

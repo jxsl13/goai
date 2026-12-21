@@ -73,6 +73,49 @@ func BenchmarkMetalExpertPrefill(b *testing.B) {
 	}
 }
 
+// Compare complete paired-down outputs to batches of at most 31 indexed rows.
+// The captured routes exercise experts with one, two, and many selected slots.
+func TestQwenPairedExpertDown(t *testing.T) {
+	path := os.Getenv("GOAI_BENCH_QWEN35_GGUF")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_BENCH_QWEN35_GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	dev := metal.Backend{}
+	names := [3]string{"blk.1.ffn_gate_exps.weight", "blk.1.ffn_up_exps.weight", "blk.1.ffn_down_exps.weight"}
+	bank, err := dev.MapDecodeMoEExperts(raw, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bank.Close()
+	const dim, experts, topK = 2048, 256, 8
+	routes, err := os.ReadFile("testdata/qwen35moe-layer1-report-128.routes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 128*topK {
+		t.Fatalf("got %d route IDs, want %d", len(routes), 128*topK)
+	}
+	for _, rows := range []int{32, 127} {
+		t.Run(fmt.Sprint(rows), func(t *testing.T) {
+			x := make([]float32, rows*dim)
+			rng := rand.New(rand.NewPCG(2320, 1))
+			for i := range x {
+				x[i] = rng.Float32()*2 - 1
+			}
+			scores := make([]float32, rows*experts)
+			for i, id := range routes[:rows*topK] {
+				scores[(i/topK)*experts+int(id)] = float32(topK - i%topK)
+			}
+			checkGroupedExperts(t, bank, x, scores, rows, topK, 0, "moe.paired_down")
+		})
+	}
+}
+
 func benchmarkExpertRows(b *testing.B, bank gpudecode.Weight, rows, dim, experts, topK int, routes []byte) {
 	dev := metal.Backend{}
 	rng := rand.New(rand.NewPCG(2320, 1))
