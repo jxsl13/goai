@@ -101,7 +101,7 @@ func TestMetalReconstructedCausalPrefill(t *testing.T) {
 	const heads, keyDim, valueDim = 16, 192, 128
 	const scale = 1.0 / 24
 	for _, shape := range [][2]int{{31, 512}, {32, 255}, {32, 256}, {64, 256}, {65, 259}, {129, 1024},
-		{7, 2055}, {8, 1031}, {8, 1032}, {31, 6175}, {32, 6176}, {33, 6177}} {
+		{7, 2055}, {8, 1031}, {8, 1032}, {31, 6175}, {32, 6176}, {33, 6177}, {48, 1071}, {48, 1072}, {63, 6207}, {64, 6208}} {
 		rows, keys := shape[0], shape[1]
 		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {
 			q := profileBuffer(t, bench.RandF32(tensor.Shape{rows, heads * keyDim}, 7).Storage().F32())

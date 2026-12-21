@@ -726,3 +726,59 @@ four teacher-forced continuation steps. All 295 rows matched the parent
 byte for byte across 59 cases. These included fresh widths from 1 to 256,
 32/96/127/128-row appends after a 17-token prefix, and the 17 additional
 127-token windows from the projection comparison.
+
+## Replay the same routed layer in two runtimes (#2320)
+
+On `fe14e826f`, capture the normalized expert inputs, router logits, ordered
+expert IDs and weights inside a trained DeepSeek-V2-Lite-Chat Q4_K_M
+prefill. Copy them after routing and before the recorder reuses scratch.
+Match each captured bank to its GGUF tensor by checking the first 64 weight
+bytes and the quantization type. Do this for blocks 1 through 25. The final
+routed block processes just the output row. At 511 physical rows the
+14 Q5_0 and 11 Q8_0 down banks together selected 76,650 expert slots.
+
+Replay the captured inputs and router logits through GoAI's `MoEAdd` and
+the b13435 GGML Metal backend. Both start with a zero residual and include
+route selection, three quantized projections, SwiGLU, weighting and the
+residual sum. Weights stay on the GPU. Build the GGML graph once per case
+and submit each replay to the GPU backend directly. Verify support for
+every graph node. In a separate live decoder trace, confirm the names,
+types and shapes of its three `MUL_MAT_ID` weights. The trace showed
+separate Q4_K gate/up projections and the matching Q5_0 or Q8_0 down
+projection. The two replays selected the same expert sets in all 162,750
+slots across the three captures. The worst per-token cosine similarity
+across the 55,552,000 expert output elements was 0.999905.
+[llama.cpp MoE graph](https://github.com/ggml-org/llama.cpp/blob/b13435/src/llama-graph.cpp#L2539-L2571) ·
+[Metal indexed projection](https://github.com/ggml-org/llama.cpp/blob/b13435/ggml/src/ggml-metal/ggml-metal-ops.cpp#L3059-L3199)
+
+Each replay excludes one warmup, resets the residual outside the timer,
+and times five calls through GPU completion. Sum the 25 layer medians
+within each process. Run GoAI, GGML, GGML, GoAI. Separately time the
+complete synchronous decoder in the same engine order on the same IDs,
+through the last vocabulary row in each physical chunk. Hold the final
+input token for sampling and use an 8,192-token context. The ranges below
+span the two processes per engine on the 19-core M2 Pro, Go 1.27.5.
+
+| Request tokens | Rows in final chunk | GoAI routed layers, ms | GGML routed layers, ms | GoAI final chunk, ms | llama.cpp final chunk, ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 63 | 125.4–125.6 | 129.8–130.0 | 182.1–182.9 | 168.0–179.2 |
+| 512 | 511 | 398.3–398.4 | 374.0–374.4 | 650.6–652.2 | 611.3–611.6 |
+| 6,144 | 511 | 395.2–395.3 | 370.7–370.9 | 1,235.8–1,241.0 | 890.6–891.6 |
+
+The expert replay difference stayed near 24 ms at both 511-row shapes.
+The complete chunk difference grew from 40 to 347 ms. Standalone replay
+has its own submission, synchronization and cache costs, so these
+differences locate the next comparison but do not partition model wall
+time exactly.
+
+To reproduce the layer shapes without the activation capture, the benchmark
+includes the two 511-row block 1 and block 3 route fixtures from the
+512-token report. The benchmark uses deterministic synthetic activations
+and scores that reproduce the ranking. The table uses the trained values.
+
+```sh
+GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
+  go test ./backend/metal -run '^$' \
+  -bench '^BenchmarkMetalExpertPrefill$/DeepSeekV2Lite/(511_report_layer1|511_report_layer3)$' \
+  -benchtime=8x -count=4
+```

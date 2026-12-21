@@ -8053,14 +8053,17 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     bool rectangular = dk == 192 && dv == 128;
     if (dk != dv && !rectangular) return NO;
     int config = rectangular ? 5 : dk == 72 ? 4 : compact_kv_config(dk);
-    bool shortRect = rectangular && gDeviceIsM2Pro && sq >= 8 && sq <= 32 && sk - sq >= 1024;
+    bool cachedRect = rectangular && gDeviceIsM2Pro && sk - sq >= 1024;
+    bool shortRect = cachedRect && sq >= 8 && sq <= 32;
     int minRows = shortRect ? 8 : (paged ? 16 : 32);
     if (!m2Sources[M2Flash] || sq < minRows || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
     // Six to nine 64-row tiles across three query heads leave an
     // imbalanced final wave on M2 Pro. Split both axes in this range.
     bool splitEncoder = gDeviceIsM2Pro && cachedGroup == 1 && !halfKV && dk == 256 &&
                         heads == 3 && sq > 320 && sq <= 576;
-    bool large = sq >= 64 && !splitEncoder;
+    // A single 64-row query tile shares each key/value load across all
+    // 33–63 queries. Two 32-row tiles would read the retained prefix twice.
+    bool large = (sq >= 64 || (cachedRect && sq > 32)) && !splitEncoder;
     unsigned tile = large ? 64 : 32;
     unsigned keyTile = dk == 64 && !ordered ? tile : 32;
     if (dk == 256) keyTile = 16;

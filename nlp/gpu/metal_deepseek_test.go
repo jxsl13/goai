@@ -562,7 +562,7 @@ func BenchmarkDeepSeekMetalReconstructedAppend(b *testing.B) {
 			}
 			pos += 512
 		}
-		for _, rows := range []int{8, 16, 31, 32} {
+		for _, rows := range []int{8, 16, 31, 32, 33, 48, 63, 64} {
 			b.Run(fmt.Sprintf("prefix%d/rows%d", prefix, rows), func(b *testing.B) {
 				appendPrompt := func() {
 					if err := d.StepNLastInto(report[:rows], prefix, out); err != nil {

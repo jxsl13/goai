@@ -221,6 +221,18 @@ prefix in each decoder, compare full logits through several fixed next
 tokens, then verify the cache hit count on a timed HTTP request.
 [DeepSeek value-product measurements](perf-notes-mla.md#value-projection-at-long-prefixes)
 
+When a large stage appears in both runtimes, capture its real inputs and
+replay the same operator boundaries on each backend. Verify execution on
+the target device, the input representation, any per-expert assignments
+and the complete output. Trace the peer separately to confirm the replay
+uses its production kernel family. A sparse-attention hint, for example,
+can silently select a different kernel on the same GPU. Compare the
+difference between stage times with the difference between complete calls.
+Repeat at two prefix depths with the same physical query count. A stage can
+remain expensive in absolute time while explaining little of the growing
+gap between the runtimes.
+[Matched DeepSeek expert replay](perf-notes-grouped-experts.md#replay-the-same-routed-layer-in-two-runtimes-2320)
+
 When two adjacent products have hardware-specific dispatch, time all four
 combinations of original and candidate products at the same workspace
 budget. Repeat with the larger workspace, which may already select one of
