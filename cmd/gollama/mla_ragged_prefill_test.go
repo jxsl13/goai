@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,15 +19,13 @@ import (
 	"github.com/jxsl13/goai/nlp/serve"
 )
 
-// A fresh paged cache can sample token -1 after growing through a
-// sequence of uneven prefills on M2 Pro. Run with the DeepSeek-V2-Lite
-// Q4_K_M checkpoint and -count=1 to exercise real Metal scratch reuse.
-func TestMetalRaggedDeepSeekPrefill(t *testing.T) {
+func deepSeekPrefillProbe(t *testing.T, context int) (serve.Config, func([]int, int)) {
+	t.Helper()
 	path := os.Getenv("GOAI_BENCH_DEEPSEEK_GGUF")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_BENCH_DEEPSEEK_GGUF")
 	}
-	cfg, err := parseSettings([]string{"-m", path, "--alias", "test", "-np", "1", "-c", "8192",
+	cfg, err := parseSettings([]string{"-m", path, "--alias", "test", "-np", "1", "-c", fmt.Sprint(context),
 		"--calibrate", "off", "--no-cache-prompt", "--spec-type", "none"}, io.Discard, noEnvironment)
 	if err != nil {
 		t.Fatal(err)
@@ -36,12 +35,12 @@ func TestMetalRaggedDeepSeekPrefill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer raw.Close()
+	t.Cleanup(func() { _ = raw.Close() })
 	model, release, props, err := loadServeModel(t.Context(), raw, path, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release(false)
+	t.Cleanup(func() { release(false) })
 	if props.Plan == nil || props.Plan.PoolTokens == 0 {
 		t.Fatal("expected a paged Metal KV pool")
 	}
@@ -78,6 +77,14 @@ func TestMetalRaggedDeepSeekPrefill(t *testing.T) {
 			t.Fatalf("%d-token prompt returned usage %+v", len(ids), u)
 		}
 	}
+	return model, complete
+}
+
+// A fresh paged cache can sample token -1 after growing through a
+// sequence of uneven prefills on M2 Pro. Run with the DeepSeek-V2-Lite
+// Q4_K_M checkpoint and -count=1 to exercise real Metal scratch reuse.
+func TestMetalRaggedDeepSeekPrefill(t *testing.T) {
+	model, complete := deepSeekPrefillProbe(t, 8192)
 	var text strings.Builder
 	for i := 0; i < 32; i++ {
 		fmt.Fprintf(&text, "Report %d. A public library shares books between local branches and runs free training sessions. The board is comparing ways to improve access without increasing fixed costs.\n", i)
@@ -103,4 +110,31 @@ func TestMetalRaggedDeepSeekPrefill(t *testing.T) {
 			complete(prompt, 3)
 		}
 	}
+}
+
+// Warm the paged server with the report workload before crossing the first
+// 512-row chunk that fits fewer than 32 queries in the 16 MiB score buffer.
+func TestMetalLongDeepSeekPrefill(t *testing.T) {
+	model, complete := deepSeekPrefillProbe(t, 25088)
+	const paragraph = "A regional library network exchanges books, magazines, and teaching kits. " +
+		"Analysts record circulation, delivery time, travel distance, and the number " +
+		"of library visits. They compare two routes and report their observations " +
+		"each week. Branches keep a copy of the transfer log so staff can check " +
+		"delivery dates and plan their collections. "
+	prompt := func(n int) []int {
+		text := fmt.Sprintf("Report %d, route 1, branch 0. ", n) + strings.Repeat(paragraph, 1+n/32)
+		ids := model.Tokenizer.Encode(text)
+		if model.BOS != nil {
+			ids = append([]int{*model.BOS}, ids...)
+		}
+		if len(ids) < n {
+			t.Fatalf("report tokenized to %d IDs, want at least %d", len(ids), n)
+		}
+		return ids[:n]
+	}
+	complete(prompt(512)[:96], 8)
+	for _, n := range []int{64, 512, 2048, 6144} {
+		complete(prompt(n), 8)
+	}
+	complete(slices.Repeat(prompt(6144), 4), 8)
 }

@@ -331,6 +331,9 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 		{31, 16415, 3, true},
 		{129, 512, 2, true},
 		{65, 6144, 3, true},
+		{32, 8704, 2, false},
+		{33, 16353, 3, false}, // two aligned value products and one uneven tail
+		{48, 16384, 3, false},
 		{33, 16384, 3, true},
 		{33, 16385, 3, true},
 		{32, 32768, 4, true},
@@ -404,6 +407,25 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 					if profile.Events[3*i].Label != "mha.rect.scores.32x32" || profile.Events[3*i+2].Label != "mha.rect.values.16x32" {
 						t.Fatalf("missing score or value kernel: %+v", profile.Events)
 					}
+				}
+			} else if tc.keys > 8192 && tc.keys <= 32768 {
+				// The rows and visible key counts in these fixtures determine
+				// which tiles use the native value product.
+				nativeTiles := tc.tiles
+				switch {
+				case tc.rows == 48 && tc.keys == 16384:
+					nativeTiles = 0
+				case tc.keys == 16353:
+					nativeTiles = 1
+				}
+				native := 0
+				for _, event := range profile.Events {
+					if event.Label == "mha.rect.values.16x32" {
+						native++
+					}
+				}
+				if native != nativeTiles || len(profile.Events) != tc.tiles+nativeTiles || profile.OmittedMPS != 2*tc.tiles-nativeTiles {
+					t.Fatalf("got %d native value products, want %d: %+v", native, nativeTiles, profile)
 				}
 			} else if len(profile.Events) != tc.tiles || profile.OmittedMPS != 2*tc.tiles {
 				t.Fatalf("got %d events and %d MPS products for %d tiles", len(profile.Events), profile.OmittedMPS, tc.tiles)
