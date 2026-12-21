@@ -833,20 +833,24 @@ inline uint mla_block_end(constant MLAKeyBlock &block, uint row) {
     return visible > block.firstKey ? min(block.keys, visible - block.firstKey) : 0;
 }
 
+inline float4 mla_ordered_cache4(device const uchar *cache, ulong index) {
+    return halfKV ? float4(((device const half4 *)cache)[index]) : ((device const float4 *)cache)[index];
+}
+
 // Eight heads share each key load. Match mha_rect_f32's float4 dot and
 // ascending feature accumulation before applying the attention scale.
 kernel void mla_ordered_scores(device const float4 *query [[buffer(0)]],
-    device const half4 *cache [[buffer(1)]], device float *scores [[buffer(2)]],
+    device const uchar *cache [[buffer(1)]], device float *scores [[buffer(2)]],
     constant MLAKeyBlock &block [[buffer(3)]], constant float &scale [[buffer(4)]],
     uint2 gid [[thread_position_in_grid]]) {
     uint row = gid.y * 8, key = gid.x;
     if (key >= mla_block_end(block, row)) return;
     query += row * 144;
-    cache += (ulong(block.firstKey) + key) * 144;
+    ulong entry = (ulong(block.firstKey) + key) * 144;
     float sums[8] = {};
     #pragma clang loop unroll_count(4)
     for (uint d = 0; d < 144; d++) {
-        float4 value = float4(cache[d]);
+        float4 value = mla_ordered_cache4(cache, entry + d);
         for (ushort h = 0; h < 8; h++) sums[h] += dot(query[h * 144 + d], value);
     }
     for (ushort h = 0; h < 8; h++) scores[(row + h) * block.keys + key] = sums[h] * scale;
@@ -875,7 +879,7 @@ kernel void mla_ordered_softmax(device float *scores [[buffer(0)]],
 }
 
 kernel void mla_ordered_values(device const float *weights [[buffer(0)]],
-    device const half4 *cache [[buffer(1)]], device const float *retains [[buffer(2)]],
+    device const uchar *cache [[buffer(1)]], device const float *retains [[buffer(2)]],
     device const float2 *stats [[buffer(3)]], device float4 *output [[buffer(4)]],
     constant MLAKeyBlock &block [[buffer(5)]], device float4 *carry [[buffer(6)]],
     uint2 group [[threadgroup_position_in_grid]], ushort part [[simdgroup_index_in_threadgroup]],
@@ -883,7 +887,7 @@ kernel void mla_ordered_values(device const float *weights [[buffer(0)]],
     // All four heads belong to the same token and have the same causal end.
     uint row = group.y * 4, col = group.x * 32 + lane;
     uint end = mla_block_end(block, row), groups = (block.keys + 31) / 32;
-    cache += ulong(block.firstKey) * 144;
+    ulong entry = ulong(block.firstKey) * 144;
     float4 sums[4];
     for (ushort r = 0; r < 4; r++) {
         sums[r] = block.firstKey ? carry[((row + r) * 4 + part) * 128 + col] : float4(0.f);
@@ -895,7 +899,7 @@ kernel void mla_ordered_values(device const float *weights [[buffer(0)]],
             prob[r] = first + lane < end ? weights[(row + r) * block.keys + first + lane] : 0.f;
         }
         for (uint j = 0; j < min(32u, end - first); j++) {
-            float4 value = float4(cache[(first + j) * 144 + col]);
+            float4 value = mla_ordered_cache4(cache, entry + (first + j) * 144 + col);
             for (ushort r = 0; r < 4; r++) sums[r] = fma(simd_broadcast(prob[r], j), value, sums[r]);
         }
     }

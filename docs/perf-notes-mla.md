@@ -1761,3 +1761,63 @@ go test ./backend/metal -run '^TestMetal(Short|Long)OrderedPrefill$' -count=1
 go test ./backend/metal -run '^$' \
   -bench '^BenchmarkMetalMLAAttention$/rows(9|16|31)$/keys(511|512)$' -benchtime=32x -count=4
 ```
+
+## Avoid the F32 compact prefill fallback
+
+At `319a5f25a`, the shared F32 latent cache selected with
+`gpu.WithFloatLatentMetalGGUFKV()` used rectangular attention below
+32 query rows or when fewer than 16 queries fit in the score workspace.
+For 16 heads and 16 MiB of float32 scores, 16,384 keys fit exactly
+16 queries. One more key drops capacity to 15. Holding the query count
+at 32 exposes the switch. On a 19-core M2 Pro, the complete attention
+call took 5.27 ms at 16,384 keys and 325 ms at 16,385 keys.
+
+The fallback calculated each 576-feature query/key dot four times to
+produce 512 value channels. Use the existing ordered score, softmax and
+value stages for the F32 shapes that reached this fallback. Specialize
+the two cache readers on the stored element type. Both operate on the
+original F32 data, share the scores across value slices and keep the
+rectangular kernel's reduction order. The command still owns its scratch
+and the explicit workspace remains bounded at 16 MiB.
+
+Hold the synthetic F32 query and cache tensors fixed per shape. Warm
+each pipeline once, measure the median of three complete synchronized
+calls, reverse the order and average the two medians. At 32 queries and
+16,385 keys the ordered call took 14.92 ms with every output bit matching
+the parent. An MPS matrix-product trial took 7.35 ms but changed the
+output bits. With 31 queries and 6,144 keys the parent took 114.22 ms and
+the ordered path took 5.24 ms. Separate K and V storage selects the
+original rectangular kernel for the regression oracle. Copy the value
+columns from the F32 cache so that it covers values beyond F16 precision.
+
+For the trained check, load DeepSeek-V2-Lite-Chat Q4_K_M with Go 1.27.5.
+Build a 16,384-token compact F32 prefix in 512-row chunks. Restore the
+corresponding bytes from each of the 27 layers in each process. Time the
+synchronous `StepNLastInto` call through its final vocabulary row. The
+table gives median seconds from report and Go-source suffixes with process
+order reversed between runs. Prefix construction, snapshot transfer and
+four subsequent teacher-forced decode steps are outside the append timer.
+
+| Cached tokens | New tokens | Parent seconds | Candidate seconds | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 31 | 0.166 | 0.159 | 1.05× |
+| 256 | 31 | 0.290 | 0.164 | 1.76× |
+| 512 | 31 | 0.416 | 0.169 | 2.46× |
+| 6,144 | 31 | 3.249 | 0.300 | 10.83× |
+| 16,352 | 32 | 0.265 | 0.261 | 1.01× |
+| 16,352 | 33 | 9.212 | 0.554 | 16.63× |
+| 16,384 | 9 | 2.572 | 0.167 | 15.43× |
+| 16,384 | 32 | 8.932 | 0.522 | 17.10× |
+
+Across seven prefix depths and 52 trained histories, all 260 full-vocabulary
+rows were finite and matched the parent byte for byte. The faster MPS trial
+matched all 260 greedy choices, yet changed 150 full vectors. Its maximum
+softmax total variation against the parent was 0.06583. The shipped path
+retains the original logits at the crossover.
+
+```sh
+go test ./backend/metal -run '^TestMetal(Float|Short|Long)OrderedPrefill$' -count=1
+GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalFloatLatentAppend$/prefix16352/rows(32|33)$' -benchtime=2x -count=2
+```

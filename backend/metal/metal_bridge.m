@@ -12624,20 +12624,25 @@ int mtl_recorder_paged_mla(void *rec, void *q, void *compressed, void *latent, v
 // Share scores across value channels while preserving the rectangular
 // kernel's reduction order. Long histories carry partials across key blocks.
 static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *out,
-                                       int sq, int sk, float scale) {
+                                       int sq, int sk, float scale, bool halfKV) {
     // The rectangular reference uses up to four SIMD groups for these batches.
-    if (!m2Sources[M2Prefill] || gMHARect[1].maxTotalThreadsPerThreadgroup < 128) return false;
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> score, softmax, value;
-    dispatch_once(&init, ^{
-        id<MTLLibrary> lib = m2_library(M2Prefill);
-        id<MTLFunction> fn = [lib newFunctionWithName:@"mla_ordered_scores"];
-        if (fn) score = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
-        fn = [lib newFunctionWithName:@"mla_ordered_softmax"];
+    if (!m2Sources[M2Prefill] || gMHARect[halfKV].maxTotalThreadsPerThreadgroup < 128) return false;
+    static dispatch_once_t initSoftmax, initKV[2];
+    static id<MTLComputePipelineState> scores[2], softmax, values[2];
+    dispatch_once(&initSoftmax, ^{
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"mla_ordered_softmax"];
         if (fn) softmax = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
-        fn = [lib newFunctionWithName:@"mla_ordered_values"];
-        if (fn) value = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
+    dispatch_once(&initKV[halfKV], ^{
+        id<MTLLibrary> lib = m2_library(M2Prefill);
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"mla_ordered_scores" constantValues:constants error:NULL];
+        if (fn) scores[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        fn = [lib newFunctionWithName:@"mla_ordered_values" constantValues:constants error:NULL];
+        if (fn) values[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> score = scores[halfKV], value = values[halfKV];
     if (score.threadExecutionWidth != 32 || softmax.threadExecutionWidth != 32 ||
         value.threadExecutionWidth != 32 || score.maxTotalThreadsPerThreadgroup < 128 ||
         softmax.maxTotalThreadsPerThreadgroup < 128 || value.maxTotalThreadsPerThreadgroup < 128) return false;
@@ -12702,18 +12707,21 @@ static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *ou
 static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out, id<MTLBuffer> workspace,
                                           const int *params, float scale, bool halfKV, bool fastCached) {
     int sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
-    const bool deepseek = gDeviceIsM2Pro && halfKV && heads == 16 && width == 576 && rank == 512;
+    const bool compactM2 = gDeviceIsM2Pro && heads == 16 && width == 576 && rank == 512;
+    const bool compactF16 = compactM2 && halfKV;
     // Once fewer than eight query tokens fit against all keys, MPS repeatedly
     // streams the full cache for skinny products. Tile both dimensions there.
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
-    const bool blockKeys = fastCached && deepseek && tile < 8 && sq > 8;
-    // Short prompts retain the rectangular scorer's float4 dot order.
-    // Compute it once for all four 128-channel slices of the value output.
-    if (deepseek && sq > 8 && ((sq < 32 && sk < 512) || (!fastCached && tile < 4)))
-        return encode_ordered_mla_prefill(rec, q, cache, out, sq, sk, scale);
+    const bool blockKeys = fastCached && compactF16 && tile < 8 && sq > 8;
+    // Keep the rectangular reduction order for the shapes which would fall
+    // back to recomputing each score for four slices of the value output.
+    const bool rectangularFallback = halfKV ? ((sq < 32 && sk < 512) || (!fastCached && tile < 4))
+                                      : (sq < 32 || tile < 16);
+    if (compactM2 && sq > 8 && rectangularFallback)
+        return encode_ordered_mla_prefill(rec, q, cache, out, sq, sk, scale, halfKV);
     bool wide = false;
     bool borrowedMoE = false;
-    if (!fastCached && deepseek && sk > 32768 && sk <= 65536 && sq > 8) {
+    if (!fastCached && compactF16 && sk > 32768 && sk <= 65536 && sq > 8) {
         NSUInteger rowBytes = (NSUInteger)heads * sk * sizeof(float);
         NSUInteger maxTile = (NSUInteger)MIN(sq, 32);
         NSUInteger fit = MIN(maxTile, workspace.length / rowBytes);
@@ -12740,7 +12748,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     // rows for the native score and value products to beat skinny MPS GEMMs.
     // A caller-owned tile still favors MPS values at 32,799 keys, while
     // both workspace sizes favor the native products by 34,816.
-    const bool longFullKeys = deepseek && !blockKeys && sk >= 34816 && tile >= 4;
+    const bool longFullKeys = compactF16 && !blockKeys && sk >= 34816 && tile >= 4;
     id<MTLComputePipelineState> scorePipeline = wide || longFullKeys ? shared_rect_score_pipeline(true, 32, false) : nil;
     if (wide && !scorePipeline) {
         wide = false;
@@ -12753,7 +12761,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         tile = MIN((NSUInteger)sq, sharedRectScoreLimit / ((keyTile + 2) * sizeof(float)) / heads);
     }
     if (tile < 4 || rank % 8 != 0 || !m2Sources[M2Prefill]) return false;
-    if (deepseek) {
+    if (compactF16) {
         // Each token supplies 16 matrix rows. Prefer aligned products
         // within the existing workspace budget.
         if (tile >= 128) tile = 128;
@@ -12765,7 +12773,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
 
     // In short compact prefills MPS can leave nonfinite scores or values in
     // the final partial query tile, even with finite queries and cache rows.
-    const bool nativeTail = deepseek && !blockKeys && sk <= 512 && (NSUInteger)sq % tile != 0;
+    const bool nativeTail = compactF16 && !blockKeys && sk <= 512 && (NSUInteger)sq % tile != 0;
     if (nativeTail) {
         scorePipeline = shared_rect_score_pipeline(true, 32, false);
         if (!scorePipeline) return false;
