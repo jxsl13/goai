@@ -360,6 +360,17 @@ Measure one complete fresh prompt: a gain in the last chunk affects only
 the portion of the prompt that runs past the crossover.
 [Medium-context DeepSeek prefill](perf-notes-mla.md#reusing-expert-storage-during-fresh-prefill)
 
+When a fixed-history decoder comparison passes and a warmed server still
+fails, retain the exact preceding requests. Scan only newly published KV
+rows after each completed chunk and record the first nonfinite position
+and layer. Stop the preceding layer after recording its products and
+capture the operands and result. Replay those bytes on a fresh recorder
+and substitute score and value products independently in the original
+server. A successful isolated replay establishes that those inputs can
+produce a finite result; the full request tests the substitution under
+the original allocation and command history.
+[DeepSeek paged prefill at 8,704 visible keys](perf-notes-mla.md#finite-value-products-in-medium-context-paged-prefill)
+
 ## Verify a cheap candidate before doing exhaustive work
 
 When candidates have a known ordering, test the highest-ranked ones against

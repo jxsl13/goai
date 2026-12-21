@@ -1874,3 +1874,41 @@ GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalLongPrefill$/prefix32256/rows(511|512)$' -benchtime=2x
 ```
+
+## Finite value products in medium-context paged prefill
+
+On a 19-core M2 Pro, the native server returned sampler token −1 for a
+24,576-token DeepSeek-V2-Lite-Chat Q4_K_M prompt in two processes on
+each of 731a0c2c and 05a67607. Use one slot, a 25,088-token context,
+the default F16 cache and eight greedy outputs. Run a 96-token warmup,
+then 64-, 512-, 2,048- and 6,144-token reports, followed by four
+repetitions of the 6,144-token input IDs as a single fresh request.
+llama.cpp b13435 completed both repetitions.
+
+Scan the new F16 KV rows after each synchronous prefill chunk in the
+warmed server. The first nonfinite entry was at token 8,192 in layer 1.
+In a separate run, stop after layer 0 on the 512-row chunk ending at
+8,704. All 4,718,592 prepared query elements and all 5,013,504 visible
+cache elements were finite. The latent output contained 729,088 NaNs in
+the even value columns of the first 178 token rows. On a fresh recorder,
+all tested implementations produced identical finite results on those
+same operand bytes, including with a poisoned destination.
+
+Replay the request through the server with individual substitutions.
+Keeping MPS values and substituting the native scorer still failed at
+the original position. Native values produced eight tokens at 8,705
+and 24,576 inputs. Substituting native values only when the visible
+key count was uneven modulo eight moved the first failure to token
+8,256. Testing key alignment modulo 16 alone moved it to token 21,632.
+
+For compact F16 full-key attention at 8,193–32,768 visible keys, keep
+MPS values when the tile's query count and visible key count are both
+multiples of 16. Use the existing native value product otherwise. This
+tests the physical dimensions of each tile, including the final one.
+With the revised uninstrumented server the 24,576-token request produced
+the same eight tokens as llama.cpp. Run the trained regression with
+
+```sh
+GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
+  go test ./cmd/gollama -run '^TestMetalLongDeepSeekPrefill$' -count=1 -v
+```

@@ -12799,8 +12799,12 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
 
     // Full-key MPS value products slow down at long prefix lengths on M2 Pro.
     // The blocked path accumulates partial values and needs its own product.
+    // With medium F16 histories on M2 Pro, the mixed-type MPS value
+    // product can write NaNs on an uneven tile in a trained command.
+    const bool unevenValues = compactF16 && !blockKeys && sk > 8192 && sk <= 32768 &&
+                              (tile % 16 != 0 || sq % 16 != 0 || sk % 16 != 0);
     id<MTLComputePipelineState> nativeValues = nil;
-    if (longFullKeys || nativeTail) {
+    if (longFullKeys || nativeTail || unevenValues) {
         static dispatch_once_t initValues;
         static id<MTLComputePipelineState> pipe;
         dispatch_once(&initValues, ^{
@@ -12810,16 +12814,19 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128)
             nativeValues = pipe;
     }
-    if (nativeTail && !nativeValues) return false;
+    if ((nativeTail || unevenValues) && !nativeValues) return false;
     MPSDataType cacheType = halfKV ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
     NSUInteger cacheStride = (NSUInteger)width * (halfKV ? sizeof(uint16_t) : sizeof(float));
     for (NSUInteger first = 0; first < (NSUInteger)sq; first += tile) {
         int count = (int)MIN(tile, (NSUInteger)sq - first);
         NSUInteger rows = (NSUInteger)count * heads;
         NSUInteger outOffset = first * heads * rank * sizeof(float);
+        int prefix = sk - sq + (int)first;
+        int visible = prefix + count;
         bool usePipelines = !nativeTail || (NSUInteger)count < tile;
         id<MTLComputePipelineState> tileScores = usePipelines ? scorePipeline : nil;
-        id<MTLComputePipelineState> tileValues = usePipelines ? nativeValues : nil;
+        bool useNativeValues = unevenValues ? (count % 16 != 0 || visible % 16 != 0) : usePipelines;
+        id<MTLComputePipelineState> tileValues = useNativeValues ? nativeValues : nil;
         MPSMatrix *qm = nil;
         if (!tileScores) {
             MPSMatrixDescriptor *qa = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:width
@@ -12833,8 +12840,6 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
                 rowBytes:(NSUInteger)rank * sizeof(float) dataType:MPSDataTypeFloat32];
             dst = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out offset:outOffset descriptor:result];
         }
-        int prefix = sk - sq + (int)first;
-        int visible = prefix + count;
         for (int firstKey = 0; firstKey < visible; firstKey += keyTile) {
             int keys = MIN(keyTile, visible - firstKey);
             NSUInteger cacheOffset = (NSUInteger)firstKey * cacheStride;
