@@ -18,6 +18,14 @@ func TestMLABatchTile(t *testing.T) {
 			t.Errorf("%d rows: tile %d, want %d", rows, got, want)
 		}
 	}
+	for _, tc := range []struct{ remaining, limit, want int }{
+		{1023, 1024, 1023}, {2047, 2048, 2047}, {2047, 1024, 1024}, {2046, 2048, 1024},
+		{2047, 2047, 2047}, {2047, 2046, 1024}, {1023, 512, 512}, {2048, 0, 512},
+	} {
+		if got := mlaPromptTile(tc.remaining, tc.limit); got != tc.want {
+			t.Errorf("%d rows with %d available: tile %d, want %d", tc.remaining, tc.limit, got, tc.want)
+		}
+	}
 }
 
 // An unaligned fork shares whole KV pages and copies a partial tail. Compare
@@ -46,6 +54,22 @@ func TestDeepSeekStreamedPrefillFork(t *testing.T) {
 			defer b.Close()
 			if !b.model.mlaStreamPrefill {
 				t.Skip("requires streamed compact MLA")
+			}
+			if tc.rows > metalBatchTile {
+				// Warm the cache, then hold back one sampling token from a full tile.
+				seq := b.NewSequence()
+				active := []gpudecode.BatchSequence{seq}
+				err := b.prefillBatchCache(active, [][]int32{ids[:512]})
+				if err == nil {
+					err = b.prefillBatchCache(active, [][]int32{ids[512 : 512+tc.rows-1]})
+				}
+				seq.Release()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := b.model.fullScratch.rows; got != tc.rows-1 {
+					t.Fatalf("physical tail used %d rows, want %d", got, tc.rows-1)
+				}
 			}
 			seed := func(seq gpudecode.BatchSequence) {
 				if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{ids}); err != nil {

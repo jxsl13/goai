@@ -2248,8 +2248,10 @@ the cost of reconstructing each 512-key cache tile across more queries.
 With fast cached attention enabled, the server now passes its planned row
 budget into the decoder. A single compact DeepSeek-V2-Lite prompt on M2 Pro
 can use complete 1,024- or 2,048-row passes through 32,768 visible keys.
-Wider activation buffers are allocated on demand. A partial tile uses the
-largest complete width that fits, then the ordinary 512-row batching.
+Wider activation buffers are allocated on demand. The scheduler normally
+holds back the sampling token. A tail of 1,023 or 2,047 query rows fits
+in one pass within the corresponding width budget. Other remainders use
+the largest complete width that fits, then the ordinary 512-row batching.
 Multiple active prompts in one decoder call retain their existing tiling.
 The calibration probe uses the scratch width fitted to its own budget.
 The resulting physical width is part of the fast-mode disk-cache namespace.
@@ -2265,6 +2267,13 @@ batch limits set to 2,048, the first paired measurement on a 24,576-token
 report fell from 78.23 s on the parent to 58.56 s on the bounded
 implementation. At 6,144 tokens the corresponding times were 10.16 and
 8.88 s. Both builds returned the same eight greedy text tokens.
+
+With 24,576 prompt tokens, holding back the sampling token leaves 2,047
+queries on the last large pass. Splitting them into 1,024, 512 and 511
+queries projects the long prefix three times. Finishing the tail in one
+pass reached first text in 56.34 and 56.26 seconds in the focused trial.
+A matched 2,048-row llama.cpp b13435 process between those runs took
+56.77 seconds. This is a sub-1% difference on one machine.
 
 For the standard seven fixed histories, a 2,048-row serving scheduler and
 a 512-row scheduler agreed on 62/63 greedy choices. All 63 comparisons

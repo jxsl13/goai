@@ -54,7 +54,7 @@ type batchedMetalDecoder struct {
 
 const metalBatchTile = 512
 
-// Choose only complete wide tiles. Use the ordinary tile for the remainder.
+// Select the largest complete tile allowed by the row budget.
 func mlaBatchTile(rows int) int {
 	switch {
 	case rows >= 2048:
@@ -64,6 +64,15 @@ func mlaBatchTile(rows int) int {
 	default:
 		return metalBatchTile
 	}
+}
+
+// A prompt ending one row before a full tile commonly has its sampling token
+// held back. Finishing that tail in one pass avoids projecting the prefix again.
+func mlaPromptTile(remaining, limit int) int {
+	if remaining <= limit && isWideMLATile(remaining) {
+		return remaining
+	}
+	return mlaBatchTile(min(remaining, limit))
 }
 
 var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
@@ -632,7 +641,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		first := seq
 		if len(prompts) == 1 && b.mlaPrefillRows > metalBatchTile {
 			pos := b.active[0].length + offset
-			tile = mlaBatchTile(min(b.mlaPrefillRows, len(prompts[0])-offset, mlaStreamMaxKeys-pos))
+			tile = mlaPromptTile(len(prompts[0])-offset, min(b.mlaPrefillRows, mlaStreamMaxKeys-pos))
 		}
 		tokens, states := b.promptInputs(tile)
 		selected = selected[:0]
