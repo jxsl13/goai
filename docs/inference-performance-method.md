@@ -229,6 +229,16 @@ at the same restored prefix. This exposed an additional 8.82 ms in the
 score product after replacing the value product at 40,960 keys.
 [Score and value dispatch measurements](perf-notes-mla.md#score-and-value-dispatch-at-40960-keys)
 
+When a workspace limit selects a different reduction, inspect the
+reference's addition order before moving the dispatch boundary. Carry
+each independent partial sum across key blocks. Budget its storage and
+the online normalization state alongside the score matrix. This can
+recover parallelism while retaining the previous output bits. Check the
+first and last partial blocks, a second query tile, the output guard and
+reuse of the same scratch on successive calls. Then replay a trained
+prefix against the unmodified decoder.
+[DeepSeek at the four-query workspace boundary](perf-notes-mla.md#exact-prefill-beyond-65536-keys)
+
 ### Trace a batched Metal step
 
 Use `gpu.ProfileMetalBatchStep` for one GPU-resident batch. It advances

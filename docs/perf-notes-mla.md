@@ -1331,3 +1331,74 @@ test driver to check the dispatch boundary:
 GOAI_BENCH_MLA_LONG=exact go test ./backend/metal -run '^$' \
   -bench '^BenchmarkMetalMLAAttention$/^rows32$/^keys(40959|40960|49152)$' -benchtime=3x -count=3
 ```
+
+### Exact prefill beyond 65,536 keys
+
+On `b19de2af7`, the ordinary 16 MiB score buffer fits four whole
+queries at 65,536 keys and three at 65,537. For a compact M2 Pro
+append with more than eight queries, falling below four selected the
+rectangular kernel. That kernel computed the same query/key scores
+for each of the four 128-channel slices of the value output.
+
+The revised path scores eight heads per key load and visits up to
+8,192 keys per block. It retains the rectangular kernel's four
+independent partial sums. Each SIMD group processes 32 consecutive keys
+at a time and the next group takes the next 32. Carry the running maximum,
+probability mass and weighted values into the next block and combine the
+four partials in their original order. This lets several heads share each
+value load while keeping the reference's float32 accumulation order.
+
+At most 24 query tokens fit in a tile. The score block, one rescaling
+factor per 32 keys, and four copies of the running state together use
+16,134,144 bytes for that tile. The allocation fits the recorder's
+existing 16 MiB budget and needs no decoder-owned score buffer.
+[Online softmax normalization](https://arxiv.org/abs/1805.02867)
+
+| Queries × visible keys | Rectangular (ms) | Ordered blocks (ms) |
+| --- | ---: | ---: |
+| 9 × 65,545 | 355.38 | 13.50 |
+| 31 × 65,567 | 1,202.16 | 47.40 |
+| 9 × 131,072 | 717.14 | 26.58 |
+
+These are synchronized attention calls on the 19-core M2 Pro with
+no dedicated score allowance. Discard one warmup, average two calls,
+reverse variant order and repeat. All output bits matched. Against a
+separate scalar float64 calculation, the maximum absolute error on
+six query/head rows × 512 channels at each of five shapes through
+163,840 keys was 6.44 × 10⁻⁸.
+
+Populate a 27-layer compact F16 cache from DeepSeek-V2-Lite-Chat
+Q4_K_M in 512-token chunks and restore the same 65,536-token prefix
+in each build. Time synchronous appends through the final vocabulary
+row, then feed four fixed continuation tokens. Medians below include
+a report and a code suffix and two fresh processes per build in
+reversed order. Loading the checkpoint and constructing the prefix
+are outside the timer.
+
+| New tokens | Rectangular (s) | Ordered blocks (s) |
+| ---: | ---: | ---: |
+| 9 | 9.661 | 0.411 |
+| 32 | 33.642 | 1.394 |
+
+All 20 distinct full-vocabulary rows matched the parent byte for byte.
+Another candidate used the existing matrix score and value products
+with the automatic 128 MiB score allowance. Its 32-token median was
+0.926 s, but one of the 20 rows exceeded the 0.10 total variation
+threshold (0.112). Keep the ordered reduction on the default path.
+
+For the serving check, restore the same prefix into a one-slot paged
+server and send 10 or 32 new tokens with four greedy outputs. All 16
+requests reported exactly 65,536 cached tokens and the two texts per
+length matched in both builds and repetitions. With the optional
+decoder score allowance set to zero, median complete response time was
+16.644 → 0.876 s for 10 new tokens and
+32.668 → 1.565 s for 32.
+
+Run the rectangular oracle and the synchronized operator benchmark on
+the target device. Use the same benchmark driver on both revisions.
+
+```sh
+go test ./backend/metal -run '^TestMetalLongOrderedPrefill$' -count=1
+GOAI_BENCH_MLA_LONG=exact go test ./backend/metal -run '^$' \
+  -bench '^BenchmarkMetalMLAAttention$/^rows9$/^keys(65536|65537|131073)$' -benchtime=2x -count=2
+```
