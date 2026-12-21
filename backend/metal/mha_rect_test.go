@@ -332,6 +332,9 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 		{32, 32768, 4, true},
 		{33, 32769, 33, true},
 		{9, 65537, 33, true},
+		{31, 34815, 5, false},
+		{31, 34816, 5, false},
+		{31, 34817, 5, false},
 		{31, 40959, 6, false},
 		{31, 40960, 6, false},
 		{31, 40961, 6, false},
@@ -373,7 +376,7 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 				if len(profile.Events) != 1 || profile.Events[0].Label != "mha.rect" || profile.OmittedMPS != 0 {
 					t.Fatalf("short prompt used unexpected dispatches: %+v", profile)
 				}
-			} else if tc.keys >= 40960 && !tc.fastCached {
+			} else if tc.keys >= 34816 && !tc.fastCached {
 				if len(profile.Events) != 3*tc.tiles || profile.OmittedMPS != 0 {
 					t.Fatalf("unexpected long score/value dispatches: %+v", profile)
 				}
@@ -411,7 +414,7 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro compact latent prefill")
 	}
-	for _, shape := range [][3]int{{33, 32769, 32}, {32, 40959, 32}, {31, 40961, 12}, {31, 49183, 31}, {9, 65536, 9}, {32, 49152, 7}, {33, 49153, 8}, {31, 49183, 15}, {65, 65536, 23}} {
+	for _, shape := range [][3]int{{33, 32769, 32}, {32, 34815, 32}, {32, 34816, 32}, {32, 40959, 32}, {31, 40961, 12}, {31, 49183, 31}, {9, 65536, 9}, {32, 49152, 7}, {33, 49153, 8}, {31, 49183, 15}, {65, 65536, 23}} {
 		rows, keys, capacity := shape[0], shape[1], shape[2]
 		t.Run(fmt.Sprintf("%dx%d/tile%d", rows, keys, capacity), func(t *testing.T) {
 			const heads, rank, rope = 16, 512, 64
@@ -473,7 +476,7 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 					labels = []string{"mha.rect.scores.32x32", "mha.rect.softmax.wide"}
 					mps--
 				}
-				if keys >= 40960 {
+				if keys >= 34816 {
 					if !useWide {
 						labels = []string{"mha.rect.scores.32x32", "mha.rect.softmax"}
 						mps--
@@ -758,7 +761,7 @@ func BenchmarkMetalMLAAttention(b *testing.B) {
 		out := profileBuffer(b, make([]float32, rows*heads*rank))
 		lengths := []int{600, 2000, 6700, 16000}
 		if long {
-			lengths = []int{32768, 32769, 40959, 40960, 49152, 65536, 65537}
+			lengths = []int{32768, 32769, 34815, 34816, 40959, 40960, 49152, 65536, 65537}
 			if mode == "exact" {
 				lengths = append(lengths, maxKeys)
 			}

@@ -65,7 +65,7 @@ func streamParts(t *testing.T, body string) (reasoning, content string) {
 func TestStructuredOutputWithThinkingIsContent(t *testing.T) {
 	const answer = `{"a":1}`
 	h := newTestHandler(t, guidedEngine(answer))
-	msg := decodeReply(t, post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Hi"}],`+
+	msg := decodeReply(t, post(h, "/v1/chat/completions", `{"model":"qwen","temperature":0,"messages":[{"role":"user","content":"Hi"}],`+
 		`"chat_template_kwargs":{"enable_thinking":true},"response_format":{"type":"json_object"}}`)).Choices[0].Message
 	if msg.Content == nil || *msg.Content != answer || msg.ReasoningContent != nil {
 		t.Fatalf("structured reply with thinking: %+v", msg)
@@ -83,7 +83,7 @@ func TestStructuredOutputWithThinkingIsContent(t *testing.T) {
 func TestStructuredOutputContinuesPrefill(t *testing.T) {
 	h := newTestHandler(t, guidedEngine(`"a":1}`))
 	request := func(prefill string) string {
-		return `{"model":"qwen","messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":` + prefill + `}],"response_format":{"type":"json_object"}}`
+		return `{"model":"qwen","temperature":0,"messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":` + prefill + `}],"response_format":{"type":"json_object"}}`
 	}
 	w := post(h, "/v1/chat/completions", request(`"{"`))
 	if msg := decodeReply(t, w).Choices[0].Message; msg.Content == nil || *msg.Content != `{"a":1}` {
