@@ -12580,8 +12580,11 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     }
     // On the M2 Pro a wide mixed-type MPS score product can leave NaNs in
     // valid query/head rows. The compact score kernel writes each visible dot.
-    id<MTLComputePipelineState> wideScores = wide ? shared_rect_score_pipeline(true, 32, false) : nil;
-    if (wide && !wideScores) {
+    // With many keys, even the ordinary 16 MiB buffer fits enough head
+    // rows for the native score and value products to beat skinny MPS GEMMs.
+    const bool longFullKeys = deepseek && !blockKeys && sk >= 40960 && tile >= 4;
+    id<MTLComputePipelineState> scorePipeline = wide || longFullKeys ? shared_rect_score_pipeline(true, 32, false) : nil;
+    if (wide && !scorePipeline) {
         wide = false;
         borrowedMoE = false;
         tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
@@ -12623,7 +12626,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     // Full-key MPS value products slow down at long prefix lengths on M2 Pro.
     // The blocked path accumulates partial values and needs its own product.
     id<MTLComputePipelineState> nativeValues = nil;
-    if (deepseek && !blockKeys && sk >= 49152) {
+    if (longFullKeys) {
         static dispatch_once_t initValues;
         static id<MTLComputePipelineState> pipe;
         dispatch_once(&initValues, ^{
@@ -12640,7 +12643,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         NSUInteger rows = (NSUInteger)count * heads;
         NSUInteger outOffset = first * heads * rank * sizeof(float);
         MPSMatrix *qm = nil;
-        if (!wide) {
+        if (!scorePipeline) {
             MPSMatrixDescriptor *qa = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:width
                 rowBytes:(NSUInteger)width * sizeof(float) dataType:MPSDataTypeFloat32];
             qm = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)q
@@ -12662,10 +12665,10 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
             MPSMatrixDescriptor *sc = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:keys
                 rowBytes:(NSUInteger)keys * sizeof(float) dataType:MPSDataTypeFloat32];
             MPSMatrix *sm = [[MPSMatrix alloc] initWithBuffer:scores descriptor:sc];
-            if (wide) {
+            if (scorePipeline) {
                 int geometry[] = {count, keys, heads, 1, width};
                 dispatch_shared_rect_scores(rec, q, first * heads * width * sizeof(float), cache,
-                    scores, geometry, 1.0f, NULL, wideScores, 32);
+                    scores, geometry, 1.0f, NULL, scorePipeline, 32);
             } else {
                 MPSMatrixDescriptor *kb = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:width
                     rowBytes:cacheStride dataType:cacheType];

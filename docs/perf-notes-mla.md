@@ -1234,8 +1234,8 @@ In a second sweep at 32 queries, MPS took 24.23 ms at 40,960 keys
 with a 32-query score buffer and 118.37 ms with the ordinary buffer.
 The native value kernel took 13.41 and 35.31 ms respectively. At
 33,792 keys with the larger buffer MPS still led, 10.71 to 11.01 ms.
-The production threshold is conservative. It selects full-key calls
-with at least 49,152 total keys on the measured compact M2 Pro path.
+The initial dispatch in #2360 selected full-key calls with at least
+49,152 total keys on the measured compact M2 Pro path.
 The explicit 2,048-key blocked reduction retains its own dispatch.
 
 For the trained check, restore the same 49,152-token report prefix to
@@ -1278,3 +1278,56 @@ float64 for six query/head rows at each of three shapes: 31 × 49,183,
 65 × 65,536 and 128 × 49,280. Use exactly representable random F16 cache
 values and compare all 512 value channels in each row. Maximum absolute
 error across the 9,216 comparisons was 1.83 × 10⁻⁷.
+
+### Score and value dispatch at 40,960 keys
+
+On `5b2154014`, replay the complete compact attention call on the 19-core
+M2 Pro, switching the score and value products independently in the same
+binary. Use four calls per cell, discard the first and take the median
+of three. Reverse the order and average the two medians. At 32 queries
+and 40,960 keys, the ordinary 16 MiB buffer fits six queries per tile.
+
+| Score product | Value product | Attention ms |
+| --- | --- | ---: |
+| MPS | MPS | 116.02 |
+| Native 32 × 32 | MPS | 106.86 |
+| MPS | Native 16 × 32 | 34.29 |
+| Native 32 × 32 | Native 16 × 32 | 25.47 |
+
+Every output element matched across these four configurations. With a
+dedicated 32-query score buffer the score product was already native;
+switching the value product cut the same call from 23.72 to 13.40 ms.
+At 512 queries and 6,144 keys, switching both products increased time
+from 23.50 to 26.56 ms. The revised dispatch starts at 40,960 total
+keys and requires room for at least four queries on the existing
+full-key path. The ordinary, decoder-owned and borrowed workspaces
+keep their previous capacities.
+
+Restore the same 27-layer F16 cache built by processing 40,960 trained
+report tokens in chunks of 512. Append 128 report or code tokens. Time
+`StepNLastInto` through the final vocabulary row in parent, candidate,
+candidate, parent process order, with model loading and cache restoration
+outside the timer. The table gives median seconds across both inputs
+and two processes per build.
+
+| Dedicated score allowance | Parent (s) | Revised (s) | Speedup |
+| --- | ---: | ---: | ---: |
+| None | 12.475 | 2.982 | 4.18× |
+| 64 MiB | 3.230 | 1.937 | 1.67× |
+| Automatic (102,400,000 bytes) | 2.734 | 1.780 | 1.54× |
+
+With 32- and 128-token appends, the final prompt logits and four fixed
+continuation rows matched the parent bit for bit at every allowance
+(60 full-vocabulary comparisons). In a one-slot paged HTTP server,
+each request reported exactly 40,960 cached tokens, consumed 128 new
+prompt tokens and generated four greedy tokens. At 64 MiB the median
+complete response fell from 3.289 to 2.072 s. Both suffix texts matched
+across all four processes.
+
+Run the exact-path operator benchmark on both revisions with the same
+test driver to check the dispatch boundary:
+
+```sh
+GOAI_BENCH_MLA_LONG=exact go test ./backend/metal -run '^$' \
+  -bench '^BenchmarkMetalMLAAttention$/^rows32$/^keys(40959|40960|49152)$' -benchtime=3x -count=3
+```
