@@ -12547,6 +12547,82 @@ int mtl_recorder_paged_mla(void *rec, void *q, void *compressed, void *latent, v
     return scores && encode_shared_rect_split_values(rec, scores, cache, out, 0, params, true, &pages) ? 0 : -5;
 }
 
+// Long compact appends can no longer fit four whole queries in the score
+// buffer. Block the key axis as well and carry the reference kernel's four
+// partial reductions until the last block of each query tile.
+static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *out,
+                                       int sq, int sk, float scale) {
+    // Match the reference dispatch only when it uses all four SIMD groups.
+    if (!m2Sources[M2Prefill] || gMHARect[1].maxTotalThreadsPerThreadgroup < 128) return false;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> score, softmax, value;
+    dispatch_once(&init, ^{
+        id<MTLLibrary> lib = m2_library(M2Prefill);
+        id<MTLFunction> fn = [lib newFunctionWithName:@"mla_ordered_scores"];
+        if (fn) score = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        fn = [lib newFunctionWithName:@"mla_ordered_softmax"];
+        if (fn) softmax = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        fn = [lib newFunctionWithName:@"mla_ordered_values"];
+        if (fn) value = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (score.threadExecutionWidth != 32 || softmax.threadExecutionWidth != 32 ||
+        value.threadExecutionWidth != 32 || score.maxTotalThreadsPerThreadgroup < 128 ||
+        softmax.maxTotalThreadsPerThreadgroup < 128 || value.maxTotalThreadsPerThreadgroup < 128) return false;
+
+    const NSUInteger keysPerBlock = 8192, heads = 16, rank = 512;
+    // Per head: probabilities, one rescale per 32 keys, and four copies of
+    // the peak, mass and value vector. Everything fits in the same 16 MiB.
+    const NSUInteger queryBytes = heads * (keysPerBlock + keysPerBlock / 32 + 4*(2 + rank)) * sizeof(float);
+    NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / queryBytes);
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2CachedScores, tile * queryBytes);
+    if (!scratch) return false;
+    for (NSUInteger first = 0; first < (NSUInteger)sq; first += tile) {
+        NSUInteger count = MIN(tile, (NSUInteger)sq - first), rows = count * heads;
+        NSUInteger prefix = (NSUInteger)(sk - sq) + first, visible = prefix + count;
+        NSUInteger retainOffset = rows * keysPerBlock * sizeof(float);
+        NSUInteger statsOffset = retainOffset + rows * (keysPerBlock / 32) * sizeof(float);
+        NSUInteger carryOffset = statsOffset + rows * 8 * sizeof(float);
+        for (NSUInteger key = 0; key < visible; key += keysPerBlock) {
+            NSUInteger keys = MIN(keysPerBlock, visible - key);
+            uint32_t shape[] = {(uint32_t)keys, (uint32_t)prefix, (uint32_t)key, key+keys == visible};
+            recorder_memory_barrier(rec);
+            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.ordered.scores");
+            [enc setComputePipelineState:score];
+            [enc setBuffer:(__bridge id<MTLBuffer>)q offset:first * heads * 576 * sizeof(float) atIndex:0];
+            [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:1];
+            [enc setBuffer:scratch offset:0 atIndex:2];
+            [enc setBytes:shape length:sizeof(shape) atIndex:3];
+            [enc setBytes:&scale length:sizeof(scale) atIndex:4];
+            [enc dispatchThreads:MTLSizeMake(keys,rows/8,1) threadsPerThreadgroup:MTLSizeMake(64,2,1)];
+            recorder_end_compute_encoder(rec, enc);
+
+            recorder_memory_barrier(rec);
+            enc = recorder_compute_encoder(rec, @"mha.rect.ordered.softmax");
+            [enc setComputePipelineState:softmax];
+            [enc setBuffer:scratch offset:0 atIndex:0];
+            [enc setBuffer:scratch offset:retainOffset atIndex:1];
+            [enc setBuffer:scratch offset:statsOffset atIndex:2];
+            [enc setBytes:shape length:sizeof(shape) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake(rows,1,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+            recorder_end_compute_encoder(rec, enc);
+
+            recorder_memory_barrier(rec);
+            enc = recorder_compute_encoder(rec, @"mha.rect.ordered.values");
+            [enc setComputePipelineState:value];
+            [enc setBuffer:scratch offset:0 atIndex:0];
+            [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:1];
+            [enc setBuffer:scratch offset:retainOffset atIndex:2];
+            [enc setBuffer:scratch offset:statsOffset atIndex:3];
+            [enc setBuffer:(__bridge id<MTLBuffer>)out offset:first * heads * rank * sizeof(float) atIndex:4];
+            [enc setBytes:shape length:sizeof(shape) atIndex:5];
+            [enc setBuffer:scratch offset:carryOffset atIndex:6];
+            [enc dispatchThreadgroups:MTLSizeMake(4,rows/4,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+            recorder_end_compute_encoder(rec, enc);
+        }
+    }
+    return true;
+}
+
 static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out, id<MTLBuffer> workspace,
                                           const int *params, float scale, bool halfKV, bool fastCached) {
     int sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
@@ -12555,6 +12631,8 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     // streams the full cache for skinny products. Tile both dimensions there.
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
     const bool blockKeys = fastCached && deepseek && tile < 8 && sq > 8;
+    if (!fastCached && deepseek && tile < 4 && sq > 8)
+        return encode_ordered_mla_prefill(rec, q, cache, out, sq, sk, scale);
     bool wide = false;
     bool borrowedMoE = false;
     if (!fastCached && deepseek && sk > 32768 && sk <= 65536 && sq > 8) {

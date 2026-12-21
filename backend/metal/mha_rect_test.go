@@ -746,6 +746,10 @@ func BenchmarkMetalMLAAttention(b *testing.B) {
 	if long {
 		maxKeys = 65537
 		rowCounts = []int{32, 128}
+		if mode == "exact" {
+			maxKeys = 131073
+			rowCounts = []int{9, 32, 128}
+		}
 	}
 	data := bench.RandF32(tensor.Shape{maxKeys, width}, 17).Storage().F32()
 	cache := latentHalfCache(b, data)
@@ -755,6 +759,9 @@ func BenchmarkMetalMLAAttention(b *testing.B) {
 		lengths := []int{600, 2000, 6700, 16000}
 		if long {
 			lengths = []int{32768, 32769, 40959, 40960, 49152, 65536, 65537}
+			if mode == "exact" {
+				lengths = append(lengths, maxKeys)
+			}
 		} else if rows == 64 {
 			lengths = append(lengths, 16416)
 		}

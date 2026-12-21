@@ -1,0 +1,118 @@
+//go:build darwin && cgo
+
+package metal_test
+
+import (
+	"fmt"
+	"math"
+	"testing"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/internal/bench"
+	"github.com/jxsl13/goai/tensor"
+)
+
+// Separate K and V storage selects the original rectangular kernel. Copy the
+// value columns from the same rounded cache so both paths see identical data.
+func TestMetalLongOrderedPrefill(t *testing.T) {
+	requireMetalProfile(t)
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro compact latent prefill")
+	}
+	const heads, rank, width = 16, 512, 576
+	const maxKeys = 73728
+	source := profileBuffer(t, bench.RandF32(tensor.Shape{maxKeys, width}, 2366).Storage().F32())
+	cache, err := metal.NewDeviceBufferF16Zeros(maxKeys * width)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Release()
+	values, err := metal.NewDeviceBufferF16Zeros(maxKeys * rank)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer values.Release()
+	copyRec, err := metal.NewRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copyRec.Free()
+	if err := copyRec.CopyF32ToF16(source, 0, cache, 0, maxKeys*width); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyRec.Copy2DF32ToF16(source, 0, width, values, 0, rank, maxKeys, rank); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyRec.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	for _, shape := range [][2]int{{9, 65537}, {31, 65537}, {31, 65567}, {9, maxKeys}} {
+		rows, keys := shape[0], shape[1]
+		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {
+			q := profileBuffer(t, bench.RandF32(tensor.Shape{rows * heads, width}, 17).Storage().F32())
+			n := rows * heads * rank
+			const guard = -12345.5
+			output := make([]float32, n+1)
+			output[n] = guard
+			out := profileBuffer(t, output)
+			const scale = 1.0 / 24
+			ref, err := metal.NewRecorder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ref.Free()
+			if err := ref.MHARect(q, cache, values, out, rows, keys, heads, 1, width, rank, 1, 0, scale); err != nil {
+				t.Fatal(err)
+			}
+			if err := ref.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			want := make([]float32, n+1)
+			if err := out.DownloadF32(want); err != nil {
+				t.Fatal(err)
+			}
+			for i := range n {
+				output[i] = float32(math.NaN())
+			}
+			if err := out.UploadF32(output); err != nil {
+				t.Fatal(err)
+			}
+			var prof backend.RecorderProfile
+			rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(128, &prof)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Free()
+			// A second pass must replace all partials left in the recorder's scratch.
+			for _, factor := range []float32{-scale, scale} {
+				if err := rec.(latentAttention).AttendMLALatents(q, cache, out, rows, keys, heads, rank, width-rank, factor); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := rec.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			labels := [...]string{"mha.rect.ordered.scores", "mha.rect.ordered.softmax", "mha.rect.ordered.values"}
+			if len(prof.Events) == 0 || len(prof.Events)%len(labels) != 0 || prof.OmittedOverflow != 0 || prof.OmittedMPS != 0 {
+				t.Fatalf("unexpected ordered prefill profile: %+v", prof)
+			}
+			for i, event := range prof.Events {
+				if event.Label != labels[i%len(labels)] {
+					t.Fatalf("dispatch %d = %q", i, event.Label)
+				}
+			}
+			if err := out.DownloadF32(output); err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range output[:n] {
+				if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || math.Float32bits(v) != math.Float32bits(want[i]) {
+					t.Fatalf("component %d: got %g, rectangular %g", i, v, want[i])
+				}
+			}
+			if output[n] != guard {
+				t.Fatal("overwrote output guard")
+			}
+		})
+	}
+}

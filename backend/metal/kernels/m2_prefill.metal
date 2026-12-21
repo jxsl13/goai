@@ -821,6 +821,106 @@ kernel void mla_wide_scores(device const float2 *queries [[buffer(0)]],
     mla_score_tile<4, 4, false>(queries, cache, scores, p, scale, nullptr, nullptr, nullptr, group, simd, lane);
 }
 
+// The rectangular reference assigns successive 32-key blocks to four SIMD
+// groups in rotation. Keep each group's peak, mass and weighted values
+// across key blocks so a long prompt can use bounded recorder scratch.
+struct MLAKeyBlock {
+    uint keys, prefix, firstKey, last;
+};
+
+inline uint mla_block_end(constant MLAKeyBlock &block, uint row) {
+    uint visible = block.prefix + row / 16 + 1;
+    return visible > block.firstKey ? min(block.keys, visible - block.firstKey) : 0;
+}
+
+// Eight heads share each key load. Match mha_rect_f32's float4 dot and
+// ascending feature accumulation before applying the attention scale.
+kernel void mla_ordered_scores(device const float4 *query [[buffer(0)]],
+    device const half4 *cache [[buffer(1)]], device float *scores [[buffer(2)]],
+    constant MLAKeyBlock &block [[buffer(3)]], constant float &scale [[buffer(4)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    uint row = gid.y * 8, key = gid.x;
+    if (key >= mla_block_end(block, row)) return;
+    query += row * 144;
+    cache += (ulong(block.firstKey) + key) * 144;
+    float sums[8] = {};
+    #pragma clang loop unroll_count(4)
+    for (uint d = 0; d < 144; d++) {
+        float4 value = float4(cache[d]);
+        for (ushort h = 0; h < 8; h++) sums[h] += dot(query[h * 144 + d], value);
+    }
+    for (ushort h = 0; h < 8; h++) scores[(row + h) * block.keys + key] = sums[h] * scale;
+}
+
+kernel void mla_ordered_softmax(device float *scores [[buffer(0)]],
+    device float *retains [[buffer(1)]], device float2 *stats [[buffer(2)]],
+    constant MLAKeyBlock &block [[buffer(3)]], uint row [[threadgroup_position_in_grid]],
+    ushort part [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    uint end = mla_block_end(block, row);
+    scores += row * block.keys;
+    retains += row * ((block.keys + 31) / 32);
+    float2 previous = block.firstKey ? stats[row * 4 + part] : float2(-INFINITY, 0.f);
+    float peak = previous.x, mass = previous.y;
+    for (uint first = part * 32; first < end; first += 128) {
+        uint key = first + lane;
+        float score = key < end ? scores[key] : -INFINITY;
+        float nextPeak = max(peak, simd_max(score));
+        float retain = exp(peak - nextPeak), prob = exp(score - nextPeak);
+        mass = retain * mass + simd_sum(prob);
+        if (key < end) scores[key] = prob;
+        if (lane == 0) retains[first / 32] = retain;
+        peak = nextPeak;
+    }
+    if (lane == 0) stats[row * 4 + part] = float2(peak, mass);
+}
+
+kernel void mla_ordered_values(device const float *weights [[buffer(0)]],
+    device const half4 *cache [[buffer(1)]], device const float *retains [[buffer(2)]],
+    device const float2 *stats [[buffer(3)]], device float4 *output [[buffer(4)]],
+    constant MLAKeyBlock &block [[buffer(5)]], device float4 *carry [[buffer(6)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort part [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    // All four heads belong to the same token and have the same causal end.
+    uint row = group.y * 4, col = group.x * 32 + lane;
+    uint end = mla_block_end(block, row), groups = (block.keys + 31) / 32;
+    cache += ulong(block.firstKey) * 144;
+    float4 sums[4];
+    for (ushort r = 0; r < 4; r++) {
+        sums[r] = block.firstKey ? carry[((row + r) * 4 + part) * 128 + col] : float4(0.f);
+    }
+    for (uint first = part * 32; first < end; first += 128) {
+        float prob[4];
+        for (ushort r = 0; r < 4; r++) {
+            sums[r] *= retains[(row + r) * groups + first / 32];
+            prob[r] = first + lane < end ? weights[(row + r) * block.keys + first + lane] : 0.f;
+        }
+        for (uint j = 0; j < min(32u, end - first); j++) {
+            float4 value = float4(cache[(first + j) * 144 + col]);
+            for (ushort r = 0; r < 4; r++) sums[r] = fma(simd_broadcast(prob[r], j), value, sums[r]);
+        }
+    }
+    if (!block.last) {
+        for (ushort r = 0; r < 4; r++) carry[((row + r) * 4 + part) * 128 + col] = sums[r];
+        return;
+    }
+    threadgroup float4 partials[4][4][32];
+    for (ushort r = 0; r < 4; r++) partials[part][r][lane] = sums[r];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (part != 0) return;
+    for (ushort r = 0; r < 4; r++) {
+        float peak = -INFINITY, mass = 0.f;
+        float4 value = 0.f;
+        for (ushort j = 0; j < 4; j++) peak = max(peak, stats[(row + r) * 4 + j].x);
+        for (ushort j = 0; j < 4; j++) {
+            float2 state = stats[(row + r) * 4 + j];
+            float weight = exp(state.x - peak);
+            mass += weight * state.y;
+            value = fma(weight, partials[j][r][lane], value);
+        }
+        output[(row + r) * 128 + col] = value / mass;
+    }
+}
+
 // Each SIMD group computes 16 query/head rows by 32 value features. Walk
 // the keys in order so reducing a long prefix needs no partial output buffers.
 kernel void mla_wide_values(device const float *probabilities [[buffer(0)]],
