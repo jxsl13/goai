@@ -113,6 +113,9 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, config metalBatchConf
 	}
 	if d.fastCachedAttention {
 		digest.Write([]byte("fast cached attention"))
+		if d.mlaStreamPrefill {
+			digest.Write([]byte("streamed MLA prefill v1"))
+		}
 	}
 	if d.metalKVLayout.q8 {
 		// Q8 pages hold other bytes than binary16 pages of the same prefix.

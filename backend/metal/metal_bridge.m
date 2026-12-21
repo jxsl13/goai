@@ -12972,6 +12972,85 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     return true;
 }
 
+// Stream per-head K/V through one command-owned tile. All fallbacks occur
+// before recording cache writes. Decode continues to use the compact cache.
+int mtl_mla_stream_prefill(void *rec, void *q, void *compressed, void *latent, void *wk, void *wv,
+                           void *inv, void *cache, void *queries, void *out, int rows, int pos, float divisor, float scale) {
+    if (!gDeviceIsM2Pro || !gFlashMMEnabled || !m2Sources[M2Prefill] || !m2Sources[M2Flash]) return 1;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> prepare, project, attention[2];
+    dispatch_once(&init, ^{
+        id<MTLLibrary> lib = m2_library(M2Prefill);
+        id<MTLFunction> fn = [lib newFunctionWithName:@"mla_stream_prepare"];
+        if (fn) prepare = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        fn = [lib newFunctionWithName:@"mla_stream_project"];
+        if (fn) project = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        for (int i = 0; i < 2; i++) {
+            bool yes = true, no = false, aligned = i != 0;
+            uint16_t group = 0;
+            MTLFunctionConstantValues *c = [MTLFunctionConstantValues new];
+            [c setConstantValue:&yes type:MTLDataTypeBool atIndex:2];
+            [c setConstantValue:&aligned type:MTLDataTypeBool atIndex:4];
+            [c setConstantValue:&no type:MTLDataTypeBool atIndex:13];
+            [c setConstantValue:&group type:MTLDataTypeUShort atIndex:18];
+            [c setConstantValue:&no type:MTLDataTypeBool atIndex:22];
+            fn = [m2_library(M2Flash) newFunctionWithName:@"mla_stream_attention" constantValues:c error:NULL];
+            if (fn) attention[i] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        }
+    });
+    if (prepare.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
+        project.maxTotalThreadsPerThreadgroup < 128) return 1;
+    for (int i = 0; i < 2; i++)
+        if (attention[i].threadExecutionWidth != 32 || attention[i].maxTotalThreadsPerThreadgroup < 128) return 1;
+
+    const NSUInteger tile = 512, keyBytes = tile * 16 * 192 * sizeof(uint16_t);
+    const NSUInteger statsOffset = keyBytes + tile * 16 * 128 * sizeof(uint16_t);
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2CachedScores, statsOffset + (NSUInteger)rows * 16 * 2 * sizeof(float));
+    if (!scratch) return 1;
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mla.stream.prepare");
+    [enc setComputePipelineState:prepare];
+    void *inputs[] = {q, compressed, latent, inv, cache, queries};
+    for (int i = 0; i < 6; i++) [enc setBuffer:(__bridge id<MTLBuffer>)inputs[i] offset:0 atIndex:i];
+    [enc setBytes:&pos length:sizeof(pos) atIndex:6];
+    [enc setBytes:&divisor length:sizeof(divisor) atIndex:7];
+    [enc dispatchThreads:MTLSizeMake(128,16,rows) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    uint32_t total = pos + rows;
+    for (uint32_t first = 0; first < total; first += tile) {
+        uint32_t count = MIN(tile, total - first);
+        recorder_memory_barrier(rec);
+        enc = recorder_compute_encoder(rec, @"mla.stream.project");
+        [enc setComputePipelineState:project];
+        [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:(NSUInteger)first * 576 * sizeof(uint16_t) atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)wk offset:0 atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)wv offset:0 atIndex:2];
+        [enc setBuffer:scratch offset:0 atIndex:3];
+        [enc setBuffer:scratch offset:keyBytes atIndex:4];
+        [enc setBytes:&count length:sizeof(count) atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake(4,(count+31)/32,16) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+        recorder_end_compute_encoder(rec, enc);
+
+        recorder_memory_barrier(rec);
+        enc = recorder_compute_encoder(rec, @"mla.stream.attention");
+        [enc setComputePipelineState:attention[rows % 32 == 0 && count % 32 == 0]];
+        [enc setBuffer:(__bridge id<MTLBuffer>)queries offset:0 atIndex:0];
+        [enc setBuffer:scratch offset:0 atIndex:1];
+        [enc setBuffer:scratch offset:keyBytes atIndex:2];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+        M2FlashShape shape = {rows, count, 16, 16, 1, 1, scale, 0, 16 * 192, 0};
+        uint32_t range[] = {first, total};
+        [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+        [enc setBuffer:scratch offset:statsOffset atIndex:5];
+        [enc setBytes:range length:sizeof(range) atIndex:6];
+        [enc setThreadgroupMemoryLength:192 * 36 * sizeof(uint16_t) atIndex:0];
+        [enc dispatchThreadgroups:MTLSizeMake(16,(rows+31)/32,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+        recorder_end_compute_encoder(rec, enc);
+    }
+    return 0;
+}
+
 int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void *workspace,
     int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int fastCached, int barrierBefore) {
     // Short fresh prompts save little on matrix units and can pay a first-use pipeline cost.

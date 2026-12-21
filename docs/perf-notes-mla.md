@@ -2155,3 +2155,57 @@ GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalReconstructedF16Append$/prefix24576/rows(1|7|8)$' -benchtime=2x
 ```
+
+## Streaming per-head K/V during compact prefill
+
+On a 19-core M2 Pro, the compact DeepSeek-V2-Lite cache holds 576 F16
+values per layer and token. For a large append, reconstructing per-head
+keys and values makes the attention products narrower. The fast mode reads
+512 keys at a time, consuming the tile before overwriting it. Each query
+carries an FP32 maximum, exponential sum and unnormalized output across
+tiles. The final tile normalizes the output. Each command reuses up to
+5,308,416 bytes of explicit workspace for the tile and softmax statistics.
+The output accumulator uses the ordinary output buffer. The serving plan
+still reports 30.4 KiB of KV per token across 27 layers.
+
+Unsloth's Llama inference code writes projections into the buffers that
+consume them. Here the same placement principle lets the projection kernel
+write F16 K/V directly in the layout consumed by rectangular attention,
+using the decoder's existing FP32 weights in their two different
+orientations. [Unsloth Llama inference](https://github.com/unslothai/unsloth/blob/bce421a83cf38755f7ff3e1bbf84061a189ed239/unsloth/models/llama.py)
+
+On DeepSeek-V2-Lite-Chat Q4_K_M with Go 1.27.5, one slot, 25,088 context,
+512-token chunks and prompt reuse disabled, a 24,576-token request reached
+first text in 78.07 and 78.19 seconds. Parent fast mode at `f50c2e140`
+took 109.21 seconds on its first run. llama.cpp b13435 with F16 KV took
+60.87 seconds. The long input repeated the 6,144-token report four times.
+At 6,144 tokens, parent and candidate first runs took 10.89 and 10.96
+seconds. These numbers measure request latency with a warm model and eight
+greedy output tokens.
+
+An MPS prototype repacked the two weights into one FP32 matrix, widened the
+latent tile and split the projected output. It reached 74.54 seconds once
+at 24,576 tokens and needed 15.063 MiB of explicit scratch. The native
+projection retains the larger measured gain with one third of that scratch.
+On a 512-row append to 5,632 cached tokens, the command took 1,085 ms,
+including 226 ms for projection, 305 ms for attention and 398 ms for grouped
+expert products. The profiler omitted timestamps for 162 MPS events.
+
+The operator test compares the compact cache bytes and rotated queries to
+independent recorder operations. A float64 reference checks the output on
+both sides of a key-tile boundary. Across two corpora, the candidate and
+parent agreed on 63/63 fixed-history greedy choices and met cosine ≥ 0.995
+and softmax total variation ≤ 0.10 on all 63 vocabulary vectors. Both
+passed 61/63 distribution comparisons to llama.cpp, with the same two
+misses. The new fast mode uses a versioned disk-cache namespace. A real
+8,704-token request restored 8,192 cached tokens and reproduced every fresh
+continuation logit. A separate two-slot test exercises a partial-page fork,
+ragged appends and reversed slot order.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./backend/metal -run '^TestMLAStreamPrefill$' -count=1
+go test ./nlp/gpu -run '^Test(DeepSeekStreamedPrefillFork|MetalKVDiskStreamNamespace)$' -count=1
+GOAI_BENCH_FAST_CACHED_ATTENTION=1 go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalLongPrefill$/prefix24064/rows512$' -benchtime=2x
+```

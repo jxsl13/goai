@@ -479,6 +479,16 @@ Compare complete output and response time in both cases.
    row count.
    [Qwen paired down projections](perf-notes-grouped-experts.md#pairing-q5_k-down-projections-on-m2-pro)
 
+10. Measure the lifetime of intermediates. For compact attention, count bytes
+    retained per token separately from the space needed by a single projection
+    tile. Sweep the number of appended queries and visible keys independently.
+    Charge cache reconstruction, RoPE, softmax carry, barriers and allocation
+    to the candidate. Verify the cache bytes, then compare full logits after a
+    ragged append, a prefix fork and a disk restore. Time a complete uncached
+    request in both process orders to see whether the saved GPU time reaches
+    the first streamed token.
+    [DeepSeek streamed prefill](perf-notes-mla.md#streaming-per-head-kv-during-compact-prefill)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

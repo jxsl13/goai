@@ -40,6 +40,11 @@ type mlaLatentRecorder interface {
 	ProjectMLALatents(latent, weights, out buffer, rows, heads, rank, width int) error
 }
 
+type mlaStreamRecorder interface {
+	StreamMLAPrefill(q, compressed, latent, keyWeights, valueWeights, inv, cache, queries, out buffer,
+		rows, pos int, divisor, scale float32) (bool, error)
+}
+
 // T5 uses an explicit per-head score bias for self-attention.
 type t5Recorder interface {
 	recorder
