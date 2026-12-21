@@ -229,8 +229,29 @@ func TestBatchSchedulerRecomputePreemption(t *testing.T) {
 func TestMetalPredictPrompt(t *testing.T) {
 	d := &batchedMetalDecoder{model: &Decoder{}, shortPrefillTile: 64}
 	for _, rows := range []int{2, 32, 33, 34, 48, 49, 50, 64, 65} {
-		if d.predictPrompt(rows, false) != (rows <= 64 && rows != 33) || d.predictPrompt(rows, true) != (rows <= 64) {
+		if d.predictPrompt(rows, 0, false) != (rows <= 64 && rows != 33) || d.predictPrompt(rows, 0, true) != (rows <= 64) {
 			t.Errorf("unexpected prefill policy for %d rows", rows)
+		}
+	}
+}
+
+func TestRoutedPromptSamplingBudget(t *testing.T) {
+	dec := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 1024}}, paged: &metalPagedKV{}, routedSampleRows: 12}
+	for _, tc := range []struct {
+		pos, rows, budget int
+		reuse, draft      bool
+		want              int
+	}{
+		{0, 2, 2, false, false, 2}, {0, 8, 8, true, false, 8}, {0, 12, 12, false, false, 12},
+		{0, 13, 13, false, false, 12}, {0, 12, 11, false, false, 11}, {0, 8, 8, false, true, 7},
+		{20, 4, 4, true, false, 3}, {20, 12, 12, false, false, 11},
+	} {
+		step := batchIteration{mixed: dec, checkpointSpacing: qwenPromptCheckpointTokens, draft: &DraftModel{}}
+		length := tc.pos + tc.rows
+		r := &scheduledBatchRequest{history: make([]int, length), pos: tc.pos, promptLen: length, end: length + 1, logprobs: -1, reusePrompt: tc.reuse, drafts: tc.draft, stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+		step.build([]*scheduledBatchRequest{r}, tc.budget, tc.budget, tc.budget, true, true, 64)
+		if got := len(step.groups[0]); got != tc.want {
+			t.Errorf("%+v: recorded %d rows", tc, got)
 		}
 	}
 }
@@ -621,11 +642,11 @@ func TestDensePromptSamplingBoundaries(t *testing.T) {
 	d := &batchedMetalDecoder{model: &Decoder{}, denseTile: 64}
 	for _, rows := range []int{2, 8, 9, 16, 17, 32, 33, 48, 49, 64, 65, 112, 113, 114, 127, 128, 129} {
 		want := rows < 128 && rows%8 != 1
-		if d.predictPrompt(rows, false) != want || d.predictPrompt(rows, true) {
+		if d.predictPrompt(rows, 0, false) != want || d.predictPrompt(rows, 0, true) {
 			t.Errorf("unexpected dense prefill policy at %d rows", rows)
 		}
 		d.cacheWeights = true
-		if d.predictPrompt(rows, false) {
+		if d.predictPrompt(rows, 0, false) {
 			t.Errorf("cached projection changed at %d rows", rows)
 		}
 		d.cacheWeights = false
