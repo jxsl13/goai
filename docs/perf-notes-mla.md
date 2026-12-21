@@ -2263,18 +2263,26 @@ The persistent cache stays at 30.4 KiB per token. The projected tile and
 statistics together request 5.25 MiB at 2,048 rows. The larger memory cost
 comes from prompt activations and other operators' workspace.
 
-With one slot, 25,088 context, fast attention, and both command-line
-batch limits set to 2,048, the first paired measurement on a 24,576-token
-report fell from 78.23 s on the parent to 58.56 s on the bounded
-implementation. At 6,144 tokens the corresponding times were 10.16 and
-8.88 s. Both builds returned the same eight greedy text tokens.
+On a 19-core M2 Pro, use one slot, 25,088 context, fast cached attention
+and both command-line batch limits set to 2,048. Warm each server with
+96 tokens, disable prompt reuse, and request eight greedy tokens. Each
+cell gives median seconds to first text and the range from two fresh
+processes. All eight-token text digests agreed. The 24,576-token input
+repeated the 6,144-token report four times.
+
+| Prompt tokens | Parent | Complete wide tiles only | Wide tiles and sampling tail | llama.cpp b13435 F16 |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 0.19 (0.19–0.19) | 0.19 (0.19–0.19) | 0.19 (0.19–0.19) | 0.17 (0.17–0.17) |
+| 512 | 0.65 (0.65–0.65) | 0.65 (0.65–0.65) | 0.65 (0.65–0.65) | 0.62 (0.62–0.62) |
+| 2,048 | 2.83 (2.83–2.83) | 2.75 (2.75–2.76) | 2.82 (2.81–2.82) | 2.40 (2.40–2.40) |
+| 6,144 | 10.47 (10.16–10.78) | 8.85 (8.82–8.88) | 8.22 (8.22–8.23) | 8.44 (8.44–8.44) |
+| 24,576 | 78.23 (78.22–78.23) | 58.54 (58.51–58.56) | 56.41 (56.30–56.51) | 56.81 (56.79–56.83) |
 
 With 24,576 prompt tokens, holding back the sampling token leaves 2,047
 queries on the last large pass. Splitting them into 1,024, 512 and 511
 queries projects the long prefix three times. Finishing the tail in one
-pass reached first text in 56.34 and 56.26 seconds in the focused trial.
-A matched 2,048-row llama.cpp b13435 process between those runs took
-56.77 seconds. This is a sub-1% difference on one machine.
+pass reached first text in 56.34 and 56.26 seconds in a separate focused
+trial. A matched llama.cpp process between those runs took 56.77 seconds.
 
 For the standard seven fixed histories, a 2,048-row serving scheduler and
 a 512-row scheduler agreed on 62/63 greedy choices. All 63 comparisons
@@ -2293,6 +2301,27 @@ attention was eligible. At the eighth fixed continuation, cosine against
 llama.cpp fell from 0.99513 to 0.99401. Both selected the same token and
 softmax total variation was below 0.00005. The final dispatch tests the
 visible key count of the actual physical pass before widening it.
+
+A held-out sweep used eight different source and prose windows of 513 to
+12,289 tokens, including odd widths beside 1,024 and 2,048. Each request
+teacher-forced the actual following tokens from its text. All 72 candidate
+vocabulary vectors passed both distribution gates against the 512-row
+GoAI control and matched its greedy choices. Against llama.cpp at 2,048
+rows, the candidate passed 72/72 distribution checks and agreed on
+72/72 greedy choices. The control passed 72/72 and agreed on
+72/72, respectively.
+
+The trained fork test checked actual GPU scratch width, a shared partial
+page, a ragged two-slot append and reversed slot order. All forked
+continuation logits matched independent prefixes. A separate disk test
+restored 8,192 tokens within an 8,704-token request and reproduced the
+fresh request's complete continuation vector byte for byte.
+
+Qwen3.6-35B-A3B UD-Q4_K_M does not select this dispatch. At 6,144
+tokens one control request took 9.95 s on the parent, 9.88 s on the
+candidate and 9.38 s on llama.cpp. At 64 tokens both GoAI builds produced
+the same text and differed from llama.cpp. The eleven-checkpoint regression
+matrix reproduced the previous metrics across all 785 positions.
 
 A separate synchronized single-layer sweep held the prefix fixed and varied
 only query width. At 49,152 visible keys, absorbed attention and streamed
