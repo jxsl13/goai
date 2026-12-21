@@ -8580,11 +8580,11 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
     if (iq >= 0 && !codebook) return false;
     id<MTLComputePipelineState> expand = codebook ? iq_grid_expand_pipeline(qt, iq) : quant_expand_f16_pipeline(qt);
     if (!expand || expand.maxTotalThreadsPerThreadgroup < 32) return false;
-    // Ragged half-precision products in this row range can return NaNs
-    // on M2 Pro during growing DeepSeek prefills. Pad private operands
+    // Ragged M2 Pro half products can return NaNs in compact DeepSeek
+    // prefill, including fresh queries and compressed KV. Pad private operands
     // to a full 64-row block and convert only the logical output rows.
     int productRows = m;
-    if (!rowMajor && m > 256 && m < 512 && (m % 64) != 0 &&
+    if (!rowMajor && m > 32 && m < 512 && (m % 64) != 0 &&
         objc_getAssociatedObject(recorder_command_buffer(rec), &m2PadMLAProjections)) {
         productRows = (m + 63) & ~63;
     }
@@ -12760,6 +12760,14 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         return false;
     }
 
+    // In short compact prefills MPS can leave nonfinite scores or values in
+    // the final partial query tile, even with finite queries and cache rows.
+    const bool nativeTail = deepseek && !blockKeys && sk <= 512 && (NSUInteger)sq % tile != 0;
+    if (nativeTail) {
+        scorePipeline = shared_rect_score_pipeline(true, 32, false);
+        if (!scorePipeline) return false;
+    }
+
     static dispatch_once_t init[2];
     static id<MTLComputePipelineState> pipelines[2];
     dispatch_once(&init[blockKeys], ^{
@@ -12777,7 +12785,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     // Full-key MPS value products slow down at long prefix lengths on M2 Pro.
     // The blocked path accumulates partial values and needs its own product.
     id<MTLComputePipelineState> nativeValues = nil;
-    if (longFullKeys) {
+    if (longFullKeys || nativeTail) {
         static dispatch_once_t initValues;
         static id<MTLComputePipelineState> pipe;
         dispatch_once(&initValues, ^{
@@ -12787,21 +12795,25 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128)
             nativeValues = pipe;
     }
+    if (nativeTail && !nativeValues) return false;
     MPSDataType cacheType = halfKV ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
     NSUInteger cacheStride = (NSUInteger)width * (halfKV ? sizeof(uint16_t) : sizeof(float));
     for (NSUInteger first = 0; first < (NSUInteger)sq; first += tile) {
         int count = (int)MIN(tile, (NSUInteger)sq - first);
         NSUInteger rows = (NSUInteger)count * heads;
         NSUInteger outOffset = first * heads * rank * sizeof(float);
+        bool usePipelines = !nativeTail || (NSUInteger)count < tile;
+        id<MTLComputePipelineState> tileScores = usePipelines ? scorePipeline : nil;
+        id<MTLComputePipelineState> tileValues = usePipelines ? nativeValues : nil;
         MPSMatrix *qm = nil;
-        if (!scorePipeline) {
+        if (!tileScores) {
             MPSMatrixDescriptor *qa = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:width
                 rowBytes:(NSUInteger)width * sizeof(float) dataType:MPSDataTypeFloat32];
             qm = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)q
                 offset:first * heads * width * sizeof(float) descriptor:qa];
         }
         MPSMatrix *dst = nil;
-        if (!nativeValues) {
+        if (!tileValues) {
             MPSMatrixDescriptor *result = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:rank
                 rowBytes:(NSUInteger)rank * sizeof(float) dataType:MPSDataTypeFloat32];
             dst = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out offset:outOffset descriptor:result];
@@ -12816,10 +12828,10 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
             MPSMatrixDescriptor *sc = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:keys
                 rowBytes:(NSUInteger)keys * sizeof(float) dataType:MPSDataTypeFloat32];
             MPSMatrix *sm = [[MPSMatrix alloc] initWithBuffer:scores descriptor:sc];
-            if (scorePipeline) {
+            if (tileScores) {
                 int geometry[] = {count, keys, heads, 1, width};
                 dispatch_shared_rect_scores(rec, q, first * heads * width * sizeof(float), cache,
-                    scores, geometry, 1.0f, NULL, scorePipeline, 32);
+                    scores, geometry, 1.0f, NULL, tileScores, 32);
             } else {
                 MPSMatrixDescriptor *kb = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:width
                     rowBytes:cacheStride dataType:cacheType];
@@ -12845,10 +12857,10 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
             [enc setBytes:&scale length:sizeof(scale) atIndex:2];
             [enc dispatchThreadgroups:MTLSizeMake((rows + 3) / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
             recorder_end_compute_encoder(rec, enc);
-            if (nativeValues) {
+            if (tileValues) {
                 recorder_memory_barrier(rec);
                 enc = recorder_compute_encoder(rec, @"mha.rect.values.16x32");
-                [enc setComputePipelineState:nativeValues];
+                [enc setComputePipelineState:tileValues];
                 [enc setBuffer:scores offset:0 atIndex:0];
                 [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:1];
                 [enc setBuffer:(__bridge id<MTLBuffer>)out offset:outOffset atIndex:2];

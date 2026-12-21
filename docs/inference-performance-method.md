@@ -236,6 +236,15 @@ query. A faster kernel with the ordinary buffer can lose at the very
 same key count when the entire query batch fits.
 [DeepSeek workspace crossover](perf-notes-mla.md#deepseek-matrix-products-below-40960-visible-keys)
 
+Score every output of a shape sweep before ranking its timings. Repeat
+failing widths in fresh processes and replay them in both orders on a
+reused decoder. Stop the same computation at a layer boundary and count
+nonfinite values by row and channel. For attention, also check the actual
+cache at its stored precision. Switch each adjacent product independently
+and retest every failing width. A remedy for one width can leave another
+failure upstream.
+[Fresh DeepSeek prefill investigation](perf-notes-mla.md#finite-fresh-deepseek-prompts-on-m2-pro)
+
 When a workspace limit selects a different reduction, inspect the
 reference's addition order before moving the dispatch boundary. Carry
 each independent partial sum across key blocks. Budget its storage and

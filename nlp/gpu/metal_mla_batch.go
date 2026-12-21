@@ -31,6 +31,23 @@ type pagedMLARecorder interface {
 		slabs []buffer, states []uint32, stride int, posDiv, scale float32) (bool, error)
 }
 
+type mlaProjectionPadder interface {
+	SetMLAProjectionPadding(bool)
+}
+
+// The M2 Pro recorder pads only the private operands of expanded half products.
+func (d *Decoder) enableMLAProjectionPadding(r recorder, rows int) mlaProjectionPadder {
+	if !d.mlaCompact || rows <= 32 || rows >= 512 || rows%64 == 0 ||
+		d.d != 2048 || d.h != 16 || d.kvLoRA != 512 || d.qkNope != 128 || d.qkRope != 64 {
+		return nil
+	}
+	padder, _ := r.(mlaProjectionPadder)
+	if padder != nil {
+		padder.SetMLAProjectionPadding(true)
+	}
+	return padder
+}
+
 // Keep projections, routing and expert products batched. Only the attention
 // operation depends on the individual sequence's positions and cache pages.
 func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cacheOnly bool, selected []int) error {
@@ -40,12 +57,8 @@ func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cache
 		return missingRecorderFeature(d.ops.name, "compact MLA attention")
 	}
 	rows := len(states) / 2
-	if rows > 256 && rows < 512 && rows%64 != 0 &&
-		d.d == 2048 && d.h == 16 && d.kvLoRA == 512 && d.qkNope == 128 && d.qkRope == 64 {
-		if padded, ok := r.(interface{ SetMLAProjectionPadding(bool) }); ok {
-			padded.SetMLAProjectionPadding(true)
-			defer padded.SetMLAProjectionPadding(false)
-		}
+	if padder := d.enableMLAProjectionPadding(r, rows); padder != nil {
+		defer padder.SetMLAProjectionPadding(false)
 	}
 	paged, _ := r.(pagedMLARecorder)
 	if b.paged == nil || d.h != 16 || d.qkNope != 128 || d.qkRope != 64 || d.kvLoRA != 512 {

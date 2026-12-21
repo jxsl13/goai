@@ -319,6 +319,10 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 	}{
 		// Eight unrolled loads per lane cover 256 keys. Exercise both
 		// sides of the boundary with a different causal end per query.
+		{33, 33, 2, false},
+		{96, 96, 2, false},
+		{127, 127, 2, false},
+		{128, 128, 1, false},
 		{32, 255, 1, true},
 		{32, 257, 1, true},
 		{33, 257, 2, true},
@@ -375,6 +379,16 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 			if tc.tiles == 0 {
 				if len(profile.Events) != 1 || profile.Events[0].Label != "mha.rect" || profile.OmittedMPS != 0 {
 					t.Fatalf("short prompt used unexpected dispatches: %+v", profile)
+				}
+			} else if tc.keys <= 512 && tc.tiles == 2 {
+				want := []string{"mha.rect.softmax", "mha.rect.scores.32x32", "mha.rect.softmax", "mha.rect.values.16x32"}
+				if len(profile.Events) != len(want) || profile.OmittedMPS != 2 {
+					t.Fatalf("unexpected full tile and tail: %+v", profile)
+				}
+				for i, label := range want {
+					if profile.Events[i].Label != label {
+						t.Fatalf("dispatch %d = %s, want %s", i, profile.Events[i].Label, label)
+					}
 				}
 			} else if tc.keys >= 34816 && !tc.fastCached {
 				if len(profile.Events) != 3*tc.tiles || profile.OmittedMPS != 0 {

@@ -1524,3 +1524,60 @@ and softmax total variation ≤ 0.10 against llama.cpp. Minimum cosine was
 0.99735 and maximum TV was 0.08748. Both GoAI revisions agreed with the
 peer on 49/50 greedy choices. The peer's median direct 128-token append
 was 0.893 s. Its cache layout and kernels differ from GoAI's compact path.
+
+## Finite fresh DeepSeek prompts on M2 Pro
+
+A prefill benchmark must inspect the logits before accepting the time. At
+`2b88cce13`, 19 of 81 tested fresh widths between 32 and 513 returned
+nonfinite logits in the direct DeepSeek-V2-Lite-Chat Q4_K_M decoder on
+the 19-core M2 Pro. Run each width in a fresh process with the same report
+token IDs, then run the widths in ascending and descending order on a
+reused decoder. Allocations and the order of earlier calls affect which
+failures appear.
+
+Stop the recorder after the first layer's attention and download
+intermediate buffers. At 96 queries the normalized input was finite, yet
+147,456 of 294,912 query-projection values and 27,648 of 55,296 compressed
+KV values were nonfinite. At 127 queries the projected query and the
+73,152 captured F16 cache elements were all finite. The latent attention
+result contained 258,048 nonfinite values, every other output channel in
+the final 63 rows. Replacing the score product alone still failed at 127.
+Replacing the value product alone rescued that case but failed at 33.
+Substituting both attention products alone still failed at 111. These
+observations isolate two sites where failures appeared. They leave the
+internal MPS cause unresolved.
+
+For compact DeepSeek prefill on M2 Pro, the direct and batched decoders
+enable 64-row padding of the private half projection operands for uneven
+batches above 32 and below 512 rows. The compact attention recorder uses
+native score and value products on the final partial query tile through
+512 visible keys. Both changes preserve the logical query and cache lengths.
+The short attention regression checks all output channels against the
+closed-form causal result, guards the output boundary and verifies the
+dispatches in both tiles. The trained test also scores two subsequent
+decode steps.
+
+Before attributing timing to a new expert kernel, replay it inside the
+decoder. Reversing the matrix operands kept every synthetic layer output
+bit but increased 512-row block-one time from 15.30 to 19.40 ms.
+A 64-row expert tile took 14.68 ms against 15.32 ms in a separate layer
+sweep. The original decoder's nonfinite outputs invalidated the trained
+timing comparison. The production change addresses the invalid outputs.
+
+On the same report, the revised decoder produced finite output at all
+81 widths in both sweep directions and in a new process for each of the
+19 original failures. At the 62 widths with finite parent output, all
+310 distinct prompt-end and teacher-forced continuation vectors matched
+the parent bit for bit. On report, Go source and multilingual text, the
+revised decoder matched all 270 vectors from the independently switched
+padding/tail experiment. Against llama.cpp b13435 with the same GGUF,
+F16 KV and FlashAttention, 268/270 rows passed cosine ≥ 0.995 and total
+variation ≤ 0.10. Greedy choices agreed on 267/270. Both cosine misses
+occurred on the multilingual input, at the fourth continuation after
+129 prompt tokens and the final prompt position at 511.
+
+A separate native half-operand kernel fused activation conversion and
+output rounding into the dense product. All six register-tile layouts
+tested produced the same trained output in the layout sweep. The 32×64
+version improved some short timings, but only 266/270 rows passed the peer
+distribution gates. The production fix retains the padded dense product.
