@@ -12625,8 +12625,10 @@ int mtl_recorder_paged_mla(void *rec, void *q, void *compressed, void *latent, v
 // kernel's reduction order. Long histories carry partials across key blocks.
 static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *out,
                                        int sq, int sk, float scale, bool halfKV) {
-    // The rectangular reference uses up to four SIMD groups for these batches.
-    if (!m2Sources[M2Prefill] || gMHARect[halfKV].maxTotalThreadsPerThreadgroup < 128) return false;
+    // Match the rectangular kernel's rotation of 32-key blocks.
+    NSUInteger groups = sq < 8 ? 8 : 4;
+    NSUInteger threads = groups * 32;
+    if (!m2Sources[M2Prefill] || gMHARect[halfKV].maxTotalThreadsPerThreadgroup < threads) return false;
     static dispatch_once_t initSoftmax, initKV[2];
     static id<MTLComputePipelineState> scores[2], softmax, values[2];
     dispatch_once(&initSoftmax, ^{
@@ -12645,15 +12647,15 @@ static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *ou
     id<MTLComputePipelineState> score = scores[halfKV], value = values[halfKV];
     if (score.threadExecutionWidth != 32 || softmax.threadExecutionWidth != 32 ||
         value.threadExecutionWidth != 32 || score.maxTotalThreadsPerThreadgroup < 128 ||
-        softmax.maxTotalThreadsPerThreadgroup < 128 || value.maxTotalThreadsPerThreadgroup < 128) return false;
+        softmax.maxTotalThreadsPerThreadgroup < threads || value.maxTotalThreadsPerThreadgroup < threads) return false;
 
     const NSUInteger keysPerBlock = MIN(8192u, ((NSUInteger)sk + 31) & ~(NSUInteger)31);
     const NSUInteger heads = 16, rank = 512;
     // A single key block writes its values straight to the output. Only
-    // longer histories need four value vectors per head between blocks.
+    // longer histories need one value vector per head and SIMD group between blocks.
     const bool carryValues = (NSUInteger)sk > keysPerBlock;
-    const NSUInteger queryBytes = heads * (keysPerBlock + keysPerBlock / 32 + 8 +
-                                           (carryValues ? 4 * rank : 0)) * sizeof(float);
+    const NSUInteger queryBytes = heads * (keysPerBlock + keysPerBlock / 32 + 2 * groups +
+                                           (carryValues ? groups * rank : 0)) * sizeof(float);
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / queryBytes);
     id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2CachedScores, tile * queryBytes);
     if (!scratch) return false;
@@ -12662,7 +12664,7 @@ static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *ou
         NSUInteger prefix = (NSUInteger)(sk - sq) + first, visible = prefix + count;
         NSUInteger retainOffset = rows * keysPerBlock * sizeof(float);
         NSUInteger statsOffset = retainOffset + rows * (keysPerBlock / 32) * sizeof(float);
-        NSUInteger carryOffset = carryValues ? statsOffset + rows * 8 * sizeof(float) : 0;
+        NSUInteger carryOffset = carryValues ? statsOffset + rows * 2 * groups * sizeof(float) : 0;
         for (NSUInteger key = 0; key < visible; key += keysPerBlock) {
             NSUInteger keys = MIN(keysPerBlock, visible - key);
             uint32_t shape[] = {(uint32_t)keys, (uint32_t)prefix, (uint32_t)key, key+keys == visible};
@@ -12684,7 +12686,7 @@ static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *ou
             [enc setBuffer:scratch offset:retainOffset atIndex:1];
             [enc setBuffer:scratch offset:statsOffset atIndex:2];
             [enc setBytes:shape length:sizeof(shape) atIndex:3];
-            [enc dispatchThreadgroups:MTLSizeMake(rows,1,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+            [enc dispatchThreadgroups:MTLSizeMake(rows,1,1) threadsPerThreadgroup:MTLSizeMake(threads,1,1)];
             recorder_end_compute_encoder(rec, enc);
 
             recorder_memory_barrier(rec);
@@ -12697,7 +12699,8 @@ static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *ou
             [enc setBuffer:(__bridge id<MTLBuffer>)out offset:first * heads * rank * sizeof(float) atIndex:4];
             [enc setBytes:shape length:sizeof(shape) atIndex:5];
             [enc setBuffer:scratch offset:carryOffset atIndex:6];
-            [enc dispatchThreadgroups:MTLSizeMake(4,rows/4,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+            [enc setThreadgroupMemoryLength:groups * 4 * 32 * 4 * sizeof(float) atIndex:0];
+            [enc dispatchThreadgroups:MTLSizeMake(4,rows/4,1) threadsPerThreadgroup:MTLSizeMake(threads,1,1)];
             recorder_end_compute_encoder(rec, enc);
         }
     }
@@ -12930,7 +12933,9 @@ int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void 
     if (shared && sq > 8 && encode_shared_rect_prefill(rec, q, k, out, (__bridge id<MTLBuffer>)workspace, params, scale, halfKV, fastCached)) return 0;
     if (shared && sq <= 8 && sk >= 64 && gMHARectValues[halfKV].threadExecutionWidth == 32) {
         NSUInteger capacity = sharedRectScoreLimit / sizeof(float) / heads / sk;
-        if (gDeviceIsM2Pro && halfKV && heads == 16 && dqk == 576 && dv == 512 && capacity > 0 && capacity < (NSUInteger)sq) {
+        bool oversizedCompact = gDeviceIsM2Pro && heads == 16 && dqk == 576 && dv == 512 && capacity < (NSUInteger)sq;
+        if (oversizedCompact && !halfKV && encode_ordered_mla_prefill(rec, q, k, out, sq, sk, scale, false)) return 0;
+        if (oversizedCompact && halfKV && capacity > 0) {
             // Start at the end so the first slice reserves the largest score
             // and value-partial buffers. Earlier slices reuse both allocations.
             for (int end = sq; end > 0;) {

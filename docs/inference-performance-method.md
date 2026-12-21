@@ -290,6 +290,16 @@ reuse of the same scratch on successive calls. Then replay a trained
 prefix against the unmodified decoder.
 [DeepSeek at the four-query workspace boundary](perf-notes-mla.md#exact-prefill-beyond-65536-keys)
 
+Include dispatch geometry in a numerical comparison. A rectangular
+attention kernel can rotate 32-key blocks among different numbers of
+SIMD groups on opposite sides of a query-count boundary. Record which
+group owns each block and the order in which the final partials are
+merged. Cross the score-buffer limit by one key at both query counts.
+Time a query-sliced alternative as a separate arm and compare complete
+vocabulary rows after both the append and fixed continuations.
+[Short F32 appends at the score limit](perf-notes-mla.md#short-f32-appends-at-the-score-limit) ·
+[Metal threadgroup geometry](https://developer.apple.com/documentation/metal/creating-threads-and-threadgroups)
+
 ### Trace a batched Metal step
 
 Use `gpu.ProfileMetalBatchStep` for one GPU-resident batch. It advances

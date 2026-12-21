@@ -66,7 +66,7 @@ func TestMetalFloatOrderedPrefill(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro compact latent prefill")
 	}
-	const keys, rank, width = 16385, 512, 576
+	const keys, rank, width = 37450, 512, 576
 	data := bench.RandF32(tensor.Shape{keys, width}, 2320).Storage().F32()
 	cache := profileBuffer(t, data)
 	// Pack an independent value plane for the rectangular oracle.
@@ -77,6 +77,7 @@ func TestMetalFloatOrderedPrefill(t *testing.T) {
 	checkOrderedPrefillOutputs(t, cache, values, [][2]int{
 		{9, 9}, {31, 31}, {16, 96}, {31, 511}, {9, 512},
 		{9, 8192}, {9, 8193}, {31, 16384}, {32, 16385},
+		{8, 32769}, {7, 37450},
 	})
 }
 

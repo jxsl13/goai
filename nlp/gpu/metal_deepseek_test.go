@@ -551,10 +551,10 @@ func BenchmarkDeepSeekMetalReconstructedAppend(b *testing.B) {
 }
 
 // BenchmarkDeepSeekMetalFloatLatentAppend exercises both sides of the
-// 16-query score-workspace boundary with a trained compact float32 cache.
+// score-workspace boundaries with a trained compact float32 cache.
 func BenchmarkDeepSeekMetalFloatLatentAppend(b *testing.B) {
-	benchmarkDeepSeekMetalAppend(b, WithFloatLatentMetalGGUFKV(), 16512,
-		[]int{0, 512, 6144, 16352, 16384}, []int{8, 9, 31, 32, 33, 64})
+	benchmarkDeepSeekMetalAppend(b, WithFloatLatentMetalGGUFKV(), 38912,
+		[]int{0, 512, 6144, 16352, 16384, 32760, 32761, 37442, 37443}, []int{6, 7, 8, 9, 31, 32, 33, 64})
 }
 
 func benchmarkDeepSeekMetalAppend(b *testing.B, opt MetalGGUFOption, limit int, prefixes, widths []int) {
