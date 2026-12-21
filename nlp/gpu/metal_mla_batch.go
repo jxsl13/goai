@@ -52,6 +52,61 @@ func (d *Decoder) enableMLAProjectionPadding(r recorder, rows int) mlaProjection
 // operation depends on the individual sequence's positions and cache pages.
 func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cacheOnly bool, selected []int) error {
 	d := b.model
+	rows := len(states) / 2
+	if d.mlaLongPrefill && (rows == 1024 || rows == 2048) {
+		_, pos, end := mlaSpan(states, 0)
+		if end == rows && pos >= mlaStreamMaxKeys && pos+rows <= mlaLongMaxKeys {
+			if err := b.recordLongMLAStem(r, states); err != nil {
+				return err
+			}
+			return b.recordMLARange(r, states, cacheOnly, selected, mlaLongStemBlocks, len(d.blocks), mlaLongMaxKeys)
+		}
+	}
+	return b.recordMLARange(r, states, cacheOnly, selected, 0, len(d.blocks), mlaStreamMaxKeys)
+}
+
+// recordLongMLAStem processes the dense stem and first expert block in 512-row
+// batches before the remaining layers share a wide attention pass.
+func (b *batchedMetalDecoder) recordLongMLAStem(r recorder, states []uint32) error {
+	d := b.model
+	rows := len(states) / 2
+	// The stem uses at most 512 latent output rows and the alignment tail.
+	// A wide scratch allocation has room beyond them for the first residual
+	// tile (512 x 2,048 floats). Later chunks use the front of the buffers.
+	saved := d.mlaLatentOut.b
+	savedOff := (metalBatchTile + mlaTailRows) * d.h * d.kvLoRA
+	for start := 0; start < rows; start += metalBatchTile {
+		end := start + metalBatchTile
+		if start != 0 {
+			if err := r.Blit(d.dx.b, start*d.d, d.dx.b, 0, metalBatchTile*d.d); err != nil {
+				return err
+			}
+		}
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+		if err := b.recordMLARange(r, states[2*start:2*end], false, nil, 0, mlaLongStemBlocks, mlaStreamMaxKeys); err != nil {
+			return err
+		}
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+		dst, off := d.dx.b, start*d.d
+		if start == 0 {
+			dst, off = saved, savedOff
+		}
+		if err := r.Blit(d.dx.b, 0, dst, off, metalBatchTile*d.d); err != nil {
+			return err
+		}
+	}
+	if err := r.Blit(saved, savedOff, d.dx.b, 0, metalBatchTile*d.d); err != nil {
+		return err
+	}
+	return recordBarrier(r)
+}
+
+func (b *batchedMetalDecoder) recordMLARange(r recorder, states []uint32, cacheOnly bool, selected []int, first, last, maxKeys int) error {
+	d := b.model
 	mla, ok := r.(mlaLatentRecorder)
 	if !ok {
 		return missingRecorderFeature(d.ops.name, "compact MLA attention")
@@ -71,7 +126,8 @@ func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cache
 			break
 		}
 	}
-	for index, layer := range d.blocks {
+	for index := first; index < last; index++ {
+		layer := d.blocks[index]
 		if cacheOnly && index == len(d.blocks)-1 {
 			if err := d.recordLatentCacheInputs(r, layer, rows); err != nil {
 				return err
@@ -111,7 +167,7 @@ func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cache
 		} else {
 			for start := 0; start < rows; {
 				base, pos, end := mlaSpan(states, start)
-				if err := b.recordMLASpan(r, mla, index, base, pos, start, end-start); err != nil {
+				if err := b.recordMLASpan(r, mla, index, base, pos, start, end-start, maxKeys); err != nil {
 					return err
 				}
 				start = end
@@ -142,7 +198,7 @@ func mlaSpan(states []uint32, start int) (base, pos, end int) {
 	return
 }
 
-func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, index, base, pos, start, n int) error {
+func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, index, base, pos, start, n, maxKeys int) error {
 	d := b.model
 	layer := &d.blocks[index]
 	q, comp, latent := d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b
@@ -175,7 +231,7 @@ func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, i
 			return err
 		}
 	}
-	if err := d.recordLatentSpan(r, mla, layer, q, comp, latent, cache, pos, n, pad); err != nil {
+	if err := d.recordLatentSpan(r, mla, layer, q, comp, latent, cache, pos, n, pad, maxKeys); err != nil {
 		return err
 	}
 	if window {

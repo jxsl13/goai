@@ -114,6 +114,22 @@ func TestMetalKVDiskStreamNamespace(t *testing.T) {
 	if key(true, true, 1024) == key(true, true, 512) || key(true, true, 2048) == key(true, true, 1024) {
 		t.Fatal("wide physical tiles share a disk namespace")
 	}
+	var cfgWide metalBatchConfig
+	WithMetalFastCachedAttentionRows(2048)(&cfgWide)
+	d := Decoder{fastCachedAttention: true, mlaStreamPrefill: true, maxLen: 65536}
+	prev, err := metalKVNamespace(raw, &d, cfgWide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mlaLongPrefill = true
+	next, err := metalKVNamespace(raw, &d, cfgWide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prev == next {
+		t.Fatal("long streamed prefill shares its predecessor's disk namespace")
+	}
+
 }
 
 func TestMetalKVDiskAttentionMode(t *testing.T) {

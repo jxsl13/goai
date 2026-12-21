@@ -114,7 +114,12 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, config metalBatchConf
 	if d.fastCachedAttention {
 		digest.Write([]byte("fast cached attention"))
 		if d.mlaStreamPrefill {
-			digest.Write([]byte("streamed MLA prefill v1"))
+			// Shorter contexts still replay the original streamed-prefill policy.
+			if !d.mlaLongPrefill {
+				digest.Write([]byte("streamed MLA prefill v1"))
+			} else {
+				digest.Write([]byte("streamed MLA prefill v2"))
+			}
 			if config.mlaPrefillRows > metalBatchTile {
 				digest.Write([]byte("wide MLA query tiles v2"))
 				binary.LittleEndian.PutUint64(word[:], uint64(config.mlaPrefillRows))

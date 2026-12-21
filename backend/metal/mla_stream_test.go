@@ -15,9 +15,19 @@ func TestMLAStreamPrefill(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro Metal counters")
 	}
-	// The final cache tile begins inside this append. Early queries in
-	// the tile must retain the result from previous keys.
-	const pos, rows, heads, rank, nope, rope = 1793, 511, 16, 512, 128, 64
+	t.Run("short", func(t *testing.T) { checkMLAStreamPrefill(t, 1793, 511) })
+	t.Run("64K", func(t *testing.T) {
+		if testing.Short() {
+			t.Skip("long-cache float64 reference")
+		}
+		checkMLAStreamPrefill(t, 63489, 2047)
+	})
+}
+
+// A key tile starts inside the append. Earlier queries must retain the
+// weighted output they accumulated before that tile.
+func checkMLAStreamPrefill(t *testing.T, pos, rows int) {
+	const heads, rank, nope, rope = 16, 512, 128, 64
 	const width = rank + rope
 	check := func(err error) {
 		t.Helper()
@@ -87,7 +97,7 @@ func TestMLAStreamPrefill(t *testing.T) {
 	}
 	got[len(got)-1] = 321.5
 	out := device(got)
-	rec, e := NewProfilingRecorder(64)
+	rec, e := NewProfilingRecorder(8 + 4*((pos+rows+511)/512))
 	check(e)
 	defer rec.Free()
 	m := decodeRecorder{r: rec}
@@ -134,7 +144,8 @@ func TestMLAStreamPrefill(t *testing.T) {
 		}
 	}
 	latentAt := func(j, d int) float64 { return float64(half.WidenF16(binary.LittleEndian.Uint16(raw[2*(j*width+d):]))) }
-	for _, r := range []int{0, (2048-pos-1)*heads + 3, (2048-pos)*heads + 7, rows*heads - 1} {
+	boundary := (pos/512+1)*512 - pos
+	for _, r := range []int{0, (boundary-1)*heads + 3, boundary*heads + 7, rows*heads - 1} {
 		h := r % heads
 		end := pos + r/heads + 1
 		weights := make([]float64, end)

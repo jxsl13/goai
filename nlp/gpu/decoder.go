@@ -433,6 +433,7 @@ type Decoder struct {
 	mla                                           bool    // true ⇒ DeepSeek-V2 Multi-head Latent Attention (rectangular, low-rank latent KV, decoupled RoPE)
 	mlaCompact                                    bool    // cache one shared normalized latent and rotary key per token
 	mlaStreamPrefill                              bool    // backend supports tiled reconstruction of the compact F16 cache
+	mlaLongPrefill                                bool    // preserve the dense stem and first routed layer when widening long batched appends
 	mamba                                         bool    // true ⇒ Mamba selective-state-space blocks (no attention, no KV cache; linear-time recurrent decode)
 	dInner, mambaN, dConv, dtRank                 int     // Mamba block dims: inner width (e·d), SSM state size, conv kernel, Δ low-rank
 	mamba2                                        bool    // true ⇒ Mamba-2 SSD blocks (scalar-per-head decay, grouped B/C, fused in_proj, gated RMSNorm)
@@ -771,13 +772,12 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 
 // SetFastCachedAttention enables a different float32 softmax reduction for
 // multi-token appends to a binary16 KV cache on Apple M2. It can change
-// logits and generated text. On M2 Pro this also enables key-blocked prefill
-// beyond 32,768 visible keys for compact DeepSeek-V2-Lite caches. At 2,048 to
-// 32,768 visible keys it can reconstruct per-head K/V in tiles for large
-// appends, retaining the compact cache for subsequent decode. Set it before
-// starting a sequence. Recompute the prefix at position zero to replay a
-// sequence entirely under a different mode.
-// The default preserves the ordinary cached-attention reduction.
+// logits and generated text. On M2 Pro, the compact DeepSeek-V2-Lite decoder
+// can reconstruct per-head K/V in tiles at 2,048–32,768 visible keys and
+// use key-blocked latent attention above that range. The batched decoder
+// can extend reconstruction with [WithMetalFastCachedAttentionRows].
+// Set the mode before starting a sequence. Recompute the prefix at position
+// zero to replay a sequence entirely under a different mode.
 func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
 
 // Initial prefill can pass kvF32 to consume its uncompressed K/V rows.
@@ -1281,13 +1281,15 @@ func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows int) 
 		return missingRecorderFeature(d.ops.name, "compact MLA attention")
 	}
 	return firstErr(
-		d.recordLatentSpan(r, cache, &b, d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, b.kC, pos, rows, 0),
+		d.recordLatentSpan(r, cache, &b, d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, b.kC, pos, rows, 0, mlaStreamMaxKeys),
 		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, d.dx.b, rows, d.d))
 }
 
 const (
-	mlaStreamMinKeys = 2048
-	mlaStreamMaxKeys = 32768
+	mlaStreamMinKeys  = 2048
+	mlaStreamMaxKeys  = 32768
+	mlaLongMaxKeys    = 65536
+	mlaLongStemBlocks = 2
 )
 
 func isWideMLATile(rows int) bool {
@@ -1295,9 +1297,9 @@ func isWideMLATile(rows int) bool {
 }
 
 func (d *Decoder) recordLatentSpan(r recorder, mla mlaLatentRecorder, layer *block,
-	q, compressed, latent, cache buffer, pos, rows, pad int) error {
+	q, compressed, latent, cache buffer, pos, rows, pad, maxKeys int) error {
 	if d.fastCachedAttention && d.mlaStreamPrefill && rows > 320 && (rows <= 512 || isWideMLATile(rows)) &&
-		pos+rows >= mlaStreamMinKeys && pos+rows <= mlaStreamMaxKeys {
+		pos+rows >= mlaStreamMinKeys && pos+rows <= maxKeys {
 		if stream, ok := r.(mlaStreamRecorder); ok {
 			used, err := stream.StreamMLAPrefill(q, compressed, latent, layer.mlaKeyWeights, layer.mlaValueWeights,
 				d.mlaInv.b, cache, d.mlaLatentQ.b, d.mlaAttn.b, rows, pos, d.mlaPosDiv, d.mlaScale)

@@ -2335,3 +2335,58 @@ export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalPhysicalPrefill$/rows(512|2048)$/prompt24576$' -benchtime=1x
 ```
+
+## Complete wide tiles beyond 32,768 keys
+
+The compact DeepSeek-V2-Lite-Chat Q4_K_M decoder on M2 Pro stores 576
+binary16 features per token per layer. At `cfd7f826c`, crossing 32,768
+visible keys changed two decisions in the fast serving path. The decoder
+split a 2,048-row append into four passes of 512, and each pass used
+key-blocked latent attention. To price each decision, fork the same
+32,768-token trained prefix, append the same tokens, and time the cache-only
+call through GPU completion. Each cell gives the median of two measurements
+in opposite order, in seconds.
+
+| Appended queries | Parent | Streamed attention only | Wider batch only | Both |
+| ---: | ---: | ---: | ---: | ---: |
+| 512 | 4.00 | 3.39 | 4.00 | 3.39 |
+| 2,048 | 16.32 | 13.80 | 16.08 | 9.24 |
+
+The unrestricted 2,048-row trial lost two of five distribution checks on
+this append against llama.cpp b13435. On a subsequent 40,960-token history
+the parent assigned the greedy token probability 0.366, the peer 0.373
+and the trial 0.535. Widening the projected keys or values to float32 did
+not recover all five checks on the append. Route traces compared the six
+selected experts at each layer and input row. The unrestricted trial
+changed 3,469 of 51,330 sets across prefill and continuation.
+
+The serving policy keeps the dense first block and first routed block in
+their original 512-row batches. Later blocks reconstruct the 512-key tile
+once for up to 2,048 queries. The first 512 residual rows fit in the unused
+tail of the wide latent-output buffer while later stem chunks occupy its
+front. The operator test compares the reassembled hidden rows and both KV
+layers byte for byte with separate narrow commands.
+
+This policy applies to complete wide tiles through 65,536 visible keys.
+The smaller and one-row-short tails above 32,768 use the largest complete
+tile that fits followed by ordinary batching. An unrestricted 2,047-row
+experiment at a 49,152-token prefix produced non-finite logits once.
+The saved prefix contained no non-finite binary16 values. Long fast-mode
+decoders using the new schedule have a separate on-disk cache namespace.
+
+Across 27 append histories the bounded policy passed all 135 parent
+vocabulary comparisons (cosine ≥ 0.995 and softmax total variation ≤ 0.10)
+and kept all 135 greedy choices. A separate 15-history sweep passed all 75
+comparisons and kept every greedy choice. With the original reconstructed
+F16 llama.cpp graph, both GoAI builds passed 93/95 distribution checks in
+the first sweep through 49,152 cached tokens and 65/75 in the held-out
+sweep. The changed policy recovered the three peer checks lost by the
+unrestricted trial. A 2,048-token append to 63,488 cached tokens took
+16.77 s against 28.92 s on the parent.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestDeepSeekLongStemMatchesNarrowPasses$' -count=1
+go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalPhysicalPrefill$/rows2048/prompt40960$' -benchtime=1x
+```
