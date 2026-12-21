@@ -300,6 +300,15 @@ vocabulary rows after both the append and fixed continuations.
 [Short F32 appends at the score limit](perf-notes-mla.md#short-f32-appends-at-the-score-limit) ·
 [Metal threadgroup geometry](https://developer.apple.com/documentation/metal/creating-threads-and-threadgroups)
 
+When an attention implementation trades cache storage for arithmetic,
+count both the logical query/key pairs and the number of cache rows
+projected across successive physical calls. For a fresh prompt, retaining
+a projection charges each row once. Rebuilding the visible prefix charges
+the sum of the visible lengths. Limit the projection tile separately from
+the retained state and record which intermediate actually shrinks. Replay
+the same histories against the compact parent and an independent runtime.
+[DeepSeek reconstruction work and storage](perf-notes-mla.md#reconstruction-work-and-storage-at-24576-tokens)
+
 ### Trace a batched Metal step
 
 Use `gpu.ProfileMetalBatchStep` for one GPU-resident batch. It advances
