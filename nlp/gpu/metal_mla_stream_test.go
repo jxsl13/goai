@@ -241,7 +241,7 @@ func BenchmarkDeepSeekMetalPhysicalPrefill(b *testing.B) {
 	prompt := slices.Repeat(prompts[6144], 11)
 	for _, width := range []int{512, 1024, 2048} {
 		b.Run(fmt.Sprintf("rows%d", width), func(b *testing.B) {
-			for _, n := range []int{6144, 24576, 40960, 65536} {
+			for _, n := range []int{2047, 2048, 2049, 6144, 24576, 40960, 65536} {
 				b.Run(fmt.Sprintf("prompt%d", n), func(b *testing.B) {
 					capacity := max(25088, n+512)
 					model, err := NewBatchedMetalFromGGUF(raw, 1, capacity, WithMetalKVPoolTokens(capacity), WithMetalFastCachedAttentionRows(width))

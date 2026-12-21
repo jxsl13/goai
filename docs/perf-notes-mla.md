@@ -2470,3 +2470,29 @@ go test ./nlp/gpu -run '^TestDeepSeekLongStemMatchesNarrowPasses$' -count=1
 go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalPhysicalPrefill$/rows2048/prompt40960$' -benchtime=1x
 ```
+
+## Sampling the final row of a complete MLA tile
+
+On the 19-core M2 Pro, the compact DeepSeek-V2-Lite Q4_K_M serving path at
+`9ec5c5a16` processed a fresh 2,048-token prompt in four cache-only passes
+of 512, 512, 512 and 511 rows before decoding the sampling token. Adding one
+token to that input let the server process all 2,048 cache-only rows at
+once. The physical pass boundary explained why a longer prompt could reach
+first text half a second earlier.
+
+With `--fast-cached-attention -b 2048 -ub 2048`, the scheduler can include
+the sampling token when the remaining input fits one complete wide pass
+and reserving that token would split the rest. The same tile selector
+controls scheduling and execution, including the 32,768-key transition and
+the upper limit of 65,536 keys. For greedy requests the decoder selects the
+last row on the GPU. Samplers and log-probability requests receive the
+complete vocabulary for that row. Drafted requests use their existing
+schedule.
+
+Reproduce the fresh boundary with the public scheduler benchmark.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestCompleteMLAPromptSampling$'
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalPhysicalPrefill$/rows2048/prompt204[789]$' -benchtime=1x -count=2
+```

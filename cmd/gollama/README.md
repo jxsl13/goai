@@ -99,7 +99,9 @@ first layer and the first routed layer in 512-row tiles. Each later layer
 reconstructs its K/V tile once for all queries in the pass. Other long
 appends can use key-blocked latent attention. The different accumulation
 order can change logits, expert routing and generated
-text, including greedy output. The option defaults to off. Calibration entries
+text, including greedy output. When reserving the last prompt token would split its remaining
+queries into several GPU passes, a standalone request can sample that token
+from a complete 1,024- or 2,048-row pass. The option defaults to off. Calibration entries
 and disk-cache pages are specific to the selected mode.
 
 Use `--load-mode auto|mmap|none` to choose checkpoint loading for the whole
