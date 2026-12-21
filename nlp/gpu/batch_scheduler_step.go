@@ -633,10 +633,10 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int)
 		// An extension continues the live scan at its current position.
 		// It only needs a replay buffer when snapshots are enabled.
 		if r.pos > 0 || b.needsReplay(r) {
-			return d.model.qwen35 != nil && d.canPrefillScores(rows)
+			return d.model.qwen35 != nil && d.canPrefillScores(rows, r.pos)
 		}
 	}
-	return r.greedy() || !r.drafts && d.canPrefillScores(rows)
+	return r.greedy() || !r.drafts && d.canPrefillScores(rows, r.pos)
 }
 
 func (b *batchIteration) needsReplay(r *scheduledBatchRequest) bool {

@@ -86,6 +86,22 @@ func mlaPromptTile(remaining, budget, pos, maxKeys int) int {
 	return width
 }
 
+func (b *batchedMetalDecoder) mlaTile(remaining, pos int) int {
+	maxKeys := mlaStreamMaxKeys
+	if b.model.mlaLongPrefill {
+		maxKeys = mlaLongMaxKeys
+	}
+	return mlaPromptTile(remaining, b.mlaPrefillRows, pos, maxKeys)
+}
+
+// A sampled prefill must reach its final row in one physical pass.
+func (b *batchedMetalDecoder) completeMLATile(rows, pos int) bool {
+	if rows > b.mlaPrefillRows || (rows != 1024 && rows != 2048) {
+		return false
+	}
+	return b.mlaTile(rows, pos) == rows
+}
+
 var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
 
 func (b *batchedMetalDecoder) withBatchResources(run func() error) error {
@@ -551,6 +567,9 @@ func (d *Decoder) shortRoutedSampleRows() int {
 // Crossing a token tile boundary for just the sampling row can cost
 // as much as a separate decode. A draft can reuse the combined pass.
 func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
+	if !drafting && b.completeMLATile(rows, pos) {
+		return true
+	}
 	// The last prompt row can use the same routed weights as its neighbors.
 	if pos == 0 && !drafting && rows >= 2 && rows <= b.routedSampleRows {
 		return true
@@ -597,8 +616,11 @@ const (
 
 // A sampled prefill returns one logit row from one complete tile.
 // Recurrent prompts need the paged scan and must fit its scratch space.
-func (b *batchedMetalDecoder) canPrefillScores(rows int) bool {
-	if rows < 2 || rows > metalBatchTile {
+func (b *batchedMetalDecoder) canPrefillScores(rows, pos int) bool {
+	if rows > metalBatchTile {
+		return b.completeMLATile(rows, pos)
+	}
+	if rows < 2 {
 		return false
 	}
 	q := b.model.qwen35
@@ -613,7 +635,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		return nil, nil, err
 	}
 	d := b.model
-	if (mode == prefillScores || replay != nil) && (len(prompts) != 1 || !b.canPrefillScores(len(prompts[0]))) {
+	if (mode == prefillScores || replay != nil) && (len(prompts) != 1 || !b.canPrefillScores(len(prompts[0]), b.active[0].length)) {
 		return nil, nil, fmt.Errorf("nlp/gpu: unsupported Metal sampling tile")
 	}
 	if replay != nil && (d.qwen35 == nil || mode == prefillCache || len(replay) != b.active[0].length+len(prompts[0])-1) {
@@ -683,11 +705,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		first := seq
 		if len(prompts) == 1 && b.mlaPrefillRows > metalBatchTile {
 			pos := b.active[0].length + offset
-			maxKeys := mlaStreamMaxKeys
-			if d.mlaLongPrefill {
-				maxKeys = mlaLongMaxKeys
-			}
-			tile = mlaPromptTile(len(prompts[0])-offset, b.mlaPrefillRows, pos, maxKeys)
+			tile = b.mlaTile(len(prompts[0])-offset, pos)
 		}
 		tokens, states := b.promptInputs(tile)
 		selected = selected[:0]
