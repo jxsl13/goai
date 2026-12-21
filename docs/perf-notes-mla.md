@@ -1581,3 +1581,106 @@ output rounding into the dense product. All six register-tile layouts
 tested produced the same trained output in the layout sweep. The 32×64
 version improved some short timings, but only 266/270 rows passed the peer
 distribution gates. The production fix retains the padded dense product.
+
+## Match cache layout before comparing kernels
+
+On the 19-core M2 Pro, the b13435 DeepSeek-V2-Lite graph for this GGUF
+executed FlashAttention over 16 reconstructed heads with 192 key and
+128 value features in F16. GoAI's default shares a 576-feature F16 cache
+row across 16 heads and uses its first 512 features as the value. Read
+the peer graph's operator, source types and dimensions in a separate
+trace. The checkpoint name and the setting “F16 KV” describe both runs.
+[DeepSeek attention graph](https://github.com/ggml-org/llama.cpp/blob/b13435/src/models/deepseek2.cpp#L534-L607)
+
+Capture the actual layer-zero queries, visible cache and output. Replay
+the complete causal attention operation with 511 queries and 6,143
+visible keys. Execute each shape on both backends in reversed process
+order, discarding two warmups and taking the median of ten completed
+calls per process. GoAI reproduced the captured output exactly. GGML
+consumed the same compact F16 bytes. For the reconstructed comparison,
+convert GoAI's F32 cache to the peer's F16 storage before timing. The
+standalone peer mask covers the same visible keys. A trial setting
+`n_kv_max` to the logical key count selected a sparse vector kernel;
+setting the dense hint to zero reproduced the live graph's block kernel.
+Exclude the sparse trial from the comparison.
+
+| Layer-zero attention | GoAI ms | GGML Metal ms |
+| --- | ---: | ---: |
+| Shared 576/512-feature compact cache | 23.8–24.0 | 41.5–41.6 |
+| Reconstructed 192/128-feature heads | 14.9 | 11.3 |
+
+The production-layout difference at this layer was about 12.6 ms.
+Multiplying by 27 layers gives roughly 340 ms, similar in size to the
+347 ms final-chunk gap. This extrapolation uses one layer and excludes
+projection and scheduling differences. The matched expert measurements
+independently put their difference near 24 ms for that chunk.
+[Matched routed-layer measurements](perf-notes-grouped-experts.md#replay-the-same-routed-layer-in-two-runtimes-2320)
+
+### Price conversion and retention separately
+
+One experiment kept GoAI's compact F16 cache for decode and reconstructed
+per-head keys and values for prefill. It unpacked the latent, multiplied by
+the dequantized projections, appended the rotary band, and ran rectangular
+attention. Include this work in `StepNLastInto` timing. Compare rebuilding
+the entire visible prefix in each layer of each chunk against retaining the
+expanded rows across calls in a single sequence. This tests the same
+distinction between compute and KV traffic described in the
+[vLLM MLA implementation notes](https://docs.vllm.ai/en/v0.12.0/api/vllm/v1/attention/backends/mla/common/#mla-common-components).
+
+For the 6,144-token report the compact control took 11.12–11.15 s.
+Rebuilding F32 rows each time took 10.29–10.30 s. Retaining them took
+9.33–9.34 s. With F16 reconstructed rows the respective times were
+10.10–10.11 s and 9.22–9.23 s. The retained F16 trial reserved an
+additional 1.58 GiB for 6,144 rows in 27 layers, plus 216 MiB of
+reconstruction weights. All four trials changed the fourth teacher-forced
+continuation's greedy choice at 6,144 versus the compact parent. The
+single-sequence experiment did not exercise page sharing or cache restore.
+The compact representation remains the server default.
+
+A separate eight-part key reduction on GoAI's existing reconstructed F32
+decoder reduced the 6,144-token report from about 9.34 to 8.83 s. Across
+240 append and continuation rows it met the cosine and total-variation
+gates against the unsplit control. Across consecutive chunks of a fresh
+report, however, one continuation reached 0.230 total variation and the
+next changed its greedy choice. Testing isolated appends alone missed the
+accumulated effect. The default reduction stays in key order.
+
+### One query tile for 33–63 reconstructed rows
+
+With `gpu.WithFullMetalGGUFKV()`, the M2 Pro rectangular attention
+kernel formerly launched two 32-row query tiles for a 33–63-token append.
+Each tile read the retained keys and values for its head. With at least
+1,024 cached tokens, one 64-row tile now covers the append. Each real row
+visits the same keys in the same order. No partial-sum buffer is needed.
+The separate 8–32-row path retains its existing eight-way split.
+
+Use the same trained checkpoint and exact report prefix. Restore each
+suffix position by writing from that absolute offset, then feed four
+teacher-forced continuation IDs. Measure the public synchronous
+`StepNLastInto` call through its final logits. The table gives median
+milliseconds across report and code suffixes and two fresh processes per
+build in parent, candidate, candidate, parent order. Prefix construction
+and continuation steps are outside the timer.
+
+| Cached tokens | New tokens | Parent ms | Candidate ms |
+| ---: | ---: | ---: | ---: |
+| 1,023 | 48 | 154.2 | 154.5 |
+| 1,024 | 48 | 155.1 | 151.7 |
+| 6,144 | 48 | 215.3 | 196.4 |
+| 12,288 | 33 | 287.4 | 251.5 |
+| 12,288 | 48 | 289.8 | 253.0 |
+| 12,288 | 63 | 311.9 | 275.6 |
+
+All 280 complete vocabulary rows matched the parent bit for bit at
+31, 32, 33, 48, 63, 64 and 65 queries across the four prefix depths.
+In an independent 12,288-token comparison covering eight append widths,
+both GoAI arms agreed with llama.cpp b13435 on all 80 greedy choices.
+78/80 rows passed cosine ≥ 0.995 and softmax total variation ≤ 0.10
+against the peer. The two peer differences were present on the parent.
+
+```sh
+GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalReconstructedAppend$/prefix6144/rows(32|33|48|63|64)$' \
+  -benchtime=4x -count=4
+```

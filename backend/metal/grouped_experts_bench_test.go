@@ -14,8 +14,8 @@ import (
 )
 
 // BenchmarkMetalExpertPrefill measures one mapped MoE layer at fixed routes.
-// Numeric cases use uniformly sampled scores. The Qwen report cases replay
-// block one's expert IDs from a trained prompt with synthetic activations.
+// Numeric cases use uniformly sampled scores. Report cases replay trained
+// expert assignments with synthetic activations and rank-preserving scores.
 func BenchmarkMetalExpertPrefill(b *testing.B) {
 	if !metal.Available() {
 		b.Skip("Metal unavailable")
@@ -37,7 +37,7 @@ func BenchmarkMetalExpertPrefill(b *testing.B) {
 				b.Fatal(err)
 			}
 			defer raw.Close()
-			names := [3]string{"blk.1.ffn_gate_exps.weight", "blk.1.ffn_up_exps.weight", "blk.1.ffn_down_exps.weight"}
+			names := expertBenchmarkTensors(1)
 			shape := raw.Tensors[names[0]].Shape
 			if len(shape) != 3 || shape[0] != tc.experts {
 				b.Skipf("expected %d experts in %s", tc.experts, names[0])
@@ -50,7 +50,7 @@ func BenchmarkMetalExpertPrefill(b *testing.B) {
 			defer bank.Close()
 			for _, rows := range []int{64, 128, 160, 192, 224, 256, 512, 1024} {
 				b.Run(fmt.Sprint(rows), func(b *testing.B) {
-					benchmarkExpertRows(b, bank, rows, shape[2], tc.experts, tc.topK, nil)
+					benchmarkExpertRows(b, bank, rows, shape[2], tc.experts, tc.topK, nil, false)
 				})
 			}
 			if tc.name == "Qwen35MoE" {
@@ -63,11 +63,32 @@ func BenchmarkMetalExpertPrefill(b *testing.B) {
 				}
 				// Hold the first 127 assignments fixed across the dispatcher crossover.
 				b.Run("127_report_prefix", func(b *testing.B) {
-					benchmarkExpertRows(b, bank, 127, shape[2], tc.experts, tc.topK, routes[:127*tc.topK])
+					benchmarkExpertRows(b, bank, 127, shape[2], tc.experts, tc.topK, routes[:127*tc.topK], false)
 				})
 				b.Run("128_report", func(b *testing.B) {
-					benchmarkExpertRows(b, bank, 128, shape[2], tc.experts, tc.topK, routes)
+					benchmarkExpertRows(b, bank, 128, shape[2], tc.experts, tc.topK, routes, false)
 				})
+			}
+			if tc.name == "DeepSeekV2Lite" {
+				for _, layer := range []int{1, 3} {
+					b.Run(fmt.Sprintf("511_report_layer%d", layer), func(b *testing.B) {
+						const rows = 511
+						path := fmt.Sprintf("testdata/deepseek2-layer%d-report-511.routes", layer)
+						routes, err := os.ReadFile(path)
+						if err != nil {
+							b.Fatal(err)
+						}
+						if len(routes) != rows*tc.topK {
+							b.Fatalf("expected %d trained expert IDs, got %d", rows*tc.topK, len(routes))
+						}
+						layerBank, err := dev.MapDecodeMoEExperts(raw, expertBenchmarkTensors(layer))
+						if err != nil {
+							b.Fatal(err)
+						}
+						defer layerBank.Close()
+						benchmarkExpertRows(b, layerBank, rows, shape[2], tc.experts, tc.topK, routes, true)
+					})
+				}
 			}
 		})
 	}
@@ -116,7 +137,12 @@ func TestQwenPairedExpertDown(t *testing.T) {
 	}
 }
 
-func benchmarkExpertRows(b *testing.B, bank gpudecode.Weight, rows, dim, experts, topK int, routes []byte) {
+func expertBenchmarkTensors(layer int) [3]string {
+	prefix := fmt.Sprintf("blk.%d.ffn_", layer)
+	return [3]string{prefix + "gate_exps.weight", prefix + "up_exps.weight", prefix + "down_exps.weight"}
+}
+
+func benchmarkExpertRows(b *testing.B, bank gpudecode.Weight, rows, dim, experts, topK int, routes []byte, rawWeights bool) {
 	dev := metal.Backend{}
 	rng := rand.New(rand.NewPCG(2320, 1))
 	x := make([]float32, rows*dim)
