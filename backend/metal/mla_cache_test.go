@@ -97,6 +97,40 @@ func TestPrepareMLACacheMatchesSeparateOperations(t *testing.T) {
 					}
 				}
 			}
+			// Compare every half bit with the independently assembled F32 planes
+			// rounded once, including rows on both sides of the write.
+			halfRec, err := NewRecorder()
+			check(err)
+			defer halfRec.Free()
+			rounded := func(src *DeviceBuffer, count int) *DeviceBuffer {
+				b, err := NewDeviceBufferF16Zeros(count)
+				check(err)
+				t.Cleanup(b.Release)
+				check(halfRec.CopyF32ToF16(src, 0, b, 0, count))
+				return b
+			}
+			halfQ := buffer(q)
+			halfK, halfV := rounded(buffer(keys), len(keys)), rounded(buffer(values), len(values))
+			wantK, wantV := rounded(controlK, len(keys)), rounded(controlV, len(values))
+			if err := halfRec.prepareMLACache(halfQ, fusedComp, kv, frequencies, halfK, controlV,
+				tc.rows, tc.heads, tc.nope, tc.rope, tc.value, tc.rank, pos, posDiv); err == nil {
+				t.Fatal("accepted different key and value storage types")
+			}
+			check(halfRec.prepareMLACache(halfQ, fusedComp, kv, frequencies, halfK, halfV,
+				tc.rows, tc.heads, tc.nope, tc.rope, tc.value, tc.rank, pos, posDiv))
+			check(halfRec.Finish())
+			if !slices.Equal(read(controlQ, len(q)), read(halfQ, len(q))) {
+				t.Fatal("binary16 cache preparation changed the rotated query")
+			}
+			for _, pair := range [][2]*DeviceBuffer{{wantK, halfK}, {wantV, halfV}} {
+				want, got := make([]byte, pair[0].ByteLen()), make([]byte, pair[1].ByteLen())
+				check(pair[0].DownloadBytesRange(0, want))
+				check(pair[1].DownloadBytesRange(0, got))
+				if !slices.Equal(want, got) {
+					t.Fatal("incorrect binary16 cache conversion or write range")
+				}
+			}
+
 			if !slices.Equal(compressed, read(fusedComp, len(compressed))) {
 				t.Fatal("fused preparation changed the compressed projection")
 			}

@@ -122,6 +122,7 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 				options []MetalGGUFOption
 			}{
 				{"Reconstructed", false, kvF32, []MetalGGUFOption{WithFullMetalGGUFKV()}},
+				{"ReconstructedF16", false, kvF16, []MetalGGUFOption{WithFullF16MetalGGUFKV()}},
 				{"Latent", true, kvF32, []MetalGGUFOption{WithFloatLatentMetalGGUFKV()}},
 				{"LatentF16", true, kvF16, nil},
 			} {
@@ -151,6 +152,21 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 						}
 						if cacheBuffer.ByteLen() != elements*bytes {
 							t.Fatal("latent cache retained more than one packed row per token")
+						}
+					} else {
+						cache := decoder.blocks[0]
+						keyBytes := tc.storage.bytesFor(int64(decoder.maxLen * heads * (nope + rope)))
+						valueBytes := tc.storage.bytesFor(int64(decoder.maxLen * heads * value))
+						if int64(cache.kC.(*metal.DeviceBuffer).ByteLen()) != keyBytes ||
+							int64(cache.vC.(*metal.DeviceBuffer).ByteLen()) != valueBytes {
+							t.Fatal("incorrect reconstructed cache allocation")
+						}
+						memory, err := deepSeekMetalMemoryProfile(raw, reference, false, tc.storage)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if memory.KVBytes(false)*int64(decoder.maxLen) != keyBytes+valueBytes {
+							t.Fatal("reconstructed cache estimate differs from allocation")
 						}
 					}
 					prompt := []int{3, 5, 8, 13}
@@ -514,8 +530,18 @@ func BenchmarkDeepSeekMetalPausedStream(b *testing.B) {
 // BenchmarkDeepSeekMetalReconstructedPrefill measures a fresh prompt through
 // the final vocabulary logits with the public float32 reconstructed cache.
 func BenchmarkDeepSeekMetalReconstructedPrefill(b *testing.B) {
+	benchmarkDeepSeekReconstructedPrefill(b, WithFullMetalGGUFKV())
+}
+
+// BenchmarkDeepSeekMetalReconstructedF16Prefill measures the same fresh prompts with binary16 K/V.
+func BenchmarkDeepSeekMetalReconstructedF16Prefill(b *testing.B) {
+	benchmarkDeepSeekReconstructedPrefill(b, WithFullF16MetalGGUFKV())
+}
+
+func benchmarkDeepSeekReconstructedPrefill(b *testing.B, cache MetalGGUFOption) {
+	b.Helper()
 	raw, prompts := deepSeekPrefillFixtures(b)
-	d, err := NewMetalFromGGUF(raw, 6208, WithFullMetalGGUFKV())
+	d, err := NewMetalFromGGUF(raw, 6208, cache)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -548,6 +574,12 @@ func BenchmarkDeepSeekMetalReconstructedPrefill(b *testing.B) {
 func BenchmarkDeepSeekMetalReconstructedAppend(b *testing.B) {
 	benchmarkDeepSeekMetalAppend(b, WithFullMetalGGUFKV(), 6400,
 		[]int{512, 1024, 2048, 6144}, []int{8, 16, 31, 32, 33, 48, 63, 64})
+}
+
+// BenchmarkDeepSeekMetalReconstructedF16Append measures the short-query kernel against a populated cache.
+func BenchmarkDeepSeekMetalReconstructedF16Append(b *testing.B) {
+	benchmarkDeepSeekMetalAppend(b, WithFullF16MetalGGUFKV(), 25088,
+		[]int{512, 1024, 6144, 24576}, []int{1, 2, 7, 8, 9, 32, 512})
 }
 
 // BenchmarkDeepSeekMetalFloatLatentAppend exercises both sides of the

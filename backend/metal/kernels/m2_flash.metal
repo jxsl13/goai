@@ -307,6 +307,88 @@ kernel void m2_flash_paged_attention(device const float *q [[buffer(0)]], device
     flash_attention<true>(q,nullptr,nullptr,out,s,shared,group,tid,sg,lane,slabs,table);
 }
 
+// Attend to one key partition for up to eight reconstructed DeepSeek queries.
+// Each SIMD group owns a partition. The transposed key fragment and the
+// 128-wide value product stay in registers until the partial result is ready.
+kernel void m2_flash_rect_short(device const float *q [[buffer(0)]], device const half *k [[buffer(1)]],
+                                device const half *v [[buffer(2)]], device float *out [[buffer(3)]],
+                                constant FlashShape &s [[buffer(4)]], uint2 group [[threadgroup_position_in_grid]],
+                                ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr ushort keyDim = 192, valueDim = 128;
+    uint part = group.x * 4 + sg, head = group.y;
+    if (part >= s.parts) return;
+    ushort2 xy = fragment_position(lane);
+    uint row = xy.x, blocks = (s.keys + 7) / 8;
+    uint begin = uint(ulong(blocks) * part / s.parts) * 8;
+    uint end = min(s.keys, uint(ulong(blocks) * (part + 1) / s.parts) * 8);
+    uint visible = s.keys - s.queries + row + 1;
+
+    simdgroup_float8x8 query[keyDim / 8], accum[valueDim / 8];
+    #pragma clang loop unroll(full)
+    for (ushort d = 0; d < keyDim / 8; d++) {
+        float2 pair = 0;
+        if (row < s.queries)
+            pair = *(device const float2 *)(q + ulong(row) * s.queryStride + head * keyDim + d * 8 + xy.y);
+        query[d].thread_elements()[0] = pair.x;
+        query[d].thread_elements()[1] = pair.y;
+    }
+    #pragma clang loop unroll(full)
+    for (ushort d = 0; d < valueDim / 8; d++) accum[d] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+
+    float peak = -INFINITY, mass = 0.f;
+    float scale = s.scale * 1.4426950408889634f; // log2(e), also used by m2_flash_merge
+    for (uint first = begin; first < end; first += 8) {
+        auto scores = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+        uint k0 = min(first + xy.y, s.keys - 1), k1 = min(first + xy.y + 1, s.keys - 1);
+        ulong base0 = (ulong(k0) * s.heads + head) * keyDim + xy.x;
+        ulong base1 = (ulong(k1) * s.heads + head) * keyDim + xy.x;
+        #pragma clang loop unroll(full)
+        for (ushort d = 0; d < keyDim / 8; d++) {
+            simdgroup_float8x8 keys;
+            keys.thread_elements()[0] = float(k[base0 + d * 8]);
+            keys.thread_elements()[1] = float(k[base1 + d * 8]);
+            simdgroup_multiply_accumulate(scores, query[d], keys, scores);
+        }
+        uint key = first + xy.y;
+        float2 val = float2(scores.thread_elements()[0], scores.thread_elements()[1]) * scale;
+        if (key >= visible || key >= end) val.x = -INFINITY;
+        if (key + 1 >= visible || key + 1 >= end) val.y = -INFINITY;
+        float next = max(peak, max(val.x, val.y));
+        next = max(next, simd_shuffle_xor(next, 1));
+        next = max(next, simd_shuffle_xor(next, 8));
+        float2 prob = fast::exp2(val - (next == -INFINITY ? 0.f : next));
+        float sum = prob.x + prob.y;
+        sum += simd_shuffle_xor(sum, 1);
+        sum += simd_shuffle_xor(sum, 8);
+        float retain = next == -INFINITY ? 1.f : fast::exp2(peak - next);
+        mass = fma(mass, retain, sum);
+        peak = next;
+        scores.thread_elements()[0] = prob.x;
+        scores.thread_elements()[1] = prob.y;
+
+        uint token = min(first + xy.x, s.keys - 1);
+        ulong base = (ulong(token) * s.heads + head) * valueDim + xy.y;
+        #pragma clang loop unroll(full)
+        for (ushort d = 0; d < valueDim / 8; d++) {
+            float2 pair = float2(*(device const half2 *)(v + base + d * 8));
+            simdgroup_float8x8 values;
+            values.thread_elements()[0] = pair.x;
+            values.thread_elements()[1] = pair.y;
+            accum[d].thread_elements()[0] *= retain;
+            accum[d].thread_elements()[1] *= retain;
+            simdgroup_multiply_accumulate(accum[d], scores, values, accum[d]);
+        }
+    }
+    if (row < s.queries) {
+        ulong rows = ulong(s.queries) * s.heads, index = part * rows + row * s.heads + head;
+        for (ushort d = 0; d < valueDim / 8; d++) {
+            *(device float2 *)(out + index * valueDim + d * 8 + xy.y) =
+                float2(accum[d].thread_elements()[0], accum[d].thread_elements()[1]);
+        }
+        if (xy.y == 0) *(device float2 *)(out + rows * s.parts * valueDim + index * 2) = float2(peak, mass);
+    }
+}
+
 // Each key partition used its own softmax maximum. Bring the partial sums
 // to the same exponent before combining and normalizing the output row.
 kernel void m2_flash_merge(device const float *parts [[buffer(0)]], device float *out [[buffer(1)]],
