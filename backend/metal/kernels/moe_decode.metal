@@ -311,6 +311,10 @@ kernel void init_expert_groups(device ExpertGroups &groups [[buffer(0)]],
     groups.gateZ = groups.downZ = 1;
 }
 
+struct ExpertGroupParams {
+    uint slots, slotsPerInput, tileRows;
+};
+
 // Reserve one compact range per expert. The inverse mapping restores token
 // and expert order even when GPU scheduling changes the order of those ranges.
 kernel void group_experts(device const uint *routes [[buffer(0)]],
@@ -318,15 +322,15 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
                           device uint *mapping [[buffer(2)]],
                           device ExpertTile *tiles [[buffer(3)]],
                           device ExpertGroups &groups [[buffer(4)]],
-                          constant uint2 &p [[buffer(5)]],
+                          constant ExpertGroupParams &p [[buffer(5)]],
                           uint expert [[threadgroup_position_in_grid]],
                           ushort lane [[thread_index_in_simdgroup]]) {
     // Contiguous lane ranges preserve slot order with a single prefix sum.
     // Four masks per lane cover a 512-token chunk with eight routes per token.
     constexpr uint cachedSlots = 4 * 32;
-    uint perLane = (p.x + 31) / 32;
+    uint perLane = (p.slots + 31) / 32;
     uint begin = lane * perLane;
-    uint end = min(begin + perLane, p.x);
+    uint end = min(begin + perLane, p.slots);
     uint matches = 0;
     uint4 bits = 0;
     #pragma clang loop unroll_count(8)
@@ -338,7 +342,7 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
     }
     uint count = simd_sum(matches);
     if (!count) return;
-    uint tileCount = (count + 31) / 32;
+    uint tileCount = (count + p.tileRows - 1) / p.tileRows;
     uint first = 0, firstTile = 0;
     if (lane == 0) {
         first = atomic_fetch_add_explicit(&groups.rows, count, memory_order_relaxed);
@@ -348,7 +352,7 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
     first = simd_broadcast_first(first);
     firstTile = simd_broadcast_first(firstTile);
     for (uint i = lane; i < tileCount; i += 32) {
-        tiles[firstTile + i] = ExpertTile{int(expert), int(first + 32*i), int(min(32u, count - 32*i))};
+        tiles[firstTile + i] = ExpertTile{int(expert), int(first + p.tileRows*i), int(min(p.tileRows, count - p.tileRows*i))};
     }
     uint position = first + simd_prefix_exclusive_sum(matches);
     if (!matches) return;
@@ -356,7 +360,7 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
         uint mask = bits[i];
         while (mask) {
             uint slot = begin + 32 * i + ctz(mask);
-            tokens[position] = slot / p.y;
+            tokens[position] = slot / p.slotsPerInput;
             mapping[slot] = position++;
             mask &= mask - 1;
         }
@@ -364,7 +368,7 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
     // Larger batches only need to reread the uncached suffix.
     for (uint slot = begin + cachedSlots; slot < end; ++slot) {
         if (routes[slot] == expert) {
-            tokens[position] = slot / p.y;
+            tokens[position] = slot / p.slotsPerInput;
             mapping[slot] = position++;
         }
     }

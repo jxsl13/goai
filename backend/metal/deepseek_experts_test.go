@@ -47,7 +47,7 @@ func TestDeepSeekGroupedExperts(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer bank.Close()
-			checkGroupedExperts(t, bank, x, logits, rows, topK, 1e-4)
+			checkGroupedExperts(t, bank, x, logits, rows, topK, 1e-4, "moe.group")
 		})
 	}
 }

@@ -374,6 +374,14 @@ Compare complete output and response time in both cases.
    greedy token matches. Report baseline-to-peer differences separately.
    [Qwen gate/up and down experiment](perf-notes-grouped-experts.md#isolating-gateup-and-down-at-127-physical-rows)
 
+9. When a quantized kernel reuses weights across inputs, isolate the source
+   of the gain. Run the existing dot in the new slot order, then unpack once
+   and accumulate two independent sums. Compare an odd expert tail with the
+   single-input path. Check partial prompt batches and subsequent decode rows
+   against the parent. Price the winner again at the server's actual physical
+   row count.
+   [Qwen paired down projections](perf-notes-grouped-experts.md#pairing-q5_k-down-projections-on-m2-pro)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

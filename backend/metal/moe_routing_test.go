@@ -114,12 +114,12 @@ func TestMetalGroupedRouteRanges(t *testing.T) {
 				scores[row*experts+1+(row*13+j)%61] = float32(topK - j)
 			}
 		}
-		checkGroupedExperts(t, bank, x, scores, rows, topK, 1e-5)
+		checkGroupedExperts(t, bank, x, scores, rows, topK, 1e-5, "moe.group")
 	}
 }
 
 // Batches below 32 rows use the indexed path regardless of routing density.
-func checkGroupedExperts(t *testing.T, bank gpudecode.Weight, x, scores []float32, rows, topK int, tolerance float64) {
+func checkGroupedExperts(t *testing.T, bank gpudecode.Weight, x, scores []float32, rows, topK int, tolerance float64, label string) {
 	t.Helper()
 	dev := metal.Backend{}
 	dim, experts := len(x)/rows, len(scores)/rows
@@ -148,8 +148,8 @@ func checkGroupedExperts(t *testing.T, bank gpudecode.Weight, x, scores []float3
 		if err := rec.Finish(); err != nil {
 			t.Fatal(err)
 		}
-		if trace && !slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "moe.group" }) {
-			t.Fatal("expected grouped expert dispatch")
+		if trace && !slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == label }) {
+			t.Fatalf("expected %s dispatch", label)
 		}
 		if err := out.DownloadF32(result); err != nil {
 			t.Fatal(err)
