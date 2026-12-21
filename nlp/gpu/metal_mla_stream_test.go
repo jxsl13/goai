@@ -18,12 +18,14 @@ func TestMLABatchTile(t *testing.T) {
 			t.Errorf("%d rows: tile %d, want %d", rows, got, want)
 		}
 	}
-	for _, tc := range []struct{ remaining, limit, want int }{
-		{1023, 1024, 1023}, {2047, 2048, 2047}, {2047, 1024, 1024}, {2046, 2048, 1024},
-		{2047, 2047, 2047}, {2047, 2046, 1024}, {1023, 512, 512}, {2048, 0, 512},
+	for _, tc := range []struct{ remaining, budget, pos, want int }{
+		{1023, 1024, 1024, 512}, {1023, 1024, 1025, 1023}, {2047, 2048, 0, 512}, {2047, 2048, 1, 2047},
+		{2047, 1024, 1024, 1024}, {2046, 2048, 1024, 1024}, {2048, 2048, 0, 2048},
+		{2047, 2048, 32768 - 2047, 2047}, {2047, 2048, 32768 - 2046, 1024},
+		{1023, 512, 1025, 512}, {2048, 2048, 32768, 512},
 	} {
-		if got := mlaPromptTile(tc.remaining, tc.limit); got != tc.want {
-			t.Errorf("%d rows with %d available: tile %d, want %d", tc.remaining, tc.limit, got, tc.want)
+		if got := mlaPromptTile(tc.remaining, tc.budget, tc.pos); got != tc.want {
+			t.Errorf("remaining %d, budget %d, position %d: tile %d, want %d", tc.remaining, tc.budget, tc.pos, got, tc.want)
 		}
 	}
 }
@@ -59,9 +61,12 @@ func TestDeepSeekStreamedPrefillFork(t *testing.T) {
 				// Warm the cache, then hold back one sampling token from a full tile.
 				seq := b.NewSequence()
 				active := []gpudecode.BatchSequence{seq}
-				err := b.prefillBatchCache(active, [][]int32{ids[:512]})
+				var err error
+				for off := 0; off < 1536 && err == nil; off += 512 {
+					err = b.prefillBatchCache(active, [][]int32{ids[off : off+512]})
+				}
 				if err == nil {
-					err = b.prefillBatchCache(active, [][]int32{ids[512 : 512+tc.rows-1]})
+					err = b.prefillBatchCache(active, [][]int32{ids[1536 : 1536+tc.rows-1]})
 				}
 				seq.Release()
 				if err != nil {

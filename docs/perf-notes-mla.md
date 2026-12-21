@@ -2247,7 +2247,8 @@ the cost of reconstructing each 512-key cache tile across more queries.
 
 With fast cached attention enabled, the server now passes its planned row
 budget into the decoder. A single compact DeepSeek-V2-Lite prompt on M2 Pro
-can use complete 1,024- or 2,048-row passes through 32,768 visible keys.
+can use complete 1,024- or 2,048-row passes when the resulting pass sees
+2,048–32,768 keys. Each earlier pass uses the ordinary batch width.
 Wider activation buffers are allocated on demand. The scheduler normally
 holds back the sampling token. A tail of 1,023 or 2,047 query rows fits
 in one pass within the corresponding width budget. Other remainders use
@@ -2284,6 +2285,14 @@ were 24 and 21. Their margin fell from 0.056 logits in favor of ID 24 to
 Against the independent 512-row llama.cpp b13435 reference, each GoAI
 width passed 61/63 full-distribution checks. The misses occurred on the
 same two histories.
+
+A held-out 2,049-token prose history exposed a separate crossover at the
+start of the prompt. After reserving the sampling token, the candidate
+could widen a pass with fewer than 2,048 visible keys, before streamed
+attention was eligible. At the eighth fixed continuation, cosine against
+llama.cpp fell from 0.99513 to 0.99401. Both selected the same token and
+softmax total variation was below 0.00005. The final dispatch tests the
+visible key count of the actual physical pass before widening it.
 
 A separate synchronized single-layer sweep held the prefix fixed and varied
 only query width. At 49,152 visible keys, absorbed attention and streamed

@@ -84,8 +84,8 @@ budget or a failed allocation keeps the smaller tile.
 Use `--fast-cached-attention` to allow alternative Metal reductions for
 multi-token appends to supported F16 caches. On M2 Pro, compact DeepSeek-V2-Lite
 prefill reconstructs K/V in 512-key tiles at 2,048–32,768 visible positions.
-A single prompt can use 1,024 or 2,048 query rows per GPU pass when the plan
-reserves that many rows. For example, use
+In this key range a single prompt can use 1,024 or 2,048 query rows per
+GPU pass when the plan reserves that many rows. For example, use
 `--fast-cached-attention -b 2048 -ub 2048` to request the larger width. The decoder uses complete wide tiles and can finish a 1,023- or
 2,047-row tail in one pass when the scheduler reserves the last token for
 sampling. Other remainders use the largest complete tile that fits, down

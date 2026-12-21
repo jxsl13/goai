@@ -68,11 +68,17 @@ func mlaBatchTile(rows int) int {
 
 // A prompt ending one row before a full tile commonly has its sampling token
 // held back. Finishing that tail in one pass avoids projecting the prefix again.
-func mlaPromptTile(remaining, limit int) int {
+func mlaPromptTile(remaining, budget, pos int) int {
+	limit := min(budget, mlaStreamMaxKeys-pos)
+	width := mlaBatchTile(min(remaining, limit))
 	if remaining <= limit && isWideMLATile(remaining) {
-		return remaining
+		width = remaining
 	}
-	return mlaBatchTile(min(remaining, limit))
+	// Widen only where the extra queries can share a reconstructed K/V tile.
+	if pos+width < mlaStreamMinKeys {
+		return metalBatchTile
+	}
+	return width
 }
 
 var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
@@ -641,7 +647,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		first := seq
 		if len(prompts) == 1 && b.mlaPrefillRows > metalBatchTile {
 			pos := b.active[0].length + offset
-			tile = mlaPromptTile(len(prompts[0])-offset, min(b.mlaPrefillRows, mlaStreamMaxKeys-pos))
+			tile = mlaPromptTile(len(prompts[0])-offset, b.mlaPrefillRows, pos)
 		}
 		tokens, states := b.promptInputs(tile)
 		selected = selected[:0]
