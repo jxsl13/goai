@@ -24,6 +24,7 @@ type batchedMetalDecoder struct {
 	mu               sync.Mutex
 	cacheWeights     bool
 	shortPrefillTile int
+	mlaPrefillRows   int
 	denseTile        int
 	model            *Decoder
 	latentWindow     buffer
@@ -52,6 +53,18 @@ type batchedMetalDecoder struct {
 }
 
 const metalBatchTile = 512
+
+// Choose only complete wide tiles. Use the ordinary tile for the remainder.
+func mlaBatchTile(rows int) int {
+	switch {
+	case rows >= 2048:
+		return 2048
+	case rows >= 1024:
+		return 1024
+	default:
+		return metalBatchTile
+	}
+}
 
 var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
 
@@ -138,6 +151,9 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		slotSimilarity: config.slotSimilarity, slotOnly: config.slotOnly,
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
+	if d.mlaStreamPrefill && d.fastCachedAttention {
+		batch.mlaPrefillRows = config.mlaPrefillRows
+	}
 	if d.mlaCompact {
 		dev, err := metalFactory()
 		if err != nil {
@@ -596,14 +612,13 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		return next, nil, err
 	}
 
-	// The driver records up to 512 token rows. Adjacent rows can share a
+	// Adjacent rows can share a
 	// sequence slot but write distinct positions. Attention sees only the
 	// prefix through the row's position after all new keys have been written.
 	tile := metalBatchTile
 	if !predict && len(prompts) == 1 && b.active[0].length == 0 {
 		tile = b.initialPrefillTile(len(prompts[0]))
 	}
-	tokens, states := b.promptInputs(tile)
 	var selected []int
 	var result []int32
 	if predict {
@@ -615,7 +630,12 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 	seq, offset := 0, 0
 	for seq < len(prompts) {
 		first := seq
-		tokens, states, selected = tokens[:0], states[:0], selected[:0]
+		if len(prompts) == 1 && b.mlaPrefillRows > metalBatchTile {
+			pos := b.active[0].length + offset
+			tile = mlaBatchTile(min(b.mlaPrefillRows, len(prompts[0])-offset, mlaStreamMaxKeys-pos))
+		}
+		tokens, states := b.promptInputs(tile)
+		selected = selected[:0]
 		for seq < len(prompts) && len(tokens) < tile {
 			s := b.active[seq]
 			base := b.cacheBase(s)

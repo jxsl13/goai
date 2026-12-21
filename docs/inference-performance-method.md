@@ -489,6 +489,15 @@ Compare complete output and response time in both cases.
     the first streamed token.
     [DeepSeek streamed prefill](perf-notes-mla.md#streaming-per-head-kv-during-compact-prefill)
 
+11. Verify the physical prompt width. Vary the scheduler limit while holding
+    the decoder tile fixed, then vary both. Check how many rows the decoder
+    actually records. Compare under the same token IDs, KV precision, context,
+    physical width and cache policy in the peer. Include a prompt whose last
+    sampling token leaves a partial tile, and account for peak activation
+    storage at the wider width. The physical and logical batch controls in
+    llama.cpp can be varied independently. [llama-bench parameters](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/llama-bench/README.md)
+    · [DeepSeek physical prefill widths](perf-notes-mla.md#physical-prefill-width-on-m2-pro)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

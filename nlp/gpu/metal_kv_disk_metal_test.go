@@ -87,19 +87,32 @@ func diskFiles(t *testing.T, dir string) []string {
 func TestMetalKVDiskStreamNamespace(t *testing.T) {
 	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 512, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 1024}
 	raw := mappedLlamaFixtureWith(t, cfg, nil)
-	key := func(fast, stream bool) metalKVHash {
+	key := func(fast, stream bool, rows int) metalKVHash {
 		d := Decoder{fastCachedAttention: fast, mlaStreamPrefill: stream}
-		hash, err := metalKVNamespace(raw, &d, metalBatchConfig{})
+		var config metalBatchConfig
+		if rows > 0 {
+			WithMetalFastCachedAttentionRows(rows)(&config)
+		} else {
+			WithMetalFastCachedAttention()(&config)
+		}
+		hash, err := metalKVNamespace(raw, &d, config)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return hash
 	}
-	if key(false, false) != key(false, true) {
+	if key(false, false, 0) != key(false, true, 2048) {
 		t.Fatal("stream capability changed the default cache namespace")
 	}
-	if key(true, false) == key(true, true) {
+	if key(true, false, 0) == key(true, true, 512) {
 		t.Fatal("streamed and previous fast prefills share a disk cache namespace")
+	}
+
+	if key(true, true, 0) != key(true, true, 512) || key(true, true, 1023) != key(true, true, 512) {
+		t.Fatal("ordinary physical widths must retain the fast-mode namespace")
+	}
+	if key(true, true, 1024) == key(true, true, 512) || key(true, true, 2048) == key(true, true, 1024) {
+		t.Fatal("wide physical tiles share a disk namespace")
 	}
 }
 

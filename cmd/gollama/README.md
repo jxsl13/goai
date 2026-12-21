@@ -83,10 +83,15 @@ budget or a failed allocation keeps the smaller tile.
 
 Use `--fast-cached-attention` to allow alternative Metal reductions for
 multi-token appends to supported F16 caches. On M2 Pro, compact DeepSeek-V2-Lite
-prefill reconstructs K/V in 512-key tiles for appends of 321–512 tokens at
-2,048–32,768 visible positions. It retains the compact cache for decode and
-uses up to 5.063 MiB of command-local scratch for reconstruction and softmax
-state. Above 32,768 positions the decoder can use key-blocked latent attention. The
+prefill reconstructs K/V in 512-key tiles at 2,048–32,768 visible positions.
+A single prompt can use 1,024 or 2,048 query rows per GPU pass when the plan
+reserves that many rows. For example, use
+`--fast-cached-attention -b 2048 -ub 2048` to request the larger width. The decoder uses complete wide tiles
+and handles the remainder with its ordinary batching of up to 512 rows.
+Streaming also applies to ordinary tiles with 321–512 queries. Per-head K/V
+and softmax statistics request at most 5.25 MiB of command-local scratch.
+Decoder activations grow with the physical width. Decode retains the compact
+cache. Above 32,768 positions the decoder can use key-blocked latent attention. The
 different accumulation order can change logits, expert routing and generated
 text, including greedy output. The option defaults to off. Calibration entries
 and disk-cache pages are specific to the selected mode.

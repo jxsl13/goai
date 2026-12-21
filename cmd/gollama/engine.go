@@ -236,7 +236,7 @@ func openPlannedDecoderWithOptions(raw *gguf.RawFileHandle, cfg settings, plan P
 			gpu.WithMetalSlotPromptSimilarity(float32(cfg.slotSimilarity)),
 		}
 		if cfg.fastCachedAttention {
-			options = append(options, gpu.WithMetalFastCachedAttention())
+			options = append(options, gpu.WithMetalFastCachedAttentionRows(plan.PrefillChunk))
 		}
 		if cfg.planning.q8KV {
 			options = append(options, gpu.WithMetalKVQ8())

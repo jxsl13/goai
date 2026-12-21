@@ -323,6 +323,8 @@ func calibrationProbePlan(plan Plan, model gpu.ModelMemory, cfg settings, budget
 		}
 		spare -= int64(rows-1) * model.ScratchPerRow
 	}
+	// Measure physical prompt tiles at the width budgeted for the probe.
+	probe.PrefillChunk = min(rows, maxCalibrationPromptRows)
 	probe.WeightCacheBytes = spare
 	return probe, nil
 }

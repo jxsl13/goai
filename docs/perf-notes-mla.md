@@ -2235,3 +2235,56 @@ go test ./nlp/gpu -run '^Test(DeepSeekStreamedPrefillFork|MetalKVDiskStreamNames
 GOAI_BENCH_FAST_CACHED_ATTENTION=1 go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalLongPrefill$/prefix24064/rows512$' -benchtime=2x
 ```
+
+## Physical prefill width on M2 Pro
+
+In `5c99c822` the scheduler could submit a 2,048-token prompt chunk and the
+batched Metal decoder would still issue passes of up to 512 rows. In a
+12,288-token DeepSeek-V2-Lite pilot, changing only the scheduler width from
+512 to 1,024 gave 26.51 and 26.58 seconds to first text. An experimental
+1,024-row physical tile took 22.56 seconds. A wider query tile amortizes
+the cost of reconstructing each 512-key cache tile across more queries.
+
+With fast cached attention enabled, the server now passes its planned row
+budget into the decoder. A single compact DeepSeek-V2-Lite prompt on M2 Pro
+can use complete 1,024- or 2,048-row passes through 32,768 visible keys.
+Wider activation buffers are allocated on demand. A partial tile uses the
+largest complete width that fits, then the ordinary 512-row batching.
+Multiple active prompts in one decoder call retain their existing tiling.
+The calibration probe uses the scratch width fitted to its own budget.
+The resulting physical width is part of the fast-mode disk-cache namespace.
+
+For a 25,088-token direct decoder the final Metal allocation grew from
+12.18 GiB for 512 rows to 12.30 GiB for 1,024 and 12.56 GiB for 2,048.
+The persistent cache stays at 30.4 KiB per token. The projected tile and
+statistics together request 5.25 MiB at 2,048 rows. The larger memory cost
+comes from prompt activations and other operators' workspace.
+
+With one slot, 25,088 context, fast attention, and both command-line
+batch limits set to 2,048, the first paired measurement on a 24,576-token
+report fell from 78.23 s on the parent to 58.56 s on the bounded
+implementation. At 6,144 tokens the corresponding times were 10.16 and
+8.88 s. Both builds returned the same eight greedy text tokens.
+
+For the standard seven fixed histories, a 2,048-row serving scheduler and
+a 512-row scheduler agreed on 62/63 greedy choices. All 63 comparisons
+met cosine ≥ 0.995 and softmax total variation ≤ 0.10. On the fourth
+teacher-forced continuation after the 6,144-token report the top two IDs
+were 24 and 21. Their margin fell from 0.056 logits in favor of ID 24 to
+0.026 in favor of ID 21. A 1,024-row scheduler kept all 63 greedy choices.
+Against the independent 512-row llama.cpp b13435 reference, each GoAI
+width passed 61/63 full-distribution checks. The misses occurred on the
+same two histories.
+
+A separate synchronized single-layer sweep held the prefix fixed and varied
+only query width. At 49,152 visible keys, absorbed attention and streamed
+reconstruction took 99 and 122 ms for 256 queries, 196 and 161 ms for 512,
+and 390 and 246 ms for 1,024. The measurement includes query preparation,
+attention and the value projection, using seeded finite buffers. The
+crossover identifies a long-context candidate for a trained request test.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalPhysicalPrefill$/rows(512|2048)$/prompt24576$' -benchtime=1x
+```

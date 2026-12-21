@@ -460,6 +460,13 @@ func TestCalibrationProbeMemoryBounds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			wantRows := maxCalibrationPromptRows
+			if tc.limit > 0 {
+				wantRows = min(wantRows, tc.limit)
+			}
+			if probe.PrefillChunk != wantRows {
+				t.Fatalf("physical prefill limit %d, want %d", probe.PrefillChunk, wantRows)
+			}
 			if probe.PoolTokens != plan.PoolTokens || probe.PoolBytes != plan.PoolBytes || probe.MaxContext != plan.MaxContext || probe.TokenBudget != tc.limit || probe.WeightCacheBytes != tc.cache {
 				t.Errorf("Q8=%v case %+v: probe %+v", q8, tc, probe)
 			}
