@@ -1845,8 +1845,8 @@ experiments supply enough scratch even when the ordinary tile is smaller.
 | 511 × 32,767 | 244.06 | 142.14 | 143.47 |
 
 The wider tile reduces repeated reads of the same cache. GoAI already
-has a native score kernel for wide tiles that overwrites finite inputs
-reliably on this GPU. Use it with MPS values. From 12,288 through
+has a native score kernel for wide tiles that writes finite scores
+from finite inputs on this GPU. Use it with MPS values. From 12,288 through
 32,768 visible keys, take the existing workspace when it fits the
 entire target of up to 32 queries or at least twice as many queries
 as the ordinary tile. The production decoder can borrow scratch
