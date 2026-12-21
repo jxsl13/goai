@@ -12731,7 +12731,9 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     // valid query/head rows. The compact score kernel writes each visible dot.
     // With many keys, even the ordinary 16 MiB buffer fits enough head
     // rows for the native score and value products to beat skinny MPS GEMMs.
-    const bool longFullKeys = deepseek && !blockKeys && sk >= 40960 && tile >= 4;
+    // A caller-owned tile still favors MPS values at 32,799 keys, while
+    // both workspace sizes favor the native products by 34,816.
+    const bool longFullKeys = deepseek && !blockKeys && sk >= 34816 && tile >= 4;
     id<MTLComputePipelineState> scorePipeline = wide || longFullKeys ? shared_rect_score_pipeline(true, 32, false) : nil;
     if (wide && !scorePipeline) {
         wide = false;

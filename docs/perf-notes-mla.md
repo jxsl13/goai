@@ -1445,3 +1445,82 @@ go test ./backend/metal -run '^TestMetalLongOrderedPrefill$' -count=1
 GOAI_BENCH_MLA_LONG=exact go test ./backend/metal -run '^$' \
   -bench '^BenchmarkMetalMLAAttention$/^rows9$/^keys(65536|65537|131073)$' -benchtime=2x -count=2
 ```
+
+## DeepSeek matrix products below 40,960 visible keys
+
+On M2 Pro, the compact F16 cache stores 576 features per visible key. Each
+query contributes 16 rows to the score and value matrices. Sweep the
+total number of visible keys with the query count held fixed, then repeat
+with a caller-owned score buffer. With 31 queries and 32,799 keys, the
+ordinary 16 MiB buffer fits seven queries per tile. A caller-owned buffer
+can fit all 31. The same kernel change improved the former from 21.36 to
+17.93 ms and slowed the latter from 10.38 to 12.44 ms.
+
+At 34,816 keys and 31 queries, the native kernels beat the parent at both capacities.
+With ordinary scratch, replacing both products reduced the complete
+attention call from 41.05 to 20.06 ms. With space for all 31 queries,
+the corresponding times were 10.80 and 13.42 ms. The latter parent already
+used native scores. Repeat with synthetic FP32 queries and the same F16 KV,
+one warmup and three synchronized calls per arm. Reverse the order and
+average the two medians. Compare every output channel.
+
+| Queries | Visible keys | Score storage | Parent ms | Native scores only ms | Native values only ms | Both native ms |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 31 | 32,767 | Ordinary | 15.75 | 15.68 | 15.12 | 15.06 |
+| 31 | 32,799 | Ordinary | 21.36 | 19.63 | 19.70 | 17.93 |
+| 128 | 40,000 | Ordinary | 390.24 | 355.24 | 124.33 | 91.10 |
+
+All four configurations produced identical bits. The dispatch now begins
+at 34,816 visible keys on the existing M2 Pro whole-key path. At shorter
+histories, expanding the F16 cache to FP32 before either or both matrix
+products gave 24.01–24.39 ms against 23.89 ms for 511 queries and 6,143
+keys. Explicit query tiles from 32 to 512 also gave no meaningful gain
+there. The revised dispatch uses the existing F16 cache and score workspace.
+
+Restore 39,936 genuine cached report tokens from DeepSeek-V2-Lite-Chat
+Q4_K_M on a 19-core M2 Pro with 32 GiB and Go 1.27.5. Run a report and a
+code suffix through synchronous `StepNLastInto`. For 32 and 128 new tokens,
+run parent, candidate, candidate, parent in separate processes, reusing
+the local checkpoint. The table gives median seconds across four calls per
+cell. Prefix construction, snapshot restoration and subsequent decoding are
+outside the timer.
+
+| Extra score allowance | New tokens | Parent seconds | Candidate seconds | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 MiB | 32 | 3.126 | 0.857 | 3.65× |
+| 0 MiB | 128 | 11.314 | 2.880 | 3.93× |
+| 128 MiB | 32 | 0.705 | 0.522 | 1.35× |
+| 128 MiB | 128 | 2.544 | 1.741 | 1.46× |
+
+The prompt-end logits and four teacher-forced continuation rows matched
+the parent byte for byte for both suffixes at 9, 31, 32, 127 and 128
+new tokens, at both allowances (100 full-vocabulary comparisons). At the
+32,768-token control prefix, another 20 rows matched. All values were finite.
+
+For the serving check, restore the same KV bytes into the paged server.
+Start a fresh process for each suffix **length**. In the pilot, a 129-token
+request also matched 32 tokens from an earlier 33-token request. Exclude
+that observation. With one slot and four greedy outputs, all 32 comparison
+requests reported exactly 39,936 cached tokens. All corresponding response
+texts matched. The table gives median complete HTTP response times across
+two texts and two processes per arm in reversed order.
+
+| Extra score allowance | Uncached request tokens | Parent seconds | Candidate seconds | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 MiB | 33 | 3.161 | 0.987 | 3.20× |
+| 0 MiB | 129 | 11.145 | 2.996 | 3.72× |
+| 128 MiB | 33 | 0.862 | 0.671 | 1.29× |
+| 128 MiB | 129 | 2.640 | 1.852 | 1.43× |
+
+Truncate each layer of the trained snapshot to 34,784 positions and
+repeat the two suffixes with the 128 MiB allowance. This puts 31 and
+32 new queries on opposite sides of the production switch. All 50
+full-vocabulary rows across the five append widths matched the parent.
+
+For an independent comparison, llama.cpp b13435 populated its own F16
+KV cache from the identical 39,936 IDs, with FlashAttention and 28/28
+layers on Metal. At each allowance, all 50 GoAI rows passed cosine ≥ 0.995
+and softmax total variation ≤ 0.10 against llama.cpp. Minimum cosine was
+0.99735 and maximum TV was 0.08748. Both GoAI revisions agreed with the
+peer on 49/50 greedy choices. The peer's median direct 128-token append
+was 0.893 s. Its cache layout and kernels differ from GoAI's compact path.

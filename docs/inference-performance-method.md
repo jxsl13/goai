@@ -229,6 +229,13 @@ at the same restored prefix. This exposed an additional 8.82 ms in the
 score product after replacing the value product at 40,960 keys.
 [Score and value dispatch measurements](perf-notes-mla.md#score-and-value-dispatch-at-40960-keys)
 
+To locate a crossover, include key counts immediately on both sides of
+an integer change in queries per tile, then sample inside the interval
+where that capacity stays constant. Repeat with enough scratch for every
+query. A faster kernel with the ordinary buffer can lose at the very
+same key count when the entire query batch fits.
+[DeepSeek workspace crossover](perf-notes-mla.md#deepseek-matrix-products-below-40960-visible-keys)
+
 When a workspace limit selects a different reduction, inspect the
 reference's addition order before moving the dispatch boundary. Carry
 each independent partial sum across key blocks. Budget its storage and
