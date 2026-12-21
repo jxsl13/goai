@@ -14,7 +14,7 @@ import (
 )
 
 // BenchmarkMetalExpertPrefill measures one mapped MoE layer at fixed routes.
-// Numeric cases use uniformly sampled scores. The Qwen report case replays
+// Numeric cases use uniformly sampled scores. The Qwen report cases replay
 // block one's expert IDs from a trained prompt with synthetic activations.
 func BenchmarkMetalExpertPrefill(b *testing.B) {
 	if !metal.Available() {
@@ -54,14 +54,18 @@ func BenchmarkMetalExpertPrefill(b *testing.B) {
 				})
 			}
 			if tc.name == "Qwen35MoE" {
+				routes, err := os.ReadFile("testdata/qwen35moe-layer1-report-128.routes")
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(routes) != 128*tc.topK {
+					b.Fatalf("expected 128 rows of %d expert IDs, got %d bytes", tc.topK, len(routes))
+				}
+				// Hold the first 127 assignments fixed across the dispatcher crossover.
+				b.Run("127_report_prefix", func(b *testing.B) {
+					benchmarkExpertRows(b, bank, 127, shape[2], tc.experts, tc.topK, routes[:127*tc.topK])
+				})
 				b.Run("128_report", func(b *testing.B) {
-					routes, err := os.ReadFile("testdata/qwen35moe-layer1-report-128.routes")
-					if err != nil {
-						b.Fatal(err)
-					}
-					if len(routes) != 128*tc.topK {
-						b.Fatalf("expected 128 rows of %d expert IDs, got %d bytes", tc.topK, len(routes))
-					}
 					benchmarkExpertRows(b, bank, 128, shape[2], tc.experts, tc.topK, routes)
 				})
 			}

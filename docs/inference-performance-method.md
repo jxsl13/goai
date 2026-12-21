@@ -342,7 +342,8 @@ Compare complete output and response time in both cases.
 5. Record a faster candidate that fails its quality check as an experiment.
    Preserve the failing shape and input for the next iteration. Unsloth Zoo's
    MLX inference code gives an example of qualifying a new fast path on a
-   particular shape against a higher-precision reference before selecting it.
+   particular shape by comparing its output bits with the native quantized
+   matrix product before selecting it.
    [Unsloth Zoo shape qualification](https://github.com/unslothai/unsloth-zoo/blob/288f496917eb2d1644ae372493bb4fcb58166641/unsloth_zoo/mlx/inference.py#L11239-L11275)
 
 6. In a cross-runtime attention comparison record both **cache storage**
@@ -363,6 +364,15 @@ Compare complete output and response time in both cases.
    the two residual errors separates a routing decision that amplifies
    upstream rounding from an error in the expert projection.
    [Qwen3.6 chunk comparison](perf-notes-grouped-experts.md#qwen36-prompt-chunk-size-and-logit-drift-1928-2320)
+
+8. For a dispatch threshold that changes two projections, measure all four
+   combinations. First fix route assignments across adjacent physical widths
+   to price the kernel change. Then run the trained decoder, preserving the
+   slot mapping when only one projection changes layout. Include an unaffected
+   width as a byte-exact control. At the fastest affected width, repeat the
+   full-vocabulary comparison on additional input windows even when every
+   greedy token matches. Report baseline-to-peer differences separately.
+   [Qwen gate/up and down experiment](perf-notes-grouped-experts.md#isolating-gateup-and-down-at-127-physical-rows)
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
