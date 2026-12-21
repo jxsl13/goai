@@ -12621,12 +12621,11 @@ int mtl_recorder_paged_mla(void *rec, void *q, void *compressed, void *latent, v
     return scores && encode_shared_rect_split_values(rec, scores, cache, out, 0, params, true, &pages) ? 0 : -5;
 }
 
-// Long compact appends can no longer fit four whole queries in the score
-// buffer. Block the key axis as well and carry the reference kernel's four
-// partial reductions until the last block of each query tile.
+// Share scores across value channels while preserving the rectangular
+// kernel's reduction order. Long histories carry partials across key blocks.
 static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *out,
                                        int sq, int sk, float scale) {
-    // Match the reference dispatch only when it uses all four SIMD groups.
+    // The rectangular reference uses up to four SIMD groups for these batches.
     if (!m2Sources[M2Prefill] || gMHARect[1].maxTotalThreadsPerThreadgroup < 128) return false;
     static dispatch_once_t init;
     static id<MTLComputePipelineState> score, softmax, value;
@@ -12643,10 +12642,13 @@ static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *ou
         value.threadExecutionWidth != 32 || score.maxTotalThreadsPerThreadgroup < 128 ||
         softmax.maxTotalThreadsPerThreadgroup < 128 || value.maxTotalThreadsPerThreadgroup < 128) return false;
 
-    const NSUInteger keysPerBlock = 8192, heads = 16, rank = 512;
-    // Per head: probabilities, one rescale per 32 keys, and four copies of
-    // the peak, mass and value vector. Everything fits in the same 16 MiB.
-    const NSUInteger queryBytes = heads * (keysPerBlock + keysPerBlock / 32 + 4*(2 + rank)) * sizeof(float);
+    const NSUInteger keysPerBlock = MIN(8192u, ((NSUInteger)sk + 31) & ~(NSUInteger)31);
+    const NSUInteger heads = 16, rank = 512;
+    // A single key block writes its values straight to the output. Only
+    // longer histories need four value vectors per head between blocks.
+    const bool carryValues = (NSUInteger)sk > keysPerBlock;
+    const NSUInteger queryBytes = heads * (keysPerBlock + keysPerBlock / 32 + 8 +
+                                           (carryValues ? 4 * rank : 0)) * sizeof(float);
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / queryBytes);
     id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2CachedScores, tile * queryBytes);
     if (!scratch) return false;
@@ -12655,7 +12657,7 @@ static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *ou
         NSUInteger prefix = (NSUInteger)(sk - sq) + first, visible = prefix + count;
         NSUInteger retainOffset = rows * keysPerBlock * sizeof(float);
         NSUInteger statsOffset = retainOffset + rows * (keysPerBlock / 32) * sizeof(float);
-        NSUInteger carryOffset = statsOffset + rows * 8 * sizeof(float);
+        NSUInteger carryOffset = carryValues ? statsOffset + rows * 8 * sizeof(float) : 0;
         for (NSUInteger key = 0; key < visible; key += keysPerBlock) {
             NSUInteger keys = MIN(keysPerBlock, visible - key);
             uint32_t shape[] = {(uint32_t)keys, (uint32_t)prefix, (uint32_t)key, key+keys == visible};
@@ -12705,7 +12707,9 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     // streams the full cache for skinny products. Tile both dimensions there.
     NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
     const bool blockKeys = fastCached && deepseek && tile < 8 && sq > 8;
-    if (!fastCached && deepseek && tile < 4 && sq > 8)
+    // Short prompts retain the rectangular scorer's float4 dot order.
+    // Compute it once for all four 128-channel slices of the value output.
+    if (deepseek && sq > 8 && ((sq < 32 && sk < 512) || (!fastCached && tile < 4)))
         return encode_ordered_mla_prefill(rec, q, cache, out, sq, sk, scale);
     bool wide = false;
     bool borrowedMoE = false;
@@ -12750,10 +12754,6 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     }
     if (tile < 4 || rank % 8 != 0 || !m2Sources[M2Prefill]) return false;
     if (deepseek) {
-        // A 512-token chunk leaves the sampling token out of prefill.
-        // Accelerate its short tail only with a substantial prefix, keeping
-        // small prompts on their original reduction order.
-        if (sq < 32 && sk < 512) return false;
         // Each token supplies 16 matrix rows. Prefer aligned products
         // within the existing workspace budget.
         if (tile >= 128) tile = 128;

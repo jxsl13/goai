@@ -13,15 +13,26 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+func TestMetalShortOrderedPrefill(t *testing.T) {
+	checkMetalOrderedPrefill(t, 511, [][2]int{
+		{9, 9}, {31, 31}, {16, 32}, {16, 33}, {16, 64}, {16, 65},
+		{31, 96}, {31, 97}, {9, 511}, {31, 511},
+	})
+}
+
+func TestMetalLongOrderedPrefill(t *testing.T) {
+	checkMetalOrderedPrefill(t, 73728, [][2]int{{9, 65537}, {31, 65537}, {31, 65567}, {9, 73728}})
+}
+
 // Separate K and V storage selects the original rectangular kernel. Copy the
 // value columns from the same rounded cache so both paths see identical data.
-func TestMetalLongOrderedPrefill(t *testing.T) {
+func checkMetalOrderedPrefill(t *testing.T, maxKeys int, shapes [][2]int) {
+	t.Helper()
 	requireMetalProfile(t)
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro compact latent prefill")
 	}
 	const heads, rank, width = 16, 512, 576
-	const maxKeys = 73728
 	source := profileBuffer(t, bench.RandF32(tensor.Shape{maxKeys, width}, 2366).Storage().F32())
 	cache, err := metal.NewDeviceBufferF16Zeros(maxKeys * width)
 	if err != nil {
@@ -47,7 +58,7 @@ func TestMetalLongOrderedPrefill(t *testing.T) {
 	if err := copyRec.Finish(); err != nil {
 		t.Fatal(err)
 	}
-	for _, shape := range [][2]int{{9, 65537}, {31, 65537}, {31, 65567}, {9, maxKeys}} {
+	for _, shape := range shapes {
 		rows, keys := shape[0], shape[1]
 		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {
 			q := profileBuffer(t, bench.RandF32(tensor.Shape{rows * heads, width}, 17).Storage().F32())

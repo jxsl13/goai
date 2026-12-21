@@ -1684,3 +1684,80 @@ GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
   -bench '^BenchmarkDeepSeekMetalReconstructedAppend$/prefix6144/rows(32|33|48|63|64)$' \
   -benchtime=4x -count=4
 ```
+
+## Shared scores for short compact prefill
+
+At `a4f03d045` the default DeepSeek-V2-Lite compact F16 decoder used
+rectangular attention for 9–31 query rows with fewer than 512 visible
+keys. Four threadgroups covered the 512 value channels. Each recomputed
+the same dot of 576 query and key features. At 31 queries and 511 keys
+that meant 984,064 dots for 246,016 distinct scores.
+
+On the 19-core M2 Pro, reuse the ordered score, softmax and value kernels
+for these short batches. The scorer shares a key load across eight
+heads. The value kernel reuses each load across four heads. Preserve the
+float4 dot order, each 32-key block's normalization, and the final merge
+of the reference's one to four SIMD groups. A fresh nine-token prompt
+therefore retains the reduction order required by the short-prompt
+safeguard. Round scratch capacity to a multiple of 32 keys and reserve
+carry vectors only for a multi-block history. The largest short shape
+requests 1,063,424 bytes of recorder scratch.
+
+Measure a complete attention call, including synchronization. Exclude one
+warmup, take the median of seven calls per arm and repeat in reverse
+order. At 31 queries and 511 keys on this machine, the rectangular
+reference took 8.42 ms. Computing ordered scores once and feeding them
+to the original value loop took 1.28 ms. Sharing the value loads as well
+took 0.53 ms. Both substitutions reproduced every float32 output bit.
+MPS took 0.34 ms and changed 240,146 of the 253,952 output elements.
+
+For the trained check, start separate processes in parent, candidate,
+candidate, parent order. Restore the same absolute prefix for each suffix,
+then time `StepNLastInto` through the final vocabulary logits. The table
+gives median milliseconds across three token histories and two processes
+per build. Prefix construction and the four teacher-forced continuation
+steps are outside the timer.
+
+| Cached tokens | New tokens | Parent ms | Candidate ms | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 9 | 63.1 | 62.7 | 1.01× |
+| 0 | 31 | 164.8 | 158.3 | 1.04× |
+| 256 | 16 | 149.8 | 90.8 | 1.65× |
+| 256 | 31 | 284.4 | 162.0 | 1.76× |
+| 480 | 9 | 126.3 | 64.4 | 1.96× |
+| 480 | 16 | 203.8 | 93.5 | 2.18× |
+| 480 | 31 | 378.6 | 166.8 | 2.27× |
+| 512 | 31 | 161.2 | 160.5 | 1.00× |
+
+Across eight prefix depths and six append widths, all 720 complete
+vocabulary rows matched the parent bit for bit. Against llama.cpp
+b13435 on the same GGUF, 534/540 rows passed cosine ≥ 0.995 and softmax
+total variation ≤ 0.10. Both GoAI revisions agreed with the peer on
+532/540 greedy choices. The peer built its own prefix from the same
+integer IDs with F16 KV and FlashAttention.
+
+For the HTTP check, prime a normal one-slot server, start each suffix
+with a distinct token, and require the exact cached-token count on every
+response. Run parent, candidate, llama.cpp and the reverse order. Time
+the complete loopback response for four greedy outputs. Each cell gives
+the median over report and code suffixes in two fresh server processes.
+
+| Cached tokens | New request tokens | Parent ms | Candidate ms | llama.cpp ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 24 | 183.0 | 179.4 | 193.8 |
+| 256 | 24 | 273.1 | 183.6 | 196.8 |
+| 480 | 10 | 231.0 | 124.2 | 116.7 |
+| 480 | 17 | 256.9 | 151.0 | 166.7 |
+| 480 | 24 | 343.9 | 185.1 | 198.2 |
+| 480 | 32 | 218.9 | 217.2 | 181.2 |
+
+All 72 candidate response texts matched the parent. Logical request size
+and physical attention width can differ because the server holds the final
+token for sampling and pads its compact window. Keep the 32-new-token
+request as a boundary control.
+
+```sh
+go test ./backend/metal -run '^TestMetal(Short|Long)OrderedPrefill$' -count=1
+go test ./backend/metal -run '^$' \
+  -bench '^BenchmarkMetalMLAAttention$/rows(9|16|31)$/keys(511|512)$' -benchtime=32x -count=4
+```

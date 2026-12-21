@@ -903,6 +903,16 @@ kernel void mla_ordered_values(device const float *weights [[buffer(0)]],
         for (ushort r = 0; r < 4; r++) carry[((row + r) * 4 + part) * 128 + col] = sums[r];
         return;
     }
+    // On a single key block the reference launches one SIMD group per
+    // 32 keys, up to four. Its one-group path divides directly by mass.
+    uint parts = block.firstKey ? 4 : min(4u, groups);
+    if (parts == 1) {
+        if (part == 0) {
+            for (ushort r = 0; r < 4; r++)
+                output[(row + r) * 128 + col] = sums[r] / stats[(row + r) * 4].y;
+        }
+        return;
+    }
     threadgroup float4 partials[4][4][32];
     for (ushort r = 0; r < 4; r++) partials[part][r][lane] = sums[r];
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -910,8 +920,8 @@ kernel void mla_ordered_values(device const float *weights [[buffer(0)]],
     for (ushort r = 0; r < 4; r++) {
         float peak = -INFINITY, mass = 0.f;
         float4 value = 0.f;
-        for (ushort j = 0; j < 4; j++) peak = max(peak, stats[(row + r) * 4 + j].x);
-        for (ushort j = 0; j < 4; j++) {
+        for (ushort j = 0; j < parts; j++) peak = max(peak, stats[(row + r) * 4 + j].x);
+        for (ushort j = 0; j < parts; j++) {
             float2 state = stats[(row + r) * 4 + j];
             float weight = exp(state.x - peak);
             mass += weight * state.y;

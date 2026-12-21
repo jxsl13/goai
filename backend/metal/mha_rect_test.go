@@ -326,7 +326,7 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 		{32, 255, 1, true},
 		{32, 257, 1, true},
 		{33, 257, 2, true},
-		{9, 511, 0, true},
+		{9, 511, 1, true},
 		{9, 512, 1, true},
 		{31, 16415, 3, true},
 		{129, 512, 2, true},
@@ -376,9 +376,15 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 			if err := rec.Finish(); err != nil {
 				t.Fatal(err)
 			}
-			if tc.tiles == 0 {
-				if len(profile.Events) != 1 || profile.Events[0].Label != "mha.rect" || profile.OmittedMPS != 0 {
+			if tc.rows < 32 && tc.keys < 512 {
+				want := []string{"mha.rect.ordered.scores", "mha.rect.ordered.softmax", "mha.rect.ordered.values"}
+				if len(profile.Events) != len(want) || profile.OmittedMPS != 0 {
 					t.Fatalf("short prompt used unexpected dispatches: %+v", profile)
+				}
+				for i, label := range want {
+					if profile.Events[i].Label != label {
+						t.Fatalf("dispatch %d = %s, want %s", i, profile.Events[i].Label, label)
+					}
 				}
 			} else if tc.keys <= 512 && tc.tiles == 2 {
 				want := []string{"mha.rect.softmax", "mha.rect.scores.32x32", "mha.rect.softmax", "mha.rect.values.16x32"}
@@ -759,7 +765,7 @@ func BenchmarkMetalMLAAttention(b *testing.B) {
 	blocked := mode == "1"
 	long := blocked || mode == "exact"
 	maxKeys := 16416
-	rowCounts := []int{1, 64, 512}
+	rowCounts := []int{1, 9, 16, 31, 64, 512}
 	if long {
 		maxKeys = 65537
 		rowCounts = []int{32, 128}
@@ -779,6 +785,8 @@ func BenchmarkMetalMLAAttention(b *testing.B) {
 			if mode == "exact" {
 				lengths = append(lengths, maxKeys)
 			}
+		} else if rows >= 9 && rows < 32 {
+			lengths = []int{rows, rows + 256, 511, 512}
 		} else if rows == 64 {
 			lengths = append(lengths, 16416)
 		}
