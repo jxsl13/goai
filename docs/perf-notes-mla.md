@@ -2441,8 +2441,13 @@ Teacher-forcing all 128 parent-generated tokens gave 126/128 distribution
 matches to the parent. The two cosine misses had total variation below
 0.000013 and unchanged greedy choices. On the 128 original source targets
 all 128 distributions passed and 127 greedy choices matched. Mean source
-negative log likelihood was 3.110 nats per token on the parent and 3.118
-on wide prefill.
+negative log likelihood was 3.110 nats per token on the parent, 3.118
+on wide prefill and 3.089 on the compact peer. Against that peer, the
+parent passed 120/128 generated and 105/128 source distribution checks.
+Wide prefill passed 122/128 and 106/128. Greedy agreement with the peer
+fell by one token on each history (127 to 126, and 120 to 119). At
+generated position 24, total variation against the peer rose from 0.0952
+to 0.1494 with the same greedy choice.
 
 With a 1,024-row scheduler limit and a separately grown prefix, the two
 builds reused 33,797 tokens of a 40,961-token request. Time to first sample
