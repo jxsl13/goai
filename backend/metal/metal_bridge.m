@@ -12721,9 +12721,13 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         return encode_ordered_mla_prefill(rec, q, cache, out, sq, sk, scale, halfKV);
     bool wide = false;
     bool borrowedMoE = false;
-    if (!fastCached && compactF16 && sk > 32768 && sk <= 65536 && sq > 8) {
+    if (!fastCached && compactF16 && sk >= 12288 && sk <= 65536 && sq > 8) {
         NSUInteger rowBytes = (NSUInteger)heads * sk * sizeof(float);
         NSUInteger maxTile = (NSUInteger)MIN(sq, 32);
+        // Through 32K keys the ordinary tile still fits eight or more
+        // queries. Prefer a full target tile or at least twice as many
+        // queries as fit in the ordinary score buffer.
+        NSUInteger minFit = sk > 32768 ? 8 : MAX(tile + 1, MIN(maxTile, 2 * tile));
         NSUInteger fit = MIN(maxTile, workspace.length / rowBytes);
         if (fit < maxTile) {
             // Routed projections consume their private scratch within the
@@ -12731,13 +12735,13 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
             // next routed projection initializes its scratch again.
             id<MTLBuffer> moe = objc_getAssociatedObject(recorder_command_buffer(rec), &m2ScratchKeys[M2MoE]);
             NSUInteger moeFit = MIN(maxTile, moe.length / rowBytes);
-            if (moeFit >= 8 && moeFit > fit) {
+            if (moeFit >= minFit && moeFit > fit) {
                 workspace = moe;
                 fit = moeFit;
                 borrowedMoE = true;
             }
         }
-        if (fit >= 8) {
+        if (fit >= minFit) {
             tile = fit;
             wide = true;
         }

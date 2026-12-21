@@ -600,7 +600,7 @@ func benchmarkDeepSeekMetalAppend(b *testing.B, opt MetalGGUFOption, limit int, 
 func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
 	raw, prompts := deepSeekPrefillFixtures(b)
 	report := prompts[6144]
-	ids := make([]int, 49152+128)
+	ids := make([]int, 49152+512)
 	for i := range ids {
 		ids[i] = report[i%len(report)]
 	}
@@ -622,7 +622,7 @@ func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
 	d.SetFastCachedAttention(os.Getenv("GOAI_BENCH_FAST_CACHED_ATTENTION") == "1")
 	out := make([]float32, d.Vocab())
 	pos := 0
-	for _, prefix := range []int{16384, 32768, 49152} {
+	for _, prefix := range []int{16384, 24064, 32256, 32768, 49152} {
 		b.Run(fmt.Sprintf("prefix%d", prefix), func(b *testing.B) {
 			for pos < prefix {
 				end := min(prefix, pos+512)
@@ -631,7 +631,7 @@ func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
 				}
 				pos = end
 			}
-			for _, rows := range []int{32, 128} {
+			for _, rows := range []int{32, 128, 511, 512} {
 				b.Run(fmt.Sprintf("rows%d", rows), func(b *testing.B) {
 					appendPrompt := func() {
 						if err := d.StepNLastInto(ids[prefix:prefix+rows], prefix, out); err != nil {
