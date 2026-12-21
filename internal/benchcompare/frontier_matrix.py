@@ -34,8 +34,8 @@ def quiet_gpu(timeout):
     raise RuntimeError("GPU did not become idle")
 
 
-def post(url, body, timeout):
-    return urlopen(Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"}),
+def post(url, body, timeout, headers=None):
+    return urlopen(Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", **(headers or {})}),
                    timeout=timeout)
 
 
@@ -57,11 +57,16 @@ def histories(url, length, width, timeout):
 def completion(url, ids, output, timeout):
     body = dict(model="matrix", prompt=ids, max_tokens=output, temperature=0, ignore_eos=True,
                 stream=True, cache_prompt=False, stream_options={"include_usage": True})
+    return measure_completion(url, body, len(ids), timeout)
+
+
+def measure_completion(url, body, prompt_tokens, timeout, headers=None):
+    output = body["max_tokens"]
     usage = None
     stamps = []
     digest = hashlib.sha256()
     start = time.monotonic()
-    with post(url + "/completions", body, timeout) as response:
+    with post(url + "/completions", body, timeout, headers=headers) as response:
         for event in events(response):
             if event == b"[DONE]":
                 break
@@ -74,21 +79,21 @@ def completion(url, ids, output, timeout):
                 if choice.get("text"):
                     stamps.append(time.monotonic() - start)
                     digest.update(choice["text"].encode())
-    if (not usage or usage["prompt_tokens"] != len(ids) or usage["completion_tokens"] != output
+    if (not usage or usage["prompt_tokens"] != prompt_tokens or usage["completion_tokens"] != output
             or (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
             or len(stamps) < 2 or stamps[-1] <= stamps[0]):
         raise ValueError(f"unusable stream with {len(stamps)} content chunks and usage {usage}")
     return dict(times=stamps, usage=usage, text_sha256=digest.hexdigest(),
-                prefill=len(ids) / stamps[0], decode=(output - 1) / (stamps[-1] - stamps[0]))
+                prefill=prompt_tokens / stamps[0], decode=(output - 1) / (stamps[-1] - stamps[0]))
 
 
-def probe(url, rows, output, timeout):
-    gpu = quiet_gpu(timeout)
+def probe(url, rows, output, timeout, *, send_completion=completion, sample_gpu=quiet_gpu):
+    gpu = sample_gpu(timeout)
     gate = threading.Barrier(len(rows) + 1, timeout=timeout)
 
     def send(row):
         gate.wait()
-        return completion(url, row, output, timeout)
+        return send_completion(url, row, output, timeout)
 
     with ThreadPoolExecutor(len(rows)) as pool:
         futures = [pool.submit(send, row) for row in rows]

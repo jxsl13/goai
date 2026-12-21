@@ -13,7 +13,7 @@ whose engine reported the cached token count.
 
 Use current engine releases. Download matching checkpoints in the 4-bit class
 and keep their exact revisions or hashes in the manifest. GoAI and llama.cpp can
-share one GGUF. vllm-metal uses the corresponding MLX-format checkpoint. The two
+share one GGUF. oMLX and vllm-metal use the corresponding MLX-format checkpoint. The two
 formats can use different quantization layouts and produce different text.
 
 Copy `serve_engines.example.json` and update the build versions, executable paths and model paths. The
@@ -72,6 +72,16 @@ Use `--max-cases N` to stop after comparing all engines for N workload,
 concurrency, and repetition combinations. Resume with any positive case
 limit, or omit it to finish the sweep.
 
+For the oMLX entry, point `./omlx-cli` at the CLI in the macOS release
+bundle and `--model-dir` at the parent of the MLX checkpoint directory.
+Keep its benchmark state in a separate writable directory. Confirm the
+startup log names the native batched engine and the expected model. oMLX
+can also serve GGUF through an external engine. That configuration would
+measure a different backend. The example uses oMLX's default model
+context and cache policy; the command caps concurrency. For cold-prompt
+measurements disable caching and verify the returned prompt-token usage.
+[Native three-engine prefill comparison](../../docs/perf-notes-omlx.md)
+
 The workloads include a 128-token chat with a 256-token output budget, a
 three-turn agent conversation with a 4,096-token shared prefix and 200 output
 tokens per turn, long prompts with short responses, a mix with two long
@@ -102,6 +112,7 @@ report and do not count as successful throughput.
 
 References
 
+- [oMLX releases](https://github.com/jundot/omlx/releases)
 - [vllm-metal releases](https://github.com/vllm-project/vllm-metal/releases)
 - [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)
 - [MLX Qwen3.5-9B 4-bit model](https://huggingface.co/mlx-community/Qwen3.5-9B-4bit)
