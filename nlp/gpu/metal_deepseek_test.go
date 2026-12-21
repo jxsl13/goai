@@ -399,7 +399,39 @@ func TestDeepSeekLatentWindowReuse(t *testing.T) {
 	}
 }
 
-func deepSeekPrefillFixtures(b *testing.B) (*gguf.RawFileHandle, map[int][]int) {
+// Exercise the direct decoder, which owns its recorder and compact KV cache.
+func TestDeepSeekRaggedFreshPrefill(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	d, err := NewMetalFromGGUF(raw, 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	ids := prompts[6144]
+	out := make([]float32, d.Vocab())
+	for _, rows := range []int{33, 96, 111, 127, 128, 129, 255, 511} {
+		t.Run(fmt.Sprint(rows), func(t *testing.T) {
+			if err := d.StepNLastInto(ids[:rows], 0, out); err != nil {
+				t.Fatal(err)
+			}
+			for step := range 3 {
+				if step > 0 {
+					pos := rows + step - 1
+					if err := d.StepInto(ids[pos], pos, out); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i, x := range out {
+					if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+						t.Fatalf("step %d, logit %d = %g", step, i, x)
+					}
+				}
+			}
+		})
+	}
+}
+
+func deepSeekPrefillFixtures(b testing.TB) (*gguf.RawFileHandle, map[int][]int) {
 	b.Helper()
 	path := os.Getenv("GOAI_BENCH_DEEPSEEK_GGUF")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {

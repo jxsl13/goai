@@ -4656,6 +4656,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	if err != nil {
 		return err
 	}
+	d.enableMLAProjectionPadding(r, k)
 	features, err := d.modelRecorders(r)
 	if err != nil {
 		r.Free()
