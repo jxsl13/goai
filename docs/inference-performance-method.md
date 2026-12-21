@@ -68,6 +68,17 @@ tokens. The last three columns count exact output text matches by prompt
 within each engine and across both adjacent pairs.
 See the [M2 Pro results](perf-notes-frontier-matrix.md) for all three model families.
 
+### Compare native MLX serving with GGUF engines
+
+Use the native MLX checkpoint for oMLX and record its shard hashes. Verify
+the engine class from its startup log; a GGUF may use an external backend.
+For a cold prompt, send text to oMLX and verify its tokenizer returns the
+same ordered IDs passed to the GGUF servers. Check the actual cache-hit
+and output counts for every request. Report first text, decode rate and
+time through the last response separately, especially when several clients
+start together. Different weight formats can affect all three measurements.
+[M2 Pro three-engine comparison](perf-notes-omlx.md)
+
 ### Distinguish runnable streams from occupied slots
 
 Record times to first text for each client, token intervals after first
