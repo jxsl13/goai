@@ -115,6 +115,11 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, config metalBatchConf
 		digest.Write([]byte("fast cached attention"))
 		if d.mlaStreamPrefill {
 			digest.Write([]byte("streamed MLA prefill v1"))
+			if config.mlaPrefillRows > metalBatchTile {
+				digest.Write([]byte("wide MLA query tiles v2"))
+				binary.LittleEndian.PutUint64(word[:], uint64(config.mlaPrefillRows))
+				digest.Write(word[:])
+			}
 		}
 	}
 	if d.metalKVLayout.q8 {

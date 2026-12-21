@@ -20,6 +20,7 @@ const (
 
 type metalBatchConfig struct {
 	fastCachedAttention bool
+	mlaPrefillRows      int
 
 	slotSimilarity *float32
 	slotOnly       bool
@@ -42,6 +43,20 @@ type MetalBatchOption func(*metalBatchConfig)
 // reductions as Decoder.SetFastCachedAttention for this batch's lifetime.
 func WithMetalFastCachedAttention() MetalBatchOption {
 	return func(cfg *metalBatchConfig) { cfg.fastCachedAttention = true }
+}
+
+// WithMetalFastCachedAttentionRows enables fast cached attention and allows
+// larger physical prefill tiles for a single compact DeepSeek-V2-Lite prompt
+// on M2 Pro. A row budget of at least 1,024 or 2,048 permits tiles of that
+// size, including a tail one row short of a full tile. Smaller budgets keep
+// the ordinary batch tiling. The scheduler limits
+// the number of submitted rows. Budget activation memory for the chosen width.
+// Different physical batches can change logits and generated text.
+func WithMetalFastCachedAttentionRows(maxRows int) MetalBatchOption {
+	return func(cfg *metalBatchConfig) {
+		cfg.fastCachedAttention = true
+		cfg.mlaPrefillRows = mlaBatchTile(maxRows)
+	}
 }
 
 // WithMetalSlotPromptSimilarity prefers the idle slot whose common prefix

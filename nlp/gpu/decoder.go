@@ -1285,9 +1285,19 @@ func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows int) 
 		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, d.dx.b, rows, d.d))
 }
 
+const (
+	mlaStreamMinKeys = 2048
+	mlaStreamMaxKeys = 32768
+)
+
+func isWideMLATile(rows int) bool {
+	return rows == 1023 || rows == 1024 || rows == 2047 || rows == 2048
+}
+
 func (d *Decoder) recordLatentSpan(r recorder, mla mlaLatentRecorder, layer *block,
 	q, compressed, latent, cache buffer, pos, rows, pad int) error {
-	if d.fastCachedAttention && d.mlaStreamPrefill && rows > 320 && rows <= 512 && pos+rows >= 2048 && pos+rows <= 32768 {
+	if d.fastCachedAttention && d.mlaStreamPrefill && rows > 320 && (rows <= 512 || isWideMLATile(rows)) &&
+		pos+rows >= mlaStreamMinKeys && pos+rows <= mlaStreamMaxKeys {
 		if stream, ok := r.(mlaStreamRecorder); ok {
 			used, err := stream.StreamMLAPrefill(q, compressed, latent, layer.mlaKeyWeights, layer.mlaValueWeights,
 				d.mlaInv.b, cache, d.mlaLatentQ.b, d.mlaAttn.b, rows, pos, d.mlaPosDiv, d.mlaScale)

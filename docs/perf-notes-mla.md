@@ -2235,3 +2235,103 @@ go test ./nlp/gpu -run '^Test(DeepSeekStreamedPrefillFork|MetalKVDiskStreamNames
 GOAI_BENCH_FAST_CACHED_ATTENTION=1 go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalLongPrefill$/prefix24064/rows512$' -benchtime=2x
 ```
+
+## Physical prefill width on M2 Pro
+
+In `5c99c822` the scheduler could submit a 2,048-token prompt chunk and the
+batched Metal decoder would still issue passes of up to 512 rows. In a
+12,288-token DeepSeek-V2-Lite pilot, changing only the scheduler width from
+512 to 1,024 gave 26.51 and 26.58 seconds to first text. An experimental
+1,024-row physical tile took 22.56 seconds. A wider query tile amortizes
+the cost of reconstructing each 512-key cache tile across more queries.
+
+With fast cached attention enabled, the server now passes its planned row
+budget into the decoder. A single compact DeepSeek-V2-Lite prompt on M2 Pro
+can use complete 1,024- or 2,048-row passes when the resulting pass sees
+2,048–32,768 keys. Each earlier pass uses the ordinary batch width.
+Wider activation buffers are allocated on demand. The scheduler normally
+holds back the sampling token. A tail of 1,023 or 2,047 query rows fits
+in one pass within the corresponding width budget. Other remainders use
+the largest complete width that fits, then the ordinary 512-row batching.
+Multiple active prompts in one decoder call retain their existing tiling.
+The calibration probe uses the scratch width fitted to its own budget.
+The resulting physical width is part of the fast-mode disk-cache namespace.
+
+For a 25,088-token direct decoder the final Metal allocation grew from
+12.18 GiB for 512 rows to 12.30 GiB for 1,024 and 12.56 GiB for 2,048.
+The persistent cache stays at 30.4 KiB per token. The projected tile and
+statistics together request 5.25 MiB at 2,048 rows. The larger memory cost
+comes from prompt activations and other operators' workspace.
+
+On a 19-core M2 Pro, use one slot, 25,088 context, fast cached attention
+and both command-line batch limits set to 2,048. Warm each server with
+96 tokens, disable prompt reuse, and request eight greedy tokens. Each
+cell gives median seconds to first text and the range from two fresh
+processes. All eight-token text digests agreed. The 24,576-token input
+repeated the 6,144-token report four times.
+
+| Prompt tokens | Parent | Complete wide tiles only | Wide tiles and sampling tail | llama.cpp b13435 F16 |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 0.19 (0.19–0.19) | 0.19 (0.19–0.19) | 0.19 (0.19–0.19) | 0.17 (0.17–0.17) |
+| 512 | 0.65 (0.65–0.65) | 0.65 (0.65–0.65) | 0.65 (0.65–0.65) | 0.62 (0.62–0.62) |
+| 2,048 | 2.83 (2.83–2.83) | 2.75 (2.75–2.76) | 2.82 (2.81–2.82) | 2.40 (2.40–2.40) |
+| 6,144 | 10.47 (10.16–10.78) | 8.85 (8.82–8.88) | 8.22 (8.22–8.23) | 8.44 (8.44–8.44) |
+| 24,576 | 78.23 (78.22–78.23) | 58.54 (58.51–58.56) | 56.41 (56.30–56.51) | 56.81 (56.79–56.83) |
+
+With 24,576 prompt tokens, holding back the sampling token leaves 2,047
+queries on the last large pass. Splitting them into 1,024, 512 and 511
+queries projects the long prefix three times. Finishing the tail in one
+pass reached first text in 56.34 and 56.26 seconds in a separate focused
+trial. A matched llama.cpp process between those runs took 56.77 seconds.
+
+For the standard seven fixed histories, a 2,048-row serving scheduler and
+a 512-row scheduler agreed on 62/63 greedy choices. All 63 comparisons
+met cosine ≥ 0.995 and softmax total variation ≤ 0.10. On the fourth
+teacher-forced continuation after the 6,144-token report the top two IDs
+were 24 and 21. Their margin fell from 0.056 logits in favor of ID 24 to
+0.026 in favor of ID 21. A 1,024-row scheduler kept all 63 greedy choices.
+Against the independent 512-row llama.cpp b13435 reference, each GoAI
+width passed 61/63 full-distribution checks. The misses occurred on the
+same two histories.
+
+A held-out 2,049-token prose history exposed a separate crossover at the
+start of the prompt. After reserving the sampling token, the candidate
+could widen a pass with fewer than 2,048 visible keys, before streamed
+attention was eligible. At the eighth fixed continuation, cosine against
+llama.cpp fell from 0.99513 to 0.99401. Both selected the same token and
+softmax total variation was below 0.00005. The final dispatch tests the
+visible key count of the actual physical pass before widening it.
+
+A held-out sweep used eight different source and prose windows of 513 to
+12,289 tokens, including odd widths beside 1,024 and 2,048. Each request
+teacher-forced the actual following tokens from its text. All 72 candidate
+vocabulary vectors passed both distribution gates against the 512-row
+GoAI control and matched its greedy choices. Against llama.cpp at 2,048
+rows, the candidate passed 72/72 distribution checks and agreed on
+72/72 greedy choices. The control passed 72/72 and agreed on
+72/72, respectively.
+
+The trained fork test checked actual GPU scratch width, a shared partial
+page, a ragged two-slot append and reversed slot order. All forked
+continuation logits matched independent prefixes. A separate disk test
+restored 8,192 tokens within an 8,704-token request and reproduced the
+fresh request's complete continuation vector byte for byte.
+
+Qwen3.6-35B-A3B UD-Q4_K_M does not select this dispatch. At 6,144
+tokens one control request took 9.95 s on the parent, 9.88 s on the
+candidate and 9.38 s on llama.cpp. At 64 tokens both GoAI builds produced
+the same text and differed from llama.cpp. The eleven-checkpoint regression
+matrix reproduced the previous metrics across all 785 positions.
+
+A separate synchronized single-layer sweep held the prefix fixed and varied
+only query width. At 49,152 visible keys, absorbed attention and streamed
+reconstruction took 99 and 122 ms for 256 queries, 196 and 161 ms for 512,
+and 390 and 246 ms for 1,024. The measurement includes query preparation,
+attention and the value projection, using seeded finite buffers. The
+crossover identifies a long-context candidate for a trained request test.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalPhysicalPrefill$/rows(512|2048)$/prompt24576$' -benchtime=1x
+```
