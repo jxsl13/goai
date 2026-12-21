@@ -257,6 +257,18 @@ and retest every failing width. A remedy for one width can leave another
 failure upstream.
 [Fresh DeepSeek prefill investigation](perf-notes-mla.md#finite-fresh-deepseek-prompts-on-m2-pro)
 
+Check which indices a reduction depends on. In attention, a query/key
+score is independent of the output value channel. If several channel
+tiles recalculate it, time three complete alternatives on identical
+inputs. Compare the original with shared scores feeding either the
+original value loop or a tiled value loop. Preserve the dot order, softmax
+blocks and final partial-sum merge, then compare every output bit. Size
+scratch to the live keys and allocate cross-block values only when a
+second block will consume them. Unsloth's grouped Llama decode also
+materializes the scores before applying softmax and the value product.
+[Unsloth grouped decode](https://github.com/unslothai/unsloth/blob/e1e5ddcd7985561396f7a7278b7e58f376ac50fc/unsloth/models/llama.py#L1008-L1016) ·
+[DeepSeek short compact prefill](perf-notes-mla.md#shared-scores-for-short-compact-prefill)
+
 When a workspace limit selects a different reduction, inspect the
 reference's addition order before moving the dispatch boundary. Carry
 each independent partial sum across key blocks. Budget its storage and
