@@ -32,7 +32,7 @@ func checkMetalOrderedPrefill(t *testing.T, maxKeys int, shapes [][2]int) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro compact latent prefill")
 	}
-	const heads, rank, width = 16, 512, 576
+	const rank, width = 512, 576
 	source := profileBuffer(t, bench.RandF32(tensor.Shape{maxKeys, width}, 2366).Storage().F32())
 	cache, err := metal.NewDeviceBufferF16Zeros(maxKeys * width)
 	if err != nil {
@@ -58,6 +58,31 @@ func checkMetalOrderedPrefill(t *testing.T, maxKeys int, shapes [][2]int) {
 	if err := copyRec.Finish(); err != nil {
 		t.Fatal(err)
 	}
+	checkOrderedPrefillOutputs(t, cache, values, shapes)
+}
+
+func TestMetalFloatOrderedPrefill(t *testing.T) {
+	requireMetalProfile(t)
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro compact latent prefill")
+	}
+	const keys, rank, width = 16385, 512, 576
+	data := bench.RandF32(tensor.Shape{keys, width}, 2320).Storage().F32()
+	cache := profileBuffer(t, data)
+	// Pack an independent value plane for the rectangular oracle.
+	for row := range keys {
+		copy(data[row*rank:][:rank], data[row*width:][:rank])
+	}
+	values := profileBuffer(t, data[:keys*rank])
+	checkOrderedPrefillOutputs(t, cache, values, [][2]int{
+		{9, 9}, {31, 31}, {16, 96}, {31, 511}, {9, 512},
+		{9, 8192}, {9, 8193}, {31, 16384}, {32, 16385},
+	})
+}
+
+func checkOrderedPrefillOutputs(t *testing.T, cache, values *metal.DeviceBuffer, shapes [][2]int) {
+	t.Helper()
+	const heads, rank, width = 16, 512, 576
 	for _, shape := range shapes {
 		rows, keys := shape[0], shape[1]
 		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {

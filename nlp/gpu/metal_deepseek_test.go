@@ -546,35 +546,52 @@ func BenchmarkDeepSeekMetalReconstructedPrefill(b *testing.B) {
 // BenchmarkDeepSeekMetalReconstructedAppend times a short append to a
 // populated reconstructed cache, including retrieval of the final logits.
 func BenchmarkDeepSeekMetalReconstructedAppend(b *testing.B) {
+	benchmarkDeepSeekMetalAppend(b, WithFullMetalGGUFKV(), 6400,
+		[]int{512, 1024, 2048, 6144}, []int{8, 16, 31, 32, 33, 48, 63, 64})
+}
+
+// BenchmarkDeepSeekMetalFloatLatentAppend exercises both sides of the
+// 16-query score-workspace boundary with a trained compact float32 cache.
+func BenchmarkDeepSeekMetalFloatLatentAppend(b *testing.B) {
+	benchmarkDeepSeekMetalAppend(b, WithFloatLatentMetalGGUFKV(), 16512,
+		[]int{0, 512, 6144, 16352, 16384}, []int{8, 9, 31, 32, 33, 64})
+}
+
+func benchmarkDeepSeekMetalAppend(b *testing.B, opt MetalGGUFOption, limit int, prefixes, widths []int) {
+	b.Helper()
 	raw, prompts := deepSeekPrefillFixtures(b)
-	d, err := NewMetalFromGGUF(raw, 6400, WithFullMetalGGUFKV())
+	d, err := NewMetalFromGGUF(raw, limit, opt)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer d.Release()
 	report := prompts[6144]
+	prefixIDs := slices.Repeat(report, (slices.Max(prefixes)+len(report)-1)/len(report))
 	out := make([]float32, d.Vocab())
 	pos := 0
-	for _, prefix := range []int{512, 1024, 2048, 6144} {
-		for pos < prefix {
-			if err := d.StepNLastInto(report[pos:pos+512], pos, out); err != nil {
-				b.Fatal(err)
+	for _, prefix := range prefixes {
+		b.Run(fmt.Sprintf("prefix%d", prefix), func(b *testing.B) {
+			for pos < prefix {
+				end := min(pos+512, prefix)
+				if err := d.StepNLastInto(prefixIDs[pos:end], pos, out); err != nil {
+					b.Fatal(err)
+				}
+				pos = end
 			}
-			pos += 512
-		}
-		for _, rows := range []int{8, 16, 31, 32, 33, 48, 63, 64} {
-			b.Run(fmt.Sprintf("prefix%d/rows%d", prefix, rows), func(b *testing.B) {
-				appendPrompt := func() {
-					if err := d.StepNLastInto(report[:rows], prefix, out); err != nil {
-						b.Fatal(err)
+			for _, rows := range widths {
+				b.Run(fmt.Sprintf("rows%d", rows), func(b *testing.B) {
+					appendPrompt := func() {
+						if err := d.StepNLastInto(report[:rows], prefix, out); err != nil {
+							b.Fatal(err)
+						}
 					}
-				}
-				appendPrompt()
-				for b.Loop() {
 					appendPrompt()
-				}
-			})
-		}
+					for b.Loop() {
+						appendPrompt()
+					}
+				})
+			}
+		})
 	}
 }
 

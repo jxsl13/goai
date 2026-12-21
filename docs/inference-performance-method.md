@@ -269,6 +269,17 @@ materializes the scores before applying softmax and the value product.
 [Unsloth grouped decode](https://github.com/unslothai/unsloth/blob/e1e5ddcd7985561396f7a7278b7e58f376ac50fc/unsloth/models/llama.py#L1008-L1016) ·
 [DeepSeek short compact prefill](perf-notes-mla.md#shared-scores-for-short-compact-prefill)
 
+Check the same workspace boundary independently for every supported cache
+storage type. A dtype-specific dispatch can send one representation through
+a fast kernel while another repeats the same dot for each output slice.
+Hold the number of queries fixed, add exactly one visible key, and record
+the selected kernel and full-vocabulary output. Restore each layer's
+prefix bytes at the tested precision. Compare a faster arithmetic order
+with the exact replacement on identical operands. Unsloth's MLX matrix
+qualification also keys verification by shape and operand dtypes.
+[DeepSeek F32 workspace crossover](perf-notes-mla.md#avoid-the-f32-compact-prefill-fallback) ·
+[Unsloth MLX qualification](https://github.com/unslothai/unsloth-zoo/blob/288f496917eb2d1644ae372493bb4fcb58166641/unsloth_zoo/mlx/inference.py#L11239-L11275)
+
 When a workspace limit selects a different reduction, inspect the
 reference's addition order before moving the dispatch boundary. Carry
 each independent partial sum across key blocks. Budget its storage and
