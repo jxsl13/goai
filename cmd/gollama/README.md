@@ -93,8 +93,12 @@ to the ordinary batching of up to 512 rows.
 Streaming also applies to ordinary tiles with 321–512 queries. Per-head K/V
 and softmax statistics request at most 5.25 MiB of command-local scratch.
 Decoder activations grow with the physical width. Decode retains the compact
-cache. Above 32,768 positions the decoder can use key-blocked latent attention. The
-different accumulation order can change logits, expert routing and generated
+cache. Between 32,769 and 65,536 visible keys, a complete 1,024- or
+2,048-row pass on the resident DeepSeek-V2-Lite geometry can keep the dense
+first layer and the first routed layer in 512-row tiles. Each later layer
+reconstructs its K/V tile once for all queries in the pass. Other long
+appends can use key-blocked latent attention. The different accumulation
+order can change logits, expert routing and generated
 text, including greedy output. The option defaults to off. Calibration entries
 and disk-cache pages are specific to the selected mode.
 

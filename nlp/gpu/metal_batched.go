@@ -69,10 +69,14 @@ func mlaBatchTile(rows int) int {
 
 // A prompt ending one row before a full tile commonly has its sampling token
 // held back. Finishing that tail in one pass avoids projecting the prefix again.
-func mlaPromptTile(remaining, budget, pos int) int {
-	limit := min(budget, mlaStreamMaxKeys-pos)
+func mlaPromptTile(remaining, budget, pos, maxKeys int) int {
+	// Finish the old context range with its existing physical partition.
+	if pos < mlaStreamMaxKeys {
+		maxKeys = min(maxKeys, mlaStreamMaxKeys)
+	}
+	limit := min(budget, maxKeys-pos)
 	width := mlaBatchTile(min(remaining, limit))
-	if remaining <= limit && isWideMLATile(remaining) {
+	if remaining <= limit && isWideMLATile(remaining) && pos+remaining <= mlaStreamMaxKeys {
 		width = remaining
 	}
 	// Widen only where the extra queries can share a reconstructed K/V tile.
@@ -169,6 +173,10 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
 	if d.mlaStreamPrefill && d.fastCachedAttention {
 		batch.mlaPrefillRows = config.mlaPrefillRows
+		// This shape has a dense first block followed by resident routed experts.
+		d.mlaLongPrefill = config.mlaPrefillRows >= 1024 && d.maxLen > mlaStreamMaxKeys &&
+			d.d == 2048 && len(config.cpuExperts) == 0 && len(d.blocks) > mlaLongStemBlocks &&
+			d.blocks[0].moeBank == nil && d.blocks[1].moeBank != nil
 	}
 	if d.mlaCompact {
 		dev, err := metalFactory()
@@ -675,7 +683,11 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		first := seq
 		if len(prompts) == 1 && b.mlaPrefillRows > metalBatchTile {
 			pos := b.active[0].length + offset
-			tile = mlaPromptTile(len(prompts[0])-offset, b.mlaPrefillRows, pos)
+			maxKeys := mlaStreamMaxKeys
+			if d.mlaLongPrefill {
+				maxKeys = mlaLongMaxKeys
+			}
+			tile = mlaPromptTile(len(prompts[0])-offset, b.mlaPrefillRows, pos, maxKeys)
 		}
 		tokens, states := b.promptInputs(tile)
 		selected = selected[:0]

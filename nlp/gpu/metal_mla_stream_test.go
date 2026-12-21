@@ -21,12 +21,15 @@ func TestMLABatchTile(t *testing.T) {
 	for _, tc := range []struct{ remaining, budget, pos, want int }{
 		{1023, 1024, 1024, 512}, {1023, 1024, 1025, 1023}, {2047, 2048, 0, 512}, {2047, 2048, 1, 2047},
 		{2047, 1024, 1024, 1024}, {2046, 2048, 1024, 1024}, {2048, 2048, 0, 2048},
-		{2047, 2048, 32768 - 2047, 2047}, {2047, 2048, 32768 - 2046, 1024},
-		{1023, 512, 1025, 512}, {2048, 2048, 32768, 512},
+		{2047, 2048, 65536 - 2047, 1024}, {2047, 2048, 65536 - 2046, 1024},
+		{1023, 512, 1025, 512}, {2048, 2048, 31744, 1024}, {2048, 2048, 32767, 512}, {2048, 2048, 32768, 2048}, {2048, 2048, 65536, 512},
 	} {
-		if got := mlaPromptTile(tc.remaining, tc.budget, tc.pos); got != tc.want {
+		if got := mlaPromptTile(tc.remaining, tc.budget, tc.pos, mlaLongMaxKeys); got != tc.want {
 			t.Errorf("remaining %d, budget %d, position %d: tile %d, want %d", tc.remaining, tc.budget, tc.pos, got, tc.want)
 		}
+	}
+	if got := mlaPromptTile(2048, 2048, 32768, mlaStreamMaxKeys); got != 512 {
+		t.Fatalf("ordinary 32K horizon returned %d rows", got)
 	}
 }
 
@@ -136,15 +139,111 @@ func TestDeepSeekStreamedPrefillFork(t *testing.T) {
 	}
 }
 
+// Check the intermediate hidden rows as well as what the stem writes to KV.
+// Compare the wide recording with a separate command for each narrow tile.
+func TestDeepSeekLongStemMatchesNarrowPasses(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	const prefix, width = 65, 2048
+	model, err := NewBatchedMetalFromGGUF(raw, 1, mlaStreamMaxKeys+width,
+		WithMetalFastCachedAttentionRows(width), WithMetalKVPoolTokens(prefix+width+64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := model.(*batchedMetalDecoder)
+	defer b.Close()
+	if !b.model.mlaLongPrefill {
+		t.Skip("requires long compact MLA prefill")
+	}
+	ids := make([]int32, prefix+width)
+	for i := range ids {
+		ids[i] = int32(prompts[6144][i])
+	}
+	run := func(tile int) ([]float32, []byte) {
+		t.Helper()
+		d := b.model
+		seq := b.NewSequence().(*metalBatchSequence)
+		defer seq.Release()
+		active := []gpudecode.BatchSequence{seq}
+		if err := b.prefillBatchCache(active, [][]int32{ids[:prefix]}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.reserveBatchKV(active, [][]int32{ids[prefix:]}); err != nil {
+			t.Fatal(err)
+		}
+		record := func(tokens []int, states []uint32) []float32 {
+			t.Helper()
+			scratch, err := d.scratchForRows(tile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := d.selectScratch(scratch)
+			defer d.selectScratch(old)
+			if err = b.uploadInputs(tokens); err != nil {
+				t.Fatal(err)
+			}
+			r, err := d.ops.newRecorder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Free()
+			if tile == metalBatchTile {
+				err = b.recordMLARange(r, states, false, nil, 0, mlaLongStemBlocks, mlaStreamMaxKeys)
+			} else {
+				err = b.recordLongMLAStem(r, states)
+			}
+			if err == nil {
+				err = r.Finish()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			part := make([]float32, tile*d.d)
+			if err = d.dx.b.DownloadF32(part); err != nil {
+				t.Fatal(err)
+			}
+			return part
+		}
+		var hidden []float32
+		for start := 0; start < width; start += tile {
+			tokens := make([]int, tile)
+			states := make([]uint32, 2*tile)
+			for i := range tokens {
+				tokens[i] = int(ids[prefix+start+i])
+				states[2*i] = b.cacheBase(seq)
+				states[2*i+1] = uint32(prefix + start + i)
+			}
+			hidden = append(hidden, record(tokens, states)...)
+		}
+		var cache []byte
+		for layer := range mlaLongStemBlocks {
+			for j := prefix; j < prefix+width; {
+				buf, off, end := b.latentRange(layer, int(b.cacheBase(seq)), j, prefix+width)
+				part := make([]byte, 2*(end-j)*d.kvDim)
+				if err := buf.(byteRangeBuffer).DownloadBytesRange(2*off, part); err != nil {
+					t.Fatal(err)
+				}
+				cache = append(cache, part...)
+				j = end
+			}
+		}
+		return hidden, cache
+	}
+	want, kv := run(metalBatchTile)
+	got, gotKV := run(width)
+	if !slices.Equal(got, want) || !slices.Equal(gotKV, kv) {
+		t.Fatal("wide stem changed hidden rows or compact cache bytes")
+	}
+}
+
 // BenchmarkDeepSeekMetalPhysicalPrefill measures uncached requests through the first token.
 func BenchmarkDeepSeekMetalPhysicalPrefill(b *testing.B) {
 	raw, prompts := deepSeekPrefillFixtures(b)
-	prompt := slices.Repeat(prompts[6144], 4)
+	prompt := slices.Repeat(prompts[6144], 11)
 	for _, width := range []int{512, 1024, 2048} {
 		b.Run(fmt.Sprintf("rows%d", width), func(b *testing.B) {
-			for _, n := range []int{6144, 24576} {
+			for _, n := range []int{6144, 24576, 40960, 65536} {
 				b.Run(fmt.Sprintf("prompt%d", n), func(b *testing.B) {
-					const capacity = 25088
+					capacity := max(25088, n+512)
 					model, err := NewBatchedMetalFromGGUF(raw, 1, capacity, WithMetalKVPoolTokens(capacity), WithMetalFastCachedAttentionRows(width))
 					if err != nil {
 						b.Fatal(err)

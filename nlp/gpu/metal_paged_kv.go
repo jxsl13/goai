@@ -52,6 +52,8 @@ func WithMetalFastCachedAttention() MetalBatchOption {
 // the ordinary batch tiling. The scheduler limits
 // the number of submitted rows. Budget activation memory for the chosen width.
 // Different physical batches can change logits and generated text.
+// Above 32,768 visible keys, eligible complete wide tiles on M2 Pro can
+// use streamed attention through 65,536 keys.
 func WithMetalFastCachedAttentionRows(maxRows int) MetalBatchOption {
 	return func(cfg *metalBatchConfig) {
 		cfg.fastCachedAttention = true

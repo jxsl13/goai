@@ -512,6 +512,25 @@ Compare complete output and response time in both cases.
     [Grouped scheduling and load balance](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/grouped_scheduler.md#improving-load-balance-by-sorting-problems)
     · [Qwen short-prompt experiments](perf-notes-grouped-experts.md#first-text-latency-on-short-qwen-moe-prompts)
 
+13. When a context cutoff controls both the physical batch and the attention
+    kernel, cross those decisions on forks of one trained prefix. Time each
+    combination through GPU completion and record the actual query widths.
+    Then grow a prefix separately under each policy and score held-out
+    suffixes. A shared starting cache isolates the local change, while
+    independently grown caches reveal accumulated differences. Verify the
+    first changed expert set and score the later vocabulary distributions.
+    For independent MLA checks, record whether the peer caches the latent
+    vector or the per-head keys and values. When a checkpoint needs a layout
+    conversion, compare every transformed projection weight before scoring
+    outputs and compare both peer layouts on overlapping prompt lengths.
+    At a free-generation disagreement, replay the shared history through the
+    first changed token. Record both token probabilities in each engine.
+    Teacher-force a full continuation from that point so later rows still
+    have identical inputs. Also score the original source continuation.
+    [llama.cpp DeepSeek conversion](https://github.com/ggml-org/llama.cpp/blob/b13435/conversion/deepseek.py)
+    · [llama.cpp DeepSeek graph](https://github.com/ggml-org/llama.cpp/blob/b13435/src/models/deepseek2.cpp)
+    [Long compact DeepSeek prefill](perf-notes-mla.md#complete-wide-tiles-beyond-32768-keys)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
