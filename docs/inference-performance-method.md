@@ -210,6 +210,14 @@ prefix in each decoder, compare full logits through several fixed next
 tokens, then verify the cache hit count on a timed HTTP request.
 [DeepSeek value-product measurements](perf-notes-mla.md#value-projection-at-long-prefixes)
 
+When two adjacent products have hardware-specific dispatch, time all four
+combinations of original and candidate products at the same workspace
+budget. Repeat with the larger workspace, which may already select one of
+the candidates. Compare every output element and retime the full decoder
+at the same restored prefix. This exposed an additional 8.82 ms in the
+score product after replacing the value product at 40,960 keys.
+[Score and value dispatch measurements](perf-notes-mla.md#score-and-value-dispatch-at-40960-keys)
+
 ### Trace a batched Metal step
 
 Use `gpu.ProfileMetalBatchStep` for one GPU-resident batch. It advances

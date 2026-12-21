@@ -332,6 +332,9 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 		{32, 32768, 4, true},
 		{33, 32769, 33, true},
 		{9, 65537, 33, true},
+		{31, 40959, 6, false},
+		{31, 40960, 6, false},
+		{31, 40961, 6, false},
 		{31, 49151, 7, false},
 		{31, 49152, 7, false},
 		{31, 49153, 7, false},
@@ -370,13 +373,13 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 				if len(profile.Events) != 1 || profile.Events[0].Label != "mha.rect" || profile.OmittedMPS != 0 {
 					t.Fatalf("short prompt used unexpected dispatches: %+v", profile)
 				}
-			} else if tc.keys >= 49152 && !tc.fastCached {
-				if len(profile.Events) != 2*tc.tiles || profile.OmittedMPS != tc.tiles {
+			} else if tc.keys >= 40960 && !tc.fastCached {
+				if len(profile.Events) != 3*tc.tiles || profile.OmittedMPS != 0 {
 					t.Fatalf("unexpected long score/value dispatches: %+v", profile)
 				}
 				for i := range tc.tiles {
-					if profile.Events[2*i+1].Label != "mha.rect.values.16x32" {
-						t.Fatalf("missing value kernel: %+v", profile.Events)
+					if profile.Events[3*i].Label != "mha.rect.scores.32x32" || profile.Events[3*i+2].Label != "mha.rect.values.16x32" {
+						t.Fatalf("missing score or value kernel: %+v", profile.Events)
 					}
 				}
 			} else if len(profile.Events) != tc.tiles || profile.OmittedMPS != 2*tc.tiles {
@@ -408,7 +411,7 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro compact latent prefill")
 	}
-	for _, shape := range [][3]int{{33, 32769, 32}, {31, 49183, 31}, {9, 65536, 9}, {32, 49152, 7}, {33, 49153, 8}, {31, 49183, 15}, {65, 65536, 23}} {
+	for _, shape := range [][3]int{{33, 32769, 32}, {32, 40959, 32}, {31, 40961, 12}, {31, 49183, 31}, {9, 65536, 9}, {32, 49152, 7}, {33, 49153, 8}, {31, 49183, 15}, {65, 65536, 23}} {
 		rows, keys, capacity := shape[0], shape[1], shape[2]
 		t.Run(fmt.Sprintf("%dx%d/tile%d", rows, keys, capacity), func(t *testing.T) {
 			const heads, rank, rope = 16, 512, 64
@@ -470,7 +473,11 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 					labels = []string{"mha.rect.scores.32x32", "mha.rect.softmax.wide"}
 					mps--
 				}
-				if keys >= 49152 {
+				if keys >= 40960 {
+					if !useWide {
+						labels = []string{"mha.rect.scores.32x32", "mha.rect.softmax"}
+						mps--
+					}
 					labels = append(labels, "mha.rect.values.16x32")
 					mps--
 				}
@@ -747,7 +754,7 @@ func BenchmarkMetalMLAAttention(b *testing.B) {
 		out := profileBuffer(b, make([]float32, rows*heads*rank))
 		lengths := []int{600, 2000, 6700, 16000}
 		if long {
-			lengths = []int{32768, 32769, 49152, 65536, 65537}
+			lengths = []int{32768, 32769, 40959, 40960, 49152, 65536, 65537}
 		} else if rows == 64 {
 			lengths = append(lengths, 16416)
 		}
