@@ -1912,3 +1912,66 @@ the same eight tokens as llama.cpp. Run the trained regression with
 GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
   go test ./cmd/gollama -run '^TestMetalLongDeepSeekPrefill$' -count=1 -v
 ```
+
+## Short F32 appends at the score limit
+
+On Apple M2 Pro, the compact F32 cache uses a 16 MiB buffer for
+float32 scores. Eight queries across 16 heads fit 32,768 keys. Seven
+fit 37,449. One more visible key sends the short append to rectangular
+attention on 2fa4b494. Each of four 128-channel value slices then
+recomputes the 576-feature query/key dot.
+
+Use ordered key blocks when the scores for the short append exceed
+the cap. Preserve the rectangular kernel's floating-point order:
+eight SIMD groups rotate through 32-key blocks for fewer than eight
+queries, and four do so for eight queries. Reserve a running maximum,
+mass and weighted value for each group. On the final block merge those
+partials in ascending group order.
+
+For an operator comparison, fix all F32 cache and query bytes and time
+a complete Metal call through command completion. Discard a warmup,
+take the median of three calls, reverse arm order and repeat. At eight
+queries and 32,769 keys, rectangular attention took 172.25 ms and
+ordered blocks took 7.36 ms. At seven queries and 37,450 keys the times
+were 180.44 and 7.74 ms. Every output bit matched at both shapes.
+Slicing queries to fit the ordinary score and split-value products took
+7.49 and 7.61 ms, and changed 63,510 and 54,789 output values.
+
+A second sweep tested one, two, four and eight heads per value
+threadgroup and key blocks of 2,048, 8,192, 16,384 and 32,768.
+Keep four heads and 8,192 keys. This pair gave the lowest median at the
+seven- and eight-query crossovers. All sixteen variants reproduced the
+reference bits. At two queries and 131,073 keys, two heads and 32,768
+keys took 10.80 ms versus 11.38 ms for the shared choice.
+
+Using Go 1.27.5 and DeepSeek-V2-Lite-Chat Q4_K_M, populate 37,888
+trained tokens in 512-row chunks with `WithFloatLatentMetalGGUFKV()`.
+Restore each layer's F32 bytes through the requested prefix length.
+Time `StepNLastInto` through the final vocabulary row, excluding
+model loading, restoration and subsequent decode. Each cell below is the
+median of four measurements, with report and source-code suffixes and
+reversed parent/candidate process order.
+
+| Cached tokens | New tokens | Parent seconds | Ordered seconds | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 32,760 | 8 | 0.218 | 0.217 | 1.00× |
+| 32,761 | 8 | 4.682 | 0.243 | 19.25× |
+| 37,442 | 7 | 0.218 | 0.216 | 1.01× |
+| 37,443 | 7 | 4.924 | 0.246 | 20.02× |
+| 37,888 | 6 | 0.186 | 0.186 | 1.00× |
+| 37,888 | 7 | 4.988 | 0.248 | 20.12× |
+| 37,888 | 8 | 5.448 | 0.271 | 20.13× |
+
+Across eight prefix depths and 46 append histories, all 230 full-vocabulary
+rows were finite and bit-identical to the parent. The checks include the
+prompt-end logits and four teacher-forced continuation rows per history.
+The query-sliced alternative changed 60 of those vectors. It retained every
+greedy choice, with maximum softmax total variation of 0.05878.
+The timings above apply to an already populated compact F32 cache.
+
+```sh
+go test ./backend/metal -run '^TestMetalFloatOrderedPrefill$' -count=1
+GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalFloatLatentAppend$/prefix32761/rows8$' -benchtime=2x
+```

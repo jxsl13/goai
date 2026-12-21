@@ -821,7 +821,7 @@ kernel void mla_wide_scores(device const float2 *queries [[buffer(0)]],
     mla_score_tile<4, 4, false>(queries, cache, scores, p, scale, nullptr, nullptr, nullptr, group, simd, lane);
 }
 
-// The rectangular reference assigns successive 32-key blocks to four SIMD
+// The rectangular reference assigns successive 32-key blocks to its SIMD
 // groups in rotation. Keep each group's peak, mass and weighted values
 // across key blocks so a long prompt can use bounded recorder scratch.
 struct MLAKeyBlock {
@@ -859,13 +859,14 @@ kernel void mla_ordered_scores(device const float4 *query [[buffer(0)]],
 kernel void mla_ordered_softmax(device float *scores [[buffer(0)]],
     device float *retains [[buffer(1)]], device float2 *stats [[buffer(2)]],
     constant MLAKeyBlock &block [[buffer(3)]], uint row [[threadgroup_position_in_grid]],
-    ushort part [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    ushort simds [[simdgroups_per_threadgroup]], ushort part [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
     uint end = mla_block_end(block, row);
     scores += row * block.keys;
     retains += row * ((block.keys + 31) / 32);
-    float2 previous = block.firstKey ? stats[row * 4 + part] : float2(-INFINITY, 0.f);
+    float2 previous = block.firstKey ? stats[row * simds + part] : float2(-INFINITY, 0.f);
     float peak = previous.x, mass = previous.y;
-    for (uint first = part * 32; first < end; first += 128) {
+    for (uint first = part * 32; first < end; first += 32 * simds) {
         uint key = first + lane;
         float score = key < end ? scores[key] : -INFINITY;
         float nextPeak = max(peak, simd_max(score));
@@ -875,24 +876,25 @@ kernel void mla_ordered_softmax(device float *scores [[buffer(0)]],
         if (lane == 0) retains[first / 32] = retain;
         peak = nextPeak;
     }
-    if (lane == 0) stats[row * 4 + part] = float2(peak, mass);
+    if (lane == 0) stats[row * simds + part] = float2(peak, mass);
 }
 
 kernel void mla_ordered_values(device const float *weights [[buffer(0)]],
     device const uchar *cache [[buffer(1)]], device const float *retains [[buffer(2)]],
     device const float2 *stats [[buffer(3)]], device float4 *output [[buffer(4)]],
     constant MLAKeyBlock &block [[buffer(5)]], device float4 *carry [[buffer(6)]],
-    uint2 group [[threadgroup_position_in_grid]], ushort part [[simdgroup_index_in_threadgroup]],
-    ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float4 *partials [[threadgroup(0)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort simds [[simdgroups_per_threadgroup]],
+    ushort part [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
     // All four heads belong to the same token and have the same causal end.
     uint row = group.y * 4, col = group.x * 32 + lane;
     uint end = mla_block_end(block, row), groups = (block.keys + 31) / 32;
     ulong entry = ulong(block.firstKey) * 144;
     float4 sums[4];
     for (ushort r = 0; r < 4; r++) {
-        sums[r] = block.firstKey ? carry[((row + r) * 4 + part) * 128 + col] : float4(0.f);
+        sums[r] = block.firstKey ? carry[((row + r) * simds + part) * 128 + col] : float4(0.f);
     }
-    for (uint first = part * 32; first < end; first += 128) {
+    for (uint first = part * 32; first < end; first += 32 * simds) {
         float prob[4];
         for (ushort r = 0; r < 4; r++) {
             sums[r] *= retains[(row + r) * groups + first / 32];
@@ -904,32 +906,32 @@ kernel void mla_ordered_values(device const float *weights [[buffer(0)]],
         }
     }
     if (!block.last) {
-        for (ushort r = 0; r < 4; r++) carry[((row + r) * 4 + part) * 128 + col] = sums[r];
+        for (ushort r = 0; r < 4; r++) carry[((row + r) * simds + part) * 128 + col] = sums[r];
         return;
     }
     // On a single key block the reference launches one SIMD group per
-    // 32 keys, up to four. Its one-group path divides directly by mass.
-    uint parts = block.firstKey ? 4 : min(4u, groups);
+    // 32 keys, up to the dispatched group count. A single group
+    // divides directly by mass.
+    uint parts = block.firstKey ? uint(simds) : min(uint(simds), groups);
     if (parts == 1) {
         if (part == 0) {
             for (ushort r = 0; r < 4; r++)
-                output[(row + r) * 128 + col] = sums[r] / stats[(row + r) * 4].y;
+                output[(row + r) * 128 + col] = sums[r] / stats[(row + r) * simds].y;
         }
         return;
     }
-    threadgroup float4 partials[4][4][32];
-    for (ushort r = 0; r < 4; r++) partials[part][r][lane] = sums[r];
+    for (ushort r = 0; r < 4; r++) partials[(part * 4 + r) * 32 + lane] = sums[r];
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (part != 0) return;
     for (ushort r = 0; r < 4; r++) {
         float peak = -INFINITY, mass = 0.f;
         float4 value = 0.f;
-        for (ushort j = 0; j < parts; j++) peak = max(peak, stats[(row + r) * 4 + j].x);
+        for (ushort j = 0; j < parts; j++) peak = max(peak, stats[(row + r) * simds + j].x);
         for (ushort j = 0; j < parts; j++) {
-            float2 state = stats[(row + r) * 4 + j];
+            float2 state = stats[(row + r) * simds + j];
             float weight = exp(state.x - peak);
             mass += weight * state.y;
-            value = fma(weight, partials[j][r][lane], value);
+            value = fma(weight, partials[(j * 4 + r) * 32 + lane], value);
         }
         output[(row + r) * 128 + col] = value / mass;
     }
