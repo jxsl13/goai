@@ -1645,6 +1645,91 @@ report, however, one continuation reached 0.230 total variation and the
 next changed its greedy choice. Testing isolated appends alone missed the
 accumulated effect. The default reduction stays in key order.
 
+### Reconstruction work and storage at 24,576 tokens
+
+For issue #2320, separate the cost of retaining expanded keys and values
+from the cost of reconstructing them for each chunk. On the M2 Pro,
+process 24,575 report IDs in chunks of at most 512, reserving the last
+input token for the logits check. Across 27 layers, compact attention
+does about 283.87 trillion floating-point operations on the logical causal
+pairs. Per-head reconstruction reduces this to 83.49 trillion. Count each
+multiply-add as two operations and exclude padding and softmax. Projecting
+each token once adds 2.78 trillion operations. Rebuilding the whole visible
+prefix for each chunk projects 602,111 rows per layer and adds 68.19 trillion.
+
+Use Go 1.27.5, DeepSeek-V2-Lite-Chat Q4_K_M and a 25,088-token context.
+Warm each process on 96 tokens and four fixed decode steps. Process prompts
+of 512, 6,144 and 24,576 tokens from position zero. The long input repeats
+the 6,144-token report IDs four times. Each timed interval ends after
+retrieving the last vocabulary row of the final prefill chunk. The table
+gives direct decoder wall time. Ranges span two fresh processes per
+implementation. The compact and fully retained runs reversed order on
+repeat. The public full-cache mode and the fastest streamed tile were
+repeated after screening. A single time denotes one run. The allocation column
+is the device's reported allocation after the prompt and four continuation
+steps. Temporary live storage during a command can be higher.
+
+| Implementation | 6,144 tokens, s | 24,576 tokens, s | Metal allocation after continuation, GiB |
+| --- | ---: | ---: | ---: |
+| Compact F16 | 11.06–11.07 | 102.17–102.26 | 12.18 |
+| Public reconstructed F32 | 9.42–9.44 | 68.15–68.20 | 24.26 |
+| Retain all 27 layers | 9.25–9.27 | 66.90–66.95 | 18.72 |
+| Retain first nine layers, compact elsewhere | 10.52 | 89.83 | 14.37 |
+| Rebuild all visible rows | 10.11 | 82.03 | 12.44 |
+| Rebuild in 2,048-row tiles | 10.12 | 82.11 | 12.43 |
+| Rebuild in 2,048-row tiles with F16 operands | 10.15 | 81.24 | 12.53 |
+| Stream projection and attention, 2,048 rows | 10.12 | 77.90 | 12.42 |
+| Stream projection and attention, 512 rows | 9.97–9.98 | 76.23–76.28 | 12.39 |
+| llama.cpp b13435, F16 KV | 8.99 | 58.36 | — |
+
+The retained trial allocates 6.33 GiB for a second F16 representation
+of 24,576 tokens at all 27 layers, plus 216 MiB of projection weights.
+The library keeps the compact cache for decode in this experiment. The
+first-nine-layers arm applies the same representation to those layers
+and uses ordinary compact attention elsewhere.
+
+At the longest chunk, reconstructing all rows uses 432 MiB for widened
+latents and the joined F32 projection. A 2,048-row tile caps those two
+buffers at 36 MiB. Both implementations still materialize up to 240 MiB
+of reconstructed F16 keys and values before attention. This distinction
+matters when estimating the maximum live allocation. The half-operand
+trial reads directly from the compact F16 rows and writes an F16
+projection. The diagnostic keeps the F32 weights used to initialize its
+F16 copy.
+
+The streamed trial consumes each block of expanded K/V before reusing
+its storage. Carry each query/head row's unnormalized F32 value vector,
+peak and softmax mass across blocks and normalize on the final block.
+For 512 queries, the statistics use 64 KiB. At 2,048 reconstructed rows,
+the projection and K/V intermediates together use 56 MiB. At 512 rows
+they use 14 MiB. Both streamed variants reproduced every bit of the 15
+full vocabulary vectors from the fully retained trial. The named buffer
+sizes exclude queries, outputs and the reconstruction weights.
+vLLM also reconstructs bounded spans of compressed context during prefill.
+[vLLM MLA implementation](https://docs.vllm.ai/en/v0.32.0/api/vllm/model_executor/layers/attention/mla_attention/).
+
+The public reconstructed F32 row uses
+`gpu.NewMetalFromGGUF(raw, 25088, gpu.WithFullMetalGGUFKV())` and
+the existing working-set check. The compact and public full-cache arms
+agreed with llama.cpp on all 15 greedy choices across these three prompts
+and four teacher-forced continuation steps per prompt. Each passed both
+distribution gates (cosine ≥ 0.995 and softmax total variation ≤ 0.10)
+on 14/15 rows. The public full-cache arm's maximum variation against
+llama.cpp was 0.23006.
+
+The fully retained trial passed both peer distribution gates on 15/15
+rows and agreed on 14/15 greedy choices. After the 6,144-token report,
+its fourth continuation chose token 21 ahead of token 24 by 0.0423
+logit units. The compact parent and llama.cpp chose token 24, by 0.0252
+and 0.2640 respectively. Retaining only the first nine layers produced
+the same ordering at that position. Rebuilding the F32 projection in
+one matrix or in 2,048-row tiles reproduced all 15 retained vectors
+byte for byte. Using F16 operands changed those vectors.
+
+These trials cover monotonic prefill with one sequence at a time. The
+experimental layouts would also need budget accounting and checks on shared
+pages, prefix restoration and concurrent slots before use in the server.
+
 ### One query tile for 33–63 reconstructed rows
 
 With `gpu.WithFullMetalGGUFKV()`, the M2 Pro rectangular attention
@@ -1967,7 +2052,12 @@ rows were finite and bit-identical to the parent. The checks include the
 prompt-end logits and four teacher-forced continuation rows per history.
 The query-sliced alternative changed 60 of those vectors. It retained every
 greedy choice, with maximum softmax total variation of 0.05878.
-The timings above apply to an already populated compact F32 cache.
+The timings above apply to an already populated compact F32 cache. On
+a fresh 32,776-token prompt with the same cache type, the final eight-row
+chunk fell from 4.698 to 0.292 s. The entire prompt took 382.772 s on the
+parent and 378.496 s with ordered blocks, measured once per build in
+candidate then parent order. The prompt-end and four continuation
+vectors matched the restored-prefix experiment byte for byte.
 
 ```sh
 go test ./backend/metal -run '^TestMetalFloatOrderedPrefill$' -count=1
