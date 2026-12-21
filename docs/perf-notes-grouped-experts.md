@@ -613,3 +613,70 @@ and 832.3 → 831.3 at 512. The 512-token ranges overlapped. All 15
 distinct full-vocabulary rows, comprising the final prompt position and
 four teacher-forced continuation positions per length, matched byte for
 byte. Retain the mapped GGUF representation on this 32 GiB machine.
+
+## Isolating gate/up and down at 127 physical rows
+
+On M2 Pro at `12663cc59`, Qwen3.6-35B-A3B UD-Q4_K_M block 1 took
+10.12–10.13 ms at 127 rows and 5.02–5.04 ms at 128. The first call
+uses indexed Q4_K gate/up and Q5_K down projections. The latter uses
+grouped matrix products. Both benchmarks use the same checkpoint and the
+first 127 rows of the same captured 128-row route fixture. This holds
+assignments fixed while changing the physical width. Capturing a fresh
+127-token decoder run could produce different assignments.
+
+```sh
+GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
+  go test ./backend/metal -run '^$' \
+  -bench '^BenchmarkMetalExpertPrefill$/^Qwen35MoE$/^(127_report_prefix|128_report)$' \
+  -benchtime=16x -count=4
+```
+
+Change the two projections independently on eligible Qwen layers at 96–127
+physical rows. Preserve the route weights and token/slot mapping when
+crossing between indexed and grouped layouts. Run a fresh prompt from
+position zero, then four teacher-forced continuation steps, using identical
+IDs across arms. The table gives median prompt wall time in milliseconds
+across report, Go source and multilingual text. All four arms ran once in
+forward order and once in reverse per prompt. Timings below use the reverse
+pass after every pipeline had run. They cover synchronous `StepNLastInto`
+with resident weights. The 128-row control uses the production grouped path
+in every arm.
+
+| Physical rows | Production | Group both | Group gate/up only | Group down only |
+| ---: | ---: | ---: | ---: | ---: |
+| 96 | 440.0 | 315.6 | 370.3 | 383.6 |
+| 112 | 491.0 | 331.1 | 402.2 | 419.3 |
+| 127 | 536.9 | 344.1 | 428.1 | 452.3 |
+| 128 | 344.1 | 344.2 | 343.9 | 345.1 |
+
+For each row compare all 248,320 logits. Require finite values, cosine
+similarity ≥ 0.995 and softmax total variation ≤ 0.10. Count greedy agreement
+separately. The 45 affected rows cover three widths, three texts and five
+positions. The second sample uses 18 other offsets in the three corpora,
+all at width 127. Removing one duplicate token history leaves 17 distinct
+windows and 85 scored rows. Some windows overlap. The peer uses the same GGUF and
+token IDs with llama.cpp b13435 on Metal and F16 KV.
+
+| Arm | Pass vs production (45) | Pass vs peer (45) | Pass vs production at other offsets (85) | Greedy matches at other offsets (85) |
+| --- | ---: | ---: | ---: | ---: |
+| Production | 45 | 35 | 85 | 85 |
+| Group both | 39 | 34 | 83 | 85 |
+| Group gate/up only | 41 | 35 | 82 | 85 |
+| Group down only | 40 | 34 | 81 | 85 |
+
+All 15 distinct 128-row control vectors matched production byte for byte
+in every arm. Each projection switch independently caused failures below the
+crossover. The existing peer differences also limit what matching one
+runtime's greedy choices can establish.
+
+For indexed alternatives, replay the 127-row fixture prefix on block 1
+with synthetic activations and clear the residual before each call. Exclude
+one warmup and time four synchronized calls per arm in forward and reverse
+order. Averaging the two medians, sorting slots by expert took 11.40 ms
+against 10.23 ms. Sharing activation loads between gate and up took 9.91 ms
+against 10.11 ms. Precomputing per-lane activation sums took 11.06 ms
+against 10.10 ms. Those variants preserved every output bit. Sharing
+weight unpacking across two, four or eight same-expert token rows took
+22.83, 28.20 and 31.08 ms against 10.09 ms. That implementation also
+changed the layer output by up to 5.6e-9 in absolute value. These measurements
+support retaining the existing dispatch at this boundary.
