@@ -149,6 +149,18 @@ func TestDirectPrefillRows(t *testing.T) {
 	}
 }
 
+func TestReconstructedPrefillRows(t *testing.T) {
+	d := Decoder{mlaTileReconstructed: true}
+	for _, fast := range []bool{false, true} {
+		d.SetFastCachedAttention(fast)
+		for _, tc := range []struct{ remaining, want int }{{2048, 2048}, {2049, 1024}, {3071, 1024}, {3072, 2048}, {6144, 2048}} {
+			if got := d.prefillChunkRows(4096, tc.remaining); got != tc.want {
+				t.Errorf("fast=%t remaining=%d: got %d rows, want %d", fast, tc.remaining, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestMLAPromptCacheMatchesColdTiles(t *testing.T) {
 	d := Decoder{mlaStreamPrefill: true, mlaScoreBytes: 8 << 20}
 	for _, tc := range []struct {

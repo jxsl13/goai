@@ -3596,3 +3596,76 @@ export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./backend/metal -run '^TestMetalLatentPrefillTiles$' -count=1
 go test ./nlp/gpu -run '^TestDeepSeekMetalUnalignedCachedPrefill$' -count=1 -v
 ```
+
+## Reconstructed F16 prompt tiles
+
+On `448d50a43`, the reconstructed F16 DeepSeek benchmark issued one
+`StepNLastInto` per 512 tokens. Passing a whole document to `Generate`
+on the same decoder produced one device pass. Two 6,144-token documents
+sharing their first 4,200 tokens had no common *complete* pass, so the
+direct prefix cache repeated the second prefill. The cache could still
+restore an exact duplicate.
+
+Use DeepSeek-V2-Lite-Chat Q4_K_M on a 19-core M2 Pro, Go 1.27.5.
+Screen 512-, 1,024- and 2,048-row physical passes on the same trained
+requests. With a 2,048-row cap, compare taking a one-token tail with
+leaving at least 1,024 rows in the last pass. In a six-prompt sweep of
+guide, code and report inputs from 2,049 to 6,151 tokens, the short-tail
+arm changed score bits on five prompts. The balanced schedule reproduced
+all four original vocabulary rows on every prompt. The decoder applies
+the cap to the reconstructed F16 geometry measured here.
+
+As a separate intervention, extend the existing 32-query F16 attention
+kernel beyond 512 queries. With the original unbounded schedule the
+12,288-token call took 20.08 s normally and 19.93 s with the extended
+kernel. At 2,048-row physical width the times were 20.39 s in both arms
+(one process per arm, context 16,384, four teacher-forced scores).
+The shipped change keeps the existing kernel dispatch.
+
+For hidden-state consumers, compare `StepNHidden` with the normalized
+activations from each physical pass. The parent returned the wrong first
+hidden row on a 2,049-row compact prompt. It also overwrote the first row
+when projecting the final sampling logit on a 64-row compact fast pass.
+Download hidden rows before the next tile uses their scratch and use
+separate normalization scratch for that last projection. A trained
+regression checks every hidden and vocabulary row in both cases and
+across a 3,072-token reconstructed prompt.
+
+With `WithFullF16MetalGGUFKV()` and `WithDeepSeekPrefixCache()` enabled
+in both builds, warm each process with 96 tokens, then time six
+`Generate` requests through four greedy tokens. Use an 8,192-token
+context and fresh processes in parent, candidate, candidate, parent
+order. Seconds below are the medians of two observations per build.
+
+| Direct request | Parent | Bounded tiles |
+|---|---:|---:|
+| Initial 6,144-token document | 8.15 | 8.24 |
+| First fork, 4,200 shared tokens | 8.02 | 3.24 |
+| Exact repeat | 0.100 | 0.099 |
+| Longer fork, 6,350 tokens | 8.65 | 3.74 |
+| Shorter prompt, 4,097 tokens | 5.13 | 2.94 |
+| Unrelated 2,048-token prompt | 2.40 | 2.40 |
+| **Six-request total** | **32.44** | **20.66** |
+
+The six greedy continuations matched across all four processes. Metal
+allocation at the end of the trace fell by 0.96 GiB. This is a warm
+prefix and retained-memory gain. The initial document took 0.09 s longer.
+
+Compare the six prompt-end vocabularies and three teacher-forced
+continuations per prompt outside the timer. All 24 candidate rows were
+byte-identical to the parent, with and without prefix reuse. All 24
+agreed with llama.cpp b13435 on top-1 (minimum cosine 0.99757, maximum
+total variation 0.03790).
+
+For a separate capacity check, request all 6,144 vocabulary rows through
+`StepNInto`. The parent tried to allocate a single Metal buffer of
+629,145,600 F32 elements and returned an invalid-buffer-length error.
+The bounded call completed in 11.00 s including the host download. Hash
+each vocabulary row, then feed four fixed continuation tokens. Every
+one of the 6,148 row digests matched separate 2,048-token parent calls.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestDeepSeekMetal(HiddenRowsAcrossTiles|PrefixForkScores)$' -count=1 -v
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalReconstructedPrefixFork$' -benchtime=2x -count=1
+```
