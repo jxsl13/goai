@@ -14,9 +14,9 @@ import (
 )
 
 // NativeMLAFullKeys reports whether both products in the M2 Pro compact
-// F16 whole-key path use native compute kernels at this key count.
-func (m decodeRecorder) NativeMLAFullKeys(keys int) bool {
-	return keys >= C.MTLMLAFullKeyMin && keys <= C.MTLMLAFullKeyMax && C.mtl_mla_native_products_available() != 0
+// F16 whole-key path use native compute kernels for these query and key counts.
+func (m decodeRecorder) NativeMLAFullKeys(rows, keys int) bool {
+	return keys >= C.MTLMLAShortKeyMin && keys <= C.MTLMLAFullKeyMax && C.mtl_mla_full_key_products(C.int(rows), C.int(keys)) != 0
 }
 
 // StreamMLAPrefill reconstructs one tile of per-head K/V at a time from the

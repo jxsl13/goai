@@ -2917,3 +2917,61 @@ export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalShortCachedAppend$/^prefix40960$/^append(10|16|18)$' -benchtime=3x
 ```
+
+## Short appends below 34,816 keys
+
+On M2 Pro, the compact F16 exact path can also omit alignment rows for
+9–32 queries at 8,193–34,815 visible keys when padding would add at
+least seven rows. Both native pipelines must be available. The cutoff
+targets short appends whose unused rows consume a substantial share of
+the attention call. A 511-query control at 24,577 keys saved under 2%
+with ordinary scratch when switching from padded automatic dispatch to
+live native dispatch.
+
+To separate the cost of the padded rows from the choice of product,
+cross both decisions on the same buffers. Reverse the four arms for
+the second pass. At nine queries and 24,577 keys the full attention
+call took the following median times on the 19-core M2 Pro. The number
+in parentheses counts MPS products recorded by the profiling encoder.
+
+| Score allowance | Automatic, padded | Automatic, live | Native, padded | Native, live |
+|---|---:|---:|---:|---:|
+| Ordinary | 8.86 ms (3) | 3.30 ms (1) | 8.61 ms (0) | 3.17 ms (0) |
+| 64 MiB | 5.83 ms (0) | 3.30 ms (1) | 5.84 ms (0) | 3.17 ms (0) |
+
+Every real output bit matched at each of the 40 query/key/workspace
+combinations. Removing alignment rows accounted for most of the gain.
+Selecting both native products also avoids the uneven mixed-type MPS
+products that caused nonfinite values in earlier trained-model tests.
+
+Fork the same trained DeepSeek-V2-Lite-Chat Q4_K_M state at eight prefix
+depths, vary the suffix source, and compare the prompt-end vocabulary and
+four teacher-forced continuations. All 440 vocabulary vectors across 88
+branches matched the parent bit for bit. This includes aligned controls
+and extra 9- and 17-token appends with ordinary scratch. With a 96 MiB
+score allowance, seventeen new tokens after 32,768 cached tokens took
+356 ms on the parent and 262 ms with the native products.
+
+The server test primes a private cache, requires the exact prefix hit
+count, then times the first streamed text from an eight-token greedy
+completion. The table gives median milliseconds over two processes
+per engine, with process order reversed on the second pass. GoAI
+reserves one input token for sampling. All 210 requests completed with
+identical text across the three engines.
+
+| Cached tokens | New tokens | GoAI parent | Short native path | llama.cpp b13435 |
+|---:|---:|---:|---:|---:|
+| 8,192 | 18 | 202 | 154 | 224 |
+| 16,384 | 18 | 239 | 203 | 316 |
+| 24,576 | 17 | 224 | 225 | 399 |
+| 24,576 | 18 | 307 | 243 | 410 |
+| 24,576 | 33 | 338 | 339 | 389 |
+| 32,768 | 18 | 384 | 300 | 500 |
+
+Reproduce the 8,192-token prefix using the public scheduler benchmark.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalShortCachedAppend$/^prefix8192$/^append(10|16|18)$' -benchtime=3x
+```

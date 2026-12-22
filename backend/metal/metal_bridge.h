@@ -455,8 +455,8 @@ int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
                              void* kCache, void* vCache, int cacheOff, int barrierBefore);
 int mtl_recorder_flashattn(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int seq, int dm, int heads, int dk, int causal, int kvHeads, float scale);
-enum { MTLMLAFullKeyMin = 34816, MTLMLAFullKeyMax = 65536 };
-int mtl_mla_native_products_available(void);
+enum { MTLMLAShortKeyMin = 8193, MTLMLAFullKeyMin = 34816, MTLMLAFullKeyMax = 65536 };
+int mtl_mla_full_key_products(int rows, int keys);
 int mtl_mla_stream_prefill(void *rec, void *q, void *compressed, void *latent, void *wk, void *wv,
                            void *inv, void *cache, void *queries, void *out, int rows, int pos, float divisor, float scale);
 int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void *workspace,

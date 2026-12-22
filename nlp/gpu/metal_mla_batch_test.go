@@ -63,8 +63,8 @@ type mlaNativeProductsProbe struct {
 	available bool
 }
 
-func (p mlaNativeProductsProbe) NativeMLAFullKeys(keys int) bool {
-	return p.available && keys >= 34816 && keys <= 65536
+func (p mlaNativeProductsProbe) NativeMLAFullKeys(rows, keys int) bool {
+	return p.available && (rows == 17 && keys == 8209 || keys >= 34816 && keys <= 65536)
 }
 
 func TestMLAFullKeyPadding(t *testing.T) {
@@ -72,6 +72,8 @@ func TestMLAFullKeyPadding(t *testing.T) {
 		keys, rows, want int
 		available, fast  bool
 	}{
+		{8209, 17, 0, true, false}, {8209, 16, 15, true, false},
+		{8209, 17, 15, false, false}, {8209, 17, 15, true, true},
 		{34815, 9, 1, true, false}, {34816, 9, 0, true, false},
 		{34817, 9, 0, true, false}, {34817, 9, 15, false, false}, {34817, 9, 15, true, true},
 		{65521, 9, 0, true, false}, {65521, 9, 15, false, false}, {65537, 9, 0, false, false},

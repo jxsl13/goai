@@ -611,6 +611,14 @@ Compare complete output and response time in both cases.
     [Apple threadgroup limits](https://developer.apple.com/documentation/metal/mtlcomputepipelinestate/maxtotalthreadsperthreadgroup)
     and [whole-key MLA verification](perf-notes-mla.md#live-queries-in-native-whole-key-attention).
 
+21. When padding protects a fallback kernel, measure padding and kernel
+    selection independently. Cross padded and live operand shapes with
+    automatic and forced-native dispatch. Trace each arm, time the full
+    synchronized operation and check every real output against the padded
+    baseline. Repeat with the ordinary and caller-provided scratch sizes.
+    Verify the selected pair at trained prefix forks and through the server.
+    [Four-way compact attention comparison](perf-notes-mla.md#short-appends-below-34816-keys).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

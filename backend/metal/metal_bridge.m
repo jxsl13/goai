@@ -12852,10 +12852,21 @@ static id<MTLComputePipelineState> mla_wide_value_pipeline(void) {
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
 }
 
-// The exact compact F16 path has room for at least four whole-key query
-// rows through 65,536 keys. Both products must be available to omit MPS padding.
-int mtl_mla_native_products_available(void) {
+static bool mla_short_full_keys(int rows, int keys) {
+    // At most two 16-row groups and at least seven unused alignment rows.
+    return keys >= MTLMLAShortKeyMin && keys < MTLMLAFullKeyMin &&
+           rows > 8 && rows <= 32 && (-keys & 15) >= 7;
+}
+
+static bool mla_native_products_available(void) {
     return gDeviceIsM2Pro && shared_rect_score_pipeline(true, 32, false) && mla_wide_value_pipeline();
+}
+
+// The ordinary score allocation holds at least four whole-key queries
+// through 65,536 keys. Padding is optional only when both products exist.
+int mtl_mla_full_key_products(int rows, int keys) {
+    return (mla_short_full_keys(rows, keys) || (keys >= MTLMLAFullKeyMin && keys <= MTLMLAFullKeyMax)) &&
+           mla_native_products_available();
 }
 
 static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out, id<MTLBuffer> workspace,
@@ -12906,8 +12917,10 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     // rows for the native score and value products to beat skinny MPS GEMMs.
     // A caller-owned tile still favors MPS values at 32,799 keys, while
     // both workspace sizes favor the native products by 34,816.
-    const bool longFullKeys = compactF16 && !blockKeys && sk >= MTLMLAFullKeyMin && sk <= MTLMLAFullKeyMax && tile >= 4;
-    id<MTLComputePipelineState> scorePipeline = wide || longFullKeys ? shared_rect_score_pipeline(true, 32, false) : nil;
+    const bool shortFullKeys = compactF16 && !fastCached && mla_short_full_keys(sq, sk) && mla_native_products_available();
+    const bool fullKeys = shortFullKeys ||
+        (compactF16 && !blockKeys && sk >= MTLMLAFullKeyMin && sk <= MTLMLAFullKeyMax && tile >= 4);
+    id<MTLComputePipelineState> scorePipeline = wide || fullKeys ? shared_rect_score_pipeline(true, 32, false) : nil;
     if (wide && !scorePipeline) {
         wide = false;
         borrowedMoE = false;
@@ -12958,7 +12971,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     const bool unevenValues = compactF16 && !blockKeys && sk > 8192 && sk <= 32768 &&
                               (tile % 16 != 0 || sq % 16 != 0 || sk % 16 != 0);
     id<MTLComputePipelineState> nativeValues = nil;
-    if (longFullKeys || nativeTail || unevenValues) {
+    if (fullKeys || nativeTail || unevenValues) {
         nativeValues = mla_wide_value_pipeline();
     }
     if ((nativeTail || unevenValues) && !nativeValues) return false;
@@ -12972,7 +12985,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
         int visible = prefix + count;
         bool usePipelines = !nativeTail || (NSUInteger)count < tile;
         id<MTLComputePipelineState> tileScores = usePipelines ? scorePipeline : nil;
-        bool useNativeValues = unevenValues ? (count % 16 != 0 || visible % 16 != 0) : usePipelines;
+        bool useNativeValues = !shortFullKeys && unevenValues ? (count % 16 != 0 || visible % 16 != 0) : usePipelines;
         id<MTLComputePipelineState> tileValues = useNativeValues ? nativeValues : nil;
         MPSMatrix *qm = nil;
         if (!tileScores) {
