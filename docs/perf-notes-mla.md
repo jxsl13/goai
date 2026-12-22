@@ -2559,7 +2559,11 @@ the complete output bytes on repeat.
 
 All 50 rows from ten forks passed the parent distribution and greedy
 checks. Above the cutoff, both control suffixes reproduced all ten parent
-vocabulary rows byte for byte.
+vocabulary rows byte for byte. For an independent check, run the b13435
+compact F16 reference described above on the same tokens. Its temporary
+checkpoint matched the previously verified conversion byte for byte.
+The parent passed 48/50 distribution checks and the candidate passed 49/50.
+Both matched all 50 independent greedy choices.
 
 The disk-cache test restored 2,048 tokens in a 3,072-token request and
 reproduced the fresh vocabulary row byte for byte. The new policy missed
