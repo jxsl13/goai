@@ -10,6 +10,7 @@ import (
 
 type rowCheck struct {
 	f      io.ReaderAt
+	first  int // absolute position represented by the first row in f
 	vocab  int
 	buf    []byte
 	policy policy
@@ -21,7 +22,7 @@ func verify[T ~float32 | ~float64](c *rowCheck, pos int, got []T) error {
 		return fmt.Errorf("position %d: got vocabulary %d, want %d", pos, len(got), c.vocab)
 	}
 	c.buf = slices.Grow(c.buf[:0], len(got)*4)[:len(got)*4]
-	if _, err := c.f.ReadAt(c.buf, int64(pos)*int64(len(c.buf))); err != nil {
+	if _, err := c.f.ReadAt(c.buf, int64(pos-c.first)*int64(len(c.buf))); err != nil {
 		return fmt.Errorf("reference position %d: %w", pos, err)
 	}
 	result := row{Position: pos}

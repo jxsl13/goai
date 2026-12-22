@@ -23,6 +23,46 @@ Record the exact model hash, token arrays, llama.cpp build, backend, attention a
 
 The optional final positive integer limits the reference microbatch. For example, append `1` to `off gpu 1` to compare single-token device work with incremental decoding while still saving every row. The manifest records the effective microbatch. The [trained-checkpoint matrix](../../../docs/inference-correctness.md) includes a Gemma window control that uses it.
 
+## Check a long prefill and its continuations
+
+Append the number of held input tokens after the reference microbatch
+argument to save a compact reference. Each input array contains the
+prompt followed by exactly that many teacher-forced IDs. The worker runs
+prefill, saves its last vocabulary row, then decodes and saves one row
+for each held token. Zero held tokens saves just the prompt-end row.
+An optional final `f16` or `f32` selects K/V precision (default `f32`).
+Use a fresh output directory and keep the generated `reference.json`.
+It records the input IDs, continuation count, vocabulary, context, KV
+precision, Flash Attention setting and microbatch.
+
+The following example uses the fixed Qwen3.6-35B-A3B histories from the
+M2 Pro [route comparison](../../../docs/perf-notes-grouped-experts.md#where-qwen-prefill-width-changes-the-answer).
+Run from the repository root with the worker, library and model paths
+set as above.
+
+```sh
+ids=internal/benchcompare/ggufparity/testdata/m2-20261222/qwen35moe-minutes.json
+mkdir -p /tmp/goai-qwen-continuation
+/tmp/goai-llama-reference "$libdir" "$model" "$ids" /tmp/goai-qwen-continuation on gpu 1 512 3 f16
+go run ./internal/benchcompare/ggufparity -backend metal -mode continuation \
+  -model "$model" -inputs "$ids" -reference /tmp/goai-qwen-continuation \
+  -qwen35-prefill-rows 1024 -report /tmp/goai-qwen-width1024.json
+```
+
+The measured 1,024-row build fails the numerical thresholds on this
+fixture. The verifier still writes the report and exits unsuccessfully.
+Repeat at width 512 to inspect the difference. The 4,523-token case
+uses four rows of 248,320 F32 elements (3,973,120 bytes). Keeping a row
+for every prompt and continuation position would require 4,495,585,280
+bytes. Row positions in reports remain absolute and zero-based.
+
+Compact metadata selects the continuation trace in the default `all`
+mode as well. Full-row modes require a full-row reference. On Metal the
+trace calls `StepNLastInto` followed by `StepInto`; the optional width
+flag selects the public Qwen3.5-family Metal constructor. CPU traces
+use `Generate` with a teacher sampler. A dense CPU model at full capacity
+uses `DecodeStep` and records that boundary in the report.
+
 ## Compare goai
 
 From the repository root:
