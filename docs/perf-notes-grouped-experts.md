@@ -859,3 +859,66 @@ row distribution matter when pricing a packed layout.
 GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MoEShortFirstToken$' -benchtime=3x
 ```
+
+## Dense Q8 projections during MoE prefill
+
+A Qwen3.6-35B-A3B UD-Q4_K_M prompt executes dense Q8_0 projections in
+every layer. The checkpoint has Q4_K expert gate/up weights and mostly
+Q5_K expert down weights. Changing the expert kernels alone failed to
+explain a large numerical discrepancy. On the fourth vocabulary row of a
+112-token report, the parent and llama.cpp differed by 0.932 softmax total
+variation. Recompute the same history on CPU with the original GGUF scales
+and signed bytes, FP64 matrix products, and FP64 recurrent state.
+
+The CPU reference selected ID 4331. GoAI at `e479e2be8` selected
+13139 and differed from that reference by 0.99881 total variation.
+Keeping the dense Q8 products in FP32, with the original expert schedule,
+restored ID 4331 and reduced variation to 0.000132. Replaying a second
+expert schedule with the same FP32 projections also selected 4331. This
+factorial comparison distinguishes the precision of the activations
+entering the experts from the arithmetic used within the experts.
+
+On M2 Pro the fused kernel decodes a tile of 32 input channels by 64
+output channels into 8 KiB of threadgroup memory. Up to 32 token rows
+reuse each weight tile. It uses the existing quantized projection matrix
+fragments with contiguous token rows, FP32 inputs, FP32 accumulation and
+FP32 output. Eligible products have 65–2,048 rows, at least 512 input
+and output channels and at least 1,048,576 weights. Input width is a
+multiple of 32 and output width a multiple of 64. A partial final row
+tile writes only live rows.
+
+Replay the trained Qwen weights with deterministic FP32 inputs. For each
+shape, collect four synchronized calls after two warmups in each of four
+blocks, parent, trial, trial, parent. The numbers below average the two
+within-block medians per arm. Times are milliseconds for the 2,048-input,
+8,192-output Q8_0 projection without retained weight expansions.
+
+| Physical rows | Parent | Fused FP32 |
+| ---: | ---: | ---: |
+| 65 | 3.545 | 1.319 |
+| 95 | 3.651 | 1.676 |
+| 127 | 3.025 | 1.594 |
+| 511 | 5.177 | 3.744 |
+| 1,024 | 8.418 | 7.178 |
+| 2,048 | 16.158 | 14.186 |
+
+The screen covered five actual matrix shapes. Divide absolute dot-product
+error by the larger of one and the absolute FP64 result. Across the
+screen the largest sampled error was 0.00105 on the parent and
+0.00000344 on fused FP32. An independent one-hot test checks every output,
+the end-of-buffer guard and the dispatch boundaries. It includes finite
+activations above the FP16 maximum and below the smallest FP16 subnormal.
+
+The indexed-expert experiments also held the dot product fixed while
+varying output channels per SIMD group, gate/up placement and threadgroup
+size. The best of 24 layouts on a 127-row trained-routing fixture took
+8.51 ms versus 8.77 ms. Eighteen traversal orders and a separate sweep
+of pipeline thread limits produced no comparable gain. The production
+Q8 change applies to the dense projection. [Apple Metal compute guidance](https://developer.apple.com/videos/play/tech-talks/10580/)
+
+Reproduce the operator checks and resident projection benchmark on M2 Pro.
+
+```sh
+go test ./backend/metal -run '^TestQ8PrefillF32$' -count=1
+go test ./backend/metal -run '^$' -bench '^BenchmarkMetalQ8Prefill$' -benchtime=8x -count=4
+```
