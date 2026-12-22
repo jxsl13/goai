@@ -541,6 +541,11 @@ func TestStreamedMLAPrefillFitsFixedCapacity(t *testing.T) {
 	if wide.TokenBudget != 2048 || wide.Capacity != 1 || wide.MaxContext != 8192 {
 		t.Fatalf("wide prefill plan: %+v", wide)
 	}
+	mixed := &gpu.Calibration{Prompt: []gpu.PromptTiming{{Rows: 32, Active: 1, Mixed: time.Millisecond}}}
+	check(cfg, mixed, 2048)
+	short := cfg
+	short.totalContext = 1024
+	check(short, nil, 512)
 	measured := &gpu.Calibration{Prompt: []gpu.PromptTiming{{Rows: 512, Prefill: time.Second}}}
 	check(cfg, measured, 512)
 	explicit := cfg

@@ -2591,3 +2591,77 @@ go test ./nlp/gpu -run '^TestCompleteMLAPromptSampling$'
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalPhysicalPrefill$/rows2048/prompt204[789]$' -benchtime=1x -count=2
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalCachedSampling$' -benchtime=2x
 ```
+
+## Projection reuse and automatic batch width
+
+On the 19-core M2 Pro, the default compact F16 DeepSeek attention path
+reads the same 576-feature cache for both matrix products. One experiment
+widened the cache to F32 once per operator call. Others rounded the query,
+the probabilities, or both to F16. A separate experiment transposed the
+keys, packed the first 512 value channels, or transposed the values.
+Charge the packing kernels and wait for the output in each timing.
+At 512 queries and 6,144 keys the existing operator took 23.5 ms.
+Widening the operands took 24.5 ms. Transposing keys and compacting
+values together took 24.0 ms.
+
+A fused trial staged the 512 latent features once in threadgroup memory,
+read the 64 rotary channels separately and reused the same staged features
+for the value product. The fastest of the six runnable configurations took
+113 ms at that shape. Two 512-thread configurations exceeded their
+compiled pipeline's thread limit. Their timings measured the fallback
+and were excluded. The supported variants passed a scalar FP64 comparison
+on causal rows and kept the output guard. Timing establishes the cost of
+these implementations. Attributing it to register spills needs hardware
+counters. [FlashAttention-2 work partitioning](https://arxiv.org/abs/2307.08691)
+and [Apple's Metal occupancy guidance](https://developer.apple.com/documentation/xcode/finding-your-metal-apps-gpu-occupancy).
+
+In fast cached attention, a different cost grows with the prefix. Each
+new 512-row pass reconstructs per-head keys and values for earlier tiles.
+On DeepSeek-V2-Lite-Chat Q4_K_M, retain the first 6,144 projected keys
+and values of every layer in a single-slot diagnostic. This requires
+1,620 MiB for 27 layers in addition to the compact cache. Compare
+three paths in forward and reverse order. A GPU validation run compared
+the original compact bytes at every reused tile. All requests below used a 12,800-token context,
+had zero prompt-cache hits, and returned eight greedy outputs. Times are median seconds to first text and the two-process range.
+
+| Prompt tokens | Existing streamed path | Allocate and recompute | Reuse completed projections |
+|---:|---:|---:|---:|
+| 512 | 0.660 (0.660–0.660) | 0.660 (0.659–0.661) | 0.655 (0.653–0.658) |
+| 2,048 | 2.831 (2.830–2.831) | 2.827 (2.826–2.828) | 2.833 (2.823–2.843) |
+| 6,144 | 10.153 (10.153–10.153) | 10.295 (10.280–10.310) | 9.215 (9.198–9.232) |
+| 12,288 | 26.527 (26.526–26.529) | 26.981 (26.980–26.982) | 23.242 (23.238–23.246) |
+
+At 12,288 input tokens and a 512-row limit, retaining the first 2,048
+projections took 25.25 s for 540 MiB. Retaining all 12,288 took 22.18 s
+for 3,240 MiB. The existing 2,048-row path reached first text in 20.29 s
+without retaining per-layer projections. Adding the 6,144-key projection
+store to that wider path took 19.48 s.
+
+The serving planner uses the existing 2,048-row path on M2 Pro when
+fast cached attention is enabled for a compatible compact F16 model,
+one slot uses paged KV, and no separate draft is reserved. It applies
+the fallback only when the caller leaves the row budget automatic and
+the planner has no standalone prefill timing. It checks the wider scratch
+against the already selected context and KV pool. A smaller memory budget
+keeps the previous width. The startup plan prints the reason when it
+selects 2,048 rows. The same compact cache serves subsequent decode.
+
+
+For the planner comparison, use Go 1.27.5, the same checkpoint and the same
+12,800-token context, 96-token warmup, one slot and eight greedy outputs.
+Both GoAI builds used fast cached attention with calibration off. Omit
+both GoAI row-limit flags. The parent selected 512 rows and the candidate
+selected 2,048. Set the llama.cpp b13435 batch and microbatch to 2,048.
+Run peer, parent and candidate, then reverse the order. The two ranges
+are from fresh processes. All eight-token text digests matched at every
+prompt size. The 12,288-token case repeats the 6,144-token report IDs twice.
+
+| Prompt tokens | Parent, s | Automatic width, s | llama.cpp, s |
+|---:|---:|---:|---:|
+| 64 | 0.186 (0.185–0.188) | 0.188 (0.187–0.188) | 0.171 (0.171–0.172) |
+| 512 | 0.650 (0.649–0.650) | 0.649 (0.648–0.649) | 0.613 (0.613–0.613) |
+| 2,047 | 2.823 (2.819–2.827) | 2.826 (2.823–2.829) | 2.403 (2.401–2.405) |
+| 2,048 | 2.812 (2.807–2.817) | 2.358 (2.354–2.363) | 2.389 (2.389–2.389) |
+| 2,049 | 2.777 (2.772–2.783) | 2.299 (2.299–2.299) | 2.404 (2.404–2.405) |
+| 6,144 | 10.161 (10.152–10.170) | 8.203 (8.199–8.208) | 8.391 (8.390–8.392) |
+| 12,288 | 26.526 (26.512–26.540) | 20.343 (20.257–20.430) | 20.569 (20.568–20.571) |

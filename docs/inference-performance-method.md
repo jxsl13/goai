@@ -566,6 +566,16 @@ Compare complete output and response time in both cases.
     comparing latency. A median over successful calls hides intermittent
     generation failures. [DeepSeek 6,144-token replay](perf-notes-grouped-experts.md#deepseek-v2-lite-q8-down-projection)
 
+17. To price repeated projections, compare three paths with the same
+    weights, prompt and physical batch width. Run the existing path, then
+    allocate storage for projected tiles and recompute each tile into it,
+    then reuse tiles with identical source bytes. Include allocation on
+    first use and time the request through its first streamed text. Compare
+    the saved time and bytes with the best existing batch width that fits
+    the same KV capacity. Independently validate the bytes on every trial
+    cache hit before using this comparison to choose a serving policy.
+    [DeepSeek projection reuse and batch sizing](perf-notes-mla.md#projection-reuse-and-automatic-batch-width)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
