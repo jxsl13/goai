@@ -538,7 +538,10 @@ Compare complete output and response time in both cases.
     tile into several passes. Compare both schedules wherever they use the
     same number of passes as a control. Check greedy and full-score callers
     separately because the latter must return exactly the last vocabulary
-    row. [Complete-tile sampling on M2 Pro](perf-notes-mla.md#sampling-the-final-row-of-a-complete-mla-tile)
+    row. Record logical and physical batch limits alongside prompt length and
+    cached depth, as in the
+    [llama.cpp benchmark output](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/llama-bench/README.md#json).
+    [Complete-tile sampling on M2 Pro](perf-notes-mla.md#sampling-the-final-row-of-a-complete-mla-tile)
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
