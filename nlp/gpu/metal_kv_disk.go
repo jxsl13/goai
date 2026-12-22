@@ -91,13 +91,20 @@ type metalKVDiskWrite struct {
 
 // A fused matrix can include individually narrow projections. Mixed batches
 // can also reach the FP32 tile width across several short sequences.
-func hasBlockQ8Projection(raw *gguf.RawFileHandle) bool {
+func q8PrefillNamespace(raw *gguf.RawFileHandle) string {
+	version := ""
 	for name, t := range raw.Tensors {
-		if t.GGType == uint32(gguf.Q8_0) && len(t.Shape) == 2 && strings.HasPrefix(name, "blk.") {
-			return true
+		if t.GGType != uint32(gguf.Q8_0) || len(t.Shape) != 2 || !strings.HasPrefix(name, "blk.") {
+			continue
 		}
+		// A group of projections with this input width can be fused into
+		// the 2,048-output shape that uses the original reduction again.
+		if t.Shape[1] == 10944 && t.Shape[0] <= 2048 {
+			return "FP32 Q8_0 prefill v2"
+		}
+		version = "FP32 Q8_0 prefill v1"
 	}
-	return false
+	return version
 }
 
 // metalKVNamespace identifies the KV a model computes for a token prefix:
@@ -122,10 +129,10 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, config metalBatchConf
 			digest.Write(word[:])
 		}
 	}
-	if hasBlockQ8Projection(raw) {
+	if version := q8PrefillNamespace(raw); version != "" {
 		dev, _ := metalFactory()
 		if q8, ok := dev.(interface{ SupportsF32Q8Prefill() bool }); ok && q8.SupportsF32Q8Prefill() {
-			digest.Write([]byte("FP32 Q8_0 prefill v1"))
+			digest.Write([]byte(version))
 		}
 	}
 	if d.fastCachedAttention {

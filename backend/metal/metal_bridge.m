@@ -9767,6 +9767,9 @@ int mtl_q8_prefill_f32_available(void) {
 // Stage each Q8_0 weight tile once for up to 32 input rows. The activations,
 // dequantized weights and output stay in FP32.
 static bool encode_q8_prefill_f32(void *rec, void *x, void *w, size_t offset, void *out, int rows, int k, int n) {
+    // DeepSeek-V2-Lite's first FFN down projection needs the original
+    // path for finite logits on warmed, multi-chunk prompt requests.
+    if (k == 10944 && n == 2048) return false;
     if (rows <= 64 || rows > 2048 || k < 512 || n < 512 || k % 32 || n % 64 ||
         (size_t)k*n < (1u << 20) || rows > INT_MAX / MAX(k,n) || x == out) return false;
     id<MTLComputePipelineState> pipe = q8_prefill_f32_pipeline();

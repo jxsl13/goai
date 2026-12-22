@@ -116,25 +116,38 @@ func TestMetalRaggedDeepSeekPrefill(t *testing.T) {
 // 512-row chunk that fits fewer than 32 queries in the 16 MiB score buffer.
 func TestMetalLongDeepSeekPrefill(t *testing.T) {
 	model, complete := deepSeekPrefillProbe(t, 25088)
+	complete(deepSeekReport(t, model, 512)[:96], 8)
+	for _, n := range []int{64, 512, 2048, 6144} {
+		complete(deepSeekReport(t, model, n), 8)
+	}
+	complete(slices.Repeat(deepSeekReport(t, model, 6144), 4), 8)
+}
+
+func deepSeekReport(t *testing.T, model serve.Config, n int) []int {
+	t.Helper()
 	const paragraph = "A regional library network exchanges books, magazines, and teaching kits. " +
 		"Analysts record circulation, delivery time, travel distance, and the number " +
 		"of library visits. They compare two routes and report their observations " +
 		"each week. Branches keep a copy of the transfer log so staff can check " +
 		"delivery dates and plan their collections. "
-	prompt := func(n int) []int {
-		text := fmt.Sprintf("Report %d, route 1, branch 0. ", n) + strings.Repeat(paragraph, 1+n/32)
-		ids := model.Tokenizer.Encode(text)
-		if model.BOS != nil {
-			ids = append([]int{*model.BOS}, ids...)
-		}
-		if len(ids) < n {
-			t.Fatalf("report tokenized to %d IDs, want at least %d", len(ids), n)
-		}
-		return ids[:n]
+	text := fmt.Sprintf("Report %d, route 1, branch 0. ", n) + strings.Repeat(paragraph, 1+n/32)
+	ids := model.Tokenizer.Encode(text)
+	if model.BOS != nil {
+		ids = append([]int{*model.BOS}, ids...)
 	}
-	complete(prompt(512)[:96], 8)
+	if len(ids) < n {
+		t.Fatalf("report tokenized to %d IDs, want at least %d", len(ids), n)
+	}
+	return ids[:n]
+}
+
+// Reuse one process and grow prefixes of the same 6,144-token report.
+// The order exercises the Q8 FFN down projection after shorter requests.
+func TestMetalDeepSeekQ8Prefill(t *testing.T) {
+	model, complete := deepSeekPrefillProbe(t, 8192)
+	complete(deepSeekReport(t, model, 512)[:96], 8)
+	ids := deepSeekReport(t, model, 6144)
 	for _, n := range []int{64, 512, 2048, 6144} {
-		complete(prompt(n), 8)
+		complete(ids[:n], 8)
 	}
-	complete(slices.Repeat(prompt(6144), 4), 8)
 }

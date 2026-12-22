@@ -558,6 +558,14 @@ Compare complete output and response time in both cases.
     exact repeats. [Qwen expert grouping after FP32 projections](perf-notes-grouped-experts.md#smaller-expert-groups-with-fp32-q8-inputs).
     [Dense Q8 projection measurements](perf-notes-grouped-experts.md#dense-q8-projections-during-moe-prefill)
 
+16. Count failed requests in every serving cell, including the first
+    process. Preserve the entire warmup and request order when a later
+    prompt fails. Replay that sequence on the previous revision, then
+    switch each suspect projection independently in the same executable.
+    Record the denominator, returned token counts and hashes before
+    comparing latency. A median over successful calls hides intermittent
+    generation failures. [DeepSeek 6,144-token replay](perf-notes-grouped-experts.md#deepseek-v2-lite-q8-down-projection)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

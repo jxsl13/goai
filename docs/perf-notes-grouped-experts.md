@@ -1071,3 +1071,42 @@ and total variation 0.000865 against FP64, compared with 0.97732 and
 0.000753 for the parent. On the 20-token prefix plus 128-token extension,
 step two moved from 0.99224 to 0.98099 cosine. On the 96-token prefix
 plus 65-token extension, the first row improved from 0.97782 to 0.99594.
+
+### DeepSeek-V2-Lite Q8 down projection
+
+A warmed DeepSeek-V2-Lite-Chat Q4_K_M server on M2 Pro returned sampler
+token −1 on a 6,144-token report. The Qwen grouping condition is inactive
+on this model. Use one slot, an 8,192-token context, 512-token batch and
+microbatch, F16 KV, disabled prompt reuse, and eight greedy outputs. Warm
+on the first 96 IDs of the 512-token report. Then request 64, 512, 2,048
+and 6,144 IDs from the same 6,144-token report. The ordering matters to
+reproduction. On the revision before the FP32 Q8 change, three fresh
+processes completed all four requests. On the FP32 Q8 parent, two of
+three processes failed the last request. With grouped Qwen enabled, both
+DeepSeek control processes failed the last request.
+
+Cross two dispatch decisions in one diagnostic executable. The first
+switch restores the previous dense Q8 projection. The checkpoint has
+one dense Q8 block weight, the first feed-forward down projection with
+10,944 inputs and 2,048 outputs. The second switch extends the native
+MLA value product for uneven tiles down to 513 visible keys. Reverse the
+order for the second sweep and start a fresh process for every cell.
+
+| Q8 projection | MLA value policy | Completed 6,144-token requests | Time to first text |
+|---|---|---:|---|
+| FP32 tile | Existing | 0/2 | Sampler error |
+| Previous | Existing | 2/2 | 10.894–10.901 s |
+| FP32 tile | Extended native values | 0/2 | Sampler error |
+| Previous | Extended native values | 2/2 | 10.894–10.902 s |
+
+All four successful runs produced the same eight-token text as llama.cpp
+b13435. The peer took 9.106–9.108 s. The shipped fallback restores the
+previous Q8 projection for this matrix shape. The experiment isolates a
+dispatch that avoids the observed failure. Its first nonfinite intermediate
+remains unknown. Disk KV uses a new namespace for checkpoints whose Q8
+block weights can form the affected projection.
+
+```sh
+GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
+  go test ./cmd/gollama -run '^TestMetalDeepSeekQ8Prefill$' -count=1 -v
+```
