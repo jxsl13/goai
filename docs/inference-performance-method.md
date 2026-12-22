@@ -736,6 +736,23 @@ Compare complete output and response time in both cases.
     the follower before verifying that the leader can still continue.
     [Concurrent MTP prefill](perf-notes-qwen35-speculation.md#concurrent-mtp-prefill).
 
+33. For a scheduling change, measure when the first client receives
+    content, the median first-content time across clients, and when the
+    last stream finishes. Use separate readers so a slow stream cannot
+    hide an earlier response from another client. Compare gaps between
+    content chunks during longer generations and include a short request
+    arriving during a long prefill. Record its latency from its own arrival.
+    Chunked prefill work has shown that the time between tokens can move
+    independently of prompt latency. [Sarathi-Serve](https://www.usenix.org/conference/osdi24/presentation/agrawal).
+
+    Compare scores from the actual schedules in separate diagnostic runs.
+    Key each target verification row and each draft proposal by the prompt,
+    absolute position and input token. A rejected proposal and its
+    replacement can occupy the same position. Compare distributions only
+    through matching histories, and check the target against an independent
+    forward with the same GGUF and teacher tokens.
+    [MTP first-content measurements](perf-notes-qwen35-speculation.md#time-to-first-content-under-concurrent-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

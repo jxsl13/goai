@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -245,8 +246,18 @@ func BenchmarkBatchedQwen35MTPFork(b *testing.B) {
 // BenchmarkConcurrentQwen35MTPPrefill measures four live prompts with
 // a common prefix. Change the first token each wave to exclude idle-slot hits.
 func BenchmarkConcurrentQwen35MTPPrefill(b *testing.B) {
+	benchmarkConcurrentQwen35MTPPrefill(b, 512)
+}
+
+// BenchmarkConcurrentQwen35MTPFirstToken gives each of the four clients
+// a multi-group suffix so prompt rotation affects first-token delivery.
+func BenchmarkConcurrentQwen35MTPFirstToken(b *testing.B) {
+	benchmarkConcurrentQwen35MTPPrefill(b, 1280)
+}
+
+func benchmarkConcurrentQwen35MTPPrefill(b *testing.B, suffix int) {
 	raw, tokens := openQwen35MetalBenchmark(b)
-	const slots, common, suffix = 4, 3072, 512
+	const slots, common = 4, 3072
 	if len(tokens) < common+slots*suffix {
 		b.Fatal("insufficient input tokens")
 	}
@@ -269,7 +280,9 @@ func BenchmarkConcurrentQwen35MTPPrefill(b *testing.B) {
 				prompts[i] = append(slices.Clone(tokens[:common]), tokens[begin:begin+suffix]...)
 			}
 			var cached, proposals, wave int
+			var firstClient, medianClient time.Duration
 			for b.Loop() {
+				started := time.Now()
 				var streams [slots]*BatchStream
 				for i, prompt := range prompts {
 					prompt[0] = 1 + wave%127
@@ -278,17 +291,33 @@ func BenchmarkConcurrentQwen35MTPPrefill(b *testing.B) {
 						b.Fatal(err)
 					}
 				}
-				// Drain all four streams in turn so none fills its output queue.
-				for range 8 {
-					for _, stream := range streams {
-						if _, err := stream.Next(b.Context()); err != nil {
-							b.Fatal(err)
+				// Record arrival independently for each stream. Reading them in
+				// order can hide the first response behind a slower client.
+				var first [slots]time.Duration
+				var counts [slots]int
+				var errs [slots]error
+				var readers sync.WaitGroup
+				for i, stream := range streams {
+					readers.Go(func() {
+						for {
+							if _, err := stream.Next(b.Context()); err != nil {
+								errs[i] = err
+								return
+							}
+							if counts[i] == 0 {
+								first[i] = time.Since(started)
+							}
+							counts[i]++
 						}
-					}
+					})
 				}
-				for _, stream := range streams {
-					if _, err := stream.Next(b.Context()); err != io.EOF {
-						b.Fatalf("expected end of stream, got %v", err)
+				readers.Wait()
+				slices.Sort(first[:])
+				firstClient += first[0]
+				medianClient += (first[1] + first[2]) / 2
+				for i, stream := range streams {
+					if counts[i] != 8 || errs[i] != io.EOF {
+						b.Fatalf("stream %d ended after %d tokens: %v", i, counts[i], errs[i])
 					}
 					n := stream.SpeculationStats().Proposed
 					if n == 0 {
@@ -299,6 +328,8 @@ func BenchmarkConcurrentQwen35MTPPrefill(b *testing.B) {
 				}
 				wave++
 			}
+			b.ReportMetric(firstClient.Seconds()*1e3/float64(b.N), "first-client-ms/op")
+			b.ReportMetric(medianClient.Seconds()*1e3/float64(b.N), "median-client-ms/op")
 			b.ReportMetric(float64(proposals)/float64(b.N), "proposals/op")
 			b.ReportMetric(float64(cached)/float64(b.N), "cached-tokens/op")
 		})
