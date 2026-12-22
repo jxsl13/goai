@@ -898,6 +898,17 @@ Compare complete output and response time in both cases.
     alongside time when eliminating intermediate tensors.
     [DeepSeek CPU expert-row packing](perf-notes-cpu.md#deepseek-cpu-expert-row-packing).
 
+46. Test repeated output constraints independently of prompt reuse.
+    Keep the schema bytes and tokenizer fixed, disable the prompt KV
+    cache, and give every request its own sampler. Count compilations
+    and mask builds on the first request, on a repeat, and on concurrent
+    requests for a new schema. Compare emitted token IDs per session.
+    Time full-vocabulary mask preparation separately from HTTP completion
+    under greedy and seeded sampling. Alternate fresh and reused keys in
+    one live server if between-process timings vary. Greedy verification can accept a
+    legal token without materializing its mask.
+    [Repeated JSON Schema requests](perf-notes-serving.md#repeated-json-schema-requests).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
