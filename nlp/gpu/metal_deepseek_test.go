@@ -133,6 +133,8 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer decoder.Release()
+					t.Run("PromptReuse", func(t *testing.T) { checkDeepSeekPromptReuse(t, raw, decoder, tc.options) })
+
 					if decoder.maxLen != 16 || !decoder.residentMoE || decoder.blocks[0].moeBank == nil ||
 						decoder.mappedEmbed.Shape == nil || decoder.table != nil {
 						t.Fatal("expected context limit, a resident expert bank, and a mapped embedding")
@@ -826,6 +828,77 @@ func benchmarkDeepSeekMetalFullPrefill(b *testing.B, fast bool) {
 	}
 }
 
+// Compare a real shared-prefix hit with an independent cache-disabled
+// forward after consuming the same continuation token.
+func TestDeepSeekMetalPrefixForkScores(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	d, err := NewMetalFromGGUF(raw, 8192, WithDeepSeekPrefixCache())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	first := prompts[6144]
+	second := append(slices.Clone(first[:4200]), first[723:2667]...)
+	out := make([]float32, d.v)
+	if err := d.StepNLastInto(first, 0, out); err != nil {
+		t.Fatal(err)
+	}
+	if rows := d.mlaPrefix.match(d, second); rows != 4096 {
+		t.Fatalf("eligible prefix %d, want 4096", rows)
+	}
+	if err := d.StepNLastInto(second, 0, out); err != nil {
+		t.Fatal(err)
+	}
+	next, err := d.Step(17, len(second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]float32, d.v)
+	if err := d.runPrefill(second, 0, true, false, want); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(out, want) {
+		t.Fatal("fork and cold prompt vocabularies differ")
+	}
+	if err := d.StepInto(17, len(second), want); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(next, want) {
+		t.Fatal("fork and cold continuation vocabularies differ")
+	}
+}
+
+// BenchmarkDeepSeekMetalPrefixFork alternates documents with 4,200 common
+// input tokens and measures four generated tokens per call.
+func BenchmarkDeepSeekMetalPrefixFork(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	first := prompts[6144]
+	second := append(slices.Clone(first[:4200]), first[723:723+len(first)-4200]...)
+	for _, reuse := range []bool{false, true} {
+		b.Run(fmt.Sprintf("reuse=%t", reuse), func(b *testing.B) {
+			var opts []MetalGGUFOption
+			if reuse {
+				opts = append(opts, WithDeepSeekPrefixCache())
+			}
+			d, err := NewMetalFromGGUF(raw, 8192, opts...)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			next, other := first, second
+			if _, err := d.Generate(other, 4, nlp.Greedy()); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				if _, err := d.Generate(next, 4, nlp.Greedy()); err != nil {
+					b.Fatal(err)
+				}
+				next, other = other, next
+			}
+		})
+	}
+}
+
 // BenchmarkDeepSeekMetalDirectFastPrefill submits the full prompt through the
 // public single-sequence API and includes the final vocabulary download.
 func BenchmarkDeepSeekMetalDirectFastPrefill(b *testing.B) {
@@ -1061,5 +1134,89 @@ func BenchmarkDeepSeekMetalLongPrefill(b *testing.B) {
 				})
 			}
 		})
+	}
+}
+
+func checkDeepSeekPromptReuse(t *testing.T, raw *gguf.RawFileHandle, cold *Decoder, options []MetalGGUFOption) {
+	t.Helper()
+	cached, err := NewMetalFromGGUF(raw, 16, append(slices.Clone(options), WithDeepSeekPrefixCache())...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cached.Release()
+	prompt := []int{3, 5, 7, 9, 2, 12}
+	want, err := cold.StepNLast(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := slices.Clone(prompt)
+	got, err := cached.StepNLast(input, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("cold prefill logits differ")
+	}
+	got[0]++
+	input[0]++
+	check := func(hit int) {
+		t.Helper()
+		got := make([]float32, cached.v)
+		n, err := cached.prefillMLAPrefix(prompt, got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != hit || !slices.Equal(got, want) {
+			t.Fatalf("reused %d rows, want %d; logits equal %t", n, hit, slices.Equal(got, want))
+		}
+	}
+	check(len(prompt))
+	wantIDs, err := cold.Generate(prompt, 3, nlp.Greedy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs, err := cached.Generate(prompt, 3, nlp.Greedy())
+	if err != nil || !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("cached generation %v, want %v: %v", gotIDs, wantIDs, err)
+	}
+	check(len(prompt))
+	if err := cached.StepNLastInto([]int{-1}, 0, got); err == nil {
+		t.Fatal("invalid input accepted")
+	}
+	check(len(prompt))
+	if _, err := cached.Step(11, 2); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if _, err := cached.StepN([]int{6, 4}, 1); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	cached.SetFastCachedAttention(true)
+	defer cold.SetFastCachedAttention(cold.fastCachedAttention)
+	cold.SetFastCachedAttention(true)
+	want, err = cold.StepNLast(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	check(len(prompt))
+	if metal.RecorderProfilingAvailable() {
+		if _, _, err := cached.ProfileMetalStepN(prompt, 0, 2048); err != nil {
+			t.Fatal(err)
+		}
+		check(0)
+	}
+	out := make([]float32, cached.v)
+	if err := cached.StepNLastInto(prompt, 0, out); err != nil || !slices.Equal(out, want) {
+		t.Fatalf("last-row restore: %v", err)
+	}
+	want, err = cold.Step(8, len(prompt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = cached.Step(8, len(prompt))
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("continuation after restore: %v", err)
 	}
 }

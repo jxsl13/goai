@@ -427,7 +427,14 @@ func (d *Decoder) ProfileMetalStepN(tokens []int, pos, maxEvents int) ([]float32
 	if maxEvents < 1 || maxEvents > 2048 {
 		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalStepN maxEvents=%d outside [1,2048]", maxEvents)
 	}
-	return d.profileMetal(maxEvents, true, func() ([]float32, error) { return d.StepNLast(tokens, pos) })
+	return d.profileMetal(maxEvents, true, func() ([]float32, error) {
+		// Record the model pass even if the caller enabled prompt reuse.
+		out := make([]float32, d.v)
+		if err := d.runPrefill(tokens, pos, true, false, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	})
 }
 
 func (d *Decoder) profileMetal(maxEvents int, single bool, run func() ([]float32, error)) ([]float32, backend.RecorderProfile, error) {

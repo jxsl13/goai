@@ -148,3 +148,36 @@ func TestDirectPrefillRows(t *testing.T) {
 		t.Errorf("ordinary decoder selected %d rows", got)
 	}
 }
+
+func TestMLAPromptCacheMatchesColdTiles(t *testing.T) {
+	d := Decoder{mlaStreamPrefill: true, mlaScoreBytes: 8 << 20}
+	for _, tc := range []struct {
+		name                               string
+		before, after, common, valid, want int
+	}{
+		{"repeat", 6144, 6144, 6144, 6144, 6144},
+		{"off-grid fork", 6144, 6350, 4200, 6144, 4096},
+		{"shorter final needs scores", 6144, 4096, 4096, 6144, 2048},
+		{"ragged predecessor", 4097, 6144, 4097, 4097, 2048},
+		{"complete previous final", 2048, 4096, 2048, 2048, 2048},
+		{"different first tile", 6144, 2049, 2049, 6144, 0},
+		{"rewritten second tile", 6144, 6144, 6144, 3000, 2048},
+		{"rewritten first tile", 6144, 6144, 6144, 17, 0},
+		{"unrelated", 6144, 6144, 0, 6144, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := mlaPromptCache{tokens: make([]int, tc.before), valid: tc.valid, scoreBytes: d.mlaScoreBytes}
+			next := make([]int, tc.after)
+			if tc.common < min(tc.before, tc.after) {
+				next[tc.common] = 1
+			}
+			if got := p.match(&d, next); got != tc.want {
+				t.Fatalf("matched %d rows, want %d", got, tc.want)
+			}
+			p.scoreBytes = 0
+			if got := p.match(&d, next); got != 0 {
+				t.Fatalf("matched %d rows after workspace change", got)
+			}
+		})
+	}
+}
