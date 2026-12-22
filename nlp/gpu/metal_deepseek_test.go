@@ -635,6 +635,94 @@ func BenchmarkDeepSeekMetalDirectFastAppend(b *testing.B) {
 	}
 }
 
+// Exercise a ragged continuation that produced nonfinite scores in an
+// unpartitioned pass. Check every row and the resident greedy verifier.
+func TestDeepSeekMetalFullPrefillRows(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	const pos, count = 4096, 4094
+	d, err := NewMetalFromGGUF(raw, pos+count+4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	d.SetFastCachedAttention(true)
+	ids := slices.Repeat(prompts[6144], 2)
+	if err := d.StepNLastInto(ids[:pos], 0, make([]float32, d.v)); err != nil {
+		t.Fatal(err)
+	}
+	tokens := ids[pos : pos+count]
+	guarded := make([]float32, count*d.v+2)
+	guarded[0], guarded[len(guarded)-1] = -12345, 6789
+	all := guarded[1 : len(guarded)-1]
+	for i := range all {
+		all[i] = float32(math.NaN())
+	}
+	if err := d.StepNInto(tokens, pos, all); err != nil {
+		t.Fatal(err)
+	}
+	if guarded[0] != -12345 || guarded[len(guarded)-1] != 6789 {
+		t.Fatal("overwrote output guard")
+	}
+	want := make([]int32, count)
+	for row := range count {
+		scores := all[row*d.v : (row+1)*d.v]
+		best := 0
+		for i, v := range scores {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("row %d contains a nonfinite logit", row)
+			}
+			if v > scores[best] {
+				best = i
+			}
+		}
+		want[row] = int32(best)
+	}
+	last := make([]float32, d.v)
+	if err := d.StepNLastInto(tokens, pos, last); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(last, all[(count-1)*d.v:]) {
+		t.Fatal("final vocabulary differs between scoring APIs")
+	}
+	indices := make([]int32, count)
+	if ok, err := d.stepGreedyWindow(tokens, pos, indices); !ok || err != nil {
+		t.Fatalf("resident verification used=%t: %v", ok, err)
+	}
+	if !slices.Equal(indices, want) {
+		t.Fatal("resident greedy rows differ from full scores")
+	}
+	if d.fullLogits.n > mlaDirectPrefillRows*d.v || d.fullScratch.rows > mlaDirectPrefillRows {
+		t.Fatal("scoring retained more than one wide tile of scratch")
+	}
+}
+
+// BenchmarkDeepSeekMetalFullPrefill times a complete vocabulary per prompt
+// token, including the host download into reusable caller storage.
+func BenchmarkDeepSeekMetalFullPrefill(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	for _, n := range []int{4096, 6144} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			d, err := NewMetalFromGGUF(raw, n+1)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			d.SetFastCachedAttention(true)
+			ids := prompts[6144][:n]
+			out := make([]float32, n*d.v)
+			if err := d.StepNLastInto(ids[:96], 0, out[:d.v]); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				if err := d.StepNInto(ids, 0, out); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(n)*float64(b.N)/b.Elapsed().Seconds(), "tokens/s")
+		})
+	}
+}
+
 // BenchmarkDeepSeekMetalDirectFastPrefill submits the full prompt through the
 // public single-sequence API and includes the final vocabulary download.
 func BenchmarkDeepSeekMetalDirectFastPrefill(b *testing.B) {

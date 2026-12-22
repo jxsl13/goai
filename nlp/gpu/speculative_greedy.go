@@ -44,6 +44,27 @@ func (d *Decoder) stepGreedyWindow(tokens []int, pos int, indices []int32) (bool
 	if d.hasUncheckpointedRecurrentState() {
 		return false, nil
 	}
+	rows := d.prefillChunkRows(pos, len(tokens))
+	if rows < len(tokens) {
+		if len(indices) != len(tokens) {
+			return false, nil
+		}
+		if _, ok := d.logits.b.(deviceArgmaxRows); !ok {
+			return false, nil
+		}
+		if err := d.validatePrefill(tokens, pos); err != nil {
+			return true, err
+		}
+		for rows < len(tokens) {
+			used, err := stepGreedyRows(tokens[:rows], pos, indices[:rows], d.v, d.logits.b, d.logitsRows, &d.fullLogits, d.stepNInto)
+			if err != nil || !used {
+				return used, err
+			}
+			pos += rows
+			tokens, indices = tokens[rows:], indices[rows:]
+			rows = d.prefillChunkRows(pos, len(tokens))
+		}
+	}
 	return stepGreedyRows(tokens, pos, indices, d.v, d.logits.b, d.logitsRows, &d.fullLogits, d.stepNInto)
 }
 

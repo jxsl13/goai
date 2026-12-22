@@ -120,3 +120,22 @@ func TestDirectLongMLATile(t *testing.T) {
 		t.Fatal("no later block can use this schedule")
 	}
 }
+
+func TestDirectPrefillRows(t *testing.T) {
+	d := Decoder{fastCachedAttention: true, mlaStreamPrefill: true, maxLen: 70000, d: 2048, blocks: make([]block, mlaDirectCompactBlocks+1)}
+	d.blocks[1].moeBank = new(residualScratchQWeight)
+	for _, tc := range []struct{ pos, remaining, want int }{
+		{0, 1025, 1025}, {0, 2047, 2047}, {0, 2049, 2048}, {2048, 1023, 1023},
+		{2048, 1025, 1024}, {2048, 2047, 2047}, {4096, 4094, 2048},
+		{6144, 2046, 1024}, {7168, 1022, 512}, {7680, 510, 510},
+		{32768, 2047, 1024}, {64512, 2048, 1024}, {65536, 2048, 2048},
+	} {
+		if got := d.prefillChunkRows(tc.pos, tc.remaining); got != tc.want {
+			t.Errorf("position %d, remaining %d: got %d, want %d", tc.pos, tc.remaining, got, tc.want)
+		}
+	}
+	d.SetFastCachedAttention(false)
+	if got := d.prefillChunkRows(4096, 4094); got != 4094 {
+		t.Fatalf("exact mode selected %d rows", got)
+	}
+}
