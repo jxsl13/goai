@@ -92,7 +92,7 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 	// and typical prefill scratch before considering extra score storage.
 	if device, ok := dev.(interface{ SupportsWideMLAPrefill() bool }); ok && device.SupportsWideMLAPrefill() &&
 		memory.wideMLAPrefill && storage == kvF16 {
-		d.mlaStreamPrefill = d.qkNope == 128 && d.vHead == 128
+		d.mlaStreamPrefill = memory.SupportsStreamedMLA
 		if known && d.ops.newZeroBuffer != nil {
 			memory.Batchable = true
 			capacity := MetalMemoryCapacity{Context: model.Config.Ctx, PoolBytes: layout.reserved}
@@ -320,6 +320,7 @@ func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSee
 	c := model.Config
 	m := newMemoryProfile(raw, len(model.Blocks))
 	m.wideMLAPrefill = compact && c.Heads == 16 && c.KVLoraRank == 512 && c.QKRope == 64
+	m.SupportsStreamedMLA = m.wideMLAPrefill && storage == kvF16 && c.QKNope == 128 && c.VHead == 128
 	m.TrainedContext = c.Ctx
 	if c.Dim < 1 || c.Heads < 1 || c.KVLoraRank < 1 || c.QKNope < 1 || c.QKRope < 1 || c.VHead < 1 {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid DeepSeek-V2 memory geometry")

@@ -521,3 +521,56 @@ func TestMakePlanKeepsOneGiBMargin(t *testing.T) {
 		t.Fatal("plan ignored the Metal working set")
 	}
 }
+
+func TestStreamedMLAPrefillFitsFixedCapacity(t *testing.T) {
+	model := plannerFixture(t)
+	model.TrainedContext = 16384
+	model.ScratchPerRow = 256 << 10
+	model.SupportsStreamedMLA = true
+	host := planningHost(32)
+	cfg := settings{parallel: 1, totalContext: 8192, batchSize: 512, fastCachedAttention: true}
+	check := func(cfg settings, cal *gpu.Calibration, want int) Plan {
+		t.Helper()
+		p, err := MakePlan(host, model, cal, cfg)
+		if err != nil || p.PrefillChunk != want {
+			t.Fatalf("want %d rows: %+v, %v", want, p, err)
+		}
+		return p
+	}
+	wide := check(cfg, nil, 2048)
+	if wide.TokenBudget != 2048 || wide.Capacity != 1 || wide.MaxContext != 8192 {
+		t.Fatalf("wide prefill plan: %+v", wide)
+	}
+	measured := &gpu.Calibration{Prompt: []gpu.PromptTiming{{Rows: 512, Prefill: time.Second}}}
+	check(cfg, measured, 512)
+	explicit := cfg
+	explicit.userSet = map[string]bool{"batch-size": true}
+	check(explicit, nil, 512)
+	explicit.microBatch = 128
+	check(explicit, nil, 128)
+	exact := cfg
+	exact.fastCachedAttention = false
+	check(exact, nil, 512)
+	other := cfg
+	other.parallel = 2
+	check(other, nil, 512)
+	host.GPUName = "Apple M1"
+	check(cfg, nil, 512)
+	host.GPUName = "Apple M2 Pro"
+	model.SupportsStreamedMLA = false
+	check(cfg, nil, 512)
+	model.SupportsStreamedMLA = true
+	minimum, err := model.MinimumMetalBudget(gpu.MetalMemoryRequest{
+		Slots: 1, Context: wide.MaxContext, Paged: true, PoolBytes: wide.PoolBytes, ScratchRows: 2048,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.HostAvailable = gib + minimum - 1
+	narrow := check(cfg, nil, 512)
+	host.HostAvailable++
+	fitted := check(cfg, nil, 2048)
+	if narrow.PoolBytes != wide.PoolBytes || fitted.PoolBytes != wide.PoolBytes || narrow.MaxContext != wide.MaxContext {
+		t.Fatalf("changed KV capacity: narrow %+v, wide %+v", narrow, fitted)
+	}
+}

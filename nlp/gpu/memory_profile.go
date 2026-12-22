@@ -43,6 +43,9 @@ type ModelMemory struct {
 	// SupportsPagedQ8KV reports whether the shared paged pool can store Q8
 	// pages, see [WithMetalKVQ8].
 	SupportsPagedQ8KV bool
+	// SupportsStreamedMLA reports whether the compact F16 layout supports
+	// reconstructing per-head keys and values during large Metal prefills.
+	SupportsStreamedMLA bool
 	// Draft describes the optional embedded next-token predictor.
 	Draft *DraftMemory
 
