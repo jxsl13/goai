@@ -1250,3 +1250,64 @@ At 512 rows the greedy IDs agreed and the distribution gate still found
 cosine misses. Across eleven small checkpoints, the new compact
 three-row traces passed all 99 distribution and greedy checks. The
 existing 785-position full-row matrix reproduced its archived results.
+
+## Go heap retained during Metal prefill
+
+On `55c76bc91`, the Qwen3.6-35B-A3B UD-Q4_K_M Metal decoder stored a
+pointer to the token embedding field of the parsed CPU model. That field
+was enough to keep all 40 CPU layers reachable after upload. The
+in-use heap profile included the router matrices, paired DeltaNet gate
+projections and per-expert descriptors. Store the GGUF tensor descriptor
+by value in the GPU decoder. Its shape and data slices still refer to the
+same backing storage. The existing GGUF handle must stay open for the
+decoder's lifetime.
+
+Map the checkpoint, collect garbage and record the live Go heap. Repeat
+with a constructed decoder still reachable, after an uncached prefill,
+and after closing it. Use one slot, 8,192 context tokens and F16 KV. On a
+19-core M2 Pro, the mapped baseline was 28.85 MiB. The post-load heap was
+132.92 MiB on the parent and 29.04 MiB with the independent descriptor.
+This released **103.88 MiB per live decoder**. The Go heap measurements
+exclude the mapped checkpoint and the Metal weight buffers.
+[Go heap profiling](https://go.dev/doc/gc-guide#Heap_profiling)
+
+Measure prompt latency separately from the garbage collections. Warm
+with 96 tokens, then submit the 512-, 2,048- and 6,144-token report
+requests with eight greedy outputs. Sample the live heap and Metal
+allocation after all requests. Each cell below is the mean of two fresh
+processes, with each build also measured in reverse order. Time is
+through the first token of the 6,144-token request.
+
+| Build | Prefill limit | Live Go heap (MiB) | Metal allocated (MiB) | First token (s) |
+|---|---:|---:|---:|---:|
+| Parent | 64 | 133.46 | 20,849.59 | 25.03 |
+| Independent descriptor | 64 | 29.59 | 20,849.59 | 25.05 |
+| Parent | 512 | 137.00 | 20,969.09 | 10.33 |
+| Independent descriptor | 512 | 33.14 | 20,969.09 | 10.32 |
+
+At a fixed width, Metal allocation and latency were essentially unchanged.
+In a separate 384-row candidate run, the Go heap was 32.14 MiB, Metal
+allocation was 20,935.34 MiB, and first token took 10.91 s. The sum of
+these two counters was 15.6 MiB below the 64-row parent. That comparison
+also changes the computation width. On nine fixed histories, one of
+45 greedy IDs changed between 64 and 384 rows and maximum softmax total
+variation was 0.730. The two counters cover different allocations and
+do not establish the peak memory needed for a safe plan.
+[Metal resource allocation](https://developer.apple.com/documentation/metal/mtldevice/currentallocatedsize)
+
+At unchanged widths of 64 and 512, compare all five vocabulary rows on
+each of the nine histories. All 90 rows matched the parent byte for byte.
+Five additional score rows per model also matched on trained GPT-OSS,
+Nemotron-H, Qwen3.5, Gemma 3, LFM2, LFM3, Spark and TinyLlama.
+GPT-OSS's incremental live Go heap fell from 27.13 MiB to 0.17 MiB.
+TinyLlama already held a separate embedding descriptor. The independent
+eleven-model reference corpus passed at 785 positions with 774 matching
+greedy IDs.
+
+The benchmark below excludes garbage collection from construction time.
+Its retained-heap metric measures the change from an already mapped GGUF.
+
+```sh
+GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MetalLoad$' -benchtime=1x -count=2
+```

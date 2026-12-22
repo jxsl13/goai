@@ -95,7 +95,6 @@ func NewQuantQwen35VulkanFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*D
 	if err != nil {
 		return nil, err
 	}
-	d.mappedEmbed = &model.TokEmb
 	d.qwen35.prefillRows = 512
 	return d, nil
 }

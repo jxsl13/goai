@@ -134,7 +134,7 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 					}
 					defer decoder.Release()
 					if decoder.maxLen != 16 || !decoder.residentMoE || decoder.blocks[0].moeBank == nil ||
-						decoder.mappedEmbed == nil || decoder.table != nil {
+						decoder.mappedEmbed.Shape == nil || decoder.table != nil {
 						t.Fatal("expected context limit, a resident expert bank, and a mapped embedding")
 					}
 					if decoder.mlaCompact != tc.compact || decoder.kvStorage != tc.storage {

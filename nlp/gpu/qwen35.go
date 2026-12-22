@@ -307,7 +307,6 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 
 	d.metalKVLayout = layout
 	d.ops.mapQWeight = nil
-	d.mappedEmbed = &model.TokEmb
 	d.qwen35.prefillRows = cfg.prefillRows
 	if cfg.prefixSlots > 0 {
 		d.qwen35.prefix = &qwen35PrefixCache{capacity: cfg.prefixSlots}
@@ -498,6 +497,8 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 		d.Release()
 		return nil, err
 	}
+	// Copy the mapped tensor descriptor so uploaded CPU layers can be collected.
+	d.mappedEmbed = m.TokEmb
 	return d, nil
 }
 

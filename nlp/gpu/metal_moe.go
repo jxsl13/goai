@@ -219,7 +219,7 @@ func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, e
 		return nil, err
 	}
 	if embedding, ok := m.MappedEmbedding(); ok {
-		d.mappedEmbed = &embedding
+		d.mappedEmbed = embedding
 	}
 	return d, nil
 }

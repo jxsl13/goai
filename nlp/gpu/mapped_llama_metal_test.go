@@ -78,7 +78,7 @@ func TestMappedQuantLlamaMetal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mapped.Release()
-	if mapped.Ctx() != 64 || mapped.kvStorage != kvF16 || mapped.table != nil || mapped.mappedEmbed == nil {
+	if mapped.Ctx() != 64 || mapped.kvStorage != kvF16 || mapped.table != nil || mapped.mappedEmbed.Shape == nil {
 		t.Fatal("expected a bounded binary16 cache and a compact embedding")
 	}
 	_, _, before := metal.WeightCacheStats()
@@ -483,7 +483,7 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer serial.Release()
-			if serial.dk != headDim || serial.mappedEmbed == nil {
+			if serial.dk != headDim || serial.mappedEmbed.Shape == nil {
 				t.Fatalf("Metal head dimension %d or missing compact embedding", serial.dk)
 			}
 			const rows = 33

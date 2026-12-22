@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -129,6 +130,31 @@ func openQwen35MetalBenchmark(b testing.TB) (*gguf.RawFileHandle, []int) {
 	}
 	tokens := tokenizer.Encode("Review this Go GPU decoder for correctness and performance. Explain the most important findings.\n\n" + string(source))
 	return raw, tokens
+}
+
+// BenchmarkQwen35MetalLoad measures construction with the GGUF already
+// mapped. Sample the live Go heap with the decoder reachable after a GC.
+func BenchmarkQwen35MetalLoad(b *testing.B) {
+	raw, _ := openQwen35MetalBenchmark(b)
+	var retained float64
+	for b.Loop() {
+		b.StopTimer()
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		b.StartTimer()
+		d, err := NewBatchedQuantMetalFromGGUF(raw, 1, 8192, WithMetalKVPoolTokens(8192))
+		b.StopTimer()
+		if err != nil {
+			b.Fatal(err)
+		}
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+		retained += float64(after.HeapAlloc) - float64(before.HeapAlloc)
+		d.Close()
+		b.StartTimer()
+	}
+	b.ReportMetric(retained/(1<<20)/float64(b.N), "retained-Go-MiB/op")
 }
 
 // BenchmarkQwen35SharedPrefix alternates two documents with the same
