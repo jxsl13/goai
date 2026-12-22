@@ -9772,6 +9772,7 @@ static bool encode_q8_prefill_f32(void *rec, void *x, void *w, size_t offset, vo
     id<MTLComputePipelineState> pipe = q8_prefill_f32_pipeline();
     if (!pipe) return false;
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.q8_0.prefill_f32");
+    if (!enc) return false;
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)w offset:offset atIndex:1];

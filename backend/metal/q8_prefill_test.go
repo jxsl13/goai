@@ -45,9 +45,9 @@ func TestQ8PrefillF32(t *testing.T) {
 	for _, rows := range []int{64, 65, 95, 96, 127, 511, 2048, 2049} {
 		t.Run(fmt.Sprint(rows), func(t *testing.T) {
 			input := make([]float32, rows*k)
-			const amplitude = float32(1 + 1.0/4096)
+			amplitudes := [...]float32{1 + 1.0/4096, 65536.25, 1.0 / (1 << 26)}
 			for row := range rows {
-				input[row*k+(row*37+31)%k] = amplitude
+				input[row*k+(row*37+31)%k] = amplitudes[row%len(amplitudes)]
 			}
 			x := profileBuffer(t, input)
 			const guard = float32(-1234567)
@@ -97,7 +97,7 @@ func TestQ8PrefillF32(t *testing.T) {
 					if b%2 != 0 {
 						scale = -scale
 					}
-					expected := amplitude * (scale * float32(int8(data[b*34+2+channel%32])))
+					expected := input[row*k+channel] * (scale * float32(int8(data[b*34+2+channel%32])))
 					if v := got[row*n+col]; v != expected {
 						t.Fatalf("row %d col %d = %g, want %g", row, col, v, expected)
 					}
