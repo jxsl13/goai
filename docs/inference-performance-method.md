@@ -652,6 +652,15 @@ Compare complete output and response time in both cases.
     [Batched floating-point computations](https://docs.pytorch.org/docs/2.16/notes/numerical_accuracy.html#batched-computations-or-slice-computations)
     and [long direct appends](perf-notes-mla.md#long-direct-appends-on-m2-pro).
 
+25. When testing full-vocabulary prefill, validate every prompt row.
+    Poison the host destination and guard its boundaries. Compare the
+    all-row call, the last-row call and an explicit sequence of physical
+    batches on the same tokens. Score known continuation tokens after
+    each run to expose differences in the retained cache. Separately time
+    batching the vocabulary projection alone. Use a reference that marks
+    every live prompt row for output and reports the time through the
+    host download. [Direct all-row scoring](perf-notes-mla.md#all-row-prefill-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

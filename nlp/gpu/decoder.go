@@ -774,9 +774,9 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 // multi-token appends to a binary16 KV cache on Apple M2. It can change
 // logits and generated text. On M2 Pro, the compact DeepSeek-V2-Lite decoder
 // can reconstruct per-head K/V in tiles at 2,048–32,768 visible keys and
-// use key-blocked latent attention above that range. Fresh direct generation
-// and last-row prefill process the first 32,768 prompt tokens in batches
-// of at most 2,048 rows. On eligible resident models, complete 1,024- or
+// use key-blocked latent attention above that range. Direct generation and
+// full-row scoring can split fresh and cached prompts into batches of up to
+// 2,048 rows. On eligible resident models, complete 1,024- or
 // 2,048-row tiles can extend streamed attention in later blocks through
 // 65,536 keys. The batched decoder uses [WithMetalFastCachedAttentionRows].
 // Set the mode before starting a sequence. Recompute the prefix at position
@@ -997,6 +997,25 @@ func (d *Decoder) recordLogits(r recorder, logits buffer, rows int) error {
 		e = firstErr(e, r.AddBias(logits, d.outBias.b, logits, rows, d.v))
 	}
 	return e
+}
+
+// recordPrefillLogits normalizes residuals and projects their logits. The compact fast path
+// uses its one-row projection for the sampling row, just as StepNLast does.
+func (d *Decoder) recordPrefillLogits(r recorder, logits buffer, rows int) error {
+	if err := firstErr(d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows),
+		d.recordLogits(r, logits, rows)); err != nil {
+		return err
+	}
+	if !d.fastCachedAttention || !d.mlaStreamPrefill || rows <= d.logitsRows {
+		return nil
+	}
+	// The multirow destination is the overflow buffer. The resident
+	// vocabulary row remains available for the same matvec as sampling.
+	return firstErr(recordBarrier(r),
+		r.Blit(d.dx.b, (rows-1)*d.d, d.dx.b, 0, d.d), recordBarrier(r),
+		d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, 1),
+		d.recordLogits(r, d.logits.b, 1), recordBarrier(r),
+		r.Blit(d.logits.b, 0, logits, (rows-1)*d.v, d.v))
 }
 
 // recordFFNSublayer records the FFN norm + the FFN with its residual-add epilogue. Sequential
@@ -1313,6 +1332,33 @@ func (d *Decoder) canStreamLongDirectMLA() bool {
 func (d *Decoder) directLongMLATile(pos, rows int) bool {
 	return (rows == 1024 || rows == 2048) && pos+rows > mlaStreamMaxKeys &&
 		pos+rows <= mlaLongMaxKeys && d.canStreamLongDirectMLA()
+}
+
+// prefillChunkRows returns the next physical row count, including the
+// recurrent state's chunk boundaries and the compact MLA streaming limits.
+func (d *Decoder) prefillChunkRows(pos, remaining int) int {
+	if s := d.qwen35; s != nil && s.prefillRows > 0 && remaining > s.prefillRows {
+		return s.prefillChunkRows(remaining)
+	}
+	if !d.fastCachedAttention || !d.mlaStreamPrefill {
+		return remaining
+	}
+	keys := pos + remaining
+	limit, minRows := mlaStreamMaxKeys, metalBatchTile
+	if keys > mlaStreamMaxKeys && d.canStreamLongDirectMLA() {
+		limit, minRows = mlaLongMaxKeys, 1024
+	}
+	room := min(remaining, limit-pos)
+	if room < minRows {
+		return remaining
+	}
+	rows := mlaBatchTile(room)
+	if limit == mlaStreamMaxKeys {
+		if pos+rows < mlaStreamMinKeys || (isWideMLATile(remaining) && keys <= limit) {
+			return remaining
+		}
+	}
+	return rows
 }
 
 func isWideMLATile(rows int) bool {
@@ -4452,13 +4498,10 @@ func (d *Decoder) StepNInto(tokens []int, pos int, out []float32) error {
 	return d.stepNInto(tokens, pos, false, out)
 }
 
-// StepNLast is StepN but projects and downloads ONLY the final prompt row's logits (the LM head runs
-// over 1 row instead of k, and the host download shrinks from k·vocab to vocab). The transformer populates
-// the KV cache for all k positions. The returned [vocab] row is bit-identical to the
-// last row of StepN. Use it for prefill whose only consumer is the post-prompt token (generation) or
-// which discards logits entirely (speculative/prompt-lookup KV-seeding) — the [k-1] earlier rows' LM
-// head + PCIe download are pure waste there (a 512-token prompt over a 128k vocab downloads 256 MB just
-// to discard all but the last row). StepN (full-k) is kept for verify callers that need every row.
+// StepNLast fills the KV cache for every prompt position and returns a single
+// vocabulary row for the final position. Backend kernels can differ in rounding
+// between single-row and matrix projections. Use StepNLast for generation and
+// StepN when all rows are needed for verification or scoring.
 func (d *Decoder) StepNLast(tokens []int, pos int) ([]float32, error) {
 	return d.stepN(tokens, pos, true)
 }
@@ -4575,46 +4618,27 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 	if d.eager != nil {
 		return d.eager.Step(tokens, pos, lastOnly, cacheOnly, out)
 	}
-	// Direct generation can submit a whole prompt. Keep streamed attention
-	// eligible and bound its activation buffers while populating the cache.
-	if d.fastCachedAttention && d.mlaStreamPrefill && lastOnly {
-		limit, minRows := 0, mlaDirectPrefillRows
-		if pos == 0 {
-			limit = mlaStreamMaxKeys
-		}
-		if pos+len(tokens) > mlaStreamMaxKeys && d.canStreamLongDirectMLA() {
-			limit, minRows = mlaLongMaxKeys, 1024
-		}
+	// Greedy verification with nil out consumes its resident scores one tile
+	// at a time in stepGreedyWindow. A raw nil-output call owns one matrix.
+	if lastOnly || out != nil {
 		for {
-			rows := mlaBatchTile(min(len(tokens), limit-pos))
-			if rows < minRows || rows >= len(tokens) {
+			rows := d.prefillChunkRows(pos, len(tokens))
+			if rows == len(tokens) {
 				break
 			}
-			if err := d.runPrefillChunk(tokens[:rows], pos, true, true, prefillResult{}); err != nil {
+			var scores []float32
+			if !lastOnly {
+				count := rows * d.v
+				scores, out = out[:count], out[count:]
+			}
+			if err := d.runPrefillChunk(tokens[:rows], pos, lastOnly, cacheOnly || lastOnly, prefillResult{logits: scores}); err != nil {
 				return err
 			}
 			tokens = tokens[rows:]
 			pos += rows
 		}
 	}
-	k := len(tokens)
-	if s := d.qwen35; s != nil && s.prefillRows > 0 && k > s.prefillRows {
-		for start := 0; start < k; {
-			end := start + s.prefillChunkRows(k-start)
-			chunkCacheOnly := cacheOnly || (lastOnly && end < k)
-			chunkOut := out
-			if chunkCacheOnly {
-				chunkOut = nil
-			} else if !lastOnly && out != nil {
-				chunkOut = out[start*d.v : end*d.v]
-			}
-			if err := d.runPrefillChunk(tokens[start:end], pos+start, lastOnly, chunkCacheOnly, prefillResult{logits: chunkOut}); err != nil {
-				return err
-			}
-			start = end
-		}
-		return nil
-	}
+
 	return d.runPrefillChunk(tokens, pos, lastOnly, cacheOnly, prefillResult{logits: out})
 }
 
@@ -4766,7 +4790,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		}
 		defer denseAngles.Release()
 	}
-	longMLA := lastOnly && capture == nil && d.directLongMLATile(pos, k)
+	longMLA := capture == nil && (lastOnly || result.hidden == nil) && d.directLongMLATile(pos, k)
 	for index, b := range d.blocks {
 		if d.qwen35 != nil {
 			if lastOnly && capture == nil && index == len(d.blocks)-1 {
@@ -4957,15 +4981,9 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		}
 		return d.xn.b.DownloadF32(result.hidden)
 	}
-	if e := firstErr(
-		d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows),
-		d.recordLogits(r, logits, rows),
-		r.Finish(),
-	); e != nil {
-		r.Free()
-		return e
+	if err := finishCachePrefill(r, d.recordPrefillLogits(r, logits, rows)); err != nil {
+		return err
 	}
-	r.Free()
 	if out == nil {
 		return nil
 	}

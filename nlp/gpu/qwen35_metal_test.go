@@ -212,6 +212,46 @@ func TestQuantQwen35ChunkedPrefill(t *testing.T) {
 	check(read(whole.Step(9, len(prompt))), read(chunked.Step(9, len(prompt))))
 }
 
+// Resident verification must reduce each chunk before the next chunk
+// reuses its vocabulary buffer.
+func TestQuantQwen35ChunkedGreedyRows(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 32, WithQwen35PrefillChunkSize(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	tokens := []int{1, 2, 3, 4, 5, 6, 7, 8, 2, 3}
+	all, err := d.StepN(tokens, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]int32, len(tokens))
+	if ok, err := d.stepGreedyWindow(tokens, 0, got); !ok || err != nil {
+		t.Fatalf("used=%t, error=%v", ok, err)
+	}
+	for i, index := range got {
+		row := all[i*d.v : (i+1)*d.v]
+		if want := slices.Index(row, slices.Max(row)); int(index) != want {
+			t.Fatalf("row %d: index %d, want %d", i, index, want)
+		}
+	}
+	invalid := slices.Clone(tokens)
+	invalid[len(invalid)-1] = d.v
+	before := d.qwen35.nextPos
+	if _, err := d.stepGreedyWindow(invalid, 0, got); err == nil || d.qwen35.nextPos != before {
+		t.Fatalf("invalid tail: error %v, position %d, want %d", err, d.qwen35.nextPos, before)
+	}
+
+}
+
 func TestQuantQwen35RejectsRewind(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)

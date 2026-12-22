@@ -3378,3 +3378,129 @@ All 63 upper-boundary rows passed the parent distribution and greedy
 checks. Against the independent compact F16 reference, both builds passed
 62/63 distribution checks and all 63 greedy checks. These are isolated
 append timings excluding creation and restore of the common prefix.
+
+## All-row prefill on M2 Pro
+
+On `0584220da`, the compact DeepSeek-V2-Lite fast decoder divided long
+fresh prompts into physical batches for generation. A caller asking for
+all vocabulary rows with `StepN` or `StepNInto` submitted one large pass.
+Both the activation scratch and the device vocabulary matrix grew with
+the complete prompt. A 6,144 × 102,400 F32 score matrix occupies 2.34 GiB,
+above the single-buffer limit of the Metal bridge.
+
+Test the operator layout separately from the scoring schedule. On a
+19-core M2 Pro, project the transient per-head K/V into native 8 × 8
+fragments and stage both matrices together in threadgroup memory. The
+full attention call with 2,048 queries after a 32,768-token prefix took
+265 ms against 282 ms on the parent. The two kernels agreed on every
+output bit. With a trained 6,144-token report the median direct time
+through the final vocabulary changed from 8.18 to 8.09 s in two fresh
+processes per arm. The request-level gain did not justify changing the
+Metal kernels.
+
+Next hold the prompt, weights, output buffer and context fixed. Compare
+one large model pass, a vocabulary projection split into smaller batches,
+and physical model batches whose outputs are appended to caller storage.
+Warm with 96 tokens, require zero prompt reuse, and time through the CPU
+download. Use the same GGUF and explicit IDs for each engine. In the
+independent llama.cpp b13435 driver, set the output flag for every query
+row. The final prompt row alone cannot detect an omitted or invalid
+earlier row.
+
+For the 4,096-token report, the original all-row pass took 8.03–8.11 s.
+Bounding only the vocabulary projection to 512 rows took 7.89 s in one
+trial. Using the existing 2,048-row streamed model batches took
+6.80–6.82 s in the counterbalanced comparison, before the final-row
+projection check below. Metal allocations after the calls were 15.31 GiB
+for the original schedule and 13.24 GiB for streamed batches. Both
+include model weights. The caller also owned 1.56 GiB of F32 scores.
+
+Nonzero prefix positions expose a separate problem. Score 4,094 new
+report tokens after a 4,096-token prefix, following earlier report and
+alternate-source requests in the same process. The parent returned
+830 nonfinite vocabulary rows in two public runs. A diagnostic replay
+found a finite first layer's compact cache and nonfinite entries in
+the second. Which row failed first varied across runs. Batching restored
+finite values in all 4,094 rows and both sampling paths. Padding private
+half-precision matrix products in a diagnostic also completed the
+sequence. Substituting native attention value products alone still
+failed. The working scheduling change uses complete 2,048-, 1,024-
+and 512-row passes where the per-head streamed kernel can run, and
+preserves supported one-row-short passes below the long-context cutoff.
+
+On the same-token continuation ending at 6,144 after 2,048 cached tokens,
+the complete all-row call improved from 10.37 to 7.92 s in one paired
+run. The public last-row call also uses the bounded schedule. The compact
+F16 cache persists in both cases. The full-score decoder writes adjacent
+slices of caller storage and the resident greedy verifier reduces each
+device tile before its score buffer is reused. At 6,144 and 7,168 fresh
+tokens the bounded scorer returned all requested rows in an initial
+trial. For 6,144 tokens, the caller's 629,145,600 F32 elements exceed
+the maximum elements in one F32 device buffer. Tiling bounds the device
+scratch while the host output still contains every row.
+
+Check single-row and batched arithmetic separately. On the parent, the
+normalized final hidden vectors at 128 and 2,048 report tokens were
+byte-identical between scoring paths. The multirow vocabulary projection
+differed from its one-row counterpart by up to 0.037 logit on the 128-token
+history. After matching the physical transformer passes, the compact fast
+path also projects the final score row with its sampling kernel. Compare
+the entire final vocabulary and four continuations, including ragged
+inputs. The score corpus checks every prompt position against the reference
+at cosine ≥ 0.995 and softmax total variation ≤ 0.10. Greedy agreement and
+next-token negative log likelihood are recorded separately.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestDeepSeekMetalFullPrefillRows$' -count=1
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalFullPrefill$' -benchtime=1x -count=1
+```
+
+Ten trained scoring histories covered 30,135 returned rows, including
+guide text, source code, a repeated report, cached continuations, an
+exact-mode control and a matrix larger than 2 GiB. Every candidate
+score was finite. The parent completed eight of these histories with
+finite full scores. It produced 2,431 nonfinite rows on a 3,071-token
+guide input and rejected the single 6,144-row device buffer. The
+4,094-row failure above depended on the preceding request sequence;
+the isolated qualification process completed that case on the parent.
+
+On the 20,920 positions available in both builds, the candidate passed
+20,816 parent distribution checks and kept 20,845 parent greedy IDs.
+Against the same independent F16 graph, distribution passes moved from
+20,437 to 20,402. Both builds matched 20,648 independent greedy IDs.
+The maximum independent variation on the paired parent rows was 0.515.
+Across all 30,135 candidate rows, including the two additional matrices,
+the maximum was 0.333. The candidate passed 29,504 independent
+distribution checks and matched 29,770 independent greedy IDs on that
+full set. The exact-mode control reproduced all 2,560 parent rows bit
+for bit. The opt-in fast path reproduced the full last-row vocabulary
+and all four continuation vectors between its two APIs on the other
+nine histories.
+
+Repeat the all-row timings through the host download in reverse process
+order on the same M2 Pro (Go 1.27.5, 96 warmup tokens, context 8,192).
+On the report-length sweep, the medians of two observations per arm were
+3.69 → 3.33 s for 2,049 rows and 7.96 → 6.79 s for 4,096. At 2–512 rows
+the largest absolute change in a median was 2.1 ms. In a separate
+fresh-process comparison, GoAI took 6.98 and 10.88 s for 4,096 and 6,144
+rows. llama.cpp b13435 took 6.25 and 9.98 s at physical width 512, and
+5.84 and 9.33 s at width 2,048. Both engines materialized every host row.
+
+For long-prefix scoring, restore the same trained compact KV bytes in
+each GoAI build and exclude prefix construction from the timer. Build
+the reference cache from the identical report tokens using F16 K/V.
+The following are single observations per engine and history, in seconds.
+
+| Cached tokens | New rows | Input | Parent | Bounded scorer | llama.cpp b13435, width 2,048 |
+|---:|---:|---|---:|---:|---:|
+| 16,384 | 4,096 | Code | 28.24 | 14.37 | 12.95 |
+| 32,768 | 1,024 | Report | 8.74 | 6.85 | 4.89 |
+| 32,768 | 2,048 | Alternate text | 17.71 | 12.64 | 10.09 |
+| 32,768 | 2,049 | Code | 17.70 | 12.68 | 9.69 |
+
+The candidate produced finite scores and matched all 9,217 host greedy
+IDs in the resident verifier. Its full-score and sampling projections
+agreed bit for bit at the end of each history. Against llama.cpp both
+builds matched 9,073 greedy IDs. Distribution passes moved from 8,938
+to 8,929. These results apply to the opt-in compact DeepSeek path.
