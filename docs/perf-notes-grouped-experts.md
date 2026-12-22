@@ -1013,3 +1013,61 @@ export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestQwen35(GroupedPrefill|Q8BlockMatrices)$' -count=1
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MoEShortFirstToken$/rows(65|66|96|128|512)$' -benchtime=3x
 ```
+### Serving and continuation checks
+
+On a 19-core M2 Pro with 32 GiB of unified memory, each server ran
+twice in reverse order for the second round. All three used the same
+GGUF, 8,192-token context, one slot and eight greedy output tokens.
+Requests had zero cache hits. The table gives median time to first
+streamed text in seconds, with the two-run range in parentheses.
+The GoAI parent includes the FP32 Q8 projection from #2385.
+
+**Qwen3.6-35B-A3B UD-Q4_K_M, batch and microbatch 512**
+
+| Prompt tokens | GoAI parent | Grouped | llama.cpp b13435 |
+|---:|---:|---:|---:|
+| 64 | 0.280 (0.274–0.287) | 0.273 (0.272–0.273) | 0.267 (0.265–0.269) |
+| 65 | 0.267 (0.266–0.267) | 0.265 (0.265–0.266) | 0.256 (0.256–0.256) |
+| 66 | 0.268 (0.268–0.268) | 0.229 (0.229–0.229) | 0.258 (0.257–0.259) |
+| 80 | 0.308 (0.308–0.308) | 0.244 (0.244–0.244) | 0.286 (0.285–0.287) |
+| 96 | 0.360 (0.360–0.360) | 0.273 (0.273–0.273) | 0.307 (0.306–0.309) |
+| 112 | 0.419 (0.418–0.419) | 0.306 (0.306–0.307) | 0.343 (0.343–0.343) |
+| 127 | 0.468 (0.467–0.469) | 0.331 (0.330–0.332) | 0.359 (0.359–0.359) |
+| 128 | 0.471 (0.471–0.472) | 0.330 (0.330–0.331) | 0.360 (0.359–0.361) |
+| 129 | 0.335 (0.334–0.337) | 0.332 (0.332–0.332) | 0.362 (0.361–0.362) |
+| 160 | 0.389 (0.387–0.391) | 0.386 (0.385–0.387) | 0.408 (0.407–0.410) |
+| 512 | 0.827 (0.827–0.827) | 0.828 (0.816–0.839) | 0.864 (0.864–0.864) |
+| 2,048 | 3.166 (3.164–3.168) | 3.166 (3.163–3.169) | 3.291 (3.291–3.291) |
+| 6,144 | 10.124 (10.124–10.125) | 10.128 (10.126–10.131) | 10.333 (10.331–10.335) |
+
+Both GoAI builds emitted identical eight-token text in every cell.
+On the 66-token prompt both differed from llama.cpp. The other twelve
+matched across all three engines. The 64- and 65-token controls show
+the remaining short-prompt lead for llama.cpp.
+
+Against llama.cpp on the 438 fixed Qwen histories, the distribution
+pass count went from 2,034 to 2,035 of 2,190. Both GoAI builds agreed
+with 2,177 independent greedy choices. The two GoAI builds and llama.cpp
+also emitted identical 128-token continuations on seven selected prompts,
+including the 114-token cosine miss. Separate public direct-API checks
+passed all 75 parent comparisons. Two-slot prefills with 65, 97, 127 and
+129 total rows produced identical first choices and bit-identical subsequent
+logits after alternating slot order. The Q8 KV control was also bit-identical.
+
+For 24 divergent prefix extensions and their repeats, the new schedule
+preserved all 240 parent choices in each of two cache configurations.
+With one 512-token checkpoint allowed, 236/240 distribution comparisons
+passed. Slot-only reuse passed 238/240. Both builds had the same actual
+hit counts. Against independent llama.cpp logits on the 24 extensions,
+both passed 98/120 distributions and matched 119/120 greedy choices in
+the checkpoint configuration.
+
+A separate CPU FP64 implementation decoded the same GGUF on 25 fresh
+histories and six extensions. Both GoAI builds passed 150/155 distribution
+comparisons (cosine at least 0.995 and total variation at most 0.10)
+and matched all 155 greedy choices. The individual rows can move in either
+direction. On the 114-token case, the grouped result had cosine 0.97288
+and total variation 0.000865 against FP64, compared with 0.97732 and
+0.000753 for the parent. On the 20-token prefix plus 128-token extension,
+step two moved from 0.99224 to 0.98099 cosine. On the 96-token prefix
+plus 65-token extension, the first row improved from 0.97782 to 0.99594.

@@ -427,7 +427,6 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 					d.nExperts, d.topK, d.hidden = len(routed.Experts), routed.TopK, routed.Experts[0].Gate.Out
 				} else {
 					err = d.uploadResidentMoE(mk, l, &gb, layer.MoE)
-
 				}
 			}
 			if err == nil {

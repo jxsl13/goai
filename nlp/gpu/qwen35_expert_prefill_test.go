@@ -1,9 +1,10 @@
 package gpu
 
 import (
+	"testing"
+
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/tensor"
-	"testing"
 )
 
 func TestQwen35Q8BlockMatrices(t *testing.T) {
