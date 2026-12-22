@@ -372,11 +372,9 @@ func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec, prefill
 	if schema == nil {
 		guide, err = s.jsonGuide, s.jsonGuideErr
 	} else {
-		grammar, compileErr := nlp.JSONSchemaToGrammar(schema.Schema)
-		if compileErr != nil {
-			return nil, compileErr
-		}
-		guide, err = nlp.NewGrammarGuide(grammar, s.jsonVocabulary)
+		guide, err = s.schemaGuides.get(schema.Schema, func() (*nlp.GrammarGuide, int, error) {
+			return compileSchemaGuide(schema.Schema, s.jsonVocabulary)
+		})
 	}
 	if err != nil {
 		return nil, err
