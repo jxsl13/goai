@@ -245,3 +245,55 @@ The standalone mapped decoder uses contiguous KV in both builds. With the same G
 The paged decoder indexes each complete 32-token block by its parent hash and token IDs, using a seed unique to the decoder's model instance. Cache hits attach the original physical pages. The pool reclaims unreferenced cached pages in least-recently-used order under pressure. Qwen restores the recurrent matrix and convolution window from the same boundary hash at a 512-token checkpoint or aligned prompt boundary. A private retained slot can reuse the end of a conversation between boundaries.
 
 The native scheduler tests cover concurrent 32- and 64-token matches plus a continued turn. They verify 164 fewer evaluated prefill tokens and three cache hits in the four-request fixture for each model. Separate native fixtures verify exact logits at matching chunk geometry, including after both source slots have been released, and show that a wrong page or stale convolution window changes those logits. The serving metrics expose saved prefill tokens and `goai_prefix_cache_token_hit_ratio`, computed over evaluated and reused prefill tokens.
+
+## Repeated JSON Schema requests
+
+Each server now keeps a vocabulary-specific LRU of compiled grammars
+keyed by the exact `json_schema` bytes. Concurrent misses for one key
+share compilation. Each request starts a new parser session with its
+own prefix, sampler and EOS state. A live session can finish after
+eviction. The 32 MiB retention budget charges key bytes, compiled table
+capacities and the full 4 MiB mask allowance per guide before admission.
+Oversized schemas still run. Active sessions, shared vocabulary/trie
+storage, work in progress and Go allocator overhead are outside this
+budget. SGLang also maintains recency and accounts for key and compiled
+grammar size. [SGLang grammar backend](https://github.com/sgl-project/sglang/blob/4d0ad407b968f3793dee60956e82f4d4d848781f/python/sglang/srt/constrained/base_grammar_backend.py#L335-L379).
+
+On a 19-core M2 Pro, Go 1.27.5, use each GGUF's real tokenizer and
+prepare all 14 masks for a fixed JSON object with string, integer and
+boolean fields, including EOS. Warm the vocabulary trie, use three
+samples of eight requests, and compare zero retention with the server
+budget. Times are medians per complete mask sequence.
+
+| Checkpoint | Compile and build masks each time | Reuse compiled guide and masks |
+|---|---:|---:|
+| Qwen3.5-0.8B Q4_K_M | 18.29 ms | 24.3 µs |
+| Gemma 3 1B Q4_K_M | 35.13 ms | 29.7 µs |
+| LFM2.5-1.2B Q4_K_M | 6.15 ms | 23.9 µs |
+
+For end-to-end timing, send streamed chat requests with zero prompt
+cache hits and speculation disabled. Use four concurrent requests with
+one shared schema and four different requested counts. Run the parent
+and candidate twice each in reversed process order. After the first
+wave, the median time for four Qwen3.5 completions fell from 298 to
+242 ms (92 generated tokens per wave). Each process measured five warm
+waves. In a separate b13435 comparison, llama.cpp returned the same four
+parsed objects in 725 ms, generating 104 tokens with different whitespace
+and field order. The paired GoAI timings isolate the cache change.
+
+Single-request gains depend on how often the decoder needs a mask. On
+the same Qwen model, a single greedy stream built zero masks and its
+median completion time was 129 ms on the parent and 132 ms with reuse.
+At temperature 0.7 with a fixed seed, the medians were 293 and 281 ms.
+A separate diagnostic counted 23 mask builds on the first sampled
+request and zero on the repeat. Four concurrent warm sampled requests
+built 92 masks on the parent and zero with reuse. Cold concurrent
+requests for the same new schema compiled once. Across Qwen, Gemma and
+Liquid, all 1,220 observed token IDs agreed across builds. Liquid used
+one supported decoder slot for its four HTTP clients.
+
+```sh
+export GOAI_BENCH_SCHEMA_GGUF=/path/to/Qwen3.5-0.8B-MTP-Q4_K_M.gguf
+go test ./nlp/serve -run '^$' -bench '^BenchmarkRepeatedSchemaMasks$' -benchtime=8x -count=3
+go test -race ./nlp ./nlp/serve -run 'TestJSONSchemaCache|TestConcurrentSchemaRequestsReuseMasks'
+```

@@ -203,11 +203,12 @@ func (m *grammarMasks) get(key string) []uint32 {
 	return m.entries[key]
 }
 
+const grammarMaskCapacity = 4 << 20
+
 func (m *grammarMasks) put(key string, mask []uint32) {
-	const capacity = 4 << 20
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if size := len(mask)*4 + len(key); size <= capacity-m.bytes && m.entries[key] == nil {
+	if size := len(mask)*4 + len(key); size <= grammarMaskCapacity-m.bytes && m.entries[key] == nil {
 		if m.entries == nil {
 			m.entries = make(map[string][]uint32)
 		}

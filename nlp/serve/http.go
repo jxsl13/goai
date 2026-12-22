@@ -207,6 +207,7 @@ type server struct {
 	stats           serverMetrics
 	vocabOnce       sync.Once
 	jsonVocabulary  []string
+	schemaGuides    *nlp.JSONSchemaCache
 	jsonGuide       *nlp.GrammarGuide
 	jsonGuideErr    error
 	grammarOnce     sync.Once

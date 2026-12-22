@@ -120,3 +120,20 @@ func ExampleJSONSchemaToGrammar() {
 	// root ::= "{" sp "\"id\"" sp ":" sp json-integer sp "}"
 	// true
 }
+
+// A repeated schema can share masks while two responses start at different prefixes.
+func ExampleJSONSchemaCache() {
+	cache := nlp.NewJSONSchemaCache([]string{`"`, "y", "n", "<eos>"}, 8<<20)
+	schema := []byte(`{"enum":["y","n"]}`)
+	first, err := cache.SamplerAfter(schema, nlp.Greedy(), 3, "")
+	if err != nil {
+		panic(err)
+	}
+	next, err := cache.SamplerAfter(schema, nlp.Greedy(), 3, `"`)
+	if err != nil {
+		panic(err)
+	}
+	logits := []float64{0, 2, 1, 0}
+	fmt.Println(first.Sample(logits), next.Sample(logits))
+	// Output: 0 1
+}
