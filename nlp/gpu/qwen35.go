@@ -3,6 +3,7 @@ package gpu
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -38,6 +39,7 @@ type qwen35Scratch struct {
 // resident single-row set for decode and a set that grows with the largest
 // prompt chunk.
 type qwen35Decoder struct {
+	groupedExpertPrefill       bool
 	nextPos                    int
 	prefillRows                int
 	visionSections             [4]int
@@ -276,6 +278,11 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
 	d.qwen35.visionSections = qwenVisionSections(raw.Metadata[arch+".rope.dimension_sections"], d.half)
+	if supported, ok := dev.(interface{ SupportsF32Q8Prefill() bool }); ok && d.hostExperts == nil &&
+		d.kvStorage == kvF16 && len(d.blocks) == 40 && d.d == 2048 && d.hidden == 512 && d.topK == 8 && d.nExperts == 256 {
+		d.qwen35.groupedExpertPrefill = qwen35Q8BlockMatrices(raw) && supported.SupportsF32Q8Prefill()
+	}
+
 	if draft, draftErr := model.MTP(); draft != nil || draftErr != nil {
 		draftOps := ops
 		if upload := ops.uploadMoEExperts; upload != nil {
@@ -420,6 +427,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 					d.nExperts, d.topK, d.hidden = len(routed.Experts), routed.TopK, routed.Experts[0].Gate.Out
 				} else {
 					err = d.uploadResidentMoE(mk, l, &gb, layer.MoE)
+
 				}
 			}
 			if err == nil {
@@ -519,7 +527,35 @@ func (d *Decoder) recordQwen35Block(r recorder, features *modelRecorders, s qwen
 	if ffnRows < rows {
 		e = firstErr(e, r.Blit(d.dx.b, (rows-ffnRows)*d.d, d.dx.b, 0, ffnRows*d.d), recordBarrier(r))
 	}
-	return firstErr(e, d.recordFFNSublayer(r, features.experts, b, ffnRows), recordBarrier(r))
+	return firstErr(e, d.recordQwen35FFN(r, features.experts, b, ffnRows, true), recordBarrier(r))
+}
+
+// Smaller expert groups were qualified with FP32 dense Q8 projections.
+func qwen35Q8BlockMatrices(raw *gguf.RawFileHandle) bool {
+	found := false
+	for name, w := range raw.Tensors {
+		if !strings.HasPrefix(name, "blk.") || len(w.Shape) != 2 || min(w.Shape[0], w.Shape[1]) < 512 {
+			continue
+		}
+		outputs, inputs := w.Shape[0], w.Shape[1]
+		if w.GGType != uint32(gguf.Q8_0) || outputs%64 != 0 || inputs%32 != 0 ||
+			(outputs != 2048 && inputs != 2048) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// Keep the regular expert path for decode and mixed or multi-prompt batches.
+func (d *Decoder) recordQwen35FFN(r recorder, experts expertMixRecorder, b block, rows int, singlePrompt bool) error {
+	if singlePrompt && d.qwen35.groupedExpertPrefill && rows > 64 && rows < 128 {
+		if group, ok := r.(interface{ SetGroupedExpertPrefill(bool) }); ok {
+			group.SetGroupedExpertPrefill(true)
+			defer group.SetGroupedExpertPrefill(false)
+		}
+	}
+	return d.recordFFNSublayer(r, experts, b, rows)
 }
 
 func (d *Decoder) recordQwen35DeltaInputs(r recorder, s qwen35Scratch, b block, rows int) (buffer, int, int, int, error) {

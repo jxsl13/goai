@@ -203,7 +203,7 @@ func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitR
 				}
 			}
 		}
-		if err := firstErr(d.recordFFNSublayer(r, features.experts, layer, ffnRows), recordBarrier(r)); err != nil {
+		if err := firstErr(d.recordQwen35FFN(r, features.experts, layer, ffnRows, true), recordBarrier(r)); err != nil {
 			return err
 		}
 	}
@@ -455,7 +455,7 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 				}
 			}
 		}
-		if err := firstErr(recordBarrier(r), d.recordFFNSublayer(r, features.experts, layer, ffnRows), recordBarrier(r),
+		if err := firstErr(recordBarrier(r), d.recordQwen35FFN(r, features.experts, layer, ffnRows, decodeRows == 0 && len(spans) == 1), recordBarrier(r),
 			b.recordControl(r, i, ffnRows)); err != nil {
 			return err
 		}

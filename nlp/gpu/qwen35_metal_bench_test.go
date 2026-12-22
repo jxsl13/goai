@@ -69,7 +69,45 @@ func BenchmarkQwen35MoEShortFirstToken(b *testing.B) {
 	}
 }
 
-func openQwen35MetalBenchmark(b *testing.B) (*gguf.RawFileHandle, []int) {
+func TestQwen35GroupedPrefill(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" || !metal.RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro Metal counters")
+	}
+	raw, tokens := openQwen35MetalBenchmark(t)
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	if d.nExperts != 256 || d.topK != 8 || d.d != 2048 || d.hidden != 512 || len(d.blocks) != 40 || !qwen35Q8BlockMatrices(raw) {
+		t.Skip("requires Qwen3.6-35B-A3B with dense Q8 projections")
+	}
+	if !d.qwen35.groupedExpertPrefill {
+		t.Fatal("FP32 Q8 prefill grouping disabled")
+	}
+	for _, rows := range []int{64, 65, 127, 128} {
+		logits, profile, err := d.ProfileMetalStepN(tokens[:rows], 0, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		group := false
+		for _, event := range profile.Events {
+			if event.Label == "moe.grouped_mm" {
+				group = true
+			}
+		}
+		if group != (rows > 64) {
+			t.Fatalf("%d rows: grouped products = %v", rows, group)
+		}
+		for _, v := range logits {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("%d rows: nonfinite logit", rows)
+			}
+		}
+	}
+}
+
+func openQwen35MetalBenchmark(b testing.TB) (*gguf.RawFileHandle, []int) {
 	b.Helper()
 	path := os.Getenv("GOAI_BENCH_QWEN35_GGUF")
 	if path == "" {

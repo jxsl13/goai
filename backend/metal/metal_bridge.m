@@ -10888,7 +10888,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
                         void *gateBias, void *upBias, void *downBias,
                         int batchRows, int firstRow, int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
-                        int raw, int sigmoid, float scale, int squared, int barrierBefore) {
+                        int raw, int sigmoid, float scale, int squared, int groupedPrefill, int barrierBefore) {
     if (!mtl_resident_moe_available(gateType, downType, hidden)) return -5;
     if (squared && (gateType != 2 || downType != 2 || !upH)) return -5;
     NSUInteger inputOffset = (NSUInteger)firstRow * dim * sizeof(float);
@@ -10901,6 +10901,9 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     bool deepseek = gMoEAppleM2 && topK == 6 && experts == 64 && dim == 2048 && hidden == 1408;
     bool gptOSS = gateType == 39 && downType == 39 && gateBias && upBias && downBias;
     NSUInteger minimum = qwen30 ? 2 : qwen35 || gptOSS || squared ? 4 : deepseek ? 3 : 8;
+    // The FP32 Q8 projection path starts above 64 rows. A selected
+    // subset must keep the reduction order of its original physical batch.
+    if (groupedPrefill && gDeviceIsM2Pro && qwen35 && rows > 64 && rows == batchRows) minimum = 2;
     // Retain the full batch's reduction order when only some rows reach the head.
     bool canGroup = batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || gptOSS || squared) &&
                     dim % 64 == 0 && hidden % 64 == 0 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
@@ -10908,7 +10911,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType) : nil;
     bool grouped = gatePipe != nil;
     id<MTLComputePipelineState> pairedDown = nil;
-    if (gDeviceIsM2Pro && qwen35 && gateType == 12 && !downBias && rows >= 32 && batchRows < 128 &&
+    if (!grouped && gDeviceIsM2Pro && qwen35 && gateType == 12 && !downBias && rows >= 32 && batchRows < 128 &&
         gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32) {
         pairedDown = paired_q5k_down_pipeline();
     }

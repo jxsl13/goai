@@ -4633,6 +4633,8 @@ type Recorder struct {
 	fullPrecisionShort bool
 	pendingGroups      []pendingQGroup
 	slabHandles        []C.uintptr_t // reused only while encoding paged KV commands
+
+	groupedExpertPrefill bool
 }
 
 const recorderProfileInlineLabels = 16
