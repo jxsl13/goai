@@ -121,7 +121,12 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, config metalBatchConf
 				digest.Write([]byte("streamed MLA prefill v2"))
 			}
 			if config.mlaPrefillRows > metalBatchTile {
-				digest.Write([]byte("wide MLA query tiles v2"))
+				// Including the sampling row can change the preceding KV rows.
+				if d.maxLen >= mlaStreamMinKeys {
+					digest.Write([]byte("wide MLA query tiles v3"))
+				} else {
+					digest.Write([]byte("wide MLA query tiles v2"))
+				}
 				binary.LittleEndian.PutUint64(word[:], uint64(config.mlaPrefillRows))
 				digest.Write(word[:])
 			}

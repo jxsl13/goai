@@ -2470,3 +2470,124 @@ go test ./nlp/gpu -run '^TestDeepSeekLongStemMatchesNarrowPasses$' -count=1
 go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalPhysicalPrefill$/rows2048/prompt40960$' -benchtime=1x
 ```
+
+## Sampling the final row of a complete MLA tile
+
+On the 19-core M2 Pro, the compact DeepSeek-V2-Lite Q4_K_M serving path at
+`9ec5c5a16` processed a fresh 2,048-token prompt in four cache-only passes
+of 512, 512, 512 and 511 rows before decoding the sampling token. Adding one
+token to that input let the server process all 2,048 cache-only rows at
+once. The physical pass boundary explained why a longer prompt could reach
+first text half a second earlier.
+
+With `--fast-cached-attention -b 2048 -ub 2048`, the scheduler can include
+the sampling token when the remaining input fits one complete wide pass
+and reserving that token would split the rest. The same tile selector
+controls scheduling and execution, including the 32,768-key transition and
+the upper limit of 65,536 keys. For greedy requests the decoder selects the
+last row on the GPU. Samplers and log-probability requests receive the
+complete vocabulary for that row. Drafted requests use their existing
+schedule.
+
+The table gives median seconds from HTTP submission to first text and the
+two-process range. Each server used one slot, 8,192 context, a 2,048-token
+batch and microbatch, and a 96-token warmup. Each measured request sent
+an exact prefix of the same code/prose token history, requested eight
+greedy outputs and reported zero reused tokens. The parent and candidate
+returned identical text at all nine lengths. Both differed from the
+reference at 3,072 tokens.
+
+| Prompt tokens | Parent | Complete-tile sampling | llama.cpp b13435 F16 |
+| ---: | ---: | ---: | ---: |
+| 64 | 0.185 (0.183–0.188) | 0.182 (0.182–0.182) | 0.170 (0.168–0.172) |
+| 512 | 0.650 (0.650–0.650) | 0.648 (0.647–0.648) | 0.616 (0.613–0.619) |
+| 1,024 | 1.321 (1.321–1.321) | 1.320 (1.320–1.321) | 1.177 (1.176–1.178) |
+| 2,047 | 2.804 (2.798–2.810) | 2.803 (2.797–2.809) | 2.409 (2.403–2.415) |
+| 2,048 | 2.804 (2.799–2.810) | 2.350 (2.350–2.351) | 2.389 (2.389–2.389) |
+| 2,049 | 2.345 (2.338–2.353) | 2.296 (2.293–2.298) | 2.404 (2.404–2.405) |
+| 3,072 | 3.710 (3.706–3.715) | 3.711 (3.704–3.718) | 3.769 (3.769–3.769) |
+| 4,096 | 5.039 (5.037–5.041) | 5.035 (5.033–5.037) | 5.179 (5.178–5.179) |
+| 6,144 | 8.188 (8.185–8.191) | 8.189 (8.187–8.192) | 8.386 (8.385–8.387) |
+
+At 2,048 tokens first-text latency fell 16.2%. The traced 2,049-token
+request still runs one 2,048-row cache pass and a separate decode in
+both builds. The preceding 2,048-token request already exercised the wide
+scratch on the candidate. Treat the observed 2,049-token timing as an
+order-sensitive control.
+
+A separate public-scheduler replay grew canonical prefixes and branched
+onto different source suffixes. The server reported the cached depth in
+each case. The table gives seconds from submission to the first full
+vocabulary row on the M2 Pro, one observation per build and history.
+
+| Cached tokens | New prompt tokens | Parent | Complete-tile sampling |
+| ---: | ---: | ---: | ---: |
+| 1,024 | 1,024 | 1.506 | 1.286 |
+| 4,096 | 2,048 | 3.220 | 3.207 |
+| 16,384 | 2,048 | 5.959 | 5.970 |
+| 32,768 | 1,024 | 8.196 | 5.816 |
+| 32,768 | 2,048 | 14.050 | 10.172 |
+| 40,960 | 1,024 | 9.905 | 6.982 |
+| 40,960 | 2,048 | 16.847 | 12.112 |
+
+Across 16 fresh and restored histories, all 80 complete vocabulary rows
+passed cosine ≥ 0.995 and softmax total variation ≤ 0.10 against the
+parent. One greedy choice changed. On that row the parent assigned 44.45%
+to token 435 and 43.40% to token 4975. Complete-tile sampling assigned
+36.71% and 50.48%. The original llama.cpp F16 graph assigned 40.71% and
+44.08%. Overall the parent and candidate matched that reference on 76/80
+and 77/80 distributions and 77/80 and 78/80 greedy choices, respectively.
+
+A held-out sweep used 32 fresh requests drawn from twelve other code and
+prose windows. All 160 greedy choices matched the parent. Of the 60 rows
+from affected requests, 59 passed the parent distribution checks. One
+cosine was 0.98575 with total variation 0.000148. Against llama.cpp the
+cosine on that row improved from 0.95867 to 0.97628, and both GoAI builds
+passed the same 153/160 distribution and 156/160 greedy checks. All 100
+control rows were byte-identical to the parent.
+
+At the upper cutoff, fork both schedules from the same trained compact
+cache pages. Time from suffix submission to the last row of logits through
+GPU completion, then score four teacher-forced continuation rows. For the
+last eligible tile of each width, reverse the execution order and check
+the complete output bytes on repeat.
+
+| Cached tokens | New tokens | Visible keys | Parent, seconds | Complete-tile sampling, seconds |
+| ---: | ---: | ---: | ---: | ---: |
+| 63,488 | 2,048 | 65,536 | 24.679 (24.602–24.755) | 17.496 (17.489–17.503) |
+| 64,512 | 1,024 | 65,536 | 15.057 (15.039–15.074) | 10.347 (10.331–10.363) |
+
+All 50 rows from ten forks passed the parent distribution and greedy
+checks. Above the cutoff, both control suffixes reproduced all ten parent
+vocabulary rows byte for byte. For an independent check, run the b13435
+compact F16 reference described above on the same tokens. Its temporary
+checkpoint matched the previously verified conversion byte for byte.
+The parent passed 48/50 distribution checks and the candidate passed 49/50.
+Both matched all 50 independent greedy choices.
+
+The disk-cache test restored 2,048 tokens in a 3,072-token request and
+reproduced the fresh vocabulary row byte for byte. The new policy missed
+pages computed by the old wide schedule. A short-context decoder that
+cannot reach the new dispatch still restored 512 parent tokens. Nine
+Metal and two CPU model checkpoints reproduced all 785 previous
+architecture-matrix positions.
+
+An exploratory policy also widened the first cache pass below 2,048
+visible keys. On a held-out 1,024-token history its fourth vocabulary row
+changed the greedy token, with total variation 0.111 against the parent.
+One broader alignment trial produced a non-finite vocabulary row and
+another returned a generation error during the intermediate-width sweep.
+Replaying the 3,072-token request order on the parent and the alignment
+trial produced finite outputs. The cause remains unresolved. Production uses the
+existing attention dispatch.
+
+The public scheduler benchmarks cover the fresh boundary and a trained
+32,768-token prefix. The latter changes the first suffix token on each
+iteration and checks the number of input tokens reused.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestCompleteMLAPromptSampling$'
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalPhysicalPrefill$/rows2048/prompt204[789]$' -benchtime=1x -count=2
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalCachedSampling$' -benchtime=2x
+```

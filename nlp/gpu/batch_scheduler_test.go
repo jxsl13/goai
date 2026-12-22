@@ -235,6 +235,45 @@ func TestMetalPredictPrompt(t *testing.T) {
 	}
 }
 
+func TestCompleteMLAPromptSampling(t *testing.T) {
+	for _, tc := range []struct {
+		pos, rows, width, budget, want int
+		long                           bool
+	}{
+		{0, 2048, 2048, 2048, 2048, false},
+		{0, 2048, 2048, 2047, 2047, false},
+		{0, 2048, 1024, 2048, 2047, false},
+		{0, 1024, 2048, 2048, 1023, false},
+		{1024, 1024, 1024, 2048, 1024, false},
+		{4096, 1023, 2048, 2048, 1022, false},
+		{4096, 1024, 2048, 2048, 1023, false},
+		{4096, 2048, 2048, 2048, 2047, false},
+		{4096, 2047, 2048, 2048, 2046, false},
+		{32767, 1024, 2048, 2048, 1023, true},
+		{32768, 2048, 2048, 2048, 2047, false},
+		{32768, 2048, 2048, 2048, 2048, true},
+		{63488, 2048, 2048, 2048, 2048, true},
+		{63489, 2048, 2048, 2048, 2047, true},
+	} {
+		d := &batchedMetalDecoder{model: &Decoder{mlaLongPrefill: tc.long}, mlaPrefillRows: tc.width}
+		if d.predictPrompt(tc.rows, tc.pos, true) {
+			t.Fatalf("draft used a wide sampling tile: %+v", tc)
+		}
+		for _, logprobs := range []int{-1, 3} {
+			length := tc.pos + tc.rows
+			r := &scheduledBatchRequest{
+				history: make([]int, length), pos: tc.pos, promptLen: length, end: length + 1,
+				logprobs: logprobs, stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+			}
+			step := batchIteration{mixed: d}
+			step.build([]*scheduledBatchRequest{r}, tc.budget, tc.budget, tc.budget, true, true, length+1)
+			if got := len(step.groups[0]); got != tc.want {
+				t.Errorf("logprobs %d, %+v: used %d rows", logprobs, tc, got)
+			}
+		}
+	}
+}
+
 func TestRoutedPromptSamplingBudget(t *testing.T) {
 	dec := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 1024}}, paged: &metalPagedKV{}, routedSampleRows: 12}
 	for _, tc := range []struct {

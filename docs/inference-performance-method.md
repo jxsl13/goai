@@ -531,6 +531,18 @@ Compare complete output and response time in both cases.
     · [llama.cpp DeepSeek graph](https://github.com/ggml-org/llama.cpp/blob/b13435/src/models/deepseek2.cpp)
     [Long compact DeepSeek prefill](perf-notes-mla.md#complete-wide-tiles-beyond-32768-keys)
 
+14. Sweep one token below, at and above a physical batch boundary using
+    prefixes of the same input. Trace the submitted query count, the rows
+    executed in each GPU pass and the row used for sampling. Repeat with
+    a restored prefix. Reserving one token can split an otherwise complete
+    tile into several passes. Compare both schedules wherever they use the
+    same number of passes as a control. Check greedy and full-score callers
+    separately because the latter must return exactly the last vocabulary
+    row. Record logical and physical batch limits alongside prompt length and
+    cached depth, as in the
+    [llama.cpp benchmark output](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/llama-bench/README.md#json).
+    [Complete-tile sampling on M2 Pro](perf-notes-mla.md#sampling-the-final-row-of-a-complete-mla-tile)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

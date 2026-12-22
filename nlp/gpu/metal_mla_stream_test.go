@@ -241,7 +241,7 @@ func BenchmarkDeepSeekMetalPhysicalPrefill(b *testing.B) {
 	prompt := slices.Repeat(prompts[6144], 11)
 	for _, width := range []int{512, 1024, 2048} {
 		b.Run(fmt.Sprintf("rows%d", width), func(b *testing.B) {
-			for _, n := range []int{6144, 24576, 40960, 65536} {
+			for _, n := range []int{2047, 2048, 2049, 6144, 24576, 40960, 65536} {
 				b.Run(fmt.Sprintf("prompt%d", n), func(b *testing.B) {
 					capacity := max(25088, n+512)
 					model, err := NewBatchedMetalFromGGUF(raw, 1, capacity, WithMetalKVPoolTokens(capacity), WithMetalFastCachedAttentionRows(width))
@@ -254,26 +254,66 @@ func BenchmarkDeepSeekMetalPhysicalPrefill(b *testing.B) {
 						b.Fatal(err)
 					}
 					defer scheduler.Close()
-					request := func(tokens []int) {
-						b.Helper()
-						stream, err := scheduler.Submit(b.Context(), BatchRequest{Prompt: tokens, MaxNew: 1})
-						if err != nil {
-							b.Fatal(err)
-						}
-						if _, err = stream.Next(b.Context()); err != nil {
-							b.Fatal(err)
-						}
-						if _, err = stream.Next(b.Context()); err != io.EOF || stream.CachedPromptTokens() != 0 {
-							b.Fatalf("completion error %v, reused %d tokens", err, stream.CachedPromptTokens())
-						}
-					}
-					request(prompt[:96])
+					benchmarkDeepSeekFirstToken(b, scheduler, prompt[:96], 0)
 					for b.Loop() {
-						request(prompt[:n])
+						benchmarkDeepSeekFirstToken(b, scheduler, prompt[:n], 0)
 					}
 					b.ReportMetric(float64(n)*float64(b.N)/b.Elapsed().Seconds(), "tokens/s")
 				})
 			}
 		})
+	}
+}
+
+// BenchmarkDeepSeekMetalCachedSampling times divergent suffixes of one trained prefix.
+func BenchmarkDeepSeekMetalCachedSampling(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	const prefix = 32768
+	const width = 2048
+	const capacity = prefix + width + metalKVPageTokens
+	seed := slices.Repeat(prompts[6144], 6)[:prefix+1]
+	model, err := NewBatchedMetalFromGGUF(raw, 1, capacity, WithMetalKVPoolTokens(capacity), WithMetalFastCachedAttentionRows(width))
+	if err != nil {
+		b.Fatal(err)
+	}
+	scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{
+		ReusePrompt: true, PrefillBatch: width, TokenBudget: width, Speculative: SpeculativeOff,
+	})
+	if err != nil {
+		model.Close()
+		b.Fatal(err)
+	}
+	defer scheduler.Close()
+	benchmarkDeepSeekFirstToken(b, scheduler, seed, 0)
+	vocab := model.(*batchedMetalDecoder).model.v
+	branch := seed[prefix]
+	for _, n := range []int{1024, 2048} {
+		b.Run(fmt.Sprintf("append%d", n), func(b *testing.B) {
+			prompt := append(slices.Clone(seed[:prefix]), prompts[6144][:n]...)
+			for b.Loop() {
+				// Force the prefix matcher to stop at the same row on every request.
+				branch = (branch + 1) % vocab
+				if branch == seed[prefix] {
+					branch = (branch + 1) % vocab
+				}
+				prompt[prefix] = branch
+				benchmarkDeepSeekFirstToken(b, scheduler, prompt, prefix)
+			}
+			b.ReportMetric(float64(n)*float64(b.N)/b.Elapsed().Seconds(), "tokens/s")
+		})
+	}
+}
+
+func benchmarkDeepSeekFirstToken(b *testing.B, scheduler *BatchScheduler, tokens []int, cached int) {
+	b.Helper()
+	stream, err := scheduler.Submit(b.Context(), BatchRequest{Prompt: tokens, MaxNew: 1})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err = stream.Next(b.Context()); err != nil {
+		b.Fatal(err)
+	}
+	if _, err = stream.Next(b.Context()); err != io.EOF || stream.CachedPromptTokens() != cached {
+		b.Fatalf("completion error %v, reused %d tokens, want %d", err, stream.CachedPromptTokens(), cached)
 	}
 }
