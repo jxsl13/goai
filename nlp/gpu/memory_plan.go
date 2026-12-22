@@ -160,7 +160,9 @@ func (m ModelMemory) MinimumMetalBudget(req MetalMemoryRequest) (int64, error) {
 }
 
 const (
-	mlaMinWideKeys           = 32769
+	mlaMinWideKeys           = 16385
+	mlaLongWideKeys          = 32769
+	mlaOrdinaryScoreBytes    = 16 << 20
 	mlaMaxWideKeys           = 65536
 	mlaMinWideQueries        = 8
 	mlaMaxWideQueries        = 32
@@ -186,7 +188,13 @@ func (m ModelMemory) MLAPrefillWorkspace(req MetalMemoryRequest, capacity MetalM
 	}
 	limit := int64(min(capacity.Context, mlaMaxWideKeys)) * mlaMaxWideQueries * mlaScoreBytesPerQueryKey
 	bytes := min(limit, req.Budget-minimum) &^ 3
-	if bytes < mlaMinWideKeys*mlaMinWideQueries*mlaScoreBytesPerQueryKey {
+	// Above 32K keys the existing long path can use eight queries.
+	// At the first medium-context boundary, sixteen fit in a wider tile.
+	minimumTile := int64(mlaLongWideKeys * mlaMinWideQueries * mlaScoreBytesPerQueryKey)
+	if capacity.Context < mlaLongWideKeys {
+		minimumTile = mlaMinWideKeys * 16 * mlaScoreBytesPerQueryKey
+	}
+	if bytes < minimumTile {
 		return 0
 	}
 	return bytes
