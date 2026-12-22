@@ -774,8 +774,10 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 // multi-token appends to a binary16 KV cache on Apple M2. It can change
 // logits and generated text. On M2 Pro, the compact DeepSeek-V2-Lite decoder
 // can reconstruct per-head K/V in tiles at 2,048–32,768 visible keys and
-// use key-blocked latent attention above that range. The batched decoder
-// can extend reconstruction with [WithMetalFastCachedAttentionRows].
+// use key-blocked latent attention above that range. Fresh direct generation
+// and last-row prefill process the first 32,768 prompt tokens in batches
+// of at most 2,048 rows. The batched decoder can extend reconstruction
+// with [WithMetalFastCachedAttentionRows].
 // Set the mode before starting a sequence. Recompute the prefix at position
 // zero to replay a sequence entirely under a different mode.
 func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
@@ -1286,10 +1288,11 @@ func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows int) 
 }
 
 const (
-	mlaStreamMinKeys  = 2048
-	mlaStreamMaxKeys  = 32768
-	mlaLongMaxKeys    = 65536
-	mlaLongStemBlocks = 2
+	mlaDirectPrefillRows = 2048
+	mlaStreamMinKeys     = 2048
+	mlaStreamMaxKeys     = 32768
+	mlaLongMaxKeys       = 65536
+	mlaLongStemBlocks    = 2
 )
 
 func isWideMLATile(rows int) bool {
@@ -4551,6 +4554,17 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 	}
 	if d.eager != nil {
 		return d.eager.Step(tokens, pos, lastOnly, cacheOnly, out)
+	}
+	// Direct generation can submit a whole prompt. Keep streamed attention
+	// eligible and bound its activation buffers while populating the cache.
+	if d.fastCachedAttention && d.mlaStreamPrefill && lastOnly && pos == 0 {
+		for len(tokens) > mlaDirectPrefillRows && pos < mlaStreamMaxKeys {
+			if err := d.runPrefillChunk(tokens[:mlaDirectPrefillRows], pos, true, true, prefillResult{}); err != nil {
+				return err
+			}
+			tokens = tokens[mlaDirectPrefillRows:]
+			pos += mlaDirectPrefillRows
+		}
 	}
 	k := len(tokens)
 	if s := d.qwen35; s != nil && s.prefillRows > 0 && k > s.prefillRows {

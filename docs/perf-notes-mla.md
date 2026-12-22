@@ -3123,3 +3123,79 @@ for layout in compact reconstructed reconstructed compact; do
     -bench "^BenchmarkDeepSeekMetalF16Request$/^${layout}$" -benchtime=1x -count=1
 done
 ```
+
+## Bounding direct fast prefill on M2 Pro
+
+The direct compact DeepSeek-V2-Lite decoder accepts a complete prompt
+in one `StepNLastInto` call. With fast cached attention enabled, a
+6,144-row pass on `d3d7f3e8` allocated scratch for all 6,144 rows.
+The streamed attention path recognized complete 1,024- and 2,048-row
+tiles. The larger pass took the compact attention fallback. The paged
+server already chooses its physical prefill tiles in its own scheduler.
+
+On the 19-core M2 Pro, compare trained 6,144-token report and
+alternate-source histories, with an 8,192-token context and Go 1.27.5.
+For the layer-order experiment, store the prompt residuals in one
+device buffer. Advance one layer through the prompt in physical chunks,
+then reuse the workspace for the next layer. A compact control changes
+only loop order. A second arm uses the original checkpoint's per-head
+projection for attention and writes compact F16 KV for later decoding.
+It needs the additional projection weights. A third arm reuses projected
+rows inside the existing streamed kernel with its original weights and
+reduction order.
+
+| Report, 6,144 tokens | Physical rows | Time through prompt logits |
+|---|---:|---:|
+| Compact, ordinary chunk order | 512 | 11.05 s |
+| Compact, one layer at a time | 512 | 11.28–11.31 s |
+| Reconstructed attention, compact cache for decode, one layer at a time | 512 | 9.28–9.31 s |
+| Fast, ordinary chunk order | 2,048 | 8.27–8.28 s |
+| Fast, one layer at a time with projected rows retained | 2,048 | 8.35–8.38 s |
+| Existing fast direct call, one pass | 6,144 | 10.51 s |
+
+The one-layer reconstruction trial sampled 11.95 GiB allocated and
+retained 11.80 GiB after prefill. The existing fully reconstructed F16
+decoder measured 13.44 GiB after prefill. Changing loop order saved
+expanded storage, but it added residual copies and command boundaries.
+The simpler chunk order at 2,048 rows won the matched comparison.
+
+Fast direct generation now processes fresh prompts in 2,048-row chunks
+through the existing streamed-attention range ending at 32,768 keys.
+Earlier chunks finish after the final layer's cache write. The last
+chunk produces the requested logits, and a single remaining sampling
+token takes the ordinary decode path. The decoder uses its existing
+compact cache and projections for subsequent appends. The policy
+applies to direct generation, cache-only prefill and last-row scoring on
+eligible M2 Pro models with `SetFastCachedAttention(true)`.
+
+To reproduce the direct measurement, submit the entire prompt in one
+call. Splitting the input in the test driver would measure the driver's
+batching decision. The timed interval includes the final vocabulary
+download.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestDeepSeekMetalDirectPrefillTail$' -count=1
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalDirectFastPrefill$' -benchtime=1x -count=2
+```
+
+For correctness, take two token sources through the public direct API.
+Check both sides of 2,048 and 4,096 tokens, aligned and ragged tails,
+a nonzero-prefix append and exact mode. Score each prompt end and eight
+teacher-forced continuations over all 102,400 vocabulary entries. All
+270 distributions met cosine ≥ 0.995 and softmax total variation ≤ 0.10
+against the parent. The largest parent-to-candidate variation was 0.080.
+One greedy choice changed on a continuation after the 6,143-token
+report. The parent preferred ID 24 over 21 by 0.0243 logit, and the
+candidate preferred 21 by 0.0303. The independent F16 llama.cpp b13435
+reference preferred 24 by 0.2640.
+
+Both builds passed 262/270 independent distribution checks. Two
+alternate-source continuations at 3,071 and 3,072 prompt tokens moved
+above the variation limit, and two at 6,143 and 6,144 moved below it.
+The exact-mode and nonzero-prefix control vectors matched their parents
+byte for byte. All four public eight-token greedy generations matched
+between GoAI builds. For the 6,144-token report the first comparison
+took 10.53 s on the parent and 8.33 s on the candidate for all eight
+tokens. During the multi-length sweep Metal reported 14.03 GiB and
+12.06 GiB allocated respectively after the prompt.
