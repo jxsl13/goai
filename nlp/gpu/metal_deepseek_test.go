@@ -416,6 +416,58 @@ func TestDeepSeekLatentWindowReuse(t *testing.T) {
 	}
 }
 
+// A generated continuation can extend the reusable KV past a page boundary.
+// The next 512-row pass must stay finite when it starts at position 99.
+func TestDeepSeekMetalUnalignedCachedPrefill(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	d, err := NewBatchedMetalFromGGUF(raw, 1, 8192, WithMetalKVPoolTokens(8192))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheduler, err := NewBatchScheduler(d, BatchSchedulerConfig{ReusePrompt: true, PrefillBatch: 512, TokenBudget: 512, Speculative: SpeculativeOff})
+	if err != nil {
+		d.Close()
+		t.Fatal(err)
+	}
+	defer scheduler.Close()
+	prompt := slices.Clone(prompts[6144][:612])
+	warm, err := scheduler.Submit(t.Context(), BatchRequest{Prompt: prompt[:96], MaxNew: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		token, err := warm.Next(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < 3 {
+			prompt[96+i] = token
+		}
+	}
+	if _, err := warm.Next(t.Context()); err != io.EOF {
+		t.Fatalf("warmup ended with %v", err)
+	}
+	sampler := &prefixProbeSampler{}
+	stream, err := scheduler.Submit(t.Context(), BatchRequest{Prompt: prompt, MaxNew: 1, Sampler: sampler})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Next(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Next(t.Context()); err != io.EOF {
+		t.Fatalf("append ended with %v", err)
+	}
+	if stream.CachedPromptTokens() != 99 || len(sampler.logits) != 102400 {
+		t.Fatalf("cached %d rows, read %d logits", stream.CachedPromptTokens(), len(sampler.logits))
+	}
+	for i, x := range sampler.logits {
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			t.Fatalf("nonfinite logit %d: %g", i, x)
+		}
+	}
+}
+
 // Exercise the direct decoder, which owns its recorder and compact KV cache.
 func TestDeepSeekRaggedFreshPrefill(t *testing.T) {
 	raw, prompts := deepSeekPrefillFixtures(t)

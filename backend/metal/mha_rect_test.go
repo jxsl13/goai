@@ -348,6 +348,10 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 		{31, 16415, 3, true},
 		{129, 512, 2, true},
 		{65, 6144, 3, true},
+		{129, 513, 2, false}, // first visible extent above the short-tail path
+		{525, 624, 5, false}, // 512 new rows at position 99 plus 13 padding rows
+		{512, 611, 4, false}, // unpadded append from the same position
+		{512, 624, 4, false}, // aligned prefix and query tiles
 		{32, 8704, 2, false},
 		{33, 16353, 3, false}, // two aligned value products and one uneven tail
 		{48, 16384, 3, false},
@@ -425,14 +429,14 @@ func TestMetalLatentPrefillTiles(t *testing.T) {
 						t.Fatalf("missing score or value kernel: %+v", profile.Events)
 					}
 				}
-			} else if tc.keys > 8192 && tc.keys <= 32768 {
+			} else if tc.keys > 512 && tc.keys <= 32768 {
 				// The rows and visible key counts in these fixtures determine
 				// which tiles use the native value product.
 				nativeTiles := tc.tiles
 				switch {
-				case tc.rows == 48 && tc.keys == 16384:
+				case tc.rows == 48 && tc.keys == 16384, tc.rows == 512 && tc.keys == 624:
 					nativeTiles = 0
-				case tc.keys == 16353:
+				case tc.keys == 16353, tc.keys == 513, tc.rows == 525 && tc.keys == 624, tc.rows == 65 && tc.keys == 6144:
 					nativeTiles = 1
 				}
 				native := 0
