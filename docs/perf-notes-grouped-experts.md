@@ -979,3 +979,37 @@ go test ./backend/metal -run '^$' -bench '^BenchmarkMetalQ8Prefill$' -benchtime=
 GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MoEShortFirstToken$/rows(65|66|96|128|512)$' -benchtime=2x
 ```
+
+## Smaller expert groups with FP32 Q8 inputs
+
+At 65–127 physical prompt rows, the Qwen3.6-35B-A3B UD-Q4_K_M model
+can reuse the existing grouped gate/up and down products on M2 Pro.
+Single-prompt passes qualify when the 40-layer, 2,048-wide top-eight-of-256
+model has resident 512-wide experts, F16 KV and aligned Q8 dense block
+matrices. The Metal recorder checks Q4_K gate/up and Q5_K down at the
+individual bank. Three of the 40 down banks in this checkpoint are Q6_K
+and use their existing dispatch.
+
+The dense Q8 precision dependency was visible in a crossed experiment.
+With the old dense projections, grouping every eligible expert layer
+reduced 128-token first-sample time by about 29% but changed a continuation
+distribution by 0.666 total variation. Keeping the first 20 blocks on the
+indexed path reduced that difference, at a smaller speed gain. Once the
+dense projections used FP32, compare the expert schedules again on the
+same checkpoint. This gives a new baseline for evaluating the change.
+
+Across 438 fresh requests (five full vocabulary rows per request), grouping
+with the FP32 baseline passed 2,189/2,190 parent distribution checks and
+preserved all 2,190 greedy choices. The one cosine miss was 0.99380 with
+total variation 0.000163. The corpus includes distinct windows at every
+prompt length from 65 through 129. The scheduling decision uses the
+actual number of expert rows after the scheduler reserves its sampling
+token. The 65-token prompt is a control and the 66-token prompt is affected.
+
+To check the physical dispatch and measure complete uncached requests, run:
+
+```sh
+export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestQwen35(GroupedPrefill|Q8BlockMatrices)$' -count=1
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MoEShortFirstToken$/rows(65|66|96|128|512)$' -benchtime=3x
+```
