@@ -192,8 +192,7 @@ the draft had committed through the boundary. An MTP fork can then restore
 a paired checkpoint and overwrite divergent KV after that position.
 Target-only requests can read the recurrent part of either layout.
 Keep the scheduler's existing MTP chunk sizes and reserve the terminal
-checkpoint for exact repeats. Concurrent requests in different slots
-still have independent KV.
+checkpoint for exact repeats. Each slot owns its KV storage.
 
 The two residuals cost eight bytes per hidden dimension per snapshot.
 All retained snapshots share the decoder's existing 256 MiB budget.
@@ -260,4 +259,84 @@ parent. These counts exclude KV, weights, scratch and other process memory.
 ```sh
 GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-9B-MTP-Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' -bench '^BenchmarkBatchedQwen35MTPFork$' -benchtime=3x -count=1
+```
+
+### Concurrent MTP prefill
+
+On `2434e66f1`, four simultaneous Qwen MTP requests with 3,130
+common input tokens processed that prefix independently. Each slot
+already held enough memory for its own KV. Once the leader commits a
+group, a follower can copy its target KV, recurrent matrices, convolution
+windows, draft KV and two carry rows into its own slot. If the draft trails
+by one row, copy its committed position and pending token too. Commit
+the follower's position after the Metal command completes.
+
+At each scheduler iteration, a follower waits if the leader can process
+another complete prefill group within their shared tokens. When the next
+group could cross the junction, copy the committed prefix. This preserves
+the leader's normal projection widths. Requests with differing draft
+modes or adapter settings cannot contribute a paired prefix to each other.
+The cost of a fork is a device copy to each follower. This design reserves
+no extra KV slots or checkpoint buffers for the copy.
+
+Use the Unsloth 9B MTP Q4_K_M model on the 19-core M2 Pro. Launch each
+GGUF server with four contiguous slots of 8,192 tokens, MTP enabled and
+calibration off for GoAI. Warm up on an unrelated five-token prompt.
+Release four HTTP clients together, one per document A through D from
+the serial trace above. Each requests eight streamed greedy tokens with
+EOS allowed. Time from barrier release until the last response completes.
+For latency, collect both the earliest first content and the median first
+content across clients. Repeat with fresh processes. Native oMLX v0.8.7
+uses four concurrent requests, fresh 4 GB hot and SSD caches, and the same
+verified input token IDs. Its 4-bit MLX checkpoint has no MTP tensors.
+
+Run the final GoAI builds in parent, candidate, candidate, parent order.
+For each peer use two fresh processes. The table gives medians across the
+two runs per configuration.
+
+| Four clients on M2 Pro | All four complete | First client to show text | Median client time to first text |
+|---|---:|---:|---:|
+| GoAI parent | 53.67 s | 51.49 s | 52.94 s |
+| GoAI with live forks | 26.07 s | 23.85 s | 25.79 s |
+| llama.cpp b13435 | 62.43 s | 28.82 s | 53.49 s |
+| Native oMLX v0.8.7 | 48.42 s | 18.69 s | 47.68 s |
+
+The live fork cut the four-client completion time by 51%. oMLX delivered
+the earliest client's text about five seconds sooner. As a control, remove
+the first 3,130 IDs from each prompt. All four suffixes then start with
+different IDs. The parent completed those requests in 15.09 s and the
+candidate in 14.99 s, with zero cache hits and identical output texts.
+
+The four documents total 17,356 input tokens. On GoAI the three followers
+each reused 3,072, saving 9,216 rows in both target and draft prefill.
+The parent and llama.cpp b13435 reported zero reused rows. Native oMLX
+reported 2,048 cached tokens on each of three requests. In each GGUF run
+all four output texts agreed across builds and engines. GoAI accepted
+13 of 16 proposals on each build and llama.cpp accepted 9 of 16.
+Three of four native texts matched GoAI in each native process.
+
+For the numeric check, compute the 3,072-token prefix independently in
+the receiving slot and run its divergent suffix. Fill the same physical
+slot with an unrelated 3,072-token prompt before repeating the suffix
+from copied state. Probe the draft immediately after the fork and score
+the target through the suffix on the same IDs. All 66 full-vocabulary
+vectors matched exactly across trained 0.8B, 4B and 9B MTP models.
+Dense and routed fixtures checked an aligned draft and a draft one
+token behind, then advanced each slot separately. They also compared
+the raw K and V bytes and the first untouched row after the copy.
+On the 0.8B model, deliberately omitting draft KV changed five of 22
+greedy IDs. Omitting only the carry changed one. Both interventions
+changed 11 of the 22 score vectors. All eleven small-model
+reference checks passed across 785 positions, with 774 matching greedy
+IDs against the independent reference.
+
+The Go scheduler benchmark changes the first token between four-request
+waves to exclude idle-slot hits. It reports cached tokens and speculative
+proposals per wave. On the 0.8B MTP model, three timed waves averaged
+5.14 s with reuse disabled and 2.30 s with it enabled. Both averaged
+24.67 proposals per wave.
+
+```sh
+GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-0.8B-MTP-Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' -bench '^BenchmarkConcurrentQwen35MTPPrefill$' -benchtime=3x -count=1
 ```

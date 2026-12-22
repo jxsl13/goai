@@ -133,6 +133,7 @@ type batchIteration struct {
 	prefixCandidates  []scheduledPrefixFork
 	prefixOrder       []int
 	prefixShared      []int
+	mtpForkRows       int
 	checkpointSpacing int
 	checkpointLimit   int
 	checkpointSlots   int
@@ -163,6 +164,9 @@ func (s *BatchScheduler) run() {
 	step := &batchIteration{
 		observeDecode: s.cfg.ObserveDecode, draft: s.draft,
 		deferPrompts: s.cfg.DisableContinuousBatching,
+	}
+	if s.mtpSlots > 1 {
+		step.mtpForkRows = min(s.cfg.PrefillBatch, s.cfg.TokenBudget)
 	}
 	prefiller, _ := s.dec.(gpudecode.BatchedLlamaPrefiller)
 	packing, _ := s.dec.(interface{ spreadsPrefill() bool })

@@ -722,6 +722,20 @@ Compare complete output and response time in both cases.
     when target verification corrects every wrong proposal.
     [Batched MTP prefix reuse](perf-notes-qwen35-speculation.md#batched-mtp-prefix-reuse).
 
+32. To distinguish simultaneous prefix sharing from an idle-slot cache
+    hit, warm a fresh server with a short, unrelated request. Release
+    clients together from a barrier and give each a different suffix.
+    Record the time until every stream finishes, per-stream first content,
+    cached rows, proposal counts and outputs. Strip the common prefix
+    and repeat to measure overhead when there is nothing to share. For
+    the correctness check, compute the same prompt independently in the
+    receiving slot. Overwrite that slot with an unrelated prompt before
+    forking into it, and check its physical slot ID on each reservation.
+    Otherwise old KV from the reference run can make an omitted copy
+    appear correct. Compare the first draft scores before appending rows. Include a draft one token behind the target and advance
+    the follower before verifying that the leader can still continue.
+    [Concurrent MTP prefill](perf-notes-qwen35-speculation.md#concurrent-mtp-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

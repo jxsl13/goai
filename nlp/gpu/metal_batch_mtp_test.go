@@ -158,7 +158,8 @@ func TestBatchedQwen35MetalMTPRequiresDraftHead(t *testing.T) {
 	dec.Close()
 }
 
-func TestBatchedQwen35MetalMTPBranchScores(t *testing.T) {
+func testMTPPrefixModels(t *testing.T, run func(*testing.T, *batchedMetalDecoder)) {
+	t.Helper()
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
@@ -188,79 +189,210 @@ func TestBatchedQwen35MetalMTPBranchScores(t *testing.T) {
 			if err := b.enableMTP(); err != nil {
 				t.Fatal(err)
 			}
-			// Keep slot zero occupied. Both carry rows must come from slot one.
-			defer b.NewSequence().Release()
-			prefill := func(s *metalBatchSequence, ids ...int32) {
-				t.Helper()
-				if _, err := b.Prefill([]gpudecode.BatchSequence{s}, [][]int32{ids}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			read := func(logits buffer, n int) []float32 {
-				t.Helper()
-				values := make([]float32, n)
-				if err := logits.DownloadF32(values); err != nil {
-					t.Fatal(err)
-				}
-				return values
-			}
-			scores := func(s *metalBatchSequence) []float32 {
-				t.Helper()
-				prefill(s, 12, 4)
-				target := read(b.model.logits.b, b.model.v)
-				d := b.mtp.draft
-				var batch metalLookupBatch
-				batch.append(s, []int{9}, uint32(s.slot*d.maxLen*d.kvDim))
-				if _, err := b.mtp.predict(&batch); err != nil {
-					t.Fatal(err)
-				}
-				return append(target, read(d.logits.b, d.v)...)
-			}
-			const boundary = sharedPromptBlock
-			prefix := make([]int, boundary, boundary)
-			rows := make([]int32, boundary)
-			for i := range prefix {
-				prefix[i] = (7*i + 3) % 23
-				rows[i] = int32(prefix[i])
-			}
-			suffix := func(ids ...int) []int { return append(slices.Clone(prefix), ids...) }
-			first := b.newSequenceForMTP(nil).(*metalBatchSequence)
-			prefill(first, rows...)
-			carry := func() []float32 { return read(b.mtp.tail, 4*b.model.d)[2*b.model.d:] }
-			expectedCarry := carry()
-			step := batchIteration{checkpointSpacing: boundary, groups: [][]int32{rows}, prefill: []*scheduledBatchRequest{{seq: first, history: suffix(19, 8, 10), mtp: true, reusePrompt: true}}}
-			step.advancePrefill(0)
-			prefill(first, 19, 8)
-			first.RememberPrompt(suffix(19, 8))
-			prefill(first, 10)
-			first.RememberConsumed(suffix(19, 8, 10))
-			first.Release()
-			branch := b.newSequenceForMTP(suffix(12, 4, 9)).(*metalBatchSequence)
-			if branch.Len() != boundary || branch.mtp.position != boundary {
-				t.Fatalf("unpaired branch at target %d, draft %d", branch.Len(), branch.mtp.position)
-			}
-			if !slices.Equal(carry(), expectedCarry) {
-				t.Fatal("restored draft carry differs from saved boundary")
-			}
-			got := scores(branch)
-			branch.Release()
-			cold := b.newSequenceForMTP(nil).(*metalBatchSequence)
-			prefill(cold, rows...)
-			if want := scores(cold); !slices.Equal(got, want) {
-				t.Fatal("restored target or draft logits differ from cold prefill")
-			}
-			cold.Release()
-			plain := b.NewSequenceForPrompt(prefix).(*metalBatchSequence)
-			prefill(plain, rows...)
-			plain.rememberBlockPrefix(prefix, periodicCheckpoint)
-			prefill(plain, 19)
-			plain.RememberConsumed(suffix(19))
-			plain.Release()
-			miss := b.newSequenceForMTP(suffix(12)).(*metalBatchSequence)
-			if miss.Len() != 0 {
-				t.Fatalf("reused %d target-only rows for MTP", miss.Len())
-			}
-			miss.Release()
+			run(t, b)
 		})
 	}
+}
+
+func TestBatchedQwen35MetalMTPBranchScores(t *testing.T) {
+	testMTPPrefixModels(t, func(t *testing.T, b *batchedMetalDecoder) {
+		// Keep slot zero occupied. Both carry rows must come from slot one.
+		defer b.NewSequence().Release()
+		prefill := func(s *metalBatchSequence, ids ...int32) {
+			t.Helper()
+			if _, err := b.Prefill([]gpudecode.BatchSequence{s}, [][]int32{ids}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func(logits buffer, n int) []float32 {
+			t.Helper()
+			values := make([]float32, n)
+			if err := logits.DownloadF32(values); err != nil {
+				t.Fatal(err)
+			}
+			return values
+		}
+		scores := func(s *metalBatchSequence) []float32 {
+			t.Helper()
+			prefill(s, 12, 4)
+			target := read(b.model.logits.b, b.model.v)
+			d := b.mtp.draft
+			var batch metalLookupBatch
+			batch.append(s, []int{9}, uint32(s.slot*d.maxLen*d.kvDim))
+			if _, err := b.mtp.predict(&batch); err != nil {
+				t.Fatal(err)
+			}
+			return append(target, read(d.logits.b, d.v)...)
+		}
+		const boundary = sharedPromptBlock
+		prefix := make([]int, boundary, boundary)
+		rows := make([]int32, boundary)
+		for i := range prefix {
+			prefix[i] = (7*i + 3) % 23
+			rows[i] = int32(prefix[i])
+		}
+		suffix := func(ids ...int) []int { return append(slices.Clone(prefix), ids...) }
+		first := b.newSequenceForMTP(nil).(*metalBatchSequence)
+		prefill(first, rows...)
+		carry := func() []float32 { return read(b.mtp.tail, 4*b.model.d)[2*b.model.d:] }
+		expectedCarry := carry()
+		step := batchIteration{checkpointSpacing: boundary, groups: [][]int32{rows}, prefill: []*scheduledBatchRequest{{seq: first, history: suffix(19, 8, 10), mtp: true, reusePrompt: true}}}
+		step.advancePrefill(0)
+		prefill(first, 19, 8)
+		first.RememberPrompt(suffix(19, 8))
+		prefill(first, 10)
+		first.RememberConsumed(suffix(19, 8, 10))
+		first.Release()
+		branch := b.newSequenceForMTP(suffix(12, 4, 9)).(*metalBatchSequence)
+		if branch.Len() != boundary || branch.mtp.position != boundary {
+			t.Fatalf("unpaired branch at target %d, draft %d", branch.Len(), branch.mtp.position)
+		}
+		if !slices.Equal(carry(), expectedCarry) {
+			t.Fatal("restored draft carry differs from saved boundary")
+		}
+		got := scores(branch)
+		branch.Release()
+		cold := b.newSequenceForMTP(nil).(*metalBatchSequence)
+		prefill(cold, rows...)
+		if want := scores(cold); !slices.Equal(got, want) {
+			t.Fatal("restored target or draft logits differ from cold prefill")
+		}
+		cold.Release()
+		plain := b.NewSequenceForPrompt(prefix).(*metalBatchSequence)
+		prefill(plain, rows...)
+		plain.rememberBlockPrefix(prefix, periodicCheckpoint)
+		prefill(plain, 19)
+		plain.RememberConsumed(suffix(19))
+		plain.Release()
+		miss := b.newSequenceForMTP(suffix(12)).(*metalBatchSequence)
+		if miss.Len() != 0 {
+			t.Fatalf("reused %d target-only rows for MTP", miss.Len())
+		}
+		miss.Release()
+	})
+}
+
+// Overwrite the follower's draft KV, including the first uncommitted row.
+// The fork must copy the committed rows and stop before that sentinel.
+func checkMTPForkKV(t *testing.T, d *Decoder, src, dst, rows int) func() {
+	t.Helper()
+	rowBytes := int(d.kvStorage.bytesFor(int64(d.kvDim)))
+	stride := d.maxLen * rowBytes
+	committed := rows * rowBytes
+	want := make([][]byte, 2)
+	buffers := []buffer{d.blocks[0].kC, d.blocks[0].vC}
+	for i, kv := range buffers {
+		data := make([]byte, committed+rowBytes)
+		if err := kv.(byteRangeBuffer).DownloadBytesRange(src*stride, data); err != nil {
+			t.Fatal(err)
+		}
+		other := slices.Clone(data)
+		for j := range other {
+			other[j] = ^other[j]
+		}
+		if err := kv.(byteRangeBuffer).UploadBytesRange(dst*stride, other); err != nil {
+			t.Fatal(err)
+		}
+		copy(data[committed:], other[committed:])
+		want[i] = data
+	}
+	return func() {
+		t.Helper()
+		for i, kv := range buffers {
+			got := make([]byte, len(want[i]))
+			if err := kv.(byteRangeBuffer).DownloadBytesRange(dst*stride, got); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, want[i]) {
+				t.Fatalf("draft KV buffer %d differs across fork boundary %d", i, rows)
+			}
+		}
+	}
+}
+
+func TestBatchedQwen35MetalMTPLiveFork(t *testing.T) {
+	testMTPPrefixModels(t, func(t *testing.T, b *batchedMetalDecoder) {
+		prefill := func(s *metalBatchSequence, ids ...int32) {
+			t.Helper()
+			if _, err := b.Prefill([]gpudecode.BatchSequence{s}, [][]int32{ids}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		scores := func(s *metalBatchSequence) []float32 {
+			t.Helper()
+			var batch metalLookupBatch
+			window := []int{6}
+			if s.mtp.position < s.length {
+				window = []int{s.mtp.lagToken, 6}
+			}
+			d := b.mtp.draft
+			batch.append(&metalBatchSequence{slot: s.slot, length: s.mtp.position}, window, uint32(s.slot*d.maxLen*d.kvDim))
+			if _, err := b.mtp.predict(&batch); err != nil {
+				t.Fatal(err)
+			}
+			out := make([]float32, d.v+b.model.v)
+			if err := d.logits.b.DownloadF32(out[:d.v]); err != nil {
+				t.Fatal(err)
+			}
+			prefill(s, 6, 12, 8)
+			if err := b.model.logits.b.DownloadF32(out[d.v:]); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		for lag := 0; lag <= 1; lag++ {
+			source := b.newSequenceForMTP(nil).(*metalBatchSequence)
+			target := b.newSequenceForMTP(nil).(*metalBatchSequence)
+			seed := func(s *metalBatchSequence) {
+				prefill(s, 7, 3, 5, 11, 2, 17)
+				if lag == 1 {
+					s.mtp.position--
+					s.mtp.lagToken = 17
+				}
+			}
+			seed(target)
+			want := scores(target)
+			target.Release()
+			target = b.newSequenceForMTP(nil).(*metalBatchSequence)
+			prefill(target, 9, 13)
+			seed(source)
+			// Some fixture embeddings give identical carries for different
+			// prompts. Seed the destination so omitting either row is visible.
+			width := 2 * b.model.d
+			carry := make([]float32, 2*width)
+			if err := b.mtp.tail.DownloadF32(carry); err != nil {
+				t.Fatal(err)
+			}
+			from := carry[source.slot*width:][:width]
+			to := carry[target.slot*width:][:width]
+			for i := range to {
+				to[i] = from[i] + 10
+			}
+			if err := b.mtp.tail.UploadF32(carry); err != nil {
+				t.Fatal(err)
+			}
+			checkKV := checkMTPForkKV(t, b.mtp.draft, source.slot, target.slot, source.mtp.position)
+			if err := b.forkPromptPrefixes([]promptPrefixFork{{source, target, source.Len()}}); err != nil {
+				t.Fatal(err)
+			}
+			checkKV()
+			if source.Len() != target.Len() || *source.mtp != *target.mtp || source.mtp == target.mtp {
+				t.Fatalf("lag %d: inconsistent fork metadata", lag)
+			}
+			if err := b.mtp.tail.DownloadF32(carry); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(from, to) {
+				t.Fatalf("lag %d: incomplete draft carry", lag)
+			}
+			if got := scores(target); !slices.Equal(got, want) {
+				t.Fatalf("lag %d: forked draft or target scores differ from cold slot", lag)
+			}
+			if got := scores(source); !slices.Equal(got, want) {
+				t.Fatalf("lag %d: fork changed the leader", lag)
+			}
+			source.Release()
+			target.Release()
+		}
+	})
 }
