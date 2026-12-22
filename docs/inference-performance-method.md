@@ -702,6 +702,15 @@ Compare complete output and response time in both cases.
     dot product could repair from choices that already differ upstream.
     [Long-prefill routing controls](perf-notes-grouped-experts.md#where-qwen-prefill-width-changes-the-answer).
 
+30. For speculative prefill, count rows in the target and the draft
+    separately. Restore the boundary state each needs for its next input.
+    Compare the prompt-end distribution, every proposed distribution and
+    both rows of each target verification window with a cold run. Include
+    rejected proposals: identical emitted tokens can conceal a changed
+    draft. Remove one boundary input in a diagnostic, then recheck the
+    first proposal and total verified work.
+    [Paired MTP prompt reuse](perf-notes-qwen35-speculation.md#paired-mtp-prompt-reuse-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

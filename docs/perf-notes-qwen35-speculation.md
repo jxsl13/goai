@@ -46,3 +46,139 @@ python internal/benchcompare/qwen35_speculative_compare.py \
 
 [Target checkpoint](https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/tree/9716a636ee4bddc3fed678220b7a33dd2a4160ae) ·
 [DFlash2 drafters](https://huggingface.co/oneiron-dev/Qwen3.5-9B-DFlash2-GGUF/tree/29f18dd6cff53a55cc98bc153954d008e0e9a16a)
+
+## Paired MTP prompt reuse on M2 Pro
+
+On `47868d47b`, a direct Qwen decoder with `WithQwen35PrefixCache(2)`
+reused ordinary prompts. Calling `Generate` with `nlp.WithMTP()` ran
+both the target prefill and the embedded draft prefill from position zero
+on every request. On an exact repeat, both processed the same 4,227 tokens
+again.
+
+For the MTP draft, the embedding at position *p* is paired with the target
+residual at *p − 1*. The draft KV prefix stays live on the device as long
+as the corresponding target prefix does. Save one residual row in the
+same device buffer and command as the target recurrent checkpoint. A
+terminal checkpoint also contains the target logits. On restore, copy
+the row into the current draft workspace before processing a suffix or
+proposing the first token. The checkpoint must match the token history,
+the cold chunk boundaries and the prefill mode. The draft already uses
+the position before the next row across successive batches.
+[llama.cpp MTP cross-batch state](https://github.com/ggml-org/llama.cpp/blob/b13435/common/speculative.cpp#L1994-L2010)
+
+Use the Unsloth Qwen3.5-9B MTP Q4_K_M GGUF on the 19-core M2 Pro, Go
+1.27.5, context 8,192, two slots and 1,024 rows per physical chunk.
+After a five-token warmup, send five related documents A through E, an
+exact repeat of D immediately after D, and an unrelated document last.
+The related prompts share 3,130 token IDs and a compatible boundary at
+3,072. Each public call generates eight greedy tokens. Time from entry
+to return, counting rows in each prefill independently. The table gives
+medians from four fresh processes in candidate, parent, parent, candidate
+order. [Unsloth checkpoint revision](https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/tree/9716a636ee4bddc3fed678220b7a33dd2a4160ae)
+
+| Request | Input tokens | New rows in each model, parent | New rows in each model, candidate | Parent | Candidate |
+|---|---:|---:|---:|---:|---:|
+| A, first document | 4,419 | 4,419 | 4,419 | 12.90 s | 12.83 s |
+| B, first fork | 4,355 | 4,355 | 4,355 | 12.63 s | 12.59 s |
+| C | 4,355 | 4,355 | 1,283 | 12.61 s | 4.09 s |
+| D | 4,227 | 4,227 | 1,155 | 12.15 s | 3.63 s |
+| Repeat D | 4,227 | 4,227 | 0 | 12.13 s | 0.22 s |
+| E | 4,291 | 4,291 | 1,219 | 12.39 s | 3.83 s |
+| Unrelated | 782 | 782 | 782 | 3.15 s | 3.09 s |
+
+All seven calls together fell from 77.96 s to 40.28 s. The largest
+end-of-call Metal allocation reading over these requests rose from
+7,282,507,776 to 7,384,498,176 bytes (97.3 MiB more). This includes
+the recurrent checkpoints now actually retained in the two configured
+slots. The additional MTP payload in each checkpoint is one hidden-width
+F32 row. Switching between ordinary and MTP prefill starts a fresh set
+of checkpoints. A failed draft append releases entries from the
+interrupted prefill so a retry can rebuild both states.
+
+On Qwen3.5-4B-MTP with one slot and 512-row chunks, nine growing and
+repeated meeting transcripts required 30,791 input rows per model on
+the parent and 8,263 on the candidate. A single process per build took
+53.16 s and 15.64 s respectively. On the 0.8B checkpoint the complete
+seven-request document trace took 9.18 s and 4.96 s in a separate pair.
+
+### Check the proposal as well as the verified tokens
+
+Capture every draft vocabulary, both rows of each target verification
+window and the prompt-end target vocabulary. Compare against cold MTP
+on the same checkpoint and IDs. Across trained 0.8B, 4B, 9B and mixed
+Q8-KV traces, all 544 checked vocabulary rows were byte-identical.
+The Q8 trace included ordinary/MTP transitions and output limits of
+one, two, three, six, eight and sixteen tokens.
+
+Check that the requested drafter actually ran. Unsloth Studio verifies
+the resolved MTP drafter kind and records fallback reasons. Here the
+direct trace counts the two prefill passes and the draft and verifier
+vocabularies. This distinguishes an exact hit with a live drafter from
+a target-only fallback, even when both prefill counts are zero.
+[Unsloth Studio MTP engagement test](https://github.com/unslothai/unsloth/blob/79887c1deea63033864d47c6579a589162e785e7/tests/kaggle/test_studio_mtp_engages.py#L26-L47)
+
+In a diagnostic on the 0.8B model, omit just the boundary residual
+restore while restoring the same target state and reusing the same
+draft KV prefix. All eight prompt-end target rows, all 78 target
+verifier rows, and all emitted IDs still matched cold MTP. Twenty of
+39 draft vocabularies changed. Output text alone would have passed
+this faulty implementation.
+
+The dense and routed fixture tests also replace the draft working buffer
+between requests, switch prefill modes, stop through the callback and
+interrupt a draft append after a target chunk succeeds. They check
+checkpoint lifetime, retry and exact device values. A separate
+differential trace checked 648 prompt transitions across dense and
+routed fixtures, widths 2, 4 and 7, and one to three slots. Stopping,
+restarts, edits, truncations and repeated histories matched cold execution.
+
+The checked-in uninstrumented benchmark alternates two source-code
+suffixes after exposing their shared 3,072-token prefix. It took
+1.381 s/request on the 0.8B parent and 0.478 s/request on the
+candidate with two slots. Disabling the cache took 1.383 s/request on
+the candidate. Each figure covers three timed requests generating four
+tokens after setup.
+
+```sh
+GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-0.8B-MTP-Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MTPSharedPrefix$' -benchtime=3x -count=1
+```
+
+Across four trained histories per checkpoint, compare the eight target
+vocabularies used for the emitted tokens with llama.cpp b13435 on the
+same GGUF, prompt IDs and first seven continuation IDs. Use one sequence,
+context 8,192, F16 K/V, Flash Attention and a 512-row reference microbatch.
+All 96 greedy IDs matched, and 95/96 distributions passed cosine ≥0.995
+and softmax total variation ≤0.10. The 4B model's sixth row on the first
+meeting transcript had cosine 0.994832 and TV 0.000201. Cold MTP and
+cached MTP produced identical bytes on that row. Ordinary Go generation
+also matched all 96 greedy IDs on those fixed histories. The eleven-model
+architecture corpus reproduced its previous results at 785 positions.
+
+### Verify HTTP MTP engagement
+
+A server plan naming MTP can still fall back on an individual request.
+In the initial serial run, `ignore_eos=true` added EOS IDs to GoAI's
+logit-bias map. Its batch scheduler requires an empty bias map for MTP,
+and the response reported no proposed tokens. llama.cpp reported real
+proposals under that setting. For the MTP comparison, allow EOS and
+check eight output tokens and positive proposal telemetry on every
+request. The GGUF servers use their separate serving schedulers; the
+direct library change above is measured through `Decoder.Generate`.
+
+Run GoAI, llama.cpp b13435, llama.cpp, GoAI, with one client, the same
+Unsloth 9B MTP GGUF and explicit IDs. Use contiguous KV on GoAI,
+calibration off, context 8,192, and one proposed token per verification
+step. Both servers generated eight tokens per request. Over the seven
+measured requests, both proposed 28 tokens in each process; GoAI
+accepted 24 and llama.cpp accepted 17. All seven output texts agreed
+between engines in both pairs. Median elapsed time through completion
+over the trace was 70.14 s for GoAI and 81.39 s for llama.cpp.
+
+On C both active MTP servers reported zero cached tokens and delivered
+first content in 13.31 and 15.36 s respectively. On the exact repeat,
+GoAI reported 4,226 cached tokens and first content in 0.058 s;
+llama.cpp reported 4,223 and 0.070 s. This isolates an outstanding
+serving gap: the GoAI batched MTP scheduler can recover a prompt endpoint
+but excludes ordinary intermediate recurrent checkpoints when matching
+an MTP branch. [Batched prefix matching](../nlp/gpu/metal_batch_prefix.go)

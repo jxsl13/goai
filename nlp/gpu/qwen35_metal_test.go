@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"testing"
@@ -413,8 +414,100 @@ func TestQuantQwen35MetalMTP(t *testing.T) {
 					t.Fatalf("generated %v and observed %v, want %v", got, seen, want[:len(prompt)+5])
 				}
 			}
+			t.Run("prefix", func(t *testing.T) { testQwen35MTPPrefix(t, raw, d, prompt) })
 		})
 	}
+}
+
+func testQwen35MTPPrefix(t *testing.T, raw *gguf.RawFileHandle, cold *Decoder, prompt []int) {
+	t.Helper()
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 32, WithQwen35PrefillChunkSize(2), WithQwen35PrefixCache(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	check := func(ids []int, opts ...nlp.GenerateOption) {
+		t.Helper()
+		got, err := d.Generate(ids, 8, nlp.Greedy(), opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := cold.Generate(ids, 8, nlp.Greedy(), opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("cached generation %v, cold %v", got, want)
+		}
+	}
+	equalRows := func(a, b buffer, count int) {
+		t.Helper()
+		x, y := make([]float32, count), make([]float32, count)
+		if err := a.DownloadF32(x); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.DownloadF32(y); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(x, y) {
+			t.Fatal("restored device values differ from cold MTP")
+		}
+	}
+	first := nlp.WithTokenCallback(func(int) bool { return true })
+	check(prompt, nlp.WithMTP(), first)
+	p := d.qwen35.prefix
+	if len(p.entries) != 2 {
+		t.Fatalf("saved %d checkpoints, want 2", len(p.entries))
+	}
+	branch, tip := p.entries[0], p.entries[1]
+	if !tip.hasLogits {
+		t.Fatal("incomplete MTP tip")
+	}
+	// The draft's working residual can be overwritten or reallocated between calls.
+	d.qwen35.mtp.hidden.release()
+	check(prompt, nlp.WithMTP(), first)
+	if p.entries[1] != tip {
+		t.Fatal("exact repeat recomputed the MTP tip")
+	}
+	equalRows(d.logits.b, cold.logits.b, d.v)
+	equalRows(d.qwen35.mtp.hidden.b, cold.qwen35.mtp.hidden.b, d.d)
+
+	sibling := slices.Clone(prompt)
+	sibling[len(sibling)-1] = 7
+	check(sibling, nlp.WithMTP())
+	if tip.owner != nil || p.entries[0] != branch {
+		t.Fatal("branch did not reuse the intermediate checkpoint")
+	}
+	equalRows(d.qwen35.mtp.draft.logits.b, cold.qwen35.mtp.draft.logits.b, d.v)
+	equalRows(d.fullLogits.b, cold.fullLogits.b, 2*d.v)
+
+	mtpTip := p.entries[1]
+	check(sibling)
+	plainTip := p.entries[1]
+	if mtpTip.owner != nil {
+		t.Fatal("ordinary prefill reused an MTP checkpoint")
+	}
+	check(sibling, nlp.WithMTP())
+	if plainTip.owner != nil {
+		t.Fatal("MTP reused an ordinary checkpoint")
+	}
+	equalRows(d.qwen35.mtp.draft.logits.b, cold.qwen35.mtp.draft.logits.b, d.v)
+	equalRows(d.fullLogits.b, cold.fullLogits.b, 2*d.v)
+
+	// A target chunk can finish before the draft append fails. No
+	// checkpoint from that interrupted pass can be used on retry.
+	draft := d.qwen35.mtp.draft
+	record := draft.ops.newRecorder
+	failed := errors.New("draft prefill interrupted")
+	draft.ops.newRecorder = func() (recorder, error) { return nil, failed }
+	_, err = d.Generate(prompt, 8, nlp.Greedy(), nlp.WithMTP())
+	draft.ops.newRecorder = record
+	if !errors.Is(err, failed) || len(p.entries) != 0 {
+		t.Fatalf("interrupted draft: error %v, %d checkpoints", err, len(p.entries))
+	}
+	check(prompt, nlp.WithMTP())
+	equalRows(d.qwen35.mtp.draft.logits.b, cold.qwen35.mtp.draft.logits.b, d.v)
+
 }
 
 func TestQuantQwen35MetalMTPPairCommit(t *testing.T) {

@@ -5023,7 +5023,7 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler, opts ..
 func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler, prefillDone func(), control generation.Config) ([]int, error) {
 	return d.generateWithPrefill(prompt, maxNew, s, func(logits []float32) error {
 		if cached == 0 && prefillDone == nil && d.qwen35 != nil && d.qwen35.prefix != nil {
-			_, err := d.prefillQwen35(prompt, logits)
+			_, err := d.prefillQwen35(prompt, logits, nil)
 			return err
 		}
 		if err := d.stepNInto(prompt[cached:], cached, true, logits); err != nil {

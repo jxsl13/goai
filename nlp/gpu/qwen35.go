@@ -70,7 +70,9 @@ type qwen35MetalConfig struct {
 // that fork can retain their last compatible shared chunk. After an
 // extension, the cache favors a full-width chunk for future growth.
 // A single-slot cache may then replay the suffix on an exact repeat.
-// Zero slots disables the cache.
+// With embedded MTP generation the checkpoint also keeps the preceding
+// target residual for the draft. Ordinary and MTP prompts reuse checkpoints
+// from their own prefill path. Use zero slots to disable the cache.
 func WithQwen35PrefixCache(slots int) Qwen35MetalOption {
 	return func(c *qwen35MetalConfig) { c.prefixSlots = slots }
 }
