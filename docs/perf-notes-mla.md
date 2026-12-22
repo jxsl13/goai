@@ -3477,3 +3477,30 @@ full set. The exact-mode control reproduced all 2,560 parent rows bit
 for bit. The opt-in fast path reproduced the full last-row vocabulary
 and all four continuation vectors between its two APIs on the other
 nine histories.
+
+Repeat the all-row timings through the host download in reverse process
+order on the same M2 Pro (Go 1.27.5, 96 warmup tokens, context 8,192).
+On the report-length sweep, the medians of two observations per arm were
+3.69 → 3.33 s for 2,049 rows and 7.96 → 6.79 s for 4,096. At 2–512 rows
+the largest absolute change in a median was 2.1 ms. In a separate
+fresh-process comparison, GoAI took 6.98 and 10.88 s for 4,096 and 6,144
+rows. llama.cpp b13435 took 6.25 and 9.98 s at physical width 512, and
+5.84 and 9.33 s at width 2,048. Both engines materialized every host row.
+
+For long-prefix scoring, restore the same trained compact KV bytes in
+each GoAI build and exclude prefix construction from the timer. Build
+the reference cache from the identical report tokens using F16 K/V.
+The following are single observations per engine and history, in seconds.
+
+| Cached tokens | New rows | Input | Parent | Bounded scorer | llama.cpp b13435, width 2,048 |
+|---:|---:|---|---:|---:|---:|
+| 16,384 | 4,096 | Code | 28.24 | 14.37 | 12.95 |
+| 32,768 | 1,024 | Report | 8.74 | 6.85 | 4.89 |
+| 32,768 | 2,048 | Alternate text | 17.71 | 12.64 | 10.09 |
+| 32,768 | 2,049 | Code | 17.70 | 12.68 | 9.69 |
+
+The candidate produced finite scores and matched all 9,217 host greedy
+IDs in the resident verifier. Its full-score and sampling projections
+agreed bit for bit at the end of each history. Against llama.cpp both
+builds matched 9,073 greedy IDs. Distribution passes moved from 8,938
+to 8,929. These results apply to the opt-in compact DeepSeek path.
