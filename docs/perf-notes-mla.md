@@ -3251,8 +3251,9 @@ batch width while retaining their original attention gave 0.176. The
 6,144-token report was repeated to create the cached prefix. Each
 suffix was forked at the recorded absolute position.
 
-The direct schedule retains the original batch width throughout. To
-choose how many early blocks keep their compact attention, restore the
+For a complete 1,024- or 2,048-row tile, every layer of the direct
+schedule sees the same number of query rows. To choose how many early
+blocks keep their compact attention, restore the
 same prefix for each run. At the 40,960-token fork above, sweep the
 number of protected blocks while keeping the remaining layers on the
 existing streamed kernel. The time covers the public append and its
@@ -3278,6 +3279,13 @@ multiple complete tiles. Earlier tiles finish at the final cache write
 and the final tile produces the scores. Unaligned starting positions
 are included; the row count controls eligibility for a complete tile.
 
+For a past key visible to all 2,048 queries, one compact head requires
+2,048 × (576 + 512) multiply-adds for scores and values. The streamed
+alternative uses 2,048 × (192 + 128) plus 512 × (128 + 128) to reconstruct
+the per-head key and value once. Applying the latter to 19 of 27 blocks
+reduces this part of the arithmetic by about 46%. The count excludes
+softmax, masks, expert computation and memory traffic.
+
 For the upper boundary, a second llama.cpp graph keeps a single compact
 F16 KV head. Recreate it from the original checkpoint, compare the
 untouched tensors byte for byte, and verify all 56,623,104 converted
@@ -3297,3 +3305,12 @@ export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestDeepSeekMetalLongDirectAppend$' -count=1
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalDirectFastAppend$' -benchtime=2x
 ```
+
+Across 22 trained forks around the lower boundary, all 198 greedy
+choices matched the parent. Of the 198 full-vocabulary comparisons,
+197 met both parent distribution criteria. The cosine miss was 0.99414
+with total variation 0.000020. The largest variation in the sweep was
+0.0553. Against the original per-head F16 reference, distribution passes
+went from 192/198 to 193/198. Both GoAI builds agreed with 195/198
+reference greedy choices. The sweep included aligned and unaligned
+prefixes, complete and ragged query widths, and an exact-mode control.
