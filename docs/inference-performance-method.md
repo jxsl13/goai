@@ -61,11 +61,23 @@ and checkpoint hashes. A ratio above one favors GoAI.
   the clients until every request finishes.
 
 For prefill and decode, take the median across clients in each run.
-Average the two adjacent GoAI/llama.cpp ratios for each metric. The probe
-rejects token-count mismatches, reported cache hits and streams without
-two distinct content timestamps. Different engines may choose different
-tokens. The last three columns count exact output text matches by prompt
-within each engine and across both adjacent pairs.
+Record GoAI's token budget and standalone prefill limit from `/props` and
+the reference context's reported `n_batch` and `n_ubatch` from its startup
+log at verbosity 4. To compare a fixed setting, add `--prefill-rows 512`.
+The matrix passes both batch flags to both servers and checks the reported
+limits before warm-up. The test context also accommodates the requested
+width. These are row limits. Short inputs and sampling
+tails can use fewer rows.
+
+Average the adjacent GoAI/llama.cpp ratios only when each engine repeats
+its own observed limits. When a limit changes or an older report lacks
+the observations, the table shows both ratios in run order. For default
+serving comparisons the two engines can still choose different limits.
+Inspect the individual process logs and rerun with a common limit before
+attributing such a difference to a kernel. The last three columns count
+exact output text matches by prompt within and across engines.
+The probe rejects token-count mismatches, reported cache hits and
+streams without two distinct content timestamps.
 See the [M2 Pro results](perf-notes-frontier-matrix.md) for all three model families.
 
 ### Compare native MLX serving with GGUF engines

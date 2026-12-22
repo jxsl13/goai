@@ -29,6 +29,29 @@ func plannerFixture(t *testing.T) gpu.ModelMemory {
 	return model
 }
 
+func TestMakePlanReportsMemoryLimitedPrefill(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 8192
+	cfg := settings{parallel: 1, slotContext: 8192, speculative: gpu.SpeculativeOff}
+	host := planningHost(32)
+	for _, rows := range []int{64, 512} {
+		req := planMemoryRequest(m, cfg, 0, 1, rows, true)
+		budget, err := m.MinimumMetalBudget(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host.HostAvailable = budget + gib
+		plan, err := MakePlan(host, m, nil, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := slices.Contains(plan.Reasons, "memory fit reduced standalone prefill from 512 to 64 rows")
+		if plan.PrefillChunk != rows || got != (rows == 64) {
+			t.Fatalf("budget for %d rows: %+v", rows, plan)
+		}
+	}
+}
+
 func TestMakePlanModelAndHostMatrix(t *testing.T) {
 	fixture := plannerFixture(t)
 	for _, ram := range []int64{8, 16, 24, 32, 64, 128, 192} {
