@@ -431,3 +431,59 @@ export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestDeepSeekMetalPrefixForkScores$' -count=1 -v
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalPrefixFork$' -benchtime=2x -count=1
 ```
+
+## Direct Qwen final-row scoring
+
+A caller that configures `WithQwen35PrefixCache` on
+`NewQuantQwen35MetalFromGGUF` can reuse the same recurrent checkpoints
+when calling `Generate`, `StepNLast` or `StepNLastInto` at position zero.
+On d3668e1ad the two scoring calls always evaluated the complete prompt.
+An exact hit now restores the recurrent state and downloads the saved
+vocabulary. A partial hit restores a checkpoint compatible with the new
+prompt's physical chunk boundaries and scores the suffix. A live manual
+checkpoint preserves ordinary scoring restart semantics. Changing the
+fast cached attention mode clears the automatic checkpoints.
+
+Use the document trace from the shared-document experiment above with
+two checkpoint slots on a 19-core M2 Pro, 32 GiB and Go 1.27.5. Alternate
+the allocating and caller-buffer APIs. Stop the timer when the final
+vocabulary row is available to the caller. Then evaluate three greedy
+continuations and save their complete score rows outside the timer.
+Use a fresh process for each build and reverse build order. The totals
+sum the seven scoring calls after the five-token warm-up. These direct
+library measurements use the same GGUF on each side.
+
+| Scoring workload | Parent median | Prefix reuse median |
+|---|---:|---:|
+| Qwen3.5-2B, seven calls, width 512 | 19.27 s | 9.55 s |
+| Qwen3.6-35B-A3B, seven calls, width 1,024 | 40.44 s | 20.73 s |
+| MoE, first document, 4,419 tokens | 6.71 s | 6.75 s |
+| MoE, first unseen branch, 4,355 tokens | 6.60 s | 6.61 s |
+| MoE, learned branch, 4,355 tokens | 6.59 s | 2.16 s |
+| MoE, exact repeat, 4,227 tokens | 6.41 s | 1.7 ms |
+
+The two MoE totals ranged from 40.33 to 40.54 s on the parent and
+20.73 to 20.74 s with reuse. Peak end-of-request Metal allocation
+increased by 126.6 MiB on the MoE and 39.5 MiB on the 2B model as the
+scorer populated the two requested checkpoint slots. Both builds
+returned identical FP32 bytes on all 64 vocabulary rows across the two
+models. For five documents per model, the archived llama.cpp b13435
+reference used the same GGUF, prompt IDs and three continuation IDs.
+All 40 rows matched its top token and met cosine ≥0.995 and softmax
+total variation ≤0.10. Cold single-request prefill remains a separate
+measurement.
+
+The same alternating API trace on 0.8B and 9B brought the parent
+comparison to 128 byte-identical vocabulary rows across four models.
+On 9B, all 20 independent distributions passed and 19 top tokens
+matched llama.cpp. Both GoAI builds had the same disagreement. In a
+separate 0.8B test, interleave ordinary and MTP generation, last-row
+scoring, full-row restarts and continuations with Q8 KV. Toggle fast
+cached attention between two passes. Both the generated tokens and
+score digests matched cache-disabled execution throughout.
+
+```sh
+export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-2B-Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestQwen35FinalScoresReusePrefix$' -count=1
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35RepeatedPromptScores$' -benchtime=2x
+```

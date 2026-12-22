@@ -861,6 +861,17 @@ Compare complete output and response time in both cases.
     matrix hashes and tokenizes the model before the paired server runs,
     so disk-cold measurements require separately prepared token IDs.
 
+42. Trace each public operation that should reuse a prompt. A decoder
+    can use checkpoints for generation while its scoring entry points
+    still run a full forward pass. Alternate the allocating and
+    caller-buffer score APIs on the same sequences. Include the first
+    document, a new branch, a learned branch, an exact repeat and an
+    unrelated document. Time until the complete vocabulary reaches the
+    caller. Compare every score and several subsequent vocabulary rows
+    with cold execution. Exercise a manual checkpoint and a change of
+    attention mode before accepting a cache hit.
+    [Direct Qwen final-row scoring](perf-notes-omlx.md#direct-qwen-final-row-scoring).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

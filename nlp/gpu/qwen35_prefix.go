@@ -198,6 +198,21 @@ type qwen35PrefixCache struct {
 	entries      []*Qwen35Checkpoint // least recently used first
 }
 
+// A scoring restart must invalidate caller-owned checkpoints. Use the
+// ordinary forward for that restart, even if the cached prompt matches.
+func (s *qwen35Decoder) canReuseScoringPrefix() bool {
+	if s.prefix == nil {
+		return false
+	}
+	live := 0
+	for _, c := range s.prefix.entries {
+		if c.owner != nil {
+			live++
+		}
+	}
+	return live == len(s.checkpoints)
+}
+
 func (p *qwen35PrefixCache) clear() {
 	for _, c := range p.entries {
 		c.Release()
