@@ -672,6 +672,15 @@ Compare complete output and response time in both cases.
     implementation.
     [Default compact prefill on M2 Pro](perf-notes-mla.md#default-compact-prefill-on-m2-pro).
 
+27. To measure recurrent prefix reuse, hold both the checkpoint count and
+    physical prefill width fixed. Record the first differing token, the
+    deepest common chunk boundary, the checkpoint actually restored and
+    the elapsed public request. Include the first request that exposes a
+    fork in the trace total. Exercise exact repeats, ordinary extensions,
+    nested branches and an unrelated document. Replay every history with
+    reuse disabled and compare the full vocabulary through several
+    continuations. [Qwen checkpoint retention on M2 Pro](perf-notes-omlx.md#reusing-a-shared-document-in-the-direct-go-decoder).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
