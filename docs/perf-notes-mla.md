@@ -3669,3 +3669,86 @@ export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestDeepSeekMetal(HiddenRowsAcrossTiles|PrefixForkScores)$' -count=1 -v
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalReconstructedPrefixFork$' -benchtime=2x -count=1
 ```
+
+## Reconstructed KV in the HTTP server
+
+On `d3e33c331`, the batched DeepSeek-V2 server stored a 512-feature
+latent and a 64-feature rotary key per token and layer. The direct
+decoder could instead store 192 key features and 128 value features per
+head. To price this change in the server, compare the ordinary paged
+server, its one-slot contiguous adapter with compact KV, and the same
+adapter with reconstructed KV. Hold the GGUF, prompt IDs, context and
+generator fixed. After a 96-token warmup, a cold 6,144-token report
+at batch and microbatch 512 reached first text in 10.85, 11.12 and
+9.15 s respectively (one screen per configuration on a 19-core M2 Pro).
+The isolated adapter trial still advertised compact memory costs.
+
+The supported `--mla-cache reconstructed` layout allocates distinct
+rectangular K and V matrices for each slot and layer. The memory planner
+charges 276,480 bytes per token across 27 layers in this model, and
+calibration records the layout in its cache key. For a mixed batch,
+evaluate attention against each slot's own positions, then route all
+residual rows through the feed-forward layer together. Test prefix copying
+with a partial-page length because key and value rows have different
+widths. Release the slots only after reading all continuation scores.
+
+A 96-token warmup produced an invalid first token in an early native
+trial at context 16,640, with both 512- and 2,048-row budgets. The same
+request succeeded at context 8,192. Holding the inputs and larger
+context fixed, allow the M2 Pro recorder to pad its private expanded
+matrix operands to a multiple of 64. The warmup succeeded, as did a
+sweep from 64 through 513 tokens. Check individual projection widths because
+two ragged slot spans can add up to an aligned batch. The operator
+continues to read and publish the logical token rows.
+
+For Go callers, pass `gpu.WithMetalReconstructedMLA()` to both
+`gpu.ProfileGGUF` and `gpu.NewBatchedMetalFromGGUF`. The library
+accepts one contiguous cache per slot with this option. In HTTP
+comparisons, record slot count, per-slot context, shared capacity,
+prompt-cache hits and startup layout for each process. llama.cpp
+distinguishes per-sequence and unified storage in its server options.
+[llama.cpp b13435 server options](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/server/README.md)
+
+At batch 512 and 2,048, run a six-request trace spanning 2,048–6,350
+tokens with document forks, an exact repeat and an unrelated control.
+Run it once cold and again with prefix reuse. Save the prompt-end distribution and three more
+teacher-forced rows separately from HTTP timing. Across the four
+conditions all 96 rows agreed with llama.cpp b13435 on top-1 and met
+cosine ≥ 0.995 and softmax total variation ≤ 0.10. The minimum cosine
+was 0.99758 and the maximum variation was 0.03869.
+
+Measure one slot at context 16,640 with speculation off, zero cached
+tokens, a 96-token warmup, and four greedy outputs. Request batch and
+microbatch limits of 2,048. Run parent, reconstructed, llama.cpp b13435,
+llama.cpp, reconstructed, parent in fresh processes. The default compact
+server caps physical passes at 512 rows on this schedule. Reconstructed
+and compact fast can use wider passes. Times are median seconds to first
+nonempty HTTP text. The compact fast column is a separate single-process
+control. All four measured output texts matched across the engines.
+
+| Input tokens | Default compact | Compact fast | Reconstructed | llama.cpp |
+|---:|---:|---:|---:|---:|
+| 2,048 | 2.81 | 2.38 | 2.43 | 2.38 |
+| 6,144 | 10.86 | 8.17 | 8.20 | 8.31 |
+| 12,288 | 30.78 | 20.28 | 20.13 | 20.26 |
+| 16,384 | 48.25 | 30.50 | 30.54 | 30.29 |
+
+For a width-controlled comparison, reserve two 8,192-token slots and set
+both batch limits to 512. Submit independent 6,144-token requests from
+a client barrier with prompt reuse off. Wall time through both fourth
+tokens was 22.4 s with default compact KV, 21.0 s with compact fast,
+18.5 s with reconstructed KV and 18.0 s with llama.cpp (two processes
+per arm). The same binaries ran a separate 128-output request. After
+first text, elapsed time per remaining token was about 17 ms for the
+default, 25 ms for reconstructed KV and 22 ms for llama.cpp. Long
+outputs can therefore consume the prefill saving.
+
+To repeat the trained ragged regression and the split/fused, multi-slot
+fork test on Metal, run the following commands.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestDeepSeekMetalReconstructedServingPrefill$' -count=1 -v
+go test ./nlp/gpu -run '^TestQuantDeepSeekV2MetalFromGGUF/(Split|Fused)/ReconstructedBatch$' -count=1 -v
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalServingKVLayout$' -benchtime=1x -count=1
+```

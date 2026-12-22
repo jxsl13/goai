@@ -1187,10 +1187,10 @@ func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block
 	return e
 }
 
-func (d *Decoder) recordMLAInputs(r recorder, b block, pos, rows int, rotate bool) error {
+func (d *Decoder) recordMLAInputs(r recorder, b block, residual buffer, pos, rows int, rotate bool) error {
 	H, qkH, nope, rope := d.h, d.qkHead, d.qkNope, d.qkRope
 	qDim := H * qkH
-	e := d.norm(r, d.dx.b, b.gAttn, b.bAttn, d.xn.b, rows) // input_layernorm → xn
+	e := d.norm(r, residual, b.gAttn, b.bAttn, d.xn.b, rows) // input_layernorm → xn
 
 	if b.wq != nil {
 		e = firstErr(e, b.wq.record(r, d.xn.b, d.mlaQ.b, rows))
@@ -1270,19 +1270,22 @@ func (d *Decoder) appendLatentCache(r recorder, dst buffer, offset, start, pos, 
 // and the SHARED k_pe → assemble the rectangular per-head Q [qkHead] / K [qkHead] (k_pe broadcast to
 // every head) and the VHead-wide V straight into the KV cache → MHARect (rectangular) → o_proj.
 func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecorder, b block, pos, rows, maxKeys int) error {
-	H, qkH, nope, rope, vH := d.h, d.qkHead, d.qkNope, d.qkRope, d.vHead
-	kvH := nope + vH // kv_b per-head width (k_nope + value)
-	qDim, vDim := H*qkH, H*vH
-	compW := d.kvLoRA + rope // kv_a output width: [kv_latent | k_pe]
-	cache, fused := r.(mlaCacheRecorder)
-
-	e := d.recordMLAInputs(r, b, pos, rows, !fused && !d.mlaCompact)
-	if d.mlaCompact {
-		if e != nil {
-			return e
-		}
-		return d.recordCompactMLAAttention(r, b, pos, rows, maxKeys)
+	if !d.mlaCompact {
+		return d.recordReconstructedAttention(r, rect, b, d.dx.b, pos, rows, false)
 	}
+	if err := d.recordMLAInputs(r, b, d.dx.b, pos, rows, false); err != nil {
+		return err
+	}
+	return d.recordCompactMLAAttention(r, b, pos, rows, maxKeys)
+}
+
+func (d *Decoder) recordReconstructedAttention(r recorder, rect rectangularAttentionRecorder, b block, residual buffer, pos, rows int, cacheOnly bool) error {
+	H, qkH, nope, rope, vH := d.h, d.qkHead, d.qkNope, d.qkRope, d.vHead
+	kvH := nope + vH
+	qDim, vDim := H*qkH, H*vH
+	compW := d.kvLoRA + rope
+	cache, fused := r.(mlaCacheRecorder)
+	e := d.recordMLAInputs(r, b, residual, pos, rows, !fused)
 	e = firstErr(e, b.wkvB.record(r, d.mlaLatent.b, d.mlaKV.b, rows))
 
 	// Assemble the new tokens' K/V into the cache at row pos: K[h] = [k_nope_h | k_pe(shared)],
@@ -1302,10 +1305,13 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 		}
 	}
 
+	if cacheOnly {
+		return e
+	}
 	// Rectangular attention over the cache [0 : pos+rows], then the output projection onto dx.
 	return firstErr(e,
 		rect.MHARect(d.mlaQ.b, b.kC, b.vC, d.mlaAttn.b, rows, pos+rows, H, H, qkH, vH, 1, 0, d.mlaScale),
-		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, d.dx.b, rows, d.d), // dx += attn·Wo
+		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, residual, rows, d.d), // dx += attn·Wo
 	)
 }
 

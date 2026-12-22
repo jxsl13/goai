@@ -51,7 +51,8 @@ type ModelMemory struct {
 	Draft *DraftMemory
 
 	// Layout supports the optional whole-key score workspace.
-	wideMLAPrefill bool
+	wideMLAPrefill   bool
+	reconstructedMLA bool
 
 	architecture  string
 	layers        int
@@ -93,7 +94,10 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 	for _, option := range options {
 		option(&config)
 	}
-	memory, err := profileMetalGGUF(raw, config.lora)
+	if err := config.validateMLALayout(ggufdispatch.Family(raw)); err != nil {
+		return ModelMemory{}, err
+	}
+	memory, err := profileMetalGGUF(raw, config)
 	if err != nil {
 		return ModelMemory{}, err
 	}
@@ -129,9 +133,9 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 	return memory, nil
 }
 
-func profileMetalGGUF(raw *gguf.RawFileHandle, adapters []metalLoRAAdapter) (ModelMemory, error) {
+func profileMetalGGUF(raw *gguf.RawFileHandle, config metalBatchConfig) (ModelMemory, error) {
 	arch := ggufdispatch.Family(raw)
-	if len(adapters) > 0 {
+	if len(config.lora) > 0 {
 		if !MetalSupportsBatching(arch) || arch == "deepseek2" || arch == "qwen35" || arch == "qwen35moe" || arch == "gemma3" {
 			return ModelMemory{}, fmt.Errorf("nlp/gpu: LoRA requires a dense pre-norm SwiGLU decoder, got %s", arch)
 		}
@@ -143,7 +147,7 @@ func profileMetalGGUF(raw *gguf.RawFileHandle, adapters []metalLoRAAdapter) (Mod
 			return ModelMemory{}, err
 		}
 		defer model.Close()
-		return deepSeekMetalMemoryProfile(raw, model, true, kvF16)
+		return deepSeekMetalMemoryProfile(raw, model, !config.reconstructedMLA, kvF16)
 	case "gemma3":
 		model, c, err := loadGemma3MetalWeights(raw)
 		if err != nil {
@@ -203,7 +207,7 @@ func profileMetalGGUF(raw *gguf.RawFileHandle, adapters []metalLoRAAdapter) (Mod
 			return ModelMemory{}, err
 		}
 		defer model.Close()
-		return denseMemoryProfile(raw, model, adapters...)
+		return denseMemoryProfile(raw, model, config.lora...)
 	}
 }
 

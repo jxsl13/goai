@@ -19,6 +19,7 @@ const (
 )
 
 type metalBatchConfig struct {
+	reconstructedMLA    bool
 	fastCachedAttention bool
 	mlaPrefillRows      int
 
@@ -38,6 +39,21 @@ type metalBatchConfig struct {
 
 // MetalBatchOption configures a batched Metal decoder.
 type MetalBatchOption func(*metalBatchConfig)
+
+// WithMetalReconstructedMLA stores per-head DeepSeek-V2 keys and values in
+// binary16, in a contiguous cache per slot. This trades more memory and
+// decode bandwidth for narrower attention products during long prompt prefill.
+// Pass the same option to ProfileGGUF to size the context before allocation.
+func WithMetalReconstructedMLA() MetalBatchOption {
+	return func(cfg *metalBatchConfig) { cfg.reconstructedMLA = true }
+}
+
+func (cfg metalBatchConfig) validateMLALayout(family string) error {
+	if cfg.reconstructedMLA && (family != "deepseek2" || cfg.q8KV || cfg.usesPagedKV() || cfg.disk != nil) {
+		return fmt.Errorf("nlp/gpu: reconstructed MLA requires DeepSeek-V2 with contiguous F16 KV")
+	}
+	return nil
+}
 
 // WithMetalFastCachedAttention enables the same alternative attention
 // reductions as Decoder.SetFastCachedAttention for this batch's lifetime.
@@ -529,7 +545,7 @@ func (p *metalPagedKV) appendPage(slot int, id uint32) {
 }
 
 func (b *batchedMetalDecoder) cacheBase(seq *metalBatchSequence) uint32 {
-	if b.paged != nil {
+	if b.paged != nil || b.reconstructed != nil {
 		return uint32(seq.slot)
 	}
 	return uint32(seq.slot * b.model.maxLen * b.model.kvDim)

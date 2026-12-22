@@ -29,6 +29,7 @@ type batchedMetalDecoder struct {
 	denseTile        int
 	model            *Decoder
 	latentWindow     buffer
+	reconstructed    [][]metalRectKV
 	slots            []*metalBatchSequence
 	active           []*metalBatchSequence
 	seen             []bool
@@ -134,6 +135,10 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	for _, option := range options {
 		option(&config)
 	}
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	if err := config.validateMLALayout(arch); err != nil {
+		return nil, err
+	}
 	if config.slotOnly && config.disk != nil {
 		return nil, fmt.Errorf("nlp/gpu: slot-only prompt reuse cannot use a disk cache")
 	}
@@ -166,7 +171,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		if config.q8KV || len(config.lora) > 0 {
 			return nil, fmt.Errorf("nlp/gpu: batched DeepSeek requires F16 latent storage without LoRA")
 		}
-		d, err = newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true, kvF16, maxSequences, config)
+		d, err = newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, !config.reconstructedMLA, kvF16, maxSequences, config)
 	case "gemma3":
 		d, err = newGemma3Decoder(raw, contextLimit, maxSequences, config)
 	case "qwen35", "qwen35moe":
@@ -179,7 +184,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if err != nil {
 		return nil, err
 	}
-	if (d.kvStorage != kvF16 && (d.kvStorage != kvQ8 || !d.metalKVLayout.q8)) || (d.qwen35 == nil && !d.mlaCompact && !denseMetalBatchEligible(d)) || d.v > math.MaxInt32/maxSequences {
+	if (d.kvStorage != kvF16 && (d.kvStorage != kvQ8 || !d.metalKVLayout.q8)) || (d.qwen35 == nil && !d.mla && !denseMetalBatchEligible(d)) || d.v > math.MaxInt32/maxSequences {
 		d.Release()
 		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
@@ -192,6 +197,12 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		batch.mlaPrefillRows = config.mlaPrefillRows
 		// This shape has a dense first block followed by resident routed experts.
 		d.mlaLongPrefill = config.mlaPrefillRows >= 1024 && len(config.cpuExperts) == 0 && d.hasLongMLAStem()
+	}
+	if config.reconstructedMLA {
+		if err := batch.initReconstructedKV(); err != nil {
+			batch.Close()
+			return nil, err
+		}
 	}
 	if d.mlaCompact {
 		dev, err := metalFactory()
@@ -417,6 +428,7 @@ func (b *batchedMetalDecoder) Close() {
 		}
 		b.model.Release()
 		b.model = nil
+		b.reconstructed = nil
 		b.paged = nil
 		clear(b.slots)
 		clear(b.active)
@@ -702,7 +714,9 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 	seq, offset := 0, 0
 	for seq < len(prompts) {
 		first := seq
-		if len(prompts) == 1 && b.mlaPrefillRows > metalBatchTile {
+		if len(prompts) == 1 && d.mlaTileReconstructed {
+			tile = d.prefillChunkRows(b.active[0].length+offset, len(prompts[0])-offset)
+		} else if len(prompts) == 1 && b.mlaPrefillRows > metalBatchTile {
 			pos := b.active[0].length + offset
 			tile = b.mlaTile(len(prompts[0])-offset, pos)
 		}
@@ -1017,7 +1031,7 @@ func (b *batchedMetalDecoder) recordHidden(r recorder, rows int, states []uint32
 		return fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
 	}
 	cacheOnly := !predict && capture == nil
-	if d.mlaCompact {
+	if d.mla {
 		var outputs []int
 		if capture == nil {
 			outputs = selected

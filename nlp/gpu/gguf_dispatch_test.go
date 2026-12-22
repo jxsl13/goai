@@ -21,6 +21,29 @@ func TestDeepSeekMetalCacheOptionsRejectOtherFamilies(t *testing.T) {
 	}
 }
 
+func TestReconstructedBatchRejectsIncompatibleLayout(t *testing.T) {
+	for _, tc := range []struct {
+		name, arch string
+		option     MetalBatchOption
+	}{
+		{"dense", "llama", nil}, {"paged", "deepseek2", WithMetalKVPoolTokens(64)}, {"q8", "deepseek2", WithMetalKVQ8()}, {"disk", "deepseek2", WithMetalKVDiskCache("unused", 0, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": tc.arch}}}
+			opts := []MetalBatchOption{WithMetalReconstructedMLA()}
+			if tc.option != nil {
+				opts = append(opts, tc.option)
+			}
+			if _, err := ProfileGGUF(raw, opts...); err == nil || !strings.Contains(err.Error(), "contiguous F16 KV") {
+				t.Fatalf("profile: %v", err)
+			}
+			if _, err := NewBatchedMetalFromGGUF(raw, 1, 64, opts...); err == nil || !strings.Contains(err.Error(), "contiguous F16 KV") {
+				t.Fatalf("decoder: %v", err)
+			}
+		})
+	}
+}
+
 func TestGGUFDispatchUnknownArchitecture(t *testing.T) {
 	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "unrecognized"}}}
 	for _, tc := range []struct {

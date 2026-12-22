@@ -102,7 +102,7 @@ func (m *ModelMemory) prepareMetalMemory(req MetalMemoryRequest) (int64, error) 
 		}
 		return extra, nil
 	}
-	if !m.Batchable || (storage != kvF16 && storage != kvQ8) || len(m.windowKV) != 0 {
+	if !m.Batchable || m.reconstructedMLA || (storage != kvF16 && storage != kvQ8) || len(m.windowKV) != 0 {
 		return 0, fmt.Errorf("nlp/gpu: %s does not support a shared pool with this KV storage", m.architecture)
 	}
 	perToken := m.KVBytes(req.Q8)

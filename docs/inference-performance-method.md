@@ -802,6 +802,15 @@ Compare complete output and response time in both cases.
     can conceal an overwritten activation used by an auxiliary head.
     [Reconstructed F16 prompt tiles](perf-notes-mla.md#reconstructed-f16-prompt-tiles).
 
+37. To test whether a direct decoder gain transfers to serving, vary the
+    matrix layout and the scheduler adapter independently. Use the same
+    endpoint, prompt IDs, output budget, physical batch limit and cache
+    policy. Check the advertised bytes per token against both matrix
+    dimensions. Exercise independent slots with different lengths, a
+    partial prefix fork and reversed decode order. Measure first text,
+    time through the last token and concurrent completion separately.
+    [Reconstructed KV in the HTTP server](perf-notes-mla.md#reconstructed-kv-in-the-http-server).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

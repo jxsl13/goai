@@ -129,12 +129,16 @@ func (cfg *settings) loadBatchOptions(raw *gguf.RawFileHandle) error {
 	if err != nil {
 		return err
 	}
-	if len(directions) == 0 && len(cfg.lora) == 0 && len(cfg.cpuExpertLayers) == 0 && len(cfg.cpuFFNLayers) == 0 {
+	if !cfg.planning.reconstructedMLA && len(directions) == 0 && len(cfg.lora) == 0 && len(cfg.cpuExpertLayers) == 0 && len(cfg.cpuFFNLayers) == 0 {
 		return nil
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
 	options := make([]gpu.MetalBatchOption, 0, len(cfg.lora)+1)
 	layout := sha256.New()
+	if cfg.planning.reconstructedMLA {
+		options = append(options, gpu.WithMetalReconstructedMLA())
+		fmt.Fprintln(layout, "mla-cache=reconstructed")
+	}
 	if len(cfg.cpuExpertLayers) > 0 {
 		options = append(options, gpu.WithMetalCPUExperts(cfg.cpuExpertLayers))
 		fmt.Fprintf(layout, "cpu-experts=%v\n", cfg.cpuExpertLayers)
@@ -226,7 +230,7 @@ func openPlannedDecoderWithOptions(raw *gguf.RawFileHandle, cfg settings, plan P
 	if plan.Capacity < 1 || plan.MaxContext < 1 {
 		return nil, fmt.Errorf("gollama: invalid planned Metal capacity")
 	}
-	batched := plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(cfg.lora) != 0 || len(cfg.control.files) != 0
+	batched := cfg.planning.reconstructedMLA || plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(cfg.lora) != 0 || len(cfg.control.files) != 0
 	switch {
 	case batched && cfg.planning.q8KV && plan.PoolBytes == 0:
 		return nil, fmt.Errorf("gollama: Q8 Metal KV serves several sequences only from the shared KV pool")

@@ -67,6 +67,9 @@ func (d *Decoder) enableMLAProjectionPadding(r recorder, rows int) mlaProjection
 func (b *batchedMetalDecoder) recordMLALayers(r recorder, states []uint32, cacheOnly bool, selected []int) error {
 	d := b.model
 	rows := len(states) / 2
+	if b.reconstructed != nil {
+		return b.recordReconstructedMLA(r, states, cacheOnly, selected)
+	}
 	if d.mlaLongPrefill && (rows == 1024 || rows == 2048) {
 		_, pos, end := mlaSpan(states, 0)
 		if end == rows && pos >= mlaStreamMaxKeys && pos+rows <= mlaLongMaxKeys {
@@ -155,7 +158,7 @@ func (b *batchedMetalDecoder) recordMLARange(r recorder, states []uint32, cacheO
 			}
 			return nil
 		}
-		if err := d.recordMLAInputs(r, layer, 0, rows, false); err != nil {
+		if err := d.recordMLAInputs(r, layer, d.dx.b, 0, rows, false); err != nil {
 			return err
 		}
 		direct := false

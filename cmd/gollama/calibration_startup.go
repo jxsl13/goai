@@ -67,6 +67,8 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	report := startupPlan{Plan: fallback, Host: host, Model: model, Profile: cfg.planning.profile, Source: "off", KVType: "f16"}
 	if cfg.planning.q8KV {
 		report.KVType = "q8"
+	} else if cfg.planning.reconstructedMLA {
+		report.KVType = "f16-reconstructed"
 	}
 	if cfg.planning.calibrate == calibrationOff {
 		return report, nil
