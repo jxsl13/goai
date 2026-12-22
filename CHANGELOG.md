@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `--n-cpu-ffn` and `gpu.WithMetalCPUFFN` open models whose weights exceed the Metal working set. The planner already allowed for the feed-forward weights kept on the CPU, but the decoder still counted them against the Metal budget and refused to start (#1877).
 - `gpu.Decoder.ProfileMetalStepN` times one prefill chunk per Metal encoder label, as `ProfileMetalStep` does for one decode step, and fails when the chunk spans more than one command buffer. On Qwen3.6-35B-A3B, a 512-token chunk spends 61% of its labelled GPU time in `moe.grouped_mm` (#2320).
 - DeepSeek (MLA) prefill on Metal computes the latent score matrix with an MPS product. The fragment kernel reached 1.2 TFLOP/s on a 512-query, 6,656-key tile and MPS reaches 4.3, so the tile drops from 69 to 27 ms. DeepSeek-V2-Lite-Chat Q4_K_M prefills a 6,755-token prompt at 397 tokens/s instead of 278 (llama.cpp b13171: 614–663), with unchanged greedy output (#2319).
 - DeepSeek (MLA) decode on Metal reads each shared latent value row once for all query heads. The value pass split its grid by head, so 16 heads read the same 512-channel latent cache 16 times. A key-chunked pass now feeds one value load to every head and merges the chunks afterwards. On DeepSeek-V2-Lite-Chat Q4_K_M at 6,755 tokens of context, gollama decodes 48–50 tokens/s instead of 25.7 (llama.cpp b13171: 42.6), and greedy output is unchanged (#2319).

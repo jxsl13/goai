@@ -118,3 +118,48 @@ func TestProfileGGUFPlacesCPUFFN(t *testing.T) {
 		t.Fatal("profile accepted a CPU FFN block past the model depth")
 	}
 }
+
+// smallMetal is the Metal device with a chosen working-set budget.
+type smallMetal struct {
+	metal.Backend
+	budget int64
+}
+
+func (s smallMetal) AvailableMemory() (int64, bool) { return s.budget, true }
+
+// A model whose weights exceed the Metal working set opens once enough
+// feed-forward weights stay on the CPU.
+func TestMetalCPUFFNExtendsBudget(t *testing.T) {
+	const ctxSize = 256
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: ctxSize, Dim: 256, Heads: 4, KVHeads: 2,
+		Layers: 2, Hidden: 2048, Eps: 1e-5, RopeBase: 10000}, nil)
+	profile, err := ProfileGGUF(raw, WithMetalCPUFFN([]int{0, 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := profile.fixedMetalBytes(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	needed := fixed + ctxSize*profile.KVPerToken[kvF16] - profile.HostExpertBytes
+	open := func(budget int64, options ...MetalBatchOption) error {
+		var cfg metalBatchConfig
+		for _, option := range options {
+			option(&cfg)
+		}
+		dec, err := newQuantOnMetal(smallMetal{budget: budget}, raw, ctxSize, 1, cfg)
+		if err == nil {
+			dec.Release()
+		}
+		return err
+	}
+	if err := open(needed); err == nil {
+		t.Fatal("the model fits without CPU weights; the budget tests nothing")
+	}
+	if err := open(needed, WithMetalCPUFFN([]int{0, 1})); err != nil {
+		t.Fatal(err)
+	}
+	if err := open(needed-1, WithMetalCPUFFN([]int{0, 1})); err == nil {
+		t.Fatal("the decoder ignores the working-set budget")
+	}
+}

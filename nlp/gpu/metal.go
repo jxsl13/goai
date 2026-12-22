@@ -107,6 +107,10 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
+	return newQuantOnMetal(dev, raw, contextLimit, sequences, pool)
+}
+
+func newQuantOnMetal(dev gpudecode.MetalFactory, raw *gguf.RawFileHandle, contextLimit, sequences int, pool metalBatchConfig) (*Decoder, error) {
 	model, err := nlp.QuantDenseFromMappedGGUF(raw)
 	if err != nil {
 		return nil, err
@@ -162,6 +166,7 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	}
 	storage := denseMetalKV(model)
 	budget, known := decoderMemoryBudget(dev)
+	budget = memory.UnifiedBudget(math.MaxInt64, budget) // CPU blocks need no Metal memory
 	request := contextLimit
 	if request == 0 {
 		request = memory.TrainedContext
