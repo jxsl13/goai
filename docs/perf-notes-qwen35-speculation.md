@@ -373,8 +373,10 @@ parent. Measure eight generated tokens, then repeat with 32.
 | llama.cpp b13435 | 28.76 s | 53.42 s | 62.37 s |
 | Native oMLX v0.8.7 | 18.30 s | 48.03 s | 48.72 s |
 
-Each cell gives the median of two fresh processes. GoAI proposed 16
-tokens and accepted 13 in both configurations. llama.cpp proposed 16
+Each cell gives the median of two fresh processes. Across the four
+requests the parent reported 9,216 reused input tokens and the
+candidate reported 9,280 in each run. Both proposed 16 tokens and
+accepted 13. llama.cpp proposed 16
 and accepted nine. All four response texts matched between the GGUF
 engines in both repetitions. The native oMLX tokenizer produced the
 same input IDs, and three of the four native outputs matched GoAI.
@@ -440,9 +442,9 @@ To reproduce the scheduling comparison with source text, use the
 four-stream benchmark below. It assigns a different 1,280-token suffix
 to each client. On 0.8B MTP the mean first delivery over three waves
 fell from 2.708 s to 1.493 s, and mean completion moved from 3.345 s
-to 3.297 s. Mean median-client first delivery moved from 2.976 s to
-3.156 s. The existing 512-token suffix benchmark is a short control:
-each suffix already fits in one full prefill group.
+to 3.297 s. Taking the median client within each wave gave averages of 2.976 s
+and 3.156 s respectively. The existing benchmark with 512-token
+suffixes covers prompts that already fit in one group after the fork.
 
 ```sh
 GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-0.8B-MTP-Q4_K_M.gguf \
