@@ -66,7 +66,9 @@ type qwen35MetalConfig struct {
 // WithQwen35PrefixCache enables reuse of matching prompt chunks already
 // in this decoder's KV cache. Slots limits the number of device checkpoints;
 // each holds recurrent matrices and active convolution windows, and a
-// completed prompt also retains its last logits. Zero disables the cache.
+// completed prompt also retains its last logits. With two or more slots,
+// requests that fork can retain their last compatible shared chunk.
+// Zero disables the cache.
 func WithQwen35PrefixCache(slots int) Qwen35MetalOption {
 	return func(c *qwen35MetalConfig) { c.prefixSlots = slots }
 }

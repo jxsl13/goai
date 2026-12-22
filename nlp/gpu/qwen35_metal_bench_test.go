@@ -130,6 +130,39 @@ func openQwen35MetalBenchmark(b testing.TB) (*gguf.RawFileHandle, []int) {
 	return raw, tokens
 }
 
+// BenchmarkQwen35SharedPrefix alternates two documents with the same
+// 3,072-token prefix. The two setup requests expose their branch point.
+func BenchmarkQwen35SharedPrefix(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const shared, suffix = 3072, 1280
+	if len(tokens) < shared+2*suffix {
+		b.Fatal("insufficient input tokens")
+	}
+	first := tokens[:shared+suffix]
+	second := append(slices.Clone(tokens[:shared]), tokens[shared+suffix:shared+2*suffix]...)
+	for _, slots := range []int{0, 2} {
+		b.Run(fmt.Sprintf("slots%d", slots), func(b *testing.B) {
+			d, err := NewQuantQwen35MetalFromGGUF(raw, len(first)+4, WithQwen35PrefixCache(slots))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			generate := func(prompt []int) {
+				if _, err := d.Generate(prompt, 4, nlp.Greedy()); err != nil {
+					b.Fatal(err)
+				}
+			}
+			current, next := first, second
+			generate(current)
+			generate(next)
+			for b.Loop() {
+				generate(current)
+				current, next = next, current
+			}
+		})
+	}
+}
+
 func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {
 	raw, tokens := openQwen35MetalBenchmark(b)
 	model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
