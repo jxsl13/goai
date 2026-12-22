@@ -586,18 +586,20 @@ func TestDeepSeekMetalLongDirectAppend(t *testing.T) {
 	if err := d.prefillCache(seed); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.runPrefillChunk(ids[:width], prefix, true, true, prefillResult{}); err != nil {
-		t.Fatal(err)
-	}
 	want, got := make([]float32, d.v), make([]float32, d.v)
-	if err := d.StepInto(ids[width], prefix+width, want); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.StepNLastInto(ids[:width+1], prefix, got); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got, want) {
-		t.Fatal("long append changed the sampling row")
+	for _, rows := range []int{1024, width} {
+		if err := d.runPrefillChunk(ids[:rows], prefix, true, true, prefillResult{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.StepInto(ids[rows], prefix+rows, want); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.StepNLastInto(ids[:rows+1], prefix, got); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%d-row tile changed the sampling row", rows)
+		}
 	}
 	if d.fullScratch.rows > width {
 		t.Fatalf("allocated scratch for %d rows", d.fullScratch.rows)

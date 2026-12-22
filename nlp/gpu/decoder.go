@@ -1302,13 +1302,17 @@ func (d *Decoder) hasLongMLAStem() bool {
 		d.blocks[0].moeBank == nil && d.blocks[1].moeBank != nil
 }
 
+func (d *Decoder) canStreamLongDirectMLA() bool {
+	return d.fastCachedAttention && d.mlaStreamPrefill && d.hostExperts == nil &&
+		d.hasLongMLAStem() && len(d.blocks) > mlaDirectCompactBlocks
+}
+
 // Keep the direct caller's batch width and original attention in its
 // first eight blocks. Later blocks reuse each projected tile across all
-// live queries. Only complete long tiles have been qualified.
+// live queries. The key count includes the append.
 func (d *Decoder) directLongMLATile(pos, rows int) bool {
-	return d.fastCachedAttention && d.mlaStreamPrefill && d.hostExperts == nil &&
-		d.hasLongMLAStem() && len(d.blocks) > mlaDirectCompactBlocks &&
-		pos >= mlaStreamMaxKeys && (rows == 1024 || rows == 2048) && pos+rows <= mlaLongMaxKeys
+	return (rows == 1024 || rows == 2048) && pos+rows > mlaStreamMaxKeys &&
+		pos+rows <= mlaLongMaxKeys && d.canStreamLongDirectMLA()
 }
 
 func isWideMLATile(rows int) bool {
@@ -4574,13 +4578,23 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 	// Direct generation can submit a whole prompt. Keep streamed attention
 	// eligible and bound its activation buffers while populating the cache.
 	if d.fastCachedAttention && d.mlaStreamPrefill && lastOnly {
-		fresh := pos == 0
-		for len(tokens) > mlaDirectPrefillRows && ((fresh && pos < mlaStreamMaxKeys) || d.directLongMLATile(pos, mlaDirectPrefillRows)) {
-			if err := d.runPrefillChunk(tokens[:mlaDirectPrefillRows], pos, true, true, prefillResult{}); err != nil {
+		limit, minRows := 0, mlaDirectPrefillRows
+		if pos == 0 {
+			limit = mlaStreamMaxKeys
+		}
+		if pos+len(tokens) > mlaStreamMaxKeys && d.canStreamLongDirectMLA() {
+			limit, minRows = mlaLongMaxKeys, 1024
+		}
+		for {
+			rows := mlaBatchTile(min(len(tokens), limit-pos))
+			if rows < minRows || rows >= len(tokens) {
+				break
+			}
+			if err := d.runPrefillChunk(tokens[:rows], pos, true, true, prefillResult{}); err != nil {
 				return err
 			}
-			tokens = tokens[mlaDirectPrefillRows:]
-			pos += mlaDirectPrefillRows
+			tokens = tokens[rows:]
+			pos += rows
 		}
 	}
 	k := len(tokens)

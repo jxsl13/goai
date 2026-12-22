@@ -3273,8 +3273,8 @@ Eight was the first tested depth that recovered the parent's pass
 count on this suffix. The errors varied nonmonotonically with the
 depth. Freeze the choice before evaluating the held-out token sources.
 This direct decoder policy is opt-in via `SetFastCachedAttention(true)`.
-It qualifies complete 1,024- and 2,048-row tiles starting at or beyond
-32,768 cached tokens and ending by 65,536 keys. Longer calls can issue
+It qualifies complete 1,024- and 2,048-row tiles with more than 32,768
+and at most 65,536 visible keys. Longer calls can issue
 multiple complete tiles. Earlier tiles finish at the final cache write
 and the final tile produces the scores. Unaligned starting positions
 are included; the row count controls eligibility for a complete tile.
@@ -3314,3 +3314,26 @@ with total variation 0.000020. The largest variation in the sweep was
 went from 192/198 to 193/198. Both GoAI builds agreed with 195/198
 reference greedy choices. The sweep included aligned and unaligned
 prefixes, complete and ragged query widths, and an exact-mode control.
+
+Use the visible key count at the end of the tile to decide when to
+switch. With 30,721 cached tokens, adding 2,048 guide tokens reached
+32,769 keys and took 15.97 s on the parent and 11.15 s on the candidate.
+With 30,000 cached tokens, a 4,096-token code suffix went from 32.14 to
+20.24 s. At exactly 32,768 visible keys the control retained its original
+logits byte for byte. Across six crossing histories, all 54 candidate
+rows passed the parent distribution and greedy checks. Against llama.cpp,
+distribution passes went from 54 to 53 and all 54 greedy choices matched.
+On the miss, reference and candidate both assigned token 184 over
+99.94% probability. Cosine was 0.99315 and total variation 0.00018.
+
+A ragged call can use a complete 1,024-row tile before its final
+remainder. At a 32,768-token prefix, 1,025 report tokens took 8.31 s
+on the parent and 6.31 s with this partition. For 4,095 report tokens,
+the parent took 34.22 s. Taking a 2,048-row tile and leaving the whole
+tail together took 28.92 s. Taking an additional 1,024-row tile took
+26.91 s. All nine positions for each of those two prompts passed the
+parent and independent distribution and greedy checks. A separate set
+of eight forks, including previously unused repository guide and code
+sources, passed all 72 parent and reference distribution checks under
+the selected full-tile policy. Both builds matched 70/72 reference
+greedy IDs.

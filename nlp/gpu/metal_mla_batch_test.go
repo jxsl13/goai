@@ -96,7 +96,8 @@ func TestDirectLongMLATile(t *testing.T) {
 		pos, rows int
 		want      bool
 	}{
-		{32767, 2048, false}, {32768, 512, false}, {32768, 1024, true},
+		{30720, 2048, false}, {30721, 2048, true}, {31744, 1024, false}, {31745, 1024, true},
+		{32767, 2048, true}, {32768, 512, false}, {32768, 1024, true},
 		{32769, 2047, false}, {32769, 2048, true}, {63488, 2048, true},
 		{63489, 2048, false}, {64512, 1024, true}, {64513, 1024, false},
 	} {
