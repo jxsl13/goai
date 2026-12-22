@@ -551,7 +551,11 @@ Compare complete output and response time in both cases.
     matrix with an on-chip FP32 tile to price storage and execution at
     the same precision. Check sampled FP64 dots, one-hot inputs and
     full-vocabulary continuation rows. Record the cached-weight and
-    uncached-weight timings separately.
+    uncached-weight timings separately. After correcting projection precision,
+    replay the previously rejected expert schedule against the corrected
+    baseline. Check the incremental change on every width in the new
+    dispatch interval, on divergent suffixes of restored state, and on
+    exact repeats. [Qwen expert grouping after FP32 projections](perf-notes-grouped-experts.md#smaller-expert-groups-with-fp32-q8-inputs).
     [Dense Q8 projection measurements](perf-notes-grouped-experts.md#dense-q8-projections-during-moe-prefill)
 
 For an existing same-binary sampler comparison and the targeted correctness

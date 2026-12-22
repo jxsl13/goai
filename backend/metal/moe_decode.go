@@ -183,6 +183,9 @@ func mapResidentMoEBanks(model *gguf.RawFileHandle, names [3]string, squared boo
 	return weights, nil
 }
 
+// SetGroupedExpertPrefill permits smaller grouped products for a qualified Qwen prompt.
+func (m decodeRecorder) SetGroupedExpertPrefill(enabled bool) { m.r.groupedExpertPrefill = enabled }
+
 func (m decodeRecorder) MoEAdd(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
 	rows, topK int, raw, sigmoid bool, scale float32,
 ) error {
@@ -292,7 +295,7 @@ func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buff
 	rc := C.mtl_recorder_moe_add(m.r.handle, src.handle, gate.handle, dst.handle, biasHandle,
 		w.handles[0], w.offsets[0], w.handles[1], w.offsets[1], w.handles[2], w.offsets[2],
 		biases[0], biases[1], biases[2], C.int(rows), C.int(first), C.int(count), C.int(w.dim), C.int(w.hidden), C.int(w.experts), C.int(topK), C.int(w.gateType), C.int(w.downType),
-		rawMode, boolToCInt(sigmoid), C.float(scale), boolToCInt(squared), m.r.takeBarrier())
+		rawMode, boolToCInt(sigmoid), C.float(scale), boolToCInt(squared), boolToCInt(m.r.groupedExpertPrefill), m.r.takeBarrier())
 	runtime.KeepAlive(selectionBias)
 	runtime.KeepAlive(expertBias)
 	runtime.KeepAlive(w)
