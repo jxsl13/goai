@@ -230,7 +230,9 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		trial := request
 		trial.Context, trial.PoolTokens, trial.PoolBytes = capacity.Context, 0, capacity.PoolBytes
 		trial.ScratchRows = wideMLARows
+		trial.WeightCacheBytes = chooseWeightCache(model, cal, request, capacity)
 		if minimum, err := model.MinimumMetalBudget(trial); err == nil && minimum <= trial.Budget-model.StreamedMLAWorkspace {
+			request.Budget -= model.StreamedMLAWorkspace
 			request.ScratchRows = wideMLARows
 			plan.PrefillChunk = wideMLARows
 			plan.Reasons = append(plan.Reasons, "using the 2048-row M2 Pro streamed MLA prefill fallback")

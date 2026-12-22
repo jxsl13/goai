@@ -575,6 +575,10 @@ func TestStreamedMLAPrefillFitsFixedCapacity(t *testing.T) {
 	narrow := check(cfg, nil, 512)
 	host.HostAvailable++
 	fitted := check(cfg, nil, 2048)
+	mixed.WeightCache = &gpu.WeightCacheTiming{Bytes: 32 << 20, Cached: time.Second, Uncached: 2 * time.Second}
+	if preserved := check(cfg, mixed, 512); preserved.WeightCacheBytes != mixed.WeightCache.Bytes {
+		t.Fatalf("lost measured weight cache: %+v", preserved)
+	}
 	if narrow.PoolBytes != wide.PoolBytes || fitted.PoolBytes != wide.PoolBytes || narrow.MaxContext != wide.MaxContext {
 		t.Fatalf("changed KV capacity: narrow %+v, wide %+v", narrow, fitted)
 	}
