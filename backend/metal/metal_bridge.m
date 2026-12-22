@@ -12842,6 +12842,22 @@ static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *ou
     return true;
 }
 
+static id<MTLComputePipelineState> mla_wide_value_pipeline(void) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"mla_wide_values"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
+}
+
+// The exact compact F16 path has room for at least four whole-key query
+// rows through 65,536 keys. Both products must be available to omit MPS padding.
+int mtl_mla_native_products_available(void) {
+    return gDeviceIsM2Pro && shared_rect_score_pipeline(true, 32, false) && mla_wide_value_pipeline();
+}
+
 static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out, id<MTLBuffer> workspace,
                                           const int *params, float scale, bool halfKV, bool fastCached) {
     int sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
@@ -12890,7 +12906,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     // rows for the native score and value products to beat skinny MPS GEMMs.
     // A caller-owned tile still favors MPS values at 32,799 keys, while
     // both workspace sizes favor the native products by 34,816.
-    const bool longFullKeys = compactF16 && !blockKeys && sk >= 34816 && tile >= 4;
+    const bool longFullKeys = compactF16 && !blockKeys && sk >= MTLMLAFullKeyMin && sk <= MTLMLAFullKeyMax && tile >= 4;
     id<MTLComputePipelineState> scorePipeline = wide || longFullKeys ? shared_rect_score_pipeline(true, 32, false) : nil;
     if (wide && !scorePipeline) {
         wide = false;
@@ -12943,14 +12959,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
                               (tile % 16 != 0 || sq % 16 != 0 || sk % 16 != 0);
     id<MTLComputePipelineState> nativeValues = nil;
     if (longFullKeys || nativeTail || unevenValues) {
-        static dispatch_once_t initValues;
-        static id<MTLComputePipelineState> pipe;
-        dispatch_once(&initValues, ^{
-            id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"mla_wide_values"];
-            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
-        });
-        if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128)
-            nativeValues = pipe;
+        nativeValues = mla_wide_value_pipeline();
     }
     if ((nativeTail || unevenValues) && !nativeValues) return false;
     MPSDataType cacheType = halfKV ? MPSDataTypeFloat16 : MPSDataTypeFloat32;

@@ -15,7 +15,7 @@ func TestMLAWindowPadding(t *testing.T) {
 		{512, 97, 15},
 		{16384, 31, 1},
 	} {
-		if got := d.mlaWindowPadding(tc.pos, tc.rows); got != tc.want {
+		if got := d.mlaWindowPadding(nil, tc.pos, tc.rows); got != tc.want {
 			t.Errorf("position %d, rows %d: padding %d, want %d", tc.pos, tc.rows, got, tc.want)
 		}
 	}
@@ -48,12 +48,38 @@ func TestPagedMLABatch(t *testing.T) {
 func TestMLANativeTailPadding(t *testing.T) {
 	d := Decoder{mlaStreamPrefill: true}
 	for _, tc := range []struct{ pos, rows, want int }{{65526, 9, 1}, {65527, 9, 0}, {65528, 9, 0}, {65536, 17, 0}, {131071, 31, 0}} {
-		if got := d.mlaWindowPadding(tc.pos, tc.rows); got != tc.want {
+		if got := d.mlaWindowPadding(nil, tc.pos, tc.rows); got != tc.want {
 			t.Fatalf("pos %d rows %d: padding %d, want %d", tc.pos, tc.rows, got, tc.want)
 		}
 	}
 	d.fastCachedAttention = true
-	if got := d.mlaWindowPadding(65536, 9); got != 7 {
+	if got := d.mlaWindowPadding(nil, 65536, 9); got != 7 {
 		t.Fatalf("fast attention padding %d, want 7", got)
+	}
+}
+
+type mlaNativeProductsProbe struct {
+	mlaLatentRecorder
+	available bool
+}
+
+func (p mlaNativeProductsProbe) NativeMLAFullKeys(keys int) bool {
+	return p.available && keys >= 34816 && keys <= 65536
+}
+
+func TestMLAFullKeyPadding(t *testing.T) {
+	for _, tc := range []struct {
+		keys, rows, want int
+		available, fast  bool
+	}{
+		{34815, 9, 1, true, false}, {34816, 9, 0, true, false},
+		{34817, 9, 0, true, false}, {34817, 9, 15, false, false}, {34817, 9, 15, true, true},
+		{65521, 9, 0, true, false}, {65521, 9, 15, false, false}, {65537, 9, 0, false, false},
+	} {
+		d := Decoder{mlaStreamPrefill: true, fastCachedAttention: tc.fast}
+		mla := mlaNativeProductsProbe{available: tc.available}
+		if got := d.mlaWindowPadding(mla, tc.keys-tc.rows, tc.rows); got != tc.want {
+			t.Fatalf("keys %d rows %d available %t fast %t: padding %d, want %d", tc.keys, tc.rows, tc.available, tc.fast, got, tc.want)
+		}
 	}
 }
