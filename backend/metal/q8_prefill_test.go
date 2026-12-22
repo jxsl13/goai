@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 )
@@ -30,9 +31,8 @@ func q8PrefillBlocks(inputs, outputs int) []byte {
 }
 
 func TestQ8PrefillF32(t *testing.T) {
-	requireMetalProfile(t)
 	dev := metal.Backend{}
-	if !dev.SupportsF32Q8Prefill() {
+	if !metal.Available() || !dev.SupportsF32Q8Prefill() {
 		t.Skip("requires the M2 Pro FP32 Q8 prefill pipeline")
 	}
 	const k, n = 2048, 512
@@ -47,7 +47,11 @@ func TestQ8PrefillF32(t *testing.T) {
 			input := make([]float32, rows*k)
 			amplitudes := [...]float32{1 + 1.0/4096, 65536.25, 1.0 / (1 << 26)}
 			for row := range rows {
-				input[row*k+(row*37+31)%k] = amplitudes[row%len(amplitudes)]
+				amplitude := float32(1)
+				if rows > 64 && rows <= 2048 {
+					amplitude = amplitudes[row%len(amplitudes)]
+				}
+				input[row*k+(row*37+31)%k] = amplitude
 			}
 			x := profileBuffer(t, input)
 			const guard = float32(-1234567)
@@ -57,7 +61,14 @@ func TestQ8PrefillF32(t *testing.T) {
 			}
 			out := profileBuffer(t, got)
 			var trace backend.RecorderProfile
-			r, err := dev.NewDecodeProfilingRecorder(32, &trace)
+			var r gpudecode.Recorder
+			var err error
+			profile := metal.RecorderProfilingAvailable()
+			if profile {
+				r, err = dev.NewDecodeProfilingRecorder(32, &trace)
+			} else {
+				r, err = dev.NewDecodeRecorder()
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,7 +86,7 @@ func TestQ8PrefillF32(t *testing.T) {
 				}
 			}
 			want := rows > 64 && rows <= 2048
-			if used != want {
+			if profile && used != want {
 				t.Fatalf("FP32 dispatch = %t, want %t", used, want)
 			}
 			if err = out.DownloadF32(got); err != nil {

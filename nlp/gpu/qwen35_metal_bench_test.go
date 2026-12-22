@@ -46,7 +46,7 @@ func BenchmarkQwen35MoEShortFirstToken(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer scheduler.Close()
-	for _, n := range []int{2, 4, 8, 12, 13, 16} {
+	for _, n := range []int{2, 4, 8, 12, 13, 16, 64, 65, 66, 96, 112, 128, 512} {
 		b.Run(fmt.Sprintf("rows%d", n), func(b *testing.B) {
 			request := func() {
 				b.Helper()
