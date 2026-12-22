@@ -340,3 +340,113 @@ proposals per wave. On the 0.8B MTP model, three timed waves averaged
 GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-0.8B-MTP-Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' -bench '^BenchmarkConcurrentQwen35MTPPrefill$' -benchtime=3x -count=1
 ```
+
+### Time to first content under concurrent prefill
+
+On `56ed70c1d`, the scheduler could copy a committed prefix to three
+other slots and still take roughly 24 s to return the first text. The
+four requests took turns processing their distinct suffixes. The Metal
+MTP path runs those prompt groups serially, so rotating after every
+group left all four streams waiting for a sampling row.
+
+After a prompt-only turn fills the budget, remember the MTP request
+when its remaining suffix fits within twice the number of rows just
+processed. Recheck it at the next iteration. A ready decode takes its
+usual turn. A shorter runnable prompt can use the extra turn if its
+remaining rows fit the budget. Keep the original rotation cursor for
+the waiting peers. When the chosen prompt reaches its sampling row,
+return to the scheduler before spending the unused rows on another
+prompt. After the first MTP stream emits a token, requests submitted
+before that event resume rotation so their decode steps can batch.
+
+Use the same four documents and pinned model versions as in the
+concurrent comparison above. Start each process with an empty cache,
+warm it with an unrelated prompt, then release the four clients from
+one barrier. Each client timestamps its own nonempty content events.
+Use one process per repetition and run parent, candidate, candidate,
+parent. Measure eight generated tokens, then repeat with 32.
+
+| Four clients, eight output tokens each | Earliest first text | Median client time to first text | All four complete |
+|---|---:|---:|---:|
+| GoAI parent | 23.84 s | 25.51 s | 26.14 s |
+| GoAI with bounded MTP turns | 13.08 s | 25.13 s | 26.14 s |
+| llama.cpp b13435 | 28.76 s | 53.42 s | 62.37 s |
+| Native oMLX v0.8.7 | 18.30 s | 48.03 s | 48.72 s |
+
+Each cell gives the median of two fresh processes. Across the four
+requests the parent reported 9,216 reused input tokens and the
+candidate reported 9,280 in each run. Both proposed 16 tokens and
+accepted 13. llama.cpp proposed 16
+and accepted nine. All four response texts matched between the GGUF
+engines in both repetitions. The native oMLX tokenizer produced the
+same input IDs, and three of the four native outputs matched GoAI.
+The MLX checkpoint uses different 4-bit weights and has no MTP tensors.
+
+At 32 output tokens per client, the earliest content moved from
+23.84 s to 13.56 s. Median client first text moved from 25.52 s
+to 25.92 s and completion of the full batch took 28.83 s
+versus 27.95 s on the parent. Both builds proposed 70 tokens and
+accepted 56 in each run. Across all four streams the p95 gap between
+nonempty content events was 0.208 s on the parent and 0.203 s on the
+candidate. An event can contain more than one verified token.
+
+The bound and the return to rotation address different costs. In a
+one-process screen, allowing one extra group gave first content at
+19.02 s, versus 14.27 s with two and 14.25 s with three. With two extra
+groups throughout the entire generation, 32 tokens per client took
+31.13 s versus 28.16 s on the parent. Accelerating the first stream and
+then batching the other decodes reduced that cost. All screening runs
+used the same eight- or 32-token outputs as their matching controls.
+
+Removing the first 3,130 input IDs from each document gives four
+unrelated suffixes of 1,097 to 1,289 tokens. Both builds reported zero
+reused tokens. Earliest first text fell from 13.89 s to 4.99 s, median
+client first text from 14.07 s to 12.78 s, and batch completion moved
+from 15.08 s to 15.41 s. The output texts agreed on all four requests.
+
+For the arrival control, start three long clients. Send a fourth client
+with 97 unrelated tokens after the server reports at least 6,144 reused
+rows and 3,584 newly processed rows since warm-up. Measure its first
+content from the fourth request's own start. Using a fixed sleep here
+can put the arrival in different phases on the two builds.
+
+The short request received first text in 3.37 s on the parent. An
+initial policy that simply abandoned the extra turn and resumed rotation
+took 4.95 s. Giving the short caller that turn, then resuming from the
+saved cursor, delivered its first text in 2.08 s. The four requests
+finished in 23.05 s on the parent and 22.97 s with the handoff.
+
+Use a separate diagnostic binary to download the draft proposal,
+the target verification window including rejected proposals, and any
+ordinary target sampling row. Match by prompt ID, absolute position and
+input token. Check target distributions against llama.cpp b13435 on the
+same teacher history. Scheduling can change group widths and how many
+verification rows run together, so compare both greedy IDs and full
+distributions. Keep these transfers outside the timing runs.
+
+Across twelve trained histories on 0.8B, 4B and 9B MTP models, both
+builds generated identical eight-token continuations. All 105 target
+and 50 draft score rows had matching input histories and greedy IDs.
+Group-width changes altered the scores. The maximum parent-to-candidate
+softmax total variation was 0.00323 on target rows and 0.00798 on draft
+rows. Both builds matched all 96 independent target greedy
+IDs and passed 95/96 distribution checks at cosine ≥0.995 and TV ≤0.10.
+At the one miss on the 4B meeting transcript, cosine was 0.994698 on
+the parent and 0.994480 on the candidate, with TV below 0.00021 on both.
+
+The separate eleven-model CPU/Metal corpus passed its established
+distribution checks at all 785 positions. Greedy IDs matched the
+independent reference at 774 positions.
+
+To reproduce the scheduling comparison with source text, use the
+four-stream benchmark below. It assigns a different 1,280-token suffix
+to each client. On 0.8B MTP the mean first delivery over three waves
+fell from 2.708 s to 1.493 s, and mean completion moved from 3.345 s
+to 3.297 s. Taking the median client within each wave gave averages of 2.976 s
+and 3.156 s respectively. The existing benchmark with 512-token
+suffixes covers prompts that already fit in one group after the fork.
+
+```sh
+GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-0.8B-MTP-Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' -bench '^BenchmarkConcurrentQwen35MTPFirstToken$/reuse=true$' -benchtime=3x -count=1
+```

@@ -716,6 +716,104 @@ func TestBlockedDecodePromptBudget(t *testing.T) {
 	}
 }
 
+func TestMTPPrefillFinishesShortSuffix(t *testing.T) {
+	const group = 64
+	request := func(rows int) *scheduledBatchRequest {
+		return &scheduledBatchRequest{mtp: true, history: make([]int, rows+1), stream: &BatchStream{tokens: make(chan BatchToken, 4)}}
+	}
+	for _, tc := range []struct {
+		name      string
+		rows      int
+		interrupt string
+		wantFirst bool
+	}{
+		{"two groups left", 3 * group, "", true},
+		{"partial final group", 2*group + 17, "", true},
+		{"peer already streaming", 3 * group, "prior response", false},
+		{"later arrivals", 3 * group, "later arrivals", true},
+		{"one row over limit", 3*group + 1, "", false},
+		{"target only", 3 * group, "target only", false},
+		{"shorter peer fits", 3 * group, "shorter", false},
+		{"shorter peer needs two groups", 3 * group, "shorter long", false},
+		{"ready decode", 3 * group, "decode", false},
+		{"removed request", 3 * group, "cancel", false},
+		{"waiting for a prefix", 3 * group, "wait", false},
+		{"preempted", 3 * group, "preempt", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, peer := request(tc.rows), request(8*group)
+			if tc.interrupt == "target only" {
+				first.mtp = false
+			}
+			running := []*scheduledBatchRequest{first, peer}
+			var step batchIteration
+			admitted := time.Now()
+			first.submitted, peer.submitted = admitted, admitted
+			if tc.interrupt == "prior response" || tc.interrupt == "later arrivals" {
+				started := admitted.Add(time.Millisecond)
+				if tc.interrupt == "later arrivals" {
+					started = admitted.Add(-time.Millisecond)
+				}
+				previous := request(1)
+				previous.submitted = started.Add(-time.Second)
+				step.emitToken(previous, 1, nil, started)
+			}
+			build := func() { step.build(running, group, group, 8, true, false, 1024) }
+			build()
+			if len(step.prefill) != 1 || step.prefill[0] != first {
+				t.Fatal("expected the first round-robin turn")
+			}
+			step.advancePrefill(0)
+			switch tc.interrupt {
+			case "shorter":
+				running = append(running, request(8))
+			case "shorter long":
+				running = append(running, request(group+1))
+			case "decode":
+				running = append(running, request(0))
+			case "cancel":
+				running = []*scheduledBatchRequest{peer, request(8 * group)}
+			case "wait":
+				step.prefillWait = []bool{true, false}
+			case "preempt":
+				first.preempted = true
+			}
+			build()
+			if len(step.prefill) == 0 || (step.prefill[0] == first) != tc.wantFirst {
+				t.Fatalf("unexpected second turn, first selected=%t", len(step.prefill) > 0 && step.prefill[0] == first)
+			}
+			if tc.interrupt == "shorter" {
+				if len(step.prefill) != 1 || step.prefill[0] != running[2] || step.nextPrefill != 1 {
+					t.Fatal("short arrival did not receive the extra turn with the original cursor intact")
+				}
+				step.advancePrefill(0)
+				build()
+				if len(step.ready) != 1 || step.ready[0] != running[2] || len(step.prefill) != 1 || step.prefill[0] != peer {
+					t.Fatal("waiting peer lost its ordinary turn after the short arrival")
+				}
+			}
+			if tc.interrupt == "shorter long" && step.prefill[0] != peer {
+				t.Fatal("rotated past a waiting peer for a prompt requiring multiple groups")
+			}
+			if tc.interrupt == "decode" && len(step.ready) != 1 {
+				t.Fatal("lost the ready decode row")
+			}
+			if tc.wantFirst {
+				step.advancePrefill(0)
+				build()
+				if len(step.prefill) != 1 || step.prefill[0] != first {
+					t.Fatal("rotated past the final group")
+				}
+				step.advancePrefill(0)
+				build()
+				if len(step.ready) != 1 || step.ready[0] != first || len(step.prefill) != 1 || step.prefill[0] != peer {
+					t.Fatal("failed to sample and resume the waiting peer")
+				}
+			}
+		})
+	}
+}
+
 func TestMixedPrefillRotation(t *testing.T) {
 	request := func(pending int) *scheduledBatchRequest {
 		return &scheduledBatchRequest{history: make([]int, pending+1), stream: &BatchStream{tokens: make(chan BatchToken, 1)}}

@@ -125,6 +125,8 @@ type batchIteration struct {
 	draftWindow       [servingDraftTokens + 1]int
 	draftPrompt       []int32
 	nextPrefill       int
+	finishMTP         *scheduledBatchRequest
+	lastMTPFirst      time.Time // last time an MTP stream delivered its first token
 	tokenBudget       int
 	lookupWindows     [][]int
 	nextLookup        int
@@ -487,6 +489,8 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 
 func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefillBatch, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
+	finishing := b.finishMTP
+	b.finishMTP = nil
 	clear(b.ready)
 	clear(b.prefill)
 	clear(b.seqs)
@@ -559,6 +563,13 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		}
 	}
 	start := b.nextPrefill % len(running)
+	finishIndex := -1
+	if finishing != nil && finishing.mtp && !finishing.preempted && finishing.pos > 0 && len(b.ready) == 0 {
+		finishIndex = b.finishPromptIndex(running, finishing, remaining)
+		if finishIndex >= 0 {
+			start = finishIndex
+		}
+	}
 	for i := 0; i < len(running) && remaining > 0; i++ {
 		j := (start + i) % len(running)
 		r := running[j]
@@ -597,14 +608,54 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		b.prefill = append(b.prefill, r)
 		add(r, n)
 		remaining -= n
-		b.nextPrefill = j + 1
+		if j != finishIndex {
+			b.nextPrefill = j + 1
+		}
+		left := len(r.history) - r.pos - n - 1
+		// MTP cannot combine these prompt groups on Metal. Sample the
+		// chosen stream before spending unused rows on a different prompt.
+		if j == finishIndex && left == 0 {
+			break
+		}
+		// Spend up to two more groups to produce the first response,
+		// then rotate the other pending prompts so they can decode together.
+		if len(running) > 1 && r.mtp && r.lora == nil && !r.preempted && !r.submitted.Before(b.lastMTPFirst) &&
+			len(b.ready) == 0 && remaining == 0 && left > 0 && left <= 2*n {
+			b.finishMTP = r
+		}
 		// Let the next mixed step finish a short remainder instead of
 		// rotating past it. Reserve the sampling token as usual.
-		left := len(r.history) - r.pos - n - 1
 		if remaining == 0 && len(b.ready) > 0 && b.mixed != nil && b.checkpointSpacing == 0 && left > 0 && left <= n/8 {
 			b.nextPrefill = j
 		}
 	}
+}
+
+// A shorter runnable prompt can take the extra turn if its remaining
+// rows fit the budget. Otherwise resume rotation from the original cursor.
+func (b *batchIteration) finishPromptIndex(running []*scheduledBatchRequest, finishing *scheduledBatchRequest, budget int) int {
+	left := len(finishing.history) - finishing.pos - 1
+	candidate, shorter := -1, -1
+	for i, r := range running {
+		if len(b.prefillWait) != 0 && b.prefillWait[i] {
+			continue
+		}
+		if len(b.prefillEnd) != 0 && b.prefillEnd[i] > 0 && r.pos >= b.prefillEnd[i] {
+			continue
+		}
+		if r == finishing {
+			candidate = i
+		} else if pending := len(r.history) - r.pos - 1; pending > 0 && pending < left {
+			shorter, left = i, pending
+		}
+	}
+	if candidate < 0 || shorter < 0 {
+		return candidate
+	}
+	if left <= budget && !running[shorter].preempted {
+		return shorter
+	}
+	return -1
 }
 
 func (r *scheduledBatchRequest) greedy() bool {
@@ -906,6 +957,9 @@ func (b *batchIteration) emitToken(r *scheduledBatchRequest, token int, scores [
 	r.history = append(r.history, token)
 	if r.lastToken.IsZero() {
 		b.metrics.LastTTFT = now.Sub(r.submitted)
+		if r.mtp {
+			b.lastMTPFirst = now
+		}
 	} else {
 		b.metrics.LastITL = now.Sub(r.lastToken)
 	}
