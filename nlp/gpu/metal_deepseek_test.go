@@ -528,6 +528,75 @@ func BenchmarkDeepSeekMetalPausedStream(b *testing.B) {
 	}
 }
 
+func TestDeepSeekMetalDirectPrefillTail(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	ids := prompts[6144]
+	d, err := NewMetalFromGGUF(raw, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	d.SetFastCachedAttention(true)
+	const split = 2048
+	got, want := make([]float32, d.v), make([]float32, d.v)
+	// Explicit cache-only prefill followed by a single sampling row.
+	if err := d.prefillCache(ids[:split]); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StepInto(ids[split], split, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StepNLastInto(ids[:split+1], 0, got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("direct prompt logits differ from the explicit split")
+	}
+	// The cache-only entry point also has to populate the final layer's tail.
+	if err := d.StepInto(ids[split+1], split+1, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.prefillCache(ids[:split+1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StepInto(ids[split+1], split+1, got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("continuation logits differ after cache-only prefill")
+	}
+	if d.fullScratch.rows > split {
+		t.Fatalf("allocated scratch for %d rows", d.fullScratch.rows)
+	}
+}
+
+// BenchmarkDeepSeekMetalDirectFastPrefill submits the full prompt through the
+// public single-sequence API and includes the final vocabulary download.
+func BenchmarkDeepSeekMetalDirectFastPrefill(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	for _, n := range []int{6144, 12288} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			d, err := NewMetalFromGGUF(raw, n+1)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			d.SetFastCachedAttention(true)
+			out := make([]float32, d.v)
+			prompt := slices.Repeat(prompts[6144], n/6144)
+			if err := d.StepNLastInto(prompt[:96], 0, out); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				if err := d.StepNLastInto(prompt, 0, out); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(n)*float64(b.N)/b.Elapsed().Seconds(), "tokens/s")
+		})
+	}
+}
+
 // BenchmarkDeepSeekMetalF16Request times the same fresh prompt and fixed
 // continuation in each KV layout. All milestones include prefill.
 func BenchmarkDeepSeekMetalF16Request(b *testing.B) {

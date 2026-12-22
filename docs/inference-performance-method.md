@@ -632,6 +632,16 @@ Compare complete output and response time in both cases.
     [Fresh DeepSeek prefill measurements](perf-notes-mla.md#attributing-the-fresh-prefill-gap)
     and [active benchmarking](https://www.brendangregg.com/activebenchmarking.html).
 
+23. When a faster representation costs too much memory to retain, vary
+    the order of the layer and prompt-chunk loops independently of the
+    representation. A layer can consume all the query chunks before its
+    expanded keys and values are overwritten. Price the residual buffer,
+    the copies between chunks, any extra weights and the first decode
+    after releasing temporary storage. Hold physical chunk width fixed
+    for this comparison. Then compare with the best existing width
+    through the caller's normal entry point.
+    [Direct DeepSeek prefill experiments](perf-notes-mla.md#bounding-direct-fast-prefill-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
