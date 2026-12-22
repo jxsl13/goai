@@ -241,3 +241,65 @@ func TestQwen35RetainsObservedFork(t *testing.T) {
 		}
 	}
 }
+
+func TestQwen35GrowingPrefix(t *testing.T) {
+	tokens := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+	type step struct {
+		length, hit int
+		saved       []int
+	}
+	for _, tc := range []struct {
+		name  string
+		slots int
+		steps []step
+	}{
+		{"one slot", 1, []step{
+			{9, 0, []int{9}}, {11, 0, []int{8}}, {14, 8, []int{8}},
+			{15, 8, []int{12}}, {15, 12, []int{12}},
+			{15, 12, []int{15}}, {15, 15, []int{15}},
+			{17, 0, []int{16}}, {19, 16, []int{16}},
+			// A prefix-only checkpoint has no logits for an exact-length hit.
+			{16, 0, []int{16}},
+		}},
+		{"shifted penultimate chunk", 2, []step{
+			{13, 0, []int{12, 13}}, {18, 12, []int{12, 18}}, {20, 12, []int{16, 20}},
+		}},
+		{"restore beyond last full chunk", 1, []step{
+			{7, 0, []int{7}}, {10, 7, []int{10}}, {10, 10, []int{10}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cold := qwen35PrefixTestDecoder(t, tc.slots), qwen35PrefixTestDecoder(t, 0)
+			got, want := make([]float32, d.v), make([]float32, cold.v)
+			for _, step := range tc.steps {
+				prompt := tokens[:step.length]
+				hit, err := d.prefillQwen35(prompt, got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var saved []int
+				for _, c := range d.qwen35.prefix.entries {
+					saved = append(saved, c.position)
+				}
+				if hit != step.hit || !slices.Equal(saved, step.saved) {
+					t.Fatalf("length %d: hit %d, saved %v; want %d, %v", step.length, hit, saved, step.hit, step.saved)
+				}
+				if err := cold.StepNLastInto(prompt, 0, want); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("length %d: prompt logits differ", step.length)
+				}
+				if err := d.StepInto(3, step.length, got); err != nil {
+					t.Fatal(err)
+				}
+				if err := cold.StepInto(3, step.length, want); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("length %d: continuation logits differ", step.length)
+				}
+			}
+		})
+	}
+}

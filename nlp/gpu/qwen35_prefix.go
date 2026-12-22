@@ -3,6 +3,8 @@ package gpu
 import (
 	"fmt"
 	"slices"
+
+	"github.com/jxsl13/goai/internal/generation"
 )
 
 // Qwen35Checkpoint is the recurrent state at a position in one Decoder's
@@ -164,7 +166,8 @@ func (d *Decoder) recordQwen35StateCopy(r recorder, data buffer, offset, slot, h
 
 type qwen35PrefixCache struct {
 	capacity     int
-	previousFork int // shared boundary observed on the previous prefill
+	extended     bool // previous prefill extended the previous prompt
+	previousFork int  // shared boundary observed on the previous prefill
 	tokens       []int
 	boundaries   []int
 	entries      []*Qwen35Checkpoint // least recently used first
@@ -176,13 +179,10 @@ func (p *qwen35PrefixCache) clear() {
 	}
 	p.tokens, p.boundaries, p.entries = nil, nil, nil
 	p.previousFork = 0
+	p.extended = false
 }
 
-func (p *qwen35PrefixCache) match(prompt, boundaries []int) (*Qwen35Checkpoint, int) {
-	shared := 0
-	for shared < min(len(prompt), len(p.tokens)) && prompt[shared] == p.tokens[shared] {
-		shared++
-	}
+func (p *qwen35PrefixCache) match(prompt, boundaries []int, shared int) (*Qwen35Checkpoint, int) {
 	// The cold path must use the same chunk shapes up to the checkpoint.
 	// A different shape can choose different prefill or decode kernels.
 	limit := 0
@@ -200,7 +200,7 @@ func (p *qwen35PrefixCache) match(prompt, boundaries []int) (*Qwen35Checkpoint, 
 		}
 	}
 	// A genuine fork predicts a useful checkpoint for later sibling
-	// requests. Ordinary extensions keep the most recent checkpoints.
+	// requests.
 	if p.capacity > 1 && shared < min(len(prompt), len(p.tokens)) {
 		return best, limit
 	}
@@ -219,16 +219,32 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 		}
 	}()
 	var boundaries []int
+	full := 0
 	for pos := 0; pos < len(prompt); {
-		pos += s.prefillChunkRows(len(prompt) - pos)
+		rows := s.prefillChunkRows(len(prompt) - pos)
+		// Once a short chunk is used, later boundaries depend on the
+		// terminal shape. A longer cold prompt can use different chunks.
+		if pos == full && rows == s.prefillRows {
+			full += rows
+		}
+		pos += rows
 		boundaries = append(boundaries, pos)
 	}
-	hit, fork := p.match(prompt, boundaries)
-	branch := fork
-	// A deeper fork may belong to a single pair of sibling documents.
-	// Give their shared ancestor one more request before replacing it.
-	if hit != nil && hit.position == p.previousFork && fork > hit.position {
-		branch = hit.position
+	shared := generation.SharedPrefix(p.tokens, prompt)
+	extends := shared > 0 && shared == len(p.tokens) && shared < len(prompt)
+	hit, fork := p.match(prompt, boundaries, shared)
+	keep := fork
+	switch {
+	case extends && (hit == nil || hit.position <= full):
+		// Retain the newest full-width boundary we can still capture.
+		keep = full
+	case p.capacity == 1 && p.extended && hit != nil && shared == len(prompt) && shared == len(p.tokens):
+		// An extension and its first repeat can share one checkpoint.
+		// A second repeat keeps the prompt tip for subsequent requests.
+		keep = hit.position
+	case hit != nil && hit.position == p.previousFork && fork > hit.position:
+		// Give the shared ancestor one more request before replacing it.
+		keep = hit.position
 	}
 	if hit != nil {
 		if err := d.RestoreQwen35(hit); err != nil {
@@ -240,6 +256,7 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 		if reused == len(prompt) {
 			p.tokens = p.tokens[:reused]
 			p.boundaries = boundaries
+			p.extended = false
 			if logits != nil {
 				return reused, d.logits.b.DownloadF32(logits)
 			}
@@ -263,15 +280,15 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 		}
 		pos = end
 		slots := p.capacity
-		if branch > 0 && end > branch {
-			slots-- // the earlier branch checkpoint still occupies a slot
+		if keep > 0 && end > keep {
+			slots-- // the earlier checkpoint still occupies a slot
 		}
-		if end != branch && len(boundaries)-i > slots {
+		if end != keep && len(boundaries)-i > slots {
 			continue
 		}
 		if len(p.entries) == p.capacity {
 			oldest := 0
-			if p.entries[oldest].position == branch {
+			if p.entries[oldest].position == keep {
 				oldest++
 			}
 			p.entries[oldest].Release()
@@ -286,5 +303,6 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 	p.tokens = append(p.tokens[:0], prompt...)
 	p.boundaries = boundaries
 	p.previousFork = fork
+	p.extended = extends
 	return reused, nil
 }

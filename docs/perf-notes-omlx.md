@@ -156,8 +156,8 @@ the older checkpoint took 16.06 s across 18 Qwen3.5-2B requests, slower
 than the parent's 13.95 s. Keeping the last useful fork through the first
 deeper observation took 11.32 s. The next deeper request can move the
 checkpoint. This deliberately pays for some extra prefill when the fork
-moves and stays there. The exact prompt tip retains its slot, and normal
-extensions resume the recent-checkpoint policy.
+moves and stays there. The exact prompt tip retains its slot in this two-slot fork workload.
+The growing-prompt case is measured below.
 
 In separate single-process comparisons on the same three later siblings,
 Qwen3.5-2B fell from 3.00–3.10 s to 0.93–1.03 s and Qwen3.6-35B-A3B
@@ -230,3 +230,155 @@ fork B still reported zero cached tokens and took 14.32 and 14.41 s
 respectively. In b13435 the server can skip an interior checkpoint when
 the batch starts inside a user message and is away from the prompt end.
 These traces use raw text completions. [llama.cpp checkpoint admission](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/server/server-context.cpp#L4610-L4637)
+
+## Growing prompts with a bounded recurrent cache
+
+With one checkpoint on `084ea3c86`, the direct Qwen3.5 decoder saved
+the terminal recurrent state and logits. An extension often changes
+the width of the previous terminal chunk. The tokens still match but
+that checkpoint cannot reproduce the cold prefill schedule. In a
+ten-request Qwen3.5-2B growth trace, the parent reused zero tokens
+and took 26.92 s on a 19-core M2 Pro.
+
+After observing a strict extension, keep the latest boundary reached by
+full-width chunks if it is still available or lies ahead of the restored
+state. Only the checkpoint selection changes. The model still runs every
+cold chunk at its original shape. With one slot, keeping that checkpoint
+through the first exact repeat lets an alternating repeat and extension
+continue to reuse it. A second repeat saves the tip and subsequent exact
+repeats can restore its logits.
+
+oMLX considers block-aligned and terminal snapshots separately when
+storing recurrent state. For the direct Go decoder, use the actual cold
+chunk schedule to determine which saved positions a longer request can
+restore. [oMLX snapshot selection](https://github.com/jundot/omlx/blob/v0.8.7/omlx/scheduler.py#L2068-L2095)
+
+Compare three policies on the same growing token prefixes,
+with a 512-row physical width, one slot and four greedy tokens. In the
+initial 2B screen, saving the tip after the first repeat took 24.21 s
+on a mixed trace of 20 requests, versus 22.23 s on the parent. Allowing
+one repeat to keep the checkpoint reduced this to 10.30 s. On monotonic
+growth the two candidates took 7.36–7.37 s. A token-only match control
+kept all four greedy IDs on each of nine appends but changed vocabulary
+bytes on every append. The production policy requires compatible
+physical boundaries. On a run of repeats at 5,011 tokens, the first two
+repeats replayed 403 tokens each and took 0.40 s against 0.04 s with
+the old tip retained. From the third repeat, both took 0.04 s.
+
+Two slots can also miss a long prefix. With a 1,024-row width and a
+6,146-token input, the final two boundaries are 6,143 and 6,146.
+Extending to 6,148 changes both. A checkpoint at 5,120 remains compatible.
+The policy selects it when growth has been observed. The complete 2B
+boundary-crossing trace fell from 15.91 to 8.74 s. A separate trace
+that switched from growth to same-length near-tip edits rose from
+18.37 to 19.18 s. All four vocabularies per request on both traces
+matched the corresponding cold runs.
+
+To price making that choice before seeing any growth, start a fresh
+decoder with 6,146 tokens. Always retaining the 5,120 boundary cut the
+first two-token extension from 3.99 to 0.76 s. On a fresh trace editing
+the end of the same-length prompt, it raised the first edit from 0.06 to
+0.87 s. The shipped policy uses the observed extension as its signal
+and preserves the parent's choice on that first request.
+
+For a second trace, construct ten increasingly long meeting transcripts.
+Tokenize each text independently and check that its IDs exactly extend
+the previous transcript. Use Qwen3.5-9B Q4_K_M, one checkpoint, the
+default 1,024-row width, Go 1.27.5 and four greedy output tokens. After
+a five-token warmup, time the public `Generate` call through its final
+token. The sampler captures the complete vocabulary at each step. Write
+the vectors to disk after the timer. Run candidate, parent, parent,
+candidate in four fresh processes. Medians for selected calls follow.
+
+| Input tokens | Parent reused | Candidate reused | Parent time | Candidate time |
+|---:|---:|---:|---:|---:|
+| 2,782 | 0 | 0 | 8.29 s | 8.32 s |
+| 2,917 | 0 | 0 | 8.66 s | 8.67 s |
+| 3,084 | 0 | 2,048 | 8.59 s | 3.06 s |
+| 3,283 | 0 | 3,072 | 9.27 s | 0.86 s |
+| 4,109 | 0 | 3,072 | 11.50 s | 3.13 s |
+| 4,523 | 0 | 4,096 | 12.84 s | 1.51 s |
+| 4,969 | 0 | 4,096 | 14.56 s | 3.26 s |
+
+The ten calls together took 105.60 s on the parent and 35.53 s on the
+candidate. The parent processed all 36,690 input rows across the ten calls. The
+candidate processed 11,090. Both used at most one checkpoint. The total
+includes the first two requests, before the decoder has a reusable
+growth checkpoint. Prefill for the 3,283-token request
+fell to 211 new input rows.
+
+On Qwen3.6-35B-A3B the same transcript took 55.79 s on the parent and
+18.40 s on the candidate, one process per build. Both the dense 9B and
+MoE candidates matched the cache-disabled vocabulary byte for byte
+after each prompt and at all three generated continuation positions.
+The mixed Q8-KV trace on the 2B model also matched its own cold replay.
+
+A separate tiny-model differential test ran 1,260 growth, repeat, edit,
+truncation and restart transitions across six chunk widths and one to
+three slots. Every prompt vocabulary and teacher-forced continuation
+matched cold execution, and the cache stayed within its slot budget.
+
+To repeat an uninstrumented comparison on source text, the benchmark
+below times six public calls per iteration. Each call appends tokens to
+the prompt and produces four greedy tokens. With the 2B GGUF and one
+checkpoint, the uninstrumented parent took 11.02 s/iteration and the
+candidate took 5.45 s/iteration over two timed iterations each.
+
+```sh
+GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-2B-Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35GrowingPrefix$' -benchtime=2x -count=1
+```
+
+### Independent vocabulary checks
+
+Use the same GGUF, prompt IDs and the first three Go-generated
+continuation IDs in llama.cpp b13435 with 512-row batches and F16 K/V.
+Evaluate five histories per model. The distribution criterion is cosine
+at least 0.995 and softmax total variation at most 0.10. All 20 2B rows,
+19 of 20 dense 9B rows and 10 of 20 MoE rows passed. Greedy IDs matched
+at 59 of 60 positions. All 60 Go vectors were byte-identical between
+the revised cache, the parent and cold Go execution.
+
+For the largest discrepancy, use fresh contexts and cross Go and
+llama.cpp prefill widths at 256, 512 and 1,024 on the 4,523-token
+transcript. After the same three continuation IDs, cold Go at width
+1,024 chose ID 15 and the reference chose 18, with total variation
+0.930. Go widths 256 and 512 chose 18 and their maximum variation
+over the four checked rows was 0.031 and 0.071 respectively. Both
+still had cosine misses. All four reference vectors were byte-identical
+across its three widths. Repeating the width sweep on a 3,527-token
+control preserved the final greedy ID in both engines. This isolates
+sensitivity to the cold Go batch width on these inputs. The operator
+responsible remains open. [Earlier Qwen MoE width comparisons](perf-notes-grouped-experts.md#qwen36-prompt-chunk-size-and-logit-drift-1928-2320)
+
+### Growing transcripts on the serving APIs
+
+For a separate HTTP comparison, issue eight increasingly long transcripts
+with an extra exact repeat at 3,593 tokens. Start each server with a fresh
+cache, use one client and request four greedy output tokens. GoAI and
+llama.cpp b13435 receive the same GGUF token IDs, with speculation
+disabled and an 8,192-token context. GoAI calibration is off. oMLX v0.8.7
+uses the native 4-bit MLX checkpoint, a 4 GB hot-cache limit and a 4 GB
+SSD-cache limit. Check its tokenizer output against every GGUF input.
+Run oMLX, llama.cpp, GoAI, GoAI, llama.cpp, oMLX. Each server manages its
+own cache. These measurements describe the serving APIs independently
+of the change to the direct Go decoder.
+
+| Request | GoAI cached / first text | llama.cpp cached / first text | oMLX cached / first text |
+|---|---:|---:|---:|
+| 2,782-token first transcript | 0 / 8.37 s | 0 / 9.09 s | 0 / 11.47 s |
+| 2,917-token extension | 2,785 / 0.49 s | 2,785 / 0.53 s | 2,781 / 0.83 s |
+| 3,283-token extension | 3,087 / 0.71 s | 3,087 / 0.73 s | 3,083 / 1.04 s |
+| Repeat of 3,593 tokens | 3,592 / 0.04 s | 3,589 / 0.07 s | 3,592 / 0.11 s |
+| 4,109-token extension | 3,906 / 0.70 s | 3,906 / 0.84 s | 3,902 / 1.24 s |
+
+Times are medians across the two fresh processes per engine. The
+extension at 2,917 tokens starts with the previous prompt and the first
+three continuation IDs generated by GoAI, giving 2,785 matching tokens.
+Across all nine requests, median total elapsed time through the fourth
+token was 13.92 s for GoAI, 15.35 s for llama.cpp and 19.76 s for oMLX.
+Each engine repeated its own output text on all nine requests. GoAI
+matched eight llama.cpp texts and one native oMLX text in each process
+pair. In additional single-process runs limiting the GGUF servers to
+one recurrent checkpoint per slot, both reported 3,087 cached tokens
+at the 3,283-token extension, with first text at 0.71 and 0.73 s.

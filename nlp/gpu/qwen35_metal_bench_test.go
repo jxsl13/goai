@@ -163,6 +163,30 @@ func BenchmarkQwen35SharedPrefix(b *testing.B) {
 	}
 }
 
+// BenchmarkQwen35GrowingPrefix measures six successive Generate requests
+// with one recurrent checkpoint. The final checkpoint in each sequence
+// is beyond the first prompt of the next sequence.
+func BenchmarkQwen35GrowingPrefix(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	lengths := [...]int{2310, 2471, 2665, 2794, 3189, 3381}
+	end := lengths[len(lengths)-1]
+	if len(tokens) < end {
+		b.Fatal("insufficient input tokens")
+	}
+	d, err := NewQuantQwen35MetalFromGGUF(raw, end+4, WithQwen35PrefixCache(1))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	for b.Loop() {
+		for _, n := range lengths {
+			if _, err := d.Generate(tokens[:n], 4, nlp.Greedy()); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
 func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {
 	raw, tokens := openQwen35MetalBenchmark(b)
 	model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
