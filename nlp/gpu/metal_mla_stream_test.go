@@ -276,9 +276,9 @@ func BenchmarkDeepSeekMetalCachedSampling(b *testing.B) {
 // a trained prefix. Each timed request has a different first suffix token.
 func BenchmarkDeepSeekMetalShortCachedAppend(b *testing.B) {
 	raw, prompts := deepSeekPrefillFixtures(b)
-	for _, prefix := range []int{8192, 65536} {
+	for _, prefix := range []int{8192, 40960, 65536} {
 		b.Run(fmt.Sprintf("prefix%d", prefix), func(b *testing.B) {
-			benchmarkDeepSeekCachedAppends(b, raw, prompts[6144], prefix, 512, false, []int{3, 5, 9, 10, 16, 32})
+			benchmarkDeepSeekCachedAppends(b, raw, prompts[6144], prefix, 512, false, []int{3, 5, 9, 10, 16, 18, 32})
 		})
 	}
 }

@@ -2854,3 +2854,66 @@ go test ./nlp/gpu -run '^$' \
 ```
 
 Select `prefix65536` to exercise ordered attention at the longer boundary.
+
+## Live queries in native whole-key attention
+
+On M2 Pro, exact compact F16 DeepSeek attention switches both its score
+and value products to native compute at 34,816 visible keys. The batched
+decoder previously padded an unaligned key count up to a multiple of
+sixteen throughout the range ending at 65,536 keys. Padding seventeen
+queries to thirty-two makes the GPU compute fifteen query rows that no
+caller reads. Passing the live query and key counts preserves their
+difference, so each real query sees the same causal prefix.
+
+The decoder now checks both compiled products on the eligible geometry.
+A missing score or value pipeline leaves the MPS padding in place.
+Already aligned calls, fast cached attention, and the ordered path above
+65,536 keys retain their earlier dispatch. The score-buffer budget still
+controls how many queries fit in one pass.
+
+The negative control sits one key below the transition. On a 19-core
+M2 Pro, 32 GiB and Go 1.27.5, nine queries at 34,815 keys took about
+7.4 ms padded and 15.5 ms live using ordinary score scratch. The live
+call included MPS products. At 34,817 keys both products were native;
+nine live queries took 7.2 ms against 15.1 ms for the 24 padded rows.
+With 64 MiB supplied the corresponding times were 4.4 and 8.3 ms.
+These synchronized operator timings include score generation, softmax
+and value projection. The full outputs for real queries matched bit for
+bit at both sides of the cutoff.
+
+For trained-model verification, fill the paged cache with 49,184
+DeepSeek-V2-Lite-Chat Q4_K_M report tokens in exact mode. Restore the
+same pages in each build and fork at the desired depth. Time the append
+through its final vocabulary row, then teacher-force the next four IDs.
+Use two suffix sources and vary the score allowance independently. At a
+40,960-token prefix and a 96 MiB cap, seventeen new tokens took 477 ms on
+the parent and 307 ms with live rows. A sixteen-token append was already
+aligned and took 288 ms in both builds.
+
+The replay covered 314 branches over thirteen prefix depths and score
+caps of 0, 32, 64 and 96 MiB. All 1,570 vocabulary vectors matched the
+parent bit for bit. The table gives median milliseconds across the two
+suffix sources with a 96 MiB cap. The first three rows take the same
+nine-token suffix width to immediately below, at and above the cutoff.
+
+| Cached tokens | New tokens | Padded parent | Live rows |
+|---:|---:|---:|---:|
+| 34,806 | 9 | 194.6 | 193.2 |
+| 34,807 | 9 | 191.6 | 191.9 |
+| 34,808 | 9 | 291.7 | 192.6 |
+| 40,960 | 16 | 287.7 | 287.6 |
+| 40,960 | 17 | 476.9 | 306.7 |
+| 49,152 | 9 | 302.5 | 246.8 |
+| 49,152 | 17 | 695.0 | 348.5 |
+| 49,152 | 31 | 754.5 | 638.9 |
+| 49,152 | 128 | 2202.5 | 2203.7 |
+
+The public scheduler benchmark changes the first suffix token on each
+iteration and checks the actual cache hit count. Its request length
+includes the token reserved for sampling.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalShortCachedAppend$/^prefix40960$/^append(10|16|18)$' -benchtime=3x
+```
