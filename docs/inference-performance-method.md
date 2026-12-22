@@ -811,6 +811,16 @@ Compare complete output and response time in both cases.
     time through the last token and concurrent completion separately.
     [Reconstructed KV in the HTTP server](perf-notes-mla.md#reconstructed-kv-in-the-http-server).
 
+38. When HTTP texts differ on a fixed-length greedy run, recover the
+    generated IDs and verify their decoded text against the timed run.
+    Teacher-force a common history through the first different ID. Apply
+    each server's actual generation mask to the saved scores before
+    comparing greedy choices. Report raw cosine and total variation,
+    the two competing logits, and total variation after masking. An EOS
+    token can be the largest raw logit in both engines even when neither
+    server is allowed to emit it.
+    [Two short MoE histories](perf-notes-frontier-matrix.md#locate-the-first-differing-output).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -228,3 +228,66 @@ samples. The runtime's `HeapReleased` counter increased by over
 100 MiB in each process. Both host-availability samples
 changed by less than 1 MiB and the fitted width stayed at 64. Use the
 actual host and device budget to check whether a collection changes fit.
+
+
+### Repeat with reconstructed DeepSeek serving KV
+
+Repeat the owner's four fixed token histories on the M2 Pro with the
+serving implementation from [PR #2411](https://github.com/jxsl13/goai/pull/2411).
+Use one slot, context 8,192, batch and microbatch 512, zero cache hits,
+speculation off and 16 greedy outputs. Run each engine twice in GoAI,
+llama.cpp b13435, llama.cpp, GoAI order, with a 96-token warmup per
+process. On GoAI disable calibration, select
+`--mla-cache reconstructed` for DeepSeek-V2-Lite Q4_K_M and retain
+the prior zero-MiB fit margin and ordinary F16 pool for Qwen3.6-35B-A3B
+UD-Q4_K_M. Both GoAI startup plans reported the requested 512 rows.
+The metric is input tokens divided by seconds to first nonempty text.
+
+| Model | Input tokens | GoAI tokens/s, median (range) | llama.cpp tokens/s, median (range) | GoAI / peer | Matching 16-token texts |
+|---|---:|---:|---:|---:|---:|
+| Qwen3.6-35B-A3B | 64 | 211.6 (207.5–215.7) | 240.3 (239.7–240.8) | 0.881× | 0/2 |
+| Qwen3.6-35B-A3B | 512 | 621.4 (615.1–627.6) | 587.5 (587.2–587.9) | 1.058× | 2/2 |
+| Qwen3.6-35B-A3B | 2,048 | 638.5 (638.0–638.9) | 615.8 (614.9–616.8) | 1.037× | 2/2 |
+| Qwen3.6-35B-A3B | 6,144 | 595.9 (595.7–596.2) | 585.9 (585.8–586.0) | 1.017× | 2/2 |
+| DeepSeek-V2-Lite | 64 | 335.4 (334.7–336.1) | 369.5 (369.4–369.6) | 0.908× | 2/2 |
+| DeepSeek-V2-Lite | 512 | 821.0 (820.2–821.8) | 836.9 (835.6–838.2) | 0.981× | 0/2 |
+| DeepSeek-V2-Lite | 2,048 | 800.8 (799.6–802.1) | 797.9 (797.6–798.2) | 1.004× | 2/2 |
+| DeepSeek-V2-Lite | 6,144 | 691.5 (691.4–691.6) | 690.9 (690.8–691.0) | 1.001× | 2/2 |
+
+On the 6,144-token DeepSeek report, the earlier compact comparison
+measured 565.7 tokens/s against 690.7. Reconstructed KV brought the
+two engines within 1% at both 2,048 and 6,144 tokens. At 64 tokens both
+GoAI families still reached first text later. The full response text
+also differed on DeepSeek at 512 tokens and Qwen at 64 tokens in both
+process pairs. The layout costs and the time through concurrent
+requests are measured separately in the [serving layout comparison](perf-notes-mla.md#reconstructed-kv-in-the-http-server).
+
+#### Locate the first differing output
+
+Request the reference server's generated token IDs with `return_tokens`
+on its completion endpoint. Decode GoAI's free-running IDs and check
+that both engines reproduce their own timed HTTP text digests. Replay
+the reference tokens through the GoAI scheduler and the b13435 model
+graph at the same context and batch limits. Save all 16 vocabulary
+rows per case. Compare raw scores, then mask each server's actual
+end-of-generation IDs before selecting the greedy token. Confirm that
+both selections reproduce the live IDs up to and including the fork.
+[llama.cpp completion options](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/server/README.md)
+
+On Qwen's 64-token prompt both raw graphs ranked EOS first at the prompt
+boundary. Both HTTP servers masked the same five IDs. Their first
+different output was token **11**, where GoAI selected 2250 and
+llama.cpp selected 1330. Their respective winning margins over the other ID were
+0.0030 and 0.0310 logits. Total variation after masking was 0.01327.
+All 16 raw rows passed the established distribution checks, and 15
+masked greedy choices agreed on the reference history.
+
+On DeepSeek's 512-token prompt the first difference was token **10**, where
+GoAI selected 11623 and llama.cpp selected 12898. The respective
+margins were 0.16959 and 0.00645 logits, with masked total variation
+0.03359. Compact GoAI also selected 11623 on that history. A separate
+difference occurred at the **prompt end**. Reconstructed KV gave cosine
+0.99445 and total variation 0.00102 against the reference, missing the
+0.995 cosine threshold. Compact KV passed there at 0.99572. Across
+the 16 reference-history rows, reconstructed passed 15 distributions
+and compact passed all 16. Both matched 15 reference greedy choices.
