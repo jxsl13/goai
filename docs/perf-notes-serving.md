@@ -164,6 +164,12 @@ Grammar samplers retain their own parser state and share immutable vocabulary ma
 
 A 64-sampler mask probe replayed the same 34 JSON tokens with the Qwen3.5-9B vocabulary. The full masks matched the baseline. Total mask preparation fell from 11.96 seconds and 7.53 GB of cumulative allocations to 0.18 seconds and 0.10 GB. In a separate four-sampler regex probe, preparing the same token masks fell from 1.48 to 0.15 seconds.
 
+### Schema grammars across requests
+
+The server keeps the grammars of recent `json_schema` requests, up to 64 MiB counting each grammar's full 4 MiB mask budget. The key is the schema's exact bytes, so a client that reformats its schema compiles it again. Concurrent requests with a new schema compile it once.
+
+A probe on the M2 Pro sent chat requests through the HTTP handler with the Qwen3.5-9B vocabulary and sampled a fixed 30-token reply. It timed only the sampler. Five requests with new schema bytes took 78.4–80.1 ms each, and five interleaved repeats took 11.0–11.9 ms. The remainder is the scan over the logits. No model ran, so this is the mask cost and not a change in served tokens per second.
+
 The M2 Pro HTTP comparison used Go 1.27.5, GoAI baseline `dfb0f2341`, llama.cpp b13171 and vLLM-Metal 0.35.0.dev20261213132822. GoAI and llama.cpp used the same Qwen3.5-9B Q4_K_M GGUF. vLLM-Metal used the MLX 4-bit checkpoint of that model. Every engine and cap received the same 64-request Poisson burst at 32 arrivals per second, seed 1867, with a 1,024-token context per sequence. All 512 responses parsed as JSON objects with both requested keys. Each cell reports one run.
 
 | Cap | GoAI before tok/s | GoAI with shared masks tok/s | llama.cpp tok/s | vLLM-Metal tok/s | GoAI before p99 ITL ms | GoAI with shared masks p99 ITL ms | llama.cpp p99 ITL ms | vLLM-Metal p99 ITL ms |
@@ -248,52 +254,62 @@ The native scheduler tests cover concurrent 32- and 64-token matches plus a cont
 
 ## Repeated JSON Schema requests
 
-Each server now keeps a vocabulary-specific LRU of compiled grammars
-keyed by the exact `json_schema` bytes. Concurrent misses for one key
-share compilation. Each request starts a new parser session with its
-own prefix, sampler and EOS state. A live session can finish after
-eviction. The 32 MiB retention budget charges key bytes, compiled table
-capacities and the full 4 MiB mask allowance per guide before admission.
-Oversized schemas still run. Active sessions, shared vocabulary/trie
-storage, work in progress and Go allocator overhead are outside this
-budget. SGLang also maintains recency and accounts for key and compiled
+Compare the server at 5df816923 with the schema cache merged in
+7552c0f1e. Each server scopes its LRU to one vocabulary and keys it by
+a SHA-256 digest of the schema bytes. Admission reserves the 4 MiB mask
+allowance plus an estimate of 128 bytes of rule tables per generated
+grammar byte, up to 64 MiB total. Active sessions can finish after
+eviction. SGLang also maintains recency and accounts for key and
 grammar size. [SGLang grammar backend](https://github.com/sgl-project/sglang/blob/4d0ad407b968f3793dee60956e82f4d4d848781f/python/sglang/srt/constrained/base_grammar_backend.py#L335-L379).
 
-On a 19-core M2 Pro, Go 1.27.5, use each GGUF's real tokenizer and
-prepare all 14 masks for a fixed JSON object with string, integer and
-boolean fields, including EOS. Warm the vocabulary trie, use three
-samples of eight requests, and compare zero retention with the server
-budget. Times are medians per complete mask sequence.
+On a 19-core M2 Pro with Go 1.27.5, use each GGUF's real tokenizer and
+prepare all 14 masks for a JSON object with string, integer and boolean
+fields, including EOS. Warm the vocabulary trie, use three samples of
+eight requests, and compare a one-byte budget that admits no guides with
+the server default. Times are medians per complete mask sequence.
 
-| Checkpoint | Compile and build masks each time | Reuse compiled guide and masks |
+| Checkpoint | Fresh guide and masks | Reused guide and masks |
 |---|---:|---:|
-| Qwen3.5-0.8B Q4_K_M | 18.29 ms | 24.3 µs |
-| Gemma 3 1B Q4_K_M | 35.13 ms | 29.7 µs |
-| LFM2.5-1.2B Q4_K_M | 6.15 ms | 23.9 µs |
+| Qwen3.5-0.8B Q4_K_M | 19.22 ms | 29.3 µs |
+| Gemma 3 1B Q4_K_M | 36.64 ms | 40.5 µs |
+| LFM2.5-1.2B Q4_K_M | 6.36 ms | 44.8 µs |
 
-For end-to-end timing, send streamed chat requests with zero prompt
-cache hits and speculation disabled. Use four concurrent requests with
-one shared schema and four different requested counts. Run the parent
-and candidate twice each in reversed process order. After the first
-wave, the median time for four Qwen3.5 completions fell from 298 to
-242 ms (92 generated tokens per wave). Each process measured five warm
-waves. In a separate b13435 comparison, llama.cpp returned the same four
-parsed objects in 725 ms, generating 104 tokens with different whitespace
-and field order. The paired GoAI timings isolate the cache change.
+For a serving comparison, send four concurrent Qwen chat requests for
+different counts using the same schema and no prompt KV reuse. Change
+only a fixed-length, semantically inert schema title. One title is
+shared across waves. Fresh titles differ by client and wave. Alternate
+eight shared and eight fresh waves in blocks of four, reversing their
+order in a second process. All waves produced the same four texts and
+92 tokens. Each cell gives median wall time for all four responses.
 
-Single-request gains depend on how often the decoder needs a mask. On
-the same Qwen model, a single greedy stream built zero masks and its
-median completion time was 129 ms on the parent and 132 ms with reuse.
-At temperature 0.7 with a fixed seed, the medians were 293 and 281 ms.
-A separate diagnostic counted 23 mask builds on the first sampled
-request and zero on the repeat. Four concurrent warm sampled requests
-built 92 masks on the parent and zero with reuse. Cold concurrent
-requests for the same new schema compiled once. Across Qwen, Gemma and
-Liquid, all 1,220 observed token IDs agreed across builds. Liquid used
-one supported decoder slot for its four HTTP clients.
+| Server | Process | Fresh schema keys | Shared schema key |
+|---|---:|---:|---:|
+| Parent | 1 | 309 ms | 314 ms |
+| Parent | 2 | 302 ms | 305 ms |
+| Merged cache | 1 | 367 ms | 257 ms |
+| Merged cache | 2 | 292 ms | 242 ms |
+
+Separate-process timings were sensitive to run order. With shared keys
+only, parent/candidate/candidate/parent gave process medians of 327,
+852, 636 and 313 ms. The reversed campaign gave 240, 311, 307 and
+251 ms in candidate/parent/parent/candidate order. The within-process
+control above measures the effect of changing the key in one live
+server. In a separate b13435 comparison, llama.cpp returned the same
+four parsed objects in 473 and 474 ms per wave. Its whitespace and
+field order produced 104 tokens per wave.
+
+Use a separate diagnostic binary to count compilations, actual trie
+mask builds and accepted token IDs. At temperature 0.7 with a fixed
+seed, the first Qwen request built 23 masks and a repeat built zero.
+Four concurrent warm requests built 92 masks on the parent and zero
+on the merged server. The first four requests for a new key compiled it
+once. A single greedy Qwen stream built no masks in either version.
+Across Qwen, Gemma and Liquid, all 1,220 observed token IDs agreed
+between builds. Liquid served its four concurrent HTTP clients through
+its supported one-slot decoder.
 
 ```sh
 export GOAI_BENCH_SCHEMA_GGUF=/path/to/Qwen3.5-0.8B-MTP-Q4_K_M.gguf
 go test ./nlp/serve -run '^$' -bench '^BenchmarkRepeatedSchemaMasks$' -benchtime=8x -count=3
-go test -race ./nlp ./nlp/serve -run 'TestJSONSchemaCache|TestConcurrentSchemaRequestsReuseMasks'
+go test -race ./nlp ./nlp/serve -run 'TestGrammarSamplersShareMasks|TestSchemaGuideCache|TestConcurrentSchemaRequestsReuseMasks'
 ```

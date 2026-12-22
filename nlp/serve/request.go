@@ -317,8 +317,6 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 	return out, nil
 }
 
-const schemaCacheBudget = 32 << 20 // per server vocabulary
-
 // vocabulary returns every token's text, with "\x00" for empty pieces and EOS
 // tokens, which the grammar guides handle separately.
 func (s *server) vocabulary() []string {
@@ -333,7 +331,6 @@ func (s *server) vocabulary() []string {
 			}
 			s.jsonVocabulary[id] = text
 		}
-		s.schemaGuides = nlp.NewJSONSchemaCache(s.jsonVocabulary, schemaCacheBudget)
 		s.jsonGuide, s.jsonGuideErr = nlp.NewJSONObjectGuide(s.jsonVocabulary)
 	})
 	return s.jsonVocabulary
@@ -370,13 +367,19 @@ func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec, prefill
 		return nil, fmt.Errorf("structured output requires a model EOS token")
 	}
 	s.vocabulary()
-	if schema != nil {
-		return s.schemaGuides.SamplerAfter(schema.Schema, inner, s.cfg.EOS[0], prefill)
+	var guide *nlp.GrammarGuide
+	var err error
+	if schema == nil {
+		guide, err = s.jsonGuide, s.jsonGuideErr
+	} else {
+		guide, err = s.schemaGuides.get(schema.Schema, func() (*nlp.GrammarGuide, int, error) {
+			return compileSchemaGuide(schema.Schema, s.jsonVocabulary)
+		})
 	}
-	if s.jsonGuideErr != nil {
-		return nil, s.jsonGuideErr
+	if err != nil {
+		return nil, err
 	}
-	return s.jsonGuide.SamplerAfter(inner, s.cfg.EOS[0], prefill)
+	return guide.SamplerAfter(inner, s.cfg.EOS[0], prefill)
 }
 
 func (s *server) textPrompt(raw json.RawMessage) ([]int, error) {

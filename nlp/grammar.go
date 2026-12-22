@@ -189,6 +189,10 @@ func (g *GrammarGuide) allowedMask(state int) []uint32 {
 	return s.mask
 }
 
+// GrammarMaskBytes is the most memory one [GrammarGuide] retains for the token
+// masks its samplers share. States beyond it are masked per sampler.
+const GrammarMaskBytes = 4 << 20
+
 // Each sampler owns its state graph. The cache shares immutable token masks
 // for equivalent parse stacks and bounds the retained key and mask bytes.
 type grammarMasks struct {
@@ -203,12 +207,10 @@ func (m *grammarMasks) get(key string) []uint32 {
 	return m.entries[key]
 }
 
-const grammarMaskCapacity = 4 << 20
-
 func (m *grammarMasks) put(key string, mask []uint32) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if size := len(mask)*4 + len(key); size <= grammarMaskCapacity-m.bytes && m.entries[key] == nil {
+	if size := len(mask)*4 + len(key); size <= GrammarMaskBytes-m.bytes && m.entries[key] == nil {
 		if m.entries == nil {
 			m.entries = make(map[string][]uint32)
 		}

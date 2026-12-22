@@ -904,7 +904,8 @@ Compare complete output and response time in both cases.
     and mask builds on the first request, on a repeat, and on concurrent
     requests for a new schema. Compare emitted token IDs per session.
     Time full-vocabulary mask preparation separately from HTTP completion
-    under greedy and seeded sampling. Greedy verification can accept a
+    under greedy and seeded sampling. Alternate fresh and reused keys in
+    one live server if between-process timings vary. Greedy verification can accept a
     legal token without materializing its mask.
     [Repeated JSON Schema requests](perf-notes-serving.md#repeated-json-schema-requests).
 

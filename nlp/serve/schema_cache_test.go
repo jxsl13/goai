@@ -22,12 +22,13 @@ func TestConcurrentSchemaRequestsReuseMasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oracle, err := nlp.NewGrammarGuide(grammar, fixture.vocabulary())
-	if err != nil {
-		t.Fatal(err)
-	}
+	vocab := fixture.vocabulary()
 	var firstMask []uint32
 	h := newTestHandler(t, testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		oracle, err := nlp.NewGrammarGuide(grammar, vocab)
+		if err != nil {
+			return nil, err
+		}
 		ref := oracle.Sampler(nlp.Greedy(), 0)
 		mask := req.Sampler.(interface{ GuidedMask() []uint32 }).GuidedMask()
 		// The first synchronous request publishes the mask before the workers start.
@@ -101,13 +102,12 @@ func BenchmarkRepeatedSchemaMasks(b *testing.B) {
 	if !ok {
 		b.Fatal("missing EOS")
 	}
-	s := server{cfg: Config{Tokenizer: tok, Vocabulary: len(tokens), EOS: []int{int(eos)}}}
-	vocab := s.vocabulary()
+	cfg := Config{Tokenizer: tok, Vocabulary: len(tokens), EOS: []int{int(eos)}}
 	spec := &schemaSpec{Schema: []byte(`{"type":"object","properties":{"city":{"type":"string"},"count":{"type":"integer"},"ready":{"type":"boolean"}},"required":["city","count","ready"]}`)}
 	ids := append(tok.Encode(`{"city":"Berlin","count":7,"ready":true}`), int(eos))
-	for _, budget := range []int64{0, schemaCacheBudget} {
-		b.Run(fmt.Sprintf("reuse=%t", budget > 0), func(b *testing.B) {
-			s.schemaGuides = nlp.NewJSONSchemaCache(vocab, budget)
+	for _, budget := range []int{1, guideCacheBytes} {
+		b.Run(fmt.Sprintf("reuse=%t", budget == guideCacheBytes), func(b *testing.B) {
+			s := server{cfg: cfg, schemaGuides: guideCache{limit: budget}}
 			masks := func() {
 				sampler, err := s.jsonSampler(nlp.Greedy(), spec, "")
 				if err != nil {
