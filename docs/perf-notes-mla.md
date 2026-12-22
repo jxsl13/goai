@@ -2815,3 +2815,42 @@ this means nine queries in place of sixteen. A test compares all 512
 output features at all sixteen heads for every real query, checks the
 output guard, and crosses the 65,536-key boundary and the 131,072-key
 boundary. Fast cached attention retains its original padding.
+
+A separate run primed 65,664 real tokens in default exact mode and
+persisted the compact cache. Each build restored those pages into a
+new decoder. Fork the same history at eleven depths, append report
+or code tokens, and compute four teacher-forced continuation rows.
+All 1,370 full-vocabulary rows across 274 appends were byte-identical.
+The table reports median milliseconds through the last prompt row across
+the two suffixes. Prefix recovery and the continuations are outside
+the timed interval.
+
+| Cached tokens | New tokens | Parent | Revised |
+|---:|---:|---:|---:|
+| 65,530 | 2 | 94.7 | 76.3 |
+| 65,530 | 8 | 272.6 | 258.0 |
+| 65,530 | 9 | 980.5 | 425.7 |
+| 65,530 | 16 | 1008.3 | 740.3 |
+| 65,530 | 17 | 1016.1 | 809.6 |
+| 65,536 | 2 | 95.3 | 76.7 |
+| 65,536 | 8 | 271.4 | 257.2 |
+| 65,536 | 9 | 714.7 | 424.9 |
+| 65,536 | 16 | 741.3 | 738.0 |
+| 65,536 | 17 | 1381.7 | 800.9 |
+
+At 65,530 cached tokens, nine live queries previously occupied 22 query
+rows. Removing thirteen alignment rows reduced the append from 981 ms to
+426 ms. At 65,536 cached tokens a 16-row append is already aligned and
+the two timings were within 1%.
+
+The public scheduler benchmark checks the reused-token count every time
+and changes the first suffix token on each iteration. It includes the
+held-back sampling token in the request length.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkDeepSeekMetalShortCachedAppend$/^prefix8192$/^append(3|9|10)$' -benchtime=3x
+```
+
+Select `prefix65536` to exercise ordered attention at the longer boundary.
