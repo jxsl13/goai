@@ -99,8 +99,9 @@ inline simdgroup_float8x8 flash_value_tile(threadgroup half *values, ushort stri
 // Each SIMD group owns eight queries of one head. Groups that share a KV
 // head can share its staged tile. K is transposed for Q*K^T; V subsequently
 // reuses the storage. Wide F16 caches use contiguous 8x8 fragments so each
-// lane reads a half2 without padding. Products and softmax remain float32.
-template <typename Cache, ushort dim, ushort Rows, ushort Keys, bool Ordered, bool Paged, ushort valueDim = dim, bool Stream = false>
+// lane reads a half2 without padding. Scores, softmax and accumulators are float32.
+template <typename Cache, ushort dim, ushort Rows, ushort Keys, bool Ordered, bool Paged,
+          ushort valueDim = dim, bool Stream = false, bool PackedRect = false, bool ExactLeadingQK = false>
 inline void flash_tile(device const float *q, device const uchar *k,
                        device const uchar *v, device float *out,
                        constant FlashShape &s, threadgroup Cache *shared,
@@ -117,14 +118,23 @@ inline void flash_tile(device const float *q, device const uchar *k,
     uint kvHead = head / (s.heads / s.kvHeads);
     uint keyWidth = s.kvHeads * dim, valueWidth = s.kvHeads * valueDim;
     simdgroup_float8x8 query[dim / 8], accum[valueDim / 8];
+    const bool packed = PackedRect || cachedFlashGroup != 0;
+    // The first 128 query features of this specialization have been
+    // checked for exact half representation. The rotary band stays F32.
+    simdgroup_half8x8 leadingQuery[16];
     #pragma clang loop unroll(full)
     for (ushort d = 0; d < dim / 8; d++) {
         float2 pair = 0;
         if (alignedFlashTile || row < s.queries) {
             pair = *(device const float2 *)(q + ulong(row) * s.queryStride + head * dim + d * 8 + xy.y);
         }
-        query[d].thread_elements()[0] = pair.x;
-        query[d].thread_elements()[1] = pair.y;
+        if (ExactLeadingQK && d < 16) {
+            leadingQuery[d].thread_elements()[0] = half(pair.x);
+            leadingQuery[d].thread_elements()[1] = half(pair.y);
+        } else {
+            query[d].thread_elements()[0] = pair.x;
+            query[d].thread_elements()[1] = pair.y;
+        }
     }
     #pragma clang loop unroll(full)
     for (ushort d = 0; d < valueDim / 8; d++) {
@@ -158,13 +168,13 @@ inline void flash_tile(device const float *q, device const uchar *k,
     for (uint j0 = begin; j0 < end; j0 += Keys) {
         for (ushort e = tid; e < Keys * dim / 4; e += threads) {
             // Spread neighboring lanes over four key rows for the transpose.
-            ushort t = cachedFlashGroup ? (e / dim) * 4 + e % 4 : e / (dim / 4);
-            ushort d = cachedFlashGroup ? e / 4 % (dim / 4) * 4 : e % (dim / 4) * 4;
+            ushort t = packed ? (e / dim) * 4 + e % 4 : e / (dim / 4);
+            ushort d = packed ? e / 4 % (dim / 4) * 4 : e % (dim / 4) * 4;
             vec<Cache, 4> keys = 0;
             if (alignedFlashTile || j0 + t < s.keys)
                 keys = flash_load_kv<Paged, false>(k, j0 + t, keyWidth, kvHead * dim + d, s.quantizedValues, shared, slabs, table);
-            ushort step = cachedFlashGroup ? 8 : strideK;
-            uint index = cachedFlashGroup ? (d / 8 * (Keys / 8) + t / 8) * 64 + (d % 8) * 8 + t % 8 : d * strideK + t;
+            ushort step = packed ? 8 : strideK;
+            uint index = packed ? (d / 8 * (Keys / 8) + t / 8) * 64 + (d % 8) * 8 + t % 8 : d * strideK + t;
             shared[index] = keys.x;
             shared[index + step] = keys.y;
             shared[index + 2 * step] = keys.z;
@@ -179,13 +189,20 @@ inline void flash_tile(device const float *q, device const uchar *k,
         for (ushort d = 0; d < dim / 8; d++) {
             #pragma clang loop unroll(full)
             for (ushort b = 0; b < Keys / 8; b++) {
-                uint index = cachedFlashGroup ? (d * (Keys / 8) + b) * 64 + xy.x * 8 + xy.y
-                                              : (d * 8 + xy.x) * strideK + b * 8 + xy.y;
+                uint index = packed ? (d * (Keys / 8) + b) * 64 + xy.x * 8 + xy.y
+                                    : (d * 8 + xy.x) * strideK + b * 8 + xy.y;
                 float2 pair = float2(*(threadgroup vec<Cache, 2> *)(shared + index));
-                simdgroup_float8x8 keys;
-                keys.thread_elements()[0] = pair.x;
-                keys.thread_elements()[1] = pair.y;
-                simdgroup_multiply_accumulate(scores[b], query[d], keys, scores[b]);
+                if (ExactLeadingQK && d < 16) {
+                    simdgroup_half8x8 keys;
+                    keys.thread_elements()[0] = half(pair.x);
+                    keys.thread_elements()[1] = half(pair.y);
+                    simdgroup_multiply_accumulate(scores[b], leadingQuery[d], keys, scores[b]);
+                } else {
+                    simdgroup_float8x8 keys;
+                    keys.thread_elements()[0] = pair.x;
+                    keys.thread_elements()[1] = pair.y;
+                    simdgroup_multiply_accumulate(scores[b], query[d], keys, scores[b]);
+                }
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -194,8 +211,8 @@ inline void flash_tile(device const float *q, device const uchar *k,
             vec<Cache, 4> vals = 0;
             if (alignedFlashTile || j0 + t < s.keys)
                 vals = flash_load_kv<Paged, true>(v, j0 + t, valueWidth, kvHead * valueDim + d, s.quantizedValues, shared, slabs, table);
-            uint index = cachedFlashGroup ? (t / 8 * (valueDim / 8) + d / 8) * 64 + (t % 8) * 8 + d % 8
-                                          : t * strideV + d;
+            uint index = packed ? (t / 8 * (valueDim / 8) + d / 8) * 64 + (t % 8) * 8 + d % 8
+                                : t * strideV + d;
             *(threadgroup vec<Cache, 4> *)(shared + index) = vals;
         }
 
@@ -249,8 +266,8 @@ inline void flash_tile(device const float *q, device const uchar *k,
         for (ushort d = 0; d < valueDim / 8; d++) {
             #pragma clang loop unroll(full)
             for (ushort b = 0; b < Keys / 8; b++) {
-                uint index = cachedFlashGroup ? (b * (valueDim / 8) + d) * 64 : b * 8 * strideV + d * 8;
-                simdgroup_float8x8 vals = flash_value_tile(shared + index, cachedFlashGroup ? 8 : strideV, xy);
+                uint index = packed ? (b * (valueDim / 8) + d) * 64 : b * 8 * strideV + d * 8;
+                simdgroup_float8x8 vals = flash_value_tile(shared + index, packed ? 8 : strideV, xy);
                 simdgroup_multiply_accumulate(accum[d], scores[b], vals, accum[d]);
             }
         }
@@ -310,7 +327,7 @@ kernel void m2_flash_attention(device const float *q [[buffer(0)]], device const
                                constant FlashShape &s [[buffer(4)]], threadgroup float *shared [[threadgroup(0)]],
                                uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                                ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    flash_attention<false>(q,k,v,out,s,shared,group,tid,sg,lane,nullptr,nullptr);
+    flash_attention<false>(q, k, v, out, s, shared, group, tid, sg, lane, nullptr, nullptr);
 }
 
 kernel void m2_flash_paged_attention(device const float *q [[buffer(0)]], device const FlashKVSlab *slabs [[buffer(1)]],
@@ -327,6 +344,55 @@ kernel void m2_flash_rect_f16_prefill(device const float *q [[buffer(0)]], devic
                                       uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                                       ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
     flash_tile<half, 192, 32, 32, false, false, 128>(q, k, v, out, s, shared, group, tid, sg, lane, nullptr, nullptr);
+}
+
+// Classify a whole query tile once. Each subsequent pipeline reads the same
+// flag and only the selected precision path writes that tile's output.
+kernel void m2_rect_query_precision(device const float *q [[buffer(0)]], device uchar *flags [[buffer(1)]],
+                                    constant FlashShape &s [[buffer(2)]], uint2 group [[threadgroup_position_in_grid]],
+                                    ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
+                                    ushort lane [[thread_index_in_simdgroup]]) {
+    uint first = group.y * 64;
+    uint live = min(64u, s.queries - first);
+    bool exact = true;
+    for (uint i = tid; i < live * 32; i += 256) {
+        uint row = first + i / 32;
+        float4 x = *(device const float4 *)(q + ulong(row) * s.queryStride + group.x * 192 + (i % 32) * 4);
+        exact = exact && all(abs(x) <= 65504.f) && all(float4(half4(x)) == x);
+    }
+    threadgroup uchar votes[8];
+    bool fitted = simd_all(exact);
+    if (lane == 0) votes[sg] = fitted;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        bool tileExact = true;
+        for (ushort i = 0; i < 8; i++) tileExact = tileExact && votes[i];
+        flags[group.y * s.heads + group.x] = tileExact;
+    }
+}
+
+kernel void m2_flash_rect_fast_qk(device const float *q [[buffer(0)]], device const uchar *k [[buffer(1)]],
+                                  device const uchar *v [[buffer(2)]], device float *out [[buffer(3)]],
+                                  constant FlashShape &s [[buffer(4)]], device const uchar *flags [[buffer(5)]],
+                                  threadgroup half *shared [[threadgroup(0)]], uint3 group [[threadgroup_position_in_grid]],
+                                  ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
+                                  ushort lane [[thread_index_in_simdgroup]]) {
+    if (!flags[group.y * s.heads + group.x]) return;
+    flash_tile<half, 192, 64, 32, false, false, 128, false, true, true>(q, k, v, out, s, shared, group, tid, sg, lane, nullptr, nullptr);
+}
+
+kernel void m2_flash_rect_full_qk(device const float *q [[buffer(0)]], device const uchar *k [[buffer(1)]],
+                                  device const uchar *v [[buffer(2)]], device float *out [[buffer(3)]],
+                                  constant FlashShape &s [[buffer(4)]], device const uchar *flags [[buffer(5)]],
+                                  threadgroup half *shared [[threadgroup(0)]], uint3 group [[threadgroup_position_in_grid]],
+                                  ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
+                                  ushort lane [[thread_index_in_simdgroup]]) {
+    uint flagRow = largeFlashTile ? group.y : group.y / 2;
+    if (flags[flagRow * s.heads + group.x]) return;
+    if (largeFlashTile)
+        flash_tile<float, 192, 64, 32, false, false, 128>(q, k, v, out, s, (threadgroup float *)shared, group, tid, sg, lane, nullptr, nullptr);
+    else
+        flash_tile<half, 192, 32, 32, false, false, 128>(q, k, v, out, s, shared, group, tid, sg, lane, nullptr, nullptr);
 }
 
 // Keep each row's online softmax state across reconstructed cache tiles.

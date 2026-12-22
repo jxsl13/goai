@@ -3763,3 +3763,75 @@ go test ./nlp/gpu -run '^TestDeepSeekMetalReconstructedServingPrefill$' -count=1
 go test ./nlp/gpu -run '^TestQuantDeepSeekV2MetalFromGGUF/(Split|Fused)/ReconstructedBatch$' -count=1 -v
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalServingKVLayout$' -benchtime=1x -count=1
 ```
+
+## Precision of reconstructed query tiles
+
+At the last layer of DeepSeek-V2-Lite-Chat Q4_K_M on a 19-core M2 Pro,
+capture the query buffer after RoPE. Split each head into its 128 leading
+features and its 64 rotary features. At widths 63, 511, 512, 1,024,
+2,047 and 2,048, every sampled leading 8 × 8 fragment survived a
+binary16 round trip exactly. None of the rotary fragments did.
+
+In a separate instrumented serving run, read the classifier flags after
+GPU completion for the 6,144- and 16,384-token requests. Across 234
+eligible layer calls, all 119,808 tiles qualified for the half-input
+product. Time the requests again without reading back those flags.
+
+For reconstructed F16 KV, the decoder checks each live 64-query tile
+of each head on the GPU. When all leading values are finite and exactly
+representable, use half matrix operands for those first 128 features.
+The rotary features use F32 operands. A tile containing an inexact
+leading value takes the ordinary F32 product at its previous 32- or
+64-query width. Both pipelines accumulate into
+F32 in feature order and compute the softmax and the value product in
+F32. The 16 heads need 512 bytes of flags for a 2,048-row pass. This
+path covers 321–2,048 queries with 4,096–32,768 visible keys on the
+measured M2 Pro geometry.
+
+Compare the decision cost using synthetic queries with exact leading
+features and full-precision rotary features. For 2,048 queries and
+16,384 keys, the ordinary call took 128.9 ms. Branching per 8 × 8
+fragment took 302.3 ms. Branching between two implementations inside
+one shader took 132.4 ms. A separate GPU classifier followed by two
+specialized pipelines took 75.6–75.7 ms, including both launches.
+Each pipeline tests the same flag, so only one writes each tile.
+All six sampled geometries reproduced every ordinary output bit.
+These timings establish the effect of specialization. Determining the
+actual register count or occupancy requires a hardware profile.
+[Apple's Metal shader specialization guidance](https://developer.apple.com/videos/play/tech-talks/111373/)
+
+A separate screen rounded all queries or both queries and probabilities.
+These variants also reduced operator time but changed trained vocabulary
+rows. Adding a second half product for the query rounding residual raised
+16,384-token first-text latency to 46.44 s in a single trial. Direct
+device fragment reads and repacking K/V before attention also slowed the
+measured operator. The slot cache keeps its original per-head layout.
+
+Use one gollama slot with reconstructed F16 KV, context 16,640, batch
+and microbatch 2,048, cold prompt caches, speculation off and four greedy
+outputs. Warm with 96 tokens, then submit the 6,144-token report twice
+without cache reuse, followed by its 12,288- and 16,384-token extensions.
+Run parent, candidate, llama.cpp b13435, llama.cpp, candidate, parent
+in fresh processes. All timed text digests matched and the servers
+reported zero reused tokens. The table gives median seconds from
+submission to first nonempty HTTP text on the 19-core M2 Pro.
+
+| Prompt | Parent | Checked query tiles | llama.cpp |
+|---|---:|---:|---:|
+| First 6,144-token request | 8.23 | 7.62 | 8.32 |
+| Second 6,144-token request | 8.14 | 7.56 | 8.31 |
+| 12,288 tokens | 20.12 | 17.31 | 20.26 |
+| 16,384 tokens | 30.54 | 25.14 | 30.29 |
+
+For the four report lengths 2,048 through 16,384, compare all 102,400
+scores at the prompt boundary and three fixed continuation steps.
+All 16 candidate rows were byte-identical to the ordinary path. All 16
+passed cosine ≥ 0.995 and softmax total variation ≤ 0.10 against
+b13435 and chose its top token. The check is automatic with the
+reconstructed layout. The compact layout uses its existing dispatch.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./backend/metal -run '^TestMetalReconstructedFastQK$' -count=1 -v
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalServingKVLayout$/^reconstructed-16k$' -benchtime=1x -count=1
+```

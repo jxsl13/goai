@@ -5416,6 +5416,13 @@ func (r *Recorder) MHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, d
 	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale, false, false, nil)
 }
 
+// FastMHARect allows binary16 matrix operands for exactly representable
+// query features of reconstructed F16 causal prefills on M2 Pro. Other
+// query tiles retain float32 operands. Scores and accumulation are float32.
+func (r *Recorder) FastMHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
+	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale, false, dqk == 192 && dv == 128, nil)
+}
+
 func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, valueStride, causal, window int, scale float32, symmetric, fastCached bool, scores *DeviceBuffer) error {
 	if r == nil || r.handle == nil {
 		return fmt.Errorf("metal: rectangular attention requires a live recorder")
