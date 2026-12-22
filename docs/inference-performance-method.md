@@ -843,6 +843,24 @@ Compare complete output and response time in both cases.
     bit on mixed tiles containing exact, inexact and extreme inputs.
     [Reconstructed query precision](perf-notes-mla.md#precision-of-reconstructed-query-tiles).
 
+41. When the first prompt at a new width is slow, repeat the same token
+    IDs with KV reuse disabled and reverse the order of the short and
+    wide prompts in a fresh process. For mapped checkpoints, record how
+    many file pages were resident before launch and how many bytes the
+    server read during the request. Repeat with the same file already
+    cached. Time both launch-to-first-text and request-to-first-text
+    when testing read-ahead or GPU residency. Match output counts and
+    digests in each condition.
+    [Short MoE prefill with partially resident checkpoints](perf-notes-grouped-experts.md#short-moe-prefill-with-partially-resident-checkpoints).
+
+    The frontier matrix retains its first 64-token HTTP response under
+    each run's `startup.first_request`. Its first entry in `times`
+    measures request-to-first-text in seconds. `startup.ready_s` and
+    `startup.first_text_s` start immediately before launching the server.
+    The latter includes readiness polling and limit verification. The
+    matrix hashes and tokenizes the model before the paired server runs,
+    so disk-cold measurements require separately prepared token IDs.
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

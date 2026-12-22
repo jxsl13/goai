@@ -107,6 +107,21 @@ class MatrixTest(unittest.TestCase):
             self.assertEqual(saved["limits"]["prefill"], 32)
             self.assertEqual(saved["probes"], [])
 
+    def test_first_response_includes_launch_and_readiness(self):
+        args = SimpleNamespace(goai="a", llama="b", prefill_rows=None, dir=Path("."), timeout=5)
+        entry = {"cases": [], "runs": []}
+        first = {"times": [0.25, 0.5], "text_sha256": "abc"}
+        with patch.object(matrix, "ORDER", ("goai",)), patch.object(matrix, "quiet_gpu"), \
+                patch.object(matrix, "launch") as launch, patch.object(matrix, "prefill_limits"), \
+                patch.object(matrix, "completion", return_value=first) as completion, \
+                patch.object(matrix.time, "monotonic", side_effect=[10, 12, 12.5]):
+            launch.return_value.__enter__.return_value = ("http://host/v1", None, ["a"])
+            matrix.paired(args, {}, "model", entry, 1, 8192, [1, 2], 0)
+        completion.assert_called_once_with("http://host/v1", [1, 2], 8, 5)
+        self.assertEqual(entry["runs"][0]["startup"], {
+            "ready_s": 2, "first_request": first, "first_text_s": 2.75})
+        self.assertEqual(entry["runs"][0]["probes"], [])
+
     def test_pin_checked_before_launch(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "results"
