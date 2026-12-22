@@ -1331,3 +1331,105 @@ The fastest of the 24 verified variants took 4.56 ms. With one slot per
 grid group, increasing parallel projection pairs from one to eight
 raised the layer time from 4.89 to 5.58 ms. These are ten synchronized
 calls per arm after warmup. The screen found no request-level candidate.
+
+## Short MoE prefill with partially resident checkpoints
+
+On a 19-core M2 Pro with 32 GiB and Go 1.27.5, the first 512-token
+DeepSeek-V2-Lite request took 1.324 and 1.357 s in two fresh GoAI
+processes at 7917dd82b. Both processes first served 96 tokens. One served
+64 tokens before the first 512-token prompt and the other served them
+afterward. The five 512-token repeats across the two processes took
+0.613–0.618 s with zero reused tokens. The corresponding first requests on
+llama.cpp b13435 took 0.612 and 0.608 s. Each client sent exact token
+IDs to a one-slot server, requested greedy generation, disabled prompt
+reuse and checked the server's reported token counts. DeepSeek used
+reconstructed F16 KV. Context was 8,192 and batch and microbatch were
+both 512. The 16-token DeepSeek completions on this history still
+differed across engines.
+
+A separate reverse-order width sweep retained the same 512-token prompt
+and its first token. Narrowing physical batches made subsequent requests
+slower. Median repeated times at limits 64, 128, 256 and 512 were
+1.347, 0.881, 0.696 and 0.615 s respectively. At limit 512 both the first and repeated requests
+took about 0.62 s. The cause of the earlier 0.7 s delay remains open.
+
+For the checkpoint-residency experiment, alternate Qwen3.6-35B-A3B
+UD-Q4_K_M and DeepSeek-V2-Lite-Chat Q4_K_M on each process launch. Use
+the 96-token report as the first HTTP request, repeat it with zero cache
+hits, then run 64 and two 512-token prompts. Run the controls in reverse
+order as well. Count the file pages already resident with Darwin
+`mincore` before launch. In a separate control, read a byte from each
+file page before the timer starts and measure residency again. This
+precondition represents an already cached checkpoint. For each request
+record streamed text digests, process page-ins and disk bytes read.
+Measure from process launch to first text and from request submission to
+first text. GPU command timestamps cover only submitted device work.
+
+The Metal trial added each mapped allocation to one residency set,
+attached it to the queue and requested residency before committing the
+initial warm-up command. The process held the set until exit. The device
+accepted 371 buffers (20.01 GiB) for Qwen and 79 (9.03 GiB) for DeepSeek. A separate arm asked Darwin for
+`MADV_WILLNEED` on each mapped range of at least 32 MiB. All arms used
+the same binary. A native marker verified the active arm, and generated
+text matched the GoAI control for each request. The table gives medians
+of two processes per condition. “First” starts at the 96-token request.
+“Launch” includes loading and the one-token serving warm-up.
+
+| Checkpoint and condition | File cache at launch | First (s) | Launch to first text (s) | Repeated 512 (s) | First request disk reads (MiB) |
+|---|---|---:|---:|---:|---:|
+| Qwen, ordinary | As found | 1.506 | 7.767 | 0.808 | 2089.2 |
+| Qwen, residency set | As found | 0.320 | 6.974 | 0.809 | 0.6 |
+| Qwen, read-ahead | As found | 0.464 | 12.691 | 0.808 | 6.8 |
+| DeepSeek, ordinary | As found | 0.458 | 4.813 | 0.631 | 68.2 |
+| DeepSeek, residency set | As found | 0.296 | 4.526 | 0.627 | 1.2 |
+| DeepSeek, read-ahead | As found | 0.299 | 5.413 | 0.619 | 1.1 |
+| Qwen, ordinary | Pre-read | 0.351 | 1.144 | 0.806 | 1.5 |
+| Qwen, residency set | Pre-read | 0.386 | 1.175 | 0.821 | 1.6 |
+| Qwen, read-ahead | Pre-read | 0.395 | 2.077 | 0.806 | 1.7 |
+| DeepSeek, ordinary | Pre-read | 0.294 | 1.085 | 0.615 | 2.0 |
+| DeepSeek, residency set | Pre-read | 0.293 | 1.209 | 0.617 | 2.0 |
+| DeepSeek, read-ahead | Pre-read | 0.296 | 1.588 | 0.615 | 0.8 |
+
+After the pre-read, 94.3–100% of DeepSeek pages and 100% of Qwen pages
+were resident. The pre-read step is outside the timers in this table. The as-found page
+counts varied across launches, so the two-sample medians do not
+establish a universal cold-start speedup. A separate
+experiment issued asynchronous 64 MiB file reads with `F_RDADVISE`
+while starting the server. Launch to first text was 8.50 versus 8.57 s
+on Qwen and 6.23 versus 4.90 s on DeepSeek. The 512-token repeat stayed
+within 0.003 s. Whole-file advisory reads did not produce a repeatable
+overall gain.
+[Apple Metal residency sets](https://developer.apple.com/documentation/metal/simplifying-gpu-resource-management-with-residency-sets)
+and [Darwin advisory reads](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fcntl.2.html).
+
+In a separate experiment, keep residency only for the existing one-token
+startup warm-up or for the first multirow prompt. Collect the mapped
+expert banks from the actual decoder, sample four file pages per bank
+and skip the request when all sampled pages are resident. End the
+residency request when the corresponding decode or prefill returns.
+Neither implementation attached the set to the process-wide queue.
+Confirm the allocation count and release from native dispatch logs.
+
+| Model | Residency lifetime | First 96 tokens (s) | Launch to first text (s) |
+|---|---|---:|---:|
+| Qwen | Ordinary | 1.356 | 7.188 |
+| Qwen | Startup warm-up | 0.725 | 7.990 |
+| Qwen | First prefill | 1.817 | 7.668 |
+| DeepSeek | Ordinary | 0.381 | 4.794 |
+| DeepSeek | Startup warm-up | 0.470 | 6.443 |
+| DeepSeek | First prefill | 0.413 | 4.825 |
+
+On both DeepSeek first-prefill trials, all 312 sampled pages were
+already resident, so that row measures the fallback. Qwen requested
+residency for 120 buffers in both first-prefill trials. Warm 512-token
+latencies differed by about 0.002 s or less. These results rule out
+the tested bounded residency changes as an end-to-end optimization on
+these workloads.
+
+As a final control, time the file-page reads themselves. Reading one
+byte from every page before starting the process raised launch-to-text
+time from 6.65 to 26.75 s on Qwen and from 4.96 to 18.10 s on DeepSeek.
+Starting that read concurrently with the server took 8.22 and 5.38 s
+respectively. The warm 512-token repeats changed by at most 0.006 s.
+Keep the ordinary mapping policy. Hash or validate checkpoint files after timing when testing cold starts.
+Reading a whole GGUF file to identify it also conditions the file cache.

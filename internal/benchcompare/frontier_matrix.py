@@ -163,14 +163,19 @@ def paired(args, report, model, entry, width, context, warmup, index):
             engine["command"].extend(["-lv", "4"])  # Include the effective context limits in the startup log.
         log = args.dir / f"{index}-{width}-{arm}.log"
         quiet_gpu(args.timeout)
+        launch_start = time.monotonic()
         with launch(engine, width, context, log, args.timeout) as (url, rss, argv):
+            ready_s = time.monotonic() - launch_start
             limits = prefill_limits(name, url, log, args.timeout)
             run = dict(engine=name, argv=argv, limits=limits, probes=[])
             entry["runs"].append(run)
             if args.prefill_rows is not None and limits != {"batch": args.prefill_rows, "prefill": args.prefill_rows}:
                 write_atomic(args.dir / "results.json", json.dumps(report) + "\n")
                 raise ValueError(f"{name} requested {args.prefill_rows} rows, observed {limits} in {log}")
-            completion(url, warmup, 8, args.timeout)
+            request_start = time.monotonic()
+            first = completion(url, warmup, 8, args.timeout)
+            run["startup"] = dict(ready_s=ready_s, first_request=first,
+                                  first_text_s=(request_start - launch_start) + first["times"][0])
             for case in entry["cases"]:
                 result = probe(url, case["prompts"], args.output, args.timeout)
                 run["probes"].append(result)
