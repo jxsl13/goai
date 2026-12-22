@@ -821,6 +821,18 @@ Compare complete output and response time in both cases.
     server is allowed to emit it.
     [Two short MoE histories](perf-notes-frontier-matrix.md#locate-the-first-differing-output).
 
+39. Verify native build inputs independently of the Go harness. In a
+    minimal Go 1.27.5 cgo probe on macOS, replacing a Go file and an
+    Objective-C file with `go build -overlay` changed the Go result
+    while the compiled Objective-C function still returned its parent
+    value. Copying both replacements into the package and reusing that
+    build cache repeated the parent native result. Building the same
+    on-disk files with a fresh `GOCACHE` produced both candidate values.
+    For a native kernel trial, check a unique compiled marker, then
+    record the actual pipeline and dimensions at dispatch. Time a
+    separate uninstrumented run when logging affects the measurement.
+    [Reconstructed F16 dispatch replay](perf-notes-mla.md#reconstructed-f16-prompt-tiles).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

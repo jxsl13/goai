@@ -3615,12 +3615,23 @@ arm changed score bits on five prompts. The balanced schedule reproduced
 all four original vocabulary rows on every prompt. The decoder applies
 the cap to the reconstructed F16 geometry measured here.
 
-As a separate intervention, extend the existing 32-query F16 attention
-kernel beyond 512 queries. With the original unbounded schedule the
-12,288-token call took 20.08 s normally and 19.93 s with the extended
-kernel. At 2,048-row physical width the times were 20.39 s in both arms
-(one process per arm, context 16,384, four teacher-forced scores).
-The shipped change keeps the existing kernel dispatch.
+The original kernel-only comparison in #2410 used a Go overlay for
+`metal_bridge.m`. Rebuilding that setup with a native dispatch marker
+showed that the marker was absent from the executable. Its timings
+cannot establish the effect of extending the 32-query F16 kernel.
+The Go tile-schedule and hidden-row checks used separate controls.
+
+Repeat the comparison at `448d50a43` with the Objective-C source in the
+checkout. Verify the loaded pipeline and its query/key dimensions. Each
+process warmed with 96 tokens, then generated four teacher-forced scores
+on 6,144- and 12,288-token inputs at context 16,384. Run the existing
+dispatch, extended dispatch, extended dispatch and existing dispatch in
+fresh processes for each schedule. At 12,288 tokens the unbounded
+schedule took 19.93 s with the existing kernel and 19.82 s with the
+32-query F16 kernel. At width 2,048 the corresponding times were
+20.38 and 20.21 s. All four vocabulary hashes per measured request
+matched across arms within each schedule. The whole-request difference
+at 12,288 tokens was under 1% in both comparisons.
 
 For hidden-state consumers, compare `StepNHidden` with the normalized
 activations from each physical pass. The parent returned the wrong first
