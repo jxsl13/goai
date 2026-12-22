@@ -75,6 +75,10 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 			if layout.seed > 0 {
 				return layout.newBuffer(dev, layout.seed*metalKVPageTokens*(n/ctx))
 			}
+			if !compact {
+				// Reconstructed slots own separate K and V matrices.
+				return dev.NewDecodeF16KVBuffer(n)
+			}
 			if n < 1 || n > math.MaxInt32/slots {
 				return nil, fmt.Errorf("nlp/gpu: DeepSeek KV cache exceeds Metal buffer limits")
 			}
@@ -319,6 +323,7 @@ func packedDeepSeekLatentWeights(cfg nlp.DeepSeekV2Config, b *nlp.QuantDeepSeekV
 func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSeekV2, compact bool, storage kvStorage) (ModelMemory, error) {
 	c := model.Config
 	m := newMemoryProfile(raw, len(model.Blocks))
+	m.reconstructedMLA = !compact
 	m.wideMLAPrefill = compact && c.Heads == 16 && c.KVLoraRank == 512 && c.QKRope == 64
 	m.TrainedContext = c.Ctx
 	if c.Dim < 1 || c.Heads < 1 || c.KVLoraRank < 1 || c.QKNope < 1 || c.QKRope < 1 || c.VHead < 1 {
@@ -388,6 +393,11 @@ func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSee
 		m.ScratchPerRow += 4 * int64(n)
 		return nil
 	}, 1)
+	if m.reconstructedMLA && experts > 0 && storage == kvF16 {
+		// The grouped expert recorder retains its intermediate activation,
+		// down product, routing arrays and tile headers for this command.
+		m.ScratchPerRow += int64(c.TopK) * 4 * (int64(c.MoEHidden) + int64(c.Dim) + 4 + 3)
+	}
 	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(c.QKRope+c.Dim/c.Heads)
 	m.logitRowBytes = 4 * int64(c.Vocab)
 	if compact {

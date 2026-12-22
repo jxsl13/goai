@@ -29,20 +29,21 @@ const (
 )
 
 type plannerSettings struct {
-	denseTiles      bool
-	vision          visionMemory
-	draft           *gpu.ModelMemory
-	calibrate       calibrationMode
-	calibrateBudget time.Duration
-	profile         string
-	minStreamTPS    float64
-	q8KV            bool
-	fitOff          bool
-	fitMarginMiB    int64
-	fitContext      int
-	slotCeiling     int
-	calibratedPool  int64
-	observed        []decodeObservation
+	denseTiles       bool
+	vision           visionMemory
+	draft            *gpu.ModelMemory
+	calibrate        calibrationMode
+	calibrateBudget  time.Duration
+	profile          string
+	minStreamTPS     float64
+	q8KV             bool
+	reconstructedMLA bool
+	fitOff           bool
+	fitMarginMiB     int64
+	fitContext       int
+	slotCeiling      int
+	calibratedPool   int64
+	observed         []decodeObservation
 }
 
 // Plan contains the Metal allocation, admission policy, and execution sizes.
@@ -127,7 +128,7 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if user.userSet["kv-unified"] && !user.unifiedKV && user.kvPoolBytes > 0 {
 		return Plan{}, fmt.Errorf("gollama: --kv-pool-bytes requires shared KV")
 	}
-	paged := model.Batchable
+	paged := model.Batchable && !user.planning.reconstructedMLA
 	if user.userSet["kv-unified"] {
 		paged = user.unifiedKV
 	}

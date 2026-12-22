@@ -115,7 +115,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	cfg.logging.register(fs)
 	var alias string
 	var keyLists, keyFiles []string
-	var speculative, calibrate, kvType, fit string
+	var speculative, calibrate, kvType, mlaCache, fit string
 	var rerank bool
 	var keep int
 	var offload string
@@ -346,6 +346,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.DurationVar(&cfg.planning.calibrateBudget, "calibrate-budget", 20*time.Second, "time budget for startup calibration")
 	fs.StringVar(&cfg.planning.profile, "profile", "balanced", "Metal planner profile: balanced, latency, or throughput")
 	fs.Float64Var(&cfg.planning.minStreamTPS, "min-stream-tps", 10, "minimum decode tokens per second for an admitted stream")
+	fs.StringVar(&mlaCache, "mla-cache", "compact", "DeepSeek-V2 Metal KV layout: compact or reconstructed (contiguous F16 per head)")
 	fs.StringVar(&kvType, "kv-type", "f16", "Metal attention cache: f16 or q8")
 	fs.StringVar(&fit, "fit", "on", "fit automatic Metal allocations to available memory: on or off")
 	fs.Int64Var(&cfg.planning.fitMarginMiB, "fit-target", 0, "unused host and Metal working-set margin in MiB")
@@ -798,6 +799,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	default:
 		return cfg, fmt.Errorf("gollama: --kv-type must be f16 or q8")
 	}
+	switch mlaCache {
+	case "compact":
+	case "reconstructed":
+		cfg.planning.reconstructedMLA = true
+		if cfg.planning.q8KV || cfg.kvPoolBytes > 0 || cfg.unifiedKV || cfg.cacheDisk != "" {
+			return cfg, fmt.Errorf("gollama: --mla-cache reconstructed requires contiguous F16 KV")
+		}
+	default:
+		return cfg, fmt.Errorf("gollama: --mla-cache must be compact or reconstructed")
+	}
 	switch fit {
 	case "on", "off":
 		cfg.planning.fitOff = fit == "off"
@@ -817,6 +828,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		for i := range cfg.lora {
 			cfg.lora[i].Scale = 0
 		}
+	}
+	if cfg.embedding && cfg.planning.reconstructedMLA {
+		return cfg, fmt.Errorf("gollama: reconstructed MLA requires Metal generation")
 	}
 	if cfg.embedding && (cfg.planning.calibrate == calibrationForce || cfg.planning.calibrate == calibrationOnly || cfg.planning.q8KV) {
 		return cfg, fmt.Errorf("gollama: calibration and Q8 KV require Metal generation")
@@ -1029,6 +1043,9 @@ func (cfg settings) validateNoAdapters() error {
 }
 
 func (cfg settings) validateCPUSettings() error {
+	if cfg.planning.reconstructedMLA {
+		return fmt.Errorf("gollama: reconstructed MLA requires Metal generation")
+	}
 	if cfg.fastCachedAttention {
 		return fmt.Errorf("gollama: --fast-cached-attention requires Metal generation")
 	}

@@ -97,6 +97,7 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 			}
 			defer raw.Close()
 			t.Run("Batch", func(t *testing.T) { checkDeepSeekBatch(t, raw) })
+			t.Run("ReconstructedBatch", func(t *testing.T) { checkReconstructedBatch(t, raw) })
 			t.Run("Disk", func(t *testing.T) {
 				dir := t.TempDir()
 				prompt := diskPrompt(71)
@@ -359,6 +360,178 @@ func checkDeepSeekBatch(t *testing.T, raw *gguf.RawFileHandle) {
 				}
 			})
 		}
+	}
+}
+
+// Fork a partial prefix between live slots, append different lengths, then
+// decode in reverse slot order. Both K and V must use their own head width.
+func checkReconstructedBatch(t *testing.T, raw *gguf.RawFileHandle) {
+	t.Helper()
+	const ctx = 128
+	opt := WithMetalReconstructedMLA()
+	profile, err := ProfileGGUF(raw, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := profile.KVBytes(false); got != 2*2*(32+8+16) {
+		t.Fatalf("reconstructed KV bytes/token = %d", got)
+	}
+	if _, err := profile.PlanMetalMemory(MetalMemoryRequest{Paged: true, Slots: 1, Context: ctx, Budget: 1 << 30}); err == nil {
+		t.Fatal("accepted shared pages for a contiguous layout")
+	}
+	m, err := NewBatchedMetalFromGGUF(raw, 3, ctx, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	b := m.(*batchedMetalDecoder)
+	seq := []gpudecode.BatchSequence{b.NewSequence(), b.NewSequence(), b.NewSequence()}
+	for _, q := range seq {
+		defer q.Release()
+	}
+	makeIDs := func(n, offset int) []int32 {
+		s := make([]int32, n)
+		for i := range s {
+			s[i] = int32(1 + (i*11+offset)%61)
+		}
+		return s
+	}
+	first, second := makeIDs(37, 3), makeIDs(19, 11)
+	if err := b.prefillBatchCache(seq[:2], [][]int32{first, second}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.forkPromptPrefixes([]promptPrefixFork{{source: seq[0], target: seq[2], length: 23}}); err != nil {
+		t.Fatal(err)
+	}
+	histories := [][]int32{first, second, slices.Clone(first[:23])}
+	tails := [][]int32{makeIDs(5, 9), makeIDs(7, 21), makeIDs(13, 17)}
+	if _, err := b.Prefill(seq, tails); err != nil {
+		t.Fatal(err)
+	}
+	for i := range histories {
+		histories[i] = append(histories[i], tails[i]...)
+	}
+	slices.Reverse(seq)
+	tokens := []int32{9, 27, 51}
+	logits, err := b.Logits(seq, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logits.Free()
+	got := make([]float32, logits.Rows()*logits.Cols())
+	if err := logits.DownloadF32(got); err != nil {
+		t.Fatal(err)
+	}
+	single, err := NewMetalFromGGUF(raw, ctx, WithFullF16MetalGGUFKV())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer single.Release()
+	for i, q := range seq {
+		history := histories[len(seq)-1-i]
+		ids := make([]int, len(history))
+		for j, id := range history {
+			ids[j] = int(id)
+		}
+		if _, err := single.StepNLast(ids, 0); err != nil {
+			t.Fatal(err)
+		}
+		want, err := single.Step(int(tokens[i]), len(ids))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var diff, energy float64
+		for j, y := range want {
+			x := float64(got[i*len(want)+j] - y)
+			diff += x * x
+			energy += float64(y) * float64(y)
+		}
+		if rel := math.Sqrt(diff / energy); !(rel < 1e-5) || q.Len() != len(ids)+1 {
+			t.Fatalf("slot %d: relative L2 %g, length %d", i, rel, q.Len())
+		}
+	}
+}
+
+// A 96-token HTTP prompt holds the last token for sampling. With a large
+// context, the 95-row reconstructed pass exercises ragged expanded products.
+func TestDeepSeekMetalReconstructedServingPrefill(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	batch, err := NewBatchedMetalFromGGUF(raw, 1, 16640, WithMetalReconstructedMLA())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Close()
+	seq := batch.NewSequence()
+	defer seq.Release()
+	ids := prompts[6144][:96]
+	prefix := make([]int32, len(ids)-1)
+	for i := range prefix {
+		prefix[i] = int32(ids[i])
+	}
+	active := []gpudecode.BatchSequence{seq}
+	if err := batch.(*batchedMetalDecoder).prefillBatchCache(active, [][]int32{prefix}); err != nil {
+		t.Fatal(err)
+	}
+	logits, err := batch.Logits(active, []int32{int32(ids[len(prefix)])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logits.Free()
+	values := make([]float32, logits.Cols())
+	if err := logits.DownloadF32(values); err != nil {
+		t.Fatal(err)
+	}
+	if len(values) != 102400 || seq.Len() != len(ids) {
+		t.Fatalf("vocabulary %d, position %d", len(values), seq.Len())
+	}
+	for i, x := range values {
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			t.Fatalf("nonfinite prompt logit %d", i)
+		}
+	}
+}
+
+// BenchmarkDeepSeekMetalServingKVLayout measures a cold 6,144-token request
+// through the first generated token at the same scheduler batch limit.
+func BenchmarkDeepSeekMetalServingKVLayout(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	const width = 512
+	for _, tc := range []struct {
+		name    string
+		options []MetalBatchOption
+	}{
+		{"compact", []MetalBatchOption{WithMetalKVPoolTokens(8192)}},
+		{"compact-fast", []MetalBatchOption{WithMetalKVPoolTokens(8192), WithMetalFastCachedAttentionRows(width)}},
+		{"reconstructed", []MetalBatchOption{WithMetalReconstructedMLA()}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			model, err := NewBatchedMetalFromGGUF(raw, 1, 8192, tc.options...)
+			if err != nil {
+				b.Fatal(err)
+			}
+			scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{PrefillBatch: width, TokenBudget: width, Speculative: SpeculativeOff})
+			if err != nil {
+				model.Close()
+				b.Fatal(err)
+			}
+			defer scheduler.Close()
+			run := func(prompt []int) {
+				stream, err := scheduler.Submit(b.Context(), BatchRequest{Prompt: prompt, MaxNew: 1})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := stream.Next(b.Context()); err != nil {
+					b.Fatal(err)
+				}
+				if _, err := stream.Next(b.Context()); err != io.EOF || stream.CachedPromptTokens() != 0 {
+					b.Fatalf("completion: %v, cached %d", err, stream.CachedPromptTokens())
+				}
+			}
+			run(prompts[6144][:96])
+			for b.Loop() {
+				run(prompts[6144])
+			}
+		})
 	}
 }
 

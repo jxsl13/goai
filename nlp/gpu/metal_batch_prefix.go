@@ -944,7 +944,7 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 // Paged attention uses shared page IDs instead of copying contiguous KV.
 func (b *batchedMetalDecoder) recordSlotCopy(r recorder, source, target, length int) error {
 	d := b.model
-	for _, layer := range d.blocks {
+	for i, layer := range d.blocks {
 		if layer.dnet != nil {
 			state, history := d.qwen35.checkpointSizes()
 			if err := r.Blit(layer.dnet.state, source*state, layer.dnet.state, target*state, state); err != nil {
@@ -955,6 +955,14 @@ func (b *batchedMetalDecoder) recordSlotCopy(r recorder, source, target, length 
 				if err := r.Blit(windows, source*history, windows, target*history, history); err != nil {
 					return err
 				}
+			}
+		} else if b.reconstructed != nil {
+			src, dst := b.reconstructed[source][i], b.reconstructed[target][i]
+			if err := r.Blit(src.k, 0, dst.k, 0, length*d.h*d.qkHead); err != nil {
+				return err
+			}
+			if err := r.Blit(src.v, 0, dst.v, 0, length*d.h*d.vHead); err != nil {
+				return err
 			}
 		} else if b.paged == nil {
 			src, dst, n := source*d.maxLen*d.kvDim, target*d.maxLen*d.kvDim, length*d.kvDim

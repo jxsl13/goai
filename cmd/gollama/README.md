@@ -81,6 +81,17 @@ other reservations. With enough room it allows up to 128 MiB of additional
 workspace per decoder, allocated on the first qualifying append. A tight
 budget or a failed allocation keeps the smaller tile.
 
+For long DeepSeek-V2 prompts, `--mla-cache reconstructed` stores each
+head's rotated keys and values in contiguous F16 matrices owned by its
+generation slot. Slots share model weights and batch their feed-forward
+layers. This layout uses 270 KiB per cached token on DeepSeek-V2-Lite.
+The default compact layout uses 30.4 KiB. The planner accounts for the
+selected layout when fitting context and concurrency. The reconstructed
+layout can reduce time to first text and increase decode time. Rounding
+the reconstructed values can change logits and generated text. Shared
+pages and disk prompt caching use the compact layout.
+[Serving measurements](../../docs/perf-notes-mla.md#reconstructed-kv-in-the-http-server).
+
 Use `--fast-cached-attention` to allow alternative Metal reductions for
 multi-token appends to supported F16 caches. On M2 Pro, compact DeepSeek-V2-Lite
 prefill reconstructs K/V in 512-key tiles at 2,048–32,768 visible positions.
