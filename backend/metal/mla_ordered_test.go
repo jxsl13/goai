@@ -171,16 +171,20 @@ func TestFullKeyMLAUnpaddedTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Free()
-	native := r.(interface{ NativeMLAFullKeys(int) bool })
+	native := r.(interface{ NativeMLAFullKeys(int, int) bool })
 	for _, tc := range []struct {
-		keys int
-		want bool
-	}{{34815, false}, {34816, true}, {65536, true}, {65537, false}} {
-		if got := native.NativeMLAFullKeys(tc.keys); got != tc.want {
+		rows, keys int
+		want       bool
+	}{
+		{9, 8192, false}, {9, 8193, true}, {8, 8209, false}, {9, 8201, true},
+		{9, 8202, false}, {32, 24577, true}, {33, 24577, false},
+		{17, 34815, false}, {17, 34816, true}, {17, 65536, true}, {17, 65537, false},
+	} {
+		if got := native.NativeMLAFullKeys(tc.rows, tc.keys); got != tc.want {
 			t.Fatalf("%d keys: native products %t, want %t", tc.keys, got, tc.want)
 		}
 	}
-	checkMLAUnpaddedTail(t, [][3]int{{9, 34817, 0}, {17, 40977, 12}, {31, 49155, 32}, {9, 65521, 8}, {17, 65534, 32}})
+	checkMLAUnpaddedTail(t, [][3]int{{9, 8193, 0}, {17, 24593, 32}, {32, 32769, 0}, {9, 34817, 0}, {17, 40977, 12}, {31, 49155, 32}, {9, 65521, 8}, {17, 65534, 32}})
 }
 
 func checkMLAUnpaddedTail(t *testing.T, shapes [][3]int) {
@@ -225,7 +229,8 @@ func checkMLAUnpaddedTail(t *testing.T, shapes [][3]int) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if trace.OmittedMPS != 0 {
+				// The padded medium-context reference can dispatch MPS.
+				if (extra == 0 || keys >= 34816) && trace.OmittedMPS != 0 {
 					t.Fatalf("expected native products, got %d MPS operations", trace.OmittedMPS)
 				}
 				if err := out.DownloadF32(got); err != nil {

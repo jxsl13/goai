@@ -15,7 +15,7 @@ func (d *Decoder) mlaWindowPadding(mla mlaLatentRecorder, pos, rows int) int {
 		if keys > mlaLongMaxKeys {
 			return 0
 		}
-		if native, ok := mla.(interface{ NativeMLAFullKeys(int) bool }); ok && native.NativeMLAFullKeys(keys) {
+		if native, ok := mla.(interface{ NativeMLAFullKeys(int, int) bool }); ok && native.NativeMLAFullKeys(rows, keys) {
 			return 0
 		}
 	}
