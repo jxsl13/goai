@@ -64,7 +64,8 @@ type qwen35MetalConfig struct {
 }
 
 // WithQwen35PrefixCache enables reuse of matching prompt chunks in this
-// decoder's live KV cache. Each of the slots holds a recurrent checkpoint
+// decoder's live KV cache. Generate, StepNLast and StepNLastInto can reuse
+// the prefix when starting at position zero. Each slot holds a recurrent checkpoint
 // with its active convolution windows. A checkpoint at the end of a prompt
 // also retains that prompt's final logits. With two or more slots, requests
 // that fork can retain their last compatible shared chunk. After an

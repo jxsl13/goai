@@ -786,6 +786,9 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 func (d *Decoder) SetFastCachedAttention(enabled bool) {
 	if enabled != d.fastCachedAttention {
 		d.mlaPrefix.truncate(0)
+		if q := d.qwen35; q != nil && q.prefix != nil {
+			q.prefix.clear()
+		}
 		d.fastCachedAttention = enabled
 	}
 }
@@ -4517,7 +4520,13 @@ func (d *Decoder) Step(token, pos int) ([]float32, error) {
 // StepN returns one vocabulary row per token and appends the corresponding
 // KV rows at absolute positions pos through pos+len(tokens)-1. Supported
 // decoders may split the input into physical batches.
-func (d *Decoder) StepN(tokens []int, pos int) ([]float32, error) { return d.stepN(tokens, pos, false) }
+func (d *Decoder) StepN(tokens []int, pos int) ([]float32, error) {
+	out := make([]float32, len(tokens)*d.v)
+	if err := d.StepNInto(tokens, pos, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
 // StepNInto is StepN with caller-owned output storage. out must contain exactly
 // len(tokens)*Vocab elements. Its length is validated before any cache or recurrent-state mutation.
@@ -4534,7 +4543,11 @@ func (d *Decoder) StepNInto(tokens []int, pos int, out []float32) error {
 // between single-row and matrix projections. Use StepNLast for generation and
 // StepN when all rows are needed for verification or scoring.
 func (d *Decoder) StepNLast(tokens []int, pos int) ([]float32, error) {
-	return d.stepN(tokens, pos, true)
+	out := make([]float32, d.v)
+	if err := d.StepNLastInto(tokens, pos, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // StepNLastInto is StepNLast with caller-owned output storage. out must contain exactly Vocab
@@ -4542,6 +4555,10 @@ func (d *Decoder) StepNLast(tokens []int, pos int) ([]float32, error) {
 func (d *Decoder) StepNLastInto(tokens []int, pos int, out []float32) error {
 	if len(out) != d.v {
 		return fmt.Errorf("nlp/gpu(%s): StepNLastInto output length %d != vocab %d", d.ops.name, len(out), d.v)
+	}
+	if pos == 0 && d.qwen35 != nil && d.qwen35.canReuseScoringPrefix() {
+		_, err := d.prefillQwen35(tokens, out, nil)
+		return err
 	}
 	return d.stepNInto(tokens, pos, true, out)
 }
@@ -4552,19 +4569,6 @@ func (d *Decoder) batchEmbedHost(rows int) []float32 {
 		d.embedBatchHost = make([]float32, need)
 	}
 	return d.embedBatchHost[:need]
-}
-
-// stepN is the allocation-compatible wrapper around stepNInto.
-func (d *Decoder) stepN(tokens []int, pos int, lastOnly bool) ([]float32, error) {
-	rows := len(tokens)
-	if lastOnly {
-		rows = 1
-	}
-	out := make([]float32, rows*d.v)
-	if err := d.stepNInto(tokens, pos, lastOnly, out); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // finalProjectionRows keeps a trailing matrix tile when the last dense block has

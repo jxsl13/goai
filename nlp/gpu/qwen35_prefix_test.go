@@ -303,3 +303,64 @@ func TestQwen35GrowingPrefix(t *testing.T) {
 		})
 	}
 }
+
+func TestQwen35FinalScoresReusePrefix(t *testing.T) {
+	d, cold := qwen35PrefixTestDecoder(t, 2), qwen35PrefixTestDecoder(t, 0)
+	prompt := []int{3, 17, 42, 5, 6, 8, 11, 12, 4, 20, 7, 9}
+	want, err := cold.StepNLast(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.StepNLast(prompt, 0)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("initial scores differ: %v", err)
+	}
+	calls := 0
+	newRecorder := d.ops.newRecorder
+	d.ops.newRecorder = func() (recorder, error) {
+		calls++
+		return newRecorder()
+	}
+	read := func(tokens []int, pos int) {
+		t.Helper()
+		if err := cold.StepNLastInto(tokens, pos, want); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.StepNLastInto(tokens, pos, got); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("scores at position %d differ: %v", pos, err)
+		}
+	}
+	prompt[10]++
+	read(prompt, 0)
+	if calls != 3 {
+		t.Fatalf("fork used %d recorders, want restore, suffix and checkpoint", calls)
+	}
+	calls = 0
+	read(prompt, 0)
+	if calls != 1 {
+		t.Fatalf("exact repeat used %d recorders, want one restore", calls)
+	}
+	manual, err := d.CheckpointQwen35()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StepNLastInto(prompt, 0, got[:0]); err == nil || manual.owner != d {
+		t.Fatal("invalid destination changed checkpoint state")
+	}
+	read(prompt, 0)
+	if err := d.RestoreQwen35(manual); err == nil {
+		t.Fatal("scoring restart preserved a caller's old checkpoint")
+	}
+	read([]int{5, 12}, len(prompt))
+	read(prompt, 0)
+	d.SetFastCachedAttention(false)
+	if len(d.qwen35.prefix.entries) == 0 {
+		t.Fatal("unchanged attention mode lost reusable scores")
+	}
+	d.SetFastCachedAttention(true)
+	cold.SetFastCachedAttention(true)
+	if len(d.qwen35.prefix.entries) != 0 {
+		t.Fatal("attention mode change preserved old scores")
+	}
+	read(prompt, 0)
+}
