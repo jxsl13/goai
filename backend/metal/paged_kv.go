@@ -139,7 +139,7 @@ func (m decodeRecorder) recordPagedKV(q, k, v, inv, out, table gpudecode.Buffer,
 	return nil
 }
 
-// PagedMLADecode appends and attends to one DeepSeek-V2-Lite row per slot.
+// PagedMLADecode appends and attends to DeepSeek-V2-Lite rows at their per-slot positions.
 // A false result leaves the caller free to use the general latent path.
 func (m decodeRecorder) PagedMLADecode(q, compressed, latent, weights, inv, queries, out, table gpudecode.Buffer,
 	slabs []gpudecode.Buffer, states []uint32, stride int, posDiv, scale float32) (bool, error) {

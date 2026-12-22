@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/format/gguf"
 )
 
 func TestMLABatchTile(t *testing.T) {
@@ -268,11 +269,28 @@ func BenchmarkDeepSeekMetalPhysicalPrefill(b *testing.B) {
 // BenchmarkDeepSeekMetalCachedSampling times divergent suffixes of one trained prefix.
 func BenchmarkDeepSeekMetalCachedSampling(b *testing.B) {
 	raw, prompts := deepSeekPrefillFixtures(b)
-	const prefix = 32768
-	const width = 2048
-	const capacity = prefix + width + metalKVPageTokens
-	seed := slices.Repeat(prompts[6144], 6)[:prefix+1]
-	model, err := NewBatchedMetalFromGGUF(raw, 1, capacity, WithMetalKVPoolTokens(capacity), WithMetalFastCachedAttentionRows(width))
+	benchmarkDeepSeekCachedAppends(b, raw, prompts[6144], 32768, 2048, true, []int{1024, 2048})
+}
+
+// BenchmarkDeepSeekMetalShortCachedAppend measures first-token latency with
+// a trained prefix. Each timed request has a different first suffix token.
+func BenchmarkDeepSeekMetalShortCachedAppend(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	for _, prefix := range []int{8192, 65536} {
+		b.Run(fmt.Sprintf("prefix%d", prefix), func(b *testing.B) {
+			benchmarkDeepSeekCachedAppends(b, raw, prompts[6144], prefix, 512, false, []int{3, 5, 9, 10, 16, 32})
+		})
+	}
+}
+
+func benchmarkDeepSeekCachedAppends(b *testing.B, raw *gguf.RawFileHandle, report []int, prefix, width int, fast bool, sizes []int) {
+	capacity := prefix + width + metalKVPageTokens
+	seed := slices.Repeat(report, prefix/len(report)+1)[:prefix+1]
+	opts := []MetalBatchOption{WithMetalKVPoolTokens(capacity)}
+	if fast {
+		opts = append(opts, WithMetalFastCachedAttentionRows(width))
+	}
+	model, err := NewBatchedMetalFromGGUF(raw, 1, capacity, opts...)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -287,9 +305,9 @@ func BenchmarkDeepSeekMetalCachedSampling(b *testing.B) {
 	benchmarkDeepSeekFirstToken(b, scheduler, seed, 0)
 	vocab := model.(*batchedMetalDecoder).model.v
 	branch := seed[prefix]
-	for _, n := range []int{1024, 2048} {
+	for _, n := range sizes {
 		b.Run(fmt.Sprintf("append%d", n), func(b *testing.B) {
-			prompt := append(slices.Clone(seed[:prefix]), prompts[6144][:n]...)
+			prompt := append(slices.Clone(seed[:prefix]), report[:n]...)
 			for b.Loop() {
 				// Force the prefix matcher to stop at the same row on every request.
 				branch = (branch + 1) % vocab
