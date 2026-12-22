@@ -154,12 +154,12 @@ func TestQwen35GenerateReusesCachedPrefix(t *testing.T) {
 func TestQwen35PrefixRespectsColdChunkShapes(t *testing.T) {
 	d, cold := qwen35PrefixTestDecoder(t, 3), qwen35PrefixTestDecoder(t, 0)
 	prompt := []int{3, 17, 42, 5, 63, 0, 29, 11}
-	if _, err := d.prefillQwen35(prompt[:6], nil); err != nil {
+	if _, err := d.prefillQwen35(prompt[:6], nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The cold schedule for six tokens is 3+3, while for eight it is 4+4.
 	got := make([]float32, d.Vocab())
-	reused, err := d.prefillQwen35(prompt, got)
+	reused, err := d.prefillQwen35(prompt, got, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestQwen35RetainsObservedFork(t *testing.T) {
 		{"unrelated", ragged[:17], 0, []int{16, 17}},
 		{"extend partial chunk", ragged, 16, []int{24, 25}},
 	} {
-		hit, err := d.prefillQwen35(tc.prompt, got)
+		hit, err := d.prefillQwen35(tc.prompt, got, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -273,7 +273,7 @@ func TestQwen35GrowingPrefix(t *testing.T) {
 			got, want := make([]float32, d.v), make([]float32, cold.v)
 			for _, step := range tc.steps {
 				prompt := tokens[:step.length]
-				hit, err := d.prefillQwen35(prompt, got)
+				hit, err := d.prefillQwen35(prompt, got, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

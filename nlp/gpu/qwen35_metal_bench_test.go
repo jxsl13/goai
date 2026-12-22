@@ -133,6 +133,16 @@ func openQwen35MetalBenchmark(b testing.TB) (*gguf.RawFileHandle, []int) {
 // BenchmarkQwen35SharedPrefix alternates two documents with the same
 // 3,072-token prefix. The two setup requests expose their branch point.
 func BenchmarkQwen35SharedPrefix(b *testing.B) {
+	benchmarkQwen35SharedPrefix(b, false)
+}
+
+// BenchmarkQwen35MTPSharedPrefix includes both prompt passes and the
+// verification of four generated tokens using a checkpoint with MTP weights.
+func BenchmarkQwen35MTPSharedPrefix(b *testing.B) {
+	benchmarkQwen35SharedPrefix(b, true)
+}
+
+func benchmarkQwen35SharedPrefix(b *testing.B, mtp bool) {
 	raw, tokens := openQwen35MetalBenchmark(b)
 	const shared, suffix = 3072, 1280
 	if len(tokens) < shared+2*suffix {
@@ -147,8 +157,15 @@ func BenchmarkQwen35SharedPrefix(b *testing.B) {
 				b.Fatal(err)
 			}
 			defer d.Release()
+			var opts []nlp.GenerateOption
+			if mtp {
+				if d.qwen35.loadMTP == nil {
+					b.Skip("requires embedded Qwen MTP weights")
+				}
+				opts = append(opts, nlp.WithMTP())
+			}
 			generate := func(prompt []int) {
-				if _, err := d.Generate(prompt, 4, nlp.Greedy()); err != nil {
+				if _, err := d.Generate(prompt, 4, nlp.Greedy(), opts...); err != nil {
 					b.Fatal(err)
 				}
 			}
