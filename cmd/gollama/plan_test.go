@@ -526,7 +526,7 @@ func TestStreamedMLAPrefillFitsFixedCapacity(t *testing.T) {
 	model := plannerFixture(t)
 	model.TrainedContext = 16384
 	model.ScratchPerRow = 256 << 10
-	model.SupportsStreamedMLA = true
+	model.StreamedMLAWorkspace = 160 << 20
 	host := planningHost(32)
 	cfg := settings{parallel: 1, totalContext: 8192, batchSize: 512, fastCachedAttention: true}
 	check := func(cfg settings, cal *gpu.Calibration, want int) Plan {
@@ -562,16 +562,16 @@ func TestStreamedMLAPrefillFitsFixedCapacity(t *testing.T) {
 	host.GPUName = "Apple M1"
 	check(cfg, nil, 512)
 	host.GPUName = "Apple M2 Pro"
-	model.SupportsStreamedMLA = false
+	model.StreamedMLAWorkspace = 0
 	check(cfg, nil, 512)
-	model.SupportsStreamedMLA = true
+	model.StreamedMLAWorkspace = 160 << 20
 	minimum, err := model.MinimumMetalBudget(gpu.MetalMemoryRequest{
 		Slots: 1, Context: wide.MaxContext, Paged: true, PoolBytes: wide.PoolBytes, ScratchRows: 2048,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	host.HostAvailable = gib + minimum - 1
+	host.HostAvailable = gib + minimum + model.StreamedMLAWorkspace - 1
 	narrow := check(cfg, nil, 512)
 	host.HostAvailable++
 	fitted := check(cfg, nil, 2048)

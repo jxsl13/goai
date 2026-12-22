@@ -2665,3 +2665,23 @@ prompt size. The 12,288-token case repeats the 6,144-token report IDs twice.
 | 2,049 | 2.777 (2.772–2.783) | 2.299 (2.299–2.299) | 2.404 (2.404–2.405) |
 | 6,144 | 10.161 (10.152–10.170) | 8.203 (8.199–8.208) | 8.391 (8.390–8.392) |
 | 12,288 | 26.526 (26.512–26.540) | 20.343 (20.257–20.430) | 20.569 (20.568–20.571) |
+
+For this checkpoint the Go decoder estimate grows by 369.8 MiB from 512
+to 2,048 rows. Metal reported 424.1 MiB more allocated after the first
+2,048-token request in the wide library run. The planner also reserves
+167.4 MiB for the streamed K/V tile, its per-head statistics, and the
+largest routed expert workspace in the command. The fit test holds the
+slot count, context and KV pool fixed on either side of the byte boundary.
+
+At 15 fixed report and source histories, score the last prefill row and
+four teacher-forced continuations. The wide path passed 74/75 comparisons
+with the 512-row path at cosine ≥0.995 and softmax total variation ≤0.10.
+It matched 74/75 greedy choices. The variation miss was 0.10224 on a
+2,049-token held-out input. Against llama.cpp b13435 with 512-row F16
+KV batches, the distribution pass count moved from 71 to 70 and greedy
+agreement from 73 to 74. At step three on the 6,144-token report the
+512-row path selected ID 24 and the 2,048-row path selected ID 21. The
+peer selected ID 21. Both GoAI widths retain the opt-in fast attention
+semantics. A 2,048-row process reused zero tokens from disk pages written
+at width 512, then restored 2,048 of 2,305 tokens from its own pages and
+reproduced the fresh vocabulary bytes.
