@@ -60,6 +60,21 @@ static const float *logits(llama_context *ctx) {
     return out;
 }
 
+// Keep only the prompt-end row and each subsequent teacher-forced row.
+static void trace_continuation(llama_context *ctx, const Tokens &ids, int vocab, int held, std::vector<float> &tail) {
+    const int prefix = static_cast<int>(ids.size()) - held;
+    for (int pos = 0; pos < prefix;) {
+        const int count = std::min(prefix - pos, static_cast<int>(llama_n_batch(ctx)));
+        forward(ctx, make_batch(ctx, ids, pos, count));
+        pos += count;
+    }
+    std::copy_n(logits(ctx), vocab, tail.data());
+    for (int i = 0; i < held; ++i) {
+        forward(ctx, make_batch(ctx, ids, prefix + i, 1));
+        std::copy_n(logits(ctx), vocab, tail.data() + static_cast<size_t>(i + 1) * vocab);
+    }
+}
+
 // A negative continuation count requests every prompt row. Otherwise score
 // just the prompt end and each fixed continuation in a separate decode step.
 static void trace_prompts(llama_context *ctx, int vocab, const std::vector<Tokens> &prompts,
@@ -69,36 +84,25 @@ static void trace_prompts(llama_context *ctx, int vocab, const std::vector<Token
     samples << "case,sample,ns\n";
     for (size_t i = 0; i < prompts.size(); ++i) {
         const auto &ids = prompts[i];
-        const int length = static_cast<int>(ids.size());
-        std::vector<Batch> batches;
+        Batch batch(nullptr, llama_batch_ext_free);
         std::vector<float> tail;
-        size_t first_output = 0;
         if (continuation < 0) {
-            batches.push_back(make_batch(ctx, ids, 0, length, true));
+            batch = make_batch(ctx, ids, 0, static_cast<int>(ids.size()), true);
         } else {
-            const int prefix = length - continuation;
-            for (int pos = 0; pos < prefix;) {
-                const int count = std::min(prefix - pos, static_cast<int>(llama_n_batch(ctx)));
-                batches.push_back(make_batch(ctx, ids, pos, count));
-                pos += count;
-            }
-            first_output = batches.size() - 1;
-            for (int pos = prefix; pos < length; ++pos) {
-                batches.push_back(make_batch(ctx, ids, pos, 1));
-            }
             tail.resize(static_cast<size_t>(continuation + 1) * vocab);
         }
         const auto elements = continuation < 0 ? ids.size() * static_cast<size_t>(vocab) : tail.size();
         for (int rep = 0; rep <= repetitions; ++rep) {
             llama_memory_clear(llama_get_memory(ctx), continuation >= 0);
             const auto start = Clock::now();
-            for (size_t j = 0; j < batches.size(); ++j) {
-                forward(ctx, batches[j]);
-                if (continuation >= 0 && j >= first_output) {
-                    std::copy_n(logits(ctx), vocab, tail.data() + (j - first_output) * vocab);
-                }
+            const float *values;
+            if (continuation < 0) {
+                forward(ctx, batch);
+                values = llama_get_logits(ctx);
+            } else {
+                trace_continuation(ctx, ids, vocab, continuation, tail);
+                values = tail.data();
             }
-            const float *values = continuation < 0 ? llama_get_logits(ctx) : tail.data();
             const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
             if (!values) throw std::runtime_error("missing prompt logits");
             if (rep == 0) {
