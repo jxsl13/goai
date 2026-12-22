@@ -191,9 +191,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if d.mlaStreamPrefill && d.fastCachedAttention {
 		batch.mlaPrefillRows = config.mlaPrefillRows
 		// This shape has a dense first block followed by resident routed experts.
-		d.mlaLongPrefill = config.mlaPrefillRows >= 1024 && d.maxLen > mlaStreamMaxKeys &&
-			d.d == 2048 && len(config.cpuExperts) == 0 && len(d.blocks) > mlaLongStemBlocks &&
-			d.blocks[0].moeBank == nil && d.blocks[1].moeBank != nil
+		d.mlaLongPrefill = config.mlaPrefillRows >= 1024 && len(config.cpuExperts) == 0 && d.hasLongMLAStem()
 	}
 	if d.mlaCompact {
 		dev, err := metalFactory()

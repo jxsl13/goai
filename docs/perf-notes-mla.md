@@ -3219,3 +3219,162 @@ with all nine greedy choices matching. A candidate-only whole-prompt
 call at 32,769 tokens took 88.81 s with 12.76 GiB allocated. All nine
 vocabulary rows passed the independent distribution and greedy checks
 at that boundary.
+
+## Long direct appends on M2 Pro
+
+On `d68cf1be`, the compact direct decoder used streamed attention through
+32,768 visible keys when fast cached attention was enabled. A complete
+2,048-token append immediately after that prefix went back to key-blocked
+latent attention. The paged serving decoder could already stream longer
+histories. Its policy also ran the first dense block and first routed
+block in 512-row batches. The original direct caller ran those blocks
+at the full append width.
+
+To separate these choices, append identical tokens to the same trained
+compact F16 prefix. Time `StepNLastInto` through the final vocabulary
+download, then teacher-force eight more IDs. Run the three arms in
+forward and reverse order within one process. On the 19-core M2 Pro
+with DeepSeek-V2-Lite-Chat Q4_K_M and Go 1.27.5, the report-suffix
+medians for 2,048 new tokens are shown below.
+
+| Cached tokens | Original direct call | Stream all layers | Paged decoder's narrow first two layers |
+|---:|---:|---:|---:|
+| 32,768 | 16.73 s | 9.65 s | 10.18 s |
+| 40,960 | 20.30 s | 11.50 s | 12.15 s |
+
+Score alternate-source suffixes as well. At 40,960 cached tokens, the
+original direct path had maximum softmax total variation of 0.155 from
+the independent reconstructed-F16 llama.cpp b13435 graph across nine
+positions. Streaming every block gave 0.161. Narrowing the first two
+blocks raised the maximum to 0.394. Keeping their original direct
+batch width while retaining their original attention gave 0.176. The
+6,144-token report was repeated to create the cached prefix. Each
+suffix was forked at the recorded absolute position.
+
+For a complete 1,024- or 2,048-row tile, every layer of the direct
+schedule sees the same number of query rows. To choose how many early
+blocks keep their compact attention, restore the
+same prefix for each run. At the 40,960-token fork above, sweep the
+number of protected blocks while keeping the remaining layers on the
+existing streamed kernel. The time covers the public append and its
+prompt-end logits. The score columns compare nine complete vocabulary
+vectors against llama.cpp at cosine ≥ 0.995 and softmax total variation
+≤ 0.10.
+
+| Original-attention blocks | Seconds | Distribution passes | Maximum variation |
+|---:|---:|---:|---:|
+| All 27 (parent) | 20.28 | 7/9 | 0.155 |
+| 0 | 11.47 | 6/9 | 0.161 |
+| 2 | 12.23 | 6/9 | 0.176 |
+| 4 | 12.86 | 6/9 | 0.222 |
+| 8 | 14.15 | 7/9 | 0.156 |
+
+Eight was the first tested depth that recovered the parent's pass
+count on this suffix. The errors varied nonmonotonically with the
+depth. Freeze the choice before evaluating the held-out token sources.
+This direct decoder policy is opt-in via `SetFastCachedAttention(true)`.
+It qualifies complete 1,024- and 2,048-row tiles with more than 32,768
+and at most 65,536 visible keys. Longer calls can issue
+multiple complete tiles. Earlier tiles finish at the final cache write
+and the final tile produces the scores. An unaligned starting position can qualify when a complete tile fits.
+
+For a past key visible to all 2,048 queries, one compact head requires
+2,048 × (576 + 512) multiply-adds for scores and values. The streamed
+alternative uses 2,048 × (192 + 128) plus 512 × (128 + 128) to reconstruct
+the per-head key and value once. Applying the latter to 19 of 27 blocks
+reduces this part of the arithmetic by about 46%. The count excludes
+softmax, masks, expert computation and memory traffic.
+
+For the upper boundary, a second llama.cpp graph keeps a single compact
+F16 KV head. Recreate it from the original checkpoint, compare the
+untouched tensors byte for byte, and verify all 56,623,104 converted
+projection coefficients. Normalize the GGUF ranks and check the final
+file digest against the [previously qualified split projection](#complete-wide-tiles-beyond-32768-keys).
+At overlapping 32,768- and 40,960-token prefixes, this graph and the
+original independent per-head F16 graph agreed on 18/18 greedy choices
+and passed 17/18 distribution comparisons. The upper reference is
+identified separately in the results.
+
+The benchmark below prepares a trained prefix outside the timed section.
+Each iteration replaces the suffix at the same absolute position and
+downloads its full final vocabulary.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestDeepSeekMetalLongDirectAppend$' -count=1
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalDirectFastAppend$' -benchtime=2x
+```
+
+First qualify complete tiles starting at or beyond 32,768 keys. Across
+22 trained forks around this boundary, all 198 greedy choices matched
+the parent. Of the 198 full-vocabulary comparisons,
+197 met both parent distribution criteria. The cosine miss was 0.99414
+with total variation 0.000020. The largest variation in the sweep was
+0.0553. Against the original per-head F16 reference, distribution passes
+went from 192/198 to 193/198. Both GoAI builds agreed with 195/198
+reference greedy choices. The sweep included aligned and unaligned
+prefixes, complete and ragged query widths, and an exact-mode control.
+
+Use the visible key count at the end of the tile to decide when to
+switch. With 30,721 cached tokens, adding 2,048 guide tokens reached
+32,769 keys and took 15.97 s on the parent and 11.15 s on the candidate.
+With 30,000 cached tokens, a 4,096-token code suffix went from 32.14 to
+20.24 s. At exactly 32,768 visible keys the control retained its original
+logits byte for byte. Across six crossing histories, all 54 candidate
+rows passed the parent distribution and greedy checks. Against llama.cpp,
+distribution passes went from 54 to 53 and all 54 greedy choices matched.
+On the miss, reference and candidate both assigned token 184 over
+99.94% probability. Cosine was 0.99315 and total variation 0.00018.
+
+A ragged call can use a complete 1,024-row tile before its final
+remainder. At a 32,768-token prefix, 1,025 report tokens took 8.31 s
+on the parent and 6.31 s with this partition. For 4,095 report tokens,
+the parent took 34.22 s. Taking a 2,048-row tile and leaving the whole
+tail together took 28.92 s. Taking an additional 1,024-row tile took
+26.91 s. All nine positions for each of those two prompts passed the
+parent and independent distribution and greedy checks. A separate set
+of eight forks, including previously unused repository guide and code
+sources, passed all 72 parent and reference distribution checks under
+the selected full-tile policy. Both builds matched 70/72 reference
+greedy IDs.
+
+Repeat the two sensitive 2,048-token forks in reverse implementation
+order. After 32,768 cached report tokens, median time through the final
+logits went from 16.64 s (16.49–16.78) to 11.78 s (11.76–11.81).
+For the alternate suffix after 40,960 cached tokens, it went from
+20.42 s (20.22–20.62) to 14.13 s (14.05–14.21). Each repeated fork
+reproduced its earlier nine full-vocabulary rows bit for bit within
+that build.
+
+With the public greedy `Generate` call, submit the entire 40,960-token
+report in one request. Use a 44,032-token context, warm each process
+with 96 tokens, and generate eight tokens. In one run per GoAI build,
+latency fell from 161.85 to 138.64 s. The eight token IDs matched both
+the parent and llama.cpp. To check a longer prefix that the candidate
+wrote itself, continue a common 32,768-token cache to 40,960 tokens with
+each implementation. The appended F16 KV rows were byte-identical across
+the first nine layers. The first difference was in layer 9 (zero-based),
+whose input includes the output of the first streamed block.
+
+Cross the prefix writer and suffix reader on two forks after 40,960
+tokens. For the report suffix, all four writer/reader combinations
+passed 8/9 reference distribution checks and matched all nine greedy
+choices. For the alternate suffix, all four passed 7/9 and matched 7/9
+greedy choices. The maximum variation on that suffix was 0.1550 with
+the parent producing both prefix and suffix, and 0.1537 with the
+candidate producing both.
+
+For the upper boundary, restore a candidate-generated 65,536-token
+cache into each decoder and fork it at seven combinations of prefix depth and append width, using
+the same saved bytes in both arms. One 2,048-token report append after
+63,488 cached tokens took 29.89 s on the parent and 20.41 s on the
+candidate. An alternate-source append at the same depth took 29.89 and
+20.40 s. After 64,512 cached tokens, a 2,048-token append could use
+one complete streamed tile before reaching the limit, taking 26.31 s
+against 30.32 s on the parent. The 512-row control after 65,536 cached
+tokens reproduced all nine parent vectors bit for bit.
+
+All 63 upper-boundary rows passed the parent distribution and greedy
+checks. Against the independent compact F16 reference, both builds passed
+62/63 distribution checks and all 63 greedy checks. These are isolated
+append timings excluding creation and restore of the common prefix.
