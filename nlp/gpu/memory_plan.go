@@ -171,8 +171,9 @@ const (
 
 // MLAPrefillWorkspace returns the optional score buffer size for compact
 // DeepSeek prefill after fixing all selected slot, context and KV capacities.
-// The byte budget already excludes the caller's margin. Failure to fit a
-// tile of at least eight queries leaves the original workspace.
+// The byte budget already excludes the caller's margin. The first useful
+// allowance fits sixteen queries at the medium-context boundary or eight
+// at the long-context boundary. Allocation is lazy in both cases.
 func (m ModelMemory) MLAPrefillWorkspace(req MetalMemoryRequest, capacity MetalMemoryCapacity) int64 {
 	if !m.wideMLAPrefill || m.f32KV || req.Q8 || capacity.Context < mlaMinWideKeys {
 		return 0

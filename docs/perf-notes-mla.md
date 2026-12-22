@@ -2685,3 +2685,78 @@ peer selected ID 21. Both GoAI widths retain the opt-in fast attention
 semantics. A 2,048-row process reused zero tokens from disk pages written
 at width 512, then restored 2,048 of 2,305 tokens from its own pages and
 reproduced the fresh vocabulary bytes.
+
+## Exact score tiles at medium contexts
+
+With sixteen heads and FP32 scores, one query at 16,384 visible keys
+requires 1 MiB. The ordinary 16 MiB buffer fits sixteen queries there
+and fifteen at the next key. The compact M2 Pro decoder previously
+offered its separate score buffer from 32,769 keys onward. Below that
+point a layer could borrow its expert scratch, whose size depends on
+the incoming batch. A 127-row append and a 512-row append can therefore
+reach the same key depth with different score capacities.
+
+In default exact mode the decoder can now use its score buffer at
+16,385–32,768 keys. It checks the capacity against the existing native
+dispatch before allocating. The wider buffer must fit twice the
+ordinary query count or the entire target tile, whichever is smaller.
+The target is at most 32 queries. Planning fixes slots, context, KV bytes,
+decoder scratch and any selected weight cache before pricing the optional
+space. A 32,768-token context can use up to 64 MiB. The existing
+long-context rule still admits partial eight-query tiles. The decoder
+keeps ordinary attention when allocation fails.
+
+On a 19-core M2 Pro with 32 GiB and Go 1.27.5, grow a DeepSeek-V2-Lite-Chat
+Q4_K_M report prefix in 512-row passes. Fork it for every measurement and
+append the same source IDs through the final vocabulary row. The times
+below are median seconds from two calls per arm in reversed order.
+Prefix creation and the next four fixed continuation inputs are outside
+the timer. The ordinary arm retains its existing access to expert scratch.
+
+| Cached tokens | New tokens | Ordinary | 64 MiB allowance |
+|---:|---:|---:|---:|
+| 11,776 | 9 | 0.117 | 0.116 |
+| 11,776 | 31 | 0.262 | 0.262 |
+| 11,776 | 127 | 0.586 | 0.585 |
+| 11,776 | 256 | 1.119 | 1.119 |
+| 11,776 | 512 | 1.965 | 1.954 |
+| 15,872 | 9 | 0.135 | 0.135 |
+| 15,872 | 31 | 0.298 | 0.277 |
+| 15,872 | 127 | 0.758 | 0.680 |
+| 15,872 | 256 | 1.412 | 1.257 |
+| 15,872 | 512 | 2.462 | 2.439 |
+| 16,384 | 9 | 0.176 | 0.138 |
+| 16,384 | 31 | 0.341 | 0.282 |
+| 16,384 | 127 | 0.837 | 0.694 |
+| 16,384 | 256 | 1.569 | 1.289 |
+| 16,384 | 512 | 2.541 | 2.505 |
+| 24,064 | 9 | 0.222 | 0.180 |
+| 24,064 | 31 | 0.467 | 0.341 |
+| 24,064 | 127 | 1.270 | 0.930 |
+| 24,064 | 256 | 2.432 | 1.757 |
+| 24,064 | 512 | 4.064 | 3.447 |
+
+The exploratory allowance was also enabled below the production cutoff
+to locate the crossover. At 11,776 cached tokens its largest observed
+benefit in this sweep was about 1%. At 24,064 cached tokens, the
+127-row median fell from 1.27 s to 0.93 s. Across all six tested append
+widths at each of these four depths, all 120 full-vocabulary rows matched
+the ordinary path byte for byte. All 120 passed the independent llama.cpp
+b13435 F16 comparison at cosine ≥0.995 and total variation ≤0.10, with
+identical greedy choices.
+
+Widening the complete exact decoder pass alone gave a smaller gain on
+fresh requests. At 12,288 tokens a 512-row pass took 30.85 s and the
+experimental 2,048-row pass took 29.37 s. The shipped change varies
+score capacity inside the existing physical pass.
+
+To time the trained append with the two allowances, set the checkpoint
+path and repeat the benchmark for each value in a fresh process.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+for mib in 0 64; do
+  GOAI_BENCH_MLA_SCORE_MIB=$mib go test ./nlp/gpu -run '^$' \
+    -bench '^BenchmarkDeepSeekMetalLongPrefill$/prefix24064$/rows128$' -benchtime=3x
+done
+```

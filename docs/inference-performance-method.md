@@ -576,6 +576,17 @@ Compare complete output and response time in both cases.
     cache hit before using this comparison to choose a serving policy.
     [DeepSeek projection reuse and batch sizing](perf-notes-mla.md#projection-reuse-and-automatic-batch-width)
 
+18. Test score-buffer capacity independently of the prompt width. Divide
+    the ordinary buffer size by the bytes per visible key and query,
+    then test the first key count that drops a whole query row. Restore
+    the same trained prefix for each append. Time the entire decoder
+    with the ordinary buffer, a partial allowance and a full allowance.
+    Record the actual pool and context sizes, and compare the complete
+    prompt-end and continuation vectors. Repeat under a public server
+    with the same cache hits so prefix construction and restoration
+    do not masquerade as attention speedups.
+    [Medium-context exact MLA measurements](perf-notes-mla.md#exact-score-tiles-at-medium-contexts)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
