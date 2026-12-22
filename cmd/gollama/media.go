@@ -108,14 +108,18 @@ func (e *mediaEngine) openQwen(raw *gguf.RawFileHandle, path string, contextLimi
 		decoder.Release()
 		_ = projector.Close()
 	}
+	images := imageCache{limit: imageCacheBytes}
 	e.encodeImage = func(ctx *backend.Context, img image.Image) (mediaGeneration, int, error) {
-		features, grid, err := projector.Project(ctx, img)
+		projected, err := images.project(img, func() (projectedImage, error) {
+			rows, grid, err := projector.Project(ctx, img)
+			return projectedImage{rows, grid}, err
+		})
 		if err != nil {
 			return nil, 0, err
 		}
 		return func(prefix, suffix []int, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
-			return gpu.GenerateQwen35Image(decoder, prefix, suffix, features, grid, maxNew, sampler, opts...)
-		}, grid.X * grid.Y, nil
+			return gpu.GenerateQwen35Image(decoder, prefix, suffix, projected.rows, projected.grid, maxNew, sampler, opts...)
+		}, projected.rows.Shape()[0], nil
 	}
 	return nil
 }
@@ -135,14 +139,18 @@ func (e *mediaEngine) openGemma(raw *gguf.RawFileHandle, path string, contextLim
 		decoder.Release()
 		_ = projector.Close()
 	}
+	images := imageCache{limit: imageCacheBytes}
 	e.encodeImage = func(ctx *backend.Context, img image.Image) (mediaGeneration, int, error) {
-		embeddings, err := projector.Project(ctx, img)
+		projected, err := images.project(img, func() (projectedImage, error) {
+			rows, err := projector.Project(ctx, img)
+			return projectedImage{rows: rows}, err
+		})
 		if err != nil {
 			return nil, 0, err
 		}
 		return func(prefix, suffix []int, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
-			return gpu.GenerateGemma3Image(decoder, prefix, suffix, embeddings, maxNew, sampler, opts...)
-		}, embeddings.Shape()[0], nil
+			return gpu.GenerateGemma3Image(decoder, prefix, suffix, projected.rows, maxNew, sampler, opts...)
+		}, projected.rows.Shape()[0], nil
 	}
 	return nil
 }

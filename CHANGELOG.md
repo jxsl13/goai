@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama keeps the projected rows of recent chat images in a 64 MiB LRU keyed by size and RGB pixels, and the startup plan reserves it. A repeated image skips the projector: on Qwen3.5-9B, first text for a 448² image arrives in 764 instead of 1,007 ms, and for an 896² image in 2.85 instead of 3.97 s (#2422).
 - `nlp/serve` keeps compiled `json_schema` grammars in a 64 MiB LRU, so requests that repeat a schema share its token masks. With the Qwen3.5-9B vocabulary, sampling a 30-token constrained reply fell from about 80 to 11.6 ms on repeat. `nlp.GrammarMaskBytes` names the mask budget of one grammar guide (#2420).
 - `gpu.Decoder.ProfileMetalStepN` times one prefill chunk per Metal encoder label, as `ProfileMetalStep` does for one decode step, and fails when the chunk spans more than one command buffer. On Qwen3.6-35B-A3B, a 512-token chunk spends 61% of its labelled GPU time in `moe.grouped_mm` (#2320).
 - DeepSeek (MLA) prefill on Metal computes the latent score matrix with an MPS product. The fragment kernel reached 1.2 TFLOP/s on a 512-query, 6,656-key tile and MPS reaches 4.3, so the tile drops from 69 to 27 ms. DeepSeek-V2-Lite-Chat Q4_K_M prefills a 6,755-token prompt at 397 tokens/s instead of 278 (llama.cpp b13171: 614–663), with unchanged greedy output (#2319).
