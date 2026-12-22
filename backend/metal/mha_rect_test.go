@@ -473,7 +473,9 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro compact latent prefill")
 	}
-	for _, shape := range [][3]int{{33, 32769, 32}, {32, 34815, 32}, {32, 34816, 32}, {32, 40959, 32}, {31, 40961, 12}, {31, 49183, 31}, {9, 65536, 9}, {32, 49152, 7}, {33, 49153, 8}, {31, 49183, 15}, {65, 65536, 23}} {
+	for _, shape := range [][3]int{
+		{16, 16400, 16}, {65, 24576, 19}, {65, 24576, 20}, {127, 32768, 32},
+		{33, 32769, 32}, {32, 34815, 32}, {32, 34816, 32}, {32, 40959, 32}, {31, 40961, 12}, {31, 49183, 31}, {9, 65536, 9}, {32, 49152, 7}, {33, 49153, 8}, {31, 49183, 15}, {65, 65536, 23}} {
 		rows, keys, capacity := shape[0], shape[1], shape[2]
 		t.Run(fmt.Sprintf("%dx%d/tile%d", rows, keys, capacity), func(t *testing.T) {
 			const heads, rank, rope = 16, 512, 64
@@ -524,32 +526,43 @@ func TestMetalLatentWideScoreTile(t *testing.T) {
 				if err := out.DownloadF32(output); err != nil {
 					t.Fatal(err)
 				}
-				tile := capacity
-				useWide := wide && capacity >= 8
-				if !useWide {
-					tile = (16 << 20) / (4 * heads * keys)
+				ordinaryRows := (16 << 20) / (4 * heads * keys)
+				minimum := 8
+				if keys <= 32768 {
+					minimum = max(ordinaryRows+1, min(rows, 32, 2*ordinaryRows))
 				}
-				labels := []string{"mha.rect.softmax"}
-				mps := 2
+				useWide := wide && capacity >= minimum
+				tile := ordinaryRows
 				if useWide {
-					labels = []string{"mha.rect.scores.32x32", "mha.rect.softmax.wide"}
-					mps--
+					tile = min(capacity, 32)
 				}
-				if keys >= 34816 {
-					if !useWide {
-						labels = []string{"mha.rect.scores.32x32", "mha.rect.softmax"}
-						mps--
+				var labels []string
+				mps := 0
+				for first := 0; first < rows; first += tile {
+					count := min(tile, rows-first)
+					if useWide || keys >= 34816 {
+						labels = append(labels, "mha.rect.scores.32x32")
+					} else {
+						mps++
 					}
-					labels = append(labels, "mha.rect.values.16x32")
-					mps--
+					if useWide {
+						labels = append(labels, "mha.rect.softmax.wide")
+					} else {
+						labels = append(labels, "mha.rect.softmax")
+					}
+					visible := keys - rows + first + count
+					if keys >= 34816 || keys <= 32768 && (count%16 != 0 || visible%16 != 0) {
+						labels = append(labels, "mha.rect.values.16x32")
+					} else {
+						mps++
+					}
 				}
-				tiles := (rows + tile - 1) / tile
-				if len(prof.Events) != len(labels)*tiles || prof.OmittedMPS != mps*tiles {
+				if len(prof.Events) != len(labels) || prof.OmittedMPS != mps {
 					t.Fatalf("unexpected dispatches: %+v", prof)
 				}
 				for i, event := range prof.Events {
-					if event.Label != labels[i%len(labels)] {
-						t.Fatalf("dispatch %d = %s, expected repeating %v", i, event.Label, labels)
+					if event.Label != labels[i] {
+						t.Fatalf("dispatch %d = %s, expected %s", i, event.Label, labels[i])
 					}
 				}
 				if !wide {

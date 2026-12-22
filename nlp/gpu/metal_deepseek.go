@@ -397,10 +397,27 @@ func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSee
 	return m, nil
 }
 
+// The medium-context recorder widens a tile only when it can at least
+// double the ordinary query count or fit the complete target tile.
+func fitsMLAScoreTile(rows, keys int, budget int64) bool {
+	if rows <= 8 || keys < mlaMinWideKeys || keys > mlaMaxWideKeys {
+		return false
+	}
+	rowBytes := int64(keys) * mlaScoreBytesPerQueryKey
+	required := mlaMinWideQueries
+	if keys < mlaLongWideKeys {
+		ordinary := int(mlaOrdinaryScoreBytes / rowBytes)
+		if rows <= ordinary {
+			return false
+		}
+		required = min(rows, mlaMaxWideQueries, 2*ordinary)
+	}
+	return int64(required)*rowBytes <= budget
+}
+
 func (d *Decoder) attendMLALatents(mla mlaLatentRecorder, cache buffer, rows, keys int) error {
 	var scores buffer
-	if !d.fastCachedAttention && rows > 8 && keys >= mlaMinWideKeys && keys <= mlaMaxWideKeys &&
-		int64(keys)*mlaMinWideQueries*mlaScoreBytesPerQueryKey <= d.mlaScoreBytes {
+	if !d.fastCachedAttention && fitsMLAScoreTile(rows, keys, d.mlaScoreBytes) {
 		if d.mlaScores == nil {
 			b, err := d.ops.newZeroBuffer(int(d.mlaScoreBytes / 4))
 			if err != nil {

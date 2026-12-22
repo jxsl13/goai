@@ -160,7 +160,9 @@ func (m ModelMemory) MinimumMetalBudget(req MetalMemoryRequest) (int64, error) {
 }
 
 const (
-	mlaMinWideKeys           = 32769
+	mlaMinWideKeys           = 16385
+	mlaLongWideKeys          = 32769
+	mlaOrdinaryScoreBytes    = 16 << 20
 	mlaMaxWideKeys           = 65536
 	mlaMinWideQueries        = 8
 	mlaMaxWideQueries        = 32
@@ -169,8 +171,9 @@ const (
 
 // MLAPrefillWorkspace returns the optional score buffer size for compact
 // DeepSeek prefill after fixing all selected slot, context and KV capacities.
-// The byte budget already excludes the caller's margin. Failure to fit a
-// tile of at least eight queries leaves the original workspace.
+// The byte budget already excludes the caller's margin. The first useful
+// allowance fits sixteen queries at the medium-context boundary or eight
+// at the long-context boundary. Allocation is lazy in both cases.
 func (m ModelMemory) MLAPrefillWorkspace(req MetalMemoryRequest, capacity MetalMemoryCapacity) int64 {
 	if !m.wideMLAPrefill || m.f32KV || req.Q8 || capacity.Context < mlaMinWideKeys {
 		return 0
@@ -186,7 +189,13 @@ func (m ModelMemory) MLAPrefillWorkspace(req MetalMemoryRequest, capacity MetalM
 	}
 	limit := int64(min(capacity.Context, mlaMaxWideKeys)) * mlaMaxWideQueries * mlaScoreBytesPerQueryKey
 	bytes := min(limit, req.Budget-minimum) &^ 3
-	if bytes < mlaMinWideKeys*mlaMinWideQueries*mlaScoreBytesPerQueryKey {
+	// Above 32K keys the existing long path can use eight queries.
+	// At the first medium-context boundary, sixteen fit in a wider tile.
+	minimumTile := int64(mlaLongWideKeys * mlaMinWideQueries * mlaScoreBytesPerQueryKey)
+	if capacity.Context < mlaLongWideKeys {
+		minimumTile = mlaMinWideKeys * 16 * mlaScoreBytesPerQueryKey
+	}
+	if bytes < minimumTile {
 		return 0
 	}
 	return bytes
