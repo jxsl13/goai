@@ -209,23 +209,35 @@ cache enabled, EOS allowed and eight output tokens per request. Exclude
 the warm-up from the trace total. The following times are medians across
 the two processes per build.
 
-| HTTP measurement | Parent (`9dabc36c6`) | Paired checkpoints | llama.cpp b13435 |
-|---|---:|---:|---:|
-| Seven requests through completion | 70.51 s | 33.36 s | 81.40 s |
-| First text on B | 13.31 s | 4.14 s | 15.36 s |
-| First text on C | 13.34 s | 4.12 s | 15.36 s |
-| First text on D | 12.93 s | 3.73 s | 14.91 s |
-| First text on E | 13.13 s | 3.93 s | 15.13 s |
-| First text on repeat D | 0.061 s | 0.058 s | 0.072 s |
-| First text on the unrelated document | 2.40 s | 2.40 s | 2.85 s |
+| HTTP measurement | Parent (`9dabc36c6`) | Paired checkpoints | llama.cpp b13435 | Native oMLX v0.8.7 |
+|---|---:|---:|---:|---:|
+| Seven requests through completion | 70.51 s | 33.36 s | 81.40 s | 48.66 s |
+| First text on B | 13.31 s | 4.14 s | 15.36 s | 9.72 s |
+| First text on C | 13.34 s | 4.12 s | 15.36 s | 5.41 s |
+| First text on D | 12.93 s | 3.73 s | 14.91 s | 4.89 s |
+| First text on E | 13.13 s | 3.93 s | 15.13 s | 5.10 s |
+| First text on repeat D | 0.061 s | 0.058 s | 0.072 s | 0.146 s |
+| First text on the unrelated document | 2.40 s | 2.40 s | 2.85 s | 3.17 s |
 
-GoAI reported 3,072 cached tokens on each of B, C, D and E. Both controls
-reported zero on all four. All engines produced identical output texts on
-each request and proposed 28 draft tokens per trace. Both GoAI revisions
-accepted 24, and llama.cpp accepted 17. This comparison measures a single
-stream of related documents. The native oMLX checkpoint uses different
-quantization and lacks draft weights. Its earlier four-output-token run
-is documented in the [serial HTTP comparison](perf-notes-omlx.md#serial-http-comparison).
+GoAI reported 3,072 cached tokens on each of B, C, D and E. The parent
+and llama.cpp reported zero on all four. All three GGUF configurations
+produced identical output text per request and proposed 28 draft tokens
+per trace. Both GoAI revisions accepted 24, and llama.cpp accepted 17.
+
+For the native comparison, run two additional fresh oMLX processes with
+the MLX-community Qwen3.5-9B-4bit checkpoint. Give each a fresh cache
+directory and 4 GB each of hot and SSD cache. Check the native tokenizer
+against the input IDs for every request. Use the same single client, EOS
+policy and eight greedy output tokens. The native weights use a different
+4-bit quantization and contain no MTP tensors. MTP was off in the native
+model settings. These are end-to-end serving times.
+
+oMLX completed the traces in 48.68 and 48.64 s. It restored 2,048 tokens
+on B and the full 3,130-token common prefix on C, D and E. GoAI delivered
+first text sooner on each of those four requests. The two native processes
+repeated all seven texts. Five matched GoAI, with different continuations
+on A and E. [oMLX release](https://github.com/jundot/omlx/releases/tag/v0.8.7)
+· [Earlier four-output-token comparison](perf-notes-omlx.md#serial-http-comparison).
 
 For the correctness check, resume C from its 3,072-token checkpoint and
 recompute C from scratch with identical chunk sizes. Compare the next
