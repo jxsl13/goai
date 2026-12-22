@@ -1367,3 +1367,72 @@ To reproduce, build the same [driver](../testdata/quant_cpu_decode/deepseek.go) 
 CGO_ENABLED=0 go build -o /tmp/deepseek-compare "$DRIVER"
 GOMAXPROCS=8 /tmp/deepseek-compare "$MODEL"
 ```
+
+## DeepSeek CPU expert-row packing
+
+On 2207d42d3 the eager `QuantDeepSeekV2.Forward` computed every expert
+for every prompt row. The router had already assigned zero weight to
+most of those outputs. The mapped DeepSeek-V2-Lite-Chat Q4_K_M model
+selects six of 64 experts in each of 26 routed layers. GoAI's host MoE
+kernel gathers rows belonging to an expert, evaluates the packed batch,
+and combines outputs in ascending expert order. Unsloth uses per-expert
+token counts and gather indices in its grouped matrix interface.
+[Unsloth grouped GEMM source](https://github.com/unslothai/unsloth/blob/857dc7921ca1464a9cad96ef6aac150411e531c5/unsloth/kernels/moe/grouped_gemm/interface.py#L286).
+
+Changing the physical batch size can change the dot product. The first
+unrestricted grouping trial changed FP32 bits in all 86 trained score
+rows, although every greedy ID matched and maximum softmax total
+variation was below 0.000002. Give an isolated row a zero padding row
+so the CPU projection stays on its batch path. In the native SIMD build,
+preserve the K-quant dispatcher’s row and work thresholds. The measured
+gate/up shape needs at least 16 rows when the original batch qualified.
+Discard padded outputs before reduction. A native Q4_K down projection
+can change precision because an unselected SwiGLU product exceeds the
+half-operand range. That case retains the dense forward. Existing
+frozen-bank bounds, finite activation checks, recording contexts and
+operator overrides govern eligibility.
+
+Use eight Go workers, Go 1.27.5, the 19-core M2 Pro with 32 GiB, and
+the local 10,364,416,320-byte checkpoint with SHA-256
+`5d33e5f045c7a03351c319aafc8afdad94b69d07bb68f36dc9bb5af340b343a4`.
+Select the CPU backend and open the mapped GGUF. After two warm-up
+tokens, evaluate independent prompts from position zero. Time until
+`Forward` returns the complete [tokens, 102400] FP32 array. Hash the
+array outside the timer. Run parent, candidate, candidate, parent in
+fresh processes for each configuration. The table gives median seconds.
+
+| Tokens | Portable parent | Portable grouped | SIMD/AMX parent | SIMD/AMX grouped |
+|---:|---:|---:|---:|---:|
+| 4 | 4.007 | 0.833 | 4.277 | 0.831 |
+| 16 | 4.169 | 1.842 | 2.187 | 1.079 |
+| 64 | 8.412 | 3.891 | 3.747 | 1.520 |
+| 512 | 37.148 | 7.634 | 16.971 | 3.720 |
+
+At 512 tokens, a separate dispatch trace counted 851,968 dense expert
+rows and 79,872 selected rows. The portable build executed 79,872 and
+the SIMD build executed 80,576 including padding. At 64 tokens the
+corresponding selected and SIMD execution counts were 9,984 and 25,505.
+Cumulative Go heap allocations at 512 tokens fell from 49.56 to 8.43 GiB
+in the portable build and from 42.14 to 9.47 GiB in the SIMD build.
+
+All 960 full-vocabulary rows across the primary and held-out histories
+were byte-identical to their respective parents in both configurations.
+A separate serial `DecodeStep` control agreed on all 86 primary top
+tokens but had different FP32 bits on every row. The timing claim applies
+to full-prompt scoring.
+
+Use llama.cpp b13435 with the same GGUF and explicit IDs, eight CPU
+threads, zero GPU layers, F32 KV, flash attention off and every prompt
+row requested. The independent graph returned its logits in 0.44 s at
+64 tokens and 3.47 s at 512 tokens, medians of two samples after warm-up.
+On the 86 primary rows both Go configurations matched 81 top tokens
+and passed 79 distribution checks (cosine ≥0.995, softmax TV ≤0.10).
+On the separate 512-token guide, portable GoAI matched 472 top tokens
+and passed 358 distribution checks. SIMD GoAI matched 469 and passed
+351. The parent had the same score bytes and the same discrepancies.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+GOMAXPROCS=8 CGO_ENABLED=0 go test ./nlp -run '^$' -bench '^BenchmarkDeepSeekCPUForward$' -benchtime=2x
+GOMAXPROCS=8 GOEXPERIMENT=simd CGO_ENABLED=1 go test ./nlp -run '^$' -bench '^BenchmarkDeepSeekCPUForward$' -benchtime=2x
+```
