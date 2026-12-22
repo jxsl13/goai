@@ -85,7 +85,10 @@ For long DeepSeek-V2 prompts, `--mla-cache reconstructed` stores each
 head's rotated keys and values in contiguous F16 matrices owned by its
 generation slot. Slots share model weights and batch their feed-forward
 layers. This layout uses 270 KiB per cached token on DeepSeek-V2-Lite.
-The default compact layout uses 30.4 KiB. The planner accounts for the
+The default compact layout uses 30.4 KiB. On M2 Pro, the reconstructed decoder checks long prefill tiles on the GPU
+and can use binary16 query/key operands wherever the leading query
+features are already exactly representable. It keeps rotary features
+and accumulation in float32. The planner accounts for the
 selected layout when fitting context and concurrency. The reconstructed
 layout can reduce time to first text and increase decode time. Rounding
 the reconstructed values can change logits and generated text. Shared

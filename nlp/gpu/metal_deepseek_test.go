@@ -491,25 +491,28 @@ func TestDeepSeekMetalReconstructedServingPrefill(t *testing.T) {
 	}
 }
 
-// BenchmarkDeepSeekMetalServingKVLayout measures a cold 6,144-token request
-// through the first generated token at the same scheduler batch limit.
+// BenchmarkDeepSeekMetalServingKVLayout measures cold prompts through the first generated
+// token, with prompt reuse and speculation disabled.
 func BenchmarkDeepSeekMetalServingKVLayout(b *testing.B) {
 	raw, prompts := deepSeekPrefillFixtures(b)
-	const width = 512
+	report := prompts[6144]
 	for _, tc := range []struct {
 		name    string
+		prompt  []int
+		width   int
 		options []MetalBatchOption
 	}{
-		{"compact", []MetalBatchOption{WithMetalKVPoolTokens(8192)}},
-		{"compact-fast", []MetalBatchOption{WithMetalKVPoolTokens(8192), WithMetalFastCachedAttentionRows(width)}},
-		{"reconstructed", []MetalBatchOption{WithMetalReconstructedMLA()}},
+		{"compact", report, 512, []MetalBatchOption{WithMetalKVPoolTokens(8192)}},
+		{"compact-fast", report, 512, []MetalBatchOption{WithMetalKVPoolTokens(8192), WithMetalFastCachedAttentionRows(512)}},
+		{"reconstructed", report, 512, []MetalBatchOption{WithMetalReconstructedMLA()}},
+		{"reconstructed-16k", slices.Repeat(report, 3)[:16384], 2048, []MetalBatchOption{WithMetalReconstructedMLA()}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			model, err := NewBatchedMetalFromGGUF(raw, 1, 8192, tc.options...)
+			model, err := NewBatchedMetalFromGGUF(raw, 1, max(8192, len(tc.prompt)+256), tc.options...)
 			if err != nil {
 				b.Fatal(err)
 			}
-			scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{PrefillBatch: width, TokenBudget: width, Speculative: SpeculativeOff})
+			scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{PrefillBatch: tc.width, TokenBudget: tc.width, Speculative: SpeculativeOff})
 			if err != nil {
 				model.Close()
 				b.Fatal(err)
@@ -527,9 +530,9 @@ func BenchmarkDeepSeekMetalServingKVLayout(b *testing.B) {
 					b.Fatalf("completion: %v, cached %d", err, stream.CachedPromptTokens())
 				}
 			}
-			run(prompts[6144][:96])
+			run(report[:96])
 			for b.Loop() {
-				run(prompts[6144])
+				run(tc.prompt)
 			}
 		})
 	}

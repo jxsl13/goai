@@ -7830,7 +7830,7 @@ static id<MTLLibrary> m2_library(M2Library kind) {
 
 typedef enum {
     M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE,
-    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2ScratchCount
+    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2RectQueryFlags, M2ScratchCount
 } M2ScratchKind;
 
 // A five-way split of 512 queries, 16 heads and 256 features takes about 40 MiB.
@@ -8110,6 +8110,68 @@ static BOOL encode_m2_short_rect(void *rec, void *q, void *k, void *v, void *out
     [enc dispatchThreadgroups:MTLSizeMake((parts + 3) / 4, heads, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     encode_m2_flash_merge(enc, merge, partials, (__bridge id<MTLBuffer>)out, 0, &shape, 128);
     recorder_end_compute_encoder(rec, enc);
+    return YES;
+}
+
+// Reconstructed F16 attention uses half matrix instructions only for tiles
+// whose leading query band survives a binary16 round trip. Separate pipelines
+// keep the F32 fallback's register requirements out of the half-QK kernel.
+static BOOL encode_m2_rect_precisions(void *rec, void *q, void *k, void *v, void *out, int sq, int sk, float scale) {
+    const unsigned heads = 16, blocks = ((unsigned)sq + 63) / 64;
+    bool aligned = sq % 64 == 0 && sk % 32 == 0;
+    static dispatch_once_t initClassifier, init[2];
+    static id<MTLComputePipelineState> classify, qk[2][2];
+    id<MTLLibrary> lib = m2_library(M2Flash);
+    dispatch_once(&initClassifier, ^{
+        id<MTLFunction> chooser = [lib newFunctionWithName:@"m2_rect_query_precision"];
+        if (chooser) classify = [gDevice newComputePipelineStateWithFunction:chooser error:NULL];
+    });
+    dispatch_once(&init[aligned], ^{
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        bool yes = true, no = false;
+        uint16_t group = 0;
+        [constants setConstantValue:&yes type:MTLDataTypeBool atIndex:2];
+        [constants setConstantValue:&aligned type:MTLDataTypeBool atIndex:4];
+        [constants setConstantValue:&no type:MTLDataTypeBool atIndex:13];
+        [constants setConstantValue:&group type:MTLDataTypeUShort atIndex:18];
+        [constants setConstantValue:&no type:MTLDataTypeBool atIndex:22];
+        for (int narrow = 0; narrow < 2; narrow++) {
+            NSString *name = narrow ? @"m2_flash_rect_fast_qk" : @"m2_flash_rect_full_qk";
+            id<MTLFunction> fn = [lib newFunctionWithName:name constantValues:constants error:NULL];
+            if (fn) qk[aligned][narrow] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        }
+    });
+    if (classify.threadExecutionWidth != 32 || classify.maxTotalThreadsPerThreadgroup < 256) return NO;
+    for (int narrow = 0; narrow < 2; narrow++)
+        if (qk[aligned][narrow].threadExecutionWidth != 32 || qk[aligned][narrow].maxTotalThreadsPerThreadgroup < 256) return NO;
+    NSUInteger scratch = 192 * 32 * sizeof(uint16_t);
+    if (scratch > gDevice.maxThreadgroupMemoryLength) return NO;
+    id<MTLBuffer> flags = recorder_prefill_scratch(rec, M2RectQueryFlags, (NSUInteger)heads * blocks);
+    if (!flags) return NO;
+    M2FlashShape shape = {sq, sk, heads, heads, 1, 1, scale, 0, heads * 192, 0};
+    MTLSize grid = MTLSizeMake(heads, blocks, 1), threads = MTLSizeMake(256, 1, 1);
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.query_precision");
+    [enc setComputePipelineState:classify];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:flags offset:0 atIndex:1];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:2];
+    [enc dispatchThreadgroups:grid threadsPerThreadgroup:threads];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_memory_barrier(rec);
+    for (int narrow = 0; narrow < 2; narrow++) {
+        enc = recorder_compute_encoder(rec, narrow ? @"mha.rect.prefill.fast_qk" : @"mha.rect.prefill.full_qk");
+        [enc setComputePipelineState:qk[aligned][narrow]];
+        [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+        [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+        [enc setBuffer:flags offset:0 atIndex:5];
+        [enc setThreadgroupMemoryLength:scratch atIndex:0];
+        [enc dispatchThreadgroups:grid threadsPerThreadgroup:threads];
+        recorder_end_compute_encoder(rec, enc);
+    }
     return YES;
 }
 
@@ -13162,6 +13224,8 @@ int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void 
         if (barrierBefore) recorder_memory_barrier(rec);
         barrierBefore = 0;
         if (shortF16 && encode_m2_short_rect(rec, q, k, v, out, sq, sk, heads, scale)) return 0;
+        if (fastCached && halfKV && q != out && k != out && v != out && sq > 320 && sq <= 2048 && sk >= 4096 && sk <= 32768 &&
+            encode_m2_rect_precisions(rec, q, k, v, out, sq, sk, scale)) return 0;
         if (encode_m2_flash_mm_variant(rec, q, k, v, out, sq, sk, heads, kvHeads, causal,
             scale, false, halfKV, dqk, dv, 0, 0, 0, 0, 0, heads*dqk, NULL, 0)) return 0;
     }

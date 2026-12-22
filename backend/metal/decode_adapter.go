@@ -429,6 +429,9 @@ func (m decodeRecorder) ProjectMLALatents(latent, weights, out gpudecode.Buffer,
 func (m decodeRecorder) MHARect(q, k, v, out gpudecode.Buffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
 	return m.r.MHARect(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out), sq, sk, heads, kvHeads, dqk, dv, causal, window, scale)
 }
+func (m decodeRecorder) FastMHARect(q, k, v, out gpudecode.Buffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
+	return m.r.FastMHARect(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out), sq, sk, heads, kvHeads, dqk, dv, causal, window, scale)
+}
 func (m decodeRecorder) MHAF16KV(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
 	return m.r.MHAF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }

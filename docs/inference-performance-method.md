@@ -833,6 +833,16 @@ Compare complete output and response time in both cases.
     separate uninstrumented run when logging affects the measurement.
     [Reconstructed F16 dispatch replay](perf-notes-mla.md#reconstructed-f16-prompt-tiles).
 
+40. Before narrowing an activation matrix, measure which values already
+    survive the proposed conversion exactly. Count complete fragments at
+    the trained operator boundary, including the features transformed by
+    RoPE. Compare an unconditional specialized kernel, a branch inside the
+    matrix loop, and independently compiled pipelines selected by a GPU
+    tile classifier. Include classification and both launches in the
+    timer. Verify the decision on live requests and compare every output
+    bit on mixed tiles containing exact, inexact and extreme inputs.
+    [Reconstructed query precision](perf-notes-mla.md#precision-of-reconstructed-query-tiles).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -1309,8 +1309,14 @@ func (d *Decoder) recordReconstructedAttention(r recorder, rect rectangularAtten
 		return e
 	}
 	// Rectangular attention over the cache [0 : pos+rows], then the output projection onto dx.
+	attend := rect.MHARect
+	if fast, ok := rect.(interface {
+		FastMHARect(q, k, v, out buffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error
+	}); d.mlaTileReconstructed && ok {
+		attend = fast.FastMHARect
+	}
 	return firstErr(e,
-		rect.MHARect(d.mlaQ.b, b.kC, b.vC, d.mlaAttn.b, rows, pos+rows, H, H, qkH, vH, 1, 0, d.mlaScale),
+		attend(d.mlaQ.b, b.kC, b.vC, d.mlaAttn.b, rows, pos+rows, H, H, qkH, vH, 1, 0, d.mlaScale),
 		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, residual, rows, d.d), // dx += attn·Wo
 	)
 }
