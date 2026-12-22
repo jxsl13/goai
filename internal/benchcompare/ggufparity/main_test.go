@@ -298,7 +298,7 @@ func TestCompactMetadataValidation(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "reference.json"), []byte(raw), 0600); err != nil {
 			t.Fatal(err)
 		}
-		r := report{config: config{Model: "unused", Inputs: input, Backend: "cpu", Mode: tc.mode, Reference: dir}}
+		r := report{config: config{Model: "unused", Inputs: input, Backend: string(backend.CPU), Mode: tc.mode, Reference: dir}}
 		if err := r.compare(); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s %s: %v", tc.mode, tc.extra, err)
 		}
