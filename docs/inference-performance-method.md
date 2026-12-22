@@ -642,6 +642,16 @@ Compare complete output and response time in both cases.
     through the caller's normal entry point.
     [Direct DeepSeek prefill experiments](perf-notes-mla.md#bounding-direct-fast-prefill-on-m2-pro).
 
+24. When transferring a prefill policy between decoders, check how the
+    original caller batched the affected layers. Cross attention kernel
+    selection with the number of rows per expert projection. Start each
+    fork from the same trained KV bytes, compare the prompt-end vocabulary
+    and teacher-forced continuations, then regenerate the prefix with the
+    changed schedule and repeat the comparison. A shared implementation
+    can have different numerical effects in its two callers.
+    [Batched floating-point computations](https://docs.pytorch.org/docs/2.16/notes/numerical_accuracy.html#batched-computations-or-slice-computations)
+    and [long direct appends](perf-notes-mla.md#long-direct-appends-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

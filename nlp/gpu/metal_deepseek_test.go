@@ -570,6 +570,69 @@ func TestDeepSeekMetalDirectPrefillTail(t *testing.T) {
 	}
 }
 
+// Compare a long append ending in a sampling row with an explicit
+// cache-only tile followed by decode, using the same trained prefix.
+func TestDeepSeekMetalLongDirectAppend(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	const prefix, width = 32768, 2048
+	d, err := NewMetalFromGGUF(raw, prefix+width+2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	d.SetFastCachedAttention(true)
+	ids := prompts[6144]
+	seed := slices.Repeat(ids, (prefix+len(ids)-1)/len(ids))[:prefix]
+	if err := d.prefillCache(seed); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.runPrefillChunk(ids[:width], prefix, true, true, prefillResult{}); err != nil {
+		t.Fatal(err)
+	}
+	want, got := make([]float32, d.v), make([]float32, d.v)
+	if err := d.StepInto(ids[width], prefix+width, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StepNLastInto(ids[:width+1], prefix, got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("long append changed the sampling row")
+	}
+	if d.fullScratch.rows > width {
+		t.Fatalf("allocated scratch for %d rows", d.fullScratch.rows)
+	}
+}
+
+// BenchmarkDeepSeekMetalDirectFastAppend excludes creation of the prefix
+// and includes prompt execution and the final vocabulary download.
+func BenchmarkDeepSeekMetalDirectFastAppend(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	const prefix = 32768
+	d, err := NewMetalFromGGUF(raw, prefix+2048)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	d.SetFastCachedAttention(true)
+	ids := prompts[6144]
+	seed := slices.Repeat(ids, (prefix+len(ids)-1)/len(ids))[:prefix]
+	if err := d.prefillCache(seed); err != nil {
+		b.Fatal(err)
+	}
+	out := make([]float32, d.v)
+	for _, n := range []int{1024, 2048} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			for b.Loop() {
+				if err := d.StepNLastInto(ids[:n], prefix, out); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(n)*float64(b.N)/b.Elapsed().Seconds(), "tokens/s")
+		})
+	}
+}
+
 // BenchmarkDeepSeekMetalDirectFastPrefill submits the full prompt through the
 // public single-sequence API and includes the final vocabulary download.
 func BenchmarkDeepSeekMetalDirectFastPrefill(b *testing.B) {

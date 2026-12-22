@@ -85,3 +85,37 @@ func TestMLAFullKeyPadding(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectLongMLATile(t *testing.T) {
+	d := Decoder{
+		d: 2048, maxLen: 70000, fastCachedAttention: true, mlaStreamPrefill: true,
+		blocks: make([]block, mlaDirectCompactBlocks+1),
+	}
+	d.blocks[1].moeBank = new(residualScratchQWeight)
+	for _, tc := range []struct {
+		pos, rows int
+		want      bool
+	}{
+		{32767, 2048, false}, {32768, 512, false}, {32768, 1024, true},
+		{32769, 2047, false}, {32769, 2048, true}, {63488, 2048, true},
+		{63489, 2048, false}, {64512, 1024, true}, {64513, 1024, false},
+	} {
+		if got := d.directLongMLATile(tc.pos, tc.rows); got != tc.want {
+			t.Errorf("at %d with %d rows: got %t, want %t", tc.pos, tc.rows, got, tc.want)
+		}
+	}
+	d.SetFastCachedAttention(false)
+	if d.directLongMLATile(32768, 2048) {
+		t.Fatal("exact mode selected streamed attention")
+	}
+	d.SetFastCachedAttention(true)
+	d.hostExperts = new(hostExperts)
+	if d.directLongMLATile(32768, 2048) {
+		t.Fatal("host experts selected the resident schedule")
+	}
+	d.hostExperts = nil
+	d.blocks = d.blocks[:mlaDirectCompactBlocks]
+	if d.directLongMLATile(32768, 2048) {
+		t.Fatal("no later block can use this schedule")
+	}
+}

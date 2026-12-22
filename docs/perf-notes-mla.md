@@ -3219,3 +3219,81 @@ with all nine greedy choices matching. A candidate-only whole-prompt
 call at 32,769 tokens took 88.81 s with 12.76 GiB allocated. All nine
 vocabulary rows passed the independent distribution and greedy checks
 at that boundary.
+
+## Long direct appends on M2 Pro
+
+On `d68cf1be`, the compact direct decoder used streamed attention through
+32,768 visible keys when fast cached attention was enabled. A complete
+2,048-token append immediately after that prefix went back to key-blocked
+latent attention. The paged serving decoder could already stream longer
+histories. Its policy also ran the first dense block and first routed
+block in 512-row batches. The original direct caller ran those blocks
+at the full append width.
+
+To separate these choices, append identical tokens to the same trained
+compact F16 prefix. Time `StepNLastInto` through the final vocabulary
+download, then teacher-force eight more IDs. Run the three arms in
+forward and reverse order within one process. On the 19-core M2 Pro
+with DeepSeek-V2-Lite-Chat Q4_K_M and Go 1.27.5, the report-suffix
+medians for 2,048 new tokens are shown below.
+
+| Cached tokens | Original direct call | Stream all layers | Paged decoder's narrow first two layers |
+|---:|---:|---:|---:|
+| 32,768 | 16.73 s | 9.65 s | 10.18 s |
+| 40,960 | 20.30 s | 11.50 s | 12.15 s |
+
+Score alternate-source suffixes as well. At 40,960 cached tokens, the
+original direct path had maximum softmax total variation of 0.155 from
+the independent reconstructed-F16 llama.cpp b13435 graph across nine
+positions. Streaming every block gave 0.161. Narrowing the first two
+blocks raised the maximum to 0.394. Keeping their original direct
+batch width while retaining their original attention gave 0.176. The
+6,144-token report was repeated to create the cached prefix. Each
+suffix was forked at the recorded absolute position.
+
+The direct schedule retains the original batch width throughout. To
+choose how many early blocks keep their compact attention, restore the
+same prefix for each run. At the 40,960-token fork above, sweep the
+number of protected blocks while keeping the remaining layers on the
+existing streamed kernel. The time covers the public append and its
+prompt-end logits. The score columns compare nine complete vocabulary
+vectors against llama.cpp at cosine ≥ 0.995 and softmax total variation
+≤ 0.10.
+
+| Original-attention blocks | Seconds | Distribution passes | Maximum variation |
+|---:|---:|---:|---:|
+| All 27 (parent) | 20.28 | 7/9 | 0.155 |
+| 0 | 11.47 | 6/9 | 0.161 |
+| 2 | 12.23 | 6/9 | 0.176 |
+| 4 | 12.86 | 6/9 | 0.222 |
+| 8 | 14.15 | 7/9 | 0.156 |
+
+Eight was the first tested depth that recovered the parent's pass
+count on this suffix. The errors varied nonmonotonically with the
+depth. Freeze the choice before evaluating the held-out token sources.
+This direct decoder policy is opt-in via `SetFastCachedAttention(true)`.
+It qualifies complete 1,024- and 2,048-row tiles starting at or beyond
+32,768 cached tokens and ending by 65,536 keys. Longer calls can issue
+multiple complete tiles. Earlier tiles finish at the final cache write
+and the final tile produces the scores. Unaligned starting positions
+are included; the row count controls eligibility for a complete tile.
+
+For the upper boundary, a second llama.cpp graph keeps a single compact
+F16 KV head. Recreate it from the original checkpoint, compare the
+untouched tensors byte for byte, and verify all 56,623,104 converted
+projection coefficients. Normalize the GGUF ranks and check the final
+file digest against the [previously qualified split projection](#complete-wide-tiles-beyond-32768-keys).
+At overlapping 32,768- and 40,960-token prefixes, this graph and the
+original independent per-head F16 graph agreed on 18/18 greedy choices
+and passed 17/18 distribution comparisons. The upper reference is
+identified separately in the results.
+
+The benchmark below prepares a trained prefix outside the timed section.
+Each iteration replaces the suffix at the same absolute position and
+downloads its full final vocabulary.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestDeepSeekMetalLongDirectAppend$' -count=1
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalDirectFastAppend$' -benchtime=2x
+```

@@ -776,8 +776,9 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 // can reconstruct per-head K/V in tiles at 2,048–32,768 visible keys and
 // use key-blocked latent attention above that range. Fresh direct generation
 // and last-row prefill process the first 32,768 prompt tokens in batches
-// of at most 2,048 rows. The batched decoder can extend reconstruction
-// with [WithMetalFastCachedAttentionRows].
+// of at most 2,048 rows. On eligible resident models, complete 1,024- or
+// 2,048-row tiles can extend streamed attention in later blocks through
+// 65,536 keys. The batched decoder uses [WithMetalFastCachedAttentionRows].
 // Set the mode before starting a sequence. Recompute the prefix at position
 // zero to replay a sequence entirely under a different mode.
 func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
@@ -1237,7 +1238,7 @@ func (d *Decoder) appendLatentCache(r recorder, dst buffer, offset, start, pos, 
 // low-rank q/kv latent projections (each with its own RMSNorm) → decoupled RoPE on the per-head q_pe
 // and the SHARED k_pe → assemble the rectangular per-head Q [qkHead] / K [qkHead] (k_pe broadcast to
 // every head) and the VHead-wide V straight into the KV cache → MHARect (rectangular) → o_proj.
-func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecorder, b block, pos, rows int) error {
+func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecorder, b block, pos, rows, maxKeys int) error {
 	H, qkH, nope, rope, vH := d.h, d.qkHead, d.qkNope, d.qkRope, d.vHead
 	kvH := nope + vH // kv_b per-head width (k_nope + value)
 	qDim, vDim := H*qkH, H*vH
@@ -1249,7 +1250,7 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 		if e != nil {
 			return e
 		}
-		return d.recordCompactMLAAttention(r, b, pos, rows)
+		return d.recordCompactMLAAttention(r, b, pos, rows, maxKeys)
 	}
 	e = firstErr(e, b.wkvB.record(r, d.mlaLatent.b, d.mlaKV.b, rows))
 
@@ -1277,23 +1278,38 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 	)
 }
 
-func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows int) error {
+func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows, maxKeys int) error {
 	cache, ok := r.(mlaLatentRecorder)
 	if !ok {
 		return missingRecorderFeature(d.ops.name, "compact MLA attention")
 	}
 	return firstErr(
-		d.recordLatentSpan(r, cache, &b, d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, b.kC, pos, rows, 0, mlaStreamMaxKeys),
+		d.recordLatentSpan(r, cache, &b, d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, b.kC, pos, rows, 0, maxKeys),
 		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, d.dx.b, rows, d.d))
 }
 
 const (
-	mlaDirectPrefillRows = 2048
-	mlaStreamMinKeys     = 2048
-	mlaStreamMaxKeys     = 32768
-	mlaLongMaxKeys       = 65536
-	mlaLongStemBlocks    = 2
+	mlaDirectPrefillRows   = 2048
+	mlaStreamMinKeys       = 2048
+	mlaStreamMaxKeys       = 32768
+	mlaLongMaxKeys         = 65536
+	mlaLongStemBlocks      = 2
+	mlaDirectCompactBlocks = 8
 )
+
+func (d *Decoder) hasLongMLAStem() bool {
+	return d.maxLen > mlaStreamMaxKeys && d.d == 2048 && len(d.blocks) > mlaLongStemBlocks &&
+		d.blocks[0].moeBank == nil && d.blocks[1].moeBank != nil
+}
+
+// Keep the direct caller's batch width and original attention in its
+// first eight blocks. Later blocks reuse each projected tile across all
+// live queries. Only complete long tiles have been qualified.
+func (d *Decoder) directLongMLATile(pos, rows int) bool {
+	return d.fastCachedAttention && d.mlaStreamPrefill && d.hostExperts == nil &&
+		d.hasLongMLAStem() && len(d.blocks) > mlaDirectCompactBlocks &&
+		pos >= mlaStreamMaxKeys && (rows == 1024 || rows == 2048) && pos+rows <= mlaLongMaxKeys
+}
 
 func isWideMLATile(rows int) bool {
 	return rows == 1023 || rows == 1024 || rows == 2047 || rows == 2048
@@ -4195,7 +4211,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			continue
 		}
 		if d.mla { // DeepSeek-V2 Multi-head Latent Attention (rectangular, low-rank latent KV)
-			if e := firstErr(d.recordMLAAttention(r, features.rectangular, b, pos, 1), d.recordFFNSublayer(r, features.experts, b, 1)); e != nil {
+			if e := firstErr(d.recordMLAAttention(r, features.rectangular, b, pos, 1, mlaStreamMaxKeys), d.recordFFNSublayer(r, features.experts, b, 1)); e != nil {
 				r.Free()
 				return nil, e
 			}
@@ -4557,8 +4573,9 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 	}
 	// Direct generation can submit a whole prompt. Keep streamed attention
 	// eligible and bound its activation buffers while populating the cache.
-	if d.fastCachedAttention && d.mlaStreamPrefill && lastOnly && pos == 0 {
-		for len(tokens) > mlaDirectPrefillRows && pos < mlaStreamMaxKeys {
+	if d.fastCachedAttention && d.mlaStreamPrefill && lastOnly {
+		fresh := pos == 0
+		for len(tokens) > mlaDirectPrefillRows && ((fresh && pos < mlaStreamMaxKeys) || d.directLongMLATile(pos, mlaDirectPrefillRows)) {
 			if err := d.runPrefillChunk(tokens[:mlaDirectPrefillRows], pos, true, true, prefillResult{}); err != nil {
 				return err
 			}
@@ -4735,6 +4752,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		}
 		defer denseAngles.Release()
 	}
+	longMLA := lastOnly && capture == nil && d.directLongMLATile(pos, k)
 	for index, b := range d.blocks {
 		if d.qwen35 != nil {
 			if lastOnly && capture == nil && index == len(d.blocks)-1 {
@@ -4758,7 +4776,11 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 				}
 				return finishCachePrefill(r, err)
 			}
-			e := d.recordMLAAttention(r, features.rectangular, b, pos, k)
+			maxKeys := mlaStreamMaxKeys
+			if longMLA && index >= mlaDirectCompactBlocks {
+				maxKeys = mlaLongMaxKeys
+			}
+			e := d.recordMLAAttention(r, features.rectangular, b, pos, k, maxKeys)
 			if cacheOnly && index == len(d.blocks)-1 {
 				return finishCachePrefill(r, e)
 			}
