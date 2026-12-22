@@ -3555,3 +3555,44 @@ export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestDeepSeekMetalExactFullPrefillRows$' -count=1
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalExactFullPrefill$' -benchtime=1x -count=1
 ```
+
+## Unaligned serving prefixes on M2 Pro
+
+A 96-token warmup followed by four generated tokens left 99 reusable KV
+rows in a single serving slot. Resuming a 6,144-token report at that
+offset with 512-row batches produced an invalid first token on main
+(e0726c7e). Disabling reuse or changing the warmup to 64 tokens produced
+finite output. Holding the inputs fixed, inspect the first affected
+batch. Its padded query and key dimensions were 525 and 624. The first
+nonfinite residual was in logical query row 384. The first four tiles
+could see 227, 355, 483 and 611 keys.
+
+Force the existing native score and value products independently on
+uneven tiles. Changing only the score product still failed. Changing
+only the value product restored finite residuals. Use the native value
+product for uneven compact F16 tiles at these lengths. When the last
+tile has room, shift three rows from the first tile to the last. For
+this request the tile counts become 125, 128, 128, 128 and 16. The four
+later tiles have aligned query and visible-key dimensions. The number of
+dispatches stays constant.
+
+On a 19-core M2 Pro with Go 1.27.5, DeepSeek-V2-Lite-Chat Q4_K_M,
+one slot, context 8,192, batch and microbatch 512 and speculation off,
+first text took 12.20 s with the conservative value fallback and 10.97 s
+with the adjusted tiles (two fresh processes each). With reuse disabled,
+parent and candidate took 10.89 and 10.88 s. A separate six-request
+fork/repeat trace through four greedy output tokens took 23.26 s on
+GoAI and 18.82 s on llama.cpp b13435. All six output texts matched.
+
+All 24 cold vocabulary rows were byte-identical to the parent. Against
+independent llama.cpp scores, all 24 cold and 24 cached rows agreed on
+top-1, with minimum cosine 0.99726 and maximum total variation 0.03767.
+Across 12 additional cached lengths from 19 to 1,003 rows, the cached
+and fresh paths agreed on all 48 teacher-forced top-1 predictions
+(minimum cosine 0.99843, maximum total variation 0.07116).
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./backend/metal -run '^TestMetalLatentPrefillTiles$' -count=1
+go test ./nlp/gpu -run '^TestDeepSeekMetalUnalignedCachedPrefill$' -count=1 -v
+```

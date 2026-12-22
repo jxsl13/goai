@@ -12966,9 +12966,10 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
 
     // Full-key MPS value products slow down at long prefix lengths on M2 Pro.
     // The blocked path accumulates partial values and needs its own product.
-    // With medium F16 histories on M2 Pro, the mixed-type MPS value
-    // product can write NaNs on an uneven tile in a trained command.
-    const bool unevenValues = compactF16 && !blockKeys && sk > 8192 && sk <= 32768 &&
+    // MPS can write NaNs in real output rows when a query tile or its
+    // visible key count is uneven. Resuming at an unaligned cached prefix
+    // can produce uneven inner tiles even when the whole window is padded.
+    const bool unevenValues = compactF16 && !blockKeys && sk > 512 && sk <= 32768 &&
                               (tile % 16 != 0 || sq % 16 != 0 || sk % 16 != 0);
     id<MTLComputePipelineState> nativeValues = nil;
     if (fullKeys || nativeTail || unevenValues) {
@@ -12977,8 +12978,15 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
     if ((nativeTail || unevenValues) && !nativeValues) return false;
     MPSDataType cacheType = halfKV ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
     NSUInteger cacheStride = (NSUInteger)width * (halfKV ? sizeof(uint16_t) : sizeof(float));
-    for (NSUInteger first = 0; first < (NSUInteger)sq; first += tile) {
+    // With a partial last tile, shorten the first one to align the
+    // visible key count of the interior products without adding a dispatch.
+    NSUInteger headTrim = (sk - sq) & 15;
+    NSUInteger tail = (NSUInteger)sq % tile;
+    bool alignPrefix = unevenValues && sk <= 8192 && tile >= 16 && tile % 16 == 0 &&
+                       (NSUInteger)sq > tile && tail && tail + headTrim <= tile;
+    for (NSUInteger first = 0; first < (NSUInteger)sq; ) {
         int count = (int)MIN(tile, (NSUInteger)sq - first);
+        if (alignPrefix && first == 0) count -= (int)headTrim;
         NSUInteger rows = (NSUInteger)count * heads;
         NSUInteger outOffset = first * heads * rank * sizeof(float);
         int prefix = sk - sq + (int)first;
@@ -13060,6 +13068,7 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
             [product encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:sm rightMatrix:values resultMatrix:dst];
             recorder_note_mps_omission(rec);
         }
+        first += count;
     }
     return true;
 }

@@ -20,6 +20,15 @@ many tokens the engine says it reused. Separate model loading, tokenization
 and context setup when the claim concerns decoder time. Retain them when the
 claim concerns the whole user request.
 
+For a failure after a prefix hit, sweep the *actual* cached offset,
+including generated tokens committed to the slot. Find the first
+nonfinite row. Record each tile's absolute query range and visible
+key count. Substitute the score and value kernels independently at
+the failing shape. Once a finite fallback exists, time the same request
+with fewer fallback tiles and compare its full output distribution to
+an independent forward.
+[Unaligned serving prefixes](perf-notes-mla.md#unaligned-serving-prefixes-on-m2-pro)
+
 ### Repeat the paired Metal comparison
 
 Use the [frontier matrix](../internal/benchcompare/frontier_matrix.py)
