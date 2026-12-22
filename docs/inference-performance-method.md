@@ -775,6 +775,15 @@ Compare complete output and response time in both cases.
     scratch allocation would buy.
     [Mapped embedding lifetime measurements](perf-notes-grouped-experts.md#go-heap-retained-during-metal-prefill).
 
+35. When reusing attention KV, compare the token prefix *and* the widths
+    of the previously computed tiles against the cold schedule for the new
+    prompt. Exercise a fork, an exact repeat, a shorter prompt and an
+    unrelated prompt in the same decoder. Overwrite an interior row through
+    the low-level API. Compare the full vocabulary at the prompt end and
+    after fixed continuation tokens. Time greedy generation separately
+    from score downloads and record how many rows actually ran.
+    [Direct DeepSeek prefix reuse](perf-notes-omlx.md#direct-deepseek-prefix-reuse).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

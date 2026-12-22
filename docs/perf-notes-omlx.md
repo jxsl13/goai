@@ -382,3 +382,52 @@ matched eight llama.cpp texts and one native oMLX text in each process
 pair. In additional single-process runs limiting the GGUF servers to
 one recurrent checkpoint per slot, both reported 3,087 cached tokens
 at the 3,283-token extension, with first text at 0.71 and 0.73 s.
+
+## Direct DeepSeek prefix reuse
+
+For a single DeepSeek-V2 Metal decoder, pass
+`gpu.WithDeepSeekPrefixCache()` to `gpu.NewMetalFromGGUF`.
+`Generate`, `StepNLast` and `StepNLastInto` can reuse the previous
+prompt when starting at position zero. The decoder retains the token
+IDs and one host F32 vocabulary row (400 KiB on DeepSeek-V2-Lite).
+The KV rows are already resident. On an exact repeat the saved logits
+also allow a fresh sampling decision.
+
+A shared token prefix identifies potential cache hits. The width of a
+Metal projection can affect rounding, so compare the previous and new
+cold tile widths from position zero. Stop at the first differing token
+or width. A shortened prompt needs a fresh last tile to produce its own
+logits. A low-level write truncates the reusable range. Keep the previous
+prompt length to reconstruct its original geometry. A token-only
+experimental control changed all four score-row hashes for the fork.
+For block-based prefix identity in a serving engine, see the
+[vLLM prefix caching design](https://docs.vllm.ai/en/v0.21.0/design/prefix_caching/).
+
+Use the 19-core M2 Pro, Go 1.27.5, DeepSeek-V2-Lite-Chat Q4_K_M,
+compact F16 KV and context 8,192. After a 96-token warmup, time six
+successive `Generate` calls through four greedy output tokens. Force
+four teacher tokens in a separate run and compare every vocabulary row.
+The following row counts exclude warmup.
+
+| Request | Prompt rows | Rows reused |
+|---|---:|---:|
+| Initial document | 6,144 | 0 |
+| Fork after 4,200 matching tokens | 6,144 | 4,096 |
+| Exact repeat | 6,144 | 6,144 |
+| Longer fork | 6,350 | 4,096 |
+| Shorter prompt | 4,097 | 2,048 |
+| Unrelated prompt | 2,048 | 0 |
+
+Across the trace, the decoder evaluated 14,543 of 30,927 prompt rows.
+In paired runs the first fork fell from about 10 s to 4.5 s, and the
+exact repeat completed in about 70 ms. All six greedy continuations
+matched. All 24 vocabulary rows were byte-identical to cache-disabled
+GoAI. Against llama.cpp b13435 with the same GGUF and histories, all
+24 agreed on top-1 (minimum cosine 0.99758, maximum total variation
+0.02895). Cold prompt processing remains a separate benchmark.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestDeepSeekMetalPrefixForkScores$' -count=1 -v
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalPrefixFork$' -benchtime=2x -count=1
+```

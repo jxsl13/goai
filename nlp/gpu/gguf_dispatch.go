@@ -22,7 +22,8 @@ type metalGGUFDecoder struct {
 type MetalGGUFOption func(*metalGGUFConfig)
 
 type metalGGUFConfig struct {
-	selectCache func(metalGGUFDecoder) ggufDecoder
+	selectCache         func(metalGGUFDecoder) ggufDecoder
+	deepSeekPrefixCache bool
 }
 
 // WithFullMetalGGUFKV selects DeepSeek-V2's reconstructed float32 KV cache.
@@ -47,6 +48,14 @@ func WithFloatLatentMetalGGUFKV() MetalGGUFOption {
 	}
 }
 
+// WithDeepSeekPrefixCache reuses the direct DeepSeek-V2 decoder's KV prefix
+// in Generate and in StepNLast and StepNLastInto at position zero. It retains
+// the previous prompt's IDs and one host vocabulary row. Partial hits end on
+// matching cold prefill boundaries.
+func WithDeepSeekPrefixCache() MetalGGUFOption {
+	return func(c *metalGGUFConfig) { c.deepSeekPrefixCache = true }
+}
+
 // NewMetalFromGGUF selects a quantized Metal decoder by architecture.
 // It uses a binary16 latent cache for DeepSeek-V2 by default.
 // Keep raw open until Decoder.Release.
@@ -66,7 +75,14 @@ func NewMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts ...MetalGG
 			return nil, fmt.Errorf("nlp/gpu(metal): KV cache option is only supported for DeepSeek-V2")
 		}
 	}
-	return load(raw, contextLimit)
+	if cfg.deepSeekPrefixCache && ggufdispatch.Family(raw) != "deepseek2" {
+		return nil, fmt.Errorf("nlp/gpu(metal): prefix KV cache option requires a DeepSeek-V2 model")
+	}
+	d, err := load(raw, contextLimit)
+	if err == nil && cfg.deepSeekPrefixCache {
+		d.mlaPrefix = new(mlaPromptCache)
+	}
+	return d, err
 }
 
 var metalGGUFDecoders = func() map[string]metalGGUFDecoder {

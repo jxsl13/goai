@@ -432,6 +432,7 @@ type Decoder struct {
 	routedScale                                   float32 // DeepSeek-V2 routed-expert weight multiplier (routed_scaling_factor); 1 otherwise
 	mla                                           bool    // true ⇒ DeepSeek-V2 Multi-head Latent Attention (rectangular, low-rank latent KV, decoupled RoPE)
 	mlaCompact                                    bool    // cache one shared normalized latent and rotary key per token
+	mlaPrefix                                     *mlaPromptCache
 	mlaStreamPrefill                              bool    // backend supports tiled reconstruction of the compact F16 cache
 	mlaLongPrefill                                bool    // preserve the dense stem and first routed layer when widening long batched appends
 	mamba                                         bool    // true ⇒ Mamba selective-state-space blocks (no attention, no KV cache; linear-time recurrent decode)
@@ -781,7 +782,12 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 // 65,536 keys. The batched decoder uses [WithMetalFastCachedAttentionRows].
 // Set the mode before starting a sequence. Recompute the prefix at position
 // zero to replay a sequence entirely under a different mode.
-func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
+func (d *Decoder) SetFastCachedAttention(enabled bool) {
+	if enabled != d.fastCachedAttention {
+		d.mlaPrefix.truncate(0)
+		d.fastCachedAttention = enabled
+	}
+}
 
 // Initial prefill can pass kvF32 to consume its uncompressed K/V rows.
 func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, vC, o, sinks buffer, sq, sk, window int, storage kvStorage) error {
@@ -4391,6 +4397,7 @@ func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (e
 	if token < 0 || token >= d.v {
 		return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, token, d.v)
 	}
+	d.mlaPrefix.truncate(pos)
 	if d.eager != nil {
 		var out []float32
 		if logits && d.logits.b == nil {
@@ -4584,6 +4591,10 @@ func canReduceFinalProjections(projections []linear, rows, tile int) bool {
 // methods validate non-nil exact-length destinations before calling here. Full-k mode writes every row
 // for speculative/verify callers (Medusa, prompt-lookup).
 func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32) error {
+	if d.mlaPrefix != nil && lastOnly && pos == 0 {
+		_, err := d.prefillMLAPrefix(tokens, out)
+		return err
+	}
 	return d.runPrefill(tokens, pos, lastOnly, false, out)
 }
 
@@ -4659,6 +4670,7 @@ type prefillResult struct {
 }
 
 func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, result prefillResult) (err error) {
+	d.mlaPrefix.truncate(pos)
 	out, capture := result.logits, result.capture
 	k := len(tokens)
 	if result.embeddings != nil {
@@ -5215,6 +5227,7 @@ func (d *Decoder) Release() {
 	if d.qwen35 != nil {
 		d.qwen35.release()
 	}
+	d.mlaPrefix = nil
 	d.embedBatchHost = nil
 	for _, b := range d.all {
 		if b != nil {
