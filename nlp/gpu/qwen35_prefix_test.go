@@ -174,3 +174,70 @@ func TestQwen35PrefixRespectsColdChunkShapes(t *testing.T) {
 		t.Fatal("prefill logits differ from the cold chunk schedule")
 	}
 }
+
+func TestQwen35RetainsObservedFork(t *testing.T) {
+	d, cold := qwen35PrefixTestDecoder(t, 2), qwen35PrefixTestDecoder(t, 0)
+	base := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+	sibling := func(token int) []int {
+		prompt := slices.Clone(base)
+		prompt[10] = token
+		return prompt
+	}
+	b := sibling(21)
+	c := sibling(22)
+	extension := append(slices.Clone(c), 1, 2, 3, 4)
+	near := sibling(23)
+	near[18] = 28
+	nearAgain := slices.Clone(near)
+	nearAgain[18] = 29
+	nearThird := slices.Clone(nearAgain)
+	nearThird[18] = 30
+	ragged := append(slices.Clone(base), 1, 2, 3, 4, 5)
+	ragged[0] = 31
+	got, want := make([]float32, d.v), make([]float32, cold.v)
+	for _, tc := range []struct {
+		name      string
+		prompt    []int
+		hit       int
+		positions []int
+	}{
+		{"cold", base, 0, []int{16, 20}},
+		{"learn fork", b, 0, []int{8, 20}},
+		{"reuse fork", c, 8, []int{8, 20}},
+		{"repeat", c, 20, []int{8, 20}},
+		{"extend", extension, 20, []int{20, 24}},
+		{"learn again", sibling(23), 0, []int{8, 20}},
+		{"first deeper fork", near, 8, []int{8, 20}},
+		{"move fork", nearAgain, 8, []int{16, 20}},
+		{"reuse later fork", nearThird, 16, []int{16, 20}},
+		{"unrelated", ragged[:17], 0, []int{16, 17}},
+		{"extend partial chunk", ragged, 16, []int{24, 25}},
+	} {
+		hit, err := d.prefillQwen35(tc.prompt, got)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var positions []int
+		for _, cp := range d.qwen35.prefix.entries {
+			positions = append(positions, cp.Position())
+		}
+		if hit != tc.hit || !slices.Equal(positions, tc.positions) {
+			t.Fatalf("%s: reused %d, checkpoints %v; want %d, %v", tc.name, hit, positions, tc.hit, tc.positions)
+		}
+		if err := cold.StepNLastInto(tc.prompt, 0, want); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: prompt logits differ from cold prefill", tc.name)
+		}
+		if err := d.StepInto(3, len(tc.prompt), got); err != nil {
+			t.Fatal(err)
+		}
+		if err := cold.StepInto(3, len(tc.prompt), want); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: continuation logits differ from cold prefill", tc.name)
+		}
+	}
+}

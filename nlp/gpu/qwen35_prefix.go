@@ -163,10 +163,11 @@ func (d *Decoder) recordQwen35StateCopy(r recorder, data buffer, offset, slot, h
 }
 
 type qwen35PrefixCache struct {
-	capacity   int
-	tokens     []int
-	boundaries []int
-	entries    []*Qwen35Checkpoint // least recently used first
+	capacity     int
+	previousFork int // shared boundary observed on the previous prefill
+	tokens       []int
+	boundaries   []int
+	entries      []*Qwen35Checkpoint // least recently used first
 }
 
 func (p *qwen35PrefixCache) clear() {
@@ -174,9 +175,10 @@ func (p *qwen35PrefixCache) clear() {
 		c.Release()
 	}
 	p.tokens, p.boundaries, p.entries = nil, nil, nil
+	p.previousFork = 0
 }
 
-func (p *qwen35PrefixCache) match(prompt, boundaries []int) *Qwen35Checkpoint {
+func (p *qwen35PrefixCache) match(prompt, boundaries []int) (*Qwen35Checkpoint, int) {
 	shared := 0
 	for shared < min(len(prompt), len(p.tokens)) && prompt[shared] == p.tokens[shared] {
 		shared++
@@ -197,7 +199,12 @@ func (p *qwen35PrefixCache) match(prompt, boundaries []int) *Qwen35Checkpoint {
 			best = c
 		}
 	}
-	return best
+	// A genuine fork predicts a useful checkpoint for later sibling
+	// requests. Ordinary extensions keep the most recent checkpoints.
+	if p.capacity > 1 && shared < min(len(prompt), len(p.tokens)) {
+		return best, limit
+	}
+	return best, 0
 }
 
 func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err error) {
@@ -216,7 +223,14 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 		pos += s.prefillChunkRows(len(prompt) - pos)
 		boundaries = append(boundaries, pos)
 	}
-	if hit := p.match(prompt, boundaries); hit != nil {
+	hit, fork := p.match(prompt, boundaries)
+	branch := fork
+	// A deeper fork may belong to a single pair of sibling documents.
+	// Give their shared ancestor one more request before replacing it.
+	if hit != nil && hit.position == p.previousFork && fork > hit.position {
+		branch = hit.position
+	}
+	if hit != nil {
 		if err := d.RestoreQwen35(hit); err != nil {
 			return 0, err
 		}
@@ -248,12 +262,20 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 			return reused, err
 		}
 		pos = end
-		if len(boundaries)-i > p.capacity {
-			continue // these checkpoints would be evicted during this call
+		slots := p.capacity
+		if branch > 0 && end > branch {
+			slots-- // the earlier branch checkpoint still occupies a slot
+		}
+		if end != branch && len(boundaries)-i > slots {
+			continue
 		}
 		if len(p.entries) == p.capacity {
-			p.entries[0].Release()
-			p.entries = slices.Delete(p.entries, 0, 1)
+			oldest := 0
+			if p.entries[oldest].position == branch {
+				oldest++
+			}
+			p.entries[oldest].Release()
+			p.entries = slices.Delete(p.entries, oldest, oldest+1)
 		}
 		c, err := d.checkpointQwen35(last)
 		if err != nil {
@@ -263,5 +285,6 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 	}
 	p.tokens = append(p.tokens[:0], prompt...)
 	p.boundaries = boundaries
+	p.previousFork = fork
 	return reused, nil
 }
