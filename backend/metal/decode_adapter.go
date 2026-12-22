@@ -36,6 +36,9 @@ func (Backend) NewDecodeF16KVBuffer(n int) (gpudecode.Buffer, error) {
 	return b, nil
 }
 
+// SupportsF32Q8Prefill reports whether large Q8_0 prompt projections can use FP32 tiles.
+func (Backend) SupportsF32Q8Prefill() bool { return C.mtl_q8_prefill_f32_available() != 0 }
+
 // SupportsWideMLAPrefill reports support for the larger M2 Pro score tile.
 func (Backend) SupportsWideMLAPrefill() bool { return DeviceName() == "Apple M2 Pro" }
 

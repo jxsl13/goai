@@ -859,3 +859,123 @@ row distribution matter when pricing a packed layout.
 GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MoEShortFirstToken$' -benchtime=3x
 ```
+
+## Dense Q8 projections during MoE prefill
+
+A Qwen3.6-35B-A3B UD-Q4_K_M prompt executes dense Q8_0 projections in
+every layer. The checkpoint has Q4_K expert gate/up weights and mostly
+Q5_K expert down weights. Changing the expert kernels alone failed to
+explain a large numerical discrepancy. On the fourth vocabulary row of a
+112-token report, the parent and llama.cpp differed by 0.932 softmax total
+variation. Recompute the same history on CPU with the original GGUF scales
+and signed bytes, FP64 matrix products, and FP64 recurrent state.
+
+The CPU reference selected ID 4331. GoAI at `e479e2be8` selected
+13139 and differed from that reference by 0.99881 total variation.
+Keeping the dense Q8 products in FP32, with the original expert schedule,
+restored ID 4331 and reduced variation to 0.000132. Replaying a second
+expert schedule with the same FP32 projections also selected 4331. This
+factorial comparison distinguishes the precision of the activations
+entering the experts from the arithmetic used within the experts.
+
+On M2 Pro the fused kernel decodes a tile of 32 input channels by 64
+output channels into 8 KiB of threadgroup memory. Up to 32 token rows
+reuse each weight tile. It uses the existing quantized projection matrix
+fragments with contiguous token rows, FP32 inputs, FP32 accumulation and
+FP32 output. Eligible products have 65–2,048 rows, at least 512 input
+and output channels and at least 1,048,576 weights. Input width is a
+multiple of 32 and output width a multiple of 64. A partial final row
+tile writes only live rows.
+
+Replay the trained Qwen weights with deterministic FP32 inputs. For each
+shape, collect four synchronized calls after two warmups in each of four
+blocks, parent, trial, trial, parent. The numbers below average the two
+within-block medians per arm. Times are milliseconds for the 2,048-input,
+8,192-output Q8_0 projection without retained weight expansions.
+
+| Physical rows | Parent | Fused FP32 |
+| ---: | ---: | ---: |
+| 65 | 3.545 | 1.319 |
+| 95 | 3.651 | 1.676 |
+| 127 | 3.025 | 1.594 |
+| 511 | 5.177 | 3.744 |
+| 1,024 | 8.418 | 7.178 |
+| 2,048 | 16.158 | 14.186 |
+
+The screen covered five actual matrix shapes. Divide absolute dot-product
+error by the larger of one and the absolute FP64 result. Across the
+screen the largest sampled error was 0.00105 on the parent and
+0.00000344 on fused FP32. An independent one-hot test checks every output,
+the end-of-buffer guard and the dispatch boundaries. It includes finite
+activations above the FP16 maximum and below the smallest FP16 subnormal.
+
+The indexed-expert experiments also held the dot product fixed while
+varying output channels per SIMD group, gate/up placement and threadgroup
+size. The best of 24 layouts on a 127-row trained-routing fixture took
+8.51 ms versus 8.77 ms. Eighteen traversal orders and a separate sweep
+of pipeline thread limits produced no comparable gain. The production
+Q8 change applies to the dense projection. [Apple Metal compute guidance](https://developer.apple.com/videos/play/tech-talks/10580/)
+
+The following serving comparison used the same original Qwen GGUF, one
+slot, 8,192 context, 512-token batch and microbatch limits, eight greedy
+outputs and zero prompt-cache hits. Each fresh process warmed on 96 tokens.
+Run llama.cpp, parent, candidate, then reverse the order. Times are median
+seconds to first streamed text with the two-process range.
+
+| Prompt tokens | Parent | FP32 Q8 | llama.cpp b13435 F16 |
+| ---: | ---: | ---: | ---: |
+| 64 | 0.278 (0.264–0.292) | 0.273 (0.273–0.274) | 0.265 (0.265–0.266) |
+| 96 | 0.421 (0.421–0.421) | 0.361 (0.361–0.361) | 0.307 (0.307–0.307) |
+| 112 | 0.468 (0.467–0.468) | 0.420 (0.420–0.420) | 0.344 (0.343–0.344) |
+| 128 | 0.515 (0.513–0.518) | 0.471 (0.471–0.471) | 0.360 (0.360–0.361) |
+| 512 | 0.878 (0.876–0.880) | 0.815 (0.815–0.816) | 0.866 (0.865–0.868) |
+| 2,048 | 3.365 (3.354–3.376) | 3.150 (3.149–3.152) | 3.294 (3.291–3.296) |
+| 6,144 | 10.706 (10.689–10.723) | 10.117 (10.116–10.118) | 10.335 (10.334–10.336) |
+
+At 2,048-row limits the 6,144-token medians were 10.040 s, 9.459 s and
+9.357 s respectively. All three engines returned identical eight-token
+text at every measured Qwen length under both batch limits. On
+TinyLlama-1.1B Q8_0 the 96-token median fell from 0.098 s to 0.060 s,
+and 512 tokens fell from 0.270 s to 0.234 s. The corresponding llama.cpp
+medians were 0.046 s and 0.208 s. DeepSeek-V2-Lite Q4_K_M has only one
+dense Q8 block weight. Its 6,144-token control showed little change.
+
+Score five full vocabulary rows per history using cosine ≥ 0.995 and
+softmax total variation ≤ 0.10. On 21 short histories an independent CPU
+FP64 forward matched 97/105 parent distributions and 104/105 FP32 Q8
+distributions. Greedy agreement rose from 104/105 to 105/105. The
+112-token report changed from “ pairs” to “ board”. The parent assigned
+“ board” 0.0025% probability, FP32 Q8 assigned 99.818%, and CPU FP64
+assigned 99.826%. This panel includes known failure cases and disjoint
+source windows.
+
+On four longer report and essay inputs (512 and 2,048 tokens), distribution
+agreement with CPU FP64 rose from 11/20 to 15/20 and greedy agreement from
+18/20 to 20/20. The separate Hugging Face FP32 reference matched 15/20
+candidate distributions and 19/20 choices. The two CPU references
+themselves differ on the 2,048-token report. Its worst variation against
+FP64 fell from 0.99964 to 0.38618.
+
+Replaying 24 recurrent prefix extensions and their exact repeats kept
+all 240 parent greedy choices. For the extensions, the parent and candidate
+matched 99/120 and 97/120 distributions against llama.cpp, with the same
+119/120 greedy choices. On four selected extensions scored on CPU FP64,
+the parent passed 16/20 distribution checks and FP32 Q8 passed 18/20.
+After 6,144 cached tokens a 128-token suffix retained the same top choice,
+but first-row variation against FP64 rose from 0.17263 to 0.26164.
+
+TinyLlama Q8_0 and DeepSeek Q4_K_M each matched all 75 independent
+distribution and greedy checks across their fresh-prompt sweeps. The
+eleven-checkpoint architecture replay reproduced all 785 previous
+positions. Disk KV pages use a new namespace on supported devices for
+models with Q8 block matrices. TinyLlama restored 512 new-format tokens
+into a 641-token request and reproduced its fresh logits byte for byte.
+
+Reproduce the operator checks and resident projection benchmark on M2 Pro.
+
+```sh
+go test ./backend/metal -run '^TestQ8PrefillF32$' -count=1
+go test ./backend/metal -run '^$' -bench '^BenchmarkMetalQ8Prefill$' -benchtime=8x -count=4
+GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MoEShortFirstToken$/rows(65|66|96|128|512)$' -benchtime=2x
+```

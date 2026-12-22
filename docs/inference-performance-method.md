@@ -543,6 +543,17 @@ Compare complete output and response time in both cases.
     [llama.cpp benchmark output](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/llama-bench/README.md#json).
     [Complete-tile sampling on M2 Pro](perf-notes-mla.md#sampling-the-final-row-of-a-complete-mla-tile)
 
+15. When two quantized runtimes disagree strongly on a token, freeze its
+    complete input history and score both against a CPU implementation
+    that independently decodes the same GGUF weights. Cross the precision
+    of the dense projections with the scheduling of the routed experts
+    before attributing the difference. Compare a materialized FP32 weight
+    matrix with an on-chip FP32 tile to price storage and execution at
+    the same precision. Check sampled FP64 dots, one-hot inputs and
+    full-vocabulary continuation rows. Record the cached-weight and
+    uncached-weight timings separately.
+    [Dense Q8 projection measurements](perf-notes-grouped-experts.md#dense-q8-projections-during-moe-prefill)
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

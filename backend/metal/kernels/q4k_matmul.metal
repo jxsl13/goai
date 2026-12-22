@@ -113,13 +113,12 @@ inline uint2 expert_lane(ushort lane) {
 // fits in those rows, split its 64 channels across the four groups.
 // Larger tiles split rows instead, skipping unused groups after staging.
 template<ushort tokenRows>
-inline void project_expert_tile(device const float *x, device const uchar *w,
-                                device float *out, constant int *p,
+inline void project_quant_tile(device const float *x, device const uchar *w,
+                                device float *out, int k, int n, int pass,
                                 device const int *tokens, device const float *bias, ExpertTile tile,
                                 uint group, ushort tid, ushort sg, ushort lane,
                                 threadgroup float *weights) {
     constexpr ushort weightFragments = tokenRows == 8 ? 2 : 8;
-    int k = p[0], n = p[1], pass = p[2];
     int row0 = tile.first, valid = tile.count;
     int col0 = group*64;
     int wr = tid/2, wk = (tid%2)*16;
@@ -272,10 +271,22 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
     threadgroup float weights[4*8*64];
     ExpertTile tile = tiles[group.y];
     if (tile.count <= 8) {
-        project_expert_tile<8>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,lane,weights);
+        project_quant_tile<8>(x,w,out,p[0],p[1],p[2],tokens,bias,tile,group.x,tid,sg,lane,weights);
     } else {
-        project_expert_tile<32>(x,w,out,p,tokens,bias,tile,group.x,tid,sg,lane,weights);
+        project_quant_tile<32>(x,w,out,p[0],p[1],p[2],tokens,bias,tile,group.x,tid,sg,lane,weights);
     }
+}
+
+// A dense product has one bank and contiguous token rows. Reuse the
+// projection tile's FP32 dequantization, accumulation and tail stores.
+kernel void q8_prefill_f32(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
+                           device float *out [[buffer(2)]], constant int *shape [[buffer(3)]],
+                           uint2 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                           ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float weights[32*64];
+    int first = int(group.y)*32;
+    ExpertTile tile = {0, first, min(32, shape[2]-first)};
+    project_quant_tile<32>(x,w,out,shape[0],shape[1],0,nullptr,nullptr,tile,group.x,tid,sg,lane,weights);
 }
 
 inline void stage_dense_weight(device const uchar *block, device half *dest, ushort sub, ushort wk) {
