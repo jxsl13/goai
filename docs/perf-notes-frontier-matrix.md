@@ -145,3 +145,86 @@ variation against stock and one changed top token. That replay included
 readers drained in sequence. Keep the existing chunk order for this
 workload. The paused-reader change above preserves the ordinary standalone
 schedule when the other slot cannot decode.
+
+## Resolve the prefill limit before comparing MoE kernels
+
+On `55c76bc91`, the same Qwen3.6-35B-A3B UD-Q4_K_M binary reported
+20.96 GiB of available host memory in one process and 24.15 GiB in
+another. The recommended Metal working set was 24.96 GiB in both.
+An earlier launch with the default 1 GiB margin could not fit the full
+8,192-token slot. The two measured launches used an explicit zero-MiB
+margin and the same context. GoAI fitted 32 and 512 prefill rows,
+respectively. Startup logs now explain a reduction from the requested
+standalone width. The benchmark records the effective limits separately
+from the arguments. [Apple's GPU working-set estimate](https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize)
+
+With a 2,048-token prompt, these two GoAI runs delivered first text in
+9.484 and 3.237 s. The adjacent llama.cpp controls took 3.335 and
+3.318 s. Averaging the paired prefill ratios would report 0.688×.
+The actual comparisons were 0.352× at 32 GoAI rows and 1.025× at
+512. For this checkpoint and one F16 slot, `MinimumMetalBudget`
+returned 20.95568 GiB at 32 rows and 21.05159 GiB at 512, about
+98 MiB apart.
+
+### Repeat the owner's fixed histories at 512 rows
+
+On the 19-core M2 Pro, replay the 64-, 512-, 2,048- and 6,144-token
+library-report inputs with the essay suffix from issue #2320. Keep one
+slot, context 8,192, F16 KV, cold prompt caches, speculation off and 16
+greedy output tokens. GoAI calibration is off. Set both batch limits
+to 512 and check both servers' startup records. GoAI Qwen retains the
+zero-MiB fit margin used above. For each model run GoAI, llama.cpp
+b13435, llama.cpp, GoAI in fresh processes, warming each on 96 tokens
+first. Rates are input tokens divided by time to first nonempty text.
+The ranges span the two runs, and the ratio averages the adjacent pairs.
+
+| Model | Input | GoAI tokens/s, median (range) | llama.cpp tokens/s, median (range) | Ratio | Matching texts across pairs |
+|---|---:|---:|---:|---:|---:|
+| Qwen3.6-35B-A3B | 64 | 122.0 (120.1–123.9) | 241.3 (240.5–242.0) | 0.506× | 0/2 |
+| Qwen3.6-35B-A3B | 512 | 621.5 (614.1–629.0) | 587.6 (587.4–587.9) | 1.058× | 2/2 |
+| Qwen3.6-35B-A3B | 2,048 | 638.0 (637.8–638.2) | 615.9 (615.6–616.3) | 1.036× | 2/2 |
+| Qwen3.6-35B-A3B | 6,144 | 595.3 (594.7–595.9) | 586.0 (585.8–586.1) | 1.016× | 2/2 |
+| DeepSeek-V2-Lite | 64 | 331.5 (329.9–333.1) | 369.5 (369.2–369.9) | 0.897× | 2/2 |
+| DeepSeek-V2-Lite | 512 | 788.7 (788.4–788.9) | 838.5 (838.1–838.8) | 0.941× | 0/2 |
+| DeepSeek-V2-Lite | 2,048 | 731.2 (731.0–731.4) | 796.7 (795.7–797.8) | 0.918× | 2/2 |
+| DeepSeek-V2-Lite | 6,144 | 565.7 (565.7–565.8) | 690.7 (690.6–690.7) | 0.819× | 2/2 |
+
+On a separate 64-token repeat screen, Qwen's first text after the
+96-token warm-up took 0.272–0.274 s and the next identical uncached
+request took 0.263–0.264 s. The slower first 64-token measurement in the
+table did not repeat in that screen. At 6,144 tokens DeepSeek still
+trailed the peer at a matched width. Earlier causal replay localized
+most of that gap to attention. [Fresh DeepSeek attribution](perf-notes-mla.md#attributing-the-fresh-prefill-gap)
+
+On the same four DeepSeek prompt histories, teacher-force four more
+input IDs and compare all 20 full-vocabulary rows against b13435 with
+512-row F16 batches. All 20 passed the distribution gate, with minimum
+cosine 0.99572 and maximum TV 0.07971. Nineteen greedy IDs agreed.
+The mapped-embedding lifetime change reproduced all 20 Go rows exactly.
+
+### Cross the width and kernel changes
+
+At an explicit width of 64, GoAI took 8.028 s to reach first text on the
+2,048-token Qwen request. Its existing 96- and 112-row paths took
+5.865 and 5.516 s in single-process screens. Teacher-force four more IDs
+on nine distinct report and transcript histories, and compare all five
+vocabulary rows per case. Against the 64-row schedule, width 112 matched
+44/45 greedy IDs and passed 37/45 distributions at cosine ≥0.995 and
+softmax TV ≤0.10. Maximum TV was 0.623. Against independent llama.cpp
+F16, both widths matched 43/45 greedy IDs. Distribution passes moved
+from 36/45 to 35/45.
+
+Then hold 64 rows fixed and enable the existing grouped expert and FP32
+Q8 products independently below their current threshold. First-text times
+were 7.336 s for grouped experts, 7.706 s for Q8 and 7.020 s for both.
+The combination changed two of 45 parent greedy IDs, with maximum TV
+0.680. At 32 rows, grouping experts alone slowed the same request from
+9.451 to 11.280 s. These results rule out enabling those trials across
+the small-row range. They also show why matching final text alone is
+insufficient when selecting a different prefill width.
+
+A separate control ran `debug.FreeOSMemory` between two startup host
+samples. The runtime's `HeapReleased` counter increased by over
+100 MiB in each process. Both host-availability samples
+changed by less than 1 MiB and the fitted width stayed at 64. Use the
+actual host and device budget to check whether a collection changes fit.

@@ -11,6 +11,7 @@ import statistics
 import subprocess
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from serve_compare import events, host_info, interrupt, launch, write_atomic
@@ -106,18 +107,40 @@ def probe(url, rows, output, timeout, *, send_completion=completion, sample_gpu=
                 **{key: statistics.median(s[key] for s in samples) for key in ("prefill", "decode")})
 
 
-def command(binary, model, peer):
+def command(binary, model, peer, prefill_rows=None):
     cmd = [str(binary), "-m", str(model), "--host", "{host}", "--port", "{port}",
            "--alias", "matrix", "-np", "{concurrency}", "-c", "{context_total}",
            "--kv-unified", "--kv-unified-per-slot", "{context}", "--no-cache-prompt",
            "--spec-type", "none"]
+    if prefill_rows is not None:
+        cmd.extend(["-b", str(prefill_rows), "-ub", str(prefill_rows)])
     return cmd + (["-ngl", "999", "-fa", "on"] if peer else ["--calibrate", "off"])
+
+
+def prefill_limits(name, url, log, timeout):
+    if name == "goai":
+        try:
+            with urlopen(url.removesuffix("/v1") + "/props", timeout=timeout) as response:
+                plan = json.load(response).get("goai_plan") or {}
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise
+            plan = {}
+        return {"batch": plan.get("token_budget"), "prefill": plan.get("prefill_chunk")}
+
+    # Old logs can omit these lines. An argument alone cannot confirm the fitted limit.
+    text = log.read_text(errors="replace")
+    limits = {}
+    for key, field in (("batch", "n_batch"), ("prefill", "n_ubatch")):
+        values = set(re.findall(rf"\bllama_context:\s+{field}\s*=\s*(\d+)\b", text))
+        limits[key] = int(values.pop()) if len(values) == 1 else None
+    return limits
 
 
 def measure(args, report, model, index):
     with model.open("rb") as f:
         sha = hashlib.file_digest(f, "sha256").hexdigest()
-    context = ((max(max(args.lengths) + args.output, 72) + 511) // 512) * 512
+    context = ((max(max(args.lengths) + args.output, 72, args.prefill_rows or 0) + 511) // 512) * 512
     # Use the pinned reference tokenizer outside all measured server lifetimes.
     tokenizer = dict(command=command(args.llama, model, True))
     quiet_gpu(args.timeout)
@@ -135,12 +158,18 @@ def measure(args, report, model, index):
 def paired(args, report, model, entry, width, context, warmup, index):
     for arm, name in enumerate(ORDER):
         engine = dict(command=command(args.llama if name == "llama.cpp" else args.goai,
-                                      model, name == "llama.cpp"))
+                                      model, name == "llama.cpp", args.prefill_rows))
+        if name == "llama.cpp":
+            engine["command"].extend(["-lv", "4"])  # Include the effective context limits in the startup log.
         log = args.dir / f"{index}-{width}-{arm}.log"
         quiet_gpu(args.timeout)
         with launch(engine, width, context, log, args.timeout) as (url, rss, argv):
-            run = dict(engine=name, argv=argv, probes=[])
+            limits = prefill_limits(name, url, log, args.timeout)
+            run = dict(engine=name, argv=argv, limits=limits, probes=[])
             entry["runs"].append(run)
+            if args.prefill_rows is not None and limits != {"batch": args.prefill_rows, "prefill": args.prefill_rows}:
+                write_atomic(args.dir / "results.json", json.dumps(report) + "\n")
+                raise ValueError(f"{name} requested {args.prefill_rows} rows, observed {limits} in {log}")
             completion(url, warmup, 8, args.timeout)
             for case in entry["cases"]:
                 result = probe(url, case["prompts"], args.output, args.timeout)
@@ -168,22 +197,31 @@ def table(report):
     goai, llama = (version.splitlines()[0] for version in report["versions"])
     lines = [f"GoAI / llama.cpp on {report['host']['cpu']} with {report['output']} output tokens.",
              "", f"- GoAI `{goai}`", f"- llama.cpp `{llama}`", "",
-             "| Model | Input | Streams | Prefill | Decode | Aggregate | GoAI repeat | Peer repeat | Cross-engine |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+             "| Model | Input | Streams | Prefill | Decode | Aggregate | GoAI prefill rows | Peer prefill rows | GoAI repeat | Peer repeat | Cross-engine |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for entry in report["models"]:
         if tuple(r["engine"] for r in entry["runs"]) != ORDER:
             raise ValueError("incomplete engine order")
         if any(len(r["probes"]) != len(entry["cases"]) for r in entry["runs"]):
             raise ValueError("incomplete paired probes")
+        limits = [run.get("limits") or {} for run in entry["runs"]]
+        observed = all(type(limit.get(key)) is int and limit[key] > 0
+                       for limit in limits for key in ("batch", "prefill"))
+        comparable = observed and limits[0] == limits[3] and limits[1] == limits[2]
         for i, case in enumerate(entry["cases"]):
             cells = [entry["model"], str(case["length"]), str(case["streams"])]
             probes = [run["probes"][i] for run in entry["runs"]]
             for key in ("prefill", "decode", "aggregate"):
                 a, b, c, d = [probe[key] for probe in probes]
-                cells.append(f"{statistics.mean((a / b, d / c)):.3f}×")
+                if comparable:
+                    cells.append(f"{statistics.mean((a / b, d / c)):.3f}×")
+                else:
+                    cells.append(f"{a / b:.3f}× / {d / c:.3f}×")
+            for pair in ((0, 3), (1, 2)):
+                cells.append(" / ".join(str(limits[j].get("prefill") or "?") for j in pair))
             cells.extend(matches(probes, case["streams"]))
             lines.append("| " + " | ".join(cells) + " |")
-    lines.extend(["", "Aggregate includes queueing and prefill. Each rate averages the two paired ratios.",
+    lines.extend(["", "Aggregate includes queueing and prefill. Unknown limits or limits that changed within an engine show both adjacent ratios in run order. Otherwise the table averages those ratios.",
                   "The last three columns count exact output text matches for identical prompt IDs."])
     return "\n".join(lines) + "\n"
 
@@ -196,19 +234,22 @@ def main():
     parser.add_argument("--dir", type=Path, required=True, help="new directory for logs and reports")
     parser.add_argument("--lengths", nargs="+", type=int, default=[600, 6400])
     parser.add_argument("--streams", nargs="+", type=int, default=[1, 4])
+    parser.add_argument("--prefill-rows", type=int, help="pin and verify both servers' batch and microbatch limits")
     parser.add_argument("--output", type=int, default=128)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("models", nargs="+", type=Path)
     args = parser.parse_args()
     if min(args.streams + args.lengths + [args.timeout]) < 1 or args.output < 2:
         parser.error("positive dimensions and at least two generated tokens required")
+    if args.prefill_rows is not None and args.prefill_rows < max(args.streams):
+        parser.error("--prefill-rows must allow at least one row per stream")
     args.goai, args.llama = args.goai.resolve(strict=True), args.llama.resolve(strict=True)
     versions = [subprocess.check_output([p, "--version"], stderr=subprocess.STDOUT, text=True).strip()
                 for p in (args.goai, args.llama)]
     if not re.fullmatch(r"b\d+", args.build) or not re.search(
             rf"\bbuild {args.build[1:]}\b", versions[1]):
         parser.error(f"unexpected llama.cpp version {versions[1]}")
-    report = dict(host=host_info(), versions=versions, output=args.output, models=[])
+    report = dict(host=host_info(), versions=versions, output=args.output, requested_prefill_rows=args.prefill_rows, models=[])
     args.dir.mkdir()
     for i, model in enumerate(args.models):
         measure(args, report, model.resolve(strict=True), i)
