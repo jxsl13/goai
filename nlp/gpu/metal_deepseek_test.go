@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -522,6 +523,58 @@ func BenchmarkDeepSeekMetalPausedStream(b *testing.B) {
 		b.Run(fmt.Sprint(rows), func(b *testing.B) {
 			for b.Loop() {
 				firstToken(b, rows)
+			}
+		})
+	}
+}
+
+// BenchmarkDeepSeekMetalF16Request times the same fresh prompt and fixed
+// continuation in each KV layout. All milestones include prefill.
+func BenchmarkDeepSeekMetalF16Request(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	prompt, continuation := prompts[6144], prompts[512][:384]
+	for _, tc := range []struct {
+		name    string
+		options []MetalGGUFOption
+	}{
+		{name: "compact"},
+		{name: "reconstructed", options: []MetalGGUFOption{WithFullF16MetalGGUFKV()}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			d, err := NewMetalFromGGUF(raw, 8192, tc.options...)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			out := make([]float32, d.v)
+			if err := d.StepNLastInto(prompt[:96], 0, out); err != nil {
+				b.Fatal(err)
+			}
+			var elapsed [4]time.Duration
+			for b.Loop() {
+				start := time.Now()
+				for pos := 0; pos < len(prompt); pos += 512 {
+					if err := d.StepNLastInto(prompt[pos:pos+512], pos, out); err != nil {
+						b.Fatal(err)
+					}
+				}
+				elapsed[0] += time.Since(start)
+				for i, token := range continuation {
+					if err := d.StepInto(token, len(prompt)+i, out); err != nil {
+						b.Fatal(err)
+					}
+					if (i+1)%128 == 0 {
+						elapsed[(i+1)/128] += time.Since(start)
+					}
+				}
+			}
+			for i, label := range []string{"s/prefill", "s/128steps", "s/256steps", "s/384steps"} {
+				b.ReportMetric(elapsed[i].Seconds()/float64(b.N), label)
+			}
+			for _, value := range out {
+				if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+					b.Fatal("nonfinite continuation logits")
+				}
 			}
 		})
 	}

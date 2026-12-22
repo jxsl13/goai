@@ -2975,3 +2975,151 @@ export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./nlp/gpu -run '^$' \
   -bench '^BenchmarkDeepSeekMetalShortCachedAppend$/^prefix8192$/^append(10|16|18)$' -benchtime=3x
 ```
+
+## Attributing the fresh prefill gap
+
+On a 19-core M2 Pro, the 6,144-token report reached first text in
+10.89 s on GoAI and 9.13 s on llama.cpp b13435. Both used the same
+DeepSeek-V2-Lite-Chat Q4_K_M file, an 8,192-token context, one slot,
+512-token batch and microbatch limits, zero cache hits and eight greedy
+outputs. GoAI used its default exact compact F16 attention. llama.cpp
+used reconstructed F16 KV and Flash Attention. Warm each process with
+96 tokens, then measure 64, 512, 2,048 and 6,144 report tokens.
+
+For a kernel screen, cross the automatic and native score product with
+ten value choices. The first uses the existing dispatch. The other nine
+use 2, 4 or 8 fragments along each axis of a SIMD group's value output.
+Each fragment is 8 by 8. The aligned kernels accumulate in FP32, retain
+the original key order and omit bounds checks only on complete tiles.
+Time the whole attention call through GPU completion in forward and
+reverse arm order. Compare all real outputs and the trailing guard.
+The six geometries produced identical output bits for all 20 choices.
+
+The ordinary 512-query, 6,144-key call took 23.47 ms and beat every
+alternative. At 512 keys the best variant took 1.48 ms against 2.02 ms
+on the parent. A traced 512-token HTTP request dispatched that variant
+in all 26 eligible layers. Two fresh processes per arm gave median
+time to first text of 648.3 ms on the parent and 647.3 ms with the
+variant. At 6,144 tokens they took 10.888 and 10.887 s. These results
+did not justify a runtime dispatch change.
+
+For attribution, record the output of the two compact attention products
+and the intervening softmax as one tensor, after the KV write and before
+the output projection. Separately record the result of routed expert
+execution after it has added to the residual. Keep the shared expert,
+router projection and subsequent layers in their original positions.
+During replay, match the layer call order, row and key counts, buffer
+length and expert destination offset. Copy the saved result into its
+original destination, clear the sequence between requests, and keep
+prompt-cache hits at zero. Time the four combinations in both orders
+after capture. Recording the output and recomputing it with the saved
+buffers resident are separate controls.
+
+For the independent control, build the b13435 Metal backend and copy
+the output of its actual `FLASH_ATTN_EXT` node before any downstream
+operation reads it. Key each private buffer by node, layer, query width,
+key count and output size. Check its size and contiguous layout before
+restoring it. The reference keeps its usual per-head projections, KV
+writes and cache format. GoAI holds the sampling token back and bypasses
+the final layer's attention during cache-only prefill. The 6,144-token
+requests exercised 312 GoAI attention calls and 324 reference calls.
+[llama.cpp Metal attention implementation](https://github.com/ggml-org/llama.cpp/blob/b13435/ggml/src/ggml-metal/ggml-metal-ops.cpp#L3721)
+
+| Fresh tokens | GoAI normal | Reference normal | GoAI with attention replayed | Reference with attention replayed |
+|---:|---:|---:|---:|---:|
+| 512 | 0.643 s | 0.613 s | 0.608 s | 0.595 s |
+| 2,048 | 2.825 s | 2.600 s | 2.397 s | 2.364 s |
+| 6,144 | 10.907 s | 9.110 s | 7.141 s | 7.080 s |
+
+At 6,144 tokens, replacing attention outputs in both engines reduced
+the request gap from 1.797 s to 0.061 s. The net time removed was
+3.767 s in GoAI and 2.030 s in the reference. Replaying only the GoAI
+expert output reduced its normal 10.907 s to 6.638 s. Replaying both
+left 2.891 s. Expert work takes substantial time in GoAI, but the
+cross-engine difference almost disappears while both engines still
+compute their experts. Holding the inputs and downstream calculations
+fixed matters for this conclusion.
+
+A separate depth sweep on the same report took 10.900 s normally,
+10.488 s when replaying only calls through 2,048 keys, and 7.558 s
+when replaying only later calls. The opportunity is concentrated in
+the later prompt chunks. Check the prompt-end vocabulary and four
+teacher-forced continuations at all three prompt lengths. Every
+replay reproduced the corresponding engine's full vectors bit for bit.
+
+For a target, hold the measured non-attention time at 7.141 s and allow
+9.110 s for the request. That leaves 1.969 s for work that currently
+adds 3.767 s, requiring about **1.91×** on that part alone. The fixed
+token history makes the saved tensors usable only for attribution.
+All replay timings include a GPU copy and its synchronization. The
+diagnostic uses several GiB to retain tensors for a 6,144-token run.
+
+The two compact products have 576 score features and 512 value features.
+For 6,143 cache-only prompt rows, 26 layers and 16 heads, counting a
+multiply-add as two operations gives 17.08 trillion useful causal
+operations. This excludes masked cells, tail padding and softmax.
+Doing the same work in 1.969 s would require 8.67 TFLOP/s before those
+costs. On this GPU, resident MPS matrix products using F32 queries and
+F16 cache operands reached 5.50 TFLOP/s for an 8,192 × 576 by
+576 × 6,144 score product and 5.44 TFLOP/s for the corresponding
+8,192 × 6,144 by 6,144 × 512 value product. These are medians of ten
+GPU timestamps per shape, with the shape order reversed halfway
+through. Check integer-valued input products against a scalar reference
+at sampled output elements. These measured rates favor investigating
+ways to reduce the work per key. A hardware peak would require separate
+evidence. [Roofline performance model](https://escholarship.org/uc/item/5tz795vq)
+
+Repeating the 6,144-token comparison with a second history (4,100
+alternate-source tokens repeated to fill the prompt) gave a 1.789 s
+normal gap and a 0.050 s gap with attention replayed. Each engine
+produced the same eight greedy tokens in all conditions on that history.
+
+### Choosing between existing F16 layouts
+
+For direct library calls, compare the default compact cache with
+`gpu.NewMetalFromGGUF(raw, 8192, gpu.WithFullF16MetalGGUFKV())`.
+Both constructors already exist on the measured revision. Use the same
+6,144 report tokens in 512-row `StepNLastInto` calls through the final
+logits. In a separate pair of reversed-order runs, with shorter prompts
+exercised first, compact prefill took 11.056–11.066 s and reconstructed
+prefill 9.038–9.115 s. Allocated Metal memory after the continuations
+was 11.68 and 13.44 GiB respectively. The alternate-source prompt took
+11.039–11.044 s and 9.032 s. Across four histories, both layouts passed
+18 of 20 independent distribution comparisons and matched all 20
+reference greedy IDs. Each had one total-variation miss on each
+6,144-token history. These direct API calls and the server use
+different sampling schedules.
+
+To price the slower decode, start fresh processes in reconstructed,
+compact, compact, reconstructed order. Warm each with 96 tokens, time
+the 6,144-token report, then feed 384 fixed continuation IDs. Time each
+synchronous model call. The table gives the range across the two
+processes per layout, including prefill in every row.
+
+| Teacher-forced steps after prefill | Compact F16 | Reconstructed F16 |
+|---:|---:|---:|
+| 0 | 11.057–11.061 s | 9.043–9.713 s |
+| 128 | 13.244–13.252 s | 12.252–12.927 s |
+| 256 | 15.419–15.434 s | 15.497–16.167 s |
+| 384 | 17.611–17.620 s | 18.771–19.406 s |
+
+The first point at which compact completed sooner ranged from 167 to
+249 additional steps across the four pairings. Most of the spread came
+from the first reconstructed prefill. Both layouts passed the independent
+distribution and greedy checks at the prompt end and every 32 steps,
+13 positions per layout. For this checkpoint a short expected response
+and sufficient device memory favor reconstructed F16 at this prompt
+length. A longer response can recover the compact layout's prefill cost.
+
+The benchmark below runs the direct API on the same report. It uses
+384 fixed tokens from the in-repository report fixture for its
+continuation. Each timing milestone includes the same prefill. Use
+separate processes and reverse layout order when collecting a comparison.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+for layout in compact reconstructed reconstructed compact; do
+  go test ./nlp/gpu -run '^$' \
+    -bench "^BenchmarkDeepSeekMetalF16Request$/^${layout}$" -benchtime=1x -count=1
+done
+```
