@@ -154,12 +154,12 @@ func TestQwen35GenerateReusesCachedPrefix(t *testing.T) {
 func TestQwen35PrefixRespectsColdChunkShapes(t *testing.T) {
 	d, cold := qwen35PrefixTestDecoder(t, 3), qwen35PrefixTestDecoder(t, 0)
 	prompt := []int{3, 17, 42, 5, 63, 0, 29, 11}
-	if _, err := d.prefillQwen35(prompt[:6], nil, nil); err != nil {
+	if _, err := d.prefillQwen35(prompt[:6], nil, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	// The cold schedule for six tokens is 3+3, while for eight it is 4+4.
 	got := make([]float32, d.Vocab())
-	reused, err := d.prefillQwen35(prompt, got, nil)
+	reused, err := d.prefillQwen35(prompt, got, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestQwen35RetainsObservedFork(t *testing.T) {
 		{"unrelated", ragged[:17], 0, []int{16, 17}},
 		{"extend partial chunk", ragged, 16, []int{24, 25}},
 	} {
-		hit, err := d.prefillQwen35(tc.prompt, got, nil)
+		hit, err := d.prefillQwen35(tc.prompt, got, nil, false)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -273,7 +273,7 @@ func TestQwen35GrowingPrefix(t *testing.T) {
 			got, want := make([]float32, d.v), make([]float32, cold.v)
 			for _, step := range tc.steps {
 				prompt := tokens[:step.length]
-				hit, err := d.prefillQwen35(prompt, got, nil)
+				hit, err := d.prefillQwen35(prompt, got, nil, false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -363,4 +363,73 @@ func TestQwen35FinalScoresReusePrefix(t *testing.T) {
 		t.Fatal("attention mode change preserved old scores")
 	}
 	read(prompt, 0)
+}
+
+func TestQwen35SpeculativeDraftPrefix(t *testing.T) {
+	d, cold := qwen35PrefixTestDecoder(t, 2), qwen35PrefixTestDecoder(t, 0)
+	// The final one-token append uses different paths for scores and state.
+	prompt := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
+	compareNext := func(pos int) {
+		t.Helper()
+		got, err := d.Step(17, pos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := cold.Step(17, pos)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("draft continuation differs: %v", err)
+		}
+	}
+	cache := func() {
+		t.Helper()
+		if err := prefillSpeculativeCache(d, prompt); err != nil {
+			t.Fatal(err)
+		}
+		if err := prefillSpeculativeCache(cold, prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache()
+	p := d.qwen35.prefix
+	if len(p.entries) != 2 {
+		t.Fatalf("draft retained %d checkpoints", len(p.entries))
+	}
+	tip := p.entries[1]
+	if tip.hasLogits || tip.Position() != len(prompt) {
+		t.Fatal("draft tip must hold state without scores")
+	}
+	compareNext(len(prompt))
+	cache()
+	if p.entries[len(p.entries)-1] != tip {
+		t.Fatal("exact draft repeat recomputed the tip")
+	}
+	compareNext(len(prompt))
+	got, err := d.StepNLast(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := cold.StepNLast(prompt, 0)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("scored terminal after draft differs: %v", err)
+	}
+	n, err := d.prefillQwen35(prompt, nil, nil, true)
+	if err != nil || n != 12 {
+		t.Fatalf("draft after scored tip reused %d, want 12: %v", n, err)
+	}
+	if err := cold.prefillCache(prompt); err != nil {
+		t.Fatal(err)
+	}
+	compareNext(len(prompt))
+	manual, err := d.CheckpointQwen35()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.prefillCache([]int{-1}); err == nil || manual.owner != d {
+		t.Fatal("invalid draft restart changed checkpoint state")
+	}
+	cache()
+	if manual.owner != nil {
+		t.Fatal("draft restart retained a caller-owned checkpoint")
+	}
+	compareNext(len(prompt))
 }

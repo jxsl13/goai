@@ -549,3 +549,66 @@ export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestQuantDeepSeekV2MetalFromGGUF$|^TestMLAPromptCache' -count=1
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalLookupPrefix$' -benchtime=2x
 ```
+
+## Recurrent draft prefill
+
+In the direct `gpu.SpeculativeGenerate` API, a Qwen3.5-family target
+primes its first sample with the full prompt. If generation continues,
+the external draft then needs recurrent state and KV for that prompt
+before it can propose the next tokens. On fc0bcec51 the target could
+restore its prefix while the draft recomputed every row. Configure
+`gpu.WithQwen35PrefixCache` on the draft decoder to reuse compatible
+checkpoints during this stage.
+
+A state-only checkpoint holds the recurrent matrices and active
+convolution windows. It can supply an exact draft hit without a saved
+vocabulary. A subsequent scoring request needs a scored tip or a fresh
+terminal chunk. The draft also skips scored checkpoints when choosing
+a state-only restore because a one-row scored append can use the decode
+kernel. MTP checkpoints retain their own target residual and remain
+specific to that path. Restarts with a live caller-owned checkpoint use
+the ordinary forward so the caller still observes its invalidation.
+
+On a 19-core M2 Pro with 32 GiB and Go 1.27.5, pair Qwen3.6-35B-A3B
+UD-Q4_K_M with Qwen3.5-2B Q4_K_M. Verify equality of their token tables
+and BPE merges. Use F16 KV, context 8,192, chunk width 512 and two
+checkpoint slots per model. Generate four greedy tokens with lookahead
+three on the shared-document trace above. Run parent, candidate,
+candidate, parent in fresh processes. Medians below exclude the
+five-token warm-up. Measure through return for total time and use token
+callbacks for the first-to-second-token interval.
+
+| Request or interval | Before | With draft reuse |
+|---|---:|---:|
+| Seven requests through four outputs each | 45.00 s | 33.92 s |
+| Learned 4,355-token branch, complete | 6.04 s | 3.46 s |
+| Same branch, first to second token | 3.65 s | 1.06 s |
+| Exact 4,227-token repeat, complete | 3.46 s | 0.131 s |
+| Same repeat, first to second token | 3.40 s | 0.076 s |
+| Unrelated 782-token prompt, complete | 1.88 s | 1.89 s |
+
+First emission on the exact repeat took approximately 4 ms with either
+build. Both builds accepted eight of the same 14 proposals across the
+seven requests. The two requested draft slots added 38.5 MiB to the
+largest end-of-request Metal allocation. After each call, obtain and
+release a checkpoint from each model to read its consumed position.
+Append four fixed tokens there outside the timer. Both builds returned
+identical FP32 vocabulary bytes at all 64 positions, including warm-up.
+
+A diagnostic counted 13,443 reused draft rows out of 26,656 requested.
+The first unseen fork still evaluated its whole prompt. Dense 9B/2B
+and 2B/0.8B target/draft pairs and a one-slot Q8-KV trace also matched
+their parent on output IDs, acceptance counts, consumed positions and
+every continuation score. For an independent check, start from KV-only
+prefill and submit the same teacher tokens as the pinned llama.cpp
+b13435 graph. Across five distinct documents per model, all 30
+continuation rows matched the reference's top token. Of those rows,
+29 met cosine ≥0.995 and softmax total variation ≤0.10. On the first
+continuation of document C, the MoE cosine was 0.99366 in both the
+cache-disabled and cache-enabled builds at width 512.
+
+```sh
+export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-2B-Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestQwen35SpeculativeDraftPrefix$' -count=1
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35DraftPrefill$' -benchtime=2x
+```

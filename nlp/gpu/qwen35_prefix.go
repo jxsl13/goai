@@ -198,9 +198,9 @@ type qwen35PrefixCache struct {
 	entries      []*Qwen35Checkpoint // least recently used first
 }
 
-// A scoring restart must invalidate caller-owned checkpoints. Use the
-// ordinary forward for that restart, even if the cached prompt matches.
-func (s *qwen35Decoder) canReuseScoringPrefix() bool {
+// Scoring and KV-only restarts invalidate caller-owned checkpoints. Use
+// the ordinary forward for that restart, even if the cached prompt matches.
+func (s *qwen35Decoder) canReusePrefixOnRestart() bool {
 	if s.prefix == nil {
 		return false
 	}
@@ -222,7 +222,7 @@ func (p *qwen35PrefixCache) clear() {
 	p.extended = false
 }
 
-func (p *qwen35PrefixCache) match(prompt, boundaries []int, shared int, mtp bool) (*Qwen35Checkpoint, int) {
+func (p *qwen35PrefixCache) match(prompt, boundaries []int, shared int, mtp *qwen35MetalMTP, cacheOnly bool) (*Qwen35Checkpoint, int) {
 	// The cold path must use the same chunk shapes up to the checkpoint.
 	// A different shape can choose different prefill or decode kernels.
 	limit := 0
@@ -236,8 +236,15 @@ func (p *qwen35PrefixCache) match(prompt, boundaries []int, shared int, mtp bool
 	// boundary row and logits must come from the same prefill path.
 	var best *Qwen35Checkpoint
 	for _, c := range p.entries {
-		if c.owner != nil && c.hasDraftHidden == mtp && c.position <= limit && (c.position != len(prompt) || c.hasLogits) &&
-			(best == nil || c.position > best.position) {
+		if c.owner == nil || c.hasDraftHidden != (mtp != nil) || c.position > limit {
+			continue
+		}
+		// The last tile of a scored prompt can use the single-row decode
+		// path. Reuse an unscored state for a KV-only prefill.
+		if cacheOnly && c.hasLogits || !cacheOnly && c.position == len(prompt) && !c.hasLogits {
+			continue
+		}
+		if best == nil || c.position > best.position {
 			best = c
 		}
 	}
@@ -249,7 +256,7 @@ func (p *qwen35PrefixCache) match(prompt, boundaries []int, shared int, mtp bool
 	return best, 0
 }
 
-func (d *Decoder) prefillQwen35(prompt []int, logits []float32, mtp *qwen35MetalMTP) (reused int, err error) {
+func (d *Decoder) prefillQwen35(prompt []int, logits []float32, mtp *qwen35MetalMTP, cacheOnly bool) (reused int, err error) {
 	if err := d.validatePrefill(prompt, 0); err != nil {
 		return 0, err
 	}
@@ -274,7 +281,7 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32, mtp *qwen35Metal
 	}
 	shared := generation.SharedPrefix(p.tokens, prompt)
 	extends := shared > 0 && shared == len(p.tokens) && shared < len(prompt)
-	hit, fork := p.match(prompt, boundaries, shared, mtp != nil)
+	hit, fork := p.match(prompt, boundaries, shared, mtp, cacheOnly)
 	keep := fork
 	switch {
 	case extends && (hit == nil || hit.position <= full):
@@ -312,12 +319,12 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32, mtp *qwen35Metal
 		if end <= pos {
 			continue
 		}
-		last := end == len(prompt)
+		scoreLast := end == len(prompt) && !cacheOnly
 		var out []float32
-		if last {
+		if scoreLast {
 			out = logits
 		}
-		if err := d.runQwen35PromptChunk(prompt[pos:end], pos, last, out, mtp); err != nil {
+		if err := d.runQwen35PromptChunk(prompt[pos:end], pos, scoreLast, out, mtp); err != nil {
 			return reused, err
 		}
 		pos = end
@@ -340,7 +347,7 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32, mtp *qwen35Metal
 		if mtp != nil {
 			hidden = mtp.hidden.b
 		}
-		c, err := d.checkpointQwen35(last, hidden)
+		c, err := d.checkpointQwen35(scoreLast, hidden)
 		if err != nil {
 			return reused, err
 		}
