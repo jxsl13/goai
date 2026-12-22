@@ -135,7 +135,16 @@ func TestDirectPrefillRows(t *testing.T) {
 		}
 	}
 	d.SetFastCachedAttention(false)
+	for _, tc := range []struct{ rows, want int }{
+		{511, 511}, {512, 512}, {513, 513}, {2047, 2047}, {2048, 2048},
+		{2049, 1024}, {2560, 1024}, {3071, 1024}, {3072, 2048}, {6144, 2048},
+	} {
+		if got := d.prefillChunkRows(4096, tc.rows); got != tc.want {
+			t.Errorf("exact prefill with %d rows: got %d, want %d", tc.rows, got, tc.want)
+		}
+	}
+	d.mlaStreamPrefill = false
 	if got := d.prefillChunkRows(4096, 4094); got != 4094 {
-		t.Fatalf("exact mode selected %d rows", got)
+		t.Errorf("ordinary decoder selected %d rows", got)
 	}
 }
