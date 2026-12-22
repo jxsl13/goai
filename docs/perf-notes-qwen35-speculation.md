@@ -178,7 +178,74 @@ over the trace was 70.14 s for GoAI and 81.39 s for llama.cpp.
 On C both active MTP servers reported zero cached tokens and delivered
 first content in 13.31 and 15.36 s respectively. On the exact repeat,
 GoAI reported 4,226 cached tokens and first content in 0.058 s;
-llama.cpp reported 4,223 and 0.070 s. This isolates an outstanding
-serving gap: the GoAI batched MTP scheduler can recover a prompt endpoint
-but excludes ordinary intermediate recurrent checkpoints when matching
-an MTP branch. [Batched prefix matching](../nlp/gpu/metal_batch_prefix.go)
+llama.cpp reported 4,223 and 0.070 s. At revision `9dabc36c6` the batched
+MTP scheduler recovered the prompt endpoint and excluded intermediate recurrent checkpoints when matching
+a branch. [Batched prefix matching](../nlp/gpu/metal_batch_prefix.go)
+
+### Batched MTP prefix reuse
+
+With contiguous Metal KV, the draft and target retain all earlier attention
+rows in their slot. At an existing eligible prefill boundary, save the
+target's recurrent state, convolution history and the two target residuals
+used by the draft. Copy them in one Metal command buffer. Record whether
+the draft had committed through the boundary. An MTP fork can then restore
+a paired checkpoint and overwrite divergent KV after that position.
+Target-only requests can read the recurrent part of either layout.
+Keep the scheduler's existing MTP chunk sizes and reserve the terminal
+checkpoint for exact repeats. Concurrent requests in different slots
+still have independent KV.
+
+The two residuals cost eight bytes per hidden dimension per snapshot.
+All retained snapshots share the decoder's existing 256 MiB budget.
+A 9B slot can now retain several recurrent snapshots where an MTP-only
+trace previously kept just its endpoint. This trades retained device
+memory for fewer target and draft prefill rows on subsequent requests.
+
+On the 19-core M2 Pro, replay the seven HTTP requests above on the same
+Unsloth 9B MTP Q4_K_M weights. Start a fresh server for each run. Run
+parent, candidate, candidate, parent, then two llama.cpp b13435 controls.
+Use Go 1.27.5, a single slot with 8,192 context tokens, greedy sampling,
+cache enabled, EOS allowed and eight output tokens per request. Exclude
+the warm-up from the trace total. The following times are medians across
+the two processes per build.
+
+| HTTP measurement | Parent (`9dabc36c6`) | Paired checkpoints | llama.cpp b13435 |
+|---|---:|---:|---:|
+| Seven requests through completion | 70.51 s | 33.36 s | 81.40 s |
+| First text on B | 13.31 s | 4.14 s | 15.36 s |
+| First text on C | 13.34 s | 4.12 s | 15.36 s |
+| First text on D | 12.93 s | 3.73 s | 14.91 s |
+| First text on E | 13.13 s | 3.93 s | 15.13 s |
+| First text on repeat D | 0.061 s | 0.058 s | 0.072 s |
+| First text on the unrelated document | 2.40 s | 2.40 s | 2.85 s |
+
+GoAI reported 3,072 cached tokens on each of B, C, D and E. Both controls
+reported zero on all four. All engines produced identical output texts on
+each request and proposed 28 draft tokens per trace. Both GoAI revisions
+accepted 24, and llama.cpp accepted 17. This comparison measures a single
+stream of related documents. The native oMLX checkpoint uses different
+quantization and lacks draft weights. Its earlier four-output-token run
+is documented in the [serial HTTP comparison](perf-notes-omlx.md#serial-http-comparison).
+
+For the correctness check, resume C from its 3,072-token checkpoint and
+recompute C from scratch with identical chunk sizes. Compare the next
+draft score vector immediately after restore, then compare target and
+draft vectors through the suffix. All 114 full-vocabulary comparisons
+matched exactly across trained 0.8B, 4B and 9B checkpoints (19 target
+and 19 draft rows per model). Dense and routed fixtures also checked both
+saved carry rows in a nonzero slot and rejected a target-only checkpoint.
+Separately, all eleven models passed the existing reference-distribution
+checks across 785 positions. Greedy IDs matched llama.cpp on 774 of them.
+
+To exercise the serving scheduler with locally generated code-review
+prompts, alternate two 4,352-token documents after a warm-up. The
+benchmark took 13.54 s/request with reuse disabled and 4.37 s/request
+with reuse enabled over three timed calls. Both averaged 4.67 proposals.
+With reuse enabled, a separate one-call run after warm-up retained
+201.1 MiB in checkpoint buffers on the candidate and 50.25 MiB on the
+parent. These counts exclude KV, weights, scratch and other process memory.
+
+```sh
+GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-9B-MTP-Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^$' -bench '^BenchmarkBatchedQwen35MTPFork$' -benchtime=3x -count=1
+```

@@ -809,7 +809,7 @@ func (b *batchIteration) advancePrefill(rows int) {
 			continue
 		}
 		end := len(r.history) - 1
-		if b.checkpointSpacing == 0 || !r.reusePrompt || r.mtp || r.pos >= end || r.pos != b.nextQwenPromptCheckpoint(r.pos-n, end) {
+		if b.checkpointSpacing == 0 || !r.reusePrompt || r.pos >= end || r.pos != b.nextQwenPromptCheckpoint(r.pos-n, end) {
 			continue
 		}
 		if b.keepPromptCheckpoint(r.pos, end, queued) {

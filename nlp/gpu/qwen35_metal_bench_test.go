@@ -180,6 +180,68 @@ func benchmarkQwen35SharedPrefix(b *testing.B, mtp bool) {
 	}
 }
 
+// BenchmarkBatchedQwen35MTPFork measures verified generation through the
+// serving scheduler on alternating documents sharing 3,072 prompt tokens.
+func BenchmarkBatchedQwen35MTPFork(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const common, suffix = 3072, 1280
+	if len(tokens) < common+2*suffix {
+		b.Fatal("insufficient input tokens")
+	}
+	a := tokens[:common+suffix]
+	c := append(slices.Clone(tokens[:common]), tokens[common+suffix:common+2*suffix]...)
+	for _, reuse := range []bool{false, true} {
+		b.Run(fmt.Sprintf("reuse=%t", reuse), func(b *testing.B) {
+			model, err := NewBatchedQuantMetalFromGGUF(raw, 1, len(a)+8)
+			if err != nil {
+				b.Fatal(err)
+			}
+			scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{ReusePrompt: reuse, Speculative: SpeculativeMTP, PrefillBatch: 512, TokenBudget: 512})
+			if err != nil {
+				model.Close()
+				b.Fatal(err)
+			}
+			defer scheduler.Close()
+			run := func(prompt []int) (int, int) {
+				b.Helper()
+				stream, err := scheduler.Submit(b.Context(), BatchRequest{Prompt: prompt, MaxNew: 8})
+				if err != nil {
+					b.Fatal(err)
+				}
+				for {
+					_, err := stream.Next(b.Context())
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				proposals := stream.SpeculationStats().Proposed
+				if proposals == 0 {
+					b.Fatal("scheduler did not draft")
+				}
+				return stream.CachedPromptTokens(), int(proposals)
+			}
+			run(a)
+			next, other := c, a
+			var cached, proposals int
+			for b.Loop() {
+				n, p := run(next)
+				cached += n
+				proposals += p
+				next, other = other, next
+			}
+			b.ReportMetric(float64(cached)/float64(b.N), "cached-tokens/op")
+			b.ReportMetric(float64(proposals)/float64(b.N), "proposals/op")
+			dec := model.(*batchedMetalDecoder)
+			dec.mu.Lock()
+			b.ReportMetric(float64(dec.checkpointBytes)/(1<<20), "checkpoint-MiB")
+			dec.mu.Unlock()
+		})
+	}
+}
+
 // BenchmarkQwen35GrowingPrefix measures six successive Generate requests
 // with one recurrent checkpoint. The final checkpoint in each sequence
 // is beyond the first prompt of the next sequence.

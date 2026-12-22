@@ -21,7 +21,7 @@ func (s *metalBatchSequence) suspendMTP() {
 
 type metalBatchMTP struct {
 	*qwen35MetalMTP
-	tail, saved     buffer
+	tail            buffer
 	capture, inputs growBuffer
 }
 
@@ -50,11 +50,6 @@ func (b *batchedMetalDecoder) enableMTP() error {
 		m.release()
 		return err
 	}
-	m.saved, err = d.ops.scratchBuffer(2 * d.d * len(b.slots))
-	if err != nil {
-		m.release()
-		return err
-	}
 	b.mtp = m
 	return nil
 }
@@ -65,24 +60,7 @@ func (m *metalBatchMTP) release() {
 	if m.tail != nil {
 		m.tail.Release()
 	}
-	if m.saved != nil {
-		m.saved.Release()
-	}
 	m.qwen35MetalMTP.release()
-}
-
-func (m *metalBatchMTP) copyTail(slot int, restore bool) error {
-	r, err := m.draft.ops.newRecorder()
-	if err != nil {
-		return err
-	}
-	defer r.Free()
-	src, dst := m.tail, m.saved
-	if restore {
-		src, dst = dst, src
-	}
-	size := 2 * m.draft.d
-	return firstErr(r.Blit(src, slot*size, dst, slot*size, size), r.Finish())
 }
 
 func (m *metalBatchMTP) recordCarry(r recorder, captured buffer, slot, pos, start, rows int) error {

@@ -711,6 +711,17 @@ Compare complete output and response time in both cases.
     first proposal and total verified work.
     [Paired MTP prompt reuse](perf-notes-qwen35-speculation.md#paired-mtp-prompt-reuse-on-m2-pro).
 
+31. Trace a speculative branch through the public server with a fresh process
+    per build. Send a cold document, several prompts with a known common
+    prefix, an exact repeat and an unrelated prompt. Record first content,
+    completion time, cached input tokens and accepted and rejected proposals
+    on each request. Require at least one proposal before attributing a gain
+    to speculative inference. Replay the first restored draft input before
+    appending any new target rows, then compare full draft and target scores
+    against cold prefill through the suffix. This catches stale carry even
+    when target verification corrects every wrong proposal.
+    [Batched MTP prefix reuse](perf-notes-qwen35-speculation.md#batched-mtp-prefix-reuse).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

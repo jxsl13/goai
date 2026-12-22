@@ -15,6 +15,7 @@ const qwenPromptCheckpointTokens = 512
 type metalBlockCheckpoint struct {
 	length int
 	state  growBuffer
+	paired bool // includes the draft carry for this committed KV prefix
 }
 
 type metalSlotPrefix struct {
@@ -180,14 +181,12 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			if n < len(p.live) || mtp && p.liveMTP == nil {
 				n = 0 // The live recurrent state cannot be rewound.
 			}
-			if !mtp {
-				for _, entry := range p.blocks {
-					if entry.length > common {
-						break
-					}
-					if entry.length > n {
-						n, checkpoint = entry.length, entry.state.b
-					}
+			for _, entry := range p.blocks {
+				if entry.length > common {
+					break
+				}
+				if entry.length > n && (!mtp || entry.paired) {
+					n, checkpoint = entry.length, entry.state.b
 				}
 			}
 			if len(p.prompt) > n && (!mtp || p.promptMTP) && p.matchesPrompt(prefix) {
@@ -255,7 +254,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			pool.trim(slot, metalKVPages(length))
 		}
 	}
-	if restore != nil && b.model.copyQwen35State(restore, slot, 0, false, true) != nil {
+	if restore != nil && b.copyPromptState(restore, slot, mtp, true) != nil {
 		length = 0
 		if b.paged != nil {
 			b.paged.trim(slot, 0)
@@ -268,12 +267,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 		case length == 0:
 			draft = new(metalMTPSlot)
 		case restore != nil:
-			if b.mtp.copyTail(slot, true) == nil {
-				draft = &metalMTPSlot{position: length}
-			} else {
-				length = 0
-				draft = new(metalMTPSlot)
-			}
+			draft = &metalMTPSlot{position: length}
 		default:
 			draft = p.liveMTP
 		}
@@ -352,7 +346,7 @@ func (s *metalBatchSequence) setPromptLimits(cfg *BatchSchedulerConfig) {
 		b.trimPagedPrompts(cacheBytes, !*cfg.CacheIdleSlots)
 		b.mu.Unlock()
 	}
-	if b.paged == nil && cacheBytes > 0 && b.model.promptSnapshotBytes() > cacheBytes {
+	if b.paged == nil && cacheBytes > 0 && b.snapshotBytes() > cacheBytes {
 		limit = -1
 	}
 	s.maxSnapshots, s.cacheBytes = limit, cacheBytes
@@ -393,21 +387,21 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 		return
 	}
 	p := &b.prefixes[s.slot]
-	if slices.Equal(p.prompt, tokens) {
+	if slices.Equal(p.prompt, tokens) && (s.mtp == nil || p.promptMTP) {
 		return
 	}
 	p.prompt = nil
 	p.promptMTP = false
-	d := b.model
 	if p.state.b == nil {
 		p.state = s.promptState()
 		if p.state.b == nil {
 			return
 		}
 	}
-	if d.copyQwen35State(p.state.b, s.slot, 0, false, false) == nil {
+	paired := s.pairedPromptState(p.state)
+	if b.copyPromptState(p.state.b, s.slot, paired, false) == nil {
 		p.prompt = slices.Clone(tokens)
-		p.promptMTP = s.mtp != nil && s.mtp.position == len(tokens) && b.mtp.copyTail(s.slot, false) == nil
+		p.promptMTP = paired
 	}
 }
 
@@ -418,7 +412,7 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int, kind checkpointKi
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if s.slotOnlyCache() || s.maxSnapshots < 0 || b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
-		b.slots[s.slot] != s || s.mtp != nil || len(tokens) != s.length {
+		b.slots[s.slot] != s || len(tokens) != s.length {
 		return
 	}
 	if b.paged != nil {
@@ -433,11 +427,53 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int, kind checkpointKi
 	if state.b == nil {
 		return
 	}
-	if err := b.model.copyQwen35State(state.b, s.slot, 0, false, false); err != nil {
+	paired := s.pairedPromptState(state)
+	if err := b.copyPromptState(state.b, s.slot, paired, false); err != nil {
 		b.releasePrefixState(state)
 		return
 	}
-	p.blocks = append(p.blocks, metalBlockCheckpoint{length: s.length, state: state})
+	p.blocks = append(p.blocks, metalBlockCheckpoint{length: s.length, state: state, paired: paired})
+}
+
+// Keep target state first so target-only requests can read either layout.
+// An MTP checkpoint adds the two target residuals used by draft catch-up.
+// Draft KV for these positions remains in the same contiguous slot.
+func (b *batchedMetalDecoder) snapshotBytes() int64 {
+	size := b.model.promptSnapshotBytes()
+	if b.mtp != nil {
+		size += int64(2*b.model.d) * 4
+	}
+	return size
+}
+
+func (s *metalBatchSequence) pairedPromptState(state growBuffer) bool {
+	return s.mtp != nil && s.mtp.position == s.length && int64(state.n)*4 >= s.decoder.snapshotBytes()
+}
+
+func (b *batchedMetalDecoder) copyPromptState(data buffer, slot int, paired, restore bool) error {
+	d := b.model
+	if !paired {
+		return d.copyQwen35State(data, slot, 0, false, restore)
+	}
+	r, err := d.ops.newRecorder()
+	if err != nil {
+		return err
+	}
+	defer r.Free()
+	if err := d.recordQwen35StateCopy(r, data, 0, slot, 0, false, restore); err != nil {
+		return err
+	}
+	size := 2 * d.d
+	offset := d.qwen35StateFloats()
+	src, dst := b.mtp.tail, data
+	from, to := slot*size, offset
+	if restore {
+		src, dst, from, to = dst, src, to, from
+	}
+	if err := r.Blit(src, from, dst, to, size); err != nil {
+		return err
+	}
+	return r.Finish()
 }
 
 // promptState reuses a snapshot from this slot at its limit. A shared
@@ -499,7 +535,7 @@ func (p *metalSlotPrefix) takePrivateState() growBuffer {
 
 func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 	d := b.model
-	floats := d.qwen35StateFloats()
+	floats := int(b.snapshotBytes() / 4)
 	if floats == 0 || floats > metalPrefixCheckpointBytes/4 {
 		return growBuffer{}
 	}
@@ -796,7 +832,7 @@ func (b *batchedMetalDecoder) replaceSlotPrefix(target *metalBatchSequence, leng
 // request before competition from other slots and context shifts.
 // Paged checkpoints may also serve other requests while the slot is live.
 func (b *batchedMetalDecoder) promptCheckpointCapacity(cacheBytes int64) int {
-	size := b.model.promptSnapshotBytes()
+	size := b.snapshotBytes()
 	if b.slotOnly || size == 0 || size > metalPrefixCheckpointBytes {
 		return 0
 	}
