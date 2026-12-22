@@ -681,6 +681,16 @@ Compare complete output and response time in both cases.
     reuse disabled and compare the full vocabulary through several
     continuations. [Qwen checkpoint retention on M2 Pro](perf-notes-omlx.md#reusing-a-shared-document-in-the-direct-go-decoder).
 
+28. For growing input, sweep prompt lengths on both sides of the physical
+    chunk width. Compare the longest matching token prefix, the last
+    boundary common to both cold schedules, and the checkpoint actually
+    resident at that boundary. Test monotonic growth, an exact repeat
+    after each extension, a run of repeats, and an edit near the tip.
+    Count tokens replayed across the whole trace and time through public
+    generation. Validate the complete vocabulary at the prompt end and
+    through continuations. A matching greedy ID can conceal a changed
+    reduction. [Growing Qwen prompts](perf-notes-omlx.md#growing-prompts-with-a-bounded-recurrent-cache).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
