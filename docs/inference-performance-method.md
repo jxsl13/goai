@@ -587,6 +587,18 @@ Compare complete output and response time in both cases.
     do not masquerade as attention speedups.
     [Medium-context exact MLA measurements](perf-notes-mla.md#exact-score-tiles-at-medium-contexts)
 
+19. For a cached append, hold each logical KV row fixed and vary the
+    physical page order. Reserve pages in contiguous runs and in the
+    order produced by interleaving two growing sequences. Time an isolated
+    prefix gather and the full append separately. Compare the projected
+    query, cache guards and vocabulary vectors when reading the page
+    table directly. Sweep both sides of the score-buffer limit. Also
+    record how many alignment rows reach each kernel. To test removing
+    padding, keep the prefix and causal endpoints identical and compare
+    every real output bit with the padded computation.
+    [PagedAttention's logical and physical blocks](https://arxiv.org/abs/2309.06180)
+    and [compact MLA append measurements](perf-notes-mla.md#reading-compact-mla-pages-during-a-cached-append).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

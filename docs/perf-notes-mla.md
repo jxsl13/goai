@@ -2760,3 +2760,58 @@ for mib in 0 64; do
     -bench '^BenchmarkDeepSeekMetalLongPrefill$/prefix24064$/rows128$' -benchtime=3x
 done
 ```
+
+## Reading compact MLA pages during a cached append
+
+A two- to eight-token DeepSeek-V2-Lite append previously copied the
+visible cache into a contiguous per-layer window, ran attention, and
+copied its new rows back. On M2 Pro, the compact binary16 decoder can
+use its existing paged prepare, score and value kernels once the prefix
+has 8,192 tokens. Every row receives its slot and absolute position. The
+decoder publishes the new rows once and the attention kernel uses the
+causal end of each query. If the score matrix exceeds 16 MiB, process
+slices from the end of the append, reducing the visible key extent by
+the number of later rows. At 32,765 cached tokens, eight new queries
+need a seven-query slice and a one-query slice. The single-row path and
+the fallback for oversized independent slots retain their previous
+dispatch.
+
+To isolate page layout, reserve pages alternately for two sequences in
+a real 27-layer DeepSeek-V2-Lite-Chat Q4_K_M decoder on the 19-core M2
+Pro. Fill the prefix with the trained model. Fork it for every append
+and time through the final vocabulary read. Then feed four fixed
+continuation IDs. An 8,192-token prefix occupies 256 logical pages. With
+one page per allocation turn, it took 256 physical runs to gather the
+prefix. The median synchronized transfer for one layer was 0.327 ms
+with separate blits, 0.247 ms with one blit encoder and 0.160 ms with
+one page-table compute grid. A contiguous source needs far fewer blits.
+
+On that interleaved layout, the two-token full append took 37.3 ms
+with the ordinary window, 34.5 ms with the gather grid and 30.9 ms
+when attending directly to pages. At 512 tokens, the grid and the
+ordinary window both took about 1.73 s. The shipped path reads pages
+directly only for a short consecutive append.
+
+For a second comparison, grow one trained prefix to 65,536 tokens with
+streamed prefill, then switch to default exact attention and fork the
+same state at eleven depths. A two-token append at 65,536 cached tokens
+took 132.9 ms with a window and 76.2 ms directly on the pages. The
+four-token append went from 197.2 to 141.7 ms and the eight-token
+append from 303.6 to 258.5 ms. All 165 parent vocabulary rows matched
+bit for bit across these three widths and eleven depths. A nine-token
+trial used a different reduction and produced different score bits.
+Production limits this page dispatch to eight queries.
+
+### Alignment in native ordered attention
+
+For default compact F16 attention above 65,536 visible keys, the M2 Pro
+uses an ordered native kernel even without a separate score buffer. Its
+visible key bound for each query depends on the difference between key
+and query counts and the query's position. Adding the same alignment
+tail to both dimensions leaves that bound unchanged but makes the GPU
+process additional query rows. The batched decoder passes the live
+width at these depths. For a 65,536-token prefix and nine new tokens
+this means nine queries in place of sixteen. A test compares all 512
+output features at all sixteen heads for every real query, checks the
+output guard, and crosses the 65,536-key boundary and the 131,072-key
+boundary. Fast cached attention retains its original padding.

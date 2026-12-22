@@ -195,6 +195,19 @@ func TestPagedMLAConsecutiveAppend(t *testing.T) {
 			t.Fatalf("output %d: %g, want %g", i, v, want[i])
 		}
 	}
+	// Independent slots have different causal ranges. An oversized
+	// mixed batch must decline before encoding the cache update.
+	r3, err := (metal.Backend{}).NewDecodeRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r3.Free()
+	states[2*(rows-1)] = 1
+	used, err = r3.(pagedLatentAttention).PagedMLADecode(q, comp, latent, weights, inv, queries, out,
+		profileBuffer(t, append(table, table...)), slabs[:], states, stride, 1.25, 1.0/24)
+	if err != nil || used {
+		t.Fatalf("oversized mixed batch used=%t: %v", used, err)
+	}
 	for row := pos - 1; row <= pos+rows; row++ {
 		page := row / 32
 		a, b := make([]byte, width*2), make([]byte, width*2)
