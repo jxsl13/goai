@@ -178,18 +178,38 @@ func TestMLAPromptCacheMatchesColdTiles(t *testing.T) {
 		{"unrelated", 6144, 6144, 0, 6144, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := mlaPromptCache{tokens: make([]int, tc.before), valid: tc.valid, scoreBytes: d.mlaScoreBytes}
+			p := mlaPromptCache{tokens: make([]int, tc.before), valid: tc.valid, logits: []float32{1}, scoreBytes: d.mlaScoreBytes}
 			next := make([]int, tc.after)
 			if tc.common < min(tc.before, tc.after) {
 				next[tc.common] = 1
 			}
-			if got := p.match(&d, next); got != tc.want {
+			if got := p.match(&d, next, false); got != tc.want {
 				t.Fatalf("matched %d rows, want %d", got, tc.want)
 			}
 			p.scoreBytes = 0
-			if got := p.match(&d, next); got != 0 {
+			if got := p.match(&d, next, false); got != 0 {
 				t.Fatalf("matched %d rows after workspace change", got)
 			}
 		})
+	}
+}
+
+func TestMLAPromptCacheUnscoredTiles(t *testing.T) {
+	d := Decoder{mlaTileReconstructed: true}
+	tokens := make([]int, 6144)
+	p := mlaPromptCache{tokens: tokens, valid: len(tokens)}
+	for _, tc := range []struct {
+		rows, scoredHit, kvHit int
+	}{{6144, 4096, 6144}, {4096, 2048, 4096}, {2049, 0, 0}} {
+		if pos := p.match(&d, tokens[:tc.rows], false); pos != tc.scoredHit {
+			t.Errorf("%d rows for scores: hit %d want %d", tc.rows, pos, tc.scoredHit)
+		}
+		if pos := p.match(&d, tokens[:tc.rows], true); pos != tc.kvHit {
+			t.Errorf("%d cache-only rows: hit %d want %d", tc.rows, pos, tc.kvHit)
+		}
+	}
+	p.logits = []float32{1}
+	if pos := p.match(&d, tokens, true); pos != 4096 {
+		t.Fatalf("cache-only after scored final: hit %d want 4096", pos)
 	}
 }

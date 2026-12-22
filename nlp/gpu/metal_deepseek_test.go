@@ -135,6 +135,7 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 					}
 					defer decoder.Release()
 					t.Run("PromptReuse", func(t *testing.T) { checkDeepSeekPromptReuse(t, raw, decoder, tc.options) })
+					t.Run("SpeculativePrefix", func(t *testing.T) { checkDeepSeekSpeculativePrefix(t, raw, decoder, tc.options) })
 
 					if decoder.maxLen != 16 || !decoder.residentMoE || decoder.blocks[0].moeBank == nil ||
 						decoder.mappedEmbed.Shape == nil || decoder.table != nil {
@@ -1078,7 +1079,7 @@ func TestDeepSeekMetalPrefixForkScores(t *testing.T) {
 			if err := d.StepNLastInto(first, 0, out); err != nil {
 				t.Fatal(err)
 			}
-			if rows := d.mlaPrefix.match(d, second); rows != 4096 {
+			if rows := d.mlaPrefix.match(d, second, false); rows != 4096 {
 				t.Fatalf("eligible prefix %d, want 4096", rows)
 			}
 			if err := d.StepNLastInto(second, 0, out); err != nil {
@@ -1142,6 +1143,35 @@ func benchmarkDeepSeekMetalPrefixFork(b *testing.B, layout []MetalGGUFOption) {
 					b.Fatal(err)
 				}
 				next, other = other, next
+			}
+		})
+	}
+}
+
+// BenchmarkDeepSeekMetalLookupPrefix times a four-token speculative
+// completion on a repeated 6,144-token document, through verification.
+func BenchmarkDeepSeekMetalLookupPrefix(b *testing.B) {
+	raw, prompts := deepSeekPrefillFixtures(b)
+	prompt := prompts[6144]
+	for _, reuse := range []bool{false, true} {
+		b.Run(fmt.Sprintf("reuse=%t", reuse), func(b *testing.B) {
+			var opts []MetalGGUFOption
+			if reuse {
+				opts = append(opts, WithDeepSeekPrefixCache())
+			}
+			d, err := NewMetalFromGGUF(raw, 8192, opts...)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			generate := func() {
+				if _, _, err := PromptLookupGenerate(d, prompt, 4, 3, 4, nlp.Greedy(), 7); err != nil {
+					b.Fatal(err)
+				}
+			}
+			generate()
+			for b.Loop() {
+				generate()
 			}
 		})
 	}
@@ -1410,7 +1440,7 @@ func checkDeepSeekPromptReuse(t *testing.T, raw *gguf.RawFileHandle, cold *Decod
 	check := func(hit int) {
 		t.Helper()
 		got := make([]float32, cached.v)
-		n, err := cached.prefillMLAPrefix(prompt, got)
+		n, err := cached.prefillMLAPrefix(prompt, got, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1466,5 +1496,77 @@ func checkDeepSeekPromptReuse(t *testing.T, raw *gguf.RawFileHandle, cold *Decod
 	got, err = cached.Step(8, len(prompt))
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("continuation after restore: %v", err)
+	}
+}
+
+func checkDeepSeekSpeculativePrefix(t *testing.T, raw *gguf.RawFileHandle, cold *Decoder, options []MetalGGUFOption) {
+	t.Helper()
+	open := func() *Decoder {
+		d, err := NewMetalFromGGUF(raw, 16, append(slices.Clone(options), WithDeepSeekPrefixCache())...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(d.Release)
+		return d
+	}
+	cached, draft := open(), open()
+	prompt := []int{3, 5, 7, 9, 2, 12}
+	// A KV-only exact hit has no saved vocabulary. A subsequent scored call
+	// must compute it, including when host storage holds an older prompt.
+	kv := func(want int) {
+		t.Helper()
+		n, err := cached.prefillMLAPrefix(prompt, nil, true)
+		if err != nil || n != want || len(cached.mlaPrefix.logits) != 0 {
+			t.Fatalf("KV prefill reused %d, want %d: %v", n, want, err)
+		}
+		if err := cold.prefillCache(prompt); err != nil {
+			t.Fatal(err)
+		}
+		a, err := cached.Step(11, len(prompt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := cold.Step(11, len(prompt))
+		if err != nil || !slices.Equal(a, b) {
+			t.Fatalf("continuation differs: %v", err)
+		}
+	}
+	kv(0)
+	kv(len(prompt))
+	for _, token := range []int{8, 6} {
+		a, err := cached.StepNLast(prompt, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := cold.StepNLast(prompt, 0)
+		if err != nil || !slices.Equal(a, b) {
+			t.Fatalf("score after KV-only prefill differs: %v", err)
+		}
+		prompt[1] = token
+		kv(0)
+		kv(len(prompt))
+	}
+	if err := cached.prefillCache([]int{-1}); err == nil {
+		t.Fatal("invalid KV-only prompt accepted")
+	}
+	kv(len(prompt))
+	// Both sides of the draft/target API hold back the lead token.
+	run := func() ([]int, nlp.SpecStats) {
+		ids, stats, err := SpeculativeGenerate(cached, draft, prompt, 4, 3, nlp.Greedy(), 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids, stats
+	}
+	a, stats := run()
+	prefix := prompt[:len(prompt)-1]
+	for _, d := range []*Decoder{cached, draft} {
+		if len(d.mlaPrefix.logits) != 0 || d.mlaPrefix.match(d, prefix, true) != len(prefix) {
+			t.Fatal("speculative decoder did not retain its KV-only prefix")
+		}
+	}
+	b, again := run()
+	if stats.Proposed == 0 || again != stats || !slices.Equal(a, b) {
+		t.Fatalf("speculative repeat differs: %v/%v, %v/%v", a, b, stats, again)
 	}
 }

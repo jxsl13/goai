@@ -872,6 +872,15 @@ Compare complete output and response time in both cases.
     attention mode before accepting a cache hit.
     [Direct Qwen final-row scoring](perf-notes-omlx.md#direct-qwen-final-row-scoring).
 
+43. For speculative generation, trace the prompt consumed by the target
+    and draft separately. Record the token held back for verification,
+    physical KV rows reused, first emitted token time and final completion
+    time. Check emitted IDs, proposal counts and accepted counts. Replay
+    the lead token and fixed continuations to compare the underlying
+    vocabularies. Switch between scored and KV-only calls on the same
+    history to catch stale logits and incompatible final tiles.
+    [DeepSeek speculative prefill](perf-notes-omlx.md#deepseek-speculative-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
