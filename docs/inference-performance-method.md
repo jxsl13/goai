@@ -619,6 +619,19 @@ Compare complete output and response time in both cases.
     Verify the selected pair at trained prefix forks and through the server.
     [Four-way compact attention comparison](perf-notes-mla.md#short-appends-below-34816-keys).
 
+22. When two runtimes charge different work to the same layer, measure
+    the request with and without that work on a fixed token history.
+    Save the real operator output in a private device buffer on the first
+    pass. On a fresh sequence, copy it back at the original call site.
+    Preserve all cache writes, causal positions and downstream operators.
+    Verify full vocabulary rows against ordinary execution in each runtime.
+    Time normal execution again with the capture buffers still allocated.
+    Cross two independent replacements, and split a growing prefix at a
+    fixed depth, to see which work could close the measured request gap.
+    The replay time includes the replacement copy and synchronization.
+    [Fresh DeepSeek prefill measurements](perf-notes-mla.md#attributing-the-fresh-prefill-gap)
+    and [active benchmarking](https://www.brendangregg.com/activebenchmarking.html).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
