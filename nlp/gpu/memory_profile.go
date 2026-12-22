@@ -43,6 +43,10 @@ type ModelMemory struct {
 	// SupportsPagedQ8KV reports whether the shared paged pool can store Q8
 	// pages, see [WithMetalKVQ8].
 	SupportsPagedQ8KV bool
+	// StreamedMLAWorkspace is the extra Metal recorder storage for the
+	// streamed attention and routed expert products in a 2,048-row prefill.
+	// Zero means the model layout does not support this path.
+	StreamedMLAWorkspace int64
 	// Draft describes the optional embedded next-token predictor.
 	Draft *DraftMemory
 

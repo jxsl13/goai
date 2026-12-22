@@ -521,3 +521,65 @@ func TestMakePlanKeepsOneGiBMargin(t *testing.T) {
 		t.Fatal("plan ignored the Metal working set")
 	}
 }
+
+func TestStreamedMLAPrefillFitsFixedCapacity(t *testing.T) {
+	model := plannerFixture(t)
+	model.TrainedContext = 16384
+	model.ScratchPerRow = 256 << 10
+	model.StreamedMLAWorkspace = 160 << 20
+	host := planningHost(32)
+	cfg := settings{parallel: 1, totalContext: 8192, batchSize: 512, fastCachedAttention: true}
+	check := func(cfg settings, cal *gpu.Calibration, want int) Plan {
+		t.Helper()
+		p, err := MakePlan(host, model, cal, cfg)
+		if err != nil || p.PrefillChunk != want {
+			t.Fatalf("want %d rows: %+v, %v", want, p, err)
+		}
+		return p
+	}
+	wide := check(cfg, nil, 2048)
+	if wide.TokenBudget != 2048 || wide.Capacity != 1 || wide.MaxContext != 8192 {
+		t.Fatalf("wide prefill plan: %+v", wide)
+	}
+	mixed := &gpu.Calibration{Prompt: []gpu.PromptTiming{{Rows: 32, Active: 1, Mixed: time.Millisecond}}}
+	check(cfg, mixed, 2048)
+	short := cfg
+	short.totalContext = 1024
+	check(short, nil, 512)
+	measured := &gpu.Calibration{Prompt: []gpu.PromptTiming{{Rows: 512, Prefill: time.Second}}}
+	check(cfg, measured, 512)
+	explicit := cfg
+	explicit.userSet = map[string]bool{"batch-size": true}
+	check(explicit, nil, 512)
+	explicit.microBatch = 128
+	check(explicit, nil, 128)
+	exact := cfg
+	exact.fastCachedAttention = false
+	check(exact, nil, 512)
+	other := cfg
+	other.parallel = 2
+	check(other, nil, 512)
+	host.GPUName = "Apple M1"
+	check(cfg, nil, 512)
+	host.GPUName = "Apple M2 Pro"
+	model.StreamedMLAWorkspace = 0
+	check(cfg, nil, 512)
+	model.StreamedMLAWorkspace = 160 << 20
+	minimum, err := model.MinimumMetalBudget(gpu.MetalMemoryRequest{
+		Slots: 1, Context: wide.MaxContext, Paged: true, PoolBytes: wide.PoolBytes, ScratchRows: 2048,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.HostAvailable = gib + minimum + model.StreamedMLAWorkspace - 1
+	narrow := check(cfg, nil, 512)
+	host.HostAvailable++
+	fitted := check(cfg, nil, 2048)
+	mixed.WeightCache = &gpu.WeightCacheTiming{Bytes: 32 << 20, Cached: time.Second, Uncached: 2 * time.Second}
+	if preserved := check(cfg, mixed, 512); preserved.WeightCacheBytes != mixed.WeightCache.Bytes {
+		t.Fatalf("lost measured weight cache: %+v", preserved)
+	}
+	if narrow.PoolBytes != wide.PoolBytes || fitted.PoolBytes != wide.PoolBytes || narrow.MaxContext != wide.MaxContext {
+		t.Fatalf("changed KV capacity: narrow %+v, wide %+v", narrow, fitted)
+	}
+}

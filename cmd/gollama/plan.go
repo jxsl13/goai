@@ -220,6 +220,24 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 			}
 		}
 	}
+	// A wider streamed MLA pass reuses each reconstructed tile across more
+	// queries. Keep the fitted KV capacity and any measured prefill choice.
+	const wideMLARows = 2048
+	if host.GPUName == "Apple M2 Pro" && model.StreamedMLAWorkspace > 0 && user.fastCachedAttention &&
+		request.Paged && !request.Q8 && request.Slots == 1 && capacity.Context >= wideMLARows &&
+		plan.DraftContext == 0 && plan.PrefillChunk == defaultPrefillRows && user.explicitTokenBudget() == 0 &&
+		(cal == nil || !slices.ContainsFunc(cal.Prompt, func(p gpu.PromptTiming) bool { return p.Prefill > 0 })) {
+		trial := request
+		trial.Context, trial.PoolTokens, trial.PoolBytes = capacity.Context, 0, capacity.PoolBytes
+		trial.ScratchRows = wideMLARows
+		trial.WeightCacheBytes = chooseWeightCache(model, cal, request, capacity)
+		if minimum, err := model.MinimumMetalBudget(trial); err == nil && minimum <= trial.Budget-model.StreamedMLAWorkspace {
+			request.Budget -= model.StreamedMLAWorkspace
+			request.ScratchRows = wideMLARows
+			plan.PrefillChunk = wideMLARows
+			plan.Reasons = append(plan.Reasons, "using the 2048-row M2 Pro streamed MLA prefill fallback")
+		}
+	}
 	if plan.DraftContext > 0 {
 		if user.draft.q8KV {
 			plan.Reasons = append(plan.Reasons, "separate draft uses paged Q8 KV")

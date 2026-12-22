@@ -92,7 +92,7 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 	// and typical prefill scratch before considering extra score storage.
 	if device, ok := dev.(interface{ SupportsWideMLAPrefill() bool }); ok && device.SupportsWideMLAPrefill() &&
 		memory.wideMLAPrefill && storage == kvF16 {
-		d.mlaStreamPrefill = d.qkNope == 128 && d.vHead == 128
+		d.mlaStreamPrefill = memory.StreamedMLAWorkspace > 0
 		if known && d.ops.newZeroBuffer != nil {
 			memory.Batchable = true
 			capacity := MetalMemoryCapacity{Context: model.Config.Ctx, PoolBytes: layout.reserved}
@@ -356,6 +356,22 @@ func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSee
 			if layer.MoE.Shared != nil {
 				shared = max(shared, layer.MoE.Shared.Gate.Out)
 			}
+		}
+	}
+	if m.wideMLAPrefill && storage == kvF16 && c.QKNope == 128 && c.VHead == 128 {
+		// mtl_mla_stream_prefill stores 512 reconstructed K/V rows and
+		// one F32 peak and mass for every query/head pair.
+		const rows = 2048
+		m.StreamedMLAWorkspace = 512*int64(c.Heads*(c.QKNope+c.QKRope+c.VHead))*2 +
+			rows*int64(c.Heads)*2*4
+		if experts > 0 {
+			// mtl_recorder_moe_add stores the hidden and down products
+			// for every route, four route arrays, and 32-row tile headers.
+			// These buffers share the command with the attention scratch.
+			routes := int64(rows) * int64(c.TopK)
+			headers := (routes/32 + int64(experts)) * 3 * 4
+			m.StreamedMLAWorkspace += routes*4*(int64(c.MoEHidden)+int64(c.Dim)+4) +
+				((headers + 255) &^ 255) + 7*4
 		}
 	}
 	d := Decoder{
