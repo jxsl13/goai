@@ -13,6 +13,12 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
+// NativeMLAFullKeys reports whether both products in the M2 Pro compact
+// F16 whole-key path use native compute kernels at this key count.
+func (m decodeRecorder) NativeMLAFullKeys(keys int) bool {
+	return keys >= C.MTLMLAFullKeyMin && keys <= C.MTLMLAFullKeyMax && C.mtl_mla_native_products_available() != 0
+}
+
 // StreamMLAPrefill reconstructs one tile of per-head K/V at a time from the
 // compact DeepSeek-V2-Lite cache. An unavailable pipeline leaves the recorder untouched.
 func (m decodeRecorder) StreamMLAPrefill(q, compressed, latent, wk, wv, inv, cache, queries, out gpudecode.Buffer,

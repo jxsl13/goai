@@ -599,6 +599,18 @@ Compare complete output and response time in both cases.
     [PagedAttention's logical and physical blocks](https://arxiv.org/abs/2309.06180)
     and [compact MLA append measurements](perf-notes-mla.md#reading-compact-mla-pages-during-a-cached-append).
 
+20. When extending an optimization across a dispatch boundary, test
+    the immediately preceding shape as a negative control. Record the
+    actual score and value dispatches separately. A padded and a live
+    shape can produce identical output while selecting different
+    implementations. Compare complete synchronized calls at ordinary,
+    partially funded and fully funded scratch sizes, then fork the same
+    trained state and score every vocabulary entry. Gate the production
+    change on the capabilities of the pipelines it will actually use.
+    Metal reports the thread limit per compiled pipeline.
+    [Apple threadgroup limits](https://developer.apple.com/documentation/metal/mtlcomputepipelinestate/maxtotalthreadsperthreadgroup)
+    and [whole-key MLA verification](perf-notes-mla.md#live-queries-in-native-whole-key-attention).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

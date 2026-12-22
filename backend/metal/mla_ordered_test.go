@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/internal/bench"
 	"github.com/jxsl13/goai/tensor"
@@ -157,29 +158,66 @@ func checkOrderedPrefillOutputs(t *testing.T, cache, values *metal.DeviceBuffer,
 // In the exact path above 65,536 keys, removing alignment rows keeps the
 // visible interval and reduction order for every real query.
 func TestOrderedMLAUnpaddedTail(t *testing.T) {
+	checkMLAUnpaddedTail(t, [][3]int{{9, 65537, 0}, {17, 65551, 0}, {31, 65567, 0}, {9, 131073, 0}})
+}
+
+func TestFullKeyMLAUnpaddedTail(t *testing.T) {
+	requireMetalProfile(t)
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	r, err := (metal.Backend{}).NewDecodeRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Free()
+	native := r.(interface{ NativeMLAFullKeys(int) bool })
+	for _, tc := range []struct {
+		keys int
+		want bool
+	}{{34815, false}, {34816, true}, {65536, true}, {65537, false}} {
+		if got := native.NativeMLAFullKeys(tc.keys); got != tc.want {
+			t.Fatalf("%d keys: native products %t, want %t", tc.keys, got, tc.want)
+		}
+	}
+	checkMLAUnpaddedTail(t, [][3]int{{9, 34817, 0}, {17, 40977, 12}, {31, 49155, 32}, {9, 65521, 8}, {17, 65534, 32}})
+}
+
+func checkMLAUnpaddedTail(t *testing.T, shapes [][3]int) {
 	requireMetalProfile(t)
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro")
 	}
 	const h, rank, rope = 16, 512, 64
 	const width = rank + rope
-	for _, tc := range []struct{ rows, keys int }{{9, 65537}, {17, 65551}, {31, 65567}, {9, 131073}} {
-		t.Run(fmt.Sprintf("%dx%d", tc.rows, tc.keys), func(t *testing.T) {
-			pad := -tc.keys & 15
-			values := bench.RandF32(tensor.Shape{tc.keys + pad, width}, 17).Storage().F32()
-			clear(values[tc.keys*width:])
+	for _, tc := range shapes {
+		rows, keys, scoreRows := tc[0], tc[1], tc[2]
+		t.Run(fmt.Sprintf("%dx%d", rows, keys), func(t *testing.T) {
+			pad := -keys & 15
+			values := bench.RandF32(tensor.Shape{keys + pad, width}, 17).Storage().F32()
+			clear(values[keys*width:])
 			cache := latentHalfCache(t, values)
-			q := profileBuffer(t, bench.RandF32(tensor.Shape{tc.rows + pad, h * width}, 13).Storage().F32())
-			var want []float32
-			for _, extra := range []int{pad, 0} {
-				got := make([]float32, (tc.rows+extra)*h*rank+1)
-				got[len(got)-1] = -12345
-				out := profileBuffer(t, got)
-				r, err := (metal.Backend{}).NewDecodeRecorder()
+			q := profileBuffer(t, bench.RandF32(tensor.Shape{rows + pad, h * width}, 13).Storage().F32())
+			var scores gpudecode.Buffer
+			if scoreRows > 0 {
+				b, err := (metal.Backend{}).NewDecodeF32Zeros(scoreRows * h * (keys + pad))
 				if err != nil {
 					t.Fatal(err)
 				}
-				err = r.(selectableLatentAttention).AttendMLALatentsWithOptions(q, cache, out, tc.rows+extra, tc.keys+extra, h, rank, rope, 1.0/24, false, nil)
+				defer b.Release()
+				scores = b
+			}
+			var want []float32
+			for _, extra := range []int{pad, 0} {
+				got := make([]float32, (rows+extra)*h*rank+1)
+				got[len(got)-1] = -12345
+				out := profileBuffer(t, got)
+				var trace backend.RecorderProfile
+				r, err := (metal.Backend{}).NewDecodeProfilingRecorder(256, &trace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = r.(selectableLatentAttention).AttendMLALatentsWithOptions(q, cache, out, rows+extra, keys+extra, h, rank, rope, 1.0/24, false, scores)
 				if err == nil {
 					err = r.Finish()
 				}
@@ -187,14 +225,17 @@ func TestOrderedMLAUnpaddedTail(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if trace.OmittedMPS != 0 {
+					t.Fatalf("expected native products, got %d MPS operations", trace.OmittedMPS)
+				}
 				if err := out.DownloadF32(got); err != nil {
 					t.Fatal(err)
 				}
 				if got[len(got)-1] != -12345 {
 					t.Fatal("overwrote output guard")
 				}
-				got = got[:tc.rows*h*rank]
-				if extra != 0 {
+				got = got[:rows*h*rank]
+				if want == nil {
 					want = got
 					continue
 				}

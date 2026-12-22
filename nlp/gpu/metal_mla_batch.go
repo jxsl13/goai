@@ -4,13 +4,21 @@ package gpu
 // non-finite MPS results when reusing the window after a 512-row chunk.
 const mlaTailRows = 15
 
-func (d *Decoder) mlaWindowPadding(pos, rows int) int {
-	// Beyond the full-key horizon the exact M2 Pro path uses an ordered
-	// native reduction. Its causal bound depends only on the real rows.
-	if rows <= 8 || d.mlaStreamPrefill && !d.fastCachedAttention && pos+rows > mlaLongMaxKeys {
+func (d *Decoder) mlaWindowPadding(mla mlaLatentRecorder, pos, rows int) int {
+	keys := pos + rows
+	if rows <= 8 || keys&mlaTailRows == 0 {
 		return 0
 	}
-	keys := pos + rows
+	if d.mlaStreamPrefill && !d.fastCachedAttention {
+		// Ordered attention above 64K is native. Below it, a missing
+		// score or value pipeline can still select an MPS product.
+		if keys > mlaLongMaxKeys {
+			return 0
+		}
+		if native, ok := mla.(interface{ NativeMLAFullKeys(int) bool }); ok && native.NativeMLAFullKeys(keys) {
+			return 0
+		}
+	}
 	// Preserve the original reduction for short prompts. MPS starts
 	// at 32 query rows or 512 visible keys on DeepSeek-V2-Lite.
 	pad := -keys & 7
@@ -230,7 +238,7 @@ func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, i
 	// Rounding the query count and key count together leaves every
 	// real row's causal boundary unchanged. Only the live rows are
 	// projected and published. Padding stays in the private window.
-	pad := d.mlaWindowPadding(pos, n)
+	pad := d.mlaWindowPadding(mla, pos, n)
 	window := b.paged != nil || base != 0 || pad > 0
 	cache := layer.kC
 	if window {
