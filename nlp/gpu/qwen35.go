@@ -72,7 +72,7 @@ type qwen35MetalConfig struct {
 // A single-slot cache may then replay the suffix on an exact repeat.
 // With embedded MTP generation the checkpoint also keeps the preceding
 // target residual for the draft. Ordinary and MTP prompts reuse checkpoints
-// from their own prefill path. Zero slots disables the cache.
+// from their own prefill path. Use zero slots to disable the cache.
 func WithQwen35PrefixCache(slots int) Qwen35MetalOption {
 	return func(c *qwen35MetalConfig) { c.prefixSlots = slots }
 }

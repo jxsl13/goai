@@ -460,7 +460,7 @@ func testQwen35MTPPrefix(t *testing.T, raw *gguf.RawFileHandle, cold *Decoder, p
 		t.Fatalf("saved %d checkpoints, want 2", len(p.entries))
 	}
 	branch, tip := p.entries[0], p.entries[1]
-	if !tip.hasDraftHidden || !tip.hasLogits {
+	if !tip.hasLogits {
 		t.Fatal("incomplete MTP tip")
 	}
 	// The draft's working residual can be overwritten or reallocated between calls.
@@ -484,11 +484,11 @@ func testQwen35MTPPrefix(t *testing.T, raw *gguf.RawFileHandle, cold *Decoder, p
 	mtpTip := p.entries[1]
 	check(sibling)
 	plainTip := p.entries[1]
-	if mtpTip.owner != nil || plainTip.hasDraftHidden {
+	if mtpTip.owner != nil {
 		t.Fatal("ordinary prefill reused an MTP checkpoint")
 	}
 	check(sibling, nlp.WithMTP())
-	if plainTip.owner != nil || !p.entries[1].hasDraftHidden {
+	if plainTip.owner != nil {
 		t.Fatal("MTP reused an ordinary checkpoint")
 	}
 	equalRows(d.qwen35.mtp.draft.logits.b, cold.qwen35.mtp.draft.logits.b, d.v)

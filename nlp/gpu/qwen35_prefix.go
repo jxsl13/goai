@@ -217,6 +217,8 @@ func (p *qwen35PrefixCache) match(prompt, boundaries []int, shared int, mtp bool
 		}
 		limit = end
 	}
+	// MTP captures every target residual for the draft. The saved
+	// boundary row and logits must come from the same prefill path.
 	var best *Qwen35Checkpoint
 	for _, c := range p.entries {
 		if c.owner != nil && c.hasDraftHidden == mtp && c.position <= limit && (c.position != len(prompt) || c.hasLogits) &&
