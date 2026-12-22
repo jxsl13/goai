@@ -3542,6 +3542,14 @@ cosine and total-variation thresholds above and 26,321 agreed on the
 greedy token. On the 6,144-token report the independent graph at width
 512 took 9.94 s and GoAI took 13.07 s, one observation per engine.
 
+Repeat a fresh 4,096-token report and a 4,096-token append after a
+2,048-token alternate-source prefix in parent, candidate, candidate,
+parent process order. Fresh medians were 7.972 and 7.949 s. Append
+medians were 9.507 and 9.532 s. On the fresh call, end-of-call Metal
+allocations fell from 14.47 to 13.21 GiB. The caller owned another
+1.56 GiB of F32 scores in both builds. The measured gain here is
+capacity and finite results, with timing differences below 0.3%.
+
 ```sh
 export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestDeepSeekMetalExactFullPrefillRows$' -count=1
