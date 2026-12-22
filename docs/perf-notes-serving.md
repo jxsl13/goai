@@ -173,6 +173,32 @@ The M2 Pro HTTP comparison used Go 1.27.5, GoAI baseline `dfb0f2341`, llama.cpp 
 
 Reproduce with the Qwen3.5-9B serving manifest and `serve_compare.py --workloads structured --concurrency 16 64 --requests 64 --rate 32 --context 1024 --repeats 1 --seed 1867`.
 
+### Grammar masks built during the forward pass
+
+The last sampled token already fixes the grammar state for the next one, so the
+batch scheduler starts a missing mask before it submits the forward pass and
+waits for it only when it samples. Samplers that need the same missing mask at
+once build it once. A lone greedy request still tests its 32 best candidates
+first and builds no mask ahead of time. Regex guides share their state graph
+between samplers and keep building masks when they sample.
+
+Measured on 2026-12-23 on an M2 Pro (19-core GPU, 32 GiB) with
+Qwen3.5-2B Q4_K_M, a four-field `json_schema`, temperature 0.7, top-k 20 and 60
+tokens per request. Each run starts with a new guide, so its masks are cold.
+Both arms ran in one process in alternating order, eight pairs per row. Token
+IDs were equal in every pair. Mask wait is the time sampling spent waiting for
+masks, summed over the run; total times are medians.
+
+| Streams | Mask wait, built when sampling | Mask wait, built during the pass | Total before | Total after |
+|--------:|-------------------------------:|---------------------------------:|-------------:|------------:|
+| 1 | 80.5–85.6 ms | 1.8–17.4 ms | 903 ms | 922 ms |
+| 4 | 80.0–86.8 ms | 15.5–17.5 ms | 3.037 s | 2.968 s |
+
+At four streams the new path was faster in all eight pairs. At one stream total
+times ranged from 758 to 1,025 ms, because another process used the GPU for part
+of the run, and show no difference either way. The gain is limited to cold masks:
+a warm mask costs tens of microseconds.
+
 ### Mixed sampling on Metal
 
 The batch scheduler and `GenerateBatch` can mix greedy, regex-guided and pure top-p rows in one device logits batch. The top-p kernel finds the weighted cutoff, keeps boundary ties and draws in token order. Ambiguous draws use the same seeded variate on a single downloaded row. Requests with sampling controls outside this device path can fall back one row at a time when the batch also has device draws.

@@ -771,6 +771,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 			return err
 		}
 	}
+	b.prepareGuidedMasks(solo)
 	if solo && len(b.prefill) == 1 && b.prefill[0].pos+len(b.groups[0]) == len(b.prefill[0].history) {
 		return b.samplePrefill(prefiller)
 	}

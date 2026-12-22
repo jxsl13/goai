@@ -177,37 +177,55 @@ func (g *GrammarGuide) allowedMask(state int) []uint32 {
 	}
 	s := g.states[state]
 	if s.mask == nil {
-		s.mask = g.masks.get(s.key)
-		if s.mask == nil {
+		s.mask = g.masks.load(s.key, func() []uint32 {
 			if g.trie == nil {
 				g.trie = vocabTrie(g.vocab)
 			}
-			s.mask = g.trie.mask(state, g.advanceRune)
-			g.masks.put(s.key, s.mask)
-		}
+			return g.trie.mask(state, g.advanceRune)
+		})
 	}
 	return s.mask
 }
 
 // Each sampler owns its state graph. The cache shares immutable token masks
 // for equivalent parse stacks and bounds the retained key and mask bytes.
+// Samplers that need the same missing mask at once build it only once.
 type grammarMasks struct {
-	mu      sync.Mutex
-	entries map[string][]uint32
-	bytes   int
+	mu       sync.Mutex
+	entries  map[string][]uint32
+	building map[string]func() []uint32
+	bytes    int
 }
 
-func (m *grammarMasks) get(key string) []uint32 {
+func (m *grammarMasks) load(key string, build func() []uint32) []uint32 {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.entries[key]
+	if mask := m.entries[key]; mask != nil {
+		m.mu.Unlock()
+		return mask
+	}
+	shared := m.building[key]
+	if shared == nil {
+		if m.building == nil {
+			m.building = make(map[string]func() []uint32)
+		}
+		shared = sync.OnceValue(func() []uint32 {
+			mask := build()
+			m.keep(key, mask)
+			return mask
+		})
+		m.building[key] = shared
+	}
+	m.mu.Unlock()
+	return shared()
 }
 
-func (m *grammarMasks) put(key string, mask []uint32) {
+// keep ends a build and retains its mask within the byte limit.
+func (m *grammarMasks) keep(key string, mask []uint32) {
 	const capacity = 4 << 20
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if size := len(mask)*4 + len(key); size <= capacity-m.bytes && m.entries[key] == nil {
+	delete(m.building, key)
+	if size := len(mask)*4 + len(key); size <= capacity-m.bytes {
 		if m.entries == nil {
 			m.entries = make(map[string][]uint32)
 		}
