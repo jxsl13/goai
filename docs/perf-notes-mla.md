@@ -3276,8 +3276,7 @@ This direct decoder policy is opt-in via `SetFastCachedAttention(true)`.
 It qualifies complete 1,024- and 2,048-row tiles with more than 32,768
 and at most 65,536 visible keys. Longer calls can issue
 multiple complete tiles. Earlier tiles finish at the final cache write
-and the final tile produces the scores. Unaligned starting positions
-are included; the row count controls eligibility for a complete tile.
+and the final tile produces the scores. An unaligned starting position can qualify when a complete tile fits.
 
 For a past key visible to all 2,048 queries, one compact head requires
 2,048 × (576 + 512) multiply-adds for scores and values. The streamed
@@ -3306,8 +3305,9 @@ go test ./nlp/gpu -run '^TestDeepSeekMetalLongDirectAppend$' -count=1
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalDirectFastAppend$' -benchtime=2x
 ```
 
-Across 22 trained forks around the lower boundary, all 198 greedy
-choices matched the parent. Of the 198 full-vocabulary comparisons,
+First qualify complete tiles starting at or beyond 32,768 keys. Across
+22 trained forks around this boundary, all 198 greedy choices matched
+the parent. Of the 198 full-vocabulary comparisons,
 197 met both parent distribution criteria. The cosine miss was 0.99414
 with total variation 0.000020. The largest variation in the sweep was
 0.0553. Against the original per-head F16 reference, distribution passes
@@ -3337,3 +3337,44 @@ of eight forks, including previously unused repository guide and code
 sources, passed all 72 parent and reference distribution checks under
 the selected full-tile policy. Both builds matched 70/72 reference
 greedy IDs.
+
+Repeat the two sensitive 2,048-token forks in reverse implementation
+order. After 32,768 cached report tokens, median time through the final
+logits went from 16.64 s (16.49–16.78) to 11.78 s (11.76–11.81).
+For the alternate suffix after 40,960 cached tokens, it went from
+20.42 s (20.22–20.62) to 14.13 s (14.05–14.21). Each repeated fork
+reproduced its earlier nine full-vocabulary rows bit for bit within
+that build.
+
+With the public greedy `Generate` call, submit the entire 40,960-token
+report in one request. Use a 44,032-token context, warm each process
+with 96 tokens, and generate eight tokens. In one run per GoAI build,
+latency fell from 161.85 to 138.64 s. The eight token IDs matched both
+the parent and llama.cpp. To check a longer prefix that the candidate
+wrote itself, continue a common 32,768-token cache to 40,960 tokens with
+each implementation. The appended F16 KV rows were byte-identical across
+the first nine layers. The first difference was in layer 9 (zero-based),
+whose input includes the output of the first streamed block.
+
+Cross the prefix writer and suffix reader on two forks after 40,960
+tokens. For the report suffix, all four writer/reader combinations
+passed 8/9 reference distribution checks and matched all nine greedy
+choices. For the alternate suffix, all four passed 7/9 and matched 7/9
+greedy choices. The maximum variation on that suffix was 0.1550 with
+the parent producing both prefix and suffix, and 0.1537 with the
+candidate producing both.
+
+For the upper boundary, restore a candidate-generated 65,536-token
+cache into each decoder and fork it at seven combinations of prefix depth and append width, using
+the same saved bytes in both arms. One 2,048-token report append after
+63,488 cached tokens took 29.89 s on the parent and 20.41 s on the
+candidate. An alternate-source append at the same depth took 29.89 and
+20.40 s. After 64,512 cached tokens, a 2,048-token append could use
+one complete streamed tile before reaching the limit, taking 26.31 s
+against 30.32 s on the parent. The 512-row control after 65,536 cached
+tokens reproduced all nine parent vectors bit for bit.
+
+All 63 upper-boundary rows passed the parent distribution and greedy
+checks. Against the independent compact F16 reference, both builds passed
+62/63 distribution checks and all 63 greedy checks. These are isolated
+append timings excluding creation and restore of the common prefix.
