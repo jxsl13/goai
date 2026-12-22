@@ -387,8 +387,12 @@ kernel void m2_flash_rect_full_qk(device const float *q [[buffer(0)]], device co
                                   threadgroup half *shared [[threadgroup(0)]], uint3 group [[threadgroup_position_in_grid]],
                                   ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
                                   ushort lane [[thread_index_in_simdgroup]]) {
-    if (flags[group.y * s.heads + group.x]) return;
-    flash_tile<half, 192, 64, 32, false, false, 128, false, true, false>(q, k, v, out, s, shared, group, tid, sg, lane, nullptr, nullptr);
+    uint flagRow = largeFlashTile ? group.y : group.y / 2;
+    if (flags[flagRow * s.heads + group.x]) return;
+    if (largeFlashTile)
+        flash_tile<float, 192, 64, 32, false, false, 128>(q, k, v, out, s, (threadgroup float *)shared, group, tid, sg, lane, nullptr, nullptr);
+    else
+        flash_tile<half, 192, 32, 32, false, false, 128>(q, k, v, out, s, shared, group, tid, sg, lane, nullptr, nullptr);
 }
 
 // Keep each row's online softmax state across reconstructed cache tiles.

@@ -8113,39 +8113,45 @@ static BOOL encode_m2_short_rect(void *rec, void *q, void *k, void *v, void *out
     return YES;
 }
 
-// Reconstructed F16 attention uses half matrix instructions only for tiles
-// whose leading query band survives a binary16 round trip. Separate pipelines
-// keep the F32 fallback's register requirements out of the half-QK kernel.
-static BOOL encode_m2_rect_precisions(void *rec, void *q, void *k, void *v, void *out, int sq, int sk, float scale) {
-    const unsigned heads = 16, blocks = ((unsigned)sq + 63) / 64;
-    bool aligned = sq % 64 == 0 && sk % 32 == 0;
-    static dispatch_once_t initClassifier, init[2];
-    static id<MTLComputePipelineState> classify, qk[2][2];
-    id<MTLLibrary> lib = m2_library(M2Flash);
-    dispatch_once(&initClassifier, ^{
-        id<MTLFunction> chooser = [lib newFunctionWithName:@"m2_rect_query_precision"];
-        if (chooser) classify = [gDevice newComputePipelineStateWithFunction:chooser error:NULL];
-    });
-    dispatch_once(&init[aligned], ^{
+static id<MTLComputePipelineState> m2_rect_query_pipeline(bool narrow, bool large, bool aligned) {
+    static dispatch_once_t init[2][2][2];
+    static id<MTLComputePipelineState> pipelines[2][2][2];
+    dispatch_once(&init[narrow][large][aligned], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         bool yes = true, no = false;
         uint16_t group = 0;
         [constants setConstantValue:&yes type:MTLDataTypeBool atIndex:2];
+        [constants setConstantValue:&large type:MTLDataTypeBool atIndex:3];
         [constants setConstantValue:&aligned type:MTLDataTypeBool atIndex:4];
         [constants setConstantValue:&no type:MTLDataTypeBool atIndex:13];
         [constants setConstantValue:&group type:MTLDataTypeUShort atIndex:18];
         [constants setConstantValue:&no type:MTLDataTypeBool atIndex:22];
-        for (int narrow = 0; narrow < 2; narrow++) {
-            NSString *name = narrow ? @"m2_flash_rect_fast_qk" : @"m2_flash_rect_full_qk";
-            id<MTLFunction> fn = [lib newFunctionWithName:name constantValues:constants error:NULL];
-            if (fn) qk[aligned][narrow] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
-        }
+        NSString *name = narrow ? @"m2_flash_rect_fast_qk" : @"m2_flash_rect_full_qk";
+        id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:name constantValues:constants error:NULL];
+        if (fn) pipelines[narrow][large][aligned] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipelines[narrow][large][aligned];
+}
+
+// Both pipelines consume one precision flag per 64-query tile. Tiles with
+// inexact leading features keep the ordinary 32- or 64-query F32 product.
+static BOOL encode_m2_rect_precisions(void *rec, void *q, void *k, void *v, void *out, int sq, int sk, float scale) {
+    const unsigned heads = 16, blocks = ((unsigned)sq + 63) / 64;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> classify;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:@"m2_rect_query_precision"];
+        if (fn) classify = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     if (classify.threadExecutionWidth != 32 || classify.maxTotalThreadsPerThreadgroup < 256) return NO;
-    for (int narrow = 0; narrow < 2; narrow++)
-        if (qk[aligned][narrow].threadExecutionWidth != 32 || qk[aligned][narrow].maxTotalThreadsPerThreadgroup < 256) return NO;
-    NSUInteger scratch = 192 * 32 * sizeof(uint16_t);
-    if (scratch > gDevice.maxThreadgroupMemoryLength) return NO;
+    unsigned tile[] = {sq <= 512 ? 32u : 64u, 64};
+    NSUInteger scratch[] = {192 * 36 * (sq <= 512 ? sizeof(uint16_t) : sizeof(float)), 192 * 32 * sizeof(uint16_t)};
+    id<MTLComputePipelineState> qk[2];
+    for (int narrow = 0; narrow < 2; narrow++) {
+        qk[narrow] = m2_rect_query_pipeline(narrow, tile[narrow] == 64, sq % tile[narrow] == 0 && sk % 32 == 0);
+        if (qk[narrow].threadExecutionWidth != 32 || qk[narrow].maxTotalThreadsPerThreadgroup < 4 * tile[narrow] ||
+            scratch[narrow] > gDevice.maxThreadgroupMemoryLength) return NO;
+    }
     id<MTLBuffer> flags = recorder_prefill_scratch(rec, M2RectQueryFlags, (NSUInteger)heads * blocks);
     if (!flags) return NO;
     M2FlashShape shape = {sq, sk, heads, heads, 1, 1, scale, 0, heads * 192, 0};
@@ -8161,15 +8167,16 @@ static BOOL encode_m2_rect_precisions(void *rec, void *q, void *k, void *v, void
     recorder_memory_barrier(rec);
     for (int narrow = 0; narrow < 2; narrow++) {
         enc = recorder_compute_encoder(rec, narrow ? @"mha.rect.prefill.fast_qk" : @"mha.rect.prefill.full_qk");
-        [enc setComputePipelineState:qk[aligned][narrow]];
+        [enc setComputePipelineState:qk[narrow]];
         [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
         [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
         [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
         [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
         [enc setBytes:&shape length:sizeof(shape) atIndex:4];
         [enc setBuffer:flags offset:0 atIndex:5];
-        [enc setThreadgroupMemoryLength:scratch atIndex:0];
-        [enc dispatchThreadgroups:grid threadsPerThreadgroup:threads];
+        [enc setThreadgroupMemoryLength:scratch[narrow] atIndex:0];
+        unsigned count = ((unsigned)sq + tile[narrow] - 1) / tile[narrow];
+        [enc dispatchThreadgroups:MTLSizeMake(heads, count, 1) threadsPerThreadgroup:MTLSizeMake(tile[narrow] * 4, 1, 1)];
         recorder_end_compute_encoder(rec, enc);
     }
     return YES;

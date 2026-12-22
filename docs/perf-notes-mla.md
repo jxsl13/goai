@@ -3772,11 +3772,17 @@ features and its 64 rotary features. At widths 63, 511, 512, 1,024,
 2,047 and 2,048, every sampled leading 8 × 8 fragment survived a
 binary16 round trip exactly. None of the rotary fragments did.
 
+In a separate instrumented serving run, read the classifier flags after
+GPU completion for the 6,144- and 16,384-token requests. Across 234
+eligible layer calls, all 119,808 tiles qualified for the half-input
+product. Time the requests again without reading back those flags.
+
 For reconstructed F16 KV, the decoder checks each live 64-query tile
 of each head on the GPU. When all leading values are finite and exactly
 representable, use half matrix operands for those first 128 features.
 The rotary features use F32 operands. A tile containing an inexact
-leading value takes the F32 pipeline. Both pipelines accumulate into
+leading value takes the ordinary F32 product at its previous 32- or
+64-query width. Both pipelines accumulate into
 F32 in feature order and compute the softmax and the value product in
 F32. The 16 heads need 512 bytes of flags for a 2,048-row pass. This
 path covers 321–2,048 queries with 4,096–32,768 visible keys on the
