@@ -5,6 +5,9 @@ import (
 	"container/list"
 	"os"
 	"testing"
+
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
 )
 
 // A page queued for writing is served from memory: an evicted page can be
@@ -49,5 +52,26 @@ func TestMetalKVDiskTrimBeforeWriter(t *testing.T) {
 	}
 	if got, ok := c.load(metalKVHash{2}); !ok || got[0] != 2 {
 		t.Fatal("missing last page")
+	}
+}
+
+func TestMetalKVDiskQ8PrefillNamespace(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Tensors: map[string]gguf.QuantTensor{}}}
+	for _, tc := range []struct {
+		name            string
+		outputs, inputs int
+		want            string
+	}{
+		{"output.weight", 2048, 10944, ""},
+		{"blk.0.attn_q.weight", 8192, 2048, "FP32 Q8_0 prefill v1"},
+		{"blk.2.ffn_up.weight", 4096, 10944, "FP32 Q8_0 prefill v1"},
+		{"blk.0.ffn_down.weight", 2048, 10944, "FP32 Q8_0 prefill v2"},
+		{"blk.1.proj.weight", 1024, 10944, "FP32 Q8_0 prefill v2"},
+	} {
+		raw.Tensors[tc.name] = gguf.QuantTensor{Shape: tensor.Shape{tc.outputs, tc.inputs}, GGType: uint32(gguf.Q8_0)}
+		if got := q8PrefillNamespace(raw); got != tc.want {
+			t.Errorf("%s namespace = %q, want %q", tc.name, got, tc.want)
+		}
+		delete(raw.Tensors, tc.name)
 	}
 }
