@@ -157,6 +157,34 @@ func BenchmarkQwen35MetalLoad(b *testing.B) {
 	b.ReportMetric(retained/(1<<20)/float64(b.N), "retained-Go-MiB/op")
 }
 
+// BenchmarkQwen35DraftPrefill measures the recurrent draft state needed
+// before the first verification window on a repeated 4,096-token document.
+func BenchmarkQwen35DraftPrefill(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const length = 4096
+	if len(tokens) < length {
+		b.Fatal("insufficient input tokens")
+	}
+	for _, slots := range []int{0, 2} {
+		b.Run(fmt.Sprintf("slots%d", slots), func(b *testing.B) {
+			d, err := NewQuantQwen35MetalFromGGUF(raw, length, WithQwen35PrefixCache(slots))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			prefill := func() {
+				if err := prefillSpeculativeCache(d, tokens[:length]); err != nil {
+					b.Fatal(err)
+				}
+			}
+			prefill()
+			for b.Loop() {
+				prefill()
+			}
+		})
+	}
+}
+
 // BenchmarkQwen35RepeatedPromptScores measures a complete final vocabulary
 // row for the same document, including the download into caller storage.
 func BenchmarkQwen35RepeatedPromptScores(b *testing.B) {

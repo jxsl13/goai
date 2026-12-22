@@ -196,7 +196,7 @@ func (d *Decoder) generateQwen35MTP(prompt []int, maxNew int, sampler nlp.TokenS
 		return nil, err
 	}
 	if q.prefix != nil {
-		if _, err := d.prefillQwen35(prompt, nil, m); err != nil {
+		if _, err := d.prefillQwen35(prompt, nil, m, false); err != nil {
 			return nil, err
 		}
 	} else {

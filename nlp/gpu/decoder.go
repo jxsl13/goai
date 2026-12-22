@@ -4556,8 +4556,8 @@ func (d *Decoder) StepNLastInto(tokens []int, pos int, out []float32) error {
 	if len(out) != d.v {
 		return fmt.Errorf("nlp/gpu(%s): StepNLastInto output length %d != vocab %d", d.ops.name, len(out), d.v)
 	}
-	if pos == 0 && d.qwen35 != nil && d.qwen35.canReuseScoringPrefix() {
-		_, err := d.prefillQwen35(tokens, out, nil)
+	if pos == 0 && d.qwen35 != nil && d.qwen35.canReusePrefixOnRestart() {
+		_, err := d.prefillQwen35(tokens, out, nil, false)
 		return err
 	}
 	return d.stepNInto(tokens, pos, true, out)
@@ -4621,6 +4621,10 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 }
 
 func (d *Decoder) prefillCache(tokens []int) error {
+	if d.qwen35 != nil && d.qwen35.canReusePrefixOnRestart() {
+		_, err := d.prefillQwen35(tokens, nil, nil, true)
+		return err
+	}
 	if d.mlaPrefix != nil {
 		_, err := d.prefillMLAPrefix(tokens, nil, true)
 		return err
@@ -5061,7 +5065,7 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler, opts ..
 func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler, prefillDone func(), control generation.Config) ([]int, error) {
 	return d.generateWithPrefill(prompt, maxNew, s, func(logits []float32) error {
 		if cached == 0 && prefillDone == nil && d.qwen35 != nil && d.qwen35.prefix != nil {
-			_, err := d.prefillQwen35(prompt, logits, nil)
+			_, err := d.prefillQwen35(prompt, logits, nil, false)
 			return err
 		}
 		if err := d.stepNInto(prompt[cached:], cached, true, logits); err != nil {

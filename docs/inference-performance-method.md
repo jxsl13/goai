@@ -881,6 +881,14 @@ Compare complete output and response time in both cases.
     history to catch stale logits and incompatible final tiles.
     [DeepSeek speculative prefill](perf-notes-omlx.md#deepseek-speculative-prefill).
 
+44. Time the interval between callbacks when prefill runs in stages.
+    An external draft can begin processing its prompt after the target
+    has already emitted a token. Keep the target, draft, token IDs,
+    verification width and sampler fixed. Record each model's consumed
+    position after acceptance or rollback, then force identical
+    continuations through both states and compare complete vocabularies.
+    [Recurrent draft prefill](perf-notes-omlx.md#recurrent-draft-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
