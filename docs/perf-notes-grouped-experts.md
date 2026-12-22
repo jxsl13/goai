@@ -1311,3 +1311,23 @@ Its retained-heap metric measures the change from an already mapped GGUF.
 GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35MetalLoad$' -benchtime=1x -count=2
 ```
+
+
+## Indexed gate/up threadgroups on short Qwen prompts
+
+Keep Qwen3.6-35B-A3B's Q4_K dot products and existing Q5_K down product
+fixed. Change the mapping of expert slots and output channels onto
+threadgroups. The parent uses two SIMD groups to produce two channels,
+with a threadgroup barrier between the projections and SwiGLU. Test
+one, two, four and eight pairs per threadgroup. Separately let one SIMD
+group compute both projections sequentially. Cross both choices with
+slot groups of one, eight and 64 in the dispatch grid. Check the pipeline
+and launch parameters in each fresh process.
+
+On M2 Pro, block one with 63 synthetic activation rows and the first
+63 rows of the captured report routes took 4.54–4.58 ms in the two
+verified parent controls.
+The fastest of the 24 verified variants took 4.56 ms. With one slot per
+grid group, increasing parallel projection pairs from one to eight
+raised the layer time from 4.89 to 5.58 ms. These are ten synchronized
+calls per arm after warmup. The screen found no request-level candidate.
