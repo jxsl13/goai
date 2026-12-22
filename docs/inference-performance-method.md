@@ -691,6 +691,17 @@ Compare complete output and response time in both cases.
     through continuations. A matching greedy ID can conceal a changed
     reduction. [Growing Qwen prompts](perf-notes-omlx.md#growing-prompts-with-a-bounded-recurrent-cache).
 
+29. Separate a MoE router's numerical error from the error in the
+    activations it receives. First check whether capturing routing logits
+    changes the ordinary vocabulary bytes. Replay reference expert IDs
+    while retaining the candidate's logits, weights and expert products.
+    Capture the choices the candidate would have made along this path,
+    then repeat the intervention only at the disagreeing layer-token
+    positions. Re-rank the exact captured router inputs with the GGUF
+    weights in higher precision. This distinguishes choices a better
+    dot product could repair from choices that already differ upstream.
+    [Long-prefill routing controls](perf-notes-grouped-experts.md#where-qwen-prefill-width-changes-the-answer).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

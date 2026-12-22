@@ -30,13 +30,14 @@ type batchForwarder interface {
 }
 
 type config struct {
-	Context        int    `json:"requested_context,omitempty"`
-	Model          string `json:"model"`
-	Inputs         string `json:"inputs"`
-	Reference      string `json:"reference"`
-	ReferenceLabel string `json:"reference_label,omitempty"`
-	Backend        string `json:"backend"`
-	Mode           string `json:"requested_mode"`
+	Context           int    `json:"requested_context,omitempty"`
+	Qwen35PrefillRows int    `json:"qwen35_prefill_rows,omitempty"`
+	Model             string `json:"model"`
+	Inputs            string `json:"inputs"`
+	Reference         string `json:"reference"`
+	ReferenceLabel    string `json:"reference_label,omitempty"`
+	Backend           string `json:"backend"`
+	Mode              string `json:"requested_mode"`
 	policy
 }
 
@@ -64,6 +65,7 @@ type trace struct {
 
 type referenceDetails struct {
 	Microbatch         int     `json:"microbatch,omitempty"`
+	ContinuationTokens *int    `json:"continuation_tokens,omitempty"`
 	Context            int     `json:"context,omitempty"`
 	Model              string  `json:"model"`
 	Inputs             [][]int `json:"inputs"`
@@ -95,8 +97,9 @@ func main() {
 	flag.StringVar(&c.Reference, "reference", "", "directory of case-N.f32 raw llama.cpp output files")
 	flag.StringVar(&c.ReferenceLabel, "reference-label", "", "reference build/backend description for provenance")
 	flag.IntVar(&c.Context, "context", 0, "effective reference context; new reference manifests supply it automatically")
+	flag.IntVar(&c.Qwen35PrefillRows, "qwen35-prefill-rows", 0, "physical prefill width for the direct Qwen3.5-family Metal decoder (zero uses its default)")
 	flag.StringVar(&c.Backend, "backend", string(backend.CPU), "goai backend: cpu, cpu-q8k or metal")
-	flag.StringVar(&c.Mode, "mode", "all", "trace to compare: all, step, prefill, last, or forward")
+	flag.StringVar(&c.Mode, "mode", "all", "trace to compare: all, step, prefill, last, forward, or continuation")
 	flag.StringVar(&dest, "report", "", "write JSON report to this path (default stdout)")
 	flag.Float64Var(&c.MinCosine, "min-cos", 0.995, "minimum acceptable per-row cosine")
 	flag.Float64Var(&c.MaxTV, "max-tv", 0.10, "maximum acceptable per-row total variation distance")
@@ -146,8 +149,8 @@ func (r *report) compare() error {
 	if r.Context < 0 {
 		return errors.New("context must be nonnegative")
 	}
-	if !slices.Contains([]string{"all", "step", "prefill", "last", "forward"}, r.Mode) {
-		return errors.New("invalid mode: use all, step, prefill, last, or forward")
+	if !slices.Contains([]string{"all", "step", "prefill", "last", "forward", "continuation"}, r.Mode) {
+		return errors.New("invalid mode: use all, step, prefill, last, forward, or continuation")
 	}
 	if !(r.MinCosine >= -1 && r.MinCosine <= 1 && r.MaxTV >= 0 && r.MaxTV <= 1) {
 		return errors.New("invalid acceptance thresholds")
@@ -176,6 +179,25 @@ func (r *report) compare() error {
 		r.Vocab = ref.Vocab
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	var held *int
+	if ref := r.ReferenceDetails; ref != nil {
+		held = ref.ContinuationTokens
+	}
+	if held != nil {
+		if r.Mode != "all" && r.Mode != "continuation" {
+			return errors.New("compact reference contains only the prompt-end and continuation rows")
+		}
+		for i, ids := range prompts {
+			if *held < 0 || *held >= len(ids) {
+				return fmt.Errorf("case %d: continuation_tokens %d must leave a nonempty prompt", i, *held)
+			}
+		}
+	} else if r.Mode == "continuation" {
+		return errors.New("continuation mode requires reference metadata with continuation_tokens")
+	}
+	if r.Qwen35PrefillRows < 0 || (r.Qwen35PrefillRows != 0 && name != backend.Metal) {
+		return errors.New("qwen35-prefill-rows requires Metal and a nonnegative width")
 	}
 	raw, err := gguf.OpenRawModel(r.Model)
 	if err != nil {
@@ -221,7 +243,15 @@ func (r *report) compare() error {
 	var d *gpu.Decoder
 	var m nlp.QuantModel
 	if name == backend.Metal {
-		d, err = gpu.NewMetalFromGGUF(raw, max(contextLimit, longest))
+		limit := max(contextLimit, longest)
+		if r.Qwen35PrefillRows > 0 {
+			if r.Architecture != "qwen35" && r.Architecture != "qwen35moe" {
+				return fmt.Errorf("qwen35-prefill-rows is unavailable for %q", r.Architecture)
+			}
+			d, err = gpu.NewQuantQwen35MetalFromGGUF(raw, limit, gpu.WithQwen35PrefillChunkSize(r.Qwen35PrefillRows))
+		} else {
+			d, err = gpu.NewMetalFromGGUF(raw, limit)
+		}
 		if err != nil {
 			return err
 		}
@@ -252,13 +282,17 @@ func (r *report) compare() error {
 	if _, ok := m.(batchForwarder); ok {
 		modes = append(modes, "forward")
 	}
-	if r.Mode != "all" {
+	if held != nil {
+		modes = []string{"continuation"}
+	} else if r.Mode != "all" {
 		modes = []string{r.Mode}
 	}
 	for i, ids := range prompts {
 		for _, mode := range modes {
 			t := &trace{Case: i, Mode: mode, ExpectedRows: len(ids)}
-			if mode == "last" || (mode == "prefill" && m != nil) {
+			if held != nil {
+				t.ExpectedRows = *held + 1
+			} else if mode == "last" || (mode == "prefill" && m != nil) {
 				t.ExpectedRows = 1
 			}
 			r.Traces = append(r.Traces, t)
@@ -281,9 +315,14 @@ func (r *report) checkCase(t *trace, ids []int, d *gpu.Decoder, m nlp.QuantModel
 	if err != nil {
 		return err
 	}
-	n := int64(len(ids)) * 4
+	referenceRows := len(ids)
+	if t.Mode == "continuation" {
+		referenceRows = *r.ReferenceDetails.ContinuationTokens + 1
+	}
+	first := len(ids) - referenceRows
+	n := int64(referenceRows) * 4
 	if stat.Size() == 0 || stat.Size()%n != 0 {
-		return fmt.Errorf("reference has %d bytes for %d rows", stat.Size(), len(ids))
+		return fmt.Errorf("reference has %d bytes for %d rows", stat.Size(), referenceRows)
 	}
 	vocab := int(stat.Size() / n)
 	if r.Vocab != 0 && r.Vocab != vocab {
@@ -293,19 +332,22 @@ func (r *report) checkCase(t *trace, ids []int, d *gpu.Decoder, m nlp.QuantModel
 	if slices.Max(ids) >= vocab {
 		return fmt.Errorf("input token outside reference vocabulary of %d", vocab)
 	}
-	check := rowCheck{f: f, vocab: vocab, policy: r.policy, t: t}
+	check := rowCheck{f: f, first: first, vocab: vocab, policy: r.policy, t: t}
 	// Generate reserves space for the sampled token, even though its final
 	// input has valid logits. At full capacity score the inputs directly,
 	// without increasing Ctx and potentially changing the RoPE profile.
 	dense, isDense := m.(*nlp.QuantLlama)
 	full := isDense && dense.Config.Ctx == len(ids)
-	if full && t.Mode == "step" {
+	if full && (t.Mode == "step" || t.Mode == "continuation") {
 		t.BoundaryAPI = "DecodeStep"
 		ctx, cache := backend.NewContext().WithBackend(cpu), dense.NewCache()
 		for pos, id := range ids {
 			logits, err := dense.DecodeStep(ctx, cache, id, pos)
 			if err != nil {
 				return fmt.Errorf("position %d: %w", pos, err)
+			}
+			if pos < first {
+				continue
 			}
 			if err := checkTensor(&check, logits, 1, pos, false); err != nil {
 				return err
@@ -328,6 +370,24 @@ func (r *report) checkCase(t *trace, ids []int, d *gpu.Decoder, m nlp.QuantModel
 		return checkTensor(&check, logits, len(ids), 0, t.Mode != "forward")
 	}
 	if d != nil {
+		if t.Mode == "continuation" {
+			logits := make([]float32, vocab)
+			if err := d.StepNLastInto(ids[:first+1], 0, logits); err != nil {
+				return err
+			}
+			if err := verify(&check, first, logits); err != nil {
+				return err
+			}
+			for pos := first + 1; pos < len(ids); pos++ {
+				if err := d.StepInto(ids[pos], pos, logits); err != nil {
+					return fmt.Errorf("position %d: %w", pos, err)
+				}
+				if err := verify(&check, pos, logits); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		if t.Mode == "last" {
 			logits, err := d.StepNLast(ids, 0)
 			if err != nil {
@@ -362,7 +422,9 @@ func (r *report) checkCase(t *trace, ids []int, d *gpu.Decoder, m nlp.QuantModel
 		return nil
 	}
 	prompt, draws := ids[:1], len(ids)
-	if t.Mode != "step" {
+	if t.Mode == "continuation" {
+		prompt, draws = ids[:first+1], referenceRows
+	} else if t.Mode != "step" {
 		prompt, draws = ids, 1
 	}
 	s := teacher{ids: ids, pos: len(prompt) - 1, check: &check}

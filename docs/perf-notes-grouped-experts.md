@@ -1110,3 +1110,143 @@ block weights can form the affected projection.
 GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf \
   go test ./cmd/gollama -run '^TestMetalDeepSeekQ8Prefill$' -count=1 -v
 ```
+
+## Where Qwen prefill width changes the answer
+
+Use the 4,523-token meeting transcript from the
+[growing-prompt study](perf-notes-omlx.md#growing-prompts-with-a-bounded-recurrent-cache).
+Append the same three token IDs to each runtime. On an M2 Pro, the
+ordinary 512-row direct Go decoder selected ID 18 at the final position.
+At 1,024 rows it selected 15. Independently evaluate the original
+Qwen3.6-35B-A3B UD-Q4_K_M weights on CPU using FP64 projections,
+normalization, attention and DeltaNet state. The FP64 result selected
+18 with a 4.846-logit margin. The packaged llama.cpp b13435 F16-KV
+reference also selected 18. Against FP64 the final softmax total
+variation was 0.0572 for Go at 512, 0.9161 for Go at 1,024 and
+0.0135 for llama.cpp. All three still had cosine misses on this history.
+
+### Trace the first disagreement
+
+Copy the input and post-mixer residuals for the first 512 positions of
+the first three blocks. At every routed block, copy the actual router
+logits into a separate buffer before the experts use them. Compare all
+four vocabulary vectors with the uninstrumented binary at each width.
+Both captures reproduced the original vectors byte for byte. Intersect
+the sets of valid positions across widths: the last block scores only
+selected rows. This leaves 176,522 common layer-token positions.
+
+All 512 input residuals of block 0 matched. All 512 post-DeltaNet rows
+differed, by at most 2.3842e-7 per element. Restoring just the 512-row
+parallel reduction used for the 2,048-by-64 F32 beta/alpha projection
+reproduced the 512-row block-0 post-mixer values. The first changed
+top-eight membership between Go widths occurred in block 5 at position
+2,706. Width 512 selected expert 164 over 232 by 0.00001097. Width
+1,024 selected 232 by 0.00000381, agreeing with FP64 at this position
+despite its later greedy-token miss. Overall, 35,588 common positions
+used different expert sets.
+Against FP64, both widths first differed in block 0 at position 4,062,
+where the FP64 eighth-to-ninth logit gap was 1.22e-6.
+
+### Hold the expert choices fixed
+
+At the router output, exclude all experts outside the eight chosen by
+the FP64 reference. Keep Go's logits and normalized weights for the
+selected experts, and its own residual, matrices, caches and reduction
+order. First use the ID sets from each Go run itself: both self-replays
+reproduced every ordinary vocabulary bit. The reference-based controls
+then gave the following values for the last continuation at width 1,024.
+
+| Expert memberships supplied by FP64 | Greedy ID | TV against FP64 |
+|---|---:|---:|
+| None | 15 | 0.91612 |
+| Only the first observed disagreement | 15 | 0.84238 |
+| Prompt positions only | 18 | 0.04472 |
+| Three continuation positions only | 18 | 0.01278 |
+| All evaluated positions | 18 | 0.00019 |
+
+The ordinary wide graph chose different sets from FP64 at 65,538 of
+176,522 evaluated positions. When all earlier choices follow FP64,
+only 880 positions would select a different set. Applying the reference
+sets at just those 880 positions reproduced the full intervention byte
+for byte. This is a sufficient set for this trace. The maximum TV across
+all four conditioned rows was 0.000571 and the minimum cosine exceeded
+0.99999. The 3,527-token control retained its top IDs in ordinary Go
+and FP64; the same full intervention brought maximum TV below 0.000002.
+
+Recompute the original GGUF router in FP64 on 3,410 normalized rows
+from the wide conditioned graph. Include all 880 disagreements, plus
+matched low-margin and random controls from each layer. Higher precision
+corrected eight of the 880 sets and changed three previously matching
+sets. The maximum absolute router logit difference was 0.0000221.
+The captured activation values account for most of the disputed
+rankings. Correcting only the router dot product has limited reach
+on this graph. [Sparse expert gating](https://arxiv.org/abs/1701.06538)
+
+As a separate check, save the live Go prefix state at both widths and
+replay the three held IDs. Replacing all recurrent matrices, convolution
+windows, attention keys and values reproduced the donor's continuation
+bytes. Keeping all four families reproduced the recipient. Replacing
+just the keys and values of the 1,024-row state with the 512-row values
+gave ID 18 and TV 0.0112 on the last row. Replacing just the recurrent
+matrices gave ID 18 and TV 0.3155, while replacing matrices and
+convolution windows together gave ID 15 and TV 0.7330. The state groups interact on this history.
+
+### Test a wider physical pass
+
+Vary only one operator family at a time inside a 1,024-row pass. On the
+4,523-token prompt, splitting only DeltaNet at 512 reduced final TV to
+0.00347, splitting only attention gave 0.80810, and splitting only the
+feed-forward blocks gave 0.07764. Reproducing the narrower beta/alpha
+reduction alone yielded the same four output vectors as splitting all
+DeltaNet work. The analogous scalar shared-expert gate reduction
+reproduced the feed-forward split. Combining the changes altered the
+result again. A win at one operator or one token needs a second history
+and a whole-request check.
+
+A diagnostic kept the narrow F32 products and attention query spans
+on the 512-row schedule while coalescing complete chunks for the wide
+quantized projections and expert products. Preserve the short terminal
+chunk as well as any preceding shortened chunk. A naive split rejected
+a 513-row case. Coalescing only complete chunks reproduced all 60
+stock-512 vocabulary vectors on fifteen held-out lengths from 513 to
+4,521, including one- and two-token remainders. A separate 4,096-row
+screen changed outputs on both long transcripts. Measure the 2,048-row
+candidate through the host download of the fourth score vector after
+a 96-token warmup, with file writes outside the timer. Use two fresh
+processes per arm in reversed order and check every output byte.
+
+| Prompt | Input tokens | Stock 512 | Coalesced 2,048 |
+|---|---:|---:|---:|
+| Meeting transcript | 4,523 | 7.63 s | 6.72 s |
+| Meeting transcript control | 3,527 | 5.83 s | 5.20 s |
+| Report prefix | 2,048 | 3.26 s | 2.83 s |
+| Owner's essay request | 2,048 | 3.27 s | 2.83 s |
+
+All sixteen vectors matched stock 512. Against independent FP64,
+stock 512 passed 10/16 distributions and matched all 16 greedy IDs.
+Stock 1,024 passed 11/16 and matched 15 IDs. One fixed two-part beta/alpha reduction matched
+16/16 greedy IDs with 11/16 distribution passes. It also improved a
+separate short-history panel from 104/105 to 105/105 distribution
+passes, with unchanged greedy IDs. Check disjoint source-code and
+inventory histories against new FP64 forwards before selecting it.
+On the inventory's third scored row, cosine fell from 0.98285 to
+0.90202. The top ID matched in both runs. On a trained block-0
+2,048-by-64 beta/alpha product with 1,024 rows, two partial sums reduced
+RMS error from 1.47e-6 to 0.86e-6 but took 0.146 ms versus 0.112 ms.
+At 64 rows RMS error increased from 0.53e-6 to 0.83e-6. The kernel
+screen did not establish a general accuracy and performance improvement.
+The reference choices used by the interventions are available only
+during diagnostics.
+
+### Reproduce the public check
+
+The [compact parity worker](../internal/benchcompare/ggufparity/README.md#check-a-long-prefill-and-its-continuations)
+takes both exact transcripts with their teacher IDs. A 4,523-token prompt
+and three continuations at vocabulary size 248,320 use 3,973,120 bytes
+of reference logits, compared with 4,495,585,280 bytes for every input
+position. At width 1,024 the compact check reported the first greedy
+mismatch at absolute position 4,525 and TV 0.92957 against llama.cpp.
+At 512 rows the greedy IDs agreed and the distribution gate still found
+cosine misses. Across eleven small checkpoints, the new compact
+three-row traces passed all 99 distribution and greedy checks. The
+existing 785-position full-row matrix reproduced its archived results.

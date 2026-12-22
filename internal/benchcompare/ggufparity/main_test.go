@@ -140,6 +140,20 @@ func TestCPUFullContextScoresFinalInput(t *testing.T) {
 			t.Fatalf("%s: expected final row at original capacity, got %+v", mode, trace)
 		}
 	}
+	for _, held := range []int{0, 2} {
+		r.ReferenceDetails = &referenceDetails{ContinuationTokens: &held}
+		if err := os.WriteFile(filepath.Join(dir, "case-0.f32"), make([]byte, 4*(held+1)*vocab), 0600); err != nil {
+			t.Fatal(err)
+		}
+		trace := trace{Mode: "continuation"}
+		if err := r.checkCase(&trace, []int{1, 2, 3, 4}, nil, quant, cpu); err != nil {
+			t.Fatal(err)
+		}
+		if len(trace.Rows) != held+1 || trace.Rows[0].Position != capacity-held-1 || trace.Rows[held].Position != capacity-1 || trace.BoundaryAPI != "DecodeStep" {
+			t.Fatalf("held %d: %+v", held, trace)
+		}
+	}
+
 }
 
 func TestCPUQ8KSelection(t *testing.T) {
@@ -250,5 +264,43 @@ func TestRequireTop(t *testing.T) {
 	c.t.ExpectedRows = 2
 	if r.passes() {
 		t.Fatal("accepted a missing row")
+	}
+}
+
+func TestCompactReferenceUsesAbsolutePositions(t *testing.T) {
+	// Two compact rows represent positions 5 and 6 of the original sequence.
+	check := newCheck(t, []float32{0, 3, 1, 0}, 2)
+	check.first = 5
+	s := teacher{ids: []int{0, 1, 0, 0, 1, 0, 0}, pos: 5, check: check}
+	if next := s.Sample([]float64{0, 3}); next != 0 {
+		t.Fatalf("forced ID %d, want 0", next)
+	}
+	s.Sample([]float64{0, 1})
+	if s.err != nil || len(check.t.Rows) != 2 || check.t.Rows[0].Position != 5 ||
+		check.t.FirstTopMismatch == nil || *check.t.FirstTopMismatch != 6 {
+		t.Fatalf("compact trace %+v, error %v", check.t, s.err)
+	}
+}
+
+func TestCompactMetadataValidation(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "ids.json")
+	if err := os.WriteFile(input, []byte("[[1,2]]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ mode, extra, want string }{
+		{"continuation", "", "requires reference metadata"},
+		{"all", `,"continuation_tokens":-1`, "nonempty prompt"},
+		{"all", `,"continuation_tokens":2`, "nonempty prompt"},
+		{"step", `,"continuation_tokens":1`, "compact reference"},
+	} {
+		raw := `{"vocab":3,"inputs":[[1,2]]` + tc.extra + "}"
+		if err := os.WriteFile(filepath.Join(dir, "reference.json"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		r := report{config: config{Model: "unused", Inputs: input, Backend: string(backend.CPU), Mode: tc.mode, Reference: dir}}
+		if err := r.compare(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s %s: %v", tc.mode, tc.extra, err)
+		}
 	}
 }
