@@ -63,6 +63,23 @@ func (m *metalBatchMTP) release() {
 	m.qwen35MetalMTP.release()
 }
 
+// Copy only the committed draft KV. If it trails the target by one
+// row, the follower will catch up using its copied carry and lag token.
+func (m *metalBatchMTP) recordFork(r recorder, source, target, position int) error {
+	d := m.draft
+	stride := d.maxLen * d.kvDim
+	if position > 0 {
+		layer := d.blocks[0]
+		for _, kv := range []buffer{layer.kC, layer.vC} {
+			if err := r.Blit(kv, source*stride, kv, target*stride, position*d.kvDim); err != nil {
+				return err
+			}
+		}
+	}
+	width := 2 * d.d
+	return r.Blit(m.tail, source*width, m.tail, target*width, width)
+}
+
 func (m *metalBatchMTP) recordCarry(r recorder, captured buffer, slot, pos, start, rows int) error {
 	width := m.draft.d
 	dst := slot * 2 * width

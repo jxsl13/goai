@@ -242,6 +242,69 @@ func BenchmarkBatchedQwen35MTPFork(b *testing.B) {
 	}
 }
 
+// BenchmarkConcurrentQwen35MTPPrefill measures four live prompts with
+// a common prefix. Change the first token each wave to exclude idle-slot hits.
+func BenchmarkConcurrentQwen35MTPPrefill(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const slots, common, suffix = 4, 3072, 512
+	if len(tokens) < common+slots*suffix {
+		b.Fatal("insufficient input tokens")
+	}
+	for _, reuse := range []bool{false, true} {
+		b.Run(fmt.Sprintf("reuse=%t", reuse), func(b *testing.B) {
+			model, err := NewBatchedQuantMetalFromGGUF(raw, slots, common+suffix+8)
+			if err != nil {
+				b.Fatal(err)
+			}
+			cfg := BatchSchedulerConfig{ReusePrompt: reuse, Speculative: SpeculativeMTP, PrefillBatch: 512, TokenBudget: 512}
+			scheduler, err := NewBatchScheduler(model, cfg)
+			if err != nil {
+				model.Close()
+				b.Fatal(err)
+			}
+			defer scheduler.Close()
+			var prompts [slots][]int
+			for i := range prompts {
+				begin := common + i*suffix
+				prompts[i] = append(slices.Clone(tokens[:common]), tokens[begin:begin+suffix]...)
+			}
+			var cached, proposals, wave int
+			for b.Loop() {
+				var streams [slots]*BatchStream
+				for i, prompt := range prompts {
+					prompt[0] = 1 + wave%127
+					streams[i], err = scheduler.Submit(b.Context(), BatchRequest{Prompt: prompt, MaxNew: 8})
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				// Drain all four streams in turn so none fills its output queue.
+				for range 8 {
+					for _, stream := range streams {
+						if _, err := stream.Next(b.Context()); err != nil {
+							b.Fatal(err)
+						}
+					}
+				}
+				for _, stream := range streams {
+					if _, err := stream.Next(b.Context()); err != io.EOF {
+						b.Fatalf("expected end of stream, got %v", err)
+					}
+					n := stream.SpeculationStats().Proposed
+					if n == 0 {
+						b.Fatal("scheduler did not draft")
+					}
+					proposals += int(n)
+					cached += stream.CachedPromptTokens()
+				}
+				wave++
+			}
+			b.ReportMetric(float64(proposals)/float64(b.N), "proposals/op")
+			b.ReportMetric(float64(cached)/float64(b.N), "cached-tokens/op")
+		})
+	}
+}
+
 // BenchmarkQwen35GrowingPrefix measures six successive Generate requests
 // with one recurrent checkpoint. The final checkpoint in each sequence
 // is beyond the first prompt of the next sequence.

@@ -469,3 +469,29 @@ func TestMetalResidentReplayEligibility(t *testing.T) {
 		t.Fatal("replayed unpublished history")
 	}
 }
+
+func TestConcurrentMTPWaitsForCommittedBatch(t *testing.T) {
+	// The leader starts at an unaligned cache hit. Its ordinary next group
+	// ends at 201. The prompts diverge inside the following 96-row group.
+	const width = 96
+	source := &scheduledBatchRequest{mtp: true, reusePrompt: true, history: make([]int, 304), promptLen: 304, pos: 105, stream: new(BatchStream)}
+	target := &scheduledBatchRequest{mtp: true, reusePrompt: true, history: make([]int, 303), promptLen: 303, stream: new(BatchStream)}
+	target.history[258] = 1
+	plain := &scheduledBatchRequest{reusePrompt: true, history: make([]int, 304), promptLen: 304, pos: 256, stream: new(BatchStream)}
+	running := []*scheduledBatchRequest{source, plain, target}
+	step := batchIteration{mtpForkRows: width}
+	dec := new(cachePolicyForks)
+	if err := step.sharePromptPrefixes(dec, running); err != nil {
+		t.Fatal(err)
+	}
+	if !step.prefillWait[2] || step.prefillEnd[0] != 0 || dec.count != 0 {
+		t.Fatalf("early copy or split: waits %v, stops %v, forks %d", step.prefillWait, step.prefillEnd, dec.count)
+	}
+	source.pos += width
+	if err := step.sharePromptPrefixes(dec, running); err != nil {
+		t.Fatal(err)
+	}
+	if target.pos != source.pos || dec.count != 1 || target.stream.CachedPromptTokens() != source.pos || step.prefillWait[2] {
+		t.Fatalf("forked %d tokens from position %d, forks %d", target.pos, source.pos, dec.count)
+	}
+}

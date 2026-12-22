@@ -192,7 +192,12 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	b.prefixOrder = b.prefixOrder[:0]
 	pending := false
 	for i, r := range running {
-		if r.reusePrompt && !r.mtp && len(r.history)-1 >= minimum {
+		// An MTP fork copies both live models. Only prompt rows have a
+		// matching draft history suitable for another prefill.
+		if r.mtp && (b.mtpForkRows == 0 || r.lora != nil || r.preempted || r.promptLen != len(r.history)) {
+			continue
+		}
+		if r.reusePrompt && len(r.history)-1 >= minimum {
 			b.prefixOrder = append(b.prefixOrder, i)
 			pending = pending || r.pos < len(r.history)-1
 		}
@@ -204,8 +209,8 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		history := running[i].history
 		return history[:len(history)-1]
 	}
-	// A token match is meaningful only within one effective adapter mix.
-	// Keep matching requests adjacent even when adapters arrive interleaved.
+	// Group by draft mode and effective adapter mix before sorting by tokens.
+	// Interleaved requests with compatible state then remain adjacent.
 	defaults := dec.promptLoRADefaults()
 	mix := func(i int) []float32 {
 		if scales := running[i].lora; scales != nil {
@@ -214,6 +219,12 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		return defaults
 	}
 	slices.SortFunc(b.prefixOrder, func(i, j int) int {
+		if running[i].mtp != running[j].mtp {
+			if running[i].mtp {
+				return 1
+			}
+			return -1
+		}
 		if order := slices.Compare(mix(i), mix(j)); order != 0 {
 			return order
 		}
@@ -229,7 +240,7 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	b.prefixShared = slices.Grow(b.prefixShared[:0], len(b.prefixOrder))[:len(b.prefixOrder)]
 	for i := 1; i < len(b.prefixOrder); i++ {
 		left, right := b.prefixOrder[i-1], b.prefixOrder[i]
-		if !slices.Equal(mix(left), mix(right)) {
+		if running[left].mtp != running[right].mtp || !slices.Equal(mix(left), mix(right)) {
 			b.prefixShared[i] = 0
 			continue
 		}
@@ -238,7 +249,7 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		// With at least one full page in common, extend a fork through
 		// another eight-row projection tile. A complete match can also
 		// save a shorter tail without introducing a new split.
-		if tails {
+		if tails || running[left].mtp {
 			extra := generation.SharedPrefix(a[n:], c[n:])
 			if n+extra == min(len(a), len(c)) || n > 0 && extra >= 8 {
 				n += extra
@@ -266,11 +277,21 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 			}
 			// A shorter request must not split a longer prefill for a
 			// partial page. Equal prompts can wait for one leader.
-			if source.pos < shared && len(prefix(i)) != len(prefix(j)) {
+			if source.mtp {
+				// Let the leader run its normal groups. Once its next full
+				// batch could cross the fork, copy the committed state.
+				// Cutting the group at the junction changes projection widths.
+				if source.pos > shared {
+					return
+				}
+				if min(b.mtpForkRows, len(prefix(j))-source.pos) > shared-source.pos {
+					shared = source.pos
+				}
+			} else if source.pos < shared && len(prefix(i)) != len(prefix(j)) {
 				shared -= shared % sharedPromptBlock
 			}
 			ready := min(shared, source.pos)
-			if ready < shared {
+			if ready < shared && !source.mtp {
 				ready -= ready % sharedPromptBlock
 			}
 			if ready > copied && (!exact || ready == source.pos) {
@@ -301,7 +322,7 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		}
 		if future >= 0 && boundary > copied {
 			b.prefillWait[i] = true
-			if stop := b.prefillEnd[future]; stop == 0 || boundary < stop {
+			if stop := b.prefillEnd[future]; !target.mtp && (stop == 0 || boundary < stop) {
 				b.prefillEnd[future] = boundary
 			}
 		} else if readySource != nil {

@@ -878,9 +878,17 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 		target, targetOK := fork.target.(*metalBatchSequence)
 		if !ok || !targetOK || source == target || source.decoder != b || target.decoder != b ||
 			b.slots[source.slot] != source || b.slots[target.slot] != target ||
-			source.mtp != nil || target.mtp != nil || fork.length <= target.length || fork.length > source.length ||
+			(source.mtp == nil) != (target.mtp == nil) || fork.length <= target.length || fork.length > source.length ||
 			(d.qwen35 != nil && fork.length != source.length) {
 			return fmt.Errorf("nlp/gpu: invalid Metal prompt prefix copy")
+		}
+		if source.mtp != nil {
+			if source.mtp.position < fork.length-1 || source.mtp.position > fork.length {
+				return fmt.Errorf("nlp/gpu: draft position %d cannot fork target position %d", source.mtp.position, fork.length)
+			}
+			if err := b.mtp.recordFork(r, source.slot, target.slot, source.mtp.position); err != nil {
+				return err
+			}
 		}
 		if p := b.paged; p != nil && fork.length%metalKVPageTokens != 0 {
 			if reserved == len(p.free) {
@@ -923,6 +931,9 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 			}
 			source := fork.source.(*metalBatchSequence)
 			p.installPrefix(target.slot, p.pages[source.slot], fork.length, tail)
+		}
+		if target.mtp != nil {
+			*target.mtp = *fork.source.(*metalBatchSequence).mtp
 		}
 		b.replaceSlotPrefix(target, fork.length)
 	}
