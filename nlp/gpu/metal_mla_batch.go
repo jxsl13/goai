@@ -4,8 +4,10 @@ package gpu
 // non-finite MPS results when reusing the window after a 512-row chunk.
 const mlaTailRows = 15
 
-func mlaWindowPadding(pos, rows int) int {
-	if rows <= 8 {
+func (d *Decoder) mlaWindowPadding(pos, rows int) int {
+	// Beyond the full-key horizon the exact M2 Pro path uses an ordered
+	// native reduction. Its causal bound depends only on the real rows.
+	if rows <= 8 || d.mlaStreamPrefill && !d.fastCachedAttention && pos+rows > mlaLongMaxKeys {
 		return 0
 	}
 	keys := pos + rows
@@ -119,12 +121,8 @@ func (b *batchedMetalDecoder) recordMLARange(r recorder, states []uint32, cacheO
 	if b.paged == nil || d.h != 16 || d.qkNope != 128 || d.qkRope != 64 || d.kvLoRA != 512 {
 		paged = nil
 	}
-	// Rows belonging to one prompt are adjacent. Decode has exactly one per slot.
-	for i := 2; i < len(states); i += 2 {
-		if states[i] == states[i-2] {
-			paged = nil
-			break
-		}
+	if paged != nil && !pagedMLABatch(states) {
+		paged = nil
 	}
 	for index := first; index < last; index++ {
 		layer := d.blocks[index]
@@ -190,6 +188,22 @@ func (b *batchedMetalDecoder) recordMLARange(r recorder, states []uint32, cacheO
 	return nil
 }
 
+// A decode batch has one row per slot. A short append can use the same
+// kernels because its page table and causal end are supplied per row.
+func pagedMLABatch(states []uint32) bool {
+	for i := 2; i < len(states); i += 2 {
+		if states[i] == states[i-2] {
+			rows := len(states) / 2
+			if rows > 8 || states[1] < 8192 {
+				return false
+			}
+			_, _, end := mlaSpan(states, 0)
+			return end == rows
+		}
+	}
+	return true
+}
+
 func mlaSpan(states []uint32, start int) (base, pos, end int) {
 	base, pos, end = int(states[2*start]), int(states[2*start+1]), start+1
 	for end < len(states)/2 && int(states[2*end]) == base && int(states[2*end+1]) == pos+end-start {
@@ -216,7 +230,7 @@ func (b *batchedMetalDecoder) recordMLASpan(r recorder, mla mlaLatentRecorder, i
 	// Rounding the query count and key count together leaves every
 	// real row's causal boundary unchanged. Only the live rows are
 	// projected and published. Padding stays in the private window.
-	pad := mlaWindowPadding(pos, n)
+	pad := d.mlaWindowPadding(pos, n)
 	window := b.paged != nil || base != 0 || pad > 0
 	cache := layer.kC
 	if window {

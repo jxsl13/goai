@@ -3,6 +3,7 @@ package gpu
 import "testing"
 
 func TestMLAWindowPadding(t *testing.T) {
+	var d Decoder
 	for _, tc := range []struct{ pos, rows, want int }{
 		{512, 8, 0}, // split decode
 		{0, 17, 7},  // stay below the 32-row MPS threshold
@@ -14,8 +15,45 @@ func TestMLAWindowPadding(t *testing.T) {
 		{512, 97, 15},
 		{16384, 31, 1},
 	} {
-		if got := mlaWindowPadding(tc.pos, tc.rows); got != tc.want {
+		if got := d.mlaWindowPadding(tc.pos, tc.rows); got != tc.want {
 			t.Errorf("position %d, rows %d: padding %d, want %d", tc.pos, tc.rows, got, tc.want)
 		}
+	}
+}
+
+func TestPagedMLABatch(t *testing.T) {
+	for _, tc := range []struct {
+		states []uint32
+		want   bool
+	}{
+		{[]uint32{2, 17, 0, 7}, true},
+		{[]uint32{1, 8191, 1, 8192}, false},
+		{[]uint32{1, 8192, 1, 8193}, true},
+		{[]uint32{1, 8192, 1, 8194}, false},
+		{[]uint32{1, 8192, 1, 8193, 0, 17}, false},
+	} {
+		if got := pagedMLABatch(tc.states); got != tc.want {
+			t.Fatalf("states %v: got %v, want %v", tc.states, got, tc.want)
+		}
+	}
+	states := make([]uint32, 18)
+	for i := range 9 {
+		states[2*i+1] = 65536 + uint32(i)
+	}
+	if !pagedMLABatch(states[:16]) || pagedMLABatch(states) {
+		t.Fatal("eight-row append boundary")
+	}
+}
+
+func TestMLANativeTailPadding(t *testing.T) {
+	d := Decoder{mlaStreamPrefill: true}
+	for _, tc := range []struct{ pos, rows, want int }{{65526, 9, 1}, {65527, 9, 0}, {65528, 9, 0}, {65536, 17, 0}, {131071, 31, 0}} {
+		if got := d.mlaWindowPadding(tc.pos, tc.rows); got != tc.want {
+			t.Fatalf("pos %d rows %d: padding %d, want %d", tc.pos, tc.rows, got, tc.want)
+		}
+	}
+	d.fastCachedAttention = true
+	if got := d.mlaWindowPadding(65536, 9); got != 7 {
+		t.Fatalf("fast attention padding %d, want 7", got)
 	}
 }

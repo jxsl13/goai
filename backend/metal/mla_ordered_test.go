@@ -153,3 +153,57 @@ func checkOrderedPrefillOutputs(t *testing.T, cache, values *metal.DeviceBuffer,
 		})
 	}
 }
+
+// In the exact path above 65,536 keys, removing alignment rows keeps the
+// visible interval and reduction order for every real query.
+func TestOrderedMLAUnpaddedTail(t *testing.T) {
+	requireMetalProfile(t)
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	const h, rank, rope = 16, 512, 64
+	const width = rank + rope
+	for _, tc := range []struct{ rows, keys int }{{9, 65537}, {17, 65551}, {31, 65567}, {9, 131073}} {
+		t.Run(fmt.Sprintf("%dx%d", tc.rows, tc.keys), func(t *testing.T) {
+			pad := -tc.keys & 15
+			values := bench.RandF32(tensor.Shape{tc.keys + pad, width}, 17).Storage().F32()
+			clear(values[tc.keys*width:])
+			cache := latentHalfCache(t, values)
+			q := profileBuffer(t, bench.RandF32(tensor.Shape{tc.rows + pad, h * width}, 13).Storage().F32())
+			var want []float32
+			for _, extra := range []int{pad, 0} {
+				got := make([]float32, (tc.rows+extra)*h*rank+1)
+				got[len(got)-1] = -12345
+				out := profileBuffer(t, got)
+				r, err := (metal.Backend{}).NewDecodeRecorder()
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = r.(selectableLatentAttention).AttendMLALatentsWithOptions(q, cache, out, tc.rows+extra, tc.keys+extra, h, rank, rope, 1.0/24, false, nil)
+				if err == nil {
+					err = r.Finish()
+				}
+				r.Free()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := out.DownloadF32(got); err != nil {
+					t.Fatal(err)
+				}
+				if got[len(got)-1] != -12345 {
+					t.Fatal("overwrote output guard")
+				}
+				got = got[:tc.rows*h*rank]
+				if extra != 0 {
+					want = got
+					continue
+				}
+				for i, v := range got {
+					if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || math.Float32bits(v) != math.Float32bits(want[i]) {
+						t.Fatalf("row output %d = %g, padded %g", i, v, want[i])
+					}
+				}
+			}
+		})
+	}
+}

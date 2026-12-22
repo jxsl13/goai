@@ -12694,11 +12694,43 @@ static bool encode_shared_rect_split_values(void *rec, id<MTLBuffer> scores, voi
     return true;
 }
 
+// Bound the score allocation while keeping each row's causal prefix.
+// Start at the end so earlier slices reuse the largest scratch buffers.
+static bool encode_mla_score_slices(void *rec, void *q, void *cache, void *out, const int *shape,
+                                    float scale, MLAPages *pages) {
+    int rows = shape[0], keys = shape[1], heads = shape[2];
+    int capacity = (int)(sharedRectScoreLimit / sizeof(float) / heads / keys);
+    if (capacity < 1) return false;
+    const uint32_t *states = pages ? pages->states : NULL;
+    for (int end = rows; end > 0;) {
+        int count = MIN(end, capacity), first = end - count;
+        int slice[] = {count, keys - rows + end, heads, shape[3], shape[4], shape[5]};
+        if (pages) {
+            pages->states = states + 2 * first;
+            pages->rows = count;
+        }
+        NSUInteger qOffset = (NSUInteger)first * heads * shape[4] * sizeof(float);
+        NSUInteger outOffset = (NSUInteger)first * heads * shape[5] * sizeof(float);
+        id<MTLBuffer> scores = encode_shared_rect_scores(rec, q, qOffset, cache, slice, scale, true, pages);
+        if (!scores || !encode_shared_rect_split_values(rec, scores, cache, out, outOffset, slice, true, pages)) return false;
+        end = first;
+    }
+    return true;
+}
+
 int mtl_recorder_paged_mla(void *rec, void *q, void *compressed, void *latent, void *weights, void *inv,
     void *queries, void *out, void *table, const uintptr_t *slabs, int count, const uint32_t *states,
     int rows, int keys, int stride, float posDiv, float scale) {
-    if (!gDeviceIsM2Pro || !mtl_paged_f16kv_available() || count > 128 ||
-        (NSUInteger)rows * 16 * keys * sizeof(float) > sharedRectScoreLimit) return 1;
+    if (!gDeviceIsM2Pro || !mtl_paged_f16kv_available() || count > 128 || keys < 1) return 1;
+    NSUInteger capacity = sharedRectScoreLimit / sizeof(float) / 16 / keys;
+    if ((NSUInteger)rows > capacity) {
+        if (capacity == 0 || rows > 8) return 1;
+        // Splitting the key extent is valid for one consecutive append.
+        // Independent decode slots keep their existing fallback.
+        for (int i = 1; i < rows; i++) {
+            if (states[2*i] != states[0] || states[2*i+1] != states[1] + (uint32_t)i) return 1;
+        }
+    }
     id<MTLComputePipelineState> prepare = mla_cache_pipeline(MLAPreparePaged);
     if (!prepare || prepare.maxTotalThreadsPerThreadgroup < 128) return 1;
     MLAPages pages = {.slabs=slabs, .states=states, .table=table, .count=count, .rows=rows};
@@ -12721,8 +12753,7 @@ int mtl_recorder_paged_mla(void *rec, void *q, void *compressed, void *latent, v
 
     int params[] = {rows, keys, 16, stride, 576, 512};
     void *cache = (void *)slabs[0];
-    id<MTLBuffer> scores = encode_shared_rect_scores(rec, queries, 0, cache, params, scale, true, &pages);
-    return scores && encode_shared_rect_split_values(rec, scores, cache, out, 0, params, true, &pages) ? 0 : -5;
+    return encode_mla_score_slices(rec, queries, cache, out, params, scale, &pages) ? 0 : -5;
 }
 
 // Share scores across value channels while preserving the rectangular
@@ -13121,23 +13152,8 @@ int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void 
         bool oversizedCompact = gDeviceIsM2Pro && heads == 16 && dqk == 576 && dv == 512 && capacity < (NSUInteger)sq;
         if (oversizedCompact && !halfKV && encode_ordered_mla_prefill(rec, q, k, out, sq, sk, scale, false)) return 0;
         if (oversizedCompact && halfKV && capacity > 0) {
-            // Start at the end so the first slice reserves the largest score
-            // and value-partial buffers. Earlier slices reuse both allocations.
-            for (int end = sq; end > 0;) {
-                int count = MIN(end, (int)capacity);
-                int first = end - count;
-                // The slice sees all cached rows and the earlier append rows.
-                int shape[] = {count, sk - sq + end, heads, kvHeads, dqk, dv, causal, window, valueStride, symmetric};
-                NSUInteger qOffset = (NSUInteger)first * heads * dqk * sizeof(float);
-                NSUInteger outOffset = (NSUInteger)first * heads * dv * sizeof(float);
-                id<MTLBuffer> part = encode_shared_rect_scores(rec, q, qOffset, k, shape, scale, halfKV, NULL);
-                if (!part || !encode_shared_rect_split_values(rec, part, k, out, outOffset, shape, halfKV, NULL)) {
-                    barrierBefore = 1;
-                    break;
-                }
-                if (first == 0) return 0;
-                end = first;
-            }
+            if (encode_mla_score_slices(rec, q, k, out, params, scale, NULL)) return 0;
+            barrierBefore = 1;
         }
         scores = encode_shared_rect_scores(rec, q, 0, k, params, scale, halfKV, NULL);
     }
