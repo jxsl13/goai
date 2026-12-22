@@ -3504,3 +3504,46 @@ IDs in the resident verifier. Its full-score and sampling projections
 agreed bit for bit at the end of each history. Against llama.cpp both
 builds matched 9,073 greedy IDs. Distribution passes moved from 8,938
 to 8,929. These results apply to the opt-in compact DeepSeek path.
+
+## Default compact prefill on M2 Pro
+
+On `6d23ffc3c`, disabling fast attention left the direct compact
+DeepSeek-V2-Lite decoder with an unbounded physical pass. A 3,071-token
+guide produced 2,431 nonfinite vocabulary rows, starting at row 640. Its
+last-row-only call also returned nonfinite scores. A separate 6,144-token
+report needed 2.34 GiB of F32 scores and exceeded the signed byte limit
+of a single Metal buffer.
+
+Compare one large pass with 512-, 1,024- and 2,048-row passes. For the
+same fresh 6,144-token report the three bounded schedules took 13.68,
+13.19 and 13.00 s respectively through the host download in a
+single-process-per-width screen. The default scorer uses at most 2,048
+rows per pass on the M2 Pro compact model that supports wide prefill.
+
+Vary the final pass separately. On 2,049 alternate-source tokens and
+4,097 code tokens, leaving a one-token final pass changed the last
+vocabulary and the subsequent continuation vectors. Reserving 513 rows
+for the last pass changed all 513 of those vocabulary rows. Splitting
+the penultimate pass at 1,024 rows reproduced every original vocabulary
+row and all four continuations on both histories. Large requests now
+keep at least 1,024 rows in the last pass. Inside an uneven pass, pad
+only the private half-precision operands of the existing expanded matrix
+products to a multiple of 64. Copy back the logical rows. A separate
+padding-only control recovered the guide with the original pass size.
+These controls do not identify a unique faulty driver operation.
+[Apple's MPS matrix multiplication dimensions](https://developer.apple.com/documentation/metalperformanceshaders/mpsmatrixmultiplication)
+
+Eight trained scoring histories covered 26,621 rows, including two
+nonzero prefix lengths and the oversized host matrix. All candidate
+scores were finite. All 17,406 rows from the six fully finite parent
+histories and their four continuations were byte-identical across builds.
+Against llama.cpp b13435 with F16 K/V, 26,161 candidate rows passed the
+cosine and total-variation thresholds above and 26,321 agreed on the
+greedy token. On the 6,144-token report the independent graph at width
+512 took 9.94 s and GoAI took 13.07 s, one observation per engine.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestDeepSeekMetalExactFullPrefillRows$' -count=1
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalExactFullPrefill$' -benchtime=1x -count=1
+```

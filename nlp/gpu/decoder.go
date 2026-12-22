@@ -1340,8 +1340,17 @@ func (d *Decoder) prefillChunkRows(pos, remaining int) int {
 	if s := d.qwen35; s != nil && s.prefillRows > 0 && remaining > s.prefillRows {
 		return s.prefillChunkRows(remaining)
 	}
-	if !d.fastCachedAttention || !d.mlaStreamPrefill {
+	if !d.mlaStreamPrefill {
 		return remaining
+	}
+	if !d.fastCachedAttention {
+		// Splitting off a small final batch changes the projection reductions.
+		// Leave at least half a tile when a request spans multiple passes.
+		const half = mlaDirectPrefillRows / 2
+		if tail := remaining - mlaDirectPrefillRows; tail > 0 && tail < half {
+			return half
+		}
+		return min(remaining, mlaDirectPrefillRows)
 	}
 	keys := pos + remaining
 	limit, minRows := mlaStreamMaxKeys, metalBatchTile
@@ -4480,12 +4489,9 @@ func (d *Decoder) Step(token, pos int) ([]float32, error) {
 	return out, nil
 }
 
-// StepN advances the decoder by k tokens at absolute positions pos..pos+k-1 in ONE recorded step
-// (§T418): the whole layer stack runs over [k,·] rows with causal attention against the growing
-// cache (row i attends up to pos+i), and the new k KV rows are appended. Returns the [k,vocab]
-// logits (row i = logits after tokens[..i]). This is the prompt-PREFILL fast path — one dispatch
-// round-trip for the whole prompt instead of one per token — and the target-verification step
-// speculative decoding needs. pos+k must be ≤ the model's Ctx.
+// StepN returns one vocabulary row per token and appends the corresponding
+// KV rows at absolute positions pos through pos+len(tokens)-1. Supported
+// decoders may split the input into physical batches.
 func (d *Decoder) StepN(tokens []int, pos int) ([]float32, error) { return d.stepN(tokens, pos, false) }
 
 // StepNInto is StepN with caller-owned output storage. out must contain exactly

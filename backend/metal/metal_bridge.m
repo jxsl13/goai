@@ -8652,7 +8652,7 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
     // prefill, including fresh queries and compressed KV. Pad private operands
     // to a full 64-row block and convert only the logical output rows.
     int productRows = m;
-    if (!rowMajor && m > 32 && m < 512 && (m % 64) != 0 &&
+    if (!rowMajor && m > 32 && m <= 2048 && (m % 64) != 0 &&
         objc_getAssociatedObject(recorder_command_buffer(rec), &m2PadMLAProjections)) {
         productRows = (m + 63) & ~63;
     }

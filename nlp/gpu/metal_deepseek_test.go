@@ -696,9 +696,60 @@ func TestDeepSeekMetalFullPrefillRows(t *testing.T) {
 	}
 }
 
+// A single F32 device buffer cannot hold every vocabulary row for this
+// prompt. Cross the limit and finish with a ragged physical batch.
+func TestDeepSeekMetalExactFullPrefillRows(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	ids := prompts[6144]
+	prompt := ids[:len(ids)-1]
+	d, err := NewMetalFromGGUF(raw, len(ids))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	all, err := d.StepN(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, score := range all {
+		if math.IsNaN(float64(score)) || math.IsInf(float64(score), 0) {
+			t.Fatalf("nonfinite score at row %d", i/d.v)
+		}
+	}
+	next, err := d.Step(ids[len(prompt)], len(prompt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tile := make([]float32, mlaDirectPrefillRows*d.v)
+	for pos := 0; pos < len(prompt); pos += mlaDirectPrefillRows {
+		end := min(pos+mlaDirectPrefillRows, len(prompt))
+		dst := tile[:(end-pos)*d.v]
+		if err := d.StepNInto(prompt[pos:end], pos, dst); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(dst, all[pos*d.v:end*d.v]) {
+			t.Fatalf("vocabulary differs at positions [%d, %d)", pos, end)
+		}
+	}
+	if err := d.StepInto(ids[len(prompt)], len(prompt), tile[:d.v]); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(next, tile[:d.v]) {
+		t.Fatal("continuation differs after chunked prefill")
+	}
+}
+
 // BenchmarkDeepSeekMetalFullPrefill times a complete vocabulary per prompt
 // token, including the host download into reusable caller storage.
 func BenchmarkDeepSeekMetalFullPrefill(b *testing.B) {
+	benchmarkDeepSeekMetalFullPrefill(b, true)
+}
+
+func BenchmarkDeepSeekMetalExactFullPrefill(b *testing.B) {
+	benchmarkDeepSeekMetalFullPrefill(b, false)
+}
+
+func benchmarkDeepSeekMetalFullPrefill(b *testing.B, fast bool) {
 	raw, prompts := deepSeekPrefillFixtures(b)
 	for _, n := range []int{4096, 6144} {
 		b.Run(strconv.Itoa(n), func(b *testing.B) {
@@ -707,7 +758,7 @@ func BenchmarkDeepSeekMetalFullPrefill(b *testing.B) {
 				b.Fatal(err)
 			}
 			defer d.Release()
-			d.SetFastCachedAttention(true)
+			d.SetFastCachedAttention(fast)
 			ids := prompts[6144][:n]
 			out := make([]float32, n*d.v)
 			if err := d.StepNLastInto(ids[:96], 0, out[:d.v]); err != nil {

@@ -661,6 +661,17 @@ Compare complete output and response time in both cases.
     every live prompt row for output and reports the time through the
     host download. [Direct all-row scoring](perf-notes-mla.md#all-row-prefill-on-m2-pro).
 
+26. For a failure at a physical batch boundary, vary three dimensions
+    independently. Change the number of logical tokens per model pass,
+    the row count of its private matrix operands and the size of its
+    last pass. Use the same trained prefix and warmup in each arm. Hash
+    every vocabulary row and compare the cached continuations. A one-row
+    remainder can change the final reduction even when every earlier
+    score matches. If the original run has nonfinite scores, compare
+    the replacement against both a finite control and an independent
+    implementation.
+    [Default compact prefill on M2 Pro](perf-notes-mla.md#default-compact-prefill-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

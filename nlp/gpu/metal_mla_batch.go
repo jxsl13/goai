@@ -47,7 +47,11 @@ type mlaProjectionPadder interface {
 
 // The M2 Pro recorder pads only the private operands of expanded half products.
 func (d *Decoder) enableMLAProjectionPadding(r recorder, rows int) mlaProjectionPadder {
-	if !d.mlaCompact || rows <= 32 || rows >= 512 || rows%64 == 0 ||
+	limit := metalBatchTile
+	if d.mlaStreamPrefill && !d.fastCachedAttention {
+		limit = mlaDirectPrefillRows
+	}
+	if !d.mlaCompact || rows <= 32 || rows > limit || rows%64 == 0 ||
 		d.d != 2048 || d.h != 16 || d.kvLoRA != 512 || d.qkNope != 128 || d.qkRope != 64 {
 		return nil
 	}
