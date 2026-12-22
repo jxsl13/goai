@@ -487,3 +487,65 @@ export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-2B-Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestQwen35FinalScoresReusePrefix$' -count=1
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35RepeatedPromptScores$' -benchtime=2x
 ```
+
+## DeepSeek speculative prefill
+
+On 7863cfc90, the direct DeepSeek-V2 prefix cache accelerated ordinary
+generation and final-row scoring. Speculative generation still ran a
+complete KV-only prefill before each verification loop. For prompt
+lookup, the target leaves the last input token for the first verification
+window. A separate draft can have its own cached prompt and lead token.
+Configure `gpu.WithDeepSeekPrefixCache()` on each direct decoder whose
+prefix should be reusable.
+
+Cache the input IDs and the physical boundaries implied by the original
+pass. A cache-only hit can include the last matching tile of a shortened
+prompt. A scored request needs a saved vocabulary or a fresh final tile.
+When switching from a scored prompt to KV-only prefill, only the scored
+prompt's interior tiles used the same final-layer path. Keep the existing
+workspace and overwrite checks. A sequence of KV-only calls requires
+no host vocabulary storage for the prefix cache.
+
+Use the 19-core M2 Pro, Go 1.27.5, DeepSeek-V2-Lite-Chat Q4_K_M,
+compact F16 KV and context 8,192. After a 96-token warm-up, run
+`gpu.PromptLookupGenerate` for four greedy tokens with maximum n-gram
+length three and draft length four. Use the same documents as the direct
+DeepSeek prefix experiment above. Run parent, candidate, candidate,
+parent in fresh processes. Stop timing after the fourth output token.
+The table gives medians in seconds for the same cache-enabled option.
+
+| Prompt | Parent | With KV-only reuse |
+|---|---:|---:|
+| Initial 6,144 tokens | 10.37 | 10.37 |
+| 6,144-token fork | 10.28 | 4.38 |
+| Exact repeat of the fork | 10.29 | 0.080 |
+| 6,350-token fork | 10.79 | 4.88 |
+| Shorten to 4,097 tokens | 5.96 | 0.041 |
+| Unrelated 2,048 tokens | 2.69 | 2.68 |
+| Six completions | 50.37 | 22.42 |
+
+Both builds emitted identical IDs and accepted 13 of the same 24 draft
+proposals. Peak end-of-request Metal allocation was 12,284 MiB on both.
+A separate reconstructed F16 run took 38.83 s on the parent and 16.29 s
+with reuse, one process per build. Replaying the held-back token and
+three teacher-forced continuations yielded 28 byte-identical vocabulary
+rows per layout, including warm-up. For each layout, all 24 document
+rows agreed with the independent llama.cpp b13435 reference on the top
+token and met cosine ≥0.995 and softmax total variation ≤0.10. The
+reference used the same prompt and continuation IDs.
+
+A separate trace counted 18,431 reused KV rows out of 30,921 requested
+across the six prompts. The exact repeat reused 6,143 rows and the
+shortened document reused 4,096. Each still supplied its final input
+token to verification. In a separate same-build comparison at 64, 512,
+2,048 and 6,144 tokens, record the first emitted token with
+`WithTokenCallback`. Exact repeats went from 0.208, 0.660, 2.649 and
+10.306 s with the cache disabled to 0.034, 0.034, 0.038 and 0.043 s
+with reuse, one process per setting. All 36 full score rows on this
+trace matched, including the first requests and warm-up.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+go test ./nlp/gpu -run '^TestQuantDeepSeekV2MetalFromGGUF$|^TestMLAPromptCache' -count=1
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkDeepSeekMetalLookupPrefix$' -benchtime=2x
+```

@@ -4614,13 +4614,17 @@ func canReduceFinalProjections(projections []linear, rows, tile int) bool {
 // for speculative/verify callers (Medusa, prompt-lookup).
 func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32) error {
 	if d.mlaPrefix != nil && lastOnly && pos == 0 {
-		_, err := d.prefillMLAPrefix(tokens, out)
+		_, err := d.prefillMLAPrefix(tokens, out, false)
 		return err
 	}
 	return d.runPrefill(tokens, pos, lastOnly, false, out)
 }
 
 func (d *Decoder) prefillCache(tokens []int) error {
+	if d.mlaPrefix != nil {
+		_, err := d.prefillMLAPrefix(tokens, nil, true)
+		return err
+	}
 	return d.runPrefill(tokens, 0, true, true, nil)
 }
 

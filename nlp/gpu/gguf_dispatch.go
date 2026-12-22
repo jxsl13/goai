@@ -49,8 +49,9 @@ func WithFloatLatentMetalGGUFKV() MetalGGUFOption {
 }
 
 // WithDeepSeekPrefixCache reuses the direct DeepSeek-V2 decoder's KV prefix
-// in Generate and in StepNLast and StepNLastInto at position zero. It retains
-// the previous prompt's IDs and one host vocabulary row. Partial hits end on
+// in Generate, StepNLast and StepNLastInto at position zero, and during the
+// cache-only prefill of speculative decoders. It retains the previous prompt
+// IDs and up to one host vocabulary row. Partial hits end on
 // matching cold prefill boundaries.
 func WithDeepSeekPrefixCache() MetalGGUFOption {
 	return func(c *metalGGUFConfig) { c.deepSeekPrefixCache = true }
