@@ -7,6 +7,7 @@ import (
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/generation"
+	"github.com/jxsl13/goai/internal/hostmoe"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -123,7 +124,7 @@ func (m *QuantDeepSeekMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*ten
 	return m.forward(ctx, x, false)
 }
 
-func (m *QuantDeepSeekMoE) forward(ctx *backend.Context, x *tensor.Tensor, activeOnly bool) (*tensor.Tensor, error) {
+func (m *QuantDeepSeekMoE) routeWeights(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
 	logits, err := exec1(ctx, backend.OpMatMul, nil, x, m.Router) // [T, E] f32 gate logits
 	if err != nil {
 		return nil, err
@@ -144,6 +145,15 @@ func (m *QuantDeepSeekMoE) forward(ctx *backend.Context, x *tensor.Tensor, activ
 			weight.SetF64(expert.score*m.Scale, t, expert.id)
 		}
 	}
+	return weight, nil
+}
+
+func (m *QuantDeepSeekMoE) forward(ctx *backend.Context, x *tensor.Tensor, activeOnly bool) (*tensor.Tensor, error) {
+	weight, err := m.routeWeights(ctx, x)
+	if err != nil {
+		return nil, err
+	}
+	e := weight.Shape()[1]
 
 	// Decode can skip the zero-weight terms for its single token. Sum the
 	// surviving terms in expert order to retain the dense reduction order.
@@ -174,6 +184,85 @@ func (m *QuantDeepSeekMoE) forward(ctx *backend.Context, x *tensor.Tensor, activ
 		}
 	}
 
+	return m.addShared(ctx, x, y, activeOnly)
+}
+
+func (m *QuantDeepSeekV2) prefillExperts(ctx *backend.Context, moe *QuantDeepSeekMoE, x *tensor.Tensor) (*tensor.Tensor, error) {
+	rows := x.Shape()[0]
+	if rows < 2 || !m.canSkipInactive(ctx, moe, x) {
+		return moe.Forward(ctx, x)
+	}
+	kernel := hostmoe.Select(ctx, x, len(moe.Experts))
+	minRows := moe.prefillGroupMinRows(ctx, rows)
+	if kernel == nil || minRows == 0 {
+		return moe.Forward(ctx, x)
+	}
+	weights, err := moe.routeWeights(ctx, x)
+	if err != nil {
+		return nil, err
+	}
+	return moe.groupedPrefill(ctx, x, weights, kernel, minRows)
+}
+
+// prefillGroupMinRows keeps packed rows in the dense batch's arithmetic path.
+// Zero selects the dense reference. The three GGUF banks have uniform geometry.
+func (m *QuantDeepSeekMoE) prefillGroupMinRows(ctx *backend.Context, rows int) int {
+	// A singleton can switch both the Q4_K gate/up and the Q8_0 down dot
+	// products to their decode reductions.
+	const nativeRows = 16
+	if _, native := ctx.Backend.(backend.QuantMatMuler); !native || rows < nativeRows {
+		return 2
+	}
+	expert := m.Experts[0]
+	if expert.Down.QT == gguf.Q4_K {
+		// A half-operand down projection can fall back on the basis of an
+		// unselected row's SwiGLU product. Keep the original batch.
+		return 0
+	}
+	if expert.Gate.QT != gguf.Q4_K && expert.Up.QT != gguf.Q4_K {
+		return 2
+	}
+	// Bounded Q4_K gate/up coefficients (at most 64*(15*63+63) in
+	// magnitude) and the validated inputs fit the half-operand path.
+	// Native K-quant products check both row count and total work.
+	// At 64 rows even small products have passed the partial-tile work test.
+	if int64(expert.Gate.In)*int64(expert.Gate.Out)*nativeRows < 1<<20 {
+		return min(rows, 64)
+	}
+	return nativeRows
+}
+
+func (m *QuantDeepSeekMoE) groupedPrefill(ctx *backend.Context, x, weights *tensor.Tensor, kernel hostmoe.Kernel, minRows int) (*tensor.Tensor, error) {
+	experts := len(m.Experts)
+	groups := make([][]hostmoe.Route, experts)
+	values := weights.Storage().F32()
+	for row := range x.Shape()[0] {
+		for id, weight := range values[row*experts : (row+1)*experts] {
+			if weight != 0 {
+				groups[id] = append(groups[id], hostmoe.Route{Row: row, Weight: float64(weight)})
+			}
+		}
+	}
+	y, err := kernel(x, groups, func(id int, batch *tensor.Tensor) (*tensor.Tensor, error) {
+		rows := batch.Shape()[0]
+		if rows >= minRows {
+			return m.Experts[id].Forward(ctx, batch)
+		}
+		padded := tensor.New(tensor.F32, tensor.Shape{minRows, x.Shape()[1]})
+		copy(padded.Storage().F32(), batch.Storage().F32()[batch.Offset():][:batch.Numel()])
+		out, err := m.Experts[id].Forward(ctx, padded)
+		if err != nil {
+			return nil, err
+		}
+		return out.Slice(0, 0, rows)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return m.addShared(ctx, x, y, true)
+}
+
+func (m *QuantDeepSeekMoE) addShared(ctx *backend.Context, x, y *tensor.Tensor, activeOnly bool) (*tensor.Tensor, error) {
 	// The fused shared expert every token traverses unconditionally.
 	sh, err := m.Shared.Forward(ctx, x)
 	if err != nil {
@@ -205,7 +294,7 @@ func (m *QuantDeepSeekMoE) forward(ctx *backend.Context, x *tensor.Tensor, activ
 func (m *QuantDeepSeekV2) canSkipInactive(ctx *backend.Context, moe *QuantDeepSeekMoE, x *tensor.Tensor) bool {
 	verify := m.boundedExperts[moe]
 	if ctx == nil || ctx.Recorder != nil || ctx.HasOpBackendOverrides() || verify == nil || moe.TopK < 1 || moe.TopK >= len(moe.Experts) ||
-		x.Ndim() != 2 || x.Shape()[0] != 1 || x.Dtype() != tensor.F32 || !x.IsContiguous() {
+		x.Ndim() != 2 || x.Shape()[0] < 1 || x.Dtype() != tensor.F32 || !x.IsContiguous() {
 		return false
 	}
 	cpu, ok := backend.Get(backend.CPU)
@@ -445,14 +534,18 @@ func (m *QuantDeepSeekV2) embedMappedRows(tokens []int) (*tensor.Tensor, error) 
 // block's kv_b form: split-form blocks run the batched ABSORBED attention (the
 // [DeepSeekV2.PrefillLatent] kernel sequence), legacy blocks the batched
 // RECONSTRUCTED attention (the [DeepSeekV2.mlaAttention] sequence). Each is the
-// exact batched analog of the corresponding [QuantDeepSeekV2.DecodeStep] path —
-// row-independent kernels plus a causal mask whose masked terms contribute exact
-// zeros — so decode logits match this Forward bit for bit.
+// batched analog of the corresponding [QuantDeepSeekV2.DecodeStep] path.
+// On the eager CPU, mapped finite expert banks can group selected prompt rows
+// while preserving the original batched logits. Single-row decode kernels
+// can use a different reduction order. A nil context uses backend.Default().
 func (m *QuantDeepSeekV2) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
 	cfg := m.Config
 	seq := len(tokens)
 	if seq == 0 || seq > cfg.Ctx {
 		return nil, fmt.Errorf("nlp: DeepSeekV2 prompt length %d outside (0,%d]", seq, cfg.Ctx)
+	}
+	if ctx == nil {
+		ctx = backend.NewContext()
 	}
 	x, err := m.embedPrompt(ctx, tokens)
 	if err != nil {
@@ -495,7 +588,7 @@ func (m *QuantDeepSeekV2) Forward(ctx *backend.Context, tokens []int) (*tensor.T
 		}
 		var ff *tensor.Tensor
 		if b.MoE != nil {
-			ff, err = b.MoE.Forward(ctx, xf)
+			ff, err = m.prefillExperts(ctx, b.MoE, xf)
 		} else {
 			ff, err = b.Dense.Forward(ctx, xf)
 		}
@@ -638,9 +731,7 @@ func (m *QuantDeepSeekV2) DecodeStep(ctx *backend.Context, cache *QuantDeepSeekV
 
 // Generate autoregressively decodes up to maxNew tokens after the prompt with
 // the sampler s (one [QuantDeepSeekV2.DecodeStep] per prompt and generated
-// token), returning prompt+generated. With a greedy sampler the output is
-// identical to argmax-ing a full Forward at each step (the decode is bit-exact
-// against Forward). Runs on backend.Default().
+// token), returning prompt+generated. Runs on backend.Default().
 func (m *QuantDeepSeekV2) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
 	gc := generation.Resolve(opts)
 	if len(prompt) == 0 {

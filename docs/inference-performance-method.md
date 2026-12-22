@@ -889,6 +889,15 @@ Compare complete output and response time in both cases.
     continuations through both states and compare complete vocabularies.
     [Recurrent draft prefill](perf-notes-omlx.md#recurrent-draft-prefill).
 
+45. Count expert rows at three points during cold MoE scoring. The
+    router selects logical rows, packing can add padding, and the dense
+    reference evaluates every candidate. Check the singleton and native
+    matrix dispatch thresholds before changing group sizes. Compare all
+    vocabulary bits within each build configuration and measure accuracy
+    against a second runtime separately. Report cumulative allocations
+    alongside time when eliminating intermediate tensors.
+    [DeepSeek CPU expert-row packing](perf-notes-cpu.md#deepseek-cpu-expert-row-packing).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
