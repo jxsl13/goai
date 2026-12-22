@@ -3199,3 +3199,23 @@ between GoAI builds. For the 6,144-token report the first comparison
 took 10.53 s on the parent and 8.33 s on the candidate for all eight
 tokens. During the multi-length sweep Metal reported 14.03 GiB and
 12.06 GiB allocated respectively after the prompt.
+
+For a longer check, set the context to 33,280 tokens, repeat the
+6,144-token report IDs, and submit each prompt once after a 96-token
+warmup. The parent and candidate each ran in a fresh process. Times
+include the final 102,400-entry vocabulary download. Metal allocations
+are sampled after the call and include the resident weights.
+
+| Fresh tokens | Parent | Bounded prefill | Parent allocated | Bounded allocated |
+|---:|---:|---:|---:|---:|
+| 12,288 | 32.37 s | 20.32 s | 15.16 GiB | 12.75 GiB |
+| 16,384 | 50.86 s | 30.53 s | 18.21 GiB | 12.75 GiB |
+
+At 12,288 tokens, 6/9 candidate distributions passed the parent gate.
+Against llama.cpp the pass count increased from 5/9 to 8/9, with all
+nine greedy choices matching. At 16,384 tokens all nine distributions
+passed the parent gate, and both builds passed 7/9 independent checks
+with all nine greedy choices matching. A candidate-only whole-prompt
+call at 32,769 tokens took 88.81 s with 12.76 GiB allocated. All nine
+vocabulary rows passed the independent distribution and greedy checks
+at that boundary.
