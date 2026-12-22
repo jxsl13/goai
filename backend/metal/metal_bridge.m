@@ -8918,10 +8918,10 @@ static int ensure_q4k_mm(void) {
 static id<MTLLibrary> gExpertLibrary;
 static id<MTLComputePipelineState> gExpertMM, gExpertReduce;
 
-static id<MTLComputePipelineState> make_expert_projection(uint16_t quant) {
+static id<MTLComputePipelineState> make_quant_projection(NSString *name, uint16_t quant) {
     MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
     [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:0];
-    id<MTLFunction> fn = [gExpertLibrary newFunctionWithName:@"moe_expert_mm" constantValues:values error:NULL];
+    id<MTLFunction> fn = [gExpertLibrary newFunctionWithName:name constantValues:values error:NULL];
     return fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
 }
 
@@ -8932,7 +8932,7 @@ static bool expert_pipelines(void) {
         opts.preprocessorMacros = @{@"ROUTED": @1};
         gExpertLibrary = [gDevice newLibraryWithSource:kQ4KMMSource options:opts error:NULL];
         if (!gExpertLibrary) return;
-        gExpertMM = make_expert_projection(12);
+        gExpertMM = make_quant_projection(@"moe_expert_mm", 12);
         id<MTLFunction> reduce = [gExpertLibrary newFunctionWithName:@"expert_combine"];
         if (reduce) gExpertReduce = [gDevice newComputePipelineStateWithFunction:reduce error:NULL];
     });
@@ -8956,7 +8956,7 @@ static id<MTLComputePipelineState> expert_projection_pipeline(int qt) {
     static dispatch_once_t init[6];
     static id<MTLComputePipelineState> pipelines[6];
     dispatch_once(&init[kind], ^{
-        pipelines[kind] = make_expert_projection((uint16_t)qt);
+        pipelines[kind] = make_quant_projection(@"moe_expert_mm", (uint16_t)qt);
     });
     id<MTLComputePipelineState> pipe = pipelines[kind];
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
@@ -9752,10 +9752,42 @@ static bool encode_paired_qk_decode(void *rec, void *x, void *weights, size_t of
     return true;
 }
 
+static id<MTLComputePipelineState> q8_prefill_f32_pipeline(void) {
+    if (!gDeviceIsM2Pro || !expert_pipelines()) return nil;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{ pipe = make_quant_projection(@"q8_prefill_f32", 8); });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
+}
+
+int mtl_q8_prefill_f32_available(void) {
+    return ensure_init() == 0 && q8_prefill_f32_pipeline() != nil;
+}
+
+// Stage each Q8_0 weight tile once for up to 32 input rows. The activations,
+// dequantized weights and output stay in FP32.
+static bool encode_q8_prefill_f32(void *rec, void *x, void *w, size_t offset, void *out, int rows, int k, int n) {
+    if (rows <= 64 || rows > 2048 || k < 512 || n < 512 || k % 32 || n % 64 ||
+        (size_t)k*n < (1u << 20) || rows > INT_MAX / MAX(k,n) || x == out) return false;
+    id<MTLComputePipelineState> pipe = q8_prefill_f32_pipeline();
+    if (!pipe) return false;
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.q8_0.prefill_f32");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)w offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    int shape[] = {k, n, rows};
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(n/64, (rows+31)/32, 1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
     bool ordinaryCache = cacheWeights == MTLProjectionCache || cacheWeights == MTLProjectionRowCache;
+    if (qtype == 8 && encode_q8_prefill_f32(rec, xh, wbuf, weightOffset, oh, M, K, N)) return 0;
     if (M == 1 && encode_packed_iq_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
     if (!ordinaryCache && (qtype == 12 || qtype == 14) &&
         encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
