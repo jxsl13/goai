@@ -434,6 +434,7 @@ type Decoder struct {
 	mlaCompact                                    bool    // cache one shared normalized latent and rotary key per token
 	mlaPrefix                                     *mlaPromptCache
 	mlaStreamPrefill                              bool    // backend supports tiled reconstruction of the compact F16 cache
+	mlaTileReconstructed                          bool    // bound reconstructed F16 prompt scratch on M2 Pro
 	mlaLongPrefill                                bool    // preserve the dense stem and first routed layer when widening long batched appends
 	mamba                                         bool    // true ⇒ Mamba selective-state-space blocks (no attention, no KV cache; linear-time recurrent decode)
 	dInner, mambaN, dConv, dtRank                 int     // Mamba block dims: inner width (e·d), SSM state size, conv kernel, Δ low-rank
@@ -998,7 +999,11 @@ func (d *Decoder) recordScaledResidual(r recorder, proj linear, in, update buffe
 // recordLogits records the final projection to logits (xn·Out) plus the optional output bias
 // (Phi's biased untied lm_head; nil ⇒ no bias, as for Llama/StableLM/StarCoder2).
 func (d *Decoder) recordLogits(r recorder, logits buffer, rows int) error {
-	e := d.out.record(r, d.xn.b, logits, rows)
+	return d.recordLogitsFrom(r, d.xn.b, logits, rows)
+}
+
+func (d *Decoder) recordLogitsFrom(r recorder, normalized, logits buffer, rows int) error {
+	e := d.out.record(r, normalized, logits, rows)
 	if d.outBias != nil {
 		e = firstErr(e, r.AddBias(logits, d.outBias.b, logits, rows, d.v))
 	}
@@ -1017,10 +1022,11 @@ func (d *Decoder) recordPrefillLogits(r recorder, logits buffer, rows int) error
 	}
 	// The multirow destination is the overflow buffer. The resident
 	// vocabulary row remains available for the same matvec as sampling.
+	// Preserve every normalized row in xn for StepNHidden.
 	return firstErr(recordBarrier(r),
 		r.Blit(d.dx.b, (rows-1)*d.d, d.dx.b, 0, d.d), recordBarrier(r),
-		d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, 1),
-		d.recordLogits(r, d.logits.b, 1), recordBarrier(r),
+		d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn2.b, 1),
+		d.recordLogitsFrom(r, d.xn2.b, d.logits.b, 1), recordBarrier(r),
 		r.Blit(d.logits.b, 0, logits, (rows-1)*d.v, d.v))
 }
 
@@ -1346,10 +1352,7 @@ func (d *Decoder) prefillChunkRows(pos, remaining int) int {
 	if s := d.qwen35; s != nil && s.prefillRows > 0 && remaining > s.prefillRows {
 		return s.prefillChunkRows(remaining)
 	}
-	if !d.mlaStreamPrefill {
-		return remaining
-	}
-	if !d.fastCachedAttention {
+	if d.mlaTileReconstructed || (d.mlaStreamPrefill && !d.fastCachedAttention) {
 		// Splitting off a small final batch changes the projection reductions.
 		// Leave at least half a tile when a request spans multiple passes.
 		const half = mlaDirectPrefillRows / 2
@@ -1357,6 +1360,9 @@ func (d *Decoder) prefillChunkRows(pos, remaining int) int {
 			return half
 		}
 		return min(remaining, mlaDirectPrefillRows)
+	}
+	if !d.mlaStreamPrefill {
+		return remaining
 	}
 	keys := pos + remaining
 	limit, minRows := mlaStreamMaxKeys, metalBatchTile

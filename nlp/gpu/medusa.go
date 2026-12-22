@@ -70,17 +70,31 @@ func (d *Decoder) StepNHidden(tokens []int, pos int) (logits, hidden []float32, 
 	if d.eager != nil {
 		return nil, nil, fmt.Errorf("nlp/gpu: hidden rows are unavailable for the eager decoder")
 	}
-	logits, err = d.StepN(tokens, pos)
-	if err != nil {
+	if err := d.validatePrefill(tokens, pos); err != nil {
 		return nil, nil, err
 	}
-	s, err := d.scratchForRows(len(tokens))
-	if err != nil {
-		return nil, nil, err
-	}
+	logits = make([]float32, len(tokens)*d.v)
 	hidden = make([]float32, len(tokens)*d.d)
-	if err := s.xn.b.DownloadF32(hidden); err != nil {
-		return nil, nil, err
+	// Each physical pass reuses the same scratch. Download its normalized
+	// rows before the next pass writes them. Recurrent decoders step one
+	// token at a time in their resident row.
+	for first := 0; first < len(tokens); {
+		rows := d.prefillChunkRows(pos+first, len(tokens)-first)
+		if d.hasUncheckpointedRecurrentState() {
+			rows = 1
+		}
+		end := first + rows
+		if err := d.runPrefillChunk(tokens[first:end], pos+first, false, false, prefillResult{logits: logits[first*d.v : end*d.v]}); err != nil {
+			return nil, nil, err
+		}
+		scratch, err := d.scratchForRows(rows)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := scratch.xn.b.DownloadF32(hidden[first*d.d : end*d.d]); err != nil {
+			return nil, nil, err
+		}
+		first = end
 	}
 	return logits, hidden, nil
 }

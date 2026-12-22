@@ -828,55 +828,127 @@ func benchmarkDeepSeekMetalFullPrefill(b *testing.B, fast bool) {
 	}
 }
 
+// Each physical pass must expose the same normalized activations as a hidden-only forward.
+func TestDeepSeekMetalHiddenRowsAcrossTiles(t *testing.T) {
+	raw, prompts := deepSeekPrefillFixtures(t)
+	for _, tc := range []struct {
+		name    string
+		rows    int
+		fast    bool
+		options []MetalGGUFOption
+	}{
+		{"compact", 2049, false, nil},
+		{"compact-fast", 64, true, nil},
+		{"reconstructed", 3072, false, []MetalGGUFOption{WithFullF16MetalGGUFKV()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := NewMetalFromGGUF(raw, tc.rows+1, tc.options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Release()
+			d.SetFastCachedAttention(tc.fast)
+			ids := prompts[6144][:tc.rows]
+			scores, h, err := d.StepNHidden(ids, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for pos := 0; pos < len(ids); {
+				n := d.prefillChunkRows(pos, len(ids)-pos)
+				want := make([]float32, n*d.d)
+				if err := d.runPrefillChunk(ids[pos:pos+n], pos, false, false, prefillResult{hidden: want}); err != nil {
+					t.Fatal(err)
+				}
+				for j := 0; j < n; j++ {
+					if !slices.Equal(h[(pos+j)*d.d:(pos+j+1)*d.d], want[j*d.d:(j+1)*d.d]) {
+						t.Fatalf("hidden row %d differs from normalized residual", pos+j)
+					}
+				}
+				out := make([]float32, n*d.v)
+				if err := d.StepNInto(ids[pos:pos+n], pos, out); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(out, scores[pos*d.v:(pos+n)*d.v]) {
+					t.Fatalf("vocabulary differs at %d", pos)
+				}
+				pos += n
+			}
+			if d.fullScratch.rows > mlaDirectPrefillRows {
+				t.Fatalf("allocated %d scratch rows", d.fullScratch.rows)
+			}
+		})
+	}
+}
+
 // Compare a real shared-prefix hit with an independent cache-disabled
 // forward after consuming the same continuation token.
 func TestDeepSeekMetalPrefixForkScores(t *testing.T) {
 	raw, prompts := deepSeekPrefillFixtures(t)
-	d, err := NewMetalFromGGUF(raw, 8192, WithDeepSeekPrefixCache())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Release()
-	first := prompts[6144]
-	second := append(slices.Clone(first[:4200]), first[723:2667]...)
-	out := make([]float32, d.v)
-	if err := d.StepNLastInto(first, 0, out); err != nil {
-		t.Fatal(err)
-	}
-	if rows := d.mlaPrefix.match(d, second); rows != 4096 {
-		t.Fatalf("eligible prefix %d, want 4096", rows)
-	}
-	if err := d.StepNLastInto(second, 0, out); err != nil {
-		t.Fatal(err)
-	}
-	next, err := d.Step(17, len(second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := make([]float32, d.v)
-	if err := d.runPrefill(second, 0, true, false, want); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(out, want) {
-		t.Fatal("fork and cold prompt vocabularies differ")
-	}
-	if err := d.StepInto(17, len(second), want); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(next, want) {
-		t.Fatal("fork and cold continuation vocabularies differ")
+	for _, tc := range []struct {
+		name string
+		opts []MetalGGUFOption
+	}{
+		{"compact", nil}, {"reconstructed-f16", []MetalGGUFOption{WithFullF16MetalGGUFKV()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := NewMetalFromGGUF(raw, 8192, append(tc.opts, WithDeepSeekPrefixCache())...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Release()
+			first := prompts[6144]
+			second := append(slices.Clone(first[:4200]), first[723:2667]...)
+			out := make([]float32, d.v)
+			if err := d.StepNLastInto(first, 0, out); err != nil {
+				t.Fatal(err)
+			}
+			if rows := d.mlaPrefix.match(d, second); rows != 4096 {
+				t.Fatalf("eligible prefix %d, want 4096", rows)
+			}
+			if err := d.StepNLastInto(second, 0, out); err != nil {
+				t.Fatal(err)
+			}
+			next, err := d.Step(17, len(second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := make([]float32, d.v)
+			if err := d.runPrefill(second, 0, true, false, want); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(out, want) {
+				t.Fatal("fork and cold prompt vocabularies differ")
+			}
+			if err := d.StepInto(17, len(second), want); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(next, want) {
+				t.Fatal("fork and cold continuation vocabularies differ")
+			}
+		})
 	}
 }
 
 // BenchmarkDeepSeekMetalPrefixFork alternates documents with 4,200 common
 // input tokens and measures four generated tokens per call.
 func BenchmarkDeepSeekMetalPrefixFork(b *testing.B) {
+	benchmarkDeepSeekMetalPrefixFork(b, nil)
+}
+
+// BenchmarkDeepSeekMetalReconstructedPrefixFork times the same document fork
+// with per-head binary16 keys and values.
+func BenchmarkDeepSeekMetalReconstructedPrefixFork(b *testing.B) {
+	benchmarkDeepSeekMetalPrefixFork(b, []MetalGGUFOption{WithFullF16MetalGGUFKV()})
+}
+
+func benchmarkDeepSeekMetalPrefixFork(b *testing.B, layout []MetalGGUFOption) {
+	b.Helper()
 	raw, prompts := deepSeekPrefillFixtures(b)
 	first := prompts[6144]
 	second := append(slices.Clone(first[:4200]), first[723:723+len(first)-4200]...)
 	for _, reuse := range []bool{false, true} {
 		b.Run(fmt.Sprintf("reuse=%t", reuse), func(b *testing.B) {
-			var opts []MetalGGUFOption
+			opts := slices.Clone(layout)
 			if reuse {
 				opts = append(opts, WithDeepSeekPrefixCache())
 			}

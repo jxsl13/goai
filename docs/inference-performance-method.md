@@ -793,6 +793,15 @@ Compare complete output and response time in both cases.
     from score downloads and record how many rows actually ran.
     [Direct DeepSeek prefix reuse](perf-notes-omlx.md#direct-deepseek-prefix-reuse).
 
+36. When the benchmark splits a prompt in its caller, also submit the
+    entire prompt through the public API. The two calls can allocate
+    different device buffers and expose different reuse boundaries.
+    Cross physical chunk width with kernel selection, and vary final
+    chunk length separately on prose and code. Check normalized hidden
+    rows as well as logits before scratch is reused. A correct vocabulary
+    can conceal an overwritten activation used by an auxiliary head.
+    [Reconstructed F16 prompt tiles](perf-notes-mla.md#reconstructed-f16-prompt-tiles).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
