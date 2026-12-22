@@ -114,7 +114,7 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 	if err != nil {
 		return nil, err
 	}
-	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = ops.kvStorage, &c.Embedding, true
+	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = ops.kvStorage, c.Embedding, true
 	d.metalKVLayout = layout
 	d.scale, d.embMult = float32(first.AttentionScale), float32(math.Sqrt(float64(c.Dim)))
 	d.ffnGeGLUTanh, d.sandwich, d.qkNorm = true, true, true

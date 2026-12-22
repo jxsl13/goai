@@ -477,7 +477,7 @@ type Decoder struct {
 	table                                                          *tensor.Tensor // token embedding, host-side gather source
 	invHost                                                        []float32      // RoPE inverse freqs (uploaded by allocScratch)
 	embedHost                                                      []float32      // reusable single-token embedding upload row [d]
-	mappedEmbed                                                    *gguf.QuantTensor
+	mappedEmbed                                                    gguf.QuantTensor
 	qwen35                                                         *qwen35Decoder // Qwen3.5 hybrid scratch; nil for other models
 	mropeSections                                                  [4]int         // multimodal rotary sections of a dense decoder (PaddleOCR-VL); zero otherwise
 	separateQKVOnly                                                bool
@@ -3963,7 +3963,7 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 	}
 	d.normGroups = m.RMSNormGroups
 	if embedding, ok := m.MappedEmbedding(); ok {
-		d.mappedEmbed = &embedding
+		d.mappedEmbed = embedding
 	}
 	return d, nil
 }
@@ -5372,7 +5372,7 @@ func embedRow(table *tensor.Tensor, row, cols int) []float32 {
 
 // gatherEmbeddings reads the requested rows into caller-owned storage.
 func (d *Decoder) gatherEmbeddings(dst []float32, tokens []int) error {
-	if d.mappedEmbed != nil {
+	if d.mappedEmbed.Shape != nil {
 		if err := d.mappedEmbed.GatherRowsF32(dst, tokens); err != nil {
 			return err
 		}

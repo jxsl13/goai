@@ -27,7 +27,6 @@ func newQwen35MetalMTP(model *nlp.Qwen35MTP, ctx, slots int, ops backendOps) (*q
 	if err != nil {
 		return nil, err
 	}
-	d.mappedEmbed = &model.Decoder.TokEmb
 	w, err := ops.mapQWeight(model.Merge)
 	if w == nil && (err == nil || err == backend.ErrQuantUnsupported) {
 		merge := model.Merge

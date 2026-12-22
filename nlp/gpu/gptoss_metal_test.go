@@ -45,7 +45,7 @@ func TestMappedGPTOSSMetal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Release()
-	if d.kvStorage != kvF16 || d.table != nil || d.mappedEmbed == nil ||
+	if d.kvStorage != kvF16 || d.table != nil || d.mappedEmbed.Shape == nil ||
 		d.blocks[0].attentionWindow != 8 || d.blocks[1].attentionWindow != 0 ||
 		d.blocks[0].expertBias[0] == nil || d.blocks[0].attentionSinks == nil {
 		t.Fatal("GPT-OSS did not use mapped experts, learned sinks, and an alternating window")

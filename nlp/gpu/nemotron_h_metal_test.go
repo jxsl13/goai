@@ -41,7 +41,7 @@ func TestMappedNemotronHMetal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Release()
-	if d.dk != 64 || d.kvStorage != kvF16 || d.table != nil || d.mappedEmbed == nil || d.eager == nil {
+	if d.dk != 64 || d.kvStorage != kvF16 || d.table != nil || d.mappedEmbed.Shape == nil || d.eager == nil {
 		t.Fatal("Nemotron-H did not use the mapped hybrid Metal decoder")
 	}
 	prompt := []int{1, 3, 8, 7, 11, 23, 16, 5, 6, 9}

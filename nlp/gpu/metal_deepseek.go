@@ -103,7 +103,7 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 	d.metalKVLayout = layout
 	if model.TokEmb == nil {
 		embedding := raw.Tensors["token_embd.weight"]
-		d.mappedEmbed = &embedding
+		d.mappedEmbed = embedding
 	}
 	return d, nil
 }

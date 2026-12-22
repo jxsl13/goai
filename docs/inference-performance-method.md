@@ -753,6 +753,16 @@ Compare complete output and response time in both cases.
     forward with the same GGUF and teacher tokens.
     [MTP first-content measurements](perf-notes-qwen35-speculation.md#time-to-first-content-under-concurrent-prefill).
 
+34. When a wide prefill is memory-limited, distinguish live CPU loader
+    objects from the mapped checkpoint, device weights and row scratch.
+    Collect an in-use heap profile with the decoder reachable after
+    garbage collection. Follow pointers into fields of large model
+    structs. Check whether a small tensor descriptor can keep the mapped
+    rows accessible after the parser object is collected. Compare latency
+    and complete scores at the same width before exploring what a larger
+    scratch allocation would buy.
+    [Mapped embedding lifetime measurements](perf-notes-grouped-experts.md#go-heap-retained-during-metal-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

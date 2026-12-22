@@ -43,7 +43,7 @@ func TestMappedSparkMetal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Release()
-	if d.dk != 256 || d.kvStorage != kvF16 || d.table != nil || d.mappedEmbed == nil ||
+	if d.dk != 256 || d.kvStorage != kvF16 || d.table != nil || d.mappedEmbed.Shape == nil ||
 		d.blocks[0].wqkv == nil || !d.ffnGeGLUTanh || d.eager == nil {
 		t.Fatal("Spark did not use the mapped windowed decoder")
 	}

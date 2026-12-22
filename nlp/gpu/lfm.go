@@ -69,7 +69,7 @@ func newLFMMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = storage, &model.Embedding, true
+	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = storage, model.Embedding, true
 	if c.Experts > 0 {
 		if err := configureMappedMetalMoE(&d.ops, dev, raw); err != nil {
 			return nil, err

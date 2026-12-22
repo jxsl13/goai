@@ -5,8 +5,10 @@ package gpu
 import (
 	"errors"
 	"math"
+	"runtime"
 	"slices"
 	"testing"
+	"weak"
 
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
@@ -19,6 +21,50 @@ import (
 // recurrent state and attend over several cached keys.
 func TestQuantQwen35Metal(t *testing.T) {
 	testQuantQwen35Metal(t, testutil.WriteQwen35GGUF)
+}
+
+// Keep the GGUF open and the GPU decoder live while collecting the
+// temporary CPU model. Its mapped embedding must still gather the same rows.
+func TestQwen35MetalEmbeddingLifetime(t *testing.T) {
+	dev, err := metalFactory()
+	if err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []int{3, 17, 5}
+	want := make([]float32, len(ids)*model.Config.Dim)
+	if err := model.TokEmb.GatherRowsF32(want, ids); err != nil {
+		t.Fatal(err)
+	}
+	parsed := weak.Make(model)
+	d, err := newQwen35Decoder(model, 32, 1, newMetalDecoderOps(dev), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	model = nil
+	runtime.GC()
+	if parsed.Value() != nil {
+		t.Fatal("GPU decoder still retains the parsed CPU model")
+	}
+	if d.mappedEmbed.Shape == nil {
+		t.Fatal("missing mapped embedding")
+	}
+	got := make([]float32, len(want))
+	if err := d.gatherEmbeddings(got, ids); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("embedding rows changed after collecting the parsed model")
+	}
 }
 
 func TestQuantQwen35MoEMetal(t *testing.T) {

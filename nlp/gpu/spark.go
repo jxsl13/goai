@@ -57,7 +57,7 @@ func newSparkMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = kvF16, &w.Embedding, !layout.packed
+	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = kvF16, w.Embedding, !layout.packed
 	d.ffnGeGLUTanh = true
 	m := &metalWindowDecoder{decoder: d, architecture: "Spark", attn: make([]metalWindowAttention, len(w.Layers))}
 	mk := d.mkBuf(&err)

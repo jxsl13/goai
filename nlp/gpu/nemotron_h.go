@@ -112,7 +112,7 @@ func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = storage, &w.Embedding, !layout.packed
+	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = storage, w.Embedding, !layout.packed
 	m := &metalNemotronH{decoder: d, layers: make([]metalNemotronLayer, len(w.Layers)), widths: layout.widths}
 	mk := d.mkBuf(&err)
 	makeKV := d.mkKVBuf(mk, &err)

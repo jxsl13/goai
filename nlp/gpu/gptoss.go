@@ -81,7 +81,7 @@ func newGPTOSSMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.mappedEmbed = &w.Embedding
+	d.mappedEmbed = w.Embedding
 	d.profiledRotary, d.rotaryGain, d.routedScale = true, w.RotaryGain, w.ExpertScale
 	for i, value := range w.Frequencies[0] {
 		d.invHost[i] = float32(value)
