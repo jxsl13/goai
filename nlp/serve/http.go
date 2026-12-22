@@ -209,6 +209,7 @@ type server struct {
 	jsonVocabulary  []string
 	jsonGuide       *nlp.GrammarGuide
 	jsonGuideErr    error
+	schemaGuides    guideCache
 	grammarOnce     sync.Once
 	grammarGuide    *nlp.GrammarGuide
 	grammarErr      error
