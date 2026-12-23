@@ -135,6 +135,8 @@ type batchIteration struct {
 	lastMTPFirst      time.Time // last time an MTP stream delivered its first token
 	tokenBudget       int
 	lookupWindows     [][]int
+	pickHistory       []int // history of the window that is being sampled
+	plainLengths      []int
 	nextLookup        int
 	prefillEnd        []int
 	prefillWait       []bool
@@ -882,7 +884,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		return b.samplePrefill(prefiller)
 	}
 	rows := len(b.ready)
-	greedy := true
+	greedy, verifiable := true, true
 	for _, r := range b.ready {
 		if r.reusePrompt && !r.promptRemembered && r.pos+1 == len(r.history) {
 			if seq, ok := r.seq.(promptBatchSequence); ok {
@@ -892,15 +894,19 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		}
 		if r.pos+1 == len(r.history) && !r.greedy() {
 			greedy = false
+			verifiable = verifiable && r.lookup != nil
 		}
+		// Decoders without a prefiller read prompts token by token. Such a
+		// row has nothing to emit yet, so it cannot join a window.
+		verifiable = verifiable && r.pos+1 == len(r.history)
 	}
 	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].drafts && mode == SpeculativeDraft {
 		return b.draftStep(dec, b.draft)
 	}
-	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil && mode != SpeculativeOff {
+	if solo && verifiable && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil && mode != SpeculativeOff {
 		return b.lookupStep(dec, mode)
 	}
-	if greedy && rows > 1 && len(b.prefill) == 0 {
+	if verifiable && rows > 1 && len(b.prefill) == 0 {
 		if lookup, ok := dec.(groupedLookupDecoder); ok {
 			if used, err := b.groupedLookupStep(dec, lookup, mode); used {
 				return err

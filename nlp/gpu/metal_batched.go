@@ -51,6 +51,8 @@ type batchedMetalDecoder struct {
 	slotOnly         bool
 	folds            qwen35Folds
 	lookupAccepted   []int
+	logitsRow        growBuffer // see metalLogitsRow
+	logitsRowHost    []float32
 	mtp              *metalBatchMTP
 	paged            *metalPagedKV
 	disk             *metalKVDisk
@@ -444,6 +446,7 @@ func (b *batchedMetalDecoder) Close() {
 		}
 		b.lora.release()
 		b.lora = nil
+		b.logitsRow.release()
 		b.releaseControl()
 		b.merged.release()
 		b.prefillZero.release()

@@ -6806,10 +6806,11 @@ resident_topk(const float *input, int n, int k, int *out_idx, double *out_val,
     return 0;
 }
 
-int mtl_devbuf_topk_rows(void *handle, int width, int rows, int k, const int *greedy, int *out_idx, float *out_val) {
-    if (!out_idx || !out_val || width < 1 || rows < 1 || rows > INT_MAX / width) return -2;
-    const float *input = mtl_devbuf_sampling_data(handle, width * rows);
+int mtl_devbuf_topk_rows(void *handle, int first, int width, int rows, int k, const int *greedy, int *out_idx, float *out_val) {
+    if (!out_idx || !out_val || width < 1 || rows < 1 || first < 0 || rows > INT_MAX / width - first) return -2;
+    const float *input = mtl_devbuf_sampling_data(handle, width * (first + rows));
     if (!input) return -2;
+    input += (size_t)first * width;
     double values[residentTopKMax];
     for (int row = 0; row < rows; row++) {
         if (greedy && greedy[row]) {

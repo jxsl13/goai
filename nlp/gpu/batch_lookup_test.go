@@ -104,7 +104,7 @@ func TestGroupedLookupSharesOneForward(t *testing.T) {
 		b.tokens = append(b.tokens, int32(history[seq.pos]))
 		b.ready = append(b.ready, &scheduledBatchRequest{
 			ctx: context.Background(), seq: seq, history: history, pos: seq.pos, promptLen: 7,
-			end: 24, lookup: new(promptLookupGate), stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
+			end: 24, logprobs: -1, lookup: new(promptLookupGate), stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
 		})
 	}
 	used, err := b.groupedLookupStep(dec, dec, SpeculativePromptLookup)
@@ -176,7 +176,7 @@ func TestGroupedLookupObservesOrdinaryFallback(t *testing.T) {
 		b.tokens = append(b.tokens, int32(history[seq.pos]))
 		b.ready = append(b.ready, &scheduledBatchRequest{
 			ctx: t.Context(), seq: seq, history: history, pos: seq.pos, promptLen: len(history),
-			end: 16, lookup: new(promptLookupGate), stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
+			end: 16, logprobs: -1, lookup: new(promptLookupGate), stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
 		})
 	}
 	used, err := b.groupedLookupStep(dec, dec, SpeculativeAuto)
@@ -324,7 +324,7 @@ func TestGroupedFixedLookupBudget(t *testing.T) {
 				b.tokens = append(b.tokens, 4)
 				b.ready = append(b.ready, &scheduledBatchRequest{
 					ctx: t.Context(), seq: seq, history: history, pos: seq.pos, promptLen: seq.pos, end: 40,
-					lookup: new(promptLookupGate), ngram: cfg,
+					logprobs: -1, lookup: new(promptLookupGate), ngram: cfg,
 					stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
 				})
 			}

@@ -214,6 +214,12 @@ func (d *acceptingMTPDecoder) verifyMTP(_ []gpudecode.BatchSequence, _ []int32, 
 	return [][]int{slices.Repeat([]int{1}, depths[0]+1)}, slices.Clone(depths), nil
 }
 
+// Drafting always wins against such a slow step. Otherwise a coarse clock
+// could show a loss, which ends the trial of the depths.
+func (d *acceptingMTPDecoder) decodeBesideMTP([]gpudecode.BatchSequence, []int32) ([]int32, time.Duration, error) {
+	return []int32{1}, time.Minute, nil
+}
+
 // A cycle must neither pass the token limit nor block on a slow reader.
 func TestMTPStepDraftsDeeperWithinLimits(t *testing.T) {
 	for _, tc := range []struct {

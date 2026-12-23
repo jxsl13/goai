@@ -593,7 +593,7 @@ int mtl_devbuf_gather_f32(void *handle, const char *source, size_t source_length
 int mtl_devbuf_download_range(void *handle, void *dst, size_t offset, size_t length);
 int mtl_devbuf_upload_range(void *handle, const void *src, size_t offset, size_t length);
 // Select k pairs per row in descending score and ascending token-ID order.
-int mtl_devbuf_topk_rows(void *handle, int width, int rows, int k, const int *greedy, int *out_idx, float *out_val);
+int mtl_devbuf_topk_rows(void *handle, int first, int width, int rows, int k, const int *greedy, int *out_idx, float *out_val);
 const float *mtl_devbuf_sampling_data(void* handle, int n);
 int mtl_devbuf_adjusted_topk(void* handle, int row, int n, int k, const int* counts, const uint32_t* bias_ids, const float* bias, int bias_count, double repetition, double frequency, double presence, int* out_idx, double* out_val);
 int mtl_devbuf_minp(void* handle, int n, int capacity, double inv_temperature, double min_p, int* indices, float* values);
