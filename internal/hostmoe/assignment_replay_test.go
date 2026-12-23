@@ -46,7 +46,7 @@ func TestHostExpertAssignmentReplay(t *testing.T) {
 			}
 			defer raw.Close()
 			experts := loadReplayLayer(t, raw, spec.layer)
-			trace, err := os.ReadFile(filepath.Join("..", "..", "backend", "metal", "testdata", spec.fixture))
+			trace, err := os.ReadFile(filepath.Join(filepath.FromSlash("../../backend/metal/testdata"), spec.fixture))
 			if err != nil {
 				t.Fatal(err)
 			}
