@@ -875,6 +875,13 @@ Use `--pooling` or `--embd-normalize` to select another mode.
 Use `"encoding_format":"base64"` for
 base64-encoded little-endian float32 vectors.
 
+On Metal, causal Qwen3 last-token embeddings and rerank scores share a
+prefix across groups and requests. A reusable boundary has the same token
+IDs and length as an independently prefilled prefix of at least 32 tokens.
+Waiting clients can share one submission up to the configured slot and
+token limits. Each private suffix keeps its original matrix and attention
+shapes. An exact repeat of the last sequence can reuse its final row.
+
 EmbeddingGemma attends in both directions, with the sliding-window layers
 limited to 256 tokens on either side, as in llama.cpp. The Metal encoder
 keeps temporary activations on the GPU and processes each sequence

@@ -185,7 +185,7 @@ var metalGGUFEncoders = map[string]func(*gguf.RawFileHandle, int) (Encoder, erro
 		if err != nil {
 			return nil, err
 		}
-		return &causalMetalEncoder{decoder}, nil
+		return &causalMetalEncoder{decoder: decoder}, nil
 	},
 }
 

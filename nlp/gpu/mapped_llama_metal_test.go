@@ -538,6 +538,7 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 			}
 
 			if arch == "qwen3" {
+				t.Run("encoder submissions", func(t *testing.T) { checkEncoderSubmissions(t, raw, cfg.Ctx) })
 				encoder, err := NewMetalEncoderFromGGUF(raw, cfg.Ctx)
 				if err != nil {
 					t.Fatal(err)
