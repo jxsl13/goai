@@ -15,7 +15,7 @@ const (
 // Prefill evaluates req.Prompt while no request runs or waits, so that a later
 // request starting with the same tokens finds them in the prompt cache. It
 // generates nothing. The last prompt token stays unevaluated. A request that
-// arrives waits for at most one step, for which the scheduler aims at 100 ms,
+// arrives waits for at most one step of 32 rows or, on faster models, 100 ms,
 // and continues from the tokens evaluated so far. A prompt that has not
 // started yet is dropped when a request or another Prefill follows.
 //
