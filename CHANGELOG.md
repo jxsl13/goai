@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro with all Qwen3.6-35B-A3B routed experts on CPU, exact short-row projections reduced median one-token response time from 391 to 266 ms for an 8-token prompt and from 2,005 to 1,162 ms for a 64-token prompt (#2450).
+
 - Structured output and grammar constraints preserve SentencePiece word boundaries inside generated text. TinyLlama Chat now emits the required weather argument keys under both greedy and seeded sampling (#2436).
 
 - Qwen2 and Qwen3 decode with the concurrent Metal encoder that Llama models use, and a lone Qwen3.5 MoE stream uses it with several reserved slots too. On an M2 Pro, one stream decodes 1.02 to 1.04 times as fast on Qwen3-4B and 8B, 1.01 to 1.02 on Qwen2.5-Coder-7B and 1.02 to 1.05 on Qwen3.6-35B-A3B, with the same output (#2429).

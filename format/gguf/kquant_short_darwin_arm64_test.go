@@ -5,14 +5,10 @@ import (
 	"math/rand/v2"
 	"testing"
 
-	"github.com/jxsl13/goai/internal/bf16amx"
 	"github.com/jxsl13/goai/tensor"
 )
 
 func TestShortProjectionMatchesOrderedDots(t *testing.T) {
-	if !bf16amx.Available() {
-		t.Skip("M2 dispatch")
-	}
 	rng := rand.New(rand.NewPCG(2450, 64))
 	const n, k = 516, 514
 	weights := make([]float32, n*k)
@@ -25,7 +21,7 @@ func TestShortProjectionMatchesOrderedDots(t *testing.T) {
 		for i := range in {
 			in[i] = rng.Float32()*2 - 1
 		}
-		if !quantDecodeShort(Q4_K, in, out, m, n, k, decode) {
+		if !shortProjectionRows(in, out, m, n, k, decode) {
 			t.Fatalf("shape %d rejected", m)
 		}
 		for i := range m {
@@ -55,20 +51,14 @@ func TestShortProjectionDispatch(t *testing.T) {
 			t.Fatalf("unexpected dispatch for %+v", tc)
 		}
 	}
-	if !bf16amx.Available() {
-		t.Skip("M2 dispatch")
-	}
 	in := make([]float32, 2*512)
 	in[9] = math.Float32frombits(0x7fc00123)
-	if quantDecodeShort(Q4_K, in, make([]float32, 2*512), 2, 512, 512, func(w []float32, _ int) { clear(w) }) {
+	if shortProjectionRows(in, make([]float32, 2*512), 2, 512, 512, func(w []float32, _ int) { clear(w) }) {
 		t.Fatal("NaN output did not fall back")
 	}
 }
 
 func TestShortProjectionQuantizedRows(t *testing.T) {
-	if !bf16amx.Available() {
-		t.Skip("M2 dispatch")
-	}
 	const m, n, k = 5, 516, 768
 	rng := rand.New(rand.NewPCG(2450, 3))
 	weights := tensor.New(tensor.F32, tensor.Shape{n, k})
