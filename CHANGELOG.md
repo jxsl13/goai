@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fixed NaN rows in Metal products with mapped F16 weights on M2 Pro. An MPS product of float32 inputs and binary16 weights can return whole nonfinite rows when the batch ends in a partial 64-row tile, so such batches are now padded with zero rows. This was the cause of the sporadic nonfinite image projections that the Qwen vision projector retries, and F16 text models use the same path.
+
 - Structured output and grammar constraints preserve SentencePiece word boundaries inside generated text. TinyLlama Chat now emits the required weather argument keys under both greedy and seeded sampling (#2436).
 
 - Qwen2 and Qwen3 decode with the concurrent Metal encoder that Llama models use, and a lone Qwen3.5 MoE stream uses it with several reserved slots too. On an M2 Pro, one stream decodes 1.02 to 1.04 times as fast on Qwen3-4B and 8B, 1.01 to 1.02 on Qwen2.5-Coder-7B and 1.02 to 1.05 on Qwen3.6-35B-A3B, with the same output (#2429).
