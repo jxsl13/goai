@@ -686,7 +686,7 @@ func TestMetalPagedBatchOverlap(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires paged Metal KV")
 	}
-	for _, arch := range []string{"llama", "qwen35"} {
+	for _, arch := range []string{"llama", "qwen35", "qwen35moe"} {
 		t.Run(arch, func(t *testing.T) {
 			raw := batchPrefixFixture(t, arch, 96)
 			run := func(async bool) []float32 {
@@ -698,7 +698,7 @@ func TestMetalPagedBatchOverlap(t *testing.T) {
 				b := d.(*batchedMetalDecoder)
 				b.model.ops.asyncEncode = async
 				loneRecordings := 0
-				if arch == "qwen35" {
+				if arch != "llama" {
 					acquire := b.model.ops.newDecodeRecorder
 					if acquire == nil {
 						t.Fatal("missing single-row Qwen3.5 recorder")
@@ -740,7 +740,7 @@ func TestMetalPagedBatchOverlap(t *testing.T) {
 				}
 				// Only the first single-row call and its staged successor
 				// should acquire the concurrent recorder.
-				if arch == "qwen35" && async && loneRecordings != 2 {
+				if arch != "llama" && async && loneRecordings != 2 {
 					t.Fatalf("got %d single-row recordings, want 2", loneRecordings)
 				}
 				return values
