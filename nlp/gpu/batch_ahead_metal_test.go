@@ -180,7 +180,8 @@ func TestSchedulerRunsAheadWithSameTokens(t *testing.T) {
 					if len(full) != ctxSize-len(prompt) {
 						t.Fatalf("reply of %d tokens", len(full))
 					}
-					if with.probe.submitted == 0 || mode == SpeculativeOff && with.probe.submitted < 100 {
+					// Explicit lookup can have a draft at every position.
+					if with.probe.submitted == 0 && mode != SpeculativePromptLookup || mode == SpeculativeOff && with.probe.submitted < 100 {
 						t.Fatalf("only %d steps ran ahead", with.probe.submitted)
 					}
 					if with.probe.last {

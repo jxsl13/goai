@@ -56,6 +56,15 @@ higher-potential heterogeneous lever stays CPU-draft/GPU-target speculative
 decoding (3); low-VRAM offload (C24) is a separate functionality goal, so the
 §T630 routing mechanism is justified by that, not by decode-overlap.
 
+**Update, December 23, 2026 (#2428).** The dependency on the sampled token exists
+only while selection and embedding run on the host. For a lone greedy stream the
+GPU now selects the token and decodes its embedding row itself, so step N+1 is
+committed before step N ends. The idle time between two steps fell from about
+0.5 ms to 1–2 µs. The gain is what the ranking above predicts: 10 % on a
+4.7 ms step (Qwen3.5-0.8B) and 2 % on an 18 ms step (4B models). Host sampling,
+grammars and several streams keep the staged path. See
+[the serving notes](../perf-notes-serving.md#early-submission-of-greedy-steps-december-23-2026).
+
 **3. Heterogeneous speculative decoding (CPU-SIMD draft ∥ GPU target) — the
 highest-potential lever.** This is the one place SIMD + GPU genuinely multiply: a
 small draft model runs on the fast CPU-SIMD path proposing k tokens while the
