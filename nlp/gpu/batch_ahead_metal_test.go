@@ -18,16 +18,22 @@ import (
 // aheadProbe counts the steps that were submitted early.
 type aheadProbe struct {
 	*batchedMetalDecoder
+	scheduler        *BatchScheduler
 	submitted, calls int
+	crowded          int  // steps submitted although a request waited
 	last             bool // the latest step was followed by a submitted one
 }
 
 func (d *aheadProbe) decodeAhead(seq gpudecode.BatchSequence, token int32, more bool) (int32, bool, error) {
+	waiting := d.scheduler.hasWaiting()
 	next, ahead, err := d.batchedMetalDecoder.decodeAhead(seq, token, more)
 	d.calls++
 	d.last = ahead
 	if ahead {
 		d.submitted++
+		if waiting {
+			d.crowded++
+		}
 	}
 	return next, ahead, err
 }
@@ -77,6 +83,7 @@ func openAhead(t *testing.T, raw *gguf.RawFileHandle, slots int, ahead bool, mod
 	if err != nil {
 		t.Fatal(err)
 	}
+	probe.scheduler = s
 	t.Cleanup(s.Close)
 	return aheadServer{s, probe}
 }
@@ -292,6 +299,10 @@ func TestAheadStreamAdmitsOthers(t *testing.T) {
 			}
 		}
 		readTokens(t, first, ctxSize)
+	}
+	// A request can arrive just after the scheduler looked for one.
+	if s.probe.crowded > 2 {
+		t.Fatalf("submitted %d steps while a request waited", s.probe.crowded)
 	}
 }
 
