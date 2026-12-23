@@ -204,3 +204,76 @@ func TestPagedAttentionSharedPrefix(t *testing.T) {
 		})
 	}
 }
+
+// BenchmarkPagedSharedPrefix compares rows whose tables start with the same
+// pages with rows that differ in their first page and share all others, which
+// moves the same bytes through the kernel for unrelated rows.
+func BenchmarkPagedSharedPrefix(b *testing.B) {
+	if !(Backend{}).PagedF16KVAvailable() {
+		b.Skip("requires argument buffers")
+	}
+	const layers, tail = 6, 9 // tail pages include the one being written
+	for _, c := range []struct{ dim, heads, kvHeads int }{{128, 32, 8}, {128, 16, 8}, {256, 16, 4}, {256, 16, 2}} {
+		for _, prefix := range []int{64, 256} {
+			width, kvWidth, stride := c.heads*c.dim, c.kvHeads*c.dim, prefix+tail
+			var slabs [layers][]gpudecode.Buffer
+			for l := range slabs {
+				for range 2 {
+					buf, err := NewDeviceBufferF16Zeros((prefix + 16*(tail+1)) * 32 * kvWidth)
+					if err != nil {
+						b.Fatal(err)
+					}
+					slabs[l] = append(slabs[l], buf)
+				}
+			}
+			for _, rows := range []int{4, 8, 16} {
+				for _, shared := range []bool{false, true} {
+					b.Run(fmt.Sprintf("%dx%d_kv%d/prefix%d/rows%d/shared=%t", c.heads, c.dim, c.kvHeads, prefix*32, rows, shared), func(b *testing.B) {
+						f32 := func(data []float32) *DeviceBuffer {
+							buf, err := NewDeviceBufferF32(data)
+							if err != nil {
+								b.Fatal(err)
+							}
+							b.Cleanup(buf.Release)
+							return buf
+						}
+						table, states := make([]float32, rows*stride), make([]uint32, 2*rows)
+						for i := range rows {
+							for p := range stride {
+								page := p
+								if p >= prefix || p == 0 && !shared {
+									page = prefix + i*(tail+1) + p%(prefix-1)
+								}
+								table[i*stride+p] = math.Float32frombits(uint32(page))
+							}
+							states[2*i], states[2*i+1] = uint32(i), uint32(32*(stride-1))
+						}
+						q, out := f32(make([]float32, rows*width)), f32(make([]float32, rows*width))
+						kv, inv, tbl := f32(make([]float32, rows*kvWidth)), f32(make([]float32, c.dim/2)), f32(table)
+						for b.Loop() {
+							r, err := NewRecorder()
+							if err != nil {
+								b.Fatal(err)
+							}
+							for l := range slabs {
+								if err := (decodeRecorder{r}).RecordPagedAttentionF16KV(q, kv, kv, inv, out, tbl, slabs[l], states, rows,
+									c.heads, c.kvHeads, c.dim, c.dim, width, kvWidth, 0, 0, stride, 0, 1, .0625, 1, false, false); err != nil {
+									b.Fatal(err)
+								}
+							}
+							if err := r.Finish(); err != nil {
+								b.Fatal(err)
+							}
+							r.Free()
+						}
+						b.ReportMetric(float64(b.Elapsed().Microseconds())/float64(b.N*layers), "µs/layer")
+					})
+				}
+			}
+			for l := range slabs {
+				slabs[l][0].Release()
+				slabs[l][1].Release()
+			}
+		}
+	}
+}

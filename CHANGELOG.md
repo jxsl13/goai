@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- A batch on Metal reads the KV pages of a common system prompt once per step instead of once per request. It applies to binary16 pages on M2 Pro from 1,024 shared tokens and four to sixteen requests, depending on the attention heads. On an M2 Pro with an 8,000-word system prompt, Qwen3-8B decodes 1.38 to 1.44 times as fast at 5 to 16 streams, and Qwen3.5-9B and Qwen3.6-35B-A3B 1.05 times at 8 (#2433). See `docs/perf-notes-shared-prefix.md`.
 - Structured output and grammar constraints preserve SentencePiece word boundaries inside generated text. TinyLlama Chat now emits the required weather argument keys under both greedy and seeded sampling (#2436).
 
 - Qwen2 and Qwen3 decode with the concurrent Metal encoder that Llama models use, and a lone Qwen3.5 MoE stream uses it with several reserved slots too. On an M2 Pro, one stream decodes 1.02 to 1.04 times as fast on Qwen3-4B and 8B, 1.01 to 1.02 on Qwen2.5-Coder-7B and 1.02 to 1.05 on Qwen3.6-35B-A3B, with the same output (#2429).
