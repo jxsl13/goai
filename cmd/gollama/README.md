@@ -693,17 +693,21 @@ model.
 
 gollama keeps the projected rows of recent images, up to 64 MiB, so a chat
 that sends the same image again skips the projector. The key is a hash of the
-image's size and RGB pixels. The media decoder also keeps the boundary after
-the last image. If the preceding text, projected image and tile grid match,
-a follow-up starts at the text after the image. Gemma 3 reuses its live KV.
-Qwen3.5 also restores the convolution history and recurrent state at that
-boundary. The startup plan reserves the 64 MiB and one hybrid checkpoint.
+image's size and RGB pixels. The startup plan reserves the 64 MiB.
 
-Automatic sizing reserves the projector file and one separate image decoder
-before sizing the text pool. Both engines use the same context length. The
-image decoder keeps its own F16 KV cache even with `--kv-type q8` or CPU
-projection. The startup plan and `/props` report this reservation. Explicit
-context lengths that cannot fit both engines fail at startup.
+Qwen3.5 image requests run in the same batch as text requests and use the
+same KV pool, including `--kv-type q8`. Only the projector itself handles one
+image at a time. The prompt cache covers images: a follow-up reuses the
+prefix through the image if the preceding text, the projected image and its
+tile grid match. Qwen3-ASR recordings work the same way.
+
+Gemma 3 images, and Qwen3.5 images with `--no-kv-unified`, use a separate
+decoder that answers one request at a time from its own F16 KV cache, even
+with `--kv-type q8`. It keeps the prefix through the last image. Automatic
+sizing reserves this decoder, with the context length of the text engine,
+before it sizes the text pool. The startup plan and `/props` report the
+reservation. Explicit context lengths that cannot fit both engines fail at
+startup.
 
 `--mmproj-url URL` (`-mmu`) downloads the projector into the model cache
 first. With a Qwen3.5 or Gemma 3 model from `--hf-repo`, automatic selection uses
@@ -726,9 +730,8 @@ loopback, private, link-local (cloud metadata) and other internal
 addresses are refused. `--media-allow-private-urls`
 (`LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS`) allows them.
 
-Image projection and generation run one request at a time on a separate
-sequence that shares the mapped weights. Text requests use the
-batched engine. Chat requests can carry up to 32 MiB of JSON. Images
+Media requests do not use speculative decoding or `--context-shift`.
+Chat requests can carry up to 32 MiB of JSON. Images
 are limited to 50 million pixels. One image per request is supported,
 only in user messages. Image log probabilities and video are unsupported.
 

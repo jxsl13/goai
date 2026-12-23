@@ -42,7 +42,9 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		if err != nil {
 			return startupPlan{}, err
 		}
-		if arch, _ := raw.Metadata["general.architecture"].(string); visionArchitecture(arch) {
+		arch, _ := raw.Metadata["general.architecture"].(string)
+		cfg.planning.vision.batches = sharesMediaDecoder(arch, true)
+		if visionArchitecture(arch) {
 			cfg.planning.vision, err = cfg.planning.vision.withImageCache(model.StatePerStream)
 			if err != nil {
 				return startupPlan{}, err
