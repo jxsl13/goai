@@ -413,13 +413,9 @@ func (m *QuantQwen4) ngramRows(st *Qwen4DecodeState, tokens []int) (*tensor.Tens
 	for i, token := range tokens {
 		ids[i] = int32(token)
 	}
-	var src io.ReaderAt
-	if m.rows != nil {
-		src = m.rows
-	}
 	dst := qwen35Scratch(&st.work.embedding, len(tokens)*m.NGrams.Width())
 	start := time.Now()
-	n, err := m.NGrams.LookupTokens(dst, ids, st.history, src)
+	n, err := m.ReadNGrams(dst, ids, st.history)
 	if err != nil {
 		return nil, err
 	}
@@ -544,4 +540,23 @@ func (m *QuantQwen4) Close() error {
 		m.files = nil
 	}
 	return err
+}
+
+// Hybrid returns the part of m that Qwen3.5 has as well: the mixers and
+// feed-forward networks without norms, the embedding and the output
+// projection. It shares the weights of m and is not a complete decoder.
+func (m *QuantQwen4) Hybrid() *QuantQwen35 { return &m.base }
+
+// ReadNGrams reads the n-gram embeddings of consecutive tokens from the
+// checkpoint file and returns the number of distinct rows. See
+// [Qwen4NGramEmbedding.LookupTokens] for the layout of dst and history.
+func (m *QuantQwen4) ReadNGrams(dst []float32, tokens, history []int32) (int, error) {
+	if m.NGrams == nil {
+		return 0, fmt.Errorf("nlp: qwen4 checkpoint has no n-gram layer")
+	}
+	var src io.ReaderAt
+	if m.rows != nil {
+		src = m.rows
+	}
+	return m.NGrams.LookupTokens(dst, tokens, history, src)
 }

@@ -1033,6 +1033,9 @@ func (b *batchedMetalDecoder) recordSlotCopy(r recorder, source, target, length 
 			}
 		}
 	}
+	if d.qwen35 != nil {
+		return d.qwen35.qwen4.moveState(func(state buffer, n int) error { return r.Blit(state, source*n, state, target*n, n) })
+	}
 	return nil
 }
 

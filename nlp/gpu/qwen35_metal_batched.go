@@ -378,10 +378,33 @@ func (d *Decoder) recordQwen35DeltaRows(r recorder, gd qwen35BatchRecorder, s qw
 	}
 	return firstErr(
 		recordBarrier(r),
-		gd.GatedDeltaOutputSiLU128(s.out, z, n.norm, s.out, rows, q.valueHeads, gateStride, gateOffset, d.eps),
+		d.recordQwen35DeltaGate(r, gd, s, n, z, rows, gateStride, gateOffset),
 		recordBarrier(r),
 		n.out.recordAdd(r, s.out, d.mo.b, d.dx.b, rows, d.d),
 	)
+}
+
+// qwen35Batch describes a batch for the recurrent layers and returns the
+// number of leading decode rows.
+func (b *batchedMetalDecoder) qwen35Batch(rows int, states []uint32, spans []metalTokenSpan) (batch qwen35DeltaBatch, decodeRows int, err error) {
+	decodeRows = rows
+	if len(spans) > 0 {
+		decodeRows = spans[0].start
+		if batch, err = b.qwen35SpanBatch(spans); err != nil {
+			return batch, 0, err
+		}
+	}
+	if decodeRows > 0 {
+		batch.states = b.deltaStates[:2*decodeRows]
+		cacheWidth := uint32(b.model.maxLen * b.model.kvDim)
+		if b.paged != nil {
+			cacheWidth = 1
+		}
+		for i := range decodeRows {
+			batch.states[2*i], batch.states[2*i+1] = states[2*i]/cacheWidth, states[2*i+1]
+		}
+	}
+	return batch, decodeRows, nil
 }
 
 func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatchAttention, rows int, states []uint32, spans []metalTokenSpan, selected []int, cacheOnly bool) error {
@@ -398,24 +421,9 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 	if !ok {
 		return fmt.Errorf("nlp/gpu: Metal recorder lacks Qwen3.5 batch operations")
 	}
-	var batch qwen35DeltaBatch
-	decodeRows := rows
-	if len(spans) > 0 {
-		decodeRows = spans[0].start
-		batch, err = b.qwen35SpanBatch(spans)
-		if err != nil {
-			return err
-		}
-	}
-	if decodeRows > 0 {
-		batch.states = b.deltaStates[:2*decodeRows]
-		cacheWidth := uint32(d.maxLen * d.kvDim)
-		if b.paged != nil {
-			cacheWidth = 1
-		}
-		for i := range decodeRows {
-			batch.states[2*i], batch.states[2*i+1] = states[2*i]/cacheWidth, states[2*i+1]
-		}
+	batch, decodeRows, err := b.qwen35Batch(rows, states, spans)
+	if err != nil {
+		return err
 	}
 	for i := range d.blocks {
 		if cacheOnly && i == len(d.blocks)-1 && d.blocks[i].dnet == nil && b.paged != nil {
@@ -498,7 +506,7 @@ func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPage
 	d := b.model
 	layer := &d.blocks[index]
 	return firstErr(
-		d.recordAttnNorm(r, *layer, rows),
+		d.recordQwen35MixerNorm(r, *layer, rows),
 		recordBarrier(r),
 		layer.wk.record(r, d.xn.b, d.k.b, rows),
 		layer.wv.record(r, d.xn.b, d.v_.b, rows),

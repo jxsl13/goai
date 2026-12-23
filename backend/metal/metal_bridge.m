@@ -20490,3 +20490,85 @@ int mtl_resize2d_f32(const float *X, float *O, const uint32_t *rows, const uint3
         return 0;
     }
 }
+
+// In the order of the qwen4Kernel constants in qwen4.go.
+static NSString *const qwen4Names[] = {
+    @"qwen4_stream_add", @"qwen4_stream_norm", @"qwen4_stream_add_norm", @"qwen4_gate_input", @"qwen4_stream_mix",
+    @"qwen4_ngram_gate", @"qwen4_ngram_conv", @"qwen4_index_append", @"qwen4_index_pool", @"qwen4_index_select",
+    @"qwen4_sparse_attention",
+};
+enum { Qwen4KernelCount = sizeof(qwen4Names) / sizeof(qwen4Names[0]) };
+static id<MTLComputePipelineState> qwen4Pipelines[Qwen4KernelCount];
+
+int mtl_init_qwen4(const char *source, size_t length) {
+    if (!mtl_paged_f16kv_available()) return -5;
+    @autoreleasepool {
+        NSString *text = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+        NSError *error = nil;
+        id<MTLLibrary> library = [gDevice newLibraryWithSource:text options:nil error:&error];
+        for (int i = 0; library && i < Qwen4KernelCount; i++) {
+            id<MTLFunction> function = [library newFunctionWithName:qwen4Names[i]];
+            qwen4Pipelines[i] = function ? [gDevice newComputePipelineStateWithFunction:function error:&error] : nil;
+            if (!qwen4Pipelines[i]) library = nil;
+        }
+        if (!library) {
+            fprintf(stderr, "metal: Qwen4 kernels: %s\n", error.localizedDescription.UTF8String);
+            return -5;
+        }
+        // The kernels address 32 lanes and up to 256 threads directly.
+        for (int i = 0; i < Qwen4KernelCount; i++) {
+            if (qwen4Pipelines[i].threadExecutionWidth != 32 || qwen4Pipelines[i].maxTotalThreadsPerThreadgroup < 256) return -6;
+        }
+        return 0;
+    }
+}
+
+int mtl_record_qwen4(void *rec, const Qwen4Dispatch *d, int barrierBefore) {
+    if (!rec || !d || d->kernel < 0 || d->kernel >= Qwen4KernelCount) return -2;
+    id<MTLBuffer> states = nil;
+    if (d->stateBytes > 4096) {
+        states = [gDevice newBufferWithBytes:d->states length:d->stateBytes options:MTLResourceStorageModeShared];
+        if (!states) return -3;
+    }
+    uint64_t local[512];
+    id<MTLBuffer> addresses = nil;
+    if (d->slabCount > 0) {
+        uint64_t *address = local;
+        size_t bytes = (size_t)d->slabCount * sizeof(uint64_t);
+        if (bytes > sizeof(local)) {
+            addresses = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+            if (!addresses) return -3;
+            address = addresses.contents;
+        }
+        if (@available(macOS 13.0, *)) {
+            for (int i = 0; i < d->slabCount; i++) address[i] = ((__bridge id<MTLBuffer>)((void *)d->slabs[i])).gpuAddress;
+        } else {
+            return -5;
+        }
+    }
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, qwen4Names[d->kernel]);
+    if (!enc) return -3;
+    [enc setComputePipelineState:qwen4Pipelines[d->kernel]];
+    NSUInteger at = 0;
+    for (int i = 0; i < d->bufferCount; i++) [enc setBuffer:(__bridge id<MTLBuffer>)d->buffers[i] offset:0 atIndex:at++];
+    if (d->slabCount > 0) {
+        for (int i = 0; i < d->slabCount; i++) {
+            [enc useResource:(__bridge id<MTLBuffer>)((void *)d->slabs[i])
+                usage:d->writesSlabs ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead];
+        }
+        if (addresses) [enc setBuffer:addresses offset:0 atIndex:at++];
+        else [enc setBytes:local length:(size_t)d->slabCount * sizeof(uint64_t) atIndex:at++];
+    }
+    if (states) [enc setBuffer:states offset:0 atIndex:at++];
+    else if (d->stateBytes > 0) [enc setBytes:d->states length:d->stateBytes atIndex:at++];
+    [enc setBytes:d->params length:d->paramBytes atIndex:at];
+    for (int i = 0; i < 2; i++) {
+        if (d->groupMemory[i] > 0) [enc setThreadgroupMemoryLength:(d->groupMemory[i] + 15) / 16 * 16 atIndex:i];
+    }
+    MTLSize grid = MTLSizeMake(d->width, d->height, 1);
+    if (d->groupThreads > 0) [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(d->groupThreads, 1, 1)];
+    else [enc dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(MIN(d->width, (size_t)128), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}

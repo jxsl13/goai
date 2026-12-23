@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -162,7 +163,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	}
 	if len(config.cpuFFN) > 0 {
 		switch raw.Metadata["general.architecture"] {
-		case "deepseek2", "gemma3", "qwen35", "qwen35moe":
+		case "deepseek2", "gemma3", "qwen35", "qwen35moe", qwen4Arch:
 			return nil, fmt.Errorf("nlp/gpu: CPU FFN placement requires a dense Llama-style checkpoint")
 		}
 		if len(config.lora) > 0 {
@@ -179,7 +180,11 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		d, err = newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, !config.reconstructedMLA, kvF16, maxSequences, config)
 	case "gemma3":
 		d, err = newGemma3Decoder(raw, contextLimit, maxSequences, config)
-	case "qwen35", "qwen35moe":
+	case "qwen35", "qwen35moe", qwen4Arch:
+		if arch == qwen4Arch && !config.usesPagedKV() {
+			// The block index shares the pages of the KV pool.
+			config.pagedTokens = maxSequences * cmp.Or(contextLimit, qwen35DefaultContext)
+		}
 		d, err = newQuantQwen35MetalFromGGUF(raw, contextLimit, maxSequences, qwen35MetalConfig{
 			prefillRows: 1024, kvStorage: kvF16, pool: config,
 		})
@@ -894,7 +899,7 @@ func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer, profile rec
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	if err := b.uploadInputs(b.tokens[:rows]); err != nil {
+	if err := firstErr(b.uploadInputs(b.tokens[:rows]), b.uploadNGrams(b.tokens[:rows], states)); err != nil {
 		return err
 	}
 
@@ -970,7 +975,7 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	if err := b.uploadInputs(tokens); err != nil {
+	if err := firstErr(b.uploadInputs(tokens), b.uploadNGrams(tokens, states)); err != nil {
 		return err
 	}
 	if b.lora != nil {
@@ -1049,6 +1054,11 @@ func (b *batchedMetalDecoder) recordHidden(r recorder, rows int, states []uint32
 		if err := b.recordMLALayers(r, states, cacheOnly, outputs); err != nil {
 			return err
 		}
+	} else if d.qwen35 != nil && d.qwen35.qwen4 != nil {
+		if capture != nil {
+			return fmt.Errorf("nlp/gpu: Qwen4 has no embedded draft")
+		}
+		return b.recordQwen4Layers(r, rows, states, spans, selected, cacheOnly)
 	} else if d.qwen35 != nil {
 		if err := b.recordQwen35Layers(r, attention, rows, states, spans, selected, cacheOnly); err != nil {
 			return err
