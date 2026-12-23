@@ -52,7 +52,26 @@ The 233-slot row shows the fixed cost: with almost no reads, waiting for
 the router in each of 40 layers takes a token from 19 to 31 ms. gollama
 therefore uses the cache only for models that do not fit.
 
-<!-- q8 -->
+### A model larger than the memory
+
+Qwen3.6-35B-A3B Q8_0 has 34.36 GiB of weights, the Mac 32 GiB. With
+`--moe-cache-mib 0` gollama refuses it: 12.05 GiB are missing. By default
+it keeps 153 of 256 experts per layer (19.05 GiB) and offers 38,400 tokens
+of context. llama-server b13171 ran afterwards with `-c 38400 -np 1` and
+its automatic placement, which leaves expert weights on the CPU. One run
+each, same prompts and order as above.
+
+| | | code | prose | summary | short question |
+| --- | --- | ---: | ---: | ---: | ---: |
+| gollama | decode tok/s | 9.8 | 14.5 | 16.4 | 11.5 |
+| | prefill tok/s | 13.6 | 34.8 | 274 | 27.3 |
+| | hit rate | 0.849 | 0.936 | 0.854 | 0.904 |
+| llama.cpp | decode tok/s | 2.5 | 3.4 | 3.1 | 2.7 |
+| | prefill tok/s | 4.8 | 3.3 | 25.1 | 2.2 |
+
+gollama started in 1.8 s and swapped nothing out. llama.cpp needed 86 s to
+start, and 9.9 million pages were swapped out while it ran. Its log
+recommends `--load-mode none` for this placement, which was not tried.
 
 ## What decided the speed
 
