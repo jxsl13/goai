@@ -41,21 +41,22 @@ type compatFlag struct {
 
 // Reasons shared by groups of options.
 const (
-	whyCPU       = "gollama schedules CPU work with the Go runtime; use --threads to cap it"
-	whyLog       = "gollama does not color logs or save prompts"
-	whyUI        = "gollama has no web UI"
-	whyDraft     = "gollama verifies proposals from a draft model and does not synthesize acceptance rates"
-	whyDraftCPU  = "the --spec-draft-model runs on Metal, not on CPU threads"
-	whyDraftMoE  = "CPU experts need a qwen35moe model, and a separate draft must be attention-only"
-	whyLookup    = "gollama sizes prompt-lookup drafts adaptively"
-	whyOffload   = "Qwen3.5 MoE routed experts (--cpu-moe, --n-cpu-moe, --override-tensor) and dense FFN weights (--n-cpu-ffn) run on the CPU; a Metal expert cache is not supported"
-	whyOneGPU    = "gollama uses one GPU"
-	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
-	whyMultimod  = "gollama supports still images and Qwen3-ASR audio through --mmproj"
-	whyTools     = "built-in tools, MCP and agents are not part of gollama"
-	whyTemplate  = "gollama renders the GGUF chat template natively"
-	whyCache     = "gollama reuses cached prompt pages automatically (--cache-prompt)"
-	whyAttention = "attention kernels are always fused"
+	whyCPU         = "gollama schedules CPU work with the Go runtime; use --threads to cap it"
+	whyLog         = "gollama does not color logs or save prompts"
+	whyUI          = "gollama has no web UI"
+	whyDraft       = "gollama verifies proposals from a draft model and does not synthesize acceptance rates"
+	whyDraftCPU    = "the --spec-draft-model runs on Metal, not on CPU threads"
+	whyDraftMoE    = "CPU experts need a qwen35moe model, and a separate draft must be attention-only"
+	whyLookup      = "gollama sizes prompt-lookup drafts adaptively"
+	whyOffload     = "Qwen3.5 MoE routed experts (--cpu-moe, --n-cpu-moe, --override-tensor) and dense FFN weights (--n-cpu-ffn) run on the CPU"
+	whyExpertCache = "gollama computes every cached expert on Metal and sizes the cache itself; use --moe-cache-mib to set its size"
+	whyOneGPU      = "gollama uses one GPU"
+	whyAdaptiveP   = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
+	whyMultimod    = "gollama supports still images and Qwen3-ASR audio through --mmproj"
+	whyTools       = "built-in tools, MCP and agents are not part of gollama"
+	whyTemplate    = "gollama renders the GGUF chat template natively"
+	whyCache       = "gollama reuses cached prompt pages automatically (--cache-prompt)"
+	whyAttention   = "attention kernels are always fused"
 )
 
 func ign(why string, value bool, names ...string) compatFlag {
@@ -96,9 +97,8 @@ var llamaServerCompat = []compatFlag{
 	ign("gollama chooses host buffers itself", false, "no-host"),
 	ign("gollama reads tensors on demand when mapping the checkpoint", true, "lazy-mode", "lzm"),
 	rej("RPC offload is not supported", true, "rpc"),
-	rej(whyOffload, true, "moe-cache-mib"),
-	rej(whyOffload, true, "moe-cache-cpu-share"),
-	rej(whyOffload, false, "moe-cache-fit"),
+	rej(whyExpertCache, true, "moe-cache-cpu-share"),
+	rej(whyExpertCache, false, "moe-cache-fit"),
 	ign(whyOneGPU, true, "split-mode", "sm"),
 	ign(whyOneGPU, true, "tensor-split", "ts"),
 	ign(whyOneGPU, true, "main-gpu", "mg"),
@@ -262,8 +262,11 @@ func kvTypeFromCacheTypes(k, v string) (string, error) {
 	if v == "" {
 		v = k
 	}
+	if k == "q8_0" && v == "q4_0" {
+		return "q8q4", nil
+	}
 	if k != v {
-		return "", fmt.Errorf("gollama: K and V cache types must match, got %s and %s", k, v)
+		return "", fmt.Errorf("gollama: K and V cache types must match or be q8_0 and q4_0, got %s and %s", k, v)
 	}
 	switch k {
 	case "f16":
@@ -271,7 +274,7 @@ func kvTypeFromCacheTypes(k, v string) (string, error) {
 	case "q8_0":
 		return "q8", nil
 	}
-	return "", fmt.Errorf("gollama: KV cache type %s is not supported: use f16 or q8_0", k)
+	return "", fmt.Errorf("gollama: KV cache type %s is not supported: use f16 or q8_0, or q8_0 for K with q4_0 for V", k)
 }
 
 // parseLogitBias reads llama-server's --logit-bias TOKEN_ID(+|-)BIAS, for

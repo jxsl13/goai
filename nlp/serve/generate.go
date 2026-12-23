@@ -75,7 +75,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			return
 		}
 		batch := prepared.batch
-		batch.ContextShift, batch.CachePrompt = nil, nil
+		batch.ContextShift = nil
 		if media.samples != nil {
 			stream, err = s.cfg.Audio.Engine.SubmitAudio(ctx, AudioRequest{BatchRequest: batch, Suffix: media.suffix, Samples: media.samples})
 		} else {
@@ -417,19 +417,25 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 
 // tokenPiece is the text id adds after prev, the previous generated token.
 func (s *server) tokenPiece(prev []int, id int) string {
+	_, piece := s.tokenPieces(prev, id)
+	return piece
+}
+
+// tokenPieces returns the text of id at the start of a reply and after prev.
+func (s *server) tokenPieces(prev []int, id int) (string, string) {
 	piece := s.cfg.Tokenizer.Decode([]int{id})
 	if !s.cfg.Generation.Special && s.hiddenControl(piece, id) {
-		return ""
+		return "", ""
 	}
 	switch s.cfg.Tokenizer.(type) {
 	case *nlp.SPM, *nlp.Unigram:
 		// These tokenizers strip the initial dummy space of each decode.
 		if len(prev) != 0 {
 			both := s.cfg.Tokenizer.Decode([]int{prev[0], id})
-			piece = strings.TrimPrefix(both, s.cfg.Tokenizer.Decode(prev))
+			return piece, strings.TrimPrefix(both, s.cfg.Tokenizer.Decode(prev))
 		}
 	}
-	return piece
+	return piece, piece
 }
 
 // hiddenControl reports whether id is a control or unknown token whose text

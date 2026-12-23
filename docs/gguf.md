@@ -45,7 +45,10 @@ rows into a caller-owned buffer. Qwen4's `per_layer_token_embd.weight` has
 encoded bytes in IQ4_NL and writes 2,048 float32 values.
 `nlp.Qwen4NGramEmbeddingFromGGUF` constructs this per-layer embedding
 lookup from the metadata and tensor map. Its `Lookup` method takes the
-current token and preceding token IDs in sequence order.
+current token and preceding token IDs in sequence order. `LookupTokens`
+reads the rows of consecutive tokens at once: it decodes each distinct row
+one time and can read from the file instead of the mapping.
+`nlp.QuantQwen4FromGGUF` loads the complete text model for the CPU.
 
 For Qwen4 text, `nlp.BPEFromGGUF` selects the Unicode pre-tokenizer and
 whole-piece vocabulary lookup from `tokenizer.ggml.pre`. Use `Encode` for

@@ -185,6 +185,11 @@ func newQuantOnMetal(dev gpudecode.MetalFactory, raw *gguf.RawFileHandle, contex
 		if layout.q8 {
 			ops.kvStorage = kvQ8
 		}
+		if layout.q4Values {
+			ops.newKVValueBuffer = func(n int) (gpudecode.Buffer, error) {
+				return layout.newValueBuffer(dev, layout.seed*metalKVPageTokens*(n/model.Config.Ctx))
+			}
+		}
 		ops.newKVBuffer = func(n int) (gpudecode.Buffer, error) {
 			if layout.seed > 0 {
 				return layout.newBuffer(dev, layout.seed*metalKVPageTokens*(n/model.Config.Ctx))
@@ -371,7 +376,7 @@ func setMetalKVStorage(ops *backendOps, dev gpudecode.MetalFactory, storage kvSt
 // post-norm, MoE, state-space, partial-RoPE, or fused FFN projection graphs retain the
 // established recorder.
 func concurrentMetalDecodeEligible(d *Decoder) bool {
-	if !denseMetalBatchEligible(d) || d.sandwich || d.qkNormFull || d.profiledRotary || d.hostExperts != nil {
+	if !denseMetalBatchEligible(d) || d.sandwich || d.qkNormFull || d.profiledRotary || d.waitsForHost() {
 		return false
 	}
 	for i := range d.blocks {

@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -29,6 +30,7 @@ type batchedMetalDecoder struct {
 	mlaPrefillRows   int
 	denseTile        int
 	model            *Decoder
+	experts          gpudecode.ExpertStream // never replaced, or nil
 	merged           mergedExpertBuffers
 	latentWindow     buffer
 	reconstructed    [][]metalRectKV
@@ -39,6 +41,8 @@ type batchedMetalDecoder struct {
 	states           []uint32
 	deltaStates      []uint32
 	prefillZero      growBuffer
+	rotary           mediaRotary
+	rowAngles        buffer // angles of the pass being recorded, or nil without media positions
 	historySpans     [][4]uint32
 	prefixes         []metalSlotPrefix
 	checkpointBytes  int
@@ -158,9 +162,12 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if len(config.cpuExperts) > 0 && raw.Metadata["general.architecture"] != "qwen35moe" {
 		return nil, fmt.Errorf("nlp/gpu: CPU expert placement requires a qwen35moe checkpoint")
 	}
+	if config.expertSlots != 0 && raw.Metadata["general.architecture"] != "qwen35moe" {
+		return nil, fmt.Errorf("nlp/gpu: reading experts on demand requires a qwen35moe checkpoint")
+	}
 	if len(config.cpuFFN) > 0 {
 		switch raw.Metadata["general.architecture"] {
-		case "deepseek2", "gemma3", "qwen35", "qwen35moe":
+		case "deepseek2", "gemma3", "qwen35", "qwen35moe", qwen4Arch:
 			return nil, fmt.Errorf("nlp/gpu: CPU FFN placement requires a dense Llama-style checkpoint")
 		}
 		if len(config.lora) > 0 {
@@ -177,7 +184,11 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		d, err = newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, !config.reconstructedMLA, kvF16, maxSequences, config)
 	case "gemma3":
 		d, err = newGemma3Decoder(raw, contextLimit, maxSequences, config)
-	case "qwen35", "qwen35moe":
+	case "qwen35", "qwen35moe", qwen4Arch:
+		if arch == qwen4Arch && !config.usesPagedKV() {
+			// The block index shares the pages of the KV pool.
+			config.pagedTokens = maxSequences * cmp.Or(contextLimit, qwen35DefaultContext)
+		}
 		d, err = newQuantQwen35MetalFromGGUF(raw, contextLimit, maxSequences, qwen35MetalConfig{
 			prefillRows: 1024, kvStorage: kvF16, pool: config,
 		})
@@ -192,7 +203,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
 	d.SetFastCachedAttention(config.fastCachedAttention)
-	batch := &batchedMetalDecoder{model: d, cacheWeights: config.cacheWeights(maxSequences), slots: make([]*metalBatchSequence, maxSequences),
+	batch := &batchedMetalDecoder{model: d, experts: d.expertStream, cacheWeights: config.cacheWeights(maxSequences), slots: make([]*metalBatchSequence, maxSequences),
 		slotSimilarity: config.slotSimilarity, slotOnly: config.slotOnly,
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
@@ -279,6 +290,8 @@ type metalBatchSequence struct {
 	cacheBytes   int64
 	keepSlotKV   bool
 	lora         []float32 // adapter scales; nil uses the decoder defaults
+	prompt       []int     // Qwen4 reads the n-gram rows of the next tokens ahead
+	media        []mediaSpan
 }
 
 func (s *metalBatchSequence) Len() int {
@@ -427,6 +440,8 @@ func (b *batchedMetalDecoder) Close() {
 		b.merged.release()
 		b.prefillZero.release()
 		b.folds.release()
+		b.rotary.release()
+		b.rowAngles = nil
 		if b.mtp != nil {
 			b.mtp.release()
 		}
@@ -463,7 +478,7 @@ func ProfileMetalBatchStep(dec gpudecode.BatchedLlama, active []gpudecode.BatchS
 	if b.model == nil || b.model.ops.newProfilingRecorder == nil {
 		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: batched Metal profiling unavailable")
 	}
-	if b.model.hostExperts != nil {
+	if b.model.waitsForHost() {
 		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: profiling one Metal command buffer requires GPU-resident experts and feed-forward layers")
 	}
 	var profile backend.RecorderProfile
@@ -662,8 +677,8 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		if len(prompt) == 0 || len(prompt) > d.maxLen-b.active[i].length {
 			return nil, nil, fmt.Errorf("nlp/gpu: invalid Metal prefill length at row %d", i)
 		}
-		for _, token := range prompt {
-			if token < 0 || int(token) >= d.v {
+		for j, token := range prompt {
+			if !b.validInput(b.active[i], token, b.active[i].length+j) {
 				return nil, nil, fmt.Errorf("nlp/gpu: Metal prefill token outside vocabulary at row %d", i)
 			}
 		}
@@ -897,7 +912,7 @@ func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer, profile rec
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	if err := b.uploadInputs(b.tokens[:rows]); err != nil {
+	if err := firstErr(b.uploadInputs(b.tokens[:rows], b.states[:2*rows]), b.uploadNGrams(b.tokens[:rows], states)); err != nil {
 		return err
 	}
 
@@ -973,7 +988,7 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	if err := b.uploadInputs(tokens); err != nil {
+	if err := firstErr(b.uploadInputs(tokens, states), b.uploadNGrams(tokens, states)); err != nil {
 		return err
 	}
 	if b.lora != nil {
@@ -999,11 +1014,11 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	return r.Finish()
 }
 
-func (b *batchedMetalDecoder) uploadInputs(tokens []int) error {
-	return b.uploadInputsTo(tokens, b.model.dx.b)
+func (b *batchedMetalDecoder) uploadInputs(tokens []int, states []uint32) error {
+	return b.uploadInputsTo(tokens, states, b.model.dx.b)
 }
 
-func (b *batchedMetalDecoder) uploadInputsTo(tokens []int, dst buffer) error {
+func (b *batchedMetalDecoder) uploadInputsTo(tokens []int, states []uint32, dst buffer) error {
 	// The GPU reads the shared page table at execution time. Refresh it
 	// even on a staged decode, after the previous step has completed.
 	if b.paged != nil && b.paged.dirty {
@@ -1014,7 +1029,7 @@ func (b *batchedMetalDecoder) uploadInputsTo(tokens []int, dst buffer) error {
 	}
 	d := b.model
 	host := d.batchEmbedHost(len(tokens))
-	if err := d.gatherEmbeddings(host, tokens); err != nil {
+	if err := b.gatherInputs(host, tokens, states); err != nil {
 		return err
 	}
 	return dst.UploadF32(host)
@@ -1054,6 +1069,11 @@ func (b *batchedMetalDecoder) recordHidden(r recorder, rows int, states []uint32
 		if err := b.recordMLALayers(r, states, cacheOnly, outputs); err != nil {
 			return err
 		}
+	} else if d.qwen35 != nil && d.qwen35.qwen4 != nil {
+		if capture != nil {
+			return fmt.Errorf("nlp/gpu: Qwen4 has no embedded draft")
+		}
+		return b.recordQwen4Layers(r, rows, states, spans, selected, cacheOnly)
 	} else if d.qwen35 != nil {
 		if err := b.recordQwen35Layers(r, attention, rows, states, spans, selected, cacheOnly); err != nil {
 			return err
