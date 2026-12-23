@@ -256,7 +256,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	ops := metalOpsWithPool(dev, acquire)
 	// Single-token decode can overlap sibling projections within the existing
 	// barriers. Prefill keeps the serial recorder for its GEMM scratch buffers.
-	if slots == 1 || cfg.pool.usesPagedKV() && model.Layers[0].MoE == nil {
+	if slots == 1 || cfg.pool.usesPagedKV() {
 		ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
 	}
 	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {

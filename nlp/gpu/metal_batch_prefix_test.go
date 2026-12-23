@@ -69,12 +69,16 @@ func batchPrefixFixture(t *testing.T, arch string, ctxSize int) *gguf.RawFileHan
 		return mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: ctxSize, Dim: 256, Heads: 4, KVHeads: 1,
 			Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
 	}
-	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	path := testutil.WriteQwen35GGUF
+	if arch == "qwen35moe" {
+		path = testutil.WriteQwen35MoEGGUF
+	}
+	raw, err := gguf.OpenRawModel(path(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { raw.Close() })
-	raw.Metadata["qwen35.context_length"] = uint32(ctxSize)
+	raw.Metadata[arch+".context_length"] = uint32(ctxSize)
 	return raw
 }
 
