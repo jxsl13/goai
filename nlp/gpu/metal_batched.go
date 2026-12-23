@@ -875,7 +875,7 @@ func (b *batchedMetalDecoder) dropNextDecode() {
 
 func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer, profile recorder) error {
 	d := b.model
-	if profile == nil && (!d.ops.asyncEncode || b.mtp != nil || rows > 1 && b.paged == nil) {
+	if profile == nil && (!d.ops.asyncEncode || b.drafting(rows) || rows > 1 && b.paged == nil) {
 		return b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, nil)
 	}
 	states := b.states[:2*rows]

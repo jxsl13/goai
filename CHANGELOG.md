@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `--speculative mtp` stops drafting for a request that loses against ordinary decoding, and after three such requests in a row for new ones too, with probes at growing distance. On an M2 Pro, Qwen3.5-0.8B with one stream reaches 94 instead of 73% of the speed without MTP, and Qwen3.5-4B keeps its gain on code. `gpu.BatchMetrics.MTPPauses` and `goai_mtp_pauses_total` count the stopped requests (#2424).
 - Prompt lookup copies files that the prompt shows with line numbers. `nlp/serve` strips the numbers from runs of numbered lines and offers the result through `gpu.BatchRequest.LookupText`, so a draft continues past the end of a line. On an M2 Pro, Qwen3.5-9B writes a numbered 88-line file back at 164 instead of 33 tok/s, with the same tokens and as fast as a file without numbers (#2440).
 
 - `--cache-disk` and `gpu.WithMetalKVDiskCache` accept Qwen3.5. The cache also stores the recurrent state at known branches and at the last two checkpoints before a prompt's end, and restores a prefix up to the longest stored state. On Qwen3.5-9B, a restart returns first text for an 8,364-token prompt in 0.24 instead of 32.1 s (#2423).

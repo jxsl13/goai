@@ -103,6 +103,9 @@ type BatchMetrics struct {
 	PrefillTokensReused uint64
 	// PrefixCacheHits counts successful idle-slot and concurrent prefix reuse.
 	PrefixCacheHits uint64
+	// MTPPauses counts requests that [SpeculativeMTP] continued with ordinary
+	// decoding because drafting for them measured slower.
+	MTPPauses uint64
 	// Generated is the total number of tokens emitted by the scheduler.
 	Generated uint64
 	// LastTTFT is the latest elapsed time from admission request to first token.

@@ -313,6 +313,8 @@ shares its prediction table across sequences.
 
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
 
+The scheduler times drafted cycles against ordinary steps, separately for each number of active streams. A request that falls six ordinary steps behind continues without drafts. After three such requests in a row, new requests skip MTP as well, until a probe after 2,048 generated tokens; each failed probe doubles that distance. `goai_mtp_pauses_total` in `/metrics` counts the stopped requests.
+
 Use `--spec-type draft-simple -md FILE` or
 `--speculative draft --spec-draft-model FILE` for a separate Metal draft.
 `--spec-draft-hf owner/repo[:quant]` (`-hfd`) downloads the draft from

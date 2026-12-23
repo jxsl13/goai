@@ -450,3 +450,27 @@ suffixes covers prompts that already fit in one group after the fork.
 GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-0.8B-MTP-Q4_K_M.gguf \
   go test ./nlp/gpu -run '^$' -bench '^BenchmarkConcurrentQwen35MTPFirstToken$/reuse=true$' -benchtime=3x -count=1
 ```
+
+## Stopping MTP where it loses, December 23, 2026
+
+MTP pays only if a drafted cycle costs less than the ordinary steps it
+replaces. The scheduler now measures both and stops drafting for a request
+that has lost six ordinary steps (#2424). We compared four chat prompts
+(code, prose, JSON, reasoning) of 160 output tokens at temperature zero, each
+run once with and once without MTP in alternating order, eight pairs per
+cell. The baseline is main at `c15501660`. M2 Pro 19-core GPU, 32 GiB,
+otherwise idle. Cells are the speed with MTP relative to the speed without it.
+
+| Model (Q4_K_M) | Streams | main, median | main, range | Gate, median | Gate, range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-0.8B | 1 | 0.73 | 0.64 to 0.93 | 0.94 | 0.85 to 1.00 |
+| Qwen3.5-0.8B | 4 | 0.70 | 0.68 to 0.71 | 0.98 | 0.83 to 1.00 |
+| Qwen3.5-4B | 1 | 1.12 | 0.87 to 1.16 | 1.08 | 0.96 to 1.12 |
+| Qwen3.5-4B | 4 | 1.07 | 0.95 to 1.11 | 1.07 | 1.06 to 1.11 |
+
+Every pair produced the same tokens. On 4B the prose prompt loses, and the
+gate moves it from 0.87 to 0.96. The other three stay ahead. Their ratios are
+up to four points lower with the gate. Part of that is the plain baseline,
+which ran 3% faster in the second process; the rest is the ordinary step in
+every 64 cycles. On 0.8B the lowest ratios come from the first
+requests, before new ones skip MTP.
