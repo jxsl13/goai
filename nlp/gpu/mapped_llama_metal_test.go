@@ -537,6 +537,9 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 				return
 			}
 
+			if arch == "qwen2" || arch == "qwen3" {
+				t.Run("concurrent decode", func(t *testing.T) { checkConcurrentBatch(t, raw, cfg.Ctx) })
+			}
 			if arch == "qwen3" {
 				t.Run("encoder submissions", func(t *testing.T) { checkEncoderSubmissions(t, raw, cfg.Ctx) })
 				encoder, err := NewMetalEncoderFromGGUF(raw, cfg.Ctx)
@@ -640,6 +643,63 @@ func TestMappedMetalYaRN(t *testing.T) {
 	for i, f := range inv {
 		if d.invHost[i] != float32(f) {
 			t.Fatalf("frequency %d = %g, want %g", i, d.invHost[i], f)
+		}
+	}
+}
+
+// checkConcurrentBatch compares every logit of prompts and of one- and
+// three-row steps with the serial recorder.
+func checkConcurrentBatch(t *testing.T, raw *gguf.RawFileHandle, ctxSize int) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	previous := metal.SetConcurrentDecodeRecorder(false)
+	defer metal.SetConcurrentDecodeRecorder(previous)
+	run := func(concurrent bool) []float32 {
+		metal.SetConcurrentDecodeRecorder(concurrent)
+		dec, err := NewBatchedMetalFromGGUF(raw, 3, ctxSize, WithMetalKVPoolTokens(3*ctxSize))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dec.Close()
+		if dec.(*batchedMetalDecoder).model.ops.newDecodeRecorder == nil {
+			t.Fatal("decoder uses the serial recorder")
+		}
+		var all []float32
+		step := func(seqs []gpudecode.BatchSequence, tokens []int32) {
+			out, err := dec.Logits(seqs, tokens)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer out.Free()
+			values := make([]float32, out.Rows()*out.Cols())
+			if err := out.DownloadF32(values); err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, values...)
+		}
+		seqs := make([]gpudecode.BatchSequence, 3)
+		for i := range seqs {
+			seqs[i] = dec.NewSequence()
+			defer seqs[i].Release()
+			prompt := make([]int32, 9+12*i)
+			for j := range prompt {
+				prompt[j] = int32((29*j + i) % 100)
+			}
+			if _, err := dec.(*batchedMetalDecoder).Prefill(seqs[i:i+1], [][]int32{prompt}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range int32(8) {
+			step(seqs[:1], []int32{i})
+			step(seqs, []int32{i + 3, i + 5, i + 7})
+		}
+		return all
+	}
+	want := run(false)
+	for range 3 {
+		if !slices.Equal(run(true), want) {
+			t.Fatal("concurrent recorder changed logits")
 		}
 	}
 }

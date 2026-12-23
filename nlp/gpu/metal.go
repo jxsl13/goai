@@ -366,16 +366,18 @@ func setMetalKVStorage(ops *backendOps, dev gpudecode.MetalFactory, storage kvSt
 	return nil
 }
 
-// concurrentMetalDecodeEligible deliberately starts with the dense pre-norm Llama graph whose
-// dependencies are explicit in encodeStep. Architectures with biased, parallel, post-norm, MoE,
-// state-space, partial-RoPE, or fused FFN projection graphs retain the established recorder.
+// concurrentMetalDecodeEligible selects the dense pre-norm Llama, Qwen2 and Qwen3 graphs,
+// whose dependencies are explicit in encodeStep and recordLayer. Architectures with parallel,
+// post-norm, MoE, state-space, partial-RoPE, or fused FFN projection graphs retain the
+// established recorder.
 func concurrentMetalDecodeEligible(d *Decoder) bool {
-	if !denseMetalBatchEligible(d) || d.sandwich || d.qkNorm || d.profiledRotary || d.hostExperts != nil {
+	if !denseMetalBatchEligible(d) || d.sandwich || d.qkNormFull || d.profiledRotary || d.hostExperts != nil {
 		return false
 	}
 	for i := range d.blocks {
 		b := &d.blocks[i]
-		if b.qkvBias != nil || b.qBias != nil || b.kBias != nil || b.vBias != nil {
+		// Only the paired head norm sets its own barriers.
+		if (b.qN == nil) != (b.kN == nil) {
 			return false
 		}
 	}

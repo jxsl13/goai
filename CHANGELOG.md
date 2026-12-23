@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Qwen2 and Qwen3 decode with the concurrent Metal encoder that Llama models use, and a lone Qwen3.5 MoE stream uses it with several reserved slots too. On an M2 Pro, one stream decodes 1.02 to 1.04 times as fast on Qwen3-4B and 8B, 1.01 to 1.02 on Qwen2.5-Coder-7B and 1.02 to 1.05 on Qwen3.6-35B-A3B, with the same output (#2429).
 - Paged decode attention on M2 Pro reads binary16 keys and values once for two query heads of a KV head, from 1,024 visible keys and 12 head pairs per step. Single streams with 256-wide heads use more SIMD groups per head. Qwen3-8B Q4_K_M decodes 1.04 to 1.19 times as fast, Qwen3.6-35B-A3B 1.04 to 1.06 times, and Qwen3.5-9B at most 1.02 times. Q8 pages keep the old kernel, because pairs were mostly slower there (#2427).
 - Qwen3.5 MoE prompts prefill faster on Metal when no other request runs. A pass now covers up to four complete 512-token chunks: attention and recurrent layers still run chunk by chunk, and each expert's weights are read once for all of them. On an M2 Pro, Qwen3.6-35B-A3B reads a 4,523-token prompt in 6.77 instead of 7.56 s and an 8,193-token prompt in 12.99 instead of 14.50 s, with bit-identical logits. gollama plans the storage and no longer selects 1,024-row chunks for these models, whose rounding changes the output; `--ubatch-size` still sets any width. `gpu.BatchSchedulerConfig.MergedPrefill` enables the pass for library callers (#2439).
 
