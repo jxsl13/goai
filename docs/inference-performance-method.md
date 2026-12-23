@@ -1003,6 +1003,16 @@ Compare complete output and response time in both cases.
     benchmark and greedy and seeded output parity.
     [Exact forced tokens in tool arguments](perf-notes-serving.md#exact-forced-tokens-in-tool-arguments).
 
+55. To diagnose host expert scheduling, replay trained expert assignments at
+    the layer and prompt lengths that showed the gap. Record the start and
+    finish of each projection and reconstruct the scheduled ranges. Compare
+    the longest range with the mean, then time the whole layer. Nested matrix
+    multiplications can use workers released by other ranges. Equalizing
+    assigned rows can shorten the longest range without shortening the layer.
+    Keep the expert reduction order fixed and compare every output bit. Use a
+    CPU profile to decide whether to change scheduling or the hot projection.
+    [Host expert scheduling](perf-notes-host-experts.md#host-expert-scheduling).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
