@@ -32,6 +32,13 @@ type BatchRequest struct {
 	// the last periodic checkpoint within it longer than others. It changes
 	// no output, and other decoders ignore it.
 	SharedPrefix int
+	// Priority orders waiting requests when admission is constrained. Larger values go first.
+	// Ageing bounds how many times a later request can pass an older one.
+	Priority int
+	// ExpectedOutputTokens is an optional reply-length estimate for breaking ties
+	// between equally ranked waiting requests. It is capped at the generation
+	// limit, which is also the default when the estimate is zero.
+	ExpectedOutputTokens int
 	// Options specify per-sequence stopping and streaming.
 	Options []nlp.GenerateOption
 	// Logprobs requests the chosen token's log probability and this many

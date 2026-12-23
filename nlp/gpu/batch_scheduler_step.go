@@ -351,17 +351,19 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		streams := min(len(running)+len(s.waiting), max(1, s.mtpSlots))
 		suppressDraft := min(s.mtpSlots, s.cfg.TokenBudget) >= batchedLookupSaturation &&
 			len(running)+len(s.waiting) >= batchedLookupSaturation
+		waiting := s.waiting
 		s.mu.Unlock()
-		if admit != nil && state.Running != 0 {
-			state.CandidatePrompt = len(next.history)
-			if !admit(state) {
-				step.admitLimit = len(running)
-				break
-			}
-		}
-		if len(running) != 0 && !step.admitKV(s.dec, running, next) {
+		index := s.selectAdmission(step, running, state, waiting)
+		if index < 0 {
 			step.admitLimit = len(running)
+			next.waitedForAdmission = true
 			break
+		}
+		next = waiting[index]
+		if err := next.ctx.Err(); err != nil {
+			s.removeWaiting(index, false)
+			next.finish(err)
+			continue
 		}
 		if suppressDraft {
 			// A saturated batch uses an ordinary slot and its target
@@ -389,17 +391,20 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		}
 		if seq == nil {
 			if len(running) != 0 {
+				waiting[0].waitedForAdmission = true
+				// Passing a blocked head may use an available slot, but must
+				// not evict an active request merely to get that slot.
+				if index != 0 {
+					return running
+				}
 				return s.preempt(step, running)
 			}
-			s.mu.Lock()
-			s.waiting = slices.Delete(s.waiting, 0, 1)
-			s.mu.Unlock()
+			s.removeWaiting(index, false)
 			next.finish(fmt.Errorf("nlp/gpu: batch scheduler has no available decoder slots"))
 			continue
 		}
-		s.mu.Lock()
-		s.waiting = slices.Delete(s.waiting, 0, 1)
-		s.mu.Unlock()
+		s.removeWaiting(index, true)
+		next.waitedForAdmission = false
 		next.seq = seq
 		step.recordPrefixHit(seq.Len())
 		running = append(running, next)

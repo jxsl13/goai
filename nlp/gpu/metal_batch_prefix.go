@@ -144,8 +144,106 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 		}
 		shared, boundary = b.paged.matchPrefix(prefix, b.model.qwen35 != nil, key)
 	}
-	preferred, liveMatch := b.preferredPromptSlot(tokens, limit, key)
 	sharedLength := len(shared) * metalKVPageTokens
+	choice := b.selectPrefixSlot(tokens, limit, mtp, key, sharedLength)
+	slot, length, restore, useShared := choice.slot, choice.length, choice.restore, choice.shared
+	if slot < 0 {
+		return nil
+	}
+	if useShared {
+		restore = boundary.state.b
+	}
+	p := &b.prefixes[slot]
+	if b.paged != nil {
+		pool := b.paged
+		var peerLength int
+		var peerState buffer
+		if b.model.qwen35 != nil && !mtp && length < limit && (len(pool.free) > 0 || pool.idle.Len() > 0) {
+			peerLength, peerState = b.attachRecurrentPrompt(slot, prefix, key, length)
+		}
+		if peerState != nil {
+			length, restore, useShared = peerLength, peerState, false
+		} else if useShared {
+			pool.installPrefix(slot, shared, length, 0)
+			if boundary.checkpoint != nil {
+				// A previously periodic stop now serves a real branch.
+				boundary.kind = max(boundary.kind, branchCheckpoint)
+				pool.states.MoveToBack(boundary.checkpoint)
+			}
+			b.dropSlotPrefix(slot)
+		} else if p.parked.length != 0 && length == p.parked.length {
+			// Preserve a hot checkpoint by copying its state to an older
+			// idle slot. Otherwise resume directly in the parked slot.
+			if oldest := choice.oldest; oldest != slot && b.copyIdleState(slot, oldest, length) {
+				b.prefixEpoch++
+				p.used = b.prefixEpoch
+				slot, p = oldest, &b.prefixes[oldest]
+			}
+			shared = pool.matched[:length/metalKVPageTokens]
+			boundary = pool.pageCache[shared[len(shared)-1]]
+			useShared = true
+			pool.installPrefix(slot, shared, length, 0)
+		} else {
+			if pool.protectedTail(slot, length) {
+				index := length / metalKVPageTokens
+				if !b.copyTail(slot, index, pool.pages[slot][index]) {
+					length = index * metalKVPageTokens
+				}
+			}
+			pool.trim(slot, metalKVPages(length))
+		}
+	}
+	if restore != nil && b.copyPromptState(restore, slot, mtp, true) != nil {
+		length = 0
+		if b.paged != nil {
+			b.paged.trim(slot, 0)
+			b.dropSlotPrefix(slot)
+		}
+	}
+	var draft *metalMTPSlot
+	if mtp {
+		switch {
+		case length == 0:
+			draft = new(metalMTPSlot)
+		case restore != nil:
+			draft = &metalMTPSlot{position: length}
+		default:
+			draft = p.liveMTP
+		}
+	}
+	p.parked = metalPrefixDigest{}
+	p.live, p.liveMTP = nil, nil
+	for len(p.blocks) > 0 && p.blocks[len(p.blocks)-1].length > length {
+		b.releasePrefixState(p.takeBlock(len(p.blocks) - 1))
+	}
+	if length < len(p.prompt) {
+		p.prompt = nil
+		p.promptMTP = false
+	}
+	b.prefixEpoch++
+	p.used = b.prefixEpoch
+	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, mtp: draft, lora: slices.Clone(scales)}
+	p.lora = key
+	if useShared && length != 0 {
+		seq.cachedBlocks, seq.cachedHash = len(shared), boundary.key
+	}
+	if !b.slotOnly && b.paged != nil && b.model.qwen35 == nil && limit == len(tokens)-1 {
+		b.attachPromptTail(seq, tokens, sharedLength, boundary, key)
+	}
+	b.slots[slot] = seq
+	return seq
+}
+
+type prefixSlotChoice struct {
+	slot, oldest, length int
+	restore              buffer
+	shared               bool
+}
+
+// selectPrefixSlot estimates resident reuse without restoring state or changing slot ownership.
+func (b *batchedMetalDecoder) selectPrefixSlot(tokens []int, limit int, mtp bool, key string, sharedLength int) prefixSlotChoice {
+	prefix := tokens[:limit]
+	preferred, liveMatch := b.preferredPromptSlot(tokens, limit, key)
 	oldest, slot, length := -1, -1, 0
 	var restore buffer
 	for i, seq := range b.slots {
@@ -209,114 +307,25 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 		}
 	}
 	if oldest < 0 {
-		return nil
+		return prefixSlotChoice{slot: -1}
 	}
 	useShared := sharedLength > length
 	if useShared {
-		slot, length, restore = oldest, sharedLength, boundary.state.b
+		slot, length, restore = oldest, sharedLength, nil
 		if preferred >= 0 {
 			slot = preferred
 		}
 	}
-	p := &b.prefixes[slot]
-	if b.paged != nil {
-		pool := b.paged
-		var peerLength int
-		var peerState buffer
-		if b.model.qwen35 != nil && !mtp && length < limit && (len(pool.free) > 0 || pool.idle.Len() > 0) {
-			peerLength, peerState = b.attachRecurrentPrompt(slot, prefix, key, length)
-		}
-		if peerState != nil {
-			length, restore, useShared = peerLength, peerState, false
-		} else if useShared {
-			pool.installPrefix(slot, shared, length, 0)
-			if boundary.checkpoint != nil {
-				// A previously periodic stop now serves a real branch.
-				boundary.kind = max(boundary.kind, branchCheckpoint)
-				pool.states.MoveToBack(boundary.checkpoint)
-			}
-			b.dropSlotPrefix(slot)
-		} else if p.parked.length != 0 && length == p.parked.length {
-			// Preserve a hot checkpoint by copying its state to an older
-			// idle slot. Otherwise resume directly in the parked slot.
-			if oldest != slot && b.copyIdleState(slot, oldest, length) {
-				b.prefixEpoch++
-				p.used = b.prefixEpoch
-				slot, p = oldest, &b.prefixes[oldest]
-			}
-			shared = pool.matched[:length/metalKVPageTokens]
-			boundary = pool.pageCache[shared[len(shared)-1]]
-			useShared = true
-			pool.installPrefix(slot, shared, length, 0)
-		} else {
-			if pool.protectedTail(slot, length) {
-				index := length / metalKVPageTokens
-				if !b.copyTail(slot, index, pool.pages[slot][index]) {
-					length = index * metalKVPageTokens
-				}
-			}
-			pool.trim(slot, metalKVPages(length))
-		}
-	}
-	if restore != nil && b.copyPromptState(restore, slot, mtp, true) != nil {
-		length = 0
-		if b.paged != nil {
-			b.paged.trim(slot, 0)
-			b.dropSlotPrefix(slot)
-		}
-	}
-	var draft *metalMTPSlot
-	if mtp {
-		switch {
-		case length == 0:
-			draft = new(metalMTPSlot)
-		case restore != nil:
-			draft = &metalMTPSlot{position: length}
-		default:
-			draft = p.liveMTP
-		}
-	}
-	p.parked = metalPrefixDigest{}
-	p.live, p.liveMTP = nil, nil
-	for len(p.blocks) > 0 && p.blocks[len(p.blocks)-1].length > length {
-		b.releasePrefixState(p.takeBlock(len(p.blocks) - 1))
-	}
-	if length < len(p.prompt) {
-		p.prompt = nil
-		p.promptMTP = false
-	}
-	b.prefixEpoch++
-	p.used = b.prefixEpoch
-	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, mtp: draft, lora: slices.Clone(scales)}
-	p.lora = key
-	if useShared && length != 0 {
-		seq.cachedBlocks, seq.cachedHash = len(shared), boundary.key
-	}
-	if !b.slotOnly && b.paged != nil && b.model.qwen35 == nil && limit == len(tokens)-1 {
-		b.attachPromptTail(seq, tokens, sharedLength, boundary, key)
-	}
-	b.slots[slot] = seq
-	return seq
+	return prefixSlotChoice{slot: slot, oldest: oldest, length: length, restore: restore, shared: useShared}
 }
 
 // attachRecurrentPrompt chooses the longest matching checkpoint from
 // busy slots and cached branches. The final partial page stays private.
 func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key string, best int) (int, buffer) {
-	source := -1
-	for i, peer := range b.slots {
-		saved := &b.prefixes[i]
-		n := len(saved.prompt)
-		if peer == nil || n <= best || n > len(prefix) || n > peer.length ||
-			saved.state.b == nil || saved.lora != key || !slices.Equal(saved.prompt, prefix[:n]) {
-			continue
-		}
-		source, best = i, n
-		if best == len(prefix) {
-			break
-		}
-	}
+	best, source, branch := b.recurrentPromptSource(prefix, key, best)
 	p := b.paged
-	if n, branch := p.matchBranch(prefix, best); branch != nil {
+	if branch != nil {
+		n := best
 		tail, ok := b.copyBranchPage(branch.page)
 		if !ok {
 			return 0, nil
@@ -337,6 +346,28 @@ func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key 
 	p.installPrefix(slot, p.pages[source], best, tail)
 	b.dropSlotPrefix(slot)
 	return best, b.prefixes[source].state.b
+}
+
+func (b *batchedMetalDecoder) recurrentPromptSource(prefix []int, key string, best int) (int, int, *metalCachedPage) {
+	source := -1
+	for i, peer := range b.slots {
+		saved := &b.prefixes[i]
+		n := len(saved.prompt)
+		if peer == nil || n <= best || n > len(prefix) || n > peer.length ||
+			saved.state.b == nil || saved.lora != key || !slices.Equal(saved.prompt, prefix[:n]) {
+			continue
+		}
+		source, best = i, n
+		if best == len(prefix) {
+			break
+		}
+	}
+	p := b.paged
+	if n, branch := p.matchBranch(prefix, best); branch != nil {
+		return n, -1, branch
+	}
+	return best, source, nil
+
 }
 
 func (s *metalBatchSequence) setPromptLimits(cfg *BatchSchedulerConfig) {

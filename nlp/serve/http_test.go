@@ -605,3 +605,28 @@ func ExampleGenerationDefaults() {
 	// 200 32
 	// 200 5
 }
+
+func TestRequestQueueHints(t *testing.T) {
+	tpl, err := nlp.NewChatTemplate("chatml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen gpu.BatchRequest
+	h, err := New(Config{Model: "local", Context: 256, Template: tpl, Vocabulary: 256, Tokenizer: bytesTokenizer{}, Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		seen = req
+		return &testStream{ids: []int{65}}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, input := range map[string]string{"/v1/completions": `"prompt":"abc"`, "/v1/chat/completions": `"messages":[{"role":"user","content":"abc"}]`} {
+		w := post(h, path, `{"model":"local",`+input+`,"priority":-2,"expected_output_tokens":5,"max_tokens":1}`)
+		if w.Code != http.StatusOK || seen.Priority != -2 || seen.ExpectedOutputTokens != 5 {
+			t.Fatalf("%s status %d, hints %d %d", path, w.Code, seen.Priority, seen.ExpectedOutputTokens)
+		}
+	}
+	w := post(h, "/v1/completions", `{"model":"local","prompt":"abc","expected_output_tokens":-1}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid estimate: %d", w.Code)
+	}
+}

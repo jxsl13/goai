@@ -51,6 +51,9 @@ type completionRequest struct {
 	IgnoreEOS            *bool               `json:"ignore_eos"`
 	LoRA                 []loraEntry         `json:"lora"`
 
+	Priority             int `json:"priority"`
+	ExpectedOutputTokens int `json:"expected_output_tokens"`
+
 	// llama-server applies adaptive-p only when the sampler chain lists it,
 	// which requests here cannot, so these settings have no effect there
 	// either.
