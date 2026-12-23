@@ -42,6 +42,9 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		if err != nil {
 			return startupPlan{}, err
 		}
+		if arch, _ := raw.Metadata["general.architecture"].(string); visionArchitecture(arch) {
+			cfg.planning.vision = cfg.planning.vision.withImageCache()
+		}
 	}
 	if cfg.draftRaw != nil {
 		profile, err := gpu.ProfileGGUF(cfg.draftRaw)

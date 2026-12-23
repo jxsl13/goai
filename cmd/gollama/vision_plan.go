@@ -15,6 +15,14 @@ const imagePrefillRows = 1024
 
 type visionMemory struct {
 	fixed, kv, scratch int64
+	images             int64 // the part of fixed for projected images
+}
+
+// withImageCache adds the cache of projected images to the reservation.
+func (v visionMemory) withImageCache() visionMemory {
+	v.fixed += imageCacheBytes
+	v.images = imageCacheBytes
+	return v
 }
 
 func profileVision(path string, model gpu.ModelMemory) (visionMemory, error) {

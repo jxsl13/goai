@@ -62,3 +62,23 @@ The Gemma HTTP run used the separate-projection path before enabling
 the same tiled kernel for Qwen. The Qwen candidate also included the
 multi-model router from `10c4e2ad3`. All launches supplied a model
 explicitly and used the single-model server.
+
+## Repeated images
+
+gollama keeps projected image rows in a 64 MiB least-recently-used cache. The
+key is a SHA-256 of the image's size and the RGB bytes the projector reads, so a
+re-encoded copy with equal pixels also hits. Each projector has its own cache,
+and the projector fixes the preprocessing.
+
+Measured on 2026-12-23 on an M2 Pro (19-core GPU, 32 GiB) with
+Qwen3.5-9B Q4_K_M and an F16 projector on Metal. Each of six pairs sends a new
+PNG and then the same PNG again through `/v1/chat/completions` at temperature 0.
+The GPU was idle before the run. Both replies were equal in every pair.
+
+| Image | First text, new image (median, range) | First text, repeat (median, range) |
+|---|---:|---:|
+| 448×448 | 1,007 ms (994–1,031) | 764 ms (758–784) |
+| 896×896 | 3,972 ms (3,946–4,086) | 2,848 ms (2,833–2,922) |
+
+A repeat still decodes the PNG and evaluates the whole prompt, image rows
+included. That is the remaining time.

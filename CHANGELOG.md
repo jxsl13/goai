@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama keeps the projected rows of recent chat images in a 64 MiB LRU keyed by size and RGB pixels, and the startup plan reserves it. A repeated image skips the projector: on Qwen3.5-9B, first text for a 448² image arrives in 764 instead of 1,007 ms, and for an 896² image in 2.85 instead of 3.97 s (#2422).
 - The batch scheduler builds a missing grammar mask while the forward pass runs instead of after it, and concurrent samplers build the same mask once. On Qwen3.5-2B with a new JSON schema, sampling waits 2–17 ms per 60-token reply for masks instead of 80–87 ms, with unchanged tokens (#2421).
 - `nlp/serve` keeps compiled `json_schema` grammars in a 64 MiB LRU, so requests that repeat a schema share its token masks. With the Qwen3.5-9B vocabulary, sampling a 30-token constrained reply fell from about 80 to 11.6 ms on repeat. `nlp.GrammarMaskBytes` names the mask budget of one grammar guide (#2420).
 - `gpu.Decoder.ProfileMetalStepN` times one prefill chunk per Metal encoder label, as `ProfileMetalStep` does for one decode step, and fails when the chunk spans more than one command buffer. On Qwen3.6-35B-A3B, a 512-token chunk spends 61% of its labelled GPU time in `moe.grouped_mm` (#2320).

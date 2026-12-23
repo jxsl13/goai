@@ -654,6 +654,11 @@ to each other in both directions, as in llama.cpp. The projector runs on Metal. 
 runs it on the CPU. gollama checks at startup that the projector fits the
 model.
 
+gollama keeps the projected rows of recent images, up to 64 MiB, so a chat
+that sends the same image again skips the projector. The key is a hash of the
+image's size and RGB pixels. The startup plan includes these 64 MiB. The
+decoder still evaluates the whole prompt, image rows included.
+
 Automatic sizing reserves the projector file and one separate image decoder
 before sizing the text pool. Both engines use the same context length. The
 image decoder keeps its own F16 KV cache even with `--kv-type q8` or CPU
