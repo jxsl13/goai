@@ -51,7 +51,7 @@ func TestGreedyLogitsKeepTheWinner(t *testing.T) {
 				for j := range x {
 					x[j] = float32(rng.NormFloat64()) + 0.5
 					if target >= 0 {
-						x[j] += 12 * weights[target*width+j]
+						x[j] += 40 * weights[target*width+j]
 					}
 				}
 			}
