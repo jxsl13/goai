@@ -380,8 +380,12 @@ func TestAheadKeepsTheStopToken(t *testing.T) {
 			full, _ = s.reply(t, start, 40)
 			answer, _ := s.reply(t, start, 40, full[at])
 			history := slices.Concat(start, answer)
-			if _, cached := s.reply(t, append(history, 5, 6), 3); cached != len(history) {
-				t.Fatalf("reused %d of %d tokens", cached, len(history))
+			want := len(history)
+			if !s.probe.last {
+				want-- // the reader was too slow for a step after the stop token
+			}
+			if _, cached := s.reply(t, append(history, 5, 6), 3); cached != want {
+				t.Fatalf("reused %d of %d tokens, want %d", cached, len(history), want)
 			}
 		})
 	}

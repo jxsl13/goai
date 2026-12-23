@@ -590,6 +590,22 @@ core in our [measurement](../../docs/perf-notes-calibration.md#keeping-an-idle-m
 off. Regardless of N it stops on battery power, in low power mode, under
 memory pressure and when the machine is hot, until the next request.
 
+### The first token after a tool call
+
+Many clients return a tool result without the model's reasoning. The next
+prompt then differs from the generated tokens, and the server has to read
+the last reply again. On Metal, gollama reads it while the tool runs. With
+Qwen3.5-9B on an M2 Pro and a tool that took five seconds, the first token
+came after 80 ms instead of 3.3 s
+([measurement](../../docs/perf-notes-serving-agent.md#the-next-prompt-while-a-tool-runs)).
+Any request goes first. It waits for the step in progress, which cost
+0.27 s with Qwen3.8-27B.
+
+The first tool call of a conversation gains nothing, because gollama first
+has to see whether the client returns the reasoning. The work also stops
+under the conditions listed above for `--keep-warm`.
+`--tool-prefill=false` turns it off.
+
 ## llama-server command lines
 
 gollama recognizes the option spellings and argument counts in the

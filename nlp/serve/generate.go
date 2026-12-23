@@ -131,6 +131,9 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			}
 		}
 	}
+	if s.cfg.PrefillToolTurn != nil && len(prepared.tools) > 0 && prepared.media == nil {
+		prepared.generated = new([]int)
+	}
 	var stopPings func()
 	if send != nil && s.cfg.SSEPingInterval > 0 {
 		send, stopPings = withPings(ctx, cancel, w, s.cfg.SSEPingInterval, send)
@@ -199,6 +202,10 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 				reply.Content = &visible
 			}
 		}
+	}
+	if len(reply.ToolCalls) > 0 && prepared.generated != nil {
+		// Rendering a long conversation again must not delay the reply.
+		defer func() { go s.prefillToolTurn(req, prepared, reply, serial) }()
 	}
 	counts := &usage{PromptTokens: promptTokens, CompletionTokens: tokens, TotalTokens: promptTokens + tokens}
 	if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
@@ -368,6 +375,9 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			return "", "", nil, tokens, nil, err
 		}
 		tokens++
+		if req.generated != nil {
+			*req.generated = append(*req.generated, id)
+		}
 		now := time.Now()
 		if last.IsZero() {
 			s.stats.ttft.observe(now.Sub(start))

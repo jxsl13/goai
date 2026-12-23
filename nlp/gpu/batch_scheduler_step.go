@@ -54,7 +54,7 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 		}
 		seq = s.dec.(mtpBatchDecoder).newSequenceForMTP(prompt)
 	} else if single, ok := s.dec.(*singleDecoder); ok && r.reusePrompt {
-		seq = single.newPromptSequence(r.history, !r.preempted && (r.shift == nil || len(r.history) < s.ctxSize))
+		seq = single.newPromptSequence(r.history, !r.preempted && !r.background && (r.shift == nil || len(r.history) < s.ctxSize))
 	} else if cached, ok := s.dec.(promptBatchDecoder); ok && r.reusePrompt {
 		seq = cached.NewSequenceForPrompt(r.history)
 	} else {
@@ -166,6 +166,10 @@ func (s *BatchScheduler) run() {
 			r.finish(ErrBatchSchedulerClosed)
 		}
 		s.waiting = nil
+		if s.background != nil {
+			s.background.finish(nil)
+			s.background = nil
+		}
 		s.metrics.Running, s.metrics.KVTokens = 0, 0
 		s.mu.Unlock()
 		if !s.borrowed {
@@ -218,7 +222,9 @@ func (s *BatchScheduler) run() {
 			}
 			return false
 		})
+		running = s.pauseBackground(running)
 		running = s.admit(step, running)
+		running = s.startBackground(step, running)
 		running = s.shiftContexts(running)
 		if err := step.sharePromptPrefixes(concurrentPrefix, running); err != nil {
 			for _, r := range running {
@@ -239,8 +245,12 @@ func (s *BatchScheduler) run() {
 			mode = pauseMTP(running)
 		}
 		step.alone = len(running) == 1 && !s.hasWaiting()
-		budget := s.cfg.TokenBudget
-		step.build(running, budget, s.cfg.PrefillBatch, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
+		budget, prefillBatch := s.cfg.TokenBudget, s.cfg.PrefillBatch
+		background := len(running) == 1 && running[0].background
+		if background {
+			prefillBatch = min(prefillBatch, s.backgroundRows)
+		}
+		step.build(running, budget, prefillBatch, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
 		if len(step.ready)+len(step.prefill) == 0 {
 			if !s.waitForWork(lastStep) {
 				return
@@ -251,9 +261,13 @@ func (s *BatchScheduler) run() {
 		if s.cfg.Admit != nil && len(step.ready) > 0 && step.residentPrompt() == nil {
 			started = time.Now()
 		}
+		stepStart := time.Now()
 		err := withBatchResources(s.dec, func() error {
 			return step.execute(s.dec, prefiller, len(running) == 1, mode)
 		})
+		if background {
+			s.resizeBackground(time.Since(stepStart), prefillBatch)
+		}
 		lastStep = time.Now()
 		if err != nil {
 			if errors.Is(err, errMetalKVPoolExhausted) && len(running) > 1 {
@@ -286,6 +300,10 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 	step.metrics.Running = len(running)
 	step.metrics.KVTokens = 0
 	for _, r := range running {
+		if r.background {
+			step.metrics.Running--
+			continue
+		}
 		step.metrics.KVTokens += r.pos
 	}
 	s.mu.Lock()
@@ -699,7 +717,7 @@ const mergeQuietTime = time.Minute
 // before a shorter chunk, so every chunk keeps the size it has on its own.
 func (b *batchIteration) mergedRows(r *scheduledBatchRequest, chunk, ctxSize int) int {
 	rows := chunk
-	if b.mergeRows < 2*chunk || r.mtp || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
+	if b.mergeRows < 2*chunk || r.mtp || r.background || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
 		return rows
 	}
 	if merger, ok := b.mixed.(expertMerger); !ok || !merger.canMergeExperts(r.seq, chunk) {
@@ -771,7 +789,7 @@ func (r *scheduledBatchRequest) greedy() bool {
 }
 
 func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int) bool {
-	if r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp {
+	if r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp || r.background {
 		return false
 	}
 	if r.pos > 0 && (r.drafts || r.preempted) {
