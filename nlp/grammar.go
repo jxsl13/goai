@@ -36,13 +36,14 @@ import (
 // Left-recursive grammars are rejected at compile time (a left-recursive rule would make
 // the expansion step loop forever; rewrite with repetition instead).
 type GrammarGuide struct {
-	alts     [][]gElem // every alternate of every rule, flattened
-	ruleAlts [][]int   // rule id → indices into alts
-	vocab    []string  // token id → its character string
-	trie     *tokenTrie
-	states   []*gramState
-	intern   map[string]int
-	masks    *grammarMasks
+	alts         [][]gElem // every alternate of every rule, flattened
+	ruleAlts     [][]int   // rule id → indices into alts
+	vocab        []string  // token id → its character string
+	initialVocab []string  // token pieces at the start of generated text, when different
+	trie         *tokenTrie
+	states       []*gramState
+	intern       map[string]int
+	masks        *grammarMasks
 }
 
 // gElem is one grammar element in an alternate's sequence: a character class
@@ -76,11 +77,12 @@ type gStack []gPos
 // or with a character class on top), whether any stack is empty (accepting), and the
 // lazily-built vocabulary mask and rune transitions.
 type gramState struct {
-	stacks   []gStack
-	accept   bool
-	mask     []uint32
-	runeNext map[rune]int // also memoizes rejected runes
-	key      string
+	stacks    []gStack
+	accept    bool
+	initialOf int // ordinary state ID plus one for a first-token state
+	mask      []uint32
+	runeNext  map[rune]int // also memoizes rejected runes
+	key       string
 }
 
 // NewJSONObjectGuide builds a grammar for one JSON object. The object can
@@ -123,8 +125,26 @@ func NewGrammarGuide(grammar string, vocab []string) (*GrammarGuide, error) {
 	return g, nil
 }
 
+// WithInitialVocabulary returns a guide whose first generated token uses
+// initial instead of the ordinary vocabulary. This supports tokenizers
+// that strip a leading space only at the beginning of decoded text.
+// Both slices must use the same token IDs and remain immutable.
+// SamplerAfter applies this vocabulary to the first token following the
+// supplied text prefix.
+func (g *GrammarGuide) WithInitialVocabulary(initial []string) (*GrammarGuide, error) {
+	if len(initial) != len(g.vocab) {
+		return nil, fmt.Errorf("nlp: initial grammar vocabulary has %d IDs, want %d", len(initial), len(g.vocab))
+	}
+	guide := g.newSession()
+	guide.initialVocab = initial
+	guide.masks = &grammarMasks{}
+	return guide, nil
+}
+
 // Start returns the guide's initial automaton state id.
-func (g *GrammarGuide) Start() int {
+func (g *GrammarGuide) Start() int { return g.startAfter("") }
+
+func (g *GrammarGuide) startAfter(prefix string) int {
 	var out []gStack
 	seen := map[string]bool{}
 	for _, alt := range g.ruleAlts[0] {
@@ -134,7 +154,24 @@ func (g *GrammarGuide) Start() int {
 			g.expand(gStack{{int32(alt), 0}}, &out, seen, 0)
 		}
 	}
-	return g.internStacks(out)
+	state := g.internStacks(out)
+	if state >= 0 {
+		state = g.advanceToken(state, prefix)
+	}
+	if state < 0 || g.initialVocab == nil {
+		return state
+	}
+	// A repeated grammar can return to the same stacks after emitting a
+	// token. Intern the initial mask separately. Ordinary keys end in ';'.
+	s := g.states[state]
+	key := s.key + "i"
+	if id, ok := g.intern[key]; ok {
+		return id
+	}
+	id := len(g.states)
+	g.states = append(g.states, &gramState{stacks: s.stacks, accept: s.accept, initialOf: state + 1, key: key})
+	g.intern[key] = id
+	return id
 }
 
 // Accepting reports whether state is an accepting state — the root rule is fully derived
@@ -158,6 +195,9 @@ func (g *GrammarGuide) Advance(state, token int) int {
 	if state < 0 || state >= len(g.states) || token < 0 || token >= len(g.vocab) {
 		return -1
 	}
+	if ordinary := g.states[state].initialOf; ordinary != 0 {
+		return g.advanceToken(ordinary-1, g.initialVocab[token])
+	}
 	return g.advanceToken(state, g.vocab[token])
 }
 
@@ -178,6 +218,9 @@ func (g *GrammarGuide) allowedMask(state int) []uint32 {
 	s := g.states[state]
 	if s.mask == nil {
 		s.mask = g.masks.load(s.key, func() []uint32 {
+			if s.initialOf != 0 {
+				return vocabTrie(g.initialVocab).mask(s.initialOf-1, g.advanceRune)
+			}
 			if g.trie == nil {
 				g.trie = vocabTrie(g.vocab)
 			}
@@ -279,7 +322,7 @@ func (g *GrammarGuide) Sampler(inner TokenSampler, eosID int) TokenSampler {
 
 func (g *GrammarGuide) newSession() *GrammarGuide {
 	return &GrammarGuide{
-		alts: g.alts, ruleAlts: g.ruleAlts, vocab: g.vocab, trie: g.trie,
+		alts: g.alts, ruleAlts: g.ruleAlts, vocab: g.vocab, initialVocab: g.initialVocab, trie: g.trie,
 		intern: make(map[string]int), masks: g.masks,
 	}
 }
@@ -290,7 +333,7 @@ func (g *GrammarGuide) newSession() *GrammarGuide {
 // prefill to its grammar. It errors when the grammar does not allow prefix.
 func (g *GrammarGuide) SamplerAfter(inner TokenSampler, eosID int, prefix string) (TokenSampler, error) {
 	session := g.newSession()
-	state := session.advanceToken(session.Start(), prefix)
+	state := session.startAfter(prefix)
 	if state < 0 {
 		return nil, fmt.Errorf("nlp: GrammarGuide.SamplerAfter: the grammar does not allow the prefix %q", prefix)
 	}

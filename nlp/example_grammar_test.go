@@ -120,3 +120,18 @@ func ExampleJSONSchemaToGrammar() {
 	// root ::= "{" sp "\"id\"" sp ":" sp json-integer sp "}"
 	// true
 }
+
+func ExampleGrammarGuide_WithInitialVocabulary() {
+	g, err := nlp.NewGrammarGuide(`root ::= "aa"`, []string{" a", "a"})
+	if err != nil {
+		panic(err)
+	}
+	g, err = g.WithInitialVocabulary([]string{"a", "a"})
+	if err != nil {
+		panic(err)
+	}
+	start := g.Start()
+	next := g.Advance(start, 0)
+	fmt.Println(g.Allowed(start, 0), g.Allowed(next, 0), g.Allowed(next, 1))
+	// Output: true false true
+}
