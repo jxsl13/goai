@@ -7896,3 +7896,11 @@ The weight-reading result applies to the 0.8B checkpoint. Its effect on
 the 18 GiB checkpoint, a clean five-minute device-idle observation, and
 a bounded server policy that releases resources on battery or memory
 pressure remain open in [#2431](https://github.com/jxsl13/goai/issues/2431).
+
+A three-arm check on the same small model used the same kernel and
+queue for both active arms. After ten seconds, disabled pulses gave
+9.79 and 13.21 ms commit-to-start. Reading a scratch byte every
+500 ms gave 7.11 and 9.84 ms. Reading each weight buffer at the same
+frequency gave 0.72 and 1.71 ms. All 23 requests returned the same
+token and log probability. Other GPU activity overlapped this series,
+so its device-energy counters cannot isolate the cost of each arm.
