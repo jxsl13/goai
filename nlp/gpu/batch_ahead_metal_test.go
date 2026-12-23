@@ -174,7 +174,9 @@ func TestSchedulerRunsAheadWithSameTokens(t *testing.T) {
 						return tokens
 					})
 					// The replies repeat themselves, so prompt lookup has drafts.
-					if drafts := mode != SpeculativeOff; drafts != (proposed[1] > 0) || proposed[0] < proposed[1]/2 {
+					// Auto also weighs measured times, so its counts vary.
+					drafts := mode != SpeculativeOff
+					if drafts != (proposed[1] > 0) || drafts != (proposed[0] > 0) || mode == SpeculativePromptLookup && proposed[0] < proposed[1]/2 {
 						t.Fatalf("lookup proposed %d tokens, %d without early steps", proposed[0], proposed[1])
 					}
 					if len(full) != ctxSize-len(prompt) {
