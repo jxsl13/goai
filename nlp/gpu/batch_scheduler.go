@@ -431,7 +431,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	st := &scheduledBatchRequest{
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.requestCanceled), stream: t,
 		sampler: req.Sampler, control: control, history: history,
-		priority: req.Priority, expectedReply: req.ExpectedOutputTokens, queuedAtWork: s.metrics.PrefillTokens + s.metrics.Generated,
+		priority: req.Priority, expectedReply: req.ExpectedOutputTokens,
 		end: n + count, deferredTokens: deferredTokens, promptLen: n, sharedPrefix: req.SharedPrefix, submitted: time.Now(), logprobs: logprobs,
 		mtp: mtp, shift: shift, drafts: drafts, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
 	}
@@ -440,7 +440,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		st.ngram = s.cfg.Ngram
 		st.lookupText = lookupText
 	}
-	s.waiting = append(s.waiting, st)
+	s.enqueueLocked(st)
 	s.signal()
 	return t, nil
 }

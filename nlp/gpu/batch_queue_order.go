@@ -47,7 +47,10 @@ func (d *singleDecoder) queuePrefix(r *scheduledBatchRequest) int {
 	if d.seq != nil || !d.reusable || !r.reusePrompt {
 		return 0
 	}
-	n, _, _ := d.singlePrefixMatch(r.history, !r.preempted && (r.shift == nil || len(r.history) < d.Ctx()))
+	n, _, restore := d.singlePrefixMatch(r.history, !r.preempted && (r.shift == nil || len(r.history) < d.Ctx()))
+	if restore && (d.checkpoint == nil || d.checkpoint.owner != d.dec) {
+		return 0
+	}
 	return n
 }
 
@@ -164,4 +167,12 @@ func (s *BatchScheduler) removeWaiting(index int, admitted bool) {
 		}
 	}
 	s.waiting = slices.Delete(s.waiting, index, index+1)
+}
+
+// A preempted request begins a new waiting interval when it loses its slot.
+func (s *BatchScheduler) enqueueLocked(r *scheduledBatchRequest) {
+	r.queuedAtWork = s.metrics.PrefillTokens + s.metrics.Generated
+	r.bypasses = 0
+	r.waitedForAdmission = false
+	s.waiting = append(s.waiting, r)
 }

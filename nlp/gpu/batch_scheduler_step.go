@@ -478,7 +478,8 @@ func (s *BatchScheduler) preempt(step *batchIteration, running []*scheduledBatch
 		}
 		r.seq, r.pos, r.preempted, r.promptRemembered = nil, 0, true, false
 		s.mu.Lock()
-		s.waiting = append(slices.Delete(s.waiting, 0, 1), r)
+		s.waiting = slices.Delete(s.waiting, 0, 1)
+		s.enqueueLocked(r)
 		s.mu.Unlock()
 		admit.seq = next
 		step.recordPrefixHit(next.Len())
@@ -494,7 +495,7 @@ func (s *BatchScheduler) yieldKVSlot(running []*scheduledBatchRequest) []*schedu
 	r.seq.Release()
 	r.seq, r.pos, r.preempted, r.promptRemembered = nil, 0, true, false
 	s.mu.Lock()
-	s.waiting = append(s.waiting, r)
+	s.enqueueLocked(r)
 	s.mu.Unlock()
 	return slices.Delete(running, last, last+1)
 }
