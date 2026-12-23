@@ -143,8 +143,8 @@ func TestMetalKVGrowthPausesAndRollsBackIncompleteExtent(t *testing.T) {
 
 	var allocs, releases int
 	alloc := p.alloc
-	p.alloc = func(size int) (buffer, error) {
-		raw, err := alloc(size)
+	p.alloc = func(size, part int) (buffer, error) {
+		raw, err := alloc(size, part)
 		if err != nil {
 			return nil, err
 		}

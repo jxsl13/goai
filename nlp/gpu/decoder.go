@@ -61,10 +61,15 @@ const (
 	kvF32 kvStorage = iota
 	kvF16
 	kvQ8
+	kvQ8Q4 // paged Q8 keys with four-bit values
 )
 
+// bytesFor returns the size of this many keys or values. For kvQ8Q4, whose
+// keys and values differ in size, it is the average of the two.
 func (s kvStorage) bytesFor(values int64) int64 {
 	switch s {
+	case kvQ8Q4:
+		return values * 27 / 32 // 34 bytes per 32 keys and 20 per 32 values
 	case kvQ8:
 		return values + values/16 // signed bytes and one f16 scale per 32 values
 	case kvF16:
@@ -263,6 +268,7 @@ type backendOps struct {
 	newBuffer           func([]float32) (buffer, error)
 	newZeroBuffer       func(int) (buffer, error)
 	newKVBuffer         func(int) (buffer, error)
+	newKVValueBuffer    func(int) (buffer, error) // values, if stored unlike keys
 	kvStorage           kvStorage
 	kvSlabTokens        int
 	newRecorder         func() (recorder, error)
@@ -398,6 +404,7 @@ type decoderScratch struct {
 // step per token. Not safe for concurrent use — one Decoder per goroutine. Release when done.
 type Decoder struct {
 	hostExperts                                   *hostExperts
+	expertStream                                  gpudecode.ExpertStream // shared by the layers, or nil
 	eager                                         *generation.EagerDecode
 	hostLogits                                    []float32
 	ops                                           backendOps
@@ -1357,7 +1364,7 @@ func (d *Decoder) hasLongMLAStem() bool {
 }
 
 func (d *Decoder) canStreamLongDirectMLA() bool {
-	return d.fastCachedAttention && d.mlaStreamPrefill && d.hostExperts == nil &&
+	return d.fastCachedAttention && d.mlaStreamPrefill && !d.waitsForHost() &&
 		d.hasLongMLAStem() && len(d.blocks) > mlaDirectCompactBlocks
 }
 
@@ -2068,6 +2075,19 @@ func (d *Decoder) mkBuf(err *error) func(data []float32) *bufSlot {
 }
 
 func (d *Decoder) mkKVBuf(mk func([]float32) *bufSlot, errp *error) func(int) buffer {
+	return d.mkCacheBuf(mk, errp, d.ops.newKVBuffer)
+}
+
+// mkKVValueBuf is mkKVBuf for the value half of a cache whose keys and
+// values may use different storage.
+func (d *Decoder) mkKVValueBuf(mk func([]float32) *bufSlot, errp *error) func(int) buffer {
+	if d.ops.newKVValueBuffer != nil {
+		return d.mkCacheBuf(mk, errp, d.ops.newKVValueBuffer)
+	}
+	return d.mkKVBuf(mk, errp)
+}
+
+func (d *Decoder) mkCacheBuf(mk func([]float32) *bufSlot, errp *error, alloc func(int) (buffer, error)) func(int) buffer {
 	return func(n int) buffer {
 		if d.kvStorage == kvF32 {
 			return mk(make([]float32, n)).b
@@ -2075,7 +2095,7 @@ func (d *Decoder) mkKVBuf(mk func([]float32) *bufSlot, errp *error) func(int) bu
 		if *errp != nil {
 			return nil
 		}
-		b, err := d.ops.newKVBuffer(n)
+		b, err := alloc(n)
 		if err != nil {
 			*errp = err
 			return nil
@@ -3545,7 +3565,7 @@ func newQwen2MoEDecoder(m *nlp.Qwen2MoE, ops backendOps) (*Decoder, error) {
 
 	var err error
 	mk := d.mkBuf(&err)
-	mkCache := d.mkKVBuf(mk, &err)
+	mkCache, mkValues := d.mkKVBuf(mk, &err), d.mkKVValueBuf(mk, &err)
 	lin := d.mkLin(mk, ops, &err)
 	gateUp := d.gateUpBuilder(mk, ops, &err)
 	fused := d.mkFused(mk, ops, &err)
@@ -3585,7 +3605,7 @@ func newQwen2MoEDecoder(m *nlp.Qwen2MoE, ops backendOps) (*Decoder, error) {
 			moeShared:      moeFFN{wG: lin(b.Shared.Wgate), wU: lin(b.Shared.Wup), wD: lin(b.Shared.Wdown)},
 			moeSharedGate:  lin(b.SharedGate),
 			moeSharedWidth: sharedWidth,
-			kC:             mkCache(d.maxLen * d.kvDim), vC: mkCache(d.maxLen * d.kvDim),
+			kC:             mkCache(d.maxLen * d.kvDim), vC: mkValues(d.maxLen * d.kvDim),
 		}
 		d.blocks = append(d.blocks, gb)
 		if err != nil {
@@ -4031,7 +4051,7 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 	}
 	var err error
 	mk := d.mkBuf(&err)
-	mkCache := d.mkKVBuf(mk, &err)
+	mkCache, mkValues := d.mkKVBuf(mk, &err), d.mkKVValueBuf(mk, &err)
 	qlin := func(q *nn.QuantLinear) linear { // resident quantized [Out,In] weight
 		if err != nil {
 			return quantLinear{}
@@ -4121,7 +4141,7 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		gb := block{
 			ropeInterleaved: b.RotaryInterleaved, qkNormAfterRoPE: b.QKNormAfterRoPE, wo: qlin(b.Wo),
 			gAttn: mk(flat1D(b.AttnNorm.Gamma)).b, gFFN: mk(flat1D(b.FFNNorm.Gamma)).b,
-			kC: mkCache(d.maxLen * d.kvDim), vC: mkCache(d.maxLen * d.kvDim),
+			kC: mkCache(d.maxLen * d.kvDim), vC: mkValues(d.maxLen * d.kvDim),
 		}
 		if !gb.ropeInterleaved && !gb.qkNormAfterRoPE {
 			gb.wqkv = qfused(b.Wq, b.Wk, b.Wv)
@@ -4805,7 +4825,6 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	if err != nil {
 		return err
 	}
-	d.enableMLAProjectionPadding(r, k)
 	features, err := d.modelRecorders(r)
 	if err != nil {
 		r.Free()
@@ -5169,6 +5188,10 @@ func (d *Decoder) Release() {
 		}
 	}
 	d.qweights = nil
+	if d.expertStream != nil {
+		_ = d.expertStream.Close()
+	}
+	d.expertStream = nil
 }
 
 func boolToInt(b bool) int {

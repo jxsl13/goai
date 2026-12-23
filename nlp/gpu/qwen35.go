@@ -51,6 +51,7 @@ type qwen35Decoder struct {
 	prefix                     *qwen35PrefixCache
 	loadMTP                    func() (*qwen35MetalMTP, error)
 	mtp                        *qwen35MetalMTP
+	qwen4                      *qwen4Decoder // nil for Qwen3.5
 }
 
 // Qwen35MetalOption configures a Qwen3.5 Metal decoder at construction.
@@ -148,6 +149,10 @@ func (s *qwen35Decoder) release() {
 		s.mtp = nil
 	}
 	s.loadMTP = nil
+	if s.qwen4 != nil {
+		s.qwen4.release()
+		s.qwen4 = nil
+	}
 	s.nextPos = -1
 	for i := range s.wide {
 		s.wide[i].release()
@@ -188,7 +193,7 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 	return newQuantQwen35MetalFromGGUF(raw, contextLimit, 1, cfg)
 }
 
-func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots int, cfg qwen35MetalConfig) (*Decoder, error) {
+func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots int, cfg qwen35MetalConfig) (d *Decoder, err error) {
 	if raw == nil || raw.RawFile == nil {
 		return nil, fmt.Errorf("nlp/gpu: nil Qwen3.5 GGUF")
 	}
@@ -202,9 +207,23 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if !ok {
 		return nil, fmt.Errorf("nlp/gpu: Metal driver has no mapped weight support")
 	}
-	model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	model, streams, err := loadHybrid(raw)
 	if err != nil {
 		return nil, err
+	}
+	if streams != nil {
+		defer func() {
+			if d == nil {
+				_ = streams.Close()
+			}
+		}()
+		if err := cfg.pool.validateQwen4(); err != nil {
+			return nil, err
+		}
+		if !cfg.pool.usesPagedKV() {
+			return nil, fmt.Errorf("nlp/gpu: Qwen4 needs a paged KV pool")
+		}
+		cfg.pool.blockIndexDim = streams.Config.IndexDim
 	}
 	var layout metalKVLayout
 	if cfg.pool.usesPagedKV() {
@@ -223,12 +242,22 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 			return nil, err
 		}
 	}
-	memory, err := hybridMemoryProfile(raw, model)
+	var memory ModelMemory
+	if streams != nil {
+		memory, err = qwen4MemoryProfile(raw, streams)
+	} else {
+		memory, err = hybridMemoryProfile(raw, model)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if err := memory.placeCPUExperts(raw, cfg.pool.cpuExperts); err != nil {
 		return nil, err
+	}
+	if cfg.pool.expertSlots != 0 {
+		if memory, err = memory.StreamExperts(cfg.pool.expertSlots); err != nil {
+			return nil, err
+		}
 	}
 	budget, known := decoderMemoryBudget(dev)
 	budget = memory.UnifiedBudget(math.MaxInt64, budget)
@@ -280,13 +309,29 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	}
 	layout.useStorage(&ops, dev)
 	ops.kvSlabTokens = layout.seed * metalKVPageTokens
-	d, err := newQwen35Decoder(model, ctx, slots, ops, cfg.pool.cpuExperts)
+	var experts gpudecode.ExpertStream
+	if cfg.pool.expertSlots != 0 {
+		if experts, err = ops.streamExperts(dev, raw, cfg.pool.expertSlots); err != nil {
+			return nil, err
+		}
+	}
+	d, err = newQwen35Decoder(model, ctx, slots, ops, cfg.pool.cpuExperts)
+	if err == nil && streams != nil {
+		if err = d.attachQwen4(streams, slots, ops); err != nil {
+			d.Release()
+		}
+	}
 	if err != nil {
+		d = nil
+		if experts != nil {
+			_ = experts.Close()
+		}
 		return nil, err
 	}
+	d.expertStream = experts
 	arch, _ := raw.Metadata["general.architecture"].(string)
 	d.qwen35.visionSections = qwenVisionSections(raw.Metadata[arch+".rope.dimension_sections"], d.half)
-	if supported, ok := dev.(interface{ SupportsF32Q8Prefill() bool }); ok && d.hostExperts == nil &&
+	if supported, ok := dev.(interface{ SupportsF32Q8Prefill() bool }); ok && !d.waitsForHost() &&
 		d.kvStorage == kvF16 && len(d.blocks) == 40 && d.d == 2048 && d.hidden == 512 && d.topK == 8 && d.nExperts == 256 {
 		d.qwen35.groupedExpertPrefill = qwen35Q8BlockMatrices(raw) && supported.SupportsF32Q8Prefill()
 	}
@@ -361,7 +406,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 	}
 
 	mk := d.mkBuf(&err)
-	mkCache := d.mkKVBuf(mk, &err)
+	mkCache, mkValues := d.mkKVBuf(mk, &err), d.mkKVValueBuf(mk, &err)
 	kvTokens := ops.kvSlabTokens
 	if kvTokens == 0 {
 		kvTokens = d.maxLen * slots
@@ -381,25 +426,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 		d.all = append(d.all, out)
 		return out
 	}
-	qlin := func(w *nn.QuantLinear) linear {
-		if err != nil {
-			return quantLinear{}
-		}
-		var q qweight
-		var e error
-		if ops.mapQWeight != nil {
-			q, e = ops.mapQWeight(w)
-		}
-		if q == nil && (e == nil || e == backend.ErrQuantUnsupported) {
-			q, e = ops.uploadQWeight(w.Weight, uint32(w.QT), w.Out, w.In)
-		}
-		if e != nil {
-			err = e
-			return quantLinear{}
-		}
-		d.qweights = append(d.qweights, q)
-		return quantLinear{w: q}
-	}
+	qlin := d.quantLinears(ops, &err)
 	// concat uploads two projections that share an input as one weight whose
 	// output row is [a | b]; GGUF rows are contiguous, so this appends bytes.
 	concat := func(a, b *nn.QuantLinear) linear {
@@ -422,7 +449,10 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 
 	convDim := (2*c.KeyHeads + c.ValueHeads) * c.StateDim
 	for l, layer := range m.Layers {
-		gb := block{gAttn: mk(layer.AttnNorm).b, gFFN: mk(layer.PostNorm).b}
+		var gb block
+		if len(layer.AttnNorm) > 0 { // Qwen4 normalizes its streams instead
+			gb.gAttn, gb.gFFN = mk(layer.AttnNorm).b, mk(layer.PostNorm).b
+		}
 		if layer.MoE != nil {
 			if err == nil {
 				if cpuExperts[l] {
@@ -445,7 +475,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 		if a := layer.Attn; a != nil {
 			gb.wq, gb.wk, gb.wv, gb.wo = qlin(a.Wq), qlin(a.Wk), qlin(a.Wv), qlin(a.Wo)
 			gb.qN, gb.kN, gb.qNEps, gb.kNEps = mk(a.QNorm).b, mk(a.KNorm).b, c.Eps, c.Eps
-			gb.kC, gb.vC = mkCache(kvTokens*d.kvDim), mkCache(kvTokens*d.kvDim)
+			gb.kC, gb.vC = mkCache(kvTokens*d.kvDim), mkValues(kvTokens*d.kvDim)
 		} else {
 			dn := layer.DeltaNet
 			filters := make([]float32, len(dn.Conv))
@@ -482,7 +512,9 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 		}
 		d.blocks = append(d.blocks, gb)
 	}
-	d.gFinal = mk(m.Norm)
+	if len(m.Norm) > 0 {
+		d.gFinal = mk(m.Norm)
+	}
 	d.out = qlin(m.Out)
 	d.allocScratch(mk)
 	q35 := &qwen35Decoder{
@@ -502,6 +534,30 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 	// Copy the mapped tensor descriptor so uploaded CPU layers can be collected.
 	d.mappedEmbed = m.TokEmb
 	return d, nil
+}
+
+// quantLinears returns a function that maps or uploads a projection. It does
+// nothing after the first error, which it stores in err.
+func (d *Decoder) quantLinears(ops backendOps, err *error) func(*nn.QuantLinear) linear {
+	return func(w *nn.QuantLinear) linear {
+		if *err != nil {
+			return quantLinear{}
+		}
+		var q qweight
+		var e error
+		if ops.mapQWeight != nil {
+			q, e = ops.mapQWeight(w)
+		}
+		if q == nil && (e == nil || e == backend.ErrQuantUnsupported) {
+			q, e = ops.uploadQWeight(w.Weight, uint32(w.QT), w.Out, w.In)
+		}
+		if e != nil {
+			*err = e
+			return quantLinear{}
+		}
+		d.qweights = append(d.qweights, q)
+		return quantLinear{w: q}
+	}
 }
 
 // resetQwen35State zeroes every recurrent layer's conv windows and state.
@@ -563,7 +619,35 @@ func (d *Decoder) recordQwen35FFN(r recorder, experts expertMixRecorder, b block
 			defer group.SetGroupedExpertPrefill(false)
 		}
 	}
+	if d.qwen35.qwen4 != nil { // the input is ready in d.xn
+		if b.moeRouter != nil {
+			return d.recordMoE(r, experts, b, d.xn.b, rows, nil)
+		}
+		return d.recordFFN(r, b, d.xn.b, rows)
+	}
 	return d.recordFFNSublayer(r, experts, b, rows)
+}
+
+// recordQwen35MixerNorm writes the mixer's input to d.xn. Qwen4 has already
+// put it there.
+func (d *Decoder) recordQwen35MixerNorm(r recorder, b block, rows int) error {
+	if b.gAttn == nil {
+		return nil
+	}
+	return d.recordAttnNorm(r, b, rows)
+}
+
+func (d *Decoder) recordQwen35DeltaGate(r recorder, gd gatedDeltaRecorder, s qwen35Scratch, n *deltaNetBlock, z buffer, rows, stride, offset int) error {
+	if d.qwen35.qwen4 == nil {
+		return gd.GatedDeltaOutputSiLU128(s.out, z, n.norm, s.out, rows, d.qwen35.valueHeads, stride, offset, d.eps)
+	}
+	sigmoid, ok := r.(interface {
+		GatedDeltaOutput128(input, gate, gain, out buffer, tokens, heads, gateStride, gateOffset int, eps float32) error
+	})
+	if !ok {
+		return missingRecorderFeature(d.ops.name, "a sigmoid delta gate")
+	}
+	return sigmoid.GatedDeltaOutput128(s.out, z, n.norm, s.out, rows, d.qwen35.valueHeads, stride, offset, d.eps)
 }
 
 func (d *Decoder) recordQwen35DeltaInputs(r recorder, s qwen35Scratch, b block, rows int) (buffer, int, int, int, error) {
@@ -572,7 +656,7 @@ func (d *Decoder) recordQwen35DeltaInputs(r recorder, s qwen35Scratch, b block, 
 	z, qkvStride, gateStride, gateOffset := s.z, convDim, q.valueHeads*128, 0
 	var e error
 	var fusedBetaAlpha bool
-	if rows == 1 && !d.lnBias && !d.postNorm && !d.parallelTwoNorm {
+	if rows == 1 && b.gAttn != nil && !d.lnBias && !d.postNorm && !d.parallelTwoNorm {
 		switch projection := n.betaAlpha.(type) {
 		case quantLinear:
 			if fused, ok := r.(rmsNormProjectionRecorder); ok {
@@ -588,7 +672,7 @@ func (d *Decoder) recordQwen35DeltaInputs(r recorder, s qwen35Scratch, b block, 
 		}
 	}
 	if !fusedBetaAlpha {
-		e = d.recordAttnNorm(r, b, rows)
+		e = d.recordQwen35MixerNorm(r, b, rows)
 	}
 	e = firstErr(e, recordBarrier(r), n.qkv.record(r, d.xn.b, s.qkv, rows))
 	if n.z != nil {
@@ -672,7 +756,7 @@ func recordQwen35History(r recorder, qkv, read, write buffer, rows, keep, width,
 func (d *Decoder) recordQwen35AttentionInputs(r recorder, s qwen35Scratch, b block, rows int) error {
 	hd := d.dk
 	e := firstErr(
-		d.recordAttnNorm(r, b, rows),
+		d.recordQwen35MixerNorm(r, b, rows),
 		recordBarrier(r),
 		b.wq.record(r, d.xn.b, s.qg, rows),
 		b.wk.record(r, d.xn.b, d.k.b, rows),
