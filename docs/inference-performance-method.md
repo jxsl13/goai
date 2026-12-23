@@ -954,6 +954,16 @@ Compare complete output and response time in both cases.
     arrivals and count how many successful admissions pass it.
     [Queued conversation prefill](perf-notes-serving-sweep.md#queued-conversation-prefill).
 
+51. Before porting a recurrent solver, sum the device time of exactly the
+    dispatches it replaces. Verify the expected number of layers in every
+    physical chunk and retain the whole command duration as denominator.
+    Screen aligned and partial tiles from identical nonzero state. Exercise
+    zero and near-unit decays through successive state handoffs. Then run
+    the trained model with fixed token IDs, alternate the order of the
+    kernels, synchronize each timing, and compare boundary and fixed-history
+    continuation logits. State the prompt length and physical chunk width.
+    [Matrix-form gated delta on M2 Pro](perf-notes-omlx.md#matrix-form-gated-delta-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
