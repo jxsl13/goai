@@ -165,6 +165,13 @@ type Config struct {
 	Vision *Vision
 	// Audio accepts a WAV recording in a chat message.
 	Audio *Audio
+	// PrefillToolTurn, when present, receives a request whose prompt starts
+	// the conversation's next one, once a reply has called a tool. An engine
+	// can evaluate it while the tool runs. The server calls it only when the
+	// next prompt will differ from the tokens just generated, which happens
+	// when the client leaves out the reasoning, and when no other request has
+	// arrived. See [gpu.BatchScheduler.Prefill].
+	PrefillToolTurn func(gpu.BatchRequest)
 	// Metrics, when present, reports scheduler state for /metrics.
 	Metrics func() gpu.BatchMetrics
 	// DisableMetrics returns HTTP 501 from /metrics instead of exposing counters.

@@ -328,6 +328,9 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				}
 				plan.print(cfg.log, filepath.Base(modelPath))
 				model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
+				if cfg.toolPrefill {
+					model.PrefillToolTurn = prefillToolTurn(engine.scheduler, cfg.log)
+				}
 				model.LoRA = cfg.lora
 				release = engine.close
 				if projector != "" {

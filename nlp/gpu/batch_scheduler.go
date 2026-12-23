@@ -215,8 +215,11 @@ type BatchScheduler struct {
 	closed       bool
 	waiting      []*scheduledBatchRequest
 	checkWaiting bool
+	background   *scheduledBatchRequest // the next [BatchScheduler.Prefill]
 
 	metrics BatchMetrics
+
+	backgroundRows int // prompt rows per background step, set by the run loop
 }
 
 type scheduledBatchRequest struct {
@@ -254,6 +257,7 @@ type scheduledBatchRequest struct {
 	bypasses                int
 	queuedAtWork            uint64 // evaluated prompt rows and output tokens at enqueue
 	waitedForAdmission      bool   // observed contention on a decoder without a slot count
+	background              bool   // evaluates its prompt while the scheduler is idle
 }
 
 var (
@@ -360,6 +364,10 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 // The caller owns sampler state and must use one sampler per concurrent request.
 // The token callback, if provided, runs on the scheduler goroutine.
 func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchStream, error) {
+	return s.submit(ctx, req, false)
+}
+
+func (s *BatchScheduler) submit(ctx context.Context, req BatchRequest, background bool) (*BatchStream, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -428,7 +436,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		close(t.tokens)
 		return t, nil
 	}
-	if len(s.waiting) >= s.cfg.MaxWaiting {
+	if !background && len(s.waiting) >= s.cfg.MaxWaiting {
 		return nil, ErrBatchQueueFull
 	}
 
@@ -449,7 +457,16 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		st.ngram = s.cfg.Ngram
 		st.lookupText = lookupText
 	}
-	s.enqueueLocked(st)
+	if s.background != nil {
+		// The new request can be the one this prompt was meant for.
+		s.background.finish(nil)
+		s.background = nil
+	}
+	if background {
+		st.background, s.background = true, st
+	} else {
+		s.enqueueLocked(st)
+	}
 	s.signal()
 	return t, nil
 }

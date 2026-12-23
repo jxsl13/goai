@@ -61,6 +61,8 @@ type generationRequest struct {
 	// non-streamed reply repeats before the generated text as llama-server
 	// does.
 	prefill *prefillText
+	// generated collects the reply's token IDs when it is not nil.
+	generated *[]int
 }
 
 type prefillText struct{ content, reasoning string }
