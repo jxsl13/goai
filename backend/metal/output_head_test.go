@@ -26,7 +26,9 @@ func TestGreedyLogitsKeepTheWinner(t *testing.T) {
 			matrix := tensor.New(tensor.F32, tensor.Shape{vocab, width})
 			weights := matrix.Storage().F32()
 			for i := range weights {
-				weights[i] = float32(rng.NormFloat64()) * 0.02
+				// Rows of a real head differ in size.
+				size := 0.01 * float32(1+i/width%3)
+				weights[i] = float32(rng.NormFloat64()) * size
 			}
 			const name = "output.weight"
 			raw := mappedTokenTable(t, name, matrix, gguf.Q6_K)
@@ -49,9 +51,9 @@ func TestGreedyLogitsKeepTheWinner(t *testing.T) {
 			for i, target := range targets {
 				x := inputs[i*width : (i+1)*width]
 				for j := range x {
-					x[j] = float32(rng.NormFloat64()) + 0.5
+					x[j] = float32(rng.NormFloat64()) + 1
 					if target >= 0 {
-						x[j] += 40 * weights[target*width+j]
+						x[j] += 60 * weights[target*width+j]
 					}
 				}
 			}
