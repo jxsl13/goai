@@ -22,7 +22,17 @@ func mergedExpertRowBytes(dim, hidden, experts, topK int) int64 {
 	return 4 * (3*int64(dim) + int64(experts) + int64(topK)*(int64(dim)+int64(hidden)+8))
 }
 
-// canMergeExperts reports whether seq can use prefillMergedExperts.
+// Metal multiplies the experts of a pass in groups from groupedExpertRows
+// rows and from groupedExpertLoad selections per expert on average. Some
+// models need fewer. The grouped products round differently.
+const (
+	groupedExpertRows = 32
+	groupedExpertLoad = 8
+)
+
+// canMergeExperts reports whether seq can use prefillMergedExperts. A chunk
+// must be large enough for grouped products of its own, or the merged pass
+// would not round like separate chunks.
 func (b *batchedMetalDecoder) canMergeExperts(sequence gpudecode.BatchSequence, chunk int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -30,7 +40,8 @@ func (b *batchedMetalDecoder) canMergeExperts(sequence gpudecode.BatchSequence, 
 	seq, ok := sequence.(*metalBatchSequence)
 	if !ok || seq.mtp != nil || b.paged == nil || b.mtp != nil || b.lora != nil || len(b.control) != 0 ||
 		d == nil || d.qwen35 == nil || d.hostExperts != nil || chunk > d.qwen35.prefillRows ||
-		d.qwen35.groupedExpertPrefill && chunk > 64 && chunk < 128 {
+		d.qwen35.groupedExpertPrefill && chunk > 64 && chunk < 128 ||
+		chunk < groupedExpertRows || chunk*d.topK < groupedExpertLoad*d.nExperts {
 		return false
 	}
 	for i := range d.blocks {

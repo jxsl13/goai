@@ -34,6 +34,8 @@ type BatchSchedulerConfig struct {
 	// PrefillBatch rows in one pass, up to this many rows, so that each
 	// expert's weights are read once for all of them. It applies to Qwen3.5
 	// MoE models on Metal with paged KV and does not change their output.
+	// PrefillBatch must select each expert eight times on average, which
+	// takes 256 rows with 8 of 256 experts per token.
 	// Such a pass can exceed TokenBudget, and a request that arrives
 	// meanwhile waits for its end, so the scheduler returns to single chunks
 	// for a minute after requests ran side by side. Zero disables it.
