@@ -909,6 +909,19 @@ Compare complete output and response time in both cases.
     legal token without materializing its mask.
     [Repeated JSON Schema requests](perf-notes-serving.md#repeated-json-schema-requests).
 
+47. Isolate the two costs of a repeated image. First compare cached
+    projection rows with an independent fresh projection, bit for bit.
+    Then keep projection caching enabled in both servers and change only
+    the question after the image. Change a token before the same image as
+    a negative control. Reverse server order, record first streamed text,
+    and compare all vocabulary logits through several subsequent decode
+    steps. Include empty suffixes, changed grids, failed requests and a
+    return to a previous image. Check finiteness before comparing hashes.
+    A bad fresh projection can make every subsequent cache hit repeat the
+    same wrong answer. Account for the hybrid model's recurrent
+    checkpoint in the startup plan.
+    [Repeated images](perf-notes-vision-attention.md#repeated-images).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

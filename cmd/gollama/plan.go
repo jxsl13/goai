@@ -186,6 +186,9 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		if images := user.planning.vision.images; images != 0 {
 			reason += fmt.Sprintf(", including %d MiB for projected images", images>>20)
 		}
+		if n := user.planning.vision.checkpoint; n != 0 {
+			reason += fmt.Sprintf(" and %.2f MiB for one recurrent image checkpoint", float64(n)/(1<<20))
+		}
 		plan.Reasons = append(plan.Reasons, reason)
 		budget = request.Budget
 	}

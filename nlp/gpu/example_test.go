@@ -5,6 +5,7 @@ package gpu_test
 import (
 	"bytes"
 	"fmt"
+	"image"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
@@ -29,6 +30,34 @@ func ExampleQwen35MetalOption() {
 	}
 	fmt.Println("generated", len(tokens)-len(prompt), "tokens")
 	// Output: generated 2 tokens
+}
+
+func ExampleImageSession() {
+	if !metal.Available() {
+		fmt.Println("two replies of 2 tokens")
+		return
+	}
+	raw := exampleQwen35GGUF()
+	raw.Metadata["qwen35.rope.dimension_sections"] = []any{uint32(11), uint32(11), uint32(10), uint32(0)}
+	d, err := gpu.NewQuantQwen35MetalFromGGUF(raw, 32)
+	if err != nil {
+		panic(err)
+	}
+	defer d.Release()
+	session := gpu.NewImageSession(d)
+	// A projector supplies these immutable rows and the tile grid.
+	rows := tensor.New(tensor.F32, tensor.Shape{4, testutil.Qwen35Fixture.Dim})
+	for _, question := range [][]int{{4, 5}, {8, 9, 10}} {
+		reply, err := session.Generate([]int{1, 2}, question, rows, image.Pt(2, 2), 2, nil)
+		if err != nil {
+			panic(err)
+		}
+		if len(reply) != 2 {
+			panic("short reply")
+		}
+	}
+	fmt.Println("two replies of 2 tokens")
+	// Output: two replies of 2 tokens
 }
 
 func ExampleQwen35Checkpoint() {

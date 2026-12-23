@@ -80,5 +80,66 @@ The GPU was idle before the run. Both replies were equal in every pair.
 | 448×448 | 1,007 ms (994–1,031) | 764 ms (758–784) |
 | 896×896 | 3,972 ms (3,946–4,086) | 2,848 ms (2,833–2,922) |
 
-A repeat still decodes the PNG and evaluates the whole prompt, image rows
-included. That is the remaining time.
+These measurements cover projection reuse alone. A follow-up also reuses
+the preceding text and image in the media decoder.
+
+## Reusing the decoder after an image
+
+After an image miss, Gemma 3 leaves the prefix and all bidirectional image
+rows in its contiguous KV cache. Qwen3.5 retains the recurrent matrices
+and active convolution history at that boundary. The startup plan charged
+19.27 MiB for Qwen3.5-2B and 50.25 MiB for Qwen3.5-9B. Both reuse the
+existing attention KV. A changed prefix, grid or projected tensor takes
+the full path. An empty suffix needs the logits at the end of the image
+and also takes the full path.
+
+The projection-only experiment used five 448×448 patterned images on
+each of three trained F16 projectors. Every hit skipped the projector
+and matched a second fresh Metal forward bit for bit, across 9,297,920
+float32 values. The test checked the tensor shape, grid and finiteness.
+
+During the initial HTTP comparison, one fresh 896×896 Qwen3.5-9B image
+and both follow-ups produced punctuation. A diagnostic replay found
+524,288 nonfinite values in the fresh projection and 248,320 nonfinite
+values in the first logit row. This happened before decoder reuse.
+The Qwen projector now checks its output and retries once on the same
+prepared pixels. A second invalid projection returns an error. The
+specific Metal operation responsible remains unidentified.
+
+
+The in-memory projection cache follows the feature-reuse idea in
+[oMLX's vision feature cache](https://github.com/jundot/omlx/blob/afdf706e904599741c600d87d135a55014186df9/omlx/cache/vision_feature_cache.py).
+Decoder reuse additionally requires an identical text prefix and valid
+model-specific state at the image boundary.
+
+On the 19-core M2 Pro with 32 GiB and Go 1.27.5, one live server per
+model processed eight pairs per image size. A measurement-only switch
+discarded the decoder boundary for the control request. Both arms kept
+the projection cache warm, used the same image and suffix, ran the same
+switch check and alternated which arm went first. Each pair began with a
+new image and a different question. Times below are medians to first
+nonempty streamed text, including HTTP and PNG decoding. The context was
+1,536 tokens, one slot, greedy sampling, eight output tokens maximum,
+with calibration off. Both arms gave identical text in all 32 pairs.
+The traced 896×896 hit skipped eight text tokens and 784 image rows,
+then evaluated the 17-token suffix.
+
+| Model | Image | GoAI forced prefix miss | GoAI prefix hit | Speedup | llama.cpp repeat |
+|---|---:|---:|---:|---:|---:|
+| Gemma 3 4B | 448×448 | 1,076 ms | 275 ms | 3.91× | 3,061 ms |
+| Qwen3.5-2B | 448×448 | 323 ms | 40 ms | 8.15× | 366 ms |
+| Qwen3.5-9B | 448×448 | 1,824 ms | 315 ms | 5.79× | 1,337 ms |
+| Qwen3.5-9B | 896×896 | 5,141 ms | 340 ms | 15.11× | 4,591 ms |
+
+llama-server b13435 used the same weights, projectors, images, request
+contents, context and slot count. Its column is a separate four-repeat
+run. It matched 47 of 48 complete GoAI responses, including all 16
+repeated-image follow-ups. The one difference was wording on a new
+448×448 Qwen3.5-9B image. Between-process timings varied, so the speedup
+column uses only the alternating requests within each GoAI process.
+
+The production server matched the projection-only baseline on 96 of 96
+HTTP responses across two passes. Direct trained-checkpoint tests matched
+105 finite full-vocabulary rows bit for bit through continuation, changes
+to prefix, image and grid, an empty suffix and a failed sampler followed
+by a retry. The tests included the original 896×896 input.
