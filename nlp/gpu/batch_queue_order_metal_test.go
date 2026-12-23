@@ -89,3 +89,46 @@ func TestQueuedConversationsReducePrefill(t *testing.T) {
 		})
 	}
 }
+
+func TestQueueBypassesHeadThatCannotFitPagedKV(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	raw := batchPrefixFixture(t, "llama", 128)
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	s, err := newBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit := func(id, n int) *scheduledBatchRequest {
+		ids := make([]int, n)
+		for i := range ids {
+			ids[i] = id
+		}
+		_, err := s.Submit(t.Context(), BatchRequest{Prompt: ids, MaxNew: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.waiting[len(s.waiting)-1]
+	}
+	var step batchIteration
+	first := submit(1, 80)
+	running := s.admit(&step, nil)
+	large, small := submit(2, 96), submit(3, 16)
+	running = s.admit(&step, running)
+	if len(running) != 2 || running[0] != first || running[1] != small || len(s.waiting) != 1 || s.waiting[0] != large {
+		t.Fatal("failed to fill the spare slot with the fitting prompt")
+	}
+	for _, r := range running {
+		r.finish(nil)
+	}
+	running = s.admit(&step, nil)
+	if len(running) != 1 || running[0] != large {
+		t.Fatal("large prompt did not take the drained pool")
+	}
+	large.finish(nil)
+}
