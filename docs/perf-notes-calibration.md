@@ -7817,3 +7817,82 @@ host availability. Five requests coincided with system-wide pageouts
 and two with swapouts. Both speed comparisons cleared 98%. These
 runs do not establish stable cached plans or the separate concurrent
 maximum-context requirement.
+
+## Metal requests after idle
+
+GoAI served the local Qwen3.8-27B Q4_K_M checkpoint (19,403,678,976
+bytes, 18.06 GiB) on a 19-core M2 Pro with 32 GiB on AC power. One
+slot received prompt token 9707 and generated one greedy token on each
+localhost request. The context was 256 tokens. Prompt caching, speculation
+and calibration were off. Five initial requests warmed the loaded model.
+
+A diagnostic timestamped the ordinary Metal recorder immediately before
+commit using `CLOCK_UPTIME_RAW`. After completion it read GPU start and
+end times on the same host clock. Every request had one evaluated prompt
+token, zero cached tokens and the same output ID (13) and log probability.
+Each measured pause was bracketed by a request immediately before it and
+a second request immediately after the timed response. The two sweeps
+ran in opposite order. The table gives commit-to-first-GPU-start delay
+in milliseconds. The last column counts device-utilization samples at
+or above 5% during the two pauses. [Metal timestamp semantics](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpustarttime)
+
+| Idle seconds | Ascending sweep | Descending sweep | Immediate repeats | Busy samples, ascending / descending |
+|---:|---:|---:|---:|---:|
+| 1 | 79.05 | 0.61 | 1.13 / 0.53 | 0 of 1 / 1 of 1 |
+| 3 | 219.53 | 276.64 | 3.47 / 0.52 | 2 of 2 / 0 of 2 |
+| 10 | 214.74 | 324.62 | 0.78 / 1.08 | 0 of 5 / 0 of 5 |
+| 60 | 310.41 | 278.47 | 0.54 / 0.54 | 3 of 30 / 0 of 30 |
+| 300 | 6,832.35 | 1,539.54 | 0.46 / 0.57 | 61 of 148 / 37 of 148 |
+
+On the quieter 10-second run the GPU executed for 109.1 ms and the
+request took 329.2 ms. The quiet 60-second run took 393.0 ms end to end.
+Both five-minute intervals overlapped other GPU work. Their delays
+describe an idle server on a shared machine and do not establish the
+five-minute delay of an idle device.
+
+A second server alternated no heartbeat with a one-thread compute kernel
+on the same production command queue, using a single four-byte buffer.
+Both 500 ms and 1,000 ms intervals completed real Metal commands. After
+ten seconds the four heartbeat trials still waited 285.9–329.2 ms for
+model execution. Immediate repeats waited 0.5–0.8 ms. An untreated
+three-second trial overlapped severe system contention and waited over
+100 seconds. We excluded it from treatment comparisons. The small kernel
+alone did not solve the observed stall on this machine.
+[ds4 queue keep-alive source](https://github.com/antirez/ds4/blob/dd23541a2df726dae82fbba1cbb4fb233a6e5f02/ds4_metal.m#L11751-L11757)
+
+Explicit residency gave a second control. The same 27B server attached
+401 weight buffers (18,673,434,624 bytes) to a Metal residency set and
+requested residency before the pause. The comparison used off/on and
+on/off orders in one process. Three-second starts took 164–226 ms with
+residency off and 210–211 ms with it on. At ten seconds, the corresponding
+ranges were 231–263 ms and 205–217 ms. Every immediate repeat started
+within 1.1 ms. The set covered the mapped and uploaded weight buffers
+registered by this probe. Metal's timestamps measure the stall but do
+not identify which allocations or driver operations caused it.
+
+### Reading from the model during idle
+
+On Qwen3.5-0.8B MTP Q4_K_M, the same untreated 10-second test waited
+10.5–10.6 ms before GPU execution. A diagnostic kernel then declared
+151 weight buffers to Metal, read one byte from each through a GPU
+address table and wrote the bytes to a scratch buffer. Those allocations
+totalled 523,223,040 bytes. The kernel ran on the model queue every
+500 ms during the selected intervals. It did not issue a model forward.
+All 52 small-model control and treatment requests returned token 13 with
+the same log probability.
+
+| Pause | Median start delay, off / on | Median HTTP time, off / on |
+|---:|---:|---:|
+| 3 s | 11.00 / 0.90 ms | 25.71 / 14.61 ms |
+| 10 s | 12.47 / 0.91 ms | 26.58 / 14.15 ms |
+
+Each cell uses two observations in reversed arm order. In the complete
+GPU-energy sampling windows inside the 10-second pauses, the Energy
+Model counter reported 0.97 and 1.27 mW with the probe disabled and
+1.72 and 1.55 mW with it enabled. Each observation covered six seconds.
+These short GPU-only samples do not establish battery-life impact.
+
+The weight-reading result applies to the 0.8B checkpoint. Its effect on
+the 18 GiB checkpoint, a clean five-minute device-idle observation, and
+a bounded server policy that releases resources on battery or memory
+pressure remain open in [#2431](https://github.com/jxsl13/goai/issues/2431).
