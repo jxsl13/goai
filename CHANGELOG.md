@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Decoding with Q8_0 weights on an M2 Pro is faster for matrices with fewer than 2,048 inputs or few outputs. Qwen3 0.6B in Q8_0 decodes 1.12 times as fast, and Qwen3.6-35B-A3B in Q4_K_M, which keeps some Q8_0 matrices, 1.01 times (#2449). `internal/kernelsearch` compares kernel forms for development. See `docs/perf-notes-kernel-search.md`.
 - Structured output and grammar constraints preserve SentencePiece word boundaries inside generated text. TinyLlama Chat now emits the required weather argument keys under both greedy and seeded sampling (#2436).
 
 - Qwen2 and Qwen3 decode with the concurrent Metal encoder that Llama models use, and a lone Qwen3.5 MoE stream uses it with several reserved slots too. On an M2 Pro, one stream decodes 1.02 to 1.04 times as fast on Qwen3-4B and 8B, 1.01 to 1.02 on Qwen2.5-Coder-7B and 1.02 to 1.05 on Qwen3.6-35B-A3B, with the same output (#2429).
