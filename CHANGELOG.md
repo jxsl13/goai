@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama answers sooner after a pause. macOS drops the GPU mappings of an idle model, so the next request waited for them. For five minutes after the last request, the GPU now reads one byte of every weight twice a second. On an M2 Pro a one-token request after 10 s takes 119 instead of 354 ms with Qwen3.8-27B, and 33 instead of 285 ms with Qwen3.6-35B-A3B. `--keep-warm N` sets the time and 0 disables it. It stops on battery power, in low power mode, under memory pressure and on a hot machine. The library offers it as `gpu.BatchSchedulerConfig.KeepWarm` (#2431).
+
 - Structured output and grammar constraints preserve SentencePiece word boundaries inside generated text. TinyLlama Chat now emits the required weather argument keys under both greedy and seeded sampling (#2436).
 
 - Qwen2 and Qwen3 decode with the concurrent Metal encoder that Llama models use, and a lone Qwen3.5 MoE stream uses it with several reserved slots too. On an M2 Pro, one stream decodes 1.02 to 1.04 times as fast on Qwen3-4B and 8B, 1.01 to 1.02 on Qwen2.5-Coder-7B and 1.02 to 1.05 on Qwen3.6-35B-A3B, with the same output (#2429).

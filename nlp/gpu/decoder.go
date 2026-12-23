@@ -267,6 +267,7 @@ type backendOps struct {
 	kvSlabTokens        int
 	newRecorder         func() (recorder, error)
 	withDecodeResources func(func() error) error
+	touchResources      func([]gpudecode.Buffer, []gpudecode.Weight) error
 	// newDecodeRecorder optionally specializes only the single-token Step graph. Prefill and every
 	// other recorder consumer retain newRecorder; nil falls back to newRecorder.
 	newDecodeRecorder    func() (recorder, error)

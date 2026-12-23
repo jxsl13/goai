@@ -31,6 +31,7 @@ type settings struct {
 	cacheDiskMaxMiB    int
 	cacheRAMMiB        int
 	cacheIdleSlots     bool
+	keepWarmSeconds    int
 	cacheDiskMinTokens int
 	checkpointMinStep  int
 	ctxCheckpoints     int
@@ -231,6 +232,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
 	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
 	fs.IntVar(&cfg.cacheRAMMiB, "cache-ram", 8192, "idle Metal prompt cache in MiB, 0 retains only slot KV, -1 sets no additional limit")
+	fs.IntVar(&cfg.keepWarmSeconds, "keep-warm", 300, "seconds after the last request during which the idle GPU keeps the model mapped, so the next request starts at once; 0 disables, and it stops on battery power, in low power mode and under memory pressure")
 	fs.BoolVar(&cfg.cacheIdleSlots, "cache-idle-slots", true, "apply the unified prompt cache budget to unselected slots on admission")
 	fs.BoolFunc("no-cache-idle-slots", "keep idle slots available until the KV pool needs their pages", func(value string) error {
 		disabled, err := strconv.ParseBool(value)

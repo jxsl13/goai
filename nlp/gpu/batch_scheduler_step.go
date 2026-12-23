@@ -196,6 +196,7 @@ func (s *BatchScheduler) run() {
 	lookAhead := step.checkpointSlots >= 2 && (step.checkpointLimit == 0 || step.checkpointLimit >= 2) &&
 		concurrentPrefix.canForkPromptTail()
 	step.mixed, _ = s.dec.(mixedBatchDecoder)
+	lastStep := time.Now()
 	for {
 		select {
 		case <-s.stop:
@@ -232,10 +233,8 @@ func (s *BatchScheduler) run() {
 		budget := s.cfg.TokenBudget
 		step.build(running, budget, s.cfg.PrefillBatch, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
 		if len(step.ready)+len(step.prefill) == 0 {
-			select {
-			case <-s.stop:
+			if !s.waitForWork(lastStep) {
 				return
-			case <-s.wake:
 			}
 			continue
 		}
@@ -246,6 +245,7 @@ func (s *BatchScheduler) run() {
 		err := withBatchResources(s.dec, func() error {
 			return step.execute(s.dec, prefiller, len(running) == 1, mode)
 		})
+		lastStep = time.Now()
 		if err != nil {
 			if errors.Is(err, errMetalKVPoolExhausted) && len(running) > 1 {
 				running = s.yieldKVSlot(running)

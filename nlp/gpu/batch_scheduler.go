@@ -83,6 +83,13 @@ type BatchSchedulerConfig struct {
 	// no decoder slot is available. The next admission recomputes its cached
 	// prefix. A nil policy preserves the running sequences.
 	Preempt func(BatchMetrics) bool
+	// KeepWarm lets a Metal decoder keep its weights mapped between requests,
+	// because macOS drops the mappings of an idle model and the next request
+	// then starts late. The scheduler calls it about twice a second with the
+	// time since the last step. While it returns true, the GPU reads one byte of
+	// every weight. After false the scheduler waits for the next request.
+	// It runs on the scheduler goroutine and must not block.
+	KeepWarm func(idle time.Duration) bool
 }
 
 // AdmissionState is the scheduler's snapshot for an admission decision.
