@@ -627,6 +627,9 @@ func (d *Decoder) recordSeparateProjections(r recorder, b block, rows int) error
 		b.wk.record(r, d.xn.b, d.k.b, rows),
 		b.wv.record(r, d.xn.b, d.v_.b, rows),
 	)
+	if b.qBias != nil || b.kBias != nil || b.vBias != nil {
+		e = firstErr(e, recordBarrier(r))
+	}
 	if b.qBias != nil {
 		e = firstErr(e, r.AddBias(d.q.b, b.qBias, d.q.b, rows, d.qDim))
 	}

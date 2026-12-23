@@ -339,3 +339,36 @@ export GOAI_BENCH_SCHEMA_GGUF=/path/to/Qwen3.5-0.8B-MTP-Q4_K_M.gguf
 go test ./nlp/serve -run '^$' -bench '^BenchmarkRepeatedSchemaMasks$' -benchtime=8x -count=3
 go test -race ./nlp ./nlp/serve -run 'TestGrammarSamplersShareMasks|TestSchemaGuideCache|TestConcurrentSchemaRequestsReuseMasks'
 ```
+
+## Concurrent decode encoder for Qwen2 and Qwen3, December 23, 2026
+
+Dense Llama models already decode with one concurrent Metal encoder and
+explicit barriers. Qwen2 (projection bias) and Qwen3 (query and key head
+norms) now do as well. Qwen3.5 MoE models used it only when the server had
+one slot. A lone stream now uses it with more reserved slots too (#2429).
+
+Each row compares gollama `main` at `a7d0b138b` with the change for one greedy
+stream: four chat prompts of up to 200 output tokens, three interleaved
+launches each, speculation off. The range covers the median ratios of the four
+prompts. M2 Pro, 19-core GPU, 32 GiB.
+
+| Model (Q4_K_M) | Before, tok/s | After, tok/s | Ratio |
+| --- | ---: | ---: | ---: |
+| Qwen3-4B | 53.2 to 53.8 | 54.7 to 55.7 | 1.03 to 1.04 |
+| Qwen3-8B | 33.5 to 33.7 | 34.2 to 34.4 | 1.02 |
+| Qwen2.5-Coder-7B | 35.0 to 35.3 | 35.6 to 35.8 | 1.01 to 1.02 |
+| Qwen3.6-35B-A3B, four slots | 49.1 to 49.4 | 50.1 to 51.9 | 1.02 to 1.05 |
+
+All texts matched. With four streams, Qwen3-4B stayed level (0.99 to 1.05 in
+two launches). The time to first text stayed within 0.3% for prompts of 2,000
+to 24,000 characters on Qwen3-4B and Qwen2.5-Coder-7B.
+
+Two further changes did not pay off and are not included:
+
+- DeepSeek-V2-Lite with barriers between its latent attention passes, and with
+  the shared expert's projections beside the router, went from 70.4 to
+  70.9 tok/s (1.01).
+- The same shared-expert order on Qwen3.6-35B-A3B with one slot, where the
+  concurrent encoder was already in use, gave 50.3 to 50.4 tok/s.
+
+gpt-oss, Gemma and Mixtral keep the serial recorder and were not measured.
