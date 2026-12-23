@@ -509,26 +509,21 @@ kernel void rope_interleaved_qk(device float *q [[buffer(0)]], device float *k [
 }
 
 // A lane keeps independent softmax state for two query heads while loading one cache slice.
-template<ushort Dim>
+template<ushort Dim, bool Paged = false>
 inline void compact_half_pair(device const float *q, device const half *k, device const half *v,
     device float *out, constant KVAttention &p, threadgroup float *scratch,
-    uint2 group, ushort lane, ushort chunk) {
+    uint firstHead, uint qOffset, uint oOffset, uint firstKey, uint keysForChunks, uint keyLimit,
+    ushort lane, ushort chunk, device const KVSlab *slabs = nullptr, device const uint *table = nullptr) {
     constexpr ushort lanesPerKey = Dim / 16;
-    uint firstHead = group.x * 2;
-    uint queryRow = (group.y * p.heads + firstHead) * Dim;
     uint kvHead = firstHead / (p.heads / p.kvHeads);
     uint feature = (lane % lanesPerKey) * 16;
-    uint keyLimit = compact_key_limit(p, group.y);
-    uint span = p.window == 0 ? p.keys : p.window;
-    uint first = compact_window_start(p, group.y, span);
-    uint per = (keyLimit - first + p.chunks - 1) / p.chunks;
-    if (p.causal) per = (span + p.chunks - 1) / p.chunks;
-    uint start = first + chunk * per;
+    uint per = (keysForChunks + p.chunks - 1) / p.chunks;
+    uint start = firstKey + chunk * per;
     uint end = min(start + per, keyLimit);
     float4 query[2][4];
     #pragma clang loop unroll(full)
     for (ushort head = 0; head < 2; head++) {
-        device const float *src = q + queryRow + head * Dim + feature;
+        device const float *src = q + qOffset + head * Dim + feature;
         #pragma clang loop unroll(full)
         for (ushort i = 0; i < 4; i++) {
             query[head][i] = float4(src[4*i], src[4*i+1], src[4*i+2], src[4*i+3]);
@@ -537,9 +532,19 @@ inline void compact_half_pair(device const float *q, device const half *k, devic
     float peak[2] = {-INFINITY, -INFINITY}, mass[2] = {};
     float4 sums[2][4] = {};
     for (uint key = start + lane / lanesPerKey; key < end; key += 32 / lanesPerKey) {
-        uint at = (key * p.kvHeads + kvHead) * Dim + feature;
-        device const half4 *keys = (device const half4 *)(k + at);
-        device const half4 *vals = (device const half4 *)(v + at);
+        uint row = key;
+        device const half *keySlab = k;
+        device const half *valueSlab = v;
+        if (Paged) {
+            uint page = table[key >> 5];
+            const device KVSlab &slab = slabs[page >> 16];
+            keySlab = slab.keys;
+            valueSlab = slab.values;
+            row = slab_token(page, key);
+        }
+        uint at = (row * p.kvHeads + kvHead) * Dim + feature;
+        device const half4 *keys = (device const half4 *)(keySlab + at);
+        device const half4 *vals = (device const half4 *)(valueSlab + at);
         float4 k0 = float4(keys[0]), k1 = float4(keys[1]);
         float4 k2 = float4(keys[2]), k3 = float4(keys[3]);
         float4 values[4] = {float4(vals[0]), float4(vals[1]), float4(vals[2]), float4(vals[3])};
@@ -565,10 +570,9 @@ inline void compact_half_pair(device const float *q, device const half *k, devic
         publish_compact_partial<Dim, lanesPerKey>(partials[chunk*2+head], peak[head], mass[head], sums[head], lane);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (chunk == 0) {
-        merge_compact_attention<Dim, 2>(out, p, partials, queryRow, lane);
-        merge_compact_attention<Dim, 2>(out, p, partials+1, queryRow + Dim, lane);
-    }
+    // Two SIMD groups merge one head each. A single group merges both.
+    for (uint head = chunk; head < 2; head += p.chunks)
+        merge_compact_attention<Dim, 2>(out, p, partials + head, oOffset + head * Dim, lane);
 }
 
 kernel void mha_compact_half_pair(device const float *q [[buffer(0)]],
@@ -576,6 +580,35 @@ kernel void mha_compact_half_pair(device const float *q [[buffer(0)]],
     device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
     threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
     ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
-    if (cacheHead == 128) compact_half_pair<128>(q, k, v, out, p, scratch, group, lane, chunk);
-    else compact_half_pair<256>(q, k, v, out, p, scratch, group, lane, chunk);
+    uint head = group.x * 2;
+    uint offset = (group.y * p.heads + head) * cacheHead;
+    uint end = compact_key_limit(p, group.y);
+    uint span = p.window == 0 ? p.keys : p.window;
+    uint start = compact_window_start(p, group.y, span);
+    uint covered = p.causal ? span : end - start;
+    if (cacheHead == 128)
+        compact_half_pair<128>(q, k, v, out, p, scratch, head, offset, offset, start, covered, end, lane, chunk);
+    else
+        compact_half_pair<256>(q, k, v, out, p, scratch, head, offset, offset, start, covered, end, lane, chunk);
+}
+
+kernel void mha_paged_half_pair(device const float *q [[buffer(0)]],
+    device const KVSlab *slabs [[buffer(1)]], device const uint *tables [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    constant uint2 *sequences [[buffer(5)]], constant uint4 &strides [[buffer(6)]],
+    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    uint2 state = sequences[group.y];
+    uint head = group.x * 2;
+    uint qOffset = group.y*strides.x + head*cacheHead;
+    uint oOffset = (group.y*p.heads + head)*cacheHead;
+    uint end = state.y + 1;
+    uint start = strides.z == 0 ? 0 : end - min(end, strides.z);
+    device const uint *table = tables + state.x*strides.y;
+    if (cacheHead == 128)
+        compact_half_pair<128, true>(q, nullptr, nullptr, out, p, scratch, head, qOffset, oOffset,
+            start, end - start, end, lane, chunk, slabs, table);
+    else
+        compact_half_pair<256, true>(q, nullptr, nullptr, out, p, scratch, head, qOffset, oOffset,
+            start, end - start, end, lane, chunk, slabs, table);
 }

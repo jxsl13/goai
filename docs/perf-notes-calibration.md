@@ -5118,6 +5118,9 @@ with 97.35 ms median per-stream ITL and matched all parent texts.
 
 ### Long paged decode on M2 Pro (#1928)
 
+Query head pairs replaced this table on December 23, 2026. See
+[the notes on paged head pairs](perf-notes-paged-head-pairs.md).
+
 Compared with `5e6ed21dc`, compact paged F16 attention on M2 Pro now
 chooses the number of SIMD groups per query head by batch width when
 at least 1,280 keys are visible. This applies to 16 query heads, four

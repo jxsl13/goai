@@ -3,6 +3,7 @@
 package metal
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -337,8 +338,19 @@ func TestPagedAttentionLongDecode(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !(Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires M2 Pro paged KV")
 	}
-	const dim, heads, kvHeads = 256, 16, 4
-	const width, kvWidth = heads * dim, kvHeads * dim
+	for _, c := range []struct{ dim, heads, kvHeads, window int }{
+		{256, 16, 4, 0}, {256, 16, 2, 0}, {256, 8, 2, 0}, {256, 12, 4, 0}, {256, 16, 4, 1500},
+		{128, 32, 8, 0}, {128, 12, 2, 0}, {128, 16, 16, 0}, {128, 32, 8, 1500},
+	} {
+		t.Run(fmt.Sprintf("%dx%d_kv%d_window%d", c.heads, c.dim, c.kvHeads, c.window), func(t *testing.T) {
+			checkPagedLongDecode(t, c.dim, c.heads, c.kvHeads, c.window)
+		})
+	}
+}
+
+func checkPagedLongDecode(t *testing.T, dim, heads, kvHeads, window int) {
+	t.Helper()
+	width, kvWidth := heads*dim, kvHeads*dim
 	const rows, stride = 16, 98
 	half := func() *DeviceBuffer {
 		t.Helper()
@@ -358,7 +370,9 @@ func TestPagedAttentionLongDecode(t *testing.T) {
 		table[i*stride+pages] = math.Float32frombits(uint32(i + 1))
 		states[2*i], states[2*i+1] = uint32(i), uint32(pages*32)
 		for h := range heads {
-			q[i*width+h*dim] = float32(h + i - 13)
+			// One channel in each half checks that lanes add up their scores.
+			q[i*width+h*dim] = float32(h%16 + i - 13)
+			q[i*width+h*dim+dim-3] = float32(h%5 - 2)
 		}
 	}
 	k, v := make([]float32, (32+rows)*kvWidth), make([]float32, (32+rows)*kvWidth)
@@ -366,6 +380,7 @@ func TestPagedAttentionLongDecode(t *testing.T) {
 		for h := range kvHeads {
 			off := i*kvWidth + h*dim
 			k[off] = float32((13*i+h)%31-15) / 8
+			k[off+dim-3] = float32((5*i+h)%17-8) / 8
 			for c := range dim {
 				v[off+c] = float32(((7*i+3*h)%29-14)*(c%4+1)) / 64
 			}
@@ -398,7 +413,7 @@ func TestPagedAttentionLongDecode(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = (decodeRecorder{step}).RecordPagedAttentionF16KV(qb, kb, vb, inv, out, tbl, slabs, states[:2*count],
-			count, heads, kvHeads, dim, dim, width, kvWidth, 0, 0, stride, 0, 1, .0625, 1, false, false)
+			count, heads, kvHeads, dim, dim, width, kvWidth, 0, 0, stride, window, 1, .0625, 1, false, false)
 		if err == nil {
 			err = step.Finish()
 		}
@@ -413,13 +428,20 @@ func TestPagedAttentionLongDecode(t *testing.T) {
 			for h := range heads {
 				kv := h / (heads / kvHeads)
 				var sum, mass float64
-				for j := range 33 {
-					token, repeats := j, int(states[2*i+1])/32
-					if j == 32 {
-						token, repeats = 32+i, 1
+				position := int(states[2*i+1])
+				first := 0
+				if window > 0 {
+					first = max(0, position+1-window)
+				}
+				for key := first; key <= position; key++ {
+					token := key % 32
+					if key == position {
+						token = 32 + i
 					}
 					off := token*kvWidth + kv*dim
-					weight := float64(repeats) * math.Exp(float64(q[i*width+h*dim]*k[off])/16)
+					at := i*width + h*dim
+					score := float64(q[at]*k[off]) + float64(q[at+dim-3]*k[off+dim-3])
+					weight := math.Exp(score / 16)
 					mass += weight
 					sum += weight * float64(v[off])
 				}
