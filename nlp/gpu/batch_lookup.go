@@ -189,7 +189,11 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 	start := time.Now()
 
 	guesses := r.lookupDraft(limit, adaptive)
-	if len(guesses) == 0 {
+	b.plainSteps++
+	if len(guesses) != 0 || len(gate.shadow) != 0 {
+		b.plainSteps = 0 // a draft is near, so no further step runs ahead
+	}
+	if len(guesses) == 0 || b.pendingAhead() {
 		next, err := b.decodeOrdinary(dec, 1)
 		if err != nil {
 			return err

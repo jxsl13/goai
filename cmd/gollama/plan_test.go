@@ -700,3 +700,84 @@ func TestMakePlanMergesExperts(t *testing.T) {
 		}
 	}
 }
+
+func TestMakePlanScreensOutputHead(t *testing.T) {
+	model := plannerFixture(t)
+	if model.HeadScreen != 0 {
+		t.Fatalf("a Q8_0 head asks for %d bytes", model.HeadScreen)
+	}
+	model.TrainedContext = 8192
+	model.HeadScreen = 128 << 20
+	base := settings{parallel: 1, slotContext: 8192, speculative: gpu.SpeculativeOff, headScreen: true}
+	off, contiguous, mtp := base, base, base
+	off.headScreen = false
+	contiguous.userSet = map[string]bool{"kv-unified": true}
+	mtp.speculative = gpu.SpeculativeMTP
+	model.Draft = &gpu.DraftMemory{KVPerToken: model.KVPerToken}
+	for name, tc := range map[string]struct {
+		cfg  settings
+		want bool
+	}{"default": {base, true}, "off": {off, false}, "contiguous": {contiguous, false}, "mtp": {mtp, true}} {
+		plan, err := MakePlan(planningHost(32), model, nil, tc.cfg)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if plan.HeadScreen != tc.want {
+			t.Errorf("%s: screens the head: %v, want %v", name, plan.HeadScreen, tc.want)
+		}
+	}
+	// The ordinary plan has priority on a full machine.
+	budget, err := model.MinimumMetalBudget(planMemoryRequest(model, base, 0, 1, 512, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spare := range []int64{0, model.HeadScreen - 1, model.HeadScreen} {
+		host := planningHost(32)
+		host.HostAvailable = budget + spare + gib
+		with, err := MakePlan(host, model, nil, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		without, err := MakePlan(host, model, nil, off)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if with.HeadScreen != (spare == model.HeadScreen) || with.MaxContext != without.MaxContext ||
+			with.PrefillChunk != without.PrefillChunk || with.Capacity != without.Capacity {
+			t.Errorf("%d spare bytes: %+v, without %+v", spare, with, without)
+		}
+	}
+	// The prompt cache may shrink by an eighth, but not by more.
+	base.parallel = 4
+	request := planMemoryRequest(model, base, 0, 4, 512, true)
+	request.PoolTokens = 3 * 8192 // less than the four slots could use
+	if budget, err = model.MinimumMetalBudget(request); err != nil {
+		t.Fatal(err)
+	}
+	pool := request.PoolTokens * model.KVBytes(false)
+	for _, share := range []int64{16, 4} {
+		model.HeadScreen = pool / share
+		host := planningHost(32)
+		host.HostAvailable = budget + gib
+		plan, err := MakePlan(host, model, nil, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.HeadScreen != (share == 16) || plan.PoolBytes < pool*7/8 || plan.Capacity != 4 {
+			t.Errorf("1/%d of the pool: %+v", share, plan)
+		}
+	}
+	// An automatic context must not shrink either.
+	auto := settings{parallel: 1, speculative: gpu.SpeculativeOff, headScreen: true}
+	model.TrainedContext = 1 << 20
+	model.HeadScreen = pool / 16
+	host := planningHost(32)
+	host.HostAvailable = budget + gib
+	plan, err := MakePlan(host, model, nil, auto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.HeadScreen || plan.MaxContext >= model.TrainedContext {
+		t.Errorf("automatic context: %+v", plan)
+	}
+}

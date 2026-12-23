@@ -328,7 +328,7 @@ func (m *metalBatchMTP) predict(batch *metalLookupBatch, chain []int) ([]int32, 
 		return nil, err
 	}
 	if err := firstErr(d.norm(r, d.mo.b, d.gFinal.b, nil, d.xn.b, len(spans)), recordBarrier(r),
-		d.recordLogits(r, logits, len(spans))); err != nil {
+		d.recordLogits(r, greedyLogits{logits}, len(spans))); err != nil {
 		return nil, err
 	}
 	if err := r.Finish(); err != nil {
@@ -499,7 +499,7 @@ func (b *batchedMetalDecoder) decodeBesideMTP(active []gpudecode.BatchSequence, 
 			b.invalidateRecurrent(rows)
 		}
 	}()
-	if err := b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, captured); err != nil {
+	if err := b.forward(b.tokens[:rows], b.states[:2*rows], greedyLogits{logits}, nil, nil, captured); err != nil {
 		return nil, 0, err
 	}
 	picks := make([]int32, rows)

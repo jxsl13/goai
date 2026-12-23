@@ -55,7 +55,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 		for i := range window {
 			states[2*i], states[2*i+1] = base, uint32(pos+i)
 		}
-		if err := b.forward(window, states[:2*rows], logits, nil, nil, nil); err != nil {
+		if err := b.forward(window, states[:2*rows], greedyLogits{logits}, nil, nil, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -175,5 +175,5 @@ func (b *batchedMetalDecoder) forwardLookupBatch(batch *metalLookupBatch, logits
 		span := batch.spans[0]
 		return b.prefillQwen35Chunk(batch.tokens[:batch.rows], span.slot, span.pos, batch.rows, logits, capture, true)
 	}
-	return b.forward(batch.tokens[:batch.rows], batch.states[:2*batch.rows], logits, nil, batch.spans[:batch.groups], capture)
+	return b.forward(batch.tokens[:batch.rows], batch.states[:2*batch.rows], greedyLogits{logits}, nil, batch.spans[:batch.groups], capture)
 }

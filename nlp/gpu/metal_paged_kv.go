@@ -34,6 +34,7 @@ type metalBatchConfig struct {
 	pagedTokens    int
 	q4Values       bool
 	q8KV           bool
+	headScreen     bool
 	lora           []metalLoRAAdapter
 	blockIndexDim  int // binary16 indexer channels per token and attention layer
 	// controlVector holds one residual-stream direction per layer.

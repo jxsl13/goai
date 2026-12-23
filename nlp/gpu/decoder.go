@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"fmt"
+	"io"
 	"math"
 
 	"github.com/jxsl13/goai/backend"
@@ -463,6 +464,7 @@ type Decoder struct {
 
 	blocks                                                         []block
 	out                                                            linear
+	headScreen                                                     io.Closer // optional high bits of out, owned by the batched decoder
 	gFinal, bFinal, outBias, dinv                                  *bufSlot
 	dx, xn, xn2, q, k, v_, attn, ao, gate, up, mo, logits          *bufSlot
 	logitsRows                                                     int
@@ -1016,6 +1018,12 @@ func (d *Decoder) recordLogits(r recorder, logits buffer, rows int) error {
 }
 
 func (d *Decoder) recordLogitsFrom(r recorder, normalized, logits buffer, rows int) error {
+	if greedy, ok := logits.(greedyLogits); ok {
+		logits = greedy.buffer
+		if done, err := d.recordGreedyLogits(r, normalized, logits, rows); done || err != nil {
+			return err
+		}
+	}
 	e := d.out.record(r, normalized, logits, rows)
 	if d.outBias != nil {
 		e = firstErr(e, r.AddBias(logits, d.outBias.b, logits, rows, d.v))

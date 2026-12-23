@@ -94,6 +94,7 @@ type planProperties struct {
 	TrainedContext   int                 `json:"trained_context"`
 	PrefillChunk     int                 `json:"prefill_chunk"`
 	MergedPrefill    int                 `json:"merged_prefill,omitempty"`
+	HeadScreen       bool                `json:"head_screen,omitempty"`
 	ExpertSlots      int                 `json:"expert_slots,omitempty"`
 	MixedPromptChunk int                 `json:"mixed_prompt_chunk"`
 	TokenBudget      int                 `json:"token_budget"`
@@ -122,7 +123,7 @@ func (s startupPlan) props() serverProperties {
 		PoolBytes: p.PoolBytes, PoolTokens: p.PoolTokens, ModelWeights: max(s.Model.MetalWeights, s.Model.Weights),
 		DiskWeights:    s.Model.DiskWeights,
 		StatePerStream: s.Model.StatePerStream, KVPerToken: s.Model.RequestKVBytes(kv), TrainedContext: s.Model.TrainedContext,
-		PrefillChunk: p.PrefillChunk, MergedPrefill: p.MergedPrefill, ExpertSlots: p.ExpertSlots, MixedPromptChunk: p.PromptChunk, TokenBudget: p.TokenBudget, WeightCacheBytes: p.WeightCacheBytes,
+		PrefillChunk: p.PrefillChunk, MergedPrefill: p.MergedPrefill, HeadScreen: p.HeadScreen, ExpertSlots: p.ExpertSlots, MixedPromptChunk: p.PromptChunk, TokenBudget: p.TokenBudget, WeightCacheBytes: p.WeightCacheBytes,
 		Speculation: p.Speculation, LookupLimit: p.LookupLimit, Adaptive: p.Admission.Adaptive, MinStreamTPS: p.Admission.MinStreamTPS,
 		SingleStreamTPS: rate, Calibration: s.Source, CalibrationMS: s.Measurement.Milliseconds(),
 		Reasons: p.Reasons,

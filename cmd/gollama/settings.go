@@ -22,6 +22,7 @@ import (
 
 type settings struct {
 	fastCachedAttention bool
+	headScreen          bool
 	logging             logSettings
 	log                 *serverLog
 	// slotSavePath is --slot-save-path, the directory for slot files.
@@ -261,6 +262,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return err
 	})
 	fs.BoolVar(&cfg.propsEndpoint, "props", false, "accept POST /props, as llama-server does; no property can be changed yet")
+	fs.BoolVar(&cfg.headScreen, "head-screen", true, "find greedy tokens with a copy of the high bits of a Q6_K output head on Metal, if memory allows")
 	fs.BoolVar(&cfg.fastCachedAttention, "fast-cached-attention", false, "allow alternative Metal F16 cached-attention reductions that can change logits")
 	fs.BoolVar(&cfg.warmup, "warmup", true, "run one model step before accepting requests")
 	fs.BoolFunc("no-warmup", "skip the serving model warmup", func(value string) error {

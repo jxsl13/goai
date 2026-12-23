@@ -54,6 +54,9 @@ type ModelMemory struct {
 	// merges the experts of several chunks, see [BatchSchedulerConfig].
 	// Zero means the model layout does not support this path.
 	MergedExpertRow int64
+	// HeadScreen is the size of the optional high-bit copy of the output
+	// projection, see [WithMetalHeadScreen]. Zero means no support.
+	HeadScreen int64
 	// Draft describes the optional embedded next-token predictor.
 	Draft *DraftMemory
 
@@ -121,6 +124,9 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 		return ModelMemory{}, err
 	}
 	memory.Batchable = MetalSupportsBatching(memory.architecture) && !memory.f32KV
+	if memory.Batchable {
+		memory.HeadScreen = headScreenBytes(raw)
+	}
 	_, q8 := memory.KVPerToken[kvQ8]
 	memory.SupportsPagedQ8KV = memory.Batchable && q8 && len(memory.windowKV) == 0
 	if len(config.controlVector) > 0 {
