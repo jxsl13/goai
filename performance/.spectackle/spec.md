@@ -78,4 +78,4 @@ WHEN a slice is sorted in full and then cut to a small prefix, the optimizer SHA
 ## INFERENCE-WORK-AMPLIFICATION-001
 WHEN an inference optimization attributes latency to excess work at a routing or cache boundary, the benchmark SHALL report the requested and executed work counts for a matched pair and compare synchronized latency at the public API boundary.
 
-Rationale: Counts such as selected versus evaluated experts, newly supplied versus evaluated prompt tokens, and proposed versus accepted drafts distinguish actual work from configuration. The procedure and controls are in docs/inference-performance-method.md.
+Rationale: Counts such as selected versus evaluated experts, newly supplied versus evaluated prompt tokens, and proposed versus accepted drafts distinguish actual work from configuration. For a repeated image, count projector calls separately from text and image rows evaluated by the decoder. Compare follow-ups with the same question and verify the full vocabulary after restoring the image boundary. The procedure and controls are in docs/inference-performance-method.md.

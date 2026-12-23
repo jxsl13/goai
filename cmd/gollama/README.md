@@ -656,8 +656,11 @@ model.
 
 gollama keeps the projected rows of recent images, up to 64 MiB, so a chat
 that sends the same image again skips the projector. The key is a hash of the
-image's size and RGB pixels. The startup plan includes these 64 MiB. The
-decoder still evaluates the whole prompt, image rows included.
+image's size and RGB pixels. The media decoder also keeps the boundary after
+the last image. If the preceding text, projected image and tile grid match,
+a follow-up starts at the text after the image. Gemma 3 reuses its live KV.
+Qwen3.5 also restores the convolution history and recurrent state at that
+boundary. The startup plan reserves the 64 MiB and one hybrid checkpoint.
 
 Automatic sizing reserves the projector file and one separate image decoder
 before sizing the text pool. Both engines use the same context length. The

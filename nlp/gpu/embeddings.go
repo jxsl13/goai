@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"fmt"
+	"image"
 
 	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/sampling"
@@ -16,10 +17,10 @@ func GenerateWithEmbeddings(d *Decoder, prefix, suffix []int, embeddings *tensor
 	if d == nil || d.eager != nil || d.qwen35 != nil || d.mla || d.hasUncheckpointedRecurrentState() || d.metalKVLayout.pages != 0 {
 		return nil, fmt.Errorf("nlp/gpu: projected embeddings require dense attention with contiguous KV")
 	}
-	return d.generateEmbedded(prefix, suffix, embeddings, maxNew, sampler, false, opts...)
+	return d.generateEmbedded(prefix, suffix, embeddings, maxNew, sampler, false, nil, opts...)
 }
 
-func (d *Decoder) generateEmbedded(prefix, suffix []int, embeddings *tensor.Tensor, maxNew int, sampler nlp.TokenSampler, bidirectional bool, opts ...nlp.GenerateOption) ([]int, error) {
+func (d *Decoder) generateEmbedded(prefix, suffix []int, embeddings *tensor.Tensor, maxNew int, sampler nlp.TokenSampler, bidirectional bool, session *ImageSession, opts ...nlp.GenerateOption) ([]int, error) {
 	if embeddings == nil || embeddings.Dtype() != tensor.F32 || embeddings.Ndim() != 2 || embeddings.Shape()[1] != d.d {
 		return nil, fmt.Errorf("nlp/gpu: projected embeddings must be float32 rows of width %d", d.d)
 	}
@@ -38,17 +39,18 @@ func (d *Decoder) generateEmbedded(prefix, suffix []int, embeddings *tensor.Tens
 	if generated <= 0 {
 		return nil, nil
 	}
-	data := embeddings.Contiguous()
-	rows := data.Storage().F32()[data.Offset():][:tokens*d.d]
 	pos := len(prefix) + tokens + len(suffix)
 	if bidirectional {
-		// Only the image rows can attend to future positions.
-		if len(prefix) > 0 {
-			if err := d.runPrefill(prefix, 0, true, true, nil); err != nil {
-				return nil, err
+		err := session.prefill(prefix, suffix, embeddings, image.Point{}, func() error {
+			// Only the image rows can attend to future positions.
+			if len(prefix) > 0 {
+				if err := d.runPrefill(prefix, 0, true, true, nil); err != nil {
+					return err
+				}
 			}
-		}
-		if err := d.runPrefillChunk(nil, len(prefix), true, len(suffix) > 0, prefillResult{embeddings: rows, bidirectional: true}); err != nil {
+			return d.runPrefillChunk(nil, len(prefix), true, len(suffix) > 0, prefillResult{embeddings: projectedFloats(embeddings), bidirectional: true})
+		})
+		if err != nil {
 			return nil, err
 		}
 		if len(suffix) > 0 {
@@ -56,10 +58,15 @@ func (d *Decoder) generateEmbedded(prefix, suffix []int, embeddings *tensor.Tens
 				return nil, err
 			}
 		}
-	} else if err := d.prefillCausalEmbeddings(prefix, suffix, rows); err != nil {
+	} else if err := d.prefillCausalEmbeddings(prefix, suffix, projectedFloats(embeddings)); err != nil {
 		return nil, err
 	}
 	return d.sampleAfterEmbeddings(prefix, suffix, pos, generated, sampler, prefillResult{}, opts)
+}
+
+func projectedFloats(embeddings *tensor.Tensor) []float32 {
+	data := embeddings.Contiguous()
+	return data.Storage().F32()[data.Offset():][:data.Numel()]
 }
 
 // A causal span uses the same positions and attention mask as text.

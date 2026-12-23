@@ -109,6 +109,7 @@ func (e *mediaEngine) openQwen(raw *gguf.RawFileHandle, path string, contextLimi
 		_ = projector.Close()
 	}
 	images := imageCache{limit: imageCacheBytes}
+	session := gpu.NewImageSession(decoder)
 	e.encodeImage = func(ctx *backend.Context, img image.Image) (mediaGeneration, int, error) {
 		projected, err := images.project(img, func() (projectedImage, error) {
 			rows, grid, err := projector.Project(ctx, img)
@@ -118,7 +119,7 @@ func (e *mediaEngine) openQwen(raw *gguf.RawFileHandle, path string, contextLimi
 			return nil, 0, err
 		}
 		return func(prefix, suffix []int, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
-			return gpu.GenerateQwen35Image(decoder, prefix, suffix, projected.rows, projected.grid, maxNew, sampler, opts...)
+			return session.Generate(prefix, suffix, projected.rows, projected.grid, maxNew, sampler, opts...)
 		}, projected.rows.Shape()[0], nil
 	}
 	return nil
@@ -140,6 +141,7 @@ func (e *mediaEngine) openGemma(raw *gguf.RawFileHandle, path string, contextLim
 		_ = projector.Close()
 	}
 	images := imageCache{limit: imageCacheBytes}
+	session := gpu.NewImageSession(decoder)
 	e.encodeImage = func(ctx *backend.Context, img image.Image) (mediaGeneration, int, error) {
 		projected, err := images.project(img, func() (projectedImage, error) {
 			rows, err := projector.Project(ctx, img)
@@ -149,7 +151,7 @@ func (e *mediaEngine) openGemma(raw *gguf.RawFileHandle, path string, contextLim
 			return nil, 0, err
 		}
 		return func(prefix, suffix []int, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
-			return gpu.GenerateGemma3Image(decoder, prefix, suffix, projected.rows, maxNew, sampler, opts...)
+			return session.Generate(prefix, suffix, projected.rows, projected.grid, maxNew, sampler, opts...)
 		}, projected.rows.Shape()[0], nil
 	}
 	return nil
@@ -255,6 +257,9 @@ func (e *mediaEngine) submit(ctx context.Context, req gpu.BatchRequest, suffix [
 		return nil, err
 	}
 	generate, tokens, err := project()
+	if errors.Is(err, vision.ErrNonfiniteProjection) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", serve.ErrInvalidRequest, err)
 	}

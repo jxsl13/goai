@@ -14,6 +14,10 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+// ErrNonfiniteProjection means the image projector still produced NaN or
+// infinite embedding values after retrying the forward pass.
+var ErrNonfiniteProjection = errors.New("vision: image projector returned nonfinite embeddings twice")
+
 type qwenVisionGeometry struct {
 	width, hidden, heads, output, patch, grid int
 	minPixels, maxPixels                      int
@@ -180,6 +184,8 @@ func (m *QwenVisionProjector) load() error {
 
 // Project encodes one RGB still image. Rows of the F32 result are ordered
 // left to right, then top to bottom on the returned spatial tile grid.
+// Project retries a nonfinite result once and returns [ErrNonfiniteProjection]
+// if the second pass also produces invalid rows.
 func (m *QwenVisionProjector) Project(ctx *backend.Context, img image.Image) (*tensor.Tensor, image.Point, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -203,9 +209,33 @@ func (m *QwenVisionProjector) Project(ctx *backend.Context, img image.Image) (*t
 	}
 	input, coords := qwenPatches(rgb, size, c.patch, c.mean, c.std)
 	grid := image.Pt(size.X/c.patch, size.Y/c.patch)
-	y, err := m.forward(ctx, input, coords, grid)
+	y, err := finiteQwenProjection(func() (*tensor.Tensor, error) { return m.forward(ctx, input, coords, grid) })
 	if err != nil {
 		return nil, image.Point{}, err
 	}
 	return y, image.Pt(grid.X/2, grid.Y/2), nil
+}
+
+// A Metal vision pass can sporadically return nonfinite rows without an
+// execution error. Repeat the forward on the same prepared pixels once.
+// Never publish an invalid result to a caller or its image cache.
+func finiteQwenProjection(run func() (*tensor.Tensor, error)) (*tensor.Tensor, error) {
+	for range 2 {
+		y, err := run()
+		if err != nil {
+			return nil, err
+		}
+		data := y.Contiguous()
+		valid := true
+		for _, v := range data.Storage().F32()[data.Offset():][:data.Numel()] {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return y, nil
+		}
+	}
+	return nil, ErrNonfiniteProjection
 }
