@@ -13,6 +13,7 @@ type qwen35BatchRecorder interface {
 	PrepareGatedDeltaSpans128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta buffer,
 		rows, keyHeads, valueHeads, taps, qkvStride int, spans [][4]uint32) error
 	GatedDeltaSpans128(q, k, v, decay, beta, state, out buffer, rows, keyHeads, valueHeads int, spans [][4]uint32) error
+	VerifyGatedDeltaSpans128(q, k, v, decay, beta, state, out buffer, rows, keyHeads, valueHeads int, spans [][4]uint32) error
 	BatchedGatedDelta128(q, k, v, decay, beta, state, out buffer, rows, keyHeads, valueHeads int, states []uint32) error
 }
 
@@ -29,6 +30,9 @@ type qwen35SlotRecorder interface {
 func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32, predict bool) ([]int32, error) {
 	if b.paged != nil || len(prompts) > 1 && b.mtp == nil {
 		return b.prefillQwen35Batch(prompts, predict)
+	}
+	if err := b.settleMTP(); err != nil {
+		return nil, err
 	}
 	d := b.model
 	q := d.qwen35
@@ -56,7 +60,7 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32, predict bool) ([]
 			}
 			pos := seq.length + start
 			if err == nil {
-				err = b.prefillQwen35Chunk(tokens, seq.slot, pos, logitRows, d.logits.b, capture)
+				err = b.prefillQwen35Chunk(tokens, seq.slot, pos, logitRows, d.logits.b, capture, false)
 			}
 			if err == nil && capture != nil {
 				err = b.mtp.prefill(seq, tokens, pos, capture, 0)
@@ -143,7 +147,9 @@ func (b *batchedMetalDecoder) prefillQwen35Batch(prompts [][]int32, predict bool
 	return result, nil
 }
 
-func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitRows int, logits, capture buffer) error {
+// With verify set, the recurrent states stay as they are until foldRows
+// names the accepted rows.
+func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitRows int, logits, capture buffer, verify bool) error {
 	d, rows := b.model, len(tokens)
 	scratch, err := d.scratchForRows(rows)
 	if err != nil {
@@ -176,15 +182,18 @@ func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitR
 	if err != nil {
 		return err
 	}
-	span := metalTokenSpan{slot: slot, pos: pos, rows: rows}
+	span := metalTokenSpan{slot: slot, pos: pos, rows: rows, verify: verify}
 	batch, err := b.qwen35SpanBatch([]metalTokenSpan{span})
 	if err != nil {
+		return err
+	}
+	if err := b.recordFolds(r, native); err != nil {
 		return err
 	}
 	kvOff := slot * d.maxLen * d.kvDim
 	for i, layer := range d.blocks {
 		if layer.dnet != nil {
-			err = d.recordQwen35DeltaRows(r, native, s, layer, rows, batch)
+			err = d.recordQwen35DeltaRows(r, native, batch.layerScratch(s, i), layer, rows, batch)
 		} else {
 			err = d.recordQwen35Attention(r, &features, s, layer, pos, rows, kvOff)
 		}
@@ -231,6 +240,12 @@ func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitR
 func (b *batchedMetalDecoder) qwen35SpanBatch(spans []metalTokenSpan) (qwen35DeltaBatch, error) {
 	batch := qwen35DeltaBatch{spans: spans}
 	q := b.model.qwen35
+	if spans[0].verify {
+		if err := b.folds.reserve(b.model); err != nil {
+			return qwen35DeltaBatch{}, err
+		}
+		batch.records = b.folds.records
+	}
 	if q.taps <= 1 {
 		return batch, nil
 	}
@@ -238,7 +253,7 @@ func (b *batchedMetalDecoder) qwen35SpanBatch(spans []metalTokenSpan) (qwen35Del
 	longest, total := 0, 0
 	fresh := false
 	for _, span := range spans {
-		b.historySpans = append(b.historySpans, [4]uint32{uint32(span.start), uint32(span.rows), uint32(span.slot), uint32(span.pos)})
+		b.historySpans = append(b.historySpans, span.fields())
 		longest = max(longest, span.rows)
 		total += span.rows
 		fresh = fresh || span.pos == 0
@@ -267,6 +282,7 @@ type qwen35DeltaBatch struct {
 	spans                         []metalTokenSpan
 	zero                          buffer
 	history                       [][4]uint32
+	records                       []qwen35Scratch // per layer, for a pass that verifies
 }
 
 // qwen35Replay writes each layer in the order used by recordQwen35StateCopy.
@@ -354,7 +370,7 @@ func (d *Decoder) recordQwen35DeltaRows(r recorder, gd qwen35BatchRecorder, s qw
 			return err
 		}
 	}
-	if len(batch.history) > 0 {
+	if len(batch.history) > 0 && batch.records == nil {
 		if err := gd.GatedDeltaHistory(s.qkv, n.history[0], q.taps-1, (2*q.keyHeads+q.valueHeads)*128, qkvStride, batch.history); err != nil {
 			return err
 		}
@@ -364,7 +380,15 @@ func (d *Decoder) recordQwen35DeltaRows(r recorder, gd qwen35BatchRecorder, s qw
 			return err
 		}
 	}
-	if batch.scanTogether {
+	if batch.records != nil {
+		var spans [batchedLookupRows][4]uint32
+		for i, s := range batch.spans {
+			spans[i] = s.fields()
+		}
+		if err := gd.VerifyGatedDeltaSpans128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out, rows, q.keyHeads, q.valueHeads, spans[:len(batch.spans)]); err != nil {
+			return err
+		}
+	} else if batch.scanTogether {
 		if err := gd.GatedDeltaSpans128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out, rows, q.keyHeads, q.valueHeads, batch.history); err != nil {
 			return err
 		}
@@ -417,6 +441,9 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 			batch.states[2*i], batch.states[2*i+1] = states[2*i]/cacheWidth, states[2*i+1]
 		}
 	}
+	if err := b.recordFolds(r, native); err != nil {
+		return err
+	}
 	for i := range d.blocks {
 		if cacheOnly && i == len(d.blocks)-1 && d.blocks[i].dnet == nil && b.paged != nil {
 			if appendKV, ok := b.paged.appender(r); ok {
@@ -426,7 +453,7 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 		layer := d.blocks[i]
 		var err error
 		if layer.dnet != nil {
-			err = d.recordQwen35DeltaRows(r, native, s, layer, rows, batch)
+			err = d.recordQwen35DeltaRows(r, native, batch.layerScratch(s, i), layer, rows, batch)
 		} else if b.paged != nil {
 			// Mixed steps append KV for every row, but only the leading
 			// decode rows need the final attention and output projection.

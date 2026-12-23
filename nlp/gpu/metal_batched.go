@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -44,13 +45,14 @@ type batchedMetalDecoder struct {
 	prefixEpoch      uint64
 	slotSimilarity   *float32
 	slotOnly         bool
-	lookupCheckpoint growBuffer
+	folds            qwen35Folds
 	lookupAccepted   []int
 	mtp              *metalBatchMTP
 	paged            *metalPagedKV
 	disk             *metalKVDisk
 	nextDecode       recorder
-	nextStates       []uint32 // ordered (cache base, position) pairs of the staged decode
+	recording        time.Duration // spent on recording the last forward pass
+	nextStates       []uint32      // ordered (cache base, position) pairs of the staged decode
 	lora             *metalLoRA
 	control          []buffer // per-layer control vector; nil entries add nothing
 }
@@ -424,7 +426,7 @@ func (b *batchedMetalDecoder) Close() {
 		b.releaseControl()
 		b.merged.release()
 		b.prefillZero.release()
-		b.lookupCheckpoint.release()
+		b.folds.release()
 		if b.mtp != nil {
 			b.mtp.release()
 		}
@@ -859,13 +861,18 @@ func (b *batchedMetalDecoder) invalidateRecurrent(rows int) {
 	}
 	b.dropNextDecode()
 	for _, seq := range b.active[:rows] {
-		b.dropSlotPrefix(seq.slot)
-		if b.paged != nil {
-			b.paged.trim(seq.slot, 0)
-		}
-		seq.releaseShiftState()
-		b.slots[seq.slot] = nil
+		b.dropSequence(seq)
 	}
+	b.dropFolded()
+}
+
+func (b *batchedMetalDecoder) dropSequence(seq *metalBatchSequence) {
+	b.dropSlotPrefix(seq.slot)
+	if b.paged != nil {
+		b.paged.trim(seq.slot, 0)
+	}
+	seq.releaseShiftState()
+	b.slots[seq.slot] = nil
 }
 
 func (b *batchedMetalDecoder) dropNextDecode() {
@@ -974,6 +981,7 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 			return err
 		}
 	}
+	started := time.Now()
 	r, err := b.encodeHidden(rows, states, logits != nil, selected, spans, capture)
 	if err != nil {
 		return err
@@ -987,6 +995,7 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 			return err
 		}
 	}
+	b.recording = time.Since(started)
 	return r.Finish()
 }
 

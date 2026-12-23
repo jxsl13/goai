@@ -666,6 +666,14 @@ func (m decodeRecorder) GatedDeltaSpans128(q, k, v, decay, beta, state, out gpud
 		decodeBuffer(beta), mem, nil, mem, decodeBuffer(out), 0, tokens, keyHeads, valueHeads, nil, spans, 0, false)
 }
 
+// VerifyGatedDeltaSpans128 is GatedDeltaSpans128 without the state update.
+// Pass the accepted rows of the same inputs to GatedDeltaSpans128 later.
+func (m decodeRecorder) VerifyGatedDeltaSpans128(q, k, v, decay, beta, state, out gpudecode.Buffer,
+	tokens, keyHeads, valueHeads int, spans [][4]uint32) error {
+	return m.r.recordGatedDelta128(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(decay),
+		decodeBuffer(beta), decodeBuffer(state), nil, nil, decodeBuffer(out), 0, tokens, keyHeads, valueHeads, nil, spans, 0, false)
+}
+
 // GatedDeltaOutputSiLU128 normalizes each 128-wide head of tokens rows and
 // gates it with SiLU(gate).
 func (m decodeRecorder) GatedDeltaOutputSiLU128(input, gate, gain, out gpudecode.Buffer, tokens, heads, gateStride, gateOffset int, eps float32) error {

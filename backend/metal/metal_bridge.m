@@ -5069,15 +5069,16 @@ static id<MTLLibrary> gated_delta_library(const char *source, size_t sourceLen) 
     return library;
 }
 
-static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size_t sourceLen, bool saveFirst, bool independent, bool spans) {
-    static dispatch_once_t pipelineOnce[4];
-    static id<MTLComputePipelineState> pipelines[4];
-    unsigned slot = spans ? 3 : independent ? 2 : saveFirst;
+static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size_t sourceLen, bool saveFirst, bool independent, bool spans, bool keep) {
+    static dispatch_once_t pipelineOnce[5];
+    static id<MTLComputePipelineState> pipelines[5];
+    unsigned slot = keep ? 4 : spans ? 3 : independent ? 2 : saveFirst;
     dispatch_once(&pipelineOnce[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&saveFirst type:MTLDataTypeBool atIndex:0];
         [values setConstantValue:&independent type:MTLDataTypeBool atIndex:1];
         [values setConstantValue:&spans type:MTLDataTypeBool atIndex:2];
+        [values setConstantValue:&keep type:MTLDataTypeBool atIndex:3];
         id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta128" constantValues:values error:NULL];
         if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
@@ -5267,7 +5268,7 @@ void mtl_host_gated_delta_pair(void *first, void *second, const float *query, co
 }
 
 int mtl_gated_delta_available(const char *source, size_t sourceLen) {
-    id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen, false, false, false);
+    id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen, false, false, false, false);
     return p && p.threadExecutionWidth >= 4 && p.maxTotalThreadsPerThreadgroup >= 64;
 }
 
@@ -5374,10 +5375,11 @@ int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,
                              int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int spanCount, int reset, int barrierBefore) {
-    id<MTLComputePipelineState> pipeline = gated_delta_pipeline(source, sourceLen, first != NULL, states && !spanCount, spanCount > 0);
+    id<MTLComputePipelineState> pipeline = gated_delta_pipeline(source, sourceLen, first != NULL, states && !spanCount, spanCount > 0, next == NULL);
     if (!pipeline || pipeline.threadExecutionWidth < 4 || pipeline.maxTotalThreadsPerThreadgroup < 64) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, first ? @"gated_delta128.pair" : @"gated_delta128");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, first ? @"gated_delta128.pair" : next ? @"gated_delta128" : @"gated_delta128.verify");
+    if (!next) next = parent; // bound, but not written
     if (!enc) return -3;
     NSUInteger keyOff = (NSUInteger)start * keyHeads * 128 * sizeof(float);
     NSUInteger gateOff = (NSUInteger)start * valueHeads * sizeof(float);

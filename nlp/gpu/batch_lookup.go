@@ -126,7 +126,6 @@ type lookupBatchDecoder interface {
 }
 
 type groupedLookupDecoder interface {
-	lookupBatchCapacity() int
 	verifyLookupBatch([]gpudecode.BatchSequence, [][]int) ([][]int, error)
 }
 
@@ -269,7 +268,6 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 	for i, r := range b.ready {
 		b.lookupWindows[i] = append(b.lookupWindows[i][:0], r.history[r.pos])
 	}
-	checkpoints := lookup.lookupBatchCapacity()
 	adaptive := mode == SpeculativeAuto
 	start := time.Now()
 	drafts := 0
@@ -291,9 +289,6 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 				continue
 			}
 		}
-		if checkpoints <= 0 {
-			continue
-		}
 		guesses := r.lookupDraft(limit, adaptive)
 		if probing {
 			// Keep enough shadow predictions to measure confidence while
@@ -302,7 +297,6 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 		}
 		if len(guesses) > 0 {
 			b.lookupWindows[row] = append(b.lookupWindows[row], guesses...)
-			checkpoints--
 			remaining -= len(guesses)
 			drafts += len(guesses)
 			probed = probed || probing

@@ -91,6 +91,9 @@ func (b *batchedMetalDecoder) prefillMergedExperts(sequence gpudecode.BatchSeque
 
 func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32, seq *metalBatchSequence, chunk int) error {
 	b.dropNextDecode()
+	if err := b.settleFolds(); err != nil {
+		return err
+	}
 	d, rows := b.model, len(tokens)
 	narrow, err := d.scratchForRows(chunk)
 	if err != nil {
