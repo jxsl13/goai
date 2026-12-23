@@ -38,6 +38,7 @@ type plannerSettings struct {
 	profile          string
 	minStreamTPS     float64
 	q8KV             bool
+	q4Values         bool // paged Q8 keys with four-bit values, set with q8KV
 	reconstructedMLA bool
 	fitOff           bool
 	fitMarginMiB     int64
@@ -166,6 +167,8 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		switch {
 		case paged && !model.SupportsPagedQ8KV:
 			return Plan{}, fmt.Errorf("gollama: this model cannot store Q8 pages in the shared Metal KV pool")
+		case !paged && user.planning.q4Values:
+			return Plan{}, fmt.Errorf("gollama: --kv-type q8q4 needs the shared Metal KV pool")
 		case !paged && !model.SupportsQ8KV:
 			return Plan{}, fmt.Errorf("gollama: a contiguous Q8 KV cache needs a Qwen3.5 model, keep the shared KV pool")
 		case !paged && user.parallel > 1:
@@ -174,6 +177,10 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 			maxSlots = 1
 			plan.Admission.Adaptive = false
 		}
+	}
+
+	if paged && user.planning.vision.batches {
+		user.planning.vision = user.planning.vision.joinBatch()
 	}
 
 	var draftBytes int64
@@ -217,7 +224,10 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 			float64(margin)/float64(gib))
 	}
 	if user.planning.vision.fixed != 0 {
-		reason := fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context)
+		reason := fmt.Sprintf("reserved %.2f GiB for --mmproj, whose requests share the KV pool", float64(budget-request.Budget)/float64(gib))
+		if user.planning.vision.kv != 0 {
+			reason = fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context)
+		}
 		if images := user.planning.vision.images; images != 0 {
 			reason += fmt.Sprintf(", including %d MiB for projected images", images>>20)
 		}
@@ -375,7 +385,7 @@ func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.Metal
 	// When memory recovers enough for a full context, keep the full
 	// request and round only the surplus down to 256 MiB extents.
 	// This leaves room for small VM fluctuations on the next launch.
-	perToken := model.KVBytes(req.Q8)
+	perToken := model.RequestKVBytes(req)
 	if fit.Context == model.TrainedContext && previous/perToken < int64(fit.Context) {
 		full := int64(fit.Context) * perToken
 		const extent = 256 << 20
@@ -634,7 +644,7 @@ search:
 func planMemoryRequest(model gpu.ModelMemory, user settings, budget int64, slots, rows int, paged bool) gpu.MetalMemoryRequest {
 	req := gpu.MetalMemoryRequest{
 		Budget: budget, Slots: slots, ScratchRows: max(rows, slots+1), Context: user.slotContext,
-		Paged: paged, PoolBytes: user.kvPoolBytes, Q8: user.planning.q8KV,
+		Paged: paged, PoolBytes: user.kvPoolBytes, Q8: user.planning.q8KV, Q4Values: user.planning.q4Values,
 		UseDraft: user.speculative == gpu.SpeculativeMTP,
 	}
 	if user.totalContext > 0 && paged && req.PoolBytes == 0 {

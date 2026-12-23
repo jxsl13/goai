@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -965,13 +966,16 @@ func TestMetalPagedDensePrivateTail(t *testing.T) {
 		q8    bool
 		pages int
 	}{
-		{"f16", false, 4}, {"q8", true, 4}, {"full", false, 2},
+		{"f16", false, 4}, {"q8", true, 4}, {"q8q4", true, 4}, {"q8q4 next slab", true, metalKVSeedPages + 1}, {"full", false, 2},
 		{"next slab", true, metalKVSeedPages + 1}, {"recorder error", false, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := []MetalBatchOption{WithMetalKVPoolTokens(tc.pages * page)}
 			if tc.q8 {
 				opts = append(opts, WithMetalKVQ8())
+			}
+			if strings.HasPrefix(tc.name, "q8q4") {
+				opts = append(opts, WithMetalKVQ8Q4())
 			}
 			dec, err := NewBatchedMetalFromGGUF(raw, 2, 2*page, opts...)
 			if err != nil {
@@ -1053,13 +1057,16 @@ func TestMetalPagedDenseTailAcrossLiveSlots(t *testing.T) {
 		pages int
 		rows  int
 	}{
-		{"f16", false, 5, 64}, {"q8", true, 5, 64}, {"full", false, 2, 64},
+		{"f16", false, 5, 64}, {"q8", true, 5, 64}, {"q8q4", true, 5, 64}, {"full", false, 2, 64},
 		{"partial", false, 5, 47}, {"partial Q8", true, 5, 47}, {"partial full pool", false, 2, 47},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := []MetalBatchOption{WithMetalKVPoolTokens(tc.pages * page)}
 			if tc.q8 {
 				opts = append(opts, WithMetalKVQ8())
+			}
+			if strings.HasPrefix(tc.name, "q8q4") {
+				opts = append(opts, WithMetalKVQ8Q4())
 			}
 			dec, err := NewBatchedMetalFromGGUF(raw, 3, 2*page, opts...)
 			if err != nil {

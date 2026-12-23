@@ -59,6 +59,21 @@ func ExampleModelMemory() {
 	// true
 }
 
+func ExampleModelMemory_RequestKVBytes() {
+	memory := exampleMemoryProfile()
+	for _, request := range []gpu.MetalMemoryRequest{
+		{Paged: true},
+		{Paged: true, Q8: true},
+		{Paged: true, Q8: true, Q4Values: true},
+	} {
+		fmt.Println(memory.RequestKVBytes(request))
+	}
+	// Output:
+	// 512
+	// 272
+	// 216
+}
+
 func ExampleModelMemory_DecodeCost() {
 	memory := exampleMemoryProfile()
 	measured := []gpu.DecodeTiming{{Streams: 2, KVTokens: 256, Step: 20 * time.Millisecond}}

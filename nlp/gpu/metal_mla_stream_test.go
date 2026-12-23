@@ -179,7 +179,7 @@ func TestDeepSeekLongStemMatchesNarrowPasses(t *testing.T) {
 			}
 			old := d.selectScratch(scratch)
 			defer d.selectScratch(old)
-			if err = b.uploadInputs(tokens); err != nil {
+			if err = b.uploadInputs(tokens, states); err != nil {
 				t.Fatal(err)
 			}
 			r, err := d.ops.newRecorder()

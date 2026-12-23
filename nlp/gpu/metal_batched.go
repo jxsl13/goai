@@ -39,6 +39,8 @@ type batchedMetalDecoder struct {
 	states           []uint32
 	deltaStates      []uint32
 	prefillZero      growBuffer
+	rotary           mediaRotary
+	rowAngles        buffer // angles of the pass being recorded, or nil without media positions
 	historySpans     [][4]uint32
 	prefixes         []metalSlotPrefix
 	checkpointBytes  int
@@ -281,6 +283,7 @@ type metalBatchSequence struct {
 	cacheBytes   int64
 	keepSlotKV   bool
 	lora         []float32 // adapter scales; nil uses the decoder defaults
+	media        []mediaSpan
 }
 
 func (s *metalBatchSequence) Len() int {
@@ -428,6 +431,8 @@ func (b *batchedMetalDecoder) Close() {
 		b.releaseControl()
 		b.merged.release()
 		b.prefillZero.release()
+		b.rotary.release()
+		b.rowAngles = nil
 		b.lookupCheckpoint.release()
 		if b.mtp != nil {
 			b.mtp.release()
@@ -664,8 +669,8 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		if len(prompt) == 0 || len(prompt) > d.maxLen-b.active[i].length {
 			return nil, nil, fmt.Errorf("nlp/gpu: invalid Metal prefill length at row %d", i)
 		}
-		for _, token := range prompt {
-			if token < 0 || int(token) >= d.v {
+		for j, token := range prompt {
+			if !b.validInput(b.active[i], token, b.active[i].length+j) {
 				return nil, nil, fmt.Errorf("nlp/gpu: Metal prefill token outside vocabulary at row %d", i)
 			}
 		}
@@ -894,7 +899,7 @@ func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer, profile rec
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	if err := b.uploadInputs(b.tokens[:rows]); err != nil {
+	if err := b.uploadInputs(b.tokens[:rows], b.states[:2*rows]); err != nil {
 		return err
 	}
 
@@ -970,7 +975,7 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	if err := b.uploadInputs(tokens); err != nil {
+	if err := b.uploadInputs(tokens, states); err != nil {
 		return err
 	}
 	if b.lora != nil {
@@ -994,11 +999,11 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	return r.Finish()
 }
 
-func (b *batchedMetalDecoder) uploadInputs(tokens []int) error {
-	return b.uploadInputsTo(tokens, b.model.dx.b)
+func (b *batchedMetalDecoder) uploadInputs(tokens []int, states []uint32) error {
+	return b.uploadInputsTo(tokens, states, b.model.dx.b)
 }
 
-func (b *batchedMetalDecoder) uploadInputsTo(tokens []int, dst buffer) error {
+func (b *batchedMetalDecoder) uploadInputsTo(tokens []int, states []uint32, dst buffer) error {
 	// The GPU reads the shared page table at execution time. Refresh it
 	// even on a staged decode, after the previous step has completed.
 	if b.paged != nil && b.paged.dirty {
@@ -1009,7 +1014,7 @@ func (b *batchedMetalDecoder) uploadInputsTo(tokens []int, dst buffer) error {
 	}
 	d := b.model
 	host := d.batchEmbedHost(len(tokens))
-	if err := d.gatherEmbeddings(host, tokens); err != nil {
+	if err := b.gatherInputs(host, tokens, states); err != nil {
 		return err
 	}
 	return dst.UploadF32(host)
