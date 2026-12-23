@@ -354,6 +354,38 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 	return b.maskedIDs, true, nil
 }
 
+// prepareGuidedMasks builds the masks for the next sampled tokens while the
+// model runs. The last token already fixed each grammar's state.
+func (b *batchIteration) prepareGuidedMasks(solo bool) {
+	for i, rows := range [...][]*scheduledBatchRequest{b.ready, b.prefill} {
+		alone := solo || i == 0 && len(rows) == 1
+		for _, r := range rows {
+			guide, ok := r.sampler.(interface {
+				PrepareGuidedMask()
+				GuidedBase() nlp.TokenSampler
+			})
+			if !ok || r.ctx.Err() != nil || alone && r.probesGuide(guide.GuidedBase()) {
+				continue
+			}
+			guide.PrepareGuidedMask()
+		}
+	}
+}
+
+// probesGuide reports whether [batchIteration.probeGuidedGreedy] can serve r
+// alone, which usually needs no mask at all.
+func (r *scheduledBatchRequest) probesGuide(base nlp.TokenSampler) bool {
+	if r.logprobs >= 0 || base != nil && !fastGreedySampler(base) {
+		return false
+	}
+	for _, bias := range r.logitBias {
+		if bias != 0 && !hardLogitMask(bias) {
+			return false
+		}
+	}
+	return true
+}
+
 // A single greedy request can accept the first legal token in score order.
 // If the shortlist contains no legal candidate, use the complete mask.
 func (b *batchIteration) probeGuidedGreedy(l *metalBatchLogits) (bool, error) {

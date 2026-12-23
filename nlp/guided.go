@@ -189,6 +189,7 @@ type guidedSampler struct {
 	eos, state int
 	drewEOS    bool // sticky: set the first time eos is drawn
 	masks      map[int][]uint32
+	building   chan []uint32 // receives the current state's mask
 }
 
 // StopTokens reports the guide's eos id (none when it was built with eos < 0),
@@ -215,27 +216,59 @@ func (g *RegexGuide) tokenCount() int { return len(g.vocab) }
 // establish that the base's sampling policy can run on their backend.
 func (s *guidedSampler) GuidedBase() TokenSampler { return s.inner }
 
+// PrepareGuidedMask starts building the current state's mask on another
+// goroutine, so a caller can run the model meanwhile. The sampler's other
+// methods wait for it. It does nothing when the mask is ready or when the
+// guide is shared with other samplers, as a [RegexGuide] is.
+func (s *guidedSampler) PrepareGuidedMask() {
+	if _, private := s.g.(*GrammarGuide); !private || s.building != nil || s.masks[s.state] != nil {
+		return
+	}
+	done := make(chan []uint32, 1)
+	s.building = done
+	go func() { done <- s.buildMask(s.state) }()
+}
+
+// settle finishes a mask that PrepareGuidedMask started. The guide's state
+// graph and the sampler belong to the builder until then.
+func (s *guidedSampler) settle() {
+	if s.building != nil {
+		s.keepMask(<-s.building)
+		s.building = nil
+	}
+}
+
+func (s *guidedSampler) keepMask(mask []uint32) {
+	if s.masks == nil {
+		s.masks = make(map[int][]uint32)
+	}
+	s.masks[s.state] = mask
+}
+
 // GuidedMask returns a read-only allowed-token bitset for the current state.
 func (s *guidedSampler) GuidedMask() []uint32 {
-	if mask, ok := s.masks[s.state]; ok {
-		return mask
+	s.settle()
+	mask, ok := s.masks[s.state]
+	if !ok {
+		mask = s.buildMask(s.state)
+		s.keepMask(mask)
 	}
+	return mask
+}
+
+func (s *guidedSampler) buildMask(state int) []uint32 {
 	n := s.g.tokenCount()
-	mask := s.g.allowedMask(s.state)
+	mask := s.g.allowedMask(state)
 	if len(mask) == 0 {
 		mask = make([]uint32, (n+31)/32)
 	}
 	if s.eos >= 0 && s.eos < n {
 		word, bit := s.eos/32, uint32(1<<(s.eos%32))
-		if s.g.Accepting(s.state) != (mask[word]&bit != 0) {
+		if s.g.Accepting(state) != (mask[word]&bit != 0) {
 			mask = slices.Clone(mask)
 			mask[word] ^= bit
 		}
 	}
-	if s.masks == nil {
-		s.masks = make(map[int][]uint32)
-	}
-	s.masks[s.state] = mask
 	return mask
 }
 
@@ -245,12 +278,14 @@ func (s *guidedSampler) AcceptGuidedToken(id int) { s.advance(id) }
 // CanProbeGuidedToken reports whether testing a single greedy candidate can
 // avoid building the current state's device mask.
 func (s *guidedSampler) CanProbeGuidedToken(width int) bool {
+	s.settle()
 	return width == s.g.tokenCount() && s.masks[s.state] == nil
 }
 
 // TryAcceptGuidedToken advances only when the token is legal. EOS may finish
 // an accepting state even when its vocabulary text does not match the guide.
 func (s *guidedSampler) TryAcceptGuidedToken(id int) bool {
+	s.settle()
 	if uint(id) >= uint(s.g.tokenCount()) {
 		return false
 	}
@@ -270,12 +305,14 @@ func (s *guidedSampler) TryAcceptGuidedToken(id int) bool {
 }
 
 func (s *guidedSampler) masked(logits []float64) []float64 {
+	s.settle()
 	out := append([]float64(nil), logits...)
 	s.g.MaskLogits(s.state, out, s.eos)
 	return out
 }
 
 func (s *guidedSampler) advance(tok int) {
+	s.settle()
 	if tok != s.eos {
 		s.state = s.g.Advance(s.state, tok)
 		return
