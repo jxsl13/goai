@@ -21,7 +21,7 @@ func TestMetalKVDiskServesQueuedPages(t *testing.T) {
 	key := metalKVHash{1}
 	page := []byte{1, 2, 3, 4}
 	c.store(key, page, false)
-	got, ok := c.load(key)
+	got, ok := c.load(key, 4)
 	if !ok || !bytes.Equal(got, page) {
 		t.Fatalf("queued page loaded as %v, %v", got, ok)
 	}
@@ -30,8 +30,35 @@ func TestMetalKVDiskServesQueuedPages(t *testing.T) {
 	c.mu.Lock()
 	c.trimLocked()
 	c.mu.Unlock()
-	if _, ok := c.load(key); ok || c.has(key) {
+	if _, ok := c.load(key, 4); ok || c.has(key) {
 		t.Fatal("a trimmed queued page is still served")
+	}
+}
+
+// A state is not copied from device memory while the writer is behind.
+func TestMetalKVDiskBoundsQueuedBytes(t *testing.T) {
+	c := &metalKVDisk{
+		dir: t.TempDir(), pageBytes: 4,
+		entries: map[metalKVHash]*list.Element{}, pending: map[metalKVHash]*metalKVDiskWrite{},
+		queue: make(chan *metalKVDiskWrite, 4), done: make(chan struct{}),
+	}
+	next := metalKVHash{9}
+	if !c.accepts(next, 2*metalKVDiskPendingBytes, false) {
+		t.Fatal("an idle writer refuses a large state")
+	}
+	c.store(metalKVHash{1}, []byte{1, 2, 3, 4}, false)
+	c.store(metalKVHash{2}, []byte{5, 6, 7, 8}, false)
+	c.mu.Lock()
+	c.forgetLocked(metalKVHash{2}) // the writer skips it
+	c.mu.Unlock()
+	if c.accepts(metalKVHash{1}, 4, true) || c.accepts(next, metalKVDiskPendingBytes, false) ||
+		!c.accepts(next, metalKVDiskPendingBytes-8, false) || !c.accepts(next, metalKVDiskPendingBytes, true) {
+		t.Fatalf("wrong decision with %d bytes queued", c.waiting)
+	}
+	go c.writer()
+	c.close()
+	if c.waiting != 0 || c.accepts(next, 4, true) {
+		t.Fatalf("%d bytes still queued after closing", c.waiting)
 	}
 }
 
@@ -50,7 +77,7 @@ func TestMetalKVDiskTrimBeforeWriter(t *testing.T) {
 	if err != nil || len(files) != 1 {
 		t.Fatalf("expected one persisted page, got %d: %v", len(files), err)
 	}
-	if got, ok := c.load(metalKVHash{2}); !ok || got[0] != 2 {
+	if got, ok := c.load(metalKVHash{2}, 4); !ok || got[0] != 2 {
 		t.Fatal("missing last page")
 	}
 }

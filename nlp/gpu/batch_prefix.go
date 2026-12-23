@@ -14,6 +14,7 @@ type checkpointKind uint8
 
 const (
 	periodicCheckpoint checkpointKind = iota
+	tailCheckpoint                    // one of the last two stops before the prompt end
 	branchCheckpoint
 	promptCheckpoint
 )

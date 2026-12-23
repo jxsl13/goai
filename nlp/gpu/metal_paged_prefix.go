@@ -174,6 +174,7 @@ func (b *batchedMetalDecoder) evictIdlePage(e *list.Element) uint32 {
 	p := b.paged
 	entry := e.Value.(*metalCachedPage)
 	b.spillPage(entry, false)
+	b.spillCheckpoint(entry, false)
 	p.idle.Remove(entry.idle)
 	delete(p.byHash, entry.key)
 	p.pageCache[entry.page] = nil

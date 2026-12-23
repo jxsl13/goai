@@ -137,7 +137,11 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	var shared []uint32
 	var boundary *metalCachedPage
 	if b.paged != nil && !mtp && !b.slotOnly {
-		b.loadDiskPrefix(prefix, key)
+		if b.model.qwen35 != nil {
+			b.loadDiskCheckpoint(prefix, key)
+		} else {
+			b.loadDiskPrefix(prefix, key)
+		}
 		shared, boundary = b.paged.matchPrefix(prefix, b.model.qwen35 != nil, key)
 	}
 	preferred, liveMatch := b.preferredPromptSlot(tokens, limit, key)
@@ -515,6 +519,7 @@ func (s *metalBatchSequence) promptState() growBuffer {
 				if p.state.b != nil {
 					return p.takePrivateState()
 				}
+				b.spillCheckpoint(oldest, false)
 				return b.paged.takeCheckpoint(oldest)
 			}
 		}
@@ -576,6 +581,7 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 				return state
 			}
 		}
+		b.spillCheckpoint(entry, false)
 		return b.paged.takeCheckpoint(entry)
 	}
 	// The budget is held by live context-shift snapshots.
@@ -603,7 +609,7 @@ func (b *batchedMetalDecoder) recyclePeriodic(owner int) growBuffer {
 	var victim *metalCachedPage
 	for e := b.paged.states.Front(); e != nil; e = e.Next() {
 		entry := e.Value.(*metalCachedPage)
-		if entry.kind != periodicCheckpoint {
+		if entry.kind >= branchCheckpoint {
 			continue
 		}
 		victim = entry
@@ -614,6 +620,7 @@ func (b *batchedMetalDecoder) recyclePeriodic(owner int) growBuffer {
 	if victim == nil {
 		return growBuffer{}
 	}
+	b.spillCheckpoint(victim, false)
 	return b.paged.takeCheckpoint(victim)
 }
 

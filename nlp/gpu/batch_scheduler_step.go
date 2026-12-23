@@ -869,7 +869,14 @@ func (b *batchIteration) advancePrefill(rows int) {
 			continue
 		}
 		if b.keepPromptCheckpoint(r.pos, end, queued) {
-			r.rememberBlockPrefix(r.pos, periodicCheckpoint)
+			kind := periodicCheckpoint
+			// A follow-up with another ending often misses the last full
+			// page. The stop before it still matches.
+			last := end - end%sharedPromptBlock
+			if r.pos == last || b.nextQwenPromptCheckpoint(r.pos, end) == last {
+				kind = tailCheckpoint
+			}
+			r.rememberBlockPrefix(r.pos, kind)
 		} else if seq, ok := r.seq.(interface{ parkPromptCheckpoint([]int) }); ok {
 			seq.parkPromptCheckpoint(r.history[:r.pos])
 		}
