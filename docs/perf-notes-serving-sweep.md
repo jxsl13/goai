@@ -427,6 +427,42 @@ go test ./nlp/gpu -run '^TestQueuedConversationsReducePrefill$|^TestQueueBypasse
 go test -race ./nlp/gpu -run '^TestQueueWindow' -count=8
 ```
 
+On a 19-core M2 Pro with 32 GiB and Go 1.27.5, the public HTTP test
+used Qwen3.5-0.8B MTP Q4_K_M with speculation disabled, a 768-token
+paged pool, 128-row chunks and one slot. One binary ran both policies.
+A control restricted the queue window to its first entry. Before each
+arm, an unrelated 760-token prompt displaced the previous wave's KV.
+Clients sent identical token IDs six milliseconds apart and consumed
+one output token each. We alternated arm order, sampled the waiting
+count and excluded a pair when another inference process overlapped it.
+
+| HTTP trace | Pairs | FIFO prefill rows | Updated prefill rows | FIFO median | Updated median |
+|---|---:|---:|---:|---:|---:|
+| Twelve alternating forks | 4 | 5,168–5,680 | 1,072 | 2,238 ms | 598 ms |
+| Twelve unrelated prompts | 3 | 6,192 | 6,192 | 2,497 ms | 2,491 ms |
+| One unrelated request | 4 | 516 | 516 | 216 ms | 218 ms |
+
+The alternating wave peaked at eleven waiters. HTTP arrival order
+occasionally gave FIFO a cache hit. The updated policy served the
+burst 3.74× faster and matched all 88 response choices, including token
+IDs and log probabilities, across the three workloads. A preliminary
+contended series also changed the unrelated workload's latency by
+nearly 2× despite identical work counts, which motivated the occupancy
+check. In separate reversed-order process runs, the alternating burst
+took 2,557 ms on the original server, 657 ms on the candidate and
+1,103 ms on llama-server b13435. Those independent process timings
+do not control host load as closely as the paired table.
+
+With deterministic enqueue order and one slot, TinyLlama-1.1B Q4_K_M
+and Qwen3.5-0.8B both fell from 6,192 to 1,072 evaluated rows with
+contiguous and with paged KV. Every per-request vocabulary row was
+byte-identical to FIFO. In a separate two-slot Qwen3.5 trace, twelve
+four-token completions from four conversations fell from 3,120 to
+1,072 evaluated prompt rows. All 48 complete vocabulary rows matched.
+A single-slot hybrid HTTP control without a checkpoint at the 512-token
+fork reused zero tokens under both policies. Queue ordering only helps
+when the decoder can restore the requested state.
+
 ## Qwen3.5 image requests on M2 Pro, December 16, 2026
 
 The local chat endpoint served Qwen3.5-2B-Q4_K_M with its F16 projector,
