@@ -21,8 +21,24 @@ type BatchRequest struct {
 	// Sampler selects a token from the next-token logits.
 	Sampler nlp.TokenSampler
 	// LogitBias adds per-token scores before history penalties and sampling.
+	// A negative infinite score masks a token.
 	// IDs outside the model vocabulary are ignored.
 	LogitBias map[int]float32
+	// CachePrompt overrides the scheduler's default prefix reuse for this request.
+	CachePrompt *bool
+	// SharedPrefix counts the prompt tokens that later requests are likely to
+	// start with, such as a system prompt and tool declarations. For models
+	// that resume prompts from recurrent checkpoints, BatchScheduler keeps
+	// the last periodic checkpoint within it longer than others. It changes
+	// no output, and other decoders ignore it.
+	SharedPrefix int
+	// Priority orders waiting requests when admission is constrained. Larger values go first.
+	// Ageing bounds how many times a later request can pass an older one.
+	Priority int
+	// ExpectedOutputTokens is an optional reply-length estimate for breaking ties
+	// between equally ranked waiting requests. It is capped at the generation
+	// limit, which is also the default when the estimate is zero.
+	ExpectedOutputTokens int
 	// Options specify per-sequence stopping and streaming.
 	Options []nlp.GenerateOption
 	// Logprobs requests the chosen token's log probability and this many
@@ -30,6 +46,35 @@ type BatchRequest struct {
 	Logprobs *int
 	// DisableSpeculation opts out of prompt lookup in a speculative scheduler.
 	DisableSpeculation bool
+	// LookupText returns text the output may copy although the prompt spells it
+	// differently, such as a file the prompt shows with line numbers. Prompt
+	// lookup also drafts from it. It never changes the output. Submit calls it
+	// once if the request can use prompt lookup; other decoders and fixed
+	// n-gram modes ignore it.
+	LookupText func() []int
+	// LoRA sets one scale per adapter the decoder loaded (WithMetalLoRA), in
+	// load order. Nil uses the decoder's default scales; decoders without
+	// adapters reject a non-nil LoRA.
+	LoRA []float32
+	// ContextShift, when present, lets a BatchScheduler request generate
+	// past the context: MaxNew is then not capped by it. Other decoders
+	// ignore it.
+	ContextShift *ContextShift
+}
+
+// ContextShift drops old tokens when a request fills its context, as
+// llama-server's --context-shift: the first Keep tokens stay, the next
+// Discard tokens go and the rest moves up. llama-server rotates the cached
+// keys of the moved tokens; the scheduler recomputes the moved tokens
+// using the retained prefix. Recurrent models without a matching checkpoint
+// rebuild the shortened history.
+type ContextShift struct {
+	// Keep counts the tokens at the start that are never dropped, at most
+	// the context minus 4.
+	Keep int
+	// Discard counts the tokens dropped per shift. Zero drops half of the
+	// tokens after Keep.
+	Discard int
 }
 
 // GenerateBatch generates from independent prompts in one decoder. It returns
@@ -55,6 +100,9 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 	}()
 	ctx := dec.Ctx()
 	for i, req := range requests {
+		if req.CachePrompt != nil && *req.CachePrompt {
+			return nil, fmt.Errorf("nlp/gpu: batch request %d uses prompt caching without a scheduler", i)
+		}
 		if req.Logprobs != nil {
 			return nil, fmt.Errorf("nlp/gpu: batch request %d uses logprobs without a scheduler", i)
 		}
@@ -75,9 +123,18 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 		if count <= 0 {
 			continue
 		}
+		if err := checkBatchLoRA(dec, req.LoRA); err != nil {
+			return nil, err
+		}
 		seq := dec.NewSequence()
 		if seq == nil {
 			return nil, fmt.Errorf("nlp/gpu: no free slot for batch request %d", i)
+		}
+		if req.LoRA != nil {
+			if err := seq.(LoRASequence).SetLoRAScales(req.LoRA); err != nil {
+				seq.Release()
+				return nil, err
+			}
 		}
 		states[i] = state{end: size + count, seq: seq, control: generation.Resolve(req.Options)}
 		active = append(active, i)
@@ -201,11 +258,15 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 
 func validateBatchLogitBias(bias map[int]float32) error {
 	for id, value := range bias {
-		if id < 0 || !(value >= -100 && value <= 100) {
+		if id < 0 || !(value >= -100 && value <= 100) && !hardLogitMask(value) {
 			return fmt.Errorf("nlp/gpu: invalid logit bias for token %d", id)
 		}
 	}
 	return nil
+}
+
+func hardLogitMask(value float32) bool {
+	return math.IsInf(float64(value), -1)
 }
 
 func sampleBatchRow(sampler nlp.TokenSampler, row []float32, logits []float64, history []int, bias map[int]float32) int {
@@ -217,7 +278,11 @@ func sampleBatchRow(sampler nlp.TokenSampler, row []float32, logits []float64, h
 	}
 	for id, value := range bias {
 		if uint(id) < uint(len(logits)) {
-			logits[id] += float64(value)
+			if hardLogitMask(value) {
+				logits[id] = math.Inf(-1)
+			} else {
+				logits[id] += float64(value)
+			}
 		}
 	}
 	if sampler == nil {

@@ -51,6 +51,10 @@ type f16KVRecorder interface {
 	MHAF16KV(q, k, v, o buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error
 }
 
+type sinkF16KVRecorder interface {
+	MHAWithSinksF16KV(q, k, v, sinks, out buffer, sq, sk, heads, kvHeads, dim, window int, scale float32) error
+}
+
 type kvStorage uint8
 
 const (
@@ -196,9 +200,21 @@ func (l f32Linear) recordAdd(r recorder, x, _, dst buffer, m, _ int) error {
 	return r.MatMulAcc(x, l.w, dst, m, l.k, l.n)
 }
 
-type quantLinear struct{ w qweight }
+type quantLinear struct {
+	w                 qweight
+	float32Projection bool
+}
 
 func (l quantLinear) record(r recorder, x, o buffer, m int) error {
+	if l.float32Projection {
+		precise, ok := r.(interface {
+			QMatMulResidentFloat32(x buffer, w qweight, out buffer, rows int) error
+		})
+		if !ok {
+			return fmt.Errorf("nlp/gpu: recorder lacks float32 quantized projection")
+		}
+		return precise.QMatMulResidentFloat32(x, l.w, o, m)
+	}
 	return r.QMatMulResident(x, l.w, o, m)
 }
 
@@ -219,11 +235,11 @@ func (l quantLinear) recordAdd(r recorder, x, scratch, dst buffer, m, width int)
 	// Bound the add to the m rows actually written. Without this it runs over the whole
 	// context-sized buffer — 1024x the traffic at ctx=1024, and it dominated decode.
 	if bn, ok := r.(binaryNRecorder); ok && width > 0 {
-		e := r.QMatMulResident(x, l.w, scratch, m)
+		e := l.record(r, x, scratch, m)
 		e = firstErr(e, recordBarrier(r))
 		return firstErr(e, bn.BinaryN(dst, scratch, dst, binaryAdd, m*width))
 	}
-	e := r.QMatMulResident(x, l.w, scratch, m)
+	e := l.record(r, x, scratch, m)
 	e = firstErr(e, recordBarrier(r))
 	return firstErr(e, r.Binary(dst, scratch, dst, binaryAdd))
 }
@@ -269,6 +285,9 @@ type backendOps struct {
 	// Metal command buffers are independent objects → true; the vulkan bridge keeps ONE
 	// global recording context → false (pre-encoding there would clobber the in-flight one).
 	asyncEncode bool
+	// hostFFN lists zero-based dense blocks whose SwiGLU feed-forward runs
+	// on the CPU instead of being uploaded. Only quantized Llama decoders read it.
+	hostFFN map[int]bool
 	// fusedGateUp: the backend's recorder implements swiGLUHalvesRecorder, so a SwiGLU FFN's
 	// ffn_gate|ffn_up can be column-fused into ONE GEMV (into the gu buffer) + one SwiGLUHalves op,
 	// instead of two GEMVs + a Binary SwiGLU. Used by CUDA and compatible quantized Metal decoders.
@@ -304,6 +323,8 @@ type moeFFN struct {
 }
 
 type block struct {
+	hostMoE                    *nlp.QuantMoE
+	hostFFN                    *nn.QuantSwiGLU
 	ropeInterleaved            bool
 	qkNormAfterRoPE            bool
 	wq, wk, wv, wo, wG, wU, wD linear
@@ -312,14 +333,19 @@ type block struct {
 	// nil = fall back to wq/wk/wv (quantized blocks whose projections mix quant types).
 	wqkv linear
 	// wqkvPrefill groups mixed quantized projections when the batch meets
-	// minMixedQKVRows. Other batches use the individual wq/wk/wv weights.
-	wqkvPrefill     linear
-	minMixedQKVRows int
+	// allowed row range. Other batches use the individual wq/wk/wv weights.
+	wqkvPrefill                      linear
+	minMixedQKVRows, maxMixedQKVRows int
 	// wGU is the column-fused ffn_gate|ffn_up projection: one [in, 2·hidden] weight whose output row
 	// is [gate | up]. Non-nil (built when ops.fusedGateUp) = recordFFN runs one
 	// GEMV into the gu buffer + one SwiGLUHalves; nil = the separate wG/wU two-GEMV SwiGLU path.
 	wGU                 linear
 	gAttn, gFFN, kC, vC buffer
+	attentionSinks      buffer
+	attentionWindow     int
+	rotaryInverse       buffer
+	routerBias          buffer
+	expertBias          [3]buffer
 	bAttn, bFFN         buffer // LayerNorm betas (nil ⇒ RMSNorm, the Llama default)
 	// projection biases (nil ⇒ no bias): the fused-QKV bias [D+2·kvDim], the o-proj bias [D],
 	// and the GELU-MLP fc [hidden] / proj [D] biases — GPT-NeoX/Phi/StarCoder2 carry them.
@@ -371,6 +397,7 @@ type decoderScratch struct {
 // Decoder holds a Llama's weights + KV cache as device-resident buffers and runs one batched decode
 // step per token. Not safe for concurrent use — one Decoder per goroutine. Release when done.
 type Decoder struct {
+	hostExperts                                   *hostExperts
 	eager                                         *generation.EagerDecode
 	hostLogits                                    []float32
 	ops                                           backendOps
@@ -379,16 +406,19 @@ type Decoder struct {
 	qDim                                          int // attention Q/O width = h·dk; == d (model dim) unless head_dim is decoupled (Gemma)
 	rotaryGain                                    float32
 	profiledRotary                                bool
-	rotaryDim                                     int     // rotated channels/head; == dk for full RoPE (Llama), < dk for partial rotary (GPT-NeoX/Phi/StableLM)
-	lnBias                                        bool    // true ⇒ LayerNorm-with-bias norms (StableLM/Phi/StarCoder2); false ⇒ RMSNorm (Llama)
-	ffnGELU                                       bool    // true ⇒ 2-layer GELU MLP (fc→GELU→proj: GPT-NeoX/Phi/StarCoder2); false ⇒ SwiGLU (Llama/StableLM)
-	ffnReLU2                                      bool    // true ⇒ 2-layer squared-ReLU MLP (fc→relu²→proj: Nemotron); mutually exclusive with ffnGELU
-	ffnGEGLU                                      bool    // true ⇒ GeGLU MLP: down(GELU(gate)⊙up) — Gemma's GELU-gated variant of SwiGLU
+	rotaryDim                                     int // rotated channels/head; == dk for full RoPE (Llama), < dk for partial rotary (GPT-NeoX/Phi/StableLM)
+	normGroups                                    int
+	lnBias                                        bool // true ⇒ LayerNorm-with-bias norms (StableLM/Phi/StarCoder2); false ⇒ RMSNorm (Llama)
+	ffnGELU                                       bool // true ⇒ 2-layer GELU MLP (fc→GELU→proj: GPT-NeoX/Phi/StarCoder2); false ⇒ SwiGLU (Llama/StableLM)
+	ffnReLU2                                      bool // true ⇒ 2-layer squared-ReLU MLP (fc→relu²→proj: Nemotron); mutually exclusive with ffnGELU
+	ffnGEGLU                                      bool // true ⇒ GeGLU MLP: down(GELU(gate)⊙up) — Gemma's GELU-gated variant of SwiGLU
+	ffnGeGLUTanh                                  bool
 	parallelRes                                   bool    // true ⇒ parallel residual: attn+FFN both read norm(x0), sum onto x (GPT-NeoX/Phi/Cohere); false ⇒ sequential (Llama)
 	parallelTwoNorm                               bool    // parallel residual with SEPARATE attn/FFN norms both over x0 (GPT-NeoX); needs the FFN norm computed pre-attn-add
 	qkNorm                                        bool    // true ⇒ RMSNorm on Q and K before RoPE (Qwen3 per-head, OLMo2 full-width); false otherwise
 	qkNormFull                                    bool    // with qkNorm: true ⇒ one RMSNorm over the whole q/k projection (OLMo2), false ⇒ per-head (Qwen3)
 	postNorm                                      bool    // true ⇒ post-norm blocks (OLMo2): sublayer reads the raw residual, its OUTPUT is normed before the add
+	gemma3Images                                  bool    // a Gemma 3 decoder that can take image embeddings (GenerateGemma3Image)
 	sandwich                                      bool    // true ⇒ sandwich norms (Gemma2): pre-norm the input (gAttn/gFFN) AND post-norm the output (gAttn2/gFFN2)
 	attnCap                                       float32 // >0 ⇒ Gemma2 attention-logit soft-cap magnitude (via MHACap); 0 ⇒ plain MHA
 	noRope                                        bool    // true ⇒ no rotary position embedding (MPT: position enters via ALiBi only)
@@ -402,6 +432,10 @@ type Decoder struct {
 	routedScale                                   float32 // DeepSeek-V2 routed-expert weight multiplier (routed_scaling_factor); 1 otherwise
 	mla                                           bool    // true ⇒ DeepSeek-V2 Multi-head Latent Attention (rectangular, low-rank latent KV, decoupled RoPE)
 	mlaCompact                                    bool    // cache one shared normalized latent and rotary key per token
+	mlaPrefix                                     *mlaPromptCache
+	mlaStreamPrefill                              bool    // backend supports tiled reconstruction of the compact F16 cache
+	mlaTileReconstructed                          bool    // bound reconstructed F16 prompt scratch on M2 Pro
+	mlaLongPrefill                                bool    // preserve the dense stem and first routed layer when widening long batched appends
 	mamba                                         bool    // true ⇒ Mamba selective-state-space blocks (no attention, no KV cache; linear-time recurrent decode)
 	dInner, mambaN, dConv, dtRank                 int     // Mamba block dims: inner width (e·d), SSM state size, conv kernel, Δ low-rank
 	mamba2                                        bool    // true ⇒ Mamba-2 SSD blocks (scalar-per-head decay, grouped B/C, fused in_proj, gated RMSNorm)
@@ -418,7 +452,7 @@ type Decoder struct {
 	residualWeights                               *bufSlot
 	fastCachedAttention                           bool
 	kvStorage                                     kvStorage
-	metalPoolPages                                int
+	metalKVLayout                                 metalKVLayout
 
 	blocks                                                         []block
 	out                                                            linear
@@ -427,6 +461,8 @@ type Decoder struct {
 	logitsRows                                                     int
 	fullLogits                                                     growBuffer
 	scratchRows                                                    int
+	mlaScoreBytes                                                  int64
+	mlaScores                                                      buffer
 	fullScratch                                                    decoderScratch
 	gu                                                             *bufSlot // fused gate|up GEMV output [·, 2·hidden] (nil unless ops.fusedGateUp)
 	moeGate, moeW, moeCol                                          *bufSlot // sparse-MoE scratch: router logits [·,E], routing weights [·,E], one weight column [·]
@@ -443,8 +479,9 @@ type Decoder struct {
 	table                                                          *tensor.Tensor // token embedding, host-side gather source
 	invHost                                                        []float32      // RoPE inverse freqs (uploaded by allocScratch)
 	embedHost                                                      []float32      // reusable single-token embedding upload row [d]
-	mappedEmbed                                                    *gguf.QuantTensor
+	mappedEmbed                                                    gguf.QuantTensor
 	qwen35                                                         *qwen35Decoder // Qwen3.5 hybrid scratch; nil for other models
+	mropeSections                                                  [4]int         // multimodal rotary sections of a dense decoder (PaddleOCR-VL); zero otherwise
 	separateQKVOnly                                                bool
 	embedBatchHost                                                 []float32 // reusable batched embedding upload rows, retained at the high-water row count
 	// eagerGenerateResultControl retains the historical per-token logits allocations for same-binary benchmarks.
@@ -473,12 +510,12 @@ type growBuffer struct {
 	n int
 }
 
-func (g *growBuffer) ensure(newBuffer func([]float32) (buffer, error), n int) (buffer, error) {
+func (g *growBuffer) ensure(ops *backendOps, n int) (buffer, error) {
 	if g.b != nil && g.n >= n {
 		return g.b, nil
 	}
 	g.release()
-	b, err := newBuffer(make([]float32, n))
+	b, err := ops.scratchBuffer(n)
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +534,7 @@ func logitsForRows(ops backendOps, resident buffer, residentRows int, overflow *
 	if rows <= residentRows {
 		return resident, nil
 	}
-	return overflow.ensure(ops.newBuffer, rows*vocab)
+	return overflow.ensure(&ops, rows*vocab)
 }
 
 // newDecoderCommon sets the geometry, RoPE frequencies and scratch buffers shared by the f32 and
@@ -511,7 +548,7 @@ func newDecoderWithHeadDim(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backe
 		ops: ops,
 		d:   cfg.Dim, h: cfg.Heads, kvH: cfg.KVHeads, hidden: cfg.Hidden, v: cfg.Vocab,
 		maxLen: cfg.Ctx, eps: float32(cfg.Eps), table: tokEmb,
-		pendingPos: -1, embMult: 1, embedHost: make([]float32, cfg.Dim),
+		pendingPos: -1, embMult: 1, embedHost: make([]float32, cfg.Dim), mropeSections: cfg.MRoPESections,
 	}
 	if d.kvH <= 0 {
 		d.kvH = d.h
@@ -527,9 +564,11 @@ func newDecoderWithHeadDim(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backe
 	d.kvDim = d.kvH * d.dk
 	d.half = d.dk / 2
 	d.rotaryDim = d.dk // full RoPE by default; partial-rotary constructors override before allocScratch
-	d.scale = float32(1.0 / math.Sqrt(float64(d.dk)))
+	// YaRN scales rotated queries and keys by m, so attention logits by m².
+	ropeGain := cfg.RoPEMagnitude()
+	d.scale = float32(ropeGain * ropeGain / math.Sqrt(float64(d.dk)))
 
-	invF64, posDiv64 := backend.RoPEFreqs(d.dk, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: d.h})
+	invF64, posDiv64 := backend.RoPEFreqs(d.dk, cfg.RoPE(d.h, 0))
 	d.rotaryGain = 1
 	if profile := cfg.RoPE(d.h, 0).Profile; profile != nil {
 		if ops.name != string(backend.Metal) {
@@ -582,7 +621,7 @@ func (d *Decoder) recordQKVProjWith(r recorder, w linear, bias buffer, rows int)
 	return e
 }
 
-func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
+func (d *Decoder) recordSeparateProjections(r recorder, b block, rows int) error {
 	e := firstErr(
 		b.wq.record(r, d.xn.b, d.q.b, rows),
 		b.wk.record(r, d.xn.b, d.k.b, rows),
@@ -597,6 +636,11 @@ func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
 	if b.vBias != nil {
 		e = firstErr(e, r.AddBias(d.v_.b, b.vBias, d.v_.b, rows, d.kvDim))
 	}
+	return e
+}
+
+func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
+	e := d.recordSeparateProjections(r, b, rows)
 	if e != nil || b.qkNormAfterRoPE {
 		return e
 	}
@@ -651,9 +695,16 @@ func (d *Decoder) recordProfiledRotary(r recorder, q, k, inv buffer, rows, qStri
 		d.dk, d.rotaryDim, pos, d.posDiv, d.rotaryGain)
 }
 
+func (d *Decoder) rotaryInverseFor(b block) buffer {
+	if b.rotaryInverse != nil {
+		return b.rotaryInverse
+	}
+	return d.dinv.b
+}
+
 func (d *Decoder) recordSeparateRotary(r recorder, b block, start, rows, pos int) error {
 	if d.profiledRotary {
-		return d.recordProfiledRotary(r, d.q.b, d.k.b, d.dinv.b, rows, d.qDim, d.kvDim, start*d.qDim, start*d.kvDim, pos)
+		return d.recordProfiledRotary(r, d.q.b, d.k.b, d.rotaryInverseFor(b), rows, d.qDim, d.kvDim, start*d.qDim, start*d.kvDim, pos)
 	}
 	if b.ropeInterleaved {
 		rope, ok := r.(interface {
@@ -664,9 +715,10 @@ func (d *Decoder) recordSeparateRotary(r recorder, b block, start, rows, pos int
 		}
 		return rope.RoPEInterleavedQK(d.q.b, d.k.b, d.dinv.b, start, rows, d.h, d.kvH, d.dk, pos, d.posDiv)
 	}
+	inv := d.rotaryInverseFor(b)
 	err := firstErr(
-		r.RoPEAt(d.q.b, d.dinv.b, d.q.b, start*d.qDim, rows, d.qDim, d.h, d.dk, d.half, pos, d.posDiv),
-		r.RoPEAt(d.k.b, d.dinv.b, d.k.b, start*d.kvDim, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
+		r.RoPEAt(d.q.b, inv, d.q.b, start*d.qDim, rows, d.qDim, d.h, d.dk, d.half, pos, d.posDiv),
+		r.RoPEAt(d.k.b, inv, d.k.b, start*d.kvDim, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
 	)
 	if err != nil || !b.qkNormAfterRoPE {
 		return err
@@ -720,34 +772,71 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 	)
 }
 
-// recordMHA runs attention against the configured cache. Initial prefill
-// can pass kvF32 to recordMHAStorage to consume its uncompressed K/V rows.
-func (d *Decoder) recordMHA(r recorder, features *modelRecorders, q, kC, vC, o buffer, sq, sk int) error {
-	return d.recordMHAStorage(r, features, q, kC, vC, o, sq, sk, d.kvStorage)
-}
-
 // SetFastCachedAttention enables a different float32 softmax reduction for
 // multi-token appends to a binary16 KV cache on Apple M2. It can change
-// logits and generated text. Configure the decoder between forwards.
-// The default preserves the ordinary cached-attention reduction.
-func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
+// logits and generated text. On M2 Pro, the compact DeepSeek-V2-Lite decoder
+// can reconstruct per-head K/V in tiles at 2,048–32,768 visible keys and
+// use key-blocked latent attention above that range. Direct generation and
+// full-row scoring can split fresh and cached prompts into batches of up to
+// 2,048 rows. On eligible resident models, complete 1,024- or
+// 2,048-row tiles can extend streamed attention in later blocks through
+// 65,536 keys. The batched decoder uses [WithMetalFastCachedAttentionRows].
+// Set the mode before starting a sequence. Recompute the prefix at position
+// zero to replay a sequence entirely under a different mode.
+func (d *Decoder) SetFastCachedAttention(enabled bool) {
+	if enabled != d.fastCachedAttention {
+		d.mlaPrefix.truncate(0)
+		if q := d.qwen35; q != nil && q.prefix != nil {
+			q.prefix.clear()
+		}
+		d.fastCachedAttention = enabled
+	}
+}
 
-func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, vC, o buffer, sq, sk int, storage kvStorage) error {
+// Initial prefill can pass kvF32 to consume its uncompressed K/V rows.
+func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, vC, o, sinks buffer, sq, sk, window int, storage kvStorage) error {
+	return d.recordMHAMasked(r, features, q, kC, vC, o, sinks, sq, sk, window, storage, true)
+}
+
+// recordMHAMasked records attention of sq query rows ending at key sk. A
+// non-causal block also sees the keys after each row; a sliding window still
+// trails each row's own position.
+func (d *Decoder) recordMHAMasked(r recorder, features *modelRecorders, q, kC, vC, o, sinks buffer, sq, sk, window int, storage kvStorage, causal bool) error {
+	mask := 1
+	if !causal {
+		if sinks != nil || d.aliBiSlopes != nil || d.attnCap > 0 || storage == kvQ8 {
+			return fmt.Errorf("nlp/gpu(%s): bidirectional attention needs plain float16 or float32 keys", d.ops.name)
+		}
+		mask = 0
+	}
+	if sinks != nil {
+		sr, ok := r.(sinkF16KVRecorder)
+		if storage != kvF16 || !ok {
+			return fmt.Errorf("nlp/gpu(%s): learned attention sinks require a binary16 KV recorder", d.ops.name)
+		}
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+		return sr.MHAWithSinksF16KV(q, kC, vC, sinks, o, sq, sk, d.h, d.kvH, d.dk, window, d.scale)
+	}
 	if d.aliBiSlopes != nil {
-		return features.alibi.MHAALiBi(q, kC, vC, o, d.aliBiSlopes, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
+		return features.alibi.MHAALiBi(q, kC, vC, o, d.aliBiSlopes, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, window, d.scale)
 	}
 	if d.attnCap > 0 {
-		return features.capped.MHACap(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale, d.attnCap)
+		return features.capped.MHACap(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, window, d.scale, d.attnCap)
 	}
 	if storage == kvQ8 {
 		qr, ok := r.(q8KVRecorder)
 		if !ok {
 			return fmt.Errorf("nlp/gpu(%s): Q8 KV cache requires recorder attention capability", d.ops.name)
 		}
+		if window != 0 {
+			return fmt.Errorf("nlp/gpu(%s): Q8 KV attention does not support a sliding window", d.ops.name)
+		}
 		return qr.MHAQ8KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.dk, d.scale)
 	}
 	if storage == kvF16 {
-		if d.fastCachedAttention && sq > 1 && sk > sq {
+		if window == 0 && causal && d.fastCachedAttention && sq > 1 && sk > sq {
 			if fast, ok := r.(fastCachedAttentionRecorder); ok {
 				return fast.FastCachedAttentionF16KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.dk, d.scale)
 			}
@@ -756,9 +845,9 @@ func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, 
 		if !ok {
 			return fmt.Errorf("nlp/gpu(%s): f16 KV cache requires recorder conversion/attention capability", d.ops.name)
 		}
-		return fr.MHAF16KV(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
+		return fr.MHAF16KV(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, mask, window, d.scale)
 	}
-	return r.MHA(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
+	return r.MHA(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, mask, window, d.scale)
 }
 
 func (d *Decoder) recordKVPairBlit(r recorder,
@@ -845,38 +934,38 @@ func (d *Decoder) recordOutputProjection(r recorder, b block, input buffer, rows
 	return e
 }
 
-// recordDecodeAttentionFFN keeps a fused projection epilogue when available.
+// recordAttentionFFN keeps a fused projection epilogue when available.
 // Otherwise the residual add and the FFN input norm can share one dispatch.
-func (d *Decoder) recordDecodeAttentionFFN(r recorder, experts expertMixRecorder, b block) error {
+func (d *Decoder) recordAttentionFFN(r recorder, experts expertMixRecorder, b block, rows int) error {
 	fused, ok := r.(interface {
-		ResidualRMSNorm(residual, update, gain, out buffer, dim int, eps float32) (bool, error)
+		ResidualRMSNorm(residual, update, gain, out buffer, rows, dim int, eps float32) (bool, error)
 	})
-	if !ok || d.lnBias || d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm ||
-		b.oBias != nil || b.moeRouter != nil || d.residualWeights != nil {
-		return firstErr(d.recordOProj(r, b, 1), recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+	if !ok || d.normGroups > 1 || d.lnBias || d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm ||
+		b.oBias != nil || b.gAttn2 != nil || b.moeRouter != nil || d.residualWeights != nil {
+		return firstErr(d.recordOProj(r, b, rows), recordBarrier(r), d.recordFFNSublayer(r, experts, b, rows))
 	}
 	if q, ok := b.wo.(quantLinear); ok {
-		if err := q.accumulate(r, d.attn.b, d.dx.b, 1); err != gpudecode.ErrQuantAccUnsupported {
+		if err := q.accumulate(r, d.attn.b, d.dx.b, rows); err != gpudecode.ErrQuantAccUnsupported {
 			if err != nil {
 				return err
 			}
-			return firstErr(recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+			return firstErr(recordBarrier(r), d.recordFFNSublayer(r, experts, b, rows))
 		}
 	} else {
-		return firstErr(d.recordOProj(r, b, 1), recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+		return firstErr(d.recordOProj(r, b, rows), recordBarrier(r), d.recordFFNSublayer(r, experts, b, rows))
 	}
-	if err := firstErr(b.wo.record(r, d.attn.b, d.ao.b, 1), recordBarrier(r)); err != nil {
+	if err := firstErr(b.wo.record(r, d.attn.b, d.ao.b, rows), recordBarrier(r)); err != nil {
 		return err
 	}
-	used, err := fused.ResidualRMSNorm(d.dx.b, d.ao.b, b.gFFN, d.xn2.b, d.d, d.eps)
+	used, err := fused.ResidualRMSNorm(d.dx.b, d.ao.b, b.gFFN, d.xn2.b, rows, d.d, d.eps)
 	if err != nil {
 		return err
 	}
 	if used {
-		return firstErr(recordBarrier(r), d.recordFFN(r, b, d.xn2.b, 1))
+		return firstErr(recordBarrier(r), d.recordFFN(r, b, d.xn2.b, rows))
 	}
-	return firstErr(d.binElem(r, d.dx.b, d.ao.b, d.dx.b, binaryAdd, 1, d.d),
-		recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+	return firstErr(d.binElem(r, d.dx.b, d.ao.b, d.dx.b, binaryAdd, rows, d.d),
+		recordBarrier(r), d.recordFFNSublayer(r, experts, b, rows))
 }
 
 // recordDownProj records the FFN down-projection's residual epilogue: dx += act·Wdown, either fused
@@ -913,11 +1002,35 @@ func (d *Decoder) recordScaledResidual(r recorder, proj linear, in, update buffe
 // recordLogits records the final projection to logits (xn·Out) plus the optional output bias
 // (Phi's biased untied lm_head; nil ⇒ no bias, as for Llama/StableLM/StarCoder2).
 func (d *Decoder) recordLogits(r recorder, logits buffer, rows int) error {
-	e := d.out.record(r, d.xn.b, logits, rows)
+	return d.recordLogitsFrom(r, d.xn.b, logits, rows)
+}
+
+func (d *Decoder) recordLogitsFrom(r recorder, normalized, logits buffer, rows int) error {
+	e := d.out.record(r, normalized, logits, rows)
 	if d.outBias != nil {
 		e = firstErr(e, r.AddBias(logits, d.outBias.b, logits, rows, d.v))
 	}
 	return e
+}
+
+// recordPrefillLogits normalizes residuals and projects their logits. The compact fast path
+// uses its one-row projection for the sampling row, just as StepNLast does.
+func (d *Decoder) recordPrefillLogits(r recorder, logits buffer, rows int) error {
+	if err := firstErr(d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows),
+		d.recordLogits(r, logits, rows)); err != nil {
+		return err
+	}
+	if !d.fastCachedAttention || !d.mlaStreamPrefill || rows <= d.logitsRows {
+		return nil
+	}
+	// The multirow destination is the overflow buffer. The resident
+	// vocabulary row remains available for the same matvec as sampling.
+	// Preserve every normalized row in xn for StepNHidden.
+	return firstErr(recordBarrier(r),
+		r.Blit(d.dx.b, (rows-1)*d.d, d.dx.b, 0, d.d), recordBarrier(r),
+		d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn2.b, 1),
+		d.recordLogitsFrom(r, d.xn2.b, d.logits.b, 1), recordBarrier(r),
+		r.Blit(d.logits.b, 0, logits, (rows-1)*d.v, d.v))
 }
 
 // recordFFNSublayer records the FFN norm + the FFN with its residual-add epilogue. Sequential
@@ -926,13 +1039,19 @@ func (d *Decoder) recordLogits(r recorder, logits buffer, rows int) error {
 // survives attention since recordOProj writes dx, not xn) and adds onto the residual in parallel —
 // no second norm. Both leave dx += FFN(·).
 func (d *Decoder) recordFFNSublayer(r recorder, experts expertMixRecorder, b block, rows int) error {
-	if b.moeRouter != nil {
+	return d.recordFFNRows(r, experts, b, rows, nil)
+}
+
+// selected lists the only rows needed after this block. An empty slice
+// means all rows. Keep dense products at their original batch size.
+func (d *Decoder) recordFFNRows(r recorder, experts expertMixRecorder, b block, rows int, selected []int) error {
+	if b.moeRouter != nil || b.hostMoE != nil {
 		// sparse MoE — per BLOCK (DeepSeek-V2 mixes dense and MoE layers): pre-norm, then route →
 		// per-expert SwiGLU → weighted combine (+ optional shared expert).
 		if e := d.norm(r, d.dx.b, b.gFFN, b.bFFN, d.xn2.b, rows); e != nil {
 			return e
 		}
-		return d.recordMoE(r, experts, b, d.xn2.b, rows)
+		return d.recordMoE(r, experts, b, d.xn2.b, rows, selected)
 	}
 	if d.postNorm {
 		return d.recordFFN(r, b, d.dx.b, rows) // post-norm: FFN reads the raw residual; recordDownProj norms its output
@@ -955,10 +1074,15 @@ func (d *Decoder) recordFFNSublayer(r recorder, experts expertMixRecorder, b blo
 // recordMoE computes router logits from the normalized input and adds the
 // weighted expert outputs to the residual. Resident expert banks use indexed
 // routing. Individual expert weights use the recorder's per-expert dispatch.
-func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int) error {
-	if err := d.recordRoutedMoE(r, experts, b, in, rows); err != nil {
+func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int, selected []int) error {
+	if err := d.recordRoutedMoE(r, experts, b, in, rows, selected); err != nil {
 		return err
 	}
+	return d.recordSharedExpert(r, b, in, rows)
+}
+
+// recordSharedExpert adds the expert that every token uses, if there is one.
+func (d *Decoder) recordSharedExpert(r recorder, b block, in buffer, rows int) error {
 	if b.moeShared.wG == nil {
 		return nil
 	}
@@ -974,8 +1098,19 @@ func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in b
 	if b.moeSharedGate == nil {
 		return firstErr(e, s.wD.recordAdd(r, d.gate.b, d.mo.b, d.dx.b, rows, d.d))
 	}
-	return firstErr(e,
-		s.wD.record(r, d.gate.b, d.mo.b, rows),
+	if err := firstErr(e, s.wD.record(r, d.gate.b, d.mo.b, rows)); err != nil {
+		return err
+	}
+	// The fused operation reads the down projection and orders that
+	// dependency itself. The separate gate can run alongside down.
+	if fused, ok := r.(sharedExpertRecorder); ok {
+		if gate, ok := b.moeSharedGate.(f32Linear); ok && gate.n == 1 && gate.k == d.d {
+			if used, err := fused.SharedExpertAdd(in, gate.w, d.mo.b, d.dx.b, rows, d.d); used || err != nil {
+				return err
+			}
+		}
+	}
+	return firstErr(
 		b.moeSharedGate.record(r, in, d.moeCol.b, rows),
 		recordBarrier(r),
 		r.Unary(d.moeCol.b, d.moeCol.b, unarySigmoid),
@@ -984,7 +1119,10 @@ func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in b
 	)
 }
 
-func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int) error {
+func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int, selected []int) error {
+	if b.hostMoE != nil {
+		return d.recordHostExperts(r, b.hostMoE, in, rows)
+	}
 	if b.moeBank != nil {
 		if err := recordBarrier(r); err != nil {
 			return err
@@ -994,6 +1132,31 @@ func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block
 		}
 		if err := recordBarrier(r); err != nil {
 			return err
+		}
+		if b.routerBias != nil {
+			if err := r.AddBias(d.moeGate.b, b.routerBias, d.moeGate.b, rows, d.nExperts); err != nil {
+				return err
+			}
+			if err := recordBarrier(r); err != nil {
+				return err
+			}
+		}
+		if b.expertBias[0] != nil {
+			native, ok := r.(interface {
+				MoEAddBiasedMXFP4(x, logits, residual, gateBias, upBias, downBias buffer,
+					weights qweight, rows, topK int, scale float32) error
+			})
+			if !ok {
+				return missingRecorderFeature(d.ops.name, "biased MXFP4 experts")
+			}
+			return native.MoEAddBiasedMXFP4(in, d.moeGate.b, d.dx.b,
+				b.expertBias[0], b.expertBias[1], b.expertBias[2], b.moeBank, rows, d.topK, d.routedScale)
+		}
+		if len(selected) > 0 && len(selected) < rows {
+			if partial, ok := r.(moeRowRecorder); ok {
+				return partial.MoEAddSelected(in, d.moeGate.b, d.dx.b, b.moeSelectionBias, b.moeBank,
+					rows, selected, d.topK, d.moeRaw, d.moeSigmoid, d.routedScale)
+			}
 		}
 		native, ok := r.(gpudecode.MoERecorder)
 		if !ok {
@@ -1032,19 +1195,10 @@ func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block
 	return e
 }
 
-// recordMLAAttention records DeepSeek-V2 Multi-head Latent Attention for `rows` new tokens at
-// position pos, leaving dx += attn·Wo. It fuses the reference's head-by-head build: input_layernorm →
-// low-rank q/kv latent projections (each with its own RMSNorm) → decoupled RoPE on the per-head q_pe
-// and the SHARED k_pe → assemble the rectangular per-head Q [qkHead] / K [qkHead] (k_pe broadcast to
-// every head) and the VHead-wide V straight into the KV cache → MHARect (rectangular) → o_proj.
-func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecorder, b block, pos, rows int) error {
-	H, qkH, nope, rope, vH := d.h, d.qkHead, d.qkNope, d.qkRope, d.vHead
-	kvH := nope + vH // kv_b per-head width (k_nope + value)
-	qDim, vDim := H*qkH, H*vH
-	compW := d.kvLoRA + rope // kv_a output width: [kv_latent | k_pe]
-	cache, fused := r.(mlaCacheRecorder)
-
-	e := d.norm(r, d.dx.b, b.gAttn, b.bAttn, d.xn.b, rows) // input_layernorm → xn
+func (d *Decoder) recordMLAInputs(r recorder, b block, residual buffer, pos, rows int, rotate bool) error {
+	H, qkH, nope, rope := d.h, d.qkHead, d.qkNope, d.qkRope
+	qDim := H * qkH
+	e := d.norm(r, residual, b.gAttn, b.bAttn, d.xn.b, rows) // input_layernorm → xn
 
 	if b.wq != nil {
 		e = firstErr(e, b.wq.record(r, d.xn.b, d.mlaQ.b, rows))
@@ -1055,28 +1209,91 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 			b.wqB.record(r, d.mlaCQ.b, d.mlaQ.b, rows),
 		)
 	}
-	if !fused && !d.mlaCompact {
+	if rotate {
 		for h := 0; h < H; h++ {
 			e = firstErr(e, r.RoPEAt(d.mlaQ.b, d.mlaInv.b, d.mlaQ.b, h*qkH+nope, rows, qDim, 1, rope, rope/2, pos, d.mlaPosDiv))
 		}
 	}
 
-	// KV: compressed = kv_a_proj(xn) → [kv_latent | k_pe]; RoPE the shared k_pe in place; norm the
-	// latent and expand kv = kv_b_proj(kv_a_layernorm(latent)).
-	e = firstErr(e, b.wkvA.record(r, d.xn.b, d.mlaComp.b, rows))
-	if !fused && !d.mlaCompact {
+	return firstErr(e, d.recordMLAKV(r, b, pos, rows, rotate))
+}
+
+func (d *Decoder) recordMLAKV(r recorder, b block, pos, rows int, rotate bool) error {
+	rope, compW := d.qkRope, d.kvLoRA+d.qkRope
+	e := b.wkvA.record(r, d.xn.b, d.mlaComp.b, rows)
+	if rotate {
 		e = firstErr(e, r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, d.kvLoRA, rows, compW, 1, rope, rope/2, pos, d.mlaPosDiv))
+	}
+	// The rotary suffix belongs to the cache, outside the normalized latent.
+	if norm, ok := r.(interface {
+		RMSNormRows(x, g, out buffer, rows, dim, stride int, eps float32) error
+	}); ok {
+		return firstErr(e, recordBarrier(r), norm.RMSNormRows(d.mlaComp.b, b.gKvA, d.mlaLatent.b, rows, d.kvLoRA, compW, d.eps))
 	}
 	e = firstErr(e,
 		r.Copy2D(d.mlaComp.b, 0, compW, d.mlaLatent.b, 0, d.kvLoRA, rows, d.kvLoRA), // extract kv_latent
 		r.RMSNorm(d.mlaLatent.b, b.gKvA, d.mlaLatent.b, rows, d.kvLoRA, d.eps),
 	)
-	if d.mlaCompact {
-		if e != nil {
-			return e
-		}
-		return d.recordCompactMLAAttention(r, b, pos, rows)
+	return e
+}
+
+// A cache-only append stops after the last layer's KV projection. No
+// later layer consumes its queries, attention output or expert activations.
+func (d *Decoder) recordLatentCacheInputs(r recorder, b block, rows int) error {
+	if err := d.norm(r, d.dx.b, b.gAttn, b.bAttn, d.xn.b, rows); err != nil {
+		return err
 	}
+	return d.recordMLAKV(r, b, 0, rows, false)
+}
+
+// Rotate only this span's key suffix at its absolute positions. The latent
+// and rotary bands occupy disjoint columns of each compact cache row.
+func (d *Decoder) appendLatentCache(r recorder, dst buffer, offset, start, pos, rows int) error {
+	rank, rope, stride := d.kvLoRA, d.qkRope, d.kvDim
+	rotary := start*stride + rank
+	if err := firstErr(
+		recordBarrier(r),
+		r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, rotary, rows, stride, 1, rope, rope/2, pos, d.mlaPosDiv),
+		recordBarrier(r),
+	); err != nil {
+		return err
+	}
+	copyRows := r.Copy2D
+	if d.kvStorage == kvF16 {
+		mla, ok := r.(mlaLatentRecorder)
+		if !ok {
+			return missingRecorderFeature(d.ops.name, "compact MLA cache")
+		}
+		copyRows = mla.Copy2DF32ToF16
+	}
+	return firstErr(
+		copyRows(d.mlaLatent.b, start*rank, rank, dst, offset, stride, rows, rank),
+		copyRows(d.mlaComp.b, rotary, stride, dst, offset+rank, stride, rows, rope),
+	)
+}
+
+// recordMLAAttention records DeepSeek-V2 Multi-head Latent Attention for `rows` new tokens at
+// position pos, leaving dx += attn·Wo. It fuses the reference's head-by-head build: input_layernorm →
+// low-rank q/kv latent projections (each with its own RMSNorm) → decoupled RoPE on the per-head q_pe
+// and the SHARED k_pe → assemble the rectangular per-head Q [qkHead] / K [qkHead] (k_pe broadcast to
+// every head) and the VHead-wide V straight into the KV cache → MHARect (rectangular) → o_proj.
+func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecorder, b block, pos, rows, maxKeys int) error {
+	if !d.mlaCompact {
+		return d.recordReconstructedAttention(r, rect, b, d.dx.b, pos, rows, false)
+	}
+	if err := d.recordMLAInputs(r, b, d.dx.b, pos, rows, false); err != nil {
+		return err
+	}
+	return d.recordCompactMLAAttention(r, b, pos, rows, maxKeys)
+}
+
+func (d *Decoder) recordReconstructedAttention(r recorder, rect rectangularAttentionRecorder, b block, residual buffer, pos, rows int, cacheOnly bool) error {
+	H, qkH, nope, rope, vH := d.h, d.qkHead, d.qkNope, d.qkRope, d.vHead
+	kvH := nope + vH
+	qDim, vDim := H*qkH, H*vH
+	compW := d.kvLoRA + rope
+	cache, fused := r.(mlaCacheRecorder)
+	e := d.recordMLAInputs(r, b, residual, pos, rows, !fused)
 	e = firstErr(e, b.wkvB.record(r, d.mlaLatent.b, d.mlaKV.b, rows))
 
 	// Assemble the new tokens' K/V into the cache at row pos: K[h] = [k_nope_h | k_pe(shared)],
@@ -1096,27 +1313,119 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 		}
 	}
 
+	if cacheOnly {
+		return e
+	}
 	// Rectangular attention over the cache [0 : pos+rows], then the output projection onto dx.
+	attend := rect.MHARect
+	if fast, ok := rect.(interface {
+		FastMHARect(q, k, v, out buffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error
+	}); d.mlaTileReconstructed && ok {
+		attend = fast.FastMHARect
+	}
 	return firstErr(e,
-		rect.MHARect(d.mlaQ.b, b.kC, b.vC, d.mlaAttn.b, rows, pos+rows, H, H, qkH, vH, 1, 0, d.mlaScale),
-		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, d.dx.b, rows, d.d), // dx += attn·Wo
+		attend(d.mlaQ.b, b.kC, b.vC, d.mlaAttn.b, rows, pos+rows, H, H, qkH, vH, 1, 0, d.mlaScale),
+		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, residual, rows, d.d), // dx += attn·Wo
 	)
 }
 
-func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows int) error {
+func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows, maxKeys int) error {
 	cache, ok := r.(mlaLatentRecorder)
 	if !ok {
 		return missingRecorderFeature(d.ops.name, "compact MLA attention")
 	}
-	return firstErr(recordBarrier(r),
-		cache.PrepareMLALatents(d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, b.mlaKeyWeights, d.mlaInv.b,
-			d.mlaLatentQ.b, b.kC, rows, d.h, d.qkNope, d.qkRope, d.kvLoRA, pos, d.mlaPosDiv),
-		recordBarrier(r),
-		cache.AttendMLALatents(d.mlaLatentQ.b, b.kC, d.mlaLatentOut.b, rows, pos+rows, d.h, d.kvLoRA, d.qkRope, d.mlaScale),
-		recordBarrier(r),
-		cache.ProjectMLALatents(d.mlaLatentOut.b, b.mlaValueWeights, d.mlaAttn.b, rows, d.h, d.kvLoRA, d.vHead),
-		recordBarrier(r),
+	return firstErr(
+		d.recordLatentSpan(r, cache, &b, d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, b.kC, pos, rows, 0, maxKeys),
 		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, d.dx.b, rows, d.d))
+}
+
+const (
+	mlaDirectPrefillRows   = 2048
+	mlaStreamMinKeys       = 2048
+	mlaStreamMaxKeys       = 32768
+	mlaLongMaxKeys         = 65536
+	mlaLongStemBlocks      = 2
+	mlaDirectCompactBlocks = 8
+)
+
+func (d *Decoder) hasLongMLAStem() bool {
+	return d.maxLen > mlaStreamMaxKeys && d.d == 2048 && len(d.blocks) > mlaLongStemBlocks &&
+		d.blocks[0].moeBank == nil && d.blocks[1].moeBank != nil
+}
+
+func (d *Decoder) canStreamLongDirectMLA() bool {
+	return d.fastCachedAttention && d.mlaStreamPrefill && d.hostExperts == nil &&
+		d.hasLongMLAStem() && len(d.blocks) > mlaDirectCompactBlocks
+}
+
+// Keep the direct caller's batch width and original attention in its
+// first eight blocks. Later blocks reuse each projected tile across all
+// live queries. The key count includes the append.
+func (d *Decoder) directLongMLATile(pos, rows int) bool {
+	return (rows == 1024 || rows == 2048) && pos+rows > mlaStreamMaxKeys &&
+		pos+rows <= mlaLongMaxKeys && d.canStreamLongDirectMLA()
+}
+
+// prefillChunkRows returns the next physical row count, including the
+// recurrent state's chunk boundaries and the compact MLA streaming limits.
+func (d *Decoder) prefillChunkRows(pos, remaining int) int {
+	if s := d.qwen35; s != nil && s.prefillRows > 0 && remaining > s.prefillRows {
+		return s.prefillChunkRows(remaining)
+	}
+	if d.mlaTileReconstructed || (d.mlaStreamPrefill && !d.fastCachedAttention) {
+		// Splitting off a small final batch changes the projection reductions.
+		// Leave at least half a tile when a request spans multiple passes.
+		const half = mlaDirectPrefillRows / 2
+		if tail := remaining - mlaDirectPrefillRows; tail > 0 && tail < half {
+			return half
+		}
+		return min(remaining, mlaDirectPrefillRows)
+	}
+	if !d.mlaStreamPrefill {
+		return remaining
+	}
+	keys := pos + remaining
+	limit, minRows := mlaStreamMaxKeys, metalBatchTile
+	if keys > mlaStreamMaxKeys && d.canStreamLongDirectMLA() {
+		limit, minRows = mlaLongMaxKeys, 1024
+	}
+	room := min(remaining, limit-pos)
+	if room < minRows {
+		return remaining
+	}
+	rows := mlaBatchTile(room)
+	if limit == mlaStreamMaxKeys {
+		if pos+rows < mlaStreamMinKeys || (isWideMLATile(remaining) && keys <= limit) {
+			return remaining
+		}
+	}
+	return rows
+}
+
+func isWideMLATile(rows int) bool {
+	return rows == 1023 || rows == 1024 || rows == 2047 || rows == 2048
+}
+
+func (d *Decoder) recordLatentSpan(r recorder, mla mlaLatentRecorder, layer *block,
+	q, compressed, latent, cache buffer, pos, rows, pad, maxKeys int) error {
+	if d.fastCachedAttention && d.mlaStreamPrefill && rows > 320 && (rows <= 512 || isWideMLATile(rows)) &&
+		pos+rows >= mlaStreamMinKeys && pos+rows <= maxKeys {
+		if stream, ok := r.(mlaStreamRecorder); ok {
+			used, err := stream.StreamMLAPrefill(q, compressed, latent, layer.mlaKeyWeights, layer.mlaValueWeights,
+				d.mlaInv.b, cache, d.mlaLatentQ.b, d.mlaAttn.b, rows, pos, d.mlaPosDiv, d.mlaScale)
+			if used || err != nil {
+				return err
+			}
+		}
+	}
+	return firstErr(recordBarrier(r),
+		mla.PrepareMLALatents(q, compressed, latent, layer.mlaKeyWeights, d.mlaInv.b,
+			d.mlaLatentQ.b, cache, rows, d.h, d.qkNope, d.qkRope, d.kvLoRA, pos, d.mlaPosDiv),
+		recordBarrier(r),
+		d.attendMLALatents(mla, cache, rows+pad, pos+rows+pad),
+		recordBarrier(r),
+		mla.ProjectMLALatents(d.mlaLatentOut.b, layer.mlaValueWeights, d.mlaAttn.b, rows, d.h, d.kvLoRA, d.vHead),
+		recordBarrier(r))
 }
 
 // recordMambaBlock records ONE Mamba selective-state-space block for a single decode token
@@ -1198,7 +1507,7 @@ func (d *Decoder) recordJambaAttn(r recorder, features *modelRecorders, b block,
 		b.wv.record(r, d.xn.b, d.v_.b, 1),
 		r.Blit(d.k.b, 0, b.kC, pos*kvDim, kvDim), // append this token's K/V rows to the cache
 		r.Blit(d.v_.b, 0, b.vC, pos*kvDim, kvDim),
-		d.recordMHA(r, features, d.q.b, b.kC, b.vC, d.attn.b, 1, pos+1),
+		d.recordMHAStorage(r, features, d.q.b, b.kC, b.vC, d.attn.b, nil, 1, pos+1, 0, d.kvStorage),
 		d.recordOProj(r, b, 1), // dx += attn·Wo
 	)
 }
@@ -1388,7 +1697,20 @@ func (d *Decoder) allocRWKVScratch(mk func(data []float32) *bufSlot) {
 	d.rwCv = mk(make([]float32, d.d))
 }
 
+func (d *Decoder) recordGeGLUTanh(r recorder, b block, in buffer, rows int) error {
+	return firstErr(
+		b.wG.record(r, in, d.gate.b, rows),
+		b.wU.record(r, in, d.up.b, rows),
+		recordBarrier(r),
+		d.binElem(r, d.gate.b, d.up.b, d.gate.b, gpudecode.BinaryGeGLUTanh, rows, d.hidden),
+		recordBarrier(r),
+	)
+}
+
 func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
+	if b.hostFFN != nil {
+		return d.recordHostFFN(r, b, in, rows)
+	}
 	if d.ffnGELU || d.ffnReLU2 {
 		act := unaryGELU // 2-layer MLP activation: GELU (GPT-NeoX/Phi/StarCoder2) or squared ReLU (Nemotron)
 		if d.ffnReLU2 {
@@ -1406,6 +1728,9 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 			e = firstErr(e, r.AddBias(d.dx.b, b.projBias, d.dx.b, rows, d.d))
 		}
 		return e
+	}
+	if d.ffnGeGLUTanh {
+		return firstErr(d.recordGeGLUTanh(r, b, in, rows), d.recordDownProj(r, b, rows))
 	}
 	if d.ffnGEGLU {
 		// GeGLU (Gemma): down(GELU(gate)⊙up). Same 3-matrix gated shape as SwiGLU, but the gate
@@ -1496,6 +1821,15 @@ func (d *Decoder) binElem(r recorder, a, b, o buffer, op, rows, width int) error
 func (d *Decoder) norm(r recorder, x, gamma, beta, o buffer, rows int) error {
 	if d.lnBias {
 		return r.LayerNorm(x, gamma, beta, o, rows, d.d, d.eps)
+	}
+	if d.normGroups > 1 {
+		grouped, ok := r.(interface {
+			GroupedRMSNorm(x, gain, out buffer, rows, dim, groups int, eps float32) error
+		})
+		if !ok {
+			return missingRecorderFeature(d.ops.name, "grouped RMSNorm")
+		}
+		return grouped.GroupedRMSNorm(x, gamma, o, rows, d.d, d.normGroups, d.eps)
 	}
 	return r.RMSNorm(x, gamma, o, rows, d.d, d.eps)
 }
@@ -1604,7 +1938,7 @@ func (d *Decoder) makeScratch(mk func(int) *bufSlot, rows int) decoderScratch {
 	}
 	if d.moe {
 		s.moeGate = mk(rows * d.nExperts)
-		if !d.residentMoE {
+		if !d.residentMoE && d.hostExperts == nil {
 			s.moeW = mk(rows * d.nExperts)
 		}
 		if !d.residentMoE || d.moeSharedWidth > 0 {
@@ -1619,8 +1953,12 @@ func (d *Decoder) makeScratch(mk func(int) *bufSlot, rows int) decoderScratch {
 		s.mlaComp = mk(rows * (d.kvLoRA + d.qkRope))
 		s.mlaLatent = mk(rows * d.kvLoRA)
 		if d.mlaCompact {
-			s.mlaLatentQ = mk(rows * d.h * (d.kvLoRA + d.qkRope))
-			s.mlaLatentOut = mk(rows * d.h * d.kvLoRA)
+			attentionRows := rows
+			if rows > 8 {
+				attentionRows += mlaTailRows
+			}
+			s.mlaLatentQ = mk(attentionRows * d.h * (d.kvLoRA + d.qkRope))
+			s.mlaLatentOut = mk(attentionRows * d.h * d.kvLoRA)
 		} else {
 			s.mlaKV = mk(rows * d.h * (d.qkNope + d.vHead))
 		}
@@ -1927,7 +2265,7 @@ func newDecoder(m *nlp.Llama, ops backendOps) (*Decoder, error) {
 	// projection bias, so nothing else in the add needs scaling), and LogitsScale divides the logits
 	// (baked as 1/LogitsScale into the untied lm_head). Separate uploads, so tied embed/lm_head is fine.
 	if cfg.AttentionMult != 0 {
-		d.scale = float32(cfg.AttentionMult)
+		d.scale = float32(cfg.AttentionMult * cfg.RoPEMagnitude() * cfg.RoPEMagnitude())
 	}
 	if cfg.EmbeddingMult != 0 && cfg.EmbeddingMult != 1 {
 		d.embMult = float32(cfg.EmbeddingMult)
@@ -3629,6 +3967,9 @@ func quantHeadDim(m *nlp.QuantLlama) int {
 // projection as a RESIDENT quantized weight consumed by the record-mode QMatMulResident (§T415).
 // The optional compact Metal cache layouts support specialized head widths.
 func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
+	if m != nil && m.RMSNormGroups > 1 && ops.name != string(backend.Metal) {
+		return nil, missingRecorderFeature(ops.name, "grouped RMSNorm")
+	}
 	headDim := quantHeadDim(m)
 	if headDim == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): invalid dense attention head geometry", ops.name)
@@ -3652,8 +3993,9 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
+	d.normGroups = m.RMSNormGroups
 	if embedding, ok := m.MappedEmbedding(); ok {
-		d.mappedEmbed = &embedding
+		d.mappedEmbed = embedding
 	}
 	return d, nil
 }
@@ -3673,7 +4015,7 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			d.embMult = float32(cfg.EmbeddingMult)
 		}
 		if cfg.AttentionMult != 0 {
-			d.scale = float32(cfg.AttentionMult)
+			d.scale = float32(cfg.AttentionMult * cfg.RoPEMagnitude() * cfg.RoPEMagnitude())
 		}
 		if cfg.ResidualMult != 0 && cfg.ResidualMult != 1 {
 			d.residualMult = float32(cfg.ResidualMult)
@@ -3788,6 +4130,9 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			if err == nil {
 				d.uploadSharedExpert(mk, qlin, &gb, moe)
 			}
+		} else if ops.hostFFN[i] {
+			gb.hostFFN = hostSwiGLU(b.FFN)
+			d.qweights = append(d.qweights, gb.hostFFN)
 		} else {
 			gb.wGU, gb.wD = qfused2(b.FFN.Gate, b.FFN.Up), qlin(b.FFN.Down)
 			if gb.wGU == nil {
@@ -3801,6 +4146,9 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			}
 			gb.minMixedQKVRows = 24
 			if q, ok := gb.wqkvPrefill.(quantLinear); ok {
+				if group, ok := q.w.(interface{ MaxPrefillRows() int }); ok {
+					gb.maxMixedQKVRows = group.MaxPrefillRows()
+				}
 				if group, ok := q.w.(interface{ SupportsShortPrefill() bool }); ok && group.SupportsShortPrefill() {
 					gb.minMixedQKVRows = 2
 					if tokenGroup, ok := q.w.(interface{ SupportsSingleToken() bool }); ok && tokenGroup.SupportsSingleToken() {
@@ -3835,6 +4183,9 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			d.separateQKVOnly = false
 		}
 		d.blocks = append(d.blocks, gb)
+	}
+	if err == nil {
+		err = d.enableHostFFN(ops.hostFFN)
 	}
 	finalGain := flat1D(norm.Gamma)
 	if ops.name == string(backend.Metal) && cfg.LogitsScale != 0 && cfg.LogitsScale != 1 {
@@ -3951,7 +4302,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			continue
 		}
 		if d.mla { // DeepSeek-V2 Multi-head Latent Attention (rectangular, low-rank latent KV)
-			if e := firstErr(d.recordMLAAttention(r, features.rectangular, b, pos, 1), d.recordFFNSublayer(r, features.experts, b, 1)); e != nil {
+			if e := firstErr(d.recordMLAAttention(r, features.rectangular, b, pos, 1, mlaStreamMaxKeys), d.recordFFNSublayer(r, features.experts, b, 1)); e != nil {
 				r.Free()
 				return nil, e
 			}
@@ -3987,7 +4338,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 				)
 			} else if e == nil {
 				e = firstErr(
-					d.ropeQK(r, features.partial, d.qkv.b, d.dinv.b, 1, D+2*kvDim, pos), // q+k bands, ONE dispatch (§T613); full ∨ partial rotary
+					d.ropeQK(r, features.partial, d.qkv.b, d.rotaryInverseFor(b), 1, D+2*kvDim, pos), // q+k bands, ONE dispatch (§T613); full ∨ partial rotary
 					d.recordKVPairBlit(r, d.qkv.b, D, d.qkv.b, D+kvDim, b.kC, b.vC, pos*kvDim, kvDim),
 				)
 			}
@@ -3997,7 +4348,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
 				!b.qkNormAfterRoPE && !d.noRope && !d.profiledRotary && d.rotaryDim == dk && compactKVHead(dk) {
 				e = fr.RoPEF16KVAppend(
-					d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC,
+					d.q.b, d.k.b, d.v_.b, d.rotaryInverseFor(b), b.kC, b.vC,
 					H, KVH, dk, d.half, pos, pos*kvDim, d.posDiv, b.ropeInterleaved,
 				)
 			} else if e == nil {
@@ -4016,9 +4367,9 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			}
 			return r, nil
 		}
-		e = firstErr(e, d.recordMHA(r, &features, qBuf, b.kC, b.vC, d.attn.b, 1, pos+1))
+		e = firstErr(e, d.recordMHAStorage(r, &features, qBuf, b.kC, b.vC, d.attn.b, b.attentionSinks, 1, pos+1, b.attentionWindow, d.kvStorage))
 		e = firstErr(e, recordBarrier(r))
-		e = firstErr(e, d.recordDecodeAttentionFFN(r, features.experts, b))
+		e = firstErr(e, d.recordAttentionFFN(r, features.experts, b, 1))
 		e = firstErr(e, recordBarrier(r))
 		if e != nil {
 			r.Free()
@@ -4072,6 +4423,7 @@ func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (e
 	if token < 0 || token >= d.v {
 		return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, token, d.v)
 	}
+	d.mlaPrefix.truncate(pos)
 	if d.eager != nil {
 		var out []float32
 		if logits && d.logits.b == nil {
@@ -4170,13 +4522,16 @@ func (d *Decoder) Step(token, pos int) ([]float32, error) {
 	return out, nil
 }
 
-// StepN advances the decoder by k tokens at absolute positions pos..pos+k-1 in ONE recorded step
-// (§T418): the whole layer stack runs over [k,·] rows with causal attention against the growing
-// cache (row i attends up to pos+i), and the new k KV rows are appended. Returns the [k,vocab]
-// logits (row i = logits after tokens[..i]). This is the prompt-PREFILL fast path — one dispatch
-// round-trip for the whole prompt instead of one per token — and the target-verification step
-// speculative decoding needs. pos+k must be ≤ the model's Ctx.
-func (d *Decoder) StepN(tokens []int, pos int) ([]float32, error) { return d.stepN(tokens, pos, false) }
+// StepN returns one vocabulary row per token and appends the corresponding
+// KV rows at absolute positions pos through pos+len(tokens)-1. Supported
+// decoders may split the input into physical batches.
+func (d *Decoder) StepN(tokens []int, pos int) ([]float32, error) {
+	out := make([]float32, len(tokens)*d.v)
+	if err := d.StepNInto(tokens, pos, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
 // StepNInto is StepN with caller-owned output storage. out must contain exactly
 // len(tokens)*Vocab elements. Its length is validated before any cache or recurrent-state mutation.
@@ -4188,15 +4543,16 @@ func (d *Decoder) StepNInto(tokens []int, pos int, out []float32) error {
 	return d.stepNInto(tokens, pos, false, out)
 }
 
-// StepNLast is StepN but projects and downloads ONLY the final prompt row's logits (the LM head runs
-// over 1 row instead of k, and the host download shrinks from k·vocab to vocab). The transformer populates
-// the KV cache for all k positions. The returned [vocab] row is bit-identical to the
-// last row of StepN. Use it for prefill whose only consumer is the post-prompt token (generation) or
-// which discards logits entirely (speculative/prompt-lookup KV-seeding) — the [k-1] earlier rows' LM
-// head + PCIe download are pure waste there (a 512-token prompt over a 128k vocab downloads 256 MB just
-// to discard all but the last row). StepN (full-k) is kept for verify callers that need every row.
+// StepNLast fills the KV cache for every prompt position and returns a single
+// vocabulary row for the final position. Backend kernels can differ in rounding
+// between single-row and matrix projections. Use StepNLast for generation and
+// StepN when all rows are needed for verification or scoring.
 func (d *Decoder) StepNLast(tokens []int, pos int) ([]float32, error) {
-	return d.stepN(tokens, pos, true)
+	out := make([]float32, d.v)
+	if err := d.StepNLastInto(tokens, pos, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // StepNLastInto is StepNLast with caller-owned output storage. out must contain exactly Vocab
@@ -4204,6 +4560,10 @@ func (d *Decoder) StepNLast(tokens []int, pos int) ([]float32, error) {
 func (d *Decoder) StepNLastInto(tokens []int, pos int, out []float32) error {
 	if len(out) != d.v {
 		return fmt.Errorf("nlp/gpu(%s): StepNLastInto output length %d != vocab %d", d.ops.name, len(out), d.v)
+	}
+	if pos == 0 && d.qwen35 != nil && d.qwen35.canReusePrefixOnRestart() {
+		_, err := d.prefillQwen35(tokens, out, nil, false)
+		return err
 	}
 	return d.stepNInto(tokens, pos, true, out)
 }
@@ -4214,19 +4574,6 @@ func (d *Decoder) batchEmbedHost(rows int) []float32 {
 		d.embedBatchHost = make([]float32, need)
 	}
 	return d.embedBatchHost[:need]
-}
-
-// stepN is the allocation-compatible wrapper around stepNInto.
-func (d *Decoder) stepN(tokens []int, pos int, lastOnly bool) ([]float32, error) {
-	rows := len(tokens)
-	if lastOnly {
-		rows = 1
-	}
-	out := make([]float32, rows*d.v)
-	if err := d.stepNInto(tokens, pos, lastOnly, out); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // finalProjectionRows keeps a trailing matrix tile when the last dense block has
@@ -4241,7 +4588,7 @@ func (d *Decoder) finalProjectionRows(b *block, rows int) int {
 	if b.wGU != nil {
 		projections = []linear{b.wo, b.wGU, b.wD}
 	}
-	for _, tile := range [...]int{8, 128} {
+	for _, tile := range [...]int{8, 32, 64, 128} {
 		if rows >= 2*tile && canReduceFinalProjections(projections, rows, tile) {
 			return tile
 		}
@@ -4271,10 +4618,22 @@ func canReduceFinalProjections(projections []linear, rows, tile int) bool {
 // methods validate non-nil exact-length destinations before calling here. Full-k mode writes every row
 // for speculative/verify callers (Medusa, prompt-lookup).
 func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32) error {
+	if d.mlaPrefix != nil && lastOnly && pos == 0 {
+		_, err := d.prefillMLAPrefix(tokens, out, false)
+		return err
+	}
 	return d.runPrefill(tokens, pos, lastOnly, false, out)
 }
 
 func (d *Decoder) prefillCache(tokens []int) error {
+	if d.qwen35 != nil && d.qwen35.canReusePrefixOnRestart() {
+		_, err := d.prefillQwen35(tokens, nil, nil, true)
+		return err
+	}
+	if d.mlaPrefix != nil {
+		_, err := d.prefillMLAPrefix(tokens, nil, true)
+		return err
+	}
 	return d.runPrefill(tokens, 0, true, true, nil)
 }
 
@@ -4311,36 +4670,51 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 	if d.eager != nil {
 		return d.eager.Step(tokens, pos, lastOnly, cacheOnly, out)
 	}
-	k := len(tokens)
-	if s := d.qwen35; s != nil && s.prefillRows > 0 && k > s.prefillRows {
-		for start := 0; start < k; {
-			end := start + s.prefillChunkRows(k-start)
-			chunkCacheOnly := cacheOnly || (lastOnly && end < k)
-			chunkOut := out
-			if chunkCacheOnly {
-				chunkOut = nil
-			} else if !lastOnly && out != nil {
-				chunkOut = out[start*d.v : end*d.v]
+	// Greedy verification with nil out consumes its resident scores one tile
+	// at a time in stepGreedyWindow. A raw nil-output call owns one matrix.
+	if lastOnly || out != nil {
+		for {
+			rows := d.prefillChunkRows(pos, len(tokens))
+			if rows == len(tokens) {
+				break
 			}
-			if err := d.runPrefillChunk(tokens[start:end], pos+start, lastOnly, chunkCacheOnly, prefillResult{logits: chunkOut}); err != nil {
+			var scores []float32
+			if !lastOnly {
+				count := rows * d.v
+				scores, out = out[:count], out[count:]
+			}
+			if err := d.runPrefillChunk(tokens[:rows], pos, lastOnly, cacheOnly || lastOnly, prefillResult{logits: scores}); err != nil {
 				return err
 			}
-			start = end
+			tokens = tokens[rows:]
+			pos += rows
 		}
-		return nil
 	}
+
 	return d.runPrefillChunk(tokens, pos, lastOnly, cacheOnly, prefillResult{logits: out})
 }
 
 type prefillResult struct {
-	logits, hidden []float32
-	capture        *qwen35Capture
+	logits, hidden           []float32
+	capture                  *qwen35Capture
+	embeddings, visionAngles []float32
+	rotaryShift              int
+	// bidirectional lets the chunk's rows attend to each other in both
+	// directions, as Gemma 3 image tokens do.
+	bidirectional bool
 }
 
 func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, result prefillResult) (err error) {
+	d.mlaPrefix.truncate(pos)
 	out, capture := result.logits, result.capture
 	k := len(tokens)
+	if result.embeddings != nil {
+		k = len(result.embeddings) / d.d
+	}
 	verifyPair := capture != nil && capture.verifyPair
+	if result.bidirectional && (d.qwen35 != nil || d.mla || d.eager != nil || d.hasUncheckpointedRecurrentState()) {
+		return fmt.Errorf("nlp/gpu(%s): bidirectional prefill needs a dense attention decoder", d.ops.name)
+	}
 	if d.hasUncheckpointedRecurrentState() {
 		// Carry recurrent state through each token and reset it at position zero.
 		if cacheOnly {
@@ -4376,7 +4750,8 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	}
 	// A single append to a retained Metal half cache can use the decode
 	// recorder, including its fused rotary/cache update and encode overlap.
-	if k == 1 && pos > 0 && !cacheOnly && capture == nil && result.hidden == nil && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
+	if k == 1 && pos > 0 && !cacheOnly && capture == nil && result.hidden == nil &&
+		result.embeddings == nil && result.visionAngles == nil && result.rotaryShift == 0 && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
 		if out == nil {
 			return d.stepInto(tokens[0], pos)
 		}
@@ -4409,12 +4784,16 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	}
 	resident := d.selectScratch(scratch)
 	defer d.selectScratch(resident)
-	host := d.batchEmbedHost(k)
-	if d.ops.eagerPrefillHostStaging {
-		host = make([]float32, k*d.d)
-	}
-	if err := d.gatherEmbeddings(host, tokens); err != nil {
-		return err
+	host := result.embeddings
+	if host == nil {
+		if d.ops.eagerPrefillHostStaging {
+			host = make([]float32, k*d.d)
+		} else {
+			host = d.batchEmbedHost(k)
+		}
+		if err := d.gatherEmbeddings(host, tokens); err != nil {
+			return err
+		}
 	}
 	if err := d.dx.b.UploadF32(host); err != nil {
 		return err
@@ -4423,13 +4802,12 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	if err != nil {
 		return err
 	}
+	d.enableMLAProjectionPadding(r, k)
 	features, err := d.modelRecorders(r)
 	if err != nil {
 		r.Free()
 		return err
 	}
-	D, H, KVH, dk, kvDim := d.qDim, d.h, d.kvH, d.dk, d.kvDim // D = attention Q/O width (h·dk); = d.d unless head_dim decoupled
-	stride := D + 2*kvDim
 	rows := k
 	var q35 qwen35Scratch
 	if d.qwen35 != nil {
@@ -4437,13 +4815,33 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			err = d.resetQwen35State()
 		}
 		if err == nil {
-			q35, err = d.qwen35.scratch(d.ops.newBuffer, k)
+			q35, err = d.qwen35.scratch(&d.ops, k)
+		}
+		q35.rotaryShift = result.rotaryShift
+		if err == nil && result.visionAngles != nil {
+			q35.visionAngles, err = d.ops.newBuffer(result.visionAngles)
+			if err == nil {
+				defer q35.visionAngles.Release()
+			}
 		}
 		if err != nil {
 			r.Free()
 			return err
 		}
 	}
+	var denseAngles buffer
+	if d.qwen35 == nil && result.visionAngles != nil {
+		if d.mla || len(result.visionAngles) != k*2*d.half {
+			r.Free()
+			return fmt.Errorf("nlp/gpu(%s): per-row rotary angles need a dense decoder and %d values", d.ops.name, k*2*d.half)
+		}
+		if denseAngles, err = d.ops.newBuffer(result.visionAngles); err != nil {
+			r.Free()
+			return err
+		}
+		defer denseAngles.Release()
+	}
+	longMLA := capture == nil && (lastOnly || result.hidden == nil) && d.directLongMLATile(pos, k)
 	for index, b := range d.blocks {
 		if d.qwen35 != nil {
 			if lastOnly && capture == nil && index == len(d.blocks)-1 {
@@ -4455,108 +4853,42 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			}
 			continue
 		}
+		var selected []int
+		if lastOnly && capture == nil && index == len(d.blocks)-1 && b.moeBank != nil && k > 1 {
+			selected = []int{k - 1}
+		}
 		if d.mla { // DeepSeek-V2 MLA prefill: k new tokens at position pos
-			e := d.recordMLAAttention(r, features.rectangular, b, pos, k)
+			if cacheOnly && d.mlaCompact && index == len(d.blocks)-1 {
+				err := d.recordLatentCacheInputs(r, b, k)
+				if err == nil {
+					err = d.appendLatentCache(r, b.kC, pos*d.kvDim, 0, pos, k)
+				}
+				return finishCachePrefill(r, err)
+			}
+			maxKeys := mlaStreamMaxKeys
+			if longMLA && index >= mlaDirectCompactBlocks {
+				maxKeys = mlaLongMaxKeys
+			}
+			e := d.recordMLAAttention(r, features.rectangular, b, pos, k, maxKeys)
 			if cacheOnly && index == len(d.blocks)-1 {
 				return finishCachePrefill(r, e)
 			}
-			if e := firstErr(e, d.recordFFNSublayer(r, features.experts, b, k)); e != nil {
+			if e := firstErr(e, d.recordFFNRows(r, features.experts, b, k, selected)); e != nil {
 				r.Free()
 				return e
 			}
 			continue
 		}
-		// A fused projection stores Q, K and V in bands of the same row.
-		// Rotate and split directly into the query and cache destinations
-		// when the recorder supports it. Otherwise copy the rotated bands.
-		e := d.recordAttnNorm(r, b, k)
-		attnK, attnV, attentionStorage := b.kC, b.vC, d.kvStorage
-		prefillQKV := b.wqkv
-		mixedQKV := prefillQKV == nil && b.wqkvPrefill != nil && k >= b.minMixedQKVRows
-		if mixedQKV {
-			prefillQKV = b.wqkvPrefill
+		final := index == len(d.blocks)-1
+		span := densePrefillSpan{pos: pos, rows: k, angles: denseAngles, bidirectional: result.bidirectional,
+			cacheOnly: cacheOnly && final, lastOnly: lastOnly && final, selected: selected}
+		rows, err = d.recordDensePrefillLayer(r, &features, b, span)
+		if cacheOnly && final {
+			return finishCachePrefill(r, err)
 		}
-		if e == nil && prefillQKV != nil {
-			e = firstErr(
-				d.recordQKVProjWith(r, prefillQKV, b.qkvBias, k),
-				d.recordQKNorm(r, b, k, stride), // per-head QK-norm (Qwen3); no-op otherwise
-			)
-			split := false
-			// Float32 attention can read its cache directly. Initial f16 prefill
-			// also needs contiguous float32 K/V alongside the rounded cache.
-			needsContiguousKV := d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead
-			if sr, ok := r.(ropePairSplitRecorder); ok && d.kvStorage != kvQ8 && !d.noRope && !d.profiledRotary && d.rotaryDim == d.dk && d.dk%2 == 0 {
-				if d.kvStorage == kvF16 {
-					e = firstErr(e, sr.RoPEPairSplitF16KV(d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b, b.kC, b.vC,
-						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv))
-				} else {
-					e = firstErr(e, sr.RoPEPairSplitF32KV(
-						d.qkv.b, d.dinv.b, d.q.b, b.kC, b.vC,
-						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv,
-					))
-				}
-				split = true
-				if needsContiguousKV {
-					attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
-				}
-			}
-			if !split {
-				e = firstErr(
-					e,
-					d.ropeQK(r, features.partial, d.qkv.b, d.dinv.b, k, stride, pos), // q+k bands, ONE dispatch (§T613); full ∨ partial rotary
-					r.Copy2D(d.qkv.b, 0, stride, d.q.b, 0, D, k, D),
-				)
-				// At initial prefill, retain contiguous f32 K/V scratch for the established FlashMM
-				// attention path while independently converting the same rows into the f16 decode cache.
-				if needsContiguousKV {
-					e = firstErr(e,
-						r.Copy2D(d.qkv.b, D, stride, d.k.b, 0, kvDim, k, kvDim),
-						r.Copy2D(d.qkv.b, D+kvDim, stride, d.v_.b, 0, kvDim, k, kvDim),
-					)
-					attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
-				}
-				e = firstErr(e, d.recordKVPairCopy2D(
-					r, d.qkv.b, D, stride, d.qkv.b, D+kvDim, stride,
-					b.kC, b.vC, pos*kvDim, kvDim, k, kvDim,
-				))
-			}
-		} else if e == nil {
-			e = firstErr(
-				d.recordSeparateQKV(r, b, k),
-				d.recordSeparateRotary(r, b, 0, k, pos),
-				d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim),
-			)
-			if d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead {
-				attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
-			}
-		}
-		if cacheOnly && index == len(d.blocks)-1 {
-			return finishCachePrefill(r, e)
-		}
-		e = firstErr(
-			e,
-			// sq=k vs sk=pos+k: the kernel's causal offset (sk-sq = pos) makes row i attend
-			// through absolute position pos+i — exactly the prefill/verify semantics.
-			d.recordMHAStorage(r, &features, d.q.b, attnK, attnV, d.attn.b, k, pos+k, attentionStorage),
-		)
-		if lastOnly && index == len(d.blocks)-1 && e == nil {
-			rows = d.finalProjectionRows(&b, k)
-			if rows < k {
-				// Move disjoint suffixes to the front of the existing scratch buffers.
-				// Only the output projection, feed-forward network and final norm remain.
-				e = firstErr(
-					r.Blit(d.attn.b, (k-rows)*D, d.attn.b, 0, rows*D),
-					r.Blit(d.dx.b, (k-rows)*d.d, d.dx.b, 0, rows*d.d),
-				)
-			}
-		}
-		e = firstErr(e,
-			d.recordOProj(r, b, rows), // dx += attn·Wo (+ optional o-bias)
-			d.recordFFNSublayer(r, features.experts, b, rows),
-		)
-		if e != nil {
+		if err != nil {
 			r.Free()
-			return e
+			return err
 		}
 	}
 	if capture != nil {
@@ -4592,15 +4924,9 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		}
 		return d.xn.b.DownloadF32(result.hidden)
 	}
-	if e := firstErr(
-		d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows),
-		d.recordLogits(r, logits, rows),
-		r.Finish(),
-	); e != nil {
-		r.Free()
-		return e
+	if err := finishCachePrefill(r, d.recordPrefillLogits(r, logits, rows)); err != nil {
+		return err
 	}
-	r.Free()
 	if out == nil {
 		return nil
 	}
@@ -4634,7 +4960,7 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler, opts ..
 func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler, prefillDone func(), control generation.Config) ([]int, error) {
 	return d.generateWithPrefill(prompt, maxNew, s, func(logits []float32) error {
 		if cached == 0 && prefillDone == nil && d.qwen35 != nil && d.qwen35.prefix != nil {
-			_, err := d.prefillQwen35(prompt, logits)
+			_, err := d.prefillQwen35(prompt, logits, nil, false)
 			return err
 		}
 		if err := d.stepNInto(prompt[cached:], cached, true, logits); err != nil {
@@ -4809,16 +5135,24 @@ func (d *Decoder) Ctx() int { return d.maxLen }
 
 // Release frees all device buffers and resident quantized weights.
 func (d *Decoder) Release() {
-	if d.eager != nil {
-		_ = d.eager.Close()
+	if eager := d.eager; eager != nil {
+		d.eager = nil
+		if eager.Close != nil {
+			_ = eager.Close()
+		}
 		d.hostLogits = nil
 	}
 	d.dropPending()
+	if d.mlaScores != nil {
+		d.mlaScores.Release()
+		d.mlaScores = nil
+	}
 	d.fullLogits.release()
 	d.fullScratch.release()
 	if d.qwen35 != nil {
 		d.qwen35.release()
 	}
+	d.mlaPrefix = nil
 	d.embedBatchHost = nil
 	for _, b := range d.all {
 		if b != nil {
@@ -4976,7 +5310,7 @@ func embedRow(table *tensor.Tensor, row, cols int) []float32 {
 
 // gatherEmbeddings reads the requested rows into caller-owned storage.
 func (d *Decoder) gatherEmbeddings(dst []float32, tokens []int) error {
-	if d.mappedEmbed != nil {
+	if d.mappedEmbed.Shape != nil {
 		if err := d.mappedEmbed.GatherRowsF32(dst, tokens); err != nil {
 			return err
 		}

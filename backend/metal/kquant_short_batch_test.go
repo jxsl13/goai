@@ -216,3 +216,45 @@ func TestKQuantShortPrefillTrailingColumns(t *testing.T) {
 		})
 	}
 }
+
+func TestNarrowKVPrefill(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	const k = 2048
+	const rows = 127
+	input := make([]float32, rows*k)
+	for i := range input {
+		input[i] = float32((i*37+i/17*13)%509-254) / 1024
+	}
+	for _, tc := range []struct {
+		qt    gguf.QuantType
+		label string
+	}{{gguf.Q4_K, "qmatmul.short.q4_k"}, {gguf.Q6_K, "qmatmul.short.q6_k"}} {
+		t.Run(tc.label, func(t *testing.T) {
+			for _, n := range []int{128, 256, 511} {
+				raw := mixedQGroupRaw(uint32(tc.qt), n, k, 19)
+				weight, err := (Backend{}).UploadQuant(raw, uint32(tc.qt), n, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer weight.Close()
+				ref, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), raw, tc.qt, n, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := ref.Storage().F32()
+				// These inputs and block values are exactly representable in half
+				// precision. Cover every transition between shared and split packs.
+				for m := 65; m <= rows; m++ {
+					got := projectQwenRows(t, weight.(*ResidentQWeight), input, m, n, true, tc.label)
+					for i, v := range got {
+						if v != want[i] {
+							t.Fatalf("%d rows, %d outputs, element %d: got %g, want %g", m, n, i, v, want[i])
+						}
+					}
+				}
+			}
+		})
+	}
+}

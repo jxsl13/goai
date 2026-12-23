@@ -123,32 +123,54 @@ type GatedDeltaPreparation128 struct {
 // all other buffers. On a concurrent recorder, use Barrier before consuming
 // the prepared outputs.
 func (r *Recorder) PrepareGatedDelta128(p GatedDeltaPreparation128) error {
-	return r.prepareGatedDelta128(p, nil, 0, 0)
+	return r.prepareGatedDelta128(p, nil, nil, 0, 0)
 }
 
-func gatedDeltaSlots(states []uint32, rows int) int {
-	if len(states) == 0 {
-		return 1
-	}
+// A dispatch uses contiguous rows, independent decode slots, or prompt
+// spans (start, length, slot, prior position). Zero slots signals an invalid
+// grid. Metal accepts at most 4 KiB of inline indices per dispatch.
+func gatedDeltaGrid(states []uint32, spans [][4]uint32, rows int) (slots, height int, indices *uint32) {
 	var seen [512]bool
-	if rows < 1 || rows > len(seen) || len(states) != 2*rows {
-		return 0
+	if spans != nil {
+		if len(spans) == 0 || len(spans) > 256 || len(states) != 0 || rows < 1 {
+			return 0, 0, nil
+		}
+		end := 0
+		for _, span := range spans {
+			begin, n, id := int(span[0]), int(span[1]), int(span[2])
+			if begin < end || n == 0 || begin > rows-n || id >= len(seen) || seen[id] {
+				return 0, 0, nil
+			}
+			seen[id] = true
+			end = begin + n
+			height = max(height, n)
+			slots = max(slots, id+1)
+		}
+		return slots, height, &spans[0][0]
 	}
-	slots := 0
+	if len(states) == 0 {
+		return 1, rows, nil
+	}
+	if rows < 1 || rows > len(seen) || len(states) != 2*rows {
+		return 0, 0, nil
+	}
 	for i := range rows {
 		slot := states[2*i]
 		if slot >= uint32(len(seen)) || seen[slot] {
-			return 0
+			return 0, 0, nil
 		}
 		seen[slot] = true
 		slots = max(slots, int(slot)+1)
 	}
-	return slots
+	return slots, rows, &states[0]
 }
 
-func (r *Recorder) prepareGatedDelta128(p GatedDeltaPreparation128, states []uint32, slot, start int) error {
+func (r *Recorder) prepareGatedDelta128(p GatedDeltaPreparation128, states []uint32, spans [][4]uint32, slot, start int) error {
 	const width = 128
-	slots := gatedDeltaSlots(states, p.Tokens)
+	slots, height, indices := gatedDeltaGrid(states, spans, p.Tokens)
+	if len(spans) > 0 && (slot != 0 || start != 0) {
+		return errors.New("metal: invalid gated delta preparation offsets")
+	}
 	if r == nil || r.handle == nil || slots == 0 || slot < 0 || slot >= 512 || p.Tokens < 1 || start < 0 || start > math.MaxInt32-p.Tokens || p.Taps < 1 || p.KeyHeads < 1 ||
 		p.ValueHeads < p.KeyHeads || p.ValueHeads%p.KeyHeads != 0 || p.ValueHeads > math.MaxInt32/(width*width) {
 		return errors.New("metal: invalid gated delta preparation dimensions")
@@ -181,10 +203,36 @@ func (r *Recorder) prepareGatedDelta128(p GatedDeltaPreparation128, states []uin
 	}
 	rc := C.mtl_recorder_gated_delta_prepare(r.handle,
 		(*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)), &handles[0],
-		C.int(start), C.int(p.Tokens), C.int(p.KeyHeads), C.int(p.ValueHeads), C.int(p.Taps), C.int(p.QKVStride), C.size_t(slot*(p.Taps-1)*channels*4), (*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(states))), boolToCInt(r.pendingBarrier))
+		C.int(start), C.int(height), C.int(p.KeyHeads), C.int(p.ValueHeads), C.int(p.Taps), C.int(p.QKVStride), C.size_t(slot*(p.Taps-1)*channels*4), (*C.uint32_t)(unsafe.Pointer(indices)), C.int(len(spans)), boolToCInt(r.pendingBarrier))
 	runtime.KeepAlive(p)
 	if rc != 0 {
 		return fmt.Errorf("metal: recording gated delta preparation failed (%d)", int(rc))
+	}
+	r.pendingBarrier = false
+	return nil
+}
+
+// Span entries are (start row, row count, slot, prior position). Each
+// slot must have a single writer across the entire command.
+func (r *Recorder) gatedDeltaHistory(x, h *DeviceBuffer, keep, width, stride int, spans [][4]uint32) error {
+	if r == nil || r.handle == nil || x == nil || h == nil || x.handle == nil || h.handle == nil || x.handle == h.handle ||
+		x.bytes != 4 || h.bytes != 4 || keep < 1 || width < 4 || width%4 != 0 || stride < width || stride%4 != 0 || len(spans) == 0 || len(spans) > 512 {
+		return errors.New("metal: invalid gated delta history buffers or shape")
+	}
+	var seen [512]bool
+	for _, span := range spans {
+		start, rows, slot := int(span[0]), int(span[1]), int(span[2])
+		if rows == 0 || start > x.n/stride-rows || slot >= len(seen) || seen[slot] || slot >= h.n/width/keep {
+			return errors.New("metal: invalid gated delta history span")
+		}
+		seen[slot] = true
+	}
+	rc := C.mtl_recorder_gated_delta_history(r.handle, (*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)),
+		x.handle, h.handle, (*C.uint32_t)(unsafe.Pointer(&spans[0][0])), C.int(len(spans)), C.int(keep), C.int(width), C.int(stride), boolToCInt(r.pendingBarrier))
+	runtime.KeepAlive(x)
+	runtime.KeepAlive(h)
+	if rc != 0 {
+		return fmt.Errorf("metal: recording gated delta history failed (%d)", int(rc))
 	}
 	r.pendingBarrier = false
 	return nil
@@ -248,7 +296,7 @@ func (r *Recorder) recordGatedDeltaOutput128(input, gate, gain, out *DeviceBuffe
 // other or any input. On a concurrent recorder, use Barrier between dependent
 // dispatches.
 func (r *Recorder) GatedDelta128(q, k, v, decay, beta, state, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int) error {
-	return r.recordGatedDelta128(q, k, v, decay, beta, state, nil, state, out, start, tokens, keyHeads, valueHeads, nil, 0)
+	return r.recordGatedDelta128(q, k, v, decay, beta, state, nil, state, out, start, tokens, keyHeads, valueHeads, nil, nil, 0, false)
 }
 
 // GatedDeltaPair128 evaluates two consecutive tokens in one recorded dispatch.
@@ -260,11 +308,14 @@ func (r *Recorder) GatedDeltaPair128(q, k, v, decay, beta, parent, first, next, 
 	if first == nil {
 		return errors.New("metal: gated delta pair requires a first state buffer")
 	}
-	return r.recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out, start, 2, keyHeads, valueHeads, nil, 0)
+	return r.recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out, start, 2, keyHeads, valueHeads, nil, nil, 0, false)
 }
 
-func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int, states []uint32, slot int) error {
-	slots := gatedDeltaSlots(states, tokens)
+func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int, states []uint32, spans [][4]uint32, slot int, reset bool) error {
+	slots, _, indices := gatedDeltaGrid(states, spans, tokens)
+	if len(spans) > 0 && (slot != 0 || start != 0 || first != nil) {
+		return errors.New("metal: invalid gated delta prompt batch")
+	}
 	if r == nil || r.handle == nil || slots == 0 || slot < 0 || slot >= 512 || start < 0 || tokens <= 0 || start > math.MaxInt32-tokens ||
 		keyHeads <= 0 || valueHeads < keyHeads || valueHeads%keyHeads != 0 || valueHeads > math.MaxInt32/(128*128)/(slots+slot) {
 		return errors.New("metal: invalid gated delta recorder or dimensions")
@@ -300,7 +351,7 @@ func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next
 	}
 	rc := C.mtl_recorder_gated_delta(r.handle, (*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)),
 		q.handle, k.handle, v.handle, decay.handle, beta.handle, parent.handle, firstHandle, next.handle, out.handle,
-		C.int(start), C.int(tokens), C.int(keyHeads), C.int(valueHeads), C.size_t(slot*valueHeads*128*128*4), (*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(states))), boolToCInt(r.pendingBarrier))
+		C.int(start), C.int(tokens), C.int(keyHeads), C.int(valueHeads), C.size_t(slot*valueHeads*128*128*4), (*C.uint32_t)(unsafe.Pointer(indices)), C.int(len(spans)), boolToCInt(reset), boolToCInt(r.pendingBarrier))
 	runtime.KeepAlive(q)
 	runtime.KeepAlive(k)
 	runtime.KeepAlive(v)

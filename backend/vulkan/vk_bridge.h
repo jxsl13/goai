@@ -121,6 +121,24 @@ int vk_batch_dispatch_bench(const uint32_t* spv, int spvLen, int iters, int oneB
 int vk_crossentropy_f32(const uint32_t* spv, int spvLen,
                         const float* Z, const float* T, float* L, int b, int c);
 
+// vk_grid_sample_f32 samples X[n,c,h,w] at G[n,points,2] into O[n,c,points]:
+// bilinear, zero padding, PyTorch grid_sample semantics.
+int vk_grid_sample_f32(const uint32_t* spv, int spvLen, const float* X, const float* G, float* O,
+                       int n, int c, int h, int w, int points, int alignCorners);
+
+int vk_reflect_pad2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                         int planes, int h, int w, int oh, int ow, int top, int left);
+
+int vk_maxpool2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                     int planes, int h, int w, int oh, int ow, int kernel, int stride, int pad);
+int vk_resize2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                    const uint32_t* rows, const uint32_t* cols,
+                    int planes, int h, int w, int oh, int ow, int mode);
+
+int vk_real_fft2_f32(const uint32_t* spv, int spvLen, int capacity, const float* X, float* O,
+                     const float* rows, int rowLen, int rowWork,
+                     const float* cols, int colLen, int colWork,
+                     int planes, int h, int w, int inverse, float scale);
 // vk_embed_f32 (§T403): row gather O[m,d], O[i,:]=Table[Idx[i],:].
 int vk_embed_f32(const uint32_t* spv, int spvLen,
                  const float* Table, const float* Idx, float* O, int n, int m, int d);

@@ -1,0 +1,968 @@
+# Finding large inference speedups
+
+Start with a slow request that someone actually makes. A fresh prompt, an
+extension of a conversation, a request to score every input token and a single
+generated token can exercise four different paths in the same decoder. Pick
+one, record its output, and change one variable at a time.
+
+## Establish the baseline
+
+Record the Go revision and toolchain, device, model revision and file hash,
+weight and key/value (KV) cache formats, context, batch width, sampling
+settings and token IDs. Specify what starts and stops the timer. Useful
+boundaries include the first logits from a fresh prompt, a completed HTTP
+response, or a synchronized block of decode steps. For serving, record both
+per-request latency and aggregate throughput at the intended concurrency.
+
+Warm shared weights before measuring steady-state inference. Start the sequence
+at position zero for cold-prompt measurements. For a warm prefix, record how
+many tokens the engine says it reused. Separate model loading, tokenization
+and context setup when the claim concerns decoder time. Retain them when the
+claim concerns the whole user request.
+
+For a failure after a prefix hit, sweep the *actual* cached offset,
+including generated tokens committed to the slot. Find the first
+nonfinite row. Record each tile's absolute query range and visible
+key count. Substitute the score and value kernels independently at
+the failing shape. Once a finite fallback exists, time the same request
+with fewer fallback tiles and compare its full output distribution to
+an independent forward.
+[Unaligned serving prefixes](perf-notes-mla.md#unaligned-serving-prefixes-on-m2-pro)
+
+### Repeat the paired Metal comparison
+
+Use the [frontier matrix](../internal/benchcompare/frontier_matrix.py)
+with Python 3.11 or newer on Apple Silicon. Download the latest macOS
+arm64 [llama.cpp build](https://github.com/ggml-org/llama.cpp/releases)
+and verify its checksum. Set `LLAMA_SERVER` to that binary and
+`LLAMA_BUILD` to its exact `b` tag. The script checks the reported build
+before loading any model. Pass one or more local, single-file GGUFs.
+
+```sh
+go build -o ./gollama ./cmd/gollama
+python3 internal/benchcompare/frontier_matrix.py \
+  --goai ./gollama --llama "$LLAMA_SERVER" --build "$LLAMA_BUILD" \
+  --dir measurements -- "$DEEPSEEK" "$QWEN_MOE" "$QWEN_DENSE"
+```
+
+Choose a new output directory. For each checkpoint the reference tokenizer
+prepares fixed prompt IDs outside the timed runs. Each stream count gets
+four fresh servers in GoAI, llama.cpp, llama.cpp, GoAI order. Both engines
+use unified F16 KV, matching slot counts and per-slot limits, greedy
+sampling, and no speculation or prompt reuse. GoAI calibration is off.
+Each server warms up with 64 input and eight output tokens. Before each
+probe the script waits for three consecutive GPU readings below 5%.
+
+The default probes send 600 and 6400 prompt tokens at one and four
+streams and request 128 tokens per stream. Use `--lengths`, `--streams`
+and `--output` before `--` to change those dimensions. The script writes
+server logs, `results.json` with commands, versions, hashes, IDs, GPU
+readings, usage and content timestamps, and a Markdown table in
+`ratios.md`. Copy the table into the benchmark report with the hardware
+and checkpoint hashes. A ratio above one favors GoAI.
+
+- Prefill divides input tokens by time to the first nonempty text chunk.
+  It includes request processing and queueing.
+- Decode divides output tokens after the first by the interval between
+  first and last text chunks. This estimates token rate when chunks
+  coalesce or UTF-8 output is buffered.
+- Aggregate divides all generated tokens by elapsed time from releasing
+  the clients until every request finishes.
+
+For prefill and decode, take the median across clients in each run.
+Record GoAI's token budget and standalone prefill limit from `/props` and
+the reference context's reported `n_batch` and `n_ubatch` from its startup
+log at verbosity 4. To compare a fixed setting, add `--prefill-rows 512`.
+The matrix passes both batch flags to both servers and checks the reported
+limits before warm-up. The test context also accommodates the requested
+width. These are row limits. Short inputs and sampling
+tails can use fewer rows.
+
+Average the adjacent GoAI/llama.cpp ratios only when each engine repeats
+its own observed limits. When a limit changes or an older report lacks
+the observations, the table shows both ratios in run order. For default
+serving comparisons the two engines can still choose different limits.
+Inspect the individual process logs and rerun with a common limit before
+attributing such a difference to a kernel. The last three columns count
+exact output text matches by prompt within and across engines.
+The probe rejects token-count mismatches, reported cache hits and
+streams without two distinct content timestamps.
+See the [M2 Pro results](perf-notes-frontier-matrix.md) for all three model families.
+
+### Compare native MLX serving with GGUF engines
+
+Use the native MLX checkpoint for oMLX and record its shard hashes. Verify
+the engine class from its startup log; a GGUF may use an external backend.
+For a cold prompt, send text to oMLX and verify its tokenizer returns the
+same ordered IDs passed to the GGUF servers. Check the actual cache-hit
+and output counts for every request. Report first text, decode rate and
+time through the last response separately, especially when several clients
+start together. Different weight formats can affect all three measurements.
+[M2 Pro three-engine comparison](perf-notes-omlx.md)
+
+### Distinguish runnable streams from occupied slots
+
+Record times to first text for each client, token intervals after first
+text, and time until every client finishes. Trace the prompt and decode
+rows actually executed in each iteration. A median time to first text
+can move substantially when the scheduler changes which request finishes
+first. Compare it with the elapsed time for the complete batch.
+[Sarathi-Serve scheduling experiments](https://www.usenix.org/conference/osdi24/presentation/agrawal)
+
+Repeat with a second client's output buffer full, then resume that client.
+Check its continuation logits and compare the other request against a
+standalone run. For an HTTP reproduction, hold the response writer on a
+streamed text chunk and confirm that the scheduler's output buffer fills
+before timing the other request. This isolates server backpressure from
+buffering inside the client or TCP stack.
+[DeepSeek scheduler measurements](perf-notes-frontier-matrix.md#prefill-while-another-stream-is-paused)
+
+## Count the work and find where it jumps
+
+Follow one call from the public entry point to the selected implementation.
+Count what the caller needs and what the implementation actually computes.
+Compare two cases that differ in one property. Read the dispatch condition at
+the first shape where latency or work counts change. This applies the same
+principle as comparing estimated and actual rows in a database execution
+plan. [PostgreSQL execution plans](https://www.postgresql.org/docs/current/using-explain.html#USING-EXPLAIN-ANALYZE)
+
+| Question | Paired probe | Observable |
+| --- | --- | --- |
+| Does prefill stop batching at a window boundary? | Submit the same suffix immediately before and after the first ring wrap. Also time a complete fresh prompt across the wrap. | Prompt rows per model pass, final logits and continuation state. |
+| Is the decoder replaying usable state? | Try an exact repeat, an exact extension, a one-token divergence and an explicit cache opt-out. Reuse an actual prior answer in a text follow-up. | Returned cached-token count, tokens actually evaluated and complete response time. |
+| Does sparse routing produce sparse execution? | Hold the chosen experts fixed and compare the number selected by the router with the number of expert projections evaluated. | Projection calls, shared-expert cost and full logits in the original reduction order. |
+| Does history content make sampling expensive? | Hold history length fixed. Compare periodic text, the same repetition with a sequence breaker, and ordinary prose. Then vary history length. | Sampler time per draw, complete request time and changes to individual logits. |
+| Was speculation active? | Run ordinary, automatic and explicit draft modes on the same weights. Compare single and concurrent requests. | Accepted **and** rejected proposals, output counts, text and total latency. In goai, masking end-of-sequence via `ignore_eos` adds a logit bias that can make a greedy request ineligible for speculation. |
+
+The Gemma window, eager slot and DRY repetition-penalty investigations are
+worked examples of the first, second and fourth probes. The speculation
+comparison shows how to record proposals, acceptance and performance by
+workload. [Gemma prefill](https://github.com/jxsl13/goai/pull/2291) ·
+[Live Metal slots](https://github.com/jxsl13/goai/pull/2292) ·
+[DRY matching](https://github.com/jxsl13/goai/pull/2290) ·
+[Speculative inference measurements](perf-notes-qwen35-speculation.md)
+
+A fixed-size attention workspace can cause a second boundary at long context.
+Calculate how many queries fit as the key count grows. Time the same suffix
+on either side, holding the populated KV state fixed. Temporarily increasing
+the workspace tests the capacity hypothesis. Changing the dimension that is
+tiled can recover throughput within the original memory limit. When comparing
+the two implementations, check continuation logits through the entire model:
+a small change in attention can alter a later expert-selection decision.
+
+## Bound the gain before writing a kernel
+
+If a stage takes a fraction `f` of wall time, eliminating it can speed up the
+request by at most `1 / (1 - f)`. A 2× request-level target therefore needs
+at least half the request time to be removable. Profile on the same path,
+shape and input distribution as the slow request.
+
+For batch-one dense decode, count the encoded bytes in the active matrices,
+including the output head. Count tied weights once per pass. For a
+mixture-of-experts model, count the shared and executed experts separately.
+Divide sustained streaming bandwidth by active bytes per step for an
+optimistic token rate under the one-read-per-weight assumption. Add KV
+traffic when studying long contexts. Report this as a model of traffic.
+Hardware counters can measure actual traffic.
+
+For a roofline estimate, divide useful floating-point operations by
+bytes transferred. Compare that intensity with sustained operations/s
+divided by sustained bytes/s on the same device. The smaller of the
+compute rate and bandwidth times intensity bounds useful throughput.
+For example, one Q4_K block holds 256 weights in 144 bytes. With one
+multiply-add per weight, a single decode row offers at most 3.56 FLOP
+per weight byte, or about 604 GFLOP/s at 170 GB/s. Reusing the block
+across 16 rows raises the ideal intensity to 56.9 FLOP/byte. For routed
+experts use the rows that actually selected each expert. Include
+activation traffic, repeated tile loads and unpacking cost before
+inferring that a prefill kernel reaches the compute limit. Compare the
+[measured label gaps and fixed-routing experiment](perf-notes-moe-decode.md)
+to check how much of that headroom survives at request level.
+
+On an M2 Pro, the following probe compares small cache-resident reads with
+reads several hundred megabytes in size. Its output illustrates why a single
+small matrix is a poor bandwidth reference for a model-sized working set.
+
+```sh
+go test ./backend/metal -run '^TestDecodeMatmulIsAtMemoryCeiling$' -count=1 -v
+```
+
+A Go CPU profile can locate tokenizer, sampler and host orchestration work.
+Use the Metal timeline to distinguish GPU idle gaps, dispatch overhead,
+occupancy and bandwidth pressure. Confirm timing outside the profiler.
+[Roofline model](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2008/EECS-2008-134.html) ·
+[Apple GPU timeline](https://developer.apple.com/documentation/xcode/analyzing-apple-gpu-performance-using-a-visual-timeline) ·
+[Active benchmarking](https://www.brendangregg.com/activebenchmarking.html)
+
+### Rank the measured costs
+
+Use `Decoder.ProfileMetalStep` for one decode token and
+`Decoder.ProfileMetalStepN` for a prefill chunk that fits one command
+buffer. Check the profile's omission counters before quoting shares.
+For example, an unlabelled MPS product can dominate wall time even if
+a different operation accounts for most of the labelled duration.
+
+For each bandwidth-limited label, sum the bytes its dispatches must
+read and divide by their measured time. Compare that rate to a sustained
+rate from the same device. Subtract bytes divided by that reference rate
+from elapsed time to estimate the headroom. Keep the assumed traffic,
+measured time and ceiling in separate columns. For a compute-limited
+kernel use operations and sustained operations per second instead.
+Repeat the request without profiling to check any predicted gain.
+The [DeepSeek MLA and routed expert measurements](perf-notes-mla.md)
+show how the ranking changes with context length.
+
+### Replay routing before budgeting packed weights
+
+A fixed token count and top-k leave the number of active experts and the rows
+per expert undetermined. Save the ordered expert IDs from one trained block
+before its scratch is reused. Replay them beside a uniform control using
+the same activations and mapped weights. Check the actual IDs after routing,
+count distinct experts, and sum the rows after rounding each expert to the
+kernel tile. For a new weight format, measure packing time, resident bytes
+per layer, and complete decoder latency with as many layers packed as the
+device can afford. Qwen's 128-row experiment saved less than half as much
+layer time on the captured route as on the uniform control.
+[Trained expert replay](perf-notes-grouped-experts.md#replay-the-trained-expert-assignments-2320)
+
+### Isolate an attention matrix product
+
+Replay the entire attention call with the same queries and KV bytes. Replace
+one product at a time and synchronize before stopping the timer. For the
+probability–value product, vary how many query/head rows and output channels
+each SIMD group owns while keeping the key reduction order fixed. This
+changes register use and how often the operands are loaded. Benchmark each
+shape in both orders against the original implementation. Include the
+query tail, shorter histories, and a second score-buffer size. A larger
+workspace can change the number of GPU dispatches even at identical input
+dimensions.
+
+Compare every output before timing the trained model. Restore the same
+prefix in each decoder, compare full logits through several fixed next
+tokens, then verify the cache hit count on a timed HTTP request.
+[DeepSeek value-product measurements](perf-notes-mla.md#value-projection-at-long-prefixes)
+
+When a large stage appears in both runtimes, capture its real inputs and
+replay the same operator boundaries on each backend. Verify execution on
+the target device, the input representation, any per-expert assignments
+and the complete output. Trace the peer separately to confirm the replay
+uses its production kernel family. A sparse-attention hint, for example,
+can silently select a different kernel on the same GPU. Compare the
+difference between stage times with the difference between complete calls.
+Repeat at two prefix depths with the same physical query count. A stage can
+remain expensive in absolute time while explaining little of the growing
+gap between the runtimes.
+[Matched DeepSeek expert replay](perf-notes-grouped-experts.md#replay-the-same-routed-layer-in-two-runtimes-2320)
+
+When two adjacent products have hardware-specific dispatch, time all four
+combinations of original and candidate products at the same workspace
+budget. Repeat with the larger workspace, which may already select one of
+the candidates. Compare every output element and retime the full decoder
+at the same restored prefix. This exposed an additional 8.82 ms in the
+score product after replacing the value product at 40,960 keys.
+[Score and value dispatch measurements](perf-notes-mla.md#score-and-value-dispatch-at-40960-keys)
+
+To locate a crossover, include key counts immediately on both sides of
+an integer change in queries per tile, then sample inside the interval
+where that capacity stays constant. Repeat with enough scratch for every
+query. A faster kernel with the ordinary buffer can lose at the very
+same key count when the entire query batch fits.
+[DeepSeek workspace crossover](perf-notes-mla.md#deepseek-matrix-products-below-40960-visible-keys)
+
+Score every output of a shape sweep before ranking its timings. Repeat
+failing widths in fresh processes and replay them in both orders on a
+reused decoder. Stop the same computation at a layer boundary and count
+nonfinite values by row and channel. For attention, also check the actual
+cache at its stored precision. Switch each adjacent product independently
+and retest every failing width. A remedy for one width can leave another
+failure upstream.
+[Fresh DeepSeek prefill investigation](perf-notes-mla.md#finite-fresh-deepseek-prompts-on-m2-pro)
+
+Check which indices a reduction depends on. In attention, a query/key
+score is independent of the output value channel. If several channel
+tiles recalculate it, time three complete alternatives on identical
+inputs. Compare the original with shared scores feeding either the
+original value loop or a tiled value loop. Preserve the dot order, softmax
+blocks and final partial-sum merge, then compare every output bit. Size
+scratch to the live keys and allocate cross-block values only when a
+second block will consume them. Unsloth's grouped Llama decode also
+materializes the scores before applying softmax and the value product.
+[Unsloth grouped decode](https://github.com/unslothai/unsloth/blob/e1e5ddcd7985561396f7a7278b7e58f376ac50fc/unsloth/models/llama.py#L1008-L1016) ·
+[DeepSeek short compact prefill](perf-notes-mla.md#shared-scores-for-short-compact-prefill)
+
+Check the same workspace boundary independently for every supported cache
+storage type. A dtype-specific dispatch can send one representation through
+a fast kernel while another repeats the same dot for each output slice.
+Hold the number of queries fixed, add exactly one visible key, and record
+the selected kernel and full-vocabulary output. Restore each layer's
+prefix bytes at the tested precision. Compare a faster arithmetic order
+with the exact replacement on identical operands. Unsloth's MLX matrix
+qualification also keys verification by shape and operand dtypes.
+[DeepSeek F32 workspace crossover](perf-notes-mla.md#avoid-the-f32-compact-prefill-fallback) ·
+[Unsloth MLX qualification](https://github.com/unslothai/unsloth-zoo/blob/288f496917eb2d1644ae372493bb4fcb58166641/unsloth_zoo/mlx/inference.py#L11239-L11275)
+
+When a workspace limit selects a different reduction, inspect the
+reference's addition order before moving the dispatch boundary. Carry
+each independent partial sum across key blocks. Budget its storage and
+the online normalization state alongside the score matrix. This can
+recover parallelism while retaining the previous output bits. Check the
+first and last partial blocks, a second query tile, the output guard and
+reuse of the same scratch on successive calls. Then replay a trained
+prefix against the unmodified decoder.
+[DeepSeek at the four-query workspace boundary](perf-notes-mla.md#exact-prefill-beyond-65536-keys)
+
+Include dispatch geometry in a numerical comparison. A rectangular
+attention kernel can rotate 32-key blocks among different numbers of
+SIMD groups on opposite sides of a query-count boundary. Record which
+group owns each block and the order in which the final partials are
+merged. Cross the score-buffer limit by one key at both query counts.
+Time a query-sliced alternative as a separate arm and compare complete
+vocabulary rows after both the append and fixed continuations.
+[Short F32 appends at the score limit](perf-notes-mla.md#short-f32-appends-at-the-score-limit) ·
+[Metal threadgroup geometry](https://developer.apple.com/documentation/metal/creating-threads-and-threadgroups)
+
+When an attention implementation trades cache storage for arithmetic,
+count both the logical query/key pairs and the number of cache rows
+projected across successive physical calls. For a fresh prompt, retaining
+a projection charges each row once. Rebuilding the visible prefix charges
+the sum of the visible lengths. Limit the projection tile separately from
+the retained state and record which intermediate actually shrinks. Replay
+the same histories against the compact parent and an independent runtime.
+[DeepSeek reconstruction work and storage](perf-notes-mla.md#reconstruction-work-and-storage-at-24576-tokens)
+
+When changing a cache representation, time the first continuation as well
+as prompt ingestion. Hold the stored bytes fixed to compare the original
+short-query reduction with each replacement. Then repeat against an
+independent model runtime on the same token IDs. Report per-token KV
+storage and observed device allocation separately: weights and scratch
+can dominate the total even when the new cache halves its bytes.
+[Reconstructed binary16 DeepSeek measurements](perf-notes-mla.md#reconstructed-binary16-cache-for-deepseek-v2)
+
+### Trace a batched Metal step
+
+Use `gpu.ProfileMetalBatchStep` for one GPU-resident batch. It advances
+the active sequences, so replay from the same prompts for a comparison.
+The probe below takes a JSON array of token ID arrays, one per sequence.
+Each row must contain a prompt followed by eight decode tokens.
+
+```sh
+go run ./internal/benchcompare/metalprofile -model "$GGUF" -tokens histories.json \
+  -steps 8 -trace slow.trace -slow 30ms > steps.json
+# Only if a step reached the threshold
+go tool trace slow.trace
+```
+
+The probe runs ordinary steps first and rejects nonfinite logits or any
+change in their SHA-256 digest on the profiled replay. The flight recorder
+saves the first slow ordinary call (one-based `TraceStep`, region
+`metalprofile.Logits`) and refuses to overwrite an existing trace.
+Omit `-trace` to avoid tracing overhead.
+
+Times are nanoseconds. Subtract `HostCommit` from `GPUStart` for submission
+delay and `GPUEnd` from `HostWaitEnd` for time until the host resumes.
+These four timestamps use uptime. Skip unavailable timestamps (zero).
+`GPUGapNS` measures the interval between consecutive profiled commands.
+It includes the prior step's logits readback and hashing (`ValidationNS`),
+profile extraction and host preparation. Profiling also disables staging
+of the next step. Measure serving throughput separately.
+
+On an M2 Pro with Go 1.27.5, 128 prompt tokens per sequence, paged F16
+KV and the 30 ms trace threshold above, all 112 output rows matched and
+no events were omitted. These are median milliseconds per batch over
+steps 2–8, excluding the first call.
+
+| GGUF | Sequences | Ordinary | Profiled | GPU command | Commit to GPU start |
+|---|---:|---:|---:|---:|---:|
+| DeepSeek-V2-Lite-Chat Q4_K_M | 1 | 14.04 | 15.90 | 13.73 | 0.51 |
+| DeepSeek-V2-Lite-Chat Q4_K_M | 2 | 22.70 | 24.01 | 20.79 | 0.55 |
+| DeepSeek-V2-Lite-Chat Q4_K_M | 4 | 32.74 | 34.10 | 31.24 | 0.54 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 1 | 19.33 | 22.44 | 19.47 | 0.54 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 2 | 27.45 | 29.36 | 26.24 | 0.56 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 4 | 37.51 | 40.03 | 35.80 | 0.57 |
+
+### Measure memory-limited dispatch boundaries
+
+For an attention workspace, divide its usable bytes by the size of one
+complete score row, including every head. Test capacities immediately
+above and below the resulting tile boundaries. Record the actual query
+tile, number of products, and end-to-end time at fixed context and slot
+capacity. A middle-sized allocation can expose a large fallback even
+when both the minimum and maximum workspace benchmarks look reasonable.
+Replay from the same computed KV bytes, check full continuation logits,
+and verify cached-token counts through the serving endpoint.
+[Partial score storage on M2 Pro](perf-notes-mla.md#a-partial-score-allowance)
+
+When a dedicated workspace cannot grow, inventory buffers already held
+by the same command. Identify the last reader, the next writer, and how
+many complete query rows fit between those operations. Check ownership
+with two live recorders, then run producer → borrower → producer in one
+command and compare both results with independent executions. Measure a
+smaller prompt whose buffer cannot increase the tile as a timing control.
+[Borrowing routed expert storage](perf-notes-mla.md#borrowing-routed-expert-storage)
+
+To price widening a score tile, vary its row capacity independently of
+the score and value implementations. A larger allocation in a diagnostic
+build gives a timing target. Repeat with the bytes actually available
+on a trained command, including layers before the first routed expert.
+Measure one complete fresh prompt: a gain in the last chunk affects only
+the portion of the prompt that runs past the crossover.
+[Medium-context DeepSeek prefill](perf-notes-mla.md#reusing-expert-storage-during-fresh-prefill)
+
+When a fixed-history decoder comparison passes and a warmed server still
+fails, retain the exact preceding requests. Scan only newly published KV
+rows after each completed chunk and record the first nonfinite position
+and layer. Stop the preceding layer after recording its products and
+capture the operands and result. Replay those bytes on a fresh recorder
+and substitute score and value products independently in the original
+server. A successful isolated replay establishes that those inputs can
+produce a finite result; the full request tests the substitution under
+the original allocation and command history.
+[DeepSeek paged prefill at 8,704 visible keys](perf-notes-mla.md#finite-value-products-in-medium-context-paged-prefill)
+
+## Verify a cheap candidate before doing exhaustive work
+
+When candidates have a known ordering, test the highest-ranked ones against
+the original constraint. The first valid candidate is exact if every
+unexamined candidate ranks lower and tie order is preserved. Keep all state
+changes conditional on accepting it. When no candidate passes, fall back
+to the original algorithm.
+
+For greedy structured output, time the first nonempty content chunk after an
+ordinary model warmup. The first structured request can include vocabulary
+indexing and grammar-mask construction. Repeat the same request in the same
+process with prompt caching disabled to measure the warm grammar separately.
+Compare complete output and response time in both cases.
+[Metal greedy grammar measurements and reproduction](../internal/benchcompare/leadership/evidence/m2-guided-shortlist-20261217/README.md)
+
+## Verify the mechanism and the output
+
+1. Run baseline and candidate in the same session and reverse their order.
+   Keep the completed samples, report their range and median, and record
+   background load or throttling. Count real output tokens if generation
+   stops early. A microbenchmark measures the isolated stage. Repeat the
+   experiment through the API or HTTP endpoint used for the claim.
+2. Disable the proposed mechanism or use an input on which it cannot help.
+   A cache win should disappear on a cold replay. A periodic-history win
+   should shrink on ordinary prose. Verify route counters even when the
+   command lines differ.
+3. For an exact optimization, compare every affected value where practical,
+   including cached state, continuation logits, and changed sampling options
+   on a replay. Cover mismatches, cancellation and reset. For a numerical
+   kernel, fix the tolerance before testing, compare full logit distributions
+   and check near-tied token choices. A matching greedy continuation measures
+   only that continuation.
+4. For a quantization change, keep the model revision, tokenizer, runtime,
+   prompt IDs, output boundary and sampling fixed. Feed identical true next
+   tokens to each model and compare held-out log loss as well as tokens per
+   second and memory. Different generated lengths otherwise confound timing.
+   A small scoring fixture can reject a bad candidate but cannot establish
+   general model quality.
+5. Record a faster candidate that fails its quality check as an experiment.
+   Preserve the failing shape and input for the next iteration. Unsloth Zoo's
+   MLX inference code gives an example of qualifying a new fast path on a
+   particular shape by comparing its output bits with the native quantized
+   matrix product before selecting it.
+   [Unsloth Zoo shape qualification](https://github.com/unslothai/unsloth-zoo/blob/288f496917eb2d1644ae372493bb4fcb58166641/unsloth_zoo/mlx/inference.py#L11239-L11275)
+
+6. In a cross-runtime attention comparison record both **cache storage**
+   and **matrix operand precision**. Confirm them from device placement,
+   allocations and the executed graph. Compare full vocabulary rows with
+   each cache type, and include the default cache as a separate control.
+   An unchanged row hash across two storage types can explain a peer's
+   numerical agreement even when conversion changes its runtime.
+   [DeepSeek reconstructed-cache measurements](perf-notes-mla.md#matrix-unit-prefill-for-the-reconstructed-cache)
+
+7. When MoE logits change across prompt chunk sizes, first capture the
+   actual physical calls and replay identical input IDs. Compare residuals
+   at the same absolute positions before and after each attention and expert
+   block. At the first change in the selected expert set, record the router
+   scores and the gap between the last admitted and first excluded expert.
+   Recompute selection and expert outputs independently for each input.
+   Then hold the original expert set fixed on the revised input. Comparing
+   the two residual errors separates a routing decision that amplifies
+   upstream rounding from an error in the expert projection.
+   [Qwen3.6 chunk comparison](perf-notes-grouped-experts.md#qwen36-prompt-chunk-size-and-logit-drift-1928-2320)
+
+8. For a dispatch threshold that changes two projections, measure all four
+   combinations. First fix route assignments across adjacent physical widths
+   to price the kernel change. Then run the trained decoder, preserving the
+   slot mapping when only one projection changes layout. Include an unaffected
+   width as a byte-exact control. At the fastest affected width, repeat the
+   full-vocabulary comparison on additional input windows even when every
+   greedy token matches. Report baseline-to-peer differences separately.
+   [Qwen gate/up and down experiment](perf-notes-grouped-experts.md#isolating-gateup-and-down-at-127-physical-rows)
+
+9. When a quantized kernel reuses weights across inputs, isolate the source
+   of the gain. Run the existing dot in the new slot order, then unpack once
+   and accumulate two independent sums. Compare an odd expert tail with the
+   single-input path. Check partial prompt batches and subsequent decode rows
+   against the parent. Price the winner again at the server's actual physical
+   row count.
+   [Qwen paired down projections](perf-notes-grouped-experts.md#pairing-q5_k-down-projections-on-m2-pro)
+
+10. Measure the lifetime of intermediates. For compact attention, count bytes
+    retained per token separately from the space needed by a single projection
+    tile. Sweep the number of appended queries and visible keys independently.
+    Charge cache reconstruction, RoPE, softmax carry, barriers and allocation
+    to the candidate. Verify the cache bytes, then compare full logits after a
+    ragged append, a prefix fork and a disk restore. Time a complete uncached
+    request in both process orders to see whether the saved GPU time reaches
+    the first streamed token.
+    [DeepSeek streamed prefill](perf-notes-mla.md#streaming-per-head-kv-during-compact-prefill)
+
+11. Verify the physical prompt width. Vary the scheduler limit while holding
+    the decoder tile fixed, then vary both. Check how many rows the decoder
+    actually records. Compare under the same token IDs, KV precision, context,
+    physical width and cache policy in the peer. Include a prompt whose last
+    sampling token leaves a partial tile, and account for peak activation
+    storage at the wider width. llama.cpp exposes separate logical and
+    physical limits. MLX-LM holds back the final token during generation, so
+    a prompt one row short of a full tile is a normal serving case.
+    [llama-bench parameters](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/llama-bench/README.md)
+    · [MLX-LM generation loop](https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/generate.py#L421-L432)
+    · [DeepSeek physical prefill widths](perf-notes-mla.md#physical-prefill-width-on-m2-pro)
+
+12. Separate expert occupancy from the arithmetic used for each assignment.
+    Freeze the input rows, router choices and quantized bank. Compare a
+    completely indexed dispatch in original and expert order before assigning
+    busy experts to matrix products. Score held-out windows at fixed token
+    histories after the kernel test. For a scheduling change, measure a fresh
+    request, a live-prefix extension and an identical repeat separately.
+    Record the actual reused-token count. An extension and a fresh prompt can
+    have the same number of new rows and different recurrent state.
+    [Grouped scheduling and load balance](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/grouped_scheduler.md#improving-load-balance-by-sorting-problems)
+    · [Qwen short-prompt experiments](perf-notes-grouped-experts.md#first-text-latency-on-short-qwen-moe-prompts)
+
+13. When a context cutoff controls both the physical batch and the attention
+    kernel, cross those decisions on forks of one trained prefix. Time each
+    combination through GPU completion and record the actual query widths.
+    Then grow a prefix separately under each policy and score held-out
+    suffixes. A shared starting cache isolates the local change, while
+    independently grown caches reveal accumulated differences. Verify the
+    first changed expert set and score the later vocabulary distributions.
+    For independent MLA checks, record whether the peer caches the latent
+    vector or the per-head keys and values. When a checkpoint needs a layout
+    conversion, compare every transformed projection weight before scoring
+    outputs and compare both peer layouts on overlapping prompt lengths.
+    At a free-generation disagreement, replay the shared history through the
+    first changed token. Record both token probabilities in each engine.
+    Teacher-force a full continuation from that point so later rows still
+    have identical inputs. Also score the original source continuation.
+    [llama.cpp DeepSeek conversion](https://github.com/ggml-org/llama.cpp/blob/b13435/conversion/deepseek.py)
+    · [llama.cpp DeepSeek graph](https://github.com/ggml-org/llama.cpp/blob/b13435/src/models/deepseek2.cpp)
+    [Long compact DeepSeek prefill](perf-notes-mla.md#complete-wide-tiles-beyond-32768-keys)
+
+14. Sweep one token below, at and above a physical batch boundary using
+    prefixes of the same input. Trace the submitted query count, the rows
+    executed in each GPU pass and the row used for sampling. Repeat with
+    a restored prefix. Reserving one token can split an otherwise complete
+    tile into several passes. Compare both schedules wherever they use the
+    same number of passes as a control. Check greedy and full-score callers
+    separately because the latter must return exactly the last vocabulary
+    row. Record logical and physical batch limits alongside prompt length and
+    cached depth, as in the
+    [llama.cpp benchmark output](https://github.com/ggml-org/llama.cpp/blob/b13435/tools/llama-bench/README.md#json).
+    [Complete-tile sampling on M2 Pro](perf-notes-mla.md#sampling-the-final-row-of-a-complete-mla-tile)
+
+15. When two quantized runtimes disagree strongly on a token, freeze its
+    complete input history and score both against a CPU implementation
+    that independently decodes the same GGUF weights. Cross the precision
+    of the dense projections with the scheduling of the routed experts
+    before attributing the difference. Compare a materialized FP32 weight
+    matrix with an on-chip FP32 tile to price storage and execution at
+    the same precision. Check sampled FP64 dots, one-hot inputs and
+    full-vocabulary continuation rows. Record the cached-weight and
+    uncached-weight timings separately. After correcting projection precision,
+    replay the previously rejected expert schedule against the corrected
+    baseline. Check the incremental change on every width in the new
+    dispatch interval, on divergent suffixes of restored state, and on
+    exact repeats. [Qwen expert grouping after FP32 projections](perf-notes-grouped-experts.md#smaller-expert-groups-with-fp32-q8-inputs).
+    [Dense Q8 projection measurements](perf-notes-grouped-experts.md#dense-q8-projections-during-moe-prefill)
+
+16. Count failed requests in every serving cell, including the first
+    process. Preserve the entire warmup and request order when a later
+    prompt fails. Replay that sequence on the previous revision, then
+    switch each suspect projection independently in the same executable.
+    Record the denominator, returned token counts and hashes before
+    comparing latency. A median over successful calls hides intermittent
+    generation failures. [DeepSeek 6,144-token replay](perf-notes-grouped-experts.md#deepseek-v2-lite-q8-down-projection)
+
+17. To price repeated projections, compare three paths with the same
+    weights, prompt and physical batch width. Run the existing path, then
+    allocate storage for projected tiles and recompute each tile into it,
+    then reuse tiles with identical source bytes. Include allocation on
+    first use and time the request through its first streamed text. Compare
+    the saved time and bytes with the best existing batch width that fits
+    the same KV capacity. Independently validate the bytes on every trial
+    cache hit before using this comparison to choose a serving policy.
+    [DeepSeek projection reuse and batch sizing](perf-notes-mla.md#projection-reuse-and-automatic-batch-width)
+
+18. Test score-buffer capacity independently of the prompt width. Divide
+    the ordinary buffer size by the bytes per visible key and query,
+    then test the first key count that drops a whole query row. Restore
+    the same trained prefix for each append. Time the entire decoder
+    with the ordinary buffer, a partial allowance and a full allowance.
+    Record the actual pool and context sizes, and compare the complete
+    prompt-end and continuation vectors. Repeat under a public server
+    with the same cache hits so prefix construction and restoration
+    do not masquerade as attention speedups.
+    [Medium-context exact MLA measurements](perf-notes-mla.md#exact-score-tiles-at-medium-contexts)
+
+19. For a cached append, hold each logical KV row fixed and vary the
+    physical page order. Reserve pages in contiguous runs and in the
+    order produced by interleaving two growing sequences. Time an isolated
+    prefix gather and the full append separately. Compare the projected
+    query, cache guards and vocabulary vectors when reading the page
+    table directly. Sweep both sides of the score-buffer limit. Also
+    record how many alignment rows reach each kernel. To test removing
+    padding, keep the prefix and causal endpoints identical and compare
+    every real output bit with the padded computation.
+    [PagedAttention's logical and physical blocks](https://arxiv.org/abs/2309.06180)
+    and [compact MLA append measurements](perf-notes-mla.md#reading-compact-mla-pages-during-a-cached-append).
+
+20. When extending an optimization across a dispatch boundary, test
+    the immediately preceding shape as a negative control. Record the
+    actual score and value dispatches separately. A padded and a live
+    shape can produce identical output while selecting different
+    implementations. Compare complete synchronized calls at ordinary,
+    partially funded and fully funded scratch sizes, then fork the same
+    trained state and score every vocabulary entry. Gate the production
+    change on the capabilities of the pipelines it will actually use.
+    Metal reports the thread limit per compiled pipeline.
+    [Apple threadgroup limits](https://developer.apple.com/documentation/metal/mtlcomputepipelinestate/maxtotalthreadsperthreadgroup)
+    and [whole-key MLA verification](perf-notes-mla.md#live-queries-in-native-whole-key-attention).
+
+21. When padding protects a fallback kernel, measure padding and kernel
+    selection independently. Cross padded and live operand shapes with
+    automatic and forced-native dispatch. Trace each arm, time the full
+    synchronized operation and check every real output against the padded
+    baseline. Repeat with the ordinary and caller-provided scratch sizes.
+    Verify the selected pair at trained prefix forks and through the server.
+    [Four-way compact attention comparison](perf-notes-mla.md#short-appends-below-34816-keys).
+
+22. When two runtimes charge different work to the same layer, measure
+    the request with and without that work on a fixed token history.
+    Save the real operator output in a private device buffer on the first
+    pass. On a fresh sequence, copy it back at the original call site.
+    Preserve all cache writes, causal positions and downstream operators.
+    Verify full vocabulary rows against ordinary execution in each runtime.
+    Time normal execution again with the capture buffers still allocated.
+    Cross two independent replacements, and split a growing prefix at a
+    fixed depth, to see which work could close the measured request gap.
+    The replay time includes the replacement copy and synchronization.
+    [Fresh DeepSeek prefill measurements](perf-notes-mla.md#attributing-the-fresh-prefill-gap)
+    and [active benchmarking](https://www.brendangregg.com/activebenchmarking.html).
+
+23. When a faster representation costs too much memory to retain, vary
+    the order of the layer and prompt-chunk loops independently of the
+    representation. A layer can consume all the query chunks before its
+    expanded keys and values are overwritten. Price the residual buffer,
+    the copies between chunks, any extra weights and the first decode
+    after releasing temporary storage. Hold physical chunk width fixed
+    for this comparison. Then compare with the best existing width
+    through the caller's normal entry point.
+    [Direct DeepSeek prefill experiments](perf-notes-mla.md#bounding-direct-fast-prefill-on-m2-pro).
+
+24. When transferring a prefill policy between decoders, check how the
+    original caller batched the affected layers. Cross attention kernel
+    selection with the number of rows per expert projection. Start each
+    fork from the same trained KV bytes, compare the prompt-end vocabulary
+    and teacher-forced continuations, then regenerate the prefix with the
+    changed schedule and repeat the comparison. A shared implementation
+    can have different numerical effects in its two callers.
+    [Batched floating-point computations](https://docs.pytorch.org/docs/2.16/notes/numerical_accuracy.html#batched-computations-or-slice-computations)
+    and [long direct appends](perf-notes-mla.md#long-direct-appends-on-m2-pro).
+
+25. When testing full-vocabulary prefill, validate every prompt row.
+    Poison the host destination and guard its boundaries. Compare the
+    all-row call, the last-row call and an explicit sequence of physical
+    batches on the same tokens. Score known continuation tokens after
+    each run to expose differences in the retained cache. Separately time
+    batching the vocabulary projection alone. Use a reference that marks
+    every live prompt row for output and reports the time through the
+    host download. [Direct all-row scoring](perf-notes-mla.md#all-row-prefill-on-m2-pro).
+
+26. For a failure at a physical batch boundary, vary three dimensions
+    independently. Change the number of logical tokens per model pass,
+    the row count of its private matrix operands and the size of its
+    last pass. Use the same trained prefix and warmup in each arm. Hash
+    every vocabulary row and compare the cached continuations. A one-row
+    remainder can change the final reduction even when every earlier
+    score matches. If the original run has nonfinite scores, compare
+    the replacement against both a finite control and an independent
+    implementation.
+    [Default compact prefill on M2 Pro](perf-notes-mla.md#default-compact-prefill-on-m2-pro).
+
+27. To measure recurrent prefix reuse, hold both the checkpoint count and
+    physical prefill width fixed. Record the first differing token, the
+    deepest common chunk boundary, the checkpoint actually restored and
+    the elapsed public request. Include the first request that exposes a
+    fork in the trace total. Exercise exact repeats, ordinary extensions,
+    nested branches and an unrelated document. Replay every history with
+    reuse disabled and compare the full vocabulary through several
+    continuations. [Qwen checkpoint retention on M2 Pro](perf-notes-omlx.md#reusing-a-shared-document-in-the-direct-go-decoder).
+
+28. For growing input, sweep prompt lengths on both sides of the physical
+    chunk width. Compare the longest matching token prefix, the last
+    boundary common to both cold schedules, and the checkpoint actually
+    resident at that boundary. Test monotonic growth, an exact repeat
+    after each extension, a run of repeats, and an edit near the tip.
+    Count tokens replayed across the whole trace and time through public
+    generation. Validate the complete vocabulary at the prompt end and
+    through continuations. A matching greedy ID can conceal a changed
+    reduction. [Growing Qwen prompts](perf-notes-omlx.md#growing-prompts-with-a-bounded-recurrent-cache).
+
+29. Separate a MoE router's numerical error from the error in the
+    activations it receives. First check whether capturing routing logits
+    changes the ordinary vocabulary bytes. Replay reference expert IDs
+    while retaining the candidate's logits, weights and expert products.
+    Capture the choices the candidate would have made along this path,
+    then repeat the intervention only at the disagreeing layer-token
+    positions. Re-rank the exact captured router inputs with the GGUF
+    weights in higher precision. This distinguishes choices a better
+    dot product could repair from choices that already differ upstream.
+    [Long-prefill routing controls](perf-notes-grouped-experts.md#where-qwen-prefill-width-changes-the-answer).
+
+30. For speculative prefill, count rows in the target and the draft
+    separately. Restore the boundary state each needs for its next input.
+    Compare the prompt-end distribution, every proposed distribution and
+    both rows of each target verification window with a cold run. Include
+    rejected proposals: identical emitted tokens can conceal a changed
+    draft. Remove one boundary input in a diagnostic, then recheck the
+    first proposal and total verified work.
+    [Paired MTP prompt reuse](perf-notes-qwen35-speculation.md#paired-mtp-prompt-reuse-on-m2-pro).
+
+31. Trace a speculative branch through the public server with a fresh process
+    per build. Send a cold document, several prompts with a known common
+    prefix, an exact repeat and an unrelated prompt. Record first content,
+    completion time, cached input tokens and accepted and rejected proposals
+    on each request. Require at least one proposal before attributing a gain
+    to speculative inference. Replay the first restored draft input before
+    appending any new target rows, then compare full draft and target scores
+    against cold prefill through the suffix. This catches stale carry even
+    when target verification corrects every wrong proposal.
+    [Batched MTP prefix reuse](perf-notes-qwen35-speculation.md#batched-mtp-prefix-reuse).
+
+32. To distinguish simultaneous prefix sharing from an idle-slot cache
+    hit, warm a fresh server with a short, unrelated request. Release
+    clients together from a barrier and give each a different suffix.
+    Record the time until every stream finishes, per-stream first content,
+    cached rows, proposal counts and outputs. Strip the common prefix
+    and repeat to measure overhead when there is nothing to share. For
+    the correctness check, compute the same prompt independently in the
+    receiving slot. Overwrite that slot with an unrelated prompt before
+    forking into it, and check its physical slot ID on each reservation.
+    Otherwise old KV from the reference run can make an omitted copy
+    appear correct. Compare the first draft scores before appending rows. Include a draft one token behind the target and advance
+    the follower before verifying that the leader can still continue.
+    [Concurrent MTP prefill](perf-notes-qwen35-speculation.md#concurrent-mtp-prefill).
+
+33. For a scheduling change, measure when the first client receives
+    content, the median first-content time across clients, and when the
+    last stream finishes. Use separate readers so a slow stream cannot
+    hide an earlier response from another client. Compare gaps between
+    content chunks during longer generations and include a short request
+    arriving during a long prefill. Record its latency from its own arrival.
+    Chunked prefill work has shown that the time between tokens can move
+    independently of prompt latency. [Sarathi-Serve](https://www.usenix.org/conference/osdi24/presentation/agrawal).
+
+    Compare scores from the actual schedules in separate diagnostic runs.
+    Key each target verification row and each draft proposal by the prompt,
+    absolute position and input token. A rejected proposal and its
+    replacement can occupy the same position. Compare distributions only
+    through matching histories, and check the target against an independent
+    forward with the same GGUF and teacher tokens.
+    [MTP first-content measurements](perf-notes-qwen35-speculation.md#time-to-first-content-under-concurrent-prefill).
+
+34. When a wide prefill is memory-limited, distinguish live CPU loader
+    objects from the mapped checkpoint, device weights and row scratch.
+    Collect an in-use heap profile with the decoder reachable after
+    garbage collection. Follow pointers into fields of large model
+    structs. Check whether a small tensor descriptor can keep the mapped
+    rows accessible after the parser object is collected. Compare latency
+    and complete scores at the same width before exploring what a larger
+    scratch allocation would buy.
+    [Mapped embedding lifetime measurements](perf-notes-grouped-experts.md#go-heap-retained-during-metal-prefill).
+
+35. When reusing attention KV, compare the token prefix *and* the widths
+    of the previously computed tiles against the cold schedule for the new
+    prompt. Exercise a fork, an exact repeat, a shorter prompt and an
+    unrelated prompt in the same decoder. Overwrite an interior row through
+    the low-level API. Compare the full vocabulary at the prompt end and
+    after fixed continuation tokens. Time greedy generation separately
+    from score downloads and record how many rows actually ran.
+    [Direct DeepSeek prefix reuse](perf-notes-omlx.md#direct-deepseek-prefix-reuse).
+
+36. When the benchmark splits a prompt in its caller, also submit the
+    entire prompt through the public API. The two calls can allocate
+    different device buffers and expose different reuse boundaries.
+    Cross physical chunk width with kernel selection, and vary final
+    chunk length separately on prose and code. Check normalized hidden
+    rows as well as logits before scratch is reused. A correct vocabulary
+    can conceal an overwritten activation used by an auxiliary head.
+    [Reconstructed F16 prompt tiles](perf-notes-mla.md#reconstructed-f16-prompt-tiles).
+
+37. To test whether a direct decoder gain transfers to serving, vary the
+    matrix layout and the scheduler adapter independently. Use the same
+    endpoint, prompt IDs, output budget, physical batch limit and cache
+    policy. Check the advertised bytes per token against both matrix
+    dimensions. Exercise independent slots with different lengths, a
+    partial prefix fork and reversed decode order. Measure first text,
+    time through the last token and concurrent completion separately.
+    [Reconstructed KV in the HTTP server](perf-notes-mla.md#reconstructed-kv-in-the-http-server).
+
+38. When HTTP texts differ on a fixed-length greedy run, recover the
+    generated IDs and verify their decoded text against the timed run.
+    Teacher-force a common history through the first different ID. Apply
+    each server's actual generation mask to the saved scores before
+    comparing greedy choices. Report raw cosine and total variation,
+    the two competing logits, and total variation after masking. An EOS
+    token can be the largest raw logit in both engines even when neither
+    server is allowed to emit it.
+    [Two short MoE histories](perf-notes-frontier-matrix.md#locate-the-first-differing-output).
+
+39. Verify native build inputs independently of the Go harness. In a
+    minimal Go 1.27.5 cgo probe on macOS, replacing a Go file and an
+    Objective-C file with `go build -overlay` changed the Go result
+    while the compiled Objective-C function still returned its parent
+    value. Copying both replacements into the package and reusing that
+    build cache repeated the parent native result. Building the same
+    on-disk files with a fresh `GOCACHE` produced both candidate values.
+    For a native kernel trial, check a unique compiled marker, then
+    record the actual pipeline and dimensions at dispatch. Time a
+    separate uninstrumented run when logging affects the measurement.
+    [Reconstructed F16 dispatch replay](perf-notes-mla.md#reconstructed-f16-prompt-tiles).
+
+40. Before narrowing an activation matrix, measure which values already
+    survive the proposed conversion exactly. Count complete fragments at
+    the trained operator boundary, including the features transformed by
+    RoPE. Compare an unconditional specialized kernel, a branch inside the
+    matrix loop, and independently compiled pipelines selected by a GPU
+    tile classifier. Include classification and both launches in the
+    timer. Verify the decision on live requests and compare every output
+    bit on mixed tiles containing exact, inexact and extreme inputs.
+    [Reconstructed query precision](perf-notes-mla.md#precision-of-reconstructed-query-tiles).
+
+41. When the first prompt at a new width is slow, repeat the same token
+    IDs with KV reuse disabled and reverse the order of the short and
+    wide prompts in a fresh process. For mapped checkpoints, record how
+    many file pages were resident before launch and how many bytes the
+    server read during the request. Repeat with the same file already
+    cached. Time both launch-to-first-text and request-to-first-text
+    when testing read-ahead or GPU residency. Match output counts and
+    digests in each condition.
+    [Short MoE prefill with partially resident checkpoints](perf-notes-grouped-experts.md#short-moe-prefill-with-partially-resident-checkpoints).
+
+    The frontier matrix retains its first 64-token HTTP response under
+    each run's `startup.first_request`. Its first entry in `times`
+    measures request-to-first-text in seconds. `startup.ready_s` and
+    `startup.first_text_s` start immediately before launching the server.
+    The latter includes readiness polling and limit verification. The
+    matrix hashes and tokenizes the model before the paired server runs,
+    so disk-cold measurements require separately prepared token IDs.
+
+42. Trace each public operation that should reuse a prompt. A decoder
+    can use checkpoints for generation while its scoring entry points
+    still run a full forward pass. Alternate the allocating and
+    caller-buffer score APIs on the same sequences. Include the first
+    document, a new branch, a learned branch, an exact repeat and an
+    unrelated document. Time until the complete vocabulary reaches the
+    caller. Compare every score and several subsequent vocabulary rows
+    with cold execution. Exercise a manual checkpoint and a change of
+    attention mode before accepting a cache hit.
+    [Direct Qwen final-row scoring](perf-notes-omlx.md#direct-qwen-final-row-scoring).
+
+43. For speculative generation, trace the prompt consumed by the target
+    and draft separately. Record the token held back for verification,
+    physical KV rows reused, first emitted token time and final completion
+    time. Check emitted IDs, proposal counts and accepted counts. Replay
+    the lead token and fixed continuations to compare the underlying
+    vocabularies. Switch between scored and KV-only calls on the same
+    history to catch stale logits and incompatible final tiles.
+    [DeepSeek speculative prefill](perf-notes-omlx.md#deepseek-speculative-prefill).
+
+44. Time the interval between callbacks when prefill runs in stages.
+    An external draft can begin processing its prompt after the target
+    has already emitted a token. Keep the target, draft, token IDs,
+    verification width and sampler fixed. Record each model's consumed
+    position after acceptance or rollback, then force identical
+    continuations through both states and compare complete vocabularies.
+    [Recurrent draft prefill](perf-notes-omlx.md#recurrent-draft-prefill).
+
+45. Count expert rows at three points during cold MoE scoring. The
+    router selects logical rows, packing can add padding, and the dense
+    reference evaluates every candidate. Check the singleton and native
+    matrix dispatch thresholds before changing group sizes. Compare all
+    vocabulary bits within each build configuration and measure accuracy
+    against a second runtime separately. Report cumulative allocations
+    alongside time when eliminating intermediate tensors.
+    [DeepSeek CPU expert-row packing](perf-notes-cpu.md#deepseek-cpu-expert-row-packing).
+
+46. Test repeated output constraints independently of prompt reuse.
+    Keep the schema bytes and tokenizer fixed, disable the prompt KV
+    cache, and give every request its own sampler. Count compilations
+    and mask builds on the first request, on a repeat, and on concurrent
+    requests for a new schema. Compare emitted token IDs per session.
+    Time full-vocabulary mask preparation separately from HTTP completion
+    under greedy and seeded sampling. Alternate fresh and reused keys in
+    one live server if between-process timings vary. Greedy verification can accept a
+    legal token without materializing its mask.
+    [Repeated JSON Schema requests](perf-notes-serving.md#repeated-json-schema-requests).
+
+47. Isolate the two costs of a repeated image. First compare cached
+    projection rows with an independent fresh projection, bit for bit.
+    Then keep projection caching enabled in both servers and change only
+    the question after the image. Change a token before the same image as
+    a negative control. Reverse server order, record first streamed text,
+    and compare all vocabulary logits through several subsequent decode
+    steps. Include empty suffixes, changed grids, failed requests and a
+    return to a previous image. Check finiteness before comparing hashes.
+    A bad fresh projection can make every subsequent cache hit repeat the
+    same wrong answer. Account for the hybrid model's recurrent
+    checkpoint in the startup plan.
+    [Repeated images](perf-notes-vision-attention.md#repeated-images).
+
+48. Separate prefix reuse, submission count and numerical precision when
+    batching encoders. Count shared rows evaluated and command buffers
+    completed for the same document groups on a new query and a follow-up.
+    Alternate the old and new paths in one server with changed documents.
+    Include scores near the middle of the classifier range. Compare all
+    normalized features with independent forwards at the identical prefix
+    boundary. Then exercise the HTTP queue with simultaneous clients, a
+    cancelled waiter and a combined group containing an invalid input.
+    [Shared Qwen3 encoder prefixes](perf-notes-serving-sweep.md#shared-qwen3-encoder-prefixes).
+
+49. Measure the first submission after idle on an already loaded server.
+    Fix the prompt token, disable prompt reuse and speculation, and request
+    one output token. Record host uptime immediately before commit and
+    read Metal's GPU start and end times after completion. Check timestamp
+    order, output token, log probability, prompt usage and the gap since
+    the preceding command. Compare each paused request with an immediate
+    repeat. Record other GPU users and device utilization through the pause.
+    Report contested intervals separately. For a proposed keep-alive,
+    alternate enabled and disabled periods in the same process and measure
+    idle GPU energy separately from the cost of the foreground request.
+    [Metal requests after idle](perf-notes-calibration.md#metal-requests-after-idle).
+
+50. Measure scheduling by changing only admission order. Queue more
+    requests than slots and alternate distinct conversations whose reusable
+    prefixes exceed the idle cache when kept together. Compare evaluated
+    prompt rows, per-request cached rows, burst completion time and each
+    client's output. Repeat with unrelated prompts and with spare capacity.
+    For hybrid models, include a token match beyond the last recoverable
+    recurrent state. Test an unfit older waiter against a stream of later
+    arrivals and count how many successful admissions pass it.
+    [Queued conversation prefill](perf-notes-serving-sweep.md#queued-conversation-prefill).
+
+For an existing same-binary sampler comparison and the targeted correctness
+checks on macOS, run the following from the repository root.
+
+```sh
+go test ./nlp -run '^TestDRY' -bench '^BenchmarkDRYLongHistory' -benchtime=3x -count=3
+go test ./nlp -run '^TestQuantGemma4PrefillAcrossWindow$' -count=1
+go test ./nlp/gpu -run '^TestSingleMetalEagerPromptContinuation$' -count=1 -v
+```
+
+For the project's measurement contracts and further examples, see the
+[benchmarking guide](benchmarking.md) and
+[performance specification](../performance/.spectackle/spec.md#inference-work-amplification-001).

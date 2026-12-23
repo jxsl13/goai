@@ -5,7 +5,7 @@
     "model": "qwen35",
     "checkpoint": "Qwen3.5-9B-Q4_K_M.gguf sha256:03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
     "command": [
-      "./llama.go",
+      "./gollama",
       "--model",
       "models/qwen35/Qwen3.5-9B-Q4_K_M.gguf",
       "--alias",
@@ -14,13 +14,22 @@
       "{host}",
       "--port",
       "{port}",
-      "--kv-unified-per-slot",
-      "{context}",
       "--parallel",
       "{concurrency}",
+      "--kv-unified",
+      "--kv-unified-per-slot",
+      "{context}",
       "--kv-pool-bytes",
-      "6442450944"
-    ]
+      "6442450944",
+      "--speculative",
+      "off"
+    ],
+    "request_options": {
+      "speculative": false,
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    }
   },
   {
     "name": "llama.cpp",
@@ -72,6 +81,7 @@
       "{context}",
       "--max-num-seqs",
       "{concurrency}",
+      "--language-model-only",
       "--kv-cache-memory-bytes",
       "6442450944"
     ],
@@ -83,6 +93,35 @@
     "env": {
       "GLOO_SOCKET_IFNAME": "lo0",
       "VLLM_HOST_IP": "127.0.0.1"
+    }
+  },
+  {
+    "name": "oMLX",
+    "version": "0.8.7 (native MLX 0.32.5)",
+    "model": "Qwen3.5-9B-4bit",
+    "checkpoint": "mlx-community/Qwen3.5-9B-4bit@8b2b98c00a6b4d291155e4890773ca8f769aee53",
+    "command": [
+      "./omlx-cli",
+      "serve",
+      "--headless",
+      "--model-dir",
+      "./mlx-models",
+      "--base-path",
+      "./omlx-benchmark-state",
+      "--host",
+      "{host}",
+      "--port",
+      "{port}",
+      "--max-concurrent-requests",
+      "{concurrency}"
+    ],
+    "request_options": {
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    },
+    "env": {
+      "HF_HUB_OFFLINE": "1"
     }
   }
 ]

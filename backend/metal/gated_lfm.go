@@ -66,9 +66,11 @@ func (m decodeRecorder) GatedShortConvolution(projected, filter, history, next, 
 	return nil
 }
 
-// SigmoidHeadGate applies one gate logit per attention row and head in place.
-func (m decodeRecorder) SigmoidHeadGate(attention, gates gpudecode.Buffer, headWidth, count int) error {
-	if m.r == nil || m.r.handle == nil || headWidth < 1 || count < 1 || count > math.MaxInt32/headWidth {
+// SigmoidHeadGate multiplies each attention head by a sigmoid in place.
+// A stride of one broadcasts a scalar. Wider rows end in headWidth logits.
+func (m decodeRecorder) SigmoidHeadGate(attention, gates gpudecode.Buffer, headWidth, count, gateStride int) error {
+	if m.r == nil || m.r.handle == nil || headWidth < 1 || count < 1 || count > math.MaxInt32/headWidth ||
+		(gateStride != 1 && gateStride < headWidth) || count > math.MaxInt32/gateStride {
 		return fmt.Errorf("metal: invalid attention head gate shape")
 	}
 	values, ok := attention.(*DeviceBuffer)
@@ -76,14 +78,14 @@ func (m decodeRecorder) SigmoidHeadGate(attention, gates gpudecode.Buffer, headW
 		return fmt.Errorf("metal: invalid gated attention values")
 	}
 	weights, ok := gates.(*DeviceBuffer)
-	if !ok || weights == nil || weights.handle == nil || weights.bytes != 4 || weights.n < count {
+	if !ok || weights == nil || weights.handle == nil || weights.bytes != 4 || weights.n < count*gateStride {
 		return fmt.Errorf("metal: invalid attention gate logits")
 	}
 	if err := initGatedLFM(); err != nil {
 		return err
 	}
 	rc := C.mtl_record_sigmoid_head_gate(m.r.handle, values.handle, weights.handle,
-		C.int(headWidth), C.int(count), m.r.takeBarrier())
+		C.int(headWidth), C.int(count), C.int(gateStride), m.r.takeBarrier())
 	runtime.KeepAlive(attention)
 	runtime.KeepAlive(gates)
 	if rc != 0 {

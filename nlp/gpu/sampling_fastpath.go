@@ -42,6 +42,21 @@ type deviceTopPer interface {
 	SoftmaxStatsN(n int, temperature float64) (maxLogit, zexp float64, err error)
 }
 
+// temperatureOrderMatters reports whether sampling with the temperature last
+// (or a dynamic temperature) changes sp's distribution. Device paths that
+// filter the scaled distribution must then leave sp to the host or to a path
+// that applies sp itself to the device's top-k candidates.
+func temperatureOrderMatters(sp *nlp.Sampler) bool {
+	if sp.DynaTempRange > 0 {
+		return true
+	}
+	if !sp.TemperatureLast || sp.Temperature <= 0 || sp.Temperature == 1 {
+		return false
+	}
+	return sp.TopP > 0 && sp.TopP < 1 || sp.MinP > 0 || sp.Typical > 0 && sp.Typical < 1 ||
+		sp.Epsilon > 0 || sp.Eta > 0 || sp.XTCProbability > 0
+}
+
 func deviceTopKSamplingDisabled() bool {
 	return os.Getenv("GOAI_DEVICE_TOPK_SAMPLE") == "0"
 }
@@ -50,7 +65,7 @@ func deviceTopKSamplingDisabled() bool {
 // cutoff tie. Penalties and top-n-sigma depend on the full vocabulary.
 func fastTopKSampler(s nlp.TokenSampler, vocab int) (*nlp.Sampler, int) {
 	sp, ok := s.(*nlp.Sampler)
-	if !ok || deviceTopKSamplingDisabled() || vocab < 1 || sp.TopK < 1 {
+	if !ok || sp == nil || deviceTopKSamplingDisabled() || vocab < 1 || sp.TopK < 1 {
 		return nil, 0
 	}
 	if !(sp.RepeatPenalty == 0 || sp.RepeatPenalty == 1) || sp.FreqPenalty != 0 || sp.PresencePenalty != 0 || sp.DRYMultiplier != 0 || sp.TopNSigma > 0 {
@@ -121,7 +136,7 @@ func fastTopPSampler(s nlp.TokenSampler, vocab int) (*nlp.Sampler, int) {
 	if !(sp.RepeatPenalty == 0 || sp.RepeatPenalty == 1) || sp.FreqPenalty != 0 || sp.PresencePenalty != 0 || sp.DRYMultiplier != 0 {
 		return nil, 0
 	}
-	if sp.XTCProbability != 0 {
+	if sp.XTCProbability != 0 || temperatureOrderMatters(sp) {
 		return nil, 0
 	}
 	c := toppCandidateK

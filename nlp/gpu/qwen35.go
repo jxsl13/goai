@@ -3,6 +3,7 @@ package gpu
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -23,23 +24,29 @@ type gatedDeltaPairRecorder interface {
 	GatedDeltaPair128(q, k, v, decay, beta, parent, first, next, out buffer, keyHeads, valueHeads int) error
 }
 
+const qwen35ScratchCount = 10
+
 // qwen35Scratch holds the Qwen3.5-specific activations of a batch of rows.
 type qwen35Scratch struct {
-	qg, gate                  buffer // attention: query|gate projection [2·qDim], gate [qDim]
+	qg                        buffer // interleaved query and gate per attention head
 	qkv, z, betaAlpha         buffer // delta net projections; packed QKV may include z
 	q, k, v, decay, beta, out buffer // prepared delta net inputs and the gated output
+	visionAngles              buffer
+	rotaryShift               int
 }
 
 // qwen35Decoder holds the Qwen3.5-specific scratch shared by all layers: a
 // resident single-row set for decode and a set that grows with the largest
 // prompt chunk.
 type qwen35Decoder struct {
+	groupedExpertPrefill       bool
 	nextPos                    int
 	prefillRows                int
+	visionSections             [4]int
 	keyHeads, valueHeads, taps int
-	widths                     [11]int // per-row element counts, in qwen35Scratch field order
+	widths                     [qwen35ScratchCount]int // per-row element counts, in qwen35Scratch field order
 	step                       qwen35Scratch
-	wide                       [11]growBuffer
+	wide                       [qwen35ScratchCount]growBuffer
 	checkpoints                map[*Qwen35Checkpoint]struct{}
 	prefix                     *qwen35PrefixCache
 	loadMTP                    func() (*qwen35MetalMTP, error)
@@ -56,10 +63,18 @@ type qwen35MetalConfig struct {
 	pool        metalBatchConfig
 }
 
-// WithQwen35PrefixCache enables reuse of matching prompt chunks already
-// in this decoder's KV cache. Slots limits the number of device checkpoints;
-// each holds recurrent matrices and active convolution windows, and a
-// completed prompt also retains its last logits. Zero disables the cache.
+// WithQwen35PrefixCache enables reuse of matching prompt chunks in this
+// decoder's live KV cache. Generate, StepNLast and StepNLastInto can reuse
+// the prefix when starting at position zero. An external speculative draft
+// can reuse its KV-only prefill. Each slot holds a recurrent checkpoint
+// with its active convolution windows. A checkpoint at the end of a prompt
+// also retains that prompt's final logits. With two or more slots, requests
+// that fork can retain their last compatible shared chunk. After an
+// extension, the cache favors a full-width chunk for future growth.
+// A single-slot cache may then replay the suffix on an exact repeat.
+// With embedded MTP generation the checkpoint also keeps the preceding
+// target residual for the draft. Ordinary and MTP prompts reuse checkpoints
+// from their own prefill path. Use zero slots to disable the cache.
 func WithQwen35PrefixCache(slots int) Qwen35MetalOption {
 	return func(c *qwen35MetalConfig) { c.prefixSlots = slots }
 }
@@ -102,12 +117,12 @@ func (s *qwen35Decoder) beginStep(pos int) error {
 	return nil
 }
 
-func (s *qwen35Scratch) fields() [11]*buffer {
-	return [11]*buffer{&s.qg, &s.gate, &s.qkv, &s.z, &s.betaAlpha, &s.q, &s.k, &s.v, &s.decay, &s.beta, &s.out}
+func (s *qwen35Scratch) fields() [qwen35ScratchCount]*buffer {
+	return [qwen35ScratchCount]*buffer{&s.qg, &s.qkv, &s.z, &s.betaAlpha, &s.q, &s.k, &s.v, &s.decay, &s.beta, &s.out}
 }
 
 // scratch returns activation buffers for rows tokens.
-func (s *qwen35Decoder) scratch(newBuffer func([]float32) (buffer, error), rows int) (qwen35Scratch, error) {
+func (s *qwen35Decoder) scratch(ops *backendOps, rows int) (qwen35Scratch, error) {
 	if rows == 1 {
 		return s.step, nil
 	}
@@ -116,7 +131,7 @@ func (s *qwen35Decoder) scratch(newBuffer func([]float32) (buffer, error), rows 
 		if s.widths[i] == 0 {
 			continue
 		}
-		b, err := s.wide[i].ensure(newBuffer, rows*s.widths[i])
+		b, err := s.wide[i].ensure(ops, rows*s.widths[i])
 		if err != nil {
 			return qwen35Scratch{}, err
 		}
@@ -191,8 +206,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err != nil {
 		return nil, err
 	}
-	var pages int
-	var poolBytes int64
+	var layout metalKVLayout
 	if cfg.pool.usesPagedKV() {
 		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
 		if !ok || !paged.PagedF16KVAvailable() || cfg.kvStorage != kvF16 {
@@ -204,17 +218,21 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 				attention++
 			}
 		}
-		pages, poolBytes, err = cfg.pool.poolPages(model.Config.KVHeads, model.Config.HeadDim, attention)
+		layout, err = cfg.pool.poolLayout(model.Config.KVHeads, model.Config.HeadDim, attention)
 		if err != nil {
 			return nil, err
 		}
 	}
-	var budget int64
-	var known bool
-	if memory, ok := dev.(backend.MemoryProber); ok {
-		budget, known = memory.AvailableMemory()
+	memory, err := hybridMemoryProfile(raw, model)
+	if err != nil {
+		return nil, err
 	}
-	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, slots, cfg.kvStorage, budget, known, poolBytes)
+	if err := memory.placeCPUExperts(raw, cfg.pool.cpuExperts); err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	budget = memory.UnifiedBudget(math.MaxInt64, budget)
+	ctx, err := memory.fitContext(contextLimit, qwen35DefaultContext, slots, cfg.kvStorage, budget, known, layout.reserved)
 	if err != nil {
 		return nil, err
 	}
@@ -225,23 +243,24 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		}
 	}
 	pooled := dev.NewDecodeRecorderPool()
-	acquire := func(concurrent bool) (recorder, error) {
-		r, err := uncachedMetalRecorder(pooled(concurrent))
-		if err == nil && slots >= 64 {
-			if cache, ok := r.(interface{ EnableBatchWeightCache() }); ok {
-				cache.EnableBatchWeightCache()
+	configure := func(r recorder, err error) (recorder, error) {
+		r, err = uncachedMetalRecorder(r, err)
+		if err == nil && cfg.pool.cacheWeights(slots) {
+			if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
+				cache.SetBatchWeightCache(true)
 			}
 		}
 		return r, err
 	}
+	acquire := func(concurrent bool) (recorder, error) { return configure(pooled(concurrent)) }
 	ops := metalOpsWithPool(dev, acquire)
 	// Single-token decode can overlap sibling projections within the existing
 	// barriers. Prefill keeps the serial recorder for its GEMM scratch buffers.
-	if slots == 1 {
+	if slots == 1 || cfg.pool.usesPagedKV() && model.Layers[0].MoE == nil {
 		ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
 	}
 	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
-		return uncachedMetalRecorder(dev.NewDecodeProfilingRecorder(maxEvents, dst))
+		return configure(dev.NewDecodeProfilingRecorder(maxEvents, dst))
 	}
 	ops.mapQWeight = func(w *nn.QuantLinear) (qweight, error) {
 		if len(w.Weight) > 0 {
@@ -259,13 +278,19 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err := setMetalKVStorage(&ops, dev, cfg.kvStorage); err != nil {
 		return nil, err
 	}
-	if pages > 0 {
-		ops.kvSlabTokens = min(pages, metalKVSlabPages) * metalKVPageTokens
-	}
-	d, err := newQwen35Decoder(model, ctx, slots, ops)
+	layout.useStorage(&ops, dev)
+	ops.kvSlabTokens = layout.seed * metalKVPageTokens
+	d, err := newQwen35Decoder(model, ctx, slots, ops, cfg.pool.cpuExperts)
 	if err != nil {
 		return nil, err
 	}
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	d.qwen35.visionSections = qwenVisionSections(raw.Metadata[arch+".rope.dimension_sections"], d.half)
+	if supported, ok := dev.(interface{ SupportsF32Q8Prefill() bool }); ok && d.hostExperts == nil &&
+		d.kvStorage == kvF16 && len(d.blocks) == 40 && d.d == 2048 && d.hidden == 512 && d.topK == 8 && d.nExperts == 256 {
+		d.qwen35.groupedExpertPrefill = qwen35Q8BlockMatrices(raw) && supported.SupportsF32Q8Prefill()
+	}
+
 	if draft, draftErr := model.MTP(); draft != nil || draftErr != nil {
 		draftOps := ops
 		if upload := ops.uploadMoEExperts; upload != nil {
@@ -282,9 +307,8 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		}
 	}
 
-	d.metalPoolPages = pages
+	d.metalKVLayout = layout
 	d.ops.mapQWeight = nil
-	d.mappedEmbed = &model.TokEmb
 	d.qwen35.prefillRows = cfg.prefillRows
 	if cfg.prefixSlots > 0 {
 		d.qwen35.prefix = &qwen35PrefixCache{capacity: cfg.prefixSlots}
@@ -294,66 +318,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 
 const qwen35DefaultContext = 8192
 
-func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit, slots int, storage kvStorage, budget int64, known bool, pagedBytes int64) (int, error) {
-	declared := 0
-	arch, _ := raw.Metadata["general.architecture"].(string)
-	switch v := raw.Metadata[arch+".context_length"].(type) {
-	case uint32:
-		declared = int(v)
-	case uint64:
-		declared = int(min(v, math.MaxInt32))
-	}
-	if declared <= 0 {
-		return 0, fmt.Errorf("nlp/gpu: qwen35 GGUF has no context_length")
-	}
-	if limit < 0 || limit > declared {
-		return 0, fmt.Errorf("nlp/gpu: qwen35 cache limit %d outside [0,%d]", limit, declared)
-	}
-	maxContext := declared
-	if known {
-		// Reserve room for mapped checkpoint pages, the recurrent state, and
-		// page alignment and one-row decoder scratch. Prompt-batch scratch is
-		// allocated separately when the decoder receives a prompt.
-		fixed := int64(128 << 20)
-		for _, t := range raw.Tensors {
-			fixed += int64(len(t.Data))
-		}
-		var kvPerToken int64
-		windows := int64(1)
-		if slots == 1 {
-			windows = 2
-		}
-		for _, recurrent := range cfg.Recurrent {
-			if recurrent {
-				state, heads, keyHeads := int64(cfg.StateDim), int64(cfg.ValueHeads), int64(cfg.KeyHeads)
-				fixed += 4 * int64(slots) * (heads*state*state + windows*int64(cfg.ConvKernel-1)*(2*keyHeads+heads)*state)
-			} else {
-				kvPerToken += 2 * int64(slots) * storage.bytesFor(int64(cfg.KVHeads)*int64(cfg.HeadDim))
-			}
-		}
-		if pagedBytes > 0 {
-			kvPerToken = 0
-			if pagedBytes > budget-fixed {
-				return 0, fmt.Errorf("nlp/gpu: Qwen3.5 KV pool %d exceeds remaining working-set budget %d", pagedBytes, budget-fixed)
-			}
-			fixed += pagedBytes
-		}
-		if budget < fixed {
-			maxContext = 0
-		} else if kvPerToken > 0 {
-			maxContext = int(min(int64(maxContext), (budget-fixed)/kvPerToken))
-		}
-		if maxContext == 0 || limit > maxContext {
-			return 0, fmt.Errorf("nlp/gpu: qwen35 context limit %d exceeds the estimated GPU working-set budget: %d bytes available, %d bytes reserved, KV costs %d bytes/token; largest context that fits is %d tokens", limit, budget, fixed, kvPerToken, maxContext)
-		}
-	}
-	if limit == 0 {
-		return min(qwen35DefaultContext, maxContext), nil
-	}
-	return limit, nil
-}
-
-func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Decoder, error) {
+func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExperts map[int]bool) (*Decoder, error) {
 	c := m.Config
 	if c.StateDim != 128 {
 		return nil, fmt.Errorf("nlp/gpu(%s): qwen35 needs 128-wide delta heads, got %d", ops.name, c.StateDim)
@@ -385,6 +350,15 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 	d.posDiv = 1
 	d.kvStorage = ops.kvStorage
 	d.separateQKVOnly = true
+	if len(cpuExperts) > 0 {
+		cpu, ok := backend.Get(backend.CPU)
+		if !ok {
+			d.Release()
+			return nil, fmt.Errorf("nlp/gpu: CPU backend required for host experts")
+		}
+		d.hostExperts = &hostExperts{ctx: backend.NewContext().WithBackend(cpu)}
+		d.ops.asyncEncode = false
+	}
 
 	mk := d.mkBuf(&err)
 	mkCache := d.mkKVBuf(mk, &err)
@@ -446,13 +420,21 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 		return quantLinear{w: q}
 	}
 
-	convDim, valueDim := 2*c.KeyHeads*c.StateDim+c.ValueHeads*c.StateDim, c.ValueHeads*c.StateDim
-	var qkvWidth, zWidth int
+	convDim := (2*c.KeyHeads + c.ValueHeads) * c.StateDim
 	for l, layer := range m.Layers {
 		gb := block{gAttn: mk(layer.AttnNorm).b, gFFN: mk(layer.PostNorm).b}
 		if layer.MoE != nil {
 			if err == nil {
-				err = d.uploadResidentMoE(mk, l, &gb, layer.MoE)
+				if cpuExperts[l] {
+					routed := *layer.MoE
+					routed.Shared, routed.SharedGate = nil, nil
+					gb.hostMoE = &routed
+					d.qweights = append(d.qweights, gb.hostMoE)
+					d.moe = true
+					d.nExperts, d.topK, d.hidden = len(routed.Experts), routed.TopK, routed.Experts[0].Gate.Out
+				} else {
+					err = d.uploadResidentMoE(mk, l, &gb, layer.MoE)
+				}
 			}
 			if err == nil {
 				d.uploadSharedExpert(mk, qlin, &gb, layer.MoE)
@@ -479,10 +461,8 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 			}
 			if dn.QKVGate != nil {
 				gb.dnet.qkv = qlin(dn.QKVGate)
-				qkvWidth = convDim + valueDim
 			} else {
 				gb.dnet.qkv, gb.dnet.z = qlin(dn.QKV), qlin(dn.Gate)
-				qkvWidth, zWidth = max(qkvWidth, convDim), valueDim
 			}
 			if dn.BetaAlphaF32 != nil {
 				gb.dnet.betaAlpha = d.f32Lin(mk)(dn.BetaAlphaF32)
@@ -505,10 +485,9 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 	d.gFinal = mk(m.Norm)
 	d.out = qlin(m.Out)
 	d.allocScratch(mk)
-	keyDim := c.KeyHeads * c.StateDim
 	q35 := &qwen35Decoder{
 		keyHeads: c.KeyHeads, valueHeads: c.ValueHeads, taps: c.ConvKernel,
-		widths: [11]int{2 * d.qDim, d.qDim, qkvWidth, zWidth, 2 * c.ValueHeads, keyDim, keyDim, valueDim, c.ValueHeads, c.ValueHeads, valueDim},
+		widths: qwen35ScratchWidths(c, m.Layers),
 	}
 	for i, f := range q35.step.fields() {
 		if width := q35.widths[i]; width > 0 {
@@ -520,6 +499,8 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 		d.Release()
 		return nil, err
 	}
+	// Copy the mapped tensor descriptor so uploaded CPU layers can be collected.
+	d.mappedEmbed = m.TokEmb
 	return d, nil
 }
 
@@ -554,7 +535,35 @@ func (d *Decoder) recordQwen35Block(r recorder, features *modelRecorders, s qwen
 	if ffnRows < rows {
 		e = firstErr(e, r.Blit(d.dx.b, (rows-ffnRows)*d.d, d.dx.b, 0, ffnRows*d.d), recordBarrier(r))
 	}
-	return firstErr(e, d.recordFFNSublayer(r, features.experts, b, ffnRows), recordBarrier(r))
+	return firstErr(e, d.recordQwen35FFN(r, features.experts, b, ffnRows, true), recordBarrier(r))
+}
+
+// Smaller expert groups were qualified with FP32 dense Q8 projections.
+func qwen35Q8BlockMatrices(raw *gguf.RawFileHandle) bool {
+	found := false
+	for name, w := range raw.Tensors {
+		if !strings.HasPrefix(name, "blk.") || len(w.Shape) != 2 || min(w.Shape[0], w.Shape[1]) < 512 {
+			continue
+		}
+		outputs, inputs := w.Shape[0], w.Shape[1]
+		if w.GGType != uint32(gguf.Q8_0) || outputs%64 != 0 || inputs%32 != 0 ||
+			(outputs != 2048 && inputs != 2048) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// Keep the regular expert path for decode and mixed or multi-prompt batches.
+func (d *Decoder) recordQwen35FFN(r recorder, experts expertMixRecorder, b block, rows int, singlePrompt bool) error {
+	if singlePrompt && d.qwen35.groupedExpertPrefill && rows > 64 && rows < 128 {
+		if group, ok := r.(interface{ SetGroupedExpertPrefill(bool) }); ok {
+			group.SetGroupedExpertPrefill(true)
+			defer group.SetGroupedExpertPrefill(false)
+		}
+	}
+	return d.recordFFNSublayer(r, experts, b, rows)
 }
 
 func (d *Decoder) recordQwen35DeltaInputs(r recorder, s qwen35Scratch, b block, rows int) (buffer, int, int, int, error) {
@@ -669,13 +678,18 @@ func (d *Decoder) recordQwen35AttentionInputs(r recorder, s qwen35Scratch, b blo
 		b.wk.record(r, d.xn.b, d.k.b, rows),
 		b.wv.record(r, d.xn.b, d.v_.b, rows),
 		recordBarrier(r),
-		// Each head's projection row is [query | gate].
-		r.Copy2D(s.qg, 0, 2*hd, d.q.b, 0, hd, rows*d.h, hd),
-		r.Copy2D(s.qg, hd, 2*hd, s.gate, 0, hd, rows*d.h, hd),
-		recordBarrier(r),
 	)
 	if e != nil {
 		return e
+	}
+	if gated, ok := r.(interface {
+		GatedQKHeadNorm(qg, q, k, qGain, kGain buffer, rows, headsQ, headsK, dim int, qEps, kEps float32) error
+	}); ok && !d.qkNormFull && b.qN != nil && b.kN != nil {
+		return firstErr(gated.GatedQKHeadNorm(s.qg, d.q.b, d.k.b, b.qN, b.kN, rows, d.h, d.kvH, hd, b.qNEps, b.kNEps), recordBarrier(r))
+	}
+	// Each head's projection row is [query | gate].
+	if err := r.Copy2D(s.qg, 0, 2*hd, d.q.b, 0, hd, rows*d.h, hd); err != nil {
+		return err
 	}
 	if used, err := d.recordQKHeads(r, b, d.q.b, d.k.b, rows, d.qDim, d.kvDim, 0); err != nil {
 		return err
@@ -697,10 +711,11 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 	if pos == 0 && rows > 1 && d.kvStorage != kvF32 && d.dk <= maxF32AttentionHead {
 		keys, values, storage = d.k.b, d.v_.b, kvF32
 	}
+	if err := d.recordQwen35Rotary(r, s, b, rows, pos); err != nil {
+		return err
+	}
 	if err := firstErr(
-		d.recordSeparateRotary(r, b, 0, rows, pos),
 		d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, kvOff+pos*d.kvDim, rows*d.kvDim),
-		r.Unary(s.gate, s.gate, unarySigmoid),
 		recordBarrier(r),
 	); err != nil {
 		return err
@@ -713,13 +728,33 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 		if err := slot.MHAF16KVSlot(d.q.b, keys, values, d.attn.b, 0, kvOff, rows, pos+rows, d.h, d.kvH, d.dk, d.scale); err != nil {
 			return err
 		}
-	} else if err := d.recordMHAStorage(r, features, d.q.b, keys, values, d.attn.b, rows, pos+rows, storage); err != nil {
+	} else if err := d.recordMHAStorage(r, features, d.q.b, keys, values, d.attn.b, nil, rows, pos+rows, 0, storage); err != nil {
 		return err
 	}
-	return firstErr(
-		recordBarrier(r),
-		d.binElem(r, d.attn.b, s.gate, d.attn.b, binaryMul, rows, d.qDim),
-		recordBarrier(r),
-		d.recordOProj(r, b, rows),
-	)
+	return d.recordQwen35AttentionOutput(r, s, b, rows)
+}
+
+func (d *Decoder) recordQwen35AttentionOutput(r recorder, s qwen35Scratch, b block, rows int) error {
+	if err := recordBarrier(r); err != nil {
+		return err
+	}
+	// Each projected head holds [query | gate]. Read its second half
+	// directly and process only active rows, even after a large prefill.
+	if gate, ok := r.(headGateRecorder); ok {
+		if err := gate.SigmoidHeadGate(d.attn.b, s.qg, d.dk, rows*d.h, 2*d.dk); err != nil {
+			return err
+		}
+	} else {
+		// Attention has consumed the queries, so reuse their storage.
+		if err := firstErr(
+			r.Copy2D(s.qg, d.dk, 2*d.dk, d.q.b, 0, d.dk, rows*d.h, d.dk),
+			recordBarrier(r),
+			r.Unary(d.q.b, d.q.b, unarySigmoid),
+			recordBarrier(r),
+			d.binElem(r, d.attn.b, d.q.b, d.attn.b, binaryMul, rows, d.qDim),
+		); err != nil {
+			return err
+		}
+	}
+	return firstErr(recordBarrier(r), d.recordOProj(r, b, rows))
 }

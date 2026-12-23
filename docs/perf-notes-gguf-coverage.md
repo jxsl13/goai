@@ -18,7 +18,9 @@ table. Individual checkpoints still need loader and runtime verification.
 | LFM2 and LFM3 text decoders | 44.55% | 45.62% | 45.62% | 79.87% |
 | LFM2, LFM2 MoE, and LFM3 text decoders | 45.37% | 46.44% | 46.44% | 79.87% |
 | Add Hunyuan Dense text decoding | 45.91% | 46.98% | 46.98% | 79.87% |
-| Add Hunyuan Dense text decoding | 45.91% | 46.98% | 46.98% | 79.87% |
+| Add dense K2 Horizon text decoding | 46.26% | 47.33% | 47.33% | 79.87% |
+| Add GPT-OSS text decoding | 46.70% | 47.77% | 47.77% | 79.87% |
+| Add Gemma 3 text and batched decoding | 46.98% | 48.04% | 48.04% | 79.87% |
 
 The text decoder gain includes Inkling 2, dense Qwen2 and Qwen3, Granite,
 and Phi-3. The next measurement includes dense LFM2. BERT accounts for the additional 1.07 percentage points of
@@ -38,8 +40,10 @@ go run ./internal/benchcompare/ggufcoverage \
 ```
 
 Omit `-snapshot` to fetch the current ranking. `-save-snapshot` records it for
-reuse. The report includes download totals per architecture, counts for
-each dispatch route, and the SHA-256 of the llama.cpp table used.
+reuse. The report includes download totals per architecture, counts for each
+dispatch route, and the SHA-256 of the llama.cpp table used. Batched
+Metal dispatch accounts for 31.76% of this snapshot at `bafca3602` and
+32.39% with both K2 Horizon and Gemma 3 batch registration.
 
 ## Liquid text decoder graph
 
@@ -139,3 +143,99 @@ and the same Q4_K_M checkpoint. The drivers use synthetic inputs with
 matched lengths. Median Metal prefill was 1,425.50 tok/s in GoAI and
 1,394.46 tok/s in llama.cpp at 512 tokens. Single-sequence decode was
 101.20 versus 118.16 tok/s at 128 tokens.
+
+
+## Dense K2 Horizon text decoding
+
+The dense K2 Horizon decoder reuses the Llama-style projection and cache
+paths, with independent RMS normalization groups across each residual row.
+CPU and Metal both reproduced all 20 greedy tokens from llama.cpp b13171
+Metal on three raw prompts, including the longer context probe. The
+corresponding llama.cpp CPU run chose a different continuation on the short
+prompt. The comparison used Diplodocus-preview Q4_K_M with matching input
+token IDs in all runs.
+
+The checkpoint contains 6,327,738,208 bytes and has SHA-256
+`32c4d81cacb4af48c61e852e8bca2d974548900aca337088c14c2869e15311e4`.
+The native fixture also checks grouped normalization and mapped decoding
+across a prompt append and an incremental decode step.
+
+## GPT-OSS text decoder
+
+The 20B MXFP4 checkpoint uses a learned softmax sink per attention head,
+alternates local and full attention, and selects four experts per token.
+Metal reads the quantized expert banks directly from the mapped checkpoint
+and runs the GPT-OSS SwiGLU variant with its trained biases and scaling.
+[GPT-OSS checkpoint](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF)
+
+On M2 Pro, the GPT-OSS CPU and Metal decoders both reproduced
+all 20 greedy tokens from llama.cpp b13171 Metal across three raw-prompt
+probes, including a prompt spanning the local window. The model was the
+12,109,566,624-byte MXFP4 file with SHA-256
+`27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901`.
+llama.cpp CPU selected a different second token on the JSON-format prompt.
+Its top two choices there differed by 0.00198 in log probability.
+
+
+Three interleaved M2 Pro runs measured median prefill at 476.89 tok/s for
+512 tokens with grouped Metal experts, 98.12 tok/s with the indexed Metal
+path, and 559.39 tok/s with llama.cpp b13171. The corresponding 128-token
+decode rates were 46.65, 46.80, and 51.54 tok/s. The native scalar fixture
+verified the grouped and indexed projections with learned expert biases
+and confirmed the grouped dispatch during prefill.
+
+
+## Gemma 3 text decoding
+
+Gemma 3 uses alternating local and full attention, per-layer rotary frequencies,
+sandwich normalization, and tanh GeGLU. The Metal decoder keeps the attention
+projections in float32 and uses binary16 KV storage for both contiguous and paged
+batches. Real Gemma 3 1B IT Q4_K_M native tests compare the CPU and Metal logits
+and exercise the sliding-window boundary in both batch layouts.
+
+CPU and Metal matched all 48 generated tokens on three probes. The llama.cpp
+b13171 Metal continuation matched the two shorter prompts. On the 601-token
+prompt, its sixth token was 886 during incremental generation and 614 when the
+first five continuation tokens were included in the prompt prefill. Both outcomes
+repeated three times with flash attention enabled and disabled. GoAI chose 614
+in both schedules. llama.cpp CPU also changed its choice between the two schedules.
+
+Three interleaved M2 Pro runs measured median prefill at 1,683.05 tok/s
+for 512 tokens in GoAI and 2,755.35 tok/s in llama.cpp b13171. At 128 decode
+tokens the rates were 110.79 and 128.03 tok/s, respectively.
+
+## Sharp Spark text decoding
+
+Sharp Spark's GGUF uses scaled partial rotary embeddings, causal sliding-window
+attention, and tanh GeGLU. The CPU and Metal decoders matched all 20 reference
+tokens on the Sharp Spark X2.5 4B Q4_K_XL checkpoint from three raw prompts.
+The file has SHA-256
+`8e5601dbd18fbc2b731cf674a040dd32f3ec2d09a312f4e0f3c4d7bc92998837`.
+
+Three interleaved M2 Pro runs measured median prefill at 364.97 tok/s for
+512 tokens in GoAI and 552.82 tok/s in llama.cpp b13171. At 128 decode
+tokens, GoAI reached 45.41 tok/s and llama.cpp reached 51.99 tok/s.
+
+The pinned snapshot attributes 3,907,403 downloads to Sharp Spark. Metal
+text decoding covers 47.85% of downloads with this addition.
+
+## Nemotron-H hybrid text decoding
+
+The mapped Nemotron-H decoder supports Mamba-2, full attention, and the
+checkpoint's routed and shared squared-ReLU experts. The Metal fixture
+exercises the hybrid layer sequence and the native tests check chunked
+Mamba-2 and mapped expert projections against scalar references.
+
+CPU and Metal matched all 20 reference tokens from llama.cpp b13171 Metal
+using the NVIDIA Nemotron 3.5 Lightning 30B-A3B Q4_0 checkpoint, including
+the 206-token probe. Its SHA-256 is
+`b09a3de2c7459c63590e23f4ddc52670d12dc7c28fd834e71cb6c917423b133b`.
+
+Three interleaved M2 Pro runs measured median prefill at 396.66 tok/s for
+512 tokens with grouped Q4_0 experts, 193.19 tok/s with indexed GoAI experts,
+and 597.36 tok/s with llama.cpp b13171. The corresponding 128-token decode
+rates were 48.44, 51.00, and 44.82 tok/s. The native scalar fixture verifies
+both expert paths and the two grouped projections used during prefill.
+
+The pinned snapshot attributes 903,632 downloads to this architecture.
+Metal text decoding covers 48.05% of downloads with this addition.

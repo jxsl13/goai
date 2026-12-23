@@ -17,7 +17,7 @@ const fixtureMarker = "[reserved]"
 
 type markerTokenizer struct{ bytesTokenizer }
 
-func (markerTokenizer) ContainsSpecialToken(text string) bool {
+func (markerTokenizer) ContainsControlToken(text string) bool {
 	return strings.Contains(text, fixtureMarker)
 }
 
@@ -71,6 +71,8 @@ func TestPromptInputBoundary(t *testing.T) {
 				edit func(*completionRequest)
 			}{
 				{"message", func(r *completionRequest) { r.Messages[0].Content = json.RawMessage(`"A [reserved] label."`) }},
+				{"template tool marker", func(r *completionRequest) { r.Messages[0].Content = json.RawMessage(`"<tool_call>"`) }},
+				{"template thinking marker", func(r *completionRequest) { r.Messages[0].Content = json.RawMessage(`"<think>"`) }},
 				{"description", func(r *completionRequest) { r.Tools[0].Function.Description = "A [reserved] label." }},
 				{"schema annotation", func(r *completionRequest) {
 					r.Tools[0].Function.Parameters = json.RawMessage(`{"type":"object","description":"\u005breserved\u005d"}`)
@@ -137,10 +139,13 @@ func TestPromptBoundaryCheckpointVocabulary(t *testing.T) {
 			if !ok || text == "" {
 				continue
 			}
-			if !tokenizer.ContainsSpecialToken(text) || !s.containsReservedMarker(text) {
-				t.Fatalf("registered token %d is missing from validation", i)
+			inTemplate := containsTemplateMarker(text, s.templateMarkers)
+			control := kind != int32(4)
+			if !tokenizer.ContainsSpecialToken(text) || tokenizer.ContainsControlToken(text) != control ||
+				s.containsReservedMarker(text) != (control || inTemplate) {
+				t.Fatalf("registered token %d (%q, kind %v) has the wrong validation policy", i, text, kind)
 			}
-			if !containsTemplateMarker(text, s.templateMarkers) {
+			if control && !inTemplate {
 				extra++
 			}
 		}
@@ -177,4 +182,66 @@ func containsTemplateMarker(text string, markers []string) bool {
 		}
 	}
 	return false
+}
+
+func TestGemmaChatAllowsUserDefinedWhitespaceAndMarkup(t *testing.T) {
+	tokens := []any{"<unk>", "<bos>", "<start_of_turn>", "<end_of_turn>", "\n", "  ", "\t\t", "<table>", "<metadata-control>"}
+	kinds := []any{int32(2), int32(3), int32(3), int32(3), int32(4), int32(4), int32(4), int32(4), int32(3)}
+	scores := make([]any, len(tokens))
+	for i := range scores {
+		scores[i] = float32(0)
+	}
+	tokenizer, err := nlp.SPMFromGGUF(map[string]any{
+		"tokenizer.ggml.model": "llama", "tokenizer.ggml.tokens": tokens,
+		"tokenizer.ggml.scores": scores, "tokenizer.ggml.token_type": kinds,
+		"tokenizer.ggml.unknown_token_id": uint32(0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 4; i < 8; i++ {
+		text := tokens[i].(string)
+		encoded := tokenizer.EncodeSpecial(text)
+		if len(encoded) != 1 || encoded[0] != i || !tokenizer.ContainsSpecialToken(text) {
+			t.Fatalf("EncodeSpecial(%q) = %v, want token %d", text, encoded, i)
+		}
+	}
+	template, err := nlp.NewChatTemplate("gemma")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted := 0
+	handler, err := New(Config{
+		Model: "local", Vocabulary: len(tokens), Context: 4096, Tokenizer: tokenizer, Template: template,
+		Engine: testEngine(func(_ context.Context, _ gpu.BatchRequest) (Stream, error) {
+			admitted++
+			return &testStream{ids: []int{4}}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(text string) int {
+		t.Helper()
+		content, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := chatBoundaryBody(t, completionRequest{Model: "local", Messages: []inputMessage{{Role: "user", Content: content}}})
+		return post(handler, "/v1/chat/completions", body).Code
+	}
+	allowed := []string{"line one\nline two", "a\n\nb", "a  b", "a\t\tb", "def f():\n        return 1", "see <table> tag"}
+	for _, text := range allowed {
+		if status := request(text); status != http.StatusOK {
+			t.Errorf("valid content %q returned HTTP %d", text, status)
+		}
+	}
+	for _, text := range []string{"<start_of_turn>", "<end_of_turn>", "<bos>", "<unk>", "<metadata-control>"} {
+		if status := request(text); status != http.StatusBadRequest {
+			t.Errorf("reserved marker %q returned HTTP %d", text, status)
+		}
+	}
+	if admitted != len(allowed) {
+		t.Fatalf("got %d engine admissions, want %d", admitted, len(allowed))
+	}
 }

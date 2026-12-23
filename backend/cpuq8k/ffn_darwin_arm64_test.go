@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -16,6 +17,17 @@ import (
 )
 
 func TestResidentSwiGLUIntoMatchesSeparateProjections(t *testing.T) {
+	// Both shapes have four hidden blocks. The larger down projection
+	// takes the total over the M2 Pro threshold for a second cluster.
+	for _, output := range []int{512, 4608} {
+		t.Run(strconv.Itoa(output), func(t *testing.T) {
+			testResidentSwiGLUIntoMatchesSeparateProjections(t, output)
+		})
+	}
+}
+
+func testResidentSwiGLUIntoMatchesSeparateProjections(t *testing.T, output int) {
+	t.Helper()
 	b, ok := backend.Get(backend.CPUQ8K)
 	if !ok {
 		t.Skip("requires CPUQ8K")
@@ -30,7 +42,7 @@ func TestResidentSwiGLUIntoMatchesSeparateProjections(t *testing.T) {
 		runtime.GOMAXPROCS(2)
 		t.Cleanup(func() { runtime.GOMAXPROCS(workers) })
 	}
-	const input, hidden, output = 256, 1024, 512
+	const input, hidden = 256, 1024
 	makeWeight := func(rows, cols int, qt gguf.QuantType, large bool) backend.ResidentWeight {
 		t.Helper()
 		w := tensor.New(tensor.F32, tensor.Shape{rows, cols})
@@ -100,6 +112,15 @@ func TestResidentSwiGLUIntoMatchesSeparateProjections(t *testing.T) {
 }
 
 func TestSwiGLUStrictBatchMatchesSeparateProjections(t *testing.T) {
+	for _, workers := range []int{6, 8} {
+		t.Run(strconv.Itoa(workers)+" workers", func(t *testing.T) {
+			testSwiGLUStrictBatchMatchesSeparateProjections(t, workers)
+		})
+	}
+}
+
+func testSwiGLUStrictBatchMatchesSeparateProjections(t *testing.T, workers int) {
+	t.Helper()
 	b, ok := backend.Get(backend.CPUQ8K)
 	if !ok {
 		t.Skip("requires native CPUQ8K")
@@ -111,7 +132,7 @@ func TestSwiGLUStrictBatchMatchesSeparateProjections(t *testing.T) {
 	if !ok {
 		t.Skip("requires the native batched FFN")
 	}
-	old := runtime.GOMAXPROCS(8)
+	old := runtime.GOMAXPROCS(workers)
 	defer runtime.GOMAXPROCS(old)
 	const cols, hidden, out = strictSwiGLUCols, strictSwiGLUHidden, strictSwiGLUOutput
 	handles := strictSwiGLUWeights(t, b.(backend.ResidentQuantMatMuler))

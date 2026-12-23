@@ -21,6 +21,16 @@ type workerPool struct {
 	team                           *C.q8k_team
 }
 
+// decodeWidth sizes a single decode submission by the total packed
+// weights it streams. Use both M2 Pro performance clusters at a quarter
+// of one cluster's L2 capacity (4 MiB).
+func (p *workerPool) decodeWidth(limit int, packedBytes uint64) int {
+	if p.groupLimit == 0 || p.groupCacheBytes > 0 && packedBytes >= p.groupCacheBytes/4 {
+		return limit
+	}
+	return min(limit, p.groupLimit)
+}
+
 // When independent callers already occupy the CPU limit, use the ordinary
 // Go row scheduler across the overlap. One completely unshared projection
 // ends the busy period, so a lone decoder can resume native dispatch.

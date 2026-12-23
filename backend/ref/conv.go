@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/spatialpad"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -142,7 +143,7 @@ func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 }
 
 // poolDims validates pooling geometry. Attrs: "kernel" (required), "stride"
-// (default = kernel). No pool padding (torch golden generated accordingly).
+// (default = kernel). Callers apply PoolAttrs.Pad first with spatialpad.PoolInput.
 func poolDims(x *tensor.Tensor, attrs backend.Attrs) (n, c, h, w, k, s, ho, wo int, err error) {
 	if x.Ndim() != 4 {
 		return 0, 0, 0, 0, 0, 0, 0, 0, fmt.Errorf("ref: pool needs x[N,C,H,W], got %v", x.Shape())
@@ -171,7 +172,10 @@ func maxPool2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.At
 	if len(in) != 1 {
 		return nil, fmt.Errorf("ref: maxpool2d wants 1 input, got %d", len(in))
 	}
-	x := in[0]
+	x, attrs, err := spatialpad.PoolInput(in[0], attrs, math.Inf(-1))
+	if err != nil {
+		return nil, fmt.Errorf("ref: %w", err)
+	}
 	n, c, h, w, k, s, ho, wo, err := poolDims(x, attrs)
 	if err != nil {
 		return nil, err
@@ -234,7 +238,10 @@ func avgPool2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.At
 	if len(in) != 1 {
 		return nil, fmt.Errorf("ref: avgpool2d wants 1 input, got %d", len(in))
 	}
-	x := in[0]
+	x, attrs, err := spatialpad.PoolInput(in[0], attrs, 0)
+	if err != nil {
+		return nil, fmt.Errorf("ref: %w", err)
+	}
 	n, c, h, w, k, s, ho, wo, err := poolDims(x, attrs)
 	if err != nil {
 		return nil, err

@@ -3,6 +3,7 @@
 package cpuq8k
 
 import (
+	"bytes"
 	"errors"
 	"math"
 	"runtime"
@@ -26,7 +27,7 @@ func TestI8MMBatchMatchesIndividual(t *testing.T) {
 	p := cpu.(backend.ResidentQuantMatMuler)
 	sizes := []int{17, maxI8MMRows + 1}
 	if runtime.GOOS == "darwin" {
-		sizes = append(sizes, 2, 3, 4, 5, 6, 8, 12, 16, 24, 31, 32)
+		sizes = append(sizes, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 22, 24, 26, 28, 31, 32, 33, 48, 65, 128)
 	}
 	for _, rows := range sizes {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
@@ -63,9 +64,13 @@ func testI8MMBatchRows(t *testing.T, p backend.ResidentQuantMatMuler, rows int) 
 			t.Fatal(err)
 		}
 		if rows <= shortI8MMPrefillRows {
-			strict, err := resident.(*weight).QMatMulStrictBatch(x)
+			dst := tensor.New(tensor.F32, tensor.Shape{rows, n})
+			strict, err := resident.(*weight).QMatMulStrictBatch(x, dst)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strict != dst {
+				t.Fatal("strict batch discarded its destination")
 			}
 			if !slices.EqualFunc(strict.Storage().F32(), got.Storage().F32(), equal) {
 				t.Fatalf("format %v: strict batch changed the projection", qt)
@@ -87,7 +92,7 @@ func testI8MMBatchRows(t *testing.T, p backend.ResidentQuantMatMuler, rows int) 
 
 		data[len(data)-1] = math.Float32frombits(0x7fc01234)
 		if rows <= shortI8MMPrefillRows {
-			if _, err := resident.(*weight).QMatMulStrictBatch(x); !errors.Is(err, backend.ErrQuantUnsupported) {
+			if _, err := resident.(*weight).QMatMulStrictBatch(x, got); !errors.Is(err, backend.ErrQuantUnsupported) {
 				t.Fatalf("format %v: strict batch accepted nonfinite input: %v", qt, err)
 			}
 		}
@@ -169,5 +174,71 @@ func testI8MMShortGroupRows(t *testing.T, group *groupedProvider, rows int) {
 				t.Fatalf("group of %d: projection %d changed bits", size, i)
 			}
 		}
+	}
+}
+
+func TestStrictBatchOutputRejectsAliasedOrMismatchedStorage(t *testing.T) {
+	x := tensor.New(tensor.F32, tensor.Shape{2, 256})
+	larger := tensor.New(tensor.F32, tensor.Shape{3, 256})
+	view, err := larger.Slice(0, 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reuse := range []*tensor.Tensor{x, larger, view, tensor.New(tensor.F64, x.Shape())} {
+		out := strictBatchOutput(x, reuse, 256)
+		if out.Storage() == reuse.Storage() || out.Dtype() != tensor.F32 || !out.Shape().Equal(x.Shape()) {
+			t.Fatalf("unsafe destination for %v %v offset %d", reuse.Dtype(), reuse.Shape(), reuse.Offset())
+		}
+	}
+}
+
+// BenchmarkI8MMProjection includes activation packing and reuses the
+// output buffer. Bypass automatic AMX selection to measure I8MM alone.
+func BenchmarkI8MMProjection(b *testing.B) {
+	cpu, ok := backend.Get(backend.CPUQ8K)
+	if !ok || !i8mmBatchAvailable {
+		b.Skip("requires ARM64 I8MM")
+	}
+	const n, k = 2048, 4096
+	x := tensor.New(tensor.F32, tensor.Shape{128, k})
+	for i := range x.Storage().F32() {
+		x.Storage().F32()[i] = float32(math.Sin(float64(i) * .07))
+	}
+	for _, tc := range []struct {
+		name string
+		qt   gguf.QuantType
+	}{{"Q4_K", gguf.Q4_K}, {"Q6_K", gguf.Q6_K}} {
+		b.Run(tc.name, func(b *testing.B) {
+			qt := tc.qt
+			row, err := x.Slice(0, 0, 1)
+			if err != nil {
+				b.Fatal(err)
+			}
+			raw, err := gguf.Quantize(row, qt)
+			if err != nil {
+				b.Fatal(err)
+			}
+			w, err := cpu.(backend.ResidentQuantMatMuler).UploadQuant(bytes.Repeat(raw, n), uint32(qt), n, k)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer w.Close()
+			for _, rows := range []int{2, 4, 6, 8, 10, 12, 16, 24, 32, 64, 128} {
+				b.Run(strconv.Itoa(rows), func(b *testing.B) {
+					input, err := x.Slice(0, 0, rows)
+					if err != nil {
+						b.Fatal(err)
+					}
+					dst := make([]float32, rows*n)
+					resident := w.(*weight)
+					b.ReportAllocs()
+					for b.Loop() {
+						if !resident.projectI8MM(input, dst) {
+							b.Fatal("projection refused")
+						}
+					}
+				})
+			}
+		})
 	}
 }

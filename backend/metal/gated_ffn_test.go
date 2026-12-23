@@ -242,8 +242,18 @@ func TestGatedFFNAdd(t *testing.T) {
 				} else {
 					r = rec()
 				}
-				if handled, err := r.GatedFFNAdd(x, gu, down, got, rows); err != nil || !handled {
-					t.Fatalf("warm weights: handled=%v err=%v", handled, err)
+				handled, err := r.GatedFFNAdd(x, gu, down, got, rows)
+				check(err)
+				if native && qt == qtQ8_0 && (Backend{}).SupportsF32Q8Prefill() {
+					// These projections read Q8_0 tiles directly and leave no
+					// expanded weights for the fused path.
+					if handled {
+						t.Fatal("fused feed-forward path without expanded weights")
+					}
+					return
+				}
+				if !handled {
+					t.Fatal("warm weights: not handled")
 				}
 				check(r.Finish())
 				if profiled {

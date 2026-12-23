@@ -84,7 +84,7 @@ func beginSpeculativeTarget(target Stepper, prompt []int, maxNew int, s *nlp.Sam
 		logits := make([]float32, d.Vocab())
 		var err error
 		if d.qwen35.prefix != nil {
-			_, err = d.prefillQwen35(prompt, logits)
+			_, err = d.prefillQwen35(prompt, logits, nil, false)
 		} else {
 			err = d.StepNLastInto(prompt, 0, logits)
 		}

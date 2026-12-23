@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,7 +26,7 @@ func (bytesTokenizer) Encode(s string) []int {
 	return out
 }
 func (t bytesTokenizer) EncodeSpecial(s string) []int   { return t.Encode(s) }
-func (bytesTokenizer) ContainsSpecialToken(string) bool { return false }
+func (bytesTokenizer) ContainsControlToken(string) bool { return false }
 func (bytesTokenizer) Decode(tokens []int) string {
 	b := make([]byte, len(tokens))
 	for i, token := range tokens {
@@ -78,7 +79,10 @@ func ExampleNew() {
 	var engine Engine = testEngine(func(context.Context, gpu.BatchRequest) (Stream, error) {
 		return &testStream{ids: codec.Encode("Hello")}, nil
 	})
-	handler, err := New(Config{Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: codec, Engine: engine})
+	handler, err := New(Config{
+		Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: codec, Engine: engine,
+		Generation: GenerationDefaults{MaxTokens: 32, Seed: new(uint64(9))},
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -201,6 +205,21 @@ func TestStopAndUsage(t *testing.T) {
 		if !strings.Contains(m.Body.String(), want+"\n") {
 			t.Fatalf("missing %s", want)
 		}
+	}
+}
+
+func TestDisabledMetricsEndpoint(t *testing.T) {
+	handler, err := New(Config{
+		Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: bytesTokenizer{},
+		Engine: staticEngine("hello"), DisableMetrics: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusNotImplemented || !strings.Contains(w.Body.String(), "not_supported_error") {
+		t.Fatalf("disabled metrics status %d: %s", w.Code, w.Body.String())
 	}
 }
 
@@ -486,5 +505,128 @@ func TestJSONSchemaPreservesRequiredFields(t *testing.T) {
 	reply := decodeReply(t, w)
 	if *reply.Choices[0].Message.Content != `{"finding":"example","measurement":7}` {
 		t.Fatalf("unexpected guided response %s", w.Body.String())
+	}
+}
+
+func TestCompletionGenerationDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, body         string
+		budget, wantBudget int
+		seed               uint64
+		temp               float64
+	}{
+		{"defaults", `{"model":"local","prompt":"hello"}`, 9, 9, 41, 0.75},
+		{"request overrides", `{"model":"local","prompt":"hello","max_tokens":3,"temperature":0.5,"seed":0}`, 9, 3, 0, 0.5},
+		{"default clipped to context", `{"model":"local","prompt":"hello"}`, 30, 11, 41, 0.75},
+		{"remaining context", `{"model":"local","prompt":"hello"}`, -1, 11, 41, 0.75},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+				s := req.Sampler.(*nlp.Sampler)
+				want := nlp.NewSampler(tc.seed, nlp.WithTemperature(tc.temp), nlp.WithTopK(3))
+				if req.MaxNew != tc.wantBudget || s.Temperature != tc.temp || s.TopK != 3 {
+					t.Fatalf("budget=%d sampler=%+v", req.MaxNew, s)
+				}
+				for i := 0; i < 16; i++ {
+					logits := [...]float64{0.25, 0.3, 0.35, -1.0}
+					wantLogits := logits
+					if s.Sample(logits[:]) != want.Sample(wantLogits[:]) {
+						t.Fatal("sampling sequence did not honor configured seed")
+					}
+				}
+				return &testStream{ids: []int{'a'}}, nil
+			})
+			h, err := New(Config{
+				Model: "local", Context: 16, Vocabulary: 256, Tokenizer: bytesTokenizer{}, Engine: engine,
+				Generation: GenerationDefaults{
+					MaxTokens: tc.budget, Seed: new(uint64(41)),
+					SamplerOptions: []nlp.SamplerOption{nlp.WithTemperature(0.75), nlp.WithTopK(3)},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/completions", strings.NewReader(tc.body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestRequestCachePromptAndIgnoreEOS(t *testing.T) {
+	var seen gpu.BatchRequest
+	h, err := New(Config{
+		Model: "local", Context: 32, Vocabulary: 256, Tokenizer: bytesTokenizer{}, EOS: []int{3},
+		Generation: GenerationDefaults{IgnoreEOS: true},
+		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			seen = req
+			if math.IsInf(float64(req.LogitBias[3]), -1) {
+				return &testStream{ids: []int{65, 66}}, nil
+			}
+			return &testStream{ids: []int{3, 66}}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := post(h, "/v1/completions", `{"model":"local","prompt":"test","cache_prompt":false,"max_tokens":2}`)
+	if w.Code != http.StatusOK || seen.CachePrompt == nil || *seen.CachePrompt ||
+		!math.IsInf(float64(seen.LogitBias[3]), -1) || !strings.Contains(w.Body.String(), `"text":"AB"`) ||
+		!strings.Contains(w.Body.String(), `"finish_reason":"length"`) {
+		t.Fatalf("default ignore EOS and cold request: status=%d body=%s request=%+v", w.Code, w.Body, seen)
+	}
+	w = post(h, "/v1/completions", `{"model":"local","prompt":"test","cache_prompt":true,"ignore_eos":false,"max_tokens":2}`)
+	if w.Code != http.StatusOK || seen.CachePrompt == nil || !*seen.CachePrompt ||
+		math.IsInf(float64(seen.LogitBias[3]), -1) || !strings.Contains(w.Body.String(), `"finish_reason":"stop"`) {
+		t.Fatalf("explicit EOS and warm request: status=%d body=%s request=%+v", w.Code, w.Body, seen)
+	}
+}
+
+func ExampleGenerationDefaults() {
+	var budget int
+	handler, err := New(Config{
+		Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: bytesTokenizer{},
+		Generation: GenerationDefaults{MaxTokens: 32, IgnoreEOS: true},
+		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			budget = req.MaxNew
+			return &testStream{ids: []int{65}}, nil
+		}),
+	})
+	if err != nil {
+		panic(err)
+	}
+	first := post(handler, "/v1/completions", `{"model":"local","prompt":"Say hello"}`)
+	fmt.Println(first.Code, budget)
+	second := post(handler, "/v1/completions", `{"model":"local","prompt":"Say hello","max_tokens":5}`)
+	fmt.Println(second.Code, budget)
+	// Output:
+	// 200 32
+	// 200 5
+}
+
+func TestRequestQueueHints(t *testing.T) {
+	tpl, err := nlp.NewChatTemplate("chatml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen gpu.BatchRequest
+	h, err := New(Config{Model: "local", Context: 256, Template: tpl, Vocabulary: 256, Tokenizer: bytesTokenizer{}, Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		seen = req
+		return &testStream{ids: []int{65}}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, input := range map[string]string{"/v1/completions": `"prompt":"abc"`, "/v1/chat/completions": `"messages":[{"role":"user","content":"abc"}]`} {
+		w := post(h, path, `{"model":"local",`+input+`,"priority":-2,"expected_output_tokens":5,"max_tokens":1}`)
+		if w.Code != http.StatusOK || seen.Priority != -2 || seen.ExpectedOutputTokens != 5 {
+			t.Fatalf("%s status %d, hints %d %d", path, w.Code, seen.Priority, seen.ExpectedOutputTokens)
+		}
+	}
+	w := post(h, "/v1/completions", `{"model":"local","prompt":"abc","expected_output_tokens":-1}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid estimate: %d", w.Code)
 	}
 }

@@ -796,3 +796,643 @@ On an M2 Pro with Go 1.27.5, `BenchmarkQwen35CPUWorkingStorage` used four synthe
 The Darwin arm64 CPUQ8K worker team now fuses gate, up, SiLU, activation quantization and down for 2–32 rows. Gate and up intermediates stay in per-worker scratch, and the down projection reads the packed hidden rows. An unpaired last row uses the same quantized activation layout as single-token decode. A rejected activation still falls back to one-token arithmetic.
 
 On an M2 Pro with eight threads, `BenchmarkSwiGLUStrictPrefillStorage` reduced allocated bytes for a 32-row fixture from 629,192 to 94,235. The fixture verifies bitwise parity with separate projections and checks the first and last rows against one-token execution. A 32-row batch through the first feed-forward layer of Qwen3.5-9B Q4_K_M matched all 131,072 reference values bit for bit. Reproduce the checkpoint test with `GOAI_TEST_QWEN35_CPU_GGUF=/path/to/model.gguf go test ./backend/cpuq8k -run '^TestQwen35CheckpointSwiGLUPrefill$' -count=1`.
+
+### Qwen3.5 parallel CPU convolution
+
+The recurrent convolution computes disjoint channels in parallel while
+retaining token order within a channel and tap order within each output.
+The checkpoint test checks the result, final window and first-row
+checkpoint exactly against serial convolution.
+
+On an M2 Pro with Go 1.27.5 and eight CPU workers, a same-process timing
+test alternated the convolution settings over the same loaded
+Qwen3.5-9B Q4_K_M checkpoint. Median 64-token decode rose from 15.97 to
+16.23 output tok/s. Median 128-token prefill including the first prediction
+rose from 39.32 to 42.21 input tok/s. A separate four-pair comparison
+against the previous tree measured 15.32 to 16.26 decode tok/s and
+35.59 to 40.73 prefill tok/s. The exact-logit and first-token checks
+matched the reference.
+
+In the CPU-only comparison, llama.cpp b13269 `467be7e23` reached a median
+21.07 decode tok/s at eight threads with GPU devices disabled. The
+remaining decode gap is tracked in [#1797](https://github.com/jxsl13/goai/issues/1797).
+
+### Qwen3.5 CPU baseline with llama.cpp b13304
+
+On an M2 Pro (32 GB), Go 1.27.5, and the published Qwen3.5-9B Q4_K_M
+checkpoint, four alternating CPU-only runs yielded these median rates.
+
+| Workers | GoAI decode (tok/s) | llama.cpp decode (tok/s) |
+| ---: | ---: | ---: |
+| 6 | 15.45 | 18.76 |
+| 8 | 16.09 | 21.13 |
+
+GoAI measured 64 DecodeStep calls after warming up the model. The llama.cpp
+b13304 build (2dbf557c4) used `llama-bench -ngl 0 -dev none -p 128 -n 64`.
+GoAI's batched pp128 through the first generated token measured 51.55 input
+tok/s at eight workers; llama-bench's prefill-only case measured 99.35 input
+tok/s. The eight-worker decode rate remains below the issue's 90% target.
+
+In an instrumented eight-worker replay, feed-forward sublayers accounted
+for about 40% of wall time, and exact Q5_K projections inside the DeltaNet
+mixer accounted for about 29%. Splitting the ARM64 dot-product accumulator
+chains, software prefetching, reusing bounded workers for fallback
+projections, and building with Go profile-guided optimization did not
+produce a repeatable decode gain. Allowing ten or twelve native workers
+instead of eight dropped the median from 16.29 to 13.84 or 13.57 tok/s
+in a separate paired test. All 64 reference logit rows had the same
+SHA-256 digest under each configuration.
+
+### Fused affine for exact ARM64 Q5_K decode
+
+Single-row resident Q5_K projections combine the affine weight calculation
+into one fused multiply-add when the GGUF half scales are finite. The half
+scale, group scale and code produce a product representable in float32, so
+the change retains the original weight bits and accumulation order.
+
+On an M2 Pro with eight workers, six paired 64-token runs in the same loaded
+Qwen3.5-9B Q4_K_M process measured a 3.95% median paired throughput gain.
+Separate-process timings varied substantially. The full 64-row logit
+hashes and the hashes of the first prediction after 128-token prefill
+matched the original kernels on both the 9B and 2B checkpoints.
+
+### Qwen3.5 final-layer prefill work
+
+Every prompt row still supplies keys and values to the final attention
+layer. Earlier prompt tiles need only those cache updates. In the final
+tile, the last row alone feeds the query and output projections and, for
+a dense final layer, the feed-forward sublayer.
+
+On an M2 Pro with eight workers, five same-process pairs of Qwen3.5-9B
+Q4_K_M pp128 measured a 1.48% median paired gain. Separate-process medians
+were 51.95 and 52.71 input tok/s through the first generated token. The
+2B timing varied between the two measurement methods. Eight generated
+logit rows after prefill and all 64 standalone decode logit rows matched
+bit for bit on both checkpoints.
+
+### Precomputed additive bias for resident Q5_K
+
+Resident Q5_K stores the additive affine bias when it packs each weight block.
+Decode can pass it directly to the fused multiply-add. Each packed block
+occupies 336 bytes.
+
+On the M2 Pro, six paired 64-token runs in one loaded Qwen3.5-9B Q4_K_M
+process measured a 4.10% median paired gain at eight workers. Separate-process
+medians were 16.81 and 17.06 decode tok/s. All 64 decode logit rows and the
+first prediction after 128-token prefill matched bit for bit on the 9B and
+2B checkpoints.
+
+### Ordered ARM64 Qwen3.5 attention
+
+The ARM64 score kernel assigns four independent key rows to SIMD lanes.
+Each lane accumulates features in the scalar float32 order. The value
+kernel keeps adjacent output channels in registers and accumulates the
+normalized weights in token order.
+
+The M2 Pro used eight CPU workers, Go 1.27.5, and the Qwen3.5-9B Q4_K_M
+checkpoint. Decode used four alternating pairs of 64 steps after a shared
+2,048-token prefix in one loaded model. Prefill used three interleaved
+runs per implementation and timed through the first generated token.
+The llama.cpp b13304 runs used `-dev none -ngl 0`.
+
+| Workload | Scalar GoAI tok/s | Ordered ARM64 GoAI tok/s | llama.cpp tok/s |
+| --- | ---: | ---: | ---: |
+| Decode after 2,048 cached tokens | 13.71 | 15.53 | 19.88 |
+| Prefill 512 tokens | 46.05 | 48.24 | 94.67 |
+
+The median paired decode gain was 13.2%. The isolated 4,096-key score
+kernel fell from 926 to 310 microseconds and value accumulation from 442
+to 164 microseconds. The separate-process short-decode timings varied
+substantially. All 64 logit rows and the first prediction after prefill
+matched the scalar path bit for bit on the 9B and 2B checkpoints.
+
+### Paired resident Q5_K projections in CPU prefill
+
+On the M2 Pro, resident Q5_K prompt tiles with at least 16 rows share
+activation loads across two adjacent output columns. The kernel evaluates
+eight feature streams at a time and retains the original float32
+reduction tree and float64 block accumulation. Smaller prompt tiles
+use the single-column kernel.
+
+On an M2 Pro with eight workers and Go 1.27.5, the warm crossover toggled
+the paired kernel in one loaded model and counted each eligible
+projection. The 128-token runs used five alternating pairs per model.
+The 512-token run used three pairs. Times include the first prediction.
+
+| Checkpoint and prompt | Original input tok/s | Paired input tok/s | Median paired gain | llama.cpp b13304 input tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B, 128 tokens | 53.65 | 57.82 | 7.7% | 99.02 |
+| Qwen3.5-2B, 128 tokens | 195.62 | 211.67 | 8.6% | 424.61 |
+| Qwen3.5-9B, 512 tokens | 52.62 | 53.35 | 4.7% | 91.96 |
+
+The native 32-row projection with 4,096 inputs and 512 outputs took
+3.12 ms with one output column at a time and 2.72 ms with paired columns.
+The warm runs produced identical first-prediction logit hashes.
+Independent 64-step decode runs also matched every logit row. The 9B
+decode medians were 17.18 tok/s before and 17.17 tok/s after, versus
+20.48 tok/s for llama.cpp on the CPU-only run.
+
+### Paired ARM64 Qwen3.5 DeltaNet state tiles
+
+The ARM64 recurrence shares each key and query broadcast across two
+eight-channel state tiles. Prediction reads the state. Update repeats
+the same rounded decay multiply before writing the new state, preserving
+the float32 accumulation order and the packed state layout.
+
+The M2 Pro used eight CPU workers, Go 1.27.5, and the same Qwen3.5-9B
+Q4_K_M checkpoint. The recurrence probe rotated across 32 resident heads.
+The decode column uses the warm 64-step crossover. Prefill at 512 tokens
+uses three interleaved independent runs through the first generated token.
+
+| Workload | Original | Paired tiles | llama.cpp b13304 |
+| --- | ---: | ---: | ---: |
+| 128-wide recurrence per head | 4.41 µs | 2.50 µs | — |
+| Decode | 17.31 tok/s | 17.52 tok/s | 21.10 tok/s |
+| Prefill 512 tokens | 53.05 input tok/s | 57.24 input tok/s | 95.02 input tok/s |
+
+The warm 64-step crossover had a 1.8% median paired decode gain.
+A shorter 18-round crossover measured a 0.53% median paired decode
+gain for two tiles and a 0.13% loss for four tiles. Four tiles ran
+faster in the isolated recurrence probe. Checkpoint timings varied across
+runs. All checked decode logits and prefill predictions on both the 9B
+and 2B checkpoints matched bit for bit.
+
+### Native ARM64 Qwen3.5 convolution and gate
+
+The macOS ARM64 CPU path now evaluates four depthwise convolution
+channels together and applies the DeltaNet output gate in vectors.
+Convolution updates the same taps in order with the ARM64 reference
+FMAs. The activation rounds the sigmoid to float32 before multiplying.
+Its exponential is shared with the existing native feed-forward SiLU.
+
+The M2 Pro used eight CPU workers, Go 1.27.5, and Qwen3.5 Q4_K_M.
+Same-process decode used eight rounds of 24 steps per arm. Prompt
+processing used four rounds at 128 tokens through the first prediction.
+Each round rotated through scalar, convolution-only, gate-only and
+combined arms. The table gives the median paired change from scalar.
+The 2B decode runs varied considerably across rounds.
+
+| Checkpoint | Workload | Convolution | Gate | Combined |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-9B | Decode | 1.36% | 0.27% | 1.79% |
+| Qwen3.5-9B | Prefill 128 | 2.48% | 1.15% | 2.99% |
+| Qwen3.5-2B | Decode | 11.50% | 2.62% | 5.46% |
+| Qwen3.5-2B | Prefill 128 | 4.89% | 1.32% | 5.32% |
+
+The separate-process medians were interleaved with the official
+llama.cpp b13304 build at eight threads and `-dev none -ngl 0`.
+GoAI verified all 64 decode logit rows and the first prediction after
+pp128 bit for bit. Decode times include the logit hashing in both GoAI
+arms. The llama.cpp benchmark used its own token stream.
+
+The first 9B separate-process replay varied widely. Its medians were
+17.37 tok/s on main and 15.44 tok/s with the native kernels.
+The 9B decode row below uses 6 quiet alternating pairs
+from 10 attempts, using a fixed limit of half a CPU core
+of background load for both timed arms. The archive includes every
+trial, including those above the background-load limit.
+
+| Checkpoint | Workload | Original | Combined | llama.cpp |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-9B | Decode | 17.27 tok/s | 17.51 tok/s | 21.17 tok/s |
+| Qwen3.5-9B | Prefill 128 | 58.31 tok/s | 59.69 tok/s | 94.93 tok/s |
+| Qwen3.5-2B | Decode | 48.81 tok/s | 51.30 tok/s | 74.51 tok/s |
+| Qwen3.5-2B | Prefill 128 | 200.60 tok/s | 222.86 tok/s | 421.15 tok/s |
+
+A convolution reference with a ragged channel count and an exceptional
+activation checks the scalar tail and the recurrent checkpoint. The
+reference also detects a deliberately unfused tap update. The 9B
+decode result remains below the 90% target in #1797.
+
+### Table lookup for resident ARM64 Q5_K codes
+
+The M2 Pro resident path stores five-bit codes as byte offsets into
+the float32 encodings of 32 through 63. One NEON table lookup supplies
+the exponent and the code bits. The packed bias subtracts 32 times
+the group gain, so the fused affine produces the same weight. Packing
+checks that the adjusted bias is exactly representable and preserves
+the original layout for weights that fail the check. The packed block
+size and the projection reduction order stay the same.
+
+For Qwen3.5-9B Q4_K_M on the M2 Pro, the native Q5_K probe measured
+about 1.39 to 1.15 ms for the 4,096 × 4,096 DeltaNet projection and
+2.71 to 2.25 ms for the 4,096 × 8,192 projection. The paired-output
+variant and the separate-header layout showed no repeatable gain.
+
+Go 1.27.5 used eight workers in the full model. Eight same-process
+pairs of 24 decode steps had median paired gains of 1.44% on 9B and
+1.48% on 2B. The ordinary and rebased formats produced identical
+logits at all checked steps. Three separate pp128 runs per build,
+with background load present, measured medians of 49.32 and 50.61
+input tok/s on 9B and 200.12 and 209.25 on 2B. The first-prediction
+logit hashes matched.
+
+An unrelated local workload limited the eight-thread 9B decode replay
+to one pair within the background-load threshold. In that pair the
+original and rebased paths reached 15.98 and 16.98 tok/s. The quiet
+llama.cpp b13304 sample with `-dev none -ngl 0` reached 20.92 tok/s.
+This leaves the 90% CPU decode target in #1797 open.
+
+### ARM64 Q4_K scale expansion for Qwen3.5
+
+On the M2 Pro, the decode kernel widens four group scales with one
+NEON table lookup. The I8MM prefill kernel uses the same lookup to
+duplicate each pair of scales for two input rows. The packed weights
+and the order of the integer dots and floating-point reductions are
+unchanged.
+
+Against dcbc9e850, 16 alternating pairs of single-worker calls to
+the production kernels used 2,048 outputs and 4,096 input features.
+The table reports median elapsed time per call. The last column is the
+median of the paired speedups. All output bytes matched.
+
+| Input rows | Original (µs) | Table lookup (µs) | Paired change |
+| ---: | ---: | ---: | ---: |
+| 1 | 108.76 | 106.08 | +2.37% |
+| 2 | 364.97 | 366.23 | −0.19% |
+| 4 | 372.89 | 355.39 | +4.87% |
+| 8 | 579.84 | 563.34 | +2.97% |
+| 16 | 1107.07 | 1081.26 | +2.53% |
+| 32 | 2232.79 | 2202.89 | +1.71% |
+
+With Go 1.27.5 and eight workers, Qwen3.5-9B and 2B Q4_K_M each
+matched the baseline bit for bit across all 64 decode logit rows and
+the first prediction logits after a 128-token prompt. Four runs per
+build and workload used alternating order. Concurrent local tests
+affected those timings, so the kernel speedups above apply only to
+the projections.
+
+A separate eight-thread comparison used the official llama.cpp b13332
+macOS arm64 release with `-dev none -ngl 0 -t 8 -p 0 -n 64`. Only one
+adjacent candidate and llama.cpp pair had median background CPU use
+below half a core in both runs. GoAI reached 17.55 tok/s and llama.cpp
+20.99 tok/s. GoAI hashed every logit row and llama-bench used its own
+token stream. This sample falls short of the 90% target in #1797.
+
+### Balancing packed Q5_K projections on M2 Pro
+
+A single decoder can now distribute a large packed Q5_K matrix in
+64-row chunks. A worker that finishes early claims another range.
+Concurrent projections keep static partitions. Go attention callbacks
+also keep one range per participant because their join counts callbacks.
+
+On an M2 Pro with Go 1.27.5 and eight workers, a same-process crossover
+used ten rounds of 24 decode steps with Qwen3.5 Q4_K_M. Each round
+rotated or reversed the order of static assignment and three dynamic
+chunk sizes. The table gives the median paired change from static
+assignment. Other local tests were running during parts of the sweep.
+
+| Checkpoint | 16 rows | 32 rows | 64 rows |
+| --- | ---: | ---: | ---: |
+| 9B | +10.84% | +8.31% | +12.02% |
+| 2B | −0.39% | −0.25% | +1.28% |
+
+Separate builds against 26b64051c matched all 64 decode logit rows
+and the first prediction after 128 prompt tokens bit for bit on both
+models. In four alternating 9B rounds against llama.cpp b13334
+(`-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`), two candidate/reference
+pairs had median background CPU use below half a core during the
+approximate decode interval (the final 64-token duration sampled at
+0.3 s intervals). They reached 17.71 vs 21.03 and 17.83 vs 20.96 tok/s.
+GoAI hashed each logit row and llama-bench used its own token stream.
+The static baseline encountered CPU contention in the second of those
+pairs. The crossover gains under load do not predict idle speedup.
+The 90% target in #1797 remains open.
+
+### ARM64 short-prompt projection and Q6_K scale lookup
+
+On Apple ARM64, a prompt that fits a single I8MM tile uses each
+unpacked weight group immediately. Larger Q6_K tiles reuse the expanded
+signed scales and weights. The single-row kernel uses a NEON lookup
+table of scale bytes and their signs. No model storage format changes.
+
+The M2 Pro used Go 1.27.5. Run the same benchmark on 86422c881 and
+the candidate with `go test ./backend/cpuq8k -run '^$' -bench '^BenchmarkI8MMProjection$' -benchtime 170ms -cpu 1`.
+Three interleaved runs per build gave these median times in µs for
+2,048 outputs and 4,096 input features. The probe includes activation
+packing, reuses output storage and forces I8MM. Other paths can select
+AMX for large batches.
+
+| Rows | Q4_K before | Q4_K after | Q6_K before | Q6_K after |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 361.4 | 204.8 | 335.7 | 274.3 |
+| 4 | 347.9 | 312.0 | 426.6 | 381.4 |
+| 6 | 441.0 | 418.6 | 530.8 | 494.4 |
+| 8 | 545.3 | 549.7 | 611.8 | 609.0 |
+| 10 | 764.6 | 770.3 | 867.9 | 718.5 |
+| 12 | 794.2 | 793.0 | 826.7 | 826.2 |
+| 32 | 2118.1 | 2084.5 | 2143.9 | 2036.3 |
+| 128 | 9845.3 | 8044.2 | 11554.7 | 7578.7 |
+
+For Qwen3.5 Q4_K_M with eight workers, alternate kernels in the same
+process and time generation through the first token. The table shows
+median paired throughput changes over six pairs per length, three at
+128 tokens. Each pair used the same deterministic input tokens.
+Qwen3.5 splits long prompts into chunks of at most 32 rows.
+
+| Prompt tokens | 2 | 4 | 6 | 8 | 10 | 12 | 16 | 24 | 32 | 128 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 9B | +7.35% | +6.46% | +5.50% | −0.94% | +1.79% | −0.20% | +0.25% | −1.05% | +0.55% | −0.66% |
+| 2B | +5.37% | −0.18% | +2.53% | −0.39% | −0.14% | −2.01% | +2.97% | +4.11% | −0.72% | +1.54% |
+
+All first-prediction logit hashes and 64 decode rows matched per
+checkpoint. A native sanitizer probe compared each width from 2 to
+512 against the original single-row kernel for both formats.
+The real 248,320-output vocabulary projection used 16 alternating pairs
+of 20 calls each. Median paired throughput rose 2.49% on 9B and 1.53%
+on 2B with one worker. With eight workers the changes were −0.08% and
++0.13%, respectively.
+
+Four alternating 64-step 9B runs used the official llama.cpp b13335
+macOS arm64 build with `-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`.
+Three pairs had median background CPU use below half a core in both
+decode windows. Their medians were 17.65 tok/s for GoAI and 21.07 for
+llama.cpp. The excluded pair measured 15.52 and 17.82. GoAI hashed
+each logit row and llama-bench used its own token stream. The 90%
+decode target in #1797 remains open.
+
+### Sizing M2 Pro decode teams by total packed bytes
+
+The single-row Q4_K and Q6_K paths now use the same worker selection
+for one projection, a group of projections and a fused SwiGLU. Count
+all packed matrices in the submission. On the M2 Pro the second
+performance cluster becomes eligible at 4 MiB, a quarter of one
+cluster's 16 MiB L2. Each SwiGLU worker still needs its own 256-value
+hidden block. Unknown cache sizes keep the single-cluster limit.
+
+The baseline was c95495cd1 with Go 1.27.5 and eight workers. Each
+round rotated or reversed the order of the four scheduling policies.
+The table shows median paired decode throughput changes for ten rounds
+of 20 steps on Qwen3.5 Q4_K_M. Local background load varied.
+
+| Checkpoint | 2 MiB | 4 MiB | 8 MiB |
+| --- | ---: | ---: | ---: |
+| 9B | +0.53% | +1.57% | +1.13% |
+| 2B | +6.74% | +4.24% | +3.05% |
+
+The 4 MiB policy won eight of ten rounds on 9B and nine on 2B.
+The smaller threshold won on 2B, but a separate rotating set of Q4_K
+matrices showed a 6.8% slowdown with eight workers on 2.25 MiB
+projections. At 4.5 MiB the change was +0.4%, and at 9 MiB it was
++8.5%. Combining the exact Q5_K and Q4_K products in one submission
+did not consistently improve decode and was left out.
+
+Separate builds matched all 64 decode logit rows and the first prediction
+after 128 prompt tokens bit for bit on both checkpoints.
+Four alternating 64-step 9B pairs used the official llama.cpp b13335
+macOS arm64 build with `-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`.
+Two pairs had median background CPU use below half a core in both
+decode windows. GoAI reached 18.02 and 18.05 tok/s versus llama.cpp
+at 20.77 and 20.81. The other pairs reached 15.22 vs 21.11 and
+16.16 vs 19.38 with background work during GoAI decode. GoAI hashed
+each logit row and llama-bench used its own token stream. The low-load
+median ratio was 86.7%, below the 90% target in #1797.
+
+### Q8_0 projections in recurrent gates
+
+Qwen3.5 uses two narrow Q8_0 projections per DeltaNet layer for beta and
+alpha. CPUQ8K on M2 Pro can borrow one cluster of resident workers and
+decode weights once for up to four input rows at a time. Each input
+keeps the original ARM64 single-row FMA order and pairwise reduction.
+A nonfinite output sends the projection back to GGUF.
+
+On Go 1.27.5, run `go test ./backend/cpuq8k -run '^$' -bench '^BenchmarkQ8GateProjection$' -cpu 8 -count 4 -benchtime 250ms`.
+The medians below use 32 outputs and 4,096 features, including output
+allocation. The reference invokes GGUF once per input row.
+
+| Rows | Reference (µs) | Native (µs) | Reference allocs | Native allocs |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.54 | 3.53 | 13 | 3 |
+| 4 | 46.93 | 5.75 | 64 | 3 |
+| 32 | 375.46 | 66.89 | 512 | 3 |
+
+In ten alternating same-process pairs of 28 decode steps, median paired
+throughput changed by +1.49% on Qwen3.5-9B Q4_K_M and +0.02% on 2B.
+The 9B candidate won seven pairs. Background activity varied and the
+unpaired medians were 18.00 tok/s before and 17.82 after. Separate
+builds against 4d7a44e03 matched all 64 decode logit rows and the first
+prediction after 128 prompt tokens bit for bit on each model.
+
+Six same-process pairs per prompt length measured generation through
+the first prediction. These are median paired throughput changes.
+Every logit digest matched for each checkpoint and prompt length.
+
+| Checkpoint | 4 tokens | 8 tokens | 32 tokens | 128 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| 9B | +3.46% | +3.37% | +2.64% | +2.85% |
+| 2B | +2.33% | +0.14% | +1.07% | +1.37% |
+
+Four alternating 64-step pairs on 9B used the official llama.cpp b13335
+macOS arm64 build with `-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`.
+Three pairs had median background CPU use below half a core in both
+decode windows. Their medians were 18.28 tok/s for GoAI and 21.06 for
+llama.cpp. The remaining pair measured 15.91 and 20.98. GoAI hashed
+each logit row and llama-bench used its own token stream. The 90%
+decode target in #1797 remains open.
+
+### Scheduling Qwen3.5 recurrence by key head
+
+A worker now convolves and normalizes its own query and key channels
+and processes all the value heads that share them. Their convolution
+windows, recurrent matrices and first-token checkpoints are disjoint.
+For a single shared key head the decoder prepares the common query and
+key first, then partitions the value heads. Prompt batches use Go
+workers. Single-token decode can reuse one cluster of the M2 Pro
+CPUQ8K projection team.
+
+The initial scheduling sweep used Go 1.27.5, eight workers and eight
+rotating rounds of 20 decode steps per configuration. Compared with
+afeec6c55, the median paired changes on Qwen3.5 Q4_K_M were:
+
+| Worker choice after grouping by key | 9B | 2B |
+| --- | ---: | ---: |
+| Go pool | +0.09% | +1.63% |
+| One native cluster | +1.81% | +4.34% |
+| Both native clusters | +0.74% | −3.81% |
+
+Background work varied across rounds. On 128-token prefill, one native
+cluster lost about 20% on both models. Grouping by key on the Go pool
+instead gained 2.29% on 9B and 4.27% on 2B in three paired rounds.
+
+To run the checkpoint benchmark, set `GOAI_BENCH_QWEN35_GGUF` to the
+local Qwen3.5-9B Q4_K_M file. The 64-step loop uses fixed input IDs,
+a new state and a warmed model. It excludes model loading and logit
+hashing. Earlier timings that hashed every logit row inside the loop
+are not directly comparable.
+
+```sh
+GOMAXPROCS=8 go test ./nlp -run '^$' -bench '^BenchmarkQwen35CPUDecode64$' -benchtime=1x -cpu=8 -count=1
+llama-bench -m "$GOAI_BENCH_QWEN35_GGUF" -dev none -ngl 0 -t 8 -p 0 -n 64 -r 1
+```
+
+A separate correctness run hashed every float32 logit for all 64 steps.
+The original and final builds matched bit for bit on 9B and 2B, including
+the first prediction after a batched 128-token prompt. The 9B decode
+SHA-256 was `d11376edeb5c42736ddccdec8f3fa3353b9758508d457c3901f1e0272d068344`.
+The corresponding 2B digest was
+`76446b21566dede33114f90f9fb6c3fad81cb6a84b4d71dd4115a11e66ef984f`.
+
+The final build ran eight alternating 64-step pairs on the M2 Pro
+with the official llama.cpp b13335 macOS arm64 release. In five pairs
+the median background load stayed below half a core in both timing
+windows. Their medians were 18.97 tok/s for GoAI and 21.09 for
+llama.cpp (89.92%). Requiring every 0.3 s sample to stay below that
+limit left three pairs, at 18.97 and 21.10 tok/s (89.87%).
+This narrowly misses the 90% target in #1797. GoAI used the fixed
+IDs above and llama-bench used its own token stream.
+
+One of three alternating 128-token prefill pairs passed the stricter
+load check. GoAI processed 64.80 input tok/s through its first greedy
+prediction, using four 32-row chunks. llama-bench measured 94.88
+input tok/s with `-p 128 -n 0`. These prefill timings cover different
+work at the output head. A separate ten-round trial found no consistent
+decode benefit from applying the output gate across adjacent heads.
+
+### Qwen3.5 attention on the M2 Pro (#1797)
+
+Single-query attention now borrows the resident projection workers.
+It can use both performance clusters from 128 visible tokens onward.
+Multi-query prefill retains the Go worker pool. The ARM64 gate rounds
+each sigmoid to float32 before multiplying. From 256 visible tokens,
+the vectorized softmax exponential shares the existing ARM64 polynomial.
+The sum still accumulates in token order, including any scalar tail.
+
+The scheduling probe used the first full attention layer of each Q4_K_M
+checkpoint, a deterministic synthetic KV history and eight rotating
+rounds. For example, on 9B at 4,096 visible tokens the one-cluster
+variant took 3.01 ms and the two-cluster variant 1.74 ms. On 2B the
+corresponding times were 0.95 and 0.53 ms. Both used the vectorized
+gate and exponential. All checked layer outputs matched at eleven
+context lengths from 1 through 4,096.
+
+For the full model comparison, the M2 Pro ran Go 1.27.5 and the official
+macOS arm64 llama.cpp b13335 binary. GoAI used eight workers, fixed
+input IDs and a warmed model. llama-bench used its own token stream
+with `-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`. Logit hashing was outside
+the timed runs. Separate builds compared every float32 logit to
+3c85e55a2 over 64 decode steps and after a 128-token prompt on both 9B
+and 2B. The hashes matched the preceding section.
+
+Ten 64-step pairs alternated which engine ran first. For the quiet
+comparison, every 0.3 s sample of background CPU use had to stay below
+half a core during both decode windows. Four pairs passed. Their
+medians were 19.114 vs 21.048 tok/s, or 90.81%. The median of their
+paired ratios was 90.74%. With a median-load filter instead of a peak
+filter, six pairs passed and the ratio of medians was 91.02%.
+
+| Pair | GoAI tok/s | llama.cpp tok/s | Peak background CPU (% of one core) |
+| ---: | ---: | ---: | ---: |
+| 1 | 19.097 | 21.124 | 46.4 |
+| 2 | 19.183 | 20.219 | 125.9 |
+| 3 | 19.067 | 21.005 | 34.3 |
+| 4 | 16.469 | 21.137 | 114.3 |
+| 5 | 16.460 | 20.030 | 135.9 |
+| 6 | 19.221 | 20.995 | 22.7 |
+| 7 | 16.475 | 20.165 | 136.9 |
+| 8 | 19.130 | 21.091 | 19.6 |
+| 9 | 16.404 | 21.095 | 135.1 |
+| 10 | 18.797 | 20.619 | 177.1 |
+
+For 128-token prefill, two of three alternating pairs passed the same
+peak-load filter. GoAI processed 64.66 input tok/s through its first
+greedy prediction using four 32-token chunks, and llama-bench reported
+95.99 input tok/s with `-p 128 -n 0`. These measurements include
+different output-head work. The remaining pair measured 63.11 vs
+94.24 tok/s. The issue's 90% criterion applies to decode only.
+
+A 513-token prompt exercised both the longer attention path and a
+single-row tail. All four subsequent prediction hashes matched the
+baseline on both models. In four 300 ms runs of
+`BenchmarkQwen35AttentionGate`, the 256-element gate median fell from
+1,618 to 461 ns without allocations. This isolated speedup does not
+apply to the whole decoder.
+
+## DeepSeek-V2-Lite single-sequence CPU generation on M2 Pro
+
+DeepSeek-V2-Lite-Chat Q4_K_M selects six of 64 routed experts per token. On the eager CPU decoder, skipping the zero-weight expert terms reduced the median time for a fresh prompt and 24 generated tokens from 40.67 s to 5.41 s. Measurements used Go 1.27.5, CGO disabled, eight Go workers, 32 GB of unified memory and a 12-core M2 Pro. The checkpoint was the 10,364,416,320-byte [second-state GGUF](https://huggingface.co/second-state/DeepSeek-V2-Lite-Chat-GGUF/blob/fbba16c9ee1ba016b0ab083938acb7be061f970f/DeepSeek-V2-Lite-Chat-Q4_K_M.gguf), SHA-256 `30b4fb4ab1fbe1c6a827303ea898296c9faf8f54d6cdf8b9fbdda7a7ebfb292a`.
+
+Each column is a fresh process in execution order. Each request started at position zero. The first generation and tokenizer setup appear separately in the last row. Timings include CPU inference, greedy choice and hashing each full vocabulary of logits.
+
+| Wall time per call | Dense | Sparse | Sparse | Dense |
+| --- | ---: | ---: | ---: | ---: |
+| What is the capital of France? (7 prompt tokens) | 37.03 s | 6.93 s | 5.35 s | 34.85 s |
+| Write a simple Go function. (6 prompt tokens) | 44.31 s | 5.48 s | 4.40 s | 51.06 s |
+| One-token warmup plus tokenizer setup | 7.24 s | 2.19 s | 1.27 s | 2.20 s |
+
+For each prompt, all 24 output token IDs and all 24 complete float32 vocabulary digests agreed across the four runs. All 64 router scores enter softmax, and selected experts retain their original accumulation order. The first eligible decode checks the frozen GGUF bank scales. Inactive experts with nonfinite scales, extreme inputs, operator overrides and recording contexts use the dense reference. The measured decoder operates on CPU and has independent state per call.
+
+To reproduce, build the same [driver](../testdata/quant_cpu_decode/deepseek.go) in each checkout. The baseline was `a96fd24a9`. Set `DRIVER` to the absolute path of the driver, including when building the baseline.
+
+```sh
+CGO_ENABLED=0 go build -o /tmp/deepseek-compare "$DRIVER"
+GOMAXPROCS=8 /tmp/deepseek-compare "$MODEL"
+```
+
+## DeepSeek CPU expert-row packing
+
+On 2207d42d3 the eager `QuantDeepSeekV2.Forward` computed every expert
+for every prompt row. The router had already assigned zero weight to
+most of those outputs. The mapped DeepSeek-V2-Lite-Chat Q4_K_M model
+selects six of 64 experts in each of 26 routed layers. GoAI's host MoE
+kernel gathers rows belonging to an expert, evaluates the packed batch,
+and combines outputs in ascending expert order. Unsloth uses per-expert
+token counts and gather indices in its grouped matrix interface.
+[Unsloth grouped GEMM source](https://github.com/unslothai/unsloth/blob/857dc7921ca1464a9cad96ef6aac150411e531c5/unsloth/kernels/moe/grouped_gemm/interface.py#L286).
+
+Changing the physical batch size can change the dot product. The first
+unrestricted grouping trial changed FP32 bits in all 86 trained score
+rows, although every greedy ID matched and maximum softmax total
+variation was below 0.000002. Give an isolated row a zero padding row
+so the CPU projection stays on its batch path. In the native SIMD build,
+preserve the K-quant dispatcher’s row and work thresholds. The measured
+gate/up shape needs at least 16 rows when the original batch qualified.
+Discard padded outputs before reduction. A native Q4_K down projection
+can change precision because an unselected SwiGLU product exceeds the
+half-operand range. That case retains the dense forward. Existing
+frozen-bank bounds, finite activation checks, recording contexts and
+operator overrides govern eligibility.
+
+Use eight Go workers, Go 1.27.5, the 19-core M2 Pro with 32 GiB, and
+the local 10,364,416,320-byte checkpoint with SHA-256
+`5d33e5f045c7a03351c319aafc8afdad94b69d07bb68f36dc9bb5af340b343a4`.
+Select the CPU backend and open the mapped GGUF. After two warm-up
+tokens, evaluate independent prompts from position zero. Time until
+`Forward` returns the complete [tokens, 102400] FP32 array. Hash the
+array outside the timer. Run parent, candidate, candidate, parent in
+fresh processes for each configuration. The table gives median seconds.
+
+| Tokens | Portable parent | Portable grouped | SIMD/AMX parent | SIMD/AMX grouped |
+|---:|---:|---:|---:|---:|
+| 4 | 4.007 | 0.833 | 4.277 | 0.831 |
+| 16 | 4.169 | 1.842 | 2.187 | 1.079 |
+| 64 | 8.412 | 3.891 | 3.747 | 1.520 |
+| 512 | 37.148 | 7.634 | 16.971 | 3.720 |
+
+At 512 tokens, a separate dispatch trace counted 851,968 dense expert
+rows and 79,872 selected rows. The portable build executed 79,872 and
+the SIMD build executed 80,576 including padding. At 64 tokens the
+corresponding selected and SIMD execution counts were 9,984 and 25,505.
+Cumulative Go heap allocations at 512 tokens fell from 49.56 to 8.43 GiB
+in the portable build and from 42.14 to 9.47 GiB in the SIMD build.
+
+All 960 full-vocabulary rows across the primary and held-out histories
+were byte-identical to their respective parents in both configurations.
+A separate serial `DecodeStep` control agreed on all 86 primary top
+tokens but had different FP32 bits on every row. The timing claim applies
+to full-prompt scoring.
+
+Use llama.cpp b13435 with the same GGUF and explicit IDs, eight CPU
+threads, zero GPU layers, F32 KV, flash attention off and every prompt
+row requested. The independent graph returned its logits in 0.44 s at
+64 tokens and 3.47 s at 512 tokens, medians of two samples after warm-up.
+On the 86 primary rows both Go configurations matched 81 top tokens
+and passed 79 distribution checks (cosine ≥0.995, softmax TV ≤0.10).
+On the separate 512-token guide, portable GoAI matched 472 top tokens
+and passed 358 distribution checks. SIMD GoAI matched 469 and passed
+351. The parent had the same score bytes and the same discrepancies.
+
+```sh
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+GOMAXPROCS=8 CGO_ENABLED=0 go test ./nlp -run '^$' -bench '^BenchmarkDeepSeekCPUForward$' -benchtime=2x
+GOMAXPROCS=8 GOEXPERIMENT=simd CGO_ENABLED=1 go test ./nlp -run '^$' -bench '^BenchmarkDeepSeekCPUForward$' -benchtime=2x
+```

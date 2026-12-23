@@ -533,7 +533,7 @@ func TestPrepareGatedDelta128(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		taps int
-	}{{"single tap", 1}, {"history and stride", 4}} {
+	}{{"single tap", 1}, {"one history row", 2}, {"history and stride", 4}, {"long history", 7}} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(err error) {
 				t.Helper()
@@ -635,6 +635,51 @@ func TestPrepareGatedDelta128(t *testing.T) {
 				check(p.History.DownloadF32(unchanged))
 				if !slices.Equal(unchanged, history) {
 					t.Fatal("preparation modified the prefix")
+				}
+			}
+			// Independent rows advance their own slots. Reset two slots
+			// with stale history and leave the intervening slot untouched.
+			states := []uint32{4, 9, 0, 0, 3, 0, 1, 7}
+			slotSize := (tc.taps - 1) * channels
+			want := values(5*slotSize, 19)
+			if slotSize > 0 {
+				p.History = upload(want)
+			}
+			batch, err := NewRecorder()
+			check(err)
+			defer batch.Free()
+			check(batch.prepareGatedDelta128(p, states, nil, 0, 0))
+			check(batch.Finish())
+			gotV := make([]float32, tokens*valueWidth)
+			check(p.Value.DownloadF32(gotV))
+			for row := range tokens {
+				slot := int(states[2*row])
+				h := want[slot*slotSize:][:slotSize]
+				if states[2*row+1] == 0 {
+					clear(h)
+				}
+				x := qkv[row*stride:][:channels]
+				for i := range valueWidth {
+					c := 2*keyWidth + i
+					sum := float64(x[c]) * float64(filters[slotSize+c])
+					for j := c; j < slotSize; j += channels {
+						sum += float64(h[j]) * float64(filters[j])
+					}
+					v := sum / (1 + math.Exp(-sum))
+					if delta := math.Abs(float64(gotV[row*valueWidth+i]) - v); !(delta < 2e-6) {
+						t.Fatalf("slot %d value %d differs by %g", slot, i, delta)
+					}
+				}
+				if slotSize > 0 {
+					copy(h, h[channels:])
+					copy(h[slotSize-channels:], x)
+				}
+			}
+			if slotSize > 0 {
+				got := make([]float32, len(want))
+				check(p.History.DownloadF32(got))
+				if !slices.Equal(got, want) {
+					t.Fatal("incorrect batched convolution history")
 				}
 			}
 		})
@@ -773,5 +818,173 @@ func BenchmarkGatedDeltaPair128(b *testing.B) {
 				first, second = second, first
 			}
 		})
+	}
+}
+
+func TestGatedDeltaHistory(t *testing.T) {
+	if !Available() {
+		t.Skip("no Metal device")
+	}
+	// Cross the 256-span inline argument limit. Include an untouched
+	// slot, reversed slots, short overlapping shifts and strided inputs.
+	const slots, keep, width, stride = 258, 3, 128, 256
+	input := make([]float32, slots*4*stride)
+	history := make([]float32, slots*keep*width)
+	for i := range input {
+		input[i] = float32(i + 1)
+	}
+	for i := range history {
+		history[i] = -float32(i + 1)
+	}
+	want := slices.Clone(history)
+	spans := make([][4]uint32, slots-1)
+	for i := range spans {
+		start, rows, slot, pos := 4*i, 1+i%4, slots-1-i, i%3
+		spans[i] = [4]uint32{uint32(start), uint32(rows), uint32(slot), uint32(pos)}
+		window := want[slot*keep*width:][:keep*width]
+		if pos == 0 {
+			clear(window)
+		}
+		for j := range rows {
+			copy(window, window[width:])
+			copy(window[(keep-1)*width:], input[(start+j)*stride:][:width])
+		}
+	}
+	src, err := NewDeviceBufferF32(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Release()
+	dst, err := NewDeviceBufferF32(history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Release()
+	r, err := NewConcurrentRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Free()
+	for _, bad := range [][][4]uint32{nil, {{0, 0, 1, 1}}, {{0, 1, slots, 1}}, {{slots * 4, 1, 0, 1}}, {{0, 1, 0, 0}, {1, 1, 0, 1}}} {
+		if err := r.gatedDeltaHistory(src, dst, keep, width, stride, bad); err == nil {
+			t.Fatalf("accepted spans %v", bad)
+		}
+	}
+	if err := r.gatedDeltaHistory(src, dst, keep, width, stride, spans); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.DownloadF32(history); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range history {
+		if v != want[i] {
+			t.Fatalf("history[%d]=%g, want %g", i, v, want[i])
+		}
+	}
+}
+
+func TestGatedDeltaSpanGrid(t *testing.T) {
+	for _, spans := range [][][4]uint32{
+		{}, {{0, 0, 1, 0}}, {{0, 1, 512, 0}}, {{3, 2, 1, 0}},
+		{{0, 2, 1, 0}, {2, 1, 1, 1}}, {{0, 2, 1, 0}, {1, 2, 2, 1}},
+	} {
+		if slots, _, _ := gatedDeltaGrid(nil, spans, 4); slots != 0 {
+			t.Errorf("accepted invalid spans %v", spans)
+		}
+	}
+	spans := make([][4]uint32, 257)
+	for i := range spans {
+		spans[i] = [4]uint32{uint32(i), 1, uint32(511 - i), 0}
+	}
+	if slots, _, _ := gatedDeltaGrid(nil, spans, 257); slots != 0 {
+		t.Fatal("accepted more than 4 KiB of inline spans")
+	}
+	if slots, height, _ := gatedDeltaGrid(nil, spans[:256], 256); slots != 512 || height != 1 {
+		t.Fatalf("full descriptor block: slots=%d height=%d", slots, height)
+	}
+}
+
+// Leave the leading decode row and an unused slot untouched. The fresh
+// prompt must ignore stale convolution history and recurrent state.
+func TestGatedDeltaPromptSpans(t *testing.T) {
+	if !Available() {
+		t.Skip("no Metal device")
+	}
+	const rows, slots, width, taps = 6, 3, 128, 4
+	const channels, stride = 3 * width, 4 * width
+	spans := [][4]uint32{{1, 2, 2, 0}, {3, 3, 0, 7}}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	buffer := func(n, seed int) *DeviceBuffer {
+		t.Helper()
+		values := make([]float32, n)
+		for i := range values {
+			values[i] = float32((i*seed)%97-48) / 128
+		}
+		b, err := NewDeviceBufferF32(values)
+		check(err)
+		t.Cleanup(b.Release)
+		return b
+	}
+	run := func(grouped bool) []float32 {
+		r, err := NewConcurrentRecorder()
+		check(err)
+		defer r.Free()
+		p := GatedDeltaPreparation128{
+			QKV: buffer(rows*stride, 3), BetaAlpha: buffer(2*rows, 7),
+			Filters: buffer(taps*channels, 11), History: buffer(slots*(taps-1)*channels, 13),
+			TimeBias: buffer(1, 5), Rate: buffer(1, 1), Tokens: rows,
+			KeyHeads: 1, ValueHeads: 1, Taps: taps, QKVStride: stride,
+			Query: buffer(rows*width, 17), Key: buffer(rows*width, 19), Value: buffer(rows*width, 23),
+			Decay: buffer(rows, 29), Beta: buffer(rows, 31),
+		}
+		state, out := buffer(slots*width*width, 37), buffer(rows*width, 41)
+		if grouped {
+			check(r.prepareGatedDelta128(p, nil, spans, 0, 0))
+		} else {
+			for _, span := range spans {
+				part := p
+				part.Tokens = int(span[1])
+				slot := int(span[2])
+				if span[3] == 0 {
+					part.History, err = newZeroDeviceBuffer((taps-1)*channels, 4)
+					check(err)
+					t.Cleanup(part.History.Release)
+					slot = 0
+				}
+				check(r.prepareGatedDelta128(part, nil, nil, slot, int(span[0])))
+			}
+		}
+		check(r.Barrier())
+		rec := decodeRecorder{r}
+		if grouped {
+			check(rec.GatedDeltaSpans128(p.Query, p.Key, p.Value, p.Decay, p.Beta, state, out, rows, 1, 1, spans))
+		} else {
+			for _, span := range spans {
+				check(rec.GatedDeltaSlot128(p.Query, p.Key, p.Value, p.Decay, p.Beta, state, out,
+					int(span[1]), 1, 1, int(span[2]), int(span[0]), span[3] == 0))
+			}
+		}
+		check(r.Finish())
+		var all []float32
+		for _, b := range []*DeviceBuffer{p.Query, p.Key, p.Value, p.Decay, p.Beta, p.History, state, out} {
+			values := make([]float32, b.n)
+			check(b.DownloadF32(values))
+			all = append(all, values...)
+		}
+		return all
+	}
+	want, got := run(false), run(true)
+	for i, v := range want {
+		if got[i] != v {
+			t.Fatalf("value %d = %g, want %g", i, got[i], v)
+		}
 	}
 }

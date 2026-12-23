@@ -6,6 +6,12 @@
 // weights in six bits across four output rows. Each 256-value activation block uses the signed-peak
 // Q8_K scale and ties-to-even rounding. The private representation stores the
 // sums needed by Q4_K for each group of 32.
+//
+// On ARM64, Q5_K projections preserve the GGUF single-row reduction order.
+// On M2 Pro, narrow Q8_0 projections can also borrow the resident workers.
+// These paths use float32 activations and share weight decoding across
+// prompt rows without quantizing the inputs.
+//
 // During long single-query float32 attention, the provider parks idle
 // projection helpers before delegating the calculation to the CPU backend
 // or handing it to another explicitly selected host kernel.

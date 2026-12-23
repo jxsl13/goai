@@ -99,3 +99,29 @@ func ExampleRawFileHandle_MappedTensorPages() {
 	fmt.Println(len(weight))
 	// Output: 24
 }
+
+func ExampleLoadMode() {
+	model, err := gguf.OpenRawModel("testdata/sample.gguf", gguf.LoadBuffered)
+	if err != nil {
+		panic(err)
+	}
+	defer model.Close()
+	_, _, mapped := model.MappedTensorPages("dense_f32")
+	fmt.Println(len(model.Tensors["dense_f32"].Data), mapped)
+	// Output: 24 false
+}
+
+func ExampleRawFileHandle_Fingerprint() {
+	model, err := gguf.OpenRaw("testdata/sample.gguf")
+	if err != nil {
+		panic(err)
+	}
+	defer model.Close()
+	id, err := model.Fingerprint()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(len(id))
+	// Output:
+	// 32
+}

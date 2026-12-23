@@ -11,6 +11,12 @@ type partialRotaryRecorder interface {
 	RoPEPartialPair(qkv, inv buffer, seq, stride, headsQ, offQ, headsK, offK, hd, rotaryDim, pos int, posDiv float32) error
 }
 
+// A head uses either a single broadcast gate or the final headWidth
+// logits in each gateStride-wide projection row.
+type headGateRecorder interface {
+	SigmoidHeadGate(attention, gates buffer, headWidth, count, gateStride int) error
+}
+
 type cappedAttentionRecorder interface {
 	MHACap(q, k, v, out buffer, sq, sk, dim, heads, kvHeads, dk, causal, window int, scale, cap float32) error
 }
@@ -28,9 +34,15 @@ type mlaCacheRecorder interface {
 }
 
 type mlaLatentRecorder interface {
+	Copy2DF32ToF16(src buffer, srcOff, srcStride int, dst buffer, dstOff, dstStride, rows, width int) error
 	PrepareMLALatents(q, compressed, latent, weights, inv, queries, cache buffer, rows, heads, nope, rope, rank, pos int, posDiv float32) error
-	AttendMLALatents(queries, cache, out buffer, sq, sk, heads, rank, rope int, scale float32) error
+	AttendMLALatentsWithOptions(queries, cache, out buffer, sq, sk, heads, rank, rope int, scale float32, fast bool, scores buffer) error
 	ProjectMLALatents(latent, weights, out buffer, rows, heads, rank, width int) error
+}
+
+type mlaStreamRecorder interface {
+	StreamMLAPrefill(q, compressed, latent, keyWeights, valueWeights, inv, cache, queries, out buffer,
+		rows, pos int, divisor, scale float32) (bool, error)
 }
 
 // T5 uses an explicit per-head score bias for self-attention.
@@ -42,6 +54,15 @@ type t5Recorder interface {
 type expertMixRecorder interface {
 	MoEGate(logits, weights buffer, rows, experts, topK, raw int, scale float32) error
 	rowAxpyRecorder
+}
+
+type moeRowRecorder interface {
+	MoEAddSelected(x, logits, residual, selectionBias buffer, weights qweight, rows int, selected []int, topK int,
+		raw, sigmoid bool, scale float32) error
+}
+
+type sharedExpertRecorder interface {
+	SharedExpertAdd(input, gate, update, residual buffer, rows, width int) (bool, error)
 }
 
 type rowAxpyRecorder interface {
@@ -127,8 +148,8 @@ func (d *Decoder) modelRecorders(r recorder) (modelRecorders, error) {
 			return c, missingRecorderFeature(d.ops.name, "RWKV WKV step")
 		}
 	}
-	if d.residentMoE {
-		if _, ok := r.(gpudecode.MoERecorder); !ok {
+	if d.residentMoE || d.hostExperts != nil {
+		if _, ok := r.(gpudecode.MoERecorder); d.residentMoE && !ok {
 			return c, missingRecorderFeature(d.ops.name, "resident MoE")
 		}
 		if d.moeSharedWidth > 0 {

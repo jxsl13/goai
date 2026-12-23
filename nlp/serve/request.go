@@ -2,10 +2,13 @@ package serve
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -19,12 +22,17 @@ import (
 const maxRequestBytes = 1 << 20
 
 func readJSONRequest[T any](w http.ResponseWriter, r *http.Request) (T, error) {
+	return readJSONRequestLimit[T](w, r, maxRequestBytes)
+}
+
+// readJSONRequestLimit reads one JSON object of at most limit bytes.
+func readJSONRequestLimit[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
 	var zero T
 	var req *T
 	if r.Body == nil {
 		return zero, fmt.Errorf("missing request body")
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return zero, err
@@ -39,24 +47,80 @@ func readJSONRequest[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 }
 
 type generationRequest struct {
-	batch gpu.BatchRequest
-	stops []string
-	tools []json.RawMessage
+	batch     gpu.BatchRequest
+	stops     []string
+	tools     []json.RawMessage
+	ignoreEOS bool
+	// logprobs reports each generated token's log probability.
+	logprobs bool
+	// reasoning moves a chat reply's thinking block to reasoning_content.
+	reasoning *reasoningTags
+	// media is the optional image or audio part.
+	media *mediaInput
+	// prefill is the continued final assistant message, which a
+	// non-streamed reply repeats before the generated text as llama-server
+	// does.
+	prefill *prefillText
 }
+
+type prefillText struct{ content, reasoning string }
+
+// continuation decides, as llama-server, whether the final assistant message
+// is continued and whether a generation prompt follows the conversation.
+func (s *server) continuation(req completionRequest) (continueFinal, addGeneration bool, err error) {
+	addGeneration = req.AddGenerationPrompt == nil || *req.AddGenerationPrompt
+	continueFinal = req.ContinueFinalMessage != nil && *req.ContinueFinalMessage
+	if n := len(req.Messages); !continueFinal && !s.cfg.Generation.NoAssistantPrefill && req.Messages[n-1].Role == "assistant" {
+		if n >= 2 && req.Messages[n-2].Role == "assistant" {
+			return false, false, fmt.Errorf("cannot have 2 or more assistant messages at the end of the list")
+		}
+		continueFinal, addGeneration = true, false
+	}
+	if continueFinal && addGeneration {
+		return false, false, fmt.Errorf("cannot set both add_generation_prompt and continue_final_message to true")
+	}
+	return continueFinal, addGeneration, nil
+}
+
+// reasoningTags are the thinking markers of a chat reply; opened reports
+// that the prompt already ends inside the block. Without extract the reply
+// stays in content, which then starts with prefix: the block opening the
+// prompt ended with, as llama-server returns it.
+type reasoningTags struct {
+	open, close string
+	opened      bool
+	// atTag reports that the prompt ends right after the open tag, so the
+	// whitespace that starts the reply is dropped from the reasoning.
+	atTag bool
+	// closed reports that the generation prompt ends with a closed block.
+	closed  bool
+	extract bool
+	prefix  string
+}
+
+// maxTopLogprobs is the most candidates the batch scheduler reports.
+const maxTopLogprobs = 20
 
 var errContext = errors.New("context length exceeded")
 
-func (s *server) prepare(req completionRequest, chat bool) (generationRequest, error) {
+// ctx bounds the download of a remote chat image.
+func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, infill []int) (generationRequest, error) {
 	var out generationRequest
+	out.ignoreEOS = s.cfg.Generation.IgnoreEOS
+	if req.IgnoreEOS != nil {
+		out.ignoreEOS = *req.IgnoreEOS
+	}
 	if req.N != nil && *req.N != 1 {
 		return out, fmt.Errorf("n must be 1")
 	}
 	if req.StreamOptions != nil && !req.Stream {
 		return out, fmt.Errorf("stream_options requires stream=true")
 	}
-	if hasJSONValue(req.Logprobs) && string(req.Logprobs) != "false" {
-		return out, fmt.Errorf("logprobs is unsupported; omit it or set it to false")
+	top, lpErr := parseLogprobs(req.Logprobs, req.TopLogprobs, chat)
+	if lpErr != nil {
+		return out, lpErr
 	}
+	out.logprobs = top >= 0
 	if f := req.ResponseFormat; f != nil {
 		if !chat || (f.Type != "text" && f.Type != "json_object" && f.Type != "json_schema") {
 			return out, fmt.Errorf("response_format supports text, json_object and json_schema on chat completions")
@@ -78,24 +142,41 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		return out, err
 	}
 	var prompt []int
+	var hints promptHints
 	if chat {
 		if len(req.Prompt) != 0 {
 			return out, fmt.Errorf("chat completions require messages")
 		}
-		prompt, out.tools, err = s.chatPrompt(req)
+		prompt, out.tools, out.reasoning, out.media, err = s.chatPrompt(ctx, req, &hints)
+		if err == nil {
+			out.prefill, err = s.prefillText(req)
+		}
+		if err == nil && s.cfg.Generation.SkipChatParsing {
+			// The reply stays raw content: no tool grammar or parsing, no
+			// reasoning split. Keep the prefill until constraints are checked.
+			out.tools, out.reasoning = nil, nil
+		}
 	} else {
 		if len(req.Messages) != 0 || len(req.Tools) != 0 || hasJSONValue(req.ToolChoice) ||
-			req.MaxCompletionTokens != nil || req.ParallelToolCalls != nil || req.ReasoningEffort != nil ||
+			req.MaxCompletionTokens != nil || req.ParallelToolCalls != nil || req.ReasoningEffort != nil || req.ReasoningFormat != nil ||
+			req.ContinueFinalMessage != nil || req.AddGenerationPrompt != nil ||
 			req.ChatTemplateKwargs != nil || len(req.Modalities) != 0 {
 			return out, fmt.Errorf("chat parameters are unsupported on /v1/completions")
 		}
-		prompt, err = s.textPrompt(req.Prompt)
+		if infill != nil {
+			prompt = infill
+		} else {
+			prompt, hints.text, err = s.textPrompt(req.Prompt)
+		}
 	}
 	if err != nil {
 		return out, err
 	}
-	if s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
+	if infill == nil && s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
 		prompt = append([]int{*s.cfg.BOS}, prompt...)
+		if hints.shared > 0 {
+			hints.shared++
+		}
 	}
 	if len(prompt) == 0 {
 		return out, fmt.Errorf("prompt must contain at least one token")
@@ -105,14 +186,35 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 			return out, fmt.Errorf("prompt token %d is outside the vocabulary", token)
 		}
 	}
-	remaining := s.cfg.Context - len(prompt)
+	promptLen := len(prompt)
+	if out.media != nil {
+		promptLen += len(out.media.suffix)
+		for _, token := range out.media.suffix {
+			if token < 0 || token >= s.cfg.Vocabulary {
+				return out, fmt.Errorf("prompt token %d is outside the vocabulary", token)
+			}
+		}
+	}
+	remaining := s.cfg.Context - promptLen
 	if remaining <= 0 {
-		return out, fmt.Errorf("%w: %d prompt tokens for context %d", errContext, len(prompt), s.cfg.Context)
+		return out, fmt.Errorf("%w: %d prompt tokens for context %d", errContext, promptLen, s.cfg.Context)
 	}
 	if req.MaxTokens != nil && req.MaxCompletionTokens != nil {
 		return out, fmt.Errorf("set only one of max_tokens and max_completion_tokens")
 	}
-	maxNew := min(256, remaining)
+	room := remaining
+	if s.cfg.ContextShift && out.media == nil {
+		room = math.MaxInt32 // shifts make room for any length
+	}
+	maxNew := remaining
+	switch n := s.cfg.Generation.MaxTokens; n {
+	case 0:
+		maxNew = min(256, room)
+	case -1:
+		maxNew = room
+	default:
+		maxNew = min(n, room)
+	}
 	budget := req.MaxTokens
 	if budget == nil {
 		budget = req.MaxCompletionTokens
@@ -121,38 +223,113 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		if *budget <= 0 {
 			return out, fmt.Errorf("maximum generated tokens must be positive")
 		}
-		if *budget > remaining {
-			return out, fmt.Errorf("%w: %d prompt tokens and %d output tokens for context %d", errContext, len(prompt), *budget, s.cfg.Context)
+		if *budget > room {
+			return out, fmt.Errorf("%w: %d prompt tokens and %d output tokens for context %d", errContext, promptLen, *budget, s.cfg.Context)
 		}
 		maxNew = *budget
 	}
-	sampler, err := makeSampler(req)
+	sampler, err := makeSampler(req, s.cfg.Generation)
 	if err != nil {
 		return out, err
 	}
-	if req.ResponseFormat != nil && req.ResponseFormat.Type != "text" {
-		if len(out.tools) != 0 {
-			return out, fmt.Errorf("structured output is unsupported with active tools")
+	if len(s.cfg.Generation.DRYBreakers) != 0 {
+		if base, ok := sampler.(*nlp.Sampler); ok {
+			nlp.WithDRYBreakers(s.dryBreakers()...)(base)
 		}
-		sampler, err = s.jsonSampler(sampler, req.ResponseFormat.JSONSchema)
+	}
+	// The default grammar yields to JSON output, tools and ignore_eos, like
+	// llama-server's --grammar; response_format "text" keeps it.
+	plainText := req.ResponseFormat == nil || req.ResponseFormat.Type == "text"
+	// A continued assistant message is already part of the constrained text.
+	prefill := ""
+	if out.prefill != nil {
+		prefill = out.prefill.content
+	}
+	constrained := false
+	if plainText && s.cfg.Generation.Grammar != "" && len(out.tools) == 0 && !out.ignoreEOS {
+		sampler, err = s.grammarSampler(sampler, prefill)
 		if err != nil {
 			return out, err
 		}
+		constrained = true
+	}
+	if req.ResponseFormat != nil && req.ResponseFormat.Type != "text" {
+		if out.ignoreEOS {
+			return out, fmt.Errorf("structured output requires end-of-generation tokens")
+		}
+		if len(out.tools) != 0 {
+			return out, fmt.Errorf("structured output is unsupported with active tools")
+		}
+		sampler, err = s.jsonSampler(sampler, req.ResponseFormat.JSONSchema, prefill)
+		if err != nil {
+			return out, err
+		}
+		constrained = true
+	}
+	if constrained {
+		// Constrained output cannot close a thinking block, so it is all
+		// content even when the prompt opened one.
+		if out.prefill != nil && out.prefill.reasoning != "" {
+			return out, fmt.Errorf("constrained output cannot continue an assistant message's reasoning")
+		}
+		out.reasoning = nil
+	}
+	// A thinking tag may be in the text following a media part.
+	history := prompt
+	if out.media != nil {
+		history = slices.Concat(prompt, out.media.suffix)
+	}
+	if sampler, err = s.reasoningBudget(req, out.reasoning, sampler, history); err != nil {
+		return out, err
+	}
+	if s.cfg.Generation.SkipChatParsing && out.prefill != nil {
+		// Raw replies do not echo a continued thought.
+		out.prefill.reasoning = ""
 	}
 	for id, bias := range req.LogitBias {
 		if id < 0 || id >= s.cfg.Vocabulary || !(bias >= -100 && bias <= 100) {
 			return out, fmt.Errorf("invalid logit_bias for token %d", id)
 		}
 	}
-	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, LogitBias: req.LogitBias, Options: []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}}
+	bias := req.LogitBias
+	if bias == nil {
+		bias = s.cfg.Generation.LogitBias
+	}
+	var options []nlp.GenerateOption
+	if out.ignoreEOS && len(s.cfg.EOS) != 0 {
+		base := bias
+		bias = make(map[int]float32, len(base)+len(s.cfg.EOS))
+		maps.Copy(bias, base)
+		for _, id := range s.cfg.EOS {
+			bias[id] = float32(math.Inf(-1))
+		}
+	} else if !out.ignoreEOS {
+		options = []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}
+	}
+	if req.ExpectedOutputTokens < 0 {
+		return out, fmt.Errorf("expected_output_tokens must be nonnegative")
+	}
+	out.batch = gpu.BatchRequest{Priority: req.Priority, ExpectedOutputTokens: req.ExpectedOutputTokens, Prompt: prompt, MaxNew: maxNew, Sampler: sampler, SharedPrefix: hints.shared,
+		LogitBias: bias, CachePrompt: req.CachePrompt, Options: options}
+	if hints.text != "" {
+		out.batch.LookupText = func() []int { return s.unnumbered(hints.text) }
+	}
+	if out.logprobs {
+		out.batch.Logprobs = &top
+	}
 	out.batch.DisableSpeculation = req.Speculative != nil && !*req.Speculative
+	if out.batch.ContextShift, err = s.contextShift(req, len(prompt)); err != nil {
+		return out, err
+	}
+	if out.batch.LoRA, err = s.requestLoRA(req.LoRA); err != nil {
+		return out, err
+	}
 	return out, nil
 }
 
-func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec) (nlp.TokenSampler, error) {
-	if len(s.cfg.EOS) == 0 {
-		return nil, fmt.Errorf("structured output requires a model EOS token")
-	}
+// vocabulary returns every token's text, with "\x00" for empty pieces and EOS
+// tokens, which the grammar guides handle separately.
+func (s *server) vocabulary() []string {
 	s.vocabOnce.Do(func() {
 		s.jsonVocabulary = make([]string, s.cfg.Vocabulary)
 		for id := range s.jsonVocabulary {
@@ -166,35 +343,67 @@ func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec) (nlp.To
 		}
 		s.jsonGuide, s.jsonGuideErr = nlp.NewJSONObjectGuide(s.jsonVocabulary)
 	})
+	return s.jsonVocabulary
+}
+
+// grammarSampler constrains inner with the default grammar, starting after
+// prefill.
+func (s *server) grammarSampler(inner nlp.TokenSampler, prefill string) (nlp.TokenSampler, error) {
+	s.grammarOnce.Do(func() {
+		s.grammarGuide, s.grammarErr = nlp.NewGrammarGuide(s.cfg.Generation.Grammar, s.vocabulary())
+	})
+	if s.grammarErr != nil {
+		return nil, s.grammarErr
+	}
+	return s.grammarGuide.SamplerAfter(inner, s.cfg.EOS[0], prefill)
+}
+
+// dryBreakers returns the ids of every token whose text contains one of the
+// default DRY sequence breakers.
+func (s *server) dryBreakers() []int {
+	s.breakerOnce.Do(func() {
+		for id := range s.cfg.Vocabulary {
+			text := s.cfg.Tokenizer.Decode([]int{id})
+			if slices.ContainsFunc(s.cfg.Generation.DRYBreakers, func(b string) bool { return strings.Contains(text, b) }) {
+				s.breakerIDs = append(s.breakerIDs, id)
+			}
+		}
+	})
+	return s.breakerIDs
+}
+
+func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec, prefill string) (nlp.TokenSampler, error) {
+	if len(s.cfg.EOS) == 0 {
+		return nil, fmt.Errorf("structured output requires a model EOS token")
+	}
+	s.vocabulary()
 	var guide *nlp.GrammarGuide
 	var err error
 	if schema == nil {
 		guide, err = s.jsonGuide, s.jsonGuideErr
 	} else {
-		grammar, compileErr := nlp.JSONSchemaToGrammar(schema.Schema)
-		if compileErr != nil {
-			return nil, compileErr
-		}
-		guide, err = nlp.NewGrammarGuide(grammar, s.jsonVocabulary)
+		guide, err = s.schemaGuides.get(schema.Schema, func() (*nlp.GrammarGuide, int, error) {
+			return compileSchemaGuide(schema.Schema, s.jsonVocabulary)
+		})
 	}
 	if err != nil {
 		return nil, err
 	}
-	return guide.Sampler(inner, s.cfg.EOS[0]), nil
+	return guide.SamplerAfter(inner, s.cfg.EOS[0], prefill)
 }
 
-func (s *server) textPrompt(raw json.RawMessage) ([]int, error) {
+func (s *server) textPrompt(raw json.RawMessage) ([]int, string, error) {
 	var text string
 	switch {
 	case len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil:
-		return s.cfg.Tokenizer.Encode(text), nil
+		return s.cfg.Tokenizer.Encode(text), text, nil
 	case len(raw) > 0 && raw[0] == '[':
 		var ids []int
 		if err := json.Unmarshal(raw, &ids); err == nil && len(ids) > 0 {
-			return ids, nil
+			return ids, "", nil
 		}
 	}
-	return nil, fmt.Errorf("prompt must be a string or a single token array")
+	return nil, "", fmt.Errorf("prompt must be a string or a single token array")
 }
 
 func parseStops(raw json.RawMessage) ([]string, error) {
@@ -217,20 +426,29 @@ func parseStops(raw json.RawMessage) ([]string, error) {
 	return list, nil
 }
 
-func makeSampler(req completionRequest) (nlp.TokenSampler, error) {
-	var opts []nlp.SamplerOption
+func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenSampler, error) {
+	var seed uint64
+	switch {
+	case req.Seed != nil:
+		seed = uint64(*req.Seed)
+	case defaults.Seed != nil:
+		seed = *defaults.Seed
+	default:
+		seed = rand.Uint64()
+	}
+	sampler := nlp.NewSampler(seed, defaults.SamplerOptions...)
 	if req.RepeatPenalty != nil {
 		p := *req.RepeatPenalty
 		if p < 0 || math.IsInf(p, 0) || math.IsNaN(p) {
 			return nil, fmt.Errorf("repeat_penalty must be finite and nonnegative")
 		}
-		opts = append(opts, nlp.WithRepeatPenalty(p))
+		nlp.WithRepeatPenalty(p)(sampler)
 	}
 	if req.TopK != nil {
 		if *req.TopK < 0 {
 			return nil, fmt.Errorf("top_k must be nonnegative")
 		}
-		opts = append(opts, nlp.WithTopK(*req.TopK))
+		nlp.WithTopK(*req.TopK)(sampler)
 	}
 	for _, f := range []struct {
 		name      string
@@ -248,14 +466,54 @@ func makeSampler(req completionRequest) (nlp.TokenSampler, error) {
 			if *f.value < f.low || *f.value > f.high {
 				return nil, fmt.Errorf("%s must be in [%g,%g]", f.name, f.low, f.high)
 			}
-			opts = append(opts, f.option(*f.value))
+			f.option(*f.value)(sampler)
 		}
 	}
-	seed := rand.Uint64()
-	if req.Seed != nil {
-		seed = uint64(*req.Seed)
+	if n := cmp.Or(req.RepeatLastN, defaults.RepeatLastN); n != nil {
+		switch {
+		case *n < 0 || *n > math.MaxInt32:
+			return nil, fmt.Errorf("repeat_last_n must be between 0 and %d", math.MaxInt32)
+		case *n == 0:
+			// A zero sampler window means all history. Clear the penalties
+			// instead so greedy decoding can skip history processing.
+			sampler.RepeatPenalty = 1
+			sampler.FreqPenalty = 0
+			sampler.PresencePenalty = 0
+		default:
+			sampler.PenaltyLastN = *n
+		}
 	}
-	return nlp.NewSampler(seed, opts...), nil
+	mode, eta, tau, err := mirostatParameters(req, defaults)
+	if err != nil {
+		return nil, err
+	}
+	if mode != 0 {
+		return nlp.NewMirostat(seed, nlp.WithMirostatEta(eta), nlp.WithMirostatTau(tau),
+			nlp.WithLlamaMirostat(mode, sampler.Temperature)), nil
+	}
+	return sampler, nil
+}
+
+func mirostatParameters(req completionRequest, defaults GenerationDefaults) (mode int, eta, tau float64, err error) {
+	mode, eta, tau = defaults.Mirostat, 0.1, 5
+	if req.Mirostat != nil {
+		mode = *req.Mirostat
+	}
+	if value := cmp.Or(req.MirostatEta, defaults.MirostatEta); value != nil {
+		eta = *value
+	}
+	if value := cmp.Or(req.MirostatTau, defaults.MirostatTau); value != nil {
+		tau = *value
+	}
+	switch {
+	case mode < 0 || mode > 2:
+		err = fmt.Errorf("mirostat must be 0, 1 or 2")
+	case !(eta >= 0 && eta <= math.MaxFloat32):
+		err = fmt.Errorf("mirostat_eta must be a nonnegative finite float32")
+	case !(tau >= 0 && tau <= math.MaxFloat32):
+		err = fmt.Errorf("mirostat_tau must be a nonnegative finite float32")
+	}
+	return mode, eta, tau, err
 }
 
 func hasJSONValue(value json.RawMessage) bool {
@@ -285,50 +543,103 @@ func disableToolChoice(raw json.RawMessage) (bool, error) {
 	}
 }
 
-func requestThinking(req completionRequest, family string) (*bool, error) {
-	var enabled *bool
+// requestThinking resolves the thinking mode and the reasoning effort level
+// given to the template. reasoning_effort "none" or "off" turns thinking off;
+// "minimal" does too and other levels turn it on, and every level but none
+// and off reaches the template, which may refuse it as llama-server's does.
+func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled *bool, effort string) (*bool, string, error) {
 	if req.ReasoningEffort != nil {
-		switch *req.ReasoningEffort {
-		case "none", "minimal":
+		effort = *req.ReasoningEffort
+		switch effort {
+		case "none", "off":
+			enabled, effort = new(false), ""
+		case "minimal":
 			enabled = new(false)
 		case "low", "medium", "high", "xhigh", "max":
 			enabled = new(true)
 		default:
-			return nil, fmt.Errorf("unsupported reasoning_effort %q", *req.ReasoningEffort)
+			return nil, "", fmt.Errorf("unsupported reasoning_effort %q", *req.ReasoningEffort)
 		}
 	}
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		enabled = req.ChatTemplateKwargs.EnableThinking
 	}
-	if enabled != nil && *enabled {
-		switch family {
-		case "qwen3", "qwen35", "qwen38", "gemma4", "granite4", "lfm2moe", "lfm3":
-		default:
-			return nil, fmt.Errorf("thinking is unsupported by the %s template", family)
-		}
+	if enabled != nil && *enabled && !template.SupportsThinking() {
+		return nil, "", fmt.Errorf("thinking is unsupported by the %s template", template.Family())
 	}
-	return enabled, nil
+	return enabled, effort, nil
 }
 
-func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, error) {
+func (s *server) chatPrompt(ctx context.Context, req completionRequest, hints *promptHints) ([]int, []json.RawMessage, *reasoningTags, *mediaInput, error) {
+	prompt, tools, text, media, err := s.renderChat(ctx, req, hints)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	format := s.cfg.Generation.ReasoningFormat
+	if req.ReasoningFormat != nil {
+		format = *req.ReasoningFormat
+	}
+	extract, err := reasoningFormat(format)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	open, close, ok := s.cfg.Template.ReasoningTags()
+	if !ok {
+		return prompt, tools, nil, media, nil
+	}
+	// The prompt ends inside a thinking block when its last open tag follows
+	// its last close tag: a thinking generation prompt or a continued thought.
+	start, end := strings.LastIndex(text, open), strings.LastIndex(text, close)
+	trimmed := strings.TrimRight(text, reasoningSpace)
+	tags := &reasoningTags{open: open, close: close, extract: extract,
+		opened: start > end, atTag: strings.HasSuffix(trimmed, open)}
+	// Qwen can end its generation prompt with an empty thinking block.
+	// Only that block belongs to the new reply, never a previous thought.
+	tags.closed = start >= 0 && start+len(open) <= end && strings.HasSuffix(trimmed, close) &&
+		strings.Trim(text[start+len(open):end], reasoningSpace) == ""
+	if (tags.opened || tags.closed) && !extract {
+		tags.prefix = text[start:]
+	}
+	return prompt, tools, tags, media, nil
+}
+
+// prefillText is the continued final message the reply repeats; nil when
+// the reply does not continue one. renderChat has validated the request.
+func (s *server) prefillText(req completionRequest) (*prefillText, error) {
+	continueFinal, _, err := s.continuation(req)
+	if err != nil || !continueFinal {
+		return nil, err
+	}
+	last := req.Messages[len(req.Messages)-1]
+	content, err := messageText(last.Content)
+	if err != nil {
+		return nil, err
+	}
+	if content == "" && last.ReasoningContent != nil && *last.ReasoningContent != "" {
+		return &prefillText{reasoning: *last.ReasoningContent}, nil
+	}
+	return &prefillText{content: content}, nil
+}
+
+func (s *server) renderChat(ctx context.Context, req completionRequest, hints *promptHints) ([]int, []json.RawMessage, string, *mediaInput, error) {
 	tpl := s.cfg.Template
 	if tpl == nil {
-		return nil, nil, fmt.Errorf("chat requires a model template; set --chat-template FAMILY")
+		return nil, nil, "", nil, fmt.Errorf("chat requires a model template; set --chat-template FAMILY")
 	}
 	if len(req.Messages) == 0 {
-		return nil, nil, fmt.Errorf("chat requires nonempty messages")
+		return nil, nil, "", nil, fmt.Errorf("chat requires nonempty messages")
 	}
 	if len(req.Modalities) != 0 && !slices.Equal(req.Modalities, []string{"text"}) {
-		return nil, nil, fmt.Errorf(`modalities only supports ["text"]`)
+		return nil, nil, "", nil, fmt.Errorf(`modalities only supports ["text"]`)
 	}
 	noTools, err := disableToolChoice(req.ToolChoice)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", nil, err
 	}
 	family := tpl.Family()
 	qwenTools := family == "qwen3" || family == "qwen35" || family == "qwen38"
 	if len(req.Tools) != 0 && !qwenTools {
-		return nil, nil, fmt.Errorf("tools are unsupported by the %s template", family)
+		return nil, nil, "", nil, fmt.Errorf("tools are unsupported by the %s template", family)
 	}
 	var tools []json.RawMessage
 	declared := make(map[string]bool)
@@ -336,44 +647,64 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 		f := tool.Function
 		if tool.Type != "function" || !validToolName(f.Name) || declared[f.Name] ||
 			(f.Strict != nil && *f.Strict) || (len(f.Parameters) > 0 && !jsonObject(f.Parameters)) {
-			return nil, nil, fmt.Errorf("invalid or unsupported function declaration %q", f.Name)
+			return nil, nil, "", nil, fmt.Errorf("invalid or unsupported function declaration %q", f.Name)
 		}
 		declared[f.Name] = true
 		if s.containsReservedMarker(f.Name) || s.containsReservedMarker(f.Description) ||
 			jsonContainsMarker(f.Parameters, s.containsReservedMarker) {
-			return nil, nil, fmt.Errorf("tool declaration contains a reserved template marker")
+			return nil, nil, "", nil, fmt.Errorf("tool declaration contains a reserved template marker")
 		}
 		raw, err := json.Marshal(tool)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, "", nil, err
 		}
 		tools = append(tools, raw)
 	}
 	messages := make([]nlp.ChatMessage, len(req.Messages))
+	var media *mediaPart
 	pending := make(map[string]bool)
 	var order []string
 	for i, m := range req.Messages {
-		content, err := messageText(m.Content)
+		content, part, err := s.messageContent(m.Content)
+		if part != nil {
+			switch {
+			case m.Role != "user":
+				err = fmt.Errorf("only user messages can carry media")
+			case media != nil:
+				err = fmt.Errorf("only one media part per request is supported")
+			default:
+				media = part
+			}
+		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("message %d content: %w", i, err)
+			return nil, nil, "", nil, fmt.Errorf("message %d content: %w", i, err)
 		}
 		if s.containsReservedMarker(content) {
-			return nil, nil, fmt.Errorf("message %d contains a reserved template marker", i)
+			return nil, nil, "", nil, fmt.Errorf("message %d contains a reserved template marker", i)
 		}
 		if len(pending) > 0 && m.Role != "tool" {
-			return nil, nil, fmt.Errorf("message %d must follow pending tool calls with tool results", i)
+			return nil, nil, "", nil, fmt.Errorf("message %d must follow pending tool calls with tool results", i)
 		}
 		if (m.Role != "assistant" && len(m.ToolCalls) != 0) || (m.Role != "tool" && m.ToolCallID != "") {
-			return nil, nil, fmt.Errorf("message %d has inconsistent tool fields", i)
+			return nil, nil, "", nil, fmt.Errorf("message %d has inconsistent tool fields", i)
 		}
 		role := m.Role
 		if i == 0 && role == "developer" {
 			role = "system"
 		}
 		messages[i] = nlp.ChatMessage{Role: role, Content: content}
+		if m.ReasoningContent != nil {
+			if m.Role != "assistant" {
+				return nil, nil, "", nil, fmt.Errorf("message %d: only assistant messages carry reasoning_content", i)
+			}
+			if s.containsReservedMarker(*m.ReasoningContent) {
+				return nil, nil, "", nil, fmt.Errorf("message %d reasoning_content contains a reserved template marker", i)
+			}
+			messages[i].ReasoningContent = m.ReasoningContent
+		}
 		if m.Role == "tool" {
 			if len(order) == 0 || m.ToolCallID != order[0] {
-				return nil, nil, fmt.Errorf("message %d must follow tool call order", i)
+				return nil, nil, "", nil, fmt.Errorf("message %d must follow tool call order", i)
 			}
 			delete(pending, m.ToolCallID)
 			order = order[1:]
@@ -382,10 +713,10 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 			a := json.RawMessage(call.Function.Arguments)
 			if !qwenTools || call.Type != "function" || call.ID == "" || pending[call.ID] ||
 				!validToolName(call.Function.Name) || !jsonObject(a) {
-				return nil, nil, fmt.Errorf("message %d contains an invalid tool call", i)
+				return nil, nil, "", nil, fmt.Errorf("message %d contains an invalid tool call", i)
 			}
 			if s.containsReservedMarker(call.Function.Name) || jsonContainsMarker(a, s.containsReservedMarker) {
-				return nil, nil, fmt.Errorf("message %d tool call contains a reserved template marker", i)
+				return nil, nil, "", nil, fmt.Errorf("message %d tool call contains a reserved template marker", i)
 			}
 			pending[call.ID] = true
 			order = append(order, call.ID)
@@ -393,24 +724,67 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 		}
 	}
 	if len(pending) != 0 {
-		return nil, nil, fmt.Errorf("missing tool results")
+		return nil, nil, "", nil, fmt.Errorf("missing tool results")
 	}
 	if noTools {
 		tools = nil
 	}
-	options := []nlp.ChatRenderOption{nlp.WithGenerationPrompt(), nlp.WithChatTools(tools...)}
-	thinking, err := requestThinking(req, family)
+	continueFinal, addGeneration, err := s.continuation(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", nil, err
+	}
+	options := []nlp.ChatRenderOption{nlp.WithChatTools(tools...)}
+	if addGeneration {
+		options = append(options, nlp.WithGenerationPrompt())
+	}
+	if continueFinal {
+		options = append(options, nlp.WithContinueFinalMessage())
+	}
+	thinking, effort, err := requestThinking(req, tpl, s.cfg.Generation.EnableThinking, s.cfg.Generation.ReasoningEffort)
+	if err != nil {
+		return nil, nil, "", nil, err
 	}
 	if thinking != nil {
 		options = append(options, nlp.WithThinking(*thinking))
 	}
+	if effort != "" {
+		options = append(options, nlp.WithReasoningEffort(effort))
+	}
+	preserve := s.cfg.Generation.PreserveReasoning
+	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.PreserveReasoning != nil {
+		preserve = req.ChatTemplateKwargs.PreserveReasoning
+	}
+	if preserve != nil {
+		options = append(options, nlp.WithPreserveReasoning(*preserve))
+	}
 	text, err := tpl.Render(messages, options...)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", nil, err
 	}
-	return s.cfg.Tokenizer.EncodeSpecial(text), tools, nil
+	if media == nil {
+		*hints = promptHints{s.sharedPrefix(messages, tools, text, options), text}
+		return s.cfg.Tokenizer.EncodeSpecial(text), tools, text, nil, nil
+	}
+	var start, end string
+	if media.audio != nil {
+		start, end = s.cfg.Audio.Start, s.cfg.Audio.End
+	} else {
+		start, end = s.cfg.Vision.Start, s.cfg.Vision.End
+	}
+	prefix, suffix, err := s.splitMediaPrompt(text, start, end)
+	if err != nil {
+		return nil, nil, "", nil, err
+	}
+	input := &mediaInput{suffix: suffix}
+	if media.audio != nil {
+		input.samples, err = media.audio.decode()
+	} else {
+		input.image, err = s.cfg.Vision.decodeImage(ctx, media.url)
+	}
+	if err != nil {
+		return nil, nil, "", nil, err
+	}
+	return prefix, tools, text, input, nil
 }
 
 func messageText(raw json.RawMessage) (string, error) {
@@ -461,7 +835,7 @@ func validToolName(name string) bool {
 }
 
 func (s *server) containsReservedMarker(text string) bool {
-	if s.cfg.Tokenizer.ContainsSpecialToken(text) {
+	if s.cfg.Tokenizer.ContainsControlToken(text) {
 		return true
 	}
 	for _, marker := range s.templateMarkers {
@@ -484,4 +858,70 @@ func jsonContainsMarker(raw []byte, contains func(string) bool) bool {
 			return true
 		}
 	}
+}
+
+// parseLogprobs returns the number of top candidates to report, or -1 when
+// the request asks for no logprobs. Chat requests use logprobs: true with
+// top_logprobs; text completions use logprobs: N. Like llama-server, counts
+// above the supported maximum are clamped.
+func parseLogprobs(raw json.RawMessage, top *int, chat bool) (int, error) {
+	if !chat {
+		if top != nil {
+			return -1, fmt.Errorf("top_logprobs applies to chat completions; use logprobs: N")
+		}
+		if !hasJSONValue(raw) {
+			return -1, nil
+		}
+		var n int
+		if err := json.Unmarshal(raw, &n); err != nil || n < 0 {
+			return -1, fmt.Errorf("logprobs must be a nonnegative integer")
+		}
+		return min(n, maxTopLogprobs), nil
+	}
+	enabled := false
+	if hasJSONValue(raw) {
+		if err := json.Unmarshal(raw, &enabled); err != nil {
+			return -1, fmt.Errorf("logprobs must be a boolean")
+		}
+	}
+	if top != nil && !enabled {
+		return -1, fmt.Errorf("top_logprobs requires logprobs to be set to true")
+	}
+	if !enabled {
+		return -1, nil
+	}
+	n := 0
+	if top != nil {
+		if *top < 0 {
+			return -1, fmt.Errorf("top_logprobs must be nonnegative")
+		}
+		n = min(*top, maxTopLogprobs)
+	}
+	return n, nil
+}
+
+// contextShift resolves a request's n_keep and n_discard as llama-server
+// does: BOS is kept on top of n_keep, and -1 keeps the whole prompt, BOS
+// included, plus one more token.
+func (s *server) contextShift(req completionRequest, promptTokens int) (*gpu.ContextShift, error) {
+	if !s.cfg.ContextShift {
+		return nil, nil
+	}
+	keep, discard := s.cfg.Generation.Keep, 0
+	if req.NKeep != nil {
+		keep = *req.NKeep
+	}
+	if req.NDiscard != nil {
+		discard = *req.NDiscard
+	}
+	if keep < -1 || discard < 0 {
+		return nil, fmt.Errorf("n_keep must be at least -1 and n_discard at least 0")
+	}
+	if keep == -1 {
+		keep = promptTokens
+	}
+	if s.cfg.BOS != nil && keep < math.MaxInt {
+		keep++
+	}
+	return &gpu.ContextShift{Keep: keep, Discard: discard}, nil
 }

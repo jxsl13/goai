@@ -17,15 +17,25 @@ import (
 
 const samplingCandidateLimit = 1024
 
-// AdjustedTopKInto selects resident logits after applying sign-aware repetition
-// and additive frequency and presence penalties. Counts is a vocabulary-indexed
-// history table. Selection and returned scores retain float64 precision.
-func (b *DeviceBuffer) AdjustedTopKInto(n int, counts []int32, repetition, frequency, presence float64, indices []int32, values []float64) (bool, error) {
+// AdjustedTopKRowInto selects logits from zero-based row of width n.
+// Bias IDs must be strictly increasing. Add the biases before applying
+// history penalties using the vocabulary-indexed counts, all in float64.
+func (b *DeviceBuffer) AdjustedTopKRowInto(row, n int, counts []int32, biasIDs []uint32, bias []float32, repetition, frequency, presence float64, indices []int32, values []float64) (bool, error) {
 	k := len(indices)
-	if !b.samplingBounds(n, k, len(values)) || len(counts) != n {
+	if !b.samplingBounds(n, k, len(values)) || len(counts) != n || row < 0 || row >= min(b.n, math.MaxInt32)/n {
 		return false, fmt.Errorf("metal: invalid resident adjusted top-k buffers")
 	}
-	rc := C.mtl_devbuf_adjusted_topk(b.handle, C.int(n), C.int(k), (*C.int)(unsafe.Pointer(&counts[0])), C.double(repetition), C.double(frequency), C.double(presence), (*C.int)(unsafe.Pointer(&indices[0])), (*C.double)(unsafe.Pointer(&values[0])))
+	if len(biasIDs) != len(bias) {
+		return false, fmt.Errorf("metal: mismatched top-k bias buffers")
+	}
+	for i, id := range biasIDs {
+		if id >= uint32(n) || i > 0 && id <= biasIDs[i-1] {
+			return false, fmt.Errorf("metal: invalid top-k bias ID %d", id)
+		}
+	}
+	rc := C.mtl_devbuf_adjusted_topk(b.handle, C.int(row), C.int(n), C.int(k), (*C.int)(unsafe.Pointer(&counts[0])),
+		(*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(biasIDs))), (*C.float)(unsafe.Pointer(unsafe.SliceData(bias))), C.int(len(bias)),
+		C.double(repetition), C.double(frequency), C.double(presence), (*C.int)(unsafe.Pointer(&indices[0])), (*C.double)(unsafe.Pointer(&values[0])))
 	runtime.KeepAlive(b)
 	if rc < 0 {
 		return false, fmt.Errorf("metal: resident adjusted top-k failed (code %d)", rc)
@@ -108,7 +118,7 @@ func (b *DeviceBuffer) TopPInto(n int, temperature, topP float64, indices []int3
 
 	// A broader nucleus may fit even when the logit floor admitted too many
 	// tokens. Select a bounded prefix and reject ties that could cross it.
-	rc := C.mtl_devbuf_topk(b.handle, C.int(n), C.int(len(indices)), (*C.int)(unsafe.Pointer(&indices[0])), (*C.float)(unsafe.Pointer(&values[0])))
+	rc := C.mtl_devbuf_topk_rows(b.handle, C.int(n), 1, C.int(len(indices)), nil, (*C.int)(unsafe.Pointer(&indices[0])), (*C.float)(unsafe.Pointer(&values[0])))
 	if rc != 0 {
 		return 0, 0, 0, fmt.Errorf("metal: resident top-p selection failed (code %d)", rc)
 	}

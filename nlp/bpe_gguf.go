@@ -57,22 +57,15 @@ var bpeByteRunes, bpeRuneBytes = func() ([256]rune, []int16) {
 // the list) is merged, until none remains. Because all 256 byte code points are base
 // tokens, decode∘encode is byte-exact for any input (§V15).
 type BPETokenizer struct {
-	byteToken [256]int          // id + 1 for a one-byte piece; zero when absent
-	vocab     map[string]int    // byte-mapped symbol → id
-	decoder   []string          // id → byte-mapped symbol
-	mergeRank map[[2]string]int // {left, right} → merge priority (list index). A struct key, not
-	//                            "left right", so the O(L²) merge scan looks up a pair with ZERO
-	//                            string allocation (no per-pair concat, no string() — T625 class).
-	unkID        int
-	hasUnk       bool
-	specials     specialSet // markers parsed only by EncodeSpecial (§B60)
-	lfm2         bool       // Liquid uses the Llama 3 split and whole-piece lookup
-	qwen2        bool       // GGUF Qwen2/Qwen3 pre-tokenization
-	qwen4        bool       // GGUF Qwen4 pre-tokenization and whole-piece vocabulary lookup
-	qwen35       bool       // GGUF Qwen3.5 pre-tokenization: the Qwen4 split with ordinary merges
-	inkling2     bool       // GPT-4o pre-tokenization and whole-piece vocabulary lookup
-	hunyuanDense bool       // Hunyuan Dense pre-tokenization
-	gemma4       bool       // raw UTF-8 with metaspace and explicit byte fallback
+	byteToken [256]int       // id + 1 for a one-byte piece; zero when absent
+	vocab     map[string]int // byte-mapped symbol → id
+	decoder   []string       // id → byte-mapped symbol
+	merges    mergeRanks
+	unkID     int
+	hasUnk    bool
+	specials  specialSet
+	pre       *bpePreset
+	gemma4    bool // raw UTF-8 with metaspace and explicit byte fallback
 }
 
 // NewBPE builds a byte-level BPE tokenizer from a vocabulary (byte-mapped token strings
@@ -87,7 +80,7 @@ func newBPE(vocab []string, mergeCount int, mergeAt func(int) string, opts ...BP
 	if len(vocab) == 0 {
 		return nil, fmt.Errorf("nlp: BPE needs a non-empty vocabulary")
 	}
-	t := &BPETokenizer{decoder: vocab}
+	t := &BPETokenizer{decoder: vocab, pre: &bpeGPT2}
 	buildVocab := func() {
 		t.vocab = make(map[string]int, len(vocab))
 		for id, tok := range vocab {
@@ -100,14 +93,7 @@ func newBPE(vocab []string, mergeCount int, mergeAt func(int) string, opts ...BP
 		}
 	}
 	buildRanks := func() {
-		t.mergeRank = make(map[[2]string]int, mergeCount)
-		// Insert earlier rules last so they win when a pair appears twice.
-		for i := mergeCount - 1; i >= 0; i-- {
-			l, r, ok := strings.Cut(mergeAt(i), " ")
-			if ok {
-				t.mergeRank[[2]string{l, r}] = i
-			}
-		}
+		t.merges = newMergeRanks(mergeCount, mergeAt)
 	}
 	// The two indexes are independent. Build large tables concurrently.
 	if len(vocab) >= 1<<15 && mergeCount >= 1<<15 {
@@ -143,63 +129,49 @@ func WithBPEUnkID(id int) BPEOption {
 // byte offset into the immutable mapped string. A part k spans mapped[parts[k].start :
 // parts[k+1].start], and rank caches the merge rank of the pair (part k, part k+1) so
 // each merge recomputes only the two neighbours it touches (mirrors Tokenizer.bpePart).
-// Unlike bpePart it carries no id: GGUF keeps mergeRank and vocab as SEPARATE maps
+// Unlike bpePart it carries no id: GGUF keeps merge ranks separate from token IDs
 // (a merge rank is a list index, NOT a token id), so the final id is resolved by a
 // vocab lookup at emit, not tracked through the merge.
 type ggufPart struct{ start, rank int }
 
-// pairRankAt returns the merge rank of the adjacent pair (part k, part k+1), or
-// math.MaxInt when part k has no right neighbour or the pair is not in mergeRank. The
-// two operands are SUBSTRINGS of mapped, so building the [2]string map key allocates
-// nothing (the Go map lookup hashes the substrings in place) — the whole merge does
-// ZERO string allocations (T625/§T938 class).
+// pairRankAt looks up adjacent symbols in the original mapped string.
 func (t *BPETokenizer) pairRankAt(mapped string, parts []ggufPart, k int) int {
 	if k+2 >= len(parts) {
 		return math.MaxInt
 	}
-	//perfscan:ignore PS3004 zero-alloc substring map lookup, small piece
-	if rk, ok := t.mergeRank[[2]string{
-		mapped[parts[k].start:parts[k+1].start],
-		mapped[parts[k+1].start:parts[k+2].start],
-	}]; ok {
-		return rk
-	}
-	return math.MaxInt
+	start := parts[k].start
+	return t.merges.rank(mapped[start:parts[k+2].start], parts[k+1].start-start)
 }
 
-// bpeInto merges one pre-token's byte-mapped string into symbols by rank, APPENDING the
-// piece's token ids to out and returning the grown out plus the parts scratch for reuse on
-// the next piece (caller-owned scratch, mirrors Tokenizer.bpeMergeInto, §T939). Encode
-// threads one out (the whole result) and one parts scratch across every piece, so a text of
-// N pieces does O(1) heap allocations for the merge instead of O(N) — the per-piece parts
-// slice + the returned ids slice were the residual ~68k allocs/op after T938's byte-offset
-// merge. Numerically identical to the old bpe — same merge order, same boundaries.
-//
-// Byte-OFFSET merge (§T938): parts are boundary offsets into the immutable mapped string,
-// never per-rune substrings, and a merge DROPS a boundary rather than concatenating two
-// strings. Every pair rank comes from substrings of mapped (pairRankAt), so the merge does
-// ZERO string allocations. Merge order — repeatedly the LEFTMOST lowest-rank adjacent pair —
-// and the final token boundaries are bit-identical to the old scan (§V15/§V16), so token ids
-// are unchanged for every input. mapped is NOT retained: only map-key lookups on mapped[a:b]
-// substrings, which never retain the key — so the caller may safely reuse its mapped builder.
-func (t *BPETokenizer) bpeInto(mapped string, out []int, parts []ggufPart) ([]int, []ggufPart) {
-	// parts[k].start = byte offset of part k; the trailing sentinel {len(mapped)}
-	// makes part k span mapped[parts[k].start : parts[k+1].start]. Initial parts are
-	// per-RUNE — range mapped yields each rune's leading byte offset. parts[:0] reuses the
-	// caller's backing array (grows only when a piece is longer than any previously seen).
-	parts = parts[:0]
+// Each encode call owns its scratch. The buffers contain only indices
+// and ranks, so they cannot retain the mapped input.
+type ggufMergeScratch struct {
+	parts []ggufPart
+	long  bpeHeapScratch
+}
+
+// bpeInto appends one pre-token's IDs. Boundary offsets into mapped
+// let both merge paths join adjacent symbols without copying strings.
+func (t *BPETokenizer) bpeInto(mapped string, out []int, scratch *ggufMergeScratch) []int {
+	parts := scratch.parts[:0]
+	// Size the boundary table once for a long piece. Short pieces avoid
+	// the extra pass, and subsequent pieces reuse the existing capacity.
+	if len(mapped) > bpeHeapThreshold && cap(parts) <= len(mapped) {
+		parts = slices.Grow(parts, utf8.RuneCountInString(mapped)+1)
+	}
 	for i := range mapped {
 		parts = append(parts, ggufPart{start: i, rank: math.MaxInt})
 	}
 	parts = append(parts, ggufPart{start: len(mapped), rank: math.MaxInt})
+	scratch.parts = parts
 
 	// Long pieces (unbounded digit/symbol/whitespace runs from the pre-tokenizer) make the O(n²)
 	// rescan+shift below quadratic; dispatch to the O(n log n) heap merge above the threshold (short
 	// pieces keep the low-overhead quadratic path). Mirrors Tokenizer.bpeMergeInto (bpe.go).
 	if len(parts)-1 > bpeHeapThreshold {
-		return t.bpeIntoHeap(mapped, out, parts), parts
+		return t.bpeIntoHeap(mapped, out, scratch)
 	}
-	return t.bpeIntoQuad(mapped, out, parts), parts
+	return t.bpeIntoQuad(mapped, out, parts)
 }
 
 // bpeIntoQuad is the O(n²) rescan+shift merge for short pieces; parts must already be seeded with the
@@ -239,93 +211,16 @@ func (t *BPETokenizer) bpeIntoQuad(mapped string, out []int, parts []ggufPart) [
 	return out
 }
 
-// bpeIntoHeap is the O(n log n) merge for long pieces (mirrors Tokenizer.bpeMergeHeapInto): a min-heap
-// of pair ranks over a doubly-linked list of rune-tokens, each merge O(log n). parts holds the immutable
-// per-rune byte offsets (+ sentinel), so a merge is just splicing a node out of next[] — the surviving
-// node's span [parts[i].start, parts[next[i]].start) automatically covers the absorbed tokens, and the
-// id is resolved by the vocab lookup at emit. Same leftmost-lowest-rank selection ⇒ identical token ids
-// (TestBPEGGUFHeapMatchesQuad). Wins on the long digit/symbol/whitespace pieces the pre-tokenizer emits.
-func (t *BPETokenizer) bpeIntoHeap(mapped string, out []int, parts []ggufPart) []int {
-	m := len(parts) - 1 // rune-token count; parts[m] is the {len(mapped)} sentinel
-	prev := make([]int, m+1)
-	next := make([]int, m+1)
-	ver := make([]int, m)
-	for i := 0; i <= m; i++ {
-		prev[i], next[i] = i-1, i+1
-	}
-	pairRank := func(i int) int {
-		j := next[i]
-		if j >= m {
-			return math.MaxInt
-		}
-		k := next[j] // k may be m (sentinel) → parts[k].start = len(mapped)
-		if rk, ok := t.mergeRank[[2]string{mapped[parts[i].start:parts[j].start], mapped[parts[j].start:parts[k].start]}]; ok {
-			return rk
-		}
-		return math.MaxInt
-	}
-	h := make([]bpeHeapItem, 0, m)
-	push := func(it bpeHeapItem) {
-		h = append(h, it)
-		for c := len(h) - 1; c > 0; {
-			p := (c - 1) / 2
-			if h[p].rank < h[c].rank || (h[p].rank == h[c].rank && h[p].pos <= h[c].pos) {
-				break
-			}
-			h[p], h[c] = h[c], h[p]
-			c = p
-		}
-	}
-	pop := func() bpeHeapItem {
-		top := h[0]
-		h[0] = h[len(h)-1]
-		h = h[:len(h)-1]
-		for c := 0; ; {
-			l, r, sm := 2*c+1, 2*c+2, c
-			if l < len(h) && (h[l].rank < h[sm].rank || (h[l].rank == h[sm].rank && h[l].pos < h[sm].pos)) {
-				sm = l
-			}
-			if r < len(h) && (h[r].rank < h[sm].rank || (h[r].rank == h[sm].rank && h[r].pos < h[sm].pos)) {
-				sm = r
-			}
-			if sm == c {
-				break
-			}
-			h[c], h[sm] = h[sm], h[c]
-			c = sm
-		}
-		return top
-	}
-	for i := 0; i < m-1; i++ {
-		if r := pairRank(i); r != math.MaxInt {
-			push(bpeHeapItem{r, i, 0})
-		}
-	}
-	for len(h) > 0 {
-		p := pop()
-		if ver[p.pos] != p.ver {
-			continue
-		}
-		i, j := p.pos, next[p.pos]
-		if j >= m {
-			continue
-		}
-		nj := next[j]
-		next[i], prev[nj] = nj, i
-		ver[i]++
-		ver[j] = -1
-		if pi := prev[i]; pi >= 0 {
-			ver[pi]++
-			if r := pairRank(pi); r != math.MaxInt {
-				push(bpeHeapItem{r, pi, ver[pi]})
-			}
-		}
-		if r := pairRank(i); r != math.MaxInt {
-			push(bpeHeapItem{r, i, ver[i]})
-		}
-	}
-	for i := 0; i != m; i = next[i] {
-		out = t.appendPiece(out, mapped[parts[i].start:parts[next[i]].start])
+// bpeIntoHeap translates the shared heap’s rune indices to byte offsets.
+func (t *BPETokenizer) bpeIntoHeap(mapped string, out []int, scratch *ggufMergeScratch) []int {
+	parts := scratch.parts
+	m := len(parts) - 1
+	links := scratch.long.merge(m, func(i, j, k int) int {
+		start := parts[i].start
+		return t.merges.rank(mapped[start:parts[k].start], parts[j].start-start)
+	})
+	for i := 0; i != m; i = links[i].next {
+		out = t.appendPiece(out, mapped[parts[i].start:parts[links[i].next].start])
 	}
 	return out
 }
@@ -347,12 +242,16 @@ func (t *BPETokenizer) appendPiece(out []int, piece string) []int {
 // rules, byte vocabulary and merge ranks. It reuses merge and mapping scratch
 // across pieces. EncodeSpecial also recognizes registered marker text.
 func (t *BPETokenizer) Encode(text string) []int {
+	return t.specials.encodeWith(text, t.specials.whitespace, t.encodeText)
+}
+
+func (t *BPETokenizer) encodeText(text string) []int {
 	if t.gemma4 {
 		return t.encodeGemma4(text)
 	}
 	var ids []int
-	var parts []ggufPart // merge scratch, reused across pieces
-	var mapped []byte    // byte→Unicode buffer, reused (truncated) across pieces
+	var scratch ggufMergeScratch
+	var mapped []byte // byte→Unicode buffer, reused (truncated) across pieces
 	emit := func(piece string) bool {
 		// A single input byte maps to one symbol and has no merge partner.
 		if len(piece) == 1 {
@@ -381,7 +280,7 @@ func (t *BPETokenizer) Encode(text string) []int {
 			// The merge and vocabulary lookups consume this buffer within the iteration.
 			word = unsafe.String(unsafe.SliceData(mapped), len(mapped))
 		}
-		if t.lfm2 || t.qwen4 || t.inkling2 {
+		if t.pre.wholePiece {
 			if id, ok := t.vocab[word]; ok {
 				if _, special := t.specials.byID[id]; !special {
 					ids = append(ids, id)
@@ -389,20 +288,10 @@ func (t *BPETokenizer) Encode(text string) []int {
 				}
 			}
 		}
-		ids, parts = t.bpeInto(word, ids, parts)
+		ids = t.bpeInto(word, ids, &scratch)
 		return true
 	}
-	if t.inkling2 {
-		inkling2SplitSeq(text)(emit)
-	} else if t.hunyuanDense {
-		hunyuanDenseSplitSeq(text)(emit)
-	} else if t.lfm2 {
-		splitBPEWords(text, false, 3)(emit)
-	} else if t.qwen2 || t.qwen4 || t.qwen35 {
-		splitBPEWords(text, !t.qwen2, 1)(emit)
-	} else {
-		gpt2SplitSeq(text)(emit)
-	}
+	t.pre.mode.emitPieces(text, emit)
 	return ids
 }
 
@@ -468,7 +357,8 @@ func writeBPEBytes(out *strings.Builder, symbol string) string {
 // tokenizer.ggml.tokens (the vocabulary) and tokenizer.ggml.merges (the
 // ordered "left right" merge rules). This wires a real .gguf model's embedded BPE
 // tokenizer — the Llama-3 / Qwen / Mistral family — to NewBPE, so weights and tokenizer
-// load from one file. SentencePiece/Unigram models ("t5"/"llama") use UnigramFromGGUF.
+// load from one file. An unrecognized tokenizer.ggml.pre value returns an
+// error. SentencePiece/Unigram models ("t5"/"llama") use UnigramFromGGUF.
 func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	model, _ := meta[ggufTokModel].(string)
 	switch model {
@@ -477,6 +367,14 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 		return nil, fmt.Errorf("nlp: GGUF tokenizer.ggml.model=%q is SentencePiece/Unigram, use UnigramFromGGUF", model)
 	default:
 		return nil, fmt.Errorf("nlp: GGUF tokenizer.ggml.model=%q is not a BPE tokenizer", model)
+	}
+	name, ok := meta["tokenizer.ggml.pre"].(string)
+	if value := meta["tokenizer.ggml.pre"]; value != nil && !ok {
+		return nil, fmt.Errorf("nlp: GGUF tokenizer.ggml.pre has type %T, want string", value)
+	}
+	preset, ok := ggufBPEPresets[name]
+	if !ok {
+		return nil, fmt.Errorf("nlp: unsupported GGUF tokenizer.ggml.pre=%q", name)
 	}
 	toks, ok := meta[ggufTokTokens].([]any)
 	if !ok || len(toks) == 0 {
@@ -506,14 +404,22 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 		return nil, err
 	}
 	// Control / user-defined / unknown tokens become the EncodeSpecial marker set (§B60).
-	// Plain Encode is unaffected: it still treats every marker as literal text.
-	t.lfm2 = meta["tokenizer.ggml.pre"] == "lfm2"
-	t.qwen2 = meta["tokenizer.ggml.pre"] == "qwen2"
-	t.qwen4 = meta["tokenizer.ggml.pre"] == "qwen4"
-	t.qwen35 = meta["tokenizer.ggml.pre"] == "qwen35"
-	t.inkling2 = meta["tokenizer.ggml.pre"] == "inkling2"
-	t.hunyuanDense = meta["tokenizer.ggml.pre"] == "hunyuan-dense"
+	// Plain Encode recognizes raw whitespace-only USER_DEFINED pieces before the pre-tokenizer.
+	t.pre = preset
 	t.gemma4 = model == "gemma4"
-	t.AddSpecialTokens(ggufSpecials(meta, vocab))
+	t.addSpecialTokens(ggufSpecials(meta, vocab))
+	if !t.gemma4 {
+		// Literal spaces and newlines in added pieces are raw bytes, while
+		// the ordinary decoder table uses the reversible GPT-2 byte alphabet.
+		for _, bucket := range t.specials.whitespace {
+			for _, piece := range bucket {
+				var mapped strings.Builder
+				for i := 0; i < len(piece); i++ {
+					mapped.WriteRune(bpeByteRunes[piece[i]])
+				}
+				t.decoder[t.specials.byText[piece]] = mapped.String()
+			}
+		}
+	}
 	return t, nil
 }

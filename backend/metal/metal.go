@@ -83,15 +83,21 @@ func DeviceName() string {
 // optional; Metal can be available on devices that do not expose this counter-sampling mode.
 func RecorderProfilingAvailable() bool { return C.mtl_recorder_profile_support() == 0 }
 
+// MemoryBudget reports the active device's recommended working-set size, current
+// allocation in bytes, and registry identifier. The boolean reports whether the
+// device provides a working-set limit.
+func MemoryBudget() (limit, allocated int64, registryID uint64, ok bool) {
+	var maxBytes, current, registry C.uint64_t
+	ok = C.mtl_memory_budget(&maxBytes, &current, &registry) != 0
+	return int64(min(uint64(maxBytes), math.MaxInt64)), int64(min(uint64(current), math.MaxInt64)),
+		uint64(registry), ok
+}
+
 // AvailableMemory implements backend.MemoryProber using Metal's remaining
 // recommended working-set budget, which is safer for placement than total UMA.
 func (Backend) AvailableMemory() (bytes int64, ok bool) {
-	var free C.ulonglong
-	if C.mtl_available_memory(&free) == 0 {
-		return 0, false
-	}
-	const maxInt64Bytes = uint64(1<<63 - 1)
-	return int64(min(uint64(free), maxInt64Bytes)), true
+	limit, allocated, _, ok := MemoryBudget()
+	return max(0, limit-allocated), ok
 }
 
 // ggml quant type codes accelerated by the in-kernel quantized matmuls (§R94/§R100/§R99).
@@ -754,34 +760,70 @@ const (
 	qGroupShortPrefill
 )
 
+type quantProjectionStorage struct {
+	handle unsafe.Pointer
+	offset C.size_t
+	k, n   int
+	qt     uint32
+}
+
+// projectionStorage borrows the encoded buffer without changing its lifetime.
+func projectionStorage(weight gpudecode.Weight) (quantProjectionStorage, bool) {
+	switch w := weight.(type) {
+	case *ResidentQWeight:
+		if w != nil {
+			return quantProjectionStorage{w.handle, w.offset, w.k, w.n, w.qt}, true
+		}
+	case *mappedDecodeWeight:
+		if w != nil {
+			return quantProjectionStorage{w.handle, w.offset, w.k, w.n, w.qt}, true
+		}
+	default:
+		if weight != nil {
+			return quantProjectionStorage{}, false
+		}
+	}
+	return quantProjectionStorage{}, true
+}
+
 type pendingQGroup struct {
 	group *ResidentQGroup
 	flags uint32
 }
 
 // ResidentQGroup is a Metal-only heterogeneous projection group. It reuses three ordinary
-// resident quantized weights for the established decode path and owns one budgeted f16 expansion
+// uploaded or mapped weights for the established decode path and owns one budgeted f16 expansion
 // whose columns preserve the segment order. The current user is mixed Q4_K/Q6_K QKV prefill.
 type ResidentQGroup struct {
-	segments     [3]*ResidentQWeight
+	segments     [3]gpudecode.Weight
 	handle       unsafe.Pointer // retained combined f16 MTLBuffer (nil after Close)
 	n, k         int
 	ready        atomic.Uint32
 	cleanup      runtime.Cleanup
 	shortPrefill bool
 	singleToken  bool
+	directOnly   bool
+	closed       bool
 }
 
-// NewResidentQGroup reserves one combined f16 expansion for three Q4_K/Q6_K weights with a common
-// K. It returns backend.ErrQuantUnsupported when the configured expanded-weight cache budget cannot
-// admit the group, allowing the decoder to retain its established separate-projection fallback.
-func NewResidentQGroup(weights ...*ResidentQWeight) (*ResidentQGroup, error) {
+// NewResidentQGroup groups three Q4_K/Q6_K weights with a common K.
+// Groups using mapped weights read them directly on small batches. Uploaded
+// groups reserve a combined f16 expansion for larger batches. Unsupported
+// shapes or insufficient expansion budget return backend.ErrQuantUnsupported.
+func NewResidentQGroup(weights ...gpudecode.Weight) (*ResidentQGroup, error) {
 	if len(weights) != 3 {
 		return nil, fmt.Errorf("metal: resident quant group needs exactly 3 weights, got %d", len(weights))
 	}
 	k, n := 0, 0
-	for i, w := range weights {
-		if w == nil || w.handle == nil {
+	shortAligned, hasMappedWeight := true, false
+	for i, weight := range weights {
+		_, mapped := weight.(*mappedDecodeWeight)
+		hasMappedWeight = hasMappedWeight || mapped
+		w, ok := projectionStorage(weight)
+		if !ok {
+			return nil, backend.ErrQuantUnsupported
+		}
+		if w.handle == nil {
 			return nil, fmt.Errorf("metal: resident quant group weight %d is nil/closed", i)
 		}
 		if w.qt != qtQ4_K && w.qt != qtQ6_K {
@@ -796,19 +838,26 @@ func NewResidentQGroup(weights ...*ResidentQWeight) (*ResidentQGroup, error) {
 			return nil, fmt.Errorf("metal: resident quant group invalid output width at weight %d", i)
 		}
 		n += w.n
+		shortAligned = shortAligned && w.n%8 == 0
 	}
 	const maxCInt = int(^uint32(0) >> 1)
 	if k <= 0 || n <= 0 || k > maxCInt/n/2 {
 		return nil, fmt.Errorf("metal: resident quant group expansion %dx%d exceeds bridge limit", k, n)
 	}
+	g := &ResidentQGroup{n: n, k: k, directOnly: hasMappedWeight}
+	copy(g.segments[:], weights)
+	g.shortPrefill = n >= 512 && shortAligned && C.mtl_prepare_short_mixed_qkv() != 0
+	if g.directOnly {
+		if !g.shortPrefill {
+			return nil, backend.ErrQuantUnsupported
+		}
+		return g, nil
+	}
 	h := C.mtl_qgroup_alloc(C.int(k * n * 2))
 	if h == nil {
 		return nil, backend.ErrQuantUnsupported
 	}
-	g := &ResidentQGroup{handle: h, n: n, k: k}
-	copy(g.segments[:], weights)
-	g.shortPrefill = n >= 512 && weights[0].n%8 == 0 && weights[1].n%8 == 0 && weights[2].n%8 == 0 &&
-		C.mtl_prepare_short_mixed_qkv() != 0
+	g.handle = h
 	g.singleToken = g.shortPrefill && C.mtl_prepare_mixed_qkv_decode() != 0
 	g.cleanup = runtime.AddCleanup(g, func(p unsafe.Pointer) { C.mtl_qgroup_free(p) }, h)
 	return g, nil
@@ -817,6 +866,7 @@ func NewResidentQGroup(weights ...*ResidentQWeight) (*ResidentQGroup, error) {
 // Close releases the combined f16 expansion. The ordinary segment weights keep their independent
 // lifetime and are closed by their owner. Safe to call more than once.
 func (g *ResidentQGroup) Close() error {
+	g.closed = true
 	if g.handle != nil {
 		g.cleanup.Stop()
 		C.mtl_qgroup_free(g.handle)
@@ -932,7 +982,7 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 // keeps the file mapping open through the last use and release of the weight.
 func (Backend) MapQuant(pages []byte, offset int, qt uint32, n, k int) (backend.ResidentWeight, error) {
 	switch qt {
-	case qtQ4_0, qtQ5_0, qtQ5_1, qtQ8_0, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K, qtNVFP4:
+	case qtF16, qtQ4_0, qtQ5_0, qtQ5_1, qtQ8_0, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K, qtNVFP4, qtBF16:
 	default:
 		return nil, backend.ErrQuantUnsupported
 	}
@@ -1083,6 +1133,10 @@ func (r *ResidentQWeight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		return nil, fmt.Errorf("metal: resident QMatMul is f32-only, got %v", x.Dtype())
 	}
 	m := x.Shape()[0]
+	// Reject decode and small batches before allocating a discarded result.
+	if r.qt == qtF16 && m > 0 && (m < 32 || r.n < 128) {
+		return nil, backend.ErrQuantUnsupported
+	}
 	out := tensor.New(tensor.F32, tensor.Shape{m, r.n})
 	if m == 0 || r.n == 0 {
 		return out, nil
@@ -1095,6 +1149,9 @@ func (r *ResidentQWeight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		C.int(m), C.int(r.k), C.int(r.n), C.int(r.qt), boolToCInt(r.mapped),
 	)
 	runtime.KeepAlive(r)
+	if rc == 1 {
+		return nil, backend.ErrQuantUnsupported
+	}
 	if rc != 0 {
 		return nil, fmt.Errorf("metal: resident QMatMul failed (code %d)", int(rc))
 	}
@@ -1116,7 +1173,7 @@ func (r *ResidentQWeight) Close() error {
 // CanReducePrefillRows reports whether this projection can compute a trailing
 // tile in the same precision as the full batch on the current Metal device.
 func (r *ResidentQWeight) CanReducePrefillRows(rows, tile int) bool {
-	return r != nil && r.handle != nil && rows <= math.MaxInt32 && rows > tile && (tile == 8 || tile == 128) &&
+	return r != nil && r.handle != nil && rows <= math.MaxInt32 && rows > tile && tile > 0 &&
 		C.mtl_can_reduce_prefill_rows(C.int(rows), C.int(tile), C.int(r.k), C.int(r.n), C.int(r.qt)) != 0
 }
 
@@ -1323,6 +1380,20 @@ func (Backend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool) 
 			return mhaBackwardF32, true
 		case backend.OpConv2D:
 			return conv2dF32, true
+		case backend.OpGridSample:
+			return gridSampleF32, true
+		case backend.OpReflectPad2D:
+			return reflectPad2dF32, true
+		case backend.OpUpsample2D:
+			return resize2dF32, true
+		case backend.OpMaxPool2D:
+			return maxPool2dF32, true
+		case backend.OpRFFT2:
+			return realFFTKernel(false), true
+		case backend.OpIRFFT2:
+			return realFFTKernel(true), true
+		case backend.OpConvTranspose2D:
+			return convTranspose2dKernel, true
 		case backend.OpConv2DBackward:
 			return conv2dBackwardF32, true
 		case backend.OpRMSNorm:
@@ -4400,31 +4471,27 @@ func (b *DeviceBuffer) TopKN(n, k int) ([]int32, []float32, error) {
 // TopKNInto is TopKN with caller-owned result storage. The equal-length index and value slices set
 // k and may be reused across calls, avoiding two per-token allocations at a resident sampling boundary.
 func (b *DeviceBuffer) TopKNInto(n int, indices []int32, values []float32) error {
-	if b.handle == nil {
-		return fmt.Errorf("metal: TopKNInto on released buffer")
+	return b.TopKRowsInto(n, len(indices), nil, indices, values)
+}
+
+// TopKRowsInto selects the highest k scores in each of len(indices)/k
+// consecutive rows of width elements. Indices are local to each row.
+// Both output slices must have the same size. Wait for writes to finish first.
+// If greedy is non-nil, it must have one flag per row. A nonzero flag
+// writes only the argmax and its score to the first slot of that row.
+func (b *DeviceBuffer) TopKRowsInto(width, k int, greedy, indices []int32, values []float32) error {
+	if b.handle == nil || b.bytes != 4 || width < 1 || k < 1 || k > 256 || k > width ||
+		len(indices) == 0 || len(indices) != len(values) || len(indices)%k != 0 {
+		return fmt.Errorf("metal: invalid top-k buffers for width %d and k=%d", width, k)
 	}
-	if b.bytes != 4 {
-		return fmt.Errorf("metal: TopKNInto requires f32 storage, got %d-byte elements", b.bytes)
+	rows := len(indices) / k
+	if rows > b.n/width || rows > math.MaxInt32/width || (greedy != nil && len(greedy) != rows) {
+		return fmt.Errorf("metal: invalid top-k shape %d×%d", rows, width)
 	}
-	if n < 1 || n > b.n {
-		return fmt.Errorf("metal: TopKNInto n=%d out of range (1..%d)", n, b.n)
-	}
-	k := len(indices)
-	if len(values) != k {
-		return fmt.Errorf("metal: TopKNInto index/value lengths differ: %d != %d", k, len(values))
-	}
-	if k < 1 || k > 256 || k > n {
-		return fmt.Errorf("metal: TopKNInto k=%d out of range for n=%d (1..min(256,n))", k, n)
-	}
-	rc := C.mtl_devbuf_topk(
-		b.handle,
-		C.int(n),
-		C.int(k),
-		(*C.int)(unsafe.Pointer(&indices[0])),
-		(*C.float)(unsafe.Pointer(&values[0])),
-	)
+	rc := C.mtl_devbuf_topk_rows(b.handle, C.int(width), C.int(rows), C.int(k), (*C.int)(unsafe.Pointer(unsafe.SliceData(greedy))), (*C.int)(unsafe.Pointer(&indices[0])), (*C.float)(unsafe.Pointer(&values[0])))
+	runtime.KeepAlive(b)
 	if rc != 0 {
-		return fmt.Errorf("metal: TopKNInto failed (code %d)", int(rc))
+		return fmt.Errorf("metal: top-k selection failed (code %d)", int(rc))
 	}
 	return nil
 }
@@ -4557,12 +4624,17 @@ func flashAttnHost(q, k, v []float32, seq, dm, heads, dk, causal, kvHeads int, s
 // so intermediates stay device-resident across a whole decode step (§T370, ADR-0019 Phase 2 — the
 // batched-decode engine that is ~3× faster than per-op dispatch at realistic decode sizes, §T379).
 type Recorder struct {
-	handle           unsafe.Pointer
-	concurrent       bool
-	pendingBarrier   bool
-	noWeightCache    bool
-	batchWeightCache bool
-	pendingGroups    []pendingQGroup
+	handle             unsafe.Pointer
+	concurrent         bool
+	pendingBarrier     bool
+	noWeightCache      bool
+	batchWeightCache   bool
+	rowWeightCache     bool
+	fullPrecisionShort bool
+	pendingGroups      []pendingQGroup
+	slabHandles        []C.uintptr_t // reused only while encoding paged KV commands
+
+	groupedExpertPrefill bool
 }
 
 const recorderProfileInlineLabels = 16
@@ -4579,51 +4651,6 @@ type recorderProfileLabels struct {
 	byText map[string]string
 }
 
-func (labels *recorderProfileLabels) own(token uintptr, native *C.char) string {
-	for i := range labels.count {
-		if token == labels.inline[i].token {
-			return labels.inline[i].owned
-		}
-	}
-	if owned, ok := labels.rest[token]; ok {
-		return owned
-	}
-	bytes := unsafe.Slice((*byte)(unsafe.Pointer(native)), int(C.MTL_RECORDER_PROFILE_LABEL_CAPACITY))
-	n := 0
-	for n < len(bytes) && bytes[n] != 0 {
-		n++
-	}
-	view := unsafe.String(unsafe.SliceData(bytes), n)
-	for i := range labels.count {
-		if view == labels.inline[i].owned {
-			if labels.count < len(labels.inline) {
-				labels.inline[labels.count] = recorderProfileLabelEntry{token: token, owned: labels.inline[i].owned}
-				labels.count++
-			}
-			return labels.inline[i].owned
-		}
-	}
-	if owned, ok := labels.byText[view]; ok {
-		labels.rest[token] = owned
-		return owned
-	}
-	owned := strings.Clone(view)
-	if labels.count < len(labels.inline) {
-		labels.inline[labels.count] = recorderProfileLabelEntry{token: token, owned: owned}
-		labels.count++
-		return owned
-	}
-	if labels.rest == nil {
-		labels.rest = make(map[uintptr]string)
-		labels.byText = make(map[string]string)
-	}
-	labels.rest[token] = owned
-	labels.byText[owned] = owned
-	return owned
-}
-
-type recorderProfileIntoLabels recorderProfileLabels
-
 func recorderProfileLabelView(native *C.char) string {
 	bytes := unsafe.Slice((*byte)(unsafe.Pointer(native)), int(C.MTL_RECORDER_PROFILE_LABEL_CAPACITY))
 	n := 0
@@ -4633,7 +4660,7 @@ func recorderProfileLabelView(native *C.char) string {
 	return unsafe.String(unsafe.SliceData(bytes), n)
 }
 
-func (labels *recorderProfileIntoLabels) remember(token uintptr, owned string) {
+func (labels *recorderProfileLabels) remember(token uintptr, owned string) {
 	if labels.count < len(labels.inline) {
 		labels.inline[labels.count] = recorderProfileLabelEntry{token: token, owned: owned}
 		labels.count++
@@ -4647,7 +4674,7 @@ func (labels *recorderProfileIntoLabels) remember(token uintptr, owned string) {
 	labels.byText[owned] = owned
 }
 
-func (labels *recorderProfileIntoLabels) ownExisting(existing string, token uintptr, native *C.char) string {
+func (labels *recorderProfileLabels) ownExisting(existing string, token uintptr, native *C.char) string {
 	for i := range labels.count {
 		if token == labels.inline[i].token {
 			return labels.inline[i].owned
@@ -4680,23 +4707,6 @@ func (labels *recorderProfileIntoLabels) ownExisting(existing string, token uint
 
 func fillRecorderProfileEvents(p *backend.RecorderProfile, nativeEvents []C.mtl_recorder_profile_event_snapshot, tokens []C.uintptr_t) {
 	var labels recorderProfileLabels
-	for i := range p.Events {
-		event := &nativeEvents[i]
-		p.Events[i] = backend.RecorderProfileEvent{
-			Label:       labels.own(uintptr(tokens[i]), &event.label[0]),
-			StartOffset: time.Duration(uint64(event.startOffsetNS)),
-			Ticks:       uint64(event.ticks),
-			Duration:    time.Duration(uint64(event.durationNS)),
-		}
-		end := p.Events[i].StartOffset + p.Events[i].Duration
-		if end > p.EventSpan {
-			p.EventSpan = end
-		}
-	}
-}
-
-func fillRecorderProfileEventsInto(p *backend.RecorderProfile, nativeEvents []C.mtl_recorder_profile_event_snapshot, tokens []C.uintptr_t) {
-	var labels recorderProfileIntoLabels
 	for i := range p.Events {
 		event := &nativeEvents[i]
 		label := labels.ownExisting(p.Events[i].Label, uintptr(tokens[i]), &event.label[0])
@@ -4817,55 +4827,9 @@ func NewProfilingRecorder(maxEvents int) (*Recorder, error) {
 // by Wait, and before Free. Calling it on a default recorder or an incomplete command buffer is an
 // error; no partial timings are returned.
 func (r *Recorder) Profile() (backend.RecorderProfile, error) {
-	if r == nil || r.handle == nil {
-		return backend.RecorderProfile{}, fmt.Errorf("metal: Recorder profile after Free")
-	}
-	var events *C.mtl_recorder_profile_event_snapshot
-	var count, omittedMPS, omittedOverflow, omittedUnsupported C.int
-	var frequency, commandDurationNS C.ulonglong
-	rc := C.mtl_recorder_profile_snapshot(r.handle, &events, &count, &omittedMPS,
-		&omittedOverflow, &omittedUnsupported, &frequency, &commandDurationNS)
-	if rc != 0 {
-		return backend.RecorderProfile{}, fmt.Errorf("metal: Recorder profile unavailable (code %d)", int(rc))
-	}
-	if count < 0 || count > 0 && events == nil {
-		return backend.RecorderProfile{}, fmt.Errorf("metal: Recorder profile returned invalid event storage")
-	}
-	if count == 1 {
-		event := events
-		profileEvent := backend.RecorderProfileEvent{
-			Label:       C.GoString(&event.label[0]),
-			StartOffset: time.Duration(uint64(event.startOffsetNS)),
-			Ticks:       uint64(event.ticks),
-			Duration:    time.Duration(uint64(event.durationNS)),
-		}
-		return backend.RecorderProfile{
-			Events:             []backend.RecorderProfileEvent{profileEvent},
-			OmittedMPS:         int(omittedMPS),
-			OmittedOverflow:    int(omittedOverflow),
-			OmittedUnsupported: int(omittedUnsupported),
-			TimestampFrequency: uint64(frequency),
-			CommandDuration:    time.Duration(uint64(commandDurationNS)),
-			EventSpan:          profileEvent.StartOffset + profileEvent.Duration,
-		}, nil
-	}
-	p := backend.RecorderProfile{
-		Events:             make([]backend.RecorderProfileEvent, int(count)),
-		OmittedMPS:         int(omittedMPS),
-		OmittedOverflow:    int(omittedOverflow),
-		OmittedUnsupported: int(omittedUnsupported),
-		TimestampFrequency: uint64(frequency),
-		CommandDuration:    time.Duration(uint64(commandDurationNS)),
-	}
-	nativeEvents := unsafe.Slice(events, int(count))
-	if len(p.Events) > 1 {
-		var tokenStorage *C.uintptr_t
-		if rc := C.mtl_recorder_profile_label_tokens(r.handle, &tokenStorage); rc != 0 || tokenStorage == nil {
-			return backend.RecorderProfile{}, fmt.Errorf("metal: Recorder profile labels unavailable (code %d)", int(rc))
-		}
-		fillRecorderProfileEvents(&p, nativeEvents, unsafe.Slice(tokenStorage, len(p.Events)))
-	}
-	return p, nil
+	var p backend.RecorderProfile
+	err := r.ProfileInto(&p)
+	return p, err
 }
 
 // ProfileInto resolves a completed profiling recorder into dst, reusing dst.Events capacity and
@@ -4899,7 +4863,13 @@ func (r *Recorder) ProfileInto(dst *backend.RecorderProfile) error {
 		OmittedOverflow:    int(view.omittedOverflow),
 		OmittedUnsupported: int(view.omittedUnsupported),
 		TimestampFrequency: uint64(view.timestampFrequency),
-		CommandDuration:    time.Duration(uint64(view.commandDurationNS)),
+		HostCommit:         time.Duration(view.hostCommit),
+		GPUStart:           time.Duration(view.gpuStart),
+		GPUEnd:             time.Duration(view.gpuEnd),
+		HostWaitEnd:        time.Duration(view.hostWaitEnd),
+	}
+	if p.GPUStart > 0 && p.GPUEnd >= p.GPUStart {
+		p.CommandDuration = p.GPUEnd - p.GPUStart
 	}
 	if count == 1 {
 		event := view.events
@@ -4917,7 +4887,7 @@ func (r *Recorder) ProfileInto(dst *backend.RecorderProfile) error {
 		}
 		p.EventSpan = p.Events[0].StartOffset + p.Events[0].Duration
 	} else if count > 1 {
-		fillRecorderProfileEventsInto(&p, unsafe.Slice(view.events, count), unsafe.Slice(view.labelTokens, count))
+		fillRecorderProfileEvents(&p, unsafe.Slice(view.events, count), unsafe.Slice(view.labelTokens, count))
 	}
 	*dst = p
 	return nil
@@ -4938,6 +4908,10 @@ func (r *Recorder) Unary(x, o *DeviceBuffer, op int) error {
 // BiasGELU records O[i,j] = GELU(X[i,j]+B[j]) over exactly rows*n active f32 elements.
 // X and O may alias; storage beyond the active prefix is left untouched.
 func (r *Recorder) BiasGELU(x, b, o *DeviceBuffer, rows, n int) error {
+	return r.biasGELU(x, b, o, rows, n, false)
+}
+
+func (r *Recorder) biasGELU(x, b, o *DeviceBuffer, rows, n int, approximate bool) error {
 	if x == nil || b == nil || o == nil {
 		return fmt.Errorf("metal: Recorder bias-gelu requires non-nil buffers")
 	}
@@ -4946,18 +4920,18 @@ func (r *Recorder) BiasGELU(x, b, o *DeviceBuffer, rows, n int) error {
 		return fmt.Errorf("metal: Recorder bias-gelu shape mismatch: x=%d o=%d b=%d rows=%d n=%d", x.n, o.n, b.n, rows, n)
 	}
 	rc := C.mtl_recorder_bias_gelu(r.handle, x.handle, b.handle, o.handle,
-		C.int(rows), C.int(n), r.takeBarrier())
+		C.int(rows), C.int(n), boolToCInt(approximate), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder bias-gelu failed (%d)", int(rc))
 	}
 	return nil
 }
 
-// Blit records a copy between buffers with matching f32 or f16 elements.
+// Blit records a copy between buffers with matching byte, f16 or f32 elements.
 // Source and destination offsets and the copy size must be four-byte aligned.
 func (r *Recorder) Blit(src *DeviceBuffer, srcOff int, dst *DeviceBuffer, dstOff, n int) error {
-	if src == nil || dst == nil || src.bytes != dst.bytes || (src.bytes != 4 && src.bytes != 2) {
-		return fmt.Errorf("metal: Recorder blit requires matching f32 or f16 buffers")
+	if src == nil || dst == nil || src.bytes != dst.bytes || (src.bytes != 4 && src.bytes != 2 && src.bytes != 1) {
+		return fmt.Errorf("metal: Recorder blit requires matching byte, f16 or f32 buffers")
 	}
 	if srcOff < 0 || dstOff < 0 || n <= 0 || srcOff > src.n || dstOff > dst.n || n > src.n-srcOff || n > dst.n-dstOff {
 		return fmt.Errorf("metal: Recorder blit out of range: source offset %d/%d, destination offset %d/%d, count %d", srcOff, src.n, dstOff, dst.n, n)
@@ -5158,35 +5132,62 @@ func (r *Recorder) Binary(a, b, o *DeviceBuffer, op int) error {
 // MatMul records C = A·B over device-resident float32 matrices.
 // C must be distinct from both inputs.
 func (r *Recorder) MatMul(a, b, c *DeviceBuffer, m, k, n int) error {
-	return r.matmulRec(a, b, c, m, k, n, 0)
+	return r.matmulRec(a, b, c, m, k, n, n, 0, 0)
 }
 
 // MatMulAcc records C += A·B — the residual-add epilogue (§T613): a projection
 // whose result feeds an elementwise add (the transformer residual stream) lands directly in
 // the running sum, saving the separate add dispatch. C must hold valid input values.
 func (r *Recorder) MatMulAcc(a, b, c *DeviceBuffer, m, k, n int) error {
-	return r.matmulRec(a, b, c, m, k, n, 1)
+	return r.matmulRec(a, b, c, m, k, n, n, 0, 1)
+}
+
+// maskedF32Projection applies a per-row scale to each projected output.
+func (r *Recorder) maskedF32Projection(x *DeviceBuffer, weight gpudecode.Weight, mask, out *DeviceBuffer, rows int) (bool, error) {
+	w, ok := projectionStorage(weight)
+	if !ok || w.handle == nil || w.qt != 0 || w.k <= 0 || w.n <= 0 {
+		return false, errors.New("metal: masked projection requires resident float32 weights")
+	}
+	if r == nil || r.handle == nil || rows < 1 || max(rows, w.k, w.n) > math.MaxInt32 {
+		return false, errors.New("metal: invalid masked projection recorder or shape")
+	}
+	for _, operand := range [...]struct {
+		b     *DeviceBuffer
+		width int
+	}{{x, w.k}, {mask, w.n}, {out, w.n}} {
+		b := operand.b
+		if b == nil || b.handle == nil || b.bytes != 4 || b.n/rows < operand.width {
+			return false, errors.New("metal: masked projection requires live float32 buffers matching its shape")
+		}
+	}
+	if out.handle == x.handle || out.handle == mask.handle || out.handle == w.handle {
+		return false, errors.New("metal: masked projection destination aliases an operand")
+	}
+	barrier := r.takeBarrier()
+	rc := C.mtl_recorder_masked_f32_projection(r.handle, x.handle, w.handle, w.offset, mask.handle, out.handle,
+		C.int(rows), C.int(w.k), C.int(w.n), barrier)
+	runtime.KeepAlive(weight)
+	if rc == 1 {
+		r.pendingBarrier = barrier != 0
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: masked projection failed (%d)", int(rc))
+	}
+	return true, nil
 }
 
 // MatMulStridedB records C = A·B where B is an N-column band beginning at bOffset
 // inside rows of bStride elements. The projection reads the original weights in place.
 func (r *Recorder) MatMulStridedB(a, b, c *DeviceBuffer, m, k, n, bStride, bOffset int) error {
-	if err := r.validateMatMul(a, b, c, m, k, n, bStride, bOffset); err != nil {
-		return err
-	}
-	rc := C.mtl_recorder_matmul_strided_b(r.handle, a.handle, b.handle, c.handle,
-		C.int(m), C.int(k), C.int(n), C.int(bStride), C.int(bOffset))
-	if rc != 0 {
-		return fmt.Errorf("metal: Recorder strided matmul failed (%d)", int(rc))
-	}
-	return nil
+	return r.matmulRec(a, b, c, m, k, n, bStride, bOffset, 0)
 }
 
-func (r *Recorder) matmulRec(a, b, c *DeviceBuffer, m, k, n, accumulate int) error {
-	if err := r.validateMatMul(a, b, c, m, k, n, n, 0); err != nil {
+func (r *Recorder) matmulRec(a, b, c *DeviceBuffer, m, k, n, stride, offset, accumulate int) error {
+	if err := r.validateMatMul(a, b, c, m, k, n, stride, offset); err != nil {
 		return err
 	}
-	rc := C.mtl_recorder_matmul(r.handle, a.handle, b.handle, c.handle, C.int(m), C.int(k), C.int(n), C.int(accumulate))
+	rc := C.mtl_recorder_matmul(r.handle, a.handle, b.handle, c.handle, C.int(m), C.int(k), C.int(n), C.int(stride), C.int(offset), C.int(accumulate))
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder matmul failed (%d)", int(rc))
 	}
@@ -5212,10 +5213,22 @@ func (r *Recorder) validateMatMul(a, b, c *DeviceBuffer, m, k, n, stride, offset
 // RMSNorm records O = rmsnorm(X)·gamma into the command buffer over device buffers.
 // x, o are rows×dim; g is the dim-length gamma weight.
 func (r *Recorder) RMSNorm(x, g, o *DeviceBuffer, rows, dim int, eps float32) error {
-	if x.n < rows*dim || o.n < rows*dim || g.n < dim {
-		return fmt.Errorf("metal: Recorder rmsnorm shape mismatch: x=%d o=%d (want %d) g=%d (want %d)", x.n, o.n, rows*dim, g.n, dim)
+	return r.rmsNormRows(x, g, o, rows, dim, dim, eps)
+}
+
+// rmsNormRows reads the leading dim values of each input row and writes
+// compact output. Strided input and output must not alias.
+func (r *Recorder) rmsNormRows(x, g, o *DeviceBuffer, rows, dim, stride int, eps float32) error {
+	if r == nil || r.handle == nil || x == nil || g == nil || o == nil ||
+		x.handle == nil || g.handle == nil || o.handle == nil || x.bytes != 4 || g.bytes != 4 || o.bytes != 4 {
+		return errors.New("metal: rmsnorm requires a live recorder and float32 buffers")
 	}
-	rc := C.mtl_recorder_rmsnorm(r.handle, x.handle, g.handle, o.handle, C.int(rows), C.int(dim), C.float(eps), r.takeBarrier())
+	if rows < 1 || dim < 1 || stride < dim || stride > math.MaxInt32 ||
+		x.n < dim || (x.n-dim)/stride < rows-1 || o.n/dim < rows || g.n < dim ||
+		(stride != dim && x.handle == o.handle) {
+		return fmt.Errorf("metal: Recorder rmsnorm shape mismatch: x=%d o=%d g=%d rows=%d dim=%d stride=%d", x.n, o.n, g.n, rows, dim, stride)
+	}
+	rc := C.mtl_recorder_rmsnorm(r.handle, x.handle, g.handle, o.handle, C.int(rows), C.int(dim), C.int(stride), C.float(eps), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rmsnorm failed (%d)", int(rc))
 	}
@@ -5224,13 +5237,18 @@ func (r *Recorder) RMSNorm(x, g, o *DeviceBuffer, rows, dim int, eps float32) er
 
 // ResidualRMSNorm adds update into residual and normalizes it into out.
 // It returns false for shapes without a fused Metal kernel.
-func (r *Recorder) ResidualRMSNorm(residual, update, gain, out *DeviceBuffer, dim int, eps float32) (bool, error) {
-	if r == nil || r.handle == nil || dim < 1 || dim > math.MaxInt32 {
+func (r *Recorder) ResidualRMSNorm(residual, update, gain, out *DeviceBuffer, rows, dim int, eps float32) (bool, error) {
+	if r == nil || r.handle == nil || rows < 1 || dim < 1 || rows > math.MaxInt32/dim {
 		return false, errors.New("metal: invalid residual RMSNorm shape")
 	}
-	for _, b := range [...]*DeviceBuffer{residual, update, gain, out} {
-		if b == nil || b.handle == nil || b.bytes != 4 || b.n < dim {
-			return false, errors.New("metal: residual RMSNorm requires live float32 row buffers")
+	size := rows * dim
+	for _, operand := range [...]struct {
+		buffer  *DeviceBuffer
+		minimum int
+	}{{residual, size}, {update, size}, {gain, dim}, {out, size}} {
+		b := operand.buffer
+		if b == nil || b.handle == nil || b.bytes != 4 || b.n < operand.minimum {
+			return false, errors.New("metal: residual RMSNorm requires live float32 buffers matching its shape")
 		}
 	}
 	if residual.handle == out.handle || residual.handle == update.handle || residual.handle == gain.handle ||
@@ -5239,7 +5257,7 @@ func (r *Recorder) ResidualRMSNorm(residual, update, gain, out *DeviceBuffer, di
 	}
 	barrier := r.takeBarrier()
 	rc := C.mtl_recorder_residual_rmsnorm(r.handle, residual.handle, update.handle, gain.handle, out.handle,
-		C.int(dim), C.float(eps), barrier)
+		C.int(rows), C.int(dim), C.float(eps), barrier)
 	if rc == 1 {
 		r.pendingBarrier = barrier != 0
 		return false, nil
@@ -5309,6 +5327,10 @@ func (r *Recorder) RMSNormProjection(x, gain *DeviceBuffer, weight gpudecode.Wei
 // QKHeadNorm normalizes query and key heads in place before rotary embedding.
 // Strides and the key offset are measured in float32 elements.
 func (r *Recorder) QKHeadNorm(q, k, qGain, kGain *DeviceBuffer, seq, strideQ, strideK, offsetK, headsQ, headsK, dim int, qEps, kEps float32) error {
+	return r.qkHeadNorm(nil, q, k, qGain, kGain, seq, strideQ, strideK, offsetK, headsQ, headsK, dim, qEps, kEps)
+}
+
+func (r *Recorder) qkHeadNorm(qg, q, k, qGain, kGain *DeviceBuffer, seq, strideQ, strideK, offsetK, headsQ, headsK, dim int, qEps, kEps float32) error {
 	if r == nil || r.handle == nil || q == nil || k == nil || qGain == nil || kGain == nil ||
 		q.handle == nil || k.handle == nil || qGain.handle == nil || kGain.handle == nil ||
 		q.bytes != 4 || k.bytes != 4 || qGain.bytes != 4 || kGain.bytes != 4 || seq < 1 || dim < 1 || headsQ < 1 || headsK < 1 ||
@@ -5319,7 +5341,17 @@ func (r *Recorder) QKHeadNorm(q, k, qGain, kGain *DeviceBuffer, seq, strideQ, st
 		(q.handle == k.handle && (strideQ != strideK || offsetK < headsQ*dim)) {
 		return errors.New("metal: invalid QK head norm shape or buffer")
 	}
-	rc := C.mtl_recorder_qk_head_norm(r.handle, q.handle, k.handle, qGain.handle, kGain.handle, C.int(seq),
+	// A gated projection stores [query | gate] for each head. Only the
+	// query is normalized into q. The projection remains intact for gating.
+	var src unsafe.Pointer
+	if qg != nil {
+		if qg.handle == nil || qg.bytes != 4 || qg.handle == q.handle || qg.handle == k.handle ||
+			strideQ != headsQ*dim || seq*strideQ > math.MaxInt32/2 || qg.n < 2*seq*strideQ {
+			return errors.New("metal: invalid gated query buffer")
+		}
+		src = qg.handle
+	}
+	rc := C.mtl_recorder_qk_head_norm(r.handle, src, q.handle, k.handle, qGain.handle, kGain.handle, C.int(seq),
 		C.int(strideQ), C.int(strideK), C.int(offsetK), C.int(headsQ), C.int(headsK), C.int(dim), C.float(qEps), C.float(kEps), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder QK head norm failed (%d)", int(rc))
@@ -5381,10 +5413,17 @@ func (r *Recorder) mhaWithOffsets(q, k, v, o *DeviceBuffer, qOff, kvOff, outOff,
 // MHARect records float32 attention with separate query/key and value head widths.
 // The key and value buffers can use float32 or binary16 storage.
 func (r *Recorder) MHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
-	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale)
+	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale, false, false, nil)
 }
 
-func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, valueStride, causal, window int, scale float32) error {
+// FastMHARect allows binary16 matrix operands for exactly representable
+// query features of reconstructed F16 causal prefills on M2 Pro. Other
+// query tiles retain float32 operands. Scores and accumulation are float32.
+func (r *Recorder) FastMHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
+	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale, false, dqk == 192 && dv == 128, nil)
+}
+
+func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, valueStride, causal, window int, scale float32, symmetric, fastCached bool, scores *DeviceBuffer) error {
 	if r == nil || r.handle == nil {
 		return fmt.Errorf("metal: rectangular attention requires a live recorder")
 	}
@@ -5413,10 +5452,14 @@ func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, d
 	if q.n/sq/heads < dqk || k.n/sk/kvHeads < dqk || v.n/sk < valueStride || out.n/sq/heads < dv {
 		return fmt.Errorf("metal: rectangular attention buffers are too small")
 	}
-	rc := C.mtl_recorder_mha_rect(r.handle, q.handle, k.handle, v.handle, out.handle,
+	var workspace unsafe.Pointer
+	if scores != nil {
+		workspace = scores.handle
+	}
+	rc := C.mtl_recorder_mha_rect(r.handle, q.handle, k.handle, v.handle, out.handle, workspace,
 		C.int(sq), C.int(sk), C.int(heads), C.int(kvHeads), C.int(dqk), C.int(dv), C.int(valueStride),
-		boolToCInt(causal != 0), C.int(window), C.float(scale), boolToCInt(k.bytes == 2), r.takeBarrier())
-	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, out})
+		boolToCInt(causal != 0), C.int(window), boolToCInt(symmetric), C.float(scale), boolToCInt(k.bytes == 2), boolToCInt(fastCached), r.takeBarrier())
+	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, out, scores})
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rectangular attention failed (%d)", int(rc))
 	}
@@ -5430,9 +5473,9 @@ func (r *Recorder) MHAF16KV(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads
 }
 
 func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *DeviceBuffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
 	rows := len(states) / 2
-	if r == nil || r.handle == nil || len(states)%2 != 0 || rows < 1 || rows > 512 ||
+	if r == nil || r.handle == nil || len(states)%2 != 0 || rows < 1 || rows > 512 || window < 0 || window > math.MaxInt32 ||
 		!compactKVHead(dk) || rotaryDim < 2 || rotaryDim > dk || rotaryDim%2 != 0 || kvHeads < 1 || heads < 1 || heads > math.MaxInt32/dk || heads%kvHeads != 0 {
 		return errors.New("metal: invalid batched attention geometry")
 	}
@@ -5462,7 +5505,7 @@ func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *Device
 	}
 	rc := C.mtl_recorder_dense_batch_attn(r.handle, q.handle, k.handle, v.handle, inv.handle, kc.handle, vc.handle, out.handle,
 		(*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys), C.int(heads), C.int(kvHeads), C.int(dk), C.int(rotaryDim),
-		C.int(qStride), C.int(kvStride), C.int(kvStride), C.int(kOff), C.int(vOff), C.float(posDiv), C.float(scale), C.float(rotaryGain),
+		C.int(qStride), C.int(kvStride), C.int(kvStride), C.int(kOff), C.int(vOff), C.int(window), C.float(posDiv), C.float(scale), C.float(rotaryGain),
 		boolToCInt(interleaved), boolToCInt(tiledPrefill), r.takeBarrier())
 	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, inv, kc, vc, out})
 	if rc != 0 {
@@ -5517,8 +5560,8 @@ func (r *Recorder) mhaF16KV(q, k, v, o *DeviceBuffer, qOff, kvOff, oOff, sq, sk,
 	if q.bytes != 4 || k.bytes != 2 || v.bytes != 2 || o.bytes != 4 {
 		return fmt.Errorf("metal: Recorder f16-KV mha requires f32/f16/f16/f32 buffers, got %d/%d/%d/%d-byte elements", q.bytes, k.bytes, v.bytes, o.bytes)
 	}
-	if !compactKVHead(dk) || window != 0 {
-		return fmt.Errorf("metal: Recorder f16-KV mha requires head width 64, 96, 128, or 256 and window=0, got dk=%d window=%d", dk, window)
+	if !compactKVHead(dk) || window < 0 || window > math.MaxInt32 {
+		return fmt.Errorf("metal: invalid f16 KV head width %d or sliding window %d", dk, window)
 	}
 	if sq < 1 || sk < 1 || heads < 1 || heads > math.MaxInt32/dk || dm != heads*dk || kvHeads < 1 || heads%kvHeads != 0 ||
 		qOff < 0 || qOff > q.n || qOff > math.MaxInt32 || sq > math.MaxInt32 || sk > math.MaxInt32 ||
@@ -5572,8 +5615,12 @@ func (r *Recorder) prepareMLACache(q, compressed, kv, inv, kCache, vCache *Devic
 	rows, heads, nope, rope, value, rank, pos int, posDiv float32,
 ) error {
 	buffers := [...]*DeviceBuffer{q, compressed, kv, inv, kCache, vCache}
-	if err := r.checkMLABuffers(buffers[:]); err != nil {
+	if err := r.checkMLABuffers(buffers[:4]); err != nil {
 		return err
+	}
+	if kCache == nil || kCache.handle == nil || vCache == nil || vCache.handle == nil ||
+		kCache.bytes != vCache.bytes || (kCache.bytes != 4 && kCache.bytes != 2) {
+		return fmt.Errorf("metal: MLA requires matching f32 or f16 cache storage")
 	}
 	if rows < 1 || heads < 1 || nope < 1 || rope < 2 || rope%2 != 0 || value < 1 || rank < 1 ||
 		pos < 0 || pos > math.MaxInt32-rows || max(heads, nope, rope, value, rank) > math.MaxInt32 ||
@@ -5588,7 +5635,7 @@ func (r *Recorder) prepareMLACache(q, compressed, kv, inv, kCache, vCache *Devic
 
 	rc := C.mtl_recorder_prepare_mla_cache(r.handle, q.handle, compressed.handle, kv.handle, inv.handle,
 		kCache.handle, vCache.handle, C.int(rows), C.int(heads), C.int(nope), C.int(rope),
-		C.int(value), C.int(rank), C.int(pos), C.float(posDiv), r.takeBarrier())
+		C.int(value), C.int(rank), C.int(pos), C.float(posDiv), boolToCInt(kCache.bytes == 2), r.takeBarrier())
 	runtime.KeepAlive(buffers)
 	if rc != 0 {
 		return fmt.Errorf("metal: MLA cache preparation failed (%d)", int(rc))
@@ -5783,25 +5830,28 @@ func (r *Recorder) LayerNorm(x, g, b, o *DeviceBuffer, rows, dim int, eps float3
 // QMatMulResident records O = X·dequant(W)ᵀ for uploaded or mapped Metal
 // weights. X and O stay on the device and have shapes [m,K] and [m,N].
 func (r *Recorder) QMatMulResident(x *DeviceBuffer, w gpudecode.Weight, o *DeviceBuffer, m int) error {
-	return r.recordResidentProjection(x, w, o, m, false)
+	return r.recordResidentProjection(x, w, o, m, false, !r.fullPrecisionShort || m > 32)
 }
 
-func (r *Recorder) recordResidentProjection(x *DeviceBuffer, weight gpudecode.Weight, o *DeviceBuffer, m int, accumulate bool) error {
+func (r *Recorder) recordResidentProjection(x *DeviceBuffer, weight gpudecode.Weight, o *DeviceBuffer, m int, accumulate, allowHalf bool) error {
 	var err error
 	switch w := weight.(type) {
 	case *ResidentQWeight:
 		if w == nil || w.handle == nil {
 			return errors.New("metal: resident weight is nil or closed")
 		}
-		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate)
+		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate, allowHalf)
 	case *mappedDecodeWeight:
 		if w == nil || w.handle == nil {
 			return errors.New("metal: mapped weight is nil or closed")
 		}
-		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate)
+		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate, allowHalf)
 	case *ResidentQGroup:
 		if accumulate {
 			return gpudecode.ErrQuantAccUnsupported
+		}
+		if !allowHalf {
+			return errors.New("metal: grouped quantized projection does not offer a float32 mode")
 		}
 		return r.QMatMulResidentGroup(x, w, o, m)
 	default:
@@ -5812,14 +5862,19 @@ func (r *Recorder) recordResidentProjection(x *DeviceBuffer, weight gpudecode.We
 }
 
 func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Pointer, offset C.size_t,
-	k, n int, qt uint32, o *DeviceBuffer, m int, accumulate bool,
+	k, n int, qt uint32, o *DeviceBuffer, m int, accumulate, allowHalf bool,
 ) error {
 	if r == nil || r.handle == nil || x == nil || x.handle == nil || o == nil || o.handle == nil {
 		return errors.New("metal: Recorder qmatmul requires a live recorder and buffers")
 	}
 	if accumulate {
-		narrowQ5 := qt == qtQ5_K && k == 4096 && n == 4096
-		if m != 1 || (qt != qtQ4_K && qt != qtQ6_K && !narrowQ5) || x.handle == o.handle {
+		narrowQ5 := m == 1 && qt == qtQ5_K && k == 4096 && n == 4096
+		// Avoid entering the native recorder for wider two-row shapes
+		// whose residual add only has a separate dispatch.
+		paired := m == 2 && (n <= int(C.MTLPairedQKMaxNarrowOutputs) ||
+			qt == qtQ6_K && k == int(C.MTLPairedQKDownInputs) && n == int(C.MTLPairedQKDownOutputs))
+		kQuant := (m == 1 || paired) && (qt == qtQ4_K || qt == qtQ6_K)
+		if (!kQuant && !narrowQ5) || x.handle == o.handle {
 			return gpudecode.ErrQuantAccUnsupported
 		}
 	}
@@ -5828,9 +5883,11 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 	}
 	var rc C.int
 	if accumulate {
+		barrier := r.takeBarrier()
 		rc = C.mtl_recorder_qmatmul_acc(r.handle, x.handle, weight, offset, o.handle,
-			C.int(k), C.int(n), C.int(qt), r.takeBarrier())
+			C.int(m), C.int(k), C.int(n), C.int(qt), barrier)
 		if rc == 1 {
+			r.pendingBarrier = barrier != 0
 			return gpudecode.ErrQuantAccUnsupported
 		}
 	} else {
@@ -5839,9 +5896,12 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 			cacheWeights = C.MTLProjectionBatchCache
 		} else if r.noWeightCache {
 			cacheWeights = C.MTLProjectionScratch
+		} else if r.rowWeightCache {
+			cacheWeights = C.MTLProjectionRowCache
 		}
 		rc = C.mtl_recorder_qmatmul(r.handle, x.handle, weight, offset, o.handle,
-			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier(), cacheWeights)
+			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier(), cacheWeights,
+			boolToCInt(allowHalf))
 	}
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder qmatmul failed (%d)", int(rc))
@@ -5908,7 +5968,16 @@ func (r *Recorder) mappedGatedFFNAdd(x *DeviceBuffer, gate, up, down *mappedDeco
 
 // SupportsShortPrefill reports whether the group can project batches of 2–23 rows directly.
 func (g *ResidentQGroup) SupportsShortPrefill() bool {
-	return g != nil && g.handle != nil && g.shortPrefill
+	return g != nil && !g.closed && g.shortPrefill
+}
+
+// MaxPrefillRows bounds mapped groups to direct tiles without expanding their
+// weights. A zero result means the normal recorder limits apply.
+func (g *ResidentQGroup) MaxPrefillRows() int {
+	if g.directOnly {
+		return 32
+	}
+	return 0
 }
 
 // SupportsSingleToken reports whether the group can project one input row directly.
@@ -5920,19 +5989,22 @@ func (g *ResidentQGroup) SupportsSingleToken() bool {
 // Eligible short M2 batches read the quantized segments directly. Larger
 // batches use the combined f16 expansion.
 func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *DeviceBuffer, m int) error {
-	if g == nil || g.handle == nil {
+	if g == nil || g.closed {
 		return fmt.Errorf("metal: Recorder mixed qgroup is nil/closed")
 	}
-	if m < 1 || (m == 1 && !g.SupportsSingleToken()) || (m > 1 && m < 24 && !g.SupportsShortPrefill()) {
+	if m < 1 || (g.directOnly && m > g.MaxPrefillRows()) || (m == 1 && !g.SupportsSingleToken()) || (m > 1 && m < 24 && !g.SupportsShortPrefill()) {
 		return fmt.Errorf("metal: Recorder mixed qgroup does not support prefill size, got %d", m)
 	}
 	if x.n < m*g.k || o.n < m*g.n {
 		return fmt.Errorf("metal: Recorder mixed qgroup shape mismatch: x=%d (want %d) o=%d (want %d)", x.n, m*g.k, o.n, m*g.n)
 	}
-	for i, w := range g.segments {
-		if w == nil || w.handle == nil {
+	var segments [3]quantProjectionStorage
+	for i, weight := range g.segments {
+		w, _ := projectionStorage(weight)
+		if w.handle == nil {
 			return fmt.Errorf("metal: Recorder mixed qgroup segment %d is nil/closed", i)
 		}
+		segments[i] = w
 	}
 	ready := g.ready.Load()
 	fill := C.int(0)
@@ -5943,7 +6015,7 @@ func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *D
 	// the expansion. Its setup affects the latency of subsequent batch sizes.
 	want := qGroupExpanded
 	direct := C.int(0)
-	if m < 24 {
+	if m < 24 || g.directOnly {
 		want = 0
 		direct = 1
 	} else if m <= 32 {
@@ -5954,11 +6026,12 @@ func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *D
 	}
 	rc := C.mtl_recorder_qmatmul_mixed3(
 		r.handle, x.handle,
-		g.segments[0].handle, C.int(g.segments[0].n), C.int(g.segments[0].qt),
-		g.segments[1].handle, C.int(g.segments[1].n), C.int(g.segments[1].qt),
-		g.segments[2].handle, C.int(g.segments[2].n), C.int(g.segments[2].qt),
+		segments[0].handle, segments[0].offset, C.int(segments[0].n), C.int(segments[0].qt),
+		segments[1].handle, segments[1].offset, C.int(segments[1].n), C.int(segments[1].qt),
+		segments[2].handle, segments[2].offset, C.int(segments[2].n), C.int(segments[2].qt),
 		g.handle, o.handle, C.int(m), C.int(g.k), fill, direct, r.takeBarrier(),
 	)
+	runtime.KeepAlive(g)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder mixed qgroup failed (%d)", int(rc))
 	}
@@ -6131,8 +6204,15 @@ func swapWeightCacheGB(gb float64) float64 { return float64(C.mtl_set_weight_cac
 func WeightCacheStats() (hits, misses int, bytes float64) {
 	var h, m C.int
 	var b C.double
-	C.mtl_weight_cache_stats(&h, &m, &b)
+	C.mtl_weight_cache_stats(&h, &m, &b, nil)
 	return int(h), int(m), float64(b)
+}
+
+// DecodeWeightCacheMemory reports the current expansion bytes and shared cache limit.
+func (Backend) DecodeWeightCacheMemory() (used, limit int64) {
+	var bytes, capacity C.double
+	C.mtl_weight_cache_stats(nil, nil, &bytes, &capacity)
+	return int64(bytes), int64(capacity)
 }
 
 // ProbeReadBandwidth times a pure streaming read over the given number of bytes using the same
@@ -6304,6 +6384,15 @@ func chainMatMulReLU(a, b []float32, m, k, n int) ([]float32, error) {
 //go:embed kernels/q4k_matmul.metal
 var q4kMMSource string
 
+//go:embed kernels/m2_common.metal
+var m2CommonSource string
+
+//go:embed kernels/m2_dense.metal
+var m2DenseSource string
+
+//go:embed kernels/m2_flash.metal
+var m2FlashSource string
+
 //go:embed kernels/m2_prefill.metal
 var m2PrefillSource string
 
@@ -6323,7 +6412,15 @@ func init() {
 	concurrentDecodeRecorder.Store(true)
 	if Available() {
 		C.mtl_set_q4k_mm_source((*C.char)(unsafe.Pointer(unsafe.StringData(q4kMMSource))), C.size_t(len(q4kMMSource)))
-		C.mtl_set_m2_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(m2PrefillSource))), C.size_t(len(m2PrefillSource)))
+		if strings.HasPrefix(DeviceName(), "Apple M2") {
+			setSource := func(kind C.M2Library, body string) {
+				source := m2CommonSource + body
+				C.mtl_set_m2_source(kind, (*C.char)(unsafe.Pointer(unsafe.StringData(source))), C.size_t(len(source)))
+			}
+			setSource(C.M2Prefill, m2PrefillSource)
+			setSource(C.M2Flash, m2FlashSource)
+			setSource(C.M2Dense, m2DenseSource)
+		}
 		C.mtl_set_low_k_decode_source((*C.char)(unsafe.Pointer(unsafe.StringData(lowKDecodeSource))), C.size_t(len(lowKDecodeSource)))
 		C.mtl_set_iq_grid_source((*C.char)(unsafe.Pointer(unsafe.StringData(iqGridSource))), C.size_t(len(iqGridSource)))
 		C.mtl_set_dense_projection_source((*C.char)(unsafe.Pointer(unsafe.StringData(denseProjectionSource))), C.size_t(len(denseProjectionSource)))

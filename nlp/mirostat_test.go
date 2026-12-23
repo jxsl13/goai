@@ -106,6 +106,40 @@ func ExampleMirostat() {
 	// Output: 1
 }
 
+func ExampleWithLlamaMirostat() {
+	m := nlp.NewMirostat(1, nlp.WithLlamaMirostat(2, 0), nlp.WithMirostatTau(4))
+	fmt.Println(m.Sample([]float64{0.2, 2.5, 1.0, 0.3}))
+	// Output: 1
+}
+
+func TestLlamaMirostatFeedback(t *testing.T) {
+	// At temperature 0.5 the probability weights are 4, 2, and 1.
+	// At μ=1.6 Mirostat 1's Zipf estimate gives k=2. Mirostat 2 keeps
+	// only the first weight, whose full-distribution surprise is <1.6.
+	logits := []float64{0, math.Log(2), math.Log(2) / 2}
+	for _, mode := range []int{1, 2} {
+		for seed := range uint64(64) {
+			m := nlp.NewMirostat(seed, nlp.WithLlamaMirostat(mode, 0.5),
+				nlp.WithMirostatTau(0.8), nlp.WithMirostatEta(0.2))
+			token := m.SampleWithHistory(logits, []int{1, 1})
+			p := 1.0
+			switch {
+			case mode == 1 && token == 1:
+				p = 2.0 / 3
+			case mode == 1 && token == 2:
+				p = 1.0 / 3
+			case mode == 2 && token == 1:
+			default:
+				t.Fatalf("mode %d admitted token %d outside its cutoff", mode, token)
+			}
+			want := 1.6 + 0.2*(math.Log2(p)+0.8)
+			if math.Abs(m.Mu-want) > 1e-12 {
+				t.Fatalf("mode %d token %d: μ=%g, want %g", mode, token, m.Mu, want)
+			}
+		}
+	}
+}
+
 // BenchmarkMirostatSample exercises the full-vocab descending sort that
 // dominates Mirostat on a flat distribution (the radix path, see
 // sortIdxDescByProb). Pre-radix this ran ~4.4ms; the radix cut it to ~1.8ms

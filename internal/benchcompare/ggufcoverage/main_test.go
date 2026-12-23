@@ -31,10 +31,10 @@ func TestCoveragePaginationAndDenominator(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := score(sample, dispatch{
-		metal: map[string]bool{"llama": true}, encoder: map[string]bool{"bert": true},
+		metal: map[string]bool{"llama": true}, batch: map[string]bool{"llama": true}, encoder: map[string]bool{"bert": true},
 		any: map[string]bool{"bert": true, "llama": true},
 	}, map[string]bool{"bert": true, "llama": true}, "")
-	if got.Downloads != 100 || got.MetalDecoder.Percent != 50 || got.MetalAny.Percent != 80 ||
+	if got.Downloads != 100 || got.MetalDecoder.Percent != 50 || got.MetalBatch.Percent != 50 || got.MetalAny.Percent != 80 ||
 		got.AnyGoAI.Percent != 80 || got.LlamaCPPNames.Percent != 80 {
 		t.Fatalf("unexpected coverage: %+v", got)
 	}

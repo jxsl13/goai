@@ -86,6 +86,18 @@ type Sampler struct {
 	XTCProbability float64 // chance per draw that exclusion fires; typical 0.5
 	XTCThreshold   float64 // qualifying probability; typical 0.1 (>0.5 disables)
 
+	// TemperatureLast applies the truncation filters to the model's own
+	// distribution and the temperature to the survivors, as llama.cpp's
+	// default sampler chain does. The default scales first, as Hugging Face
+	// does. See sample_temperature_last.go.
+	TemperatureLast bool
+	// DynaTempRange > 0 picks each step's temperature from the survivors'
+	// normalized entropy within Temperature ± DynaTempRange (llama.cpp's
+	// dynatemp); it implies TemperatureLast.
+	DynaTempRange float64
+	// DynaTempExp shapes the entropy-to-temperature curve; ≤0 → 1 (linear).
+	DynaTempExp float64
+
 	rng *rand.Rand
 }
 
@@ -416,12 +428,12 @@ func WithDRYAllowedLength(n int) SamplerOption { return func(s *Sampler) { s.DRY
 // In plain terms: how much of the text so far DRY checks against — the whole thing, or just
 // the recent part.
 //
-// Professional: bounds the DRY history window (an O(window²) scan). Boundary behavior — small
+// Professional: bounds the DRY history window (a linear scan). Boundary behavior — small
 // range only catches local loops and is cheaper; large range catches long-range repetition at
 // higher cost. SPECIAL VALUE: 0 = scan the ENTIRE history.
 //
-// Default 0 = whole history, research-grounded: matches the reference dry_penalty_last_n=0
-// ("whole context") default.
+// The default is 0 for the whole history. The gollama server maps
+// --dry-penalty-last-n -1 to this setting.
 func WithDRYRange(n int) SamplerOption { return func(s *Sampler) { s.DRYRange = n } }
 
 // WithDRYBreakers sets the token ids that DRY matches may not extend across.
@@ -691,32 +703,32 @@ func sortIdxDescByProb(idx []int, key []float64) {
 	radixScratchPool.Put(sc)
 }
 
-// nucleusIdxPool reuses nucleusTopP's vocab-sized index scratch across the per-token
-// top-p calls (T945, the sibling of T944's radix-scratch pool: the remaining alloc).
-// typicalTruncate (T947) shares it for its own idx scratch.
-var nucleusIdxPool = sync.Pool{New: func() any { return []int(nil) }}
+// Pool pointers so returning a slice to sync.Pool does not allocate a
+// new slice header on each draw. Callers overwrite scratch before reading it.
+type samplingPool[T any] struct {
+	pool sync.Pool
+}
 
-// typicalScorePool / typicalKeepPool reuse typicalTruncate's per-call score ([]float64)
-// and keep ([]bool) scratch across the per-token typical calls (T947).
-var typicalScorePool = sync.Pool{New: func() any { return []float64(nil) }}
-var typicalKeepPool = sync.Pool{New: func() any { return []bool(nil) }}
+func (p *samplingPool[T]) get(n int) *[]T {
+	row, _ := p.pool.Get().(*[]T)
+	if row == nil {
+		row = new([]T)
+	}
+	if cap(*row) < n {
+		*row = make([]T, n)
+	} else {
+		*row = (*row)[:n]
+	}
+	return row
+}
 
-// float64ScratchPool reuses Dist's per-call working buffers (the temperature-scaled
-// logits z, and top-k's kthLargest copy) across per-token Dist calls (T948). The
-// returned distribution is a separate slice, so these are pure scratch.
-var float64ScratchPool = sync.Pool{New: func() any { return []float64(nil) }}
+func (p *samplingPool[T]) put(row *[]T) { p.pool.Put(row) }
 
-// penalizeBufPool reuses the per-token penalized-logits copy in SampleWithHistory (T949):
-// penalize/DRY need a mutable copy of logits (the input is never mutated), which was a
-// fresh make per token when penalties are on. The copy lives only until Sample returns,
-// so SampleWithHistory pools it (Put once, iff a copy was actually taken).
-var penalizeBufPool = sync.Pool{New: func() any { return []float64(nil) }}
-
-// sampleProbsPool reuses the per-token probability buffer that Sample draws from
-// (T950). Sample builds the distribution via distInto into this pooled buffer and
-// discards it after the multinomial draw — it never escapes, so reuse is safe, unlike
-// Dist's public return which speculative decoding retains to compare distributions.
-var sampleProbsPool = sync.Pool{New: func() any { return []float64(nil) }}
+var (
+	samplingRows    samplingPool[float64]
+	samplingIndices samplingPool[int]
+	samplingFlags   samplingPool[bool]
+)
 
 const nucleusCandidateLimit = 512
 const smallTopKLimit = 64
@@ -731,14 +743,10 @@ const smallTopKLimit = 64
 // probs) and the cost is never worse than that sort (§T627).
 func nucleusTopP(probs []float64, p float64) {
 	n := len(probs)
-	idx := nucleusIdxPool.Get().([]int)
-	if cap(idx) < n {
-		idx = make([]int, n)
-	} else {
-		idx = idx[:n]
-	}
-	defer nucleusIdxPool.Put(idx) // covers the early-return paths; idx is not retained
-	var sumSq float64             // Σp² — accumulated for free in the index-init pass
+	indices := samplingIndices.get(n)
+	defer samplingIndices.put(indices)
+	idx := *indices
+	var sumSq float64 // Σp² — accumulated for free in the index-init pass
 	//perfscan:ignore PS3010 iota fill and Sigma-p2 already fused into one pass
 	for i := range idx {
 		idx[i] = i
@@ -1019,22 +1027,12 @@ func applyKeep(probs []float64, keep []bool) {
 // +inf score and are never kept, matching the old `if probs[i]==0 break`.
 func typicalTruncate(probs []float64, tau float64) {
 	n := len(probs)
-	// pool the three per-call vocab-sized scratch buffers (T947); defer Put covers the
-	// early-return paths. |−log p − H|; masked (zero-prob) tokens sort last.
-	score := typicalScorePool.Get().([]float64)
-	if cap(score) < n {
-		score = make([]float64, n)
-	} else {
-		score = score[:n]
-	}
-	defer typicalScorePool.Put(score)
-	idx := nucleusIdxPool.Get().([]int)
-	if cap(idx) < n {
-		idx = make([]int, n)
-	} else {
-		idx = idx[:n]
-	}
-	defer nucleusIdxPool.Put(idx)
+	scores := samplingRows.get(n)
+	defer samplingRows.put(scores)
+	score := *scores
+	indices := samplingIndices.get(n)
+	defer samplingIndices.put(indices)
+	idx := *indices
 	// One log per token: stash log(p) in score while accumulating the Shannon entropy
 	// H = −Σ p·log p in the same pass, then fold each score into the typicality
 	// |−log p − H|. math.Log is deterministic, so reusing the stored value is
@@ -1057,14 +1055,10 @@ func typicalTruncate(probs []float64, tau float64) {
 			score[i] = math.Abs(-score[i] - h)
 		}
 	}
-	keep := typicalKeepPool.Get().([]bool)
-	if cap(keep) < n {
-		keep = make([]bool, n)
-	} else {
-		keep = keep[:n]
-		clear(keep) // a reused buffer may hold stale true flags
-	}
-	defer typicalKeepPool.Put(keep)
+	flags := samplingFlags.get(n)
+	defer samplingFlags.put(flags)
+	keep := *flags
+	clear(keep)
 	const k = 512
 	if k < n {
 		quickselectIdxAsc(idx, score, k)
@@ -1131,16 +1125,19 @@ func (s *Sampler) Sample(logits []float64) int {
 		return sampling.Argmax(logits) // greedy: deterministic, no rng draw
 	}
 	rng := s.source() // materialize BEFORE applyXTC, which draws from it too
-	// Pooled distribution buffer: probs is consumed by the draw below and never
-	// escapes Sample, so unlike Dist's retained public return it can be reused (T950).
-	dst := sampleProbsPool.Get().([]float64)
-	if cap(dst) < len(logits) {
-		dst = make([]float64, len(logits))
-	} else {
-		dst = dst[:len(logits)]
+	// Only Sample can reuse this buffer. Dist returns a caller-owned slice.
+	row := samplingRows.get(len(logits))
+	defer samplingRows.put(row)
+	dst := *row
+	if s.temperatureLast() {
+		// XTC acts before the temperature in llama.cpp's chain.
+		var listed [smallTopKLimit]int
+		n := s.filterUntempered(dst, logits, &listed)
+		u := s.prepareDraw(dst, rng)
+		s.temper(dst, listedPrefix(&listed, n))
+		return sampling.Categorical(dst, u)
 	}
 	probs := s.distInto(dst, logits)
-	defer sampleProbsPool.Put(probs) // Put on every draw-loop return path
 	u := s.prepareDraw(probs, rng)
 	return sampling.Categorical(probs, u)
 }
@@ -1166,29 +1163,19 @@ func (s *Sampler) hasTokenPenalties() bool {
 	return (s.RepeatPenalty > 0 && s.RepeatPenalty != 1) || s.FreqPenalty != 0 || s.PresencePenalty != 0
 }
 
-// penalize returns the logits with the repetition penalties applied over the recent
-// history via ApplyPenalties (on a copy; the input is never mutated). No-op when all
-// penalties are off.
-func (s *Sampler) penalize(logits []float64, history []int) []float64 {
-	if !s.hasTokenPenalties() {
-		return logits
+// sampleMutable applies penalties directly to a private conversion or copy.
+func (s *Sampler) sampleMutable(logits []float64, history []int) int {
+	if len(history) > 0 && len(logits) > 0 && s.hasTokenPenalties() {
+		window := history
+		if s.PenaltyLastN > 0 && len(window) > s.PenaltyLastN {
+			window = window[len(window)-s.PenaltyLastN:]
+		}
+		ApplyPenalties(logits, window, s.RepeatPenalty, s.FreqPenalty, s.PresencePenalty)
 	}
-	w := history
-	if s.PenaltyLastN > 0 && len(w) > s.PenaltyLastN {
-		w = w[len(w)-s.PenaltyLastN:]
+	if s.DRYMultiplier > 0 && len(logits) > 0 {
+		s.applyDRY(logits, history)
 	}
-	if len(w) == 0 || len(logits) == 0 {
-		return logits
-	}
-	out := penalizeBufPool.Get().([]float64) // Put by SampleWithHistory after Sample returns
-	if cap(out) < len(logits) {
-		out = make([]float64, len(logits))
-	} else {
-		out = out[:len(logits)]
-	}
-	copy(out, logits)
-	ApplyPenalties(out, w, s.RepeatPenalty, s.FreqPenalty, s.PresencePenalty)
-	return out
+	return s.Sample(logits)
 }
 
 // SampleWithHistory applies the sampler's repetition penalties (RepeatPenalty,
@@ -1201,26 +1188,14 @@ func (s *Sampler) penalize(logits []float64, history []int) []float64 {
 // apply penalties: their lossless accept/reject math compares raw model
 // distributions.
 func (s *Sampler) SampleWithHistory(logits []float64, history []int) int {
-	out := s.penalize(logits, history)
-	pooled := len(out) > 0 && &out[0] != &logits[0] // penalize returned a pooled copy
-	if s.DRYMultiplier > 0 && len(out) > 0 {
-		if !pooled { // penalize passed the original through: take a pooled copy for DRY
-			c := penalizeBufPool.Get().([]float64)
-			if cap(c) < len(logits) {
-				c = make([]float64, len(logits))
-			} else {
-				c = c[:len(logits)]
-			}
-			copy(c, logits)
-			out, pooled = c, true
-		}
-		s.applyDRY(out, history) // DRY after the token-level penalties (§T573)
+	if len(logits) == 0 || (s.DRYMultiplier <= 0 && (len(history) == 0 || !s.hasTokenPenalties())) {
+		return s.Sample(logits)
 	}
-	tok := s.Sample(out)
-	if pooled {
-		penalizeBufPool.Put(out) // safe: Sample consumed out and returns an int, not out
-	}
-	return tok
+	row := samplingRows.get(len(logits))
+	copy(*row, logits)
+	token := s.sampleMutable(*row, history)
+	samplingRows.put(row)
+	return token
 }
 
 // Dist returns the probability distribution this sampler draws from for the given
@@ -1243,14 +1218,10 @@ func (s *Sampler) Dist(logits []float64) []float64 {
 
 func (s *Sampler) fillProbabilities(dst, logits []float64) {
 	n := len(logits)
-	z := float64ScratchPool.Get().([]float64)
-	if cap(z) < n {
-		z = make([]float64, n)
-	} else {
-		z = z[:n]
-	}
-	defer float64ScratchPool.Put(z) // z is scratch; dst holds the returned distribution
-	invT := 1 / s.Temperature       // reciprocal-multiply: one divide, then a mul per lane
+	// Store scaled logits in the output. The top-k scatter consumes each
+	// value before replacing it, and ExpSumF64 supports in-place input.
+	z := dst
+	invT := 1 / s.Temperature // reciprocal-multiply: one divide, then a mul per lane
 	// Fuse the stable-softmax max-scan into the scale pass: track the running max of
 	// z here instead of a separate full pass over the vocabulary before exp. The
 	// intervening filters that run before softmax only ever LOWER values to −Inf
@@ -1291,14 +1262,10 @@ func (s *Sampler) fillProbabilities(dst, logits []float64) {
 		// large-vocab Dist, at k=40/n=50257 only 0.08% of the exps matter). Gather the
 		// kept set (z[i] ≥ kv keeps every boundary tie exactly as the old −Inf mask
 		// did), exp the compact buffer in place, then scatter the normalized probs
-		// into a zeroed dst so downstream filters still see a full-length distribution
+		// into dst so downstream filters still see a full-length distribution
 		// (k nonzero, rest 0). §T626/§T950.
-		scratch := float64ScratchPool.Get().([]float64)
-		if cap(scratch) < n {
-			scratch = make([]float64, n)
-		} else {
-			scratch = scratch[:n]
-		}
+		work := samplingRows.get(n)
+		scratch := *work
 		copy(scratch, z)
 		kv := kthLargest(scratch, s.TopK) // the k-th largest logit is the threshold
 		// scratch's contents are spent; reuse its backing array as the compact keep
@@ -1327,7 +1294,7 @@ func (s *Sampler) fillProbabilities(dst, logits []float64) {
 				dst[i] = 0
 			}
 		}
-		float64ScratchPool.Put(scratch)
+		samplingRows.put(work)
 	} else {
 		// stable softmax over the full vocabulary (no top-k truncation); m is the
 		// vocabulary max already computed in the scale pass above.
@@ -1345,13 +1312,22 @@ func (s *Sampler) fillProbabilities(dst, logits []float64) {
 // without a second vocabulary-sized buffer. Retained values are scaled and
 // visited in the same order as in fillProbabilities.
 func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
+	var indices [smallTopKLimit]int
+	_, ok := s.fillSmallTopKInto(dst, logits, &indices)
+	return ok
+}
+
+// fillSmallTopKInto is fillSmallTopK that also reports the candidates it
+// wrote: indices[:n] holds every nonzero entry of dst (and possibly entries
+// the nucleus zeroed).
+func (s *Sampler) fillSmallTopKInto(dst, logits []float64, indices *[smallTopKLimit]int) (int, bool) {
 	k, n := s.TopK, len(logits)
 	if k < 1 || k > smallTopKLimit || n < 4096 || k >= n || s.TopNSigma > 0 {
-		return false
+		return 0, false
 	}
 	invT := 1 / s.Temperature
 	if !(invT > 0) || math.IsInf(invT, 0) {
-		return false
+		return 0, false
 	}
 	var buffer [smallTopKLimit]float64
 	heap := buffer[:k]
@@ -1359,7 +1335,7 @@ func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
 	maximum := math.Inf(-1)
 	for _, val := range heap {
 		if math.IsNaN(val) {
-			return false
+			return 0, false
 		}
 		if val > maximum {
 			maximum = val
@@ -1372,14 +1348,14 @@ func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
 	remaining := n/32 + 2*k
 	for _, val := range logits[k:] {
 		if math.IsNaN(val) {
-			return false
+			return 0, false
 		}
 		if val > maximum {
 			maximum = val
 		}
 		if val > heap[0] {
 			if remaining == 0 {
-				return false
+				return 0, false
 			}
 			remaining--
 			heap[0] = val
@@ -1388,16 +1364,15 @@ func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
 	}
 	m := maximum * invT
 	if math.IsInf(m, 0) {
-		return false
+		return 0, false
 	}
 	threshold := heap[0] * invT
 	keep := buffer[:0]
-	var indices [smallTopKLimit]int
 	for i, val := range logits {
 		z := val * invT
 		if z >= threshold {
 			if len(keep) == smallTopKLimit {
-				return false
+				return 0, false
 			}
 			indices[len(keep)] = i
 			keep = append(keep, z)
@@ -1409,13 +1384,13 @@ func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
 		keep[i] *= inv
 	}
 	if s.TopP > 0 && s.TopP < 1 && !smallTopKNucleus(keep, s.TopP) {
-		return false
+		return 0, false
 	}
 	clear(dst)
 	for i, value := range keep {
 		dst[indices[i]] = value
 	}
-	return true
+	return len(keep), true
 }
 
 // smallTopKNucleus follows the same descending prefix as nucleusTopP when its
@@ -1465,6 +1440,12 @@ func siftTopKMin(heap []float64, root int) {
 // greedy one-hot stays in Dist. Both probability paths define every output lane
 // before the remaining filters read it.
 func (s *Sampler) distInto(dst, logits []float64) []float64 {
+	if s.temperatureLast() {
+		var listed [smallTopKLimit]int
+		n := s.filterUntempered(dst, logits, &listed)
+		s.temper(dst, listedPrefix(&listed, n))
+		return dst
+	}
 	if !s.fillSmallTopK(dst, logits) {
 		s.fillProbabilities(dst, logits)
 		if s.TopP > 0 && s.TopP < 1 {
@@ -1552,7 +1533,8 @@ func truncateAboveKeeping(probs []float64, thresh float64, top int) {
 }
 
 // sampleToken reads dense CPU logits directly for a plain greedy Sampler.
-// Other samplers receive their own float64 copy and the original history.
+// A built-in sampler can reuse its conversion buffer for penalties. Custom
+// samplers may retain their input, so they receive an independent copy.
 func sampleToken(s TokenSampler, t *tensor.Tensor, history []int) int {
 	if sampler, ok := s.(*Sampler); ok && sampler.Temperature <= 0 &&
 		!sampler.hasTokenPenalties() && sampler.DRYMultiplier <= 0 &&
@@ -1566,32 +1548,51 @@ func sampleToken(s TokenSampler, t *tensor.Tensor, history []int) int {
 			return sampling.Argmax(t.Storage().F64()[start:end])
 		}
 	}
-	return s.SampleWithHistory(rowLogits(t), history)
+	switch sampler := s.(type) {
+	case *Sampler:
+		row := samplingRows.get(t.Shape()[1])
+		copyLogitRow(*row, t)
+		token := sampler.sampleMutable(*row, history)
+		samplingRows.put(row)
+		return token
+	case *Mirostat:
+		row := samplingRows.get(t.Shape()[1])
+		copyLogitRow(*row, t)
+		token := sampler.Sample(*row)
+		samplingRows.put(row)
+		return token
+	default:
+		return s.SampleWithHistory(rowLogits(t), history)
+	}
 }
 
 // rowLogits copies row 0 of a [1,vocab] logits tensor to a slice. On the hot
 // per-token sampling path, so it uses typed []T access (§base-perf) instead of a
 // per-element AtF64 dispatch over the whole vocab.
-//
-//perfscan:ignore PS3033,PS6004 already-typed F64/F32 fast path; AtF64 default is exotic-dtype fallback | verification-only class, no wall-clo
 func rowLogits(t *tensor.Tensor) []float64 {
-	v := t.Shape()[1]
-	out := make([]float64, v)
-	tc := t.Contiguous()
-	switch tc.Dtype() {
+	out := make([]float64, t.Shape()[1])
+	copyLogitRow(out, t)
+	return out
+}
+
+func copyLogitRow(out []float64, t *tensor.Tensor) {
+	if !t.IsContiguous() {
+		t = t.Contiguous()
+	}
+	start := t.Offset()
+	end := start + len(out)
+	switch t.Dtype() {
 	case tensor.F64:
-		copy(out, tc.Storage().F64()[:v]) // row 0 of a contiguous [1,v]
+		copy(out, t.Storage().F64()[start:end])
 	case tensor.F32:
-		src := tc.Storage().F32()
-		for j := 0; j < v; j++ {
-			out[j] = float64(src[j])
+		for i, v := range t.Storage().F32()[start:end] {
+			out[i] = float64(v)
 		}
 	default:
-		for j := 0; j < v; j++ {
-			out[j] = tc.AtF64(0, j)
+		for i := range out {
+			out[i] = t.AtF64(0, i)
 		}
 	}
-	return out
 }
 
 // GenerateOption configures a Generate call (functional options, §C12).

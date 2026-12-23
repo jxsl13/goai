@@ -98,10 +98,12 @@ void q8k_matvec(int six, const uint8_t *weights, const q8k_activation *x,
                 float *dst, int tiles, int blocks);
 typedef struct q8k_team q8k_team;
 typedef void (*q8k_row_runner)(uintptr_t, int, int);
+// A zero grain guarantees one callback per participant. A positive grain
+// permits dynamic ranges of that many rows on an idle M2 Pro team.
 int q8k_team_run_rows(q8k_team *team, q8k_row_runner run, uintptr_t handle,
-                      int rows, int limit);
+                      int rows, int limit, int grain);
 #ifdef GOAI_Q8K_FFN
-int q8k_swiglu(float *gate, const float *up, int n);
+int goai_swiglu_f64(float *gate, const float *up, int n);
 int q8k_team_run_ffn(q8k_team *team, const q8k_activation *x,
                     q8k_activation *hidden, int blocks, int hidden_blocks,
                     int limit, int q0, const uint8_t *w0, float *d0, int n0,

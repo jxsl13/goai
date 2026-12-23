@@ -13,6 +13,8 @@ Every optimization task (§T11, §T12, …) must show a benchmark delta against 
 Pure-Go reference before it lands, and cgo is only considered after the Pure-Go
 path is optimized to its ceiling and still loses by the §C3 threshold.
 
+The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
+
 ## Running
 
 The compact CPU tile comparison records single and concurrent request throughput, complete logit agreement, prepared weight sizes and whole-process peak memory. [NEON, VNNI and AVX2 fallback qualification](../internal/benchcompare/leadership/evidence/tinyllama-cpu-compact-q6-20261204/README.md)

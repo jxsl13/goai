@@ -5,6 +5,8 @@ package gpu
 import (
 	"fmt"
 	"math"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -22,7 +24,15 @@ func TestBatchedQwen35MoEMetal(t *testing.T) {
 	testBatchedQwen35Metal(t, testutil.WriteQwen35MoEGGUF, []int{2})
 }
 
-func testBatchedQwen35Metal(t *testing.T, fixture func(testing.TB) string, sizes []int) {
+func TestBatchedQwen35CPUExperts(t *testing.T) {
+	for _, layers := range [][]int{{0}, {0, 1}, {0, 1, 2, 3}, {1, 3}} {
+		t.Run(fmt.Sprintf("host-%d", layers), func(t *testing.T) {
+			testBatchedQwen35Metal(t, testutil.WriteQwen35MoEGGUF, []int{1, 2}, WithMetalCPUExperts(layers), WithMetalKVPoolTokens(128))
+		})
+	}
+}
+
+func testBatchedQwen35Metal(t *testing.T, fixture func(testing.TB) string, sizes []int, options ...MetalBatchOption) {
 	t.Helper()
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
@@ -34,7 +44,7 @@ func testBatchedQwen35Metal(t *testing.T, fixture func(testing.TB) string, sizes
 	defer raw.Close()
 	for _, n := range sizes {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			batch, err := NewBatchedMetalFromGGUF(raw, n, 24)
+			batch, err := NewBatchedMetalFromGGUF(raw, n, 24, options...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -282,5 +292,389 @@ func testQwen35ChunkedPrefillParity(t *testing.T, fixture func(testing.TB) strin
 		if d := math.Abs(float64(x[i] - y[i])); !(d <= 0.01*max(1, math.Abs(float64(y[i])))) {
 			t.Fatalf("post-prefill logit %d: chunked %g, tokenwise %g", i, x[i], y[i])
 		}
+	}
+}
+
+func TestBatchedQwen35LoneEncodeOverlap(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(async bool) *batchedMetalDecoder {
+		t.Helper()
+		dec, err := NewBatchedMetalFromGGUF(raw, 8, 24)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := dec.(*batchedMetalDecoder)
+		b.model.ops.asyncEncode = async
+		t.Cleanup(b.Close)
+		return b
+	}
+	// Release the decoders before closing the mapped checkpoint.
+	t.Cleanup(func() { _ = raw.Close() })
+	candidate, baseline := open(true), open(false)
+	actual := []gpudecode.BatchSequence{candidate.NewSequence(), candidate.NewSequence()}
+	expected := []gpudecode.BatchSequence{baseline.NewSequence(), baseline.NewSequence()}
+	for step, spec := range []struct {
+		first, end int
+		tokens     []int32
+	}{
+		{0, 1, []int32{7}}, {0, 1, []int32{8}},
+		{1, 2, []int32{9}}, {0, 2, []int32{10, 11}},
+		{0, 1, []int32{12}},
+	} {
+		got, err := candidate.Decode(actual[spec.first:spec.end], spec.tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := baseline.Decode(expected[spec.first:spec.end], spec.tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("step %d: asynchronous tokens %v, synchronous tokens %v", step, got, want)
+		}
+		if spec.end-spec.first == 1 {
+			seq := actual[spec.first].(*metalBatchSequence)
+			wantState := []uint32{candidate.cacheBase(seq), uint32(seq.Len())}
+			if candidate.nextDecode == nil || !slices.Equal(candidate.nextStates, wantState) {
+				t.Fatalf("step %d: missing next recorder for the active sequence", step)
+			}
+		} else if candidate.nextDecode != nil {
+			t.Fatalf("step %d: wider decode retained the lone recorder", step)
+		}
+	}
+	draft := []int{15, 16}
+	got, err := candidate.verifyLookup(actual[0], draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := baseline.verifyLookup(expected[0], draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) || candidate.nextDecode != nil {
+		t.Fatalf("lookahead kept a staged decode or changed verified tokens: got %v, want %v", got, want)
+	}
+	if _, err := candidate.Decode(actual[:1], []int32{17}); err != nil {
+		t.Fatal(err)
+	}
+	actual[0].Release()
+	if candidate.nextDecode != nil {
+		t.Fatal("sequence release retained the next recorder")
+	}
+}
+
+// A fresh prompt may start partway through a packed batch in a slot
+// that still contains another request's state. The preceding slot must
+// continue its own history while the new prompt starts from zero.
+func TestQwen35PrefillReusedSlot(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const limit = 64
+	raw := batchPrefixFixture(t, "qwen35", limit)
+	run := func(reuse bool) []float32 {
+		t.Helper()
+		d, err := NewBatchedMetalFromGGUF(raw, 2, limit, WithMetalKVPoolTokens(2*limit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		b := d.(*batchedMetalDecoder)
+		first, second := d.NewSequence(), d.NewSequence()
+		defer first.Release()
+		if err := cacheBatchPrompts(b, []gpudecode.BatchSequence{first}, [][]int32{{1, 7, 9}}); err != nil {
+			t.Fatal(err)
+		}
+		if reuse {
+			if err := cacheBatchPrompts(b, []gpudecode.BatchSequence{second}, [][]int32{{17, 4, 33, 2}}); err != nil {
+				t.Fatal(err)
+			}
+			second.Release()
+			second = d.NewSequence()
+		}
+		defer second.Release()
+		active := []gpudecode.BatchSequence{first, second}
+		if err := cacheBatchPrompts(b, active, [][]int32{{3, 5, 6}, {8, 11}}); err != nil {
+			t.Fatal(err)
+		}
+		q := b.model.qwen35
+		history := (q.taps - 1) * (2*q.keyHeads + q.valueHeads) * 128
+		if b.prefillZero.n != history {
+			t.Fatalf("zero scratch has %d floats, want %d for convolution history", b.prefillZero.n, history)
+		}
+		logits, err := d.Logits(active, []int32{4, 12})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer logits.Free()
+		out := make([]float32, logits.Rows()*logits.Cols())
+		if err := logits.DownloadF32(out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if !slices.Equal(run(false), run(true)) {
+		t.Fatal("prior slot contents changed continuation logits")
+	}
+}
+
+// A previously used decoder produced nonfinite scores on the 2B Q4_K_M
+// checkpoint when the packed batch grew from 32 to 128 rows.
+func TestQwen35PrefillBatchGrowth(t *testing.T) {
+	run := qwen35GrowthProbe(t, 16, false)
+	run(1, 32)
+	run(4, 8)
+	run(16, 2)
+	run(16, 8)
+}
+
+// Reusing the decoder across these prompt and decode widths produced
+// nonfinite Qwen3.5-9B logits at 48 and 56 slots on M2 Pro.
+func TestQwen35DecodeBatchGrowth(t *testing.T) {
+	run := qwen35GrowthProbe(t, 64, true)
+	for _, slots := range []int{16, 32, 40, 48, 56, 64} {
+		run(slots, 4)
+	}
+}
+
+func qwen35GrowthProbe(t *testing.T, slots int, decode bool) func(int, int) {
+	t.Helper()
+	path := os.Getenv("GOAI_TEST_PAGED_QWEN_GGUF")
+	if path == "" {
+		t.Skip("set GOAI_TEST_PAGED_QWEN_GGUF to a Qwen3.5 checkpoint")
+	}
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	d, err := NewBatchedMetalFromGGUF(raw, slots, 512, WithMetalKVPoolTokens(8192))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return func(n, rows int) {
+		t.Helper()
+		seqs := make([]gpudecode.BatchSequence, n)
+		prompts := make([][]int32, n)
+		input := make([]int32, n)
+		for i := range seqs {
+			seq := d.NewSequence()
+			if seq == nil {
+				t.Fatal("missing slot")
+			}
+			defer seq.Release()
+			if decode {
+				seqs[i] = seq
+			} else {
+				seqs[n-1-i] = seq
+			}
+			prompts[i] = make([]int32, rows)
+			for j := range rows {
+				prompts[i][j] = int32(1 + (j*13+i*11)%1024)
+			}
+			input[i] = int32(130 + i)
+		}
+		prefiller := d.(gpudecode.BatchedLlamaPrefiller)
+		if err := cacheBatchPrompts(prefiller, seqs, prompts); err != nil {
+			t.Fatal(err)
+		}
+		if decode {
+			for range 20 {
+				next, err := d.Decode(seqs, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				copy(input, next)
+			}
+		} else if err := cacheBatchPrompts(prefiller, seqs, prompts); err != nil {
+			t.Fatal(err)
+		}
+		out, err := d.Logits(seqs, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Free()
+		values := make([]float32, out.Rows()*out.Cols())
+		if err := out.DownloadF32(values); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range values {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("%d slots x %d rows: logit %d = %g", n, rows, i, v)
+			}
+		}
+	}
+}
+
+func TestMetalBatchLogitsLifetime(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	batch, err := NewBatchedMetalFromGGUF(raw, 3, 24, WithMetalKVPoolTokens(128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Close()
+	seqs := []gpudecode.BatchSequence{batch.NewSequence(), batch.NewSequence(), batch.NewSequence()}
+	logits := func(rows int) *metalBatchLogits {
+		t.Helper()
+		l, err := batch.Logits(seqs[:rows], []int32{1, 2, 3}[:rows])
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := l.(*metalBatchLogits)
+		t.Cleanup(result.Free)
+		return result
+	}
+	read := func(l *metalBatchLogits) []float32 {
+		t.Helper()
+		v := make([]float32, l.Rows()*l.Cols())
+		if err := l.DownloadF32(v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	first := logits(3)
+	saved := read(first)
+	second := logits(2)
+	if first.buf == second.buf {
+		t.Fatal("two live results share storage")
+	}
+	if _, err := batch.Decode(seqs[:1], []int32{4}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(saved, read(first)) {
+		t.Fatal("subsequent decode overwrote live logits")
+	}
+	largest := first.buf
+	first.Free()
+	second.Free()
+	again := logits(2)
+	if again.buf != largest {
+		t.Fatal("smaller result displaced larger scratch")
+	}
+	saved = read(again)
+	for _, seq := range seqs {
+		seq.Release()
+	}
+	batch.Close()
+	if !slices.Equal(saved, read(again)) {
+		t.Fatal("decoder close invalidated live logits")
+	}
+	again.Free()
+}
+
+// On M2 Pro, growing from a 40-row prefix to four 23-row appends after
+// allocating a recurrent snapshot produced nonfinite first-layer outputs.
+func TestQwen35BranchPrefillGrowth(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_PAGED_QWEN_GGUF")
+	if path == "" {
+		t.Skip("set GOAI_TEST_PAGED_QWEN_GGUF to a Qwen3.5 checkpoint")
+	}
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewBatchedMetalFromGGUF(raw, 16, 8192, WithMetalKVPoolTokens(8192))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	b := d.(*batchedMetalDecoder)
+	fill := func(seqs []gpudecode.BatchSequence, rows [][]int32) {
+		t.Helper()
+		if err := b.prefillBatchCache(seqs, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warm := slices.Repeat([]int{111}, 15)
+	first := b.NewSequenceForPrompt(warm[:12]).(*metalBatchSequence)
+	fill([]gpudecode.BatchSequence{first}, [][]int32{slices.Repeat([]int32{111}, 11)})
+	first.RememberPrompt(warm[:11])
+	for range 4 {
+		if _, err := b.Decode([]gpudecode.BatchSequence{first}, []int32{111}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first.RememberConsumed(warm)
+	first.Release()
+
+	ids := make([]int, 40)
+	prefix := make([]int32, len(ids))
+	for i := range ids {
+		ids[i] = 2316 + i*17
+		prefix[i] = int32(ids[i])
+	}
+	seqs := make([]gpudecode.BatchSequence, 4)
+	suffixes := make([][]int32, len(seqs))
+	last := make([]int32, len(seqs))
+	var forks []promptPrefixFork
+	for i := range seqs {
+		last[i] = int32(3000 + i)
+		suffixes[i] = slices.Repeat([]int32{last[i]}, 23)
+		suffixes[i][0] = int32(2000 + i)
+		seqs[i] = b.NewSequenceForPrompt(append(slices.Clone(ids), 2000+i))
+		if i > 0 {
+			forks = append(forks, promptPrefixFork{seqs[0], seqs[i], len(ids)})
+		}
+	}
+	fill(seqs[:1], [][]int32{prefix})
+	if err := b.forkPromptPrefixes(forks); err != nil {
+		t.Fatal(err)
+	}
+	seqs[0].(*metalBatchSequence).rememberBlockPrefix(ids, branchCheckpoint)
+	logits := func() []float32 {
+		t.Helper()
+		fill(seqs, suffixes)
+		out, err := d.Logits(seqs, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Free()
+		values := make([]float32, out.Rows()*out.Cols())
+		if err := out.DownloadF32(values); err != nil {
+			t.Fatal(err)
+		}
+		return values
+	}
+	want := logits()
+	for i, v := range want {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("nonfinite logit %d after shared prefill: %g", i, v)
+		}
+	}
+	for _, seq := range seqs {
+		seq.Release()
+	}
+	// The originals have gone away. Recreate all four branches from
+	// the evictable checkpoint and compare the entire vocabulary.
+	for i := range seqs {
+		seqs[i] = b.NewSequenceForPrompt(append(slices.Clone(ids), 2000+i))
+		defer seqs[i].Release()
+		if seqs[i].Len() != len(ids) {
+			t.Fatalf("restored %d rows, want %d", seqs[i].Len(), len(ids))
+		}
+	}
+	if !slices.Equal(logits(), want) {
+		t.Fatal("restoring the branch changed continuation logits")
 	}
 }

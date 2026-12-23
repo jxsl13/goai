@@ -94,46 +94,68 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
 
 #else
 constant ushort expertQuant [[function_constant(0)]];
-constant bool compactExpertTiles [[function_constant(1)]];
+constant float expertMXFP4Values[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+
+inline float expert_mxfp4_scale(uchar e) {
+    uint bits = e < 2 ? 0x00200000u << uint(e) : (uint(e) - 1u) << 23;
+    return as_type<float>(bits);
+}
+
 
 struct ExpertTile { int expert, first, count; };
 
-// Four SIMD groups stage the same 64 output channels. Short expert lists
-// put all groups on distinct channels of the same token rows.
+// A lane of an Apple SIMD 8x8 matrix owns two adjacent columns.
+inline uint2 expert_lane(ushort lane) {
+    return uint2(4*(lane/16) + (lane/2)%4, 4*((lane/8)%2) + 2*(lane%2));
+}
+
+// Each SIMD group computes eight rows. When the entire expert tile
+// fits in those rows, split its 64 channels across the four groups.
+// Larger tiles split rows instead, skipping unused groups after staging.
 template<ushort tokenRows>
-inline void project_expert_tile(device const float *x, device const uchar *w,
-                                device float *out, constant int *p,
-                                device const int *tokens, ExpertTile tile,
-                                uint group, ushort tid, ushort sg,
-                                threadgroup float *weights, threadgroup float *input) {
-    constexpr ushort fragments = tokenRows / 8;
-    constexpr ushort tokenFragments = fragments < 2 ? fragments : 2;
-    constexpr ushort weightFragments = tokenRows < 32 ? 2 : 4;
-    int k = p[0], n = p[1], pass = p[2];
+inline void project_quant_tile(device const float *x, device const uchar *w,
+                                device float *out, int k, int n, int pass,
+                                device const int *tokens, device const float *bias, ExpertTile tile,
+                                uint group, ushort tid, ushort sg, ushort lane,
+                                threadgroup float *weights) {
+    constexpr ushort weightFragments = tokenRows == 8 ? 2 : 8;
     int row0 = tile.first, valid = tile.count;
     int col0 = group*64;
     int wr = tid/2, wk = (tid%2)*16;
-    int xr = tid/4, xk = (tid%4)*8;
-    int token = xr >= valid ? -1 : (pass ? tokens[row0+xr] : row0+xr);
-    bool legacy = expertQuant == 6 || expertQuant == 8;
-    uint blockSize = legacy ? 32 : 256;
-    uint blockBytes = expertQuant == 6 ? 22 : expertQuant == 8 ? 34 :
+    uint mr = tokenRows == 8 ? 0 : sg*8;
+    uint nc = tokenRows == 8 ? sg*16 : 0;
+    // Each SIMD lane reads two adjacent activation channels. Resolve the
+    // routed row once and clamp inactive lanes to the last valid token.
+    uint2 coord = expert_lane(lane);
+    uint src = row0 + min(mr + coord.x, uint(valid-1));
+    uint token = pass ? tokens[src] : src;
+    bool legacy = expertQuant == 2 || expertQuant == 6 || expertQuant == 8;
+    bool mxfp4 = expertQuant == 39;
+    uint blockSize = legacy || mxfp4 ? 32 : 256;
+    uint blockBytes = mxfp4 ? 17 : expertQuant == 2 ? 18 : expertQuant == 6 ? 22 : expertQuant == 8 ? 34 :
                       expertQuant == 13 ? 176 : expertQuant == 14 ? 210 : 144;
     w += (size_t(tile.expert)*n + col0+wr) * (k/blockSize*blockBytes);
 
-    simdgroup_float8x8 acc[tokenFragments][weightFragments];
+    simdgroup_float8x8 acc[weightFragments];
     #pragma clang loop unroll(full)
-    for (ushort a = 0; a < tokenFragments; a++) {
-        for (ushort b = 0; b < weightFragments; b++) {
-            acc[a][b] = make_filled_simdgroup_matrix<float,8,8>(0.f);
-        }
+    for (ushort i = 0; i < weightFragments; i++) {
+        acc[i] = make_filled_simdgroup_matrix<float,8,8>(0.f);
     }
 
     for (int base = 0; base < k; base += 32) {
         device const uchar *block = w + (base/blockSize)*blockBytes;
         ushort sub = (base/32)%8;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (legacy) {
+        if (mxfp4) {
+            float scale = expert_mxfp4_scale(block[0]);
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < 16; i++) {
+                uint inner = wk + i;
+                uint q = (block[1+i] >> (wk/4)) & 15;
+                uint fragmentIndex = (inner/8)*8 + wr/8;
+                weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = scale * expertMXFP4Values[q];
+            }
+        } else if (legacy) {
             float scale = *(device const half *)block;
             uint high = 0;
             if (expertQuant == 6)
@@ -146,6 +168,8 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
                     uchar packed = block[6+i];
                     uint low = (packed >> (wk/4)) & 15;
                     q = int(low | (((high >> inner) & 1) << 4)) - 16;
+                } else if (expertQuant == 2) {
+                    q = int((block[2+i] >> (wk/4)) & 15) - 8;
                 } else {
                     q = ((device const char *)(block+2))[inner];
                 }
@@ -167,66 +191,67 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
             }
         } else {
             float2 factors = q4k_factors(block, sub);
+            // Fold the Q4_K high-nibble shift into the shared scale.
+            if (expertQuant == 12 && sub%2) factors.x *= 0.0625f;
             device const uchar *packed = block + (expertQuant == 13 ? 48 : 16) + 32*(sub/2) + wk;
             device const uchar *high = block + 16 + wk;
             #pragma clang loop unroll(full)
             for (ushort i = 0; i < 16; i++) {
                 uint inner = wk+i;
-                uchar q = sub%2 ? packed[i] >> 4 : packed[i] & 15;
+                uchar q = sub%2 ? (expertQuant == 12 ? packed[i] & 0xf0 : packed[i] >> 4) : packed[i] & 15;
                 if (expertQuant == 13) q |= ((high[i] >> sub) & 1) << 4;
                 uint fragmentIndex = (inner/8)*8 + wr/8;
                 weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = factors.x*float(q) - factors.y;
-            }
-        }
-        if (xr < tokenRows) {
-            threadgroup float *dest = input + ((xk/8)*fragments + xr/8)*64 + (xr%8)*8;
-            for (ushort i = 0; i < 8; i += 4) {
-                float4 a = token < 0 ? float4(0) : *(device const float4 *)(x+token*k+base+xk+i);
-                *(threadgroup float4 *)(dest+i) = a;
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         // All threads stage the tile, but a group covering only absent
         // tokens can skip its matrix multiplies.
-        if (tokenRows == 32 && sg/2*16 >= valid) continue;
+        if (mr >= uint(valid)) continue;
         #pragma clang loop unroll(full)
         for (ushort j = 0; j < 4; j++) {
-            simdgroup_float8x8 a[tokenFragments], b[weightFragments];
-            for (ushort i = 0; i < tokenFragments; i++) simdgroup_load(a[i], input+(j*fragments+(tokenRows==32 ? (sg/2)*2 : 0)+i)*64, 8);
-            for (ushort i = 0; i < weightFragments; i++) simdgroup_load(b[i], weights+(j*8+(tokenRows==32 ? (sg%2)*4 : sg*2)+i)*64, 8);
-            for (ushort v = 0; v < tokenFragments; v++) {
-                for (ushort u = 0; u < weightFragments; u++) {
-                    simdgroup_multiply_accumulate(acc[v][u], a[v], b[u], acc[v][u]);
-                }
+            simdgroup_float8x8 a, b[weightFragments];
+            float2 pair = *(device const float2 *)(x + token*k + base + j*8 + coord.y);
+            a.thread_elements()[0] = pair.x;
+            a.thread_elements()[1] = pair.y;
+            for (ushort i = 0; i < weightFragments; i++) simdgroup_load(b[i], weights+(j*8+nc/8+i)*64, 8);
+            for (ushort i = 0; i < weightFragments; i++) {
+                simdgroup_multiply_accumulate(acc[i], a, b[i], acc[i]);
             }
         }
     }
-    uint mr = tokenRows < 32 ? 0 : (sg/2)*16;
-    uint nc = tokenRows < 32 ? sg*16 : (sg%2)*32;
-    if (pass != 2 && valid == tokenRows) {
-        for (ushort v = 0; v < tokenFragments; v++) {
-            for (ushort u = 0; u < weightFragments; u++) {
-                simdgroup_store(acc[v][u], out+(row0+mr+8*v)*n+col0+nc+8*u, n);
-            }
+    if (!mxfp4 && pass < 2 && valid == tokenRows) {
+        for (ushort i = 0; i < weightFragments; i++) {
+            simdgroup_store(acc[i], out+(row0+mr)*n+col0+nc+8*i, n);
         }
         return;
     }
     // The up projection consumes and replaces the gate at the same index.
     // Reuse the weight tile after the last matrix multiply.
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (ushort v = 0; v < tokenFragments; v++) {
-        for (ushort u = 0; u < weightFragments; u++) {
-            simdgroup_store(acc[v][u], weights+(mr+8*v)*64+nc+8*u, 64);
-        }
+    for (ushort i = 0; i < weightFragments; i++) {
+        simdgroup_store(acc[i], weights+mr*64+nc+8*i, 64);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = 4*tid; i < uint(valid)*64; i += 4*128) {
         device float4 *dst = (device float4 *)(out+(row0+i/64)*n+col0+i%64);
         float4 value = *(threadgroup float4 *)(weights+i);
+        if (mxfp4) {
+            value += *(device const float4 *)(bias + ulong(tile.expert)*n + col0 + i%64);
+        }
         if (pass == 2) {
             float4 gate = *dst;
-            value *= gate/(1.f+exp(-gate));
+            if (mxfp4) {
+                gate = min(gate, 7.f);
+                value = clamp(value, -7.f, 7.f) + 1.f;
+                value *= gate / (1.f + exp(-1.702f * gate));
+            } else {
+                value *= gate / (1.f + exp(-gate));
+            }
+        } else if (pass == 3) {
+            value = max(value, 0.f);
+            value *= value;
         }
         *dst = value;
     }
@@ -238,19 +263,30 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
                            constant int *p [[buffer(3)]],
                            device const int *tokens [[buffer(4)]],
                            device const ExpertTile *tiles [[buffer(5)]],
+                           device const float *bias [[buffer(6)]],
                            uint2 group [[threadgroup_position_in_grid]],
                            ushort tid [[thread_index_in_threadgroup]],
-                           ushort sg [[simdgroup_index_in_threadgroup]]) {
+                           ushort sg [[simdgroup_index_in_threadgroup]],
+                           ushort lane [[thread_index_in_simdgroup]]) {
     threadgroup float weights[4*8*64];
-    threadgroup float input[4*4*64];
     ExpertTile tile = tiles[group.y];
-    if (compactExpertTiles && tile.count <= 8) {
-        project_expert_tile<8>(x,w,out,p,tokens,tile,group.x,tid,sg,weights,input);
-    } else if (compactExpertTiles && tile.count <= 16) {
-        project_expert_tile<16>(x,w,out,p,tokens,tile,group.x,tid,sg,weights,input);
+    if (tile.count <= 8) {
+        project_quant_tile<8>(x,w,out,p[0],p[1],p[2],tokens,bias,tile,group.x,tid,sg,lane,weights);
     } else {
-        project_expert_tile<32>(x,w,out,p,tokens,tile,group.x,tid,sg,weights,input);
+        project_quant_tile<32>(x,w,out,p[0],p[1],p[2],tokens,bias,tile,group.x,tid,sg,lane,weights);
     }
+}
+
+// A dense product has one bank and contiguous token rows. Reuse the
+// projection tile's FP32 dequantization, accumulation and tail stores.
+kernel void q8_prefill_f32(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
+                           device float *out [[buffer(2)]], constant int *shape [[buffer(3)]],
+                           uint2 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                           ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float weights[32*64];
+    int first = int(group.y)*32;
+    ExpertTile tile = {0, first, min(32, shape[2]-first)};
+    project_quant_tile<32>(x,w,out,shape[0],shape[1],0,nullptr,nullptr,tile,group.x,tid,sg,lane,weights);
 }
 
 inline void stage_dense_weight(device const uchar *block, device half *dest, ushort sub, ushort wk) {

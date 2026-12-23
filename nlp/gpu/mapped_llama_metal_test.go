@@ -78,7 +78,7 @@ func TestMappedQuantLlamaMetal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mapped.Release()
-	if mapped.Ctx() != 64 || mapped.kvStorage != kvF16 || mapped.table != nil || mapped.mappedEmbed == nil {
+	if mapped.Ctx() != 64 || mapped.kvStorage != kvF16 || mapped.table != nil || mapped.mappedEmbed.Shape == nil {
 		t.Fatal("expected a bounded binary16 cache and a compact embedding")
 	}
 	_, _, before := metal.WeightCacheStats()
@@ -396,14 +396,20 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 		meta["general.architecture"] = "hunyuan-dense"
 		return meta, tensors
 	}
-	for arch, exporter := range map[string]func(*nlp.Llama) (map[string]any, map[string]*tensor.Tensor){
+	for name, exporter := range map[string]func(*nlp.Llama) (map[string]any, map[string]*tensor.Tensor){
 		"granite":       nlp.GraniteToGGUF,
 		"hunyuan-dense": hunyuanFixture,
 		"phi3":          nlp.Phi3ToGGUF,
 		"qwen2":         nlp.Qwen2ToGGUF,
 		"qwen3":         nlp.Qwen3ToGGUF,
+		"qwen3-yarn":    nlp.Qwen3ToGGUF,
 	} {
-		t.Run(arch, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
+			arch, yarn := strings.CutSuffix(name, "-yarn")
+			if yarn && metal.DeviceName() != "Apple M2 Pro" {
+				t.Skip("requires M2 Pro mapped prefill")
+			}
+
 			const headDim = 128
 			cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 64, Dim: 256, Heads: 2, KVHeads: 1,
 				Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}
@@ -451,6 +457,10 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 					layer.Bq, layer.Bk, layer.Bv = bias(cfg.Dim), bias(headDim), bias(headDim)
 				}
 			}
+			if yarn {
+				// Cross the original context in every row of the ragged batch.
+				m.Config.YaRN = &nlp.YaRNScaling{Factor: 4, OrigCtx: 16}
+			}
 			meta, tensors := exporter(m)
 			raw := mappedQuantFixture(t, meta, tensors, func(name string) gguf.QuantType {
 				if strings.HasSuffix(name, "attn_v.weight") {
@@ -473,7 +483,7 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer serial.Release()
-			if serial.dk != headDim || serial.mappedEmbed == nil {
+			if serial.dk != headDim || serial.mappedEmbed.Shape == nil {
 				t.Fatalf("Metal head dimension %d or missing compact embedding", serial.dk)
 			}
 			const rows = 33
@@ -528,6 +538,7 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 			}
 
 			if arch == "qwen3" {
+				t.Run("encoder submissions", func(t *testing.T) { checkEncoderSubmissions(t, raw, cfg.Ctx) })
 				encoder, err := NewMetalEncoderFromGGUF(raw, cfg.Ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -546,6 +557,20 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 					t.Fatal("invalid embedding output shape")
 				}
 				check("encoder final row", last[0], hidden[0][(rows-1)*cfg.Dim:])
+				// Include duplicate prompts, a single private token and a longer
+				// suffix that must overwrite the preceding document's KV.
+				inputs := [][]int{prompt, append(slices.Clone(prompt[:rows-1]), 17, 91, 4), prompt}
+				got, err := encoder.(*causalMetalEncoder).ForwardLastBatch(inputs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, input := range inputs {
+					want, err := encoder.ForwardBatch([][]int{input})
+					if err != nil {
+						t.Fatal(err)
+					}
+					check("shared encoder prefix", got[i], want[0][(len(input)-1)*cfg.Dim:])
+				}
 			}
 
 			for _, pagedBytes := range []int64{0, 32 << 20} {
@@ -583,5 +608,38 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestMappedMetalYaRN(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	raw := mappedLlamaFixture(t)
+	const prefix = "llama.rope.scaling."
+	raw.Metadata[prefix+"type"] = "yarn"
+	raw.Metadata[prefix+"factor"] = float32(4)
+	raw.Metadata[prefix+"original_context_length"] = uint32(24)
+	raw.Metadata[prefix+"attn_factor"] = float32(0.75)
+	raw.Metadata[prefix+"yarn_beta_fast"] = float32(12)
+	raw.Metadata[prefix+"yarn_beta_slow"] = float32(0.5)
+	d, err := NewMetalFromGGUF(raw, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	gain := 0.75 * (1 + 0.1*math.Log(4))
+	want := float32(gain * gain / math.Sqrt(64))
+	if d.scale != want || d.posDiv != 1 {
+		t.Fatalf("attention scale %g, position divisor %g, want %g and 1", d.scale, d.posDiv, want)
+	}
+	inv, _ := backend.RoPEFreqs(64, backend.RoPEAttrs{Base: 10000, YaRNScale: 4, YaRNOrigCtx: 24, YaRNBetaFast: 12, YaRNBetaSlow: 0.5})
+	if len(d.invHost) != len(inv) {
+		t.Fatalf("got %d rotary frequencies, want %d", len(d.invHost), len(inv))
+	}
+	for i, f := range inv {
+		if d.invHost[i] != float32(f) {
+			t.Fatalf("frequency %d = %g, want %g", i, d.invHost[i], f)
+		}
 	}
 }

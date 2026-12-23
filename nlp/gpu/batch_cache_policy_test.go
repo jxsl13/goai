@@ -1,0 +1,497 @@
+package gpu
+
+import (
+	"context"
+	"errors"
+	"io"
+	"math"
+	"slices"
+	"testing"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+)
+
+type cachePolicyDecoder struct {
+	read, saved int
+}
+
+type cachePolicySequence struct {
+	decoder *cachePolicyDecoder
+	pos     int
+}
+
+func (d *cachePolicyDecoder) Ctx() int { return 64 }
+func (d *cachePolicyDecoder) Close()   {}
+func (d *cachePolicyDecoder) NewSequence() gpudecode.BatchSequence {
+	return &cachePolicySequence{decoder: d}
+}
+
+func (d *cachePolicyDecoder) NewSequenceForPrompt(tokens []int) gpudecode.BatchSequence {
+	d.read++
+	return &cachePolicySequence{decoder: d, pos: len(tokens) - 1}
+}
+
+func (*cachePolicyDecoder) Decode(active []gpudecode.BatchSequence, tokens []int32) ([]int32, error) {
+	out := make([]int32, len(tokens))
+	for i, seq := range active {
+		seq.(*cachePolicySequence).pos++
+		out[i] = tokens[i] + 1
+	}
+	return out, nil
+}
+
+func (*cachePolicyDecoder) Logits([]gpudecode.BatchSequence, []int32) (gpudecode.BatchLogits, error) {
+	return nil, errors.New("cache test expects greedy decoding")
+}
+
+func (s *cachePolicySequence) Len() int               { return s.pos }
+func (*cachePolicySequence) Release()                 {}
+func (s *cachePolicySequence) RememberPrompt([]int)   { s.decoder.saved++ }
+func (s *cachePolicySequence) RememberConsumed([]int) { s.decoder.saved++ }
+
+func TestBatchRequestCachePromptOverridesScheduler(t *testing.T) {
+	for _, spec := range []struct {
+		name     string
+		reuse    bool
+		override *bool
+		want     bool
+	}{{"warm default", true, nil, true}, {"cold override", true, new(false), false},
+		{"cold default", false, nil, false}, {"warm override", false, new(true), true}} {
+		t.Run(spec.name, func(t *testing.T) {
+			d := new(cachePolicyDecoder)
+			s, err := NewBatchScheduler(d, BatchSchedulerConfig{ReusePrompt: spec.reuse})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			stream, err := s.Submit(context.Background(), BatchRequest{
+				Prompt: []int{1, 2, 3}, MaxNew: 1, CachePrompt: spec.override,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if token, err := stream.Next(context.Background()); err != nil || token != 4 {
+				t.Fatalf("generated token=%d err=%v", token, err)
+			}
+			if _, err := stream.Next(context.Background()); !errors.Is(err, io.EOF) {
+				t.Fatalf("completion ended with %v", err)
+			}
+			want := 0
+			if spec.want {
+				want = 2
+			}
+			if stream.CachedPromptTokens() != want || d.saved != want || (d.read != 0) != spec.want {
+				t.Fatalf("cache reads %d, saved states %d, cached tokens %d", d.read, d.saved, stream.CachedPromptTokens())
+			}
+		})
+	}
+}
+
+type cachePolicyForks struct {
+	count int
+	tails bool
+}
+
+func (*cachePolicyForks) promptLoRADefaults() []float32  { return nil }
+func (d *cachePolicyForks) canForkPromptTail() bool      { return d.tails }
+func (*cachePolicyForks) promptForkNeedsLiveState() bool { return false }
+func (d *cachePolicyForks) forkPromptPrefixes(forks []promptPrefixFork) error {
+	d.count += len(forks)
+	return nil
+}
+
+func TestColdRequestsNeitherGiveNorReceiveConcurrentPrefixes(t *testing.T) {
+	history := make([]int, 40)
+	for i := range history {
+		history[i] = i
+	}
+	for _, spec := range []struct {
+		name           string
+		source, target bool
+		copies         int
+	}{{"cold source", false, true, 0}, {"cold target", true, false, 0}, {"both warm", true, true, 1}} {
+		t.Run(spec.name, func(t *testing.T) {
+			d := new(cachePolicyForks)
+			b := new(batchIteration)
+			source := &scheduledBatchRequest{history: history, pos: 32, reusePrompt: spec.source, stream: new(BatchStream)}
+			target := &scheduledBatchRequest{history: history, reusePrompt: spec.target, stream: new(BatchStream)}
+			if err := b.sharePromptPrefixes(d, []*scheduledBatchRequest{source, target}); err != nil {
+				t.Fatal(err)
+			}
+			if d.count != spec.copies || target.pos != 32*spec.copies {
+				t.Fatalf("copied %d prefixes, target position is %d", d.count, target.pos)
+			}
+		})
+	}
+}
+
+func TestConcurrentPromptTailPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*scheduledBatchRequest, *scheduledBatchRequest)
+		want   int
+	}{
+		{"matching", nil, 14},
+		{"different sampling row", func(_, r *scheduledBatchRequest) { r.history[14]++ }, 14},
+		{"different tail", func(_, r *scheduledBatchRequest) { r.history[13]++ }, 0},
+		{"uncached source", func(r, _ *scheduledBatchRequest) { r.reusePrompt = false }, 0},
+		{"uncached target", func(_, r *scheduledBatchRequest) { r.reusePrompt = false }, 0},
+		{"different adapter", func(_, r *scheduledBatchRequest) { r.lora = []float32{1} }, 0},
+		{"mtp", func(r, _ *scheduledBatchRequest) { r.mtp = true }, 0},
+		{"unfinished longer source", func(r, _ *scheduledBatchRequest) { r.history = append(r.history, 1); r.pos = 5 }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &scheduledBatchRequest{history: make([]int, 15), pos: 14, reusePrompt: true, stream: new(BatchStream)}
+			target := &scheduledBatchRequest{history: make([]int, 15), reusePrompt: true, stream: new(BatchStream)}
+			if tc.change != nil {
+				tc.change(source, target)
+			}
+			var step batchIteration
+			dec := &cachePolicyForks{tails: true}
+			if err := step.sharePromptPrefixes(dec, []*scheduledBatchRequest{source, target}); err != nil {
+				t.Fatal(err)
+			}
+			if target.pos != tc.want || target.stream.CachedPromptTokens() != tc.want || len(step.prefillWait) > 0 && step.prefillWait[1] {
+				t.Fatalf("reused %d rows, want %d, waits %v", target.pos, tc.want, step.prefillWait)
+			}
+		})
+	}
+}
+
+func TestHardLogitBiasMasksScoresAndGreedyTokens(t *testing.T) {
+	bias := map[int]float32{0: float32(math.Inf(-1))}
+	if err := validateBatchLogitBias(bias); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []float32{float32(math.Inf(1)), float32(math.NaN()), -101, 101} {
+		if err := validateBatchLogitBias(map[int]float32{0: value}); err == nil {
+			t.Fatalf("accepted invalid bias %g", value)
+		}
+	}
+	logits := []float32{31, 4, 2}
+	if got := sampleBatchRow(nil, logits, make([]float64, len(logits)), nil, bias); got != 1 {
+		t.Fatalf("sampled masked token: got %d, want 1", got)
+	}
+	b := batchIteration{
+		masks:        [][]uint32{{7}},
+		samplingRows: []batchSamplingRow{{bias: bias}},
+	}
+	b.packMasks(len(logits))
+	if got := b.maskWords[0]; got != 6 || b.masks[0][0] != 7 {
+		t.Fatalf("mask = %b, guide mask = %b", got, b.masks[0][0])
+	}
+	for _, s := range batchHostLogprobs(logits, nil, bias, 1, 2) {
+		if s.ID == 0 {
+			t.Fatal("returned a score for a masked token")
+		}
+	}
+}
+
+func TestConcurrentPrefixAdapterGroups(t *testing.T) {
+	for _, pos := range []int{0, 32} {
+		// Interleave otherwise identical requests so matching scales must
+		// still find each other across a different adapter and the base.
+		mixes := [][]float32{{1, 0}, {0, 1}, {0, 0}, {1, 0}, {.5, 0}, {0, 1}}
+		running := make([]*scheduledBatchRequest, len(mixes))
+		for i, mix := range mixes {
+			running[i] = &scheduledBatchRequest{lora: mix, reusePrompt: true, history: make([]int, 40), stream: new(BatchStream)}
+		}
+		running[0].pos, running[1].pos = pos, pos
+		var b batchIteration
+		d := new(cachePolicyForks)
+		if err := b.sharePromptPrefixes(d, running); err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range running {
+			follower := i == 3 || i == 5
+			want := 0
+			if follower {
+				want = pos
+			}
+			if b.prefillWait[i] != (pos == 0 && follower) || r.stream.CachedPromptTokens() != want {
+				t.Errorf("position %d row %d: waiting %t cached %d", pos, i, b.prefillWait[i], r.stream.CachedPromptTokens())
+			}
+		}
+	}
+}
+
+func BenchmarkConcurrentPrefixAdapterGroups(b *testing.B) {
+	const rows = 64
+	history := make([]int, 4097)
+	running := make([]*scheduledBatchRequest, rows)
+	for i := range running {
+		mix := make([]float32, 8)
+		mix[i%len(mix)] = 1
+		running[i] = &scheduledBatchRequest{lora: mix, reusePrompt: true, history: slices.Clone(history), stream: new(BatchStream)}
+	}
+	var step batchIteration
+	var dec cachePolicyForks
+	b.ReportAllocs()
+	for b.Loop() {
+		for i, r := range running {
+			r.pos = 0
+			if i < 8 {
+				r.pos = 4096
+			}
+		}
+		if err := step.sharePromptPrefixes(&dec, running); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(dec.count)/float64(b.N), "forks/op")
+}
+
+func TestSharedPromptTokens(t *testing.T) {
+	a := make([]int, 3*sharedPromptBlock+7)
+	for i := range a {
+		a[i] = i + 1
+	}
+	b := slices.Clone(a)
+	for i := range a {
+		want := i - i%sharedPromptBlock
+		if got := sharedPromptTokens(a, b[:i]); got != want {
+			t.Fatalf("length %d: got %d want %d", i, got, want)
+		}
+		b[i]++
+		if got := sharedPromptTokens(b, a); got != want {
+			t.Fatalf("difference at %d: got %d want %d", i, got, want)
+		}
+		b[i]--
+	}
+}
+
+func TestQueuedPrefixEligibility(t *testing.T) {
+	request := func() *scheduledBatchRequest {
+		return &scheduledBatchRequest{history: make([]int, 97), promptLen: 97, reusePrompt: true}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*scheduledBatchRequest)
+	}{
+		{"cold", func(r *scheduledBatchRequest) { r.reusePrompt = false }},
+		{"different adapter", func(r *scheduledBatchRequest) { r.lora = []float32{1} }},
+		{"draft state", func(r *scheduledBatchRequest) { r.mtp = true }},
+		{"preempted", func(r *scheduledBatchRequest) { r.preempted = true }},
+		{"complete hit", func(r *scheduledBatchRequest) { r.history[80] = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leader, next := request(), request()
+			next.history[80] = 1
+			tc.change(next)
+			s := BatchScheduler{waiting: []*scheduledBatchRequest{next}}
+			s.planQueuedPrefix([]*scheduledBatchRequest{leader})
+			if leader.queuedPrefix > 0 {
+				t.Fatalf("unexpected split at %d", leader.queuedPrefix)
+			}
+		})
+	}
+	leader, next := request(), request()
+	s := BatchScheduler{}
+	s.planQueuedPrefix([]*scheduledBatchRequest{leader})
+	leader.pos = 32
+	next.history[80] = 1
+	s.waiting = append(s.waiting, next)
+	s.planQueuedPrefix([]*scheduledBatchRequest{leader})
+	if leader.queuedPrefix != 80 {
+		t.Fatalf("late arrival should split at 80, got %d", leader.queuedPrefix)
+	}
+}
+
+func TestQueuedPrefixChoosesLongestEligibleLeader(t *testing.T) {
+	request := func(n int) *scheduledBatchRequest {
+		r := &scheduledBatchRequest{history: make([]int, 129), promptLen: 129, reusePrompt: true}
+		r.history[n] = 1
+		return r
+	}
+	next := request(128)
+	short, long, tie, decoding, other := request(64), request(96), request(96), request(112), request(120)
+	decoding.pos = 128
+	other.lora = []float32{1}
+	s := BatchScheduler{waiting: []*scheduledBatchRequest{next}}
+	running := []*scheduledBatchRequest{decoding, short, long, tie, other}
+	s.planQueuedPrefix(running)
+	if long.queuedPrefix != 96 {
+		t.Fatalf("queued boundary = %d, want 96", long.queuedPrefix)
+	}
+	for _, r := range []*scheduledBatchRequest{short, tie, decoding, other} {
+		if r.queuedPrefix > 0 {
+			t.Fatalf("extra split at %d", r.queuedPrefix)
+		}
+	}
+}
+
+func TestMetalSlotPromptSimilarity(t *testing.T) {
+	prompt := []int{1, 2, 3, 4}
+	for _, tc := range []struct {
+		name                 string
+		threshold            float32
+		wantSlot, wantLength int
+	}{
+		{"disabled", 0, 0, 1},
+		{"above", .49, 1, 2},
+		{"equal", .5, 0, 1},
+		{"below", .9, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := batchedMetalDecoder{
+				model: &Decoder{}, slotSimilarity: &tc.threshold,
+				slots: []*metalBatchSequence{nil, nil, {}, nil},
+				prefixes: []metalSlotPrefix{
+					{live: []int{1, 9}, used: 1},
+					{live: []int{1, 2, 9}, used: 2},
+					{live: prompt},
+					{live: prompt, lora: "other", used: 3},
+				},
+			}
+			seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+			if seq.slot != tc.wantSlot || seq.length != tc.wantLength {
+				t.Fatalf("slot %d reused %d, want slot %d reusing %d", seq.slot, seq.length, tc.wantSlot, tc.wantLength)
+			}
+		})
+	}
+	// A full match qualifies before the last token is set aside for logits.
+	threshold := float32(.9)
+	b := batchedMetalDecoder{model: &Decoder{}, slotSimilarity: &threshold, slots: make([]*metalBatchSequence, 2),
+		prefixes: []metalSlotPrefix{{}, {live: prompt, used: 1}}}
+	if seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence); seq.slot != 1 || seq.length != 3 {
+		t.Fatalf("exact match: slot %d length %d", seq.slot, seq.length)
+	}
+}
+
+func TestMetalIdleSlotRecency(t *testing.T) {
+	b := batchedMetalDecoder{model: &Decoder{}, slots: make([]*metalBatchSequence, 2), slotSimilarity: new(float32)}
+	first := b.NewSequenceForPrompt([]int{1}).(*metalBatchSequence)
+	second := b.NewSequenceForPrompt([]int{2}).(*metalBatchSequence)
+	// The second request finishes first. Its slot should be the first
+	// reused for an unrelated prompt, even though it started later.
+	second.length = 1
+	second.RememberConsumed([]int{2})
+	second.Release()
+	first.length = 1
+	first.RememberConsumed([]int{1})
+	first.Release()
+	next := b.NewSequenceForPrompt([]int{3}).(*metalBatchSequence)
+	if next.slot != second.slot {
+		t.Fatalf("reused slot %d, want least recently completed slot %d", next.slot, second.slot)
+	}
+}
+
+func TestQueuedPrefixHeadChanges(t *testing.T) {
+	request := func(n int) *scheduledBatchRequest {
+		r := &scheduledBatchRequest{ctx: t.Context(), history: make([]int, 161), promptLen: 161, reusePrompt: true}
+		r.history[n] = 1
+		return r
+	}
+	for _, previous := range []int{0, 96} {
+		leader := request(160)
+		running := []*scheduledBatchRequest{leader}
+		head := request(previous)
+		ctx, cancel := context.WithCancel(t.Context())
+		head.ctx = ctx
+		head.stopWake = context.AfterFunc(ctx, func() {})
+		head.stream = &BatchStream{tokens: make(chan BatchToken)}
+		s := BatchScheduler{waiting: []*scheduledBatchRequest{head, request(128)}}
+		s.planQueuedPrefix(running)
+		cancel()
+		if leader.queuedPrefix != previous {
+			t.Fatalf("first split = %d, want %d", leader.queuedPrefix, previous)
+		}
+		leader.pos = 32
+		s.requestCanceled()
+		running = s.admit(&batchIteration{pressureAt: 1}, running)
+		if !errors.Is(head.stream.err, context.Canceled) {
+			t.Fatalf("queue head finished with %v", head.stream.err)
+		}
+		s.planQueuedPrefix(running)
+		if leader.queuedPrefix != 128 {
+			t.Fatalf("after replacing %d-token match: split = %d, want 128", previous, leader.queuedPrefix)
+		}
+		leader.pos = 120
+		s.planQueuedPrefix(running)
+		if leader.queuedPrefix != 128 {
+			t.Fatal("unchanged head lost the imminent split")
+		}
+		if previous == 0 {
+			s.waiting = nil
+		} else {
+			// A previously admitted head can return after preemption.
+			head.preempted = true
+			s.waiting[0] = head
+		}
+		s.planQueuedPrefix(running)
+		if leader.queuedPrefix != 0 {
+			t.Fatal("obsolete split survived a queue change")
+		}
+	}
+}
+
+func TestMetalResidentReplayEligibility(t *testing.T) {
+	history := []int{1, 2, 3}
+	row := &gptStorageBuffer{n: 64}
+	d := &batchedMetalDecoder{model: &Decoder{v: 64, logits: new(bufSlot)}, slots: make([]*metalBatchSequence, 2), prefixes: make([]metalSlotPrefix, 2), lora: &metalLoRA{defaults: []float32{1}}}
+	d.model.logits.b = row
+	last := metalReplayRow{slot: 1, buf: row}
+	d.prefixes[1] = metalSlotPrefix{live: history, lora: d.loraKeyFor(nil)}
+	for _, change := range []func(*scheduledBatchRequest){
+		func(r *scheduledBatchRequest) { r.history = []int{1, 2, 4} },
+		func(r *scheduledBatchRequest) { r.lora = []float32{0} },
+		func(r *scheduledBatchRequest) { r.preempted = true },
+		func(r *scheduledBatchRequest) { r.reusePrompt = false },
+		func(r *scheduledBatchRequest) { r.drafts = true },
+		func(r *scheduledBatchRequest) { r.mtp = true },
+		func(r *scheduledBatchRequest) { r.deferredTokens = 1 },
+	} {
+		r := &scheduledBatchRequest{history: history, reusePrompt: true}
+		change(r)
+		if d.reserveReplay(r, last) != nil || r.resident != nil {
+			t.Fatalf("unexpected replay for %+v", r)
+		}
+	}
+	r := &scheduledBatchRequest{history: history, reusePrompt: true, lora: []float32{1}}
+	d.model.logits.b = &gptStorageBuffer{n: 64}
+	if d.reserveReplay(r, last) != nil {
+		t.Fatal("replayed replaced buffer")
+	}
+	d.model.logits.b = row
+	d.slotSimilarity = new(float32(0))
+	if d.reserveReplay(r, last) != nil {
+		t.Fatal("overrode recency-only selection")
+	}
+	d.slotSimilarity = new(float32(.1))
+	seq := d.reserveReplay(r, last)
+	if seq == nil || seq.slot != 1 || seq.length != 3 || r.resident == nil || r.resident.buf != row {
+		t.Fatal("matching adapter did not reuse resident row")
+	}
+	// Abandoning the reservation without a successful generation must
+	// prevent a subsequent cache hit.
+	seq.Release()
+	if d.reserveReplay(&scheduledBatchRequest{history: history, reusePrompt: true}, last) != nil {
+		t.Fatal("replayed unpublished history")
+	}
+}
+
+func TestConcurrentMTPWaitsForCommittedBatch(t *testing.T) {
+	// The leader starts at an unaligned cache hit. Its ordinary next group
+	// ends at 201. The prompts diverge inside the following 96-row group.
+	const width = 96
+	source := &scheduledBatchRequest{mtp: true, reusePrompt: true, history: make([]int, 304), promptLen: 304, pos: 105, stream: new(BatchStream)}
+	target := &scheduledBatchRequest{mtp: true, reusePrompt: true, history: make([]int, 303), promptLen: 303, stream: new(BatchStream)}
+	target.history[258] = 1
+	plain := &scheduledBatchRequest{reusePrompt: true, history: make([]int, 304), promptLen: 304, pos: 256, stream: new(BatchStream)}
+	running := []*scheduledBatchRequest{source, plain, target}
+	step := batchIteration{mtpForkRows: width}
+	dec := new(cachePolicyForks)
+	if err := step.sharePromptPrefixes(dec, running); err != nil {
+		t.Fatal(err)
+	}
+	if !step.prefillWait[2] || step.prefillEnd[0] != 0 || dec.count != 0 {
+		t.Fatalf("early copy or split: waits %v, stops %v, forks %d", step.prefillWait, step.prefillEnd, dec.count)
+	}
+	source.pos += width
+	if err := step.sharePromptPrefixes(dec, running); err != nil {
+		t.Fatal(err)
+	}
+	if target.pos != source.pos || dec.count != 1 || target.stream.CachedPromptTokens() != source.pos || step.prefillWait[2] {
+		t.Fatalf("forked %d tokens from position %d, forks %d", target.pos, source.pos, dec.count)
+	}
+}

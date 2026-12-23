@@ -26,6 +26,16 @@ type RecorderProfile struct {
 	OmittedUnsupported int
 	// TimestampFrequency is the calibrated GPU counter frequency in ticks per second.
 	TimestampFrequency uint64
+	// HostCommit is the host uptime immediately before command submission.
+	HostCommit time.Duration
+	// GPUStart and GPUEnd are Metal's execution timestamps on the host
+	// uptime clock. Zero indicates an unavailable timestamp.
+	GPUStart time.Duration
+	// GPUEnd marks the end of GPU execution.
+	GPUEnd time.Duration
+	// HostWaitEnd is the host uptime when waiting for completion returned.
+	// A delayed Wait call can include host work after GPU completion.
+	HostWaitEnd time.Duration
 	// CommandDuration is the elapsed GPU time for the complete command buffer.
 	CommandDuration time.Duration
 	// EventSpan runs from the first valid event's start to the latest valid event's end.

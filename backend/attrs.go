@@ -120,6 +120,10 @@ func (a ConvAttrs) WithDefaults() ConvAttrs {
 type PoolAttrs struct {
 	Kernel int // pooling window size
 	Stride int // window step; 0 → Kernel (non-overlapping windows)
+	// Pad adds Pad elements on every spatial edge, at most Kernel/2 (PyTorch's
+	// rule). Max pooling pads with −Inf; average pooling pads with zeros and still
+	// divides by Kernel² (PyTorch's count_include_pad=True).
+	Pad int
 }
 
 func (PoolAttrs) opAttrs() {}
@@ -131,6 +135,104 @@ func (a PoolAttrs) WithDefaults() PoolAttrs {
 	}
 	return a
 }
+
+// UpsampleMode selects the OpUpsample2D interpolation.
+type UpsampleMode int
+
+const (
+	// UpsampleNearest copies source pixel ⌊dst·in/out⌋, PyTorch's mode="nearest".
+	UpsampleNearest UpsampleMode = iota
+	// UpsampleBilinear interpolates the four neighbours of source position
+	// (dst+0.5)·in/out − 0.5, PyTorch's mode="bilinear" with align_corners=False.
+	UpsampleBilinear
+)
+
+// UpsampleAttrs parameterises OpUpsample2D: the output spatial size and the mode.
+// The sizes may be smaller than the input, so the op also downsamples.
+type UpsampleAttrs struct {
+	// OutH is the output height.
+	OutH int
+	// OutW is the output width.
+	OutW int
+	// Mode is the interpolation; the zero value is UpsampleNearest.
+	Mode UpsampleMode
+}
+
+func (UpsampleAttrs) opAttrs() {}
+
+// GridSampleAttrs parameterises OpGridSample, which samples bilinearly with
+// zero padding as PyTorch's grid_sample(mode="bilinear", padding_mode="zeros").
+type GridSampleAttrs struct {
+	// AlignCorners maps grid -1 and 1 to the centres of the corner pixels.
+	// The zero value maps them to the outer edges of the corner pixels,
+	// PyTorch's default align_corners=False.
+	AlignCorners bool
+}
+
+func (GridSampleAttrs) opAttrs() {}
+
+// ReflectPad2DAttrs gives the non-negative padding on each NCHW spatial edge.
+// Each pad must be smaller than the corresponding input dimension.
+type ReflectPad2DAttrs struct {
+	// Left is the number of columns to mirror before the image.
+	Left int
+	// Right is the number of columns to mirror after the image.
+	Right int
+	// Top is the number of rows to mirror above the image.
+	Top int
+	// Bottom is the number of rows to mirror below the image.
+	Bottom int
+}
+
+func (ReflectPad2DAttrs) opAttrs() {}
+
+// ConvTranspose2DAttrs specifies the geometry of NCHW transposed convolution.
+// The zero value means unit stride and dilation, one group and no padding.
+type ConvTranspose2DAttrs struct {
+	// StrideH is the vertical input stride.
+	StrideH int
+	// StrideW is the horizontal input stride.
+	StrideW int
+	// PadH is the amount subtracted from either vertical edge.
+	PadH int
+	// PadW is the amount subtracted from either horizontal edge.
+	PadW int
+	// OutputPadH extends the bottom of the output.
+	OutputPadH int
+	// OutputPadW extends the right of the output.
+	OutputPadW int
+	// DilationH is the distance between vertical kernel taps.
+	DilationH int
+	// DilationW is the distance between horizontal kernel taps.
+	DilationW int
+	// Groups partitions input and output channels into independent blocks.
+	Groups int
+}
+
+func (ConvTranspose2DAttrs) opAttrs() {}
+
+// FFTNorm selects where a real Fourier transform pair applies normalization.
+type FFTNorm uint8
+
+const (
+	// FFTBackward leaves the forward transform unscaled and divides the inverse by H×W.
+	FFTBackward FFTNorm = iota
+	// FFTForward divides the forward by H×W and leaves the inverse unscaled.
+	FFTForward
+	// FFTOrtho divides both transforms by sqrt(H×W).
+	FFTOrtho
+)
+
+// FFT2Attrs configures a real FFT over the last two spatial axes.
+type FFT2Attrs struct {
+	// Norm specifies the scaling convention. The zero value is FFTBackward.
+	Norm FFTNorm
+	// Width is the real output width for OpIRFFT2, including odd widths.
+	// Use zero for OpRFFT2, which obtains the width from its input.
+	Width int
+}
+
+func (FFT2Attrs) opAttrs() {}
 
 // ReduceAttrs parameterises the axis-reductions (OpSum, OpMean, OpMax, OpMin).
 // Its zero value (Axes nil, KeepDims false) already means "reduce over every axis
@@ -855,6 +957,12 @@ var opAttrsSpec = [numOps]attrsSpec{
 	OpLayerNormSequenceClassifierBackward: attrsOf(LayerNormSequenceClassifierAttrs{}),
 	OpPatchEmbedSequence:                  attrsOf(PatchEmbedSequenceAttrs{}),
 	OpPatchEmbedSequenceBackward:          attrsOf(PatchEmbedSequenceAttrs{}),
+	OpUpsample2D:                          attrsOf(UpsampleAttrs{}),
+	OpGridSample:                          attrsOf(GridSampleAttrs{}),
+	OpReflectPad2D:                        attrsOf(ReflectPad2DAttrs{}),
+	OpConvTranspose2D:                     attrsOf(ConvTranspose2DAttrs{}),
+	OpRFFT2:                               attrsOf(FFT2Attrs{}),
+	OpIRFFT2:                              attrsOf(FFT2Attrs{}),
 	OpRMSNorm:                             attrsOf(NormAttrs{}),
 	OpRMSNormBackward:                     attrsOf(NormAttrs{}),
 	OpRoPE:                                attrsOf(RoPEAttrs{}),

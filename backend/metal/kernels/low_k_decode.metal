@@ -59,6 +59,22 @@ inline float dot_block(device const uchar *w, thread const float4 *x, float2 inp
            float(*(device const half *)(w + 82)) * minSum;
 }
 
+inline float2 low_k_inputs(device const float4 *input, thread float4 *x,
+                           ushort halfBlock, ushort firstPlane, ushort chunk) {
+    float2 inputSums = 0;
+    #pragma clang loop unroll(full)
+    for (ushort plane = 0; plane < 2; ++plane) {
+        uint offset = 32 * halfBlock + 8 * (firstPlane + plane) + chunk / 4;
+        #pragma clang loop unroll(full)
+        for (ushort part = 0; part < 4; ++part) {
+            float4 value = input[offset + part];
+            x[4 * plane + part] = value.xzyw;
+            if (!q3) inputSums[plane] += dot(value, float4(1));
+        }
+    }
+    return inputSums;
+}
+
 kernel void low_k_decode(device const float4 *input [[buffer(0)]], device const uchar *weights [[buffer(1)]],
     device float *out [[buffer(2)]], constant uint2 &shape [[buffer(3)]],
     uint group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],
@@ -79,17 +95,7 @@ kernel void low_k_decode(device const float4 *input [[buffer(0)]], device const 
     float acc[4] = {};
     for (uint block = 0; block < blocks; ++block) {
         float4 x[8];
-        float2 inputSums = 0;
-        #pragma clang loop unroll(full)
-        for (ushort plane = 0; plane < 2; ++plane) {
-            uint offset = block * 64 + 32 * halfBlock + 8 * (firstPlane + plane) + chunk / 4;
-            #pragma clang loop unroll(full)
-            for (ushort part = 0; part < 4; ++part) {
-                float4 value = input[offset + part];
-                x[4 * plane + part] = value.xzyw;
-                if (!q3) inputSums[plane] += dot(value, float4(1));
-            }
-        }
+        float2 inputSums = low_k_inputs(input + block * 64, x, halfBlock, firstPlane, chunk);
         #pragma clang loop unroll(full)
         for (ushort row = 0; row < rowsPerTeam; ++row) {
             if (fullGroups || firstRow + row < shape.y) {
@@ -105,5 +111,43 @@ kernel void low_k_decode(device const float4 *input [[buffer(0)]], device const 
             total += simd_shuffle_xor(total, step);
         if (localLane == 0 && (fullGroups || firstRow + row < shape.y))
             out[firstRow + row] = total;
+    }
+}
+
+// Each eight-lane team handles a different block of the selected expert.
+// The two SIMD groups compute gate and up together, or four down rows.
+kernel void qmatmul_q3k_indexed(
+    device const float4 *input [[buffer(0)]], device const uchar *gate [[buffer(1)]],
+    device const uchar *up [[buffer(2)]], device float *out [[buffer(3)]],
+    device const uint *expert [[buffer(4)]], constant uint *shape [[buffer(5)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],
+    ushort simd [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float2 projectedUp;
+    const uint blocks = shape[0] / 256, n = shape[1], slot = group.y;
+    const bool paired = shape[3] != 0;
+    const uint col = paired ? 2 * group.x : 4 * group.x + 2 * simd;
+    const ulong rowBytes = ulong(blocks) * 110;
+    device const uchar *bank = paired && simd == 1 ? up : gate;
+    device const uchar *weights = bank + (ulong(expert[slot]) * n + col) * rowBytes;
+    input += ulong(paired ? slot / shape[2] : slot) * blocks * 64;
+    const ushort halfBlock = (lane % 8) / 4, firstPlane = lane & 2, chunk = (lane % 2) * 16;
+    float2 sum = 0;
+    for (uint block = lane / 8; block < blocks; block += 4) {
+        float4 x[8];
+        low_k_inputs(input + block * 64, x, halfBlock, firstPlane, chunk);
+        device const uchar *w = weights + block * 110;
+        sum.x += dot_block(w, x, float2(0), halfBlock, firstPlane, chunk);
+        sum.y += dot_block(w + rowBytes, x, float2(0), halfBlock, firstPlane, chunk);
+    }
+    sum = simd_sum(sum);
+    if (paired) {
+        if (simd == 1 && lane == 0) projectedUp = sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (simd != 0) return;
+        if (lane == 0) sum = (sum / (1.f + exp(-sum))) * projectedUp;
+    }
+    if (lane == 0) {
+        out[ulong(slot) * n + col] = sum.x;
+        out[ulong(slot) * n + col + 1] = sum.y;
     }
 }

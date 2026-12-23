@@ -18,7 +18,7 @@ func TestQwen4Split(t *testing.T) {
 		{"\u202fß..Foo", []string{"\u202fß", "..", "Foo"}},
 		{"", nil},
 	} {
-		if got := slices.Collect(splitBPEWords(tc.text, true, 1)); !slices.Equal(got, tc.want) {
+		if got := slices.Collect(splitBPEWords(tc.text, true, 1, false)); !slices.Equal(got, tc.want) {
 			t.Errorf("%q split into %q, want %q", tc.text, got, tc.want)
 		}
 	}
@@ -104,7 +104,9 @@ func TestBPEOneBytePieces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tok.qwen4 = qwen
+		if qwen {
+			tok.pre = &bpeQwen4
+		}
 		for b := range 256 {
 			got := tok.Encode(string([]byte{byte(b)}))
 			if !slices.Equal(got, []int{b}) {
@@ -158,7 +160,7 @@ func TestBPEDecodeAcrossVocabularyEntries(t *testing.T) {
 func TestQwen2Split(t *testing.T) {
 	text := "foo_bar 123 e\u0301!\r\nGo"
 	want := []string{"foo", "_bar", " ", "1", "2", "3", " e", "\u0301!\r\n", "Go"}
-	if got := slices.Collect(splitBPEWords(text, false, 1)); !slices.Equal(got, want) {
+	if got := slices.Collect(splitBPEWords(text, false, 1, false)); !slices.Equal(got, want) {
 		t.Errorf("%q split into %q, want %q", text, got, want)
 	}
 }

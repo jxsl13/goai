@@ -43,6 +43,12 @@ func TestRecorderMatMulStridedB(t *testing.T) {
 		rec.Free()
 		t.Fatal(err)
 	}
+	// Accumulate the same band into its existing product. The fallback
+	// must honor both the nonzero B offset and the result's initial value.
+	if err := rec.matmulRec(a, b, c, m, k, n, stride, offset, 1); err != nil {
+		rec.Free()
+		t.Fatal(err)
+	}
 	if err := rec.Finish(); err != nil {
 		rec.Free()
 		t.Fatal(err)
@@ -58,6 +64,7 @@ func TestRecorderMatMulStridedB(t *testing.T) {
 			for inner := range k {
 				want += float64(aHost[row*k+inner]) * float64(bHost[inner*stride+offset+col])
 			}
+			want *= 2
 			if delta := math.Abs(float64(got[row*n+col]) - want); delta > 1e-5*math.Max(1, math.Abs(want)) {
 				t.Fatalf("[%d,%d]: got %v want %v", row, col, got[row*n+col], want)
 			}

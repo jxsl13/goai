@@ -175,6 +175,12 @@ const (
 	OpLayerNormSequenceClassifierBackward // fused boundary backward: (...,dO)→(dX,dGamma,dBeta,dW,dB)
 	OpPatchEmbedSequence                  // biased patch projection packed after one shared class row per batch plus shared positions
 	OpPatchEmbedSequenceBackward          // fused boundary backward: (...,dO)→(dPatches,dClass,dPos,dW,dB)
+	OpUpsample2D                          // resize x[N,C,H,W] to [N,C,OutH,OutW], nearest or bilinear (UpsampleAttrs)
+	OpGridSample                          // sample x[N,C,H,W] at grid[N,Ho,Wo,2] → [N,C,Ho,Wo], bilinear, zero padding (GridSampleAttrs)
+	OpReflectPad2D                        // reflect NCHW spatial edges (ReflectPad2DAttrs)
+	OpConvTranspose2D                     // transposed cross-correlation with optional bias (ConvTranspose2DAttrs)
+	OpRFFT2                               // real FFT over the last two axes (FFT2Attrs)
+	OpIRFFT2                              // inverse packed real FFT (FFT2Attrs)
 
 	numOps
 )
@@ -289,6 +295,12 @@ var opName = [...]string{
 	OpLayerNormSequenceClassifierBackward: "layernorm_sequence_classifier_backward",
 	OpPatchEmbedSequence:                  "patch_embed_sequence",
 	OpPatchEmbedSequenceBackward:          "patch_embed_sequence_backward",
+	OpUpsample2D:                          "upsample2d",
+	OpGridSample:                          "grid_sample",
+	OpReflectPad2D:                        "reflect_pad2d",
+	OpConvTranspose2D:                     "conv_transpose2d",
+	OpRFFT2:                               "rfft2",
+	OpIRFFT2:                              "irfft2",
 }
 
 // String implements fmt.Stringer.

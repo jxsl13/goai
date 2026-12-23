@@ -11,6 +11,7 @@
 #include <limits.h>
 #include <math.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -46,6 +47,7 @@ void mtl_set_coop_max_m(int m) { gCoopMaxM = m; }
 
 static id<MTLDevice> gDevice = nil;
 static id<MTLCommandQueue> gQueue = nil;
+static bool gDeviceIsM2Pro;
 
 static int ensure_init(void) {
     static dispatch_once_t once;
@@ -54,6 +56,7 @@ static int ensure_init(void) {
         if (dev != nil && MPSSupportsMTLDevice(dev)) {
             gDevice = dev;
             gQueue = [dev newCommandQueue];
+            gDeviceIsM2Pro = [dev.name isEqualToString:@"Apple M2 Pro"];
         }
     });
     return (gDevice != nil && gQueue != nil) ? 0 : -1;
@@ -67,13 +70,12 @@ char* mtl_copy_device_name(void) {
     return name != NULL ? strdup(name) : NULL;
 }
 
-int mtl_available_memory(unsigned long long* bytes) {
+int mtl_memory_budget(uint64_t *limit, uint64_t *allocated, uint64_t *registryID) {
     if (ensure_init() != 0) return 0;
-    uint64_t limit = (uint64_t)gDevice.recommendedMaxWorkingSetSize;
-    if (limit == 0) return 0;
-    uint64_t used = (uint64_t)gDevice.currentAllocatedSize;
-    *bytes = limit > used ? (unsigned long long)(limit - used) : 0;
-    return 1;
+    *limit = gDevice.recommendedMaxWorkingSetSize;
+    *allocated = gDevice.currentAllocatedSize;
+    *registryID = gDevice.registryID;
+    return *limit != 0;
 }
 
 // Tagged recorder wrappers leave the default recorder as the exact retained raw MTLCommandBuffer
@@ -99,6 +101,10 @@ int mtl_available_memory(unsigned long long* bytes) {
 @property(nonatomic) uint64_t gpuTimestampStart;
 @property(nonatomic) uint64_t cpuTimestampSpan;
 @property(nonatomic) uint64_t gpuTimestampSpan;
+@property(nonatomic) uint64_t hostCommit;
+@property(nonatomic) uint64_t gpuStart;
+@property(nonatomic) uint64_t gpuEnd;
+@property(nonatomic) uint64_t hostWaitEnd;
 @property(nonatomic) BOOL completed;
 @property(nonatomic) BOOL resolved;
 @property(nonatomic) BOOL eventSnapshotReady;
@@ -237,6 +243,7 @@ recorder_unary_encoder(void* rec, int op) {
         case 7: label = @"unary.sqrt"; break;
         case 8: label = @"unary.abs"; break;
         case 9: label = @"unary.gelu"; break;
+        case 10: label = @"unary.relu2"; break;
     }
     return recorder_compute_encoder(rec, label);
 }
@@ -255,6 +262,7 @@ recorder_binary_encoder(void* rec, int op) {
         case 4: label = @"binary.max"; break;
         case 5: label = @"binary.min"; break;
         case 6: label = @"binary.swiglu"; break;
+        case 7: label = @"binary.geglu_tanh"; break;
     }
     return recorder_compute_encoder(rec, label);
 }
@@ -294,8 +302,11 @@ static void recorder_note_mps_omission(void* rec) {
 static void recorder_complete_profile(void* rec, BOOL completed) {
     if (!recorder_is_profiled(rec)) return;
     GOAIMetalProfilingRecorder* p = recorder_profile(rec);
+    p.hostWaitEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     p.completed = completed;
     if (!completed) return;
+    p.gpuStart = (uint64_t)(p.commandBuffer.GPUStartTime * 1e9);
+    p.gpuEnd = (uint64_t)(p.commandBuffer.GPUEndTime * 1e9);
     MTLTimestamp cpuEnd = 0;
     MTLTimestamp gpuEnd = 0;
     [gDevice sampleTimestamps:&cpuEnd gpuTimestamp:&gpuEnd];
@@ -453,10 +464,7 @@ static void op_end(char* unused) {
 static NSString* const kRMSNormSource =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
-     "inline void rmsnorm_row(device const float* X, device const float* G, device float* O,\n"
-     "                        int base, int dim, float eps, uint lane, uint tgsize, threadgroup float* red) {\n"
-     "  float part=0.0f;\n"
-     "  for (int j=(int)lane;j<dim;j+=(int)tgsize){ float v=X[base+j]; part+=v*v; }\n"
+     "inline float rmsnorm_scale(float part, int dim, float eps, uint lane, uint tgsize, threadgroup float* red) {\n"
      "  // The tree reduction this replaces ran a threadgroup_barrier on EVERY level — eight of them\n"
      "  // for a 256-thread group. At decode (one row, 2048 wide) that barrier latency was the whole\n"
      "  // kernel: 14.96us to move 8 KB, ~0.5 GB/s. simd_sum reduces inside a simdgroup with no\n"
@@ -468,7 +476,13 @@ static NSString* const kRMSNormSource =
      "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
      "  float tot = 0.0f;\n"
      "  for (uint i = 0u; i < nsg; i++) tot += red[i];\n"
-     "  float inv=rsqrt(tot/float(dim)+eps);\n"
+     "  return rsqrt(tot/float(dim)+eps);\n"
+     "}\n"
+     "inline void rmsnorm_row(device const float* X, device const float* G, device float* O,\n"
+     "                        int base, int dim, float eps, uint lane, uint tgsize, threadgroup float* red) {\n"
+     "  float part=0.0f;\n"
+     "  for (int j=(int)lane;j<dim;j+=(int)tgsize){ float v=X[base+j]; part+=v*v; }\n"
+     "  float inv=rmsnorm_scale(part,dim,eps,lane,tgsize,red);\n"
      "  for (int j=(int)lane;j<dim;j+=(int)tgsize){ O[base+j]=X[base+j]*inv*G[j]; }\n"
      "}\n"
      "kernel void rmsnorm(device const float* X [[buffer(0)]], device const float* G [[buffer(1)]],\n"
@@ -476,12 +490,34 @@ static NSString* const kRMSNormSource =
      "                    constant float* E [[buffer(4)]], uint row [[threadgroup_position_in_grid]],\n"
      "                    uint lane [[thread_position_in_threadgroup]], uint tgsize [[threads_per_threadgroup]]) {\n"
      "  if ((int)row >= P[0]) return;\n"
+     "  X += ulong(row) * (P[2] - P[1]);\n"
      "  threadgroup float red[32];\n"
+     "  // Keep the 16 inputs owned by each lane through the reduction.\n"
+     "  if (P[1]==4096 && tgsize==256) {\n"
+     "    uint base=row*4096+lane;\n"
+     "    float data[16],part=0;\n"
+     "    for (ushort i=0;i<16;++i) {\n"
+     "      float v=X[base+256*i];\n"
+     "      data[i]=v; part=fma(v,v,part);\n"
+     "    }\n"
+     "    float inv=rmsnorm_scale(part,4096,E[0],lane,256,red);\n"
+     "    for (ushort i=0;i<16;++i) O[base+256*i]=data[i]*inv*G[lane+256*i];\n"
+     "    return;\n"
+     "  }\n"
      "  rmsnorm_row(X,G,O,(int)row*P[1],P[1],E[0],lane,tgsize,red);\n"
+     "}\n"
+     "kernel void rmsnorm_grouped(device const float* X [[buffer(0)]], device const float* G [[buffer(1)]],\n"
+     "                         device float* O [[buffer(2)]], constant int* shape [[buffer(3)]],\n"
+     "                         constant float& eps [[buffer(4)]], uint2 group [[threadgroup_position_in_grid]],\n"
+     "                         uint2 lane [[thread_position_in_threadgroup]], uint2 tgsize [[threads_per_threadgroup]]) {\n"
+     "  threadgroup float red[32];\n"
+     "  int start=int(group.x)*shape[0];\n"
+     "  rmsnorm_row(X,G+start,O,int(group.y)*shape[1]+start,shape[0],eps,lane.x,tgsize.x,red);\n"
      "}\n"
      "kernel void rmsnorm_qk(device float* query [[buffer(0)]], device float* keys [[buffer(1)]],\n"
      "                       device const float* qGain [[buffer(2)]], device const float* kGain [[buffer(3)]],\n"
      "                       constant int* shape [[buffer(4)]], constant float* eps [[buffer(5)]],\n"
+     "                       device const float* qg [[buffer(6)]],\n"
      "                       uint2 group [[threadgroup_position_in_grid]], uint2 lane [[thread_position_in_threadgroup]],\n"
      "                       uint2 tgsize [[threads_per_threadgroup]]) {\n"
      "  threadgroup float red[32];\n"
@@ -489,10 +525,19 @@ static NSString* const kRMSNormSource =
      "  int head=int(group.x)-(key?shape[3]:0);\n"
      "  int base=int(group.y)*(key?shape[1]:shape[0])+(key?shape[2]:0)+head*shape[4];\n"
      "  device float* data=key?keys:query;\n"
-     "  rmsnorm_row(data,key?kGain:qGain,data,base,shape[4],eps[key?1:0],lane.x,tgsize.x,red);\n"
+     "  device const float* src = (!key && shape[5]) ? qg + 2*base : data + base;\n"
+     "  device const float* gain=key?kGain:qGain;\n"
+     "  float e=eps[key?1:0];\n"
+     "  if (shape[4]==256) {\n"
+     "    float v=src[lane.x];\n"
+     "    float inv=rmsnorm_scale(v*v,shape[4],e,lane.x,tgsize.x,red);\n"
+     "    data[base+lane.x]=v*inv*gain[lane.x];\n"
+     "    return;\n"
+     "  }\n"
+     "  rmsnorm_row(src,gain,data+base,0,shape[4],e,lane.x,tgsize.x,red);\n"
      "}\n";
 
-static id<MTLComputePipelineState> gRMSNorm = nil, gRMSNormQK = nil;
+static id<MTLComputePipelineState> gRMSNorm = nil, gRMSNormQK = nil, gRMSNormGrouped = nil;
 
 static int ensure_rmsnorm(void) {
     if (gRMSNorm != nil) return 0;
@@ -503,6 +548,8 @@ static int ensure_rmsnorm(void) {
     if (fn == nil) return -6;
     id<MTLFunction> qk = [lib newFunctionWithName:@"rmsnorm_qk"];
     if (qk) gRMSNormQK = [gDevice newComputePipelineStateWithFunction:qk error:NULL];
+    id<MTLFunction> grouped = [lib newFunctionWithName:@"rmsnorm_grouped"];
+    if (grouped) gRMSNormGrouped = [gDevice newComputePipelineStateWithFunction:grouped error:NULL];
     gRMSNorm = [gDevice newComputePipelineStateWithFunction:fn error:&err];
     return gRMSNorm != nil ? 0 : -6;
 }
@@ -518,7 +565,7 @@ int mtl_rmsnorm_f32(const float* X, const float* G, float* O, int rows, int dim,
         id<MTLBuffer> xb = pool_in(X, xLen);
         id<MTLBuffer> gb = pool_in(G, gLen);
         id<MTLBuffer> ob = pool_buf(xLen);
-        int P[2] = {rows, dim};
+        int P[3] = {rows, dim, dim};
         id<MTLBuffer> pb = pool_in(P, sizeof(P));
         float E[1] = {eps};
         id<MTLBuffer> eb = pool_in(E, sizeof(E));
@@ -1345,6 +1392,7 @@ static NSString* const kUnarySource =
      "    case 7: r=sqrt(v); break;\n"
      "    case 8: r=fabs(v); break;\n"
      "    case 9: r=0.5f*v*(1.0f+aserf(v*0.70710678118654752f)); break;\n"
+     "    case 10: { float p=max(v,0.0f); r=p*p; break; }\n"
      "    default: r=v; break;\n"
      "  }\n"
      "  O[gid]=r;\n"
@@ -1390,7 +1438,8 @@ static NSString* const kAddBiasSource =
      "  int rows=P[0], n=P[1];\n"
      "  if ((int)gid >= rows*n) return;\n"
      "  float v=X[gid]+B[(int)gid%n];\n"
-     "  O[gid]=0.5f*v*(1.0f+aserf(v*0.70710678118654752f));\n"
+     "  float g=P[2] ? tanh(clamp(0.7978845608f*v*(1.0f+0.044715f*v*v),-10.0f,10.0f)) : aserf(v*0.70710678118654752f);\n"
+     "  O[gid]=0.5f*v*(1.0f+g);\n"
      "}\n";
 
 static id<MTLLibrary> gAddBiasLibrary = nil;
@@ -1705,6 +1754,12 @@ static NSString* const kBinarySource =
      "    case 4: r=max(x,y); break;\n"
      "    case 5: r=min(x,y); break;\n"
      "    case 6: r=(x/(1.0f+exp(-x)))*y; break;\n" // fused SwiGLU: silu(gate)*up (SPEC T613)
+     "    case 7: {\n"
+     // tanh rounds to ±1 in float32 outside this interval. Bounding the
+     // argument avoids non-finite results from the fast Metal intrinsic.
+     "      float arg=clamp(0.7978845608028654f*x*(1.0f+0.044715f*x*x),-10.0f,10.0f);\n"
+     "      r=(0.5f*x*(1.0f+tanh(arg)))*y; break;\n"
+     "    }\n"
      "    default: r=x; break;\n"
      "  }\n"
      "  O[gid]=r;\n"
@@ -2346,7 +2401,7 @@ static id<MTLComputePipelineState> q8_cooperative_pipeline(int M, int K, int N, 
 }
 
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
-    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt);
+    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt, bool allowHalf, bool mapped);
 
 int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, int K, int N) {
     if (ensure_init() != 0) return -1;
@@ -2368,7 +2423,7 @@ int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, in
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         const int cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled();
-        if (!cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8)) {
+        if (!cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8, true, false)) {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             int gridRows = M;
             id<MTLComputePipelineState> pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8;
@@ -2936,7 +2991,7 @@ int mtl_qmatmul_iq4_xs(const float* X, const unsigned char* W, float* O, int M, 
     }
 }
 
-static id<MTLBuffer> gIQDecodeGrids[7], gIQPrefillGrids[7];
+static id<MTLBuffer> gIQDecodeGrids[7], gIQPrefillGrids[7], gIQ1PrebiasedGrid;
 static NSString *iqGridSource;
 
 void mtl_set_iq_grid_source(const char *source, size_t length) {
@@ -3108,6 +3163,16 @@ int mtl_iq1_grid_upload(const unsigned short* grid, int count) {
                     out[8 * i + lane] = ((grid[i] >> (2 * lane)) & 3) << 3;
             gIQDecodeGrids[iq_grid_format(19)] = buffer;
             gIQDecodeGrids[iq_grid_format(29)] = buffer;
+        }
+        id<MTLBuffer> prebiased = [gDevice newBufferWithLength:(NSUInteger)count * 8 * sizeof(__fp16)
+                                                    options:MTLResourceStorageModeShared];
+        if (prebiased) {
+            __fp16 *out = prebiased.contents;
+            const int lanes[] = {0, 2, 1, 3, 4, 6, 5, 7};
+            for (int i = 0; i < count; ++i)
+                for (int lane = 0; lane < 8; ++lane)
+                    out[8 * i + lane] = (float)((grid[i] >> (2 * lanes[lane])) & 3) - 0.875f;
+            gIQ1PrebiasedGrid = prebiased;
         }
     }
     return 0;
@@ -3773,10 +3838,68 @@ static NSString* const kQMatMulMXFP4Source =
      "  for (int b=0;b<nb;b++){ device const uchar* B=W+row+b*17; float d=mxfp4_scale(B[0]);\n"
      "    int p=(int)lane; acc+=X[mi*K+b*32+p]*(d*mxfp4_value(B,p));\n"
      "  } float total=simd_sum(acc); if (lane==0) O[mi*N+ni]=total;\n"
+     "}\n"
+     "inline float4 mxfp4_quartet(device const uchar* block, uint feature) {\n"
+     "  uint a=block[1+feature], b=block[2+feature];\n"
+     "  return mxfp4_scale(block[0])*float4(kMXFP4Values[a&15u],kMXFP4Values[b&15u],\n"
+     "                                         kMXFP4Values[a>>4],kMXFP4Values[b>>4]);\n"
+     "}\n"
+     "inline float2 mxfp4_indexed_dot(device const float* x, device const uchar* bank,\n"
+     "                              uint k, uint n, uint col, ushort lane) {\n"
+     "  if(col>=n) return float2(0);\n"
+     "  uint blocks=k/32, rowBytes=17*blocks, feature=2*(lane%8);\n"
+     "  device const uchar* w=bank+ulong(col)*rowBytes;\n"
+     "  float4 a=0, b=0;\n"
+     "  for(uint block=lane/8;block<blocks;block+=4) {\n"
+     "    device const float* at=x+32*block+feature;\n"
+     "    float4 values=float4(at[0],at[1],at[16],at[17]);\n"
+     "    a=fma(values,mxfp4_quartet(w+17*block,feature),a);\n"
+     "    if(col+1<n) b=fma(values,mxfp4_quartet(w+rowBytes+17*block,feature),b);\n"
+     "  }\n"
+     "  return float2(simd_sum(dot(a,float4(1))),simd_sum(dot(b,float4(1))));\n"
+     "}\n"
+     "kernel void qmatmul_mxfp4_indexed(device const float* input [[buffer(0)]],\n"
+     "    device const uchar* gate [[buffer(1)]], device const uchar* up [[buffer(2)]],\n"
+     "    device float* out [[buffer(3)]], device const uint* experts [[buffer(4)]],\n"
+     "    constant uint* shape [[buffer(5)]], device const float* gateBias [[buffer(6)]],\n"
+     "    device const float* upBias [[buffer(7)]], uint2 group [[threadgroup_position_in_grid]],\n"
+     "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "  threadgroup float2 projectedUp;\n"
+     "  uint k=shape[0], n=shape[1], topK=shape[2], slot=group.y;\n"
+     "  bool paired=shape[3]!=0, biased=shape[4]!=0, upPass=paired && simd==1;\n"
+     "  uint col=paired ? 2*group.x : 4*group.x+2*simd;\n"
+     "  ulong expertBase=ulong(experts[slot])*n;\n"
+     "  device const uchar* bank=(upPass ? up : gate)+expertBase*(k/32)*17;\n"
+     "  device const float* x=input+ulong(paired ? slot/topK : slot)*k;\n"
+     "  float2 sum=mxfp4_indexed_dot(x,bank,k,n,col,lane);\n"
+     "  if(biased && lane==0 && col<n) {\n"
+     "    device const float* bias=(upPass ? upBias : gateBias)+expertBase;\n"
+     "    sum.x+=bias[col]; if(col+1<n) sum.y+=bias[col+1];\n"
+     "  }\n"
+     "  if(paired) {\n"
+     "    if(upPass && lane==0) projectedUp=sum;\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    if(upPass) return;\n"
+     "    if(lane==0) {\n"
+     "      float2 values=projectedUp;\n"
+     "      if(biased) {\n"
+     "        sum=min(sum,7.0f);\n"
+     "        values=clamp(values,-7.0f,7.0f)+1.0f;\n"
+     "        sum=(sum/(1.0f+exp(-1.702f*sum)))*values;\n"
+     "      } else {\n"
+     "        sum=(sum/(1.0f+exp(-sum)))*values;\n"
+     "      }\n"
+     "    }\n"
+     "  }\n"
+     "  if(lane==0) {\n"
+     "    if(col<n) out[ulong(slot)*n+col]=sum.x;\n"
+     "    if(col+1<n) out[ulong(slot)*n+col+1]=sum.y;\n"
+     "  }\n"
      "}\n";
 
 static id<MTLComputePipelineState> gQMatMulMXFP4 = nil;
 static id<MTLComputePipelineState> gQMatMulMXFP4Cooperative = nil;
+static id<MTLLibrary> gQMatMulMXFP4Library;
 static int gQMatMulMXFP4UseCooperative = 1;
 static int gQMatMulMXFP4CooperativeSupported = 0;
 
@@ -3788,6 +3911,7 @@ static int ensure_qmatmul_mxfp4(void) {
         fprintf(stderr, "metal: MXFP4 shader failed to build: %s\n", err ? [[err localizedDescription] UTF8String] : "?");
         return -6;
     }
+    gQMatMulMXFP4Library = lib;
     id<MTLFunction> scalar = [lib newFunctionWithName:@"qmatmul_mxfp4"];
     id<MTLFunction> cooperative = [lib newFunctionWithName:@"qmatmul_mxfp4_cooperative"];
     if (scalar == nil) return -6;
@@ -4117,8 +4241,9 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
                                    void *out, int m, int k, int n, int type);
 
 static bool dense_prefill_eligible(int rows, int k, int n, int type);
+static bool bf16_prefill_eligible(int m, int k, int n);
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
-    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights);
+    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows);
 static int q4_0_cooperative_enabled(void);
 static int q8_0_cooperative_enabled(void);
 static int q2k_cooperative_enabled(void);
@@ -4274,68 +4399,8 @@ void* mtl_recorder_begin_profile(int maxEvents) {
     return (void*)((uintptr_t)raw | kProfilingRecorderTag);
 }
 
-int mtl_recorder_profile_summary(void* rec, int* eventCount, int* omittedMPS,
-                                 int* omittedOverflow, int* omittedUnsupported,
-                                 unsigned long long* timestampFrequency,
-                                 unsigned long long* commandDurationNS) {
+static int recorder_snapshot(void *rec, mtl_recorder_profile_snapshot_view *view) {
     if (!recorder_is_profiled(rec)) return -8;
-    if (eventCount == NULL || omittedMPS == NULL || omittedOverflow == NULL ||
-        omittedUnsupported == NULL || timestampFrequency == NULL || commandDurationNS == NULL) return -2;
-    GOAIMetalProfilingRecorder* p = recorder_profile(rec);
-    int rc = recorder_resolve_profile(p);
-    if (rc != 0) return rc;
-    *eventCount = (int)recorder_profile_event_count(p);
-    *omittedMPS = (int)p.omittedMPS;
-    *omittedOverflow = (int)p.omittedOverflow;
-    *omittedUnsupported = (int)p.omittedUnsupported;
-    *timestampFrequency = (unsigned long long)(((__uint128_t)p.gpuTimestampSpan * 1000000000ULL) /
-                                                p.cpuTimestampSpan);
-    CFTimeInterval commandSeconds = p.commandBuffer.GPUEndTime - p.commandBuffer.GPUStartTime;
-    *commandDurationNS = commandSeconds > 0 ? (unsigned long long)(commandSeconds * 1000000000.0) : 0;
-    return 0;
-}
-
-int mtl_recorder_profile_event(void* rec, int index, char* label, int labelCapacity,
-                               unsigned long long* startOffsetNS,
-                               unsigned long long* ticks, unsigned long long* durationNS) {
-    if (!recorder_is_profiled(rec)) return -8;
-    if (index < 0 || label == NULL || labelCapacity < 1 || startOffsetNS == NULL ||
-        ticks == NULL || durationNS == NULL) return -2;
-    GOAIMetalProfilingRecorder* p = recorder_profile(rec);
-    int rc = recorder_resolve_profile(p);
-    if (rc != 0) return rc;
-    NSUInteger count = recorder_profile_event_count(p);
-    if ((NSUInteger)index >= count) return -2;
-    const NSUInteger* indices = recorder_profile_event_indices(p);
-    NSUInteger physical = indices[(NSUInteger)index];
-    NSUInteger firstPhysical = indices[0];
-    const MTLCounterResultTimestamp* samples = p.resolvedData.bytes;
-    uint64_t origin = samples[2*firstPhysical].timestamp;
-    uint64_t start = samples[2*physical].timestamp;
-    uint64_t end = samples[2*physical+1].timestamp;
-    uint64_t delta = end - start;
-    NSString* eventLabel = p.labels[physical];
-    const char* utf8 = eventLabel.UTF8String;
-    if (utf8 == NULL) utf8 = "";
-    strncpy(label, utf8, (size_t)labelCapacity - 1);
-    label[labelCapacity - 1] = '\0';
-    *startOffsetNS = (unsigned long long)(((__uint128_t)(start - origin) * p.cpuTimestampSpan) /
-                                           p.gpuTimestampSpan);
-    *ticks = (unsigned long long)delta;
-    *durationNS = (unsigned long long)(((__uint128_t)delta * p.cpuTimestampSpan) /
-                                       p.gpuTimestampSpan);
-    return 0;
-}
-
-int mtl_recorder_profile_snapshot(void* rec,
-                                  mtl_recorder_profile_event_snapshot** events,
-                                  int* eventCount, int* omittedMPS,
-                                  int* omittedOverflow, int* omittedUnsupported,
-                                  unsigned long long* timestampFrequency,
-                                  unsigned long long* commandDurationNS) {
-    if (!recorder_is_profiled(rec)) return -8;
-    if (events == NULL || eventCount == NULL || omittedMPS == NULL || omittedOverflow == NULL ||
-        omittedUnsupported == NULL || timestampFrequency == NULL || commandDurationNS == NULL) return -2;
     GOAIMetalProfilingRecorder* p = recorder_profile(rec);
     int rc = recorder_resolve_profile(p);
     if (rc != 0) return rc;
@@ -4401,39 +4466,25 @@ int mtl_recorder_profile_snapshot(void* rec,
         p.eventSnapshot = data;
         p.eventSnapshotReady = YES;
     }
-    *events = count == 1 ? &p->_inlineEventSnapshot :
+    view->events = count == 1 ? &p->_inlineEventSnapshot :
         (mtl_recorder_profile_event_snapshot*)p.eventSnapshot.bytes;
-    *eventCount = (int)count;
-    *omittedMPS = (int)p.omittedMPS;
-    *omittedOverflow = (int)p.omittedOverflow;
-    *omittedUnsupported = (int)p.omittedUnsupported;
-    *timestampFrequency = (unsigned long long)
+    if (count > 1) view->labelTokens = (uintptr_t*)(view->events + count);
+    view->eventCount = (int)count;
+    view->omittedMPS = (int)p.omittedMPS;
+    view->omittedOverflow = (int)p.omittedOverflow;
+    view->omittedUnsupported = (int)p.omittedUnsupported;
+    view->timestampFrequency = (unsigned long long)
         (((__uint128_t)p.gpuTimestampSpan * 1000000000ULL) / p.cpuTimestampSpan);
-    CFTimeInterval commandSeconds = p.commandBuffer.GPUEndTime - p.commandBuffer.GPUStartTime;
-    *commandDurationNS = commandSeconds > 0 ?
-        (unsigned long long)(commandSeconds * 1000000000.0) : 0;
+    view->hostCommit = p.hostCommit;
+    view->gpuStart = p.gpuStart;
+    view->gpuEnd = p.gpuEnd;
+    view->hostWaitEnd = p.hostWaitEnd;
     return 0;
-}
-
-int mtl_recorder_profile_label_tokens(void* rec, uintptr_t** tokens) {
-    if (!recorder_is_profiled(rec)) return -8;
-    if (tokens == NULL) return -2;
-    GOAIMetalProfilingRecorder* p = recorder_profile(rec);
-    NSUInteger count = recorder_profile_event_count(p);
-    if (!p.eventSnapshotReady || count < 2 || p.eventSnapshot == nil) return -9;
-    *tokens = (uintptr_t*)((const unsigned char*)p.eventSnapshot.bytes +
-                          count * sizeof(mtl_recorder_profile_event_snapshot));
-    return *tokens == NULL ? -3 : 0;
 }
 
 mtl_recorder_profile_snapshot_view mtl_recorder_profile_view(void* rec) {
     mtl_recorder_profile_snapshot_view view = {0};
-    view.status = mtl_recorder_profile_snapshot(
-        rec, &view.events, &view.eventCount, &view.omittedMPS, &view.omittedOverflow,
-        &view.omittedUnsupported, &view.timestampFrequency, &view.commandDurationNS);
-    if (view.status == 0 && view.eventCount > 1) {
-        view.status = mtl_recorder_profile_label_tokens(rec, &view.labelTokens);
-    }
+    view.status = recorder_snapshot(rec, &view);
     return view;
 }
 
@@ -4458,17 +4509,18 @@ int mtl_recorder_unary(void* rec, void* xh, void* oh, int n, int op, int barrier
     return 0;
 }
 
-// Fuses broadcast bias and the established exact erf-form GELU over the active rows*n prefix.
+// Fuse broadcast bias with erf GELU or the vision encoder's tanh approximation.
+// Bound the tanh argument at float saturation to avoid fast-math overflow.
 // Capacity-sized scratch beyond that prefix is deliberately untouched.
 int mtl_recorder_bias_gelu(void* rec, void* xh, void* bh, void* oh,
-                           int rows, int n, int barrierBefore) {
+                           int rows, int n, int approximate, int barrierBefore) {
     if (rec == NULL || xh == NULL || bh == NULL || oh == NULL || rows <= 0 || n <= 0) return -2;
     if (ensure_bias_gelu() != 0) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
     id<MTLBuffer> bb = (__bridge id<MTLBuffer>)bh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
-    int P[2] = {rows, n};
+    int P[3] = {rows, n, approximate};
     int total = rows * n;
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"bias_gelu");
     [enc setComputePipelineState:gBiasGELU];
@@ -4498,11 +4550,28 @@ int mtl_recorder_blit(void* rec, void* srcH, size_t srcOff, void* dstH, size_t d
     return 0;
 }
 
-// mtl_recorder_copy2d encodes a strided rows×rowFloats sub-matrix copy src→dst into the
-// recorder's command buffer: row r copies rowFloats f32 from src[srcOff + r·srcStride] to
-// dst[dstOff + r·dstStride] (offsets/strides in ELEMENTS). One blit encoder, `rows` copy
-// commands. This extracts/deposits the q/k/v sub-columns of a fused QKV buffer at prefill
-// (SPEC T613); at rows=1 it degenerates to mtl_recorder_blit.
+// Copy aligned bands in one grid instead of encoding a blit per row.
+// Integer lanes preserve every float bit, including NaNs and signed zeros.
+static id<MTLComputePipelineState> strided_copy_pipeline(void) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&once, ^{
+        NSString *source = @"#include <metal_stdlib>\n"
+            "using namespace metal;\n"
+            "kernel void copy_bands(device const uint4 *src [[buffer(0)]],\n"
+            "                       device uint4 *dst [[buffer(1)]],\n"
+            "                       constant uint2 &stride [[buffer(2)]],\n"
+            "                       uint2 p [[thread_position_in_grid]]) {\n"
+            "    dst[ulong(p.y)*stride.y+p.x] = src[ulong(p.y)*stride.x+p.x];\n"
+            "}\n";
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:source options:nil error:NULL];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"copy_bands"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipeline;
+}
+
+// Strides, offsets and row widths are measured in float32 elements.
 int mtl_recorder_copy2d(void* rec, void* srcH, int srcOff, int srcStride,
                         void* dstH, int dstOff, int dstStride, int rows, int rowFloats) {
     if (rec == NULL || srcH == NULL || dstH == NULL || rows < 1 || rowFloats < 1 ||
@@ -4512,6 +4581,26 @@ int mtl_recorder_copy2d(void* rec, void* srcH, int srcOff, int srcStride,
     NSUInteger sEnd = ((NSUInteger)srcOff + (NSUInteger)(rows-1)*srcStride + rowFloats) * 4;
     NSUInteger dEnd = ((NSUInteger)dstOff + (NSUInteger)(rows-1)*dstStride + rowFloats) * 4;
     if (sEnd > sb.length || dEnd > db.length) return -2;
+    if (gDeviceIsM2Pro && sb != db && rows >= 32 && rowFloats >= 128 && rowFloats <= 1024 &&
+        ((srcOff | dstOff | srcStride | dstStride | rowFloats) & 3) == 0) {
+        id<MTLComputePipelineState> pipe = strided_copy_pipeline();
+        if (pipe.maxTotalThreadsPerThreadgroup >= 128) {
+            uint32_t strides[] = {(uint32_t)srcStride / 4, (uint32_t)dstStride / 4};
+            // Preserve the ordering of an encoder boundary on concurrent recorders.
+            recorder_memory_barrier(rec);
+            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"copy2d.bands");
+            if (!enc) return -3;
+            [enc setComputePipelineState:pipe];
+            [enc setBuffer:sb offset:(NSUInteger)srcOff * 4 atIndex:0];
+            [enc setBuffer:db offset:(NSUInteger)dstOff * 4 atIndex:1];
+            [enc setBytes:strides length:sizeof(strides) atIndex:2];
+            [enc dispatchThreads:MTLSizeMake(rowFloats / 4, rows, 1)
+                threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
+            recorder_end_compute_encoder(rec, enc);
+            recorder_memory_barrier(rec);
+            return 0;
+        }
+    }
     id<MTLBlitCommandEncoder> enc = recorder_blit_encoder(rec, @"copy2d");
     for (int r = 0; r < rows; r++) {
         [enc copyFromBuffer:sb sourceOffset:((NSUInteger)srcOff + (NSUInteger)r*srcStride)*4
@@ -4663,7 +4752,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
 // recorder's command buffer. C must be a distinct device buffer (MPS forbids aliasing result).
 // M×K · K×N → M×N, all row-major. No commit — intermediates stay device-resident (§T369).
 int mtl_recorder_matmul(void* rec, void* ah, void* bh, void* ch, int M, int K, int N,
-                        int accumulate) {
+                        int bStride, int bOffset, int accumulate) {
     if (rec == NULL || ah == NULL || bh == NULL || ch == NULL) return -2;
     if (ensure_init() != 0) return -1;
     recorder_end_active_compute_encoder(rec);
@@ -4671,45 +4760,18 @@ int mtl_recorder_matmul(void* rec, void* ah, void* bh, void* ch, int M, int K, i
     id<MTLBuffer> aBuf = (__bridge id<MTLBuffer>)ah;
     id<MTLBuffer> bBuf = (__bridge id<MTLBuffer>)bh;
     id<MTLBuffer> cBuf = (__bridge id<MTLBuffer>)ch;
-    if (encode_m2_matmul(rec, aBuf, 0, bBuf, 0, cBuf, 0, M, K, N, N, accumulate != 0)) return 0;
-    MPSMatrixDescriptor* aDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:K rowBytes:(size_t)K*sizeof(float) dataType:MPSDataTypeFloat32];
-    MPSMatrixDescriptor* bDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:K columns:N rowBytes:(size_t)N*sizeof(float) dataType:MPSDataTypeFloat32];
-    MPSMatrixDescriptor* cDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:(size_t)N*sizeof(float) dataType:MPSDataTypeFloat32];
-    MPSMatrix* mA = [[MPSMatrix alloc] initWithBuffer:aBuf descriptor:aDesc];
-    MPSMatrix* mB = [[MPSMatrix alloc] initWithBuffer:bBuf descriptor:bDesc];
-    MPSMatrix* mC = [[MPSMatrix alloc] initWithBuffer:cBuf descriptor:cDesc];
-    // accumulate!=0: beta=1 turns the multiply into C += A·B — the residual-add
-    // epilogue (SPEC T613), one dispatch instead of matmul-then-elementwise-add.
-    MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
-        initWithDevice:gDevice transposeLeft:NO transposeRight:NO
-        resultRows:M resultColumns:N interiorColumns:K alpha:1.0 beta:(accumulate != 0 ? 1.0 : 0.0)];
-    [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
-    recorder_note_mps_omission(rec);
-    return 0;
-}
-
-// mtl_recorder_matmul_strided_b encodes C=A*B where B is a column band inside a wider
-// row-major matrix. bStride is the full B row width and bOffset selects the first column.
-// MPSMatrix views the band without copying or retaining a duplicate device weight.
-int mtl_recorder_matmul_strided_b(void* rec, void* ah, void* bh, void* ch,
-                                  int M, int K, int N, int bStride, int bOffset) {
-    if (rec == NULL || ah == NULL || bh == NULL || ch == NULL) return -2;
-    if (ensure_init() != 0) return -1;
-    recorder_end_active_compute_encoder(rec);
-    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-    id<MTLBuffer> aBuf = (__bridge id<MTLBuffer>)ah;
-    id<MTLBuffer> bBuf = (__bridge id<MTLBuffer>)bh;
-    id<MTLBuffer> cBuf = (__bridge id<MTLBuffer>)ch;
-    if (encode_m2_matmul(rec, aBuf, 0, bBuf, (size_t)bOffset * sizeof(float), cBuf, 0, M, K, N, bStride, false)) return 0;
+    if (encode_m2_matmul(rec, aBuf, 0, bBuf, (size_t)bOffset * sizeof(float), cBuf, 0, M, K, N, bStride, accumulate != 0)) return 0;
     MPSMatrixDescriptor* aDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:K rowBytes:(size_t)K*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor* bDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:K columns:N rowBytes:(size_t)bStride*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor* cDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:(size_t)N*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrix* mA = [[MPSMatrix alloc] initWithBuffer:aBuf descriptor:aDesc];
     MPSMatrix* mB = [[MPSMatrix alloc] initWithBuffer:bBuf offset:(NSUInteger)bOffset*sizeof(float) descriptor:bDesc];
     MPSMatrix* mC = [[MPSMatrix alloc] initWithBuffer:cBuf descriptor:cDesc];
+    // accumulate!=0: beta=1 turns the multiply into C += A·B — the residual-add
+    // epilogue (SPEC T613), one dispatch instead of matmul-then-elementwise-add.
     MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
         initWithDevice:gDevice transposeLeft:NO transposeRight:NO
-        resultRows:M resultColumns:N interiorColumns:K alpha:1.0 beta:0.0];
+        resultRows:M resultColumns:N interiorColumns:K alpha:1.0 beta:(accumulate != 0 ? 1.0 : 0.0)];
     [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
     recorder_note_mps_omission(rec);
     return 0;
@@ -5007,14 +5069,15 @@ static id<MTLLibrary> gated_delta_library(const char *source, size_t sourceLen) 
     return library;
 }
 
-static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size_t sourceLen, bool saveFirst, bool independent) {
-    static dispatch_once_t pipelineOnce[3];
-    static id<MTLComputePipelineState> pipelines[3];
-    unsigned slot = independent ? 2 : saveFirst;
+static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size_t sourceLen, bool saveFirst, bool independent, bool spans) {
+    static dispatch_once_t pipelineOnce[4];
+    static id<MTLComputePipelineState> pipelines[4];
+    unsigned slot = spans ? 3 : independent ? 2 : saveFirst;
     dispatch_once(&pipelineOnce[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&saveFirst type:MTLDataTypeBool atIndex:0];
         [values setConstantValue:&independent type:MTLDataTypeBool atIndex:1];
+        [values setConstantValue:&spans type:MTLDataTypeBool atIndex:2];
         id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta128" constantValues:values error:NULL];
         if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
@@ -5204,23 +5267,54 @@ void mtl_host_gated_delta_pair(void *first, void *second, const float *query, co
 }
 
 int mtl_gated_delta_available(const char *source, size_t sourceLen) {
-    id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen, false, false);
+    id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen, false, false, false);
     return p && p.threadExecutionWidth >= 4 && p.maxTotalThreadsPerThreadgroup >= 64;
 }
 
+int mtl_recorder_gated_delta_history(void *rec, const char *source, size_t sourceLen,
+                                    void *qkv, void *history, const uint32_t *spans, int count,
+                                    int keep, int width, int stride, int barrierBefore) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta_history"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (!pipeline || pipeline.maxTotalThreadsPerThreadgroup < 128) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128.history");
+    if (!enc) return -3;
+    uint32_t shape[4] = {(uint32_t)keep, (uint32_t)width/4, (uint32_t)stride/4, 0};
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)qkv offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)history offset:0 atIndex:1];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    // Metal permits 4 KiB of inline data per argument.
+    for (int i = 0; i < count; i += 256) {
+        int n = MIN(count - i, 256);
+        [enc setBytes:spans+4*i length:n*4*sizeof(uint32_t) atIndex:2];
+        [enc dispatchThreads:MTLSizeMake(width/4, n, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    }
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
-                                    int start, int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int barrierBefore) {
-    bool independent = states != NULL;
-    static dispatch_once_t once[2];
-    static id<MTLComputePipelineState> pipelines[2];
-    dispatch_once(&once[independent], ^{
+                                    int start, int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int spanCount, int barrierBefore) {
+    bool spans = spanCount > 0;
+    bool independent = states && !spans;
+    unsigned mode = spans ? 2 : independent;
+    static dispatch_once_t once[3];
+    static id<MTLComputePipelineState> pipelines[3];
+    dispatch_once(&once[mode], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&independent type:MTLDataTypeBool atIndex:1];
+        [values setConstantValue:&spans type:MTLDataTypeBool atIndex:2];
         id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta_prepare128"
                                                                      constantValues:values error:NULL];
-        if (fn) pipelines[independent] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[mode] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> prepare = pipelines[independent];
+    id<MTLComputePipelineState> prepare = pipelines[mode];
     if (prepare.threadExecutionWidth != 32 || prepare.maxTotalThreadsPerThreadgroup < 32) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128.prepare");
@@ -5235,8 +5329,9 @@ int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourc
     }
     uint32_t shape[] = {(uint32_t)keyHeads, (uint32_t)valueHeads, (uint32_t)taps, (uint32_t)qkvStride};
     [enc setBytes:shape length:sizeof(shape) atIndex:11];
-    if (states) [enc setBytes:states length:2 * (size_t)tokens * sizeof(uint32_t) atIndex:12];
-    [enc dispatchThreadgroups:MTLSizeMake(2 * keyHeads + valueHeads + 1, tokens, 1)
+    if (spans) [enc setBytes:states length:4 * (size_t)spanCount * sizeof(uint32_t) atIndex:13];
+    else if (states) [enc setBytes:states length:2 * (size_t)tokens * sizeof(uint32_t) atIndex:12];
+    [enc dispatchThreadgroups:MTLSizeMake(2 * keyHeads + valueHeads + 1, tokens, MAX(1, spanCount))
         threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
@@ -5278,8 +5373,8 @@ int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t source
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,
-                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int barrierBefore) {
-    id<MTLComputePipelineState> pipeline = gated_delta_pipeline(source, sourceLen, first != NULL, states != NULL);
+                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int spanCount, int reset, int barrierBefore) {
+    id<MTLComputePipelineState> pipeline = gated_delta_pipeline(source, sourceLen, first != NULL, states && !spanCount, spanCount > 0);
     if (!pipeline || pipeline.threadExecutionWidth < 4 || pipeline.maxTotalThreadsPerThreadgroup < 64) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, first ? @"gated_delta128.pair" : @"gated_delta128");
@@ -5294,12 +5389,14 @@ int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
     [enc setBuffer:(__bridge id<MTLBuffer>)beta offset:gateOff atIndex:4];
     [enc setBuffer:(__bridge id<MTLBuffer>)parent offset:stateOffset atIndex:5];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:gateOff * 128 atIndex:6];
-    uint32_t shape[] = {(uint32_t)tokens, (uint32_t)keyHeads, (uint32_t)valueHeads};
+    uint32_t shape[] = {(uint32_t)tokens, (uint32_t)keyHeads, (uint32_t)valueHeads, (uint32_t)reset};
     [enc setBytes:shape length:sizeof(shape) atIndex:7];
     [enc setBuffer:(__bridge id<MTLBuffer>)next offset:stateOffset atIndex:8];
     [enc setBuffer:(__bridge id<MTLBuffer>)(first ?: next) offset:stateOffset atIndex:9];
-    if (states) [enc setBytes:states length:2 * (size_t)tokens * sizeof(uint32_t) atIndex:10];
-    [enc dispatchThreads:MTLSizeMake((NSUInteger)valueHeads * 128 * 4, states ? tokens : 1, 1)
+    if (spanCount) [enc setBytes:states length:4 * (size_t)spanCount * sizeof(uint32_t) atIndex:11];
+    else if (states) [enc setBytes:states length:2 * (size_t)tokens * sizeof(uint32_t) atIndex:10];
+    const int sequences = spanCount ? spanCount : (states ? tokens : 1);
+    [enc dispatchThreads:MTLSizeMake((NSUInteger)valueHeads * 128 * 4, sequences, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
@@ -5313,15 +5410,17 @@ static NSString* const kDecodeRMSNormSource =
      "kernel void decode_rmsnorm(device float4 *x [[buffer(0)]], device const float4 *gamma [[buffer(1)]],\n"
      "    device float4 *out [[buffer(2)]], constant float &eps [[buffer(3)]],\n"
      "    device const float4 *update [[buffer(4),function_constant(addResidual)]],\n"
+     "    uint row [[threadgroup_position_in_grid]],\n"
      "    ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],\n"
      "    ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
      "  constexpr ushort threads=256;\n"
+     "  uint base=row*(uint(width)/4);\n"
      "  ushort items=width/(threads*4);\n"
      "  float4 data[4], sum=0.f;\n"
      "  for (ushort i=0;i<items;++i) {\n"
      "    ushort j=i*threads+tid;\n"
-     "    float4 v=x[j];\n"
-     "    if(addResidual) { v+=update[j]; x[j]=v; }\n"
+     "    float4 v=x[base+j];\n"
+     "    if(addResidual) { v+=update[base+j]; x[base+j]=v; }\n"
      "    data[i]=v;sum=fma(v,v,sum);\n"
      "  }\n"
      "  float total=simd_sum(dot(sum,float4(1.f)));\n"
@@ -5333,7 +5432,7 @@ static NSString* const kDecodeRMSNormSource =
      "    for(ushort i=0;i<threads/32;++i) total+=partials[i];\n"
      "  }\n"
      "  float norm=rsqrt(total/float(width)+eps);\n"
-     "  for (ushort i=0;i<items;++i) { ushort j=i*threads+tid;out[j]=data[i]*norm*gamma[j]; }\n"
+     "  for (ushort i=0;i<items;++i) { ushort j=i*threads+tid;out[base+j]=data[i]*norm*gamma[j]; }\n"
      "}\n"
      "constant ushort q8InputWidth [[function_constant(2)]];\n"
      "kernel void rmsnorm_q8_project(device const float4 *input [[buffer(0)]], device const float4 *gain [[buffer(1)]],\n"
@@ -5415,7 +5514,7 @@ int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weight
     return 0;
 }
 
-static bool encode_decode_rmsnorm(void *rec, void *x, void *g, void *out, void *update, int dim, float eps, int barrierBefore) {
+static bool encode_decode_rmsnorm(void *rec, void *x, void *g, void *out, void *update, int rows, int dim, float eps, int barrierBefore) {
     if (dim < 2048 || dim > 4096 || dim % 1024) return false;
     bool add = update != NULL;
     unsigned config = dim / 1024 - 2;
@@ -5433,34 +5532,100 @@ static bool encode_decode_rmsnorm(void *rec, void *x, void *g, void *out, void *
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return false;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, add ? @"rmsnorm.residual" : @"rmsnorm.decode");
+    if (!enc) return false;
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)g offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
     [enc setBytes:&eps length:sizeof(eps) atIndex:3];
     if (add) [enc setBuffer:(__bridge id<MTLBuffer>)update offset:0 atIndex:4];
-    [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return true;
 }
 
-int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
-                                   int dim, float eps, int barrierBefore) {
-    return encode_decode_rmsnorm(rec, residual, gain, out, update, dim, eps, barrierBefore) ? 0 : 1;
+static NSString *encoderNormSource;
+static id<MTLComputePipelineState> gSandwichNorm, gHeadNormRoPE;
+
+void mtl_set_encoder_norm_source(const char *source, size_t length) {
+    encoderNormSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
 }
 
-// mtl_recorder_rmsnorm encodes O = rmsnorm(X)·gamma over device buffers xh (rows×dim),
+static void ensure_encoder_norm(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSError *error = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:encoderNormSource options:nil error:&error];
+        if (!lib) { NSLog(@"GoAI Metal encoder normalization: %@", error); return; }
+        id<MTLFunction> post = [lib newFunctionWithName:@"sandwich_norm"];
+        id<MTLFunction> rotary = [lib newFunctionWithName:@"head_norm_rope"];
+        if (post) gSandwichNorm = [gDevice newComputePipelineStateWithFunction:post error:NULL];
+        if (rotary) gHeadNormRoPE = [gDevice newComputePipelineStateWithFunction:rotary error:NULL];
+    });
+}
+
+int mtl_encoder_norm_available(void) {
+    ensure_encoder_norm();
+    return gHeadNormRoPE.threadExecutionWidth == 32 && gHeadNormRoPE.maxTotalThreadsPerThreadgroup >= 128 &&
+           gSandwichNorm.threadExecutionWidth == 32 && gSandwichNorm.maxTotalThreadsPerThreadgroup >= 256;
+}
+
+int mtl_recorder_head_norm_rope(void *rec, void *q, void *k, void *qGain, void *kGain, void *inv,
+                                 int rows, int heads, int kvHeads, int dim, float eps, int barrierBefore) {
+    if (!mtl_encoder_norm_available()) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.qk.rope");
+    if (!enc) return -3;
+    int shape[] = {heads, kvHeads};
+    [enc setComputePipelineState:gHeadNormRoPE];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)qGain offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kGain offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:4];
+    [enc setBytes:shape length:sizeof(shape) atIndex:5];
+    [enc setBytes:&eps length:sizeof(eps) atIndex:6];
+    [enc dispatchThreadgroups:MTLSizeMake(heads + kvHeads, rows, 1) threadsPerThreadgroup:MTLSizeMake(dim/2, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_sandwich_norm(void *rec, void *residual, void *update, void *post, void *pre, void *out,
+                                int rows, int dim, float eps, int barrierBefore) {
+    if (!mtl_encoder_norm_available()) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.sandwich");
+    if (!enc) return -3;
+    [enc setComputePipelineState:gSandwichNorm];
+    [enc setBuffer:(__bridge id<MTLBuffer>)residual offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)update offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)post offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)pre offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:4];
+    [enc setBytes:&dim length:sizeof(dim) atIndex:5];
+    [enc setBytes:&eps length:sizeof(eps) atIndex:6];
+    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
+                                   int rows, int dim, float eps, int barrierBefore) {
+    return encode_decode_rmsnorm(rec, residual, gain, out, update, rows, dim, eps, barrierBefore) ? 0 : 1;
+}
+
+// mtl_recorder_rmsnorm normalizes dim values per input row at the supplied stride,
 // gh (dim gamma weights), oh (rows×dim) into the recorder's command buffer. Cooperative
 // kernel: one 256-thread threadgroup per row (§T345). No commit.
-int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore) {
+int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, int stride, float eps, int barrierBefore) {
     if (rec == NULL || xh == NULL || gh == NULL || oh == NULL) return -2;
-    if (rows == 1 && encode_decode_rmsnorm(rec, xh, gh, oh, NULL, dim, eps, barrierBefore)) return 0;
+    if (rows == 1 && encode_decode_rmsnorm(rec, xh, gh, oh, NULL, rows, dim, eps, barrierBefore)) return 0;
     if (ensure_rmsnorm() != 0) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
     id<MTLBuffer> gb = (__bridge id<MTLBuffer>)gh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
-    int P[2] = {rows, dim};
+    int P[3] = {rows, dim, stride};
     float E[1] = {eps};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm");
     [enc setComputePipelineState:gRMSNorm];
@@ -5474,12 +5639,31 @@ int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int 
     return 0;
 }
 
-int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,
+int mtl_recorder_grouped_rmsnorm(void *rec, void *x, void *gain, void *out,
+    int rows, int dim, int groups, float eps, int barrierBefore) {
+    if (ensure_rmsnorm() != 0 || gRMSNormGrouped.threadExecutionWidth != 32 ||
+        gRMSNormGrouped.maxTotalThreadsPerThreadgroup < 256) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    int shape[] = {dim / groups, dim};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.grouped");
+    if (!enc) return -3;
+    [enc setComputePipelineState:gRMSNormGrouped];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gain offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof shape atIndex:3];
+    [enc setBytes:&eps length:sizeof eps atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake(groups, rows, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_qk_head_norm(void *rec, void *qg, void *q, void *k, void *qGain, void *kGain, int seq,
                               int strideQ, int strideK, int offsetK, int headsQ, int headsK, int dim, float qEps, float kEps,
                               int barrierBefore) {
     if (ensure_rmsnorm() != 0 || !gRMSNormQK) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
-    int shape[] = {strideQ, strideK, offsetK, headsQ, dim};
+    int shape[] = {strideQ, strideK, offsetK, headsQ, dim, qg != NULL};
     float eps[] = {qEps, kEps};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.qk");
     [enc setComputePipelineState:gRMSNormQK];
@@ -5489,6 +5673,7 @@ int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kG
     [enc setBuffer:(__bridge id<MTLBuffer>)kGain offset:0 atIndex:3];
     [enc setBytes:shape length:sizeof(shape) atIndex:4];
     [enc setBytes:eps length:sizeof(eps) atIndex:5];
+    [enc setBuffer:(__bridge id<MTLBuffer>)(qg ? qg : q) offset:0 atIndex:6];
     [enc dispatchThreadgroups:MTLSizeMake(headsQ + headsK, seq, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
@@ -5580,20 +5765,26 @@ static NSString *const kMLACacheSource =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
      "\n"
+     "constant bool mlaHalfCache [[function_constant(0)]];\n"
+     "inline void mla_store(device uchar *cache, ulong index, float value) {\n"
+     "    if (mlaHalfCache) ((device half *)cache)[index]=half(value);\n"
+     "    else ((device float *)cache)[index]=value;\n"
+     "}\n"
+     "\n"
      "kernel void prepare_mla_cache(device float *q [[buffer(0)]],\n"
      "    device const float *compressed [[buffer(1)]], device const float *kv [[buffer(2)]],\n"
-     "    device const float *inv [[buffer(3)]], device float *keys [[buffer(4)]],\n"
-     "    device float *values [[buffer(5)]], constant uint *p [[buffer(6)]],\n"
+     "    device const float *inv [[buffer(3)]], device uchar *keys [[buffer(4)]],\n"
+     "    device uchar *values [[buffer(5)]], constant uint *p [[buffer(6)]],\n"
      "    constant float &posDiv [[buffer(7)]], uint3 id [[thread_position_in_grid]]) {\n"
      "    uint heads=p[0], nope=p[1], rope=p[2], value=p[3], rank=p[4], pos=p[5];\n"
      "    uint component=id.x, head=id.y, row=id.z;\n"
      "    uint qkWidth=nope+rope, kvWidth=nope+value, halfRope=rope/2;\n"
      "    ulong cacheHead=(ulong(pos)+row)*heads+head;\n"
      "    ulong projectionHead=ulong(row)*heads+head;\n"
-     "    device float *key=keys+cacheHead*qkWidth;\n"
+     "    ulong key=cacheHead*qkWidth;\n"
      "    device const float *expanded=kv+projectionHead*kvWidth;\n"
-     "    if (component<nope) key[component]=expanded[component];\n"
-     "    if (component<value) values[cacheHead*value+component]=expanded[nope+component];\n"
+     "    if (component<nope) mla_store(keys,key+component,expanded[component]);\n"
+     "    if (component<value) mla_store(values,cacheHead*value+component,expanded[nope+component]);\n"
      "\n"
      "    if (component<halfRope) {\n"
      "        float angle=(float(pos+row)/posDiv)*inv[component];\n"
@@ -5605,23 +5796,55 @@ static NSString *const kMLACacheSource =
      "\n"
      "        device const float *shared=compressed+ulong(row)*(rank+rope)+rank+component;\n"
      "        float ki=shared[0], kih=shared[halfRope];\n"
-     "        key[nope+component]=ki*c-kih*s;\n"
-     "        key[nope+component+halfRope]=kih*c+ki*s;\n"
+     "        mla_store(keys,key+nope+component,ki*c-kih*s);\n"
+     "        mla_store(keys,key+nope+component+halfRope,kih*c+ki*s);\n"
      "    }\n"
      "}\n"
      "\n"
-     "constant bool mlaHalfCache [[function_constant(0)]];\n"
-     "inline void mla_store(device uchar *cache, ulong index, float value) {\n"
-     "    if (mlaHalfCache) ((device half *)cache)[index]=half(value);\n"
-     "    else ((device float *)cache)[index]=value;\n"
+     "// Each thread reuses four output columns across eight tokens of one head.\n"
+     "// Keep the scalar FMA order. Query heads include a trailing RoPE band.\n"
+     "kernel void mla_prefill_product(device const float *x [[buffer(0)]],\n"
+     "    device const float *weights [[buffer(1)]], device float *out [[buffer(2)]],\n"
+     "    constant uint *p [[buffer(3)]], uint3 id [[thread_position_in_grid]]) {\n"
+     "    constexpr uint tile = 8;\n"
+     "    uint heads=p[0], k=p[1], n=p[2], pad=p[3], rows=p[4];\n"
+     "    uint first=id.y*tile, col=id.x*4;\n"
+     "    ulong row=ulong(first)*heads+id.z;\n"
+     "    weights += ulong(id.z)*k*n+col;\n"
+     "    x += row*(k+pad);\n"
+     "    out += row*(n+pad)+col;\n"
+     "    float4 sums[tile];\n"
+     "    for (uint j=0; j<tile; ++j) sums[j]=0.f;\n"
+     "    for (uint i=0; i<k; i+=4) {\n"
+     "        float4 w0=*(device const float4 *)(weights+ulong(i)*n);\n"
+     "        float4 w1=*(device const float4 *)(weights+ulong(i+1)*n);\n"
+     "        float4 w2=*(device const float4 *)(weights+ulong(i+2)*n);\n"
+     "        float4 w3=*(device const float4 *)(weights+ulong(i+3)*n);\n"
+     "        for (uint j=0; j<tile; ++j) {\n"
+     "            uint src=min(j,rows-first-1);\n"
+     "            float4 a=*(device const float4 *)(x+ulong(src)*heads*(k+pad)+i);\n"
+     "            sums[j]=fma(float4(a.x),w0,sums[j]);\n"
+     "            sums[j]=fma(float4(a.y),w1,sums[j]);\n"
+     "            sums[j]=fma(float4(a.z),w2,sums[j]);\n"
+     "            sums[j]=fma(float4(a.w),w3,sums[j]);\n"
+     "        }\n"
+     "    }\n"
+     "    for (uint j=0; j<tile; ++j)\n"
+     "        if (first+j<rows) *(device float4 *)(out+ulong(j)*heads*(n+pad))=sums[j];\n"
      "}\n"
+     "\n"
      "// Project the non-positional query into the latent space and write one shared\n"
      "// cache row. The key weights are [heads, nope, rank], contiguous across lanes.\n"
+     "constant bool mlaPaged [[function_constant(1)]];\n"
+     "struct MLASlab { device uchar *rows; };\n"
      "kernel void prepare_mla_latents(device const float *q [[buffer(0)]],\n"
      "    device const float *compressed [[buffer(1)]], device const float *latent [[buffer(2)]],\n"
      "    device const float *keyWeights [[buffer(3)]], device const float *inv [[buffer(4)]],\n"
      "    device float *queries [[buffer(5)]], device uchar *cache [[buffer(6)]],\n"
      "    constant uint *p [[buffer(7)]], constant float &posDiv [[buffer(8)]],\n"
+     "    device const MLASlab *slabs [[buffer(9), function_constant(mlaPaged)]],\n"
+     "    device const uint *table [[buffer(10), function_constant(mlaPaged)]],\n"
+     "    constant uint2 *states [[buffer(11), function_constant(mlaPaged)]],\n"
      "    uint3 id [[thread_position_in_grid]]) {\n"
      "    uint heads=p[0], nope=p[1], rope=p[2], rank=p[3], pos=p[4];\n"
      "    uint component=id.x, head=id.y, row=id.z;\n"
@@ -5629,16 +5852,26 @@ static NSString *const kMLACacheSource =
      "    ulong qHead=ulong(row)*heads+head;\n"
      "    device const float *source=q+qHead*(nope+rope);\n"
      "    device float *dest=queries+qHead*stride;\n"
-     "    ulong entry=(ulong(pos)+row)*stride;\n"
+     "    uint position=pos+row;\n"
+     "    ulong entry=ulong(position)*stride;\n"
+     "    if (mlaPaged) {\n"
+     "        position=states[row].y;\n"
+     "        uint page=table[states[row].x*p[6]+position/32];\n"
+     "        cache=slabs[page >> 16].rows;\n"
+     "        entry=ulong((page & 0xffffu)*32+position%32)*stride;\n"
+     "    }\n"
      "    if (component<rank) {\n"
-     "        device const float *weight=keyWeights+ulong(head)*nope*rank+component;\n"
-     "        float sum=0.f;\n"
-     "        for (uint i=0; i<nope; ++i) sum=fma(source[i],weight[ulong(i)*rank],sum);\n"
-     "        dest[component]=sum;\n"
+     "        if (!p[5]) {\n"
+     "            device const float *weight=keyWeights+ulong(head)*nope*rank+component;\n"
+     "            float sum=0.f;\n"
+     "#pragma clang loop unroll_count(4)\n"
+     "            for (uint i=0; i<nope; ++i) sum=fma(source[i],weight[ulong(i)*rank],sum);\n"
+     "            dest[component]=sum;\n"
+     "        }\n"
      "        if (head==0) mla_store(cache,entry+component,latent[ulong(row)*rank+component]);\n"
      "    } else if (component-rank<halfRope) {\n"
      "        uint pair=component-rank;\n"
-     "        float angle=(float(pos+row)/posDiv)*inv[pair];\n"
+     "        float angle=(float(position)/posDiv)*inv[pair];\n"
      "        float c=cos(angle), s=sin(angle);\n"
      "        float qi=source[nope+pair], qih=source[nope+pair+halfRope];\n"
      "        dest[component]=qi*c-qih*s;\n"
@@ -5676,6 +5909,7 @@ static NSString *const kMLACacheSource =
      "    device const float *weight=weights+ulong(head)*rank*width+col;\n"
      "    uint span=(rank+3)/4, first=span*simd, end=min(first+span,rank);\n"
      "    float sum=0.f;\n"
+     "#pragma clang loop unroll_count(4)\n"
      "    for (uint i=first; i<end; ++i) sum=fma(source[i],weight[ulong(i)*width],sum);\n"
      "    threadgroup float partials[4][32];\n"
      "    partials[simd][lane]=sum;\n"
@@ -5693,21 +5927,26 @@ static id<MTLLibrary> mla_cache_library(void) {
 }
 
 typedef enum {
-    MLAPrepareCache, MLAPrepareLatents, MLAProjectLatents, MLAPrepareLatentsF16, MLAProjectLatentsSplit, MLAPipelineCount
+    MLAPrepareCache, MLAPrepareLatents, MLAProjectLatents, MLAPrepareLatentsF16,
+    MLAProjectLatentsSplit, MLAPrefillProduct, MLAPreparePaged, MLAPrepareCacheF16, MLAPipelineCount
 } MLAPipeline;
 
 static id<MTLComputePipelineState> mla_cache_pipeline(MLAPipeline index) {
     static dispatch_once_t init[MLAPipelineCount];
     static id<MTLComputePipelineState> pipelines[MLAPipelineCount];
     dispatch_once(&init[index], ^{
-        NSString *name = index == MLAPrepareCache ? @"prepare_mla_cache" :
+        bool reconstructed = index == MLAPrepareCache || index == MLAPrepareCacheF16;
+        NSString *name = reconstructed ? @"prepare_mla_cache" :
+                         index == MLAPrefillProduct ? @"mla_prefill_product" :
                          index == MLAProjectLatents ? @"project_mla_latents" :
                          index == MLAProjectLatentsSplit ? @"project_mla_latents_split" : @"prepare_mla_latents";
         id<MTLFunction> fn;
-        if (index == MLAPrepareLatents || index == MLAPrepareLatentsF16) {
-            bool halfCache = index == MLAPrepareLatentsF16;
+        if (reconstructed || index == MLAPrepareLatents || index == MLAPrepareLatentsF16 || index == MLAPreparePaged) {
+            bool paged = index == MLAPreparePaged;
+            bool halfCache = paged || index == MLAPrepareLatentsF16 || index == MLAPrepareCacheF16;
             MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
             [constants setConstantValue:&halfCache type:MTLDataTypeBool atIndex:0];
+            if (!reconstructed) [constants setConstantValue:&paged type:MTLDataTypeBool atIndex:1];
             fn = [mla_cache_library() newFunctionWithName:name constantValues:constants error:NULL];
         } else {
             fn = [mla_cache_library() newFunctionWithName:name];
@@ -5718,8 +5957,8 @@ static id<MTLComputePipelineState> mla_cache_pipeline(MLAPipeline index) {
 }
 
 int mtl_recorder_prepare_mla_cache(void *rec, void *q, void *compressed, void *kv, void *inv, void *kCache, void *vCache,
-    int rows, int heads, int nope, int rope, int value, int rank, int pos, float posDiv, int barrierBefore) {
-    id<MTLComputePipelineState> pipeline = mla_cache_pipeline(MLAPrepareCache);
+    int rows, int heads, int nope, int rope, int value, int rank, int pos, float posDiv, int halfCache, int barrierBefore) {
+    id<MTLComputePipelineState> pipeline = mla_cache_pipeline(halfCache ? MLAPrepareCacheF16 : MLAPrepareCache);
     if (!pipeline) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
 
@@ -5741,13 +5980,33 @@ int mtl_recorder_prepare_mla_cache(void *rec, void *q, void *compressed, void *k
     return 0;
 }
 
+static bool mla_prefill_product(void *rec, void *x, void *weights, void *out, int rows, int heads,
+                                int k, int n, int pad, NSString *label) {
+    if (!gDeviceIsM2Pro || rows < 16 || k < 128 || n < 128 || k % 4 || n % 4 || pad % 4) return false;
+    id<MTLComputePipelineState> pipe = mla_cache_pipeline(MLAPrefillProduct);
+    if (!pipe || pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 32) return false;
+    uint32_t shape[] = {heads, k, n, pad, rows};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreads:MTLSizeMake(n/4, 1 + (rows-1)/8, heads)
+        threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 int mtl_recorder_prepare_mla_latents(void *rec, void *q, void *compressed, void *latent, void *weights, void *inv,
     void *queries, void *cache, int rows, int heads, int nope, int rope, int rank, int pos, float posDiv, int halfCache, int barrierBefore) {
     id<MTLComputePipelineState> pipeline = mla_cache_pipeline(halfCache ? MLAPrepareLatentsF16 : MLAPrepareLatents);
     if (!pipeline) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
 
-    uint32_t shape[] = {heads, nope, rope, rank, pos};
+    // The two encoders write disjoint bands of each query head.
+    bool tiled = mla_prefill_product(rec, q, weights, queries, rows, heads, nope, rank, rope, @"mla.latent.query.tile");
+    uint32_t shape[] = {heads, nope, rope, rank, pos, tiled};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mla.latent.prepare");
     [enc setComputePipelineState:pipeline];
     [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
@@ -5774,6 +6033,7 @@ int mtl_recorder_project_mla_latents(void *rec, void *latent, void *weights, voi
     if (!pipeline) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
 
+    if (mla_prefill_product(rec, latent, weights, out, rows, heads, rank, width, 0, @"mla.latent.project.tile")) return 0;
     uint32_t shape[] = {heads, rank, width};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, split ? @"mla.latent.project.split" : @"mla.latent.project");
     [enc setComputePipelineState:pipeline];
@@ -5797,6 +6057,7 @@ int mtl_recorder_finish(void* rec) {
     if (rec == NULL) return -2;
     recorder_end_active_compute_encoder(rec);
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    if (recorder_is_profiled(rec)) recorder_profile(rec).hostCommit = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     [cmd commit];
     [cmd waitUntilCompleted];
     // Same GPU-time capture as mtl_recorder_wait. Prefill submits through THIS entry point, not
@@ -5813,6 +6074,7 @@ int mtl_recorder_commit(void* rec) {
     if (rec == NULL) return -2;
     recorder_end_active_compute_encoder(rec);
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    if (recorder_is_profiled(rec)) recorder_profile(rec).hostCommit = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     [cmd commit];
     return 0;
 }
@@ -5915,13 +6177,17 @@ void* mtl_devbuf_upload(const void* data, int nbytes) {
 }
 
 // Allocate a retained zeroed Shared buffer without first materializing an equal-size
-// Go slice. Metal does not promise newBufferWithLength contents, so zero explicitly.
+// Go slice. Reading contents for memset can autorelease the buffer to keep
+// the returned pointer alive. Drain that temporary reference here so a
+// decoder's explicit Release can reclaim KV and recurrent state immediately.
 void* mtl_devbuf_alloc_zero(int nbytes) {
-    if (ensure_init() != 0 || nbytes <= 0) return NULL;
-    id<MTLBuffer> buf = [gDevice newBufferWithLength:(size_t)nbytes options:MTLResourceStorageModeShared];
-    if (buf == nil) return NULL;
-    memset(buf.contents, 0, (size_t)nbytes);
-    return (__bridge_retained void*)buf;
+    @autoreleasepool {
+        if (ensure_init() != 0 || nbytes <= 0) return NULL;
+        id<MTLBuffer> buf = [gDevice newBufferWithLength:(size_t)nbytes options:MTLResourceStorageModeShared];
+        if (buf == nil) return NULL;
+        memset(buf.contents, 0, (size_t)nbytes);
+        return (__bridge_retained void*)buf;
+    }
 }
 
 int mtl_devbuf_download(void* handle, void* dst, int nbytes) {
@@ -5968,8 +6234,14 @@ static int greedy_index(const float* input, int n) {
         best = vmaxvq_f32(vmaxq_f32(vmaxq_f32(a, b), vmaxq_f32(c, d)));
         for (; i < n; ++i) if (input[i] > best) best = input[i];
         const float32x4_t peak = vdupq_n_f32(best);
-        for (i = 0; i <= n - 4; i += 4) {
-            if (vmaxvq_u32(vceqq_f32(peak, vld1q_f32(input + i)))) break;
+        // Test sixteen scores before reducing the match mask. Scan
+        // the first matching block in order to preserve the earliest tie.
+        for (i = 0; i <= n - 16; i += 16) {
+            uint32x4_t ab = vorrq_u32(vceqq_f32(peak, vld1q_f32(input + i)),
+                                      vceqq_f32(peak, vld1q_f32(input + i + 4)));
+            uint32x4_t cd = vorrq_u32(vceqq_f32(peak, vld1q_f32(input + i + 8)),
+                                      vceqq_f32(peak, vld1q_f32(input + i + 12)));
+            if (vmaxvq_u32(vorrq_u32(ab, cd))) break;
         }
         for (; i < n; ++i) if (input[i] == best) return i;
         return -5;
@@ -6000,24 +6272,36 @@ int mtl_devbuf_greedy_rows(void* handle, int width, int rows, int* indices) {
     if ((NSUInteger)rows > buf.length / sizeof(float) / (NSUInteger)width) return -3;
     const float* input = (const float*)buf.contents;
     if (input == NULL) return -4;
-    for (int row = 0; row < rows; ++row) {
-        int index = greedy_index(input + (size_t)row * width, width);
-        if (index < 0) return index;
-        indices[row] = index;
+    // Amortize dispatch over large vocabularies. Each worker owns a
+    // contiguous range of rows and finishes before the indices return to Go.
+    if (rows > 1 && (size_t)rows * width >= 262144) {
+        size_t workers = MIN(rows, 8);
+        dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t worker) {
+            size_t end = (worker + 1) * rows / workers;
+            for (size_t row = worker * rows / workers; row < end; ++row)
+                indices[row] = greedy_index(input + row * width, width);
+        });
+    } else {
+        for (int row = 0; row < rows; ++row)
+            indices[row] = greedy_index(input + (size_t)row * width, width);
     }
+    for (int row = 0; row < rows; ++row)
+        if (indices[row] < 0) return indices[row];
     return 0;
 }
 
 static NSString* const kMaskedGreedySource =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
+     "struct Candidate { float value; uint id; };\n"
      "kernel void masked_greedy(device const float *logits [[buffer(0)]],\n"
-     "    device const uint *mask [[buffer(1)]], device int *out [[buffer(2)]],\n"
-     "    constant uint &width [[buffer(3)]], uint row [[threadgroup_position_in_grid]],\n"
+     "    device const uint *mask [[buffer(1)]], device Candidate *out [[buffer(2)]],\n"
+     "    constant uint &width [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],\n"
+     "    uint2 grid [[threadgroups_per_grid]],\n"
      "    uint lane [[thread_index_in_threadgroup]]) {\n"
-     "    uint stride = (width + 31) / 32;\n"
+     "    uint row = group.y, stride = (width + 31) / 32;\n"
      "    float best = -INFINITY; uint id = width;\n"
-     "    for (uint i = lane; i < width; i += 256) {\n"
+     "    for (uint i = group.x * 256 + lane; i < width; i += grid.x * 256) {\n"
      "        if (!(mask[row * stride + i / 32] & (1u << (i % 32)))) continue;\n"
      "        float v = logits[row * width + i];\n"
      "        if (v > best || (v == best && i < id)) { best = v; id = i; }\n"
@@ -6033,7 +6317,7 @@ static NSString* const kMaskedGreedySource =
      "            }\n"
      "        }\n"
      "    }\n"
-     "    if (lane == 0) out[row] = ids[0] == width ? -1 : int(ids[0]);\n"
+     "    if (lane == 0) out[row * grid.x + group.x] = Candidate{values[0], ids[0]};\n"
      "}\n";
 
 int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width, int rows, int* indices) {
@@ -6056,7 +6340,11 @@ int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width
         uint32_t n = (uint32_t)width;
         size_t maskBytes = (size_t)rows * ((n + 31) / 32) * sizeof(uint32_t);
         id<MTLBuffer> mask = pool_in(masks, maskBytes);
-        id<MTLBuffer> out = pool_buf((size_t)rows * sizeof(int));
+        // Divide long rows across threadgroups. Only the local maxima
+        // cross the shared-memory boundary after the command completes.
+        struct Candidate { float value; uint32_t id; };
+        uint32_t parts = MIN(64u, (n + 4095) / 4096);
+        id<MTLBuffer> out = pool_buf((size_t)rows * parts * sizeof(struct Candidate));
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (!mask || !out || !cmd) return -3;
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -6065,12 +6353,20 @@ int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width
         [enc setBuffer:mask offset:0 atIndex:1];
         [enc setBuffer:out offset:0 atIndex:2];
         [enc setBytes:&n length:sizeof(n) atIndex:3];
-        [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc dispatchThreadgroups:MTLSizeMake(parts, rows, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
-        memcpy(indices, out.contents, (size_t)rows * sizeof(int));
+        const struct Candidate *winners = out.contents;
+        for (int row = 0; row < rows; row++, winners += parts) {
+            struct Candidate best = winners[0];
+            for (uint32_t j = 1; j < parts; j++) {
+                struct Candidate c = winners[j];
+                if (c.value > best.value || (c.value == best.value && c.id < best.id)) best = c;
+            }
+            indices[row] = best.id == n ? -1 : (int)best.id;
+        }
         return 0;
     }
 }
@@ -6339,6 +6635,16 @@ int mtl_devbuf_download_range(void *handle, void *dst, size_t offset, size_t len
     return 0;
 }
 
+int mtl_devbuf_upload_range(void *handle, const void *src, size_t offset, size_t length) {
+    if (!handle || !src) return -2;
+    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
+    if (offset > buf.length || length > buf.length - offset) return -3;
+    char *data = (char *)buf.contents;
+    if (!data) return -4;
+    memcpy(data + offset, src, length);
+    return 0;
+}
+
 static inline int topk_worse(double av, int ai, double bv, int bi) {
     return topk_better(bv, bi, av, ai);
 }
@@ -6378,17 +6684,61 @@ const float *mtl_devbuf_sampling_data(void *handle, int n) {
 
 // The coherent Metal buffer can be read after the decoder's command-buffer
 // wait. Selection returns only the shortlisted tokens across the bridge.
-static int resident_topk(const float *input, int n, int k, int *out_idx, double *out_val,
-                         const int *counts, double repetition, double frequency, double presence) {
+// Specialize the two callers so unadjusted draws never inspect counts.
+static inline __attribute__((always_inline)) int
+resident_topk(const float *input, int n, int k, int *out_idx, double *out_val,
+              const int *counts, const uint32_t *bias_ids, const float *bias, int bias_count,
+              double repetition, double frequency, double presence) {
 #pragma clang fp contract(off)
     if (!input || !out_idx || !out_val || k < 1 || k > residentTopKMax || k > n) return -2;
 
     double heap_values[residentTopKMax];
     int heap_indices[residentTopKMax];
+    int patch = 0;
+    int next_bias = bias_count ? (int)bias_ids[0] : n;
     int size = 0;
     for (int i = 0; i < n; ++i) {
+#if defined(__aarch64__)
+        // A penalized cutoff may lie between two float inputs. Inspect
+        // equal lanes as well as larger ones after rounding it to float.
+        // An unordered lane or any history hit also needs the scalar path.
+        if (counts && size == k && (i & 15) == 0) {
+            const float32x4_t cutoff = vdupq_n_f32((float)heap_values[0]);
+            // A positive bias can promote a lane below the raw cutoff.
+            for (; i <= next_bias - 16; i += 16) {
+                uint32x4_t a = vcltq_f32(vld1q_f32(input + i), cutoff);
+                uint32x4_t b = vcltq_f32(vld1q_f32(input + i + 4), cutoff);
+                uint32x4_t c = vcltq_f32(vld1q_f32(input + i + 8), cutoff);
+                uint32x4_t d = vcltq_f32(vld1q_f32(input + i + 12), cutoff);
+                uint32x4_t below = vandq_u32(vandq_u32(a, b), vandq_u32(c, d));
+                int32x4_t ab = vorrq_s32(vld1q_s32(counts + i), vld1q_s32(counts + i + 4));
+                int32x4_t cd = vorrq_s32(vld1q_s32(counts + i + 8), vld1q_s32(counts + i + 12));
+                if (vmaxvq_u32(vorrq_u32(vmvnq_u32(below), vreinterpretq_u32_s32(vorrq_s32(ab, cd))))) break;
+            }
+            if (i == n) break;
+        }
+        // The unadjusted heap contains exact float inputs. Equal scores
+        // lose to earlier token IDs, so only a strictly larger lane can
+        // change it. Keep scalar ordering until all retained scores are numeric.
+        if (!counts && size == k && (i & 15) == 0 && !isnan(heap_values[0])) {
+            const float32x4_t cutoff = vdupq_n_f32((float)heap_values[0]);
+            for (; i <= n - 16; i += 16) {
+                uint32x4_t a = vcgtq_f32(vld1q_f32(input + i), cutoff);
+                uint32x4_t b = vcgtq_f32(vld1q_f32(input + i + 4), cutoff);
+                uint32x4_t c = vcgtq_f32(vld1q_f32(input + i + 8), cutoff);
+                uint32x4_t d = vcgtq_f32(vld1q_f32(input + i + 12), cutoff);
+                if (vmaxvq_u32(vorrq_u32(vorrq_u32(a, b), vorrq_u32(c, d)))) break;
+            }
+            if (i == n) break;
+        }
+#endif
         double v = input[i];
         if (counts) {
+            if (i == next_bias) {
+                double offset = bias[patch++];
+                v = offset == -INFINITY ? -INFINITY : v + offset;
+                next_bias = patch < bias_count ? (int)bias_ids[patch] : n;
+            }
             if (isnan(v)) return 1; // preserve the reference behavior via the host sampler
             if (counts[i] > 0) {
                 if (repetition > 0 && repetition != 1) v = v > 0 ? v / repetition : v * repetition;
@@ -6427,20 +6777,35 @@ static int resident_topk(const float *input, int n, int k, int *out_idx, double 
     return 0;
 }
 
-int mtl_devbuf_topk(void *handle, int n, int k, int *out_idx, float *out_val) {
-    if (!out_val) return -2;
+int mtl_devbuf_topk_rows(void *handle, int width, int rows, int k, const int *greedy, int *out_idx, float *out_val) {
+    if (!out_idx || !out_val || width < 1 || rows < 1 || rows > INT_MAX / width) return -2;
+    const float *input = mtl_devbuf_sampling_data(handle, width * rows);
+    if (!input) return -2;
     double values[residentTopKMax];
-    int rc = resident_topk(mtl_devbuf_sampling_data(handle, n), n, k, out_idx, values, NULL, 0, 0, 0);
-    if (rc) return rc;
-    for (int i = 0; i < k; ++i) out_val[i] = (float)values[i];
+    for (int row = 0; row < rows; row++) {
+        if (greedy && greedy[row]) {
+            const float *scores = input + row * width;
+            int id = greedy_index(scores, width);
+            if (id < 0) return id;
+            out_idx[row * k] = id;
+            out_val[row * k] = scores[id];
+            continue;
+        }
+        int rc = resident_topk(input + row * width, width, k, out_idx + row * k, values, NULL, NULL, NULL, 0, 0, 0, 0);
+        if (rc) return rc;
+        for (int i = 0; i < k; ++i) out_val[row * k + i] = (float)values[i];
+    }
     return 0;
 }
 
-int mtl_devbuf_adjusted_topk(void *handle, int n, int k, const int *counts, double repetition,
+int mtl_devbuf_adjusted_topk(void *handle, int row, int n, int k, const int *counts,
+                            const uint32_t *bias_ids, const float *bias, int bias_count, double repetition,
                             double frequency, double presence, int *out_idx, double *out_val) {
-    if (!counts) return -2;
-    return resident_topk(mtl_devbuf_sampling_data(handle, n), n, k, out_idx, out_val, counts,
-                         repetition, frequency, presence);
+    if (!counts || n <= 0 || row < 0 || row >= INT_MAX / n) return -2;
+    const float *input = mtl_devbuf_sampling_data(handle, (row + 1) * n);
+    if (!input) return -2;
+    return resident_topk(input + (size_t)row * n, n, k, out_idx, out_val, counts,
+                         bias_ids, bias, bias_count, repetition, frequency, presence);
 }
 
 int mtl_devbuf_minp(void *handle, int n, int capacity, double inv_temperature, double min_p,
@@ -6516,6 +6881,9 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
     int gridRows = M;
     int coopRows = 4;
     switch (qtype) {
+        case 1:
+            if (!mapped || !dense_prefill_eligible(M, K, N, 1) || N < 128) return 1;
+            break;
         case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 4; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
         case 6:
@@ -6535,6 +6903,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         case 22: if (ensure_qmatmul_iq2() != 0 || gIQ2SGrid == nil) return -6; cooperative = M <= gCoopMaxM && iq2_s_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ2SCooperative : gQMatMulIQ2S; iqGrid = gIQ2SGrid; break;
         case 23: if (ensure_qmatmul_iq4_xs() != 0) return -6; cooperative = M <= gCoopMaxM && iq4_xs_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ4XSCooperative : gQMatMulIQ4XS; break;
         case 29: if (ensure_qmatmul_iq1() != 0 || gIQ1Grid == nil) return -6; cooperative = M <= gCoopMaxM && iq1_m_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ1MCooperative : gQMatMulIQ1M; iqGrid = gIQ1Grid; break;
+        case 30: if (!bf16_prefill_eligible(M, K, N)) return 1; break;
         case 34: if (ensure_qmatmul_tq() != 0) return -6; cooperative = M <= gCoopMaxM && tq1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ1Cooperative : gQMatMulTQ1; break;
         case 35: if (ensure_qmatmul_tq() != 0) return -6; cooperative = M <= gCoopMaxM && tq2_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ2Cooperative : gQMatMulTQ2; break;
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
@@ -6556,18 +6925,18 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         bool encoded = false;
-        if (mapped && M >= 2 && (qtype == 12 || qtype == 14)) {
+        if (qtype == 1 || qtype == 30 || (mapped && M >= 2 && (qtype == 12 || qtype == 14))) {
             void* rec = (__bridge void*)cmd;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void*)xb, wbuf, weightOffset,
-                (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch);
+                (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch, 1);
             if (rc != 0) return rc;
             recorder_end_active_compute_encoder(rec);
             encoded = true;
         }
         if (!encoded && (qtype == 6 || qtype == 7) && dense_quant_prefill_eligible(M, K, N, qtype)) {
-            encoded = encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, weightOffset, ob, M, K, N, qtype, true);
+            encoded = encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, weightOffset, ob, M, K, N, qtype, true, false);
         }
-        if (!encoded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8))) {
+        if (!encoded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8, true, false))) {
             if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             [enc setComputePipelineState:pipe];
@@ -6611,7 +6980,7 @@ int mtl_qmatmul_resident_group(const float *x, float *out, int m, int k, const m
             buffers[i] = pool_buf((size_t)m * p->rows * sizeof(float));
             if (!buffers[i]) return -2;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void *)xb, p->weight, p->offset,
-                (__bridge void *)buffers[i], m, k, p->rows, p->qtype, 0, MTLProjectionScratch);
+                (__bridge void *)buffers[i], m, k, p->rows, p->qtype, 0, MTLProjectionScratch, 1);
             if (rc) return rc;
         }
         recorder_end_active_compute_encoder(rec);
@@ -7081,11 +7450,12 @@ double mtl_set_weight_cache(double max_gb) {
     return (double)previous / 1e9;
 }
 
-void mtl_weight_cache_stats(int* hits, int* misses, double* bytes) {
+void mtl_weight_cache_stats(int* hits, int* misses, double* bytes, double* limit) {
     os_unfair_lock_lock(&gWCacheLock);
     if (hits) *hits = gWCacheHits;
     if (misses) *misses = gWCacheMisses;
     if (bytes) *bytes = (double)(gWCacheBytes + gWGroupBytes);
+    if (limit) *limit = (double)wcache_limit();
     os_unfair_lock_unlock(&gWCacheLock);
 }
 
@@ -7418,7 +7788,8 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
 static void recorder_dequant_f16_weight(void *rec, id<MTLComputePipelineState> pipe,
     id<MTLBuffer> weight, NSUInteger offset, id<MTLBuffer> expanded, int K, int N,
     int destinationN, int destinationOffset, bool rowMajor, id<MTLBuffer> codebook, NSString *profileLabel) {
-    int P[4] = {K, N, destinationN, destinationOffset};
+    // A zero destination stride selects consecutive rows in the expansion kernel.
+    int P[4] = {K, N, rowMajor ? 0 : destinationN, destinationOffset};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, profileLabel);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:weight offset:offset atIndex:0];
@@ -7430,50 +7801,50 @@ static void recorder_dequant_f16_weight(void *rec, id<MTLComputePipelineState> p
     recorder_end_compute_encoder(rec, enc);
 }
 
-static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight,
+static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight, NSUInteger offset,
                                         id<MTLBuffer> expanded, int K, int N,
                                         int destinationN, int destinationOffset,
                                         int qtype, NSString* profileLabel) {
     id<MTLComputePipelineState> pipe = quant_expand_f16_pipeline(qtype);
     if (!pipe) return -6;
-    recorder_dequant_f16_weight(rec, pipe, weight, 0, expanded, K, N, destinationN, destinationOffset, false, nil, profileLabel);
+    recorder_dequant_f16_weight(rec, pipe, weight, offset, expanded, K, N, destinationN, destinationOffset, false, nil, profileLabel);
     return 0;
 }
 
 // Installed once during package initialization. Metal compilation remains lazy.
-static NSString *m2PrefillSource;
-void mtl_set_m2_prefill_source(const char *source, size_t length) {
-    if ([gDevice.name hasPrefix:@"Apple M2"]) {
-        m2PrefillSource = [[NSString alloc] initWithBytes:source length:length
-                                                   encoding:NSUTF8StringEncoding];
-    }
+static NSString *m2Sources[M2LibraryCount];
+void mtl_set_m2_source(M2Library kind, const char *source, size_t length) {
+    m2Sources[kind] = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
 }
 
-static id<MTLLibrary> m2_prefill_library(void) {
-    static dispatch_once_t once;
-    static id<MTLLibrary> library;
-    dispatch_once(&once, ^{
-        library = [gDevice newLibraryWithSource:m2PrefillSource options:nil error:NULL];
+// Keep short quantized prompts independent of the flash attention and
+// dense matrix specializations. Each family compiles on its first use.
+static id<MTLLibrary> m2_library(M2Library kind) {
+    static dispatch_once_t once[M2LibraryCount];
+    static id<MTLLibrary> libraries[M2LibraryCount];
+    dispatch_once(&once[kind], ^{
+        if (m2Sources[kind]) libraries[kind] = [gDevice newLibraryWithSource:m2Sources[kind] options:nil error:NULL];
     });
-    return library;
+    return libraries[kind];
 }
 
 typedef enum {
     M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE,
-    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2ScratchCount
+    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2RectQueryFlags, M2ScratchCount
 } M2ScratchKind;
 
 // A five-way split of 512 queries, 16 heads and 256 features takes about 40 MiB.
 static const NSUInteger m2FlashPartialsLimit = 44u << 20;
 
+static char m2ScratchKeys[M2ScratchCount];
+
 // Each command buffer owns its writable scratch until completion. Keep one
 // completed private buffer per purpose for later recorders.
 static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSUInteger bytes) {
-    static char keys[M2ScratchCount];
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     static id<MTLBuffer> spare[M2ScratchCount];
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-    id<MTLBuffer> buffer = objc_getAssociatedObject(cmd, &keys[kind]);
+    id<MTLBuffer> buffer = objc_getAssociatedObject(cmd, &m2ScratchKeys[kind]);
     if (buffer.length >= bytes) return buffer;
     bool cacheable = bytes <= (kind == M2FlashPartials ? m2FlashPartialsLimit : 16u << 20);
     if (cacheable) {
@@ -7484,10 +7855,20 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSU
         }
         os_unfair_lock_unlock(&lock);
     }
-    if (buffer.length < bytes)
+    if (buffer.length < bytes) {
         buffer = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
-    if (!buffer) return nil;
-    objc_setAssociatedObject(cmd, &keys[kind], buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!buffer) return nil;
+        // On M2 Pro the first MPS projection into a newly grown half
+        // output can produce NaNs. Write it once before its first use.
+        if (kind == M2ExpandOutput && gDeviceIsM2Pro) {
+            recorder_end_active_compute_encoder(rec);
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            if (!blit) return nil;
+            [blit fillBuffer:buffer range:NSMakeRange(0, bytes) value:0];
+            [blit endEncoding];
+        }
+    }
+    objc_setAssociatedObject(cmd, &m2ScratchKeys[kind], buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (cacheable) {
         [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
             os_unfair_lock_lock(&lock);
@@ -7500,11 +7881,11 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSU
 
 int mtl_recorder_rmsnorm_f32_matvec(void *rec, void *x, void *gain, void *weights,
                                     void *normalized, void *out, int k, int n, float eps, int barrierBefore) {
-    if (!m2PrefillSource) return 1;
+    if (!m2Sources[M2Dense]) return 1;
     static dispatch_once_t init;
     static id<MTLComputePipelineState> pipe;
     dispatch_once(&init, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"rmsnorm_f32_matvec"];
+        id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"rmsnorm_f32_matvec"];
         if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 512) return 1;
@@ -7526,7 +7907,7 @@ int mtl_recorder_rmsnorm_f32_matvec(void *rec, void *x, void *gain, void *weight
 
 static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuffer> b, size_t bOff,
                              id<MTLBuffer> out, size_t outOff, int m, int k, int n, int bStride, bool accumulate) {
-    if (!m2PrefillSource || m <= 0 || n <= 0 || k < 32 || bStride < n) return NO;
+    if (!m2Sources[M2Dense] || m <= 0 || n <= 0 || k < 32 || bStride < n) return NO;
     size_t cells = (size_t)m * n;
     size_t aCells = (size_t)m * k, bCells = (size_t)(k - 1) * bStride + n;
     if (cells > UINT32_MAX || aCells > UINT32_MAX || bCells > UINT32_MAX) return NO;
@@ -7541,7 +7922,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
         static dispatch_once_t init;
         static id<MTLComputePipelineState> narrow;
         dispatch_once(&init, ^{
-            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"dense_matvec_narrow"];
+            id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"dense_matvec_narrow"];
             if (fn) narrow = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
         if (narrow.threadExecutionWidth == 32 && narrow.maxTotalThreadsPerThreadgroup >= 512) {
@@ -7562,7 +7943,8 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
     // Wider fragments reuse each input tile across more products. For a
     // short column dimension, small fragments expose more independent rows.
     uint16_t tile = 2;
-    if (n <= 32 || (k < 128 && n <= 64)) tile = 0;
+    if (n <= 32 || (k < 128 && n <= 64) ||
+        (gDeviceIsM2Pro && m <= 4 && n == 64 && k == 2048)) tile = 0;
     else if (m <= 8 || n <= 64) tile = 1;
     else if (m >= 24 && k >= 512 && n >= 512) tile = 3;
     if (m >= 1024 && n >= 1024 && k >= 1536) tile = 4;
@@ -7582,7 +7964,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
     // Repack on each call since the caller can modify either source.
     if (!packed && m >= 128 && n >= 128 && k >= 128 && MAX(aPacked, bPacked) <= (4u << 20)) {
         dispatch_once(&initPad, ^{
-            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"dense_pack"];
+            id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"dense_pack"];
             if (fn) pad = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
         if (pad) {
@@ -7608,7 +7990,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
         [values setConstantValue:&accumulate type:MTLDataTypeBool atIndex:8];
         uint16_t partitions = parts;
         [values setConstantValue:&partitions type:MTLDataTypeUShort atIndex:9];
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"dense_matmul" constantValues:values error:NULL];
+        id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"dense_matmul" constantValues:values error:NULL];
         if (fn) pipelines[tile][layout][accumulate][slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[tile][layout][accumulate][slot];
@@ -7649,29 +8031,209 @@ struct PagedFlashKV {
     const uintptr_t *slabs;
     int slabCount;
     NSUInteger tableOffset;
+    const uint64_t *inlineAddresses;
 };
+
+// setBytes snapshots the address list for each dispatch. The slabs themselves
+// remain bound through useResource, including when a later layer reuses scratch.
+static void bind_paged_addresses(id<MTLComputeCommandEncoder> enc, const struct PagedFlashKV *paged, NSUInteger index) {
+    if (paged->inlineAddresses) {
+        [enc setBytes:paged->inlineAddresses length:2 * (size_t)paged->slabCount * sizeof(uint64_t) atIndex:index];
+    } else {
+        [enc setBuffer:paged->addresses offset:0 atIndex:index];
+    }
+}
+
+typedef struct {
+    uint32_t queries, keys, heads, kvHeads, parts;
+    int32_t causal;
+    float scale;
+    uint32_t quantizedValues, queryStride, radius;
+} M2FlashShape;
+
+static id<MTLComputePipelineState> m2_flash_merge_pipeline(int valueDim) {
+    int index = valueDim == 72 ? 4 : compact_kv_config(valueDim);
+    if (index < 0) return nil;
+    static dispatch_once_t init[5];
+    static id<MTLComputePipelineState> pipelines[5];
+    dispatch_once(&init[index], ^{
+        uint16_t width = valueDim;
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&width type:MTLDataTypeUShort atIndex:11];
+        id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:@"m2_flash_merge" constantValues:constants error:NULL];
+        if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipelines[index];
+}
+
+static void encode_m2_flash_merge(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> merge,
+                                  id<MTLBuffer> partials, id<MTLBuffer> dst, NSUInteger outOffset,
+                                  const M2FlashShape *shape, unsigned valueDim) {
+    [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+    [enc setComputePipelineState:merge];
+    [enc setBuffer:partials offset:0 atIndex:0];
+    [enc setBuffer:dst offset:outOffset atIndex:1];
+    [enc setBytes:shape length:sizeof(*shape) atIndex:2];
+    [enc dispatchThreadgroups:MTLSizeMake(shape->heads, shape->queries, 1)
+        threadsPerThreadgroup:MTLSizeMake(valueDim / 4, 1, 1)];
+}
+
+// Reconstructed F16 K/V has 192 key features and 128 value features per head.
+// A SIMD group shares each key tile across up to eight queries.
+static BOOL encode_m2_short_rect(void *rec, void *q, void *k, void *v, void *out, int sq, int sk, int heads, float scale) {
+    if (!m2Sources[M2Flash]) return NO;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:@"m2_flash_rect_short"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> merge = m2_flash_merge_pipeline(128);
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 128 || merge.threadExecutionWidth != 32) return NO;
+
+    NSUInteger bytesPerPart = (NSUInteger)sq * heads * (128 + 2) * sizeof(float);
+    const NSUInteger keysPerPart = 256;
+    NSUInteger parts = MIN(m2FlashPartialsLimit / bytesPerPart, ((NSUInteger)sk + keysPerPart - 1) / keysPerPart);
+    if (parts < 2) return NO;
+    id<MTLBuffer> partials = recorder_prefill_scratch(rec, M2FlashPartials, parts * bytesPerPart);
+    if (!partials) return NO;
+
+    M2FlashShape shape = {sq, sk, heads, heads, (uint32_t)parts, 1, scale, 0, heads * 192, 0};
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.short");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
+    [enc setBuffer:partials offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake((parts + 3) / 4, heads, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    encode_m2_flash_merge(enc, merge, partials, (__bridge id<MTLBuffer>)out, 0, &shape, 128);
+    recorder_end_compute_encoder(rec, enc);
+    return YES;
+}
+
+static id<MTLComputePipelineState> m2_rect_query_pipeline(bool narrow, bool large, bool aligned) {
+    static dispatch_once_t init[2][2][2];
+    static id<MTLComputePipelineState> pipelines[2][2][2];
+    dispatch_once(&init[narrow][large][aligned], ^{
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        bool yes = true, no = false;
+        uint16_t group = 0;
+        [constants setConstantValue:&yes type:MTLDataTypeBool atIndex:2];
+        [constants setConstantValue:&large type:MTLDataTypeBool atIndex:3];
+        [constants setConstantValue:&aligned type:MTLDataTypeBool atIndex:4];
+        [constants setConstantValue:&no type:MTLDataTypeBool atIndex:13];
+        [constants setConstantValue:&group type:MTLDataTypeUShort atIndex:18];
+        [constants setConstantValue:&no type:MTLDataTypeBool atIndex:22];
+        NSString *name = narrow ? @"m2_flash_rect_fast_qk" : @"m2_flash_rect_full_qk";
+        id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:name constantValues:constants error:NULL];
+        if (fn) pipelines[narrow][large][aligned] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipelines[narrow][large][aligned];
+}
+
+// Both pipelines consume one precision flag per 64-query tile. Tiles with
+// inexact leading features keep the ordinary 32- or 64-query F32 product.
+static BOOL encode_m2_rect_precisions(void *rec, void *q, void *k, void *v, void *out, int sq, int sk, float scale) {
+    const unsigned heads = 16, blocks = ((unsigned)sq + 63) / 64;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> classify;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:@"m2_rect_query_precision"];
+        if (fn) classify = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (classify.threadExecutionWidth != 32 || classify.maxTotalThreadsPerThreadgroup < 256) return NO;
+    unsigned tile[] = {sq <= 512 ? 32u : 64u, 64};
+    NSUInteger scratch[] = {192 * 36 * (sq <= 512 ? sizeof(uint16_t) : sizeof(float)), 192 * 32 * sizeof(uint16_t)};
+    id<MTLComputePipelineState> qk[2];
+    for (int narrow = 0; narrow < 2; narrow++) {
+        qk[narrow] = m2_rect_query_pipeline(narrow, tile[narrow] == 64, sq % tile[narrow] == 0 && sk % 32 == 0);
+        if (qk[narrow].threadExecutionWidth != 32 || qk[narrow].maxTotalThreadsPerThreadgroup < 4 * tile[narrow] ||
+            scratch[narrow] > gDevice.maxThreadgroupMemoryLength) return NO;
+    }
+    id<MTLBuffer> flags = recorder_prefill_scratch(rec, M2RectQueryFlags, (NSUInteger)heads * blocks);
+    if (!flags) return NO;
+    M2FlashShape shape = {sq, sk, heads, heads, 1, 1, scale, 0, heads * 192, 0};
+    MTLSize grid = MTLSizeMake(heads, blocks, 1), threads = MTLSizeMake(256, 1, 1);
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.query_precision");
+    [enc setComputePipelineState:classify];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:flags offset:0 atIndex:1];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:2];
+    [enc dispatchThreadgroups:grid threadsPerThreadgroup:threads];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_memory_barrier(rec);
+    for (int narrow = 0; narrow < 2; narrow++) {
+        enc = recorder_compute_encoder(rec, narrow ? @"mha.rect.prefill.fast_qk" : @"mha.rect.prefill.full_qk");
+        [enc setComputePipelineState:qk[narrow]];
+        [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+        [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+        [enc setBuffer:flags offset:0 atIndex:5];
+        [enc setThreadgroupMemoryLength:scratch[narrow] atIndex:0];
+        unsigned count = ((unsigned)sq + tile[narrow] - 1) / tile[narrow];
+        [enc dispatchThreadgroups:MTLSizeMake(heads, count, 1) threadsPerThreadgroup:MTLSizeMake(tile[narrow] * 4, 1, 1)];
+        recorder_end_compute_encoder(rec, enc);
+    }
+    return YES;
+}
 
 static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, void *oh,
                                        int sq, int sk, int heads, int kvHeads, int causal, float scale,
-                                       bool ordered, bool halfKV, int dk, uint32_t quantizedValues, uint16_t cachedGroup, NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset,
-                                       int queryStride, const struct PagedFlashKV *paged) {
-    int config = compact_kv_config(dk);
-    if (!m2PrefillSource || sq < 32 || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
-    bool large = sq >= 64;
+                                       bool ordered, bool halfKV, int dk, int dv, uint32_t quantizedValues, uint16_t cachedGroup, NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset,
+                                       int queryStride, const struct PagedFlashKV *paged, int radius) {
+    // The extra specialization is exclusive to non-causal F32 vision.
+    if (dk == 72 && (paged || halfKV || quantizedValues || cachedGroup || radius || causal)) return NO;
+    // The reconstructed DeepSeek cache stores 192 key and 128 value features per head.
+    bool rectangular = dk == 192 && dv == 128;
+    if (dk != dv && !rectangular) return NO;
+    // A long reconstructed F16 chunk can keep a 32-query tile busy while
+    // staging each key and value in its stored precision.
+    bool halfRectTile = rectangular && gDeviceIsM2Pro && halfKV && !paged && !quantizedValues &&
+                        !cachedGroup && !radius && causal && heads == 16 && kvHeads == 16 &&
+                        sq > 320 && sq <= 512 && sk >= 4096;
+    int config = halfRectTile ? 6 : rectangular ? 5 : dk == 72 ? 4 : compact_kv_config(dk);
+    bool cachedRect = rectangular && gDeviceIsM2Pro && sk - sq >= 1024;
+    bool shortRect = cachedRect && sq >= 8 && sq <= 32;
+    int minRows = shortRect ? 8 : (paged ? 16 : 32);
+    if (!m2Sources[M2Flash] || sq < minRows || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
+    // Six to nine 64-row tiles across three query heads leave an
+    // imbalanced final wave on M2 Pro. Split both axes in this range.
+    bool splitEncoder = gDeviceIsM2Pro && cachedGroup == 1 && !halfKV && dk == 256 &&
+                        heads == 3 && sq > 320 && sq <= 576;
+    // A single 64-row query tile shares each key/value load across all
+    // 33–63 queries. Two 32-row tiles would read the retained prefix twice.
+    bool large = (sq >= 64 || (cachedRect && sq > 32)) && !splitEncoder && !halfRectTile;
     unsigned tile = large ? 64 : 32;
     unsigned keyTile = dk == 64 && !ordered ? tile : 32;
     if (dk == 256) keyTile = 16;
-    if (cachedGroup) keyTile = 64;
+    if (cachedGroup) keyTile = splitEncoder ? 32 : 64;
     unsigned reuse = MAX(1, cachedGroup), rowsPerHead = tile / reuse;
     bool aligned = sq % rowsPerHead == 0 && sk % keyTile == 0;
     unsigned blocks = ((unsigned)sq + rowsPerHead - 1) / rowsPerHead;
     size_t groups = (size_t)(heads / reuse) * blocks, rows = (size_t)heads * sq;
-    unsigned parts = 1;
+    // A single short rectangular tile per head underfills the M2 Pro.
+    // Split the cached keys across eight groups; the merge uses value-width rows.
+    unsigned parts = shortRect ? 8 : 1;
     // A long prefix with few query/head tiles leaves key blocks on the
     // critical path. Split those blocks when a second dispatch pays off.
     if (dk == 64 && !ordered && sk >= 1536 && sk - sq >= 1024 && groups < 512) {
         parts = (unsigned)MIN((size_t)8, (512 + groups - 1) / groups);
         if (rows > (16u << 20) / (parts * 66 * sizeof(float))) parts = 1;
+    }
+
+    // Short paged appends expose only one or two query tiles per head.
+    // On M2 Pro, split the prefix to target 384 threadgroups while
+    // leaving at least 64 keys per partition to amortize the merge.
+    if (gDeviceIsM2Pro && paged && !large && !cachedGroup && (dk == 128 || dk == 256) &&
+        sk - sq >= 1024 && groups < 384) {
+        size_t limit = m2FlashPartialsLimit / ((dk + 2) * sizeof(float)) / rows;
+        size_t target = MIN((size_t)24, (384 + groups - 1) / groups);
+        parts = (unsigned)MAX((size_t)1, MIN(limit, MIN(target, (size_t)(sk - sq) / 64)));
     }
 
     if (cachedGroup && sk - sq >= 4096 && groups < 640) {
@@ -7681,10 +8243,11 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     }
 
     bool q8KV = quantizedValues != 0;
-    unsigned cacheKind = paged ? 3 : (q8KV ? 2 : (unsigned)halfKV);
+    bool banded = radius > 0;
+    unsigned cacheKind = banded ? 4 : paged ? (q8KV ? 5 : 3) : (q8KV ? 2 : (unsigned)halfKV);
     unsigned groupConfig = cachedGroup ? 1 + __builtin_ctz(cachedGroup) : 0;
-    static dispatch_once_t init[2][2][2][4][4][4], mergeInit[4];
-    static id<MTLComputePipelineState> pipelines[2][2][2][4][4][4], merges[4];
+    static dispatch_once_t init[2][2][2][6][7][4];
+    static id<MTLComputePipelineState> pipelines[2][2][2][6][7][4];
     dispatch_once(&init[large][aligned][ordered][cacheKind][config][groupConfig], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
@@ -7695,46 +8258,43 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         [constants setConstantValue:&width type:MTLDataTypeUShort atIndex:11];
         [constants setConstantValue:&q8KV type:MTLDataTypeBool atIndex:13];
         [constants setConstantValue:&cachedGroup type:MTLDataTypeUShort atIndex:18];
-        NSString *name = paged ? @"m2_flash_paged_attention" : @"m2_flash_attention";
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name
+        [constants setConstantValue:&banded type:MTLDataTypeBool atIndex:22];
+        NSString *name = halfRectTile ? @"m2_flash_rect_f16_prefill" :
+                         paged ? @"m2_flash_paged_attention" : @"m2_flash_attention";
+        id<MTLFunction> fn = [m2_library(M2Flash) newFunctionWithName:name
                                                        constantValues:constants error:NULL];
         if (fn) pipelines[large][aligned][ordered][cacheKind][config][groupConfig] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered][cacheKind][config][groupConfig];
-    NSUInteger scratch = dk * (cachedGroup ? keyTile * sizeof(uint16_t) : (keyTile + 4) * sizeof(float));
+    NSUInteger stride = cachedGroup ? keyTile : keyTile + 4;
+    NSUInteger scratch = dk * stride * (cachedGroup || halfRectTile ? sizeof(uint16_t) : sizeof(float));
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < tile * 4 ||
         scratch > gDevice.maxThreadgroupMemoryLength) return NO;
     id<MTLBuffer> dst = (__bridge id<MTLBuffer>)oh, tmp = dst;
     id<MTLComputePipelineState> merge = nil;
     if (parts > 1) {
-        dispatch_once(&mergeInit[config], ^{
-            uint16_t width = dk;
-            MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
-            [constants setConstantValue:&width type:MTLDataTypeUShort atIndex:11];
-            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_merge" constantValues:constants error:NULL];
-            if (fn) merges[config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
-        });
-        merge = merges[config];
+        merge = m2_flash_merge_pipeline(dv);
         if (merge.threadExecutionWidth == 32)
-            tmp = recorder_prefill_scratch(rec, M2FlashPartials, rows * parts * (dk + 2) * sizeof(float));
+            tmp = recorder_prefill_scratch(rec, M2FlashPartials, rows * parts * (dv + 2) * sizeof(float));
         if (merge.threadExecutionWidth != 32 || !tmp) {
             parts = 1;
             tmp = dst;
         }
     }
 
-    struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; uint32_t quantizedValues, queryStride; }
-        shape = {sq, sk, heads, kvHeads, parts, causal, scale, quantizedValues, queryStride};
+    M2FlashShape shape = {sq, sk, heads, kvHeads, parts, causal, scale, quantizedValues, queryStride, radius};
     if (parts > 1) recorder_memory_barrier(rec);
-    NSString *label = paged ? @"mha.paged.f16.flash_mm" : cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
-        (dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
+    NSString *label = paged ? (q8KV ? @"mha.paged.q8.flash_mm" : @"mha.paged.f16.flash_mm") : cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
+        (rectangular ? @"mha.rect.flash_mm" : dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
+    if (rectangular && parts > 1) label = @"mha.rect.flash_mm.split";
+    if (halfRectTile) label = @"mha.rect.prefill.f16";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:qOffset atIndex:0];
     if (paged) {
         for (int i = 0; i < paged->slabCount*2; i++)
             [enc useResource:(__bridge id<MTLBuffer>)((void *)paged->slabs[i]) usage:MTLResourceUsageRead];
-        [enc setBuffer:paged->addresses offset:0 atIndex:1];
+        bind_paged_addresses(enc, paged, 1);
         [enc setBuffer:paged->table offset:paged->tableOffset atIndex:2];
     } else {
         [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:kvOffset atIndex:1];
@@ -7746,12 +8306,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     [enc dispatchThreadgroups:MTLSizeMake(heads / reuse, blocks, parts)
         threadsPerThreadgroup:MTLSizeMake(tile * 4, 1, 1)];
     if (parts > 1) {
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-        [enc setComputePipelineState:merge];
-        [enc setBuffer:tmp offset:0 atIndex:0];
-        [enc setBuffer:dst offset:outOffset atIndex:1];
-        [enc setBytes:&shape length:sizeof(shape) atIndex:2];
-        [enc dispatchThreadgroups:MTLSizeMake(heads, sq, 1) threadsPerThreadgroup:MTLSizeMake(dk / 4, 1, 1)];
+        encode_m2_flash_merge(enc, merge, tmp, dst, outOffset, &shape, dv);
     }
     recorder_end_compute_encoder(rec, enc);
     return YES;
@@ -7764,40 +8319,71 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
         int group = heads / kvHeads;
         uint16_t reuse = group % 4 == 0 ? 4 : group % 2 == 0 ? 2 : 1;
         if (encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
-                                       scale, ordered, halfKV, dk, quantizedValues, reuse, qOffset, kvOffset, outOffset, heads*dk, NULL)) return YES;
+                                       scale, ordered, halfKV, dk, dk, quantizedValues, reuse, qOffset, kvOffset, outOffset, heads*dk, NULL, 0)) return YES;
     }
     return encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
-                                      scale, ordered, halfKV, dk, quantizedValues, 0, qOffset, kvOffset, outOffset, heads*dk, NULL);
+                                      scale, ordered, halfKV, dk, dk, quantizedValues, 0, qOffset, kvOffset, outOffset, heads*dk, NULL, 0);
+}
+
+// A full SigLIP tower is too expensive for the scalar attention
+// fallback in a single command buffer. Let the caller use eager MPSGraph
+// if the device cannot encode the matrix pipeline.
+int mtl_record_vision_attention(void *rec, void *q, void *k, void *v, void *out,
+                                int rows, int heads, float scale, int barrierBefore) {
+    if (!gFlashMMEnabled) return 1;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    return encode_m2_flash_mm(rec, q, k, v, out, rows, rows, heads, heads, 0, scale,
+                              false, false, 72, 0, 0, 0, 0) ? 0 : 1;
 }
 
 // Segment boundaries are eight-row aligned so every SIMD group reads one weight format.
 struct MixedPrefill {
     __unsafe_unretained id<MTLBuffer> k, v;
+    NSUInteger kOffset, vOffset;
     uint32_t segments[3]; // first end, second end, Q6_K bitmask
 };
 
-static id<MTLComputePipelineState> short_prefill_pack(void) {
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> pack;
-    dispatch_once(&init, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_prefill"];
-        if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+// Each packed lane contains two half values per activation tile.
+static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad, bool tail) {
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pack[4];
+    unsigned kind = tail ? 3 : __builtin_ctz(tilesPerLoad); // 1, 2 or 4 tiles
+    dispatch_once(&init[kind], ^{
+        NSString *name = tail ? @"pack_prefill_tail" : tilesPerLoad == 4 ? @"pack_prefill_compact" :
+                         tilesPerLoad == 2 ? @"pack_prefill_pair" : @"pack_prefill";
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name];
+        if (fn) pack[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    return pack.maxTotalThreadsPerThreadgroup >= 128 ? pack : nil;
+    return pack[kind].maxTotalThreadsPerThreadgroup >= 128 ? pack[kind] : nil;
 }
 
-static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged) {
-    static dispatch_once_t init[3][4][2];
-    static id<MTLComputePipelineState> project[3][4][2];
-    int kind = grouped ? 2 : q6;
+// The compact packer shares at most two trailing rows. On M2 Pro the
+// second dot product pays off on wide projections.
+static uint16_t short_tail_rows(int m, int k, int n) {
+    if (m == 9 || m == 17) return 1;
+    if ((m == 10 || m == 18) && k >= 4096 && n >= 1024) return 2;
+    return 0;
+}
+
+static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles, uint16_t tail) {
+    static dispatch_once_t init[14][16][2];
+    static id<MTLComputePipelineState> project[14][16][2];
+    int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
+    // Distinguish compact slices from two-tile slices at the same batch width.
+    if (!grouped && sliceTiles >= 4) kind = 8 + q6;
+    if (tail) kind = 10 + 2 * (tail - 1) + q6;
     dispatch_once(&init[kind][tiles - 1][ragged], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
         if (!grouped) {
             [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
             [values setConstantValue:&ragged type:MTLDataTypeBool atIndex:14];
+            [values setConstantValue:&stripe type:MTLDataTypeUShort atIndex:20];
+            [values setConstantValue:&wideSum type:MTLDataTypeBool atIndex:21];
+            [values setConstantValue:&sliceTiles type:MTLDataTypeUShort atIndex:23];
+            [values setConstantValue:&tail type:MTLDataTypeUShort atIndex:25];
         }
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
         if (fn) project[kind][tiles - 1][ragged] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
@@ -7806,39 +8392,66 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
 }
 
 int mtl_prepare_short_mixed_qkv(void) {
-    if (!m2PrefillSource || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack()) return 0;
+    if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1, false)) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
-        if (!short_prefill_project(tiles, false, true, false)) return 0;
+        if (!short_prefill_project(tiles, false, true, false, 0, false, tiles, 0)) return 0;
     }
     return 1;
 }
 
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
-                                    const struct MixedPrefill *mixed);
+                                    const struct MixedPrefill *mixed, bool wideSum);
 
 static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight, NSUInteger offset,
                                  id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
-    return encode_short_prefill_at(rec, x, 0, weight, offset, out, 0, m, k, n, qt, mixed);
+    return encode_short_prefill_at(rec, x, 0, weight, offset, out, 0, m, k, n, qt, mixed, false);
 }
 
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
-                                    const struct MixedPrefill *mixed) {
-    // The final activation tile is zero-padded when the batch has fewer than eight rows.
-    bool ragged = n % 8 != 0;
-    if (!m2PrefillSource || m < 2 || m > 32 || (mixed && ragged)) return NO;
-    id<MTLComputePipelineState> pack = short_prefill_pack();
+                                    const struct MixedPrefill *mixed, bool wideSum) {
+    // A cached projection can end in a single row after its full tiles.
+    if (!m2Sources[M2Prefill] || m < 1 || (m == 1 && !outOffset) || m > 128) return NO;
+    const bool ragged = n % 8 != 0;
+    const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
+    const uint16_t tiles = (m + 7) / 8;
+    const bool grouped = mixed != NULL;
+    const bool q6 = qt == 14;
+    const bool mapped = wideSum && !grouped;
+    const bool pair = mapped && tiles % 2 == 0;
+    // Up to eight token tiles share a weight load. Longer batches
+    // need two equal slices to use a single activation pack.
+    if (m > 32 && !wideQ4 && !(mapped && (tiles <= 8 || pair))) return NO;
+    if (grouped && ragged) return NO;
+    // With fewer output groups, 16-row slices provide more parallelism
+    // when the token tiles divide evenly.
+    const bool compact = mapped && (tiles <= 3 || !pair || n >= 4096);
+    const unsigned tilesPerLoad = compact ? 4 : pair ? 2 : 1;
+    // Longer transformer prompts will also need attention. Start building
+    // its library while the first projection compiles.
+    if (m >= 32 && k >= 2048 && n >= 2048) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                @autoreleasepool { m2_library(M2Flash); }
+            });
+        });
+    }
+    const uint16_t tail = mapped && gDeviceIsM2Pro ? short_tail_rows(m, k, n) : 0;
+    id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad, tail);
     if (!pack) return NO;
-    uint16_t tiles = (m + 7) / 8;
-    bool q6 = qt == 14;
-    bool grouped = mixed != NULL;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged);
+    uint16_t sliceTiles = tiles;
+    if (compact && tiles > 8) sliceTiles = tiles / 2;
+    else if (!compact && !grouped && tiles >= 4) sliceTiles = mapped ? 2 : tiles / 2;
+    // Group all 16-token slices for nearby Q4_K outputs in one stripe.
+    uint16_t stripe = qt == 12 && sliceTiles == 2 && tiles > 2 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
     // concurrently and a pending command keeps its own activation storage alive.
-    size_t bytes = (size_t)tiles * 8 * k * sizeof(uint16_t);
+    size_t bytes = (size_t)(tail && tiles == 3 ? m : tiles * 8) * k * sizeof(uint16_t);
     id<MTLBuffer> packed = recorder_prefill_scratch(rec, M2PackedProjection, bytes);
     if (!packed) return NO;
 
@@ -7849,25 +8462,37 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     [enc setBuffer:x offset:xOffset atIndex:0];
     [enc setBuffer:packed offset:0 atIndex:1];
     [enc setBytes:shape length:sizeof(shape) atIndex:2];
-    [enc dispatchThreads:MTLSizeMake(bytes / (2 * sizeof(uint16_t)), 1, 1)
+    [enc dispatchThreads:MTLSizeMake(bytes / (2 * tilesPerLoad * sizeof(uint16_t)), 1, 1)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 
     recorder_memory_barrier(rec);
-    NSString *label = q6 ? @"qmatmul.short.q6_k" : @"qmatmul.short.q4_k";
-    enc = recorder_compute_encoder(rec, grouped ? @"qmatmul.short.qkv" : label);
+    NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k"
+                        : wideQ4 ? @"qmatmul.short.q4_k.tile48"
+                        : stripe ? @"qmatmul.short.q4_k.striped" : @"qmatmul.short.q4_k";
+    enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipeline];
     [enc setBuffer:packed offset:0 atIndex:0];
     [enc setBuffer:weight offset:offset atIndex:1];
     [enc setBuffer:out offset:outOffset atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     if (mixed) {
-        [enc setBuffer:mixed->k offset:0 atIndex:4];
-        [enc setBuffer:mixed->v offset:0 atIndex:5];
+        [enc setBuffer:mixed->k offset:mixed->kOffset atIndex:4];
+        [enc setBuffer:mixed->v offset:mixed->vOffset atIndex:5];
         [enc setBytes:mixed->segments length:sizeof(mixed->segments) atIndex:6];
     }
-    [enc dispatchThreadgroups:MTLSizeMake(((size_t)n + 15) / 16, !mixed && tiles == 4 ? 2 : 1, 1)
-        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    // On M2 Pro a single SIMD group per threadgroup keeps more
+    // independent output tiles in flight for small mapped batches.
+    const bool single = compact && tiles >= 2;
+    const NSUInteger outputsPerGroup = single ? 8 : 16;
+    NSUInteger groups = ((NSUInteger)n + outputsPerGroup - 1) / outputsPerGroup;
+    NSUInteger slices = tiles / sliceTiles;
+    if (stripe) {
+        groups = ((groups + stripe - 1) / stripe) * stripe * slices;
+        slices = 1;
+    }
+    [enc dispatchThreadgroups:MTLSizeMake(groups, slices, 1)
+        threadsPerThreadgroup:MTLSizeMake(single ? 32 : 64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return YES;
 }
@@ -7882,20 +8507,34 @@ static id<MTLComputePipelineState> q4_short_batch_pipeline(int m, int k, int n) 
         uint16_t rows = m;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:17];
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"q4_0_projection_batch" constantValues:values error:NULL];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"q4_0_projection_batch" constantValues:values error:NULL];
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipeline = pipelines[index];
     return pipeline.threadExecutionWidth == 32 && pipeline.maxTotalThreadsPerThreadgroup >= 64 ? pipeline : nil;
 }
 
+// Use the direct gate for decode and short prefill. The fixed block
+// count requires 4096 inputs. Expanding this gate on M2 Pro produced
+// nonfinite state on the first decode after growing to 48 slots.
+static bool qwen_gate_shape(int m, int k, int n) {
+    return m >= 16 && m <= 256 && k == 4096 && n == 64;
+}
+
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
-    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt) {
-    enum { legacyQ4MatrixBase = 18, legacyQ4MatrixTiles = 16 };
+    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt, bool allowHalf, bool mapped) {
+    // Q8 and Q5 specialize their pipelines by the number of token tiles.
+    enum {
+        q8MatrixTiles = 16, q4Matrix = q8MatrixTiles, q6Matrix, q5MatrixBase,
+        mappedQ5Tile = q5MatrixBase + 8, singleQ5Base,
+        legacyQ4MatrixBase = singleQ5Base + 8, legacyQ4MatrixTiles = 16,
+        q8GateMatrix = legacyQ4MatrixBase + legacyQ4MatrixTiles + 1, q5Tail9, q5Tail10, q5Tail17, q5Tail18, projectionCount
+    };
     bool legacyQ4 = qt == 2;
     bool q4 = qt == 12;
     bool q5 = qt == 13;
     bool q6 = qt == 14;
+    bool narrowGate = qt == 8 && mapped && qwen_gate_shape(m, k, n);
     if (q4 || q5 || q6) {
         if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || m > (q5 ? 64 : 8))
             return false;
@@ -7920,32 +8559,56 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         // The expanded-weight cache pays off above 120 rows on M2 Pro.
         if (m > 120 && wcache_limit() != 0) return false;
     } else {
-        if (!gQMatMulQ8RowsLibrary || m < 3 || m > 64 || k < 1024 || n < 2048)
-            return false;
-        size_t minElements = m == 3 ? 16u << 20 : (k >= 2048 ? 4u << 20 : 8u << 20);
-        if ((m == 3 && k < 2048) || (size_t)k * n < minElements)
-            return false;
+        if (!gQMatMulQ8RowsLibrary || m < 3 || (!narrowGate && m > 8 * q8MatrixTiles)) return false;
+        // A 1024-wide mapped projection otherwise expands its weights on
+        // every append. Square matrices stop benefiting after four tiles.
+        bool narrow = mapped && m >= 8 && MIN(k, n) == 1024 && MAX(k, n) <= 6144 &&
+            (m <= 32 || MAX(k, n) >= 2048);
+        bool shortK = k == 512 && m >= 4 && m <= 8 && n >= 2048;
+        if (!narrow && !shortK && !narrowGate) {
+            size_t minElements = m == 3 ? 16u << 20 : (k >= 2048 ? 4u << 20 : 8u << 20);
+            if (m > 64 || n < 2048 || k < (m == 3 ? 2048 : 1024) || (size_t)k * n < minElements)
+                return false;
+        }
     }
 
     uint16_t tiles = (m + 7) / 8;
-    bool half = legacyQ4 ? m >= 8 : q5 ? tiles > 1 : tiles > 2;
-    if (half && (!rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
-    unsigned kind = q4 ? 8 : q6 ? 9 : (q5 ? 10 : 0) + tiles - 1;
+    // The mapped Q5_K kernel pads its last tile to eight rows. Use the same
+    // half inputs and float accumulators on either side of that boundary.
+    // Ordinary projections keep their full-precision one-tile pipeline.
+    bool mappedTile = mapped && q5 && tiles == 1 && m >= 3 && allowHalf &&
+        dense_quant_prefill_eligible(8, k, n, qt);
+    bool half = narrowGate || (legacyQ4 ? m >= 8 : q5 ? tiles > 1 : tiles > 2);
+    if (half && (!allowHalf || !rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
+    half |= mappedTile;
+    unsigned kind = q4 ? q4Matrix : q6 ? q6Matrix : (q5 ? q5MatrixBase : 0) + tiles - 1;
+    // Large Q5_K matrices benefit from one SIMD group per threadgroup.
+    // Four and six tiles also use this grid on small matrices.
+    const bool singleQ5 = q5 && half && (MIN(k, n) >= 4096 || tiles == 4 || tiles == 6);
+    const uint16_t tail = singleQ5 ? short_tail_rows(m, k, n) : 0;
+    if (tail) kind = (tiles == 2 ? q5Tail9 : q5Tail17) + tail - 1;
+    else if (singleQ5) kind = singleQ5Base + tiles - 1;
+    else if (mappedTile) kind = mappedQ5Tile;
     if (legacyQ4) kind = legacyQ4MatrixBase + (half ? tiles : 0);
-    static dispatch_once_t packInit, projectInit[legacyQ4MatrixBase + legacyQ4MatrixTiles + 1];
-    static id<MTLComputePipelineState> pack, projects[legacyQ4MatrixBase + legacyQ4MatrixTiles + 1];
+    if (narrowGate) kind = q8GateMatrix;
+    static dispatch_once_t packInit, projectInit[projectionCount];
+    static id<MTLComputePipelineState> pack, projects[projectionCount];
     dispatch_once(&packInit, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_quant_projection"];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"pack_quant_projection"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     dispatch_once(&projectInit[kind], ^{
-        id<MTLLibrary> lib = m2_prefill_library();
+        id<MTLLibrary> lib = m2_library(M2Prefill);
         id<MTLFunction> fn;
-        if (q4 || q5 || q6) {
+        if (narrowGate) {
+            fn = [lib newFunctionWithName:@"q8_gate"];
+        } else if (q4 || q5 || q6) {
             uint16_t quant = qt;
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
             [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:15];
             [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
+            [values setConstantValue:&singleQ5 type:MTLDataTypeBool atIndex:24];
+            [values setConstantValue:&tail type:MTLDataTypeUShort atIndex:25];
             fn = [lib newFunctionWithName:(half ? @"qk_projection_half_matrix" : @"qk_projection_matrix") constantValues:values error:NULL];
         } else {
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -7956,11 +8619,14 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         if (fn) projects[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> project = projects[kind];
-    id<MTLComputePipelineState> packer = half ? short_prefill_pack() : pack;
+    // Use the compact input layout on the same grids as the shader.
+    const bool compact = singleQ5 || (q5 && half && tiles >= 3);
+    const unsigned tilesPerLoad = compact ? 4 : 1;
+    id<MTLComputePipelineState> packer = half ? short_prefill_pack(tilesPerLoad, tail) : pack;
     if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
-    size_t bytes = (size_t)tiles * 8 * k * (half ? sizeof(uint16_t) : sizeof(float));
+    size_t bytes = (size_t)(tail && tiles == 3 ? m : tiles * 8) * k * (half ? sizeof(uint16_t) : sizeof(float));
     id<MTLBuffer> packed = rec ? recorder_prefill_scratch(rec, M2PackedProjection, bytes) : pool_buf(bytes);
     if (!packed) return false;
 
@@ -7973,7 +8639,9 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     [enc setBuffer:x offset:0 atIndex:0];
     [enc setBuffer:packed offset:0 atIndex:1];
     [enc setBytes:shape length:sizeof(shape) atIndex:2];
-    [enc dispatchThreads:MTLSizeMake((size_t)4 * k * (half ? tiles : 1), half ? 1 : tiles, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    const NSUInteger threads = half ? bytes / (2 * tilesPerLoad * sizeof(uint16_t)) : (size_t)4 * k;
+    [enc dispatchThreads:MTLSizeMake(threads, half ? 1 : tiles, 1)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     if (rec) {
         recorder_end_compute_encoder(rec, enc);
         recorder_memory_barrier(rec);
@@ -7988,8 +8656,9 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     [enc setBuffer:weights offset:weightOffset atIndex:1];
     [enc setBuffer:out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + 15) / 16, 1, 1)
-        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    const NSUInteger outputs = (singleQ5 || narrowGate) ? 8 : 16;
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + outputs - 1) / outputs, narrowGate ? tiles : 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(4 * outputs, 1, 1)];
     if (rec) recorder_end_compute_encoder(rec, enc);
     else [enc endEncoding];
     return true;
@@ -8027,19 +8696,39 @@ static void recorder_matmul_f16(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<
     recorder_matmul_f16_columns(rec, a, b, c, m, k, n, n);
 }
 
+static char m2PadMLAProjections;
+
+void mtl_recorder_pad_mla_projections(void *rec, int enabled) {
+    if (gDeviceIsM2Pro) {
+        objc_setAssociatedObject(recorder_command_buffer(rec), &m2PadMLAProjections,
+                                 enabled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
-    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights) {
-    bool rowMajor = quant_expand_row_major(qt);
+    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows) {
+    // Small Q4_0 encoder matrices can keep both activations and results
+    // in float32, avoiding two conversion passes per projection.
+    bool rowMajor = quant_expand_row_major(qt) ||
+        (preferRows && qt == 2 && gDeviceIsM2Pro && dense_prefill_eligible(m, k, n, 1));
     if (m > INT_MAX / MAX(k, n) || (rowMajor ? !dense_prefill_eligible(m, k, n, 1) : ensure_q4k_f16() != 0)) return false;
     int iq = iq_grid_format(qt);
     id<MTLBuffer> codebook = iq >= 0 ? iq_grid_prefill_buffer(qt, iq) : nil;
     if (iq >= 0 && !codebook) return false;
     id<MTLComputePipelineState> expand = codebook ? iq_grid_expand_pipeline(qt, iq) : quant_expand_f16_pipeline(qt);
     if (!expand || expand.maxTotalThreadsPerThreadgroup < 32) return false;
+    // Ragged M2 Pro half products can return NaNs in compact DeepSeek
+    // prefill, including fresh queries and compressed KV. Pad private operands
+    // to a full 64-row block and convert only the logical output rows.
+    int productRows = m;
+    if (!rowMajor && m > 32 && m <= 2048 && (m % 64) != 0 &&
+        objc_getAssociatedObject(recorder_command_buffer(rec), &m2PadMLAProjections)) {
+        productRows = (m + 63) & ~63;
+    }
     id<MTLBuffer> packedX, packedOut;
     if (!rowMajor) {
-        packedX = recorder_prefill_scratch(rec, M2ExpandInput, (size_t)m * k * sizeof(uint16_t));
-        packedOut = recorder_prefill_scratch(rec, M2ExpandOutput, (size_t)m * n * sizeof(uint16_t));
+        packedX = recorder_prefill_scratch(rec, M2ExpandInput, (size_t)productRows * k * sizeof(uint16_t));
+        packedOut = recorder_prefill_scratch(rec, M2ExpandOutput, (size_t)productRows * n * sizeof(uint16_t));
         if (!packedX || !packedOut) return false;
     }
 
@@ -8064,21 +8753,39 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
         return recorder_dense_prefill(rec, (__bridge void*)x, (__bridge void*)dense, 0,
             (__bridge void*)out, m, k, n, 1);
     recorder_encode_cvt(rec, gCvtF32ToH, x, packedX, m * k, @"convert.f32_to_f16");
-    recorder_matmul_f16(rec, packedX, dense, packedOut, m, k, n);
+    // Clearing newly allocated scratch alone did not prevent NaNs on
+    // M2 Pro when a mapped Q5_K prefill grew to 224 rows. Clear the
+    // active output range before reusing it for the next MPS product.
+    if (gDeviceIsM2Pro && qt == 13 && !cacheWeights && m > 64 && m <= 256) {
+        recorder_end_active_compute_encoder(rec);
+        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        if (!blit) return false;
+        [blit fillBuffer:packedOut range:NSMakeRange(0, (size_t)m * n * sizeof(uint16_t)) value:0];
+        [blit endEncoding];
+    }
+    if (productRows > m) {
+        recorder_end_active_compute_encoder(rec);
+        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        if (!blit) return false;
+        [blit fillBuffer:packedX range:NSMakeRange((size_t)m * k * sizeof(uint16_t),
+            (size_t)(productRows - m) * k * sizeof(uint16_t)) value:0];
+        [blit endEncoding];
+    }
+    recorder_matmul_f16(rec, packedX, dense, packedOut, productRows, k, n);
     recorder_encode_cvt(rec, gCvtHToF32, packedOut, out, m * n, @"convert.f16_to_f32");
     return true;
 }
 
 static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0, id<MTLBuffer> w1, id<MTLBuffer> w2,
-                                    id<MTLBuffer> out, int k, int n0, int n1, int n2, int qt0, int qt1, int qt2);
+                                    id<MTLBuffer> out, const size_t offsets[3], int k, int n0, int n1, int n2, int qt0, int qt1, int qt2);
 
 int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
-                                void* w0h, int n0, int qt0,
-                                void* w1h, int n1, int qt1,
-                                void* w2h, int n2, int qt2,
+                                void* w0h, size_t off0, int n0, int qt0,
+                                void* w1h, size_t off1, int n1, int qt1,
+                                void* w2h, size_t off2, int n2, int qt2,
                                 void* expandedh, void* oh, int M, int K, int needsFill, int allowDirect, int barrierBefore) {
     if (rec == NULL || xh == NULL || w0h == NULL || w1h == NULL || w2h == NULL ||
-        expandedh == NULL || oh == NULL) return -2;
+        oh == NULL) return -2;
     if (M < 1 || K <= 0 || K % 256 != 0 || n0 <= 0 || n1 <= 0 || n2 <= 0) return -3;
     if ((qt0 != 12 && qt0 != 14) || (qt1 != 12 && qt1 != 14) ||
         (qt2 != 12 && qt2 != 14)) return -7;
@@ -8090,31 +8797,36 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
     id<MTLBuffer> w2 = (__bridge id<MTLBuffer>)w2h;
     id<MTLBuffer> expanded = (__bridge id<MTLBuffer>)expandedh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
-    if (xb.length < (size_t)M*(size_t)K*sizeof(float) ||
-        expanded.length < (size_t)K*(size_t)N*sizeof(uint16_t) ||
+    const size_t offsets[] = {off0, off1, off2};
+    const size_t blocks = K / 256;
+    if (off0 > w0.length || (w0.length - off0) / blocks / (qt0 == 14 ? 210 : 144) < (size_t)n0 ||
+        off1 > w1.length || (w1.length - off1) / blocks / (qt1 == 14 ? 210 : 144) < (size_t)n1 ||
+        off2 > w2.length || (w2.length - off2) / blocks / (qt2 == 14 ? 210 : 144) < (size_t)n2 ||
+        xb.length < (size_t)M*(size_t)K*sizeof(float) ||
+        (expanded && expanded.length < (size_t)K*(size_t)N*sizeof(uint16_t)) ||
         ob.length < (size_t)M*(size_t)N*sizeof(float)) return -4;
 
     if (barrierBefore) recorder_memory_barrier(rec);
     if (M == 1) {
-        return encode_mixed_qkv_decode(rec, xb, w0, w1, w2, ob, K, n0, n1, n2, qt0, qt1, qt2) ? 0 : -7;
+        return encode_mixed_qkv_decode(rec, xb, w0, w1, w2, ob, offsets, K, n0, n1, n2, qt0, qt1, qt2) ? 0 : -7;
     }
 
     if (allowDirect && M <= 32 && N >= 512 && n0 % 8 == 0 && n1 % 8 == 0 && n2 % 8 == 0) {
         uint32_t mask = (qt0 == 14) | ((qt1 == 14) << 1) | ((qt2 == 14) << 2);
-        struct MixedPrefill mixed = {w1, w2, {n0, n0 + n1, mask}};
-        if (encode_short_prefill(rec, xb, w0, 0, ob, M, K, N, qt0, &mixed)) return 0;
+        struct MixedPrefill mixed = {w1, w2, off1, off2, {n0, n0 + n1, mask}};
+        if (encode_short_prefill(rec, xb, w0, off0, ob, M, K, N, qt0, &mixed)) return 0;
     }
 
-    if (M < 24) return -7;
+    if (M < 24 || !expanded) return -7;
     if (ensure_q4k_f16() != 0) return -6;
     if (needsFill) {
-        int rc = recorder_dequant_f16_segment(rec, w0, expanded, K, n0, N, 0, qt0,
+        int rc = recorder_dequant_f16_segment(rec, w0, off0, expanded, K, n0, N, 0, qt0,
             qt0 == 14 ? @"dequant.qkv_mixed.q6_k.f16" : @"dequant.qkv_mixed.q4_k.f16");
         if (rc != 0) return rc;
-        rc = recorder_dequant_f16_segment(rec, w1, expanded, K, n1, N, n0, qt1,
+        rc = recorder_dequant_f16_segment(rec, w1, off1, expanded, K, n1, N, n0, qt1,
             qt1 == 14 ? @"dequant.qkv_mixed.q6_k.f16" : @"dequant.qkv_mixed.q4_k.f16");
         if (rc != 0) return rc;
-        rc = recorder_dequant_f16_segment(rec, w2, expanded, K, n2, N, n0+n1, qt2,
+        rc = recorder_dequant_f16_segment(rec, w2, off2, expanded, K, n2, N, n0+n1, qt2,
             qt2 == 14 ? @"dequant.qkv_mixed.q6_k.f16" : @"dequant.qkv_mixed.q4_k.f16");
         if (rc != 0) return rc;
     } else {
@@ -8211,12 +8923,25 @@ static bool dense_prefill_eligible(int rows, int k, int n, int type) {
         (type == 0 || (type == 1 && [gDevice supportsFamily:MTLGPUFamilyApple7]));
 }
 
-// Keep both batch sizes in the same half-precision projection family. Cache
+static bool bf16_prefill_eligible(int m, int k, int n) {
+    if (!dense_prefill_eligible(m, k, n, 0) || n < 128) return false;
+    size_t elements = (size_t)k * n;
+    size_t bytes = elements * sizeof(float);
+    // Small matrix products are faster in the direct kernel, which avoids
+    // both the weight expansion and the MPS encoder setup.
+    uint64_t minWork = m < 64 ? 1u << 26 : 1u << 25;
+    return bytes <= (64u << 20) && (uint64_t)m * elements >= minWork;
+}
+
+// Keep both batch sizes in the same projection family. Cache
 // budgets and routing controls can change after the resident weights are built.
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
+    if (qt == 30)
+        return bf16_prefill_eligible(rows, k, n) && bf16_prefill_eligible(tile, k, n);
+    if (tile != 8 && tile != 128) return 0;
     if (qt == 0 || qt == 1)
         return dense_prefill_eligible(rows, k, n, qt) && dense_prefill_eligible(tile, k, n, qt);
-    if (!m2PrefillSource || n % 8 != 0) return 0;
+    if (!m2Sources[M2Prefill] || n % 8 != 0) return 0;
     if (q4k_dq_gemm_f16_eligible(rows, k, n, qt, wcache_limit()) && q4k_dq_gemm_f16_eligible(tile, k, n, qt, wcache_limit())) return 1;
     // At 128 rows, legacy formats use the same expanded-weight GEMM
     // as the full batch. Uncached Q4_0 still uses its direct matrix kernel.
@@ -8262,11 +8987,10 @@ static int ensure_q4k_mm(void) {
 static id<MTLLibrary> gExpertLibrary;
 static id<MTLComputePipelineState> gExpertMM, gExpertReduce;
 
-static id<MTLComputePipelineState> make_expert_projection(uint16_t quant, bool compact) {
+static id<MTLComputePipelineState> make_quant_projection(NSString *name, uint16_t quant) {
     MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
     [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:0];
-    [values setConstantValue:&compact type:MTLDataTypeBool atIndex:1];
-    id<MTLFunction> fn = [gExpertLibrary newFunctionWithName:@"moe_expert_mm" constantValues:values error:NULL];
+    id<MTLFunction> fn = [gExpertLibrary newFunctionWithName:name constantValues:values error:NULL];
     return fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
 }
 
@@ -8277,7 +9001,7 @@ static bool expert_pipelines(void) {
         opts.preprocessorMacros = @{@"ROUTED": @1};
         gExpertLibrary = [gDevice newLibraryWithSource:kQ4KMMSource options:opts error:NULL];
         if (!gExpertLibrary) return;
-        gExpertMM = make_expert_projection(12, false);
+        gExpertMM = make_quant_projection(@"moe_expert_mm", 12);
         id<MTLFunction> reduce = [gExpertLibrary newFunctionWithName:@"expert_combine"];
         if (reduce) gExpertReduce = [gDevice newComputePipelineStateWithFunction:reduce error:NULL];
     });
@@ -8285,24 +9009,25 @@ static bool expert_pipelines(void) {
            gExpertReduce.maxTotalThreadsPerThreadgroup >= 256;
 }
 
-static id<MTLComputePipelineState> expert_projection_pipeline(int qt, bool compact) {
+static id<MTLComputePipelineState> expert_projection_pipeline(int qt) {
+    if (!expert_pipelines()) return nil;
     unsigned kind;
     switch (qt) {
+        case 12: return gExpertMM;
         case 6: kind = 0; break;
         case 8: kind = 1; break;
-        case 12: kind = 2; break;
-        case 14: kind = 3; break;
-        case 13: kind = 4; break;
+        case 14: kind = 2; break;
+        case 13: kind = 3; break;
+        case 39: kind = 4; break;
+        case 2: kind = 5; break;
         default: return nil;
     }
-    if (!expert_pipelines()) return nil;
-    if (qt == 12 && !compact) return gExpertMM;
-    static dispatch_once_t init[5][2];
-    static id<MTLComputePipelineState> pipelines[5][2];
-    dispatch_once(&init[kind][compact], ^{
-        pipelines[kind][compact] = make_expert_projection((uint16_t)qt, compact);
+    static dispatch_once_t init[6];
+    static id<MTLComputePipelineState> pipelines[6];
+    dispatch_once(&init[kind], ^{
+        pipelines[kind] = make_quant_projection(@"moe_expert_mm", (uint16_t)qt);
     });
-    id<MTLComputePipelineState> pipe = pipelines[kind][compact];
+    id<MTLComputePipelineState> pipe = pipelines[kind];
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
 }
 
@@ -8326,7 +9051,7 @@ void mtl_expert_weights_set(void *handle, size_t offset, const void *bytes, size
     memcpy((char *)buf.contents + offset, bytes, length);
 }
 
-typedef enum { ExpertDown, ExpertGate, ExpertUp } ExpertPass;
+typedef enum { ExpertDown, ExpertGate, ExpertUp, ExpertSquaredUp } ExpertPass;
 
 static bool encode_expert_mm(id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> w,
                              NSUInteger off, id<MTLBuffer> out, id<MTLBuffer> ids, id<MTLBuffer> tiles,
@@ -8341,6 +9066,7 @@ static bool encode_expert_mm(id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBu
     [enc setBytes:p length:sizeof(p) atIndex:3];
     [enc setBuffer:ids offset:0 atIndex:4];
     [enc setBuffer:tiles offset:0 atIndex:5];
+    [enc setBuffer:x offset:0 atIndex:6]; // Bias is only read by MXFP4 projections.
     [enc dispatchThreadgroups:MTLSizeMake(n/64,tilesCount,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
     [enc endEncoding];
     return true;
@@ -8515,14 +9241,14 @@ double mtl_probe_encoder_cost(int n, int per, int reps) {
 }
 
 static id<MTLComputePipelineState> gated_pipeline(NSString *name) {
-    id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name];
+    id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name];
     return fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
 }
 
 static id<MTLComputePipelineState> gGateF32, gGateF16, gResidualF16;
 
 int mtl_supports_packed_swiglu(void) {
-    if (!m2PrefillSource) return 0;
+    if (!m2Sources[M2Prefill]) return 0;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         gGateF32 = gated_pipeline(@"swiglu_packed_f32");
@@ -8567,7 +9293,7 @@ static id<MTLComputePipelineState> prefill_half_matmul_pipeline(int m, int k, in
     static dispatch_once_t init;
     static id<MTLComputePipelineState> pipe;
     dispatch_once(&init, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"prefill_half_matmul"];
+        id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"prefill_half_matmul"];
         if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
@@ -8687,20 +9413,51 @@ void mtl_set_dense_projection_source(const char *source, size_t length) {
     denseProjectionSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
 }
 
-static id<MTLComputePipelineState> dense_projection_pipeline(uint16_t type, bool narrow) {
-    static dispatch_once_t libraryOnce, pipelineOnce[3][2];
+static id<MTLLibrary> dense_projection_library(void) {
+    static dispatch_once_t once;
     static id<MTLLibrary> library;
-    static id<MTLComputePipelineState> pipelines[3][2];
-    dispatch_once(&libraryOnce, ^{
+    dispatch_once(&once, ^{
         library = [gDevice newLibraryWithSource:denseProjectionSource options:nil error:NULL];
     });
+    return library;
+}
+
+int mtl_recorder_masked_f32_projection(void *rec, void *input, void *weights, size_t weightOffset,
+                            void *mask, void *out, int rows, int inputs, int outputs, int barrierBefore) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [dense_projection_library() newFunctionWithName:@"masked_f32_projection"];
+        if (fn != nil) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipeline == nil || pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 64) return 1;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.f32.masked");
+    if (enc == nil) return -3;
+    const uint32_t shape[] = {rows, inputs, outputs};
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)input offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:weightOffset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)mask offset:0 atIndex:3];
+    [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)outputs + 1) / 2, ((NSUInteger)rows + 1) / 2, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+static id<MTLComputePipelineState> dense_projection_pipeline(uint16_t type, bool narrow) {
+    static dispatch_once_t pipelineOnce[3][2];
+    static id<MTLComputePipelineState> pipelines[3][2];
     unsigned format = type == 30 ? 2 : type;
     dispatch_once(&pipelineOnce[format][narrow], ^{
         uint16_t parts = narrow ? 4 : 1;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&parts type:MTLDataTypeUShort atIndex:0];
         [values setConstantValue:&type type:MTLDataTypeUShort atIndex:1];
-        id<MTLFunction> fn = [library newFunctionWithName:@"dense_projection" constantValues:values error:NULL];
+        id<MTLFunction> fn = [dense_projection_library() newFunctionWithName:@"dense_projection" constantValues:values error:NULL];
         id<MTLComputePipelineState> pipeline = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
         if (pipeline.threadExecutionWidth == 32 && pipeline.maxTotalThreadsPerThreadgroup >= (narrow ? 128 : 64))
             pipelines[format][narrow] = pipeline;
@@ -8757,12 +9514,50 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 }
 
 
+// MPS matrix multiplication accepts matching FP32 operands, but no mixed
+// F32/BF16 inputs. Widen losslessly for prefill, retaining the expansion
+// only when the batch recorder has enabled the shared weight cache.
+static bool recorder_bf16_prefill(void *rec, void *x, void *weights, size_t offset,
+                                  void *out, int m, int k, int n, bool retain) {
+    if (!bf16_prefill_eligible(m, k, n)) return false;
+    size_t elements = (size_t)k * n;
+    size_t bytes = elements * sizeof(float);
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [dense_projection_library() newFunctionWithName:@"expand_bf16_projection"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipe.maxTotalThreadsPerThreadgroup < 128) return false;
+    id<MTLBuffer> source = (__bridge id<MTLBuffer>)weights;
+    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    int needsFill = 1;
+    GOAIWeightExpansion *entry = retain ? wcache_lookup(cmd, source, bytes, offset, true, &needsFill) : nil;
+    id<MTLBuffer> expanded = entry.buffer ?: recorder_prefill_scratch(rec, M2ExpandWeight, bytes);
+    if (!expanded) return false;
+    if (needsFill) {
+        recorder_memory_barrier(rec);
+        id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.bf16.expand");
+        if (!enc) return false;
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:source offset:offset atIndex:0];
+        [enc setBuffer:expanded offset:0 atIndex:1];
+        [enc dispatchThreads:MTLSizeMake(elements / 4, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        recorder_end_compute_encoder(rec, enc);
+        if (entry) wcache_recorded_fill(cmd, entry);
+    }
+    return recorder_dense_prefill(rec, x, (__bridge void*)expanded, 0, out, m, k, n, 0);
+}
+
 static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t offset,
-                                          void *out, int m, int k, int n, uint16_t type, bool retain) {
-    // The mixed-type MPS product can return non-finite values on an incomplete
-    // 64-row tile on M2. Use the transposed expansion for ragged prompt rows.
-    if (m % 64 != 0) return false;
-    if (!m2PrefillSource || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
+                                          void *out, int m, int k, int n, uint16_t type, bool retain, bool allowHalf) {
+    // Mixed-type MPS products can return non-finite values on partial
+    // 64-row tiles. For large cached batches, project the tail directly
+    // from the quantized weights and keep MPS on complete tiles.
+    const int tail = m % 64;
+    if (tail && (!gDeviceIsM2Pro || !allowHalf || !retain || m <= 256 || m > 512 || !wcache_limit())) return false;
+    if (!m2Sources[M2Prefill] || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
     unsigned q6 = type == 14;
     static dispatch_once_t init[2];
     static id<MTLComputePipelineState> pipelines[2];
@@ -8779,7 +9574,7 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
     int needsFill = 1;
     GOAIWeightExpansion *entry = retain ? wcache_lookup(cmd, source, bytes, offset, true, &needsFill) : nil;
-    if (!entry && (m < 96 || bytes > (64u << 20))) return false;
+    if (!entry && (tail || m < 96 || bytes > (64u << 20))) return false;
     id<MTLBuffer> expanded = entry.buffer ?: recorder_prefill_scratch(rec, M2ExpandWeight, bytes);
     if (!expanded) return false;
     if (needsFill) {
@@ -8795,34 +9590,70 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
         recorder_end_compute_encoder(rec, enc);
         if (entry) wcache_recorded_fill(cmd, entry);
     }
+    if (tail) {
+        m -= tail;
+        if (!encode_short_prefill_at(rec, (__bridge id<MTLBuffer>)x, (NSUInteger)m * k * sizeof(float),
+                                     source, offset, (__bridge id<MTLBuffer>)out, (NSUInteger)m * n * sizeof(float),
+                                     tail, k, n, type, NULL, true)) return false;
+    }
     return recorder_dense_prefill(rec, x, (__bridge void*)expanded, 0, out, m, k, n, 1);
 }
 
-static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t offset,
-                                   void *out, int k, int n, uint16_t type) {
-    int format = iq_grid_format(type);
-    if (format < 0 || !m2PrefillSource || k <= 0 || k % 256 || n < 128) return false;
-    id<MTLBuffer> grid = gIQDecodeGrids[format];
-    if (!grid) return false;
-    const bool ternary = type == 19 || type == 29;
-    const uint16_t rows = ternary || type == 22 ? 4 : 2;
-    // Wider IQ1 groups amortize codebook staging on large projections.
-    const NSUInteger groups = ternary && n >= 4096 ? 8 : type == 16 || type == 18 || type == 21 ? 2 : 4;
-    const NSUInteger rowsPerGroup = rows * groups * 4; // Four eight-lane teams per SIMD group
-    const bool fullGroups = (NSUInteger)n % rowsPerGroup == 0;
-    const unsigned slot = 2 * format + fullGroups;
-    static dispatch_once_t init[14];
-    static id<MTLComputePipelineState> pipelines[14];
+static id<MTLComputePipelineState> packed_iq_decode_pipeline(uint16_t type, int format,
+                                                          uint16_t rows, bool fullGroups,
+                                                          bool advanceIQ2SBlocks, bool prebiasedIQ1) {
+    // Each function-constant combination needs its own pipeline, including
+    // the IQ1 format, its tile width and its guarded tail.
+    unsigned variant = format;
+    if (advanceIQ2SBlocks) variant = 7;
+    if (prebiasedIQ1) variant = type == 19 ? 10 : (rows == 8 ? 9 : 8);
+    const unsigned slot = 2 * variant + fullGroups;
+    static dispatch_once_t init[22];
+    static id<MTLComputePipelineState> pipelines[22];
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
         [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:1];
         [values setConstantValue:&fullGroups type:MTLDataTypeBool atIndex:2];
+        [values setConstantValue:&advanceIQ2SBlocks type:MTLDataTypeBool atIndex:3];
+        [values setConstantValue:&prebiasedIQ1 type:MTLDataTypeBool atIndex:4];
         id<MTLFunction> fn = [iq_grid_library() newFunctionWithName:@"iq_grid_decode" constantValues:values error:NULL];
         if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = pipelines[slot];
+    return pipelines[slot];
+}
+
+static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t offset,
+                                   void *out, int k, int n, uint16_t type) {
+    int format = iq_grid_format(type);
+    if (format < 0 || !m2Sources[M2Prefill] || k <= 0 || k % 256 || n < 128) return false;
+    const bool ternary = type == 19 || type == 29;
+    const bool wideIQ1 = ternary && k >= 4096 && n >= (type == 19 ? 65536 : 49152);
+    const bool prebiasedIQ1 = (wideIQ1 || (type == 29 && k >= 4096 && n >= 4096)) &&
+                              gIQ1PrebiasedGrid && gIQ1PrebiasedGrid.length <= gDevice.maxThreadgroupMemoryLength;
+    id<MTLBuffer> grid = prebiasedIQ1 ? gIQ1PrebiasedGrid : gIQDecodeGrids[format];
+    if (!grid) return false;
+    // Eight rows amortize the 32 KiB grid load once there are enough
+    // threadgroups to keep the GPU busy.
+    const uint16_t rows = wideIQ1 && prebiasedIQ1 ? 8 : (ternary || type == 22 ? 4 : 2);
+    // Wider IQ1 groups amortize codebook staging on large projections.
+    const NSUInteger groups = ternary && n >= 4096 ? 8 : type == 16 || type == 18 || type == 21 ? 2 : 4;
+    const NSUInteger rowsPerGroup = rows * groups * 4; // Four eight-lane teams per SIMD group
+    const bool fullGroups = (NSUInteger)n % rowsPerGroup == 0;
+    // Large IQ2_S projections benefit from advancing across blocks. Short
+    // projections are faster with indexed addresses on M2 Pro.
+    const bool advanceIQ2SBlocks = type == 22 && k >= 4096 && n >= 4096;
+    const NSUInteger completeGroups = (NSUInteger)n / rowsPerGroup;
+    const NSUInteger tailRows = (NSUInteger)n % rowsPerGroup;
+    // At this width, removing per-row guards from the whole tiles pays
+    // for the extra tail dispatch on the M2 Pro.
+    const bool splitTail = ternary && k >= 4096 && n >= 32768 && !fullGroups;
+    id<MTLComputePipelineState> pipe =
+        packed_iq_decode_pipeline(type, format, rows, fullGroups || splitTail, advanceIQ2SBlocks, prebiasedIQ1);
+    id<MTLComputePipelineState> tail = splitTail
+        ? packed_iq_decode_pipeline(type, format, rows, false, advanceIQ2SBlocks, prebiasedIQ1) : nil;
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < groups * 32) return false;
+    if (splitTail && (tail.threadExecutionWidth != 32 || tail.maxTotalThreadsPerThreadgroup < groups * 32)) return false;
     uint32_t shape[] = {k, n};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.iq.grid");
     [enc setComputePipelineState:pipe];
@@ -8832,37 +9663,55 @@ static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t of
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     [enc setBuffer:grid offset:0 atIndex:4];
     [enc setThreadgroupMemoryLength:grid.length atIndex:0];
-    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + rowsPerGroup - 1) / rowsPerGroup, 1, 1)
-        threadsPerThreadgroup:MTLSizeMake(32 * groups, 1, 1)];
+    const NSUInteger mainGroups = completeGroups + (!splitTail && tailRows != 0);
+    const MTLSize threads = MTLSizeMake(32 * groups, 1, 1);
+    [enc dispatchThreadgroups:MTLSizeMake(mainGroups, 1, 1) threadsPerThreadgroup:threads];
+    if (splitTail) {
+        const NSUInteger firstTailRow = completeGroups * rowsPerGroup;
+        const NSUInteger blockBytes = type == 19 ? 50 : 56;
+        const NSUInteger rowBytes = blockBytes * (NSUInteger)(k / 256);
+        shape[1] = (uint32_t)tailRows;
+        [enc setComputePipelineState:tail];
+        [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset + firstTailRow * rowBytes atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out offset:firstTailRow * sizeof(float) atIndex:2];
+        [enc setBytes:shape length:sizeof(shape) atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:threads];
+    }
     recorder_end_compute_encoder(rec, enc);
     return true;
 }
 
 static NSString *lowKDecodeSource;
+static bool usePackedLowK;
 
 void mtl_set_low_k_decode_source(const char *source, size_t length) {
-    if ([gDevice.name hasPrefix:@"Apple M2"])
-        lowKDecodeSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+    usePackedLowK = [gDevice.name hasPrefix:@"Apple M2"];
+    lowKDecodeSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+static id<MTLLibrary> low_k_library(void) {
+    static dispatch_once_t init;
+    static id<MTLLibrary> lib;
+    dispatch_once(&init, ^{
+        lib = [gDevice newLibraryWithSource:lowKDecodeSource options:nil error:NULL];
+    });
+    return lib;
 }
 
 static bool encode_packed_low_k_decode(void *rec, void *x, void *weights, size_t offset,
                                        void *out, int k, int n, bool q3) {
-    if (!lowKDecodeSource || k <= 0 || k % 256 || n < 128) return false;
+    if (!usePackedLowK || !lowKDecodeSource || k <= 0 || k % 256 || n < 128) return false;
     const NSUInteger groups = 2;
     const NSUInteger rowsPerGroup = q3 ? 16 : 32;
     const bool fullGroups = !q3 && (NSUInteger)n % rowsPerGroup == 0;
     const unsigned slot = q3 ? 2 : fullGroups ? 1 : 0;
-    static dispatch_once_t libInit, init[3];
-    static id<MTLLibrary> lib;
+    static dispatch_once_t init[3];
     static id<MTLComputePipelineState> pipelines[3];
-    dispatch_once(&libInit, ^{
-        lib = [gDevice newLibraryWithSource:lowKDecodeSource options:nil error:NULL];
-    });
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&q3 type:MTLDataTypeBool atIndex:0];
         [values setConstantValue:&fullGroups type:MTLDataTypeBool atIndex:1];
-        id<MTLFunction> fn = [lib newFunctionWithName:@"low_k_decode" constantValues:values error:NULL];
+        id<MTLFunction> fn = [low_k_library() newFunctionWithName:@"low_k_decode" constantValues:values error:NULL];
         if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[slot];
@@ -8884,7 +9733,7 @@ static bool encode_packed_low_k_decode(void *rec, void *x, void *weights, size_t
 static bool encode_packed_four_decode(void *rec, void *x, void *weights, size_t offset,
                                       void *out, int k, int n, uint16_t type) {
     const bool scaledBlocks = type == 23;
-    if (!m2PrefillSource || k <= 0 || k % (scaledBlocks ? 256 : 32) || n < 128) return false;
+    if (!m2Sources[M2Prefill] || k <= 0 || k % (scaledBlocks ? 256 : 32) || n < 128) return false;
     const unsigned slot = type == 3 ? 0 : scaledBlocks ? 2 : 1;
     static dispatch_once_t init[3];
     static id<MTLComputePipelineState> pipelines[3];
@@ -8934,16 +9783,92 @@ static bool encode_narrow_q5k_decode(void *rec, void *x, void *weights, size_t o
     return true;
 }
 
-int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights) {
+static bool encode_paired_qk_decode(void *rec, void *x, void *weights, size_t offset,
+                                    void *out, int k, int n, uint16_t quant, bool add, int barrierBefore) {
+    if (!m2Sources[M2Prefill] || k % 256 || ![gDevice.name isEqualToString:@"Apple M2 Pro"]) return false;
+    // The existing matrix kernel wins on wide output and most FFN
+    // projections. Share weights directly on narrow attention projections
+    // and the measured Q6_K feed-forward down projection.
+    bool narrow = k >= 2048 && k <= 8192 && n >= 512 && n <= MTLPairedQKMaxNarrowOutputs;
+    bool down = quant == 14 && k == MTLPairedQKDownInputs && n == MTLPairedQKDownOutputs;
+    if (!narrow && !down) return false;
+    const unsigned slot = 2 * (quant == 14) + add;
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pipelines[4];
+    dispatch_once(&init[slot], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:15];
+        [values setConstantValue:&add type:MTLDataTypeBool atIndex:19];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"qk_projection_two_rows" constantValues:values error:NULL];
+        if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[slot];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 64) return false;
+    uint32_t shape[] = {2, k, n};
+    if (barrierBefore) recorder_memory_barrier(rec);
+    NSString *label = quant == 14 ? (add ? @"qmatmul.q6_k.paired.acc" : @"qmatmul.q6_k.paired")
+                                  : (add ? @"qmatmul.q4_k.paired.acc" : @"qmatmul.q4_k.paired");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    const NSUInteger columns = 8;
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + columns - 1) / columns, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
+static id<MTLComputePipelineState> q8_prefill_f32_pipeline(void) {
+    if (!gDeviceIsM2Pro || !expert_pipelines()) return nil;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{ pipe = make_quant_projection(@"q8_prefill_f32", 8); });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
+}
+
+int mtl_q8_prefill_f32_available(void) {
+    return ensure_init() == 0 && q8_prefill_f32_pipeline() != nil;
+}
+
+// Stage each Q8_0 weight tile once for up to 32 input rows. The activations,
+// dequantized weights and output stay in FP32.
+static bool encode_q8_prefill_f32(void *rec, void *x, void *w, size_t offset, void *out, int rows, int k, int n) {
+    // DeepSeek-V2-Lite's first FFN down projection needs the original
+    // path for finite logits on warmed, multi-chunk prompt requests.
+    if (k == 10944 && n == 2048) return false;
+    if (rows <= 64 || rows > 2048 || k < 512 || n < 512 || k % 32 || n % 64 ||
+        (size_t)k*n < (1u << 20) || rows > INT_MAX / MAX(k,n) || x == out) return false;
+    id<MTLComputePipelineState> pipe = q8_prefill_f32_pipeline();
+    if (!pipe) return false;
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.q8_0.prefill_f32");
+    if (!enc) return false;
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)w offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    int shape[] = {k, n, rows};
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(n/64, (rows+31)/32, 1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
+int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
-    bool ordinaryCache = cacheWeights == MTLProjectionCache;
+    bool ordinaryCache = cacheWeights == MTLProjectionCache || cacheWeights == MTLProjectionRowCache;
+    if (qtype == 8 && encode_q8_prefill_f32(rec, xh, wbuf, weightOffset, oh, M, K, N)) return 0;
     if (M == 1 && encode_packed_iq_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
     if (!ordinaryCache && (qtype == 12 || qtype == 14) &&
         encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
-            cacheWeights == MTLProjectionBatchCache)) return 0;
+            cacheWeights == MTLProjectionBatchCache, allowHalf)) return 0;
     if (qtype == 0 || qtype == 1 || qtype == 30) {
         if (qtype != 30 && recorder_dense_prefill(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
+        if (qtype == 30 && recorder_bf16_prefill(rec, xh, wbuf, weightOffset, oh, M, K, N,
+            cacheWeights == MTLProjectionBatchCache)) return 0;
         return recorder_dense_projection(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype);
     }
     id<MTLComputePipelineState> pipe = nil;
@@ -9029,55 +9954,78 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         case 41: if (ensure_qmatmul_q1() != 0) return -6; profileLabel = @"qmatmul.q1_0"; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
         default: return -7;
     }
+    if (M == 2 && cooperative && (qtype == 12 || qtype == 14) &&
+        encode_paired_qk_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype, false, 0)) return 0;
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
     id<MTLBuffer> wb = (__bridge id<MTLBuffer>)wbuf; // resident, not owned here
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
     id<MTLComputePipelineState> q4Batch = qtype == 2 && cooperative ? q4_short_batch_pipeline(M, K, N) : nil;
     // Q4_0 matrix projections can reuse weights above the cooperative matvec cutoff.
     bool q4Matrix = qtype == 2 && M > 64 && q4_0_cooperative_enabled();
-    bool shortMatrix = q4Matrix || (cooperative && (qtype == 2 || qtype == 8 || qtype == 13));
+    bool q8Matrix = qtype == 8 && !ordinaryCache && M > 64 &&
+        (M <= 128 || qwen_gate_shape(M, K, N)) && q8_0_cooperative_enabled();
+    bool shortMatrix = q4Matrix || q8Matrix || (cooperative && (qtype == 2 || qtype == 8 || qtype == 13));
     if (q4Batch) {
         pipe = q4Batch;
         gridRows = 1;
         profileLabel = @"qmatmul.q4_0.batch";
     } else if (shortMatrix &&
-               encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) {
+               encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype, allowHalf, !ordinaryCache)) {
         return 0;
     }
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
-    if (!ordinaryCache && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
-        // Mapped weights have no expanded cache. The fused tiles read each
-        // weight once per 32 rows, so split wider batches into balanced
-        // chunks instead of re-reading the weight per row (9-23 rows) or
-        // expanding it every pass (24+ rows). Expansion wins from 256 rows.
-        int chunks = (M + 31) / 32;
+    // On M2 Pro, uncached Q4_K and Q6_K projections can stream the
+    // quantized blocks in slices up to the 512-row GEMM crossover.
+    // Keep the earlier row-major dispatch and batch weight cache intact.
+    const int splitLimit = gDeviceIsM2Pro && cacheWeights == MTLProjectionScratch ? 512 : 256;
+    // Between the cooperative cutoff and the expanded GEMM crossover,
+    // narrow key/value projections otherwise run one thread per output.
+    const bool medium = gDeviceIsM2Pro && M > 64 && M < 128;
+    const bool narrowKV = medium && K >= 2048 && N >= 128;
+    if (allowHalf && !ordinaryCache && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14) && K % 256 == 0) {
+        // Keep mapped projections on the same accumulation path as active
+        // batches grow or shrink across the eight-row tile boundary.
+        const bool wideSum = gDeviceIsM2Pro;
+        // Pack once when all row slices fit the same projection grid.
+        if (wideSum && M > 32 && M <= 128 &&
+            encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, true)) return 0;
+        // Round all but the last chunk to whole eight-row tiles.
+        // An odd number of tiles above 64 rows cannot share a single
+        // pack. Two aligned slices avoid extra pack and projection passes.
+        int limit = wideSum && (N >= 4096 || medium) ? 64 : 32;
+        int chunks = (M + limit - 1) / limit;
         bool encoded = true;
         for (int c = 0, row = 0; c < chunks && encoded; c++) {
             int rows = (M - row) / (chunks - c);
+            if (limit == 64 && c + 1 < chunks) rows = (rows + 7) & ~7;
             encoded = encode_short_prefill_at(rec, xb, (NSUInteger)row * K * sizeof(float), wb, weightOffset,
-                                              ob, (NSUInteger)row * N * sizeof(float), rows, K, N, qtype, NULL);
+                                              ob, (NSUInteger)row * N * sizeof(float), rows, K, N, qtype, NULL, wideSum);
             row += rows;
         }
         if (encoded) return 0;
     }
     bool mappedF16Prefill = !ordinaryCache && M >= 128 && N >= 128 && K % 256 == 0 &&
         gDQGemmF16Enabled && (qtype == 12 || qtype == 14);
-    if (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, ordinaryCache ? wcache_limit() : 0)) {
+    if (allowHalf && (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, ordinaryCache ? wcache_limit() : 0))) {
         if (encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
-        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache)) return 0;
+        // A device without mixed-type MPS support cannot retain the
+        // row-major expansion. Honor the batch cache on its transposed path.
+        bool retain = ordinaryCache || (mappedF16Prefill && cacheWeights == MTLProjectionBatchCache &&
+                                        !dense_prefill_eligible(M, K, N, 1));
+        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, retain, cacheWeights == MTLProjectionRowCache)) return 0;
     }
     // Larger windows and shapes that miss the short matrix kernel can use expansion.
-    if (dense_quant_prefill_eligible(M, K, N, qtype) &&
-        encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache)) return 0;
-    if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
+    if (allowHalf && dense_quant_prefill_eligible(M, K, N, qtype) &&
+        encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache, cacheWeights == MTLProjectionRowCache)) return 0;
+    if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype, allowHalf, !ordinaryCache)) return 0;
     // Prompt-processing path: expand the weight once into scratch, then a dense GEMM.
     if (q4k_dq_gemm_eligible(M, K, N, qtype)) {
         size_t need = (size_t)K * (size_t)N * sizeof(float);
         id<MTLBuffer> scratch = dq_scratch(need);
         if (scratch != nil) {
             if (mtl_recorder_dequant_qk(rec, wbuf, weightOffset, (__bridge void*)scratch, K, N, qtype) == 0 &&
-                mtl_recorder_matmul(rec, xh, (__bridge void*)scratch, oh, M, K, N, 0) == 0) {
+                mtl_recorder_matmul(rec, xh, (__bridge void*)scratch, oh, M, K, N, N, 0, 0) == 0) {
                 return 0;
             }
         }
@@ -9535,7 +10483,7 @@ int mtl_prepare_mixed_qkv_decode(void) {
 }
 
 static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0, id<MTLBuffer> w1, id<MTLBuffer> w2,
-                                    id<MTLBuffer> out, int k, int n0, int n1, int n2, int qt0, int qt1, int qt2) {
+                                    id<MTLBuffer> out, const size_t offsets[3], int k, int n0, int n1, int n2, int qt0, int qt1, int qt2) {
     if (n0 % 4 || n1 % 4 || n2 % 4) return false;
     id<MTLComputePipelineState> pipe = mixed_qkv_decode_pipeline(false);
     if (!pipe) return false;
@@ -9544,9 +10492,9 @@ static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.decode.qkv_mixed");
     [enc setComputePipelineState:pipe];
     [enc setBuffer:x offset:0 atIndex:0];
-    [enc setBuffer:w0 offset:0 atIndex:1];
-    [enc setBuffer:w1 offset:0 atIndex:2];
-    [enc setBuffer:w2 offset:0 atIndex:3];
+    [enc setBuffer:w0 offset:offsets[0] atIndex:1];
+    [enc setBuffer:w1 offset:offsets[1] atIndex:2];
+    [enc setBuffer:w2 offset:offsets[2] atIndex:3];
     [enc setBuffer:out offset:0 atIndex:4];
     [enc setBytes:shape length:sizeof(shape) atIndex:5];
     [enc dispatchThreadgroups:MTLSizeMake(shape[3]/4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
@@ -9631,9 +10579,8 @@ static id<MTLComputePipelineState> kquant_residual_pipeline(bool q6) {
 }
 
 int mtl_recorder_qmatmul_acc(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh,
-                           int K, int N, int qtype, int barrierBefore) {
+                           int M, int K, int N, int qtype, int barrierBefore) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
-    if (barrierBefore) recorder_memory_barrier(rec);
     bool q5 = qtype == 13, q6 = qtype == 14;
     if (q5) {
         if (K != 4096 || N != 4096 || ensure_qmatmul_q5k() != 0 ||
@@ -9645,8 +10592,13 @@ int mtl_recorder_qmatmul_acc(void* rec, void* xh, void* wbuf, size_t weightOffse
     } else {
         return 1;
     }
+    if (M == 2) {
+        if (q5) return 1;
+        return encode_paired_qk_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype, true, barrierBefore) ? 0 : 1;
+    }
     id<MTLComputePipelineState> pipe = q5 ? gQMatMulQ5KCooperativeWideAcc : kquant_residual_pipeline(q6);
     if (!pipe) return 1;
+    if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec,
         q5 ? @"qmatmul.q5_k.acc" : q6 ? @"qmatmul.q6_k.acc" : @"qmatmul.q4_k.acc");
     int shape[] = {K, N}, q5Shape[] = {1, K, N};
@@ -9709,6 +10661,7 @@ static NSString *residentMoESource;
 static id<MTLLibrary> residentMoELibrary;
 static id<MTLComputePipelineState> gMoERoute, gMoEAdd, gMoEGroupInit, gMoEGroup;
 static id<MTLComputePipelineState> gQMatMulQ5KIndexed;
+static id<MTLLibrary> gQMatMulQ5KLibrary;
 static bool gMoEAppleM2;
 
 void mtl_set_resident_moe_source(const char *source, size_t length) {
@@ -9738,6 +10691,37 @@ static bool ensure_resident_moe(void) {
 }
 
 static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
+    if (qt == 11 && lowKDecodeSource) {
+        static dispatch_once_t init;
+        static id<MTLComputePipelineState> pipe;
+        dispatch_once(&init, ^{
+            bool q3 = true;
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValue:&q3 type:MTLDataTypeBool atIndex:0];
+            id<MTLFunction> fn = [low_k_library() newFunctionWithName:@"qmatmul_q3k_indexed" constantValues:values error:NULL];
+            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        return pipe;
+    }
+    if (qt == 39) {
+        if (ensure_qmatmul_mxfp4() != 0) return nil;
+        static dispatch_once_t init;
+        static id<MTLComputePipelineState> pipe;
+        dispatch_once(&init, ^{
+            id<MTLFunction> fn = [gQMatMulMXFP4Library newFunctionWithName:@"qmatmul_mxfp4_indexed"];
+            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        return pipe;
+    }
+    if (qt == 2) {
+        static dispatch_once_t init;
+        static id<MTLComputePipelineState> pipe;
+        dispatch_once(&init, ^{
+            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_q4_0_indexed"];
+            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        return pipe;
+    }
     if (qt == 13) {
         return ensure_qmatmul_q5k() == 0 ? gQMatMulQ5KIndexed : nil;
     }
@@ -9770,16 +10754,19 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
 static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden, uint32_t *columns) {
     id<MTLComputePipelineState> indexed = moe_indexed_pipeline(qt);
     *columns = 4;
-    if (qt == 12 && hidden == 512 && indexed && [gDevice.name hasPrefix:@"Apple M2"]) {
-        static dispatch_once_t init512;
-        static id<MTLComputePipelineState> down512;
-        dispatch_once(&init512, ^{
-            id<MTLFunction> fn = [gQMatMulQ4KLibrary newFunctionWithName:@"qmatmul_q4k_down512"];
-            if (fn) down512 = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    if (hidden == 512 && indexed && ((qt == 12 && gMoEAppleM2) || (qt == 13 && gDeviceIsM2Pro))) {
+        static dispatch_once_t init512[2];
+        static id<MTLComputePipelineState> down512[2];
+        int kind = qt == 13;
+        dispatch_once(&init512[kind], ^{
+            id<MTLLibrary> lib = kind ? gQMatMulQ5KLibrary : gQMatMulQ4KLibrary;
+            id<MTLFunction> fn = [lib newFunctionWithName:kind ? @"qmatmul_q5k_down512" : @"qmatmul_q4k_down512"];
+            if (fn) down512[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
-        if (down512.threadExecutionWidth == 32 && down512.maxTotalThreadsPerThreadgroup >= 64) {
+        id<MTLComputePipelineState> pipe = down512[kind];
+        if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64) {
             *columns = 8;
-            return down512;
+            return pipe;
         }
     }
     if (qt != 14 || hidden != 768) return indexed;
@@ -9800,6 +10787,27 @@ int mtl_resident_moe_available(int gateType, int downType, int hidden) {
     id<MTLComputePipelineState> down = moe_down_pipeline(downType, hidden, &columns);
     return gate.threadExecutionWidth == 32 && gate.maxTotalThreadsPerThreadgroup >= 64 &&
            down.threadExecutionWidth == 32 && down.maxTotalThreadsPerThreadgroup >= 64;
+}
+
+int mtl_record_shared_expert(void *rec, void *input, void *gate, void *update, void *dst, int rows) {
+    if (!gDeviceIsM2Pro || !ensure_resident_moe()) return 0;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"add_shared_expert"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return 0;
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.shared.gated");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)input offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gate offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)update offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)dst offset:0 atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 1;
 }
 
 int mtl_recorder_moe_row_axpy(void *rec, void *dst, void *src, void *weights, int rows, int cols, int barrierBefore) {
@@ -9895,11 +10903,12 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
                                    id<MTLBuffer> up, NSUInteger upOff,
                                    id<MTLBuffer> dst, NSUInteger dstOff,
                                    id<MTLBuffer> scratch, NSUInteger slots,
-                                   uint32_t k, uint32_t n, uint32_t topK, uint32_t columns) {
+                                   uint32_t k, uint32_t n, uint32_t topK, uint32_t columns, int qt,
+                                   void *bias, void *upBias, bool squaredUp) {
     uint32_t pair = up != nil;
-    uint32_t shape[] = {k, n, topK, pair};
+    uint32_t shape[] = {k, n, topK, squaredUp ? 2 : pair, bias != NULL};
     recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, pair ? @"moe.gate_up" : @"moe.down");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, pair ? @"moe.gate_up" : squaredUp ? @"moe.relu_squared_up" : @"moe.down");
     [enc setComputePipelineState:pipe];
     [enc setBuffer:src offset:srcOff atIndex:0];
     [enc setBuffer:weight offset:weightOff atIndex:1];
@@ -9907,7 +10916,11 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
     [enc setBuffer:dst offset:dstOff atIndex:3];
     [enc setBuffer:scratch offset:0 atIndex:4];
     [enc setBytes:shape length:sizeof(shape) atIndex:5];
-    [enc dispatchThreadgroups:MTLSizeMake(n/columns, slots, 1)
+    if (qt == 39) {
+        [enc setBuffer:bias ? (__bridge id<MTLBuffer>)bias : src offset:0 atIndex:6];
+        [enc setBuffer:upBias ? (__bridge id<MTLBuffer>)upBias : src offset:0 atIndex:7];
+    }
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n+columns-1)/columns, slots, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 }
@@ -9915,7 +10928,7 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
 static void encode_grouped_experts(void *rec, id<MTLBuffer> input, NSUInteger inputOffset,
                                    id<MTLBuffer> weight, NSUInteger weightOff, id<MTLBuffer> scratch,
                                    NSUInteger dstOffset, NSUInteger tokens, NSUInteger tiles,
-                                   NSUInteger grid, int k, int n, ExpertPass pass, id<MTLComputePipelineState> pipe) {
+                                   NSUInteger grid, int k, int n, ExpertPass pass, id<MTLComputePipelineState> pipe, void *bias) {
     recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.grouped_mm");
     int shape[] = {k, n, pass};
@@ -9926,48 +10939,76 @@ static void encode_grouped_experts(void *rec, id<MTLBuffer> input, NSUInteger in
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     [enc setBuffer:scratch offset:tokens atIndex:4];
     [enc setBuffer:scratch offset:tiles atIndex:5];
+    [enc setBuffer:bias ? (__bridge id<MTLBuffer>)bias : input offset:0 atIndex:6];
     [enc dispatchThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:grid
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 }
 
+// Two routed slots for the same expert share a 512-wide Q5_K down weight row.
+static id<MTLComputePipelineState> paired_q5k_down_pipeline(void) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [gQMatMulQ5KLibrary newFunctionWithName:@"qmatmul_q5k_down_pair"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
+}
+
 int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *biasH,
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
-                        int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
-                        int raw, int sigmoid, float scale, int barrierBefore) {
+                        void *gateBias, void *upBias, void *downBias,
+                        int batchRows, int firstRow, int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
+                        int raw, int sigmoid, float scale, int squared, int groupedPrefill, int barrierBefore) {
     if (!mtl_resident_moe_available(gateType, downType, hidden)) return -5;
+    if (squared && (gateType != 2 || downType != 2 || !upH)) return -5;
+    NSUInteger inputOffset = (NSUInteger)firstRow * dim * sizeof(float);
+    NSUInteger logitsOffset = (NSUInteger)firstRow * experts * sizeof(float);
     NSUInteger slots = (NSUInteger)rows * topK, hiddenCount = slots * hidden;
     // These expert geometries benefit from grouping even
     // when only a few rows select each expert.
     bool qwen30 = gMoEAppleM2 && topK == 8 && dim == 2048 && experts == 128 && hidden == 768;
     bool qwen35 = gMoEAppleM2 && topK == 8 && dim == 2048 && experts == 256 && hidden == 512 && downType == 13;
     bool deepseek = gMoEAppleM2 && topK == 6 && experts == 64 && dim == 2048 && hidden == 1408;
-    NSUInteger minimum = qwen30 ? 2 : qwen35 ? 4 : deepseek ? 3 : 8;
-    bool canGroup = rows >= 32 && slots >= minimum * experts && gateType == 12 && dim % 64 == 0 && hidden % 64 == 0 &&
-                    gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
-    bool compact = (qwen30 || qwen35 || deepseek) && rows < 256;
-    id<MTLComputePipelineState> downPipe = canGroup ? expert_projection_pipeline(downType, compact) : nil;
-    id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType, compact) : nil;
+    bool gptOSS = gateType == 39 && downType == 39 && gateBias && upBias && downBias;
+    NSUInteger minimum = qwen30 ? 2 : qwen35 || gptOSS || squared ? 4 : deepseek ? 3 : 8;
+    // The FP32 Q8 projection path starts above 64 rows. A selected
+    // subset must keep the reduction order of its original physical batch.
+    if (groupedPrefill && gDeviceIsM2Pro && qwen35 && rows > 64 && rows == batchRows) minimum = 2;
+    // Retain the full batch's reduction order when only some rows reach the head.
+    bool canGroup = batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || gptOSS || squared) &&
+                    dim % 64 == 0 && hidden % 64 == 0 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
+    id<MTLComputePipelineState> downPipe = canGroup ? expert_projection_pipeline(downType) : nil;
+    id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType) : nil;
     bool grouped = gatePipe != nil;
+    id<MTLComputePipelineState> pairedDown = nil;
+    if (!grouped && gDeviceIsM2Pro && qwen35 && gateType == 12 && !downBias && rows >= 32 && batchRows < 128 &&
+        gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32) {
+        pairedDown = paired_q5k_down_pipeline();
+    }
+    bool buildTiles = grouped || pairedDown;
+    uint32_t tileRows = pairedDown ? 2 : 32;
     NSUInteger factors = moe_align(slots * sizeof(float));
     NSUInteger active = 2 * factors;
     NSUInteger result = active + moe_align(hiddenCount * sizeof(float));
     NSUInteger tokens = result + moe_align(slots * dim * sizeof(float));
-    NSUInteger mapping = grouped ? tokens + factors : 0;
+    NSUInteger mapping = buildTiles ? tokens + factors : 0;
     NSUInteger tiles = mapping + factors;
-    NSUInteger tileCapacity = (slots + 31)/32 + experts;
+    NSUInteger tileCapacity = (slots + tileRows - 1)/tileRows + experts;
     NSUInteger groupState = tiles + moe_align(tileCapacity * 3 * sizeof(uint32_t));
     id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2MoE,
-        grouped ? groupState + 7 * sizeof(uint32_t) : tokens);
+        buildTiles ? groupState + 7 * sizeof(uint32_t) : tokens);
     if (!scratch) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.route");
     [enc setComputePipelineState:gMoERoute];
-    [enc setBuffer:(__bridge id<MTLBuffer>)logitsH offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)logitsH offset:logitsOffset atIndex:0];
     [enc setBuffer:scratch offset:0 atIndex:1];
     [enc setBuffer:scratch offset:factors atIndex:2];
+    bool preload = !biasH && gMoEAppleM2 && (experts == 64 || experts == 128 || experts == 256);
     struct { uint32_t experts, topK, raw; float scale; uint32_t preload, biasMode; } routing = {
-        experts, topK, raw, scale, !biasH && gMoEAppleM2 && (experts == 128 || experts == 256) ? experts / 32 : 0,
+        experts, topK, raw, scale, preload ? experts / 32 : 0,
         biasH ? (sigmoid ? 2 : 1) : 0
     };
     [enc setBytes:&routing length:sizeof(routing) atIndex:3];
@@ -9975,12 +11016,12 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 
-    if (grouped) {
+    if (buildTiles) {
         recorder_memory_barrier(rec);
         enc = recorder_compute_encoder(rec, @"moe.group_init");
         [enc setComputePipelineState:gMoEGroupInit];
         [enc setBuffer:scratch offset:groupState atIndex:0];
-        uint32_t gridWidths[] = {hidden/64, dim/64};
+        uint32_t gridWidths[] = {hidden/64, pairedDown ? dim/8 : dim/64};
         [enc setBytes:gridWidths length:sizeof(gridWidths) atIndex:1];
         [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];
         recorder_end_compute_encoder(rec, enc);
@@ -9992,32 +11033,59 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
         [enc setBuffer:scratch offset:mapping atIndex:2];
         [enc setBuffer:scratch offset:tiles atIndex:3];
         [enc setBuffer:scratch offset:groupState atIndex:4];
-        uint32_t groupParams[] = {(uint32_t)slots, topK};
+        // Grouped gate/up reads token rows. Paired down reads original expert slots.
+        uint32_t groupParams[] = {(uint32_t)slots, pairedDown ? 1u : (uint32_t)topK, tileRows};
         [enc setBytes:groupParams length:sizeof(groupParams) atIndex:5];
         [enc dispatchThreadgroups:MTLSizeMake(experts,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
         recorder_end_compute_encoder(rec, enc);
+    }
+    if (grouped) {
         NSUInteger gateGrid = groupState + sizeof(uint32_t), downGrid = groupState + 4*sizeof(uint32_t);
-        encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, 0, (__bridge id<MTLBuffer>)gateH,
-            gateOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertGate, gatePipe);
-        encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, 0, (__bridge id<MTLBuffer>)upH,
-            upOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertUp, gatePipe);
+        if (!squared) {
+            encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, inputOffset, (__bridge id<MTLBuffer>)gateH,
+                gateOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertGate, gatePipe, gateBias);
+        }
+        encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, inputOffset, (__bridge id<MTLBuffer>)upH,
+            upOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden,
+            squared ? ExpertSquaredUp : ExpertUp, gatePipe, upBias);
         encode_grouped_experts(rec, scratch, active, (__bridge id<MTLBuffer>)downH,
-            downOffset, scratch, result, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe);
+            downOffset, scratch, result, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe, downBias);
     } else {
-        encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, 0,
-            (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
-            scratch, active, scratch, slots, dim, hidden, topK, 2);
-        uint32_t columns;
-        id<MTLComputePipelineState> indexedDown = moe_down_pipeline(downType, hidden, &columns);
-        encode_indexed_experts(rec, indexedDown, scratch, active,
-            (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK, columns);
+        if (squared) {
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, inputOffset,
+                (__bridge id<MTLBuffer>)upH, upOffset, nil, 0,
+                scratch, active, scratch, slots, dim, hidden, topK, 4, gateType, NULL, NULL, true);
+        } else {
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, inputOffset,
+                (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
+                scratch, active, scratch, slots, dim, hidden, topK, 2, gateType, gateBias, upBias, false);
+        }
+        if (pairedDown) {
+            recorder_memory_barrier(rec);
+            enc = recorder_compute_encoder(rec, @"moe.paired_down");
+            [enc setComputePipelineState:pairedDown];
+            [enc setBuffer:scratch offset:active atIndex:0];
+            [enc setBuffer:(__bridge id<MTLBuffer>)downH offset:downOffset atIndex:1];
+            [enc setBuffer:scratch offset:result atIndex:2];
+            [enc setBuffer:scratch offset:tokens atIndex:3];
+            [enc setBuffer:scratch offset:tiles atIndex:4];
+            [enc setBytes:&dim length:sizeof(dim) atIndex:5];
+            [enc dispatchThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:groupState + 4*sizeof(uint32_t)
+                threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            recorder_end_compute_encoder(rec, enc);
+        } else {
+            uint32_t columns;
+            id<MTLComputePipelineState> indexedDown = moe_down_pipeline(downType, hidden, &columns);
+            encode_indexed_experts(rec, indexedDown, scratch, active,
+                (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK, columns, downType, downBias, NULL, false);
+        }
     }
     recorder_memory_barrier(rec);
     enc = recorder_compute_encoder(rec, @"moe.combine");
     [enc setComputePipelineState:gMoEAdd];
     [enc setBuffer:scratch offset:result atIndex:0];
     [enc setBuffer:scratch offset:factors atIndex:1];
-    [enc setBuffer:(__bridge id<MTLBuffer>)dstH offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)dstH offset:inputOffset atIndex:2];
     [enc setBuffer:scratch offset:mapping atIndex:3];
     uint32_t dims[] = {dim, topK, grouped};
     [enc setBytes:dims length:sizeof(dims) atIndex:4];
@@ -10166,10 +11234,11 @@ static NSString* const kQMatMulQ5KSource =
      "    ushort mn=band<4 ? sc[band+4]&63 : (sc[band+4]>>4)|((sc[band]>>6)<<4);\n"
      "    return float2(d*scale,dmin*mn);\n"
      "}\n"
-     "inline float q5k_indexed_dot(device const float *xrow, device const uchar *weights, int blocks, ushort lane) {\n"
+     "template<bool packed512, bool paired>\n"
+     "inline float2 q5k_indexed_dots(device const float *xrow, device const float *other, device const uchar *weights, int blocks, ushort lane) {\n"
      "    int offset=4*(lane%8);\n"
      "    device const float *input=xrow+offset;\n"
-     "    float sum=0.0f;\n"
+     "    float2 sum=0.0f;\n"
      "    for (int block=lane/8; block<blocks; block+=4) {\n"
      "        device const uchar *w=weights+block*176;\n"
      "        device const half *d=(device const half*)w;\n"
@@ -10186,11 +11255,65 @@ static NSString* const kQMatMulQ5KSource =
      "            uint highPlane=((highBits>>(2*pair+1))&0x01010101u)<<4;\n"
      "            float4 lowQuants=float4(as_type<uchar4>(lowNibbles|lowPlane));\n"
      "            float4 highQuants=float4(as_type<uchar4>(highNibbles|highPlane));\n"
-     "            sum+=dot(x[16*pair],low.x*lowQuants-low.y);\n"
-     "            sum+=dot(x[16*pair+8],high.x*highQuants-high.y);\n"
+     "            sum.x+=dot(x[16*pair],low.x*lowQuants-low.y);\n"
+     "            sum.x+=dot(x[16*pair+8],high.x*highQuants-high.y);\n"
+     "            if (paired) {\n"
+     "                device const float4 *y=(device const float4*)(other+offset+block*256);\n"
+     "                sum.y+=dot(y[16*pair],low.x*lowQuants-low.y);\n"
+     "                sum.y+=dot(y[16*pair+8],high.x*highQuants-high.y);\n"
+     "            }\n"
      "        }\n"
      "    }\n"
+     "    if (packed512) {\n"
+     "        for (ushort mask=1;mask<16;mask*=2) sum+=simd_shuffle_xor(sum,mask);\n"
+     "        return sum;\n"
+     "    }\n"
      "    return simd_sum(sum);\n"
+     "}\n"
+     "template<bool packed512=false>\n"
+     "inline float q5k_indexed_dot(device const float *x, device const uchar *w, int blocks, ushort lane) {\n"
+     "    return q5k_indexed_dots<packed512,false>(x,x,w,blocks,lane).x;\n"
+     "}\n"
+     // Two Q5_K blocks occupy sixteen lanes. Each half computes its
+     // own pair of output channels using the same reduction order on M2.
+     "kernel void qmatmul_q5k_down512(device const float *X [[buffer(0)]],\n"
+     "    device const uchar *W [[buffer(1)]], device float *O [[buffer(3)]],\n"
+     "    device const uint *expert [[buffer(4)]], constant uint *P [[buffer(5)]],\n"
+     "    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],\n"
+     "    ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "    uint n=P[1], slot=group.y, col=8*group.x+4*simd+2*(lane/16);\n"
+     "    constexpr uint rowBytes=2*176;\n"
+     "    device const float *x=X+ulong(slot)*512;\n"
+     "    device const uchar *row=W+(ulong(expert[slot])*n+col)*rowBytes;\n"
+     "    float a=q5k_indexed_dot<true>(x,row,2,lane%16);\n"
+     "    float b=q5k_indexed_dot<true>(x,row+rowBytes,2,lane%16);\n"
+     "    if (lane%16==0) { O[ulong(slot)*n+col]=a; O[ulong(slot)*n+col+1]=b; }\n"
+     "}\n"
+     "// Preserve the indexed half-SIMD shuffle order and write each original slot.\n"
+     "kernel void qmatmul_q5k_down_pair(device const float *x [[buffer(0)]],\n"
+     "    device const uchar *weights [[buffer(1)]], device float *out [[buffer(2)]],\n"
+     "    device const uint *slots [[buffer(3)]], device const packed_int3 *tiles [[buffer(4)]],\n"
+     "    constant uint &n [[buffer(5)]], uint2 group [[threadgroup_position_in_grid]],\n"
+     "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "    int3 tile = tiles[group.y];\n"
+     "    uint col = 8*group.x + 4*simd + 2*(lane/16);\n"
+     "    device const uchar *w = weights + (ulong(tile.x)*n + col)*352;\n"
+     "    uint first = slots[tile.y];\n"
+     "    device const float *x0 = x + ulong(first)*512;\n"
+     "    if (tile.z == 1) {\n"
+     "        float a = q5k_indexed_dot<true>(x0,w,2,lane%16);\n"
+     "        float b = q5k_indexed_dot<true>(x0,w+352,2,lane%16);\n"
+     "        if (lane%16 == 0) { out[ulong(first)*n+col]=a; out[ulong(first)*n+col+1]=b; }\n"
+     "        return;\n"
+     "    }\n"
+     "    uint second = slots[tile.y+1];\n"
+     "    device const float *x1 = x + ulong(second)*512;\n"
+     "    float2 a = q5k_indexed_dots<true,true>(x0,x1,w,2,lane%16);\n"
+     "    float2 b = q5k_indexed_dots<true,true>(x0,x1,w+352,2,lane%16);\n"
+     "    if (lane%16 == 0) {\n"
+     "        out[ulong(first)*n+col]=a.x; out[ulong(first)*n+col+1]=b.x;\n"
+     "        out[ulong(second)*n+col]=a.y; out[ulong(second)*n+col+1]=b.y;\n"
+     "    }\n"
      "}\n"
      "kernel void qmatmul_q5k_indexed(device const float *X [[buffer(0)]],\n"
      "    device const uchar *W [[buffer(1)]], device const uchar *up [[buffer(2)]],\n"
@@ -10266,6 +11389,7 @@ static int ensure_qmatmul_q5k(void) {
             }
         }
         id<MTLFunction> indexed = [lib newFunctionWithName:@"qmatmul_q5k_indexed"];
+        if (gDeviceIsM2Pro) gQMatMulQ5KLibrary = lib;
         if (indexed) gQMatMulQ5KIndexed = [gDevice newComputePipelineStateWithFunction:indexed error:&err];
     });
     return gQMatMulQ5K != nil ? 0 : -6;
@@ -11325,6 +12449,10 @@ static NSString* const kMHADecodeSource =
      "    int queryEnd=sk-sq+int(query)+1;\n"
      "    int end=p[6] ? queryEnd : sk;\n"
      "    uint start=p[7] > 0 ? uint(max(0,queryEnd-p[7])) : 0;\n"
+     "    if (p[9] && p[7]) {\n"
+     "        start=uint(max(0,int(query)-p[7]));\n"
+     "        end=min(sk,int(query)+p[7]+1);\n"
+     "    }\n"
      "    uint col=128*group.z+lane;\n"
      "    device const float *queryRow=q+(ulong(query)*heads+head)*dqk;\n"
      "    float peak=-INFINITY, mass=0.0f;\n"
@@ -11445,7 +12573,7 @@ static int ensure_mha_decode(void) {
         [constants setConstantValue:&reuseScores type:MTLDataTypeBool atIndex:0];
         id<MTLFunction> rect = [lib newFunctionWithName:@"mha_rect_f32" constantValues:constants error:&err];
         if (rect) gMHARect[precision] = [gDevice newComputePipelineStateWithFunction:rect error:&err];
-        if (m2PrefillSource) {
+        if (m2Sources[M2Prefill]) {
             reuseScores = true;
             [constants setConstantValue:&reuseScores type:MTLDataTypeBool atIndex:0];
             rect = [lib newFunctionWithName:@"mha_rect_f32" constantValues:constants error:&err];
@@ -11498,113 +12626,640 @@ int mtl_probe_pipeline_occupancy(int* out) {
 
 static const NSUInteger sharedRectScoreLimit = 16u << 20;
 
-static id<MTLComputePipelineState> shared_rect_score_pipeline(bool halfKV) {
-    static dispatch_once_t init[2];
-    static id<MTLComputePipelineState> pipelines[2];
-    dispatch_once(&init[halfKV], ^{
-        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
-        [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"shared_cache_scores"
-            constantValues:constants error:NULL];
-        if (fn) pipelines[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+typedef struct {
+    const uintptr_t *slabs;
+    const uint32_t *states;
+    void *table;
+    int count, rows;
+    uint64_t addresses[128];
+} MLAPages;
+
+static void bind_mla_pages(id<MTLComputeCommandEncoder> enc, const MLAPages *pages, NSUInteger index, MTLResourceUsage usage) {
+    for (int i = 0; i < pages->count; i++)
+        [enc useResource:(__bridge id<MTLBuffer>)((void *)pages->slabs[i]) usage:usage];
+    [enc setBytes:pages->addresses length:pages->count * sizeof(uint64_t) atIndex:index];
+    [enc setBuffer:(__bridge id<MTLBuffer>)pages->table offset:0 atIndex:index+1];
+    [enc setBytes:pages->states length:pages->rows * 2 * sizeof(uint32_t) atIndex:index+2];
+}
+
+static id<MTLComputePipelineState> shared_rect_score_pipeline(bool halfKV, NSUInteger tile, bool paged) {
+    static dispatch_once_t init[5];
+    static id<MTLComputePipelineState> pipelines[5];
+    int kind = tile == 32 ? 4 : paged ? 3 : tile == 16 ? 2 : halfKV;
+    dispatch_once(&init[kind], ^{
+        id<MTLLibrary> lib = m2_library(M2Prefill);
+        id<MTLFunction> fn;
+        if (tile == 32) {
+            fn = [lib newFunctionWithName:@"mla_wide_scores"];
+        } else if (tile == 16) {
+            MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+            [constants setConstantValue:&paged type:MTLDataTypeBool atIndex:26];
+            fn = [lib newFunctionWithName:@"mla_scores" constantValues:constants error:NULL];
+        } else {
+            MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+            [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
+            fn = [lib newFunctionWithName:@"shared_cache_scores" constantValues:constants error:NULL];
+        }
+        if (fn) pipelines[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipeline = pipelines[halfKV];
+    id<MTLComputePipelineState> pipeline = pipelines[kind];
     return pipeline.threadExecutionWidth == 32 && pipeline.maxTotalThreadsPerThreadgroup >= 128 ? pipeline : nil;
 }
 
-static void record_shared_rect_scores(void *rec, void *q, NSUInteger queryOffset, void *k,
-                                       const int *params, float scale, id<MTLBuffer> scores,
-                                       id<MTLComputePipelineState> pipeline) {
+static void dispatch_shared_rect_scores(void *rec, void *q, NSUInteger offsetQ, void *k,
+    id<MTLBuffer> scores, const int *params, float scale, const MLAPages *pages,
+    id<MTLComputePipelineState> pipeline, NSUInteger tile) {
     NSUInteger rows = (NSUInteger)params[0] * params[2], keys = params[1];
+    NSString *label = tile == 32 ? @"mha.rect.scores.32x32" : tile == 16 ? @"mha.rect.scores.16x16" : @"mha.rect.scores";
     recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.scores");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipeline];
-    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:queryOffset atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:offsetQ atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
     [enc setBuffer:scores offset:0 atIndex:2];
     [enc setBytes:params length:5 * sizeof(int) atIndex:3];
     [enc setBytes:&scale length:sizeof(scale) atIndex:4];
-    [enc dispatchThreadgroups:MTLSizeMake((keys + 31) / 32, (rows + 7) / 8, 1)
+    if (pages) bind_mla_pages(enc, pages, 5, MTLResourceUsageRead);
+    [enc dispatchThreadgroups:MTLSizeMake((keys + 4 * tile - 1) / (4 * tile), (rows + tile - 1) / tile, 1)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 }
 
 // Compute one score matrix for all value groups of a shared latent cache.
-static id<MTLBuffer> encode_shared_rect_scores(void *rec, void *q, void *k, const int *params, float scale, bool halfKV) {
+static id<MTLBuffer> encode_shared_rect_scores(void *rec, void *q, NSUInteger offsetQ, void *k, const int *params, float scale, bool halfKV, const MLAPages *pages) {
     NSUInteger rows = (NSUInteger)params[0] * params[2], keys = params[1];
     if (rows > sharedRectScoreLimit / sizeof(float) / keys) return nil;
-    id<MTLComputePipelineState> pipeline = shared_rect_score_pipeline(halfKV);
+    NSUInteger tile = gDeviceIsM2Pro && halfKV && params[2] == 16 && params[4] == 576 ? 16 : 8;
+    id<MTLComputePipelineState> pipeline = shared_rect_score_pipeline(halfKV, tile, pages != NULL);
+    if (!pipeline && tile == 16 && !pages) {
+        tile = 8;
+        pipeline = shared_rect_score_pipeline(halfKV, tile, false);
+    }
     if (!pipeline) return nil;
     id<MTLBuffer> scores = recorder_prefill_scratch(rec, M2CachedScores, rows * keys * sizeof(float));
-    if (scores) record_shared_rect_scores(rec, q, 0, k, params, scale, scores, pipeline);
+    if (!scores) return nil;
+
+    dispatch_shared_rect_scores(rec, q, offsetQ, k, scores, params, scale, pages, pipeline, tile);
     return scores;
 }
 
-static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out,
-                                          const int *params, float scale, bool halfKV) {
-    int sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
-    // Bound the score workspace even when a large append reaches a long prefix.
-    NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
-    if (tile < 16 || rank % 8 != 0 || !m2PrefillSource) return false;
-
-    id<MTLComputePipelineState> scorePipe = shared_rect_score_pipeline(halfKV);
-    if (!scorePipe) return false;
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> softmax;
-    dispatch_once(&init, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"shared_cache_softmax"];
-        if (fn) softmax = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+// Split decode attention over key chunks so each shared latent value row is read
+// once for all query heads instead of once per head (#2319).
+static bool encode_shared_rect_split_values(void *rec, id<MTLBuffer> scores, void *cache, void *out, NSUInteger offsetOut,
+                                            const int *params, bool halfKV, const MLAPages *pages) {
+    bool paged = pages != NULL;
+    int kind = paged ? 2 : halfKV;
+    static dispatch_once_t init[3];
+    static id<MTLComputePipelineState> split[3], merge;
+    dispatch_once(&init[kind], ^{
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        bool flag = halfKV;
+        [constants setConstantValue:&flag type:MTLDataTypeBool atIndex:2];
+        [constants setConstantValue:&paged type:MTLDataTypeBool atIndex:26];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_split_values"
+            constantValues:constants error:NULL];
+        if (fn) split[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        static dispatch_once_t mergeInit;
+        dispatch_once(&mergeInit, ^{
+            id<MTLFunction> m = [m2_library(M2Prefill) newFunctionWithName:@"shared_cache_merge_values"];
+            if (m) merge = [gDevice newComputePipelineStateWithFunction:m error:NULL];
+        });
     });
-    if (softmax.threadExecutionWidth != 32 || softmax.maxTotalThreadsPerThreadgroup < 128) return false;
-    id<MTLBuffer> scores = recorder_prefill_scratch(rec, M2CachedScores, tile * heads * sk * sizeof(float));
-    if (!scores) return false;
+    id<MTLComputePipelineState> pipe = split[kind];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256 ||
+        merge.maxTotalThreadsPerThreadgroup < 256) return false;
+    uint32_t sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
+    if (rank % 2 != 0 || width % 2 != 0) return false;
+    // About 64 chunks keep the GPU busy without letting partials outgrow the values.
+    uint32_t chunk = MIN(256u, MAX(32u, (sk / 64 + 31) / 32 * 32));
+    uint32_t chunks = (sk + chunk - 1) / chunk, rows = sq * heads;
+    NSUInteger partialBytes = (NSUInteger)rows * chunks * rank * sizeof(float);
+    NSUInteger statBytes = (NSUInteger)rows * chunks * 2 * sizeof(float);
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2SharedValuePartials, partialBytes + statBytes);
+    if (!scratch) return false;
+    uint32_t shape[] = {sq, sk, heads, width, rank, chunk, chunks, params[3]};
 
-    MPSDataType cacheType = halfKV ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
-    NSUInteger cacheStride = (NSUInteger)width * (halfKV ? sizeof(uint16_t) : sizeof(float));
-    for (NSUInteger first = 0; first < (NSUInteger)sq; first += tile) {
-        int count = (int)MIN(tile, (NSUInteger)sq - first);
-        int keys = sk - sq + (int)first + count;
-        NSUInteger rows = (NSUInteger)count * heads;
-        int shape[] = {count, keys, heads, 1, width};
-        record_shared_rect_scores(rec, q, first * heads * width * sizeof(float), cache, shape, scale, scores, scorePipe);
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.split");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:scores offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:1];
+    [enc setBuffer:scratch offset:0 atIndex:2];
+    [enc setBuffer:scratch offset:partialBytes atIndex:3];
+    [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    if (pages) bind_mla_pages(enc, pages, 5, MTLResourceUsageRead);
+    [enc dispatchThreadgroups:MTLSizeMake(chunks, (rows + 15) / 16, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
 
-        recorder_memory_barrier(rec);
-        id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.softmax");
-        [enc setComputePipelineState:softmax];
-        [enc setBuffer:scores offset:0 atIndex:0];
-        [enc setBytes:shape length:3 * sizeof(int) atIndex:1];
-        [enc dispatchThreadgroups:MTLSizeMake((rows + 3) / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-        recorder_end_compute_encoder(rec, enc);
-        recorder_end_active_compute_encoder(rec);
+    recorder_memory_barrier(rec);
+    enc = recorder_compute_encoder(rec, @"mha.rect.merge");
+    [enc setComputePipelineState:merge];
+    [enc setBuffer:scratch offset:0 atIndex:0];
+    [enc setBuffer:scratch offset:partialBytes atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:offsetOut atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake((rank + 255) / 256, rows, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
 
-        MPSMatrixDescriptor *a = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:keys
-            rowBytes:(NSUInteger)keys * sizeof(float) dataType:MPSDataTypeFloat32];
-        MPSMatrixDescriptor *b = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:rank
-            rowBytes:cacheStride dataType:cacheType];
-        MPSMatrixDescriptor *c = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:rank
-            rowBytes:(NSUInteger)rank * sizeof(float) dataType:MPSDataTypeFloat32];
-        MPSMatrix *prob = [[MPSMatrix alloc] initWithBuffer:scores descriptor:a];
-        MPSMatrix *values = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)cache descriptor:b];
-        MPSMatrix *dst = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out
-            offset:first * heads * rank * sizeof(float) descriptor:c];
-        MPSMatrixMultiplication *product = [[MPSMatrixMultiplication alloc]
-            initWithDevice:gDevice transposeLeft:NO transposeRight:NO
-            resultRows:rows resultColumns:rank interiorColumns:keys alpha:1.0 beta:0.0];
-        [product encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:prob rightMatrix:values resultMatrix:dst];
-        recorder_note_mps_omission(rec);
+// Bound the score allocation while keeping each row's causal prefix.
+// Start at the end so earlier slices reuse the largest scratch buffers.
+static bool encode_mla_score_slices(void *rec, void *q, void *cache, void *out, const int *shape,
+                                    float scale, MLAPages *pages) {
+    int rows = shape[0], keys = shape[1], heads = shape[2];
+    int capacity = (int)(sharedRectScoreLimit / sizeof(float) / heads / keys);
+    if (capacity < 1) return false;
+    const uint32_t *states = pages ? pages->states : NULL;
+    for (int end = rows; end > 0;) {
+        int count = MIN(end, capacity), first = end - count;
+        int slice[] = {count, keys - rows + end, heads, shape[3], shape[4], shape[5]};
+        if (pages) {
+            pages->states = states + 2 * first;
+            pages->rows = count;
+        }
+        NSUInteger qOffset = (NSUInteger)first * heads * shape[4] * sizeof(float);
+        NSUInteger outOffset = (NSUInteger)first * heads * shape[5] * sizeof(float);
+        id<MTLBuffer> scores = encode_shared_rect_scores(rec, q, qOffset, cache, slice, scale, true, pages);
+        if (!scores || !encode_shared_rect_split_values(rec, scores, cache, out, outOffset, slice, true, pages)) return false;
+        end = first;
     }
     return true;
 }
 
-int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
-    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, float scale, int halfKV, int barrierBefore) {
+int mtl_recorder_paged_mla(void *rec, void *q, void *compressed, void *latent, void *weights, void *inv,
+    void *queries, void *out, void *table, const uintptr_t *slabs, int count, const uint32_t *states,
+    int rows, int keys, int stride, float posDiv, float scale) {
+    if (!gDeviceIsM2Pro || !mtl_paged_f16kv_available() || count > 128 || keys < 1) return 1;
+    NSUInteger capacity = sharedRectScoreLimit / sizeof(float) / 16 / keys;
+    if ((NSUInteger)rows > capacity) {
+        if (capacity == 0 || rows > 8) return 1;
+        // Splitting the key extent is valid for one consecutive append.
+        // Independent decode slots keep their existing fallback.
+        for (int i = 1; i < rows; i++) {
+            if (states[2*i] != states[0] || states[2*i+1] != states[1] + (uint32_t)i) return 1;
+        }
+    }
+    id<MTLComputePipelineState> prepare = mla_cache_pipeline(MLAPreparePaged);
+    if (!prepare || prepare.maxTotalThreadsPerThreadgroup < 128) return 1;
+    MLAPages pages = {.slabs=slabs, .states=states, .table=table, .count=count, .rows=rows};
+    if (@available(macOS 13.0, *)) {
+        for (int i=0; i<count; i++) pages.addresses[i] = ((__bridge id<MTLBuffer>)((void *)slabs[i])).gpuAddress;
+    } else {
+        return 1;
+    }
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mla.paged.prepare");
+    [enc setComputePipelineState:prepare];
+    void *inputs[] = {q, compressed, latent, weights, inv, queries, (void *)slabs[0]};
+    for (int i=0; i<7; i++) [enc setBuffer:(__bridge id<MTLBuffer>)inputs[i] offset:0 atIndex:i];
+    uint32_t shape[] = {16, 128, 64, 512, 0, 0, stride};
+    [enc setBytes:shape length:sizeof(shape) atIndex:7];
+    [enc setBytes:&posDiv length:sizeof(posDiv) atIndex:8];
+    bind_mla_pages(enc, &pages, 9, MTLResourceUsageWrite);
+    [enc dispatchThreads:MTLSizeMake(544,16,rows) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    int params[] = {rows, keys, 16, stride, 576, 512};
+    void *cache = (void *)slabs[0];
+    return encode_mla_score_slices(rec, queries, cache, out, params, scale, &pages) ? 0 : -5;
+}
+
+// Share scores across value channels while preserving the rectangular
+// kernel's reduction order. Long histories carry partials across key blocks.
+static bool encode_ordered_mla_prefill(void *rec, void *q, void *cache, void *out,
+                                       int sq, int sk, float scale, bool halfKV) {
+    // Match the rectangular kernel's rotation of 32-key blocks.
+    NSUInteger groups = sq < 8 ? 8 : 4;
+    NSUInteger threads = groups * 32;
+    if (!m2Sources[M2Prefill] || gMHARect[halfKV].maxTotalThreadsPerThreadgroup < threads) return false;
+    static dispatch_once_t initSoftmax, initKV[2];
+    static id<MTLComputePipelineState> scores[2], softmax, values[2];
+    dispatch_once(&initSoftmax, ^{
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"mla_ordered_softmax"];
+        if (fn) softmax = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    dispatch_once(&initKV[halfKV], ^{
+        id<MTLLibrary> lib = m2_library(M2Prefill);
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"mla_ordered_scores" constantValues:constants error:NULL];
+        if (fn) scores[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        fn = [lib newFunctionWithName:@"mla_ordered_values" constantValues:constants error:NULL];
+        if (fn) values[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> score = scores[halfKV], value = values[halfKV];
+    if (score.threadExecutionWidth != 32 || softmax.threadExecutionWidth != 32 ||
+        value.threadExecutionWidth != 32 || score.maxTotalThreadsPerThreadgroup < 128 ||
+        softmax.maxTotalThreadsPerThreadgroup < threads || value.maxTotalThreadsPerThreadgroup < threads) return false;
+
+    const NSUInteger keysPerBlock = MIN(8192u, ((NSUInteger)sk + 31) & ~(NSUInteger)31);
+    const NSUInteger heads = 16, rank = 512;
+    // A single key block writes its values straight to the output. Only
+    // longer histories need one value vector per head and SIMD group between blocks.
+    const bool carryValues = (NSUInteger)sk > keysPerBlock;
+    const NSUInteger queryBytes = heads * (keysPerBlock + keysPerBlock / 32 + 2 * groups +
+                                           (carryValues ? groups * rank : 0)) * sizeof(float);
+    NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / queryBytes);
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2CachedScores, tile * queryBytes);
+    if (!scratch) return false;
+    for (NSUInteger first = 0; first < (NSUInteger)sq; first += tile) {
+        NSUInteger count = MIN(tile, (NSUInteger)sq - first), rows = count * heads;
+        NSUInteger prefix = (NSUInteger)(sk - sq) + first, visible = prefix + count;
+        NSUInteger retainOffset = rows * keysPerBlock * sizeof(float);
+        NSUInteger statsOffset = retainOffset + rows * (keysPerBlock / 32) * sizeof(float);
+        NSUInteger carryOffset = carryValues ? statsOffset + rows * 2 * groups * sizeof(float) : 0;
+        for (NSUInteger key = 0; key < visible; key += keysPerBlock) {
+            NSUInteger keys = MIN(keysPerBlock, visible - key);
+            uint32_t shape[] = {(uint32_t)keys, (uint32_t)prefix, (uint32_t)key, key+keys == visible};
+            recorder_memory_barrier(rec);
+            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.ordered.scores");
+            [enc setComputePipelineState:score];
+            [enc setBuffer:(__bridge id<MTLBuffer>)q offset:first * heads * 576 * sizeof(float) atIndex:0];
+            [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:1];
+            [enc setBuffer:scratch offset:0 atIndex:2];
+            [enc setBytes:shape length:sizeof(shape) atIndex:3];
+            [enc setBytes:&scale length:sizeof(scale) atIndex:4];
+            [enc dispatchThreads:MTLSizeMake(keys,rows/8,1) threadsPerThreadgroup:MTLSizeMake(64,2,1)];
+            recorder_end_compute_encoder(rec, enc);
+
+            recorder_memory_barrier(rec);
+            enc = recorder_compute_encoder(rec, @"mha.rect.ordered.softmax");
+            [enc setComputePipelineState:softmax];
+            [enc setBuffer:scratch offset:0 atIndex:0];
+            [enc setBuffer:scratch offset:retainOffset atIndex:1];
+            [enc setBuffer:scratch offset:statsOffset atIndex:2];
+            [enc setBytes:shape length:sizeof(shape) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake(rows,1,1) threadsPerThreadgroup:MTLSizeMake(threads,1,1)];
+            recorder_end_compute_encoder(rec, enc);
+
+            recorder_memory_barrier(rec);
+            enc = recorder_compute_encoder(rec, @"mha.rect.ordered.values");
+            [enc setComputePipelineState:value];
+            [enc setBuffer:scratch offset:0 atIndex:0];
+            [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:1];
+            [enc setBuffer:scratch offset:retainOffset atIndex:2];
+            [enc setBuffer:scratch offset:statsOffset atIndex:3];
+            [enc setBuffer:(__bridge id<MTLBuffer>)out offset:first * heads * rank * sizeof(float) atIndex:4];
+            [enc setBytes:shape length:sizeof(shape) atIndex:5];
+            [enc setBuffer:scratch offset:carryOffset atIndex:6];
+            [enc setThreadgroupMemoryLength:groups * 4 * 32 * 4 * sizeof(float) atIndex:0];
+            [enc dispatchThreadgroups:MTLSizeMake(4,rows/4,1) threadsPerThreadgroup:MTLSizeMake(threads,1,1)];
+            recorder_end_compute_encoder(rec, enc);
+        }
+    }
+    return true;
+}
+
+static id<MTLComputePipelineState> mla_wide_value_pipeline(void) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"mla_wide_values"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
+}
+
+static bool mla_short_full_keys(int rows, int keys) {
+    // At most two 16-row groups and at least seven unused alignment rows.
+    return keys >= MTLMLAShortKeyMin && keys < MTLMLAFullKeyMin &&
+           rows > 8 && rows <= 32 && (-keys & 15) >= 7;
+}
+
+static bool mla_native_products_available(void) {
+    return gDeviceIsM2Pro && shared_rect_score_pipeline(true, 32, false) && mla_wide_value_pipeline();
+}
+
+// The ordinary score allocation holds at least four whole-key queries
+// through 65,536 keys. Padding is optional only when both products exist.
+int mtl_mla_full_key_products(int rows, int keys) {
+    return (mla_short_full_keys(rows, keys) || (keys >= MTLMLAFullKeyMin && keys <= MTLMLAFullKeyMax)) &&
+           mla_native_products_available();
+}
+
+static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *out, id<MTLBuffer> workspace,
+                                          const int *params, float scale, bool halfKV, bool fastCached) {
+    int sq = params[0], sk = params[1], heads = params[2], width = params[4], rank = params[5];
+    const bool compactM2 = gDeviceIsM2Pro && heads == 16 && width == 576 && rank == 512;
+    const bool compactF16 = compactM2 && halfKV;
+    // Once fewer than eight query tokens fit against all keys, MPS repeatedly
+    // streams the full cache for skinny products. Tile both dimensions there.
+    NSUInteger tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
+    const bool blockKeys = fastCached && compactF16 && tile < 8 && sq > 8;
+    // Keep the rectangular reduction order for the shapes which would fall
+    // back to recomputing each score for four slices of the value output.
+    const bool rectangularFallback = halfKV ? ((sq < 32 && sk < 512) || (!fastCached && tile < 4))
+                                      : (sq < 32 || tile < 16);
+    if (compactM2 && sq > 8 && rectangularFallback)
+        return encode_ordered_mla_prefill(rec, q, cache, out, sq, sk, scale, halfKV);
+    bool wide = false;
+    bool borrowedMoE = false;
+    if (!fastCached && compactF16 && sk >= 12288 && sk <= 65536 && sq > 8) {
+        NSUInteger rowBytes = (NSUInteger)heads * sk * sizeof(float);
+        NSUInteger maxTile = (NSUInteger)MIN(sq, 32);
+        // Through 32K keys the ordinary tile still fits eight or more
+        // queries. Prefer a full target tile or at least twice as many
+        // queries as fit in the ordinary score buffer.
+        NSUInteger minFit = sk > 32768 ? 8 : MAX(tile + 1, MIN(maxTile, 2 * tile));
+        NSUInteger fit = MIN(maxTile, workspace.length / rowBytes);
+        if (fit < maxTile) {
+            // Routed projections consume their private scratch within the
+            // command. The score product runs in a later encoder, and the
+            // next routed projection initializes its scratch again.
+            id<MTLBuffer> moe = objc_getAssociatedObject(recorder_command_buffer(rec), &m2ScratchKeys[M2MoE]);
+            NSUInteger moeFit = MIN(maxTile, moe.length / rowBytes);
+            if (moeFit >= minFit && moeFit > fit) {
+                workspace = moe;
+                fit = moeFit;
+                borrowedMoE = true;
+            }
+        }
+        if (fit >= minFit) {
+            tile = fit;
+            wide = true;
+        }
+    }
+    // On the M2 Pro a wide mixed-type MPS score product can leave NaNs in
+    // valid query/head rows. The compact score kernel writes each visible dot.
+    // With many keys, even the ordinary 16 MiB buffer fits enough head
+    // rows for the native score and value products to beat skinny MPS GEMMs.
+    // A caller-owned tile still favors MPS values at 32,799 keys, while
+    // both workspace sizes favor the native products by 34,816.
+    const bool shortFullKeys = compactF16 && !fastCached && mla_short_full_keys(sq, sk) && mla_native_products_available();
+    const bool fullKeys = shortFullKeys ||
+        (compactF16 && !blockKeys && sk >= MTLMLAFullKeyMin && sk <= MTLMLAFullKeyMax && tile >= 4);
+    id<MTLComputePipelineState> scorePipeline = wide || fullKeys ? shared_rect_score_pipeline(true, 32, false) : nil;
+    if (wide && !scorePipeline) {
+        wide = false;
+        borrowedMoE = false;
+        tile = MIN((NSUInteger)sq, sharedRectScoreLimit / sizeof(float) / sk / heads);
+    }
+    const int keyTile = blockKeys ? 2048 : sk;
+    if (blockKeys) {
+        // Store a peak and mass for each score row inside the same 16 MiB limit.
+        tile = MIN((NSUInteger)sq, sharedRectScoreLimit / ((keyTile + 2) * sizeof(float)) / heads);
+    }
+    if (tile < 4 || rank % 8 != 0 || !m2Sources[M2Prefill]) return false;
+    if (compactF16) {
+        // Each token supplies 16 matrix rows. Prefer aligned products
+        // within the existing workspace budget.
+        if (tile >= 128) tile = 128;
+        else if (tile >= 64) tile = 64;
+        else if (tile >= 32) tile = 32;
+    } else if (sq < 32 || tile < 16) {
+        return false;
+    }
+
+    // In short compact prefills MPS can leave nonfinite scores or values in
+    // the final partial query tile, even with finite queries and cache rows.
+    const bool nativeTail = compactF16 && !blockKeys && sk <= 512 && (NSUInteger)sq % tile != 0;
+    if (nativeTail) {
+        scorePipeline = shared_rect_score_pipeline(true, 32, false);
+        if (!scorePipeline) return false;
+    }
+
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    dispatch_once(&init[blockKeys], ^{
+        NSString *name = blockKeys ? @"shared_cache_block_softmax" : @"shared_cache_softmax";
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name];
+        if (fn) pipelines[blockKeys] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> softmax = pipelines[blockKeys];
+    if (softmax.threadExecutionWidth != 32 || softmax.maxTotalThreadsPerThreadgroup < 128) return false;
+    NSUInteger scoreBytes = tile * heads * keyTile * sizeof(float);
+    NSUInteger statsBytes = blockKeys ? tile * heads * 2 * sizeof(float) : 0;
+    id<MTLBuffer> scores = wide ? workspace : recorder_prefill_scratch(rec, M2CachedScores, scoreBytes + statsBytes);
+    if (!scores) return false;
+
+    // Full-key MPS value products slow down at long prefix lengths on M2 Pro.
+    // The blocked path accumulates partial values and needs its own product.
+    // MPS can write NaNs in real output rows when a query tile or its
+    // visible key count is uneven. Resuming at an unaligned cached prefix
+    // can produce uneven inner tiles even when the whole window is padded.
+    const bool unevenValues = compactF16 && !blockKeys && sk > 512 && sk <= 32768 &&
+                              (tile % 16 != 0 || sq % 16 != 0 || sk % 16 != 0);
+    id<MTLComputePipelineState> nativeValues = nil;
+    if (fullKeys || nativeTail || unevenValues) {
+        nativeValues = mla_wide_value_pipeline();
+    }
+    if ((nativeTail || unevenValues) && !nativeValues) return false;
+    MPSDataType cacheType = halfKV ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
+    NSUInteger cacheStride = (NSUInteger)width * (halfKV ? sizeof(uint16_t) : sizeof(float));
+    // With a partial last tile, shorten the first one to align the
+    // visible key count of the interior products without adding a dispatch.
+    NSUInteger headTrim = (sk - sq) & 15;
+    NSUInteger tail = (NSUInteger)sq % tile;
+    bool alignPrefix = unevenValues && sk <= 8192 && tile >= 16 && tile % 16 == 0 &&
+                       (NSUInteger)sq > tile && tail && tail + headTrim <= tile;
+    for (NSUInteger first = 0; first < (NSUInteger)sq; ) {
+        int count = (int)MIN(tile, (NSUInteger)sq - first);
+        if (alignPrefix && first == 0) count -= (int)headTrim;
+        NSUInteger rows = (NSUInteger)count * heads;
+        NSUInteger outOffset = first * heads * rank * sizeof(float);
+        int prefix = sk - sq + (int)first;
+        int visible = prefix + count;
+        bool usePipelines = !nativeTail || (NSUInteger)count < tile;
+        id<MTLComputePipelineState> tileScores = usePipelines ? scorePipeline : nil;
+        bool useNativeValues = !shortFullKeys && unevenValues ? (count % 16 != 0 || visible % 16 != 0) : usePipelines;
+        id<MTLComputePipelineState> tileValues = useNativeValues ? nativeValues : nil;
+        MPSMatrix *qm = nil;
+        if (!tileScores) {
+            MPSMatrixDescriptor *qa = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:width
+                rowBytes:(NSUInteger)width * sizeof(float) dataType:MPSDataTypeFloat32];
+            qm = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)q
+                offset:first * heads * width * sizeof(float) descriptor:qa];
+        }
+        MPSMatrix *dst = nil;
+        if (!tileValues) {
+            MPSMatrixDescriptor *result = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:rank
+                rowBytes:(NSUInteger)rank * sizeof(float) dataType:MPSDataTypeFloat32];
+            dst = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out offset:outOffset descriptor:result];
+        }
+        for (int firstKey = 0; firstKey < visible; firstKey += keyTile) {
+            int keys = MIN(keyTile, visible - firstKey);
+            NSUInteger cacheOffset = (NSUInteger)firstKey * cacheStride;
+            int shape[] = {count, keys, heads, prefix, firstKey, rank};
+            recorder_end_active_compute_encoder(rec);
+            MPSMatrixDescriptor *sc = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:keys
+                rowBytes:(NSUInteger)keys * sizeof(float) dataType:MPSDataTypeFloat32];
+            MPSMatrix *sm = [[MPSMatrix alloc] initWithBuffer:scores descriptor:sc];
+            if (tileScores) {
+                int geometry[] = {count, keys, heads, 1, width};
+                dispatch_shared_rect_scores(rec, q, first * heads * width * sizeof(float), cache,
+                    scores, geometry, 1.0f, NULL, tileScores, 32);
+            } else {
+                MPSMatrixDescriptor *kb = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:width
+                    rowBytes:cacheStride dataType:cacheType];
+                MPSMatrix *km = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)cache offset:cacheOffset descriptor:kb];
+                // A non-unit alpha can propagate stale NaNs from the score buffer
+                // on M2 Pro. Overwrite here and apply scale in the softmax.
+                MPSMatrixMultiplication *qk = [[MPSMatrixMultiplication alloc]
+                    initWithDevice:gDevice transposeLeft:NO transposeRight:YES
+                    resultRows:rows resultColumns:keys interiorColumns:width alpha:1.0 beta:0.0];
+                [qk encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:qm rightMatrix:km resultMatrix:sm];
+                recorder_note_mps_omission(rec);
+            }
+
+            recorder_memory_barrier(rec);
+            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, borrowedMoE ? @"mha.rect.softmax.moe" : wide ? @"mha.rect.softmax.wide" : @"mha.rect.softmax");
+            [enc setComputePipelineState:softmax];
+            [enc setBuffer:scores offset:0 atIndex:0];
+            [enc setBytes:shape length:sizeof(shape) atIndex:1];
+            if (blockKeys) {
+                [enc setBuffer:scores offset:scoreBytes atIndex:3];
+                [enc setBuffer:(__bridge id<MTLBuffer>)out offset:outOffset atIndex:4];
+            }
+            [enc setBytes:&scale length:sizeof(scale) atIndex:2];
+            [enc dispatchThreadgroups:MTLSizeMake((rows + 3) / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+            recorder_end_compute_encoder(rec, enc);
+            if (tileValues) {
+                recorder_memory_barrier(rec);
+                enc = recorder_compute_encoder(rec, @"mha.rect.values.16x32");
+                [enc setComputePipelineState:tileValues];
+                [enc setBuffer:scores offset:0 atIndex:0];
+                [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:1];
+                [enc setBuffer:(__bridge id<MTLBuffer>)out offset:outOffset atIndex:2];
+                [enc setBytes:&keys length:sizeof(keys) atIndex:3];
+                [enc dispatchThreadgroups:MTLSizeMake(4, rows / 16, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                recorder_end_compute_encoder(rec, enc);
+                continue;
+            }
+            recorder_end_active_compute_encoder(rec);
+
+            MPSMatrixDescriptor *vd = [MPSMatrixDescriptor matrixDescriptorWithRows:keys columns:rank
+                rowBytes:cacheStride dataType:cacheType];
+            MPSMatrix *values = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)cache offset:cacheOffset descriptor:vd];
+            MPSMatrixMultiplication *product = [[MPSMatrixMultiplication alloc]
+                initWithDevice:gDevice transposeLeft:NO transposeRight:NO
+                resultRows:rows resultColumns:rank interiorColumns:keys alpha:1.0 beta:(firstKey ? 1.0 : 0.0)];
+            [product encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:sm rightMatrix:values resultMatrix:dst];
+            recorder_note_mps_omission(rec);
+        }
+        first += count;
+    }
+    return true;
+}
+
+// Stream per-head K/V through one command-owned tile. All fallbacks occur
+// before recording cache writes. Decode continues to use the compact cache.
+int mtl_mla_stream_prefill(void *rec, void *q, void *compressed, void *latent, void *wk, void *wv,
+                           void *inv, void *cache, void *queries, void *out, int rows, int pos, float divisor, float scale) {
+    if (!gDeviceIsM2Pro || !gFlashMMEnabled || !m2Sources[M2Prefill] || !m2Sources[M2Flash]) return 1;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> prepare, project, attention[2];
+    dispatch_once(&init, ^{
+        id<MTLLibrary> lib = m2_library(M2Prefill);
+        id<MTLFunction> fn = [lib newFunctionWithName:@"mla_stream_prepare"];
+        if (fn) prepare = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        fn = [lib newFunctionWithName:@"mla_stream_project"];
+        if (fn) project = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        for (int i = 0; i < 2; i++) {
+            bool yes = true, no = false, aligned = i != 0;
+            uint16_t group = 0;
+            MTLFunctionConstantValues *c = [MTLFunctionConstantValues new];
+            [c setConstantValue:&yes type:MTLDataTypeBool atIndex:2];
+            [c setConstantValue:&aligned type:MTLDataTypeBool atIndex:4];
+            [c setConstantValue:&no type:MTLDataTypeBool atIndex:13];
+            [c setConstantValue:&group type:MTLDataTypeUShort atIndex:18];
+            [c setConstantValue:&no type:MTLDataTypeBool atIndex:22];
+            fn = [m2_library(M2Flash) newFunctionWithName:@"mla_stream_attention" constantValues:c error:NULL];
+            if (fn) attention[i] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        }
+    });
+    if (prepare.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
+        project.maxTotalThreadsPerThreadgroup < 128) return 1;
+    for (int i = 0; i < 2; i++)
+        if (attention[i].threadExecutionWidth != 32 || attention[i].maxTotalThreadsPerThreadgroup < 128) return 1;
+
+    const NSUInteger tile = 512, keyBytes = tile * 16 * 192 * sizeof(uint16_t);
+    const NSUInteger statsOffset = keyBytes + tile * 16 * 128 * sizeof(uint16_t);
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2CachedScores, statsOffset + (NSUInteger)rows * 16 * 2 * sizeof(float));
+    if (!scratch) return 1;
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mla.stream.prepare");
+    [enc setComputePipelineState:prepare];
+    void *inputs[] = {q, compressed, latent, inv, cache, queries};
+    for (int i = 0; i < 6; i++) [enc setBuffer:(__bridge id<MTLBuffer>)inputs[i] offset:0 atIndex:i];
+    [enc setBytes:&pos length:sizeof(pos) atIndex:6];
+    [enc setBytes:&divisor length:sizeof(divisor) atIndex:7];
+    [enc dispatchThreads:MTLSizeMake(128,16,rows) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    uint32_t total = pos + rows;
+    for (uint32_t first = 0; first < total; first += tile) {
+        uint32_t count = MIN(tile, total - first);
+        recorder_memory_barrier(rec);
+        enc = recorder_compute_encoder(rec, @"mla.stream.project");
+        [enc setComputePipelineState:project];
+        [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:(NSUInteger)first * 576 * sizeof(uint16_t) atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)wk offset:0 atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)wv offset:0 atIndex:2];
+        [enc setBuffer:scratch offset:0 atIndex:3];
+        [enc setBuffer:scratch offset:keyBytes atIndex:4];
+        [enc setBytes:&count length:sizeof(count) atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake(4,(count+31)/32,16) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+        recorder_end_compute_encoder(rec, enc);
+
+        recorder_memory_barrier(rec);
+        enc = recorder_compute_encoder(rec, @"mla.stream.attention");
+        [enc setComputePipelineState:attention[rows % 32 == 0 && count % 32 == 0]];
+        [enc setBuffer:(__bridge id<MTLBuffer>)queries offset:0 atIndex:0];
+        [enc setBuffer:scratch offset:0 atIndex:1];
+        [enc setBuffer:scratch offset:keyBytes atIndex:2];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+        M2FlashShape shape = {rows, count, 16, 16, 1, 1, scale, 0, 16 * 192, 0};
+        uint32_t range[] = {first, total};
+        [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+        [enc setBuffer:scratch offset:statsOffset atIndex:5];
+        [enc setBytes:range length:sizeof(range) atIndex:6];
+        [enc setThreadgroupMemoryLength:192 * 36 * sizeof(uint16_t) atIndex:0];
+        [enc dispatchThreadgroups:MTLSizeMake(16,(rows+31)/32,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+        recorder_end_compute_encoder(rec, enc);
+    }
+    return 0;
+}
+
+int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out, void *workspace,
+    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int fastCached, int barrierBefore) {
+    // Short fresh prompts save little on matrix units and can pay a first-use pipeline cost.
+    bool shortF16 = halfKV && sq <= 8 && sk - sq >= 4096;
+    if (gDeviceIsM2Pro && gFlashMMEnabled && !symmetric && causal && !window &&
+        dqk == 192 && dv == 128 && heads == 16 && kvHeads == 16 && valueStride == kvHeads * dv && sk >= 256 &&
+        (sq >= 32 || (sq >= 8 && sk - sq >= 1024) || shortF16)) {
+        if (barrierBefore) recorder_memory_barrier(rec);
+        barrierBefore = 0;
+        if (shortF16 && encode_m2_short_rect(rec, q, k, v, out, sq, sk, heads, scale)) return 0;
+        if (fastCached && halfKV && q != out && k != out && v != out && sq > 320 && sq <= 2048 && sk >= 4096 && sk <= 32768 &&
+            encode_m2_rect_precisions(rec, q, k, v, out, sq, sk, scale)) return 0;
+        if (encode_m2_flash_mm_variant(rec, q, k, v, out, sq, sk, heads, kvHeads, causal,
+            scale, false, halfKV, dqk, dv, 0, 0, 0, 0, 0, heads*dqk, NULL, 0)) return 0;
+    }
+    if (symmetric && !halfKV && dqk == dv && sq == sk && valueStride == kvHeads * dv && gFlashMMEnabled) {
+        if (barrierBefore) recorder_memory_barrier(rec);
+        barrierBefore = 0;
+        // A 64-key tile fits 256-wide heads by staging K/V in half precision.
+        uint16_t group = dqk == 256 && sq >= 64 ? 1 : 0;
+        if (encode_m2_flash_mm_variant(rec, q, k, v, out, sq, sk, heads, kvHeads, 0,
+            scale, false, false, dqk, dv, 0, group, 0, 0, 0, heads*dqk, NULL, window)) return 0;
+    }
     if (ensure_mha_decode() != 0 || !gMHARect[halfKV] || gMHARect[halfKV].threadExecutionWidth != 32) return -5;
-    int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window, valueStride};
+    int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window, valueStride, symmetric};
     id<MTLBuffer> scores = nil;
     bool shared = k == v && kvHeads == 1 && valueStride == dqk && dqk % 8 == 0 && dv > 128 && causal && !window;
-    if (shared && sq >= 32 && encode_shared_rect_prefill(rec, q, k, out, params, scale, halfKV)) return 0;
-    if (shared && sq <= 8 && sk >= 64 && gMHARectValues[halfKV].threadExecutionWidth == 32)
-        scores = encode_shared_rect_scores(rec, q, k, params, scale, halfKV);
+    if (shared && sq > 8 && encode_shared_rect_prefill(rec, q, k, out, (__bridge id<MTLBuffer>)workspace, params, scale, halfKV, fastCached)) return 0;
+    if (shared && sq <= 8 && sk >= 64 && gMHARectValues[halfKV].threadExecutionWidth == 32) {
+        NSUInteger capacity = sharedRectScoreLimit / sizeof(float) / heads / sk;
+        bool oversizedCompact = gDeviceIsM2Pro && heads == 16 && dqk == 576 && dv == 512 && capacity < (NSUInteger)sq;
+        if (oversizedCompact && !halfKV && encode_ordered_mla_prefill(rec, q, k, out, sq, sk, scale, false)) return 0;
+        if (oversizedCompact && halfKV && capacity > 0) {
+            if (encode_mla_score_slices(rec, q, k, out, params, scale, NULL)) return 0;
+            barrierBefore = 1;
+        }
+        scores = encode_shared_rect_scores(rec, q, 0, k, params, scale, halfKV, NULL);
+    }
+    if (scores && encode_shared_rect_split_values(rec, scores, k, out, 0, params, halfKV, NULL)) return 0;
     id<MTLComputePipelineState> valuesPipeline = scores ? gMHARectValues[halfKV] : gMHARect[halfKV];
     NSUInteger keyTiles = ((NSUInteger)sk + 31) / 32;
     NSUInteger groups = MIN(keyTiles, MIN(valuesPipeline.maxTotalThreadsPerThreadgroup / 32, sq < 8 ? 8 : 4));
@@ -11674,7 +13329,7 @@ int mtl_mha_decode_host(const float* Q, const float* K, const float* V, float* O
 static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
                                     id<MTLBuffer> v, id<MTLBuffer> out,
                                     int sq, int sk, int heads, int kvHeads, float scale, bool halfKV) {
-    if (!gFlashMMEnabled || !m2PrefillSource || sk <= sq || sk - sq < 128) return NO;
+    if (!gFlashMMEnabled || !m2Sources[M2Prefill] || sk <= sq || sk - sq < 128) return NO;
     const size_t maxBytes = 16 * 1024 * 1024;
     size_t rowBytes = (size_t)heads * sk * sizeof(float);
     if (!rowBytes || rowBytes > maxBytes / 8) return NO;
@@ -11683,7 +13338,7 @@ static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
     static dispatch_once_t initPipeline[2];
     static id<MTLComputePipelineState> scorePipeline[2], valuePipeline[2];
     dispatch_once(&initPipeline[halfKV], ^{
-        id<MTLLibrary> library = m2_prefill_library();
+        id<MTLLibrary> library = m2_library(M2Prefill);
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
         id<MTLFunction> score = [library newFunctionWithName:@"cached_scores"
@@ -11736,7 +13391,7 @@ static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *o
     bool singleWide = dk == 128 && queries == 1;
     bool cachedBatch64 = dk == 64 && halfKV && queries > 1;
     int maxBatchKeys = cachedBatch64 ? 4096 : (dk == 128 ? 1024 : 127);
-    if (!m2PrefillSource || queries < 1 || keys < queries || (!singleWide && keys > maxBatchKeys) ||
+    if (!m2Sources[M2Prefill] || queries < 1 || keys < queries || (!singleWide && keys > maxBatchKeys) ||
         heads < 1 || kvHeads < 1 || heads % kvHeads) return NO;
     id<MTLBuffer> q = (__bridge id<MTLBuffer>)qh, k = (__bridge id<MTLBuffer>)kh;
     id<MTLBuffer> v = (__bridge id<MTLBuffer>)vh, out = (__bridge id<MTLBuffer>)oh;
@@ -11757,7 +13412,7 @@ static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *o
         if (longCache) [constants setConstantValue:&streamed type:MTLDataTypeBool atIndex:12];
         [constants setConstantValue:&wide type:MTLDataTypeBool atIndex:10];
         NSString *name = longCache ? @"decode_tiled" : @"short_decode";
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name constantValues:constants error:NULL];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:name constantValues:constants error:NULL];
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[index];
@@ -11910,6 +13565,7 @@ static id<MTLComputePipelineState> q8KVPack, batchedHalfAppend, interleavedRoPE;
 struct CompactKVShape {
     uint32_t sq, sk, heads, kvHeads, chunks, values, causal;
     float scale;
+    uint32_t window;
 };
 
 void mtl_set_compact_kv_source(const char *source, size_t length) {
@@ -11956,6 +13612,47 @@ static id<MTLComputePipelineState> compact_kv_pipeline(int dk, bool byteCache) {
     return pipe.threadExecutionWidth == 32 ? pipe : nil;
 }
 
+int mtl_recorder_mha_f16_kv_sinks(void *rec, void *q, void *k, void *v, void *sinks, void *out,
+                                   int sq, int sk, int heads, int kvHeads, int dk, int window,
+                                   float scale, int barrierBefore) {
+    int config = compact_kv_config(dk);
+    if (config < 0 || !ensure_compact_kv_library()) return -5;
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pipelines[4];
+    dispatch_once(&init[config], ^{
+        uint16_t width = dk;
+        bool byteCache = false;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&width type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&byteCache type:MTLDataTypeBool atIndex:1];
+        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"mha_compact_kv_sinks"
+                                                    constantValues:values error:NULL];
+        if (fn) pipelines[config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[config];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 32) return -5;
+    NSUInteger chunks = MIN(8, pipe.maxTotalThreadsPerThreadgroup / 32);
+    NSUInteger visible = window > 0 ? MIN(window, sk) : sk;
+    chunks = MIN(chunks, 1 + (visible - 1) / gSplitKPerChunk);
+    struct CompactKVShape shape = {sq, sk, heads, kvHeads, (uint32_t)chunks, 0, 1, scale};
+    uint32_t span = window;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.f16kv.sinks");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof shape atIndex:4];
+    [enc setBuffer:(__bridge id<MTLBuffer>)sinks offset:0 atIndex:5];
+    [enc setBytes:&span length:sizeof span atIndex:6];
+    [enc setThreadgroupMemoryLength:chunks * (dk + 2) * sizeof(float) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, sq, 1)
+        threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 int mtl_q8_kv_available(void) {
     return ensure_compact_kv_library() && q8KVPack.threadExecutionWidth == 32 &&
         q8KVPack.maxTotalThreadsPerThreadgroup >= 128;
@@ -11983,19 +13680,30 @@ static id<MTLComputePipelineState> batched_half_attention_pipeline(int dk) {
 static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pipe,
     void *q, void *k, void *v, void *out, const struct PagedFlashKV *paged,
     const uint32_t *states, id<MTLBuffer> stateBuffer, int first, int rows, int maxKeys, int heads, int kvHeads, int dk,
-    int qStride, int tableStride, float scale) {
-    size_t chunks = MIN((size_t)(dk == 128 ? 16 : 8), pipe.maxTotalThreadsPerThreadgroup/32);
-    chunks = MIN(chunks, 1 + (size_t)(maxKeys-1)/gSplitKPerChunk);
-    struct CompactKVShape shape = {rows, maxKeys, heads, kvHeads, (uint32_t)chunks, 0, 0, scale};
-    uint32_t strides[2] = {qStride, tableStride};
+    int qStride, int tableStride, int window, float scale, bool q8) {
+    int visible = window == 0 ? maxKeys : MIN(window, maxKeys);
+    size_t limit = dk == 128 ? 16 : 8;
+    // One threadgroup per query head. A narrow batch needs more SIMD
+    // groups per head to cover the GPU. Wider batches can spend less
+    // time merging partial results. The M2 Pro sweep is non-monotonic
+    // across batch widths (see docs/perf-notes-calibration.md).
+    if (gDeviceIsM2Pro && paged && !q8 && dk == 256 && heads == 16 && kvHeads == 4 &&
+        visible >= 1280 && rows >= 1 && rows <= 16) {
+        static const uint8_t partitions[16] = {24, 12, 8, 5, 5, 8, 7, 7, 7, 5, 4, 4, 4, 4, 8, 3};
+        limit = partitions[rows - 1];
+    }
+    size_t chunks = MIN(limit, pipe.maxTotalThreadsPerThreadgroup/32);
+    chunks = MIN(chunks, 1 + (size_t)(visible-1)/gSplitKPerChunk);
+    struct CompactKVShape shape = {rows, maxKeys, heads, kvHeads, (uint32_t)chunks, 0, 0, scale, 0};
+    uint32_t strides[4] = {qStride, tableStride, window, 0};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec,
-        paged ? @"mha.paged.f16.attention" : @"mha.batch.f16.attention");
+        paged ? (q8 ? @"mha.paged.q8.attention" : @"mha.paged.f16.attention") : @"mha.batch.f16.attention");
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)q offset:(NSUInteger)first*qStride*sizeof(float) atIndex:0];
     if (paged) {
         for (int i = 0; i < paged->slabCount*2; i++)
             [enc useResource:(__bridge id<MTLBuffer>)((void *)paged->slabs[i]) usage:MTLResourceUsageRead];
-        [enc setBuffer:paged->addresses offset:0 atIndex:1];
+        bind_paged_addresses(enc, paged, 1);
         [enc setBuffer:paged->table offset:0 atIndex:2];
     } else {
         [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
@@ -12005,7 +13713,7 @@ static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pip
     [enc setBytes:&shape length:sizeof(shape) atIndex:4];
     if (stateBuffer) [enc setBuffer:stateBuffer offset:2*(size_t)first*sizeof(uint32_t) atIndex:5];
     else [enc setBytes:states + 2*first length:2*(size_t)rows*sizeof(uint32_t) atIndex:5];
-    [enc setBytes:strides length:paged ? sizeof(strides) : sizeof(strides[0]) atIndex:6];
+    [enc setBytes:strides length:sizeof(strides) atIndex:6];
     [enc setThreadgroupMemoryLength:chunks * (dk + 2) * sizeof(float) atIndex:0];
     [enc dispatchThreadgroups:MTLSizeMake(heads, rows, 1)
         threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
@@ -12014,16 +13722,20 @@ static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pip
 
 static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> compact,
     void *q, void *k, void *v, void *out, struct PagedFlashKV *paged, const uint32_t *states, id<MTLBuffer> stateBuffer,
-    int rows, int maxKeys, int heads, int kvHeads, int dk, int qStride, int tableStride,
-    float scale, bool tiledPrefill) {
+    int rows, int maxKeys, int heads, int kvHeads, int dk, int qStride, int tableStride, int window,
+    float scale, bool tiledPrefill, bool q8) {
     int compactStart = 0;
-    if (tiledPrefill && gFlashMMEnabled && rows >= 32) {
+    // A partially filled query tile pays off once the paged kernel can
+    // partition a long prefix. Smaller spans keep the compact dispatch.
+    const bool shortPaged = gDeviceIsM2Pro && paged && (dk == 128 || dk == 256);
+    if (tiledPrefill && gFlashMMEnabled && rows >= (shortPaged ? 16 : 32)) {
         for (int first = 0; first < rows;) {
             uint32_t base = states[2*first], position = states[2*first+1];
             int end = first + 1;
             while (end < rows && states[2*end] == base && states[2*end+1] == position + (uint32_t)(end-first)) end++;
             int queries = end-first, keys = (int)position+queries;
-            if (queries >= 32) {
+            int minQueries = shortPaged && position >= 1024 ? 16 : 32;
+            if (queries >= minQueries && (window == 0 || keys <= window)) {
                 NSUInteger cacheOffset = (NSUInteger)base * sizeof(uint16_t);
                 if (paged) paged->tableOffset = (NSUInteger)base * tableStride * sizeof(uint32_t);
                 NSUInteger qOffset = (NSUInteger)first * qStride * sizeof(float);
@@ -12031,15 +13743,18 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
                 int group = heads / kvHeads;
                 uint16_t reuse = (dk == 128 || dk == 256) && queries >= 64 && position >= 256
                     ? (group % 4 == 0 ? 4 : group % 2 == 0 ? 2 : 1) : 0;
+                // Paged Q8 tiles locate each page's scales themselves; a nonzero
+                // offset only selects the Q8 loader.
+                uint32_t quantized = q8 ? 1 : 0;
                 BOOL tiled = encode_m2_flash_mm_variant(rec, q, k, v, out, queries, keys, heads, kvHeads, 1,
-                    scale, false, true, dk, 0, reuse, qOffset, cacheOffset, outOffset, qStride, paged);
+                    scale, false, true, dk, dk, quantized, reuse, qOffset, cacheOffset, outOffset, qStride, paged, 0);
                 if (!tiled && reuse)
                     tiled = encode_m2_flash_mm_variant(rec, q, k, v, out, queries, keys, heads, kvHeads, 1,
-                        scale, false, true, dk, 0, 0, qOffset, cacheOffset, outOffset, qStride, paged);
+                        scale, false, true, dk, dk, quantized, 0, qOffset, cacheOffset, outOffset, qStride, paged, 0);
                 if (tiled) {
                     if (first > compactStart)
                         encode_half_batch_compact(rec, compact, q, k, v, out, paged, states, stateBuffer, compactStart,
-                            first-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, scale);
+                            first-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, q8);
                     compactStart = end;
                 }
             }
@@ -12048,12 +13763,12 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
     }
     if (rows > compactStart)
         encode_half_batch_compact(rec, compact, q, k, v, out, paged, states, stateBuffer, compactStart,
-            rows-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, scale);
+            rows-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, q8);
 }
 
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
     const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,
-    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
+    int qStride, int kStride, int vStride, int kOffset, int vOffset, int window, float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
     id<MTLComputePipelineState> attention = batched_half_attention_pipeline(dk);
     if (!attention || !batchedHalfAppend || batchedHalfAppend.maxTotalThreadsPerThreadgroup < 128) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -12076,7 +13791,7 @@ int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *in
     recorder_memory_barrier(rec);
 
     encode_half_batch_attention(rec, attention, q, kc, vc, out, NULL, states, nil,
-        rows, maxKeys, heads, kvHeads, dk, qStride, 0, scale, tiledPrefill);
+        rows, maxKeys, heads, kvHeads, dk, qStride, 0, window, scale, tiledPrefill, false);
     return 0;
 }
 
@@ -12087,41 +13802,52 @@ int mtl_paged_f16kv_available(void) {
     return 0;
 }
 
-static id<MTLComputePipelineState> paged_half_attention_pipeline(int dk) {
+static id<MTLComputePipelineState> paged_attention_pipeline(int dk, bool q8) {
     int config = compact_kv_config(dk);
     if (config < 0 || !ensure_compact_kv_library()) return nil;
-    static dispatch_once_t init[4];
-    static id<MTLComputePipelineState> pipelines[4];
-    dispatch_once(&init[config], ^{
+    static dispatch_once_t init[2][4];
+    static id<MTLComputePipelineState> pipelines[2][4];
+    dispatch_once(&init[q8][config], ^{
         uint16_t width = dk;
-        bool byteCache = false;
+        bool byteCache = q8;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&width type:MTLDataTypeUShort atIndex:0];
         [values setConstantValue:&byteCache type:MTLDataTypeBool atIndex:1];
         id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"mha_paged_half_batch"
                                                     constantValues:values error:NULL];
-        if (fn) pipelines[config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[q8][config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = pipelines[config];
+    id<MTLComputePipelineState> pipe = pipelines[q8][config];
     return pipe.threadExecutionWidth == 32 ? pipe : nil;
 }
 
 int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
-    const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
-    int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride,
-    float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
+    const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int outputRows, int maxKeys, int heads, int kvHeads,
+    int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride, int window,
+    float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int q8, int barrierBefore) {
     if (!mtl_paged_f16kv_available() || !ensure_compact_kv_library()) return -5;
-    id<MTLComputePipelineState> attention = paged_half_attention_pipeline(dk);
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> append;
-    dispatch_once(&init, ^{
-        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"rope_append_paged_half_batch"];
-        if (fn) append = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    if (q8 && dk % 32 != 0) return -5;
+    id<MTLComputePipelineState> attention = heads > 0 ? paged_attention_pipeline(dk, q8 != 0) : nil;
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> appends[2];
+    dispatch_once(&init[q8 != 0], ^{
+        NSString *name = q8 ? @"rope_append_paged_q8_batch" : @"rope_append_paged_half_batch";
+        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:name];
+        if (fn) appends[q8 != 0] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    if (!attention || append.maxTotalThreadsPerThreadgroup < 128) return -5;
-    id<MTLBuffer> addresses = [gDevice newBufferWithLength:2*(size_t)slabCount*sizeof(uint64_t) options:MTLResourceStorageModeShared];
-    if (!addresses) return -3;
-    uint64_t *address = addresses.contents;
+    id<MTLComputePipelineState> append = appends[q8 != 0];
+    if ((heads > 0 && !attention) || append.maxTotalThreadsPerThreadgroup < 128 || append.threadExecutionWidth != 32) return -5;
+    // Inline up to 64 slab pairs (1 KiB). Larger pools keep one shared
+    // buffer for the append and every attention dispatch in this layer.
+    uint64_t local[128];
+    const size_t addressBytes = 2 * (size_t)slabCount * sizeof(uint64_t);
+    id<MTLBuffer> addresses __attribute__((objc_precise_lifetime)) = nil;
+    uint64_t *address = local;
+    if (addressBytes > sizeof(local)) {
+        addresses = [gDevice newBufferWithLength:addressBytes options:MTLResourceStorageModeShared];
+        if (!addresses) return -3;
+        address = addresses.contents;
+    }
     if (@available(macOS 13.0, *)) {
         for (int i = 0; i < slabCount*2; i++) address[i] = ((__bridge id<MTLBuffer>)((void *)slabs[i])).gpuAddress;
     } else {
@@ -12138,27 +13864,36 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
     struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim; float posDiv, gain; uint32_t interleaved; }
         rotary = {qStride, kvStride, kvStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim, posDiv, rotaryGain, interleaved};
     uint32_t stride = tableStride;
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.paged.f16.rope_append");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, q8 ? @"mha.paged.q8.rope_append" : @"mha.paged.f16.rope_append");
     [enc setComputePipelineState:append];
     for (int i = 0; i < slabCount*2; i++) [enc useResource:(__bridge id<MTLBuffer>)((void *)slabs[i]) usage:MTLResourceUsageWrite];
-    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    // Append-only dispatches have no query lanes. Bind a live buffer for the unused argument.
+    [enc setBuffer:(__bridge id<MTLBuffer>)(q ? q : k) offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
     [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:3];
-    [enc setBuffer:addresses offset:0 atIndex:4];
+    struct PagedFlashKV paged = {addresses, (__bridge id<MTLBuffer>)table, slabs, slabCount, 0, addresses ? NULL : local};
+    bind_paged_addresses(enc, &paged, 4);
     [enc setBuffer:(__bridge id<MTLBuffer>)table offset:0 atIndex:5];
     [enc setBytes:&rotary length:sizeof(rotary) atIndex:6];
     if (stateBuffer) [enc setBuffer:stateBuffer offset:0 atIndex:7];
     else [enc setBytes:states length:stateBytes atIndex:7];
     [enc setBytes:&stride length:sizeof(stride) atIndex:8];
-    [enc dispatchThreads:MTLSizeMake((size_t)(heads + kvHeads)*dk/2, rows, 1)
-        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    if (q8) {
+        // One 32-lane group per block of 32 K/V channels; leading groups rotate query pairs.
+        size_t queryGroups = ((size_t)heads*dk/2 + 31) / 32;
+        [enc dispatchThreadgroups:MTLSizeMake(queryGroups + (size_t)kvHeads*dk/32, rows, 1)
+            threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    } else {
+        [enc dispatchThreads:MTLSizeMake((size_t)(heads + kvHeads)*dk/2, rows, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    }
     recorder_end_compute_encoder(rec, enc);
+    if (heads == 0) return 0;
     recorder_memory_barrier(rec);
 
-    struct PagedFlashKV paged = {addresses, (__bridge id<MTLBuffer>)table, slabs, slabCount, 0};
     encode_half_batch_attention(rec, attention, q, NULL, NULL, out, &paged, states, stateBuffer,
-        rows, maxKeys, heads, kvHeads, dk, qStride, tableStride, scale, tiledPrefill);
+        outputRows, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, tiledPrefill, q8 != 0);
     return 0;
 }
 
@@ -12219,10 +13954,10 @@ static id<MTLComputePipelineState> compact_half_pair_pipeline(uint16_t dk) {
 }
 
 static int record_compact_kv_attention(void *rec, void *query, void *keys, void *vals, void *out,
-                            int sq, int sk, int heads, int kvHeads, int dk, int values, int causal,
+                            int sq, int sk, int heads, int kvHeads, int dk, int values, int causal, int window,
                             float scale, NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset) {
     bool byteCache = values != 0;
-    if (sq >= 32 && sk >= sq && (qOffset == 0 || outOffset != 0) && gFlashMMEnabled &&
+    if (window == 0 && sq >= 32 && sk >= sq && (qOffset == 0 || outOffset != 0) && gFlashMMEnabled &&
         encode_m2_flash_mm(rec, query, keys, vals, out, sq, sk, heads, kvHeads, causal, scale,
                            false, !byteCache, dk, (uint32_t)values, qOffset, kvOffset, outOffset)) return 0;
     id<MTLComputePipelineState> pipe = nil;
@@ -12239,8 +13974,9 @@ static int record_compact_kv_attention(void *rec, void *query, void *keys, void 
     // On M2, the 128-wide half cache benefits from more concurrent key ranges.
     size_t chunkLimit = dk == 128 && !byteCache ? 16 : 8;
     size_t chunks = MIN(chunkLimit, maxChunks);
-    chunks = MIN(chunks, 1 + (size_t)(sk-1)/gSplitKPerChunk);
-    struct CompactKVShape shape = {sq, sk, heads, kvHeads, (uint32_t)chunks, values, causal, scale};
+    int keysPerQuery = window > 0 ? MIN(window, sk) : sk;
+    chunks = MIN(chunks, 1 + (size_t)(keysPerQuery-1)/gSplitKPerChunk);
+    struct CompactKVShape shape = {sq, sk, heads, kvHeads, (uint32_t)chunks, values, causal, scale, window};
     NSString *label = @"mha.f16kv.wide";
     if (byteCache) label = @"mha.q8kv";
     else if (dk == 64) label = @"mha.f16kv.batch.compact";
@@ -12284,7 +14020,7 @@ static bool encode_q8_decode256(void *rec, void *query, void *keys, void *vals, 
         (size_t)heads * partitions * partialBytes);
     if (!scratch) return false;
 
-    struct CompactKVShape shape = {1, sk, heads, kvHeads, chunks, values, 1, scale};
+    struct CompactKVShape shape = {1, sk, heads, kvHeads, chunks, values, 1, scale, 0};
     recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.q8kv.split");
     [enc setComputePipelineState:partials];
@@ -12310,7 +14046,7 @@ int mtl_recorder_mha_q8_kv(void *rec, void *query, void *keys, void *vals, void 
                            int sq, int sk, int heads, int kvHeads, int dk, int values, float scale, int barrierBefore) {
     if (sq == 1 && dk == 256 && encode_q8_decode256(rec, query, keys, vals, out, sk, heads, kvHeads, values, scale)) return 0;
     if (barrierBefore) recorder_memory_barrier(rec);
-    return record_compact_kv_attention(rec, query, keys, vals, out, sq, sk, heads, kvHeads, dk, values, 1, scale, 0, 0, 0);
+    return record_compact_kv_attention(rec, query, keys, vals, out, sq, sk, heads, kvHeads, dk, values, 1, 0, scale, 0, 0, 0);
 }
 
 // f16-KV attention retains keys and values in binary16 and accumulates in float32.
@@ -12319,7 +14055,8 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int causal, int window, float scale, int qElemOff, int kvElemOff, int oElemOff, int barrierBefore, int fastCached) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL ||
         qElemOff < 0 || kvElemOff < 0 || oElemOff < 0 || sq < 1 || sk < 1 || dm < 1 || heads < 1 || kvHeads < 1 ||
-        heads % kvHeads != 0 || compact_kv_config(dk) < 0 || dm != heads*dk || window != 0) return -2;
+        heads % kvHeads != 0 || compact_kv_config(dk) < 0 || dm != heads*dk || window < 0) return -2;
+    if (window >= sk) window = 0;
     if (barrierBefore) recorder_memory_barrier(rec);
 
     id<MTLBuffer> qb = (__bridge id<MTLBuffer>)qh;
@@ -12332,14 +14069,14 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
     NSUInteger outOffset = (NSUInteger)oElemOff * sizeof(float);
     NSUInteger oNeed = outOffset + (NSUInteger)sq * dm * sizeof(float);
     if (qNeed > qb.length || kvNeed > kb.length || kvNeed > vb.length || oNeed > ob.length) return -3;
-    if (dk != 64 || kvElemOff != 0 || oElemOff != 0) {
+    if (window != 0 || dk != 64 || kvElemOff != 0 || oElemOff != 0) {
         return record_compact_kv_attention(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, dk, 0,
-                                            causal, scale, (NSUInteger)qElemOff * sizeof(float), kvOffset, outOffset);
+                                            causal, window, scale, (NSUInteger)qElemOff * sizeof(float), kvOffset, outOffset);
     }
     if (sq >= 2 && sq <= 16 && sk >= 128 && sk <= 4096 && causal &&
         [gDevice.name isEqualToString:@"Apple M2 Pro"]) {
         if (fastCached && record_compact_kv_attention(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, 64, 0,
-            causal, scale, (NSUInteger)qElemOff * sizeof(float), 0, 0) == 0) return 0;
+            causal, 0, scale, (NSUInteger)qElemOff * sizeof(float), 0, 0) == 0) return 0;
         if (encode_m2_attention(rec, qh, kh, vh, oh, qElemOff, sq, sk, heads, kvHeads, 64, scale, true)) return 0;
     }
     if (ensure_mha_decode() != 0 || gMHADecode64F16KV == nil) return -5;
@@ -18116,15 +19853,15 @@ int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter,
 }
 
 
-int mtl_record_sigmoid_head_gate(void *rec, void *attention, void *gates, int head_width, int count, int barrier_before) {
-    if (!rec || !attention || !gates || head_width < 1 || count < 1) return -2;
+int mtl_record_sigmoid_head_gate(void *rec, void *attention, void *gates, int head_width, int count, int gate_stride, int barrier_before) {
+    if (!rec || !attention || !gates || head_width < 1 || count < 1 || (gate_stride != 1 && gate_stride < head_width)) return -2;
     if (barrier_before) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"attention.head_gate");
     [enc setComputePipelineState:sigmoid_head_gate_pipeline];
     [enc setBuffer:(__bridge id<MTLBuffer>)attention offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)gates offset:0 atIndex:1];
-    uint32_t width = head_width;
-    [enc setBytes:&width length:sizeof(width) atIndex:2];
+    uint32_t shape[] = {head_width, gate_stride};
+    [enc setBytes:shape length:sizeof(shape) atIndex:2];
     NSUInteger lanes = (NSUInteger)head_width * count;
     NSUInteger threads = MIN(lanes, MIN((NSUInteger)256, sigmoid_head_gate_pipeline.maxTotalThreadsPerThreadgroup));
     [enc dispatchThreads:MTLSizeMake(lanes, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
@@ -18153,4 +19890,452 @@ int mtl_record_liquid_window(void *rec, void *old_k, void *old_v, void *current_
     [enc dispatchThreads:MTLSizeMake(lanes, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
+}
+
+static NSString *visionRotarySource;
+
+void mtl_set_vision_rotary_source(const char *source, size_t length) {
+    visionRotarySource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_record_vision_rotary(void *rec, void *q, void *k, void *angles,
+                             int rows, int qheads, int kheads, int dim, int halfRotary) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:visionRotarySource options:nil error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"qwen_vision_rotary"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) NSLog(@"GoAI Metal vision rotary pipeline: %@", err);
+    });
+    if (!pipe) return -1;
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"vision.rotary");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)angles offset:0 atIndex:2];
+    uint32_t shape[] = {qheads, kheads, dim, halfRotary};
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    NSUInteger count = (NSUInteger)rows * ((NSUInteger)qheads + kheads) * halfRotary;
+    [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+static id<MTLComputePipelineState> mamba2Conv, mamba2Scan, mamba2GateNorm;
+
+int mtl_init_mamba2(const char *source, size_t length) {
+    if (ensure_init() != 0) return -1;
+    @autoreleasepool {
+        NSError *err = nil;
+        NSString *code = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:code options:nil error:&err];
+        id<MTLFunction> conv = [lib newFunctionWithName:@"mamba2_conv"];
+        id<MTLFunction> scan = [lib newFunctionWithName:@"mamba2_scan"];
+        id<MTLFunction> norm = [lib newFunctionWithName:@"mamba2_gate_norm"];
+        if (conv) mamba2Conv = [gDevice newComputePipelineStateWithFunction:conv error:&err];
+        if (scan) mamba2Scan = [gDevice newComputePipelineStateWithFunction:scan error:&err];
+        if (norm) mamba2GateNorm = [gDevice newComputePipelineStateWithFunction:norm error:&err];
+        if (!mamba2Conv || mamba2Scan.threadExecutionWidth != 32 || mamba2GateNorm.threadExecutionWidth != 32) {
+            fprintf(stderr, "metal: Mamba-2 unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing pipeline");
+            return -5;
+        }
+    }
+    return 0;
+}
+
+int mtl_recorder_mamba2_mix(void *rec, void *projected, void *filter, void *bias, void *history, void *next,
+    void *a, void *skip, void *dtBias, void *gain, void *state, void *out, int rows, int heads,
+    int headWidth, int groups, int taps, float eps, int reset, int barrierBefore) {
+    uint32_t inner = heads*headWidth, conv = inner+256*groups;
+    struct { uint32_t rows, heads, headWidth, groups, taps, inner, conv, projected, reset; float eps; }
+        shape = {rows, heads, headWidth, groups, taps, inner, conv, inner+conv+heads, reset, eps};
+    NSUInteger mixOffset = ((NSUInteger)rows*conv*sizeof(float)+255) & ~(NSUInteger)255;
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2Mamba2, mixOffset+(NSUInteger)rows*inner*sizeof(float));
+    if (!scratch) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mamba2.conv");
+    [enc setComputePipelineState:mamba2Conv];
+    [enc setBuffer:(__bridge id<MTLBuffer>)projected offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)filter offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)bias offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)history offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)next offset:0 atIndex:4];
+    [enc setBuffer:scratch offset:0 atIndex:5];
+    [enc setBytes:&shape length:sizeof shape atIndex:6];
+    [enc dispatchThreads:MTLSizeMake(conv,rows,1)
+        threadsPerThreadgroup:MTLSizeMake(MIN((NSUInteger)128,mamba2Conv.maxTotalThreadsPerThreadgroup),1,1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    recorder_memory_barrier(rec);
+    enc = recorder_compute_encoder(rec, @"mamba2.scan");
+    [enc setComputePipelineState:mamba2Scan];
+    [enc setBuffer:(__bridge id<MTLBuffer>)projected offset:0 atIndex:0];
+    [enc setBuffer:scratch offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)a offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)skip offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)dtBias offset:0 atIndex:4];
+    [enc setBuffer:(__bridge id<MTLBuffer>)state offset:0 atIndex:5];
+    [enc setBuffer:scratch offset:mixOffset atIndex:6];
+    [enc setBytes:&shape length:sizeof shape atIndex:7];
+    [enc dispatchThreadgroups:MTLSizeMake(heads,headWidth/8,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    recorder_memory_barrier(rec);
+    enc = recorder_compute_encoder(rec, @"mamba2.group_norm");
+    [enc setComputePipelineState:mamba2GateNorm];
+    [enc setBuffer:(__bridge id<MTLBuffer>)projected offset:0 atIndex:0];
+    [enc setBuffer:scratch offset:mixOffset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gain offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof shape atIndex:4];
+    NSUInteger threads = MIN((NSUInteger)256,mamba2GateNorm.maxTotalThreadsPerThreadgroup)/32*32;
+    [enc dispatchThreadgroups:MTLSizeMake(groups,rows,1) threadsPerThreadgroup:MTLSizeMake(threads,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+static NSString *gridSampleSource;
+
+void mtl_set_grid_sample_source(const char *source, size_t length) {
+    gridSampleSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_grid_sample_f32(const float *X, const float *G, float *O, int n, int c, int h, int w, int points, int alignCorners) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:gridSampleSource options:nil error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"grid_sample"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) NSLog(@"GoAI Metal grid_sample pipeline: %@", err);
+    });
+    if (!pipe) return -6;
+    @autoreleasepool {
+        size_t xs = (size_t)n * c * h * w, gs = (size_t)n * points * 2, os = (size_t)n * c * points;
+        id<MTLBuffer> xb = [gDevice newBufferWithBytes:X length:xs * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> gb = [gDevice newBufferWithBytes:G length:gs * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> ob = [gDevice newBufferWithLength:os * sizeof(float) options:MTLResourceStorageModeShared];
+        if (xb == nil || gb == nil || ob == nil) return -2;
+        uint32_t shape[6] = {(uint32_t)n, (uint32_t)c, (uint32_t)h, (uint32_t)w, (uint32_t)points, (uint32_t)(alignCorners != 0)};
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (cmd == nil) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:xb offset:0 atIndex:0];
+        [enc setBuffer:gb offset:0 atIndex:1];
+        [enc setBuffer:ob offset:0 atIndex:2];
+        [enc setBytes:shape length:sizeof(shape) atIndex:3];
+        NSUInteger count = (NSUInteger)n * points;
+        [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        memcpy(O, ob.contents, os * sizeof(float));
+        return 0;
+    }
+}
+
+static int spatial_unary_f32(id<MTLComputePipelineState> pipe, const float *X, float *O,
+                             size_t inCount, size_t count, const uint32_t *shape, size_t shapeBytes) {
+    if (!pipe) return -6;
+    size_t inBytes = inCount * sizeof(float);
+    OP_BEGIN;
+    @autoreleasepool {
+        size_t outBytes = count * sizeof(float);
+        size_t inOffset = 0, outOffset = 0;
+        id<MTLBuffer> xb = wrap_nocopy(X, inBytes, &inOffset);
+        id<MTLBuffer> ob = wrap_nocopy(O, outBytes, &outOffset);
+        bool copyBack = ob == nil;
+        if (xb == nil) { inOffset = 0; xb = pool_in(X, inBytes); }
+        if (ob == nil) { outOffset = 0; ob = pool_buf(outBytes); }
+        if (xb == nil || ob == nil) return -2;
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!cmd) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:xb offset:inOffset atIndex:0];
+        [enc setBuffer:ob offset:outOffset atIndex:1];
+        [enc setBytes:shape length:shapeBytes atIndex:2];
+        [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        if (copyBack) memcpy(O, ob.contents, outBytes);
+        return 0;
+    }
+}
+
+static NSString *reflectPadSource;
+
+void mtl_set_reflect_pad_source(const char *source, size_t length) {
+    reflectPadSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_reflect_pad2d_f32(const float *X, float *O, int planes, int h, int w,
+                         int oh, int ow, int top, int left) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:reflectPadSource options:nil error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"reflect_pad2d"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) NSLog(@"GoAI Metal reflect_pad2d pipeline: %@", err);
+    });
+    uint32_t shape[] = {planes, h, w, oh, ow, top, left};
+    return spatial_unary_f32(pipe, X, O, (size_t)planes * h * w, (size_t)planes * oh * ow,
+                             shape, sizeof(shape));
+}
+
+static NSString *maxPool2dSource;
+
+void mtl_set_maxpool2d_source(const char *source, size_t length) {
+    maxPool2dSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_maxpool2d_f32(const float *X, float *O, int planes, int h, int w,
+                     int oh, int ow, int kernel, int stride, int pad) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:maxPool2dSource options:nil error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"maxpool2d"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) NSLog(@"GoAI Metal maxpool2d pipeline: %@", err);
+    });
+    uint32_t shape[] = {planes, h, w, oh, ow, kernel, stride, pad};
+    return spatial_unary_f32(pipe, X, O, (size_t)planes * h * w, (size_t)planes * oh * ow,
+                             shape, sizeof(shape));
+}
+
+typedef struct {
+    int shape[5];
+    MPSGraph *graph;
+    MPSGraphTensor *input, *weights, *bias, *output;
+} Stride2TransposePlan;
+
+static Stride2TransposePlan *stride2_transpose_plan(int n, int ci, int h, int w, int co) {
+    // All accesses are made under OP_BEGIN's lock.
+    static Stride2TransposePlan plans[4];
+    static unsigned next = 0;
+    int shape[] = {n, ci, h, w, co};
+    for (unsigned i = 0; i < 4; ++i) {
+        if (plans[i].graph && memcmp(plans[i].shape, shape, sizeof shape) == 0)
+            return &plans[i];
+    }
+    MPSGraph *g = [MPSGraph new];
+    MPSGraphTensor *input = [g placeholderWithShape:@[@(n), @(ci), @(h), @(w)] dataType:MPSDataTypeFloat32 name:nil];
+    MPSGraphTensor *weights = [g placeholderWithShape:@[@(ci), @(co), @3, @3] dataType:MPSDataTypeFloat32 name:nil];
+    MPSGraphTensor *bias = [g placeholderWithShape:@[@1, @(co), @1, @1] dataType:MPSDataTypeFloat32 name:nil];
+    MPSGraphConvolution2DOpDescriptor *desc = [MPSGraphConvolution2DOpDescriptor
+        descriptorWithStrideInX:2 strideInY:2 dilationRateInX:1 dilationRateInY:1 groups:1
+        paddingLeft:1 paddingRight:1 paddingTop:1 paddingBottom:1
+        paddingStyle:MPSGraphPaddingStyleExplicit dataLayout:MPSGraphTensorNamedDataLayoutNCHW
+        weightsLayout:MPSGraphTensorNamedDataLayoutOIHW];
+    if (!desc) return NULL;
+    MPSGraphTensor *transposed = [g convolution2DDataGradientWithIncomingGradientTensor:input
+        weightsTensor:weights outputShape:@[@(n), @(co), @(2*h), @(2*w)]
+        forwardConvolutionDescriptor:desc name:nil];
+    if (!transposed) return NULL;
+    MPSGraphTensor *output = [g additionWithPrimaryTensor:transposed secondaryTensor:bias name:nil];
+    if (!output) return NULL;
+    Stride2TransposePlan *plan = &plans[next];
+    next = (next + 1) % 4;
+    memcpy(plan->shape, shape, sizeof shape);
+    plan->graph = g;
+    plan->input = input;
+    plan->weights = weights;
+    plan->bias = bias;
+    plan->output = output;
+    return plan;
+}
+
+int mtl_conv_transpose_stride2_f32(const float *X, const float *W, const float *B, float *O,
+                               int n, int ci, int h, int w, int co) {
+    if (ensure_init() != 0) return -1;
+    size_t nx = (size_t)n * ci * h * w, nw = (size_t)ci * co * 9;
+    // The portable lowering handles nonfinite values at omitted taps.
+    for (size_t i = 0; i < nx; ++i) if (!isfinite(X[i])) return -7;
+    for (size_t i = 0; i < nw; ++i) if (!isfinite(W[i])) return -7;
+    OP_BEGIN;
+    @autoreleasepool {
+        Stride2TransposePlan *p = stride2_transpose_plan(n, ci, h, w, co);
+        if (!p) return -6;
+        size_t inBytes = nx * sizeof(float), weightBytes = nw * sizeof(float);
+        size_t biasBytes = (size_t)co * sizeof(float), outBytes = (size_t)n * co * (2*h) * (2*w) * sizeof(float);
+        // MPSGraphTensorData binds an entire buffer at offset zero.
+        size_t inOffset = 0, weightOffset = 0, outOffset = 0;
+        id<MTLBuffer> xb = wrap_nocopy(X, inBytes, &inOffset);
+        id<MTLBuffer> wb = wrap_nocopy(W, weightBytes, &weightOffset);
+        id<MTLBuffer> ob = wrap_nocopy(O, outBytes, &outOffset);
+        bool copyBack = !ob || outOffset != 0;
+        if (!xb || inOffset != 0) xb = pool_in(X, inBytes);
+        if (!wb || weightOffset != 0) wb = pool_in(W, weightBytes);
+        if (copyBack) ob = pool_buf(outBytes);
+        id<MTLBuffer> bb = B ? pool_in(B, biasBytes) : pool_buf(biasBytes);
+        if (!xb || !wb || !bb || !ob) return -2;
+        if (!B) memset(bb.contents, 0, biasBytes);
+        MPSGraphTensorData *xd = [[MPSGraphTensorData alloc] initWithMTLBuffer:xb shape:@[@(n), @(ci), @(h), @(w)] dataType:MPSDataTypeFloat32];
+        MPSGraphTensorData *wd = [[MPSGraphTensorData alloc] initWithMTLBuffer:wb shape:@[@(ci), @(co), @3, @3] dataType:MPSDataTypeFloat32];
+        MPSGraphTensorData *bd = [[MPSGraphTensorData alloc] initWithMTLBuffer:bb shape:@[@1, @(co), @1, @1] dataType:MPSDataTypeFloat32];
+        MPSGraphTensorData *od = [[MPSGraphTensorData alloc] initWithMTLBuffer:ob shape:@[@(n), @(co), @(2*h), @(2*w)] dataType:MPSDataTypeFloat32];
+        if (!xd || !wd || !bd || !od) return -2;
+        MPSCommandBuffer *cmd = [MPSCommandBuffer commandBufferFromCommandQueue:gQueue];
+        if (!cmd) return -3;
+        [p->graph encodeToCommandBuffer:cmd feeds:@{p->input: xd, p->weights: wd, p->bias: bd}
+            targetOperations:nil resultsDictionary:@{p->output: od} executionDescriptor:nil];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        if (copyBack) memcpy(O, ob.contents, outBytes);
+        return 0;
+    }
+}
+
+typedef struct {
+    int shape[5];
+    MPSGraph *graph;
+    MPSGraphTensor *input, *output;
+} RealFFTGraph;
+
+API_AVAILABLE(macos(14.0))
+static RealFFTGraph *real_fft_graph(int planes, int h, int w, int norm, int inverse) {
+    // OP_BEGIN serializes access to the graph cache.
+    static RealFFTGraph plans[8];
+    static unsigned cursor = 0;
+    int shape[] = {planes, h, w, norm, inverse};
+    for (unsigned i = 0; i < 8; ++i) {
+        if (plans[i].graph && memcmp(plans[i].shape, shape, sizeof shape) == 0)
+            return &plans[i];
+    }
+    MPSGraph *graph = [MPSGraph new];
+    MPSGraphFFTDescriptor *desc = [MPSGraphFFTDescriptor descriptor];
+    desc.inverse = inverse != 0;
+    desc.roundToOddHermitean = (w & 1) != 0;
+    desc.scalingMode = norm == 2 ? MPSGraphFFTScalingModeUnitary :
+        ((norm == 0) == (inverse != 0) ? MPSGraphFFTScalingModeSize : MPSGraphFFTScalingModeNone);
+    MPSGraphTensor *input = [graph placeholderWithShape:@[@(planes), @(h), @(inverse ? w/2+1 : w)]
+        dataType:inverse ? MPSDataTypeComplexFloat32 : MPSDataTypeFloat32 name:nil];
+    MPSGraphTensor *output = inverse ?
+        [graph HermiteanToRealFFTWithTensor:input axes:@[@1, @2] descriptor:desc name:nil] :
+        [graph realToHermiteanFFTWithTensor:input axes:@[@1, @2] descriptor:desc name:nil];
+    if (!output) return NULL;
+    RealFFTGraph *plan = &plans[cursor];
+    cursor = (cursor + 1) % 8;
+    memcpy(plan->shape, shape, sizeof shape);
+    plan->graph = graph;
+    plan->input = input;
+    plan->output = output;
+    return plan;
+}
+
+int mtl_real_fft2_f32(const float *X, float *O, int planes, int h, int w, int norm, int inverse) {
+    if (@available(macOS 14.0, *)) {
+        if (ensure_init() != 0) return -1;
+        OP_BEGIN;
+        @autoreleasepool {
+            RealFFTGraph *plan = real_fft_graph(planes, h, w, norm, inverse);
+            if (!plan) return -6;
+            size_t realBytes = (size_t)planes * h * w * sizeof(float);
+            size_t packedBytes = (size_t)planes * h * (w/2+1) * 2 * sizeof(float);
+            size_t inBytes = inverse ? packedBytes : realBytes;
+            size_t outBytes = inverse ? realBytes : packedBytes;
+            size_t xOffset = 0, oOffset = 0;
+            id<MTLBuffer> xb = wrap_nocopy(X, inBytes, &xOffset);
+            id<MTLBuffer> ob = wrap_nocopy(O, outBytes, &oOffset);
+            bool copyBack = !ob || oOffset != 0;
+            if (!xb || xOffset != 0) xb = pool_in(X, inBytes);
+            if (copyBack) ob = pool_buf(outBytes);
+            if (!xb || !ob) return -2;
+
+            MPSGraphTensorData *xd = [[MPSGraphTensorData alloc] initWithMTLBuffer:xb
+                shape:plan->input.shape dataType:plan->input.dataType];
+            MPSGraphTensorData *od = [[MPSGraphTensorData alloc] initWithMTLBuffer:ob
+                shape:plan->output.shape dataType:plan->output.dataType];
+            if (!xd || !od) return -2;
+            MPSCommandBuffer *cmd = [MPSCommandBuffer commandBufferFromCommandQueue:gQueue];
+            if (!cmd) return -3;
+            [plan->graph encodeToCommandBuffer:cmd feeds:@{plan->input: xd}
+                targetOperations:nil resultsDictionary:@{plan->output: od} executionDescriptor:nil];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+            if (copyBack) memcpy(O, ob.contents, outBytes);
+            return 0;
+        }
+    }
+    return -9;
+}
+
+static NSString *resize2dSource;
+
+void mtl_set_resize2d_source(const char *source, size_t length) {
+    resize2dSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_resize2d_f32(const float *X, float *O, const uint32_t *rows, const uint32_t *cols,
+                     int planes, int h, int w, int oh, int ow, int mode) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        NSError *err = nil;
+        MTLCompileOptions *options = [MTLCompileOptions new];
+        if (@available(macOS 15.0, *)) {
+            options.mathMode = MTLMathModeSafe;
+        }
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:resize2dSource options:options error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"resize2d"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) NSLog(@"GoAI Metal resize2d pipeline: %@", err);
+    });
+    if (!pipe) return -6;
+    OP_BEGIN;
+    @autoreleasepool {
+        size_t inBytes = (size_t)planes * h * w * sizeof(float);
+        size_t count = (size_t)planes * oh * ow;
+        size_t outBytes = count * sizeof(float);
+        if (mode == 2) count /= 4;
+        size_t xOffset = 0, oOffset = 0;
+        id<MTLBuffer> xb = wrap_nocopy(X, inBytes, &xOffset);
+        id<MTLBuffer> ob = wrap_nocopy(O, outBytes, &oOffset);
+        bool copyBack = ob == nil;
+        if (!xb) { xOffset = 0; xb = pool_in(X, inBytes); }
+        if (!ob) { oOffset = 0; ob = pool_buf(outBytes); }
+        id<MTLBuffer> rowPlan = pool_in(rows, (size_t)(mode == 2 ? 1 : oh) * 4 * sizeof(uint32_t));
+        id<MTLBuffer> colPlan = pool_in(cols, (size_t)(mode == 2 ? 1 : ow) * 4 * sizeof(uint32_t));
+        if (!xb || !ob || !rowPlan || !colPlan) return -2;
+
+        uint32_t shape[6] = {planes, h, w, oh, ow, mode};
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!cmd) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:xb offset:xOffset atIndex:0];
+        [enc setBuffer:ob offset:oOffset atIndex:1];
+        [enc setBuffer:rowPlan offset:0 atIndex:2];
+        [enc setBuffer:colPlan offset:0 atIndex:3];
+        [enc setBytes:shape length:sizeof(shape) atIndex:4];
+        [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        if (copyBack) memcpy(O, ob.contents, outBytes);
+        return 0;
+    }
 }

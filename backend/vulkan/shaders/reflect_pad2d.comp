@@ -1,0 +1,23 @@
+#version 450
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Input { uint x[]; };
+layout(std430, binding = 1) writeonly buffer Output { uint y[]; };
+layout(push_constant) uniform Params {
+    int planes, h, w, oh, ow, top, left;
+} p;
+
+uint reflect_coordinate(int coordinate, int size) {
+    int index = abs(coordinate);
+    return uint(index < size ? index : (size - 1) - (index - (size - 1)));
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    uint planeSize = uint(p.oh * p.ow);
+    if (index >= uint(p.planes) * planeSize) return;
+    uint plane = index / planeSize;
+    uint row = reflect_coordinate(int((index / uint(p.ow)) % uint(p.oh)) - p.top, p.h);
+    uint col = reflect_coordinate(int(index % uint(p.ow)) - p.left, p.w);
+    y[index] = x[(plane * uint(p.h) + row) * uint(p.w) + col];
+}

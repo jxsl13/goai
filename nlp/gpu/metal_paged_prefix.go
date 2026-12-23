@@ -4,16 +4,37 @@ import (
 	"container/list"
 	"crypto/sha256"
 	"encoding/binary"
+	"math/bits"
+	"slices"
 )
 
 type metalKVHash [sha256.Size]byte
 
 type metalCachedPage struct {
+	kind       checkpointKind
 	key        metalKVHash
+	parent     metalKVHash // key of the page before; names no page for the first
 	page       uint32
+	branchRows uint32 // bit n records a fork after n rows of the next page
+	diskDepth  int    // one-based prefix length in pages, zero until eligible
 	idle       *list.Element
 	checkpoint *list.Element
+	owner      int // slot charged for the recurrent checkpoint
 	state      growBuffer
+}
+
+// rootFor returns the hash-chain root for KV computed under an adapter mix,
+// so blocks of different mixes never match. The empty key is the plain root.
+func (p *metalPagedKV) rootFor(lora string) metalKVHash {
+	if lora == "" {
+		return p.rootHash
+	}
+	digest := sha256.New()
+	digest.Write(p.rootHash[:])
+	digest.Write([]byte(lora))
+	var key metalKVHash
+	digest.Sum(key[:0])
+	return key
 }
 
 func metalPrefixHash(parent metalKVHash, tokens []int) metalKVHash {
@@ -22,7 +43,7 @@ func metalPrefixHash(parent metalKVHash, tokens []int) metalKVHash {
 	for i, token := range tokens {
 		binary.LittleEndian.PutUint64(input[sha256.Size+8*i:], uint64(token))
 	}
-	return sha256.Sum256(input[:])
+	return sha256.Sum256(input[:sha256.Size+8*len(tokens)])
 }
 
 // publishPrefix indexes only complete pages known to contain committed tokens.
@@ -32,8 +53,14 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 	if blocks == 0 {
 		return nil
 	}
+	persist := p.diskMinPages > 0 && blocks >= p.diskMinPages
+	if persist && seq.cachedBlocks < p.diskMinPages {
+		// A longer request can make an already indexed short prefix
+		// eligible. Revisit the chain once as it crosses the threshold.
+		seq.cachedBlocks = 0
+	}
 	if seq.cachedBlocks == 0 {
-		seq.cachedHash = p.rootHash
+		seq.cachedHash = p.rootFor(seq.loraKey())
 	}
 	for seq.cachedBlocks < blocks {
 		index := seq.cachedBlocks
@@ -41,9 +68,12 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 		key := metalPrefixHash(seq.cachedHash, tokens[first:first+metalKVPageTokens])
 		if p.byHash[key] == nil {
 			page := p.pages[seq.slot][index]
-			entry := &metalCachedPage{key: key, page: page}
+			entry := &metalCachedPage{key: key, parent: seq.cachedHash, page: page}
 			p.pageCache[page] = entry
 			p.byHash[key] = entry
+		}
+		if persist {
+			p.byHash[key].diskDepth = index + 1
 		}
 		seq.cachedHash = key
 		seq.cachedBlocks++
@@ -51,11 +81,11 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 	return p.byHash[seq.cachedHash]
 }
 
-// matchPrefix walks the hash chain without retaining pages. The caller holds
-// the decoder lock through the subsequent attach, so no page can be evicted.
-func (p *metalPagedKV) matchPrefix(tokens []int, hybrid bool) ([]uint32, *metalCachedPage) {
+// matchPrefix walks the same adapter-specific hash chain for admission
+// and attachment. The returned page list is scratch protected by the decoder lock.
+func (p *metalPagedKV) matchPrefix(tokens []int, hybrid bool, loraKey string) ([]uint32, *metalCachedPage) {
 	p.matched = p.matched[:0]
-	key := p.rootHash
+	key := p.rootFor(loraKey)
 	var best *metalCachedPage
 	var length int
 	for first := 0; first+metalKVPageTokens <= len(tokens); first += metalKVPageTokens {
@@ -72,6 +102,65 @@ func (p *metalPagedKV) matchPrefix(tokens []int, hybrid bool) ([]uint32, *metalC
 	return p.matched[:length], best
 }
 
+// A prefix digest identifies a committed token sequence without holding
+// references to its KV pages.
+type metalPrefixDigest struct {
+	length int
+	key    metalKVHash
+}
+
+// matchesParked checks the adapter-specific page chain walked by
+// matchPrefix. Parked states do not pin any of the pages they need.
+func (p *metalPagedKV) matchesParked(saved metalPrefixDigest) bool {
+	index := saved.length/metalKVPageTokens - 1
+	return index >= 0 && index < len(p.matched) && p.pageCache[p.matched[index]].key == saved.key
+}
+
+// attachPromptTail runs under the decoder lock, after matching complete
+// pages. The last token is known but must be replayed for fresh logits.
+func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []int, start int, boundary *metalCachedPage, loraKey string) {
+	tail := tokens[start:]
+	if len(tail) < 2 || len(tail) > metalKVPageTokens {
+		return
+	}
+	p := b.paged
+	var parent metalKVHash
+	if boundary == nil {
+		parent = p.rootFor(loraKey)
+	} else {
+		parent = boundary.key
+	}
+	want := metalPrefixDigest{len(tokens) - 1, metalPrefixHash(parent, tail[:len(tail)-1])}
+	if s.length == want.length {
+		s.promptTail = want
+		return
+	}
+	if len(p.free) == 0 {
+		return
+	}
+	index := start / metalKVPageTokens
+	install := func(source uint32) {
+		if b.copyTail(s.slot, index, source) {
+			s.length, s.promptTail = want.length, want
+		}
+	}
+	// Greedy prefill can commit the sampling row as well. In either
+	// case only the rows before it count toward the new sequence.
+	whole := metalPrefixDigest{len(tokens), metalPrefixHash(parent, tail)}
+	if len(tail) == metalKVPageTokens {
+		if entry := p.byHash[whole.key]; entry != nil {
+			install(entry.page)
+			return
+		}
+	}
+	for _, peer := range b.slots {
+		if peer != nil && peer.length >= peer.promptTail.length && (peer.promptTail == want || peer.promptTail == whole) {
+			install(p.pages[peer.slot][index])
+			return
+		}
+	}
+}
+
 func (b *batchedMetalDecoder) takePagedPage() uint32 {
 	p := b.paged
 	if n := len(p.free); n > 0 {
@@ -79,37 +168,150 @@ func (b *batchedMetalDecoder) takePagedPage() uint32 {
 		p.free = p.free[:n-1]
 		return id
 	}
-	entry := p.idle.Front().Value.(*metalCachedPage)
+	return b.evictIdlePage(p.idle.Front())
+}
+
+func (b *batchedMetalDecoder) evictIdlePage(e *list.Element) uint32 {
+	p := b.paged
+	entry := e.Value.(*metalCachedPage)
+	b.spillPage(entry, false)
+	b.spillCheckpoint(entry, false)
 	p.idle.Remove(entry.idle)
 	delete(p.byHash, entry.key)
 	p.pageCache[entry.page] = nil
-	b.releasePagedCheckpoint(entry)
+	b.releasePrefixState(p.takeCheckpoint(entry))
 	return entry.page
 }
 
-func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, tokens []int) {
-	entry := b.paged.publishPrefix(seq, tokens)
-	if entry == nil || entry.state.b != nil || len(tokens)%metalKVPageTokens != 0 {
+// copyBranchPage may recycle an idle page when the pool has no spare.
+// Keep the chain just walked by matchPrefix and all recurrent snapshots
+// intact. The source is either live or a cached branch with a snapshot.
+func (b *batchedMetalDecoder) copyBranchPage(src uint32) (uint32, bool) {
+	p := b.paged
+	if len(p.free) == 0 && p.idle.Len() > 0 {
+		keep := p.seenPages()
+		for _, id := range p.matched {
+			keep[id] = true
+		}
+		for e := p.idle.Front(); e != nil; e = e.Next() {
+			entry := e.Value.(*metalCachedPage)
+			if !keep[entry.page] && entry.state.b == nil {
+				p.free = append(p.free, b.evictIdlePage(e))
+				break
+			}
+		}
+	}
+	return b.copyPagedKV(src)
+}
+
+// A prompt fork can end between full pages. Keep an evictable copy of
+// the partial page so the leader and all followers can continue writing.
+func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, tokens []int, kind checkpointKind) {
+	p := b.paged
+	entry := p.publishPrefix(seq, tokens)
+	if entry == nil {
 		return
 	}
-	state := b.allocatePrefixState()
+	if rows := len(tokens) % metalKVPageTokens; rows != 0 {
+		parent := entry
+		key := metalPrefixHash(parent.key, tokens[len(tokens)-rows:])
+		entry = p.byHash[key]
+		if entry == nil {
+			if len(p.free) == 0 && p.idle.Len() > 0 {
+				// A duplicate prompt may use different physical pages.
+				p.matchPrefix(tokens, true, seq.loraKey())
+			}
+			page, ok := b.copyBranchPage(p.pages[seq.slot][len(tokens)/metalKVPageTokens])
+			if !ok {
+				return
+			}
+			entry = &metalCachedPage{key: key, parent: parent.key, page: page}
+			entry.idle = p.idle.PushBack(entry)
+			p.pageCache[page] = entry
+			p.byHash[key] = entry
+		}
+		parent.branchRows |= 1 << rows
+	}
+	if p.reuseCheckpoint(entry, kind) {
+		return
+	}
+	state := seq.promptState()
 	if state.b == nil {
 		return
 	}
 	if err := b.model.copyQwen35State(state.b, seq.slot, 0, false, false); err != nil {
-		b.checkpointBytes -= state.n * 4
-		state.release()
+		b.releasePrefixState(state)
 		return
 	}
-	entry.state = state
-	entry.checkpoint = b.paged.states.PushBack(entry)
+	p.installCheckpoint(entry, seq.slot, kind, state)
 }
 
-func (b *batchedMetalDecoder) releasePagedCheckpoint(entry *metalCachedPage) {
-	if entry.checkpoint != nil {
-		b.paged.states.Remove(entry.checkpoint)
-		entry.checkpoint = nil
-		b.checkpointBytes -= entry.state.n * 4
-		entry.state.release()
+// publishReplay transfers a completed scan snapshot to its cache owner.
+// The final sampling row follows this prefix and stays private to the slot.
+func (b *batchedMetalDecoder) publishReplay(seq *metalBatchSequence, prefix []int, state growBuffer) {
+	p := b.paged
+	entry := p.publishPrefix(seq, prefix)
+	if len(prefix)%metalKVPageTokens != 0 {
+		slot := &b.prefixes[seq.slot]
+		slot.prompt, slot.state = slices.Clone(prefix), state
+		return
 	}
+	if entry == nil || p.reuseCheckpoint(entry, promptCheckpoint) {
+		b.releasePrefixState(state)
+		return
+	}
+	p.installCheckpoint(entry, seq.slot, promptCheckpoint, state)
+}
+
+func (p *metalPagedKV) reuseCheckpoint(entry *metalCachedPage, kind checkpointKind) bool {
+	if entry.state.b == nil {
+		return false
+	}
+	entry.kind = max(entry.kind, kind)
+	p.states.MoveToBack(entry.checkpoint)
+	return true
+}
+
+func (p *metalPagedKV) installCheckpoint(entry *metalCachedPage, owner int, kind checkpointKind, state growBuffer) {
+	entry.kind = kind
+	entry.owner = owner
+	entry.state = state
+	entry.checkpoint = p.states.PushBack(entry)
+}
+
+func (p *metalPagedKV) takeCheckpoint(entry *metalCachedPage) growBuffer {
+	if entry.checkpoint == nil {
+		return growBuffer{}
+	}
+	p.states.Remove(entry.checkpoint)
+	entry.checkpoint = nil
+	state := entry.state
+	entry.state = growBuffer{}
+	return state
+}
+
+// matchBranch checks the complete pages visited by matchPrefix, longest
+// first. Branch lengths are hints. Their pages and recurrent states can
+// be evicted independently of the parent.
+func (p *metalPagedKV) matchBranch(tokens []int, best int) (int, *metalCachedPage) {
+	for i := len(p.matched); i > 0 && (i+1)*metalKVPageTokens > best; i-- {
+		parent := p.pageCache[p.matched[i-1]]
+		start := i * metalKVPageTokens
+		for mask := parent.branchRows; mask != 0; {
+			rows := bits.Len32(mask) - 1
+			mask &^= 1 << rows
+			end := start + rows
+			if end <= best {
+				return 0, nil
+			}
+			if end > len(tokens) {
+				continue
+			}
+			entry := p.byHash[metalPrefixHash(parent.key, tokens[start:end])]
+			if entry != nil && entry.state.b != nil {
+				return end, entry
+			}
+		}
+	}
+	return 0, nil
 }

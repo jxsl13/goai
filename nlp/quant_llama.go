@@ -2,7 +2,6 @@ package nlp
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
@@ -25,7 +24,8 @@ type QuantLlama struct {
 	Norm   *nn.RMSNorm     // final pre-logits RMSNorm (f32 gain)
 	Out    *nn.QuantLinear // quantized output projection (In=dim, Out=vocab)
 
-	mappedEmbed *gguf.QuantTensor
+	RMSNormGroups int // one or zero uses full-width RMSNorm
+	mappedEmbed   *gguf.QuantTensor
 }
 
 // MappedEmbedding returns the compact token embedding, when present.
@@ -137,6 +137,12 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 	if err != nil {
 		return nil, err
 	}
+	return m.hiddenFromEmbeddings(ctx, x, captureKV)
+}
+
+func (m *QuantLlama) hiddenFromEmbeddings(ctx *backend.Context, x *tensor.Tensor, captureKV func(int, *tensor.Tensor, *tensor.Tensor)) (*tensor.Tensor, error) {
+	cfg, seq := m.Config, x.Shape()[0]
+	var err error
 	// Granite scalars (no-ops for Llama/Qwen/Phi/Gemma where they are 0/1, so this
 	// path stays byte-identical for every non-Granite quantized model): the
 	// inputs_embeds multiplier, the attention_multiplier replacing 1/√headDim, the
@@ -148,13 +154,10 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 	reuseBuffers := canReuseQuantBuffers(ctx)
 	normScratch := newQuantNormScratch(x, reuseBuffers)
 	kv := cfg.kvHeads()
-	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true}
-	if cfg.AttentionMult != 0 {
-		attn.Scale = cfg.AttentionMult * math.Sqrt(float64(cfg.Dim/cfg.Heads))
-	}
+	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true, Scale: cfg.attnScale()}
 	valueOnly := seq == 1 && captureKV == nil && canUseStatelessBF16Value(ctx, cfg, kv)
 	for layer, b := range m.Blocks {
-		xb, err := quantRMSNorm(ctx, b.AttnNorm, x, normScratch)
+		xb, err := m.normalize(ctx, b.AttnNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +201,7 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 		if x, err = addQuantResidual(ctx, x, o, reuseBuffers); err != nil {
 			return nil, err
 		}
-		xf, err := quantRMSNorm(ctx, b.FFNNorm, x, normScratch)
+		xf, err := m.normalize(ctx, b.FFNNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -278,7 +281,7 @@ func addQuantResidual(ctx *backend.Context, residual, update *tensor.Tensor, reu
 }
 
 func (m *QuantLlama) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
-	x, err := m.Norm.Forward(ctx, x)
+	x, err := m.normalize(ctx, m.Norm, x, nil)
 	if err != nil {
 		return nil, err
 	}

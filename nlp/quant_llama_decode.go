@@ -2,7 +2,6 @@ package nlp
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/generation"
@@ -192,12 +191,9 @@ func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tens
 		logitsWork = nn.NewStrictBatchProjectionWorkspace()
 		attentionWork, feedForwardWork = logitsWork, logitsWork
 	}
-	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}
-	if cfg.AttentionMult != 0 {
-		attn.Scale = cfg.AttentionMult * math.Sqrt(float64(cfg.Dim/cfg.Heads))
-	}
+	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false, Scale: cfg.attnScale()}
 	for l, b := range m.Blocks {
-		xb, err := quantRMSNorm(ctx, b.AttnNorm, x, normScratch)
+		xb, err := m.normalize(ctx, b.AttnNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -234,7 +230,7 @@ func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tens
 		if x, err = addQuantResidual(ctx, x, o, reuseBuffers); err != nil {
 			return nil, err
 		}
-		xf, err := quantRMSNorm(ctx, b.FFNNorm, x, normScratch)
+		xf, err := m.normalize(ctx, b.FFNNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -249,7 +245,7 @@ func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tens
 			return nil, err
 		}
 	}
-	if x, err = quantRMSNorm(ctx, m.Norm, x, normScratch); err != nil {
+	if x, err = m.normalize(ctx, m.Norm, x, normScratch); err != nil {
 		return nil, err
 	}
 	logits, err := logitsWork.Project(ctx, m.Out, x)
@@ -262,21 +258,32 @@ func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tens
 // prefillLastLogits projects only the last hidden row in one causal pass.
 // A non-nil cache retains the prompt's keys and values for subsequent steps.
 func (m *QuantLlama) prefillLastLogits(ctx *backend.Context, cache *LlamaCache, tokens []int, maxNew int) (*tensor.Tensor, error) {
+	if len(tokens) == 0 || len(tokens) > m.Config.Ctx {
+		return nil, fmt.Errorf("nlp: prompt length %d outside (0,%d]", len(tokens), m.Config.Ctx)
+	}
+	x, err := m.embedPrompt(ctx, tokens)
+	if err != nil {
+		return nil, err
+	}
+	return m.prefillEmbeddings(ctx, cache, x, maxNew)
+}
+
+func (m *QuantLlama) prefillEmbeddings(ctx *backend.Context, cache *LlamaCache, x *tensor.Tensor, maxNew int) (*tensor.Tensor, error) {
+	rows := x.Shape()[0]
 	var captureKV func(int, *tensor.Tensor, *tensor.Tensor)
 	if cache != nil {
 		// The last sampled token needs no DecodeStep, so only its predecessors
 		// can append rows. Bound the initial allocation by that count.
-		rows := len(tokens)
 		capacity := rows + min(maxNew-1, m.Config.Ctx-rows-1)
 		captureKV = func(layer int, k, v *tensor.Tensor) {
 			cache.K[layer], cache.V[layer] = cache.bufs.appendKVWithCapacity(cache.K, cache.V, layer, k, v, capacity)
 		}
 	}
-	hidden, err := m.forwardHidden(ctx, tokens, captureKV)
+	hidden, err := m.hiddenFromEmbeddings(ctx, x, captureKV)
 	if err != nil {
 		return nil, err
 	}
-	last, err := hidden.Slice(0, len(tokens)-1, len(tokens))
+	last, err := hidden.Slice(0, rows-1, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -293,10 +300,39 @@ func (m *QuantLlama) prefillLastLogits(ctx *backend.Context, cache *LlamaCache, 
 // On supported CPUs, long prompts with plain greedy sampling can verify
 // repeated continuations with a native batch of quantized projections.
 func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	gc := generation.Resolve(opts)
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
+	return m.generate(prompt, 0, nil, maxNew, s, opts)
+}
+
+// GenerateWithEmbeddings inserts causal float32 embedding rows between
+// prefix and suffix. It returns only the generated IDs. The sampler sees
+// text tokens in its history and the projected rows consume context.
+func (m *QuantLlama) GenerateWithEmbeddings(prefix, suffix []int, embeddings *tensor.Tensor, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
+	if embeddings == nil || embeddings.Ndim() != 2 || embeddings.Dtype() != tensor.F32 || embeddings.Shape()[1] != m.Config.Dim || embeddings.Shape()[0] < 1 {
+		return nil, fmt.Errorf("nlp: expected projected float32 rows of width %d", m.Config.Dim)
+	}
+	left := m.Config.Ctx - embeddings.Shape()[0]
+	if len(prefix) > left || len(suffix) > left-len(prefix) {
+		return nil, fmt.Errorf("nlp: projected prompt exceeds context")
+	}
+	if maxNew <= 0 || len(prefix)+len(suffix) == left {
+		return nil, nil
+	}
+	prompt := append(append(make([]int, 0, len(prefix)+len(suffix)), prefix...), suffix...)
+	if s == nil {
+		s = Greedy()
+	}
+	out, err := m.generate(prompt, len(prefix), embeddings, maxNew, s, opts)
+	if err != nil {
+		return nil, err
+	}
+	return out[len(prompt):], nil
+}
+
+func (m *QuantLlama) generate(prompt []int, at int, embeddings *tensor.Tensor, maxNew int, s TokenSampler, opts []GenerateOption) ([]int, error) {
+	gc := generation.Resolve(opts)
 	var ctx *backend.Context
 	if gc.Backend != nil {
 		ctx = backend.NewContext().WithBackend(gc.Backend)
@@ -304,6 +340,9 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 		ctx = m.newDecodeContext()
 	}
 	pos := len(prompt)
+	if embeddings != nil {
+		pos += embeddings.Shape()[0]
+	}
 	var cache *LlamaCache
 	var kernels []quantDecodeAttention
 	if pos == 1 || maxNew > 1 && pos+1 < m.Config.Ctx {
@@ -319,7 +358,24 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	if maxNew > 1 && canReuseQuantBuffers(ctx) {
 		logitsWork = new(nn.QuantProjectionWorkspace)
 	}
-	if pos == 1 {
+	if embeddings != nil {
+		width := m.Config.Dim
+		x := tensor.New(tensor.F32, tensor.Shape{pos, width})
+		data := x.Storage().F32()
+		if len(prompt) > 0 {
+			text, e := m.embedPrompt(ctx, prompt)
+			if e != nil {
+				return nil, e
+			}
+			text = text.Contiguous()
+			words := text.Storage().F32()[text.Offset():][:len(prompt)*width]
+			copy(data, words[:at*width])
+			copy(data[(at+embeddings.Shape()[0])*width:], words[at*width:])
+		}
+		rows := embeddings.Contiguous()
+		copy(data[at*width:], rows.Storage().F32()[rows.Offset():][:rows.Shape()[0]*width])
+		logits, err = m.prefillEmbeddings(ctx, cache, x, maxNew)
+	} else if pos == 1 {
 		logits, err = m.decodeStep(ctx, cache, prompt[0], 0, kernels, logitsWork)
 	} else {
 		logits, err = m.prefillLastLogits(ctx, cache, prompt, maxNew)
@@ -327,7 +383,7 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	if err != nil {
 		return nil, err
 	}
-	lookup := maxNew > quantDraftSize+1 && m.supportsQuantPromptLookup(ctx, s)
+	lookup := embeddings == nil && !gc.DisableSpeculation && maxNew > quantDraftSize+1 && m.supportsQuantPromptLookup(ctx, s)
 	shortPrompt := len(prompt) < shortQuantLookupPrompt
 	retryAt := 0
 	for generated := 0; generated < maxNew; generated++ {

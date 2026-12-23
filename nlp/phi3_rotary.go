@@ -24,7 +24,12 @@ type llamaRotary struct {
 
 // RoPE returns the query or key rotary parameters at the given token offset.
 func (c LlamaConfig) RoPE(heads, pos int) backend.RoPEAttrs {
-	a := backend.RoPEAttrs{Base: c.RopeBase, Heads: heads, PosOffset: pos}
+	a := backend.RoPEAttrs{Base: c.RopeBase, PosScale: c.RopeScale, Heads: heads, PosOffset: pos}
+	if y := c.YaRN; y != nil {
+		a.PosScale = 0
+		a.YaRNScale, a.YaRNOrigCtx = y.Factor, float64(y.OrigCtx)
+		a.YaRNBetaFast, a.YaRNBetaSlow = y.BetaFast, y.BetaSlow
+	}
 	if r := c.rotary; r != nil {
 		a.Profile = &r.Short
 		if r.OriginalContext > 0 && c.Ctx > r.OriginalContext {
@@ -85,6 +90,16 @@ func phi3Rotary(meta map[string]any, headDim int, load func(string) (*tensor.Ten
 	}
 	if channels == headDim && gain == 1 && len(r.Short.Factors)+len(r.Long.Factors) == 0 {
 		return nil, nil
+	}
+	// The profiled rotation has no linear position scaling on every backend,
+	// so a file asking for both is refused rather than half-applied.
+	if scale, err := ggufLinearRopeScale("phi3", meta); err != nil {
+		return nil, err
+	} else if scale != 0 {
+		return nil, fmt.Errorf("nlp: Phi-3 GGUF rotary profile with linear scaling factor %g is not supported", scale)
+	}
+	if kind, _ := meta["phi3.rope.scaling.type"].(string); kind == "yarn" {
+		return nil, fmt.Errorf("nlp: Phi-3 GGUF rotary profile with YaRN scaling is not supported")
 	}
 	return r, nil
 }

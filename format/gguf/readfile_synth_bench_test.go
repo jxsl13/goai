@@ -203,16 +203,16 @@ func BenchmarkOpenRawModelPath(b *testing.B) {
 		b.Fatal(err)
 	}
 	type arm struct {
-		name      string
-		allowMmap bool
+		name string
+		mode LoadMode
 	}
-	arms := []arm{{"buffered", false}, {"mmap", true}}
+	arms := []arm{{"buffered", LoadBuffered}, {"mmap", LoadAuto}}
 	if os.Getenv("GOAI_GGUF_MMAP_CANDIDATE_FIRST") == "1" {
 		arms[0], arms[1] = arms[1], arms[0]
 	}
 	for _, a := range arms {
 		b.Run(a.name, func(b *testing.B) {
-			warm, err := openRawFile(path, a.allowMmap)
+			warm, err := openRawFile(path, a.mode)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -226,7 +226,7 @@ func BenchmarkOpenRawModelPath(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				raw, err := openRawFile(path, a.allowMmap)
+				raw, err := openRawFile(path, a.mode)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -248,7 +248,7 @@ func BenchmarkOpenRawModelCopy(b *testing.B) {
 	if path == "" {
 		b.Skip("set TINYLLAMA_GGUF to a production GGUF model")
 	}
-	seed, err := openRawFile(path, true)
+	seed, err := openRawFile(path, LoadAuto)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -264,10 +264,10 @@ func BenchmarkOpenRawModelCopy(b *testing.B) {
 	}
 
 	type arm struct {
-		name      string
-		allowMmap bool
+		name string
+		mode LoadMode
 	}
-	arms := []arm{{"buffered", false}, {"mmap", true}}
+	arms := []arm{{"buffered", LoadBuffered}, {"mmap", LoadAuto}}
 	if os.Getenv("GOAI_GGUF_MMAP_CANDIDATE_FIRST") == "1" {
 		arms[0], arms[1] = arms[1], arms[0]
 	}
@@ -284,7 +284,7 @@ func BenchmarkOpenRawModelCopy(b *testing.B) {
 				}
 				openRawCopySink ^= dst[off-1]
 			}
-			warm, err := openRawFile(path, a.allowMmap)
+			warm, err := openRawFile(path, a.mode)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -299,7 +299,7 @@ func BenchmarkOpenRawModelCopy(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				raw, err := openRawFile(path, a.allowMmap)
+				raw, err := openRawFile(path, a.mode)
 				if err != nil {
 					b.Fatal(err)
 				}

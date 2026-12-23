@@ -72,8 +72,8 @@ func TestMappedTensorPagesPartialFileAndBuffered(t *testing.T) {
 	if err := WriteFile(path, &File{Tensors: map[string]*tensor.Tensor{"x": tensor.New(tensor.F32, tensor.Shape{1})}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, mapFile := range []bool{false, true} {
-		h, err := openRawFile(path, mapFile)
+	for _, mode := range []LoadMode{LoadBuffered, LoadAuto} {
+		h, err := openRawFile(path, mode)
 		if err != nil {
 			t.Fatal(err)
 		}

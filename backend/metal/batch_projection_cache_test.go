@@ -19,8 +19,32 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
 		t.Skip("requires Apple M2")
 	}
-	const rows, k, n = 64, 256, 512
-	const expandedBytes = n * k * 2
+	testMappedBatchProjectionCache(t, 64, 512, "qmatmul.wide.expand")
+}
+
+func TestMappedBatchProjectionCacheTail(t *testing.T) {
+	requireMetalProfile(t)
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires Apple M2 Pro")
+	}
+	for _, rows := range []int{257, 288, 319, 420, 511} {
+		t.Run(fmt.Sprint(rows), func(t *testing.T) {
+			testMappedBatchProjectionCache(t, rows, 512, "qmatmul.wide.expand")
+		})
+	}
+}
+
+func TestMappedBatchProjectionCacheFallback(t *testing.T) {
+	requireMetalProfile(t)
+	// A width not divisible by eight forces the transposed expansion,
+	// including on devices that support mixed-type matrix products.
+	testMappedBatchProjectionCache(t, 256, 516, "dequant.")
+}
+
+func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string) {
+	t.Helper()
+	const k = 256
+	expandedBytes := n * k * 2
 	for _, qt := range []gguf.QuantType{gguf.Q4_K, gguf.Q6_K} {
 		t.Run(fmt.Sprint(qt), func(t *testing.T) {
 			metal.DisableWeightCacheForTest(t)
@@ -48,7 +72,11 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 				t.Fatal(err)
 			}
 			x := profileBuffer(t, input.Storage().F32())
-			got := make([]float32, rows*n)
+			const guard = -1234567
+			got := make([]float32, (rows+1)*n)
+			for i := range got {
+				got[i] = guard
+			}
 			out := profileBuffer(t, got)
 
 			for run := range 2 {
@@ -58,18 +86,24 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer r.Free()
-				r.(interface{ EnableBatchWeightCache() }).EnableBatchWeightCache()
+				r.(interface{ SetBatchWeightCache(bool) }).SetBatchWeightCache(true)
 				if err := r.QMatMulResident(x, w, out, rows); err != nil {
 					t.Fatal(err)
 				}
 				if err := r.Finish(); err != nil {
 					t.Fatal(err)
 				}
-				var fills int
+				var fills, tails int
 				for _, e := range trace.Events {
-					if e.Label == "qmatmul.wide.expand" {
+					if strings.HasPrefix(e.Label, "qmatmul.short.q") {
+						tails++
+					}
+					if strings.HasPrefix(e.Label, expansion) {
 						fills++
 					}
+				}
+				if rows%64 != 0 && tails != 1 {
+					t.Fatalf("run %d: tail dispatches=%d, want 1", run, tails)
 				}
 				if fills != 1-run || trace.OmittedMPS != 1 {
 					t.Fatalf("run %d: expansion dispatches=%d, GEMMs=%d", run, fills, trace.OmittedMPS)
@@ -77,18 +111,29 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 				if err := out.DownloadF32(got); err != nil {
 					t.Fatal(err)
 				}
-				var error2, energy2 float64
-				for i, ref := range want.Storage().F32() {
-					delta := float64(got[i] - ref)
-					error2 += delta * delta
-					energy2 += float64(ref) * float64(ref)
+				for _, x := range got[rows*n:] {
+					if x != guard {
+						t.Fatal("projection overwrote the output guard")
+					}
 				}
-				if nrmse := math.Sqrt(error2 / energy2); !(nrmse <= 0.001) {
-					t.Fatalf("run %d: CPU projection NRMSE %.6g", run, nrmse)
+				// Check the final partial tile independently so a single
+				// incorrect row cannot hide behind hundreds of correct ones.
+				wantData := want.Storage().F32()
+				for start := 0; start < rows; start += 64 {
+					var error2, energy2 float64
+					end := min(rows, start+64)
+					for i, ref := range wantData[start*n : end*n] {
+						delta := float64(got[start*n+i] - ref)
+						error2 += delta * delta
+						energy2 += float64(ref) * float64(ref)
+					}
+					if nrmse := math.Sqrt(error2 / energy2); !(nrmse <= 0.001) {
+						t.Fatalf("run %d rows [%d,%d): CPU projection NRMSE %.6g", run, start, end, nrmse)
+					}
 				}
 			}
 			hits, misses, bytes := metal.WeightCacheStats()
-			if hits != 1 || misses != 1 || bytes != expandedBytes {
+			if hits != 1 || misses != 1 || bytes != float64(expandedBytes) {
 				t.Fatalf("cache hits=%d misses=%d bytes=%.0f", hits, misses, bytes)
 			}
 			if err := w.Close(); err != nil {
@@ -99,4 +144,89 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMappedBF16BatchProjectionCache(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	metal.DisableWeightCacheForTest(t)
+	const rows, width = 129, 512
+	const expandedBytes = width * width * 4
+	values := tensor.New(tensor.F32, tensor.Shape{width, width})
+	for i := range width {
+		values.Storage().F32()[i*width+i] = 0x1p22
+	}
+	raw, err := gguf.Quantize(values, gguf.BF16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "output.weight"
+	model := mappedProjectionFixture(t, name, raw, gguf.BF16, width, width)
+	t.Cleanup(func() { _ = model.Close() })
+	dev := metal.Backend{}
+	w, err := dev.MapDecodeWeight(model, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	input := make([]float32, rows*width)
+	for i := range input {
+		input[i] = float32(i%17) * 0x1p-22
+	}
+	x := profileBuffer(t, input)
+	got := make([]float32, len(input))
+	out := profileBuffer(t, got)
+
+	run := func(complete, enabled bool) {
+		t.Helper()
+		r, err := dev.NewDecodeRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Free()
+		r.(interface{ SetBatchWeightCache(bool) }).SetBatchWeightCache(enabled)
+		if err := r.QMatMulResident(x, w, out, rows); err != nil {
+			t.Fatal(err)
+		}
+		if !complete {
+			return
+		}
+		if err := r.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range got {
+			if want := float32(i % 17); v != want {
+				t.Fatalf("output %d = %g, want %g", i, v, want)
+			}
+		}
+	}
+	checkCache := func(wantHits, wantMisses int, wantBytes float64) {
+		t.Helper()
+		hits, misses, bytes := metal.WeightCacheStats()
+		if hits != wantHits || misses != wantMisses || bytes != wantBytes {
+			t.Fatalf("cache hits=%d misses=%d bytes=%.0f, want %d/%d/%.0f", hits, misses, bytes, wantHits, wantMisses, wantBytes)
+		}
+	}
+
+	metal.SetWeightCacheGB(float64(expandedBytes/2) / 1e9)
+	run(true, true)
+	checkCache(0, 0, 0)
+
+	metal.SetWeightCacheGB(float64(expandedBytes+4096) / 1e9)
+	run(false, true) // Discard the first recording before it can populate the cache.
+	checkCache(0, 1, expandedBytes)
+	run(true, true)
+	checkCache(0, 2, expandedBytes)
+	run(true, true)
+	checkCache(1, 2, expandedBytes)
+	run(true, false)
+	checkCache(1, 2, expandedBytes)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkCache(1, 2, 0)
 }

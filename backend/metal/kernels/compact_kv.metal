@@ -41,11 +41,20 @@ constant bool byteCache [[function_constant(1)]];
 struct KVAttention {
     uint queries, keys, heads, kvHeads, chunks, values, causal;
     float scale;
+    uint window;
 };
 
 inline uint compact_key_limit(constant KVAttention &p, uint row) {
     uint remaining = p.queries - 1 - row;
     return p.causal ? p.keys - min(p.keys, remaining) : p.keys;
+}
+
+// A sliding window trails the row's own position, also when the row attends
+// to the keys after it (non-causal): it starts window keys before the key
+// the row would end at causally.
+inline uint compact_window_start(constant KVAttention &p, uint row, uint span) {
+    uint own = p.keys - min(p.keys, p.queries - 1 - row);
+    return own - min(own, span);
 }
 
 template<ushort Dim>
@@ -60,10 +69,11 @@ inline float4 q8_values(uint packed) {
 
 template<ushort Dim, ushort HeadStride, bool Split = false>
 inline void merge_compact_attention(device float *out, constant KVAttention &p,
-    threadgroup PartialAttention<Dim> *partial, uint qRow, ushort lane) {
+    threadgroup PartialAttention<Dim> *partial, uint qRow, ushort lane, float sink = -INFINITY) {
     constexpr ushort columns = (Dim + 63) / 64;
-    float m = -INFINITY;
-    float mass = 0.0f;
+    // The learned sink is one extra softmax score with a zero value row.
+    float m = sink;
+    float mass = sink == -INFINITY ? 0.0f : 1.0f;
     float2 sumsOut[columns] = {};
     for (uint c = 0; c < p.chunks; c++) {
         float a = 0.0f, b = 0.0f;
@@ -128,14 +138,20 @@ inline void publish_compact_partial(threadgroup PartialAttention<Dim> &partial,
     }
 }
 
-// A physical page ID contains a slab number and a page within that slab.
+// A physical page address stores the slab in the high 16 bits and its local page in the low 16.
 struct KVSlab {
     device half *keys;
     device half *values;
 };
 
 inline uint slab_token(uint page, uint position) {
-    return ((page & 63) << 5) | (position & 31);
+    return ((page & 0xFFFFu) << 5) | (position & 31);
+}
+
+// A Q8 page holds 32 token rows of signed bytes, then one binary16 scale
+// for each group of 32 bytes: 34 bytes per channel instead of 64.
+inline uint q8_page_base(uint page, uint width) {
+    return (page & 0xFFFFu) * 34 * width;
 }
 
 // Four, eight or sixteen adjacent lanes consume one K/V vector. Each
@@ -145,7 +161,8 @@ inline void compact_attention(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup PartialAttention<Dim> *partial, uint head, uint qOffset, uint oOffset,
     uint firstKey, uint keysForChunks, uint keyLimit, ushort lane, ushort chunk,
-    device const KVSlab *slabs = nullptr, device const uint *table = nullptr) {
+    device const KVSlab *slabs = nullptr, device const uint *table = nullptr,
+    float sink = -INFINITY) {
     constexpr ushort lanesPerKey = Dim == 64 ? 4 : (Dim <= 128 ? 8 : 16);
     uint kvHead = head / (p.heads / p.kvHeads);
     uint per = (keysForChunks + p.chunks - 1) / p.chunks;
@@ -168,26 +185,39 @@ inline void compact_attention(device const float *q, device const uchar *k,
     float4 sums[4] = {};
     for (uint key = start + lane / lanesPerKey; key < end; key += 32 / lanesPerKey) {
         uint at = (key * p.kvHeads + kvHead) * Dim + feature;
+        uint scaleAt = at / 32;
         device const uchar *keySlab = k;
         device const uchar *valueSlab = v;
+        device const half *keyScales = ks;
+        device const half *valueScales = vs;
         if (Paged) {
             uint page = table[key >> 5];
-            const device KVSlab &slab = slabs[page >> 6];
+            const device KVSlab &slab = slabs[page >> 16];
             keySlab = (device const uchar *)slab.keys;
             valueSlab = (device const uchar *)slab.values;
-            at = (slab_token(page, key) * p.kvHeads + kvHead) * Dim + feature;
+            if (byteCache) {
+                uint width = p.kvHeads * Dim;
+                uint base = q8_page_base(page, width);
+                uint inPage = (key & 31) * width + kvHead * Dim + feature;
+                at = base + inPage;
+                scaleAt = inPage / 32;
+                keyScales = (device const half *)(keySlab + base + 32 * width);
+                valueScales = (device const half *)(valueSlab + base + 32 * width);
+            } else {
+                at = (slab_token(page, key) * p.kvHeads + kvHead) * Dim + feature;
+            }
         }
         float score = 0.0f;
         uint4 vw = {};
         float valueScale = 1.0f;
         if (feature < Dim) {
             if (byteCache) {
-                uint4 kw = *(device const uint4 *)(k + at);
-                vw = *(device const uint4 *)(v + at);
+                uint4 kw = *(device const uint4 *)(keySlab + at);
+                vw = *(device const uint4 *)(valueSlab + at);
                 score = dot(query[0], q8_values(kw.x)) + dot(query[1], q8_values(kw.y)) +
                         dot(query[2], q8_values(kw.z)) + dot(query[3], q8_values(kw.w));
-                score *= float(ks[at / 32]);
-                valueScale = float(vs[at / 32]);
+                score *= float(keyScales[scaleAt]);
+                valueScale = float(valueScales[scaleAt]);
             } else {
                 device const half4 *keys = (device const half4 *)((device const half *)keySlab + at);
                 score = dot(query[0], float4(keys[0])) + dot(query[1], float4(keys[1])) +
@@ -222,20 +252,20 @@ inline void compact_attention(device const float *q, device const uchar *k,
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (chunk != 0) return;
 
-    merge_compact_attention<Dim, 1, Split>(out,p,partial,oOffset,lane);
+    merge_compact_attention<Dim, 1, Split>(out,p,partial,oOffset,lane,sink);
 }
 
 template<bool Paged = false>
 inline void compact_attention_row(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup float *scratch, uint head, uint qOffset, uint oOffset,
-    uint keysForChunks, uint keyLimit, ushort lane, ushort chunk,
-    device const KVSlab *slabs = nullptr, device const uint *table = nullptr) {
+    uint firstKey, uint keysForChunks, uint keyLimit, ushort lane, ushort chunk,
+    device const KVSlab *slabs = nullptr, device const uint *table = nullptr, float sink = -INFINITY) {
     switch (cacheHead) {
-        case 64: compact_attention<64, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
-        case 96: compact_attention<96, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
-        case 128: compact_attention<128, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
-        case 256: compact_attention<256, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
+        case 64: compact_attention<64, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
+        case 96: compact_attention<96, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
+        case 128: compact_attention<128, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
+        case 256: compact_attention<256, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
     }
 }
 
@@ -249,7 +279,25 @@ kernel void mha_compact_kv(device const float *q [[buffer(0)]],
                            ushort lane [[thread_index_in_simdgroup]],
                            ushort chunk [[simdgroup_index_in_threadgroup]]) {
     uint offset = (group.y * p.heads + group.x) * cacheHead;
-    compact_attention_row(q,k,v,out,p,scratch,group.x,offset,offset,p.keys,compact_key_limit(p,group.y),lane,chunk);
+    uint end = compact_key_limit(p, group.y);
+    uint span = p.window == 0 ? p.keys : p.window;
+    uint start = compact_window_start(p, group.y, span);
+    // Non-causal rows also cover the keys past their own position.
+    uint covered = span + end - (p.keys - min(p.keys, p.queries - 1 - group.y));
+    compact_attention_row(q, k, v, out, p, scratch, group.x, offset, offset, start, covered, end, lane, chunk);
+}
+
+kernel void mha_compact_kv_sinks(device const float *q [[buffer(0)]],
+    device const uchar *k [[buffer(1)]], device const uchar *v [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    device const float *sinks [[buffer(5)]], constant uint &window [[buffer(6)]],
+    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    uint limit = compact_key_limit(p, group.y);
+    uint visible = window == 0 ? limit : min(window, limit);
+    uint offset = (group.y*p.heads + group.x)*cacheHead;
+    compact_attention_row(q,k,v,out,p,scratch,group.x,offset,offset,limit-visible,visible,limit,lane,chunk,
+                          nullptr,nullptr,sinks[group.x]);
 }
 
 // Decode one query with multiple threadgroups per head. The last two
@@ -294,27 +342,31 @@ kernel void mha_q8_decode_merge256(device const float2 *partials [[buffer(0)]],
 kernel void mha_compact_half_batch(device const float *q [[buffer(0)]],
     device const half *k [[buffer(1)]], device const half *v [[buffer(2)]],
     device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
-    constant uint2 *sequences [[buffer(5)]], constant uint &qStride [[buffer(6)]],
-    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
-    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
-    uint2 state = sequences[group.y];
-    uint qOffset = group.y*qStride + group.x*cacheHead;
-    uint oOffset = (group.y*p.heads + group.x)*cacheHead;
-    compact_attention_row(q,(device const uchar *)(k + state.x),(device const uchar *)(v + state.x),
-        out,p,scratch,group.x,qOffset,oOffset,state.y+1,state.y+1,lane,chunk);
-}
-
-kernel void mha_paged_half_batch(device const float *q [[buffer(0)]],
-    device const KVSlab *slabs [[buffer(1)]], device const uint *tables [[buffer(2)]],
-    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
-    constant uint2 *sequences [[buffer(5)]], constant uint2 &strides [[buffer(6)]],
+    constant uint2 *sequences [[buffer(5)]], constant uint4 &strides [[buffer(6)]],
     threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
     ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
     uint2 state = sequences[group.y];
     uint qOffset = group.y*strides.x + group.x*cacheHead;
     uint oOffset = (group.y*p.heads + group.x)*cacheHead;
+    uint end = state.y + 1;
+    uint start = strides.z == 0 ? 0 : end - min(end, strides.z);
+    compact_attention_row(q,(device const uchar *)(k + state.x),(device const uchar *)(v + state.x),
+        out,p,scratch,group.x,qOffset,oOffset,start,end-start,end,lane,chunk);
+}
+
+kernel void mha_paged_half_batch(device const float *q [[buffer(0)]],
+    device const KVSlab *slabs [[buffer(1)]], device const uint *tables [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    constant uint2 *sequences [[buffer(5)]], constant uint4 &strides [[buffer(6)]],
+    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    uint2 state = sequences[group.y];
+    uint qOffset = group.y*strides.x + group.x*cacheHead;
+    uint oOffset = (group.y*p.heads + group.x)*cacheHead;
+    uint end = state.y + 1;
+    uint start = strides.z == 0 ? 0 : end - min(end, strides.z);
     compact_attention_row<true>(q,nullptr,nullptr,out,p,scratch,group.x,qOffset,oOffset,
-        state.y+1,state.y+1,lane,chunk,slabs,tables + state.x*strides.y);
+        start,end-start,end,lane,chunk,slabs,tables + state.x*strides.y);
 }
 
 struct BatchedKVAppend {
@@ -349,7 +401,7 @@ inline void append_half_batch(device float *q, device const float *k,
         uint dest = state.x + state.y*p.kvHeads*p.dim + col;
         if (Paged) {
             uint page = tables[state.x*tableStride + (state.y >> 5)];
-            const device KVSlab &slab = slabs[page >> 6];
+            const device KVSlab &slab = slabs[page >> 16];
             keys = slab.keys;
             values = slab.values;
             dest = slab_token(page, state.y)*p.kvHeads*p.dim + col;
@@ -378,6 +430,61 @@ kernel void rope_append_paged_half_batch(device float *q [[buffer(0)]],
     constant uint2 *sequences [[buffer(7)]], constant uint &tableStride [[buffer(8)]],
     uint2 gid [[thread_position_in_grid]]) {
     append_half_batch<true>(q,k,v,inv,nullptr,nullptr,p,sequences,gid,slabs,tables,tableStride);
+}
+
+// One SIMD group quantizes 32 adjacent K and V channels of one row into
+// its paged Q8 block. Leading groups rotate query pairs in place.
+kernel void rope_append_paged_q8_batch(device float *q [[buffer(0)]],
+    device const float *k [[buffer(1)]], device const float *v [[buffer(2)]],
+    device const float *inv [[buffer(3)]], device const KVSlab *slabs [[buffer(4)]],
+    device const uint *tables [[buffer(5)]], constant BatchedKVAppend &p [[buffer(6)]],
+    constant uint2 *sequences [[buffer(7)]], constant uint &tableStride [[buffer(8)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    uint halfDim = p.dim/2, qPairs = p.qHeads*halfDim, qGroups = (qPairs + 31)/32;
+    uint row = group.y, rotaryHalf = p.rotaryDim/2;
+    uint2 state = sequences[row];
+    if (group.x < qGroups) {
+        uint pair = group.x*32 + lane, feature = pair%halfDim;
+        if (pair >= qPairs || feature >= rotaryHalf) return;
+        float angle = (float(state.y)/p.positionDiv)*inv[feature];
+        float cosine = cos(angle)*p.gain, sine = sin(angle)*p.gain;
+        uint real = p.interleaved ? 2*feature : feature;
+        uint imag = p.interleaved ? 1 : rotaryHalf;
+        uint at = row*p.qStride + (pair/halfDim)*p.dim + real;
+        float a = q[at], b = q[at+imag];
+        q[at] = fma(-b,sine,a*cosine);
+        q[at+imag] = fma(a,sine,b*cosine);
+        return;
+    }
+    uint col = (group.x - qGroups)*32 + lane, feature = col%p.dim;
+    uint from = row*p.kStride + p.kOffset;
+    float key = k[from + col];
+    if (feature < p.rotaryDim) {
+        bool imag = p.interleaved ? (feature & 1) != 0 : feature >= rotaryHalf;
+        uint pairFeature = p.interleaved ? feature/2 : feature - (imag ? rotaryHalf : 0);
+        uint partner = p.interleaved ? feature ^ 1 : (imag ? feature - rotaryHalf : feature + rotaryHalf);
+        float other = k[from + col - feature + partner];
+        float angle = (float(state.y)/p.positionDiv)*inv[pairFeature];
+        float cosine = cos(angle)*p.gain, sine = sin(angle)*p.gain;
+        key = imag ? fma(other,sine,key*cosine) : fma(-other,sine,key*cosine);
+    }
+    float value = v[row*p.vStride + p.vOffset + col];
+    float2 peak = float2(simd_max(abs(key)), simd_max(abs(value)));
+    half2 steps = half2(peak / 127.0f);
+    uint page = tables[state.x*tableStride + (state.y >> 5)];
+    const device KVSlab &slab = slabs[page >> 16];
+    uint width = p.kvHeads*p.dim, base = q8_page_base(page, width);
+    uint inPage = (state.y & 31)*width + col;
+    device char *keys = (device char *)slab.keys + base;
+    device char *values = (device char *)slab.values + base;
+    if (lane == 0) {
+        ((device half *)(keys + 32*width))[inPage/32] = steps.x;
+        ((device half *)(values + 32*width))[inPage/32] = steps.y;
+    }
+    float2 reciprocal = select(float2(0), float2(127) / peak, steps != half2(0));
+    float2 rounded = clamp(rint(float2(key, value) * reciprocal), -127.0f, 127.0f);
+    keys[inPage] = char(rounded.x);
+    values[inPage] = char(rounded.y);
 }
 
 struct InterleavedRoPE {
@@ -411,9 +518,12 @@ inline void compact_half_pair(device const float *q, device const half *k, devic
     uint queryRow = (group.y * p.heads + firstHead) * Dim;
     uint kvHead = firstHead / (p.heads / p.kvHeads);
     uint feature = (lane % lanesPerKey) * 16;
-    uint per = (p.keys + p.chunks - 1) / p.chunks;
-    uint start = chunk * per;
     uint keyLimit = compact_key_limit(p, group.y);
+    uint span = p.window == 0 ? p.keys : p.window;
+    uint first = compact_window_start(p, group.y, span);
+    uint per = (keyLimit - first + p.chunks - 1) / p.chunks;
+    if (p.causal) per = (span + p.chunks - 1) / p.chunks;
+    uint start = first + chunk * per;
     uint end = min(start + per, keyLimit);
     float4 query[2][4];
     #pragma clang loop unroll(full)

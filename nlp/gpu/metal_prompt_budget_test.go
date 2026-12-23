@@ -1,0 +1,196 @@
+package gpu
+
+import "testing"
+
+func TestPromptCacheCountsPhysicalPages(t *testing.T) {
+	const pageBytes = 1024
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 4, seed: 4, extent: 4, pageBytes: pageBytes},
+		stride: 2, pages: make([][]uint32, 3), tableHost: make([]float32, 6),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(4)
+	b := &batchedMetalDecoder{paged: p, prefixes: make([]metalSlotPrefix, 3), slots: make([]*metalBatchSequence, 3)}
+	shared := b.takePagedPage()
+	for i := range b.slots {
+		p.appendPage(i, shared)
+		p.appendPage(i, b.takePagedPage())
+		b.prefixes[i].used = uint64(i + 1)
+	}
+	// The first two slots are live. Only the third slot's private page
+	// counts even though its first page has three references.
+	b.slots[0], b.slots[1] = &metalBatchSequence{}, &metalBatchSequence{}
+	b.trimPromptCache(pageBytes)
+	if len(p.free) != 0 {
+		t.Fatal("charged a live shared page")
+	}
+	b.trimPromptCache(pageBytes - 1)
+	if len(p.free) != 1 || p.refs[shared] != 2 || len(p.pages[2]) != 0 {
+		t.Fatalf("idle eviction changed live pages: %v, refs %v", p.pages, p.refs)
+	}
+	b.slots[0], b.slots[1] = nil, nil
+	b.trimPromptCache(3 * pageBytes)
+	if len(p.free) != 1 {
+		t.Fatal("counted an idle shared page twice")
+	}
+	b.trimPromptCache(2 * pageBytes)
+	if len(p.pages[0]) != 0 || len(p.pages[1]) != 2 || p.refs[shared] != 1 {
+		t.Fatalf("wrong slot reclaimed: %v", p.pages)
+	}
+	b.trimPromptCache(0)
+	if len(p.free) != 4 {
+		t.Fatalf("retained pages: %v", p.pages)
+	}
+}
+
+func TestPromptCacheEvictsCheckpointWithIdlePage(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 3, seed: 3, extent: 3, pageBytes: 1024}, stride: 2,
+		pages: make([][]uint32, 1), tableHost: make([]float32, 2), byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(3)
+	b := &batchedMetalDecoder{paged: p, slots: make([]*metalBatchSequence, 1)}
+	p.appendPage(0, b.takePagedPage())
+	p.appendPage(0, b.takePagedPage())
+	entry := p.publishPrefix(&metalBatchSequence{}, make([]int, 64))
+	buf := &gptStorageBuffer{n: 16}
+	entry.state = growBuffer{b: buf, n: 16}
+	entry.checkpoint = p.states.PushBack(entry)
+	b.checkpointBytes = 64
+	p.trim(0, 0)
+	b.trimPromptCache(2048 + 64)
+	if p.idle.Len() != 2 {
+		t.Fatal("exact fit evicted a page")
+	}
+	b.trimPromptCache(2048)
+	if p.idle.Len() != 1 || len(p.free) != 2 || p.states.Len() != 0 || b.checkpointBytes != 0 || buf.releases != 1 {
+		t.Fatalf("stale cache state: idle %d, free %d, bytes %d, releases %d", p.idle.Len(), len(p.free), b.checkpointBytes, buf.releases)
+	}
+	if ids, _ := p.matchPrefix(make([]int, 64), false, ""); len(ids) != 1 {
+		t.Fatalf("prefix has %d pages after tail eviction", len(ids))
+	}
+}
+
+func TestContiguousPromptCacheBudget(t *testing.T) {
+	// Fixed KV survives eviction. Only the extra snapshots can be freed.
+	b := &batchedMetalDecoder{model: &Decoder{}, slots: make([]*metalBatchSequence, 3), prefixes: make([]metalSlotPrefix, 3)}
+	state := func() growBuffer {
+		b.checkpointBytes += 64
+		return growBuffer{b: &gptStorageBuffer{n: 16}, n: 16}
+	}
+	for i := range b.prefixes {
+		b.prefixes[i] = metalSlotPrefix{live: []int{1, 2, 3}, used: uint64(i), prompt: []int{1, 2}, state: state(), lora: "a"}
+	}
+	b.prefixes[0].blocks = []metalBlockCheckpoint{{length: 1, state: state()}}
+	b.slots[2] = &metalBatchSequence{}
+	b.trimPromptCache(3 * 64)
+	if b.checkpointBytes != 4*64 {
+		t.Fatal("charged a live slot")
+	}
+	b.trimPromptCache(3*64 - 1)
+	if b.checkpointBytes != 3*64 || len(b.prefixes[0].blocks) != 0 || b.prefixes[0].state.b == nil {
+		t.Fatal("expected only the oldest block to be evicted")
+	}
+	b.trimPromptCache(64)
+	if b.checkpointBytes != 2*64 || b.prefixes[0].state.b != nil || b.prefixes[0].prompt != nil || b.prefixes[1].state.b == nil {
+		t.Fatal("wrong idle snapshot evicted")
+	}
+	for _, p := range b.prefixes {
+		if len(p.live) != 3 || p.lora != "a" {
+			t.Fatal("eviction invalidated fixed slot state")
+		}
+	}
+	b.trimPromptCache(0)
+	if b.checkpointBytes != 64 || b.prefixes[0].live != nil || b.prefixes[1].live != nil || b.prefixes[2].state.b == nil || b.prefixes[2].live == nil {
+		t.Fatal("disabled reuse must clear only idle slots")
+	}
+}
+
+func TestPromptCacheRejectsInvalidLimits(t *testing.T) {
+	for _, cfg := range []BatchSchedulerConfig{{PromptCacheBytes: -2}, {PromptCacheBytes: -1, MaxCheckpoints: -2}} {
+		if s, err := NewBatchScheduler(&schedulerTestDecoder{slots: 1}, cfg); err == nil {
+			s.Close()
+			t.Fatalf("accepted invalid limits: %+v", cfg)
+		}
+	}
+}
+
+func TestSlotOnlyReclaimsIdlePagesBeforeGrowth(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 4, seed: 2, extent: 2, pageBytes: 1024},
+		stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(2)
+	b := &batchedMetalDecoder{model: &Decoder{}, paged: p, slotOnly: true, slots: make([]*metalBatchSequence, 2), prefixes: make([]metalSlotPrefix, 2)}
+	shared := b.takePagedPage()
+	p.appendPage(0, shared)
+	p.appendPage(1, shared)
+	p.appendPage(0, b.takePagedPage())
+	b.prefixes[0].live = make([]int, 64)
+	b.slots[1] = &metalBatchSequence{decoder: b, slot: 1, length: 32}
+	if err := b.preparePagedSpace(1); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.refs) != 2 || len(p.free) != 1 || p.refs[shared] != 1 || len(p.pages[1]) != 1 || len(b.prefixes[0].live) != 0 {
+		t.Fatalf("pages %v, refs %v, free %v", p.pages, p.refs, p.free)
+	}
+}
+
+func idleSlotCacheFixture() *batchedMetalDecoder {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 3, seed: 3, extent: 3, pageBytes: 1024},
+		stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(3)
+	return &batchedMetalDecoder{
+		model: &Decoder{}, paged: p, slots: make([]*metalBatchSequence, 2),
+		prefixes: make([]metalSlotPrefix, 2),
+	}
+}
+
+func TestIdleSlotCacheAdmission(t *testing.T) {
+	for _, cacheIdle := range []bool{false, true} {
+		b := idleSlotCacheFixture()
+		p := b.paged
+		cfg := BatchSchedulerConfig{PromptCacheBytes: 512, CacheIdleSlots: &cacheIdle}
+		first := &metalBatchSequence{decoder: b, slot: 0, length: 32}
+		b.slots[0] = first
+		first.setPromptLimits(&cfg)
+		p.appendPage(0, b.takePagedPage())
+		first.RememberConsumed(make([]int, 32))
+		first.Release()
+		if len(p.pages[0]) != 1 || len(p.byHash) != 0 {
+			t.Fatal("lost slot before selection or indexed an oversized page")
+		}
+		next := &metalBatchSequence{decoder: b, slot: 1}
+		b.slots[1] = next
+		next.setPromptLimits(&cfg)
+		if (len(p.pages[0]) == 0) != cacheIdle {
+			t.Fatalf("cache idle %v: pages %v", cacheIdle, p.pages)
+		}
+	}
+}
+
+func TestIdleSlotCacheTrimsSnapshots(t *testing.T) {
+	b := idleSlotCacheFixture()
+	p := b.paged
+	state := func() growBuffer {
+		b.checkpointBytes += 64
+		return growBuffer{b: &gptStorageBuffer{n: 16}, n: 16}
+	}
+	var entries [2]*metalCachedPage
+	for i := range entries {
+		p.appendPage(i, b.takePagedPage())
+		entries[i] = p.publishPrefix(&metalBatchSequence{slot: i}, append([]int{i}, make([]int, 31)...))
+		entries[i].state = state()
+		entries[i].checkpoint = p.states.PushBack(entries[i])
+	}
+	b.slots[0] = &metalBatchSequence{decoder: b}
+	b.prefixes[1].state = state()
+	b.trimPagedPrompts(1, true)
+	if b.checkpointBytes != 64 || entries[0].state.b == nil || entries[1].state.b != nil || b.prefixes[1].state.b != nil || len(p.pages[1]) != 1 {
+		t.Fatalf("snapshot trim damaged slot KV or live state: %d bytes, pages %v", b.checkpointBytes, p.pages)
+	}
+}

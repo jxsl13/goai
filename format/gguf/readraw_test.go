@@ -73,7 +73,7 @@ func TestReadRawRoundTrip(t *testing.T) {
 
 func TestOpenRawMatchesBuffered(t *testing.T) {
 	path := writeSynthModel(t, 12, 256, 512)
-	buffered, err := openRawFile(path, false)
+	buffered, err := openRawFile(path, LoadBuffered)
 	if err != nil {
 		t.Fatal(err)
 	}

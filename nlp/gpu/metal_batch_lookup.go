@@ -7,11 +7,19 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
-func (b *batchedMetalDecoder) supportsLookup() bool { return b.paged == nil }
+func (*batchedMetalDecoder) supportsLookup() bool { return true }
 
 func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window []int) (verified []int, err error) {
+	if b.paged != nil {
+		tokens, err := b.verifyLookupBatch([]gpudecode.BatchSequence{seq}, [][]int{window})
+		if err != nil {
+			return nil, err
+		}
+		return tokens[0], nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.dropNextDecode()
 	var active [1]gpudecode.BatchSequence
 	active[0] = seq
 	if err := b.selectSequences(active[:], 1); err != nil {
@@ -19,7 +27,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 	}
 	d, s := b.model, b.active[0]
 	rows, pos := len(window), s.length
-	if rows < 2 || rows > servingDraftTokens+1 || rows > d.maxLen-pos {
+	if rows < 2 || rows > batchedLookupRows || rows > d.maxLen-pos {
 		return nil, fmt.Errorf("nlp/gpu: invalid Metal speculative window length %d", rows)
 	}
 	for _, token := range window {
@@ -51,7 +59,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 			return nil, err
 		}
 	} else {
-		var states [2 * (servingDraftTokens + 1)]uint32
+		var states [2 * batchedLookupRows]uint32
 		base := uint32(s.slot * d.maxLen * d.kvDim)
 		for i := range window {
 			states[2*i], states[2*i+1] = base, uint32(pos+i)
@@ -61,7 +69,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 		}
 	}
 
-	var indices [servingDraftTokens + 1]int32
+	var indices [batchedLookupRows]int32
 	if err := batchArgmax(logits, d.v, indices[:rows]); err != nil {
 		return nil, err
 	}
@@ -83,6 +91,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 
 // A grouped verification step keeps the token rows of each slot contiguous.
 type metalTokenSpan struct {
+	replay      *qwen35Replay // optional state before the sampling row of a single prompt
 	start, rows int
 	slot, pos   int
 }
@@ -94,11 +103,10 @@ type metalLookupBatch struct {
 	rows, groups int
 }
 
-func (v *metalLookupBatch) append(s *metalBatchSequence, window []int, stride int) {
+func (v *metalLookupBatch) append(s *metalBatchSequence, window []int, base uint32) {
 	start := v.rows
 	v.rows += len(window)
 	copy(v.tokens[start:v.rows], window)
-	base := uint32(s.slot * stride)
 	for i := range window {
 		row := start + i
 		v.states[2*row], v.states[2*row+1] = base, uint32(s.length+i)
@@ -121,15 +129,7 @@ func (b *batchedMetalDecoder) reserveLookupCheckpoint(floats int) (buffer, error
 	if floats == 0 {
 		return nil, nil
 	}
-	if b.lookupCheckpoint.n < floats {
-		b.lookupCheckpoint.release()
-		buf, err := b.model.ops.scratchBuffer(floats)
-		if err != nil {
-			return nil, err
-		}
-		b.lookupCheckpoint = growBuffer{b: buf, n: floats}
-	}
-	return b.lookupCheckpoint.b, nil
+	return b.lookupCheckpoint.ensure(&b.model.ops, floats)
 }
 
 // verifyLookupBatch executes one forward for the ordinary and proposed rows.
@@ -141,16 +141,16 @@ func (b *batchedMetalDecoder) verifyLookupBatch(active []gpudecode.BatchSequence
 }
 
 func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, windows [][]int, capture buffer) (_ [][]int, err error) {
+	b.dropNextDecode()
 	if err := b.selectSequences(active, len(windows)); err != nil {
 		return nil, err
 	}
 	d := b.model
-	stride := d.maxLen * d.kvDim
 	var batch metalLookupBatch
 	var snapshots [batchedLookupRows]int
 	count := 0
 	for i, window := range windows {
-		if len(window) == 0 || len(window) > servingDraftTokens+1 || len(window) > d.maxLen-b.active[i].length ||
+		if len(window) == 0 || len(window) > d.maxLen-b.active[i].length ||
 			len(window) > batchedLookupRows-batch.rows {
 			return nil, fmt.Errorf("nlp/gpu: invalid grouped Metal speculative window at row %d", i)
 		}
@@ -159,11 +159,19 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 				return nil, fmt.Errorf("nlp/gpu: Metal speculative token %d outside vocabulary", token)
 			}
 		}
-		batch.append(b.active[i], window, stride)
+		batch.append(b.active[i], window, b.cacheBase(b.active[i]))
 		snapshots[i] = -1
 		if len(window) > 1 && d.qwen35 != nil && b.active[i].length > 0 {
 			snapshots[i] = count
 			count++
+		}
+	}
+	if b.paged != nil {
+		for i, seq := range b.active[:len(active)] {
+			b.paged.ends[i] = seq.length + len(windows[i])
+		}
+		if err := b.reservePaged(len(active)); err != nil {
+			return nil, err
 		}
 	}
 	logits, err := logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, batch.rows, d.v)
@@ -204,7 +212,7 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 		b.lookupAccepted = acceptLookupRows(b.lookupAccepted, window, indices[span.start:span.start+span.rows])
 		verified[i] = b.lookupAccepted[start:]
 		if d.qwen35 != nil && len(verified[i]) < span.rows {
-			replay.append(b.active[i], window[:len(verified[i])], stride)
+			replay.append(b.active[i], window[:len(verified[i])], b.cacheBase(b.active[i]))
 			restore = restore || snapshots[i] >= 0
 		} else {
 			snapshots[i] = -1
@@ -222,12 +230,15 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 	}
 	for i, seq := range b.active[:len(active)] {
 		seq.length += len(verified[i])
+		if b.paged != nil {
+			b.paged.trim(seq.slot, metalKVPages(seq.length))
+		}
 	}
 	return verified[:len(active)], nil
 }
 
 func (b *batchedMetalDecoder) forwardLookupBatch(batch *metalLookupBatch, logits, capture buffer) error {
-	if batch.groups == 1 && b.model.qwen35 != nil {
+	if b.paged == nil && batch.groups == 1 && b.model.qwen35 != nil {
 		span := batch.spans[0]
 		logitRows := batch.rows
 		if logits == nil {

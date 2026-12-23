@@ -136,7 +136,7 @@ type quantPrefillCase struct {
 func TestMetalQ5KMediumPrefill(t *testing.T) {
 	const label = "qmatmul.q5_k.matrix"
 	testRecordedQuantPrefill(t, gguf.Q5_K, 512, 257, []quantPrefillCase{
-		{9, label, true}, {16, label, true}, {31, label, true}, {49, label, true}, {64, label, true},
+		{9, label, true}, {16, label, true}, {31, label, true}, {41, label, true}, {49, label, true}, {64, label, true},
 	})
 }
 

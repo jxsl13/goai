@@ -15,6 +15,9 @@ func ToolCallGrammar(family string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if syntax.json {
+		return jsonToolGrammar + jsonPrimitives, nil
+	}
 	if syntax.gemma {
 		return gemmaToolGrammar + toolOpaqueGrammar(gemmaToolQuote) + jsonPrimitives, nil
 	}
@@ -25,6 +28,11 @@ const qwenToolGrammar = `root ::= ws (tool-call ws)+
 tool-call ::= "<tool_call>" ws "<function=" tag-name ">" ws (parameter ws)* "</function>" ws "</tool_call>"
 parameter ::= "<parameter=" tag-name ">" opaque "</parameter>"
 tag-name ::= [^\x00-\x1f<>]+
+ws ::= [ \t\r\n]*
+`
+
+const jsonToolGrammar = `root ::= ws (tool-call ws)+
+tool-call ::= "<tool_call>" ws "{" sp "\"name\"" sp ":" sp json-string sp "," sp "\"arguments\"" sp ":" sp json-object sp "}" ws "</tool_call>"
 ws ::= [ \t\r\n]*
 `
 

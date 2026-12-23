@@ -1,9 +1,11 @@
 package nlp_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -48,5 +50,45 @@ func BenchmarkBPEGGUFDecode(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		_ = tok.Decode(ids)
+	}
+}
+
+// BenchmarkBPEGGUFCheckpoint separates building the vocabulary and merge
+// indexes from encoding prompts with a trained tokenizer.
+func BenchmarkBPEGGUFCheckpoint(b *testing.B) {
+	path := os.Getenv("GOAI_BENCH_QWEN35_GGUF")
+	if path == "" {
+		b.Skip("set GOAI_BENCH_QWEN35_GGUF to a Qwen3.5 GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	tok, err := nlp.BPEFromGGUF(raw.Metadata)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("build", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := nlp.BPEFromGGUF(raw.Metadata); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	for _, tc := range []struct{ name, text string }{
+		{"code", "func main() { fmt.Println(\"hello, world!\") }\n// Profiling the default Qwen tokenizer on Apple M2 Pro.\n"},
+		{"multilingual", "Überprüfe die Ausgabe des Modells. 你好，世界！ هل يمكنك مساعدتي؟ 日本語で説明してください。\n"},
+		{"long", strings.Repeat("x", 257) + " 1234567890\n"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			text := strings.Repeat(tc.text, 64)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(text)))
+			for b.Loop() {
+				tok.Encode(text)
+			}
+		})
 	}
 }

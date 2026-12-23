@@ -15,6 +15,10 @@ type MaskedSampleDraw struct {
 	// MinP is the minimum probability relative to the most probable token.
 	// Zero leaves the distribution unchanged.
 	MinP float64
+	// TemperatureLast applies TopK, TopP and MinP to the unscaled
+	// distribution and the temperature only to the survivors, as llama.cpp's
+	// default sampler chain does.
+	TemperatureLast bool
 	// Uniform is the sampler's variate in [0, 1).
 	Uniform float64
 	// Patches replaces selected logits for this draw, sorted by unique ID.

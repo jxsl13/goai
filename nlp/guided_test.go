@@ -206,11 +206,22 @@ func TestGuidedMaskSharedStateKeepsPerSamplerEOS(t *testing.T) {
 	}
 }
 
-func TestGrammarGuideConcurrentSamplerMasks(t *testing.T) {
-	shared, err := nlp.NewGrammarGuide(`root ::= "aa" | "b"`, []string{"a", "b", "ab", ""})
+func TestGuideConcurrentSamplerMasks(t *testing.T) {
+	vocab := []string{"a", "b", "ab", ""}
+	grammar, err := nlp.NewGrammarGuide(`root ::= "aa" | "b"`, vocab)
 	if err != nil {
 		t.Fatal(err)
 	}
+	regex, err := nlp.NewRegexGuide("aa|b", vocab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("grammar", func(t *testing.T) { checkConcurrentSamplerMasks(t, grammar) })
+	t.Run("regex", func(t *testing.T) { checkConcurrentSamplerMasks(t, regex) })
+}
+
+func checkConcurrentSamplerMasks(t *testing.T, shared maskFactory) {
+	t.Helper()
 	var wg sync.WaitGroup
 	fail := make(chan error, 64)
 	for i := range 64 {

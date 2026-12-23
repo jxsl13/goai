@@ -145,7 +145,8 @@ func TestGrowBufferReleasesBeforeFailedReplacement(t *testing.T) {
 	old := &gptStorageBuffer{n: 32}
 	g := growBuffer{b: old, n: old.n}
 	wantErr := errors.New("allocation failed")
-	if got, err := g.ensure(func([]float32) (buffer, error) { return nil, wantErr }, 64); got != nil || !errors.Is(err, wantErr) {
+	ops := backendOps{newZeroBuffer: func(int) (buffer, error) { return nil, wantErr }}
+	if got, err := g.ensure(&ops, 64); got != nil || !errors.Is(err, wantErr) {
 		t.Fatalf("failed growth = (%v, %v), want (nil, %v)", got, err, wantErr)
 	}
 	if old.releases != 1 || g.b != nil || g.n != 0 {
@@ -446,5 +447,23 @@ func TestGPTDecoderPortableQKVKeepsSplitWeights(t *testing.T) {
 	}
 	if b.wqkv.w != nil || d.qkv != nil {
 		t.Fatal("portable GPT decoder allocated Metal-only grouped QKV storage")
+	}
+}
+
+func TestLogitsGrowthUsesNativeScratch(t *testing.T) {
+	var allocations []int
+	ops := backendOps{newZeroBuffer: func(n int) (buffer, error) {
+		allocations = append(allocations, n)
+		return &gptStorageBuffer{n: n}, nil
+	}, newBuffer: func([]float32) (buffer, error) { t.Fatal("staged a zero upload"); return nil, nil }}
+	var scratch growBuffer
+	defer scratch.release()
+	for _, rows := range []int{2, 8, 4, 8} {
+		if _, err := logitsForRows(ops, nil, 1, &scratch, rows, 1024); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(allocations) != 2 || allocations[0] != 2048 || allocations[1] != 8192 {
+		t.Fatalf("unexpected native allocations %v", allocations)
 	}
 }

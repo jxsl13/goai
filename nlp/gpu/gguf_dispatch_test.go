@@ -12,6 +12,38 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 )
 
+func TestDeepSeekMetalCacheOptionsRejectOtherFamilies(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "llama"}}}
+	for _, option := range []MetalGGUFOption{WithFullMetalGGUFKV(), WithFullF16MetalGGUFKV(), WithFloatLatentMetalGGUFKV(), WithDeepSeekPrefixCache()} {
+		if _, err := NewMetalFromGGUF(raw, 16, option); err == nil || !strings.Contains(err.Error(), "KV cache option") {
+			t.Fatalf("unexpected cache selection result: %v", err)
+		}
+	}
+}
+
+func TestReconstructedBatchRejectsIncompatibleLayout(t *testing.T) {
+	for _, tc := range []struct {
+		name, arch string
+		option     MetalBatchOption
+	}{
+		{"dense", "llama", nil}, {"paged", "deepseek2", WithMetalKVPoolTokens(64)}, {"q8", "deepseek2", WithMetalKVQ8()}, {"disk", "deepseek2", WithMetalKVDiskCache("unused", 0, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": tc.arch}}}
+			opts := []MetalBatchOption{WithMetalReconstructedMLA()}
+			if tc.option != nil {
+				opts = append(opts, tc.option)
+			}
+			if _, err := ProfileGGUF(raw, opts...); err == nil || !strings.Contains(err.Error(), "contiguous F16 KV") {
+				t.Fatalf("profile: %v", err)
+			}
+			if _, err := NewBatchedMetalFromGGUF(raw, 1, 64, opts...); err == nil || !strings.Contains(err.Error(), "contiguous F16 KV") {
+				t.Fatalf("decoder: %v", err)
+			}
+		})
+	}
+}
+
 func TestGGUFDispatchUnknownArchitecture(t *testing.T) {
 	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "unrecognized"}}}
 	for _, tc := range []struct {
@@ -20,9 +52,9 @@ func TestGGUFDispatchUnknownArchitecture(t *testing.T) {
 		families []string
 	}{
 		{backend.Metal, func(r *gguf.RawFileHandle, n int) (*Decoder, error) { return NewMetalFromGGUF(r, n) },
-			[]string{"deepseek2", "gemma4", "granite", "hunyuan-dense", "inkling2_loop", "lfm2", "lfm2moe", "lfm3", "llama", "mixtral", "phi3", "qwen2", "qwen2moe", "qwen3", "qwen35", "qwen35moe", "qwen3moe"}},
-		{backend.CUDA, NewCUDAFromGGUF, []string{"granite", "llama", "phi3", "qwen2", "qwen3"}},
-		{backend.Vulkan, NewVulkanFromGGUF, []string{"granite", "llama", "phi3", "qwen2", "qwen3", "qwen35"}},
+			[]string{"deepseek2", "gemma3", "gemma4", "gpt-oss", "granite", "hunyuan-dense", "inkling2_loop", "k2-horizon", "lfm2", "lfm2moe", "lfm3", "llama", "mixtral", "nemotron_h_moe", "paddleocr", "phi3", "qwen2", "qwen2moe", "qwen3", "qwen35", "qwen35moe", "qwen3moe", "qwen3vl", "spark2_5"}},
+		{backend.CUDA, NewCUDAFromGGUF, []string{"granite", "llama", "paddleocr", "phi3", "qwen2", "qwen3", "qwen3vl"}},
+		{backend.Vulkan, NewVulkanFromGGUF, []string{"granite", "llama", "paddleocr", "phi3", "qwen2", "qwen3", "qwen35", "qwen3vl"}},
 	} {
 		t.Run(string(tc.backend), func(t *testing.T) {
 			if _, err := tc.load(raw, 0); err == nil || !strings.Contains(err.Error(), `architecture "unrecognized"`) ||

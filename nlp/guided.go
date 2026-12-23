@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"sync"
 )
 
 // RegexGuide implements regex/FSM-guided constrained decoding (Willard & Louf 2023, §R111, "Efficient
@@ -25,8 +26,12 @@ import (
 // whole output rarely needs them, and the common structured-output patterns (character classes,
 // literals, repetition, alternation) do not.
 type RegexGuide struct {
-	prog   *syntax.Prog
-	vocab  []string      // token id → its character string
+	prog  *syntax.Prog
+	vocab []string // token id → its character string
+	trie  *tokenTrie
+	start int
+
+	mu     sync.Mutex
 	states []*guideState // interned states, indexed by state id
 	intern map[string]int
 }
@@ -41,7 +46,8 @@ type guideState struct {
 }
 
 // NewRegexGuide compiles pattern into a guide over vocab (token id → the token's character string).
-// The pattern must match the entire generated string. Keep vocab unchanged for the life of the guide.
+// The pattern must match the entire generated string. Keep vocab unchanged once a guide
+// uses it: guides over the same slice share one token index.
 func NewRegexGuide(pattern string, vocab []string) (*RegexGuide, error) {
 	re, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
@@ -52,19 +58,20 @@ func NewRegexGuide(pattern string, vocab []string) (*RegexGuide, error) {
 		return nil, fmt.Errorf("nlp: RegexGuide compile %q: %w", pattern, err)
 	}
 	g := &RegexGuide{prog: prog, vocab: vocab, intern: map[string]int{}}
-	g.intern[""] = -1 // reserve the dead state as id -1 conceptually (never stored)
-	delete(g.intern, "")
+	g.start = g.internClosure([]uint32{uint32(prog.Start)})
 	return g, nil
 }
 
 // Start returns the guide's initial FSM state id.
 func (g *RegexGuide) Start() int {
-	return g.internClosure([]uint32{uint32(g.prog.Start)})
+	return g.start
 }
 
 // Accepting reports whether state is a match/accept state — the only states from which generation may
 // terminate (EOS).
 func (g *RegexGuide) Accepting(state int) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if state < 0 || state >= len(g.states) {
 		return false
 	}
@@ -80,6 +87,8 @@ func (g *RegexGuide) Allowed(state, token int) bool {
 // Advance consumes the token's characters from state and returns the resulting state id, or -1 if the
 // token is invalid (hits a dead state).
 func (g *RegexGuide) Advance(state, token int) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if state < 0 || state >= len(g.states) || token < 0 || token >= len(g.vocab) {
 		return -1
 	}
@@ -88,16 +97,7 @@ func (g *RegexGuide) Advance(state, token int) int {
 
 func (g *RegexGuide) advanceToken(state int, token string) int {
 	for _, r := range token {
-		s := g.states[state]
-		next, ok := s.runeNext[r]
-		if !ok {
-			next = g.internClosure(g.consume(s.pcs, r))
-			if s.runeNext == nil {
-				s.runeNext = make(map[rune]int)
-			}
-			s.runeNext[r] = next
-		}
-		state = next
+		state = g.advanceRune(state, r)
 		if state < 0 {
 			break
 		}
@@ -105,25 +105,33 @@ func (g *RegexGuide) advanceToken(state int, token string) int {
 	return state
 }
 
+func (g *RegexGuide) advanceRune(state int, r rune) int {
+	s := g.states[state]
+	next, ok := s.runeNext[r]
+	if !ok {
+		next = g.internClosure(g.consume(s.pcs, r))
+		if s.runeNext == nil {
+			s.runeNext = make(map[rune]int)
+		}
+		s.runeNext[r] = next
+	}
+	return next
+}
+
 func (g *RegexGuide) allowedMask(state int) []uint32 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if state < 0 || state >= len(g.states) {
 		return nil
 	}
 	s := g.states[state]
 	if s.mask == nil {
-		s.mask = buildGuideMask(state, g.vocab, g.advanceToken)
+		if g.trie == nil {
+			g.trie = vocabTrie(g.vocab)
+		}
+		s.mask = g.trie.mask(state, g.advanceRune)
 	}
 	return s.mask
-}
-
-func buildGuideMask(state int, vocab []string, advance func(int, string) int) []uint32 {
-	mask := make([]uint32, (len(vocab)+31)/32)
-	for id, token := range vocab {
-		if advance(state, token) >= 0 {
-			mask[id/32] |= 1 << (id % 32)
-		}
-	}
-	return mask
 }
 
 func maskGuideLogits(mask []uint32, logits []float64, vocab, eos int, accept bool) bool {
@@ -154,6 +162,7 @@ func (g *RegexGuide) MaskLogits(state int, logits []float64, eosID int) (eosAllo
 // eosID (−1 for none) is only ever allowed in accepting states; picking it stops
 // advancing. The wrapper is stateful: use a fresh Sampler per generated sequence,
 // and choose a pattern that always has a continuation (a dead end masks everything).
+// Samplers created from the same guide can run concurrently with separate inner samplers.
 //
 // Pass [WithEOS] to the Generate call to have eosID actually END the loop: the
 // returned sampler implements [StopTokener], so Generate honours it without the id
@@ -180,6 +189,7 @@ type guidedSampler struct {
 	eos, state int
 	drewEOS    bool // sticky: set the first time eos is drawn
 	masks      map[int][]uint32
+	building   chan []uint32 // receives the current state's mask
 }
 
 // StopTokens reports the guide's eos id (none when it was built with eos < 0),
@@ -206,40 +216,103 @@ func (g *RegexGuide) tokenCount() int { return len(g.vocab) }
 // establish that the base's sampling policy can run on their backend.
 func (s *guidedSampler) GuidedBase() TokenSampler { return s.inner }
 
+// PrepareGuidedMask starts building the current state's mask on another
+// goroutine, so a caller can run the model meanwhile. The sampler's other
+// methods wait for it. It does nothing when the mask is ready or when the
+// guide is shared with other samplers, as a [RegexGuide] is.
+func (s *guidedSampler) PrepareGuidedMask() {
+	if _, private := s.g.(*GrammarGuide); !private || s.building != nil || s.masks[s.state] != nil {
+		return
+	}
+	done := make(chan []uint32, 1)
+	s.building = done
+	go func() { done <- s.buildMask(s.state) }()
+}
+
+// settle finishes a mask that PrepareGuidedMask started. The guide's state
+// graph and the sampler belong to the builder until then.
+func (s *guidedSampler) settle() {
+	if s.building != nil {
+		s.keepMask(<-s.building)
+		s.building = nil
+	}
+}
+
+func (s *guidedSampler) keepMask(mask []uint32) {
+	if s.masks == nil {
+		s.masks = make(map[int][]uint32)
+	}
+	s.masks[s.state] = mask
+}
+
 // GuidedMask returns a read-only allowed-token bitset for the current state.
 func (s *guidedSampler) GuidedMask() []uint32 {
-	if mask, ok := s.masks[s.state]; ok {
-		return mask
+	s.settle()
+	mask, ok := s.masks[s.state]
+	if !ok {
+		mask = s.buildMask(s.state)
+		s.keepMask(mask)
 	}
+	return mask
+}
+
+func (s *guidedSampler) buildMask(state int) []uint32 {
 	n := s.g.tokenCount()
-	mask := s.g.allowedMask(s.state)
+	mask := s.g.allowedMask(state)
 	if len(mask) == 0 {
 		mask = make([]uint32, (n+31)/32)
 	}
 	if s.eos >= 0 && s.eos < n {
 		word, bit := s.eos/32, uint32(1<<(s.eos%32))
-		if s.g.Accepting(s.state) != (mask[word]&bit != 0) {
+		if s.g.Accepting(state) != (mask[word]&bit != 0) {
 			mask = slices.Clone(mask)
 			mask[word] ^= bit
 		}
 	}
-	if s.masks == nil {
-		s.masks = make(map[int][]uint32)
-	}
-	s.masks[s.state] = mask
 	return mask
 }
 
 // AcceptGuidedToken advances the guide after a device-side masked draw.
 func (s *guidedSampler) AcceptGuidedToken(id int) { s.advance(id) }
 
+// CanProbeGuidedToken reports whether testing a single greedy candidate can
+// avoid building the current state's device mask.
+func (s *guidedSampler) CanProbeGuidedToken(width int) bool {
+	s.settle()
+	return width == s.g.tokenCount() && s.masks[s.state] == nil
+}
+
+// TryAcceptGuidedToken advances only when the token is legal. EOS may finish
+// an accepting state even when its vocabulary text does not match the guide.
+func (s *guidedSampler) TryAcceptGuidedToken(id int) bool {
+	s.settle()
+	if uint(id) >= uint(s.g.tokenCount()) {
+		return false
+	}
+	if id == s.eos {
+		if !s.g.Accepting(s.state) {
+			return false
+		}
+		s.drewEOS = true
+		return true
+	}
+	next := s.g.Advance(s.state, id)
+	if next < 0 {
+		return false
+	}
+	s.state = next
+	return true
+}
+
 func (s *guidedSampler) masked(logits []float64) []float64 {
+	s.settle()
 	out := append([]float64(nil), logits...)
 	s.g.MaskLogits(s.state, out, s.eos)
 	return out
 }
 
 func (s *guidedSampler) advance(tok int) {
+	s.settle()
 	if tok != s.eos {
 		s.state = s.g.Advance(s.state, tok)
 		return

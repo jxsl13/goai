@@ -11,6 +11,7 @@ struct Row {
     uint row, top_k;
     float min_p, radius;
     uint adjusted;
+    float draw_inv_temperature;
 };
 
 struct Result {
@@ -241,6 +242,9 @@ kernel void sample_masked_rows(
                             false, tid, lane, group, splits);
     }
     ulong min_weight = probability_mass(1ul << 40, params.min_p);
+    // Temperature-last draws reweight the survivors; the filters above used
+    // inv_temperature, which is then 1.
+    bool reweight = params.draw_inv_temperature != params.inv_temperature;
 
     // Contiguous chunks preserve token-ID order in the categorical draw.
     uint span = (width + lanes - 1) / lanes;
@@ -263,7 +267,7 @@ kernel void sample_masked_rows(
             if (k > lower) above_cutoff += weight;
         }
         if (weight >= min_weight) {
-            chunk += weight;
+            chunk += reweight && weight > 0 ? fixed_weight(values[i], peak, params.draw_inv_temperature) : weight;
             if (min_weight > 0 && weight > 0) least_kept = min(least_kept, float(weight));
         } else {
             discarded = max(discarded, float(weight));
@@ -312,7 +316,7 @@ kernel void sample_masked_rows(
         if (key(values[i]) < lower || weights[i] == 0 || weights[i] < min_weight) continue;
         which = int(i);
         before = prefix;
-        prefix += weights[i];
+        prefix += reweight ? fixed_weight(values[i], peak, params.draw_inv_temperature) : weights[i];
         if (prefix >= within) break;
     }
     results[draw] = Result{which, which < 0 ? -INFINITY : raw[which], raw_peak, 0,

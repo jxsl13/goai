@@ -6,28 +6,85 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
-func (b *batchedMetalDecoder) mixedBatchLimit() int {
-	if b.model == nil || b.model.qwen35 != nil {
-		return 0
+const qwenMixedRows = 32
+
+// Keep prompt and decode rows in one projection when they fit. For long
+// prompts, only trade extra iterations for a cheaper shared projection
+// at widths where this improves throughput.
+func (b *batchedMetalDecoder) mixedPromptRows(decodeRows, limit, pending int) int {
+	// Dense batches can use complete projection tiles when the active
+	// decodes count toward the tile. Short batches use pairs of eight
+	// rows. Keep at least seven eighths of the prompt allowance and
+	// avoid splitting a prompt that would otherwise finish this pass.
+	tile := b.denseTile
+	if tile > 0 && limit >= 32 && limit < 2*tile {
+		tile = 16
 	}
-	return metalBatchTile
+	if tile > 0 && limit <= metalBatchTile && limit%tile == 0 && decodeRows > 0 && decodeRows < tile && decodeRows <= limit/8 {
+		aligned := limit - decodeRows
+		if pending <= aligned || pending > limit {
+			return aligned
+		}
+	}
+	if limit <= 0 || limit > qwenMixedRows || !b.canMix(decodeRows, qwenMixedRows) || b.model.qwen35 == nil {
+		return limit
+	}
+	// With two active decode tiles, keep short appends within one
+	// additional tile. Wider passes still pay off for long prompts.
+	if decodeRows > 8 && b.shortPrefillTile >= 48 && pending <= limit {
+		return min(limit, 24-decodeRows)
+	}
+	shared := min(limit, qwenMixedRows-decodeRows)
+	maxDecode := 4
+	if b.shortPrefillTile >= qwenMixedRows {
+		// Mapped Q4_K on M2 Pro benefits through eight decode rows.
+		maxDecode = 8
+	}
+	if decodeRows > maxDecode && pending > limit {
+		// Compare ceiling divisions without adding to the prompt length.
+		if (pending-1)/shared > (pending-1)/limit {
+			return limit
+		}
+	}
+	return shared
 }
 
-// mixedStep records one dense forward for both prompt chunks and decoding
+func (b *batchedMetalDecoder) canMix(decodeRows, total int) bool {
+	if b.model == nil || decodeRows < 1 || total <= decodeRows {
+		return false
+	}
+	if b.model.qwen35 == nil {
+		return total <= metalBatchTile
+	}
+	if b.paged == nil || b.mtp != nil || b.model.moe || decodeRows > 16 {
+		return false
+	}
+	// The compact mapped projection can keep a full prompt chunk
+	// alongside 9–16 decoding rows in one six-tile pass.
+	if decodeRows > 8 && b.shortPrefillTile >= 48 {
+		return total <= 48
+	}
+	return total <= qwenMixedRows
+}
+
+// mixedStep records one forward for both prompt chunks and decoding
 // tokens. The first decodeRows sequences each supply one token and produce logits.
 func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if decodeRows <= 0 || decodeRows >= len(active) || b.mixedBatchLimit() == 0 {
+	if decodeRows <= 0 || decodeRows >= len(active) {
 		return nil, nil, fmt.Errorf("nlp/gpu: invalid mixed Metal batch")
 	}
 	if err := b.selectSequences(active, len(groups)); err != nil {
 		return nil, nil, err
 	}
 	d := b.model
-	tokens := make([]int, 0, metalBatchTile)
-	states := make([]uint32, 0, metalBatchTile*2)
+	tokens, states := b.promptInputs(metalBatchTile)
 	selected := make([]int, decodeRows)
+	var spans []metalTokenSpan
+	if d.qwen35 != nil {
+		spans = make([]metalTokenSpan, 0, len(groups)-decodeRows)
+	}
 	for i, group := range groups {
 		seq := b.active[i]
 		if len(group) == 0 || len(group) > d.maxLen-seq.length ||
@@ -36,6 +93,8 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 		}
 		if i < decodeRows {
 			selected[i] = len(tokens)
+		} else if d.qwen35 != nil {
+			spans = append(spans, metalTokenSpan{start: len(tokens), rows: len(group), slot: seq.slot, pos: seq.length})
 		}
 		base := b.cacheBase(seq)
 		if b.paged != nil {
@@ -49,22 +108,30 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 			states = append(states, base, uint32(seq.length+j))
 		}
 	}
+	if !b.canMix(decodeRows, len(tokens)) {
+		return nil, nil, fmt.Errorf("nlp/gpu: unsupported mixed batch shape")
+	}
 	if b.paged != nil {
 		if err := b.reservePaged(len(groups)); err != nil {
 			return nil, nil, err
 		}
 	}
 	var logits buffer
+	var owned *metalBatchLogits
 	var err error
 	if greedy {
 		logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, decodeRows, d.v)
 	} else {
-		logits, err = d.ops.scratchBuffer(decodeRows * d.v)
+		owned, err = b.takeLogits(decodeRows)
+		if err == nil {
+			logits = owned.buf
+		}
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := b.forward(tokens, states, logits, selected, nil, nil); err != nil {
+	if err := b.forward(tokens, states, logits, selected, spans, nil); err != nil {
+		b.invalidateRecurrent(len(groups))
 		if !greedy {
 			logits.Release()
 		}
@@ -73,13 +140,14 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 	if greedy {
 		next := make([]int32, decodeRows)
 		if err := batchArgmax(logits, d.v, next); err != nil {
+			b.invalidateRecurrent(len(groups))
 			return nil, nil, err
 		}
 		b.advanceMixed(groups)
 		return next, nil, nil
 	}
 	b.advanceMixed(groups)
-	return nil, &metalBatchLogits{buf: logits, rows: decodeRows, cols: d.v}, nil
+	return nil, owned, nil
 }
 
 func (b *batchedMetalDecoder) advanceMixed(groups [][]int32) {

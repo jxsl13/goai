@@ -17,7 +17,7 @@ func TestInkling2PreTokenizer(t *testing.T) {
 		{" \t\r\n!///\n\t  猫cafe\u0301", []string{" \t\r\n", "!///\n", "\t ", " 猫cafe\u0301"}},
 		{" \t", []string{" \t"}},
 	} {
-		got := slices.Collect(inkling2SplitSeq(tc.text))
+		got := slices.Collect(splitCaseAwareBPE(tc.text, 3, true))
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%q splits into %q, want %q", tc.text, got, tc.want)
 		}
@@ -61,5 +61,21 @@ func TestInkling2CheckpointTokenizer(t *testing.T) {
 		if got := tokenizer.Encode(tc.text); !slices.Equal(got, tc.want) {
 			t.Errorf("%q encodes as %v, want %v", tc.text, got, tc.want)
 		}
+	}
+}
+
+func TestTekkenSplitterKeepsSingleDigitsAndSeparateContraction(t *testing.T) {
+	text := " don't 123 YES!!\n\nNext"
+	want := []string{" don", "'t", " ", "1", "2", "3", " YES", "!!\n\n", "Next"}
+	if got := slices.Collect(splitCaseAwareBPE(text, 1, false)); !slices.Equal(got, want) {
+		t.Errorf("%q splits into %q, want %q", text, got, want)
+	}
+}
+
+func TestK2HorizonKeepsJoinersWithinWords(t *testing.T) {
+	text := "a\u200cb q\u200dz"
+	want := []string{"a\u200cb", " q\u200dz"}
+	if got := slices.Collect(splitBPEWords(text, true, 3, true)); !slices.Equal(got, want) {
+		t.Errorf("K2-Horizon splits %q into %q, want %q", text, got, want)
 	}
 }

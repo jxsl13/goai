@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 )
@@ -22,7 +23,16 @@ func TestMetalMixedStep(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	d, err := NewBatchedMetalFromGGUF(mappedLlamaFixture(t), 4, 32)
+	t.Run("contiguous", func(t *testing.T) { checkMetalMixedStep(t) })
+	if (metal.Backend{}).PagedF16KVAvailable() {
+		t.Run("paged", func(t *testing.T) { checkMetalMixedStep(t, WithMetalKVPoolTokens(128)) })
+		t.Run("pagedQ8", func(t *testing.T) { checkMetalMixedStep(t, WithMetalKVPoolTokens(128), WithMetalKVQ8()) })
+	}
+}
+
+func checkMetalMixedStep(t *testing.T, options ...MetalBatchOption) {
+	t.Helper()
+	d, err := NewBatchedMetalFromGGUF(mappedLlamaFixture(t), 4, 32, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +72,90 @@ func TestMetalMixedStep(t *testing.T) {
 	}
 	defer want.Free()
 	checkMixedLogits(t, next, want)
+}
+
+func TestMetalBatchCachePrefillMatchesPredictingPrefill(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	for _, arch := range []string{"llama", "qwen35", "qwen35-checkpoint"} {
+		t.Run(arch, func(t *testing.T) {
+			const contextSize = 128
+			var raw *gguf.RawFileHandle
+			if arch == "qwen35-checkpoint" {
+				path := os.Getenv("GOAI_TEST_PAGED_QWEN_GGUF")
+				if path == "" {
+					t.Skip("set GOAI_TEST_PAGED_QWEN_GGUF to Qwen3.5 Q4_K_M")
+				}
+				var err error
+				raw, err = gguf.OpenRaw(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer raw.Close()
+			} else {
+				raw = batchPrefixFixture(t, arch, contextSize)
+			}
+			decoder, err := NewBatchedQuantMetalFromGGUF(raw, 4, contextSize, WithMetalKVPoolBytes(32<<20))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer decoder.Close()
+			prefiller := decoder.(*batchedMetalDecoder)
+			cached := []gpudecode.BatchSequence{decoder.NewSequence(), decoder.NewSequence()}
+			reference := []gpudecode.BatchSequence{decoder.NewSequence(), decoder.NewSequence()}
+			for _, seq := range append(slices.Clone(cached), reference...) {
+				if seq == nil {
+					t.Fatal("could not reserve a Metal batch sequence")
+				}
+				defer seq.Release()
+			}
+			prefixes := [][]int32{make([]int32, 29), make([]int32, 31)}
+			for row, prefix := range prefixes {
+				for i := range prefix {
+					prefix[i] = int32(7 + (row*17+i)%29)
+				}
+			}
+			for _, prompts := range [][][]int32{prefixes, {{4}, {12}}, {{21, 22, 23}, {42, 43}}} {
+				if err := cacheBatchPrompts(prefiller, cached, prompts); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := prefiller.Prefill(reference, prompts); err != nil {
+					t.Fatal(err)
+				}
+				for i := range cached {
+					if got, want := cached[i].Len(), reference[i].Len(); got != want {
+						t.Fatalf("slot %d has length %d, want %d", i, got, want)
+					}
+				}
+			}
+			tokens := []int32{27, 21}
+			got, err := decoder.Logits(cached, tokens)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer got.Free()
+			want, err := decoder.Logits(reference, tokens)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer want.Free()
+			if arch == "llama" {
+				checkMixedLogits(t, got, want)
+				return
+			}
+			actual, expected := make([]float32, got.Rows()*got.Cols()), make([]float32, want.Rows()*want.Cols())
+			if err := got.DownloadF32(actual); err != nil {
+				t.Fatal(err)
+			}
+			if err := want.DownloadF32(expected); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(actual, expected) {
+				t.Fatal("Qwen cache-only prefill changed the next logits")
+			}
+		})
+	}
 }
 
 func checkMixedLogits(t *testing.T, got, want gpudecode.BatchLogits) {
@@ -293,4 +387,560 @@ func BenchmarkMetalBatchSchedulerStaggered(b *testing.B) {
 	b.ReportMetric(p(ttft, 50), "ttft_p50_ms")
 	b.ReportMetric(p(ttft, 99), "ttft_p99_ms")
 	b.ReportMetric(p(itl, 99), "itl_p99_ms")
+}
+
+func TestMetalGreedyPrefillReuse(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw := batchPrefixFixture(t, "llama", 128)
+	prompt := []int{3, 17, 42, 9, 77}
+	for _, mode := range []SpeculativeMode{SpeculativeOff, SpeculativeAuto} {
+		t.Run(string(mode), func(t *testing.T) {
+			dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 128)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec.(*batchedMetalDecoder).shortPrefillTile = len(prompt)
+			var steps []int
+			sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+				ReusePrompt: true, Speculative: mode,
+				ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+			})
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			t.Cleanup(sch.Close)
+			ctx := context.Background()
+			var first int
+			extended := append(slices.Clone(prompt), 7, 11, 12)
+			for i, tc := range []struct {
+				input  []int
+				cached int
+			}{
+				{prompt, 0}, {prompt, len(prompt)},
+				{extended, len(prompt)}, {extended, len(extended)},
+			} {
+				stream, err := sch.Submit(ctx, BatchRequest{Prompt: tc.input, MaxNew: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				token, err := stream.Next(ctx)
+				if err != nil || stream.CachedPromptTokens() != tc.cached {
+					t.Fatalf("request %d reused %d rows, want %d, err %v", i, stream.CachedPromptTokens(), tc.cached, err)
+				}
+				if _, err := stream.Next(ctx); err != io.EOF {
+					t.Fatalf("terminal error %v", err)
+				}
+				if i%2 == 0 {
+					first = token
+				} else if token != first {
+					t.Fatalf("cached token %d, prefill token %d", token, first)
+				}
+			}
+			// Exact repeats sample the resident row. The three-token
+			// extension fits even though the entire prompt exceeds the tile.
+			if len(steps) != 0 {
+				t.Fatalf("decode timing positions %v", steps)
+			}
+		})
+	}
+}
+
+func TestMetalRecurrentGreedyPrefill(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 1, 128, WithMetalKVPoolTokens(128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := []int{3, 17, 42, 9, 7}
+	dec.(*batchedMetalDecoder).shortPrefillTile = len(prompt)
+	var steps []int
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+		ReusePrompt: true, Speculative: SpeculativeOff,
+		ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+	})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	var first int
+	// Both fresh requests sample from prefill. The second also saves
+	// the recurrent state needed to replay the third request.
+	for i, reuse := range []bool{false, true, true} {
+		stream, err := s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1, CachePrompt: &reuse})
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := stream.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(ctx); err != io.EOF {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		if i == 0 {
+			first = token
+		}
+		want := 0
+		if i == 2 {
+			want = len(prompt)
+		}
+		if token != first || stream.CachedPromptTokens() != want || len(steps) != 0 {
+			t.Fatalf("request %d: token %d (first %d), cached %d (want %d), decode steps %v", i, token, first, stream.CachedPromptTokens(), want, steps)
+		}
+	}
+}
+
+func TestMetalDenseMixedPromptAlignment(t *testing.T) {
+	raw := schedulerFixture(t)
+	if metal.DeviceName() != "Apple M2 Pro" || raw.Tensors["blk.0.ffn_gate.weight"].GGType != uint32(gguf.Q4_K) {
+		t.Skip("requires mapped Q4_K on M2 Pro")
+	}
+	for _, cached := range []bool{false, true} {
+		d, err := NewBatchedMetalFromGGUF(raw, 4, 512, WithMetalKVPoolTokens(2048), WithMetalBatchWeightCache(cached))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := d.(*batchedMetalDecoder)
+		rows := b.mixedPromptRows(3, 256, 512)
+		d.Close()
+		want := 253
+		if rows != want {
+			t.Fatalf("weight cache %t: got %d mixed prompt rows, want %d", cached, rows, want)
+		}
+	}
+}
+
+func TestDensePrefillSelectedRows(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	t.Run("contiguous", func(t *testing.T) { checkDensePrefillSelectedRows(t) })
+	if (metal.Backend{}).PagedF16KVAvailable() {
+		t.Run("paged", func(t *testing.T) { checkDensePrefillSelectedRows(t, WithMetalKVPoolTokens(1024)) })
+		t.Run("pagedQ8", func(t *testing.T) { checkDensePrefillSelectedRows(t, WithMetalKVPoolTokens(1024), WithMetalKVQ8()) })
+	}
+}
+
+func checkDensePrefillSelectedRows(t *testing.T, opts ...MetalBatchOption) {
+	t.Helper()
+	raw := batchPrefixFixture(t, "llama", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 8, 128, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	var selected, full []gpudecode.BatchSequence
+	for range 4 {
+		a, c := dec.NewSequence(), dec.NewSequence()
+		defer a.Release()
+		defer c.Release()
+		selected = append(selected, a)
+		full = append(full, c)
+	}
+	// Include a first row already in place, an overlapping sequence of
+	// moves, and prompts that cross KV page boundaries.
+	for _, lengths := range [][4]int{{1, 2, 1, 44}, {35, 8, 33, 12}} {
+		prompts := make([][]int32, len(lengths))
+		for i, n := range lengths {
+			prompts[i] = make([]int32, n)
+			for j := range n {
+				prompts[i][j] = int32(1 + (31*i+j*7)%120)
+			}
+		}
+		b.denseTile = 0
+		want, err := b.Prefill(full, prompts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.denseTile = 64
+		got, err := b.Prefill(selected, prompts)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("prompt lengths %v: got %v, want %v, err %v", lengths, got, want, err)
+		}
+	}
+	tokens := []int32{7, 18, 29, 40}
+	got, err := dec.Logits(selected, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Free()
+	want, err := dec.Logits(full, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Free()
+	checkMixedLogits(t, got, want)
+}
+
+func TestMetalSampledPrefill(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw := batchPrefixFixture(t, "llama", 128)
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec.(*batchedMetalDecoder).shortPrefillTile = 8
+	var steps []int
+	sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+		ReusePrompt: true, Speculative: SpeculativeOff,
+		ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+	})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer sch.Close()
+	run := func(req BatchRequest, wantCached int) BatchToken {
+		t.Helper()
+		req.MaxNew = 1
+		stream, err := sch.Submit(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := stream.NextToken(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(t.Context()); err != io.EOF {
+			t.Fatalf("finish: %v", err)
+		}
+		if got := stream.CachedPromptTokens(); got != wantCached {
+			t.Fatalf("cached %d, want %d", got, wantCached)
+		}
+		return token
+	}
+	prompt := []int{3, 17, 42, 9, 77}
+	first := run(BatchRequest{Prompt: prompt, Sampler: &nlp.Sampler{Temperature: 1, TopK: 1}}, 0)
+	extended := append(slices.Clone(prompt), 7, 8, 11, 12)
+	forced := (first.ID + 1) % 128
+	req := BatchRequest{Prompt: extended, LogitBias: map[int]float32{first.ID: float32(math.Inf(-1)), forced: 100}, Logprobs: new(2)}
+	got := run(req, len(prompt))
+	if got.ID != forced || len(got.Logprobs) != 3 || got.Logprobs[0].ID != forced {
+		t.Fatalf("biased suffix: %+v", got)
+	}
+	for _, s := range got.Logprobs {
+		if s.ID == first.ID || math.IsNaN(float64(s.Logprob)) {
+			t.Fatalf("invalid score: %+v", s)
+		}
+	}
+	replay := run(req, len(extended))
+	// Sampled decode timing is published after the stream closes.
+	sch.Close()
+	if replay.ID != got.ID || len(replay.Logprobs) != 3 || len(steps) != 0 {
+		t.Fatalf("replay %+v, decode steps %v", replay, steps)
+	}
+}
+
+func TestMetalRecurrentSampledPrefill(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec.(*batchedMetalDecoder).shortPrefillTile = 64
+	// Occupy slot zero to exercise the scan's physical slot index.
+	held := dec.NewSequence()
+	if held == nil {
+		dec.Close()
+		t.Fatal("missing first slot")
+	}
+	var steps []int
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+		ReusePrompt: true, Speculative: SpeculativeOff,
+		ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+	})
+	if err != nil {
+		held.Release()
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer held.Release()
+	prompt := []int{3, 17, 42, 9, 7}
+	var want []int
+	for i, reuse := range []bool{false, true, true} {
+		stream, err := s.Submit(t.Context(), BatchRequest{
+			Prompt: prompt, MaxNew: 4, CachePrompt: &reuse, Logprobs: new(2),
+			LogitBias: map[int]float32{0: float32(math.Inf(-1))},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []int
+		for {
+			token, err := stream.NextToken(t.Context())
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if token.ID == 0 || len(token.Logprobs) != 3 || token.Logprobs[0].ID != token.ID {
+				t.Fatalf("invalid sampled token %+v", token)
+			}
+			ids = append(ids, token.ID)
+		}
+		if i == 0 {
+			want = ids
+		}
+		if len(ids) != 4 || !slices.Equal(ids, want) {
+			t.Fatalf("request %d tokens %v, want %v", i, ids, want)
+		}
+		if got := stream.CachedPromptTokens(); got != []int{0, 0, len(prompt) - 1}[i] {
+			t.Fatalf("request %d reused %d", i, got)
+		}
+	}
+	s.Close()
+	// Only the exact replay needs a separate final prompt row.
+	if !slices.Equal(steps, []int{5, 6, 7, 5, 6, 7, 4, 5, 6, 7}) {
+		t.Fatalf("decode steps %v", steps)
+	}
+}
+
+func TestMetalRecurrentPrefillReplayLogits(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	// Keep slot zero occupied. Two-row extensions retain convolution
+	// history from the previous request, including across page boundaries.
+	held := b.NewSequence()
+	defer held.Release()
+	var prompt []int
+	for _, width := range []int{2, 2, 3, 27, 32, 2} {
+		start := len(prompt)
+		suffix := make([]int32, width)
+		for j := range suffix {
+			token := 1 + (17*(start+j)+9)%61
+			prompt = append(prompt, token)
+			suffix[j] = int32(token)
+		}
+		seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+		if seq.Len() != start {
+			t.Fatalf("extension at %d got %d cached", start, seq.Len())
+		}
+		prefix := prompt[:len(prompt)-1]
+		_, want, err := b.prefill([]gpudecode.BatchSequence{seq}, [][]int32{suffix}, prefillScores, prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberConsumed(prompt)
+		seq.Release()
+		replay := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+		if replay.Len() != len(prefix) {
+			t.Fatalf("replayed %d tokens, want %d", replay.Len(), len(prefix))
+		}
+		got, err := b.Logits([]gpudecode.BatchSequence{replay}, suffix[width-1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkMixedLogits(t, got, want)
+		got.Free()
+		want.Free()
+		replay.RememberConsumed(prompt)
+		replay.Release()
+	}
+}
+
+func TestMetalSharedPrefillReplay(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	prompt := make([]int, metalKVPageTokens+1)
+	tokens := make([]int32, len(prompt))
+	for i := range tokens {
+		prompt[i] = 1 + i%19
+		tokens[i] = int32(prompt[i])
+	}
+	leader := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+	defer leader.Release()
+	leader.maxSnapshots = 1
+	active := []gpudecode.BatchSequence{leader}
+	const start = 17
+	if err := b.prefillBatchCache(active, [][]int32{tokens[:start]}); err != nil {
+		t.Fatal(err)
+	}
+	leader.RememberPrompt(prompt[:start])
+	size := b.checkpointBytes
+	if size == 0 {
+		t.Fatal("missing initial private checkpoint")
+	}
+	_, want, err := b.prefill(active, [][]int32{tokens[start:]}, prefillScores, prompt[:metalKVPageTokens])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Free()
+	if b.checkpointBytes != size || b.paged.states.Len() != 1 || b.prefixes[leader.slot].state.b != nil {
+		t.Fatalf("checkpoint transfer used %d bytes, want %d with one shared state", b.checkpointBytes, size)
+	}
+	// The leader still owns both its KV and the final sampling row.
+	follower := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+	defer follower.Release()
+	if follower.Len() != metalKVPageTokens || b.paged.pages[follower.slot][0] != b.paged.pages[leader.slot][0] {
+		t.Fatalf("follower reused %d tokens, pages %v", follower.Len(), b.paged.pages)
+	}
+	got, err := b.Logits([]gpudecode.BatchSequence{follower}, tokens[metalKVPageTokens:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Free()
+	checkMixedLogits(t, got, want)
+	if b.paged.pages[follower.slot][1] == b.paged.pages[leader.slot][1] {
+		t.Fatal("shared writable sampling page")
+	}
+}
+
+func TestMetalLiveExtensionPrefill(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 1, 128, WithMetalKVPoolTokens(128), WithMetalSlotOnlyCache())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := dec.(*batchedMetalDecoder)
+	b.shortPrefillTile = 8
+	var steps []int
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+		ReusePrompt: true, MaxCheckpoints: -1, Speculative: SpeculativeOff,
+		ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+	})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	prompt := []int{3, 17, 42, 9, 7, 2, 13, 16, 19, 1, 7}
+	var last int
+	for i, tc := range []struct {
+		end, cached int
+		scores      *int
+	}{
+		{5, 0, nil}, {9, 5, nil}, {11, 9, new(2)}, {11, 11, new(2)},
+	} {
+		stream, err := s.Submit(t.Context(), BatchRequest{Prompt: prompt[:tc.end], MaxNew: 1, Logprobs: tc.scores})
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := stream.NextToken(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(t.Context()); err != io.EOF {
+			t.Fatalf("finish: %v", err)
+		}
+		if got := stream.CachedPromptTokens(); got != tc.cached {
+			t.Fatalf("request %d reused %d, want %d", i, got, tc.cached)
+		}
+		if tc.scores != nil && (len(token.Logprobs) != 3 || token.Logprobs[0].ID != token.ID) {
+			t.Fatalf("invalid scores %+v", token)
+		}
+		if i == 3 && token.ID != last {
+			t.Fatalf("resident token %d, extension token %d", token.ID, last)
+		}
+		last = token.ID
+	}
+	s.Close()
+	// The resident row needs no rewind even with checkpoints disabled.
+	if len(steps) != 0 {
+		t.Fatalf("standalone decode positions %v", steps)
+	}
+}
+
+func TestMetalResidentReplaySampling(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			raw := batchPrefixFixture(t, arch, 128)
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec.(*batchedMetalDecoder).shortPrefillTile = 8
+			s, err := NewBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			defer s.Close()
+			run := func(req BatchRequest, want int) []int {
+				t.Helper()
+				stream, err := s.Submit(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out []int
+				for {
+					token, err := stream.NextToken(t.Context())
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if req.Logprobs != nil && (len(token.Logprobs) != 3 || token.Logprobs[0].ID != token.ID) {
+						t.Fatalf("invalid scores %+v", token)
+					}
+					out = append(out, token.ID)
+				}
+				if got := stream.CachedPromptTokens(); got != want {
+					t.Fatalf("cached %d, want %d", got, want)
+				}
+				return out
+			}
+			req := BatchRequest{Prompt: []int{1, 2, 3, 4, 5}, MaxNew: 1}
+			first := run(req, 0)[0]
+			forced := (first + 1) % 64
+			req.LogitBias = map[int]float32{first: float32(math.Inf(-1)), forced: 100}
+			req.Logprobs = new(2)
+			if got := run(req, 5)[0]; got != forced {
+				t.Fatalf("replayed %d, want %d", got, forced)
+			}
+			req.LogitBias, req.Logprobs = nil, nil
+			req.MaxNew = 4
+			warm := run(req, 5)
+			req.CachePrompt = new(false)
+			cold := run(req, 0)
+			if !slices.Equal(warm, cold) || warm[0] != first {
+				t.Fatalf("warm %v cold %v", warm, cold)
+			}
+			req.CachePrompt = nil
+			req.MaxNew = 1
+			run(req, 0)
+			run(BatchRequest{Prompt: []int{8, 9, 10, 11, 12}, MaxNew: 1}, 0)
+			if got := run(req, len(req.Prompt)-1)[0]; got != first {
+				t.Fatalf("intervening request changed token to %d", got)
+			}
+		})
+	}
 }

@@ -23,11 +23,10 @@ type qwen35MetalMTP struct {
 }
 
 func newQwen35MetalMTP(model *nlp.Qwen35MTP, ctx, slots int, ops backendOps) (*qwen35MetalMTP, error) {
-	d, err := newQwen35Decoder(&model.Decoder, ctx, slots, ops)
+	d, err := newQwen35Decoder(&model.Decoder, ctx, slots, ops, nil)
 	if err != nil {
 		return nil, err
 	}
-	d.mappedEmbed = &model.Decoder.TokEmb
 	w, err := ops.mapQWeight(model.Merge)
 	if w == nil && (err == nil || err == backend.ErrQuantUnsupported) {
 		merge := model.Merge
@@ -69,7 +68,7 @@ func (m *qwen35MetalMTP) uploadEmbeddings(tokens []int) error {
 func (m *qwen35MetalMTP) recordMerge(r recorder, hidden buffer, hiddenRow, rows int) error {
 	d := m.draft
 	width := d.d
-	pairs, err := m.pairs.ensure(d.ops.newBuffer, rows*2*width)
+	pairs, err := m.pairs.ensure(&d.ops, rows*2*width)
 	if err != nil {
 		return err
 	}
@@ -116,7 +115,7 @@ func (m *qwen35MetalMTP) advance(tokens []int, pos, hiddenRow int, prefill, pred
 		}
 		return 0, firstErr(err, r.Finish())
 	}
-	s, err := d.qwen35.scratch(d.ops.newBuffer, rows)
+	s, err := d.qwen35.scratch(&d.ops, rows)
 	if err != nil {
 		return 0, err
 	}
@@ -157,6 +156,24 @@ func (m *qwen35MetalMTP) recordCache(r recorder, pos, slot, rows int) error {
 	)
 }
 
+// runQwen35PromptChunk commits the target and, when requested, the paired
+// draft prefix before a recurrent checkpoint is saved.
+func (d *Decoder) runQwen35PromptChunk(tokens []int, pos int, last bool, logits []float32, mtp *qwen35MetalMTP) error {
+	result := prefillResult{logits: logits}
+	if mtp != nil {
+		capture := qwen35Capture{hidden: mtp.hidden.b}
+		if pos == 0 {
+			capture.zero = mtp.zero
+		}
+		result.capture = &capture
+	}
+	if err := d.runPrefillChunk(tokens, pos, true, !last, result); err != nil || mtp == nil {
+		return err
+	}
+	_, err := mtp.advance(tokens, pos, 0, true, false)
+	return err
+}
+
 func (d *Decoder) generateQwen35MTP(prompt []int, maxNew int, sampler nlp.TokenSampler, cfg generation.Config) ([]int, error) {
 	if err := d.validatePrefill(prompt, 0); err != nil {
 		return nil, err
@@ -174,24 +191,22 @@ func (d *Decoder) generateQwen35MTP(prompt []int, maxNew int, sampler nlp.TokenS
 		return nil, err
 	}
 	rows := max(2, q.prefillChunkRows(len(prompt)))
-	hidden, err := m.hidden.ensure(d.ops.newBuffer, (rows+1)*d.d)
+	hidden, err := m.hidden.ensure(&d.ops, (rows+1)*d.d)
 	if err != nil {
 		return nil, err
 	}
-	for pos := 0; pos < len(prompt); {
-		end := pos + q.prefillChunkRows(len(prompt)-pos)
-		last := end == len(prompt)
-		capture := qwen35Capture{hidden: hidden}
-		if pos == 0 {
-			capture.zero = m.zero
-		}
-		if err := d.runPrefillChunk(prompt[pos:end], pos, true, !last, prefillResult{capture: &capture}); err != nil {
+	if q.prefix != nil {
+		if _, err := d.prefillQwen35(prompt, nil, m, false); err != nil {
 			return nil, err
 		}
-		if _, err := m.advance(prompt[pos:end], pos, 0, true, false); err != nil {
-			return nil, err
+	} else {
+		for pos := 0; pos < len(prompt); {
+			end := pos + q.prefillChunkRows(len(prompt)-pos)
+			if err := d.runQwen35PromptChunk(prompt[pos:end], pos, end == len(prompt), nil, m); err != nil {
+				return nil, err
+			}
+			pos = end
 		}
-		pos = end
 	}
 	argmax, ok := d.logits.b.(deviceArgmaxNer)
 	if !ok {

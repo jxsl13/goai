@@ -1,9 +1,9 @@
 package nlp
 
 import (
+	"encoding/binary"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 )
@@ -39,6 +39,7 @@ type GrammarGuide struct {
 	alts     [][]gElem // every alternate of every rule, flattened
 	ruleAlts [][]int   // rule id → indices into alts
 	vocab    []string  // token id → its character string
+	trie     *tokenTrie
 	states   []*gramState
 	intern   map[string]int
 	masks    *grammarMasks
@@ -94,7 +95,8 @@ func NewJSONObjectGuide(vocab []string) (*GrammarGuide, error) {
 // character string). The grammar must define a rule named "root"; the guide enforces that
 // the ENTIRE generated string derives from it. Returns an error for syntax errors,
 // references to undefined rules, and left-recursive grammars.
-// Keep vocab unchanged for the life of the guide.
+// Keep vocab unchanged once a guide uses it: guides over the same slice share
+// one token index.
 func NewGrammarGuide(grammar string, vocab []string) (*GrammarGuide, error) {
 	g := &GrammarGuide{vocab: vocab, intern: map[string]int{}, masks: &grammarMasks{}}
 	root, err := g.parseGBNF(grammar)
@@ -175,34 +177,58 @@ func (g *GrammarGuide) allowedMask(state int) []uint32 {
 	}
 	s := g.states[state]
 	if s.mask == nil {
-		s.mask = g.masks.get(s.key)
-		if s.mask == nil {
-			s.mask = buildGuideMask(state, g.vocab, g.advanceToken)
-			g.masks.put(s.key, s.mask)
-		}
+		s.mask = g.masks.load(s.key, func() []uint32 {
+			if g.trie == nil {
+				g.trie = vocabTrie(g.vocab)
+			}
+			return g.trie.mask(state, g.advanceRune)
+		})
 	}
 	return s.mask
 }
 
+// GrammarMaskBytes is the most memory one [GrammarGuide] retains for the token
+// masks its samplers share. States beyond it are masked per sampler.
+const GrammarMaskBytes = 4 << 20
+
 // Each sampler owns its state graph. The cache shares immutable token masks
 // for equivalent parse stacks and bounds the retained key and mask bytes.
+// Samplers that need the same missing mask at once build it only once.
 type grammarMasks struct {
-	mu      sync.Mutex
-	entries map[string][]uint32
-	bytes   int
+	mu       sync.Mutex
+	entries  map[string][]uint32
+	building map[string]func() []uint32
+	bytes    int
 }
 
-func (m *grammarMasks) get(key string) []uint32 {
+func (m *grammarMasks) load(key string, build func() []uint32) []uint32 {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.entries[key]
+	if mask := m.entries[key]; mask != nil {
+		m.mu.Unlock()
+		return mask
+	}
+	shared := m.building[key]
+	if shared == nil {
+		if m.building == nil {
+			m.building = make(map[string]func() []uint32)
+		}
+		shared = sync.OnceValue(func() []uint32 {
+			mask := build()
+			m.keep(key, mask)
+			return mask
+		})
+		m.building[key] = shared
+	}
+	m.mu.Unlock()
+	return shared()
 }
 
-func (m *grammarMasks) put(key string, mask []uint32) {
-	const capacity = 4 << 20
+// keep ends a build and retains its mask within the byte limit.
+func (m *grammarMasks) keep(key string, mask []uint32) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if size := len(mask)*4 + len(key); size <= capacity-m.bytes && m.entries[key] == nil {
+	delete(m.building, key)
+	if size := len(mask)*4 + len(key); size <= GrammarMaskBytes-m.bytes {
 		if m.entries == nil {
 			m.entries = make(map[string][]uint32)
 		}
@@ -247,11 +273,28 @@ func (g *GrammarGuide) MaskLogits(state int, logits []float64, eosID int) (eosAl
 // (the sampler implements [StopTokener]); without it the loop runs the full maxNew
 // and EOSEmitted ([EOSReporter]) reports the post-EOS filler tail (§B76).
 func (g *GrammarGuide) Sampler(inner TokenSampler, eosID int) TokenSampler {
-	session := &GrammarGuide{
-		alts: g.alts, ruleAlts: g.ruleAlts, vocab: g.vocab,
+	session := g.newSession()
+	return &guidedSampler{g: session, inner: inner, eos: eosID, state: session.Start()}
+}
+
+func (g *GrammarGuide) newSession() *GrammarGuide {
+	return &GrammarGuide{
+		alts: g.alts, ruleAlts: g.ruleAlts, vocab: g.vocab, trie: g.trie,
 		intern: make(map[string]int), masks: g.masks,
 	}
-	return &guidedSampler{g: session, inner: inner, eos: eosID, state: session.Start()}
+}
+
+// SamplerAfter is [GrammarGuide.Sampler] for a generation that continues
+// prefix, text already in the prompt that the grammar must also cover: the
+// constraint starts in the state after it, as llama-server feeds an assistant
+// prefill to its grammar. It errors when the grammar does not allow prefix.
+func (g *GrammarGuide) SamplerAfter(inner TokenSampler, eosID int, prefix string) (TokenSampler, error) {
+	session := g.newSession()
+	state := session.advanceToken(session.Start(), prefix)
+	if state < 0 {
+		return nil, fmt.Errorf("nlp: GrammarGuide.SamplerAfter: the grammar does not allow the prefix %q", prefix)
+	}
+	return &guidedSampler{g: session, inner: inner, eos: eosID, state: state}, nil
 }
 
 // consume advances every resting stack by one rune and returns the new resting stack set
@@ -351,13 +394,14 @@ func (g *GrammarGuide) internStacks(stacks []gStack) int {
 	return id
 }
 
+// stackKey encodes a stack as varints behind its length, so a key is
+// self-delimiting and a state key of joined stacks is unambiguous.
 func stackKey(st gStack) string {
-	b := make([]byte, 0, len(st)*6)
+	b := make([]byte, 0, 1+len(st)*4)
+	b = binary.AppendUvarint(b, uint64(len(st)))
 	for _, p := range st {
-		b = strconv.AppendInt(b, int64(p.alt), 36)
-		b = append(b, '.')
-		b = strconv.AppendInt(b, int64(p.idx), 36)
-		b = append(b, ',')
+		b = binary.AppendUvarint(b, uint64(p.alt))
+		b = binary.AppendUvarint(b, uint64(p.idx))
 	}
 	return string(b)
 }

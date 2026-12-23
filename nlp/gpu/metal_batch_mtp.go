@@ -2,6 +2,8 @@ package gpu
 
 import (
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
@@ -21,7 +23,7 @@ func (s *metalBatchSequence) suspendMTP() {
 
 type metalBatchMTP struct {
 	*qwen35MetalMTP
-	tail, saved     buffer
+	tail            buffer
 	capture, inputs growBuffer
 }
 
@@ -50,11 +52,6 @@ func (b *batchedMetalDecoder) enableMTP() error {
 		m.release()
 		return err
 	}
-	m.saved, err = d.ops.scratchBuffer(2 * d.d * len(b.slots))
-	if err != nil {
-		m.release()
-		return err
-	}
 	b.mtp = m
 	return nil
 }
@@ -65,24 +62,24 @@ func (m *metalBatchMTP) release() {
 	if m.tail != nil {
 		m.tail.Release()
 	}
-	if m.saved != nil {
-		m.saved.Release()
-	}
 	m.qwen35MetalMTP.release()
 }
 
-func (m *metalBatchMTP) copyTail(slot int, restore bool) error {
-	r, err := m.draft.ops.newRecorder()
-	if err != nil {
-		return err
+// Copy only the committed draft KV. If it trails the target by one
+// row, the follower will catch up using its copied carry and lag token.
+func (m *metalBatchMTP) recordFork(r recorder, source, target, position int) error {
+	d := m.draft
+	stride := d.maxLen * d.kvDim
+	if position > 0 {
+		layer := d.blocks[0]
+		for _, kv := range []buffer{layer.kC, layer.vC} {
+			if err := r.Blit(kv, source*stride, kv, target*stride, position*d.kvDim); err != nil {
+				return err
+			}
+		}
 	}
-	defer r.Free()
-	src, dst := m.tail, m.saved
-	if restore {
-		src, dst = dst, src
-	}
-	size := 2 * m.draft.d
-	return firstErr(r.Blit(src, slot*size, dst, slot*size, size), r.Finish())
+	width := 2 * d.d
+	return r.Blit(m.tail, source*width, m.tail, target*width, width)
 }
 
 func (m *metalBatchMTP) recordCarry(r recorder, captured buffer, slot, pos, start, rows int) error {
@@ -112,8 +109,9 @@ func (m *metalBatchMTP) recordInputs(r recorder, inputs buffer, start, slot, pos
 }
 
 // prefill aligns the draft cache with committed prompt rows. Hidden row i
-// from the target is paired with the embedding of token i+1.
-func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, captured buffer) error {
+// from the target is paired with the embedding of token i+1. The rows start
+// at row first of captured.
+func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, captured buffer, first int) error {
 	d := m.draft
 	if seq.mtp.position < pos-1 || seq.mtp.position > pos {
 		return fmt.Errorf("nlp/gpu: draft position %d cannot continue target position %d", seq.mtp.position, pos)
@@ -130,7 +128,7 @@ func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, 
 	}
 	resident := d.selectScratch(scratch)
 	defer d.selectScratch(resident)
-	inputs, err := m.inputs.ensure(d.ops.newBuffer, rows*width)
+	inputs, err := m.inputs.ensure(&d.ops, rows*width)
 	if err != nil {
 		return err
 	}
@@ -146,7 +144,7 @@ func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, 
 		return err
 	}
 	if len(tokens) > 1 {
-		if err := r.Blit(captured, 0, inputs, carryRows*width, (len(tokens)-1)*width); err != nil {
+		if err := r.Blit(captured, first*width, inputs, carryRows*width, (len(tokens)-1)*width); err != nil {
 			return err
 		}
 	}
@@ -156,7 +154,7 @@ func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, 
 	if err := m.recordCache(r, seq.mtp.position, seq.slot, rows); err != nil {
 		return err
 	}
-	if err := m.recordCarry(r, captured, seq.slot, pos, 0, len(tokens)); err != nil {
+	if err := m.recordCarry(r, captured, seq.slot, pos, first, len(tokens)); err != nil {
 		return err
 	}
 	if err := r.Finish(); err != nil {
@@ -174,7 +172,7 @@ func (m *metalBatchMTP) predict(batch *metalLookupBatch) ([]int32, error) {
 	}
 	resident := d.selectScratch(scratch)
 	defer d.selectScratch(resident)
-	inputs, err := m.inputs.ensure(d.ops.newBuffer, rows*d.d)
+	inputs, err := m.inputs.ensure(&d.ops, rows*d.d)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +197,7 @@ func (m *metalBatchMTP) predict(batch *metalLookupBatch) ([]int32, error) {
 	if !ok {
 		return nil, fmt.Errorf("nlp/gpu: MTP requires batched Metal attention")
 	}
-	s, err := d.qwen35.scratch(d.ops.newBuffer, rows)
+	s, err := d.qwen35.scratch(&d.ops, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +265,7 @@ func (b *batchedMetalDecoder) verifyMTP(active []gpudecode.BatchSequence, tokens
 			window = pending[:]
 		}
 		owners[draft.groups] = i
-		draft.append(&metalBatchSequence{slot: s.slot, length: s.mtp.position}, window, m.draft.maxLen*m.draft.kvDim)
+		draft.append(&metalBatchSequence{slot: s.slot, length: s.mtp.position}, window, uint32(s.slot*m.draft.maxLen*m.draft.kvDim))
 	}
 	if draft.groups == 0 {
 		picks, err := b.decodePrepared(len(active))
@@ -291,7 +289,7 @@ func (b *batchedMetalDecoder) verifyMTP(active []gpudecode.BatchSequence, tokens
 		proposed[row] = true
 		b.active[row].mtp.position = b.active[row].length + 1
 	}
-	captured, err := m.capture.ensure(d.ops.newBuffer, (len(active)+len(picks))*d.d)
+	captured, err := m.capture.ensure(&d.ops, (len(active)+len(picks))*d.d)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -328,4 +326,52 @@ func (b *batchedMetalDecoder) commitMTPCarry(verified, inputs [][]int, captured 
 		start += len(inputs[i])
 	}
 	return r.Finish()
+}
+
+// drafting reports whether an active slot still holds a draft cache.
+func (b *batchedMetalDecoder) drafting(rows int) bool {
+	return slices.ContainsFunc(b.active[:rows], func(s *metalBatchSequence) bool { return s.mtp != nil })
+}
+
+// decodeBesideMTP is an ordinary greedy step that also advances the draft
+// caches, so drafting can continue afterwards. The duration covers only the
+// ordinary step.
+func (b *batchedMetalDecoder) decodeBesideMTP(active []gpudecode.BatchSequence, tokens []int32) (_ []int32, _ time.Duration, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.prepare(active, tokens); err != nil {
+		return nil, 0, err
+	}
+	d, rows := b.model, len(active)
+	started := time.Now()
+	logits, err := logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, rows, d.v)
+	if err != nil {
+		return nil, 0, err
+	}
+	captured, err := b.mtp.capture.ensure(&d.ops, rows*d.d)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() {
+		if err != nil {
+			b.invalidateRecurrent(rows)
+		}
+	}()
+	if err := b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, captured); err != nil {
+		return nil, 0, err
+	}
+	picks := make([]int32, rows)
+	if err := batchArgmax(logits, d.v, picks); err != nil {
+		return nil, 0, err
+	}
+	elapsed := time.Since(started)
+	for row, s := range b.active[:rows] {
+		if s.mtp != nil {
+			if err := b.mtp.prefill(s, []int{int(tokens[row])}, s.length, captured, row); err != nil {
+				return nil, 0, err
+			}
+		}
+		s.length++
+	}
+	return picks, elapsed, nil
 }

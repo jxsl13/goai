@@ -1,0 +1,593 @@
+{
+ "Renderer": "llama-server b13171 /apply-template with the Qwen3.8-27B and granite-4.2-3b GGUF templates; Preserve is --reasoning-preserve or the request's preserve_reasoning kwarg",
+ "Cases": [
+  {
+   "Name": "qwen38/on/reasoning_field/server",
+   "Family": "qwen38",
+   "Preserve": true,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\n<think>\nThink one.\n</think>\n\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\n<think>\nThink two.\n</think>\n\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/on/reasoning_field/request_false",
+   "Family": "qwen38",
+   "Preserve": false,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/on/reasoning_field/request_true",
+   "Family": "qwen38",
+   "Preserve": true,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\n<think>\nThink one.\n</think>\n\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\n<think>\nThink two.\n</think>\n\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/on/tool_turn/server",
+   "Family": "qwen38",
+   "Preserve": true,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "Weather?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Checking.",
+     "ReasoningContent": "Need tool.",
+     "ToolCalls": [
+      {
+       "Name": "weather",
+       "Arguments": {
+        "city": "Paris"
+       }
+      }
+     ]
+    },
+    {
+     "Role": "tool",
+     "Content": "Sunny"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Sunny.",
+     "ReasoningContent": "Report."
+    },
+    {
+     "Role": "user",
+     "Content": "Thanks?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nNeed tool.\n</think>\n\nChecking.\n\n<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\nReport.\n</think>\n\nSunny.<|im_end|>\n<|im_start|>user\nThanks?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/on/tool_turn/request_false",
+   "Family": "qwen38",
+   "Preserve": false,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "Weather?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Checking.",
+     "ReasoningContent": "Need tool.",
+     "ToolCalls": [
+      {
+       "Name": "weather",
+       "Arguments": {
+        "city": "Paris"
+       }
+      }
+     ]
+    },
+    {
+     "Role": "tool",
+     "Content": "Sunny"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Sunny.",
+     "ReasoningContent": "Report."
+    },
+    {
+     "Role": "user",
+     "Content": "Thanks?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\nChecking.\n\n<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response><|im_end|>\n<|im_start|>assistant\nSunny.<|im_end|>\n<|im_start|>user\nThanks?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/on/tool_turn/request_true",
+   "Family": "qwen38",
+   "Preserve": true,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "Weather?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Checking.",
+     "ReasoningContent": "Need tool.",
+     "ToolCalls": [
+      {
+       "Name": "weather",
+       "Arguments": {
+        "city": "Paris"
+       }
+      }
+     ]
+    },
+    {
+     "Role": "tool",
+     "Content": "Sunny"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Sunny.",
+     "ReasoningContent": "Report."
+    },
+    {
+     "Role": "user",
+     "Content": "Thanks?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nNeed tool.\n</think>\n\nChecking.\n\n<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\nReport.\n</think>\n\nSunny.<|im_end|>\n<|im_start|>user\nThanks?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/off/reasoning_field/server",
+   "Family": "qwen38",
+   "Preserve": false,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/off/reasoning_field/request_false",
+   "Family": "qwen38",
+   "Preserve": false,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/off/reasoning_field/request_true",
+   "Family": "qwen38",
+   "Preserve": true,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\n<think>\nThink one.\n</think>\n\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\n<think>\nThink two.\n</think>\n\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/off/tool_turn/server",
+   "Family": "qwen38",
+   "Preserve": false,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "Weather?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Checking.",
+     "ReasoningContent": "Need tool.",
+     "ToolCalls": [
+      {
+       "Name": "weather",
+       "Arguments": {
+        "city": "Paris"
+       }
+      }
+     ]
+    },
+    {
+     "Role": "tool",
+     "Content": "Sunny"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Sunny.",
+     "ReasoningContent": "Report."
+    },
+    {
+     "Role": "user",
+     "Content": "Thanks?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\nChecking.\n\n<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response><|im_end|>\n<|im_start|>assistant\nSunny.<|im_end|>\n<|im_start|>user\nThanks?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/off/tool_turn/request_false",
+   "Family": "qwen38",
+   "Preserve": false,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "Weather?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Checking.",
+     "ReasoningContent": "Need tool.",
+     "ToolCalls": [
+      {
+       "Name": "weather",
+       "Arguments": {
+        "city": "Paris"
+       }
+      }
+     ]
+    },
+    {
+     "Role": "tool",
+     "Content": "Sunny"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Sunny.",
+     "ReasoningContent": "Report."
+    },
+    {
+     "Role": "user",
+     "Content": "Thanks?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\nChecking.\n\n<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response><|im_end|>\n<|im_start|>assistant\nSunny.<|im_end|>\n<|im_start|>user\nThanks?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "qwen38/off/tool_turn/request_true",
+   "Family": "qwen38",
+   "Preserve": true,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "Weather?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Checking.",
+     "ReasoningContent": "Need tool.",
+     "ToolCalls": [
+      {
+       "Name": "weather",
+       "Arguments": {
+        "city": "Paris"
+       }
+      }
+     ]
+    },
+    {
+     "Role": "tool",
+     "Content": "Sunny"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Sunny.",
+     "ReasoningContent": "Report."
+    },
+    {
+     "Role": "user",
+     "Content": "Thanks?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nNeed tool.\n</think>\n\nChecking.\n\n<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\nReport.\n</think>\n\nSunny.<|im_end|>\n<|im_start|>user\nThanks?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "granite4/on/reasoning_field/server",
+   "Family": "granite4",
+   "Preserve": true,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\n<think>\nThink one.\n</think>\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\n<think>\nThink two.\n</think>\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "granite4/on/reasoning_field/request_false",
+   "Family": "granite4",
+   "Preserve": false,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\n<think></think>\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\n<think></think>\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "granite4/on/reasoning_field/request_true",
+   "Family": "granite4",
+   "Preserve": true,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\n<think>\nThink one.\n</think>\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\n<think>\nThink two.\n</think>\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "granite4/off/reasoning_field/server",
+   "Family": "granite4",
+   "Preserve": false,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\n<think></think>\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\n<think></think>\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "granite4/off/reasoning_field/request_false",
+   "Family": "granite4",
+   "Preserve": false,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\n<think></think>\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\n<think></think>\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  },
+  {
+   "Name": "granite4/off/reasoning_field/request_true",
+   "Family": "granite4",
+   "Preserve": true,
+   "Messages": [
+    {
+     "Role": "user",
+     "Content": "First?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "One.",
+     "ReasoningContent": "Think one."
+    },
+    {
+     "Role": "user",
+     "Content": "Second?"
+    },
+    {
+     "Role": "assistant",
+     "Content": "Two.",
+     "ReasoningContent": "Think two."
+    },
+    {
+     "Role": "user",
+     "Content": "Third?"
+    }
+   ],
+   "Prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nFirst?<|im_end|>\n<|im_start|>assistant\n<think>\nThink one.\n</think>\nOne.<|im_end|>\n<|im_start|>user\nSecond?<|im_end|>\n<|im_start|>assistant\n<think>\nThink two.\n</think>\nTwo.<|im_end|>\n<|im_start|>user\nThird?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  }
+ ]
+}

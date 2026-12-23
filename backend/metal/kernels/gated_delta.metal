@@ -5,6 +5,7 @@ struct DeltaShape {
     uint tokens;
     uint keyHeads;
     uint valueHeads;
+    uint reset;
 };
 
 struct DeltaPreparation {
@@ -12,6 +13,7 @@ struct DeltaPreparation {
 };
 
 constant bool independentRows [[function_constant(1)]];
+constant bool promptSpans [[function_constant(2)]];
 
 // Each SIMD group prepares one head. All token rows read the same
 // immutable prefix, so speculative pairs can be prepared in parallel.
@@ -23,8 +25,19 @@ kernel void gated_delta_prepare128(
     device float *decay [[buffer(9)]], device float *beta [[buffer(10)]],
     constant DeltaPreparation &shape [[buffer(11)]],
     constant uint2 *states [[buffer(12), function_constant(independentRows)]],
-    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
-    const uint head = group.x, token = group.y;
+    constant uint4 *spans [[buffer(13), function_constant(promptSpans)]],
+    uint3 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint head = group.x;
+    uint token = group.y, start = 0, slot = 0;
+    bool reset = false;
+    if (promptSpans) {
+        uint4 span = spans[group.z];
+        if (group.y >= span.y) return;
+        start = span.x;
+        token += start;
+        slot = span.z;
+        reset = span.w == 0;
+    }
     const uint qkHeads = 2 * shape.keyHeads, dataHeads = qkHeads + shape.valueHeads;
     if (head == dataHeads) {
         const uint base = 2 * token * shape.valueHeads;
@@ -49,19 +62,17 @@ kernel void gated_delta_prepare128(
         for (uint tap = 0; tap + 1 < shape.taps; ++tap) {
             float4 prior = state.y == 0 ? float4(0.f) : history[historyBase + tap * rowWidth];
             value = fma(prior, filters[tap * rowWidth + part], value);
+            // Each lane owns its channel. Shift into the tap already consumed.
+            if (tap > 0) history[historyBase + (tap - 1) * rowWidth] = prior;
         }
         value = fma(current, filters[(shape.taps - 1) * rowWidth + part], value);
-        // All reads and writes for this channel belong to the same lane.
-        for (uint tap = 0; tap + 2 < shape.taps; ++tap)
-            history[historyBase + tap * rowWidth] =
-                state.y == 0 ? float4(0.f) : history[historyBase + (tap + 1) * rowWidth];
         if (shape.taps > 1)
             history[historyBase + (shape.taps - 2) * rowWidth] = current;
     } else {
         for (uint tap = 0; tap < shape.taps; tap++) {
-            const int row = int(token) + int(tap) + 1 - int(shape.taps);
-            const float4 x = row >= 0 ? qkv[uint(row) * (shape.qkvStride / 4) + part]
-                                      : history[uint(row + int(shape.taps) - 1) * rowWidth + part];
+            const int row = int(group.y) + int(tap) + 1 - int(shape.taps);
+            const float4 x = row >= 0 ? qkv[(start + uint(row)) * (shape.qkvStride / 4) + part]
+                : reset ? float4(0.f) : history[(slot * (shape.taps - 1) + uint(row + int(shape.taps) - 1)) * rowWidth + part];
             value = fma(x, filters[tap * rowWidth + part], value);
         }
     }
@@ -75,6 +86,25 @@ kernel void gated_delta_prepare128(
         }
     } else {
         v[(token * shape.valueHeads + head - qkHeads) * 32 + lane] = value;
+    }
+}
+
+// One lane owns four channels throughout the shift. Older history is
+// consumed in increasing order, so short appends can update it in place.
+kernel void gated_delta_history(device const float4 *qkv [[buffer(0)]],
+                                device float4 *history [[buffer(1)]],
+                                constant uint4 *spans [[buffer(2)]],
+                                constant uint3 &shape [[buffer(3)]],
+                                uint2 gid [[thread_position_in_grid]]) {
+    uint4 span = spans[gid.y];
+    uint start = span.x, rows = span.y, slot = span.z, pos = span.w;
+    uint keep = shape.x, width = shape.y, stride = shape.z;
+    uint first = slot * keep * width + gid.x;
+    for (uint i = 0; i < keep; ++i) {
+        uint row = rows + i;
+        float4 v = row >= keep ? qkv[(start + row - keep) * stride + gid.x]
+                               : pos ? history[first + row * width] : float4(0.f);
+        history[first + i * width] = v;
     }
 }
 
@@ -129,17 +159,30 @@ kernel void gated_delta128(device const float4 *query [[buffer(0)]],
                            device float4 *next [[buffer(8)]],
                            device float4 *first [[buffer(9)]],
                            constant uint2 *states [[buffer(10), function_constant(independentRows)]],
+                           constant uint4 *spans [[buffer(11), function_constant(promptSpans)]],
                            uint2 gid [[thread_position_in_grid]]) {
     const uint row = gid.x / 4, lane = gid.x % 4;
     const uint head = row / 128, feature = row % 128;
     const uint keyHead = head % shape.keyHeads;
-    const uint2 slot = independentRows ? states[gid.y] : uint2(0, 1);
-    const uint firstToken = independentRows ? gid.y : 0;
-    const uint endToken = independentRows ? gid.y + 1 : shape.tokens;
-    const uint baseRow = slot.x * (shape.valueHeads * 128) + row;
+    // Each prompt owns a contiguous token range and a distinct state slot.
+    uint slot = 0, firstToken = 0, endToken = shape.tokens;
+    bool reset = shape.reset != 0;
+    if (promptSpans) {
+        uint4 span = spans[gid.y];
+        firstToken = span.x;
+        endToken = firstToken + span.y;
+        slot = span.z;
+        reset = span.w == 0;
+    } else if (independentRows) {
+        slot = states[gid.y].x;
+        reset = states[gid.y].y == 0;
+        firstToken = gid.y;
+        endToken = firstToken + 1;
+    }
+    const uint baseRow = slot * (shape.valueHeads * 128) + row;
     float4 state[8];
     for (uint i = 0; i < 8; i++) {
-        state[i] = slot.y == 0 ? float4(0.f) : parent[baseRow * 32 + lane + 4*i];
+        state[i] = reset ? float4(0.f) : parent[baseRow * 32 + lane + 4*i];
     }
     for (uint t = firstToken; t < endToken; t++) {
         const uint pos = t * shape.valueHeads + head;

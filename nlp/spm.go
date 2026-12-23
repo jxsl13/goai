@@ -28,7 +28,7 @@ type SPM struct {
 	dummy  bool           // prepend a ▁ (add_dummy_prefix)
 	byteID [256]int       // id of the <0xNN> byte piece, −1 when absent
 
-	specials specialSet // markers parsed only by EncodeSpecial (§B60)
+	specials specialSet
 }
 
 // SPMOption configures an SPM tokenizer (functional-options idiom, §C12).
@@ -99,13 +99,19 @@ func NewSPM(vocab []UnigramPiece, opts ...SPMOption) (*SPM, error) {
 // SPM merges over the WHOLE input (no pre-tokenization), so the old full-rescan loop
 // was O(N²) and quadratic on long prompts (8 KB: 199 ms → 1 ms; ~600× at 33 KB).
 //
-// It treats text as LITERAL and never emits a registered special marker's id, so it is
-// the right entry point for untrusted input (§B60); [SPM.EncodeSpecial] is the one that
-// parses markers. Spaces are escaped to ▁ first — which means a literal ▁ already in
+// It accepts GGUF USER_DEFINED whitespace pieces as literal text. Other registered
+// markers are parsed only by [SPM.EncodeSpecial]. Spaces are escaped to ▁ first — which means a literal ▁ already in
 // text is indistinguishable from a space and will decode back as one, silently.
 // [ContainsSpaceMeta] detects that input; SentencePiece specifies no escape for it and
 // neither does GoAI (see [ContainsSpaceMeta] for why inventing one would be worse).
 func (s *SPM) Encode(text string) []int {
+	return s.specials.encodeWith(text, s.specials.whitespace, s.encodeText)
+}
+
+func (s *SPM) encodeText(text string) []int {
+	if text == "" {
+		return nil
+	}
 	str := strings.ReplaceAll(text, " ", spaceMeta)
 	if s.dummy {
 		str = spaceMeta + str
@@ -408,7 +414,10 @@ func SPMFromGGUF(meta map[string]any) (*SPM, error) {
 		}
 		vocab[i] = UnigramPiece{Piece: piece, Score: score}
 	}
-	var opts []SPMOption
+	// add_space_prefix defaults to true for SentencePiece, as in llama.cpp. Gemma
+	// and ERNIE (PaddleOCR-VL) set it to false: their pieces after a special
+	// token or at the start of the text carry no leading ▁.
+	opts := []SPMOption{WithSPMDummyPrefix(metaBool(meta, ggufTokAddSpacePrefix, true))}
 	if unk, ok := ggufTokenID(meta[ggufTokUnkID]); ok {
 		opts = append(opts, WithSPMUnkID(unk))
 	}
@@ -417,11 +426,11 @@ func SPMFromGGUF(meta map[string]any) (*SPM, error) {
 		return nil, err
 	}
 	// Control / user-defined / unknown tokens become the EncodeSpecial marker set (§B60).
-	// Plain Encode is unaffected: it still treats every marker as literal text.
+	// Plain Encode recognizes only the whitespace-only USER_DEFINED subset.
 	texts := make([]string, len(vocab))
 	for i, p := range vocab {
 		texts[i] = p.Piece
 	}
-	s.AddSpecialTokens(ggufSpecials(meta, texts))
+	s.specials.add(ggufSpecials(meta, texts))
 	return s, nil
 }

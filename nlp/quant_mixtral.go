@@ -115,7 +115,7 @@ func (m *QuantMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 
 func (m *QuantMoE) route(logits []float64) ([]int, []float64) {
 	if m.selectionBias != nil {
-		return m.biasedRoute(logits)
+		return routeWithSelectionBias(logits, m.selectionBias, m.TopK, m.sigmoidGate, true, m.selectionWeightScale)
 	}
 	selected, weights := nn.TopKGating(logits, m.TopK)
 	if m.RawWeightsScale > 0 && len(selected) != 0 {
@@ -131,12 +131,12 @@ func (m *QuantMoE) route(logits []float64) ([]int, []float64) {
 	return selected, weights
 }
 
-// biasedRoute ranks activated scores with the selection bias. The weights
+// routeWithSelectionBias ranks activated scores with the selection bias. The weights
 // preserve the original probabilities, normalized over the selected experts.
-func (m *QuantMoE) biasedRoute(logits []float64) ([]int, []float64) {
+func routeWithSelectionBias(logits []float64, bias []float32, topK int, sigmoid, normalize bool, scale float64) ([]int, []float64) {
 	probs := make([]float32, len(logits))
 	scores := make([]float64, len(logits))
-	if m.sigmoidGate {
+	if sigmoid {
 		for i, logit := range logits {
 			probs[i] = float32(1 / (1 + math.Exp(-logit)))
 		}
@@ -152,16 +152,19 @@ func (m *QuantMoE) biasedRoute(logits []float64) ([]int, []float64) {
 		}
 	}
 	for i, prob := range probs {
-		scores[i] = float64(prob + m.selectionBias[i])
+		scores[i] = float64(prob + bias[i])
 	}
-	selected, weights := nn.TopKGating(scores, m.TopK)
-	var total float32
-	for _, expert := range selected {
-		total += probs[expert]
+	selected, weights := nn.TopKGating(scores, topK)
+	total := float32(1)
+	if normalize {
+		total = 0
+		for _, expert := range selected {
+			total += probs[expert]
+		}
+		total = max(total, 0x1p-14)
 	}
-	total = max(total, 0x1p-14)
 	for i, expert := range selected {
-		weights[i] = float64(probs[expert]/total) * m.selectionWeightScale
+		weights[i] = float64(probs[expert]/total) * scale
 	}
 	return selected, weights
 }
@@ -256,7 +259,7 @@ func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Ten
 			return out, err
 		}
 	}
-	if kernel := hostmoe.Select(ctx, x, experts); kernel != nil && ctx.Backend == backend.Default() {
+	if kernel := hostmoe.Select(ctx, x, experts); kernel != nil {
 		if hostRoutes := m.hostPrefillRoutes(routes, x.Shape()[1]); hostRoutes != nil {
 			return kernel(x, hostRoutes, func(e int, batch *tensor.Tensor) (*tensor.Tensor, error) {
 				return m.Experts[e].Forward(ctx, batch)

@@ -73,7 +73,7 @@ func TestMixedQGroupExactExpansionAndBoundedParity(t *testing.T) {
 	const k = 256
 	ns := [3]int{256, 64, 64}
 	weights := uploadMixedQGroupWeights(t, k, ns)
-	group, err := NewResidentQGroup(weights[:]...)
+	group, err := NewResidentQGroup(weights[0], weights[1], weights[2])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestMixedQGroupSupportsM2Decode(t *testing.T) {
 		t.Skip("requires M2 Metal")
 	}
 	weights := uploadMixedQGroupWeights(t, 256, [3]int{512, 64, 64})
-	group, err := NewResidentQGroup(weights[:]...)
+	group, err := NewResidentQGroup(weights[0], weights[1], weights[2])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestMixedQGroupProfileProvesOneGEMM(t *testing.T) {
 	const k, m = 256, 64
 	ns := [3]int{256, 64, 64}
 	weights := uploadMixedQGroupWeights(t, k, ns)
-	group, err := NewResidentQGroup(weights[:]...)
+	group, err := NewResidentQGroup(weights[0], weights[1], weights[2])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestMixedQGroupProjectionGate(t *testing.T) {
 	for i := range groups {
 		weights[i] = uploadMixedQGroupWeights(t, k, ns)
 		var err error
-		grouped[i], err = NewResidentQGroup(weights[i][:]...)
+		grouped[i], err = NewResidentQGroup(weights[i][0], weights[i][1], weights[i][2])
 		if err != nil {
 			t.Fatal(err)
 		}

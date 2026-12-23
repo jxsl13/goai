@@ -6,11 +6,12 @@ package cpuq8k
 // #include <stdint.h>
 // void q5_exact_matvec(const float *x, const uint8_t *weights, float *out, int rows, int blocks);
 // void q5_exact_matmat(const float *x, const uint8_t *weights, float *out, int rows, int cols, int blocks, int stride);
-// void q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks);
-// void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks);
-// int q5_packed_team(q8k_team *team, const float *x, const uint8_t *weights, float *out, int rows, int blocks, int width);
-// void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int rows, int blocks);
-// void q5_packed_matmat(const float *x, const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride);
+// int q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks, int allow_rebase);
+// void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks, int rebased);
+// int q5_packed_team(q8k_team *team, const float *x, const uint8_t *weights, float *out, int rows, int blocks, int width, int rebased);
+// void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int rows, int blocks, int rebased);
+// void q5_interleave_inputs(const float *x, float *interleaved, int rows, int width);
+// void q5_packed_matmat(const float *x, const float *interleaved, const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride, int paired, int rebased);
 import "C"
 
 import (
@@ -25,28 +26,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// QMatMul accelerates single-row Q5_K using the GGUF CPU reduction order.
-func (p provider) QMatMul(x *tensor.Tensor, weight []byte, qt uint32, n, k int) (*tensor.Tensor, error) {
-	if x == nil || x.Ndim() != 2 || x.Shape()[0] != 1 {
-		return nil, backend.ErrQuantUnsupported
-	}
-	return p.q5Project(x, weight, qt, n, k)
-}
-
-// QMatMulStrictBatch shares Q5_K dequantization across input rows while
-// retaining the accumulation order of QMatMul for each result.
-func (p provider) QMatMulStrictBatch(x *tensor.Tensor, weight []byte, qt uint32, n, k int) (*tensor.Tensor, error) {
-	if x == nil || x.Ndim() != 2 || x.Shape()[0] < 2 || x.Shape()[0] > shortI8MMPrefillRows {
-		return nil, backend.ErrQuantUnsupported
-	}
-	return p.q5Project(x, weight, qt, n, k)
-}
-
-func (p provider) q5Project(x *tensor.Tensor, weight []byte, qt uint32, n, k int) (*tensor.Tensor, error) {
-	if qt != uint32(gguf.Q5_K) ||
-		x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU || n == 0 || k == 0 {
-		return nil, backend.ErrQuantUnsupported
-	}
+func (p provider) q5Project(x *tensor.Tensor, weight []byte, n, k int) (*tensor.Tensor, error) {
 	if n <= 0 || k <= 0 || k%256 != 0 || x.Shape()[1] != k || n > math.MaxInt32 || k > math.MaxInt32 {
 		return nil, fmt.Errorf("cpu-q8k: invalid Q5_K projection dimensions %d by %d", n, k)
 	}
@@ -67,11 +47,14 @@ func (p provider) q5Project(x *tensor.Tensor, weight []byte, qt uint32, n, k int
 	}
 	out := tensor.New(tensor.F32, tensor.Shape{rows, n})
 	dst := out.Storage().F32()
-	runExactQ5(p.pool, src, weight, dst, rows, n, k, false)
+	runExactQ5(p.pool, src, weight, dst, rows, n, k, q5Raw)
 	return out, nil
 }
 
-func runExactQ5(pool *workerPool, src []float32, weight []byte, dst []float32, rows, n, k int, packed bool) {
+var q5InputPool = sync.Pool{New: func() any { return new([]float32) }}
+
+func runExactQ5(pool *workerPool, src []float32, weight []byte, dst []float32, rows, n, k int, layout q5Layout) {
+	packed, rebased := layout != q5Raw, q5RebaseFlag(layout)
 	blocks := k / 256
 	stride := blocks * q5RawBlockBytes
 	if packed {
@@ -84,7 +67,7 @@ func runExactQ5(pool *workerPool, src []float32, weight []byte, dst []float32, r
 		if useTeam && limit >= 2 {
 			team := pool.readLockTeam(limit)
 			ok := team != nil && C.q5_packed_team(team, (*C.float)(&src[0]), (*C.uint8_t)(&weight[0]),
-				(*C.float)(&dst[0]), C.int(n), C.int(blocks), C.int(limit)) != 0
+				(*C.float)(&dst[0]), C.int(n), C.int(blocks), C.int(limit), rebased) != 0
 			pool.mu.RUnlock()
 			pool.leave()
 			if ok {
@@ -97,20 +80,53 @@ func runExactQ5(pool *workerPool, src []float32, weight []byte, dst []float32, r
 	if pool != nil && workers > 1 {
 		pool.parkIdle()
 	}
+	var interleaved *C.float
+	if packed && rows >= 4 {
+		fullRows := rows &^ 3
+		size := fullRows * k
+		scratch := q5InputPool.Get().(*[]float32)
+		if cap(*scratch) < size {
+			*scratch = make([]float32, size)
+		}
+		buf := (*scratch)[:size]
+		defer q5InputPool.Put(scratch)
+		interleaved = (*C.float)(&buf[0])
+		C.q5_interleave_inputs((*C.float)(&src[0]), interleaved, C.int(fullRows), C.int(k))
+	}
+	// Large prompt tiles amortize the split feature pass on the M2 Pro.
+	var paired C.int
+	if pool != nil && pool.groupLimit > 0 && rows >= 16 {
+		paired = 1
+	}
 	parallel.Rows(workers, func(lo, hi int) {
 		first, end := lo*n/workers, hi*n/workers
 		input, w, output := (*C.float)(&src[0]), (*C.uint8_t)(&weight[first*stride]), (*C.float)(&dst[first])
 		switch {
 		case packed && rows == 1:
-			C.q5_packed_matvec(input, w, output, C.int(end-first), C.int(blocks))
+			C.q5_packed_matvec(input, w, output, C.int(end-first), C.int(blocks), rebased)
 		case packed:
-			C.q5_packed_matmat(input, w, output, C.int(rows), C.int(end-first), C.int(blocks), C.int(n))
+			C.q5_packed_matmat(input, interleaved, w, output, C.int(rows), C.int(end-first), C.int(blocks), C.int(n), paired, rebased)
 		case rows == 1:
 			C.q5_exact_matvec(input, w, output, C.int(end-first), C.int(blocks))
 		default:
 			C.q5_exact_matmat(input, w, output, C.int(rows), C.int(end-first), C.int(blocks), C.int(n))
 		}
 	})
+}
+
+type q5Layout int
+
+const (
+	q5Raw q5Layout = iota
+	q5Packed
+	q5Rebased
+)
+
+func q5RebaseFlag(layout q5Layout) C.int {
+	if layout == q5Rebased {
+		return 1
+	}
+	return 0
 }
 
 const q5RawBlockBytes = 176
@@ -125,6 +141,7 @@ type exactQ5Weight struct {
 	packed, raw []byte
 	rawOnce     sync.Once
 	rows, cols  int
+	layout      q5Layout
 }
 
 func (p provider) uploadExactQ5(raw []byte, rows, cols int) (backend.ResidentWeight, error) {
@@ -140,8 +157,12 @@ func (p provider) uploadExactQ5(raw []byte, rows, cols int) (backend.ResidentWei
 		return nil, fmt.Errorf("cpu-q8k: invalid Q5_K projection weight size %d", len(raw))
 	}
 	packed := make([]byte, rows*blocks*q5PackedBlockBytes)
-	C.q5_exact_pack((*C.uint8_t)(&raw[0]), (*C.uint8_t)(&packed[0]), C.size_t(rows*blocks))
-	w := &exactQ5Weight{pool: p.pool, packed: packed, rows: rows, cols: cols}
+	var allowRebase C.int
+	if p.pool != nil && p.pool.groupLimit > 0 {
+		allowRebase = 1
+	}
+	layout := q5Layout(C.q5_exact_pack((*C.uint8_t)(&raw[0]), (*C.uint8_t)(&packed[0]), C.size_t(rows*blocks), allowRebase))
+	w := &exactQ5Weight{pool: p.pool, packed: packed, rows: rows, cols: cols, layout: layout}
 	if p.pool != nil {
 		p.pool.acquire()
 		w.cleanup = runtime.AddCleanup(w, (*workerPool).release, p.pool)
@@ -165,7 +186,7 @@ func (w *exactQ5Weight) original() []byte {
 	w.rawOnce.Do(func() {
 		blocks := w.rows * (w.cols / 256)
 		w.raw = make([]byte, blocks*q5RawBlockBytes)
-		C.q5_exact_unpack((*C.uint8_t)(&w.packed[0]), (*C.uint8_t)(&w.raw[0]), C.size_t(blocks))
+		C.q5_exact_unpack((*C.uint8_t)(&w.packed[0]), (*C.uint8_t)(&w.raw[0]), C.size_t(blocks), q5RebaseFlag(w.layout))
 	})
 	return w.raw
 }
@@ -201,7 +222,7 @@ func (w *exactQ5Weight) QMatMulInto(x, out *tensor.Tensor) error {
 	return nil
 }
 
-func (w *exactQ5Weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, error) {
+func (w *exactQ5Weight) QMatMulStrictBatch(x, reuse *tensor.Tensor) (*tensor.Tensor, error) {
 	if x == nil || x.Ndim() != 2 || x.Shape()[0] < 2 || x.Shape()[0] > shortI8MMPrefillRows ||
 		x.Shape()[1] != w.cols || x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU {
 		return nil, backend.ErrQuantUnsupported
@@ -217,7 +238,7 @@ func (w *exactQ5Weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, er
 	if w.packed == nil {
 		return nil, fmt.Errorf("cpu-q8k: weight is closed")
 	}
-	out := tensor.New(tensor.F32, tensor.Shape{x.Shape()[0], w.rows})
+	out := strictBatchOutput(x, reuse, w.rows)
 	w.project(x, out)
 	return out, nil
 }
@@ -225,5 +246,9 @@ func (w *exactQ5Weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, er
 func (w *exactQ5Weight) project(x, out *tensor.Tensor) {
 	x = x.Contiguous()
 	src := x.Storage().F32()[x.Offset():][:x.Numel()]
-	runExactQ5(w.pool, src, w.packed, out.Storage().F32(), x.Shape()[0], w.rows, w.cols, true)
+	weights := w.packed
+	if w.layout == q5Raw {
+		weights = w.original()
+	}
+	runExactQ5(w.pool, src, weights, out.Storage().F32(), x.Shape()[0], w.rows, w.cols, w.layout)
 }

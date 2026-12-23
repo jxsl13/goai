@@ -63,6 +63,65 @@ kernel void qmatmul_legacy_indexed(
     }
 }
 
+inline float4 indexed_q4_0_values(uchar4 packed, bool high) {
+    return float4(high ? packed >> 4 : packed & 15) - 8.0f;
+}
+
+inline float2 indexed_q4_0_dot(device const float *x, device const uchar *weights,
+                               uint blocks, uint n, uint col, ushort lane) {
+    if (col >= n) return float2(0);
+    uint feature = 4*(lane%4), rowBytes = blocks*18;
+    device const uchar *w = weights + ulong(col)*rowBytes;
+    float4 a = 0, b = 0;
+    for (uint block = lane/4; block < blocks; block += 8) {
+        device const uchar *first = w + 18*block;
+        device const float4 *input = (device const float4 *)(x+32*block+feature);
+        float4 low = input[0], high = input[4];
+        uchar4 packed = *(device const packed_uchar4 *)(first+2+feature);
+        float scale = float(*(device const half *)first);
+        a = fma(low, scale*indexed_q4_0_values(packed, false), a);
+        a = fma(high, scale*indexed_q4_0_values(packed, true), a);
+        if (col+1 < n) {
+            device const uchar *second = first+rowBytes;
+            uchar4 other = *(device const packed_uchar4 *)(second+2+feature);
+            float nextScale = float(*(device const half *)second);
+            b = fma(low, nextScale*indexed_q4_0_values(other, false), b);
+            b = fma(high, nextScale*indexed_q4_0_values(other, true), b);
+        }
+    }
+    return float2(simd_sum(dot(a, float4(1))), simd_sum(dot(b, float4(1))));
+}
+
+kernel void qmatmul_q4_0_indexed(
+    device const float *input [[buffer(0)]], device const uchar *weights [[buffer(1)]],
+    device const uchar *up [[buffer(2)]], device float *out [[buffer(3)]],
+    device const uint *expert [[buffer(4)]], constant uint *shape [[buffer(5)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],
+    ushort simd [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float2 projectedUp;
+    constexpr uint down = 0, gateUp = 1, squaredUp = 2;
+    uint k = shape[0], n = shape[1], topK = shape[2], pass = shape[3], slot = group.y;
+    uint col = pass == gateUp ? 2*group.x : 4*group.x+2*simd;
+    uint blocks = k/32;
+    bool upPass = pass == gateUp && simd == 1;
+    device const uchar *bank = (upPass ? up : weights) + ulong(expert[slot])*n*blocks*18;
+    device const float *x = input + ulong(pass == down ? slot : slot/topK)*k;
+    float2 sum = indexed_q4_0_dot(x, bank, blocks, n, col, lane);
+    if (pass == gateUp) {
+        if (upPass && lane == 0) projectedUp = sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (upPass) return;
+        if (lane == 0) sum = (sum/(1.0f+exp(-sum)))*projectedUp;
+    } else if (pass == squaredUp) {
+        sum = max(sum, 0.0f);
+        sum *= sum;
+    }
+    if (lane == 0) {
+        if (col < n) out[ulong(slot)*n+col] = sum.x;
+        if (col+1 < n) out[ulong(slot)*n+col+1] = sum.y;
+    }
+}
+
 inline float routing_score(float value) {
     uint magnitude = as_type<uint>(value) & 0x7fffffffu;
     return magnitude > 0x7f800000u ? -INFINITY : value;
@@ -100,10 +159,10 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         invSum = 1.0f / simd_sum(partial);
     }
 
-    bool parallelSort = p.topK == 8;
+    bool parallelSort = p.topK <= 8;
     uint selectedID = UINT_MAX;
     float selectedWeight = 0.0f;
-    // Keep four or eight scores per lane in registers and clear the
+    // Keep two, four or eight scores per lane in registers and clear the
     // winning slot after each rank.
     bool useRegisters = p.preload != 0;
     bool wide = p.preload == 8;
@@ -111,8 +170,10 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
     uint4 candidateHigh = candidate + 128;
     float4 values = 0;
     float4 valuesHigh = 0;
-    uint remaining = wide ? 255u : 15u;
-    if (useRegisters) {
+    uint remaining = (1u << p.preload) - 1u;
+    if (p.preload == 2) {
+        values.xy = float2(routing_score(logits[lane]), routing_score(logits[lane + 32]));
+    } else if (useRegisters) {
         values = float4(routing_score(logits[candidate[0]]), routing_score(logits[candidate[1]]),
                         routing_score(logits[candidate[2]]), routing_score(logits[candidate[3]]));
     }
@@ -169,7 +230,7 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         earlier = best;
         earlierID = id;
     }
-    if (p.raw) {
+    if (p.raw == 1) {
         float partial = 0.0f;
         for (uint i = lane; i < p.experts; i += 32) {
             float score = routing_score(logits[i]);
@@ -177,16 +238,17 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         }
         total = simd_sum(partial);
     }
+    if (p.raw == 2) total = 1.0f;
     if (p.biasMode) total = max(total, 0x1p-14f);
     if (parallelSort) {
-        // The first eight lanes carry one expert each. Count the smaller
-        // IDs to place each expert in the residual reduction's order.
+        // Lanes past topK hold UINT_MAX, so they cannot move a valid
+        // expert when we count smaller IDs for the residual reduction.
         uint index = 0;
         #pragma clang loop unroll(full)
         for (ushort rank = 0; rank < 8; rank++) {
             index += simd_shuffle(selectedID, rank) < selectedID;
         }
-        if (lane < 8) {
+        if (lane < p.topK) {
             experts[index] = selectedID;
             weights[index] = selectedWeight * (p.scale / total);
         }
@@ -249,6 +311,10 @@ kernel void init_expert_groups(device ExpertGroups &groups [[buffer(0)]],
     groups.gateZ = groups.downZ = 1;
 }
 
+struct ExpertGroupParams {
+    uint slots, slotsPerInput, tileRows;
+};
+
 // Reserve one compact range per expert. The inverse mapping restores token
 // and expert order even when GPU scheduling changes the order of those ranges.
 kernel void group_experts(device const uint *routes [[buffer(0)]],
@@ -256,14 +322,27 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
                           device uint *mapping [[buffer(2)]],
                           device ExpertTile *tiles [[buffer(3)]],
                           device ExpertGroups &groups [[buffer(4)]],
-                          constant uint2 &p [[buffer(5)]],
+                          constant ExpertGroupParams &p [[buffer(5)]],
                           uint expert [[threadgroup_position_in_grid]],
                           ushort lane [[thread_index_in_simdgroup]]) {
-    uint count = 0;
-    for (uint slot = lane; slot < p.x; slot += 32) count += routes[slot] == expert;
-    count = simd_sum(count);
+    // Contiguous lane ranges preserve slot order with a single prefix sum.
+    // Four masks per lane cover a 512-token chunk with eight routes per token.
+    constexpr uint cachedSlots = 4 * 32;
+    uint perLane = (p.slots + 31) / 32;
+    uint begin = lane * perLane;
+    uint end = min(begin + perLane, p.slots);
+    uint matches = 0;
+    uint4 bits = 0;
+    #pragma clang loop unroll_count(8)
+    for (uint slot = begin; slot < end; ++slot) {
+        uint j = slot - begin;
+        bool hit = routes[slot] == expert;
+        matches += hit;
+        if (j < cachedSlots) bits[j / 32] |= uint(hit) << (j % 32);
+    }
+    uint count = simd_sum(matches);
     if (!count) return;
-    uint tileCount = (count + 31) / 32;
+    uint tileCount = (count + p.tileRows - 1) / p.tileRows;
     uint first = 0, firstTile = 0;
     if (lane == 0) {
         first = atomic_fetch_add_explicit(&groups.rows, count, memory_order_relaxed);
@@ -273,18 +352,55 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
     first = simd_broadcast_first(first);
     firstTile = simd_broadcast_first(firstTile);
     for (uint i = lane; i < tileCount; i += 32) {
-        tiles[firstTile + i] = ExpertTile{int(expert), int(first + 32*i), int(min(32u, count - 32*i))};
+        tiles[firstTile + i] = ExpertTile{int(expert), int(first + p.tileRows*i), int(min(p.tileRows, count - p.tileRows*i))};
     }
-    uint position = first;
-    for (uint base = 0; base < p.x; base += 32) {
-        uint slot = base + lane;
-        uint match = (slot < p.x && routes[slot] == expert) ? 1 : 0;
-        uint offset = simd_prefix_exclusive_sum(match);
-        if (match) {
-            uint dest = position + offset;
-            tokens[dest] = slot / p.y;
-            mapping[slot] = dest;
+    uint position = first + simd_prefix_exclusive_sum(matches);
+    if (!matches) return;
+    for (uint i = 0; i < 4; ++i) {
+        uint mask = bits[i];
+        while (mask) {
+            uint slot = begin + 32 * i + ctz(mask);
+            tokens[position] = slot / p.slotsPerInput;
+            mapping[slot] = position++;
+            mask &= mask - 1;
         }
-        position += simd_sum(match);
     }
+    // Larger batches only need to reread the uncached suffix.
+    for (uint slot = begin + cachedSlots; slot < end; ++slot) {
+        if (routes[slot] == expert) {
+            tokens[position] = slot / p.slotsPerInput;
+            mapping[slot] = position++;
+        }
+    }
+}
+
+// The M2 Pro single-column projection accumulates in input order.
+// Preserve its rounding before broadcasting the gate to the residual row.
+kernel void add_shared_expert(device const float4 *input [[buffer(0)]],
+    device const float4 *gate [[buffer(1)]], device const float4 *update [[buffer(2)]],
+    device float4 *residual [[buffer(3)]],
+    uint row [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+    constexpr uint vectors = 2048 / 4;
+    threadgroup float weight;
+    uint start = row * vectors;
+    threadgroup float4 inputs[vectors], weights[vectors];
+    for (uint j = tid; j < vectors; j += 256) {
+        inputs[j] = input[start+j];
+        weights[j] = gate[j];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        float sum = 0;
+        #pragma clang loop unroll_count(8)
+        for (uint j = 0; j < vectors; j++) {
+            float4 a = inputs[j], b = weights[j];
+            sum = fma(a.x, b.x, sum);
+            sum = fma(a.y, b.y, sum);
+            sum = fma(a.z, b.z, sum);
+            sum = fma(a.w, b.w, sum);
+        }
+        weight = 1.0f / (1.0f + exp(-sum));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint j = tid; j < vectors; j += 256) residual[start+j] += update[start+j] * weight;
 }

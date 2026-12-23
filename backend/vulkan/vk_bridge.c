@@ -548,26 +548,19 @@ static int ensure_cmd(void) {
     return 0;
 }
 
-// One descriptor pool for the process; each cached pipeline allocates its
-// descriptor set from it once (§T335) and rewrites the buffer bindings per call
-// (legal: the set is never in flight when updated — waitIdle per dispatch).
-static VkDescriptorPool gDescPool = VK_NULL_HANDLE;
+// Each cached pipeline gets a descriptor set once and rewrites its buffer
+// bindings on dispatch (§T335). A new page owns its own descriptor pool.
+#define VK_PIPELINES_PER_PAGE 32
 
-// One cached compute pipeline per distinct shader (keyed by the embedded .spv pointer). Sized
-// above the number of compute shaders the backend ships (matmul, mha, flashattn, mha_bwd,
-// conv2d, conv2d_bwd, qmatmul_q8/q4k/q6k, …) — overflowing it makes pipeline_for fail with -4
-// only once many shaders have run in one process, so keep headroom as kernels are added.
-#define VK_MAX_PIPELINES 48
-
-static int ensure_desc_pool(void) {
-    if (gDescPool) return 0;
-    VkDescriptorPoolSize psize = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * VK_MAX_PIPELINES };
+static int ensure_desc_pool(VkDescriptorPool* pool) {
+    if (*pool) return 0;
+    VkDescriptorPoolSize psize = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * VK_PIPELINES_PER_PAGE };
     VkDescriptorPoolCreateInfo dpci = {0};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpci.maxSets = VK_MAX_PIPELINES;
+    dpci.maxSets = VK_PIPELINES_PER_PAGE;
     dpci.poolSizeCount = 1;
     dpci.pPoolSizes = &psize;
-    if (vkCreateDescriptorPool(gDevice, &dpci, NULL, &gDescPool) != VK_SUCCESS) return -1;
+    if (vkCreateDescriptorPool(gDevice, &dpci, NULL, pool) != VK_SUCCESS) return -1;
     return 0;
 }
 
@@ -577,28 +570,44 @@ static int ensure_desc_pool(void) {
 // layout, shader module, and pipeline are FIXED per shader, so they are created
 // once and cached, keyed by the embedded SPIR-V pointer (stable for the process).
 // Only the data-dependent buffers, descriptor set, and command buffer stay
-// per-call. The backend is synchronous (one queue, waitIdle per call), so no lock
-// is needed on the small cache.
+// per-call. Cache lookups and insertions are serialized by the dispatch lock.
 typedef struct {
     const uint32_t*       spv;
     VkShaderModule        module;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout      plLayout;
     VkPipeline            pipe;
-    VkDescriptorSet       dset; // allocated once from gDescPool, rewritten per call (§T335)
+    VkDescriptorSet       dset; // allocated from the page pool, rewritten per call (§T335)
 } PipeCache;
 
-static PipeCache gPipes[VK_MAX_PIPELINES];
-static int gNPipes = 0;
+// Compound dispatches keep pointers to earlier lookups while compiling another
+// shader. Appending a page leaves all previously returned entries in place.
+typedef struct PipePage {
+    PipeCache entries[VK_PIPELINES_PER_PAGE];
+    int count;
+    VkDescriptorPool pool;
+    struct PipePage* next;
+} PipePage;
+
+static PipePage gPipeHead;
 
 // pipeline_for returns the cached pipeline objects for `spv` (nbuf storage-buffer
 // bindings + pushLen bytes of push constants), creating and caching them on first
 // use. Returns 0 on success (*out set), nonzero on failure.
 static int pipeline_for(const uint32_t* spv, int spvLen, int nbuf, uint32_t pushLen, PipeCache** out) {
-    for (int i = 0; i < gNPipes; ++i) {
-        if (gPipes[i].spv == spv) { *out = &gPipes[i]; return 0; }
+    PipePage* page = &gPipeHead;
+    for (;;) {
+        for (int i = 0; i < page->count; ++i) {
+            if (page->entries[i].spv == spv) { *out = &page->entries[i]; return 0; }
+        }
+        if (!page->next) break;
+        page = page->next;
     }
-    if (gNPipes >= VK_MAX_PIPELINES) return -4;
+    if (page->count == VK_PIPELINES_PER_PAGE) {
+        page->next = calloc(1, sizeof(*page));
+        if (!page->next) return -3;
+        page = page->next;
+    }
     PipeCache pc = {0};
     pc.spv = spv;
 
@@ -654,10 +663,10 @@ static int pipeline_for(const uint32_t* spv, int spvLen, int nbuf, uint32_t push
 
     // The descriptor set lives as long as the pipeline: allocated once here,
     // its buffer bindings rewritten per dispatch (§T335).
-    int descOK = ensure_desc_pool() == 0;
+    int descOK = ensure_desc_pool(&page->pool) == 0;
     VkDescriptorSetAllocateInfo dsai = {0};
     dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool = gDescPool;
+    dsai.descriptorPool = page->pool;
     dsai.descriptorSetCount = 1;
     dsai.pSetLayouts = &pc.dsl;
     if (!descOK ||
@@ -669,9 +678,8 @@ static int pipeline_for(const uint32_t* spv, int spvLen, int nbuf, uint32_t push
         return -3;
     }
 
-    gPipes[gNPipes] = pc;
-    *out = &gPipes[gNPipes];
-    gNPipes++;
+    page->entries[page->count] = pc;
+    *out = &page->entries[page->count++];
     return 0;
 }
 
@@ -1215,6 +1223,34 @@ int vk_crossentropy_f32(const uint32_t* spv, int spvLen,
     int up[3] = {1, 1, 0}, down[3] = {0, 0, 1};
     struct { int32_t b; int32_t c; } pc = { b, c };
     return vk_dispatch(spv, spvLen, 3, lens, data, up, down, &pc, sizeof(pc), (uint32_t)b, 1u, 1u);
+}
+
+// vk_grid_sample_f32: one invocation per grid point, 256 per workgroup.
+int vk_grid_sample_f32(const uint32_t* spv, int spvLen, const float* X, const float* G, float* O,
+                       int n, int c, int h, int w, int points, int alignCorners) {
+    VkDeviceSize lens[3] = {
+        (VkDeviceSize)n * c * h * w * sizeof(float),
+        (VkDeviceSize)n * points * 2 * sizeof(float),
+        (VkDeviceSize)n * c * points * sizeof(float),
+    };
+    void* data[3] = { (void*)X, (void*)G, O };
+    int up[3] = {1, 1, 0}, down[3] = {0, 0, 1};
+    struct { int32_t n, c, h, w, points, alignCorners; } pc = { n, c, h, w, points, alignCorners != 0 };
+    return vk_dispatch(spv, spvLen, 3, lens, data, up, down, &pc, sizeof(pc), ((uint32_t)(n * points) + 255u) / 256u, 1u, 1u);
+}
+
+// vk_reflect_pad2d_f32 copies one output element per invocation.
+int vk_reflect_pad2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                         int planes, int h, int w, int oh, int ow, int top, int left) {
+    uint32_t count = (uint32_t)planes * oh * ow;
+    VkDeviceSize lens[2] = {(VkDeviceSize)planes * h * w * sizeof(float), (VkDeviceSize)count * sizeof(float)};
+    void* data[2] = {(void*)X, O};
+    int up[2] = {1, 0}, down[2] = {0, 1};
+    struct { int32_t planes, h, w, oh, ow, top, left; } pc = {planes, h, w, oh, ow, top, left};
+    uint32_t groups = (count + 255u) / 256u;
+    uint32_t groupsX = groups < 65535u ? groups : 65535u;
+    return vk_dispatch(spv, spvLen, 2, lens, data, up, down, &pc, sizeof(pc),
+                       groupsX, (groups + groupsX - 1u) / groupsX, 1u);
 }
 
 // vk_embed_f32 (§T403): row gather O[m,d], O[i,:]=Table[Idx[i],:]. One invocation per output elem.
@@ -2680,6 +2716,135 @@ done:
     for (int i = 0; i < 5; ++i) {
         if (idx[i] == -3) continue;
         pool_release(idx[i], buf[i], mem[i]);
+    }
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
+// Both axes share one descriptor set and one submission. Only the input,
+// output and plan tables are transferred; the packed intermediate stays on-device.
+int vk_real_fft2_f32(const uint32_t* spv, int spvLen, int capacity, const float* X, float* O,
+                     const float* rows, int rowLen, int rowWork,
+                     const float* cols, int colLen, int colWork,
+                     int planes, int h, int w, int inverse, float scale) {
+    struct FFTParams { uint32_t planes, h, w, work, mode; float scale; };
+    pthread_mutex_lock(&gLock);
+    int rc = -1;
+    VkBuffer buf[5] = {0};
+    VkDeviceMemory mem[5] = {0};
+    int acquired[5] = {-2, -2, -2, -2, -2};
+    if (ensure_init() != 0) goto done;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(gPhys, &props);
+    if (props.limits.maxComputeSharedMemorySize < (unsigned)capacity * 2u * sizeof(float)) {
+        rc = -9;
+        goto done;
+    }
+    uint32_t half = (uint32_t)w / 2u + 1u;
+    VkDeviceSize realBytes = (VkDeviceSize)planes * h * w * sizeof(float);
+    VkDeviceSize packedBytes = (VkDeviceSize)planes * h * half * 2u * sizeof(float);
+    VkDeviceSize lens[5] = {inverse ? packedBytes : realBytes, inverse ? realBytes : packedBytes,
+                           packedBytes, (VkDeviceSize)rowLen * sizeof(float), (VkDeviceSize)colLen * sizeof(float)};
+    for (int i = 0; i < 5; ++i) {
+        if (lens[i] > props.limits.maxStorageBufferRange) {
+            rc = -9;
+            goto done;
+        }
+        acquired[i] = pool_acquire(lens[i], &buf[i], &mem[i]);
+        if (acquired[i] == -2) { rc = -2; goto done; }
+    }
+    upload(mem[0], X, (size_t)lens[0]);
+    upload(mem[3], rows, (size_t)lens[3]);
+    upload(mem[4], cols, (size_t)lens[4]);
+
+    PipeCache *pipe = NULL;
+    if (pipeline_for(spv, spvLen, 5, sizeof(struct FFTParams), &pipe) != 0) { rc = -4; goto done; }
+    if (ensure_cmd() != 0) { rc = -5; goto done; }
+    dset_write(pipe->dset, 5, buf, lens);
+    vkResetCommandBuffer(gCmd, 0);
+    VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+    vkBeginCommandBuffer(gCmd, &begin);
+    vkCmdBindPipeline(gCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe->pipe);
+    vkCmdBindDescriptorSets(gCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe->plLayout, 0, 1, &pipe->dset, 0, NULL);
+    for (int pass = 0; pass < 2; ++pass) {
+        int row = inverse ? pass == 1 : pass == 0;
+        uint32_t groups = (uint32_t)planes * (row ? (uint32_t)h : half);
+        uint32_t gx = groups < 65535u ? groups : 65535u;
+        struct FFTParams params = {planes, h, w, row ? rowWork : colWork,
+                                   (inverse ? 2u : 0u) + (uint32_t)pass, scale};
+        vkCmdPushConstants(gCmd, pipe->plLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params), &params);
+        vkCmdDispatch(gCmd, gx, (groups + gx - 1u) / gx, 1u);
+        if (pass == 0) {
+            VkMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT };
+            vkCmdPipelineBarrier(gCmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 1, &barrier, 0, NULL, 0, NULL);
+        }
+    }
+    vkEndCommandBuffer(gCmd);
+    VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &gCmd };
+    if (vkQueueSubmit(gQueue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS ||
+        vkQueueWaitIdle(gQueue) != VK_SUCCESS) { rc = -6; goto done; }
+    download(mem[1], O, (size_t)lens[1]);
+    rc = 0;
+done:
+    for (int i = 0; i < 5; ++i)
+        if (acquired[i] != -2) pool_release(acquired[i], buf[i], mem[i]);
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
+int vk_resize2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                    const uint32_t* rows, const uint32_t* cols,
+                    int planes, int h, int w, int oh, int ow, int mode) {
+    uint32_t count = (uint32_t)planes * oh * ow;
+    VkDeviceSize lens[] = {
+        (VkDeviceSize)planes * h * w * sizeof(float), (VkDeviceSize)count * sizeof(float),
+        (VkDeviceSize)(mode == 2 ? 1 : oh) * 4 * sizeof(uint32_t),
+        (VkDeviceSize)(mode == 2 ? 1 : ow) * 4 * sizeof(uint32_t),
+    };
+    void* data[] = {(void*)X, O, (void*)rows, (void*)cols};
+    int up[] = {1, 0, 1, 1}, down[] = {0, 1, 0, 0};
+    uint32_t params[] = {planes, h, w, oh, ow, mode};
+    if (mode == 2) count /= 4u;
+    uint32_t groups = (count + 255u) / 256u;
+    uint32_t groupsX = groups < 65535u ? groups : 65535u;
+    pthread_mutex_lock(&gLock);
+    int rc = -1;
+    if (ensure_init() == 0) {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(gPhys, &props);
+        rc = -9;
+        if (lens[0] <= props.limits.maxStorageBufferRange && lens[1] <= props.limits.maxStorageBufferRange &&
+            lens[2] <= props.limits.maxStorageBufferRange && lens[3] <= props.limits.maxStorageBufferRange) {
+            rc = vk_dispatch_locked(spv, spvLen, 4, lens, data, up, down, params, sizeof(params),
+                groupsX, (groups + groupsX - 1u) / groupsX, 1u, NULL);
+        }
+    }
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
+int vk_maxpool2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                     int planes, int h, int w, int oh, int ow, int kernel, int stride, int pad) {
+    uint32_t count = (uint32_t)planes * oh * ow;
+    VkDeviceSize lens[] = {(VkDeviceSize)planes * h * w * sizeof(float), (VkDeviceSize)count * sizeof(float)};
+    void* data[] = {(void*)X, O};
+    int up[] = {1, 0}, down[] = {0, 1};
+    uint32_t params[] = {planes, h, w, oh, ow, kernel, stride, pad};
+    uint32_t groups = (count + 255u) / 256u;
+    uint32_t groupsX = groups < 65535u ? groups : 65535u;
+    pthread_mutex_lock(&gLock);
+    int rc = -1;
+    if (ensure_init() == 0) {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(gPhys, &props);
+        rc = -9;
+        if (lens[0] <= props.limits.maxStorageBufferRange && lens[1] <= props.limits.maxStorageBufferRange) {
+            rc = vk_dispatch_locked(spv, spvLen, 2, lens, data, up, down, params, sizeof(params),
+                                    groupsX, (groups + groupsX - 1u) / groupsX, 1u, NULL);
+        }
     }
     pthread_mutex_unlock(&gLock);
     return rc;

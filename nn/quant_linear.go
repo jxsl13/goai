@@ -71,10 +71,14 @@ func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor, work *Quant
 	}
 	if work != nil && work.strictBatch {
 		strict, ok := q.prepareResident(b).(interface {
-			QMatMulStrictBatch(*tensor.Tensor) (*tensor.Tensor, error)
+			QMatMulStrictBatch(x, reuse *tensor.Tensor) (*tensor.Tensor, error)
 		})
 		if ok {
-			return strict.QMatMulStrictBatch(asF32(x))
+			out, err := strict.QMatMulStrictBatch(asF32(x), work.single)
+			if err == nil {
+				work.single = out
+			}
+			return out, err
 		}
 		if direct, ok := b.(interface {
 			QMatMulStrictBatch(*tensor.Tensor, []byte, uint32, int, int) (*tensor.Tensor, error)
@@ -95,7 +99,10 @@ func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor, work *Quant
 				}
 			}
 		}
-		return w.QMatMul(input)
+		y, err := w.QMatMul(input)
+		if !errors.Is(err, backend.ErrQuantUnsupported) {
+			return y, err
+		}
 	}
 	if qm, ok := b.(backend.QuantMatMuler); ok {
 		y, err := qm.QMatMul(asF32(x), q.Weight, uint32(q.QT), q.Out, q.In)

@@ -3,6 +3,7 @@
 package nlp_test
 
 import (
+	"os"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -76,4 +77,49 @@ func BenchmarkQwen35CPUWorkingStorage(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// BenchmarkQwen35CPUDecode64 measures a fixed teacher-forced sequence.
+// Warm the resident projections before timing and start each run at position zero.
+func BenchmarkQwen35CPUDecode64(b *testing.B) {
+	path := os.Getenv("GOAI_BENCH_QWEN35_GGUF")
+	if path == "" {
+		b.Skip("set GOAI_BENCH_QWEN35_GGUF to a Qwen3.5 GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer m.Close()
+	ctx := nlp.NewQuantProjectionContext(m.Out)
+	if ctx.Backend.Name() != backend.CPUQ8K {
+		b.Skip("requires CPUQ8K")
+	}
+	warm := m.NewDecodeState()
+	for i := range 12 {
+		if _, err := m.DecodeStep(ctx, warm, (12+i*179)%m.Config.Vocab); err != nil {
+			b.Fatal(err)
+		}
+	}
+	var tokens [64]int
+	for i := range tokens {
+		tokens[i] = (13 + i*17461) % m.Config.Vocab
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		st := m.NewDecodeState()
+		b.StartTimer()
+		for _, token := range tokens {
+			if _, err := m.DecodeStep(ctx, st, token); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	b.ReportMetric(float64(b.N*len(tokens))/b.Elapsed().Seconds(), "tok/s")
 }

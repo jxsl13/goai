@@ -97,3 +97,85 @@ func TestQ6ExtremeDots(t *testing.T) {
 		}
 	}
 }
+
+// Each input selects a different 32-value group. The four output lanes
+// carry distinct scales so a shared lane permutation cannot pass by
+// making the same mistake in both decode and prefill.
+func TestQ4ScaleLanes(t *testing.T) {
+	const outputs, cols = 4, 256
+	raw := make([]byte, outputs*144)
+	scales := [8]byte{0, 1, 7, 15, 16, 31, 32, 63}
+	for row := range outputs {
+		block := raw[row*144:][:144]
+		binary.LittleEndian.PutUint16(block, 0x3c00)
+		for g := range 4 {
+			lo, hi := scales[(g+row)%8], scales[(g+4+row)%8]
+			block[4+g] = lo | ((hi >> 4) << 6)
+			block[12+g] = hi & 15
+		}
+		for i := range block[16:] {
+			block[16+i] = 0x11
+		}
+	}
+	w, err := uploader(t).UploadQuant(raw, uint32(gguf.Q4_K), outputs, cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for _, rows := range []int{1, 8, 32} {
+		x := tensor.New(tensor.F32, tensor.Shape{rows, cols})
+		for i := range rows {
+			x.Storage().F32()[i*cols+(i%8)*32] = 127
+		}
+		out, err := w.QMatMul(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, got := range out.Storage().F32()[:rows*outputs] {
+			want := 127 * float32(scales[(i/outputs+i%outputs)%8])
+			if got != want {
+				t.Fatalf("rows %d, output %d: got %g, want %g", rows, i, got, want)
+			}
+		}
+	}
+}
+
+// Every code is 33 (a signed value of one). Select each group in turn
+// to check sign extension and lane order independently of another kernel.
+func TestQ6ScaleLanes(t *testing.T) {
+	const outputs, cols = 4, 256
+	scales := [...]int8{-128, 127, -1, 0, 1, -64, 63, -32, 31, -16, 15, -8, 7, -4, 3, -2}
+	raw := make([]byte, outputs*210)
+	for row := range outputs {
+		block := raw[row*210:][:210]
+		for i := range 128 {
+			block[i] = 0x11
+		}
+		for i := range 64 {
+			block[128+i] = 0xaa
+		}
+		for g := range scales {
+			block[192+g] = byte(scales[(g+row)%len(scales)])
+		}
+		binary.LittleEndian.PutUint16(block[208:], 0x3c00)
+	}
+	w, err := uploader(t).UploadQuant(raw, uint32(gguf.Q6_K), outputs, cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for g := range scales {
+		x := tensor.New(tensor.F32, tensor.Shape{1, cols})
+		x.Storage().F32()[16*g] = 127
+		out, err := w.QMatMul(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for row, got := range out.Storage().F32()[:outputs] {
+			want := 127 * float32(scales[(g+row)%len(scales)])
+			if got != want {
+				t.Fatalf("group %d, output %d: got %g, want %g", g, row, got, want)
+			}
+		}
+	}
+}

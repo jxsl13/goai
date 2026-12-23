@@ -51,8 +51,8 @@ func init() {
 	}
 }
 
-// Workers reports the maximum number of chunks Rows will split into, so callers can size
-// a work threshold against the parallelism actually available.
+// Workers reports the pool's fixed capacity. Rows may dispatch fewer
+// chunks when the active GOMAXPROCS limit is lower.
 func Workers() int { return len(mailboxes) + 1 }
 
 // Rows splits [0,n) into contiguous chunks and calls body on each, returning once every
@@ -65,7 +65,7 @@ func Workers() int { return len(mailboxes) + 1 }
 // chunk to compute the same values it would have computed alone — writing distinct
 // indices, not reducing into a shared one.
 func Rows(n int, body func(lo, hi int)) {
-	parts := min(len(mailboxes)+1, n)
+	parts := min(Workers(), runtime.GOMAXPROCS(0), n)
 	if parts <= 1 {
 		body(0, n)
 		return
@@ -105,13 +105,19 @@ func Rows(n int, body func(lo, hi int)) {
 // serial left-to-right sum, so callers must tolerate the ~1-ULP-per-level rounding difference (the
 // standard trade a parallel reduction makes; matches numpy/BLAS/torch reductions).
 func SumF64(n int, chunkSum func(lo, hi int) float64) float64 {
-	parts := min(len(mailboxes)+1, n)
+	parts := min(Workers(), n)
 	if parts <= 1 {
 		return chunkSum(0, n)
 	}
 	chunk := (n + parts - 1) / parts
 	partials := make([]float64, parts) // chunk c (lo == c*chunk) writes partials[c]; unused slots stay 0
-	Rows(n, func(lo, hi int) { partials[lo/chunk] = chunkSum(lo, hi) })
+	// Keep the arithmetic partition independent of the worker limit.
+	Rows(1+(n-1)/chunk, func(lo, hi int) {
+		for part := lo; part < hi; part++ {
+			first := part * chunk
+			partials[part] = chunkSum(first, min(first+chunk, n))
+		}
+	})
 	var s float64
 	for _, p := range partials {
 		s += p
@@ -126,14 +132,19 @@ func SumF64(n int, chunkSum func(lo, hi int) float64) float64 {
 // partial in the SAME fixed chunk order, so both totals are deterministic REASSOCIATIONS of the
 // serial left-to-right sums (~1-ULP-per-level tolerance, as SumF64).
 func SumF64x2(n int, chunkSum func(lo, hi int) (float64, float64)) (float64, float64) {
-	parts := min(len(mailboxes)+1, n)
+	parts := min(Workers(), n)
 	if parts <= 1 {
 		return chunkSum(0, n)
 	}
 	chunk := (n + parts - 1) / parts
 	p1 := make([]float64, parts) // chunk c (lo == c*chunk) writes p1[c]/p2[c]; unused slots stay 0
 	p2 := make([]float64, parts)
-	Rows(n, func(lo, hi int) { p1[lo/chunk], p2[lo/chunk] = chunkSum(lo, hi) })
+	Rows(1+(n-1)/chunk, func(lo, hi int) {
+		for part := lo; part < hi; part++ {
+			first := part * chunk
+			p1[part], p2[part] = chunkSum(first, min(first+chunk, n))
+		}
+	})
 	var s1, s2 float64
 	for i := range p1 {
 		s1 += p1[i]

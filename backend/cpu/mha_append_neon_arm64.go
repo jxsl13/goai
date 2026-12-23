@@ -46,7 +46,7 @@ func (c *finiteAttentionPrefix) decode(q, k, v, out []float32, geo mhaGeo, work 
 	// Native pairs use both performance clusters when the visible window
 	// has enough work to keep the wider team busy.
 	if paired && work.team != nil &&
-		work.team.RunAppendAttentionRows(geo.heads/2, long, mhaNEONPairRows(q, k, v, out, geo)) {
+		work.team.RunDecodeRows(geo.heads/2, long, mhaNEONPairRows(q, k, v, out, geo)) {
 		return true
 	}
 	work.park()

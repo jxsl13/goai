@@ -19,7 +19,7 @@ func TestQuantGemma4Decode(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = model.Close() })
-			m := model.(*quantGemma4)
+			m := model.(*quantGemmaText)
 			if m.layers[0].attention.width != 256 || m.layers[1].attention.width != 512 || m.layers[1].v != nil {
 				t.Fatal("incorrect local and global attention geometry")
 			}
@@ -44,11 +44,11 @@ func TestQuantGemma4Decode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !slices.Equal(gemma4Data(want), gemma4Data(got)) {
+			if !slices.Equal(gemmaTextData(want), gemmaTextData(got)) {
 				t.Fatal("cache-only prefill changed the logits")
 			}
 			batched := m.newDecode()
-			if err := m.prefill(ctx, batched, new(gemma4Prefill), prompt[:2]); err != nil {
+			if err := m.prefill(ctx, batched, new(gemmaTextPrefill), prompt[:2]); err != nil {
 				t.Fatal(err)
 			}
 			for i := 2; i < len(prompt); i++ {
@@ -57,8 +57,8 @@ func TestQuantGemma4Decode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for i, v := range gemma4Data(got) {
-				if delta := float64(v - gemma4Data(want)[i]); math.IsNaN(delta) || math.Abs(delta) > 2e-6 {
+			for i, v := range gemmaTextData(got) {
+				if delta := float64(v - gemmaTextData(want)[i]); math.IsNaN(delta) || math.Abs(delta) > 2e-6 {
 					t.Fatalf("batched prefill logit %d differs by %g", i, delta)
 				}
 			}
@@ -70,7 +70,7 @@ func TestQuantGemma4Decode(t *testing.T) {
 			if slices.Equal(global.key, global.value) {
 				t.Fatal("shared K/V projection must apply different transforms")
 			}
-			for _, v := range gemma4Data(got) {
+			for _, v := range gemmaTextData(got) {
 				if math.IsNaN(float64(v)) || math.Abs(float64(v)) > m.logitCap {
 					t.Fatalf("invalid softcapped logit %g", v)
 				}
@@ -104,7 +104,7 @@ func TestQuantGemma4RejectsMalformedExperts(t *testing.T) {
 }
 
 func TestQuantGemma4EagerSequence(t *testing.T) {
-	m, err := loadQuantGemma4(testutil.Gemma4Fixture(t, true))
+	m, err := loadQuantGemmaText(testutil.Gemma4Fixture(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,5 +141,70 @@ func TestQuantGemma4EagerSequence(t *testing.T) {
 	}
 	if err := d.Step(prompt, 0, true, false, last); err == nil {
 		t.Fatal("expected a closed engine to reject a restart")
+	}
+}
+
+func TestQuantGemma4PrefillAcrossWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		window int
+		routed bool
+	}{
+		{"dense", 3, false},
+		{"routed", 5, true},
+		{"single_row_window", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := testutil.Gemma4Fixture(t, tc.routed)
+			raw.Metadata["gemma4.context_length"] = uint32(64)
+			raw.Metadata["gemma4.attention.sliding_window"] = uint32(tc.window)
+			m, err := loadQuantGemmaText(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Close() })
+			ctx := backend.NewContext().WithBackend(backend.Reference())
+			full, batched := m.newDecode(), m.newDecode()
+			var work gemmaTextPrefill
+			check := func(label string, got, want []float32) {
+				t.Helper()
+				if len(got) != len(want) {
+					t.Fatalf("%s at position %d: length %d, want %d", label, full.position, len(got), len(want))
+				}
+				for i, v := range got {
+					if diff := math.Abs(float64(v - want[i])); !(diff <= 4e-6) {
+						t.Fatalf("%s at position %d index %d: abs error %g", label, full.position, i, diff)
+					}
+				}
+			}
+			for _, count := range []int{2, 4, 2, 7} {
+				tokens := make([]int, count)
+				for i := range tokens {
+					tokens[i] = (3 + 7*full.position) % 16
+					if _, err := m.decode(ctx, full, tokens[i], false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := m.prefill(ctx, batched, &work, tokens); err != nil {
+					t.Fatal(err)
+				}
+				for i := range full.cache {
+					// The scalar reference stores local rows in physical ring order
+					// and appends every row of the global, shared-projection layer.
+					check("keys", batched.cache[i].key, full.cache[i].key)
+					check("values", batched.cache[i].value, full.cache[i].value)
+				}
+				token := (1 + 3*full.position) % 16
+				want, err := m.decode(ctx, full, token, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := m.decode(ctx, batched, token, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				check("continuation logits", gemmaTextData(got), gemmaTextData(want))
+			}
+		})
 	}
 }

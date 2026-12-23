@@ -5,12 +5,13 @@ import (
 	"math/rand/v2"
 	"slices"
 
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/internal/simd"
 )
 
 // Mirostat is the Mirostat 2.0 decoding algorithm (Basu et al. 2020, "Mirostat: A
 // Neural Text Decoding Algorithm that Directly Controls Perplexity", arXiv:2007.14966,
-// ICLR 2021; the mirostat_v2 variant used in llama.cpp, §R85). Unlike top-k/top-p,
+// ICLR 2021). Unlike top-k/top-p,
 // which fix a truncation and let perplexity drift, Mirostat targets a fixed SURPRISE
 // τ (the per-token cross-entropy, in bits) with a feedback loop: it truncates to the
 // tokens whose surprise is within a running threshold μ, samples, measures the actual
@@ -24,17 +25,22 @@ import (
 //	e = S(X) − τ ;  μ ← μ − η·e            (S(X) from the ORIGINAL prob of X)
 //
 // μ starts at 2·τ (Algorithm 2). It is mutable state carried across calls within one
-// generated sequence; call Reset (or a fresh Mirostat) per new sequence.
+// generated sequence. Call Reset or create a fresh sampler per sequence.
+// [WithLlamaMirostat] selects one of the llama.cpp sampling variants.
 type Mirostat struct {
 	Tau float64 // target surprise τ in bits (per-token cross-entropy; default 5.0)
 	Eta float64 // feedback learning rate η (default 0.1)
 	Mu  float64 // running surprise threshold μ (state; initialized to 2·τ)
 	rng *rand.Rand
+
+	llamaVersion int
+	temperature  float64
 	// per-token vocab-sized scratch, reused across Sample calls (Mirostat is already
 	// stateful/per-sequence via Mu, so a struct-owned buffer — not a fresh make() every
 	// token — is the natural home). Both are fully overwritten before any read.
 	probsBuf []float64 // softmax buffer, filled by simd.ExpSumF64
 	idxBuf   []int     // index buffer for the sortedKeep flat-distribution fallback
+	keepBuf  []int     // candidates found by the surprise prefilter
 }
 
 // MirostatOption configures a Mirostat sampler (functional-options idiom, §C12).
@@ -70,6 +76,23 @@ func WithMirostatTau(tau float64) MirostatOption { return func(m *Mirostat) { m.
 // rate (Basu et al. 2020, §R85).
 func WithMirostatEta(eta float64) MirostatOption { return func(m *Mirostat) { m.Eta = eta } }
 
+// WithLlamaMirostat selects llama.cpp's Mirostat version 1 (Zipf-estimated
+// top-k) or version 2 (surprise cutoff). Both measure feedback after
+// renormalizing the survivors and apply temperature before truncation.
+// Temperature zero selects the most likely token. Other versions leave the
+// default Mirostat algorithm selected.
+func WithLlamaMirostat(version int, temperature float64) MirostatOption {
+	return func(m *Mirostat) {
+		switch version {
+		case 1, 2:
+			m.llamaVersion = version
+			m.temperature = temperature
+		default:
+			m.llamaVersion = 0
+		}
+	}
+}
+
 // NewMirostat builds a deterministic Mirostat 2.0 sampler seeded by seed, with the
 // canonical defaults τ=5.0 bits and η=0.1, and μ initialized to 2·τ.
 func NewMirostat(seed uint64, opts ...MirostatOption) *Mirostat {
@@ -91,13 +114,15 @@ func (m *Mirostat) Reset() { m.Mu = 2 * m.Tau }
 func (m *Mirostat) SampleWithHistory(logits []float64, _ []int) int { return m.Sample(logits) }
 
 // Sample returns a token id for the given logits and advances the surprise
-// threshold μ by the feedback rule. It softmaxes the logits, truncates to the
-// tokens whose surprise −log₂p ≤ μ (keeping at least the most probable token),
-// samples one from the renormalized survivors, then updates μ ← μ − η·(S(X) − τ).
+// threshold μ by the selected variant's feedback rule.
 func (m *Mirostat) Sample(logits []float64) int {
 	n := len(logits)
 	if n == 0 {
 		return 0
+	}
+	if m.llamaVersion != 0 && m.temperature <= 0 {
+		m.Mu += m.Eta * m.Tau // A single survivor has zero surprise.
+		return sampling.Argmax(logits)
 	}
 	// stable softmax
 	mx := math.Inf(-1)
@@ -109,8 +134,18 @@ func (m *Mirostat) Sample(logits []float64) int {
 	if cap(m.probsBuf) < n {
 		m.probsBuf = make([]float64, n)
 	}
-	probs := m.probsBuf[:n]                  // fully written by ExpSumF64 below, so a dirty reuse is defined
-	sum := simd.ExpSumF64(probs, logits, mx) // 4-wide AVX2 f64 softmax exp (see Sampler.Dist)
+	probs := m.probsBuf[:n]
+	src, bias := logits, mx
+	if m.llamaVersion != 0 && m.temperature != 1 {
+		for i, v := range logits {
+			probs[i] = (v - mx) / m.temperature
+		}
+		src, bias = probs, 0
+	}
+	sum := simd.ExpSumF64(probs, src, bias)
+	if m.llamaVersion != 0 && !(sum > 0) {
+		return sampling.Argmax(logits)
+	}
 	//perfscan:ignore PS5001 memory-bound normalize; reciprocal blocked by numerics note
 	for i := range probs {
 		probs[i] /= sum
@@ -128,7 +163,9 @@ func (m *Mirostat) Sample(logits []float64) int {
 	// stable LSD radix's prefix). A genuinely flat distribution that admits ≥ radixSortCutoff
 	// candidates falls back to the original full radix sort — never worse than the sort path.
 	var cand []int
-	if n < radixSortCutoff {
+	if m.llamaVersion == 1 {
+		cand = m.zipfKeep(probs)
+	} else if n < radixSortCutoff {
 		// Small vocab: the full sort is already cheap AND uses the comparison path
 		// (slices.SortFunc), which is not stable — its tie order among equal-probability
 		// tokens is not reproducible from a subset, so reproduce the original path exactly.
@@ -138,6 +175,7 @@ func (m *Mirostat) Sample(logits []float64) int {
 		// order is ascending-id, which SortStableFunc on the ascending-id candidate list
 		// reproduces exactly — so we can skip the full sort. Pre-filter by the prob bound
 		// equivalent to surprise ≤ μ, exact-refine the few survivors, then stable-sort them.
+		cand = m.keepBuf[:0]
 		argmax, maxp := 0, math.Inf(-1)
 		if m.Mu >= 0 { // μ<0 ⇒ surprise≥0>μ ⇒ nothing qualifies; just find the forced top token
 			thr := math.Exp2(-m.Mu) * (1 - 1.0/(1<<30))
@@ -158,6 +196,7 @@ func (m *Mirostat) Sample(logits []float64) int {
 				}
 			}
 		}
+		m.keepBuf = cand[:0]
 		if len(cand) >= radixSortCutoff {
 			cand = m.sortedKeep(probs, n) // flat distribution: the full radix sort is the right tool
 		} else {
@@ -203,8 +242,11 @@ func (m *Mirostat) Sample(logits []float64) int {
 		}
 	}
 
-	// feedback: observed surprise from the ORIGINAL prob of X, then nudge μ
-	observed := surpriseBits(probs[x])
+	p := probs[x]
+	if m.llamaVersion != 0 {
+		p /= ksum
+	}
+	observed := surpriseBits(p)
 	m.Mu -= m.Eta * (observed - m.Tau)
 	return x
 }
@@ -214,6 +256,17 @@ func (m *Mirostat) Sample(logits []float64) int {
 // prob pre-filter admits an unusually large candidate set, so Sample is never slower than the
 // pure sort implementation on a genuinely flat distribution.
 func (m *Mirostat) sortedKeep(probs []float64, n int) []int {
+	idx := m.indices(n)
+	sortIdxDescByProb(idx, probs)
+	keep := 1
+	//perfscan:ignore PS4003 sortedKeep fallback path, rarely taken
+	for keep < n && surpriseBits(probs[idx[keep]]) <= m.Mu {
+		keep++
+	}
+	return idx[:keep]
+}
+
+func (m *Mirostat) indices(n int) []int {
 	if cap(m.idxBuf) < n {
 		m.idxBuf = make([]int, n)
 	}
@@ -221,11 +274,49 @@ func (m *Mirostat) sortedKeep(probs []float64, n int) []int {
 	for i := range idx {
 		idx[i] = i
 	}
-	sortIdxDescByProb(idx, probs)
-	keep := 1
-	//perfscan:ignore PS4003 sortedKeep fallback path, rarely taken
-	for keep < n && surpriseBits(probs[idx[keep]]) <= m.Mu {
-		keep++
+	return idx
+}
+
+// zipfKeep estimates the Zipf slope over the 100 most probable tokens.
+func (m *Mirostat) zipfKeep(probs []float64) []int {
+	idx := m.indices(len(probs))
+	const limit = 100
+	prefix := idx[:min(len(idx), limit)]
+	if len(idx) > limit {
+		quickselectIdxDesc(idx, probs, limit)
+	}
+	sortIdxDescByProb(prefix, probs)
+
+	var numerator, denominator float64
+	for rank := 1; rank < len(prefix); rank++ {
+		p := probs[prefix[rank]]
+		if p == 0 {
+			break // Masked and underflowed tokens provide no finite slope.
+		}
+		x := math.Log1p(1 / float64(rank))
+		numerator += x * (math.Log(probs[prefix[rank-1]]) - math.Log(p))
+		denominator += x * x
+	}
+	if numerator == 0 {
+		return prefix[:1]
+	}
+	slope := numerator / denominator
+	epsilon := slope - 1
+	logVocab := math.Log(float64(len(idx)))
+	factor := 1 / logVocab // Limit as the Zipf slope approaches one.
+	if epsilon != 0 {
+		factor = epsilon / -math.Expm1(-epsilon*logVocab)
+	}
+	logK := (math.Log(factor) + m.Mu*math.Ln2) / slope
+	keep := len(idx)
+	if logK < logVocab {
+		keep = max(1, int(math.Exp(logK)))
+	}
+	if keep > len(prefix) {
+		if keep < len(idx) {
+			quickselectIdxDesc(idx, probs, keep)
+		}
+		sortIdxDescByProb(idx[:keep], probs)
 	}
 	return idx[:keep]
 }

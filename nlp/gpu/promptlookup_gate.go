@@ -6,6 +6,8 @@ import "time"
 // pay for restore and replay. A paused gate checks copies against tokens the
 // decoder was already going to sample, with no speculative device work.
 type promptLookupGate struct {
+	index     *ngramIndex
+	mod       *ngramMod
 	shadow    []int
 	confirmed int
 	minimum   int

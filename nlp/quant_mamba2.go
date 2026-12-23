@@ -125,6 +125,7 @@ type QuantMamba2Mixer struct {
 	Intermediate int     // conv/SSM inner width (NumHeads·HeadDim)
 	ConvDim      int     // intermediate + 2·n_groups·N
 	Eps          float64 // gated-norm epsilon
+	normGroups   int     // one group by default; Nemotron normalizes separate SSM groups
 }
 
 // QuantizeMamba2 builds a QuantMamba2 from a float Mamba2 by quantizing the
@@ -416,19 +417,7 @@ func (b *QuantMamba2Mixer) forward(ctx *backend.Context, u *tensor.Tensor) (*ten
 		//perfscan:ignore PS6008 step shape guard, cold path
 		gated := make([]float64, b.Intermediate)
 		for t := tlo; t < thi; t++ {
-			simd.SigmoidF64(sigZ, z[t])
-			var variance float64
-			//perfscan:ignore PS3010 step shape-mismatch guard, cold path
-			for o := range b.Intermediate {
-				gated[o] = y[t][o] * z[t][o] * sigZ[o]
-				variance += gated[o] * gated[o]
-			}
-			variance /= float64(b.Intermediate)
-			inv := 1.0 / math.Sqrt(variance+b.Eps)
-			//perfscan:ignore PS1005 row read already typed via Storage(), low-trip
-			for o := range b.Intermediate {
-				yT.SetF64(b.NormW.AtF64(o)*gated[o]*inv, t, o)
-			}
+			b.gatedRMSNorm(yT.Storage().F32()[t*b.Intermediate:][:b.Intermediate], y[t], z[t], sigZ, gated)
 		}
 	})
 	return b.OutProj.Forward(ctx, yT)
@@ -442,16 +431,7 @@ func (b *QuantMamba2Mixer) forward(ctx *backend.Context, u *tensor.Tensor) (*ten
 func (m *QuantMamba2) NewDecodeState() *Mamba2DecodeState {
 	st := &Mamba2DecodeState{Layers: make([]Mamba2LayerState, len(m.Layers))}
 	for l := range m.Layers {
-		mx := m.Layers[l].Mixer
-		a := make([]float64, mx.NumHeads)
-		for h := range mx.NumHeads {
-			a[h] = mx.A.AtF64(h)
-		}
-		st.Layers[l] = Mamba2LayerState{
-			ConvBuf: make([]float64, (mx.DConv-1)*mx.ConvDim),
-			H:       make([]float64, mx.NumHeads*mx.N*mx.HeadDim),
-			a:       a,
-		}
+		st.Layers[l] = newMamba2MixerState(m.Layers[l].Mixer)
 	}
 	return st
 }
@@ -556,26 +536,37 @@ func (b *QuantMamba2Mixer) step(ctx *backend.Context, ls *Mamba2LayerState, u *t
 		}
 	}
 
-	// Gated RMSNorm, stored f32 exactly like forward's per-row store. Same vectorized
-	// silu(z)=z·σ(z) over the [intermediate] z row as forward's gate (rows bit-match).
-	var variance float64
-	gated := make([]float64, b.Intermediate)
-	sigZ := make([]float64, b.Intermediate)
-	simd.SigmoidF64(sigZ, z)
-	//perfscan:ignore PS3010 Generate func boundary, generic non-hot
-	for o := range b.Intermediate {
-		gated[o] = y[o] * z[o] * sigZ[o]
-		variance += gated[o] * gated[o]
-	}
-	variance /= float64(b.Intermediate)
-	inv := 1.0 / math.Sqrt(variance+b.Eps)
 	yT := tensor.New(tensor.F32, tensor.Shape{1, b.Intermediate})
-	nw := b.NormW.Storage().F32() // hoist F32 gain; write yT's storage directly (SetF64 stores float32(v))
-	yData := yT.Storage().F32()
-	for o := range b.Intermediate {
-		yData[o] = float32(float64(nw[o]) * gated[o] * inv)
-	}
+	b.gatedRMSNorm(yT.Storage().F32(), y, z, make([]float64, b.Intermediate), make([]float64, b.Intermediate))
 	return b.OutProj.Forward(ctx, yT)
+}
+
+func newMamba2MixerState(b *QuantMamba2Mixer) Mamba2LayerState {
+	a := make([]float64, b.NumHeads)
+	for h := range a {
+		a[h] = b.A.AtF64(h)
+	}
+	return Mamba2LayerState{ConvBuf: make([]float64, (b.DConv-1)*b.ConvDim),
+		H: make([]float64, b.NumHeads*b.N*b.HeadDim), a: a}
+}
+
+func (b *QuantMamba2Mixer) gatedRMSNorm(dst []float32, y, z, sigZ, gated []float64) {
+	simd.SigmoidF64(sigZ, z)
+	gain := b.NormW.Contiguous()
+	norm := gain.Storage().F32()[gain.Offset():]
+	width := b.Intermediate / max(1, b.normGroups)
+	for start := 0; start < len(y); start += width {
+		end := start + width
+		var variance float64
+		for i := start; i < end; i++ {
+			gated[i] = y[i] * z[i] * sigZ[i]
+			variance += gated[i] * gated[i]
+		}
+		inv := 1.0 / math.Sqrt(variance/float64(width)+b.Eps)
+		for i := start; i < end; i++ {
+			dst[i] = float32(float64(norm[i]) * gated[i] * inv)
+		}
+	}
 }
 
 // DecodeStep advances the quantized model one token in recurrent mode and

@@ -1,0 +1,171 @@
+package gpu
+
+import (
+	"time"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+)
+
+func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlamaPrefiller, capacity, contextLimit int, decodeStep time.Duration) error {
+	if r.tokenBudget > 0 {
+		contextLimit = min(contextLimit, r.tokenBudget)
+	}
+	if r.poolPages == 1 {
+		// Prompt and decode sequences cannot share a partial page.
+		capacity = 1
+	}
+	mixed, _ := r.dec.(mixedBatchDecoder)
+	shared, err := r.sharedPrompt(prefill, mixed, capacity, contextLimit, decodeStep)
+	if err != nil {
+		return err
+	}
+	estimate := calibrationSteps * min(decodeStep, r.deadline.Sub(r.now())/calibrationSteps)
+	first := min(256, contextLimit)
+	for _, rows := range [...]int{first, 512, 1024} {
+		if rows > contextLimit || !r.hasTime(estimate) {
+			break
+		}
+		groups := [][]int32{{r.tokens[0]}, r.sampleTokens(rows)}
+		var prefillEstimate time.Duration
+		prefillStep, err := r.median(estimate, func() (time.Duration, error) {
+			elapsed, err := r.promptSample(prefill, mixed, groups, false)
+			prefillEstimate = elapsed
+			return elapsed, err
+		})
+		if err != nil {
+			return err
+		}
+		if prefillStep > 0 {
+			cal.Prompt = append(cal.Prompt, PromptTiming{Rows: rows, Prefill: prefillStep})
+			prefillEstimate = prefillStep
+		} else if shared.Mixed > 0 || capacity < 2 || len(cal.Prompt) != 0 || prefillEstimate <= 0 {
+			break
+		}
+		if capacity > 1 {
+			// When the first tile cannot finish, use its last sample
+			// only to budget a smaller mixed probe. Never publish a
+			// partial median as a standalone prefill measurement.
+			mixedRows, estimate := r.mixedProbeSize(rows, prefillEstimate, decodeStep)
+			if r.tokenBudget > 0 {
+				mixedRows = min(mixedRows, r.tokenBudget-1)
+			}
+			if r.poolPages > 0 && metalKVPages(mixedRows) >= r.poolPages {
+				// Leave the active sequence at least one page.
+				mixedRows = (r.poolPages - 1) * metalKVPageTokens
+			}
+			if mixedRows == 0 || shared.Mixed > 0 && mixedRows <= defaultMixedPromptRows {
+				break
+			}
+			groups[1] = groups[1][:mixedRows]
+			duration, err := r.median(estimate, func() (time.Duration, error) {
+				return r.promptSample(prefill, mixed, groups, true)
+			})
+			if err != nil {
+				return err
+			}
+			if duration == 0 {
+				break
+			}
+			if prefillStep == 0 || mixedRows != rows {
+				cal.Prompt = append(cal.Prompt, PromptTiming{Rows: mixedRows, Active: 1, Mixed: duration})
+				break
+			}
+			timing := &cal.Prompt[len(cal.Prompt)-1]
+			timing.Active, timing.Mixed = 1, duration
+		}
+		estimate = 2 * prefillStep
+		if !r.hasSamples(estimate, calibrationSteps) {
+			break
+		}
+	}
+	// Keep the first standalone sample first for the weight-cache probe.
+	if shared.Mixed > 0 {
+		cal.Prompt = append(cal.Prompt, shared)
+	}
+	return nil
+}
+
+// A decoder may reserve one row inside the scheduler's default tile for
+// the active sequence. Probe that shared forward before a standalone
+// prefill median can consume the rest of the startup budget.
+func (r calibrationRun) sharedPrompt(prefill gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, capacity, contextLimit int, decodeStep time.Duration) (PromptTiming, error) {
+	if mixed == nil || capacity < 2 || contextLimit < 2 || !r.hasSamples(decodeStep, calibrationSteps) {
+		return PromptTiming{}, nil
+	}
+	limit := min(defaultMixedPromptRows, contextLimit)
+	width := mixed.mixedPromptRows(1, limit, limit)
+	if r.tokenBudget > 0 {
+		width = min(width, r.tokenBudget-1)
+	}
+	if width <= 0 || width >= defaultMixedPromptRows || !mixed.canMix(1, width+1) {
+		return PromptTiming{}, nil
+	}
+	groups := [][]int32{{r.tokens[0]}, r.sampleTokens(width)}
+	duration, err := r.median(decodeStep, func() (time.Duration, error) {
+		return r.promptSample(prefill, mixed, groups, true)
+	})
+	if err != nil || duration == 0 {
+		return PromptTiming{}, err
+	}
+	return PromptTiming{Rows: width, Active: 1, Mixed: duration}, nil
+}
+
+// A partial median is discarded. When the full mixed tile won't fit,
+// estimate the scheduler's default chunk from the measured prefill rate.
+// Keep the decode cost fixed while reducing the number of prompt rows.
+func (r calibrationRun) mixedProbeSize(rows int, prefill, decode time.Duration) (int, time.Duration) {
+	if r.hasSamples(prefill+decode, calibrationSteps) {
+		return rows, prefill + decode
+	}
+	for width := min(rows, defaultMixedPromptRows); width > 0; width /= 2 {
+		estimate := prefill/time.Duration(rows/width) + decode
+		if r.hasSamples(estimate, calibrationSteps) {
+			return width, estimate
+		}
+	}
+	return 0, 0
+}
+
+func (r calibrationRun) promptSample(prefill gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, groups [][]int32, includeDecode bool) (time.Duration, error) {
+	prompt := r.dec.NewSequence()
+	if prompt == nil {
+		return 0, errMetalKVPoolExhausted
+	}
+	defer prompt.Release()
+	if !includeDecode {
+		started := r.now()
+		err := cacheBatchPrompts(prefill, []gpudecode.BatchSequence{prompt}, groups[1:])
+		return r.now().Sub(started), err
+	}
+	active := r.dec.NewSequence()
+	if active == nil {
+		return 0, errMetalKVPoolExhausted
+	}
+	defer active.Release()
+	// Reserve the prompt pages before positioning the active sequence.
+	// The timed decode appends one more token at this position.
+	position := min(512, r.dec.Ctx()-1)
+	if r.poolPages > 0 {
+		pages := r.poolPages - metalKVPages(len(groups[1]))
+		if pages < 1 {
+			return 0, errMetalKVPoolExhausted
+		}
+		if pages < metalKVPages(position+1) {
+			position = pages*metalKVPageTokens - 1
+		}
+	}
+	if err := r.positioner.AdvanceUncomputed(active, position); err != nil {
+		return 0, err
+	}
+	seqs := []gpudecode.BatchSequence{active, prompt}
+	started := r.now()
+	if mixed != nil && mixed.canMix(1, 1+len(groups[1])) {
+		_, _, err := mixed.mixedStep(seqs, groups, 1, true)
+		return r.now().Sub(started), err
+	}
+	if err := cacheBatchPrompts(prefill, seqs[1:], groups[1:]); err != nil {
+		return 0, err
+	}
+	_, err := r.dec.Decode(seqs[:1], groups[0])
+	return r.now().Sub(started), err
+}

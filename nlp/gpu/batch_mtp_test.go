@@ -3,6 +3,7 @@ package gpu
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
@@ -28,6 +29,80 @@ func (d *mtpAdmissionDecoder) verifyMTP([]gpudecode.BatchSequence, []int32, []bo
 	panic("admission test does not decode")
 }
 
+func (d *mtpAdmissionDecoder) decodeBesideMTP([]gpudecode.BatchSequence, []int32) ([]int32, time.Duration, error) {
+	panic("admission test does not decode")
+}
+
+// A paused gate admits requests without a draft cache until its probe is due,
+// for the number of streams that will run.
+func TestMTPAdmissionFollowsGate(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		waiting   int
+		gate      int
+		generated uint64
+		want      int
+	}{
+		{"paused", 1, 1, 99, 0}, {"probe due", 1, 1, 200, 1}, {"other batch size", 2, 1, 99, 2}, {"both paused", 2, 2, 99, 0},
+	} {
+		dec := &mtpAdmissionDecoder{schedulerTestDecoder: schedulerTestDecoder{slots: 4}}
+		s := &BatchScheduler{dec: dec, mtpSlots: 4, cfg: BatchSchedulerConfig{TokenBudget: 32, Speculative: SpeculativeMTP}}
+		for range tc.waiting {
+			s.waiting = append(s.waiting, &scheduledBatchRequest{ctx: t.Context(), mtp: true, history: []int{1}, stream: new(BatchStream)})
+		}
+		step := new(batchIteration)
+		step.mtpGates[tc.gate] = mtpGate{paused: true, probeAt: 100}
+		step.metrics.Generated = tc.generated
+		if active := s.admit(step, nil); len(active) != tc.waiting || dec.draftAdmissions != tc.want {
+			t.Fatalf("%s: %d active, %d drafted, want %d and %d", tc.name, len(active), dec.draftAdmissions, tc.waiting, tc.want)
+		}
+	}
+}
+
+// A policy that admits fewer streams than there are slots decides which gate
+// a queued request belongs to.
+func TestMTPAdmissionUsesPolicyLimit(t *testing.T) {
+	dec := &mtpAdmissionDecoder{schedulerTestDecoder: schedulerTestDecoder{slots: 4}}
+	limit := 1
+	s := &BatchScheduler{dec: dec, mtpSlots: 4, cfg: BatchSchedulerConfig{
+		TokenBudget: 32, Speculative: SpeculativeMTP,
+		Admit: func(state AdmissionState) bool { return state.Running < limit },
+	}}
+	submit := func(n int) {
+		for range n {
+			s.waiting = append(s.waiting, &scheduledBatchRequest{ctx: t.Context(), mtp: true, history: []int{1}, stream: new(BatchStream)})
+		}
+	}
+	submit(10)
+	step := new(batchIteration)
+	step.mtpGates[1] = mtpGate{paused: true, probeAt: 100}
+	next := func(name string, active, drafted int) {
+		t.Helper()
+		before := dec.draftAdmissions
+		running := s.admit(step, nil)
+		if len(running) != active || dec.draftAdmissions-before != drafted {
+			t.Fatalf("%s: %d active, %d drafted, want %d and %d", name, len(running), dec.draftAdmissions-before, active, drafted)
+		}
+		for _, r := range running {
+			r.seq.Release()
+		}
+	}
+	next("limit unknown", 1, 1)
+	next("paused", 1, 0)
+	step.metrics.Generated = 200
+	next("probe due", 1, 1)
+	step.mtpGates[1] = mtpGate{paused: true, probeAt: 1000}
+	limit = 2
+	next("raised limit", 2, 1)
+	next("two streams", 2, 2)
+	limit = 1
+	next("lowered limit", 1, 1)
+	limit = 4
+	next("drained queue", 2, 1)
+	submit(2)
+	next("limit forgotten", 2, 2)
+}
+
 func TestMTPAdmissionDistinguishesQueueFromActiveCapacity(t *testing.T) {
 	for _, tc := range []struct {
 		slots, wantDraftAdmissions int
@@ -46,5 +121,81 @@ func TestMTPAdmissionDistinguishesQueueFromActiveCapacity(t *testing.T) {
 			t.Fatalf("%d slots with 16 queued: %d active and %d drafted, want %d active and %d drafted",
 				tc.slots, len(active), dec.draftAdmissions, tc.slots, tc.wantDraftAdmissions)
 		}
+	}
+}
+
+// Only the request with the lowest acceptance stops drafting.
+func TestMTPStopsLeastAcceptedRequest(t *testing.T) {
+	request := func(mtp bool, proposed, accepted int64) *scheduledBatchRequest {
+		r := &scheduledBatchRequest{mtp: mtp, seq: &schedulerTestSequence{}, stream: new(BatchStream)}
+		r.stream.proposed.Store(proposed)
+		r.stream.accepted.Store(accepted)
+		return r
+	}
+	finished := request(true, 9, 0)
+	finished.seq = nil
+	ready := []*scheduledBatchRequest{request(true, 10, 9), request(false, 9, 0), finished, request(true, 100, 60), request(true, 0, 0)}
+	pauseMTP(leastAccepted(ready))
+	for i, want := range []bool{true, false, true, false, true} {
+		if ready[i].mtp != want {
+			t.Fatalf("request %d drafts: %v, want %v", i, ready[i].mtp, want)
+		}
+	}
+	if left := leastAccepted(ready[1:3]); len(left) != 0 {
+		t.Fatalf("stopped a request that does not draft")
+	}
+}
+
+// losingMTPDecoder rejects every draft and takes three ordinary steps for it.
+type losingMTPDecoder struct {
+	mtpAdmissionDecoder
+	drafted, plain int
+}
+
+func (d *losingMTPDecoder) verifyMTP(seqs []gpudecode.BatchSequence, _ []int32, _ []bool) ([][]int, []bool, error) {
+	d.drafted++
+	time.Sleep(3 * time.Millisecond)
+	return [][]int{{1}}, []bool{true}, nil
+}
+
+func (d *losingMTPDecoder) decodeBesideMTP([]gpudecode.BatchSequence, []int32) ([]int32, time.Duration, error) {
+	d.plain++
+	return []int32{1}, time.Millisecond, nil
+}
+
+func TestMTPStepStopsLosingRequest(t *testing.T) {
+	dec := &losingMTPDecoder{}
+	b := new(batchIteration)
+	b.tokenBudget = 32
+	for request := 1; request <= mtpLosingRequests; request++ {
+		r := &scheduledBatchRequest{
+			ctx: t.Context(), mtp: true, history: []int{1, 1}, pos: 1, promptLen: 2, end: 1000, logprobs: -1,
+			seq: &schedulerTestSequence{}, stream: &BatchStream{tokens: make(chan BatchToken, 1000)},
+		}
+		b.ready, b.seqs, b.tokens = []*scheduledBatchRequest{r}, []gpudecode.BatchSequence{r.seq}, []int32{1}
+		for r.mtp {
+			if used, err := b.mtpStep(dec); !used || err != nil {
+				t.Fatalf("request %d: used %v, %v", request, used, err)
+			}
+			if len(r.history) > 100 {
+				t.Fatalf("request %d still drafts after %d losing cycles", request, dec.drafted)
+			}
+		}
+		if b.metrics.MTPPauses != uint64(request) {
+			t.Fatalf("%d pauses after %d losing requests", b.metrics.MTPPauses, request)
+		}
+		if used, err := b.mtpStep(dec); used || err != nil {
+			t.Fatalf("a stopped request drafts again: %v, %v", used, err)
+		}
+	}
+	if dec.plain == 0 || b.mtpGates[1].admits(1, b.metrics.Generated) {
+		t.Fatalf("%d ordinary steps; the gate admits another draft after %d losses", dec.plain, mtpLosingRequests)
+	}
+	// A request that was admitted before the pause stops at its next step.
+	r := &scheduledBatchRequest{ctx: t.Context(), mtp: true, history: []int{1, 1}, pos: 1, end: 1000, stream: &BatchStream{tokens: make(chan BatchToken, 8)}}
+	b.ready = []*scheduledBatchRequest{r}
+	drafted := dec.drafted
+	if used, err := b.mtpStep(dec); used || err != nil || r.mtp || dec.drafted != drafted {
+		t.Fatalf("a paused gate still drafts: used %v, request %v, %v", used, r.mtp, err)
 	}
 }

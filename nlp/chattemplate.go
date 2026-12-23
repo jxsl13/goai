@@ -45,7 +45,10 @@ type ChatToolCall struct {
 // "qwen3", "qwen35", "qwen38", "lfm2", "lfm2moe", and "lfm3" (Liquid text chat).
 // System and turn formatting also supports "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "gemma4" (text chat), "mistral"
 // (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "phi4" (Phi-4-mini-instruct), "granite"
-// (IBM Granite 3.x instruct), "granite4" (Granite 4.2 text chat), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class).
+// (IBM Granite 3.x instruct), "granite4" (Granite 4.2 text chat), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class),
+// "hunyuan-dense" (Tencent Hunyuan 0.5B–4B class, Hy-MT 1.5–3 1.8B: <｜hy_User｜>/<｜hy_Assistant｜>), and
+// "hunyuan-moe" (Hunyuan-A13B and Hunyuan-7B class, Hy-MT3-7B: <|startoftext|>…<|extra_0|>).
+// The family names follow llama.cpp's chat-template names.
 //
 // Family quirks are preserved faithfully: llama3/gemma trim message content; gemma and
 // mistral reject non-alternating user/assistant turns and have no system role — a
@@ -58,13 +61,19 @@ type ChatToolCall struct {
 type ChatTemplate struct {
 	family      string
 	omitPhi4EOS bool // the Phi-4-mini GGUF template omits the training EOS
+	// noThinkingSwitch marks Qwen3-2507 Instruct: the Qwen3 template without
+	// enable_thinking, so the generation prompt never closes a thought.
+	noThinkingSwitch bool
 }
 
 // chatRenderCfg collects the ChatRenderOption flags for one Render call.
 type chatRenderCfg struct {
 	generationPrompt bool
+	continueFinal    bool
 	withoutBOS       bool
 	thinking         *bool
+	effort           string
+	preserve         *bool
 	tools            []json.RawMessage
 }
 
@@ -77,6 +86,21 @@ type ChatRenderOption func(*chatRenderCfg)
 func WithGenerationPrompt() ChatRenderOption {
 	return func(c *chatRenderCfg) { c.generationPrompt = true }
 }
+
+// WithContinueFinalMessage renders the last message, which must be an
+// assistant turn without tool calls, as the start of the reply: the prompt
+// ends after its content, with no turn end and no generation prompt, so the
+// model continues it. This is llama-server's prefill of a trailing assistant
+// message. When that message has only reasoning_content, the prompt ends
+// inside its thinking block instead. Do not combine it with
+// [WithGenerationPrompt].
+func WithContinueFinalMessage() ChatRenderOption {
+	return func(c *chatRenderCfg) { c.continueFinal = true }
+}
+
+// continueMarker stands in for the end of the continued message while the
+// family renderer formats it; no message can contain it.
+const continueMarker = "\x00goai:continue\x00"
 
 // WithoutBOS suppresses the beginning-of-sequence STRING some templates render (llama3
 // "<|begin_of_text|>", gemma "<bos>", mistral "<s>"). Use it when the tokenizer adds the
@@ -91,6 +115,23 @@ func WithThinking(enabled bool) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.thinking = &enabled }
 }
 
+// WithReasoningEffort passes a reasoning effort level to the template, as
+// llama-server's reasoning_effort template argument. Qwen3.8 accepts xhigh
+// (its default), medium and low and rejects other levels; templates without
+// effort levels ignore it.
+func WithReasoningEffort(level string) ChatRenderOption {
+	return func(c *chatRenderCfg) { c.effort = level }
+}
+
+// WithPreserveReasoning sets whether assistant reasoning before the last user
+// message stays in the prompt, as llama-server's preserve_reasoning template
+// argument (--reasoning-preserve). Without it each template keeps its own
+// default: Qwen3.8 preserves the reasoning and Granite 4.2 drops it. Other
+// templates ignore it.
+func WithPreserveReasoning(preserve bool) ChatRenderOption {
+	return func(c *chatRenderCfg) { c.preserve = &preserve }
+}
+
 // WithChatTools sets the JSON function declarations for a Qwen3 template.
 func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.tools = tools }
@@ -99,11 +140,13 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 var chatTemplateFamilies = [...]string{
 	"chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4",
 	"mistral", "phi3", "phi4", "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
+	"hunyuan-dense", "hunyuan-moe",
 }
 
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
 // "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3", "phi4",
-// "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", or "lfm3".
+// "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
+// "hunyuan-dense", or "hunyuan-moe".
 // Select "olmo2", "deepseek" and "zephyr" explicitly because their markers
 // overlap with other families.
 func NewChatTemplate(family string) (*ChatTemplate, error) {
@@ -162,6 +205,10 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 		default:
 			return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized thinking ChatML template; raw jinja: %s", jinja)
 		}
+	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "last_query_index") && strings.Contains(jinja, "reasoning_content") &&
+		!strings.Contains(jinja, "render_content") && !strings.Contains(jinja, "<function="):
+		// Qwen3-2507 Instruct: the Qwen3 template without the enable_thinking switch.
+		return &ChatTemplate{family: "qwen3", noThinkingSwitch: true}, nil
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "keep_past_thinking") && strings.Contains(jinja, "last_assistant_index"):
 		return &ChatTemplate{family: "lfm2"}, nil
 	case strings.Contains(jinja, "<|im_start|>"):
@@ -179,6 +226,10 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 		return &ChatTemplate{family: "mistral"}, nil
 	case strings.Contains(jinja, "<|start_of_role|>"):
 		return &ChatTemplate{family: "granite"}, nil
+	case strings.Contains(jinja, hyUser) && strings.Contains(jinja, hyAssistant) && strings.Contains(jinja, hyTurnEnd):
+		return &ChatTemplate{family: "hunyuan-dense"}, nil
+	case strings.Contains(jinja, hyMoEBOS) && strings.Contains(jinja, hyMoESystemEnd) && strings.Contains(jinja, hyMoEUserEnd):
+		return &ChatTemplate{family: "hunyuan-moe"}, nil
 	}
 	return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized chat template; raw jinja: %s", jinja)
 }
@@ -203,6 +254,61 @@ func ChatTemplateFromGGUF(metadata map[string]any) (*ChatTemplate, error) {
 
 // Family returns the template family name ("chatml", "llama3", ...).
 func (t *ChatTemplate) Family() string { return t.family }
+
+// SupportsThinking reports whether the template can render a thinking mode.
+func (t *ChatTemplate) SupportsThinking() bool {
+	if t == nil {
+		return false
+	}
+	if t.noThinkingSwitch {
+		return false
+	}
+	switch t.family {
+	case "qwen3", "qwen35", "qwen38", "gemma4", "granite4", "lfm2moe", "lfm3":
+		return true
+	default:
+		return false
+	}
+}
+
+// ReasoningTags returns the markers that enclose a thinking block in this
+// family's generated text, as llama-server's reasoning parser uses them to
+// move thoughts into reasoning_content. ok is false for families whose
+// output has no thinking block.
+func (t *ChatTemplate) ReasoningTags() (open, close string, ok bool) {
+	if t == nil {
+		return "", "", false
+	}
+	switch t.family {
+	case "qwen3", "qwen35", "qwen38", "granite4", "lfm2moe", "lfm3":
+		return "<think>", "</think>", true
+	default:
+		return "", "", false
+	}
+}
+
+// PreservedTokens returns the marker text this family's reply parsers read:
+// its reasoning tags and, for families with tool calls, the tool-call
+// markers. Like llama-server's preserved_tokens, a server that hides control
+// tokens from replies must still print these, or reasoning extraction and
+// [ParseToolCalls] lose their delimiters.
+func (t *ChatTemplate) PreservedTokens() []string {
+	var out []string
+	if open, close, ok := t.ReasoningTags(); ok {
+		out = append(out, open, close)
+	}
+	if t == nil {
+		return out
+	}
+	if syntax, err := toolSyntax(t.family); err == nil {
+		if syntax.gemma {
+			out = append(out, "<|channel>", "<channel|>", gemmaToolOpen, gemmaToolClose, gemmaToolQuote)
+		} else {
+			out = append(out, qwenToolOpen, qwenToolClose)
+		}
+	}
+	return out
+}
 
 // SpecialTokens returns the control markers this family's [ChatTemplate.Render] can emit
 // — "<|im_start|>", "<|eot_id|>", "[INST]" and so on — in descending length order so
@@ -258,6 +364,10 @@ func (t *ChatTemplate) SpecialTokens() []string {
 		markers = []string{"<｜begin▁of▁sentence｜>", "<｜end▁of▁sentence｜>"}
 	case "zephyr":
 		markers = []string{"<|system|>", "<|user|>", "<|assistant|>", "</s>"}
+	case "hunyuan-dense":
+		markers = []string{hyBOS, hyUser, hyAssistant, hyTurnEnd, hySystemEnd, hyNoGeneration}
+	case "hunyuan-moe":
+		markers = []string{hyMoEBOS, hyMoESystemEnd, hyMoEUserEnd, hyMoEEOS}
 	}
 	//perfscan:ignore PS3002,PS6009 sort of few marker strings; low trip count | tiny fixed marker slice; negligible
 	sort.SliceStable(markers, func(i, j int) bool { return len(markers[i]) > len(markers[j]) })
@@ -274,8 +384,54 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 	for _, o := range opts {
 		o(&cfg)
 	}
+	if cfg.continueFinal {
+		return t.renderContinuation(messages, cfg)
+	}
+	return t.render(messages, cfg)
+}
+
+// renderContinuation renders the conversation with a marker after the last
+// message's text and cuts the result there.
+func (t *ChatTemplate) renderContinuation(messages []ChatMessage, cfg chatRenderCfg) (string, error) {
+	n := len(messages)
+	switch {
+	case cfg.generationPrompt:
+		return "", fmt.Errorf("nlp: ChatTemplate.Render: WithContinueFinalMessage conflicts with WithGenerationPrompt")
+	case n == 0 || messages[n-1].Role != "assistant":
+		return "", fmt.Errorf("nlp: ChatTemplate.Render: WithContinueFinalMessage needs a final assistant message")
+	case len(messages[n-1].ToolCalls) > 0:
+		return "", fmt.Errorf("nlp: ChatTemplate.Render: cannot continue an assistant message with tool calls")
+	}
+	for _, m := range messages {
+		if strings.Contains(m.Content, continueMarker) || (m.ReasoningContent != nil && strings.Contains(*m.ReasoningContent, continueMarker)) {
+			return "", fmt.Errorf("nlp: ChatTemplate.Render: message contains a NUL-delimited reserved marker")
+		}
+	}
+	last := messages[n-1]
+	if last.Content == "" && last.ReasoningContent != nil && *last.ReasoningContent != "" {
+		last.ReasoningContent = new(*last.ReasoningContent + continueMarker)
+	} else {
+		last.Content += continueMarker
+	}
+	copied := append(messages[:n-1:n-1], last)
+	cfg.continueFinal = false
+	text, err := t.render(copied, cfg)
+	if err != nil {
+		return "", err
+	}
+	cut := strings.LastIndex(text, continueMarker)
+	if cut < 0 {
+		return "", fmt.Errorf("nlp: ChatTemplate.Render: the %s template does not render the final message's text", t.family)
+	}
+	return text[:cut], nil
+}
+
+func (t *ChatTemplate) render(messages []ChatMessage, cfg chatRenderCfg) (string, error) {
 	switch t.family {
 	case "qwen3", "qwen35", "qwen38":
+		if t.noThinkingSwitch {
+			cfg.thinking = nil
+		}
 		return renderQwenChat(messages, cfg, t.family)
 	case "gemma4":
 		return renderGemma4Chat(messages, cfg)
@@ -342,6 +498,14 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 		// ibm-granite/granite-3.0-2b-instruct's tokenizer.apply_chat_template.
 		cfg.generationPrompt = cfg.generationPrompt && len(messages) != 0
 		return renderTurnStyle(messages, cfg, "", "<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>\n", nil, false), nil
+	case "hunyuan-dense", "hunyuan-moe":
+		if len(cfg.tools) > 0 {
+			return "", fmt.Errorf("nlp: %s renderer does not accept tool declarations", t.family)
+		}
+		if t.family == "hunyuan-dense" {
+			return renderHunyuanDense(messages, cfg), nil
+		}
+		return renderHunyuanMoE(messages, cfg), nil
 	case "olmo2":
 		return renderOLMo2(messages, cfg), nil
 	case "deepseek":
@@ -584,4 +748,94 @@ func foldSystem(messages []ChatMessage, family string) ([]ChatMessage, error) {
 	out := append([]ChatMessage(nil), messages[1:]...)
 	out[0].Content = messages[0].Content + "\n\n" + out[0].Content
 	return out, nil
+}
+
+// Hunyuan control markers. The dense names use the fullwidth vertical bar (U+FF5C)
+// and the SentencePiece underscore (U+2581), exactly as in the vocabulary.
+const (
+	hyBOS          = "<｜hy_begin▁of▁sentence｜>"
+	hyUser         = "<｜hy_User｜>"
+	hyAssistant    = "<｜hy_Assistant｜>"
+	hyTurnEnd      = "<｜hy_place▁holder▁no▁2｜>" // closes an assistant turn; the GGUF EOS
+	hySystemEnd    = "<｜hy_place▁holder▁no▁3｜>"
+	hyNoGeneration = "<｜hy_place▁holder▁no▁8｜>" // ends a render without a generation prompt
+
+	hyMoEBOS       = "<|startoftext|>"
+	hyMoESystemEnd = "<|extra_4|>"
+	hyMoEUserEnd   = "<|extra_0|>" // closes a user turn and opens the assistant reply
+	hyMoEEOS       = "<|eos|>"
+)
+
+// renderHunyuanDense renders the Hunyuan dense template (Hy-MT 1.5–3 1.8B): the BOS
+// string, an optional leading system prompt closed by placeholder 3, then
+// <｜hy_User｜>{user} and <｜hy_Assistant｜>{assistant}<｜hy_place▁holder▁no▁2｜>.
+// The generation prompt is <｜hy_Assistant｜>; without one the reference template
+// ends with placeholder 8. Verified byte-exact against Jinja2 renders of the
+// tencent/Hy-MT2-1.8B-GGUF and tencent/Hy-MT3-1.8B-GGUF templates.
+func renderHunyuanDense(messages []ChatMessage, cfg chatRenderCfg) string {
+	var sb strings.Builder
+	sb.Grow(estChatSize(messages))
+	if !cfg.withoutBOS {
+		sb.WriteString(hyBOS)
+	}
+	if len(messages) > 0 && messages[0].Role == "system" {
+		sb.WriteString(messages[0].Content)
+		sb.WriteString(hySystemEnd)
+		messages = messages[1:]
+	}
+	for _, m := range messages {
+		if m.Role == "user" {
+			sb.WriteString(hyUser)
+			sb.WriteString(m.Content)
+		} else {
+			sb.WriteString(hyAssistant)
+			sb.WriteString(m.Content)
+			sb.WriteString(hyTurnEnd)
+		}
+	}
+	if cfg.generationPrompt {
+		sb.WriteString(hyAssistant)
+	} else {
+		sb.WriteString(hyNoGeneration)
+	}
+	return sb.String()
+}
+
+// renderHunyuanMoE renders the Hunyuan-A13B / Hunyuan-7B template (Hy-MT3-7B). A
+// non-empty leading system prompt becomes <|startoftext|>{system}<|extra_4|>, and the
+// user turn directly after it continues that head as {user}<|extra_0|>. Every other user
+// turn is <|startoftext|>{user}<|extra_0|>, and assistant turns are {assistant}<|eos|>.
+// <|extra_0|> already opens the reply, so the reference template has no separate
+// generation prompt and WithGenerationPrompt adds nothing. An empty first message
+// renders as nothing and makes the next user turn start a new head. WithoutBOS drops
+// only a leading <|startoftext|>. Verified byte-exact against Jinja2 renders of the
+// tencent/Hy-MT3-7B-GGUF template.
+func renderHunyuanMoE(messages []ChatMessage, cfg chatRenderCfg) string {
+	var sb strings.Builder
+	sb.Grow(estChatSize(messages))
+	hasHead := len(messages) == 0 || messages[0].Content != ""
+	for i, m := range messages {
+		switch m.Role {
+		case "system": // Render admits a system message only at position 0
+			if m.Content != "" {
+				sb.WriteString(hyMoEBOS)
+				sb.WriteString(m.Content)
+				sb.WriteString(hyMoESystemEnd)
+			}
+		case "user":
+			if i != 1 || !hasHead {
+				sb.WriteString(hyMoEBOS)
+			}
+			sb.WriteString(m.Content)
+			sb.WriteString(hyMoEUserEnd)
+		case "assistant":
+			sb.WriteString(m.Content)
+			sb.WriteString(hyMoEEOS)
+		}
+	}
+	out := sb.String()
+	if cfg.withoutBOS {
+		return strings.TrimPrefix(out, hyMoEBOS)
+	}
+	return out
 }

@@ -1,7 +1,12 @@
 package autograd
 
 import (
+	"fmt"
+	"math"
+
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/internal/spatialpad"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -64,7 +69,7 @@ func init() {
 		return grads[:2], nil // dX, dW
 	})
 
-	RegisterVJP(backend.OpMaxPool2D, func(_ *backend.Context, in, out []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
+	RegisterVJP(backend.OpMaxPool2D, paddedPoolVJP(true, func(_ *backend.Context, in, out []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		x, y := in[0], out[0]
 		n, c, h, w := x.Shape()[0], x.Shape()[1], x.Shape()[2], x.Shape()[3]
 		pX, _ := attrs.(backend.PoolAttrs)
@@ -113,9 +118,9 @@ func init() {
 			}
 		}
 		return []*tensor.Tensor{gx}, nil
-	})
+	}))
 
-	RegisterVJP(backend.OpAvgPool2D, func(_ *backend.Context, in, out []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
+	RegisterVJP(backend.OpAvgPool2D, paddedPoolVJP(false, func(_ *backend.Context, in, out []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		x, y := in[0], out[0]
 		n, c, h, w := x.Shape()[0], x.Shape()[1], x.Shape()[2], x.Shape()[3]
 		pX, _ := attrs.(backend.PoolAttrs)
@@ -149,7 +154,7 @@ func init() {
 			}
 		}
 		return []*tensor.Tensor{gx}, nil
-	})
+	}))
 }
 
 // poolSlicesF64 and poolSlicesF32 expose the four pooling tensors as raw contiguous slices when
@@ -272,4 +277,50 @@ func avgPoolBackF32(gs, gxs []float32, planes, h, w, ho, wo, k, s int, inv float
 			}
 		}
 	}
+}
+
+// paddedPoolVJP runs the pooling gradient on a padded input and crops the
+// result. NaN padding lets max pooling route gradients to real −Inf inputs:
+// the backward pass picks the first value equal to the window maximum.
+func paddedPoolVJP(isMax bool, inner VJP) VJP {
+	fill := 0.0
+	if isMax {
+		fill = math.NaN()
+	}
+	return func(ctx *backend.Context, in, out []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
+		pa, _ := attrs.(backend.PoolAttrs)
+		if pa.Pad == 0 {
+			return inner(ctx, in, out, attrs, g)
+		}
+		xp, unpadded, err := spatialpad.PoolInput(in[0], attrs, fill)
+		if err != nil {
+			return nil, err
+		}
+		grads, err := inner(ctx, []*tensor.Tensor{xp}, out, unpadded, g)
+		if err != nil {
+			return nil, err
+		}
+		gx, err := spatialpad.Crop(grads[0], pa.Pad)
+		if err != nil {
+			return nil, err
+		}
+		return []*tensor.Tensor{gx}, nil
+	}
+}
+
+func init() {
+	RegisterVJP(backend.OpUpsample2D, func(_ *backend.Context, in, _ []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
+		x := in[0]
+		ua, ok := attrs.(backend.UpsampleAttrs)
+		if !ok {
+			return nil, fmt.Errorf("autograd: upsample2d wants backend.UpsampleAttrs, got %T", attrs)
+		}
+		gx, err := spatialpad.UpsampleGrad(g, x.Shape()[2], x.Shape()[3], ua, func(n, _ int, body func(lo, hi int)) {
+			parallel.Rows(n, body)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return []*tensor.Tensor{gx}, nil
+	})
 }

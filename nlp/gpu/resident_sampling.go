@@ -7,7 +7,7 @@ import (
 )
 
 type adjustedTopKIntoer interface {
-	AdjustedTopKInto(n int, counts []int32, repetition, frequency, presence float64, indices []int32, values []float64) (bool, error)
+	AdjustedTopKRowInto(row, n int, counts []int32, biasIDs []uint32, bias []float32, repetition, frequency, presence float64, indices []int32, values []float64) (bool, error)
 }
 
 type residentMinPIntoer interface {
@@ -64,7 +64,8 @@ func newResidentSampler(s nlp.TokenSampler, logits buffer, vocab int, prompt []i
 		}
 	}
 	if sp.Temperature > 0 && sp.TopK <= 0 && (sp.TopP <= 0 || sp.TopP == 1) && sp.MinP > 0 && sp.MinP < 1 &&
-		(sp.Typical == 0 || sp.Typical == 1) && sp.Epsilon == 0 && sp.Eta == 0 && sp.TopNSigma <= 0 && sp.XTCProbability == 0 && !samplerUsesHistory(sp) {
+		(sp.Typical == 0 || sp.Typical == 1) && sp.Epsilon == 0 && sp.Eta == 0 && sp.TopNSigma <= 0 && sp.XTCProbability == 0 && !samplerUsesHistory(sp) &&
+		!temperatureOrderMatters(sp) {
 		if minp, ok := logits.(residentMinPIntoer); ok {
 			return &residentSampler{sampler: sp, minP: minp, vocab: vocab, size: min(residentSamplingCapacity, vocab)}
 		}
@@ -78,17 +79,36 @@ func finiteSamplingPenalty(s *nlp.Sampler) bool {
 		!math.IsNaN(s.PresencePenalty) && !math.IsInf(s.PresencePenalty, 0)
 }
 
+// selectAdjustedTopK checks the cutoff without advancing the sampler.
+func selectAdjustedTopK(sp *nlp.Sampler, top adjustedTopKIntoer, row int, counts []int32, biasIDs []uint32, bias []float32, ids []int32, values []float64) (bool, error) {
+	if sp == nil {
+		return top.AdjustedTopKRowInto(row, len(counts), counts, biasIDs, bias, 1, 0, 0, ids[:1], values[:1])
+	}
+	if sp.Temperature <= 0 {
+		ids, values = ids[:1], values[:1]
+	}
+	ok, err := top.AdjustedTopKRowInto(row, len(counts), counts, biasIDs, bias, sp.RepeatPenalty, sp.FreqPenalty, sp.PresencePenalty, ids, values)
+	return err == nil && ok && (sp.Temperature <= 0 || completeTopK(sp, values, len(counts))), err
+}
+
+func sampleAdjustedTopK(sp *nlp.Sampler, ids []int32, values []float64) int {
+	// The resident heap already breaks greedy ties in token-ID order.
+	if sp == nil || sp.Temperature <= 0 {
+		return int(ids[0])
+	}
+	sortTopKCandidatesByIndex(ids, values)
+	return int(ids[sp.Sample(values)])
+}
+
 func (r *residentSampler) sample() (int, bool, error) {
 	sp := r.sampler
 	indices, raw, values := r.indices[:r.size], r.raw[:r.size], r.values[:r.size]
 	switch {
 	case r.adjusted != nil:
-		ok, err := r.adjusted.AdjustedTopKInto(r.vocab, r.counts, sp.RepeatPenalty, sp.FreqPenalty, sp.PresencePenalty, indices, values)
-		if err != nil || !ok || !completeTopK(sp, values, r.vocab) {
+		if ok, err := selectAdjustedTopK(sp, r.adjusted, 0, r.counts, nil, nil, indices, values); !ok {
 			return 0, false, err
 		}
-		sortTopKCandidatesByIndex(indices, values)
-		return int(indices[sp.Sample(values)]), true, nil
+		return sampleAdjustedTopK(sp, indices, values), true, nil
 	case r.minP != nil:
 		n, err := r.minP.MinPInto(r.vocab, sp.Temperature, sp.MinP, indices, raw)
 		if err != nil || n == 0 {

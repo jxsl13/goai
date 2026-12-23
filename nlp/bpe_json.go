@@ -100,10 +100,15 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	t.lfm2 = tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 3))
-	t.qwen2 = !tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 1))
-	t.qwen4 = tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1))
-	t.AddSpecialTokens(addedTokenSpecials(tj.AddedTokens))
+	switch {
+	case tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 3)):
+		t.pre = &bpeLlama3
+	case !tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 1)):
+		t.pre = &bpeQwen2
+	case tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
+		t.pre = &bpeQwen4
+	}
+	t.addSpecialTokens(addedTokenSpecials(tj.AddedTokens), addedTokenOrdinary(tj.AddedTokens))
 	return t, nil
 }
 
@@ -117,6 +122,19 @@ func addedTokenSpecials(added []addedToken) map[string]int {
 	for _, a := range added {
 		if a.Content != "" && a.ID >= 0 {
 			out[a.Content] = a.ID
+		}
+	}
+	return out
+}
+
+// addedTokenOrdinary returns the added tokens not flagged "special": they are
+// pre-split like the others but are ordinary words, like GGUF's USER_DEFINED,
+// not control markers.
+func addedTokenOrdinary(added []addedToken) map[string]bool {
+	out := make(map[string]bool)
+	for _, a := range added {
+		if !a.Special && a.Content != "" {
+			out[a.Content] = true
 		}
 	}
 	return out
@@ -138,35 +156,20 @@ type addedToken struct {
 // ToJSON serializes the tokenizer to the minimal HuggingFace tokenizer.json BPE form
 // (model.type "BPE" with vocab and merges), so BPEFromJSON(t.ToJSON()) round-trips it.
 func (t *BPETokenizer) ToJSON() ([]byte, error) {
-	// merges ordered by their rank (lowest first = highest priority).
-	type mr struct {
-		m [2]string
-		r int
-	}
-	ms := make([]mr, 0, len(t.mergeRank))
-	for m, r := range t.mergeRank {
-		ms = append(ms, mr{m, r})
-	}
-	//perfscan:ignore PS3002,PS6009 BPE-to-HF JSON export sort; one-time serialization | same JSON-export path; cold
-	sort.Slice(ms, func(a, b int) bool { return ms[a].r < ms[b].r })
-	merges := make([]string, len(ms))
-	for i, e := range ms {
-		merges[i] = e.m[0] + " " + e.m[1] // rejoin {left,right} into the HF "left right" form
-	}
 	var out hfTokJSON
 	out.Model.Type = "BPE"
 	out.Model.Vocab = t.vocab
-	if t.lfm2 || t.qwen2 || t.qwen4 {
+	if t.pre == &bpeLlama3 || t.pre == &bpeQwen2 || t.pre == &bpeQwen4 {
 		out.AddedTokens = make([]addedToken, 0, len(t.specials.byText))
-		out.Model.IgnoreMerges = t.lfm2 || t.qwen4
+		out.Model.IgnoreMerges = t.pre.wholePiece
 		numbers := 1
-		if t.lfm2 {
+		if t.pre == &bpeLlama3 {
 			numbers = 3
 		}
 		pre, err := json.Marshal(struct {
 			Type   string `json:"type"`
 			Stages []any  `json:"pretokenizers"`
-		}{"Sequence", []any{bpeSplitStage(t.qwen4, numbers), hfByteLevel{Type: "ByteLevel"}}})
+		}{"Sequence", []any{bpeSplitStage(t.pre == &bpeQwen4, numbers), hfByteLevel{Type: "ByteLevel"}}})
 		if err != nil {
 			return nil, err
 		}
@@ -186,7 +189,7 @@ func (t *BPETokenizer) ToJSON() ([]byte, error) {
 			return a.ID < b.ID
 		})
 	}
-	mj, err := json.Marshal(merges)
+	mj, err := json.Marshal(t.merges.ordered())
 	if err != nil {
 		return nil, err
 	}

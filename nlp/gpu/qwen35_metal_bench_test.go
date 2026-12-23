@@ -4,9 +4,12 @@ package gpu
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
+	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +29,87 @@ func BenchmarkQuantQwen35MetalQ8(b *testing.B) {
 	benchmarkQuantQwen35Metal(b, WithQwen35Q8KV())
 }
 
-func openQwen35MetalBenchmark(b *testing.B) (*gguf.RawFileHandle, []int) {
+// BenchmarkQwen35MoEShortFirstToken times an uncached scheduler request
+// through the first generated token, including recurrent-state updates.
+func BenchmarkQwen35MoEShortFirstToken(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const capacity = 1024
+	model, err := NewBatchedMetalFromGGUF(raw, 1, capacity, WithMetalKVPoolTokens(capacity))
+	if err != nil {
+		b.Fatal(err)
+	}
+	if model.(*batchedMetalDecoder).routedSampleRows == 0 {
+		model.Close()
+		b.Skip("requires the M2 Pro Qwen MoE short prefill path")
+	}
+	scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{PrefillBatch: 512, TokenBudget: 512, Speculative: SpeculativeOff})
+	if err != nil {
+		model.Close()
+		b.Fatal(err)
+	}
+	defer scheduler.Close()
+	for _, n := range []int{2, 4, 8, 12, 13, 16, 64, 65, 66, 96, 112, 128, 512} {
+		b.Run(fmt.Sprintf("rows%d", n), func(b *testing.B) {
+			request := func() {
+				b.Helper()
+				s, err := scheduler.Submit(b.Context(), BatchRequest{Prompt: tokens[:n], MaxNew: 1})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err = s.Next(b.Context()); err != nil {
+					b.Fatal(err)
+				}
+				if _, err = s.Next(b.Context()); err != io.EOF || s.CachedPromptTokens() != 0 {
+					b.Fatalf("completion error %v, reused %d tokens", err, s.CachedPromptTokens())
+				}
+			}
+			request()
+			for b.Loop() {
+				request()
+			}
+		})
+	}
+}
+
+func TestQwen35GroupedPrefill(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" || !metal.RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro Metal counters")
+	}
+	raw, tokens := openQwen35MetalBenchmark(t)
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	if d.nExperts != 256 || d.topK != 8 || d.d != 2048 || d.hidden != 512 || len(d.blocks) != 40 || !qwen35Q8BlockMatrices(raw) {
+		t.Skip("requires Qwen3.6-35B-A3B with dense Q8 projections")
+	}
+	if !d.qwen35.groupedExpertPrefill {
+		t.Fatal("FP32 Q8 prefill grouping disabled")
+	}
+	for _, rows := range []int{64, 65, 127, 128} {
+		logits, profile, err := d.ProfileMetalStepN(tokens[:rows], 0, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		group := false
+		for _, event := range profile.Events {
+			if event.Label == "moe.grouped_mm" {
+				group = true
+			}
+		}
+		if group != (rows > 64) {
+			t.Fatalf("%d rows: grouped products = %v", rows, group)
+		}
+		for _, v := range logits {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("%d rows: nonfinite logit", rows)
+			}
+		}
+	}
+}
+
+func openQwen35MetalBenchmark(b testing.TB) (*gguf.RawFileHandle, []int) {
 	b.Helper()
 	path := os.Getenv("GOAI_BENCH_QWEN35_GGUF")
 	if path == "" {
@@ -47,6 +130,316 @@ func openQwen35MetalBenchmark(b *testing.B) (*gguf.RawFileHandle, []int) {
 	}
 	tokens := tokenizer.Encode("Review this Go GPU decoder for correctness and performance. Explain the most important findings.\n\n" + string(source))
 	return raw, tokens
+}
+
+// BenchmarkQwen35MetalLoad measures construction with the GGUF already
+// mapped. Sample the live Go heap with the decoder reachable after a GC.
+func BenchmarkQwen35MetalLoad(b *testing.B) {
+	raw, _ := openQwen35MetalBenchmark(b)
+	var retained float64
+	for b.Loop() {
+		b.StopTimer()
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		b.StartTimer()
+		d, err := NewBatchedQuantMetalFromGGUF(raw, 1, 8192, WithMetalKVPoolTokens(8192))
+		b.StopTimer()
+		if err != nil {
+			b.Fatal(err)
+		}
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+		retained += float64(after.HeapAlloc) - float64(before.HeapAlloc)
+		d.Close()
+		b.StartTimer()
+	}
+	b.ReportMetric(retained/(1<<20)/float64(b.N), "retained-Go-MiB/op")
+}
+
+// BenchmarkQwen35DraftPrefill measures the recurrent draft state needed
+// before the first verification window on a repeated 4,096-token document.
+func BenchmarkQwen35DraftPrefill(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const length = 4096
+	if len(tokens) < length {
+		b.Fatal("insufficient input tokens")
+	}
+	for _, slots := range []int{0, 2} {
+		b.Run(fmt.Sprintf("slots%d", slots), func(b *testing.B) {
+			d, err := NewQuantQwen35MetalFromGGUF(raw, length, WithQwen35PrefixCache(slots))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			prefill := func() {
+				if err := prefillSpeculativeCache(d, tokens[:length]); err != nil {
+					b.Fatal(err)
+				}
+			}
+			prefill()
+			for b.Loop() {
+				prefill()
+			}
+		})
+	}
+}
+
+// BenchmarkQwen35RepeatedPromptScores measures a complete final vocabulary
+// row for the same document, including the download into caller storage.
+func BenchmarkQwen35RepeatedPromptScores(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const length = 4096
+	if len(tokens) < length {
+		b.Fatal("insufficient input tokens")
+	}
+	for _, slots := range []int{0, 2} {
+		b.Run(fmt.Sprintf("slots%d", slots), func(b *testing.B) {
+			d, err := NewQuantQwen35MetalFromGGUF(raw, length, WithQwen35PrefixCache(slots))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			out := make([]float32, d.Vocab())
+			if err := d.StepNLastInto(tokens[:length], 0, out); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				if err := d.StepNLastInto(tokens[:length], 0, out); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkQwen35SharedPrefix alternates two documents with the same
+// 3,072-token prefix. The two setup requests expose their branch point.
+func BenchmarkQwen35SharedPrefix(b *testing.B) {
+	benchmarkQwen35SharedPrefix(b, false)
+}
+
+// BenchmarkQwen35MTPSharedPrefix includes both prompt passes and the
+// verification of four generated tokens using a checkpoint with MTP weights.
+func BenchmarkQwen35MTPSharedPrefix(b *testing.B) {
+	benchmarkQwen35SharedPrefix(b, true)
+}
+
+func benchmarkQwen35SharedPrefix(b *testing.B, mtp bool) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const shared, suffix = 3072, 1280
+	if len(tokens) < shared+2*suffix {
+		b.Fatal("insufficient input tokens")
+	}
+	first := tokens[:shared+suffix]
+	second := append(slices.Clone(tokens[:shared]), tokens[shared+suffix:shared+2*suffix]...)
+	for _, slots := range []int{0, 2} {
+		b.Run(fmt.Sprintf("slots%d", slots), func(b *testing.B) {
+			d, err := NewQuantQwen35MetalFromGGUF(raw, len(first)+4, WithQwen35PrefixCache(slots))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			var opts []nlp.GenerateOption
+			if mtp {
+				if d.qwen35.loadMTP == nil {
+					b.Skip("requires embedded Qwen MTP weights")
+				}
+				opts = append(opts, nlp.WithMTP())
+			}
+			generate := func(prompt []int) {
+				if _, err := d.Generate(prompt, 4, nlp.Greedy(), opts...); err != nil {
+					b.Fatal(err)
+				}
+			}
+			current, next := first, second
+			generate(current)
+			generate(next)
+			for b.Loop() {
+				generate(current)
+				current, next = next, current
+			}
+		})
+	}
+}
+
+// BenchmarkBatchedQwen35MTPFork measures verified generation through the
+// serving scheduler on alternating documents sharing 3,072 prompt tokens.
+func BenchmarkBatchedQwen35MTPFork(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const common, suffix = 3072, 1280
+	if len(tokens) < common+2*suffix {
+		b.Fatal("insufficient input tokens")
+	}
+	a := tokens[:common+suffix]
+	c := append(slices.Clone(tokens[:common]), tokens[common+suffix:common+2*suffix]...)
+	for _, reuse := range []bool{false, true} {
+		b.Run(fmt.Sprintf("reuse=%t", reuse), func(b *testing.B) {
+			model, err := NewBatchedQuantMetalFromGGUF(raw, 1, len(a)+8)
+			if err != nil {
+				b.Fatal(err)
+			}
+			scheduler, err := NewBatchScheduler(model, BatchSchedulerConfig{ReusePrompt: reuse, Speculative: SpeculativeMTP, PrefillBatch: 512, TokenBudget: 512})
+			if err != nil {
+				model.Close()
+				b.Fatal(err)
+			}
+			defer scheduler.Close()
+			run := func(prompt []int) (int, int) {
+				b.Helper()
+				stream, err := scheduler.Submit(b.Context(), BatchRequest{Prompt: prompt, MaxNew: 8})
+				if err != nil {
+					b.Fatal(err)
+				}
+				for {
+					_, err := stream.Next(b.Context())
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				proposals := stream.SpeculationStats().Proposed
+				if proposals == 0 {
+					b.Fatal("scheduler did not draft")
+				}
+				return stream.CachedPromptTokens(), int(proposals)
+			}
+			run(a)
+			next, other := c, a
+			var cached, proposals int
+			for b.Loop() {
+				n, p := run(next)
+				cached += n
+				proposals += p
+				next, other = other, next
+			}
+			b.ReportMetric(float64(cached)/float64(b.N), "cached-tokens/op")
+			b.ReportMetric(float64(proposals)/float64(b.N), "proposals/op")
+			dec := model.(*batchedMetalDecoder)
+			dec.mu.Lock()
+			b.ReportMetric(float64(dec.checkpointBytes)/(1<<20), "checkpoint-MiB")
+			dec.mu.Unlock()
+		})
+	}
+}
+
+// BenchmarkConcurrentQwen35MTPPrefill measures four live prompts with
+// a common prefix. Change the first token each wave to exclude idle-slot hits.
+func BenchmarkConcurrentQwen35MTPPrefill(b *testing.B) {
+	benchmarkConcurrentQwen35MTPPrefill(b, 512)
+}
+
+// BenchmarkConcurrentQwen35MTPFirstToken gives each of the four clients
+// a multi-group suffix so prompt rotation affects first-token delivery.
+func BenchmarkConcurrentQwen35MTPFirstToken(b *testing.B) {
+	benchmarkConcurrentQwen35MTPPrefill(b, 1280)
+}
+
+func benchmarkConcurrentQwen35MTPPrefill(b *testing.B, suffix int) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const slots, common = 4, 3072
+	if len(tokens) < common+slots*suffix {
+		b.Fatal("insufficient input tokens")
+	}
+	for _, reuse := range []bool{false, true} {
+		b.Run(fmt.Sprintf("reuse=%t", reuse), func(b *testing.B) {
+			model, err := NewBatchedQuantMetalFromGGUF(raw, slots, common+suffix+8)
+			if err != nil {
+				b.Fatal(err)
+			}
+			cfg := BatchSchedulerConfig{ReusePrompt: reuse, Speculative: SpeculativeMTP, PrefillBatch: 512, TokenBudget: 512}
+			scheduler, err := NewBatchScheduler(model, cfg)
+			if err != nil {
+				model.Close()
+				b.Fatal(err)
+			}
+			defer scheduler.Close()
+			var prompts [slots][]int
+			for i := range prompts {
+				begin := common + i*suffix
+				prompts[i] = append(slices.Clone(tokens[:common]), tokens[begin:begin+suffix]...)
+			}
+			var cached, proposals, wave int
+			var firstClient, medianClient time.Duration
+			for b.Loop() {
+				started := time.Now()
+				var streams [slots]*BatchStream
+				for i, prompt := range prompts {
+					prompt[0] = 1 + wave%127
+					streams[i], err = scheduler.Submit(b.Context(), BatchRequest{Prompt: prompt, MaxNew: 8})
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				// Record arrival independently for each stream. Reading them in
+				// order can hide the first response behind a slower client.
+				var first [slots]time.Duration
+				var counts [slots]int
+				var errs [slots]error
+				var readers sync.WaitGroup
+				for i, stream := range streams {
+					readers.Go(func() {
+						for {
+							if _, err := stream.Next(b.Context()); err != nil {
+								errs[i] = err
+								return
+							}
+							if counts[i] == 0 {
+								first[i] = time.Since(started)
+							}
+							counts[i]++
+						}
+					})
+				}
+				readers.Wait()
+				slices.Sort(first[:])
+				firstClient += first[0]
+				medianClient += (first[1] + first[2]) / 2
+				for i, stream := range streams {
+					if counts[i] != 8 || errs[i] != io.EOF {
+						b.Fatalf("stream %d ended after %d tokens: %v", i, counts[i], errs[i])
+					}
+					n := stream.SpeculationStats().Proposed
+					if n == 0 {
+						b.Fatal("scheduler did not draft")
+					}
+					proposals += int(n)
+					cached += stream.CachedPromptTokens()
+				}
+				wave++
+			}
+			b.ReportMetric(firstClient.Seconds()*1e3/float64(b.N), "first-client-ms/op")
+			b.ReportMetric(medianClient.Seconds()*1e3/float64(b.N), "median-client-ms/op")
+			b.ReportMetric(float64(proposals)/float64(b.N), "proposals/op")
+			b.ReportMetric(float64(cached)/float64(b.N), "cached-tokens/op")
+		})
+	}
+}
+
+// BenchmarkQwen35GrowingPrefix measures six successive Generate requests
+// with one recurrent checkpoint. The final checkpoint in each sequence
+// is beyond the first prompt of the next sequence.
+func BenchmarkQwen35GrowingPrefix(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	lengths := [...]int{2310, 2471, 2665, 2794, 3189, 3381}
+	end := lengths[len(lengths)-1]
+	if len(tokens) < end {
+		b.Fatal("insufficient input tokens")
+	}
+	d, err := NewQuantQwen35MetalFromGGUF(raw, end+4, WithQwen35PrefixCache(1))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	for b.Loop() {
+		for _, n := range lengths {
+			if _, err := d.Generate(tokens[:n], 4, nlp.Greedy()); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
 }
 
 func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {

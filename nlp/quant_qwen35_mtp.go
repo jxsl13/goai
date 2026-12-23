@@ -29,7 +29,7 @@ func (m *QuantQwen35) MTP() (*Qwen35MTP, error) { return m.mtp, m.mtpErr }
 
 type qwen35DraftState struct {
 	decode *Qwen35DecodeState
-	merge  nn.QuantProjectionWorkspace
+	merge  qwen35ProjectionWorkspace
 	prev   []float32
 	pairs  []float32
 }
@@ -55,7 +55,11 @@ func (m *Qwen35MTP) advance(ctx *backend.Context, st *qwen35DraftState, tokens [
 	if err != nil {
 		return nil, err
 	}
-	if err := m.Decoder.forwardRows(ctx, st.decode, x, !wantLogits, nil); err != nil {
+	outputRows := 0
+	if wantLogits {
+		outputRows = len(tokens)
+	}
+	if err := m.Decoder.forwardRows(ctx, st.decode, x, outputRows, nil); err != nil {
 		return nil, err
 	}
 	if !wantLogits {
@@ -65,8 +69,9 @@ func (m *Qwen35MTP) advance(ctx *backend.Context, st *qwen35DraftState, tokens [
 }
 
 func (m *QuantQwen35) generateMTP(ctx *backend.Context, prompt []int, maxNew int, sampler TokenSampler, cfg generation.Config) ([]int, error) {
-	st, checkpoint := m.NewDecodeState(), m.NewDecodeState()
-	draft := qwen35DraftState{decode: m.mtp.Decoder.NewDecodeState(), prev: make([]float32, m.Config.Dim)}
+	cacheRows := qwen35CacheRows(len(prompt), maxNew)
+	st, checkpoint := m.newDecodeState(cacheRows), m.NewDecodeState()
+	draft := qwen35DraftState{decode: m.mtp.Decoder.newDecodeState(cacheRows), prev: make([]float32, m.Config.Dim)}
 	dim, vocab := m.Config.Dim, m.Config.Vocab
 	out := append([]int(nil), prompt...)
 	var last []float32
@@ -77,7 +82,7 @@ func (m *QuantQwen35) generateMTP(ctx *backend.Context, prompt []int, maxNew int
 		if err != nil {
 			return nil, err
 		}
-		if err := m.forwardRows(ctx, st, x, false, nil); err != nil {
+		if err := m.forwardRows(ctx, st, x, len(tokens), nil); err != nil {
 			return nil, err
 		}
 		if _, err := m.mtp.advance(ctx, &draft, tokens, x, false); err != nil {
@@ -107,7 +112,7 @@ func (m *QuantQwen35) generateMTP(ctx *backend.Context, prompt []int, maxNew int
 		if err != nil {
 			return nil, err
 		}
-		if err := m.forwardRows(ctx, st, x, false, checkpoint); err != nil {
+		if err := m.forwardRows(ctx, st, x, 2, checkpoint); err != nil {
 			return nil, err
 		}
 		logits, err := m.projectLogits(ctx, st, x, &st.work.logits)

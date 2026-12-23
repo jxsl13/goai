@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
-	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/internal/generation"
 )
 
 // SpeculativeMode selects a scheduler's draft policy.
@@ -31,6 +31,76 @@ const (
 	batchedLookupSaturation = 16
 	batchedLookupRecovery   = 32
 )
+
+// NgramMode selects how a fixed-length suffix produces speculative tokens.
+type NgramMode uint8
+
+const (
+	// NgramSimple searches backwards for the most recent matching suffix.
+	NgramSimple NgramMode = iota
+	// NgramMapK indexes one continuation per key, preferring prompt matches.
+	NgramMapK
+	// NgramMapK4V tracks up to four continuations and requires a dominant one.
+	NgramMapK4V
+	// NgramMod chains next-token predictions from successive matching suffixes.
+	NgramMod
+)
+
+// NgramLookup configures fixed-length prompt matching for greedy verification.
+// The zero value leaves the scheduler's variable-length lookup in place.
+type NgramLookup struct {
+	// Size is the number of tokens in the suffix to match (1–1024).
+	Size int
+	// Draft is the maximum continuation length (1–1024, or zero to disable NgramMod). The verification
+	// budget can shorten each proposal.
+	Draft int
+	// MinHits is the required number of earlier occurrences (at least one, zero for NgramMod).
+	MinHits int
+	// MinDraft is the minimum chain length for NgramMod (0–1024).
+	// A complete Draft also qualifies when MinDraft exceeds Draft.
+	MinDraft int
+	// Mode selects the matching algorithm. The default is NgramSimple.
+	Mode NgramMode
+}
+
+func (n NgramLookup) valid() bool {
+	if n.Size < 1 || n.Size > 1024 || n.Draft > 1024 {
+		return false
+	}
+	if n.Mode == NgramMod {
+		return n.MinHits == 0 && n.Draft >= 0 && n.MinDraft >= 0 && n.MinDraft <= 1024
+	}
+	return n.Mode <= NgramMapK4V && n.Draft > 0 && n.MinHits > 0 && n.MinDraft == 0
+}
+
+// simpleDraft searches backwards, excluding the initial token and the
+// current suffix. The newest sample participates in the key but cannot
+// be copied as part of the continuation.
+func (cfg NgramLookup) simpleDraft(history []int, limit int) []int {
+	n, past := cfg.Size, len(history)-1
+	if cfg.Draft < n || past <= n+cfg.Draft+1 || cfg.MinHits > past-n-1 {
+		return nil
+	}
+	key := history[len(history)-n:]
+	from, hits := 0, 0
+	for end := past - 1; end > n; end-- {
+		if history[end-1] != key[n-1] || !slices.Equal(history[end-n:end], key) {
+			continue
+		}
+		if hits == 0 {
+			from = end
+			if past-from < n {
+				return nil
+			}
+		}
+		hits++
+		if hits == cfg.MinHits {
+			stop := from + min(cfg.Draft, limit, past-from)
+			return history[from:stop:stop]
+		}
+	}
+	return nil
+}
 
 func pauseLookupUnderLoad(running []*scheduledBatchRequest) SpeculativeMode {
 	for _, r := range running {
@@ -65,9 +135,38 @@ func (r *scheduledBatchRequest) lookupDraft(limit int, adaptive bool) []int {
 	if generated == 0 || limit <= 0 {
 		return nil
 	}
+	if !adaptive && r.ngram.Size != 0 {
+		if r.ngram.Mode == NgramMod {
+			if r.lookup.mod == nil {
+				r.lookup.mod = new(ngramMod)
+			}
+			return r.lookup.mod.draft(r.ngram, r.history, limit)
+		}
+		if r.ngram.Mode != NgramSimple {
+			if r.lookup.index == nil {
+				r.lookup.index = new(ngramIndex)
+			}
+			return r.lookup.index.draft(r.ngram, r.history, r.promptLen, limit)
+		}
+		return r.ngram.simpleDraft(r.history, limit)
+	}
 	var guesses []int
 	if !adaptive || r.lookup.needsLookup(generated) {
-		guesses = nlp.NgramLookup(r.history, servingNgramTokens, limit)
+		text, copied := r.history, r.promptLen
+		from, size := generation.Lookup(r.history, servingNgramTokens)
+		// The prompt's own spelling of a line can match just as well, but
+		// only up to the next line number.
+		if at, n := generation.LookupIn(r.lookupText, r.history, servingNgramTokens); n > 0 && n >= size {
+			text, copied, from, size = r.lookupText, len(r.lookupText), at, n
+		}
+		// A full draft already in the prompt is useful for copying code.
+		// Otherwise require a longer match before probing: two ordinary
+		// confirmations then establish an eight-token repeat.
+		promptCopy := copied-from >= servingDraftTokens
+		if size > 0 && (!adaptive || r.lookup.armed || promptCopy || size >= servingNgramTokens-2) {
+			end := min(from+limit, len(text))
+			guesses = text[from:end:end]
+		}
 	}
 	if adaptive {
 		guesses = r.lookup.draft(guesses, generated)
@@ -81,7 +180,7 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 		r.finish(err)
 		return nil
 	}
-	limit := min(servingDraftTokens, b.tokenBudget-1, r.end-len(r.history)-1, cap(r.stream.tokens)-len(r.stream.tokens)-1)
+	limit := min(batchedLookupRows-1, b.tokenBudget-1, r.end-len(r.history)-1, cap(r.stream.tokens)-len(r.stream.tokens)-1)
 	gate := r.lookup
 	gate.minimum = 2
 	adaptive := mode == SpeculativeAuto
@@ -92,7 +191,7 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 
 	guesses := r.lookupDraft(limit, adaptive)
 	if len(guesses) == 0 {
-		next, err := dec.Decode(b.seqs[:1], b.tokens[:1])
+		next, err := b.decodeOrdinary(dec, 1)
 		if err != nil {
 			return err
 		}
@@ -109,7 +208,7 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 		return nil
 	}
 
-	var scratch [servingDraftTokens + 1]int
+	var scratch [batchedLookupRows]int
 	window := append(scratch[:1], guesses...)
 	window[0] = r.history[r.pos]
 	verified, err := dec.(lookupBatchDecoder).verifyLookup(r.seq, window)
@@ -123,6 +222,13 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 func (b *batchIteration) emitVerified(r *scheduledBatchRequest, verified []int, proposed int, start, now time.Time, adaptive bool) {
 	if proposed > 0 {
 		r.stream.proposed.Add(int64(proposed))
+		if gate := r.lookup; gate != nil {
+			if gate.mod != nil {
+				gate.mod.observe(proposed, len(verified)-1)
+			} else if gate.index != nil {
+				gate.index.observe(proposed, len(verified)-1)
+			}
+		}
 	}
 	if adaptive {
 		r.lookup.observeDraft(len(r.history)-r.promptLen+len(verified), len(verified), now.Sub(start))
@@ -174,7 +280,7 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 		if r.lookup == nil || r.ctx.Err() != nil {
 			continue
 		}
-		limit := min(servingDraftTokens, remaining, r.end-len(r.history)-1, cap(r.stream.tokens)-len(r.stream.tokens)-1)
+		limit := min(remaining, r.end-len(r.history)-1, cap(r.stream.tokens)-len(r.stream.tokens)-1)
 		probing := adaptive && !r.lookup.armed
 		r.lookup.minimum = 4
 		if rows >= 8 {
@@ -204,7 +310,7 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 	}
 	b.nextLookup = (b.nextLookup + 1) % rows
 	if drafts == 0 {
-		next, err := dec.Decode(b.seqs[:rows], b.tokens[:rows])
+		next, err := b.decodeOrdinary(dec, rows)
 		if err != nil {
 			return err
 		}

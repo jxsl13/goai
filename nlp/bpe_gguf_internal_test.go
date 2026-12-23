@@ -1,6 +1,10 @@
 package nlp
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 // §R90: the GPT-2 byte→Unicode table maps printable bytes to themselves and the rest
 // to U+0100+, is a bijection over all 256 bytes, and puts space at 'Ġ' and newline at
@@ -67,4 +71,61 @@ func FuzzBPEByteRoundTrip(f *testing.F) {
 			t.Errorf("byte round-trip %q → %q", s, back)
 		}
 	})
+}
+
+func TestBPEFromGGUFRejectsUnknownPreTokenizer(t *testing.T) {
+	_, err := BPEFromGGUF(map[string]any{
+		ggufTokModel: "gpt2", ggufTokTokens: []any{"a", "b"},
+		"tokenizer.ggml.pre": "future-splitter",
+	})
+	if err == nil || !strings.Contains(err.Error(), "future-splitter") {
+		t.Fatalf("unknown pre-tokenizer error = %v", err)
+	}
+}
+
+func TestGGUFBPEUserWhitespaceBeforeSplit(t *testing.T) {
+	vocab := make([]any, 256)
+	types := make([]any, 256)
+	for b, symbol := range bpeByteRunes {
+		vocab[b] = string(symbol)
+		types[b] = int32(1)
+	}
+	vocab = append(vocab, "  ", "    ", "\t\n", "<ctrl>", "<user>", " \t", "\u2003")
+	types = append(types, int32(4), int32(4), int32(4), int32(3), int32(4), int32(3), int32(4))
+	meta := map[string]any{"tokenizer.ggml.model": "gpt2", "tokenizer.ggml.tokens": vocab, "tokenizer.ggml.token_type": types}
+	tok, err := BPEFromGGUF(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		text string
+		ids  []int
+	}{
+		{"x\n    y\n", []int{'x', '\n', 257, 'y', '\n'}},
+		{"       y\t\nx", []int{257, 256, ' ', 'y', 258, 'x'}},
+		{"a\u2003b", []int{'a', 262, 'b'}},
+	} {
+		for _, enc := range []func(string) []int{tok.Encode, tok.EncodeSpecial} {
+			got := enc(tc.text)
+			if !slices.Equal(got, tc.ids) {
+				t.Fatalf("encoding %q = %v, want %v", tc.text, got, tc.ids)
+			}
+			var pieces strings.Builder
+			for _, id := range got {
+				pieces.WriteString(tok.Decode([]int{id}))
+			}
+			if tok.Decode(got) != tc.text || pieces.String() != tc.text {
+				t.Fatalf("decoding %v produced %q, piecewise %q", got, tok.Decode(got), pieces.String())
+			}
+		}
+	}
+	for id, marker := range map[int]string{259: "<ctrl>", 260: "<user>", 261: " \t"} {
+		if slices.Contains(tok.Encode(marker), id) || !slices.Equal(tok.EncodeSpecial(marker), []int{id}) {
+			t.Fatalf("plain/special handling of %q: %v / %v", marker, tok.Encode(marker), tok.EncodeSpecial(marker))
+		}
+	}
+	tok.AddSpecialTokens(map[string]int{"  ": 256})
+	if slices.Contains(tok.Encode("  "), 256) || !slices.Equal(tok.EncodeSpecial("  "), []int{256}) {
+		t.Fatal("explicit control registration did not override literal whitespace")
+	}
 }

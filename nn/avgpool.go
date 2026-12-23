@@ -19,16 +19,15 @@ import (
 // Prefer MaxPool2D when the signal is a sparse "was this feature present
 // anywhere" detector, where averaging dilutes the response.
 //
-// NOT SUPPORTED, deliberately: padding and count_include_pad. The underlying
-// backend op (backend.PoolAttrs) exposes only Kernel and Stride, so there is no
-// option to set them here rather than an option that would be silently ignored.
-// If you need padded pooling, pad the input tensor explicitly before Forward.
-// Because there is no padding, windows that would run off the right/bottom edge
-// are dropped (floor mode): out = (in − Kernel)/Stride + 1, and an input smaller
-// than Kernel is an error, not a zero-padded window.
+// Pad zero-pads every spatial edge and the padding counts in the average, which is
+// PyTorch's count_include_pad=True; count_include_pad=False is not supported.
+// Windows that would run off the right/bottom edge are dropped (floor mode):
+// out = (in + 2·Pad − Kernel)/Stride + 1, and a padded input smaller than Kernel
+// is an error.
 type AvgPool2D struct {
 	Kernel int // pooling window size
 	Stride int // window step; 0 → Kernel
+	Pad    int // zero padding on every spatial edge, at most Kernel/2
 }
 
 // Forward pools x[N,C,H,W] through ctx.
@@ -43,7 +42,7 @@ func (l *AvgPool2D) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Ten
 		return nil, fmt.Errorf("nn: AvgPool2D stride must be >= 0 (0 → kernel), got %d", l.Stride)
 	}
 	//perfscan:ignore PS3038 resource-only, time flat (alloc-only)
-	out, err := backend.Execute(ctx, backend.OpAvgPool2D, []*tensor.Tensor{x}, backend.PoolAttrs{Kernel: l.Kernel, Stride: l.Stride})
+	out, err := backend.Execute(ctx, backend.OpAvgPool2D, []*tensor.Tensor{x}, backend.PoolAttrs{Kernel: l.Kernel, Stride: l.Stride, Pad: l.Pad})
 	if err != nil {
 		return nil, err
 	}

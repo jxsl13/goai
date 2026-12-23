@@ -14,6 +14,7 @@ type ggufDecoder func(*gguf.RawFileHandle, int) (*Decoder, error)
 type metalGGUFDecoder struct {
 	defaultCache     ggufDecoder
 	fullCache        ggufDecoder
+	fullF16Cache     ggufDecoder
 	floatLatentCache ggufDecoder
 }
 
@@ -21,7 +22,8 @@ type metalGGUFDecoder struct {
 type MetalGGUFOption func(*metalGGUFConfig)
 
 type metalGGUFConfig struct {
-	selectCache func(metalGGUFDecoder) ggufDecoder
+	selectCache         func(metalGGUFDecoder) ggufDecoder
+	deepSeekPrefixCache bool
 }
 
 // WithFullMetalGGUFKV selects DeepSeek-V2's reconstructed float32 KV cache.
@@ -31,11 +33,28 @@ func WithFullMetalGGUFKV() MetalGGUFOption {
 	}
 }
 
+// WithFullF16MetalGGUFKV selects DeepSeek-V2's reconstructed binary16 KV cache.
+// It stores one key and value per head at half the size of the full float32 cache.
+func WithFullF16MetalGGUFKV() MetalGGUFOption {
+	return func(c *metalGGUFConfig) {
+		c.selectCache = func(d metalGGUFDecoder) ggufDecoder { return d.fullF16Cache }
+	}
+}
+
 // WithFloatLatentMetalGGUFKV selects DeepSeek-V2's shared float32 latent cache.
 func WithFloatLatentMetalGGUFKV() MetalGGUFOption {
 	return func(c *metalGGUFConfig) {
 		c.selectCache = func(d metalGGUFDecoder) ggufDecoder { return d.floatLatentCache }
 	}
+}
+
+// WithDeepSeekPrefixCache reuses the direct DeepSeek-V2 decoder's KV prefix
+// in Generate, StepNLast and StepNLastInto at position zero, and during the
+// cache-only prefill of speculative decoders. It retains the previous prompt
+// IDs and up to one host vocabulary row. Partial hits end on
+// matching cold prefill boundaries.
+func WithDeepSeekPrefixCache() MetalGGUFOption {
+	return func(c *metalGGUFConfig) { c.deepSeekPrefixCache = true }
 }
 
 // NewMetalFromGGUF selects a quantized Metal decoder by architecture.
@@ -57,7 +76,14 @@ func NewMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts ...MetalGG
 			return nil, fmt.Errorf("nlp/gpu(metal): KV cache option is only supported for DeepSeek-V2")
 		}
 	}
-	return load(raw, contextLimit)
+	if cfg.deepSeekPrefixCache && ggufdispatch.Family(raw) != "deepseek2" {
+		return nil, fmt.Errorf("nlp/gpu(metal): prefix KV cache option requires a DeepSeek-V2 model")
+	}
+	d, err := load(raw, contextLimit)
+	if err == nil && cfg.deepSeekPrefixCache {
+		d.mlaPrefix = new(mlaPromptCache)
+	}
+	return d, err
 }
 
 var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
@@ -65,20 +91,28 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 		return NewQuantQwen35MetalFromGGUF(raw, limit)
 	}}
 	loaders := map[string]metalGGUFDecoder{
-		"gemma4":        {defaultCache: newGemma4Metal},
-		"hunyuan-dense": {defaultCache: NewQuantMetalFromGGUF},
-		"lfm2":          {defaultCache: newLFMMetal},
-		"lfm2moe":       {defaultCache: newLFMMetal},
-		"lfm3":          {defaultCache: newLFMMetal},
-		"mixtral":       {defaultCache: NewQuantMixtralMetalFromGGUF},
-		"qwen2moe":      {defaultCache: NewQuantQwen2MoEMetalFromGGUF},
-		"qwen3moe":      {defaultCache: NewQuantQwen3MoEMetalFromGGUF},
-		"qwen35":        qwen,
-		"qwen35moe":     qwen,
-		"inkling2_loop": {defaultCache: newInkling2Metal},
+		"gemma3":         {defaultCache: newGemma3Metal},
+		"gemma4":         {defaultCache: newGemma4Metal},
+		"gpt-oss":        {defaultCache: newGPTOSSMetal},
+		"k2-horizon":     {defaultCache: NewQuantMetalFromGGUF},
+		"hunyuan-dense":  {defaultCache: NewQuantMetalFromGGUF},
+		"lfm2":           {defaultCache: newLFMMetal},
+		"lfm2moe":        {defaultCache: newLFMMetal},
+		"lfm3":           {defaultCache: newLFMMetal},
+		"spark2_5":       {defaultCache: newSparkMetal},
+		"mixtral":        {defaultCache: NewQuantMixtralMetalFromGGUF},
+		"nemotron_h_moe": {defaultCache: newNemotronHMetal},
+		"qwen2moe":       {defaultCache: NewQuantQwen2MoEMetalFromGGUF},
+		"qwen3moe":       {defaultCache: NewQuantQwen3MoEMetalFromGGUF},
+		"qwen35":         qwen,
+		"qwen35moe":      qwen,
+		"inkling2_loop":  {defaultCache: newInkling2Metal},
 		"deepseek2": {
-			defaultCache:     NewQuantDeepSeekV2F16LatentMetalFromGGUF,
-			fullCache:        NewQuantDeepSeekV2MetalFromGGUF,
+			defaultCache: NewQuantDeepSeekV2F16LatentMetalFromGGUF,
+			fullCache:    NewQuantDeepSeekV2MetalFromGGUF,
+			fullF16Cache: func(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
+				return newQuantDeepSeekV2MetalFromGGUF(raw, limit, false, kvF16, 1, metalBatchConfig{})
+			},
 			floatLatentCache: NewQuantDeepSeekV2LatentMetalFromGGUF,
 		},
 	}
@@ -105,8 +139,11 @@ func MetalSupportsBatching(architecture string) bool {
 
 var batchedMetalGGUFDecoders = func() map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error) {
 	loaders := map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error){
-		"qwen35":    NewBatchedQuantMetalFromGGUF,
-		"qwen35moe": NewBatchedQuantMetalFromGGUF,
+		"deepseek2":  NewBatchedQuantMetalFromGGUF,
+		"gemma3":     NewBatchedQuantMetalFromGGUF,
+		"k2-horizon": NewBatchedQuantMetalFromGGUF,
+		"qwen35":     NewBatchedQuantMetalFromGGUF,
+		"qwen35moe":  NewBatchedQuantMetalFromGGUF,
 	}
 	for arch := range denseGPUDecoders {
 		loaders[arch] = NewBatchedQuantMetalFromGGUF
@@ -146,6 +183,7 @@ func NewMetalEncoderFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (Encoder
 }
 
 var metalGGUFEncoders = map[string]func(*gguf.RawFileHandle, int) (Encoder, error){
+	"gemma-embedding": newGemmaEmbeddingMetal,
 	"bert": func(raw *gguf.RawFileHandle, limit int) (Encoder, error) {
 		encoder, err := newBertMetalFromGGUF(raw, limit)
 		if err != nil {
@@ -161,7 +199,7 @@ var metalGGUFEncoders = map[string]func(*gguf.RawFileHandle, int) (Encoder, erro
 		if err != nil {
 			return nil, err
 		}
-		return &causalMetalEncoder{decoder}, nil
+		return &causalMetalEncoder{decoder: decoder}, nil
 	},
 }
 
@@ -182,11 +220,13 @@ func NewVulkanFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, err
 }
 
 var denseGPUDecoders = map[string]func(map[string]any, map[string]gguf.QuantTensor) (*nlp.QuantLlama, error){
-	"granite": nlp.QuantGraniteFromGGUF,
-	"llama":   nlp.QuantLlamaFromGGUF,
-	"phi3":    nlp.QuantPhi3FromGGUF,
-	"qwen2":   nlp.QuantQwen2FromGGUF,
-	"qwen3":   nlp.QuantQwen3FromGGUF,
+	"granite":   nlp.QuantGraniteFromGGUF,
+	"llama":     nlp.QuantLlamaFromGGUF,
+	"paddleocr": nlp.QuantPaddleOCRFromGGUF,
+	"phi3":      nlp.QuantPhi3FromGGUF,
+	"qwen2":     nlp.QuantQwen2FromGGUF,
+	"qwen3":     nlp.QuantQwen3FromGGUF,
+	"qwen3vl":   nlp.QuantQwen3ASRFromGGUF,
 }
 
 var vulkanGGUFDecoders = func() map[string]ggufDecoder {

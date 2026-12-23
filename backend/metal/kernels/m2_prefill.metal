@@ -1,17 +1,5 @@
-#include <metal_stdlib>
-#include <metal_simdgroup_matrix>
-using namespace metal;
-
 constant ushort tokenTiles [[function_constant(0)]];
 constant bool q6 [[function_constant(1)]];
-
-// A lane owns two adjacent columns of an Apple GPU 8x8 matrix fragment.
-// Return the row and the first column in that fragment. See MLX's BaseMMAFrag
-// in mlx/backend/metal/kernels/steel/gemm/mma.h for the Apple lane layout.
-inline ushort2 fragment_position(ushort lane) {
-    return ushort2(4 * (lane / 16) + (lane / 2) % 4,
-                   4 * ((lane / 8) % 2) + 2 * (lane % 2));
-}
 
 struct Shape {
     uint tokens;
@@ -34,6 +22,77 @@ kernel void pack_prefill(device const float *x [[buffer(0)]],
                        m + 1 < s.tokens ? x[(m + 1) * s.inputs + k] : 0);
 }
 
+// Paired activation tiles share a half4 load. Each pair has
+// a full first tile, including when the final tile is partial.
+kernel void pack_prefill_pair(device const float *x [[buffer(0)]],
+    device half4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
+    uint id [[thread_position_in_grid]]) {
+    ushort2 pos = fragment_position(id % 32);
+    uint pairs = (s.tokens + 15) / 16;
+    uint k = 8 * (id / 32 / pairs) + pos.x;
+    uint m = 16 * ((id / 32) % pairs) + pos.y;
+    packed[id] = half4(x[m * s.inputs + k], x[(m + 1) * s.inputs + k],
+                       m + 8 < s.tokens ? x[(m + 8) * s.inputs + k] : 0,
+                       m + 9 < s.tokens ? x[(m + 9) * s.inputs + k] : 0);
+}
+
+// A lane packs four consecutive input tiles for one eight-row token tile.
+inline void pack_compact(device const float *x, device uint4 *packed, constant Shape &s, uint id, uint tiles) {
+    ushort2 pos = fragment_position(id % 32);
+    uint k = 32 * (id / 32 / tiles) + pos.x;
+    uint m = 8 * ((id / 32) % tiles) + pos.y;
+    uint4 values;
+    #pragma clang loop unroll(full)
+    for (ushort part = 0; part < 4; part++) {
+        uint col = k + 8 * part;
+        values[part] = as_type<uint>(half2(m < s.tokens ? x[m * s.inputs + col] : 0,
+            m + 1 < s.tokens ? x[(m + 1) * s.inputs + col] : 0));
+    }
+    packed[id] = values;
+}
+
+kernel void pack_prefill_compact(device const float *x [[buffer(0)]],
+    device uint4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
+    uint id [[thread_position_in_grid]]) {
+    pack_compact(x, packed, s, id, (s.tokens + 7) / 8);
+}
+
+kernel void pack_prefill_tail(device const float *x [[buffer(0)]],
+    device uint4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
+    uint id [[thread_position_in_grid]]) {
+    uint rows = s.tokens % 8;
+    uint tiles = s.tokens / 8;
+    uint band, index;
+    if (tiles == 2) {
+        // Store the short rows first so the two full tiles can advance
+        // together through contiguous bands without a padding tile.
+        uint prefix = rows * (s.inputs / 8);
+        if (id >= prefix) {
+            pack_compact(x, packed + prefix, s, id - prefix, tiles);
+            return;
+        }
+        band = id / (4 * rows);
+        index = id % (4 * rows);
+    } else {
+        // One full tile is faster with its tail in the adjacent slot.
+        if (id / 32 % 2 == 0) {
+            pack_compact(x, packed, s, id, 2);
+            return;
+        }
+        band = id / 64;
+        index = id % 32;
+        if (index >= 4 * rows) return;
+    }
+    uint start = (s.tokens - rows + index / 4) * s.inputs + 32 * band + 2 * (index % 4);
+    uint4 row;
+    #pragma clang loop unroll(full)
+    for (ushort part = 0; part < 4; ++part) {
+        uint col = start + 8 * part;
+        row[part] = as_type<uint>(half2(x[col], x[col + 1]));
+    }
+    packed[id] = row;
+}
+
 // A SIMD fragment consumes a transposed [inner, token] activation tile.
 kernel void pack_quant_projection(device const float *x [[buffer(0)]],
     device float2 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
@@ -43,6 +102,39 @@ kernel void pack_quant_projection(device const float *x [[buffer(0)]],
     uint token = 8 * id.y + pos.y;
     packed[ulong(id.y) * 4 * s.inputs + id.x] = float2(token < s.tokens ? x[token * s.inputs + k] : 0,
         token + 1 < s.tokens ? x[(token + 1) * s.inputs + k] : 0);
+}
+
+// Qwen recurrent gates are narrow Q8_0 projections. Assign a SIMD
+// group to each 8x8 output tile, keeping the expanded half-dot order.
+kernel void q8_gate(device const half2 *x [[buffer(0)]], device const uchar *weight [[buffer(1)]],
+    device float *out [[buffer(2)]], constant Shape &s [[buffer(3)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    ushort2 pos = fragment_position(lane);
+    uint row = group.x * 8 + pos.x;
+    uint token = group.y * 8 + pos.y;
+    // The narrow gate pipeline is selected only for 4096 input channels.
+    constexpr uint blocks = 4096 / 32;
+    uint tiles = (s.tokens + 7) / 8;
+    device const uchar *w = weight + ulong(row) * blocks * 34;
+    float2 sum = 0;
+    for (uint b = 0; b < blocks; b++, w += 34) {
+        float scale = float(*(device const half *)w);
+        #pragma clang loop unroll(full)
+        for (ushort part = 0; part < 4; part++) {
+            half2 values = half2(float2(*(device const char2 *)(w + 2 + part * 8 + pos.y)) * scale);
+            half2 input = x[((b * 4 + part) * tiles + group.y) * 32 + lane];
+            simdgroup_half8x8 a, v;
+            a.thread_elements()[0] = input.x;
+            a.thread_elements()[1] = input.y;
+            v.thread_elements()[0] = values.x;
+            v.thread_elements()[1] = values.y;
+            auto dot = make_filled_simdgroup_matrix<half, 8, 8>(half(0));
+            simdgroup_multiply_accumulate(dot, v, a, dot);
+            sum += float2(dot.thread_elements()[0], dot.thread_elements()[1]);
+        }
+    }
+    if (token < s.tokens) out[token * s.outputs + row] = float(half(sum.x));
+    if (token + 1 < s.tokens) out[(token + 1) * s.outputs + row] = float(half(sum.y));
 }
 
 constant bool legacyQ4 [[function_constant(16)]];
@@ -165,38 +257,78 @@ inline float2 q4_pair(device const uchar *block, float2 factors, ushort band, us
     return factors.x * float2(q & 255, q >> 8) - factors.y;
 }
 
-inline float2 unpack_q6_pair(ushort low, ushort high, ushort quarter, float scale) {
+inline float2 unpack_q6_pair(ushort low, ushort high, ushort quarter, float scale, bool scaledBias = false) {
     // Decode both values with one word mask while keeping each result in its byte.
     ushort q = ((low >> (4 * (quarter / 2))) & 0x0f0f) | (((high >> (2 * quarter)) & 0x0303) << 4);
-    return scale * float2(int(q & 255) - 32, int(q >> 8) - 32);
+    // Two and three tiles can share the scaled bias across both bytes.
+    // The half block scale times an int8 scale and a six-bit level fits
+    // exactly in float32, as does scaling the bias by a power of two.
+    if (scaledBias) return scale * float2(as_type<uchar2>(q)) - 32.f * scale;
+    return scale * (float2(as_type<uchar2>(q)) - 32.f);
 }
 
 inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort part, ushort offset) {
     ushort quarter = band % 4;
     ushort low = *(device const ushort *)(block + 64 * (band / 4) + 32 * (quarter % 2) + offset);
     ushort high = *(device const ushort *)(block + 128 + 32 * (band / 4) + offset);
-    // Decode both values with one word mask while keeping each result in its byte.
-    ushort q = ((low >> (4 * (quarter / 2))) & 0x0f0f) | (((high >> (2 * quarter)) & 0x0303) << 4);
     float scale = d * ((device const char *)(block + 192))[2 * band + part / 2];
-    return scale * float2(int(q & 255) - 32, int(q >> 8) - 32);
+    return unpack_q6_pair(low, high, quarter, scale);
+}
+
+constant ushort tailRows [[function_constant(25)]];
+
+// Each uint4 contains four half pairs for one 32-channel band.
+struct TailInputs {
+    uint4 first, second;
+
+    inline void accumulate(device const uint4 *packed, uint band, ushort column,
+                           ushort part, ushort rows, half2 weight, thread float2 &sum) {
+        if (part == 0) {
+            uint offset = tokenTiles == 3 ? band * 4 * rows : band * 64 + 32;
+            uint index = offset + column / 2;
+            first = packed[index];
+            if (rows == 2) second = packed[index + 4];
+        }
+        sum.x += dot(float2(weight), float2(as_type<half2>(first[part])));
+        if (rows == 2) sum.y += dot(float2(weight), float2(as_type<half2>(second[part])));
+    }
+};
+
+// A row's four pairs belong to lanes differing in bits 0 and 3.
+// All lanes must participate before the ragged output guard.
+inline void store_tail(device float *out, constant Shape &s, float2 value, uint row, ushort column, ushort rows) {
+    value += simd_shuffle_xor(value, 1);
+    value += simd_shuffle_xor(value, 8);
+    if (column == 0 && row < s.outputs) {
+        out[ulong(s.tokens - rows) * s.outputs + row] = value.x;
+        if (rows == 2) out[ulong(s.tokens - 1) * s.outputs + row] = value.y;
+    }
 }
 
 constant ushort projectionQuant [[function_constant(15)]];
+constant bool singleQ5 [[function_constant(24)]];
 
 template<typename T, typename V, bool packedHalf>
 inline void project_qk(device const V *x, device const uchar *weight, device float *out,
     constant Shape &s, uint group, ushort simd, ushort lane) {
     ushort2 pos = fragment_position(lane);
-    uint row = (2 * group + simd) * 8 + pos.x;
+    uint row = ((singleQ5 ? 1 : 2) * group + simd) * 8 + pos.x;
     uint blocks = s.inputs / 256;
     bool q6 = projectionQuant == 14;
     bool q5 = projectionQuant == 13;
     uint bytes = q6 ? 210 : q5 ? 176 : 144;
     device const uchar *block = weight + ulong(min(row, s.outputs-1)) * blocks * bytes;
+    float2 extra = 0.f;
     simdgroup_float8x8 sums[8];
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tokenTiles; ++t)
         sums[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    // Each lane reads one vector per token tile for the four parts of a band.
+    bool advance = q5 && packedHalf && tokenTiles >= 3;
+    bool compact = singleQ5 || advance;
+    uint prefix = tokenTiles == 3 ? tailRows * (s.inputs / 8) : 0;
+    uint stride = tailRows ? 2 : tokenTiles;
+    device const uint4 *packedInput = (device const uint4 *)x + prefix + lane;
     for (uint b = 0; b < blocks; ++b, block += bytes) {
         float d = *(device const half *)(block + (q6 ? 208 : 0));
         float dmin = q6 ? 0.f : float(*(device const half *)(block + 2));
@@ -209,6 +341,8 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
         }
         #pragma clang loop unroll(full)
         for (ushort band = 0; band < 8; ++band) {
+            uint4 inputs[8];
+            TailInputs trailing;
             float2 factors = q6 ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
             #pragma clang loop unroll(full)
             for (ushort part = 0; part < 4; ++part) {
@@ -222,7 +356,8 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                     }
                     ushort q = ((lowBits[part] >> (4 * (band % 2))) & 0x0f0f) |
                                (((highBits[part] >> band) & 0x0101) << 4);
-                    values = factors.x * float2(q & 255, q >> 8) - factors.y;
+                    float2 levels = singleQ5 ? float2(as_type<uchar2>(q)) : float2(q & 255, q >> 8);
+                    values = factors.x * levels - factors.y;
                 } else {
                     values = q4_pair(block, factors, band, part * 8 + pos.y);
                 }
@@ -233,17 +368,28 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 #pragma clang loop unroll(full)
                 for (ushort t = 0; t < tokenTiles; ++t) {
                     uint offset = packedHalf ? tile * tokenTiles + t : t * (s.inputs / 8) + tile;
-                    V activation = x[offset * 32 + lane];
+                    if (tailRows && t == tokenTiles - 1) {
+                        trailing.accumulate((device const uint4 *)x, b * 8 + band,
+                                            pos.y, part, tailRows, half2(values), extra);
+                        continue;
+                    }
+                    if (compact && part == 0)
+                        inputs[t] = advance ? packedInput[(band * stride + t) * 32] :
+                            ((device const uint4 *)x)[(tile / 4 * tokenTiles + t) * 32 + lane];
+                    V activation = compact ? V(as_type<half2>(inputs[t][part])) : x[offset * 32 + lane];
                     a.thread_elements()[0] = activation.x;
                     a.thread_elements()[1] = activation.y;
                     simdgroup_multiply_accumulate(sums[t], w, a, sums[t]);
                 }
             }
         }
+        if (advance && b + 1 < blocks) packedInput += 8 * stride * 32;
     }
+    if (tailRows) store_tail(out, s, extra, row, pos.y, tailRows);
     if (row >= s.outputs) return;
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tokenTiles; ++t) {
+        if (tailRows && t == tokenTiles - 1) continue;
         uint token = 8 * t + pos.y;
         if (token < s.tokens)
             out[ulong(token) * s.outputs + row] = sums[t].thread_elements()[0];
@@ -267,28 +413,56 @@ kernel void qk_projection_half_matrix(device const half2 *x [[buffer(0)]],
 }
 
 constant bool raggedPrefill [[function_constant(14)]];
+constant ushort shortPrefillStripe [[function_constant(20)]];
+constant bool floatPrefillSum [[function_constant(21)]];
+constant ushort prefillSliceTiles [[function_constant(23)]];
 
-// Split four token tiles between two workgroups for the wider homogeneous projections.
+// Each group processes one slice of the packed activation buffer.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
-template<bool sixBit, bool split>
+template<bool sixBit>
 inline void project_tile(device const half2 *x, device const uchar *weights,
                          device float *out, constant Shape &s, uint outputRow,
-                         uint weightRow, uint tileGroup, ushort lane, bool ragged = false) {
+                         uint weightRow, uint tileGroup, ushort lane, ushort tiles, bool ragged = false, bool wideSum = false, ushort tail = 0) {
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
-    ushort tiles = split && tokenTiles == 4 ? 2 : tokenTiles;
     uint firstTile = tileGroup * tiles;
-    // Reusing the high words pays off for one tile or split four-tile batches.
-    bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4);
+    bool compact = wideSum && (tokenTiles <= 3 || tiles >= 4);
+    bool paired = wideSum && !compact;
+    bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || compact);
     uint blocks = s.inputs / 256;
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
-    float2 sum[4] = {};
+    // With two full tiles, start the independent dot product before
+    // issuing the matrix operations. The single-tile path is faster
+    // with the adjacent tail loaded last. Both orders unroll at compile time.
+    bool tailFirst = tail && tokenTiles == 3;
+    ushort matrixTiles = tiles - (tail != 0);
+    float2 extra = 0.f;
+    simdgroup_float8x8 sum[8];
+    #pragma clang loop unroll(full)
+    for (ushort t = 0; t < matrixTiles; t++)
+        sum[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
 
+    // Compact slices read one vector per token tile and band. Advance
+    // through all eight bands once per 256-input block.
+    bool advance = compact && tiles >= 3;
+    uint prefix = tokenTiles == 3 ? tail * (s.inputs / 8) : 0;
+    uint stride = tail ? 2 : tokenTiles;
+    device const uint4 *packedInput = (device const uint4 *)x + prefix + lane;
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));
         float dmin = sixBit ? 0 : float(*(device const half *)(block + 2));
+        // A trailing dot product leaves less room for scalar loads.
+        // Unpack the eight Q4_K scales and minima four bands at a time.
+        uint2 scales, minima;
+        if (!sixBit && tailFirst) {
+            device const uint *header = (device const uint *)block;
+            uint lo = header[1], minLo = header[2], nibbles = header[3];
+            // Bands 4–7 take the top two bits of bands 0–3 and a nibble.
+            scales = uint2(lo & 0x3f3f3f3f, ((lo >> 2) & 0x30303030) | (nibbles & 0x0f0f0f0f));
+            minima = uint2(minLo & 0x3f3f3f3f, ((minLo >> 2) & 0x30303030) | ((nibbles >> 4) & 0x0f0f0f0f));
+        }
         ushort highBits[4];
         #pragma clang loop unroll(full)
         for (ushort bandPair = 0; bandPair < 4; bandPair++) {
@@ -311,47 +485,98 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
             #pragma clang loop unroll(full)
             for (ushort nibble = 0; nibble < 2; nibble++) {
                 ushort band = 2 * bandPair + nibble;
-                float2 params = sixBit ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
+                float2 params = float2(0);
+                if (!sixBit && tailFirst) {
+                    params = float2(d * as_type<uchar4>(scales[band / 4])[band % 4],
+                                    dmin * as_type<uchar4>(minima[band / 4])[band % 4]);
+                } else if (!sixBit) {
+                    params = q4_scale_min(block + 4, band, d, dmin);
+                }
+                // Keep both high nibbles in place. Scaling the band once
+                // by 2^-4 saves a shift for each of its four word pairs.
+                if (!sixBit && nibble) params.x *= 0.0625f;
+                uint4 inputs[8];
+                TailInputs trailing;
                 #pragma clang loop unroll(full)
                 for (ushort part = 0; part < 4; part++) {
                     half2 pair;
                     if (reuseQ6High) {
                         ushort low = *(device const ushort *)(block + 64 * (bandPair / 2) + 32 * nibble + 8 * part + pos.y);
-                        float scale = d * ((device const char *)(block + 192))[2 * band + part / 2];
-                        pair = half2(unpack_q6_pair(low, highBits[part], band % 4, scale));
+                        // Read both 16-value scales together on three tiles or a two-row tail.
+                        // Scalar loads are faster on one trailing row after the first tile.
+                        float scale = d * (tokenTiles == 3 || tail == 2 ?
+                            ((device const char2 *)(block + 192))[band][part / 2] :
+                            ((device const char *)(block + 192))[2 * band + part / 2]);
+                        pair = half2(unpack_q6_pair(low, highBits[part], band % 4, scale,
+                                                    tokenTiles == 2 || tokenTiles == 3));
                     } else if (sixBit) {
                         pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
                     } else {
-                        ushort q = (packed[part] >> (4 * nibble)) & 0x0f0f;
-                        pair = half2(params.x * float2(q & 255, q >> 8) - params.y);
+                        ushort q = packed[part];
+                        if (wideSum && (tokenTiles == 2 || tokenTiles == 3)) {
+                            // Keep both nibbles in place and compensate for
+                            // the second byte's position in the scale.
+                            float2 values(q & (nibble ? 0x00f0 : 0x000f), q & (nibble ? 0xf000 : 0x0f00));
+                            pair = half2(params.x * values * float2(1.f, 1.f / 256.f) - params.y);
+                        } else {
+                            q &= nibble ? 0xf0f0 : 0x0f0f;
+                            pair = half2(params.x * float2(as_type<uchar2>(q)) - params.y);
+                        }
+                    }
+                    if (tailFirst) {
+                        trailing.accumulate((device const uint4 *)x, b * 8 + band,
+                                            pos.y, part, tail, pair, extra);
                     }
                     simdgroup_half8x8 w;
                     w.thread_elements()[0] = pair.x;
                     w.thread_elements()[1] = pair.y;
                     uint kTile = b * 32 + band * 4 + part;
+                    half4 activations;
+                    if (paired) {
+                        uint base = (kTile * tokenTiles + firstTile) / 2;
+                        activations = ((device const half4 *)x)[base * 32 + lane];
+                    }
                     #pragma clang loop unroll(full)
-                    for (ushort t = 0; t < tiles; t++) {
-                        half2 activation = x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
+                    for (ushort t = 0; t < matrixTiles; t++) {
+                        if (compact && part == 0)
+                            inputs[t] = advance ? packedInput[(band * stride + firstTile + t) * 32] :
+                                ((device const uint4 *)x)[(kTile / 4 * tokenTiles + t) * 32 + lane];
+                        half2 activation = compact ? as_type<half2>(inputs[t][part]) :
+                            paired ? (t == 0 ? activations.xy : activations.zw) :
+                            x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
                         simdgroup_half8x8 a;
                         a.thread_elements()[0] = activation.x;
                         a.thread_elements()[1] = activation.y;
-                        // Match the f16 MPS projection: half-precision eight-term dot,
-                        // then add each partial in input order at float precision.
-                        auto dot = make_filled_simdgroup_matrix<half, 8, 8>(half(0));
-                        simdgroup_multiply_accumulate(dot, w, a, dot);
-                        sum[t] += float2(dot.thread_elements()[0], dot.thread_elements()[1]);
+                        if (wideSum) {
+                            simdgroup_multiply_accumulate(sum[t], w, a, sum[t]);
+                        } else {
+                            // Cached and grouped projections match the half-dot rounding
+                            // of their expanded MPS weights, including the final store.
+                            auto dot = make_filled_simdgroup_matrix<half, 8, 8>(half(0));
+                            simdgroup_multiply_accumulate(dot, w, a, dot);
+                            sum[t].thread_elements()[0] += float(dot.thread_elements()[0]);
+                            sum[t].thread_elements()[1] += float(dot.thread_elements()[1]);
+                        }
+                    }
+                    if (tail && !tailFirst) {
+                        trailing.accumulate((device const uint4 *)x, b * 8 + band,
+                                            pos.y, part, tail, pair, extra);
                     }
                 }
             }
         }
+        if (advance && b + 1 < blocks) packedInput += 8 * stride * 32;
     }
 
+    if (tail) store_tail(out, s, extra, row, pos.y, tail);
     if (ragged && row >= s.outputs) return;
     #pragma clang loop unroll(full)
-    for (ushort t = 0; t < tiles; t++) {
+    for (ushort t = 0; t < matrixTiles; t++) {
         uint token = 8 * (firstTile + t) + pos.y;
-        if (token < s.tokens) out[ulong(token) * s.outputs + row] = float(half(sum[t].x));
-        if (token + 1 < s.tokens) out[ulong(token + 1) * s.outputs + row] = float(half(sum[t].y));
+        float2 pair(sum[t].thread_elements()[0], sum[t].thread_elements()[1]);
+        if (!wideSum) pair = float2(half2(pair));
+        if (token < s.tokens) out[ulong(token) * s.outputs + row] = pair.x;
+        if (token + 1 < s.tokens) out[ulong(token + 1) * s.outputs + row] = pair.y;
     }
 }
 
@@ -360,14 +585,23 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
                           device float *out [[buffer(2)]],
                           constant Shape &s [[buffer(3)]],
                           uint2 group [[threadgroup_position_in_grid]],
+                          ushort simds [[simdgroups_per_threadgroup]],
                           ushort simd [[simdgroup_index_in_threadgroup]],
                           ushort lane [[thread_index_in_simdgroup]]) {
-    uint row = 8 * (2 * group.x + simd);
+    uint outputGroup = group.x;
+    uint tokenSlice = group.y;
+    if (shortPrefillStripe) {
+        uint stripe = group.x / shortPrefillStripe;
+        uint slices = tokenTiles / prefillSliceTiles;
+        outputGroup = (stripe / slices) * shortPrefillStripe + group.x % shortPrefillStripe;
+        tokenSlice = stripe % slices;
+    }
+    uint row = 8 * (simds * outputGroup + simd);
     if (row >= s.outputs) return;
     if (q6) {
-        project_tile<true, true>(x, weights, out, s, row, row, group.y, lane, raggedPrefill);
+        project_tile<true>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows);
     } else {
-        project_tile<false, true>(x, weights, out, s, row, row, group.y, lane, raggedPrefill);
+        project_tile<false>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows);
     }
 }
 
@@ -394,13 +628,11 @@ kernel void mixed_prefill(device const half2 *x [[buffer(0)]],
         weights = wk;
     }
     if (segments[2] & (1u << segment)) {
-        project_tile<true, false>(x, weights, out, s, row, row - start, 0, lane);
+        project_tile<true>(x, weights, out, s, row, row - start, 0, lane, tokenTiles);
     } else {
-        project_tile<false, false>(x, weights, out, s, row, row - start, 0, lane);
+        project_tile<false>(x, weights, out, s, row, row - start, 0, lane, tokenTiles);
     }
 }
-
-constant bool halfKV [[function_constant(2)]];
 
 struct AttentionShape {
     uint queries;
@@ -499,27 +731,419 @@ kernel void shared_cache_scores(device const float *queries [[buffer(0)]],
     if (key + 1 < end) scores[offset + 1] = sum.thread_elements()[1] * scale;
 }
 
-// The score kernel writes only visible keys. Normalize each head row and
-// fill its masked suffix with zeros before the dense value projection.
-kernel void shared_cache_softmax(device float *scores [[buffer(0)]],
-    constant uint *p [[buffer(1)]], uint group [[threadgroup_position_in_grid]],
+constant bool pagedMLA [[function_constant(26)]];
+struct LatentSlab { device const half *rows; };
+
+// Each page holds 32 compressed rows, with the 64 rotary channels last.
+inline device const half *latent_page(device const LatentSlab *slabs, device const uint *table,
+                                       uint slot, uint stride, uint key) {
+    uint page = table[slot * stride + key / 32];
+    return slabs[page >> 16].rows + (page & 0xffffu) * 32 * 576;
+}
+
+// One SIMD group scores 16 keys against all 16 heads of a DeepSeek
+// query. Reuse each key fragment across both head tiles and each query
+// fragment across both key tiles. Preserve the 8-channel reduction order.
+template<ushort rows, ushort cols, bool Paged>
+inline void mla_score_tile(device const float2 *queries, device const half *cache,
+    device float *scores, constant uint *p, float scale, device const LatentSlab *slabs,
+    device const uint *table, constant uint2 *states, uint2 group, ushort simd, ushort lane) {
+    uint firstRow = group.y * (8 * rows);
+    uint firstKey = (4 * group.x + simd) * (8 * cols);
+    uint keys = p[1], end = keys - p[0] + min(p[0], (group.y + 1) * (rows / 2u));
+    if (Paged) end = states[group.y].y + 1;
+    if (firstKey >= end) return;
+    // Paged decode uses 16-key fragments that never cross a page boundary.
+    uint limit = keys;
+    if (Paged) {
+        cache = latent_page(slabs, table, states[group.y].x, p[3], firstKey);
+        limit = min(32u, end - (firstKey & ~31u));
+    }
+    ushort2 pos = fragment_position(lane);
+    uint row = firstRow + pos.x, key = (Paged ? firstKey % 32 : firstKey) + pos.y;
+    simdgroup_float8x8 sum[rows][cols];
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < rows; r++)
+        for (ushort c = 0; c < cols; c++)
+            sum[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    #pragma clang loop unroll_count(2)
+    for (uint d = 0; d < 576; d += 8) {
+        simdgroup_float8x8 a[rows];
+        #pragma clang loop unroll(full)
+        for (ushort r = 0; r < rows; r++) {
+            uint qrow = row + 8 * r;
+            if (rows > 2) qrow = min(qrow, p[0] * 16 - 1);
+            float2 q = queries[qrow * 288 + (d + pos.y) / 2];
+            a[r].thread_elements()[0] = q.x;
+            a[r].thread_elements()[1] = q.y;
+        }
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < cols; c++) {
+            simdgroup_float8x8 b;
+            b.thread_elements()[0] = float(cache[min(key + 8 * c, limit - 1) * 576 + d + pos.x]);
+            b.thread_elements()[1] = float(cache[min(key + 8 * c + 1, limit - 1) * 576 + d + pos.x]);
+            #pragma clang loop unroll(full)
+            for (ushort r = 0; r < rows; r++)
+                simdgroup_multiply_accumulate(sum[r][c], a[r], b, sum[r][c]);
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < rows; r++) {
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < cols; c++) {
+            if (rows > 2 && row + 8 * r >= p[0] * 16) continue;
+            uint k = firstKey + pos.y + 8 * c;
+            uint offset = (row + 8 * r) * keys + k;
+            if (k < end) scores[offset] = sum[r][c].thread_elements()[0] * scale;
+            if (k + 1 < end) scores[offset+1] = sum[r][c].thread_elements()[1] * scale;
+        }
+    }
+}
+
+kernel void mla_scores(device const float2 *queries [[buffer(0)]],
+    device const half *cache [[buffer(1)]], device float *scores [[buffer(2)]],
+    constant uint *p [[buffer(3)]], constant float &scale [[buffer(4)]],
+    device const LatentSlab *slabs [[buffer(5), function_constant(pagedMLA)]],
+    device const uint *table [[buffer(6), function_constant(pagedMLA)]],
+    constant uint2 *states [[buffer(7), function_constant(pagedMLA)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    if (pagedMLA) mla_score_tile<2, 2, true>(queries, cache, scores, p, scale, slabs, table, states, group, simd, lane);
+    else mla_score_tile<2, 2, false>(queries, cache, scores, p, scale, nullptr, nullptr, nullptr, group, simd, lane);
+}
+
+// Two complete DeepSeek query tokens share each tile of 32 keys.
+kernel void mla_wide_scores(device const float2 *queries [[buffer(0)]],
+    device const half *cache [[buffer(1)]], device float *scores [[buffer(2)]],
+    constant uint *p [[buffer(3)]], constant float &scale [[buffer(4)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    mla_score_tile<4, 4, false>(queries, cache, scores, p, scale, nullptr, nullptr, nullptr, group, simd, lane);
+}
+
+// The rectangular reference assigns successive 32-key blocks to its SIMD
+// groups in rotation. Keep each group's peak, mass and weighted values
+// across key blocks so a long prompt can use bounded recorder scratch.
+struct MLAKeyBlock {
+    uint keys, prefix, firstKey, last;
+};
+
+inline uint mla_block_end(constant MLAKeyBlock &block, uint row) {
+    uint visible = block.prefix + row / 16 + 1;
+    return visible > block.firstKey ? min(block.keys, visible - block.firstKey) : 0;
+}
+
+inline float4 mla_ordered_cache4(device const uchar *cache, ulong index) {
+    return halfKV ? float4(((device const half4 *)cache)[index]) : ((device const float4 *)cache)[index];
+}
+
+// Eight heads share each key load. Match mha_rect_f32's float4 dot and
+// ascending feature accumulation before applying the attention scale.
+kernel void mla_ordered_scores(device const float4 *query [[buffer(0)]],
+    device const uchar *cache [[buffer(1)]], device float *scores [[buffer(2)]],
+    constant MLAKeyBlock &block [[buffer(3)]], constant float &scale [[buffer(4)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    uint row = gid.y * 8, key = gid.x;
+    if (key >= mla_block_end(block, row)) return;
+    query += row * 144;
+    ulong entry = (ulong(block.firstKey) + key) * 144;
+    float sums[8] = {};
+    #pragma clang loop unroll_count(4)
+    for (uint d = 0; d < 144; d++) {
+        float4 value = mla_ordered_cache4(cache, entry + d);
+        for (ushort h = 0; h < 8; h++) sums[h] += dot(query[h * 144 + d], value);
+    }
+    for (ushort h = 0; h < 8; h++) scores[(row + h) * block.keys + key] = sums[h] * scale;
+}
+
+kernel void mla_ordered_softmax(device float *scores [[buffer(0)]],
+    device float *retains [[buffer(1)]], device float2 *stats [[buffer(2)]],
+    constant MLAKeyBlock &block [[buffer(3)]], uint row [[threadgroup_position_in_grid]],
+    ushort simds [[simdgroups_per_threadgroup]], ushort part [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    uint end = mla_block_end(block, row);
+    scores += row * block.keys;
+    retains += row * ((block.keys + 31) / 32);
+    float2 previous = block.firstKey ? stats[row * simds + part] : float2(-INFINITY, 0.f);
+    float peak = previous.x, mass = previous.y;
+    for (uint first = part * 32; first < end; first += 32 * simds) {
+        uint key = first + lane;
+        float score = key < end ? scores[key] : -INFINITY;
+        float nextPeak = max(peak, simd_max(score));
+        float retain = exp(peak - nextPeak), prob = exp(score - nextPeak);
+        mass = retain * mass + simd_sum(prob);
+        if (key < end) scores[key] = prob;
+        if (lane == 0) retains[first / 32] = retain;
+        peak = nextPeak;
+    }
+    if (lane == 0) stats[row * simds + part] = float2(peak, mass);
+}
+
+kernel void mla_ordered_values(device const float *weights [[buffer(0)]],
+    device const uchar *cache [[buffer(1)]], device const float *retains [[buffer(2)]],
+    device const float2 *stats [[buffer(3)]], device float4 *output [[buffer(4)]],
+    constant MLAKeyBlock &block [[buffer(5)]], device float4 *carry [[buffer(6)]],
+    threadgroup float4 *partials [[threadgroup(0)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort simds [[simdgroups_per_threadgroup]],
+    ushort part [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    // All four heads belong to the same token and have the same causal end.
+    uint row = group.y * 4, col = group.x * 32 + lane;
+    uint end = mla_block_end(block, row), groups = (block.keys + 31) / 32;
+    ulong entry = ulong(block.firstKey) * 144;
+    float4 sums[4];
+    for (ushort r = 0; r < 4; r++) {
+        sums[r] = block.firstKey ? carry[((row + r) * simds + part) * 128 + col] : float4(0.f);
+    }
+    for (uint first = part * 32; first < end; first += 32 * simds) {
+        float prob[4];
+        for (ushort r = 0; r < 4; r++) {
+            sums[r] *= retains[(row + r) * groups + first / 32];
+            prob[r] = first + lane < end ? weights[(row + r) * block.keys + first + lane] : 0.f;
+        }
+        for (uint j = 0; j < min(32u, end - first); j++) {
+            float4 value = mla_ordered_cache4(cache, entry + (first + j) * 144 + col);
+            for (ushort r = 0; r < 4; r++) sums[r] = fma(simd_broadcast(prob[r], j), value, sums[r]);
+        }
+    }
+    if (!block.last) {
+        for (ushort r = 0; r < 4; r++) carry[((row + r) * simds + part) * 128 + col] = sums[r];
+        return;
+    }
+    // On a single key block the reference launches one SIMD group per
+    // 32 keys, up to the dispatched group count. A single group
+    // divides directly by mass.
+    uint parts = block.firstKey ? uint(simds) : min(uint(simds), groups);
+    if (parts == 1) {
+        if (part == 0) {
+            for (ushort r = 0; r < 4; r++)
+                output[(row + r) * 128 + col] = sums[r] / stats[(row + r) * simds].y;
+        }
+        return;
+    }
+    for (ushort r = 0; r < 4; r++) partials[(part * 4 + r) * 32 + lane] = sums[r];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (part != 0) return;
+    for (ushort r = 0; r < 4; r++) {
+        float peak = -INFINITY, mass = 0.f;
+        float4 value = 0.f;
+        for (ushort j = 0; j < parts; j++) peak = max(peak, stats[(row + r) * simds + j].x);
+        for (ushort j = 0; j < parts; j++) {
+            float2 state = stats[(row + r) * simds + j];
+            float weight = exp(state.x - peak);
+            mass += weight * state.y;
+            value = fma(weight, partials[(j * 4 + r) * 32 + lane], value);
+        }
+        output[(row + r) * 128 + col] = value / mass;
+    }
+}
+
+// Each SIMD group computes 16 query/head rows by 32 value features. Walk
+// the keys in order so reducing a long prefix needs no partial output buffers.
+kernel void mla_wide_values(device const float *probabilities [[buffer(0)]],
+    device const half *cache [[buffer(1)]], device float *output [[buffer(2)]],
+    constant uint &keys [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
     ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    ushort2 pos = fragment_position(lane);
+    uint row = group.y * 16 + pos.x;
+    uint col = (group.x * 4 + simd) * 32 + pos.y;
+    simdgroup_float8x8 sums[2][4];
+    for (ushort r = 0; r < 2; r++)
+        for (ushort c = 0; c < 4; c++)
+            sums[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    for (uint base = 0; base < keys; base += 8) {
+        simdgroup_float8x8 weights[2];
+        for (ushort r = 0; r < 2; r++) {
+            device const float *p = probabilities + (row + 8 * r) * keys;
+            weights[r].thread_elements()[0] = base + pos.y < keys ? p[base + pos.y] : 0.f;
+            weights[r].thread_elements()[1] = base + pos.y + 1 < keys ? p[base + pos.y + 1] : 0.f;
+        }
+        for (ushort c = 0; c < 4; c++) {
+            uint at = min(base + pos.x, keys - 1) * 576 + col + 8 * c;
+            float2 pair = float2(*(device const half2 *)(cache + at));
+            simdgroup_float8x8 values;
+            values.thread_elements()[0] = pair.x;
+            values.thread_elements()[1] = pair.y;
+            for (ushort r = 0; r < 2; r++)
+                simdgroup_multiply_accumulate(sums[r][c], weights[r], values, sums[r][c]);
+        }
+    }
+    for (ushort r = 0; r < 2; r++) {
+        for (ushort c = 0; c < 4; c++) {
+            uint at = (row + 8 * r) * 512 + col + 8 * c;
+            *(device float2 *)(output + at) = float2(sums[r][c].thread_elements()[0], sums[r][c].thread_elements()[1]);
+        }
+    }
+}
+
+// Normalize visible keys and zero the masked suffix for the dense value
+// projection. Recomputing exp avoids writing intermediate probabilities.
+// Unroll independent loads while retaining each lane's summation order.
+kernel void shared_cache_softmax(device float *scores [[buffer(0)]],
+    constant uint *p [[buffer(1)]], constant float &scale [[buffer(2)]],
+    uint group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    // Round the scaled score before subtracting the peak, as when MPS
+    // stored the scaled product in the float32 score buffer.
+    #pragma clang fp contract(off)
     uint sq = p[0], sk = p[1], heads = p[2];
     uint row = group * 4 + simd;
     if (row >= sq * heads) return;
     uint end = sk - sq + row / heads + 1;
     device float *data = scores + ulong(row) * sk;
     float peak = -INFINITY;
-    for (uint j = lane; j < end; j += 32) peak = max(peak, data[j]);
+    #pragma clang loop unroll_count(8)
+    for (uint j = lane; j < end; j += 32) peak = max(peak, data[j] * scale);
     peak = simd_max(peak);
     float mass = 0.f;
-    for (uint j = lane; j < end; j += 32) {
-        float e = exp(data[j] - peak);
-        mass += e;
-        data[j] = e;
-    }
+    #pragma clang loop unroll_count(8)
+    for (uint j = lane; j < end; j += 32) mass += exp(data[j] * scale - peak);
     float inv = 1.f / simd_sum(mass);
-    for (uint j = lane; j < sk; j += 32) data[j] = j < end ? data[j] * inv : 0.f;
+    uint j = lane;
+    #pragma clang loop unroll_count(8)
+    for (; j < end; j += 32) data[j] = exp(data[j] * scale - peak) * inv;
+    for (; j < sk; j += 32) data[j] = 0.f;
+}
+
+// Update the online softmax over one key block. The subsequent MPS
+// product adds this block's contribution to the rescaled previous result.
+kernel void shared_cache_block_softmax(device float *scores [[buffer(0)]],
+    constant uint *p [[buffer(1)]], constant float &scale [[buffer(2)]],
+    device float2 *stats [[buffer(3)]], device float *output [[buffer(4)]],
+    uint group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    #pragma clang fp contract(off)
+    uint rows = p[0], keys = p[1], heads = p[2], prefix = p[3], firstKey = p[4], rank = p[5];
+    uint row = group * 4 + simd;
+    if (row >= rows * heads) return;
+    uint visible = prefix + row / heads + 1;
+    uint end = min(keys, visible - min(visible, firstKey));
+    device float *data = scores + ulong(row) * keys;
+    if (end == 0) {
+        for (uint j = lane; j < keys; j += 32) data[j] = 0.f;
+        return;
+    }
+    float peak = -INFINITY;
+    for (uint j = lane; j < end; j += 32) peak = max(peak, data[j] * scale);
+    peak = simd_max(peak);
+    float2 previous = float2(peak, 0.f);
+    if (firstKey) {
+        if (lane == 0) previous = stats[row];
+        previous.x = simd_broadcast_first(previous.x);
+        previous.y = simd_broadcast_first(previous.y);
+    }
+    peak = max(previous.x, peak);
+    float mass = 0.f;
+    for (uint j = lane; j < end; j += 32) mass += exp(data[j] * scale - peak);
+    float retained = previous.y * exp(previous.x - peak);
+    mass = simd_sum(mass) + retained;
+    if (!lane) stats[row] = float2(peak, mass);
+    float inv = 1.f / mass;
+    uint j = lane;
+    for (; j < end; j += 32) data[j] = exp(data[j] * scale - peak) * inv;
+    for (; j < keys; j += 32) data[j] = 0.f;
+    if (firstKey) {
+        device float *prior = output + ulong(row) * rank;
+        for (uint col = lane; col < rank; col += 32) prior[col] *= retained * inv;
+    }
+}
+
+// Decode reads each shared latent value row once for every query head. A group
+// owns one key chunk and up to sixteen score rows. Every thread keeps two value
+// features for all rows, so one value load feeds sixteen heads. The group writes
+// unnormalized partial sums with their chunk peak and mass; a merge pass
+// combines the chunks.
+constant ushort sharedSplitRows = 16;
+constant ushort sharedSplitChunk = 256;
+
+kernel void shared_cache_split_values(device const float *scores [[buffer(0)]],
+                                      device const uchar *cache [[buffer(1)]],
+                                      device float *partials [[buffer(2)]],
+                                      device float2 *stats [[buffer(3)]],
+                                      constant uint *p [[buffer(4)]],
+                                      device const LatentSlab *slabs [[buffer(5), function_constant(pagedMLA)]],
+                                      device const uint *table [[buffer(6), function_constant(pagedMLA)]],
+                                      constant uint2 *states [[buffer(7), function_constant(pagedMLA)]],
+                                      uint2 group [[threadgroup_position_in_grid]],
+                                      ushort tid [[thread_index_in_threadgroup]],
+                                      ushort simd [[simdgroup_index_in_threadgroup]],
+                                      ushort lane [[thread_index_in_simdgroup]]) {
+    uint sq = p[0], sk = p[1], heads = p[2], width = p[3], rank = p[4], chunk = p[5];
+    uint rows = sq * heads, chunks = (sk + chunk - 1) / chunk;
+    uint first = group.x * chunk, firstRow = group.y * sharedSplitRows;
+    uint visibleKeys = pagedMLA ? states[group.y].y + 1 : sk;
+    uint count = min(chunk, max(visibleKeys, first) - first);
+    ushort localRows = ushort(min(uint(sharedSplitRows), rows - firstRow));
+    threadgroup float weights[sharedSplitRows][sharedSplitChunk];
+
+    // Eight simdgroups normalize two rows each against the chunk peak.
+    for (ushort r = simd; r < sharedSplitRows; r += 8) {
+        uint row = firstRow + r;
+        uint end = pagedMLA ? first + count :
+            (r < localRows ? min(sk - sq + row / heads + 1, first + count) : first);
+        uint visible = end > first ? end - first : 0;
+        device const float *data = scores + ulong(row) * sk + first;
+        float peak = -INFINITY;
+        for (uint j = lane; j < visible; j += 32) peak = max(peak, data[j]);
+        peak = simd_max(peak);
+        float mass = 0.f;
+        for (uint j = lane; j < count; j += 32) {
+            float e = j < visible ? exp(data[j] - peak) : 0.f;
+            weights[r][j] = e;
+            mass += e;
+        }
+        mass = simd_sum(mass);
+        if (lane == 0 && r < localRows) stats[ulong(row) * chunks + group.x] = float2(peak, mass);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint col = 2 * uint(tid); col < rank; col += 512) {
+        float2 acc[sharedSplitRows];
+        for (ushort r = 0; r < sharedSplitRows; ++r) acc[r] = 0;
+        // Resolve a new address only at physical page boundaries. A
+        // contiguous cache can traverse the whole chunk in one loop.
+        const uint span = pagedMLA ? 32 : sharedSplitChunk;
+        for (uint page = 0; page < count; page += span) {
+            device const half *base = (device const half *)cache;
+            ulong start = ulong(first + page) * width + col;
+            if (pagedMLA) {
+                base = latent_page(slabs, table, states[group.y].x, p[7], first + page);
+                start = col;
+            }
+            #pragma clang loop unroll_count(4)
+            for (uint j = 0; j < min(span, count - page); ++j) {
+                ulong offset = start + j * width;
+                float2 value = halfKV ? float2(*(device const half2 *)(base + offset))
+                                      : *(device const float2 *)((device const float *)cache + offset);
+                for (ushort r = 0; r < sharedSplitRows; ++r) acc[r] = fma(weights[r][page+j], value, acc[r]);
+            }
+        }
+        for (ushort r = 0; r < localRows; ++r)
+            *(device float2 *)(partials + (ulong(firstRow + r) * chunks + group.x) * rank + col) = acc[r];
+    }
+}
+
+// Combine the chunk partials of shared_cache_split_values into normalized rows.
+kernel void shared_cache_merge_values(device const float *partials [[buffer(0)]],
+                                      device const float2 *stats [[buffer(1)]],
+                                      device float *out [[buffer(2)]],
+                                      constant uint *p [[buffer(3)]],
+                                      uint2 group [[threadgroup_position_in_grid]],
+                                      ushort tid [[thread_index_in_threadgroup]]) {
+    uint rank = p[4], chunks = p[6];
+    uint row = group.y, col = group.x * 256 + tid;
+    if (col >= rank) return;
+    device const float2 *rowStats = stats + ulong(row) * chunks;
+    float peak = -INFINITY;
+    for (uint c = 0; c < chunks; ++c) peak = max(peak, rowStats[c].x);
+    float mass = 0.f, sum = 0.f;
+    for (uint c = 0; c < chunks; ++c) {
+        float2 st = rowStats[c];
+        if (st.x == -INFINITY) continue;
+        float w = exp(st.x - peak);
+        mass += w * st.y;
+        sum += w * partials[(ulong(row) * chunks + c) * rank + col];
+    }
+    out[ulong(row) * rank + col] = sum / mass;
 }
 
 // Split each value vector into alternating strips of four adjacent features.
@@ -606,307 +1230,6 @@ kernel void cached_values(device const float *scores [[buffer(0)]],
         ulong base = (ulong(query) * s.heads + h) * 64;
         for (ushort d = 0; d < 32; d++) out[base + cached_value_feature(d, strip)] = weighted[d] / total;
     }
-}
-
-constant bool largeFlashTile [[function_constant(3)]];
-constant bool alignedFlashTile [[function_constant(4)]];
-constant bool orderedFlashTile [[function_constant(5)]];
-constant ushort flashHead [[function_constant(11)]];
-constant bool q8FlashKV [[function_constant(13)]];
-constant ushort cachedFlashGroup [[function_constant(18)]];
-
-struct FlashShape {
-    uint queries, keys, heads, kvHeads, parts;
-    int causal;
-    float scale;
-    uint quantizedValues, queryStride;
-};
-
-struct FlashKVSlab {
-    device const half *keys;
-    device const half *values;
-};
-
-// Square MHA prefill sums consecutive keys in groups of eight, then
-// combines four group sums pairwise. Transpose the four float2 fragments
-// between the four lanes of a row to reproduce that reduction in registers.
-inline float ordered_flash_sum(thread float2 *weights, ushort lane) {
-    #pragma clang fp reassociate(off)
-    ushort column = (lane & 1) + (lane & 8) / 4;
-    #pragma clang loop unroll(full)
-    for (ushort bit = 1; bit <= 2; bit *= 2) {
-        float2 next[4];
-        #pragma clang loop unroll(full)
-        for (ushort i = 0; i < 4; i++) {
-            float2 peer = simd_shuffle_xor(weights[i ^ bit], bit == 1 ? 1 : 8);
-            next[i] = ((column ^ i) & bit) ? peer : weights[i];
-        }
-        #pragma clang loop unroll(full)
-        for (ushort i = 0; i < 4; i++) weights[i] = next[i];
-    }
-    float sum = 0.f;
-    #pragma clang loop unroll(full)
-    for (ushort i = 0; i < 4; i++) sum = (sum + weights[i].x) + weights[i].y;
-    sum += simd_shuffle_xor(sum, 1);
-    return sum + simd_shuffle_xor(sum, 8);
-}
-
-inline float4 flash_kv4(device const uchar *data, ulong index, uint quantizedValues) {
-    if (q8FlashKV) {
-        float4 quantized = float4(*(device const char4 *)(data + index));
-        device const half *scales = (device const half *)(data + quantizedValues);
-        return quantized * float(scales[index / 32]);
-    }
-    if (halfKV) return float4(*(device const half4 *)((device const half *)data + index));
-    return *(device const float4 *)((device const float *)data + index);
-}
-
-inline float4 flash_stage_kv(device const uchar *data, ulong index, uint quantizedValues, threadgroup float *) {
-    return flash_kv4(data, index, quantizedValues);
-}
-
-inline half4 flash_stage_kv(device const uchar *data, ulong index, uint, threadgroup half *) {
-    return *(device const half4 *)((device const half *)data + index);
-}
-
-template<bool Paged, bool Value, typename Cache>
-inline vec<Cache, 4> flash_load_kv(device const uchar *data, uint token, uint width, uint feature,
-    uint quantizedValues, threadgroup Cache *shared, device const FlashKVSlab *slabs, device const uint *table) {
-    if (Paged) {
-        uint page = table[token >> 5];
-        const device FlashKVSlab &slab = slabs[page >> 6];
-        device const half *plane = Value ? slab.values : slab.keys;
-        uint row = ((page & 63) << 5) | (token & 31);
-        return vec<Cache, 4>(*(device const half4 *)(plane + row * width + feature));
-    }
-    return flash_stage_kv(data, ulong(token) * width + feature, quantizedValues, shared);
-}
-
-inline simdgroup_float8x8 flash_value_tile(threadgroup float *values, ushort stride, ushort2) {
-    simdgroup_float8x8 tile;
-    simdgroup_load(tile, values, stride);
-    return tile;
-}
-
-inline simdgroup_float8x8 flash_value_tile(threadgroup half *values, ushort stride, ushort2 xy) {
-    float2 pair = float2(*(threadgroup half2 *)(values + xy.x * stride + xy.y));
-    simdgroup_float8x8 tile;
-    tile.thread_elements()[0] = pair.x;
-    tile.thread_elements()[1] = pair.y;
-    return tile;
-}
-
-// Each SIMD group owns eight queries of one head. Groups that share a KV
-// head can share its staged tile. K is transposed for Q*K^T; V subsequently
-// reuses the storage. Wide F16 caches use contiguous 8x8 fragments so each
-// lane reads a half2 without padding. Products and softmax remain float32.
-template <typename Cache, ushort dim, ushort Rows, ushort Keys, bool Ordered, bool Paged>
-inline void flash_tile(device const float *q, device const uchar *k,
-                       device const uchar *v, device float *out,
-                       constant FlashShape &s, threadgroup Cache *shared,
-                       uint3 group, ushort tid, ushort sg, ushort lane,
-                       device const FlashKVSlab *slabs, device const uint *table) {
-    constexpr ushort strideK = Keys + 4, strideV = dim + 4;
-    constexpr ushort threads = Rows * 4;
-    ushort2 xy = fragment_position(lane);
-    ushort reuse = max(ushort(1), cachedFlashGroup);
-    ushort rowsPerHead = Rows / reuse, groupsPerHead = rowsPerHead / 8;
-    uint head = group.x * reuse + sg / groupsPerHead;
-    uint first = group.y * rowsPerHead;
-    uint row = first + (sg % groupsPerHead) * 8 + xy.x;
-    uint kvWidth = s.kvHeads * dim;
-    uint kvOffset = (head / (s.heads / s.kvHeads)) * dim;
-    simdgroup_float8x8 query[dim / 8], accum[dim / 8];
-    #pragma clang loop unroll(full)
-    for (ushort d = 0; d < dim / 8; d++) {
-        float2 pair = 0;
-        if (alignedFlashTile || row < s.queries) {
-            pair = *(device const float2 *)(q + ulong(row) * s.queryStride + head * dim + d * 8 + xy.y);
-        }
-        query[d].thread_elements()[0] = pair.x;
-        query[d].thread_elements()[1] = pair.y;
-        accum[d] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
-    }
-
-    uint prefix = s.keys - s.queries;
-    uint visible = s.causal ? prefix + min(first + rowsPerHead, s.queries) : s.keys;
-    uint blocks = (s.keys + Keys - 1) / Keys;
-    uint begin = uint(ulong(blocks) * group.z / s.parts) * Keys;
-    uint end = min(visible, uint(ulong(blocks) * (group.z + 1) / s.parts) * Keys);
-    float peak = -INFINITY, sum = 0.f;
-    float scale = s.scale * (Ordered ? 1.f : 1.4426950408889634f); // log2(e)
-    for (uint j0 = begin; j0 < end; j0 += Keys) {
-        for (ushort e = tid; e < Keys * dim / 4; e += threads) {
-            // Spread neighboring lanes over four key rows for the transpose.
-            ushort t = cachedFlashGroup ? (e / dim) * 4 + e % 4 : e / (dim / 4);
-            ushort d = cachedFlashGroup ? e / 4 % (dim / 4) * 4 : e % (dim / 4) * 4;
-            vec<Cache, 4> keys = 0;
-            if (alignedFlashTile || j0 + t < s.keys)
-                keys = flash_load_kv<Paged, false>(k, j0 + t, kvWidth, kvOffset + d, s.quantizedValues, shared, slabs, table);
-            ushort step = cachedFlashGroup ? 8 : strideK;
-            uint index = cachedFlashGroup ? (d / 8 * (Keys / 8) + t / 8) * 64 + (d % 8) * 8 + t % 8 : d * strideK + t;
-            shared[index] = keys.x;
-            shared[index + step] = keys.y;
-            shared[index + 2 * step] = keys.z;
-            shared[index + 3 * step] = keys.w;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        simdgroup_float8x8 scores[Keys / 8];
-        #pragma clang loop unroll(full)
-        for (ushort b = 0; b < Keys / 8; b++)
-            scores[b] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
-        #pragma clang loop unroll(full)
-        for (ushort d = 0; d < dim / 8; d++) {
-            #pragma clang loop unroll(full)
-            for (ushort b = 0; b < Keys / 8; b++) {
-                uint index = cachedFlashGroup ? (d * (Keys / 8) + b) * 64 + xy.x * 8 + xy.y
-                                              : (d * 8 + xy.x) * strideK + b * 8 + xy.y;
-                float2 pair = float2(*(threadgroup vec<Cache, 2> *)(shared + index));
-                simdgroup_float8x8 keys;
-                keys.thread_elements()[0] = pair.x;
-                keys.thread_elements()[1] = pair.y;
-                simdgroup_multiply_accumulate(scores[b], query[d], keys, scores[b]);
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (ushort e = tid; e < Keys * dim / 4; e += threads) {
-            ushort t = e / (dim / 4), d = (e % (dim / 4)) * 4;
-            vec<Cache, 4> vals = 0;
-            if (alignedFlashTile || j0 + t < s.keys)
-                vals = flash_load_kv<Paged, true>(v, j0 + t, kvWidth, kvOffset + d, s.quantizedValues, shared, slabs, table);
-            uint index = cachedFlashGroup ? (t / 8 * (dim / 8) + d / 8) * 64 + (t % 8) * 8 + d % 8
-                                          : t * strideV + d;
-            *(threadgroup vec<Cache, 4> *)(shared + index) = vals;
-        }
-
-        bool edge = (!alignedFlashTile && j0 + Keys > s.keys) || (s.causal && j0 + Keys > prefix + first + 1);
-        float next = peak;
-        #pragma clang loop unroll(full)
-        for (ushort b = 0; b < Keys / 8; b++) {
-            float2 val = float2(scores[b].thread_elements()[0], scores[b].thread_elements()[1]) * scale;
-            if (edge) {
-                uint j = j0 + b * 8 + xy.y;
-                if ((!alignedFlashTile && j >= s.keys) || (s.causal && j > prefix + row)) val.x = -INFINITY;
-                if ((!alignedFlashTile && j + 1 >= s.keys) || (s.causal && j + 1 > prefix + row)) val.y = -INFINITY;
-            }
-            scores[b].thread_elements()[0] = val.x;
-            scores[b].thread_elements()[1] = val.y;
-            next = max(next, max(val.x, val.y));
-        }
-        // The four lanes for a fragment row differ in bits 0 and 3.
-        next = max(next, simd_shuffle_xor(next, 1));
-        next = max(next, simd_shuffle_xor(next, 8));
-        float2 weights[Keys / 8];
-        float tileSum = 0.f, origin = next == -INFINITY ? 0.f : next;
-        #pragma clang loop unroll(full)
-        for (ushort b = 0; b < Keys / 8; b++) {
-            float2 val = float2(scores[b].thread_elements()[0], scores[b].thread_elements()[1]);
-            float2 weight = Ordered ? exp(val - origin) : fast::exp2(val - origin);
-            scores[b].thread_elements()[0] = weight.x;
-            scores[b].thread_elements()[1] = weight.y;
-            if (Ordered) weights[b] = weight;
-            else tileSum += weight.x + weight.y;
-        }
-        if (Ordered) {
-            tileSum = ordered_flash_sum(weights, lane);
-        } else {
-            tileSum += simd_shuffle_xor(tileSum, 1);
-            tileSum += simd_shuffle_xor(tileSum, 8);
-        }
-        float factor = next == -INFINITY ? 1.f : (Ordered ? exp(peak - next) : fast::exp2(peak - next));
-        sum = fma(sum, factor, tileSum);
-        peak = next;
-        #pragma clang loop unroll(full)
-        for (ushort d = 0; d < dim / 8; d++) {
-            accum[d].thread_elements()[0] *= factor;
-            accum[d].thread_elements()[1] *= factor;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        #pragma clang loop unroll(full)
-        for (ushort d = 0; d < dim / 8; d++) {
-            #pragma clang loop unroll(full)
-            for (ushort b = 0; b < Keys / 8; b++) {
-                uint index = cachedFlashGroup ? (b * (dim / 8) + d) * 64 : b * 8 * strideV + d * 8;
-                simdgroup_float8x8 vals = flash_value_tile(shared + index, cachedFlashGroup ? 8 : strideV, xy);
-                simdgroup_multiply_accumulate(accum[d], scores[b], vals, accum[d]);
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (alignedFlashTile || row < s.queries) {
-        ulong index = (ulong(group.z) * s.queries + row) * s.heads + head;
-        #pragma clang loop unroll(full)
-        for (ushort d = 0; d < dim / 8; d++) {
-            float2 val = float2(accum[d].thread_elements()[0], accum[d].thread_elements()[1]);
-            if (s.parts == 1) val = sum > 0.f ? val / sum : float2(0);
-            *(device float2 *)(out + index * dim + d * 8 + xy.y) = val;
-        }
-        if (s.parts > 1 && xy.y == 0) {
-            ulong count = ulong(s.parts) * s.queries * s.heads;
-            *(device float2 *)(out + count * dim + index * 2) = float2(peak, sum);
-        }
-    }
-}
-
-template<bool Paged>
-inline void flash_attention(device const float *q, device const uchar *k, device const uchar *v, device float *out,
-    constant FlashShape &s, threadgroup float *shared, uint3 group, ushort tid, ushort sg, ushort lane,
-    device const FlashKVSlab *slabs, device const uint *table) {
-    if (cachedFlashGroup != 0) {
-        threadgroup half *halfShared = (threadgroup half *)shared;
-        if (flashHead == 256) flash_tile<half, 256, 64, 64, false, Paged>(q, k, v, out, s, halfShared, group, tid, sg, lane, slabs, table);
-        else flash_tile<half, 128, 64, 64, false, Paged>(q, k, v, out, s, halfShared, group, tid, sg, lane, slabs, table);
-    } else if (flashHead == 96) {
-        if (largeFlashTile) flash_tile<float, 96, 64, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-        else flash_tile<float, 96, 32, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-    } else if (flashHead == 128) {
-        if (largeFlashTile) flash_tile<float, 128, 64, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-        else flash_tile<float, 128, 32, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-    } else if (flashHead == 256) {
-        if (largeFlashTile) flash_tile<float, 256, 64, 16, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-        else flash_tile<float, 256, 32, 16, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-    } else if (orderedFlashTile) {
-        if (largeFlashTile) flash_tile<float, 64, 64, 32, true, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-        else flash_tile<float, 64, 32, 32, true, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-    } else {
-        if (largeFlashTile) flash_tile<float, 64, 64, 64, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-        else flash_tile<float, 64, 32, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
-    }
-}
-
-kernel void m2_flash_attention(device const float *q [[buffer(0)]], device const uchar *k [[buffer(1)]],
-                               device const uchar *v [[buffer(2)]], device float *out [[buffer(3)]],
-                               constant FlashShape &s [[buffer(4)]], threadgroup float *shared [[threadgroup(0)]],
-                               uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
-                               ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    flash_attention<false>(q,k,v,out,s,shared,group,tid,sg,lane,nullptr,nullptr);
-}
-
-kernel void m2_flash_paged_attention(device const float *q [[buffer(0)]], device const FlashKVSlab *slabs [[buffer(1)]],
-    device const uint *table [[buffer(2)]], device float *out [[buffer(3)]], constant FlashShape &s [[buffer(4)]],
-    threadgroup float *shared [[threadgroup(0)]], uint3 group [[threadgroup_position_in_grid]],
-    ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    flash_attention<true>(q,nullptr,nullptr,out,s,shared,group,tid,sg,lane,slabs,table);
-}
-
-// Each key partition used its own softmax maximum. Bring the partial sums
-// to the same exponent before combining and normalizing the output row.
-kernel void m2_flash_merge(device const float *parts [[buffer(0)]], device float *out [[buffer(1)]],
-                           constant FlashShape &s [[buffer(2)]], uint2 group [[threadgroup_position_in_grid]],
-                           ushort lane [[thread_index_in_threadgroup]]) {
-    ulong rows = ulong(s.queries) * s.heads, row = ulong(group.y) * s.heads + group.x;
-    device const float2 *stats = (device const float2 *)(parts + rows * s.parts * flashHead);
-    float peak = -INFINITY, sum = 0.f;
-    float4 val = 0;
-    for (uint p = 0; p < s.parts; p++) peak = max(peak, stats[p * rows + row].x);
-    for (uint p = 0; p < s.parts; p++) {
-        ulong index = p * rows + row;
-        float2 ms = stats[index];
-        float f = ms.y > 0.f ? fast::exp2(ms.x - peak) : 0.f;
-        val += *(device const float4 *)(parts + index * flashHead + lane * 4) * f;
-        sum += ms.y * f;
-    }
-    *(device float4 *)(out + row * flashHead + lane * 4) = sum > 0.f ? val / sum : float4(0);
 }
 
 // A packed projection stores gate followed by up in each row. Accumulate
@@ -1041,289 +1364,127 @@ kernel void decode_tiled(device const float *q [[buffer(0)]], device const uchar
     }
 }
 
-// One SIMD group handles a rectangular array of 8x8 result fragments.
-// Short output dimensions leave few independent tiles. SIMD groups within a threadgroup can
-// split the inner dimension and sum their partials in threadgroup memory.
-constant ushort denseTile [[function_constant(6)]];
-// Layout 0 has arbitrary strides and tails. Layouts 1 and 2 can load
-// aligned pairs, with 2 covering complete tiles. Layout 3 has padded
-// inputs and writes only the logical output rectangle.
-constant ushort denseLayout [[function_constant(7)]];
-constant bool denseAdd [[function_constant(8)]];
-constant ushort denseParts [[function_constant(9)]];
+constant bool pairedQKAdd [[function_constant(19)]];
 
-struct DenseShape {
-    uint m, k, n, bStride;
-};
-
-// Each SIMD group reads four adjacent weight columns across eight input
-// rows. Groups split the inner dimension to keep the narrow grid occupied.
-kernel void dense_matvec_narrow(device const float *x [[buffer(0)]],
-    device const float *w [[buffer(1)]], device float *out [[buffer(2)]],
-    constant DenseShape &s [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
-    ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
-    ushort simd [[simdgroup_index_in_threadgroup]]) {
-    constexpr uint columns = 4;
-    constexpr uint groups = 16;
-    uint col = group.x * columns + lane % columns;
-    float sum = 0.0f;
-    for (uint k = tid / columns; k < s.k; k += groups * 32 / columns) {
-        sum = fma(x[group.y*s.k+k], w[k * s.bStride + col], sum);
-    }
-    for (ushort distance = columns; distance < 32; distance *= 2) {
-        sum += simd_shuffle_xor(sum, distance);
-    }
-    threadgroup float partials[groups * columns];
-    if (lane < columns) partials[simd * columns + lane] = sum;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (simd == 0) {
-        sum = partials[lane] + partials[lane + 32];
-        for (ushort distance = columns; distance < 32; distance *= 2) {
-            sum += simd_shuffle_xor(sum, distance);
-        }
-        if (lane < columns) out[group.y*s.n+col] = sum;
-    }
-}
-
-struct RMSNormMatVecShape {
-    uint width, outputs;
-    float eps;
-};
-
-// The narrow projection and the squared inputs cover the same K positions.
-// The first group also writes the normalized row for sibling projections.
-kernel void rmsnorm_f32_matvec(device const float *x [[buffer(0)]], device const float *gain [[buffer(1)]],
-    device const float *w [[buffer(2)]], device float *normalized [[buffer(3)]],
-    device float *out [[buffer(4)]], constant RMSNormMatVecShape &s [[buffer(5)]],
-    uint group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
-    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
-    constexpr ushort threads = 512, columns = 4;
-    uint col = group * columns + lane % columns;
-    float2 totals = 0;
-    for (uint i = tid / columns; i < s.width; i += threads / columns) {
-        float v = x[i];
-        totals.x = fma(v, v, totals.x);
-        totals.y = fma(v * gain[i], w[i * s.outputs + col], totals.y);
-    }
-    for (ushort step = columns; step < 32; step *= 2)
-        totals += simd_shuffle_xor(totals, step);
-
-    threadgroup float squaresBySubgroup[threads / 32];
-    threadgroup float dotBySubgroup[threads / 32 * columns];
-    if (lane == 0) squaresBySubgroup[sg] = totals.x;
-    if (lane < columns) dotBySubgroup[sg * columns + lane] = totals.y;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (group != 0 && tid >= columns) return;
-    float totalSquares = 0;
-    #pragma clang loop unroll(full)
-    for (ushort i = 0; i < threads / 32; ++i) totalSquares += squaresBySubgroup[i];
-    float scale = rsqrt(totalSquares / float(s.width) + s.eps);
-    if (group == 0)
-        for (uint i = tid; i < s.width; i += threads) normalized[i] = x[i] * scale * gain[i];
-    if (tid < columns) {
-        float sum = 0;
-        #pragma clang loop unroll(full)
-        for (ushort i = 0; i < threads / 32; ++i) sum += dotBySubgroup[i * columns + tid];
-        out[col] = sum * scale;
-    }
-}
-
-template<ushort Rows, ushort Cols, bool TailK>
-inline void dense_inner(device const float *a, device const float *b, constant DenseShape &s,
-                        uint row, uint col, ushort2 xy, uint j,
-                        thread simdgroup_float8x8 (&sums)[Rows][Cols]) {
-    simdgroup_float8x8 left[Rows], right[Cols];
-    #pragma clang loop unroll(full)
-    for (ushort r = 0; r < Rows; r++) {
-        // Extra rows in the last tile can read any live row. Their
-        // results are discarded at the store.
-        uint y = row + 8 * r + xy.x;
-        uint base = (denseLayout >= 2 ? y : min(y, s.m - 1)) * s.k;
-        uint inner = j + xy.y;
-        float2 v;
-        if (denseLayout != 0) v = *(device const float2 *)(a + base + inner);
-        else if (!TailK) v = float2(*(device const packed_float2 *)(a + base + inner));
-        else v = float2(inner < s.k ? a[base + inner] : 0.f,
-                        inner + 1 < s.k ? a[base + inner + 1] : 0.f);
-        left[r].thread_elements()[0] = v.x;
-        left[r].thread_elements()[1] = v.y;
-    }
-    #pragma clang loop unroll(full)
-    for (ushort c = 0; c < Cols; c++) {
-        uint base = (j + xy.x) * s.bStride;
-        uint x = col + 8 * c;
-        float2 v = 0;
-        if (denseLayout != 0) v = *(device const float2 *)(b + base + (denseLayout >= 2 ? x : min(x, s.n - 8)) + xy.y);
-        else if (!TailK || j + xy.x < s.k) {
-            x += xy.y;
-            if (col + 8 * (c + 1) <= s.n) v = float2(*(device const packed_float2 *)(b + base + x));
-            else v = float2(x < s.n ? b[base + x] : 0.f, x + 1 < s.n ? b[base + x + 1] : 0.f);
-        }
-        right[c].thread_elements()[0] = v.x;
-        right[c].thread_elements()[1] = v.y;
-    }
-    #pragma clang loop unroll(full)
-    for (ushort r = 0; r < Rows; r++) {
-        #pragma clang loop unroll(full)
-        for (ushort c = 0; c < Cols; c++)
-            simdgroup_multiply_accumulate(sums[r][c], left[r], right[c], sums[r][c]);
-    }
-}
-
-template<ushort Rows, ushort Cols>
-inline void dense_tile(device const float *a, device const float *b, device float *out,
-                       constant DenseShape &s, threadgroup float2 *partials,
-                       uint3 group, ushort simd, ushort lane) {
-    uint row = group.y * (8 * Rows);
-    uint col = (denseParts > 1 ? group.x : group.x * 2 + simd) * (8 * Cols);
-    uint part = denseParts > 1 ? simd : 0;
-    if (col >= s.n) return;
-    ushort2 xy = fragment_position(lane);
-    simdgroup_float8x8 sums[Rows][Cols];
-    #pragma clang loop unroll(full)
-    for (ushort r = 0; r < Rows; r++) {
-        #pragma clang loop unroll(full)
-        for (ushort c = 0; c < Cols; c++) sums[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
-    }
-
-    uint tiles = (s.k + 7) / 8;
-    uint begin = (tiles * part / denseParts) * 8;
-    uint end = (tiles * (part + 1) / denseParts) * 8;
-    uint fullEnd = denseLayout != 0 ? end : min(end, s.k & ~7u);
-    #pragma clang loop unroll_count(2)
-    for (uint j = begin; j < fullEnd; j += 8)
-        dense_inner<Rows, Cols, false>(a, b, s, row, col, xy, j, sums);
-    if (denseLayout == 0 && fullEnd < end)
-        dense_inner<Rows, Cols, true>(a, b, s, row, col, xy, fullEnd, sums);
-
-    if (denseParts > 1) {
-        #pragma clang loop unroll(full)
-        for (ushort r = 0; r < Rows; r++) {
-            #pragma clang loop unroll(full)
-            for (ushort c = 0; c < Cols; c++) {
-                uint index = ((part * Rows + r) * Cols + c) * 32 + lane;
-                partials[index] = float2(sums[r][c].thread_elements()[0], sums[r][c].thread_elements()[1]);
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (simd != 0) return;
-    }
-    #pragma clang loop unroll(full)
-    for (ushort r = 0; r < Rows; r++) {
-        uint y = row + 8 * r + xy.x;
-        if (denseLayout != 2 && y >= s.m) continue;
-        #pragma clang loop unroll(full)
-        for (ushort c = 0; c < Cols; c++) {
-            uint x = col + 8 * c + xy.y;
-            if (denseLayout != 2 && x >= s.n) continue;
-            device float *dst = out + y * s.n + x;
-            float2 v(sums[r][c].thread_elements()[0], sums[r][c].thread_elements()[1]);
-            if (denseParts > 1) {
-                v = 0;
-                #pragma clang loop unroll(full)
-                for (ushort i = 0; i < denseParts; i++) v += partials[((i * Rows + r) * Cols + c) * 32 + lane];
-            }
-            if (denseLayout == 1 || denseLayout == 2) {
-                if (denseAdd) v += *(device const float2 *)dst;
-                *(device float2 *)dst = v;
-            } else {
-                dst[0] = denseAdd ? dst[0] + v.x : v.x;
-                if (x + 1 < s.n) dst[1] = denseAdd ? dst[1] + v.y : v.y;
-            }
-        }
-    }
-}
-
-kernel void dense_matmul(device const float *a [[buffer(0)]], device const float *b [[buffer(1)]],
-                         device float *out [[buffer(2)]], constant DenseShape &s [[buffer(3)]],
-                         threadgroup float2 *partials [[threadgroup(0)]],
-                         uint3 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
-                         ushort lane [[thread_index_in_simdgroup]]) {
-    if (denseTile == 0) dense_tile<1,1>(a, b, out, s, partials, group, simd, lane);
-    else if (denseTile == 1) dense_tile<1,2>(a, b, out, s, partials, group, simd, lane);
-    else if (denseTile == 2) dense_tile<2,2>(a, b, out, s, partials, group, simd, lane);
-    else if (denseTile == 3) dense_tile<4,4>(a, b, out, s, partials, group, simd, lane);
-    else dense_tile<4,8>(a, b, out, s, partials, group, simd, lane);
-}
-
-// A SIMD group accumulates a 32-by-64 output tile in float32.
-// Keep the paired half loads contiguous in the matrix fragment layout.
-kernel void prefill_half_matmul(device const half *a [[buffer(0)]],
-    device const half *b [[buffer(1)]], device half *out [[buffer(2)]],
-    constant uint2 &shape [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
+// A lane unpacks its weight pairs once and accumulates both requests.
+kernel void qk_projection_two_rows(device const float2 *input [[buffer(0)]],
+    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
     ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    constexpr ushort rows = 4, columns = 8;
-    uint k = shape.x, n = shape.y;
-    uint row = group.y * (rows * 8), col = (group.x * 2 + simd) * (columns * 8);
-    ushort2 xy = fragment_position(lane);
-    simdgroup_float8x8 sums[rows][columns];
-    #pragma clang loop unroll(full)
-    for (ushort r = 0; r < rows; ++r) {
+    constexpr ushort lanesPerOutput = 8;
+    constexpr ushort teams = 32 / lanesPerOutput;
+    const uint col = (2 * group + simd) * teams + lane / lanesPerOutput;
+    if (col >= s.outputs) return;
+    const ushort band = lane % lanesPerOutput;
+    const uint blocks = s.inputs / 256;
+    const bool q6 = projectionQuant == 14;
+    const uint bytes = q6 ? 210 : 144;
+    device const uchar *block = weight + ulong(col) * blocks * bytes;
+    float2 sum = 0;
+    for (uint b = 0; b < blocks; ++b, block += bytes) {
+        const float d = *(device const half *)(block + (q6 ? 208 : 0));
+        const float dmin = q6 ? 0.f : float(*(device const half *)(block + 2));
+        const float2 factors = q6 ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
+        device const float2 *x = input + (b * 256 + band * 32) / 2;
+        device const float2 *y = x + s.inputs / 2;
         #pragma clang loop unroll(full)
-        for (ushort c = 0; c < columns; ++c)
-            sums[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
-    }
-    for (uint base = 0; base < k; base += 16) {
-        #pragma clang loop unroll(full)
-        for (ushort part = 0; part < 2; ++part) {
-            uint j = base + 8 * part;
-            simdgroup_half8x8 left[rows], right[columns];
-            #pragma clang loop unroll(full)
-            for (ushort r = 0; r < rows; ++r) {
-                half2 pair = *(device const half2 *)(a + (row + 8*r + xy.x)*k + j + xy.y);
-                left[r].thread_elements()[0] = pair.x;
-                left[r].thread_elements()[1] = pair.y;
-            }
-            #pragma clang loop unroll(full)
-            for (ushort c = 0; c < columns; ++c) {
-                half2 pair = *(device const half2 *)(b + (j + xy.x)*n + col + 8*c + xy.y);
-                right[c].thread_elements()[0] = pair.x;
-                right[c].thread_elements()[1] = pair.y;
-            }
-            #pragma clang loop unroll(full)
-            for (ushort r = 0; r < rows; ++r) {
-                #pragma clang loop unroll(full)
-                for (ushort c = 0; c < columns; ++c)
-                    simdgroup_multiply_accumulate(sums[r][c], left[r], right[c], sums[r][c]);
-            }
+        for (ushort offset = 0; offset < 32; offset += 2) {
+            const float2 w = q6 ? q6_pair(block, d, band, offset / 8, offset) :
+                                  q4_pair(block, factors, band, offset);
+            sum += float2(dot(x[offset / 2], w), dot(y[offset / 2], w));
         }
     }
-    #pragma clang loop unroll(full)
-    for (ushort r = 0; r < rows; ++r) {
-        #pragma clang loop unroll(full)
-        for (ushort c = 0; c < columns; ++c) {
-            simdgroup_half8x8 tileOut;
-            tileOut.thread_elements()[0] = half(sums[r][c].thread_elements()[0]);
-            tileOut.thread_elements()[1] = half(sums[r][c].thread_elements()[1]);
-            simdgroup_store(tileOut, out + (row + 8*r)*n + col + 8*c, n);
+    for (ushort offset = 1; offset < lanesPerOutput; offset *= 2)
+        sum += simd_shuffle_xor(sum, offset);
+    if (lane % lanesPerOutput == 0) {
+        if (pairedQKAdd) {
+            sum += float2(out[col], out[s.outputs + col]);
+        }
+        out[col] = sum.x;
+        out[s.outputs + col] = sum.y;
+    }
+}
+
+// Write the compact cache once. The reconstructed products consume ordinary
+// per-head queries, with the rotary band in the last 64 columns.
+kernel void mla_stream_prepare(device const float *q [[buffer(0)]], device const float *compressed [[buffer(1)]],
+    device const float *latent [[buffer(2)]], device const float *inv [[buffer(3)]], device half *cache [[buffer(4)]],
+    device float *queries [[buffer(5)]], constant uint &pos [[buffer(6)]], constant float &posDiv [[buffer(7)]],
+    uint3 id [[thread_position_in_grid]]) {
+    uint col = id.x, head = id.y, row = id.z, position = pos + row;
+    ulong entry = ulong(position) * 576, index = (ulong(row) * 16 + head) * 192;
+    queries[index + col] = q[index + col];
+    if (head == 0) {
+        for (uint d = col; d < 512; d += 128) cache[entry + d] = half(latent[row * 512 + d]);
+    }
+    if (col < 32) {
+        float angle = (float(position) / posDiv) * inv[col];
+        float c = cos(angle), s = sin(angle);
+        float a = q[index + 128 + col], b = q[index + 160 + col];
+        queries[index + 128 + col] = a * c - b * s;
+        queries[index + 160 + col] = b * c + a * s;
+        if (head == 0) {
+            a = compressed[row * 576 + 512 + col];
+            b = compressed[row * 576 + 544 + col];
+            cache[entry + 512 + col] = half(a * c - b * s);
+            cache[entry + 544 + col] = half(b * c + a * s);
         }
     }
 }
 
-struct DensePackShape {
-    uint m, k, n, bStride, paddedRows, paddedInner, paddedCols;
-};
-
-// A single dispatch packs both operands. Every thread writes one aligned
-// float4, including zeros for the extra inner elements and output lanes.
-kernel void dense_pack(device const float *a [[buffer(0)]], device const float *b [[buffer(1)]],
-                       device float4 *packedA [[buffer(2)]], device float4 *packedB [[buffer(3)]],
-                       constant DensePackShape &s [[buffer(4)]], uint id [[thread_position_in_grid]]) {
-    uint aVectors = s.paddedRows * s.paddedInner / 4;
-    bool right = id >= aVectors;
-    uint offset = 4 * (right ? id - aVectors : id);
-    uint pitch = right ? s.paddedCols : s.paddedInner;
-    uint row = offset / pitch, col = offset % pitch;
-    uint height = right ? s.k : s.m, width = right ? s.n : s.k;
-    device const float *source = right ? b : a;
-    float4 value = 0;
-    if (row < height) {
-        uint base = row * (right ? s.bStride : s.k) + col;
-        if (col + 3 < width) value = float4(*(device const packed_float4 *)(source + base));
-        else {
-            for (ushort i = 0; i < 4; i++) if (col + i < width) value[i] = source[base + i];
+// Project the stored F16 latent using the existing absorbed-attention
+// weights. K weights are [head, column, rank], V weights [head, rank, column].
+kernel void mla_stream_project(device const half *cache [[buffer(0)]], device const float *wk [[buffer(1)]],
+    device const float *wv [[buffer(2)]], device half *keys [[buffer(3)]], device half *values [[buffer(4)]],
+    constant uint &rows [[buffer(5)]], uint3 group [[threadgroup_position_in_grid]],
+    ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    ushort2 xy = fragment_position(lane);
+    uint head = group.z, row = group.y * 32 + (sg / 2) * 16 + xy.x;
+    uint col = (group.x % 2) * 64 + (sg % 2) * 32 + xy.y;
+    bool key = group.x < 2;
+    simdgroup_float8x8 accum[2][4];
+    for (ushort r = 0; r < 2; r++)
+        for (ushort c = 0; c < 4; c++) accum[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    #pragma clang loop unroll_count(2)
+    for (uint d = 0; d < 512; d += 8) {
+        simdgroup_float8x8 a[2];
+        for (ushort r = 0; r < 2; r++) {
+            uint src = min(row + r * 8, rows - 1);
+            float2 pair = float2(*(device const half2 *)(cache + src * 576 + d + xy.y));
+            a[r].thread_elements()[0] = pair.x;
+            a[r].thread_elements()[1] = pair.y;
+        }
+        for (ushort c = 0; c < 4; c++) {
+            uint column = col + c * 8;
+            float2 pair;
+            if (key) {
+                uint i = (head * 128 + column) * 512 + d + xy.x;
+                pair = float2(wk[i], wk[i + 512]);
+            } else {
+                uint i = (head * 512 + d + xy.x) * 128 + column;
+                pair = *(device const float2 *)(wv + i);
+            }
+            simdgroup_float8x8 b;
+            b.thread_elements()[0] = pair.x;
+            b.thread_elements()[1] = pair.y;
+            for (ushort r = 0; r < 2; r++) simdgroup_multiply_accumulate(accum[r][c], a[r], b, accum[r][c]);
         }
     }
-    if (right) packedB[id - aVectors] = value;
-    else packedA[id] = value;
+    for (ushort r = 0; r < 2; r++) {
+        uint dst = row + r * 8;
+        if (dst >= rows) continue;
+        uint entry = dst * 16 + head;
+        for (ushort c = 0; c < 4; c++) {
+            uint column = col + c * 8;
+            half2 pair = half2(accum[r][c].thread_elements()[0], accum[r][c].thread_elements()[1]);
+            if (key) {
+                *(device half2 *)(keys + entry * 192 + column) = pair;
+                if (column < 64)
+                    *(device half2 *)(keys + entry * 192 + 128 + column) =
+                        *(device const half2 *)(cache + dst * 576 + 512 + column);
+            } else {
+                *(device half2 *)(values + entry * 128 + column) = pair;
+            }
+        }
+    }
 }

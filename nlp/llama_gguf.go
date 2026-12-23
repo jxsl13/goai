@@ -1,7 +1,9 @@
 package nlp
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/jxsl13/goai/nn"
@@ -268,6 +270,18 @@ func llamaArchToGGUF(arch string, m *Llama) (map[string]any, map[string]*tensor.
 		key(ggufRMSEps):   float32(c.Eps),
 		key(ggufRopeFreq): float32(ropeBaseOr(c.RopeBase)),
 	}
+	if y := c.YaRN; y != nil {
+		// YaRN replaces linear scaling, as when it is loaded.
+		meta[key("rope.scaling.type")] = "yarn"
+		meta[key("rope.scaling.factor")] = float32(y.Factor)
+		meta[key("rope.scaling.original_context_length")] = uint32(y.OrigCtx)
+		meta[key("rope.scaling.yarn_beta_fast")] = float32(cmp.Or(y.BetaFast, 32))
+		meta[key("rope.scaling.yarn_beta_slow")] = float32(cmp.Or(y.BetaSlow, 1))
+		meta[key("rope.scaling.attn_factor")] = float32(cmp.Or(y.AttnFactor, 1))
+	} else if c.RopeScale != 0 && c.RopeScale != 1 {
+		meta[key("rope.scaling.type")] = "linear"
+		meta[key("rope.scaling.factor")] = float32(c.RopeScale)
+	}
 	ts := map[string]*tensor.Tensor{
 		"token_embd.weight":  cloneF64(m.TokEmb),
 		"output_norm.weight": cloneF64(m.Norm.Gamma),
@@ -367,7 +381,72 @@ func llamaCfgFromGGUFMeta(arch string, meta map[string]any) (LlamaConfig, error)
 	if cfg.Ctx, err = metaOptionalPositiveInt(meta, key(ggufCtxLen), dim); err != nil {
 		return LlamaConfig{}, err
 	}
+	if cfg.RopeScale, err = ggufLinearRopeScale(arch, meta); err != nil {
+		return LlamaConfig{}, err
+	}
+	if cfg.YaRN, err = ggufYaRN(arch, meta, cfg.Ctx); err != nil {
+		return LlamaConfig{}, err
+	}
 	return cfg, nil
+}
+
+// ggufYaRN returns the YaRN scaling llama.cpp applies when
+// rope.scaling.type is yarn: the factor from rope.scaling.factor, the
+// original context from rope.scaling.original_context_length (else the
+// trained context), the correction bounds from rope.scaling.yarn_beta_fast
+// and yarn_beta_slow, and the extra magnitude rope.scaling.attn_factor.
+// A factor of 1 or less leaves the rotation unchanged and returns nil.
+func ggufYaRN(arch string, meta map[string]any, trainedCtx int) (*YaRNScaling, error) {
+	key := func(suffix string) string { return arch + ".rope.scaling." + suffix }
+	if kind, _ := meta[key("type")].(string); kind != "yarn" {
+		return nil, nil
+	}
+	if f := metaFloat(meta, key("yarn_log_multiplier"), 0); f != 0 {
+		return nil, fmt.Errorf("nlp: %s GGUF YaRN log multiplier %g is not supported", arch, f)
+	}
+	if f := metaFloat(meta, key("yarn_ext_factor"), -1); f >= 0 && f != 1 {
+		return nil, fmt.Errorf("nlp: %s GGUF YaRN extrapolation factor %g is not supported; only 1 is", arch, f)
+	}
+	factor := metaFloat(meta, key("factor"), 1)
+	if !(factor > 0) || math.IsInf(factor, 0) {
+		return nil, fmt.Errorf("nlp: invalid %s GGUF YaRN scaling factor %g", arch, factor)
+	}
+	if factor <= 1 {
+		return nil, nil
+	}
+	orig, err := metaOptionalPositiveInt(meta, key("original_context_length"), trainedCtx)
+	if err != nil {
+		return nil, err
+	}
+	y := &YaRNScaling{
+		Factor: factor, OrigCtx: orig,
+		BetaFast:   metaFloat(meta, key("yarn_beta_fast"), 32),
+		BetaSlow:   metaFloat(meta, key("yarn_beta_slow"), 1),
+		AttnFactor: metaFloat(meta, key("attn_factor"), 1),
+	}
+	if !(y.BetaFast > y.BetaSlow && y.BetaSlow > 0) || math.IsInf(y.BetaFast, 0) ||
+		!(y.AttnFactor > 0) || math.IsInf(y.AttnFactor, 0) {
+		return nil, fmt.Errorf("nlp: invalid %s GGUF YaRN parameters", arch)
+	}
+	return y, nil
+}
+
+// ggufLinearRopeScale returns the linear RoPE scaling factor as llama.cpp
+// reads it: rope.scaling.factor (or the older rope.scale_linear) when
+// rope.scaling.type is linear or absent. Other scaling types are left to the
+// architectures that implement them; 1 means no scaling.
+func ggufLinearRopeScale(arch string, meta map[string]any) (float64, error) {
+	if kind, present := meta[arch+".rope.scaling.type"]; present && kind != "linear" {
+		return 0, nil
+	}
+	factor := metaFloat(meta, arch+".rope.scaling.factor", metaFloat(meta, arch+".rope.scale_linear", 0))
+	switch {
+	case factor == 0 || factor == 1:
+		return 0, nil
+	case !(factor > 0) || math.IsInf(factor, 0):
+		return 0, fmt.Errorf("nlp: invalid %s GGUF linear rotary scaling factor %g", arch, factor)
+	}
+	return factor, nil
 }
 
 func ropeBaseOr(b float64) float64 {

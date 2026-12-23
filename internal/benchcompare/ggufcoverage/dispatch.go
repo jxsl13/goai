@@ -17,8 +17,8 @@ import (
 )
 
 type dispatch struct {
-	revision            string
-	metal, encoder, any map[string]bool
+	revision                   string
+	metal, batch, encoder, any map[string]bool
 }
 
 func goaiDispatch(ctx context.Context, root, ref string) (dispatch, error) {
@@ -65,12 +65,13 @@ func goaiDispatch(ctx context.Context, root, ref string) (dispatch, error) {
 		}
 	}
 	d.metal = tableKeys(tables, "metalGGUFDecoders")
+	d.batch = tableKeys(tables, "batchedMetalGGUFDecoders")
 	d.encoder = tableKeys(tables, "metalGGUFEncoders")
 	cpu := tableKeys(tables, "quantGGUFDecoders")
 	if len(d.metal) == 0 || len(cpu) == 0 {
 		return dispatch{}, fmt.Errorf("expected Metal and CPU architecture dispatch tables at %s", d.revision)
 	}
-	for _, set := range []map[string]bool{d.metal, d.encoder, cpu, tableKeys(tables, "vulkanGGUFDecoders"), tableKeys(tables, "denseGPUDecoders")} {
+	for _, set := range []map[string]bool{d.metal, d.batch, d.encoder, cpu, tableKeys(tables, "vulkanGGUFDecoders"), tableKeys(tables, "denseGPUDecoders")} {
 		maps.Copy(d.any, set)
 	}
 	return d, nil

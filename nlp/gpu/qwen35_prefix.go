@@ -3,6 +3,8 @@ package gpu
 import (
 	"fmt"
 	"slices"
+
+	"github.com/jxsl13/goai/internal/generation"
 )
 
 // Qwen35Checkpoint is the recurrent state at a position in one Decoder's
@@ -12,10 +14,11 @@ import (
 // Release the checkpoint when it is no longer needed. Do not copy it
 // or use it concurrently with its decoder.
 type Qwen35Checkpoint struct {
-	owner     *Decoder
-	position  int
-	data      buffer
-	hasLogits bool
+	owner          *Decoder
+	position       int
+	data           buffer
+	hasLogits      bool
+	hasDraftHidden bool
 }
 
 // Position returns the number of tokens consumed when the checkpoint was taken.
@@ -48,10 +51,10 @@ func (s *qwen35Decoder) discardCheckpointsAfter(pos int) {
 // CheckpointQwen35 saves a Qwen3.5 decoder's current recurrent state.
 // Keep the decoder and its mapped GGUF open for the checkpoint's lifetime.
 func (d *Decoder) CheckpointQwen35() (*Qwen35Checkpoint, error) {
-	return d.checkpointQwen35(false)
+	return d.checkpointQwen35(false, nil)
 }
 
-func (d *Decoder) checkpointQwen35(withLogits bool) (*Qwen35Checkpoint, error) {
+func (d *Decoder) checkpointQwen35(withLogits bool, hidden buffer) (*Qwen35Checkpoint, error) {
 	s := d.qwen35
 	if s == nil || s.nextPos <= 0 {
 		return nil, fmt.Errorf("nlp/gpu: Qwen3.5 checkpoint requires committed recurrent state")
@@ -60,14 +63,17 @@ func (d *Decoder) checkpointQwen35(withLogits bool) (*Qwen35Checkpoint, error) {
 	if withLogits {
 		floats += d.v
 	}
-	c := &Qwen35Checkpoint{owner: d, position: s.nextPos, hasLogits: withLogits}
+	if hidden != nil {
+		floats += d.d
+	}
+	c := &Qwen35Checkpoint{owner: d, position: s.nextPos, hasLogits: withLogits, hasDraftHidden: hidden != nil}
 	if floats > 0 {
 		data, err := d.ops.scratchBuffer(floats)
 		if err != nil {
 			return nil, err
 		}
 		c.data = data
-		if err := d.copyQwen35State(c.data, 0, c.position%2, c.hasLogits, false); err != nil {
+		if err := d.copyQwen35StateAndHidden(c.data, hidden, 0, c.position%2, c.hasLogits, false); err != nil {
 			data.Release()
 			return nil, err
 		}
@@ -92,7 +98,11 @@ func (d *Decoder) RestoreQwen35(c *Qwen35Checkpoint) error {
 	d.dropPending()
 	// A failed copy can leave the decoder state partly restored.
 	d.qwen35.nextPos = -1
-	if err := d.copyQwen35State(c.data, 0, c.position%2, c.hasLogits, true); err != nil {
+	var hidden buffer
+	if c.hasDraftHidden {
+		hidden = d.qwen35.mtp.hidden.b
+	}
+	if err := d.copyQwen35StateAndHidden(c.data, hidden, 0, c.position%2, c.hasLogits, true); err != nil {
 		return err
 	}
 	d.qwen35.nextPos = c.position
@@ -116,6 +126,12 @@ func (d *Decoder) qwen35StateFloats() int {
 }
 
 func (d *Decoder) copyQwen35State(data buffer, slot, historyIndex int, withLogits, restore bool) error {
+	return d.copyQwen35StateAndHidden(data, nil, slot, historyIndex, withLogits, restore)
+}
+
+// The draft pairs the next embedding with the preceding target residual.
+// Keep that boundary row at the front of an MTP checkpoint.
+func (d *Decoder) copyQwen35StateAndHidden(data, hidden buffer, slot, historyIndex int, withLogits, restore bool) error {
 	if data == nil {
 		return nil
 	}
@@ -124,7 +140,18 @@ func (d *Decoder) copyQwen35State(data buffer, slot, historyIndex int, withLogit
 		return err
 	}
 	defer r.Free()
-	if err := d.recordQwen35StateCopy(r, data, 0, slot, historyIndex, withLogits, restore); err != nil {
+	offset := 0
+	if hidden != nil {
+		src, dst := hidden, data
+		if restore {
+			src, dst = data, hidden
+		}
+		if err := r.Blit(src, 0, dst, 0, d.d); err != nil {
+			return err
+		}
+		offset = d.d
+	}
+	if err := d.recordQwen35StateCopy(r, data, offset, slot, historyIndex, withLogits, restore); err != nil {
 		return err
 	}
 	return r.Finish()
@@ -163,10 +190,27 @@ func (d *Decoder) recordQwen35StateCopy(r recorder, data buffer, offset, slot, h
 }
 
 type qwen35PrefixCache struct {
-	capacity   int
-	tokens     []int
-	boundaries []int
-	entries    []*Qwen35Checkpoint // least recently used first
+	capacity     int
+	extended     bool // previous prefill extended the previous prompt
+	previousFork int  // shared boundary observed on the previous prefill
+	tokens       []int
+	boundaries   []int
+	entries      []*Qwen35Checkpoint // least recently used first
+}
+
+// Scoring and KV-only restarts invalidate caller-owned checkpoints. Use
+// the ordinary forward for that restart, even if the cached prompt matches.
+func (s *qwen35Decoder) canReusePrefixOnRestart() bool {
+	if s.prefix == nil {
+		return false
+	}
+	live := 0
+	for _, c := range s.prefix.entries {
+		if c.owner != nil {
+			live++
+		}
+	}
+	return live == len(s.checkpoints)
 }
 
 func (p *qwen35PrefixCache) clear() {
@@ -174,13 +218,11 @@ func (p *qwen35PrefixCache) clear() {
 		c.Release()
 	}
 	p.tokens, p.boundaries, p.entries = nil, nil, nil
+	p.previousFork = 0
+	p.extended = false
 }
 
-func (p *qwen35PrefixCache) match(prompt, boundaries []int) *Qwen35Checkpoint {
-	shared := 0
-	for shared < min(len(prompt), len(p.tokens)) && prompt[shared] == p.tokens[shared] {
-		shared++
-	}
+func (p *qwen35PrefixCache) match(prompt, boundaries []int, shared int, mtp *qwen35MetalMTP, cacheOnly bool) (*Qwen35Checkpoint, int) {
 	// The cold path must use the same chunk shapes up to the checkpoint.
 	// A different shape can choose different prefill or decode kernels.
 	limit := 0
@@ -190,17 +232,31 @@ func (p *qwen35PrefixCache) match(prompt, boundaries []int) *Qwen35Checkpoint {
 		}
 		limit = end
 	}
+	// MTP captures every target residual for the draft. The saved
+	// boundary row and logits must come from the same prefill path.
 	var best *Qwen35Checkpoint
 	for _, c := range p.entries {
-		if c.owner != nil && c.position <= limit && (c.position != len(prompt) || c.hasLogits) &&
-			(best == nil || c.position > best.position) {
+		if c.owner == nil || c.hasDraftHidden != (mtp != nil) || c.position > limit {
+			continue
+		}
+		// The last tile of a scored prompt can use the single-row decode
+		// path. Reuse an unscored state for a KV-only prefill.
+		if cacheOnly && c.hasLogits || !cacheOnly && c.position == len(prompt) && !c.hasLogits {
+			continue
+		}
+		if best == nil || c.position > best.position {
 			best = c
 		}
 	}
-	return best
+	// A genuine fork predicts a useful checkpoint for later sibling
+	// requests.
+	if p.capacity > 1 && shared < min(len(prompt), len(p.tokens)) {
+		return best, limit
+	}
+	return best, 0
 }
 
-func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err error) {
+func (d *Decoder) prefillQwen35(prompt []int, logits []float32, mtp *qwen35MetalMTP, cacheOnly bool) (reused int, err error) {
 	if err := d.validatePrefill(prompt, 0); err != nil {
 		return 0, err
 	}
@@ -212,11 +268,34 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 		}
 	}()
 	var boundaries []int
+	full := 0
 	for pos := 0; pos < len(prompt); {
-		pos += s.prefillChunkRows(len(prompt) - pos)
+		rows := s.prefillChunkRows(len(prompt) - pos)
+		// Once a short chunk is used, later boundaries depend on the
+		// terminal shape. A longer cold prompt can use different chunks.
+		if pos == full && rows == s.prefillRows {
+			full += rows
+		}
+		pos += rows
 		boundaries = append(boundaries, pos)
 	}
-	if hit := p.match(prompt, boundaries); hit != nil {
+	shared := generation.SharedPrefix(p.tokens, prompt)
+	extends := shared > 0 && shared == len(p.tokens) && shared < len(prompt)
+	hit, fork := p.match(prompt, boundaries, shared, mtp, cacheOnly)
+	keep := fork
+	switch {
+	case extends && (hit == nil || hit.position <= full):
+		// Retain the newest full-width boundary we can still capture.
+		keep = full
+	case p.capacity == 1 && p.extended && hit != nil && shared == len(prompt) && shared == len(p.tokens):
+		// An extension and its first repeat can share one checkpoint.
+		// A second repeat keeps the prompt tip for subsequent requests.
+		keep = hit.position
+	case hit != nil && hit.position == p.previousFork && fork > hit.position:
+		// Give the shared ancestor one more request before replacing it.
+		keep = hit.position
+	}
+	if hit != nil {
 		if err := d.RestoreQwen35(hit); err != nil {
 			return 0, err
 		}
@@ -226,6 +305,7 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 		if reused == len(prompt) {
 			p.tokens = p.tokens[:reused]
 			p.boundaries = boundaries
+			p.extended = false
 			if logits != nil {
 				return reused, d.logits.b.DownloadF32(logits)
 			}
@@ -239,23 +319,35 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 		if end <= pos {
 			continue
 		}
-		last := end == len(prompt)
+		scoreLast := end == len(prompt) && !cacheOnly
 		var out []float32
-		if last {
+		if scoreLast {
 			out = logits
 		}
-		if err := d.runPrefillChunk(prompt[pos:end], pos, true, !last, prefillResult{logits: out}); err != nil {
+		if err := d.runQwen35PromptChunk(prompt[pos:end], pos, scoreLast, out, mtp); err != nil {
 			return reused, err
 		}
 		pos = end
-		if len(boundaries)-i > p.capacity {
-			continue // these checkpoints would be evicted during this call
+		slots := p.capacity
+		if keep > 0 && end > keep {
+			slots-- // the earlier checkpoint still occupies a slot
+		}
+		if end != keep && len(boundaries)-i > slots {
+			continue
 		}
 		if len(p.entries) == p.capacity {
-			p.entries[0].Release()
-			p.entries = slices.Delete(p.entries, 0, 1)
+			oldest := 0
+			if p.entries[oldest].position == keep {
+				oldest++
+			}
+			p.entries[oldest].Release()
+			p.entries = slices.Delete(p.entries, oldest, oldest+1)
 		}
-		c, err := d.checkpointQwen35(last)
+		var hidden buffer
+		if mtp != nil {
+			hidden = mtp.hidden.b
+		}
+		c, err := d.checkpointQwen35(scoreLast, hidden)
 		if err != nil {
 			return reused, err
 		}
@@ -263,5 +355,7 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 	}
 	p.tokens = append(p.tokens[:0], prompt...)
 	p.boundaries = boundaries
+	p.previousFork = fork
+	p.extended = extends
 	return reused, nil
 }

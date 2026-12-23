@@ -177,3 +177,31 @@ func ExampleAppendOnlyAttentionBackend() {
 	fmt.Println(out.Storage().F32())
 	// Output: [3 4]
 }
+
+// ExampleUpsampleMode resizes a 1×3 row to 1×6 with each interpolation mode.
+func ExampleUpsampleMode() {
+	x := tensor.FromFloat64(tensor.Shape{1, 1, 1, 3}, []float64{0, 3, 6})
+	for _, mode := range []backend.UpsampleMode{backend.UpsampleNearest, backend.UpsampleBilinear} {
+		y, _ := backend.Execute(backend.NewContext(), backend.OpUpsample2D, []*tensor.Tensor{x},
+			backend.UpsampleAttrs{OutH: 1, OutW: 6, Mode: mode})
+		fmt.Println(y[0].Storage().F64())
+	}
+	// Output:
+	// [0 0 3 3 6 6]
+	// [0 0.75 2.25 3.75 5.25 6]
+}
+
+func ExampleFFTNorm() {
+	ctx := backend.NewContext()
+	x := tensor.WrapFloat32(tensor.Shape{2, 2}, []float32{1, 1, 1, 1})
+	for _, norm := range []backend.FFTNorm{backend.FFTBackward, backend.FFTOrtho} {
+		spectrum, err := backend.Execute(ctx, backend.OpRFFT2, []*tensor.Tensor{x}, backend.FFT2Attrs{Norm: norm})
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println(spectrum[0].AtF64(0, 0, 0))
+	}
+	// Output:
+	// 4
+	// 2
+}

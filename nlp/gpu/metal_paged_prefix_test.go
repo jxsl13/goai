@@ -1,13 +1,14 @@
 package gpu
 
 import (
+	"errors"
 	"slices"
 	"testing"
 )
 
 func TestMetalPagedPrefixLRU(t *testing.T) {
 	pool := &metalPagedKV{
-		maxPages: 3, stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
+		layout: metalKVLayout{pages: 3, seed: 3, extent: 3}, stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
 		byHash: make(map[metalKVHash]*metalCachedPage),
 	}
 	pool.addPages(3)
@@ -24,13 +25,13 @@ func TestMetalPagedPrefixLRU(t *testing.T) {
 		t.Fatal("an active page entered the eviction queue")
 	}
 	pool.trim(0, 0)
-	matched, _ := pool.matchPrefix(input, false)
+	matched, _ := pool.matchPrefix(input, false, "")
 	if !slices.Equal(matched, []uint32{first, second}) || pool.idle.Len() != 2 {
 		t.Fatal("released pages were not indexed in order")
 	}
 	altered := slices.Clone(input)
 	altered[0] += 19
-	if matched, _ := pool.matchPrefix(altered, false); len(matched) != 0 {
+	if matched, _ := pool.matchPrefix(altered, false, ""); len(matched) != 0 {
 		t.Fatal("a different parent block matched")
 	}
 	pool.appendPage(1, first)
@@ -39,12 +40,654 @@ func TestMetalPagedPrefixLRU(t *testing.T) {
 	if fresh == first || fresh == second || decoder.takePagedPage() != second {
 		t.Fatal("allocation must use a blank page before the least-recently-used cached page")
 	}
-	matched, _ = pool.matchPrefix(input, false)
+	matched, _ = pool.matchPrefix(input, false, "")
 	if !slices.Equal(matched, []uint32{first}) || pool.byHash[entry.key] != nil {
 		t.Fatal("an evicted page remained visible through its hash")
 	}
 	pool.appendPage(0, first)
 	if pool.idle.Len() != 0 || pool.refs[first] != 1 {
 		t.Fatal("an acquired page remained evictable")
+	}
+}
+
+func TestMetalKVReusesCommittedIdlePageWhenGrowthIsUnavailable(t *testing.T) {
+	for _, warning := range []bool{false, true} {
+		name := "allocation failure"
+		if warning {
+			name = "pressure warning"
+		}
+		t.Run(name, func(t *testing.T) {
+			attempts := 0
+			pool := &metalPagedKV{
+				layout: metalKVLayout{pages: 3, seed: 1, extent: 2},
+				stride: 1, pages: make([][]uint32, 1), tableHost: make([]float32, 1),
+				byHash:       make(map[metalKVHash]*metalCachedPage),
+				growthPaused: func() bool { return warning },
+				slabs:        [][]buffer{{nil, nil}},
+				alloc: func(int) (buffer, error) {
+					attempts++
+					return nil, errors.New("mock Metal allocation failure")
+				},
+			}
+			pool.addPages(1)
+			decoder := &batchedMetalDecoder{paged: pool, model: &Decoder{kvDim: 64}}
+			page := decoder.takePagedPage()
+			pool.appendPage(0, page)
+			if entry := pool.publishPrefix(&metalBatchSequence{}, make([]int, metalKVPageTokens)); entry == nil {
+				t.Fatal("could not cache a committed prefix page")
+			}
+			pool.trim(0, 0)
+			if err := decoder.preparePagedSpace(1); err != nil {
+				t.Fatalf("could not recycle a committed page: %v", err)
+			}
+			if got := decoder.takePagedPage(); got != page || len(pool.refs) != 1 {
+				t.Fatalf("recycled page %d, want %d with one committed page", got, page)
+			}
+			if warning && attempts != 0 || !warning && attempts != 1 {
+				t.Fatalf("warning=%t attempted %d allocations", warning, attempts)
+			}
+		})
+	}
+}
+
+func TestMetalKVAdmissionCountsPendingAndSharedPages(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 4, seed: 4, extent: 2},
+		stride: 4, pages: make([][]uint32, 2), tableHost: make([]float32, 8),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(4)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{}}
+	first := &metalBatchSequence{decoder: d, slot: 0}
+	second := &metalBatchSequence{decoder: d, slot: 1}
+	tokens := make([]int, 65)
+	for i := range tokens {
+		tokens[i] = i + 1
+	}
+	active := []pagedKVReservation{{seq: first, tokens: 65}}
+	if d.canAdmitKV(active, tokens[:33], false, nil) {
+		t.Fatal("admitted a prompt over the pool while the active prompt was still pending")
+	}
+	if !d.canAdmitKV(active, tokens[:32], false, nil) {
+		t.Fatal("rejected a prompt that fits in the remaining page")
+	}
+	one, two := d.takePagedPage(), d.takePagedPage()
+	p.appendPage(0, one)
+	p.appendPage(0, two)
+	if p.publishPrefix(first, tokens[:64]) == nil {
+		t.Fatal("could not cache active prefix")
+	}
+	active[0].tokens = 64
+	if d.canAdmitKV(active, tokens, false, nil) || !d.canAdmitKV(active, tokens, true, nil) {
+		t.Fatal("admission did not distinguish an ordinary prompt from an active shared prefix")
+	}
+	p.appendPage(1, one)
+	active = append(active, pagedKVReservation{seq: second, tokens: 32})
+	if !d.canAdmitKV(active, tokens[:64], false, nil) {
+		t.Fatal("an already shared active page was charged twice")
+	}
+}
+
+func TestMetalPagedReleaseDropsPromptCheckpointWithoutRetainedKV(t *testing.T) {
+	pool := &metalPagedKV{
+		layout: metalKVLayout{pages: 4, seed: 4, extent: 4},
+		stride: 4, pages: make([][]uint32, 1), tableHost: make([]float32, 4),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	pool.addPages(4)
+	prompt := make([]int, metalKVPageTokens+1)
+	d := &batchedMetalDecoder{
+		paged: pool, model: &Decoder{qwen35: &qwen35Decoder{}},
+		slots:    make([]*metalBatchSequence, 1),
+		prefixes: []metalSlotPrefix{{prompt: prompt}},
+	}
+	seq := &metalBatchSequence{decoder: d, length: len(prompt)}
+	d.slots[0] = seq
+	for range 2 {
+		pool.appendPage(0, d.takePagedPage())
+	}
+
+	// An interrupted request did not publish its consumed history, so its
+	// slot has no retained KV even though it saved a recurrent checkpoint.
+	seq.Release()
+	if len(pool.pages[0]) != 0 {
+		t.Fatal("released slot still owns pages")
+	}
+	next := d.NewSequenceForPrompt(append(slices.Clone(prompt), 1))
+	if next == nil || next.Len() != 0 {
+		t.Fatalf("reopened slot reused a checkpoint whose pages were released: %v", next)
+	}
+}
+
+func TestPagedAdmissionUsesCandidateLoRA(t *testing.T) {
+	base := []float32{0, 0}
+	adapter := []float32{0.5, -1}
+	for _, tc := range []struct {
+		name                string
+		resident, candidate []float32
+		reuse, want         bool
+	}{
+		{"same mix", adapter, slices.Clone(adapter), true, true},
+		{"default mix", adapter, nil, true, true},
+		{"different scale", adapter, []float32{0.5, 1}, true, false},
+		{"base to adapter", base, adapter, true, false},
+		{"base to default", base, nil, true, false},
+		{"adapter to base", adapter, base, true, false},
+		{"explicit base", base, base, true, true},
+		{"reuse disabled", adapter, adapter, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &metalPagedKV{
+				layout: metalKVLayout{pages: 6, seed: 3, extent: 3},
+				stride: 3, pages: make([][]uint32, 2), tableHost: make([]float32, 6),
+				byHash:       make(map[metalKVHash]*metalCachedPage),
+				growthPaused: func() bool { return true },
+			}
+			p.addPages(3)
+			d := &batchedMetalDecoder{paged: p, model: &Decoder{}, lora: &metalLoRA{defaults: adapter}}
+			seq := &metalBatchSequence{decoder: d, slot: 0, lora: tc.resident}
+			prefix := make([]int, 2*metalKVPageTokens)
+			for range 2 {
+				p.appendPage(0, d.takePagedPage())
+			}
+			p.publishPrefix(seq, prefix)
+			running := []*scheduledBatchRequest{{seq: seq, history: prefix, pos: len(prefix) - 1}}
+			next := &scheduledBatchRequest{history: append(prefix, 1), reusePrompt: tc.reuse, lora: tc.candidate}
+			var step batchIteration
+			if got := step.admitKV(d, running, next); got != tc.want {
+				t.Fatalf("admission = %t, want %t with one free page", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMetalRetainPrefixProtectsPartialPage(t *testing.T) {
+	for _, mode := range []string{"private", "shared", "published"} {
+		t.Run(mode, func(t *testing.T) {
+			p := &metalPagedKV{layout: metalKVLayout{pages: 4, seed: 4, extent: 4}, stride: 3, pages: make([][]uint32, 2), tableHost: make([]float32, 6), byHash: make(map[metalKVHash]*metalCachedPage)}
+			p.addPages(4)
+			d := &batchedMetalDecoder{paged: p, model: &Decoder{}, slots: make([]*metalBatchSequence, 2), prefixes: make([]metalSlotPrefix, 2)}
+			seq := &metalBatchSequence{decoder: d, length: 96}
+			d.slots[0] = seq
+			d.prefixes[0].lora = "adapter"
+			for range 3 {
+				p.appendPage(0, d.takePagedPage())
+			}
+			tokens := make([]int, 96)
+			for i := range tokens {
+				tokens[i] = i
+			}
+			old := p.pages[0][1]
+			switch mode {
+			case "shared":
+				p.appendPage(1, old)
+			case "published":
+				p.publishPrefix(seq, tokens)
+			}
+			want := 32
+			if mode == "private" {
+				want = 45
+			}
+			if got := seq.retainPrefix(45); got != want || seq.Len() != want || len(p.pages[0]) != metalKVPages(want) || d.prefixes[0].lora != "adapter" {
+				t.Fatalf("retained %d, want %d, pages %v", got, want, p.pages[0])
+			}
+			if mode == "private" {
+				return
+			}
+			p.appendPage(0, d.takePagedPage())
+			if p.pages[0][1] == old {
+				t.Fatal("append would overwrite another prefix")
+			}
+			if mode == "shared" {
+				if p.refs[old] != 1 || p.pages[1][0] != old {
+					t.Fatal("peer lost its original page")
+				}
+				return
+			}
+			updated := slices.Clone(tokens[:64])
+			updated[45]++
+			p.publishPrefix(seq, updated)
+			if ids, _ := p.matchPrefix(updated, false, ""); len(ids) != 2 || ids[1] != p.pages[0][1] {
+				t.Fatalf("new prefix not indexed: %v", ids)
+			}
+			if ids, _ := p.matchPrefix(tokens, false, ""); len(ids) != 3 || ids[1] != old {
+				t.Fatalf("original prefix not preserved: %v", ids)
+			}
+		})
+	}
+}
+
+// A hash-chain lookup stops at the first missing page. Evicting a parent
+// before its children would strand the entire remaining cached suffix.
+func TestMetalPagedPrefixEvictsTailFirst(t *testing.T) {
+	const blocks = 4
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: blocks + 1, seed: blocks + 1, extent: blocks + 1},
+		stride: blocks, pages: make([][]uint32, 2), tableHost: make([]float32, 2*blocks),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(blocks + 1)
+	b := &batchedMetalDecoder{paged: p}
+	input := make([]int, blocks*metalKVPageTokens)
+	for i := range input {
+		input[i] = i + 1
+	}
+	for range blocks {
+		p.appendPage(0, b.takePagedPage())
+	}
+	p.publishPrefix(&metalBatchSequence{}, input)
+	original := slices.Clone(p.pages[0])
+	// A second request pins the root, and later releases it along with
+	// an unrelated suffix. The older suffix should still go first.
+	p.appendPage(1, original[0])
+	p.appendPage(1, b.takePagedPage())
+	branch := slices.Clone(input[:2*metalKVPageTokens])
+	branch[metalKVPageTokens]++
+	p.publishPrefix(&metalBatchSequence{slot: 1}, branch)
+	p.trim(0, 0)
+	if p.refs[original[0]] != 1 || p.idle.Len() != blocks-1 {
+		t.Fatal("shared root became evictable")
+	}
+	p.trim(1, 0)
+	for keep := blocks - 1; keep > 0; keep-- {
+		if got := b.takePagedPage(); got != original[keep] {
+			t.Fatalf("evicted page %d, want tail page %d", got, original[keep])
+		}
+		if pages, _ := p.matchPrefix(input, false, ""); !slices.Equal(pages, original[:keep]) {
+			t.Fatalf("matched %v, want %v", pages, original[:keep])
+		}
+		if pages, _ := p.matchPrefix(branch, false, ""); len(pages) != 2 {
+			t.Fatalf("newer branch lost pages: %v", pages)
+		}
+	}
+	b.takePagedPage()
+	if pages, _ := p.matchPrefix(branch, false, ""); !slices.Equal(pages, original[:1]) {
+		t.Fatalf("wanted only the root after evicting the branch, got %v", pages)
+	}
+}
+
+func TestMetalPagedPendingForkAdmission(t *testing.T) {
+	const page = metalKVPageTokens
+	// Two prompts need six pages separately, or four with two shared pages.
+	p := &metalPagedKV{layout: metalKVLayout{pages: 6, seed: 4, extent: 2}, pages: make([][]uint32, 2),
+		stride: 3, tableHost: make([]float32, 6), byHash: make(map[metalKVHash]*metalCachedPage),
+		growthPaused: func() bool { return true }}
+	p.addPages(4)
+	d := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{}}, paged: p,
+		slots: make([]*metalBatchSequence, 2), prefixes: make([]metalSlotPrefix, 2), lora: &metalLoRA{defaults: []float32{1}}}
+	seq := &metalBatchSequence{decoder: d}
+	d.slots[0] = seq
+	history := make([]int, 2*page+3)
+	for i := range history {
+		history[i] = i + 1
+	}
+	source := &scheduledBatchRequest{seq: seq, history: history, reusePrompt: true}
+	target := &scheduledBatchRequest{history: slices.Clone(history), reusePrompt: true, lora: []float32{1}}
+	target.history[2*page]++
+	var step batchIteration
+	check := func(label string, want bool) {
+		t.Helper()
+		if got := step.admitKV(d, []*scheduledBatchRequest{source}, target); got != want {
+			t.Fatalf("%s: admitted=%t, want %t", label, got, want)
+		}
+	}
+	check("pending", true)
+	target.history[2*page-1]++
+	check("partial second page", false)
+	target.history[2*page-1]--
+	target.lora[0] = 0
+	check("different adapter", false)
+	target.lora[0] = 1
+	source.reusePrompt = false
+	check("source opted out", false)
+	source.reusePrompt = true
+	target.reusePrompt = false
+	check("target opted out", false)
+	target.reusePrompt = true
+	source.mtp = true
+	check("draft source", false)
+	source.mtp = false
+	target.mtp = true
+	check("draft target", false)
+	target.mtp = false
+	// An idle slot can restore part of this prefix before the live fork.
+	// Keep its private page in the budget until sharing actually occurs.
+	d.prefixes[1] = metalSlotPrefix{live: target.history[:1], lora: seq.loraKey()}
+	check("private partial page", false)
+	d.prefixes[1] = metalSlotPrefix{}
+	for range 2 {
+		p.appendPage(0, d.takePagedPage())
+	}
+	seq.length, source.pos = 2*page, 2*page
+	check("at boundary", true)
+	p.appendPage(0, d.takePagedPage())
+	seq.length++
+	source.pos++
+	check("past recurrent boundary", false)
+	d.model.qwen35 = nil
+	check("dense prefix still attachable", true)
+}
+
+func TestMetalPagedPendingForkReservesSamplingRow(t *testing.T) {
+	p := &metalPagedKV{layout: metalKVLayout{pages: 2}, pages: make([][]uint32, 2)}
+	p.addPages(2)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{}}
+	history := make([]int, 2*metalKVPageTokens)
+	source := &scheduledBatchRequest{seq: &metalBatchSequence{decoder: d}, history: history, reusePrompt: true}
+	target := &scheduledBatchRequest{history: history, reusePrompt: true}
+	var step batchIteration
+	if step.admitKV(d, []*scheduledBatchRequest{source}, target) {
+		t.Fatal("counted the page containing the sampling token as shared")
+	}
+}
+
+func TestMetalPagedPendingForkCountsEachPageOnce(t *testing.T) {
+	const page = metalKVPageTokens
+	// Two active requests already share one physical page and each
+	// needs two more. The candidate must still pay for its private tail.
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 6, seed: 5, extent: 1}, stride: 3,
+		pages: make([][]uint32, 3), tableHost: make([]float32, 9),
+		byHash:       make(map[metalKVHash]*metalCachedPage),
+		growthPaused: func() bool { return true },
+	}
+	p.addPages(5)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{}}
+	history := make([]int, 2*page+1)
+	var running []*scheduledBatchRequest
+	root := d.takePagedPage()
+	for i := range 2 {
+		s := &metalBatchSequence{decoder: d, slot: i, length: page}
+		p.appendPage(i, root)
+		p.publishPrefix(s, history[:page])
+		branch := slices.Clone(history)
+		branch[page] = i // Only the first leader shares the second page.
+		running = append(running, &scheduledBatchRequest{seq: s, history: branch, pos: page, reusePrompt: true})
+	}
+	var step batchIteration
+	target := &scheduledBatchRequest{history: history, reusePrompt: true}
+	if step.admitKV(d, running, target) {
+		t.Fatal("counted an already published page or multiple leaders twice")
+	}
+	p.addPages(1)
+	if !step.admitKV(d, running, target) {
+		t.Fatal("one new page should cover the private tail")
+	}
+}
+
+func TestMetalPagedAdmissionNestedPendingForks(t *testing.T) {
+	// All requests share two pages. Each pair shares one more, then
+	// each request needs a private page for its last token.
+	const page = metalKVPageTokens
+	p := &metalPagedKV{layout: metalKVLayout{pages: 8}, pages: make([][]uint32, 4), growthPaused: func() bool { return true }}
+	p.addPages(7)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{qwen35: &qwen35Decoder{}}}
+	requests := make([]*scheduledBatchRequest, 4)
+	for i := range requests {
+		history := make([]int, 3*page+1)
+		history[2*page] = i / 2
+		history[3*page] = i
+		requests[i] = &scheduledBatchRequest{seq: &metalBatchSequence{decoder: d, slot: i}, history: history, reusePrompt: true}
+	}
+	var step batchIteration
+	if !step.admitKV(d, requests[:2], requests[2]) {
+		t.Fatal("charged both pending requests for their shared prefix")
+	}
+	if step.admitKV(d, requests[:3], requests[3]) {
+		t.Fatal("admitted four private tails with only three pages left")
+	}
+	p.addPages(1)
+	if !step.admitKV(d, requests[:3], requests[3]) {
+		t.Fatal("did not account for both branches of the common prefix")
+	}
+	requests[1].reusePrompt = false
+	if step.admitKV(d, requests[:3], requests[3]) {
+		t.Fatal("discounted a private request")
+	}
+}
+
+func TestMetalPagedAdmissionPrivateCandidate(t *testing.T) {
+	// Two pending prompts can share two pages even when the third
+	// request needs three private pages of its own.
+	const page = metalKVPageTokens
+	p := &metalPagedKV{layout: metalKVLayout{pages: 7}, pages: make([][]uint32, 3)}
+	p.addPages(7)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{}, lora: &metalLoRA{defaults: []float32{1}}}
+	history := make([]int, 2*page+1)
+	first := &metalBatchSequence{decoder: d}
+	second := &metalBatchSequence{decoder: d, slot: 1}
+	running := []*scheduledBatchRequest{
+		{seq: first, history: history, reusePrompt: true},
+		{seq: second, history: history, reusePrompt: true},
+	}
+	next := &scheduledBatchRequest{history: history}
+	var step batchIteration
+	if !step.admitKV(d, running, next) {
+		t.Fatal("the candidate's cache policy disabled sharing between existing prompts")
+	}
+	second.lora = []float32{0}
+	if step.admitKV(d, running, next) {
+		t.Fatal("shared pages between different adapter mixes")
+	}
+	second.lora = nil
+	p.pages[1] = []uint32{0}
+	second.length = 1
+	running[1].pos = 1
+	if step.admitKV(d, running, next) {
+		t.Fatal("discounted an attached private page")
+	}
+}
+
+func TestMetalPrefixStateTransfer(t *testing.T) {
+	// Reserve all but three snapshots. Give each kind of checkpoint one
+	// buffer, then request them back in eviction order without allocating.
+	d := &Decoder{qwen35: &qwen35Decoder{valueHeads: 1, keyHeads: 1, taps: 4}, blocks: []block{{dnet: &deltaNetBlock{}}}}
+	size := d.qwen35StateFloats()
+	allocated := 0
+	d.ops.newZeroBuffer = func(n int) (buffer, error) {
+		allocated++
+		return &gptStorageBuffer{n: n}, nil
+	}
+	reserved := metalPrefixCheckpointBytes - 3*size*4
+	b := &batchedMetalDecoder{model: d, paged: &metalPagedKV{}, prefixes: make([]metalSlotPrefix, 2), checkpointBytes: reserved}
+	slot := b.allocatePrefixState()
+	blockState := b.allocatePrefixState()
+	page := &metalCachedPage{state: b.allocatePrefixState()}
+	page.checkpoint = b.paged.states.PushBack(page)
+	b.prefixes[0] = metalSlotPrefix{used: 2, prompt: []int{1}, promptMTP: true, state: slot}
+	b.prefixes[1] = metalSlotPrefix{used: 1, blocks: []metalBlockCheckpoint{{length: 32, state: blockState}}}
+	states := []growBuffer{blockState, slot, page.state}
+	for i, want := range states {
+		got := b.allocatePrefixState()
+		if got != want || got.n != size || got.b.(*gptStorageBuffer).releases != 0 || allocated != 3 || b.checkpointBytes != metalPrefixCheckpointBytes {
+			t.Fatalf("eviction %d: storage %+v, allocations %d, bytes %d", i, got, allocated, b.checkpointBytes)
+		}
+	}
+	if p := b.prefixes[0]; p.state.b != nil || p.prompt != nil || p.promptMTP || len(b.prefixes[1].blocks) != 0 {
+		t.Fatal("evicted slot still references a checkpoint")
+	}
+	if page.state.b != nil || page.checkpoint != nil || b.paged.states.Len() != 0 {
+		t.Fatal("evicted page still references a checkpoint")
+	}
+	if b.allocatePrefixState().b != nil {
+		t.Fatal("reused a snapshot still held by the caller")
+	}
+	for _, state := range states {
+		b.releasePrefixState(state)
+		if state.b.(*gptStorageBuffer).releases != 1 {
+			t.Error("wrong release count")
+		}
+	}
+	if b.checkpointBytes != reserved {
+		t.Fatalf("checkpoint accounting changed by %d bytes", b.checkpointBytes-reserved)
+	}
+}
+
+func TestAdmissionParkedPrefixConflicts(t *testing.T) {
+	const page = metalKVPageTokens
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 3, seed: 3, extent: 3},
+		stride: 2, pages: make([][]uint32, 3), tableHost: make([]float32, 6),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(3)
+	b := &batchedMetalDecoder{
+		paged: p, model: &Decoder{qwen35: &qwen35Decoder{}},
+		slots: make([]*metalBatchSequence, 3), prefixes: make([]metalSlotPrefix, 3),
+	}
+	leader := &metalBatchSequence{decoder: b, length: page + 1}
+	b.slots[0] = leader
+	p.appendPage(0, b.takePagedPage())
+	p.appendPage(0, b.takePagedPage())
+	prompt := make([]int, page+1)
+	entry := p.publishPrefix(leader, prompt[:page])
+	b.prefixes[1].parked = metalPrefixDigest{length: page, key: entry.key}
+	running := []pagedKVReservation{{seq: leader, tokens: page + 1}}
+	if !b.canAdmitKV(running, prompt, true, nil) {
+		t.Fatal("missed matching parked state")
+	}
+	// A disabled or unmet similarity threshold selects the empty LRU
+	// slot. It cannot attach the other slot's parked recurrent state.
+	b.prefixes[1].used = 1
+	for _, threshold := range []float32{0, 1, .1} {
+		b.slotSimilarity = &threshold
+		if got := b.canAdmitKV(running, prompt, true, nil); got != (threshold == .1) {
+			t.Fatalf("threshold %g: admission = %t", threshold, got)
+		}
+	}
+	b.slotSimilarity = nil
+	b.prefixes[1].lora = "other"
+	if b.canAdmitKV(running, prompt, true, nil) {
+		t.Fatal("credited a different adapter")
+	}
+	b.prefixes[1].lora = ""
+	b.prefixes[2].live = prompt[:page]
+	if b.canAdmitKV(running, prompt, true, nil) {
+		t.Fatal("credited a shared page despite a competing private match")
+	}
+	// An earlier idle slot has the same common prefix, but its recurrent
+	// state has advanced beyond it. Only the parked state can resume here.
+	b.prefixes[1], b.prefixes[2] = b.prefixes[2], b.prefixes[1]
+	b.prefixes[1].live = append(slices.Clone(prompt[:page]), 77)
+	b.slotSimilarity = new(float32(.1))
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 2 {
+		t.Errorf("tied prefix chose slot %d, want the parked state in slot 2", slot)
+	}
+	if !b.canAdmitKV(running, prompt, true, nil) {
+		t.Error("rejected a parked hit because of an idle slot that cannot win")
+	}
+	b.slotSimilarity = new(float32(page) / float32(len(prompt)))
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 1 || b.canAdmitKV(running, prompt, true, nil) {
+		t.Errorf("an equal-threshold tie overrode the LRU slot: %d", slot)
+	}
+	b.slotSimilarity = new(float32(.1))
+	b.prefixes[1].live = prompt[:page]
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 1 {
+		t.Errorf("slot %d displaced a resumable live prefix", slot)
+	}
+	b.prefixes[1].live = prompt
+	// A draft may reuse all tokens. The target needs the preceding
+	// state to evaluate the final token and produce logits.
+	if slot, _ := b.preferredPromptSlot(prompt, len(prompt), ""); slot != 1 {
+		t.Errorf("slot %d displaced a complete draft match", slot)
+	}
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 2 || !b.canAdmitKV(running, prompt, true, nil) {
+		t.Errorf("exact repeat missed the checkpoint for final-token replay: slot %d", slot)
+	}
+	// One more matching token is not useful when the recurrent state
+	// already ran past it. Reuse the earlier complete page instead.
+	longer := append(slices.Clone(prompt), 11)
+	b.prefixes[1].live = append(slices.Clone(prompt), 12)
+	if slot, _ := b.preferredPromptSlot(longer, len(longer)-1, ""); slot != 2 {
+		t.Errorf("unusable longer history displaced the checkpoint: slot %d", slot)
+	}
+	if !b.canAdmitKV(running, longer, true, nil) {
+		t.Error("admission missed the restorable page behind a longer history")
+	}
+	b.prefixes[1].prompt = prompt
+	if slot, _ := b.preferredPromptSlot(longer, len(longer)-1, ""); slot != 1 {
+		t.Errorf("ignored the longer saved prompt: slot %d", slot)
+	}
+	b.prefixes[1].prompt = nil
+	b.slotSimilarity = new(float32(page) / float32(len(longer)))
+	if slot, _ := b.preferredPromptSlot(longer, len(longer)-1, ""); slot != 1 || b.canAdmitKV(running, longer, true, nil) {
+		t.Errorf("fallback ignored strict threshold: slot %d", slot)
+	}
+	b.slotSimilarity = new(float32(.1))
+	b.prefixes[1].live = append(slices.Clone(prompt[:page]), 77)
+	b.prefixes[2].parked.key[0] ^= 1
+	if slot, _ := b.preferredPromptSlot(prompt, page, ""); slot != 1 {
+		t.Errorf("slot %d won with a stale digest", slot)
+	}
+}
+
+func TestBranchCopyProtectsMatchedIdlePages(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 2, seed: 2, extent: 2},
+		stride: 2, pages: make([][]uint32, 1), tableHost: make([]float32, 2),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(2)
+	b := &batchedMetalDecoder{paged: p}
+	p.appendPage(0, b.takePagedPage())
+	p.appendPage(0, b.takePagedPage())
+	ids := make([]int, 2*metalKVPageTokens)
+	p.publishPrefix(&metalBatchSequence{}, ids)
+	p.trim(0, 0)
+	p.matchPrefix(ids, true, "")
+	if len(p.matched) != 2 || p.idle.Len() != 2 {
+		t.Fatal("expected a full pool holding only the matched chain")
+	}
+	if _, ok := b.copyBranchPage(p.matched[0]); ok || p.idle.Len() != 2 || len(p.byHash) != 2 {
+		t.Fatal("branch copy evicted its own prefix")
+	}
+}
+
+func TestPeriodicCheckpointVictim(t *testing.T) {
+	b := &batchedMetalDecoder{
+		paged:    &metalPagedKV{},
+		slots:    []*metalBatchSequence{nil, nil, {length: 128}},
+		prefixes: []metalSlotPrefix{{live: make([]int, 256), used: 2}, {live: make([]int, 192), used: 1}, {}},
+	}
+	add := func(slot int, kind checkpointKind) *metalCachedPage {
+		entry := &metalCachedPage{owner: slot, kind: kind, state: growBuffer{b: &gptStorageBuffer{n: 16}, n: 16}}
+		entry.checkpoint = b.paged.states.PushBack(entry)
+		return entry
+	}
+	early := add(2, periodicCheckpoint)
+	idle := add(1, periodicCheckpoint)
+	late := add(2, periodicCheckpoint)
+	add(2, branchCheckpoint)
+	add(1, promptCheckpoint)
+	if got := b.recyclePeriodic(1); got.b != nil {
+		t.Fatal("protected a stale history over the latest one")
+	}
+	for _, victim := range []*metalCachedPage{idle, late, early} {
+		want := victim.state.b
+		if got := b.recyclePeriodic(0); got.b != want || victim.checkpoint != nil || victim.state.b != nil {
+			t.Fatal("wrong periodic checkpoint recycled")
+		}
+	}
+	if got := b.recyclePeriodic(0); got.b != nil || b.paged.states.Len() != 2 {
+		t.Fatal("recycled a branch or prompt endpoint")
+	}
+}
+
+func TestMetalDuplicateSharedReplay(t *testing.T) {
+	b := idleSlotCacheFixture()
+	p := b.paged
+	prefix := make([]int, metalKVPageTokens)
+	first, duplicate := &gptStorageBuffer{n: 16}, &gptStorageBuffer{n: 16}
+	for slot, buf := range []*gptStorageBuffer{first, duplicate} {
+		p.appendPage(slot, b.takePagedPage())
+		b.checkpointBytes += buf.n * 4
+		b.publishReplay(&metalBatchSequence{decoder: b, slot: slot}, prefix, growBuffer{b: buf, n: buf.n})
+	}
+	_, entry := p.matchPrefix(prefix, true, "")
+	if entry == nil || entry.owner != 0 || entry.state.b != first || entry.kind != promptCheckpoint || p.states.Len() != 1 {
+		t.Fatalf("duplicate replaced the shared checkpoint: %+v", entry)
+	}
+	if b.checkpointBytes != first.n*4 || first.releases != 0 || duplicate.releases != 1 {
+		t.Fatalf("checkpoint bytes %d, releases %d/%d", b.checkpointBytes, first.releases, duplicate.releases)
 	}
 }

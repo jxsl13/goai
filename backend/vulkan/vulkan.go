@@ -135,6 +135,12 @@ var crossEntropySpirv []byte
 //go:embed shaders/embed.spv
 var embedSpirv []byte
 
+// gridSampleSpirv backs backend.OpGridSample (shaders/grid_sample.comp →
+// grid_sample.spv via `make vulkan-spv`).
+//
+//go:embed shaders/grid_sample.spv
+var gridSampleSpirv []byte
+
 // addBiasSpirv is the compiled bias-add shader (shaders/addbias.comp → addbias.spv,
 // §T352), embedded like the others.
 //
@@ -1134,6 +1140,20 @@ func (Backend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool) 
 			return crossentropyF32, true
 		case backend.OpEmbed:
 			return embedF32, true
+		case backend.OpGridSample:
+			return gridSampleF32, true
+		case backend.OpReflectPad2D:
+			return reflectPad2dF32, true
+		case backend.OpUpsample2D:
+			return resize2dF32, true
+		case backend.OpMaxPool2D:
+			return maxPool2dF32, true
+		case backend.OpRFFT2:
+			return realFFTKernel(false), true
+		case backend.OpIRFFT2:
+			return realFFTKernel(true), true
+		case backend.OpConvTranspose2D:
+			return convTranspose2dKernel, true
 		case backend.OpCrossEntropyBackward:
 			return crossentropyBackwardF32, true
 		case backend.OpEmbedBackward:
@@ -3078,4 +3098,46 @@ func init() {
 		backend.Register(Backend{})
 	}
 	// no Vulkan device → not registered → feature detection via backend.Available() (§I4/§V4)
+}
+
+// gridSampleF32 runs backend.OpGridSample on the GPU: one invocation per grid
+// point, bilinear with zero padding. Empty inputs take the reference path.
+func gridSampleF32(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+	if len(in) != 2 {
+		return nil, fmt.Errorf("vulkan: grid_sample wants (x, grid), got %d inputs", len(in))
+	}
+	ga, ok := attrs.(backend.GridSampleAttrs)
+	if !ok {
+		return nil, fmt.Errorf("vulkan: grid_sample wants backend.GridSampleAttrs, got %T", attrs)
+	}
+	x, grid := in[0], in[1]
+	if x.Ndim() != 4 || grid.Ndim() != 4 || grid.Shape()[3] != 2 || grid.Shape()[0] != x.Shape()[0] ||
+		x.Dtype() != tensor.F32 || grid.Dtype() != tensor.F32 {
+		return nil, fmt.Errorf("vulkan: grid_sample wants f32 x[N,C,H,W] and grid[N,Ho,Wo,2], got %v %v and %v %v",
+			x.Dtype(), x.Shape(), grid.Dtype(), grid.Shape())
+	}
+	n, c, h, w := x.Shape()[0], x.Shape()[1], x.Shape()[2], x.Shape()[3]
+	ho, wo := grid.Shape()[1], grid.Shape()[2]
+	points := ho * wo
+	if n*c*h*w == 0 || n*points == 0 || c == 0 || len(gridSampleSpirv) == 0 {
+		return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpGridSample, in, attrs)
+	}
+	if n*c*h*w > 1<<31-1 || n*c*points > 1<<31-1 {
+		return nil, fmt.Errorf("vulkan: grid_sample tensors exceed 2^31 elements")
+	}
+	xc, gc := x.Contiguous(), grid.Contiguous()
+	out := tensor.NewOn(ctx.Device(), tensor.F32, tensor.Shape{n, c, ho, wo})
+	align := 0
+	if ga.AlignCorners {
+		align = 1
+	}
+	rc := C.vk_grid_sample_f32(
+		(*C.uint32_t)(unsafe.Pointer(&gridSampleSpirv[0])), C.int(len(gridSampleSpirv)),
+		(*C.float)(&xc.Storage().F32()[xc.Offset()]), (*C.float)(&gc.Storage().F32()[gc.Offset()]),
+		(*C.float)(&out.Storage().F32()[0]),
+		C.int(n), C.int(c), C.int(h), C.int(w), C.int(points), C.int(align))
+	if rc != 0 {
+		return nil, fmt.Errorf("vulkan: grid_sample failed (code %d)", int(rc))
+	}
+	return []*tensor.Tensor{out}, nil
 }

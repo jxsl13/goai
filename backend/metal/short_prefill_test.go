@@ -23,22 +23,33 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 	}
 	requireMetalProfile(t)
 
-	const k, n, referenceRows = 768, 520, 40
-	input := make([]float32, referenceRows*k)
-	for i := range input {
-		input[i] = float32(math.Sin(float64(i)*0.07)) / 1024
+	const referenceRows = 40
+	shortRows := []int{2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32}
+	type testShape struct {
+		qt      gguf.QuantType
+		fixture func(n, k int) []byte
+		k, n    int
+		label   string
+		rows    []int
 	}
-	x := profileBuffer(t, input)
-	for _, tc := range []struct {
-		qt    gguf.QuantType
-		raw   []byte
-		label string
-	}{
-		{gguf.Q4_K, syntheticQ4K(n, k), "qmatmul.short.q4_k"},
-		{gguf.Q6_K, syntheticQ6K(n, k), "qmatmul.short.q6_k"},
-	} {
+	cases := []testShape{
+		{gguf.Q4_K, syntheticQ4K, 768, 520, "qmatmul.short.q4_k", shortRows},
+		{gguf.Q6_K, syntheticQ6K, 768, 520, "qmatmul.short.q6_k", shortRows},
+	}
+	if device == "Apple M2 Pro" {
+		// 1,031 outputs leave an incomplete stripe and a ragged final matrix row tile.
+		cases = append(cases, testShape{gguf.Q4_K, syntheticQ4K, 2048, 1031, "qmatmul.short.q4_k.striped", []int{25, 31, 32}})
+	}
+	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
-			weight, err := (metal.Backend{}).UploadQuant(tc.raw, uint32(tc.qt), n, k)
+			k, n := tc.k, tc.n
+			input := make([]float32, referenceRows*k)
+			for i := range input {
+				input[i] = float32(math.Sin(float64(i)*0.07)) / 1024
+			}
+			x := profileBuffer(t, input)
+			raw := tc.fixture(n, k)
+			weight, err := (metal.Backend{}).UploadQuant(raw, uint32(tc.qt), n, k)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +93,7 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 			}
 			// A longer batch runs the expanded-weight MPS path on the same input rows.
 			want := project(t, referenceRows, false)
-			for _, m := range []int{2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32} {
+			for _, m := range tc.rows {
 				t.Run(fmt.Sprint(m), func(t *testing.T) {
 					got := project(t, m, true)
 					for i, v := range got {
@@ -93,6 +104,72 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestShortPrefillQ4K48MatchesTwoHalves(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires an M2 Pro")
+	}
+	requireMetalProfile(t)
+
+	const rows, n, k = 48, 1031, 2048
+	const guard = -1234567
+	dev := metal.Backend{}
+	weight, err := dev.UploadDecodeWeight(syntheticQ4K(n, k), uint32(gguf.Q4_K), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer weight.Close()
+
+	input := make([]float32, rows*k)
+	for i := range input {
+		input[i] = float32((i*37+i/17*13)%509-254) / 1024
+	}
+	project := func(input []float32, wantWide bool) []float32 {
+		t.Helper()
+		m := len(input) / k
+		x := profileBuffer(t, input)
+		y := make([]float32, (m+1)*n)
+		for i := range y {
+			y[i] = guard
+		}
+		out := profileBuffer(t, y)
+		var profile backend.RecorderProfile
+		rec, err := dev.NewDecodeProfilingRecorder(8, &profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rec.Free()
+		if err := rec.QMatMulResident(x, weight, out, m); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		wide := slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
+			return event.Label == "qmatmul.short.q4_k.tile48"
+		})
+		if wide != wantWide {
+			t.Fatalf("M=%d: 48-row dispatch=%t, want %t", m, wide, wantWide)
+		}
+		if err := out.DownloadF32(y); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range y[m*n:] {
+			if v != guard {
+				t.Fatalf("M=%d: wrote past destination at offset %d", m, i)
+			}
+		}
+		return y[:m*n]
+	}
+
+	const split = rows / 2 * k
+	want := append(project(input[:split], false), project(input[split:], false)...)
+	for i, got := range project(input, true) {
+		if math.Float32bits(got) != math.Float32bits(want[i]) {
+			t.Fatalf("row %d column %d: got %g, two projections give %g", i/n, i%n, got, want[i])
+		}
 	}
 }
 
@@ -245,5 +322,286 @@ func testColdProjection(t *testing.T, format coldProjectionFormat) {
 	hits, misses, bytes := metal.WeightCacheStats()
 	if hits != hitsBefore || misses != missesBefore || bytes != bytesBefore {
 		t.Fatal("cold-weight sweep accessed the expanded-weight cache")
+	}
+}
+
+// Compare one packed activation buffer with the same rows submitted as
+// independent eight-row projections. Exercise both incomplete token tiles
+// and output widths that do not fill the last group.
+func TestMappedPrefillSharedPack(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	requireMetalProfile(t)
+	// Exercise both output grids in one process. Their pipeline keys
+	// must distinguish compact slices from 16-row slices for the same input.
+	for _, n := range []int{1031, 4097} {
+		t.Run(fmt.Sprintf("outputs=%d", n), func(t *testing.T) {
+			checkMappedPrefillPack(t, n)
+		})
+	}
+}
+
+func checkMappedPrefillPack(t *testing.T, n int) {
+	dev := metal.Backend{}
+	for _, tc := range []struct {
+		name    string
+		qt      gguf.QuantType
+		fixture func(int, int) []byte
+	}{
+		{"Q4_K", gguf.Q4_K, syntheticQ4K},
+		{"Q5_K", gguf.Q5_K, func(n, k int) []byte {
+			return coldProjectionFixture(t, coldProjectionFormat{"Q5_K", gguf.Q5_K, nil}, n, k, 19)
+		}},
+		{"Q6_K", gguf.Q6_K, syntheticQ6K},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := 2048
+			if tc.qt == gguf.Q5_K && n >= 4096 {
+				k = 4096 // Select the wide Q5_K grid with a ragged final group.
+			}
+			raw := tc.fixture(n, k)
+			weight, err := dev.UploadDecodeWeight(raw, uint32(tc.qt), n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer weight.Close()
+			referenceRows := 128
+			if tc.qt != gguf.Q5_K {
+				referenceRows = 512
+			}
+			input := make([]float32, referenceRows*k)
+			for i := range input {
+				input[i] = float32((i*37+i/17*13)%509-254) / 1024
+			}
+			project := func(x []float32) []float32 {
+				t.Helper()
+				m := len(x) / k
+				dst := make([]float32, (m+1)*n)
+				for i := range dst {
+					dst[i] = -1234567
+				}
+				out := profileBuffer(t, dst)
+				var profile backend.RecorderProfile
+				rec, err := dev.NewDecodeProfilingRecorder(2*((m+31)/32)+8, &profile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rec.Free()
+				rec.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
+				if err := rec.QMatMulResident(profileBuffer(t, x), weight, out, m); err != nil {
+					t.Fatal(err)
+				}
+				if err := rec.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				packs := 0
+				for _, event := range profile.Events {
+					if event.Label == "qmatmul.short.pack" || event.Label == "qmatmul.q5_k.matrix.pack" {
+						packs++
+					}
+				}
+				wantPacks := 1
+				// Above 64 rows, only an even number of tiles can share
+				// one pack across equal slices, up to 128 rows.
+				if m > 128 || m > 64 && (m+7)/8%2 != 0 {
+					limit := 32
+					if n >= 4096 || m <= 128 {
+						limit = 64
+					}
+					wantPacks = (m + limit - 1) / limit
+				}
+				if packs != wantPacks {
+					t.Fatalf("%d rows: got %d activation packs, want %d", m, packs, wantPacks)
+				}
+				if err := out.DownloadF32(dst); err != nil {
+					t.Fatal(err)
+				}
+				for i, v := range dst[m*n:] {
+					if v != -1234567 {
+						t.Fatalf("%d rows: overwrote guard at %d", m, i)
+					}
+				}
+				return dst[:m*n]
+			}
+			var want []float32
+			for i := 0; i < referenceRows; i += 8 {
+				want = append(want, project(input[i*k:(i+8)*k])...)
+			}
+			check := func(rows int) {
+				t.Helper()
+				got := project(input[:rows*k])
+				// The packed tail precedes both full tiles. Isolate it without
+				// changing the pipeline or its floating-point reduction order.
+				if rows == 17 || rows == 18 {
+					isolated := make([]float32, rows*k)
+					copy(isolated[16*k:], input[16*k:rows*k])
+					tail := project(isolated)
+					if !slices.Equal(got[16*n:], tail[16*n:]) {
+						t.Fatalf("%d rows: full tiles affected the tail", rows)
+					}
+					for i, v := range tail[:16*n] {
+						if v != 0 {
+							t.Fatalf("%d rows: tail leaked into full tile at %d", rows, i)
+						}
+					}
+				}
+				if (rows == 9 || rows == 17) && (tc.qt != gguf.Q5_K || min(n, k) >= 4096) {
+					start := (rows - 1) * n
+					metal.CheckProjectionTail(t, tc.qt, raw, input[(rows-1)*k:rows*k], got[start:])
+					got = got[:start]
+				}
+				if k == 4096 && (rows == 10 || rows == 18) {
+					for row := rows - 2; row < rows; row++ {
+						metal.CheckProjectionTail(t, tc.qt, raw, input[row*k:(row+1)*k], got[row*n:(row+1)*n])
+					}
+					got = got[:(rows-2)*n]
+				}
+				for i, v := range got {
+					if math.Float32bits(v) != math.Float32bits(want[i]) {
+						t.Fatalf("%d rows: [%d,%d] got %g, want %g", rows, i/n, i%n, v, want[i])
+					}
+				}
+			}
+			// Cover every partial tile and both the shared and split paths.
+			for rows := 3; rows <= 64; rows++ {
+				check(rows)
+			}
+			if tc.qt == gguf.Q5_K {
+				return // Q5_K expands weights above 64 rows.
+			}
+			for rows := 65; rows <= 128; rows++ {
+				check(rows)
+			}
+			// Ragged output widths cannot use the row-major MPS path.
+			for _, rows := range []int{129, 159, 191, 224, 255, 256, 257, 511} {
+				check(rows)
+			}
+		})
+	}
+}
+
+// Select adjacent weights in every band to expose either swapped
+// bytes or incorrect high bits in Q4_K, Q5_K and Q6_K blocks.
+func TestMappedQuantBytePairs(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	const k, n = 512, 4097
+	t.Run("Q4_K", func(t *testing.T) {
+		raw := syntheticQ4K(n, k)
+		// Alternate exact half scales 2^-12 and 2^5 across output rows.
+		// Dividing the smaller scale by 16 must happen in float32.
+		for row := range n {
+			for block := range k / 256 {
+				off := (row*(k/256) + block) * 144
+				scale := byte(0x0c)
+				if row%2 != 0 {
+					scale = 0x50
+				}
+				raw[off+1], raw[off+3] = scale, scale-4
+			}
+		}
+		checkQuantBytePairs(t, gguf.Q4_K, raw, n, k)
+	})
+	t.Run("Q4_K_two_row_tail", func(t *testing.T) {
+		// At 18 rows the two-row tail needs at least 4096 inputs and
+		// 1024 outputs. Leave a ragged output group as well.
+		const k, n = 4096, 1025
+		checkQuantBytePairs(t, gguf.Q4_K, syntheticQ4K(n, k), n, k)
+	})
+	t.Run("Q5_K", func(t *testing.T) {
+		// Select the one-SIMD-group Q5_K projection and its compact packer.
+		const k, n = 4096, 4096
+		raw := coldProjectionFixture(t, coldProjectionFormat{"Q5_K", gguf.Q5_K, nil}, n, k, 19)
+		// Unit scale and minimum keep every dequantized integer exact
+		// in half precision, including values with the fifth bit set.
+		for block := 0; block < len(raw); block += 176 {
+			copy(raw[block:], []byte{0, 0x3c, 0, 0x3c})
+		}
+		checkQuantBytePairs(t, gguf.Q5_K, raw, n, k)
+	})
+	raw := syntheticQ6K(n, k)
+	// Small signed scales make each selected integer exactly representable
+	// in the kernel's half precision matrix fragments.
+	for block := 0; block < len(raw); block += 210 {
+		for i := range 16 {
+			raw[block+192+i] = byte(i*2 - 15)
+		}
+	}
+	// Exercise all 64 levels in each byte lane, in opposite orders.
+	// Repeating the high pair across quarters tests both token tiles.
+	for row := range 64 {
+		for block := range k / 256 {
+			off := (row*(k/256) + block) * 210
+			for i := range 192 {
+				level := row
+				if i%2 != 0 {
+					level = 63 - row
+				}
+				if i < 128 {
+					raw[off+i] = byte(level&15) * 0x11
+				} else {
+					raw[off+i] = byte(level>>4) * 0x55
+				}
+			}
+		}
+	}
+	t.Run("Q6_K", func(t *testing.T) { checkQuantBytePairs(t, gguf.Q6_K, raw, n, k) })
+}
+
+func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) {
+	t.Helper()
+	const rows = 64
+	input := make([]float32, rows*k)
+	for i := range rows {
+		band := i / 2 % 8
+		// Vary the input block across token tiles so a repeated vector
+		// cannot silently produce the expected level.
+		block := (band + i/16) % (k / 256)
+		input[i*k+256*block+32*band+4*band+i%2] = 1
+	}
+	ref, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), raw, qt, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := metal.Backend{}
+	weight, err := dev.UploadDecodeWeight(raw, uint32(qt), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer weight.Close()
+	check := func(first, rows int) {
+		t.Helper()
+		rec, err := dev.NewDecodeRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rec.Free()
+		rec.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
+		got := make([]float32, rows*n)
+		out := profileBuffer(t, got)
+		if err := rec.QMatMulResident(profileBuffer(t, input[first*k:(first+rows)*k]), weight, out, rows); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range ref.Storage().F32()[first*n : (first+rows)*n] {
+			if got[i] != want {
+				t.Fatalf("%d rows, row %d column %d: got %g, want %g", rows, first+i/n, i%n, got[i], want)
+			}
+		}
+	}
+	// Check each tile against the CPU reference independently, then
+	// exercise complete and partial groups with the same activations.
+	for first := 0; first < rows; first += 8 {
+		check(first, 8)
+	}
+	for _, width := range []int{7, 9, 10, 16, 17, 18, 23, 24, 25, 32, 33, 40, 48, 49, 56, 57, 64} {
+		check(0, width)
 	}
 }

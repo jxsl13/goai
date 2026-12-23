@@ -5,7 +5,9 @@ package gpu_test
 import (
 	"bytes"
 	"fmt"
+	"image"
 
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
@@ -28,6 +30,34 @@ func ExampleQwen35MetalOption() {
 	}
 	fmt.Println("generated", len(tokens)-len(prompt), "tokens")
 	// Output: generated 2 tokens
+}
+
+func ExampleImageSession() {
+	if !metal.Available() {
+		fmt.Println("two replies of 2 tokens")
+		return
+	}
+	raw := exampleQwen35GGUF()
+	raw.Metadata["qwen35.rope.dimension_sections"] = []any{uint32(11), uint32(11), uint32(10), uint32(0)}
+	d, err := gpu.NewQuantQwen35MetalFromGGUF(raw, 32)
+	if err != nil {
+		panic(err)
+	}
+	defer d.Release()
+	session := gpu.NewImageSession(d)
+	// A projector supplies these immutable rows and the tile grid.
+	rows := tensor.New(tensor.F32, tensor.Shape{4, testutil.Qwen35Fixture.Dim})
+	for _, question := range [][]int{{4, 5}, {8, 9, 10}} {
+		reply, err := session.Generate([]int{1, 2}, question, rows, image.Pt(2, 2), 2, nil)
+		if err != nil {
+			panic(err)
+		}
+		if len(reply) != 2 {
+			panic("short reply")
+		}
+	}
+	fmt.Println("two replies of 2 tokens")
+	// Output: two replies of 2 tokens
 }
 
 func ExampleQwen35Checkpoint() {
@@ -229,6 +259,62 @@ func ExampleDecoder_ProfileMetalStep() {
 	}
 	fmt.Println("profile contains encoder timings")
 	// Output: profile contains encoder timings
+}
+
+func ExampleProfileMetalBatchStep() {
+	if !metal.Available() || !metal.RecorderProfilingAvailable() {
+		fmt.Println("profiled 2 rows")
+		return
+	}
+	dec, err := gpu.NewBatchedMetalFromGGUF(exampleQwen35GGUF(), 2, 32)
+	if err != nil {
+		panic(err)
+	}
+	defer dec.Close()
+	a, b := dec.NewSequence(), dec.NewSequence()
+	defer a.Release()
+	defer b.Release()
+	logits, profile, err := gpu.ProfileMetalBatchStep(dec, []gpudecode.BatchSequence{a, b}, []int32{3, 5}, 512)
+	if err != nil {
+		panic(err)
+	}
+	defer logits.Free()
+	if len(profile.Events) == 0 || profile.CommandDuration <= 0 {
+		panic("empty Metal profile")
+	}
+	fmt.Println("profiled", logits.Rows(), "rows")
+	// Output: profiled 2 rows
+}
+
+// ExampleDecoder_ProfileMetalStepN times one prefill chunk per Metal encoder label, for prompt
+// processing work that a single decode step does not show.
+func ExampleDecoder_ProfileMetalStepN() {
+	if !metal.Available() || !metal.RecorderProfilingAvailable() {
+		fmt.Println("prefill profile contains encoder timings")
+		return
+	}
+	m, err := nlp.NewLlama(nlp.LlamaConfig{
+		Vocab: 48, Ctx: 32, Dim: 64, Heads: 8, KVHeads: 2, Layers: 2,
+		Hidden: 176, Eps: 1e-5, RopeBase: 10000,
+	}, 42)
+	if err != nil {
+		panic(err)
+	}
+	dec, err := gpu.New(m)
+	if err != nil {
+		panic(err)
+	}
+	defer dec.Release()
+
+	_, profile, err := dec.ProfileMetalStepN([]int{3, 9, 14, 27, 5, 11, 40, 2}, 0, 256)
+	if err != nil {
+		panic(err)
+	}
+	if len(profile.Events) == 0 || profile.CommandDuration <= 0 {
+		panic("empty Metal profile")
+	}
+	fmt.Println("prefill profile contains encoder timings")
+	// Output: prefill profile contains encoder timings
 }
 
 // ExampleNewQuant decodes a quantized model: the projections stay in their 4-8× smaller ggml form

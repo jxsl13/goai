@@ -235,3 +235,29 @@ find.
 - [`SPEC.md`](../SPEC.md) §R (the ggml quant formats) and §B67/§B68 (the
   verification lessons) hold the caveman-encoded record.
 - Quantized serving performance is in [`docs/benchmarking.md`](benchmarking.md).
+
+## GGUF byte-level BPE parity
+
+`BPEFromGGUF` uses the declared `tokenizer.ggml.pre` profile. A missing
+profile, `default`, and the explicit GPT-2 aliases use the GPT-2 splitter.
+An unrecognized nonempty profile returns an error naming the value.
+
+The parity suite compares token IDs for English numbers and contractions,
+Japanese, Korean, Chinese, Latin accents, and code. To run it on local
+checkpoints, point it at a model directory or a platform-separated list of
+checkpoint paths. Checkpoints with the same architecture and tokenizer
+metadata share one reference comparison.
+
+```sh
+GOAI_LLAMA_TOKENIZE=/path/to/llama-tokenize \
+  GOAI_BPE_PARITY_MODELS=/path/to/models \
+  go test ./nlp -run '^TestGGUFBPEMatchesLlamaTokenize$' -count=1 -v
+```
+
+All six inputs matched on Qwen3 4B, GPT-OSS 20B, Phi-4 Mini, Nemotron 3.5,
+Hy-MT3 7B, Granite 4.2, Diplodocus Preview, and Sharp Spark X2.5 using
+[llama.cpp b13265](https://github.com/ggml-org/llama.cpp/releases/tag/b13265).
+Diplodocus Preview and Sharp Spark also matched the token IDs for all six inputs against
+[the pinned Diplodocus tokenizer](https://huggingface.co/OsaurusAI/Diplodocus-preview-JANG_6M/blob/6ba22f1677a9edd7edeb93ef0ed12a18b57e4e61/tokenizer.json)
+and [the pinned Spark tokenizer](https://huggingface.co/qikuanz/Spark-X2.5-4B/blob/73a7b24760668bdbdecdf225add8673b7cf9fbb3/tokenizer.json)
+using Hugging Face tokenizers 0.23.3.

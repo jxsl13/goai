@@ -7,19 +7,33 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/generation"
+	"github.com/jxsl13/goai/internal/ggufdispatch"
 	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
 
 // NewSingleMetalBatchDecoder adapts a mapped Metal decoder to a scheduler
-// with one sequence slot. Keep raw open until Close.
-func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int) (gpudecode.BatchedLlama, error) {
-	dec, err := NewMetalFromGGUF(raw, contextLimit)
+// with one sequence slot. Optional settings apply to Qwen3.5 checkpoints.
+// Keep raw open until Close.
+func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int, options ...Qwen35MetalOption) (gpudecode.BatchedLlama, error) {
+	var dec *Decoder
+	var err error
+	if len(options) == 0 {
+		dec, err = NewMetalFromGGUF(raw, contextLimit)
+	} else {
+		if raw == nil || raw.RawFile == nil {
+			return nil, fmt.Errorf("nlp/gpu: missing Metal batch GGUF")
+		}
+		arch, _ := raw.Metadata["general.architecture"].(string)
+		if arch != "qwen35" && arch != "qwen35moe" {
+			return nil, fmt.Errorf("nlp/gpu: Qwen3.5 Metal options require a Qwen3.5 checkpoint")
+		}
+		dec, err = NewQuantQwen35MetalFromGGUF(raw, contextLimit, options...)
+	}
 	if err != nil {
 		return nil, err
 	}
-	arch, _ := raw.Metadata["general.architecture"].(string)
-	return &singleDecoder{dec: dec, reusable: MetalSupportsBatching(arch), hybrid: dec.qwen35 != nil}, nil
+	return &singleDecoder{dec: dec, reusable: dec.eager != nil || MetalSupportsBatching(ggufdispatch.Family(raw)), hybrid: dec.qwen35 != nil}, nil
 }
 
 // Adapt a single-sequence decoder to the scheduler's admission queue.
@@ -32,10 +46,13 @@ type singleDecoder struct {
 }
 
 type singleSequence struct {
-	owner    *singleDecoder
-	pos      int
-	verify   greedyVerifier
-	rollback speculativeRollback
+	owner          *singleDecoder
+	pos            int
+	residentFinal  bool // scheduler will sample the last resident logit row before advancing
+	verify         greedyVerifier
+	rollback       speculativeRollback
+	skipCheckpoint bool
+	cacheBytes     int64
 }
 
 func (s *singleSequence) Len() int { return s.pos }
@@ -43,60 +60,120 @@ func (s *singleSequence) Release() {
 	if s.owner.seq == s {
 		s.rollback.release()
 		s.owner.seq = nil
+		d := s.owner
+		if s.cacheBytes < 0 {
+			d.clearPrompt()
+		} else if s.cacheBytes > 0 && d.checkpoint != nil && d.dec.promptSnapshotBytes() > s.cacheBytes {
+			d.clearCheckpoint()
+		}
 	}
+}
+
+func (d *singleDecoder) withBatchResources(run func() error) error {
+	if scope := d.dec.ops.withDecodeResources; scope != nil {
+		return scope(run)
+	}
+	return run()
 }
 
 func (d *singleDecoder) Ctx() int { return d.dec.Ctx() }
 func (d *singleDecoder) Close()   { d.dec.Release() }
 
+// SetFastCachedAttention configures a single-slot adapter before admission.
+func (d *singleDecoder) SetFastCachedAttention(enabled bool) {
+	d.clearPrompt()
+	d.dec.SetFastCachedAttention(enabled)
+}
+
 func (d *singleDecoder) NewSequence() gpudecode.BatchSequence {
 	if d.seq != nil {
 		return nil
 	}
-	d.live, d.prompt = nil, nil
-	d.checkpoint.Release()
-	d.checkpoint = nil
+	d.clearPrompt()
 	d.seq = &singleSequence{owner: d}
 	return d.seq
 }
 
+func (d *singleDecoder) AdvanceUncomputed(sequence gpudecode.BatchSequence, position int) error {
+	if d.seq == nil || sequence != d.seq || d.seq.pos != 0 || position < 0 || position > d.Ctx() ||
+		d.dec.hasUncheckpointedRecurrentState() {
+		return fmt.Errorf("nlp/gpu: invalid timing-only single sequence position")
+	}
+	d.dec.dropPending()
+	if d.dec.qwen35 != nil {
+		d.dec.qwen35.nextPos = position
+	}
+	d.seq.pos = position
+	return nil
+}
+
 func (d *singleDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequence {
+	return d.newPromptSequence(prompt, false)
+}
+
+func (d *singleDecoder) newPromptSequence(prompt []int, useFinalRow bool) gpudecode.BatchSequence {
 	if d.seq != nil {
 		return nil
 	}
 	if !d.reusable || len(prompt) == 0 {
 		return d.NewSequence()
 	}
-	prefix := prompt[:len(prompt)-1]
-	pos := generation.SharedPrefix(prefix, d.live)
-	if d.hybrid {
-		if pos < len(d.live) {
-			pos = 0
-		}
-		if len(d.prompt) > pos && generation.SharedPrefix(prefix, d.prompt) == len(d.prompt) {
-			if err := d.dec.RestoreQwen35(d.checkpoint); err == nil {
-				pos = len(d.prompt)
-			} else {
-				pos = 0
-			}
-		}
+	pos, final, restore := d.singlePrefixMatch(prompt, useFinalRow)
+	if restore && d.dec.RestoreQwen35(d.checkpoint) != nil {
+		pos = 0
 	}
 	d.live = nil
 	if pos < len(d.prompt) {
-		d.checkpoint.Release()
-		d.checkpoint, d.prompt = nil, nil
+		d.clearCheckpoint()
 	}
-	d.seq = &singleSequence{owner: d, pos: pos}
+	d.seq = &singleSequence{owner: d, pos: pos, residentFinal: final}
 	return d.seq
+}
+
+func (d *singleDecoder) singlePrefixMatch(prompt []int, useFinalRow bool) (int, bool, bool) {
+	prefix := prompt[:len(prompt)-1]
+	pos := generation.SharedPrefix(prefix, d.live)
+	// All rows of an exact match, including its final logits, are still resident.
+	// Only the scheduler can consume this row before submitting the next token.
+	final := useFinalRow && d.dec.eager != nil && d.dec.logits.b != nil &&
+		pos == len(prefix) && len(d.live) == len(prompt) && d.live[pos] == prompt[pos]
+	if final {
+		pos++
+	}
+	// Recurrent state and sliding windows can continue from their live
+	// position. A shorter match would require restoring earlier state.
+	if pos < len(d.live) && (d.hybrid || d.dec.eager != nil) {
+		pos = 0
+	}
+	restore := d.hybrid && len(d.prompt) > pos && len(prefix) >= len(d.prompt) && slices.Equal(prefix[:len(d.prompt)], d.prompt)
+	if restore {
+		pos = len(d.prompt)
+	}
+	return pos, final, restore
+}
+
+func (d *singleDecoder) clearPrompt() {
+	d.live = nil
+	d.clearCheckpoint()
+}
+
+func (d *singleDecoder) clearCheckpoint() {
+	d.checkpoint.Release()
+	d.checkpoint, d.prompt = nil, nil
+}
+
+func (s *singleSequence) setPromptLimits(cfg *BatchSchedulerConfig) {
+	limit, cacheBytes := cfg.MaxCheckpoints, cfg.PromptCacheBytes
+	s.skipCheckpoint = limit < 0 || cacheBytes > 0 && s.owner.dec.promptSnapshotBytes() > cacheBytes
+	s.cacheBytes = cacheBytes
 }
 
 func (s *singleSequence) RememberPrompt(tokens []int) {
 	d := s.owner
-	if d.seq != s || !d.hybrid || len(tokens) == 0 || len(tokens) != s.pos || slices.Equal(d.prompt, tokens) {
+	if s.skipCheckpoint || d.seq != s || !d.hybrid || len(tokens) == 0 || len(tokens) != s.pos || slices.Equal(d.prompt, tokens) {
 		return
 	}
-	d.checkpoint.Release()
-	d.checkpoint, d.prompt = nil, nil
+	d.clearCheckpoint()
 	if checkpoint, err := d.dec.CheckpointQwen35(); err == nil {
 		d.checkpoint, d.prompt = checkpoint, slices.Clone(tokens)
 	}

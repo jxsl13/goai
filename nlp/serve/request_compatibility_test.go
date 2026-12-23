@@ -63,10 +63,18 @@ func TestChatRequestMetadataAndThinking(t *testing.T) {
 				if sampler := req.Sampler.(*nlp.Sampler); sampler.RepeatPenalty != tc.penalty {
 					t.Fatalf("repetition penalty = %g, want %g", sampler.RepeatPenalty, tc.penalty)
 				}
-				return &testStream{ids: (bytesTokenizer{}).Encode("reply")}, nil
+				output := "reply"
+				if tc.suffix == on {
+					output = "Greet.\n</think>\n\nreply"
+				}
+				return &testStream{ids: (bytesTokenizer{}).Encode(output)}, nil
 			}))
 			w := post(h, "/v1/chat/completions", prefix+tc.fields+"}")
-			if out := decodeReply(t, w); *out.Choices[0].Message.Content != "reply" {
+			out := decodeReply(t, w)
+			msg := out.Choices[0].Message
+			wantThought := tc.suffix == on
+			if *msg.Content != "reply" || (msg.ReasoningContent != nil) != wantThought ||
+				(wantThought && *msg.ReasoningContent != "Greet.\n") {
 				t.Fatalf("unexpected reply: %s", w.Body)
 			}
 		})
@@ -80,7 +88,7 @@ func TestChatRequestUnsupportedControls(t *testing.T) {
 		`"usr":"typo"`:             `unknown field \"usr\"`,
 		`"tool_choice":"required"`: "tool_choice required is unsupported",
 		`"tool_choice":{"type":"function","function":{"name":"f"}}`: "named function tool_choice is unsupported",
-		`"logprobs":true`:                          "logprobs is unsupported",
+		`"logprobs":true`:                          "logprobs are not supported by this engine",
 		`"chat_template_kwargs":{"thinking":true}`: `unknown field \"thinking\"`,
 		`"modalities":["audio"]`:                   "modalities only supports",
 	} {
@@ -105,5 +113,99 @@ func TestParallelToolCallsLimit(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestChatThinkingDefaultAndRequestOverrides(t *testing.T) {
+	template, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, fields string
+		configured   bool
+		wantThinking bool
+	}{
+		{"on", "", true, true},
+		{"off", "", false, false},
+		{"explicit effort wins", `,"reasoning_effort":"none"`, true, false},
+		{"template kwargs win", `,"reasoning_effort":"none","chat_template_kwargs":{"enable_thinking":true}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := New(Config{
+				Model: "qwen", Context: 2048, Vocabulary: 256,
+				Template: template, Tokenizer: bytesTokenizer{},
+				Generation: GenerationDefaults{EnableThinking: &tc.configured},
+				Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+					prompt := (bytesTokenizer{}).Decode(req.Prompt)
+					thinking := strings.HasSuffix(prompt, "<|im_start|>assistant\n<think>\n")
+					if thinking != tc.wantThinking {
+						t.Fatalf("prompt = %q, want thinking %t", prompt, tc.wantThinking)
+					}
+					return &testStream{ids: (bytesTokenizer{}).Encode("reply")}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := `{"model":"qwen","messages":[{"role":"user","content":"Hello"}]` + tc.fields + "}"
+			decodeReply(t, post(h, "/v1/chat/completions", body))
+		})
+	}
+}
+
+func TestAdaptivePRequestFieldsAccepted(t *testing.T) {
+	h := newTestHandler(t, staticEngine("reply"))
+	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Hi"}],"adaptive_target":0.3,"adaptive_decay":0.9}`)
+	if out := decodeReply(t, w); *out.Choices[0].Message.Content != "reply" {
+		t.Fatalf("unexpected reply: %s", w.Body)
+	}
+}
+
+func TestRepeatLastN(t *testing.T) {
+	window := 0
+	cfg := Config{
+		Model: "qwen", Context: 128, Vocabulary: 256, Tokenizer: bytesTokenizer{},
+		Generation: GenerationDefaults{
+			RepeatLastN:    &window,
+			SamplerOptions: []nlp.SamplerOption{nlp.WithRepeatPenalty(2), nlp.WithTemperature(0)},
+		},
+	}
+	var got int
+	cfg.Engine = testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		s := req.Sampler.(*nlp.Sampler)
+		got = s.SampleWithHistory([]float64{2, 1.5, 0}, []int{0, 2})
+		return &testStream{ids: []int{65}}, nil
+	})
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window = 64 // The handler owns its copy.
+	for _, tc := range []struct {
+		fields string
+		want   int
+	}{
+		{"", 0},
+		{`,"repeat_last_n":2`, 1},
+		{`,"repeat_last_n":1`, 0},
+		{`,"repeat_last_n":0,"repeat_penalty":3`, 0},
+		{"", 0},
+	} {
+		got = -1
+		w := post(h, "/v1/completions", `{"model":"qwen","prompt":"AB","frequency_penalty":1,"presence_penalty":1`+tc.fields+"}")
+		if w.Code != 200 || got != tc.want {
+			t.Errorf("%s: token %d, want %d, response %s", tc.fields, got, tc.want, w.Body)
+		}
+	}
+	for _, n := range []string{"-1", "2147483648"} {
+		w := post(h, "/v1/completions", `{"model":"qwen","prompt":"AB","repeat_last_n":`+n+"}")
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "repeat_last_n") {
+			t.Errorf("window %s: %d %s", n, w.Code, w.Body)
+		}
+	}
+	window = -1
+	if _, err := New(cfg); err == nil {
+		t.Fatal("accepted negative default window")
 	}
 }

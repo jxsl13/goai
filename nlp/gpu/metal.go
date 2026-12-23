@@ -107,22 +107,28 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
+	return newQuantOnMetal(dev, raw, contextLimit, sequences, pool)
+}
+
+func newQuantOnMetal(dev gpudecode.MetalFactory, raw *gguf.RawFileHandle, contextLimit, sequences int, pool metalBatchConfig) (*Decoder, error) {
 	model, err := nlp.QuantDenseFromMappedGGUF(raw)
 	if err != nil {
 		return nil, err
 	}
-	if contextLimit < 0 || contextLimit > model.Config.Ctx {
-		return nil, fmt.Errorf("nlp/gpu: dense cache limit %d outside [0,%d]", contextLimit, model.Config.Ctx)
+	defer model.Close()
+	memory, err := denseMemoryProfile(raw, model, pool.lora...)
+	if err != nil {
+		return nil, err
 	}
-	if contextLimit > 0 {
-		model.Config.Ctx = contextLimit
+	if err := memory.placeCPUFFN(raw, pool.cpuFFN); err != nil {
+		return nil, err
 	}
 	pooled := dev.NewDecodeRecorderPool()
 	configure := func(r recorder, err error) (recorder, error) {
 		r, err = uncachedMetalRecorder(r, err)
-		if err == nil && sequences >= 64 {
-			if cache, ok := r.(interface{ EnableBatchWeightCache() }); ok {
-				cache.EnableBatchWeightCache()
+		if err == nil && pool.cacheWeights(sequences) {
+			if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
+				cache.SetBatchWeightCache(true)
 			}
 		}
 		return r, err
@@ -134,11 +140,15 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
 		return configure(dev.NewDecodeProfilingRecorder(maxEvents, dst))
 	}
+	if sequences > 1 {
+		ops.groupQWeights = dev.GroupDecodeWeights
+	}
 	ops.mapQWeight, err = mappedMetalWeights(dev, raw)
 	if err != nil {
 		return nil, err
 	}
-	var pages, slabTokens int
+	ops.hostFFN = pool.cpuFFN
+	var layout metalKVLayout
 	if pool.usesPagedKV() {
 		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
 		if !ok || !paged.PagedF16KVAvailable() {
@@ -149,18 +159,35 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 		if heads == 0 {
 			heads = c.Heads
 		}
-		pages, _, err = pool.poolPages(heads, quantHeadDim(model), len(model.Blocks))
+		layout, err = pool.poolLayout(heads, quantHeadDim(model), len(model.Blocks))
 		if err != nil {
 			return nil, err
 		}
-		slabTokens = min(pages, metalKVSlabPages) * metalKVPageTokens
 	}
-	switch denseMetalKV(model) {
+	storage := denseMetalKV(model)
+	budget, known := decoderMemoryBudget(dev)
+	budget = memory.UnifiedBudget(math.MaxInt64, budget) // CPU blocks need no Metal memory
+	request := contextLimit
+	if request == 0 {
+		request = memory.TrainedContext
+		if memory.architecture == "k2-horizon" {
+			request = min(request, 8192)
+		}
+	}
+	context, err := memory.fitContext(request, memory.TrainedContext, sequences, storage, budget, known, layout.reserved)
+	if err != nil {
+		return nil, err
+	}
+	model.Config.Ctx = context
+	switch storage {
 	case kvF16:
 		ops.kvStorage = kvF16
+		if layout.q8 {
+			ops.kvStorage = kvQ8
+		}
 		ops.newKVBuffer = func(n int) (gpudecode.Buffer, error) {
-			if slabTokens > 0 {
-				return dev.NewDecodeF16KVBuffer(slabTokens * (n / model.Config.Ctx))
+			if layout.seed > 0 {
+				return layout.newBuffer(dev, layout.seed*metalKVPageTokens*(n/model.Config.Ctx))
 			}
 			if n < 1 || n > math.MaxInt32/sequences {
 				return nil, fmt.Errorf("nlp/gpu: Metal KV cache for %d sequences exceeds buffer limits", sequences)
@@ -168,7 +195,7 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 			return dev.NewDecodeF16KVBuffer(sequences * n)
 		}
 	default:
-		if sequences > 1 || pages > 0 {
+		if sequences > 1 || layout.pages > 0 {
 			return nil, fmt.Errorf("nlp/gpu: batched Metal needs a binary16 KV head width")
 		}
 	}
@@ -176,12 +203,23 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
-	d.metalPoolPages = pages
-	d.ops.mapQWeight = nil
+	d.metalKVLayout = layout
+	d.ops.mapQWeight, d.ops.hostFFN = nil, nil
 	if concurrentMetalDecodeEligible(d) {
 		d.ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
 	}
 	return d, nil
+}
+
+// firstMetalGate returns the gate projection of the first block whose
+// feed-forward runs on the device, or nil.
+func firstMetalGate(blocks []block) linear {
+	for i := range blocks {
+		if blocks[i].hostFFN == nil {
+			return blocks[i].wG
+		}
+	}
+	return nil
 }
 
 func mappedMetalWeights(dev gpudecode.MetalFactory, raw *gguf.RawFileHandle) (func(*nn.QuantLinear) (qweight, error), error) {
@@ -332,7 +370,7 @@ func setMetalKVStorage(ops *backendOps, dev gpudecode.MetalFactory, storage kvSt
 // dependencies are explicit in encodeStep. Architectures with biased, parallel, post-norm, MoE,
 // state-space, partial-RoPE, or fused FFN projection graphs retain the established recorder.
 func concurrentMetalDecodeEligible(d *Decoder) bool {
-	if !denseMetalBatchEligible(d) || d.qkNorm || d.profiledRotary {
+	if !denseMetalBatchEligible(d) || d.sandwich || d.qkNorm || d.profiledRotary || d.hostExperts != nil {
 		return false
 	}
 	for i := range d.blocks {
@@ -346,14 +384,14 @@ func concurrentMetalDecodeEligible(d *Decoder) bool {
 
 func denseMetalBatchEligible(d *Decoder) bool {
 	if d == nil || d.kvStorage == kvF32 || d.rwkv || d.mamba || d.mamba2 || d.jamba || d.mla ||
-		d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm || d.noRope ||
+		d.postNorm || d.sandwich != d.ffnGeGLUTanh || d.parallelRes || d.parallelTwoNorm || d.noRope ||
 		d.lnBias || d.ffnGELU || d.ffnReLU2 || d.ffnGEGLU || (d.rotaryDim != d.dk && !d.profiledRotary) ||
 		d.attnCap != 0 || d.aliBiSlopes != nil || d.outBias != nil {
 		return false
 	}
 	for i := range d.blocks {
 		b := &d.blocks[i]
-		if b.qkNormAfterRoPE || b.moeRouter != nil || b.oBias != nil || b.fcBias != nil || b.projBias != nil {
+		if b.attentionSinks != nil || b.qkNormAfterRoPE || b.moeRouter != nil || b.oBias != nil || b.fcBias != nil || b.projBias != nil {
 			return false
 		}
 	}
@@ -378,6 +416,33 @@ func (d *Decoder) ProfileMetalStep(token, pos, maxEvents int) ([]float32, backen
 	if maxEvents < 1 || maxEvents > 2048 {
 		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalStep maxEvents=%d outside [1,2048]", maxEvents)
 	}
+	return d.profileMetal(maxEvents, false, func() ([]float32, error) { return d.Step(token, pos) })
+}
+
+// ProfileMetalStepN runs one Decoder.StepNLast over tokens at pos, as a prefill chunk, through the
+// same timestamp recorder as ProfileMetalStep and returns the last row's logits. It fails when the
+// chunk spans more than one command buffer, because the profile would then cover only part of it.
+func (d *Decoder) ProfileMetalStepN(tokens []int, pos, maxEvents int) ([]float32, backend.RecorderProfile, error) {
+	if d.ops.name != string(backend.Metal) || d.ops.newProfilingRecorder == nil {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalStepN requires the Metal backend, got %s", d.ops.name)
+	}
+	if len(tokens) == 0 || pos < 0 || pos+len(tokens) > d.maxLen {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu(%s): rows [%d,%d) out of [0,%d)", d.ops.name, pos, pos+len(tokens), d.maxLen)
+	}
+	if maxEvents < 1 || maxEvents > 2048 {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalStepN maxEvents=%d outside [1,2048]", maxEvents)
+	}
+	return d.profileMetal(maxEvents, true, func() ([]float32, error) {
+		// Record the model pass even if the caller enabled prompt reuse.
+		out := make([]float32, d.v)
+		if err := d.runPrefill(tokens, pos, true, false, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	})
+}
+
+func (d *Decoder) profileMetal(maxEvents int, single bool, run func() ([]float32, error)) ([]float32, backend.RecorderProfile, error) {
 	d.dropPending()
 	oldNewRecorder, oldNewDecodeRecorder, oldAsyncEncode := d.ops.newRecorder, d.ops.newDecodeRecorder, d.ops.asyncEncode
 	defer func() {
@@ -386,14 +451,19 @@ func (d *Decoder) ProfileMetalStep(token, pos, maxEvents int) ([]float32, backen
 		d.ops.asyncEncode = oldAsyncEncode
 	}()
 	var profile backend.RecorderProfile
+	recorders := 0
 	d.ops.newRecorder = func() (recorder, error) {
+		recorders++
 		return d.ops.newProfilingRecorder(maxEvents, &profile)
 	}
 	d.ops.newDecodeRecorder = d.ops.newRecorder
 	d.ops.asyncEncode = false
-	logits, err := d.Step(token, pos)
+	logits, err := run()
 	if err != nil {
 		return nil, backend.RecorderProfile{}, err
+	}
+	if single && recorders != 1 {
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: profiled call used %d command buffers, want 1", recorders)
 	}
 	return logits, profile, nil
 }

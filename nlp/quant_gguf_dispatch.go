@@ -1,6 +1,9 @@
 package nlp
 
 import (
+	"fmt"
+	"slices"
+
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/ggufdispatch"
 )
@@ -31,6 +34,19 @@ func QuantDenseFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantLlama, error) {
 	return load(raw.Metadata, raw.Tensors)
 }
 
+// QuantQwen3ASRFromGGUF loads the Qwen3-ASR text decoder from its qwen3vl
+// GGUF. Keep the weight mapping open while using it. Speech rows have ordinary
+// sequential positions on all rotary axes and no DeepStack features.
+func QuantQwen3ASRFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+	tokens, _ := meta["tokenizer.ggml.tokens"].([]any)
+	if meta["qwen3vl.n_deepstack_layers"] != uint32(0) ||
+		!slices.Contains(tokens, any("<|audio_start|>")) || !slices.Contains(tokens, any("<|audio_end|>")) ||
+		!slices.Contains(tokens, any("<asr_text>")) {
+		return nil, fmt.Errorf("nlp: qwen3vl requires a Qwen3-ASR checkpoint without DeepStack")
+	}
+	return quantLlamaArchFromGGUF("qwen3vl", meta, tensors, true)
+}
+
 var quantDenseMappedGGUFDecoders = map[string]func(map[string]any, map[string]gguf.QuantTensor) (*QuantLlama, error){
 	"granite": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantGraniteFromGGUF(meta, tensors, true)
@@ -38,8 +54,12 @@ var quantDenseMappedGGUFDecoders = map[string]func(map[string]any, map[string]gg
 	"hunyuan-dense": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantLlamaArchFromGGUF("hunyuan-dense", meta, tensors, true)
 	},
+	"k2-horizon": quantK2HorizonFromGGUF,
 	"llama": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantLlamaFromGGUF(meta, tensors, true)
+	},
+	"paddleocr": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+		return quantPaddleOCRFromGGUF(meta, tensors, true)
 	},
 	"phi3": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantPhi3FromGGUF(meta, tensors, true)
@@ -47,6 +67,7 @@ var quantDenseMappedGGUFDecoders = map[string]func(map[string]any, map[string]gg
 	"qwen2": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantLlamaArchFromGGUF("qwen2", meta, tensors, true)
 	},
+	"qwen3vl": QuantQwen3ASRFromGGUF,
 	"qwen3": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantLlamaArchFromGGUF("qwen3", meta, tensors, true)
 	},
@@ -71,35 +92,42 @@ func quantMappedGGUFLoader[M QuantModel](load func(*gguf.RawFileHandle) (M, erro
 }
 
 var quantGGUFDecoders = map[string]quantGGUFDecoder{
-	"command-r":     quantGGUFLoader(QuantCohereFromGGUF),
-	"deepseek2":     quantMappedGGUFLoader(QuantDeepSeekV2FromMappedGGUF),
-	"falcon":        quantGGUFLoader(QuantFalconFromGGUF),
-	"gemma":         quantGGUFLoader(QuantGemmaFromGGUF),
-	"gemma2":        quantGGUFLoader(QuantGemma2FromGGUF),
-	"gemma4":        quantMappedGGUFLoader(loadQuantGemma4),
-	"gptneox":       quantGGUFLoader(QuantGPTNeoXFromGGUF),
-	"granite":       quantGGUFLoader(QuantGraniteFromGGUF),
-	"hunyuan-dense": quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
-	"jamba":         quantGGUFLoader(QuantJambaFromGGUF),
-	"lfm2":          quantMappedGGUFLoader(loadQuantLFM),
-	"lfm2moe":       quantMappedGGUFLoader(loadQuantLFM),
-	"lfm3":          quantMappedGGUFLoader(loadQuantLFM),
-	"llama":         quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
-	"mamba":         quantGGUFLoader(QuantMambaFromGGUF),
-	"mamba2":        quantGGUFLoader(QuantMamba2FromGGUF),
-	"mixtral":       quantMappedGGUFLoader(QuantMixtralFromMappedGGUF),
-	"mpt":           quantGGUFLoader(QuantMPTFromGGUF),
-	"nemotron":      quantGGUFLoader(QuantNemotronFromGGUF),
-	"olmo2":         quantGGUFLoader(QuantOLMo2FromGGUF),
-	"phi3":          quantGGUFLoader(QuantPhi3FromGGUF),
-	"qwen2":         quantGGUFLoader(QuantQwen2FromGGUF),
-	"qwen2moe":      quantMappedGGUFLoader(QuantQwen2MoEFromMappedGGUF),
-	"qwen3":         quantGGUFLoader(QuantQwen3FromGGUF),
-	"qwen35":        quantGGUFLoader(QuantQwen35FromGGUF),
-	"qwen35moe":     quantGGUFLoader(QuantQwen35FromGGUF),
-	"qwen3moe":      quantMappedGGUFLoader(QuantQwen3MoEFromMappedGGUF),
-	"stablelm":      quantGGUFLoader(QuantStableLMFromGGUF),
-	"starcoder2":    quantGGUFLoader(QuantStarCoder2FromGGUF),
+	"command-r":      quantGGUFLoader(QuantCohereFromGGUF),
+	"deepseek2":      quantMappedGGUFLoader(QuantDeepSeekV2FromMappedGGUF),
+	"falcon":         quantGGUFLoader(QuantFalconFromGGUF),
+	"gemma":          quantGGUFLoader(QuantGemmaFromGGUF),
+	"gemma2":         quantGGUFLoader(QuantGemma2FromGGUF),
+	"gemma3":         quantMappedGGUFLoader(loadQuantGemmaText),
+	"gemma4":         quantMappedGGUFLoader(loadQuantGemmaText),
+	"gpt-oss":        quantMappedGGUFLoader(loadQuantGPTOSS),
+	"gptneox":        quantGGUFLoader(QuantGPTNeoXFromGGUF),
+	"granite":        quantGGUFLoader(QuantGraniteFromGGUF),
+	"hunyuan-dense":  quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
+	"jamba":          quantGGUFLoader(QuantJambaFromGGUF),
+	"k2-horizon":     quantMappedGGUFLoader(quantK2HorizonFromMappedGGUF),
+	"lfm2":           quantMappedGGUFLoader(loadQuantLFM),
+	"lfm2moe":        quantMappedGGUFLoader(loadQuantLFM),
+	"lfm3":           quantMappedGGUFLoader(loadQuantLFM),
+	"llama":          quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
+	"mamba":          quantGGUFLoader(QuantMambaFromGGUF),
+	"mamba2":         quantGGUFLoader(QuantMamba2FromGGUF),
+	"mixtral":        quantMappedGGUFLoader(QuantMixtralFromMappedGGUF),
+	"mpt":            quantGGUFLoader(QuantMPTFromGGUF),
+	"nemotron":       quantGGUFLoader(QuantNemotronFromGGUF),
+	"nemotron_h_moe": quantMappedGGUFLoader(loadQuantNemotronH),
+	"olmo2":          quantGGUFLoader(QuantOLMo2FromGGUF),
+	"paddleocr":      quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
+	"phi3":           quantGGUFLoader(QuantPhi3FromGGUF),
+	"qwen2":          quantGGUFLoader(QuantQwen2FromGGUF),
+	"qwen2moe":       quantMappedGGUFLoader(QuantQwen2MoEFromMappedGGUF),
+	"qwen3vl":        quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
+	"qwen3":          quantGGUFLoader(QuantQwen3FromGGUF),
+	"qwen35":         quantGGUFLoader(QuantQwen35FromGGUF),
+	"qwen35moe":      quantGGUFLoader(QuantQwen35FromGGUF),
+	"qwen3moe":       quantMappedGGUFLoader(QuantQwen3MoEFromMappedGGUF),
+	"spark2_5":       quantMappedGGUFLoader(loadQuantSpark),
+	"stablelm":       quantGGUFLoader(QuantStableLMFromGGUF),
+	"starcoder2":     quantGGUFLoader(QuantStarCoder2FromGGUF),
 
 	"inkling2_loop": quantMappedGGUFLoader(loadQuantInkling2),
 }

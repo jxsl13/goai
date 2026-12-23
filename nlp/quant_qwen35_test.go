@@ -2,10 +2,12 @@ package nlp_test
 
 import (
 	"math"
+	"runtime"
 	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp"
 )
@@ -291,28 +293,33 @@ func (s *qwen35LogitSampler) SampleWithHistory(logits []float64, _ []int) int {
 	return s.Sample(logits)
 }
 
-// TestQuantQwen35GenerateMatchesDecode covers two full prefill tiles and a
-// short tail, with both split and packed recurrence projections.
+// TestQuantQwen35GenerateMatchesDecode covers both a full final prefill
+// tile and a short tail, with split and packed recurrence projections.
 func TestQuantQwen35GenerateMatchesDecode(t *testing.T) {
-	t.Run("split", func(t *testing.T) { checkQwen35Prefill(t, openQwen35Fixture(t)) })
+	t.Run("split", func(t *testing.T) {
+		raw := openQwen35Fixture(t)
+		checkQwen35Prefill(t, raw, 64)
+		checkQwen35Prefill(t, raw, 67)
+	})
 	t.Run("packed", func(t *testing.T) {
 		raw, err := gguf.OpenRawModel(testutil.WriteQwen38GGUF(t, true))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer raw.Close()
-		checkQwen35Prefill(t, raw)
+		checkQwen35Prefill(t, raw, 64)
+		checkQwen35Prefill(t, raw, 67)
 	})
 }
 
-func checkQwen35Prefill(t *testing.T, raw *gguf.RawFileHandle) {
+func checkQwen35Prefill(t *testing.T, raw *gguf.RawFileHandle, promptSize int) {
 	t.Helper()
 	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	prompt := make([]int, 67)
+	prompt := make([]int, promptSize)
 	for i := range prompt {
 		prompt[i] = (i*29 + 7) % m.Config.Vocab
 	}
@@ -351,5 +358,45 @@ func checkQwen35Prefill(t *testing.T, raw *gguf.RawFileHandle) {
 	}
 	if st.Len() != len(got) {
 		t.Fatalf("state consumed %d tokens, want %d", st.Len(), len(got))
+	}
+}
+
+func TestQuantQwen35PrefillWorkerParity(t *testing.T) {
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 2 || parallel.Workers() < 2 {
+		t.Skip("requires two CPU workers")
+	}
+	t.Cleanup(func() { runtime.GOMAXPROCS(workers) })
+	raw := openQwen35Fixture(t)
+	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	prompt := make([]int, 97)
+	for i := range prompt {
+		prompt[i] = (i*13 + 19) % m.Config.Vocab
+	}
+	run := func(procs int) ([]int, [][]float64) {
+		t.Helper()
+		runtime.GOMAXPROCS(procs)
+		sampler := &qwen35LogitSampler{}
+		tokens, err := m.Generate(prompt, 4, sampler)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tokens, sampler.rows
+	}
+	want, serial := run(1)
+	got, parallelRows := run(workers)
+	if !slices.Equal(got, want) || len(parallelRows) != len(serial) {
+		t.Fatal("parallel prefill changed generation")
+	}
+	for row, values := range serial {
+		if !slices.EqualFunc(values, parallelRows[row], func(a, b float64) bool {
+			return math.Float64bits(a) == math.Float64bits(b)
+		}) {
+			t.Fatalf("parallel prefill changed logits at generation step %d", row)
+		}
 	}
 }

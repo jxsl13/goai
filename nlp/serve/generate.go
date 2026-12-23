@@ -13,19 +13,45 @@ import (
 	"unicode/utf8"
 
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
-	req, err := readJSONRequest[completionRequest](w, r)
+	limit := int64(maxRequestBytes)
+	if chat && s.cfg.Vision != nil {
+		limit = s.cfg.Vision.maxBytes()
+	}
+	if chat && s.cfg.Audio != nil {
+		if s.cfg.Vision == nil {
+			limit = s.cfg.Audio.MaxBytes
+		} else {
+			limit = min(limit, s.cfg.Audio.MaxBytes)
+		}
+	}
+	req, err := readJSONRequestLimit[completionRequest](w, r, limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	if !s.acceptsModel(req.Model) {
+	s.respond(w, r, req, chat, nil)
+}
+
+// respond shares generation between OpenAI requests and llama-server's
+// /infill. A prebuilt infill prompt selects the native response format.
+func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat bool, infill []int) {
+	model := s.cfg.Model
+	if id, named := s.loraModels[req.Model]; named {
+		if req.LoRA != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "a named LoRA model cannot be combined with a lora list")
+			return
+		}
+		req.LoRA = []loraEntry{{ID: id, Scale: 1}}
+		model = req.Model
+	} else if !s.acceptsModel(req.Model) {
 		writeError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q is unavailable", req.Model))
 		return
 	}
-	prepared, err := s.prepare(req, chat)
+	prepared, err := s.prepare(r.Context(), req, chat, infill)
 	if err != nil {
 		code := "invalid_request"
 		if errors.Is(err, errContext) {
@@ -38,13 +64,39 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	start := time.Now()
-	stream, err := s.cfg.Engine.Submit(ctx, prepared.batch)
+	var stream Stream
+	if media := prepared.media; media != nil {
+		if prepared.logprobs {
+			kind := "image"
+			if media.samples != nil {
+				kind = "audio"
+			}
+			writeError(w, http.StatusBadRequest, "invalid_request", "logprobs are not supported with "+kind+" input")
+			return
+		}
+		batch := prepared.batch
+		batch.ContextShift, batch.CachePrompt = nil, nil
+		if media.samples != nil {
+			stream, err = s.cfg.Audio.Engine.SubmitAudio(ctx, AudioRequest{BatchRequest: batch, Suffix: media.suffix, Samples: media.samples})
+		} else {
+			stream, err = s.cfg.Vision.Engine.SubmitImage(ctx, ImageRequest{BatchRequest: batch, Suffix: media.suffix, Image: media.image})
+		}
+	} else {
+		stream, err = s.cfg.Engine.Submit(ctx, prepared.batch)
+	}
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
+	if _, ok := stream.(scoredStream); prepared.logprobs && !ok {
+		writeError(w, http.StatusBadRequest, "invalid_request", "logprobs are not supported by this engine")
+		return
+	}
 	serial := s.stats.requests.Add(1)
 	promptTokens := len(prepared.batch.Prompt)
+	if counted, ok := stream.(interface{ PromptTokens() int }); ok {
+		promptTokens = counted.PromptTokens()
+	}
 	s.stats.promptTokens.Add(uint64(promptTokens))
 	id := fmt.Sprintf("cmpl-%d-%d", s.created, serial)
 	object := "text_completion"
@@ -52,7 +104,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		id = "chat" + id
 		object = "chat.completion"
 	}
-	response := completionResponse{ID: id, Object: object, Created: time.Now().Unix(), Model: s.cfg.Model}
+	response := completionResponse{ID: id, Object: object, Created: time.Now().Unix(), Model: model}
 
 	var send func(choice) error
 	if req.Stream {
@@ -65,13 +117,29 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 			response.Choices = []choice{c}
 			return sendEvent(w, response)
 		}
+		if infill != nil {
+			send = func(c choice) error {
+				if c.Text == nil || *c.Text == "" {
+					return nil
+				}
+				return sendEvent(w, nativeCompletion{Content: *c.Text})
+			}
+		}
 		if chat {
 			if err := send(choice{Delta: &message{Role: "assistant"}}); err != nil {
 				return
 			}
 		}
 	}
-	finish, text, tokens, err := s.generate(ctx, stream, prepared, start, send, chat)
+	var stopPings func()
+	if send != nil && s.cfg.SSEPingInterval > 0 {
+		send, stopPings = withPings(ctx, cancel, w, s.cfg.SSEPingInterval, send)
+		defer stopPings()
+	}
+	finish, text, reasoning, tokens, scores, err := s.generate(ctx, stream, prepared, start, send, chat)
+	if stopPings != nil {
+		stopPings()
+	}
 	if err != nil {
 		if req.Stream {
 			if ctx.Err() == nil {
@@ -85,7 +153,28 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		return
 	}
 
-	reply := message{Role: "assistant", Content: &text}
+	if infill != nil {
+		final := nativeCompletion{Stop: true, Model: model, TokensPredicted: tokens, TokensEvaluated: promptTokens}
+		if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
+			final.TokensCached = cache.CachedPromptTokens()
+		}
+		if req.Stream {
+			_ = sendEvent(w, final)
+			return
+		}
+		final.Content = text
+		writeJSON(w, http.StatusOK, final)
+		return
+	}
+	if p := prepared.prefill; p != nil && !req.Stream {
+		// With reasoning_format none the restored thinking prefix in the
+		// content already holds a continued thought.
+		if p.reasoning != "" && (prepared.reasoning == nil || prepared.reasoning.extract) {
+			reasoning = new(p.reasoning + derefString(reasoning))
+		}
+		text = p.content + text
+	}
+	reply := message{Role: "assistant", Content: &text, ReasoningContent: reasoning}
 	if len(prepared.tools) > 0 {
 		calls, visible, _ := nlp.ParseToolCalls(s.cfg.Template.Family(), text, prepared.tools...)
 		if req.ParallelToolCalls != nil && !*req.ParallelToolCalls && len(calls) > 1 {
@@ -124,7 +213,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		}
 	}
 	if !req.Stream {
-		response.Choices = []choice{{FinishReason: &finish}}
+		response.Choices = []choice{{FinishReason: &finish, Logprobs: scores}}
 		if chat {
 			response.Choices[0].Message = &reply
 		} else {
@@ -138,11 +227,21 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		for i := range reply.ToolCalls {
 			reply.ToolCalls[i].Index = new(i)
 		}
-		if err := send(choice{Delta: &message{Content: reply.Content, ToolCalls: reply.ToolCalls}}); err != nil {
+		// Reasoning and content travel in separate deltas, as without tools.
+		if reply.ReasoningContent != nil {
+			if err := send(choice{Delta: &message{ReasoningContent: reply.ReasoningContent}}); err != nil {
+				return
+			}
+		}
+		if err := send(choice{Delta: &message{Content: reply.Content, ToolCalls: reply.ToolCalls}, Logprobs: scores}); err != nil {
 			return
 		}
+		scores = nil
 	}
 	end := choice{FinishReason: &finish}
+	if scores != nil && len(scores.Content) > 0 {
+		end.Logprobs = scores // tokens whose text the stop filter held back
+	}
 	if chat {
 		end.Delta = &message{}
 	} else {
@@ -161,6 +260,13 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 	_ = http.NewResponseController(w).Flush()
 }
 
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func sendEvent(w http.ResponseWriter, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -172,34 +278,94 @@ func sendEvent(w http.ResponseWriter, v any) error {
 	return http.NewResponseController(w).Flush()
 }
 
+// scoredStream is a Stream that also reports each token's log probabilities.
+type scoredStream interface {
+	NextToken(context.Context) (gpu.BatchToken, error)
+}
+
+// generate streams the reply through send, or collects it when send is nil
+// or tools are active. With logprobs it returns the scores not yet sent: all
+// of them when collecting, otherwise those of tokens whose text is still held
+// back. Streamed chunks carry the scores of the tokens they complete. A chat
+// reply's thinking block goes to reasoning, which is nil when none opened.
 func (s *server) generate(ctx context.Context, stream Stream, req generationRequest, start time.Time,
-	send func(choice) error, chat bool) (finish, text string, tokens int, err error) {
+	send func(choice) error, chat bool) (finish, text string, reasoning *string, tokens int, scores *choiceLogprobs, err error) {
 	var filter textFilter
-	var visible strings.Builder
+	var visible, thought strings.Builder
 	var last time.Time
 	finish = "length"
-	emit := func(piece string) error {
+	collect := send == nil || len(req.tools) > 0
+	if req.logprobs {
+		scores = &choiceLogprobs{Content: []tokenLogprob{}}
+	}
+	var split *reasoningSplitter
+	prefix := ""
+	if chat && req.reasoning != nil {
+		if req.reasoning.extract {
+			split = newReasoningSplitter(req.reasoning)
+		} else if req.prefill == nil || send == nil {
+			// Streamed continuations carry only new text.
+			prefix = req.reasoning.prefix
+		}
+	}
+	deliver := func(piece string, reasoning bool) error {
 		if piece == "" {
 			return nil
 		}
-		if send == nil || len(req.tools) > 0 {
-			visible.WriteString(piece)
+		if collect {
+			if reasoning {
+				thought.WriteString(piece)
+			} else {
+				visible.WriteString(piece)
+			}
 			return nil
 		}
+		c := choice{Text: &piece}
 		if chat {
-			return send(choice{Delta: &message{Content: &piece}})
+			c = choice{Delta: &message{Content: &piece}}
+			if reasoning {
+				c = choice{Delta: &message{ReasoningContent: &piece}}
+			}
 		}
-		return send(choice{Text: &piece})
+		if scores != nil {
+			c.Logprobs, scores = scores, &choiceLogprobs{Content: []tokenLogprob{}}
+		}
+		return send(c)
 	}
+	emit := func(piece string, final bool) error {
+		if split == nil {
+			if prefix != "" && (piece != "" || final) {
+				piece, prefix = prefix+piece, ""
+			}
+			return deliver(piece, false)
+		}
+		thinking, content := split.push(piece, final)
+		if err := deliver(thinking, true); err != nil {
+			return err
+		}
+		return deliver(content, false)
+	}
+	var transcriptStart *int
+	if req.media != nil && req.media.samples != nil && !s.cfg.Generation.Special {
+		transcriptStart = s.cfg.Audio.TranscriptStart
+	}
+	scored, _ := stream.(scoredStream)
 	var prev []int
 	for tokens < req.batch.MaxNew {
-		id, err := stream.Next(ctx)
+		var token gpu.BatchToken
+		var err error
+		if req.logprobs {
+			token, err = scored.NextToken(ctx)
+		} else {
+			token.ID, err = stream.Next(ctx)
+		}
+		id := token.ID
 		if errors.Is(err, io.EOF) {
 			finish = "stop"
 			break
 		}
 		if err != nil {
-			return "", "", tokens, err
+			return "", "", nil, tokens, nil, err
 		}
 		tokens++
 		now := time.Now()
@@ -211,32 +377,93 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 		last = now
 		s.stats.outputTokens.Add(1)
 		if slices.Contains(s.cfg.EOS, id) {
+			if req.ignoreEOS {
+				continue
+			}
 			finish = "stop"
 			break
 		}
-		piece := s.cfg.Tokenizer.Decode([]int{id})
+		if transcriptStart != nil {
+			if id == *transcriptStart {
+				transcriptStart = nil
+			}
+			continue
+		}
+		piece := s.tokenPiece(prev, id)
+		if scores != nil {
+			scores.Content = append(scores.Content, s.tokenLogprob(prev, piece, token))
+		}
 		switch s.cfg.Tokenizer.(type) {
 		case *nlp.SPM, *nlp.Unigram:
-			// These tokenizers strip the initial dummy space of each decode.
-			if len(prev) != 0 {
-				both := s.cfg.Tokenizer.Decode([]int{prev[0], id})
-				piece = strings.TrimPrefix(both, s.cfg.Tokenizer.Decode(prev))
-			}
 			prev = append(prev[:0], id)
 		}
 		delta, hit := filter.push(piece, req.stops)
-		if err := emit(delta); err != nil {
-			return "", "", tokens, err
+		if err := emit(delta, false); err != nil {
+			return "", "", nil, tokens, nil, err
 		}
 		if hit {
 			finish = "stop"
 			break
 		}
 	}
-	if err := emit(strings.ToValidUTF8(filter.pending, "\uFFFD")); err != nil {
-		return "", "", tokens, err
+	if err := emit(strings.ToValidUTF8(filter.pending, "\uFFFD"), true); err != nil {
+		return "", "", nil, tokens, nil, err
 	}
-	return finish, visible.String(), tokens, nil
+	if thought.Len() > 0 {
+		reasoning = new(thought.String())
+	}
+	return finish, visible.String(), reasoning, tokens, scores, nil
+}
+
+// tokenPiece is the text id adds after prev, the previous generated token.
+func (s *server) tokenPiece(prev []int, id int) string {
+	piece := s.cfg.Tokenizer.Decode([]int{id})
+	if !s.cfg.Generation.Special && s.hiddenControl(piece, id) {
+		return ""
+	}
+	switch s.cfg.Tokenizer.(type) {
+	case *nlp.SPM, *nlp.Unigram:
+		// These tokenizers strip the initial dummy space of each decode.
+		if len(prev) != 0 {
+			both := s.cfg.Tokenizer.Decode([]int{prev[0], id})
+			piece = strings.TrimPrefix(both, s.cfg.Tokenizer.Decode(prev))
+		}
+	}
+	return piece
+}
+
+// hiddenControl reports whether id is a control or unknown token whose text
+// replies leave out, as llama-server does without --special. piece is its
+// text; the parser markers of the template stay.
+func (s *server) hiddenControl(piece string, id int) bool {
+	if piece == "" || !s.cfg.Tokenizer.ContainsControlToken(piece) ||
+		!slices.Equal(s.cfg.Tokenizer.EncodeSpecial(piece), []int{id}) {
+		return false
+	}
+	return !slices.Contains(s.cfg.Template.PreservedTokens(), piece)
+}
+
+// tokenLogprob formats a generated token's scores. The scheduler lists the
+// sampled token first, then the top candidates.
+func (s *server) tokenLogprob(prev []int, piece string, token gpu.BatchToken) tokenLogprob {
+	out := tokenLogprob{ID: token.ID, Token: piece, Bytes: tokenBytes(piece), TopLogprobs: []topLogprob{}}
+	if len(token.Logprobs) == 0 {
+		return out
+	}
+	out.Logprob = float64(token.Logprobs[0].Logprob)
+	for _, c := range token.Logprobs[1:] {
+		text := s.tokenPiece(prev, c.ID)
+		out.TopLogprobs = append(out.TopLogprobs, topLogprob{ID: c.ID, Token: text, Bytes: tokenBytes(text), Logprob: float64(c.Logprob)})
+	}
+	return out
+}
+
+func tokenBytes(text string) []int {
+	out := make([]int, len(text))
+	for i := range len(text) {
+		out[i] = int(text[i])
+	}
+	return out
 }
 
 type textFilter struct{ pending string }

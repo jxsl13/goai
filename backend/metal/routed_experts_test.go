@@ -20,9 +20,19 @@ func TestRoutedQ4KSwiGLU(t *testing.T) {
 	if !Available() {
 		t.Skip("Metal unavailable")
 	}
-	const tokens, dim, hidden = 67, 256, 512
-	// The transpose forces a strided source. Expert zero handles every token;
-	// two others split alternating tokens across partial 32-row tiles.
+	const tokens, dim, hidden = 75, 256, 512
+	// Expert zero handles every token. Route the second choice in a
+	// noncontiguous order. Exercise a full eight-row tile, then leave
+	// one valid row in the second, third and fourth SIMD groups.
+	var second [tokens]int
+	row := 0
+	for i, count := range [...]int{8, 9, 17, 25, 16} {
+		for range count {
+			second[row] = i + 1
+			row = (row + 13) % tokens
+		}
+	}
+	// The transpose forces a strided source.
 	base := tensor.New(tensor.F32, tensor.Shape{dim, tokens})
 	for i := range base.Storage().F32() {
 		base.Storage().F32()[i] = float32(math.Sin(float64(i*7+1)) * .25)
@@ -31,7 +41,7 @@ func TestRoutedQ4KSwiGLU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	experts := make([]backend.Q4KExpert, 3)
+	experts := make([]backend.Q4KExpert, 6)
 	makeWeight := func(n, k, seed int) ([]byte, []float32) {
 		v := tensor.New(tensor.F32, tensor.Shape{n, k})
 		for i := range v.Storage().F32() {
@@ -64,7 +74,7 @@ func TestRoutedQ4KSwiGLU(t *testing.T) {
 		for row := range tokens {
 			weight := float32(.75)
 			if i != 0 {
-				if i != 1+row%2 {
+				if i != second[row] {
 					continue
 				}
 				weight = .25

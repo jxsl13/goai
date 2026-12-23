@@ -192,22 +192,80 @@ func Conv2D(x, w, bias *tensor.Tensor, stride, pad int) (*tensor.Tensor, error) 
 	return out[0], nil
 }
 
+// PoolOption configures MaxPool2D and AvgPool2D.
+type PoolOption func(*backend.PoolAttrs)
+
+// WithPoolPad pads every spatial edge by pad before pooling, as PyTorch's padding
+// argument does: −Inf for max pooling, zeros counted in the average for average
+// pooling. pad may be at most kernel/2.
+func WithPoolPad(pad int) PoolOption {
+	return func(a *backend.PoolAttrs) { a.Pad = pad }
+}
+
 // MaxPool2D / AvgPool2D pool k×k windows; stride 0 means stride = kernel.
-func MaxPool2D(x *tensor.Tensor, kernel, stride int) (*tensor.Tensor, error) {
-	return poolOp(backend.OpMaxPool2D, x, kernel, stride)
+func MaxPool2D(x *tensor.Tensor, kernel, stride int, opts ...PoolOption) (*tensor.Tensor, error) {
+	return poolOp(backend.OpMaxPool2D, x, kernel, stride, opts)
+}
+
+// ConvTranspose2D applies transposed convolution to x[N,Cin,H,W] with
+// weights[Cin,Cout/groups,KH,KW] and an optional bias[Cout].
+func ConvTranspose2D(x, weights, bias *tensor.Tensor, attrs backend.ConvTranspose2DAttrs) (*tensor.Tensor, error) {
+	if bias == nil {
+		return eagerA(backend.OpConvTranspose2D, attrs, x, weights)
+	}
+	return eagerA(backend.OpConvTranspose2D, attrs, x, weights, bias)
 }
 
 // AvgPool2D pools k×k windows of x[NCHW] by average; stride 0 means stride = kernel.
-func AvgPool2D(x *tensor.Tensor, kernel, stride int) (*tensor.Tensor, error) {
-	return poolOp(backend.OpAvgPool2D, x, kernel, stride)
+func AvgPool2D(x *tensor.Tensor, kernel, stride int, opts ...PoolOption) (*tensor.Tensor, error) {
+	return poolOp(backend.OpAvgPool2D, x, kernel, stride, opts)
 }
 
-func poolOp(op backend.Op, x *tensor.Tensor, kernel, stride int) (*tensor.Tensor, error) {
+func poolOp(op backend.Op, x *tensor.Tensor, kernel, stride int, opts []PoolOption) (*tensor.Tensor, error) {
 	attrs := backend.PoolAttrs{Kernel: kernel}
 	if stride > 0 {
 		attrs.Stride = stride
 	}
+	for _, o := range opts {
+		o(&attrs)
+	}
 	return eagerA(op, attrs, x)
+}
+
+// Upsample2D resizes x[N,C,H,W] to [N,C,outH,outW] with backend.UpsampleNearest
+// (PyTorch mode="nearest") or backend.UpsampleBilinear (mode="bilinear",
+// align_corners=False).
+func Upsample2D(x *tensor.Tensor, outH, outW int, mode backend.UpsampleMode) (*tensor.Tensor, error) {
+	return eagerA(backend.OpUpsample2D, backend.UpsampleAttrs{OutH: outH, OutW: outW, Mode: mode}, x)
+}
+
+// GridSample samples x[N,C,H,W] at the points of grid[N,Ho,Wo,2] and returns
+// [N,C,Ho,Wo]. Grid points are (x, y) pairs normalized to [-1, 1]; samples are
+// bilinear and points outside the image read zero, as PyTorch's
+// grid_sample(mode="bilinear", padding_mode="zeros", align_corners=alignCorners).
+func GridSample(x, grid *tensor.Tensor, alignCorners bool) (*tensor.Tensor, error) {
+	return eagerA(backend.OpGridSample, backend.GridSampleAttrs{AlignCorners: alignCorners}, x, grid)
+}
+
+// ReflectPad2D mirrors the interior along each edge of an F32 or F64
+// NCHW tensor. Pads are non-negative and smaller than their input dimensions.
+func ReflectPad2D(x *tensor.Tensor, left, right, top, bottom int) (*tensor.Tensor, error) {
+	return eagerA(backend.OpReflectPad2D, backend.ReflectPad2DAttrs{
+		Left: left, Right: right, Top: top, Bottom: bottom,
+	}, x)
+}
+
+// RFFT2 transforms the last two axes of a real F32 or F64 tensor.
+// The result is [..., H, W/2+1, 2], with real and imaginary values in the
+// last axis and the same scalar dtype as x.
+func RFFT2(x *tensor.Tensor, norm backend.FFTNorm) (*tensor.Tensor, error) {
+	return eagerA(backend.OpRFFT2, backend.FFT2Attrs{Norm: norm}, x)
+}
+
+// IRFFT2 returns the real inverse of a packed [..., H, W/2+1, 2] spectrum.
+// width is the original real width, which disambiguates odd and even sizes.
+func IRFFT2(spectrum *tensor.Tensor, width int, norm backend.FFTNorm) (*tensor.Tensor, error) {
+	return eagerA(backend.OpIRFFT2, backend.FFT2Attrs{Width: width, Norm: norm}, spectrum)
 }
 
 // Softmax applies the numerically stable softmax over the last axis.

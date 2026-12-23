@@ -52,6 +52,10 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 		if draw.Temperature <= 0 {
 			inv = 0
 		}
+		filterInv := inv
+		if draw.TemperatureLast && inv != 0 {
+			filterInv = 1 // the filters see the unscaled distribution
+		}
 		if width >= 1<<24 || inv != 0 && !(inv >= 0x1p-126 && inv <= math.MaxFloat32) {
 			continue
 		}
@@ -72,7 +76,7 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 			offsets = append(offsets, uint32(adjustedRows*width+patch.ID))
 			patches = append(patches, rounded)
 		}
-		if math.IsInf(errBound, 1) || errBound*inv > 0.01 {
+		if math.IsInf(errBound, 1) || errBound*max(inv, filterInv) > 0.01 {
 			offsets, patches = offsets[:patchStart], patches[:patchStart]
 			continue
 		}
@@ -86,13 +90,13 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 			}
 		}
 		params = append(params, C.mtl_sample_draw{
-			inv_temperature: C.float(inv), top_p: C.float(draw.TopP),
+			inv_temperature: C.float(filterInv), top_p: C.float(draw.TopP),
 			uniform: C.float(draw.Uniform), row: C.uint32_t(draw.Row),
 			top_k: C.uint32_t(min(draw.TopK, width)), min_p: C.float(draw.MinP),
-			radius: C.float(radius), adjusted: adjusted,
+			radius: C.float(radius), adjusted: adjusted, draw_inv_temperature: C.float(inv),
 		})
 		index = append(index, i)
-		rounding = append(rounding, math.Expm1(2*errBound*inv))
+		rounding = append(rounding, math.Expm1(2*errBound*max(inv, filterInv)))
 	}
 	if len(params) == 0 {
 		return nil
@@ -202,6 +206,42 @@ func (b *DeviceBuffer) DownloadF32Range(offset int, dst []float32) error {
 	runtime.KeepAlive(b)
 	if rc != 0 {
 		return fmt.Errorf("metal: range download failed (%d)", int(rc))
+	}
+	return nil
+}
+
+// DownloadBytesRange copies length(dst) bytes starting at byte offset from
+// the buffer's shared storage, whatever its element type. The caller must
+// ensure no in-flight command writes the range.
+func (b *DeviceBuffer) DownloadBytesRange(offset int, dst []byte) error {
+	if b.handle == nil || offset < 0 || offset > b.ByteLen() || len(dst) > b.ByteLen()-offset {
+		return fmt.Errorf("metal: invalid byte download range")
+	}
+	if len(dst) == 0 {
+		return nil
+	}
+	rc := C.mtl_devbuf_download_range(b.handle, unsafe.Pointer(&dst[0]), C.size_t(offset), C.size_t(len(dst)))
+	runtime.KeepAlive(b)
+	if rc != 0 {
+		return fmt.Errorf("metal: byte range download failed (%d)", int(rc))
+	}
+	return nil
+}
+
+// UploadBytesRange copies src into the buffer's shared storage at byte
+// offset, whatever its element type. The caller must ensure no in-flight
+// command reads or writes the range.
+func (b *DeviceBuffer) UploadBytesRange(offset int, src []byte) error {
+	if b.handle == nil || offset < 0 || offset > b.ByteLen() || len(src) > b.ByteLen()-offset {
+		return fmt.Errorf("metal: invalid byte upload range")
+	}
+	if len(src) == 0 {
+		return nil
+	}
+	rc := C.mtl_devbuf_upload_range(b.handle, unsafe.Pointer(&src[0]), C.size_t(offset), C.size_t(len(src)))
+	runtime.KeepAlive(b)
+	if rc != 0 {
+		return fmt.Errorf("metal: byte range upload failed (%d)", int(rc))
 	}
 	return nil
 }

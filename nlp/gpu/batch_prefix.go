@@ -8,23 +8,172 @@ import (
 	"github.com/jxsl13/goai/internal/generation"
 )
 
-// Reuse complete KV blocks. Short prefixes cost less to evaluate and the
-// partial block remains private to each request.
+// A periodic stop can become a known fork or the end of a prompt.
+// Keep the stronger use when a page serves more than one purpose.
+type checkpointKind uint8
+
+const (
+	periodicCheckpoint checkpointKind = iota
+	tailCheckpoint                    // one of the last two stops before the prompt end
+	branchCheckpoint
+	promptCheckpoint
+	sharedCheckpoint // in the part of a prompt that new conversations share
+)
+
+// Full blocks can be shared directly. A partial block needs a private copy.
 const sharedPromptBlock = 32
+
+// sharedPromptTokens counts only complete KV blocks. Fixed-size array
+// equality lets the compiler compare a whole block at a time.
+func sharedPromptTokens(a, b []int) int {
+	n := 0
+	for len(a) >= sharedPromptBlock && len(b) >= sharedPromptBlock {
+		if *(*[sharedPromptBlock]int)(a) != *(*[sharedPromptBlock]int)(b) {
+			break
+		}
+		n += sharedPromptBlock
+		a, b = a[sharedPromptBlock:], b[sharedPromptBlock:]
+	}
+	return n
+}
+
+// nextQwenPromptCheckpoint keeps periodic snapshots through long prompts
+// and records the last reusable full page before their private tail.
+func (b *batchIteration) nextQwenPromptCheckpoint(pos, promptEnd int) int {
+	limit := b.checkpointLimit
+	if limit == -1 || limit == 1 {
+		return promptEnd
+	}
+	step := b.checkpointSpacing
+	last := promptEnd - promptEnd%sharedPromptBlock
+	if last < min(step, qwenPromptCheckpointTokens) || last <= pos {
+		return promptEnd
+	}
+	next := pos + min(step-pos%step, last-pos)
+	if limit == 0 {
+		return next
+	}
+	// Reserve the prompt checkpoint and any separate last full page.
+	// Skip periodic stops that would be evicted during this same prefill.
+	remaining := limit - 1
+	if last < promptEnd {
+		remaining--
+	}
+	if remaining == 0 {
+		return last
+	}
+	periods := (last - 1) / step
+	if periods > remaining {
+		next = max(next, (periods-remaining+1)*step)
+	}
+	return next
+}
+
+// keepPromptCheckpoint spreads the available snapshots over the stops
+// selected by nextQwenPromptCheckpoint. Do not merge the intervening
+// prefill chunks: that changes the projection widths and their rounding.
+func (b *batchIteration) keepPromptCheckpoint(pos, end, queued int) bool {
+	capacity := b.checkpointSlots
+	if capacity == 0 {
+		return true
+	}
+	if queued > 0 && queued < pos {
+		// Later periodic snapshots must leave room for the known branch
+		// under both the byte budget and the per-slot checkpoint limit.
+		if b.checkpointLimit > 0 {
+			capacity = min(capacity, b.checkpointLimit)
+		}
+		capacity--
+	} else if b.checkpointLimit > 0 && b.checkpointLimit <= capacity {
+		return true
+	}
+	// The final prompt state is saved separately. Reserve another slot
+	// when its last full page precedes the end.
+	last := end - end%sharedPromptBlock
+	if pos == last {
+		return capacity >= 2
+	}
+	reserved := 1
+	if last < end {
+		reserved++
+	}
+	keep := capacity - reserved
+	if keep <= 0 {
+		return false
+	}
+	periods := (last - 1) / b.checkpointSpacing
+	eligible := periods
+	if b.checkpointLimit > 0 {
+		eligible = min(eligible, b.checkpointLimit-reserved)
+	}
+	if keep >= eligible {
+		return true
+	}
+	// Keep the last stop in each equal fraction of the eligible range.
+	i := pos/b.checkpointSpacing - (periods - eligible)
+	return i*keep/eligible != (i-1)*keep/eligible
+}
 
 type promptPrefixFork struct {
 	source, target gpudecode.BatchSequence
-	length         int
+	length         int // requested prefix, reduced to the committed length on fallback
 }
 
 type concurrentPromptDecoder interface {
 	promptForkNeedsLiveState() bool
+	canForkPromptTail() bool
+	promptLoRADefaults() []float32
 	forkPromptPrefixes([]promptPrefixFork) error
 }
 
 type scheduledPrefixFork struct {
 	source, target *scheduledBatchRequest
 	length         int
+}
+
+// A recurrent decoder cannot rewind to a branch once prefill passes it.
+// Save the best available branch for the queue head, even while other
+// slots are decoding. Memoize the comparison on the waiting request so
+// admission or cancellation invalidates both matches and misses.
+func (s *BatchScheduler) planQueuedPrefix(running []*scheduledBatchRequest) {
+	var next, leader *scheduledBatchRequest
+	shared := 0
+	checked := false
+	for _, r := range running {
+		if !r.reusePrompt || r.mtp || r.pos >= r.promptLen-1 || r.preempted {
+			continue
+		}
+		if !checked {
+			s.mu.Lock()
+			if len(s.waiting) > 0 {
+				next = s.waiting[0]
+			}
+			s.mu.Unlock()
+			checked = true
+			// A preempted request can return with an old plan.
+			if next != nil && !next.preempted {
+				if next.prefixPlanned {
+					return
+				}
+				next.prefixPlanned = true
+			}
+		}
+		r.queuedPrefix = 0
+		if next == nil || !next.reusePrompt || next.mtp || next.preempted || !slices.Equal(r.lora, next.lora) {
+			continue
+		}
+		n := generation.SharedPrefix(r.history[:r.promptLen-1], next.history[:next.promptLen-1])
+		if n <= shared || n >= r.promptLen-1 || n < sharedPromptBlock || n != r.pos && n-r.pos < sharedPromptBlock {
+			continue
+		}
+		leader, shared = r, n
+	}
+	if leader != nil {
+		leader.queuedPrefix = shared
+		if shared == leader.pos {
+			leader.rememberBlockPrefix(shared, branchCheckpoint)
+		}
+	}
 }
 
 // sharePromptPrefixes either reuses committed state or advances one request
@@ -37,10 +186,20 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	if dec == nil || len(running) < 2 {
 		return nil
 	}
+	tails := dec.canForkPromptTail()
+	minimum := sharedPromptBlock
+	if tails {
+		minimum = 1
+	}
 	b.prefixOrder = b.prefixOrder[:0]
 	pending := false
 	for i, r := range running {
-		if !r.mtp && len(r.history)-1 >= sharedPromptBlock {
+		// An MTP fork copies both live models. Only prompt rows have a
+		// matching draft history suitable for another prefill.
+		if r.mtp && (b.mtpForkRows == 0 || r.lora != nil || r.preempted || r.promptLen != len(r.history)) {
+			continue
+		}
+		if r.reusePrompt && len(r.history)-1 >= minimum {
 			b.prefixOrder = append(b.prefixOrder, i)
 			pending = pending || r.pos < len(r.history)-1
 		}
@@ -52,8 +211,28 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		history := running[i].history
 		return history[:len(history)-1]
 	}
+	// Group by draft mode and effective adapter mix before sorting by tokens.
+	// Interleaved requests with compatible state then remain adjacent.
+	defaults := dec.promptLoRADefaults()
+	mix := func(i int) []float32 {
+		if scales := running[i].lora; scales != nil {
+			return scales
+		}
+		return defaults
+	}
 	slices.SortFunc(b.prefixOrder, func(i, j int) int {
-		if cmp := slices.Compare(prefix(i), prefix(j)); cmp != 0 {
+		if running[i].mtp != running[j].mtp {
+			if running[i].mtp {
+				return 1
+			}
+			return -1
+		}
+		if order := slices.Compare(mix(i), mix(j)); order != 0 {
+			return order
+		}
+		a, b := prefix(i), prefix(j)
+		n := sharedPromptTokens(a, b)
+		if cmp := slices.Compare(a[n:], b[n:]); cmp != 0 {
 			return cmp
 		}
 		return i - j
@@ -62,8 +241,23 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	// length of the adjacent pairs. Compute each pair's token match once.
 	b.prefixShared = slices.Grow(b.prefixShared[:0], len(b.prefixOrder))[:len(b.prefixOrder)]
 	for i := 1; i < len(b.prefixOrder); i++ {
-		shared := generation.SharedPrefix(prefix(b.prefixOrder[i-1]), prefix(b.prefixOrder[i]))
-		b.prefixShared[i] = shared - shared%sharedPromptBlock
+		left, right := b.prefixOrder[i-1], b.prefixOrder[i]
+		if running[left].mtp != running[right].mtp || !slices.Equal(mix(left), mix(right)) {
+			b.prefixShared[i] = 0
+			continue
+		}
+		a, c := prefix(left), prefix(right)
+		n := sharedPromptTokens(a, c)
+		// With at least one full page in common, extend a fork through
+		// another eight-row projection tile. A complete match can also
+		// save a shorter tail without introducing a new split.
+		if tails || running[left].mtp {
+			extra := generation.SharedPrefix(a[n:], c[n:])
+			if n+extra == min(len(a), len(c)) || n > 0 && extra >= 8 {
+				n += extra
+			}
+		}
+		b.prefixShared[i] = n
 	}
 	b.prefillEnd = slices.Grow(b.prefillEnd, len(running))[:len(running)]
 	b.prefillWait = slices.Grow(b.prefillWait, len(running))[:len(running)]
@@ -83,8 +277,25 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 			if source.pos < target.pos || source.pos == target.pos && j > i {
 				return
 			}
+			// A shorter request must not split a longer prefill for a
+			// partial page. Equal prompts can wait for one leader.
+			if source.mtp {
+				// Let the leader run its normal groups. Once its next full
+				// batch could cross the fork, copy the committed state.
+				// Cutting the group at the junction changes projection widths.
+				if source.pos > shared {
+					return
+				}
+				if min(b.mtpForkRows, len(prefix(j))-source.pos) > shared-source.pos {
+					shared = source.pos
+				}
+			} else if source.pos < shared && len(prefix(i)) != len(prefix(j)) {
+				shared -= shared % sharedPromptBlock
+			}
 			ready := min(shared, source.pos)
-			ready -= ready % sharedPromptBlock
+			if ready < shared && !source.mtp {
+				ready -= ready % sharedPromptBlock
+			}
 			if ready > copied && (!exact || ready == source.pos) {
 				copied, readySource = ready, source
 			}
@@ -113,7 +324,7 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		}
 		if future >= 0 && boundary > copied {
 			b.prefillWait[i] = true
-			if stop := b.prefillEnd[future]; stop == 0 || boundary < stop {
+			if stop := b.prefillEnd[future]; !target.mtp && (stop == 0 || boundary < stop) {
 				b.prefillEnd[future] = boundary
 			}
 		} else if readySource != nil {
@@ -144,7 +355,20 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	if err := dec.forkPromptPrefixes(b.prefixForks); err != nil {
 		return err
 	}
-	for _, fork := range b.prefixCandidates {
+	for i, fork := range b.prefixCandidates {
+		// A decoder without a spare page may commit only whole blocks.
+		fork.length = b.prefixForks[i].length
+		// Save a branch before the prompts diverge. The normal prompt
+		// checkpoint already covers a complete partial-page match.
+		if exact && fork.length > fork.target.pos {
+			save := fork.length < b.checkpointSpacing
+			if fork.length%sharedPromptBlock != 0 {
+				save = fork.length+1 < len(fork.source.history)
+			}
+			if save {
+				fork.source.rememberBlockPrefix(fork.length, branchCheckpoint)
+			}
+		}
 		target := fork.target
 		saved := fork.length - target.pos
 		target.pos = fork.length

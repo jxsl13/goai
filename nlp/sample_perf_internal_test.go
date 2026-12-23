@@ -3,6 +3,7 @@ package nlp
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"testing"
 
@@ -454,5 +455,86 @@ func TestSmallTopKMatchesDenseDistribution(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkQwen35SampleToken(b *testing.B) {
+	row := tensor.New(tensor.F32, tensor.Shape{1, 248320})
+	for i := range row.Storage().F32() {
+		row.Storage().F32()[i] = float32((i*71)%32749) / 1024
+	}
+	history := []int{1, 2, 1, 2, 3, 5}
+	for _, tc := range []struct {
+		name string
+		s    TokenSampler
+	}{
+		{"top-k", NewSampler(7, WithTopK(40), WithTemperature(0.8))},
+		{"repeat", NewSampler(7, WithTopK(40), WithRepeatPenalty(1.1))},
+		{"mirostat", NewMirostat(7, WithLlamaMirostat(2, 0.8))},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				sampleToken(tc.s, row, history)
+			}
+		})
+	}
+}
+
+type retainingRowSampler struct {
+	*Sampler
+	rows [][]float64
+}
+
+func (s *retainingRowSampler) SampleWithHistory(logits []float64, history []int) int {
+	s.rows = append(s.rows, logits)
+	return s.Sampler.SampleWithHistory(logits, history)
+}
+
+func TestSampleTokenRowOwnership(t *testing.T) {
+	s := &retainingRowSampler{Sampler: Greedy()}
+	row := tensor.New(tensor.F32, tensor.Shape{1, 4})
+	for i := range 4 {
+		clear(row.Storage().F32())
+		row.Storage().F32()[i] = 1
+		if got := sampleToken(s, row, nil); got != i {
+			t.Fatalf("draw %d selected token %d", i, got)
+		}
+		sampleToken(NewSampler(7, WithRepeatPenalty(2)), row, []int{i})
+		if row.Storage().F32()[i] != 1 {
+			t.Fatal("sampling changed the model logits")
+		}
+	}
+	for i, saved := range s.rows {
+		if saved[i] != 1 || sampling.Argmax(saved) != i {
+			t.Fatalf("custom sampler's retained row %d changed to %v", i, saved)
+		}
+	}
+}
+
+func TestSamplingScratchOwnership(t *testing.T) {
+	// Repeatedly change row sizes and combine penalties with filters so
+	// several scratch buffers are live at once.
+	for _, last := range []bool{false, true} {
+		opts := []SamplerOption{WithTemperature(.8), WithTopK(40), WithTopP(.95), WithTypical(.9), WithRepeatPenalty(1.2)}
+		if last {
+			opts = append(opts, WithTemperatureLast())
+		}
+		s := NewSampler(17, opts...)
+		input := realisticLogits(513, 9)
+		saved := s.Dist(input)
+		original := slices.Clone(saved)
+		for _, n := range []int{8193, 41, 17, 513, 131, 4096, 513} {
+			logits := realisticLogits(n, 11)
+			before := slices.Clone(logits)
+			history := []int{1, 2, 2, 3}
+			for range 4 {
+				_ = s.SampleWithHistory(logits, history)
+				_ = s.Dist(logits)
+			}
+			if !slices.Equal(logits, before) || !slices.Equal(saved, original) {
+				t.Fatalf("temperatureLast=%v width=%d: changed caller-owned values", last, n)
+			}
+		}
 	}
 }

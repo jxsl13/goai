@@ -47,9 +47,12 @@ kernel void gated_short_convolution(
 kernel void sigmoid_head_gate(
     device float *attention [[buffer(0)]],
     device const float *gates [[buffer(1)]],
-    constant uint &head_width [[buffer(2)]],
+    constant uint2 &shape [[buffer(2)]],
     uint index [[thread_position_in_grid]]) {
-    const float logit = gates[index / head_width];
+    const uint width = shape.x, stride = shape.y;
+    const uint head = index / width;
+    const uint offset = stride == 1 ? head : index + (head + 1) * (stride - width);
+    const float logit = gates[offset];
     attention[index] *= 1.0f / (1.0f + exp(-logit));
 }
 

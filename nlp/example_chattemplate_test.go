@@ -106,3 +106,84 @@ func ExampleChatToolCall() {
 	// true
 	// true
 }
+
+func ExampleChatTemplate_SupportsThinking() {
+	for _, family := range []string{"qwen35", "llama3"} {
+		template, err := nlp.NewChatTemplate(family)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println(template.Family(), template.SupportsThinking())
+	}
+	// Output:
+	// qwen35 true
+	// llama3 false
+}
+
+// ReasoningTags reports the markers around a thinking block in generated text,
+// so a server can move the thoughts out of the visible answer.
+func ExampleChatTemplate_ReasoningTags() {
+	qwen, _ := nlp.NewChatTemplate("qwen3")
+	open, close, ok := qwen.ReasoningTags()
+	fmt.Println(open, close, ok)
+	llama, _ := nlp.NewChatTemplate("llama3")
+	_, _, ok = llama.ReasoningTags()
+	fmt.Println(ok)
+	// Output:
+	// <think> </think> true
+	// false
+}
+
+// WithReasoningEffort selects one of the Qwen3.8 template's effort levels.
+func ExampleWithReasoningEffort() {
+	tpl, _ := nlp.NewChatTemplate("qwen38")
+	prompt, err := tpl.Render([]nlp.ChatMessage{{Role: "user", Content: "Hi"}},
+		nlp.WithGenerationPrompt(), nlp.WithReasoningEffort("low"))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(strings.Contains(prompt, "Reasoning effort is set to low."))
+	_, err = tpl.Render([]nlp.ChatMessage{{Role: "user", Content: "Hi"}}, nlp.WithReasoningEffort("max"))
+	fmt.Println(err != nil)
+	// Output:
+	// true
+	// true
+}
+
+// WithContinueFinalMessage ends the prompt inside a final assistant message,
+// so the model continues it instead of starting a new reply.
+func ExampleWithContinueFinalMessage() {
+	tpl, _ := nlp.NewChatTemplate("chatml")
+	prompt, err := tpl.Render([]nlp.ChatMessage{
+		{Role: "user", Content: "Count to five."},
+		{Role: "assistant", Content: "one, two,"},
+	}, nlp.WithContinueFinalMessage())
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("%q\n", prompt)
+	// Output: "<|im_start|>user\nCount to five.<|im_end|>\n<|im_start|>assistant\none, two,"
+}
+
+// WithPreserveReasoning keeps an earlier turn's reasoning that Granite 4.2
+// drops by default.
+func ExampleWithPreserveReasoning() {
+	tpl, _ := nlp.NewChatTemplate("granite4")
+	history := []nlp.ChatMessage{
+		{Role: "user", Content: "First?"},
+		{Role: "assistant", Content: "One.", ReasoningContent: new("Think one.")},
+		{Role: "user", Content: "Second?"},
+	}
+	dropped, _ := tpl.Render(history)
+	kept, _ := tpl.Render(history, nlp.WithPreserveReasoning(true))
+	fmt.Println(strings.Contains(dropped, "Think one."), strings.Contains(kept, "Think one."))
+	// Output: false true
+}
+
+// PreservedTokens lists the markers a reply parser needs, which a server
+// keeps even when it hides other control tokens.
+func ExampleChatTemplate_PreservedTokens() {
+	tpl, _ := nlp.NewChatTemplate("qwen35")
+	fmt.Println(tpl.PreservedTokens())
+	// Output: [<think> </think> <tool_call> </tool_call>]
+}
