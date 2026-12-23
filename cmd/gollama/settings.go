@@ -347,7 +347,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.planning.profile, "profile", "balanced", "Metal planner profile: balanced, latency, or throughput")
 	fs.Float64Var(&cfg.planning.minStreamTPS, "min-stream-tps", 10, "minimum decode tokens per second for an admitted stream")
 	fs.StringVar(&mlaCache, "mla-cache", "compact", "DeepSeek-V2 Metal KV layout: compact or reconstructed (contiguous F16 per head)")
-	fs.StringVar(&kvType, "kv-type", "f16", "Metal attention cache: f16 or q8")
+	fs.StringVar(&kvType, "kv-type", "f16", "Metal attention cache: f16, q8, or q8q4 (Q8 keys, four-bit values)")
 	fs.StringVar(&fit, "fit", "on", "fit automatic Metal allocations to available memory: on or off")
 	fs.Int64Var(&cfg.planning.fitMarginMiB, "fit-target", 0, "unused host and Metal working-set margin in MiB")
 	fs.IntVar(&cfg.planning.fitContext, "fit-ctx", 0, "minimum context tokens for automatic Metal fitting")
@@ -499,7 +499,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.draft.layers, "spec-draft-ngl", "auto", "draft model layers on Metal: auto, all, or a full-offload layer count")
 	fs.StringVar(&cfg.draft.device, "spec-draft-device", "", "draft model device: "+metalDeviceID+" (see --list-devices)")
 	fs.StringVar(&cacheTypeK, "cache-type-k", "", "llama-server KV type for K: f16 or q8_0 (sets --kv-type)")
-	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16 or q8_0 (sets --kv-type)")
+	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16, q8_0, or q4_0 with q8_0 for K (sets --kv-type)")
 
 	for _, option := range settingOptions {
 		for _, alias := range option.aliases {
@@ -756,6 +756,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			return cfg, fmt.Errorf("--spec-draft-type-k/--spec-draft-type-v: %w", err)
 		}
 		if cfg.speculative == gpu.SpeculativeDraft {
+			if mode == "q8q4" {
+				return cfg, fmt.Errorf("gollama: --spec-draft-type-v must be f16 or q8_0")
+			}
 			cfg.draft.q8KV = mode == "q8"
 		} else {
 			cfg.compatNotes = append(cfg.compatNotes, "draft cache types have no effect without --spec-type draft-simple")
@@ -794,10 +797,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("gollama: --profile must be balanced, latency, or throughput")
 	}
 	switch kvType {
-	case "f16", "q8":
-		cfg.planning.q8KV = kvType == "q8"
+	case "f16", "q8", "q8q4":
+		cfg.planning.q8KV, cfg.planning.q4Values = kvType != "f16", kvType == "q8q4"
 	default:
-		return cfg, fmt.Errorf("gollama: --kv-type must be f16 or q8")
+		return cfg, fmt.Errorf("gollama: --kv-type must be f16, q8, or q8q4")
 	}
 	switch mlaCache {
 	case "compact":
