@@ -78,13 +78,9 @@ func (s *BatchScheduler) selectAdmission(step *batchIteration, running []*schedu
 	estimator, _ := s.dec.(queuePrefixEstimator)
 	rank := window[0].waitedForAdmission
 	if estimator != nil {
-		capacity := min(s.cfg.TokenBudget, estimator.queueSlots())
-		if step.admitLimit > 0 {
-			capacity = min(capacity, step.admitLimit)
-		}
-		rank = len(waiting)+len(running) > capacity
+		rank = rank || len(waiting)+len(running) > min(s.cfg.TokenBudget, estimator.queueSlots())
 	}
-	if len(window) == 1 || headFits && !rank || estimator != nil && len(running) >= estimator.queueSlots() {
+	if len(window) == 1 || head.bypasses >= maxAdmissionBypasses || headFits && !rank || estimator != nil && len(running) >= estimator.queueSlots() {
 		if headFits {
 			return 0
 		}

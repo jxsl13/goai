@@ -84,6 +84,7 @@ func TestQueueWindowOrdering(t *testing.T) {
 	add(2, 8, 0, 2)
 	add(3, 3, 1, 9)
 	var step batchIteration
+	step.admitLimit = 1 // a past MTP policy cap is not current contention
 	pick := func() int { return s.selectAdmission(&step, nil, AdmissionState{}, s.waiting) }
 	if got := pick(); got != 0 {
 		t.Fatalf("spare capacity chose %d", got)
