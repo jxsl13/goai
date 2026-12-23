@@ -27,10 +27,11 @@ func TestPlannedMetalEngineUsesDefaultPoolAndOptInQ8(t *testing.T) {
 	}
 	defer raw.Close()
 	memory := plannerFixture(t)
-	for _, q8 := range []bool{false, true} {
+	for _, kvType := range []string{"f16", "q8", "q8q4"} {
+		q8 := kvType != "f16"
 		user := settings{parallel: 1, batchSize: 64, slotContext: 32, warmup: true}
 		if q8 {
-			user.planning.q8KV = true
+			user.planning.q8KV, user.planning.q4Values = true, kvType == "q8q4"
 			user.userSet = map[string]bool{"kv-type": true}
 		}
 		plan, err := MakePlan(planningHost(32), memory, nil, user)
@@ -38,7 +39,7 @@ func TestPlannedMetalEngineUsesDefaultPoolAndOptInQ8(t *testing.T) {
 			t.Fatal(err)
 		}
 		if plan.PoolBytes == 0 {
-			t.Fatalf("no shared pool for Q8=%t: %+v", q8, plan)
+			t.Fatalf("no shared pool for %s: %+v", kvType, plan)
 		}
 		engine, err := openPlannedEngine(raw, user, startupPlan{Plan: plan, Host: planningHost(32)})
 		if err != nil {

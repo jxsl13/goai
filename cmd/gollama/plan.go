@@ -37,6 +37,7 @@ type plannerSettings struct {
 	profile          string
 	minStreamTPS     float64
 	q8KV             bool
+	q4Values         bool // paged Q8 keys with four-bit values, set with q8KV
 	reconstructedMLA bool
 	fitOff           bool
 	fitMarginMiB     int64
@@ -149,6 +150,8 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		switch {
 		case paged && !model.SupportsPagedQ8KV:
 			return Plan{}, fmt.Errorf("gollama: this model cannot store Q8 pages in the shared Metal KV pool")
+		case !paged && user.planning.q4Values:
+			return Plan{}, fmt.Errorf("gollama: --kv-type q8q4 needs the shared Metal KV pool")
 		case !paged && !model.SupportsQ8KV:
 			return Plan{}, fmt.Errorf("gollama: a contiguous Q8 KV cache needs a Qwen3.5 model, keep the shared KV pool")
 		case !paged && user.parallel > 1:
@@ -358,7 +361,7 @@ func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.Metal
 	// When memory recovers enough for a full context, keep the full
 	// request and round only the surplus down to 256 MiB extents.
 	// This leaves room for small VM fluctuations on the next launch.
-	perToken := model.KVBytes(req.Q8)
+	perToken := model.RequestKVBytes(req)
 	if fit.Context == model.TrainedContext && previous/perToken < int64(fit.Context) {
 		full := int64(fit.Context) * perToken
 		const extent = 256 << 20
@@ -617,7 +620,7 @@ search:
 func planMemoryRequest(model gpu.ModelMemory, user settings, budget int64, slots, rows int, paged bool) gpu.MetalMemoryRequest {
 	req := gpu.MetalMemoryRequest{
 		Budget: budget, Slots: slots, ScratchRows: max(rows, slots+1), Context: user.slotContext,
-		Paged: paged, PoolBytes: user.kvPoolBytes, Q8: user.planning.q8KV,
+		Paged: paged, PoolBytes: user.kvPoolBytes, Q8: user.planning.q8KV, Q4Values: user.planning.q4Values,
 		UseDraft: user.speculative == gpu.SpeculativeMTP,
 	}
 	if user.totalContext > 0 && paged && req.PoolBytes == 0 {

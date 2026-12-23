@@ -262,8 +262,11 @@ func kvTypeFromCacheTypes(k, v string) (string, error) {
 	if v == "" {
 		v = k
 	}
+	if k == "q8_0" && v == "q4_0" {
+		return "q8q4", nil
+	}
 	if k != v {
-		return "", fmt.Errorf("gollama: K and V cache types must match, got %s and %s", k, v)
+		return "", fmt.Errorf("gollama: K and V cache types must match or be q8_0 and q4_0, got %s and %s", k, v)
 	}
 	switch k {
 	case "f16":
@@ -271,7 +274,7 @@ func kvTypeFromCacheTypes(k, v string) (string, error) {
 	case "q8_0":
 		return "q8", nil
 	}
-	return "", fmt.Errorf("gollama: KV cache type %s is not supported: use f16 or q8_0", k)
+	return "", fmt.Errorf("gollama: KV cache type %s is not supported: use f16 or q8_0, or q8_0 for K with q4_0 for V", k)
 }
 
 // parseLogitBias reads llama-server's --logit-bias TOKEN_ID(+|-)BIAS, for

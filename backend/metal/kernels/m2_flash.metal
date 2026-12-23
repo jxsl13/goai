@@ -5,6 +5,8 @@ constant ushort flashHead [[function_constant(11)]];
 constant bool q8FlashKV [[function_constant(13)]];
 constant ushort cachedFlashGroup [[function_constant(18)]];
 constant bool bandedFlash [[function_constant(22)]];
+constant bool q4FlashValuesSet [[function_constant(27)]];
+constant bool q4FlashValues = is_function_constant_defined(q4FlashValuesSet) && q4FlashValuesSet;
 
 struct FlashShape {
     uint queries, keys, heads, kvHeads, parts;
@@ -69,6 +71,15 @@ inline vec<Cache, 4> flash_load_kv(device const uchar *data, uint token, uint wi
         uint page = table[token >> 5];
         const device FlashKVSlab &slab = slabs[page >> 16];
         device const half *plane = Value ? slab.values : slab.keys;
+        if (Value && q4FlashValues) {
+            // Pages of four-bit values hold 32 rows of codes, then a binary16
+            // step and minimum per 32 values.
+            device const uchar *bytes = (device const uchar *)plane + (page & 0xFFFFu) * 20 * width;
+            uint at = (token & 31) * width + feature;
+            uint word = *(device const uint *)(bytes + at / 8 * 4) >> (at & 4);
+            float2 range = float2(((device const half2 *)(bytes + 16 * width))[at / 32]);
+            return vec<Cache, 4>(float4(as_type<uchar4>(word & 0x0F0F0F0Fu)) * range.x + range.y);
+        }
         if (q8FlashKV) {
             // Q8 pages hold 32 byte rows, then one binary16 scale per 32 bytes.
             device const uchar *bytes = (device const uchar *)plane + (page & 0xFFFFu) * 34 * width;

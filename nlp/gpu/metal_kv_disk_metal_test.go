@@ -407,6 +407,32 @@ func TestMetalKVDiskCacheStoresQ8Pages(t *testing.T) {
 	if again := runDiskPrompt(t, raw, prompt, WithMetalKVQ8(), WithMetalKVDiskCache(dir, 0, 0)); again.cached != 3*metalKVPageTokens {
 		t.Fatalf("after a binary16 run, Q8 reused %d tokens", again.cached)
 	}
+
+	// Four-bit values share the key format, but not the files.
+	mixed := runDiskPrompt(t, raw, prompt, WithMetalKVQ8Q4(), WithMetalKVDiskCache(dir, 0, 0))
+	if mixed.cached != 0 {
+		t.Fatalf("a pool with four-bit values loaded %d tokens of Q8 pages", mixed.cached)
+	}
+	var sizes []int64
+	for _, file := range diskFiles(t, dir) {
+		if !slices.Contains(files, file) {
+			info, err := os.Stat(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sizes = append(sizes, info.Size())
+		}
+	}
+	// 34 bytes per key channel and 20 per value channel.
+	pages := int64(2 * (34 + 20) * 256)
+	if small := slices.Index(sizes, slices.Min(sizes)); sizes[small] < pages || sizes[small] > pages+256 {
+		t.Fatalf("page file with four-bit values holds %d bytes, want %d plus a header", sizes[small], pages)
+	}
+	again := runDiskPrompt(t, raw, prompt, WithMetalKVQ8Q4(), WithMetalKVDiskCache(dir, 0, 0))
+	if again.cached != 3*metalKVPageTokens {
+		t.Fatalf("restart reused %d tokens with four-bit values", again.cached)
+	}
+	sameDiskLogits(t, "warm four-bit values", again, mixed)
 }
 
 // The automatic context follows the free memory of each launch. It must not

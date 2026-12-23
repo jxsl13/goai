@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Metal's shared KV pool can store values in four bits next to Q8 keys: `gpu.WithMetalKVQ8Q4`, `gollama --kv-type q8q4` or `-ctk q8_0 -ctv q4_0`. The same memory holds 1.26 times as many tokens as Q8 and 2.37 times as many as binary16. On an M2 Pro it decodes Qwen3-8B as fast as Q8. Mean KL divergence from binary16 stays below 0.006 nats on Qwen3-8B, Gemma 3 4B and Qwen3.5-9B, several times that of Q8, so it is opt-in. Four-bit keys failed the same test and are not offered. See `docs/perf-notes-kv-q4-values.md` (#2437).
+
 - Structured output and grammar constraints preserve SentencePiece word boundaries inside generated text. TinyLlama Chat now emits the required weather argument keys under both greedy and seeded sampling (#2436).
 
 - Qwen2 and Qwen3 decode with the concurrent Metal encoder that Llama models use, and a lone Qwen3.5 MoE stream uses it with several reserved slots too. On an M2 Pro, one stream decodes 1.02 to 1.04 times as fast on Qwen3-4B and 8B, 1.01 to 1.02 on Qwen2.5-Coder-7B and 1.02 to 1.05 on Qwen3.6-35B-A3B, with the same output (#2429).
