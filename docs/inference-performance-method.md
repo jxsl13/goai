@@ -985,7 +985,10 @@ Compare complete output and response time in both cases.
     identical when the real tool result is appended. Pair each turn's
     known work with its own tool duration. Check actual restored rows,
     first-token latency and output parity on a live scheduler. Include
-    a client that keeps the original history.
+    a client that keeps the original history. Run that control with one
+    slot and an empty second slot. Verify how many original continuation
+    rows survive a fork and compare its full vocabulary with the
+    unbranched control.
     [Known prefill before a tool returns](perf-notes-serving-agent.md#known-prefill-before-a-tool-returns).
 
 For an existing same-binary sampler comparison and the targeted correctness

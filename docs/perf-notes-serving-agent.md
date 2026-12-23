@@ -202,3 +202,87 @@ base=https://huggingface.co/datasets/SWE-Radar/Qwen3.5-9b-Pro-V2-Eval/resolve/8d
 trace=$(awk 'NR == 1 {print $2}' internal/benchcompare/qwentooltrace/testdata/public-traces.sha256)
 curl -fsSL "$base/$trace" | go run ./internal/benchcompare/qwentooltrace -model "$GGUF" -
 ```
+
+### Warming the wrong history
+
+Replay a 1,393-token Flipt prompt on Qwen3.5-0.8B and a 1,637-token
+WebClients prompt on Qwen3.5-2B. Add the longer 8,252-token Ansible
+prompt on 0.8B. Supply the recorded prompt IDs and
+generate the recorded number of completion tokens. Both next prompts
+fork before the last prior prompt token. The checkpoints' token
+tables and BPE merges match those of the trace model.
+
+On the 19-core M2 Pro, start a fresh one-slot paged Metal scheduler
+with prompt reuse, 512-row prefill batches and 512-row checkpoint
+spacing. After the first request finishes, let an ordinary one-output
+request prefill the known part of the predicted prompt. Submit the real
+request at the recorded tool deadline, even if the warmer is still
+running. The short warm arm allows 64 new tokens beyond the fork.
+Measure from foreground submission to its first greedy token and read
+the scheduler's cached-token count. Alternate the order of the three
+arms in four rounds. [Dynamo's one-output request](https://github.com/ai-dynamo/dynamo/blob/4fb1179b5ed1890d83bab562d1227e13ffeb1c4d/lib/frontend/preprocessor/src/speculative_prefill.rs#L4-L9)
+
+| Trace and model | Tool interval | Baseline | Full warm | 64-row warm | Cached tokens in the same order |
+|---|---:|---:|---:|---:|---|
+| Flipt, 0.8B | 170 ms | 141.4 ms | 111.2 ms | 107.4 ms | 1,392 / 1,461 / 1,456 |
+| WebClients, 2B | 1,486 ms | 733.8 ms | 687.2 ms | 684.2 ms | 1,636 / 1,705 / 1,700 |
+| Ansible, 0.8B | 296 ms | 1,412.0 ms | 855.4 ms | 1,192.8 ms | 8,251 / 9,554 / 8,315 |
+| Flipt, retained-history control, 0.8B | 170 ms | 126.1 ms | 181.0 ms | 180.3 ms | 1,501 / 1,376 / 1,376 |
+
+The long Ansible warmer evaluated 1,303 rows. It took a median 638 ms,
+extending about 342 ms past the tool deadline on the only slot. Its
+foreground times were 852–857 ms. Baseline times ranged from 1,106
+to 1,995 ms, so the latency difference in this case cannot be
+attributed solely to the work that fit inside the tool interval.
+The 64-row warmer finished in a median 80 ms.
+
+The control teacher-forces the canonical tokenized tool reply and keeps
+its reasoning in the next prompt. Predicting omission consumes the
+original slot and makes the client evaluate 125 more rows. All 16
+greedy IDs matched across the three arms on each of these traces.
+On the three omitted-reasoning turns the five full-vocabulary comparisons
+per candidate matched the baseline's top token. The largest softmax
+total variation was 0.001962. Separate tokenization and HTTP costs
+are outside these scheduler timings.
+
+### Forking a partial prompt checkpoint
+
+A paged Qwen decoder can reuse a saved prompt checkpoint in a different
+empty slot when the new tokens diverge from the owner's longer live
+history. Restore the recurrent matrix and convolution windows into the
+empty slot. Share the complete KV pages and copy its one partial page.
+The owner then retains the state needed to continue the original reply.
+The fork uses an already allocated slot and a free physical page. Exact
+repeats and constrained pools retain their existing selection behavior.
+
+A regression fixture seeds a 45-token prompt, generates five tokens and
+then forks at row 44. Returning to the original reply raised the restored
+length from 32 to 49 rows with an empty slot. The continuation logits
+were byte-identical to the control that never forked. The same test checks
+the continuation with one slot and with a pool that has no free tail page.
+
+Repeat with two slots and alternate the original and revised placement
+in the same binary. Use four paired rounds for the retained-history controls and 12 for
+the predicted continuation, with the same tool deadline. Speedups are
+medians of within-round ratios.
+
+| Model and return path | Restored rows, before → after | Before | After | Paired speedup |
+|---|---:|---:|---:|---:|
+| 0.8B Flipt, original continuation | 1,376 → 1,501 | 173.0 ms | 118.7 ms | 1.43× |
+| 2B WebClients, original continuation | 1,632 → 1,732 | 784.3 ms | 701.3 ms | 1.12× |
+| 0.8B Flipt, predicted continuation | 1,461 → 1,461 | 117.9 ms | 116.7 ms | 0.98× |
+
+The copy has a cost on the first fork. On the Flipt prompt with warming
+disabled, both builds restored 1,392 rows. Over eight additional pairs,
+median latency was 142.7 ms before and 144.7 ms after. The median
+paired increase was 3.2 ms. With a correct prediction, the median
+paired increase was 1.9 ms. The benefit in the first two table rows
+comes when a later request returns to the preserved continuation.
+
+All 16 greedy output IDs matched across revisions in every pair. On
+both retained-history controls the revised placement reproduced all
+five unbranched FP32 vocabulary vectors byte for byte. On the predicted
+Flipt continuation it reproduced all five vectors from the previous
+warm path. This change protects ordinary prompt forks when an empty slot
+and tail page are available. Scheduling background work and bounding
+foreground admission delay remain separate checks for #2448.
