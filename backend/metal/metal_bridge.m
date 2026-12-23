@@ -7830,7 +7830,7 @@ static id<MTLLibrary> m2_library(M2Library kind) {
 
 typedef enum {
     M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE,
-    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2RectQueryFlags, M2ScratchCount
+    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2RectQueryFlags, M2PadInput, M2PadOutput, M2ScratchCount
 } M2ScratchKind;
 
 // A five-way split of 512 queries, 16 heads and 256 features takes about 40 MiB.
@@ -8664,14 +8664,32 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     return true;
 }
 
+// MPS products with half operands can return NaN rows on M2 Pro when the batch
+// ends in a partial 64-row tile. Batches that fit one 32-row tile are not affected.
+static int mps_half_rows(int rows) {
+    return gDeviceIsM2Pro && rows > 32 && rows % 64 != 0 && rows <= INT_MAX - 63 ? (rows + 63) & ~63 : rows;
+}
+
+static bool zero_row_padding(void *rec, id<MTLBuffer> buffer, int rows, int padded, size_t rowBytes) {
+    if (padded == rows) return true;
+    recorder_end_active_compute_encoder(rec);
+    id<MTLBlitCommandEncoder> blit = [recorder_command_buffer(rec) blitCommandEncoder];
+    if (!blit) return false;
+    [blit fillBuffer:buffer range:NSMakeRange((size_t)rows * rowBytes, (size_t)(padded - rows) * rowBytes) value:0];
+    [blit endEncoding];
+    return true;
+}
+
 // mtl_recorder_matmul_f16 encodes C = A*B with all three matrices f16. MPSMatrixMultiplication
 // requires a single data type across the operands, so the activations are converted in and the
-// result converted out by the caller.
+// result converted out by the caller. Both row buffers must hold mps_half_rows(M) rows.
 static void recorder_matmul_f16_columns(void* rec, id<MTLBuffer> aBuf, id<MTLBuffer> bBuf,
                                id<MTLBuffer> cBuf, int M, int K, int N, int columns) {
     recorder_end_active_compute_encoder(rec);
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
     size_t es = sizeof(uint16_t);
+    const int padded = mps_half_rows(M);
+    if (zero_row_padding(rec, aBuf, M, padded, (size_t)K * es)) M = padded;
     MPSMatrixDescriptor* aDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:K rowBytes:(size_t)K*es dataType:MPSDataTypeFloat16];
     MPSMatrixDescriptor* bDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:K columns:N rowBytes:(size_t)N*es dataType:MPSDataTypeFloat16];
     MPSMatrixDescriptor* cDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:(size_t)N*es dataType:MPSDataTypeFloat16];
@@ -8696,15 +8714,6 @@ static void recorder_matmul_f16(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<
     recorder_matmul_f16_columns(rec, a, b, c, m, k, n, n);
 }
 
-static char m2PadMLAProjections;
-
-void mtl_recorder_pad_mla_projections(void *rec, int enabled) {
-    if (gDeviceIsM2Pro) {
-        objc_setAssociatedObject(recorder_command_buffer(rec), &m2PadMLAProjections,
-                                 enabled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-}
-
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
     id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows) {
     // Small Q4_0 encoder matrices can keep both activations and results
@@ -8717,14 +8726,7 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
     if (iq >= 0 && !codebook) return false;
     id<MTLComputePipelineState> expand = codebook ? iq_grid_expand_pipeline(qt, iq) : quant_expand_f16_pipeline(qt);
     if (!expand || expand.maxTotalThreadsPerThreadgroup < 32) return false;
-    // Ragged M2 Pro half products can return NaNs in compact DeepSeek
-    // prefill, including fresh queries and compressed KV. Pad private operands
-    // to a full 64-row block and convert only the logical output rows.
-    int productRows = m;
-    if (!rowMajor && m > 32 && m <= 2048 && (m % 64) != 0 &&
-        objc_getAssociatedObject(recorder_command_buffer(rec), &m2PadMLAProjections)) {
-        productRows = (m + 63) & ~63;
-    }
+    const int productRows = mps_half_rows(m);
     id<MTLBuffer> packedX, packedOut;
     if (!rowMajor) {
         packedX = recorder_prefill_scratch(rec, M2ExpandInput, (size_t)productRows * k * sizeof(uint16_t));
@@ -8763,15 +8765,7 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
         [blit fillBuffer:packedOut range:NSMakeRange(0, (size_t)m * n * sizeof(uint16_t)) value:0];
         [blit endEncoding];
     }
-    if (productRows > m) {
-        recorder_end_active_compute_encoder(rec);
-        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-        if (!blit) return false;
-        [blit fillBuffer:packedX range:NSMakeRange((size_t)m * k * sizeof(uint16_t),
-            (size_t)(productRows - m) * k * sizeof(uint16_t)) value:0];
-        [blit endEncoding];
-    }
-    recorder_matmul_f16(rec, packedX, dense, packedOut, productRows, k, n);
+    recorder_matmul_f16(rec, packedX, dense, packedOut, m, k, n);
     recorder_encode_cvt(rec, gCvtHToF32, packedOut, out, m * n, @"convert.f16_to_f32");
     return true;
 }
@@ -8836,9 +8830,9 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
     }
 
     id<MTLBuffer> xS = f16_scratch(&gF16X, &gF16XLen,
-                                    (size_t)M*(size_t)K*sizeof(uint16_t));
+                                    (size_t)mps_half_rows(M)*(size_t)K*sizeof(uint16_t));
     id<MTLBuffer> oS = f16_scratch(&gF16O, &gF16OLen,
-                                    (size_t)M*(size_t)N*sizeof(uint16_t));
+                                    (size_t)mps_half_rows(M)*(size_t)N*sizeof(uint16_t));
     if (xS == nil || oS == nil) return -5;
     recorder_encode_cvt(rec, gCvtF32ToH, xb, xS, M*K, @"qmatmul.qkv_mixed.f32_to_f16");
     recorder_matmul_f16(rec, xS, expanded, oS, M, K, N);
@@ -9334,7 +9328,7 @@ int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
     os_unfair_lock_unlock(&gWCacheLock);
     if (!ready) return 1;
 
-    size_t rowBytes = (size_t)rows * sizeof(uint16_t);
+    size_t rowBytes = (size_t)mps_half_rows(rows) * sizeof(uint16_t);
     id<MTLBuffer> input = recorder_prefill_scratch(rec, M2GateInput, rowBytes * MAX(width, hidden));
     id<MTLBuffer> product = recorder_prefill_scratch(rec, M2GateProduct, rowBytes * MAX(width, 2 * hidden));
     if (!input || !product) return 1;
@@ -9496,6 +9490,23 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
     size_t weightElement = type == 1 ? sizeof(uint16_t) : sizeof(float);
     MPSDataType weightType = type == 1 ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
     recorder_end_active_compute_encoder(rec);
+    // Mixed-type MPS products on M2 Pro can return NaNs in whole rows when the
+    // batch ends in a partial 64-row tile. Pad private copies of the operands.
+    void *result = out;
+    const int rows = m;
+    if (type == 1 && gDeviceIsM2Pro && m % 64 != 0 && m <= INT_MAX - 63) {
+        m = (m + 63) & ~63;
+        id<MTLBuffer> paddedX = recorder_prefill_scratch(rec, M2PadInput, (size_t)m * k * sizeof(float));
+        id<MTLBuffer> paddedOut = recorder_prefill_scratch(rec, M2PadOutput, (size_t)m * n * sizeof(float));
+        id<MTLBlitCommandEncoder> blit = paddedX && paddedOut ? [recorder_command_buffer(rec) blitCommandEncoder] : nil;
+        if (!blit) return false;
+        size_t used = (size_t)rows * k * sizeof(float);
+        [blit copyFromBuffer:(__bridge id<MTLBuffer>)x sourceOffset:0 toBuffer:paddedX destinationOffset:0 size:used];
+        [blit fillBuffer:paddedX range:NSMakeRange(used, (size_t)(m - rows) * k * sizeof(float)) value:0];
+        [blit endEncoding];
+        x = (__bridge void *)paddedX;
+        out = (__bridge void *)paddedOut;
+    }
     MPSMatrixDescriptor *a = [MPSMatrixDescriptor matrixDescriptorWithRows:m columns:k
         rowBytes:(size_t)k * sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor *b = [MPSMatrixDescriptor matrixDescriptorWithRows:n columns:k
@@ -9509,6 +9520,13 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
         initWithDevice:gDevice transposeLeft:NO transposeRight:YES
         resultRows:m resultColumns:n interiorColumns:k alpha:1.0 beta:0.0];
     [product encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:left rightMatrix:right resultMatrix:dst];
+    if (out != result) {
+        id<MTLBlitCommandEncoder> blit = [recorder_command_buffer(rec) blitCommandEncoder];
+        if (!blit) return false;
+        [blit copyFromBuffer:(__bridge id<MTLBuffer>)out sourceOffset:0 toBuffer:(__bridge id<MTLBuffer>)result
+            destinationOffset:0 size:(size_t)rows * n * sizeof(float)];
+        [blit endEncoding];
+    }
     recorder_note_mps_omission(rec);
     return true;
 }
