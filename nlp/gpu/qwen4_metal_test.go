@@ -198,6 +198,57 @@ func TestQwen4MetalPromptReuse(t *testing.T) {
 	}
 }
 
+// A chunk of a known prompt starts the reads for the next one, which must
+// use them without reading again.
+func TestQwen4MetalReadsAhead(t *testing.T) {
+	raw, reference := openQwen4Fixture(t)
+	batch := openQwen4Batch(t, raw, 2)
+	held := batch.NewSequence()
+	defer held.Release()
+	tokens := qwen4Prompt(60, 1)
+	ids := make([]int, len(tokens))
+	for i, id := range tokens {
+		ids[i] = int(id)
+	}
+	seqs, refs := []gpudecode.BatchSequence{batch.NewSequenceForPrompt(ids)}, []*qwen4Reference{reference()}
+	q := batch.model.qwen35.qwen4
+	for _, chunk := range [][2]int{{0, 20}, {20, 40}, {40, 59}} {
+		if _, err := batch.Prefill(seqs, [][]int32{tokens[chunk[0]:chunk[1]]}); err != nil {
+			t.Fatal(err)
+		}
+		end := min(2*chunk[1]-chunk[0], len(tokens))
+		if q.ahead == nil {
+			t.Fatalf("nothing was read after token %d", chunk[1])
+		}
+		<-q.ahead.done
+		if history := tokens[chunk[1]-q.c.NGramSize+1 : chunk[1]]; !slices.Equal(q.ahead.tokens, tokens[chunk[1]:end]) || !slices.Equal(q.ahead.history, history) {
+			t.Fatalf("after token %d: read %v behind %v, want %v behind %v", chunk[1], q.ahead.tokens, q.ahead.history, tokens[chunk[1]:end], history)
+		}
+	}
+	refs[0].feed(t, tokens[:59]...)
+	compareQwen4(t, batch, seqs, refs, tokens[59:])
+
+	// Rows for other tokens are not used.
+	dst, want := make([]float32, 2*q.widths[qwen4Embed]), make([]float32, 2*q.widths[qwen4Embed])
+	for _, useAhead := range []bool{true, false} {
+		q.ahead = &qwen4ReadAhead{tokens: []int32{4, 5, 6}, history: []int32{1}, data: make([]float32, 3*q.widths[qwen4Embed]), rows: 9, done: make(chan struct{})}
+		close(q.ahead.done)
+		next := int32(6)
+		if useAhead {
+			next = 5
+		}
+		if _, err := q.model.ReadNGrams(want, []int32{4, next}, []int32{1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.readNGrams(dst, []int32{4, next}, []int32{1}); err != nil {
+			t.Fatal(err)
+		}
+		if q.ahead != nil || slices.Equal(dst, want) == useAhead {
+			t.Errorf("used the rows read ahead: %v, want %v", !slices.Equal(dst, want), useAhead)
+		}
+	}
+}
+
 // A rejected draft must not change the recurrent state, the n-gram history or
 // the index, wherever it ends inside a block.
 func TestQwen4MetalLookup(t *testing.T) {
