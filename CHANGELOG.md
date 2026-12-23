@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- A batch on Metal reads the KV pages of a common system prompt once per step instead of once per request. It applies to binary16 pages on M2 Pro from 1,024 shared tokens and four to sixteen requests, depending on the attention heads. On an M2 Pro with an 8,000-word system prompt, Qwen3-8B decodes 1.38 to 1.44 times as fast at 5 to 16 streams, and Qwen3.5-9B and Qwen3.6-35B-A3B 1.05 times at 8 (#2433). See `docs/perf-notes-shared-prefix.md`.
 - Measured sparse prefill with a scoring model (SpecPrefill) and did not add it. Keeping 20% of an 8k or 32k prompt makes a cold Qwen3-8B prompt 2.1 to 3.3 times as fast and still answers questions about one passage, but a list of all ten facts in the text misses five or six of them. See `docs/perf-notes-sparse-prefill.md` (#2438).
 - Fixed NaN rows in Metal products with mapped F16 weights on M2 Pro. An MPS product of float32 inputs and binary16 weights can return whole nonfinite rows when the batch ends in a partial 64-row tile, so such batches are now padded with zero rows. This was the cause of the sporadic nonfinite image projections that the Qwen vision projector retries, and F16 text models use the same path. Quantized text models had the same fault: with the contiguous Metal decoder, a 32,001-token Qwen3-8B prompt filled whole rows of the KV cache with NaN in every new process, and the model answered with `!!!!`. All products of expanded binary16 weights now pad partial tiles, not only those of DeepSeek models.
 
