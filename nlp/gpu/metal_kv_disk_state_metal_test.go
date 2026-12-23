@@ -324,3 +324,44 @@ func TestMetalKVDiskLeavesRoomForState(t *testing.T) {
 		}
 	}
 }
+
+// With room for one of a prompt's two states, the other one has to go, not
+// the pages both need. The first start writes everything, so the second
+// decoder finds its files in the order an earlier run left.
+func TestMetalKVDiskTrimsStatesBeforeTheirPages(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	raw := batchPrefixFixture(t, "qwen35", diskStateCtx)
+	prompts := [][]int{diskStatePrompt(5*metalKVPageTokens + 7)}
+	full := t.TempDir()
+	runDiskStatePrompts(t, raw, 1, prompts, WithMetalKVDiskCache(full, 0, 0))
+	pages, states := diskFilesBySize(t, raw, full)
+	if len(pages) != 5 || len(states) != 2 {
+		t.Fatalf("stored %d pages and %d states, want 5 and 2", len(pages), len(states))
+	}
+	var limit int64
+	for _, name := range append(pages, states[0]) {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		limit += info.Size()
+	}
+	for _, tc := range []struct {
+		name string
+		dir  func() string
+	}{
+		{"trimmed when stored", t.TempDir},
+		{"trimmed at the next start", func() string { return full }},
+	} {
+		dir := tc.dir()
+		capped := WithMetalKVDiskCache(dir, limit, 0)
+		if dir != full {
+			runDiskStatePrompts(t, raw, 1, prompts, capped)
+		}
+		if got := runDiskStatePrompts(t, raw, 1, prompts, capped)[0]; got.cached != 5*metalKVPageTokens {
+			t.Errorf("%s: restored %d tokens, want %d", tc.name, got.cached, 5*metalKVPageTokens)
+		}
+	}
+}

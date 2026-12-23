@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -89,6 +90,7 @@ type metalKVDisk struct {
 type metalKVDiskEntry struct {
 	key  metalKVHash
 	size int64
+	used bool // stored or needed in this run
 }
 
 type metalKVDiskWrite struct {
@@ -338,7 +340,7 @@ func (c *metalKVDisk) scan() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, f := range list {
-		c.entries[f.key] = c.order.PushBack(metalKVDiskEntry{f.key, f.size})
+		c.entries[f.key] = c.order.PushBack(&metalKVDiskEntry{key: f.key, size: f.size})
 		c.used += f.size
 	}
 	c.trimLocked()
@@ -383,7 +385,7 @@ func (c *metalKVDisk) store(key metalKVHash, data []byte, wait bool) {
 	size := int64(metalKVDiskHeader + len(data))
 	c.waiting += len(data)
 	c.pending[key] = w
-	c.entries[key] = c.order.PushBack(metalKVDiskEntry{key, size})
+	c.entries[key] = c.order.PushBack(&metalKVDiskEntry{key, size, true})
 	c.used += size
 	c.trimLocked()
 	c.mu.Unlock()
@@ -459,7 +461,7 @@ func (c *metalKVDisk) forget(key metalKVHash) {
 
 func (c *metalKVDisk) forgetLocked(key metalKVHash) {
 	if e := c.entries[key]; e != nil {
-		c.used -= e.Value.(metalKVDiskEntry).size
+		c.used -= e.Value.(*metalKVDiskEntry).size
 		c.order.Remove(e)
 		delete(c.entries, key)
 		delete(c.pending, key)
@@ -470,7 +472,7 @@ func (c *metalKVDisk) forgetLocked(key metalKVHash) {
 func (c *metalKVDisk) trimLocked() {
 	for c.maxBytes > 0 && c.used > c.maxBytes && c.order.Len() > 0 {
 		e := c.order.Front()
-		entry := e.Value.(metalKVDiskEntry)
+		entry := e.Value.(*metalKVDiskEntry)
 		c.forgetLocked(entry.key)
 		os.Remove(c.path(entry.key))
 	}
@@ -513,17 +515,28 @@ func (c *metalKVDisk) load(key metalKVHash, size int) ([]byte, bool) {
 		os.Remove(c.path(key))
 		return nil, false
 	}
-	c.mu.Lock()
-	if e := c.entries[key]; e != nil {
-		c.order.MoveToBack(e)
-	}
-	c.mu.Unlock()
+	c.keep(key)
 	now := time.Now()
 	os.Chtimes(c.path(key), now, now)
 	return buf[metalKVDiskHeader:], true
 }
 
-// close writes the queued pages and stops the writer.
+// keep makes a stored page or state the last to be trimmed. It reports
+// whether there is one.
+func (c *metalKVDisk) keep(key metalKVHash) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[key]
+	if e == nil {
+		return false
+	}
+	e.Value.(*metalKVDiskEntry).used = true
+	c.order.MoveToBack(e)
+	return true
+}
+
+// close writes the queued pages, stops the writer and leaves the order of
+// use in the file times for the next start.
 func (c *metalKVDisk) close() {
 	c.mu.Lock()
 	if c.closed {
@@ -534,6 +547,13 @@ func (c *metalKVDisk) close() {
 	close(c.queue)
 	c.mu.Unlock()
 	<-c.done
+	now := time.Now()
+	for e := c.order.Front(); e != nil; e = e.Next() {
+		if entry := e.Value.(*metalKVDiskEntry); entry.used {
+			now = now.Add(time.Microsecond)
+			os.Chtimes(c.path(entry.key), now, now)
+		}
+	}
 }
 
 // readPage copies a page of every attention layer into a new buffer.
@@ -610,6 +630,7 @@ func (b *batchedMetalDecoder) loadDiskPrefix(prefix []int, loraKey string) {
 		return
 	}
 	key := p.rootFor(loraKey)
+	var parent metalKVHash // the last page of the chain
 	var chain []uint32
 	var missing []metalKVHash
 	for first := 0; first+metalKVPageTokens <= len(prefix); first += metalKVPageTokens {
@@ -618,7 +639,7 @@ func (b *batchedMetalDecoder) loadDiskPrefix(prefix []int, loraKey string) {
 			if len(missing) != 0 {
 				break // the stored run ends where the pool's chain resumes
 			}
-			chain = append(chain, entry.page)
+			chain, parent = append(chain, entry.page), key
 			continue
 		}
 		if !c.has(key) {
@@ -642,11 +663,11 @@ func (b *batchedMetalDecoder) loadDiskPrefix(prefix []int, loraKey string) {
 			p.free = append(p.free, id)
 			return
 		}
-		entry := &metalCachedPage{key: key, page: id, diskDepth: len(chain) + 1}
+		entry := &metalCachedPage{key: key, parent: parent, page: id, diskDepth: len(chain) + 1}
 		p.pageCache[id] = entry
 		p.byHash[key] = entry
 		entry.idle = p.idle.PushBack(entry)
-		chain = append(chain, id)
+		chain, parent = append(chain, id), key
 	}
 }
 
@@ -671,14 +692,20 @@ func (b *batchedMetalDecoder) takeLoadPage(chain []uint32) (uint32, bool) {
 	}
 }
 
-// flushDisk stores every cached page not yet on disk, for the next start.
+// flushDisk stores what is cached and not yet on disk, for the next start.
+// The size limit trims the oldest files, so the order is that of worth: the
+// deepest pages first, then the states by last use, each with its pages.
 func (b *batchedMetalDecoder) flushDisk() {
 	if b.disk == nil || b.paged == nil {
 		return
 	}
-	for _, entry := range b.paged.byHash {
+	p := b.paged
+	pages := slices.SortedFunc(maps.Values(p.byHash), func(x, y *metalCachedPage) int { return y.diskDepth - x.diskDepth })
+	for _, entry := range pages {
 		b.spillPage(entry, true)
-		b.spillCheckpoint(entry, true)
+	}
+	for e := p.states.Front(); e != nil; e = e.Next() {
+		b.spillCheckpoint(e.Value.(*metalCachedPage), true)
 	}
 }
 

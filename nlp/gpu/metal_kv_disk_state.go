@@ -15,19 +15,31 @@ func metalStateKey(page metalKVHash) metalKVHash {
 // spillCheckpoint stores the recurrent state of a cached page before its
 // buffer is reused. Periodic states of a longer prompt are not worth their
 // size on disk. Errors only lose the copy.
+//
+// A state is worth nothing without every page before it, so the size limit
+// trims those pages after the state.
 func (b *batchedMetalDecoder) spillCheckpoint(entry *metalCachedPage, wait bool) {
 	c := b.disk
 	if c == nil || c.stateBytes == 0 || entry.state.b == nil || entry.kind == periodicCheckpoint || !c.reachable(entry.diskDepth) {
 		return
 	}
 	key := metalStateKey(entry.key)
-	buf, ok := entry.state.b.(byteRangeBuffer)
-	if !ok || !c.accepts(key, c.stateBytes, wait) {
-		return
-	}
-	data := make([]byte, c.stateBytes)
-	if buf.DownloadBytesRange(0, data) == nil {
+	if !c.keep(key) {
+		buf, ok := entry.state.b.(byteRangeBuffer)
+		if !ok || !c.accepts(key, c.stateBytes, wait) {
+			return
+		}
+		data := make([]byte, c.stateBytes)
+		if buf.DownloadBytesRange(0, data) != nil {
+			return
+		}
 		c.store(key, data, wait)
+	}
+	for ; entry != nil; entry = b.paged.byHash[entry.parent] {
+		// While requests run, a page is only stored when it is evicted.
+		if !c.keep(entry.key) && wait {
+			b.spillPage(entry, true)
+		}
 	}
 }
 
@@ -107,6 +119,7 @@ func (b *batchedMetalDecoder) loadDiskPages(chain []metalKVHash) int {
 	// A shortfall only loads fewer pages.
 	_ = b.preparePagedSpace(missing)
 	var pages []uint32
+	var parent metalKVHash
 	for _, key := range chain {
 		// Making space may have evicted a page that was resident before.
 		entry := p.byHash[key]
@@ -120,7 +133,7 @@ func (b *batchedMetalDecoder) loadDiskPages(chain []metalKVHash) int {
 				p.free = append(p.free, id)
 				return len(pages)
 			}
-			entry = &metalCachedPage{key: key, page: id, diskDepth: len(pages) + 1}
+			entry = &metalCachedPage{key: key, parent: parent, page: id, diskDepth: len(pages) + 1}
 			p.pageCache[id] = entry
 			p.byHash[key] = entry
 			entry.idle = p.idle.PushBack(entry)
@@ -128,7 +141,7 @@ func (b *batchedMetalDecoder) loadDiskPages(chain []metalKVHash) int {
 			// Protect it from the pages still to come.
 			p.idle.MoveToBack(entry.idle)
 		}
-		pages = append(pages, entry.page)
+		pages, parent = append(pages, entry.page), key
 	}
 	return len(pages)
 }
