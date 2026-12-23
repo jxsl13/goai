@@ -17,15 +17,17 @@ const (
 // generates nothing. The last prompt token stays unevaluated. A request that
 // arrives waits for at most one step, for which the scheduler aims at 100 ms,
 // and continues from the tokens evaluated so far. A prompt that has not
-// started yet is dropped when a request or another Prefill follows. Pass the options of the expected request, because LoRA
-// scales and the eligibility for speculation select the cache. It does nothing
-// for a request that does not reuse prompts.
+// started yet is dropped when a request or another Prefill follows.
+//
+// Pass the options of the expected request, because LoRA scales and the
+// eligibility for speculation select the cache. Prefill does nothing for a
+// request with media or one that does not reuse prompts.
 func (s *BatchScheduler) Prefill(req BatchRequest) error {
 	reuse := s.cfg.ReusePrompt
 	if req.CachePrompt != nil {
 		reuse = *req.CachePrompt
 	}
-	if !reuse || len(req.Prompt) < 2 || len(req.Prompt) >= s.ctxSize {
+	if !reuse || len(req.Media) != 0 || len(req.Prompt) < 2 || len(req.Prompt) >= s.ctxSize {
 		return nil
 	}
 	req.MaxNew, req.ContextShift, req.LookupText = 2, nil, nil

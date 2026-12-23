@@ -183,8 +183,15 @@ func (d *gatedGuideProbe) Logits(seqs []gpudecode.BatchSequence, tokens []int32)
 		out.Free()
 		return nil, err
 	}
+	resident := false
 	for row, seq := range seqs {
 		d.reference[d.slots[seq]] <- raw[row*out.Cols():][:out.Cols()]
+		resident = resident || d.slots[seq]%3 != 2
+	}
+	if !resident {
+		// Other streams wait for their readers. A batch with the tested policy
+		// alone has no rows to keep on the device.
+		return out.(monitoredGuideLogits).metalBatchLogits, nil
 	}
 	return out, nil
 }
