@@ -188,8 +188,12 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 	}
 	start := time.Now()
 
-	guesses := r.lookupDraft(limit, adaptive)
+	var guesses []int
+	if !b.pendingAhead() {
+		guesses = r.lookupDraft(limit, adaptive)
+	}
 	if len(guesses) == 0 {
+		b.plainSteps++
 		next, err := b.decodeOrdinary(dec, 1)
 		if err != nil {
 			return err
@@ -207,6 +211,7 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 		return nil
 	}
 
+	b.plainSteps = 0
 	var scratch [batchedLookupRows]int
 	window := append(scratch[:1], guesses...)
 	window[0] = r.history[r.pos]

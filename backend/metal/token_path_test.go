@@ -29,19 +29,27 @@ func TestTokenPathMatchesHost(t *testing.T) {
 			}
 			const name = "token_embd.weight"
 			raw := mappedTokenTable(t, name, matrix, qt)
-			table, err := (Backend{}).MapDecodeWeight(raw, name)
+			mapped, err := (Backend{}).MapDecodeWeight(raw, name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer table.Close()
+			defer mapped.Close()
+			copied, err := (Backend{}).UploadDecodeWeight(raw.Tensors[name].Data, uint32(qt), rows, width)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer copied.Close()
+			if r := (decodeRecorder{}); !r.CanGatherToken(mapped, width) || !r.CanGatherToken(copied, width) || r.CanGatherToken(mapped, width/2) {
+				t.Fatal("wrong support for the table width")
+			}
 			for i, token := range []int{0, 1, 137, rows - 1} {
-				scale := []float32{1, 1.5}[i%2]
+				table, scale := mapped, float32(1)
+				if i%2 == 1 {
+					table, scale = copied, 1.5
+				}
 				logits := make([]float32, rows)
 				logits[token] = 2
 				got, picked := runTokenPath(t, logits, rows, func(r decodeRecorder, tokens, out *DeviceBuffer) error {
-					if !r.CanGatherToken(table) {
-						t.Fatal("table is not supported")
-					}
 					return r.GatherToken(table, tokens, 1, out, scale)
 				}, width)
 				want := make([]float32, width)

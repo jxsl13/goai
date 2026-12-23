@@ -761,6 +761,10 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.prefixes != nil && b.slots[s.slot] == s && len(tokens) == s.length {
+		tokens, ok := b.keepAhead(s, tokens)
+		if !ok {
+			return
+		}
 		slot := &b.prefixes[s.slot]
 		// Other requests and parked checkpoints may have used slots
 		// since admission. Age the completed history from its last use.

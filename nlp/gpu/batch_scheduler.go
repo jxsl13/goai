@@ -198,6 +198,7 @@ type BatchScheduler struct {
 	ctxSize  int
 	cfg      BatchSchedulerConfig
 	lookup   bool
+	ahead    bool // the decoder can submit a step before its input is known
 	mtpSlots int
 	draft    *DraftModel
 	wake     chan struct{}
@@ -343,7 +344,7 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 	s := &BatchScheduler{
 		dec: dec, ctxSize: n, cfg: cfg, wake: make(chan struct{}, 1),
 		lookup:   supported && (cfg.Speculative == SpeculativeAuto || cfg.Speculative == SpeculativePromptLookup) && spec.supportsLookup(),
-		mtpSlots: mtpSlots, draft: draft,
+		mtpSlots: mtpSlots, draft: draft, ahead: runsAhead(dec),
 		stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	return s, nil
@@ -399,6 +400,9 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		}
 	} else if mtp {
 		capacity = 4
+	}
+	if s.ahead {
+		capacity = max(capacity, 2) // a submitted step needs room for its token
 	}
 	t := &BatchStream{tokens: make(chan BatchToken, capacity), wake: s.signal}
 	s.mu.Lock()

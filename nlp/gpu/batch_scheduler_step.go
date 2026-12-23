@@ -86,6 +86,9 @@ func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudeco
 }
 
 type batchIteration struct {
+	ahead             *scheduledBatchRequest // its next step is already submitted
+	alone             bool                   // one request is running and none waits
+	plainSteps        int                    // since the last lookup draft
 	lastRow           metalReplayRow
 	deferPrompts      bool
 	mixed             mixedBatchDecoder
@@ -229,6 +232,7 @@ func (s *BatchScheduler) run() {
 		case mode == SpeculativeMTP && len(running) >= batchedLookupSaturation:
 			mode = pauseMTP(running)
 		}
+		step.alone = len(running) == 1 && !s.hasWaiting()
 		budget := s.cfg.TokenBudget
 		step.build(running, budget, s.cfg.PrefillBatch, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
 		if len(step.ready)+len(step.prefill) == 0 {
@@ -314,6 +318,11 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 	}
 	empty := len(s.waiting) == 0
 	s.mu.Unlock()
+	// A submitted step has moved its stream past the position on record.
+	// Take its result before the decoder does anything else.
+	if step.pendingAhead() {
+		return running
+	}
 	// After a KV retry, keep draining cancellations while waiting for a
 	// running request to release its slot.
 	if step.pressureAt != 0 && len(running) >= step.pressureAt {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"unsafe"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -38,27 +39,57 @@ func (m decodeRecorder) GreedyToken(logits, tokens gpudecode.Buffer, slot, width
 	return nil
 }
 
-// CanGatherToken reports whether GatherToken decodes rows of this table.
-func (m decodeRecorder) CanGatherToken(table gpudecode.Weight) bool {
-	w, ok := table.(*mappedDecodeWeight)
-	return ok && w.handle != nil && (w.qt == 8 && w.k%32 == 0 || (w.qt == qtQ4_K || w.qt == qtQ6_K) && w.k%256 == 0)
+// tokenTable is a weight whose rows a recorder can decode into embeddings.
+type tokenTable struct {
+	handle        unsafe.Pointer
+	offset        C.size_t
+	width, format int
+}
+
+func tokenTableOf(weight gpudecode.Weight) (tokenTable, bool) {
+	var t tokenTable
+	switch w := weight.(type) {
+	case *mappedDecodeWeight:
+		if w != nil {
+			t = tokenTable{w.handle, w.offset, w.k, int(w.qt)}
+		}
+	case *ResidentQWeight:
+		if w != nil {
+			t = tokenTable{w.handle, w.offset, w.k, int(w.qt)}
+		}
+	}
+	block := 256
+	switch uint32(t.format) {
+	case qtQ8_0:
+		block = 32
+	case qtQ4_K, qtQ6_K:
+	default:
+		return t, false
+	}
+	return t, t.handle != nil && t.width > 0 && t.width%block == 0
+}
+
+// CanGatherToken reports whether GatherToken can decode rows of this table
+// into embeddings of the given width.
+func (decodeRecorder) CanGatherToken(table gpudecode.Weight, width int) bool {
+	t, ok := tokenTableOf(table)
+	return ok && t.width == width
 }
 
 // GatherToken records the decoding of one embedding row into out. The row is
 // the token ID that GreedyToken wrote to element slot of tokens.
 func (m decodeRecorder) GatherToken(table gpudecode.Weight, tokens gpudecode.Buffer, slot int, out gpudecode.Buffer, scale float32) error {
 	r, t, o := m.r, decodeBuffer(tokens), decodeBuffer(out)
-	if r == nil || r.handle == nil || !m.CanGatherToken(table) || t == nil || o == nil || t.handle == nil || o.handle == nil ||
-		t.bytes != 4 || o.bytes != 4 || slot < 0 || slot >= t.n {
+	w, ok := tokenTableOf(table)
+	if r == nil || r.handle == nil || !ok || t == nil || o == nil || t.handle == nil || o.handle == nil ||
+		t.bytes != 4 || o.bytes != 4 || slot < 0 || slot >= t.n || o.n < w.width {
 		return errors.New("metal: invalid token embedding buffers")
 	}
-	w := table.(*mappedDecodeWeight)
-	if o.n < w.k {
-		return errors.New("metal: token embedding output is too small")
-	}
 	source, size := tokenPath()
-	if rc := C.mtl_recorder_gather_token(r.handle, source, size, w.handle, w.offset, C.int(w.qt), t.handle, C.int(slot),
-		o.handle, C.int(w.k), C.float(scale), r.takeBarrier()); rc != 0 {
+	rc := C.mtl_recorder_gather_token(r.handle, source, size, w.handle, w.offset, C.int(w.format), t.handle, C.int(slot),
+		o.handle, C.int(w.width), C.float(scale), r.takeBarrier())
+	runtime.KeepAlive(table)
+	if rc != 0 {
 		return fmt.Errorf("metal: token embedding failed (%d)", int(rc))
 	}
 	return nil
