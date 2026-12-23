@@ -83,6 +83,5 @@ most 1/16 of the context.
 - Metal only. Vulkan and CUDA do not run Qwen4.
 - No images, MTP, LoRA adapters, control vectors, disk KV cache, Q8 KV,
   contiguous KV, or experts outside Metal memory.
-- The index stores binary16 keys as llama.cpp does with its KV cache. When
-  two blocks have nearly equal scores, Metal can select the other one than
-  the float32 CPU reference.
+- The index stores binary16 keys. When two blocks have nearly equal scores,
+  Metal can select a different one than the float32 CPU reference.
