@@ -26,6 +26,12 @@ type BatchRequest struct {
 	LogitBias map[int]float32
 	// CachePrompt overrides the scheduler's default prefix reuse for this request.
 	CachePrompt *bool
+	// SharedPrefix counts the prompt tokens that later requests are likely to
+	// start with, such as a system prompt and tool declarations. For models
+	// that resume prompts from recurrent checkpoints, BatchScheduler keeps
+	// the last periodic checkpoint within it longer than others. It changes
+	// no output, and other decoders ignore it.
+	SharedPrefix int
 	// Options specify per-sequence stopping and streaming.
 	Options []nlp.GenerateOption
 	// Logprobs requests the chosen token's log probability and this many

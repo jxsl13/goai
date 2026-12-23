@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Chat requests mark the end of their system prompt and tool declarations (`gpu.BatchRequest.SharedPrefix`), and the paged Metal decoder keeps the recurrent checkpoint there while a long conversation fills the 256 MiB budget. On Qwen3.5-9B, a new conversation with the same 4,600-token system prompt returns first text in 1.65 instead of 13.85 s after ten turns of another one (#2442).
 - gollama reuses the decoder prefix through the last image when the preceding text, projected rows and grid match. Gemma 3 reuses its live KV. Qwen3.5 restores one recurrent checkpoint, reserved in the startup plan. `gpu.ImageSession` exposes the same optimization to library callers. The Qwen vision projector retries a nonfinite result once and returns `vision.ErrNonfiniteProjection` if it persists (#2422).
 
 - gollama keeps the projected rows of recent chat images in a 64 MiB LRU keyed by size and RGB pixels, and the startup plan reserves it. A repeated image skips the projector: on Qwen3.5-9B, first text for a 448² image arrives in 764 instead of 1,007 ms, and for an 896² image in 2.85 instead of 3.97 s (#2422).

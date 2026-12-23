@@ -16,6 +16,7 @@ const (
 	periodicCheckpoint checkpointKind = iota
 	branchCheckpoint
 	promptCheckpoint
+	sharedCheckpoint // in the part of a prompt that new conversations share
 )
 
 // Full blocks can be shared directly. A partial block needs a private copy.

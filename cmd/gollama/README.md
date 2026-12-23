@@ -969,6 +969,14 @@ passes. If the 256 MiB budget cannot hold all scheduled snapshots,
 GoAI samples the periodic positions across the eligible range and
 prioritizes the end of the prompt. This can improve reuse for earlier
 branches at the cost of replaying more rows for some late branches.
+
+With paged KV, a chat request marks where its system prompt and tool
+declarations end. GoAI keeps the last periodic snapshot in that part
+while such snapshots take at most half of the budget. A new conversation
+with the same system prompt can resume there after a long one filled the
+budget. System prompts shorter than the snapshot spacing have none. For a
+Go scheduler, set `gpu.BatchRequest.SharedPrefix`.
+
 With paged KV, GoAI can also save a checkpoint where a running
 prompt diverges from the next queued prompt, even while other slots
 are generating tokens. Among eligible prompts it chooses the longest

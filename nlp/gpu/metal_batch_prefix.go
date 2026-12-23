@@ -499,14 +499,10 @@ func (s *metalBatchSequence) promptState() growBuffer {
 		return p.takePrivateState()
 	}
 	if b.paged != nil && count+b.paged.states.Len() >= s.maxSnapshots {
-		var oldest *metalCachedPage
 		for e := b.paged.states.Front(); e != nil; e = e.Next() {
 			page := e.Value.(*metalCachedPage)
 			if page.owner != s.slot {
 				continue
-			}
-			if oldest == nil {
-				oldest = page
 			}
 			count++
 			if count == s.maxSnapshots {
@@ -515,7 +511,7 @@ func (s *metalBatchSequence) promptState() growBuffer {
 				if p.state.b != nil {
 					return p.takePrivateState()
 				}
-				return b.paged.takeCheckpoint(oldest)
+				return b.paged.takeCheckpoint(b.paged.oldestCheckpoint(s.slot))
 			}
 		}
 	}
@@ -569,7 +565,7 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 		return p.takePrivateState()
 	}
 	if b.paged != nil && b.paged.states.Len() > 0 {
-		entry := b.paged.states.Front().Value.(*metalCachedPage)
+		entry := b.paged.oldestCheckpoint(-1)
 		if !b.parkEvictedCheckpoint(entry) && entry.kind == promptCheckpoint &&
 			entry.owner < len(b.paged.pages) && slices.Contains(b.paged.pages[entry.owner], entry.page) {
 			if state := b.recyclePeriodic(entry.owner); state.b != nil {

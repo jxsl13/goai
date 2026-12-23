@@ -142,11 +142,12 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		return out, err
 	}
 	var prompt []int
+	shared := 0 // prompt tokens up to the first message after the system prompt
 	if chat {
 		if len(req.Prompt) != 0 {
 			return out, fmt.Errorf("chat completions require messages")
 		}
-		prompt, out.tools, out.reasoning, out.media, err = s.chatPrompt(ctx, req)
+		prompt, out.tools, out.reasoning, out.media, err = s.chatPrompt(ctx, req, &shared)
 		if err == nil {
 			out.prefill, err = s.prefillText(req)
 		}
@@ -173,6 +174,9 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 	}
 	if infill == nil && s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
 		prompt = append([]int{*s.cfg.BOS}, prompt...)
+		if shared > 0 {
+			shared++
+		}
 	}
 	if len(prompt) == 0 {
 		return out, fmt.Errorf("prompt must contain at least one token")
@@ -302,7 +306,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 	} else if !out.ignoreEOS {
 		options = []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}
 	}
-	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler,
+	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, SharedPrefix: shared,
 		LogitBias: bias, CachePrompt: req.CachePrompt, Options: options}
 	if out.logprobs {
 		out.batch.Logprobs = &top
@@ -560,8 +564,8 @@ func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled 
 	return enabled, effort, nil
 }
 
-func (s *server) chatPrompt(ctx context.Context, req completionRequest) ([]int, []json.RawMessage, *reasoningTags, *mediaInput, error) {
-	prompt, tools, text, media, err := s.renderChat(ctx, req)
+func (s *server) chatPrompt(ctx context.Context, req completionRequest, shared *int) ([]int, []json.RawMessage, *reasoningTags, *mediaInput, error) {
+	prompt, tools, text, media, err := s.renderChat(ctx, req, shared)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -611,7 +615,7 @@ func (s *server) prefillText(req completionRequest) (*prefillText, error) {
 	return &prefillText{content: content}, nil
 }
 
-func (s *server) renderChat(ctx context.Context, req completionRequest) ([]int, []json.RawMessage, string, *mediaInput, error) {
+func (s *server) renderChat(ctx context.Context, req completionRequest, shared *int) ([]int, []json.RawMessage, string, *mediaInput, error) {
 	tpl := s.cfg.Template
 	if tpl == nil {
 		return nil, nil, "", nil, fmt.Errorf("chat requires a model template; set --chat-template FAMILY")
@@ -752,6 +756,7 @@ func (s *server) renderChat(ctx context.Context, req completionRequest) ([]int, 
 		return nil, nil, "", nil, err
 	}
 	if media == nil {
+		*shared = s.sharedPrefix(messages, tools, text, options)
 		return s.cfg.Tokenizer.EncodeSpecial(text), tools, text, nil, nil
 	}
 	var start, end string
