@@ -991,6 +991,28 @@ Compare complete output and response time in both cases.
     unbranched control.
     [Known prefill before a tool returns](perf-notes-serving-agent.md#known-prefill-before-a-tool-returns).
 
+54. Before adding grammar-driven short prefills, record the token IDs that
+    the serving path actually selected. Replay them through a fresh grammar
+    state and count legal vocabulary IDs at each position. Report payload
+    runs, terminal EOS, and truncated replies separately. Check the returned
+    JSON against the original schema. On the model with the largest share
+    of singleton masks, replay the recorded prompt and continuation twice.
+    Give one arm the forced positions for free and combine their forwards
+    with the preceding input. Time synchronized continuation forwards in
+    alternating order. A positive replay result still needs a live request
+    benchmark and greedy and seeded output parity.
+    [Exact forced tokens in tool arguments](perf-notes-serving.md#exact-forced-tokens-in-tool-arguments).
+
+55. To diagnose host expert scheduling, replay trained expert assignments at
+    the layer and prompt lengths that showed the gap. Record the start and
+    finish of each projection and reconstruct the scheduled ranges. Compare
+    the longest range with the mean, then time the whole layer. Nested matrix
+    multiplications can use workers released by other ranges. Equalizing
+    assigned rows can shorten the longest range without shortening the layer.
+    Keep the expert reduction order fixed and compare every output bit. Use a
+    CPU profile to decide whether to change scheduling or the hot projection.
+    [Host expert scheduling](perf-notes-host-experts.md#host-expert-scheduling).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

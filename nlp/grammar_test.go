@@ -308,3 +308,35 @@ func FuzzGrammarParse(f *testing.F) {
 		g.Advance(st, 1)
 	})
 }
+
+func TestGrammarGuideInitialMaskAtRepeatedState(t *testing.T) {
+	g, err := nlp.NewGrammarGuide(`root ::= "a"*`, []string{" a", "a", "!"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.WithInitialVocabulary([]string{"a"}); err == nil {
+		t.Fatal("accepted mismatched token IDs")
+	}
+	g, err = g.WithInitialVocabulary([]string{"a", "a", "!"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s := g.Sampler(nil, 2).(interface {
+			GuidedMask() []uint32
+			TryAcceptGuidedToken(int) bool
+		})
+		if got := s.GuidedMask()[0]; got != 7 {
+			t.Fatalf("first mask = %b, want 111", got)
+		}
+		if !s.TryAcceptGuidedToken(0) {
+			t.Fatal("initial a rejected")
+		}
+		if got := s.GuidedMask()[0]; got != 6 {
+			t.Fatalf("continuation mask = %b, want 110", got)
+		}
+		if s.TryAcceptGuidedToken(0) {
+			t.Fatal("continued space-prefixed a accepted")
+		}
+	}
+}
