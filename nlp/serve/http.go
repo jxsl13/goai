@@ -207,6 +207,7 @@ type server struct {
 	templateMarkers []string
 	stats           serverMetrics
 	vocabOnce       sync.Once
+	jsonInitial     []string
 	jsonVocabulary  []string
 	jsonGuide       *nlp.GrammarGuide
 	jsonGuideErr    error

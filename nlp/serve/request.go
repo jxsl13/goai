@@ -332,25 +332,59 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 func (s *server) vocabulary() []string {
 	s.vocabOnce.Do(func() {
 		s.jsonVocabulary = make([]string, s.cfg.Vocabulary)
-		for id := range s.jsonVocabulary {
-			text := s.cfg.Tokenizer.Decode([]int{id})
-			if text == "" || slices.Contains(s.cfg.EOS, id) {
-				// JSON never admits a raw NUL. The guide handles one EOS
-				// explicitly and excludes empty pieces and other EOS tokens.
-				text = "\x00"
+		// SentencePiece removes one dummy space only at the beginning of a
+		// decoded stream. A nonempty preceding piece exposes the text each
+		// subsequent ID contributes, just as the response writer sees it.
+		var prev []int
+		switch s.cfg.Tokenizer.(type) {
+		case *nlp.SPM, *nlp.Unigram:
+			for id := range s.jsonVocabulary {
+				if s.cfg.Tokenizer.Decode([]int{id}) != "" {
+					prev = []int{id}
+					break
+				}
 			}
-			s.jsonVocabulary[id] = text
 		}
-		s.jsonGuide, s.jsonGuideErr = nlp.NewJSONObjectGuide(s.jsonVocabulary)
+		for id := range s.jsonVocabulary {
+			var first, piece string
+			if prev == nil {
+				first = s.cfg.Tokenizer.Decode([]int{id})
+				piece = first
+			} else {
+				first, piece = s.tokenPieces(prev, id)
+			}
+			eos := slices.Contains(s.cfg.EOS, id)
+			if first == "" || eos {
+				first = "\x00"
+			}
+			if piece == "" || eos {
+				piece = "\x00"
+			}
+			if first != piece && s.jsonInitial == nil {
+				s.jsonInitial = slices.Clone(s.jsonVocabulary)
+			}
+			if s.jsonInitial != nil {
+				s.jsonInitial[id] = first
+			}
+			s.jsonVocabulary[id] = piece
+		}
+		s.jsonGuide, s.jsonGuideErr = s.withInitialVocabulary(nlp.NewJSONObjectGuide(s.jsonVocabulary))
 	})
 	return s.jsonVocabulary
+}
+
+func (s *server) withInitialVocabulary(guide *nlp.GrammarGuide, err error) (*nlp.GrammarGuide, error) {
+	if err != nil || s.jsonInitial == nil {
+		return guide, err
+	}
+	return guide.WithInitialVocabulary(s.jsonInitial)
 }
 
 // grammarSampler constrains inner with the default grammar, starting after
 // prefill.
 func (s *server) grammarSampler(inner nlp.TokenSampler, prefill string) (nlp.TokenSampler, error) {
 	s.grammarOnce.Do(func() {
-		s.grammarGuide, s.grammarErr = nlp.NewGrammarGuide(s.cfg.Generation.Grammar, s.vocabulary())
+		s.grammarGuide, s.grammarErr = s.withInitialVocabulary(nlp.NewGrammarGuide(s.cfg.Generation.Grammar, s.vocabulary()))
 	})
 	if s.grammarErr != nil {
 		return nil, s.grammarErr
@@ -383,7 +417,9 @@ func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec, prefill
 		guide, err = s.jsonGuide, s.jsonGuideErr
 	} else {
 		guide, err = s.schemaGuides.get(schema.Schema, func() (*nlp.GrammarGuide, int, error) {
-			return compileSchemaGuide(schema.Schema, s.jsonVocabulary)
+			guide, size, err := compileSchemaGuide(schema.Schema, s.jsonVocabulary)
+			guide, err = s.withInitialVocabulary(guide, err)
+			return guide, size, err
 		})
 	}
 	if err != nil {

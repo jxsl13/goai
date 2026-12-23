@@ -428,3 +428,55 @@ for line in Path("rows.jsonl").read_text().splitlines():
     if row["finish"] == "stop":
         validators[row["schema"]].validate(json.loads(row["content"]))
 ```
+
+### M2 Pro results
+
+Go 1.27.5, 19 GPU cores and 32 GiB of unified memory. Each Q4_K_M
+checkpoint served 20 requests with a 96-token limit. The table counts every
+emitted payload ID, including the prefix of the length-limited reply.
+
+| Model | Payload IDs | Exact singletons | Longest forced payload run | Forced EOS | Length-limited |
+|---|---:|---:|---:|---:|---:|
+| Qwen3.5-0.8B | 310 | 10 (3.2%) | 1 | 20 | 0 |
+| Gemma 3 1B | 327 | 0 | 0 | 20 | 0 |
+| LFM2.5-1.2B | 351 | 46 (13.1%) | 1 | 20 | 0 |
+| TinyLlama 1.1B Chat | 520 | 0 | 0 | 19 | 1 |
+
+The five schemas contributed 10/243 (shell), 12/218 (Git status), 12/340
+(Git show), 8/296 (current weather) and 14/411 (forecast). In total 56 of
+1,508 payload IDs (3.71%) were forced. Greedy contributed 37/793 and
+temperature 0.7 contributed 19/715. Liquid's 46 were all punctuation,
+29 quote marks and 17 closing braces. No schema produced adjacent forced
+payload IDs. EOS was the sole legal ID in all 79 completed replies. Early
+termination would need its own check of retained decoder state and token
+accounting.
+
+On Liquid, replaying the recorded 20 prompts and payloads reduced the median
+paired continuation time by 6.5% (1.07×). Six alternating pairs ranged
+from 1.03× to 1.14×. The table gives synchronized Metal forward time for
+all 20 continuations in each pair, in milliseconds.
+
+| Pair | One row per call | Group isolated singletons |
+|---:|---:|---:|
+| 1 | 1880.2 | 1724.4 |
+| 2 | 1816.0 | 1762.7 |
+| 3 | 1842.7 | 1725.7 |
+| 4 | 1932.7 | 1700.8 |
+| 5 | 1878.4 | 1755.2 |
+| 6 | 1878.8 | 1757.9 |
+
+The grouped arm gets the forced positions for free and processes the
+preceding input and its forced successor together. Both arms advance all
+payload tokens through the row that predicts EOS. Timing excludes prompt
+evaluation, grammar-mask discovery, RNG, and HTTP. On this corpus, even the
+most favorable model produced a modest gain in that isolated comparison.
+Keep the existing serving scheduler for these schemas.
+
+Independent validation initially rejected seven of TinyLlama's 19 completed
+objects. Decoding each SentencePiece ID in isolation removed the space from
+the beginning of pieces **inside** a property name. The guide accepted
+`format` while the response writer emitted `f or m at`. Using the text each
+piece contributes in its actual position fixed all seven. After the change
+79/79 complete objects passed validation. One TinyLlama shell reply reached
+the length limit. Qwen, Gemma and Liquid retained identical emitted IDs in
+all 60 requests, including both sampling modes.
