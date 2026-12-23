@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -109,7 +110,8 @@ func TestQuantQwen4ChunksMatchSteps(t *testing.T) {
 				t.Fatalf("chunks of %d: logit %d is %v, single steps give %v", size, i, got[i], want[i])
 			}
 		}
-		if reads := st.RowReads(); reads.Rows == 0 || reads.Rows > m.NGrams.Heads()*len(prompt) || reads.Time <= 0 {
+		// Reads can be shorter than a tick of the Windows clock.
+		if reads := st.RowReads(); reads.Rows == 0 || reads.Rows > m.NGrams.Heads()*len(prompt) || reads.Time <= 0 && runtime.GOOS != "windows" {
 			t.Errorf("chunks of %d: row reads %+v", size, reads)
 		}
 	}
