@@ -7896,11 +7896,6 @@ Model counter reported 0.97 and 1.27 mW with the probe disabled and
 1.72 and 1.55 mW with it enabled. Each observation covered six seconds.
 These short GPU-only samples do not establish battery-life impact.
 
-The weight-reading result applies to the 0.8B checkpoint. Its effect on
-the 18 GiB checkpoint, a clean five-minute device-idle observation, and
-a bounded server policy that releases resources on battery or memory
-pressure remain open in [#2431](https://github.com/jxsl13/goai/issues/2431).
-
 A three-arm check on the same small model used the same kernel and
 queue for both active arms. After ten seconds, disabled pulses gave
 9.79 and 13.21 ms commit-to-start. Reading a scratch byte every
@@ -7908,3 +7903,45 @@ queue for both active arms. After ten seconds, disabled pulses gave
 frequency gave 0.72 and 1.71 ms. All 23 requests returned the same
 token and log probability. Other GPU activity overlapped this series,
 so its device-energy counters cannot isolate the cost of each arm.
+
+### Keeping an idle model mapped
+
+gollama now reads one byte of every weight and decoder buffer twice a
+second while the scheduler is idle. We timed whole HTTP requests on the
+same 19-core M2 Pro on AC power. Each request evaluated one prompt token
+and generated one, without prompt reuse, speculation or calibration, in
+one slot with 256 tokens of context. After each pause a second request
+followed at once. Every cell lists both runs, with the arms in opposite
+order and a fresh server for each. All replies had the same text. Before
+the start of each run the GPU was idle, and at most one utilization
+sample per pause reached 5%.
+
+| Model | Pause | `--keep-warm 0` | `--keep-warm 600` | Immediate repeat, off / on |
+|---|---:|---:|---:|---:|
+| Qwen3.8-27B Q4_K_M | 3 s | 348, 343 ms | 119, 123 ms | 110 / 114 ms |
+| Qwen3.8-27B Q4_K_M | 10 s | 355, 353 ms | 119, 118 ms | 110 / 115 ms |
+| Qwen3.8-27B Q4_K_M | 60 s | 353, 352 ms | 122, 120 ms | 110 / 114 ms |
+| Qwen3.8-27B Q4_K_M | 300 s | 402 ms | 124 ms | 110 / 116 ms |
+| Qwen3.6-35B-A3B Q4_K_M | 3 s | 287, 283 ms | 30, 33 ms | 26 / 24 ms |
+| Qwen3.6-35B-A3B Q4_K_M | 10 s | 284, 285 ms | 34, 32 ms | 25 / 25 ms |
+| Qwen3.5-9B Q4_K_M | 10 s | 125, 136 ms | 42, 47 ms | 33 / 37 ms |
+| Qwen3-4B Q4_K_M | 10 s | 75, 72 ms | 31, 32 ms | 20 / 24 ms |
+
+The five-minute row is a single pair. On the three dense models the
+repeat right after the first request is 3 to 6 ms slower with the reads.
+We did not find the cause.
+
+The 27B has 18 GiB of weights. A first version skipped the buffers mapped
+directly from the GGUF file, which hold most of them, and gained nothing
+(346–351 ms). Reading a few buffers is not enough, so a test checks that
+every weight type is covered.
+
+On the idle 27B server, the GPU energy counter read 0.9–2.1 mW without
+the reads and 1.5–2.7 mW with them, over 12 windows of five seconds
+each. The means are 1.2 and 1.8 mW. The process used 0.28 s of CPU time
+in 30 s instead of none. The energy counter covers the GPU alone.
+
+The reads stop `--keep-warm` seconds after the last request (300 by
+default), on battery power, in low power mode, when the kernel reports
+memory pressure, and at a serious thermal state. They start again with
+the next request.

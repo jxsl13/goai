@@ -23,5 +23,6 @@ type Host struct {
 	Thermal        ThermalState
 	LowPower       bool
 	OnBattery      bool
+	MemoryPressure bool // the kernel asks processes to free memory
 	OSVersion      string
 }

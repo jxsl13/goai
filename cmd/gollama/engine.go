@@ -54,6 +54,9 @@ func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPla
 			config.ObserveDecode = engine.admission.observe
 		}
 	}
+	if cfg.keepWarmSeconds > 0 {
+		config.KeepWarm = keepWarm(time.Duration(cfg.keepWarmSeconds)*time.Second, hwprobe.Probe)
+	}
 	if plan.Speculation == gpu.SpeculativeDraft {
 		if config.Draft, err = openDraftModel(cfg, plan); err != nil {
 			dec.Close()

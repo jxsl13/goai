@@ -578,6 +578,18 @@ the completion routes. To print the plan as JSON and exit, run
   more than Q8 does ([measurements](../../docs/perf-notes-kv-q4-values.md)).
   gollama never selects it on its own.
 
+### The first request after a pause
+
+macOS drops the GPU mappings of a model that has been idle for a few
+seconds, and the next request then waits while it restores them: 240 ms
+for an 18 GiB model on an M2 Pro. gollama avoids this on Metal. For five
+minutes after the last request, the GPU reads one byte of every weight
+twice a second, which cost 0.6 mW of GPU power and one percent of a CPU
+core in our [measurement](../../docs/perf-notes-calibration.md#keeping-an-idle-model-mapped).
+`--keep-warm N` changes the time in seconds and `--keep-warm 0` turns it
+off. Regardless of N it stops on battery power, in low power mode, under
+memory pressure and when the machine is hot, until the next request.
+
 ## llama-server command lines
 
 gollama recognizes the option spellings and argument counts in the

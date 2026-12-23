@@ -47,6 +47,11 @@ func metalOpsWithPool(dev gpudecode.MetalFactory, acquire func(bool) (recorder, 
 	if scoped, ok := dev.(interface{ WithDecodeResources(func() error) error }); ok {
 		ops.withDecodeResources = scoped.WithDecodeResources
 	}
+	if touch, ok := dev.(interface {
+		TouchDecodeResources([]gpudecode.Buffer, []gpudecode.Weight) error
+	}); ok {
+		ops.touchResources = touch.TouchDecodeResources
+	}
 	return ops
 }
 

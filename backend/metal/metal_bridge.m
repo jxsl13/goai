@@ -20879,6 +20879,53 @@ int mtl_resize2d_f32(const float *X, float *O, const uint32_t *rows, const uint3
     }
 }
 
+// Reads one byte of every buffer on the model queue and waits for it. macOS
+// drops the GPU mappings of idle buffers, and the next command buffer that
+// uses them starts late.
+int mtl_touch_buffers(void *const *buffers, int count) {
+    if (ensure_init() != 0) return -1;
+    if (count <= 0) return 0;
+    if (@available(macOS 13.0, *)) {
+        static dispatch_once_t once;
+        static id<MTLComputePipelineState> pipe;
+        static id<MTLBuffer> sink;
+        dispatch_once(&once, ^{
+            NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
+                "struct Entry { device const uchar *data; };\n"
+                "kernel void touch_buffers(device const Entry *entries [[buffer(0)]], device atomic_uint *sink [[buffer(1)]],\n"
+                "                          uint i [[thread_position_in_grid]]) {\n"
+                "    atomic_fetch_add_explicit(sink, uint(entries[i].data[0]), memory_order_relaxed);\n"
+                "}\n";
+            id<MTLFunction> fn = [[gDevice newLibraryWithSource:source options:nil error:NULL] newFunctionWithName:@"touch_buffers"];
+            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+            sink = [gDevice newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModePrivate];
+        });
+        if (!pipe || !sink) return -6;
+        @autoreleasepool {
+            id<MTLBuffer> table = [gDevice newBufferWithLength:(NSUInteger)count * sizeof(uint64_t) options:MTLResourceStorageModeShared];
+            id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (!table || !enc) return -5;
+            uint64_t *entries = table.contents;
+            [enc setComputePipelineState:pipe];
+            for (int i = 0; i < count; i++) {
+                id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)buffers[i];
+                entries[i] = buffer.gpuAddress;
+                [enc useResource:buffer usage:MTLResourceUsageRead];
+            }
+            [enc setBuffer:table offset:0 atIndex:0];
+            [enc setBuffer:sink offset:0 atIndex:1];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)count, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        }
+        return 0;
+    }
+    return 1;
+}
+
 // In the order of the qwen4Kernel constants in qwen4.go.
 static NSString *const qwen4Names[] = {
     @"qwen4_stream_add", @"qwen4_stream_norm", @"qwen4_stream_add_norm", @"qwen4_gate_input", @"qwen4_stream_mix",
