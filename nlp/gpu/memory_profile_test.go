@@ -213,7 +213,7 @@ func TestMetalDraftLogitsBudget(t *testing.T) {
 	m := ModelMemory{TrainedContext: 1024, FixedScratch: decoderMemoryReserve, logitRowBytes: row,
 		KVPerToken: map[kvStorage]int64{kvF16: 1024}, Draft: &DraftMemory{KVPerToken: map[kvStorage]int64{kvF16: 128}}}
 	for _, tc := range []struct{ slots, target, draft int }{
-		{1, 2, 0}, {16, 32, 16}, {32, 48, 24}, {128, 128, 24},
+		{1, 4, 0}, {3, 8, 3}, {16, 32, 16}, {32, 48, 24}, {128, 128, 24},
 	} {
 		req := MetalMemoryRequest{Slots: tc.slots, Context: 128, UseDraft: true,
 			Budget: decoderMemoryReserve + int64(tc.target+tc.draft)*row + int64(tc.slots)*128*(1024+128)}
@@ -237,5 +237,8 @@ func TestGemma3PagedKVProfile(t *testing.T) {
 	}
 	if m.KVBytes(true) != 2*2*2*256*17/16 || m.KVBytes(true)*64 != m.KVBytes(false)*34 {
 		t.Fatalf("incorrect Gemma 3 KV costs: %v", m.KVPerToken)
+	}
+	if got := m.RequestKVBytes(MetalMemoryRequest{Q8: true, Q4Values: true}); got*128 != m.KVBytes(false)*54 {
+		t.Fatalf("four-bit values cost %d bytes per token: %v", got, m.KVPerToken)
 	}
 }

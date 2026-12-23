@@ -60,6 +60,14 @@ type BatchRequest struct {
 	// past the context: MaxNew is then not capped by it. Other decoders
 	// ignore it.
 	ContextShift *ContextShift
+	// Media inserts projected images or audio clips into the prompt, in order
+	// of their positions. BatchScheduler accepts it on Metal for Qwen3.5 images
+	// with shared KV and for decoders whose media rows count as text positions,
+	// such as Qwen3-ASR. The prompt must end with text. Such requests are not
+	// drafted for and cannot shift their context. Prompt reuse works as for
+	// text: equal rows at equal positions share their KV. Other decoders and
+	// GenerateBatch reject it.
+	Media []PromptMedia
 }
 
 // ContextShift drops old tokens when a request fills its context, as
@@ -105,6 +113,9 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 		}
 		if req.Logprobs != nil {
 			return nil, fmt.Errorf("nlp/gpu: batch request %d uses logprobs without a scheduler", i)
+		}
+		if len(req.Media) != 0 {
+			return nil, fmt.Errorf("nlp/gpu: batch request %d uses media without a scheduler", i)
 		}
 		if err := validateBatchLogitBias(req.LogitBias); err != nil {
 			return nil, err

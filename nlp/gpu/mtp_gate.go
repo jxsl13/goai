@@ -29,6 +29,7 @@ type mtpGate struct {
 	plain    time.Duration
 	plainKV  int // cached tokens per stream when plain was measured
 	balance  time.Duration
+	depths   mtpDepthCosts
 	cycles   int
 	survived int // drafted cycles since the last loss
 	losses   int // requests in a row that lost
@@ -48,7 +49,9 @@ func (g *mtpGate) moved(kv int) bool {
 
 func (g *mtpGate) observePlain(kv int, elapsed time.Duration) {
 	g.cycles++
-	if g.plain == 0 || g.moved(kv) {
+	moved := g.moved(kv)
+	g.depths.restart(moved)
+	if g.plain == 0 || moved {
 		g.plain, g.plainKV = elapsed, kv
 	} else {
 		g.plain = (g.plain + elapsed) / 2

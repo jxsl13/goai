@@ -297,6 +297,17 @@ func TestMetalTopKRowsInto(t *testing.T) {
 	if !slices.Equal(ids, []int32{2, 1, 3, 0, 0, 0}) || !slices.Equal(values, []float32{9, 7, 7, 5, 0, 0}) {
 		t.Fatalf("mixed rows: got %v %v", ids, values)
 	}
+	if err := buf.TopKRowsAt(1, 5, 3, nil, ids[:3], values[:3]); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids[:3], []int32{0, 2, 3}) || !slices.Equal(values[:3], []float32{5, 5, 4}) {
+		t.Fatalf("second row: got %v %v", ids[:3], values[:3])
+	}
+	for _, first := range []int{-1, 2, math.MaxInt} {
+		if err := buf.TopKRowsAt(first, 5, 3, nil, ids[:3], values[:3]); err == nil {
+			t.Errorf("accepted first row %d", first)
+		}
+	}
 	for _, tc := range []struct{ width, k, n, m int }{{5, 0, 6, 6}, {0, 1, 1, 1}, {5, 3, 5, 5}, {5, 3, 6, 5}, {5, 3, 0, 0}, {6, 3, 6, 6}, {5, 6, 6, 6}, {math.MaxInt, 3, 6, 6}} {
 		if err := buf.TopKRowsInto(tc.width, tc.k, nil, ids[:tc.n], values[:tc.m]); err == nil {
 			t.Errorf("accepted %+v", tc)

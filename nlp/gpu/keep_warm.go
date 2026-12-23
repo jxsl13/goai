@@ -44,7 +44,11 @@ func (d *Decoder) touchWeights(extra ...gpudecode.Buffer) error {
 	if d.ops.touchResources == nil {
 		return nil
 	}
-	return d.ops.touchResources(append(extra, d.all...), d.qweights)
+	weights := d.qweights
+	if d.headScreen != nil {
+		weights = append(weights[:len(weights):len(weights)], d.headScreen)
+	}
+	return d.ops.touchResources(append(extra, d.all...), weights)
 }
 
 func (d *singleDecoder) touchWeights() error { return d.dec.touchWeights() }

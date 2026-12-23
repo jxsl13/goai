@@ -119,6 +119,7 @@ func TestMetalPagedQ8DenseTracksBinary16(t *testing.T) {
 		return dec.(*batchedMetalDecoder)
 	}
 	binary16, q8 := open(WithMetalKVPoolBytes(budget)), open(WithMetalKVPoolBytes(budget), WithMetalKVQ8())
+	q8q4 := open(WithMetalKVPoolBytes(budget), WithMetalKVQ8Q4())
 	// Decoder paths that do not read pages must refuse the byte slabs.
 	if q8.model.kvStorage != kvQ8 {
 		t.Fatalf("Q8 pool decoder reports %v storage", q8.model.kvStorage)
@@ -126,27 +127,36 @@ func TestMetalPagedQ8DenseTracksBinary16(t *testing.T) {
 	if want := binary16.paged.layout.pages * 64 / 34; q8.paged.layout.pages != want {
 		t.Fatalf("Q8 pool holds %d pages, want %d", q8.paged.layout.pages, want)
 	}
+	if want := binary16.paged.layout.pages * 128 / 54; q8q4.paged.layout.pages != want {
+		t.Fatalf("pool with four-bit values holds %d pages, want %d", q8q4.paged.layout.pages, want)
+	}
 	prompts := [][]int32{make([]int32, 300), make([]int32, 33), make([]int32, 1)}
 	for i, prompt := range prompts {
 		for j := range prompt {
 			prompt[j] = int32(5 + (j*7+i*3)%41)
 		}
 	}
-	a, b := make([]gpudecode.BatchSequence, 3), make([]gpudecode.BatchSequence, 3)
+	a, b, c := make([]gpudecode.BatchSequence, 3), make([]gpudecode.BatchSequence, 3), make([]gpudecode.BatchSequence, 3)
 	for i := range a {
-		a[i], b[i] = binary16.NewSequence(), q8.NewSequence()
+		a[i], b[i], c[i] = binary16.NewSequence(), q8.NewSequence(), q8q4.NewSequence()
 	}
 	prefillChunks(t, binary16, a, prompts, 300)
 	prefillChunks(t, q8, b, prompts, 300)
+	prefillChunks(t, q8q4, c, prompts, 300)
 	ids := []int32{9, 10, 11}
 	want, got := batchLogits(t, binary16, a, ids), batchLogits(t, q8, b, ids)
-	var worst, scale float64
+	mixed := batchLogits(t, q8q4, c, ids)
+	var worst, worstMixed, scale float64
 	for i, v := range want {
 		worst = max(worst, math.Abs(float64(got[i]-v)))
+		worstMixed = max(worstMixed, math.Abs(float64(mixed[i]-v)))
 		scale = max(scale, math.Abs(float64(v)))
 	}
 	if worst > 0.02*scale || slices.Equal(got, want) {
 		t.Fatalf("Q8 pool logits differ by %g (largest logit %g)", worst, scale)
+	}
+	if worstMixed > 0.15*scale || slices.Equal(mixed, got) {
+		t.Fatalf("logits with four-bit values differ by %g (largest logit %g)", worstMixed, scale)
 	}
 }
 
@@ -166,5 +176,44 @@ func TestMetalKVQ8NeedsPool(t *testing.T) {
 			dec.Close()
 			t.Fatalf("%s: Q8 KV without a pool built a decoder", arch)
 		}
+	}
+}
+
+// Qwen3.5 reads four-bit values from its attention pages, after one tiled
+// prompt and after short chunks.
+func TestMetalPagedQ8Q4Qwen(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	const ctxSize = 1152
+	prompt := make([]int32, 515)
+	for j := range prompt {
+		prompt[j] = int32(7 + (j*5)%29)
+	}
+	raw := batchPrefixFixture(t, "qwen35", ctxSize)
+	run := func(chunk int, options ...MetalBatchOption) []float32 {
+		t.Helper()
+		dec, err := NewBatchedMetalFromGGUF(raw, 3, ctxSize, append(options, WithMetalKVPoolBytes(32<<20))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dec.Close()
+		seq := []gpudecode.BatchSequence{dec.NewSequence()}
+		prefillChunks(t, dec, seq, [][]int32{prompt}, chunk)
+		return batchLogits(t, dec, seq, []int32{18})
+	}
+	differ := func(a, b []float32) (worst float64) {
+		for i, v := range a {
+			worst = max(worst, math.Abs(float64(v-b[i])))
+		}
+		return worst
+	}
+	binary16, tiled, short := run(515), run(515, WithMetalKVQ8Q4()), run(16, WithMetalKVQ8Q4())
+	scale := differ(binary16, make([]float32, len(binary16)))
+	if d := differ(binary16, tiled); d == 0 || !(d <= 0.1*scale) {
+		t.Errorf("four-bit values change logits by %g (largest logit %g)", d, scale)
+	}
+	if d := differ(short, tiled); !(d <= 0.02*scale) {
+		t.Errorf("short chunks and one tile differ by %g (largest logit %g)", d, scale)
 	}
 }

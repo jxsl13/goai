@@ -59,6 +59,21 @@ func ExampleModelMemory() {
 	// true
 }
 
+func ExampleModelMemory_RequestKVBytes() {
+	memory := exampleMemoryProfile()
+	for _, request := range []gpu.MetalMemoryRequest{
+		{Paged: true},
+		{Paged: true, Q8: true},
+		{Paged: true, Q8: true, Q4Values: true},
+	} {
+		fmt.Println(memory.RequestKVBytes(request))
+	}
+	// Output:
+	// 512
+	// 272
+	// 216
+}
+
 func ExampleModelMemory_DecodeCost() {
 	memory := exampleMemoryProfile()
 	measured := []gpu.DecodeTiming{{Streams: 2, KVTokens: 256, Step: 20 * time.Millisecond}}
@@ -137,4 +152,21 @@ func ExampleModelMemory_MinimumMetalBudget() {
 	// Output:
 	// 64 64
 	// 0
+}
+
+// Keep as many experts of a mixture-of-experts model in memory as 8 GiB hold.
+func ExampleModelMemory_StreamExperts() {
+	memory := exampleMemoryProfile()
+	size, experts := memory.ExpertSlotBytes()
+	if size == 0 {
+		fmt.Println("no routed experts")
+		return
+	}
+	slots := min(experts, int(8<<30/size))
+	streamed, err := memory.StreamExperts(slots)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(streamed.MetalWeights, "bytes with", slots, "experts per layer")
+	// Output: no routed experts
 }

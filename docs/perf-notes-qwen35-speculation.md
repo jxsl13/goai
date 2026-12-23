@@ -474,3 +474,179 @@ up to four points lower with the gate. Part of that is the plain baseline,
 which ran 3% faster in the second process; the rest is the ordinary step in
 every 64 cycles. On 0.8B the lowest ratios come from the first
 requests, before new ones skip MTP.
+
+## Rejected drafts without a second pass, December 23, 2026
+
+A profile of the batched MTP cycle (#2426) on Qwen3.5-4B Q4_K_M shows where
+its time went. Each cell is a median in ms. The GPU was busy for all but about
+2 ms of an accepted cycle, so merging submissions alone could not help much.
+
+| Step of a cycle | 1 stream | 4 streams |
+| --- | ---: | ---: |
+| Draft | 3.8 | 4.2 |
+| Copy the recurrent states | 0.7 | 2.4 |
+| Verify | 27.1 | 28.6 |
+| Copy the residuals for the next draft | 0.2 | 0.2 |
+| After a rejection: restore and run the accepted rows again | 17.3 | 17.3 |
+| Ordinary step, for comparison | 19.7 | 28.5 |
+
+We first recorded the copies into the verification submission. That took
+accepted cycles from four submissions to two, but changed their time by only
+-1% with one stream and +1% with four.
+
+The larger costs were the copy and the second pass (#2444). Verification now
+reads the recurrent states without writing them and keeps the scan inputs of
+its rows per layer. The next pass starts with the ordinary scan over the
+accepted rows. It uses the same kernels and inputs in the same order, so no
+closed-form update with different rounding is needed. Every cycle takes two
+submissions.
+
+| Cycle, ms | Before | After |
+| --- | ---: | ---: |
+| 1 stream, accepted | 32.7 | 32.3 |
+| 1 stream, rejected | 50.7 | 32.3 |
+| 4 streams, accepted | 36.5 | 34.9 |
+| 4 streams, rejected | 54.4 | 34.8 |
+
+The scan inputs take 67 MB on Qwen3.5-4B and 9B and 84 MB on
+Qwen3.6-35B-A3B. The copies took 53 or 66 MB per drafting slot, within a
+256 MiB budget that also limited how many slots could draft. That limit is
+gone.
+
+### Server throughput
+
+gollama `main` at `a7d0b138b` against this change, four chat prompts of up to
+200 output tokens at temperature zero, `--spec-type draft-mtp`. Cells are
+decode tokens per second over all streams, medians of three interleaved
+launches (two for 0.8B with four streams, one for eight streams). M2 Pro
+19-core GPU, 32 GiB. Another process used the GPU in short bursts.
+
+| Model (Q4_K_M) | Streams | Code | Prose | JSON | Reasoning |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-4B | 1 | 53.7 to 57.9 | 49.6 to 54.6 | 59.1 to 61.3 | 58.8 to 60.6 |
+| Qwen3.5-4B | 4 | 128 to 207 | 117 to 188 | 134 to 210 | 127 to 212 |
+| Qwen3.5-4B | 8 | 212 to 253 | 235 to 243 | 203 to 273 | 211 to 241 |
+| Qwen3.5-0.8B | 1 | 174 to 175 | 176 to 182 | 180 to 184 | 188 to 187 |
+| Qwen3.5-0.8B | 4 | 408 to 545 | 462 to 506 | 458 to 563 | 455 to 538 |
+
+Without drafts, 4B decodes 52 tok/s with one stream and 137 to 144 with four.
+MTP now reaches 1.05 to 1.18 times that speed with one stream and 1.4 to 1.6
+times with four. On `main`, the gate stopped most drafts with four streams.
+
+On 0.8B, one stream still decodes about 190 tok/s without drafts, so MTP
+loses up to 10% there, about as much as on `main`. A first version of this
+change was up to 7% slower than `main`. The gate compared drafts with an ordinary step of 5.6 ms, but without drafts a
+lone stream records each step during the previous one and needs 5.3. The gate
+now leaves the recording time out.
+
+Prompt lookup (`--spec-type ngram-simple`) on Qwen3.5-9B went from 165.9 to
+169.9 tok/s for a file edit with one stream. With three streams, two launches
+gave 165.6 and 163.6 before and 226.4 and 172.6 after. Qwen3.6-35B-A3B stayed
+level (142.2 to 143.1).
+
+Most texts matched. One of four 4B streams differed in one of two runs of the
+reasoning prompt, and two of four 0.8B streams differed on JSON. With drafts
+turned off, one stream of four sometimes differed between launches as well:
+the rows that share a pass depend on timing, and passes of different widths
+round differently. The 35B-A3B edit differed with a single stream. There the
+state after a rejection now comes from the verification pass and no longer
+from a narrower second pass, which rounds differently.
+
+## Up to three drafts per cycle, December 23, 2026
+
+MTP drafted one token per cycle. It now runs the MTP head up to three times,
+each time on its previous output, and verifies all drafts in one target pass
+(#2435).
+
+### What a deeper cycle costs
+
+Medians on Qwen3.5-4B Q4_K_M, M2 Pro 19-core GPU. An ordinary step takes about
+19 ms with one stream. A target pass costs about the same for two to eight
+rows and then rises, because the matrix kernels take eight rows per weight
+read. Each further draft adds one run of the MTP head, 3.8 ms for one stream.
+
+| Rows in the target pass | 2 | 3 | 4 | 6 | 8 | 9 | 12 | 16 | 18 | 24 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Target pass, ms | 28.5 | 27.4 | 28.3 | 29.2 | 30.2 | 33.8 | 43.7 | 44.5 | 55.3 | 56.3 |
+
+A fixed depth is therefore wrong. Decode tokens per second by fixed depth,
+Qwen3.5-4B, medians of two interleaved launches:
+
+| Streams, prompt | Off | 1 | 2 | 3 |
+| --- | ---: | ---: | ---: | ---: |
+| 1, JSON | 52.0 | 61.2 | 76.5 | 83.4 |
+| 1, prose | 52.0 | 54.0 | 60.6 | 58.0 |
+| 4, code | 141.6 | 204.7 | 187.4 | 189.9 |
+| 4, prose | 142.3 | 189.8 | 158.5 | 155.9 |
+
+### How the depth is chosen
+
+- Every stream may draft once, as before. Deeper drafts only fill the target
+  pass to the next multiple of eight rows. When there is not room for all
+  streams, they take turns. A first version preferred the streams with the
+  best acceptance. The others fell behind, and three streams together ran 3%
+  slower than with one draft each.
+- The scheduler keeps the acceptance per request and draft position, and the
+  cycle time per depth. It goes one deeper while that raises the expected
+  tokens per second.
+- After each ordinary comparison step, every 64 cycles, the next three cycles
+  use depth one, two and three. This refreshes the costs and gives a refused
+  depth another chance.
+- The cache rows of the second and third draft come from the head's own
+  output. When the target accepts them, the next draft pass writes them again
+  from the target's residuals.
+
+### Server throughput
+
+One draft per cycle (`c815436e8`) against this change. Four chat prompts of up
+to 300 output tokens at temperature zero, decode tokens per second over all
+streams, medians of two interleaved launches.
+
+| Model (Q4_K_M) | Streams | Code | Prose | JSON | Reasoning |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 1 | 33.9 to 41.2 | 32.9 to 35.7 | 36.6 to 52.3 | 35.3 to 49.6 |
+| Qwen3.5-9B | 2 | 65.7 to 73.5 | 64.3 to 69.6 | 72.1 to 97.0 | 68.9 to 91.7 |
+| Qwen3.5-4B | 1 | 56.9 to 70.1 | 54.0 to 60.3 | 61.6 to 81.6 | 59.3 to 77.9 |
+| Qwen3.5-4B | 2 | 109.9 to 126.3 | 102.0 to 109.9 | 119.1 to 160.9 | 112.4 to 140.2 |
+| Qwen3.5-4B | 3 | 157.5 to 166.2 | 146.5 to 149.6 | 173.7 to 195.3 | 162.4 to 171.7 |
+| Qwen3.5-4B | 6 | 218.2 to 235.2 | 203.3 to 204.9 | 235.0 to 259.8 | 211.4 to 239.3 |
+| Qwen3.5-0.8B | 1 | 179.2 to 181.9 | 180.5 to 180.4 | 181.4 to 183.8 | 185.5 to 182.6 |
+| Qwen3.5-0.8B | 4 | 529 to 529 | 561 to 557 | 558 to 550 | 574 to 574 |
+
+Four streams leave no room for deeper drafts. Without MTP, one stream decodes
+31 tok/s on 9B, 52 on 4B and 191 on 0.8B. On 0.8B, MTP still loses about 5%
+with one stream.
+
+Most texts match decoding without drafts, as with one draft per cycle. One
+4B stream on prose picked another token. Of six, two did so before and after
+this change. Passes of different widths round differently.
+
+### DFlash2 with a confidence cutoff
+
+The rejection of DFlash2 above allowed twelve drafts without a cutoff. This
+retest uses llama.cpp b13132, the same Q4_K_M target and drafter, one stream,
+the four prompts above and one run per cell. The flags are
+`--spec-type draft-dflash2 --spec-draft-n-max N --spec-draft-p-min P`, or
+`--spec-type draft-mtp --spec-draft-n-max N`.
+
+| llama.cpp, tok/s | Code | Prose | JSON | Reasoning |
+| --- | ---: | ---: | ---: | ---: |
+| No speculation | 30.0 | 29.8 | 29.9 | 29.8 |
+| MTP, N 1 | 27.4 | 26.3 | 30.2 | 29.4 |
+| MTP, N 2 | 31.7 | 29.5 | 37.9 | 37.8 |
+| MTP, N 3 | 32.3 | 29.7 | 42.7 | 41.7 |
+| DFlash2, N 3, P 0 | 34.0 | 27.8 | 42.4 | 42.5 |
+| DFlash2, N 4, P 0.6 | 31.8 | 26.0 | 48.8 | 46.6 |
+| DFlash2, N 8, P 0.6 | 30.4 | 23.7 | 52.1 | 45.8 |
+| DFlash2, N 8, P 0.8 | 26.6 | 22.1 | 54.1 | 41.9 |
+| DFlash2, N 12, P 0.8 | 25.0 | 20.8 | 52.7 | 41.8 |
+| DFlash2, N 12, P 0 | 25.5 | 18.4 | 47.4 | 46.4 |
+
+The cutoff helps DFlash2, but its best setting is only 2% ahead of MTP with
+three drafts in the geometric mean, and 12% behind on prose. It needs another
+1.2 GB of weights, so goai does not implement it.
+
+A cutoff for the MTP head was not worth it either. On Qwen3.5-4B, llama.cpp
+decoded code, prose and the reasoning prompt at 59, 48 and 69 tok/s with three
+drafts and no cutoff. Cutoffs of 0.4 and 0.6 gave 57 to 58, 47 to 49 and 67 to
+68. Up to six drafts with a cutoff of 0.6 gave 59, 47 and 75.

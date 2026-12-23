@@ -41,6 +41,8 @@ func TestTouchDecodeResources(t *testing.T) {
 func TestTouchCoversEveryWeightType(t *testing.T) {
 	var cell [4]byte
 	h := func(i int) unsafe.Pointer { return unsafe.Pointer(&cell[i]) }
+	streamed := &streamedExperts{}
+	streamed.bank.weights = h(0)
 	for _, tc := range []struct {
 		weight gpudecode.Weight
 		want   int
@@ -50,6 +52,8 @@ func TestTouchCoversEveryWeightType(t *testing.T) {
 		{&mappedDecodeWeight{handle: h(0)}, 1},
 		{&residentMoE{handles: [3]unsafe.Pointer{h(0), h(1), h(2)}}, 3},
 		{&residentSiTUExperts{gateUp: &ResidentQWeight{handle: h(0)}, down: &ResidentQWeight{handle: h(1)}, parameters: &DeviceBuffer{handle: h(2)}}, 3},
+		{&headScreen{plane: h(0)}, 1},
+		{streamed, 1},
 		{&ResidentQWeight{}, 0},
 	} {
 		if got := resourceHandles(nil, []gpudecode.Weight{tc.weight}); len(got) != tc.want {

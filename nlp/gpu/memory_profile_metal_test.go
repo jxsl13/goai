@@ -45,6 +45,14 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 			checkMappedAllocation(t, raw, 24, 64, WithMetalCPUExperts(layers))
 		}
 	})
+	t.Run("streamed-experts", func(t *testing.T) {
+		raw, err := gguf.OpenRawModel(testutil.WriteQwen35MoEGGUF(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		checkMappedAllocation(t, raw, 24, 64, WithMetalExpertStream(9))
+	})
 	root := os.Getenv("GOAI_MODEL_MEMORY_ROOT")
 	if root == "" {
 		return
