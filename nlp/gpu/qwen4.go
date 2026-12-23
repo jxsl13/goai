@@ -317,7 +317,8 @@ func (b *batchedMetalDecoder) uploadNGrams(tokens []int, states []uint32) error 
 		q.ids = append(q.ids, int32(token))
 		q.tokenHost[4*i] = float32(token) // exact below 2^24
 	}
-	if err := q.recent.DownloadF32(q.recentHost); err != nil {
+	// The host reads the recent tokens before the pass that would fold them.
+	if err := firstErr(b.settleFolds(), q.recent.DownloadF32(q.recentHost)); err != nil {
 		return err
 	}
 	begin, keep := time.Now(), q.c.NGramSize-1
@@ -474,25 +475,28 @@ func (p *qwen4Recording) ngrams(gd qwen35BatchRecorder, rows int, states []uint3
 	if err := p.step(nil, rows); err != nil {
 		return err
 	}
-	runs := q.sequenceRuns(states)
+	runs, conv := q.sequenceRuns(states), s[qwen4Conv]
+	verify := len(spans) > 0 && spans[0].verify
+	if verify {
+		conv = p.b.folds.conv
+	}
 	wide, value := c.Streams*c.Dim, p.d.xn.b
 	if err := firstErr(
 		q.key.record(r, s[qwen4Embed], s[qwen4Gate], rows),
 		q.value.record(r, s[qwen4Embed], value, rows),
 		recordBarrier(r),
-		p.rec.NGramGate(s[qwen4Streams], s[qwen4Gate], value, q.queryGain, q.keyGain, q.convGain, s[qwen4Normed], s[qwen4Conv], p.shape(rows), p.d.eps),
+		p.rec.NGramGate(s[qwen4Streams], s[qwen4Gate], value, q.queryGain, q.keyGain, q.convGain, s[qwen4Normed], conv, p.shape(rows), p.d.eps),
 		recordBarrier(r),
-		p.rec.NGramConv(s[qwen4Streams], s[qwen4Normed], s[qwen4Conv], q.history, q.filter, q.rowRuns, wide, c.NGramKernel, c.NGramSize),
+		p.rec.NGramConv(s[qwen4Streams], s[qwen4Normed], conv, q.history, q.filter, q.rowRuns, wide, c.NGramKernel, c.NGramSize),
 		recordBarrier(r),
 	); err != nil {
 		return err
 	}
+	if verify { // recordFolds advances the state over the accepted rows
+		return firstErr(r.Blit(s[qwen4Tokens], 0, p.b.folds.tokens, 0, rows*q.widths[qwen4Tokens]), recordBarrier(r))
+	}
 	advance := func(spans [][4]uint32) error {
-		return firstErr(
-			gd.GatedDeltaHistory(s[qwen4Conv], q.history, (c.NGramKernel-1)*c.NGramSize, wide, wide, spans),
-			gd.GatedDeltaHistory(s[qwen4Tokens], q.recent, c.NGramSize-1, 4, 4, spans),
-			recordBarrier(r),
-		)
+		return q.advanceNGrams(r, gd, conv, s[qwen4Tokens], spans)
 	}
 	if len(spans) == 1 && spans[0].replay != nil {
 		// The checkpoint excludes the last row, see recordReplayPrefix.
@@ -511,6 +515,16 @@ func (p *qwen4Recording) ngrams(gd qwen35BatchRecorder, rows int, states []uint3
 		return advance([][4]uint32{{last, 1, slot, runs[0][3] + last}})
 	}
 	return advance(runs)
+}
+
+// advanceNGrams moves the n-gram state of the slots in spans past their rows.
+func (q *qwen4Decoder) advanceNGrams(r recorder, gd qwen35BatchRecorder, conv, tokens buffer, spans [][4]uint32) error {
+	c, wide := q.c, q.c.Streams*q.c.Dim
+	return firstErr(
+		gd.GatedDeltaHistory(conv, q.history, (c.NGramKernel-1)*c.NGramSize, wide, wide, spans),
+		gd.GatedDeltaHistory(tokens, q.recent, c.NGramSize-1, 4, 4, spans),
+		recordBarrier(r),
+	)
 }
 
 // index stores the indexer keys of an attention layer.
@@ -597,6 +611,9 @@ func (b *batchedMetalDecoder) recordQwen4Layers(r recorder, rows int, states []u
 	if err != nil {
 		return err
 	}
+	if err := b.recordFolds(r, native); err != nil {
+		return err
+	}
 	x, wide := p.s[qwen4Streams], q.c.Streams*d.d
 	for i := range q.c.Streams {
 		if err := r.Copy2D(d.dx.b, 0, d.d, x, i*d.d, wide, rows, d.d); err != nil {
@@ -622,7 +639,7 @@ func (b *batchedMetalDecoder) recordQwen4Layers(r recorder, rows int, states []u
 		}
 		switch {
 		case layer.dnet != nil:
-			err = d.recordQwen35DeltaRows(r, native, s, layer, rows, batch)
+			err = d.recordQwen35DeltaRows(r, native, batch.layerScratch(s, i), layer, rows, batch)
 		case last && cacheOnly:
 			appendKV, ok := b.paged.appender(r)
 			if !ok {
