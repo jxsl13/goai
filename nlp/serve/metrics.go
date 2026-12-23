@@ -73,6 +73,7 @@ func (s *server) metrics(w http.ResponseWriter, _ *http.Request) {
 		{"goai_prefill_tokens_total", m.PrefillTokens},
 		{"goai_prefill_tokens_reused_total", m.PrefillTokensReused},
 		{"goai_prefix_cache_hits_total", m.PrefixCacheHits},
+		{"goai_mtp_pauses_total", m.MTPPauses},
 		{"goai_prompt_tokens_total", s.stats.promptTokens.Load()},
 		{"goai_generation_tokens_total", s.stats.outputTokens.Load()},
 	} {

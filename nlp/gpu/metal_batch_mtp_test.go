@@ -5,6 +5,7 @@ package gpu
 import (
 	"context"
 	"io"
+	"math"
 	"slices"
 	"testing"
 
@@ -393,6 +394,136 @@ func TestBatchedQwen35MetalMTPLiveFork(t *testing.T) {
 			}
 			source.Release()
 			target.Release()
+		}
+	})
+}
+
+// Ordinary steps between drafts leave target and draft where a prompt with the
+// same tokens would, for every slot of the batch.
+func TestBatchedQwen35MetalMTPKeepsDraftBesidePlainSteps(t *testing.T) {
+	testMTPPrefixModels(t, func(t *testing.T, b *batchedMetalDecoder) {
+		prefill := func(s *metalBatchSequence, ids ...int32) {
+			t.Helper()
+			if _, err := b.Prefill([]gpudecode.BatchSequence{s}, [][]int32{ids}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// scores returns the next draft vocabulary, then the target's.
+		scores := func(s *metalBatchSequence) []float32 {
+			t.Helper()
+			d := b.mtp.draft
+			if s.mtp == nil || s.mtp.position != s.length {
+				t.Fatalf("slot %d: the draft does not follow the target", s.slot)
+			}
+			var batch metalLookupBatch
+			batch.append(s, []int{6}, uint32(s.slot*d.maxLen*d.kvDim))
+			if _, err := b.mtp.predict(&batch); err != nil {
+				t.Fatal(err)
+			}
+			out := make([]float32, d.v+b.model.v)
+			if err := d.logits.b.DownloadF32(out[:d.v]); err != nil {
+				t.Fatal(err)
+			}
+			prefill(s, 6)
+			if err := b.model.logits.b.DownloadF32(out[d.v:]); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		prompts := [2][]int32{{7, 3, 5, 11, 2, 17}, {4, 19, 8}}
+		steps := [][]int32{{9, 14}, {21, 1}}
+		var want [2][]float32
+		for i, prompt := range prompts {
+			cold := b.newSequenceForMTP(nil).(*metalBatchSequence)
+			prefill(cold, append(slices.Clone(prompt), steps[0][i], steps[1][i])...)
+			want[i] = scores(cold)
+			cold.Release()
+		}
+		for lag := range 2 {
+			var seqs [2]*metalBatchSequence
+			active := make([]gpudecode.BatchSequence, 2)
+			for i, prompt := range prompts {
+				seqs[i] = b.newSequenceForMTP(nil).(*metalBatchSequence)
+				active[i] = seqs[i]
+				prefill(seqs[i], prompt...)
+				if lag == 1 {
+					// An accepted draft leaves its last token to the next cycle.
+					seqs[i].mtp.position--
+					seqs[i].mtp.lagToken = int(prompt[len(prompt)-1])
+				}
+			}
+			for _, tokens := range steps {
+				if _, elapsed, err := b.decodeBesideMTP(active, tokens); err != nil || elapsed <= 0 {
+					t.Fatalf("ordinary step took %v: %v", elapsed, err)
+				}
+			}
+			for i, s := range seqs {
+				got := scores(s)
+				for j, v := range got {
+					if math.Abs(float64(v-want[i][j])) > 1e-3 {
+						t.Fatalf("lag %d slot %d: score %d is %v, cold prompt has %v", lag, i, j, v, want[i][j])
+					}
+				}
+				s.Release()
+			}
+		}
+	})
+}
+
+// Suspending the drafts lets the ordinary decoder stage its next step again.
+func TestBatchedQwen35MetalMTPPauseRestoresStaging(t *testing.T) {
+	testMTPPrefixModels(t, func(t *testing.T, b *batchedMetalDecoder) {
+		if !b.model.ops.asyncEncode {
+			t.Skip("the decoder does not stage steps")
+		}
+		s := b.newSequenceForMTP(nil).(*metalBatchSequence)
+		defer s.Release()
+		active := []gpudecode.BatchSequence{s}
+		if _, err := b.Prefill(active, [][]int32{{7, 3, 5}}); err != nil {
+			t.Fatal(err)
+		}
+		s.suspendMTP()
+		if _, err := b.Decode(active, []int32{9}); err != nil {
+			t.Fatal(err)
+		}
+		if b.nextDecode == nil {
+			t.Fatal("a paused decoder does not stage its next step")
+		}
+	})
+}
+
+// The draft follows its own rows of a captured batch. The fixture gives equal
+// residuals to different tokens, so the rows are marked by hand.
+func TestBatchedQwen35MetalMTPReadsItsCapturedRows(t *testing.T) {
+	testMTPPrefixModels(t, func(t *testing.T, b *batchedMetalDecoder) {
+		s := b.newSequenceForMTP(nil).(*metalBatchSequence)
+		defer s.Release()
+		if _, err := b.Prefill([]gpudecode.BatchSequence{s}, [][]int32{{7, 3, 5}}); err != nil {
+			t.Fatal(err)
+		}
+		width := b.model.d
+		captured, err := b.model.ops.scratchBuffer(4 * width)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer captured.Release()
+		rows := make([]float32, 4*width)
+		for i := range rows {
+			rows[i] = float32(1 + i/width)
+		}
+		if err := captured.UploadF32(rows); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.mtp.prefill(s, []int{9, 14}, s.length, captured, 1); err != nil {
+			t.Fatal(err)
+		}
+		tail, inputs := make([]float32, 4*width), make([]float32, 2*width)
+		if err := firstErr(b.mtp.tail.DownloadF32(tail), b.mtp.inputs.b.DownloadF32(inputs)); err != nil {
+			t.Fatal(err)
+		}
+		tail = tail[2*width*s.slot:]
+		if tail[0] != 2 || tail[width] != 3 || inputs[width] != 2 {
+			t.Fatalf("carry rows %v and %v, second input %v; want 2, 3 and 2", tail[0], tail[width], inputs[width])
 		}
 	})
 }

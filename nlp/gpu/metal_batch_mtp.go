@@ -2,6 +2,8 @@ package gpu
 
 import (
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
@@ -107,8 +109,9 @@ func (m *metalBatchMTP) recordInputs(r recorder, inputs buffer, start, slot, pos
 }
 
 // prefill aligns the draft cache with committed prompt rows. Hidden row i
-// from the target is paired with the embedding of token i+1.
-func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, captured buffer) error {
+// from the target is paired with the embedding of token i+1. The rows start
+// at row first of captured.
+func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, captured buffer, first int) error {
 	d := m.draft
 	if seq.mtp.position < pos-1 || seq.mtp.position > pos {
 		return fmt.Errorf("nlp/gpu: draft position %d cannot continue target position %d", seq.mtp.position, pos)
@@ -141,7 +144,7 @@ func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, 
 		return err
 	}
 	if len(tokens) > 1 {
-		if err := r.Blit(captured, 0, inputs, carryRows*width, (len(tokens)-1)*width); err != nil {
+		if err := r.Blit(captured, first*width, inputs, carryRows*width, (len(tokens)-1)*width); err != nil {
 			return err
 		}
 	}
@@ -151,7 +154,7 @@ func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, 
 	if err := m.recordCache(r, seq.mtp.position, seq.slot, rows); err != nil {
 		return err
 	}
-	if err := m.recordCarry(r, captured, seq.slot, pos, 0, len(tokens)); err != nil {
+	if err := m.recordCarry(r, captured, seq.slot, pos, first, len(tokens)); err != nil {
 		return err
 	}
 	if err := r.Finish(); err != nil {
@@ -323,4 +326,52 @@ func (b *batchedMetalDecoder) commitMTPCarry(verified, inputs [][]int, captured 
 		start += len(inputs[i])
 	}
 	return r.Finish()
+}
+
+// drafting reports whether an active slot still holds a draft cache.
+func (b *batchedMetalDecoder) drafting(rows int) bool {
+	return slices.ContainsFunc(b.active[:rows], func(s *metalBatchSequence) bool { return s.mtp != nil })
+}
+
+// decodeBesideMTP is an ordinary greedy step that also advances the draft
+// caches, so drafting can continue afterwards. The duration covers only the
+// ordinary step.
+func (b *batchedMetalDecoder) decodeBesideMTP(active []gpudecode.BatchSequence, tokens []int32) (_ []int32, _ time.Duration, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.prepare(active, tokens); err != nil {
+		return nil, 0, err
+	}
+	d, rows := b.model, len(active)
+	started := time.Now()
+	logits, err := logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, rows, d.v)
+	if err != nil {
+		return nil, 0, err
+	}
+	captured, err := b.mtp.capture.ensure(&d.ops, rows*d.d)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() {
+		if err != nil {
+			b.invalidateRecurrent(rows)
+		}
+	}()
+	if err := b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, captured); err != nil {
+		return nil, 0, err
+	}
+	picks := make([]int32, rows)
+	if err := batchArgmax(logits, d.v, picks); err != nil {
+		return nil, 0, err
+	}
+	elapsed := time.Since(started)
+	for row, s := range b.active[:rows] {
+		if s.mtp != nil {
+			if err := b.mtp.prefill(s, []int{int(tokens[row])}, s.length, captured, row); err != nil {
+				return nil, 0, err
+			}
+		}
+		s.length++
+	}
+	return picks, elapsed, nil
 }

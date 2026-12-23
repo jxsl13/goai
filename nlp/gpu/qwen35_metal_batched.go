@@ -59,7 +59,7 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32, predict bool) ([]
 				err = b.prefillQwen35Chunk(tokens, seq.slot, pos, logitRows, d.logits.b, capture)
 			}
 			if err == nil && capture != nil {
-				err = b.mtp.prefill(seq, tokens, pos, capture)
+				err = b.mtp.prefill(seq, tokens, pos, capture, 0)
 			}
 			if err == nil && logitRows != 0 {
 				err = batchArgmax(d.logits.b, d.v, result[i:i+1])

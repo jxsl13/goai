@@ -136,6 +136,7 @@ type batchIteration struct {
 	prefixOrder       []int
 	prefixShared      []int
 	mtpForkRows       int
+	mtpGates          [batchedLookupSaturation]mtpGate // by active streams
 	checkpointSpacing int
 	checkpointLimit   int
 	checkpointSlots   int
@@ -221,7 +222,7 @@ func (s *BatchScheduler) run() {
 		case mode == SpeculativeAuto && s.lookup && len(running) >= s.cfg.LookupLimit:
 			mode = pauseLookupUnderLoad(running)
 		case mode == SpeculativeMTP && len(running) >= batchedLookupSaturation:
-			mode = pauseMTPUnderLoad(running)
+			mode = pauseMTP(running)
 		}
 		budget := s.cfg.TokenBudget
 		step.build(running, budget, s.cfg.PrefillBatch, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
@@ -342,6 +343,7 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 			next.finish(err)
 			continue
 		}
+		streams := min(len(running)+len(s.waiting), max(1, s.mtpSlots))
 		suppressDraft := min(s.mtpSlots, s.cfg.TokenBudget) >= batchedLookupSaturation &&
 			len(running)+len(s.waiting) >= batchedLookupSaturation
 		s.mu.Unlock()
@@ -358,6 +360,9 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 			// A saturated batch uses an ordinary slot and its target
 			// prefix without building a draft cache it cannot use.
 			next.mtp = false
+		}
+		if next.mtp && streams < len(step.mtpGates) {
+			next.mtp = step.mtpGates[streams].admits(len(next.history), step.metrics.Generated)
 		}
 		var seq gpudecode.BatchSequence
 		if d, ok := s.dec.(*batchedMetalDecoder); ok && len(running) == 0 && step.lastRow.buf != nil {
