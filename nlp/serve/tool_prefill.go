@@ -13,9 +13,10 @@ func (s *server) prefillToolTurn(req completionRequest, prepared generationReque
 	if !ok || s.stats.requests.Load() != serial {
 		return
 	}
-	// The engine still holds the prompt and all generated tokens but the last.
+	// The engine still holds the prompt and the generated tokens. If the next
+	// prompt continues them, only a few tokens of the template are missing.
 	held := slices.Concat(prepared.batch.Prompt, *prepared.generated)
-	if len(held) >= len(next) && slices.Equal(held[:len(next)], next) {
+	if n := min(len(held), len(next)); slices.Equal(held[:n], next[:n]) {
 		return
 	}
 	batch := prepared.batch

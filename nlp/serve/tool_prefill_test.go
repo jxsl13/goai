@@ -33,7 +33,7 @@ func TestPrefillToolTurn(t *testing.T) {
 	}{
 		{name: "reasoning left out", earlier: omits, reply: "I list files.\n</think>\n\nLook:" + call, want: true},
 		{name: "streamed", earlier: omits, reply: "I list files.\n</think>\n\nLook:" + call, want: true, stream: true},
-		{name: "reasoning kept", earlier: keeps, reply: "I list files.\n</think>\n\nLook:\n" + call + "<|im_end|>", reasoning: true},
+		{name: "reasoning kept", earlier: keeps, reply: "I list files.\n</think>\n\nLook:\n" + call, reasoning: true},
 		{name: "unknown client", reply: "I list files.\n</think>\n\nLook:" + call},
 		{name: "no tool call", earlier: omits, reply: "I say hi.\n</think>\n\nHi."},
 	} {
