@@ -13875,7 +13875,7 @@ static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pip
     const uint32_t *states, id<MTLBuffer> stateBuffer, int first, int rows, int maxKeys, int heads, int kvHeads, int dk,
     int qStride, int tableStride, int window, float scale, int storage) {
     int visible = window == 0 ? maxKeys : MIN(window, maxKeys);
-    if (paged && !q8 && encode_shared_prefix_attention(rec, q, out, paged, states, first, rows, heads, kvHeads, dk,
+    if (paged && storage == 0 && encode_shared_prefix_attention(rec, q, out, paged, states, first, rows, heads, kvHeads, dk,
                                                        qStride, tableStride, window, scale)) return;
     size_t limit = dk == 128 ? 16 : 8, reuse = 1;
     // Each threadgroup serves one query head, or two with one KV head. Few
