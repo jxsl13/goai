@@ -99,7 +99,7 @@ All corresponding answers and requested logprobs matched. The replay reported 1,
 
 ## Prompt lookup for code edits
 
-This comparison used one active greedy request. The selected policy uses up to 24 draft tokens and matches suffixes of up to eight tokens. On a rejected Qwen3.5 window it restores recurrent state and replays the accepted prefix as a cache-only chunk.
+This comparison used one active greedy request. The selected policy uses up to 24 draft tokens and matches suffixes of up to eight tokens. On a rejected Qwen3.5 window it restored recurrent state and replayed the accepted prefix as a cache-only chunk. Since #2444, the next pass advances the state over the accepted rows instead; see [the speculation notes](perf-notes-qwen35-speculation.md#rejected-drafts-without-a-second-pass-december-23-2026).
 
 The M2 Pro ran Qwen3.5-9B-Q4_K_M under Go 1.27.5. The code-edit request supplied identical 1,440 input token IDs to both servers, framing the first 4,500 characters of `nlp/gpu/promptlookup.go` as a rename of `draft` to `proposal`. The prose control requested an original explanation of how urban parks affect neighborhood temperatures. Decode rates use the time from the first to the last SSE content event and exclude prompt ingestion. The engines alternated, with the run order reversed in the second round. The peer was [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171) with `--spec-type ngram-simple`, Metal and Flash Attention.
 
@@ -128,7 +128,7 @@ On the same M2 Pro, the Qwen3.5-9B checkpoint served the original 41-token codin
 
 The maths request sped up 2.62–2.64× at concurrency one and 25–29% at four. At sixteen active requests, adaptive mode paused drafting, and both workloads stayed within 0.1% of ordinary decoding. In the initial runs without the load cutoff, expanding verification at sixteen active requests reduced aggregate throughput by 16–23%.
 
-A grouped Metal pass shares projections and attention across the rows of ordinary and speculative requests. Qwen3.5 checkpoints the slots with drafts and replays only the accepted prefixes in slots that rejected a draft.
+A grouped Metal pass shares projections and attention across the rows of ordinary and speculative requests. In this run, Qwen3.5 checkpointed the slots with drafts and replayed only the accepted prefixes in slots that rejected a draft. #2444 removed both steps.
 
 Direct scheduler runs also matched all 96 generated token IDs for every request at concurrency one, four, and sixteen.
 

@@ -77,8 +77,6 @@ type groupedLookupTestDecoder struct {
 	rows  int
 }
 
-func (d *groupedLookupTestDecoder) lookupBatchCapacity() int { return 2 }
-
 func (d *groupedLookupTestDecoder) verifyLookupBatch(active []gpudecode.BatchSequence, windows [][]int) ([][]int, error) {
 	d.calls++
 	out := make([][]int, len(windows))

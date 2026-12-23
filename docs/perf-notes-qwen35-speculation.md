@@ -474,3 +474,80 @@ up to four points lower with the gate. Part of that is the plain baseline,
 which ran 3% faster in the second process; the rest is the ordinary step in
 every 64 cycles. On 0.8B the lowest ratios come from the first
 requests, before new ones skip MTP.
+
+## Rejected drafts without a second pass, December 23, 2026
+
+A profile of the batched MTP cycle (#2426) on Qwen3.5-4B Q4_K_M shows where
+its time went. Each cell is a median in ms. The GPU was busy for all but about
+2 ms of an accepted cycle, so merging submissions alone could not help much.
+
+| Step of a cycle | 1 stream | 4 streams |
+| --- | ---: | ---: |
+| Draft | 3.8 | 4.2 |
+| Copy the recurrent states | 0.7 | 2.4 |
+| Verify | 27.1 | 28.6 |
+| Copy the residuals for the next draft | 0.2 | 0.2 |
+| After a rejection: restore and run the accepted rows again | 17.3 | 17.3 |
+| Ordinary step, for comparison | 19.7 | 28.5 |
+
+We first recorded the copies into the verification submission. That took
+accepted cycles from four submissions to two, but changed their time by only
+-1% with one stream and +1% with four.
+
+The larger costs were the copy and the second pass (#2444). Verification now
+reads the recurrent states without writing them and keeps the scan inputs of
+its rows per layer. The next pass starts with the ordinary scan over the
+accepted rows. It uses the same kernels and inputs in the same order, so no
+closed-form update with different rounding is needed. Every cycle takes two
+submissions.
+
+| Cycle, ms | Before | After |
+| --- | ---: | ---: |
+| 1 stream, accepted | 32.7 | 32.3 |
+| 1 stream, rejected | 50.7 | 32.3 |
+| 4 streams, accepted | 36.5 | 34.9 |
+| 4 streams, rejected | 54.4 | 34.8 |
+
+The scan inputs take 67 MB on Qwen3.5-4B and 9B and 84 MB on
+Qwen3.6-35B-A3B. The copies took 53 or 66 MB per drafting slot, within a
+256 MiB budget that also limited how many slots could draft. That limit is
+gone.
+
+### Server throughput
+
+gollama `main` at `a7d0b138b` against this change, four chat prompts of up to
+200 output tokens at temperature zero, `--spec-type draft-mtp`. Cells are
+decode tokens per second over all streams, medians of three interleaved
+launches (two for 0.8B with four streams, one for eight streams). M2 Pro
+19-core GPU, 32 GiB. Another process used the GPU in short bursts.
+
+| Model (Q4_K_M) | Streams | Code | Prose | JSON | Reasoning |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-4B | 1 | 53.7 to 57.9 | 49.6 to 54.6 | 59.1 to 61.3 | 58.8 to 60.6 |
+| Qwen3.5-4B | 4 | 128 to 207 | 117 to 188 | 134 to 210 | 127 to 212 |
+| Qwen3.5-4B | 8 | 212 to 253 | 235 to 243 | 203 to 273 | 211 to 241 |
+| Qwen3.5-0.8B | 1 | 174 to 175 | 176 to 182 | 180 to 184 | 188 to 187 |
+| Qwen3.5-0.8B | 4 | 408 to 545 | 462 to 506 | 458 to 563 | 455 to 538 |
+
+Without drafts, 4B decodes 52 tok/s with one stream and 137 to 144 with four.
+MTP now reaches 1.05 to 1.18 times that speed with one stream and 1.4 to 1.6
+times with four. On `main`, the gate stopped most drafts with four streams.
+
+On 0.8B, one stream still decodes about 190 tok/s without drafts, so MTP
+loses up to 10% there, about as much as on `main`. A first version of this
+change was up to 7% slower than `main`. The gate compared drafts with an ordinary step of 5.6 ms, but without drafts a
+lone stream records each step during the previous one and needs 5.3. The gate
+now leaves the recording time out.
+
+Prompt lookup (`--spec-type ngram-simple`) on Qwen3.5-9B went from 165.9 to
+169.9 tok/s for a file edit with one stream. With three streams, two launches
+gave 165.6 and 163.6 before and 226.4 and 172.6 after. Qwen3.6-35B-A3B stayed
+level (142.2 to 143.1).
+
+Most texts matched. One of four 4B streams differed in one of two runs of the
+reasoning prompt, and two of four 0.8B streams differed on JSON. With drafts
+turned off, one stream of four sometimes differed between launches as well:
+the rows that share a pass depend on timing, and passes of different widths
+round differently. The 35B-A3B edit differed with a single stream. There the
+state after a rejection now comes from the verification pass and no longer
+from a narrower second pass, which rounds differently.

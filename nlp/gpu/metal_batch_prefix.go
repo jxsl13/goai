@@ -507,7 +507,10 @@ func (s *metalBatchSequence) pairedPromptState(state growBuffer) bool {
 func (b *batchedMetalDecoder) copyPromptState(data buffer, slot int, paired, restore bool) error {
 	d := b.model
 	if !paired {
-		return d.copyQwen35State(data, slot, 0, false, restore)
+		return b.copySlotState(data, slot, restore)
+	}
+	if err := firstErr(b.settleFolds(), b.settleMTP()); err != nil {
+		return err
 	}
 	r, err := d.ops.newRecorder()
 	if err != nil {
@@ -692,6 +695,9 @@ func (b *batchedMetalDecoder) parkPrivatePrompt(owner int, evictBefore uint64) i
 	}
 	pages := pool.pages[owner]
 	tail := pool.free[len(pool.free)-1]
+	if b.settleFolds() != nil {
+		return -1
+	}
 	r, err := b.model.ops.newRecorder()
 	if err != nil {
 		return -1
@@ -734,7 +740,7 @@ func (b *batchedMetalDecoder) parkEvictedCheckpoint(entry *metalCachedPage) bool
 	}
 	// A failed copy can leave the destination partially overwritten.
 	b.dropSlotPrefix(target)
-	if b.model.copyQwen35State(entry.state.b, target, 0, false, true) != nil {
+	if b.copySlotState(entry.state.b, target, true) != nil {
 		return false
 	}
 	b.prefixEpoch++
@@ -827,7 +833,7 @@ func (s *metalBatchSequence) rememberShiftState() {
 		return
 	}
 	s.shiftState = metalBlockCheckpoint{length: s.length, state: state}
-	if err := b.model.copyQwen35State(state.b, s.slot, 0, false, false); err != nil {
+	if err := b.copySlotState(state.b, s.slot, false); err != nil {
 		s.releaseShiftState()
 	}
 }
@@ -852,7 +858,7 @@ func (s *metalBatchSequence) retainPrefix(keep int) int {
 		if saved.state.b == nil || saved.length > keep {
 			return 0
 		}
-		if err := b.model.copyQwen35State(saved.state.b, s.slot, 0, false, true); err != nil {
+		if err := b.copySlotState(saved.state.b, s.slot, true); err != nil {
 			return 0
 		}
 		keep = saved.length
@@ -920,6 +926,9 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 	}
 	if b.paged != nil && d.qwen35 == nil {
 		return b.sharePagedPrefixes(forks)
+	}
+	if err := firstErr(b.settleFolds(), b.settleMTP()); err != nil {
+		return err
 	}
 
 	r, err := d.ops.newRecorder()

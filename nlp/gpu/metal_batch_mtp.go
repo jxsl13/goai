@@ -25,6 +25,40 @@ type metalBatchMTP struct {
 	*qwen35MetalMTP
 	tail            buffer
 	capture, inputs growBuffer
+	// Residuals of verified rows in capture that belong in tail. The next
+	// draft pass copies them.
+	pending []mtpCarry
+}
+
+type mtpCarry struct{ slot, pos, start, rows int }
+
+// recordPending copies the pending residuals. The caller clears pending once
+// the submission has completed.
+func (m *metalBatchMTP) recordPending(r recorder) error {
+	for _, c := range m.pending {
+		if err := m.recordCarry(r, m.capture.b, c.slot, c.pos, c.start, c.rows); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// settleMTP copies the pending residuals in a submission of its own, before
+// anything but a draft pass reads or writes tail or overwrites capture.
+func (b *batchedMetalDecoder) settleMTP() error {
+	if b.mtp == nil || len(b.mtp.pending) == 0 {
+		return nil
+	}
+	r, err := b.model.ops.newRecorder()
+	if err != nil {
+		return err
+	}
+	defer r.Free()
+	if err := firstErr(b.mtp.recordPending(r), r.Finish()); err != nil {
+		return err
+	}
+	b.mtp.pending = b.mtp.pending[:0]
+	return nil
 }
 
 func (b *batchedMetalDecoder) mtpSlots() int { return len(b.slots) }
@@ -184,6 +218,9 @@ func (m *metalBatchMTP) predict(batch *metalLookupBatch) ([]int32, error) {
 		return nil, err
 	}
 	defer r.Free()
+	if err := m.recordPending(r); err != nil {
+		return nil, err
+	}
 	spans := batch.spans[:batch.groups]
 	for _, span := range spans {
 		if err := m.recordInputs(r, inputs, span.start, span.slot, span.pos, span.rows); err != nil {
@@ -226,6 +263,7 @@ func (m *metalBatchMTP) predict(batch *metalLookupBatch) ([]int32, error) {
 	if err := r.Finish(); err != nil {
 		return nil, err
 	}
+	m.pending = m.pending[:0]
 	picks := make([]int32, len(spans))
 	return picks, batchArgmax(logits, d.v, picks)
 }
@@ -247,7 +285,7 @@ func (b *batchedMetalDecoder) verifyMTP(active []gpudecode.BatchSequence, tokens
 	var proposed [batchedLookupRows]bool
 	var windows [batchedLookupRows][2]int
 	var inputs [batchedLookupRows][]int
-	capacity := min(b.lookupBatchCapacity(), batchedLookupRows-len(active))
+	capacity := batchedLookupRows - len(active)
 	for i, s := range b.active[:len(active)] {
 		windows[i][0] = int(tokens[i])
 		inputs[i] = windows[i][:1]
@@ -297,19 +335,12 @@ func (b *batchedMetalDecoder) verifyMTP(active []gpudecode.BatchSequence, tokens
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := b.commitMTPCarry(verified, inputs[:len(active)], captured); err != nil {
-		return nil, nil, err
-	}
+	b.keepMTPCarry(verified, inputs[:len(active)])
 	return verified, proposed[:len(active)], nil
 }
 
-func (b *batchedMetalDecoder) commitMTPCarry(verified, inputs [][]int, captured buffer) error {
-	d, m := b.model, b.mtp
-	r, err := d.ops.newRecorder()
-	if err != nil {
-		return err
-	}
-	defer r.Free()
+// keepMTPCarry notes which verified rows the next draft of each slot needs.
+func (b *batchedMetalDecoder) keepMTPCarry(verified, inputs [][]int) {
 	start := 0
 	for i, accepted := range verified {
 		s := b.active[i]
@@ -317,15 +348,12 @@ func (b *batchedMetalDecoder) commitMTPCarry(verified, inputs [][]int, captured 
 			if s.length-s.mtp.position > 1 {
 				s.mtp = nil
 			} else {
-				if err := m.recordCarry(r, captured, s.slot, s.length-len(accepted), start, len(accepted)); err != nil {
-					return err
-				}
+				b.mtp.pending = append(b.mtp.pending, mtpCarry{s.slot, s.length - len(accepted), start, len(accepted)})
 				s.mtp.lagToken = inputs[i][len(accepted)-1]
 			}
 		}
 		start += len(inputs[i])
 	}
-	return r.Finish()
 }
 
 // drafting reports whether an active slot still holds a draft cache.
@@ -334,12 +362,16 @@ func (b *batchedMetalDecoder) drafting(rows int) bool {
 }
 
 // decodeBesideMTP is an ordinary greedy step that also advances the draft
-// caches, so drafting can continue afterwards. The duration covers only the
-// ordinary step.
+// caches, so drafting can continue afterwards. The duration is that of an
+// ordinary step without drafts.
 func (b *batchedMetalDecoder) decodeBesideMTP(active []gpudecode.BatchSequence, tokens []int32) (_ []int32, _ time.Duration, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.prepare(active, tokens); err != nil {
+		return nil, 0, err
+	}
+	// The previous cycle caused this work. Keep it out of the measured step.
+	if err := firstErr(b.settleFolds(), b.settleMTP()); err != nil {
 		return nil, 0, err
 	}
 	d, rows := b.model, len(active)
@@ -365,6 +397,10 @@ func (b *batchedMetalDecoder) decodeBesideMTP(active []gpudecode.BatchSequence, 
 		return nil, 0, err
 	}
 	elapsed := time.Since(started)
+	if rows == 1 && d.ops.asyncEncode {
+		// Without drafts, a lone stream records this step during the last one.
+		elapsed -= b.recording
+	}
 	for row, s := range b.active[:rows] {
 		if s.mtp != nil {
 			if err := b.mtp.prefill(s, []int{int(tokens[row])}, s.length, captured, row); err != nil {

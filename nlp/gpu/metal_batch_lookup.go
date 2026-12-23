@@ -46,16 +46,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 	}()
 
 	if d.qwen35 != nil {
-		state, err := b.reserveLookupCheckpoint(d.qwen35StateFloats())
-		if err != nil {
-			return nil, err
-		}
-		if pos > 0 {
-			if err := d.copyQwen35State(state, s.slot, 0, false, false); err != nil {
-				return nil, err
-			}
-		}
-		if err := b.prefillQwen35Chunk(window, s.slot, pos, rows, logits, nil); err != nil {
+		if err := b.prefillQwen35Chunk(window, s.slot, pos, rows, logits, nil, true); err != nil {
 			return nil, err
 		}
 	} else {
@@ -75,16 +66,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 	}
 	verified = acceptLookupRows(b.lookupAccepted[:0], window, indices[:rows])
 	b.lookupAccepted = verified
-	if d.qwen35 != nil && len(verified) < rows {
-		if pos > 0 {
-			if err := d.copyQwen35State(b.lookupCheckpoint.b, s.slot, 0, false, true); err != nil {
-				return nil, err
-			}
-		}
-		if err := b.prefillQwen35Chunk(window[:len(verified)], s.slot, pos, 0, nil, nil); err != nil {
-			return nil, err
-		}
-	}
+	b.foldRows([]metalTokenSpan{{slot: s.slot, pos: pos, rows: len(verified)}})
 	s.length += len(verified)
 	return verified, nil
 }
@@ -94,6 +76,11 @@ type metalTokenSpan struct {
 	replay      *qwen35Replay // optional state before the sampling row of a single prompt
 	start, rows int
 	slot, pos   int
+	verify      bool // keep the recurrent state until foldRows
+}
+
+func (s metalTokenSpan) fields() [4]uint32 {
+	return [4]uint32{uint32(s.start), uint32(s.rows), uint32(s.slot), uint32(s.pos)}
 }
 
 type metalLookupBatch struct {
@@ -111,29 +98,10 @@ func (v *metalLookupBatch) append(s *metalBatchSequence, window []int, base uint
 		row := start + i
 		v.states[2*row], v.states[2*row+1] = base, uint32(s.length+i)
 	}
-	v.spans[v.groups] = metalTokenSpan{start: start, rows: len(window), slot: s.slot, pos: s.length}
+	v.spans[v.groups] = metalTokenSpan{start: start, rows: len(window), slot: s.slot, pos: s.length, verify: true}
 	v.groups++
 }
 
-func (b *batchedMetalDecoder) lookupBatchCapacity() int {
-	if b.model.qwen35 == nil {
-		return batchedLookupRows
-	}
-	if stride := b.model.qwen35StateFloats(); stride > 0 {
-		return metalPrefixCheckpointBytes / (4 * stride)
-	}
-	return batchedLookupRows
-}
-
-func (b *batchedMetalDecoder) reserveLookupCheckpoint(floats int) (buffer, error) {
-	if floats == 0 {
-		return nil, nil
-	}
-	return b.lookupCheckpoint.ensure(&b.model.ops, floats)
-}
-
-// verifyLookupBatch executes one forward for the ordinary and proposed rows.
-// Only rejected recurrent slots are restored and replayed.
 func (b *batchedMetalDecoder) verifyLookupBatch(active []gpudecode.BatchSequence, windows [][]int) (_ [][]int, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -147,8 +115,6 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 	}
 	d := b.model
 	var batch metalLookupBatch
-	var snapshots [batchedLookupRows]int
-	count := 0
 	for i, window := range windows {
 		if len(window) == 0 || len(window) > d.maxLen-b.active[i].length ||
 			len(window) > batchedLookupRows-batch.rows {
@@ -160,11 +126,6 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 			}
 		}
 		batch.append(b.active[i], window, b.cacheBase(b.active[i]))
-		snapshots[i] = -1
-		if len(window) > 1 && d.qwen35 != nil && b.active[i].length > 0 {
-			snapshots[i] = count
-			count++
-		}
 	}
 	if b.paged != nil {
 		for i, seq := range b.active[:len(active)] {
@@ -183,18 +144,6 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 			b.invalidateRecurrent(len(active))
 		}
 	}()
-	if count > 0 {
-		if count > b.lookupBatchCapacity() {
-			return nil, fmt.Errorf("nlp/gpu: grouped Metal checkpoint budget exceeded")
-		}
-		state, err := b.reserveLookupCheckpoint(count * d.qwen35StateFloats())
-		if err != nil {
-			return nil, err
-		}
-		if err := b.copyLookupCheckpoints(state, snapshots[:len(active)], false); err != nil {
-			return nil, err
-		}
-	}
 	if err := b.forwardLookupBatch(&batch, logits, capture); err != nil {
 		return nil, err
 	}
@@ -204,30 +153,14 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 	}
 	b.lookupAccepted = slices.Grow(b.lookupAccepted[:0], batch.rows)
 	var verified [batchedLookupRows][]int
-	var replay metalLookupBatch
-	restore := false
 	for i, window := range windows {
 		span := batch.spans[i]
 		start := len(b.lookupAccepted)
 		b.lookupAccepted = acceptLookupRows(b.lookupAccepted, window, indices[span.start:span.start+span.rows])
 		verified[i] = b.lookupAccepted[start:]
-		if d.qwen35 != nil && len(verified[i]) < span.rows {
-			replay.append(b.active[i], window[:len(verified[i])], b.cacheBase(b.active[i]))
-			restore = restore || snapshots[i] >= 0
-		} else {
-			snapshots[i] = -1
-		}
+		batch.spans[i].rows = len(verified[i])
 	}
-	if restore {
-		if err := b.copyLookupCheckpoints(b.lookupCheckpoint.b, snapshots[:len(active)], true); err != nil {
-			return nil, err
-		}
-	}
-	if replay.rows > 0 {
-		if err := b.forwardLookupBatch(&replay, nil, nil); err != nil {
-			return nil, err
-		}
-	}
+	b.foldRows(batch.spans[:batch.groups])
 	for i, seq := range b.active[:len(active)] {
 		seq.length += len(verified[i])
 		if b.paged != nil {
@@ -240,32 +173,7 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 func (b *batchedMetalDecoder) forwardLookupBatch(batch *metalLookupBatch, logits, capture buffer) error {
 	if b.paged == nil && batch.groups == 1 && b.model.qwen35 != nil {
 		span := batch.spans[0]
-		logitRows := batch.rows
-		if logits == nil {
-			logitRows = 0
-		}
-		return b.prefillQwen35Chunk(batch.tokens[:batch.rows], span.slot, span.pos, logitRows, logits, capture)
+		return b.prefillQwen35Chunk(batch.tokens[:batch.rows], span.slot, span.pos, batch.rows, logits, capture, true)
 	}
 	return b.forward(batch.tokens[:batch.rows], batch.states[:2*batch.rows], logits, nil, batch.spans[:batch.groups], capture)
-}
-
-func (b *batchedMetalDecoder) copyLookupCheckpoints(data buffer, snapshots []int, restore bool) error {
-	if data == nil {
-		return nil
-	}
-	d := b.model
-	r, err := d.ops.newRecorder()
-	if err != nil {
-		return err
-	}
-	defer r.Free()
-	stride := d.qwen35StateFloats()
-	for i, index := range snapshots {
-		if index >= 0 {
-			if err := d.recordQwen35StateCopy(r, data, index*stride, b.active[i].slot, 0, false, restore); err != nil {
-				return err
-			}
-		}
-	}
-	return r.Finish()
 }
