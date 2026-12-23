@@ -70,6 +70,20 @@ func TestExpertCachePlansModelThatDoesNotFit(t *testing.T) {
 	}
 }
 
+// A longer context is worth more than a few experts, up to a limit.
+func TestExpertCacheLeavesRoomForContext(t *testing.T) {
+	m := moePlannerFixture(t)
+	m.TrainedContext = expertCacheContext
+	_, experts := m.ExpertSlotBytes()
+	want := experts - 7 // less memory than the complete model with a short context
+	host := planningHost(64)
+	host.HostAvailable = memoryFor(t, m, settings{parallel: 1, slotContext: expertCacheContext, batchSize: 16}, want)
+	plan, err := MakePlan(host, m, nil, settings{parallel: 1, batchSize: 16, planning: plannerSettings{fitContext: 64}})
+	if err != nil || plan.ExpertSlots != want || plan.MaxContext != expertCacheContext {
+		t.Fatalf("got %d slots with context %d, want %d with %d: %v", plan.ExpertSlots, plan.MaxContext, want, expertCacheContext, err)
+	}
+}
+
 func TestExpertCacheSize(t *testing.T) {
 	m := moePlannerFixture(t)
 	size, experts := m.ExpertSlotBytes()
