@@ -70,7 +70,7 @@ type BatchSchedulerConfig struct {
 	// Draft is the draft model of SpeculativeDraft. Drafts are verified for
 	// a lone greedy request; concurrent requests decode one token per step.
 	Draft *DraftModel
-	// Admit checks the first queued request before reserving a decoder slot.
+	// Admit checks a queued candidate before reserving a decoder slot.
 	// Returning false leaves the queue in order. A lone request starts immediately.
 	Admit func(AdmissionState) bool
 	// ObserveDecode receives ordinary decode times including token selection
@@ -91,7 +91,7 @@ type AdmissionState struct {
 	KVTokens int
 	// ShortestKV is the smallest live or pending context among the running sequences.
 	ShortestKV int
-	// CandidatePrompt is the number of tokens the first queued request will need.
+	// CandidatePrompt is the number of tokens the queued candidate will need.
 	CandidatePrompt int
 	// StepEWMA is the smoothed duration of completed decode iterations.
 	StepEWMA time.Duration
@@ -240,6 +240,11 @@ type scheduledBatchRequest struct {
 	drafts              bool                    // eligible for draft-model speculation
 	draftSeq            gpudecode.BatchSequence // the request's sequence in the draft model
 	draftLen            int                     // tokens of history in draftSeq
+
+	priority, expectedReply int
+	bypasses                int
+	queuedAtWork            uint64 // evaluated prompt rows and output tokens at enqueue
+	waitedForAdmission      bool   // observed contention on a decoder without a slot count
 }
 
 var (
@@ -349,6 +354,9 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if req.ExpectedOutputTokens < 0 {
+		return nil, fmt.Errorf("nlp/gpu: expected output tokens must be nonnegative")
+	}
 	n := len(req.Prompt)
 	if n == 0 || n > s.ctxSize {
 		return nil, fmt.Errorf("nlp/gpu: batch prompt length %d outside [1,%d]", n, s.ctxSize)
@@ -414,6 +422,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	if len(s.waiting) >= s.cfg.MaxWaiting {
 		return nil, ErrBatchQueueFull
 	}
+
 	history := slices.Clone(req.Prompt)
 	reusePrompt := s.cfg.ReusePrompt
 	if req.CachePrompt != nil {
@@ -422,6 +431,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	st := &scheduledBatchRequest{
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.requestCanceled), stream: t,
 		sampler: req.Sampler, control: control, history: history,
+		priority: req.Priority, expectedReply: req.ExpectedOutputTokens,
 		end: n + count, deferredTokens: deferredTokens, promptLen: n, sharedPrefix: req.SharedPrefix, submitted: time.Now(), logprobs: logprobs,
 		mtp: mtp, shift: shift, drafts: drafts, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
 	}
@@ -430,7 +440,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		st.ngram = s.cfg.Ngram
 		st.lookupText = lookupText
 	}
-	s.waiting = append(s.waiting, st)
+	s.enqueueLocked(st)
 	s.signal()
 	return t, nil
 }

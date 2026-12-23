@@ -118,6 +118,19 @@ func (d *singleDecoder) newPromptSequence(prompt []int, useFinalRow bool) gpudec
 	if !d.reusable || len(prompt) == 0 {
 		return d.NewSequence()
 	}
+	pos, final, restore := d.singlePrefixMatch(prompt, useFinalRow)
+	if restore && d.dec.RestoreQwen35(d.checkpoint) != nil {
+		pos = 0
+	}
+	d.live = nil
+	if pos < len(d.prompt) {
+		d.clearCheckpoint()
+	}
+	d.seq = &singleSequence{owner: d, pos: pos, residentFinal: final}
+	return d.seq
+}
+
+func (d *singleDecoder) singlePrefixMatch(prompt []int, useFinalRow bool) (int, bool, bool) {
 	prefix := prompt[:len(prompt)-1]
 	pos := generation.SharedPrefix(prefix, d.live)
 	// All rows of an exact match, including its final logits, are still resident.
@@ -132,21 +145,11 @@ func (d *singleDecoder) newPromptSequence(prompt []int, useFinalRow bool) gpudec
 	if pos < len(d.live) && (d.hybrid || d.dec.eager != nil) {
 		pos = 0
 	}
-	if d.hybrid {
-		if len(d.prompt) > pos && generation.SharedPrefix(prefix, d.prompt) == len(d.prompt) {
-			if err := d.dec.RestoreQwen35(d.checkpoint); err == nil {
-				pos = len(d.prompt)
-			} else {
-				pos = 0
-			}
-		}
+	restore := d.hybrid && len(d.prompt) > pos && len(prefix) >= len(d.prompt) && slices.Equal(prefix[:len(d.prompt)], d.prompt)
+	if restore {
+		pos = len(d.prompt)
 	}
-	d.live = nil
-	if pos < len(d.prompt) {
-		d.clearCheckpoint()
-	}
-	d.seq = &singleSequence{owner: d, pos: pos, residentFinal: final}
-	return d.seq
+	return pos, final, restore
 }
 
 func (d *singleDecoder) clearPrompt() {

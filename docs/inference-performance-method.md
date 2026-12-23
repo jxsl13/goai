@@ -944,6 +944,16 @@ Compare complete output and response time in both cases.
     idle GPU energy separately from the cost of the foreground request.
     [Metal requests after idle](perf-notes-calibration.md#metal-requests-after-idle).
 
+50. Measure scheduling by changing only admission order. Queue more
+    requests than slots and alternate distinct conversations whose reusable
+    prefixes exceed the idle cache when kept together. Compare evaluated
+    prompt rows, per-request cached rows, burst completion time and each
+    client's output. Repeat with unrelated prompts and with spare capacity.
+    For hybrid models, include a token match beyond the last recoverable
+    recurrent state. Test an unfit older waiter against a stream of later
+    arrivals and count how many successful admissions pass it.
+    [Queued conversation prefill](perf-notes-serving-sweep.md#queued-conversation-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
