@@ -962,6 +962,10 @@ Compare complete output and response time in both cases.
     the trained model with fixed token IDs, alternate the order of the
     kernels, synchronize each timing, and compare boundary and fixed-history
     continuation logits. State the prompt length and physical chunk width.
+    When an accuracy run must resume on a shared device, verify one
+    interrupted replay against an uninterrupted control. Compare the
+    full recurrent state and all continuation logits at the same boundary.
+    Exclude checkpoint I/O from performance measurements.
     [Matrix-form gated delta on M2 Pro](perf-notes-omlx.md#matrix-form-gated-delta-on-m2-pro).
 
 For an existing same-binary sampler comparison and the targeted correctness
