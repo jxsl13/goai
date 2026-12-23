@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama answers Qwen3.5 images and Qwen3-ASR recordings in the text batch instead of one at a time on a second decoder. `gpu.BatchRequest.Media` inserts projected rows into a prompt, and prefix reuse, paged KV and recurrent checkpoints cover them by content. On an M2 Pro, three images and one text request at once finish in 2.33 s instead of 8.76 s on Qwen3.5-2B, and `--mmproj` reserves 0.68 GiB instead of 5.22. Gemma 3 images and `--no-kv-unified` keep the separate decoder. Media requests honor `cache_prompt`. (`docs/perf-notes-media-batch.md`)
 - Fixed NaN rows in Metal products with mapped F16 weights on M2 Pro. An MPS product of float32 inputs and binary16 weights can return whole nonfinite rows when the batch ends in a partial 64-row tile, so such batches are now padded with zero rows. This was the cause of the sporadic nonfinite image projections that the Qwen vision projector retries, and F16 text models use the same path.
 
 - Structured output and grammar constraints preserve SentencePiece word boundaries inside generated text. TinyLlama Chat now emits the required weather argument keys under both greedy and seeded sampling (#2436).
