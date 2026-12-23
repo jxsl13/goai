@@ -136,6 +136,7 @@ type batchIteration struct {
 	prefixOrder       []int
 	prefixShared      []int
 	mtpForkRows       int
+	admitLimit        int                              // active streams at the last refused admission, or zero
 	mtpGates          [batchedLookupSaturation]mtpGate // by active streams
 	checkpointSpacing int
 	checkpointLimit   int
@@ -354,16 +355,24 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		if admit != nil && state.Running != 0 {
 			state.CandidatePrompt = len(next.history)
 			if !admit(state) {
+				step.admitLimit = len(running)
 				break
 			}
 		}
 		if len(running) != 0 && !step.admitKV(s.dec, running, next) {
+			step.admitLimit = len(running)
 			break
 		}
 		if suppressDraft {
 			// A saturated batch uses an ordinary slot and its target
 			// prefix without building a draft cache it cannot use.
 			next.mtp = false
+		}
+		if len(running) >= step.admitLimit {
+			step.admitLimit = 0
+		} else {
+			// The queue alone does not say how many streams will decode.
+			streams = min(streams, step.admitLimit)
 		}
 		if next.mtp && streams < len(step.mtpGates) {
 			next.mtp = step.mtpGates[streams].admits(len(next.history), step.metrics.Generated)

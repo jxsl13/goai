@@ -8,11 +8,22 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
 )
+
+// Keep drafting enabled for the state-parity test even on a busy GPU.
+// Execute the real paired ordinary step, but give the cost gate a fixed
+// reference duration. Adaptive fallback is exercised in batch_mtp_test.
+type mtpStateParityDecoder struct{ *batchedMetalDecoder }
+
+func (d mtpStateParityDecoder) decodeBesideMTP(seqs []gpudecode.BatchSequence, tokens []int32) ([]int32, time.Duration, error) {
+	next, _, err := d.batchedMetalDecoder.decodeBesideMTP(seqs, tokens)
+	return next, time.Hour, err
+}
 
 func TestBatchedQwen35MetalMTPMaintainsDraftAndPromptState(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
@@ -40,7 +51,7 @@ func TestBatchedQwen35MetalMTPMaintainsDraftAndPromptState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			scheduler, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+			scheduler, err := NewBatchScheduler(mtpStateParityDecoder{dec.(*batchedMetalDecoder)}, BatchSchedulerConfig{
 				ReusePrompt: true, Speculative: SpeculativeMTP, PrefillChunk: 2, TokenBudget: 6,
 			})
 			if err != nil {
