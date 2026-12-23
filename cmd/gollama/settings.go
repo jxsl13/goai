@@ -80,6 +80,7 @@ type settings struct {
 	cpuExpertCount                            int
 	cpuExpertLayers                           []int
 	cpuFFNCount                               int
+	expertCacheMiB                            int
 	cpuFFNLayers                              []int
 	tensorOverrides                           expertOverrides
 	cpuOnly, autoOffload                      bool
@@ -342,6 +343,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Func("override-tensor", "place Qwen MoE expert groups by tensor pattern (PATTERN=CPU,...)", cfg.tensorOverrides.add)
 	fs.IntVar(&cfg.cpuExpertCount, "n-cpu-moe", 0, "run routed experts in the first N Qwen3.5 MoE layers on the CPU")
 	fs.IntVar(&cfg.cpuFFNCount, "n-cpu-ffn", 0, "keep the dense FFN weights of the first N layers on the CPU (dense models; for MoE experts use --n-cpu-moe)")
+	fs.IntVar(&cfg.expertCacheMiB, "moe-cache-mib", 0, "memory in MiB for the routed experts of a Qwen3.5 MoE model, the others are read from the GGUF when needed; 0 disables this, unset uses it only if the model does not fit")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, mtp, or draft")
 	fs.StringVar(&calibrate, "calibrate", "auto", "Metal calibration: auto, off, force, or only")
@@ -349,7 +351,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.planning.profile, "profile", "balanced", "Metal planner profile: balanced, latency, or throughput")
 	fs.Float64Var(&cfg.planning.minStreamTPS, "min-stream-tps", 10, "minimum decode tokens per second for an admitted stream")
 	fs.StringVar(&mlaCache, "mla-cache", "compact", "DeepSeek-V2 Metal KV layout: compact or reconstructed (contiguous F16 per head)")
-	fs.StringVar(&kvType, "kv-type", "f16", "Metal attention cache: f16 or q8")
+	fs.StringVar(&kvType, "kv-type", "f16", "Metal attention cache: f16, q8, or q8q4 (Q8 keys, four-bit values)")
 	fs.StringVar(&fit, "fit", "on", "fit automatic Metal allocations to available memory: on or off")
 	fs.Int64Var(&cfg.planning.fitMarginMiB, "fit-target", 0, "unused host and Metal working-set margin in MiB")
 	fs.IntVar(&cfg.planning.fitContext, "fit-ctx", 0, "minimum context tokens for automatic Metal fitting")
@@ -501,7 +503,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.draft.layers, "spec-draft-ngl", "auto", "draft model layers on Metal: auto, all, or a full-offload layer count")
 	fs.StringVar(&cfg.draft.device, "spec-draft-device", "", "draft model device: "+metalDeviceID+" (see --list-devices)")
 	fs.StringVar(&cacheTypeK, "cache-type-k", "", "llama-server KV type for K: f16 or q8_0 (sets --kv-type)")
-	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16 or q8_0 (sets --kv-type)")
+	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16, q8_0, or q4_0 with q8_0 for K (sets --kv-type)")
 
 	for _, option := range settingOptions {
 		for _, alias := range option.aliases {
@@ -758,6 +760,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			return cfg, fmt.Errorf("--spec-draft-type-k/--spec-draft-type-v: %w", err)
 		}
 		if cfg.speculative == gpu.SpeculativeDraft {
+			if mode == "q8q4" {
+				return cfg, fmt.Errorf("gollama: --spec-draft-type-v must be f16 or q8_0")
+			}
 			cfg.draft.q8KV = mode == "q8"
 		} else {
 			cfg.compatNotes = append(cfg.compatNotes, "draft cache types have no effect without --spec-type draft-simple")
@@ -796,10 +801,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("gollama: --profile must be balanced, latency, or throughput")
 	}
 	switch kvType {
-	case "f16", "q8":
-		cfg.planning.q8KV = kvType == "q8"
+	case "f16", "q8", "q8q4":
+		cfg.planning.q8KV, cfg.planning.q4Values = kvType != "f16", kvType == "q8q4"
 	default:
-		return cfg, fmt.Errorf("gollama: --kv-type must be f16 or q8")
+		return cfg, fmt.Errorf("gollama: --kv-type must be f16, q8, or q8q4")
 	}
 	switch mlaCache {
 	case "compact":
@@ -844,6 +849,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if cfg.cpuExpertCount < 0 {
 		return cfg, fmt.Errorf("gollama: --n-cpu-moe must be nonnegative")
+	}
+	if cfg.expertCacheMiB < 0 {
+		return cfg, fmt.Errorf("gollama: --moe-cache-mib must be nonnegative")
 	}
 	if cfg.cpuFFNCount < 0 {
 		return cfg, fmt.Errorf("gollama: --n-cpu-ffn must be nonnegative")
@@ -1031,6 +1039,9 @@ func (cfg settings) selectCPU(metalAvailable bool) bool {
 func (cfg settings) validateNoAdapters() error {
 	if cfg.cpuExpertCount > 0 || len(cfg.tensorOverrides) > 0 {
 		return fmt.Errorf("gollama: CPU expert overrides require Metal generation")
+	}
+	if cfg.expertCacheMiB > 0 {
+		return fmt.Errorf("gollama: --moe-cache-mib requires Metal generation")
 	}
 	if cfg.cpuFFNCount > 0 {
 		return fmt.Errorf("gollama: --n-cpu-ffn requires Metal generation")
@@ -1220,6 +1231,7 @@ var settingOptions = []settingOption{
 	{"override-tensor", "LLAMA_ARG_OVERRIDE_TENSOR", []string{"ot"}},
 	{"cpu-moe", "LLAMA_ARG_CPU_MOE", []string{"cmoe"}},
 	{"n-cpu-moe", "LLAMA_ARG_N_CPU_MOE", []string{"ncmoe"}},
+	{"moe-cache-mib", "LLAMA_ARG_MOE_CACHE_MIB", nil},
 	{"n-cpu-ffn", "LLAMA_ARG_N_CPU_FFN", []string{"ncffn"}},
 	{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 	{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},

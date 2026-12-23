@@ -231,7 +231,7 @@ func openPlannedDecoderWithOptions(raw *gguf.RawFileHandle, cfg settings, plan P
 	if plan.Capacity < 1 || plan.MaxContext < 1 {
 		return nil, fmt.Errorf("gollama: invalid planned Metal capacity")
 	}
-	batched := cfg.planning.reconstructedMLA || plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(cfg.lora) != 0 || len(cfg.control.files) != 0
+	batched := cfg.planning.reconstructedMLA || plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || plan.ExpertSlots > 0 || cache || len(cfg.lora) != 0 || len(cfg.control.files) != 0
 	switch {
 	case batched && cfg.planning.q8KV && plan.PoolBytes == 0:
 		return nil, fmt.Errorf("gollama: Q8 Metal KV serves several sequences only from the shared KV pool")
@@ -246,11 +246,16 @@ func openPlannedDecoderWithOptions(raw *gguf.RawFileHandle, cfg settings, plan P
 		if plan.HeadScreen {
 			options = append(options, gpu.WithMetalHeadScreen())
 		}
-		if cfg.planning.q8KV {
+		if cfg.planning.q4Values {
+			options = append(options, gpu.WithMetalKVQ8Q4())
+		} else if cfg.planning.q8KV {
 			options = append(options, gpu.WithMetalKVQ8())
 		}
 		if cfg.userSet["cache-ram"] && cfg.cacheRAMMiB == 0 {
 			options = append(options, gpu.WithMetalSlotOnlyCache())
+		}
+		if plan.ExpertSlots > 0 {
+			options = append(options, gpu.WithMetalExpertStream(plan.ExpertSlots))
 		}
 		options = append(options, cfg.batchOptions...)
 		if cfg.cacheDisk != "" {

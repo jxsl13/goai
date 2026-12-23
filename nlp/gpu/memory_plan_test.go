@@ -8,7 +8,7 @@ import (
 func TestMinimumMetalBudget(t *testing.T) {
 	model := ModelMemory{TrainedContext: 40960, Batchable: true, SupportsQ8KV: true, SupportsPagedQ8KV: true,
 		Weights: 1 << 30, MetalWeights: 2 << 30, FixedScratch: 129 << 20, ScratchPerRow: 12345, logitRowBytes: 4096,
-		StatePerStream: 5 << 20, singleHistory: 113, KVPerToken: map[kvStorage]int64{kvF16: 1024, kvQ8: 544},
+		StatePerStream: 5 << 20, singleHistory: 113, KVPerToken: map[kvStorage]int64{kvF16: 1024, kvQ8: 544, kvQ8Q4: 432},
 		Draft: &DraftMemory{StatePerStream: 8192, FixedScratch: 16384, ScratchPerRow: 1024, KVPerToken: map[kvStorage]int64{kvF16: 128, kvQ8: 68}},
 	}
 	check := func(m ModelMemory, req MetalMemoryRequest) {
@@ -45,6 +45,17 @@ func TestMinimumMetalBudget(t *testing.T) {
 				req.PoolTokens = 0
 				req.PoolBytes = int64(ctx+64)*model.KVBytes(q8) + 11
 				check(model, req)
+				if req.Q4Values = true; q8 {
+					check(model, req)
+					req.PoolBytes, req.PoolTokens = 0, int64(ctx)+37
+					check(model, req)
+				} else if _, err := model.MinimumMetalBudget(req); err == nil {
+					t.Fatal("accepted four-bit values with binary16 keys")
+				}
+				req.Q8, req.Paged, req.PoolBytes, req.PoolTokens = true, false, 0, 0
+				if _, err := model.MinimumMetalBudget(req); err == nil {
+					t.Fatal("accepted four-bit values without a shared pool")
+				}
 			}
 		}
 	}

@@ -90,12 +90,6 @@ func (d decodeRecorder) DisableExpandedWeightCache() {
 // Packed gate/up projections need the default transposed cache instead.
 func (d decodeRecorder) UseRowWeightCache() { d.r.rowWeightCache = true }
 
-// SetMLAProjectionPadding allows the M2 Pro recorder to pad its private half-precision
-// projection buffers for an uneven compact MLA prefill.
-func (d decodeRecorder) SetMLAProjectionPadding(enabled bool) {
-	C.mtl_recorder_pad_mla_projections(d.r.handle, boolToCInt(enabled))
-}
-
 // UseFloat32ShortProjections keeps the small projection reductions in float32.
 func (d decodeRecorder) UseFloat32ShortProjections() {
 	d.r.fullPrecisionShort = true
@@ -678,5 +672,11 @@ func (m decodeRecorder) VerifyGatedDeltaSpans128(q, k, v, decay, beta, state, ou
 // gates it with SiLU(gate).
 func (m decodeRecorder) GatedDeltaOutputSiLU128(input, gate, gain, out gpudecode.Buffer, tokens, heads, gateStride, gateOffset int, eps float32) error {
 	return m.r.GatedDeltaOutputSiLU128(decodeBuffer(input), decodeBuffer(gate), decodeBuffer(gain), decodeBuffer(out),
+		tokens, heads, gateStride, gateOffset, eps)
+}
+
+// GatedDeltaOutput128 is GatedDeltaOutputSiLU128 with a sigmoid gate.
+func (m decodeRecorder) GatedDeltaOutput128(input, gate, gain, out gpudecode.Buffer, tokens, heads, gateStride, gateOffset int, eps float32) error {
+	return m.r.GatedDeltaOutput128(decodeBuffer(input), decodeBuffer(gate), decodeBuffer(gain), decodeBuffer(out),
 		tokens, heads, gateStride, gateOffset, eps)
 }

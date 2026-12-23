@@ -74,10 +74,24 @@ func (s *server) metrics(w http.ResponseWriter, _ *http.Request) {
 		{"goai_prefill_tokens_reused_total", m.PrefillTokensReused},
 		{"goai_prefix_cache_hits_total", m.PrefixCacheHits},
 		{"goai_mtp_pauses_total", m.MTPPauses},
+		{"goai_expert_hits_total", m.Experts.Hits},
+		{"goai_expert_misses_total", m.Experts.Misses},
+		{"goai_expert_read_bytes_total", m.Experts.BytesRead},
+		{"goai_ngram_rows_total", uint64(m.NGramReads.Rows)},
 		{"goai_prompt_tokens_total", s.stats.promptTokens.Load()},
 		{"goai_generation_tokens_total", s.stats.outputTokens.Load()},
 	} {
 		fmt.Fprintf(w, "# TYPE %s counter\n%s %d\n", counter.name, counter.name, counter.value)
+	}
+	for _, counter := range []struct {
+		name  string
+		value time.Duration
+	}{
+		{"goai_expert_read_wait_seconds_total", m.Experts.ReadWait},
+		{"goai_ngram_read_seconds_total", m.NGramReads.Time},
+		{"goai_ngram_read_wait_seconds_total", m.NGramReads.Wait},
+	} {
+		fmt.Fprintf(w, "# TYPE %s counter\n%s %g\n", counter.name, counter.name, counter.value.Seconds())
 	}
 	var prefixHitRatio float64
 	if work := float64(m.PrefillTokens) + float64(m.PrefillTokensReused); work > 0 {

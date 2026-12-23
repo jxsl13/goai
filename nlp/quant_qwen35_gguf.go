@@ -29,83 +29,11 @@ func QuantQwen35FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTenso
 	if arch != "qwen35" && arch != "qwen35moe" {
 		return nil, fmt.Errorf("nlp: GGUF general.architecture=%q, want qwen35 or qwen35moe", arch)
 	}
-	key := func(suffix string) string { return arch + "." + suffix }
-	routed := arch == "qwen35moe"
-	ffnLength := ggufFFLen
-	if routed {
-		ffnLength = "expert_feed_forward_length"
-	}
-	var c Qwen35Config
-	for _, f := range []struct {
-		dst *int
-		key string
-	}{
-		{&c.Dim, ggufEmbLen}, {&c.Layers, ggufBlockCnt}, {&c.Hidden, ffnLength},
-		{&c.Heads, ggufHeadCnt}, {&c.KVHeads, ggufHeadKV}, {&c.HeadDim, ggufKeyLen},
-		{&c.RopeDim, ggufRopeDim}, {&c.ConvKernel, ggufSSMConvKernel},
-		{&c.KeyHeads, ggufSSMGroupCount}, {&c.ValueHeads, ggufSSMDtRank}, {&c.StateDim, ggufSSMStateSize},
-	} {
-		v, err := metaInt(meta, key(f.key))
-		if err != nil {
-			return nil, err
-		}
-		if v <= 0 {
-			return nil, fmt.Errorf("nlp: qwen35 GGUF %s must be positive, got %d", key(f.key), v)
-		}
-		*f.dst = v
-	}
-	var draftLayers int
-	if name := key("nextn_predict_layers"); meta[name] != nil {
-		count, err := metaInt(meta, name)
-		if err != nil {
-			return nil, err
-		}
-		if count < 0 || count >= c.Layers {
-			return nil, fmt.Errorf("nlp: GGUF %s %d exceeds decoder geometry (%d blocks)", name, count, c.Layers)
-		}
-		draftLayers = count
-		c.Layers -= count
-	}
-	moeCfg := MixtralConfig{Dim: c.Dim, Hidden: c.Hidden}
-	var sharedHidden int
-	if routed {
-		var err error
-		if moeCfg.Experts, err = metaPositiveInt(meta, key(ggufExpertCnt)); err != nil {
-			return nil, err
-		}
-		if moeCfg.TopK, err = metaPositiveInt(meta, key(ggufExpertUsed)); err != nil {
-			return nil, err
-		}
-		if moeCfg.TopK > moeCfg.Experts {
-			return nil, fmt.Errorf("nlp: GGUF %s %d exceeds expert count %d", key(ggufExpertUsed), moeCfg.TopK, moeCfg.Experts)
-		}
-		if meta[key("expert_shared_feed_forward_length")] != nil {
-			sharedHidden, err = metaPositiveInt(meta, key("expert_shared_feed_forward_length"))
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	c.RopeBase = metaFloat(meta, key(ggufRopeFreq), 10000)
-	c.Eps = float32(metaFloat(meta, key(ggufRMSEps), 1e-6))
-	switch {
-	case c.Heads%c.KVHeads != 0:
-		return nil, fmt.Errorf("nlp: qwen35 GGUF head_count %d is not a multiple of head_count_kv %d", c.Heads, c.KVHeads)
-	case c.ValueHeads%c.KeyHeads != 0:
-		return nil, fmt.Errorf("nlp: qwen35 GGUF time_step_rank %d is not a multiple of group_count %d", c.ValueHeads, c.KeyHeads)
-	case c.RopeDim%2 != 0 || c.RopeDim > c.HeadDim:
-		return nil, fmt.Errorf("nlp: qwen35 GGUF rope.dimension_count %d invalid for head width %d", c.RopeDim, c.HeadDim)
-	case c.ConvKernel < 2:
-		return nil, fmt.Errorf("nlp: qwen35 GGUF ssm.conv_kernel %d must be at least 2", c.ConvKernel)
-	}
-	if inner, err := metaInt(meta, key(ggufSSMInnerSize)); err == nil && inner != c.valueDim() {
-		return nil, fmt.Errorf("nlp: qwen35 GGUF ssm.inner_size %d, want time_step_rank·state_size = %d", inner, c.valueDim())
-	}
-	rec, err := qwen35RecurrentLayers(meta, key, c.Layers)
+	g, err := qwen35GGUFGeometry(meta, arch, arch == "qwen35moe")
 	if err != nil {
 		return nil, err
 	}
-	c.Recurrent = rec
+	c, moeCfg, sharedHidden, draftLayers := g.Qwen35Config, g.moe, g.sharedHidden, g.draftLayers
 
 	t := qwen35Tensors{tensors: tensors}
 	tok, err := t.get("token_embd.weight", 0, c.Dim)
@@ -155,16 +83,21 @@ func (t qwen35Tensors) layer(p string, c Qwen35Config, moeCfg MixtralConfig, sha
 	if layer.PostNorm, err = t.vec(p+"post_attention_norm.weight", c.Dim); err != nil {
 		return nil, err
 	}
+	return layer, t.block(layer, p, c, moeCfg, sharedHidden, recurrent)
+}
+
+// block loads the mixer and the feed-forward network of a layer.
+func (t qwen35Tensors) block(layer *QuantQwen35Layer, p string, c Qwen35Config, moeCfg MixtralConfig, sharedHidden int, recurrent bool) (err error) {
 	if moeCfg.Experts > 0 {
 		if layer.MoE, err = quantMoEFromGGUF(moeCfg, t.tensors, p, true); err != nil {
-			return nil, err
+			return err
 		}
 		if _, present := t.tensors[p+"ffn_up_shexp.weight"]; present || sharedHidden > 0 {
 			width := sharedHidden
 			if width == 0 {
 				gate, err := t.get(p+"ffn_gate_shexp.weight", 0, c.Dim)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				width = gate.Shape[0]
 			}
@@ -172,19 +105,19 @@ func (t qwen35Tensors) layer(p string, c Qwen35Config, moeCfg MixtralConfig, sha
 				return t.linear(name, 0, 0)
 			}
 			if err := loadQuantSharedExpert(layer.MoE, p, c.Dim, width, t.tensors, project); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	} else {
 		layer.FFN = &nn.QuantSwiGLU{}
 		if layer.FFN.Gate, err = t.linear(p+"ffn_gate.weight", c.Hidden, c.Dim); err != nil {
-			return nil, err
+			return err
 		}
 		if layer.FFN.Up, err = t.linear(p+"ffn_up.weight", c.Hidden, c.Dim); err != nil {
-			return nil, err
+			return err
 		}
 		if layer.FFN.Down, err = t.linear(p+"ffn_down.weight", c.Dim, c.Hidden); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if recurrent {
@@ -192,10 +125,7 @@ func (t qwen35Tensors) layer(p string, c Qwen35Config, moeCfg MixtralConfig, sha
 	} else {
 		layer.Attn, err = t.attention(p, c)
 	}
-	if err != nil {
-		return nil, err
-	}
-	return layer, nil
+	return err
 }
 
 func (t qwen35Tensors) mtp(p string, trunk *QuantQwen35, moeCfg MixtralConfig, sharedHidden int) (*Qwen35MTP, error) {
@@ -239,6 +169,94 @@ func (t qwen35Tensors) mtp(p string, trunk *QuantQwen35, moeCfg MixtralConfig, s
 		}
 	}
 	return draft, nil
+}
+
+// qwen35Geometry is the shape of a hybrid decoder with its feed-forward and
+// draft blocks.
+type qwen35Geometry struct {
+	Qwen35Config
+	moe          MixtralConfig // Experts is zero in dense models
+	sharedHidden int
+	draftLayers  int // trailing MTP blocks, not counted in Layers
+}
+
+// qwen35GGUFGeometry reads and checks the metadata of arch.
+func qwen35GGUFGeometry(meta map[string]any, arch string, routed bool) (g qwen35Geometry, err error) {
+	c := &g.Qwen35Config
+	key := func(suffix string) string { return arch + "." + suffix }
+	ffnLength := ggufFFLen
+	if routed {
+		ffnLength = "expert_feed_forward_length"
+	}
+	for _, f := range []struct {
+		dst *int
+		key string
+	}{
+		{&c.Dim, ggufEmbLen}, {&c.Layers, ggufBlockCnt}, {&c.Hidden, ffnLength},
+		{&c.Heads, ggufHeadCnt}, {&c.KVHeads, ggufHeadKV}, {&c.HeadDim, ggufKeyLen},
+		{&c.RopeDim, ggufRopeDim}, {&c.ConvKernel, ggufSSMConvKernel},
+		{&c.KeyHeads, ggufSSMGroupCount}, {&c.ValueHeads, ggufSSMDtRank}, {&c.StateDim, ggufSSMStateSize},
+	} {
+		v, err := metaInt(meta, key(f.key))
+		if err != nil {
+			return g, err
+		}
+		if v <= 0 {
+			return g, fmt.Errorf("nlp: qwen35 GGUF %s must be positive, got %d", key(f.key), v)
+		}
+		*f.dst = v
+	}
+	if name := key("nextn_predict_layers"); meta[name] != nil {
+		count, err := metaInt(meta, name)
+		if err != nil {
+			return g, err
+		}
+		if count < 0 || count >= c.Layers {
+			return g, fmt.Errorf("nlp: GGUF %s %d exceeds decoder geometry (%d blocks)", name, count, c.Layers)
+		}
+		g.draftLayers = count
+		c.Layers -= count
+	}
+	g.moe = MixtralConfig{Dim: c.Dim, Hidden: c.Hidden}
+	if routed {
+		var err error
+		if g.moe.Experts, err = metaPositiveInt(meta, key(ggufExpertCnt)); err != nil {
+			return g, err
+		}
+		if g.moe.TopK, err = metaPositiveInt(meta, key(ggufExpertUsed)); err != nil {
+			return g, err
+		}
+		if g.moe.TopK > g.moe.Experts {
+			return g, fmt.Errorf("nlp: GGUF %s %d exceeds expert count %d", key(ggufExpertUsed), g.moe.TopK, g.moe.Experts)
+		}
+		if meta[key("expert_shared_feed_forward_length")] != nil {
+			g.sharedHidden, err = metaPositiveInt(meta, key("expert_shared_feed_forward_length"))
+			if err != nil {
+				return g, err
+			}
+		}
+	}
+	c.RopeBase = metaFloat(meta, key(ggufRopeFreq), 10000)
+	c.Eps = float32(metaFloat(meta, key(ggufRMSEps), 1e-6))
+	switch {
+	case c.Heads%c.KVHeads != 0:
+		return g, fmt.Errorf("nlp: qwen35 GGUF head_count %d is not a multiple of head_count_kv %d", c.Heads, c.KVHeads)
+	case c.ValueHeads%c.KeyHeads != 0:
+		return g, fmt.Errorf("nlp: qwen35 GGUF time_step_rank %d is not a multiple of group_count %d", c.ValueHeads, c.KeyHeads)
+	case c.RopeDim%2 != 0 || c.RopeDim > c.HeadDim:
+		return g, fmt.Errorf("nlp: qwen35 GGUF rope.dimension_count %d invalid for head width %d", c.RopeDim, c.HeadDim)
+	case c.ConvKernel < 2:
+		return g, fmt.Errorf("nlp: qwen35 GGUF ssm.conv_kernel %d must be at least 2", c.ConvKernel)
+	}
+	if inner, err := metaInt(meta, key(ggufSSMInnerSize)); err == nil && inner != c.valueDim() {
+		return g, fmt.Errorf("nlp: qwen35 GGUF ssm.inner_size %d, want time_step_rank·state_size = %d", inner, c.valueDim())
+	}
+	rec, err := qwen35RecurrentLayers(meta, key, c.Layers)
+	if err != nil {
+		return g, err
+	}
+	c.Recurrent = rec
+	return g, nil
 }
 
 // qwen35RecurrentLayers reads attention.recurrent_layers when present and

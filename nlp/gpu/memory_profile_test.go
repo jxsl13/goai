@@ -238,4 +238,7 @@ func TestGemma3PagedKVProfile(t *testing.T) {
 	if m.KVBytes(true) != 2*2*2*256*17/16 || m.KVBytes(true)*64 != m.KVBytes(false)*34 {
 		t.Fatalf("incorrect Gemma 3 KV costs: %v", m.KVPerToken)
 	}
+	if got := m.RequestKVBytes(MetalMemoryRequest{Q8: true, Q4Values: true}); got*128 != m.KVBytes(false)*54 {
+		t.Fatalf("four-bit values cost %d bytes per token: %v", got, m.KVPerToken)
+	}
 }

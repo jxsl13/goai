@@ -148,7 +148,7 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		{[]string{"--keep", "-2"}, "--keep must be at least -1"},
 		{[]string{"--context-shift", "-ngl", "0"}, "--context-shift needs Metal generation"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
-		{[]string{"--moe-cache-fit"}, whyOffload},
+		{[]string{"--moe-cache-fit"}, whyExpertCache},
 		{[]string{"--chat-input-special"}, "server prompt boundary"},
 		{[]string{"--repeat-last-n", "-1"}, "--repeat-last-n must be between"},
 		{[]string{"--spec-type", "draft-eagle3"}, "--spec-type draft-eagle3 is not supported"},
@@ -566,5 +566,45 @@ func TestFixedNgramOptions(t *testing.T) {
 	cfg, err := parse("--spec-ngram-simple-size-n", "4")
 	if err != nil || cfg.ngram != (gpu.NgramLookup{}) || !strings.Contains(strings.Join(cfg.compatNotes, " "), "no effect") {
 		t.Fatalf("unused options: %v %v", cfg.compatNotes, err)
+	}
+}
+
+func TestFourBitKVValueOptions(t *testing.T) {
+	for _, args := range [][]string{
+		{"--kv-type", "q8q4"},
+		{"-ctk", "q8_0", "-ctv", "q4_0"},
+		{"--cache-type-k", "q8_0", "--cache-type-v", "q4_0", "--kv-type", "q8q4"},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if !cfg.planning.q8KV || !cfg.planning.q4Values {
+			t.Errorf("%v: Q8 %t, four-bit values %t", args, cfg.planning.q8KV, cfg.planning.q4Values)
+		}
+		memory := plannerFixture(t)
+		plan, err := MakePlan(planningHost(16), memory, nil, cfg)
+		perToken := memory.RequestKVBytes(gpu.MetalMemoryRequest{Q8: true, Q4Values: true})
+		if err != nil || plan.PoolTokens == 0 || plan.PoolBytes != plan.PoolTokens*perToken {
+			t.Errorf("%v: %+v, %v", args, plan, err)
+		}
+		props := startupPlan{Plan: plan, Model: memory, KVType: "q8q4"}.props()
+		if props.Plan.KVPerToken != perToken {
+			t.Errorf("%v: properties report %d bytes per token, want %d", args, props.Plan.KVPerToken, perToken)
+		}
+	}
+	if cfg, err := parseSettings([]string{"-m", "fixture.gguf", "--kv-type", "q8"}, io.Discard, noEnvironment); err != nil || cfg.planning.q4Values {
+		t.Errorf("Q8 selected four-bit values: %t, %v", cfg.planning.q4Values, err)
+	}
+	// Four-bit keys fail the quality limit, and drafts only offer Q8.
+	for _, args := range [][]string{
+		{"-ctk", "q4_0", "-ctv", "q4_0"}, {"-ctk", "q4_0", "-ctv", "q8_0"}, {"-ctv", "q4_0"}, {"--kv-type", "q4"},
+		{"-ctk", "q8_0", "-ctv", "q4_0", "--kv-type", "q8"},
+		{"-md", "draft.gguf", "--spec-type", "draft-simple", "-ctkd", "q8_0", "-ctvd", "q4_0"},
+		{"--mla-cache", "reconstructed", "--kv-type", "q8q4"},
+	} {
+		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment); err == nil {
+			t.Errorf("%v: accepted", args)
+		}
 	}
 }

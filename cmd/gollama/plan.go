@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -37,6 +38,7 @@ type plannerSettings struct {
 	profile          string
 	minStreamTPS     float64
 	q8KV             bool
+	q4Values         bool // paged Q8 keys with four-bit values, set with q8KV
 	reconstructedMLA bool
 	fitOff           bool
 	fitMarginMiB     int64
@@ -69,6 +71,9 @@ type Plan struct {
 	MergedPrefill int
 	// HeadScreen keeps the high bits of the output head to speed up greedy steps.
 	HeadScreen bool
+	// ExpertSlots is the number of experts per layer in memory if the others
+	// are read from the checkpoint on demand. Zero keeps all of them.
+	ExpertSlots int
 	// PromptChunk limits prompt rows added to an iteration with running decodes.
 	PromptChunk int
 	// WeightCacheBytes reserves optional expanded weights.
@@ -87,6 +92,19 @@ type Plan struct {
 // MakePlan selects a Metal configuration from host counters and model
 // geometry. It does not probe the host, open a checkpoint, or start a decoder.
 func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, user settings) (Plan, error) {
+	if user.expertCacheMiB > 0 {
+		return planExpertCache(host, model, cal, user)
+	}
+	plan, err := makePlan(host, model, cal, user)
+	if err != nil && errors.Is(err, errPlanMemory) {
+		if streamed, ok := fitExpertCache(host, model, cal, user); ok {
+			return streamed, nil
+		}
+	}
+	return plan, err
+}
+
+func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, user settings) (Plan, error) {
 	if host.MetalBudget <= 0 || host.MetalAllocated < 0 || host.PhysicalRAM <= 0 || host.HostAvailable < 0 {
 		return Plan{}, fmt.Errorf("gollama: invalid Metal host budget or physical memory")
 	}
@@ -112,6 +130,10 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	plan := Plan{UserSet: maps.Clone(user.userSet)}
 	if model.HostExpertBytes > 0 {
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("CPU-placed weights use %.2f GiB of host memory outside the Metal working set", float64(model.HostExpertBytes)/float64(gib)))
+	}
+
+	if model.DiskWeights > 0 {
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("the n-gram table (%.2f GiB) stays on the SSD, only the rows of each token are read", float64(model.DiskWeights)/float64(gib)))
 	}
 
 	plan.Admission, err = makeAdmission(host, model, cal, user)
@@ -151,6 +173,8 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		switch {
 		case paged && !model.SupportsPagedQ8KV:
 			return Plan{}, fmt.Errorf("gollama: this model cannot store Q8 pages in the shared Metal KV pool")
+		case !paged && user.planning.q4Values:
+			return Plan{}, fmt.Errorf("gollama: --kv-type q8q4 needs the shared Metal KV pool")
 		case !paged && !model.SupportsQ8KV:
 			return Plan{}, fmt.Errorf("gollama: a contiguous Q8 KV cache needs a Qwen3.5 model, keep the shared KV pool")
 		case !paged && user.parallel > 1:
@@ -159,6 +183,10 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 			maxSlots = 1
 			plan.Admission.Adaptive = false
 		}
+	}
+
+	if paged && user.planning.vision.batches {
+		user.planning.vision = user.planning.vision.joinBatch()
 	}
 
 	var draftBytes int64
@@ -213,7 +241,10 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		}
 	}
 	if user.planning.vision.fixed != 0 {
-		reason := fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context)
+		reason := fmt.Sprintf("reserved %.2f GiB for --mmproj, whose requests share the KV pool", float64(budget-request.Budget)/float64(gib))
+		if user.planning.vision.kv != 0 {
+			reason = fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context)
+		}
 		if images := user.planning.vision.images; images != 0 {
 			reason += fmt.Sprintf(", including %d MiB for projected images", images>>20)
 		}
@@ -235,9 +266,14 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	capacity = selectPool(request, capacity)
 	// On M2 Pro the first standalone sample is slower than the default
 	// on long dense prompts. Use the wider tile only when its scratch
-	// still fits the selected slot count and context.
+	// still fits the selected slot count and context. Qwen4 reads prompts
+	// 20% faster this way, which is worth up to 1/16 of the context.
 	keptDefault := false
-	if host.GPUName == "Apple M2 Pro" && request.Paged && !model.RoutedDecode() &&
+	minContext := capacity.Context
+	if model.DiskWeights > 0 {
+		minContext -= minContext / 16
+	}
+	if host.GPUName == "Apple M2 Pro" && request.Paged && (!model.RoutedDecode() || model.DiskWeights > 0) &&
 		plan.PrefillChunk == 256 && incompletePrefillGrid(cal, user) {
 		trial := request
 		trial.ScratchRows = max(request.ScratchRows, defaultPrefillRows)
@@ -251,7 +287,7 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 			trial.Budget += draftBytes - largerDraft
 			if larger, err := model.PlanMetalMemory(trial); err == nil {
 				larger = selectPool(trial, larger)
-				if larger.Context >= capacity.Context {
+				if larger.Context >= minContext {
 					request, capacity, draftBytes = trial, larger, largerDraft
 					plan.PrefillChunk = defaultPrefillRows
 					keptDefault = true
@@ -342,7 +378,7 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	plan.Reasons = append(plan.Reasons, fmt.Sprintf("%d slots with %d context tokens per request using %s",
 		plan.Capacity, plan.MaxContext, source))
 	if model.RoutedDecode() && !plan.Admission.cost.Measured() {
-		plan.Reasons = append(plan.Reasons, "bandwidth estimate uses selected experts while fit reserves all weights")
+		plan.Reasons = append(plan.Reasons, routedEstimate)
 	}
 	if plan.Admission.retainedTPS > 0 {
 		plan.Reasons = append(plan.Reasons, "latency admission requires 98% of the estimated single-stream rate at the shortest context")
@@ -371,7 +407,7 @@ func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.Metal
 	// When memory recovers enough for a full context, keep the full
 	// request and round only the surplus down to 256 MiB extents.
 	// This leaves room for small VM fluctuations on the next launch.
-	perToken := model.KVBytes(req.Q8)
+	perToken := model.RequestKVBytes(req)
 	if fit.Context == model.TrainedContext && previous/perToken < int64(fit.Context) {
 		full := int64(fit.Context) * perToken
 		const extent = 256 << 20
@@ -630,7 +666,7 @@ search:
 func planMemoryRequest(model gpu.ModelMemory, user settings, budget int64, slots, rows int, paged bool) gpu.MetalMemoryRequest {
 	req := gpu.MetalMemoryRequest{
 		Budget: budget, Slots: slots, ScratchRows: max(rows, slots+1), Context: user.slotContext,
-		Paged: paged, PoolBytes: user.kvPoolBytes, Q8: user.planning.q8KV,
+		Paged: paged, PoolBytes: user.kvPoolBytes, Q8: user.planning.q8KV, Q4Values: user.planning.q4Values,
 		UseDraft: user.speculative == gpu.SpeculativeMTP,
 	}
 	if user.totalContext > 0 && paged && req.PoolBytes == 0 {
@@ -673,5 +709,5 @@ func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, fail
 			hint += " or set --kv-type q8"
 		}
 	}
-	return fmt.Errorf("gollama: Metal plan needs %.2f more GiB for %d tokens per slot, %s: %w", float64(lower-original)/float64(gib), request.Context, hint, failure)
+	return fmt.Errorf("gollama: %w needs %.2f more GiB for %d tokens per slot, %s: %w", errPlanMemory, float64(lower-original)/float64(gib), request.Context, hint, failure)
 }
