@@ -198,6 +198,7 @@ type BatchScheduler struct {
 	ctxSize  int
 	cfg      BatchSchedulerConfig
 	lookup   bool
+	sampled  bool // lookup verifies requests that do not decode greedily
 	ahead    bool // the decoder can submit a step before its input is known
 	mtpSlots int
 	draft    *DraftModel
@@ -342,8 +343,9 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 		}
 		mtpSlots = draft.mtpSlots()
 	}
+	_, sampled := dec.(sampledLookupDecoder)
 	s := &BatchScheduler{
-		dec: dec, ctxSize: n, cfg: cfg, wake: make(chan struct{}, 1),
+		sampled: sampled, dec: dec, ctxSize: n, cfg: cfg, wake: make(chan struct{}, 1),
 		lookup:   supported && (cfg.Speculative == SpeculativeAuto || cfg.Speculative == SpeculativePromptLookup) && spec.supportsLookup(),
 		mtpSlots: mtpSlots, draft: draft, ahead: runsAhead(dec),
 		stop: make(chan struct{}), done: make(chan struct{}),
@@ -385,8 +387,9 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	}
 	control := generation.Resolve(req.Options)
 	capacity := 1
-	eligible := !req.DisableSpeculation && req.Logprobs == nil && len(req.LogitBias) == 0 && (req.Sampler == nil || fastGreedySampler(req.Sampler))
-	lookup := s.lookup && eligible
+	speculate := !req.DisableSpeculation && req.Logprobs == nil
+	eligible := speculate && len(req.LogitBias) == 0 && (req.Sampler == nil || fastGreedySampler(req.Sampler))
+	lookup := s.lookup && (eligible || speculate && s.sampled)
 	mtp := s.mtpSlots > 0 && eligible && min(req.MaxNew, s.ctxSize-n) > 1
 	drafts := s.draft != nil && eligible
 	var lookupText []int

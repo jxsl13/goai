@@ -440,7 +440,7 @@ func (b *batchedMetalDecoder) verifyDrafts(active []gpudecode.BatchSequence, win
 	if err != nil {
 		return nil, err
 	}
-	verified, err := b.verifyWindows(active, windows, captured)
+	verified, err := b.verifyWindows(active, windows, captured, nil)
 	if err != nil {
 		return nil, err
 	}

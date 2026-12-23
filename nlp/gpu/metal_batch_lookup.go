@@ -105,10 +105,25 @@ func (v *metalLookupBatch) append(s *metalBatchSequence, window []int, base uint
 func (b *batchedMetalDecoder) verifyLookupBatch(active []gpudecode.BatchSequence, windows [][]int) (_ [][]int, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.verifyWindows(active, windows, nil)
+	return b.verifyWindows(active, windows, nil, nil)
 }
 
-func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, windows [][]int, capture buffer) (_ [][]int, err error) {
+// lookupPicker selects the token after the accepted drafts of one window.
+// Without one, or for a window that it declines, the highest logit counts.
+type lookupPicker interface {
+	picksWindow(window int) bool
+	pickToken(window int, accepted []int, logits gpudecode.BatchLogits) (int, error)
+}
+
+func (b *batchedMetalDecoder) verifySampledBatch(active []gpudecode.BatchSequence, windows [][]int, pick lookupPicker) ([][]int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.verifyWindows(active, windows, nil, pick)
+}
+
+// verifyWindows evaluates every window and keeps the drafts that equal the
+// selected token of the row before. The last token of a result is new.
+func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, windows [][]int, capture buffer, pick lookupPicker) (_ [][]int, err error) {
 	b.dropNextDecode()
 	if err := b.selectSequences(active, len(windows)); err != nil {
 		return nil, err
@@ -144,7 +159,11 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 			b.invalidateRecurrent(len(active))
 		}
 	}()
-	if err := b.forwardLookupBatch(&batch, logits, capture); err != nil {
+	scores := buffer(greedyLogits{logits})
+	if pick != nil {
+		scores = logits // a sampler needs exact values below the maximum too
+	}
+	if err := b.forwardLookupBatch(&batch, scores, capture); err != nil {
 		return nil, err
 	}
 	var indices [batchedLookupRows]int32
@@ -156,7 +175,21 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 	for i, window := range windows {
 		span := batch.spans[i]
 		start := len(b.lookupAccepted)
-		b.lookupAccepted = acceptLookupRows(b.lookupAccepted, window, indices[span.start:span.start+span.rows])
+		if pick != nil && pick.picksWindow(i) {
+			for row := range window {
+				one := &metalBatchLogits{buf: &metalLogitsRow{buffer: logits, owner: b, row: span.start + row, cols: d.v}, rows: 1, cols: d.v}
+				token, err := pick.pickToken(i, b.lookupAccepted[start:], one)
+				if err != nil {
+					return nil, err
+				}
+				b.lookupAccepted = append(b.lookupAccepted, token)
+				if row+1 < len(window) && token != window[row+1] {
+					break
+				}
+			}
+		} else {
+			b.lookupAccepted = acceptLookupRows(b.lookupAccepted, window, indices[span.start:span.start+span.rows])
+		}
 		verified[i] = b.lookupAccepted[start:]
 		batch.spans[i].rows = len(verified[i])
 	}
@@ -173,7 +206,10 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 func (b *batchedMetalDecoder) forwardLookupBatch(batch *metalLookupBatch, logits, capture buffer) error {
 	if b.paged == nil && batch.groups == 1 && b.model.qwen35 != nil {
 		span := batch.spans[0]
+		if greedy, ok := logits.(greedyLogits); ok {
+			logits = greedy.buffer
+		}
 		return b.prefillQwen35Chunk(batch.tokens[:batch.rows], span.slot, span.pos, batch.rows, logits, capture, true)
 	}
-	return b.forward(batch.tokens[:batch.rows], batch.states[:2*batch.rows], greedyLogits{logits}, nil, batch.spans[:batch.groups], capture)
+	return b.forward(batch.tokens[:batch.rows], batch.states[:2*batch.rows], logits, nil, batch.spans[:batch.groups], capture)
 }
