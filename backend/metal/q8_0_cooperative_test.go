@@ -251,8 +251,33 @@ func checkMetalQ8Matrix(t *testing.T, m, k, n int, mapped bool) {
 		labels = append(labels, event.Label)
 	}
 	const pack, project = "qmatmul.q8_0.matrix.pack", "qmatmul.q8_0.matrix"
-	if !slices.Equal(labels, []string{pack, project, pack, project}) {
-		t.Fatalf("Q8 matrix dispatches: %v", labels)
+	expected := []string{pack, project, pack, project}
+	// Large aligned products take the binary32 prompt path instead.
+	if (metal.Backend{}).SupportsF32Q8Prefill() && m > 64 && k%32 == 0 && n%64 == 0 && k*n >= 1<<20 {
+		expected = []string{"qmatmul.q8_0.prefill_f32", "qmatmul.q8_0.prefill_f32"}
+		// It adds the k products of an output in order, so the same loop on
+		// the CPU gives the same bits.
+		dequantized, err := gguf.Dequantize(raw, gguf.Q8_0, n*k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inputs, weights := input.Storage().F32(), dequantized.Storage().F32()
+		check = func(name string, got []float32) {
+			t.Helper()
+			for i, v := range got {
+				row, column := inputs[i/n*k:][:k], weights[i%n*k:][:k]
+				var sum float32
+				for j, a := range row {
+					sum = float32(math.FMA(float64(a), float64(column[j]), float64(sum)))
+				}
+				if v != sum {
+					t.Fatalf("%s logit %d: got %g, want %g", name, i, v, sum)
+				}
+			}
+		}
+	}
+	if !slices.Equal(labels, expected) {
+		t.Fatalf("Q8 matrix dispatches: %v, want %v", labels, expected)
 	}
 	if err := y.DownloadF32(data); err != nil {
 		t.Fatal(err)
