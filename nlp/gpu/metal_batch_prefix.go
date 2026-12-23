@@ -123,6 +123,13 @@ func (p *metalSlotPrefix) matchesPrompt(prefix []int) bool {
 	return len(p.prompt) <= len(prefix) && slices.Equal(prefix[:len(p.prompt)], p.prompt)
 }
 
+// divergesAfter reports whether the two histories disagree beyond a saved
+// checkpoint. An exact repeat can restore in place without copying a page.
+func (p *metalSlotPrefix) divergesAfter(tokens []int, length int) bool {
+	end := min(len(tokens), len(p.live))
+	return length < end && !slices.Equal(tokens[length:end], p.live[length:end])
+}
+
 // limit excludes the token a target must replay for logits. A separate
 // draft may reuse the entire prompt, including that token.
 func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int, mtp bool, scales []float32) gpudecode.BatchSequence {
@@ -184,6 +191,15 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			useShared = true
 			pool.installPrefix(slot, shared, length, 0)
 		} else {
+			// Restoring the private prompt in its owner would discard the
+			// later continuation. An empty slot can use the same checkpoint
+			// and share all but the last writable KV page.
+			if !mtp && !b.slotOnly && restore != nil && restore == p.state.b &&
+				length == len(p.prompt) && p.divergesAfter(tokens, length) {
+				if target := b.parkPrivatePrompt(slot, 0); target >= 0 {
+					slot, p, restore = target, &b.prefixes[target], nil
+				}
+			}
 			if pool.protectedTail(slot, length) {
 				index := length / metalKVPageTokens
 				if !b.copyTail(slot, index, pool.pages[slot][index]) {
@@ -594,7 +610,7 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 	}
 	if oldest >= 0 {
 		p := &b.prefixes[oldest]
-		if b.paged != nil && len(p.blocks) == 0 && len(p.prompt) > 0 && !b.parkPrivatePrompt(oldest) {
+		if b.paged != nil && len(p.blocks) == 0 && len(p.prompt) > 0 && b.parkPrivatePrompt(oldest, p.used) < 0 {
 			if state := b.recyclePeriodic(oldest); state.b != nil {
 				return state
 			}
@@ -653,41 +669,46 @@ func (b *batchedMetalDecoder) recyclePeriodic(owner int) growBuffer {
 }
 
 // parkPrivatePrompt preserves a partial prompt state without rewinding
-// its owner's continuation. Only the final writable page needs a copy.
-func (b *batchedMetalDecoder) parkPrivatePrompt(owner int) bool {
+// its owner's continuation. Only the final writable page needs a copy. The return value
+// is the destination slot, or -1. With evictBefore zero, only an empty slot
+// can receive the copy.
+func (b *batchedMetalDecoder) parkPrivatePrompt(owner int, evictBefore uint64) int {
+	if owner < 0 || owner >= len(b.slots) || b.slots[owner] != nil {
+		return -1
+	}
 	pool := b.paged
 	p := &b.prefixes[owner]
 	n := len(p.prompt)
-	if owner >= len(b.slots) || b.slots[owner] != nil || p.liveMTP != nil || n%metalKVPageTokens == 0 ||
+	if p.liveMTP != nil || n%metalKVPageTokens == 0 ||
 		len(pool.free) == 0 || len(p.live) <= n || !p.matchesPrompt(p.live) {
-		return false
+		return -1
 	}
-	target := b.sparePromptSlot(p.used, metalPrefixDigest{})
+	target := b.sparePromptSlot(evictBefore, metalPrefixDigest{})
 	if target < 0 {
-		return false
+		return -1
 	}
 	pages := pool.pages[owner]
 	tail := pool.free[len(pool.free)-1]
 	r, err := b.model.ops.newRecorder()
 	if err != nil {
-		return false
+		return -1
 	}
 	defer r.Free()
 	if b.model.recordQwen35StateCopy(r, p.state.b, 0, target, 0, false, true) != nil ||
 		b.recordPageCopy(r, pages[n/metalKVPageTokens], tail) != nil {
-		return false
+		return -1
 	}
 	// Forget any previous parked state before the copy can overwrite it.
 	// Commit the page reservation only after both copies succeed.
 	b.dropSlotPrefix(target)
 	if r.Finish() != nil {
-		return false
+		return -1
 	}
 	pool.free = pool.free[:len(pool.free)-1]
 	pool.installPrefix(target, pages, n, tail)
 	b.prefixEpoch++
 	b.prefixes[target] = metalSlotPrefix{live: p.prompt, lora: p.lora, used: b.prefixEpoch}
-	return true
+	return target
 }
 
 // parkEvictedCheckpoint saves the last full page before an idle slot's

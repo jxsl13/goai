@@ -202,3 +202,52 @@ base=https://huggingface.co/datasets/SWE-Radar/Qwen3.5-9b-Pro-V2-Eval/resolve/8d
 trace=$(awk 'NR == 1 {print $2}' internal/benchcompare/qwentooltrace/testdata/public-traces.sha256)
 curl -fsSL "$base/$trace" | go run ./internal/benchcompare/qwentooltrace -model "$GGUF" -
 ```
+
+### Warming the wrong history
+
+Replay a 1,393-token Flipt prompt on Qwen3.5-0.8B and a 1,637-token
+WebClients prompt on Qwen3.5-2B. Supply the recorded prompt IDs and
+generate the recorded number of completion tokens. Both next prompts
+fork before the last prior prompt token. The checkpoints' token
+tables and BPE merges match those of the trace model.
+
+On the 19-core M2 Pro, start a fresh one-slot paged Metal scheduler
+with prompt reuse, 512-row prefill batches and 512-row checkpoint
+spacing. After the first request finishes, let an ordinary one-output
+request prefill the known part of the predicted prompt. Submit the real
+request at the recorded tool deadline, even if the warmer is still
+running. The short warm arm allows 64 new tokens beyond the fork.
+Measure from foreground submission to its first greedy token and read
+the scheduler's cached-token count. Alternate the order of the three
+arms in four rounds. [Dynamo's one-output request](https://github.com/ai-dynamo/dynamo/blob/4fb1179b5ed1890d83bab562d1227e13ffeb1c4d/lib/frontend/preprocessor/src/speculative_prefill.rs#L4-L9)
+
+| Trace and model | Tool interval | Baseline | Full warm | 64-row warm | Cached tokens in the same order |
+|---|---:|---:|---:|---:|---|
+| Flipt, 0.8B | 170 ms | 141.4 ms | 111.2 ms | 107.4 ms | 1,392 / 1,461 / 1,456 |
+| WebClients, 2B | 1,486 ms | 733.8 ms | 687.2 ms | 684.2 ms | 1,636 / 1,705 / 1,700 |
+| Flipt, retained-history control, 0.8B | 170 ms | 126.1 ms | 181.0 ms | 180.3 ms | 1,501 / 1,376 / 1,376 |
+
+The control teacher-forces the canonical tokenized tool reply and keeps
+its reasoning in the next prompt. Predicting omission consumes the
+original slot and makes the client evaluate 125 more rows. All 16
+greedy IDs matched across the three arms on each of these traces.
+On the two omitted-reasoning turns the five full-vocabulary comparisons
+per candidate matched the baseline's top token. The largest softmax
+total variation was 0.001962. Separate tokenization and HTTP costs
+are outside these scheduler timings.
+
+### Forking a partial prompt checkpoint
+
+A paged Qwen decoder can reuse a saved prompt checkpoint in a different
+empty slot when the new tokens diverge from the owner's longer live
+history. Restore the recurrent matrix and convolution windows into the
+empty slot. Share the complete KV pages and copy its one partial page.
+The owner then retains the state needed to continue the original reply.
+The fork uses an already allocated slot and a free physical page. Exact
+repeats and constrained pools retain their existing selection behavior.
+
+A regression fixture seeds a 45-token prompt, generates five tokens and
+then forks at row 44. Returning to the original reply raised the restored
+length from 32 to 49 rows with an empty slot. The continuation logits
+were byte-identical to the control that never forked. The same test checks
+the continuation with one slot and with a pool that has no free tail page.
