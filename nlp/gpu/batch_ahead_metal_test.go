@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
@@ -18,11 +19,13 @@ import (
 type aheadProbe struct {
 	*batchedMetalDecoder
 	submitted, calls int
+	last             bool // the latest step was followed by a submitted one
 }
 
 func (d *aheadProbe) decodeAhead(seq gpudecode.BatchSequence, token int32, more bool) (int32, bool, error) {
 	next, ahead, err := d.batchedMetalDecoder.decodeAhead(seq, token, more)
 	d.calls++
+	d.last = ahead
 	if ahead {
 		d.submitted++
 	}
@@ -166,6 +169,9 @@ func TestSchedulerRunsAheadWithSameTokens(t *testing.T) {
 					if with.probe.submitted == 0 || mode == SpeculativeOff && with.probe.submitted < 100 {
 						t.Fatalf("only %d steps ran ahead", with.probe.submitted)
 					}
+					if with.probe.last {
+						t.Fatal("a step past the last token was submitted")
+					}
 					if without.probe.calls != 0 {
 						t.Fatal("the reference ran ahead")
 					}
@@ -236,6 +242,99 @@ func TestSchedulerRunsAheadWithSameTokens(t *testing.T) {
 					})
 				})
 			}
+		}
+	}
+}
+
+// Requests that arrive behind a stream that runs ahead are admitted at once,
+// also when nobody reads that stream.
+func TestAheadStreamAdmitsOthers(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const ctxSize = 512
+	s := openAhead(t, aheadFixture(t, "llama", ctxSize), 2, true, SpeculativeOff, WithMetalKVPoolTokens(2*ctxSize))
+	ctx, prompt := context.Background(), []int{8, 30, 11, 37}
+	for _, reading := range []bool{true, false} {
+		first := s.submit(t, ctx, prompt, ctxSize)
+		readTokens(t, first, 5)
+		for !reading && len(first.tokens) < cap(first.tokens) {
+			time.Sleep(time.Millisecond)
+		}
+		if !reading {
+			time.Sleep(20 * time.Millisecond) // the scheduler is idle now
+		}
+		second := s.submit(t, ctx, prompt[1:], 1)
+		answered := make(chan error, 1)
+		go func() {
+			_, err := second.Next(ctx)
+			answered <- err
+		}()
+		deadline := time.After(20 * time.Second)
+		for waiting := true; waiting; {
+			var tokens <-chan BatchToken
+			if reading {
+				tokens = first.tokens
+			}
+			select {
+			case err := <-answered:
+				if err != nil {
+					t.Fatal(err)
+				}
+				waiting = false
+			case _, more := <-tokens:
+				first.wake()
+				if !more {
+					t.Fatal("the second request waited for the end of the first")
+				}
+			case <-deadline:
+				t.Fatal("the second request was not admitted")
+			}
+		}
+		readTokens(t, first, ctxSize)
+	}
+}
+
+func TestAheadStepBounds(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const ctxSize = 96
+	for _, arch := range []string{"llama", "qwen35"} {
+		b := aheadDecoder(t, aheadFixture(t, arch, ctxSize), 2, WithMetalKVPoolTokens(2*ctxSize))
+		seqs := []gpudecode.BatchSequence{b.NewSequence(), b.NewSequence()}
+		next, err := b.Prefill(seqs, [][]int32{{5, 6, 8}, {7, 9}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		step := func(i int, token int32, more, want bool) int32 {
+			t.Helper()
+			id, ahead, err := b.decodeAhead(seqs[i], token, more)
+			if err != nil || ahead != want {
+				t.Fatalf("%s at %d: ahead=%v, %v", arch, seqs[i].Len(), ahead, err)
+			}
+			return id
+		}
+		pages := func(i int) int { return len(b.paged.pages[seqs[i].(*metalBatchSequence).slot]) }
+		id := step(0, next[0], true, true)
+		if pages(0) != ctxSize/metalKVPageTokens {
+			t.Fatalf("%s: holds %d pages while running ahead", arch, pages(0))
+		}
+		id = step(0, id, false, false)
+		if pages(0) != 1 {
+			t.Fatalf("%s: kept %d pages for %d tokens", arch, pages(0), seqs[0].Len())
+		}
+		for seqs[0].Len() < ctxSize {
+			id = step(0, id, true, seqs[0].Len()+1 < ctxSize)
+		}
+		// Other work makes the decoder give up a submitted step. A recurrent
+		// state cannot go back, so that slot is lost.
+		third := step(1, next[1], true, true)
+		b.mu.Lock()
+		b.dropNextDecode()
+		b.mu.Unlock()
+		if _, err := b.Decode(seqs[1:], []int32{third}); (err == nil) != (arch == "llama") {
+			t.Fatalf("%s: decode after a dropped step: %v", arch, err)
 		}
 	}
 }

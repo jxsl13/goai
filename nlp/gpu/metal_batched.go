@@ -293,9 +293,6 @@ func (s *metalBatchSequence) Release() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.slots[s.slot] == s {
-		if d.ahead.seq == s {
-			_ = d.waitAhead() // the slot keeps no state from it
-		}
 		// A reused slot can have the same position but different KV or adapter scales.
 		d.dropNextDecode()
 		s.releaseShiftState()
