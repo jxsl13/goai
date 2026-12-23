@@ -394,6 +394,39 @@ and EmbeddingGemma. Minimum cosine against unmodified GoAI was
 0.99999990. All BERT and EmbeddingGemma vectors were identical.
 The token and suffix caches apply only to causal Qwen3 last-row pooling.
 
+## Queued conversation prefill
+
+Issue [#2430](https://github.com/jxsl13/goai/issues/2430) concerns requests
+waiting for a slot. The scheduler looks at up to 16 of them. A candidate
+must pass the existing admission and KV capacity checks. Priority comes
+first. When a resident match exists, the scheduler divides one plus the
+tokens of work processed since enqueue by the remaining prompt tokens.
+A shorter estimated reply breaks ties. Equal scores retain arrival order.
+After eight bypasses, no later request can pass the older waiter again
+until it has had an admission. If it cannot fit, running work drains.
+
+The cache estimate checks adapter identity and the state's restorable
+position. In particular a Qwen3.5 token match beyond a live recurrent
+checkpoint gives no extra credit. Scoring only inspects memory. A real
+reservation can subsequently recover more rows, for example from disk.
+[SGLang's prefix ranking](https://github.com/sgl-project/sglang/blob/4d0ad407b9/python/sglang/srt/managers/schedule_policies/rankers/lpm.py)
+and its [response-ratio policy](https://github.com/sgl-project/sglang/blob/4d0ad407b9/python/sglang/srt/managers/schedule_policies/rankers/hrrn.py)
+motivate the bounded window and the use of processed tokens as a clock.
+
+The deterministic trace submits twelve independent forks before starting
+one Metal slot. Alternate two unrelated 512-token prefixes, append five
+private tokens per request, and produce one greedy token. The last prompt
+row supplies the sampling logits. The first 516 rows count as prefill.
+Compare the same client IDs in both arms. Unrelated prefixes and a lone
+request are the negative controls. The following fixture exercises the
+real paged pool, checks the work counts, and compares all vocabulary rows
+on both a dense and a recurrent model.
+
+```sh
+go test ./nlp/gpu -run '^TestQueuedConversationsReducePrefill$|^TestQueueBypassesHeadThatCannotFitPagedKV$' -count=1 -v
+go test -race ./nlp/gpu -run '^TestQueueWindow' -count=8
+```
+
 ## Qwen3.5 image requests on M2 Pro, December 16, 2026
 
 The local chat endpoint served Qwen3.5-2B-Q4_K_M with its F16 projector,

@@ -579,6 +579,22 @@ are rejected as in b13417. For the entire history, use the context size. Use `--
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
 
+## Waiting requests
+
+When requests outnumber Metal slots, the scheduler considers the first
+16 waiters. It estimates the prefix that it can restore from memory,
+including recurrent checkpoints and the request's adapter mix. It ages
+a request by the prompt and output tokens processed since it entered the
+queue. A colder or longer prompt can be passed by at most eight later
+admissions during one waiting interval. If it still cannot fit, later
+arrivals wait while the active batch drains.
+
+Chat and text completions accept an integer `priority` (larger values
+first) and an optional nonnegative `expected_output_tokens` tie-breaker.
+The estimate is capped at the generation limit. Equal-priority requests
+with no cached matches remain FIFO unless the head cannot fit. A lone waiter has no collection delay. Queue priority only affects
+admission.
+
 ## Server logs
 
 By default gollama writes plain diagnostics to stderr. Use
