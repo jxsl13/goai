@@ -37,6 +37,9 @@ kernel void pack_q8_kv(device const float *keys [[buffer(0)]],
 
 constant ushort cacheHead [[function_constant(0)]];
 constant bool byteCache [[function_constant(1)]];
+// Paged Q8 slabs may keep their values in four bits per channel.
+constant bool nibbleValuesSet [[function_constant(2)]];
+constant bool nibbleValues = is_function_constant_defined(nibbleValuesSet) && nibbleValuesSet;
 
 struct KVAttention {
     uint queries, keys, heads, kvHeads, chunks, values, causal;
@@ -179,6 +182,21 @@ inline uint q8_page_base(uint page, uint width) {
     return (page & 0xFFFFu) * 34 * width;
 }
 
+// A page of four-bit values holds 32 token rows of codes, then the binary16
+// step and minimum of each group of 32 values: 20 bytes per channel. Every
+// 32-bit word holds eight values, the first four in the low nibbles.
+inline uint q4_page_base(uint page, uint width) {
+    return (page & 0xFFFFu) * 20 * width;
+}
+
+inline float4 q4_low(uint word) {
+    return float4(as_type<uchar4>(word & 0x0F0F0F0Fu));
+}
+
+inline float4 q4_high(uint word) {
+    return float4(as_type<uchar4>((word >> 4) & 0x0F0F0F0Fu));
+}
+
 // Four, eight or sixteen adjacent lanes consume one K/V vector. Each
 // active lane handles sixteen features regardless of the head dimension.
 template<ushort Dim, bool Split = false, bool Paged = false>
@@ -215,6 +233,7 @@ inline void compact_attention(device const float *q, device const uchar *k,
         device const uchar *valueSlab = v;
         device const half *keyScales = ks;
         device const half *valueScales = vs;
+        uint valueAt = 0;
         if (Paged) {
             uint page = table[key >> 5];
             const device KVSlab &slab = slabs[page >> 16];
@@ -227,22 +246,36 @@ inline void compact_attention(device const float *q, device const uchar *k,
                 at = base + inPage;
                 scaleAt = inPage / 32;
                 keyScales = (device const half *)(keySlab + base + 32 * width);
-                valueScales = (device const half *)(valueSlab + base + 32 * width);
+                if (nibbleValues) {
+                    uint valueBase = q4_page_base(page, width);
+                    valueAt = valueBase + inPage / 2;
+                    valueScales = (device const half *)(valueSlab + valueBase + 16 * width);
+                } else {
+                    valueAt = at;
+                    valueScales = (device const half *)(valueSlab + base + 32 * width);
+                }
             } else {
                 at = (slab_token(page, key) * p.kvHeads + kvHead) * Dim + feature;
             }
         }
         float score = 0.0f;
         uint4 vw = {};
-        float valueScale = 1.0f;
+        float valueScale = 1.0f, valueMinimum = 0.0f;
         if (feature < Dim) {
             if (byteCache) {
                 uint4 kw = *(device const uint4 *)(keySlab + at);
-                vw = *(device const uint4 *)(valueSlab + at);
+                if (Paged && nibbleValues) {
+                    vw.xy = *(device const uint2 *)(valueSlab + valueAt);
+                    half2 range = ((device const half2 *)valueScales)[scaleAt];
+                    valueScale = float(range.x);
+                    valueMinimum = float(range.y);
+                } else {
+                    vw = *(device const uint4 *)(valueSlab + (Paged ? valueAt : at));
+                    valueScale = float(valueScales[scaleAt]);
+                }
                 score = dot(query[0], q8_values(kw.x)) + dot(query[1], q8_values(kw.y)) +
                         dot(query[2], q8_values(kw.z)) + dot(query[3], q8_values(kw.w));
                 score *= float(keyScales[scaleAt]);
-                valueScale = float(valueScales[scaleAt]);
             } else {
                 device const half4 *keys = (device const half4 *)((device const half *)keySlab + at);
                 score = dot(query[0], float4(keys[0])) + dot(query[1], float4(keys[1])) +
@@ -260,10 +293,18 @@ inline void compact_attention(device const float *q, device const uchar *k,
         if (feature < Dim) {
             if (byteCache) {
                 float scaledWeight = weight * valueScale;
-                sums[0] = previousWeight * sums[0] + scaledWeight * q8_values(vw.x);
-                sums[1] = previousWeight * sums[1] + scaledWeight * q8_values(vw.y);
-                sums[2] = previousWeight * sums[2] + scaledWeight * q8_values(vw.z);
-                sums[3] = previousWeight * sums[3] + scaledWeight * q8_values(vw.w);
+                if (Paged && nibbleValues) {
+                    float shift = weight * valueMinimum;
+                    sums[0] = previousWeight * sums[0] + (scaledWeight * q4_low(vw.x) + shift);
+                    sums[1] = previousWeight * sums[1] + (scaledWeight * q4_high(vw.x) + shift);
+                    sums[2] = previousWeight * sums[2] + (scaledWeight * q4_low(vw.y) + shift);
+                    sums[3] = previousWeight * sums[3] + (scaledWeight * q4_high(vw.y) + shift);
+                } else {
+                    sums[0] = previousWeight * sums[0] + scaledWeight * q8_values(vw.x);
+                    sums[1] = previousWeight * sums[1] + scaledWeight * q8_values(vw.y);
+                    sums[2] = previousWeight * sums[2] + scaledWeight * q8_values(vw.z);
+                    sums[3] = previousWeight * sums[3] + scaledWeight * q8_values(vw.w);
+                }
             } else {
                 device const half4 *values = (device const half4 *)((device const half *)valueSlab + at);
                 #pragma clang loop unroll(full)
@@ -501,6 +542,26 @@ kernel void rope_append_paged_q8_batch(device float *q [[buffer(0)]],
     uint width = p.kvHeads*p.dim, base = q8_page_base(page, width);
     uint inPage = (state.y & 31)*width + col;
     device char *keys = (device char *)slab.keys + base;
+    if (nibbleValues) {
+        // Four-bit values span their block's own range instead of a
+        // symmetric one, which keeps more of the value's precision.
+        half low = half(simd_min(value));
+        half step = half((simd_max(value) - float(low)) / 15.0f);
+        uint code = step > 0 ? uint(clamp(rint((value - float(low)) / float(step)), 0.0f, 15.0f)) : 0;
+        uint word = code << ((lane & 3)*8 + (lane & 4));
+        word |= simd_shuffle_xor(word, 1);
+        word |= simd_shuffle_xor(word, 2);
+        word |= simd_shuffle_xor(word, 4);
+        device uchar *codes = (device uchar *)slab.values + q4_page_base(page, width);
+        if ((lane & 7) == 0) *(device uint *)(codes + inPage/2) = word;
+        if (lane == 0) {
+            ((device half2 *)(codes + 16*width))[inPage/32] = half2(step, low);
+            ((device half *)(keys + 32*width))[inPage/32] = steps.x;
+        }
+        float reciprocal = steps.x == 0 ? 0.0f : 127.0f / peak.x;
+        keys[inPage] = char(clamp(rint(key * reciprocal), -127.0f, 127.0f));
+        return;
+    }
     device char *values = (device char *)slab.values + base;
     if (lane == 0) {
         ((device half *)(keys + 32*width))[inPage/32] = steps.x;

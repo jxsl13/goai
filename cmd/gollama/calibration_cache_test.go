@@ -42,6 +42,7 @@ func TestCalibrationCacheKeyTracksRevisionModelAndPower(t *testing.T) {
 		{"low power", func(k *calibrationKey) { k.LowPower = true }},
 		{"operating system", func(k *calibrationKey) { k.OSVersion = "new" }},
 		{"KV storage", func(k *calibrationKey) { k.Q8 = true }},
+		{"KV value storage", func(k *calibrationKey) { k.Q4Values = true }},
 		{"admission profile", func(k *calibrationKey) { k.Profile = "latency" }},
 		{"minimum stream rate", func(k *calibrationKey) { k.MinStreamTPS = 12 }},
 	} {
