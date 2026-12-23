@@ -228,19 +228,16 @@ func TestQwen4MetalReadsAhead(t *testing.T) {
 	refs[0].feed(t, tokens[:59]...)
 	compareQwen4(t, batch, seqs, refs, tokens[59:])
 
-	// Rows for other tokens are not used.
+	// Rows for other tokens or another history are not used.
 	dst, want := make([]float32, 2*q.widths[qwen4Embed]), make([]float32, 2*q.widths[qwen4Embed])
-	for _, useAhead := range []bool{true, false} {
+	for _, next := range [][2]int32{{5, 1}, {6, 1}, {5, 2}} { // second token, history
+		useAhead := next == [2]int32{5, 1}
 		q.ahead = &qwen4ReadAhead{tokens: []int32{4, 5, 6}, history: []int32{1}, data: make([]float32, 3*q.widths[qwen4Embed]), rows: 9, done: make(chan struct{})}
 		close(q.ahead.done)
-		next := int32(6)
-		if useAhead {
-			next = 5
-		}
-		if _, err := q.model.ReadNGrams(want, []int32{4, next}, []int32{1}); err != nil {
+		if _, err := q.model.ReadNGrams(want, []int32{4, next[0]}, next[1:]); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := q.readNGrams(dst, []int32{4, next}, []int32{1}); err != nil {
+		if _, err := q.readNGrams(dst, []int32{4, next[0]}, next[1:]); err != nil {
 			t.Fatal(err)
 		}
 		if q.ahead != nil || slices.Equal(dst, want) == useAhead {
