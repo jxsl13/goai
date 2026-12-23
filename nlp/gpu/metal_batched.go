@@ -264,6 +264,12 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 			return nil, err
 		}
 	}
+	if config.headScreen {
+		if err := batch.setupHeadScreen(raw); err != nil {
+			batch.Close()
+			return nil, err
+		}
+	}
 	batch.setupDecodeAhead(raw)
 	return batch, nil
 }
@@ -436,6 +442,9 @@ func (b *batchedMetalDecoder) Close() {
 		if b.mtp != nil {
 			b.mtp.release()
 		}
+		if b.model.headScreen != nil {
+			b.model.headScreen.Close()
+		}
 		b.model.Release()
 		b.model = nil
 		b.reconstructed = nil
@@ -526,7 +535,7 @@ func (b *batchedMetalDecoder) decodePrepared(rows int) ([]int32, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := b.forwardDecode(rows, logits, nil); err != nil {
+	if err := b.forwardDecode(rows, greedyLogits{logits}, nil); err != nil {
 		b.invalidateRecurrent(rows)
 		return nil, err
 	}

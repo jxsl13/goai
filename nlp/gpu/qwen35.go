@@ -303,7 +303,14 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 			if draftErr != nil {
 				return nil, draftErr
 			}
-			return newQwen35MetalMTP(draft, ctx, slots, draftOps)
+			mtp, err := newQwen35MetalMTP(draft, ctx, slots, draftOps)
+			if err != nil {
+				return nil, err
+			}
+			if draft.Decoder.Out == model.Out {
+				mtp.draft.headScreen = d.headScreen
+			}
+			return mtp, nil
 		}
 	}
 

@@ -7832,7 +7832,7 @@ static id<MTLLibrary> m2_library(M2Library kind) {
 
 typedef enum {
     M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE,
-    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2RectQueryFlags, M2GreedyPeaks, M2ScratchCount
+    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2RectQueryFlags, M2GreedyPeaks, M2HeadBounds, M2ScratchCount
 } M2ScratchKind;
 
 // A five-way split of 512 queries, 16 heads and 256 features takes about 40 MiB.
@@ -20092,6 +20092,108 @@ int mtl_recorder_gather_token(void *rec, const char *source, size_t length, void
     [enc setBytes:&n length:sizeof(n) atIndex:3];
     [enc setBytes:&scale length:sizeof(scale) atIndex:4];
     [enc dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_memory_barrier(rec);
+    return 0;
+}
+
+void *mtl_head_plane(size_t bytes, void **contents) {
+    if (ensure_init() != 0) return NULL;
+    id<MTLBuffer> plane = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    if (!plane) return NULL;
+    *contents = plane.contents;
+    return (__bridge_retained void *)plane;
+}
+
+typedef enum { HeadInputs, HeadScreenOne, HeadScreenTwo, HeadFloor, HeadExact, HeadStageCount } HeadStage;
+
+// The pipelines of one projection width. A process rarely has two.
+static NSArray<id<MTLComputePipelineState>> *output_head_pipelines(const char *source, size_t length, uint32_t blocks) {
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static id<MTLLibrary> library;
+    static NSMutableDictionary<NSNumber *, NSArray *> *cache;
+    os_unfair_lock_lock(&lock);
+    NSArray *pipes = cache[@(blocks)];
+    if (!pipes) {
+        if (!library) {
+            NSString *text = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+            library = [gDevice newLibraryWithSource:[kQMatMulQ6KSource stringByAppendingString:text] options:nil error:NULL];
+            cache = [NSMutableDictionary new];
+        }
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&blocks type:MTLDataTypeUInt atIndex:0];
+        NSMutableArray *list = [NSMutableArray new];
+        for (NSString *name in @[@"head_inputs", @"head_screen_1", @"head_screen_2", @"head_floor", @"head_exact"]) {
+            id<MTLFunction> fn = [library newFunctionWithName:name constantValues:values error:NULL];
+            id<MTLComputePipelineState> pipe = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
+            if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 256) [list addObject:pipe];
+        }
+        if (list.count == HeadStageCount) cache[@(blocks)] = pipes = list;
+    }
+    os_unfair_lock_unlock(&lock);
+    return pipes;
+}
+
+// Write the logits of the tokens that can win and negative infinity for all
+// others. The logits hold the upper bounds between the passes.
+int mtl_recorder_greedy_logits(void *rec, const char *source, size_t length, const HeadScreen *head,
+                               void *x, void *logits, int rows, int barrierBefore) {
+    if (rows < 1 || rows > 2) return -4;
+    NSArray<id<MTLComputePipelineState>> *pipes = output_head_pipelines(source, length, head->blocks);
+    if (!pipes) return -5;
+    const NSUInteger vocab = head->vocab, width = head->blocks * 256, f = sizeof(float);
+    const NSUInteger parts = (vocab + 7) / 8, groups = (vocab + 31) / 32, sums = width / 16 * 2 * f;
+    const NSUInteger lower = rows * sums, floors = lower + rows * parts * f;
+    id<MTLBuffer> bounds = recorder_prefill_scratch(rec, M2HeadBounds, floors + rows * f);
+    if (!bounds) return -6;
+    id<MTLBuffer> in = (__bridge id<MTLBuffer>)x, out = (__bridge id<MTLBuffer>)logits, plane = (__bridge id<MTLBuffer>)head->plane;
+    struct { uint32_t vocab; float step, margin; } shape = {head->vocab, head->step, head->margin};
+    if (barrierBefore) recorder_memory_barrier(rec);
+
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"head.inputs");
+    if (!enc) return -3;
+    [enc setComputePipelineState:pipes[HeadInputs]];
+    [enc setBuffer:in offset:0 atIndex:0];
+    [enc setBuffer:bounds offset:0 atIndex:1];
+    [enc dispatchThreads:MTLSizeMake(rows * width / 16, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_memory_barrier(rec);
+
+    enc = recorder_compute_encoder(rec, @"head.screen");
+    if (!enc) return -3;
+    [enc setComputePipelineState:pipes[rows == 2 ? HeadScreenTwo : HeadScreenOne]];
+    [enc setBuffer:in offset:0 atIndex:0];
+    [enc setBuffer:plane offset:0 atIndex:1];
+    [enc setBuffer:plane offset:head->scales atIndex:2];
+    [enc setBuffer:plane offset:head->units atIndex:3];
+    [enc setBuffer:bounds offset:0 atIndex:4];
+    [enc setBuffer:out offset:0 atIndex:5];
+    [enc setBuffer:bounds offset:lower atIndex:6];
+    [enc setBytes:&shape length:sizeof shape atIndex:7];
+    [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_memory_barrier(rec);
+
+    enc = recorder_compute_encoder(rec, @"head.floor");
+    if (!enc) return -3;
+    [enc setComputePipelineState:pipes[HeadFloor]];
+    [enc setBuffer:bounds offset:lower atIndex:0];
+    [enc setBuffer:bounds offset:floors atIndex:1];
+    [enc setBytes:&shape length:sizeof shape atIndex:2];
+    [enc setThreadgroupMemoryLength:8 * f atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_memory_barrier(rec);
+
+    enc = recorder_compute_encoder(rec, @"head.exact");
+    if (!enc) return -3;
+    [enc setComputePipelineState:pipes[HeadExact]];
+    [enc setBuffer:in offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)head->weights offset:head->offset atIndex:1];
+    [enc setBuffer:out offset:0 atIndex:2];
+    [enc setBuffer:bounds offset:floors atIndex:3];
+    [enc setBytes:&shape length:sizeof shape atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake((vocab + 3) / 4, rows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     recorder_memory_barrier(rec);
     return 0;

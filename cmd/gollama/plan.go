@@ -67,6 +67,8 @@ type Plan struct {
 	// MergedPrefill limits a lone prompt's pass over several chunks that
 	// share one read of the expert weights. Zero disables such passes.
 	MergedPrefill int
+	// HeadScreen keeps the high bits of the output head to speed up greedy steps.
+	HeadScreen bool
 	// PromptChunk limits prompt rows added to an iteration with running decodes.
 	PromptChunk int
 	// WeightCacheBytes reserves optional expanded weights.
@@ -198,6 +200,17 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		return Plan{}, fmt.Errorf("%w (host available %.2f GiB, Metal available %.2f GiB, margin %.2f GiB)", err,
 			float64(host.HostAvailable)/float64(gib), float64(max(0, host.MetalBudget-host.MetalAllocated))/float64(gib),
 			float64(margin)/float64(gib))
+	}
+	if extra := model.HeadScreen; user.headScreen && extra > 0 && (paged || plan.Speculation == gpu.SpeculativeMTP) {
+		// Faster greedy steps are not worth a shorter context, fewer slots
+		// or much of the prompt cache.
+		trial, fit, err := findPlanMemory(model, user, budget-extra, maxSlots, request.ScratchRows, paged)
+		if err == nil && trial.ScratchRows == request.ScratchRows && trial.Slots == request.Slots &&
+			fit.Context == capacity.Context && fit.PoolBytes >= capacity.PoolBytes-capacity.PoolBytes/8 {
+			budget -= extra
+			request, capacity, plan.HeadScreen = trial, fit, true
+			plan.Reasons = append(plan.Reasons, fmt.Sprintf("greedy steps screen the output head, using %d MiB", extra>>20))
+		}
 	}
 	if user.planning.vision.fixed != 0 {
 		reason := fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context)

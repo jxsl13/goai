@@ -407,6 +407,17 @@ int mtl_recorder_greedy_token(void *rec, const char *source, size_t length, void
                               void *tokens, int slot, int width, int barrierBefore);
 int mtl_recorder_gather_token(void *rec, const char *source, size_t length, void *table, size_t offset, int format,
                               void *tokens, int slot, void *out, int width, float scale, int barrierBefore);
+typedef struct {
+    void *weights;         // Q6_K projection
+    size_t offset;
+    void *plane;           // codes, then scales and units at these offsets
+    size_t scales, units;
+    uint32_t vocab, blocks;
+    float step, margin;
+} HeadScreen;
+void *mtl_head_plane(size_t bytes, void **contents);
+int mtl_recorder_greedy_logits(void *rec, const char *source, size_t length, const HeadScreen *head,
+                               void *x, void *logits, int rows, int barrierBefore);
 int mtl_recorder_gated_delta_history(void *rec, const char *source, size_t sourceLen,
                                     void *qkv, void *history, const uint32_t *spans, int count,
                                     int keep, int width, int stride, int barrierBefore);

@@ -95,6 +95,16 @@ the reconstructed values can change logits and generated text. Shared
 pages and disk prompt caching use the compact layout.
 [Serving measurements](../../docs/perf-notes-mla.md#reconstructed-kv-in-the-http-server).
 
+Greedy steps on Metal need only the largest logit. For a Q6_K output head
+the server keeps a copy of the two high bits of each weight, finds the few
+tokens that can win, and computes exact logits only for them. The choice is
+statistical and allows for an error of eight standard deviations. The plan
+reserves the copy (326 MB for Qwen3.5-9B) if context, slots and prefill
+width stay the same and the prompt cache loses at most an eighth. Requests
+that sample, penalize or return log-probabilities use the full head. Pass
+`--head-screen=false` to use it for every request.
+[Measurements](../../docs/perf-notes-serving.md#greedy-steps-screen-the-output-head-december-23-2026).
+
 Use `--fast-cached-attention` to allow alternative Metal reductions for
 multi-token appends to supported F16 caches. On M2 Pro, compact DeepSeek-V2-Lite
 prefill reconstructs K/V in 512-key tiles at 2,048–32,768 visible positions.

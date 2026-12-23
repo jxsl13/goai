@@ -171,7 +171,7 @@ func (b *batchedMetalDecoder) submitAhead(states []uint32, from, to int) (record
 		err = b.recordHidden(r, 1, states, true, nil, nil, nil)
 	}
 	if err == nil {
-		err = firstErr(d.recordLogits(r, d.logits.b, 1), recordBarrier(r))
+		err = firstErr(d.recordLogits(r, greedyLogits{d.logits.b}, 1), recordBarrier(r))
 	}
 	if err == nil {
 		err = path.GreedyToken(d.logits.b, a.ids, to, d.v)

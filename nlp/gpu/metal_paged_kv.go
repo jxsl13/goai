@@ -32,6 +32,7 @@ type metalBatchConfig struct {
 	pagedBytes     int64
 	pagedTokens    int
 	q8KV           bool
+	headScreen     bool
 	lora           []metalLoRAAdapter
 	// controlVector holds one residual-stream direction per layer.
 	controlVector [][]float32
