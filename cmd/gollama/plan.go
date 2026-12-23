@@ -346,7 +346,7 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	plan.Reasons = append(plan.Reasons, fmt.Sprintf("%d slots with %d context tokens per request using %s",
 		plan.Capacity, plan.MaxContext, source))
 	if model.RoutedDecode() && !plan.Admission.cost.Measured() {
-		plan.Reasons = append(plan.Reasons, "bandwidth estimate uses selected experts while fit reserves all weights")
+		plan.Reasons = append(plan.Reasons, routedEstimate)
 	}
 	if plan.Admission.retainedTPS > 0 {
 		plan.Reasons = append(plan.Reasons, "latency admission requires 98% of the estimated single-stream rate at the shortest context")

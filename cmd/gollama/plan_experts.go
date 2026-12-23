@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jxsl13/goai/internal/hwprobe"
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -12,6 +13,7 @@ import (
 var errPlanMemory = errors.New("Metal plan")
 
 const (
+	routedEstimate = "bandwidth estimate uses selected experts while fit reserves all weights"
 	// expertCacheContext is the context that an automatic expert cache leaves
 	// room for. Every token that needs a read costs more than a longer
 	// context is worth.
@@ -48,6 +50,7 @@ func planExpertSlots(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibrat
 		return Plan{}, fmt.Errorf("gollama: reading experts on demand requires shared KV")
 	}
 	plan.ExpertSlots = slots
+	plan.Reasons = slices.DeleteFunc(plan.Reasons, func(reason string) bool { return reason == routedEstimate })
 	plan.Reasons = append(plan.Reasons, fmt.Sprintf("%d of %d experts per layer stay in memory (%.2f GiB), the others are read from the GGUF",
 		slots, experts, float64(int64(slots)*size)/float64(gib)))
 	return plan, nil

@@ -230,6 +230,9 @@ func TestPlannedEngineReadsExpertsOnDemand(t *testing.T) {
 	if startup.Plan.ExpertSlots == 0 || startup.CachePath != "" || startup.Measurement != 0 {
 		t.Fatalf("%d expert slots, calibration %q in %q", startup.Plan.ExpertSlots, startup.Source, startup.CachePath)
 	}
+	if p := startup.props().Plan; p.ExpertSlots != startup.Plan.ExpertSlots || p.SingleStreamTPS != 0 {
+		t.Errorf("/props reports %d expert slots and %g tok/s", p.ExpertSlots, p.SingleStreamTPS)
+	}
 	engine, err := openPlannedEngine(raw, user, startup)
 	if err != nil {
 		t.Fatal(err)

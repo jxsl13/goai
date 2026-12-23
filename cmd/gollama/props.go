@@ -93,6 +93,7 @@ type planProperties struct {
 	TrainedContext   int                 `json:"trained_context"`
 	PrefillChunk     int                 `json:"prefill_chunk"`
 	MergedPrefill    int                 `json:"merged_prefill,omitempty"`
+	ExpertSlots      int                 `json:"expert_slots,omitempty"`
 	MixedPromptChunk int                 `json:"mixed_prompt_chunk"`
 	TokenBudget      int                 `json:"token_budget"`
 	WeightCacheBytes int64               `json:"weight_cache_bytes"`
@@ -110,13 +111,17 @@ type planProperties struct {
 func (s startupPlan) props() serverProperties {
 	p := s.Plan
 	step := p.Admission.cost.StepTime(1, min(512, p.MaxContext))
+	rate := float64(time.Second) / float64(step)
+	if p.ExpertSlots > 0 {
+		rate = 0 // the bandwidth estimate knows nothing about file reads
+	}
 	return serverProperties{TotalSlots: p.Capacity, Context: p.MaxContext, Plan: &planProperties{
 		GPU: s.Host.GPUName, GPUCores: s.Host.GPUCores, Profile: s.Profile, KVType: s.KVType,
 		PoolBytes: p.PoolBytes, PoolTokens: p.PoolTokens, ModelWeights: max(s.Model.MetalWeights, s.Model.Weights),
 		StatePerStream: s.Model.StatePerStream, KVPerToken: s.Model.KVBytes(s.KVType == "q8"), TrainedContext: s.Model.TrainedContext,
-		PrefillChunk: p.PrefillChunk, MergedPrefill: p.MergedPrefill, MixedPromptChunk: p.PromptChunk, TokenBudget: p.TokenBudget, WeightCacheBytes: p.WeightCacheBytes,
+		PrefillChunk: p.PrefillChunk, MergedPrefill: p.MergedPrefill, ExpertSlots: p.ExpertSlots, MixedPromptChunk: p.PromptChunk, TokenBudget: p.TokenBudget, WeightCacheBytes: p.WeightCacheBytes,
 		Speculation: p.Speculation, LookupLimit: p.LookupLimit, Adaptive: p.Admission.Adaptive, MinStreamTPS: p.Admission.MinStreamTPS,
-		SingleStreamTPS: float64(time.Second) / float64(step), Calibration: s.Source, CalibrationMS: s.Measurement.Milliseconds(),
+		SingleStreamTPS: rate, Calibration: s.Source, CalibrationMS: s.Measurement.Milliseconds(),
 		Reasons: p.Reasons,
 	}}
 }
@@ -133,8 +138,12 @@ func (s startupPlan) print(log io.Writer, name string) {
 		name, float64(p.Plan.ModelWeights)/float64(gib), float64(p.Plan.KVPerToken)/1024, float64(p.Plan.StatePerStream)/(1<<20), p.Plan.TrainedContext)
 	fmt.Fprintf(log, "plan: %d slots, %d tokens per request, %d shared KV tokens, %s KV, prefill %d, mixed %d, speculation %s\n",
 		p.TotalSlots, p.Context, p.Plan.PoolTokens, p.Plan.KVType, p.Plan.PrefillChunk, p.Plan.MixedPromptChunk, p.Plan.Speculation)
-	fmt.Fprintf(log, "speed: %.1f estimated tok/s for one stream, %.1f tok/s admission floor, profile %s, calibration %s (%s)\n",
-		p.Plan.SingleStreamTPS, p.Plan.MinStreamTPS, p.Plan.Profile, p.Plan.Calibration, s.Measurement.Round(time.Millisecond))
+	estimate := fmt.Sprintf("%.1f estimated tok/s for one stream", p.Plan.SingleStreamTPS)
+	if p.Plan.ExpertSlots > 0 {
+		estimate = "no estimate while experts are read on demand"
+	}
+	fmt.Fprintf(log, "speed: %s, %.1f tok/s admission floor, profile %s, calibration %s (%s)\n",
+		estimate, p.Plan.MinStreamTPS, p.Plan.Profile, p.Plan.Calibration, s.Measurement.Round(time.Millisecond))
 	if s.CachePath != "" && (s.Source == "cache" || s.Source == "fresh") {
 		fmt.Fprintln(log, "calibration cache", s.CachePath)
 	}
