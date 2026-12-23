@@ -563,6 +563,9 @@ func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled 
 	}
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		enabled = req.ChatTemplateKwargs.EnableThinking
+		if !*enabled && req.ReasoningEffort == nil {
+			effort = "" // the server's default level is for thinking replies
+		}
 	}
 	if enabled != nil && *enabled && !template.SupportsThinking() {
 		return nil, "", fmt.Errorf("thinking is unsupported by the %s template", template.Family())
@@ -637,7 +640,7 @@ func (s *server) renderChat(ctx context.Context, req completionRequest, hints *p
 		return nil, nil, "", nil, err
 	}
 	family := tpl.Family()
-	qwenTools := family == "qwen3" || family == "qwen35" || family == "qwen38"
+	qwenTools := family == "qwen3" || family == "qwen35" || family == "qwen38" || family == "qwen4"
 	if len(req.Tools) != 0 && !qwenTools {
 		return nil, nil, "", nil, fmt.Errorf("tools are unsupported by the %s template", family)
 	}
