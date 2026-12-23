@@ -101,12 +101,13 @@ inline simdgroup_float8x8 flash_value_tile(threadgroup half *values, ushort stri
 // reuses the storage. Wide F16 caches use contiguous 8x8 fragments so each
 // lane reads a half2 without padding. Scores, softmax and accumulators are float32.
 template <typename Cache, ushort dim, ushort Rows, ushort Keys, bool Ordered, bool Paged,
-          ushort valueDim = dim, bool Stream = false, bool PackedRect = false, bool ExactLeadingQK = false>
+          ushort valueDim = dim, bool Stream = false, bool PackedRect = false, bool ExactLeadingQK = false, bool Mapped = false>
 inline void flash_tile(device const float *q, device const uchar *k,
                        device const uchar *v, device float *out,
                        constant FlashShape &s, threadgroup Cache *shared,
                        uint3 group, ushort tid, ushort sg, ushort lane,
-                       device const FlashKVSlab *slabs, device const uint *table, uint firstKey = 0, uint totalKeys = 0, device float2 *state = nullptr) {
+                       device const FlashKVSlab *slabs, device const uint *table, uint firstKey = 0, uint totalKeys = 0, device float2 *state = nullptr,
+                       constant uint *rows = nullptr) {
     constexpr ushort strideK = Keys + 4, strideV = valueDim + 4;
     constexpr ushort threads = Rows * 4;
     ushort2 xy = fragment_position(lane);
@@ -119,6 +120,8 @@ inline void flash_tile(device const float *q, device const uchar *k,
     uint keyWidth = s.kvHeads * dim, valueWidth = s.kvHeads * valueDim;
     simdgroup_float8x8 query[dim / 8], accum[valueDim / 8];
     const bool packed = PackedRect || cachedFlashGroup != 0;
+    // Queries of different sequences need not be adjacent.
+    uint source = Mapped && row < s.queries ? rows[row] : row;
     // The first 128 query features of this specialization have been
     // checked for exact half representation. The rotary band stays F32.
     simdgroup_half8x8 leadingQuery[16];
@@ -126,7 +129,7 @@ inline void flash_tile(device const float *q, device const uchar *k,
     for (ushort d = 0; d < dim / 8; d++) {
         float2 pair = 0;
         if (alignedFlashTile || row < s.queries) {
-            pair = *(device const float2 *)(q + ulong(row) * s.queryStride + head * dim + d * 8 + xy.y);
+            pair = *(device const float2 *)(q + ulong(source) * s.queryStride + head * dim + d * 8 + xy.y);
         }
         if (ExactLeadingQK && d < 16) {
             leadingQuery[d].thread_elements()[0] = half(pair.x);
@@ -335,6 +338,26 @@ kernel void m2_flash_paged_attention(device const float *q [[buffer(0)]], device
     threadgroup float *shared [[threadgroup(0)]], uint3 group [[threadgroup_position_in_grid]],
     ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
     flash_attention<true>(q,nullptr,nullptr,out,s,shared,group,tid,sg,lane,slabs,table);
+}
+
+// Sequences with the same leading pages read these keys and values once.
+// The partial results carry their softmax state for mha_paged_half_pair_tail.
+kernel void m2_flash_shared_prefix(device const float *q [[buffer(0)]], device const FlashKVSlab *slabs [[buffer(1)]],
+    device const uint *table [[buffer(2)]], device float *out [[buffer(3)]], constant FlashShape &s [[buffer(4)]],
+    constant uint *rows [[buffer(5)]], threadgroup half *shared [[threadgroup(0)]],
+    uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+    ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    #define SHARED_PREFIX(DIM, ROWS, KEYS) \
+        flash_tile<half, DIM, ROWS, KEYS, false, true, DIM, false, false, false, true>( \
+            q, nullptr, nullptr, out, s, shared, group, tid, sg, lane, slabs, table, 0, 0, nullptr, rows)
+    if (flashHead == 128) {
+        if (largeFlashTile) SHARED_PREFIX(128, 64, 64);
+        else SHARED_PREFIX(128, 32, 64);
+    } else {
+        if (largeFlashTile) SHARED_PREFIX(256, 64, 64);
+        else SHARED_PREFIX(256, 32, 32);
+    }
+    #undef SHARED_PREFIX
 }
 
 // Four SIMD groups stage the reconstructed F16 cache and accumulate in F32.

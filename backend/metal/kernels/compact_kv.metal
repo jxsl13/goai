@@ -67,14 +67,39 @@ inline float4 q8_values(uint packed) {
     return float4(as_type<char4>(packed));
 }
 
-template<ushort Dim, ushort HeadStride, bool Split = false>
+// Partial results of the keys that several sequences share. Row and head
+// follow each other within a part. The softmax states follow all parts, with
+// maxima in units of log2.
+struct SharedPrefix {
+    device const float *data;
+    uint parts, rows, index; // index of the row and head within a part
+};
+
+template<ushort Dim, ushort HeadStride, bool Split = false, bool Shared = false>
 inline void merge_compact_attention(device float *out, constant KVAttention &p,
-    threadgroup PartialAttention<Dim> *partial, uint qRow, ushort lane, float sink = -INFINITY) {
+    threadgroup PartialAttention<Dim> *partial, uint qRow, ushort lane, float sink = -INFINITY,
+    SharedPrefix prefix = {}) {
     constexpr ushort columns = (Dim + 63) / 64;
     // The learned sink is one extra softmax score with a zero value row.
     float m = sink;
     float mass = sink == -INFINITY ? 0.0f : 1.0f;
     float2 sumsOut[columns] = {};
+    if (Shared) {
+        device const float2 *stats = (device const float2 *)(prefix.data + ulong(prefix.parts) * prefix.rows * Dim);
+        for (uint part = 0; part < prefix.parts; part++) {
+            uint at = part * prefix.rows + prefix.index;
+            float2 state = stats[at];
+            state.x *= M_LN2_F;
+            if (state.y == 0.0f) continue;
+            float maximum = max(m, state.x);
+            float a = exp(m - maximum), b = exp(state.x - maximum);
+            mass = a * mass + b * state.y;
+            m = maximum;
+            device const float2 *values = (device const float2 *)(prefix.data + ulong(at) * Dim);
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < columns; i++) sumsOut[i] = a * sumsOut[i] + b * values[i * 32 + lane];
+        }
+    }
     for (uint c = 0; c < p.chunks; c++) {
         float a = 0.0f, b = 0.0f;
         uint valid = 0;
@@ -509,11 +534,12 @@ kernel void rope_interleaved_qk(device float *q [[buffer(0)]], device float *k [
 }
 
 // A lane keeps independent softmax state for two query heads while loading one cache slice.
-template<ushort Dim, bool Paged = false>
+template<ushort Dim, bool Paged = false, bool Shared = false>
 inline void compact_half_pair(device const float *q, device const half *k, device const half *v,
     device float *out, constant KVAttention &p, threadgroup float *scratch,
     uint firstHead, uint qOffset, uint oOffset, uint firstKey, uint keysForChunks, uint keyLimit,
-    ushort lane, ushort chunk, device const KVSlab *slabs = nullptr, device const uint *table = nullptr) {
+    ushort lane, ushort chunk, device const KVSlab *slabs = nullptr, device const uint *table = nullptr,
+    SharedPrefix prefix = {}) {
     constexpr ushort lanesPerKey = Dim / 16;
     uint kvHead = firstHead / (p.heads / p.kvHeads);
     uint feature = (lane % lanesPerKey) * 16;
@@ -572,7 +598,11 @@ inline void compact_half_pair(device const float *q, device const half *k, devic
     threadgroup_barrier(mem_flags::mem_threadgroup);
     // Two SIMD groups merge one head each. A single group merges both.
     for (uint head = chunk; head < 2; head += p.chunks)
-        merge_compact_attention<Dim, 2>(out, p, partials + head, oOffset + head * Dim, lane);
+        if (Shared && prefix.parts > 0)
+            merge_compact_attention<Dim, 2, false, true>(out, p, partials + head, oOffset + head * Dim, lane, -INFINITY,
+                {prefix.data, prefix.parts, prefix.rows, prefix.index + head});
+        else
+            merge_compact_attention<Dim, 2>(out, p, partials + head, oOffset + head * Dim, lane);
 }
 
 kernel void mha_compact_half_pair(device const float *q [[buffer(0)]],
@@ -611,4 +641,29 @@ kernel void mha_paged_half_pair(device const float *q [[buffer(0)]],
     else
         compact_half_pair<256, true>(q, nullptr, nullptr, out, p, scratch, head, qOffset, oOffset,
             start, end - start, end, lane, chunk, slabs, table);
+}
+
+// Attend to each row's own keys and add the partial results of the keys that
+// m2_flash_shared_prefix read for several rows. A row outside that group has
+// no index and starts at its first key.
+kernel void mha_paged_half_pair_tail(device const float *q [[buffer(0)]],
+    device const KVSlab *slabs [[buffer(1)]], device const uint *tables [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    constant uint2 *sequences [[buffer(5)]], constant uint4 &strides [[buffer(6)]],
+    device const float *partials [[buffer(7)]], constant uint2 *tails [[buffer(8)]],
+    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    uint2 state = sequences[group.y], tail = tails[group.y];
+    uint head = group.x * 2;
+    uint qOffset = group.y*strides.x + head*cacheHead;
+    uint oOffset = (group.y*p.heads + head)*cacheHead;
+    uint end = state.y + 1;
+    device const uint *table = tables + state.x*strides.y;
+    SharedPrefix prefix = {partials, tail.y == UINT_MAX ? 0 : strides.z, strides.w, tail.y * p.heads + head};
+    if (cacheHead == 128)
+        compact_half_pair<128, true, true>(q, nullptr, nullptr, out, p, scratch, head, qOffset, oOffset,
+            tail.x, end - tail.x, end, lane, chunk, slabs, table, prefix);
+    else
+        compact_half_pair<256, true, true>(q, nullptr, nullptr, out, p, scratch, head, qOffset, oOffset,
+            tail.x, end - tail.x, end, lane, chunk, slabs, table, prefix);
 }
