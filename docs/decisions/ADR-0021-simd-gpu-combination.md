@@ -75,3 +75,54 @@ for a GPU-bound step with a cheap draft. No heterogeneous executor is built
 speculatively (the §V22 discipline: measure the floor before the rewrite). All of
 this serves C25: on billions of devices, both the last-percent single-backend
 speed *and* the ability to run at all on low-VRAM hardware compound globally.
+
+## M2 Pro channel split for Qwen3.5 prefill
+
+Qwen3.5-9B Q4_K_M processes 512 prompt rows with width 4,096 and
+12,288 hidden channels. Measure the first dense FFN on the 19-core M2 Pro
+with the checkpoint's Q4_K gate and up weights and Q6_K down weights.
+For the Metal reference, use the decoder's fused mapped FFN. It narrows
+the input, expands gate and up into adjacent column bands, runs one
+half-input GEMM, applies SwiGLU, projects down and adds the residual.
+
+Give AMX the last 1,792, 2,432 or 3,072 channels of **both** gate and up.
+Use the same mapped GGUF rows for the CPU half-panel packer and the GPU.
+Allocate CPU outputs before timing. Submit Metal first, then pack the
+shared input and run both AMX projections. Store the GPU prefix directly
+at the normal row stride. After both devices finish, narrow the two CPU
+bands into the matching FP16 output slots. Time through that join. Also
+measure through the down projection and residual add against the ordinary
+fused FFN, which runs in one command buffer.
+
+The input for this layer experiment is deterministic, materialized FP32
+data. Check every FP16 gate/up element against Metal and every FP32
+residual against the fused path. Fill the destination with NaNs before
+the check to catch unwritten channels. All three splits matched both
+outputs exactly. Reverse the order of the four configurations between
+rounds, rotate the starting point, and exclude runs overlapping other
+inference or builds.
+
+On AC power with Go 1.27.5, the six-round screen at eight Go workers gave
+these median wall times. Speedups are medians of the ratios within rounds.
+
+| AMX channels per projection | Gate/up pair | Pair speedup | Complete FFN | FFN speedup |
+|---:|---:|---:|---:|---:|
+| 0 | 24.90 ms | 1.00× | 38.78 ms | 1.00× |
+| 1,792 | 21.44 ms | 1.15× | 39.22 ms | 0.99× |
+| 2,432 | 20.56 ms | 1.19× | 37.50 ms | 1.03× |
+| 3,072 | 19.50 ms | 1.28× | 36.52 ms | 1.06× |
+
+At 3,072 channels, the median CPU projection took 9.13 ms, the GPU
+command took 13.87 ms and the host join took 0.69 ms. The same split
+won the isolated pair at four and 12 Go workers as well. This revises
+the op-level estimate above for AMX prefill. The isolated layer starts
+with its activation ready on both devices and uses fresh command buffers.
+The decoder normally produces that activation, runs the FFN and reuses
+scratch within a larger command. A runtime change needs a sustained
+comparison and a cold-cache TTFT measurement at that decoder boundary.
+
+The scheduling precedent commits the GPU slice before running the CPU
+slice on the caller. FusionML's experiments show why input readiness
+matters when moving the split inside a model.
+[oMLX dispatch](https://github.com/jundot/omlx/blob/afdf706e904599741c600d87d135a55014186df9/omlx/custom_kernels/quant_matmul/csrc/ane/ane_hybrid.mm#L2783-L2826)
+· [FusionML](https://arxiv.org/abs/2607.22785)
