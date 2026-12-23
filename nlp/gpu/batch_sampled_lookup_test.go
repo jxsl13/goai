@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/nlp"
@@ -58,6 +59,11 @@ func sampledLookupRequests(t *testing.T, vocab int) []lookupRequest {
 			return req
 		}},
 		{"grammar", false, guided(func(uint64) nlp.TokenSampler { return nlp.Greedy() })},
+		{"grammar and bias", false, func(seed uint64) BatchRequest {
+			req := guided(func(uint64) nlp.TokenSampler { return nlp.Greedy() })(seed)
+			req.LogitBias = map[int]float32{0: 0.5, 1: 0.5, 2: float32(math.Inf(-1)), 6: 9}
+			return req
+		}},
 		{"sampled grammar", true, guided(func(seed uint64) nlp.TokenSampler {
 			s := nlp.NewSampler(seed)
 			s.Temperature = 0.2
@@ -289,5 +295,25 @@ func TestSampledLookupStopsAtEnd(t *testing.T) {
 	}
 	if dec.windows == 0 || sampler.calls != tokens {
 		t.Errorf("%d draws for %d tokens, %d windows", sampler.calls, tokens, dec.windows)
+	}
+}
+
+// Sampled tokens outside a window confirm or refute the draft that the gate
+// follows.
+func TestSampledStepFeedsLookupGate(t *testing.T) {
+	dec := &noisyDecoder{schedulerTestDecoder: schedulerTestDecoder{slots: 1}}
+	seq := dec.NewSequence()
+	sampler := nlp.NewSampler(1)
+	sampler.Temperature = 0.01
+	r := &scheduledBatchRequest{
+		ctx: t.Context(), seq: seq, history: []int{1, 2, 3}, promptLen: 3, end: 20, sampler: sampler,
+		lookup: &promptLookupGate{shadow: []int{4, 5}}, stream: &BatchStream{tokens: make(chan BatchToken, 4)},
+	}
+	b := batchIteration{tokenBudget: 8, seqs: []gpudecode.BatchSequence{seq}, tokens: []int32{3}, ready: []*scheduledBatchRequest{r}}
+	if err := b.decodePlain(dec, 1, time.Now(), true); err != nil {
+		t.Fatal(err)
+	}
+	if r.lookup.confirmed != 1 || r.lookup.ordinary <= 0 || !slices.Equal(r.history, []int{1, 2, 3, 4}) {
+		t.Fatalf("history %v, gate %+v", r.history, r.lookup)
 	}
 }
