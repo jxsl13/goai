@@ -5,6 +5,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 ## [Unreleased]
 
 - Measured sparse prefill with a scoring model (SpecPrefill) and did not add it. Keeping 20% of an 8k or 32k prompt makes a cold Qwen3-8B prompt 2.1 to 3.3 times as fast and still answers questions about one passage, but a list of all ten facts in the text misses five or six of them. See `docs/perf-notes-sparse-prefill.md` (#2438).
+- Fixed NaN rows in Metal products with mapped F16 weights on M2 Pro. An MPS product of float32 inputs and binary16 weights can return whole nonfinite rows when the batch ends in a partial 64-row tile, so such batches are now padded with zero rows. This was the cause of the sporadic nonfinite image projections that the Qwen vision projector retries, and F16 text models use the same path. Quantized text models had the same fault: with the contiguous Metal decoder, a 32,001-token Qwen3-8B prompt filled whole rows of the KV cache with NaN in every new process, and the model answered with `!!!!`. All products of expanded binary16 weights now pad partial tiles, not only those of DeepSeek models.
 
 - Structured output and grammar constraints preserve SentencePiece word boundaries inside generated text. TinyLlama Chat now emits the required weather argument keys under both greedy and seeded sampling (#2436).
 
