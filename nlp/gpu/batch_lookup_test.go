@@ -104,7 +104,7 @@ func TestGroupedLookupSharesOneForward(t *testing.T) {
 		b.tokens = append(b.tokens, int32(history[seq.pos]))
 		b.ready = append(b.ready, &scheduledBatchRequest{
 			ctx: context.Background(), seq: seq, history: history, pos: seq.pos, promptLen: 7,
-			end: 24, lookup: new(promptLookupGate), stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
+			end: 24, logprobs: -1, lookup: new(promptLookupGate), stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
 		})
 	}
 	used, err := b.groupedLookupStep(dec, dec, SpeculativePromptLookup)

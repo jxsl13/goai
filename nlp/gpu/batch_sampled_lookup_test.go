@@ -306,7 +306,7 @@ func TestSampledStepFeedsLookupGate(t *testing.T) {
 	sampler := nlp.NewSampler(1)
 	sampler.Temperature = 0.01
 	r := &scheduledBatchRequest{
-		ctx: t.Context(), seq: seq, history: []int{1, 2, 3}, pos: 2, promptLen: 3, end: 20, sampler: sampler,
+		ctx: t.Context(), seq: seq, history: []int{1, 2, 3}, pos: 2, promptLen: 3, end: 20, logprobs: -1, sampler: sampler,
 		lookup: &promptLookupGate{shadow: []int{4, 5}}, stream: &BatchStream{tokens: make(chan BatchToken, 4)},
 	}
 	b := batchIteration{tokenBudget: 8, seqs: []gpudecode.BatchSequence{seq}, tokens: []int32{3}, ready: []*scheduledBatchRequest{r}}
