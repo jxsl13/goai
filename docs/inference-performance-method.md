@@ -968,6 +968,16 @@ Compare complete output and response time in both cases.
     Exclude checkpoint I/O from performance measurements.
     [Matrix-form gated delta on M2 Pro](perf-notes-omlx.md#matrix-form-gated-delta-on-m2-pro).
 
+52. For a CPU/GPU split, start with the actual fused operator and its
+    consumer. Use the same packed weights and vary the cut in aligned
+    output channels. Time from submission through the join. Record the
+    CPU duration, GPU timestamps and join duration separately. Poison the
+    shared output before checking both bands and the downstream result.
+    Repeat with sustained load and with the preceding activation produced
+    inside the model. Include the cost of making that activation available
+    to the CPU before claiming a prefill gain.
+    [M2 Pro channel split](decisions/ADR-0021-simd-gpu-combination.md#m2-pro-channel-split-for-qwen35-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
