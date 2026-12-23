@@ -113,6 +113,7 @@ func TestBackgroundPrefill(t *testing.T) {
 			}
 			stream := submit(t, s)
 			drain(t, stream)
+			synctest.Wait()
 			if got := stream.CachedPromptTokens(); got != len(prompt)-1 {
 				t.Fatalf("the request reused %d tokens", got)
 			}
@@ -125,9 +126,11 @@ func TestBackgroundPrefill(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(300 * time.Millisecond)
+			synctest.Wait()
 			passes := len(dec.passes)
 			stream := submit(t, s)
 			drain(t, stream)
+			synctest.Wait()
 			got := stream.CachedPromptTokens()
 			if done := sum(dec.passes[:passes]); got != done {
 				t.Fatalf("the request waited for more than the running step: reused %d tokens, %d were done", got, done)
@@ -150,6 +153,7 @@ func TestBackgroundPrefill(t *testing.T) {
 				t.Fatal(err)
 			}
 			drain(t, stream)
+			synctest.Wait()
 			if stream.CachedPromptTokens() != 0 || dec.passes[0] < 512 {
 				t.Fatalf("the request did not run first: passes %v", dec.passes)
 			}
