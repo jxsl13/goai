@@ -932,6 +932,18 @@ Compare complete output and response time in both cases.
     cancelled waiter and a combined group containing an invalid input.
     [Shared Qwen3 encoder prefixes](perf-notes-serving-sweep.md#shared-qwen3-encoder-prefixes).
 
+49. Measure the first submission after idle on an already loaded server.
+    Fix the prompt token, disable prompt reuse and speculation, and request
+    one output token. Record host uptime immediately before commit and
+    read Metal's GPU start and end times after completion. Check timestamp
+    order, output token, log probability, prompt usage and the gap since
+    the preceding command. Compare each paused request with an immediate
+    repeat. Record other GPU users and device utilization through the pause.
+    Report contested intervals separately. For a proposed keep-alive,
+    alternate enabled and disabled periods in the same process and measure
+    idle GPU energy separately from the cost of the foreground request.
+    [Metal requests after idle](perf-notes-calibration.md#metal-requests-after-idle).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
