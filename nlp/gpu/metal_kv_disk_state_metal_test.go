@@ -124,20 +124,49 @@ func TestMetalKVDiskRestoresRecurrentState(t *testing.T) {
 		t.Fatalf("a prompt with another third page reused %d tokens", got.cached)
 	}
 
-	for name, spoil := range map[string]func(pages, states []string){
-		"missing state":  func(_, states []string) { os.Remove(states[0]) },
-		"damaged state":  func(_, states []string) { damageDiskFile(t, states[0]) },
-		"missing page":   func(pages, _ []string) { os.Remove(pages[1]) },
-		"damaged page":   func(pages, _ []string) { damageDiskFile(t, pages[1]) },
-		"state as page":  func(pages, states []string) { copyDiskFile(t, states[0], pages[0]) },
-		"page and state": func(pages, states []string) { damageDiskFile(t, pages[0]); damageDiskFile(t, states[0]) },
+	// Cache files sort by hash, not by prompt depth. Damage the state at
+	// the requested boundary and leave the preceding checkpoint intact.
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, diskStateCtx, WithMetalKVPoolBytes(32<<20), WithMetalKVDiskCache(dir, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := dec.(*batchedMetalDecoder)
+	key := model.paged.rootFor("")
+	for chunk := range slices.Chunk(saved[:shared], metalKVPageTokens) {
+		key = metalPrefixHash(key, chunk)
+	}
+	relative, err := filepath.Rel(dir, model.disk.path(metalStateKey(key)))
+	dec.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, spoil := range map[string]func(pages []string, deep string){
+		"missing state": func(_ []string, deep string) {
+			if err := os.Remove(deep); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"damaged state": func(_ []string, deep string) { damageDiskFile(t, deep) },
+		"missing page": func(pages []string, _ string) {
+			if err := os.Remove(pages[1]); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"damaged page":   func(pages []string, _ string) { damageDiskFile(t, pages[1]) },
+		"state as page":  func(pages []string, deep string) { copyDiskFile(t, deep, pages[0]) },
+		"page and state": func(pages []string, deep string) { damageDiskFile(t, pages[0]); damageDiskFile(t, deep) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := fill()
-			spoil(diskFilesBySize(t, raw, dir))
+			pages, _ := diskFilesBySize(t, raw, dir)
+			spoil(pages, filepath.Join(dir, relative))
 			got := restart(dir)
 			if got.cached >= shared {
 				t.Fatalf("reused %d tokens", got.cached)
+			}
+			if (name == "missing state" || name == "damaged state") && got.cached != shared-metalKVPageTokens {
+				t.Fatalf("reused %d tokens, want the preceding checkpoint at %d", got.cached, shared-metalKVPageTokens)
 			}
 			sameDiskLogits(t, name, got, cold)
 			// The run replaces what was lost. Pages are only read with an
