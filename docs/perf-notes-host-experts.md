@@ -94,3 +94,64 @@ and stayed flat during both GoAI runs. These are system-wide counters.
 This short, explicitly sized configuration does not establish that the
 model fits at default settings or that sparse placement is faster than
 the first four blocks.
+
+## Host expert scheduling
+
+On an M2 Pro (8 performance and 4 efficiency cores), replay the first
+1, 8, 16, 32 and 64 tokens of the recorded Qwen3.6-35B-A3B block 1 and
+DeepSeek-V2-Lite blocks 1 and 3 expert assignments. Use the actual quantized
+gate, up and down weights from those layers. The activations are deterministic
+FP32 values and the mixture weights decrease with recorded rank. This measures
+the routed CPU work. GPU synchronization, routing, shared experts, and the
+rest of the request are outside the timer.
+
+For prefill, compare the ordinary equal-expert-count ranges with contiguous
+ranges cut at equal cumulative row targets. Pad the second plan with empty
+entries so the production host kernel takes those cuts. Both plans use the
+same pool, gather, projection, and final reduction in expert order. Plans are
+built outside the timer. Measure decode separately with the actual single-row
+kernel, which distributes just the selected experts. Warm each plan, alternate
+their order for six pairs, and verify all returned FP32 values bit for bit.
+
+For each scheduled range, time from the first nonempty projection's entry
+through its last return. Include empty ranges as zero. The max/mean ratio
+measures the spread of these spans. It excludes the first gather and counts
+work nested inside each projection. A range is a scheduling unit and can
+run inline on the caller. The elapsed time for the complete routed layer
+includes gathering, allocation, projection, and ordered reduction.
+
+Go 1.27.5, 12 Go workers. Times are medians in milliseconds. The last column is the median of the six within-pair speed ratios.
+
+| Model and block | Tokens | Count split, ms | Count max/mean | Row split, ms | Row max/mean | Speed ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| Qwen 1 | 1 | 0.52 | 1.23 | — | — | — |
+| Qwen 1 | 8 | 7.85 | 1.51 | 7.72 | 1.24 | 1.01× |
+| Qwen 1 | 16 | 16.21 | 1.34 | 16.24 | 1.19 | 0.99× |
+| Qwen 1 | 32 | 32.47 | 1.17 | 32.48 | 1.18 | 1.00× |
+| Qwen 1 | 64 | 57.69 | 1.17 | 58.60 | 1.17 | 1.00× |
+| DeepSeek 1 | 1 | 0.70 | 1.23 | — | — | — |
+| DeepSeek 1 | 8 | 12.41 | 1.82 | 12.33 | 1.44 | 1.01× |
+| DeepSeek 1 | 16 | 28.90 | 1.41 | 29.88 | 1.40 | 0.97× |
+| DeepSeek 1 | 32 | 57.46 | 1.33 | 56.00 | 1.26 | 1.02× |
+| DeepSeek 1 | 64 | 94.81 | 1.16 | 92.99 | 1.22 | 1.03× |
+| DeepSeek 3 | 1 | 2.39 | 1.17 | — | — | — |
+| DeepSeek 3 | 8 | 20.34 | 1.27 | 21.41 | 1.26 | 0.98× |
+| DeepSeek 3 | 16 | 36.39 | 1.23 | 36.98 | 1.29 | 0.98× |
+| DeepSeek 3 | 32 | 69.37 | 1.16 | 69.34 | 1.16 | 0.99× |
+| DeepSeek 3 | 64 | 115.67 | 1.10 | 117.42 | 1.14 | 0.98× |
+
+At 8 tokens in DeepSeek block 1 the slowest-to-mean ratio fell from 1.82 to
+1.44 and the paired speed ratio was 1.01×. Across all prefill shapes it
+ranged from 0.97× to 1.03× at 12 workers and from 0.99× to 1.02× at eight
+workers. Equal row counts alone offered little wall-time benefit on these
+three layers. In a separate CPU profile of the 64-token Qwen replay, the
+three-column quantized dot loop accounted for 54.7% of samples directly,
+Q5_K unpacking for 9.6% and Q4_K unpacking for 9.3%.
+
+To repeat with local checkpoints:
+
+```sh
+export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
+GOMAXPROCS=12 go test ./internal/hostmoe -run '^TestHostExpertAssignmentReplay$' -v -count=1
+```
