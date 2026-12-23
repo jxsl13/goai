@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -68,6 +69,9 @@ type Plan struct {
 	// MergedPrefill limits a lone prompt's pass over several chunks that
 	// share one read of the expert weights. Zero disables such passes.
 	MergedPrefill int
+	// ExpertSlots is the number of experts per layer in memory if the others
+	// are read from the checkpoint on demand. Zero keeps all of them.
+	ExpertSlots int
 	// PromptChunk limits prompt rows added to an iteration with running decodes.
 	PromptChunk int
 	// WeightCacheBytes reserves optional expanded weights.
@@ -86,6 +90,19 @@ type Plan struct {
 // MakePlan selects a Metal configuration from host counters and model
 // geometry. It does not probe the host, open a checkpoint, or start a decoder.
 func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, user settings) (Plan, error) {
+	if user.expertCacheMiB > 0 {
+		return planExpertCache(host, model, cal, user)
+	}
+	plan, err := makePlan(host, model, cal, user)
+	if err != nil && errors.Is(err, errPlanMemory) {
+		if streamed, ok := fitExpertCache(host, model, cal, user); ok {
+			return streamed, nil
+		}
+	}
+	return plan, err
+}
+
+func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, user settings) (Plan, error) {
 	if host.MetalBudget <= 0 || host.MetalAllocated < 0 || host.PhysicalRAM <= 0 || host.HostAvailable < 0 {
 		return Plan{}, fmt.Errorf("gollama: invalid Metal host budget or physical memory")
 	}
@@ -339,7 +356,7 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	plan.Reasons = append(plan.Reasons, fmt.Sprintf("%d slots with %d context tokens per request using %s",
 		plan.Capacity, plan.MaxContext, source))
 	if model.RoutedDecode() && !plan.Admission.cost.Measured() {
-		plan.Reasons = append(plan.Reasons, "bandwidth estimate uses selected experts while fit reserves all weights")
+		plan.Reasons = append(plan.Reasons, routedEstimate)
 	}
 	if plan.Admission.retainedTPS > 0 {
 		plan.Reasons = append(plan.Reasons, "latency admission requires 98% of the estimated single-stream rate at the shortest context")
@@ -670,5 +687,5 @@ func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, fail
 			hint += " or set --kv-type q8"
 		}
 	}
-	return fmt.Errorf("gollama: Metal plan needs %.2f more GiB for %d tokens per slot, %s: %w", float64(lower-original)/float64(gib), request.Context, hint, failure)
+	return fmt.Errorf("gollama: %w needs %.2f more GiB for %d tokens per slot, %s: %w", errPlanMemory, float64(lower-original)/float64(gib), request.Context, hint, failure)
 }

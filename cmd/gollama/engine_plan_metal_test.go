@@ -209,3 +209,47 @@ func TestZeroCacheRAMSlot(t *testing.T) {
 		})
 	}
 }
+
+// A planned expert cache must reach the decoder, and startup must not time
+// steps whose duration depends on the file reads.
+func TestPlannedEngineReadsExpertsOnDemand(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires argument-buffer Metal KV")
+	}
+	path := testutil.WriteQwen35MoEGGUF(t)
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	user := settings{expertCacheMiB: 10, batchSize: 64, slotContext: 64}
+	user.planning.calibrate = calibrationAuto
+	startup, err := makeStartupPlan(t.Context(), raw, path, user, nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if startup.Plan.ExpertSlots == 0 || startup.CachePath != "" || startup.Measurement != 0 {
+		t.Fatalf("%d expert slots, calibration %q in %q", startup.Plan.ExpertSlots, startup.Source, startup.CachePath)
+	}
+	if p := startup.props().Plan; p.ExpertSlots != startup.Plan.ExpertSlots || p.SingleStreamTPS != 0 {
+		t.Errorf("/props reports %d expert slots and %g tok/s", p.ExpertSlots, p.SingleStreamTPS)
+	}
+	engine, err := openPlannedEngine(raw, user, startup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.close(false)
+	stream, err := engine.Submit(t.Context(), gpu.BatchRequest{Prompt: []int{1, 3, 5}, MaxNew: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for err == nil {
+		_, err = stream.Next(t.Context())
+	}
+	if err != io.EOF {
+		t.Fatal(err)
+	}
+	if stats := engine.scheduler.Metrics().Experts; stats.Misses == 0 || stats.BytesRead == 0 {
+		t.Fatalf("the decoder keeps all experts in memory: %+v", stats)
+	}
+}

@@ -84,6 +84,11 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		return report, nil
 	}
 	report.Source = "bandwidth fallback"
+	if initial.ExpertSlots > 0 {
+		// Step times depend on the experts that happen to be in memory.
+		report.Source = "off: experts are read on demand"
+		return report, nil
+	}
 	if (!model.Batchable && !cfg.planning.q8KV) || initial.MaxContext < 12 {
 		return report, nil
 	}

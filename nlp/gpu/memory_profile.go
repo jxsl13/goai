@@ -64,6 +64,7 @@ type ModelMemory struct {
 	singleHistory int64
 	logitRowBytes int64
 	routedWeights []routedDecodeWeights
+	routed        expertMemory
 	windowKV      []windowKVMemory
 }
 
@@ -107,6 +108,11 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 	}
 	if err := memory.placeCPUExperts(raw, config.cpuExperts); err != nil {
 		return ModelMemory{}, err
+	}
+	if config.expertSlots != 0 {
+		if memory, err = memory.StreamExperts(config.expertSlots); err != nil {
+			return ModelMemory{}, err
+		}
 	}
 	if err := memory.placeCPUFFN(raw, config.cpuFFN); err != nil {
 		return ModelMemory{}, err

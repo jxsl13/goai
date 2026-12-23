@@ -148,7 +148,7 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		{[]string{"--keep", "-2"}, "--keep must be at least -1"},
 		{[]string{"--context-shift", "-ngl", "0"}, "--context-shift needs Metal generation"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
-		{[]string{"--moe-cache-fit"}, whyOffload},
+		{[]string{"--moe-cache-fit"}, whyExpertCache},
 		{[]string{"--chat-input-special"}, "server prompt boundary"},
 		{[]string{"--repeat-last-n", "-1"}, "--repeat-last-n must be between"},
 		{[]string{"--spec-type", "draft-eagle3"}, "--spec-type draft-eagle3 is not supported"},

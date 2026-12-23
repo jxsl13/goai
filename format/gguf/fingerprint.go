@@ -45,19 +45,12 @@ func (p fingerprintPart) hash(digest *fingerprintHash) error {
 	var file *os.File
 	if p.mapped == nil {
 		var err error
-		file, err = os.Open(p.path)
+		file, err = p.open()
 		if err != nil {
 			return err
 		}
 		defer file.Close()
-		info, err := file.Stat()
-		if err != nil {
-			return err
-		}
-		if !os.SameFile(info, p.info) || info.Size() != p.info.Size() || !info.ModTime().Equal(p.info.ModTime()) {
-			return errors.New("gguf: checkpoint changed since open")
-		}
-		size = info.Size()
+		size = p.info.Size()
 	}
 	if p.dataOffset < 0 || p.dataOffset > size {
 		return errors.New("gguf: invalid checkpoint tensor offset")

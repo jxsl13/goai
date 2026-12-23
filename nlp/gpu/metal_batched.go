@@ -28,6 +28,7 @@ type batchedMetalDecoder struct {
 	mlaPrefillRows   int
 	denseTile        int
 	model            *Decoder
+	experts          gpudecode.ExpertStream // never replaced, or nil
 	merged           mergedExpertBuffers
 	latentWindow     buffer
 	reconstructed    [][]metalRectKV
@@ -158,6 +159,9 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if len(config.cpuExperts) > 0 && raw.Metadata["general.architecture"] != "qwen35moe" {
 		return nil, fmt.Errorf("nlp/gpu: CPU expert placement requires a qwen35moe checkpoint")
 	}
+	if config.expertSlots != 0 && raw.Metadata["general.architecture"] != "qwen35moe" {
+		return nil, fmt.Errorf("nlp/gpu: reading experts on demand requires a qwen35moe checkpoint")
+	}
 	if len(config.cpuFFN) > 0 {
 		switch raw.Metadata["general.architecture"] {
 		case "deepseek2", "gemma3", "qwen35", "qwen35moe":
@@ -192,7 +196,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
 	d.SetFastCachedAttention(config.fastCachedAttention)
-	batch := &batchedMetalDecoder{model: d, cacheWeights: config.cacheWeights(maxSequences), slots: make([]*metalBatchSequence, maxSequences),
+	batch := &batchedMetalDecoder{model: d, experts: d.expertStream, cacheWeights: config.cacheWeights(maxSequences), slots: make([]*metalBatchSequence, maxSequences),
 		slotSimilarity: config.slotSimilarity, slotOnly: config.slotOnly,
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
@@ -466,7 +470,7 @@ func ProfileMetalBatchStep(dec gpudecode.BatchedLlama, active []gpudecode.BatchS
 	if b.model == nil || b.model.ops.newProfilingRecorder == nil {
 		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: batched Metal profiling unavailable")
 	}
-	if b.model.hostExperts != nil {
+	if b.model.waitsForHost() {
 		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: profiling one Metal command buffer requires GPU-resident experts and feed-forward layers")
 	}
 	var profile backend.RecorderProfile

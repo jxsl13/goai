@@ -404,6 +404,7 @@ type decoderScratch struct {
 // step per token. Not safe for concurrent use — one Decoder per goroutine. Release when done.
 type Decoder struct {
 	hostExperts                                   *hostExperts
+	expertStream                                  gpudecode.ExpertStream // shared by the layers, or nil
 	eager                                         *generation.EagerDecode
 	hostLogits                                    []float32
 	ops                                           backendOps
@@ -1363,7 +1364,7 @@ func (d *Decoder) hasLongMLAStem() bool {
 }
 
 func (d *Decoder) canStreamLongDirectMLA() bool {
-	return d.fastCachedAttention && d.mlaStreamPrefill && d.hostExperts == nil &&
+	return d.fastCachedAttention && d.mlaStreamPrefill && !d.waitsForHost() &&
 		d.hasLongMLAStem() && len(d.blocks) > mlaDirectCompactBlocks
 }
 
@@ -5187,6 +5188,10 @@ func (d *Decoder) Release() {
 		}
 	}
 	d.qweights = nil
+	if d.expertStream != nil {
+		_ = d.expertStream.Close()
+	}
+	d.expertStream = nil
 }
 
 func boolToInt(b bool) int {

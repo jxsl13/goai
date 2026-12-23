@@ -169,6 +169,20 @@ Repeat the flag or separate rules with commas. The rules combine with
 Unmatched patterns, partial groups, draft blocks, other tensors and
 buffer types other than CPU are rejected. The router moves with its group.
 
+A `qwen35moe` model that does not fit into memory starts with an expert
+cache. Every layer keeps as many routed experts in Metal memory as fit
+next to a 32K context, or the context that you set, and reads the others
+from the GGUF when a token selects them. No expert is skipped or
+replaced. The startup log names the number of experts per layer.
+`--moe-cache-mib N` (`LLAMA_ARG_MOE_CACHE_MIB`) sets the memory for the
+experts instead, and `--moe-cache-mib 0` refuses models that do not fit.
+Unless you set `--parallel`, such a model serves one request at a time.
+With `--metrics`, `goai_expert_hits_total`, `goai_expert_misses_total`,
+`goai_expert_read_bytes_total` and `goai_expert_read_wait_seconds_total`
+show how well the cache works. See the
+[measurements](../../docs/perf-notes-expert-cache.md). The cache cannot be
+combined with `--cpu-moe` and similar options.
+
 For a dense model, use `--n-cpu-ffn 8` (`-ncffn 8`, `LLAMA_ARG_N_CPU_FFN`)
 to keep the gate, up and down weights of the first eight transformer
 blocks on the CPU. The CPU computes those blocks' feed-forward layers.
