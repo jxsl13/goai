@@ -36,6 +36,10 @@ type Qwen35Config struct {
 	ValueHeads int // ssm.time_step_rank
 	StateDim   int // ssm.state_size: per-head key and value width
 
+	// SigmoidGate scales the DeltaNet output by sigmoid(z), as in Qwen4,
+	// instead of silu(z).
+	SigmoidGate bool
+
 	Eps       float32 // RMSNorm epsilon
 	Recurrent []bool  // Recurrent[l] reports a Gated DeltaNet layer
 }
@@ -336,7 +340,7 @@ func (m *QuantQwen35) forwardRows(ctx *backend.Context, st *Qwen35DecodeState, x
 			if angles == nil && c.RopeDim > 0 {
 				angles = work.anglesForRows(st.pos, rows, c.RopeDim, c.RopeBase)
 			}
-			mix, err = m.attentionRows(ctx, st, l, layer.Attn, input, angles, firstOutput)
+			mix, err = m.attentionRows(ctx, st, l, layer.Attn, input, angles, firstOutput, nil)
 		} else {
 			mix, err = m.deltaNetRows(ctx, st, l, layer.DeltaNet, input, checkpoint)
 			if err == nil {
@@ -406,7 +410,11 @@ func (m *QuantQwen35) projectLogits(ctx *backend.Context, st *Qwen35DecodeState,
 	return qwen35Project(ctx, work, m.Out, tensor.WrapFloat32(tensor.Shape{len(x) / c.Dim, c.Dim}, h))
 }
 
-func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState, l int, a *QuantQwen35Attention, h *tensor.Tensor, angles []qwen35Angle, firstQuery int) ([]float32, error) {
+// attentionRows appends the keys and values of all rows and returns the output
+// of the rows from firstQuery on. A query attends to its own and all earlier
+// positions, except those whose scores a non-nil hide sets to negative
+// infinity for row.
+func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState, l int, a *QuantQwen35Attention, h *tensor.Tensor, angles []qwen35Angle, firstQuery int, hide func(row int, scores []float32)) ([]float32, error) {
 	c, work := m.Config, &st.work
 	rows, hd := h.Shape()[0], c.HeadDim
 	qw, kvw := c.Heads*hd, c.KVHeads*hd
@@ -484,6 +492,9 @@ func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState,
 			rotateQwen35Head(qi, rotation)
 			weights := scores[:pos+1]
 			qwen35AttentionScores(weights, qi, st.k[l][kh*hd:], kvw, scale)
+			if hide != nil {
+				hide(firstQuery+row, weights)
+			}
 			peak := float32(math.Inf(-1))
 			for _, score := range weights {
 				peak = max(peak, score)
@@ -616,7 +627,11 @@ func (d *QuantQwen35DeltaNet) updateHeads(ctx *backend.Context, c Qwen35Config, 
 					copy(savedState[hv*sd*sd:][:sd*sd], state)
 				}
 				rmsNormInto(oh, oh, d.Norm, c.Eps)
-				qwen35ApplyGate(oh, z[hv*sd:][:sd])
+				if c.SigmoidGate {
+					qwen35ApplyAttentionGate(oh, z[hv*sd:][:sd])
+				} else {
+					qwen35ApplyGate(oh, z[hv*sd:][:sd])
+				}
 			}
 		}
 	}

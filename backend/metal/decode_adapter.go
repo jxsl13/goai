@@ -666,3 +666,9 @@ func (m decodeRecorder) GatedDeltaOutputSiLU128(input, gate, gain, out gpudecode
 	return m.r.GatedDeltaOutputSiLU128(decodeBuffer(input), decodeBuffer(gate), decodeBuffer(gain), decodeBuffer(out),
 		tokens, heads, gateStride, gateOffset, eps)
 }
+
+// GatedDeltaOutput128 is GatedDeltaOutputSiLU128 with a sigmoid gate.
+func (m decodeRecorder) GatedDeltaOutput128(input, gate, gain, out gpudecode.Buffer, tokens, heads, gateStride, gateOffset int, eps float32) error {
+	return m.r.GatedDeltaOutput128(decodeBuffer(input), decodeBuffer(gate), decodeBuffer(gain), decodeBuffer(out),
+		tokens, heads, gateStride, gateOffset, eps)
+}

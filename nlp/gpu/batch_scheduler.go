@@ -118,6 +118,8 @@ type BatchMetrics struct {
 	MTPPauses uint64
 	// Experts counts the reads of [WithMetalExpertStream].
 	Experts gpudecode.ExpertStreamStats
+	// NGramReads counts the rows of Qwen4's n-gram table read from the checkpoint.
+	NGramReads nlp.Qwen4RowReads
 	// Generated is the total number of tokens emitted by the scheduler.
 	Generated uint64
 	// LastTTFT is the latest elapsed time from admission request to first token.
@@ -478,6 +480,9 @@ func (s *BatchScheduler) Metrics() BatchMetrics {
 		expertStats() gpudecode.ExpertStreamStats
 	}); ok {
 		m.Experts = d.expertStats()
+	}
+	if d, ok := s.dec.(interface{ nGramReads() nlp.Qwen4RowReads }); ok {
+		m.NGramReads = d.nGramReads()
 	}
 	return m
 }

@@ -39,7 +39,7 @@ func (b *batchedMetalDecoder) canMergeExperts(sequence gpudecode.BatchSequence, 
 	d := b.model
 	seq, ok := sequence.(*metalBatchSequence)
 	if !ok || seq.mtp != nil || seq.media != nil || b.paged == nil || b.mtp != nil || b.lora != nil || len(b.control) != 0 ||
-		d == nil || d.qwen35 == nil || d.waitsForHost() || chunk > d.qwen35.prefillRows ||
+		d == nil || d.qwen35 == nil || d.qwen35.qwen4 != nil || d.waitsForHost() || chunk > d.qwen35.prefillRows ||
 		d.qwen35.groupedExpertPrefill && chunk > 64 && chunk < 128 ||
 		chunk < groupedExpertRows || chunk*d.topK < groupedExpertLoad*d.nExperts {
 		return false

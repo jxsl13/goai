@@ -158,7 +158,7 @@ func (b *batchedMetalDecoder) checkMedia(rows, width int, grid image.Point) erro
 	if width != d.d {
 		return fmt.Errorf("nlp/gpu: media rows have width %d, the model needs %d", width, d.d)
 	}
-	if d.gemma3Images || d.mla || d.embMult != 1 {
+	if d.gemma3Images || d.mla || d.embMult != 1 || d.qwen35 != nil && d.qwen35.qwen4 != nil {
 		return fmt.Errorf("nlp/gpu: this architecture does not accept media rows in a batch")
 	}
 	if d.qwen35 == nil {

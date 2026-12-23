@@ -35,6 +35,7 @@ type metalBatchConfig struct {
 	q4Values       bool
 	q8KV           bool
 	lora           []metalLoRAAdapter
+	blockIndexDim  int // binary16 indexer channels per token and attention layer
 	// controlVector holds one residual-stream direction per layer.
 	controlVector [][]float32
 }
@@ -152,6 +153,7 @@ type metalKVLayout struct {
 	// q4Values, only set with q8, stores the values of each page in four bits.
 	q4Values bool
 	latent   bool // one compressed row per token instead of separate K and V
+	index    int  // binary16 channels per token that rank blocks of positions
 }
 
 func (cfg metalBatchConfig) poolLayout(kvHeads, headDim, attentionLayers int) (metalKVLayout, error) {
@@ -170,7 +172,10 @@ func (cfg metalBatchConfig) poolLayout(kvHeads, headDim, attentionLayers int) (m
 	if cfg.q4Values {
 		pageBytes = (metalKVPageBytesQ8/2 + metalKVPageBytesQ4Values) * int64(kvHeads) * int64(headDim) * int64(attentionLayers)
 	}
-	return cfg.poolLayoutBytes(pageBytes)
+	pageBytes += int64(metalKVPageTokens) * 2 * int64(cfg.blockIndexDim) * int64(attentionLayers)
+	layout, err := cfg.poolLayoutBytes(pageBytes)
+	layout.index = cfg.blockIndexDim
+	return layout, err
 }
 
 func (cfg metalBatchConfig) poolLayoutBytes(pageBytes int64) (metalKVLayout, error) {
@@ -395,6 +400,7 @@ type metalPagedKV struct {
 	queueMatch   []uint32 // scratch for read-only admission estimates
 	matched      []uint32
 	slabs        [][]buffer
+	index        [][]buffer // per layer, one buffer per slab if the layout has an index
 	table        buffer
 	tableHost    []float32
 	ends         []int
@@ -442,6 +448,20 @@ func newMetalPagedKV(d *Decoder, slots int, layout metalKVLayout) (*metalPagedKV
 			if !layout.latent {
 				p.slabs[i] = append(p.slabs[i], layer.vC)
 			}
+		}
+	}
+	if layout.index > 0 {
+		p.index = make([][]buffer, len(d.blocks))
+		for i := range d.blocks {
+			if len(p.slabs[i]) == 0 {
+				continue
+			}
+			b, err := metalKVLayout{}.newBuffer(dev, layout.seed*metalKVPageTokens*layout.index)
+			if err != nil {
+				return nil, err
+			}
+			d.all = append(d.all, b)
+			p.index[i] = []buffer{b}
 		}
 	}
 	p.addPages(layout.seed)
@@ -506,16 +526,37 @@ func (p *metalPagedKV) grow(d *Decoder) (err error) {
 			allocated = append(allocated, buf)
 		}
 	}
+	index := len(allocated)
+	for _, layer := range p.index {
+		if len(layer) == 0 {
+			continue
+		}
+		if p.pressured() {
+			return errMetalKVGrowthPaused
+		}
+		// The index is binary16 like the pool.
+		buf, err := p.alloc(n*metalKVPageTokens*p.layout.index, 0)
+		if err != nil {
+			return err
+		}
+		allocated = append(allocated, buf)
+	}
 	// Pressure can change while the device allocates the last layer buffer.
 	// Publish only complete extents allocated without a warning.
 	if p.pressured() {
 		return errMetalKVGrowthPaused
 	}
-	index := 0
+	at := 0
 	for i, layer := range p.slabs {
 		if len(layer) != 0 {
-			p.slabs[i] = append(layer, allocated[index:index+parts]...)
-			index += parts
+			p.slabs[i] = append(layer, allocated[at:at+parts]...)
+			at += parts
+		}
+	}
+	for i, layer := range p.index {
+		if len(layer) != 0 {
+			p.index[i] = append(layer, allocated[index])
+			index++
 		}
 	}
 	d.all = append(d.all, allocated...)
@@ -582,6 +623,17 @@ func (b *batchedMetalDecoder) recordPageCopy(r recorder, src, dst uint32) error 
 			if err := r.Blit(from, srcOff, to, dstOff, part); err != nil {
 				return err
 			}
+		}
+	}
+	for _, slabs := range p.index {
+		if len(slabs) == 0 {
+			continue
+		}
+		page := metalKVPageTokens * p.layout.index
+		from, to := p.layout.shaderPage(src), p.layout.shaderPage(dst)
+		const low = 1<<metalKVPageBits - 1
+		if err := r.Blit(slabs[from>>metalKVPageBits], int(from&low)*page, slabs[to>>metalKVPageBits], int(to&low)*page, page); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -183,6 +183,19 @@ show how well the cache works. See the
 [measurements](../../docs/perf-notes-expert-cache.md). The cache cannot be
 combined with `--cpu-moe` and similar options.
 
+Qwen4 models (`qwen4exp`) need macOS and the shared binary16 KV pool. For
+a sharded model, pass the first file to `--model`. Their n-gram table, more
+than 10 GiB in Qwen4-35B-A3B, stays on the SSD: the server reads the 16
+rows of each token from the GGUF, and during a long prompt the rows of the
+next chunk while Metal computes the current one. The startup log and
+`model_weight_bytes`, `disk_weight_bytes` in `/props` list both parts.
+With `--metrics`, `goai_ngram_rows_total`, `goai_ngram_read_seconds_total`
+and `goai_ngram_read_wait_seconds_total` count the reads and the time that
+the model waited for them. See the
+[measurements](../../docs/perf-notes-qwen4.md). Images, MTP, LoRA adapters,
+control vectors, `--cache-disk`, Q8 KV and experts outside Metal memory are
+not supported with Qwen4.
+
 For a dense model, use `--n-cpu-ffn 8` (`-ncffn 8`, `LLAMA_ARG_N_CPU_FFN`)
 to keep the gate, up and down weights of the first eight transformer
 blocks on the CPU. The CPU computes those blocks' feed-forward layers.
@@ -497,7 +510,7 @@ the completion routes. To print the plan as JSON and exit, run
   Explicit pool, context and fit constraints take precedence.
 - When calibration only measures a 256-row standalone prefill, the M2 Pro
   planner keeps its 512-row default for non-routed paged models if the
-  same context and slots still fit. Explicit batch settings and comparisons
+  same context and slots still fit. Qwen4 may give up 1/16 of the context. Explicit batch settings and comparisons
   between measured sizes take precedence. Mixed prompt/decode batches use
   their own stall budget.
 - Qwen3.5 MoE models prefill in 512-row chunks. While no other request

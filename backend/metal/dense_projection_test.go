@@ -26,7 +26,7 @@ func TestResidentDenseProjection(t *testing.T) {
 	}{{"F16", gguf.F16}, {"F32", gguf.F32}, {"BF16", gguf.BF16}} {
 		shapes := [][3]int{{1, 1031, 15}, {3, 137, 65}, {32, 256, 72}}
 		if format.typ == gguf.BF16 {
-			shapes = append(shapes, [3]int{129, 512, 512})
+			shapes = append(shapes, [3]int{129, 512, 512}, [3]int{130, 1024, 260})
 		}
 		for _, shape := range shapes {
 			rows, k, n := shape[0], shape[1], shape[2]

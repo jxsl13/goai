@@ -88,6 +88,7 @@ type planProperties struct {
 	PoolBytes        int64               `json:"pool_bytes"`
 	PoolTokens       int64               `json:"pool_tokens"`
 	ModelWeights     int64               `json:"model_weight_bytes"`
+	DiskWeights      int64               `json:"disk_weight_bytes,omitempty"`
 	StatePerStream   int64               `json:"state_bytes_per_stream"`
 	KVPerToken       int64               `json:"kv_bytes_per_token"`
 	TrainedContext   int                 `json:"trained_context"`
@@ -119,6 +120,7 @@ func (s startupPlan) props() serverProperties {
 	return serverProperties{TotalSlots: p.Capacity, Context: p.MaxContext, Plan: &planProperties{
 		GPU: s.Host.GPUName, GPUCores: s.Host.GPUCores, Profile: s.Profile, KVType: s.KVType,
 		PoolBytes: p.PoolBytes, PoolTokens: p.PoolTokens, ModelWeights: max(s.Model.MetalWeights, s.Model.Weights),
+		DiskWeights:    s.Model.DiskWeights,
 		StatePerStream: s.Model.StatePerStream, KVPerToken: s.Model.RequestKVBytes(kv), TrainedContext: s.Model.TrainedContext,
 		PrefillChunk: p.PrefillChunk, MergedPrefill: p.MergedPrefill, ExpertSlots: p.ExpertSlots, MixedPromptChunk: p.PromptChunk, TokenBudget: p.TokenBudget, WeightCacheBytes: p.WeightCacheBytes,
 		Speculation: p.Speculation, LookupLimit: p.LookupLimit, Adaptive: p.Admission.Adaptive, MinStreamTPS: p.Admission.MinStreamTPS,

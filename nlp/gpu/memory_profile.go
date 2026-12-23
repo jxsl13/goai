@@ -23,6 +23,9 @@ type ModelMemory struct {
 	Weights int64
 	// MetalWeights estimates the weight buffers retained at construction.
 	MetalWeights int64
+	// DiskWeights counts tensors that stay in the checkpoint file. The decoder
+	// reads single rows of them. Weights excludes them.
+	DiskWeights int64
 	// HostExpertBytes counts checkpoint weights placed exclusively on the CPU:
 	// MoE experts and router gates, and dense FFN matrices.
 	HostExpertBytes int64
@@ -204,6 +207,16 @@ func profileMetalGGUF(raw *gguf.RawFileHandle, config metalBatchConfig) (ModelMe
 		}
 		defer model.Close()
 		return sparkMemoryProfile(raw, w, sparkMetalLayoutFor(w))
+	case qwen4Arch:
+		if err := config.validateQwen4(); err != nil {
+			return ModelMemory{}, err
+		}
+		model, err := nlp.QuantQwen4FromGGUF(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return qwen4MemoryProfile(raw, model)
 	case "qwen35", "qwen35moe":
 		model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 		if err != nil {
@@ -253,6 +266,10 @@ func newMemoryProfile(raw *gguf.RawFileHandle, layers int) ModelMemory {
 	m := ModelMemory{architecture: ggufdispatch.Family(raw), layers: layers}
 	_, separateOutput := raw.Tensors["output.weight"]
 	for name, tensor := range raw.Tensors {
+		if m.architecture == qwen4Arch && name == qwen4NGramTable {
+			m.DiskWeights += int64(len(tensor.Data)) // only the rows of a batch are read
+			continue
+		}
 		m.Weights += int64(len(tensor.Data))
 		if name == "token_embd.weight" && separateOutput {
 			continue // the host gathers embedding rows from the shared mapping

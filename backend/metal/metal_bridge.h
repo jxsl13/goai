@@ -900,6 +900,25 @@ int mtl_recorder_inkling_stage(void *rec, int kind, void *a, void *b, void *c, v
     int width, int count, int rows, int position, int heads,
     float clip, float epsilon, float scale, int barrierBefore);
 
+// One dispatch of a Qwen4 kernel. The arguments are bound in the order
+// buffers, slab addresses, states, params.
+typedef struct {
+    int kernel;
+    void *buffers[8];
+    int bufferCount;
+    const uintptr_t *slabs;
+    int slabCount, writesSlabs;
+    const uint32_t *states;
+    size_t stateBytes;
+    const void *params;
+    size_t paramBytes;
+    size_t groupMemory[2];
+    size_t width, height;
+    size_t groupThreads; // threads per group, or 0 if width counts threads
+} Qwen4Dispatch;
+int mtl_init_qwen4(const char *source, size_t length);
+int mtl_record_qwen4(void *rec, const Qwen4Dispatch *d, int barrierBefore);
+
 int mtl_init_gated_lfm(const char *source, size_t length);
 int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter, void *history, void *next_history,
     void *out, int width, int rows, int taps, int reset, int barrier_before);
