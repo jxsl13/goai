@@ -63,7 +63,13 @@ type BatchSchedulerConfig struct {
 	// admission selects a slot. False charges only detached pages and extra
 	// snapshots. The KV pool can always reclaim idle slots under pressure.
 	CacheIdleSlots *bool
-	// Speculative controls prompt lookup for greedy requests on supporting decoders.
+	// Speculative controls prompt lookup on supporting decoders. Metal verifies
+	// drafts with the request's own sampler, grammar and biases, which run once
+	// per emitted token as in ordinary decoding. Several rows evaluated together
+	// round differently from one row, so a fixed seed repeats the tokens of
+	// ordinary decoding only while that does not change a draw. Requests for log
+	// probabilities decode without drafts, and MTP and draft models serve greedy
+	// requests only.
 	Speculative SpeculativeMode
 	// LookupLimit pauses adaptive lookup at this many active requests. Zero uses 16.
 	LookupLimit int

@@ -506,6 +506,48 @@ the mantissas of two halves, which are then subnormal numbers, and converts
 them without integer arithmetic. Half-precision inputs, 16 rows per SIMD
 group and other threadgroup sizes made no difference.
 
+## Prompt lookup for sampled requests, December 23, 2026
+
+Prompt lookup used to serve greedy requests only. gollama samples at
+temperature 0.8 unless a request says otherwise, so most clients never got a
+draft. A window is now checked by the request's own sampler, row by row: each
+row sees the history plus the tokens accepted so far, and the first token that
+differs from the draft ends the window. That token is already a correct
+sample. Sampler, penalties and grammar advance once per emitted token.
+
+M2 Pro, 19 GPU cores, 32 GiB, macOS 27, Go 1.27.5. Decode tokens per second of
+one stream, Qwen3.5-9B Q4_K_M, three seeds each, `--speculative off` and `auto`:
+
+| Request | Off | Auto |
+|---|---:|---:|
+| Rename a method in a Go file, temperature 0.8 | 30.4–30.8 | 166.2–171.1 |
+| The same without a temperature | 30.4–30.6 | 153.8–173.8 |
+| Story, temperature 0.8 | 30.8–31.2 | 30.9–31.3 |
+| List to JSON with a schema, temperature 0.8 | 27.3–27.6 | 35.9–42.5 |
+| List to JSON with a schema, greedy | 30.9–31.4 | 41.3–41.7 |
+
+Parallel requests at temperature 0.8 with 300 tokens each, total tokens per
+second including the prompts. Two rounds; the second finds the prompts of the
+edits in the cache:
+
+| Requests | 9B off | 9B auto | 35B-A3B off | 35B-A3B auto |
+|---|---:|---:|---:|---:|
+| 1 story | 30.8, 31.0 | 30.8, 30.9 | 48.3, 49.2 | 48.8, 49.1 |
+| 1 edit | 30.5, 30.6 | 179.3, 180.0 | 48.2, 48.3 | 151.1, 159.1 |
+| 4 stories | 83.6, 85.4 | 83.8, 85.9 | 100.0, 103.9 | 101.0, 103.4 |
+| 4 edits | 62.5, 84.0 | 124.4, 254.8 | 80.1, 102.5 | 120.5, 178.0 |
+| 2 edits and 2 stories | 83.6, 83.3 | 75.3, 75.2 | 98.6, 99.4 | 104.0, 104.2 |
+
+The last row is a loss on the 9B model. The edits end after 2.6 to 2.9 instead
+of 14.4 s, but their windows delay the stories, which end after 16.0 instead
+of 14.4 s, and two streams then share a batch that four used to share. Greedy
+requests behaved the same way before this change: 2.6 and 15.3 s.
+
+The tokens of a fixed seed match ordinary decoding as long as the logits do.
+A window of several rows uses other kernels than a single row, and their last
+bits differ. In tests with equal logits all samplers, a grammar and biases
+give the same tokens with and without drafts.
+
 ## Exact forced tokens in tool arguments
 
 A fixed JSON property can have several legal first token IDs. Count those
