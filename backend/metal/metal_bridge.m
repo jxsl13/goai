@@ -2336,6 +2336,33 @@ static NSString* const kQMatMulQ8Source =
      "    float sum = simd_sum(sums[m]);\n"
      "    if (lane == 0) O[m * n + row] = sum;\n"
      "  }\n"
+     "}\n"
+     // For one input row, four lanes read eight weights each. Every lane then
+     // visits twice as many blocks as above, which suits narrow products.
+     // internal/kernelsearch compares the splits.
+     "kernel void qmatmul_q8_0_row(device const float4* X [[buffer(0)]],\n"
+     "                             device const uchar* W [[buffer(1)]],\n"
+     "                             device float* O [[buffer(2)]],\n"
+     "                             constant int* P [[buffer(3)]],\n"
+     "                             uint group [[threadgroup_position_in_grid]],\n"
+     "                             ushort lane [[thread_index_in_simdgroup]],\n"
+     "                             ushort simdgroup [[simdgroup_index_in_threadgroup]]) {\n"
+     "  uint row = group * 2 + simdgroup;\n"
+     "  uint n = P[2], blocks = uint(P[1]) / 32;\n"
+     "  if (row >= n) return;\n"
+     "  device const uchar* weights = W + size_t(row) * blocks * 34;\n"
+     "  uint chunk = lane % 4;\n"
+     "  float sum = 0;\n"
+     "  for (uint block = lane / 4; block < blocks; block += 8) {\n"
+     "    device const uchar* w = weights + block * 34;\n"
+     "    float scale = float(*reinterpret_cast<device const half*>(w));\n"
+     "    device const char2* q = reinterpret_cast<device const char2*>(w + 2 + 8 * chunk);\n"
+     "    float4 low = float4(float2(q[0]), float2(q[1])), high = float4(float2(q[2]), float2(q[3]));\n"
+     "    device const float4* x = X + block * 8 + chunk * 2;\n"
+     "    sum += (dot(x[0], low) + dot(x[1], high)) * scale;\n"
+     "  }\n"
+     "  sum = simd_sum(sum);\n"
+     "  if (lane == 0) O[row] = sum;\n"
      "}\n";
 
 static id<MTLComputePipelineState> gQMatMulQ8 = nil;
@@ -2381,7 +2408,7 @@ static id<MTLComputePipelineState> q8_rows_pipeline(uint16_t rows) {
     dispatch_once(&init[index], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:0];
-        id<MTLFunction> fn = [gQMatMulQ8RowsLibrary newFunctionWithName:@"qmatmul_q8_0_rows"
+        id<MTLFunction> fn = [gQMatMulQ8RowsLibrary newFunctionWithName:rows == 1 ? @"qmatmul_q8_0_row" : @"qmatmul_q8_0_rows"
                                                        constantValues:values error:NULL];
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
@@ -2390,7 +2417,7 @@ static id<MTLComputePipelineState> q8_rows_pipeline(uint16_t rows) {
 }
 
 static id<MTLComputePipelineState> q8_cooperative_pipeline(int M, int K, int N, int* gridRows) {
-    if (gQMatMulQ8RowsLibrary && M >= 1 && M <= 15 && K >= (M == 1 ? 2048 : 1024) && N >= 256) {
+    if (gQMatMulQ8RowsLibrary && M >= 1 && M <= 15 && K >= (M == 1 ? 256 : 1024) && N >= 256) {
         id<MTLComputePipelineState> pipe = q8_rows_pipeline(M);
         if (pipe) {
             *gridRows = 1;
