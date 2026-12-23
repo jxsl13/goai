@@ -159,6 +159,10 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		}
 	}
 
+	if paged && user.planning.vision.batches {
+		user.planning.vision = user.planning.vision.joinBatch()
+	}
+
 	var draftBytes int64
 	if plan.Speculation == gpu.SpeculativeDraft {
 		if user.planning.draft == nil {
@@ -200,7 +204,10 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 			float64(margin)/float64(gib))
 	}
 	if user.planning.vision.fixed != 0 {
-		reason := fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context)
+		reason := fmt.Sprintf("reserved %.2f GiB for --mmproj, whose requests share the KV pool", float64(budget-request.Budget)/float64(gib))
+		if user.planning.vision.kv != 0 {
+			reason = fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context)
+		}
 		if images := user.planning.vision.images; images != 0 {
 			reason += fmt.Sprintf(", including %d MiB for projected images", images>>20)
 		}
