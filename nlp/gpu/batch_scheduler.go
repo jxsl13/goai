@@ -214,6 +214,7 @@ type scheduledBatchRequest struct {
 	lastToken           time.Time
 	preempted           bool
 	queuedPrefix        int  // branch point for the current queue head, or zero
+	sharedPrefix        int  // BatchRequest.SharedPrefix
 	prefixPlanned       bool // compared with running prompts as queue head
 	promptRemembered    bool
 	reusePrompt         bool
@@ -405,7 +406,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	st := &scheduledBatchRequest{
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.requestCanceled), stream: t,
 		sampler: req.Sampler, control: control, history: history,
-		end: n + count, deferredTokens: deferredTokens, promptLen: n, submitted: time.Now(), logprobs: logprobs,
+		end: n + count, deferredTokens: deferredTokens, promptLen: n, sharedPrefix: req.SharedPrefix, submitted: time.Now(), logprobs: logprobs,
 		mtp: mtp, shift: shift, drafts: drafts, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
 	}
 	if lookup {

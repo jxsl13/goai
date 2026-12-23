@@ -868,7 +868,9 @@ func (b *batchIteration) advancePrefill(rows int) {
 		if b.checkpointSpacing == 0 || !r.reusePrompt || r.pos >= end || r.pos != b.nextQwenPromptCheckpoint(r.pos-n, end) {
 			continue
 		}
-		if b.keepPromptCheckpoint(r.pos, end, queued) {
+		if shared := r.sharedPrefix - r.sharedPrefix%b.checkpointSpacing; r.pos == shared && b.checkpointSlots != 1 {
+			r.rememberBlockPrefix(r.pos, sharedCheckpoint)
+		} else if b.keepPromptCheckpoint(r.pos, end, queued) {
 			r.rememberBlockPrefix(r.pos, periodicCheckpoint)
 		} else if seq, ok := r.seq.(interface{ parkPromptCheckpoint([]int) }); ok {
 			seq.parkPromptCheckpoint(r.history[:r.pos])

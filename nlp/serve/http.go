@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jxsl13/goai/nlp"
@@ -210,6 +211,7 @@ type server struct {
 	jsonGuide       *nlp.GrammarGuide
 	jsonGuideErr    error
 	schemaGuides    guideCache
+	systemPrompt    atomic.Pointer[tokenizedPrefix]
 	grammarOnce     sync.Once
 	grammarGuide    *nlp.GrammarGuide
 	grammarErr      error
