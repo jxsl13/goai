@@ -228,7 +228,21 @@ func TestMakePlanQ8AndBudgetOverrides(t *testing.T) {
 	if f16.PoolBytes != f16.PoolTokens*m.KVBytes(false) || q8.PoolTokens*10 < f16.PoolTokens*18 {
 		t.Fatalf("Q8 pool holds %d tokens, binary16 %d", q8.PoolTokens, f16.PoolTokens)
 	}
-	cfg.planning.q8KV = true
+	cfg.planning.q8KV, cfg.planning.q4Values = true, true
+	mixed, err := MakePlan(planningHost(16), tight, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Four-bit values take 20 bytes per channel where Q8 takes 34.
+	if mixed.PoolTokens*100 < q8.PoolTokens*124 || mixed.PoolTokens*100 > q8.PoolTokens*128 {
+		t.Fatalf("pool with four-bit values holds %d tokens, Q8 %d", mixed.PoolTokens, q8.PoolTokens)
+	}
+	cfg.userSet["kv-unified"] = true
+	if _, err := MakePlan(planningHost(16), m, nil, cfg); err == nil || !strings.Contains(err.Error(), "q8q4") {
+		t.Fatalf("four-bit values without the shared pool: %v", err)
+	}
+	delete(cfg.userSet, "kv-unified")
+	cfg.planning.q4Values = false
 	// Without the shared pool, Q8 is the contiguous single-sequence cache.
 	cfg.userSet["kv-unified"] = true
 	contiguous, err := MakePlan(planningHost(16), m, nil, cfg)

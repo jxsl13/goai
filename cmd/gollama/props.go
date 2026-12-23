@@ -116,11 +116,12 @@ func (s startupPlan) props() serverProperties {
 	if p.ExpertSlots > 0 {
 		rate = 0 // the bandwidth estimate knows nothing about file reads
 	}
+	kv := gpu.MetalMemoryRequest{Q8: s.KVType == "q8" || s.KVType == "q8q4", Q4Values: s.KVType == "q8q4"}
 	return serverProperties{TotalSlots: p.Capacity, Context: p.MaxContext, Plan: &planProperties{
 		GPU: s.Host.GPUName, GPUCores: s.Host.GPUCores, Profile: s.Profile, KVType: s.KVType,
 		PoolBytes: p.PoolBytes, PoolTokens: p.PoolTokens, ModelWeights: max(s.Model.MetalWeights, s.Model.Weights),
 		DiskWeights:    s.Model.DiskWeights,
-		StatePerStream: s.Model.StatePerStream, KVPerToken: s.Model.KVBytes(s.KVType == "q8"), TrainedContext: s.Model.TrainedContext,
+		StatePerStream: s.Model.StatePerStream, KVPerToken: s.Model.RequestKVBytes(kv), TrainedContext: s.Model.TrainedContext,
 		PrefillChunk: p.PrefillChunk, MergedPrefill: p.MergedPrefill, ExpertSlots: p.ExpertSlots, MixedPromptChunk: p.PromptChunk, TokenBudget: p.TokenBudget, WeightCacheBytes: p.WeightCacheBytes,
 		Speculation: p.Speculation, LookupLimit: p.LookupLimit, Adaptive: p.Admission.Adaptive, MinStreamTPS: p.Admission.MinStreamTPS,
 		SingleStreamTPS: rate, Calibration: s.Source, CalibrationMS: s.Measurement.Milliseconds(),

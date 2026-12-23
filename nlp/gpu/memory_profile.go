@@ -239,6 +239,19 @@ func (m ModelMemory) KVBytes(q8 bool) int64 {
 	return m.KVPerToken[m.kvFormat(q8)]
 }
 
+// RequestKVBytes returns the unbounded cache bytes for one token in the
+// storage that req selects.
+func (m ModelMemory) RequestKVBytes(req MetalMemoryRequest) int64 {
+	return m.KVPerToken[m.requestFormat(req)]
+}
+
+func (m ModelMemory) requestFormat(req MetalMemoryRequest) kvStorage {
+	if req.Q8 && req.Q4Values {
+		return kvQ8Q4
+	}
+	return m.kvFormat(req.Q8)
+}
+
 func (m ModelMemory) kvFormat(q8 bool) kvStorage {
 	if q8 {
 		return kvQ8
@@ -314,6 +327,7 @@ func memoryKVByStorage(heads, width, layers int, q8 bool) (map[kvStorage]int64, 
 	}
 	if q8 {
 		result[kvQ8] = 2 * int64(layers) * kvQ8.bytesFor(row)
+		result[kvQ8Q4] = 2 * int64(layers) * kvQ8Q4.bytesFor(row)
 	}
 	return result, nil
 }

@@ -27,6 +27,9 @@ type MetalMemoryRequest struct {
 	// Q8 requests quantized KV storage: a contiguous single-sequence cache,
 	// or Q8 pages when Paged is set.
 	Q8 bool
+	// Q4Values stores the values of a paged Q8 pool in four bits, see
+	// [WithMetalKVQ8Q4]. It requires Q8 and Paged.
+	Q4Values bool
 	// UseDraft reserves the embedded MTP decoder and its verification buffers.
 	UseDraft bool
 }
@@ -53,7 +56,7 @@ func (m *ModelMemory) prepareMetalMemory(req MetalMemoryRequest) (int64, error) 
 	if req.PoolTokens > 0 && int64(req.Context) > req.PoolTokens {
 		return 0, fmt.Errorf("nlp/gpu: requested context exceeds the configured shared KV token budget")
 	}
-	storage := m.kvFormat(req.Q8)
+	storage := m.requestFormat(req)
 	if req.UseDraft {
 		if req.Paged || m.Draft == nil {
 			return 0, fmt.Errorf("nlp/gpu: MTP requires contiguous KV and an embedded draft")
@@ -89,6 +92,9 @@ func (m *ModelMemory) prepareMetalMemory(req MetalMemoryRequest) (int64, error) 
 		int64(max(0, req.ScratchRows-1)) > (math.MaxInt64-req.WeightCacheBytes)/max(1, m.ScratchPerRow) {
 		return 0, fmt.Errorf("nlp/gpu: invalid Metal scratch or cache budget")
 	}
+	if req.Q4Values && (!req.Q8 || !req.Paged) {
+		return 0, fmt.Errorf("nlp/gpu: four-bit KV values need Q8 pages in a shared pool")
+	}
 	extra := int64(max(0, req.ScratchRows-1))*m.ScratchPerRow + req.WeightCacheBytes
 	if req.Q8 && !req.Paged && !m.SupportsQ8KV {
 		return 0, fmt.Errorf("nlp/gpu: %s does not support a contiguous Q8 KV cache", m.architecture)
@@ -102,10 +108,10 @@ func (m *ModelMemory) prepareMetalMemory(req MetalMemoryRequest) (int64, error) 
 		}
 		return extra, nil
 	}
-	if !m.Batchable || m.reconstructedMLA || (storage != kvF16 && storage != kvQ8) || len(m.windowKV) != 0 {
+	if !m.Batchable || m.reconstructedMLA || (storage != kvF16 && storage != kvQ8 && storage != kvQ8Q4) || len(m.windowKV) != 0 {
 		return 0, fmt.Errorf("nlp/gpu: %s does not support a shared pool with this KV storage", m.architecture)
 	}
-	perToken := m.KVBytes(req.Q8)
+	perToken := m.RequestKVBytes(req)
 	if perToken < 1 || perToken > math.MaxInt64/metalKVPageTokens {
 		return 0, fmt.Errorf("nlp/gpu: invalid Metal KV page size")
 	}
@@ -130,7 +136,7 @@ func (m ModelMemory) MinimumMetalBudget(req MetalMemoryRequest) (int64, error) {
 	}
 	base := fixed + extra
 	context := max(1, req.Context)
-	perToken, ok := m.KVPerToken[m.kvFormat(req.Q8)]
+	perToken, ok := m.KVPerToken[m.requestFormat(req)]
 	if !ok || perToken < 0 || perToken > math.MaxInt64/int64(req.Slots) {
 		return 0, fmt.Errorf("nlp/gpu: invalid %s decoder memory geometry", m.architecture)
 	}
@@ -211,7 +217,7 @@ func (m ModelMemory) PlanMetalMemory(req MetalMemoryRequest) (MetalMemoryCapacit
 	if req.Budget < 0 {
 		return MetalMemoryCapacity{}, fmt.Errorf("nlp/gpu: invalid Metal scratch or cache budget")
 	}
-	storage := m.kvFormat(req.Q8)
+	storage := m.requestFormat(req)
 	if extra > req.Budget {
 		return MetalMemoryCapacity{}, fmt.Errorf("nlp/gpu: Metal scratch and weight cache need %d more bytes", extra-req.Budget)
 	}
@@ -224,7 +230,7 @@ func (m ModelMemory) PlanMetalMemory(req MetalMemoryRequest) (MetalMemoryCapacit
 	if err != nil {
 		return MetalMemoryCapacity{}, err
 	}
-	perToken := m.KVBytes(req.Q8)
+	perToken := m.RequestKVBytes(req)
 	pageBytes := perToken * metalKVPageTokens
 	available := budget - fixed
 	pages, pool, err := plannedMetalPool(req, m.TrainedContext, available, pageBytes)

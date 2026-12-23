@@ -243,7 +243,9 @@ func openPlannedDecoderWithOptions(raw *gguf.RawFileHandle, cfg settings, plan P
 		if cfg.fastCachedAttention {
 			options = append(options, gpu.WithMetalFastCachedAttentionRows(plan.PrefillChunk))
 		}
-		if cfg.planning.q8KV {
+		if cfg.planning.q4Values {
+			options = append(options, gpu.WithMetalKVQ8Q4())
+		} else if cfg.planning.q8KV {
 			options = append(options, gpu.WithMetalKVQ8())
 		}
 		if cfg.userSet["cache-ram"] && cfg.cacheRAMMiB == 0 {

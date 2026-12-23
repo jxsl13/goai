@@ -406,7 +406,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 	}
 
 	mk := d.mkBuf(&err)
-	mkCache := d.mkKVBuf(mk, &err)
+	mkCache, mkValues := d.mkKVBuf(mk, &err), d.mkKVValueBuf(mk, &err)
 	kvTokens := ops.kvSlabTokens
 	if kvTokens == 0 {
 		kvTokens = d.maxLen * slots
@@ -475,7 +475,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 		if a := layer.Attn; a != nil {
 			gb.wq, gb.wk, gb.wv, gb.wo = qlin(a.Wq), qlin(a.Wk), qlin(a.Wv), qlin(a.Wo)
 			gb.qN, gb.kN, gb.qNEps, gb.kNEps = mk(a.QNorm).b, mk(a.KNorm).b, c.Eps, c.Eps
-			gb.kC, gb.vC = mkCache(kvTokens*d.kvDim), mkCache(kvTokens*d.kvDim)
+			gb.kC, gb.vC = mkCache(kvTokens*d.kvDim), mkValues(kvTokens*d.kvDim)
 		} else {
 			dn := layer.DeltaNet
 			filters := make([]float32, len(dn.Conv))

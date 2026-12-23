@@ -38,7 +38,7 @@ func (b *batchedMetalDecoder) canMergeExperts(sequence gpudecode.BatchSequence, 
 	defer b.mu.Unlock()
 	d := b.model
 	seq, ok := sequence.(*metalBatchSequence)
-	if !ok || seq.mtp != nil || b.paged == nil || b.mtp != nil || b.lora != nil || len(b.control) != 0 ||
+	if !ok || seq.mtp != nil || seq.media != nil || b.paged == nil || b.mtp != nil || b.lora != nil || len(b.control) != 0 ||
 		d == nil || d.qwen35 == nil || d.qwen35.qwen4 != nil || d.waitsForHost() || chunk > d.qwen35.prefillRows ||
 		d.qwen35.groupedExpertPrefill && chunk > 64 && chunk < 128 ||
 		chunk < groupedExpertRows || chunk*d.topK < groupedExpertLoad*d.nExperts {
@@ -112,7 +112,7 @@ func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32
 	if err != nil {
 		return err
 	}
-	if err := b.uploadInputsTo(tokens, residual); err != nil {
+	if err := b.uploadInputsTo(tokens, states, residual); err != nil {
 		return err
 	}
 	s, err := d.qwen35.scratch(&d.ops, chunk)
@@ -136,6 +136,7 @@ func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32
 	if !ok {
 		return missingRecorderFeature(d.ops.name, "paged KV append")
 	}
+	b.rowAngles = nil // canMergeExperts excludes media
 	last := len(d.blocks) - 1
 	for i, layer := range d.blocks {
 		for at := 0; at < rows; at += chunk {

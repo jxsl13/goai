@@ -339,15 +339,21 @@ func TestCalibratedPoolSurvivesTransientPeak(t *testing.T) {
 }
 
 func TestCalibratedQ8PoolAndProbe(t *testing.T) {
+	t.Run("q8", func(t *testing.T) { checkCalibratedQ8Pool(t, false) })
+	t.Run("q8q4", func(t *testing.T) { checkCalibratedQ8Pool(t, true) })
+}
+
+func checkCalibratedQ8Pool(t *testing.T, q4Values bool) {
+	t.Helper()
 	m := plannerFixture(t)
 	m.TrainedContext = 40960
-	perToken := m.KVBytes(true)
+	perToken := m.RequestKVBytes(gpu.MetalMemoryRequest{Q8: true, Q4Values: q4Values})
 	if perToken <= 0 || perToken >= m.KVBytes(false) {
 		t.Fatal("fixture needs compact Q8 KV")
 	}
 	const tokens = 65536
 	// Make the live fit one page larger than the cached preference.
-	req := gpu.MetalMemoryRequest{Paged: true, Q8: true, Slots: 16, Context: m.TrainedContext, PoolTokens: tokens + 32, ScratchRows: 512}
+	req := gpu.MetalMemoryRequest{Paged: true, Q8: true, Q4Values: q4Values, Slots: 16, Context: m.TrainedContext, PoolTokens: tokens + 32, ScratchRows: 512}
 	budget, err := m.MinimumMetalBudget(req)
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +368,7 @@ func TestCalibratedQ8PoolAndProbe(t *testing.T) {
 		t.Errorf("Q8 preference ignored: %+v", cached)
 	}
 	plan := Plan{Capacity: 16, MaxContext: m.TrainedContext, PoolTokens: tokens, PoolBytes: tokens * perToken}
-	probe, err := calibrationProbePlan(plan, m, settings{planning: plannerSettings{q8KV: true}}, 32*gib)
+	probe, err := calibrationProbePlan(plan, m, settings{planning: plannerSettings{q8KV: true, q4Values: q4Values}}, 32*gib)
 	if err != nil {
 		t.Fatal(err)
 	}

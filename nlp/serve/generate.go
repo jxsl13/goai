@@ -75,7 +75,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			return
 		}
 		batch := prepared.batch
-		batch.ContextShift, batch.CachePrompt = nil, nil
+		batch.ContextShift = nil
 		if media.samples != nil {
 			stream, err = s.cfg.Audio.Engine.SubmitAudio(ctx, AudioRequest{BatchRequest: batch, Suffix: media.suffix, Samples: media.samples})
 		} else {

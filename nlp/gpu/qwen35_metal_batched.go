@@ -425,6 +425,9 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 	if err != nil {
 		return err
 	}
+	if b.rowAngles, err = b.mediaAngles(states); err != nil {
+		return err
+	}
 	for i := range d.blocks {
 		if cacheOnly && i == len(d.blocks)-1 && d.blocks[i].dnet == nil && b.paged != nil {
 			if appendKV, ok := b.paged.appender(r); ok {
@@ -505,7 +508,7 @@ func (d *Decoder) recordQwen35SpanAttention(r recorder, native qwen35SlotRecorde
 func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPagedAppend, index, rows int, states []uint32) error {
 	d := b.model
 	layer := &d.blocks[index]
-	return firstErr(
+	if err := firstErr(
 		d.recordQwen35MixerNorm(r, *layer, rows),
 		recordBarrier(r),
 		layer.wk.record(r, d.xn.b, d.k.b, rows),
@@ -513,7 +516,16 @@ func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPage
 		recordBarrier(r),
 		r.RMSNorm(d.k.b, layer.kN, d.k.b, rows*d.kvH, d.dk, layer.kNEps),
 		recordBarrier(r),
-		appendKV(d.k.b, d.v_.b, d.dinv.b, b.paged.table, b.paged.slabs[index], states,
+	); err != nil {
+		return err
+	}
+	// The queries have no reader here.
+	frequencies, err := b.recordMediaRotary(r, rows)
+	if err != nil {
+		return err
+	}
+	return firstErr(
+		appendKV(d.k.b, d.v_.b, frequencies, b.paged.table, b.paged.slabs[index], states,
 			d.kvH, d.dk, d.rotaryDim, d.kvDim, 0, 0, b.paged.stride, d.posDiv, 1, layer.ropeInterleaved),
 	)
 }
@@ -527,9 +539,15 @@ func (b *batchedMetalDecoder) recordPagedQwen35Attention(r recorder, s qwen35Scr
 	if err := d.recordQwen35AttentionInputs(r, s, layer, len(states)/2); err != nil {
 		return err
 	}
+	if err := recordBarrier(r); err != nil {
+		return err
+	}
+	frequencies, err := b.recordMediaRotary(r, len(states)/2)
+	if err != nil {
+		return err
+	}
 	if err := firstErr(
-		recordBarrier(r),
-		paged(d.q.b, d.k.b, d.v_.b, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
+		paged(d.q.b, d.k.b, d.v_.b, frequencies, d.attn.b, b.paged.table, b.paged.slabs[index], states,
 			outputRows, d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, b.paged.stride, 0, d.posDiv, d.scale, 1, layer.ropeInterleaved, tiledPrefill),
 	); err != nil {
 		return err
