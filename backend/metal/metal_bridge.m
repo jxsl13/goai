@@ -13765,7 +13765,9 @@ static bool encode_shared_prefix_attention(void *rec, void *q, void *out, const 
     int window, float scale) {
     int ratio = heads / kvHeads;
     uint16_t reuse = ratio % 4 == 0 ? 4 : ratio % 2 == 0 ? 2 : 1;
-    int minRows = 32 / reuse;
+    // A tile costs the same with idle rows, so few rows need a long prefix
+    // (see docs/perf-notes-shared-prefix.md).
+    int minRows = dk == 256 ? 32 / reuse : reuse == 4 ? 4 : 12;
     if (!gDeviceIsM2Pro || (dk != 128 && dk != 256) || reuse == 1 || rows < minRows || rows > sharedPrefixRows ||
         !m2Sources[M2Flash] || paged->table.storageMode != MTLStorageModeShared) return false;
     states += 2 * first;
@@ -13777,7 +13779,9 @@ static bool encode_shared_prefix_attention(void *rec, void *q, void *out, const 
     int count = 0, pages = shared_prefix_group((const uint32_t *)paged->table.contents, tableStride, states, rows,
                                                minRows, members, &count);
     pages -= pages % 2; // a tile covers 64 keys
-    if (pages == 0) return false;
+    size_t shared = (size_t)count * heads * pages * 32;
+    size_t minShared = dk == 256 ? 1 << 17 : reuse == 2 ? 3 << 17 : count == 4 ? 1 << 19 : 1 << 17;
+    if (pages == 0 || shared < minShared) return false;
 
     int perTile = 64 / reuse;
     bool large = count > perTile / 2;
