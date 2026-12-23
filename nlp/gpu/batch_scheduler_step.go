@@ -88,7 +88,7 @@ func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudeco
 type batchIteration struct {
 	ahead             *scheduledBatchRequest // its next step is already submitted
 	alone             bool                   // one request is running and none waits
-	plainSteps        int                    // since the last lookup draft
+	plainSteps        int                    // since prompt lookup last had something to propose
 	lastRow           metalReplayRow
 	deferPrompts      bool
 	mixed             mixedBatchDecoder

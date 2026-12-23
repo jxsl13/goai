@@ -166,10 +166,17 @@ func TestSchedulerRunsAheadWithSameTokens(t *testing.T) {
 						return want
 					}
 
+					var proposed []int64
 					full := same("context limit", func(s aheadServer) []int {
-						tokens, _ := s.reply(t, prompt, ctxSize)
+						stream := s.submit(t, context.Background(), prompt, ctxSize)
+						tokens := readTokens(t, stream, ctxSize)
+						proposed = append(proposed, stream.proposed.Load())
 						return tokens
 					})
+					// The replies repeat themselves, so prompt lookup has drafts.
+					if drafts := mode == SpeculativeAuto; drafts != (proposed[1] > 0) || proposed[0] < proposed[1]/2 {
+						t.Fatalf("lookup proposed %d tokens, %d without early steps", proposed[0], proposed[1])
+					}
 					if len(full) != ctxSize-len(prompt) {
 						t.Fatalf("reply of %d tokens", len(full))
 					}
