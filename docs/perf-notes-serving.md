@@ -424,3 +424,111 @@ Limits:
   the surplus step is kept: the slot then holds the stop token too, which the next
   chat turn repeats. A recurrent state cannot go back, so a raw completion that
   continues without the stop token resumes from an earlier checkpoint.
+
+## Exact forced tokens in tool arguments
+
+A fixed JSON property can have several legal first token IDs. Count those
+IDs in the production grammar state before estimating the savings from short
+prefill. llguidance also measures forced byte strings after tokenization and
+trimming. Its published 12.7% uses a different definition and corpus.
+[llguidance fast-forward semantics](https://github.com/guidance-ai/llguidance/blob/6eff6ccb329b41fa0482b3983e6dd22d8f964a38/docs/fast_forward.md).
+
+The workload uses five published tool argument schemas through
+`response_format.json_schema`, with two prompts each, greedy and temperature
+0.7 with seed 42. The tools are mini-SWE-agent's shell command, the MCP Git
+server's status and show operations, and the OpenAI Cookbook's current and
+multi-day weather functions. The server accepted these schemas verbatim.
+This tests structured arguments. Native tool-call rendering is a separate
+path. [Shell schema](https://github.com/SWE-agent/mini-swe-agent/blob/v2.4.6/src/minisweagent/models/utils/actions_toolcall.py),
+[Git schemas](https://github.com/modelcontextprotocol/servers/blob/27190e142ff46b7795382ebdb54bff916d751726/src/git/tests/snapshots/list_tools.json),
+[weather schemas](https://github.com/openai/openai-cookbook/blob/4daef606756d479637819cfabd4fe913684fcadd/examples/How_to_call_functions_with_chat_models.ipynb).
+
+For each HTTP request, capture the real sampler's emitted IDs, then replay
+them on an identical request with a fresh guide. Check mask membership, count
+the bits, and advance by the recorded ID. This leaves the greedy shortlist
+active during generation. The positive controls include a forced two-token
+literal and a literal that can be tokenized in two ways. Check completed
+replies with an independent JSON Schema validator. Keep length-limited
+prefixes in the opportunity count and report their finish reason.
+
+To reproduce on Metal, choose a local GGUF. For TinyLlama Chat v1.0, also
+set `GOAI_CENSUS_TEMPLATE=zephyr`. The timing benchmark expects completed
+traces from a single checkpoint. For the Liquid comparison below all 20
+traces completed.
+
+```sh
+export GOAI_CENSUS_GGUF=/path/to/model.gguf
+go test ./cmd/gollama -run '^TestToolSchemaForcedTokenCensus$' -v -count=1 > census.log
+sed -n 's/^.*CENSUS //p' census.log > rows.jsonl
+export GOAI_CENSUS_ROWS="$PWD/rows.jsonl"
+go test ./cmd/gollama -run '^$' -bench '^BenchmarkForcedTokenReplay$' -benchtime=1x -count=1
+```
+
+For an independent check, run this from the repository root with Python's
+`jsonschema==4.23.0` installed. A length-limited response can contain a
+partial JSON document.
+
+```python
+import json
+from pathlib import Path
+from jsonschema import Draft7Validator
+
+fixtures = json.loads(Path("cmd/gollama/testdata/forced_token_schemas.json").read_text())
+validators = {case["name"]: Draft7Validator(case["schema"]) for case in fixtures}
+for line in Path("rows.jsonl").read_text().splitlines():
+    row = json.loads(line)
+    if row["finish"] == "stop":
+        validators[row["schema"]].validate(json.loads(row["content"]))
+```
+
+### M2 Pro results
+
+Go 1.27.5, 19 GPU cores and 32 GiB of unified memory. Each Q4_K_M
+checkpoint served 20 requests with a 96-token limit. The table counts every
+emitted payload ID, including the prefix of the length-limited reply.
+
+| Model | Payload IDs | Exact singletons | Longest forced payload run | Forced EOS | Length-limited |
+|---|---:|---:|---:|---:|---:|
+| Qwen3.5-0.8B | 310 | 10 (3.2%) | 1 | 20 | 0 |
+| Gemma 3 1B | 327 | 0 | 0 | 20 | 0 |
+| LFM2.5-1.2B | 351 | 46 (13.1%) | 1 | 20 | 0 |
+| TinyLlama 1.1B Chat | 520 | 0 | 0 | 19 | 1 |
+
+The five schemas contributed 10/243 (shell), 12/218 (Git status), 12/340
+(Git show), 8/296 (current weather) and 14/411 (forecast). In total 56 of
+1,508 payload IDs (3.71%) were forced. Greedy contributed 37/793 and
+temperature 0.7 contributed 19/715. Liquid's 46 were all punctuation,
+29 quote marks and 17 closing braces. No schema produced adjacent forced
+payload IDs. EOS was the sole legal ID in all 79 completed replies. Early
+termination would need its own check of retained decoder state and token
+accounting.
+
+On Liquid, replaying the recorded 20 prompts and payloads reduced the median
+paired continuation time by 6.5% (1.07×). Six alternating pairs ranged
+from 1.03× to 1.14×. The table gives synchronized Metal forward time for
+all 20 continuations in each pair, in milliseconds.
+
+| Pair | One row per call | Group isolated singletons |
+|---:|---:|---:|
+| 1 | 1880.2 | 1724.4 |
+| 2 | 1816.0 | 1762.7 |
+| 3 | 1842.7 | 1725.7 |
+| 4 | 1932.7 | 1700.8 |
+| 5 | 1878.4 | 1755.2 |
+| 6 | 1878.8 | 1757.9 |
+
+The grouped arm gets the forced positions for free and processes the
+preceding input and its forced successor together. Both arms advance all
+payload tokens through the row that predicts EOS. Timing excludes prompt
+evaluation, grammar-mask discovery, RNG, and HTTP. On this corpus, even the
+most favorable model produced a modest gain in that isolated comparison.
+Keep the existing serving scheduler for these schemas.
+
+Independent validation initially rejected seven of TinyLlama's 19 completed
+objects. Decoding each SentencePiece ID in isolation removed the space from
+the beginning of pieces **inside** a property name. The guide accepted
+`format` while the response writer emitted `f or m at`. Using the text each
+piece contributes in its actual position fixed all seven. After the change
+79/79 complete objects passed validation. One TinyLlama shell reply reached
+the length limit. Qwen, Gemma and Liquid retained identical emitted IDs in
+all 60 requests, including both sampling modes.
