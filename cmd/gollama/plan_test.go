@@ -344,6 +344,17 @@ func TestPartialPrefillGridKeepsContextAndOverrides(t *testing.T) {
 		}
 		host.HostAvailable -= tc.gain
 	}
+	// Qwen4 gives up a little context for the wider tile, but not much.
+	host.HostAvailable += 512 << 20
+	cfg.planning.calibratedPool = 0
+	model.DiskWeights = gib
+	if got := check(cfg, 512); got.MaxContext >= model.TrainedContext || got.MaxContext < model.TrainedContext*15/16 {
+		t.Fatalf("context %d with a table on disk", got.MaxContext)
+	}
+	scratch := model.ScratchPerRow
+	model.ScratchPerRow *= 8
+	host.HostAvailable += 255 * (model.ScratchPerRow - scratch)
+	check(cfg, 256)
 }
 
 func TestCalibratedFixedPoolReasons(t *testing.T) {

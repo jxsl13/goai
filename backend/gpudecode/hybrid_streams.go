@@ -28,6 +28,9 @@ type BlockAttention struct {
 	PosDiv, Scale                 float32
 }
 
+// ScoreFloats is the part of a score buffer that one row needs.
+func (a BlockAttention) ScoreFloats() int { return a.Heads * (a.Budget + 1) * a.Block }
+
 // HybridStreamRecorder records the stages that Qwen4 adds to Qwen3.5.
 // States hold one (slot, position) pair per row. Use a barrier between
 // dependent calls.
@@ -56,6 +59,7 @@ type HybridStreamRecorder interface {
 	// many rows run at once.
 	SelectBlocks(ix BlockIndex, queries, gain, inv, scores, selected Buffer, states []uint32, heads, budget int) error
 	// PagedBlockAttention attends over the listed blocks of a binary16 KV
-	// pool that already holds the keys and values of all rows.
-	PagedBlockAttention(q, inv, selected, out, table Buffer, slabs []Buffer, states []uint32, tableStride int, shape BlockAttention) error
+	// pool that already holds the keys and values of all rows. The score
+	// buffer limits how many rows run at once, see [BlockAttention.ScoreFloats].
+	PagedBlockAttention(q, inv, selected, scores, out, table Buffer, slabs []Buffer, states []uint32, tableStride int, shape BlockAttention) error
 }

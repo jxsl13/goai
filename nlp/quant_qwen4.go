@@ -103,10 +103,11 @@ type Qwen4DecodeState struct {
 	reads   Qwen4RowReads
 }
 
-// Qwen4RowReads counts the n-gram rows that a sequence has read.
+// Qwen4RowReads counts the n-gram rows read for a sequence or a decoder.
 type Qwen4RowReads struct {
 	Rows int           // distinct rows of each chunk, added up
-	Time time.Duration // time spent waiting for them
+	Time time.Duration // duration of the reads
+	Wait time.Duration // part of Time that held up the model
 }
 
 type qwen4Workspace struct {
@@ -420,7 +421,9 @@ func (m *QuantQwen4) ngramRows(st *Qwen4DecodeState, tokens []int) (*tensor.Tens
 		return nil, err
 	}
 	st.reads.Rows += n
-	st.reads.Time += time.Since(start)
+	elapsed := time.Since(start)
+	st.reads.Time += elapsed
+	st.reads.Wait += elapsed
 	history := append(st.history, ids...)
 	keep := min(len(history), m.Config.NGramSize-1)
 	st.history = slices.Clone(history[len(history)-keep:])

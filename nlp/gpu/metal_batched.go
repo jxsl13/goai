@@ -286,6 +286,7 @@ type metalBatchSequence struct {
 	cacheBytes   int64
 	keepSlotKV   bool
 	lora         []float32 // adapter scales; nil uses the decoder defaults
+	prompt       []int     // Qwen4 reads the n-gram rows of the next tokens ahead
 }
 
 func (s *metalBatchSequence) Len() int {

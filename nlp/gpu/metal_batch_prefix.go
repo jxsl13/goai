@@ -239,6 +239,9 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	b.prefixEpoch++
 	p.used = b.prefixEpoch
 	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, mtp: draft, lora: slices.Clone(scales)}
+	if b.model.qwen35 != nil && b.model.qwen35.qwen4 != nil {
+		seq.prompt = slices.Clone(tokens)
+	}
 	p.lora = key
 	if useShared && length != 0 {
 		seq.cachedBlocks, seq.cachedHash = len(shared), boundary.key

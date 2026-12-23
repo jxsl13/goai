@@ -256,6 +256,9 @@ func TestQwen4MetalScheduler(t *testing.T) {
 		}
 		wait.Wait()
 	}
+	if reads := s.Metrics().NGramReads; reads.Rows == 0 || reads.Time <= 0 || reads.Wait <= 0 {
+		t.Errorf("n-gram reads %+v", reads)
+	}
 }
 
 func TestQwen4MetalMemory(t *testing.T) {
@@ -292,6 +295,8 @@ func TestQwen4MetalRefusesUnsupportedOptions(t *testing.T) {
 		"Q8 KV":          WithMetalKVQ8(),
 		"control vector": WithMetalControlVector([][]float32{make([]float32, testutil.Qwen4Fixture.Dim)}),
 		"CPU experts":    WithMetalCPUExperts([]int{0}),
+		"CPU FFN":        WithMetalCPUFFN([]int{0}),
+		"disk cache":     WithMetalKVDiskCache(t.TempDir(), 1<<20, 32),
 		"expert slots":   WithMetalExpertStream(8),
 	} {
 		if batch, err := NewBatchedMetalFromGGUF(raw, 1, 64, option); err == nil {

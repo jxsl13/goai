@@ -357,8 +357,10 @@ func TestQwen4BlockSelection(t0 *testing.T) {
 
 func TestQwen4PagedBlockAttention(t0 *testing.T) {
 	t := newQwen4Test(t0)
-	for _, dk := range []int{128, 256} {
-		const heads, kvHeads, block, budget, length = 4, 2, 4, 6, 100
+	// The kernel has variants for 256 channels and for groups of four heads.
+	for _, shape := range [][2]int{{128, 4}, {256, 4}, {256, 16}, {128, 16}} {
+		const kvHeads, block, budget, length = 2, 4, 6, 100
+		dk, heads := shape[0], shape[1]
 		row := kvHeads * dk
 		inv := []float32{1, 0.3, 0.1, 0.03}
 		stride := (length + 31) / 32
@@ -395,8 +397,11 @@ func TestQwen4PagedBlockAttention(t0 *testing.T) {
 			if err := r.Barrier(); err != nil {
 				return err
 			}
-			return r.PagedBlockAttention(t.buffer(q), invBuf, t.buffer(lists), out, table, slabs, states, stride, gpudecode.BlockAttention{
-				Rows: len(positions), Heads: heads, KVHeads: kvHeads, HeadDim: dk, RotaryDim: 2 * len(inv), Block: block, Budget: budget, PosDiv: 1, Scale: scale})
+			shape := gpudecode.BlockAttention{Rows: len(positions), Heads: heads, KVHeads: kvHeads, HeadDim: dk,
+				RotaryDim: 2 * len(inv), Block: block, Budget: budget, PosDiv: 1, Scale: scale}
+			// The scores of two rows fit at a time.
+			scores := t.buffer(make([]float32, 5*shape.ScoreFloats()/2))
+			return r.PagedBlockAttention(t.buffer(q), invBuf, t.buffer(lists), scores, out, table, slabs, states, stride, shape)
 		})
 		got := t.read(out)
 		for i, pos := range positions {

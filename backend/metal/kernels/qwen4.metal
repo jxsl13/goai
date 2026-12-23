@@ -285,84 +285,151 @@ kernel void qwen4_index_select(device const float4 *queries [[buffer(0)]], devic
 struct SparseShape {
     uint heads, kvHeads, vectors;  // vectors per head
     uint tableStride, block, budget, rotaryHalf;
+    uint first;  // first row of this dispatch
     float positionDiv, scale;
 };
 
 struct SparseSlab { device half4 *keys, *values; };
 
-struct SparseScratch {
-    float4 query[64];
-    float4 parts[256];
-    float peaks[8], sums[8];
+// One value for each query head that a threadgroup handles.
+template <uint G> struct SparseGroup {
+    typedef vec<float, G> type;
+    static float at(type v, uint h) { return v[h]; }
+    static type dots(thread const float4 *q, float4 key) {
+        type d;
+        for (uint h = 0; h < G; ++h) d[h] = dot(q[h], key);
+        return d;
+    }
+};
+template <> struct SparseGroup<1> {
+    typedef float type;
+    static float at(type v, uint) { return v; }
+    static type dots(thread const float4 *q, float4 key) { return dot(q[0], key); }
 };
 
-// Attention over the selected blocks and the positions after the last
-// complete block. One threadgroup of 256 handles one head of one row.
-kernel void qwen4_sparse_attention(device const float *queries [[buffer(0)]], device const float *inv [[buffer(1)]],
-    device const uint *selected [[buffer(2)]], device float4 *out [[buffer(3)]],
-    device const uint *tables [[buffer(4)]], device const SparseSlab *slabs [[buffer(5)]],
-    constant uint2 *states [[buffer(6)]], constant SparseShape &p [[buffer(7)]],
-    threadgroup SparseScratch &t [[threadgroup(0)]], threadgroup float *weights [[threadgroup(1)]],
-    uint2 group [[threadgroup_position_in_grid]], uint thread_ [[thread_index_in_threadgroup]],
-    uint simd [[simdgroup_index_in_threadgroup]]) {
-    const uint vectors = p.vectors, dim = 4 * vectors;
-    const uint2 state = states[group.y];
-    const uint blocks = (state.y + 1) / p.block, kept = min(blocks, p.budget) * p.block;
-    const uint count = kept + (state.y + 1) % p.block;
-    device const uint *list = selected + group.y * p.budget, *table = tables + state.x * p.tableStride;
-    const uint kvRow = p.kvHeads * vectors, kvHead = group.x / (p.heads / p.kvHeads) * vectors;
+struct SparseScratch {
+    float4 query[4 * 64];
+    float4 peaks[8], sums[8];
+};
 
-    device const float *source = queries + (group.y * p.heads + group.x) * dim;
-    threadgroup float *q = (threadgroup float *)t.query;
-    for (uint i = thread_; i < dim; i += 256) q[i] = source[i];
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint i = thread_; i < p.rotaryHalf; i += 256)
-        rotate_pair(q, inv, i, p.rotaryHalf, float(state.y) / p.positionDiv);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+// The positions that a row attends to: the selected blocks and, as the last
+// entry, the positions after the last complete block.
+struct SparseRow {
+    device const uint *list, *table;
+    device const SparseSlab *slabs;
+    uint complete, kept, tail;  // complete blocks, selected ones, positions after them
+    uint block, kvRow, kvHead;
 
-    // Entry j of the attention names a position. offset is its row in a slab.
-#define LOCATE(j) \
-    const uint pos = j < kept ? list[j / p.block] * p.block + j % p.block : blocks * p.block + j - kept; \
-    const uint page = table[pos >> 5]; \
-    const uint offset = ((page & 0xffff) * 32 + (pos & 31)) * kvRow + kvHead;
-
-    float peak = -INFINITY;
-    for (uint j = thread_; j < count; j += 256) {
-        LOCATE(j)
-        device const half4 *key = slabs[page >> 16].keys + offset;
-        float s = 0;
-        for (uint i = 0; i < vectors; ++i) s += dot(t.query[i], float4(key[i]));
-        weights[j] = s * p.scale;
-        peak = max(peak, weights[j]);
+    uint entries() const { return kept + (tail != 0); }
+    uint size(uint entry) const { return entry < kept ? block : tail; }
+    // The keys and values of an entry are kvRow vectors apart.
+    SparseSlab at(uint entry) const {
+        const uint pos = (entry < kept ? list[entry] : complete) * block, page = table[pos >> 5];
+        const uint offset = ((page & 0xffff) * 32 + (pos & 31)) * kvRow + kvHead;
+        return {slabs[page >> 16].keys + offset, slabs[page >> 16].values + offset};
     }
-    t.peaks[simd] = simd_max(peak);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    peak = t.peaks[0];
-    for (uint i = 1; i < 8; ++i) peak = max(peak, t.peaks[i]);
-    float sum = 0;
-    for (uint j = thread_; j < count; j += 256) {
-        weights[j] = exp(weights[j] - peak);
-        sum += weights[j];
-    }
-    t.sums[simd] = simd_sum(sum);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    sum = 0;
-    for (uint i = 0; i < 8; ++i) sum += t.sums[i];
+};
 
-    // The threads split into equal parts of the positions.
-    const uint parts = 256 / vectors, part = thread_ / vectors, lane = thread_ % vectors;
-    if (part < parts) {
-        float4 total = 0;
-        for (uint j = part; j < count; j += parts) {
-            LOCATE(j)
-            total += weights[j] * float4(slabs[page >> 16].values[offset + lane]);
-        }
-        t.parts[part * vectors + lane] = total;
+// Scores K positions for the heads of a group. Fixed loop bounds keep the
+// sums in registers. V is the number of vectors, or zero to take the argument.
+template <uint G, uint V, uint K, typename T>
+static void sparse_scores(device const half4 *keys, uint kvRow, threadgroup const float4 *q, uint vectors, float scale,
+                          device T *weights, thread T &peak) {
+    T s[K] = {};
+    for (uint i = 0; i < (V != 0 ? V : vectors); ++i) {
+        float4 query[G];
+        for (uint h = 0; h < G; ++h) query[h] = q[h * (V != 0 ? V : vectors) + i];
+        for (uint k = 0; k < K; ++k) s[k] += SparseGroup<G>::dots(query, float4(keys[k * kvRow + i]));
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (part == 0) {
-        float4 total = t.parts[lane];
-        for (uint i = 1; i < parts; ++i) total += t.parts[i * vectors + lane];
-        out[(group.y * p.heads + group.x) * vectors + lane] = total / sum;
+    for (uint k = 0; k < K; ++k) peak = max(peak, weights[k] = s[k] * scale);
+}
+
+template <uint G, uint K, typename T>
+static void sparse_values(device const half4 *values, uint kvRow, device const T *weights, thread float4 *total) {
+    for (uint k = 0; k < K; ++k) {
+        const float4 value = float4(values[k * kvRow]);
+        const T w = weights[k];
+        for (uint h = 0; h < G; ++h) total[h] += SparseGroup<G>::at(w, h) * value;
     }
 }
+
+// Attention over the positions of SparseRow. One threadgroup of 256 handles
+// G query heads of one row, which share a KV head. Many rows are fastest with
+// four heads, which read the keys and values together. A single row gains more
+// from the parallelism of one head per group.
+template <uint G, typename T = typename SparseGroup<G>::type>
+kernel void qwen4_sparse_attention(device const float *queries [[buffer(0)]], device const float *inv [[buffer(1)]],
+    device const uint *selected [[buffer(2)]], device T *weightRows [[buffer(3)]],
+    device float4 *out [[buffer(4)]], device const uint *tables [[buffer(5)]], device const SparseSlab *slabs [[buffer(6)]],
+    constant uint2 *states [[buffer(7)]], constant SparseShape &p [[buffer(8)]],
+    threadgroup SparseScratch &t [[threadgroup(0)]],
+    uint2 group [[threadgroup_position_in_grid]], uint thread_ [[thread_index_in_threadgroup]],
+    uint simd [[simdgroup_index_in_threadgroup]]) {
+    const uint vectors = p.vectors, dim = 4 * vectors, heads = G, y = p.first + group.y;
+    const uint2 state = states[y];
+    SparseRow row;
+    row.list = selected + y * p.budget, row.table = tables + state.x * p.tableStride, row.slabs = slabs;
+    row.complete = (state.y + 1) / p.block, row.kept = min(row.complete, p.budget), row.tail = (state.y + 1) % p.block;
+    row.block = p.block, row.kvRow = p.kvHeads * vectors;
+    row.kvHead = group.x * heads / (p.heads / p.kvHeads) * vectors;
+    const uint entries = row.entries(), count = row.kept * p.block + row.tail;
+    device T *weights = weightRows + (group.y * (p.heads / heads) + group.x) * (p.budget + 1) * p.block;
+
+    const uint base = (y * p.heads + group.x * heads) * vectors;
+    device const float4 *source = (device const float4 *)queries + base;
+    for (uint i = thread_; i < heads * vectors; i += 256) t.query[i] = source[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = thread_; i < heads * p.rotaryHalf; i += 256)
+        rotate_pair((threadgroup float *)t.query + i / p.rotaryHalf * dim, inv, i % p.rotaryHalf, p.rotaryHalf,
+                    float(state.y) / p.positionDiv);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    T peak = -INFINITY;
+    for (uint e = thread_; e < entries; e += 256) {
+        device const half4 *keys = row.at(e).keys;
+        device T *w = weights + e * p.block;
+        const uint size = row.size(e);
+        if (vectors == 64 && size == 4) {
+            sparse_scores<G, 64, 4>(keys, row.kvRow, t.query, vectors, p.scale, w, peak);
+            continue;
+        }
+        for (uint k = 0; k < size; ++k)
+            sparse_scores<G, 0, 1>(keys + k * row.kvRow, row.kvRow, t.query, vectors, p.scale, w + k, peak);
+    }
+    ((threadgroup T *)t.peaks)[simd] = simd_max(peak);
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+    peak = ((threadgroup T *)t.peaks)[0];
+    for (uint i = 1; i < 8; ++i) peak = max(peak, ((threadgroup T *)t.peaks)[i]);
+    T sum = 0;
+    for (uint j = thread_; j < count; j += 256) {
+        const T w = exp(weights[j] - peak);
+        weights[j] = w;
+        sum += w;
+    }
+    ((threadgroup T *)t.sums)[simd] = simd_sum(sum);
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+
+    // A quad splits the entries for one vector of the output.
+    const uint lane = thread_ / 4;
+    if (lane >= vectors) return;
+    float4 total[G] = {};
+    for (uint e = thread_ % 4; e < entries; e += 4) {
+        device const half4 *values = row.at(e).values + lane;
+        device const T *w = weights + e * p.block;
+        const uint size = row.size(e);
+        if (size == 4) {
+            sparse_values<G, 4>(values, row.kvRow, w, total);
+            continue;
+        }
+        for (uint k = 0; k < size; ++k) sparse_values<G, 1>(values + k * row.kvRow, row.kvRow, w + k, total);
+    }
+    sum = 0;
+    for (uint i = 0; i < 8; ++i) sum += ((threadgroup T *)t.sums)[i];
+    for (uint h = 0; h < heads; ++h) {
+        const float4 v = quad_sum(total[h]) / SparseGroup<G>::at(sum, h);
+        if (thread_ % 4 == 0) out[base + h * vectors + lane] = v;
+    }
+}
+
+template [[host_name("qwen4_sparse_attention_1")]] kernel decltype(qwen4_sparse_attention<1>) qwen4_sparse_attention<1>;
+template [[host_name("qwen4_sparse_attention_4")]] kernel decltype(qwen4_sparse_attention<4>) qwen4_sparse_attention<4>;

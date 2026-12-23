@@ -8919,7 +8919,7 @@ static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt, size_t cacheLim
 }
 
 static bool dense_prefill_eligible(int rows, int k, int n, int type) {
-    return rows >= 32 && k > 0 && n > 0 && k % 8 == 0 && n % 8 == 0 && rows <= INT_MAX / MAX(k, n) &&
+    return rows >= 32 && k > 0 && n > 0 && k % 8 == 0 && n % (type == 0 ? 4 : 8) == 0 && rows <= INT_MAX / MAX(k, n) &&
         (type == 0 || (type == 1 && [gDevice supportsFamily:MTLGPUFamilyApple7]));
 }
 
@@ -20495,7 +20495,7 @@ int mtl_resize2d_f32(const float *X, float *O, const uint32_t *rows, const uint3
 static NSString *const qwen4Names[] = {
     @"qwen4_stream_add", @"qwen4_stream_norm", @"qwen4_stream_add_norm", @"qwen4_gate_input", @"qwen4_stream_mix",
     @"qwen4_ngram_gate", @"qwen4_ngram_conv", @"qwen4_index_append", @"qwen4_index_pool", @"qwen4_index_select",
-    @"qwen4_sparse_attention",
+    @"qwen4_sparse_attention_1", @"qwen4_sparse_attention_4",
 };
 enum { Qwen4KernelCount = sizeof(qwen4Names) / sizeof(qwen4Names[0]) };
 static id<MTLComputePipelineState> qwen4Pipelines[Qwen4KernelCount];

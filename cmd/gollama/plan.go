@@ -129,6 +129,10 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("CPU-placed weights use %.2f GiB of host memory outside the Metal working set", float64(model.HostExpertBytes)/float64(gib)))
 	}
 
+	if model.DiskWeights > 0 {
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("the n-gram table (%.2f GiB) stays on the SSD, only the rows of each token are read", float64(model.DiskWeights)/float64(gib)))
+	}
+
 	plan.Admission, err = makeAdmission(host, model, cal, user)
 	if err != nil {
 		return Plan{}, err
@@ -239,9 +243,14 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	capacity = selectPool(request, capacity)
 	// On M2 Pro the first standalone sample is slower than the default
 	// on long dense prompts. Use the wider tile only when its scratch
-	// still fits the selected slot count and context.
+	// still fits the selected slot count and context. Qwen4 reads prompts
+	// 20% faster this way, which is worth up to 1/16 of the context.
 	keptDefault := false
-	if host.GPUName == "Apple M2 Pro" && request.Paged && !model.RoutedDecode() &&
+	minContext := capacity.Context
+	if model.DiskWeights > 0 {
+		minContext -= minContext / 16
+	}
+	if host.GPUName == "Apple M2 Pro" && request.Paged && (!model.RoutedDecode() || model.DiskWeights > 0) &&
 		plan.PrefillChunk == 256 && incompletePrefillGrid(cal, user) {
 		trial := request
 		trial.ScratchRows = max(request.ScratchRows, defaultPrefillRows)
@@ -255,7 +264,7 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 			trial.Budget += draftBytes - largerDraft
 			if larger, err := model.PlanMetalMemory(trial); err == nil {
 				larger = selectPool(trial, larger)
-				if larger.Context >= capacity.Context {
+				if larger.Context >= minContext {
 					request, capacity, draftBytes = trial, larger, largerDraft
 					plan.PrefillChunk = defaultPrefillRows
 					keptDefault = true

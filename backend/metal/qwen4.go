@@ -46,12 +46,13 @@ const (
 	qwen4IndexAppend
 	qwen4IndexPool
 	qwen4IndexSelect
-	qwen4SparseAttention
+	qwen4SparseAttention1
+	qwen4SparseAttention4
 )
 
 const (
 	qwen4SelectBytes  = 8*32*16 + 256*4 + 256*8 + 16 // SelectScratch
-	qwen4SparseBytes  = 64*16 + 256*16 + 64          // SparseScratch
+	qwen4SparseBytes  = 4*64*16 + 2*8*16             // SparseScratch
 	qwen4GroupThreads = 256
 )
 
@@ -291,9 +292,53 @@ func (m decodeRecorder) SelectBlocks(ix gpudecode.BlockIndex, queries, gain, inv
 		heads, budget, first, capacity uint32
 	}
 	p := &params{index: index, heads: uint32(heads), budget: uint32(budget), capacity: uint32(max(1, keys/ix.Block))}
+	return m.splitRows(scores, int(p.capacity), rows, func(first, n int) error {
+		p.first = uint32(first)
+		return m.recordQwen4(qwen4Dispatch{kernel: qwen4IndexSelect,
+			args: []qwen4Arg{{queries, rows * heads * ix.Dim}, {gain, ix.Dim}, {inv, max(1, ix.RotaryDim/2)},
+				{scores, n * int(p.capacity)}, {selected, rows * budget}, {ix.Table, ix.TableStride}},
+			slabs: ix.Slabs, slabRow: ix.Dim, states: states, params: unsafe.Pointer(p), paramBytes: unsafe.Sizeof(*p),
+			groupMemory: [2]int{qwen4SelectBytes}, width: n, height: 1, groupThreads: qwen4GroupThreads})
+	})
+}
+
+func (m decodeRecorder) PagedBlockAttention(q, inv, selected, scores, out, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32, tableStride int, s gpudecode.BlockAttention) error {
+	if s.Rows < 1 || 2*s.Rows > len(states) || s.HeadDim < 4 || s.HeadDim > 256 || s.HeadDim%4 != 0 || s.KVHeads < 1 || s.Heads < 1 ||
+		s.Heads%s.KVHeads != 0 || s.Heads > math.MaxInt32/s.HeadDim/s.Rows || s.Block < 1 || 32%s.Block != 0 ||
+		s.Budget < 1 || s.RotaryDim < 0 || s.RotaryDim > s.HeadDim || s.RotaryDim%2 != 0 || len(slabs) == 0 || len(slabs)%2 != 0 {
+		return errors.New("metal: invalid block attention")
+	}
+	states = states[:2*s.Rows]
+	if _, _, err := checkPagedStates(table, tableStride, states); err != nil {
+		return err
+	}
+	type params struct {
+		heads, kvHeads, vectors, tableStride, block, budget, rotaryHalf, first uint32
+		posDiv, scale                                                          float32
+	}
+	p := &params{heads: uint32(s.Heads), kvHeads: uint32(s.KVHeads), vectors: uint32(s.HeadDim / 4), tableStride: uint32(tableStride),
+		block: uint32(s.Block), budget: uint32(s.Budget), rotaryHalf: uint32(s.RotaryDim / 2), posDiv: s.PosDiv, scale: s.Scale}
+	n, weights := s.Rows*s.Heads*s.HeadDim, s.ScoreFloats()
+	kernel, together := qwen4SparseAttention1, 1
+	if s.Rows >= 4 && s.Heads/s.KVHeads%4 == 0 {
+		kernel, together = qwen4SparseAttention4, 4
+	}
+	return m.splitRows(scores, weights, s.Rows, func(first, rows int) error {
+		p.first = uint32(first)
+		return m.recordQwen4(qwen4Dispatch{kernel: kernel,
+			args: []qwen4Arg{{q, n}, {inv, max(1, s.RotaryDim/2)}, {selected, s.Rows * s.Budget}, {scores, rows * weights}, {out, n},
+				{table, tableStride}},
+			slabs: slabs, slabRow: s.KVHeads * s.HeadDim, states: states, params: unsafe.Pointer(p), paramBytes: unsafe.Sizeof(*p),
+			groupMemory: [2]int{qwen4SparseBytes}, width: s.Heads / together, height: rows, groupThreads: qwen4GroupThreads})
+	})
+}
+
+// splitRows records consecutive parts of the rows that fit into the score
+// buffer, which each part overwrites.
+func (m decodeRecorder) splitRows(scores gpudecode.Buffer, perRow, rows int, record func(first, rows int) error) error {
 	room := 0
 	if b, ok := scores.(*DeviceBuffer); ok && b != nil {
-		room = b.n / int(p.capacity)
+		room = b.n / perRow
 	}
 	if room < 1 {
 		return errors.New("metal: the block score buffer cannot hold one row")
@@ -304,39 +349,9 @@ func (m decodeRecorder) SelectBlocks(ix gpudecode.BlockIndex, queries, gain, inv
 				return err
 			}
 		}
-		n := min(room, rows-first)
-		p.first = uint32(first)
-		if err := m.recordQwen4(qwen4Dispatch{kernel: qwen4IndexSelect,
-			args: []qwen4Arg{{queries, rows * heads * ix.Dim}, {gain, ix.Dim}, {inv, max(1, ix.RotaryDim/2)},
-				{scores, n * int(p.capacity)}, {selected, rows * budget}, {ix.Table, ix.TableStride}},
-			slabs: ix.Slabs, slabRow: ix.Dim, states: states, params: unsafe.Pointer(p), paramBytes: unsafe.Sizeof(*p),
-			groupMemory: [2]int{qwen4SelectBytes}, width: n, height: 1, groupThreads: qwen4GroupThreads}); err != nil {
+		if err := record(first, min(room, rows-first)); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (m decodeRecorder) PagedBlockAttention(q, inv, selected, out, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32, tableStride int, s gpudecode.BlockAttention) error {
-	if s.Rows < 1 || 2*s.Rows > len(states) || s.HeadDim < 4 || s.HeadDim > 256 || s.HeadDim%4 != 0 || s.KVHeads < 1 || s.Heads < 1 ||
-		s.Heads%s.KVHeads != 0 || s.Heads > math.MaxInt32/s.HeadDim/s.Rows || s.Block < 1 || 32%s.Block != 0 || s.Budget < 1 ||
-		s.RotaryDim < 0 || s.RotaryDim > s.HeadDim || s.RotaryDim%2 != 0 || len(slabs) == 0 || len(slabs)%2 != 0 {
-		return errors.New("metal: invalid block attention")
-	}
-	states = states[:2*s.Rows]
-	if _, _, err := checkPagedStates(table, tableStride, states); err != nil {
-		return err
-	}
-	type params struct {
-		heads, kvHeads, vectors, tableStride, block, budget, rotaryHalf uint32
-		posDiv, scale                                                   float32
-	}
-	p := &params{uint32(s.Heads), uint32(s.KVHeads), uint32(s.HeadDim / 4), uint32(tableStride), uint32(s.Block), uint32(s.Budget),
-		uint32(s.RotaryDim / 2), s.PosDiv, s.Scale}
-	n := s.Rows * s.Heads * s.HeadDim
-	return m.recordQwen4(qwen4Dispatch{kernel: qwen4SparseAttention,
-		args:  []qwen4Arg{{q, n}, {inv, max(1, s.RotaryDim/2)}, {selected, s.Rows * s.Budget}, {out, n}, {table, tableStride}},
-		slabs: slabs, slabRow: s.KVHeads * s.HeadDim, states: states, params: unsafe.Pointer(p), paramBytes: unsafe.Sizeof(*p),
-		groupMemory: [2]int{qwen4SparseBytes, 4 * (s.Budget + 1) * s.Block},
-		width:       s.Heads, height: s.Rows, groupThreads: qwen4GroupThreads})
 }

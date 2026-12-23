@@ -3,6 +3,7 @@ package gpu
 import (
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -33,8 +34,9 @@ const (
 	qwen4ScratchCount
 )
 
-// qwen4ScoreFloats bounds the block scores of the rows that select at once.
-const qwen4ScoreFloats = 16 << 20
+// qwen4ScoreFloats bounds the scores of the rows that select blocks or attend
+// to them at once. A pass over 512 rows takes several dispatches.
+const qwen4ScoreFloats = 4 << 20
 
 type qwen4Scratch [qwen4ScratchCount]buffer
 
@@ -71,7 +73,8 @@ type qwen4Decoder struct {
 	ids                              []int32
 	runs                             [][4]uint32
 	rowRuns                          []uint32
-	reads                            nlp.Qwen4RowReads
+	rowsRead, readTime, readWait     atomic.Int64
+	ahead                            *qwen4ReadAhead // or nil
 }
 
 // loadHybrid returns the model behind a Qwen3.5 or Qwen4 checkpoint. For
@@ -143,12 +146,13 @@ func qwen4MemoryProfile(raw *gguf.RawFileHandle, m *nlp.QuantQwen4) (ModelMemory
 			}
 		}
 		memory.KVPerToken[kvF16] += 2 * int64(c.IndexDim) * attention
-		memory.FixedScratch += 4 * min(qwen4ScoreFloats, int64(memory.TrainedContext/c.IndexBlock)*1024)
+		memory.FixedScratch += 4 * qwen4ScoreFloats
 	}
 	if c.NGramLayer >= 0 {
 		memory.StatePerStream += 4 * int64(qwen4HistoryFloats(c)+qwen4RecentFloats(c))
 	}
 	memory.SupportsQ8KV = false
+	memory.MergedExpertRow = 0
 	delete(memory.KVPerToken, kvQ8)
 	return memory, nil
 }
@@ -212,14 +216,19 @@ func (d *Decoder) attachQwen4(m *nlp.QuantQwen4, slots int, ops backendOps) erro
 		return err
 	}
 	if c.IndexBlock > 0 {
-		_, err = q.scoreBuffer(&d.ops, 1, d.maxLen)
+		_, err = q.scoreBuffer(d, 1)
 	}
 	return err
 }
 
-func (q *qwen4Decoder) scoreBuffer(ops *backendOps, rows, context int) (buffer, error) {
-	width := max(1, context/q.c.IndexBlock)
-	return q.scores.ensure(ops, min(rows, max(1, qwen4ScoreFloats/width))*width)
+func (q *qwen4Decoder) attentionShape(d *Decoder, rows int) gpudecode.BlockAttention {
+	return gpudecode.BlockAttention{Rows: rows, Heads: d.h, KVHeads: d.kvH, HeadDim: d.dk, RotaryDim: d.rotaryDim,
+		Block: q.c.IndexBlock, Budget: q.c.IndexBudget / q.c.IndexBlock, PosDiv: d.posDiv, Scale: d.scale}
+}
+
+func (q *qwen4Decoder) scoreBuffer(d *Decoder, rows int) (buffer, error) {
+	width := max(d.maxLen/q.c.IndexBlock, q.attentionShape(d, 1).ScoreFloats())
+	return q.scores.ensure(&d.ops, min(rows, max(1, qwen4ScoreFloats/width))*width)
 }
 
 func (q *qwen4Decoder) scratch(ops *backendOps, rows int) (qwen4Scratch, error) {
@@ -245,6 +254,10 @@ func (q *qwen4Decoder) release() {
 		q.wide[i].release()
 	}
 	q.scores.release()
+	if q.ahead != nil {
+		<-q.ahead.done
+		q.ahead = nil
+	}
 	_ = q.model.Close()
 }
 
@@ -315,14 +328,74 @@ func (b *batchedMetalDecoder) uploadNGrams(tokens []int, states []uint32) error 
 		for i := keep - min(keep, int(run[3])); i < keep; i++ {
 			history = append(history, int32(q.recentHost[4*(slot*keep+i)]))
 		}
-		read, err := q.model.ReadNGrams(q.embedHost[first*width:(first+n)*width], q.ids[first:first+n], history)
+		read, err := q.readNGrams(q.embedHost[first*width:(first+n)*width], q.ids[first:first+n], history)
 		if err != nil {
 			return err
 		}
-		q.reads.Rows += read
+		q.rowsRead.Add(int64(read))
 	}
-	q.reads.Time += time.Since(begin)
+	q.readWait.Add(int64(time.Since(begin)))
+	for _, run := range q.runs {
+		if seq := b.slots[run[2]]; seq != nil && run[1] > 1 {
+			q.readAhead(seq.prompt, int(run[3]+run[1]), int(run[1]))
+		}
+	}
 	return firstErr(s[qwen4Embed].UploadF32(q.embedHost), s[qwen4Tokens].UploadF32(q.tokenHost))
+}
+
+// qwen4ReadAhead reads the rows of the next prompt tokens while the GPU
+// computes the current ones.
+type qwen4ReadAhead struct {
+	tokens, history []int32
+	data            []float32
+	rows            int
+	err             error
+	done            chan struct{}
+}
+
+func (q *qwen4Decoder) readAhead(prompt []int, pos, n int) {
+	n = min(n, len(prompt)-pos)
+	if n < 1 || q.ahead != nil {
+		return
+	}
+	begin := max(0, pos-q.c.NGramSize+1)
+	ids := make([]int32, 0, pos+n-begin)
+	for _, id := range prompt[begin : pos+n] {
+		ids = append(ids, int32(id))
+	}
+	a := &qwen4ReadAhead{tokens: ids[pos-begin:], history: ids[:pos-begin], done: make(chan struct{}),
+		data: make([]float32, n*q.widths[qwen4Embed])}
+	q.ahead = a
+	go func() {
+		defer close(a.done)
+		begin := time.Now()
+		a.rows, a.err = q.model.ReadNGrams(a.data, a.tokens, a.history)
+		q.readTime.Add(int64(time.Since(begin)))
+	}()
+}
+
+// readNGrams fills dst from the read-ahead if it covers the same tokens.
+func (q *qwen4Decoder) readNGrams(dst []float32, tokens, history []int32) (int, error) {
+	if a := q.ahead; a != nil && len(tokens) > 1 {
+		<-a.done
+		q.ahead = nil
+		if a.err == nil && len(tokens) <= len(a.tokens) && slices.Equal(a.tokens[:len(tokens)], tokens) && slices.Equal(a.history, history) {
+			copy(dst, a.data)
+			return a.rows, nil
+		}
+	}
+	begin := time.Now()
+	defer func() { q.readTime.Add(int64(time.Since(begin))) }()
+	return q.model.ReadNGrams(dst, tokens, history)
+}
+
+// nGramReads needs no lock, so that it does not wait for a running step.
+func (b *batchedMetalDecoder) nGramReads() nlp.Qwen4RowReads {
+	if b.model == nil || b.model.qwen35 == nil || b.model.qwen35.qwen4 == nil {
+		return nlp.Qwen4RowReads{}
+	}
+	q := b.model.qwen35.qwen4
+	return nlp.Qwen4RowReads{Rows: int(q.rowsRead.Load()), Time: time.Duration(q.readTime.Load()), Wait: time.Duration(q.readWait.Load())}
 }
 
 // qwen4Recording is the state of recording one Qwen4 forward pass.
@@ -471,7 +544,7 @@ func (p *qwen4Recording) attention(s qwen35Scratch, layer, outputRows int, state
 	if !sparse { // every row sees all of its blocks
 		return b.recordPagedQwen35Attention(p.r, s, d.blocks[layer], layer, outputRows, states, tiled)
 	}
-	scores, err := p.q.scoreBuffer(&d.ops, outputRows, d.maxLen)
+	scores, err := p.q.scoreBuffer(d, outputRows)
 	if err != nil {
 		return err
 	}
@@ -489,9 +562,8 @@ func (p *qwen4Recording) attention(s qwen35Scratch, layer, outputRows int, state
 		appendKV(d.k.b, d.v_.b, d.dinv.b, b.paged.table, b.paged.slabs[layer], states,
 			d.kvH, d.dk, d.rotaryDim, d.kvDim, 0, 0, b.paged.stride, d.posDiv, 1, block.ropeInterleaved),
 		recordBarrier(p.r),
-		p.rec.PagedBlockAttention(d.q.b, d.dinv.b, selected, d.attn.b, b.paged.table, b.paged.slabs[layer], states, b.paged.stride,
-			gpudecode.BlockAttention{Rows: outputRows, Heads: d.h, KVHeads: d.kvH, HeadDim: d.dk, RotaryDim: d.rotaryDim,
-				Block: c.IndexBlock, Budget: budget, PosDiv: d.posDiv, Scale: d.scale}),
+		p.rec.PagedBlockAttention(d.q.b, d.dinv.b, selected, scores, d.attn.b, b.paged.table, b.paged.slabs[layer], states, b.paged.stride,
+			p.q.attentionShape(d, outputRows)),
 	); err != nil {
 		return err
 	}
