@@ -372,3 +372,59 @@ Two further changes did not pay off and are not included:
   concurrent encoder was already in use, gave 50.3 to 50.4 tok/s.
 
 gpt-oss, Gemma and Mixtral keep the serial recorder and were not measured.
+
+## Exact forced tokens in tool arguments
+
+A fixed JSON property can have several legal first token IDs. Count those
+IDs in the production grammar state before estimating the savings from short
+prefill. llguidance also measures forced byte strings after tokenization and
+trimming. Its published 12.7% uses a different definition and corpus.
+[llguidance fast-forward semantics](https://github.com/guidance-ai/llguidance/blob/6eff6ccb329b41fa0482b3983e6dd22d8f964a38/docs/fast_forward.md).
+
+The workload uses five published tool argument schemas through
+`response_format.json_schema`, with two prompts each, greedy and temperature
+0.7 with seed 42. The tools are mini-SWE-agent's shell command, the MCP Git
+server's status and show operations, and the OpenAI Cookbook's current and
+multi-day weather functions. The server accepted these schemas verbatim.
+This tests structured arguments. Native tool-call rendering is a separate
+path. [Shell schema](https://github.com/SWE-agent/mini-swe-agent/blob/v2.4.6/src/minisweagent/models/utils/actions_toolcall.py),
+[Git schemas](https://github.com/modelcontextprotocol/servers/blob/27190e142ff46b7795382ebdb54bff916d751726/src/git/tests/snapshots/list_tools.json),
+[weather schemas](https://github.com/openai/openai-cookbook/blob/4daef606756d479637819cfabd4fe913684fcadd/examples/How_to_call_functions_with_chat_models.ipynb).
+
+For each HTTP request, capture the real sampler's emitted IDs, then replay
+them on an identical request with a fresh guide. Check mask membership, count
+the bits, and advance by the recorded ID. This leaves the greedy shortlist
+active during generation. The positive controls include a forced two-token
+literal and a literal that can be tokenized in two ways. Check completed
+replies with an independent JSON Schema validator. Keep length-limited
+prefixes in the opportunity count and report their finish reason.
+
+To reproduce on Metal, choose a local GGUF. For TinyLlama Chat v1.0, also
+set `GOAI_CENSUS_TEMPLATE=zephyr`. The timing benchmark expects completed
+traces from a single checkpoint. For the Liquid comparison below all 20
+traces completed.
+
+```sh
+export GOAI_CENSUS_GGUF=/path/to/model.gguf
+go test ./cmd/gollama -run '^TestToolSchemaForcedTokenCensus$' -v -count=1 > census.log
+sed -n 's/^.*CENSUS //p' census.log > rows.jsonl
+export GOAI_CENSUS_ROWS="$PWD/rows.jsonl"
+go test ./cmd/gollama -run '^$' -bench '^BenchmarkForcedTokenReplay$' -benchtime=1x -count=1
+```
+
+For an independent check, run this from the repository root with Python's
+`jsonschema==4.23.0` installed. A length-limited response can contain a
+partial JSON document.
+
+```python
+import json
+from pathlib import Path
+from jsonschema import Draft7Validator
+
+fixtures = json.loads(Path("cmd/gollama/testdata/forced_token_schemas.json").read_text())
+validators = {case["name"]: Draft7Validator(case["schema"]) for case in fixtures}
+for line in Path("rows.jsonl").read_text().splitlines():
+    row = json.loads(line)
+    if row["finish"] == "stop":
+        validators[row["schema"]].validate(json.loads(row["content"]))
+```

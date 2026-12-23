@@ -1,0 +1,130 @@
+[
+  {
+    "name": "bash",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "The bash command to execute"
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
+    "prompts": [
+      "The command is pwd.",
+      "The command is ls -l src."
+    ]
+  },
+  {
+    "name": "git_status",
+    "schema": {
+      "properties": {
+        "repo_path": {
+          "description": "The path to the Git repository.",
+          "title": "Repo Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo_path"
+      ],
+      "type": "object",
+      "title": "statusArguments"
+    },
+    "prompts": [
+      "Repository path /work/widget.",
+      "Repository path /tmp/research-notes."
+    ]
+  },
+  {
+    "name": "git_show",
+    "schema": {
+      "properties": {
+        "repo_path": {
+          "description": "The path to the Git repository.",
+          "title": "Repo Path",
+          "type": "string"
+        },
+        "revision": {
+          "description": "The commit to show: a branch, tag, commit SHA or relative revision (HEAD~1). <revision>:<path> shows a file's contents or a directory's listing at that revision",
+          "title": "Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo_path",
+        "revision"
+      ],
+      "type": "object",
+      "title": "showArguments"
+    },
+    "prompts": [
+      "Show revision HEAD~1 in /work/widget.",
+      "Show revision main in /tmp/research-notes."
+    ]
+  },
+  {
+    "name": "get_current_weather",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "location": {
+          "type": "string",
+          "description": "The city and state, e.g. San Francisco, CA"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "celsius",
+            "fahrenheit"
+          ],
+          "description": "The temperature unit to use. Infer this unit from the forecast location."
+        }
+      },
+      "required": [
+        "location",
+        "format"
+      ]
+    },
+    "prompts": [
+      "Weather in Boston, MA. Use Fahrenheit.",
+      "Weather in Berlin, Germany. Use Celsius."
+    ]
+  },
+  {
+    "name": "get_n_day_weather_forecast",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "location": {
+          "type": "string",
+          "description": "The city and state, e.g. San Francisco, CA"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "celsius",
+            "fahrenheit"
+          ],
+          "description": "The temperature unit to use. Infer this unit from the forecast location."
+        },
+        "num_days": {
+          "type": "integer",
+          "description": "The number of days to forecast"
+        }
+      },
+      "required": [
+        "location",
+        "format",
+        "num_days"
+      ]
+    },
+    "prompts": [
+      "Forecast for Berlin, Germany for three days in Celsius.",
+      "Forecast for Boston, MA for five days in Fahrenheit."
+    ]
+  }
+]
