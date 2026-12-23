@@ -18,7 +18,10 @@ func TestPagedAttentionSharedPrefix(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !(Backend{}).PagedF16KVAvailable() || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro paged KV and recorder profiling")
 	}
-	const shared, short, stride = 80, 40, 100 // pages
+	const shared, short, stride = 81, 40, 100 // pages
+	// This row ends inside the prefix. Its table still lists later pages, as
+	// after a truncated sequence.
+	const ends = -60
 	all := func(n int) (rows []int) {
 		for range n {
 			rows = append(rows, shared)
@@ -27,6 +30,7 @@ func TestPagedAttentionSharedPrefix(t *testing.T) {
 	}
 	mixed := []int{0, shared, shared, short, shared, 0, shared, shared, shared, short, shared, shared, shared, 0, shared,
 		shared, shared, shared, shared, shared, shared}
+	ending := append(all(15), ends)
 	for _, tc := range []struct {
 		dim, heads, kvHeads int
 		rows                []int // number of leading pages from the common prefix
@@ -35,6 +39,7 @@ func TestPagedAttentionSharedPrefix(t *testing.T) {
 	}{
 		{128, 32, 8, all(16), 0, true},
 		{128, 32, 8, all(8), 0, true},
+		{128, 32, 8, ending, 0, true},
 		{128, 32, 8, all(5), 0, true},
 		{128, 32, 8, all(3), 0, false},
 		{128, 32, 8, mixed, 0, true},
@@ -107,6 +112,9 @@ func TestPagedAttentionSharedPrefix(t *testing.T) {
 				if i == rows-1 {
 					full = shared // the last row has only its own token
 				}
+				if common < 0 {
+					full, common = -common, shared
+				}
 				for p := range full {
 					page := prefix[p]
 					if p >= common {
@@ -117,6 +125,9 @@ func TestPagedAttentionSharedPrefix(t *testing.T) {
 					}
 					pages[i] = append(pages[i], page)
 					table[i*stride+p] = address(page)
+				}
+				for p := full + 1; p < shared; p++ {
+					table[i*stride+p] = address(prefix[p])
 				}
 				own := pool + 2*i // written by this step
 				pages[i] = append(pages[i], own)
