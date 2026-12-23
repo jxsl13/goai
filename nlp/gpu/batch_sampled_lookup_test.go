@@ -52,6 +52,11 @@ func sampledLookupRequests(t *testing.T, vocab int) []lookupRequest {
 		{"bias", false, func(uint64) BatchRequest {
 			return BatchRequest{LogitBias: map[int]float32{3: 0.05, 5: float32(math.Inf(-1))}}
 		}},
+		{"penalty and bias", false, func(seed uint64) BatchRequest {
+			req := sample(func(s *nlp.Sampler) { s.Temperature, s.TopK, s.RepeatPenalty = 0, 20, 1.02 })(seed)
+			req.LogitBias = map[int]float32{3: 0.05, 5: float32(math.Inf(-1))}
+			return req
+		}},
 		{"grammar", false, guided(func(uint64) nlp.TokenSampler { return nlp.Greedy() })},
 		{"sampled grammar", true, guided(func(seed uint64) nlp.TokenSampler {
 			s := nlp.NewSampler(seed)
@@ -217,5 +222,72 @@ func TestSampledLookupLeavesLogprobsAlone(t *testing.T) {
 	}
 	if stats := stream.SpeculationStats(); stats.Proposed != 0 {
 		t.Fatalf("proposed %d drafts", stats.Proposed)
+	}
+}
+
+type countingSampler struct {
+	nlp.TokenSampler
+	calls int
+}
+
+func (s *countingSampler) SampleWithHistory(logits []float64, history []int) int {
+	s.calls++
+	return s.TokenSampler.SampleWithHistory(logits, history)
+}
+
+// A window that contains the end of a request neither draws past it nor calls
+// the token callback twice.
+func TestSampledLookupStopsAtEnd(t *testing.T) {
+	dec := &noisyDecoder{schedulerTestDecoder: schedulerTestDecoder{slots: 1}}
+	sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{Speculative: SpeculativePromptLookup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sch.Close()
+	base := nlp.NewSampler(1)
+	base.Temperature = 0.01
+	sampler := &countingSampler{TokenSampler: base}
+	callbacks := 0
+	req := BatchRequest{Sampler: sampler, MaxNew: 40, Options: []nlp.GenerateOption{
+		nlp.WithTokenCallback(func(token int) bool { callbacks++; return callbacks > 12 && token == 4 }),
+	}}
+	for i := range 34 {
+		req.Prompt = append(req.Prompt, i%10)
+	}
+	stream, err := sch.Submit(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := 0
+	for {
+		if _, err := stream.Next(t.Context()); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		tokens++
+	}
+	if dec.windows == 0 || callbacks != tokens {
+		t.Errorf("%d callbacks for %d tokens, %d windows", callbacks, tokens, dec.windows)
+	}
+
+	// An end token is known before the callback runs.
+	sampler.calls = 0
+	req.Options = []nlp.GenerateOption{nlp.WithEOS(9)}
+	dec.windows = 0
+	if stream, err = sch.Submit(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	tokens = 0
+	for {
+		if _, err := stream.Next(t.Context()); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		tokens++
+	}
+	if dec.windows == 0 || sampler.calls != tokens {
+		t.Errorf("%d draws for %d tokens, %d windows", sampler.calls, tokens, dec.windows)
 	}
 }

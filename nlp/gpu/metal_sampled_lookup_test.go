@@ -5,10 +5,12 @@ package gpu
 import (
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
@@ -113,7 +115,7 @@ func TestMetalSampledLookupMatchesOrdinary(t *testing.T) {
 }
 
 // Drawing from one row of a window equals drawing from a buffer that holds
-// only this row, for every sampling path.
+// only this row and sampling on the host, for every sampling path.
 func TestMetalLogitsRowMatchesSingleRow(t *testing.T) {
 	model, err := NewBatchedQuantMetalFromGGUF(mappedLlamaFixture(t), 1, 96)
 	if err != nil {
@@ -158,6 +160,10 @@ func TestMetalLogitsRowMatchesSingleRow(t *testing.T) {
 				if got != want {
 					t.Errorf("%s, row %d, seed %d: %d, want %d", kind.name, row, seed, got, want)
 				}
+				req := kind.make(seed)
+				if host := sampleBatchRow(req.Sampler, values[row*width:(row+1)*width], make([]float64, width), history, req.LogitBias); got != host {
+					t.Errorf("%s, row %d, seed %d: %d, host %d", kind.name, row, seed, got, host)
+				}
 				drawn[want] = true
 			}
 			single.Release()
@@ -165,5 +171,75 @@ func TestMetalLogitsRowMatchesSingleRow(t *testing.T) {
 		if len(drawn) < 3 {
 			t.Errorf("%s: only drew %v", kind.name, drawn)
 		}
+	}
+}
+
+type scorePicker struct {
+	t      *testing.T
+	greedy bool
+	rows   int
+}
+
+func (p *scorePicker) picksWindow(int) bool { return !p.greedy }
+
+func (p *scorePicker) pickToken(_ int, _ []int, logits gpudecode.BatchLogits) (int, error) {
+	row := make([]float32, logits.Cols())
+	if err := logits.DownloadF32(row); err != nil {
+		return 0, err
+	}
+	best := 0
+	for i, v := range row {
+		if math.IsInf(float64(v), -1) {
+			p.t.Fatalf("row %d lacks the score of token %d", p.rows, i)
+		}
+		if v > row[best] {
+			best = i
+		}
+	}
+	p.rows++
+	return best, nil
+}
+
+// The head screen drops scores that cannot win, but a sampler reads them.
+func TestMetalSampledLookupReadsCompleteScores(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 512, Ctx: 128, Dim: 256, Heads: 4, KVHeads: 2,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, func(string) gguf.QuantType { return gguf.Q4_K })
+	delete(raw.Tensors, "output.weight")
+	randomQ6(t, raw, "token_embd.weight", 512, 256, 3, false)
+	out, err := NewBatchedQuantMetalFromGGUF(raw, 1, 0, WithMetalHeadScreen())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	b := out.(*batchedMetalDecoder)
+	verify := func(pick *scorePicker, window []int) []int {
+		seq := b.NewSequence()
+		defer seq.Release()
+		var active lookupPicker
+		if pick != nil {
+			active = pick
+		}
+		verified, err := b.verifySampledBatch([]gpudecode.BatchSequence{seq}, [][]int{window}, active)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Clone(verified[0])
+	}
+	// The first two drafts are what the model predicts.
+	window := []int{7}
+	for range 2 {
+		window = append(window, verify(nil, window)[len(window)-1])
+	}
+	window = append(window, (window[2]+1)%512)
+	want := verify(nil, window)
+	if screenedLogits(t, b.model) == 0 && b.model.headScreen == nil {
+		t.Fatal("the head screen is off")
+	}
+	pick := &scorePicker{t: t}
+	if got := verify(pick, window); !slices.Equal(got, want) || pick.rows != len(want) || len(want) < 3 {
+		t.Fatalf("sampled %v in %d rows, greedy %v", got, pick.rows, want)
 	}
 }
