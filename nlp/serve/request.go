@@ -306,7 +306,10 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 	} else if !out.ignoreEOS {
 		options = []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}
 	}
-	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, SharedPrefix: hints.shared,
+	if req.ExpectedOutputTokens < 0 {
+		return out, fmt.Errorf("expected_output_tokens must be nonnegative")
+	}
+	out.batch = gpu.BatchRequest{Priority: req.Priority, ExpectedOutputTokens: req.ExpectedOutputTokens, Prompt: prompt, MaxNew: maxNew, Sampler: sampler, SharedPrefix: hints.shared,
 		LogitBias: bias, CachePrompt: req.CachePrompt, Options: options}
 	if hints.text != "" {
 		out.batch.LookupText = func() []int { return s.unnumbered(hints.text) }

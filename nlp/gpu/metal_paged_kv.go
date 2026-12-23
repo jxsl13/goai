@@ -318,7 +318,8 @@ type metalPagedKV struct {
 	idle         list.List
 	states       list.List
 	rootHash     metalKVHash
-	diskMinPages int // zero when persistence is disabled
+	diskMinPages int      // zero when persistence is disabled
+	queueMatch   []uint32 // scratch for read-only admission estimates
 	matched      []uint32
 	slabs        [][]buffer
 	table        buffer
