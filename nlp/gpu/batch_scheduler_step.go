@@ -890,6 +890,9 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 			greedy = false
 			verifiable = verifiable && r.lookup != nil
 		}
+		// Decoders without a prefiller read prompts token by token. Such a
+		// row has nothing to emit yet, so it cannot join a window.
+		verifiable = verifiable && r.pos+1 == len(r.history)
 	}
 	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].drafts && mode == SpeculativeDraft {
 		return b.draftStep(dec, b.draft)

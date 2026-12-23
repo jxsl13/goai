@@ -317,3 +317,32 @@ func TestSampledStepFeedsLookupGate(t *testing.T) {
 		t.Fatalf("history %v, gate %+v", r.history, r.lookup)
 	}
 }
+
+// A decoder without a prefiller reads prompts token by token. Drafts of
+// another request must not make such a row emit early.
+func TestLookupWaitsForPromptRows(t *testing.T) {
+	dec := &groupedLookupTestDecoder{lookupTestDecoder: lookupTestDecoder{schedulerTestDecoder{slots: 2}}}
+	b := batchIteration{tokenBudget: 16}
+	repeat := []int{1, 2, 3, 4, 5, 6, 7, 1, 2, 3}
+	for i, r := range []*scheduledBatchRequest{
+		{history: repeat, pos: len(repeat) - 1, promptLen: 7},
+		{history: []int{20, 30, 40}, promptLen: 3},
+	} {
+		seq := dec.NewSequence().(*schedulerTestSequence)
+		seq.pos = r.pos
+		r.ctx, r.seq, r.end, r.logprobs, r.lookup = t.Context(), seq, 24, -1, new(promptLookupGate)
+		r.stream = &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)}
+		b.ready, b.seqs = append(b.ready, r), append(b.seqs, seq)
+		b.tokens = append(b.tokens, int32(r.history[r.pos]))
+		b.groups = append(b.groups, b.tokens[i:i+1])
+	}
+	if err := b.execute(dec, nil, false, SpeculativePromptLookup); err != nil {
+		t.Fatal(err)
+	}
+	if r := b.ready[1]; r.pos != 1 || len(r.history) != 3 || len(r.stream.tokens) != 0 {
+		t.Fatalf("the prompt row is at %d with history %v", r.pos, r.history)
+	}
+	if len(b.ready[0].stream.tokens) != 1 {
+		t.Fatalf("the other row emitted %d tokens", len(b.ready[0].stream.tokens))
+	}
+}
