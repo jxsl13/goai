@@ -70,6 +70,9 @@ func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudeco
 	if limited, ok := seq.(interface{ setPromptLimits(*BatchSchedulerConfig) }); ok {
 		limited.setPromptLimits(&s.cfg)
 	}
+	if media, ok := seq.(mediaBatchSequence); ok && len(r.media) != 0 {
+		media.setMedia(r.media)
+	}
 	r.pos = seq.Len()
 	if !r.preempted {
 		r.stream.cached.Store(int64(r.pos))
@@ -677,6 +680,9 @@ func (b *batchIteration) promptStop(r *scheduledBatchRequest, pos, ctxSize int) 
 		if !r.preempted && r.queuedPrefix > pos {
 			stop = min(stop, r.queuedPrefix)
 		}
+		if media := r.mediaBoundary(pos); media > pos && b.checkpointLimit >= 0 {
+			stop = min(stop, media)
+		}
 	}
 	if boundary := r.shiftBoundary(ctxSize); boundary > pos {
 		stop = min(stop, boundary)
@@ -970,7 +976,7 @@ func (b *batchIteration) advancePrefill(rows int) {
 		if r.preempted {
 			queued = 0
 		}
-		if queued == r.pos {
+		if queued == r.pos || b.checkpointSpacing > 0 && r.reusePrompt && r.mediaBoundary(r.pos-1) == r.pos {
 			r.rememberBlockPrefix(r.pos, branchCheckpoint)
 			continue
 		}
@@ -1004,7 +1010,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 		b.samplingRows = slices.Grow(b.samplingRows[:0], len(b.ready))[:len(b.ready)]
 		for i, r := range b.ready {
 			b.samplingRows[i] = batchSamplingRow{
-				ctx: r.ctx, history: r.history, sampler: r.sampler, logprobs: r.logprobs, bias: r.logitBias,
+				ctx: r.ctx, history: r.samplingHistory(), sampler: r.sampler, logprobs: r.logprobs, bias: r.logitBias,
 				enabled: r.pos+1 >= len(r.history),
 			}
 		}
@@ -1062,7 +1068,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 					continue
 				}
 			}
-			token = sampleBatchRow(sampler, row, b.samplerLogits, r.history, r.logitBias)
+			token = sampleBatchRow(sampler, row, b.samplerLogits, r.samplingHistory(), r.logitBias)
 			if r.logprobs >= 0 && uint(token) < uint(width) {
 				scores = batchHostLogprobs(row, mask, r.logitBias, token, r.logprobs)
 			}

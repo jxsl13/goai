@@ -42,7 +42,9 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		if err != nil {
 			return startupPlan{}, err
 		}
-		if arch, _ := raw.Metadata["general.architecture"].(string); visionArchitecture(arch) {
+		arch, _ := raw.Metadata["general.architecture"].(string)
+		cfg.planning.vision.batches = sharesMediaDecoder(arch, true)
+		if visionArchitecture(arch) {
 			cfg.planning.vision, err = cfg.planning.vision.withImageCache(model.StatePerStream)
 			if err != nil {
 				return startupPlan{}, err
@@ -71,7 +73,9 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		return startupPlan{}, err
 	}
 	report := startupPlan{Plan: fallback, Host: host, Model: model, Profile: cfg.planning.profile, Source: "off", KVType: "f16"}
-	if cfg.planning.q8KV {
+	if cfg.planning.q4Values {
+		report.KVType = "q8q4"
+	} else if cfg.planning.q8KV {
 		report.KVType = "q8"
 	} else if cfg.planning.reconstructedMLA {
 		report.KVType = "f16-reconstructed"
@@ -80,6 +84,11 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		return report, nil
 	}
 	report.Source = "bandwidth fallback"
+	if initial.ExpertSlots > 0 {
+		// Step times depend on the experts that happen to be in memory.
+		report.Source = "off: experts are read on demand"
+		return report, nil
+	}
 	if (!model.Batchable && !cfg.planning.q8KV) || initial.MaxContext < 12 {
 		return report, nil
 	}
@@ -292,7 +301,7 @@ func calibrationProbePlan(plan Plan, model gpu.ModelMemory, cfg settings, budget
 	// Leave a page for the timed steps following the 16K midpoint.
 	probe.MaxContext = min(16*1024+32, plan.MaxContext)
 	probe.Speculation = gpu.SpeculativeAuto
-	req := gpu.MetalMemoryRequest{Slots: probe.Capacity, Context: probe.MaxContext, Q8: cfg.planning.q8KV, Budget: budget}
+	req := gpu.MetalMemoryRequest{Slots: probe.Capacity, Context: probe.MaxContext, Q8: cfg.planning.q8KV, Q4Values: cfg.planning.q4Values, Budget: budget}
 	if plan.PoolTokens > 0 {
 		// The long anchor and short grid reuse the same pages. Allow
 		// every probe slot to cross the page boundary at 512 tokens.

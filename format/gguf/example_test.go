@@ -1,6 +1,7 @@
 package gguf_test
 
 import (
+	"bytes"
 	"fmt"
 	"sort"
 
@@ -124,4 +125,28 @@ func ExampleRawFileHandle_Fingerprint() {
 	fmt.Println(len(id))
 	// Output:
 	// 32
+}
+
+// Read one row of a matrix from the file instead of the memory mapping.
+func ExampleTensorReader() {
+	model, err := gguf.OpenRawModel("testdata/sample.gguf")
+	if err != nil {
+		panic(err)
+	}
+	defer model.Close()
+	files, err := model.OpenTensorReader()
+	if err != nil {
+		panic(err)
+	}
+	defer files.Close()
+	weight, err := files.Section("dense_f32")
+	if err != nil {
+		panic(err)
+	}
+	row := make([]byte, 4*model.Tensors["dense_f32"].Shape[1])
+	if _, err := weight.ReadAt(row, int64(len(row))); err != nil {
+		panic(err)
+	}
+	fmt.Println(weight.Size(), len(row), bytes.Equal(row, model.Tensors["dense_f32"].Data[len(row):2*len(row)]))
+	// Output: 24 12 true
 }
