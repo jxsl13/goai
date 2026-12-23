@@ -40,13 +40,15 @@ func TestBatchedQwen35MetalMTPMaintainsDraftAndPromptState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			scheduler, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+			scheduler, err := newBatchScheduler(dec, BatchSchedulerConfig{
 				ReusePrompt: true, Speculative: SpeculativeMTP, PrefillChunk: 2, TokenBudget: 6,
 			})
 			if err != nil {
 				dec.Close()
 				t.Fatal(err)
 			}
+			scheduler.ungatedMTP = true
+			go scheduler.run()
 			defer scheduler.Close()
 
 			prompts := [][]int{{3, 17, 42, 5, 63, 0, 29}, {11, 12, 4, 22, 6}, {18}}

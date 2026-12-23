@@ -51,7 +51,7 @@ func (b *batchIteration) mtpStep(dec mtpBatchDecoder) (bool, error) {
 		return false, nil
 	}
 	var gate *mtpGate
-	if rows < len(b.mtpGates) {
+	if rows < len(b.mtpGates) && !b.ungatedMTP {
 		gate = &b.mtpGates[rows]
 		if gate.paused {
 			pauseMTP(b.ready)

@@ -190,9 +190,13 @@ type BatchScheduler struct {
 	lookup   bool
 	mtpSlots int
 	draft    *DraftModel
-	wake     chan struct{}
-	stop     chan struct{}
-	done     chan struct{}
+	// ungatedMTP drafts however long the cycles take. Tests of the draft
+	// state set it because they must not depend on timing.
+	ungatedMTP bool
+
+	wake chan struct{}
+	stop chan struct{}
+	done chan struct{}
 
 	mu           sync.Mutex
 	closed       bool

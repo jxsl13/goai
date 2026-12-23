@@ -138,6 +138,7 @@ type batchIteration struct {
 	mtpForkRows       int
 	admitLimit        int                              // active streams at the last refused admission, or zero
 	mtpGates          [batchedLookupSaturation]mtpGate // by active streams
+	ungatedMTP        bool
 	checkpointSpacing int
 	checkpointLimit   int
 	checkpointSlots   int
@@ -168,6 +169,7 @@ func (s *BatchScheduler) run() {
 	step := &batchIteration{
 		observeDecode: s.cfg.ObserveDecode, draft: s.draft,
 		deferPrompts: s.cfg.DisableContinuousBatching,
+		ungatedMTP:   s.ungatedMTP,
 	}
 	if s.mtpSlots > 1 {
 		step.mtpForkRows = min(s.cfg.PrefillBatch, s.cfg.TokenBudget)
