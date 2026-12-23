@@ -7830,7 +7830,7 @@ static id<MTLLibrary> m2_library(M2Library kind) {
 
 typedef enum {
     M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE,
-    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2RectQueryFlags, M2ScratchCount
+    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2SharedValuePartials, M2RectQueryFlags, M2PadInput, M2PadOutput, M2ScratchCount
 } M2ScratchKind;
 
 // A five-way split of 512 queries, 16 heads and 256 features takes about 40 MiB.
@@ -9496,6 +9496,23 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
     size_t weightElement = type == 1 ? sizeof(uint16_t) : sizeof(float);
     MPSDataType weightType = type == 1 ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
     recorder_end_active_compute_encoder(rec);
+    // Mixed-type MPS products on M2 Pro can return NaNs in whole rows when the
+    // batch ends in a partial 64-row tile. Pad private copies of the operands.
+    void *result = out;
+    const int rows = m;
+    if (type == 1 && gDeviceIsM2Pro && m % 64 != 0 && m <= INT_MAX - 63) {
+        m = (m + 63) & ~63;
+        id<MTLBuffer> paddedX = recorder_prefill_scratch(rec, M2PadInput, (size_t)m * k * sizeof(float));
+        id<MTLBuffer> paddedOut = recorder_prefill_scratch(rec, M2PadOutput, (size_t)m * n * sizeof(float));
+        id<MTLBlitCommandEncoder> blit = paddedX && paddedOut ? [recorder_command_buffer(rec) blitCommandEncoder] : nil;
+        if (!blit) return false;
+        size_t used = (size_t)rows * k * sizeof(float);
+        [blit copyFromBuffer:(__bridge id<MTLBuffer>)x sourceOffset:0 toBuffer:paddedX destinationOffset:0 size:used];
+        [blit fillBuffer:paddedX range:NSMakeRange(used, (size_t)(m - rows) * k * sizeof(float)) value:0];
+        [blit endEncoding];
+        x = (__bridge void *)paddedX;
+        out = (__bridge void *)paddedOut;
+    }
     MPSMatrixDescriptor *a = [MPSMatrixDescriptor matrixDescriptorWithRows:m columns:k
         rowBytes:(size_t)k * sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor *b = [MPSMatrixDescriptor matrixDescriptorWithRows:n columns:k
@@ -9509,6 +9526,13 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
         initWithDevice:gDevice transposeLeft:NO transposeRight:YES
         resultRows:m resultColumns:n interiorColumns:k alpha:1.0 beta:0.0];
     [product encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:left rightMatrix:right resultMatrix:dst];
+    if (out != result) {
+        id<MTLBlitCommandEncoder> blit = [recorder_command_buffer(rec) blitCommandEncoder];
+        if (!blit) return false;
+        [blit copyFromBuffer:(__bridge id<MTLBuffer>)out sourceOffset:0 toBuffer:(__bridge id<MTLBuffer>)result
+            destinationOffset:0 size:(size_t)rows * n * sizeof(float)];
+        [blit endEncoding];
+    }
     recorder_note_mps_omission(rec);
     return true;
 }

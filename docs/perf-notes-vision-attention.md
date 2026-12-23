@@ -103,8 +103,29 @@ and both follow-ups produced punctuation. A diagnostic replay found
 524,288 nonfinite values in the fresh projection and 248,320 nonfinite
 values in the first logit row. This happened before decoder reuse.
 The Qwen projector now checks its output and retries once on the same
-prepared pixels. A second invalid projection returns an error. The
-specific Metal operation responsible remains unidentified.
+prepared pixels. A second invalid projection returns an error.
+
+The cause turned up when one server layout failed on every 640×427 image.
+All values were finite up to the input of the merger's first projection
+`mm.0`, an MPS product of float32 activations and 4096×4096 binary16 weights.
+Its output had 131,072 nonfinite values, which is 32 whole rows of 260. The
+row count matters: a product that ends in a partial 64-row tile can fail,
+as the quantized prefill paths had already found. The mapped F16 path now
+pads such batches with zero rows on M2 Pro. With one binary per side, the
+unpadded server rejected all 640×427 images in every launch, and the padded
+one answered all of them. Best of 12 runs with 4096×4096 weights, one process
+per side:
+
+| Rows | Unpadded | Padded |
+|---:|---:|---:|
+| 65 | 1.17 ms | 1.17 ms |
+| 260 | 2.41 ms | 2.48 ms |
+| 500 | 4.23 ms | 4.16 ms |
+| 1,040 | 8.08 ms | 8.85 ms |
+
+An isolated product with the same shape did not fail, even after a product
+that filled the output with NaN, so the unit test covers only the results of
+padded batches. The retry stays as a safeguard.
 
 
 The in-memory projection cache follows the feature-reuse idea in
