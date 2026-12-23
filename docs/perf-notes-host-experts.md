@@ -155,3 +155,26 @@ export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
 export GOAI_BENCH_DEEPSEEK_GGUF=/path/to/DeepSeek-V2-Lite-Chat.Q4_K_M.gguf
 GOMAXPROCS=12 go test ./internal/hostmoe -run '^TestHostExpertAssignmentReplay$' -v -count=1
 ```
+
+### Exact short-row projection on M2
+
+Count the rows assigned to each individual expert before sizing a matrix
+kernel. At 64 prompt tokens, Qwen3.6 routes 512 token/expert pairs across
+256 experts. A hot expert may process several rows while many experts
+never run. The ordinary one-row dot and the exact batch tile for 16 or
+more rows cover the two ends of this distribution.
+
+For 2–15 rows, pack four activation rows by feature as FP64 and leave
+each dequantized weight row contiguous in FP32. Use a NEON 4×4 tile,
+widen two consecutive weight values at a time, and accumulate each output
+in ascending feature order. An FP32 product is exactly representable in
+FP64, so each finite dot retains the original reduction. Round to FP32
+once at the end. NaN results take the previous path. The dispatch covers
+the measured M2 family, Q4_K, Q5_K, Q5_0 and Q8_0, and projection widths
+from 512 to 2,048. Previously selected specialized kernels still run first.
+
+The layer replay above compares the complete routed CPU output against the
+previous build. Repeating the six-pair experiment in each build also
+checks that the partition has no effect on the result. Compare the logged
+FP32 fingerprints across binaries as well as within each run. Each
+candidate uses the same quantized weights and the same recorded routes.
