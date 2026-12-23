@@ -246,6 +246,7 @@ type scheduledBatchRequest struct {
 	lookupText          []int // BatchRequest.LookupText
 	ngram               NgramLookup
 	mtp                 bool
+	mtpAccepted         mtpAcceptance
 	logprobs            int
 	logitBias           map[int]float32
 	lora                []float32
@@ -421,7 +422,8 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 			capacity = min(batchedLookupRows, s.cfg.Ngram.Draft+1)
 		}
 	} else if mtp {
-		capacity = 4
+		// One cycle and the token after it, while the reader catches up.
+		capacity = 2 * (maxMTPDepth + 1)
 	}
 	t := &BatchStream{tokens: make(chan BatchToken, capacity), wake: s.signal, prompt: n}
 	s.mu.Lock()
