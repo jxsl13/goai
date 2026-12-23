@@ -350,6 +350,9 @@ func TestMappedF16ProjectionPartialTiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := resident.QMatMul(x)
+		if errors.Is(err, backend.ErrQuantUnsupported) {
+			t.Skip("this GPU has no matrix products with F16 weights")
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
