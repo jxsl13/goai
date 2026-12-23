@@ -142,3 +142,63 @@ interleaved launches per binary. The baseline is main at `c15501660`.
 Both binaries wrote the same text for every prompt. The time to the first token
 did not change measurably. For a prompt of 95,041 tokens that shows 4,500 numbered
 lines, finding and tokenizing the plain lines takes 13 ms.
+
+## Known prefill before a tool returns
+
+On Qwen3.5, rendering a tool call again can change its tokens even when
+the client sends the same visible answer and arguments. We replayed the
+first 24 adjacent assistant-turn pairs in each of 11 public mini-SWE-agent
+2.4.6 sessions. Each pair contained a completed tool call and its tool
+result. Select one trajectory per repository by taking the smallest
+SHA-256 of the UTF-8 string `2448/` followed by its dataset-relative path.
+The sample covers these sessions' early tool turns. [Pinned Qwen3.5-9B traces](https://huggingface.co/datasets/SWE-Radar/Qwen3.5-9b-Pro-V2-Eval/tree/8dec35b26d67deb842d163fd12c920fe3817d4bb)
+
+Render the previous prompt with older assistant reasoning omitted. For the
+next prompt, vary only the most recent assistant's reasoning. Use the same
+bash schema, arguments, tool results and thinking-enabled generation prompt
+in both renders. Tokenize with GoAI's `EncodeSpecial`. Compare the previous
+and next totals with the provider's recorded `usage.prompt_tokens`. The
+saved assistant message and provider response agreed on the reasoning
+field in all 264 pairs. The runs identify a custom `JournalModel` wrapper,
+so this comparison measures the effective prompt and leaves the source of
+any omission unresolved. The traces recorded usage totals. Raw generated token IDs
+and cache-hit counts were unavailable. [Agent request preparation](https://github.com/SWE-agent/mini-swe-agent/blob/v2.4.6/src/minisweagent/models/litellm_model.py)
+· [Tool schema and timestamps](https://github.com/SWE-agent/mini-swe-agent/blob/v2.4.6/src/minisweagent/models/utils/actions_toolcall.py)
+
+* On 235 pairs, only the omitted-reasoning render matched the recorded
+  growth. Both variants matched on 24 pairs with empty reasoning. Neither
+  matched on five.
+* On **216 pairs across all 11 sessions**, the prior and omitted-next
+  *absolute* counts also matched, and retaining the nonempty returned
+  reasoning changed the next count. Results below use this cohort.
+  Agreement in length supports the replay but cannot establish byte-for-byte
+  identity with an unlogged provider request.
+* In every one of those replays the next token array forked **one token
+  before the previous prompt ended**. The empty thinking block changes the
+  newline at the generation boundary. A state at the previous prompt end
+  is already past the fork, regardless of which tokens the model sampled.
+  Count the stable rendered prefix through the assistant turn end, stopping
+  before the tool response. Beyond the fork there were 42,413 already-known
+  tokens, median 49 and 95th percentile 1,506. An older or evicted recurrent
+  checkpoint can increase the actual work.
+
+The visible answer and serialized function call accounted for 41,549 of
+those tokens (median 45, 95th percentile 1,502). Tool intervals measured
+from the saved assistant timestamp to the last tool-result timestamp had
+a median of 187 ms. At an illustrative 350 prompt tokens/s with immediate
+admission, `min(answer-body tokens, tool seconds × 350)` gives about
+9,917 tokens that could finish inside those intervals, or 24% of the body.
+The 18 turns with at least 512 body tokens contained 31,492 of them, but
+only about 1,470 fit inside their tool intervals under the same calculation.
+This estimate excludes queueing, checkpoint costs and the time to submit
+the next request. Measure first-token latency separately at the scheduler boundary.
+
+Reproduce one session with the checkpoint's vocabulary only. The
+[trace manifest](../internal/benchcompare/qwentooltrace/testdata/public-traces.sha256)
+lists the full cohort. The command emits one JSON record per eligible turn.
+
+```sh
+base=https://huggingface.co/datasets/SWE-Radar/Qwen3.5-9b-Pro-V2-Eval/resolve/8dec35b26d67deb842d163fd12c920fe3817d4bb
+trace=$(awk 'NR == 1 {print $2}' internal/benchcompare/qwentooltrace/testdata/public-traces.sha256)
+curl -fsSL "$base/$trace" | go run ./internal/benchcompare/qwentooltrace -model "$GGUF" -
+```
