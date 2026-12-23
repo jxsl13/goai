@@ -64,6 +64,9 @@ type Plan struct {
 	TokenBudget int
 	// PrefillChunk limits rows for a standalone prefill pass.
 	PrefillChunk int
+	// MergedPrefill limits a lone prompt's pass over several chunks that
+	// share one read of the expert weights. Zero disables such passes.
+	MergedPrefill int
 	// PromptChunk limits prompt rows added to an iteration with running decodes.
 	PromptChunk int
 	// WeightCacheBytes reserves optional expanded weights.
@@ -175,7 +178,22 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		}
 		budget -= draftBytes
 	}
-	request, capacity, err := findPlanMemory(model, user, budget, maxSlots, plan.PrefillChunk, paged)
+	var request gpu.MetalMemoryRequest
+	var capacity gpu.MetalMemoryCapacity
+	if rows := mergedPrefillRows(model, user, plan, paged); rows > 0 {
+		// Wider projections round differently, which can change the experts
+		// a token selects. Merged passes are faster without that.
+		chunk, extra := min(plan.PrefillChunk, defaultPrefillRows), int64(rows)*model.MergedExpertRow
+		request, capacity, err = findPlanMemory(model, user, budget-extra, maxSlots, chunk, paged)
+		if err == nil && request.ScratchRows == chunk {
+			budget -= extra
+			plan.PrefillChunk, plan.MergedPrefill = chunk, rows
+			plan.Reasons = append(plan.Reasons, fmt.Sprintf("a lone prompt reads each expert once per %d rows, using %d MiB", rows, extra>>20))
+		}
+	}
+	if plan.MergedPrefill == 0 {
+		request, capacity, err = findPlanMemory(model, user, budget, maxSlots, plan.PrefillChunk, paged)
+	}
 	if err != nil {
 		return Plan{}, fmt.Errorf("%w (host available %.2f GiB, Metal available %.2f GiB, margin %.2f GiB)", err,
 			float64(host.HostAvailable)/float64(gib), float64(max(0, host.MetalBudget-host.MetalAllocated))/float64(gib),

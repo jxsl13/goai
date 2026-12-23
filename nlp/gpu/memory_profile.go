@@ -47,6 +47,10 @@ type ModelMemory struct {
 	// streamed attention and routed expert products in a 2,048-row prefill.
 	// Zero means the model layout does not support this path.
 	StreamedMLAWorkspace int64
+	// MergedExpertRow is the extra storage per prompt row of a pass that
+	// merges the experts of several chunks, see [BatchSchedulerConfig].
+	// Zero means the model layout does not support this path.
+	MergedExpertRow int64
 	// Draft describes the optional embedded next-token predictor.
 	Draft *DraftMemory
 
