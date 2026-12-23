@@ -27,6 +27,7 @@ func TestMetalMixedStep(t *testing.T) {
 	if (metal.Backend{}).PagedF16KVAvailable() {
 		t.Run("paged", func(t *testing.T) { checkMetalMixedStep(t, WithMetalKVPoolTokens(128)) })
 		t.Run("pagedQ8", func(t *testing.T) { checkMetalMixedStep(t, WithMetalKVPoolTokens(128), WithMetalKVQ8()) })
+		t.Run("pagedQ8Q4", func(t *testing.T) { checkMetalMixedStep(t, WithMetalKVPoolTokens(128), WithMetalKVQ8Q4()) })
 	}
 }
 
@@ -526,6 +527,7 @@ func TestDensePrefillSelectedRows(t *testing.T) {
 	if (metal.Backend{}).PagedF16KVAvailable() {
 		t.Run("paged", func(t *testing.T) { checkDensePrefillSelectedRows(t, WithMetalKVPoolTokens(1024)) })
 		t.Run("pagedQ8", func(t *testing.T) { checkDensePrefillSelectedRows(t, WithMetalKVPoolTokens(1024), WithMetalKVQ8()) })
+		t.Run("pagedQ8Q4", func(t *testing.T) { checkDensePrefillSelectedRows(t, WithMetalKVPoolTokens(1024), WithMetalKVQ8Q4()) })
 	}
 }
 

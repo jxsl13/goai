@@ -239,7 +239,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 	if state.b == nil {
 		return
 	}
-	if err := b.model.copyQwen35State(state.b, seq.slot, 0, false, false); err != nil {
+	if err := b.copySlotState(state.b, seq.slot, false); err != nil {
 		b.releasePrefixState(state)
 		return
 	}

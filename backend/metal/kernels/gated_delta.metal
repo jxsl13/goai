@@ -109,6 +109,8 @@ kernel void gated_delta_history(device const float4 *qkv [[buffer(0)]],
 }
 
 constant bool saveFirstState [[function_constant(0)]];
+// A verification pass reads the state and leaves it as it was.
+constant bool keepState [[function_constant(3)]];
 
 struct DeltaOutput {
     uint heads, gateStride, gateOffset;
@@ -213,6 +215,7 @@ kernel void gated_delta128(device const float4 *query [[buffer(0)]],
             }
         }
     }
+    if (keepState) return;
     for (uint i = 0; i < 8; i++) {
         next[baseRow * 32 + lane + 4*i] = state[i];
     }

@@ -51,6 +51,7 @@ type calibrationKey struct {
 	Revision, GoVersion, Model, GPUName, OSVersion string
 	GPUCores                                       int
 	OnBattery, LowPower, Q8                        bool
+	Q4Values                                       bool `json:",omitempty"`
 	Parallel, Context, SlotContext, LoadMode       int
 	PoolBytes                                      int64
 	Paged, Profile                                 string
@@ -64,7 +65,7 @@ func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host,
 		Budget: cfg.planning.calibrateBudget, TokenBudget: cfg.explicitTokenBudget(), Speculation: cfg.speculative,
 		VisionBytes: cfg.planning.vision.fixed, Version: calibrationVersion, BatchLayout: cfg.batchLayout,
 		GPUName: host.GPUName, GPUCores: host.GPUCores, OSVersion: host.OSVersion,
-		OnBattery: host.OnBattery, LowPower: host.LowPower, Q8: cfg.planning.q8KV,
+		OnBattery: host.OnBattery, LowPower: host.LowPower, Q8: cfg.planning.q8KV, Q4Values: cfg.planning.q4Values,
 		Parallel: cfg.parallel, Context: cfg.totalContext, SlotContext: cfg.slotContext,
 		PoolBytes: cfg.kvPoolBytes, LoadMode: int(cfg.loadMode),
 		Profile: cfg.planning.profile, MinStreamTPS: cfg.planning.minStreamTPS,

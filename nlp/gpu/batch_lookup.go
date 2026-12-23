@@ -126,8 +126,84 @@ type lookupBatchDecoder interface {
 }
 
 type groupedLookupDecoder interface {
-	lookupBatchCapacity() int
 	verifyLookupBatch([]gpudecode.BatchSequence, [][]int) ([][]int, error)
+}
+
+// A sampledLookupDecoder lets the scheduler select the tokens of a window.
+type sampledLookupDecoder interface {
+	verifySampledBatch([]gpudecode.BatchSequence, [][]int, lookupPicker) ([][]int, error)
+}
+
+func (b *batchIteration) picksWindow(i int) bool { return !b.ready[i].greedy() }
+
+// pickToken runs the sampler of a request once for each token that it will
+// emit, so its random stream, penalties and grammar advance as in ordinary
+// decoding.
+func (b *batchIteration) pickToken(i int, accepted []int, logits gpudecode.BatchLogits) (int, error) {
+	r := b.ready[i]
+	if len(accepted) == 0 {
+		b.pickHistory = append(b.pickHistory[:0], r.history...)
+	} else {
+		last := accepted[len(accepted)-1]
+		control := r.control
+		control.TokenCallback = nil // it runs when the token is emitted
+		if control.Stop(last, r.sampler) {
+			return -1, nil // the request ends before this token
+		}
+		b.pickHistory = append(b.pickHistory, last)
+	}
+	b.scoreStride = 0
+	b.samplingRows = append(b.samplingRows[:0], batchSamplingRow{history: b.pickHistory, sampler: r.sampler, logprobs: -1, bias: r.logitBias, enabled: true})
+	picks, used, err := b.maskedDraw(logits)
+	clear(b.samplingRows)
+	if used || err != nil {
+		if err != nil {
+			return 0, err
+		}
+		return int(picks[0]), nil
+	}
+	width := logits.Cols()
+	b.host = slices.Grow(b.host[:0], width)[:width]
+	b.samplerLogits = slices.Grow(b.samplerLogits[:0], width)[:width]
+	if err := logits.DownloadF32(b.host); err != nil {
+		return 0, err
+	}
+	return sampleBatchRow(r.sampler, b.host, b.samplerLogits, b.pickHistory, r.logitBias), nil
+}
+
+// decodePlain decodes one token per request without a draft and shows it to
+// the lookup gates.
+func (b *batchIteration) decodePlain(dec gpudecode.BatchedLlama, rows int, start time.Time, adaptive bool) error {
+	greedy := !slices.ContainsFunc(b.ready[:rows], func(r *scheduledBatchRequest) bool { return !r.greedy() })
+	var next []int32
+	var err error
+	if greedy {
+		next, err = b.decodeOrdinary(dec, rows)
+	} else {
+		b.plainLengths = b.plainLengths[:0]
+		for _, r := range b.ready[:rows] {
+			b.plainLengths = append(b.plainLengths, len(r.history))
+		}
+		err = b.decodeSampled(dec, rows)
+	}
+	if err != nil {
+		return err
+	}
+	elapsed := time.Since(start)
+	for i, r := range b.ready[:rows] {
+		if !adaptive || r.lookup == nil {
+			continue
+		}
+		if greedy {
+			r.lookup.observePlain(int(next[i]), elapsed)
+		} else if n := b.plainLengths[i]; n < len(r.history) {
+			r.lookup.observePlain(r.history[n], elapsed)
+		}
+	}
+	if greedy {
+		return b.emit(next, nil, true)
+	}
+	return nil
 }
 
 func (r *scheduledBatchRequest) lookupDraft(limit int, adaptive bool) []int {
@@ -190,28 +266,29 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 	start := time.Now()
 
 	guesses := r.lookupDraft(limit, adaptive)
-	if len(guesses) == 0 {
-		next, err := b.decodeOrdinary(dec, 1)
-		if err != nil {
-			return err
-		}
-		if err := r.ctx.Err(); err != nil {
-			r.finish(err)
-			return nil
-		}
-		r.pos++
-		now := time.Now()
-		if adaptive {
-			gate.observePlain(int(next[0]), now.Sub(start))
-		}
-		b.emitToken(r, int(next[0]), nil, now)
-		return nil
+	b.plainSteps++
+	if len(guesses) != 0 || len(gate.shadow) != 0 {
+		b.plainSteps = 0 // a draft is near, so no further step runs ahead
+	}
+	if len(guesses) == 0 || b.pendingAhead() {
+		return b.decodePlain(dec, 1, start, adaptive)
 	}
 
 	var scratch [batchedLookupRows]int
 	window := append(scratch[:1], guesses...)
 	window[0] = r.history[r.pos]
-	verified, err := dec.(lookupBatchDecoder).verifyLookup(r.seq, window)
+	var verified []int
+	var err error
+	if r.greedy() {
+		verified, err = dec.(lookupBatchDecoder).verifyLookup(r.seq, window)
+	} else {
+		var batch [][]int
+		b.lookupWindows = append(b.lookupWindows[:0], window)
+		if batch, err = dec.(sampledLookupDecoder).verifySampledBatch(b.seqs[:1], b.lookupWindows, b); err == nil {
+			verified = batch[0]
+		}
+		b.lookupWindows = b.lookupWindows[:0]
+	}
 	if err != nil {
 		return err
 	}
@@ -269,7 +346,6 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 	for i, r := range b.ready {
 		b.lookupWindows[i] = append(b.lookupWindows[i][:0], r.history[r.pos])
 	}
-	checkpoints := lookup.lookupBatchCapacity()
 	adaptive := mode == SpeculativeAuto
 	start := time.Now()
 	drafts := 0
@@ -291,9 +367,6 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 				continue
 			}
 		}
-		if checkpoints <= 0 {
-			continue
-		}
 		guesses := r.lookupDraft(limit, adaptive)
 		if probing {
 			// Keep enough shadow predictions to measure confidence while
@@ -302,7 +375,6 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 		}
 		if len(guesses) > 0 {
 			b.lookupWindows[row] = append(b.lookupWindows[row], guesses...)
-			checkpoints--
 			remaining -= len(guesses)
 			drafts += len(guesses)
 			probed = probed || probing
@@ -310,21 +382,15 @@ func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup gr
 	}
 	b.nextLookup = (b.nextLookup + 1) % rows
 	if drafts == 0 {
-		next, err := b.decodeOrdinary(dec, rows)
-		if err != nil {
-			return err
-		}
-		now := time.Now()
-		if adaptive {
-			for i, r := range b.ready {
-				if r.lookup != nil {
-					r.lookup.observePlain(int(next[i]), now.Sub(start))
-				}
-			}
-		}
-		return b.emit(next, nil, true)
+		return b.decodePlain(dec, rows, start, adaptive)
 	}
-	verified, err := lookup.verifyLookupBatch(b.seqs[:rows], b.lookupWindows)
+	var verified [][]int
+	var err error
+	if slices.ContainsFunc(b.ready, func(r *scheduledBatchRequest) bool { return !r.greedy() }) {
+		verified, err = dec.(sampledLookupDecoder).verifySampledBatch(b.seqs[:rows], b.lookupWindows, b)
+	} else {
+		verified, err = lookup.verifyLookupBatch(b.seqs[:rows], b.lookupWindows)
+	}
 	if err != nil {
 		return err
 	}

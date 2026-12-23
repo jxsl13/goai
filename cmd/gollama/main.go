@@ -331,7 +331,12 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				model.LoRA = cfg.lora
 				release = engine.close
 				if projector != "" {
-					projected, visionErr := openMediaEngine(raw, projector, engine.context, cfg.mmprojOffload, cfg.cpuExpertLayers)
+					arch, _ := raw.Metadata["general.architecture"].(string)
+					var shared serve.Engine
+					if sharesMediaDecoder(arch, plan.Plan.PoolBytes > 0) {
+						shared = engine
+					}
+					projected, visionErr := openMediaEngine(raw, projector, engine.context, cfg.mmprojOffload, cfg.cpuExpertLayers, shared)
 					if visionErr != nil {
 						engine.close(false)
 						return model, nil, props, visionErr

@@ -8,7 +8,7 @@ import (
 
 func (b *batchIteration) decodeOrdinary(dec gpudecode.BatchedLlama, rows int) ([]int32, error) {
 	before, started := b.startDecodeTiming(rows)
-	next, err := dec.Decode(b.seqs[:rows], b.tokens[:rows])
+	next, err := b.decodeGreedy(dec, rows)
 	if err == nil && rows == 1 {
 		b.rememberRow(nil)
 	}

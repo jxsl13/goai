@@ -57,6 +57,10 @@ func resourceHandles(buffers []gpudecode.Buffer, weights []gpudecode.Weight) []u
 			add(w.handle)
 		case *mappedDecodeWeight:
 			add(w.handle)
+		case *headScreen:
+			add(w.plane)
+		case *streamedExperts:
+			add(w.bank.weights)
 		case *residentMoE:
 			add(w.handles[:]...)
 		case *residentSiTUExperts:

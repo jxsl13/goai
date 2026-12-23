@@ -755,7 +755,8 @@ control launch still refused the fit before a successful retry.
 With the default reserve on the sampled host, the full Qwen3.8-27B
 and Qwen3.6-35B checkpoints needed another 5.75 and 8.22 GiB,
 respectively. The separate Qwen4-35B shard set declares
-`qwen4exp`, which the integrated server does not currently load.
+`qwen4exp`, which the integrated server did not load at the time. It
+does now, see the [Qwen4 notes](perf-notes-qwen4.md).
 
 ## Short Q8_0 projections in routed Qwen decode
 

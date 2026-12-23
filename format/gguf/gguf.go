@@ -778,7 +778,11 @@ func openRawFile(path string, mode LoadMode) (*RawFileHandle, error) {
 		if fi, statErr := f.Stat(); statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 &&
 			fi.Size() <= int64(^uint(0)>>1) {
 			if mapped, ok := mmapFileReadOnly(f, int(fi.Size())); ok {
-				return openRawMapped(mapped, func() error { return munmapFile(mapped) })
+				h, err := openRawMapped(mapped, func() error { return munmapFile(mapped) })
+				if absolute, pathErr := filepath.Abs(path); err == nil && pathErr == nil {
+					h.owner.parts[0].path, h.owner.parts[0].info = absolute, fi
+				}
+				return h, err
 			}
 		} else if mode == LoadMmap && statErr != nil {
 			return nil, fmt.Errorf("gguf: stat checkpoint %q: %w", path, statErr)

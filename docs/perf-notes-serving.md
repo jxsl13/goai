@@ -99,7 +99,7 @@ All corresponding answers and requested logprobs matched. The replay reported 1,
 
 ## Prompt lookup for code edits
 
-This comparison used one active greedy request. The selected policy uses up to 24 draft tokens and matches suffixes of up to eight tokens. On a rejected Qwen3.5 window it restores recurrent state and replays the accepted prefix as a cache-only chunk.
+This comparison used one active greedy request. The selected policy uses up to 24 draft tokens and matches suffixes of up to eight tokens. On a rejected Qwen3.5 window it restored recurrent state and replayed the accepted prefix as a cache-only chunk. Since #2444, the next pass advances the state over the accepted rows instead; see [the speculation notes](perf-notes-qwen35-speculation.md#rejected-drafts-without-a-second-pass-december-23-2026).
 
 The M2 Pro ran Qwen3.5-9B-Q4_K_M under Go 1.27.5. The code-edit request supplied identical 1,440 input token IDs to both servers, framing the first 4,500 characters of `nlp/gpu/promptlookup.go` as a rename of `draft` to `proposal`. The prose control requested an original explanation of how urban parks affect neighborhood temperatures. Decode rates use the time from the first to the last SSE content event and exclude prompt ingestion. The engines alternated, with the run order reversed in the second round. The peer was [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171) with `--spec-type ngram-simple`, Metal and Flash Attention.
 
@@ -128,7 +128,7 @@ On the same M2 Pro, the Qwen3.5-9B checkpoint served the original 41-token codin
 
 The maths request sped up 2.62–2.64× at concurrency one and 25–29% at four. At sixteen active requests, adaptive mode paused drafting, and both workloads stayed within 0.1% of ordinary decoding. In the initial runs without the load cutoff, expanding verification at sixteen active requests reduced aggregate throughput by 16–23%.
 
-A grouped Metal pass shares projections and attention across the rows of ordinary and speculative requests. Qwen3.5 checkpoints the slots with drafts and replays only the accepted prefixes in slots that rejected a draft.
+A grouped Metal pass shares projections and attention across the rows of ordinary and speculative requests. In this run, Qwen3.5 checkpointed the slots with drafts and replayed only the accepted prefixes in slots that rejected a draft. #2444 removed both steps.
 
 Direct scheduler runs also matched all 96 generated token IDs for every request at concurrency one, four, and sixteen.
 
@@ -372,6 +372,181 @@ Two further changes did not pay off and are not included:
   concurrent encoder was already in use, gave 50.3 to 50.4 tok/s.
 
 gpt-oss, Gemma and Mixtral keep the serial recorder and were not measured.
+
+## Early submission of greedy steps, December 23, 2026
+
+A decode step used to be recorded while the step before it ran, but committed
+only after the host had read the result, picked the token and uploaded its
+embedding. The GPU was idle for that time. A lone greedy stream now selects the
+token on the GPU and decodes its embedding row there, so the next step is
+committed before the current one ends (#2428).
+
+GPU time and idle time per step, from the timestamps of consecutive command
+buffers, for one stream on an M2 Pro with a 19-core GPU:
+
+| Model (Q4_K_M) | GPU time per step | Idle before | Idle after |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-0.8B | 4.8 ms | 0.51 ms | 1 µs |
+| Qwen3.5-4B | 19.0 ms | 0.40 ms | 2 µs |
+
+The next table compares gollama with and without early steps in its default
+configuration with four slots: four interleaved launches each, greedy, 400
+output tokens (700 for the edit). "Edit" asks for a file back with one function
+renamed, which prompt lookup copies. All texts matched.
+
+| Model (Q4_K_M) | Request | Without, tok/s | With, tok/s | Ratio |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-0.8B | essay | 189.7 | 208.1 | 1.10 |
+| Qwen3.5-0.8B | code | 235.3 | 248.2 | 1.06 |
+| Qwen3.5-0.8B | edit | 1010 | 1002 | 0.99 |
+| Qwen3-4B | essay | 54.8 | 55.8 | 1.02 |
+| Qwen3-4B | code | 54.7 | 55.8 | 1.02 |
+| Qwen3-4B | edit | 229.1 | 228.7 | 1.00 |
+
+Qwen3.5-4B went from 51.8 to 52.8 tok/s (1.02) with speculation off.
+
+The cost falls on requests that arrive while one stream runs. The submitted step
+has to finish before the new prompt is admitted. The median time to first text of
+a short second request rose from 23 to 29 ms on Qwen3.5-0.8B and from 57 to
+73 ms on Qwen3-4B, about one step.
+
+Limits:
+
+- The early step needs one stream, no waiting request, greedy selection without
+  grammar, bias or log probabilities, and room for its token. A stream with prompt
+  lookup runs ahead only after four steps without a draft in sight. An earlier
+  version did not check this and reduced the edit on Qwen3.5-0.8B to 191 tok/s.
+- MTP and draft-model requests keep their own passes.
+- The output projection must double as the embedding table, stored as Q8_0, Q4_K
+  or Q6_K. A separate table, as in Qwen3.6-35B-A3B, would have to be added to the
+  Metal working set for a gain of at most 1.6%.
+- A step is never submitted past a length or context limit. After a stop token,
+  the surplus step is kept: the slot then holds the stop token too, which the next
+  chat turn repeats. A recurrent state cannot go back, so a raw completion that
+  continues without the stop token resumes from an earlier checkpoint.
+
+## Greedy steps screen the output head, December 23, 2026
+
+A greedy step needs one of the 248,320 logits of Qwen3.5, but the output
+head was read in full for every token: 834 MB of Q6_K weights on the 9B
+model, about 4.6 of 32 ms. gollama now keeps the two high bits of each weight
+and the block scales in a second buffer. A step reads only that buffer, gets
+each logit with a known error, and computes the exact Q6_K logits of the
+rows that can still win. The other rows get negative infinity, so the
+selection on the host and on the GPU is unchanged.
+
+Each weight is replaced by the center of the range that its high bits leave
+open. The remaining error has a standard deviation of 4.84 quantization
+steps. The variance of a logit follows from the scales of its row and the
+energy of the input behind each scale. A row is dropped if its logit plus
+eight deviations is below that of any other row minus eight.
+
+The bound is statistical, so the misses were counted. 20,480 teacher-forced
+hidden states of Qwen3.5-9B, 248,320 rows each:
+
+| Deviations | Rows computed, mean | Winners missed |
+|---:|---:|---:|
+| 3 | 11 | 2 |
+| 4 | 26 | 1 |
+| 5 | 63 | 0 |
+| 6 | 152 | 0 |
+| 7 | 350 | 0 |
+| 8 | 771 | 0 |
+
+The production kernel gave the same count of zero over all 20,480 states. On
+Qwen3.5-4B and 0.8B, a screened and a full decoder chose the same token in
+12,000 teacher-forced steps each. The first count used one deviation for all
+bits, so its row numbers differ slightly from those of the kernel.
+
+GPU time of the 9B head, 128 recorded states or more, median:
+
+| Input rows | Full | Screened |
+|---:|---:|---:|
+| 1 | 4.6 ms | 1.9 ms |
+| 2 | 5.5 ms | 2.7 ms |
+| 3 | 5.5 ms | 4.5 ms |
+| 4 | 5.7 ms | 5.4 ms |
+
+The full head reads its weights once for up to eight rows. The screen can
+share a read between two rows only: with three it no longer keeps its sums in
+registers and takes 6 ms. Passes of three rows as two and one showed no gain
+through the server, so wider passes use the full head.
+
+Decode rate through gollama with `--head-screen=false` and `true`, 300
+greedy tokens per prompt, M2 Pro 19-core GPU, 32 GiB, interleaved servers,
+medians of four rounds (three with two streams). The cells give the range
+over a code, an essay, a JSON and a reasoning prompt.
+
+| Model | Streams | Mode | Full, tok/s | Screened, tok/s | Gain |
+|---|---:|---|---:|---:|---:|
+| Qwen3.5-9B | 1 | plain | 31.6–31.7 | 34.1–34.6 | 1.08–1.09x |
+| Qwen3.5-9B | 1 | MTP | 34.9–52.7 | 39.7–59.1 | 1.12–1.14x |
+| Qwen3.5-9B | 2 | plain | 40.3–40.5 | 42.3–42.6 | 1.05x |
+| Qwen3.5-4B | 1 | plain | 52.6–53.0 | 58.6–59.4 | 1.12x |
+| Qwen3.5-4B | 1 | MTP | 57.5–77.9 | 65.8–94.0 | 1.14–1.21x |
+| Qwen3.5-4B | 2 | plain | 73.7–74.9 | 77.1–77.7 | 1.04–1.05x |
+| Qwen3.5-0.8B | 1 | plain | 187–193 | 198–211 | 1.06–1.09x |
+| Qwen3.5-0.8B | 1 | MTP | 176–185 | 191–202 | 1.08–1.09x |
+| Qwen3-4B | 1 | plain | 51.7–52.5 | 54.1–55.0 | 1.03–1.06x |
+
+MTP gains more because every draft pass ends in the same head. All
+single-stream answers were identical. With two streams one of 16 answers
+differed. The full head also gave two different answers for that prompt in
+repeated runs, because one-row and two-row passes round differently.
+
+The copy takes 326 MB for the 9B model, 204 MB for 4B and 81 MB for 0.8B, and
+0.12 s to build once the file is in memory. The plan reserves it only if
+context, slots and prefill width stay the same and the prompt cache loses at
+most an eighth. Only Q6_K heads are supported. Requests that sample, use
+penalties or return log-probabilities read the full head.
+
+What did not help: unpacking the codes with integer conversions took 2.5
+instead of 1.6 ms for the first pass. The kernel places each pair of codes in
+the mantissas of two halves, which are then subnormal numbers, and converts
+them without integer arithmetic. Half-precision inputs, 16 rows per SIMD
+group and other threadgroup sizes made no difference.
+
+## Prompt lookup for sampled requests, December 23, 2026
+
+Prompt lookup used to serve greedy requests only. gollama samples at
+temperature 0.8 unless a request says otherwise, so most clients never got a
+draft. A window is now checked by the request's own sampler, row by row: each
+row sees the history plus the tokens accepted so far, and the first token that
+differs from the draft ends the window. That token is already a correct
+sample. Sampler, penalties and grammar advance once per emitted token.
+
+M2 Pro, 19 GPU cores, 32 GiB, macOS 27, Go 1.27.5. Decode tokens per second of
+one stream, Qwen3.5-9B Q4_K_M, three seeds each, `--speculative off` and `auto`:
+
+| Request | Off | Auto |
+|---|---:|---:|
+| Rename a method in a Go file, temperature 0.8 | 30.4–30.8 | 166.2–171.1 |
+| The same without a temperature | 30.4–30.6 | 153.8–173.8 |
+| Story, temperature 0.8 | 30.8–31.2 | 30.9–31.3 |
+| List to JSON with a schema, temperature 0.8 | 27.3–27.6 | 35.9–42.5 |
+| List to JSON with a schema, greedy | 30.9–31.4 | 41.3–41.7 |
+
+Parallel requests at temperature 0.8 with 300 tokens each, total tokens per
+second including the prompts. Two rounds; the second finds the prompts of the
+edits in the cache:
+
+| Requests | 9B off | 9B auto | 35B-A3B off | 35B-A3B auto |
+|---|---:|---:|---:|---:|
+| 1 story | 30.8, 31.0 | 30.8, 30.9 | 48.3, 49.2 | 48.8, 49.1 |
+| 1 edit | 30.5, 30.6 | 179.3, 180.0 | 48.2, 48.3 | 151.1, 159.1 |
+| 4 stories | 83.6, 85.4 | 83.8, 85.9 | 100.0, 103.9 | 101.0, 103.4 |
+| 4 edits | 62.5, 84.0 | 124.4, 254.8 | 80.1, 102.5 | 120.5, 178.0 |
+| 2 edits and 2 stories | 83.6, 83.3 | 75.3, 75.2 | 98.6, 99.4 | 104.0, 104.2 |
+
+The last row is a loss on the 9B model. The edits end after 2.6 to 2.9 instead
+of 14.4 s, but their windows delay the stories, which end after 16.0 instead
+of 14.4 s, and two streams then share a batch that four used to share. Greedy
+requests behaved the same way before this change: 2.6 and 15.3 s.
+
+The tokens of a fixed seed match ordinary decoding as long as the logits do.
+A window of several rows uses other kernels than a single row, and their last
+bits differ. In tests with equal logits all samplers, a grammar and biases
+give the same tokens with and without drafts.
 
 ## Exact forced tokens in tool arguments
 

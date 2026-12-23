@@ -144,6 +144,7 @@ var batchedMetalGGUFDecoders = func() map[string]func(*gguf.RawFileHandle, int, 
 		"k2-horizon": NewBatchedQuantMetalFromGGUF,
 		"qwen35":     NewBatchedQuantMetalFromGGUF,
 		"qwen35moe":  NewBatchedQuantMetalFromGGUF,
+		qwen4Arch:    NewBatchedQuantMetalFromGGUF,
 	}
 	for arch := range denseGPUDecoders {
 		loaders[arch] = NewBatchedQuantMetalFromGGUF

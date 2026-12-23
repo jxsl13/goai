@@ -70,6 +70,9 @@ func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudeco
 	if limited, ok := seq.(interface{ setPromptLimits(*BatchSchedulerConfig) }); ok {
 		limited.setPromptLimits(&s.cfg)
 	}
+	if media, ok := seq.(mediaBatchSequence); ok && len(r.media) != 0 {
+		media.setMedia(r.media)
+	}
 	r.pos = seq.Len()
 	if !r.preempted {
 		r.stream.cached.Store(int64(r.pos))
@@ -86,6 +89,9 @@ func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudeco
 }
 
 type batchIteration struct {
+	ahead             *scheduledBatchRequest // its next step is already submitted
+	alone             bool                   // one request is running and none waits
+	plainSteps        int                    // since prompt lookup last had something to propose
 	lastRow           metalReplayRow
 	deferPrompts      bool
 	mixed             mixedBatchDecoder
@@ -129,6 +135,8 @@ type batchIteration struct {
 	lastMTPFirst      time.Time // last time an MTP stream delivered its first token
 	tokenBudget       int
 	lookupWindows     [][]int
+	pickHistory       []int // history of the window that is being sampled
+	plainLengths      []int
 	nextLookup        int
 	prefillEnd        []int
 	prefillWait       []bool
@@ -230,6 +238,7 @@ func (s *BatchScheduler) run() {
 		case mode == SpeculativeMTP && len(running) >= batchedLookupSaturation:
 			mode = pauseMTP(running)
 		}
+		step.alone = len(running) == 1 && !s.hasWaiting()
 		budget := s.cfg.TokenBudget
 		step.build(running, budget, s.cfg.PrefillBatch, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
 		if len(step.ready)+len(step.prefill) == 0 {
@@ -314,6 +323,11 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 	}
 	empty := len(s.waiting) == 0
 	s.mu.Unlock()
+	// A submitted step has moved its stream past the position on record.
+	// Take its result before the decoder does anything else.
+	if step.pendingAhead() {
+		return running
+	}
 	// After a KV retry, keep draining cancellations while waiting for a
 	// running request to release its slot.
 	if step.pressureAt != 0 && len(running) >= step.pressureAt {
@@ -666,6 +680,9 @@ func (b *batchIteration) promptStop(r *scheduledBatchRequest, pos, ctxSize int) 
 		if !r.preempted && r.queuedPrefix > pos {
 			stop = min(stop, r.queuedPrefix)
 		}
+		if media := r.mediaBoundary(pos); media > pos && b.checkpointLimit >= 0 {
+			stop = min(stop, media)
+		}
 	}
 	if boundary := r.shiftBoundary(ctxSize); boundary > pos {
 		stop = min(stop, boundary)
@@ -867,7 +884,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		return b.samplePrefill(prefiller)
 	}
 	rows := len(b.ready)
-	greedy := true
+	greedy, verifiable := true, true
 	for _, r := range b.ready {
 		if r.reusePrompt && !r.promptRemembered && r.pos+1 == len(r.history) {
 			if seq, ok := r.seq.(promptBatchSequence); ok {
@@ -877,15 +894,19 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		}
 		if r.pos+1 == len(r.history) && !r.greedy() {
 			greedy = false
+			verifiable = verifiable && r.lookup != nil
 		}
+		// Decoders without a prefiller read prompts token by token. Such a
+		// row has nothing to emit yet, so it cannot join a window.
+		verifiable = verifiable && r.pos+1 == len(r.history)
 	}
 	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].drafts && mode == SpeculativeDraft {
 		return b.draftStep(dec, b.draft)
 	}
-	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil && mode != SpeculativeOff {
+	if solo && verifiable && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil && mode != SpeculativeOff {
 		return b.lookupStep(dec, mode)
 	}
-	if greedy && rows > 1 && len(b.prefill) == 0 {
+	if verifiable && rows > 1 && len(b.prefill) == 0 {
 		if lookup, ok := dec.(groupedLookupDecoder); ok {
 			if used, err := b.groupedLookupStep(dec, lookup, mode); used {
 				return err
@@ -955,7 +976,7 @@ func (b *batchIteration) advancePrefill(rows int) {
 		if r.preempted {
 			queued = 0
 		}
-		if queued == r.pos {
+		if queued == r.pos || b.checkpointSpacing > 0 && r.reusePrompt && r.mediaBoundary(r.pos-1) == r.pos {
 			r.rememberBlockPrefix(r.pos, branchCheckpoint)
 			continue
 		}
@@ -989,7 +1010,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 		b.samplingRows = slices.Grow(b.samplingRows[:0], len(b.ready))[:len(b.ready)]
 		for i, r := range b.ready {
 			b.samplingRows[i] = batchSamplingRow{
-				ctx: r.ctx, history: r.history, sampler: r.sampler, logprobs: r.logprobs, bias: r.logitBias,
+				ctx: r.ctx, history: r.samplingHistory(), sampler: r.sampler, logprobs: r.logprobs, bias: r.logitBias,
 				enabled: r.pos+1 >= len(r.history),
 			}
 		}
@@ -1047,7 +1068,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 					continue
 				}
 			}
-			token = sampleBatchRow(sampler, row, b.samplerLogits, r.history, r.logitBias)
+			token = sampleBatchRow(sampler, row, b.samplerLogits, r.samplingHistory(), r.logitBias)
 			if r.logprobs >= 0 && uint(token) < uint(width) {
 				scores = batchHostLogprobs(row, mask, r.logitBias, token, r.logprobs)
 			}

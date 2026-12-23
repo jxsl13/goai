@@ -133,7 +133,7 @@ func TestPlanReportsImageCache(t *testing.T) {
 
 func TestMediaReportsNonfiniteProjectionAsEngineFailure(t *testing.T) {
 	engine := mediaEngine{slot: make(chan struct{}, 1)}
-	_, err := engine.submit(context.Background(), gpu.BatchRequest{}, nil, func() (mediaGeneration, int, error) { return nil, 0, vision.ErrNonfiniteProjection })
+	_, err := engine.submit(context.Background(), gpu.BatchRequest{}, nil, func() (gpu.PromptMedia, error) { return gpu.PromptMedia{}, vision.ErrNonfiniteProjection })
 	if !errors.Is(err, vision.ErrNonfiniteProjection) || errors.Is(err, serve.ErrInvalidRequest) || len(engine.slot) != 0 {
 		t.Fatalf("projector failure: err %v, occupied slots %d", err, len(engine.slot))
 	}
