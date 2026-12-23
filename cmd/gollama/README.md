@@ -534,6 +534,12 @@ the completion routes. To print the plan as JSON and exit, run
   `--cache-disk`. With `--no-kv-unified`, Qwen3.5
   instead keeps one contiguous Q8 slot. Q8 can change logits and generated
   text; binary16 KV remains the default.
+- `--kv-type q8q4` keeps the Q8 keys and stores the values in four bits,
+  with a binary16 step and minimum per 32 channels. The same memory holds
+  about 1.26 times as many tokens as Q8 and 2.37 times as many as binary16.
+  It needs the shared KV pool, supports the same models and changes logits
+  more than Q8 does ([measurements](../../docs/perf-notes-kv-q4-values.md)).
+  gollama never selects it on its own.
 
 ## llama-server command lines
 
@@ -553,7 +559,8 @@ groups that describe its startup behavior:
   active tools or `ignore_eos` replace the default grammar. `--spec-type none`,
   `draft-simple`, `draft-mtp` and `ngram-*` set `--speculative off`,
   `draft`, `mtp` and `prompt-lookup`. `--cache-type-k`/`--cache-type-v` `f16` or `q8_0` set
-  `--kv-type`; K and V must match.
+  `--kv-type`; K and V must match, except that `q8_0` keys accept `q4_0`
+  values (`--kv-type q8q4`).
 - **No effect.** Options that only tune CPU placement, log colors, the web UI or
   caches gollama manages itself (for example `--flash-attn`, `--threads-batch`,
   `--log-colors`). gollama starts and prints one line per

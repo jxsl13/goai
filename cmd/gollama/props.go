@@ -110,10 +110,11 @@ type planProperties struct {
 func (s startupPlan) props() serverProperties {
 	p := s.Plan
 	step := p.Admission.cost.StepTime(1, min(512, p.MaxContext))
+	kv := gpu.MetalMemoryRequest{Q8: s.KVType == "q8" || s.KVType == "q8q4", Q4Values: s.KVType == "q8q4"}
 	return serverProperties{TotalSlots: p.Capacity, Context: p.MaxContext, Plan: &planProperties{
 		GPU: s.Host.GPUName, GPUCores: s.Host.GPUCores, Profile: s.Profile, KVType: s.KVType,
 		PoolBytes: p.PoolBytes, PoolTokens: p.PoolTokens, ModelWeights: max(s.Model.MetalWeights, s.Model.Weights),
-		StatePerStream: s.Model.StatePerStream, KVPerToken: s.Model.KVBytes(s.KVType == "q8"), TrainedContext: s.Model.TrainedContext,
+		StatePerStream: s.Model.StatePerStream, KVPerToken: s.Model.RequestKVBytes(kv), TrainedContext: s.Model.TrainedContext,
 		PrefillChunk: p.PrefillChunk, MergedPrefill: p.MergedPrefill, MixedPromptChunk: p.PromptChunk, TokenBudget: p.TokenBudget, WeightCacheBytes: p.WeightCacheBytes,
 		Speculation: p.Speculation, LookupLimit: p.LookupLimit, Adaptive: p.Admission.Adaptive, MinStreamTPS: p.Admission.MinStreamTPS,
 		SingleStreamTPS: float64(time.Second) / float64(step), Calibration: s.Source, CalibrationMS: s.Measurement.Milliseconds(),
