@@ -116,9 +116,19 @@ func TestMergedExpertPrefillRejectsPartialChunks(t *testing.T) {
 		}
 		b := dec.(*batchedMetalDecoder)
 		seq := b.NewSequence()
-		if got := b.canMergeExperts(seq, 8); got != paged {
+		if got := b.canMergeExperts(seq, 32); got != paged {
 			t.Errorf("paged=%v: canMergeExperts = %v", paged, got)
 		}
+		// Separate chunks this small would not use grouped expert products.
+		if b.canMergeExperts(seq, 31) {
+			t.Error("merged chunks of 31 rows")
+		}
+		experts := b.model.nExperts
+		b.model.nExperts = 32*b.model.topK/groupedExpertLoad + 1
+		if b.canMergeExperts(seq, 32) {
+			t.Errorf("merged chunks of 32 rows with %d experts", b.model.nExperts)
+		}
+		b.model.nExperts = experts
 		if paged {
 			for _, rows := range []int{0, 12, 72} {
 				if err := b.prefillMergedExperts(seq, make([]int32, rows), 8); err == nil {
