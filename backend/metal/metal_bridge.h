@@ -403,6 +403,10 @@ void mtl_host_gated_delta_pair(void *first, void *second, const float *query, co
                                const float *value, const float *decay, const float *beta,
                                float *out, int key_heads, int value_heads, int groups);
 int mtl_gated_delta_available(const char *source, size_t sourceLen);
+int mtl_recorder_greedy_token(void *rec, const char *source, size_t length, void *logits,
+                              void *tokens, int slot, int width, int barrierBefore);
+int mtl_recorder_gather_token(void *rec, const char *source, size_t length, void *table, size_t offset, int format,
+                              void *tokens, int slot, void *out, int width, float scale, int barrierBefore);
 int mtl_recorder_gated_delta_history(void *rec, const char *source, size_t sourceLen,
                                     void *qkv, void *history, const uint32_t *spans, int count,
                                     int keep, int width, int stride, int barrierBefore);
