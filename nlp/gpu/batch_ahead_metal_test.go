@@ -148,7 +148,7 @@ func TestSchedulerRunsAheadWithSameTokens(t *testing.T) {
 			{"short pool", []MetalBatchOption{WithMetalKVPoolTokens(ctxSize)}},
 			{"q8", []MetalBatchOption{WithMetalKVPoolTokens(3 * ctxSize), WithMetalKVQ8()}},
 		} {
-			for _, mode := range []SpeculativeMode{SpeculativeOff, SpeculativeAuto} {
+			for _, mode := range []SpeculativeMode{SpeculativeOff, SpeculativeAuto, SpeculativePromptLookup} {
 				t.Run(arch+"/"+layout.name+"/"+string(mode), func(t *testing.T) {
 					raw := aheadFixture(t, arch, ctxSize)
 					slots := 3
@@ -174,7 +174,7 @@ func TestSchedulerRunsAheadWithSameTokens(t *testing.T) {
 						return tokens
 					})
 					// The replies repeat themselves, so prompt lookup has drafts.
-					if drafts := mode == SpeculativeAuto; drafts != (proposed[1] > 0) || proposed[0] < proposed[1]/2 {
+					if drafts := mode != SpeculativeOff; drafts != (proposed[1] > 0) || proposed[0] < proposed[1]/2 {
 						t.Fatalf("lookup proposed %d tokens, %d without early steps", proposed[0], proposed[1])
 					}
 					if len(full) != ctxSize-len(prompt) {
