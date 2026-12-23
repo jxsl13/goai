@@ -72,7 +72,14 @@ func TestExpertCachePlansModelThatDoesNotFit(t *testing.T) {
 
 func TestExpertCacheSize(t *testing.T) {
 	m := moePlannerFixture(t)
-	_, experts := m.ExpertSlotBytes()
+	size, experts := m.ExpertSlotBytes()
+	want := int(10 << 20 / size)
+	if want < 8 || want >= experts {
+		t.Fatalf("10 MiB hold %d of %d experts, choose another size", want, experts)
+	}
+	if plan, err := MakePlan(planningHost(32), m, nil, settings{expertCacheMiB: 10, slotContext: 64}); err != nil || plan.ExpertSlots != want {
+		t.Fatalf("10 MiB give %d slots, want %d: %v", plan.ExpertSlots, want, err)
+	}
 	plan, err := MakePlan(planningHost(32), m, nil, settings{expertCacheMiB: 1 << 20, slotContext: 64})
 	if err != nil || plan.ExpertSlots != experts || plan.Capacity != 1 {
 		t.Fatalf("got %d of %d slots for %d streams: %v", plan.ExpertSlots, experts, plan.Capacity, err)

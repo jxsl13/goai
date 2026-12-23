@@ -70,6 +70,15 @@ func randomExpertBatch(rng *rand.Rand, rows, dim, experts int) expertBatch {
 
 func runExperts(t *testing.T, bank gpudecode.Weight, b expertBatch, rows, topK int, selected []int) []float32 {
 	t.Helper()
+	out, err := tryExperts(t, bank, b, rows, topK, selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func tryExperts(t *testing.T, bank gpudecode.Weight, b expertBatch, rows, topK int, selected []int) ([]float32, error) {
+	t.Helper()
 	rec, err := metal.Backend{}.NewDecodeRecorder()
 	if err != nil {
 		t.Fatal(err)
@@ -93,16 +102,55 @@ func runExperts(t *testing.T, bank gpudecode.Weight, b expertBatch, rows, topK i
 		}).MoEAddSelected(x, scores, residual, nil, bank, rows, selected, topK, false, false, 1)
 	}
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	if err := rec.Finish(); err != nil {
 		t.Fatal(err)
 	}
 	out := make([]float32, len(b.residual))
-	if err := residual.DownloadF32(out); err != nil {
+	return out, residual.DownloadF32(out)
+}
+
+// A failed read must not leave the cache with experts that never arrived.
+func TestStreamedExpertsRecoverFromReadError(t *testing.T) {
+	const experts, topK, dim, hidden = 32, 4, 256, 256
+	raw, path := writeExperts(t, experts, hidden, dim, gguf.Q4_K, gguf.Q4_K)
+	content, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return out
+	resident, err := metal.Backend{}.MapDecodeMoEExperts(raw, streamedNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resident.Close()
+	stream, err := metal.Backend{}.NewExpertStream(raw, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	bank, err := stream.MapExperts(streamedNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bank.Close()
+	b := randomExpertBatch(rand.New(rand.NewPCG(3, 4)), 1, dim, experts)
+	want := runExperts(t, resident, b, 1, topK, nil)
+	if err := os.Truncate(path, 1024); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tryExperts(t, bank, b, 1, topK, nil); err == nil {
+		t.Fatal("a short file gave experts")
+	}
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runExperts(t, bank, b, 1, topK, nil)
+	for i := range want {
+		if math.Abs(float64(got[i]-want[i])) > 1e-4*(1+math.Abs(float64(want[i]))) {
+			t.Fatalf("value %d after a failed read: %g, want %g", i, got[i], want[i])
+		}
+	}
 }
 
 func TestStreamedExpertsMatchResident(t *testing.T) {

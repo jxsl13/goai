@@ -93,8 +93,7 @@ func (c *Cache) Plan(routes []uint32, tokens int) ([]Pass, error) {
 			idle = append(idle, slot)
 		}
 	}
-	c.byScore(missing)
-	slices.Reverse(missing)
+	c.byScore(missing) // the last ones stay longest
 	if len(missing) <= len(idle) {
 		return []Pass{{Hits: c.placements(hits), Loads: c.load(missing, idle)}}, nil
 	}
@@ -109,7 +108,7 @@ func (c *Cache) Plan(routes []uint32, tokens int) ([]Pass, error) {
 		passes = append(passes, Pass{Hits: c.placements(hits[:first])})
 	}
 	hits = hits[first:]
-	for len(hits)+len(missing) > 0 {
+	for len(missing) > 0 {
 		var busy []Placement
 		if n := len(passes); n > 0 {
 			busy = slices.Concat(passes[n-1].Hits, passes[n-1].Loads)
