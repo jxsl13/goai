@@ -89,6 +89,7 @@ func TestQwen35ImageCheckpoint(t *testing.T) {
 	if !strings.Contains(strings.ToLower(text), "red") {
 		t.Fatalf("expected a red image description, got %q", text)
 	}
+	checkImageSession(t, model, features, grid, tokenizer.EncodeSpecial(before), tokenizer.EncodeSpecial(after))
 }
 
 func TestQwen35ImageSingleTileAsText(t *testing.T) {
@@ -156,6 +157,7 @@ func TestQwen35ImageSingleTileAsText(t *testing.T) {
 	if _, err := GenerateQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, fixedSampler(d.v)); err == nil {
 		t.Fatal("accepted a sampled token outside the vocabulary")
 	}
+	checkImageSession(t, d, vector, image.Pt(1, 1), input[:1], input[2:])
 }
 
 type historySampler struct {

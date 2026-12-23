@@ -15,14 +15,19 @@ const imagePrefillRows = 1024
 
 type visionMemory struct {
 	fixed, kv, scratch int64
+	checkpoint         int64 // bytes for one hybrid image boundary
 	images             int64 // the part of fixed for projected images
 }
 
-// withImageCache adds the cache of projected images to the reservation.
-func (v visionMemory) withImageCache() visionMemory {
-	v.fixed += imageCacheBytes
+// withImageCache reserves projected rows and one hybrid image checkpoint.
+func (v visionMemory) withImageCache(checkpoint int64) (visionMemory, error) {
+	if checkpoint < 0 || v.fixed > math.MaxInt64-imageCacheBytes || checkpoint > math.MaxInt64-imageCacheBytes-v.fixed {
+		return visionMemory{}, fmt.Errorf("gollama: image cache exceeds the available address space")
+	}
+	v.checkpoint = checkpoint
+	v.fixed += imageCacheBytes + checkpoint
 	v.images = imageCacheBytes
-	return v
+	return v, nil
 }
 
 func profileVision(path string, model gpu.ModelMemory) (visionMemory, error) {

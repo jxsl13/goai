@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"image"
 	"image/color"
 	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/nlp/gpu"
+	"github.com/jxsl13/goai/nlp/serve"
 	"github.com/jxsl13/goai/tensor"
+	"github.com/jxsl13/goai/vision"
 )
 
 func fillImage(w, h int, c color.NRGBA) *image.NRGBA {
@@ -102,9 +106,13 @@ func TestImageCacheKeepsLimit(t *testing.T) {
 // The startup plan takes the image cache out of the text pool and names it.
 func TestPlanReportsImageCache(t *testing.T) {
 	vision := visionMemory{fixed: gib, kv: 32 << 10, scratch: 128 << 10}
-	cached := vision.withImageCache()
-	if cached.fixed != vision.fixed+imageCacheBytes {
-		t.Fatalf("reservation grew by %d bytes, want %d", cached.fixed-vision.fixed, imageCacheBytes)
+	const state = 8 << 20
+	cached, err := vision.withImageCache(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cached.fixed != vision.fixed+imageCacheBytes+state {
+		t.Fatalf("reservation grew by %d bytes, want %d", cached.fixed-vision.fixed, imageCacheBytes+state)
 	}
 	plan := func(v visionMemory) (Plan, bool) {
 		cfg := settings{parallel: 1, userSet: map[string]bool{}, microBatch: 512, batchSize: 512}
@@ -118,7 +126,15 @@ func TestPlanReportsImageCache(t *testing.T) {
 	if _, named := plan(vision); named {
 		t.Fatal("a plan without the cache names it")
 	}
-	if _, named := plan(cached); !named {
+	if p, named := plan(cached); !named || !strings.Contains(strings.Join(p.Reasons, "\n"), "8.00 MiB for one recurrent image checkpoint") {
 		t.Fatal("the plan does not name the cache")
+	}
+}
+
+func TestMediaReportsNonfiniteProjectionAsEngineFailure(t *testing.T) {
+	engine := mediaEngine{slot: make(chan struct{}, 1)}
+	_, err := engine.submit(context.Background(), gpu.BatchRequest{}, nil, func() (mediaGeneration, int, error) { return nil, 0, vision.ErrNonfiniteProjection })
+	if !errors.Is(err, vision.ErrNonfiniteProjection) || errors.Is(err, serve.ErrInvalidRequest) || len(engine.slot) != 0 {
+		t.Fatalf("projector failure: err %v, occupied slots %d", err, len(engine.slot))
 	}
 }

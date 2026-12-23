@@ -77,6 +77,10 @@ func qwenVisionAngles(dst, frequencies []float32, sections [4]int, grid image.Po
 // and samples up to maxNew tokens. A nil sampler uses device argmax. Sampler
 // history includes the text prompt and generated tokens, excluding image tiles.
 func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Tensor, grid image.Point, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
+	return generateQwen35Image(d, nil, prefix, suffix, projected, grid, maxNew, sampler, opts...)
+}
+
+func generateQwen35Image(d *Decoder, session *ImageSession, prefix, suffix []int, projected *tensor.Tensor, grid image.Point, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
 	if d == nil || d.qwen35 == nil || d.ops.name != string(backend.Metal) ||
 		d.qwen35.visionSections == [4]int{} || d.metalKVLayout.pages != 0 {
 		return nil, fmt.Errorf("nlp/gpu: image generation requires a Qwen3.5 Metal decoder with multi-axis rotary metadata and a contiguous cache")
@@ -100,26 +104,31 @@ func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Ten
 	if generated <= 0 {
 		return nil, nil
 	}
-	if len(prefix) > 0 {
-		if err := d.runPrefill(prefix, 0, true, true, nil); err != nil {
-			return nil, err
+	err := session.prefill(prefix, suffix, projected, grid, func() error {
+		if len(prefix) > 0 {
+			if err := d.runPrefill(prefix, 0, true, true, nil); err != nil {
+				return err
+			}
 		}
+		x := projectedFloats(projected)
+		for first := 0; first < tiles; {
+			count := d.qwen35.prefillChunkRows(tiles - first)
+			last := first + count
+			angles := make([]float32, count*2*d.half)
+			qwenVisionAngles(angles, d.invHost, d.qwen35.visionSections, grid, len(prefix), first, float64(d.posDiv))
+			result := prefillResult{embeddings: x[first*d.d : last*d.d], visionAngles: angles}
+			cacheOnly := last < tiles || len(suffix) > 0
+			if err := d.runPrefillChunk(nil, len(prefix)+first, true, cacheOnly, result); err != nil {
+				return err
+			}
+			first = last
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	shift := max(grid.X, grid.Y) - tiles
-	data := projected.Contiguous()
-	x := data.Storage().F32()[data.Offset():][:tiles*d.d]
-	for first := 0; first < tiles; {
-		count := d.qwen35.prefillChunkRows(tiles - first)
-		last := first + count
-		angles := make([]float32, count*2*d.half)
-		qwenVisionAngles(angles, d.invHost, d.qwen35.visionSections, grid, len(prefix), first, float64(d.posDiv))
-		result := prefillResult{embeddings: x[first*d.d : last*d.d], visionAngles: angles}
-		cacheOnly := last < tiles || len(suffix) > 0
-		if err := d.runPrefillChunk(nil, len(prefix)+first, true, cacheOnly, result); err != nil {
-			return nil, err
-		}
-		first = last
-	}
 	pos := len(prefix) + tiles
 	stage := prefillResult{rotaryShift: shift}
 	for first := 0; first < len(suffix); {

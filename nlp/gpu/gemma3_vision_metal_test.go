@@ -73,4 +73,5 @@ func TestGemma3ImageCheckpoint(t *testing.T) {
 	if want := []int{818, 2471, 563, 496, 5139, 23791, 529, 2604, 236761}; !slices.Equal(got, want) {
 		t.Fatalf("greedy reply %v, llama-server %v", got, want)
 	}
+	checkImageSession(t, d, embeddings, image.Point{}, prefix, suffix)
 }
