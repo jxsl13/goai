@@ -742,4 +742,17 @@ func TestMakePlanScreensOutputHead(t *testing.T) {
 			t.Errorf("1/%d of the pool: %+v", share, plan)
 		}
 	}
+	// An automatic context must not shrink either.
+	auto := settings{parallel: 1, speculative: gpu.SpeculativeOff, headScreen: true}
+	model.TrainedContext = 1 << 20
+	model.HeadScreen = pool / 16
+	host := planningHost(32)
+	host.HostAvailable = budget + gib
+	plan, err := MakePlan(host, model, nil, auto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.HeadScreen || plan.MaxContext >= model.TrainedContext {
+		t.Errorf("automatic context: %+v", plan)
+	}
 }

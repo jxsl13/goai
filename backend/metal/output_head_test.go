@@ -43,32 +43,30 @@ func TestGreedyLogitsKeepTheWinner(t *testing.T) {
 
 			// Each input favors one token. The first and last rows and the
 			// padded group must be able to win. The last input favors none.
+			// The offset shows errors that cancel for inputs around zero.
 			targets := []int{0, vocab - 1, vocab / 2, min(vocab-1, vocab&^7), vocab / 3, -1}
 			inputs := make([]float32, len(targets)*width)
 			for i, target := range targets {
 				x := inputs[i*width : (i+1)*width]
 				for j := range x {
-					x[j] = float32(rng.NormFloat64())
+					x[j] = float32(rng.NormFloat64()) + 0.5
 					if target >= 0 {
 						x[j] += 12 * weights[target*width+j]
 					}
 				}
 			}
-			dropped := 0
 			for rows := 1; rows <= headScreenInputs; rows++ {
 				for first := 0; first+rows <= len(targets); first++ {
 					x := inputs[first*width : (first+rows)*width]
 					got := runGreedyLogits(t, x, screen, rows, vocab)
 					for row := range rows {
 						want := runFullLogits(t, x[row*width:(row+1)*width], weight, vocab)
-						if d := compareScreened(t, got[row*vocab:(row+1)*vocab], want); d >= 0 {
-							dropped += d
+						dropped := compareScreened(t, got[row*vocab:(row+1)*vocab], want)
+						if vocab > 1000 && targets[first+row] >= 0 && dropped < vocab/2 {
+							t.Fatalf("the screen dropped only %d tokens beside a clear winner", dropped)
 						}
 					}
 				}
-			}
-			if vocab > 1000 && dropped == 0 {
-				t.Fatal("the screen dropped no token")
 			}
 		})
 	}
@@ -193,6 +191,9 @@ func TestHeadScreenRejectsOtherWeights(t *testing.T) {
 	b := Backend{}
 	if n := b.HeadScreenBytes(qtQ6_K, 248320, 4096); n != 248320*1312 {
 		t.Fatalf("screen of a 9B head takes %d bytes", n)
+	}
+	if n := b.HeadScreenBytes(qtQ6_K, 1003, 256); n != 1008*82 {
+		t.Fatalf("1003 rows take %d bytes, want whole groups of eight rows", n)
 	}
 	for _, c := range []struct {
 		format       uint32
