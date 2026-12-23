@@ -142,3 +142,147 @@ interleaved launches per binary. The baseline is main at `c15501660`.
 Both binaries wrote the same text for every prompt. The time to the first token
 did not change measurably. For a prompt of 95,041 tokens that shows 4,500 numbered
 lines, finding and tokenizing the plain lines takes 13 ms.
+
+## Known prefill before a tool returns
+
+On Qwen3.5, rendering a tool call again can change its tokens even when
+the client sends the same visible answer and arguments. We replayed the
+first 24 adjacent assistant-turn pairs in each of 11 public mini-SWE-agent
+2.4.6 sessions. Each pair contained a completed tool call and its tool
+result. Select one trajectory per repository by taking the smallest
+SHA-256 of the UTF-8 string `2448/` followed by its dataset-relative path.
+The sample covers these sessions' early tool turns. [Pinned Qwen3.5-9B traces](https://huggingface.co/datasets/SWE-Radar/Qwen3.5-9b-Pro-V2-Eval/tree/8dec35b26d67deb842d163fd12c920fe3817d4bb)
+
+Render the previous prompt with older assistant reasoning omitted. For the
+next prompt, vary only the most recent assistant's reasoning. Use the same
+bash schema, arguments, tool results and thinking-enabled generation prompt
+in both renders. Tokenize with GoAI's `EncodeSpecial`. Compare the previous
+and next totals with the provider's recorded `usage.prompt_tokens`. The
+saved assistant message and provider response agreed on the reasoning
+field in all 264 pairs. The runs identify a custom `JournalModel` wrapper,
+so this comparison measures the effective prompt and leaves the source of
+any omission unresolved. The traces recorded usage totals. Raw generated token IDs
+and cache-hit counts were unavailable. [Agent request preparation](https://github.com/SWE-agent/mini-swe-agent/blob/v2.4.6/src/minisweagent/models/litellm_model.py)
+· [Tool schema and timestamps](https://github.com/SWE-agent/mini-swe-agent/blob/v2.4.6/src/minisweagent/models/utils/actions_toolcall.py)
+
+* On 235 pairs, only the omitted-reasoning render matched the recorded
+  growth. Both variants matched on 24 pairs with empty reasoning. Neither
+  matched on five.
+* On **216 pairs across all 11 sessions**, the prior and omitted-next
+  *absolute* counts also matched, and retaining the nonempty returned
+  reasoning changed the next count. Results below use this cohort.
+  Agreement in length supports the replay but cannot establish byte-for-byte
+  identity with an unlogged provider request.
+* In every one of those replays the next token array forked **one token
+  before the previous prompt ended**. The empty thinking block changes the
+  newline at the generation boundary. A state at the previous prompt end
+  is already past the fork, regardless of which tokens the model sampled.
+  Count the stable rendered prefix through the assistant turn end, stopping
+  before the tool response. Beyond the fork there were 42,413 already-known
+  tokens, median 49 and 95th percentile 1,506. An older or evicted recurrent
+  checkpoint can increase the actual work.
+
+The visible answer and serialized function call accounted for 41,549 of
+those tokens (median 45, 95th percentile 1,502). Tool intervals measured
+from the saved assistant timestamp to the last tool-result timestamp had
+a median of 187 ms. At an illustrative 350 prompt tokens/s with immediate
+admission, `min(answer-body tokens, tool seconds × 350)` gives about
+9,917 tokens that could finish inside those intervals, or 24% of the body.
+The 18 turns with at least 512 body tokens contained 31,492 of them, but
+only about 1,470 fit inside their tool intervals under the same calculation.
+This estimate excludes queueing, checkpoint costs and the time to submit
+the next request. Measure first-token latency separately at the scheduler boundary.
+
+Reproduce one session with the checkpoint's vocabulary only. The
+[trace manifest](../internal/benchcompare/qwentooltrace/testdata/public-traces.sha256)
+lists the full cohort. The command emits one JSON record per eligible turn.
+
+```sh
+base=https://huggingface.co/datasets/SWE-Radar/Qwen3.5-9b-Pro-V2-Eval/resolve/8dec35b26d67deb842d163fd12c920fe3817d4bb
+trace=$(awk 'NR == 1 {print $2}' internal/benchcompare/qwentooltrace/testdata/public-traces.sha256)
+curl -fsSL "$base/$trace" | go run ./internal/benchcompare/qwentooltrace -model "$GGUF" -
+```
+
+### Warming the wrong history
+
+Replay a 1,393-token Flipt prompt on Qwen3.5-0.8B and a 1,637-token
+WebClients prompt on Qwen3.5-2B. Add the longer 8,252-token Ansible
+prompt on 0.8B. Supply the recorded prompt IDs and
+generate the recorded number of completion tokens. Both next prompts
+fork before the last prior prompt token. The checkpoints' token
+tables and BPE merges match those of the trace model.
+
+On the 19-core M2 Pro, start a fresh one-slot paged Metal scheduler
+with prompt reuse, 512-row prefill batches and 512-row checkpoint
+spacing. After the first request finishes, let an ordinary one-output
+request prefill the known part of the predicted prompt. Submit the real
+request at the recorded tool deadline, even if the warmer is still
+running. The short warm arm allows 64 new tokens beyond the fork.
+Measure from foreground submission to its first greedy token and read
+the scheduler's cached-token count. Alternate the order of the three
+arms in four rounds. [Dynamo's one-output request](https://github.com/ai-dynamo/dynamo/blob/4fb1179b5ed1890d83bab562d1227e13ffeb1c4d/lib/frontend/preprocessor/src/speculative_prefill.rs#L4-L9)
+
+| Trace and model | Tool interval | Baseline | Full warm | 64-row warm | Cached tokens in the same order |
+|---|---:|---:|---:|---:|---|
+| Flipt, 0.8B | 170 ms | 141.4 ms | 111.2 ms | 107.4 ms | 1,392 / 1,461 / 1,456 |
+| WebClients, 2B | 1,486 ms | 733.8 ms | 687.2 ms | 684.2 ms | 1,636 / 1,705 / 1,700 |
+| Ansible, 0.8B | 296 ms | 1,412.0 ms | 855.4 ms | 1,192.8 ms | 8,251 / 9,554 / 8,315 |
+| Flipt, retained-history control, 0.8B | 170 ms | 126.1 ms | 181.0 ms | 180.3 ms | 1,501 / 1,376 / 1,376 |
+
+The long Ansible warmer evaluated 1,303 rows. It took a median 638 ms,
+extending about 342 ms past the tool deadline on the only slot. Its
+foreground times were 852–857 ms. Baseline times ranged from 1,106
+to 1,995 ms, so the latency difference in this case cannot be
+attributed solely to the work that fit inside the tool interval.
+The 64-row warmer finished in a median 80 ms.
+
+The control teacher-forces the canonical tokenized tool reply and keeps
+its reasoning in the next prompt. Predicting omission consumes the
+original slot and makes the client evaluate 125 more rows. All 16
+greedy IDs matched across the three arms on each of these traces.
+On the three omitted-reasoning turns the five full-vocabulary comparisons
+per candidate matched the baseline's top token. The largest softmax
+total variation was 0.001962. Separate tokenization and HTTP costs
+are outside these scheduler timings.
+
+### Forking a partial prompt checkpoint
+
+A paged Qwen decoder can reuse a saved prompt checkpoint in a different
+empty slot when the new tokens diverge from the owner's longer live
+history. Restore the recurrent matrix and convolution windows into the
+empty slot. Share the complete KV pages and copy its one partial page.
+The owner then retains the state needed to continue the original reply.
+The fork uses an already allocated slot and a free physical page. Exact
+repeats and constrained pools retain their existing selection behavior.
+
+A regression fixture seeds a 45-token prompt, generates five tokens and
+then forks at row 44. Returning to the original reply raised the restored
+length from 32 to 49 rows with an empty slot. The continuation logits
+were byte-identical to the control that never forked. The same test checks
+the continuation with one slot and with a pool that has no free tail page.
+
+Repeat with two slots and alternate the original and revised placement
+in the same binary. Use four paired rounds for the retained-history controls and 12 for
+the predicted continuation, with the same tool deadline. Speedups are
+medians of within-round ratios.
+
+| Model and return path | Restored rows, before → after | Before | After | Paired speedup |
+|---|---:|---:|---:|---:|
+| 0.8B Flipt, original continuation | 1,376 → 1,501 | 173.0 ms | 118.7 ms | 1.43× |
+| 2B WebClients, original continuation | 1,632 → 1,732 | 784.3 ms | 701.3 ms | 1.12× |
+| 0.8B Flipt, predicted continuation | 1,461 → 1,461 | 117.9 ms | 116.7 ms | 0.98× |
+
+The copy has a cost on the first fork. On the Flipt prompt with warming
+disabled, both builds restored 1,392 rows. Over eight additional pairs,
+median latency was 142.7 ms before and 144.7 ms after. The median
+paired increase was 3.2 ms. With a correct prediction, the median
+paired increase was 1.9 ms. The benefit in the first two table rows
+comes when a later request returns to the preserved continuation.
+
+All 16 greedy output IDs matched across revisions in every pair. On
+both retained-history controls the revised placement reproduced all
+five unbranched FP32 vocabulary vectors byte for byte. On the predicted
+Flipt continuation it reproduced all five vectors from the previous
+warm path. This change protects ordinary prompt forks when an empty slot
+and tail page are available. Scheduling background work and bounding
+foreground admission delay remain separate checks for #2448.

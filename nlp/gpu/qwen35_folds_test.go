@@ -237,7 +237,7 @@ func TestStateReadersSeeVerifiedRows(t *testing.T) {
 			page := b.paged.free[last]
 			b.paged.free = b.paged.free[:last]
 			b.paged.appendPage(0, page)
-			if !b.parkPrivatePrompt(0) || !slices.Equal(b.prefixes[1].live, prompt) {
+			if b.parkPrivatePrompt(0, 0) != 1 || !slices.Equal(b.prefixes[1].live, prompt) {
 				t.Fatal("slot 1 did not take the prompt")
 			}
 			return 1

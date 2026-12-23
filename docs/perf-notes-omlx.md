@@ -139,6 +139,48 @@ took 0.151, 0.154 and 0.172 ms in the same trials. The 32-row solver's
 largest final state deviation under near-unit decay at 32,768 rows was
 6.50e-6.
 
+### Trained Qwen3.5-9B prefill
+
+On Qwen3.5-9B Q4_K_M at GoAI `dd02a2e8a`, a 512-row command spent
+27.70 of 1,502.38 ms in the sequential recurrence (1.84%). The profile
+captured 24 updates per physical chunk and 120 for the 2,492-row prompt.
+The 512-row share differs from the 4.96% measured on the routed 35B model.
+
+Time one public `StepNLastInto` call through return in a fresh decoder.
+Use a 64-row warm-up, a 512-row physical chunk and the same recorded BPE
+IDs for all three variants. Reverse the order every other round. Release
+the GPU and repeat a sample if another inference process starts. Times
+are medians over four rounds. The final column gives median paired
+changes in latency for the eight- and 32-row solvers.
+
+| Prompt rows | Sequential | Eight-row matrix | 32-row matrix | Paired latency change |
+|---:|---:|---:|---:|---:|
+| 64 | 0.181 s | 0.200 s | 0.191 s | +10.5% / +5.4% |
+| 512 | 1.536 s | 1.652 s | 1.602 s | +7.6% / +4.3% |
+| 2,492 | 7.419 s | 8.011 s | 7.748 s | +8.0% / +4.4% |
+
+For 32,768 tokens, tokenize repository text with the model's BPE. Carry
+state across 512-row chunks. To allow interrupted runs, save the consumed
+F16 keys and values, FP32 recurrent state, active convolution windows and
+position. In a separate control, restoring at 512 reproduced the
+uninterrupted 1,024-row state and all five vocabulary vectors exactly.
+Exclude the long run from the timing comparison because it includes
+checkpoint I/O.
+
+Compare the final vocabulary and four fixed continuation rows (token IDs
+1, 3, 5 and 7) with sequential. The state comparison includes every
+recurrent layer and its convolution history.
+
+| Solver at 32k | Greedy matches | Minimum logit cosine | Maximum softmax TV | State max abs. difference | State relative L2 |
+|---|---:|---:|---:|---:|---:|
+| Eight rows | 5/5 | 0.99999952 | 0.000858845 | 0.03125 | 0.000811176 |
+| 32 rows | 5/5 | 0.99999938 | 0.000766058 | 0.03125 | 0.000825708 |
+
+Both candidates met the vocabulary comparator's cosine and total
+variation gates on these five rows. The recurrent state changed with
+the rounding order. Keep the sequential kernel on M2 Pro because it
+won the paired whole-prefill comparison at every prompt length.
+
 ## Reproduce
 
 Use the native MLX checkpoint directory as `MLX_MODEL` and the matching
