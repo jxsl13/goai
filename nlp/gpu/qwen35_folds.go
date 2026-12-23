@@ -13,7 +13,9 @@ type qwen35Folds struct {
 	records []qwen35Scratch // per layer; only the scan inputs are set
 	buffers []buffer
 	out     buffer // scan output, unused
-	rows    [][4]uint32
+	// Inputs of the Qwen4 n-gram histories.
+	conv, tokens buffer
+	rows         [][4]uint32
 	// A recorded fold stays listed until the next verification. If its
 	// submission fails, the states of these slots are unknown.
 	recorded bool
@@ -53,6 +55,15 @@ func (f *qwen35Folds) reserve(d *Decoder) error {
 	if err != nil {
 		f.release()
 		return err
+	}
+	if q4 := q.qwen4; q4 != nil && q4.history != nil {
+		if f.conv, err = add(q4.widths[qwen4Conv]); err == nil {
+			f.tokens, err = add(q4.widths[qwen4Tokens])
+		}
+		if err != nil {
+			f.release()
+			return err
+		}
 	}
 	f.out, f.records = out, records
 	return nil
@@ -116,6 +127,9 @@ func (b *batchedMetalDecoder) recordFolds(r recorder, gd qwen35BatchRecorder) er
 		if err := gd.GatedDeltaSpans128(s.k, s.k, s.v, s.decay, s.beta, n.state, f.out, rows, q.keyHeads, q.valueHeads, f.rows); err != nil {
 			return err
 		}
+	}
+	if f.conv != nil {
+		return q.qwen4.advanceNGrams(r, gd, f.conv, f.tokens, f.rows)
 	}
 	return recordBarrier(r)
 }
