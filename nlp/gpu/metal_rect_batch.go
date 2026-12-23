@@ -35,12 +35,6 @@ func (b *batchedMetalDecoder) recordReconstructedMLA(r recorder, states []uint32
 		return missingRecorderFeature(d.ops.name, "rectangular MLA attention")
 	}
 	rows := len(states) / 2
-	// Span widths can be ragged even when their sum is aligned. The
-	// recorder checks each private expanded projection before padding it.
-	if padder, ok := r.(mlaProjectionPadder); ok && d.mlaTileReconstructed && rows > 32 {
-		padder.SetMLAProjectionPadding(true)
-		defer padder.SetMLAProjectionPadding(false)
-	}
 	for i, layer := range d.blocks {
 		final := i == len(d.blocks)-1
 		for start := 0; start < rows; {

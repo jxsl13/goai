@@ -49,6 +49,9 @@ func (b *batchedMetalDecoder) setupDecodeAhead(raw *gguf.RawFileHandle) {
 	if _, separate := raw.Tensors["output.weight"]; separate || !d.ops.asyncEncode || d.mlaCompact {
 		return
 	}
+	if d.waitsForHost() || d.qwen35 != nil && d.qwen35.qwen4 != nil {
+		return // these steps need the token or the routing on the host
+	}
 	out, ok := d.out.(quantLinear)
 	if !ok {
 		return
@@ -78,7 +81,8 @@ func (b *batchedMetalDecoder) decodeAhead(handle gpudecode.BatchSequence, token 
 	if err := b.prepare([]gpudecode.BatchSequence{handle}, []int32{token}); err != nil {
 		return 0, false, err
 	}
-	next, err := b.runAhead(more)
+	// The rotary angles behind an image go through one buffer per decoder.
+	next, err := b.runAhead(more && len(b.active[0].media) == 0)
 	if err != nil {
 		b.waitAhead()
 		b.invalidateRecurrent(1)
@@ -114,7 +118,7 @@ func (b *batchedMetalDecoder) runAhead(more bool) (int32, error) {
 		if more && b.paged != nil {
 			b.takeAheadPages(seq)
 		}
-		if err := b.uploadInputs(b.tokens[:1]); err != nil {
+		if err := b.uploadInputs(b.tokens[:1], b.states[:2]); err != nil {
 			return 0, err
 		}
 		if b.lora != nil {

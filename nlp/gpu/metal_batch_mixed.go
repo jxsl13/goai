@@ -101,7 +101,7 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 			b.paged.ends[i] = seq.length + len(group)
 		}
 		for j, token := range group {
-			if token < 0 || int(token) >= d.v {
+			if !b.validInput(seq, token, seq.length+j) {
 				return nil, nil, fmt.Errorf("nlp/gpu: mixed Metal batch token outside vocabulary at row %d", i)
 			}
 			tokens = append(tokens, int(token))

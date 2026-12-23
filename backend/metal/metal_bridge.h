@@ -26,6 +26,36 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
                         void *gateBias, void *upBias, void *downBias,
                         int batchRows, int firstRow, int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
                         int raw, int sigmoid, float scale, int squared, int groupedPrefill, int barrierBefore);
+// Expert weights of one layer that share a bank with fewer slots than experts.
+// The bank holds all gate matrices, then the up and the down matrices.
+typedef struct {
+    void *weights;
+    size_t up, down; // byte offsets
+    int dim, hidden, gateType, downType;
+} ExpertStreamBank;
+// One batch of tokens. The host reads the selected experts from plan and
+// replaces them with slots. Offsets are in bytes.
+typedef struct {
+    void *plan;   // shared: selections at 0, then the areas below
+    size_t factors, tokens, mapping, tiles, grids;
+    void *values; // private: activations at 0, expert outputs at outputs
+    size_t outputs;
+    int firstRow, rows, topK;
+    int grouped;  // use tokens, mapping, tiles and grids
+} ExpertStreamBatch;
+int mtl_expert_stream_available(int gateType, int downType, int dim, int hidden);
+int mtl_expert_stream_groups(int gateType, int downType, int dim, int hidden, int experts, int topK, int rows, int batchRows);
+void *mtl_expert_stream_values(size_t bytes);
+void *mtl_buffer_contents(void *buffer);
+// mtl_residency_new returns a set of buffers that stay wired between command
+// buffers, or NULL if the system has none (before macOS 15).
+void *mtl_residency_new(void);
+void mtl_residency_add(void *set, void *buffer);
+void mtl_residency_free(void *set);
+int mtl_recorder_expert_routes(void *rec, void *logits, size_t logitsOffset, void *bias, const ExpertStreamBatch *batch,
+                               int experts, int raw, int sigmoid, float scale, int barrierBefore);
+int mtl_recorder_expert_pass(void *rec, void *input, const ExpertStreamBatch *batch, const ExpertStreamBank *bank);
+int mtl_recorder_expert_sum(void *rec, void *residual, const ExpertStreamBatch *batch, int dim);
 typedef enum { M2Prefill, M2Flash, M2Dense, M2LibraryCount } M2Library;
 void mtl_set_m2_source(M2Library kind, const char *source, size_t length);
 void mtl_set_low_k_decode_source(const char* source, size_t length);
@@ -333,7 +363,6 @@ void mtl_qweight_free(void* handle);
 // back to dst (0 ok, <0 error); mtl_devbuf_free releases the handle.
 int mtl_batch_dispatch_bench(int iters, int oneBuffer);
 int mtl_chain_matmul_relu(const float* A, const float* B, float* Out, int M, int K, int N);
-void mtl_recorder_pad_mla_projections(void *rec, int enabled);
 void mtl_with_decode_resource_scope(uintptr_t handle);
 void* mtl_recorder_begin(void);
 // mtl_recorder_begin_concurrent opens a production recorder whose custom kernels share one
@@ -874,6 +903,25 @@ void mtl_set_inkling_stages_source(const char *source, size_t length);
 int mtl_recorder_inkling_stage(void *rec, int kind, void *a, void *b, void *c, void *d, void *e,
     int width, int count, int rows, int position, int heads,
     float clip, float epsilon, float scale, int barrierBefore);
+
+// One dispatch of a Qwen4 kernel. The arguments are bound in the order
+// buffers, slab addresses, states, params.
+typedef struct {
+    int kernel;
+    void *buffers[8];
+    int bufferCount;
+    const uintptr_t *slabs;
+    int slabCount, writesSlabs;
+    const uint32_t *states;
+    size_t stateBytes;
+    const void *params;
+    size_t paramBytes;
+    size_t groupMemory[2];
+    size_t width, height;
+    size_t groupThreads; // threads per group, or 0 if width counts threads
+} Qwen4Dispatch;
+int mtl_init_qwen4(const char *source, size_t length);
+int mtl_record_qwen4(void *rec, const Qwen4Dispatch *d, int barrierBefore);
 
 int mtl_init_gated_lfm(const char *source, size_t length);
 int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter, void *history, void *next_history,

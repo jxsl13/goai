@@ -169,6 +169,33 @@ Repeat the flag or separate rules with commas. The rules combine with
 Unmatched patterns, partial groups, draft blocks, other tensors and
 buffer types other than CPU are rejected. The router moves with its group.
 
+A `qwen35moe` model that does not fit into memory starts with an expert
+cache. Every layer keeps as many routed experts in Metal memory as fit
+next to a 32K context, or the context that you set, and reads the others
+from the GGUF when a token selects them. No expert is skipped or
+replaced. The startup log names the number of experts per layer.
+`--moe-cache-mib N` (`LLAMA_ARG_MOE_CACHE_MIB`) sets the memory for the
+experts instead, and `--moe-cache-mib 0` refuses models that do not fit.
+Unless you set `--parallel`, such a model serves one request at a time.
+With `--metrics`, `goai_expert_hits_total`, `goai_expert_misses_total`,
+`goai_expert_read_bytes_total` and `goai_expert_read_wait_seconds_total`
+show how well the cache works. See the
+[measurements](../../docs/perf-notes-expert-cache.md). The cache cannot be
+combined with `--cpu-moe` and similar options.
+
+Qwen4 models (`qwen4exp`) need macOS and the shared binary16 KV pool. For
+a sharded model, pass the first file to `--model`. Their n-gram table, more
+than 10 GiB in Qwen4-35B-A3B, stays on the SSD: the server reads the 16
+rows of each token from the GGUF, and during a long prompt the rows of the
+next chunk while Metal computes the current one. The startup log and
+`model_weight_bytes`, `disk_weight_bytes` in `/props` list both parts.
+With `--metrics`, `goai_ngram_rows_total`, `goai_ngram_read_seconds_total`
+and `goai_ngram_read_wait_seconds_total` count the reads and the time that
+the model waited for them. See the
+[measurements](../../docs/perf-notes-qwen4.md). Images, MTP, LoRA adapters,
+control vectors, `--cache-disk`, Q8 KV and experts outside Metal memory are
+not supported with Qwen4.
+
 For a dense model, use `--n-cpu-ffn 8` (`-ncffn 8`, `LLAMA_ARG_N_CPU_FFN`)
 to keep the gate, up and down weights of the first eight transformer
 blocks on the CPU. The CPU computes those blocks' feed-forward layers.
@@ -483,7 +510,7 @@ the completion routes. To print the plan as JSON and exit, run
   Explicit pool, context and fit constraints take precedence.
 - When calibration only measures a 256-row standalone prefill, the M2 Pro
   planner keeps its 512-row default for non-routed paged models if the
-  same context and slots still fit. Explicit batch settings and comparisons
+  same context and slots still fit. Qwen4 may give up 1/16 of the context. Explicit batch settings and comparisons
   between measured sizes take precedence. Mixed prompt/decode batches use
   their own stall budget.
 - Qwen3.5 MoE models prefill in 512-row chunks. While no other request
@@ -534,6 +561,12 @@ the completion routes. To print the plan as JSON and exit, run
   `--cache-disk`. With `--no-kv-unified`, Qwen3.5
   instead keeps one contiguous Q8 slot. Q8 can change logits and generated
   text; binary16 KV remains the default.
+- `--kv-type q8q4` keeps the Q8 keys and stores the values in four bits,
+  with a binary16 step and minimum per 32 channels. The same memory holds
+  about 1.26 times as many tokens as Q8 and 2.37 times as many as binary16.
+  It needs the shared KV pool, supports the same models and changes logits
+  more than Q8 does ([measurements](../../docs/perf-notes-kv-q4-values.md)).
+  gollama never selects it on its own.
 
 ## llama-server command lines
 
@@ -553,7 +586,8 @@ groups that describe its startup behavior:
   active tools or `ignore_eos` replace the default grammar. `--spec-type none`,
   `draft-simple`, `draft-mtp` and `ngram-*` set `--speculative off`,
   `draft`, `mtp` and `prompt-lookup`. `--cache-type-k`/`--cache-type-v` `f16` or `q8_0` set
-  `--kv-type`; K and V must match.
+  `--kv-type`; K and V must match, except that `q8_0` keys accept `q4_0`
+  values (`--kv-type q8q4`).
 - **No effect.** Options that only tune CPU placement, log colors, the web UI or
   caches gollama manages itself (for example `--flash-attn`, `--threads-batch`,
   `--log-colors`). gollama starts and prints one line per
@@ -686,17 +720,21 @@ model.
 
 gollama keeps the projected rows of recent images, up to 64 MiB, so a chat
 that sends the same image again skips the projector. The key is a hash of the
-image's size and RGB pixels. The media decoder also keeps the boundary after
-the last image. If the preceding text, projected image and tile grid match,
-a follow-up starts at the text after the image. Gemma 3 reuses its live KV.
-Qwen3.5 also restores the convolution history and recurrent state at that
-boundary. The startup plan reserves the 64 MiB and one hybrid checkpoint.
+image's size and RGB pixels. The startup plan reserves the 64 MiB.
 
-Automatic sizing reserves the projector file and one separate image decoder
-before sizing the text pool. Both engines use the same context length. The
-image decoder keeps its own F16 KV cache even with `--kv-type q8` or CPU
-projection. The startup plan and `/props` report this reservation. Explicit
-context lengths that cannot fit both engines fail at startup.
+Qwen3.5 image requests run in the same batch as text requests and use the
+same KV pool, including `--kv-type q8`. Only the projector itself handles one
+image at a time. The prompt cache covers images: a follow-up reuses the
+prefix through the image if the preceding text, the projected image and its
+tile grid match. Qwen3-ASR recordings work the same way.
+
+Gemma 3 images, and Qwen3.5 images with `--no-kv-unified`, use a separate
+decoder that answers one request at a time from its own F16 KV cache, even
+with `--kv-type q8`. It keeps the prefix through the last image. Automatic
+sizing reserves this decoder, with the context length of the text engine,
+before it sizes the text pool. The startup plan and `/props` report the
+reservation. Explicit context lengths that cannot fit both engines fail at
+startup.
 
 `--mmproj-url URL` (`-mmu`) downloads the projector into the model cache
 first. With a Qwen3.5 or Gemma 3 model from `--hf-repo`, automatic selection uses
@@ -719,9 +757,8 @@ loopback, private, link-local (cloud metadata) and other internal
 addresses are refused. `--media-allow-private-urls`
 (`LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS`) allows them.
 
-Image projection and generation run one request at a time on a separate
-sequence that shares the mapped weights. Text requests use the
-batched engine. Chat requests can carry up to 32 MiB of JSON. Images
+Media requests do not use speculative decoding or `--context-shift`.
+Chat requests can carry up to 32 MiB of JSON. Images
 are limited to 50 million pixels. One image per request is supported,
 only in user messages. Image log probabilities and video are unsupported.
 
