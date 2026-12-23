@@ -79,3 +79,12 @@ WHEN a slice is sorted in full and then cut to a small prefix, the optimizer SHA
 WHEN an inference optimization attributes latency to excess work at a routing or cache boundary, the benchmark SHALL report the requested and executed work counts for a matched pair and compare synchronized latency at the public API boundary.
 
 Rationale: Counts such as selected versus evaluated experts, newly supplied versus evaluated prompt tokens, and proposed versus accepted drafts distinguish actual work from configuration. For a repeated image, count projector calls separately from text and image rows evaluated by the decoder. Compare follow-ups with the same question and verify the full vocabulary after restoring the image boundary. For grouped encoders, count evaluated prefix rows and completed suffix submissions separately. Compare the returned features with independently evaluated suffixes at the same prefix boundary. For idle-start latency, record the gap since the last model command, commit-to-GPU-start time, execution time, and an immediate repeat. A claim about device inactivity also needs utilization samples through the pause. Report the energy and submission count of any keep-alive. For admission changes, replay the same arrival trace, report actual evaluated rows, and verify both a bounded wait and a no-reuse control. The procedure and controls are in docs/inference-performance-method.md.
+
+## RECURRENT-PREFILL-COMPARISON-001
+
+For a change to a recurrent prefill kernel, the benchmark SHALL report its
+share of the full GPU command and verify that every affected layer was
+sampled. It SHALL compare output and final state across physical chunk
+boundaries with aligned and partial tiles. A model-level speed or accuracy
+claim requires synchronized prefill timings and full-vocabulary comparisons
+on fixed continuations. See docs/inference-performance-method.md.

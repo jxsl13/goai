@@ -90,6 +90,55 @@ tokens, with maximum total variation 0.000652. Retain the existing
 GoAI recurrence. A profile confirmed the trial dispatch but exhausted
 its event capacity, so elapsed decoder times come from unprofiled runs.
 
+## Matrix-form gated delta on M2 Pro
+
+A 512-row Qwen3.6-35B-A3B UD-Q4_K_M prefill spent 40.64 ms in the
+30 `gated_delta128` dispatches of an 819.56 ms GPU command. Removing
+the recurrence entirely could save 4.96% of command latency, or at most
+1.052× throughput at that boundary. The 64-row share was 5.41 of
+275.27 ms. Count only the state update that the proposed kernel replaces.
+The profile at `87c7067ac` retained every event.
+
+The MLX eight-row implementation solves the triangular recurrence in
+8×8 simdgroup matrices. Specialize its FP32 input to GoAI's 16 key heads,
+32 value heads and width 128. Map value head `h` to key head `h % 16`.
+The alternative product formulation multiplies each interval's decays
+directly, including exact zeros. Run all arms from identical nonzero
+initial state. Compare every output and state element before timing.
+[MLX kernel](https://github.com/ml-explore/mlx/blob/692952e76be54bbc7dd90d129b62d1fcbc37eb41/mlx/backend/metal/kernels/gated_delta_update.h)
+· [Lattice C32 study](https://github.com/ohdearquant/lattice/blob/e750940e3b/docs/adr/ADR-081-prefill-gemm-optimization-priority.md)
+
+| Input rows | Sequential | Eight-row matrix | Eight-row direct products |
+|---:|---:|---:|---:|
+| 64 | 0.202 ms | 0.231 ms | 0.236 ms |
+| 127 | 0.323 ms | 0.383 ms | 0.401 ms |
+| 512 | 1.134 ms | 1.397 ms | 1.486 ms |
+| 2,492 | 7.211 ms | 7.769 ms | 8.250 ms |
+
+These are median device times on the 19-core M2 Pro. Alternate forward
+and reverse order for eight rounds and encode four independent calls
+per sample. Stream 32,768 rows through 64 successive state handoffs.
+With near-unit decay, the largest final state deviations from sequential
+were 2.62e-6 for the matrix and 1.67e-6 for direct products. With forced
+zero decays they were 3.80e-7 and zero. Synthetic state agreement and
+model-level logit agreement measure different effects.
+
+For a separate 32-row test, hold the incoming state fixed across four
+8-row blocks. Solve the block lower-triangular system by forward
+substitution and update the state once per record. The prototype
+recomputes cross-block Gram tiles per value tile. Its aligned 512-row
+median was 4.016 ms against 1.134 ms for sequential. At 2,492 rows
+it took 19.014 ms against 6.688 ms. These measurements apply to this
+implementation. Lattice compared its own tiled C32 solver with a scalar
+C32 solver on a different model and GPU.
+
+At 65, 68 and 73 rows, handing the last one, four or nine rows to the
+sequential kernel took 0.533, 0.541 and 0.547 ms. Masking the last
+record took 0.564, 0.569 and 0.614 ms. Running sequential throughout
+took 0.151, 0.154 and 0.172 ms in the same trials. The 32-row solver's
+largest final state deviation under near-unit decay at 32,768 rows was
+6.50e-6.
+
 ## Reproduce
 
 Use the native MLX checkpoint directory as `MLX_MODEL` and the matching
