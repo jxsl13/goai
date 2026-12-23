@@ -3,7 +3,9 @@ package gpudecode
 // StreamShape describes residual streams that hyper-connections join. A row
 // holds Streams vectors of Dim float32 channels.
 type StreamShape struct {
-	Rows, Streams, Dim int
+	Rows    int // batch rows
+	Streams int // residual streams per row
+	Dim     int // channels per stream
 }
 
 // BlockIndex locates the indexer keys that rank blocks of KV positions. The
@@ -17,15 +19,22 @@ type BlockIndex struct {
 	Dim         int      // channels per key
 	Block       int      // positions per block, a divisor of 32
 	RotaryDim   int      // leading channels that rotate
-	PosDiv, Eps float32
+	PosDiv      float32  // divisor of positions before the rotation
+	Eps         float32  // epsilon of the key norm
 }
 
 // BlockAttention describes attention over the best Budget blocks of each row
 // and the positions after its last complete block.
 type BlockAttention struct {
-	Rows, Heads, KVHeads, HeadDim int
-	RotaryDim, Block, Budget      int
-	PosDiv, Scale                 float32
+	Rows      int     // batch rows
+	Heads     int     // query heads
+	KVHeads   int     // key and value heads, a divisor of Heads
+	HeadDim   int     // channels per head
+	RotaryDim int     // leading channels of a head that rotate
+	Block     int     // positions per block
+	Budget    int     // most complete blocks that a row reads
+	PosDiv    float32 // divisor of positions before the rotation
+	Scale     float32 // factor of the scores before the softmax
 }
 
 // ScoreFloats is the part of a score buffer that one row needs.

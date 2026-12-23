@@ -198,6 +198,59 @@ func TestQwen4MetalPromptReuse(t *testing.T) {
 	}
 }
 
+// A rejected draft must not change the recurrent state, the n-gram history or
+// the index, wherever it ends inside a block.
+func TestQwen4MetalLookup(t *testing.T) {
+	raw, reference := openQwen4Fixture(t)
+	const n = 3
+	batch := openQwen4Batch(t, raw, n)
+	seqs, refs, oracles := make([]gpudecode.BatchSequence, n), make([]*qwen4Reference, n), make([]*qwen4Reference, n)
+	prompts := make([][]int32, n)
+	for i := range n {
+		seqs[i], refs[i], oracles[i] = batch.NewSequence(), reference(), reference()
+		prompts[i] = qwen4Prompt([]int{70, 9, 33}[i], []int{1, 2, 1}[i])
+		refs[i].feed(t, prompts[i]...)
+		oracles[i].feed(t, prompts[i]...)
+	}
+	if _, err := batch.Prefill(seqs, prompts); err != nil {
+		t.Fatal(err)
+	}
+	for round := range 6 {
+		windows, want := make([][]int, n), make([][]int, n)
+		for i, o := range oracles {
+			accept, reject := (round+i)%4, 1+(round+2*i)%6
+			token := sampling.Argmax(o.row)
+			windows[i] = append(windows[i], token)
+			for range accept {
+				o.feed(t, int32(token))
+				token = sampling.Argmax(o.row)
+				windows[i] = append(windows[i], token)
+			}
+			o.feed(t, int32(token))
+			for j := range reject {
+				windows[i] = append(windows[i], (sampling.Argmax(o.row)+1+j)%64)
+			}
+			want[i] = append(slices.Clone(windows[i][1:accept+1]), sampling.Argmax(o.row))
+		}
+		got, err := batch.verifyLookupBatch(seqs, windows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe := make([]int32, n)
+		for i := range n {
+			if !slices.Equal(got[i], want[i]) {
+				t.Fatalf("round %d, sequence %d accepted %v of %v, want %v", round, i, got[i], windows[i], want[i])
+			}
+			for _, id := range windows[i][:len(want[i])] {
+				refs[i].feed(t, int32(id))
+			}
+			probe[i] = int32(sampling.Argmax(refs[i].row))
+			oracles[i].feed(t, probe[i])
+		}
+		compareQwen4(t, batch, seqs, refs, probe)
+	}
+}
+
 // Requests that join and leave at different times decode as on the CPU. The
 // index stores binary16 keys, so prompts with nearly equal block scores (a
 // relative difference below 1e-3) could select other blocks.
