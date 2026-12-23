@@ -1238,6 +1238,45 @@ screen did not establish a general accuracy and performance improvement.
 The reference choices used by the interventions are available only
 during diagnostics.
 
+### Merged expert passes in the scheduler, December 23, 2026
+
+`gpu.BatchSchedulerConfig.MergedPrefill` turns the diagnostic into a
+production path, with a narrower idea: only the expert products run over
+the merged rows. Norms, routing, attention, DeltaNet and the shared
+expert keep the buffers and shapes of a 512-row pass. The residual, the
+normalized inputs and the router scores of all chunks are copied into one
+buffer each, and one `MoEAdd` per layer reads them.
+
+Time to the first sampled token through `BatchScheduler`, without prompt
+reuse, Qwen3.6-35B-A3B UD-Q4_K_M, M2 Pro 19-core GPU, 32 GiB, GPU idle at
+the start. Three interleaved rounds per length, medians.
+
+| Prompt tokens | 512 | Merged, up to 2,048 | Gain | 1,024 | Gain |
+|---:|---:|---:|---:|---:|---:|
+| 1,100 | 1.829 s | 1.691 s | 1.08x | 1.705 s | 1.07x |
+| 1,537 | 2.419 s | 2.208 s | 1.10x | 2.300 s | 1.05x |
+| 2,048 | 3.243 s | 2.997 s | 1.08x | 2.989 s | 1.08x |
+| 2,049 | 3.297 s | 3.030 s | 1.09x | 2.955 s | 1.12x |
+| 2,050 | 3.263 s | 2.954 s | 1.10x | 2.949 s | 1.11x |
+| 3,527 | 5.794 s | 5.237 s | 1.11x | 5.298 s | 1.09x |
+| 4,096 | 6.798 s | 6.183 s | 1.10x | 6.118 s | 1.11x |
+| 4,523 | 7.561 s | 6.768 s | 1.12x | 6.872 s | 1.10x |
+| 8,193 | 14.504 s | 12.994 s | 1.12x | 13.214 s | 1.10x |
+
+Every merged run reproduced the 248,320 logits of the 512-row run bit for
+bit. The 1,024-row runs changed nearly all of them. The gain stays below
+the 1.12 to 1.16x of the diagnostic, which also merged the quantized
+projections. Peak Metal memory grew by 154 MiB on a 4,500-token prompt;
+the plan charges 210 MiB, including the host copy of the embeddings.
+
+The pass has a price. A 40-token request that arrives 0.2 s into an
+8,193-token prompt got its first token after 3.70 instead of 1.56 s
+(median of three), because it waits for up to 2,048 rows instead of 512.
+Its longest gap between tokens was unchanged at 173 against 168 ms, since
+passes are only merged while a single request runs. The scheduler therefore
+stays with single chunks for a minute after two requests ran side by side,
+so this delay mostly reaches the first request of a burst.
+
 ### Reproduce the public check
 
 The [compact parity worker](../internal/benchcompare/ggufparity/README.md#check-a-long-prefill-and-its-continuations)

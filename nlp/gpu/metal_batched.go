@@ -28,6 +28,7 @@ type batchedMetalDecoder struct {
 	mlaPrefillRows   int
 	denseTile        int
 	model            *Decoder
+	merged           mergedExpertBuffers
 	latentWindow     buffer
 	reconstructed    [][]metalRectKV
 	slots            []*metalBatchSequence
@@ -421,6 +422,7 @@ func (b *batchedMetalDecoder) Close() {
 		b.lora.release()
 		b.lora = nil
 		b.releaseControl()
+		b.merged.release()
 		b.prefillZero.release()
 		b.lookupCheckpoint.release()
 		if b.mtp != nil {
@@ -989,6 +991,10 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 }
 
 func (b *batchedMetalDecoder) uploadInputs(tokens []int) error {
+	return b.uploadInputsTo(tokens, b.model.dx.b)
+}
+
+func (b *batchedMetalDecoder) uploadInputsTo(tokens []int, dst buffer) error {
 	// The GPU reads the shared page table at execution time. Refresh it
 	// even on a staged decode, after the previous step has completed.
 	if b.paged != nil && b.paged.dirty {
@@ -1002,7 +1008,7 @@ func (b *batchedMetalDecoder) uploadInputs(tokens []int) error {
 	if err := d.gatherEmbeddings(host, tokens); err != nil {
 		return err
 	}
-	return d.dx.b.UploadF32(host)
+	return dst.UploadF32(host)
 }
 
 func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bool, selected []int, spans []metalTokenSpan, capture buffer) (recorder, error) {

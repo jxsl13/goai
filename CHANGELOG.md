@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Qwen3.5 MoE prompts prefill faster on Metal when no other request runs. A pass now covers up to four complete 512-token chunks: attention and recurrent layers still run chunk by chunk, and each expert's weights are read once for all of them. On an M2 Pro, Qwen3.6-35B-A3B reads a 4,523-token prompt in 6.77 instead of 7.56 s and an 8,193-token prompt in 12.99 instead of 14.50 s, with bit-identical logits. gollama plans the storage and no longer selects 1,024-row chunks for these models, whose rounding changes the output; `--ubatch-size` still sets any width. `gpu.BatchSchedulerConfig.MergedPrefill` enables the pass for library callers (#2439).
+
 - `--speculative mtp` stops drafting for a request that loses against ordinary decoding, and after three such requests in a row for new ones too, with probes at growing distance. On an M2 Pro, Qwen3.5-0.8B with one stream reaches 94 instead of 73% of the speed without MTP, and Qwen3.5-4B keeps its gain on code. `gpu.BatchMetrics.MTPPauses` and `goai_mtp_pauses_total` count the stopped requests (#2424).
 - Prompt lookup copies files that the prompt shows with line numbers. `nlp/serve` strips the numbers from runs of numbered lines and offers the result through `gpu.BatchRequest.LookupText`, so a draft continues past the end of a line. On an M2 Pro, Qwen3.5-9B writes a numbered 88-line file back at 164 instead of 33 tok/s, with the same tokens and as fast as a file without numbers (#2440).
 

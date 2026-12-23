@@ -92,6 +92,7 @@ type planProperties struct {
 	KVPerToken       int64               `json:"kv_bytes_per_token"`
 	TrainedContext   int                 `json:"trained_context"`
 	PrefillChunk     int                 `json:"prefill_chunk"`
+	MergedPrefill    int                 `json:"merged_prefill,omitempty"`
 	MixedPromptChunk int                 `json:"mixed_prompt_chunk"`
 	TokenBudget      int                 `json:"token_budget"`
 	WeightCacheBytes int64               `json:"weight_cache_bytes"`
@@ -113,7 +114,7 @@ func (s startupPlan) props() serverProperties {
 		GPU: s.Host.GPUName, GPUCores: s.Host.GPUCores, Profile: s.Profile, KVType: s.KVType,
 		PoolBytes: p.PoolBytes, PoolTokens: p.PoolTokens, ModelWeights: max(s.Model.MetalWeights, s.Model.Weights),
 		StatePerStream: s.Model.StatePerStream, KVPerToken: s.Model.KVBytes(s.KVType == "q8"), TrainedContext: s.Model.TrainedContext,
-		PrefillChunk: p.PrefillChunk, MixedPromptChunk: p.PromptChunk, TokenBudget: p.TokenBudget, WeightCacheBytes: p.WeightCacheBytes,
+		PrefillChunk: p.PrefillChunk, MergedPrefill: p.MergedPrefill, MixedPromptChunk: p.PromptChunk, TokenBudget: p.TokenBudget, WeightCacheBytes: p.WeightCacheBytes,
 		Speculation: p.Speculation, LookupLimit: p.LookupLimit, Adaptive: p.Admission.Adaptive, MinStreamTPS: p.Admission.MinStreamTPS,
 		SingleStreamTPS: float64(time.Second) / float64(step), Calibration: s.Source, CalibrationMS: s.Measurement.Milliseconds(),
 		Reasons: p.Reasons,

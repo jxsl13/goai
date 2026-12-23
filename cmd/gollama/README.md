@@ -486,6 +486,12 @@ the completion routes. To print the plan as JSON and exit, run
   same context and slots still fit. Explicit batch settings and comparisons
   between measured sizes take precedence. Mixed prompt/decode batches use
   their own stall budget.
+- Qwen3.5 MoE models prefill in 512-row chunks. While no other request
+  runs, up to four chunks share one pass over the expert weights, which is
+  faster and leaves the output unchanged. A request that arrives during
+  such a pass can wait about two seconds longer for its first token on an
+  M2 Pro, so passes stay short for a minute after requests overlapped.
+  `--ubatch-size` or `--batch-size` turns the shared passes off.
 - With `--calibrate off`, a paged dense Llama model on M2 Pro can use
   up to 112 mixed prompt rows when its mapped Q4_K gate, available
   scratch and estimated bandwidth permit it. The estimate leaves half

@@ -13,6 +13,7 @@ import (
 	"github.com/jxsl13/goai/internal/hwprobe"
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp/gpu"
+	"github.com/jxsl13/goai/nlp/serve"
 )
 
 func plannerFixture(t *testing.T) gpu.ModelMemory {
@@ -604,5 +605,73 @@ func TestStreamedMLAPrefillFitsFixedCapacity(t *testing.T) {
 	}
 	if narrow.PoolBytes != wide.PoolBytes || fitted.PoolBytes != wide.PoolBytes || narrow.MaxContext != wide.MaxContext {
 		t.Fatalf("changed KV capacity: narrow %+v, wide %+v", narrow, fitted)
+	}
+}
+
+func TestMakePlanMergesExperts(t *testing.T) {
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35MoEGGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	model, err := gpu.ProfileGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if model.MergedExpertRow == 0 || plannerFixture(t).MergedExpertRow != 0 {
+		t.Fatalf("merged expert storage: %d bytes per row", model.MergedExpertRow)
+	}
+	model.TrainedContext = 8192
+	model.MergedExpertRow = 64 << 10 // 128 MiB in total, more than a page of KV
+	wide := &gpu.Calibration{Prompt: []gpu.PromptTiming{
+		{Rows: 512, Prefill: 800 * time.Millisecond}, {Rows: 1024, Prefill: 1500 * time.Millisecond},
+	}}
+	base := settings{parallel: 1, slotContext: 8192, speculative: gpu.SpeculativeOff}
+	with := func(change func(*settings)) settings {
+		cfg := base
+		cfg.userSet = map[string]bool{}
+		change(&cfg)
+		return cfg
+	}
+	for name, tc := range map[string]struct {
+		cfg           settings
+		cal           *gpu.Calibration
+		merged, chunk int
+	}{
+		"default":    {base, nil, 2048, 512},
+		"calibrated": {base, wide, 2048, 512},
+		"batch":      {with(func(c *settings) { c.batchSize = 1024; c.userSet["batch-size"] = true }), nil, 0, 512},
+		"ubatch":     {with(func(c *settings) { c.microBatch = 1024; c.batchSize = 2048; c.userSet["ubatch-size"] = true }), nil, 0, 1024},
+		"lora":       {with(func(c *settings) { c.lora = []serve.LoRAAdapter{{Path: "a.gguf", Scale: 1}} }), nil, 0, 512},
+		"contiguous": {with(func(c *settings) { c.userSet["kv-unified"] = true }), nil, 0, 512},
+	} {
+		plan, err := MakePlan(planningHost(32), model, tc.cal, tc.cfg)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if plan.MergedPrefill != tc.merged || plan.PrefillChunk != tc.chunk {
+			t.Errorf("%s: merged %d in chunks of %d, want %d in %d", name, plan.MergedPrefill, plan.PrefillChunk, tc.merged, tc.chunk)
+		}
+		if config := plannedSchedulerConfig(tc.cfg, plan); config.MergedPrefill != tc.merged {
+			t.Errorf("%s: the scheduler merges %d rows", name, config.MergedPrefill)
+		}
+	}
+
+	// Give the storage up when only the ordinary prefill fits.
+	budget, err := model.MinimumMetalBudget(planMemoryRequest(model, base, 0, 1, 512, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := 2048 * model.MergedExpertRow
+	for _, spare := range []int64{0, extra - 1, extra} {
+		host := planningHost(32)
+		host.HostAvailable = budget + spare + gib
+		plan, err := MakePlan(host, model, nil, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if merged := plan.MergedPrefill > 0; merged != (spare == extra) || plan.PrefillChunk != 512 {
+			t.Errorf("%d spare bytes: merged=%v, chunk %d", spare, merged, plan.PrefillChunk)
+		}
 	}
 }

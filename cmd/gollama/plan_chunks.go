@@ -31,6 +31,17 @@ func choosePrefill(cal *gpu.Calibration, user settings) int {
 	return rows
 }
 
+// mergedPrefillRows returns the widest pass with merged experts, or zero
+// if the model or the settings rule it out. An explicit batch size limits
+// every pass.
+func mergedPrefillRows(model gpu.ModelMemory, user settings, plan Plan, paged bool) int {
+	if model.MergedExpertRow == 0 || model.HostExpertBytes > 0 || !paged || user.explicitTokenBudget() > 0 ||
+		len(user.lora) > 0 || plan.Speculation == gpu.SpeculativeDraft {
+		return 0
+	}
+	return 2048
+}
+
 // A mixed prompt/decode sample does not compare standalone chunk sizes.
 func incompletePrefillGrid(cal *gpu.Calibration, user settings) bool {
 	if cal == nil || user.explicitTokenBudget() > 0 {

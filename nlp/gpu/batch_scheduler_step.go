@@ -142,6 +142,9 @@ type batchIteration struct {
 	checkpointLimit   int
 	checkpointSlots   int
 	prefixForks       []promptPrefixFork
+	mergeRows         int       // most prompt rows in a pass with merged experts
+	lastShared        time.Time // last step with several requests
+	mergeChunk        int       // chunk size of the current merged pass, or zero
 }
 
 func (s *BatchScheduler) run() {
@@ -168,6 +171,7 @@ func (s *BatchScheduler) run() {
 	step := &batchIteration{
 		observeDecode: s.cfg.ObserveDecode, draft: s.draft,
 		deferPrompts: s.cfg.DisableContinuousBatching,
+		mergeRows:    s.cfg.MergedPrefill,
 	}
 	if s.mtpSlots > 1 {
 		step.mtpForkRows = min(s.cfg.PrefillBatch, s.cfg.TokenBudget)
@@ -505,6 +509,10 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	b.tokenBudget = budget
 	finishing := b.finishMTP
 	b.finishMTP = nil
+	b.mergeChunk = 0
+	if len(running) > 1 {
+		b.lastShared = time.Now()
+	}
 	clear(b.ready)
 	clear(b.prefill)
 	clear(b.seqs)
@@ -599,17 +607,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		if n <= 0 {
 			continue
 		}
-		if b.checkpointSpacing > 0 {
-			if r.reusePrompt && !r.mtp {
-				n = min(n, b.nextQwenPromptCheckpoint(r.pos, len(r.history)-1)-r.pos)
-				if !r.preempted && r.queuedPrefix > r.pos {
-					n = min(n, r.queuedPrefix-r.pos)
-				}
-			}
-			if boundary := r.shiftBoundary(ctxSize); boundary > r.pos {
-				n = min(n, boundary-r.pos)
-			}
-		}
+		n = min(n, b.promptStop(r, r.pos, ctxSize)-r.pos)
 		if spreadPrefill {
 			// Give each pending prompt a share of the rows in this pass.
 			n = min(n, 1+(remaining-1)/pending)
@@ -618,6 +616,11 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		// Include the sampling row only if the remaining prompt fits.
 		if len(running) == 1 && n < remaining && r.pos+n+1 == r.promptLen && b.canSamplePrefill(r, ctxSize) {
 			n++
+		}
+		if len(running) == 1 && len(b.ready) == 0 && n == prefillBatch {
+			if merged := b.mergedRows(r, n, ctxSize); merged > n {
+				n, b.mergeChunk = merged, n
+			}
 		}
 		b.prefill = append(b.prefill, r)
 		add(r, n)
@@ -643,6 +646,74 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			b.nextPrefill = j
 		}
 	}
+}
+
+// promptStop returns the end of the next prompt chunk that starts at pos,
+// before the row limit of a pass is applied.
+func (b *batchIteration) promptStop(r *scheduledBatchRequest, pos, ctxSize int) int {
+	stop := min(len(r.history)-1, ctxSize)
+	if b.checkpointSpacing == 0 {
+		return stop
+	}
+	if r.reusePrompt && !r.mtp {
+		stop = min(stop, b.nextQwenPromptCheckpoint(pos, len(r.history)-1))
+		if !r.preempted && r.queuedPrefix > pos {
+			stop = min(stop, r.queuedPrefix)
+		}
+	}
+	if boundary := r.shiftBoundary(ctxSize); boundary > pos {
+		stop = min(stop, boundary)
+	}
+	return stop
+}
+
+// A request that arrives during a merged pass waits for all of its chunks.
+// Keep passes short for a while after requests ran side by side.
+const mergeQuietTime = time.Minute
+
+// mergedRows extends a complete chunk of a lone prompt by the complete
+// chunks after it. It stops where the recurrent state has to be saved and
+// before a shorter chunk, so every chunk keeps the size it has on its own.
+func (b *batchIteration) mergedRows(r *scheduledBatchRequest, chunk, ctxSize int) int {
+	rows := chunk
+	if b.mergeRows < 2*chunk || r.mtp || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
+		return rows
+	}
+	if merger, ok := b.mixed.(expertMerger); !ok || !merger.canMergeExperts(r.seq, chunk) {
+		return rows
+	}
+	for rows+chunk <= b.mergeRows {
+		pos := r.pos + rows
+		if b.savesPrompt(r, pos, chunk) || pos == r.shiftBoundary(ctxSize) || b.promptStop(r, pos, ctxSize)-pos < chunk {
+			break
+		}
+		rows += chunk
+	}
+	return rows
+}
+
+// savesPrompt reports whether advancePrefill saves the state at pos after a
+// chunk that ends there.
+func (b *batchIteration) savesPrompt(r *scheduledBatchRequest, pos, chunk int) bool {
+	queued := r.queuedPrefix
+	if r.preempted {
+		queued = 0
+	}
+	if queued == pos {
+		return true
+	}
+	end := len(r.history) - 1
+	if b.checkpointSpacing == 0 || !r.reusePrompt || pos >= end || pos != b.nextQwenPromptCheckpoint(pos-chunk, end) {
+		return false
+	}
+	return pos == r.sharedPrefix-r.sharedPrefix%b.checkpointSpacing && b.checkpointSlots != 1 || b.keepPromptCheckpoint(pos, end, queued)
+}
+
+// expertMerger is a decoder that can read each expert once for several
+// chunks of a prompt.
+type expertMerger interface {
+	canMergeExperts(seq gpudecode.BatchSequence, chunk int) bool
+	prefillMergedExperts(seq gpudecode.BatchSequence, prompt []int32, chunk int) error
 }
 
 // A shorter runnable prompt can take the extra turn if its remaining
@@ -822,7 +893,11 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 	for i := range b.prefill {
 		total += len(b.groups[rows+i])
 	}
-	if len(b.prefill) > 0 && rows > 0 && b.mixed != nil && b.mixed.canMix(rows, total) {
+	if b.mergeChunk > 0 {
+		if err := b.mixed.(expertMerger).prefillMergedExperts(b.seqs[0], b.groups[0], b.mergeChunk); err != nil {
+			return err
+		}
+	} else if len(b.prefill) > 0 && rows > 0 && b.mixed != nil && b.mixed.canMix(rows, total) {
 		next, logits, err = b.mixed.mixedStep(b.seqs, b.groups[:len(b.seqs)], rows, greedy)
 	} else {
 		if len(b.prefill) > 0 {
@@ -877,6 +952,9 @@ func (b *batchIteration) advancePrefill(rows int) {
 		if queued == r.pos {
 			r.rememberBlockPrefix(r.pos, branchCheckpoint)
 			continue
+		}
+		if b.mergeChunk > 0 {
+			n = b.mergeChunk // the stop follows from the last chunk alone
 		}
 		end := len(r.history) - 1
 		if b.checkpointSpacing == 0 || !r.reusePrompt || r.pos >= end || r.pos != b.nextQwenPromptCheckpoint(r.pos-n, end) {

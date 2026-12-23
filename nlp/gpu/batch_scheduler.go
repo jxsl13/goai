@@ -30,6 +30,14 @@ type BatchSchedulerConfig struct {
 	DisableContinuousBatching bool
 	// PrefillChunk limits prompt rows while decode is active. Zero uses 32.
 	PrefillChunk int
+	// MergedPrefill lets a lone prompt run several complete chunks of
+	// PrefillBatch rows in one pass, up to this many rows, so that each
+	// expert's weights are read once for all of them. It applies to Qwen3.5
+	// MoE models on Metal with paged KV and does not change their output.
+	// Such a pass can exceed TokenBudget, and a request that arrives
+	// meanwhile waits for its end, so the scheduler returns to single chunks
+	// for a minute after requests ran side by side. Zero disables it.
+	MergedPrefill int
 	// MaxWaiting limits new submissions to the waiting queue. Zero uses 64.
 	// A retry after KV exhaustion can temporarily exceed the limit.
 	MaxWaiting int
@@ -253,7 +261,7 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 }
 
 func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
-	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
+	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MergedPrefill < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
 	}
 	if n := cfg.Ngram; n != (NgramLookup{}) && (cfg.Speculative != SpeculativePromptLookup || !n.valid()) {

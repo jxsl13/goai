@@ -1078,6 +1078,11 @@ func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in b
 	if err := d.recordRoutedMoE(r, experts, b, in, rows, selected); err != nil {
 		return err
 	}
+	return d.recordSharedExpert(r, b, in, rows)
+}
+
+// recordSharedExpert adds the expert that every token uses, if there is one.
+func (d *Decoder) recordSharedExpert(r recorder, b block, in buffer, rows int) error {
 	if b.moeShared.wG == nil {
 		return nil
 	}
