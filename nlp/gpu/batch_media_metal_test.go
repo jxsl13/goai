@@ -116,7 +116,7 @@ func TestBatchMediaMatchesImageGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true, CheckpointInterval: 32})
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true})
 	if err != nil {
 		dec.Close()
 		t.Fatal(err)
