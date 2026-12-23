@@ -221,8 +221,11 @@ func TestMTPStepDraftsDeeperWithinLimits(t *testing.T) {
 		output, capacity int
 		want             []int
 	}{
-		{"token limit", 17, 100, []int{1, 1, 1, 2, 3, 2}},
-		{"stream capacity", 100, 17, []int{1, 1, 1, 2, 3, 2}},
+		// All cases end within the trial of the depths, whose course does
+		// not depend on the measured times.
+		{"exact fit", 14, 100, []int{1, 1, 1, 2, 3}},
+		{"token limit", 13, 100, []int{1, 1, 1, 2, 2}},
+		{"stream capacity", 100, 13, []int{1, 1, 1, 2, 2}},
 		{"row budget", 11, 100, []int{1, 1, 1, 1, 1}},
 	} {
 		dec := new(acceptingMTPDecoder)
