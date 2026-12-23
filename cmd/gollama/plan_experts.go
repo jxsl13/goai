@@ -65,7 +65,13 @@ func fitExpertCache(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibrati
 		context = 0
 	}
 	// The first size can be too small for the context, but it must fit.
-	low, high := max(2, experts/minExpertShare), experts
+	low, high := experts/minExpertShare, experts
+	for low < experts {
+		if _, err := model.StreamExperts(low); err == nil {
+			break
+		}
+		low++ // the experts of one token need more slots
+	}
 	best, err := planExpertSlots(host, model, cal, user, low)
 	if err != nil {
 		return Plan{}, false

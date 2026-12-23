@@ -26,7 +26,7 @@ type expertStreamDevice interface {
 
 // expertMemory is the size of the routed experts of a model that can stream them.
 type expertMemory struct {
-	experts int
+	experts, topK int
 	// slot and draftSlot are the bytes of one expert in every target layer and
 	// in the layers of the next-token predictor.
 	slot, draftSlot int64
@@ -36,7 +36,7 @@ type expertMemory struct {
 
 // routedExperts returns the experts of a Qwen3.5 MoE checkpoint.
 func routedExperts(raw *gguf.RawFileHandle, layers, topK int) expertMemory {
-	var m expertMemory
+	m := expertMemory{topK: topK}
 	for name, t := range raw.Tensors {
 		key, block := strings.CutPrefix(name, "blk.")
 		index, kind, _ := strings.Cut(key, ".")
@@ -76,8 +76,9 @@ func (m ModelMemory) StreamExperts(slots int) (ModelMemory, error) {
 	if m.HostExpertBytes > 0 {
 		return m, fmt.Errorf("nlp/gpu: experts read on demand cannot be combined with experts on the CPU")
 	}
-	if slots < 2 || slots > e.experts {
-		return m, fmt.Errorf("nlp/gpu: %d expert slots outside [2,%d]", slots, e.experts)
+	// All experts of one token must fit.
+	if least := max(2, e.topK); slots < least || slots > e.experts {
+		return m, fmt.Errorf("nlp/gpu: %d expert slots outside [%d,%d]", slots, least, e.experts)
 	}
 	m.MetalWeights += e.slot*int64(slots) - e.mapped
 	m.Weights -= (e.slot + e.draftSlot) * int64(e.experts-slots)
