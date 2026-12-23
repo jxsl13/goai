@@ -39,6 +39,12 @@ type BatchRequest struct {
 	Logprobs *int
 	// DisableSpeculation opts out of prompt lookup in a speculative scheduler.
 	DisableSpeculation bool
+	// LookupText returns text the output may copy although the prompt spells it
+	// differently, such as a file the prompt shows with line numbers. Prompt
+	// lookup also drafts from it. It never changes the output. Submit calls it
+	// once if the request can use prompt lookup; other decoders and fixed
+	// n-gram modes ignore it.
+	LookupText func() []int
 	// LoRA sets one scale per adapter the decoder loaded (WithMetalLoRA), in
 	// load order. Nil uses the decoder's default scales; decoders without
 	// adapters reject a non-nil LoRA.

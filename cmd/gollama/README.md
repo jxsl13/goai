@@ -246,6 +246,12 @@ assistant opener.
 
 The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Calibration compares ordinary and adaptive decoding at 1, 4, 8, 16 and 32 streams when the time, row and KV budgets permit. Lookup pauses at the first slower or mismatched width with proposals. With no such result, a measured win at 16 or 32 streams keeps lookup enabled through that width. The fallback pauses lookup at sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 
+Coding agents show files with line numbers, and the model writes them back
+without. Prompt lookup therefore also copies from the prompt's numbered lines
+with the numbers removed: at least three lines counting up by one, each number
+followed by a tab, `→`, `:` or `|`. This applies to text and chat prompts, not
+to prompts sent as token IDs or to the fixed n-gram modes below.
+
 With `--spec-type ngram-simple`, the scheduler looks for the most recent
 earlier match of a fixed suffix. Set `--spec-ngram-simple-size-n` for the
 suffix length (default 12) and `--spec-ngram-simple-size-m` for the maximum

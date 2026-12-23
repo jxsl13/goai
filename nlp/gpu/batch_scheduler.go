@@ -219,6 +219,7 @@ type scheduledBatchRequest struct {
 	promptRemembered    bool
 	reusePrompt         bool
 	lookup              *promptLookupGate
+	lookupText          []int // BatchRequest.LookupText
 	ngram               NgramLookup
 	mtp                 bool
 	logprobs            int
@@ -365,6 +366,10 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	lookup := s.lookup && eligible
 	mtp := s.mtpSlots > 0 && eligible && min(req.MaxNew, s.ctxSize-n) > 1
 	drafts := s.draft != nil && eligible
+	var lookupText []int
+	if lookup && req.LookupText != nil && s.cfg.Ngram.Size == 0 {
+		lookupText = req.LookupText()
+	}
 	if lookup || drafts {
 		capacity = servingDraftTokens + 1
 		if lookup && s.cfg.Ngram.Draft > servingDraftTokens {
@@ -412,6 +417,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	if lookup {
 		st.lookup = new(promptLookupGate)
 		st.ngram = s.cfg.Ngram
+		st.lookupText = lookupText
 	}
 	s.waiting = append(s.waiting, st)
 	s.signal()

@@ -378,3 +378,78 @@ func ExampleNgramMode() {
 	// 7
 	// accepted 2
 }
+
+// A file shown with line numbers is copied across its line ends when the
+// request offers it without them. The decoder counts up, so the numbers
+// 100 and 101 interrupt what the prompt itself can predict.
+func TestLookupDraftsFromOfferedText(t *testing.T) {
+	prompt := []int{100, 11, 12, 13, 14, 101, 15, 16, 17, 18, 102, 19, 20, 21, 22, 10}
+	plain := []int{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
+	run := func(cfg BatchSchedulerConfig, req BatchRequest) (tokens []int, stats nlp.SpecStats) {
+		t.Helper()
+		sch, err := NewBatchScheduler(&lookupTestDecoder{schedulerTestDecoder{slots: 1}}, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sch.Close()
+		req.Prompt, req.MaxNew = prompt, 12
+		stream, err := sch.Submit(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for {
+			token, err := stream.Next(t.Context())
+			if errors.Is(err, io.EOF) {
+				return tokens, stream.SpeculationStats()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tokens = append(tokens, token)
+		}
+	}
+	lookup := BatchSchedulerConfig{Speculative: SpeculativePromptLookup}
+	offered := 0
+	offer := func() []int { offered++; return plain }
+	want, without := run(lookup, BatchRequest{})
+	got, with := run(lookup, BatchRequest{LookupText: offer})
+	if !slices.Equal(got, want) || len(got) != 12 {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if with.Accepted != with.Proposed || with.Accepted < 10 || without.Accepted >= with.Accepted {
+		t.Fatalf("with the text %+v, without %+v", with, without)
+	}
+	if offered != 1 {
+		t.Fatalf("asked for the text %d times", offered)
+	}
+	// Requests that cannot use the text do not pay for it.
+	fixed := lookup
+	fixed.Ngram = NgramLookup{Size: 2, Draft: 4, MinHits: 1}
+	run(fixed, BatchRequest{LookupText: offer})
+	run(lookup, BatchRequest{LookupText: offer, DisableSpeculation: true})
+	run(BatchSchedulerConfig{}, BatchRequest{LookupText: offer})
+	if offered != 1 {
+		t.Fatalf("asked for unused text %d times", offered-1)
+	}
+}
+
+// Where a line matches in the prompt and in the offered text alike, the
+// offered text continues past its end.
+func TestLookupPrefersOfferedText(t *testing.T) {
+	line := []int{11, 12, 13, 14, 15, 16, 17, 18, 19}
+	history := append(slices.Concat([]int{100}, line, []int{101}, []int{21, 22, 23}), line...)
+	plain := slices.Concat(line, []int{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36})
+	r := &scheduledBatchRequest{history: history, promptLen: 14, lookupText: plain, lookup: new(promptLookupGate)}
+	if got := r.lookupDraft(40, false); !slices.Equal(got, plain[9:]) {
+		t.Fatalf("drafted %v, want %v", got, plain[9:])
+	}
+	// A longer match in the prompt means that the output repeats its numbers.
+	r.history = append(slices.Clone(history[:10]), 101, 21, 22, 23, 100, 11, 12)
+	if got := r.lookupDraft(3, false); !slices.Equal(got, []int{13, 14, 15}) {
+		t.Fatalf("drafted %v", got)
+	}
+	r.lookupText = []int{12, 99, 98, 97}
+	if got := r.lookupDraft(3, false); !slices.Equal(got, []int{13, 14, 15}) {
+		t.Fatalf("a shorter match in the text won: %v", got)
+	}
+}

@@ -142,12 +142,12 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		return out, err
 	}
 	var prompt []int
-	shared := 0 // prompt tokens up to the first message after the system prompt
+	var hints promptHints
 	if chat {
 		if len(req.Prompt) != 0 {
 			return out, fmt.Errorf("chat completions require messages")
 		}
-		prompt, out.tools, out.reasoning, out.media, err = s.chatPrompt(ctx, req, &shared)
+		prompt, out.tools, out.reasoning, out.media, err = s.chatPrompt(ctx, req, &hints)
 		if err == nil {
 			out.prefill, err = s.prefillText(req)
 		}
@@ -166,7 +166,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		if infill != nil {
 			prompt = infill
 		} else {
-			prompt, err = s.textPrompt(req.Prompt)
+			prompt, hints.text, err = s.textPrompt(req.Prompt)
 		}
 	}
 	if err != nil {
@@ -174,8 +174,8 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 	}
 	if infill == nil && s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
 		prompt = append([]int{*s.cfg.BOS}, prompt...)
-		if shared > 0 {
-			shared++
+		if hints.shared > 0 {
+			hints.shared++
 		}
 	}
 	if len(prompt) == 0 {
@@ -306,8 +306,11 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 	} else if !out.ignoreEOS {
 		options = []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}
 	}
-	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, SharedPrefix: shared,
+	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, SharedPrefix: hints.shared,
 		LogitBias: bias, CachePrompt: req.CachePrompt, Options: options}
+	if hints.text != "" {
+		out.batch.LookupText = func() []int { return s.unnumbered(hints.text) }
+	}
 	if out.logprobs {
 		out.batch.Logprobs = &top
 	}
@@ -386,18 +389,18 @@ func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec, prefill
 	return guide.SamplerAfter(inner, s.cfg.EOS[0], prefill)
 }
 
-func (s *server) textPrompt(raw json.RawMessage) ([]int, error) {
+func (s *server) textPrompt(raw json.RawMessage) ([]int, string, error) {
 	var text string
 	switch {
 	case len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil:
-		return s.cfg.Tokenizer.Encode(text), nil
+		return s.cfg.Tokenizer.Encode(text), text, nil
 	case len(raw) > 0 && raw[0] == '[':
 		var ids []int
 		if err := json.Unmarshal(raw, &ids); err == nil && len(ids) > 0 {
-			return ids, nil
+			return ids, "", nil
 		}
 	}
-	return nil, fmt.Errorf("prompt must be a string or a single token array")
+	return nil, "", fmt.Errorf("prompt must be a string or a single token array")
 }
 
 func parseStops(raw json.RawMessage) ([]string, error) {
@@ -564,8 +567,8 @@ func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled 
 	return enabled, effort, nil
 }
 
-func (s *server) chatPrompt(ctx context.Context, req completionRequest, shared *int) ([]int, []json.RawMessage, *reasoningTags, *mediaInput, error) {
-	prompt, tools, text, media, err := s.renderChat(ctx, req, shared)
+func (s *server) chatPrompt(ctx context.Context, req completionRequest, hints *promptHints) ([]int, []json.RawMessage, *reasoningTags, *mediaInput, error) {
+	prompt, tools, text, media, err := s.renderChat(ctx, req, hints)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -615,7 +618,7 @@ func (s *server) prefillText(req completionRequest) (*prefillText, error) {
 	return &prefillText{content: content}, nil
 }
 
-func (s *server) renderChat(ctx context.Context, req completionRequest, shared *int) ([]int, []json.RawMessage, string, *mediaInput, error) {
+func (s *server) renderChat(ctx context.Context, req completionRequest, hints *promptHints) ([]int, []json.RawMessage, string, *mediaInput, error) {
 	tpl := s.cfg.Template
 	if tpl == nil {
 		return nil, nil, "", nil, fmt.Errorf("chat requires a model template; set --chat-template FAMILY")
@@ -756,7 +759,7 @@ func (s *server) renderChat(ctx context.Context, req completionRequest, shared *
 		return nil, nil, "", nil, err
 	}
 	if media == nil {
-		*shared = s.sharedPrefix(messages, tools, text, options)
+		*hints = promptHints{s.sharedPrefix(messages, tools, text, options), text}
 		return s.cfg.Tokenizer.EncodeSpecial(text), tools, text, nil, nil
 	}
 	var start, end string
