@@ -17,6 +17,7 @@ const (
 	tailCheckpoint                    // one of the last two stops before the prompt end
 	branchCheckpoint
 	promptCheckpoint
+	sharedCheckpoint // in the part of a prompt that new conversations share
 )
 
 // Full blocks can be shared directly. A partial block needs a private copy.
