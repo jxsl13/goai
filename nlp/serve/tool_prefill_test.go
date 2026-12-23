@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,6 +79,67 @@ func TestPrefillToolTurn(t *testing.T) {
 		if n <= len(first) || n > len(prompt) || !slices.Equal(got.Prompt, prompt[:n]) ||
 			!strings.HasPrefix((bytesTokenizer{}).Decode(prompt[n:]), "total 0") {
 			t.Errorf("%s: predicted %q of %q", tc.name, (bytesTokenizer{}).Decode(got.Prompt), (bytesTokenizer{}).Decode(prompt))
+		}
+	}
+}
+
+// gatedTokenizer blocks once armed.
+type gatedTokenizer struct {
+	bytesTokenizer
+	armed *atomic.Bool
+	gate  chan struct{}
+}
+
+func (g gatedTokenizer) wait() {
+	if g.armed.Load() {
+		<-g.gate
+	}
+}
+
+func (g gatedTokenizer) Encode(text string) []int { g.wait(); return g.bytesTokenizer.Encode(text) }
+func (g gatedTokenizer) EncodeSpecial(text string) []int {
+	g.wait()
+	return g.bytesTokenizer.EncodeSpecial(text)
+}
+
+// Another request that arrives during the prediction makes it useless.
+func TestPrefillToolTurnYields(t *testing.T) {
+	tpl, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reply = "I list files.\n</think>\n\nLook:\n<tool_call>\n<function=run>\n<parameter=cmd>\nls\n</parameter>\n</function>\n</tool_call>"
+	for _, busy := range []bool{false, true} {
+		tok := gatedTokenizer{armed: new(atomic.Bool), gate: make(chan struct{})}
+		warmed := make(chan gpu.BatchRequest, 1)
+		h, err := New(Config{Model: "m", Context: 16384, Vocabulary: 256, EOS: []int{0}, Tokenizer: tok, Template: tpl,
+			Generation: GenerationDefaults{MaxTokens: 400}, PrefillToolTurn: func(req gpu.BatchRequest) { warmed <- req },
+			Engine: testEngine(func(context.Context, gpu.BatchRequest) (Stream, error) {
+				tok.armed.Store(true)
+				return &testStream{ids: (bytesTokenizer{}).Encode(reply)}, nil
+			})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"model":"m","messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello."},{"role":"user","content":"List."}],"tools":[{"type":"function","function":{"name":"run","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]}`
+		if w := post(h, "/v1/chat/completions", body); w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
+		if busy {
+			if w := post(h, "/v1/completions", `{"model":"m","prompt":[1,2]}`); w.Code != 200 {
+				t.Fatal(w.Code, w.Body)
+			}
+		}
+		close(tok.gate)
+		select {
+		case <-warmed:
+			if busy {
+				t.Error("evaluated a prediction after another request")
+			}
+		case <-time.After(300 * time.Millisecond):
+			if !busy {
+				t.Error("the prediction got lost")
+			}
 		}
 	}
 }

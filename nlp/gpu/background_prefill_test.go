@@ -11,11 +11,13 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
-// slowPrefillDecoder counts prompt rows per pass and takes 1 ms for each.
+// slowPrefillDecoder counts prompt rows per pass and takes 1 ms for each, or
+// 4 ms after the first throttled passes.
 type slowPrefillDecoder struct {
 	schedulerTestDecoder
-	passes []int
-	known  []int
+	throttled int
+	passes    []int
+	known     []int
 }
 
 func (d *slowPrefillDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
@@ -23,7 +25,11 @@ func (d *slowPrefillDecoder) Prefill(active []gpudecode.BatchSequence, prompts [
 	for i, seq := range active {
 		seq.(*rememberingSequence).pos += len(prompts[i])
 		d.passes = append(d.passes, len(prompts[i]))
-		time.Sleep(time.Duration(len(prompts[i])) * time.Millisecond)
+		row := time.Millisecond
+		if d.throttled > 0 && len(d.passes) > d.throttled {
+			row *= 4
+		}
+		time.Sleep(time.Duration(len(prompts[i])) * row)
 	}
 	return next, nil
 }
@@ -146,6 +152,32 @@ func TestBackgroundPrefill(t *testing.T) {
 			drain(t, stream)
 			if stream.CachedPromptTokens() != 0 || dec.passes[0] < 512 {
 				t.Fatalf("the request did not run first: passes %v", dec.passes)
+			}
+		})
+	})
+	t.Run("slower device", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			dec, s := start(t)
+			dec.throttled = 3
+			if err := s.Prefill(BatchRequest{Prompt: prompt}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(10 * time.Second)
+			synctest.Wait()
+			if want := []int{32, 64, 64, 64, 32, 32}; !slices.Equal(dec.passes[:len(want)], want) {
+				t.Fatalf("steps of %v rows, want %v first", dec.passes, want)
+			}
+		})
+	})
+	t.Run("media", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			dec, s := start(t)
+			if err := s.Prefill(BatchRequest{Prompt: prompt, Media: make([]PromptMedia, 1)}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			if len(dec.passes) != 0 {
+				t.Fatalf("evaluated a prompt with media: %v", dec.passes)
 			}
 		})
 	})
