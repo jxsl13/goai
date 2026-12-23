@@ -152,14 +152,20 @@ func (r *scheduledBatchRequest) lookupDraft(limit int, adaptive bool) []int {
 	}
 	var guesses []int
 	if !adaptive || r.lookup.needsLookup(generated) {
+		text, copied := r.history, r.promptLen
 		from, size := generation.Lookup(r.history, servingNgramTokens)
+		// The prompt's own spelling of a line can match just as well, but
+		// only up to the next line number.
+		if at, n := generation.LookupIn(r.lookupText, r.history, servingNgramTokens); n > 0 && n >= size {
+			text, copied, from, size = r.lookupText, len(r.lookupText), at, n
+		}
 		// A full draft already in the prompt is useful for copying code.
 		// Otherwise require a longer match before probing: two ordinary
 		// confirmations then establish an eight-token repeat.
-		promptCopy := r.promptLen-from >= servingDraftTokens
+		promptCopy := copied-from >= servingDraftTokens
 		if size > 0 && (!adaptive || r.lookup.armed || promptCopy || size >= servingNgramTokens-2) {
-			end := min(from+limit, len(r.history))
-			guesses = r.history[from:end:end]
+			end := min(from+limit, len(text))
+			guesses = text[from:end:end]
 		}
 	}
 	if adaptive {

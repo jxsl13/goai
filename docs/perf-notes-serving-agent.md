@@ -119,3 +119,26 @@ Request TTFT starts at HTTP submission and includes queueing inside the server. 
 
 - llama.cpp / agent / 64: HTTP 500: 500: Context size has been exceeded.
 - llama.cpp / agent / 64: ValueError: {'code': 500, 'message': 'Context size has been exceeded.', 'type': 'server_error'}.
+
+## Rewriting a file shown with line numbers, December 23, 2026
+
+Prompt lookup copies from the token history, so a line number in the prompt
+ended every copy. The server now also offers the numbered lines without their
+numbers (#2440). The prompt showed the 88 lines of
+`nlp/gpu/promptlookup_gate.go`, once as `cat -n` prints them and once plain,
+and asked for the file with one method renamed. MacBook Pro, M2 Pro 19-core
+GPU, 32 GiB, `--speculative auto`, one slot, temperature zero, medians of two
+interleaved launches per binary. The baseline is main at `c15501660`.
+
+| Model (Q4_K_M) | Prompt | main tok/s | Updated tok/s | Accepted drafts, main | Accepted drafts, updated |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen2.5-Coder-7B | numbered file | 40.5 | 170.1 | 185 of 875 | 524 of 602 |
+| Qwen2.5-Coder-7B | plain file | 164.5 | 164.0 | 524 of 616 | 524 of 612 |
+| Qwen2.5-Coder-7B | prose question | 34.9 | 35.4 | 0 | 0 |
+| Qwen3.5-9B | numbered file | 33.2 | 164.0 | 164 of 728 | 607 of 656 |
+| Qwen3.5-9B | plain file | 163.7 | 165.9 | 608 of 656 | 608 of 662 |
+| Qwen3.5-9B | prose question | 31.6 | 31.7 | 0 | 0 |
+
+Both binaries wrote the same text for every prompt. The time to the first token
+did not change measurably. For a prompt of 95,041 tokens that shows 4,500 numbered
+lines, finding and tokenizing the plain lines takes 13 ms.
