@@ -70,11 +70,12 @@ func (m *ModelMemory) prepareMetalMemory(req MetalMemoryRequest) (int64, error) 
 		m.KVPerToken = maps.Clone(m.KVPerToken)
 		m.KVPerToken[storage] += kv
 		m.FixedScratch += draft.FixedScratch
-		// Each MTP proposal needs a draft row and a second target
-		// row. Both fit in the verification window, even when more
+		// Each first MTP draft needs a draft row and a second target
+		// row. Deeper drafts fill the last weight read of the target
+		// pass. All fit in the verification window, even when more
 		// slots are available for ordinary decoding.
 		proposals := min(req.Slots, batchedLookupRows/2)
-		target := max(req.Slots, min(2*req.Slots, batchedLookupRows))
+		target := max(req.Slots, mtpRows(req.Slots))
 		if err := m.reserveLogits(proposals); err != nil {
 			return 0, err
 		}
