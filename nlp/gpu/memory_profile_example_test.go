@@ -138,3 +138,20 @@ func ExampleModelMemory_MinimumMetalBudget() {
 	// 64 64
 	// 0
 }
+
+// Keep as many experts of a mixture-of-experts model in memory as 8 GiB hold.
+func ExampleModelMemory_StreamExperts() {
+	memory := exampleMemoryProfile()
+	size, experts := memory.ExpertSlotBytes()
+	if size == 0 {
+		fmt.Println("no routed experts")
+		return
+	}
+	slots := min(experts, int(8<<30/size))
+	streamed, err := memory.StreamExperts(slots)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(streamed.MetalWeights, "bytes with", slots, "experts per layer")
+	// Output: no routed experts
+}
