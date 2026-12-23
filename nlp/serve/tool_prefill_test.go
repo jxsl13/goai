@@ -121,7 +121,7 @@ func TestPrefillToolTurnYields(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body := `{"model":"m","messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello."},{"role":"user","content":"List."}],"tools":[{"type":"function","function":{"name":"run","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]}`
+		body := `{"model":"m","chat_template_kwargs":{"enable_thinking":true},"messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello."},{"role":"user","content":"List."}],"tools":[{"type":"function","function":{"name":"run","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}}]}`
 		if w := post(h, "/v1/chat/completions", body); w.Code != 200 {
 			t.Fatal(w.Code, w.Body)
 		}
