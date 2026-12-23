@@ -310,7 +310,7 @@ func TestSampledStepFeedsLookupGate(t *testing.T) {
 		lookup: &promptLookupGate{shadow: []int{4, 5}}, stream: &BatchStream{tokens: make(chan BatchToken, 4)},
 	}
 	b := batchIteration{tokenBudget: 8, seqs: []gpudecode.BatchSequence{seq}, tokens: []int32{3}, ready: []*scheduledBatchRequest{r}}
-	if err := b.decodePlain(dec, 1, time.Now(), true); err != nil {
+	if err := b.decodePlain(dec, 1, time.Now().Add(-time.Millisecond), true); err != nil {
 		t.Fatal(err)
 	}
 	if r.lookup.confirmed != 1 || r.lookup.ordinary <= 0 || !slices.Equal(r.history, []int{1, 2, 3, 4}) {
