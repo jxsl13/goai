@@ -55,13 +55,14 @@ Other forms did not help enough:
 |---|---|
 | Block count compiled into the kernel | 0 to 4% faster, needs one pipeline per width |
 | One SIMD group per threadgroup | up to 20% slower |
-| Four SIMD groups per threadgroup | within 4% |
+| Four SIMD groups per threadgroup | within 5% |
 | Two or four output rows per SIMD group | from 3% faster to twice as slow |
 | Products in half precision | same time, rejected for its error |
 
 The shared-expert down matrix of 512 × 2,048 reached 73 to 88 GB/s before and
 120 to 136 GB/s now. The remaining distance to the 185 GB/s of wide matrices is
-the fixed cost of a dispatch: one such matrix is read in 7 microseconds.
+probably the fixed cost of a dispatch, since reading one such matrix takes only
+about 7 microseconds.
 
 ### Whole decode steps
 
@@ -90,7 +91,7 @@ four SIMD groups divide the inner dimension. Milliseconds:
 | 256 | 5.067 | 3.965 | 4.631 | 3.993 |
 | 512 | 7.479 | 7.313 | 7.716 | 7.043 |
 
-With the split, `matmul2d` is between 0.4% faster and 6% slower. It also
+With the split, `matmul2d` is between 1% faster and 6% slower. It also
 expects expanded weights, while the expert kernels of goai read Q4_K blocks
 directly. The M2 has no neural accelerators in its GPU cores, for which Apple
 designed this operation.
