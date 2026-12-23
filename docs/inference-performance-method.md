@@ -991,6 +991,18 @@ Compare complete output and response time in both cases.
     unbranched control.
     [Known prefill before a tool returns](perf-notes-serving-agent.md#known-prefill-before-a-tool-returns).
 
+54. Before adding grammar-driven short prefills, record the token IDs that
+    the serving path actually selected. Replay them through a fresh grammar
+    state and count legal vocabulary IDs at each position. Report payload
+    runs, terminal EOS, and truncated replies separately. Check the returned
+    JSON against the original schema. On the model with the largest share
+    of singleton masks, replay the recorded prompt and continuation twice.
+    Give one arm the forced positions for free and combine their forwards
+    with the preceding input. Time synchronized continuation forwards in
+    alternating order. A positive replay result still needs a live request
+    benchmark and greedy and seeded output parity.
+    [Exact forced tokens in tool arguments](perf-notes-serving.md#exact-forced-tokens-in-tool-arguments).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
