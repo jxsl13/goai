@@ -64,7 +64,7 @@ func TestGreedyLogitsKeepTheWinner(t *testing.T) {
 					for row := range rows {
 						want := runFullLogits(t, x[row*width:(row+1)*width], weight, vocab)
 						dropped := compareScreened(t, got[row*vocab:(row+1)*vocab], want)
-						if vocab > 1000 && targets[first+row] >= 0 && dropped < vocab/2 {
+						if width >= 768 && targets[first+row] >= 0 && dropped < vocab/2 {
 							t.Fatalf("the screen dropped only %d tokens beside a clear winner", dropped)
 						}
 					}
