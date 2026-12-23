@@ -59,6 +59,50 @@ func TestMTPAdmissionFollowsGate(t *testing.T) {
 	}
 }
 
+// A policy that admits fewer streams than there are slots decides which gate
+// a queued request belongs to.
+func TestMTPAdmissionUsesPolicyLimit(t *testing.T) {
+	dec := &mtpAdmissionDecoder{schedulerTestDecoder: schedulerTestDecoder{slots: 4}}
+	limit := 1
+	s := &BatchScheduler{dec: dec, mtpSlots: 4, cfg: BatchSchedulerConfig{
+		TokenBudget: 32, Speculative: SpeculativeMTP,
+		Admit: func(state AdmissionState) bool { return state.Running < limit },
+	}}
+	submit := func(n int) {
+		for range n {
+			s.waiting = append(s.waiting, &scheduledBatchRequest{ctx: t.Context(), mtp: true, history: []int{1}, stream: new(BatchStream)})
+		}
+	}
+	submit(10)
+	step := new(batchIteration)
+	step.mtpGates[1] = mtpGate{paused: true, probeAt: 100}
+	next := func(name string, active, drafted int) {
+		t.Helper()
+		before := dec.draftAdmissions
+		running := s.admit(step, nil)
+		if len(running) != active || dec.draftAdmissions-before != drafted {
+			t.Fatalf("%s: %d active, %d drafted, want %d and %d", name, len(running), dec.draftAdmissions-before, active, drafted)
+		}
+		for _, r := range running {
+			r.seq.Release()
+		}
+	}
+	next("limit unknown", 1, 1)
+	next("paused", 1, 0)
+	step.metrics.Generated = 200
+	next("probe due", 1, 1)
+	step.mtpGates[1] = mtpGate{paused: true, probeAt: 1000}
+	limit = 2
+	next("raised limit", 2, 1)
+	next("two streams", 2, 2)
+	limit = 1
+	next("lowered limit", 1, 1)
+	limit = 4
+	next("drained queue", 2, 1)
+	submit(2)
+	next("limit forgotten", 2, 2)
+}
+
 func TestMTPAdmissionDistinguishesQueueFromActiveCapacity(t *testing.T) {
 	for _, tc := range []struct {
 		slots, wantDraftAdmissions int
