@@ -13677,20 +13677,44 @@ static id<MTLComputePipelineState> batched_half_attention_pipeline(int dk) {
     return pipe.threadExecutionWidth == 32 ? pipe : nil;
 }
 
+// Two query heads of one KV head share each paged binary16 key and value read.
+static id<MTLComputePipelineState> paged_half_pair_pipeline(uint16_t dk) {
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipes[2];
+    int wide = dk == 256;
+    dispatch_once(&init[wide], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&dk type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"mha_paged_half_pair"
+                                                    constantValues:values error:NULL];
+        if (fn) pipes[wide] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipes[wide];
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 480 ? pipe : nil;
+}
+
 static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pipe,
     void *q, void *k, void *v, void *out, const struct PagedFlashKV *paged,
     const uint32_t *states, id<MTLBuffer> stateBuffer, int first, int rows, int maxKeys, int heads, int kvHeads, int dk,
     int qStride, int tableStride, int window, float scale, bool q8) {
     int visible = window == 0 ? maxKeys : MIN(window, maxKeys);
-    size_t limit = dk == 128 ? 16 : 8;
-    // One threadgroup per query head. A narrow batch needs more SIMD
-    // groups per head to cover the GPU. Wider batches can spend less
-    // time merging partial results. The M2 Pro sweep is non-monotonic
-    // across batch widths (see docs/perf-notes-calibration.md).
-    if (gDeviceIsM2Pro && paged && !q8 && dk == 256 && heads == 16 && kvHeads == 4 &&
-        visible >= 1280 && rows >= 1 && rows <= 16) {
-        static const uint8_t partitions[16] = {24, 12, 8, 5, 5, 8, 7, 7, 7, 5, 4, 4, 4, 4, 8, 3};
-        limit = partitions[rows - 1];
+    size_t limit = dk == 128 ? 16 : 8, reuse = 1;
+    // Each threadgroup serves one query head, or two with one KV head. Few
+    // threadgroups need more SIMD groups each to cover the GPU, and many
+    // spend less time merging partial results. The M2 Pro sweep is not
+    // monotonic (see docs/perf-notes-paged-head-pairs.md).
+    if (gDeviceIsM2Pro && paged && !q8 && (dk == 128 || dk == 256)) {
+        size_t pairs = (size_t)rows * heads / 2;
+        id<MTLComputePipelineState> pair = nil;
+        if (pairs >= 12 && visible >= 1024 && (heads / kvHeads) % 2 == 0) pair = paged_half_pair_pipeline(dk);
+        if (pair) {
+            pipe = pair;
+            reuse = 2;
+            // 15 partitions of two 256-wide heads fit the 32 KiB threadgroup limit.
+            limit = pairs <= 16 ? 15 : pairs <= 40 ? 8 : pairs % 48 == 0 ? 6 : 4;
+        } else if (dk == 256 && rows * heads <= 16 && visible >= 1280) {
+            limit = 24;
+        }
     }
     size_t chunks = MIN(limit, pipe.maxTotalThreadsPerThreadgroup/32);
     chunks = MIN(chunks, 1 + (size_t)(visible-1)/gSplitKPerChunk);
@@ -13714,8 +13738,8 @@ static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pip
     if (stateBuffer) [enc setBuffer:stateBuffer offset:2*(size_t)first*sizeof(uint32_t) atIndex:5];
     else [enc setBytes:states + 2*first length:2*(size_t)rows*sizeof(uint32_t) atIndex:5];
     [enc setBytes:strides length:sizeof(strides) atIndex:6];
-    [enc setThreadgroupMemoryLength:chunks * (dk + 2) * sizeof(float) atIndex:0];
-    [enc dispatchThreadgroups:MTLSizeMake(heads, rows, 1)
+    [enc setThreadgroupMemoryLength:chunks * reuse * (dk + 2) * sizeof(float) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads/reuse, rows, 1)
         threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 }
