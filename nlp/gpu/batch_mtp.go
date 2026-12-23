@@ -11,7 +11,7 @@ type mtpBatchDecoder interface {
 	enableMTP() error
 	mtpSlots() int
 	newSequenceForMTP([]int) gpudecode.BatchSequence
-	verifyMTP([]gpudecode.BatchSequence, []int32, []bool) ([][]int, []bool, error)
+	verifyMTP([]gpudecode.BatchSequence, []int32, []int) ([][]int, []int, error)
 	decodeBesideMTP([]gpudecode.BatchSequence, []int32) ([]int32, time.Duration, error)
 }
 
@@ -36,11 +36,12 @@ func (b *batchIteration) mtpStep(dec mtpBatchDecoder) (bool, error) {
 	if budget <= 0 {
 		return false, nil
 	}
-	var enabled [batchedLookupRows]bool
+	var depths, limits [batchedLookupRows]int
 	todo := 0
 	for i, r := range b.ready {
 		if r.mtp && r.end-len(r.history) > 1 && cap(r.stream.tokens)-len(r.stream.tokens) > 1 && r.ctx.Err() == nil {
-			enabled[i] = true
+			depths[i] = 1
+			limits[i] = min(r.end-len(r.history), cap(r.stream.tokens)-len(r.stream.tokens)) - 1
 			todo++
 			if todo == budget {
 				break
@@ -71,8 +72,12 @@ func (b *batchIteration) mtpStep(dec mtpBatchDecoder) (bool, error) {
 			return true, b.emit(next, nil, true)
 		}
 	}
+	if gate != nil {
+		room := min(budget, mtpRows(rows)-rows) - todo
+		gate.depths.deepen(b.ready, depths[:rows], limits[:rows], room)
+	}
 	started := time.Now()
-	verified, proposed, err := dec.verifyMTP(b.seqs[:rows], b.tokens[:rows], enabled[:rows])
+	verified, proposed, err := dec.verifyMTP(b.seqs[:rows], b.tokens[:rows], depths[:rows])
 	if err != nil {
 		return true, err
 	}
@@ -81,13 +86,14 @@ func (b *batchIteration) mtpStep(dec mtpBatchDecoder) (bool, error) {
 	for _, accepted := range verified {
 		tokens += len(accepted)
 	}
-	lost := gate != nil && slices.Contains(proposed, true) && gate.observeDraft(rows, tokens, now.Sub(started), b.metrics.Generated)
+	deepest := slices.Max(proposed)
+	lost := gate != nil && deepest > 0 && gate.observeDraft(rows, tokens, now.Sub(started), b.metrics.Generated)
+	if gate != nil && deepest > 0 {
+		gate.depths.observe(deepest, now.Sub(started))
+	}
 	for i, r := range b.ready {
-		count := 0
-		if proposed[i] {
-			count = 1
-		}
-		b.emitVerified(r, verified[i], count, now, now, false)
+		r.mtpAccepted.observe(proposed[i], len(verified[i])-1)
+		b.emitVerified(r, verified[i], proposed[i], now, now, false)
 	}
 	if lost {
 		b.metrics.MTPPauses++
@@ -96,16 +102,16 @@ func (b *batchIteration) mtpStep(dec mtpBatchDecoder) (bool, error) {
 	return true, nil
 }
 
-// leastAccepted returns the drafting request with the smallest share of
-// accepted drafts, or nothing when all of them have finished.
+// leastAccepted returns the drafting request whose first drafts were accepted
+// least often of late, or nothing when all of them have finished.
 func leastAccepted(ready []*scheduledBatchRequest) []*scheduledBatchRequest {
 	worst, lowest := -1, 0.0
 	for i, r := range ready {
-		stats := r.stream.SpeculationStats()
-		if !r.mtp || r.seq == nil || stats.Proposed == 0 {
+		first := r.mtpAccepted[0]
+		if !r.mtp || r.seq == nil || first.tries == 0 {
 			continue
 		}
-		if share := float64(stats.Accepted) / float64(stats.Proposed); worst < 0 || share < lowest {
+		if share := first.hits / first.tries; worst < 0 || share < lowest {
 			worst, lowest = i, share
 		}
 	}

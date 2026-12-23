@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func (d *mtpAdmissionDecoder) newSequenceForMTP([]int) gpudecode.BatchSequence {
 	return seq
 }
 
-func (d *mtpAdmissionDecoder) verifyMTP([]gpudecode.BatchSequence, []int32, []bool) ([][]int, []bool, error) {
+func (d *mtpAdmissionDecoder) verifyMTP([]gpudecode.BatchSequence, []int32, []int) ([][]int, []int, error) {
 	panic("admission test does not decode")
 }
 
@@ -126,10 +127,11 @@ func TestMTPAdmissionDistinguishesQueueFromActiveCapacity(t *testing.T) {
 
 // Only the request with the lowest acceptance stops drafting.
 func TestMTPStopsLeastAcceptedRequest(t *testing.T) {
-	request := func(mtp bool, proposed, accepted int64) *scheduledBatchRequest {
+	request := func(mtp bool, proposed, accepted int) *scheduledBatchRequest {
 		r := &scheduledBatchRequest{mtp: mtp, seq: &schedulerTestSequence{}, stream: new(BatchStream)}
-		r.stream.proposed.Store(proposed)
-		r.stream.accepted.Store(accepted)
+		for i := range proposed {
+			r.mtpAccepted.observe(1, min(1, accepted*(i+1)/proposed-accepted*i/proposed))
+		}
 		return r
 	}
 	finished := request(true, 9, 0)
@@ -152,10 +154,10 @@ type losingMTPDecoder struct {
 	drafted, plain int
 }
 
-func (d *losingMTPDecoder) verifyMTP(seqs []gpudecode.BatchSequence, _ []int32, _ []bool) ([][]int, []bool, error) {
+func (d *losingMTPDecoder) verifyMTP(seqs []gpudecode.BatchSequence, _ []int32, _ []int) ([][]int, []int, error) {
 	d.drafted++
 	time.Sleep(3 * time.Millisecond)
-	return [][]int{{1}}, []bool{true}, nil
+	return [][]int{{1}}, []int{1}, nil
 }
 
 func (d *losingMTPDecoder) decodeBesideMTP([]gpudecode.BatchSequence, []int32) ([]int32, time.Duration, error) {
@@ -197,5 +199,55 @@ func TestMTPStepStopsLosingRequest(t *testing.T) {
 	drafted := dec.drafted
 	if used, err := b.mtpStep(dec); used || err != nil || r.mtp || dec.drafted != drafted {
 		t.Fatalf("a paused gate still drafts: used %v, request %v, %v", used, r.mtp, err)
+	}
+}
+
+// acceptingMTPDecoder accepts every draft in cycles of equal cost.
+type acceptingMTPDecoder struct {
+	losingMTPDecoder
+	depths []int
+}
+
+func (d *acceptingMTPDecoder) verifyMTP(_ []gpudecode.BatchSequence, _ []int32, depths []int) ([][]int, []int, error) {
+	d.depths = append(d.depths, depths[0])
+	time.Sleep(time.Millisecond)
+	return [][]int{slices.Repeat([]int{1}, depths[0]+1)}, slices.Clone(depths), nil
+}
+
+// A cycle must neither pass the token limit nor block on a slow reader.
+func TestMTPStepDraftsDeeperWithinLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		output, capacity int
+		want             []int
+	}{
+		// All cases end within the trial of the depths, whose course does
+		// not depend on the measured times.
+		{"exact fit", 14, 100, []int{1, 1, 1, 2, 3}},
+		{"token limit", 13, 100, []int{1, 1, 1, 2, 2}},
+		{"stream capacity", 100, 13, []int{1, 1, 1, 2, 2}},
+		{"row budget", 11, 100, []int{1, 1, 1, 1, 1}},
+	} {
+		dec := new(acceptingMTPDecoder)
+		b := new(batchIteration)
+		b.tokenBudget = 32
+		if tc.name == "row budget" {
+			b.tokenBudget = 2
+		}
+		r := &scheduledBatchRequest{
+			ctx: t.Context(), mtp: true, history: []int{1}, promptLen: 1, end: 1 + tc.output, logprobs: -1, stopWake: func() bool { return true },
+			seq: &schedulerTestSequence{owner: &dec.schedulerTestDecoder}, stream: &BatchStream{tokens: make(chan BatchToken, tc.capacity)},
+		}
+		b.ready, b.seqs, b.tokens = []*scheduledBatchRequest{r}, []gpudecode.BatchSequence{r.seq}, []int32{1}
+		for r.seq != nil {
+			if used, err := b.mtpStep(dec); err != nil {
+				t.Fatal(err)
+			} else if !used {
+				break
+			}
+		}
+		if !slices.Equal(dec.depths, tc.want) {
+			t.Errorf("%s: depths %v, want %v", tc.name, dec.depths, tc.want)
+		}
 	}
 }

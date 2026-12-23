@@ -55,6 +55,7 @@ type batchedMetalDecoder struct {
 	paged            *metalPagedKV
 	disk             *metalKVDisk
 	nextDecode       recorder
+	ahead            metalDecodeAhead
 	recording        time.Duration // spent on recording the last forward pass
 	nextStates       []uint32      // ordered (cache base, position) pairs of the staged decode
 	lora             *metalLoRA
@@ -274,6 +275,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 			return nil, err
 		}
 	}
+	batch.setupDecodeAhead(raw)
 	return batch, nil
 }
 
@@ -440,6 +442,10 @@ func (b *batchedMetalDecoder) Close() {
 		b.merged.release()
 		b.prefillZero.release()
 		b.folds.release()
+		if b.ahead.ids != nil {
+			b.ahead.ids.Release()
+		}
+		b.ahead = metalDecodeAhead{}
 		b.rotary.release()
 		b.rowAngles = nil
 		if b.mtp != nil {
@@ -891,6 +897,7 @@ func (b *batchedMetalDecoder) dropSequence(seq *metalBatchSequence) {
 }
 
 func (b *batchedMetalDecoder) dropNextDecode() {
+	b.dropAhead()
 	if b.nextDecode != nil {
 		b.nextDecode.Free()
 	}

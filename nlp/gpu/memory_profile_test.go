@@ -213,7 +213,7 @@ func TestMetalDraftLogitsBudget(t *testing.T) {
 	m := ModelMemory{TrainedContext: 1024, FixedScratch: decoderMemoryReserve, logitRowBytes: row,
 		KVPerToken: map[kvStorage]int64{kvF16: 1024}, Draft: &DraftMemory{KVPerToken: map[kvStorage]int64{kvF16: 128}}}
 	for _, tc := range []struct{ slots, target, draft int }{
-		{1, 2, 0}, {16, 32, 16}, {32, 48, 24}, {128, 128, 24},
+		{1, 4, 0}, {3, 8, 3}, {16, 32, 16}, {32, 48, 24}, {128, 128, 24},
 	} {
 		req := MetalMemoryRequest{Slots: tc.slots, Context: 128, UseDraft: true,
 			Budget: decoderMemoryReserve + int64(tc.target+tc.draft)*row + int64(tc.slots)*128*(1024+128)}

@@ -373,6 +373,58 @@ Two further changes did not pay off and are not included:
 
 gpt-oss, Gemma and Mixtral keep the serial recorder and were not measured.
 
+## Early submission of greedy steps, December 23, 2026
+
+A decode step used to be recorded while the step before it ran, but committed
+only after the host had read the result, picked the token and uploaded its
+embedding. The GPU was idle for that time. A lone greedy stream now selects the
+token on the GPU and decodes its embedding row there, so the next step is
+committed before the current one ends (#2428).
+
+GPU time and idle time per step, from the timestamps of consecutive command
+buffers, for one stream on an M2 Pro with a 19-core GPU:
+
+| Model (Q4_K_M) | GPU time per step | Idle before | Idle after |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-0.8B | 4.8 ms | 0.51 ms | 1 µs |
+| Qwen3.5-4B | 19.0 ms | 0.40 ms | 2 µs |
+
+The next table compares gollama with and without early steps in its default
+configuration with four slots: four interleaved launches each, greedy, 400
+output tokens (700 for the edit). "Edit" asks for a file back with one function
+renamed, which prompt lookup copies. All texts matched.
+
+| Model (Q4_K_M) | Request | Without, tok/s | With, tok/s | Ratio |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-0.8B | essay | 189.7 | 208.1 | 1.10 |
+| Qwen3.5-0.8B | code | 235.3 | 248.2 | 1.06 |
+| Qwen3.5-0.8B | edit | 1010 | 1002 | 0.99 |
+| Qwen3-4B | essay | 54.8 | 55.8 | 1.02 |
+| Qwen3-4B | code | 54.7 | 55.8 | 1.02 |
+| Qwen3-4B | edit | 229.1 | 228.7 | 1.00 |
+
+Qwen3.5-4B went from 51.8 to 52.8 tok/s (1.02) with speculation off.
+
+The cost falls on requests that arrive while one stream runs. The submitted step
+has to finish before the new prompt is admitted. The median time to first text of
+a short second request rose from 23 to 29 ms on Qwen3.5-0.8B and from 57 to
+73 ms on Qwen3-4B, about one step.
+
+Limits:
+
+- The early step needs one stream, no waiting request, greedy selection without
+  grammar, bias or log probabilities, and room for its token. A stream with prompt
+  lookup runs ahead only after four steps without a draft in sight. An earlier
+  version did not check this and reduced the edit on Qwen3.5-0.8B to 191 tok/s.
+- MTP and draft-model requests keep their own passes.
+- The output projection must double as the embedding table, stored as Q8_0, Q4_K
+  or Q6_K. A separate table, as in Qwen3.6-35B-A3B, would have to be added to the
+  Metal working set for a gain of at most 1.6%.
+- A step is never submitted past a length or context limit. After a stop token,
+  the surplus step is kept: the slot then holds the stop token too, which the next
+  chat turn repeats. A recurrent state cannot go back, so a raw completion that
+  continues without the stop token resumes from an earlier checkpoint.
+
 ## Exact forced tokens in tool arguments
 
 A fixed JSON property can have several legal first token IDs. Count those
