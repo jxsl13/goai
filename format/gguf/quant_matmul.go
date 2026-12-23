@@ -553,7 +553,8 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 		}
 	}
 
-	if xf32 != nil && qt != BF16 && quantDecodeExactNative(xf32, outf, m, n, k, dequantInto) {
+	if xf32 != nil && qt != BF16 && (quantDecodeShort(qt, xf32, outf, m, n, k, dequantInto) ||
+		quantDecodeExactNative(xf32, outf, m, n, k, dequantInto)) {
 		return out, nil
 	}
 	process := func(scratch []float32, ni int) {
