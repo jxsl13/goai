@@ -116,6 +116,8 @@ type BatchMetrics struct {
 	// MTPPauses counts requests that [SpeculativeMTP] continued with ordinary
 	// decoding because drafting for them measured slower.
 	MTPPauses uint64
+	// Experts counts the reads of [WithMetalExpertStream].
+	Experts gpudecode.ExpertStreamStats
 	// Generated is the total number of tokens emitted by the scheduler.
 	Generated uint64
 	// LastTTFT is the latest elapsed time from admission request to first token.
@@ -453,6 +455,11 @@ func (s *BatchScheduler) Metrics() BatchMetrics {
 	defer s.mu.Unlock()
 	m := s.metrics
 	m.Waiting = len(s.waiting)
+	if d, ok := s.dec.(interface {
+		expertStats() gpudecode.ExpertStreamStats
+	}); ok {
+		m.Experts = d.expertStats()
+	}
 	return m
 }
 

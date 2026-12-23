@@ -79,6 +79,7 @@ type settings struct {
 	cpuExpertCount                            int
 	cpuExpertLayers                           []int
 	cpuFFNCount                               int
+	expertCacheMiB                            int
 	cpuFFNLayers                              []int
 	tensorOverrides                           expertOverrides
 	cpuOnly, autoOffload                      bool
@@ -340,6 +341,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Func("override-tensor", "place Qwen MoE expert groups by tensor pattern (PATTERN=CPU,...)", cfg.tensorOverrides.add)
 	fs.IntVar(&cfg.cpuExpertCount, "n-cpu-moe", 0, "run routed experts in the first N Qwen3.5 MoE layers on the CPU")
 	fs.IntVar(&cfg.cpuFFNCount, "n-cpu-ffn", 0, "keep the dense FFN weights of the first N layers on the CPU (dense models; for MoE experts use --n-cpu-moe)")
+	fs.IntVar(&cfg.expertCacheMiB, "moe-cache-mib", 0, "memory in MiB for the routed experts of a Qwen3.5 MoE model, the others are read from the GGUF when needed; 0 disables this, unset uses it only if the model does not fit")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, mtp, or draft")
 	fs.StringVar(&calibrate, "calibrate", "auto", "Metal calibration: auto, off, force, or only")
@@ -843,6 +845,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.cpuExpertCount < 0 {
 		return cfg, fmt.Errorf("gollama: --n-cpu-moe must be nonnegative")
 	}
+	if cfg.expertCacheMiB < 0 {
+		return cfg, fmt.Errorf("gollama: --moe-cache-mib must be nonnegative")
+	}
 	if cfg.cpuFFNCount < 0 {
 		return cfg, fmt.Errorf("gollama: --n-cpu-ffn must be nonnegative")
 	}
@@ -1029,6 +1034,9 @@ func (cfg settings) selectCPU(metalAvailable bool) bool {
 func (cfg settings) validateNoAdapters() error {
 	if cfg.cpuExpertCount > 0 || len(cfg.tensorOverrides) > 0 {
 		return fmt.Errorf("gollama: CPU expert overrides require Metal generation")
+	}
+	if cfg.expertCacheMiB > 0 {
+		return fmt.Errorf("gollama: --moe-cache-mib requires Metal generation")
 	}
 	if cfg.cpuFFNCount > 0 {
 		return fmt.Errorf("gollama: --n-cpu-ffn requires Metal generation")
@@ -1218,6 +1226,7 @@ var settingOptions = []settingOption{
 	{"override-tensor", "LLAMA_ARG_OVERRIDE_TENSOR", []string{"ot"}},
 	{"cpu-moe", "LLAMA_ARG_CPU_MOE", []string{"cmoe"}},
 	{"n-cpu-moe", "LLAMA_ARG_N_CPU_MOE", []string{"ncmoe"}},
+	{"moe-cache-mib", "LLAMA_ARG_MOE_CACHE_MIB", nil},
 	{"n-cpu-ffn", "LLAMA_ARG_N_CPU_FFN", []string{"ncffn"}},
 	{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 	{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},

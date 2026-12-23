@@ -22,6 +22,7 @@ func hybridMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) (Model
 	}
 	if routed > 0 && routed == len(model.Layers) {
 		moe := model.Layers[0].MoE
+		m.routed = routedExperts(raw, len(c.Recurrent), moe.TopK)
 		m.MergedExpertRow = mergedExpertRowBytes(c.Dim, moe.Experts[0].Gate.Out, len(moe.Experts), moe.TopK)
 	}
 	var err error

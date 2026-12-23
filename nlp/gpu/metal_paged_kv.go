@@ -28,6 +28,7 @@ type metalBatchConfig struct {
 	disk           *metalKVDiskConfig
 	cpuExperts     map[int]bool
 	cpuFFN         map[int]bool
+	expertSlots    int
 	weightCache    *bool
 	pagedBytes     int64
 	pagedTokens    int

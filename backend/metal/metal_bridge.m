@@ -10926,8 +10926,8 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
 }
 
 static void encode_grouped_experts(void *rec, id<MTLBuffer> input, NSUInteger inputOffset,
-                                   id<MTLBuffer> weight, NSUInteger weightOff, id<MTLBuffer> scratch,
-                                   NSUInteger dstOffset, NSUInteger tokens, NSUInteger tiles,
+                                   id<MTLBuffer> weight, NSUInteger weightOff, id<MTLBuffer> dst,
+                                   NSUInteger dstOffset, id<MTLBuffer> plan, NSUInteger tokens, NSUInteger tiles,
                                    NSUInteger grid, int k, int n, ExpertPass pass, id<MTLComputePipelineState> pipe, void *bias) {
     recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.grouped_mm");
@@ -10935,12 +10935,12 @@ static void encode_grouped_experts(void *rec, id<MTLBuffer> input, NSUInteger in
     [enc setComputePipelineState:pipe];
     [enc setBuffer:input offset:inputOffset atIndex:0];
     [enc setBuffer:weight offset:weightOff atIndex:1];
-    [enc setBuffer:scratch offset:dstOffset atIndex:2];
+    [enc setBuffer:dst offset:dstOffset atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
-    [enc setBuffer:scratch offset:tokens atIndex:4];
-    [enc setBuffer:scratch offset:tiles atIndex:5];
+    [enc setBuffer:plan offset:tokens atIndex:4];
+    [enc setBuffer:plan offset:tiles atIndex:5];
     [enc setBuffer:bias ? (__bridge id<MTLBuffer>)bias : input offset:0 atIndex:6];
-    [enc dispatchThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:grid
+    [enc dispatchThreadgroupsWithIndirectBuffer:plan indirectBufferOffset:grid
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 }
@@ -10956,6 +10956,68 @@ static id<MTLComputePipelineState> paired_q5k_down_pipeline(void) {
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
 }
 
+static bool moe_is_qwen35(int dim, int hidden, int experts, int topK, int downType) {
+    return gMoEAppleM2 && topK == 8 && dim == 2048 && experts == 256 && hidden == 512 && downType == 13;
+}
+
+// Reports whether a batch is faster if all rows of an expert share its weights.
+static bool moe_can_group(int gateType, int downType, bool biased, bool squared, int dim, int hidden, int experts,
+                          int topK, int rows, int batchRows, bool groupedPrefill) {
+    bool qwen35 = moe_is_qwen35(dim, hidden, experts, topK, downType);
+    // These expert geometries benefit from grouping even
+    // when only a few rows select each expert.
+    bool qwen30 = gMoEAppleM2 && topK == 8 && dim == 2048 && experts == 128 && hidden == 768;
+    bool deepseek = gMoEAppleM2 && topK == 6 && experts == 64 && dim == 2048 && hidden == 1408;
+    bool gptOSS = gateType == 39 && downType == 39 && biased;
+    NSUInteger minimum = qwen30 ? 2 : qwen35 || gptOSS || squared ? 4 : deepseek ? 3 : 8;
+    // The FP32 Q8 projection path starts above 64 rows. A selected
+    // subset must keep the reduction order of its original physical batch.
+    if (groupedPrefill && gDeviceIsM2Pro && qwen35 && rows > 64 && rows == batchRows) minimum = 2;
+    // Retain the full batch's reduction order when only some rows reach the head.
+    return batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || gptOSS || squared) &&
+                    dim % 64 == 0 && hidden % 64 == 0 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
+}
+
+// Selects topK experts per row and writes their ids and weights to plan.
+static void encode_expert_routes(void *rec, id<MTLBuffer> logits, NSUInteger logitsOffset, id<MTLBuffer> bias,
+                                 id<MTLBuffer> plan, NSUInteger factors, int rows, int experts, int topK,
+                                 int raw, int sigmoid, float scale) {
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.route");
+    [enc setComputePipelineState:gMoERoute];
+    [enc setBuffer:logits offset:logitsOffset atIndex:0];
+    [enc setBuffer:plan offset:0 atIndex:1];
+    [enc setBuffer:plan offset:factors atIndex:2];
+    bool preload = !bias && gMoEAppleM2 && (experts == 64 || experts == 128 || experts == 256);
+    struct { uint32_t experts, topK, raw; float scale; uint32_t preload, biasMode; } routing = {
+        experts, topK, raw, scale, preload ? experts / 32 : 0,
+        bias ? (sigmoid ? 2 : 1) : 0
+    };
+    [enc setBytes:&routing length:sizeof(routing) atIndex:3];
+    [enc setBuffer:bias ?: logits offset:0 atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+}
+
+// Adds the weighted expert outputs of each row to the residual. A mapping
+// gives the output that belongs to each selection.
+static void encode_expert_sum(void *rec, id<MTLBuffer> outputs, NSUInteger outputsOffset, id<MTLBuffer> plan,
+                              NSUInteger factors, NSUInteger mapping, id<MTLBuffer> dst, NSUInteger dstOffset,
+                              int rows, int dim, int topK, bool mapped) {
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.combine");
+    [enc setComputePipelineState:gMoEAdd];
+    [enc setBuffer:outputs offset:outputsOffset atIndex:0];
+    [enc setBuffer:plan offset:factors atIndex:1];
+    [enc setBuffer:dst offset:dstOffset atIndex:2];
+    [enc setBuffer:plan offset:mapping atIndex:3];
+    uint32_t dims[] = {dim, topK, mapped};
+    [enc setBytes:dims length:sizeof(dims) atIndex:4];
+    NSUInteger count = (NSUInteger)rows * dim;
+    [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, gMoEAdd.maxTotalThreadsPerThreadgroup)), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+}
+
 int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *biasH,
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
                         void *gateBias, void *upBias, void *downBias,
@@ -10966,24 +11028,13 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     NSUInteger inputOffset = (NSUInteger)firstRow * dim * sizeof(float);
     NSUInteger logitsOffset = (NSUInteger)firstRow * experts * sizeof(float);
     NSUInteger slots = (NSUInteger)rows * topK, hiddenCount = slots * hidden;
-    // These expert geometries benefit from grouping even
-    // when only a few rows select each expert.
-    bool qwen30 = gMoEAppleM2 && topK == 8 && dim == 2048 && experts == 128 && hidden == 768;
-    bool qwen35 = gMoEAppleM2 && topK == 8 && dim == 2048 && experts == 256 && hidden == 512 && downType == 13;
-    bool deepseek = gMoEAppleM2 && topK == 6 && experts == 64 && dim == 2048 && hidden == 1408;
-    bool gptOSS = gateType == 39 && downType == 39 && gateBias && upBias && downBias;
-    NSUInteger minimum = qwen30 ? 2 : qwen35 || gptOSS || squared ? 4 : deepseek ? 3 : 8;
-    // The FP32 Q8 projection path starts above 64 rows. A selected
-    // subset must keep the reduction order of its original physical batch.
-    if (groupedPrefill && gDeviceIsM2Pro && qwen35 && rows > 64 && rows == batchRows) minimum = 2;
-    // Retain the full batch's reduction order when only some rows reach the head.
-    bool canGroup = batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || gptOSS || squared) &&
-                    dim % 64 == 0 && hidden % 64 == 0 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
+    bool canGroup = moe_can_group(gateType, downType, gateBias && upBias && downBias, squared, dim, hidden, experts, topK,
+        rows, batchRows, groupedPrefill);
     id<MTLComputePipelineState> downPipe = canGroup ? expert_projection_pipeline(downType) : nil;
     id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType) : nil;
     bool grouped = gatePipe != nil;
     id<MTLComputePipelineState> pairedDown = nil;
-    if (!grouped && gDeviceIsM2Pro && qwen35 && gateType == 12 && !downBias && rows >= 32 && batchRows < 128 &&
+    if (!grouped && gDeviceIsM2Pro && moe_is_qwen35(dim, hidden, experts, topK, downType) && gateType == 12 && !downBias && rows >= 32 && batchRows < 128 &&
         gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32) {
         pairedDown = paired_q5k_down_pipeline();
     }
@@ -11001,24 +11052,12 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
         buildTiles ? groupState + 7 * sizeof(uint32_t) : tokens);
     if (!scratch) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.route");
-    [enc setComputePipelineState:gMoERoute];
-    [enc setBuffer:(__bridge id<MTLBuffer>)logitsH offset:logitsOffset atIndex:0];
-    [enc setBuffer:scratch offset:0 atIndex:1];
-    [enc setBuffer:scratch offset:factors atIndex:2];
-    bool preload = !biasH && gMoEAppleM2 && (experts == 64 || experts == 128 || experts == 256);
-    struct { uint32_t experts, topK, raw; float scale; uint32_t preload, biasMode; } routing = {
-        experts, topK, raw, scale, preload ? experts / 32 : 0,
-        biasH ? (sigmoid ? 2 : 1) : 0
-    };
-    [enc setBytes:&routing length:sizeof(routing) atIndex:3];
-    [enc setBuffer:(__bridge id<MTLBuffer>)(biasH ?: logitsH) offset:0 atIndex:4];
-    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-    recorder_end_compute_encoder(rec, enc);
+    encode_expert_routes(rec, (__bridge id<MTLBuffer>)logitsH, logitsOffset, (__bridge id<MTLBuffer>)biasH,
+        scratch, factors, rows, experts, topK, raw, sigmoid, scale);
 
     if (buildTiles) {
         recorder_memory_barrier(rec);
-        enc = recorder_compute_encoder(rec, @"moe.group_init");
+        id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.group_init");
         [enc setComputePipelineState:gMoEGroupInit];
         [enc setBuffer:scratch offset:groupState atIndex:0];
         uint32_t gridWidths[] = {hidden/64, pairedDown ? dim/8 : dim/64};
@@ -11043,13 +11082,13 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
         NSUInteger gateGrid = groupState + sizeof(uint32_t), downGrid = groupState + 4*sizeof(uint32_t);
         if (!squared) {
             encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, inputOffset, (__bridge id<MTLBuffer>)gateH,
-                gateOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertGate, gatePipe, gateBias);
+                gateOffset, scratch, active, scratch, tokens, tiles, gateGrid, dim, hidden, ExpertGate, gatePipe, gateBias);
         }
         encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, inputOffset, (__bridge id<MTLBuffer>)upH,
-            upOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden,
+            upOffset, scratch, active, scratch, tokens, tiles, gateGrid, dim, hidden,
             squared ? ExpertSquaredUp : ExpertUp, gatePipe, upBias);
         encode_grouped_experts(rec, scratch, active, (__bridge id<MTLBuffer>)downH,
-            downOffset, scratch, result, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe, downBias);
+            downOffset, scratch, result, scratch, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe, downBias);
     } else {
         if (squared) {
             encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, inputOffset,
@@ -11062,7 +11101,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
         }
         if (pairedDown) {
             recorder_memory_barrier(rec);
-            enc = recorder_compute_encoder(rec, @"moe.paired_down");
+            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.paired_down");
             [enc setComputePipelineState:pairedDown];
             [enc setBuffer:scratch offset:active atIndex:0];
             [enc setBuffer:(__bridge id<MTLBuffer>)downH offset:downOffset atIndex:1];
@@ -11080,19 +11119,107 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
                 (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK, columns, downType, downBias, NULL, false);
         }
     }
-    recorder_memory_barrier(rec);
-    enc = recorder_compute_encoder(rec, @"moe.combine");
-    [enc setComputePipelineState:gMoEAdd];
-    [enc setBuffer:scratch offset:result atIndex:0];
-    [enc setBuffer:scratch offset:factors atIndex:1];
-    [enc setBuffer:(__bridge id<MTLBuffer>)dstH offset:inputOffset atIndex:2];
-    [enc setBuffer:scratch offset:mapping atIndex:3];
-    uint32_t dims[] = {dim, topK, grouped};
-    [enc setBytes:dims length:sizeof(dims) atIndex:4];
-    NSUInteger count = (NSUInteger)rows * dim;
-    [enc dispatchThreads:MTLSizeMake(count, 1, 1)
-        threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, gMoEAdd.maxTotalThreadsPerThreadgroup)), 1, 1)];
-    recorder_end_compute_encoder(rec, enc);
+    encode_expert_sum(rec, scratch, result, scratch, factors, mapping, (__bridge id<MTLBuffer>)dstH, inputOffset,
+        rows, dim, topK, grouped);
+    return 0;
+}
+
+int mtl_expert_stream_available(int gateType, int downType, int dim, int hidden) {
+    return mtl_resident_moe_available(gateType, downType, hidden) && dim % 64 == 0 && hidden % 64 == 0 &&
+        expert_projection_pipeline(gateType) && expert_projection_pipeline(downType);
+}
+
+int mtl_expert_stream_groups(int gateType, int downType, int dim, int hidden, int experts, int topK, int rows, int batchRows) {
+    return moe_can_group(gateType, downType, false, false, dim, hidden, experts, topK, rows, batchRows, false);
+}
+
+void *mtl_expert_stream_values(size_t bytes) {
+    return (__bridge_retained void *)[gDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+}
+
+// Without a set, the driver can unwire idle buffers after each command buffer
+// when memory is short, and wires them again for the next one. A decoder that
+// waits for the device in every layer then spends most of its time on that.
+#if defined(__MAC_15_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_15_0
+void *mtl_residency_new(void) {
+    if (@available(macOS 15.0, *)) {
+        MTLResidencySetDescriptor *descriptor = [MTLResidencySetDescriptor new];
+        id<MTLResidencySet> set = [gDevice newResidencySetWithDescriptor:descriptor error:nil];
+        if (set == nil) return NULL;
+        [gQueue addResidencySet:set];
+        return (__bridge_retained void *)set;
+    }
+    return NULL;
+}
+
+void mtl_residency_add(void *set, void *buffer) {
+    if (set == NULL || buffer == NULL) return;
+    if (@available(macOS 15.0, *)) {
+        id<MTLResidencySet> residency = (__bridge id<MTLResidencySet>)set;
+        [residency addAllocation:(__bridge id<MTLBuffer>)buffer];
+        [residency commit];
+        [residency requestResidency];
+    }
+}
+
+void mtl_residency_free(void *set) {
+    if (set == NULL) return;
+    if (@available(macOS 15.0, *)) {
+        id<MTLResidencySet> residency = (__bridge_transfer id<MTLResidencySet>)set;
+        [gQueue removeResidencySet:residency];
+        [residency endResidency];
+        [residency removeAllAllocations];
+        [residency commit];
+    }
+}
+#else
+void *mtl_residency_new(void) { return NULL; }
+void mtl_residency_add(void *set, void *buffer) { (void)set; (void)buffer; }
+void mtl_residency_free(void *set) { (void)set; }
+#endif
+
+void *mtl_buffer_contents(void *buffer) { return ((__bridge id<MTLBuffer>)buffer).contents; }
+
+int mtl_recorder_expert_routes(void *rec, void *logits, size_t logitsOffset, void *bias, const ExpertStreamBatch *b,
+                               int experts, int raw, int sigmoid, float scale, int barrierBefore) {
+    if (!ensure_resident_moe()) return -5;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    encode_expert_routes(rec, (__bridge id<MTLBuffer>)logits, logitsOffset, (__bridge id<MTLBuffer>)bias,
+        (__bridge id<MTLBuffer>)b->plan, b->factors, b->rows, experts, b->topK, raw, sigmoid, scale);
+    return 0;
+}
+
+int mtl_recorder_expert_pass(void *rec, void *input, const ExpertStreamBatch *b, const ExpertStreamBank *w) {
+    if (!mtl_expert_stream_available(w->gateType, w->downType, w->dim, w->hidden)) return -5;
+    id<MTLBuffer> x = (__bridge id<MTLBuffer>)input, bank = (__bridge id<MTLBuffer>)w->weights;
+    id<MTLBuffer> plan = (__bridge id<MTLBuffer>)b->plan, values = (__bridge id<MTLBuffer>)b->values;
+    NSUInteger offset = (NSUInteger)b->firstRow * w->dim * sizeof(float);
+    if (b->grouped) {
+        id<MTLComputePipelineState> gate = expert_projection_pipeline(w->gateType);
+        id<MTLComputePipelineState> down = expert_projection_pipeline(w->downType);
+        NSUInteger downGrid = b->grids + 3 * sizeof(uint32_t);
+        encode_grouped_experts(rec, x, offset, bank, 0, values, 0, plan, b->tokens, b->tiles, b->grids,
+            w->dim, w->hidden, ExpertGate, gate, NULL);
+        encode_grouped_experts(rec, x, offset, bank, w->up, values, 0, plan, b->tokens, b->tiles, b->grids,
+            w->dim, w->hidden, ExpertUp, gate, NULL);
+        encode_grouped_experts(rec, values, 0, bank, w->down, values, b->outputs, plan, b->tokens, b->tiles, downGrid,
+            w->hidden, w->dim, ExpertDown, down, NULL);
+        return 0;
+    }
+    NSUInteger slots = (NSUInteger)b->rows * b->topK;
+    encode_indexed_experts(rec, moe_indexed_pipeline(w->gateType), x, offset, bank, 0, bank, w->up, values, 0,
+        plan, slots, w->dim, w->hidden, b->topK, 2, w->gateType, NULL, NULL, false);
+    uint32_t columns;
+    id<MTLComputePipelineState> down = moe_down_pipeline(w->downType, w->hidden, &columns);
+    encode_indexed_experts(rec, down, values, 0, bank, w->down, nil, 0, values, b->outputs,
+        plan, slots, w->hidden, w->dim, b->topK, columns, w->downType, NULL, NULL, false);
+    return 0;
+}
+
+int mtl_recorder_expert_sum(void *rec, void *residual, const ExpertStreamBatch *b, int dim) {
+    encode_expert_sum(rec, (__bridge id<MTLBuffer>)b->values, b->outputs, (__bridge id<MTLBuffer>)b->plan, b->factors,
+        b->mapping, (__bridge id<MTLBuffer>)residual, (NSUInteger)b->firstRow * dim * sizeof(float),
+        b->rows, dim, b->topK, b->grouped);
     return 0;
 }
 

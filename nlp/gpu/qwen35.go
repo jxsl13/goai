@@ -230,6 +230,11 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err := memory.placeCPUExperts(raw, cfg.pool.cpuExperts); err != nil {
 		return nil, err
 	}
+	if cfg.pool.expertSlots != 0 {
+		if memory, err = memory.StreamExperts(cfg.pool.expertSlots); err != nil {
+			return nil, err
+		}
+	}
 	budget, known := decoderMemoryBudget(dev)
 	budget = memory.UnifiedBudget(math.MaxInt64, budget)
 	ctx, err := memory.fitContext(contextLimit, qwen35DefaultContext, slots, cfg.kvStorage, budget, known, layout.reserved)
@@ -280,13 +285,23 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	}
 	layout.useStorage(&ops, dev)
 	ops.kvSlabTokens = layout.seed * metalKVPageTokens
+	var experts gpudecode.ExpertStream
+	if cfg.pool.expertSlots != 0 {
+		if experts, err = ops.streamExperts(dev, raw, cfg.pool.expertSlots); err != nil {
+			return nil, err
+		}
+	}
 	d, err := newQwen35Decoder(model, ctx, slots, ops, cfg.pool.cpuExperts)
 	if err != nil {
+		if experts != nil {
+			_ = experts.Close()
+		}
 		return nil, err
 	}
+	d.expertStream = experts
 	arch, _ := raw.Metadata["general.architecture"].(string)
 	d.qwen35.visionSections = qwenVisionSections(raw.Metadata[arch+".rope.dimension_sections"], d.half)
-	if supported, ok := dev.(interface{ SupportsF32Q8Prefill() bool }); ok && d.hostExperts == nil &&
+	if supported, ok := dev.(interface{ SupportsF32Q8Prefill() bool }); ok && !d.waitsForHost() &&
 		d.kvStorage == kvF16 && len(d.blocks) == 40 && d.d == 2048 && d.hidden == 512 && d.topK == 8 && d.nExperts == 256 {
 		d.qwen35.groupedExpertPrefill = qwen35Q8BlockMatrices(raw) && supported.SupportsF32Q8Prefill()
 	}
