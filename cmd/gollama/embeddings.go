@@ -32,7 +32,9 @@ type embeddingEngine struct {
 	slot        chan struct{}
 	lastOnly    func([][]int) ([][]float32, error)
 	classifier  *rankHead // scores rank-pooled states
-	closed      bool      // guarded by slot
+	jobs        chan embeddingJob
+	stop        chan struct{}
+	closed      bool // guarded by slot
 }
 
 func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config, func(), error) {
@@ -157,6 +159,12 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config
 	}); ok && (pooling == lastPool || pooling == rankPool && arch != "bert") {
 		engine.lastOnly = last.ForwardLastBatch
 	}
+	// The causal Metal encoder packs multiple private suffixes into one pass.
+	if arch == "qwen3" && !options.cpuOnly && engine.lastOnly != nil && engine.batchSlots != 1 {
+		engine.jobs = make(chan embeddingJob)
+		engine.stop = make(chan struct{})
+		go engine.serveEmbeddingJobs()
+	}
 	cfg.Embedder = engine
 	cfg.Metrics = engine.metrics
 	return cfg, engine.close, nil
@@ -184,7 +192,7 @@ func (e *embeddingEngine) Embed(ctx context.Context, inputs [][]int) ([][]float3
 			rows += len(inputs[n])
 			n++
 		}
-		hidden, err := e.forward(ctx, inputs[:n])
+		hidden, err := e.submitEmbeddingGroup(ctx, inputs[:n], rows)
 		if err != nil {
 			return nil, err
 		}
@@ -215,6 +223,9 @@ func (e *embeddingEngine) close() {
 	defer func() { <-e.slot }()
 	if !e.closed {
 		e.closed = true
+		if e.stop != nil {
+			close(e.stop)
+		}
 		e.encoder.Release()
 	}
 }

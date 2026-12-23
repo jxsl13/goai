@@ -337,6 +337,63 @@ The servers agreed on all document positions and token counts. The
 largest absolute score difference between updated GoAI and llama.cpp
 was 0.000165 or less. These results cover the three local requests.
 
+### Shared Qwen3 encoder prefixes
+
+GoAI keeps the last causal encoding's token IDs, standalone prefix length
+and final normalized row. A new group can reuse the prefix only if both
+the tokens and the standalone matrix width match. On a new fork the
+encoder rebuilds the boundary from position zero. It records up to four
+private suffixes and 512 private rows per Metal command, using the same
+KV range in sequence and copying out each final state before reusing
+scratch. A longer individual suffix takes the existing single-input path.
+For eight documents, two four-suffix submissions took 92.26 ms, compared
+with 92.35 ms for one eight-suffix submission. The bound also limits how
+many complete layer graphs a single command retains.
+
+The measurements below used Go 1.27.5, Qwen3-Reranker-0.6B Q8_0 on an
+M2 Pro with 19 GPU cores and 32 GiB, four slots, a 4,096-token total
+context, a 1,024-token batch budget and calibration off. Both arms used
+the same running HTTP server. A diagnostic switch ran the prior in-group
+implementation or the production encoder. Eight alternating-order pairs
+per query length each primed a new query with twelve documents, then sent
+changed documents with that query. The median wall times include HTTP,
+tokenization and all returned scores.
+
+| Twelve-document request | Previous | Updated | Speedup |
+|---|---:|---:|---:|
+| Short query, first use | 226.1 ms | 168.2 ms | 1.34× |
+| Short query, follow-up | 227.7 ms | 138.5 ms | 1.64× |
+| Long query, first use | 762.8 ms | 268.8 ms | 2.84× |
+| Long query, follow-up | 759.7 ms | 173.3 ms | 4.38× |
+
+For the short query, the original three groups evaluated 73 prefix rows
+each and submitted twelve suffixes separately. The new path evaluated
+73 prefix rows once and submitted three groups of suffixes. The follow-up
+needed zero prefix rows. For the long query, six groups shared a 415-token
+prefix. All 32 paired responses had identical scores and document order.
+Separate-process trials on twelve documents measured 317 ms for llama.cpp
+b13435 on the short query and 1,337 ms on the long query. Four concurrent
+one-document clients completed in 35 ms with GoAI, down from 127 ms.
+A separate trace of 40 requests recorded nine two-client and four
+three-client GPU submissions. The queue drains ready clients without a
+collection delay, following the [TEI batching queue](https://github.com/huggingface/text-embeddings-inference/blob/e5bae877d23aa17f2f5d44717efb0a7c72e7de44/core/src/queue.rs).
+
+Packing all suffix rows into a wider matrix was faster on the short
+query, but changed a long-query score by 0.00457. The stock grouped
+and individual forwards differed by up to 0.00189 there. Preserving
+each suffix shape matched all 108 scores against a control that rebuilt
+the same prefix and ran each suffix separately. Sharing can still change
+rounding relative to an unsplit single-document pass. Across the tested
+short, ambiguous, extended and long-document inputs, ranking order was
+unchanged relative to stock GoAI.
+
+Direct Metal tests compare every normalized feature bit for bit at the
+same boundary on the Q8_0 reranker and the F16 Qwen3 embedding model.
+HTTP embedding comparisons covered 17 vectors each from Qwen3, BERT
+and EmbeddingGemma. Minimum cosine against unmodified GoAI was
+0.99999990. All BERT and EmbeddingGemma vectors were identical.
+The token and suffix caches apply only to causal Qwen3 last-row pooling.
+
 ## Qwen3.5 image requests on M2 Pro, December 16, 2026
 
 The local chat endpoint served Qwen3.5-2B-Q4_K_M with its F16 projector,

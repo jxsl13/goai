@@ -922,6 +922,16 @@ Compare complete output and response time in both cases.
     checkpoint in the startup plan.
     [Repeated images](perf-notes-vision-attention.md#repeated-images).
 
+48. Separate prefix reuse, submission count and numerical precision when
+    batching encoders. Count shared rows evaluated and command buffers
+    completed for the same document groups on a new query and a follow-up.
+    Alternate the old and new paths in one server with changed documents.
+    Include scores near the middle of the classifier range. Compare all
+    normalized features with independent forwards at the identical prefix
+    boundary. Then exercise the HTTP queue with simultaneous clients, a
+    cancelled waiter and a combined group containing an invalid input.
+    [Shared Qwen3 encoder prefixes](perf-notes-serving-sweep.md#shared-qwen3-encoder-prefixes).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
