@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/metal"
@@ -349,23 +348,6 @@ func TestGGUFKVIdentitySeesMiddleTensors(t *testing.T) {
 	}
 }
 
-// Qwen3.5 checkpoints a recurrent state per prefix; the disk cache keeps
-// only attention pages, so it refuses rather than reload a half state.
-func TestMetalKVDiskCacheRefusesRecurrentModels(t *testing.T) {
-	if !(metal.Backend{}).PagedF16KVAvailable() {
-		t.Skip("requires Metal tier-2 argument buffers")
-	}
-	raw := batchPrefixFixture(t, "qwen35", 160)
-	dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 160, WithMetalKVPoolBytes(32<<20), WithMetalKVDiskCache(t.TempDir(), 0, 0))
-	if err == nil {
-		dec.Close()
-		t.Fatal("Qwen3.5 accepted a KV disk cache")
-	}
-	if !strings.Contains(err.Error(), "recurrent state") {
-		t.Fatalf("error %v does not name the recurrent state", err)
-	}
-}
-
 func TestMetalKVDiskSeparatesAdapterWeights(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires Metal tier-2 argument buffers")
@@ -424,5 +406,38 @@ func TestMetalKVDiskCacheStoresQ8Pages(t *testing.T) {
 	// Sharing the directory must not discard the other format's files.
 	if again := runDiskPrompt(t, raw, prompt, WithMetalKVQ8(), WithMetalKVDiskCache(dir, 0, 0)); again.cached != 3*metalKVPageTokens {
 		t.Fatalf("after a binary16 run, Q8 reused %d tokens", again.cached)
+	}
+}
+
+// The automatic context follows the free memory of each launch. It must not
+// hide the pages of the launch before, unless it changes the rotary factors.
+func TestMetalKVDiskNamespaceIgnoresContext(t *testing.T) {
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 512, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 1024}, nil)
+	key := func(d Decoder) metalKVHash {
+		hash, err := metalKVNamespace(raw, &d, metalBatchConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	base := Decoder{maxLen: 4096, rotaryGain: 1, invHost: []float32{1, 0.5}}
+	other := base
+	other.maxLen = 8192
+	if key(base) != key(other) {
+		t.Fatal("another context length hides stored pages")
+	}
+	other.invHost = []float32{1, 0.25}
+	if key(base) == key(other) {
+		t.Fatal("other rotary frequencies share stored pages")
+	}
+	other = base
+	other.rotaryGain = 1.2
+	if key(base) == key(other) {
+		t.Fatal("another rotary gain shares stored pages")
+	}
+	base.mla, other = true, base
+	other.mla, other.maxLen = true, 65536
+	if key(base) == key(other) {
+		t.Fatal("latent attention evaluates long contexts differently")
 	}
 }

@@ -104,6 +104,7 @@ func (b *batchedMetalDecoder) trimPagedPrompts(limit int64, keepSlotKV bool) {
 				entry := e.Value.(*metalCachedPage)
 				e = e.Next()
 				if !seen[entry.page] {
+					b.spillCheckpoint(entry, false)
 					b.releasePrefixState(p.takeCheckpoint(entry))
 				}
 			}

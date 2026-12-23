@@ -13,6 +13,7 @@ type metalKVHash [sha256.Size]byte
 type metalCachedPage struct {
 	kind       checkpointKind
 	key        metalKVHash
+	parent     metalKVHash // key of the page before; names no page for the first
 	page       uint32
 	branchRows uint32 // bit n records a fork after n rows of the next page
 	diskDepth  int    // one-based prefix length in pages, zero until eligible
@@ -67,7 +68,7 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 		key := metalPrefixHash(seq.cachedHash, tokens[first:first+metalKVPageTokens])
 		if p.byHash[key] == nil {
 			page := p.pages[seq.slot][index]
-			entry := &metalCachedPage{key: key, page: page}
+			entry := &metalCachedPage{key: key, parent: seq.cachedHash, page: page}
 			p.pageCache[page] = entry
 			p.byHash[key] = entry
 		}
@@ -174,6 +175,7 @@ func (b *batchedMetalDecoder) evictIdlePage(e *list.Element) uint32 {
 	p := b.paged
 	entry := e.Value.(*metalCachedPage)
 	b.spillPage(entry, false)
+	b.spillCheckpoint(entry, false)
 	p.idle.Remove(entry.idle)
 	delete(p.byHash, entry.key)
 	p.pageCache[entry.page] = nil
@@ -223,7 +225,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 			if !ok {
 				return
 			}
-			entry = &metalCachedPage{key: key, page: page}
+			entry = &metalCachedPage{key: key, parent: parent.key, page: page}
 			entry.idle = p.idle.PushBack(entry)
 			p.pageCache[page] = entry
 			p.byHash[key] = entry

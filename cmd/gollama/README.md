@@ -951,10 +951,31 @@ N MiB (default -1, unlimited). The oldest entries are discarded first.
 store and the minimum number of additional tokens to restore (default
 1024).
 
-The cache needs the paged Metal KV pool and an attention-only model. Qwen3.5
-models also checkpoint a recurrent state per prefix, which the cache does
-not store, so gollama refuses `--cache-disk` for them. On an M2 Pro, a
-1,025-token Qwen3-8B Q4_K_M prompt reused 1,024 tokens on two restarts.
+The cache needs the paged Metal KV pool, so it cannot be combined with
+MTP drafts. Files stay valid when the automatic context changes between
+launches, except for models with latent attention (DeepSeek-V2), where
+the context also selects how a prompt is evaluated.
+
+Qwen3.5 models also need their recurrent state at the token where a
+prefix ends. The cache stores that state for known branches and for the
+last two checkpoints before a prompt's end, and restores a prefix only up
+to such a state. Other periodic checkpoints stay in memory. A state takes
+50.25 MiB for Qwen3.5-9B. By default, prompts below 512 tokens have no
+checkpoint on a full page and are not restored. With Qwen3.5-9B Q4_K_M on an M2 Pro
+(19-core GPU, 32 GiB), a prompt of 8,364 tokens gave these times to the
+first text, with other programs using the GPU:
+
+| Launch | Reused tokens | First text |
+|---|---:|---:|
+| Empty cache | 0 | 32.10 s |
+| Restart, same prompt | 8,352 | 0.24 s |
+| Restart, other last question | 8,192 | 1.03 s |
+
+The files took 379 MB. Reading them paused another running stream once
+for 0.19 s. Replies matched those without a disk cache.
+
+On the same machine, a 1,025-token Qwen3-8B Q4_K_M prompt reused 1,024
+tokens on two restarts.
 First text took 78–84 ms after readiness and 834–860 ms from launch.
 With persistence disabled it took 2.98 s and 3.21 s respectively.
 The first launch with an empty disk cache took 4.09 s from launch.
