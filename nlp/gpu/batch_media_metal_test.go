@@ -197,6 +197,32 @@ func TestBatchMediaMatchesImageGeneration(t *testing.T) {
 	}
 }
 
+// Other text right behind an image keeps the recurrent state within it, even
+// if the first prompt is the only one that prefilled the image.
+func TestBatchMediaKeepsImageCheckpoint(t *testing.T) {
+	raw := openMediaModel(t)
+	dec, err := NewBatchedMetalFromGGUF(raw, 1, 64, WithMetalKVPoolTokens(256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	media := PromptMedia{At: 1, Rows: randomRows(35, dec.(*batchedMetalDecoder).model.d, 1), Grid: image.Pt(7, 5)}
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i, cached := range []int{0, 32} {
+		stream, err := s.Submit(context.Background(), BatchRequest{Prompt: []int{1, 2 + i, 5, 6}, MaxNew: 1, Media: []PromptMedia{media}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if collectBatch(t, stream); stream.CachedPromptTokens() != cached {
+			t.Fatalf("request %d reused %d tokens, want %d", i, stream.CachedPromptTokens(), cached)
+		}
+	}
+}
+
 func TestBatchMediaRejectsInvalidRequests(t *testing.T) {
 	raw := openMediaModel(t)
 	dec, err := NewBatchedMetalFromGGUF(raw, 2, 64, WithMetalKVPoolTokens(128))
