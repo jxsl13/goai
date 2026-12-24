@@ -44,7 +44,8 @@ func TestIQ4NLShortPrefill(t *testing.T) {
 }
 
 // Q2_K and Q3_K decode their bit planes, per-16-input scales and (Q3_K) high
-// bits in place too, with the weight cache off and on.
+// bits in place too, and Q4_1 its per-32-input scale and minimum, with the
+// weight cache off and on.
 func TestLowKShortPrefill(t *testing.T) {
 	for _, c := range []struct {
 		typ          gguf.QuantType
@@ -52,6 +53,7 @@ func TestLowKShortPrefill(t *testing.T) {
 	}{
 		{gguf.Q2_K, "qmatmul.short.q2_k", "dequant.q2_k.f16"},
 		{gguf.Q3_K, "qmatmul.short.q3_k", "dequant.q3_k.f16"},
+		{gguf.Q4_1, "qmatmul.short.q4_1", "dequant.q4_1.f16"},
 	} {
 		t.Run(c.short, func(t *testing.T) {
 			testShortPrefill(t, c.typ, c.short, c.dense)
@@ -124,11 +126,13 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 		}
 
 		var weight backend.ResidentWeight
-		switch typ { // the IQ4 formats are recorder-only, not Backend uploads
+		switch typ { // IQ4 and Q4_1 are recorder-only, not Backend uploads
 		case gguf.IQ4_XS:
 			weight, err = UploadQWeightIQ4_XS(raw, n, k)
 		case gguf.IQ4_NL:
 			weight, err = UploadQWeightIQ4_NL(raw, n, k)
+		case gguf.Q4_1:
+			weight, err = UploadQWeightQ4_1(raw, n, k)
 		default:
 			weight, err = (Backend{}).UploadQuant(raw, uint32(typ), n, k)
 		}
