@@ -32,6 +32,8 @@ func Quantize(t *tensor.Tensor, qt QuantType) ([]byte, error) {
 			binary.LittleEndian.PutUint32(out[4*i:], math.Float32bits(value))
 		}
 		return out, nil
+	case I32:
+		return encodeI32(t)
 	case F16, BF16:
 		size, err := byteSize(uint32(qt), n)
 		if err != nil {
@@ -141,6 +143,8 @@ func Dequantize(data []byte, qt QuantType, n int) (*tensor.Tensor, error) {
 		return dequantF16(tensor.Shape{n}, data), nil
 	case BF16:
 		return dequantBF16(tensor.Shape{n}, data), nil
+	case I32:
+		return decodeI32(tensor.Shape{n}, data)
 	case TQ2_0:
 		return dequantTQ2_0(tensor.Shape{n}, data)
 	case TQ1_0:
