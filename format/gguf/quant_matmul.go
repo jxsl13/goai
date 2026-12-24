@@ -42,6 +42,7 @@ const (
 	MXFP4   QuantType = tMXFP4   // OCP microscaling FP4 (gpt-oss): E2M1 elements + E8M0 block scale (§T555)
 	NVFP4   QuantType = tNVFP4   // E2M1 elements with per-group UE4M3 scales
 	BF16    QuantType = tBF16    // 16-bit bfloat weights widened exactly for multiplication
+	I32     QuantType = tI32     // 32-bit integer tables; not a multiplication format
 )
 
 // dotQ4KRowFn is dotQ4_KRow (scalar) on portable builds. ARM64 and amd64+simd
