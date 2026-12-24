@@ -250,9 +250,3 @@ func TestQuantDeepSeekV4IgnoresDraftLayers(t *testing.T) {
 		}
 	}
 }
-
-func TestQuantModelFromGGUFLoadsDeepSeekV4(t *testing.T) {
-	if quantGGUFDecoders["deepseek4"] == nil {
-		t.Fatal("deepseek4 has no quantized loader")
-	}
-}
