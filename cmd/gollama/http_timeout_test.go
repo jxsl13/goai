@@ -64,6 +64,31 @@ func TestTimeoutAllowsLongResponses(t *testing.T) {
 	}
 }
 
+func TestTimeoutAllowsSlowUploads(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	srv := startTimed(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(w, r.Body); err != nil {
+			t.Error(err)
+		}
+	}), timeout)
+	body, upload := io.Pipe()
+	go func() {
+		for range 5 {
+			time.Sleep(timeout / 2)
+			fmt.Fprint(upload, "x")
+		}
+		upload.Close()
+	}()
+	resp, err := srv.Client().Post(srv.URL, "text/plain", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got, err := io.ReadAll(resp.Body); err != nil || string(got) != "xxxxx" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
 func TestTimeoutEndsStalledRequests(t *testing.T) {
 	const timeout = 100 * time.Millisecond
 	result := make(chan error, 1)
