@@ -557,7 +557,9 @@ the completion routes. To print the plan as JSON and exit, run
   `/props` reports the live admission cap and the number of measured buckets.
 - The paged Metal KV pool commits additional storage in page-aligned extents
   up to 256 MiB. macOS memory warnings pause new extents, and the scheduler
-  can continue from committed pages until pressure clears.
+  can continue from committed pages until pressure clears. If those pages run
+  out, the newest requests go back to the queue. The last running request waits
+  up to five minutes for the warning to end and then fails.
 - `--profile balanced|latency|throughput` selects the admission policy.
   The latency profile admits another request only when its estimated batch
   rate retains at least 98% of the single-stream rate at the shortest

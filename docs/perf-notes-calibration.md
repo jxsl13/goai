@@ -8070,22 +8070,42 @@ the bad entry.
 
 ### Full context
 
-Three concurrent requests with 40,928 prompt tokens each on Qwen3-8B, which
-serves 40,960 tokens by default. All three finished in 934 s. Their first
-tokens came after 309, 621 and 933 s, since the prompts ran one after the
-other. The system-wide counters rose by 9 pageouts and 0 swapouts. The
-target is zero pageouts. We cannot tell which program caused the nine.
+Three concurrent requests fill the context that gollama plans by default. The
+prompts run one after the other, so the times are those at which each request
+finished. Pageouts and swapouts are system-wide counters, and other programs
+ran on the machine. The target is zero pageouts, which no run met.
 
-Qwen2.5-Coder-7B serves 32,768 tokens by default. Three concurrent prompts of
-32,736 tokens finished in 496 s, with first tokens after 164, 329 and 494 s,
-11 pageouts and 0 swapouts.
+| Model (M2 Pro, 32 GiB) | Prompt tokens each | Finished after | Pageouts | Swapouts |
+|---|---:|---:|---:|---:|
+| Qwen3-8B | 40,928 | 309, 621, 933 s | 9 | 0 |
+| Qwen2.5-Coder-7B | 32,736 | 164, 329, 494 s | 11 | 0 |
+| Qwen3.5-9B | 262,112 | 2,558, 5,118, 7,679 s | 135 | 0 |
+| Qwen3.6-35B-A3B | 87,584 | 383, 764, 1,145 s | 196 | 0 |
+| granite-4.2-3b | 131,040 | 1,077, 2,163, 3,253 s | 2 | 0 |
+| Phi-4-mini | 131,040 | 1,564, 3,132, 4,704 s | 142 | 17,700 |
+| Qwen3.8-27B | 42,368 | 553, 1,107, 1,660 s | 5,249 | 5,594 |
+| Qwen3-4B, first run | 149,920 | 3,027 s, two failed after about 3,817 s | 316 | 792,318 |
+| Qwen3-4B, second run | 140,096 | 2,746, 5,460, 8,157 s | not recorded | 55,992 |
 
-Qwen3.5-9B serves 262,144 tokens by default, and this check found two errors.
-The server refused prompts above 1 MiB of JSON, and `--timeout` ended every
-response after one hour, even while it waited or streamed. Of three concurrent
-prompts of 262,112 tokens one finished after 2,559 s, and the other two were
-cut off at 3,600 s. Both limits are fixed. The run had 37 pageouts and 0
-swapouts.
+The check found three errors, all fixed:
+
+- The server refused prompts above 1 MiB of JSON.
+- `--timeout` ended every response after one hour, even while it waited or
+  streamed. The first run on Qwen3.5-9B lost two requests that way. The table
+  shows the run after the fix.
+- A macOS memory warning pauses the growth of the KV pool. With one running
+  request the scheduler failed it at once instead of waiting.
+
+The third error may explain the failed requests on Qwen3-4B, but that is not
+proven, because the first run did not record the error text. In the second run
+free memory was down to 0.1 GiB after 28 minutes, and macOS raised the warning
+nine times. The log samples the level every ten seconds, and each warning was
+gone in the next sample. All requests finished, without the fix.
+
+Qwen3-4B has 2.3 GiB of weights and a trained context of 262,144 tokens, so
+the KV pool takes what is left: 19 to 21 GiB, nearly all memory that was
+available at the start. Programs that need memory later then compete with it.
+`--ctx-size` or `--fit-target` leaves more room.
 
 ### Memory projection
 
