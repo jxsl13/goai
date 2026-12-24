@@ -94,6 +94,8 @@ type batchIteration struct {
 	plainSteps        int                    // since prompt lookup last had something to propose
 	lastRow           metalReplayRow
 	deferPrompts      bool
+	targetStep        time.Duration
+	stepCredit        time.Duration // time saved against targetStep, see payStep
 	mixed             mixedBatchDecoder
 	ready, prefill    []*scheduledBatchRequest
 	seqs              []gpudecode.BatchSequence
@@ -182,9 +184,10 @@ func (s *BatchScheduler) run() {
 	}()
 	step := &batchIteration{
 		observeDecode: s.cfg.ObserveDecode, draft: s.draft,
-		deferPrompts: s.cfg.DisableContinuousBatching,
-		mergeRows:    s.cfg.MergedPrefill,
+		deferPrompts: s.cfg.DisableContinuousBatching, targetStep: s.cfg.TargetStep,
+		mergeRows: s.cfg.MergedPrefill,
 	}
+	step.stepCredit = step.creditLimit()
 	if s.mtpSlots > 1 {
 		step.mtpForkRows = min(s.cfg.PrefillBatch, s.cfg.TokenBudget)
 	}
@@ -258,7 +261,7 @@ func (s *BatchScheduler) run() {
 			continue
 		}
 		var started time.Time
-		if s.cfg.Admit != nil && len(step.ready) > 0 && step.residentPrompt() == nil {
+		if (s.cfg.Admit != nil || s.cfg.TargetStep > 0) && len(step.ready) > 0 && step.residentPrompt() == nil {
 			started = time.Now()
 		}
 		stepStart := time.Now()
@@ -290,10 +293,24 @@ func (s *BatchScheduler) run() {
 			} else {
 				step.decodeEWMA += (elapsed - step.decodeEWMA) / 8
 			}
+			step.payStep(elapsed)
 		}
 		running = slices.DeleteFunc(running, func(r *scheduledBatchRequest) bool { return r.seq == nil })
 		s.publish(step, running)
 	}
+}
+
+// creditLimit lets about a hundred steps run a fifth over the target before
+// prompts have to wait, so a short burst of prompts is read without pauses.
+func (b *batchIteration) creditLimit() time.Duration {
+	return 20 * min(b.targetStep, math.MaxInt64/20)
+}
+
+// payStep books a finished decode step against the target. Fast steps earn
+// credit for later prompt rows.
+func (b *batchIteration) payStep(elapsed time.Duration) {
+	limit := b.creditLimit()
+	b.stepCredit = max(-limit, min(limit, b.stepCredit+b.targetStep-elapsed))
 }
 
 func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatchRequest) {
@@ -545,6 +562,7 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 
 func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefillBatch, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
+	hadPrompts := len(b.prefill) > 0
 	finishing := b.finishMTP
 	b.finishMTP = nil
 	b.mergeChunk = 0
@@ -571,7 +589,9 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	}
 	// A one-token prompt also uses the decode kernel. Wait until a
 	// stream has emitted its first token before giving it priority.
-	decodeOnly := b.deferPrompts && slices.ContainsFunc(running, (*scheduledBatchRequest).readyToDecode)
+	// Prompt rows of the previous step are still on record here.
+	relax := b.targetStep > 0 && b.stepCredit < 0 && hadPrompts
+	decodeOnly := (b.deferPrompts || relax) && slices.ContainsFunc(running, (*scheduledBatchRequest).readyToDecode)
 	longestPrompt := 0
 	for _, r := range running {
 		if decodeOnly && !r.readyToDecode() {
