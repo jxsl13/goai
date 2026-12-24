@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -109,6 +110,44 @@ func TestOpenFoldsQuantizedTriples(t *testing.T) {
 	}
 }
 
+// A module quantized with 8 bits is decoded to F32 (w = scale*q + bias, the
+// first code in the low byte of each word), and a stack of matrices keeps its
+// leading dimension with its groups in row order.
+func TestOpenPerModuleBitsAndStacks(t *testing.T) {
+	ts := quantized()
+	codes8 := make([]byte, 16*4) // one row of one 8-bit group
+	for i := range codes8 {
+		codes8[i] = byte(3 * i)
+	}
+	ts["router.weight"] = fileTensor{"U32", []int{1, 16}, codes8}
+	ts["router.scales"] = fileTensor{"BF16", []int{1, 1}, []byte{0x00, 0x3f}} // 0.5
+	ts["router.biases"] = fileTensor{"BF16", []int{1, 1}, []byte{0x80, 0xbf}} // -1
+	stack := quantized()
+	for _, part := range []string{"weight", "scales", "biases"} {
+		e := stack["layer."+part]
+		e.shape = append([]int{1}, e.shape...)
+		ts["experts."+part] = e
+	}
+	cfg := map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "router": map[string]any{"group_size": 64, "bits": 8}, "norm": false}}
+	ck, err := Open(writeCheckpoint(t, cfg, ts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ck.Tensors["router.weight"]
+	if r.GGType != uint32(gguf.F32) || len(r.Shape) != 2 || r.Shape[0] != 1 || r.Shape[1] != 64 || len(r.Data) != 256 {
+		t.Fatalf("router type %d shape %v with %d bytes, want F32 [1 64]", r.GGType, r.Shape, len(r.Data))
+	}
+	for i := range 64 {
+		if got, want := math.Float32frombits(binary.LittleEndian.Uint32(r.Data[4*i:])), 0.5*float32(3*i)-1; got != want {
+			t.Fatalf("router element %d = %v, want %v", i, got, want)
+		}
+	}
+	e, flat := ck.Tensors["experts.weight"], ck.Tensors["layer.weight"]
+	if e.GGType != uint32(gguf.MLX4) || len(e.Shape) != 3 || e.Shape[0] != 1 || e.Shape[1] != 2 || e.Shape[2] != 128 || !bytes.Equal(e.Data, flat.Data) {
+		t.Fatalf("stack type %d shape %v, want MLX4 [1 2 128] holding the matrix's blocks", e.GGType, e.Shape)
+	}
+}
+
 func TestOpenFilter(t *testing.T) {
 	ts := quantized()
 	ts["vision.weight"] = fileTensor{"I64", []int{1}, make([]byte, 8)}
@@ -130,10 +169,21 @@ func TestOpenRejects(t *testing.T) {
 		cfg  map[string]any
 		edit func(map[string]fileTensor)
 	}{
-		"8 bits":    {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 8}}, nil},
-		"group 32":  {map[string]any{"quantization": map[string]any{"group_size": 32, "bits": 4}}, nil},
-		"mxfp4":     {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "mode": "mxfp4"}}, nil},
-		"per layer": {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "lm_head": map[string]any{"bits": 8}}}, nil},
+		"8 bits":                        {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 8}}, nil},
+		"group 32":                      {map[string]any{"quantization": map[string]any{"group_size": 32, "bits": 4}}, nil},
+		"mxfp4":                         {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "mode": "mxfp4"}}, nil},
+		"per layer without group":       {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "lm_head": map[string]any{"bits": 8}}}, nil},
+		"per layer 3 bits":              {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "lm_head": map[string]any{"group_size": 64, "bits": 3}}}, nil},
+		"per layer true":                {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "lm_head": true}}, nil},
+		"quantized but marked float":    {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "layer": false}}, nil},
+		"8-bit module with 4-bit words": {map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "layer": map[string]any{"group_size": 64, "bits": 8}}}, nil},
+		"stack dims disagree": {q4, func(ts map[string]fileTensor) {
+			for part, shape := range map[string][]int{"weight": {1, 2, 16}, "scales": {2, 1, 2}, "biases": {2, 1, 2}} {
+				e := ts["layer."+part]
+				e.shape = shape
+				ts["layer."+part] = e
+			}
+		}},
 		"8-bit words": {q4, func(ts map[string]fileTensor) {
 			ts["layer.weight"] = fileTensor{"U32", []int{2, 32}, make([]byte, 2*32*4)}
 		}},
@@ -154,6 +204,40 @@ func TestOpenRejects(t *testing.T) {
 		}
 		if _, err := Open(writeCheckpoint(t, c.cfg, ts)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The specific errors of checks that a later check would also catch.
+func TestOpenRejectsWithReason(t *testing.T) {
+	eight := func() map[string]fileTensor {
+		ts := quantized()
+		e := ts["layer.weight"]
+		e.shape, e.data = []int{2, 32}, make([]byte, 2*32*4)
+		ts["layer.weight"] = e
+		return ts
+	}
+	stack := func() map[string]fileTensor {
+		ts := quantized()
+		for part, shape := range map[string][]int{"weight": {1, 2, 16}, "scales": {2, 1, 2}, "biases": {1, 2, 2}} {
+			e := ts["layer."+part]
+			e.shape = shape
+			ts["layer."+part] = e
+		}
+		return ts
+	}
+	for _, c := range []struct {
+		name string
+		cfg  map[string]any
+		ts   map[string]fileTensor
+		want string
+	}{
+		{"marked float", map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 4, "layer": false}}, quantized(), "does not quantize it"},
+		{"8-bit default", map[string]any{"quantization": map[string]any{"group_size": 64, "bits": 8}}, eight(), "bits 8, supported: [4]"},
+		{"stack scales disagree", q4, stack(), "disagree"},
+	} {
+		if _, err := Open(writeCheckpoint(t, c.cfg, c.ts)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want an error containing %q", c.name, err, c.want)
 		}
 	}
 }
