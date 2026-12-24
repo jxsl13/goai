@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/format/mlx"
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp"
@@ -163,5 +165,34 @@ func TestOpenMLXCheckpointRejectsUnknownSpecialToken(t *testing.T) {
 	writeMLXTokenizer(t, dir, map[string]any{"eos_token": "<|missing|>"})
 	if _, err := openMLXCheckpoint(dir); err == nil || !strings.Contains(err.Error(), "<|missing|>") {
 		t.Fatalf("err = %v, want a missing special token error", err)
+	}
+}
+
+// Metal has no MLX4 expert kernels, so a routed MLX folder runs its experts
+// on the CPU without --cpu-moe; a dense one keeps everything on Metal.
+func TestMLX4ExpertsRunOnCPU(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		write  func(testing.TB) (map[string]any, map[string]gguf.QuantTensor, string)
+		routed bool
+	}{{"dense", testutil.WriteQwen35MLX, false}, {"routed", testutil.WriteQwen35MoEMLX, true}} {
+		_, _, dir := c.write(t)
+		writeMLXTokenizer(t, dir, map[string]any{"eos_token": "<|im_end|>"})
+		raw, err := openMLXCheckpoint(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mlx4Experts(raw) != c.routed {
+			t.Fatalf("%s: mlx4Experts = %t", c.name, !c.routed)
+		}
+		var log bytes.Buffer
+		cfg := settings{log: &serverLog{out: &log, config: logSettings{verbose: true}}}
+		if err := cfg.loadBatchOptions(raw); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(cfg.cpuExpertLayers) == 4; got != c.routed || strings.Contains(log.String(), "MLX 4-bit") != c.routed {
+			t.Fatalf("%s: CPU expert layers %v, log %q", c.name, cfg.cpuExpertLayers, log.String())
+		}
+		raw.Close()
 	}
 }

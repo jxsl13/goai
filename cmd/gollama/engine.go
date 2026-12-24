@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -123,6 +125,11 @@ func (cfg *settings) loadBatchOptions(raw *gguf.RawFileHandle) error {
 	directions, err := cfg.control.directions(raw.Metadata)
 	if err != nil {
 		return err
+	}
+	if cfg.cpuExpertCount == 0 && len(cfg.tensorOverrides) == 0 && mlx4Experts(raw) {
+		// Metal has no MLX4 expert kernels yet.
+		fmt.Fprintln(atLevel(cfg.log, logInfo), "gollama: routed experts are in MLX 4-bit format, which Metal cannot run yet; running them on the CPU as with --cpu-moe")
+		cfg.cpuExpertCount = math.MaxInt
 	}
 	cfg.cpuExpertLayers, err = cfg.tensorOverrides.resolve(raw, cfg.cpuExpertCount)
 	if err != nil {
@@ -283,4 +290,15 @@ func openPlannedDecoderWithOptions(raw *gguf.RawFileHandle, cfg settings, plan P
 	default:
 		return gpu.NewSingleMetalBatchDecoder(raw, plan.MaxContext)
 	}
+}
+
+// mlx4Experts reports whether the routed expert banks of raw are MLX4, as
+// in a converted MLX checkpoint.
+func mlx4Experts(raw *gguf.RawFileHandle) bool {
+	for name, t := range raw.Tensors {
+		if strings.HasSuffix(name, "_exps.weight") && t.GGType == uint32(gguf.MLX4) {
+			return true
+		}
+	}
+	return false
 }
