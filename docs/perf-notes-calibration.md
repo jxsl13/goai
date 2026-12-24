@@ -8002,3 +8002,21 @@ tokens. All twelve texts per model match.
 | Qwen3.8-27B | auto | 9.06 | 9.07 | 1.000 |
 
 The unit is tokens per second. The target is a ratio of at least 0.98.
+
+### Concurrent clients
+
+64 requests on Qwen3.5-9B with 144 prompt tokens (median) and 256 output
+tokens, seed 1867, 32 arrivals per second. The automatic plan runs before
+and after the fixed one.
+
+| Client cap | Automatic | Best fixed `--parallel` | Ratio | Median token gap, automatic / fixed |
+|---:|---:|---:|---:|---:|
+| 4 | 77.8, 78.7 | 78.2 (4) | 1.00 | 52 / 52 ms |
+| 8 | 113.5, 112.7 | 114.1 (8) | 0.99 | 64, 67 / 68 ms |
+| 16 | 152.7, 153.3 | 151.5 (16) | 1.01 | 85 / 85 ms |
+| 64 | 153.1, 153.0 | 173.4 (64) | 0.88 | 86 / 229 ms |
+
+Speeds are tokens per second over all clients. At 64 clients the balanced
+profile keeps 16 slots, because 64 slots stretch the gap between tokens to
+229 ms. The target of 95 % of the best fixed setting and the target of at
+most 100 ms exclude each other there. `--parallel 16` gives 153.1.
