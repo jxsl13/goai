@@ -10152,7 +10152,9 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     // place reads 0.56 bytes per weight, while a cached binary16 expansion
     // reads 2, so they take this path even with the weight cache on. IQ4_XS
     // reads 0.53 bytes per weight and has no other direct matrix kernel.
-    const bool nonlinear4 = qtype == 1000 || qtype == 23;
+    // Below 32 rows it keeps its exact single-precision kernel: only batches
+    // that would otherwise expand to binary16 move here.
+    const bool nonlinear4 = qtype == 1000 || (qtype == 23 && M >= 32);
     if (allowHalf && (!ordinaryCache || nonlinear4) && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14 || nonlinear4) && K % 256 == 0) {
         // Keep mapped projections on the same accumulation path as active
         // batches grow or shrink across the eight-row tile boundary.

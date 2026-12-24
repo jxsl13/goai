@@ -28,7 +28,8 @@ func TestMLX4ShortPrefill(t *testing.T) {
 // IQ4_XS takes the same short prefill kernel, decoding its nonlinear levels in
 // place, rather than the binary16 expansion and a dense product. It must do
 // so with the weight cache on as well, since the expansion it would cache
-// reads almost four times the bytes.
+// reads almost four times the bytes. Batches under 32 rows, which never
+// expanded, keep the exact single-precision kernel.
 func TestIQ4XSShortPrefill(t *testing.T) {
 	testShortPrefill(t, gguf.IQ4_XS, "qmatmul.short.iq4_xs", "dequant.iq4_xs.f16")
 	SetWeightCacheGB(4)
@@ -83,6 +84,19 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 				want[r*n+c] = sum
 			}
 		}
+		// Below exactRows, formats other than MLX4 keep their single-precision
+		// kernel, so those rows are checked against unrounded values.
+		const exactRows = 32
+		wantExact := make([]float64, exactRows*n)
+		for r := range exactRows {
+			for c := range n {
+				var sum float64
+				for i, x := range input[r*k : (r+1)*k] {
+					sum += float64(x) * float64(decoded.Storage().F32()[c*k+i])
+				}
+				wantExact[r*n+c] = sum
+			}
+		}
 
 		var weight backend.ResidentWeight
 		if typ == gguf.IQ4_XS {
@@ -129,8 +143,13 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 				}
 				short := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == shortLabel })
 				expanded := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == expandLabel })
-				if !short || expanded {
+				exact := typ != gguf.MLX4 && m < exactRows
+				if short == exact || expanded {
 					t.Fatalf("short kernel %t, expansion %t; events %v", short, expanded, profile.Events)
+				}
+				want := want
+				if exact {
+					want = wantExact
 				}
 				for row := range m {
 					scale := 1.0
