@@ -50,6 +50,11 @@ reads the rows of consecutive tokens at once: it decodes each distinct row
 one time and can read from the file instead of the mapping.
 `nlp.QuantQwen4FromGGUF` loads the complete text model for the CPU.
 
+`nlp.QuantDeepSeekV4FromGGUF` loads DeepSeek-V4 (`deepseek4`) for the CPU.
+Its first layers select experts by token ID from an I32 table. The reader
+returns I32 tensors as F32 and fails on a value that F32 cannot hold. See
+the [DeepSeek-V4 notes](perf-notes-deepseek4.md).
+
 For Qwen4 text, `nlp.BPEFromGGUF` selects the Unicode pre-tokenizer and
 whole-piece vocabulary lookup from `tokenizer.ggml.pre`. Use `Encode` for
 ordinary input and `EncodeSpecial` for a rendered chat template.
