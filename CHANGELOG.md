@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- A single running request on Metal waits when a macOS memory warning pauses the growth of the KV pool. It failed at once before, although such warnings often end after seconds, so a long prompt could lose an hour of work. It now fails only when the warning lasts five minutes (#1928)
 - `--timeout` no longer ends requests that wait or stream for longer than its value. It limited the whole response, by default to one hour, and now limits each read and write as in llama-server (#1928)
 - gollama accepts prompts that fill a long context. Request bodies without media were limited to 1 MiB, so a server with 262,144 tokens of context refused a prompt of 180,000 token IDs with "request body too large". The limit is now 1 MiB plus 32 bytes per token of context, also for embeddings, reranking and infill (#1928)
 - gollama keeps the average gap between tokens at 100 ms when long prompts arrive all the time. After a short burst, every second step skips the prompt rows until the average recovers. With 16 clients and 4,800-token prompts on Qwen3.5-9B (M2 Pro) the gap falls from 140 to 100 ms at 98.7 % of the speed. `--min-stream-tps` sets the target, and an explicit `--parallel` turns it off. The library offers it as `gpu.BatchSchedulerConfig.TargetStep` (#1928)

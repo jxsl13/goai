@@ -128,6 +128,7 @@ type batchIteration struct {
 	decodeEWMA        time.Duration
 	kvReservations    []pagedKVReservation
 	pressureAt        int
+	kvPausedSince     time.Time // first refused step of a lone request, or zero
 	observeDecode     func(DecodeTiming)
 	draft             *DraftModel
 	draftWindow       [servingDraftTokens + 1]int
@@ -278,12 +279,17 @@ func (s *BatchScheduler) run() {
 				step.pressureAt = len(running)
 				continue
 			}
+			if errors.Is(err, errMetalKVGrowthPaused) && !background && s.waitForKVGrowth(step, running[0]) {
+				continue
+			}
+			step.kvPausedSince = time.Time{}
 			for _, r := range running {
 				r.finish(err)
 			}
 			running = running[:0]
 			continue
 		}
+		step.kvPausedSince = time.Time{}
 		if !started.IsZero() {
 			// Zero marks an unmeasured EWMA, so a step faster than the
 			// clock's resolution (coarse on Windows) still counts as 1ns.
@@ -547,6 +553,32 @@ func (s *BatchScheduler) yieldKVSlot(running []*scheduledBatchRequest) []*schedu
 	s.enqueueLocked(r)
 	s.mu.Unlock()
 	return slices.Delete(running, last, last+1)
+}
+
+// Memory warnings on macOS come and go within seconds while an application
+// fills most of the memory, so a pause of minutes means a lasting shortage.
+const (
+	kvGrowthPoll  = 100 * time.Millisecond
+	kvGrowthLimit = 5 * time.Minute
+)
+
+// waitForKVGrowth holds the last running request while macOS warns about
+// memory. No other request can give up pages for it, and failing it would lose
+// a prompt that may have taken an hour. It reports whether to try the step
+// again. A refused reservation has not changed the sequence. Background prompts
+// do not wait, since dropping one frees memory and loses no request.
+func (s *BatchScheduler) waitForKVGrowth(step *batchIteration, r *scheduledBatchRequest) bool {
+	if step.kvPausedSince.IsZero() {
+		step.kvPausedSince = time.Now()
+	} else if time.Since(step.kvPausedSince) >= kvGrowthLimit {
+		return false
+	}
+	select {
+	case <-s.stop:
+	case <-r.ctx.Done():
+	case <-time.After(kvGrowthPoll):
+	}
+	return true
 }
 
 func (r *scheduledBatchRequest) hasOutputSpace() bool {
