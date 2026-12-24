@@ -9071,10 +9071,11 @@ static id<MTLComputePipelineState> expert_projection_pipeline(int qt) {
         case 13: kind = 3; break;
         case 39: kind = 4; break;
         case 2: kind = 5; break;
+        case 1000: kind = 6; break;
         default: return nil;
     }
-    static dispatch_once_t init[6];
-    static id<MTLComputePipelineState> pipelines[6];
+    static dispatch_once_t init[7];
+    static id<MTLComputePipelineState> pipelines[7];
     dispatch_once(&init[kind], ^{
         pipelines[kind] = make_quant_projection(@"moe_expert_mm", (uint16_t)qt);
     });
@@ -11133,7 +11134,8 @@ static bool moe_can_group(int gateType, int downType, bool biased, bool squared,
     // subset must keep the reduction order of its original physical batch.
     if (groupedPrefill && gDeviceIsM2Pro && qwen35 && rows > 64 && rows == batchRows) minimum = 2;
     // Retain the full batch's reduction order when only some rows reach the head.
-    return batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || gptOSS || squared) &&
+    bool mlx4 = gateType == 1000 && downType == 1000;
+    return batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || mlx4 || gptOSS || squared) &&
                     dim % 64 == 0 && hidden % 64 == 0 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
 }
 

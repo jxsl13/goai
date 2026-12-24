@@ -131,9 +131,10 @@ inline void project_quant_tile(device const float *x, device const uchar *w,
     uint token = pass ? tokens[src] : src;
     bool legacy = expertQuant == 2 || expertQuant == 6 || expertQuant == 8;
     bool mxfp4 = expertQuant == 39;
-    uint blockSize = legacy || mxfp4 ? 32 : 256;
+    bool mlx4 = expertQuant == 1000;
+    uint blockSize = legacy || mxfp4 ? 32 : mlx4 ? 64 : 256;
     uint blockBytes = mxfp4 ? 17 : expertQuant == 2 ? 18 : expertQuant == 6 ? 22 : expertQuant == 8 ? 34 :
-                      expertQuant == 13 ? 176 : expertQuant == 14 ? 210 : 144;
+                      expertQuant == 13 ? 176 : expertQuant == 14 ? 210 : mlx4 ? 36 : 144;
     w += (size_t(tile.expert)*n + col0+wr) * (k/blockSize*blockBytes);
 
     simdgroup_float8x8 acc[weightFragments];
@@ -146,7 +147,20 @@ inline void project_quant_tile(device const float *x, device const uchar *w,
         device const uchar *block = w + (base/blockSize)*blockBytes;
         ushort sub = (base/32)%8;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (mxfp4) {
+        if (mlx4) {
+            // A 64-value group: bfloat16 scale and bias, then 32 code
+            // bytes with the even value in the low nibble.
+            float scale = as_type<float>(uint(*(device const ushort *)block) << 16);
+            float offset = as_type<float>(uint(*(device const ushort *)(block+2)) << 16);
+            device const uchar *codes = block + 4 + 16*((base/32)%2) + wk/2;
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < 16; i++) {
+                uint inner = wk + i;
+                uint q = (codes[i/2] >> (4*(i%2))) & 15;
+                uint fragmentIndex = (inner/8)*8 + wr/8;
+                weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = scale*float(q) + offset;
+            }
+        } else if (mxfp4) {
             float scale = expert_mxfp4_scale(block[0]);
             #pragma clang loop unroll(full)
             for (ushort i = 0; i < 16; i++) {

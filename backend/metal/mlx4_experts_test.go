@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
@@ -18,7 +19,8 @@ import (
 // run through the indexed expert kernels: each row adds the softmax-weighted
 // SwiGLU outputs of its top experts to the residual. The reference computes
 // the same sum from the dequantized weights in float64, for one decode row
-// and short prompts.
+// and short prompts. From 32 rows the experts' rows are grouped into one
+// product per projection (moe.grouped_mm), which must agree as well.
 func TestMetalMLX4Experts(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
@@ -57,7 +59,7 @@ func TestMetalMLX4Experts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, rows := range []int{1, 3, 17} {
+		for _, rows := range []int{1, 3, 17, 40} {
 			t.Run(fmt.Sprintf("dim%d_hidden%d_rows%d", dim, hidden, rows), func(t *testing.T) {
 				x := make([]float32, rows*dim)
 				for i := range x {
@@ -105,7 +107,14 @@ func TestMetalMLX4Experts(t *testing.T) {
 					}
 				}
 				input, logits, out := profileBuffer(t, x), profileBuffer(t, scores), profileBuffer(t, residual)
-				rec, err := dev.NewDecodeRecorder()
+				var profile backend.RecorderProfile
+				var rec gpudecode.Recorder
+				var err error
+				if metal.RecorderProfilingAvailable() {
+					rec, err = dev.NewDecodeProfilingRecorder(32, &profile)
+				} else {
+					rec, err = dev.NewDecodeRecorder()
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -116,6 +125,17 @@ func TestMetalMLX4Experts(t *testing.T) {
 				rec.Free()
 				if err != nil {
 					t.Fatal(err)
+				}
+				if len(profile.Events) > 0 {
+					grouped := 0
+					for _, event := range profile.Events {
+						if event.Label == "moe.grouped_mm" {
+							grouped++
+						}
+					}
+					if want := map[bool]int{true: 3}[rows >= 32]; grouped != want {
+						t.Fatalf("%d grouped projections, want %d", grouped, want)
+					}
 				}
 				got := make([]float32, len(residual))
 				if err := out.DownloadF32(got); err != nil {
