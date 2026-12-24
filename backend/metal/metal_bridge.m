@@ -8429,17 +8429,17 @@ static uint16_t short_tail_rows(int m, int k, int n) {
     return 0;
 }
 
-// format selects the weight blocks: 0 Q4_K or Q6_K (by q6), 1 MLX4, 2 IQ4_XS.
+// format selects the weight blocks: 0 Q4_K or Q6_K (by q6), 1 MLX4, 2 IQ4_XS, 3 IQ4_NL.
 static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles, uint16_t tail, int format) {
-    static dispatch_once_t init[3][14][16][2];
-    static id<MTLComputePipelineState> project[3][14][16][2];
-    if (format < 0 || format > 2 || (format && (q6 || grouped || stripe))) return nil;
+    static dispatch_once_t init[4][14][16][2];
+    static id<MTLComputePipelineState> project[4][14][16][2];
+    if (format < 0 || format > 3 || (format && (q6 || grouped || stripe))) return nil;
     int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
     // Distinguish compact slices from two-tile slices at the same batch width.
     if (!grouped && sliceTiles >= 4) kind = 8 + q6;
     if (tail) kind = 10 + 2 * (tail - 1) + q6;
     dispatch_once(&init[format][kind][tiles - 1][ragged], ^{
-        const bool mlx4 = format == 1, iq4xs = format == 2;
+        const bool mlx4 = format == 1, iq4xs = format == 2, iq4nl = format == 3;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
         if (!grouped) {
@@ -8451,6 +8451,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
             [values setConstantValue:&tail type:MTLDataTypeUShort atIndex:25];
             [values setConstantValue:&mlx4 type:MTLDataTypeBool atIndex:28];
             [values setConstantValue:&iq4xs type:MTLDataTypeBool atIndex:29];
+            [values setConstantValue:&iq4nl type:MTLDataTypeBool atIndex:30];
         }
         id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
@@ -8488,8 +8489,8 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     const bool grouped = mixed != NULL;
     const bool q6 = qt == 14;
     const bool mlx4 = qt == 1000;
-    const bool iq4xs = qt == 23;
-    if ((mlx4 || iq4xs) && grouped) return NO;
+    const bool iq4xs = qt == 23, iq4nl = qt == 20;
+    if ((mlx4 || iq4xs || iq4nl) && grouped) return NO;
     const bool mapped = wideSum && !grouped;
     const bool pair = mapped && tiles % 2 == 0;
     // Up to eight token tiles share a weight load. Longer batches
@@ -8518,7 +8519,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     else if (!compact && !grouped && tiles >= 4) sliceTiles = mapped ? 2 : tiles / 2;
     // Group all 16-token slices for nearby Q4_K outputs in one stripe.
     uint16_t stripe = qt == 12 && sliceTiles == 2 && tiles > 2 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail, mlx4 ? 1 : iq4xs ? 2 : 0);
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail, mlx4 ? 1 : iq4xs ? 2 : iq4nl ? 3 : 0);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -8540,7 +8541,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
 
     recorder_memory_barrier(rec);
     NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k" : mlx4 ? @"qmatmul.short.mlx4"
-                        : iq4xs ? @"qmatmul.short.iq4_xs"
+                        : iq4xs ? @"qmatmul.short.iq4_xs" : iq4nl ? @"qmatmul.short.iq4_nl"
                         : wideQ4 ? @"qmatmul.short.q4_k.tile48"
                         : stripe ? @"qmatmul.short.q4_k.striped" : @"qmatmul.short.q4_k";
     enc = recorder_compute_encoder(rec, label);
@@ -10151,10 +10152,11 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     // MLX4 weights are always uploaded rather than mapped. Decoding them in
     // place reads 0.56 bytes per weight, while a cached binary16 expansion
     // reads 2, so they take this path even with the weight cache on. IQ4_XS
-    // reads 0.53 bytes per weight and has no other direct matrix kernel.
-    // Below 32 rows it keeps its exact single-precision kernel: only batches
-    // that would otherwise expand to binary16 move here.
-    const bool nonlinear4 = qtype == 1000 || (qtype == 23 && M >= 32);
+    // and IQ4_NL read 0.53 and 0.56 bytes per weight and have no other
+    // direct matrix kernel. Below 32 rows they keep their exact
+    // single-precision kernels: only batches that would otherwise expand to
+    // binary16 move here.
+    const bool nonlinear4 = qtype == 1000 || ((qtype == 23 || qtype == 20) && M >= 32);
     if (allowHalf && (!ordinaryCache || nonlinear4) && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14 || nonlinear4) && K % 256 == 0) {
         // Keep mapped projections on the same accumulation path as active
         // batches grow or shrink across the eight-row tile boundary.
