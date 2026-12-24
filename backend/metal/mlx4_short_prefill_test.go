@@ -3,8 +3,10 @@
 package metal
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -20,23 +22,46 @@ import (
 // product of the same rounded values up to the order of accumulation. Ragged
 // output counts and row counts that split into several slices are included.
 func TestMLX4ShortPrefill(t *testing.T) {
+	testShortPrefill(t, gguf.MLX4, "qmatmul.short.mlx4", "dequant.mlx4.f16")
+}
+
+// IQ4_XS takes the same short prefill kernel, decoding its nonlinear levels in
+// place, rather than the binary16 expansion and a dense product. It must do
+// so with the weight cache on as well, since the expansion it would cache
+// reads almost four times the bytes.
+func TestIQ4XSShortPrefill(t *testing.T) {
+	testShortPrefill(t, gguf.IQ4_XS, "qmatmul.short.iq4_xs", "dequant.iq4_xs.f16")
+	SetWeightCacheGB(4)
+	testShortPrefillCached(t, gguf.IQ4_XS, "qmatmul.short.iq4_xs", "dequant.iq4_xs.f16")
+}
+
+func testShortPrefill(t *testing.T, typ gguf.QuantType, shortLabel, expandLabel string) {
+	t.Helper()
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro Metal profiling")
 	}
 	SetWeightCacheGB(0)
 	t.Cleanup(func() { SetWeightCacheGB(4) })
+	testShortPrefillCached(t, typ, shortLabel, expandLabel)
+}
+
+func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expandLabel string) {
+	t.Helper()
 	const rows = 214
 	for _, shape := range []struct{ k, n int }{{2048, 520}, {1024, 1036}} {
 		k, n := shape.k, shape.n
+		var err error
 		values := make([]float64, n*k)
 		for i := range values {
 			values[i] = math.Sin(float64(i)*0.013) + 0.3*math.Cos(float64(i)*0.0007)
 		}
-		raw, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, values), gguf.MLX4)
-		if err != nil {
+		var raw []byte
+		if typ == gguf.IQ4_XS {
+			raw = iq4XSBlocks(n, k) // there is no IQ4_XS quantizer
+		} else if raw, err = gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, values), typ); err != nil {
 			t.Fatal(err)
 		}
-		decoded, err := gguf.Dequantize(raw, gguf.MLX4, n*k)
+		decoded, err := gguf.Dequantize(raw, typ, n*k)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +84,12 @@ func TestMLX4ShortPrefill(t *testing.T) {
 			}
 		}
 
-		weight, err := (Backend{}).UploadQuant(raw, uint32(gguf.MLX4), n, k)
+		var weight backend.ResidentWeight
+		if typ == gguf.IQ4_XS {
+			weight, err = UploadQWeightIQ4_XS(raw, n, k) // recorder-only, not a Backend upload
+		} else {
+			weight, err = (Backend{}).UploadQuant(raw, uint32(typ), n, k)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,8 +127,8 @@ func TestMLX4ShortPrefill(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				short := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "qmatmul.short.mlx4" })
-				expanded := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "dequant.mlx4.f16" })
+				short := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == shortLabel })
+				expanded := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == expandLabel })
 				if !short || expanded {
 					t.Fatalf("short kernel %t, expansion %t; events %v", short, expanded, profile.Events)
 				}
@@ -123,4 +153,19 @@ func TestMLX4ShortPrefill(t *testing.T) {
 		x.Release()
 		weight.Close()
 	}
+}
+
+// iq4XSBlocks fills n rows of k inputs with IQ4_XS blocks: a small positive
+// binary16 scale and random scale bits and codes, so every band uses a
+// different sub-scale (including negative ones) and every level appears.
+func iq4XSBlocks(n, k int) []byte {
+	rng := rand.New(rand.NewPCG(23, uint64(n*k)))
+	raw := make([]byte, n*k/256*136)
+	for b := 0; b < len(raw); b += 136 {
+		binary.LittleEndian.PutUint16(raw[b:], 0x1000+uint16(rng.IntN(0x400)))
+		for i := 2; i < 136; i++ {
+			raw[b+i] = byte(rng.Uint32())
+		}
+	}
+	return raw
 }
