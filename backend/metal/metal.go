@@ -972,6 +972,9 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 	if err := ensureIQGrid(qt); err != nil {
 		return nil, err
 	}
+	if qt == qtMLX4 {
+		weight = mlx4RowLayout(weight, k)
+	}
 	h := C.mtl_qweight_upload((*C.uchar)(unsafe.Pointer(&weight[0])), C.int(len(weight)))
 	if h == nil {
 		return nil, fmt.Errorf("metal: qweight upload failed")

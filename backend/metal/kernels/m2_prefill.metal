@@ -416,15 +416,16 @@ constant bool raggedPrefill [[function_constant(14)]];
 constant ushort shortPrefillStripe [[function_constant(20)]];
 constant bool floatPrefillSum [[function_constant(21)]];
 constant ushort prefillSliceTiles [[function_constant(23)]];
-// MLX affine 4-bit weights (goai type 1000) in place of Q4_K. Four 64-value
-// groups of 36 bytes (bfloat16 scale and bias, 32 code bytes) cover the same
-// 256 inputs in the same 144 bytes as a Q4_K block. Pipelines that do not set
-// the constant keep Q4_K.
+// MLX affine 4-bit weights (goai type 1000) in place of Q4_K. A row holds its
+// K/2 code bytes, then one (scale, bias) bfloat16 pair per 64-value group (the
+// Metal layout of mlx4RowLayout), 144 bytes per 256 inputs as for Q4_K.
+// Pipelines that do not set the constant keep Q4_K.
 constant bool mlx4PrefillValue [[function_constant(28)]];
 constant bool mlx4Prefill = is_function_constant_defined(mlx4PrefillValue) && mlx4PrefillValue;
 
-inline float mlx4_prefill_bf16(device const uchar *p) {
-    return as_type<float>(uint(*(device const ushort *)p) << 16);
+inline float2 mlx4_prefill_params(device const uchar *row, uint inputs, uint group) {
+    const uint pair = *(device const uint *)(row + inputs / 2 + 4 * group);
+    return float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
 }
 
 // Each group processes one slice of the packed activation buffer.
@@ -443,6 +444,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
+    // MLX4 rows hold all codes before the group parameters; see mlx4Prefill.
+    device const uchar *mlx4Row = block;
     // With two full tiles, start the independent dot product before
     // issuing the matrix operations. The single-tile path is faster
     // with the adjacent tail loaded last. Both orders unroll at compile time.
@@ -498,8 +501,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 float2 params = float2(0);
                 if (mlx4Prefill) {
                     // Two bands of 32 inputs share one group's scale and bias.
-                    device const uchar *group = block + 36 * (band / 2);
-                    params = float2(mlx4_prefill_bf16(group), mlx4_prefill_bf16(group + 2));
+                    params = mlx4_prefill_params(mlx4Row, s.inputs, 4 * b + band / 2);
                 } else if (!sixBit && tailFirst) {
                     params = float2(d * as_type<uchar4>(scales[band / 4])[band % 4],
                                     dmin * as_type<uchar4>(minima[band / 4])[band % 4]);
@@ -528,7 +530,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     } else if (mlx4Prefill) {
                         // The lane's two neighboring inputs share one code byte,
                         // the even input in the low nibble.
-                        uchar q = block[36 * (band / 2) + 4 + 16 * (band % 2) + (8 * part + pos.y) / 2];
+                        uchar q = mlx4Row[128 * b + 32 * (band / 2) + 16 * (band % 2) + (8 * part + pos.y) / 2];
                         pair = half2(params.x * float2(q & 15, q >> 4) + params.y);
                     } else {
                         ushort q = packed[part];

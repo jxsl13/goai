@@ -108,10 +108,26 @@ func (Backend) UploadDecodeMoEExperts(experts []gpudecode.MoEExpert, dim, hidden
 	weights.offsets[2] = C.size_t(len(experts) * (sizes[0] + sizes[1]))
 	for i, expert := range experts {
 		for part, data := range [...][]byte{expert.Gate, expert.Up, expert.Down} {
+			data = metalExpertLayout(data, part, gateType, downType, dim, hidden)
 			C.mtl_expert_weights_set(handle, weights.offsets[part]+C.size_t(i*sizes[part]), unsafe.Pointer(&data[0]), C.size_t(len(data)))
 		}
 	}
 	return weights, nil
+}
+
+// metalExpertLayout returns expert weights of bank part (gate, up, down) in
+// the layout the Metal kernels read: MLX4 rows are reordered by
+// mlx4RowLayout, other types are unchanged. Gate and up rows have dim
+// inputs, down rows hidden.
+func metalExpertLayout(data []byte, part int, gateType, downType uint32, dim, hidden int) []byte {
+	qt, k := gateType, dim
+	if part == 2 {
+		qt, k = downType, hidden
+	}
+	if qt != qtMLX4 {
+		return data
+	}
+	return mlx4RowLayout(data, k)
 }
 
 // MapDecodeMoEExperts uses GGUF expert banks in gate, up, down order.
@@ -161,6 +177,8 @@ func mapResidentMoEBanks(model *gguf.RawFileHandle, names [3]string, squared boo
 		}
 		pages, offset, ok := model.MappedTensorPages(names[i])
 		var handle unsafe.Pointer
+		// MLX4 banks change layout for Metal, so they are always copied.
+		ok = ok && w.GGType != qtMLX4
 		if ok {
 			handle = C.mtl_map_weight_pages(unsafe.Pointer(&pages[0]), C.size_t(len(pages)))
 		}
@@ -174,7 +192,8 @@ func mapResidentMoEBanks(model *gguf.RawFileHandle, names [3]string, squared boo
 				_ = weights.Close()
 				return nil, fmt.Errorf("metal: could not allocate expert bank %s", names[i])
 			}
-			C.mtl_expert_weights_set(handle, 0, unsafe.Pointer(&w.Data[0]), size)
+			data := metalExpertLayout(w.Data, i, gate.GGType, down.GGType, dim, hidden)
+			C.mtl_expert_weights_set(handle, 0, unsafe.Pointer(&data[0]), size)
 		}
 		weights.handles[i], weights.offsets[i] = handle, C.size_t(offset)
 		weights.owned = append(weights.owned, handle)

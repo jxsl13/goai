@@ -4270,7 +4270,7 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 static bool dense_prefill_eligible(int rows, int k, int n, int type);
 static bool bf16_prefill_eligible(int m, int k, int n);
 static int mlx4_matvec_channels(int N);
-static id<MTLComputePipelineState> mlx4_matvec_pipeline(int N);
+static id<MTLComputePipelineState> mlx4_matvec_pipeline(int N, int K);
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
     id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows);
 static int q4_0_cooperative_enabled(void);
@@ -6941,7 +6941,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
         case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
-        case 1000: pipe = mlx4_matvec_pipeline(N); if (!pipe) return -6; cooperative = 1; coopRows = 2 * mlx4_matvec_channels(N); break;
+        case 1000: pipe = mlx4_matvec_pipeline(N, K); if (!pipe) return -6; cooperative = 1; coopRows = 2 * mlx4_matvec_channels(N); break;
         default: return -7;
     }
     OP_BEGIN;
@@ -7825,21 +7825,25 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
 static int mlx4_matvec_channels(int N) { return N >= 4096 ? 4 : 2; }
 
 // mlx4_matvec_pipeline returns the cooperative MLX4 (goai type 1000) kernel:
-// two SIMD groups of 32 lanes, each covering mlx4_matvec_channels(N) outputs.
-static id<MTLComputePipelineState> mlx4_matvec_pipeline(int N) {
-    static dispatch_once_t init[2];
-    static id<MTLComputePipelineState> pipelines[2];
-    const int wide = mlx4_matvec_channels(N) == 4;
-    dispatch_once(&init[wide], ^{
+// two SIMD groups of 32 lanes, each covering mlx4_matvec_channels(N) outputs,
+// with 8-byte code loads when K/64 is even (8-byte aligned rows).
+static id<MTLComputePipelineState> mlx4_matvec_pipeline(int N, int K) {
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pipelines[4];
+    const int wide = mlx4_matvec_channels(N) == 4, even = (K / 64) % 2 == 0;
+    const int index = 2 * wide + even;
+    dispatch_once(&init[index], ^{
         uint16_t format = 1000, channels = wide ? 4 : 2;
+        bool aligned = even;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&format type:MTLDataTypeUShort atIndex:0];
         [values setConstantValue:&channels type:MTLDataTypeUShort atIndex:1];
+        [values setConstantValue:&aligned type:MTLDataTypeBool atIndex:2];
         id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"qmatmul_mlx4" constantValues:values error:NULL];
         id<MTLComputePipelineState> pipe = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
-        if (pipe && pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64) pipelines[wide] = pipe;
+        if (pipe && pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64) pipelines[index] = pipe;
     });
-    return pipelines[wide];
+    return pipelines[index];
 }
 
 static void recorder_dequant_f16_weight(void *rec, id<MTLComputePipelineState> pipe,
@@ -10107,7 +10111,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; profileLabel = @"qmatmul.mxfp4"; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
         case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; profileLabel = @"qmatmul.nvfp4"; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; profileLabel = @"qmatmul.q1_0"; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
-        case 1000: pipe = mlx4_matvec_pipeline(N); if (!pipe) return -6; profileLabel = @"qmatmul.mlx4"; cooperative = 1; coopRows = 2 * mlx4_matvec_channels(N); break;
+        case 1000: pipe = mlx4_matvec_pipeline(N, K); if (!pipe) return -6; profileLabel = @"qmatmul.mlx4"; cooperative = 1; coopRows = 2 * mlx4_matvec_channels(N); break;
         default: return -7;
     }
     if (M == 2 && cooperative && (qtype == 12 || qtype == 14) &&
@@ -10849,7 +10853,10 @@ static bool ensure_resident_moe(void) {
     return gMoERoute.threadExecutionWidth == 32 && gMoEAdd;
 }
 
-static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
+// moe_indexed_pipeline returns the indexed expert kernel for quant type qt
+// and K inputs per row. K only matters for MLX4, whose rows load their codes
+// as 8-byte words when K/64 is even.
+static id<MTLComputePipelineState> moe_indexed_pipeline(int qt, int k) {
     if (qt == 11 && lowKDecodeSource) {
         static dispatch_once_t init;
         static id<MTLComputePipelineState> pipe;
@@ -10873,13 +10880,17 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
         return pipe;
     }
     if (qt == 1000) {
-        static dispatch_once_t init;
-        static id<MTLComputePipelineState> pipe;
-        dispatch_once(&init, ^{
-            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_mlx4_indexed"];
-            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        static dispatch_once_t init[2];
+        static id<MTLComputePipelineState> pipes[2];
+        const int even = (k / 64) % 2 == 0;
+        dispatch_once(&init[even], ^{
+            bool aligned = even;
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValue:&aligned type:MTLDataTypeBool atIndex:40];
+            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_mlx4_indexed" constantValues:values error:NULL];
+            if (fn) pipes[even] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
-        return pipe;
+        return pipes[even];
     }
     if (qt == 2) {
         static dispatch_once_t init;
@@ -10920,7 +10931,7 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
 }
 
 static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden, uint32_t *columns) {
-    id<MTLComputePipelineState> indexed = moe_indexed_pipeline(qt);
+    id<MTLComputePipelineState> indexed = moe_indexed_pipeline(qt, hidden);
     *columns = 4;
     if (hidden == 512 && indexed && ((qt == 12 && gMoEAppleM2) || (qt == 13 && gDeviceIsM2Pro))) {
         static dispatch_once_t init512[2];
@@ -10950,7 +10961,8 @@ static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden, uint32_
 
 int mtl_resident_moe_available(int gateType, int downType, int hidden) {
     if (!ensure_resident_moe()) return 0;
-    id<MTLComputePipelineState> gate = moe_indexed_pipeline(gateType);
+    // Availability does not depend on K, so any MLX4 variant answers it.
+    id<MTLComputePipelineState> gate = moe_indexed_pipeline(gateType, 0);
     uint32_t columns;
     id<MTLComputePipelineState> down = moe_down_pipeline(downType, hidden, &columns);
     return gate.threadExecutionWidth == 32 && gate.maxTotalThreadsPerThreadgroup >= 64 &&
@@ -11260,11 +11272,11 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
             downOffset, scratch, result, scratch, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe, downBias);
     } else {
         if (squared) {
-            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, inputOffset,
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType, dim), (__bridge id<MTLBuffer>)xh, inputOffset,
                 (__bridge id<MTLBuffer>)upH, upOffset, nil, 0,
                 scratch, active, scratch, slots, dim, hidden, topK, 4, gateType, NULL, NULL, true);
         } else {
-            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, inputOffset,
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType, dim), (__bridge id<MTLBuffer>)xh, inputOffset,
                 (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
                 scratch, active, scratch, slots, dim, hidden, topK, 2, gateType, gateBias, upBias, false);
         }
@@ -11376,7 +11388,7 @@ int mtl_recorder_expert_pass(void *rec, void *input, const ExpertStreamBatch *b,
         return 0;
     }
     NSUInteger slots = (NSUInteger)b->rows * b->topK;
-    encode_indexed_experts(rec, moe_indexed_pipeline(w->gateType), x, offset, bank, 0, bank, w->up, values, 0,
+    encode_indexed_experts(rec, moe_indexed_pipeline(w->gateType, w->dim), x, offset, bank, 0, bank, w->up, values, 0,
         plan, slots, w->dim, w->hidden, b->topK, 2, w->gateType, NULL, NULL, false);
     uint32_t columns;
     id<MTLComputePipelineState> down = moe_down_pipeline(w->downType, w->hidden, &columns);

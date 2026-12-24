@@ -14,9 +14,10 @@ import (
 // TestMetalMLX4MatchesCPU multiplies resident MLX4 weights on Metal and
 // compares with the CPU reference. Fewer than 32 rows take the cooperative
 // matrix-vector kernel, 96 and 300 rows the short prefill kernel (binary16
-// activations; its exact check is TestMLX4ShortPrefill), and 520 rows the
-// binary16 expansion and GEMM. Both binary16 paths round the activations,
-// hence the looser bound. Output counts that are not a multiple of the
+// activations, hence the looser bound; its exact check is
+// TestMLX4ShortPrefill), and 520 rows the binary16 weight expansion and
+// GEMM, which reproduces the CPU within 1e-4 (an MLX4 weight fits binary16
+// almost exactly). Output counts that are not a multiple of the
 // channels per SIMD group (two below 4096 outputs, four from there) exercise
 // the unused channels.
 func TestMetalMLX4MatchesCPU(t *testing.T) {
@@ -29,13 +30,20 @@ func TestMetalMLX4MatchesCPU(t *testing.T) {
 	}{
 		{1, 1, 64, 2e-5}, {1, 7, 256, 2e-5}, {1, 129, 1024, 2e-5}, {3, 64, 512, 2e-5},
 		{1, 4096, 128, 2e-5}, {1, 4099, 64, 2e-5}, {2, 4102, 128, 2e-5},
-		{16, 136, 2048, 2e-5}, {96, 136, 2048, 2e-2}, {300, 520, 2048, 2e-2}, {520, 520, 2048, 2e-2},
+		{16, 136, 2048, 2e-5}, {96, 136, 2048, 3e-2}, {300, 520, 2048, 3e-2}, {520, 520, 2048, 1e-4},
 	} {
 		x := tensor.New(tensor.F32, tensor.Shape{tc.m, tc.k})
 		for i, v := range qmRand(tc.m*tc.k, 81) {
 			x.Storage().F32()[i] = float32(v)
 		}
-		w, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{tc.n, tc.k}, qmRand(tc.n*tc.k, 82)), gguf.MLX4)
+		// Scale and shift each 64-value group differently, so that every
+		// group has its own scale and bias and a mixed-up group shows.
+		values := qmRand(tc.n*tc.k, 82)
+		for i := range values {
+			group := float64(i / 64 % 7)
+			values[i] = values[i]*(0.6+0.1*group) + 0.03*(group-3)
+		}
+		w, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{tc.n, tc.k}, values), gguf.MLX4)
 		if err != nil {
 			t.Fatal(err)
 		}

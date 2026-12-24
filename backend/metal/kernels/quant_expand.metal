@@ -159,8 +159,19 @@ inline void expand_low_k(device const uchar *w, device half *out, uint stride, u
     }
 }
 
-inline float mlx4_bf16(device const uchar *p) {
-    return as_type<float>(uint(*(device const ushort *)p) << 16);
+// MLX4 rows on Metal, as mlx4RowLayout in the Go package writes them: the
+// K/2 code bytes of a row (the even value in the low nibble), then one
+// (scale, bias) bfloat16 pair per 64-value group. A row starts on an 8-byte
+// boundary when K/64 is even; otherwise the codes load as two words.
+inline uint2 mlx4_codes(device const uchar *row, uint offset, bool aligned) {
+    if (aligned) return *(device const uint2 *)(row + offset);
+    device const uint *p = (device const uint *)(row + offset);
+    return uint2(p[0], p[1]);
+}
+
+inline float2 mlx4_params(device const uchar *row, uint blocks, uint group) {
+    const uint pair = *(device const uint *)(row + 32 * blocks + 4 * group);
+    return float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
 }
 
 // Decode one 32-value band per thread. The mixed-precision GEMM reads
@@ -214,15 +225,16 @@ kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
                 expanded[dest + ulong(j) * stride] = half(factor * (low | high) - offset);
             }
         } else if (quantFormat == 1000) {
-            // MLX4: bfloat16 scale and bias, then 32 code bytes for 64 values,
-            // the even value of each pair in the low nibble.
-            device const uchar *w = weights + (ulong(column) * (s.inputs / 64) + band / 2) * 36;
-            const float scale = mlx4_bf16(w), bias = mlx4_bf16(w + 2);
-            device const uchar *quants = w + 4 + 16 * (band % 2);
+            // MLX4 rows: 32 code bytes per 64 values, the even value of each
+            // pair in the low nibble, then the groups' bfloat16 scales and biases.
+            const uint blocks = s.inputs / 64;
+            device const uchar *row = weights + ulong(column) * blocks * 36;
+            const float2 params = mlx4_params(row, blocks, band / 2);
+            device const uchar *quants = row + 32 * (band / 2) + 16 * (band % 2);
             for (uint j = 0; j < 16; ++j) {
                 const uchar packed = quants[j];
-                expanded[dest + ulong(2 * j) * stride] = half(scale * (packed & 15) + bias);
-                expanded[dest + ulong(2 * j + 1) * stride] = half(scale * (packed >> 4) + bias);
+                expanded[dest + ulong(2 * j) * stride] = half(params.x * (packed & 15) + params.y);
+                expanded[dest + ulong(2 * j + 1) * stride] = half(params.x * (packed >> 4) + params.y);
             }
         } else if (quantFormat == 6 || quantFormat == 7) {
             const bool affine = quantFormat == 7;
@@ -307,6 +319,10 @@ kernel void quant_narrow_q5k_decode(device const float4 *input [[buffer(0)]], de
 // threadgroups.
 constant ushort mlx4ChannelsValue [[function_constant(1)]];
 constant uint mlx4Channels = is_function_constant_defined(mlx4ChannelsValue) ? mlx4ChannelsValue : 2;
+// Rows start on 8-byte boundaries when K/64 is even. A compile-time choice
+// keeps the 8-byte code loads; testing it per thread cost 10% of the reads.
+constant bool mlx4AlignedValue [[function_constant(2)]];
+constant bool mlx4Aligned = is_function_constant_defined(mlx4AlignedValue) && mlx4AlignedValue;
 
 kernel void qmatmul_mlx4(device const float *x [[buffer(0)]],
     device const uchar *weights [[buffer(1)]], device float *out [[buffer(2)]],
@@ -332,13 +348,13 @@ kernel void qmatmul_mlx4(device const float *x [[buffer(0)]],
         const float inputs = dot((x0 + x1) + (x2 + x3), float4(1.0f));
         #pragma clang loop unroll(full)
         for (uint channel = 0; channel < mlx4Channels; channel++) {
-            device const uchar *header = rows + offset[channel] + ulong(block) * 36;
-            device const uchar *codes = header + 4 + 8 * part;
-            const uchar4 q0 = as_type<uchar4>(*(device const uint *)codes);
-            const uchar4 q1 = as_type<uchar4>(*(device const uint *)(codes + 4));
+            device const uchar *r = rows + offset[channel];
+            const uint2 q = mlx4_codes(r, 32 * block + 8 * part, mlx4Aligned);
+            const uchar4 q0 = as_type<uchar4>(q.x), q1 = as_type<uchar4>(q.y);
             const float dotq = dot(even0, float4(q0 & 15)) + dot(odd0, float4(q0 >> 4)) +
                                dot(even1, float4(q1 & 15)) + dot(odd1, float4(q1 >> 4));
-            sum[channel] += mlx4_bf16(header) * dotq + mlx4_bf16(header + 2) * inputs;
+            const float2 params = mlx4_params(r, blocks, block);
+            sum[channel] += params.x * dotq + params.y * inputs;
         }
     }
     float4 total;
