@@ -68,6 +68,13 @@ func ExampleWithMetalCPUExperts() {
 	// Output: true false
 }
 
+func ExampleWithMetalCPUPrefill() {
+	var cfg metalBatchConfig
+	WithMetalCPUPrefill()(&cfg)
+	fmt.Println(cfg.cpuPrefill)
+	// Output: true
+}
+
 func ExampleWithQwen35CPUExperts() {
 	var cfg qwen35MetalConfig
 	WithQwen35CPUExperts([]int{1, 3})(&cfg)

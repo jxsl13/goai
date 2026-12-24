@@ -28,6 +28,7 @@ type metalBatchConfig struct {
 	disk           *metalKVDiskConfig
 	cpuExperts     map[int]bool
 	cpuFFN         map[int]bool
+	cpuPrefill     bool
 	expertSlots    int
 	weightCache    *bool
 	pagedBytes     int64
@@ -57,6 +58,49 @@ func (cfg metalBatchConfig) validateMLALayout(family string) error {
 		return fmt.Errorf("nlp/gpu: reconstructed MLA requires DeepSeek-V2 with contiguous F16 KV")
 	}
 	return nil
+}
+
+// WithMetalCPUPrefill lets the CPU's matrix units compute a quarter of the
+// feed-forward gate and up channels while Metal computes the others. It
+// applies to prompt batches of at least 512 rows on M2 Pro, for dense
+// Qwen3.5 and Llama-style checkpoints with Q4_K feed-forward weights.
+// Other batches compute as before, and opening a decoder on another device
+// fails. The CPU rounds its operands
+// to binary16 and sums in float32, so logits can differ slightly. Import
+// backend/metal for the implementation.
+func WithMetalCPUPrefill() MetalBatchOption {
+	return func(cfg *metalBatchConfig) { cfg.cpuPrefill = true }
+}
+
+// recorderSetup returns the settings that every recorder of a decoder with
+// the given number of sequences starts with.
+func (cfg metalBatchConfig) recorderSetup(dev gpudecode.MetalFactory, sequences int) (func(recorder, error) (recorder, error), error) {
+	var share func(gpudecode.Recorder)
+	if cfg.cpuPrefill {
+		if f, ok := dev.(interface {
+			NewCPUPrefill() func(gpudecode.Recorder)
+		}); ok {
+			share = f.NewCPUPrefill()
+		}
+		if share == nil {
+			return nil, fmt.Errorf("nlp/gpu: CPU prefill requires an M2 Pro")
+		}
+	}
+	return func(r recorder, err error) (recorder, error) {
+		r, err = uncachedMetalRecorder(r, err)
+		if err != nil {
+			return r, err
+		}
+		if cfg.cacheWeights(sequences) {
+			if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
+				cache.SetBatchWeightCache(true)
+			}
+		}
+		if share != nil {
+			share(r)
+		}
+		return r, nil
+	}, nil
 }
 
 // WithMetalFastCachedAttention enables the same alternative attention

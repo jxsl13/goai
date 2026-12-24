@@ -4640,6 +4640,9 @@ type Recorder struct {
 	slabHandles        []C.uintptr_t // reused only while encoding paged KV commands
 
 	groupedExpertPrefill bool
+
+	cpu   *cpuPrefill
+	share *cpuShare
 }
 
 const recorderProfileInlineLabels = 16
@@ -5954,6 +5957,9 @@ func (r *Recorder) mappedGatedFFNAdd(x *DeviceBuffer, gate, up, down *mappedDeco
 		x.bytes != 4 || residual.bytes != 4 || x.n/rows < gate.k || residual.n/rows < down.n {
 		return false, errors.New("metal: invalid mapped gated FFN shape or element type")
 	}
+	if used, err := r.sharedGatedFFNAdd(x, gate, up, down, residual, rows); used || err != nil {
+		return used, err
+	}
 	barrier := r.takeBarrier()
 	rc := C.mtl_recorder_mapped_gated_ffn(r.handle, x.handle, gate.handle, gate.offset, up.handle, up.offset,
 		down.handle, down.offset, residual.handle, C.int(rows), C.int(gate.k), C.int(gate.n),
@@ -6069,9 +6075,14 @@ func (r *Recorder) AddBias(x, b, o *DeviceBuffer, rows, n int) error {
 
 // Finish submits the command buffer and waits.
 func (r *Recorder) Finish() error {
+	r.startShare()
 	rc := C.mtl_recorder_finish(r.handle)
+	shareErr := r.finishShare()
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder finish failed (%d)", int(rc))
+	}
+	if shareErr != nil {
+		return shareErr
 	}
 	r.publishQGroups()
 	return nil
@@ -6081,6 +6092,7 @@ func (r *Recorder) Finish() error {
 // the host encodes the next step's command buffer while this one executes on the GPU.
 // Pair with Wait; a committed recorder must not record further ops.
 func (r *Recorder) Commit() error {
+	r.startShare()
 	rc := C.mtl_recorder_commit(r.handle)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder commit failed (%d)", int(rc))
@@ -6091,8 +6103,12 @@ func (r *Recorder) Commit() error {
 // Wait blocks until a Commit'ed command buffer completes on the GPU.
 func (r *Recorder) Wait() error {
 	rc := C.mtl_recorder_wait(r.handle)
+	shareErr := r.finishShare()
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder wait failed (%d)", int(rc))
+	}
+	if shareErr != nil {
+		return shareErr
 	}
 	r.publishQGroups()
 	return nil
@@ -6365,6 +6381,7 @@ func SetFlashMM(on bool) {
 func ProbeMixedMMA() int { return int(C.mtl_probe_mixed_mma()) }
 
 func (r *Recorder) Free() {
+	r.freeShare()
 	if r.handle != nil {
 		C.mtl_recorder_free(r.handle)
 		r.handle = nil

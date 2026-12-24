@@ -1,6 +1,6 @@
 # ADR-0021: SIMD + GPU combination — configurable split, overlap, heterogeneous
 
-Date: 2026-07-14 · Status: accepted (revised same day per user directive C23/C24) · §T629
+Date: 2026-07-14 · Status: accepted (revised same day per user directive C23/C24; prefill revised 2026-12-24, #2434) · §T629
 
 ## Context
 
@@ -27,6 +27,18 @@ all-in-VRAM device, but functional instead of failing. That is the llama.cpp
 rationale, and it is a first-class GoAI goal (C24). So: a configurable per-op /
 per-layer backend split (T630), off by default, auto-engaged when the model
 exceeds VRAM (T631) or when explicitly measured beneficial.
+
+**Update, December 24, 2026 (#2434).** The estimate above does not hold for
+prefill on Apple silicon. The matrix units of the M2 Pro take a quarter of the
+feed-forward gate and up channels in less time than the GPU needs for the rest,
+and unified memory removes the transfer. The isolated pair runs 1.30 times as
+fast and keeps that through ten minutes of load. Whole prompts reach their first
+token 1.07 to 1.09 times as fast. The split therefore ships as an option for
+prompt batches of at least 512 rows, `gpu.WithMetalCPUPrefill` and
+`gollama --cpu-prefill`. It stays off by default, because the CPU sums in
+float32 and logits change slightly. Decode stays on the GPU: it is limited by
+the memory bandwidth that both processors share. See
+[the serving notes](../perf-notes-serving.md#sharing-long-prompt-batches-with-the-cpu-december-24-2026).
 
 **2. Pipeline overlap (CPU-SIMD host work ∥ GPU forward) — the clean lever.**
 The decode loop (`gpu.Decoder.Generate`) is currently serial: GPU `Step` →
@@ -129,6 +141,9 @@ with its activation ready on both devices and uses fresh command buffers.
 The decoder normally produces that activation, runs the FFN and reuses
 scratch within a larger command. A runtime change needs a sustained
 comparison and a cold-cache TTFT measurement at that decoder boundary.
+Both followed. With an event inside one command buffer instead of fresh
+command buffers, the gain carries over to the decoder
+([measurements](../perf-notes-serving.md#sharing-long-prompt-batches-with-the-cpu-december-24-2026)).
 
 The scheduling precedent commits the GPU slice before running the CPU
 slice on the caller. FusionML's experiments show why input readiness

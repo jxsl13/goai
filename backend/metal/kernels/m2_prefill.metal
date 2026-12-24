@@ -1251,6 +1251,21 @@ kernel void swiglu_packed_f16(device const half *gu [[buffer(0)]], device half *
     out[id.y * width + id.x] = packed_swiglu(gu, width, id);
 }
 
+// The first width-tail columns come from the GPU projection and the last
+// tail columns from the CPU, both with gate and up side by side.
+kernel void swiglu_split_f16(device const half *gu [[buffer(0)]], device const float *gate [[buffer(1)]],
+                             device const float *up [[buffer(2)]], device half *out [[buffer(3)]],
+                             constant uint2 &shape [[buffer(4)]], uint2 id [[thread_position_in_grid]]) {
+    uint head = shape.x - shape.y;
+    if (id.x < head) {
+        out[id.y * shape.x + id.x] = packed_swiglu(gu, head, id);
+        return;
+    }
+    uint i = id.y * shape.y + id.x - head;
+    float g = gate[i];
+    out[id.y * shape.x + id.x] = half((g / (1.0f + exp(-g))) * up[i]);
+}
+
 kernel void add_half_residual(device const half *product [[buffer(0)]], device float *residual [[buffer(1)]],
                               uint i [[thread_position_in_grid]]) {
     residual[i] += float(product[i]);
