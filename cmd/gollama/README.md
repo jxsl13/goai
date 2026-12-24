@@ -883,8 +883,14 @@ mlx-community/Qwen3.5-9B-4bit: `config.json`, the safetensors files,
 `tokenizer.json`, `tokenizer_config.json` and `chat_template.jinja`. gollama
 reads it as the GGUF file llama.cpp's converter would write, but keeps the
 weights in MLX's format, which reads about 12% fewer bytes per token than
-Q4_K_M. Only dense Qwen3.5 checkpoints are supported so far, and the folder
-must be local.
+Q4_K_M. Only dense Qwen3.5 checkpoints are supported so far.
+
+`-hf` downloads such a folder from a repository that holds no GGUF files,
+for example `gollama -hf mlx-community/Qwen3.5-9B-4bit`. It fetches
+`config.json`, the safetensors weights and the top-level `.json`, `.jinja`
+and `.txt` files, verifies the weights by their SHA-256 and the small files
+by their Git blob id, and skips the search for a GGUF projector. A
+`:quant` tag still asks for a GGUF file.
 
 ```sh
 gollama -hf CompendiumLabs/bge-small-en-v1.5-gguf:F16 --embedding
