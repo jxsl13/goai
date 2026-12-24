@@ -8020,3 +8020,46 @@ Speeds are tokens per second over all clients. At 64 clients the balanced
 profile keeps 16 slots, because 64 slots stretch the gap between tokens to
 229 ms. The target of 95 % of the best fixed setting and the target of at
 most 100 ms exclude each other there. `--parallel 16` gives 153.1.
+
+A repeat of the 8-client row with a corrected clock gives 112.5 and 112.3
+against 111.4, and a median time to first token of 0.94 and 0.93 against
+1.05 s.
+
+24 requests with 4,802 prompt tokens (median) and 256 output tokens:
+
+| Client cap | Automatic | Fixed `--parallel` | Ratio | Median token gap, automatic / fixed |
+|---:|---:|---:|---:|---:|
+| 4 | 14.3, 14.4 | 14.4 (4) | 1.00 | 85, 93 / 93 ms |
+| 8 | 15.1, 15.1 | 15.2 (8) | 0.99 | 96, 93 / 93 ms |
+| 16 | 15.3, 15.3 | 15.3 (16) | 1.00 | 140, 140 / 140 ms |
+
+At 16 long clients the automatic plan misses the target of 100 ms. The
+8-client row shows that about 99 % of the speed is possible at 93 ms.
+Admission compares decode steps and does not count the prompt rows that run
+in the same steps. That is open.
+
+### A slow timing that blocked admission
+
+Before the fix below, the 16-client row read 14.4 and 14.3 tokens/s against
+15.3, with gaps of 82 and 74 ms. The server stores the step times that it
+observes per batch width. One entry said 89.1 ms for five streams, next to
+50.7 ms for four and 59.2 ms for eight. Metal tests of another program had
+overlapped an earlier run, which probably caused it.
+
+The entry refused the fifth stream, because five streams looked slower in
+total than four. The batch then never reached five streams at that context
+length, so nothing corrected the entry, and a restart loaded it again. The
+gap of 74 ms was a side effect of the lost concurrency.
+
+Now a stored timing that refuses a request which the calibration would admit
+is dropped after 30 seconds and measured again. If it is slow again, the
+wait doubles, up to an hour. Both automatic runs in the table started from
+the bad entry.
+
+### Full context
+
+Three concurrent requests with 40,928 prompt tokens each on Qwen3-8B, which
+serves 40,960 tokens by default. All three finished in 934 s. Their first
+tokens came after 309, 621 and 933 s, since the prompts ran one after the
+other. The system-wide counters rose by 9 pageouts and 0 swapouts. The
+target is zero pageouts. We cannot tell which program caused the nine.
