@@ -386,7 +386,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 		return model, nil, props, err
 	}
 	model.AllowAnyModelName = !cfg.strictModelName
-	model.Model = strings.TrimSuffix(filepath.Base(modelPath), filepath.Ext(modelPath))
+	model.Model = servedModelName(modelPath)
 	if len(cfg.aliases) > 0 {
 		model.Model = cfg.aliases[0]
 		model.Aliases = cfg.aliases[1:]

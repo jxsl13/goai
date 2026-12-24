@@ -31,6 +31,16 @@ func isMLXCheckpoint(path string) bool {
 	return len(matches) > 0
 }
 
+// servedModelName is the default model name: the file name without its
+// extension, or the whole name of an MLX checkpoint folder, whose dots
+// ("Qwen3.5-9B-4bit") are not an extension.
+func servedModelName(path string) string {
+	if isMLXCheckpoint(path) {
+		return filepath.Base(path)
+	}
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
 // openMLXCheckpoint presents an MLX checkpoint folder as the GGUF file that
 // llama.cpp's converter would write for it, held in memory: the weights keep
 // MLX's 4-bit format, and the tokenizer, end-of-turn token and chat template

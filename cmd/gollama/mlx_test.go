@@ -65,6 +65,19 @@ func TestOpenMLXCheckpoint(t *testing.T) {
 	if !isMLXCheckpoint(dir) || isMLXCheckpoint(filepath.Join(dir, "config.json")) || isMLXCheckpoint(t.TempDir()) {
 		t.Fatal("isMLXCheckpoint misclassified a path")
 	}
+	named := filepath.Join(t.TempDir(), "Qwen3.5-9B-4bit")
+	if err := os.Rename(dir, named); err != nil {
+		t.Fatal(err)
+	}
+	dir = named
+	for _, path := range []string{dir, dir + "/"} {
+		if got := servedModelName(path); got != "Qwen3.5-9B-4bit" {
+			t.Fatalf("model name of %s is %q, want Qwen3.5-9B-4bit", path, got)
+		}
+	}
+	if got := servedModelName("/models/Qwen3.5-9B-Q4_K_M.gguf"); got != "Qwen3.5-9B-Q4_K_M" {
+		t.Fatalf("GGUF model name %q", got)
+	}
 	raw, err := openMLXCheckpoint(dir)
 	if err != nil {
 		t.Fatal(err)
