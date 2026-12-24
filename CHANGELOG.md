@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `format/mlx` reads MLX checkpoints (config.json plus safetensors) and folds their affine 4-bit matrices into `gguf.MLX4`. `nlp.QuantQwen35FromMLX` runs dense Qwen3.5 checkpoints from it on the CPU, converting them as llama.cpp does: value heads move to tiled order and `A_log` becomes `ssm_a`. On mlx-community/Qwen3.5-9B-4bit it predicts the same next token as the unsloth Q4_K_M GGUF at all 12 positions of a test prompt, and both continue greedily with the same text. Metal kernels for MLX4 are still missing (#2500).
 - `gguf.MLX4` holds MLX's affine 4-bit weights (groups of 64 with a bfloat16 scale and bias) in memory, with decoding, encoding and CPU matrix products. It is the first step toward serving MLX 4-bit checkpoints, which read about 12% fewer bytes per token than Q4_K_M. GGUF files cannot hold the type, so the reader and writer refuse it (#2500).
 - `nlp.QuantDeepSeekV4` runs DeepSeek-V4 (`deepseek4`) on the CPU, and gollama serves it with `-ngl 0`. On a synthetic checkpoint it returns the tokens and log probabilities of llama.cpp b13171. Metal does not run the model yet. `docs/perf-notes-deepseek4.md` counts the bytes that a token reads (#2322)
 - `format/gguf` reads and writes I32 tensors (`gguf.I32`)
