@@ -521,6 +521,9 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 			mapped.blocks[0].qBias == nil || mapped.blocks[0].kBias == nil || mapped.blocks[0].vBias == nil) {
 			t.Fatal("missing raw routing, shared sigmoid expert or QKV biases in the recorded Qwen2-MoE decoder")
 		}
+		if shared := mapped.blocks[0].moeShared; arch == "qwen2moe" && (shared.wGU == nil || shared.wG == nil || shared.wU == nil) {
+			t.Fatal("the Qwen2-MoE shared expert was not packed into one gate and up weight")
+		}
 		withNext := append(prompt, 32)
 		cpu, _ := backend.Get(backend.CPU)
 		ref, err := model.Forward(backend.NewContext().WithBackend(cpu), withNext)
@@ -540,6 +543,23 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 		}
 		if nrmse := math.Sqrt(error2 / magnitude2); math.IsNaN(nrmse) || nrmse > 0.003 {
 			t.Fatalf("%s Metal prefill and decode NRMSE: %g", arch, nrmse)
+		}
+		// The decode row runs different kernels from prefill, such as the
+		// packed shared expert, so check it on its own.
+		error2, magnitude2 = 0, 0
+		for i, value := range next {
+			delta := float64(value - want[len(got)+i])
+			error2 += delta * delta
+			magnitude2 += float64(want[len(got)+i] * want[len(got)+i])
+		}
+		// The shared expert is a small part of each logit. Qwen2-MoE decodes
+		// near 4e-4, and a shared expert that reads half its width gives 2e-3.
+		limit := 0.003
+		if arch == "qwen2moe" {
+			limit = 0.001
+		}
+		if nrmse := math.Sqrt(error2 / magnitude2); math.IsNaN(nrmse) || nrmse > limit {
+			t.Fatalf("%s Metal decode NRMSE: %g", arch, nrmse)
 		}
 		cache := model.NewCache()
 		ctx := backend.NewContext().WithBackend(cpu)
