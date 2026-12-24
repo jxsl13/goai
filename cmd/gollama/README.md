@@ -878,6 +878,14 @@ Metal generation with F16 KV. Only active layers consume device memory.
 Use `--model` for a local GGUF. For a split checkpoint, pass its first
 `-00001-of-*.gguf` file and keep the remaining shards in the same directory.
 
+`--model` also accepts the folder of an MLX 4-bit checkpoint, such as
+mlx-community/Qwen3.5-9B-4bit: `config.json`, the safetensors files,
+`tokenizer.json`, `tokenizer_config.json` and `chat_template.jinja`. gollama
+reads it as the GGUF file llama.cpp's converter would write, but keeps the
+weights in MLX's format, which reads about 12% fewer bytes per token than
+Q4_K_M. Only dense Qwen3.5 checkpoints are supported so far, and the folder
+must be local.
+
 ```sh
 gollama -hf CompendiumLabs/bge-small-en-v1.5-gguf:F16 --embedding
 ```

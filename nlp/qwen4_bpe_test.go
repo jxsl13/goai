@@ -269,3 +269,60 @@ func must[T any](v T, err error) T {
 	}
 	return v
 }
+
+// BPEGGUFMetadataFromJSON must produce metadata that BPEFromGGUF loads into
+// the same tokenizer, pad the vocabulary to the embedding size with unused
+// entries, and classify added tokens as llama.cpp's converter does.
+func TestBPEGGUFMetadataFromJSON(t *testing.T) {
+	alphabet, _ := bytesToUnicode()
+	vocab := map[string]int{}
+	for _, token := range alphabet {
+		vocab[string(token)] = len(vocab)
+	}
+	vocab["_s"], vocab["_st"] = len(vocab), len(vocab)+1
+	split, err := json.Marshal(bpeSplitStage(true, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(vocab)
+	data := fmt.Appendf(nil, `{"model":{"type":"BPE","vocab":%s,"merges":[["_","s"],["_s","t"]]},
+		"added_tokens":[{"id":%d,"content":"<|im_end|>","special":true},{"id":%d,"content":"<|fim_pad|>","special":false},
+		{"id":%d,"content":"<tool_call>","special":false}],
+		"pre_tokenizer":{"type":"Sequence","pretokenizers":[%s,{"type":"ByteLevel","add_prefix_space":false,"use_regex":false}]}}`,
+		must(json.Marshal(vocab)), n, n+1, n+2, split)
+	meta, err := BPEGGUFMetadataFromJSON(data, n+5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, types := meta[ggufTokTokens].([]any), meta["tokenizer.ggml.token_type"].([]any)
+	if meta["tokenizer.ggml.pre"] != "qwen35" || len(tokens) != n+5 || len(types) != n+5 {
+		t.Fatalf("pre %v, %d tokens, %d types; want qwen35 and %d", meta["tokenizer.ggml.pre"], len(tokens), len(types), n+5)
+	}
+	for id, want := range map[int]int32{0: 1, n: 3, n + 1: 3, n + 2: 4, n + 3: 5, n + 4: 5} {
+		if types[id] != want {
+			t.Errorf("token %d (%v) has type %v, want %d", id, tokens[id], types[id], want)
+		}
+	}
+	if tokens[n+4] != fmt.Sprintf("[PAD%d]", n+4) {
+		t.Errorf("padding token %v", tokens[n+4])
+	}
+	if merges := meta["tokenizer.ggml.merges"].([]any); !slices.Equal(merges, []any{"_ s", "_s t"}) {
+		t.Errorf("merges %v", merges)
+	}
+	fromGGUF, err := BPEFromGGUF(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromJSON, err := BPEFromJSON(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"_st", "\tcode_start", "x<|im_end|>y"} {
+		if a, b := fromGGUF.Encode(text), fromJSON.Encode(text); !slices.Equal(a, b) {
+			t.Errorf("%q: GGUF %v, JSON %v", text, a, b)
+		}
+	}
+	if got := fromGGUF.Encode("_st"); !slices.Equal(got, []int{vocab["_st"]}) {
+		t.Errorf("merges lost: %v", got)
+	}
+}

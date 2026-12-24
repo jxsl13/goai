@@ -144,7 +144,15 @@ func run(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return fmt.Errorf("gollama: resolve checkpoint: %w", err)
 	}
-	raw, err := gguf.OpenRawModelShards(modelPath, cfg.shards, cfg.loadMode)
+	var raw *gguf.RawFileHandle
+	if isMLXCheckpoint(modelPath) {
+		if len(cfg.shards) > 0 {
+			return fmt.Errorf("gollama: MLX checkpoints take no extra shards")
+		}
+		raw, err = openMLXCheckpoint(modelPath)
+	} else {
+		raw, err = gguf.OpenRawModelShards(modelPath, cfg.shards, cfg.loadMode)
+	}
 	if err != nil {
 		return err
 	}
