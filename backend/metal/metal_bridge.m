@@ -4269,6 +4269,7 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 
 static bool dense_prefill_eligible(int rows, int k, int n, int type);
 static bool bf16_prefill_eligible(int m, int k, int n);
+static id<MTLComputePipelineState> mlx4_matvec_pipeline(void);
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
     id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows);
 static int q4_0_cooperative_enabled(void);
@@ -6939,6 +6940,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
         case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
+        case 1000: pipe = mlx4_matvec_pipeline(); if (!pipe) return -6; cooperative = 1; coopRows = 4; break;
         default: return -7;
     }
     OP_BEGIN;
@@ -6955,7 +6957,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         bool encoded = false;
-        if (qtype == 1 || qtype == 30 || (mapped && M >= 2 && (qtype == 12 || qtype == 14))) {
+        if (qtype == 1 || qtype == 30 || qtype == 1000 || (mapped && M >= 2 && (qtype == 12 || qtype == 14))) {
             void* rec = (__bridge void*)cmd;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void*)xb, wbuf, weightOffset,
                 (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch, 1);
@@ -7781,7 +7783,7 @@ static id<MTLComputePipelineState> iq_grid_expand_pipeline(int qt, int index) {
 }
 
 static bool quant_expand_row_major(int qt) {
-    return qt == 3 || qt == 10 || qt == 11 || qt == 20 || qt == 23 || iq_grid_format(qt) >= 0;
+    return qt == 3 || qt == 10 || qt == 11 || qt == 20 || qt == 23 || qt == 1000 || iq_grid_format(qt) >= 0;
 }
 
 static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
@@ -7801,10 +7803,11 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
         case 11: index = 7; break;
         case 23: index = 8; break;
         case 20: index = 9; break;
+        case 1000: index = 10; break;
         default: return nil;
     }
-    static dispatch_once_t initPipeline[10];
-    static id<MTLComputePipelineState> pipelines[10];
+    static dispatch_once_t initPipeline[11];
+    static id<MTLComputePipelineState> pipelines[11];
     dispatch_once(&initPipeline[index], ^{
         uint16_t format = qt;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -7813,6 +7816,22 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     return pipelines[index];
+}
+
+// mlx4_matvec_pipeline returns the cooperative MLX4 (goai type 1000) kernel:
+// two SIMD groups of 32 lanes, each covering two output channels.
+static id<MTLComputePipelineState> mlx4_matvec_pipeline(void) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&init, ^{
+        uint16_t format = 1000;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&format type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"qmatmul_mlx4" constantValues:values error:NULL];
+        id<MTLComputePipelineState> pipe = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
+        if (pipe && pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64) pipeline = pipe;
+    });
+    return pipeline;
 }
 
 static void recorder_dequant_f16_weight(void *rec, id<MTLComputePipelineState> pipe,
@@ -8780,7 +8799,8 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
         NSString *label = codebook ? @"dequant.iq.grid.f16" : qt == 2 ? @"dequant.q4_0.f16" : qt == 3 ? @"dequant.q4_1.f16" :
             qt == 6 ? @"dequant.q5_0.f16" : qt == 7 ? @"dequant.q5_1.f16" : qt == 8 ? @"dequant.q8_0.f16" :
             qt == 10 ? @"dequant.q2_k.f16" : qt == 11 ? @"dequant.q3_k.f16" : qt == 13 ? @"dequant.q5_k.f16" :
-            qt == 14 ? @"dequant.q6_k.f16" : qt == 20 ? @"dequant.iq4_nl.f16" : qt == 23 ? @"dequant.iq4_xs.f16" : @"dequant.q4_k.f16";
+            qt == 14 ? @"dequant.q6_k.f16" : qt == 20 ? @"dequant.iq4_nl.f16" : qt == 23 ? @"dequant.iq4_xs.f16" :
+            qt == 1000 ? @"dequant.mlx4.f16" : @"dequant.q4_k.f16";
         recorder_dequant_f16_weight(rec, expand, weights, offset, dense, k, n, n, 0, rowMajor, codebook, label);
         if (entry) wcache_recorded_fill(cmd, entry);
     }
@@ -10074,6 +10094,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; profileLabel = @"qmatmul.mxfp4"; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
         case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; profileLabel = @"qmatmul.nvfp4"; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; profileLabel = @"qmatmul.q1_0"; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
+        case 1000: pipe = mlx4_matvec_pipeline(); if (!pipe) return -6; profileLabel = @"qmatmul.mlx4"; cooperative = 1; coopRows = 4; break;
         default: return -7;
     }
     if (M == 2 && cooperative && (qtype == 12 || qtype == 14) &&

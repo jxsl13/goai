@@ -159,6 +159,10 @@ inline void expand_low_k(device const uchar *w, device half *out, uint stride, u
     }
 }
 
+inline float mlx4_bf16(device const uchar *p) {
+    return as_type<float>(uint(*(device const ushort *)p) << 16);
+}
+
 // Decode one 32-value band per thread. The mixed-precision GEMM reads
 // contiguous bands of [N,K]. The half-only GEMM reads transposed [K,N] weights.
 kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
@@ -208,6 +212,17 @@ kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
                 uchar low = (w[48 + 32 * (sub / 2) + j] >> (4 * (sub % 2))) & 15;
                 uchar high = ((w[16 + j] >> sub) & 1) << 4;
                 expanded[dest + ulong(j) * stride] = half(factor * (low | high) - offset);
+            }
+        } else if (quantFormat == 1000) {
+            // MLX4: bfloat16 scale and bias, then 32 code bytes for 64 values,
+            // the even value of each pair in the low nibble.
+            device const uchar *w = weights + (ulong(column) * (s.inputs / 64) + band / 2) * 36;
+            const float scale = mlx4_bf16(w), bias = mlx4_bf16(w + 2);
+            device const uchar *quants = w + 4 + 16 * (band % 2);
+            for (uint j = 0; j < 16; ++j) {
+                const uchar packed = quants[j];
+                expanded[dest + ulong(2 * j) * stride] = half(scale * (packed & 15) + bias);
+                expanded[dest + ulong(2 * j + 1) * stride] = half(scale * (packed >> 4) + bias);
             }
         } else if (quantFormat == 6 || quantFormat == 7) {
             const bool affine = quantFormat == 7;
@@ -281,4 +296,46 @@ kernel void quant_narrow_q5k_decode(device const float4 *input [[buffer(0)]], de
     for (ushort step = lanesPerTeam / 2; step > 0; step /= 2)
         sum += simd_shuffle_xor(sum, step);
     if (localLane == 0) out[row] = sum;
+}
+
+// MLX4 matrix-vector rows. Four lanes share a 64-value block, each reading
+// eight code bytes for sixteen consecutive inputs, so a SIMD group streams
+// eight blocks per step for each of its two output channels. The bias
+// multiplies the sum of the inputs, which the lanes reuse across channels.
+kernel void qmatmul_mlx4(device const float *x [[buffer(0)]],
+    device const uchar *weights [[buffer(1)]], device float *out [[buffer(2)]],
+    constant int *shape [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {
+    const uint k = shape[1], n = shape[2], row = group.y, col = 4 * group.x + 2 * simd;
+    if (row >= uint(shape[0]) || col >= n) return;
+    const uint blocks = k / 64, part = lane % 4;
+    // Address blocks only by adding offsets: subtracting an unsigned offset from
+    // a device pointer wraps in 32 bits.
+    device const uchar *rows = weights + ulong(col) * blocks * 36;
+    // An odd output count reuses the first row for the unused second channel.
+    const ulong next = col + 1 < n ? ulong(blocks) * 36 : 0;
+    device const float4 *input = (device const float4 *)(x + ulong(row) * k) + 4 * part;
+    float2 sum = 0.0f;
+    for (uint block = lane / 4; block < blocks; block += 8) {
+        device const float4 *xi = input + 16 * block;
+        const float4 x0 = xi[0], x1 = xi[1], x2 = xi[2], x3 = xi[3];
+        const float4 even0 = float4(x0.xz, x1.xz), odd0 = float4(x0.yw, x1.yw);
+        const float4 even1 = float4(x2.xz, x3.xz), odd1 = float4(x2.yw, x3.yw);
+        const float inputs = dot((x0 + x1) + (x2 + x3), float4(1.0f));
+        #pragma clang loop unroll(full)
+        for (uint channel = 0; channel < 2; channel++) {
+            device const uchar *header = rows + channel * next + ulong(block) * 36;
+            device const uchar *codes = header + 4 + 8 * part;
+            const uchar4 q0 = as_type<uchar4>(*(device const uint *)codes);
+            const uchar4 q1 = as_type<uchar4>(*(device const uint *)(codes + 4));
+            const float dotq = dot(even0, float4(q0 & 15)) + dot(odd0, float4(q0 >> 4)) +
+                               dot(even1, float4(q1 & 15)) + dot(odd1, float4(q1 >> 4));
+            sum[channel] += mlx4_bf16(header) * dotq + mlx4_bf16(header + 2) * inputs;
+        }
+    }
+    const float2 total = float2(simd_sum(sum.x), simd_sum(sum.y));
+    if (lane == 0) {
+        out[ulong(row) * n + col] = total.x;
+        if (col + 1 < n) out[ulong(row) * n + col + 1] = total.y;
+    }
 }

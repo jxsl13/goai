@@ -1,0 +1,59 @@
+//go:build darwin && cgo
+
+package metal_test
+
+import (
+	"math"
+	"testing"
+
+	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
+)
+
+// TestMetalMLX4MatchesCPU multiplies resident MLX4 weights on Metal and
+// compares with the CPU reference. Fewer than 32 rows take the cooperative
+// matrix-vector kernel; 32 and more take the binary16 expansion and GEMM. Odd
+// output counts exercise the unused second channel.
+func TestMetalMLX4MatchesCPU(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("metal device unavailable")
+	}
+	for _, tc := range []struct {
+		m, n, k int
+		tol     float64
+	}{
+		{1, 1, 64, 2e-5}, {1, 7, 256, 2e-5}, {1, 129, 1024, 2e-5}, {3, 64, 512, 2e-5},
+		{16, 136, 2048, 2e-5}, {96, 136, 2048, 4e-3},
+	} {
+		x := tensor.New(tensor.F32, tensor.Shape{tc.m, tc.k})
+		for i, v := range qmRand(tc.m*tc.k, 81) {
+			x.Storage().F32()[i] = float32(v)
+		}
+		w, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{tc.n, tc.k}, qmRand(tc.n*tc.k, 82)), gguf.MLX4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := gguf.QMatMul(x, w, gguf.MLX4, tc.n, tc.k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resident, err := metal.Backend{}.UploadQuant(w, uint32(gguf.MLX4), tc.n, tc.k)
+		if err != nil {
+			t.Fatalf("M=%d N=%d K=%d upload: %v", tc.m, tc.n, tc.k, err)
+		}
+		got, err := resident.(*metal.ResidentQWeight).QMatMul(x)
+		resident.Close()
+		if err != nil {
+			t.Fatalf("M=%d N=%d K=%d: %v", tc.m, tc.n, tc.k, err)
+		}
+		var worst float64
+		for i, g := range got.Storage().F32() {
+			v := want.Storage().F32()[i]
+			worst = max(worst, math.Abs(float64(g-v))/max(1, math.Abs(float64(v))))
+		}
+		if worst > tc.tol {
+			t.Fatalf("M=%d N=%d K=%d: largest relative difference %.3g > %g", tc.m, tc.n, tc.k, worst, tc.tol)
+		}
+	}
+}
