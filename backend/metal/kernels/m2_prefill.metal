@@ -416,6 +416,16 @@ constant bool raggedPrefill [[function_constant(14)]];
 constant ushort shortPrefillStripe [[function_constant(20)]];
 constant bool floatPrefillSum [[function_constant(21)]];
 constant ushort prefillSliceTiles [[function_constant(23)]];
+// MLX affine 4-bit weights (goai type 1000) in place of Q4_K. Four 64-value
+// groups of 36 bytes (bfloat16 scale and bias, 32 code bytes) cover the same
+// 256 inputs in the same 144 bytes as a Q4_K block. Pipelines that do not set
+// the constant keep Q4_K.
+constant bool mlx4PrefillValue [[function_constant(28)]];
+constant bool mlx4Prefill = is_function_constant_defined(mlx4PrefillValue) && mlx4PrefillValue;
+
+inline float mlx4_prefill_bf16(device const uchar *p) {
+    return as_type<float>(uint(*(device const ushort *)p) << 16);
+}
 
 // Each group processes one slice of the packed activation buffer.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
@@ -456,7 +466,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
         // A trailing dot product leaves less room for scalar loads.
         // Unpack the eight Q4_K scales and minima four bands at a time.
         uint2 scales, minima;
-        if (!sixBit && tailFirst) {
+        if (!sixBit && !mlx4Prefill && tailFirst) {
             device const uint *header = (device const uint *)block;
             uint lo = header[1], minLo = header[2], nibbles = header[3];
             // Bands 4–7 take the top two bits of bands 0–3 and a nibble.
@@ -476,7 +486,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
             }
             // Consecutive Q4_K bands share the low and high nibbles of these words.
             ushort packed[4];
-            if (!sixBit) {
+            if (!sixBit && !mlx4Prefill) {
                 #pragma clang loop unroll(full)
                 for (ushort part = 0; part < 4; part++) {
                     packed[part] = *(device const ushort *)(block + 16 + 32 * bandPair + 8 * part + pos.y);
@@ -486,7 +496,11 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
             for (ushort nibble = 0; nibble < 2; nibble++) {
                 ushort band = 2 * bandPair + nibble;
                 float2 params = float2(0);
-                if (!sixBit && tailFirst) {
+                if (mlx4Prefill) {
+                    // Two bands of 32 inputs share one group's scale and bias.
+                    device const uchar *group = block + 36 * (band / 2);
+                    params = float2(mlx4_prefill_bf16(group), mlx4_prefill_bf16(group + 2));
+                } else if (!sixBit && tailFirst) {
                     params = float2(d * as_type<uchar4>(scales[band / 4])[band % 4],
                                     dmin * as_type<uchar4>(minima[band / 4])[band % 4]);
                 } else if (!sixBit) {
@@ -494,7 +508,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 }
                 // Keep both high nibbles in place. Scaling the band once
                 // by 2^-4 saves a shift for each of its four word pairs.
-                if (!sixBit && nibble) params.x *= 0.0625f;
+                if (!sixBit && !mlx4Prefill && nibble) params.x *= 0.0625f;
                 uint4 inputs[8];
                 TailInputs trailing;
                 #pragma clang loop unroll(full)
@@ -511,6 +525,11 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                                                     tokenTiles == 2 || tokenTiles == 3));
                     } else if (sixBit) {
                         pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
+                    } else if (mlx4Prefill) {
+                        // The lane's two neighboring inputs share one code byte,
+                        // the even input in the low nibble.
+                        uchar q = block[36 * (band / 2) + 4 + 16 * (band % 2) + (8 * part + pos.y) / 2];
+                        pair = half2(params.x * float2(q & 15, q >> 4) + params.y);
                     } else {
                         ushort q = packed[part];
                         if (wideSum && (tokenTiles == 2 || tokenTiles == 3)) {
