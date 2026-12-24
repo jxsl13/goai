@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama keeps the average gap between tokens at 100 ms when long prompts arrive all the time. After a short burst, every second step skips the prompt rows until the average recovers. With 16 clients and 4,800-token prompts on Qwen3.5-9B (M2 Pro) the gap falls from 140 to 100 ms at 98.7 % of the speed. `--min-stream-tps` sets the target, and an explicit `--parallel` turns it off. The library offers it as `gpu.BatchSchedulerConfig.TargetStep` (#1928)
 - gollama no longer limits concurrency for good after one slow period. A decode timing taken while another program used the GPU could refuse the next request, and the batch then never reached that width again to correct it, not even after a restart. gollama now measures such a width again after 30 seconds, then at doubling intervals (#1928)
 - gollama prints the same automatic plan on every cached start when free memory changes a little. The calibrated KV pool keeps some headroom instead of taking the largest size that fits at that moment. A GPU that warms up by 3 to 6 % during calibration no longer makes the result provisional if a second look confirms it, so the next start does not calibrate again (#1928)
 - `nlp.QuantDeepSeekV4` runs DeepSeek-V4 (`deepseek4`) on the CPU, and gollama serves it with `-ngl 0`. On a synthetic checkpoint it returns the tokens and log probabilities of llama.cpp b13171. Metal does not run the model yet. `docs/perf-notes-deepseek4.md` counts the bytes that a token reads (#2322)
