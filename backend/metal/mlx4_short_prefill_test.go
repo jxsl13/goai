@@ -44,8 +44,8 @@ func TestIQ4NLShortPrefill(t *testing.T) {
 }
 
 // Q2_K and Q3_K decode their bit planes, per-16-input scales and (Q3_K) high
-// bits in place too, and Q4_1 its per-32-input scale and minimum, with the
-// weight cache off and on.
+// bits in place too, Q4_1 its per-32-input scale and minimum, and Q5_K its
+// nibbles and fifth-bit plane, with the weight cache off and on.
 func TestLowKShortPrefill(t *testing.T) {
 	for _, c := range []struct {
 		typ          gguf.QuantType
@@ -54,6 +54,7 @@ func TestLowKShortPrefill(t *testing.T) {
 		{gguf.Q2_K, "qmatmul.short.q2_k", "dequant.q2_k.f16"},
 		{gguf.Q3_K, "qmatmul.short.q3_k", "dequant.q3_k.f16"},
 		{gguf.Q4_1, "qmatmul.short.q4_1", "dequant.q4_1.f16"},
+		{gguf.Q5_K, "qmatmul.short.q5_k", "dequant.q5_k.f16"},
 	} {
 		t.Run(c.short, func(t *testing.T) {
 			testShortPrefill(t, c.typ, c.short, c.dense)
@@ -112,8 +113,13 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 			}
 		}
 		// Below exactRows, formats other than MLX4 keep their single-precision
-		// kernel, so those rows are checked against unrounded values.
-		const exactRows = 32
+		// kernel, so those rows are checked against unrounded values. Q5_K
+		// keeps its single-precision kernel only at two rows and its binary16
+		// matrix kernel from 3 to 64 rows.
+		exactRows, shortRows := 32, 32
+		if typ == gguf.Q5_K {
+			exactRows, shortRows = 3, 65
+		}
 		wantExact := make([]float64, exactRows*n)
 		for r := range exactRows {
 			for c := range n {
@@ -176,7 +182,8 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 				short := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == shortLabel })
 				expanded := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == expandLabel })
 				exact := typ != gguf.MLX4 && m < exactRows
-				if short == exact || expanded {
+				wantShort := typ == gguf.MLX4 || m >= shortRows
+				if short != wantShort || expanded {
 					t.Fatalf("short kernel %t, expansion %t; events %v", short, expanded, profile.Events)
 				}
 				want := want
