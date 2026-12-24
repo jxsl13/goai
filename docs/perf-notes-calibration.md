@@ -7945,3 +7945,60 @@ The reads stop `--keep-warm` seconds after the last request (300 by
 default), on battery power, in low power mode, when the kernel reports
 memory pressure, and at a serious thermal state. They start again with
 the next request.
+
+## Acceptance run on M2 Pro, 2026-12-24 (#1928)
+
+All runs use an M2 Pro (19 GPU cores, 32 GiB) and Q4_K_M checkpoints. Each
+server is a new process that starts when no other program loads the GPU.
+
+### Startup
+
+The first run found two faults. Three cached starts of Qwen3.5-9B printed
+pools of 549,760, 548,416 and 548,896 tokens. The calibration stored the
+largest pool that fit at that moment, so a few MiB less free memory gave a
+new plan. The plan now leaves headroom and stores the smaller size.
+
+| Checkpoint | Calibration | Cold start | Cached starts | `--calibrate off` | Four cached plans |
+|---|---:|---:|---:|---:|---|
+| Qwen3.5-9B | 14.1 s | 16.1 s | 0.38–0.42 s | 0.34–0.36 s | identical |
+| Qwen3-8B | 15.8 s | 18.0 s | 0.30–0.33 s | 0.32–0.33 s | identical |
+| Qwen3-4B | 17.0 s | 18.7 s | 0.18–0.20 s | 0.15–0.19 s | identical |
+
+The 9B row takes the start times from a repeat of five pairs. The added time
+was 30 to 70 ms per pair, 50 ms in the median. In the first series two cached
+starts took 2.49 s while another program used the GPU.
+
+The second fault concerns granite-4.2-3b. Its first calibration ended as
+provisional after 17.6 s, so gollama did not store it and calibrated again on
+the next start. The calibration measures one stream at the beginning and at
+the end and rejected a change above 3 %. Its own load warms the GPU:
+
+| Checkpoint | First | Last | Change |
+|---|---:|---:|---:|
+| granite-4.2-3b | 16.65 ms | 16.77 ms | 0.7 % |
+| granite-4.2-3b | 16.70 ms | 17.07 ms | 2.2 % |
+| granite-4.2-3b | 17.38 ms | 17.40 ms | 0.1 % |
+| granite-4.2-3b | 17.36 ms | 17.51 ms | 0.9 % |
+| Qwen3-4B | 18.59 ms | 18.95 ms | 1.9 % |
+| Qwen3-4B | 18.58 ms | 18.85 ms | 1.5 % |
+
+These six runs passed, but they come close to the limit. We did not record
+the change in the run that failed. A change of 3 to 6 % now gets a second
+look and passes if that stays within 6 % too. Larger changes, or no time
+for the second look, still make the result provisional.
+
+### One stream
+
+Median of three interleaved runs, 256 greedy tokens after about 800 prompt
+tokens. All twelve texts per model match.
+
+| Checkpoint | Speculation | Automatic | `--parallel 1` | Ratio |
+|---|---|---:|---:|---:|
+| Qwen3.5-9B | off | 31.48 | 31.45 | 1.001 |
+| Qwen3.5-9B | auto | 31.37 | 31.40 | 0.999 |
+| Qwen3-8B | off | 33.45 | 33.47 | 0.999 |
+| Qwen3-8B | auto | 33.27 | 33.26 | 1.000 |
+| Qwen3.8-27B | off | 9.12 | 9.12 | 0.999 |
+| Qwen3.8-27B | auto | 9.06 | 9.07 | 1.000 |
+
+The unit is tokens per second. The target is a ratio of at least 0.98.
