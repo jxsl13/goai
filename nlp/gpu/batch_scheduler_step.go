@@ -565,14 +565,14 @@ const (
 // waitForKVGrowth holds the last running request while macOS warns about
 // memory. No other request can give up pages for it, and failing it would lose
 // a prompt that may have taken an hour. It reports whether to try the step
-// again. A refused reservation has not changed the sequence.
+// again. A refused reservation has not changed the sequence. Background prompts
+// do not wait, since dropping one frees memory and loses no request.
 func (s *BatchScheduler) waitForKVGrowth(step *batchIteration, r *scheduledBatchRequest) bool {
 	if step.kvPausedSince.IsZero() {
 		step.kvPausedSince = time.Now()
 	} else if time.Since(step.kvPausedSince) >= kvGrowthLimit {
 		return false
 	}
-	step.pressureAt = 1 // admit nothing that would compete for the pages
 	select {
 	case <-s.stop:
 	case <-r.ctx.Done():

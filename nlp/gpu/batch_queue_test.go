@@ -165,7 +165,7 @@ func TestBatchWaitsForKVGrowth(t *testing.T) {
 		expectTokens(t, t.Context(), next, 21, 2)
 	})
 	run("canceled", errMetalKVGrowthPaused, func(t *testing.T, _ *BatchScheduler, _ *pausedGrowthDecoder, stream *BatchStream, cancel context.CancelFunc) {
-		time.Sleep(time.Second)
+		time.Sleep(time.Second + kvGrowthPoll/2) // between two attempts
 		cancel()
 		start := time.Now()
 		if _, err := stream.Next(t.Context()); !errors.Is(err, context.Canceled) || time.Since(start) != 0 {
@@ -173,7 +173,7 @@ func TestBatchWaitsForKVGrowth(t *testing.T) {
 		}
 	})
 	run("closed", errMetalKVGrowthPaused, func(t *testing.T, s *BatchScheduler, _ *pausedGrowthDecoder, stream *BatchStream, _ context.CancelFunc) {
-		time.Sleep(time.Second)
+		time.Sleep(time.Second + kvGrowthPoll/2) // between two attempts
 		start := time.Now()
 		s.Close()
 		if _, err := stream.Next(t.Context()); !errors.Is(err, ErrBatchSchedulerClosed) || time.Since(start) != 0 {
@@ -185,6 +185,25 @@ func TestBatchWaitsForKVGrowth(t *testing.T) {
 		if _, err := stream.Next(t.Context()); !errors.Is(err, errMetalKVPoolExhausted) || time.Since(start) != 0 {
 			t.Errorf("full pool: %v after %v", err, time.Since(start))
 		}
+	})
+	t.Run("background", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			dec := &pausedGrowthDecoder{schedulerTestDecoder: schedulerTestDecoder{slots: 2}}
+			dec.err.Store(new(errMetalKVGrowthPaused))
+			s, err := newBatchScheduler(dec, BatchSchedulerConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			go s.run()
+			defer s.Close()
+			if err := s.Prefill(BatchRequest{Prompt: []int{10, 11, 12}, CachePrompt: new(true)}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			if tries := dec.tries.Load(); tries != 1 {
+				t.Errorf("background prompt tried %d times, want 1", tries)
+			}
+		})
 	})
 }
 
