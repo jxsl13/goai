@@ -14,7 +14,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// Prompt batches from 32 to 255 rows decode the signed IQ2 and IQ3 grid
+// Prompt batches from 32 to 255 rows decode the IQ1, IQ2 and IQ3 grid
 // formats inside the short prefill kernel rather than expanding the matrix to
 // binary16 first. The kernel rounds each decoded weight and activation to
 // binary16 and accumulates in float32, so it must match a CPU product of the
@@ -34,6 +34,8 @@ func TestIQGridShortPrefill(t *testing.T) {
 		{gguf.IQ2_S, syntheticIQ2S, metal.UploadQWeightIQ2_S},
 		{gguf.IQ3_XXS, syntheticIQ3XXS, metal.UploadQWeightIQ3_XXS},
 		{gguf.IQ3_S, syntheticIQ3S, metal.UploadQWeightIQ3_S},
+		{gguf.IQ1_S, syntheticIQ1S, metal.UploadQWeightIQ1_S},
+		{gguf.IQ1_M, syntheticIQ1M, metal.UploadQWeightIQ1_M},
 	} {
 		for _, cache := range []int{0, 4} {
 			metal.SetWeightCacheGB(float64(cache))
