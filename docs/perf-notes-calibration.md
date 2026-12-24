@@ -8035,8 +8035,7 @@ against 111.4, and a median time to first token of 0.94 and 0.93 against
 
 At 16 long clients the automatic plan misses the target of 100 ms. The
 8-client row shows that about 99 % of the speed is possible at 93 ms.
-Admission compares decode steps and does not count the prompt rows that run
-in the same steps. That is open.
+The last section on pausing prompt rows closes this gap.
 
 ### A slow timing that blocked admission
 
@@ -8063,3 +8062,39 @@ serves 40,960 tokens by default. All three finished in 934 s. Their first
 tokens came after 309, 621 and 933 s, since the prompts ran one after the
 other. The system-wide counters rose by 9 pageouts and 0 swapouts. The
 target is zero pageouts. We cannot tell which program caused the nine.
+
+### Pausing prompt rows when decoding misses its target
+
+A decode step that also reads 31 prompt rows takes more than 100 ms on
+Qwen3.5-9B. With 16 long clients some prompt is always waiting, so nearly
+every step was that slow. We tried three rules on the automatic plan. All
+rows come from interleaved runs of the loads above.
+
+1. **Admission.** Admit no request while the smoothed step time exceeds
+   100 ms. Rejected: prompts that are already admitted keep every step slow.
+2. **Smoothed step time.** Skip prompt rows in every second step while the
+   smoothed step time exceeds 100 ms. Rejected: it also slowed short bursts
+   that met the target on average.
+3. **Time credit.** Each decode step earns 100 ms and pays its own duration.
+   The credit starts at two seconds, which is also its limit. While it is
+   negative, every second step skips the prompt rows. Shipped.
+
+| Load | Rule | Tokens/s | Median token gap | Median first token |
+|---|---|---:|---:|---:|
+| 16 long clients | none | 15.3 | 140 ms | 217–218 s |
+| | admission | 15.2, 15.2 | 132, 131 ms | 217 s |
+| | smoothed | 15.0, 15.0 | 98, 98 ms | 218 s |
+| | credit | 15.1, 15.1 | 100, 100 ms | 217–218 s |
+| 16 short clients | none | 147.3–147.7 | 87–88 ms | 5.1–5.4 s |
+| | admission | 146.6, 146.0 | 86, 86 ms | 5.8, 5.9 s |
+| | smoothed | 142.5, 143.2 | 85, 85 ms | 6.4, 6.4 s |
+| | credit | 147.2, 147.4 | 87, 88 ms | 5.4, 5.4 s |
+| 8 long clients | none | 15.2 | 93–94 ms | 106–107 s |
+| | admission | 15.1, 15.1 | 95, 95 ms | 107 s |
+| | smoothed | 14.8, 14.8 | 93, 91 ms | 110, 111 s |
+| | credit | 14.9, 14.9 | 96, 98 ms | 109, 111 s |
+
+At 16 long clients the credit keeps 98.7 % of the speed and meets the
+target. At 8 long clients it costs 2 % and gains nothing. The target follows
+`--min-stream-tps` (10 by default). It is off with an explicit `--parallel`
+and in the latency profile, whose floor is close to a lone stream.
