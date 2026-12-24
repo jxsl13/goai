@@ -8037,6 +8037,19 @@ At 16 long clients the automatic plan misses the target of 100 ms. The
 8-client row shows that about 99 % of the speed is possible at 93 ms.
 The last section on pausing prompt rows closes this gap.
 
+The mixed load has 64 requests with 256 output tokens each. 62 prompts are
+short and two are long, up to 9,622 tokens. It ran after the prompt pauses
+described below were added.
+
+| Client cap | Automatic | Best fixed `--parallel` | Ratio | Median token gap, automatic / fixed |
+|---:|---:|---:|---:|---:|
+| 4 | 60.3, 60.4 | 61.0 (4) | 0.99 | 57 / 56 ms |
+| 8 | 79.3, 79.4 | 80.2 (8) | 0.99 | 85 / 82 ms |
+| 16 | 90.4, 90.3 | 91.5 (16) | 0.99 | 89 / 89 ms |
+| 64 | 90.1, 90.2 | 96.9 (64) | 0.93 | 89 / 312 ms |
+
+As with short requests, 64 slots are faster only at a gap far above 100 ms.
+
 ### A slow timing that blocked admission
 
 Before the fix below, the 16-client row read 14.4 and 14.3 tokens/s against
@@ -8062,6 +8075,24 @@ serves 40,960 tokens by default. All three finished in 934 s. Their first
 tokens came after 309, 621 and 933 s, since the prompts ran one after the
 other. The system-wide counters rose by 9 pageouts and 0 swapouts. The
 target is zero pageouts. We cannot tell which program caused the nine.
+
+Qwen2.5-Coder-7B serves 32,768 tokens by default. Three concurrent prompts of
+32,736 tokens finished in 496 s, with first tokens after 164, 329 and 494 s,
+11 pageouts and 0 swapouts.
+
+Qwen3.5-9B serves 262,144 tokens by default, and this check found two errors.
+The server refused prompts above 1 MiB of JSON, and `--timeout` ended every
+response after one hour, even while it waited or streamed. Of three concurrent
+prompts of 262,112 tokens one finished after 2,559 s, and the other two were
+cut off at 3,600 s. Both limits are fixed. The run had 37 pageouts and 0
+swapouts.
+
+### Memory projection
+
+`TestMappedMetalMemoryProfile` ran on the merged code with all local
+checkpoints that it covers. The projected Metal allocation differs from the
+real one by at most 1.84 % (DeepSeek-V2-Lite). The second largest difference
+is 0.41 %. The limit is 5 %.
 
 ### Pausing prompt rows when decoding misses its target
 
