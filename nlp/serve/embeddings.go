@@ -23,7 +23,7 @@ type embeddingItem struct {
 }
 
 func (s *server) embed(w http.ResponseWriter, r *http.Request) {
-	request, err := readJSONRequest[embeddingRequest](w, r)
+	request, err := readJSONRequest[embeddingRequest](w, r, s.textRequestBytes())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return

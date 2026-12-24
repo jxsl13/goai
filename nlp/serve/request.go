@@ -19,14 +19,21 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
-const maxRequestBytes = 1 << 20
+const (
+	minRequestBytes      = 1 << 20
+	requestBytesPerToken = 32
+)
 
-func readJSONRequest[T any](w http.ResponseWriter, r *http.Request) (T, error) {
-	return readJSONRequestLimit[T](w, r, maxRequestBytes)
+// textRequestBytes limits a request without media. It grows with the context
+// so that a prompt which fits the model also fits the body, as token IDs, as
+// text or as escaped Unicode. The rest is for schemas and tools.
+func (s *server) textRequestBytes() int64 {
+	context := min(int64(s.cfg.Context), (math.MaxInt64-minRequestBytes)/requestBytesPerToken)
+	return minRequestBytes + requestBytesPerToken*context
 }
 
-// readJSONRequestLimit reads one JSON object of at most limit bytes.
-func readJSONRequestLimit[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
+// readJSONRequest reads one JSON object of at most limit bytes.
+func readJSONRequest[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
 	var zero T
 	var req *T
 	if r.Body == nil {
