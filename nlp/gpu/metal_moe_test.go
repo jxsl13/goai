@@ -521,7 +521,7 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 			mapped.blocks[0].qBias == nil || mapped.blocks[0].kBias == nil || mapped.blocks[0].vBias == nil) {
 			t.Fatal("missing raw routing, shared sigmoid expert or QKV biases in the recorded Qwen2-MoE decoder")
 		}
-		if shared := mapped.blocks[0].moeShared; arch == "qwen2moe" && (shared.wGU == nil || shared.wG == nil || shared.wU == nil) {
+		if shared := mapped.blocks[0].moeShared; arch == "qwen2moe" && metal.SupportsPackedSwiGLU() && (shared.wGU == nil || shared.wG == nil || shared.wU == nil) {
 			t.Fatal("the Qwen2-MoE shared expert was not packed into one gate and up weight")
 		}
 		withNext := append(prompt, 32)
