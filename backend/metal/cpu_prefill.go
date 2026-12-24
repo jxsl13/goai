@@ -25,6 +25,7 @@ const cpuPrefillRows = 512
 // channels of wide gated FFNs while the GPU computes the others.
 type cpuPrefill struct {
 	spare chan [2]*DeviceBuffer // CPU results, reused between recorders
+	run   func(cpuFFNJob) error
 }
 
 // cpuShare is the CPU's part of one command buffer. The jobs run in
@@ -54,7 +55,7 @@ func (Backend) NewCPUPrefill() func(gpudecode.Recorder) {
 	if runtime.GOARCH != "arm64" || DeviceName() != "Apple M2 Pro" {
 		return nil
 	}
-	p := &cpuPrefill{spare: make(chan [2]*DeviceBuffer, 2)}
+	p := &cpuPrefill{spare: make(chan [2]*DeviceBuffer, 2), run: cpuFFNJob.run}
 	return func(r gpudecode.Recorder) {
 		if m, ok := r.(interface{ shareWithCPU(*cpuPrefill) }); ok {
 			m.shareWithCPU(p)
@@ -164,7 +165,7 @@ func (r *Recorder) startShare() {
 					return
 				}
 			}
-			if err := job.run(); err != nil && s.err == nil {
+			if err := s.pool.run(job); err != nil && s.err == nil {
 				s.err = err
 			}
 			C.mtl_shared_event_signal(s.event, C.uint64_t(s.ready(i)+1))

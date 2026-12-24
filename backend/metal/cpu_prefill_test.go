@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/tensor"
@@ -17,10 +18,15 @@ import (
 // CPU give the residuals of the all-Metal kernels, when the second layer
 // reads the first one's result and when recorders reuse the CPU's buffers.
 func TestCPUPrefillMatchesMetal(t *testing.T) {
-	setup := (Backend{}).NewCPUPrefill()
-	if setup == nil || !SupportsPackedSwiGLU() {
+	if (Backend{}).NewCPUPrefill() == nil || !SupportsPackedSwiGLU() {
 		t.Skip("requires the M2 Pro half-precision prefill kernels")
 	}
+	// The GPU has to wait even when the CPU takes longer than usual.
+	pool := &cpuPrefill{spare: make(chan [2]*DeviceBuffer, 2), run: func(j cpuFFNJob) error {
+		time.Sleep(20 * time.Millisecond)
+		return j.run()
+	}}
+	setup := func(r decodeRecorder) { r.shareWithCPU(pool) }
 	const rows, width, hidden = 512, 2048, 2560
 	rng := rand.New(rand.NewPCG(5, 17))
 	values := func(n int, scale float32) []float32 {
