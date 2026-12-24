@@ -457,9 +457,10 @@ Serve HTTPS with `--ssl-key-file` and `--ssl-cert-file` (or
 `LLAMA_ARG_SSL_KEY_FILE` and `LLAMA_ARG_SSL_CERT_FILE`), both PEM files.
 gollama reads them before loading the model and accepts TLS 1.2 or newer.
 
-Set the HTTP request read and response write deadlines in seconds with
-`--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
-Use `0` to disable these deadlines.
+`--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT` sets how many seconds one read
+from or one write to a client may take. The default is 3,600 seconds, and `0`
+disables the limit. As in llama-server, the time restarts with each read or
+write. A request may wait or stream for longer than this.
 
 During streaming generation, gollama flushes an empty SSE comment
 after 30 seconds without an event, including while waiting for the
