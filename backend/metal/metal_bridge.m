@@ -9434,6 +9434,77 @@ int mtl_recorder_mapped_gated_ffn(void *rec, void *xh, void *gh, size_t gateOffs
     return 0;
 }
 
+void *mtl_shared_event_new(void) {
+    return (__bridge_retained void *)[gDevice newSharedEvent];
+}
+
+void mtl_shared_event_free(void *event) { (void)(__bridge_transfer id<MTLSharedEvent>)event; }
+
+int mtl_shared_event_wait(void *event, uint64_t value, uint64_t ms) {
+    return [(__bridge id<MTLSharedEvent>)event waitUntilSignaledValue:value timeoutMS:ms];
+}
+
+void mtl_shared_event_signal(void *event, uint64_t value) {
+    ((__bridge id<MTLSharedEvent>)event).signaledValue = value;
+}
+
+int mtl_recorder_shared_gated_ffn(void *rec, void *xh, void *gh, size_t gateOffset, void *uh, size_t upOffset,
+                                  void *dh, size_t downOffset, void *rh, int rows, int width, int hidden, int tail,
+                                  int gateType, int upType, int downType, int batchCache,
+                                  void *cpuGate, void *cpuUp, void *event, uint64_t value) {
+    int head = hidden - tail;
+    if (batchCache && wcache_limit()) return 1;
+    if (width % 256 || hidden % 256 || !gDQGemmF16Enabled || !mtl_supports_packed_swiglu() ||
+        !gGateF16 || !gResidualF16 || ensure_q4k_f16() != 0) return 1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> merge;
+    dispatch_once(&once, ^{ merge = gated_pipeline(@"swiglu_split_f16"); });
+    id<MTLComputePipelineState> project = prefill_half_matmul_pipeline(rows, width, 2 * head);
+    id<MTLComputePipelineState> reduce = prefill_half_matmul_pipeline(rows, hidden, width);
+    id<MTLComputePipelineState> gate = mapped_gated_ffn_expansion(gateType);
+    id<MTLComputePipelineState> up = mapped_gated_ffn_expansion(upType);
+    id<MTLComputePipelineState> down = mapped_gated_ffn_expansion(downType);
+    if (!merge || !project || !reduce || gate.maxTotalThreadsPerThreadgroup < 32 ||
+        up.maxTotalThreadsPerThreadgroup < 32 || down.maxTotalThreadsPerThreadgroup < 32) return 1;
+
+    size_t rowBytes = (size_t)rows * sizeof(uint16_t);
+    id<MTLBuffer> input = recorder_prefill_scratch(rec, M2ExpandInput, rowBytes * MAX(width, hidden));
+    id<MTLBuffer> product = recorder_prefill_scratch(rec, M2ExpandOutput, rowBytes * MAX(width, 2 * head));
+    id<MTLBuffer> expanded = recorder_prefill_scratch(rec, M2ExpandWeight, (size_t)width * MAX(2 * head, hidden) * sizeof(uint16_t));
+    if (!input || !product || !expanded) return 1;
+
+    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    id<MTLSharedEvent> handover = (__bridge id<MTLSharedEvent>)event;
+    // The signal follows every command that writes x, so the CPU can read it.
+    recorder_end_active_compute_encoder(rec);
+    [cmd encodeSignalEvent:handover value:value];
+    recorder_encode_cvt(rec, gCvtF32ToH, (__bridge id<MTLBuffer>)xh, input, rows * width, @"ffn.input.f16");
+    recorder_dequant_f16_weight(rec, gate, (__bridge id<MTLBuffer>)gh, gateOffset, expanded,
+                                width, head, 2 * head, 0, false, nil, @"ffn.expand.gate.f16");
+    recorder_dequant_f16_weight(rec, up, (__bridge id<MTLBuffer>)uh, upOffset, expanded,
+                                width, head, 2 * head, head, false, nil, @"ffn.expand.up.f16");
+    record_prefill_half_matmul(rec, project, input, expanded, product, rows, width, 2 * head);
+    // The CPU raises the event after it has written cpuGate and cpuUp.
+    recorder_end_active_compute_encoder(rec);
+    [cmd encodeWaitForEvent:handover value:value + 1];
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"ffn.swiglu.shared");
+    [enc setComputePipelineState:merge];
+    [enc setBuffer:product offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)cpuGate offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)cpuUp offset:0 atIndex:2];
+    [enc setBuffer:input offset:0 atIndex:3];
+    uint32_t shape[] = {hidden, tail};
+    [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    NSUInteger threads = MIN((NSUInteger)256, merge.maxTotalThreadsPerThreadgroup);
+    [enc dispatchThreads:MTLSizeMake(hidden, rows, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_dequant_f16_weight(rec, down, (__bridge id<MTLBuffer>)dh, downOffset, expanded,
+                                hidden, width, width, 0, false, nil, @"ffn.expand.down.f16");
+    record_prefill_half_matmul(rec, reduce, input, expanded, product, rows, hidden, width);
+    record_half_residual(rec, product, (__bridge id<MTLBuffer>)rh, (NSUInteger)rows * width);
+    return 0;
+}
+
 static NSString *denseProjectionSource;
 
 void mtl_set_dense_projection_source(const char *source, size_t length) {

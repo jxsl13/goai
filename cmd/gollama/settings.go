@@ -82,6 +82,7 @@ type settings struct {
 	cpuExpertCount                            int
 	cpuExpertLayers                           []int
 	cpuFFNCount                               int
+	cpuPrefill                                bool
 	expertCacheMiB                            int
 	cpuFFNLayers                              []int
 	tensorOverrides                           expertOverrides
@@ -346,6 +347,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cpuMoE, "cpu-moe", false, "run all Qwen3.5 MoE routed experts on the CPU")
 	fs.Func("override-tensor", "place Qwen MoE expert groups by tensor pattern (PATTERN=CPU,...)", cfg.tensorOverrides.add)
 	fs.IntVar(&cfg.cpuExpertCount, "n-cpu-moe", 0, "run routed experts in the first N Qwen3.5 MoE layers on the CPU")
+	fs.BoolVar(&cfg.cpuPrefill, "cpu-prefill", false, "let the CPU compute a quarter of the dense FFN gate and up projections of long prompt batches next to Metal (M2 Pro, Q4_K weights)")
 	fs.IntVar(&cfg.cpuFFNCount, "n-cpu-ffn", 0, "keep the dense FFN weights of the first N layers on the CPU (dense models; for MoE experts use --n-cpu-moe)")
 	fs.IntVar(&cfg.expertCacheMiB, "moe-cache-mib", 0, "memory in MiB for the routed experts of a Qwen3.5 MoE model, the others are read from the GGUF when needed; 0 disables this, unset uses it only if the model does not fit")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
@@ -1049,6 +1051,9 @@ func (cfg settings) validateNoAdapters() error {
 	}
 	if cfg.cpuFFNCount > 0 {
 		return fmt.Errorf("gollama: --n-cpu-ffn requires Metal generation")
+	}
+	if cfg.cpuPrefill {
+		return fmt.Errorf("gollama: --cpu-prefill requires Metal generation")
 	}
 	if len(cfg.control.files) != 0 {
 		return fmt.Errorf("gollama: control vectors need Metal generation (no --embedding or CPU-only serving)")

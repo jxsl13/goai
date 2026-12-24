@@ -1,5 +1,13 @@
 # Metal MoE decode on the M2 Pro (#2323)
 
+The latest comparison with llama.cpp is in the
+[grouped expert notes](perf-notes-grouped-experts.md#where-moe-serving-stands-december-24-2026).
+Times active bytes per token, decoding after 512 prompt tokens reads 133 GB/s on
+Qwen3.6-35B-A3B and 112 GB/s on DeepSeek-V2-Lite. That is 78% and 66% of the
+170 GB/s that dense decode reaches, up from 75% and 56% when #2323 was opened.
+[Bypassing the router](#fixed-routing-experiment) saves at most 7%, so most of
+the rest lies in many small matrices, above all Q8_0 ones on Qwen3.6.
+
 ## Comparison
 
 Tested on the 19-core M2 Pro with 32 GiB of unified memory, Go 1.27.5

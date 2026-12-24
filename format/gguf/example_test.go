@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
 )
 
 // --- Level 1: trivial ---------------------------------------------------------
@@ -149,4 +150,13 @@ func ExampleTensorReader() {
 	}
 	fmt.Println(weight.Size(), len(row), bytes.Equal(row, model.Tensors["dense_f32"].Data[len(row):2*len(row)]))
 	// Output: 24 12 true
+}
+
+func ExampleQMatMulF32GroupInto() {
+	// Products without a half-precision kernel are declined, and the
+	// caller computes them with QMatMul.
+	x := tensor.New(tensor.F32, tensor.Shape{1, 256})
+	weights := []gguf.QuantTensor{{Shape: tensor.Shape{1, 256}, GGType: uint32(gguf.Q8_0)}}
+	fmt.Println(gguf.QMatMulF32GroupInto([][]float32{make([]float32, 1)}, x, weights))
+	// Output: false
 }

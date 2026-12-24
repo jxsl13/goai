@@ -11,3 +11,5 @@ func quantDecodeAMXHalf([]float32, []byte, []float32, QuantType, int, int, int, 
 func quantDecodeAMXHalfGroup(*tensor.Tensor, []QuantTensor) ([3]*tensor.Tensor, bool) {
 	return [3]*tensor.Tensor{}, false
 }
+
+func quantDecodeAMXHalfGroupInto([][]float32, *tensor.Tensor, []QuantTensor) bool { return false }

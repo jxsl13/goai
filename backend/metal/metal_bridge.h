@@ -47,6 +47,16 @@ int mtl_expert_stream_available(int gateType, int downType, int dim, int hidden)
 int mtl_expert_stream_groups(int gateType, int downType, int dim, int hidden, int experts, int topK, int rows, int batchRows);
 void *mtl_expert_stream_values(size_t bytes);
 void *mtl_buffer_contents(void *buffer);
+void *mtl_shared_event_new(void);
+void mtl_shared_event_free(void *event);
+int mtl_shared_event_wait(void *event, uint64_t value, uint64_t ms);
+void mtl_shared_event_signal(void *event, uint64_t value);
+// Computes the last tail channels of gate and up on the CPU. The command
+// buffer raises event to value once x is ready and waits for value + 1.
+int mtl_recorder_shared_gated_ffn(void *rec, void *x, void *gate, size_t gateOffset, void *up, size_t upOffset,
+                                  void *down, size_t downOffset, void *residual, int rows, int width, int hidden, int tail,
+                                  int gateType, int upType, int downType, int batchCache,
+                                  void *cpuGate, void *cpuUp, void *event, uint64_t value);
 // mtl_residency_new returns a set of buffers that stay wired between command
 // buffers, or NULL if the system has none (before macOS 15).
 void *mtl_residency_new(void);

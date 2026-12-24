@@ -206,6 +206,15 @@ the model waited for them. See the
 control vectors, `--cache-disk`, Q8 KV and experts outside Metal memory are
 not supported with Qwen4.
 
+On an M2 Pro, `--cpu-prefill` shares long prompts between Metal and the CPU.
+The CPU's matrix units compute a quarter of each feed-forward layer's gate and
+up projections, so the first token arrives 1.07 to 1.09 times as fast on
+Qwen3-8B, Qwen3.5-9B and Qwen3.8-27B. It applies to dense Qwen3.5 and
+Llama-style models with Q4_K weights and to prompt batches of at least 512
+tokens. Decoding is unchanged. Logits can differ slightly, and the CPU is busy
+while a prompt is read. See the
+[measurements](../../docs/perf-notes-serving.md#sharing-long-prompt-batches-with-the-cpu-december-24-2026).
+
 For a dense model, use `--n-cpu-ffn 8` (`-ncffn 8`, `LLAMA_ARG_N_CPU_FFN`)
 to keep the gate, up and down weights of the first eight transformer
 blocks on the CPU. The CPU computes those blocks' feed-forward layers.
