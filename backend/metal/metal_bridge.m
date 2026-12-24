@@ -13007,7 +13007,7 @@ static bool encode_shared_rect_split_values(void *rec, id<MTLBuffer> scores, voi
     [enc setBuffer:scratch offset:partialBytes atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:offsetOut atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake((rank + 255) / 256, rows, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    [enc dispatchThreadgroups:MTLSizeMake((rank + 63) / 64, rows, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return true;
 }
