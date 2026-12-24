@@ -16,8 +16,9 @@ import (
 // matrix-vector kernel, 96 and 300 rows the short prefill kernel (binary16
 // activations; its exact check is TestMLX4ShortPrefill), and 520 rows the
 // binary16 expansion and GEMM. Both binary16 paths round the activations,
-// hence the looser bound. Odd output counts exercise the
-// unused second channel.
+// hence the looser bound. Output counts that are not a multiple of the
+// channels per SIMD group (two below 4096 outputs, four from there) exercise
+// the unused channels.
 func TestMetalMLX4MatchesCPU(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("metal device unavailable")
@@ -27,6 +28,7 @@ func TestMetalMLX4MatchesCPU(t *testing.T) {
 		tol     float64
 	}{
 		{1, 1, 64, 2e-5}, {1, 7, 256, 2e-5}, {1, 129, 1024, 2e-5}, {3, 64, 512, 2e-5},
+		{1, 4096, 128, 2e-5}, {1, 4099, 64, 2e-5}, {2, 4102, 128, 2e-5},
 		{16, 136, 2048, 2e-5}, {96, 136, 2048, 2e-2}, {300, 520, 2048, 2e-2}, {520, 520, 2048, 2e-2},
 	} {
 		x := tensor.New(tensor.F32, tensor.Shape{tc.m, tc.k})

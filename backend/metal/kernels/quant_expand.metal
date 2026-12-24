@@ -300,22 +300,30 @@ kernel void quant_narrow_q5k_decode(device const float4 *input [[buffer(0)]], de
 
 // MLX4 matrix-vector rows. Four lanes share a 64-value block, each reading
 // eight code bytes for sixteen consecutive inputs, so a SIMD group streams
-// eight blocks per step for each of its two output channels. The bias
-// multiplies the sum of the inputs, which the lanes reuse across channels.
+// eight blocks per step for each of its two or four output channels
+// (mlx4Channels). The bias multiplies the sum of the inputs, which the lanes
+// reuse across channels. Four channels read 2-8% faster for 4096 outputs and
+// more on the M2 Pro, and up to 25% slower for 1024, which leaves too few
+// threadgroups.
+constant ushort mlx4ChannelsValue [[function_constant(1)]];
+constant uint mlx4Channels = is_function_constant_defined(mlx4ChannelsValue) ? mlx4ChannelsValue : 2;
+
 kernel void qmatmul_mlx4(device const float *x [[buffer(0)]],
     device const uchar *weights [[buffer(1)]], device float *out [[buffer(2)]],
     constant int *shape [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
     ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {
-    const uint k = shape[1], n = shape[2], row = group.y, col = 4 * group.x + 2 * simd;
+    const uint k = shape[1], n = shape[2], row = group.y, col = mlx4Channels * (2 * group.x + simd);
     if (row >= uint(shape[0]) || col >= n) return;
     const uint blocks = k / 64, part = lane % 4;
     // Address blocks only by adding offsets: subtracting an unsigned offset from
     // a device pointer wraps in 32 bits.
     device const uchar *rows = weights + ulong(col) * blocks * 36;
-    // An odd output count reuses the first row for the unused second channel.
-    const ulong next = col + 1 < n ? ulong(blocks) * 36 : 0;
+    // Channels past the last output reuse the first row.
+    ulong offset[4];
+    #pragma clang loop unroll(full)
+    for (uint c = 0; c < 4; c++) offset[c] = c < mlx4Channels && col + c < n ? ulong(c) * blocks * 36 : 0;
     device const float4 *input = (device const float4 *)(x + ulong(row) * k) + 4 * part;
-    float2 sum = 0.0f;
+    float4 sum = 0.0f;
     for (uint block = lane / 4; block < blocks; block += 8) {
         device const float4 *xi = input + 16 * block;
         const float4 x0 = xi[0], x1 = xi[1], x2 = xi[2], x3 = xi[3];
@@ -323,8 +331,8 @@ kernel void qmatmul_mlx4(device const float *x [[buffer(0)]],
         const float4 even1 = float4(x2.xz, x3.xz), odd1 = float4(x2.yw, x3.yw);
         const float inputs = dot((x0 + x1) + (x2 + x3), float4(1.0f));
         #pragma clang loop unroll(full)
-        for (uint channel = 0; channel < 2; channel++) {
-            device const uchar *header = rows + channel * next + ulong(block) * 36;
+        for (uint channel = 0; channel < mlx4Channels; channel++) {
+            device const uchar *header = rows + offset[channel] + ulong(block) * 36;
             device const uchar *codes = header + 4 + 8 * part;
             const uchar4 q0 = as_type<uchar4>(*(device const uint *)codes);
             const uchar4 q1 = as_type<uchar4>(*(device const uint *)(codes + 4));
@@ -333,9 +341,12 @@ kernel void qmatmul_mlx4(device const float *x [[buffer(0)]],
             sum[channel] += mlx4_bf16(header) * dotq + mlx4_bf16(header + 2) * inputs;
         }
     }
-    const float2 total = float2(simd_sum(sum.x), simd_sum(sum.y));
+    float4 total;
+    #pragma clang loop unroll(full)
+    for (uint c = 0; c < mlx4Channels; c++) total[c] = simd_sum(sum[c]);
     if (lane == 0) {
-        out[ulong(row) * n + col] = total.x;
-        if (col + 1 < n) out[ulong(row) * n + col + 1] = total.y;
+        #pragma clang loop unroll(full)
+        for (uint c = 0; c < mlx4Channels; c++)
+            if (col + c < n) out[ulong(row) * n + col + c] = total[c];
     }
 }

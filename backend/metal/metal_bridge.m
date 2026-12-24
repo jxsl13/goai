@@ -4269,7 +4269,8 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 
 static bool dense_prefill_eligible(int rows, int k, int n, int type);
 static bool bf16_prefill_eligible(int m, int k, int n);
-static id<MTLComputePipelineState> mlx4_matvec_pipeline(void);
+static int mlx4_matvec_channels(int N);
+static id<MTLComputePipelineState> mlx4_matvec_pipeline(int N);
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
     id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows);
 static int q4_0_cooperative_enabled(void);
@@ -6940,7 +6941,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
         case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
-        case 1000: pipe = mlx4_matvec_pipeline(); if (!pipe) return -6; cooperative = 1; coopRows = 4; break;
+        case 1000: pipe = mlx4_matvec_pipeline(N); if (!pipe) return -6; cooperative = 1; coopRows = 2 * mlx4_matvec_channels(N); break;
         default: return -7;
     }
     OP_BEGIN;
@@ -7818,20 +7819,27 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
     return pipelines[index];
 }
 
+// mlx4_matvec_channels picks how many output channels each SIMD group of the
+// MLX4 matvec covers: four from 4096 outputs, where they read faster, two
+// below, where four leave too few threadgroups.
+static int mlx4_matvec_channels(int N) { return N >= 4096 ? 4 : 2; }
+
 // mlx4_matvec_pipeline returns the cooperative MLX4 (goai type 1000) kernel:
-// two SIMD groups of 32 lanes, each covering two output channels.
-static id<MTLComputePipelineState> mlx4_matvec_pipeline(void) {
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> pipeline;
-    dispatch_once(&init, ^{
-        uint16_t format = 1000;
+// two SIMD groups of 32 lanes, each covering mlx4_matvec_channels(N) outputs.
+static id<MTLComputePipelineState> mlx4_matvec_pipeline(int N) {
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    const int wide = mlx4_matvec_channels(N) == 4;
+    dispatch_once(&init[wide], ^{
+        uint16_t format = 1000, channels = wide ? 4 : 2;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&format type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&channels type:MTLDataTypeUShort atIndex:1];
         id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"qmatmul_mlx4" constantValues:values error:NULL];
         id<MTLComputePipelineState> pipe = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
-        if (pipe && pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64) pipeline = pipe;
+        if (pipe && pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64) pipelines[wide] = pipe;
     });
-    return pipeline;
+    return pipelines[wide];
 }
 
 static void recorder_dequant_f16_weight(void *rec, id<MTLComputePipelineState> pipe,
@@ -10099,7 +10107,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; profileLabel = @"qmatmul.mxfp4"; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
         case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; profileLabel = @"qmatmul.nvfp4"; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; profileLabel = @"qmatmul.q1_0"; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
-        case 1000: pipe = mlx4_matvec_pipeline(); if (!pipe) return -6; profileLabel = @"qmatmul.mlx4"; cooperative = 1; coopRows = 4; break;
+        case 1000: pipe = mlx4_matvec_pipeline(N); if (!pipe) return -6; profileLabel = @"qmatmul.mlx4"; cooperative = 1; coopRows = 2 * mlx4_matvec_channels(N); break;
         default: return -7;
     }
     if (M == 2 && cooperative && (qtype == 12 || qtype == 14) &&
