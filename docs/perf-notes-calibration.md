@@ -675,6 +675,19 @@ and then reused the balanced record when restarted. The host refused
 the Qwen3.8-27B default plan before reserving KV in this session. Its
 available memory was 2.72 GiB below the plan requirement.
 
+A later run on Qwen3.8-27B Q4_K_M closed that gap. Two simultaneous requests
+had 512 different prompt tokens each and 128 output tokens, in three
+interleaved repetitions. The profile planned one slot in all six starts, so
+one request waited for the other. The output matched the one-slot server.
+Prompt lookup speeds up the two prompts by different amounts, so the table
+lists them separately.
+
+| Speculation | Prompt | Explicit one slot | Latency profile | Retained |
+| --- | --- | ---: | ---: | ---: |
+| off | both | 9.15 tok/s | 9.15 tok/s | 100.06% |
+| auto | prompt A | 12.85 tok/s | 12.85 tok/s | 100.0% |
+| auto | prompt B | 35.38 tok/s | 35.36 tok/s | 99.9% |
+
 A scheduler fixture verifies that a 90.9% retention transition is
 rejected and that equally long requests can still share a step when
 their own reference rates meet the target. A mixed-length case checks
