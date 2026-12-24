@@ -1,0 +1,126 @@
+//go:build darwin && cgo
+
+package metal
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"testing"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
+)
+
+// Prompt batches under 256 rows multiply MLX4 weights with the short prefill
+// kernel, which decodes the 4-bit groups in place, instead of expanding the
+// whole matrix to binary16. The kernel rounds each decoded weight and each
+// activation to binary16 and accumulates in float32, so it must match a CPU
+// product of the same rounded values up to the order of accumulation. Ragged
+// output counts and row counts that split into several slices are included.
+func TestMLX4ShortPrefill(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro Metal profiling")
+	}
+	SetWeightCacheGB(0)
+	t.Cleanup(func() { SetWeightCacheGB(4) })
+	const rows = 214
+	for _, shape := range []struct{ k, n int }{{2048, 520}, {1024, 1036}} {
+		k, n := shape.k, shape.n
+		values := make([]float64, n*k)
+		for i := range values {
+			values[i] = math.Sin(float64(i)*0.013) + 0.3*math.Cos(float64(i)*0.0007)
+		}
+		raw, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, values), gguf.MLX4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := gguf.Dequantize(raw, gguf.MLX4, n*k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := make([]float32, n*k)
+		tensor.RoundToHalfF32(w, decoded.Storage().F32(), tensor.F16)
+		input := make([]float32, rows*k)
+		for i := range input {
+			input[i] = float32(math.Sin(float64(i)*0.07)) / 4
+		}
+		a := make([]float32, len(input))
+		tensor.RoundToHalfF32(a, input, tensor.F16)
+		want := make([]float64, rows*n)
+		for r := range rows {
+			for c := range n {
+				var sum float64
+				for i, x := range a[r*k : (r+1)*k] {
+					sum += float64(x) * float64(w[c*k+i])
+				}
+				want[r*n+c] = sum
+			}
+		}
+
+		weight, err := (Backend{}).UploadQuant(raw, uint32(gguf.MLX4), n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := NewDeviceBufferF32(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range []int{2, 9, 17, 24, 48, 64, 100, rows} {
+			t.Run(fmt.Sprintf("K%d_N%d_M%d", k, n, m), func(t *testing.T) {
+				const guard = -12345
+				got := make([]float32, (m+1)*n)
+				for i := range got {
+					got[i] = guard
+				}
+				out, err := NewDeviceBufferF32(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer out.Release()
+				rec, err := NewProfilingRecorder(32)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rec.Free()
+				if err := rec.QMatMulResident(x, weight.(*ResidentQWeight), out, m); err != nil {
+					t.Fatal(err)
+				}
+				if err := rec.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				if err := out.DownloadF32(got); err != nil {
+					t.Fatal(err)
+				}
+				profile, err := rec.Profile()
+				if err != nil {
+					t.Fatal(err)
+				}
+				short := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "qmatmul.short.mlx4" })
+				expanded := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "dequant.mlx4.f16" })
+				if !short || expanded {
+					t.Fatalf("short kernel %t, expansion %t; events %v", short, expanded, profile.Events)
+				}
+				for row := range m {
+					scale := 1.0
+					for _, v := range want[row*n:][:n] {
+						scale = max(scale, math.Abs(v))
+					}
+					for col, v := range got[row*n:][:n] {
+						if d := math.Abs(float64(v) - want[row*n+col]); !(d <= 2e-5*scale) {
+							t.Fatalf("row %d column %d: got %g, want %g (row scale %g)", row, col, v, want[row*n+col], scale)
+						}
+					}
+				}
+				for _, v := range got[m*n:] {
+					if v != guard {
+						t.Fatal("wrote past the last row")
+					}
+				}
+			})
+		}
+		x.Release()
+		weight.Close()
+	}
+}
