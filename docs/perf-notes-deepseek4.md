@@ -62,7 +62,7 @@ experts per layer, of which a token uses 6). Sizes are in GB.
 | **Read per token** | **8.46** | **17.08** |
 
 The attention projections, not the experts, are the largest part. The query
-and output projections of each layer are low rank but stay in Q8_0, even in
+and output projections of each layer are low rank, but most of them stay in Q8_0 even in
 the smaller file.
 
 At 200 GB/s, the nominal bandwidth of an M2 Pro, the smaller file is limited
