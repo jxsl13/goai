@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama no longer limits concurrency for good after one slow period. A decode timing taken while another program used the GPU could refuse the next request, and the batch then never reached that width again to correct it, not even after a restart. gollama now measures such a width again after 30 seconds, then at doubling intervals (#1928)
+- gollama prints the same automatic plan on every cached start when free memory changes a little. The calibrated KV pool keeps some headroom instead of taking the largest size that fits at that moment. A GPU that warms up by 3 to 6 % during calibration no longer makes the result provisional if a second look confirms it, so the next start does not calibrate again (#1928)
 - `nlp.QuantDeepSeekV4` runs DeepSeek-V4 (`deepseek4`) on the CPU, and gollama serves it with `-ngl 0`. On a synthetic checkpoint it returns the tokens and log probabilities of llama.cpp b13171. Metal does not run the model yet. `docs/perf-notes-deepseek4.md` counts the bytes that a token reads (#2322)
 - `format/gguf` reads and writes I32 tensors (`gguf.I32`)
 - The MLA decode merge pass splits each row's key chunks over four thread slices, with four times as many threadgroups. At 16,021 keys, 27 merges took 1.47–1.80 ms instead of 2.43–2.47 ms in the kernel profile. End to end, DeepSeek-V2-Lite-Chat Q4_K_M decodes 47.3–47.4 tokens/s at 16,178 tokens of context instead of 46.6–46.8, and is unchanged at 6,480 (#2323).
