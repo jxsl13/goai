@@ -10863,6 +10863,15 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
         });
         return pipe;
     }
+    if (qt == 1000) {
+        static dispatch_once_t init;
+        static id<MTLComputePipelineState> pipe;
+        dispatch_once(&init, ^{
+            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_mlx4_indexed"];
+            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        return pipe;
+    }
     if (qt == 2) {
         static dispatch_once_t init;
         static id<MTLComputePipelineState> pipe;

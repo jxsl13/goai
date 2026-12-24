@@ -13,14 +13,23 @@ import (
 	"github.com/jxsl13/goai/nlp"
 )
 
-// TestQuantQwen35MLXMetal runs a Qwen3.5 model loaded from an MLX checkpoint
-// on Metal, with its projections in MLX4, and compares prefill and decode
-// logits with the CPU model.
+// TestQuantQwen35MLXMetal runs Qwen3.5 models loaded from MLX checkpoints
+// on Metal, with their projections in MLX4 (the routed one's experts
+// included), and compares prefill and decode logits with the CPU model.
 func TestQuantQwen35MLXMetal(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		write func(testing.TB) (map[string]any, map[string]gguf.QuantTensor, string)
+	}{{"dense", testutil.WriteQwen35MLX}, {"routed", testutil.WriteQwen35MoEMLX}} {
+		t.Run(c.name, func(t *testing.T) { testQuantQwen35MLXMetal(t, c.write) })
+	}
+}
+
+func testQuantQwen35MLXMetal(t *testing.T, write func(testing.TB) (map[string]any, map[string]gguf.QuantTensor, string)) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	_, _, dir := testutil.WriteQwen35MLX(t)
+	_, _, dir := write(t)
 	ck, err := mlx.Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -30,9 +39,13 @@ func TestQuantQwen35MLXMetal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ref.Close()
-	mlx4 := 0
+	mlx4, routed := 0, false
 	for _, layer := range ref.Layers {
-		if layer.FFN != nil && layer.FFN.Gate.QT == gguf.MLX4 {
+		routed = routed || layer.MoE != nil
+		switch {
+		case layer.FFN != nil && layer.FFN.Gate.QT == gguf.MLX4:
+			mlx4++
+		case layer.MoE != nil && layer.MoE.Experts[0].Gate.QT == gguf.MLX4 && layer.MoE.Experts[0].Down.QT == gguf.MLX4:
 			mlx4++
 		}
 	}
@@ -40,7 +53,19 @@ func TestQuantQwen35MLXMetal(t *testing.T) {
 		t.Fatalf("%d of %d gate projections are MLX4", mlx4, len(ref.Layers))
 	}
 	tokens := []int{3, 17, 42, 5, 63, 0, 29, 11, 8, 50, 21, 34, 2, 60}
-	dec, err := NewQuantQwen35Metal(ref, 32)
+	// The routed model takes the GGUF path gollama uses, from the converted
+	// metadata and tensors.
+	var dec *Decoder
+	if routed {
+		meta, tensors, err := nlp.Qwen35GGUFFromMLX(ck)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta["qwen35moe.context_length"] = uint32(32)
+		dec, err = NewQuantQwen35MetalFromGGUF(&gguf.RawFileHandle{RawFile: &gguf.RawFile{Version: 3, Metadata: meta, Tensors: tensors}}, 32)
+	} else {
+		dec, err = NewQuantQwen35Metal(ref, 32)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

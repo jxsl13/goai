@@ -122,6 +122,75 @@ kernel void qmatmul_q4_0_indexed(
     }
 }
 
+// MLX4 experts: 64-value groups of 36 bytes (bfloat16 scale and bias, then
+// 32 code bytes, the even value in the low nibble). As in qmatmul_mlx4, four
+// lanes share a group and each SIMD group computes two output channels; the
+// bias multiplies the sum of the inputs.
+inline float indexed_mlx4_bf16(device const uchar *p) {
+    return as_type<float>(uint(*(device const ushort *)p) << 16);
+}
+
+inline float2 indexed_mlx4_dot(device const float *x, device const uchar *weights,
+                               uint blocks, uint n, uint col, ushort lane) {
+    if (col >= n) return float2(0);
+    const uint part = lane % 4;
+    // Address rows only by adding offsets: subtracting an unsigned offset
+    // from a device pointer wraps in 32 bits.
+    device const uchar *rows = weights + ulong(col) * blocks * 36;
+    // An odd output count reuses the first row for the unused second channel.
+    const ulong next = col + 1 < n ? ulong(blocks) * 36 : 0;
+    device const float4 *input = (device const float4 *)x + 4 * part;
+    float2 sum = 0.0f;
+    for (uint block = lane / 4; block < blocks; block += 8) {
+        device const float4 *xi = input + 16 * block;
+        const float4 x0 = xi[0], x1 = xi[1], x2 = xi[2], x3 = xi[3];
+        const float4 even0 = float4(x0.xz, x1.xz), odd0 = float4(x0.yw, x1.yw);
+        const float4 even1 = float4(x2.xz, x3.xz), odd1 = float4(x2.yw, x3.yw);
+        const float inputs = dot((x0 + x1) + (x2 + x3), float4(1.0f));
+        #pragma clang loop unroll(full)
+        for (uint channel = 0; channel < 2; channel++) {
+            device const uchar *header = rows + channel * next + ulong(block) * 36;
+            device const uchar *codes = header + 4 + 8 * part;
+            const uchar4 q0 = as_type<uchar4>(*(device const uint *)codes);
+            const uchar4 q1 = as_type<uchar4>(*(device const uint *)(codes + 4));
+            const float dotq = dot(even0, float4(q0 & 15)) + dot(odd0, float4(q0 >> 4)) +
+                               dot(even1, float4(q1 & 15)) + dot(odd1, float4(q1 >> 4));
+            sum[channel] += indexed_mlx4_bf16(header) * dotq + indexed_mlx4_bf16(header + 2) * inputs;
+        }
+    }
+    return float2(simd_sum(sum.x), simd_sum(sum.y));
+}
+
+kernel void qmatmul_mlx4_indexed(
+    device const float *input [[buffer(0)]], device const uchar *weights [[buffer(1)]],
+    device const uchar *up [[buffer(2)]], device float *out [[buffer(3)]],
+    device const uint *expert [[buffer(4)]], constant uint *shape [[buffer(5)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],
+    ushort simd [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float2 projectedUp;
+    constexpr uint down = 0, gateUp = 1, squaredUp = 2;
+    uint k = shape[0], n = shape[1], topK = shape[2], pass = shape[3], slot = group.y;
+    uint col = pass == gateUp ? 2*group.x : 4*group.x+2*simd;
+    uint blocks = k/64;
+    bool upPass = pass == gateUp && simd == 1;
+    device const uchar *bank = (upPass ? up : weights) + ulong(expert[slot])*n*blocks*36;
+    device const float *x = input + ulong(pass == down ? slot : slot/topK)*k;
+    float2 sum = indexed_mlx4_dot(x, bank, blocks, n, col, lane);
+    if (pass == gateUp) {
+        if (upPass && lane == 0) projectedUp = sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (upPass) return;
+        if (lane == 0) sum = (sum/(1.0f+exp(-sum)))*projectedUp;
+    } else if (pass == squaredUp) {
+        sum = max(sum, 0.0f);
+        sum *= sum;
+    }
+    if (lane == 0) {
+        if (col < n) out[ulong(slot)*n+col] = sum.x;
+        if (col+1 < n) out[ulong(slot)*n+col+1] = sum.y;
+    }
+}
+
 inline float routing_score(float value) {
     uint magnitude = as_type<uint>(value) & 0x7fffffffu;
     return magnitude > 0x7f800000u ? -INFINITY : value;
