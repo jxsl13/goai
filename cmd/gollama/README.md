@@ -562,6 +562,10 @@ the completion routes. To print the plan as JSON and exit, run
   rate retains at least 98% of the single-stream rate at the shortest
   request’s context. `--min-stream-tps` replaces that relative target with
   an absolute per-stream rate.
+- In the other profiles `--min-stream-tps` (10 by default) also paces
+  prompts. When long prompts keep the average decode step above that rate
+  for longer than a short burst, every second step reads no prompt rows.
+  An explicit `--parallel` turns this off.
 - `--fit on|off` controls fitting for automatic context selection.
   A plan uses the smaller of the Metal working set and the host memory
   the OS can reclaim without paging out other processes, which includes
