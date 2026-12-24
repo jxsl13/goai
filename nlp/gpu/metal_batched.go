@@ -168,6 +168,12 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if config.expertSlots != 0 && raw.Metadata["general.architecture"] != "qwen35moe" {
 		return nil, fmt.Errorf("nlp/gpu: reading experts on demand requires a qwen35moe checkpoint")
 	}
+	if config.cpuPrefill {
+		switch arch {
+		case "deepseek2", "gemma3", "qwen35moe", qwen4Arch:
+			return nil, fmt.Errorf("nlp/gpu: CPU prefill requires a dense Qwen3.5 or Llama-style checkpoint")
+		}
+	}
 	if len(config.cpuFFN) > 0 {
 		switch raw.Metadata["general.architecture"] {
 		case "deepseek2", "gemma3", "qwen35", "qwen35moe", qwen4Arch:

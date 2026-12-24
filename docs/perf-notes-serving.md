@@ -655,3 +655,78 @@ piece contributes in its actual position fixed all seven. After the change
 79/79 complete objects passed validation. One TinyLlama shell reply reached
 the length limit. Qwen, Gemma and Liquid retained identical emitted IDs in
 all 60 requests, including both sampling modes.
+
+## Sharing long prompt batches with the CPU, December 24, 2026
+
+`gollama --cpu-prefill` lets the CPU's matrix units compute the last quarter
+of the feed-forward gate and up channels while Metal computes the other three
+quarters (#2434). The work stays in one command buffer. A `MTLSharedEvent`
+tells the CPU when the layer's input is ready, and the GPU waits for the same
+event before it joins both parts in the SwiGLU activation. Both processors read
+the same mapped GGUF pages, so there is no second copy of the weights.
+
+### One gate and up pair
+
+The first test isolates layer 0 of Qwen3.5-9B Q4_K_M: two 4,096 × 12,288
+matrices times 512 rows. The GPU projects into float32 here. Medians of 60
+interleaved runs per arm on an M2 Pro with a 19-core GPU:
+
+| Channels on the CPU | Metal alone | Shared | Ratio |
+| ---: | ---: | ---: | ---: |
+| 3,072 (25%) | 20.62 ms | 15.90 ms | 1.30 |
+| 4,096 (33%) | 20.62 ms | 14.60 ms | 1.41 |
+| 4,608 (37.5%) | 21.00 ms | 15.98 ms | 1.31 |
+| 5,120 (42%) | 21.00 ms | 16.60 ms | 1.27 |
+
+Then each variant ran for ten minutes without a pause, two minutes apart. Metal
+alone stayed between 20.59 and 20.61 ms in the first seven minutes, and the
+shared pair between 15.91 and 15.95 ms in all ten. In interleaved runs right
+after the load the pair took 20.64 ms on Metal and 15.91 ms shared. Neither
+processor slowed down.
+
+### Time to first token
+
+The decoder's own kernel is faster than that pair. It multiplies in binary16 and
+fuses gate, up, activation and down. Attention and the down projection also stay
+on the GPU, so a whole prompt gains less. A quarter was the best share there. On
+Qwen3.5-9B, 2,048, 3,072 and 4,096 channels gave 1.05, 1.07 and 1.03 times the
+speed at 1,900 words.
+
+Three interleaved launches per arm, a new random word list for every request,
+one slot, 16,384 tokens of context, speculation and calibration off. Median and
+range in ms:
+
+| Model (Q4_K_M) | Words | Metal alone | Shared | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 600 | 1,923 (1,905–1,937) | 1,779 (1,773–1,808) | 1.08 |
+| Qwen3.5-9B | 1,900 | 5,700 (5,697–5,717) | 5,322 (5,317–5,349) | 1.07 |
+| Qwen3.5-9B | 7,800 | 24,131 (24,124–24,145) | 22,238 (22,228–22,279) | 1.09 |
+| Qwen3-8B | 600 | 1,868 (1,866–2,005) | 1,717 (1,715–1,719) | 1.09 |
+| Qwen3-8B | 1,900 | 5,803 (5,792–5,812) | 5,360 (5,343–5,365) | 1.08 |
+| Qwen3-8B | 7,800 | 28,433 (28,430–28,442) | 26,431 (26,427–26,448) | 1.08 |
+| Qwen3.8-27B | 600 | 6,435 (6,435–6,451) | 5,962 (5,960–6,017) | 1.08 |
+| Qwen3.8-27B | 1,900 | 19,037 (19,033–19,040) | 17,702 (17,602–17,880) | 1.08 |
+| Qwen3.8-27B | 7,800 | 79,312 (79,258–79,319) | 72,549 (72,511–73,625) | 1.09 |
+
+The eight greedy tokens of each request matched in all 27 pairs.
+
+Qwen3.5-9B again, right after ten minutes of 7,800-word prompts without a pause
+in the same server (27 requests shared, 25 on Metal alone, two minutes between
+the servers), four new prompts per length:
+
+| Words | Metal alone | Shared | Ratio |
+| ---: | ---: | ---: | ---: |
+| 1,900 | 5,678 (5,676–5,679) | 5,330 (5,297–5,345) | 1.07 |
+| 7,800 | 24,123 (24,117–24,126) | 22,348 (22,280–22,350) | 1.08 |
+
+### Limits
+
+- The option is off by default. The CPU rounds its operands to binary16 but sums
+  in float32, while the GPU keeps binary16 products, so logits differ slightly.
+- It keeps the performance cores busy during a prompt. Power and battery use were
+  not measured.
+- It needs an M2 Pro, Q4_K gate and up weights and batches of at least 512 rows.
+  A shorter prompt, the rest of a long one and every decode step run on Metal.
+- Several slots with the cache of expanded weights that calibration can select
+  (`gpu.WithMetalBatchWeightCache`) keep computing on Metal alone.
+- Mixture-of-experts models are refused. Their experts see too few rows each.

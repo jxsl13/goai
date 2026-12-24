@@ -129,14 +129,9 @@ func newQuantOnMetal(dev gpudecode.MetalFactory, raw *gguf.RawFileHandle, contex
 		return nil, err
 	}
 	pooled := dev.NewDecodeRecorderPool()
-	configure := func(r recorder, err error) (recorder, error) {
-		r, err = uncachedMetalRecorder(r, err)
-		if err == nil && pool.cacheWeights(sequences) {
-			if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
-				cache.SetBatchWeightCache(true)
-			}
-		}
-		return r, err
+	configure, err := pool.recorderSetup(dev, sequences)
+	if err != nil {
+		return nil, err
 	}
 	acquire := func(concurrent bool) (recorder, error) {
 		return configure(pooled(concurrent))

@@ -231,6 +231,17 @@ func QMatMulF32Group(x *tensor.Tensor, weights []QuantTensor) ([3]*tensor.Tensor
 	return quantDecodeAMXHalfGroup(x, weights)
 }
 
+// QMatMulF32GroupInto is [QMatMulF32Group] for one to three weights with
+// caller-owned results. dst[i] holds one row of outputs per row of x. If it
+// returns false, the contents of dst are undefined.
+func QMatMulF32GroupInto(dst [][]float32, x *tensor.Tensor, weights []QuantTensor) bool {
+	if x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
+		len(weights) < 1 || len(weights) > 3 || len(dst) != len(weights) {
+		return false
+	}
+	return quantDecodeAMXHalfGroupInto(dst, x, weights)
+}
+
 func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 bool) (*tensor.Tensor, error) {
 	if x.Ndim() != 2 || x.Shape()[1] != k {
 		return nil, fmt.Errorf("gguf: QMatMul x must be [M,%d], got %v", k, x.Shape())
