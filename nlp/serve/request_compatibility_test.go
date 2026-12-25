@@ -3,6 +3,8 @@ package serve
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -159,6 +161,71 @@ func TestAdaptivePRequestFieldsAccepted(t *testing.T) {
 	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Hi"}],"adaptive_target":0.3,"adaptive_decay":0.9}`)
 	if out := decodeReply(t, w); *out.Choices[0].Message.Content != "reply" {
 		t.Fatalf("unexpected reply: %s", w.Body)
+	}
+}
+
+// TestSamplersField checks which sampler a request gets for its "samplers",
+// adaptive-p and server default settings.
+func TestSamplersField(t *testing.T) {
+	var got nlp.TokenSampler
+	cfg := Config{Model: "qwen", Context: 128, Vocabulary: 256, Tokenizer: bytesTokenizer{}, Generation: GenerationDefaults{
+		SamplerOptions: []nlp.SamplerOption{nlp.WithTemperature(0.8), nlp.WithTopK(40), nlp.WithTopP(0.9), nlp.WithTemperatureLast()},
+	}}
+	cfg.Engine = testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		got = req.Sampler
+		return &testStream{ids: []int{65}}, nil
+	})
+	chain := func(stages ...nlp.SamplerStage) func(nlp.TokenSampler) bool {
+		return func(s nlp.TokenSampler) bool {
+			c, ok := s.(*nlp.SamplerChain)
+			return ok && slices.Equal(c.Stages, stages)
+		}
+	}
+	plain := func(temperature float64, topK int, topP float64) func(nlp.TokenSampler) bool {
+		return func(s nlp.TokenSampler) bool {
+			p, ok := s.(*nlp.Sampler)
+			return ok && p.Temperature == temperature && p.TopK == topK && p.TopP == topP
+		}
+	}
+	listed := []nlp.SamplerStage{nlp.StageTopP, nlp.StageTopK}
+	for _, tc := range []struct {
+		fields   string
+		defaults []nlp.SamplerStage
+		want     func(nlp.TokenSampler) bool // nil: the request is refused
+	}{
+		{``, nil, plain(0.8, 40, 0.9)},
+		{`,"samplers":null`, nil, plain(0.8, 40, 0.9)},
+		{`,"samplers":["top_k","temperature"]`, nil, plain(0.8, 40, 0)},
+		{`,"samplers":"kt"`, nil, plain(0.8, 40, 0)},
+		{`,"samplers":[]`, nil, plain(1, 0, 0)},
+		{`,"samplers":["top_p","top_k"]`, nil, chain(listed...)},
+		{``, listed, chain(listed...)},
+		{`,"samplers":null`, listed, chain(listed...)},
+		{`,"samplers":"k"`, listed, plain(1, 40, 0)},
+		{`,"adaptive_target":0.3`, nil, plain(0.8, 40, 0.9)},
+		{`,"samplers":"ka"`, nil, plain(1, 40, 0)},
+		{`,"samplers":"ka","adaptive_target":0.3,"adaptive_decay":0.5`, nil, chain(nlp.StageTopK, nlp.StageAdaptiveP)},
+		{`,"samplers":"ka","adaptive_target":1.5`, nil, nil},
+		{`,"samplers":"ka","adaptive_target":0.3,"adaptive_decay":1`, nil, nil},
+		{`,"samplers":"kz"`, nil, nil},
+		{`,"samplers":3`, nil, nil},
+	} {
+		cfg.Generation.Samplers = tc.defaults
+		h, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = nil
+		w := post(h, "/v1/completions", `{"model":"qwen","prompt":"AB"`+tc.fields+`}`)
+		if tc.want == nil {
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("%s: status %d, want 400", tc.fields, w.Code)
+			}
+			continue
+		}
+		if w.Code != http.StatusOK || !tc.want(got) {
+			t.Errorf("%s with default %v: status %d, sampler %+v", tc.fields, tc.defaults, w.Code, got)
+		}
 	}
 }
 

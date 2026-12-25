@@ -234,7 +234,17 @@ Llama, dense Qwen2 and Qwen3, Granite, Phi-3, and Qwen3.5 reuse matching prefixe
 
 Use `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, and `--seed` to set sampling defaults. For example, `--temp 0 -n 128` gives greedy completions with a default output budget of 128 tokens. `--n-predict` defaults to `-1` and uses the remaining context. Fields provided in an HTTP request override the corresponding server defaults.
 
-Like llama-server, gollama applies the temperature after the other filters: top-k, typical, top-p, min-p and XTC see the unscaled distribution. `--samplers` and `--sampling-seq` accept only this default order.
+Like llama-server, gollama applies the temperature after the other filters: top-k, typical, top-p, min-p and XTC see the unscaled distribution. This is the default order. `--samplers` picks another one, and filters that it does not list are off:
+
+```sh
+--samplers 'top_k;top_p;temperature'
+--sampler-seq kpt                     # the same, one letter per filter
+--samplers 'min_p;adaptive_p' --adaptive-target 0.5
+```
+
+The names are `penalties`, `dry`, `top_n_sigma`, `top_k`, `typ_p`, `top_p`, `min_p`, `xtc`, `temperature` and `adaptive_p`, and the default is `--sampler-seq edskypmxt`. Without `temperature`, `--temp` has no effect. `adaptive_p` prefers tokens whose probability is near `--adaptive-target`, always as the last step. A request can set `samplers` to an array of names or a string of letters, and `adaptive_target` and `adaptive_decay`. Unknown names are an error, and so is llama-server's `infill` stage.
+
+Orders that only leave filters out, or that move the temperature before the filters, keep the fast sampling paths on Metal. Other orders and `adaptive_p` read the scores of the whole vocabulary on the CPU.
 
 gollama renders chat templates natively. It detects the renderer from the
 GGUF's Jinja template. `--chat-template` selects a family by name (such as
@@ -647,7 +657,7 @@ groups that describe its startup behavior:
   `--log-colors`). gollama starts and prints one line per
   such option saying why it has no effect.
 - **Default only.** Options gollama supports only at llama-server's default,
-  such as `--samplers` with the default order. Other values are refused.
+  such as `--moe-cache-cpu-share 0`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
   feature, such as `--rpc`. gollama exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
