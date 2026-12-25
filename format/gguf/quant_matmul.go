@@ -41,6 +41,7 @@ const (
 	IQ1_M   QuantType = tIQ1_M   // 1.75-bit ternary i-quant: split-f16 super-scale, READ path (§T554)
 	MXFP4   QuantType = tMXFP4   // OCP microscaling FP4 (gpt-oss): E2M1 elements + E8M0 block scale (§T555)
 	NVFP4   QuantType = tNVFP4   // E2M1 elements with per-group UE4M3 scales
+	MLX4    QuantType = tMLX4    // MLX affine 4-bit, groups of 64 with bfloat16 scale and bias; not storable in GGUF files
 	BF16    QuantType = tBF16    // 16-bit bfloat weights widened exactly for multiplication
 	I32     QuantType = tI32     // 32-bit integer tables; not a multiplication format
 )
@@ -492,7 +493,7 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 	// value into a later return. That would have made this function report a gap it no
 	// longer has, and silenced the check for whoever adds the next quant type.
 	if m == 1 && xf32 != nil &&
-		(qt == TQ1_0 || qt == TQ2_0 || qt == Q1_0 || qt == Q4_1 || qt == Q2_K || qt == Q3_K || qt == Q4_K || qt == Q5_K || qt == Q6_K || qt == IQ4_NL || qt == IQ4_XS || qt == IQ3_S || qt == IQ3_XXS || qt == IQ2_XXS || qt == IQ2_XS || qt == IQ2_S || qt == IQ1_S || qt == IQ1_M || qt == MXFP4 || qt == NVFP4) {
+		(qt == TQ1_0 || qt == TQ2_0 || qt == Q1_0 || qt == Q4_1 || qt == Q2_K || qt == Q3_K || qt == Q4_K || qt == Q5_K || qt == Q6_K || qt == IQ4_NL || qt == IQ4_XS || qt == IQ3_S || qt == IQ3_XXS || qt == IQ2_XXS || qt == IQ2_XS || qt == IQ2_S || qt == IQ1_S || qt == IQ1_M || qt == MXFP4 || qt == NVFP4 || qt == MLX4) {
 		var dot func([]float32, []byte, int) float64
 		switch qt {
 		case TQ1_0:
@@ -535,6 +536,8 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 			dot = dotMXFP4RowFn
 		case NVFP4:
 			dot = dotNVFP4Row
+		case MLX4:
+			dot = dotMLX4Row
 		}
 		row := xf32[:k]
 		// Decode (m==1) K-quant row dots are independent per output row → chunk-parallel.
