@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `format/mlx` reads MLX checkpoints (config.json plus safetensors) and folds their affine 4-bit matrices into `gguf.MLX4`. `nlp.QuantQwen35FromMLX` runs dense Qwen3.5 checkpoints from it on the CPU, converting them as llama.cpp does: value heads move to tiled order and `A_log` becomes `ssm_a`. On mlx-community/Qwen3.5-9B-4bit it predicts the same next token as the unsloth Q4_K_M GGUF at all 12 positions of a test prompt, and both continue greedily with the same text. Metal kernels for MLX4 are still missing (#2500).
 - gollama accepts llama-server's `infill` sampling stage in `--samplers`, `--sampler-seq` (`i`) and the `samplers` request field. Library callers use `nlp.StageInfill` with `nlp.WithInfill` (#1877)
 - gollama serves OpenAI's Responses API at `/v1/responses` and `/v1/responses/input_tokens`, with streaming, reasoning, function tools and images. It stores no responses
 - gollama serves Anthropic's Messages API at `/v1/messages` and `/v1/messages/count_tokens`, with streaming, thinking, tools and images, and accepts API keys in the `X-Api-Key` header
