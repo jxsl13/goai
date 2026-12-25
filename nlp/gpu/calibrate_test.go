@@ -87,11 +87,17 @@ func TestCalibrateRejectsDriftAndLoadedGPU(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		drift time.Duration
+		// later is the drift of the second look at the anchor.
+		later time.Duration
 		load  int
 		want  bool
 	}{
 		{name: "quiet"},
-		{name: "anchor drift mutation", drift: time.Millisecond, want: true},
+		// The anchor step takes 23.5 ms.
+		{name: "warm GPU", drift: time.Millisecond, later: time.Millisecond},
+		{name: "blip at the end", drift: time.Millisecond},
+		{name: "growing load", drift: time.Millisecond, later: 2 * time.Millisecond, want: true},
+		{name: "loaded GPU", drift: 2 * time.Millisecond, want: true},
 		{name: "GPU busy before calibration", load: 11, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,7 +109,13 @@ func TestCalibrateRejectsDriftAndLoadedGPU(t *testing.T) {
 						dec.drift = tc.drift
 					}
 				},
-				GPUUtilization: func() int { return tc.load },
+				GPUUtilization: func() int {
+					// The second call follows the first look at the anchor.
+					if dec.calls > 0 {
+						dec.drift = tc.later
+					}
+					return tc.load
+				},
 			}, func() time.Time { return dec.now })
 			if err != nil || cal.Provisional != tc.want {
 				t.Fatalf("provisional = %t, want %t (error %v)", cal.Provisional, tc.want, err)
@@ -524,7 +536,7 @@ func TestCalibrationColdAnchor(t *testing.T) {
 	const budget = 4 * time.Second
 	// The cold first call would leave less than its own duration in the
 	// decode grid's share. Subsequent calls run at normal decode speed.
-	for _, drift := range []time.Duration{0, time.Millisecond} {
+	for _, drift := range []time.Duration{0, 2 * time.Millisecond} {
 		dec := &coldAnchorDecoder{cold: 1400 * time.Millisecond}
 		cfg := CalibrationConfig{
 			Capacity: 1, Budget: budget,

@@ -63,6 +63,41 @@ on 8/20 paired requests, and GoAI and oMLX matched on 0/20.
 Use fixed-history logits to investigate output differences before
 attributing them to a kernel.
 
+## Decode speed per byte read
+
+On 24 December 2026, compare decode rates by the weight bytes each checkpoint
+reads per token. The oMLX rows are oMLX's own community results for a 19-core
+M2 Pro with 32 GB (oMLX 0.8.7 and 0.8.9, one request and a batching sweep,
+[omlx.ai/benchmarks](https://omlx.ai/benchmarks)), not new measurements here.
+GoAI ran `gollama --speculative off` with an idle GPU, a 1k-token prompt and
+128 greedy tokens. Bytes per token count every tensor except the embedding
+table, from which a step reads one row. For Qwen3.6-35B-A3B they count 8 of
+256 experts.
+
+| Model | Engine and checkpoint | Decode, 1 request | GB per token | Read rate |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-9B | GoAI, Q4_K_M | 31.4 tok/s | 5.10 | 160 GB/s |
+| Qwen3.5-9B | oMLX, MLX 4-bit | 36.2–37.1 tok/s | 4.47 | 163 GB/s |
+| Qwen3.6-35B-A3B | GoAI, UD-Q4_K_M | 50.4 tok/s | 2.63 | 132 GB/s |
+| Qwen3.6-35B-A3B | oMLX, MLX 4-bit | 65.5–67.8 tok/s | about 1.66 | about 112 GB/s |
+
+- Both engines read Qwen3.5-9B at the same rate. oMLX decodes faster because
+  its checkpoint is smaller: Q4_K_M keeps the 0.83 GB output matrix and some
+  projections in Q6_K, while MLX stores all of them at 4.5 bits.
+- UD-Q4_K_M keeps 1.49 GB of Qwen3.6's non-expert weights in Q8_0.
+- The Qwen3.6 MLX figure assumes 4.5 bits for every tensor, because the
+  checkpoint was not available here.
+- GoAI's Qwen3.6 rate comes from an earlier interleaved run at 649 tokens of
+  context.
+- With four requests, GoAI sums 82.7–85.6 tok/s on Qwen3.5-9B and oMLX
+  reports 84.0 tok/s, even though GoAI reads 14% more bytes.
+- GoAI prefilled Qwen3.5-9B at 335–341 tokens/s (1k) and 334–335 tokens/s
+  (4k). oMLX reports 248.5–255.4 and 244.3–246.8.
+
+oMLX's single-request lead comes from the checkpoints, not from its
+kernels. Closing it means serving smaller checkpoints, such as Q4_K_S,
+IQ4_XS or Q4_0 GGUFs, or a native Go reader for MLX 4-bit weights.
+
 ## Test an oMLX kernel choice inside GoAI
 
 oMLX's Qwen prefill patch selects a gated delta recurrence for unmasked,

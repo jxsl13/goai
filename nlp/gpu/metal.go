@@ -39,6 +39,11 @@ func metalOpsWithPool(dev gpudecode.MetalFactory, acquire func(bool) (recorder, 
 		uploadQWeight:        dev.UploadDecodeWeight,
 		newProfilingRecorder: dev.NewDecodeProfilingRecorder,
 	}
+	if rows, ok := dev.(interface {
+		DecodeWeightRows(gpudecode.Weight, int, int) (gpudecode.Weight, error)
+	}); ok && dev.SupportsPackedSwiGLU() {
+		ops.weightRows = rows.DecodeWeightRows
+	}
 	if allocator, ok := dev.(interface {
 		NewDecodeF32Zeros(int) (gpudecode.Buffer, error)
 	}); ok {
