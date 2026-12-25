@@ -9030,19 +9030,49 @@ static bool bf16_prefill_eligible(int m, int k, int n) {
     return bytes <= (64u << 20) && (uint64_t)m * elements >= minWork;
 }
 
+// MLX4 weights are always uploaded rather than mapped. Decoding them in
+// place reads 0.56 bytes per weight, while a cached binary16 expansion
+// reads 2, so they take this path even with the weight cache on. IQ4_XS
+// and IQ4_NL read 0.53 and 0.56 bytes per weight, Q2_K and Q3_K 0.33 and
+// 0.43, Q4_1 0.63, Q5_K 0.69, the IQ1, IQ2 and IQ3 grids 0.20 to 0.43,
+// and none has another direct matrix kernel past the cooperative cutoff.
+// Below 32 rows they keep their exact single-precision kernels: only
+// batches that would otherwise expand to binary16 move here.
+static bool quant_decodes_in_place(int m, int qt, bool ordinaryCache) {
+    switch (qt) {
+    case 1000:
+        return true;
+    case 6: case 7: // Q5_0 and Q5_1 already expand to binary16 from eight rows
+        return m >= 8;
+    case 2: // Q4_0 has a matrix kernel up to 120 rows
+        return m > 120;
+    case 12: case 14:
+        // With the weight cache off, uploaded Q4_K and Q6_K would expand to
+        // single precision on every call.
+        return ordinaryCache && wcache_limit() == 0 && m >= 32;
+    case 3: case 10: case 11: case 13: case 16: case 17: case 18: case 19:
+    case 20: case 21: case 22: case 23: case 29:
+        return m >= 32;
+    }
+    return false;
+}
+
 // Keep both batch sizes in the same projection family. Cache
 // budgets and routing controls can change after the resident weights are built.
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
     if (qt == 30)
         return bf16_prefill_eligible(rows, k, n) && bf16_prefill_eligible(tile, k, n);
-    if (tile != 8 && tile != 128) return 0;
+    if (tile != 8 && tile != 128 && tile != 256) return 0;
     if (qt == 0 || qt == 1)
         return dense_prefill_eligible(rows, k, n, qt) && dense_prefill_eligible(tile, k, n, qt);
     if (!m2Sources[M2Prefill] || n % 8 != 0) return 0;
+    // Batches from 256 rows expand the weight, so a tile that decodes it in
+    // place would round differently.
+    if (tile < 256 && n >= 512 && k % 256 == 0 && quant_decodes_in_place(tile, qt, true)) return 0;
     if (q4k_dq_gemm_f16_eligible(rows, k, n, qt, wcache_limit()) && q4k_dq_gemm_f16_eligible(tile, k, n, qt, wcache_limit())) return 1;
-    // At 128 rows, legacy formats use the same expanded-weight GEMM
+    // From 128 rows, legacy formats use the same expanded-weight GEMM
     // as the full batch. Uncached Q4_0 still uses its direct matrix kernel.
-    return tile == 128 && (qt != 2 || wcache_limit() != 0) &&
+    return tile >= 128 && (qt != 2 || wcache_limit() != 0) &&
         dense_quant_prefill_eligible(rows, k, n, qt) && dense_quant_prefill_eligible(tile, k, n, qt);
 }
 
@@ -10177,24 +10207,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     // narrow key/value projections otherwise run one thread per output.
     const bool medium = gDeviceIsM2Pro && M > 64 && M < 128;
     const bool narrowKV = medium && K >= 2048 && N >= 128;
-    // MLX4 weights are always uploaded rather than mapped. Decoding them in
-    // place reads 0.56 bytes per weight, while a cached binary16 expansion
-    // reads 2, so they take this path even with the weight cache on. IQ4_XS
-    // and IQ4_NL read 0.53 and 0.56 bytes per weight, Q2_K and Q3_K 0.33 and
-    // 0.43, Q4_1 0.63, Q5_K 0.69, the IQ1, IQ2 and IQ3 grids 0.20 to 0.43,
-    // and none has another direct matrix kernel past the cooperative cutoff. Below 32 rows they
-    // keep their exact single-precision kernels: only batches that would
-    // otherwise expand to binary16 move here. With the weight cache off,
-    // uploaded Q4_K and Q6_K would expand to single precision on every call,
-    // so they take this path too.
-    const bool uncachedK = (qtype == 12 || qtype == 14) && ordinaryCache && wcache_limit() == 0 && M >= 32;
-    // Q5_0 and Q5_1 already expand to binary16 from eight rows, Q4_0 past
-    // the rows its matrix kernel takes.
-    const bool legacyQ5 = ((qtype == 6 || qtype == 7) && M >= 8) || (qtype == 2 && M > 120);
-    const bool decodeInPlace = qtype == 1000 || uncachedK || legacyQ5 ||
-        ((qtype == 23 || qtype == 20 || qtype == 10 || qtype == 11 || qtype == 3 ||
-          qtype == 16 || qtype == 17 || qtype == 18 || qtype == 21 || qtype == 22 || qtype == 19 || qtype == 29 ||
-          qtype == 13) && M >= 32);
+    const bool decodeInPlace = quant_decodes_in_place(M, qtype, ordinaryCache);
     if (allowHalf && (!ordinaryCache || decodeInPlace) && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14 || decodeInPlace) && K % 256 == 0) {
         // Keep mapped projections on the same accumulation path as active
         // batches grow or shrink across the eight-row tile boundary.

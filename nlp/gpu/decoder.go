@@ -4620,7 +4620,7 @@ func (d *Decoder) finalProjectionRows(b *block, rows int) int {
 	if b.wGU != nil {
 		projections = []linear{b.wo, b.wGU, b.wD}
 	}
-	for _, tile := range [...]int{8, 32, 64, 128} {
+	for _, tile := range [...]int{8, 32, 64, 128, 256} {
 		if rows >= 2*tile && canReduceFinalProjections(projections, rows, tile) {
 			return tile
 		}

@@ -100,3 +100,13 @@ the test binary of each revision with `go test -c ./backend/metal` and run
 the probe from both binaries in alternation. Read the GPU's
 `Device Utilization %` from `ioreg -r -d 1 -c IOAccelerator` first, and
 wait while another process uses the GPU.
+
+## Trimming the last block
+
+A prompt that only needs its final logits runs the last block's projections on
+a trailing tile of rows. The tile must take the same route as the full batch,
+or the logits round differently. Batches from 256 rows expand the weight, so
+formats that decode in place keep 256 rows from 512-row prompts on, and all
+rows below that. Q8_0 still keeps 128.
+`TestFinalProjectionRowsPreservePrefillAndCache` compares the logits bit for
+bit. It needs an M2, so CI does not run the comparison.
