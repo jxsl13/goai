@@ -45,8 +45,8 @@ func TestIQ4NLShortPrefill(t *testing.T) {
 
 // Q2_K and Q3_K decode their bit planes, per-16-input scales and (Q3_K) high
 // bits in place too, Q4_1 its per-32-input scale and minimum, Q5_K its
-// nibbles and fifth-bit plane, and Q5_0 and Q5_1 their nibbles and fifth-bit
-// masks, with the weight cache off and on.
+// nibbles and fifth-bit plane, Q5_0 and Q5_1 their nibbles and fifth-bit
+// masks, and Q4_0 its nibbles, with the weight cache off and on.
 func TestLowKShortPrefill(t *testing.T) {
 	for _, c := range []struct {
 		typ          gguf.QuantType
@@ -58,6 +58,7 @@ func TestLowKShortPrefill(t *testing.T) {
 		{gguf.Q5_K, "qmatmul.short.q5_k", "dequant.q5_k.f16"},
 		{gguf.Q5_0, "qmatmul.short.q5_0", "dequant.q5_0.f16"},
 		{gguf.Q5_1, "qmatmul.short.q5_1", "dequant.q5_1.f16"},
+		{gguf.Q4_0, "qmatmul.short.q4_0", "dequant.q4_0.f16"},
 	} {
 		t.Run(c.short, func(t *testing.T) {
 			testShortPrefill(t, c.typ, c.short, c.dense)
@@ -133,6 +134,9 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 			exactRows, shortRows = 3, 65
 		case gguf.Q5_0, gguf.Q5_1:
 			exactRows, shortRows = 8, 8
+		case gguf.Q4_0:
+			// Its binary16 matrix kernel takes up to 120 rows.
+			exactRows, shortRows = 3, 121
 		}
 		wantExact := make([]float64, exactRows*n)
 		for r := range exactRows {

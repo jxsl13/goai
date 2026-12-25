@@ -460,7 +460,8 @@ constant bool q5kPrefillValue [[function_constant(34)]];
 constant bool q5kPrefill = is_function_constant_defined(q5kPrefillValue) && q5kPrefillValue;
 // GGUF Q5_0 (6) or Q5_1 (7) weights in their file layout, 22 or 24 bytes per
 // 32 inputs: a half scale (and for Q5_1 a half minimum), a 32-bit mask of
-// fifth bits, then the IQ4_NL nibble layout.
+// fifth bits, then the IQ4_NL nibble layout. Q4_0 (2) has the scale and
+// nibbles only, 18 bytes per 32 inputs.
 constant ushort q5PrefillValue [[function_constant(35)]];
 constant ushort q5Prefill = is_function_constant_defined(q5PrefillValue) ? q5PrefillValue : 0;
 // Formats other than Q4_K that the Q6_K-less template decodes.
@@ -572,7 +573,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     bool paired = wideSum && !compact;
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || compact);
     uint blocks = s.inputs / 256;
-    uint bytes = sixBit ? 210 : q5kPrefill ? 176 : q5Prefill == 6 ? 176 : q5Prefill == 7 ? 192 : iq4xsPrefill ? 136 : q41Prefill ? 160 : gridPrefill == 16 ? 66 : gridPrefill == 17 ? 74 :
+    uint bytes = sixBit ? 210 : q5kPrefill ? 176 : q5Prefill == 6 ? 176 : q5Prefill == 7 ? 192 : q5Prefill == 2 ? 144 : iq4xsPrefill ? 136 : q41Prefill ? 160 : gridPrefill == 16 ? 66 : gridPrefill == 17 ? 74 :
                  gridPrefill == 18 ? 98 : gridPrefill == 21 ? 110 : gridPrefill == 22 ? 82 : gridPrefill == 19 ? 50 : gridPrefill == 29 ? 56 : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
@@ -648,8 +649,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     // Set per part below: each 16 inputs have their own scale.
                 } else if (q5kPrefill) {
                     params = q4_scale_min(block + 4, band, d, dmin);
-                } else if (q5Prefill == 6) {
-                    params.x = *(device const half *)(block + 22 * band);
+                } else if (q5Prefill == 6 || q5Prefill == 2) {
+                    params.x = *(device const half *)(block + (q5Prefill == 2 ? 18 : 22) * band);
                 } else if (q5Prefill == 7) {
                     params = float2(*(device const half2 *)(block + 24 * band));
                 } else if (!sixBit && tailFirst) {
@@ -711,6 +712,10 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         const ushort h = *(device const ushort *)(block + 16 + input) >> band;
                         const float2 v = float2((q & 15) | ((h & 1) << 4), ((q >> 8) & 15) | (((h >> 8) & 1) << 4));
                         pair = half2(params.x * v - params.y);
+                    } else if (q5Prefill == 2) {
+                        ushort q = *(device const ushort *)(block + 18 * band + 2 + 8 * (part % 2) + pos.y);
+                        q >>= 4 * (part / 2);
+                        pair = half2(params.x * (float2(q & 15, (q >> 8) & 15) - 8));
                     } else if (q5Prefill) {
                         // Parts 0-1 take the low nibbles, parts 2-3 the high
                         // nibbles of the same bytes; input i's fifth bit is bit i.
