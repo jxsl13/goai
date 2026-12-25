@@ -63,28 +63,6 @@ These llama-server endpoints inspect prompts without generating:
 The last two refuse messages with images or audio. `/chat/completions`,
 `/models` and `/v1/health` are also served, as in llama-server.
 
-### Anthropic Messages API
-
-`POST /v1/messages` and `POST /v1/messages/count_tokens` accept requests of
-Anthropic's Messages API, so its clients can use a local model. Point their
-base URL at `http://127.0.0.1:9931` without `/v1`; an API key may come in the
-`X-Api-Key` header.
-
-| Field | gollama |
-|---|---|
-| `system`, text, `tool_use`, `tool_result` | As in a chat request. Tools need a template that supports them. |
-| `thinking` | `enabled` and `adaptive` turn thinking on, `disabled` turns it off, and `budget_tokens` limits it. Templates without a thinking mode ignore the field. |
-| `output_config.effort` | The closest level of the template. |
-| `output_config.format` | A JSON schema for the reply, not together with tools. |
-| `max_tokens` | Shortened to the room left in the context. |
-| `image` blocks | One per request, with `--mmproj`. |
-| `extra_params` | Fields of the chat endpoint such as `min_p`, as in llama-server. |
-
-Unknown fields are ignored here, because clients send many that need no
-action. gollama refuses server tools such as web search, documents, images in
-tool results, and `tool_choice` `any` and `tool`. Signatures of thinking
-blocks are empty. With tools, a streamed reply arrives in one piece at the end.
-
 With `--slot-save-path DIR` (`LLAMA_ARG_SLOT_SAVE_PATH`), gollama
 serves llama-server's `POST /slots/{id}?action=save`, `restore` and
 `erase`, with `{"filename": NAME}` for save and restore. Each request
@@ -513,6 +491,28 @@ after 30 seconds without an event, including while waiting for the
 first token. Set `--sse-ping-interval N` or `LLAMA_ARG_SSE_PING_INTERVAL`
 to change the interval in seconds. Zero or a negative value disables
 keepalives. Comments do not count as tokens or extend the HTTP deadline.
+
+## Anthropic Messages API
+
+`POST /v1/messages` and `POST /v1/messages/count_tokens` accept requests of
+Anthropic's Messages API, so its clients can use a local model. Point their
+base URL at `http://127.0.0.1:9931` without `/v1`; an API key may come in the
+`X-Api-Key` header.
+
+| Field | gollama |
+|---|---|
+| `system`, text, `tool_use`, `tool_result` | As in a chat request. Tools need a template that supports them. |
+| `thinking` | `enabled` and `adaptive` turn thinking on, `disabled` turns it off, and `budget_tokens` limits it. Templates without a thinking mode ignore the field. |
+| `output_config.effort` | The closest level of the template. |
+| `output_config.format` | A JSON schema for the reply, not together with tools. |
+| `max_tokens` | Shortened to the room left in the context. |
+| `image` blocks | One per request, with `--mmproj`. |
+| `extra_params` | Fields of the chat endpoint such as `min_p`, as in llama-server. |
+
+Unknown fields are ignored here, because clients send many that need no
+action. gollama refuses server tools such as web search, documents, images in
+tool results, and `tool_choice` `any` and `tool`. Signatures of thinking
+blocks are empty. With tools, a streamed reply arrives in one piece at the end.
 
 ## What gollama chooses for you
 

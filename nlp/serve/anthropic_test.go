@@ -271,3 +271,22 @@ func TestMessagesRefusals(t *testing.T) {
 		}
 	}
 }
+
+// TestMessagesPrefill checks that the reply only holds the text after a
+// partial assistant message, unlike llama-server's chat replies.
+func TestMessagesPrefill(t *testing.T) {
+	h, seen := messagesHandler(t, "qwen35", " is 4", nil, GenerationDefaults{})
+	w := post(h, "/v1/messages", `{"model":"m","messages":[{"role":"user","content":"2+2"},{"role":"assistant","content":"It"}]}`)
+	if !strings.HasSuffix(string(byteText(seen.Prompt)), "It") || !strings.Contains(w.Body.String(), `"content":[{"text":" is 4","type":"text"}]`) {
+		t.Errorf("prompt %q, reply %s", byteText(seen.Prompt), w.Body)
+	}
+}
+
+// TestTextFilterMatched checks that the first stop string in the text is
+// reported, whatever its place in the list.
+func TestTextFilterMatched(t *testing.T) {
+	var f textFilter
+	if out, hit := f.push("a;b.", []string{".", ";"}); out != "a" || !hit || f.matched != ";" {
+		t.Errorf("text %q, hit %v, matched %q", out, hit, f.matched)
+	}
+}
