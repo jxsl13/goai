@@ -127,8 +127,8 @@ func TestVisionChat(t *testing.T) {
 		t.Errorf("assistant image: HTTP %d %s", w.Code, w.Body)
 	}
 
-	// A body over the 1 MiB text limit is accepted only with Vision.
-	big := map[string]string{"type": "text", "text": strings.Repeat("a", 1<<20)}
+	// A body over the text limit is accepted only with Vision.
+	big := map[string]string{"type": "text", "text": strings.Repeat("a", 2<<20)}
 	// It passes the body limit and then exceeds the context.
 	if _, body := chat(handler, []any{big, part(url)}, ""); !strings.Contains(body, "context length exceeded") {
 		t.Errorf("large vision body: %s", body[:min(len(body), 200)])

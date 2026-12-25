@@ -234,7 +234,17 @@ Llama, dense Qwen2 and Qwen3, Granite, Phi-3, and Qwen3.5 reuse matching prefixe
 
 Use `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, and `--seed` to set sampling defaults. For example, `--temp 0 -n 128` gives greedy completions with a default output budget of 128 tokens. `--n-predict` defaults to `-1` and uses the remaining context. Fields provided in an HTTP request override the corresponding server defaults.
 
-Like llama-server, gollama applies the temperature after the other filters: top-k, typical, top-p, min-p and XTC see the unscaled distribution. `--samplers` and `--sampling-seq` accept only this default order.
+Like llama-server, gollama applies the temperature after the other filters: top-k, typical, top-p, min-p and XTC see the unscaled distribution. This is the default order. `--samplers` picks another one, and filters that it does not list are off:
+
+```sh
+--samplers 'top_k;top_p;temperature'
+--sampler-seq kpt                     # the same, one letter per filter
+--samplers 'min_p;adaptive_p' --adaptive-target 0.5
+```
+
+The names are `penalties`, `dry`, `top_n_sigma`, `top_k`, `typ_p`, `top_p`, `min_p`, `xtc`, `temperature` and `adaptive_p`, and the default is `--sampler-seq edskypmxt`. Without `temperature`, `--temp` has no effect. `adaptive_p` prefers tokens whose probability is near `--adaptive-target`, always as the last step. A request can set `samplers` to an array of names or a string of letters, and `adaptive_target` and `adaptive_decay`. Unknown names are an error, and so is llama-server's `infill` stage.
+
+Orders that only leave filters out, or that move the temperature before the filters, keep the fast sampling paths on Metal. Other orders and `adaptive_p` read the scores of the whole vocabulary on the CPU for every token. With `top_p` first, Gemma 3 1B (262,144 tokens of vocabulary) decodes 71 instead of 125 tokens/s on an M2 Pro. Larger models lose less, because the cost per token stays the same.
 
 gollama renders chat templates natively. It detects the renderer from the
 GGUF's Jinja template. `--chat-template` selects a family by name (such as
@@ -457,9 +467,10 @@ Serve HTTPS with `--ssl-key-file` and `--ssl-cert-file` (or
 `LLAMA_ARG_SSL_KEY_FILE` and `LLAMA_ARG_SSL_CERT_FILE`), both PEM files.
 gollama reads them before loading the model and accepts TLS 1.2 or newer.
 
-Set the HTTP request read and response write deadlines in seconds with
-`--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
-Use `0` to disable these deadlines.
+`--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT` sets how many seconds one read
+from or one write to a client may take. The default is 3,600 seconds, and `0`
+disables the limit. As in llama-server, the time restarts with each read or
+write. A request may wait or stream for longer than this.
 
 During streaming generation, gollama flushes an empty SSE comment
 after 30 seconds without an event, including while waiting for the
@@ -556,12 +567,18 @@ the completion routes. To print the plan as JSON and exit, run
   `/props` reports the live admission cap and the number of measured buckets.
 - The paged Metal KV pool commits additional storage in page-aligned extents
   up to 256 MiB. macOS memory warnings pause new extents, and the scheduler
-  can continue from committed pages until pressure clears.
+  can continue from committed pages until pressure clears. If those pages run
+  out, the newest requests go back to the queue. The last running request waits
+  up to five minutes for the warning to end and then fails.
 - `--profile balanced|latency|throughput` selects the admission policy.
   The latency profile admits another request only when its estimated batch
   rate retains at least 98% of the single-stream rate at the shortest
   request’s context. `--min-stream-tps` replaces that relative target with
   an absolute per-stream rate.
+- In the other profiles `--min-stream-tps` (10 by default) also paces
+  prompts. When long prompts keep the average decode step above that rate
+  for longer than a short burst, every second step reads no prompt rows.
+  An explicit `--parallel` turns this off.
 - `--fit on|off` controls fitting for automatic context selection.
   A plan uses the smaller of the Metal working set and the host memory
   the OS can reclaim without paging out other processes, which includes
@@ -640,7 +657,7 @@ groups that describe its startup behavior:
   `--log-colors`). gollama starts and prints one line per
   such option saying why it has no effect.
 - **Default only.** Options gollama supports only at llama-server's default,
-  such as `--samplers` with the default order. Other values are refused.
+  such as `--moe-cache-cpu-share 0`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
   feature, such as `--rpc`. gollama exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).

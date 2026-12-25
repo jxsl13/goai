@@ -19,14 +19,21 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
-const maxRequestBytes = 1 << 20
+const (
+	minRequestBytes      = 1 << 20
+	requestBytesPerToken = 32
+)
 
-func readJSONRequest[T any](w http.ResponseWriter, r *http.Request) (T, error) {
-	return readJSONRequestLimit[T](w, r, maxRequestBytes)
+// textRequestBytes limits a request without media. It grows with the context
+// so that a prompt which fits the model also fits the body, as token IDs, as
+// text or as escaped Unicode. The rest is for schemas and tools.
+func (s *server) textRequestBytes() int64 {
+	context := min(int64(s.cfg.Context), (math.MaxInt64-minRequestBytes)/requestBytesPerToken)
+	return minRequestBytes + requestBytesPerToken*context
 }
 
-// readJSONRequestLimit reads one JSON object of at most limit bytes.
-func readJSONRequestLimit[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
+// readJSONRequest reads one JSON object of at most limit bytes.
+func readJSONRequest[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
 	var zero T
 	var req *T
 	if r.Body == nil {
@@ -235,8 +242,11 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		return out, err
 	}
 	if len(s.cfg.Generation.DRYBreakers) != 0 {
-		if base, ok := sampler.(*nlp.Sampler); ok {
+		switch base := sampler.(type) {
+		case *nlp.Sampler:
 			nlp.WithDRYBreakers(s.dryBreakers()...)(base)
+		case *nlp.SamplerChain:
+			nlp.WithDRYBreakers(s.dryBreakers()...)(base.Sampler)
 		}
 	}
 	// The default grammar yields to JSON output, tools and ignore_eos, like
@@ -529,7 +539,27 @@ func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenS
 		return nlp.NewMirostat(seed, nlp.WithMirostatEta(eta), nlp.WithMirostatTau(tau),
 			nlp.WithLlamaMirostat(mode, sampler.Temperature)), nil
 	}
-	return sampler, nil
+	stages := defaults.Samplers
+	if req.Samplers != nil {
+		stages = req.Samplers
+	}
+	if stages == nil {
+		return sampler, nil
+	}
+	target, decay := -1.0, 0.9
+	if v := cmp.Or(req.AdaptiveTarget, defaults.AdaptiveTarget); v != nil {
+		target = *v
+	}
+	if v := cmp.Or(req.AdaptiveDecay, defaults.AdaptiveDecay); v != nil {
+		decay = *v
+	}
+	if !(target <= 1) {
+		return nil, fmt.Errorf("adaptive_target must be at most 1")
+	}
+	if !(decay >= 0 && decay <= 0.99) {
+		return nil, fmt.Errorf("adaptive_decay must be in [0,0.99]")
+	}
+	return nlp.NewSamplerChain(sampler, stages, nlp.WithAdaptiveP(target, decay)), nil
 }
 
 func mirostatParameters(req completionRequest, defaults GenerationDefaults) (mode int, eta, tau float64, err error) {

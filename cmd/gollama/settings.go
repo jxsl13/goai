@@ -142,6 +142,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var repeatLastN, mirostat int
 	var mirostatEta, mirostatTau float64
 	var specType, cacheTypeK, cacheTypeV, draftTypeK, draftTypeV string
+	var samplers []nlp.SamplerStage
+	var adaptiveTarget, adaptiveDecay float64
 	var dryMultiplier, dryBase float64
 	var dryAllowed, dryLastN int
 	var dryBreakers []string
@@ -185,7 +187,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
 	fs.BoolVar(&cfg.reusePort, "reuse-port", false, "allow multiple servers to bind the same TCP port")
 	fs.Int64Var(&pingSeconds, "sse-ping-interval", 30, "idle seconds between SSE keepalives, -1 to disable")
-	fs.Int64Var(&timeoutSeconds, "timeout", 3600, "HTTP read and write timeout in seconds, 0 to disable")
+	fs.Int64Var(&timeoutSeconds, "timeout", 3600, "longest single HTTP read or write in seconds, 0 to disable")
 	fs.IntVar(&cfg.totalContext, "ctx-size", 0, "total context tokens across parallel generation slots, 0 to plan from the model and available memory")
 	fs.IntVar(&cfg.parallel, "parallel", -1, "number of server slots, -1 for adaptive admission")
 	fs.IntVar(&cfg.threads, "threads", -1, "CPU worker limit for Go operations, -1 to keep the Go runtime setting")
@@ -402,6 +404,23 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Float64Var(&topNSigma, "top-n-sigma", -1, "default top-n-sigma threshold, -1 to disable")
 	fs.Float64Var(&xtcProbability, "xtc-probability", 0, "default XTC probability, 0 to disable")
 	fs.Float64Var(&xtcThreshold, "xtc-threshold", 0.1, "default XTC threshold, above 0.5 disables XTC")
+	for _, name := range []string{"samplers", "sampler-seq"} {
+		usage := "samplers in the order they run, one letter each, such as edskypmxt"
+		if name == "samplers" {
+			usage = "samplers in the order they run, separated by ';', such as top_k;top_p;temperature"
+		}
+		fs.Func(name, usage, func(v string) error {
+			var err error
+			if name != "samplers" {
+				samplers, err = nlp.ParseSamplerSequence(v)
+			} else if samplers = []nlp.SamplerStage{}; v != "" {
+				samplers, err = nlp.ParseSamplerStages(strings.Split(v, ";")...)
+			}
+			return err
+		})
+	}
+	fs.Float64Var(&adaptiveTarget, "adaptive-target", -1, "default target probability of adaptive_p in --samplers, negative to disable")
+	fs.Float64Var(&adaptiveDecay, "adaptive-decay", 0.9, "default decay of adaptive_p, from 0 to 0.99")
 	fs.Float64Var(&dryMultiplier, "dry-multiplier", 0, "default DRY multiplier, 0 to disable")
 	fs.Float64Var(&dryBase, "dry-base", 1.75, "default DRY base, at least 1")
 	fs.IntVar(&dryAllowed, "dry-allowed-length", 2, "default longest repetition DRY leaves alone")
@@ -622,6 +641,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"repeat-penalty", repetition, 0, math.MaxFloat64},
 		{"presence-penalty", presence, -2, 2}, {"frequency-penalty", frequency, -2, 2},
 		{"typical", typical, 0, 1}, {"xtc-probability", xtcProbability, 0, 1}, {"xtc-threshold", xtcThreshold, 0, 1},
+		{"adaptive-target", adaptiveTarget, -math.MaxFloat64, 1}, {"adaptive-decay", adaptiveDecay, 0, 0.99},
 		{"top-n-sigma", topNSigma, -math.MaxFloat64, math.MaxFloat64},
 		{"dynatemp-range", dynaRange, 0, math.MaxFloat64}, {"dynatemp-exp", dynaExp, math.SmallestNonzeroFloat64, math.MaxFloat64},
 	} {
@@ -644,6 +664,15 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			// llama-server's chain filters first and applies the temperature last.
 			nlp.WithTemperatureLast(),
 		},
+	}
+	cfg.generation.Samplers = samplers
+	cfg.generation.AdaptiveTarget, cfg.generation.AdaptiveDecay = &adaptiveTarget, &adaptiveDecay
+	if !slices.Contains(samplers, nlp.StageAdaptiveP) {
+		for _, name := range []string{"adaptive-target", "adaptive-decay"} {
+			if provided[name] {
+				cfg.compatNotes = append(cfg.compatNotes, "gollama: --"+name+" only affects requests that list adaptive_p, because --samplers does not")
+			}
+		}
 	}
 	if dynaRange > 0 {
 		cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDynamicTemperature(dynaRange, dynaExp))
@@ -1302,6 +1331,10 @@ var settingOptions = []settingOption{
 	{"dynatemp-exp", "", nil},
 	{"top-n-sigma", "", []string{"top-nsigma"}},
 	{"xtc-probability", "", nil},
+	{"samplers", "", nil},
+	{"sampler-seq", "", []string{"sampling-seq"}},
+	{"adaptive-target", "", nil},
+	{"adaptive-decay", "", nil},
 	{"xtc-threshold", "", nil},
 	{"spec-type", "", nil},
 	{"spec-ngram-mod-n-match", "", nil},

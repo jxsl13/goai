@@ -103,6 +103,13 @@ type GenerationDefaults struct {
 	Seed *uint64
 	// SamplerOptions configure the sampler before request-specific options are applied.
 	SamplerOptions []nlp.SamplerOption
+	// Samplers is the order of the filters, as in llama-server's --samplers.
+	// Nil keeps the order of the sampler that SamplerOptions configure. Fields
+	// in a request override it and the two settings below.
+	Samplers []nlp.SamplerStage
+	// AdaptiveTarget and AdaptiveDecay configure [nlp.StageAdaptiveP]. Nil
+	// uses llama.cpp's defaults: -1, which disables it, and 0.9.
+	AdaptiveTarget, AdaptiveDecay *float64
 	// RepeatLastN sets the history window for repetition, frequency and
 	// presence penalties. Zero disables them. Nil keeps the sampler window.
 	// A request's repeat_last_n overrides this default.
@@ -279,6 +286,12 @@ func New(cfg Config) (http.Handler, error) {
 		cfg.Generation.RepeatLastN = new(*n)
 	}
 	cfg.Generation.SamplerOptions = slices.Clone(cfg.Generation.SamplerOptions)
+	cfg.Generation.Samplers = slices.Clone(cfg.Generation.Samplers)
+	for _, v := range []**float64{&cfg.Generation.AdaptiveTarget, &cfg.Generation.AdaptiveDecay} {
+		if *v != nil {
+			*v = new(**v)
+		}
+	}
 	cfg.Generation.LogitBias = maps.Clone(cfg.Generation.LogitBias)
 	for id, bias := range cfg.Generation.LogitBias {
 		if id < 0 || id >= cfg.Vocabulary || !(bias >= -100 && bias <= 100 || math.IsInf(float64(bias), -1)) {
