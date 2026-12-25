@@ -162,7 +162,7 @@ type Config struct {
 	Engine Engine
 	// Generation controls default completion settings.
 	Generation GenerationDefaults
-	// Embedder enables /v1/embeddings for this model.
+	// Embedder enables /v1/embeddings, /embeddings and /embedding.
 	Embedder EmbeddingEngine
 	// EmbeddingSuffix is appended to tokenized text inputs.
 	EmbeddingSuffix []int
@@ -452,7 +452,9 @@ func New(cfg Config) (http.Handler, error) {
 			mux.HandleFunc("POST "+path, s.rerank)
 		}
 	} else if cfg.Embedder != nil {
-		mux.HandleFunc("POST /v1/embeddings", s.embed)
+		for path, native := range map[string]bool{"/v1/embeddings": false, "/embeddings": true, "/embedding": true} {
+			mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) { s.embed(w, r, native) })
+		}
 	}
 	return mux, nil
 }

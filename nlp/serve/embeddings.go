@@ -12,6 +12,7 @@ import (
 type embeddingRequest struct {
 	Model          string          `json:"model"`
 	Input          json.RawMessage `json:"input"`
+	Content        json.RawMessage `json:"content"` // llama-server's name for input
 	EncodingFormat string          `json:"encoding_format"`
 	User           string          `json:"user"`
 }
@@ -22,7 +23,16 @@ type embeddingItem struct {
 	Embedding any    `json:"embedding"`
 }
 
-func (s *server) embed(w http.ResponseWriter, r *http.Request) {
+// nativeEmbedding is one item of llama-server's own embeddings reply, which
+// is a bare array. Pooling leaves a single vector.
+type nativeEmbedding struct {
+	Index     int          `json:"index"`
+	Embedding [1][]float32 `json:"embedding"`
+}
+
+// embed serves OpenAI's embeddings or, if native, those of llama-server. As
+// there, a request with content instead of input always gets the native reply.
+func (s *server) embed(w http.ResponseWriter, r *http.Request, native bool) {
 	request, err := readJSONRequest[embeddingRequest](w, r, s.textRequestBytes())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -37,6 +47,9 @@ func (s *server) embed(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_encoding_format", "encoding_format must be float or base64")
 		return
+	}
+	if len(request.Input) == 0 && len(request.Content) != 0 {
+		request.Input, native = request.Content, true
 	}
 	inputs, total, err := s.embeddingInputs(request.Input)
 	if err != nil {
@@ -53,6 +66,7 @@ func (s *server) embed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]embeddingItem, len(vectors))
+	natives := make([]nativeEmbedding, len(vectors))
 	for i, vector := range vectors {
 		if len(vector) == 0 || len(vector) != len(vectors[0]) {
 			writeError(w, http.StatusInternalServerError, "engine_error", "embedding engine returned inconsistent vector dimensions")
@@ -64,6 +78,7 @@ func (s *server) embed(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		natives[i] = nativeEmbedding{Index: i, Embedding: [1][]float32{vector}}
 		var payload any = vector
 		if request.EncodingFormat == "base64" {
 			data := make([]byte, len(vector)*4)
@@ -73,6 +88,10 @@ func (s *server) embed(w http.ResponseWriter, r *http.Request) {
 			payload = base64.StdEncoding.EncodeToString(data)
 		}
 		items[i] = embeddingItem{Object: "embedding", Index: i, Embedding: payload}
+	}
+	if native {
+		writeJSON(w, http.StatusOK, natives)
+		return
 	}
 	type usage struct {
 		PromptTokens int `json:"prompt_tokens"`
