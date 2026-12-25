@@ -95,6 +95,7 @@ const (
 	tQ5_K = 13 // k-quant super-block, asymmetric affine + high-bit plane (§R102)
 	tQ6_K = 14 // k-quant super-block (§R99)
 	tBF16 = 30
+	tI32  = 26 // integer tables, such as DeepSeek-V4's hash routes
 )
 
 // File is a parsed GGUF file: metadata and dequantized tensors.
@@ -872,6 +873,8 @@ func decodeTensor(ti tensorInfo, data []byte) (*tensor.Tensor, error) {
 		return dequantF16(ti.shape, raw), nil
 	case tBF16:
 		return dequantBF16(ti.shape, raw), nil
+	case tI32:
+		return decodeI32(ti.shape, raw)
 	case tQ8_0:
 		return dequantQ8_0(ti.shape, raw)
 	case tQ4_0:
@@ -929,9 +932,9 @@ const blockElems = 32
 
 func byteSize(ggType uint32, n int) (int, error) {
 	switch ggType {
-	case tF32, tF16, tBF16:
+	case tF32, tF16, tBF16, tI32:
 		size := 2
-		if ggType == tF32 {
+		if ggType == tF32 || ggType == tI32 {
 			size = 4
 		}
 		if n < 0 || n > math.MaxInt/size {

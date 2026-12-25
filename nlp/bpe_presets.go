@@ -48,7 +48,7 @@ var ggufBPEPresets = map[string]*bpePreset{
 	"qwen35": &bpeQwen35, "qwen4": &bpeQwen4,
 	"gpt-4o": &bpeGPT4o, "llama4": &bpeGPT4o, "minimax-m2": &bpeGPT4o, "inkling2": &bpeInkling,
 	"pixtral": &bpeTekken, "tekken": &bpeTekken,
-	"hunyuan-dense": &bpeHunyuanDense, "deepseek-v3": &bpeHunyuanDense,
+	"hunyuan-dense": &bpeHunyuanDense, "deepseek-v3": &bpeHunyuanDense, "joyai-llm": &bpeHunyuanDense,
 	"spark2_5": &bpeSpark, "k2-horizon": &bpeHorizon,
 	"smollm": &bpeSmolLM, "starcoder": &bpeSmolLM, "refact": &bpeSmolLM, "command-r": &bpeSmolLM,
 	"deepseek-llm": &bpeDeepSeek,

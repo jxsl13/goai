@@ -49,7 +49,7 @@ type nativeCompletion struct {
 // infill serves llama-server's /infill: it builds the model's FIM prompt
 // from the code around the cursor and completes it like /completion.
 func (s *server) infill(w http.ResponseWriter, r *http.Request) {
-	req, err := readJSONRequest[infillRequest](w, r)
+	req, err := readJSONRequest[infillRequest](w, r, s.textRequestBytes())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
