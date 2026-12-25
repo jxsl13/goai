@@ -441,6 +441,7 @@ func TestSamplerOrderFlags(t *testing.T) {
 	}{
 		{nil, nil, 0},
 		{[]string{"--samplers", "top_k;min-p;Temp"}, []nlp.SamplerStage{nlp.StageTopK, nlp.StageMinP, nlp.StageTemperature}, 0},
+		{[]string{"--samplers", "top_k;infill"}, []nlp.SamplerStage{nlp.StageTopK, nlp.StageInfill}, 0},
 		{[]string{"--samplers", ""}, []nlp.SamplerStage{}, 0},
 		{[]string{"--sampling-seq", "pk"}, []nlp.SamplerStage{nlp.StageTopP, nlp.StageTopK}, 0},
 		{[]string{"--samplers", "xtc", "--sampler-seq", "edskypmxt"}, nlp.DefaultSamplerStages(), 0},
@@ -467,7 +468,7 @@ func TestSamplerOrderFlags(t *testing.T) {
 			t.Errorf("%q: adaptive-p %v, %v", tc.args, *cfg.generation.AdaptiveTarget, *cfg.generation.AdaptiveDecay)
 		}
 	}
-	for _, args := range [][]string{{"--samplers", "top_k;infill"}, {"--sampler-seq", "kq"}, {"--adaptive-target", "1.1"}, {"--adaptive-decay", "1"}, {"--adaptive-decay", "-0.1"}} {
+	for _, args := range [][]string{{"--samplers", "top_k;top_q"}, {"--sampler-seq", "kq"}, {"--adaptive-target", "1.1"}, {"--adaptive-decay", "1"}, {"--adaptive-decay", "-0.1"}} {
 		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment); err == nil {
 			t.Errorf("%q was accepted", args)
 		}

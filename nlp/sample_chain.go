@@ -1,6 +1,7 @@
 package nlp
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -26,12 +27,15 @@ const (
 	StageMinP        SamplerStage = "min_p"       // MinP
 	StageXTC         SamplerStage = "xtc"         // XTCProbability, XTCThreshold
 	StageTemperature SamplerStage = "temperature" // Temperature, DynaTempRange, DynaTempExp
+	// StageInfill is for filling a gap in code, after top_k and top_p. It
+	// needs [WithInfill].
+	StageInfill SamplerStage = "infill"
 	// StageAdaptiveP replaces the final draw, wherever it is listed.
 	StageAdaptiveP SamplerStage = "adaptive_p"
 )
 
 // samplerStages lists every stage in llama.cpp's default order, which leaves
-// out adaptive_p, with the letter that --sampler-seq uses.
+// out infill and adaptive_p, with the letter that --sampler-seq uses.
 var samplerStages = []struct {
 	stage   SamplerStage
 	letter  rune
@@ -46,15 +50,16 @@ var samplerStages = []struct {
 	{StageMinP, 'm', nil},
 	{StageXTC, 'x', nil},
 	{StageTemperature, 't', []string{"temp"}},
+	{StageInfill, 'i', nil},
 	{StageAdaptiveP, 'a', nil},
 }
 
 // DefaultSamplerStages returns llama.cpp's default order: penalties, dry,
 // top_n_sigma, top_k, typ_p, top_p, min_p, xtc, temperature.
 func DefaultSamplerStages() []SamplerStage {
-	stages := make([]SamplerStage, 0, len(samplerStages)-1)
+	stages := make([]SamplerStage, 0, len(samplerStages))
 	for _, s := range samplerStages {
-		if s.stage != StageAdaptiveP {
+		if s.stage != StageInfill && s.stage != StageAdaptiveP {
 			stages = append(stages, s.stage)
 		}
 	}
@@ -84,7 +89,7 @@ next:
 
 // ParseSamplerSequence reads llama.cpp's short form with one letter per
 // stage: e penalties, d dry, s top_n_sigma, k top_k, y typ_p, p top_p,
-// m min_p, x xtc, t temperature, a adaptive_p.
+// m min_p, x xtc, t temperature, i infill, a adaptive_p.
 func ParseSamplerSequence(sequence string) ([]SamplerStage, error) {
 	stages := make([]SamplerStage, 0, len(sequence))
 next:
@@ -122,6 +127,10 @@ type SamplerChain struct {
 	target, decay    float64
 	weighted, weight float64
 
+	text func(id int) string // for StageInfill, nil without WithInfill
+	ends []int
+	end  int // the most likely of ends before any stage, or -1
+
 	// Scratch: scores by token, then the live tokens and values in their order.
 	logits                  []float64
 	live                    []int
@@ -143,6 +152,21 @@ func WithAdaptiveP(target, decay float64) SamplerChainOption {
 		panic(fmt.Sprintf("nlp: WithAdaptiveP(%v, %v) needs a target of at most 1 and a decay in [0, 0.99]", target, decay))
 	}
 	return func(c *SamplerChain) { c.target, c.decay = target, decay }
+}
+
+// WithInfill configures [StageInfill], llama.cpp's filter for
+// fill-in-the-middle prompts. text returns what a token adds to the output,
+// and ends are the tokens that end generation.
+//
+// The stage ends the text early rather than guess: only the end tokens stay if
+// three times their probability, multiplied by the number of candidates,
+// exceeds that of the others. Otherwise it counts a token together with the
+// tokens that its text begins, and drops tokens below 20 % and then those
+// below an equal share. If that leaves no text token, it picks the most likely
+// end token. If all of those are masked, it keeps the most likely token, where
+// llama.cpp would still end.
+func WithInfill(text func(id int) string, ends ...int) SamplerChainOption {
+	return func(c *SamplerChain) { c.text, c.ends = text, slices.Clone(ends) }
 }
 
 // NewSamplerChain returns a sampler that runs s's filters in the given order.
@@ -192,6 +216,8 @@ func (c *SamplerChain) active(stage SamplerStage) bool {
 		return s.XTCProbability > 0 && s.XTCThreshold > 0
 	case StageTemperature:
 		return s.Temperature != 1 || s.DynaTempRange > 0
+	case StageInfill:
+		return c.text != nil
 	}
 	return false
 }
@@ -292,6 +318,12 @@ func (c *SamplerChain) filter(logits []float64, history []int) []float64 {
 	if len(c.live) == 0 {
 		return nil
 	}
+	c.end = -1
+	for _, id := range c.ends {
+		if id >= 0 && id < len(logits) && logits[id] > math.Inf(-1) && (c.end < 0 || logits[id] > logits[c.end]) {
+			c.end = id
+		}
+	}
 	for _, stage := range c.Stages {
 		if c.active(stage) {
 			c.apply(stage, history)
@@ -389,6 +421,113 @@ func (c *SamplerChain) apply(stage SamplerStage, history []int) {
 		c.keep(func(i int) bool { return c.original[i] < s.XTCThreshold || c.probs[i] > 0 })
 	case StageTemperature:
 		c.temper()
+	case StageInfill:
+		c.infill()
+	}
+}
+
+// infill is described at [WithInfill].
+func (c *SamplerChain) infill() {
+	probs := c.softmax()
+	top := sampling.Argmax(probs)
+	isEnd := func(i int) bool { return slices.Contains(c.ends, c.live[i]) }
+	var ending, text float64
+	for i, p := range probs {
+		if isEnd(i) {
+			ending += p
+		} else {
+			text += p
+		}
+	}
+	if 3*ending*float64(len(probs)) > text {
+		c.keep(isEnd)
+		return
+	}
+	c.mergePrefixes(probs)
+	// Two passes: a fixed threshold, then an equal share of what is left.
+	threshold, scale, count := 0.2, 1.0, 0
+	for range 2 {
+		var sum float64
+		count = 0
+		for i, p := range probs {
+			switch {
+			case isEnd(i):
+				sum += p
+			case p/scale >= threshold:
+				sum += p
+				count++
+			default:
+				probs[i] = 0
+			}
+		}
+		threshold, scale = 1/float64(count+1), sum
+		if count == 0 {
+			break
+		}
+	}
+	switch {
+	case count > 0:
+		c.keep(func(i int) bool { return isEnd(i) || probs[i] > 0 })
+	case c.end >= 0:
+		c.keep(func(int) bool { return false })
+		c.live = append(c.live, c.end)
+		c.logits[c.end] = 0
+	default:
+		c.keep(func(i int) bool { return i == top })
+	}
+}
+
+// mergePrefixes adds up the probabilities of live tokens of which one's text
+// begins the other's. The more likely token of a pair gets the sum and the
+// other gets zero. Pairs are visited from the most likely token on, as in
+// llama.cpp. Sorting by text finds them without comparing all tokens.
+func (c *SamplerChain) mergePrefixes(probs []float64) {
+	type candidate struct {
+		text string
+		rank int
+	}
+	order := make([]int, len(probs)) // by falling probability
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(probs[b], probs[a]) })
+	sorted := make([]candidate, len(order))
+	texts := make([]string, len(order)) // by rank
+	for rank, i := range order {
+		texts[rank] = c.text(c.live[i])
+		sorted[rank] = candidate{texts[rank], rank}
+	}
+	slices.SortFunc(sorted, func(a, b candidate) int {
+		return cmp.Or(strings.Compare(a.text, b.text), cmp.Compare(a.rank, b.rank))
+	})
+	var longer []int
+	for rank, text := range texts {
+		i := order[rank]
+		if text == "" || probs[i] == 0 {
+			continue
+		}
+		first, _ := slices.BinarySearchFunc(sorted, text, func(a candidate, text string) int { return strings.Compare(a.text, text) })
+		longer = longer[:0]
+		for _, other := range sorted[first:] {
+			if !strings.HasPrefix(other.text, text) {
+				break
+			}
+			longer = append(longer, other.rank)
+		}
+		slices.Sort(longer)
+		for _, other := range longer {
+			j := order[other]
+			if j == i || probs[j] == 0 {
+				continue
+			}
+			if probs[j] > probs[i] {
+				probs[j] += probs[i]
+				probs[i] = 0
+				break
+			}
+			probs[i] += probs[j]
+			probs[j] = 0
+		}
 	}
 }
 

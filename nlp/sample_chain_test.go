@@ -327,7 +327,7 @@ func TestParseSamplerStages(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("%v %v, want %v", got, err, want)
 	}
-	for _, bad := range []string{"", "infill", "topq"} {
+	for _, bad := range []string{"", "topq"} {
 		if _, err := ParseSamplerStages("top_k", bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
@@ -335,11 +335,11 @@ func TestParseSamplerStages(t *testing.T) {
 	if got, err := ParseSamplerSequence("edskypmxt"); err != nil || !slices.Equal(got, DefaultSamplerStages()) {
 		t.Errorf("default sequence: %v %v", got, err)
 	}
-	if got, err := ParseSamplerSequence("a"); err != nil || !slices.Equal(got, []SamplerStage{StageAdaptiveP}) {
-		t.Errorf("adaptive_p letter: %v %v", got, err)
+	if got, err := ParseSamplerSequence("ia"); err != nil || !slices.Equal(got, []SamplerStage{StageInfill, StageAdaptiveP}) {
+		t.Errorf("infill and adaptive_p letters: %v %v", got, err)
 	}
-	if _, err := ParseSamplerSequence("ki"); err == nil {
-		t.Error("accepted the letter i")
+	if _, err := ParseSamplerSequence("kq"); err == nil {
+		t.Error("accepted the letter q")
 	}
 	for _, bad := range [][2]float64{{1.1, 0.5}, {0.5, 1}, {0.5, -0.1}, {math.NaN(), 0.5}, {0.5, math.NaN()}} {
 		func() {

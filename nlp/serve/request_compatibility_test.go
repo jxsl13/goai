@@ -203,6 +203,7 @@ func TestSamplersField(t *testing.T) {
 		{`,"samplers":null`, listed, chain(listed...)},
 		{`,"samplers":"k"`, listed, plain(1, 40, 0)},
 		{`,"adaptive_target":0.3`, nil, plain(0.8, 40, 0.9)},
+		{`,"samplers":["top_k","infill"]`, nil, chain(nlp.StageTopK, nlp.StageInfill)},
 		{`,"samplers":"ka"`, nil, plain(1, 40, 0)},
 		{`,"samplers":"ka","adaptive_target":0.3,"adaptive_decay":0.5`, nil, chain(nlp.StageTopK, nlp.StageAdaptiveP)},
 		{`,"samplers":"ka","adaptive_target":1.5`, nil, nil},
