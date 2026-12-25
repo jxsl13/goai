@@ -137,7 +137,7 @@ func TestInfillErrors(t *testing.T) {
 		{fim, `{"input_prefix":{},"input_suffix":"b"}`, http.StatusBadRequest, `"input_prefix" must be a string or an array`},
 		{fim, `{"input_prefix":"a","input_suffix":"b","input_extra":[{"filename":"x"}]}`, http.StatusBadRequest, `needs a "text" string`},
 		{fim, `{"input_prefix":"a","input_suffix":"b","n_predict":2,"max_tokens":2}`, http.StatusBadRequest, "only one of n_predict and max_tokens"},
-		{fim, `{"input_prefix":"a","input_suffix":"b","samplers":["top_k"]}`, http.StatusBadRequest, "samplers"},
+		{fim, `{"input_prefix":"a","input_suffix":"b","samplers":["top_q"]}`, http.StatusBadRequest, "samplers: nlp: unknown sampler"},
 	} {
 		w := post(infillHandler(t, c.fim, false, &seen), "/infill", c.body)
 		var reply errorResponse

@@ -165,6 +165,16 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		report.cache = calibrationRecord{}
 		return report, nil
 	}
+	if report.Source == "fresh" && cfg.automaticPool() {
+		// The largest pool of today rarely fits again tomorrow. Plan as if
+		// free memory had dropped a little, which leaves headroom.
+		settled, tighter := cfg, host
+		settled.planning.calibratedPool = chosen.PoolBytes
+		tighter.HostAvailable -= 16 << 20
+		if p, err := MakePlan(tighter, model, measured, settled); err == nil && p.Capacity == chosen.Capacity {
+			chosen = p
+		}
+	}
 	report.Plan = chosen
 	if err := report.saveStartupCalibration(cfg); err != nil {
 		fmt.Fprintf(atLevel(log, logWarning), "gollama: warning: could not write calibration cache: %v\n", err)
@@ -176,9 +186,11 @@ func (s *startupPlan) saveStartupCalibration(cfg settings) error {
 	if s.CachePath == "" {
 		return nil
 	}
-	// Only write a cache hit to anchor a larger automatic pool.
-	grow := s.Source == "cache" && cfg.automaticPool() && s.Plan.PoolBytes > s.cache.PoolBytes
-	if s.Source != "fresh" && !grow {
+	// Only write a cache hit to anchor a larger automatic pool, or one that
+	// is a little smaller. A large drop comes from another program.
+	drop := s.cache.PoolBytes - s.Plan.PoolBytes
+	moved := s.Source == "cache" && cfg.automaticPool() && s.Plan.PoolBytes > 0 && drop != 0 && drop < 2*poolTolerance(s.cache.PoolBytes)
+	if s.Source != "fresh" && !moved {
 		return nil
 	}
 	unlock, err := lockCalibration(s.CachePath)
@@ -186,7 +198,7 @@ func (s *startupPlan) saveStartupCalibration(cfg settings) error {
 		return err
 	}
 	defer unlock()
-	if grow {
+	if moved {
 		latest, err := readCalibration(s.CachePath)
 		if err != nil || latest == nil || latest.PoolBytes != s.cache.PoolBytes {
 			return err
