@@ -72,7 +72,7 @@ func TestPromptInspection(t *testing.T) {
 		{"/apply-template", `{` + chat + `}`, 200, `{"prompt":"` + strings.NewReplacer("<", `\u003c`, ">", `\u003e`).Replace(prompt) + `"}`},
 		{"/apply-template", `{"messages":[{"role":"user","content":"<b>"}]}`, 400, "reserved template marker"},
 		{"/apply-template", `{"messages":[]}`, 400, "nonempty messages"},
-		{"/apply-template", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://127.0.0.1:1/x.png"}}]}]}`, 400, ""},
+		{"/apply-template", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://127.0.0.1:1/x.png"}}]}]}`, 400, "image"},
 		// The prompt is longer than the context, which only matters for
 		// generation. The count is 52 bytes and BOS.
 		{"/v1/chat/completions/input_tokens", `{` + chat + `,"max_tokens":9}`, 200, `{"input_tokens":53,"object":"response.input_tokens"}`},
@@ -107,5 +107,28 @@ func TestTokenizeEmbedding(t *testing.T) {
 	}
 	if code := post(h, "/apply-template", `{}`).Code; code != http.StatusNotFound {
 		t.Errorf("apply-template status %d, want 404", code)
+	}
+}
+
+type bosTokenizer struct{ inspectTokenizer }
+
+func (t bosTokenizer) Decode(ids []int) string {
+	return strings.ReplaceAll(t.bytesTokenizer.Decode(ids), "\x01", "<bos>")
+}
+
+// TestApplyTemplateLeavesOutBOS checks that a template's own BOS is not in the
+// text, because tokenizing that text adds one.
+func TestApplyTemplateLeavesOutBOS(t *testing.T) {
+	tpl, err := nlp.NewChatTemplate("gemma")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(Config{Model: "m", Context: 16, Vocabulary: 256, BOS: new(1), Tokenizer: bosTokenizer{}, Template: tpl, Engine: testEngine(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := post(h, "/apply-template", `{"messages":[{"role":"user","content":"hi"}]}`).Body.String()
+	if !strings.HasPrefix(got, `{"prompt":"\u003cstart_of_turn\u003euser`) {
+		t.Errorf("prompt %s", got)
 	}
 }
