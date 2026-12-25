@@ -131,9 +131,10 @@ inline void project_quant_tile(device const float *x, device const uchar *w,
     uint token = pass ? tokens[src] : src;
     bool legacy = expertQuant == 2 || expertQuant == 6 || expertQuant == 8;
     bool mxfp4 = expertQuant == 39;
-    uint blockSize = legacy || mxfp4 ? 32 : 256;
+    bool mlx4 = expertQuant == 1000;
+    uint blockSize = legacy || mxfp4 ? 32 : mlx4 ? 64 : 256;
     uint blockBytes = mxfp4 ? 17 : expertQuant == 2 ? 18 : expertQuant == 6 ? 22 : expertQuant == 8 ? 34 :
-                      expertQuant == 13 ? 176 : expertQuant == 14 ? 210 : 144;
+                      expertQuant == 13 ? 176 : expertQuant == 14 ? 210 : mlx4 ? 36 : 144;
     w += (size_t(tile.expert)*n + col0+wr) * (k/blockSize*blockBytes);
 
     simdgroup_float8x8 acc[weightFragments];
@@ -146,7 +147,21 @@ inline void project_quant_tile(device const float *x, device const uchar *w,
         device const uchar *block = w + (base/blockSize)*blockBytes;
         ushort sub = (base/32)%8;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (mxfp4) {
+        if (mlx4) {
+            // MLX4 rows hold their k/2 code bytes (the even value in the
+            // low nibble), then one bfloat16 (scale, bias) pair per group.
+            uint pair = *(device const uint *)(w + k/2 + 4*(base/64));
+            float scale = as_type<float>(pair << 16);
+            float offset = as_type<float>(pair & 0xffff0000u);
+            device const uchar *codes = w + base/2 + wk/2;
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < 16; i++) {
+                uint inner = wk + i;
+                uint q = (codes[i/2] >> (4*(i%2))) & 15;
+                uint fragmentIndex = (inner/8)*8 + wr/8;
+                weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = scale*float(q) + offset;
+            }
+        } else if (mxfp4) {
             float scale = expert_mxfp4_scale(block[0]);
             #pragma clang loop unroll(full)
             for (ushort i = 0; i < 16; i++) {

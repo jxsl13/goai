@@ -6,8 +6,12 @@
 // packed codes in uint32 words, name.scales and name.biases hold one bfloat16
 // scale and bias per group. [Open] supports affine 4-bit groups of 64, the
 // format of the common "4bit" checkpoints, and returns those matrices as
-// [gguf.MLX4] tensors that goai's quantized layers multiply directly. Other
-// tensors keep their float type.
+// [gguf.MLX4] tensors that goai's quantized layers multiply directly. Stacks
+// of matrices, such as the experts of a routed model ([experts, out, in]),
+// keep their leading dimensions. A checkpoint may quantize single modules
+// differently ("quantization": {"<module>": {"bits": 8, ...}}): such 8-bit
+// modules, typically small routers, are decoded to F32, as llama.cpp's
+// converter stores them. Other tensors keep their float type.
 //
 // In plain terms: MLX checkpoints are a common way to share models for
 // Macs, and their 4-bit files are smaller than most 4-bit GGUF files. This
@@ -38,8 +42,9 @@ type Checkpoint struct {
 	// Config is the decoded config.json.
 	Config map[string]any
 	// Tensors maps tensor names to their data. A quantized matrix appears
-	// once, under its name.weight key, as an MLX4 tensor of shape [out, in];
-	// its scales and biases are folded into the blocks.
+	// once, under its name.weight key: 4-bit as an MLX4 tensor of shape
+	// [..., out, in] with its scales and biases folded into the blocks,
+	// 8-bit decoded to F32.
 	Tensors map[string]gguf.QuantTensor
 }
 
@@ -78,8 +83,9 @@ type located struct {
 }
 
 // Open reads the MLX checkpoint in dir. It refuses quantization other than
-// affine 4-bit with groups of 64, and tensor types other than F32, F16 and
-// BF16, unless a filter passed with [WithTensorFilter] skips them.
+// affine groups of 64 with 4 bits, or 8 bits for single modules, and tensor
+// types other than F32, F16 and BF16, unless a filter passed with
+// [WithTensorFilter] skips them.
 func Open(dir string, opts ...Option) (*Checkpoint, error) {
 	o := options{keep: func(string) bool { return true }}
 	for _, opt := range opts {
@@ -93,7 +99,8 @@ func Open(dir string, opts ...Option) (*Checkpoint, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("mlx: config.json: %w", err)
 	}
-	if err := checkQuantization(cfg); err != nil {
+	bits, err := quantization(cfg)
+	if err != nil {
 		return nil, err
 	}
 
@@ -153,7 +160,14 @@ func Open(dir string, opts ...Option) (*Checkpoint, error) {
 			if !ok1 || !ok2 {
 				return nil, fmt.Errorf("mlx: quantized %s lacks scales or biases", name)
 			}
-			t, err = readQuantized(name, all[name], scales, biases)
+			b, ok := bits[base]
+			if !ok {
+				b = bits[""]
+			}
+			if b == 0 {
+				return nil, fmt.Errorf("mlx: %s is quantized, but config.json does not quantize it", name)
+			}
+			t, err = readQuantized(name, all[name], scales, biases, b)
 		} else {
 			t, err = readFloat(name, all[name])
 		}
@@ -165,35 +179,53 @@ func Open(dir string, opts ...Option) (*Checkpoint, error) {
 	return ck, nil
 }
 
-// checkQuantization accepts a missing quantization block (a float
-// checkpoint) or affine 4-bit groups of 64.
-func checkQuantization(cfg map[string]any) error {
+// quantization returns the bits of each quantized module: the default under
+// the key "", and per-module overrides under the module path (the tensor name
+// without ".weight"); 0 means unquantized. A missing quantization block is a
+// float checkpoint. Only affine groups of 64 are accepted, with 4 bits by
+// default and 4 or 8 bits for single modules.
+func quantization(cfg map[string]any) (map[string]int, error) {
 	q, ok := cfg["quantization"].(map[string]any)
 	if !ok {
 		q, ok = cfg["quantization_config"].(map[string]any)
 	}
 	if !ok {
-		return nil
+		return map[string]int{"": 0}, nil
 	}
-	for key, v := range q {
-		switch key {
-		case "group_size", "bits", "mode":
-		default:
-			if _, perLayer := v.(map[string]any); perLayer || v == false {
-				return fmt.Errorf("mlx: per-layer quantization (%q) is not supported", key)
+	check := func(where string, spec map[string]any, allowed ...float64) (int, error) {
+		if g, _ := spec["group_size"].(float64); g != groupSize {
+			return 0, fmt.Errorf("mlx: quantization%s group_size %v, only %d is supported", where, spec["group_size"], groupSize)
+		}
+		b, _ := spec["bits"].(float64)
+		for _, a := range allowed {
+			if b == a {
+				if m, ok := spec["mode"]; ok && m != "affine" {
+					return 0, fmt.Errorf("mlx: quantization%s mode %v, only affine is supported", where, m)
+				}
+				return int(b), nil
 			}
 		}
+		return 0, fmt.Errorf("mlx: quantization%s bits %v, supported: %v", where, spec["bits"], allowed)
 	}
-	if g, _ := q["group_size"].(float64); g != groupSize {
-		return fmt.Errorf("mlx: quantization group_size %v, only %d is supported", q["group_size"], groupSize)
+	def, err := check("", q, 4)
+	if err != nil {
+		return nil, err
 	}
-	if b, _ := q["bits"].(float64); b != 4 {
-		return fmt.Errorf("mlx: quantization bits %v, only 4 is supported", q["bits"])
+	bits := map[string]int{"": def}
+	for key, v := range q {
+		switch spec := v.(type) {
+		case map[string]any:
+			if bits[key], err = check(" of "+key, spec, 4, 8); err != nil {
+				return nil, err
+			}
+		case bool:
+			if spec {
+				return nil, fmt.Errorf("mlx: quantization of %s is true; give its group_size and bits", key)
+			}
+			bits[key] = 0
+		}
 	}
-	if m, ok := q["mode"]; ok && m != "affine" {
-		return fmt.Errorf("mlx: quantization mode %v, only affine is supported", m)
-	}
-	return nil
+	return bits, nil
 }
 
 func readHeader(f *os.File) (map[string]entry, int64, int64, error) {
@@ -264,19 +296,32 @@ func (l located) read(name, dtype string, width int64) ([]byte, error) {
 	return b, nil
 }
 
-// readQuantized interleaves codes, scales and biases into MLX4 blocks.
-func readQuantized(name string, w, scales, biases located) (gguf.QuantTensor, error) {
-	if len(w.Shape) != 2 || len(scales.Shape) != 2 || len(biases.Shape) != 2 {
-		return gguf.QuantTensor{}, fmt.Errorf("mlx: quantized %s must be a matrix, got shapes %v, %v, %v", name, w.Shape, scales.Shape, biases.Shape)
+// readQuantized decodes an affine-quantized tensor of shape [..., out, in]:
+// 4-bit codes are interleaved with their scales and biases into MLX4 blocks,
+// 8-bit codes are decoded to F32.
+func readQuantized(name string, w, scales, biases located, bits int) (gguf.QuantTensor, error) {
+	dims := len(w.Shape)
+	if dims < 2 || len(scales.Shape) != dims || len(biases.Shape) != dims {
+		return gguf.QuantTensor{}, fmt.Errorf("mlx: quantized %s must be a matrix or a stack of matrices, got shapes %v, %v, %v", name, w.Shape, scales.Shape, biases.Shape)
 	}
-	rows, words, groups := w.Shape[0], w.Shape[1], scales.Shape[1]
-	if scales.Shape[0] != rows || biases.Shape[0] != rows || biases.Shape[1] != groups {
+	rows := int64(1)
+	shape := make(tensor.Shape, dims)
+	for i, d := range w.Shape[:dims-1] {
+		if d <= 0 || scales.Shape[i] != d || biases.Shape[i] != d || rows > maxElements/d {
+			return gguf.QuantTensor{}, fmt.Errorf("mlx: quantized %s shapes %v, %v, %v disagree", name, w.Shape, scales.Shape, biases.Shape)
+		}
+		rows *= d
+		shape[i] = int(d)
+	}
+	words, groups := w.Shape[dims-1], scales.Shape[dims-1]
+	if biases.Shape[dims-1] != groups {
 		return gguf.QuantTensor{}, fmt.Errorf("mlx: quantized %s shapes %v, %v, %v disagree", name, w.Shape, scales.Shape, biases.Shape)
 	}
-	// Four bits per weight and 64 weights per group mean 8 words per group.
-	if words != 8*groups {
-		return gguf.QuantTensor{}, fmt.Errorf("mlx: quantized %s has %d code words for %d groups; only 4-bit groups of %d are supported", name, words, groups, groupSize)
+	// A group of 64 codes fills 64*bits/32 words: 8 for 4 bits, 16 for 8.
+	if words != int64(2*bits)*groups {
+		return gguf.QuantTensor{}, fmt.Errorf("mlx: quantized %s has %d code words for %d groups of %d %d-bit codes", name, words, groups, groupSize, bits)
 	}
+	shape[dims-1] = int(groups * groupSize)
 	codes, err := w.read(name, "U32", 4)
 	if err != nil {
 		return gguf.QuantTensor{}, err
@@ -290,6 +335,17 @@ func readQuantized(name string, w, scales, biases located) (gguf.QuantTensor, er
 		return gguf.QuantTensor{}, err
 	}
 	n := rows * groups
+	if bits == 8 {
+		// Each little-endian word holds four codes, the first in the low byte.
+		out := make([]byte, 4*n*groupSize)
+		for g := range n {
+			scale, bias := bf16(s[2*g:]), bf16(b[2*g:])
+			for i, q := range codes[64*g : 64*g+64] {
+				binary.LittleEndian.PutUint32(out[4*(64*g+int64(i)):], math.Float32bits(scale*float32(q)+bias))
+			}
+		}
+		return gguf.QuantTensor{Data: out, GGType: uint32(gguf.F32), Shape: shape}, nil
+	}
 	out := make([]byte, n*blockBytes)
 	for g := range n {
 		blk := out[g*blockBytes : (g+1)*blockBytes]
@@ -299,7 +355,11 @@ func readQuantized(name string, w, scales, biases located) (gguf.QuantTensor, er
 		// bytes already hold two elements each, the even one low.
 		copy(blk[4:], codes[32*g:32*g+32])
 	}
-	return gguf.QuantTensor{Data: out, GGType: uint32(gguf.MLX4), Shape: tensor.Shape{int(rows), int(groups * groupSize)}}, nil
+	return gguf.QuantTensor{Data: out, GGType: uint32(gguf.MLX4), Shape: shape}, nil
+}
+
+func bf16(p []byte) float32 {
+	return math.Float32frombits(uint32(binary.LittleEndian.Uint16(p)) << 16)
 }
 
 func readFloat(name string, l located) (gguf.QuantTensor, error) {
