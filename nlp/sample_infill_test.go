@@ -151,10 +151,16 @@ func TestInfillEnd(t *testing.T) {
 // filter before it.
 func BenchmarkInfillFullVocabulary(b *testing.B) {
 	rng := rand.New(rand.NewPCG(7, 8))
-	texts := make([]string, 150000)
-	for i := range texts {
+	texts := make([]string, 0, 150000)
+	seen := map[string]bool{}
+	for len(texts) < cap(texts) {
+		text := ""
 		for range 1 + rng.IntN(8) {
-			texts[i] += string(rune('a' + rng.IntN(26)))
+			text += string(rune('a' + rng.IntN(26)))
+		}
+		if !seen[text] {
+			seen[text] = true
+			texts = append(texts, text)
 		}
 	}
 	logits := chainFixture(rng, len(texts))

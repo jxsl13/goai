@@ -512,14 +512,13 @@ func (c *SamplerChain) mergePrefixes(probs []float64) {
 			if !strings.HasPrefix(other.text, text) {
 				break
 			}
-			longer = append(longer, other.rank)
+			if j := order[other.rank]; j != i && probs[j] > 0 {
+				longer = append(longer, other.rank)
+			}
 		}
 		slices.Sort(longer)
 		for _, other := range longer {
 			j := order[other]
-			if j == i || probs[j] == 0 {
-				continue
-			}
 			if probs[j] > probs[i] {
 				probs[j] += probs[i]
 				probs[i] = 0
