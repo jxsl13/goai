@@ -241,13 +241,16 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 	if err != nil {
 		return out, err
 	}
-	if len(s.cfg.Generation.DRYBreakers) != 0 {
-		switch base := sampler.(type) {
-		case *nlp.Sampler:
-			nlp.WithDRYBreakers(s.dryBreakers()...)(base)
-		case *nlp.SamplerChain:
-			nlp.WithDRYBreakers(s.dryBreakers()...)(base.Sampler)
+	base, _ := sampler.(*nlp.Sampler)
+	if chain, ok := sampler.(*nlp.SamplerChain); ok {
+		base = chain.Sampler
+	}
+	if base != nil && base.DRYMultiplier > 0 {
+		breakers := s.dryBreakers()
+		if req.DRYSequenceBreakers != nil {
+			breakers = s.tokensWith(req.DRYSequenceBreakers)
 		}
+		nlp.WithDRYBreakers(breakers...)(base)
 	}
 	// The default grammar yields to JSON output, tools and ignore_eos, like
 	// llama-server's --grammar; response_format "text" keeps it.
@@ -408,14 +411,23 @@ func (s *server) grammarSampler(inner nlp.TokenSampler, prefill string) (nlp.Tok
 // default DRY sequence breakers.
 func (s *server) dryBreakers() []int {
 	s.breakerOnce.Do(func() {
-		for id := range s.cfg.Vocabulary {
-			text := s.cfg.Tokenizer.Decode([]int{id})
-			if slices.ContainsFunc(s.cfg.Generation.DRYBreakers, func(b string) bool { return strings.Contains(text, b) }) {
-				s.breakerIDs = append(s.breakerIDs, id)
-			}
-		}
+		s.breakerIDs = s.tokensWith(s.cfg.Generation.DRYBreakers)
 	})
 	return s.breakerIDs
+}
+
+// tokensWith returns the ids of every token whose text contains one of parts.
+func (s *server) tokensWith(parts []string) (ids []int) {
+	if len(parts) == 0 {
+		return nil
+	}
+	for id := range s.cfg.Vocabulary {
+		text := s.cfg.Tokenizer.Decode([]int{id})
+		if slices.ContainsFunc(parts, func(b string) bool { return strings.Contains(text, b) }) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec, prefill string) (nlp.TokenSampler, error) {
@@ -474,6 +486,9 @@ func parseStops(raw json.RawMessage) ([]string, error) {
 	return list, nil
 }
 
+// maxDRYBreakers is llama.cpp's LLAMA_DRY_MAX_SEQ_BREAKERS.
+const maxDRYBreakers = 64
+
 func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenSampler, error) {
 	var seed uint64
 	switch {
@@ -509,6 +524,18 @@ func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenS
 		{"min_p", req.MinP, 0, 1, nlp.WithMinP},
 		{"frequency_penalty", req.FrequencyPenalty, -2, 2, nlp.WithFrequencyPenalty},
 		{"presence_penalty", req.PresencePenalty, -2, 2, nlp.WithPresencePenalty},
+		{"typical_p", req.Typical, 0, 1, nlp.WithTypical},
+		{"top_n_sigma", req.TopNSigma, -math.MaxFloat64, math.MaxFloat64, nlp.WithTopNSigma},
+		{"xtc_probability", req.XTCProbability, 0, 1, nlp.WithXTC},
+		{"xtc_threshold", req.XTCThreshold, 0, 1, nlp.WithXTCThreshold},
+		{"dynatemp_range", req.DynaTempRange, 0, math.MaxFloat64, func(v float64) nlp.SamplerOption {
+			return func(s *nlp.Sampler) { s.DynaTempRange = v }
+		}},
+		{"dynatemp_exponent", req.DynaTempExponent, math.SmallestNonzeroFloat64, math.MaxFloat64, func(v float64) nlp.SamplerOption {
+			return func(s *nlp.Sampler) { s.DynaTempExp = v }
+		}},
+		{"dry_multiplier", req.DRYMultiplier, 0, math.MaxFloat64, nlp.WithDRY},
+		{"dry_base", req.DRYBase, 1, math.MaxFloat64, nlp.WithDRYBase},
 	} {
 		if f.value != nil {
 			if *f.value < f.low || *f.value > f.high {
@@ -530,6 +557,25 @@ func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenS
 		default:
 			sampler.PenaltyLastN = *n
 		}
+	}
+	if n := req.DRYAllowedLength; n != nil {
+		if *n < 1 {
+			return nil, fmt.Errorf("dry_allowed_length must be positive")
+		}
+		sampler.DRYAllowedLen = *n
+	}
+	if n := cmp.Or(req.DRYPenaltyLastN, defaults.DRYLastN); n != nil {
+		switch {
+		case *n < -1:
+			return nil, fmt.Errorf("dry_penalty_last_n must be at least -1")
+		case *n == 0:
+			sampler.DRYMultiplier = 0
+		default:
+			sampler.DRYRange = max(*n, 0)
+		}
+	}
+	if b := req.DRYSequenceBreakers; b != nil && (len(b) == 0 || len(b) > maxDRYBreakers || slices.Contains(b, "")) {
+		return nil, fmt.Errorf("dry_sequence_breakers must hold 1 to %d nonempty strings", maxDRYBreakers)
 	}
 	mode, eta, tau, err := mirostatParameters(req, defaults)
 	if err != nil {

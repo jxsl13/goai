@@ -244,6 +244,8 @@ Like llama-server, gollama applies the temperature after the other filters: top-
 
 The names are `penalties`, `dry`, `top_n_sigma`, `top_k`, `typ_p`, `top_p`, `min_p`, `xtc`, `temperature` and `adaptive_p`, and the default is `--sampler-seq edskypmxt`. Without `temperature`, `--temp` has no effect. `adaptive_p` prefers tokens whose probability is near `--adaptive-target`, always as the last step. A request can set `samplers` to an array of names or a string of letters, and `adaptive_target` and `adaptive_decay`. Unknown names are an error, and so is llama-server's `infill` stage.
 
+Requests can also set llama-server's fields for each filter: `typical_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `dynatemp_range`, `dynatemp_exponent`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n` and `dry_sequence_breakers`. The server's options are the defaults.
+
 Orders that only leave filters out, or that move the temperature before the filters, keep the fast sampling paths on Metal. Other orders and `adaptive_p` read the scores of the whole vocabulary on the CPU for every token. With `top_p` first, Gemma 3 1B (262,144 tokens of vocabulary) decodes 71 instead of 125 tokens/s on an M2 Pro. Larger models lose less, because the cost per token stays the same.
 
 gollama renders chat templates natively. It detects the renderer from the
@@ -673,7 +675,8 @@ sampling chain.
 presence penalties. A chat or completion request can set `repeat_last_n`
 to override the window, including re-enabling penalties. Negative windows
 are rejected as in b13417. For the entire history, use the context size. Use `--repeat-penalty 1`.
-`--dry-penalty-last-n 0` turns DRY off, as in llama-server.
+`--dry-penalty-last-n` also defaults to 64. Zero turns DRY off, and -1 scans the
+whole context.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
 

@@ -126,6 +126,9 @@ type GenerationDefaults struct {
 	// Grammar is a GBNF grammar that constrains requests without a
 	// response_format, tools or ignore_eos. The model needs an EOS token.
 	Grammar string
+	// DRYLastN limits the history that DRY scans. Zero disables DRY, and -1
+	// scans everything. Nil keeps the range of the sampler.
+	DRYLastN *int
 	// DRYBreakers are strings at which DRY repetition matches stop, as
 	// llama.cpp's dry_sequence_breakers: every token whose text contains one
 	// of them is a breaker.
@@ -305,6 +308,12 @@ func New(cfg Config) (http.Handler, error) {
 		if _, err := nlp.NewGrammarGuide(cfg.Generation.Grammar, nil); err != nil {
 			return nil, fmt.Errorf("serve: default grammar: %w", err)
 		}
+	}
+	if n := cfg.Generation.DRYLastN; n != nil {
+		if *n < -1 {
+			return nil, fmt.Errorf("serve: invalid default DRY range %d", *n)
+		}
+		cfg.Generation.DRYLastN = new(*n)
 	}
 	cfg.Generation.DRYBreakers = slices.Clone(cfg.Generation.DRYBreakers)
 	if slices.Contains(cfg.Generation.DRYBreakers, "") {
