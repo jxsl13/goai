@@ -169,7 +169,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 	if err != nil {
 		if req.Stream {
 			if ctx.Err() == nil && format != nil {
-				format.fail(w, err.Error())
+				format.fail(w, head, err.Error())
 			} else if ctx.Err() == nil {
 				_ = sendEvent(w, errorResponse{Error: apiError{Message: err.Error(), Type: "server_error", Code: "generation_failed"}})
 				_, _ = io.WriteString(w, "data: [DONE]\n\n")

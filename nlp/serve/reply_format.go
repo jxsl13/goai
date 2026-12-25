@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 )
 
 // replyFormat writes one chat reply in the format of an API other than
@@ -15,7 +16,7 @@ type replyFormat interface {
 	// end completes a stream, which may have had no delta.
 	end(w http.ResponseWriter, head replyHead, result replyResult) error
 	// fail ends a stream after an error.
-	fail(w http.ResponseWriter, message string)
+	fail(w http.ResponseWriter, head replyHead, message string)
 	// whole writes a reply that is not streamed.
 	whole(w http.ResponseWriter, head replyHead, result replyResult)
 }
@@ -35,6 +36,26 @@ type replyResult struct {
 	finish  string // "stop", "length" or "tool_calls"
 	stop    string // the stop string that ended the reply
 	usage   *usage
+}
+
+// orderToolResults puts each run of tool messages into the order of the calls
+// that they answer, which templates need and other APIs do not ask for.
+func orderToolResults(messages []inputMessage) {
+	for i := 0; i < len(messages); i++ {
+		end := i
+		for end < len(messages) && messages[end].Role == "tool" {
+			end++
+		}
+		if i == 0 || end == i {
+			continue
+		}
+		calls := messages[i-1].ToolCalls
+		place := func(m inputMessage) int {
+			return slices.IndexFunc(calls, func(c toolCall) bool { return c.ID == m.ToolCallID })
+		}
+		slices.SortStableFunc(messages[i:end], func(a, b inputMessage) int { return place(a) - place(b) })
+		i = end - 1
+	}
 }
 
 // sendNamedEvent sends an event whose data repeats its name as "type".

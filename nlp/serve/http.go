@@ -425,13 +425,15 @@ func New(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("POST /tokenize", s.tokenize)
 	mux.HandleFunc("POST /detokenize", s.detokenize)
 	if cfg.Engine != nil {
-		// llama-server also serves the chat paths without /v1. Its other short
+		// llama-server also serves these paths without /v1. Its other short
 		// paths answer in a different format.
 		for _, prefix := range []string{"", "/v1"} {
 			mux.HandleFunc("POST "+prefix+"/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 				s.complete(w, r, true)
 			})
 			mux.HandleFunc("POST "+prefix+"/chat/completions/input_tokens", s.countChatTokens)
+			mux.HandleFunc("POST "+prefix+"/responses", s.responses)
+			mux.HandleFunc("POST "+prefix+"/responses/input_tokens", s.countResponseTokens)
 		}
 		mux.HandleFunc("POST /apply-template", s.applyTemplate)
 		mux.HandleFunc("POST /v1/messages", s.messages)

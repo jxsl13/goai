@@ -131,11 +131,15 @@ func (s *server) applyTemplate(w http.ResponseWriter, r *http.Request) {
 // /v1/chat/completions/input_tokens: the prompt length of a chat request.
 func (s *server) countChatTokens(w http.ResponseWriter, r *http.Request) {
 	if tokens, _, ok := s.renderOnly(w, r); ok {
-		writeJSON(w, http.StatusOK, struct {
-			InputTokens int    `json:"input_tokens"`
-			Object      string `json:"object"`
-		}{len(tokens), "response.input_tokens"})
+		writeTokenCount(w, len(tokens))
 	}
+}
+
+func writeTokenCount(w http.ResponseWriter, n int) {
+	writeJSON(w, http.StatusOK, struct {
+		InputTokens int    `json:"input_tokens"`
+		Object      string `json:"object"`
+	}{n, "response.input_tokens"})
 }
 
 // renderOnly renders the chat request in r without generating from it. After

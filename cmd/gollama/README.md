@@ -514,6 +514,26 @@ action. gollama refuses server tools such as web search, documents, images in
 tool results, and `tool_choice` `any` and `tool`. Signatures of thinking
 blocks are empty. With tools, a streamed reply arrives in one piece at the end.
 
+## OpenAI Responses API
+
+`POST /v1/responses` accepts requests of OpenAI's Responses API and streams
+its documented events. `POST /v1/responses/input_tokens` counts the prompt
+tokens. Both also work without `/v1`.
+
+| Field | gollama |
+|---|---|
+| `instructions`, `system` and `developer` messages | Those before the first other item become one system message. |
+| `input` | Text, messages, reasoning with readable content, `function_call` and `function_call_output`. One image per request, with `--mmproj`. |
+| `tools` | Functions. Other types, such as web search and custom tools, are not shown to the model, as in llama-server. `strict` is not enforced. |
+| `reasoning.effort` | The closest level of the template. Templates without a thinking mode ignore it. |
+| `text.format` | `text`, `json_object` or `json_schema`, the last two not together with tools. |
+| `max_output_tokens` | Shortened to the room left in the context. |
+| `extra_params` | Fields of the chat endpoint such as `min_p`, as in llama-server. |
+
+gollama stores no responses: it refuses `previous_response_id`,
+`conversation` and `background`, so send the whole input each time. It ignores
+unknown fields. With tools, a streamed reply arrives in one piece at the end.
+
 ## What gollama chooses for you
 
 On Metal, `gollama -m model.gguf` sizes the context and KV pool from the
