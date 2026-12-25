@@ -399,9 +399,12 @@ func (cfg settings) automaticPool() bool {
 // stablePool treats a previous fit as a preference, never as permission
 // to allocate more than today's budget. Ignore transient gains of up to
 // 1 GiB (four growth extents), bounded to a sixth of the previous pool.
-// Take a larger fit if it unlocks the full trained context.
+// Take a larger fit if it unlocks the full trained context. After a drop of
+// less than that, leave headroom, so that the next launches find a pool that
+// still fits when free memory varies by a few MiB.
 func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.MetalMemoryCapacity, previous int64) gpu.MetalMemoryCapacity {
-	if previous <= 0 || previous >= fit.PoolBytes {
+	tolerance := poolTolerance(previous)
+	if previous <= 0 || previous == fit.PoolBytes || previous-fit.PoolBytes >= tolerance {
 		return fit
 	}
 	// When memory recovers enough for a full context, keep the full
@@ -425,14 +428,18 @@ func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.Metal
 		}
 		return fit
 	}
-	trial := req
-	trial.PoolBytes = previous
-	candidate, err := model.PlanMetalMemory(trial)
-	if err != nil || candidate.PoolTokens*perToken != previous || candidate.Context < min(4096, model.TrainedContext) {
-		return fit
+	candidate := fit
+	shrinks := previous > fit.PoolBytes
+	if !shrinks {
+		trial := req
+		trial.PoolBytes = previous
+		var err error
+		candidate, err = model.PlanMetalMemory(trial)
+		if err != nil || candidate.PoolTokens*perToken != previous || candidate.Context < min(4096, model.TrainedContext) {
+			return fit
+		}
 	}
-	tolerance := min(gib, previous/6)
-	if fit.PoolBytes-previous > tolerance {
+	if shrinks || fit.PoolBytes-previous > tolerance {
 		// Avoid anchoring future launches to a transient peak. While the
 		// context is memory-limited, reserve at most a quarter extent and
 		// only if the smaller fit still clears the growth threshold.
@@ -442,25 +449,42 @@ func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.Metal
 			headroom = min(headroom, 64<<20)
 			minimumGain = tolerance
 		}
-		trial = req
+		trial := req
 		trial.Budget -= headroom
+		var err error
 		candidate, err = model.PlanMetalMemory(trial)
-		if err != nil || candidate.PoolBytes-previous <= minimumGain {
+		if err != nil || !shrinks && candidate.PoolBytes-previous <= minimumGain {
 			return fit
 		}
 	}
 	if fit.Context == model.TrainedContext {
 		// A complete request is worth more than extra headroom. Count
 		// the final page of each request even for unaligned contexts.
-		req.PoolTokens = int64(fit.Context)
-		one, err := model.PlanMetalMemory(req)
-		if err != nil || candidate.Context < fit.Context ||
-			candidate.PoolTokens/one.PoolTokens < fit.PoolTokens/one.PoolTokens {
+		full := req
+		full.PoolTokens = int64(fit.Context)
+		one, err := model.PlanMetalMemory(full)
+		if err != nil {
+			return fit
+		}
+		requests := func(c gpu.MetalMemoryCapacity) int64 { return c.PoolTokens / one.PoolTokens }
+		if shrinks && requests(candidate) < requests(fit) {
+			// Keep the last request if the smallest headroom allows it.
+			trial := req
+			trial.Budget -= min(tolerance, 64<<20)
+			if candidate, err = model.PlanMetalMemory(trial); err != nil {
+				return fit
+			}
+		}
+		if candidate.Context < fit.Context || requests(candidate) < requests(fit) {
 			return fit
 		}
 	}
 	return candidate
 }
+
+// poolTolerance is the change of free memory that does not count as a new
+// situation for a pool of the given size.
+func poolTolerance(pool int64) int64 { return min(gib, pool/6) }
 
 func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, user settings) (AdmissionPolicy, error) {
 	var measured []gpu.DecodeTiming

@@ -108,7 +108,7 @@ func TestDefaultGrammar(t *testing.T) {
 // token containing them.
 func TestDefaultDRYBreakers(t *testing.T) {
 	var breakers []int
-	h, err := newDefaultsHandler(t, GenerationDefaults{DRYBreakers: []string{"\n", ":"}},
+	h, err := newDefaultsHandler(t, GenerationDefaults{SamplerOptions: []nlp.SamplerOption{nlp.WithDRY(1)}, DRYBreakers: []string{"\n", ":"}},
 		testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
 			s, ok := req.Sampler.(*nlp.Sampler)
 			if !ok {

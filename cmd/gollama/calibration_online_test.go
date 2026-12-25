@@ -248,3 +248,81 @@ func TestConcurrentServingCalibration(t *testing.T) {
 		t.Fatalf("saved %d of %d sessions", len(got.Observed), sessions)
 	}
 }
+
+func TestOnlineAdmissionRetriesBlockingTiming(t *testing.T) {
+	policy := AdmissionPolicy{
+		Adaptive: true, MinStreamTPS: 10, MinThroughputGain: 0.01,
+		cost: gpu.FitDecodeCost([]gpu.DecodeTiming{
+			{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond},
+			{Streams: 2, KVTokens: 1024, Step: 50 * time.Millisecond},
+		}, 0, 0),
+	}
+	slow := gpu.DecodeTiming{Streams: 2, KVTokens: 1024, Step: 90 * time.Millisecond}
+	// The stored timing comes from an earlier process.
+	policy.observed = collectDecodeObservations([]decodeObservation{
+		{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond, Samples: matureDecodeSamples},
+		{Streams: 2, KVTokens: 1024, Step: slow.Step, Samples: matureDecodeSamples},
+	})
+	ctrl := newOnlineAdmission(policy, 4, planningHost(32))
+	clock := time.Unix(0, 0)
+	ctrl.now = func() time.Time { return clock }
+	next := gpu.AdmissionState{Running: 1, KVTokens: 512, CandidatePrompt: 512}
+	expect := func(want bool, when string) {
+		t.Helper()
+		if got := ctrl.admit(next); got != want {
+			t.Fatalf("%s: admitted = %t", when, got)
+		}
+	}
+	learn := func(step time.Duration) {
+		for range matureDecodeSamples {
+			ctrl.observe(gpu.DecodeTiming{Streams: 2, KVTokens: 1024, Step: step})
+		}
+	}
+	expect(false, "first request")
+	clock = clock.Add(firstDecodeRetry - 1)
+	expect(false, "before the retry")
+	clock = clock.Add(1)
+	expect(true, "at the retry")
+
+	// Still slow: wait twice as long.
+	learn(slow.Step)
+	expect(false, "slow again")
+	clock = clock.Add(2*firstDecodeRetry - 1)
+	expect(false, "before the second retry")
+	clock = clock.Add(1)
+	expect(true, "at the second retry")
+
+	// The other program is gone. The new timing replaces the stored one.
+	learn(50 * time.Millisecond)
+	expect(true, "fast again")
+	points := ctrl.persistentSamples()
+	if len(points) != 1 || points[0].Step != 50*time.Millisecond {
+		t.Fatalf("stored timings: %+v", points)
+	}
+	if policy.observed[decodeBucketAt(2, 1024)].Step != slow.Step {
+		t.Fatal("the retry changed the shared startup timings")
+	}
+}
+
+func TestOnlineAdmissionKeepsCalibratedRefusal(t *testing.T) {
+	policy := AdmissionPolicy{
+		Adaptive: true, MinStreamTPS: 10, MinThroughputGain: 0.01,
+		cost: gpu.FitDecodeCost([]gpu.DecodeTiming{
+			{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond},
+			{Streams: 2, KVTokens: 1024, Step: 120 * time.Millisecond},
+		}, 0, 0),
+	}
+	ctrl := newOnlineAdmission(policy, 4, planningHost(32))
+	clock := time.Unix(0, 0)
+	ctrl.now = func() time.Time { return clock }
+	for range matureDecodeSamples {
+		ctrl.observe(gpu.DecodeTiming{Streams: 2, KVTokens: 1024, Step: 120 * time.Millisecond})
+	}
+	next := gpu.AdmissionState{Running: 1, KVTokens: 512, CandidatePrompt: 512}
+	for range 4 {
+		if ctrl.admit(next) || ctrl.status().MatureBuckets != 1 {
+			t.Fatal("a timing that matches the calibration was forgotten")
+		}
+		clock = clock.Add(2 * longestDecodeRetry)
+	}
+}
