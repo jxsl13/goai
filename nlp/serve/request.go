@@ -34,13 +34,27 @@ func (s *server) textRequestBytes() int64 {
 
 // readJSONRequest reads one JSON object of at most limit bytes.
 func readJSONRequest[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
+	return decodeJSONRequest[T](w, r, limit, true)
+}
+
+// unmarshalStrict refuses fields that v does not have.
+func unmarshalStrict(raw json.RawMessage, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+// decodeJSONRequest is readJSONRequest, which refuses unknown fields if strict.
+func decodeJSONRequest[T any](w http.ResponseWriter, r *http.Request, limit int64, strict bool) (T, error) {
 	var zero T
 	var req *T
 	if r.Body == nil {
 		return zero, fmt.Errorf("missing request body")
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-	dec.DisallowUnknownFields()
+	if strict {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(&req); err != nil {
 		return zero, err
 	}
@@ -70,6 +84,8 @@ type generationRequest struct {
 	prefill *prefillText
 	// generated collects the reply's token IDs when it is not nil.
 	generated *[]int
+	// matched receives the stop string that ends the reply when it is not nil.
+	matched *string
 }
 
 type prefillText struct{ content, reasoning string }
@@ -232,10 +248,10 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		if *budget <= 0 {
 			return out, fmt.Errorf("maximum generated tokens must be positive")
 		}
-		if *budget > room {
+		if *budget > room && !req.clampMaxTokens {
 			return out, fmt.Errorf("%w: %d prompt tokens and %d output tokens for context %d", errContext, promptLen, *budget, s.cfg.Context)
 		}
-		maxNew = *budget
+		maxNew = min(*budget, room)
 	}
 	sampler, err := makeSampler(req, s.cfg.Generation)
 	if err != nil {

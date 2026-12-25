@@ -139,6 +139,15 @@ func TestLlamaServerPrefixAndAPIKey(t *testing.T) {
 			t.Fatalf("%s: got HTTP %d want %d", tc.path, got.Code, tc.code)
 		}
 	}
+	for key, code := range map[string]int{"example": 200, "other": 401, "Bearer example": 401} {
+		req := httptest.NewRequest(http.MethodGet, "/local/v1/models", nil)
+		req.Header.Set("X-Api-Key", key)
+		got := httptest.NewRecorder()
+		handler.ServeHTTP(got, req)
+		if got.Code != code {
+			t.Errorf("X-Api-Key %q: HTTP %d, want %d", key, got.Code, code)
+		}
+	}
 }
 
 func TestLlamaServerMetricsFlag(t *testing.T) {

@@ -434,6 +434,8 @@ func New(cfg Config) (http.Handler, error) {
 			mux.HandleFunc("POST "+prefix+"/chat/completions/input_tokens", s.countChatTokens)
 		}
 		mux.HandleFunc("POST /apply-template", s.applyTemplate)
+		mux.HandleFunc("POST /v1/messages", s.messages)
+		mux.HandleFunc("POST /v1/messages/count_tokens", s.countMessageTokens)
 		mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
 			s.complete(w, r, false)
 		})
@@ -488,6 +490,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	if other, ok := w.(interface{ writeAPIError(int, string) }); ok {
+		other.writeAPIError(status, message)
+		return
+	}
 	kind := "invalid_request_error"
 	if status == http.StatusNotImplemented {
 		kind = "not_supported_error"
