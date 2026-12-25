@@ -51,7 +51,6 @@ const (
 	whyOffload     = "Qwen3.5 MoE routed experts (--cpu-moe, --n-cpu-moe, --override-tensor) and dense FFN weights (--n-cpu-ffn) run on the CPU"
 	whyExpertCache = "gollama computes every cached expert on Metal and sizes the cache itself; use --moe-cache-mib to set its size"
 	whyOneGPU      = "gollama uses one GPU"
-	whyAdaptiveP   = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
 	whyMultimod    = "gollama supports still images and Qwen3-ASR audio through --mmproj"
 	whyTools       = "built-in tools, MCP and agents are not part of gollama"
 	whyTemplate    = "gollama renders the GGUF chat template natively"
@@ -97,8 +96,8 @@ var llamaServerCompat = []compatFlag{
 	ign("gollama chooses host buffers itself", false, "no-host"),
 	ign("gollama reads tensors on demand when mapping the checkpoint", true, "lazy-mode", "lzm"),
 	rej("RPC offload is not supported", true, "rpc"),
-	rej(whyExpertCache, true, "moe-cache-cpu-share"),
-	rej(whyExpertCache, false, "moe-cache-fit"),
+	def(whyExpertCache, []string{"0", "0.0", "0.00"}, "moe-cache-cpu-share"),
+	ign("gollama already sizes the expert cache from the free memory", false, "moe-cache-fit"),
 	ign(whyOneGPU, true, "split-mode", "sm"),
 	ign(whyOneGPU, true, "tensor-split", "ts"),
 	ign(whyOneGPU, true, "main-gpu", "mg"),
@@ -107,12 +106,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLog, true, "log-colors"),
 
 	// Sampling.
-	def("gollama applies llama-server's default sampler order", []string{"penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature"}, "samplers"),
-	def("gollama applies llama-server's default sampler order", []string{"edskypmxt"}, "sampling-seq", "sampler-seq"),
-	// llama-server runs adaptive-p only when --samplers lists adaptive_p,
-	// which the default order gollama accepts does not.
-	ign(whyAdaptiveP, true, "adaptive-target"),
-	ign(whyAdaptiveP, true, "adaptive-decay"),
 	ign("gollama samples on the host", false, "backend-sampling", "bs"),
 
 	// Speculative decoding with a separate draft model.
@@ -164,7 +157,8 @@ var llamaServerCompat = []compatFlag{
 	rej(whyTools, false, "allow-unauthenticated-tools"),
 	rej(whyTools, true, "mcp-servers-config"),
 	rej(whyTools, true, "mcp-servers-json"),
-	rej(whyTools, false, "agent", "ag", "no-agent", "no-ag"),
+	rej(whyTools, false, "agent", "ag"),
+	ign(whyTools, false, "no-agent", "no-ag"),
 	ign(whyUI, false, "ui-agent"),
 	ign(whyUI, false, "ui", "webui", "no-ui", "no-webui"),
 	rej("peer-to-peer tunnels are not supported", false, "connect"),

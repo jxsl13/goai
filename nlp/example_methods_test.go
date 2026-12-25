@@ -486,3 +486,62 @@ func ExampleQuantLlama_GenerateWithEmbeddings() {
 	fmt.Println(len(ids))
 	// Output: 3
 }
+
+// A chain runs the filters in the order you list. Here min-p sees the scaled
+// scores, because the temperature comes first.
+func ExampleNewSamplerChain() {
+	stages, err := nlp.ParseSamplerStages("temperature", "min_p", "top_k")
+	if err != nil {
+		panic(err)
+	}
+	s := nlp.NewSampler(1, nlp.WithTemperature(0.1), nlp.WithMinP(0.5), nlp.WithTopK(2))
+	fmt.Println(nlp.NewSamplerChain(s, stages).Sample([]float64{1, 3, 2}))
+	// Output: 1
+}
+
+func ExampleParseSamplerStages() {
+	stages, err := nlp.ParseSamplerStages("top-k", "nucleus", "temp")
+	fmt.Println(stages, err)
+	// Output: [top_k top_p temperature] <nil>
+}
+
+func ExampleParseSamplerSequence() {
+	stages, err := nlp.ParseSamplerSequence("kpt")
+	fmt.Println(stages, err)
+	// Output: [top_k top_p temperature] <nil>
+}
+
+func ExampleDefaultSamplerStages() {
+	fmt.Println(nlp.DefaultSamplerStages())
+	// Output: [penalties dry top_n_sigma top_k typ_p top_p min_p xtc temperature]
+}
+
+// Adaptive-p prefers tokens near a target probability. The most likely token
+// has 0.98 here, so a target of 0 avoids it.
+func ExampleWithAdaptiveP() {
+	c := nlp.NewSamplerChain(nlp.NewSampler(1), []nlp.SamplerStage{nlp.StageAdaptiveP}, nlp.WithAdaptiveP(0, 0.9))
+	fmt.Println(c.Sample([]float64{5, 1}))
+	// Output: 1
+}
+
+// Reset starts a new sequence with the same settings.
+func ExampleSamplerChain_Reset() {
+	stages := []nlp.SamplerStage{nlp.StageTopP, nlp.StageTopK}
+	s := nlp.NewSampler(1, nlp.WithTopK(1), nlp.WithTopP(0.9))
+	c := nlp.NewSamplerChain(s, stages).(*nlp.SamplerChain)
+	fmt.Println(c.Sample([]float64{0, 2, 1}))
+	c.Reset()
+	fmt.Println(c.SampleWithHistory([]float64{3, 2, 1}, []int{1}))
+	// Output:
+	// 1
+	// 0
+}
+
+// A SamplerChainOption configures the chain itself, not its filters.
+func ExampleSamplerChainOption() {
+	opts := []nlp.SamplerChainOption{nlp.WithAdaptiveP(0.5, 0.9)}
+	s := nlp.NewSamplerChain(nlp.NewSampler(1), []nlp.SamplerStage{nlp.StageAdaptiveP}, opts...)
+	_, custom := s.(*nlp.SamplerChain)
+	fmt.Println(custom)
+	// Output: true
+}

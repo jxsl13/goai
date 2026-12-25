@@ -16,6 +16,11 @@ const (
 	calibrationRuns  = 9
 	calibrationSteps = calibrationWarm + calibrationRuns
 	calibrationMid   = calibrationWarm + calibrationRuns/2
+
+	// The anchor may move this far, or up to calibrationWarmed if a second
+	// look stays within that limit too.
+	calibrationSteady = 0.03
+	calibrationWarmed = 0.06
 )
 
 // CalibrationConfig describes a timing-only probe on a fresh batch decoder.
@@ -175,10 +180,24 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 	if cfg.GPUUtilization != nil {
 		cal.GPUUtilizationAfter = cfg.GPUUtilization()
 	}
-	cal.Provisional = first == 0 || last == 0 ||
-		math.Abs(float64(last-first)) > 0.03*float64(first)
+	cal.Provisional = first == 0 || last == 0 || calibrationDrift(first, last) > calibrationSteady
+	if first > 0 && last > 0 && cal.Provisional && calibrationDrift(first, last) <= calibrationWarmed {
+		// Twenty seconds of load warm the GPU and slow it by a few percent.
+		// Another program slows it much more, or not for this long.
+		// The reserve above covers this second look.
+		again, err := run.decode(anchor, last)
+		if err != nil {
+			return cal, err
+		}
+		cal.Provisional = again == 0 || calibrationDrift(first, again) > calibrationWarmed
+	}
 	fillCalibrationEstimates(cal.Decode, fit, cfg.Progress)
 	return cal, ctx.Err()
+}
+
+// calibrationDrift is the relative change between two anchor steps.
+func calibrationDrift(first, last time.Duration) float64 {
+	return math.Abs(float64(last-first)) / float64(first)
 }
 
 func fillCalibrationEstimates(points []DecodeTiming, fit DecodeCost, progress func(DecodeTiming)) {

@@ -17,7 +17,7 @@ import (
 )
 
 func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
-	limit := int64(maxRequestBytes)
+	limit := s.textRequestBytes()
 	if chat && s.cfg.Vision != nil {
 		limit = s.cfg.Vision.maxBytes()
 	}
@@ -28,7 +28,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 			limit = min(limit, s.cfg.Audio.MaxBytes)
 		}
 	}
-	req, err := readJSONRequestLimit[completionRequest](w, r, limit)
+	req, err := readJSONRequest[completionRequest](w, r, limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
