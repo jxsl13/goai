@@ -195,7 +195,7 @@ func newQuantDeepSeekV2Metal(model *nlp.QuantDeepSeekV2, ops backendOps, compact
 				gb.moeRouter = dense(b.MoE.Router)
 			}
 			if shared := b.MoE.Shared; shared != nil {
-				gb.moeShared = moeFFN{wG: upload(shared.Gate), wU: upload(shared.Up), wD: upload(shared.Down)}
+				gb.moeShared = d.sharedExpertFFN(shared, upload)
 				gb.moeSharedWidth = shared.Gate.Out
 				d.moeSharedWidth = max(d.moeSharedWidth, gb.moeSharedWidth)
 			}
