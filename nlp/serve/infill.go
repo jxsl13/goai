@@ -73,7 +73,7 @@ func (s *server) infill(w http.ResponseWriter, r *http.Request) {
 	if req.Model == "" {
 		req.Model = s.cfg.Model // llama-server's /infill names no model
 	}
-	s.respond(w, r, req.completionRequest, false, prompt)
+	s.respond(w, r, req.completionRequest, false, prompt, nil)
 }
 
 // infillPrompt tokenizes an /infill request into llama-server's FIM prompt.

@@ -57,6 +57,10 @@ type completionRequest struct {
 	IgnoreEOS            *bool               `json:"ignore_eos"`
 	LoRA                 []loraEntry         `json:"lora"`
 
+	// clampMaxTokens shortens MaxTokens to the room in the context instead of
+	// refusing the request.
+	clampMaxTokens bool
+
 	Priority             int `json:"priority"`
 	ExpectedOutputTokens int `json:"expected_output_tokens"`
 

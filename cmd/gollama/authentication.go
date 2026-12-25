@@ -71,7 +71,13 @@ func (keys apiKeys) readFile(path string) (apiKeys, error) {
 
 func (keys apiKeys) accepts(authorization string) bool {
 	scheme, token, _ := strings.Cut(authorization, " ")
-	if !strings.EqualFold(scheme, "Bearer") || token == "" {
+	return strings.EqualFold(scheme, "Bearer") && keys.contains(token)
+}
+
+// contains reports whether token is a key. Anthropic clients send it alone in
+// the X-Api-Key header.
+func (keys apiKeys) contains(token string) bool {
+	if token == "" {
 		return false
 	}
 	digest := sha256.Sum256([]byte(token))
@@ -86,7 +92,7 @@ func (cfg settings) wrapHandler(handler http.Handler) http.Handler {
 	if len(cfg.keys) != 0 {
 		next := handler
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/health" && r.URL.Path != "/v1/health" && !cfg.keys.accepts(r.Header.Get("Authorization")) {
+			if r.URL.Path != "/health" && r.URL.Path != "/v1/health" && !cfg.keys.accepts(r.Header.Get("Authorization")) && !cfg.keys.contains(r.Header.Get("X-Api-Key")) {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
