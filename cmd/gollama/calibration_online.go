@@ -18,6 +18,8 @@ const (
 	matureDecodeSamples       = 32
 	maxPersistedDecodeBuckets = 256
 	hostSampleInterval        = 2 * time.Second
+	firstDecodeRetry          = 30 * time.Second
+	longestDecodeRetry        = time.Hour
 )
 
 type decodeBucket struct {
@@ -130,10 +132,19 @@ type onlineAdmission struct {
 	capacity, cap int
 	canPersist    bool
 	idleSince     time.Time
+	retries       map[decodeBucket]decodeRetry
+	now           func() time.Time
+}
+
+// decodeRetry schedules a new look at a timing that blocks admission.
+type decodeRetry struct {
+	due  time.Time
+	wait time.Duration
 }
 
 func newOnlineAdmission(p AdmissionPolicy, capacity int, host hwprobe.Host) *onlineAdmission {
-	o := &onlineAdmission{policy: p, observed: maps.Clone(p.observed), host: host, capacity: capacity}
+	o := &onlineAdmission{policy: p, observed: maps.Clone(p.observed), host: host, capacity: capacity,
+		retries: make(map[decodeBucket]decodeRetry), now: time.Now}
 	if o.observed == nil {
 		o.observed = make(decodeObservations)
 	}
@@ -148,7 +159,37 @@ func (o *onlineAdmission) admit(state gpu.AdmissionState) bool {
 	if state.Running >= o.cap {
 		return false
 	}
-	return o.policy.permitsWith(state, o.observed)
+	return o.policy.permitsWith(state, o.observed) || o.retry(state)
+}
+
+// retry forgets a timing that has blocked admission for a while although the
+// calibration would admit the request. The batch never reaches a width that it
+// refuses, so a timing taken while another program used the GPU would
+// otherwise stay forever, also across restarts. A timing that turns out slow
+// again blocks for twice as long.
+func (o *onlineAdmission) retry(state gpu.AdmissionState) bool {
+	bucket := decodeBucketAt(state.Running+1, state.KVTokens+state.CandidatePrompt)
+	sample := o.observed[bucket]
+	if sample.Samples < matureDecodeSamples {
+		return false
+	}
+	delete(o.observed, bucket)
+	if !o.policy.permitsWith(state, o.observed) {
+		o.observed[bucket] = sample
+		return false
+	}
+	next, now := o.retries[bucket], o.now()
+	if next.due.IsZero() {
+		next.wait = min(longestDecodeRetry, max(firstDecodeRetry, 2*next.wait))
+		next.due = now.Add(next.wait)
+	}
+	if now.Before(next.due) {
+		o.observed[bucket] = sample
+		o.retries[bucket] = next
+		return false
+	}
+	o.retries[bucket] = decodeRetry{wait: next.wait}
+	return true
 }
 
 func (o *onlineAdmission) observe(timing gpu.DecodeTiming) {
