@@ -518,6 +518,18 @@ func ExampleDefaultSamplerStages() {
 
 // Adaptive-p prefers tokens near a target probability. The most likely token
 // has 0.98 here, so a target of 0 avoids it.
+// "ret" begins "return", so the two count together and "ret" wins.
+func ExampleWithInfill() {
+	vocabulary := []string{"ret", "return", "x", "<end>"}
+	text := func(id int) string { return vocabulary[id] }
+	c := nlp.NewSamplerChain(nlp.NewSampler(1), []nlp.SamplerStage{nlp.StageInfill}, nlp.WithInfill(text, 3))
+	fmt.Println(vocabulary[c.Sample([]float64{3, 2.9, 2, -9})])
+	fmt.Println(vocabulary[c.Sample([]float64{3, 2.9, 2, 2})])
+	// Output:
+	// ret
+	// <end>
+}
+
 func ExampleWithAdaptiveP() {
 	c := nlp.NewSamplerChain(nlp.NewSampler(1), []nlp.SamplerStage{nlp.StageAdaptiveP}, nlp.WithAdaptiveP(0, 0.9))
 	fmt.Println(c.Sample([]float64{5, 1}))

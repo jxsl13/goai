@@ -249,7 +249,7 @@ func TestLlamaServerGenerationExtras(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := samplerFrom(cfg)
-	if s.DRYMultiplier != 0.8 || s.DRYBase != 2 || s.DRYAllowedLen != 3 || s.DRYRange != 0 {
+	if s.DRYMultiplier != 0.8 || s.DRYBase != 2 || s.DRYAllowedLen != 3 || *cfg.generation.DRYLastN != -1 {
 		t.Errorf("DRY sampler %+v", s)
 	}
 	if !slices.Equal(cfg.generation.DRYBreakers, defaultDRYBreakers) {
@@ -263,11 +263,11 @@ func TestLlamaServerGenerationExtras(t *testing.T) {
 	}
 
 	cfg, err = parse("--dry-multiplier", "0.8", "--dry-penalty-last-n", "0", "--dry-sequence-breaker", `\n`)
-	if err != nil || samplerFrom(cfg).DRYMultiplier != 0 || cfg.generation.DRYBreakers != nil {
+	if err != nil || *cfg.generation.DRYLastN != 0 {
 		t.Errorf("window 0 must disable DRY: %v %+v", err, cfg.generation)
 	}
 	cfg, err = parse("--dry-multiplier", "0.8", "--dry-penalty-last-n", "128", "--dry-sequence-breaker", `\n`, "--dry-sequence-breaker", "###")
-	if err != nil || samplerFrom(cfg).DRYRange != 128 || !slices.Equal(cfg.generation.DRYBreakers, []string{"\n", "###"}) {
+	if err != nil || *cfg.generation.DRYLastN != 128 || !slices.Equal(cfg.generation.DRYBreakers, []string{"\n", "###"}) {
 		t.Errorf("breakers: %v %q", err, cfg.generation.DRYBreakers)
 	}
 	cfg, err = parse("--dry-multiplier", "0.8", "--dry-sequence-breaker", "none")
@@ -279,7 +279,7 @@ func TestLlamaServerGenerationExtras(t *testing.T) {
 		t.Errorf("grammar: %v %q", err, cfg.generation.Grammar)
 	}
 	cfg, err = parse()
-	if err != nil || cfg.generation.Grammar != "" || cfg.generation.LogitBias != nil || cfg.generation.DRYBreakers != nil || samplerFrom(cfg).DRYMultiplier != 0 {
+	if err != nil || cfg.generation.Grammar != "" || cfg.generation.LogitBias != nil || !slices.Equal(cfg.generation.DRYBreakers, defaultDRYBreakers) || *cfg.generation.DRYLastN != 64 || samplerFrom(cfg).DRYMultiplier != 0 {
 		t.Errorf("defaults: %v %+v", err, cfg.generation)
 	}
 	for _, c := range []struct {
@@ -441,6 +441,7 @@ func TestSamplerOrderFlags(t *testing.T) {
 	}{
 		{nil, nil, 0},
 		{[]string{"--samplers", "top_k;min-p;Temp"}, []nlp.SamplerStage{nlp.StageTopK, nlp.StageMinP, nlp.StageTemperature}, 0},
+		{[]string{"--samplers", "top_k;infill"}, []nlp.SamplerStage{nlp.StageTopK, nlp.StageInfill}, 0},
 		{[]string{"--samplers", ""}, []nlp.SamplerStage{}, 0},
 		{[]string{"--sampling-seq", "pk"}, []nlp.SamplerStage{nlp.StageTopP, nlp.StageTopK}, 0},
 		{[]string{"--samplers", "xtc", "--sampler-seq", "edskypmxt"}, nlp.DefaultSamplerStages(), 0},
@@ -467,7 +468,7 @@ func TestSamplerOrderFlags(t *testing.T) {
 			t.Errorf("%q: adaptive-p %v, %v", tc.args, *cfg.generation.AdaptiveTarget, *cfg.generation.AdaptiveDecay)
 		}
 	}
-	for _, args := range [][]string{{"--samplers", "top_k;infill"}, {"--sampler-seq", "kq"}, {"--adaptive-target", "1.1"}, {"--adaptive-decay", "1"}, {"--adaptive-decay", "-0.1"}} {
+	for _, args := range [][]string{{"--samplers", "top_k;top_q"}, {"--sampler-seq", "kq"}, {"--adaptive-target", "1.1"}, {"--adaptive-decay", "1"}, {"--adaptive-decay", "-0.1"}} {
 		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment); err == nil {
 			t.Errorf("%q was accepted", args)
 		}
