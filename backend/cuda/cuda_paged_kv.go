@@ -69,9 +69,9 @@ func NewPagedKVPool(numBlocks, blockSize, wkv int) (*PagedKVPool, error) {
 // f32-primary + f16-shadow pool (wkv bytes + kvHeads·4 vs wkv·6), so far more concurrent sequences /
 // longer context on a fixed budget — while the int8 attention read is already faster than f16. K/V
 // enter via AppendBatchedDevI8 (quantized on the device) and are read by BatchedDecodeAttnViewGQAI8;
-// the f32 Append/Gather and f16 decode paths are unavailable on this pool. hd must be 64 or 128.
+// the f32 Append/Gather and f16 decode paths are unavailable on this pool. Head widths of 64, 80, 96, 128, and 256 are supported.
 func NewPagedKVPoolI8(numBlocks, blockSize, kvHeads, hd int) (*PagedKVPool, error) {
-	if numBlocks <= 0 || blockSize <= 0 || kvHeads <= 0 || (hd != 64 && hd != 128) {
+	if numBlocks <= 0 || blockSize <= 0 || kvHeads <= 0 || !supportedPagedHead(hd) || numBlocks > math.MaxInt32/blockSize/kvHeads/hd {
 		return nil, fmt.Errorf("cuda: NewPagedKVPoolI8 bad dims blocks=%d blockSize=%d kvHeads=%d hd=%d", numBlocks, blockSize, kvHeads, hd)
 	}
 	wkv := kvHeads * hd
@@ -534,8 +534,8 @@ func (p *PagedKVPool) BatchedDecodeAttnView(q *DeviceF32, view *PagedBatchView, 
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnView bad head config q=%d kv=%d width=%d", qHeads, kvHeads, q.cols)
 	}
 	hd := q.cols / qHeads
-	if hd != 64 && hd != 128 {
-		return nil, fmt.Errorf("cuda: BatchedDecodeAttnView requires hd==64 or 128 (got %d)", hd)
+	if !supportedPagedHead(hd) {
+		return nil, fmt.Errorf("cuda: BatchedDecodeAttnView does not support head dimension %d", hd)
 	}
 	if kvHeads*hd != p.wkv {
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnView kvHeads*hd=%d != pool wkv=%d", kvHeads*hd, p.wkv)
@@ -560,8 +560,11 @@ func (p *PagedKVPool) BatchedDecodeAttnViewInto(q *DeviceF32, view *PagedBatchVi
 	if view.pool != p || q.rows != view.batch || out.rows != view.batch || out.cols != q.cols {
 		return fmt.Errorf("cuda: BatchedDecodeAttnViewInto shape/pool mismatch")
 	}
+	if qHeads <= 0 || kvHeads <= 0 || qHeads%kvHeads != 0 || q.cols%qHeads != 0 {
+		return fmt.Errorf("cuda: BatchedDecodeAttnViewInto bad head config q=%d kv=%d width=%d", qHeads, kvHeads, q.cols)
+	}
 	hd := q.cols / qHeads
-	if hd != 64 || kvHeads*hd != p.wkv {
+	if !supportedPagedHead(hd) || kvHeads*hd != p.wkv {
 		return fmt.Errorf("cuda: BatchedDecodeAttnViewInto bad config")
 	}
 	scale := float32(1.0 / math.Sqrt(float64(hd)))
@@ -575,8 +578,8 @@ func (p *PagedKVPool) BatchedDecodeAttnViewInto(q *DeviceF32, view *PagedBatchVi
 
 // BatchedDecodeAttnViewGQA is BatchedDecodeAttnView using the GQA K/V-shared kernel (one block per
 // (kv head, sequence), staging each K/V tile into shared memory once and serving all group query
-// heads) — cuts the naive kernel's group× redundant K/V traffic. Requires hd==64, group≤8,
-// blockSize≤16 (falls back is the caller's choice); otherwise returns an error.
+// heads) — cuts the naive kernel's group× redundant K/V traffic. Supports head widths of 64, 80, 96, 128, and 256,
+// with group≤8 and blockSize≤16.
 func (p *PagedKVPool) BatchedDecodeAttnViewGQA(q *DeviceF32, view *PagedBatchView, qHeads, kvHeads int) (*DeviceF32, error) {
 	if view.pool != p {
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQA view not from this pool")
@@ -588,8 +591,8 @@ func (p *PagedKVPool) BatchedDecodeAttnViewGQA(q *DeviceF32, view *PagedBatchVie
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQA bad head config q=%d kv=%d width=%d", qHeads, kvHeads, q.cols)
 	}
 	hd := q.cols / qHeads
-	if hd != 64 && hd != 128 {
-		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQA requires hd==64 or 128 (got %d)", hd)
+	if !supportedPagedHead(hd) {
+		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQA does not support head dimension %d", hd)
 	}
 	if kvHeads*hd != p.wkv {
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQA kvHeads*hd=%d != pool wkv=%d", kvHeads*hd, p.wkv)
@@ -625,8 +628,8 @@ func (p *PagedKVPool) BatchedDecodeAttnViewGQAQio(q *DeviceF16, view *PagedBatch
 		return nil, fmt.Errorf("cuda: GQAQio bad head config q=%d kv=%d width=%d", qHeads, kvHeads, qCols)
 	}
 	hd := qCols / qHeads
-	if hd != 64 && hd != 128 {
-		return nil, fmt.Errorf("cuda: GQAQio requires hd==64 or 128 (got %d)", hd)
+	if !supportedPagedHead(hd) {
+		return nil, fmt.Errorf("cuda: GQAQio does not support head dimension %d", hd)
 	}
 	if kvHeads*hd != p.wkv {
 		return nil, fmt.Errorf("cuda: GQAQio kvHeads*hd=%d != pool wkv=%d", kvHeads*hd, p.wkv)
@@ -647,7 +650,7 @@ func (p *PagedKVPool) BatchedDecodeAttnViewGQAQio(q *DeviceF16, view *PagedBatch
 
 // BatchedDecodeAttnViewGQAf16 is BatchedDecodeAttnViewGQA reading an f16 (u16) shadow of the pool
 // K/V — half the global bytes, the lever once the GQA kernel is memory-bound. Builds the shadow
-// lazily (see ensureF16: assumes a static pool after build). Requires hd==64, group≤8, blockSize≤16.
+// lazily (see ensureF16: assumes a static pool after build). Requires group≤8 and blockSize≤16.
 func (p *PagedKVPool) BatchedDecodeAttnViewGQAf16(q *DeviceF32, view *PagedBatchView, qHeads, kvHeads int) (*DeviceF32, error) {
 	if view.pool != p {
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQAf16 view not from this pool")
@@ -659,8 +662,8 @@ func (p *PagedKVPool) BatchedDecodeAttnViewGQAf16(q *DeviceF32, view *PagedBatch
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQAf16 bad head config q=%d kv=%d width=%d", qHeads, kvHeads, q.cols)
 	}
 	hd := q.cols / qHeads
-	if hd != 64 && hd != 128 {
-		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQAf16 requires hd==64 or 128 (got %d)", hd)
+	if !supportedPagedHead(hd) {
+		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQAf16 does not support head dimension %d", hd)
 	}
 	if kvHeads*hd != p.wkv {
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQAf16 kvHeads*hd=%d != pool wkv=%d", kvHeads*hd, p.wkv)
@@ -694,8 +697,8 @@ func (p *PagedKVPool) BatchedDecodeAttnViewGQAf16Qio(q16 unsafe.Pointer, qCols i
 		return nil, fmt.Errorf("cuda: GQAf16Qio bad head config q=%d kv=%d width=%d", qHeads, kvHeads, qCols)
 	}
 	hd := qCols / qHeads
-	if hd != 64 && hd != 128 {
-		return nil, fmt.Errorf("cuda: GQAf16Qio requires hd==64 or 128 (got %d)", hd)
+	if !supportedPagedHead(hd) {
+		return nil, fmt.Errorf("cuda: GQAf16Qio does not support head dimension %d", hd)
 	}
 	if kvHeads*hd != p.wkv {
 		return nil, fmt.Errorf("cuda: GQAf16Qio kvHeads*hd=%d != pool wkv=%d", kvHeads*hd, p.wkv)
@@ -754,7 +757,7 @@ func (p *PagedKVPool) BatchedDecodeAttnViewSK(q *DeviceF32, view *PagedBatchView
 // BatchedDecodeAttn runs single-query decode attention for a batch of sequences over this pool:
 // q is [batch, qHeads·hd] (one query token per sequence, row i for seqs[i]), returning
 // o[batch, qHeads·hd]. Each sequence attends over its own paged K/V via its block table — the
-// batched, paged decode kernel (FRONT B / B2) that makes continuous batching possible. hd==64.
+// batched, paged decode kernel (FRONT B / B2) that makes continuous batching possible.
 func (p *PagedKVPool) BatchedDecodeAttn(q *DeviceF32, seqs []*SeqKV, qHeads, kvHeads int) (*DeviceF32, error) {
 	batch := len(seqs)
 	if batch == 0 {
@@ -767,8 +770,8 @@ func (p *PagedKVPool) BatchedDecodeAttn(q *DeviceF32, seqs []*SeqKV, qHeads, kvH
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttn bad head config q=%d kv=%d width=%d", qHeads, kvHeads, q.cols)
 	}
 	hd := q.cols / qHeads
-	if hd != 64 && hd != 128 {
-		return nil, fmt.Errorf("cuda: BatchedDecodeAttn requires hd==64 or 128 (got %d)", hd)
+	if !supportedPagedHead(hd) {
+		return nil, fmt.Errorf("cuda: BatchedDecodeAttn does not support head dimension %d", hd)
 	}
 	if kvHeads*hd != p.wkv {
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttn kvHeads*hd=%d != pool wkv=%d", kvHeads*hd, p.wkv)

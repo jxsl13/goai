@@ -5,6 +5,7 @@ package cuda_test
 import (
 	"math"
 	"math/rand"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/cuda"
@@ -168,12 +169,17 @@ func TestCUDAPagedDecodeAttn(t *testing.T) {
 	}
 }
 
-// TestCUDAPagedDecodeAttnHd128 validates the base (non-split) paged decode at hd=128
-// (Llama-2/Mistral/Qwen2) against a host online-softmax reference — exercises the
-// generalized q0..q3 / a0..a3 lane packing on the production BatchedDecodeAttn path.
-func TestCUDAPagedDecodeAttnHd128(t *testing.T) {
+// TestCUDAPagedDecodeAttnHeadWidths checks paged decode against a host reference
+// for ragged sequences spanning multiple pages.
+func TestCUDAPagedDecodeAttnHeadWidths(t *testing.T) {
 	skipNoGPU(t)
-	const blockSize, hd, qHeads, kvHeads = 16, 128, 8, 2
+	for _, hd := range []int{128, 80, 96, 256} {
+		t.Run(strconv.Itoa(hd), func(t *testing.T) { checkPagedDecodeAttn(t, hd) })
+	}
+}
+
+func checkPagedDecodeAttn(t *testing.T, hd int) {
+	const blockSize, qHeads, kvHeads = 16, 8, 2
 	wkv := kvHeads * hd
 	qWidth := qHeads * hd
 	pool, err := cuda.NewPagedKVPool(64, blockSize, wkv)
@@ -252,8 +258,8 @@ func TestCUDAPagedDecodeAttnHd128(t *testing.T) {
 		}
 	}
 	rms := math.Sqrt(num / den)
-	t.Logf("hd=128 base paged decode vs host ref rel-RMS %.3e", rms)
+	t.Logf("base paged decode vs host ref rel-RMS %.3e", rms)
 	if rms > 1e-5 {
-		t.Fatalf("hd=128 base decode rel-RMS %.3e too high", rms)
+		t.Fatalf("base decode rel-RMS %.3e too high", rms)
 	}
 }

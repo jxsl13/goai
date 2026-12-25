@@ -8,6 +8,8 @@
 
 // cu_available returns 1 if at least one CUDA-capable GPU is present.
 int cu_available(void);
+// The bridge retains this process-owned NVRTC source string.
+void cu_init_wide_paged_source(char* source);
 // cu_mem_info: device free/total VRAM in bytes (VRAM-budget probe for T631 offload).
 int cu_mem_info(unsigned long long* freeB, unsigned long long* totalB);
 // cu_gpu_is_geforce: 1 if device 0 is a GeForce/consumer card (half-rate f32-accum → f16-accum wins).

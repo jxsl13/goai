@@ -5,6 +5,7 @@ package cuda_test
 import (
 	"math"
 	"math/rand"
+	"strconv"
 	"testing"
 	"unsafe"
 
@@ -102,11 +103,15 @@ func buildI8Paged(batch, seqLen, qHeads, kvHeads, hd, blockSize int, seed int64)
 }
 
 func TestPagedDecodeAttnI8MatchesRef(t *testing.T) {
-	if !cuda.Available() {
-		t.Skip("no gpu")
+	skipNoGPU(t)
+	for _, hd := range []int{64, 80, 96, 256} {
+		t.Run(strconv.Itoa(hd), func(t *testing.T) { checkPagedDecodeAttnI8(t, hd) })
 	}
-	batch, seqLen := 3, 96
-	qHeads, kvHeads, hd, blockSize := 32, 4, 64, 16
+}
+
+func checkPagedDecodeAttnI8(t *testing.T, hd int) {
+	batch, seqLen := 3, 93
+	const qHeads, kvHeads, blockSize = 32, 4, 16
 	group := qHeads / kvHeads
 	scale := float32(1.0 / math.Sqrt(float64(hd)))
 	q, k8, v8, ks, vs, bt, sl, o, maxBlocks, kdeq, vdeq, qh, free := buildI8Paged(batch, seqLen, qHeads, kvHeads, hd, blockSize, 7)
@@ -115,7 +120,7 @@ func TestPagedDecodeAttnI8MatchesRef(t *testing.T) {
 		t.Fatalf("PagedDecodeAttnGQAI8: %v", err)
 	}
 	got := make([]float32, batch*qHeads*hd)
-	o.DownloadF32(got)
+	must(t, o.DownloadF32(got))
 	// host reference over the SAME dequantized (int8·scale) K/V.
 	kvW := kvHeads * hd
 	var maxErr float64
@@ -302,11 +307,15 @@ func TestPagedAppendI8RoundTrip(t *testing.T) {
 // quantizes L tokens/seq into the int8 pool, then a batched decode via BatchedDecodeAttnViewGQAI8. The
 // result is compared to a host f32 reference over the SAME max/127 quantization the append applies.
 func TestPagedPoolI8EndToEnd(t *testing.T) {
-	if !cuda.Available() {
-		t.Skip("no gpu")
+	skipNoGPU(t)
+	for _, hd := range []int{64, 80, 96, 256} {
+		t.Run(strconv.Itoa(hd), func(t *testing.T) { checkPagedPoolI8(t, hd) })
 	}
+}
+
+func checkPagedPoolI8(t *testing.T, hd int) {
 	batch, L := 3, 40
-	qHeads, kvHeads, hd, blockSize := 16, 4, 64, 16
+	const qHeads, kvHeads, blockSize = 16, 4, 16
 	group := qHeads / kvHeads
 	wkv := kvHeads * hd
 	numBlocks := batch * (L/blockSize + 2)
@@ -383,7 +392,7 @@ func TestPagedPoolI8EndToEnd(t *testing.T) {
 		t.Fatalf("BatchedDecodeAttnViewGQAI8: %v", err)
 	}
 	got := make([]float32, batch*qHeads*hd)
-	o.DownloadF32(got)
+	must(t, o.DownloadF32(got))
 	view.Free()
 	q.Free()
 	o.Free()

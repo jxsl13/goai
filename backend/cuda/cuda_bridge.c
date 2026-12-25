@@ -423,6 +423,56 @@ static int load_module_kernel(const void* image, const char* entry, CUfunction* 
 }
 
 static CUfunction gWmmaGemm = NULL; // nvcc-compiled WMMA GEMM (Tw-FLASHATTN slice 1)
+enum { WideFloatKV, WideHalfKV, WideInt8KV };
+static const char* gWidePagedSource;
+static CUfunction gWidePagedDecode[3][3][2]; // width, KV format, query/output precision
+
+void cu_init_wide_paged_source(char* source) {
+    gWidePagedSource = source;
+}
+
+static int launch_wide_paged_decode(const void* q, const void* keys, const void* values,
+    const void* scaleK, const void* scaleV, const void* tables, const void* lengths, void* out,
+    int batch, int qHeads, int kvHeads, int hd, int blockSize, int maxBlocks,
+    float scale, int format, int halfIO) {
+    int width = hd == 80 ? 0 : hd == 96 ? 1 : hd == 256 ? 2 : -1;
+    if (width < 0 || !gWidePagedSource || batch < 1 || kvHeads < 1 || qHeads < 1 ||
+        qHeads % kvHeads != 0 || qHeads / kvHeads > 8 || blockSize < 1 || blockSize > 16 || maxBlocks < 1)
+        return -4;
+
+    int rc = -1;
+    pthread_mutex_lock(&gLock);
+    if (ensure_init() != 0) goto done;
+    if (cuCtxSetCurrent(gCtx) != CUDA_SUCCESS) { rc = -8; goto done; }
+    CUfunction* pipe = &gWidePagedDecode[width][format][halfIO];
+    if (!*pipe) {
+        size_t bytes = strlen(gWidePagedSource) + 128;
+        char* source = malloc(bytes);
+        if (!source) goto done;
+        snprintf(source, bytes, "#define GOAI_HEAD_DIM %d\n#define GOAI_CACHE_FORMAT %d\n"
+                                "#define GOAI_HALF_IO %d\n%s", hd, format, halfIO, gWidePagedSource);
+        rc = compile_kernel(source, "paged_decode_wide.cu", "paged_decode_wide", pipe);
+        free(source);
+        if (rc != 0) { rc = -2; goto done; }
+    }
+    {
+        int group = qHeads / kvHeads;
+        int tile = format != WideInt8KV && hd > 128 ? 16 : 32;
+        int pitch = hd + (format == WideFloatKV ? 1 : format == WideHalfKV ? 2 : 4);
+        int elementBytes = format == WideFloatKV ? 4 : format == WideHalfKV ? 2 : 1;
+        size_t shared = (size_t)group*hd*sizeof(float) + 2u*tile*pitch*elementBytes;
+        if (format == WideInt8KV) shared += 2u*tile*sizeof(float);
+        void* args[] = { (void*)&q, (void*)&keys, (void*)&values, (void*)&scaleK, (void*)&scaleV,
+                         (void*)&tables, (void*)&lengths, &out, &qHeads, &kvHeads,
+                         &blockSize, &maxBlocks, &scale };
+        rc = cuLaunchKernel(*pipe, (unsigned)kvHeads, (unsigned)batch, 1, (unsigned)group*32u, 1, 1,
+                            (unsigned)shared, (CUstream)gStream, args, NULL) == CUDA_SUCCESS ? 0 : -3;
+    }
+done:
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
 static CUfunction gPagedDecode = NULL; // paged batched decode attention (FRONT B / B2)
 static CUfunction gPagedDecodeGqa = NULL; // paged batched decode, GQA K/V-shared (FRONT B, cuts group× L2 traffic)
 static CUfunction gPagedDecodeGqaQio = NULL; // f32-KV GQA but f16 Q-in/O-out (kills serving-path Q/O converts, no accuracy change)
@@ -450,6 +500,9 @@ int cu_paged_decode_attn(const void* dQ, const void* dPoolK, const void* dPoolV,
                          const void* dBlockTables, const void* dSeqLens, void* dO,
                          int batch, int qHeads, int kvHeads, int hd, int blockSize, int maxBlocks,
                          float scale) {
+    if (hd != 64 && hd != 128)
+        return cu_paged_decode_attn_gqa(dQ, dPoolK, dPoolV, dBlockTables, dSeqLens, dO,
+            batch, qHeads, kvHeads, hd, blockSize, maxBlocks, scale);
     int rc = -1;
     pthread_mutex_lock(&gLock);
     if (ensure_init() != 0) { rc = -1; goto donepd; }
@@ -516,9 +569,13 @@ int cu_paged_decode_attn_gqa(const void* dQ, const void* dPoolK, const void* dPo
                              const void* dBlockTables, const void* dSeqLens, void* dO,
                              int batch, int qHeads, int kvHeads, int hd, int blockSize, int maxBlocks,
                              float scale) {
+    if (hd != 64 && hd != 128)
+        return launch_wide_paged_decode(dQ, dPoolK, dPoolV, NULL, NULL, dBlockTables, dSeqLens, dO,
+            batch, qHeads, kvHeads, hd, blockSize, maxBlocks, scale, WideFloatKV, 0);
+    if (batch < 1 || kvHeads < 1 || qHeads < 1 || qHeads % kvHeads != 0 || blockSize < 1 || maxBlocks < 1) return -4;
     int rc = -1;
     int group = qHeads / kvHeads;
-    if ((hd != 64 && hd != 128) || group > 8 || blockSize > 16) return -4; // warp budget; paged blocks ≤16 tok (32-key tile may span 2)
+    if (group > 8 || blockSize > 16) return -4; // warp budget; paged blocks ≤16 tok (32-key tile may span 2)
     pthread_mutex_lock(&gLock);
     if (ensure_init() != 0) { rc = -1; goto donepg; }
     if (cuCtxSetCurrent(gCtx) != CUDA_SUCCESS) { rc = -8; goto donepg; }
@@ -611,9 +668,13 @@ int cu_paged_decode_attn_gqa_qio(const void* dQ16, const void* dPoolK, const voi
                                  const void* dBlockTables, const void* dSeqLens, void* dO16,
                                  int batch, int qHeads, int kvHeads, int hd, int blockSize, int maxBlocks,
                                  float scale) {
+    if (hd != 64 && hd != 128)
+        return launch_wide_paged_decode(dQ16, dPoolK, dPoolV, NULL, NULL, dBlockTables, dSeqLens, dO16,
+            batch, qHeads, kvHeads, hd, blockSize, maxBlocks, scale, WideFloatKV, 1);
+    if (batch < 1 || kvHeads < 1 || qHeads < 1 || qHeads % kvHeads != 0 || blockSize < 1 || maxBlocks < 1) return -4;
     int rc = -1;
     int group = qHeads / kvHeads;
-    if ((hd != 64 && hd != 128) || group > 8 || blockSize > 16) return -4;
+    if (group > 8 || blockSize > 16) return -4;
     pthread_mutex_lock(&gLock);
     if (ensure_init() != 0) { rc = -1; goto doneqio; }
     if (cuCtxSetCurrent(gCtx) != CUDA_SUCCESS) { rc = -8; goto doneqio; }
@@ -939,9 +1000,13 @@ int cu_paged_decode_attn_gqa_f16(const void* dQ, const void* dPoolK16, const voi
                                  const void* dBlockTables, const void* dSeqLens, void* dO,
                                  int batch, int qHeads, int kvHeads, int hd, int blockSize, int maxBlocks,
                                  float scale) {
+    if (hd != 64 && hd != 128)
+        return launch_wide_paged_decode(dQ, dPoolK16, dPoolV16, NULL, NULL, dBlockTables, dSeqLens, dO,
+            batch, qHeads, kvHeads, hd, blockSize, maxBlocks, scale, WideHalfKV, 0);
+    if (batch < 1 || kvHeads < 1 || qHeads < 1 || qHeads % kvHeads != 0 || blockSize < 1 || maxBlocks < 1) return -4;
     int rc = -1;
     int group = qHeads / kvHeads;
-    if ((hd != 64 && hd != 128) || group > 8 || blockSize > 16) return -4;
+    if (group > 8 || blockSize > 16) return -4;
     pthread_mutex_lock(&gLock);
     if (ensure_init() != 0) { rc = -1; goto donepgf; }
     if (cuCtxSetCurrent(gCtx) != CUDA_SUCCESS) { rc = -8; goto donepgf; }
@@ -1037,9 +1102,13 @@ int cu_paged_decode_attn_gqa_i8(const void* dQ, const void* dPoolK8, const void*
                                 const void* dBlockTables, const void* dSeqLens, void* dO,
                                 int batch, int qHeads, int kvHeads, int hd, int blockSize, int maxBlocks,
                                 float scale) {
+    if (hd != 64 && hd != 128)
+        return launch_wide_paged_decode(dQ, dPoolK8, dPoolV8, dPoolKs, dPoolVs, dBlockTables, dSeqLens, dO,
+            batch, qHeads, kvHeads, hd, blockSize, maxBlocks, scale, WideInt8KV, 0);
+    if (batch < 1 || kvHeads < 1 || qHeads < 1 || qHeads % kvHeads != 0 || blockSize < 1 || maxBlocks < 1) return -4;
     int rc = -1;
     int group = qHeads / kvHeads;
-    if ((hd != 64 && hd != 128) || group > 8 || blockSize > 16) return -4;
+    if (group > 8 || blockSize > 16) return -4;
     pthread_mutex_lock(&gLock);
     if (ensure_init() != 0) { rc = -1; goto donepgi8; }
     if (cuCtxSetCurrent(gCtx) != CUDA_SUCCESS) { rc = -8; goto donepgi8; }
@@ -1145,9 +1214,13 @@ int cu_paged_decode_attn_gqa_f16_qio(const void* dQ16, const void* dPoolK16, con
                                      const void* dBlockTables, const void* dSeqLens, void* dO16,
                                      int batch, int qHeads, int kvHeads, int hd, int blockSize, int maxBlocks,
                                      float scale) {
+    if (hd != 64 && hd != 128)
+        return launch_wide_paged_decode(dQ16, dPoolK16, dPoolV16, NULL, NULL, dBlockTables, dSeqLens, dO16,
+            batch, qHeads, kvHeads, hd, blockSize, maxBlocks, scale, WideHalfKV, 1);
+    if (batch < 1 || kvHeads < 1 || qHeads < 1 || qHeads % kvHeads != 0 || blockSize < 1 || maxBlocks < 1) return -4;
     int rc = -1;
     int group = qHeads / kvHeads;
-    if ((hd != 64 && hd != 128) || group > 8 || blockSize > 16) return -4;
+    if (group > 8 || blockSize > 16) return -4;
     pthread_mutex_lock(&gLock);
     if (ensure_init() != 0) { rc = -1; goto doneqio; }
     if (cuCtxSetCurrent(gCtx) != CUDA_SUCCESS) { rc = -8; goto doneqio; }
