@@ -536,3 +536,12 @@ func ExampleSamplerChain_Reset() {
 	// 1
 	// 0
 }
+
+// A SamplerChainOption configures the chain itself, not its filters.
+func ExampleSamplerChainOption() {
+	opts := []nlp.SamplerChainOption{nlp.WithAdaptiveP(0.5, 0.9)}
+	s := nlp.NewSamplerChain(nlp.NewSampler(1), []nlp.SamplerStage{nlp.StageAdaptiveP}, opts...)
+	_, custom := s.(*nlp.SamplerChain)
+	fmt.Println(custom)
+	// Output: true
+}
