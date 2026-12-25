@@ -229,6 +229,71 @@ func TestSamplersField(t *testing.T) {
 	}
 }
 
+// TestSamplingRequestFields checks that llama-server's sampling fields reach
+// the sampler and that the server's defaults stay where a request is silent.
+func TestSamplingRequestFields(t *testing.T) {
+	var got nlp.Sampler
+	last := 64
+	cfg := Config{Model: "qwen", Context: 128, Vocabulary: 256, Tokenizer: bytesTokenizer{}, Generation: GenerationDefaults{
+		SamplerOptions: []nlp.SamplerOption{nlp.WithTypical(1), nlp.WithTopNSigma(-1), nlp.WithXTCThreshold(0.1), nlp.WithDynamicTemperature(0, 1.5), nlp.WithDRYBase(1.75), nlp.WithDRYAllowedLength(2)},
+		DRYLastN:       &last, DRYBreakers: []string{":"},
+	}}
+	cfg.Engine = testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		got = *req.Sampler.(*nlp.Sampler)
+		return &testStream{ids: []int{65}}, nil
+	})
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last = 1 // The handler owns its copy.
+	for _, tc := range []struct {
+		fields string
+		want   func(nlp.Sampler) bool // nil: the request is refused
+	}{
+		{``, func(s nlp.Sampler) bool {
+			return s.Typical == 1 && s.TopNSigma == -1 && s.XTCProbability == 0 && s.DynaTempRange == 0 && s.DRYMultiplier == 0 && s.DRYBreakers == nil
+		}},
+		{`,"typical_p":0.5,"top_n_sigma":2`, func(s nlp.Sampler) bool { return s.Typical == 0.5 && s.TopNSigma == 2 }},
+		{`,"xtc_probability":0.4`, func(s nlp.Sampler) bool { return s.XTCProbability == 0.4 && s.XTCThreshold == 0.1 }},
+		{`,"xtc_probability":0.4,"xtc_threshold":0.2`, func(s nlp.Sampler) bool { return s.XTCThreshold == 0.2 }},
+		{`,"dynatemp_range":0.3`, func(s nlp.Sampler) bool { return s.DynaTempRange == 0.3 && s.DynaTempExp == 1.5 }},
+		{`,"dynatemp_range":0.3,"dynatemp_exponent":2`, func(s nlp.Sampler) bool { return s.DynaTempExp == 2 }},
+		{`,"dry_multiplier":0.8`, func(s nlp.Sampler) bool {
+			return s.DRYMultiplier == 0.8 && s.DRYBase == 1.75 && s.DRYAllowedLen == 2 && s.DRYRange == 64 && slices.Equal(s.DRYBreakers, []int{':'})
+		}},
+		{`,"dry_multiplier":0.8,"dry_base":2,"dry_allowed_length":4,"dry_penalty_last_n":-1,"dry_sequence_breakers":["\n","#"]`, func(s nlp.Sampler) bool {
+			return s.DRYBase == 2 && s.DRYAllowedLen == 4 && s.DRYRange == 0 && slices.Equal(s.DRYBreakers, []int{'\n', '#'})
+		}},
+		{`,"dry_multiplier":0.8,"dry_penalty_last_n":0`, func(s nlp.Sampler) bool { return s.DRYMultiplier == 0 }},
+		{`,"backend_sampling":true`, func(nlp.Sampler) bool { return true }},
+		{`,"typical_p":1.5`, nil},
+		{`,"xtc_probability":-1`, nil},
+		{`,"dynatemp_range":-1`, nil},
+		{`,"dynatemp_exponent":0`, nil},
+		{`,"dry_multiplier":-1`, nil},
+		{`,"dry_base":0.5`, nil},
+		{`,"dry_allowed_length":0`, nil},
+		{`,"dry_penalty_last_n":-2`, nil},
+		{`,"dry_sequence_breakers":[]`, nil},
+		{`,"dry_sequence_breakers":[""]`, nil},
+	} {
+		got = nlp.Sampler{}
+		w := post(h, "/v1/completions", `{"model":"qwen","prompt":"AB"`+tc.fields+`}`)
+		if tc.want == nil {
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("%s: status %d, want 400", tc.fields, w.Code)
+			}
+		} else if w.Code != http.StatusOK || !tc.want(got) {
+			t.Errorf("%s: status %d %s, sampler %+v", tc.fields, w.Code, w.Body, got)
+		}
+	}
+	cfg.Generation.DRYLastN = new(-2)
+	if _, err := New(cfg); err == nil {
+		t.Error("a DRY range of -2 was accepted")
+	}
+}
+
 // TestSamplerOrderKeepsDRYBreakers checks that a custom order gets the
 // server's DRY sequence breakers, which are set after the sampler is built.
 func TestSamplerOrderKeepsDRYBreakers(t *testing.T) {

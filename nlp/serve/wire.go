@@ -60,12 +60,28 @@ type completionRequest struct {
 	Priority             int `json:"priority"`
 	ExpectedOutputTokens int `json:"expected_output_tokens"`
 
+	// Sampling settings of llama-server.
+	Typical             *float64 `json:"typical_p"`
+	TopNSigma           *float64 `json:"top_n_sigma"`
+	XTCProbability      *float64 `json:"xtc_probability"`
+	XTCThreshold        *float64 `json:"xtc_threshold"`
+	DynaTempRange       *float64 `json:"dynatemp_range"`
+	DynaTempExponent    *float64 `json:"dynatemp_exponent"`
+	DRYMultiplier       *float64 `json:"dry_multiplier"`
+	DRYBase             *float64 `json:"dry_base"`
+	DRYAllowedLength    *int     `json:"dry_allowed_length"`
+	DRYPenaltyLastN     *int     `json:"dry_penalty_last_n"`
+	DRYSequenceBreakers []string `json:"dry_sequence_breakers"`
+
 	// Samplers is the order of the filters: a list of names, or a string
 	// with one letter per filter.
 	Samplers samplerOrder `json:"samplers"`
 	// As in llama-server, adaptive-p runs only if Samplers lists it.
 	AdaptiveTarget *float64 `json:"adaptive_target"`
 	AdaptiveDecay  *float64 `json:"adaptive_decay"`
+
+	// gollama picks the device that samples itself.
+	BackendSampling json.RawMessage `json:"backend_sampling"`
 
 	// These client parameters do not affect local generation.
 	User             json.RawMessage `json:"user"`

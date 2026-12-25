@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama requests can set `typical_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `dynatemp_range`, `dynatemp_exponent` and the `dry_*` fields, as in llama-server. They were refused as unknown fields before, so these filters could only be set at startup. `--dry-penalty-last-n` now defaults to 64 tokens as in llama-server instead of the whole context; -1 still selects that. The library offers the default as `serve.GenerationDefaults.DRYLastN` (#1877)
 - gollama runs its sampling filters in any order. `--samplers`, `--sampler-seq` and the `samplers` request field accept every llama-server order except its `infill` stage, and `adaptive_p` with `--adaptive-target` and `--adaptive-decay` works. Only the default order was accepted before. Library callers use `nlp.NewSamplerChain`. gollama also accepts `--moe-cache-fit`, `--moe-cache-cpu-share 0` and `--no-agent`, which ask for what it already does (#1877)
 - A single running request on Metal waits when a macOS memory warning pauses the growth of the KV pool. It failed at once before, although such warnings often end after seconds, so a long prompt could lose an hour of work. It now fails only when the warning lasts five minutes (#1928)
 - `--timeout` no longer ends requests that wait or stream for longer than its value. It limited the whole response, by default to one hour, and now limits each read and write as in llama-server (#1928)
