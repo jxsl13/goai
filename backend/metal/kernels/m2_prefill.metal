@@ -423,6 +423,14 @@ constant ushort prefillSliceTiles [[function_constant(23)]];
 constant bool mlx4PrefillValue [[function_constant(28)]];
 constant bool mlx4Prefill = is_function_constant_defined(mlx4PrefillValue) && mlx4PrefillValue;
 
+// GGUF IQ4_XS weights (type 23) in place of Q4_K, in their file layout: 136
+// bytes per 256 inputs (half d, the high and low scale bits, then 16 code
+// bytes per 32-input band, the band's last 16 inputs in the high nibbles).
+// Each code selects one of 16 nonlinear levels scaled by d * (scale - 32).
+constant bool iq4xsPrefillValue [[function_constant(29)]];
+constant bool iq4xsPrefill = is_function_constant_defined(iq4xsPrefillValue) && iq4xsPrefillValue;
+constant float iq4xsLevels[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+
 inline float2 mlx4_prefill_params(device const uchar *row, uint inputs, uint group) {
     const uint pair = *(device const uint *)(row + inputs / 2 + 4 * group);
     return float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
@@ -441,7 +449,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     bool paired = wideSum && !compact;
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || compact);
     uint blocks = s.inputs / 256;
-    uint bytes = sixBit ? 210 : 144;
+    uint bytes = sixBit ? 210 : iq4xsPrefill ? 136 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
     // MLX4 rows hold all codes before the group parameters; see mlx4Prefill.
@@ -469,7 +477,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
         // A trailing dot product leaves less room for scalar loads.
         // Unpack the eight Q4_K scales and minima four bands at a time.
         uint2 scales, minima;
-        if (!sixBit && !mlx4Prefill && tailFirst) {
+        if (!sixBit && !mlx4Prefill && !iq4xsPrefill && tailFirst) {
             device const uint *header = (device const uint *)block;
             uint lo = header[1], minLo = header[2], nibbles = header[3];
             // Bands 4–7 take the top two bits of bands 0–3 and a nibble.
@@ -489,7 +497,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
             }
             // Consecutive Q4_K bands share the low and high nibbles of these words.
             ushort packed[4];
-            if (!sixBit && !mlx4Prefill) {
+            if (!sixBit && !mlx4Prefill && !iq4xsPrefill) {
                 #pragma clang loop unroll(full)
                 for (ushort part = 0; part < 4; part++) {
                     packed[part] = *(device const ushort *)(block + 16 + 32 * bandPair + 8 * part + pos.y);
@@ -502,6 +510,10 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 if (mlx4Prefill) {
                     // Two bands of 32 inputs share one group's scale and bias.
                     params = mlx4_prefill_params(mlx4Row, s.inputs, 4 * b + band / 2);
+                } else if (iq4xsPrefill) {
+                    uint high = (*(device const ushort *)(block + 2) >> (2 * band)) & 3;
+                    uint low = (block[4 + band / 2] >> (4 * (band % 2))) & 15;
+                    params.x = d * float(int(low | (high << 4)) - 32);
                 } else if (!sixBit && tailFirst) {
                     params = float2(d * as_type<uchar4>(scales[band / 4])[band % 4],
                                     dmin * as_type<uchar4>(minima[band / 4])[band % 4]);
@@ -510,7 +522,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 }
                 // Keep both high nibbles in place. Scaling the band once
                 // by 2^-4 saves a shift for each of its four word pairs.
-                if (!sixBit && !mlx4Prefill && nibble) params.x *= 0.0625f;
+                if (!sixBit && !mlx4Prefill && !iq4xsPrefill && nibble) params.x *= 0.0625f;
                 uint4 inputs[8];
                 TailInputs trailing;
                 #pragma clang loop unroll(full)
@@ -532,6 +544,13 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         // the even input in the low nibble.
                         uchar q = mlx4Row[128 * b + 32 * (band / 2) + 16 * (band % 2) + (8 * part + pos.y) / 2];
                         pair = half2(params.x * float2(q & 15, q >> 4) + params.y);
+                    } else if (iq4xsPrefill) {
+                        // Parts 0-1 hold the band's first 16 inputs in the low
+                        // nibbles, parts 2-3 the last 16 in the high nibbles of
+                        // the same bytes. The lane's two inputs are adjacent bytes.
+                        ushort q = *(device const ushort *)(block + 8 + 16 * band + 8 * (part % 2) + pos.y);
+                        q >>= 4 * (part / 2);
+                        pair = half2(params.x * float2(iq4xsLevels[q & 15], iq4xsLevels[(q >> 8) & 15]));
                     } else {
                         ushort q = packed[part];
                         if (wideSum && (tokenTiles == 2 || tokenTiles == 3)) {

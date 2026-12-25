@@ -8429,15 +8429,17 @@ static uint16_t short_tail_rows(int m, int k, int n) {
     return 0;
 }
 
-static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles, uint16_t tail, bool mlx4) {
-    static dispatch_once_t init[2][14][16][2];
-    static id<MTLComputePipelineState> project[2][14][16][2];
-    if (mlx4 && (q6 || grouped || stripe)) return nil;
+// format selects the weight blocks: 0 Q4_K or Q6_K (by q6), 1 MLX4, 2 IQ4_XS.
+static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles, uint16_t tail, int format) {
+    static dispatch_once_t init[3][14][16][2];
+    static id<MTLComputePipelineState> project[3][14][16][2];
+    if (format < 0 || format > 2 || (format && (q6 || grouped || stripe))) return nil;
     int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
     // Distinguish compact slices from two-tile slices at the same batch width.
     if (!grouped && sliceTiles >= 4) kind = 8 + q6;
     if (tail) kind = 10 + 2 * (tail - 1) + q6;
-    dispatch_once(&init[mlx4][kind][tiles - 1][ragged], ^{
+    dispatch_once(&init[format][kind][tiles - 1][ragged], ^{
+        const bool mlx4 = format == 1, iq4xs = format == 2;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
         if (!grouped) {
@@ -8448,19 +8450,20 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
             [values setConstantValue:&sliceTiles type:MTLDataTypeUShort atIndex:23];
             [values setConstantValue:&tail type:MTLDataTypeUShort atIndex:25];
             [values setConstantValue:&mlx4 type:MTLDataTypeBool atIndex:28];
+            [values setConstantValue:&iq4xs type:MTLDataTypeBool atIndex:29];
         }
         id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
-        if (fn) project[mlx4][kind][tiles - 1][ragged] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) project[format][kind][tiles - 1][ragged] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = project[mlx4][kind][tiles - 1][ragged];
+    id<MTLComputePipelineState> pipe = project[format][kind][tiles - 1][ragged];
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
 }
 
 int mtl_prepare_short_mixed_qkv(void) {
     if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1, false)) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
-        if (!short_prefill_project(tiles, false, true, false, 0, false, tiles, 0, false)) return 0;
+        if (!short_prefill_project(tiles, false, true, false, 0, false, tiles, 0, 0)) return 0;
     }
     return 1;
 }
@@ -8485,7 +8488,8 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     const bool grouped = mixed != NULL;
     const bool q6 = qt == 14;
     const bool mlx4 = qt == 1000;
-    if (mlx4 && grouped) return NO;
+    const bool iq4xs = qt == 23;
+    if ((mlx4 || iq4xs) && grouped) return NO;
     const bool mapped = wideSum && !grouped;
     const bool pair = mapped && tiles % 2 == 0;
     // Up to eight token tiles share a weight load. Longer batches
@@ -8514,7 +8518,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     else if (!compact && !grouped && tiles >= 4) sliceTiles = mapped ? 2 : tiles / 2;
     // Group all 16-token slices for nearby Q4_K outputs in one stripe.
     uint16_t stripe = qt == 12 && sliceTiles == 2 && tiles > 2 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail, mlx4);
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail, mlx4 ? 1 : iq4xs ? 2 : 0);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -8536,6 +8540,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
 
     recorder_memory_barrier(rec);
     NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k" : mlx4 ? @"qmatmul.short.mlx4"
+                        : iq4xs ? @"qmatmul.short.iq4_xs"
                         : wideQ4 ? @"qmatmul.short.q4_k.tile48"
                         : stripe ? @"qmatmul.short.q4_k.striped" : @"qmatmul.short.q4_k";
     enc = recorder_compute_encoder(rec, label);
@@ -10145,8 +10150,12 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     const bool narrowKV = medium && K >= 2048 && N >= 128;
     // MLX4 weights are always uploaded rather than mapped. Decoding them in
     // place reads 0.56 bytes per weight, while a cached binary16 expansion
-    // reads 2, so they take this path even with the weight cache on.
-    if (allowHalf && (!ordinaryCache || qtype == 1000) && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14 || qtype == 1000) && K % 256 == 0) {
+    // reads 2, so they take this path even with the weight cache on. IQ4_XS
+    // reads 0.53 bytes per weight and has no other direct matrix kernel.
+    // Below 32 rows it keeps its exact single-precision kernel: only batches
+    // that would otherwise expand to binary16 move here.
+    const bool nonlinear4 = qtype == 1000 || (qtype == 23 && M >= 32);
+    if (allowHalf && (!ordinaryCache || nonlinear4) && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14 || nonlinear4) && K % 256 == 0) {
         // Keep mapped projections on the same accumulation path as active
         // batches grow or shrink across the eight-row tile boundary.
         const bool wideSum = gDeviceIsM2Pro;
