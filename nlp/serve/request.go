@@ -253,7 +253,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		}
 		maxNew = min(*budget, room)
 	}
-	sampler, err := makeSampler(req, s.cfg.Generation)
+	sampler, err := makeSampler(req, s.cfg.Generation, nlp.WithInfill(s.infillPiece, s.cfg.EOS...))
 	if err != nil {
 		return out, err
 	}
@@ -446,6 +446,10 @@ func (s *server) tokensWith(parts []string) (ids []int) {
 	return ids
 }
 
+// infillPiece is the text that a token adds inside a reply. It is empty for
+// control tokens that replies leave out.
+func (s *server) infillPiece(id int) string { return s.tokenPiece([]int{id}, id) }
+
 func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec, prefill string) (nlp.TokenSampler, error) {
 	if len(s.cfg.EOS) == 0 {
 		return nil, fmt.Errorf("structured output requires a model EOS token")
@@ -505,7 +509,7 @@ func parseStops(raw json.RawMessage) ([]string, error) {
 // maxDRYBreakers is llama.cpp's LLAMA_DRY_MAX_SEQ_BREAKERS.
 const maxDRYBreakers = 64
 
-func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenSampler, error) {
+func makeSampler(req completionRequest, defaults GenerationDefaults, chain ...nlp.SamplerChainOption) (nlp.TokenSampler, error) {
 	var seed uint64
 	switch {
 	case req.Seed != nil:
@@ -621,7 +625,7 @@ func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenS
 	if !(decay >= 0 && decay <= 0.99) {
 		return nil, fmt.Errorf("adaptive_decay must be in [0,0.99]")
 	}
-	return nlp.NewSamplerChain(sampler, stages, nlp.WithAdaptiveP(target, decay)), nil
+	return nlp.NewSamplerChain(sampler, stages, append(chain, nlp.WithAdaptiveP(target, decay))...), nil
 }
 
 func mirostatParameters(req completionRequest, defaults GenerationDefaults) (mode int, eta, tau float64, err error) {

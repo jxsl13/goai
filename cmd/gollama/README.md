@@ -254,11 +254,13 @@ Like llama-server, gollama applies the temperature after the other filters: top-
 --samplers 'min_p;adaptive_p' --adaptive-target 0.5
 ```
 
-The names are `penalties`, `dry`, `top_n_sigma`, `top_k`, `typ_p`, `top_p`, `min_p`, `xtc`, `temperature` and `adaptive_p`, and the default is `--sampler-seq edskypmxt`. Without `temperature`, `--temp` has no effect. `adaptive_p` prefers tokens whose probability is near `--adaptive-target`, always as the last step. A request can set `samplers` to an array of names or a string of letters, and `adaptive_target` and `adaptive_decay`. Unknown names are an error, and so is llama-server's `infill` stage.
+The names are `penalties`, `dry`, `top_n_sigma`, `top_k`, `typ_p`, `top_p`, `min_p`, `xtc`, `temperature`, `infill` and `adaptive_p`, and the default is `--sampler-seq edskypmxt`. Without `temperature`, `--temp` has no effect. `adaptive_p` prefers tokens whose probability is near `--adaptive-target`, always as the last step. A request can set `samplers` to an array of names or a string of letters, and `adaptive_target` and `adaptive_decay`. Unknown names are an error.
+
+`infill` (letter `i`) is for editor completion, after `top_k` and `top_p`: `--samplers 'top_k;top_p;infill;temperature'`. It ends the text when the end is likely enough, counts tokens that begin with the same text together and drops unlikely ones, as in llama-server.
 
 Requests can also set llama-server's fields for each filter: `typical_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `dynatemp_range`, `dynatemp_exponent`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n` and `dry_sequence_breakers`. The server's options are the defaults.
 
-Orders that only leave filters out, or that move the temperature before the filters, keep the fast sampling paths on Metal. Other orders and `adaptive_p` read the scores of the whole vocabulary on the CPU for every token. With `top_p` first, Gemma 3 1B (262,144 tokens of vocabulary) decodes 71 instead of 125 tokens/s on an M2 Pro. Larger models lose less, because the cost per token stays the same.
+Orders that only leave filters out, or that move the temperature before the filters, keep the fast sampling paths on Metal. Other orders, `infill` and `adaptive_p` read the scores of the whole vocabulary on the CPU for every token. With `top_p` first, Gemma 3 1B (262,144 tokens of vocabulary) decodes 71 instead of 125 tokens/s on an M2 Pro. Larger models lose less, because the cost per token stays the same.
 
 gollama renders chat templates natively. It detects the renderer from the
 GGUF's Jinja template. `--chat-template` selects a family by name (such as
