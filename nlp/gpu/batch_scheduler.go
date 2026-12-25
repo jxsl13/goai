@@ -78,6 +78,11 @@ type BatchSchedulerConfig struct {
 	// Draft is the draft model of SpeculativeDraft. Drafts are verified for
 	// a lone greedy request; concurrent requests decode one token per step.
 	Draft *DraftModel
+	// TargetStep is the average step time that decoding streams should see
+	// while other prompts are read. When a load exceeds it for longer than a
+	// short burst, every second step skips the prompts until the average
+	// recovers. Zero lets every step read prompt rows.
+	TargetStep time.Duration
 	// Admit checks a queued candidate before reserving a decoder slot.
 	// Returning false leaves the queue in order. A lone request starts immediately.
 	Admit func(AdmissionState) bool
@@ -299,7 +304,7 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 }
 
 func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
-	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MergedPrefill < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
+	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MergedPrefill < 0 || cfg.TargetStep < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
 	}
 	if n := cfg.Ngram; n != (NgramLookup{}) && (cfg.Speculative != SpeculativePromptLookup || !n.valid()) {
