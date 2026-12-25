@@ -91,6 +91,7 @@ func TestNativeCompletionStops(t *testing.T) {
 		{"a\n\n  b", `"n_indent":2`, "a\n", "limit", "", 3},
 		{"a\n\n b", `"n_indent":0`, "a\n\n b", "eos", "", 5},
 		{"a\n b", `"n_indent":2,"stop":["bc"]`, "a\n ", "limit", "", 4},
+		{"a\nbb", `"n_indent":2,"stop":["b!"]`, "a\n", "limit", "", 4}, // "b" is held back
 	} {
 		h, _ := nativeHandler(t, c.text, nil)
 		got := nativeReplyOf(t, h, "/completion", `{"prompt":"p",`+c.fields+`}`)
@@ -290,6 +291,7 @@ func TestNativeCompletionConstraints(t *testing.T) {
 		want   int
 	}{
 		{`"grammar":"root ::= \"red\""`, 'r'},
+		{`"grammar":"root ::= \"{\""`, '{'},
 		{`"json_schema":{"type":"object","properties":{"a":{"type":"integer"}},"required":["a"],"additionalProperties":false}`, '{'},
 	} {
 		*seen = nil
