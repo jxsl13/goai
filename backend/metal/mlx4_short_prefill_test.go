@@ -64,6 +64,13 @@ func TestLowKShortPrefill(t *testing.T) {
 	}
 }
 
+// With the weight cache off, uploaded Q6_K batches of 32 rows or more decode
+// in place instead of expanding to single precision on every call. Smaller
+// batches keep their exact kernels.
+func TestUncachedQ6KShortPrefill(t *testing.T) {
+	testShortPrefill(t, gguf.Q6_K, "qmatmul.short.q6_k", "dequant.q6_k.f16")
+}
+
 func testShortPrefill(t *testing.T, typ gguf.QuantType, shortLabel, expandLabel string) {
 	t.Helper()
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {

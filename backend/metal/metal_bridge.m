@@ -10170,8 +10170,11 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     // 0.43, Q4_1 0.63, Q5_K 0.69, the IQ1, IQ2 and IQ3 grids 0.20 to 0.43,
     // and none has another direct matrix kernel past the cooperative cutoff. Below 32 rows they
     // keep their exact single-precision kernels: only batches that would
-    // otherwise expand to binary16 move here.
-    const bool decodeInPlace = qtype == 1000 ||
+    // otherwise expand to binary16 move here. With the weight cache off,
+    // uploaded Q4_K and Q6_K would expand to single precision on every call,
+    // so they take this path too.
+    const bool uncachedK = (qtype == 12 || qtype == 14) && ordinaryCache && wcache_limit() == 0 && M >= 32;
+    const bool decodeInPlace = qtype == 1000 || uncachedK ||
         ((qtype == 23 || qtype == 20 || qtype == 10 || qtype == 11 || qtype == 3 ||
           qtype == 16 || qtype == 17 || qtype == 18 || qtype == 21 || qtype == 22 || qtype == 19 || qtype == 29 ||
           qtype == 13) && M >= 32);
