@@ -304,8 +304,8 @@ var unescapeBreaker = strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\r`, "\r", `\
 var defaultDRYBreakers = []string{"\n", ":", `"`, "*"}
 
 // generationExtras adds the llama-server DRY, logit-bias and grammar defaults
-// to cfg.generation. llama-server reads a DRY window of 0 as "off" while GoAI
-// reads it as the whole history, so 0 disables DRY here and -1 maps to 0.
+// to cfg.generation. Requests can turn DRY on, so its other settings are kept
+// even if the multiplier is 0.
 func (cfg *settings) generationExtras(multiplier, base float64, allowed, lastN int, breakers []string,
 	bias map[int]float32, grammar, grammarFile, schema, schemaFile string) error {
 	if !(multiplier >= 0) || math.IsInf(multiplier, 0) || !(base >= 1) || math.IsInf(base, 0) {
@@ -314,23 +314,22 @@ func (cfg *settings) generationExtras(multiplier, base float64, allowed, lastN i
 	if allowed < 1 || lastN < -1 {
 		return fmt.Errorf("gollama: --dry-allowed-length must be positive and --dry-penalty-last-n -1 or more")
 	}
-	if multiplier > 0 && lastN != 0 {
-		if breakers == nil {
-			breakers = defaultDRYBreakers
-		}
-		if slices.Contains(breakers, "none") {
-			if len(breakers) != 1 {
-				return fmt.Errorf("gollama: --dry-sequence-breaker none cannot be combined with other breakers")
-			}
-			breakers = nil
-		}
-		if slices.Contains(breakers, "") {
-			return fmt.Errorf("gollama: --dry-sequence-breaker must not be empty")
-		}
-		cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDRY(multiplier),
-			nlp.WithDRYBase(base), nlp.WithDRYAllowedLength(allowed), nlp.WithDRYRange(max(lastN, 0)))
-		cfg.generation.DRYBreakers = breakers
+	if breakers == nil {
+		breakers = defaultDRYBreakers
 	}
+	if slices.Contains(breakers, "none") {
+		if len(breakers) != 1 {
+			return fmt.Errorf("gollama: --dry-sequence-breaker none cannot be combined with other breakers")
+		}
+		breakers = nil
+	}
+	if slices.Contains(breakers, "") {
+		return fmt.Errorf("gollama: --dry-sequence-breaker must not be empty")
+	}
+	cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDRY(multiplier),
+		nlp.WithDRYBase(base), nlp.WithDRYAllowedLength(allowed))
+	cfg.generation.DRYLastN = &lastN
+	cfg.generation.DRYBreakers = breakers
 	if len(bias) != 0 {
 		cfg.generation.LogitBias = bias
 	}

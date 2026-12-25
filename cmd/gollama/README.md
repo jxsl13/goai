@@ -51,6 +51,18 @@ schedules requests onto a shared pool, so `/slots` marks as many slots busy
 as there are running requests. An OpenAI client can use the base URL
 `http://127.0.0.1:9931/v1` and any nonempty placeholder API key.
 
+These llama-server endpoints inspect prompts without generating:
+
+| Endpoint | Reply |
+|---|---|
+| `POST /tokenize` | Token IDs of `content`. `add_special` adds BOS, `parse_special` (default true) reads control tokens in the text, `with_pieces` adds each token's text. |
+| `POST /detokenize` | The text of `tokens`. |
+| `POST /apply-template` | The prompt that a chat request would generate from, as text. |
+| `POST /v1/chat/completions/input_tokens` | The number of prompt tokens of a chat request. |
+
+The last two refuse messages with images or audio. `/chat/completions`,
+`/models` and `/v1/health` are also served, as in llama-server.
+
 With `--slot-save-path DIR` (`LLAMA_ARG_SLOT_SAVE_PATH`), gollama
 serves llama-server's `POST /slots/{id}?action=save`, `restore` and
 `erase`, with `{"filename": NAME}` for save and restore. Each request
@@ -242,9 +254,13 @@ Like llama-server, gollama applies the temperature after the other filters: top-
 --samplers 'min_p;adaptive_p' --adaptive-target 0.5
 ```
 
-The names are `penalties`, `dry`, `top_n_sigma`, `top_k`, `typ_p`, `top_p`, `min_p`, `xtc`, `temperature` and `adaptive_p`, and the default is `--sampler-seq edskypmxt`. Without `temperature`, `--temp` has no effect. `adaptive_p` prefers tokens whose probability is near `--adaptive-target`, always as the last step. A request can set `samplers` to an array of names or a string of letters, and `adaptive_target` and `adaptive_decay`. Unknown names are an error, and so is llama-server's `infill` stage.
+The names are `penalties`, `dry`, `top_n_sigma`, `top_k`, `typ_p`, `top_p`, `min_p`, `xtc`, `temperature`, `infill` and `adaptive_p`, and the default is `--sampler-seq edskypmxt`. Without `temperature`, `--temp` has no effect. `adaptive_p` prefers tokens whose probability is near `--adaptive-target`, always as the last step. A request can set `samplers` to an array of names or a string of letters, and `adaptive_target` and `adaptive_decay`. Unknown names are an error.
 
-Orders that only leave filters out, or that move the temperature before the filters, keep the fast sampling paths on Metal. Other orders and `adaptive_p` read the scores of the whole vocabulary on the CPU for every token. With `top_p` first, Gemma 3 1B (262,144 tokens of vocabulary) decodes 71 instead of 125 tokens/s on an M2 Pro. Larger models lose less, because the cost per token stays the same.
+`infill` (letter `i`) is for editor completion, after `top_k` and `top_p`: `--samplers 'top_k;top_p;infill;temperature'`. It ends the text when the end is likely enough, counts tokens that begin with the same text together and drops unlikely ones, as in llama-server.
+
+Requests can also set llama-server's fields for each filter: `typical_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `dynatemp_range`, `dynatemp_exponent`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n` and `dry_sequence_breakers`. The server's options are the defaults.
+
+Orders that only leave filters out, or that move the temperature before the filters, keep the fast sampling paths on Metal. Other orders, `infill` and `adaptive_p` read the scores of the whole vocabulary on the CPU for every token. With `top_p` first, Gemma 3 1B (262,144 tokens of vocabulary) decodes 71 instead of 125 tokens/s on an M2 Pro. Larger models lose less, because the cost per token stays the same.
 
 gollama renders chat templates natively. It detects the renderer from the
 GGUF's Jinja template. `--chat-template` selects a family by name (such as
@@ -478,6 +494,48 @@ first token. Set `--sse-ping-interval N` or `LLAMA_ARG_SSE_PING_INTERVAL`
 to change the interval in seconds. Zero or a negative value disables
 keepalives. Comments do not count as tokens or extend the HTTP deadline.
 
+## Anthropic Messages API
+
+`POST /v1/messages` and `POST /v1/messages/count_tokens` accept requests of
+Anthropic's Messages API, so its clients can use a local model. Point their
+base URL at `http://127.0.0.1:9931` without `/v1`; an API key may come in the
+`X-Api-Key` header.
+
+| Field | gollama |
+|---|---|
+| `system`, text, `tool_use`, `tool_result` | As in a chat request. Tools need a template that supports them. |
+| `thinking` | `enabled` and `adaptive` turn thinking on, `disabled` turns it off, and `budget_tokens` limits it. Templates without a thinking mode ignore the field. |
+| `output_config.effort` | The closest level of the template. |
+| `output_config.format` | A JSON schema for the reply, not together with tools. |
+| `max_tokens` | Shortened to the room left in the context. |
+| `image` blocks | One per request, with `--mmproj`. |
+| `extra_params` | Fields of the chat endpoint such as `min_p`, as in llama-server. |
+
+Unknown fields are ignored here, because clients send many that need no
+action. gollama refuses server tools such as web search, documents, images in
+tool results, and `tool_choice` `any` and `tool`. Signatures of thinking
+blocks are empty. With tools, a streamed reply arrives in one piece at the end.
+
+## OpenAI Responses API
+
+`POST /v1/responses` accepts requests of OpenAI's Responses API and streams
+its documented events. `POST /v1/responses/input_tokens` counts the prompt
+tokens. Both also work without `/v1`.
+
+| Field | gollama |
+|---|---|
+| `instructions`, `system` and `developer` messages | Those before the first other item become one system message. |
+| `input` | Text, messages, reasoning with readable content, `function_call` and `function_call_output`. One image per request, with `--mmproj`. |
+| `tools` | Functions. Other types, such as web search and custom tools, are not shown to the model, as in llama-server. `strict` is not enforced. |
+| `reasoning.effort` | The closest level of the template. Templates without a thinking mode ignore it. |
+| `text.format` | `text`, `json_object` or `json_schema`, the last two not together with tools. |
+| `max_output_tokens` | Shortened to the room left in the context. |
+| `extra_params` | Fields of the chat endpoint such as `min_p`, as in llama-server. |
+
+gollama stores no responses: it refuses `previous_response_id`,
+`conversation` and `background`, so send the whole input each time. It ignores
+unknown fields. With tools, a streamed reply arrives in one piece at the end.
+
 ## What gollama chooses for you
 
 On Metal, `gollama -m model.gguf` sizes the context and KV pool from the
@@ -673,7 +731,8 @@ sampling chain.
 presence penalties. A chat or completion request can set `repeat_last_n`
 to override the window, including re-enabling penalties. Negative windows
 are rejected as in b13417. For the entire history, use the context size. Use `--repeat-penalty 1`.
-`--dry-penalty-last-n 0` turns DRY off, as in llama-server.
+`--dry-penalty-last-n` also defaults to 64. Zero turns DRY off, and -1 scans the
+whole context.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
 

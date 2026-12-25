@@ -126,6 +126,9 @@ type GenerationDefaults struct {
 	// Grammar is a GBNF grammar that constrains requests without a
 	// response_format, tools or ignore_eos. The model needs an EOS token.
 	Grammar string
+	// DRYLastN limits the history that DRY scans. Zero disables DRY, and -1
+	// scans everything. Nil keeps the range of the sampler.
+	DRYLastN *int
 	// DRYBreakers are strings at which DRY repetition matches stop, as
 	// llama.cpp's dry_sequence_breakers: every token whose text contains one
 	// of them is a breaker.
@@ -306,6 +309,12 @@ func New(cfg Config) (http.Handler, error) {
 			return nil, fmt.Errorf("serve: default grammar: %w", err)
 		}
 	}
+	if n := cfg.Generation.DRYLastN; n != nil {
+		if *n < -1 {
+			return nil, fmt.Errorf("serve: invalid default DRY range %d", *n)
+		}
+		cfg.Generation.DRYLastN = new(*n)
+	}
 	cfg.Generation.DRYBreakers = slices.Clone(cfg.Generation.DRYBreakers)
 	if slices.Contains(cfg.Generation.DRYBreakers, "") {
 		return nil, fmt.Errorf("serve: empty DRY sequence breaker")
@@ -403,6 +412,7 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
+	mux.HandleFunc("GET /v1/health", s.health)
 	if cfg.DisableMetrics {
 		mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusNotImplemented, "metrics_disabled", "This server does not support the metrics endpoint")
@@ -411,10 +421,23 @@ func New(cfg Config) (http.Handler, error) {
 		mux.HandleFunc("GET /metrics", s.metrics)
 	}
 	mux.HandleFunc("GET /v1/models", s.models)
+	mux.HandleFunc("GET /models", s.models)
+	mux.HandleFunc("POST /tokenize", s.tokenize)
+	mux.HandleFunc("POST /detokenize", s.detokenize)
 	if cfg.Engine != nil {
-		mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-			s.complete(w, r, true)
-		})
+		// llama-server also serves these paths without /v1. Its other short
+		// paths answer in a different format.
+		for _, prefix := range []string{"", "/v1"} {
+			mux.HandleFunc("POST "+prefix+"/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+				s.complete(w, r, true)
+			})
+			mux.HandleFunc("POST "+prefix+"/chat/completions/input_tokens", s.countChatTokens)
+			mux.HandleFunc("POST "+prefix+"/responses", s.responses)
+			mux.HandleFunc("POST "+prefix+"/responses/input_tokens", s.countResponseTokens)
+		}
+		mux.HandleFunc("POST /apply-template", s.applyTemplate)
+		mux.HandleFunc("POST /v1/messages", s.messages)
+		mux.HandleFunc("POST /v1/messages/count_tokens", s.countMessageTokens)
 		mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
 			s.complete(w, r, false)
 		})
@@ -469,6 +492,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	if other, ok := w.(interface{ writeAPIError(int, string) }); ok {
+		other.writeAPIError(status, message)
+		return
+	}
 	kind := "invalid_request_error"
 	if status == http.StatusNotImplemented {
 		kind = "not_supported_error"
