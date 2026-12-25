@@ -218,7 +218,7 @@ func run(ctx context.Context, cfg settings) error {
 	}
 	srv := &http.Server{
 		ErrorLog:          cfg.log.httpErrors(),
-		Handler:           cfg.wrapHandler(withProperties(handler, props)),
+		Handler:           limitStalls(cfg.wrapHandler(withProperties(handler, props)), cfg.httpTimeout),
 		ReadHeaderTimeout: headerTimeout,
 		ReadTimeout:       cfg.httpTimeout,
 		WriteTimeout:      cfg.httpTimeout,

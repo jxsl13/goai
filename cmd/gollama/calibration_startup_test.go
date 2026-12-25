@@ -298,6 +298,47 @@ func TestRecoveredPoolToleratesSmallMemoryDrops(t *testing.T) {
 	}
 }
 
+// Three cached starts of Qwen3.5-9B found slightly less memory than the
+// calibration run and got three plans.
+func TestCalibratedPoolSettlesAfterSmallDrop(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 262144
+	for k := range m.KVPerToken {
+		m.KVPerToken[k] = 32 << 10
+	}
+	for _, starts := range [][]int64{
+		{549760, 548416, 548896, 550400, 547200},
+		{548416, 549760, 548896, 547200}, // the usual headroom would cost the second full request
+	} {
+		testPoolSettles(t, m, starts)
+	}
+}
+
+func testPoolSettles(t *testing.T, m gpu.ModelMemory, starts []int64) {
+	t.Helper()
+	_, saved := livePoolFit(t, m, 551296)
+	var settled gpu.MetalMemoryCapacity
+	for i, tokens := range starts {
+		req, fit := livePoolFit(t, m, tokens)
+		got := stablePool(m, req, fit, saved.PoolBytes)
+		if got.PoolBytes > fit.PoolBytes || got.Context != m.TrainedContext || got.PoolTokens < 2*int64(m.TrainedContext) {
+			t.Fatalf("start %d: %+v with room for %+v", i, got, fit)
+		}
+		if i == 0 {
+			settled = got
+		}
+		if got != settled {
+			t.Errorf("start %d changed the pool from %+v to %+v", i, settled, got)
+		}
+		saved = got
+	}
+	// Another program took much more. Use what is left without headroom.
+	req, fit := livePoolFit(t, m, 400000)
+	if got := stablePool(m, req, fit, saved.PoolBytes); got != fit {
+		t.Errorf("large drop: %+v, want %+v", got, fit)
+	}
+}
+
 // A brief increase in VM availability used to become the permanent
 // preference, forcing every subsequent launch to use a different live fit.
 func TestCalibratedPoolSurvivesTransientPeak(t *testing.T) {

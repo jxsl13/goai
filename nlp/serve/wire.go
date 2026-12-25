@@ -1,6 +1,12 @@
 package serve
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jxsl13/goai/nlp"
+)
 
 type completionRequest struct {
 	Model               string          `json:"model"`
@@ -51,14 +57,35 @@ type completionRequest struct {
 	IgnoreEOS            *bool               `json:"ignore_eos"`
 	LoRA                 []loraEntry         `json:"lora"`
 
+	// clampMaxTokens shortens MaxTokens to the room in the context instead of
+	// refusing the request.
+	clampMaxTokens bool
+
 	Priority             int `json:"priority"`
 	ExpectedOutputTokens int `json:"expected_output_tokens"`
 
-	// llama-server applies adaptive-p only when the sampler chain lists it,
-	// which requests here cannot, so these settings have no effect there
-	// either.
-	AdaptiveTarget json.RawMessage `json:"adaptive_target"`
-	AdaptiveDecay  json.RawMessage `json:"adaptive_decay"`
+	// Sampling settings of llama-server.
+	Typical             *float64 `json:"typical_p"`
+	TopNSigma           *float64 `json:"top_n_sigma"`
+	XTCProbability      *float64 `json:"xtc_probability"`
+	XTCThreshold        *float64 `json:"xtc_threshold"`
+	DynaTempRange       *float64 `json:"dynatemp_range"`
+	DynaTempExponent    *float64 `json:"dynatemp_exponent"`
+	DRYMultiplier       *float64 `json:"dry_multiplier"`
+	DRYBase             *float64 `json:"dry_base"`
+	DRYAllowedLength    *int     `json:"dry_allowed_length"`
+	DRYPenaltyLastN     *int     `json:"dry_penalty_last_n"`
+	DRYSequenceBreakers []string `json:"dry_sequence_breakers"`
+
+	// Samplers is the order of the filters: a list of names, or a string
+	// with one letter per filter.
+	Samplers samplerOrder `json:"samplers"`
+	// As in llama-server, adaptive-p runs only if Samplers lists it.
+	AdaptiveTarget *float64 `json:"adaptive_target"`
+	AdaptiveDecay  *float64 `json:"adaptive_decay"`
+
+	// gollama picks the device that samples itself.
+	BackendSampling json.RawMessage `json:"backend_sampling"`
 
 	// These client parameters do not affect local generation.
 	User             json.RawMessage `json:"user"`
@@ -67,6 +94,30 @@ type completionRequest struct {
 	ServiceTier      json.RawMessage `json:"service_tier"`
 	PromptCacheKey   json.RawMessage `json:"prompt_cache_key"`
 	SafetyIdentifier json.RawMessage `json:"safety_identifier"`
+}
+
+// samplerOrder is llama-server's "samplers" field. It is nil if the request
+// does not set it, and empty if the request turns every filter off.
+type samplerOrder []nlp.SamplerStage
+
+// UnmarshalJSON reads an array of names or a string of letters.
+func (o *samplerOrder) UnmarshalJSON(data []byte) error {
+	var names []string
+	var sequence *string
+	var err error
+	if json.Unmarshal(data, &sequence) == nil {
+		if sequence != nil {
+			*o, err = nlp.ParseSamplerSequence(*sequence)
+		}
+	} else if json.Unmarshal(data, &names) == nil {
+		*o, err = nlp.ParseSamplerStages(names...)
+	} else {
+		return errors.New("samplers must be an array of names or a string of letters")
+	}
+	if err != nil {
+		return fmt.Errorf("samplers: %w", err)
+	}
+	return nil
 }
 
 // loraEntry sets one adapter's scale, as in llama-server's "lora" field.
