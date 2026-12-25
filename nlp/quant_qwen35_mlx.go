@@ -27,6 +27,24 @@ import (
 // The model shares no memory with ck except for tensors that need no
 // conversion; keep ck's tensors alive while using the model.
 func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
+	meta, tensors, err := Qwen35GGUFFromMLX(ck)
+	if err != nil {
+		return nil, err
+	}
+	return QuantQwen35FromGGUF(meta, tensors)
+}
+
+// Qwen35GGUFFromMLX performs the renaming and conversion of
+// [QuantQwen35FromMLX] without building the model. It returns the qwen35
+// metadata and tensors that a GGUF file of the same model would hold, so they
+// can be wrapped in a [gguf.RawFileHandle] for code that loads from GGUF. The
+// metadata includes qwen35.context_length from max_position_embeddings when
+// the config has it, but no tokenizer keys: add those with
+// [BPEGGUFMetadataFromJSON].
+func Qwen35GGUFFromMLX(ck *mlx.Checkpoint) (map[string]any, map[string]gguf.QuantTensor, error) {
+	if ck == nil {
+		return nil, nil, fmt.Errorf("nlp: nil MLX checkpoint")
+	}
 	cfg := ck.Config
 	if tc, ok := cfg["text_config"].(map[string]any); ok {
 		cfg = tc
@@ -34,10 +52,10 @@ func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
 	switch mt, _ := cfg["model_type"].(string); mt {
 	case "qwen3_5", "qwen3_5_text":
 	default:
-		return nil, fmt.Errorf("nlp: MLX model_type %q, want qwen3_5 or qwen3_5_text", mt)
+		return nil, nil, fmt.Errorf("nlp: MLX model_type %q, want qwen3_5 or qwen3_5_text", mt)
 	}
 	if n, _ := cfg["num_experts"].(float64); n > 0 {
-		return nil, fmt.Errorf("nlp: routed Qwen3.5 MLX checkpoints (%v experts) are not supported", n)
+		return nil, nil, fmt.Errorf("nlp: routed Qwen3.5 MLX checkpoints (%v experts) are not supported", n)
 	}
 	num := func(key string) (int, error) {
 		v, ok := cfg[key].(float64)
@@ -58,15 +76,15 @@ func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
 	} {
 		v, err := num(f.key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		*f.dst = v
 	}
 	if g.keyDim != g.valueDim {
-		return nil, fmt.Errorf("nlp: MLX linear_key_head_dim %d differs from linear_value_head_dim %d", g.keyDim, g.valueDim)
+		return nil, nil, fmt.Errorf("nlp: MLX linear_key_head_dim %d differs from linear_value_head_dim %d", g.keyDim, g.valueDim)
 	}
 	if g.valueHeads%g.keyHeads != 0 {
-		return nil, fmt.Errorf("nlp: MLX linear_num_value_heads %d is not a multiple of linear_num_key_heads %d", g.valueHeads, g.keyHeads)
+		return nil, nil, fmt.Errorf("nlp: MLX linear_num_value_heads %d is not a multiple of linear_num_key_heads %d", g.valueHeads, g.keyHeads)
 	}
 	rope, _ := cfg["rope_parameters"].(map[string]any)
 	param := func(key string, def float64) float64 {
@@ -87,13 +105,13 @@ func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
 		case len(types) == g.layers:
 			kind, _ := types[l].(string)
 			if kind != "linear_attention" && kind != "full_attention" {
-				return nil, fmt.Errorf("nlp: MLX layer_types[%d] is %v", l, types[l])
+				return nil, nil, fmt.Errorf("nlp: MLX layer_types[%d] is %v", l, types[l])
 			}
 			recurrent[l] = kind == "linear_attention"
 		case interval > 0:
 			recurrent[l] = (l+1)%int(interval) != 0
 		default:
-			return nil, fmt.Errorf("nlp: MLX config has neither layer_types for %d layers nor full_attention_interval", g.layers)
+			return nil, nil, fmt.Errorf("nlp: MLX config has neither layer_types for %d layers nor full_attention_interval", g.layers)
 		}
 	}
 	meta := map[string]any{
@@ -114,6 +132,9 @@ func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
 		"qwen35." + ggufSSMInnerSize:        uint32(g.valueHeads * g.valueDim),
 		"qwen35." + ggufAttnRecurrentLayers: recurrent,
 	}
+	if n, ok := cfg["max_position_embeddings"].(float64); ok && n > 0 && n == math.Trunc(n) && n <= math.MaxUint32 {
+		meta["qwen35.context_length"] = uint32(n)
+	}
 
 	prefix := "model."
 	head := "lm_head.weight"
@@ -131,10 +152,10 @@ func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
 		return nil
 	}
 	if err := move("token_embd.weight", prefix+"embed_tokens.weight"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := move("output_norm.weight", prefix+"norm.weight"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, ok := ck.Tensors[head]; ok {
 		out["output.weight"] = ck.Tensors[head]
@@ -162,7 +183,7 @@ func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
 		}
 		for from, to := range names {
 			if err := move(dst+to, src+from); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if recurrent[l] == false {
@@ -185,11 +206,11 @@ func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
 		} {
 			t, ok := ck.Tensors[la+r.from]
 			if !ok {
-				return nil, missing(la + r.from)
+				return nil, nil, missing(la + r.from)
 			}
 			if r.from == "conv1d.weight" { // MLX keeps a trailing unit dimension: [channels, kernel, 1]
 				if len(t.Shape) != 3 || t.Shape[2] != 1 {
-					return nil, fmt.Errorf("nlp: MLX %s has shape %v, want [channels, kernel, 1]", la+r.from, t.Shape)
+					return nil, nil, fmt.Errorf("nlp: MLX %s has shape %v, want [channels, kernel, 1]", la+r.from, t.Shape)
 				}
 				t.Shape = tensor.Shape{t.Shape[0], t.Shape[1]}
 			}
@@ -198,7 +219,7 @@ func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
 			}
 			moved, err := qwen35PermuteHeads(t, tiled, r.first, r.width, r.columns)
 			if err != nil {
-				return nil, fmt.Errorf("nlp: MLX %s: %w", la+r.from, err)
+				return nil, nil, fmt.Errorf("nlp: MLX %s: %w", la+r.from, err)
 			}
 			if r.from == "dt_bias" {
 				moved.Shape = moved.Shape[:1]
@@ -207,20 +228,20 @@ func QuantQwen35FromMLX(ck *mlx.Checkpoint) (*QuantQwen35, error) {
 		}
 		a, ok := ck.Tensors[la+"A_log"]
 		if !ok {
-			return nil, missing(la + "A_log")
+			return nil, nil, missing(la + "A_log")
 		}
 		ssmA, err := qwen35NegExp(a, tiled)
 		if err != nil {
-			return nil, fmt.Errorf("nlp: MLX %s: %w", la+"A_log", err)
+			return nil, nil, fmt.Errorf("nlp: MLX %s: %w", la+"A_log", err)
 		}
 		out[dst+"ssm_a"] = ssmA
 	}
 	for name := range ck.Tensors {
 		if strings.HasPrefix(name, prefix+"layers.") && strings.Contains(name, ".mlp.experts.") {
-			return nil, fmt.Errorf("nlp: MLX tensor %s belongs to a routed model", name)
+			return nil, nil, fmt.Errorf("nlp: MLX tensor %s belongs to a routed model", name)
 		}
 	}
-	return QuantQwen35FromGGUF(meta, out)
+	return meta, out, nil
 }
 
 // qwen35TiledHeads lists, for each value head in llama.cpp's tiled order

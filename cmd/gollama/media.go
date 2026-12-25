@@ -380,6 +380,10 @@ func (cfg settings) projectorPath(ctx context.Context, modelPath string, meta ma
 		return path, nil
 	case !cfg.mmprojAuto || cfg.noMMProj:
 		return "", nil
+	case isMLXCheckpoint(modelPath):
+		// MLX folders carry their vision tower in the safetensors files,
+		// which the text decoder skips; there is no GGUF projector to fetch.
+		return "", nil
 	case cfg.modelSource.Repo == "" && meta["general.architecture"] == "qwen3vl":
 		return localAudioProjector(modelPath, meta)
 	case cfg.modelSource.Repo == "":
