@@ -60,6 +60,11 @@ type completionRequest struct {
 	// clampMaxTokens shortens MaxTokens to the room in the context instead of
 	// refusing the request.
 	clampMaxTokens bool
+	// manyStops lifts OpenAI's limit of four stop strings.
+	manyStops bool
+	// grammar (GBNF) or schema constrains a text completion.
+	grammar string
+	schema  json.RawMessage
 
 	Priority             int `json:"priority"`
 	ExpectedOutputTokens int `json:"expected_output_tokens"`

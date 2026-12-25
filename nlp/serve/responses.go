@@ -62,7 +62,7 @@ type responsesPart struct {
 // responses serves POST /v1/responses.
 func (s *server) responses(w http.ResponseWriter, r *http.Request) {
 	if in, req, ok := s.readResponses(w, r); ok {
-		s.respond(w, r, req, true, nil, &responsesFormat{request: in})
+		s.respond(w, r, req, true, &responsesFormat{request: in})
 	}
 }
 

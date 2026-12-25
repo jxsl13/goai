@@ -84,6 +84,8 @@ type generationRequest struct {
 	prefill *prefillText
 	// generated collects the reply's token IDs when it is not nil.
 	generated *[]int
+	// trace follows a native reply when it is not nil.
+	trace *replyTrace
 	// matched receives the stop string that ends the reply when it is not nil.
 	matched *string
 }
@@ -128,8 +130,9 @@ const maxTopLogprobs = 20
 
 var errContext = errors.New("context length exceeded")
 
-// ctx bounds the download of a remote chat image.
-func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, infill []int) (generationRequest, error) {
+// prepare checks a request and builds its engine request. tokens, if not nil,
+// is the prompt. ctx bounds the download of a remote chat image.
+func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, tokens []int) (generationRequest, error) {
 	var out generationRequest
 	out.ignoreEOS = s.cfg.Generation.IgnoreEOS
 	if req.IgnoreEOS != nil {
@@ -162,7 +165,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		}
 	}
 	var err error
-	out.stops, err = parseStops(req.Stop)
+	out.stops, err = parseStops(req.Stop, req.manyStops)
 	if err != nil {
 		return out, err
 	}
@@ -188,8 +191,8 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 			req.ChatTemplateKwargs != nil || len(req.Modalities) != 0 {
 			return out, fmt.Errorf("chat parameters are unsupported on /v1/completions")
 		}
-		if infill != nil {
-			prompt = infill
+		if tokens != nil {
+			prompt = tokens
 		} else {
 			prompt, hints.text, err = s.textPrompt(req.Prompt)
 		}
@@ -197,7 +200,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 	if err != nil {
 		return out, err
 	}
-	if infill == nil && s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
+	if tokens == nil && s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
 		prompt = append([]int{*s.cfg.BOS}, prompt...)
 		if hints.shared > 0 {
 			hints.shared++
@@ -277,7 +280,19 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		prefill = out.prefill.content
 	}
 	constrained := false
-	if plainText && s.cfg.Generation.Grammar != "" && len(out.tools) == 0 && !out.ignoreEOS {
+	if req.grammar != "" || req.schema != nil {
+		if out.ignoreEOS {
+			return out, fmt.Errorf("constrained output requires end-of-generation tokens")
+		}
+		if req.schema != nil {
+			sampler, err = s.jsonSampler(sampler, &schemaSpec{Schema: req.schema}, "")
+		} else {
+			sampler, err = s.requestGrammar(sampler, req.grammar)
+		}
+		if err != nil {
+			return out, err
+		}
+	} else if plainText && s.cfg.Generation.Grammar != "" && len(out.tools) == 0 && !out.ignoreEOS {
 		sampler, err = s.grammarSampler(sampler, prefill)
 		if err != nil {
 			return out, err
@@ -318,7 +333,8 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		out.prefill.reasoning = ""
 	}
 	for id, bias := range req.LogitBias {
-		if id < 0 || id >= s.cfg.Vocabulary || !(bias >= -100 && bias <= 100) {
+		banned := math.IsInf(float64(bias), -1) // JSON cannot ask for it, native requests can
+		if id < 0 || id >= s.cfg.Vocabulary || !banned && !(bias >= -100 && bias <= 100) {
 			return out, fmt.Errorf("invalid logit_bias for token %d", id)
 		}
 	}
@@ -423,6 +439,23 @@ func (s *server) grammarSampler(inner nlp.TokenSampler, prefill string) (nlp.Tok
 	return s.grammarGuide.SamplerAfter(inner, s.cfg.EOS[0], prefill)
 }
 
+// requestGrammar constrains inner with a request's own GBNF grammar.
+func (s *server) requestGrammar(inner nlp.TokenSampler, grammar string) (nlp.TokenSampler, error) {
+	if len(s.cfg.EOS) == 0 {
+		return nil, fmt.Errorf("a grammar requires a model EOS token")
+	}
+	s.vocabulary()
+	// JSON schemas start with a brace, so the prefix keeps the keys apart.
+	guide, err := s.schemaGuides.get([]byte("gbnf "+grammar), func() (*nlp.GrammarGuide, int, error) {
+		guide, err := s.withInitialVocabulary(nlp.NewGrammarGuide(grammar, s.jsonVocabulary))
+		return guide, nlp.GrammarMaskBytes + 128*len(grammar), err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("grammar: %w", err)
+	}
+	return guide.SamplerAfter(inner, s.cfg.EOS[0], "")
+}
+
 // dryBreakers returns the ids of every token whose text contains one of the
 // default DRY sequence breakers.
 func (s *server) dryBreakers() []int {
@@ -486,7 +519,9 @@ func (s *server) textPrompt(raw json.RawMessage) ([]int, string, error) {
 	return nil, "", fmt.Errorf("prompt must be a string or a single token array")
 }
 
-func parseStops(raw json.RawMessage) ([]string, error) {
+// parseStops reads a stop string or a list. OpenAI allows four nonempty
+// strings; llama-server, with many, any number and skips empty ones.
+func parseStops(raw json.RawMessage, many bool) ([]string, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
@@ -500,6 +535,9 @@ func parseStops(raw json.RawMessage) ([]string, error) {
 	} else if err := json.Unmarshal(raw, &list); err != nil {
 		return nil, fmt.Errorf("stop must be a string or an array of strings")
 	}
+	if many {
+		return slices.DeleteFunc(list, func(stop string) bool { return stop == "" }), nil
+	}
 	if len(list) > 4 || slices.Contains(list, "") {
 		return nil, fmt.Errorf("stop accepts at most four nonempty strings")
 	}
@@ -512,7 +550,7 @@ const maxDRYBreakers = 64
 func makeSampler(req completionRequest, defaults GenerationDefaults, chain ...nlp.SamplerChainOption) (nlp.TokenSampler, error) {
 	var seed uint64
 	switch {
-	case req.Seed != nil:
+	case req.Seed != nil && *req.Seed != -1: // -1 is random, as in llama-server
 		seed = uint64(*req.Seed)
 	case defaults.Seed != nil:
 		seed = *defaults.Seed

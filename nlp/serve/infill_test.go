@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -16,10 +17,13 @@ import (
 func infillHandler(t *testing.T, fim *FIMTokens, spm bool, seen *gpu.BatchRequest) http.Handler {
 	t.Helper()
 	bos := 1
+	var mu sync.Mutex
 	h, err := New(Config{
 		Model: "coder", Context: 4096, Vocabulary: 305, EOS: []int{0}, BOS: &bos,
 		Tokenizer: bytesTokenizer{}, FIM: fim, SPMInfill: spm, InfillBatch: 16,
 		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			mu.Lock()
+			defer mu.Unlock()
 			*seen = req
 			return &testStream{ids: bytesTokenizer{}.Encode("mid")}, nil
 		}),
@@ -80,7 +84,7 @@ func TestInfillPrompt(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
 			t.Fatal(err)
 		}
-		if reply.Content != "mid" || !reply.Stop || reply.TokensEvaluated != len(c.want) || reply.TokensPredicted != 3 {
+		if reply.Content != "mid" || !reply.Stop || reply.Evaluated != len(c.want) || reply.Predicted != 3 {
 			t.Errorf("%s: reply %+v", c.name, reply)
 		}
 	}
@@ -113,7 +117,7 @@ func TestInfillMixedPrefixAndStream(t *testing.T) {
 		}
 		text.WriteString(last.Content)
 	}
-	if text.String() != "mid" || !last.Stop || last.TokensPredicted != 3 || last.TokensEvaluated != len(want) {
+	if text.String() != "mid" || !last.Stop || last.Predicted != 3 || last.Evaluated != len(want) {
 		t.Errorf("stream %q, last %+v", text.String(), last)
 	}
 }

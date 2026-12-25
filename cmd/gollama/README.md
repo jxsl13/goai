@@ -78,12 +78,36 @@ timings in llama-server's format. gollama refuses a file saved by
 another model and files of llama-server. File names must be plain names
 inside the directory.
 
+`POST /completion` and `/completions` take and return llama-server's own
+format; `/v1/completions` is the OpenAI one. Besides the sampling fields of the
+other endpoints they take:
+
+| Field | Effect |
+|---|---|
+| `prompt` | A string, an array of token IDs and strings, `{"prompt_string": ...}`, or an array of such prompts, which gives an array of replies. |
+| `n_predict` | The most tokens to generate. As in llama-server, 0 evaluates the prompt into the cache and returns one token. |
+| `n_cmpl` | Replies to each prompt, sampled with different seeds. |
+| `n_indent` | Ends the reply before a new line with less indentation. |
+| `t_max_predict_ms` | Ends the reply at the first new line after this time. |
+| `grammar`, `json_schema` | Constrain the reply with a GBNF grammar or a JSON schema, with the schema keywords of `response_format`. |
+| `logit_bias` | Also a list of `[token ID or text, bias]`; the bias `false` bans a token. |
+| `n_probs` | Reports up to 20 candidates per token in `completion_probabilities`. |
+| `return_tokens`, `timings_per_token` | Add the token IDs, and timings to each streamed event. |
+| `response_fields` | Returns only these fields, such as `["content", "timings/predicted_n"]`. |
+| `sse_ping_interval` | Seconds between pings in a silent stream; -1 turns them off. |
+
+Some differences from llama-server remain. Text in `prompt` never becomes a
+control token, as on `/v1/completions`. To send a rendered chat template, pass
+the token IDs that `/tokenize` returns for it. Replies leave out `id_slot` and
+`generation_settings`. `multimodal_data`, `min_keep`, `post_sampling_probs` and
+`return_progress` are refused. `prompt_ms` includes the time in the queue.
+
 Models with fill-in-the-middle tokens, such as Qwen2.5-Coder, also get
 llama-server's `POST /infill` for editor completion. It takes `input_prefix`,
 `input_suffix`, optional `input_extra` files (`{"filename", "text"}`), `prompt`
-and `n_predict`, builds the same FIM prompt as llama-server and replies in
-llama-server's `/completion` format (`content`, `stop`, `tokens_predicted`,
-`tokens_evaluated`). `--spm-infill` puts the suffix before the prefix. As in
+and the fields of `/completion` below, builds the same FIM prompt as
+llama-server and replies in the `/completion` format. It accepts the requests
+of the llama.vim and llama.vscode plugins. `--spm-infill` puts the suffix before the prefix. As in
 llama-server, the FIM pad, repository and file markers end generation on
 every endpoint.
 
