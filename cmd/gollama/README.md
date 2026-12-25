@@ -51,6 +51,18 @@ schedules requests onto a shared pool, so `/slots` marks as many slots busy
 as there are running requests. An OpenAI client can use the base URL
 `http://127.0.0.1:9931/v1` and any nonempty placeholder API key.
 
+These llama-server endpoints inspect prompts without generating:
+
+| Endpoint | Reply |
+|---|---|
+| `POST /tokenize` | Token IDs of `content`. `add_special` adds BOS, `parse_special` (default true) reads control tokens in the text, `with_pieces` adds each token's text. |
+| `POST /detokenize` | The text of `tokens`. |
+| `POST /apply-template` | The prompt that a chat request would generate from, as text. |
+| `POST /v1/chat/completions/input_tokens` | The number of prompt tokens of a chat request. |
+
+The last two refuse messages with images or audio. `/chat/completions`,
+`/models` and `/v1/health` are also served, as in llama-server.
+
 With `--slot-save-path DIR` (`LLAMA_ARG_SLOT_SAVE_PATH`), gollama
 serves llama-server's `POST /slots/{id}?action=save`, `restore` and
 `erase`, with `{"filename": NAME}` for save and restore. Each request

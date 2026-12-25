@@ -86,7 +86,7 @@ func (cfg settings) wrapHandler(handler http.Handler) http.Handler {
 	if len(cfg.keys) != 0 {
 		next := handler
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/health" && !cfg.keys.accepts(r.Header.Get("Authorization")) {
+			if r.URL.Path != "/health" && r.URL.Path != "/v1/health" && !cfg.keys.accepts(r.Header.Get("Authorization")) {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
