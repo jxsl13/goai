@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 )
 
@@ -140,14 +139,14 @@ func (s *server) fromAnthropic(in anthropicRequest) (completionRequest, error) {
 	if system != "" {
 		req.Messages = append(req.Messages, inputMessage{Role: "system", Content: jsonString(system)})
 	}
-	var calls []string // IDs of the last assistant message's calls, in order
 	for i, m := range in.Messages {
-		converted, err := fromAnthropicMessage(m, &calls)
+		converted, err := fromAnthropicMessage(m)
 		if err != nil {
 			return req, fmt.Errorf("messages.%d: %w", i, err)
 		}
 		req.Messages = append(req.Messages, converted...)
 	}
+	orderToolResults(req.Messages)
 	for _, t := range in.Tools {
 		if t.Type != "" && t.Type != "custom" {
 			return req, fmt.Errorf("tool %q: server tools of type %q are unsupported", t.Name, t.Type)
@@ -229,8 +228,8 @@ func templateEffort(family, level string) string {
 }
 
 // fromAnthropicMessage converts one message. Tool results become messages of
-// their own, in the order of the calls, before the rest of a user message.
-func fromAnthropicMessage(m anthropicMessage, calls *[]string) ([]inputMessage, error) {
+// their own, before the rest of a user message.
+func fromAnthropicMessage(m anthropicMessage) ([]inputMessage, error) {
 	if m.Role != "user" && m.Role != "assistant" && m.Role != "system" {
 		return nil, fmt.Errorf("unknown role %q", m.Role)
 	}
@@ -280,15 +279,6 @@ func fromAnthropicMessage(m anthropicMessage, calls *[]string) ([]inputMessage, 
 			return nil, fmt.Errorf("content.%d: unsupported %s block %q", i, m.Role, b.Type)
 		}
 	}
-	if m.Role == "assistant" {
-		*calls = (*calls)[:0]
-		for _, c := range out.ToolCalls {
-			*calls = append(*calls, c.ID)
-		}
-	}
-	slices.SortStableFunc(results, func(a, b inputMessage) int {
-		return slices.Index(*calls, a.ToolCallID) - slices.Index(*calls, b.ToolCallID)
-	})
 	if thought.Len() > 0 {
 		out.ReasoningContent = new(thought.String())
 	}
@@ -540,7 +530,7 @@ func (f *anthropicFormat) whole(w http.ResponseWriter, head replyHead, result re
 	writeJSON(w, http.StatusOK, reply)
 }
 
-func (f *anthropicFormat) fail(w http.ResponseWriter, message string) {
+func (f *anthropicFormat) fail(w http.ResponseWriter, _ replyHead, message string) {
 	_ = sendNamedEvent(w, "error", map[string]any{"error": newAnthropicError(http.StatusInternalServerError, message).Error})
 }
 

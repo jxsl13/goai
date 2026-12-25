@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama serves OpenAI's Responses API at `/v1/responses` and `/v1/responses/input_tokens`, with streaming, reasoning, function tools and images. It stores no responses
 - gollama serves Anthropic's Messages API at `/v1/messages` and `/v1/messages/count_tokens`, with streaming, thinking, tools and images, and accepts API keys in the `X-Api-Key` header
 - gollama serves llama-server's `/tokenize`, `/detokenize`, `/apply-template` and `/v1/chat/completions/input_tokens`, and the short paths `/chat/completions`, `/models` and `/v1/health`
 - gollama requests can set `typical_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `dynatemp_range`, `dynatemp_exponent` and the `dry_*` fields, as in llama-server. They were refused as unknown fields before, so these filters could only be set at startup. `--dry-penalty-last-n` now defaults to 64 tokens as in llama-server instead of the whole context; -1 still selects that. The library offers the default as `serve.GenerationDefaults.DRYLastN` (#1877)
