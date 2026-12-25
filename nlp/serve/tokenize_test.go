@@ -42,7 +42,7 @@ func TestPromptInspection(t *testing.T) {
 		Engine: testEngine(func(context.Context, gpu.BatchRequest) (Stream, error) {
 			t.Error("the engine was called")
 			return nil, http.ErrAbortHandler
-		})}
+		}), Vision: &Vision{Engine: testImageEngine(nil), Start: "<VS>", End: "<VE>"}}
 	h, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestPromptInspection(t *testing.T) {
 		{"/apply-template", `{` + chat + `}`, 200, `{"prompt":"` + strings.NewReplacer("<", `\u003c`, ">", `\u003e`).Replace(prompt) + `"}`},
 		{"/apply-template", `{"messages":[{"role":"user","content":"<b>"}]}`, 400, "reserved template marker"},
 		{"/apply-template", `{"messages":[]}`, 400, "nonempty messages"},
-		{"/apply-template", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://127.0.0.1:1/x.png"}}]}]}`, 400, "image"},
+		{"/apply-template", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://127.0.0.1:1/x.png"}}]}]}`, 400, "only supported for generation"},
 		// The prompt is longer than the context, which only matters for
 		// generation. The count is 52 bytes and BOS.
 		{"/v1/chat/completions/input_tokens", `{` + chat + `,"max_tokens":9}`, 200, `{"input_tokens":53,"object":"response.input_tokens"}`},
