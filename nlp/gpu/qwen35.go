@@ -193,6 +193,46 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 	return newQuantQwen35MetalFromGGUF(raw, contextLimit, 1, cfg)
 }
 
+// NewQuantQwen35Metal prepares a single-stream Metal decoder for a dense
+// Qwen3.5 model that does not come from a GGUF file, such as one loaded with
+// [nlp.QuantQwen35FromMLX]. contextLimit must be positive: without a file
+// there is no memory profile to fit the context to the Metal budget. The
+// decoder uploads its own copy of every weight, so model may be released
+// once this returns.
+func NewQuantQwen35Metal(model *nlp.QuantQwen35, contextLimit int) (*Decoder, error) {
+	if model == nil {
+		return nil, fmt.Errorf("nlp/gpu: nil Qwen3.5 model")
+	}
+	if contextLimit < 1 {
+		return nil, fmt.Errorf("nlp/gpu: Qwen3.5 context limit must be positive, got %d", contextLimit)
+	}
+	for _, layer := range model.Layers {
+		if layer.MoE != nil {
+			return nil, fmt.Errorf("nlp/gpu: NewQuantQwen35Metal supports dense Qwen3.5 models only")
+		}
+	}
+	dev, err := metalFactory()
+	if err != nil {
+		return nil, err
+	}
+	pooled := dev.NewDecodeRecorderPool()
+	ops := metalOpsWithPool(dev, pooled)
+	ops.newDecodeRecorder = func() (recorder, error) { return pooled(true) }
+	if err := setMetalKVStorage(&ops, dev, kvF16); err != nil {
+		return nil, err
+	}
+	var layout metalKVLayout
+	layout.useStorage(&ops, dev)
+	ops.kvSlabTokens = layout.seed * metalKVPageTokens
+	d, err := newQwen35Decoder(model, contextLimit, 1, ops, nil)
+	if err != nil {
+		return nil, err
+	}
+	d.metalKVLayout = layout
+	d.qwen35.prefillRows = 1024
+	return d, nil
+}
+
 func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots int, cfg qwen35MetalConfig) (d *Decoder, err error) {
 	if raw == nil || raw.RawFile == nil {
 		return nil, fmt.Errorf("nlp/gpu: nil Qwen3.5 GGUF")
