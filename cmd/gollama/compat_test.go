@@ -148,7 +148,6 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		{[]string{"--keep", "-2"}, "--keep must be at least -1"},
 		{[]string{"--context-shift", "-ngl", "0"}, "--context-shift needs Metal generation"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
-		{[]string{"--moe-cache-fit"}, whyExpertCache},
 		{[]string{"--chat-input-special"}, "server prompt boundary"},
 		{[]string{"--repeat-last-n", "-1"}, "--repeat-last-n must be between"},
 		{[]string{"--spec-type", "draft-eagle3"}, "--spec-type draft-eagle3 is not supported"},
@@ -431,20 +430,68 @@ func TestLlamaServerChatTemplateKwargs(t *testing.T) {
 	}
 }
 
-// TestAdaptivePHasNoEffect checks that the adaptive-p options are accepted
-// and reported as inactive: llama-server b13171 gives the same post-sampling
-// distribution with and without them unless --samplers lists adaptive_p.
-func TestAdaptivePHasNoEffect(t *testing.T) {
-	cfg, err := parseSettings([]string{"-m", "fixture.gguf", "--adaptive-target", "0.3", "--adaptive-decay", "0.5"}, io.Discard, noEnvironment)
-	if err != nil {
-		t.Fatal(err)
+// TestSamplerOrderFlags checks the order that each spelling selects. As in
+// llama-server, the last flag wins and adaptive-p needs a chain that lists it.
+func TestSamplerOrderFlags(t *testing.T) {
+	const adaptive = "only affects requests that list adaptive_p"
+	for _, tc := range []struct {
+		args  []string
+		want  []nlp.SamplerStage // nil: the default
+		notes int
+	}{
+		{nil, nil, 0},
+		{[]string{"--samplers", "top_k;min-p;Temp"}, []nlp.SamplerStage{nlp.StageTopK, nlp.StageMinP, nlp.StageTemperature}, 0},
+		{[]string{"--samplers", ""}, []nlp.SamplerStage{}, 0},
+		{[]string{"--sampling-seq", "pk"}, []nlp.SamplerStage{nlp.StageTopP, nlp.StageTopK}, 0},
+		{[]string{"--samplers", "xtc", "--sampler-seq", "edskypmxt"}, nlp.DefaultSamplerStages(), 0},
+		{[]string{"--sampler-seq", "k", "--samplers", "xtc"}, []nlp.SamplerStage{nlp.StageXTC}, 0},
+		{[]string{"--samplers", "min_p;adaptive_p", "--adaptive-target", "0.3", "--adaptive-decay", "0.5"}, []nlp.SamplerStage{nlp.StageMinP, nlp.StageAdaptiveP}, 0},
+		{[]string{"--adaptive-target", "0.3", "--adaptive-decay", "0.5"}, nil, 2},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, noEnvironment)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.args, err)
+		}
+		got := cfg.generation.Samplers
+		if !slices.Equal(got, tc.want) || (got == nil) != (tc.want == nil) {
+			t.Errorf("%q: order %q, want %q", tc.args, got, tc.want)
+		}
+		if len(cfg.compatNotes) != tc.notes || tc.notes > 0 && !strings.Contains(cfg.compatNotes[0], adaptive) {
+			t.Errorf("%q: notes %q, want %d", tc.args, cfg.compatNotes, tc.notes)
+		}
+		target, decay := -1.0, 0.9
+		if slices.Contains(tc.args, "--adaptive-target") {
+			target, decay = 0.3, 0.5
+		}
+		if *cfg.generation.AdaptiveTarget != target || *cfg.generation.AdaptiveDecay != decay {
+			t.Errorf("%q: adaptive-p %v, %v", tc.args, *cfg.generation.AdaptiveTarget, *cfg.generation.AdaptiveDecay)
+		}
 	}
-	want := []string{
-		"gollama: --adaptive-target has no effect: " + whyAdaptiveP,
-		"gollama: --adaptive-decay has no effect: " + whyAdaptiveP,
+	for _, args := range [][]string{{"--samplers", "top_k;infill"}, {"--sampler-seq", "kq"}, {"--adaptive-target", "1.1"}, {"--adaptive-decay", "1"}, {"--adaptive-decay", "-0.1"}} {
+		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment); err == nil {
+			t.Errorf("%q was accepted", args)
+		}
 	}
-	if !slices.Equal(cfg.compatNotes, want) {
-		t.Fatalf("startup notes %q, want %q", cfg.compatNotes, want)
+}
+
+// TestOptionsThatMatchGollama checks that options which ask for what gollama
+// already does are accepted.
+func TestOptionsThatMatchGollama(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		notes int
+		err   string
+	}{
+		{[]string{"--moe-cache-fit"}, 1, ""},
+		{[]string{"--moe-cache-cpu-share", "0"}, 0, ""},
+		{[]string{"--moe-cache-cpu-share", "0.5"}, 0, whyExpertCache},
+		{[]string{"--no-agent"}, 1, ""},
+		{[]string{"--agent"}, 0, whyTools},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, noEnvironment)
+		if tc.err == "" && (err != nil || len(cfg.compatNotes) != tc.notes) || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%q: notes %q, error %v", tc.args, cfg.compatNotes, err)
+		}
 	}
 }
 
