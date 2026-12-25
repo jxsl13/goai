@@ -229,6 +229,29 @@ func TestSamplersField(t *testing.T) {
 	}
 }
 
+// TestSamplerOrderKeepsDRYBreakers checks that a custom order gets the
+// server's DRY sequence breakers, which are set after the sampler is built.
+func TestSamplerOrderKeepsDRYBreakers(t *testing.T) {
+	var got nlp.TokenSampler
+	cfg := Config{Model: "qwen", Context: 128, Vocabulary: 256, Tokenizer: bytesTokenizer{}, Generation: GenerationDefaults{
+		SamplerOptions: []nlp.SamplerOption{nlp.WithDRY(1), nlp.WithTopK(4)},
+		Samplers:       []nlp.SamplerStage{nlp.StageTopK, nlp.StageDRY},
+		DRYBreakers:    []string{"\n"},
+	}}
+	cfg.Engine = testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		got = req.Sampler
+		return &testStream{ids: []int{65}}, nil
+	})
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(h, "/v1/completions", `{"model":"qwen","prompt":"AB"}`)
+	if c, ok := got.(*nlp.SamplerChain); !ok || !slices.Contains(c.Sampler.DRYBreakers, '\n') {
+		t.Errorf("sampler %+v lacks the line break as a breaker", got)
+	}
+}
+
 func TestRepeatLastN(t *testing.T) {
 	window := 0
 	cfg := Config{

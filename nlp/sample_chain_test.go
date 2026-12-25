@@ -224,6 +224,7 @@ func TestSamplerChainPlain(t *testing.T) {
 		{"kyt", fullChainSampler(0), false},
 		{"xt", fullChainSampler(0), false},
 		{"edkt", fullChainSampler(0, WithDynamicTemperature(0.4, 1)), false},
+		{"ekt", fullChainSampler(0.7, WithPenaltyWindow(2), WithRepeatPenalty(9)), true},
 		{"dkpt", fullChainSampler(0.7, WithDRY(1), WithDRYBreakers(4)), true},
 	} {
 		stages, err := ParseSamplerSequence(c.sequence)
