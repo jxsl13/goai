@@ -8120,6 +8120,22 @@ the KV pool takes what is left: 19 to 21 GiB, nearly all memory that was
 available at the start. Programs that need memory later then compete with it.
 `--ctx-size` or `--fit-target` leaves more room.
 
+A larger memory margin does not reach zero. We measured the counters with the
+GPU idle, then ran Qwen3.8-27B with two values of `--fit-target`, once each:
+
+| Arm | Prompt tokens each | Finished after | Pageouts | Per minute | Swapouts |
+|---|---:|---:|---:|---:|---:|
+| Idle, no model | – | 600 s | 0 | 0 | 0 |
+| 3 GiB margin | 31,712 | 405, 789, 1,174 s | 34 | 1.7 | 0 |
+| 1 GiB margin (default) | 77,184 | 1,260, 2,499, 3,738 s | 121 | 1.9 | 0 |
+
+All requests finished, and every sample showed the normal memory pressure
+level. Pageouts appeared only under load, at about the same rate with both
+margins. The 121 pages are 1.9 MiB in 62 minutes. The 3 GiB margin cut the
+planned context from 77,216 to 31,744 tokens, so the default stays at 1 GiB.
+The 5,594 swapouts of the earlier run on this model did not come back. That
+run planned a shorter context, and we did not find the cause.
+
 ### Memory projection
 
 `TestMappedMetalMemoryProfile` ran on the merged code with all local
