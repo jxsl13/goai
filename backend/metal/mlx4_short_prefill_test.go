@@ -36,6 +36,13 @@ func TestIQ4XSShortPrefill(t *testing.T) {
 	testShortPrefillCached(t, gguf.IQ4_XS, "qmatmul.short.iq4_xs", "dequant.iq4_xs.f16")
 }
 
+// IQ4_NL shares IQ4_XS's levels with one binary16 scale per 32 inputs.
+func TestIQ4NLShortPrefill(t *testing.T) {
+	testShortPrefill(t, gguf.IQ4_NL, "qmatmul.short.iq4_nl", "dequant.iq4_nl.f16")
+	SetWeightCacheGB(4)
+	testShortPrefillCached(t, gguf.IQ4_NL, "qmatmul.short.iq4_nl", "dequant.iq4_nl.f16")
+}
+
 func testShortPrefill(t *testing.T, typ gguf.QuantType, shortLabel, expandLabel string) {
 	t.Helper()
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
@@ -57,8 +64,8 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 			values[i] = math.Sin(float64(i)*0.013) + 0.3*math.Cos(float64(i)*0.0007)
 		}
 		var raw []byte
-		if typ == gguf.IQ4_XS {
-			raw = iq4XSBlocks(n, k) // there is no IQ4_XS quantizer
+		if typ == gguf.IQ4_XS || typ == gguf.IQ4_NL {
+			raw = iq4Blocks(typ, n, k) // there is no IQ4 quantizer
 		} else if raw, err = gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, values), typ); err != nil {
 			t.Fatal(err)
 		}
@@ -99,9 +106,12 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 		}
 
 		var weight backend.ResidentWeight
-		if typ == gguf.IQ4_XS {
-			weight, err = UploadQWeightIQ4_XS(raw, n, k) // recorder-only, not a Backend upload
-		} else {
+		switch typ { // the IQ4 formats are recorder-only, not Backend uploads
+		case gguf.IQ4_XS:
+			weight, err = UploadQWeightIQ4_XS(raw, n, k)
+		case gguf.IQ4_NL:
+			weight, err = UploadQWeightIQ4_NL(raw, n, k)
+		default:
 			weight, err = (Backend{}).UploadQuant(raw, uint32(typ), n, k)
 		}
 		if err != nil {
@@ -174,15 +184,20 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 	}
 }
 
-// iq4XSBlocks fills n rows of k inputs with IQ4_XS blocks: a small positive
-// binary16 scale and random scale bits and codes, so every band uses a
-// different sub-scale (including negative ones) and every level appears.
-func iq4XSBlocks(n, k int) []byte {
-	rng := rand.New(rand.NewPCG(23, uint64(n*k)))
-	raw := make([]byte, n*k/256*136)
-	for b := 0; b < len(raw); b += 136 {
+// iq4Blocks fills n rows of k inputs with IQ4_XS or IQ4_NL blocks: a small
+// positive binary16 scale and random codes and, for IQ4_XS, random scale bits,
+// so every band uses a different sub-scale (including negative ones) and
+// every level appears.
+func iq4Blocks(typ gguf.QuantType, n, k int) []byte {
+	size, inputs := 136, 256
+	if typ == gguf.IQ4_NL {
+		size, inputs = 18, 32
+	}
+	rng := rand.New(rand.NewPCG(uint64(typ), uint64(n*k)))
+	raw := make([]byte, n*k/inputs*size)
+	for b := 0; b < len(raw); b += size {
 		binary.LittleEndian.PutUint16(raw[b:], 0x1000+uint16(rng.IntN(0x400)))
-		for i := 2; i < 136; i++ {
+		for i := 2; i < size; i++ {
 			raw[b+i] = byte(rng.Uint32())
 		}
 	}
