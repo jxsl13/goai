@@ -170,3 +170,24 @@ func TestContinuousBatchingOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestAdaptivePlanPacesPromptSteps(t *testing.T) {
+	cfg, err := parseSettings([]string{"-m", "fixture"}, io.Discard, noEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		policy AdmissionPolicy
+		want   time.Duration
+	}{
+		{"balanced", AdmissionPolicy{Adaptive: true, MinStreamTPS: 10}, 100 * time.Millisecond},
+		{"tiny floor", AdmissionPolicy{Adaptive: true, MinStreamTPS: 1e-300}, time.Hour},
+		{"latency", AdmissionPolicy{Adaptive: true, MinStreamTPS: 30, retainedTPS: 0.98}, 0},
+		{"fixed slots", AdmissionPolicy{MinStreamTPS: 10}, 0},
+	} {
+		if got := plannedSchedulerConfig(cfg, Plan{Admission: tc.policy}).TargetStep; got != tc.want {
+			t.Errorf("%s: target step %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}

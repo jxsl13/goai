@@ -751,6 +751,7 @@ type ResidentQWeight struct {
 	handle  unsafe.Pointer // retained MTLBuffer (nil after Close)
 	offset  C.size_t
 	mapped  bool
+	view    bool // borrows another weight's buffer; Close leaves it alone
 	n, k    int
 	qt      uint32          // ggml quant type code
 	cleanup runtime.Cleanup // frees the buffer if the value is GC'd without an explicit Close
@@ -1166,6 +1167,10 @@ func (r *ResidentQWeight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 // weight is freed by a runtime cleanup when it becomes unreachable — but Close releases the GPU
 // memory promptly.
 func (r *ResidentQWeight) Close() error {
+	if r.view {
+		r.handle = nil
+		return nil
+	}
 	if r.handle != nil {
 		r.cleanup.Stop() // don't let the cleanup double-free
 		C.mtl_qweight_free(r.handle)
