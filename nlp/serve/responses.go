@@ -221,6 +221,9 @@ func responsesMessages(in responsesRequest) ([]inputMessage, error) {
 				}
 			}
 		case "function_call":
+			if strings.TrimSpace(item.Arguments) == "" {
+				item.Arguments = "{}" // a call without arguments
+			}
 			m := assistant()
 			m.ToolCalls = append(m.ToolCalls, toolCall{ID: item.CallID, Type: "function", Function: calledFunction{Name: item.Name, Arguments: item.Arguments}})
 		case "function_call_output":

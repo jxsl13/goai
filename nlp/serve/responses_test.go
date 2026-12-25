@@ -28,6 +28,9 @@ func TestResponsesPrompt(t *testing.T) {
 		{"encrypted reasoning and refusal",
 			`"input":[{"role":"user","content":"q"},{"type":"reasoning","summary":[],"encrypted_content":"x"},{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"no"}]},{"role":"user","content":"why"}]`,
 			`"messages":[{"role":"user","content":"q"},{"role":"assistant","content":"no"},{"role":"user","content":"why"}]`},
+		{"call without arguments",
+			responsesTool + `,"input":[{"role":"user","content":"q"},{"type":"function_call","call_id":"1","name":"weather"},{"type":"function_call_output","call_id":"1","output":"r"},{"type":"function_call","call_id":"2","name":"weather","arguments":""},{"type":"function_call_output","call_id":"2","output":"r"}]`,
+			chatTools + `,"messages":[{"role":"user","content":"q"},{"role":"assistant","content":"","tool_calls":[{"id":"1","type":"function","function":{"name":"weather","arguments":"{}"}}]},{"role":"tool","tool_call_id":"1","content":"r"},{"role":"assistant","content":"","tool_calls":[{"id":"2","type":"function","function":{"name":"weather","arguments":"{}"}}]},{"role":"tool","tool_call_id":"2","content":"r"}]`},
 		{"thinking off", `"reasoning":{"effort":"none"},"input":"hi"`, `"reasoning_effort":"none","messages":[{"role":"user","content":"hi"}]`},
 	} {
 		if w := post(h, "/v1/chat/completions", `{"model":"m",`+tc.chat+`}`); w.Code != 200 {
