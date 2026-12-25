@@ -300,6 +300,10 @@ type backendOps struct {
 	// ffn_gate|ffn_up can be column-fused into ONE GEMV (into the gu buffer) + one SwiGLUHalves op,
 	// instead of two GEMVs + a Binary SwiGLU. Used by CUDA and compatible quantized Metal decoders.
 	fusedGateUp bool
+	// weightRows returns a borrowed view of rows [first, first+n) of an
+	// uploaded weight. MoE decoders pack a shared expert's gate and up weights
+	// into one [gate|up] matrix only when this is set.
+	weightRows func(w qweight, first, n int) (qweight, error)
 	// fusedF32QKV opts a backend into GPT's single-resident-weight QKV path. The recorder must
 	// implement f32QKVBandsRecorder so large prefills can address each output band without copies.
 	fusedF32QKV bool
@@ -474,7 +478,8 @@ type Decoder struct {
 	mlaScoreBytes                                                  int64
 	mlaScores                                                      buffer
 	fullScratch                                                    decoderScratch
-	gu                                                             *bufSlot // fused gate|up GEMV output [·, 2·hidden] (nil unless ops.fusedGateUp)
+	gu                                                             *bufSlot // fused gate|up GEMV output [·, 2·hidden] (nil unless ops.fusedGateUp or packedShared)
+	packedShared                                                   bool     // some block's shared expert uses a packed [gate|up] weight
 	moeGate, moeW, moeCol                                          *bufSlot // sparse-MoE scratch: router logits [·,E], routing weights [·,E], one weight column [·]
 	mlaCQ, mlaQ, mlaComp, mlaLatent, mlaKV, mlaAttn, mlaInv        *bufSlot // MLA scratch: compressed query, fused Q, kv_a out, normed kv latent, kv_b out, attn out, QKRope freqs
 	mlaLatentQ, mlaLatentOut                                       *bufSlot
@@ -1100,20 +1105,40 @@ func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in b
 	return d.recordSharedExpert(r, b, in, rows)
 }
 
+// packedSharedMaxRows is the largest batch that reads a packed shared expert
+// in one GEMV. Larger batches read its gate and up halves separately, so
+// prefill keeps the kernels and rounding of two narrower projections.
+const packedSharedMaxRows = 8
+
 // recordSharedExpert adds the expert that every token uses, if there is one.
 func (d *Decoder) recordSharedExpert(r recorder, b block, in buffer, rows int) error {
-	if b.moeShared.wG == nil {
+	if b.moeShared.wG == nil && b.moeShared.wGU == nil {
 		return nil
 	}
 	// Shared experts run on every token and can have their own hidden width.
 	s := b.moeShared
-	e := firstErr(
-		s.wG.record(r, in, d.gate.b, rows),
-		s.wU.record(r, in, d.up.b, rows),
-		recordBarrier(r),
-		d.binElem(r, d.gate.b, d.up.b, d.gate.b, binarySwiGLU, rows, b.moeSharedWidth),
-		recordBarrier(r),
-	)
+	var e error
+	if s.wGU != nil && (rows <= packedSharedMaxRows || s.wG == nil) {
+		// One GEMV over the packed [gate|up] rows, then SwiGLU over its halves.
+		sh, ok := r.(swiGLUHalvesRecorder)
+		if !ok {
+			return missingRecorderFeature(d.ops.name, "packed shared expert")
+		}
+		e = firstErr(
+			s.wGU.record(r, in, d.gu.b, rows),
+			recordBarrier(r),
+			sh.SwiGLUHalves(d.gu.b, d.gate.b, rows, b.moeSharedWidth),
+			recordBarrier(r),
+		)
+	} else {
+		e = firstErr(
+			s.wG.record(r, in, d.gate.b, rows),
+			s.wU.record(r, in, d.up.b, rows),
+			recordBarrier(r),
+			d.binElem(r, d.gate.b, d.up.b, d.gate.b, binarySwiGLU, rows, b.moeSharedWidth),
+			recordBarrier(r),
+		)
+	}
 	if b.moeSharedGate == nil {
 		return firstErr(e, s.wD.recordAdd(r, d.gate.b, d.mo.b, d.dx.b, rows, d.d))
 	}
@@ -1952,8 +1977,12 @@ func (d *Decoder) makeScratch(mk func(int) *bufSlot, rows int) decoderScratch {
 	width := max(d.hidden, d.moeSharedWidth)
 	s.gate = mk(rows * width)
 	s.up = mk(rows * width)
-	if d.ops.fusedGateUp {
-		s.gu = mk(rows * 2 * d.hidden)
+	switch {
+	case d.ops.fusedGateUp:
+		s.gu = mk(rows * 2 * max(d.hidden, d.moeSharedWidth))
+	case d.packedShared:
+		// Larger batches read the two halves of a packed shared expert separately.
+		s.gu = mk(min(rows, packedSharedMaxRows) * 2 * d.moeSharedWidth)
 	}
 	if d.moe {
 		s.moeGate = mk(rows * d.nExperts)
