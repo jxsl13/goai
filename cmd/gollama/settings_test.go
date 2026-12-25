@@ -119,13 +119,15 @@ func TestLlamaServerPrefixAndAPIKey(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("POST /tokenize", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	handler := cfg.wrapHandler(mux)
 	for _, tc := range []struct {
 		path, key string
 		code      int
 	}{
-		{"/health", "", 404}, {"/local/health", "", 200},
+		{"/health", "", 404}, {"/local/health", "", 200}, {"/local/v1/health", "", 200}, {"/local/tokenize", "", 401},
 		{"/local/v1/models", "", 401}, {"/local/v1/models", "Bearer other", 401},
 		{"/local/v1/models", "Bearer example", 200},
 	} {

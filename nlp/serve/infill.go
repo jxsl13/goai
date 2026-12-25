@@ -84,11 +84,11 @@ func (s *server) infillPrompt(req infillRequest) ([]int, error) {
 	if req.InputSuffix == nil {
 		return nil, fmt.Errorf(`"input_suffix" is required`)
 	}
-	prefix, err := s.mixedTokens(req.InputPrefix, "input_prefix")
+	prefix, err := s.mixedTokens(req.InputPrefix, "input_prefix", s.cfg.Tokenizer.Encode)
 	if err != nil {
 		return nil, err
 	}
-	suffix, err := s.mixedTokens(req.InputSuffix, "input_suffix")
+	suffix, err := s.mixedTokens(req.InputSuffix, "input_suffix", s.cfg.Tokenizer.Encode)
 	if err != nil {
 		return nil, err
 	}
@@ -128,11 +128,11 @@ func (s *server) infillPrompt(req infillRequest) ([]int, error) {
 }
 
 // mixedTokens reads llama-server's mixed prompt: a string, or an array of
-// strings and token IDs. Text is tokenized without special tokens.
-func (s *server) mixedTokens(raw json.RawMessage, field string) ([]int, error) {
+// strings and token IDs. encode tokenizes the text.
+func (s *server) mixedTokens(raw json.RawMessage, field string, encode func(string) []int) ([]int, error) {
 	var text string
 	if len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil {
-		return s.cfg.Tokenizer.Encode(text), nil
+		return encode(text), nil
 	}
 	var parts []json.RawMessage
 	if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &parts) != nil {
@@ -143,7 +143,7 @@ func (s *server) mixedTokens(raw json.RawMessage, field string) ([]int, error) {
 		var id int
 		switch {
 		case part[0] == '"' && json.Unmarshal(part, &text) == nil:
-			tokens = append(tokens, s.cfg.Tokenizer.Encode(text)...)
+			tokens = append(tokens, encode(text)...)
 		case part[0] >= '0' && part[0] <= '9' && json.Unmarshal(part, &id) == nil:
 			if id >= s.cfg.Vocabulary {
 				return nil, fmt.Errorf("%q token %d is outside the vocabulary", field, id)
