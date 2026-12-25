@@ -1,6 +1,8 @@
 package nlp
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -222,4 +224,48 @@ func TestLFM2BPEGroupsDigitsAndPreservesSplitInJSON(t *testing.T) {
 			t.Fatalf("LFM2 digit groups: %v", got)
 		}
 	}
+}
+
+// Qwen3.5's tokenizer.json uses the Qwen4 split (combining marks count as
+// letters) but keeps ignore_merges false. It must load as the qwen35 preset,
+// not fall back to the GPT-2 split that cuts "_start" into "_" and "start",
+// and keep that preset through ToJSON.
+func TestQwen35BPEFromJSON(t *testing.T) {
+	alphabet, _ := bytesToUnicode()
+	vocab := map[string]int{}
+	for _, token := range alphabet {
+		vocab[string(token)] = len(vocab)
+	}
+	for _, piece := range []string{"_s", "_st"} {
+		vocab[piece] = len(vocab)
+	}
+	split, err := json.Marshal(bpeSplitStage(true, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Appendf(nil, `{"model":{"type":"BPE","ignore_merges":false,"vocab":%s,"merges":["_ s","_s t"]},
+		"pre_tokenizer":{"type":"Sequence","pretokenizers":[%s,{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false}]}}`,
+		must(json.Marshal(vocab)), split)
+	for _, stage := range []string{"tokenizer.json", "ToJSON"} {
+		tok, err := BPEFromJSON(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tok.pre != &bpeQwen35 {
+			t.Fatalf("%s: loaded preset %+v, want qwen35", stage, tok.pre)
+		}
+		if got, want := tok.Encode("_st"), []int{vocab["_st"]}; !slices.Equal(got, want) {
+			t.Fatalf("%s: %q encoded as %v, want %v", stage, "_st", got, want)
+		}
+		if data, err = tok.ToJSON(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

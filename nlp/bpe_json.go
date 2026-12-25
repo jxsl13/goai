@@ -107,6 +107,8 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 		t.pre = &bpeQwen2
 	case tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
 		t.pre = &bpeQwen4
+	case !tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
+		t.pre = &bpeQwen35
 	}
 	t.addSpecialTokens(addedTokenSpecials(tj.AddedTokens), addedTokenOrdinary(tj.AddedTokens))
 	return t, nil
@@ -159,7 +161,7 @@ func (t *BPETokenizer) ToJSON() ([]byte, error) {
 	var out hfTokJSON
 	out.Model.Type = "BPE"
 	out.Model.Vocab = t.vocab
-	if t.pre == &bpeLlama3 || t.pre == &bpeQwen2 || t.pre == &bpeQwen4 {
+	if t.pre == &bpeLlama3 || t.pre == &bpeQwen2 || t.pre == &bpeQwen35 || t.pre == &bpeQwen4 {
 		out.AddedTokens = make([]addedToken, 0, len(t.specials.byText))
 		out.Model.IgnoreMerges = t.pre.wholePiece
 		numbers := 1
@@ -169,7 +171,7 @@ func (t *BPETokenizer) ToJSON() ([]byte, error) {
 		pre, err := json.Marshal(struct {
 			Type   string `json:"type"`
 			Stages []any  `json:"pretokenizers"`
-		}{"Sequence", []any{bpeSplitStage(t.pre == &bpeQwen4, numbers), hfByteLevel{Type: "ByteLevel"}}})
+		}{"Sequence", []any{bpeSplitStage(t.pre == &bpeQwen35 || t.pre == &bpeQwen4, numbers), hfByteLevel{Type: "ByteLevel"}}})
 		if err != nil {
 			return nil, err
 		}
