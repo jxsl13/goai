@@ -455,7 +455,10 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 	}
 	rest := strings.ToValidUTF8(filter.pending, "\uFFFD")
 	if req.trace != nil {
-		rest, _ = req.trace.text(rest)
+		var cut bool
+		if rest, cut = req.trace.text(rest); cut {
+			finish = "length"
+		}
 	}
 	if err := emit(rest, true); err != nil {
 		return "", "", nil, tokens, nil, err
