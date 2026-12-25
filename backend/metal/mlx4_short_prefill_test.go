@@ -43,6 +43,24 @@ func TestIQ4NLShortPrefill(t *testing.T) {
 	testShortPrefillCached(t, gguf.IQ4_NL, "qmatmul.short.iq4_nl", "dequant.iq4_nl.f16")
 }
 
+// Q2_K and Q3_K decode their bit planes, per-16-input scales and (Q3_K) high
+// bits in place too, with the weight cache off and on.
+func TestLowKShortPrefill(t *testing.T) {
+	for _, c := range []struct {
+		typ          gguf.QuantType
+		short, dense string
+	}{
+		{gguf.Q2_K, "qmatmul.short.q2_k", "dequant.q2_k.f16"},
+		{gguf.Q3_K, "qmatmul.short.q3_k", "dequant.q3_k.f16"},
+	} {
+		t.Run(c.short, func(t *testing.T) {
+			testShortPrefill(t, c.typ, c.short, c.dense)
+			SetWeightCacheGB(4)
+			testShortPrefillCached(t, c.typ, c.short, c.dense)
+		})
+	}
+}
+
 func testShortPrefill(t *testing.T, typ gguf.QuantType, shortLabel, expandLabel string) {
 	t.Helper()
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
