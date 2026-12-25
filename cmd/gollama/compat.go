@@ -51,7 +51,6 @@ const (
 	whyOffload     = "Qwen3.5 MoE routed experts (--cpu-moe, --n-cpu-moe, --override-tensor) and dense FFN weights (--n-cpu-ffn) run on the CPU"
 	whyExpertCache = "gollama computes every cached expert on Metal and sizes the cache itself; use --moe-cache-mib to set its size"
 	whyOneGPU      = "gollama uses one GPU"
-	whyAdaptiveP   = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
 	whyMultimod    = "gollama supports still images and Qwen3-ASR audio through --mmproj"
 	whyTools       = "built-in tools, MCP and agents are not part of gollama"
 	whyTemplate    = "gollama renders the GGUF chat template natively"
@@ -97,8 +96,8 @@ var llamaServerCompat = []compatFlag{
 	ign("gollama chooses host buffers itself", false, "no-host"),
 	ign("gollama reads tensors on demand when mapping the checkpoint", true, "lazy-mode", "lzm"),
 	rej("RPC offload is not supported", true, "rpc"),
-	rej(whyExpertCache, true, "moe-cache-cpu-share"),
-	rej(whyExpertCache, false, "moe-cache-fit"),
+	def(whyExpertCache, []string{"0", "0.0", "0.00"}, "moe-cache-cpu-share"),
+	ign("gollama already sizes the expert cache from the free memory", false, "moe-cache-fit"),
 	ign(whyOneGPU, true, "split-mode", "sm"),
 	ign(whyOneGPU, true, "tensor-split", "ts"),
 	ign(whyOneGPU, true, "main-gpu", "mg"),
@@ -107,12 +106,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLog, true, "log-colors"),
 
 	// Sampling.
-	def("gollama applies llama-server's default sampler order", []string{"penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature"}, "samplers"),
-	def("gollama applies llama-server's default sampler order", []string{"edskypmxt"}, "sampling-seq", "sampler-seq"),
-	// llama-server runs adaptive-p only when --samplers lists adaptive_p,
-	// which the default order gollama accepts does not.
-	ign(whyAdaptiveP, true, "adaptive-target"),
-	ign(whyAdaptiveP, true, "adaptive-decay"),
 	ign("gollama samples on the host", false, "backend-sampling", "bs"),
 
 	// Speculative decoding with a separate draft model.
@@ -164,7 +157,8 @@ var llamaServerCompat = []compatFlag{
 	rej(whyTools, false, "allow-unauthenticated-tools"),
 	rej(whyTools, true, "mcp-servers-config"),
 	rej(whyTools, true, "mcp-servers-json"),
-	rej(whyTools, false, "agent", "ag", "no-agent", "no-ag"),
+	rej(whyTools, false, "agent", "ag"),
+	ign(whyTools, false, "no-agent", "no-ag"),
 	ign(whyUI, false, "ui-agent"),
 	ign(whyUI, false, "ui", "webui", "no-ui", "no-webui"),
 	rej("peer-to-peer tunnels are not supported", false, "connect"),
@@ -310,8 +304,8 @@ var unescapeBreaker = strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\r`, "\r", `\
 var defaultDRYBreakers = []string{"\n", ":", `"`, "*"}
 
 // generationExtras adds the llama-server DRY, logit-bias and grammar defaults
-// to cfg.generation. llama-server reads a DRY window of 0 as "off" while GoAI
-// reads it as the whole history, so 0 disables DRY here and -1 maps to 0.
+// to cfg.generation. Requests can turn DRY on, so its other settings are kept
+// even if the multiplier is 0.
 func (cfg *settings) generationExtras(multiplier, base float64, allowed, lastN int, breakers []string,
 	bias map[int]float32, grammar, grammarFile, schema, schemaFile string) error {
 	if !(multiplier >= 0) || math.IsInf(multiplier, 0) || !(base >= 1) || math.IsInf(base, 0) {
@@ -320,23 +314,22 @@ func (cfg *settings) generationExtras(multiplier, base float64, allowed, lastN i
 	if allowed < 1 || lastN < -1 {
 		return fmt.Errorf("gollama: --dry-allowed-length must be positive and --dry-penalty-last-n -1 or more")
 	}
-	if multiplier > 0 && lastN != 0 {
-		if breakers == nil {
-			breakers = defaultDRYBreakers
-		}
-		if slices.Contains(breakers, "none") {
-			if len(breakers) != 1 {
-				return fmt.Errorf("gollama: --dry-sequence-breaker none cannot be combined with other breakers")
-			}
-			breakers = nil
-		}
-		if slices.Contains(breakers, "") {
-			return fmt.Errorf("gollama: --dry-sequence-breaker must not be empty")
-		}
-		cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDRY(multiplier),
-			nlp.WithDRYBase(base), nlp.WithDRYAllowedLength(allowed), nlp.WithDRYRange(max(lastN, 0)))
-		cfg.generation.DRYBreakers = breakers
+	if breakers == nil {
+		breakers = defaultDRYBreakers
 	}
+	if slices.Contains(breakers, "none") {
+		if len(breakers) != 1 {
+			return fmt.Errorf("gollama: --dry-sequence-breaker none cannot be combined with other breakers")
+		}
+		breakers = nil
+	}
+	if slices.Contains(breakers, "") {
+		return fmt.Errorf("gollama: --dry-sequence-breaker must not be empty")
+	}
+	cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDRY(multiplier),
+		nlp.WithDRYBase(base), nlp.WithDRYAllowedLength(allowed))
+	cfg.generation.DRYLastN = &lastN
+	cfg.generation.DRYBreakers = breakers
 	if len(bias) != 0 {
 		cfg.generation.LogitBias = bias
 	}

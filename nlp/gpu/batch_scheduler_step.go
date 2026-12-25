@@ -94,6 +94,8 @@ type batchIteration struct {
 	plainSteps        int                    // since prompt lookup last had something to propose
 	lastRow           metalReplayRow
 	deferPrompts      bool
+	targetStep        time.Duration
+	stepCredit        time.Duration // time saved against targetStep, see payStep
 	mixed             mixedBatchDecoder
 	ready, prefill    []*scheduledBatchRequest
 	seqs              []gpudecode.BatchSequence
@@ -126,6 +128,7 @@ type batchIteration struct {
 	decodeEWMA        time.Duration
 	kvReservations    []pagedKVReservation
 	pressureAt        int
+	kvPausedSince     time.Time // first refused step of a lone request, or zero
 	observeDecode     func(DecodeTiming)
 	draft             *DraftModel
 	draftWindow       [servingDraftTokens + 1]int
@@ -182,9 +185,10 @@ func (s *BatchScheduler) run() {
 	}()
 	step := &batchIteration{
 		observeDecode: s.cfg.ObserveDecode, draft: s.draft,
-		deferPrompts: s.cfg.DisableContinuousBatching,
-		mergeRows:    s.cfg.MergedPrefill,
+		deferPrompts: s.cfg.DisableContinuousBatching, targetStep: s.cfg.TargetStep,
+		mergeRows: s.cfg.MergedPrefill,
 	}
+	step.stepCredit = step.creditLimit()
 	if s.mtpSlots > 1 {
 		step.mtpForkRows = min(s.cfg.PrefillBatch, s.cfg.TokenBudget)
 	}
@@ -258,7 +262,7 @@ func (s *BatchScheduler) run() {
 			continue
 		}
 		var started time.Time
-		if s.cfg.Admit != nil && len(step.ready) > 0 && step.residentPrompt() == nil {
+		if (s.cfg.Admit != nil || s.cfg.TargetStep > 0) && len(step.ready) > 0 && step.residentPrompt() == nil {
 			started = time.Now()
 		}
 		stepStart := time.Now()
@@ -275,12 +279,17 @@ func (s *BatchScheduler) run() {
 				step.pressureAt = len(running)
 				continue
 			}
+			if errors.Is(err, errMetalKVGrowthPaused) && !background && s.waitForKVGrowth(step, running[0]) {
+				continue
+			}
+			step.kvPausedSince = time.Time{}
 			for _, r := range running {
 				r.finish(err)
 			}
 			running = running[:0]
 			continue
 		}
+		step.kvPausedSince = time.Time{}
 		if !started.IsZero() {
 			// Zero marks an unmeasured EWMA, so a step faster than the
 			// clock's resolution (coarse on Windows) still counts as 1ns.
@@ -290,10 +299,24 @@ func (s *BatchScheduler) run() {
 			} else {
 				step.decodeEWMA += (elapsed - step.decodeEWMA) / 8
 			}
+			step.payStep(elapsed)
 		}
 		running = slices.DeleteFunc(running, func(r *scheduledBatchRequest) bool { return r.seq == nil })
 		s.publish(step, running)
 	}
+}
+
+// creditLimit lets about a hundred steps run a fifth over the target before
+// prompts have to wait, so a short burst of prompts is read without pauses.
+func (b *batchIteration) creditLimit() time.Duration {
+	return 20 * min(b.targetStep, math.MaxInt64/20)
+}
+
+// payStep books a finished decode step against the target. Fast steps earn
+// credit for later prompt rows.
+func (b *batchIteration) payStep(elapsed time.Duration) {
+	limit := b.creditLimit()
+	b.stepCredit = max(-limit, min(limit, b.stepCredit+b.targetStep-elapsed))
 }
 
 func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatchRequest) {
@@ -532,6 +555,32 @@ func (s *BatchScheduler) yieldKVSlot(running []*scheduledBatchRequest) []*schedu
 	return slices.Delete(running, last, last+1)
 }
 
+// Memory warnings on macOS come and go within seconds while an application
+// fills most of the memory, so a pause of minutes means a lasting shortage.
+const (
+	kvGrowthPoll  = 100 * time.Millisecond
+	kvGrowthLimit = 5 * time.Minute
+)
+
+// waitForKVGrowth holds the last running request while macOS warns about
+// memory. No other request can give up pages for it, and failing it would lose
+// a prompt that may have taken an hour. It reports whether to try the step
+// again. A refused reservation has not changed the sequence. Background prompts
+// do not wait, since dropping one frees memory and loses no request.
+func (s *BatchScheduler) waitForKVGrowth(step *batchIteration, r *scheduledBatchRequest) bool {
+	if step.kvPausedSince.IsZero() {
+		step.kvPausedSince = time.Now()
+	} else if time.Since(step.kvPausedSince) >= kvGrowthLimit {
+		return false
+	}
+	select {
+	case <-s.stop:
+	case <-r.ctx.Done():
+	case <-time.After(kvGrowthPoll):
+	}
+	return true
+}
+
 func (r *scheduledBatchRequest) hasOutputSpace() bool {
 	space := cap(r.stream.tokens) - len(r.stream.tokens)
 	// A draft can commit two tokens. Wait for room instead of advancing
@@ -545,6 +594,7 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 
 func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefillBatch, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
+	hadPrompts := len(b.prefill) > 0
 	finishing := b.finishMTP
 	b.finishMTP = nil
 	b.mergeChunk = 0
@@ -571,7 +621,9 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	}
 	// A one-token prompt also uses the decode kernel. Wait until a
 	// stream has emitted its first token before giving it priority.
-	decodeOnly := b.deferPrompts && slices.ContainsFunc(running, (*scheduledBatchRequest).readyToDecode)
+	// Prompt rows of the previous step are still on record here.
+	relax := b.targetStep > 0 && b.stepCredit < 0 && hadPrompts
+	decodeOnly := (b.deferPrompts || relax) && slices.ContainsFunc(running, (*scheduledBatchRequest).readyToDecode)
 	longestPrompt := 0
 	for _, r := range running {
 		if decodeOnly && !r.readyToDecode() {
