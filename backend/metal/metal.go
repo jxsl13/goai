@@ -129,6 +129,7 @@ const (
 	qtMXFP4   = 39
 	qtNVFP4   = 40
 	qtQ1_0    = 41
+	qtMLX4    = 1000 // goai's in-memory MLX affine 4-bit type (gguf.MLX4); not a ggml code
 )
 
 // UploadQuant implements backend.ResidentQuantMatMuler (§T154): it uploads a supported quantized
@@ -750,6 +751,7 @@ type ResidentQWeight struct {
 	handle  unsafe.Pointer // retained MTLBuffer (nil after Close)
 	offset  C.size_t
 	mapped  bool
+	view    bool // borrows another weight's buffer; Close leaves it alone
 	n, k    int
 	qt      uint32          // ggml quant type code
 	cleanup runtime.Cleanup // frees the buffer if the value is GC'd without an explicit Close
@@ -941,7 +943,7 @@ func residentRowBytes(qt uint32, k int) (rowBytes, align int, ok bool) {
 		return (k / 256) * 66, 256, true
 	case qtMXFP4:
 		return (k / 32) * 17, 32, true
-	case qtNVFP4:
+	case qtNVFP4, qtMLX4:
 		return (k / 64) * 36, 64, true
 	case qtQ1_0:
 		return (k / 128) * 18, 128, true
@@ -1162,6 +1164,10 @@ func (r *ResidentQWeight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 // weight is freed by a runtime cleanup when it becomes unreachable — but Close releases the GPU
 // memory promptly.
 func (r *ResidentQWeight) Close() error {
+	if r.view {
+		r.handle = nil
+		return nil
+	}
 	if r.handle != nil {
 		r.cleanup.Stop() // don't let the cleanup double-free
 		C.mtl_qweight_free(r.handle)

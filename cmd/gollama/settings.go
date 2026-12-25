@@ -424,7 +424,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Float64Var(&dryMultiplier, "dry-multiplier", 0, "default DRY multiplier, 0 to disable")
 	fs.Float64Var(&dryBase, "dry-base", 1.75, "default DRY base, at least 1")
 	fs.IntVar(&dryAllowed, "dry-allowed-length", 2, "default longest repetition DRY leaves alone")
-	fs.IntVar(&dryLastN, "dry-penalty-last-n", -1, "history tokens DRY scans, -1 for the whole context, 0 to disable")
+	fs.IntVar(&dryLastN, "dry-penalty-last-n", 64, "history tokens DRY scans, -1 for the whole context, 0 to disable")
 	fs.Func("dry-sequence-breaker", "add a DRY sequence breaker, replacing the defaults; none for no breakers", func(v string) error {
 		dryBreakers = append(dryBreakers, unescapeBreaker(v))
 		return nil
@@ -662,7 +662,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			nlp.WithTypical(typical), nlp.WithTopNSigma(topNSigma),
 			nlp.WithXTC(xtcProbability), nlp.WithXTCThreshold(xtcThreshold),
 			// llama-server's chain filters first and applies the temperature last.
-			nlp.WithTemperatureLast(),
+			nlp.WithTemperatureLast(), nlp.WithDynamicTemperature(dynaRange, dynaExp),
 		},
 	}
 	cfg.generation.Samplers = samplers
@@ -673,9 +673,6 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 				cfg.compatNotes = append(cfg.compatNotes, "gollama: --"+name+" only affects requests that list adaptive_p, because --samplers does not")
 			}
 		}
-	}
-	if dynaRange > 0 {
-		cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDynamicTemperature(dynaRange, dynaExp))
 	}
 	if seed >= 0 {
 		cfg.generation.Seed = new(uint64(seed))

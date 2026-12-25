@@ -67,6 +67,10 @@ func WriteQuantized(w io.Writer, f *File, quant map[string]QuantType) error {
 	encode := func(i int) {
 		t := f.Tensors[tenNames[i]] // concurrent map READS are safe (no writers)
 		if qt, ok := quant[tenNames[i]]; ok {
+			if qt == MLX4 {
+				encErr[i] = fmt.Errorf("gguf: %q: MLX4 is an in-memory type that GGUF files cannot hold", tenNames[i])
+				return
+			}
 			b, err := Quantize(t, qt)
 			if err != nil {
 				encErr[i] = fmt.Errorf("gguf: quantize %q: %w", tenNames[i], err)

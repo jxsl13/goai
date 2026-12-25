@@ -16,29 +16,39 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
-func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
+// chatRequestBytes limits a chat request, which may carry media.
+func (s *server) chatRequestBytes() int64 {
 	limit := s.textRequestBytes()
-	if chat && s.cfg.Vision != nil {
+	if s.cfg.Vision != nil {
 		limit = s.cfg.Vision.maxBytes()
 	}
-	if chat && s.cfg.Audio != nil {
+	if s.cfg.Audio != nil {
 		if s.cfg.Vision == nil {
 			limit = s.cfg.Audio.MaxBytes
 		} else {
 			limit = min(limit, s.cfg.Audio.MaxBytes)
 		}
 	}
+	return limit
+}
+
+func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
+	limit := s.textRequestBytes()
+	if chat {
+		limit = s.chatRequestBytes()
+	}
 	req, err := readJSONRequest[completionRequest](w, r, limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	s.respond(w, r, req, chat, nil)
+	s.respond(w, r, req, chat, nil, nil)
 }
 
-// respond shares generation between OpenAI requests and llama-server's
-// /infill. A prebuilt infill prompt selects the native response format.
-func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat bool, infill []int) {
+// respond shares generation between the endpoints. A prebuilt infill prompt
+// selects llama-server's native response format, and format, if not nil, the
+// format of another chat API.
+func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat bool, infill []int, format replyFormat) {
 	model := s.cfg.Model
 	if id, named := s.loraModels[req.Model]; named {
 		if req.LoRA != nil {
@@ -106,6 +116,15 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 	}
 	response := completionResponse{ID: id, Object: object, Created: time.Now().Unix(), Model: model}
 
+	countTokens := func(output int) *usage {
+		counts := &usage{PromptTokens: promptTokens, CompletionTokens: output, TotalTokens: promptTokens + output}
+		if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
+			counts.PromptDetails = &promptTokenDetails{CachedTokens: cache.CachedPromptTokens()}
+		}
+		return counts
+	}
+	head := replyHead{created: s.created, serial: serial, model: model, usage: countTokens}
+
 	var send func(choice) error
 	if req.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -125,7 +144,9 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 				return sendEvent(w, nativeCompletion{Content: *c.Text})
 			}
 		}
-		if chat {
+		if format != nil {
+			send = func(c choice) error { return format.delta(w, head, *c.Delta) }
+		} else if chat {
 			if err := send(choice{Delta: &message{Role: "assistant"}}); err != nil {
 				return
 			}
@@ -134,6 +155,8 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 	if s.cfg.PrefillToolTurn != nil && len(prepared.tools) > 0 && prepared.media == nil {
 		prepared.generated = new([]int)
 	}
+	var matched string
+	prepared.matched = &matched
 	var stopPings func()
 	if send != nil && s.cfg.SSEPingInterval > 0 {
 		send, stopPings = withPings(ctx, cancel, w, s.cfg.SSEPingInterval, send)
@@ -145,7 +168,9 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 	}
 	if err != nil {
 		if req.Stream {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && format != nil {
+				format.fail(w, head, err.Error())
+			} else if ctx.Err() == nil {
 				_ = sendEvent(w, errorResponse{Error: apiError{Message: err.Error(), Type: "server_error", Code: "generation_failed"}})
 				_, _ = io.WriteString(w, "data: [DONE]\n\n")
 				_ = http.NewResponseController(w).Flush()
@@ -169,7 +194,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 		writeJSON(w, http.StatusOK, final)
 		return
 	}
-	if p := prepared.prefill; p != nil && !req.Stream {
+	if p := prepared.prefill; p != nil && !req.Stream && format == nil {
 		// With reasoning_format none the restored thinking prefix in the
 		// content already holds a continued thought.
 		if p.reasoning != "" && (prepared.reasoning == nil || prepared.reasoning.extract) {
@@ -207,10 +232,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 		// Rendering a long conversation again must not delay the reply.
 		defer func() { go s.prefillToolTurn(req, prepared, reply, serial) }()
 	}
-	counts := &usage{PromptTokens: promptTokens, CompletionTokens: tokens, TotalTokens: promptTokens + tokens}
-	if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
-		counts.PromptDetails = &promptTokenDetails{CachedTokens: cache.CachedPromptTokens()}
-	}
+	counts := countTokens(tokens)
 	if speculative, ok := stream.(interface{ SpeculationStats() nlp.SpecStats }); ok {
 		if stats := speculative.SpeculationStats(); stats.Proposed > 0 {
 			counts.CompletionDetails = &completionTokenDetails{
@@ -218,6 +240,11 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 				RejectedPredictionTokens: stats.Proposed - stats.Accepted,
 			}
 		}
+	}
+	result := replyResult{message: reply, finish: finish, stop: matched, usage: counts}
+	if !req.Stream && format != nil {
+		format.whole(w, head, result)
+		return
 	}
 	if !req.Stream {
 		response.Choices = []choice{{FinishReason: &finish, Logprobs: scores}}
@@ -244,6 +271,10 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			return
 		}
 		scores = nil
+	}
+	if format != nil {
+		_ = format.end(w, head, result)
+		return
 	}
 	end := choice{FinishReason: &finish}
 	if scores != nil && len(scores.Content) > 0 {
@@ -413,6 +444,9 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 		}
 		if hit {
 			finish = "stop"
+			if req.matched != nil {
+				*req.matched = filter.matched
+			}
 			break
 		}
 	}
@@ -482,7 +516,10 @@ func tokenBytes(text string) []int {
 	return out
 }
 
-type textFilter struct{ pending string }
+type textFilter struct {
+	pending string
+	matched string // the stop string that push found
+}
 
 func (f *textFilter) push(piece string, stops []string) (string, bool) {
 	f.pending += piece
@@ -490,7 +527,9 @@ func (f *textFilter) push(piece string, stops []string) (string, bool) {
 	hit := false
 	for _, stop := range stops {
 		if idx := strings.Index(f.pending, stop); idx >= 0 {
-			end, hit = min(end, idx), true
+			if !hit || idx < end {
+				end, hit, f.matched = idx, true, stop
+			}
 		}
 		for n := min(len(stop)-1, len(f.pending)); n > hold; n-- {
 			if strings.HasSuffix(f.pending, stop[:n]) {
