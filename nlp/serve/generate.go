@@ -442,7 +442,6 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			return "", "", nil, tokens, nil, err
 		}
 		if cut {
-			filter.pending = ""
 			break
 		}
 		if hit {

@@ -120,6 +120,27 @@ func TestNativeCompletionTimeLimit(t *testing.T) {
 	}
 }
 
+// slowStream takes a while for each token.
+type slowStream struct{ testStream }
+
+func (s *slowStream) Next(ctx context.Context) (int, error) {
+	time.Sleep(5 * time.Millisecond)
+	return s.testStream.Next(ctx)
+}
+
+// The time limit keeps text that waited for a possible stop string.
+func TestNativeCompletionTimeLimitKeepsText(t *testing.T) {
+	h, _ := nativeHandler(t, "", func(c *Config) {
+		c.Engine = testEngine(func(context.Context, gpu.BatchRequest) (Stream, error) {
+			return &slowStream{testStream{ids: cat("a\nbcd")}}, nil
+		})
+	})
+	got := nativeReplyOf(t, h, "/completion", `{"prompt":"p","t_max_predict_ms":1,"stop":["\n!","b!"]}`)
+	if got.Content != "a\nb" || got.StopType != "limit" || got.Predicted != 3 {
+		t.Errorf("%q %s after %d tokens", got.Content, got.StopType, got.Predicted)
+	}
+}
+
 func TestNativeCompletionTruncated(t *testing.T) {
 	small := func(c *Config) { c.Context = 8; c.Generation.MaxTokens = -1 }
 	h, seen := nativeHandler(t, "abcdefgh", small)
