@@ -24,9 +24,13 @@ func TestFinalProjectionRowsPreservePrefillAndCache(t *testing.T) {
 	t.Run("Q4_K", func(t *testing.T) {
 		testFinalProjectionRowsPreservePrefillAndCache(t, gguf.Q4_K, 8, []int{15, 16, 25, 32, 33, 128})
 	})
-	for _, quant := range []gguf.QuantType{gguf.Q4_0, gguf.Q5_K, gguf.Q8_0} {
+	t.Run("Q8_0", func(t *testing.T) {
+		testFinalProjectionRowsPreservePrefillAndCache(t, gguf.Q8_0, 128, []int{255, 256, 319})
+	})
+	// Below 256 rows these formats decode in place, above they expand.
+	for _, quant := range []gguf.QuantType{gguf.Q4_0, gguf.Q4_1, gguf.Q5_0, gguf.Q5_1, gguf.Q2_K, gguf.Q3_K, gguf.Q5_K} {
 		t.Run(fmt.Sprint(quant), func(t *testing.T) {
-			testFinalProjectionRowsPreservePrefillAndCache(t, quant, 128, []int{255, 256, 319})
+			testFinalProjectionRowsPreservePrefillAndCache(t, quant, 256, []int{255, 256, 319, 511, 512, 575})
 		})
 	}
 }
