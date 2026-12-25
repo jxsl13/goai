@@ -44,8 +44,9 @@ func TestIQ4NLShortPrefill(t *testing.T) {
 }
 
 // Q2_K and Q3_K decode their bit planes, per-16-input scales and (Q3_K) high
-// bits in place too, Q4_1 its per-32-input scale and minimum, and Q5_K its
-// nibbles and fifth-bit plane, with the weight cache off and on.
+// bits in place too, Q4_1 its per-32-input scale and minimum, Q5_K its
+// nibbles and fifth-bit plane, and Q5_0 and Q5_1 their nibbles and fifth-bit
+// masks, with the weight cache off and on.
 func TestLowKShortPrefill(t *testing.T) {
 	for _, c := range []struct {
 		typ          gguf.QuantType
@@ -55,6 +56,8 @@ func TestLowKShortPrefill(t *testing.T) {
 		{gguf.Q3_K, "qmatmul.short.q3_k", "dequant.q3_k.f16"},
 		{gguf.Q4_1, "qmatmul.short.q4_1", "dequant.q4_1.f16"},
 		{gguf.Q5_K, "qmatmul.short.q5_k", "dequant.q5_k.f16"},
+		{gguf.Q5_0, "qmatmul.short.q5_0", "dequant.q5_0.f16"},
+		{gguf.Q5_1, "qmatmul.short.q5_1", "dequant.q5_1.f16"},
 	} {
 		t.Run(c.short, func(t *testing.T) {
 			testShortPrefill(t, c.typ, c.short, c.dense)
@@ -122,10 +125,14 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 		// Below exactRows, formats other than MLX4 keep their single-precision
 		// kernel, so those rows are checked against unrounded values. Q5_K
 		// keeps its single-precision kernel only at two rows and its binary16
-		// matrix kernel from 3 to 64 rows.
+		// matrix kernel from 3 to 64 rows. Q5_0 and Q5_1 rounded through
+		// binary16 from eight rows before they decoded in place.
 		exactRows, shortRows := 32, 32
-		if typ == gguf.Q5_K {
+		switch typ {
+		case gguf.Q5_K:
 			exactRows, shortRows = 3, 65
+		case gguf.Q5_0, gguf.Q5_1:
+			exactRows, shortRows = 8, 8
 		}
 		wantExact := make([]float64, exactRows*n)
 		for r := range exactRows {

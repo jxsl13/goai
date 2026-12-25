@@ -8440,11 +8440,11 @@ static uint16_t short_tail_rows(int m, int k, int n) {
 }
 
 // format selects the weight blocks: 0 Q4_K or Q6_K (by q6), 1 MLX4, 2 IQ4_XS, 3 IQ4_NL, 4 Q2_K, 5 Q3_K, 6 Q4_1,
-// 7-11 IQ2_XXS, IQ2_XS, IQ3_XXS, IQ3_S, IQ2_S, 12-13 IQ1_S, IQ1_M, 14 Q5_K.
+// 7-11 IQ2_XXS, IQ2_XS, IQ3_XXS, IQ3_S, IQ2_S, 12-13 IQ1_S, IQ1_M, 14 Q5_K, 15-16 Q5_0, Q5_1.
 static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles, uint16_t tail, int format) {
-    static dispatch_once_t init[15][14][16][2];
-    static id<MTLComputePipelineState> project[15][14][16][2];
-    if (format < 0 || format > 14 || (format && (q6 || grouped || stripe))) return nil;
+    static dispatch_once_t init[17][14][16][2];
+    static id<MTLComputePipelineState> project[17][14][16][2];
+    if (format < 0 || format > 16 || (format && (q6 || grouped || stripe))) return nil;
     int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
     // Distinguish compact slices from two-tile slices at the same batch width.
     if (!grouped && sliceTiles >= 4) kind = 8 + q6;
@@ -8454,6 +8454,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
         const uint16_t lowK = format == 4 ? 10 : format == 5 ? 11 : 0;
         const uint16_t gridTypes[] = {16, 17, 18, 21, 22, 19, 29};
         const uint16_t grid = format >= 7 && format <= 13 ? gridTypes[format - 7] : 0;
+        const uint16_t q5 = format == 15 ? 6 : format == 16 ? 7 : 0;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
         if (!grouped) {
@@ -8470,6 +8471,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
             [values setConstantValue:&q41 type:MTLDataTypeBool atIndex:32];
             [values setConstantValue:&grid type:MTLDataTypeUShort atIndex:33];
             [values setConstantValue:&q5k type:MTLDataTypeBool atIndex:34];
+            [values setConstantValue:&q5 type:MTLDataTypeUShort atIndex:35];
         }
         id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
@@ -8508,10 +8510,11 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     const bool q6 = qt == 14;
     const bool mlx4 = qt == 1000;
     const bool iq4xs = qt == 23, iq4nl = qt == 20, q2 = qt == 10, q3 = qt == 11, q41 = qt == 3, q5k = qt == 13;
+    const int q5 = qt == 6 ? 15 : qt == 7 ? 16 : 0;
     const int gridFormat = qt == 16 ? 7 : qt == 17 ? 8 : qt == 18 ? 9 : qt == 21 ? 10 : qt == 22 ? 11 : qt == 19 ? 12 : qt == 29 ? 13 : 0;
     id<MTLBuffer> grid = gridFormat ? iq_grid_prefill_buffer(qt, iq_grid_format(qt)) : nil;
     if (gridFormat && !grid) return NO;
-    if ((mlx4 || iq4xs || iq4nl || q2 || q3 || q41 || q5k || gridFormat) && grouped) return NO;
+    if ((mlx4 || iq4xs || iq4nl || q2 || q3 || q41 || q5k || q5 || gridFormat) && grouped) return NO;
     const bool mapped = wideSum && !grouped;
     const bool pair = mapped && tiles % 2 == 0;
     // Up to eight token tiles share a weight load. Longer batches
@@ -8540,7 +8543,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     else if (!compact && !grouped && tiles >= 4) sliceTiles = mapped ? 2 : tiles / 2;
     // Group all 16-token slices for nearby Q4_K outputs in one stripe.
     uint16_t stripe = qt == 12 && sliceTiles == 2 && tiles > 2 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail, mlx4 ? 1 : iq4xs ? 2 : iq4nl ? 3 : q2 ? 4 : q3 ? 5 : q41 ? 6 : q5k ? 14 : gridFormat);
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail, mlx4 ? 1 : iq4xs ? 2 : iq4nl ? 3 : q2 ? 4 : q3 ? 5 : q41 ? 6 : q5k ? 14 : q5 ? q5 : gridFormat);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -8564,6 +8567,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k" : mlx4 ? @"qmatmul.short.mlx4"
                         : iq4xs ? @"qmatmul.short.iq4_xs" : iq4nl ? @"qmatmul.short.iq4_nl"
                         : q2 ? @"qmatmul.short.q2_k" : q3 ? @"qmatmul.short.q3_k" : q41 ? @"qmatmul.short.q4_1" : q5k ? @"qmatmul.short.q5_k"
+                        : q5 == 15 ? @"qmatmul.short.q5_0" : q5 == 16 ? @"qmatmul.short.q5_1"
                         : gridFormat ? @"qmatmul.short.iq.grid"
                         : wideQ4 ? @"qmatmul.short.q4_k.tile48"
                         : stripe ? @"qmatmul.short.q4_k.striped" : @"qmatmul.short.q4_k";
@@ -10184,7 +10188,9 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     // uploaded Q4_K and Q6_K would expand to single precision on every call,
     // so they take this path too.
     const bool uncachedK = (qtype == 12 || qtype == 14) && ordinaryCache && wcache_limit() == 0 && M >= 32;
-    const bool decodeInPlace = qtype == 1000 || uncachedK ||
+    // Q5_0 and Q5_1 already expand to binary16 from eight rows.
+    const bool legacyQ5 = (qtype == 6 || qtype == 7) && M >= 8;
+    const bool decodeInPlace = qtype == 1000 || uncachedK || legacyQ5 ||
         ((qtype == 23 || qtype == 20 || qtype == 10 || qtype == 11 || qtype == 3 ||
           qtype == 16 || qtype == 17 || qtype == 18 || qtype == 21 || qtype == 22 || qtype == 19 || qtype == 29 ||
           qtype == 13) && M >= 32);
