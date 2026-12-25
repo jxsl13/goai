@@ -521,6 +521,22 @@ func (m profileDecodeRecorder) Wait() error {
 
 func decodeBuffer(b gpudecode.Buffer) *DeviceBuffer { return b.(*DeviceBuffer) }
 
+// DecodeWeightRows returns rows [first, first+n) of an uploaded weight
+// without copying them. The result borrows the weight's buffer, so it must
+// not be used after the weight is closed, and closing it frees nothing.
+func (Backend) DecodeWeightRows(weight gpudecode.Weight, first, n int) (gpudecode.Weight, error) {
+	w, ok := weight.(*ResidentQWeight)
+	if !ok || w == nil || w.handle == nil || first < 0 || n <= 0 || first > w.n-n {
+		return nil, backend.ErrQuantUnsupported
+	}
+	rowBytes, _, ok := residentRowBytes(w.qt, w.k)
+	offset := int(w.offset) + first*rowBytes
+	if !ok || offset%16 != 0 {
+		return nil, backend.ErrQuantUnsupported
+	}
+	return &ResidentQWeight{handle: w.handle, offset: C.size_t(offset), mapped: w.mapped, view: true, n: n, k: w.k, qt: w.qt}, nil
+}
+
 // UploadDecodeWeight uploads the recorder-compatible representation of a quantized matrix.
 func (Backend) UploadDecodeWeight(weight []byte, qt uint32, n, k int) (gpudecode.Weight, error) {
 	if qt == qtF32 || qt == qtF16 || qt == qtBF16 {

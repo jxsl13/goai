@@ -420,7 +420,7 @@ func childProxy(target *url.URL, key string) http.Handler {
 // everything else to the requested model.
 func (r *modelRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
-	case req.URL.Path == "/health" && req.Method == http.MethodGet:
+	case (req.URL.Path == "/health" || req.URL.Path == "/v1/health") && req.Method == http.MethodGet:
 		writeJSONResponse(w, http.StatusOK, map[string]string{"status": "ok"})
 	case (req.URL.Path == "/models" || req.URL.Path == "/v1/models") && req.Method == http.MethodGet:
 		writeJSONResponse(w, http.StatusOK, r.list())
