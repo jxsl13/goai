@@ -20,30 +20,17 @@ type FIMTokens struct {
 // infillRequest is llama-server's /infill body: completion settings plus the
 // code before and after the cursor and optional context files.
 type infillRequest struct {
-	completionRequest
+	nativeRequest
 	InputPrefix json.RawMessage `json:"input_prefix"`
 	InputSuffix json.RawMessage `json:"input_suffix"`
 	InputExtra  []infillChunk   `json:"input_extra"`
-	// NPredict is llama-server's name for max_tokens; -1 keeps the default.
-	NPredict *int `json:"n_predict"`
 }
 
 type infillChunk struct {
 	Text     *string `json:"text"`
 	Filename *string `json:"filename"`
-}
-
-// nativeCompletion is llama-server's /completion reply, which /infill
-// returns: a streamed piece carries only content, the last event or the
-// whole reply also the counts.
-type nativeCompletion struct {
-	Index           int    `json:"index"`
-	Content         string `json:"content"`
-	Stop            bool   `json:"stop"`
-	Model           string `json:"model,omitempty"`
-	TokensPredicted int    `json:"tokens_predicted,omitempty"`
-	TokensEvaluated int    `json:"tokens_evaluated,omitempty"`
-	TokensCached    int    `json:"tokens_cached,omitempty"`
+	// Time is when an editor plugin saw the text. It has no effect.
+	Time json.RawMessage `json:"time"`
 }
 
 // infill serves llama-server's /infill: it builds the model's FIM prompt
@@ -58,22 +45,15 @@ func (s *server) infill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "not_supported", "Infill is not supported by this model: it has no fill-in-the-middle tokens")
 		return
 	}
-	if req.NPredict != nil && *req.NPredict >= 0 {
-		if req.MaxTokens != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", "set only one of n_predict and max_tokens")
-			return
-		}
-		req.MaxTokens = req.NPredict
+	var prompt []int
+	if err = s.normalizeNative(&req.nativeRequest); err == nil {
+		prompt, err = s.infillPrompt(req)
 	}
-	prompt, err := s.infillPrompt(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if req.Model == "" {
-		req.Model = s.cfg.Model // llama-server's /infill names no model
-	}
-	s.respond(w, r, req.completionRequest, false, prompt, nil)
+	s.respondNative(w, r, req.nativeRequest, [][]int{prompt})
 }
 
 // infillPrompt tokenizes an /infill request into llama-server's FIM prompt.

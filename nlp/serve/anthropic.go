@@ -76,7 +76,7 @@ type anthropicBlock struct {
 func (s *server) messages(w http.ResponseWriter, r *http.Request) {
 	w = anthropicWriter{w}
 	if req, ok := s.readAnthropic(w, r); ok {
-		s.respond(w, r, req, true, nil, &anthropicFormat{})
+		s.respond(w, r, req, true, &anthropicFormat{})
 	}
 }
 

@@ -42,32 +42,45 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	s.respond(w, r, req, chat, nil, nil)
+	s.respond(w, r, req, chat, nil)
 }
 
-// respond shares generation between the endpoints. A prebuilt infill prompt
-// selects llama-server's native response format, and format, if not nil, the
-// format of another chat API.
-func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat bool, infill []int, format replyFormat) {
-	model := s.cfg.Model
+// resolveModel returns the name of the requested model, after selecting its
+// adapter if it names one. It answers the request if there is no such model.
+func (s *server) resolveModel(w http.ResponseWriter, req *completionRequest) (string, bool) {
 	if id, named := s.loraModels[req.Model]; named {
 		if req.LoRA != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", "a named LoRA model cannot be combined with a lora list")
-			return
+			return "", false
 		}
 		req.LoRA = []loraEntry{{ID: id, Scale: 1}}
-		model = req.Model
-	} else if !s.acceptsModel(req.Model) {
+		return req.Model, true
+	}
+	if !s.acceptsModel(req.Model) {
 		writeError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q is unavailable", req.Model))
+		return "", false
+	}
+	return s.cfg.Model, true
+}
+
+func writePrepareError(w http.ResponseWriter, err error) {
+	code := "invalid_request"
+	if errors.Is(err, errContext) {
+		code = "context_length_exceeded"
+	}
+	writeError(w, http.StatusBadRequest, code, err.Error())
+}
+
+// respond shares generation between the OpenAI endpoints and the chat APIs
+// of others, which set format.
+func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat bool, format replyFormat) {
+	model, ok := s.resolveModel(w, &req)
+	if !ok {
 		return
 	}
-	prepared, err := s.prepare(r.Context(), req, chat, infill)
+	prepared, err := s.prepare(r.Context(), req, chat, nil)
 	if err != nil {
-		code := "invalid_request"
-		if errors.Is(err, errContext) {
-			code = "context_length_exceeded"
-		}
-		writeError(w, http.StatusBadRequest, code, err.Error())
+		writePrepareError(w, err)
 		return
 	}
 
@@ -136,14 +149,6 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			response.Choices = []choice{c}
 			return sendEvent(w, response)
 		}
-		if infill != nil {
-			send = func(c choice) error {
-				if c.Text == nil || *c.Text == "" {
-					return nil
-				}
-				return sendEvent(w, nativeCompletion{Content: *c.Text})
-			}
-		}
 		if format != nil {
 			send = func(c choice) error { return format.delta(w, head, *c.Delta) }
 		} else if chat {
@@ -181,19 +186,6 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 		return
 	}
 
-	if infill != nil {
-		final := nativeCompletion{Stop: true, Model: model, TokensPredicted: tokens, TokensEvaluated: promptTokens}
-		if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
-			final.TokensCached = cache.CachedPromptTokens()
-		}
-		if req.Stream {
-			_ = sendEvent(w, final)
-			return
-		}
-		final.Content = text
-		writeJSON(w, http.StatusOK, final)
-		return
-	}
 	if p := prepared.prefill; p != nil && !req.Stream && format == nil {
 		// With reasoning_format none the restored thinking prefix in the
 		// content already holds a continued thought.
@@ -410,6 +402,9 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			*req.generated = append(*req.generated, id)
 		}
 		now := time.Now()
+		if req.trace != nil {
+			req.trace.token(id, now)
+		}
 		if last.IsZero() {
 			s.stats.ttft.observe(now.Sub(start))
 		} else {
@@ -439,8 +434,16 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			prev = append(prev[:0], id)
 		}
 		delta, hit := filter.push(piece, req.stops)
+		cut := false
+		if req.trace != nil {
+			delta, cut = req.trace.text(delta)
+		}
 		if err := emit(delta, false); err != nil {
 			return "", "", nil, tokens, nil, err
+		}
+		if cut {
+			filter.pending = ""
+			break
 		}
 		if hit {
 			finish = "stop"
@@ -450,7 +453,11 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			break
 		}
 	}
-	if err := emit(strings.ToValidUTF8(filter.pending, "\uFFFD"), true); err != nil {
+	rest := strings.ToValidUTF8(filter.pending, "\uFFFD")
+	if req.trace != nil {
+		rest, _ = req.trace.text(rest)
+	}
+	if err := emit(rest, true); err != nil {
 		return "", "", nil, tokens, nil, err
 	}
 	if thought.Len() > 0 {

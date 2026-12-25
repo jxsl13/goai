@@ -441,6 +441,8 @@ func New(cfg Config) (http.Handler, error) {
 		mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
 			s.complete(w, r, false)
 		})
+		mux.HandleFunc("POST /completion", s.completion)
+		mux.HandleFunc("POST /completions", s.completion)
 		mux.HandleFunc("POST /infill", s.infill)
 		mux.HandleFunc("GET /lora-adapters", s.listLoRA)
 		mux.HandleFunc("POST /lora-adapters", s.setLoRA)
