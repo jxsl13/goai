@@ -434,13 +434,18 @@ constant bool iq4xsPrefill = is_function_constant_defined(iq4xsPrefillValue) && 
 constant bool iq4nlPrefillValue [[function_constant(30)]];
 constant bool iq4nlPrefill = is_function_constant_defined(iq4nlPrefillValue) && iq4nlPrefillValue;
 constant bool iq4Prefill = iq4xsPrefill || iq4nlPrefill;
+// GGUF Q4_1 weights (type 3): 20-byte blocks of 32 inputs, a binary16 scale d
+// and minimum m, then 16 code bytes laid out as in IQ4_NL; each weight is
+// d * code + m. Eight blocks span 256 inputs in 160 bytes.
+constant bool q41PrefillValue [[function_constant(32)]];
+constant bool q41Prefill = is_function_constant_defined(q41PrefillValue) && q41PrefillValue;
 // GGUF Q2_K (10) or Q3_K (11) weights in their file layout, 84 or 110 bytes per
 // 256 inputs: 2-bit codes in four bit planes of 32 bytes per 128 inputs, one
 // scale per 16 inputs, and for Q3_K a high-bit mask that subtracts 4 when clear.
 constant ushort lowKPrefillValue [[function_constant(31)]];
 constant ushort lowKPrefill = is_function_constant_defined(lowKPrefillValue) ? lowKPrefillValue : 0;
 // Formats other than Q4_K that the Q6_K-less template decodes.
-constant bool otherPrefill = mlx4Prefill || iq4Prefill || lowKPrefill != 0;
+constant bool otherPrefill = mlx4Prefill || iq4Prefill || q41Prefill || lowKPrefill != 0;
 constant float iq4xsLevels[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
 inline float2 mlx4_prefill_params(device const uchar *row, uint inputs, uint group) {
@@ -461,7 +466,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     bool paired = wideSum && !compact;
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || compact);
     uint blocks = s.inputs / 256;
-    uint bytes = sixBit ? 210 : iq4xsPrefill ? 136 : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 : 144;
+    uint bytes = sixBit ? 210 : iq4xsPrefill ? 136 : q41Prefill ? 160 : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
     // MLX4 rows hold all codes before the group parameters; see mlx4Prefill.
@@ -524,6 +529,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     params = mlx4_prefill_params(mlx4Row, s.inputs, 4 * b + band / 2);
                 } else if (iq4nlPrefill) {
                     params.x = *(device const half *)(block + 18 * band);
+                } else if (q41Prefill) {
+                    params = float2(*(device const half2 *)(block + 20 * band));
                 } else if (iq4xsPrefill) {
                     uint high = (*(device const ushort *)(block + 2) >> (2 * band)) & 3;
                     uint low = (block[4 + band / 2] >> (4 * (band % 2))) & 15;
@@ -581,6 +588,11 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                             v -= float2((h & 1) ? 0 : 4, (h & 0x100) ? 0 : 4);
                         }
                         pair = half2(scale * v - minimum);
+                    } else if (q41Prefill) {
+                        // The same nibble layout as IQ4_NL, linear in the code.
+                        ushort q = *(device const ushort *)(block + 20 * band + 4 + 8 * (part % 2) + pos.y);
+                        q >>= 4 * (part / 2);
+                        pair = half2(params.x * float2(q & 15, (q >> 8) & 15) + params.y);
                     } else if (iq4Prefill) {
                         // Parts 0-1 hold the band's first 16 inputs in the low
                         // nibbles, parts 2-3 the last 16 in the high nibbles of
