@@ -63,6 +63,18 @@ def send_completion(url, row, output, timeout, *, native_model):
     return result
 
 
+def server_command(args, engine, width):
+    peer = engine == "llama.cpp"
+    model = args.mlx_model if engine == "goai-mlx" else args.gguf
+    cmd = command(args.llama if peer else args.goai, model, peer)
+    # With one slot the total context already specifies the entire slot.
+    # Older llama-server releases do not recognize the per-slot flag.
+    if peer and width == 1 and "--kv-unified-per-slot" in cmd:
+        index = cmd.index("--kv-unified-per-slot")
+        del cmd[index:index + 2]
+    return cmd
+
+
 def run(args):
     prompts = {}
     warm = "One useful characteristic of an apple is"
@@ -90,8 +102,12 @@ def run(args):
         report["versions"][engine] = subprocess.check_output(
             [binary, "--version"], text=True, stderr=subprocess.STDOUT).strip()
 
+    order = ORDER
+    if args.include_goai_mlx:
+        first = ("omlx", "goai", "goai-mlx", "llama.cpp")
+        order = first + first[::-1]
     for width in args.streams:
-        for index, engine in enumerate(ORDER):
+        for index, engine in enumerate(order):
             native = engine == "omlx"
             tag = f"{width}-{index}"
             if native:
@@ -99,7 +115,7 @@ def run(args):
                        "--base-path", str(args.dir / ("state-" + tag)), "--host", "{host}", "--port", "{port}",
                        "--no-cache", "--max-concurrent-requests", "{concurrency}"]
             else:
-                cmd = command(args.goai if engine == "goai" else args.llama, args.gguf, engine == "llama.cpp")
+                cmd = server_command(args, engine, width)
             spec = dict(command=cmd, env={"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
             with launch(spec, width, args.context, args.dir / (tag + ".log"), args.timeout) as (url, rss, argv):
                 def checked_row(text):
@@ -121,6 +137,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("goai", "llama", "omlx", "gguf", "mlx-model", "dir"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--include-goai-mlx", action="store_true",
+                        help="also load the same native MLX checkpoint in gollama")
     parser.add_argument("--streams", nargs="+", type=int, default=[1, 4])
     parser.add_argument("--blocks", nargs="+", type=int, default=[8, 40])
     parser.add_argument("--context", type=int, default=4096)

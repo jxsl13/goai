@@ -1,11 +1,21 @@
 import io
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import omlx_prefill as compare
 
 
 class NativePrefillTest(unittest.TestCase):
+    def test_checkpoint_and_context_per_engine(self):
+        args = SimpleNamespace(goai="gollama", llama="llama-server", mlx_model="mlx", gguf="q.gguf")
+        for engine, expected in (("goai", "q.gguf"), ("goai-mlx", "mlx"), ("llama.cpp", "q.gguf")):
+            cmd = compare.server_command(args, engine, 1)
+            self.assertEqual(cmd[cmd.index("-m") + 1], expected)
+            self.assertEqual(cmd[cmd.index("-c") + 1], "{context_total}")
+            self.assertEqual("--kv-unified-per-slot" in cmd, engine != "llama.cpp")
+        self.assertIn("--kv-unified-per-slot", compare.server_command(args, "llama.cpp", 4))
+
     def test_native_tokens_must_match_gguf_in_order(self):
         with patch.object(compare, "post", return_value=io.BytesIO(b'{"tokens":[3,2]}')):
             with self.assertRaisesRegex(ValueError, "tokenizers disagree"):
