@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- DeepSeek-V4 can compute shared-key attention on Metal during prefill and decode. On a four-layer Flash extract on M2 Pro, median decode after 2081 tokens rose from 26.4 to 38.4 tokens/s. Floating-point reduction order can change near-tied predictions (#2322).
+
 - DeepSeek-V4 overlaps CPUQ8K shared experts with routed Metal experts. On a four-layer Flash extract on M2 Pro, median 371-token prefill fell from 2.39 to 2.03 seconds and median decode rose from 32.5 to 35.9 tokens/s (#2322).
 
 - An optional exporter converts trusted Hybrid CLS-v2 registers into a Qwen3 LoRA adapter and token prefix for gollama. It reduced warm request time on M2 Pro, with slower initial preparation and lossy recall (#2547).
