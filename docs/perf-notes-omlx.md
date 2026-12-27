@@ -738,3 +738,49 @@ export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-2B-Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestQwen35SpeculativeDraftPrefix$' -count=1
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35DraftPrefill$' -benchtime=2x
 ```
+
+## Same-checkpoint Qwen3.5-9B comparison on M2 Pro
+
+Run GoAI `1fbcebf94` (Go 1.27.5) on both the MLX 4-bit checkpoint and
+Q4_K_M GGUF above. Compare with oMLX 0.8.7 on the same MLX shards and
+llama.cpp `bb4caa754` on the same GGUF. Use one client, 4,096 context
+tokens, 32 greedy outputs and an explicit zero prompt-cache hit count.
+Verify the prompt token sequence against oMLX before timing. Each process
+receives a short warm-up followed by 508 and 2,492 input tokens.
+
+Run oMLX, GoAI GGUF, GoAI MLX, llama.cpp and the reverse order twice.
+The first sweep resumed at llama.cpp after removing an unsupported
+per-slot flag. The second sweep ran uninterrupted. The table shows
+medians over four launches. Prefill divides prompt length by elapsed
+time to first text. Decode uses the 31 intervals after first text.
+
+| Engine and checkpoint | Input | First text (s) | Prefill (tok/s) | Decode (tok/s) | Decode range |
+|---|---:|---:|---:|---:|---:|
+| GoAI MLX | 508 | 2.423 | 213.9 | 32.04 | 31.00–35.57 |
+| GoAI MLX | 2,492 | 9.437 | 264.1 | 31.31 | 25.32–31.97 |
+| oMLX | 508 | 2.272 | 223.6 | 34.36 | 32.56–35.88 |
+| oMLX | 2,492 | 11.407 | 218.5 | 34.40 | 32.24–35.49 |
+| GoAI GGUF | 508 | 1.951 | 260.7 | 24.04 | 22.78–30.18 |
+| GoAI GGUF | 2,492 | 9.040 | 275.9 | 26.41 | 23.78–27.29 |
+| llama.cpp | 508 | 2.207 | 230.7 | 21.84 | 19.52–23.99 |
+| llama.cpp | 2,492 | 10.322 | 241.7 | 24.20 | 22.47–24.75 |
+
+GoAI GGUF produced the same completion text as llama.cpp at both lengths.
+The two MLX engines agreed at 2,492 tokens and differed at 508. Each
+configuration returned the same text on all four launches at each length.
+The streamed text hashes establish repeatability. They cannot establish
+logit equivalence.
+
+The 2,492-token MLX prompt reached first text 1.97 seconds earlier in
+GoAI than in oMLX. At 508 tokens GoAI took 0.15 seconds longer. Relative
+to GoAI GGUF, the native MLX model decoded faster but reached first text
+later at both lengths. Using the 4.47 GB per token estimate above, GoAI
+MLX sustained about 143 and 140 GB/s respectively. Both medians fell
+short of the 155 GB/s goal in #2500. Ambient GPU utilization samples
+varied from 0 to 99% before timed requests. The ranges reflect a shared
+machine and include the slower launches.
+
+Use the command in [Reproduce](#reproduce) with
+`--include-goai-mlx --streams 1 --blocks 8 40 --output 32`. Run twice with
+separate output directories. With one slot, the total context size also
+sets the per-slot context on llama.cpp versions that lack a separate flag.
