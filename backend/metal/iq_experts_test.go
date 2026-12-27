@@ -149,3 +149,57 @@ func TestMappedIQExperts(t *testing.T) {
 		t.Fatal("accepted closed bank")
 	}
 }
+
+func TestMappedIQExpertsWithShared(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	raw, names := mappedIQFixture(t)
+	bank, err := (metal.Backend{}).MapIQExperts(raw, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bank.Close()
+	concurrent := bank.(interface {
+		AddWithShared([]float32, [][]backend.ExpertToken, float32, func() ([]float32, error)) ([]float32, error)
+	})
+	const dim = 256
+	x := make([]float32, dim*8)
+	for i := range x {
+		x[i] = float32(math.Sin(float64(i)*.041) * .03)
+	}
+	routes := make([][]backend.ExpertToken, 3)
+	for e := range routes {
+		for i := range 8 {
+			routes[e] = append(routes[e], backend.ExpertToken{Row: i, Weight: float32(e+1) / 6})
+		}
+	}
+	want := slices.Clone(x)
+	if err := bank.Add(want, x, routes, .12); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			got, err := concurrent.AddWithShared(x, routes, .12, func() ([]float32, error) { return slices.Clone(x), nil })
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("overlap changed the serial result: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	fault := errors.New("shared projection failed")
+	for _, bad := range [][][]backend.ExpertToken{routes, nil} {
+		got, err := concurrent.AddWithShared(x, bad, .12, func() ([]float32, error) { return nil, fault })
+		if got != nil || !errors.Is(err, fault) {
+			t.Fatalf("shared failure: got %d values, %v", len(got), err)
+		}
+	}
+	dst := slices.Clone(x)
+	if _, err := concurrent.AddWithShared(x, nil, .12, func() ([]float32, error) { return dst, nil }); err == nil || !slices.Equal(x, dst) {
+		t.Fatal("failed device projection modified the shared result")
+	}
+	if _, err := concurrent.AddWithShared(x, routes, .12, func() ([]float32, error) { return dst[:dim], nil }); err == nil {
+		t.Fatal("accepted a short shared result")
+	}
+}

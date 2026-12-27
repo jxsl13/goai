@@ -81,3 +81,46 @@ func TestDeepSeekV4ExpertMapping(t *testing.T) {
 		}
 	}
 }
+
+type v4ConcurrentBank struct {
+	v4TestBank
+	sharedCalls int
+}
+
+func (b *v4ConcurrentBank) AddWithShared(x []float32, routes [][]backend.ExpertToken, limit float32, shared func() ([]float32, error)) ([]float32, error) {
+	b.sharedCalls++
+	out, err := shared()
+	if err != nil {
+		return nil, err
+	}
+	return out, b.Add(out, x, routes, limit)
+}
+
+func TestDeepSeekV4SharedExpertDispatch(t *testing.T) {
+	cpu, ok := backend.Get(backend.CPUQ8K)
+	if !ok {
+		t.Skip("requires CPUQ8K")
+	}
+	m := loadDeepSeekV4Fixture(t, true)
+	bank := new(v4ConcurrentBank)
+	m.banks = make([]backend.RoutedIQExperts, len(m.Layers))
+	m.banks[0] = bank
+	st := m.NewDecodeState()
+	ctx := backend.NewContext().WithBackend(cpu)
+	if _, err := m.decodeRows(ctx, st, deepSeekV4TestPrompt(8), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.DecodeStep(ctx, st, 2); err != nil {
+		t.Fatal(err)
+	}
+	if bank.sharedCalls != 2 || bank.adds != 2 {
+		t.Fatalf("shared calls=%d, total=%d", bank.sharedCalls, bank.adds)
+	}
+	// Other contexts still use the synchronous capability.
+	if _, err := m.DecodeStep(ctx.WithBackend(backend.Reference()), st, 3); err != nil {
+		t.Fatal(err)
+	}
+	if bank.sharedCalls != 2 || bank.adds != 3 {
+		t.Fatalf("fallback shared calls=%d, total=%d", bank.sharedCalls, bank.adds)
+	}
+}

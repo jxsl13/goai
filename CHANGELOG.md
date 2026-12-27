@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- DeepSeek-V4 overlaps CPUQ8K shared experts with routed Metal experts. On a four-layer Flash extract on M2 Pro, median 371-token prefill fell from 2.39 to 2.03 seconds and median decode rose from 32.5 to 35.9 tokens/s (#2322).
+
 - An optional exporter converts trusted Hybrid CLS-v2 registers into a Qwen3 LoRA adapter and token prefix for gollama. It reduced warm request time on M2 Pro, with slower initial preparation and lossy recall (#2547).
 
 - DeepSeek-V4 batches FP32 stream mixing and can project Q8_0 query and output weights on Metal. On a four-layer Flash extract, median latency for 371 input and eight output tokens fell from 3.82 to 2.59 seconds on M2 Pro (#2322).
