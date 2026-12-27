@@ -1067,6 +1067,14 @@ Compare complete output and response time in both cases.
     Report changed winners, margins and probability drift on held-back tasks.
     [Full MLX4 chunks](perf-notes-omlx.md#full-512-row-mlx4-decoder-chunks).
 
+62. Check repeated model loads in a single process when measuring memory.
+    Record the Go heap and Metal allocation counters independently before
+    load, after upload, after inference, and after close. Repeat without
+    inference and compare immediate and delayed releases inside the same
+    native resource scope. A growing post-close baseline can reveal
+    retained weight buffers even when each launch's peak looks reasonable.
+    [MLX weight lifetimes](perf-notes-omlx.md#metal-allocations-after-closing-mlx-weights).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
