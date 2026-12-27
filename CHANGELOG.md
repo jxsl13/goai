@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- gollama recognizes the nine deprecated llama-server b10566 flag spellings missing from the b13435 help. The mapping switches select the corresponding GGUF loader. Direct I/O and defragmentation switches produce notices, and `--mlock` reports that locked pages are unavailable (#1877).
+
 - Metal shares aligned MLX4 expert banks with the CPU. On a four-layer Qwen3.6-35B-A3B-4bit extract, median peak footprint fell from 5.26 to 3.45 GB and startup from 1.40 to 1.20 seconds on M2 Pro (#2363).
 
 - Closing an MLX4 decoder now releases its shared Metal weight buffers even inside a long-lived native resource scope. A Qwen3.5-9B-4bit load previously left 4.46 GB allocated after close (#2363).

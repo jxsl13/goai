@@ -167,7 +167,11 @@ and disk-cache pages are specific to the selected mode.
 Use `--load-mode auto|mmap|none` to choose checkpoint loading for the whole
 model. `auto` tries a read-only mapping and falls back to buffered IO.
 `mmap` requires a mapping for each shard. `none` reads each shard into
-owned memory.
+owned memory. Older llama-server scripts can use `--mmap` or `--no-mmap`
+for `mmap` or `none`. The last command-line setting wins, followed by
+`LLAMA_ARG_LOAD_MODE` and then `LLAMA_ARG_MMAP`. The deprecated direct I/O
+and defragmentation switches produce notices. The server rejects `--mlock`
+because it cannot guarantee locked pages.
 
 Run `gollama --list-devices` without a checkpoint to list available offload
 devices. Use `--device MTL0` to select the Metal device shown in the list.

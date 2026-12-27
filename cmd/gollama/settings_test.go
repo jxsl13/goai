@@ -405,6 +405,11 @@ func TestLlamaServerLoadMode(t *testing.T) {
 	}{
 		{"environment", nil, gguf.LoadBuffered},
 		{"long flag", []string{"--load-mode", "mmap"}, gguf.LoadMmap},
+		{"legacy", []string{"--mmap"}, gguf.LoadMmap},
+		{"legacy negated", []string{"--mmap", "--no-mmap"}, gguf.LoadBuffered},
+		{"legacy false", []string{"--no-mmap=false"}, gguf.LoadMmap},
+		{"last mode wins", []string{"--no-mmap", "-lm", "mmap"}, gguf.LoadMmap},
+		{"last legacy wins", []string{"-lm", "mmap", "--no-mmap"}, gguf.LoadBuffered},
 		{"short flag", []string{"-lm", "auto"}, gguf.LoadAuto},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -419,6 +424,21 @@ func TestLlamaServerLoadMode(t *testing.T) {
 	}
 	if _, err := parseSettings([]string{"-m", "test.gguf", "--load-mode", "invalid"}, io.Discard, noEnvironment); err == nil {
 		t.Fatal("accepted an invalid load mode")
+	}
+}
+
+func TestLegacyMappingEnvironment(t *testing.T) {
+	env := func(key string) (string, bool) { return "off", key == "LLAMA_ARG_MMAP" }
+	cfg, err := parseSettings([]string{"-m", "test.gguf"}, io.Discard, env)
+	if err != nil || cfg.loadMode != gguf.LoadBuffered {
+		t.Fatalf("mode=%v, err=%v", cfg.loadMode, err)
+	}
+	cfg, err = parseSettings([]string{"-m", "test.gguf", "--mmap", "-dt", "0.1", "-dio"}, io.Discard, env)
+	if err != nil || cfg.loadMode != gguf.LoadMmap || len(cfg.compatNotes) != 2 {
+		t.Fatalf("mode=%v, notes=%v, err=%v", cfg.loadMode, cfg.compatNotes, err)
+	}
+	if _, err := parseSettings([]string{"-m", "test.gguf", "--mlock"}, io.Discard, noEnvironment); err == nil || !strings.Contains(err.Error(), "locked model pages") {
+		t.Fatalf("mlock error=%v", err)
 	}
 }
 
