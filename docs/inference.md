@@ -100,5 +100,5 @@ prefill: they change *when* work happens, never *what* is computed.
 - Leviathan, Kalman & Matias 2023, *Fast Inference from Transformers via Speculative Decoding* — the lossless acceptance math all speculative paths here implement.
 - Elhoushi et al. 2024, *LayerSkip: Enabling Early Exit Inference and Self-Speculative Decoding* (arXiv:2404.16710) — the training curriculum, self-drafting and shared-cache design behind the LayerSkip rows (§R262–§R265).
 - Zheng et al. 2024, *SGLang: Efficient Execution of Structured Language Model Programs* — RadixAttention, the industry mirror of the prefix-reuse seam (§R266–§R268).
-- Kwon et al. 2023, *Efficient Memory Management for LLM Serving with PagedAttention* — the serving-side counterpart deliberately out of scope here (SPEC ADR-0020).
+- Kwon et al. 2023, *Efficient Memory Management for LLM Serving with PagedAttention* — the [paged KV design for batched Metal serving](decisions/ADR-0020-pagedattention-out-of-scope.md).
 - Jurafsky & Martin, *Speech and Language Processing* (3rd ed. draft) — the textbook grounding for decoding and language modeling generally.

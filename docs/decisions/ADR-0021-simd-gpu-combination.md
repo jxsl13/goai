@@ -41,9 +41,8 @@ the memory bandwidth that both processors share. See
 [the serving notes](../perf-notes-serving.md#sharing-long-prompt-batches-with-the-cpu-december-24-2026).
 
 **2. Pipeline overlap (CPU-SIMD host work ∥ GPU forward) — the clean lever.**
-The decode loop (`gpu.Decoder.Generate`) is currently serial: GPU `Step` →
-CPU `SampleWithHistory` → next `Step`. The GPU idles while the CPU samples and
-vice-versa. The host-side work (penalties, the truncation samplers, KV
+The original loop ran GPU `Step`, CPU `SampleWithHistory` and the next
+`Step` in sequence. The GPU waited for host sampling. The host-side work (penalties, the truncation samplers, KV
 bookkeeping) is CPU-SIMD-eligible and could overlap the *next* step's GPU
 forward (§T614 already overlaps command-buffer encoding this way).
 
@@ -89,13 +88,10 @@ the same backend today.
 
 The configurable per-op/per-layer split (1) is built as a mechanism (T630), off
 by default, whose default use is low-VRAM offload (T631, C24) rather than speed.
-Overlap (2) and heterogeneous spec-decoding (3) are measurement-gated follow-ups:
-instrument the real decode loop for the host/device split per backend, then build
-whichever the data favors — overlap for a large host gap, CPU-draft/GPU-target
-for a GPU-bound step with a cheap draft. No heterogeneous executor is built
-speculatively (the §V22 discipline: measure the floor before the rewrite). All of
-this serves C25: on billions of devices, both the last-percent single-backend
-speed *and* the ability to run at all on low-VRAM hardware compound globally.
+The Metal serving path overlaps eligible single-stream greedy steps as
+measured in #2428. The M2 Pro CPU/GPU prefill split is opt-in because
+it changes rounding (#2434). Evaluate further combinations against the
+measured host and device costs on each backend.
 
 ## M2 Pro channel split for Qwen3.5 prefill
 
