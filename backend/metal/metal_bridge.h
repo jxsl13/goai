@@ -11,6 +11,8 @@
 void mtl_set_q4k_mm_source(const char *source, size_t length);
 int mtl_expert_weights_supported(size_t maxBuffer, size_t workingSet);
 void *mtl_map_weight_pages(void *pages, size_t length);
+int mtl_shared_kv_supported(const char *, size_t);
+int mtl_shared_kv(const float *, const float *, size_t, const float *, size_t, const uint32_t *, const float *, float *, uint32_t, uint32_t, uint32_t);
 int mtl_grouped_q8_supported(void);
 int mtl_grouped_q8(void *, size_t, const float *, float *, uint32_t, uint32_t, uint32_t, uint32_t);
 int mtl_prepare_iq_experts(const char *source, size_t length);

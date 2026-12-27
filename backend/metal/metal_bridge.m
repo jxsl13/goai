@@ -21319,3 +21319,51 @@ int mtl_grouped_q8(void *handle, size_t offset, const float *x, float *out,
         return 0;
     }
 }
+
+static id<MTLComputePipelineState> sharedKV512;
+
+int mtl_shared_kv_supported(const char *source, size_t length) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        @autoreleasepool {
+            NSString *src = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+            id<MTLLibrary> lib = [gDevice newLibraryWithSource:src options:nil error:NULL];
+            id<MTLFunction> fn = [lib newFunctionWithName:@"shared_kv_512"];
+            if (fn) sharedKV512 = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        }
+    });
+    return sharedKV512.threadExecutionWidth == 32 && sharedKV512.maxTotalThreadsPerThreadgroup >= 128;
+}
+
+int mtl_shared_kv(const float *q, const float *keys, size_t keyBytes, const float *blocks,
+                  size_t blockBytes, const uint32_t *indices, const float *sinks, float *out,
+                  uint32_t rows, uint32_t heads, uint32_t stride) {
+    @autoreleasepool {
+        const uint32_t shape[] = {heads, stride};
+        size_t bytes = sizeof(float) * rows * heads * 512;
+        id<MTLBuffer> queries = [gDevice newBufferWithBytes:q length:bytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> kv = [gDevice newBufferWithLength:keyBytes + blockBytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> selected = [gDevice newBufferWithBytes:indices length:sizeof(uint32_t)*rows*stride options:MTLResourceStorageModeShared];
+        id<MTLBuffer> result = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (!queries || !kv || !selected || !result) return -1;
+        memcpy(kv.contents, keys, keyBytes);
+        if (blockBytes) memcpy((char *)kv.contents + keyBytes, blocks, blockBytes);
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!enc) return -2;
+        [enc setComputePipelineState:sharedKV512];
+        [enc setBuffer:queries offset:0 atIndex:0];
+        [enc setBuffer:kv offset:0 atIndex:1];
+        [enc setBuffer:selected offset:0 atIndex:2];
+        [enc setBytes:sinks length:sizeof(float)*heads atIndex:3];
+        [enc setBuffer:result offset:0 atIndex:4];
+        [enc setBytes:shape length:sizeof(shape) atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake(heads, rows, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -3;
+        memcpy(out, result.contents, bytes);
+        return 0;
+    }
+}

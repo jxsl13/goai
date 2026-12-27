@@ -1147,6 +1147,15 @@ Compare complete output and response time in both cases.
     in either stage and simultaneous calls on the same mapped weights.
     [Shared and routed experts](perf-notes-deepseek4.md#overlapping-shared-and-routed-experts).
 
+71. When all heads read the same key and value vectors, build a single
+    visibility list for each query row. Include only completed compressed
+    blocks. Check the first row that loses a window key, the row completing
+    a block, and noncontiguous selections. Include a large attention sink
+    in the reference to catch accidental normalization over keys alone.
+    Measure upload, execution and readback together. Verify the fallback
+    consumes the same selection when computing it mutates the query.
+    [Shared-key attention](perf-notes-deepseek4.md#shared-key-attention-on-metal).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

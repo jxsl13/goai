@@ -4,7 +4,8 @@
 reference for [Metal expert offload](#mapped-iq-experts-on-metal) (#2322).
 Use `gollama -ngl 0` for the CPU reference. Metal also supports
 [Q8_0 prompt projections](#grouped-attention-projections-on-metal).
-Attention scores, routing and shared experts stay on the host.
+[Shared-key attention](#shared-key-attention-on-metal) can run on Metal.
+Routing, sparse selection and shared experts stay on the host.
 There is no full GPU decoder yet.
 
 ## What differs from DeepSeek-V2
@@ -301,4 +302,56 @@ The comparison covers only this extract.
 
 ```sh
 go test -race ./backend/metal ./nlp -run 'IQExperts|DeepSeekV4SharedExpertDispatch' -count=4
+```
+
+## Shared-key attention on Metal
+
+For #2322, `MapAttention` can also enable the score, softmax and
+value calculation once it maps at least one projection. With 512
+channels per head, every head reads the same keys as values. Go builds
+one list of visible positions per prompt row. The list includes its
+causal window followed by completed compressed blocks or their sparse
+selection. Metal runs one threadgroup per row and head. Four SIMD
+groups compute the scores, the sink participates in normalization, and
+the threadgroup accumulates the visible values. The host still rotates
+the output and manages the cache.
+
+In two alternating pairs with the same binary, starting at 64 window
+positions gave little benefit at 64 tokens. At 371 tokens it reduced
+both prompt and decode time. Use the device when the window buffer
+including the new chunk holds at least 96 entries. Fall back to the
+host above 1024 visible scores per head or 4096 compressed blocks in
+the cache. These bounds limit threadgroup score storage to 4 KiB and
+compressed history transfers to 8 MiB per layer per call. A declined
+device operation reuses the already selected indices, since evaluating
+the indexer again would rotate its query twice.
+
+On the M2 Pro and the trained four-layer extract above, compare
+fdd400c8a with this change in four alternating process pairs. Use Go
+1.27.5, automatic offload, one slot, context 4096, speculation disabled,
+and prompts of (131 × i + 212) modulo 30000 starting at zero. Request
+32 greedy outputs with EOS ignored. The table gives median server
+prompt time and reported generation rate. Every request evaluated
+the complete prompt.
+
+| Input tokens | Parent prefill s | Revised prefill s | Parent tok/s | Revised tok/s |
+|---:|---:|---:|---:|---:|
+| 371 | 2.070 | 1.851 | 32.70 | 39.41 |
+| 1024 | 5.612 | 4.899 | 30.87 | 41.21 |
+| 2081 | 11.872 | 10.062 | 26.42 | 38.44 |
+
+All 24 responses matched the reference token IDs. At 2081 tokens
+median request time through the last output fell from 13.047 to
+10.875 seconds. The nine-length, eight-output test also matched all
+72 responses. In the 12- and 2081-token natural-text tests all 32
+teacher-forced CPU winners agreed. The maximum absolute probability
+difference was 0.00411 and the largest KL divergence was 0.000076
+nats. Reduction order differs and near ties can change.
+
+Two alternating single-output pairs at 371 tokens gave 1.811 s on
+GoAI and 0.533 s on llama-server b10566. These results cover the
+extract only. The full model and CUDA remain unverified.
+
+```sh
+go test ./backend/metal ./nlp -run 'SharedKV512|DeepSeekV4SharedKV' -count=2
 ```

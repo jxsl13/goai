@@ -73,6 +73,7 @@ type QuantDeepSeekV4 struct {
 	Out         *nn.QuantLinear            // [Dim] -> [Vocab]
 	banks       []backend.RoutedIQExperts
 	projections []deepSeekV4Projections
+	attention   sharedKVDevice
 	raw         *gguf.RawFileHandle
 	rates       []float64 // rotary rates of layers without blocks
 	compRates   []float64 // rotary rates of layers with blocks
@@ -363,6 +364,8 @@ func (p deepSeekV4Projections) close() error {
 // prompt chunks of at least 16 rows. Call once after loading and before
 // starting inference.
 // The return value counts matrices, including each stack as one matrix.
+// With at least one mapping, supported devices can also evaluate shared
+// key/value attention for longer contexts during prefill and decode.
 // Unsupported projections stay on the host. FP32 reduction order may
 // change near-tied predictions.
 func (m *QuantDeepSeekV4) MapAttention(device backend.Backend) (int, error) {
@@ -404,6 +407,9 @@ func (m *QuantDeepSeekV4) MapAttention(device backend.Backend) (int, error) {
 			count++
 		}
 	}
+	if count > 0 && m.Config.HeadDim == 512 {
+		m.attention, _ = device.(sharedKVDevice)
+	}
 	m.projections = projections
 	return count, nil
 }
@@ -417,6 +423,123 @@ func deepSeekV4Project(ctx *backend.Context, w *nn.QuantLinear, mapped backend.R
 		return nil, err
 	}
 	return qwen35ProjectionData(y), nil
+}
+
+type sharedKVDevice interface {
+	SharedKV512(out, queries, window, blocks, sinks []float32, indices []uint32, stride int) error
+}
+
+// sharedKVTable lists the causal window followed by completed compressed
+// blocks for each row. Block indices follow the entire window buffer,
+// including later prompt rows that the current query cannot see.
+func sharedKVTable(rows, before, position, window, ratio, stride int, picks [][]int) []uint32 {
+	table := make([]uint32, rows*stride)
+	for row := range rows {
+		end := before + row + 1
+		entries := table[row*stride:][:stride]
+		count := 0
+		for i := max(0, end-window); i < end; i++ {
+			count++
+			entries[count] = uint32(i)
+		}
+		if ratio != 0 {
+			start := before + rows
+			if picks != nil && picks[row] != nil {
+				for _, i := range picks[row] {
+					count++
+					entries[count] = uint32(start + i)
+				}
+			} else {
+				for i := range (position + row + 1) / ratio {
+					count++
+					entries[count] = uint32(start + i)
+				}
+			}
+		}
+		entries[0] = uint32(count)
+	}
+	return table
+}
+
+func (m *QuantDeepSeekV4) attendValues(st *DeepSeekV4DecodeState, l, before int, queries, out []float32, angles []qwen35Angle, selected func(int, int) []int) error {
+	c, a, state := m.Config, m.Layers[l].Attn, &st.layers[l]
+	dim, half := c.HeadDim, c.RopeDim/2
+	rows := len(queries) / (c.Heads * dim)
+	// A short window cannot amortize submission. Bound the copied block
+	// history at 8 MiB per call and the score scratch at 4 KiB per head.
+	blocks := len(state.blocks.keys) / dim
+	maxBlocks := blocks
+	if selected != nil {
+		maxBlocks = min(maxBlocks, c.IndexBlocks)
+	}
+	stride := 1 + min(before+rows, c.Window) + maxBlocks
+	if m.attention != nil && before+rows >= 96 && stride <= 1025 && blocks <= 4096 {
+		var picks [][]int
+		if selected != nil {
+			// Selection rotates each index query in place. Reuse its results
+			// if the device declines the operation.
+			picks = make([][]int, rows)
+			parallel.Rows(rows, func(lo, hi int) {
+				for row := lo; row < hi; row++ {
+					picks[row] = selected(row, (st.pos+row+1)/c.Ratios[l])
+				}
+			})
+			selected = func(row, visible int) []int { return picks[row] }
+		}
+		table := sharedKVTable(rows, before, st.pos, c.Window, c.Ratios[l], stride, picks)
+		err := m.attention.SharedKV512(out, queries, state.window, state.blocks.keys, a.Sinks, table, stride)
+		if err == nil {
+			parallel.Rows(rows, func(lo, hi int) {
+				for row := lo; row < hi; row++ {
+					for head := range c.Heads {
+						rotateTail(out[(row*c.Heads+head)*dim:][:dim], angles[row*half:][:half], -1)
+					}
+				}
+			})
+			return nil
+		}
+		if !errors.Is(err, backend.ErrQuantUnsupported) {
+			return err
+		}
+	}
+	scale := float32(1 / math.Sqrt(float64(dim)))
+	parallel.Rows(rows, func(lo, hi int) {
+		var picked, scores []float32
+		for row := lo; row < hi; row++ {
+			end := before + row + 1
+			window := state.window[max(0, end-c.Window)*dim : end*dim]
+			var blocks []float32
+			if a.Blocks != nil {
+				visible := (st.pos + row + 1) / c.Ratios[l]
+				blocks = state.blocks.keys[:visible*dim]
+				if selected != nil {
+					if best := selected(row, visible); best != nil {
+						picked = picked[:0]
+						for _, block := range best {
+							picked = append(picked, blocks[block*dim:][:dim]...)
+						}
+						blocks = picked
+					}
+				}
+			}
+			near := len(window) / dim
+			total := near + len(blocks)/dim
+			scores = slices.Grow(scores[:0], total)[:total]
+			for head := range c.Heads {
+				q := queries[(row*c.Heads+head)*dim:][:dim]
+				qwen35AttentionScores(scores[:near], q, window, dim, scale)
+				qwen35AttentionScores(scores[near:], q, blocks, dim, scale)
+				softmaxWithSink(scores, a.Sinks[head])
+				y := out[(row*c.Heads+head)*dim:][:dim]
+				qwen35AttentionValues(y, window, scores[:near], dim, 1)
+				qwen35AttentionValues(y, blocks, scores[near:], dim, 1)
+				// Values carry the rotation of their position. Take that of
+				// the query back.
+				rotateTail(y, angles[row*half:][:half], -1)
+			}
+		}
+	})
+	return nil
 }
 
 // attend appends the rows h to the keys of layer l and returns their
@@ -472,43 +595,9 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 	}
 
 	out := make([]float32, rows*c.Heads*dim)
-	scale := float32(1 / math.Sqrt(float64(dim)))
-	parallel.Rows(rows, func(lo, hi int) {
-		var picked, scores []float32
-		for row := lo; row < hi; row++ {
-			end := before + row + 1
-			window := state.window[max(0, end-c.Window)*dim : end*dim]
-			var blocks []float32
-			if a.Blocks != nil {
-				visible := (st.pos + row + 1) / c.Ratios[l]
-				blocks = state.blocks.keys[:visible*dim]
-				if selected != nil {
-					if best := selected(row, visible); best != nil {
-						picked = picked[:0]
-						for _, block := range best {
-							picked = append(picked, blocks[block*dim:][:dim]...)
-						}
-						blocks = picked
-					}
-				}
-			}
-			near := len(window) / dim
-			total := near + len(blocks)/dim
-			scores = slices.Grow(scores[:0], total)[:total]
-			for head := range c.Heads {
-				q := queries[(row*c.Heads+head)*dim:][:dim]
-				qwen35AttentionScores(scores[:near], q, window, dim, scale)
-				qwen35AttentionScores(scores[near:], q, blocks, dim, scale)
-				softmaxWithSink(scores, a.Sinks[head])
-				y := out[(row*c.Heads+head)*dim:][:dim]
-				qwen35AttentionValues(y, window, scores[:near], dim, 1)
-				qwen35AttentionValues(y, blocks, scores[near:], dim, 1)
-				// Values carry the rotation of their position. Take that of
-				// the query back.
-				rotateTail(y, angles[row*half:][:half], -1)
-			}
-		}
-	})
+	if err := m.attendValues(st, l, before, queries, out, angles, selected); err != nil {
+		return nil, err
+	}
 	if keep := (c.Window - 1) * dim; len(state.window) > keep {
 		state.window = append(state.window[:0], state.window[len(state.window)-keep:]...)
 	}
