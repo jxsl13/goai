@@ -466,6 +466,9 @@ func parseSource(r io.Reader, mapped []byte) (*parsed, error) {
 		if err != nil {
 			return nil, err
 		}
+		if ggType == tMLX4 {
+			return nil, fmt.Errorf("gguf: tensor %q declares goai's in-memory MLX4 type, which GGUF files cannot hold", name)
+		}
 		offset, err := rd.u64()
 		if err != nil {
 			return nil, err
@@ -901,6 +904,8 @@ func decodeTensor(ti tensorInfo, data []byte) (*tensor.Tensor, error) {
 		return dequantTQ2_0(ti.shape, raw)
 	case tQ1_0:
 		return dequantQ1_0(ti.shape, raw)
+	case tMLX4:
+		return dequantMLX4(ti.shape, raw)
 	case tIQ2_XXS:
 		return dequantIQ2_XXS(ti.shape, raw)
 	case tIQ2_XS:
@@ -980,6 +985,11 @@ func byteSize(ggType uint32, n int) (int, error) {
 			return 0, fmt.Errorf("Q1_0 numel %d not multiple of %d", n, q1BlockElems)
 		}
 		return n / q1BlockElems * q1BlockSize, nil
+	case tMLX4:
+		if n%mlx4BlockElems != 0 {
+			return 0, fmt.Errorf("MLX4 numel %d not multiple of %d", n, mlx4BlockElems)
+		}
+		return n / mlx4BlockElems * mlx4BlockSize, nil
 	case tQ2_K:
 		if n%qkK != 0 {
 			return 0, fmt.Errorf("Q2_K numel %d not multiple of %d", n, qkK)

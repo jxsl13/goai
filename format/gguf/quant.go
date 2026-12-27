@@ -54,6 +54,9 @@ func Quantize(t *tensor.Tensor, qt QuantType) ([]byte, error) {
 	if qt == Q1_0 {
 		be = q1BlockElems
 	}
+	if qt == MLX4 {
+		be = mlx4BlockElems
+	}
 	if qt == TQ1_0 {
 		be = tq1BlockElems
 	}
@@ -99,6 +102,8 @@ func Quantize(t *tensor.Tensor, qt QuantType) ([]byte, error) {
 		return quantizeTQ1_0(x), nil
 	case Q1_0:
 		return quantizeQ1_0(x), nil
+	case MLX4:
+		return quantizeMLX4(x), nil
 	case Q8_0:
 		return quantizeQ8_0(x), nil
 	case Q4_0:
@@ -151,6 +156,8 @@ func Dequantize(data []byte, qt QuantType, n int) (*tensor.Tensor, error) {
 		return dequantTQ1_0(tensor.Shape{n}, data)
 	case Q1_0:
 		return dequantQ1_0(tensor.Shape{n}, data)
+	case MLX4:
+		return dequantMLX4(tensor.Shape{n}, data)
 	case Q8_0:
 		return dequantQ8_0(tensor.Shape{n}, data)
 	case Q4_0:
