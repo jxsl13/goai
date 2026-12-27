@@ -879,3 +879,52 @@ showed no consistent gain. The GPU stage improved in every direct pair.
 The Metal regression test includes a 1,088-input matrix, where eight lanes
 in the last group have work. Replacing just its final 64 weights' codes
 with zero failed the CPU comparison.
+
+### Share the activation pack across MLX4 slices
+
+On the M2 Pro, the 508-token report above reaches the first prefill
+projection as 507 rows. The previous path packed and projected each
+64-row slice separately. A wide projection now packs all 507 rows in one
+dispatch, then issues one matrix dispatch whose second grid dimension
+selects a 64-row slice. Every output keeps its original dot-product order.
+Only the final eight-row tile may be partial. At 12,288 input features the
+largest packed buffer for this prompt grows from 1.5 to 12 MiB. The path
+requires at least 4,096 outputs and caps scratch at 16 MiB. It uses the
+existing pipeline for eight token tiles.
+
+Compare the same loaded Qwen3.5-9B-4bit model with the previous schedule
+at `7e0267059`. Use Go 1.27.5, 19 GPU cores, one slot, a 4,096-token
+context and one greedy output through the HTTP handler. Disable
+calibration, speculation and prompt reuse. Warm both schedules at each
+length. Alternate their order for eight pairs. Use the 508-token report,
+its first 193 and 505 tokens and a 512-token version with IDs 1, 2, 3
+and 4 appended. All pairs returned identical IDs. The 505-token control
+leaves 504 prefill rows, or 63 tiles, so it uses the original schedule.
+
+| Input tokens | Previous median (ms) | Shared median (ms) | Median paired speedup | Range |
+|---:|---:|---:|---:|---:|
+| 193 | 577.1 | 556.2 | 1.051× | 1.004–1.069× |
+| 505 | 1,501.1 | 1,494.8 | 1.004× | 0.937–1.065× |
+| 508 | 1,530.6 | 1,451.2 | 1.054× | 1.000–1.145× |
+| 512 | 1,537.7 | 1,464.8 | 1.056× | 1.011–1.119× |
+
+Use `ProfileMetalStepN` on 507 rows at position zero, with 2,048 events.
+Read the omission counters before comparing stage totals. The previous
+schedule filled all 2,048 slots and omitted 1,695 more events. The shared
+pack recorded 1,209 with zero overflow. Both profiles separately omitted
+24 MPS operations. The summed MLX4 projection time appeared to increase
+from 743 to 1,313 ms on the first pair because the latter trace covers
+later layers. Four alternating **unprofiled** pairs in the same process
+reduced median direct latency from 1,482 to 1,423 ms. Every final FP32
+logit matched across schedules.
+
+Other direct probes used the same sequence and four paired timings each.
+Packing 128 rows at a time gave 1.043×. Specializing the pipeline for
+each full grid width gave 1.077× and striping the grid gave 1.070×.
+The shared 64-row pipeline avoids six additional specializations. Verify
+its dispatch counts and compare every output with independent 64-row
+products on an M2 Pro:
+
+```sh
+go test ./backend/metal -run '^TestMLX4SharedActivationPack$' -count=1 -v
+```
