@@ -144,7 +144,15 @@ func run(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return fmt.Errorf("gollama: resolve checkpoint: %w", err)
 	}
-	raw, err := gguf.OpenRawModelShards(modelPath, cfg.shards, cfg.loadMode)
+	var raw *gguf.RawFileHandle
+	if isMLXCheckpoint(modelPath) {
+		if len(cfg.shards) > 0 {
+			return fmt.Errorf("gollama: MLX checkpoints take no extra shards")
+		}
+		raw, err = openMLXCheckpoint(modelPath)
+	} else {
+		raw, err = gguf.OpenRawModelShards(modelPath, cfg.shards, cfg.loadMode)
+	}
 	if err != nil {
 		return err
 	}
@@ -378,7 +386,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 		return model, nil, props, err
 	}
 	model.AllowAnyModelName = !cfg.strictModelName
-	model.Model = strings.TrimSuffix(filepath.Base(modelPath), filepath.Ext(modelPath))
+	model.Model = servedModelName(modelPath)
 	if len(cfg.aliases) > 0 {
 		model.Model = cfg.aliases[0]
 		model.Aliases = cfg.aliases[1:]

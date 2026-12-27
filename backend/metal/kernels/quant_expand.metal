@@ -159,6 +159,21 @@ inline void expand_low_k(device const uchar *w, device half *out, uint stride, u
     }
 }
 
+// MLX4 rows on Metal, as mlx4RowLayout in the Go package writes them: the
+// K/2 code bytes of a row (the even value in the low nibble), then one
+// (scale, bias) bfloat16 pair per 64-value group. A row starts on an 8-byte
+// boundary when K/64 is even; otherwise the codes load as two words.
+inline uint2 mlx4_codes(device const uchar *row, uint offset, bool aligned) {
+    if (aligned) return *(device const uint2 *)(row + offset);
+    device const uint *p = (device const uint *)(row + offset);
+    return uint2(p[0], p[1]);
+}
+
+inline float2 mlx4_params(device const uchar *row, uint blocks, uint group) {
+    const uint pair = *(device const uint *)(row + 32 * blocks + 4 * group);
+    return float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
+}
+
 // Decode one 32-value band per thread. The mixed-precision GEMM reads
 // contiguous bands of [N,K]. The half-only GEMM reads transposed [K,N] weights.
 kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
@@ -208,6 +223,18 @@ kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
                 uchar low = (w[48 + 32 * (sub / 2) + j] >> (4 * (sub % 2))) & 15;
                 uchar high = ((w[16 + j] >> sub) & 1) << 4;
                 expanded[dest + ulong(j) * stride] = half(factor * (low | high) - offset);
+            }
+        } else if (quantFormat == 1000) {
+            // MLX4 rows: 32 code bytes per 64 values, the even value of each
+            // pair in the low nibble, then the groups' bfloat16 scales and biases.
+            const uint blocks = s.inputs / 64;
+            device const uchar *row = weights + ulong(column) * blocks * 36;
+            const float2 params = mlx4_params(row, blocks, band / 2);
+            device const uchar *quants = row + 32 * (band / 2) + 16 * (band % 2);
+            for (uint j = 0; j < 16; ++j) {
+                const uchar packed = quants[j];
+                expanded[dest + ulong(2 * j) * stride] = half(params.x * (packed & 15) + params.y);
+                expanded[dest + ulong(2 * j + 1) * stride] = half(params.x * (packed >> 4) + params.y);
             }
         } else if (quantFormat == 6 || quantFormat == 7) {
             const bool affine = quantFormat == 7;
@@ -281,4 +308,61 @@ kernel void quant_narrow_q5k_decode(device const float4 *input [[buffer(0)]], de
     for (ushort step = lanesPerTeam / 2; step > 0; step /= 2)
         sum += simd_shuffle_xor(sum, step);
     if (localLane == 0) out[row] = sum;
+}
+
+// MLX4 matrix-vector rows. Four lanes share a 64-value block, each reading
+// eight code bytes for sixteen consecutive inputs, so a SIMD group streams
+// eight blocks per step for each of its two or four output channels
+// (mlx4Channels). The bias multiplies the sum of the inputs, which the lanes
+// reuse across channels. Four channels read 2-8% faster for 4096 outputs and
+// more on the M2 Pro, and up to 25% slower for 1024, which leaves too few
+// threadgroups.
+constant ushort mlx4ChannelsValue [[function_constant(1)]];
+constant uint mlx4Channels = is_function_constant_defined(mlx4ChannelsValue) ? mlx4ChannelsValue : 2;
+// Rows start on 8-byte boundaries when K/64 is even. A compile-time choice
+// keeps the 8-byte code loads; testing it per thread cost 10% of the reads.
+constant bool mlx4AlignedValue [[function_constant(2)]];
+constant bool mlx4Aligned = is_function_constant_defined(mlx4AlignedValue) && mlx4AlignedValue;
+
+kernel void qmatmul_mlx4(device const float *x [[buffer(0)]],
+    device const uchar *weights [[buffer(1)]], device float *out [[buffer(2)]],
+    constant int *shape [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {
+    const uint k = shape[1], n = shape[2], row = group.y, col = mlx4Channels * (2 * group.x + simd);
+    if (row >= uint(shape[0]) || col >= n) return;
+    const uint blocks = k / 64, part = lane % 4;
+    // Address blocks only by adding offsets: subtracting an unsigned offset from
+    // a device pointer wraps in 32 bits.
+    device const uchar *rows = weights + ulong(col) * blocks * 36;
+    // Channels past the last output reuse the first row.
+    ulong offset[4];
+    #pragma clang loop unroll(full)
+    for (uint c = 0; c < 4; c++) offset[c] = c < mlx4Channels && col + c < n ? ulong(c) * blocks * 36 : 0;
+    device const float4 *input = (device const float4 *)(x + ulong(row) * k) + 4 * part;
+    float4 sum = 0.0f;
+    for (uint block = lane / 4; block < blocks; block += 8) {
+        device const float4 *xi = input + 16 * block;
+        const float4 x0 = xi[0], x1 = xi[1], x2 = xi[2], x3 = xi[3];
+        const float4 even0 = float4(x0.xz, x1.xz), odd0 = float4(x0.yw, x1.yw);
+        const float4 even1 = float4(x2.xz, x3.xz), odd1 = float4(x2.yw, x3.yw);
+        const float inputs = dot((x0 + x1) + (x2 + x3), float4(1.0f));
+        #pragma clang loop unroll(full)
+        for (uint channel = 0; channel < mlx4Channels; channel++) {
+            device const uchar *r = rows + offset[channel];
+            const uint2 q = mlx4_codes(r, 32 * block + 8 * part, mlx4Aligned);
+            const uchar4 q0 = as_type<uchar4>(q.x), q1 = as_type<uchar4>(q.y);
+            const float dotq = dot(even0, float4(q0 & 15)) + dot(odd0, float4(q0 >> 4)) +
+                               dot(even1, float4(q1 & 15)) + dot(odd1, float4(q1 >> 4));
+            const float2 params = mlx4_params(r, blocks, block);
+            sum[channel] += params.x * dotq + params.y * inputs;
+        }
+    }
+    float4 total;
+    #pragma clang loop unroll(full)
+    for (uint c = 0; c < mlx4Channels; c++) total[c] = simd_sum(sum[c]);
+    if (lane == 0) {
+        #pragma clang loop unroll(full)
+        for (uint c = 0; c < mlx4Channels; c++)
+            if (col + c < n) out[ulong(row) * n + col + c] = total[c];
+    }
 }

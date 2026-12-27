@@ -416,13 +416,156 @@ constant bool raggedPrefill [[function_constant(14)]];
 constant ushort shortPrefillStripe [[function_constant(20)]];
 constant bool floatPrefillSum [[function_constant(21)]];
 constant ushort prefillSliceTiles [[function_constant(23)]];
+// MLX affine 4-bit weights (goai type 1000) in place of Q4_K. A row holds its
+// K/2 code bytes, then one (scale, bias) bfloat16 pair per 64-value group (the
+// Metal layout of mlx4RowLayout), 144 bytes per 256 inputs as for Q4_K.
+// Pipelines that do not set the constant keep Q4_K.
+constant bool mlx4PrefillValue [[function_constant(28)]];
+constant bool mlx4Prefill = is_function_constant_defined(mlx4PrefillValue) && mlx4PrefillValue;
+
+// GGUF IQ4_XS weights (type 23) in place of Q4_K, in their file layout: 136
+// bytes per 256 inputs (half d, the high and low scale bits, then 16 code
+// bytes per 32-input band, the band's last 16 inputs in the high nibbles).
+// Each code selects one of 16 nonlinear levels scaled by d * (scale - 32).
+constant bool iq4xsPrefillValue [[function_constant(29)]];
+constant bool iq4xsPrefill = is_function_constant_defined(iq4xsPrefillValue) && iq4xsPrefillValue;
+// GGUF IQ4_NL weights (type 20) use the same levels with one binary16 scale per
+// 32-input block of 18 bytes, so eight blocks span 256 inputs in 144 bytes.
+constant bool iq4nlPrefillValue [[function_constant(30)]];
+constant bool iq4nlPrefill = is_function_constant_defined(iq4nlPrefillValue) && iq4nlPrefillValue;
+constant bool iq4Prefill = iq4xsPrefill || iq4nlPrefill;
+// GGUF Q4_1 weights (type 3): 20-byte blocks of 32 inputs, a binary16 scale d
+// and minimum m, then 16 code bytes laid out as in IQ4_NL; each weight is
+// d * code + m. Eight blocks span 256 inputs in 160 bytes.
+constant bool q41PrefillValue [[function_constant(32)]];
+constant bool q41Prefill = is_function_constant_defined(q41PrefillValue) && q41PrefillValue;
+// GGUF Q2_K (10) or Q3_K (11) weights in their file layout, 84 or 110 bytes per
+// 256 inputs: 2-bit codes in four bit planes of 32 bytes per 128 inputs, one
+// scale per 16 inputs, and for Q3_K a high-bit mask that subtracts 4 when clear.
+constant ushort lowKPrefillValue [[function_constant(31)]];
+constant ushort lowKPrefill = is_function_constant_defined(lowKPrefillValue) ? lowKPrefillValue : 0;
+// GGUF IQ2_XXS (16), IQ2_XS (17), IQ3_XXS (18), IQ3_S (21) or IQ2_S (22)
+// weights in their file layout. Each group of eight inputs indexes signed
+// quartets of the model's grid, bound as uchar4 entries at buffer 4. IQ1_S
+// (19) and IQ1_M (29) index eight packed 2-bit ternary codes per ushort of
+// their grid instead, offset by a per-group bias.
+constant ushort gridPrefillValue [[function_constant(33)]];
+constant ushort gridPrefill = is_function_constant_defined(gridPrefillValue) ? gridPrefillValue : 0;
+constant bool gridPrefillOn = gridPrefill != 0;
+constant bool ternaryPrefill = gridPrefill == 19 || gridPrefill == 29;
+// GGUF Q5_K weights in their file layout, 176 bytes per 256 inputs: the
+// Q4_K header and nibbles, with the fifth bit of input i of band b at bit b
+// of byte 16 + i.
+constant bool q5kPrefillValue [[function_constant(34)]];
+constant bool q5kPrefill = is_function_constant_defined(q5kPrefillValue) && q5kPrefillValue;
+// GGUF Q5_0 (6) or Q5_1 (7) weights in their file layout, 22 or 24 bytes per
+// 32 inputs: a half scale (and for Q5_1 a half minimum), a 32-bit mask of
+// fifth bits, then the IQ4_NL nibble layout. Q4_0 (2) has the scale and
+// nibbles only, 18 bytes per 32 inputs.
+constant ushort q5PrefillValue [[function_constant(35)]];
+constant ushort q5Prefill = is_function_constant_defined(q5PrefillValue) ? q5PrefillValue : 0;
+// Formats other than Q4_K that the Q6_K-less template decodes.
+constant bool otherPrefill = mlx4Prefill || iq4Prefill || q41Prefill || lowKPrefill != 0 || gridPrefillOn || q5kPrefill ||
+                             q5Prefill != 0;
+constant float iq4xsLevels[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+
+struct GridBand {
+    float d;
+    uint packed, scale, high;
+};
+
+// The band header of a signed-grid block, as read_band in iq_grid.metal.
+inline GridBand grid_band(device const uchar *w, uint band) {
+    GridBand b = {};
+    if (gridPrefill == 29) {
+        // IQ1_M stores the half-precision scale across four high nibbles.
+        uint2 scales = *(device const uint2 *)(w + 48);
+        uint halfBits = ((scales.x >> 12) & 0x000f) | ((scales.x >> 24) & 0x00f0) |
+                        ((scales.y >> 4) & 0x0f00) | ((scales.y >> 16) & 0xf000);
+        b.d = float(as_type<half>(ushort(halfBits)));
+        b.scale = scales[band / 4] >> (16 * ((band / 2) % 2) + 6 * (band % 2));
+        b.high = *(device const ushort *)(w + 32 + 2 * band);
+        return b;
+    }
+    b.d = float(*(device const half *)w);
+    if (gridPrefill == 19) {
+        b.high = *(device const ushort *)(w + 34 + 2 * band);
+        b.scale = (b.high >> 12) & 7;
+        return b;
+    }
+    if (gridPrefill == 16 || gridPrefill == 18) {
+        device const uchar *p = w + (gridPrefill == 16 ? 6 + 8 * band : 66 + 4 * band);
+        b.packed = uint(*(device const ushort *)p) | (uint(*(device const ushort *)(p + 2)) << 16);
+        b.scale = b.packed >> 28;
+    } else if (gridPrefill == 21) {
+        b.high = w[66 + band];
+        b.scale = (w[106 + band / 2] >> (4 * (band % 2))) & 15;
+    } else {
+        b.scale = w[(gridPrefill == 17 ? 66 : 74) + band];
+        if (gridPrefill == 22) b.high = w[66 + band];
+    }
+    return b;
+}
+
+inline uint grid_parity_signs(uint bits) {
+    return bits | ((popcount(bits) & 1u) << 7);
+}
+
+// The grid entries of the low and high quartet of group j and its eight sign bits.
+inline uint3 grid_group(device const uchar *w, GridBand b, uint band, ushort j) {
+    if (gridPrefill == 18 || gridPrefill == 21) {
+        uint code = *(device const ushort *)(w + 2 + 8 * band + 2 * j);
+        if (gridPrefill == 18)
+            return uint3(code & 255, code >> 8, grid_parity_signs((b.packed >> (7 * j)) & 127));
+        uint lo = (code & 255) | (((b.high >> (2 * j)) & 1) << 8);
+        uint hi = (code >> 8) | (((b.high >> (2 * j + 1)) & 1) << 8);
+        return uint3(lo, hi, w[74 + 4 * band + j]);
+    }
+    uint index, signs;
+    if (gridPrefill == 16) {
+        index = w[2 + 8 * band + j];
+        signs = grid_parity_signs((b.packed >> (7 * j)) & 127);
+    } else if (gridPrefill == 17) {
+        uint code = *(device const ushort *)(w + 2 + 8 * band + 2 * j);
+        index = code & 511;
+        signs = grid_parity_signs(code >> 9);
+    } else {
+        index = w[2 + 4 * band + j] | (((b.high >> (2 * j)) & 3) << 8);
+        signs = w[34 + 4 * band + j];
+    }
+    return uint3(2 * index, 2 * index + 1, signs);
+}
+
+// The grid index, scale factor and bias of ternary group j, as ternary_group
+// in iq_grid.metal: the packed codes are biased by one plus or minus 1/8.
+inline float3 grid_ternary(device const uchar *w, GridBand b, uint band, ushort j) {
+    uint nibble = b.high >> (j * (gridPrefill == 19 ? 3 : 4));
+    uint index = w[(gridPrefill == 19 ? 2 : 0) + 4 * band + j] | ((nibble & 7) << 8);
+    bool negative = gridPrefill == 19 ? (b.high & 0x8000) != 0 : (nibble & 8) != 0;
+    uint factor = gridPrefill == 19 ? b.scale : (b.scale >> (3 * (j / 2))) & 7;
+    return float3(index, 1 + 2 * factor, negative ? 1.125f : 0.875f);
+}
+
+// The scales of the band's first and last 16 inputs.
+inline float2 grid_scales(uint scale) {
+    if (gridPrefill == 16 || gridPrefill == 18)
+        return float2((0.5f + float(scale)) * (gridPrefill == 16 ? 0.25f : 0.5f));
+    if (gridPrefill == 21) return float2(1 + 2 * float(scale));
+    return 0.25f * (float2(0.5f) + float2(scale & 15, scale >> 4));
+}
+
+inline float2 mlx4_prefill_params(device const uchar *row, uint inputs, uint group) {
+    const uint pair = *(device const uint *)(row + inputs / 2 + 4 * group);
+    return float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
+}
 
 // Each group processes one slice of the packed activation buffer.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
 template<bool sixBit>
 inline void project_tile(device const half2 *x, device const uchar *weights,
                          device float *out, constant Shape &s, uint outputRow,
-                         uint weightRow, uint tileGroup, ushort lane, ushort tiles, bool ragged = false, bool wideSum = false, ushort tail = 0) {
+                         uint weightRow, uint tileGroup, ushort lane, ushort tiles, bool ragged = false, bool wideSum = false, ushort tail = 0,
+                         device const uchar4 *grid = nullptr) {
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
     uint firstTile = tileGroup * tiles;
@@ -430,9 +573,12 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     bool paired = wideSum && !compact;
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || compact);
     uint blocks = s.inputs / 256;
-    uint bytes = sixBit ? 210 : 144;
+    uint bytes = sixBit ? 210 : q5kPrefill ? 176 : q5Prefill == 6 ? 176 : q5Prefill == 7 ? 192 : q5Prefill == 2 ? 144 : iq4xsPrefill ? 136 : q41Prefill ? 160 : gridPrefill == 16 ? 66 : gridPrefill == 17 ? 74 :
+                 gridPrefill == 18 ? 98 : gridPrefill == 21 ? 110 : gridPrefill == 22 ? 82 : gridPrefill == 19 ? 50 : gridPrefill == 29 ? 56 : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
+    // MLX4 rows hold all codes before the group parameters; see mlx4Prefill.
+    device const uchar *mlx4Row = block;
     // With two full tiles, start the independent dot product before
     // issuing the matrix operations. The single-tile path is faster
     // with the adjacent tail loaded last. Both orders unroll at compile time.
@@ -456,7 +602,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
         // A trailing dot product leaves less room for scalar loads.
         // Unpack the eight Q4_K scales and minima four bands at a time.
         uint2 scales, minima;
-        if (!sixBit && tailFirst) {
+        if (!sixBit && !otherPrefill && tailFirst) {
             device const uint *header = (device const uint *)block;
             uint lo = header[1], minLo = header[2], nibbles = header[3];
             // Bands 4–7 take the top two bits of bands 0–3 and a nibble.
@@ -476,7 +622,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
             }
             // Consecutive Q4_K bands share the low and high nibbles of these words.
             ushort packed[4];
-            if (!sixBit) {
+            if (!sixBit && !otherPrefill) {
                 #pragma clang loop unroll(full)
                 for (ushort part = 0; part < 4; part++) {
                     packed[part] = *(device const ushort *)(block + 16 + 32 * bandPair + 8 * part + pos.y);
@@ -486,7 +632,28 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
             for (ushort nibble = 0; nibble < 2; nibble++) {
                 ushort band = 2 * bandPair + nibble;
                 float2 params = float2(0);
-                if (!sixBit && tailFirst) {
+                if (mlx4Prefill) {
+                    // Two bands of 32 inputs share one group's scale and bias.
+                    params = mlx4_prefill_params(mlx4Row, s.inputs, 4 * b + band / 2);
+                } else if (iq4nlPrefill) {
+                    params.x = *(device const half *)(block + 18 * band);
+                } else if (q41Prefill) {
+                    params = float2(*(device const half2 *)(block + 20 * band));
+                } else if (gridPrefillOn) {
+                    // Set per part below from the band header.
+                } else if (iq4xsPrefill) {
+                    uint high = (*(device const ushort *)(block + 2) >> (2 * band)) & 3;
+                    uint low = (block[4 + band / 2] >> (4 * (band % 2))) & 15;
+                    params.x = d * float(int(low | (high << 4)) - 32);
+                } else if (lowKPrefill) {
+                    // Set per part below: each 16 inputs have their own scale.
+                } else if (q5kPrefill) {
+                    params = q4_scale_min(block + 4, band, d, dmin);
+                } else if (q5Prefill == 6 || q5Prefill == 2) {
+                    params.x = *(device const half *)(block + (q5Prefill == 2 ? 18 : 22) * band);
+                } else if (q5Prefill == 7) {
+                    params = float2(*(device const half2 *)(block + 24 * band));
+                } else if (!sixBit && tailFirst) {
                     params = float2(d * as_type<uchar4>(scales[band / 4])[band % 4],
                                     dmin * as_type<uchar4>(minima[band / 4])[band % 4]);
                 } else if (!sixBit) {
@@ -494,7 +661,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 }
                 // Keep both high nibbles in place. Scaling the band once
                 // by 2^-4 saves a shift for each of its four word pairs.
-                if (!sixBit && nibble) params.x *= 0.0625f;
+                if (!sixBit && !otherPrefill && nibble) params.x *= 0.0625f;
                 uint4 inputs[8];
                 TailInputs trailing;
                 #pragma clang loop unroll(full)
@@ -511,6 +678,87 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                                                     tokenTiles == 2 || tokenTiles == 3));
                     } else if (sixBit) {
                         pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
+                    } else if (mlx4Prefill) {
+                        // The lane's two neighboring inputs share one code byte,
+                        // the even input in the low nibble.
+                        uchar q = mlx4Row[128 * b + 32 * (band / 2) + 16 * (band % 2) + (8 * part + pos.y) / 2];
+                        pair = half2(params.x * float2(q & 15, q >> 4) + params.y);
+                    } else if (lowKPrefill) {
+                        const bool q2 = lowKPrefill == 10;
+                        const uint si = 2 * band + part / 2, input = 8 * part + pos.y;
+                        const float scale0 = *(device const half *)(block + (q2 ? 80 : 108));
+                        float scale, minimum = 0.f;
+                        if (q2) {
+                            const uchar packed = block[si];
+                            scale = scale0 * (packed & 15);
+                            minimum = float(*(device const half *)(block + 82)) * (packed >> 4);
+                        } else {
+                            const uint low = (block[96 + si % 8] >> (4 * (si / 8))) & 15;
+                            const uint high = (block[104 + si % 4] >> (2 * (si / 4))) & 3;
+                            scale = scale0 * float(int(low | (high << 4)) - 32);
+                        }
+                        const ushort q = *(device const ushort *)(block + (q2 ? 16 : 32) + 32 * (band / 4) + input) >> (2 * (band % 4));
+                        float2 v = float2(q & 3, (q >> 8) & 3);
+                        if (!q2) {
+                            const ushort h = *(device const ushort *)(block + input) >> band;
+                            v -= float2((h & 1) ? 0 : 4, (h & 0x100) ? 0 : 4);
+                        }
+                        pair = half2(scale * v - minimum);
+                    } else if (q5kPrefill) {
+                        // The lane's two inputs are adjacent bytes of the band's
+                        // nibbles and of the fifth-bit plane.
+                        const ushort input = 8 * part + pos.y;
+                        const ushort q = *(device const ushort *)(block + 48 + 32 * bandPair + input) >> (4 * nibble);
+                        const ushort h = *(device const ushort *)(block + 16 + input) >> band;
+                        const float2 v = float2((q & 15) | ((h & 1) << 4), ((q >> 8) & 15) | (((h >> 8) & 1) << 4));
+                        pair = half2(params.x * v - params.y);
+                    } else if (q5Prefill == 2) {
+                        ushort q = *(device const ushort *)(block + 18 * band + 2 + 8 * (part % 2) + pos.y);
+                        q >>= 4 * (part / 2);
+                        pair = half2(params.x * (float2(q & 15, (q >> 8) & 15) - 8));
+                    } else if (q5Prefill) {
+                        // Parts 0-1 take the low nibbles, parts 2-3 the high
+                        // nibbles of the same bytes; input i's fifth bit is bit i.
+                        const bool q50 = q5Prefill == 6;
+                        device const uchar *b5 = block + (q50 ? 22 : 24) * band;
+                        device const ushort *mask = (device const ushort *)(b5 + (q50 ? 2 : 4));
+                        const uint high = (uint(mask[1]) << 16 | mask[0]) >> (8 * part + pos.y);
+                        ushort q = *(device const ushort *)(b5 + (q50 ? 6 : 8) + 8 * (part % 2) + pos.y);
+                        q >>= 4 * (part / 2);
+                        const float2 v = float2((q & 15) | ((high & 1) << 4), ((q >> 8) & 15) | ((high & 2) << 3));
+                        pair = half2(q50 ? params.x * (v - 16) : params.x * v + params.y);
+                    } else if (ternaryPrefill) {
+                        // Part j is the band's group of eight inputs; each grid
+                        // ushort holds its eight 2-bit codes, two per lane.
+                        const GridBand gb = grid_band(block, band);
+                        const float3 g = grid_ternary(block, gb, band, part);
+                        const uint codes = ((device const ushort *)grid)[uint(g.x)] >> (2 * pos.y);
+                        const float2 v = float2(codes & 3, (codes >> 2) & 3) - g.z;
+                        pair = half2(gb.d * g.y * v);
+                    } else if (gridPrefillOn) {
+                        // Part j is the band's group of eight inputs. The lane's two
+                        // inputs are neighbors within the low or high quartet.
+                        const GridBand gb = grid_band(block, band);
+                        const uint3 g = grid_group(block, gb, band, part);
+                        const ushort e = pos.y;
+                        const uchar4 entry = grid[e < 4 ? g.x : g.y];
+                        const uint signs = (e < 4 ? g.z : g.z >> 4) >> (e % 4);
+                        float2 v = e % 4 ? float2(entry.z, entry.w) : float2(entry.x, entry.y);
+                        v = select(v, -v, bool2(signs & 1, signs & 2));
+                        pair = half2(gb.d * grid_scales(gb.scale)[part / 2] * v);
+                    } else if (q41Prefill) {
+                        // The same nibble layout as IQ4_NL, linear in the code.
+                        ushort q = *(device const ushort *)(block + 20 * band + 4 + 8 * (part % 2) + pos.y);
+                        q >>= 4 * (part / 2);
+                        pair = half2(params.x * float2(q & 15, (q >> 8) & 15) + params.y);
+                    } else if (iq4Prefill) {
+                        // Parts 0-1 hold the band's first 16 inputs in the low
+                        // nibbles, parts 2-3 the last 16 in the high nibbles of
+                        // the same bytes. The lane's two inputs are adjacent bytes.
+                        device const uchar *codes = iq4nlPrefill ? block + 18 * band + 2 : block + 8 + 16 * band;
+                        ushort q = *(device const ushort *)(codes + 8 * (part % 2) + pos.y);
+                        q >>= 4 * (part / 2);
+                        pair = half2(params.x * float2(iq4xsLevels[q & 15], iq4xsLevels[(q >> 8) & 15]));
                     } else {
                         ushort q = packed[part];
                         if (wideSum && (tokenTiles == 2 || tokenTiles == 3)) {
@@ -584,6 +832,7 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
                           device const uchar *weights [[buffer(1)]],
                           device float *out [[buffer(2)]],
                           constant Shape &s [[buffer(3)]],
+                          device const uchar4 *gridEntries [[buffer(4), function_constant(gridPrefillOn)]],
                           uint2 group [[threadgroup_position_in_grid]],
                           ushort simds [[simdgroups_per_threadgroup]],
                           ushort simd [[simdgroup_index_in_threadgroup]],
@@ -601,7 +850,9 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     if (q6) {
         project_tile<true>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows);
     } else {
-        project_tile<false>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows);
+        device const uchar4 *grid = nullptr;
+        if (gridPrefillOn) grid = gridEntries;
+        project_tile<false>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows, grid);
     }
 }
 

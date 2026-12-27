@@ -145,6 +145,13 @@ func calibrationFingerprint(raw *gguf.RawFileHandle, path string, verified bool)
 			return "sha256:" + sum, nil
 		}
 	}
+	if isMLXCheckpoint(path) {
+		fingerprint, err := mlxFingerprint(path)
+		if err != nil {
+			return "", err
+		}
+		return "mlx:" + hex.EncodeToString(fingerprint[:]), nil
+	}
 	fingerprint, err := raw.Fingerprint()
 	if err != nil {
 		return "", err

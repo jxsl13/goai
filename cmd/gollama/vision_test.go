@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -73,6 +74,27 @@ func TestProjectorPath(t *testing.T) {
 		if err != nil || got != c.want {
 			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
 		}
+	}
+}
+
+// A -hf MLX folder carries its vision tower in safetensors, so gollama must
+// not look for a GGUF projector next to it.
+func TestProjectorPathSkipsMLXFolder(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"config.json", "model.safetensors"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := settings{mmprojAuto: true}
+	cfg.modelSource.Repo = "o/m"
+	cfg.modelSource.Offline = true
+	cfg.modelSource.Cache = t.TempDir()
+	var log bytes.Buffer
+	cfg.log = &serverLog{out: &log, config: logSettings{verbose: true}}
+	got, err := cfg.projectorPath(t.Context(), dir, map[string]any{"general.architecture": "qwen35"})
+	if err != nil || got != "" || log.Len() != 0 {
+		t.Fatalf("projector %q, err %v, log %q", got, err, log.String())
 	}
 }
 

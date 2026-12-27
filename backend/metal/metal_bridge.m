@@ -4269,6 +4269,8 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 
 static bool dense_prefill_eligible(int rows, int k, int n, int type);
 static bool bf16_prefill_eligible(int m, int k, int n);
+static int mlx4_matvec_channels(int N);
+static id<MTLComputePipelineState> mlx4_matvec_pipeline(int N, int K);
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
     id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows);
 static int q4_0_cooperative_enabled(void);
@@ -6939,6 +6941,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
         case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
+        case 1000: pipe = mlx4_matvec_pipeline(N, K); if (!pipe) return -6; cooperative = 1; coopRows = 2 * mlx4_matvec_channels(N); break;
         default: return -7;
     }
     OP_BEGIN;
@@ -6955,7 +6958,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         bool encoded = false;
-        if (qtype == 1 || qtype == 30 || (mapped && M >= 2 && (qtype == 12 || qtype == 14))) {
+        if (qtype == 1 || qtype == 30 || qtype == 1000 || (mapped && M >= 2 && (qtype == 12 || qtype == 14))) {
             void* rec = (__bridge void*)cmd;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void*)xb, wbuf, weightOffset,
                 (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch, 1);
@@ -7107,15 +7110,20 @@ static NSString* const kDequantQ4KSource =
      "    ushort dr=(ushort)W[base+208] | ((ushort)W[base+209]<<8);\n"
      "    float d=float(as_type<half>(dr));\n"
      "    device const char* sc=(device const char*)(W+base+192);\n"
-     "    for (int i=0;i<32;i++){\n"
-     "      int k=sub*32+i;\n"
-     "      int chunk=k>>7, r=k&127, g=r>>5, l=r&31;\n"
-     "      uchar qlb=W[base + chunk*64 + (g&1)*32 + l];\n"
-     "      uchar qhb=W[base + 128 + chunk*32 + l];\n"
-     "      int nib=(g<2)?(qlb&0xF):(qlb>>4);\n"
-     "      int hi=(qhb>>(g*2))&3;\n"
-     "      int q=(nib|(hi<<4))-32;\n"
-     "      sT[(int)t*32+i] = d*(float)sc[chunk*8 + (l>>4) + g*2]*(float)q;\n"
+     "    // The thread's 32 inputs share one chunk and group: hoist both and\n"
+     "    // read the low and high bits two bytes at a time (blocks are even).\n"
+     "    int chunk=sub>>2, g=sub&3;\n"
+     "    device const ushort* ql=(device const ushort*)(W + base + chunk*64 + (g&1)*32);\n"
+     "    device const ushort* qh=(device const ushort*)(W + base + 128 + chunk*32);\n"
+     "    int ls=(g<2)?0:4, hs=g*2;\n"
+     "    float s0=d*(float)sc[chunk*8 + g*2], s1=d*(float)sc[chunk*8 + 1 + g*2];\n"
+     "    for (int i=0;i<32;i+=2){\n"
+     "      uint lo=(uint)ql[i>>1]>>ls, hi=(uint)qh[i>>1]>>hs;\n"
+     "      int q0=(int)((lo&0xF)|((hi&3)<<4))-32;\n"
+     "      int q1=(int)(((lo>>8)&0xF)|(((hi>>8)&3)<<4))-32;\n"
+     "      float sl=i<16?s0:s1;\n"
+     "      sT[(int)t*32+i] = sl*(float)q0;\n"
+     "      sT[(int)t*32+i+1] = sl*(float)q1;\n"
      "    }\n"
      "  } else {\n"
      "    for (int i=0;i<32;i++) sT[(int)t*32+i]=0.0f;\n"
@@ -7655,15 +7663,20 @@ static NSString* const kQ4KF16Source =
      "    ushort dr=(ushort)W[base+208] | ((ushort)W[base+209]<<8);\n"
      "    float d=float(as_type<half>(dr));\n"
      "    device const char* sc=(device const char*)(W+base+192);\n"
-     "    for (int i=0;i<32;i++){\n"
-     "      int k=sub*32+i;\n"
-     "      int chunk=k>>7, r=k&127, g=r>>5, l=r&31;\n"
-     "      uchar qlb=W[base + chunk*64 + (g&1)*32 + l];\n"
-     "      uchar qhb=W[base + 128 + chunk*32 + l];\n"
-     "      int nib=(g<2)?(qlb&0xF):(qlb>>4);\n"
-     "      int hi=(qhb>>(g*2))&3;\n"
-     "      int q=(nib|(hi<<4))-32;\n"
-     "      sT[(int)t*32+i] = d*(float)sc[chunk*8 + (l>>4) + g*2]*(float)q;\n"
+     "    // The thread's 32 inputs share one chunk and group: hoist both and\n"
+     "    // read the low and high bits two bytes at a time (blocks are even).\n"
+     "    int chunk=sub>>2, g=sub&3;\n"
+     "    device const ushort* ql=(device const ushort*)(W + base + chunk*64 + (g&1)*32);\n"
+     "    device const ushort* qh=(device const ushort*)(W + base + 128 + chunk*32);\n"
+     "    int ls=(g<2)?0:4, hs=g*2;\n"
+     "    float s0=d*(float)sc[chunk*8 + g*2], s1=d*(float)sc[chunk*8 + 1 + g*2];\n"
+     "    for (int i=0;i<32;i+=2){\n"
+     "      uint lo=(uint)ql[i>>1]>>ls, hi=(uint)qh[i>>1]>>hs;\n"
+     "      int q0=(int)((lo&0xF)|((hi&3)<<4))-32;\n"
+     "      int q1=(int)(((lo>>8)&0xF)|(((hi>>8)&3)<<4))-32;\n"
+     "      float sl=i<16?s0:s1;\n"
+     "      sT[(int)t*32+i] = sl*(float)q0;\n"
+     "      sT[(int)t*32+i+1] = sl*(float)q1;\n"
      "    }\n"
      "  } else {\n"
      "    for (int i=0;i<32;i++) sT[(int)t*32+i]=0.0f;\n"
@@ -7781,7 +7794,7 @@ static id<MTLComputePipelineState> iq_grid_expand_pipeline(int qt, int index) {
 }
 
 static bool quant_expand_row_major(int qt) {
-    return qt == 3 || qt == 10 || qt == 11 || qt == 20 || qt == 23 || iq_grid_format(qt) >= 0;
+    return qt == 3 || qt == 10 || qt == 11 || qt == 20 || qt == 23 || qt == 1000 || iq_grid_format(qt) >= 0;
 }
 
 static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
@@ -7801,16 +7814,44 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
         case 11: index = 7; break;
         case 23: index = 8; break;
         case 20: index = 9; break;
+        case 1000: index = 10; break;
         default: return nil;
     }
-    static dispatch_once_t initPipeline[10];
-    static id<MTLComputePipelineState> pipelines[10];
+    static dispatch_once_t initPipeline[11];
+    static id<MTLComputePipelineState> pipelines[11];
     dispatch_once(&initPipeline[index], ^{
         uint16_t format = qt;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&format type:MTLDataTypeUShort atIndex:0];
         id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"quant_expand_f16" constantValues:values error:NULL];
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipelines[index];
+}
+
+// mlx4_matvec_channels picks how many output channels each SIMD group of the
+// MLX4 matvec covers: four from 4096 outputs, where they read faster, two
+// below, where four leave too few threadgroups.
+static int mlx4_matvec_channels(int N) { return N >= 4096 ? 4 : 2; }
+
+// mlx4_matvec_pipeline returns the cooperative MLX4 (goai type 1000) kernel:
+// two SIMD groups of 32 lanes, each covering mlx4_matvec_channels(N) outputs,
+// with 8-byte code loads when K/64 is even (8-byte aligned rows).
+static id<MTLComputePipelineState> mlx4_matvec_pipeline(int N, int K) {
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pipelines[4];
+    const int wide = mlx4_matvec_channels(N) == 4, even = (K / 64) % 2 == 0;
+    const int index = 2 * wide + even;
+    dispatch_once(&init[index], ^{
+        uint16_t format = 1000, channels = wide ? 4 : 2;
+        bool aligned = even;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&format type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&channels type:MTLDataTypeUShort atIndex:1];
+        [values setConstantValue:&aligned type:MTLDataTypeBool atIndex:2];
+        id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"qmatmul_mlx4" constantValues:values error:NULL];
+        id<MTLComputePipelineState> pipe = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
+        if (pipe && pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64) pipelines[index] = pipe;
     });
     return pipelines[index];
 }
@@ -8398,14 +8439,22 @@ static uint16_t short_tail_rows(int m, int k, int n) {
     return 0;
 }
 
-static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles, uint16_t tail) {
-    static dispatch_once_t init[14][16][2];
-    static id<MTLComputePipelineState> project[14][16][2];
+// format selects the weight blocks: 0 Q4_K or Q6_K (by q6), 1 MLX4, 2 IQ4_XS, 3 IQ4_NL, 4 Q2_K, 5 Q3_K, 6 Q4_1,
+// 7-11 IQ2_XXS, IQ2_XS, IQ3_XXS, IQ3_S, IQ2_S, 12-13 IQ1_S, IQ1_M, 14 Q5_K, 15-16 Q5_0, Q5_1, 17 Q4_0.
+static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles, uint16_t tail, int format) {
+    static dispatch_once_t init[18][14][16][2];
+    static id<MTLComputePipelineState> project[18][14][16][2];
+    if (format < 0 || format > 17 || (format && (q6 || grouped || stripe))) return nil;
     int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
     // Distinguish compact slices from two-tile slices at the same batch width.
     if (!grouped && sliceTiles >= 4) kind = 8 + q6;
     if (tail) kind = 10 + 2 * (tail - 1) + q6;
-    dispatch_once(&init[kind][tiles - 1][ragged], ^{
+    dispatch_once(&init[format][kind][tiles - 1][ragged], ^{
+        const bool mlx4 = format == 1, iq4xs = format == 2, iq4nl = format == 3, q41 = format == 6, q5k = format == 14;
+        const uint16_t lowK = format == 4 ? 10 : format == 5 ? 11 : 0;
+        const uint16_t gridTypes[] = {16, 17, 18, 21, 22, 19, 29};
+        const uint16_t grid = format >= 7 && format <= 13 ? gridTypes[format - 7] : 0;
+        const uint16_t q5 = format == 15 ? 6 : format == 16 ? 7 : format == 17 ? 2 : 0;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
         if (!grouped) {
@@ -8415,19 +8464,27 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
             [values setConstantValue:&wideSum type:MTLDataTypeBool atIndex:21];
             [values setConstantValue:&sliceTiles type:MTLDataTypeUShort atIndex:23];
             [values setConstantValue:&tail type:MTLDataTypeUShort atIndex:25];
+            [values setConstantValue:&mlx4 type:MTLDataTypeBool atIndex:28];
+            [values setConstantValue:&iq4xs type:MTLDataTypeBool atIndex:29];
+            [values setConstantValue:&iq4nl type:MTLDataTypeBool atIndex:30];
+            [values setConstantValue:&lowK type:MTLDataTypeUShort atIndex:31];
+            [values setConstantValue:&q41 type:MTLDataTypeBool atIndex:32];
+            [values setConstantValue:&grid type:MTLDataTypeUShort atIndex:33];
+            [values setConstantValue:&q5k type:MTLDataTypeBool atIndex:34];
+            [values setConstantValue:&q5 type:MTLDataTypeUShort atIndex:35];
         }
         id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
-        if (fn) project[kind][tiles - 1][ragged] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) project[format][kind][tiles - 1][ragged] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = project[kind][tiles - 1][ragged];
+    id<MTLComputePipelineState> pipe = project[format][kind][tiles - 1][ragged];
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
 }
 
 int mtl_prepare_short_mixed_qkv(void) {
     if (!m2Sources[M2Prefill] || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(1, false)) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
-        if (!short_prefill_project(tiles, false, true, false, 0, false, tiles, 0)) return 0;
+        if (!short_prefill_project(tiles, false, true, false, 0, false, tiles, 0, 0)) return 0;
     }
     return 1;
 }
@@ -8451,6 +8508,13 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     const uint16_t tiles = (m + 7) / 8;
     const bool grouped = mixed != NULL;
     const bool q6 = qt == 14;
+    const bool mlx4 = qt == 1000;
+    const bool iq4xs = qt == 23, iq4nl = qt == 20, q2 = qt == 10, q3 = qt == 11, q41 = qt == 3, q5k = qt == 13;
+    const int q5 = qt == 6 ? 15 : qt == 7 ? 16 : qt == 2 ? 17 : 0;
+    const int gridFormat = qt == 16 ? 7 : qt == 17 ? 8 : qt == 18 ? 9 : qt == 21 ? 10 : qt == 22 ? 11 : qt == 19 ? 12 : qt == 29 ? 13 : 0;
+    id<MTLBuffer> grid = gridFormat ? iq_grid_prefill_buffer(qt, iq_grid_format(qt)) : nil;
+    if (gridFormat && !grid) return NO;
+    if ((mlx4 || iq4xs || iq4nl || q2 || q3 || q41 || q5k || q5 || gridFormat) && grouped) return NO;
     const bool mapped = wideSum && !grouped;
     const bool pair = mapped && tiles % 2 == 0;
     // Up to eight token tiles share a weight load. Longer batches
@@ -8479,7 +8543,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     else if (!compact && !grouped && tiles >= 4) sliceTiles = mapped ? 2 : tiles / 2;
     // Group all 16-token slices for nearby Q4_K outputs in one stripe.
     uint16_t stripe = qt == 12 && sliceTiles == 2 && tiles > 2 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail);
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail, mlx4 ? 1 : iq4xs ? 2 : iq4nl ? 3 : q2 ? 4 : q3 ? 5 : q41 ? 6 : q5k ? 14 : q5 ? q5 : gridFormat);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -8500,7 +8564,11 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     recorder_end_compute_encoder(rec, enc);
 
     recorder_memory_barrier(rec);
-    NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k"
+    NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k" : mlx4 ? @"qmatmul.short.mlx4"
+                        : iq4xs ? @"qmatmul.short.iq4_xs" : iq4nl ? @"qmatmul.short.iq4_nl"
+                        : q2 ? @"qmatmul.short.q2_k" : q3 ? @"qmatmul.short.q3_k" : q41 ? @"qmatmul.short.q4_1" : q5k ? @"qmatmul.short.q5_k"
+                        : q5 == 15 ? @"qmatmul.short.q5_0" : q5 == 16 ? @"qmatmul.short.q5_1" : q5 == 17 ? @"qmatmul.short.q4_0"
+                        : gridFormat ? @"qmatmul.short.iq.grid"
                         : wideQ4 ? @"qmatmul.short.q4_k.tile48"
                         : stripe ? @"qmatmul.short.q4_k.striped" : @"qmatmul.short.q4_k";
     enc = recorder_compute_encoder(rec, label);
@@ -8509,6 +8577,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     [enc setBuffer:weight offset:offset atIndex:1];
     [enc setBuffer:out offset:outOffset atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    if (grid) [enc setBuffer:grid offset:0 atIndex:4];
     if (mixed) {
         [enc setBuffer:mixed->k offset:mixed->kOffset atIndex:4];
         [enc setBuffer:mixed->v offset:mixed->vOffset atIndex:5];
@@ -8780,7 +8849,8 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
         NSString *label = codebook ? @"dequant.iq.grid.f16" : qt == 2 ? @"dequant.q4_0.f16" : qt == 3 ? @"dequant.q4_1.f16" :
             qt == 6 ? @"dequant.q5_0.f16" : qt == 7 ? @"dequant.q5_1.f16" : qt == 8 ? @"dequant.q8_0.f16" :
             qt == 10 ? @"dequant.q2_k.f16" : qt == 11 ? @"dequant.q3_k.f16" : qt == 13 ? @"dequant.q5_k.f16" :
-            qt == 14 ? @"dequant.q6_k.f16" : qt == 20 ? @"dequant.iq4_nl.f16" : qt == 23 ? @"dequant.iq4_xs.f16" : @"dequant.q4_k.f16";
+            qt == 14 ? @"dequant.q6_k.f16" : qt == 20 ? @"dequant.iq4_nl.f16" : qt == 23 ? @"dequant.iq4_xs.f16" :
+            qt == 1000 ? @"dequant.mlx4.f16" : @"dequant.q4_k.f16";
         recorder_dequant_f16_weight(rec, expand, weights, offset, dense, k, n, n, 0, rowMajor, codebook, label);
         if (entry) wcache_recorded_fill(cmd, entry);
     }
@@ -8960,19 +9030,49 @@ static bool bf16_prefill_eligible(int m, int k, int n) {
     return bytes <= (64u << 20) && (uint64_t)m * elements >= minWork;
 }
 
+// MLX4 weights are always uploaded rather than mapped. Decoding them in
+// place reads 0.56 bytes per weight, while a cached binary16 expansion
+// reads 2, so they take this path even with the weight cache on. IQ4_XS
+// and IQ4_NL read 0.53 and 0.56 bytes per weight, Q2_K and Q3_K 0.33 and
+// 0.43, Q4_1 0.63, Q5_K 0.69, the IQ1, IQ2 and IQ3 grids 0.20 to 0.43,
+// and none has another direct matrix kernel past the cooperative cutoff.
+// Below 32 rows they keep their exact single-precision kernels: only
+// batches that would otherwise expand to binary16 move here.
+static bool quant_decodes_in_place(int m, int qt, bool ordinaryCache) {
+    switch (qt) {
+    case 1000:
+        return true;
+    case 6: case 7: // Q5_0 and Q5_1 already expand to binary16 from eight rows
+        return m >= 8;
+    case 2: // Q4_0 has a matrix kernel up to 120 rows
+        return m > 120;
+    case 12: case 14:
+        // With the weight cache off, uploaded Q4_K and Q6_K would expand to
+        // single precision on every call.
+        return ordinaryCache && wcache_limit() == 0 && m >= 32;
+    case 3: case 10: case 11: case 13: case 16: case 17: case 18: case 19:
+    case 20: case 21: case 22: case 23: case 29:
+        return m >= 32;
+    }
+    return false;
+}
+
 // Keep both batch sizes in the same projection family. Cache
 // budgets and routing controls can change after the resident weights are built.
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
     if (qt == 30)
         return bf16_prefill_eligible(rows, k, n) && bf16_prefill_eligible(tile, k, n);
-    if (tile != 8 && tile != 128) return 0;
+    if (tile != 8 && tile != 128 && tile != 256) return 0;
     if (qt == 0 || qt == 1)
         return dense_prefill_eligible(rows, k, n, qt) && dense_prefill_eligible(tile, k, n, qt);
     if (!m2Sources[M2Prefill] || n % 8 != 0) return 0;
+    // Batches from 256 rows expand the weight, so a tile that decodes it in
+    // place would round differently.
+    if (tile < 256 && n >= 512 && k % 256 == 0 && quant_decodes_in_place(tile, qt, true)) return 0;
     if (q4k_dq_gemm_f16_eligible(rows, k, n, qt, wcache_limit()) && q4k_dq_gemm_f16_eligible(tile, k, n, qt, wcache_limit())) return 1;
-    // At 128 rows, legacy formats use the same expanded-weight GEMM
+    // From 128 rows, legacy formats use the same expanded-weight GEMM
     // as the full batch. Uncached Q4_0 still uses its direct matrix kernel.
-    return tile == 128 && (qt != 2 || wcache_limit() != 0) &&
+    return tile >= 128 && (qt != 2 || wcache_limit() != 0) &&
         dense_quant_prefill_eligible(rows, k, n, qt) && dense_quant_prefill_eligible(tile, k, n, qt);
 }
 
@@ -9047,10 +9147,11 @@ static id<MTLComputePipelineState> expert_projection_pipeline(int qt) {
         case 13: kind = 3; break;
         case 39: kind = 4; break;
         case 2: kind = 5; break;
+        case 1000: kind = 6; break;
         default: return nil;
     }
-    static dispatch_once_t init[6];
-    static id<MTLComputePipelineState> pipelines[6];
+    static dispatch_once_t init[7];
+    static id<MTLComputePipelineState> pipelines[7];
     dispatch_once(&init[kind], ^{
         pipelines[kind] = make_quant_projection(@"moe_expert_mm", (uint16_t)qt);
     });
@@ -10074,6 +10175,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; profileLabel = @"qmatmul.mxfp4"; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
         case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; profileLabel = @"qmatmul.nvfp4"; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; profileLabel = @"qmatmul.q1_0"; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
+        case 1000: pipe = mlx4_matvec_pipeline(N, K); if (!pipe) return -6; profileLabel = @"qmatmul.mlx4"; cooperative = 1; coopRows = 2 * mlx4_matvec_channels(N); break;
         default: return -7;
     }
     if (M == 2 && cooperative && (qtype == 12 || qtype == 14) &&
@@ -10105,7 +10207,8 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     // narrow key/value projections otherwise run one thread per output.
     const bool medium = gDeviceIsM2Pro && M > 64 && M < 128;
     const bool narrowKV = medium && K >= 2048 && N >= 128;
-    if (allowHalf && !ordinaryCache && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14) && K % 256 == 0) {
+    const bool decodeInPlace = quant_decodes_in_place(M, qtype, ordinaryCache);
+    if (allowHalf && (!ordinaryCache || decodeInPlace) && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14 || decodeInPlace) && K % 256 == 0) {
         // Keep mapped projections on the same accumulation path as active
         // batches grow or shrink across the eight-row tile boundary.
         const bool wideSum = gDeviceIsM2Pro;
@@ -10812,7 +10915,10 @@ static bool ensure_resident_moe(void) {
     return gMoERoute.threadExecutionWidth == 32 && gMoEAdd;
 }
 
-static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
+// moe_indexed_pipeline returns the indexed expert kernel for quant type qt
+// and K inputs per row. K only matters for MLX4, whose rows load their codes
+// as 8-byte words when K/64 is even.
+static id<MTLComputePipelineState> moe_indexed_pipeline(int qt, int k) {
     if (qt == 11 && lowKDecodeSource) {
         static dispatch_once_t init;
         static id<MTLComputePipelineState> pipe;
@@ -10834,6 +10940,19 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
             if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
         return pipe;
+    }
+    if (qt == 1000) {
+        static dispatch_once_t init[2];
+        static id<MTLComputePipelineState> pipes[2];
+        const int even = (k / 64) % 2 == 0;
+        dispatch_once(&init[even], ^{
+            bool aligned = even;
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValue:&aligned type:MTLDataTypeBool atIndex:40];
+            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_mlx4_indexed" constantValues:values error:NULL];
+            if (fn) pipes[even] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        return pipes[even];
     }
     if (qt == 2) {
         static dispatch_once_t init;
@@ -10874,7 +10993,7 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
 }
 
 static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden, uint32_t *columns) {
-    id<MTLComputePipelineState> indexed = moe_indexed_pipeline(qt);
+    id<MTLComputePipelineState> indexed = moe_indexed_pipeline(qt, hidden);
     *columns = 4;
     if (hidden == 512 && indexed && ((qt == 12 && gMoEAppleM2) || (qt == 13 && gDeviceIsM2Pro))) {
         static dispatch_once_t init512[2];
@@ -10904,7 +11023,8 @@ static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden, uint32_
 
 int mtl_resident_moe_available(int gateType, int downType, int hidden) {
     if (!ensure_resident_moe()) return 0;
-    id<MTLComputePipelineState> gate = moe_indexed_pipeline(gateType);
+    // Availability does not depend on K, so any MLX4 variant answers it.
+    id<MTLComputePipelineState> gate = moe_indexed_pipeline(gateType, 0);
     uint32_t columns;
     id<MTLComputePipelineState> down = moe_down_pipeline(downType, hidden, &columns);
     return gate.threadExecutionWidth == 32 && gate.maxTotalThreadsPerThreadgroup >= 64 &&
@@ -11096,7 +11216,8 @@ static bool moe_can_group(int gateType, int downType, bool biased, bool squared,
     // subset must keep the reduction order of its original physical batch.
     if (groupedPrefill && gDeviceIsM2Pro && qwen35 && rows > 64 && rows == batchRows) minimum = 2;
     // Retain the full batch's reduction order when only some rows reach the head.
-    return batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || gptOSS || squared) &&
+    bool mlx4 = gateType == 1000 && downType == 1000;
+    return batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || mlx4 || gptOSS || squared) &&
                     dim % 64 == 0 && hidden % 64 == 0 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
 }
 
@@ -11213,11 +11334,11 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
             downOffset, scratch, result, scratch, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe, downBias);
     } else {
         if (squared) {
-            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, inputOffset,
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType, dim), (__bridge id<MTLBuffer>)xh, inputOffset,
                 (__bridge id<MTLBuffer>)upH, upOffset, nil, 0,
                 scratch, active, scratch, slots, dim, hidden, topK, 4, gateType, NULL, NULL, true);
         } else {
-            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, inputOffset,
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType, dim), (__bridge id<MTLBuffer>)xh, inputOffset,
                 (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
                 scratch, active, scratch, slots, dim, hidden, topK, 2, gateType, gateBias, upBias, false);
         }
@@ -11329,7 +11450,7 @@ int mtl_recorder_expert_pass(void *rec, void *input, const ExpertStreamBatch *b,
         return 0;
     }
     NSUInteger slots = (NSUInteger)b->rows * b->topK;
-    encode_indexed_experts(rec, moe_indexed_pipeline(w->gateType), x, offset, bank, 0, bank, w->up, values, 0,
+    encode_indexed_experts(rec, moe_indexed_pipeline(w->gateType, w->dim), x, offset, bank, 0, bank, w->up, values, 0,
         plan, slots, w->dim, w->hidden, b->topK, 2, w->gateType, NULL, NULL, false);
     uint32_t columns;
     id<MTLComputePipelineState> down = moe_down_pipeline(w->downType, w->hidden, &columns);

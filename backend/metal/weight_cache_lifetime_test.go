@@ -60,11 +60,15 @@ func TestResidentWeightCacheLifetime(t *testing.T) {
 		}
 		return v
 	}
+	// With the cache off, batches decode in place rather than through the
+	// cached binary16 expansion, so the reference comes from another weight.
 	SetWeightCacheGB(0)
-	t.Cleanup(func() { SetWeightCacheGB(0); SetWeightCacheGB(4) })
-	w := upload()
-	want := finish(record(w, o), o)
 	SetWeightCacheGB(1)
+	t.Cleanup(func() { SetWeightCacheGB(0); SetWeightCacheGB(4) })
+	ref := upload()
+	want := finish(record(ref, o), o)
+	ref.Close()
+	w := upload()
 	record(w, o).Free()
 	got := finish(record(w, o), o)
 	if !slices.Equal(got, want) {
