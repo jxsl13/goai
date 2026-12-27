@@ -8,7 +8,7 @@ typedef struct {
   const float *x;
   const uint8_t *weights;
   float *out;
-  int rows, cols, k;
+  int rows, stride, k;
 } q8_job;
 
 // Widen the four signed bytes into the high bytes of int32 lanes.
@@ -42,7 +42,7 @@ static inline __attribute__((always_inline)) void q8_project_rows(
   }
   for (int r = 0; r < count; ++r) {
     float32x4_t *a = acc[r];
-    job->out[(size_t)(first+r)*job->cols + col] =
+    job->out[(size_t)(first+r)*job->stride + col] =
         vaddvq_f32(vaddq_f32(vaddq_f32(a[0], a[1]), vaddq_f32(a[2], a[3])));
   }
 }
@@ -60,8 +60,8 @@ static void q8_columns(uintptr_t handle, int lo, int hi) {
 }
 
 void q8_exact_project(q8k_team *team, const float *x, const uint8_t *weights,
-                      float *out, int rows, int cols, int k, int width) {
-  q8_job job = {x, weights, out, rows, cols, k};
+                      float *out, int rows, int cols, int k, int width, int stride) {
+  q8_job job = {x, weights, out, rows, stride, k};
   if (team)
     q8k_team_run_rows(team, q8_columns, (uintptr_t)&job, cols, width, 0);
   else
