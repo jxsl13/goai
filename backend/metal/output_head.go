@@ -71,7 +71,7 @@ func (b Backend) NewHeadScreen(weight gpudecode.Weight, data []byte, vocab, widt
 		return nil, errors.New("metal: output projection cannot be screened")
 	}
 	var contents unsafe.Pointer
-	plane := C.mtl_head_plane(C.size_t(size), &contents)
+	plane := C.mtl_shared_weight_new(C.size_t(size), &contents)
 	if plane == nil {
 		return nil, fmt.Errorf("metal: no memory for %d bytes of output bits", size)
 	}

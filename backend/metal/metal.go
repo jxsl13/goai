@@ -973,10 +973,18 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 	if err := ensureIQGrid(qt); err != nil {
 		return nil, err
 	}
+	var h unsafe.Pointer
 	if qt == qtMLX4 {
-		weight = mlx4RowLayout(weight, k)
+		// Pack directly into the retained shared buffer. The source remains
+		// in checkpoint order for CPU and subsequent uploads.
+		var contents unsafe.Pointer
+		h = C.mtl_shared_weight_new(C.size_t(len(weight)), &contents)
+		if h != nil {
+			packMLX4Rows(unsafe.Slice((*byte)(contents), len(weight)), weight, k)
+		}
+	} else {
+		h = C.mtl_qweight_upload((*C.uchar)(unsafe.Pointer(&weight[0])), C.int(len(weight)))
 	}
-	h := C.mtl_qweight_upload((*C.uchar)(unsafe.Pointer(&weight[0])), C.int(len(weight)))
 	if h == nil {
 		return nil, fmt.Errorf("metal: qweight upload failed")
 	}

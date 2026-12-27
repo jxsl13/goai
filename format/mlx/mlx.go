@@ -279,6 +279,11 @@ func (l located) elements() (int64, error) {
 }
 
 func (l located) read(name, dtype string, width int64) ([]byte, error) {
+	return l.readWithPrefix(name, dtype, width, 0)
+}
+
+// readWithPrefix leaves space for metadata in the final tensor allocation.
+func (l located) readWithPrefix(name, dtype string, width, prefix int64) ([]byte, error) {
 	if l.Dtype != dtype {
 		return nil, fmt.Errorf("mlx: %s has type %s, want %s", name, l.Dtype, dtype)
 	}
@@ -289,8 +294,11 @@ func (l located) read(name, dtype string, width int64) ([]byte, error) {
 	if got := l.Offsets[1] - l.Offsets[0]; got != n*width {
 		return nil, fmt.Errorf("mlx: %s holds %d bytes, shape %v needs %d", name, got, l.Shape, n*width)
 	}
-	b := make([]byte, n*width)
-	if _, err := l.file.ReadAt(b, l.base+l.Offsets[0]); err != nil {
+	if n*width > int64(math.MaxInt)-prefix {
+		return nil, fmt.Errorf("mlx: %s exceeds addressable memory", name)
+	}
+	b := make([]byte, prefix+n*width)
+	if _, err := l.file.ReadAt(b[prefix:], l.base+l.Offsets[0]); err != nil {
 		return nil, fmt.Errorf("mlx: %s: %w", name, err)
 	}
 	return b, nil
@@ -318,11 +326,16 @@ func readQuantized(name string, w, scales, biases located, bits int) (gguf.Quant
 		return gguf.QuantTensor{}, fmt.Errorf("mlx: quantized %s shapes %v, %v, %v disagree", name, w.Shape, scales.Shape, biases.Shape)
 	}
 	// A group of 64 codes fills 64*bits/32 words: 8 for 4 bits, 16 for 8.
-	if words != int64(2*bits)*groups {
+	if groups < 0 || groups > maxElements/int64(2*bits)/rows || words != int64(2*bits)*groups {
 		return gguf.QuantTensor{}, fmt.Errorf("mlx: quantized %s has %d code words for %d groups of %d %d-bit codes", name, words, groups, groupSize, bits)
 	}
 	shape[dims-1] = int(groups * groupSize)
-	codes, err := w.read(name, "U32", 4)
+	n := rows * groups
+	var prefix int64
+	if bits == 4 {
+		prefix = 4 * n // two BF16 parameters per group
+	}
+	data, err := w.readWithPrefix(name, "U32", 4, prefix)
 	if err != nil {
 		return gguf.QuantTensor{}, err
 	}
@@ -334,7 +347,7 @@ func readQuantized(name string, w, scales, biases located, bits int) (gguf.Quant
 	if err != nil {
 		return gguf.QuantTensor{}, err
 	}
-	n := rows * groups
+	codes := data[prefix:]
 	if bits == 8 {
 		// Each little-endian word holds four codes, the first in the low byte.
 		out := make([]byte, 4*n*groupSize)
@@ -346,16 +359,17 @@ func readQuantized(name string, w, scales, biases located, bits int) (gguf.Quant
 		}
 		return gguf.QuantTensor{Data: out, GGType: uint32(gguf.F32), Shape: shape}, nil
 	}
-	out := make([]byte, n*blockBytes)
+	// Block g ends at 36*(g+1), no later than the next unread code
+	// at 4*n + 32*(g+1). The current copy may overlap near the end.
 	for g := range n {
-		blk := out[g*blockBytes : (g+1)*blockBytes]
+		blk := data[g*blockBytes : (g+1)*blockBytes]
 		copy(blk[0:2], s[2*g:])
 		copy(blk[2:4], b[2*g:])
 		// Element i of a word sits in bits 4i..4i+3, so the little-endian
 		// bytes already hold two elements each, the even one low.
 		copy(blk[4:], codes[32*g:32*g+32])
 	}
-	return gguf.QuantTensor{Data: out, GGType: uint32(gguf.MLX4), Shape: shape}, nil
+	return gguf.QuantTensor{Data: data, GGType: uint32(gguf.MLX4), Shape: shape}, nil
 }
 
 func bf16(p []byte) float32 {

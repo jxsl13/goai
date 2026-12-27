@@ -1048,6 +1048,15 @@ Compare complete output and response time in both cases.
     profiler and compare the entire output with separately computed slices.
     [MLX4 activation packing](perf-notes-omlx.md#share-the-activation-pack-across-mlx4-slices).
 
+60. Trace each full-size weight allocation from the checkpoint through
+    the backend upload. Look for an intermediate array consumed exactly
+    once. Verify read and write ranges before reusing a buffer. Compare
+    checkpoint open, decoder construction and first logits separately,
+    then measure launch through first streamed text. Use fresh processes,
+    rotate launch order, compare full vocabulary fingerprints, and record
+    heap allocation, process footprint and CPU time alongside wall time.
+    [MLX4 loading on M2 Pro](perf-notes-omlx.md#avoid-intermediate-mlx4-weight-copies).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

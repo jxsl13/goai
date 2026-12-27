@@ -13,10 +13,8 @@ func TestMLX4RowLayout(t *testing.T) {
 		for i := range src {
 			src[i] = byte(i*7 + i/36)
 		}
-		got := mlx4RowLayout(src, k)
-		if len(got) != len(src) {
-			t.Fatalf("k=%d: %d bytes, want %d", k, len(got), len(src))
-		}
+		got := make([]byte, len(src))
+		packMLX4Rows(got, src, k)
 		for r := range rows {
 			row := r * groups * 36
 			for g := range groups {

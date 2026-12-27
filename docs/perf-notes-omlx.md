@@ -928,3 +928,51 @@ products on an M2 Pro:
 ```sh
 go test ./backend/metal -run '^TestMLX4SharedActivationPack$' -count=1 -v
 ```
+
+### Avoid intermediate MLX4 weight copies
+
+Measure the decoder's construction separately from file loading, prompt
+evaluation and token generation. In the 9B checkpoint, the loader needs
+to turn three arrays into 36-byte groups. Read the packed codes at the
+end of the final allocation, with four bytes of initial space per group.
+Moving forward through the groups, the completed block always ends at
+or before the next unread code. Go's overlapping copy handles the last
+few blocks. The model still owns its canonical tensor bytes.
+
+On upload, reorder those bytes directly into the retained shared Metal
+buffer. Each row has all its codes followed by its scales and biases.
+Use the same packing operation for dense matrices, expert bank slices
+and whole expert banks. This eliminates a Go allocation the size of
+each uploaded MLX4 matrix and the subsequent copy to Metal.
+
+On a 32 GiB M2 Pro, Go 1.27.5, run four rotations of four builds in
+fresh processes against Qwen3.5-9B-4bit. Start the timer at checkpoint
+open. Use a 4,096-token direct decoder with the 508-token report above,
+then check the first vocabulary vector and four further vectors at the
+same greedy history. All 1,241,600 FP32 values matched bit for bit in
+each run. Times below are medians. Go allocation counts cover decoder
+construction only. Peak footprint is the macOS process measure from
+`/usr/bin/time -l`. GB are decimal.
+
+| Build | Open (s) | Construct (s) | First logits from open (s) | Allocated in Go (MB) | Peak (GB) |
+|---|---:|---:|---:|---:|---:|
+| Previous, c5c8dff17 | 2.037 | 0.830 | 4.634 | 4,476.4 | 14.11 |
+| Direct Metal packing | 2.057 | 0.542 | 3.968 | 12.6 | 11.75 |
+| Plus in-place loader | 1.954 | 0.523 | 3.846 | 12.6 | 11.35 |
+| Plus parallel packing | 1.917 | 0.425 | 3.708 | 12.6 | 11.35 |
+
+The in-place loader and serial direct packing reached first logits
+1.21× faster by the median within-round speed ratio. The parallel probe used
+the Go worker pool above 1 MiB per matrix. It saved another 0.14 s of
+median wall time but increased median system CPU time from 1.09 to
+4.44 seconds. Keep the serial path for this one-time conversion.
+
+For the serving check, alternate four fresh process pairs. Use gollama
+with one slot, 4,096 context tokens, calibration and speculation off,
+and the default startup warm-up. Send the 508-token report twice per
+process with prompt caching off and 32 greedy outputs. Measure from
+launch to the first nonempty text chunk, including startup and the first
+request. The median fell from 4.543 s to 4.232 s (paired median 1.074×,
+range 0.977–1.130×). Peak sampled RSS fell from 12.90 to 10.51 GiB.
+Second-request decode medians were 37.01 and 37.03 tokens/s. All 16
+responses matched the previous MLX text digest.

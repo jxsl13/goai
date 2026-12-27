@@ -148,6 +148,40 @@ func TestOpenPerModuleBitsAndStacks(t *testing.T) {
 	}
 }
 
+// A long bank covers both disjoint and overlapping copies in the same
+// allocation, including the final group whose codes already sit in place.
+func TestOpenPackedExpertGroups(t *testing.T) {
+	const experts, rows, groups = 3, 5, 7
+	n := experts * rows * groups
+	payload := func(size int, salt byte) []byte {
+		data := make([]byte, size)
+		for i := range data {
+			data[i] = byte(i*37+i/32) + salt
+		}
+		return data
+	}
+	codes, scales, biases := payload(32*n, 1), payload(2*n, 2), payload(2*n, 3)
+	dir := writeCheckpoint(t, q4, map[string]fileTensor{
+		"experts.weight": {"U32", []int{experts, rows, 8 * groups}, codes},
+		"experts.scales": {"BF16", []int{experts, rows, groups}, scales},
+		"experts.biases": {"BF16", []int{experts, rows, groups}, biases},
+	})
+	ck, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ck.Tensors["experts.weight"].Data
+	if len(got) != n*blockBytes {
+		t.Fatalf("got %d bytes, want %d", len(got), n*blockBytes)
+	}
+	for i := range n {
+		block := got[i*blockBytes:][:blockBytes]
+		if !bytes.Equal(block[:2], scales[i*2:][:2]) || !bytes.Equal(block[2:4], biases[i*2:][:2]) || !bytes.Equal(block[4:], codes[i*32:][:32]) {
+			t.Fatalf("group %d differs from checkpoint", i)
+		}
+	}
+}
+
 func TestOpenFilter(t *testing.T) {
 	ts := quantized()
 	ts["vision.weight"] = fileTensor{"I64", []int{1}, make([]byte, 8)}

@@ -4304,6 +4304,14 @@ void* mtl_qweight_upload(const unsigned char* W, int len) {
     return (__bridge_retained void*)buf; // +1 retain transferred to the handle
 }
 
+void *mtl_shared_weight_new(size_t bytes, void **contents) {
+    if (ensure_init() != 0) return NULL;
+    id<MTLBuffer> buffer = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    if (!buffer) return NULL;
+    *contents = buffer.contents;
+    return (__bridge_retained void *)buffer;
+}
+
 static void wcache_forget(id<MTLBuffer> src);
 
 void mtl_qweight_free(void* handle) {
@@ -20634,14 +20642,6 @@ int mtl_recorder_gather_token(void *rec, const char *source, size_t length, void
     recorder_end_compute_encoder(rec, enc);
     recorder_memory_barrier(rec);
     return 0;
-}
-
-void *mtl_head_plane(size_t bytes, void **contents) {
-    if (ensure_init() != 0) return NULL;
-    id<MTLBuffer> plane = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-    if (!plane) return NULL;
-    *contents = plane.contents;
-    return (__bridge_retained void *)plane;
 }
 
 typedef enum { HeadInputs, HeadScreenOne, HeadScreenTwo, HeadFloor, HeadExact, HeadStageCount } HeadStage;
