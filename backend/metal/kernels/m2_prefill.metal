@@ -594,7 +594,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     // through all eight bands once per 256-input block.
     bool advance = compact && tiles >= 3;
     uint prefix = tokenTiles == 3 ? tail * (s.inputs / 8) : 0;
+    // Eight-tile MLX4 groups can share a wider packed activation matrix.
     uint stride = tail ? 2 : tokenTiles;
+    if (mlx4Prefill && tokenTiles == 8) stride = (s.tokens + 7) / 8;
     device const uint4 *packedInput = (device const uint4 *)x + prefix + lane;
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));

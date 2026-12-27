@@ -8502,10 +8502,17 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
                                     const struct MixedPrefill *mixed, bool wideSum) {
     // A cached projection can end in a single row after its full tiles.
-    if (!m2Sources[M2Prefill] || m < 1 || (m == 1 && !outOffset) || m > 128) return NO;
+    if (!m2Sources[M2Prefill] || m < 1 || (m == 1 && !outOffset)) return NO;
     const bool ragged = n % 8 != 0;
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
-    const uint16_t tiles = (m + 7) / 8;
+    // A wide MLX4 projection can reuse its 64-row pipeline for every
+    // slice of a single activation pack. Only the final tile may be partial.
+    // Keep scratch within the 16 MiB reusable buffer limit.
+    const bool sharedPack = m > 128;
+    if (sharedPack && (m >= 512 || qt != 1000 || !wideSum || mixed || n < 4096 || k > 16384 ||
+                       ((m + 7) / 8) % 8 != 0)) return NO;
+    const uint16_t packedTiles = (m + 7) / 8;
+    const uint16_t tiles = sharedPack ? 8 : packedTiles;
     const bool grouped = mixed != NULL;
     const bool q6 = qt == 14;
     const bool mlx4 = qt == 1000;
@@ -8548,7 +8555,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
 
     // Reuse storage within a command buffer. Independent recorders can encode
     // concurrently and a pending command keeps its own activation storage alive.
-    size_t bytes = (size_t)(tail && tiles == 3 ? m : tiles * 8) * k * sizeof(uint16_t);
+    size_t bytes = (size_t)(tail && tiles == 3 ? m : packedTiles * 8) * k * sizeof(uint16_t);
     id<MTLBuffer> packed = recorder_prefill_scratch(rec, M2PackedProjection, bytes);
     if (!packed) return NO;
 
@@ -8588,7 +8595,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     const bool single = compact && tiles >= 2;
     const NSUInteger outputsPerGroup = single ? 8 : 16;
     NSUInteger groups = ((NSUInteger)n + outputsPerGroup - 1) / outputsPerGroup;
-    NSUInteger slices = tiles / sliceTiles;
+    NSUInteger slices = packedTiles / sliceTiles;
     if (stripe) {
         groups = ((groups + stripe - 1) / stripe) * stripe * slices;
         slices = 1;
@@ -10213,7 +10220,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         // batches grow or shrink across the eight-row tile boundary.
         const bool wideSum = gDeviceIsM2Pro;
         // Pack once when all row slices fit the same projection grid.
-        if (wideSum && M > 32 && M <= 128 &&
+        if (wideSum && M > 32 && (M <= 128 || qtype == 1000) &&
             encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, true)) return 0;
         // Round all but the last chunk to whole eight-row tiles.
         // An odd number of tiles above 64 rows cannot share a single

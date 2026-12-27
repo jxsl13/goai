@@ -1039,6 +1039,15 @@ Compare complete output and response time in both cases.
     a request that bypasses the changed stage to expose timing variation.
     [MLX4 expansion](perf-notes-omlx.md#coalesced-mlx4-expansion-on-m2-pro).
 
+59. Check trace coverage before interpreting summed GPU stage times.
+    Changing dispatch count can move later layers inside the event limit
+    and make a faster kernel look slower. Record sampled events, overflow,
+    unsupported events and MPS omissions in each arm. If coverage differs,
+    use matched unprofiled wall times for the comparison. Confirm that the
+    intended dispatch count changed on a smaller fixture that fits the
+    profiler and compare the entire output with separately computed slices.
+    [MLX4 activation packing](perf-notes-omlx.md#share-the-activation-pack-across-mlx4-slices).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

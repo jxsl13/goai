@@ -250,3 +250,106 @@ func iq4Blocks(typ gguf.QuantType, n, k int) []byte {
 	}
 	return raw
 }
+
+// Compare each output with an independent 64-row dispatch. A single
+// packed matrix must use the full row stride for every slice, including
+// the last slice with only one active row in its final eight-row tile.
+func TestMLX4SharedActivationPack(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro Metal profiling")
+	}
+	const k, n, rows = 512, 4096, 507
+	rng := rand.New(rand.NewPCG(2500, 64))
+	values := tensor.New(tensor.F32, tensor.Shape{n, k})
+	for i := range values.Storage().F32() {
+		values.Storage().F32()[i] = rng.Float32() - 0.5
+	}
+	raw, err := gguf.Quantize(values, gguf.MLX4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weight, err := (Backend{}).UploadQuant(raw, uint32(gguf.MLX4), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer weight.Close()
+	w := weight.(*ResidentQWeight)
+	input := make([]float32, rows*k)
+	for i := range input {
+		input[i] = rng.Float32() - 0.5
+	}
+	var want []float32
+	for first := 0; first < rows; first += 64 {
+		end := min(first+64, rows)
+		y, err := w.QMatMul(tensor.WrapFloat32(tensor.Shape{end - first, k}, input[first*k:end*k]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, y.Storage().F32()[:(end-first)*n]...)
+	}
+	x, err := NewDeviceBufferF32(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Release()
+	for _, m := range []int{184, 185, 192, 507} {
+		t.Run(fmt.Sprint(m), func(t *testing.T) {
+			got := make([]float32, (m+1)*n)
+			const guard = 1234567
+			for i := range got {
+				got[i] = guard
+			}
+			out, err := NewDeviceBufferF32(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer out.Release()
+			rec, err := NewProfilingRecorder(64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Free()
+			// Match the decoder scratch policy, which keeps the short kernel through 511 rows.
+			rec.noWeightCache = true
+			if err := rec.QMatMulResident(x, w, out, m); err != nil {
+				t.Fatal(err)
+			}
+			if err := rec.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			if err := out.DownloadF32(got); err != nil {
+				t.Fatal(err)
+			}
+			profile, err := rec.Profile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var packs, products int
+			for _, ev := range profile.Events {
+				switch ev.Label {
+				case "qmatmul.short.pack":
+					packs++
+				case "qmatmul.short.mlx4":
+					products++
+				}
+			}
+			count := 1
+			if m == 184 {
+				count = 3
+			}
+			if packs != count || products != count {
+				t.Fatalf("got %d packs and %d products, want %d each", packs, products, count)
+			}
+			for i, v := range got[:m*n] {
+				if math.Float32bits(v) != math.Float32bits(want[i]) {
+					t.Fatalf("row %d column %d: got %g want %g", i/n, i%n, v, want[i])
+				}
+			}
+			for _, v := range got[m*n:] {
+				if v != guard {
+					t.Fatal("overwrote the guard row")
+				}
+			}
+		})
+	}
+}
