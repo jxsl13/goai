@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Closing an MLX4 decoder now releases its shared Metal weight buffers even inside a long-lived native resource scope. A Qwen3.5-9B-4bit load previously left 4.46 GB allocated after close (#2363).
+
 - On M2 Pro, wide 512-row MLX4 decoder projections reuse packed activations. Median time to one output on a 2,492-token Qwen3.5-9B prompt fell from 7.25 to 6.55 seconds. Binary16 activation rounding can change near-tied token choices (#2500).
 
 - MLX4 checkpoints interleave weights in place and pack directly into shared Metal buffers. On Qwen3.5-9B-4bit, median peak server RSS fell from 12.90 to 10.51 GiB across four M2 Pro launch pairs (#2500).

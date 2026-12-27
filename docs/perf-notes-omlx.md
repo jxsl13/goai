@@ -1051,3 +1051,44 @@ sampling. The next token brings the changed kernel into use.
 | 513 | 1,514 | 1,348 | 1.123× | 1.122–1.135× |
 | 1,004 | 2,904 | 2,717 | 1.068× | 1.065–1.071× |
 | 2,492 | 7,246 | 6,550 | 1.106× | 1.104–1.107× |
+
+### Metal allocations after closing MLX weights
+
+On the 32 GiB M2 Pro, the local four-layer extract of
+Qwen3.6-35B-A3B-4bit holds 1,811,939,328 bytes of routed experts. The
+first load used about 2.53 GB of Go heap and 2.20 GB of Metal buffers.
+Each subsequent close left about 2.18 GB allocated on Metal. A control
+that only opened and closed the model reproduced the problem, isolating
+it to setup. The extract measures buffer lifetime. A full 40-layer model
+has a different working set.
+
+Reading a shared Metal buffer's `contents` can extend the lifetime of
+its owner under Objective-C ARC. The caller already holds a retained
+buffer while Go packs the weights. Drain the accessor's temporary
+references in a local autorelease pool so the final release can reclaim
+the storage inside a long-running process.
+
+Run fresh processes for the previous and revised builds at the same
+settings. Reopen the model in the same process for successive cycles.
+Use one slot, 512 context tokens, calibration, speculation and warm-up
+disabled, input IDs 1 through 8 and four greedy outputs. Read
+`metal.MemoryBudget` after closing the engine, after Go garbage collection
+and again one second later. Keep the checkpoint alive across the reading.
+These are total Metal allocations in bytes, excluding the Go heap.
+
+| Checkpoint and cycle | Previous | Revised |
+|---|---:|---:|
+| Qwen3.6 routed four-layer extract, 1 | 2,178,596,864 | 1,310,720 |
+| Same process, 2 | 4,355,883,008 | 1,310,720 |
+| Same process, 3 | 6,533,169,152 | 1,310,720 |
+| Qwen3.5-9B-4bit, 1 | 4,464,377,856 | 589,824 |
+
+The second 9B cycle on the revised build also ended at 589,824 bytes.
+All four IDs agreed across builds and cycles for each checkpoint. The
+one-second delay left every reading unchanged. The regression fixture
+checks both dense and expert uploads before the surrounding native
+resource scope ends.
+
+```sh
+go test ./backend/metal -run '^TestMLX4ReleaseWithinScope$' -count=3 -v
+```

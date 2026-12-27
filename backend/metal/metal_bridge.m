@@ -4308,7 +4308,7 @@ void *mtl_shared_weight_new(size_t bytes, void **contents) {
     if (ensure_init() != 0) return NULL;
     id<MTLBuffer> buffer = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     if (!buffer) return NULL;
-    *contents = buffer.contents;
+    *contents = mtl_buffer_contents((__bridge void *)buffer);
     return (__bridge_retained void *)buffer;
 }
 
@@ -11440,7 +11440,15 @@ void mtl_residency_add(void *set, void *buffer) { (void)set; (void)buffer; }
 void mtl_residency_free(void *set) { (void)set; }
 #endif
 
-void *mtl_buffer_contents(void *buffer) { return ((__bridge id<MTLBuffer>)buffer).contents; }
+// Metal's contents accessor returns an interior pointer. ARC can retain
+// its owner until the enclosing autorelease pool drains. The caller owns
+// the buffer for the lifetime of the pointer, so drain that extra retain
+// here even when a Go worker keeps its outer pool alive across models.
+void *mtl_buffer_contents(void *buffer) {
+    @autoreleasepool {
+        return ((__bridge id<MTLBuffer>)buffer).contents;
+    }
+}
 
 int mtl_recorder_expert_routes(void *rec, void *logits, size_t logitsOffset, void *bias, const ExpertStreamBatch *b,
                                int experts, int raw, int sigmoid, float scale, int barrierBefore) {
