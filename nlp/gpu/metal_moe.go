@@ -326,7 +326,7 @@ func (d *Decoder) uploadSharedExpert(mk func([]float32) *bufSlot, qlin func(*nn.
 	if shared == nil {
 		return
 	}
-	b.moeShared = moeFFN{wG: qlin(shared.Gate), wU: qlin(shared.Up), wD: qlin(shared.Down)}
+	b.moeShared = d.sharedExpertFFN(shared, qlin)
 	b.moeSharedWidth = shared.Gate.Out
 	d.moeSharedWidth = max(d.moeSharedWidth, b.moeSharedWidth)
 	if moe.SharedGate != nil {
@@ -397,4 +397,45 @@ func residentMoEQKVExpansionBytes(q, k, v *nn.QuantLinear) int64 {
 		return 0
 	}
 	return 2 * rows * int64(q.In)
+}
+
+// sharedExpertFFN uploads a shared expert. Where the backend allows it, gate and
+// up become one packed [gate|up] matrix, read by one GEMV instead of two.
+func (d *Decoder) sharedExpertFFN(shared *nn.QuantSwiGLU, qlin func(*nn.QuantLinear) linear) moeFFN {
+	if packed, gate, up := d.packSharedGateUp(shared.Gate, shared.Up); packed != nil {
+		d.packedShared = true
+		return moeFFN{wGU: packed, wG: gate, wU: up, wD: qlin(shared.Down)}
+	}
+	return moeFFN{wG: qlin(shared.Gate), wU: qlin(shared.Up), wD: qlin(shared.Down)}
+}
+
+// packSharedGateUp uploads gate and up as one weight with the gate rows first.
+// It also returns borrowed views of the two halves. All three are nil when
+// the backend or the quantization does not allow it.
+func (d *Decoder) packSharedGateUp(gate, up *nn.QuantLinear) (packed, gateRows, upRows linear) {
+	if d.ops.weightRows == nil || d.ops.uploadQWeight == nil || gate == nil || up == nil ||
+		gate.QT != up.QT || gate.In != up.In || gate.Out != up.Out || gate.In%256 != 0 ||
+		gate.Out < 512 || gate.Out%8 != 0 || gate.Out > math.MaxInt32/2 ||
+		len(gate.Weight) > math.MaxInt32-len(up.Weight) {
+		return nil, nil, nil
+	}
+	switch gate.QT {
+	case gguf.Q4_K, gguf.Q6_K, gguf.Q4_0, gguf.Q5_K, gguf.Q8_0:
+	default:
+		return nil, nil, nil
+	}
+	weight := make([]byte, 0, len(gate.Weight)+len(up.Weight))
+	weight = append(append(weight, gate.Weight...), up.Weight...)
+	w, err := d.ops.uploadQWeight(weight, uint32(gate.QT), 2*gate.Out, gate.In)
+	if err != nil {
+		return nil, nil, nil
+	}
+	g, errGate := d.ops.weightRows(w, 0, gate.Out)
+	u, errUp := d.ops.weightRows(w, gate.Out, up.Out)
+	if errGate != nil || errUp != nil {
+		_ = w.Close()
+		return nil, nil, nil
+	}
+	d.qweights = append(d.qweights, w)
+	return quantLinear{w: w}, quantLinear{w: g}, quantLinear{w: u}
 }
