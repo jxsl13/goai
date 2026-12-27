@@ -285,3 +285,47 @@ kernel void dense_pack(device const float *a [[buffer(0)]], device const float *
     if (right) packedB[id - aVectors] = value;
     else packedA[id] = value;
 }
+
+// One SIMD group computes eight outputs for up to 32 prompt rows. Groups
+// of output channels consume disjoint contiguous slices of the input.
+kernel void grouped_q8_prompt(device const float *x [[buffer(0)]],
+                              device const uchar *w [[buffer(1)]],
+                              device float *y [[buffer(2)]],
+                              constant uint *shape [[buffer(3)]],
+                              uint3 group [[threadgroup_position_in_grid]],
+                              ushort lane [[thread_index_in_simdgroup]]) {
+    const uint m = shape[0], k = shape[1], n = shape[2], width = shape[3];
+    const ushort2 pos = fragment_position(lane);
+    const uint col = group.z * shape[4] + group.x * 8 + pos.x;
+    const uint first = group.y * 32;
+    x += group.z * k;
+    w += ulong(col) * (k / 32) * 34;
+    simdgroup_float8x8 sum[4];
+    #pragma clang loop unroll(full)
+    for (ushort t = 0; t < 4; ++t) sum[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    for (uint b = 0; b < k; b += 32, w += 34) {
+        float scale = float(*(device const half *)w);
+        #pragma clang loop unroll(full)
+        for (ushort part = 0; part < 4; ++part) {
+            float2 q = scale * float2(*(device const char2 *)(w + 2 + 8 * part + pos.y));
+            simdgroup_float8x8 weight;
+            weight.thread_elements()[0] = q.x;
+            weight.thread_elements()[1] = q.y;
+            #pragma clang loop unroll(full)
+            for (ushort t = 0; t < 4; ++t) {
+                uint row = first + 8 * t + pos.y;
+                uint j = b + 8 * part + pos.x;
+                simdgroup_float8x8 input;
+                input.thread_elements()[0] = row < m ? x[row * width + j] : 0;
+                input.thread_elements()[1] = row + 1 < m ? x[(row + 1) * width + j] : 0;
+                simdgroup_multiply_accumulate(sum[t], weight, input, sum[t]);
+            }
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (ushort t = 0; t < 4; ++t) {
+        uint row = first + 8 * t + pos.y;
+        if (row < m) y[row * n + col] = sum[t].thread_elements()[0];
+        if (row + 1 < m) y[(row + 1) * n + col] = sum[t].thread_elements()[1];
+    }
+}

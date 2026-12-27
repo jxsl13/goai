@@ -2,8 +2,10 @@
 
 `nlp.QuantDeepSeekV4` decodes DeepSeek-V4 (`deepseek4`) on the CPU. It is the
 reference for [Metal expert offload](#mapped-iq-experts-on-metal) (#2322).
-Use `gollama -ngl 0` for the CPU reference. Attention, routing and shared
-experts stay on the host. There is no full GPU decoder yet.
+Use `gollama -ngl 0` for the CPU reference. Metal also supports
+[Q8_0 prompt projections](#grouped-attention-projections-on-metal).
+Attention scores, routing and shared experts stay on the host.
+There is no full GPU decoder yet.
 
 ## What differs from DeepSeek-V2
 
@@ -187,3 +189,62 @@ Metal experts.
 go test ./backend/metal ./nlp ./cmd/gollama -run 'IQExperts|DeepSeekV4' -count=1
 GOEXPERIMENT=cgocheck2 go test ./backend/metal -run 'IQExperts' -count=5
 ```
+
+## Grouped attention projections on Metal
+
+For #2322 the 371-token trace on cd4fd966a spent about 1.4 seconds
+in three Q8_0 projection shapes. In particular, output factor A was
+stored as one stack, but each of eight groups copied its input slice
+and ran separately. `MapAttention` maps the stack, query factor B and
+output factor B independently before inference on Apple M2 devices.
+Other Metal devices retain host projections. The Metal grid assigns
+one dimension to the group, one to a 32-token tile and one to eight
+output columns. The kernel reads Q8_0 in place, accumulates in FP32 and
+writes directly to the combined output. Short chunks, unavailable mappings
+and single-token decode still use the host projections.
+
+A separate CPU measurement used layer zero's 24 × 16384 FP32
+hyper-connection matrix. With 32 inputs, the median of three 250 ms
+runs fell from 4.38 ms and 1156 allocations to 0.42 ms and 33 allocations.
+Batching retains the single-row feature order. All values matched at
+2, 4, 8 and 32 inputs.
+
+Repeat the four-pair HTTP test above on M2 Pro, Go 1.27.5, with the
+same four-layer extract. Compare cd4fd966a and the revised binary, both
+using automatic offload. Use the same input formula, eight greedy outputs,
+one slot and 1024 context. All responses reported zero cache hits. The
+table gives median elapsed request time, including generation.
+
+| Prompt tokens | Parent ms | Revised ms |
+|---:|---:|---:|
+| 8 | 247 | 243 |
+| 15 | 334 | 309 |
+| 16 | 324 | 278 |
+| 17 | 347 | 285 |
+| 32 | 471 | 362 |
+| 33 | 512 | 373 |
+| 64 | 822 | 558 |
+| 129 | 1484 | 998 |
+| 371 | 3823 | 2593 |
+
+All 72 requests matched the parent token IDs. Starting Metal at eight
+rows changed the second greedy token at that length while saving only
+10 ms. The shipped threshold is 16 rows per chunk. FP32 reduction order
+still differs, so near-tied tokens may change on other inputs.
+
+For an independent comparison, alternate two pairs of the revised server
+and llama-server b10566 (Metal, `-ngl all --skip-chat-parsing`). Disable
+prompt caching and request just one token with the same input formula.
+Both engines agreed on the first token at 16, 64, 129 and 371 rows. At
+371 tokens GoAI took 2.380 seconds and llama.cpp 0.532 seconds. This gap
+remains open. These measurements do not cover the full 43-layer model.
+
+```sh
+go test ./backend/metal ./nlp ./cmd/gollama -run 'GroupedQ8|DeepSeekV4' -count=1
+```
+
+Repeat the natural-text check above with 12 and 2081 tokens. Both
+prompts matched all 16 CPU winners at identical histories. The largest
+probability difference was 0.00250 on the longer prompt, with maximum
+KL divergence 0.0000594 nats. The four-layer model reported 7.07 GB
+of Metal allocations while mapped and 442,368 bytes after close.
