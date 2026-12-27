@@ -14,7 +14,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-func TestQ8GateProjection(t *testing.T) {
+func TestQ8ExactProjection(t *testing.T) {
 	if _, ok := backend.Get(backend.CPUQ8K); !ok {
 		t.Skip("requires ARM64 CPUQ8K")
 	}
@@ -23,11 +23,11 @@ func TestQ8GateProjection(t *testing.T) {
 	defer pool.release()
 	p := provider{pool: pool}
 	const qt = uint32(gguf.Q8_0)
-	for index, shape := range [][2]int{{7, 96}, {16, 2048}, {32, 4096}} {
+	for index, shape := range [][2]int{{7, 96}, {131, 256}, {16, 2048}, {32, 4096}, {131, 256}, {1024, 1024}} {
 		// Start cold, then exercise the team borrowed from resident weights.
-		if index == 1 {
+		if index == 2 {
 			if pool.team != nil {
-				t.Fatal("gate created a native team")
+				t.Fatal("projection created a native team")
 			}
 			pool.resize(8)
 			if pool.team == nil {
@@ -57,6 +57,12 @@ func TestQ8GateProjection(t *testing.T) {
 				got, err = p.QMatMul(x, raw, qt, n, k)
 			} else {
 				got, err = p.QMatMulStrictBatch(x, raw, qt, n, k)
+			}
+			if n > 128 && rows < 4 {
+				if !errors.Is(err, backend.ErrQuantUnsupported) {
+					t.Fatalf("wide projection with %d rows: %v", rows, err)
+				}
+				continue
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -99,6 +105,14 @@ func TestQ8GateProjection(t *testing.T) {
 
 // Compare a gate submission with the former one-token-at-a-time path.
 func BenchmarkQ8GateProjection(b *testing.B) {
+	benchmarkQ8Projection(b, 32, 4096, []int{1, 4, 32})
+}
+
+func BenchmarkQ8WideProjection(b *testing.B) {
+	benchmarkQ8Projection(b, 4096, 1024, []int{4, 7, 32})
+}
+
+func benchmarkQ8Projection(b *testing.B, n, k int, batches []int) {
 	if _, ok := backend.Get(backend.CPUQ8K); !ok {
 		b.Skip("requires ARM64 CPUQ8K")
 	}
@@ -107,7 +121,6 @@ func BenchmarkQ8GateProjection(b *testing.B) {
 	defer pool.release()
 	pool.resize(8)
 	p := provider{pool: pool}
-	const n, k = 32, 4096
 	weights := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for j := range weights.Storage().F32() {
 		weights.Storage().F32()[j] = float32(math.Sin(float64(j) * .043))
@@ -116,7 +129,7 @@ func BenchmarkQ8GateProjection(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	for _, rows := range []int{1, 4, 32} {
+	for _, rows := range batches {
 		b.Run(strconv.Itoa(rows), func(b *testing.B) {
 			x := tensor.New(tensor.F32, tensor.Shape{rows, k})
 			for j := range x.Storage().F32() {

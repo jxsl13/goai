@@ -8,7 +8,8 @@
 // sums needed by Q4_K for each group of 32.
 //
 // On ARM64, Q5_K projections preserve the GGUF single-row reduction order.
-// On M2 Pro, narrow Q8_0 projections can also borrow the resident workers.
+// On M2 Pro, Q8_0 projections borrow resident workers for narrow gates
+// and for wider projections with at least four prompt rows.
 // These paths use float32 activations and share weight decoding across
 // prompt rows without quantizing the inputs.
 //

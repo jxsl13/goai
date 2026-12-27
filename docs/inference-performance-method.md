@@ -1100,6 +1100,15 @@ Compare complete output and response time in both cases.
     admission rule separately from the best fixed width.
     [64-client trace](perf-notes-calibration.md#testing-intermediate-widths-on-the-64-client-trace-1928).
 
+66. Check which weight formats fall back to projecting one prompt token
+    at a time. Compare the reduction order before replacing that loop.
+    Run the strict batch path on the same weights and input slices as
+    independent single-row calls, including a partial tile and uneven
+    output partitions. Compare every output bit. Test the first prompt
+    before resident workers exist, then repeat after decode has created
+    them. Check allocations on the existing single-token path as well.
+    [DeepSeek-V4 CPU prefill](perf-notes-deepseek4.md#wide-q8_0-prefill-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
