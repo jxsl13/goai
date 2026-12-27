@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Metal expands row-major MLX4 weights with adjacent reads and writes. On M2 Pro, the Qwen3.5-9B expansion stage ran 2.34× faster at 512 rows. The median paired speedup for a 2,492-token HTTP request was 1.086× (#2500).
+
 - On M2 Pro with all Qwen3.6-35B-A3B routed experts on CPU, exact short-row projections reduced median one-token response time from 391 to 266 ms for an 8-token prompt and from 2,005 to 1,162 ms for a 64-token prompt (#2450).
 - gollama serves llama-server's native `/embeddings` and `/embedding`, and accepts `content` in place of `input` (#1877)
 - gollama serves llama-server's native `/completion` and `/completions`: several prompts and replies per request, `n_indent`, `t_max_predict_ms`, `grammar`, `json_schema`, `n_probs`, `response_fields` and timings (#1877)

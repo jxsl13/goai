@@ -829,3 +829,53 @@ Run the opt-in check of prompt IDs, finite logits and greedy winners on Metal:
 ```sh
 GOAI_TEST_MLX_QWEN35_9B="$MLX_MODEL" go test ./cmd/gollama -run '^TestMLXQwen35ReportParity$' -count=1 -v
 ```
+
+### Coalesced MLX4 expansion on M2 Pro
+
+Trace the physical projection width in addition to the prompt count. A
+single-slot gollama request here keeps one input row for sampling. With
+a 512-row prefill limit the 508-, 512- and 513-token inputs reached the
+projection as 507, 511 and 512 rows. The last case switches from direct
+quantized products to MLX4 expansion and a dense product. The direct
+decoder's `StepNLast` can use all 512 rows for a 512-token input.
+
+The row-major expansion used to assign a consecutive 32-weight band to
+each lane. At each store, neighboring lanes wrote 64 bytes apart. Each
+lane now reads one four-byte word of codes and writes eight consecutive
+binary16 values, then the group advances 256 weights. The group still
+covers up to 1,024 weights and the affine scale and bias still apply to
+64 weights each. A partial final group stops at the row boundary.
+
+Compare with `8e249d6a0` on a 19-core M2 Pro on battery, Go 1.27.5,
+Qwen3.5-9B-4bit, 4,096 context rows. For the direct decoder append
+IDs 1, 2, 3 and 4 to the 508-token report. Alternate launch order
+in four pairs, warm each process, then run one profiled pass, two
+unprofiled passes and one more profiled pass. Average each
+pair of readings within a process. Median summed `dequant.mlx4.f16`
+GPU time fell from 354.5 to 151.5 ms (paired median 2.34×). Median
+unprofiled wall time fell from 1,921.8 to 1,697.2 ms (paired median
+1.13×, range 0.95–1.36×). All 248,320 final logits matched bit for bit
+across builds, including the profiled passes.
+
+For the server check, alternate both pipelines in one process. Disable
+calibration, speculation and prompt reuse. Warm each arm at each length,
+time an HTTP completion through one greedy output, and verify input IDs
+and the returned token. The 513-token prompt is the prefix of the longer
+report. The 512-token input matches the direct probe, and the 1,024-token
+input repeats that sequence twice. The short and long reports use the
+same IDs as the comparison above.
+
+| Prompt | Pairs | Previous median (ms) | Coalesced median (ms) | Median paired speedup | Range |
+|---:|---:|---:|---:|---:|---:|
+| 508 | 6 | 1,682 | 1,747 | 0.975× | 0.894–1.006× |
+| 512 | 6 | 1,656 | 1,645 | 0.993× | 0.958–1.015× |
+| 513 | 4 | 2,142 | 2,144 | 0.986× | 0.873–1.135× |
+| 1,024 | 6 | 3,730 | 3,713 | 1.028× | 0.870–1.188× |
+| 2,492 | 4 | 9,694 | 8,789 | 1.086× | 0.991–1.131× |
+
+The longer report benefits from several full chunks. The two bypass
+controls illustrate the timing noise, and the single-chunk serving case
+showed no consistent gain. The GPU stage improved in every direct pair.
+The Metal regression test includes a 1,088-input matrix, where eight lanes
+in the last group have work. Replacing just its final 64 weights' codes
+with zero failed the CPU comparison.
