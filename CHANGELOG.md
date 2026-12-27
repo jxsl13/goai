@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro with all Qwen3.6-35B-A3B routed experts on CPU, exact short-row projections reduced median one-token response time from 391 to 266 ms for an 8-token prompt and from 2,005 to 1,162 ms for a 64-token prompt (#2450).
 - gollama serves llama-server's native `/embeddings` and `/embedding`, and accepts `content` in place of `input` (#1877)
 - gollama serves llama-server's native `/completion` and `/completions`: several prompts and replies per request, `n_indent`, `t_max_predict_ms`, `grammar`, `json_schema`, `n_probs`, `response_fields` and timings (#1877)
 - `/infill` accepts the requests of the llama.vim and llama.vscode plugins. gollama refused them because of fields such as `id_slot`, `t_max_predict_ms` and `response_fields`. Its `tokens_cached` now counts the tokens in the cache after the reply, as in llama-server; `timings.cache_n` has the reused prompt tokens (#1877)

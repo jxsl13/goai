@@ -1013,6 +1013,15 @@ Compare complete output and response time in both cases.
     CPU profile to decide whether to change scheduling or the hot projection.
     [Host expert scheduling](perf-notes-host-experts.md#host-expert-scheduling).
 
+56. When an expert layer dominates prefill, count rows per expert and check
+    which matrix kernel actually runs at those sizes. Compare a lower
+    threshold for existing tiles against a tile built for short batches.
+    Keep the weight layout, route order and precision fixed. Check all
+    vocabulary logits on smaller architectures and use opposite-order pairs
+    on a loaded server to measure request latency. Warm the output length
+    used for timing, including decode when timing multiple generated tokens.
+    [Exact short-row projection on M2](perf-notes-host-experts.md#exact-short-row-projection-on-m2).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
