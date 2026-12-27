@@ -675,6 +675,19 @@ and then reused the balanced record when restarted. The host refused
 the Qwen3.8-27B default plan before reserving KV in this session. Its
 available memory was 2.72 GiB below the plan requirement.
 
+A later run on Qwen3.8-27B Q4_K_M closed that gap. Two simultaneous requests
+had 512 different prompt tokens each and 128 output tokens, in three
+interleaved repetitions. The profile planned one slot in all six starts, so
+one request waited for the other. The output matched the one-slot server.
+Prompt lookup speeds up the two prompts by different amounts, so the table
+lists them separately.
+
+| Speculation | Prompt | Explicit one slot | Latency profile | Retained |
+| --- | --- | ---: | ---: | ---: |
+| off | both | 9.15 tok/s | 9.15 tok/s | 100.06% |
+| auto | prompt A | 12.85 tok/s | 12.85 tok/s | 100.0% |
+| auto | prompt B | 35.38 tok/s | 35.36 tok/s | 99.9% |
+
 A scheduler fixture verifies that a 90.9% retention transition is
 rejected and that equally long requests can still share a step when
 their own reference rates meet the target. A mixed-length case checks
@@ -755,7 +768,8 @@ control launch still refused the fit before a successful retry.
 With the default reserve on the sampled host, the full Qwen3.8-27B
 and Qwen3.6-35B checkpoints needed another 5.75 and 8.22 GiB,
 respectively. The separate Qwen4-35B shard set declares
-`qwen4exp`, which the integrated server does not currently load.
+`qwen4exp`, which the integrated server did not load at the time. It
+does now, see the [Qwen4 notes](perf-notes-qwen4.md).
 
 ## Short Q8_0 projections in routed Qwen decode
 
@@ -7895,11 +7909,6 @@ Model counter reported 0.97 and 1.27 mW with the probe disabled and
 1.72 and 1.55 mW with it enabled. Each observation covered six seconds.
 These short GPU-only samples do not establish battery-life impact.
 
-The weight-reading result applies to the 0.8B checkpoint. Its effect on
-the 18 GiB checkpoint, a clean five-minute device-idle observation, and
-a bounded server policy that releases resources on battery or memory
-pressure remain open in [#2431](https://github.com/jxsl13/goai/issues/2431).
-
 A three-arm check on the same small model used the same kernel and
 queue for both active arms. After ten seconds, disabled pulses gave
 9.79 and 13.21 ms commit-to-start. Reading a scratch byte every
@@ -7907,3 +7916,265 @@ queue for both active arms. After ten seconds, disabled pulses gave
 frequency gave 0.72 and 1.71 ms. All 23 requests returned the same
 token and log probability. Other GPU activity overlapped this series,
 so its device-energy counters cannot isolate the cost of each arm.
+
+### Keeping an idle model mapped
+
+gollama now reads one byte of every weight and decoder buffer twice a
+second while the scheduler is idle. We timed whole HTTP requests on the
+same 19-core M2 Pro on AC power. Each request evaluated one prompt token
+and generated one, without prompt reuse, speculation or calibration, in
+one slot with 256 tokens of context. After each pause a second request
+followed at once. Every cell lists both runs, with the arms in opposite
+order and a fresh server for each. All replies had the same text. Before
+the start of each run the GPU was idle, and at most one utilization
+sample per pause reached 5%.
+
+| Model | Pause | `--keep-warm 0` | `--keep-warm 600` | Immediate repeat, off / on |
+|---|---:|---:|---:|---:|
+| Qwen3.8-27B Q4_K_M | 3 s | 348, 343 ms | 119, 123 ms | 110 / 114 ms |
+| Qwen3.8-27B Q4_K_M | 10 s | 355, 353 ms | 119, 118 ms | 110 / 115 ms |
+| Qwen3.8-27B Q4_K_M | 60 s | 353, 352 ms | 122, 120 ms | 110 / 114 ms |
+| Qwen3.8-27B Q4_K_M | 300 s | 402 ms | 124 ms | 110 / 116 ms |
+| Qwen3.6-35B-A3B Q4_K_M | 3 s | 287, 283 ms | 30, 33 ms | 26 / 24 ms |
+| Qwen3.6-35B-A3B Q4_K_M | 10 s | 284, 285 ms | 34, 32 ms | 25 / 25 ms |
+| Qwen3.5-9B Q4_K_M | 10 s | 125, 136 ms | 42, 47 ms | 33 / 37 ms |
+| Qwen3-4B Q4_K_M | 10 s | 75, 72 ms | 31, 32 ms | 20 / 24 ms |
+
+The five-minute row is a single pair. On the three dense models the
+repeat right after the first request is 3 to 6 ms slower with the reads.
+We did not find the cause.
+
+The 27B has 18 GiB of weights. A first version skipped the buffers mapped
+directly from the GGUF file, which hold most of them, and gained nothing
+(346–351 ms). Reading a few buffers is not enough, so a test checks that
+every weight type is covered.
+
+On the idle 27B server, the GPU energy counter read 0.9–2.1 mW without
+the reads and 1.5–2.7 mW with them, over 12 windows of five seconds
+each. The means are 1.2 and 1.8 mW. The process used 0.28 s of CPU time
+in 30 s instead of none. The energy counter covers the GPU alone.
+
+The reads stop `--keep-warm` seconds after the last request (300 by
+default), on battery power, in low power mode, when the kernel reports
+memory pressure, and at a serious thermal state. They start again with
+the next request.
+
+## Acceptance run on M2 Pro, 2026-12-24 (#1928)
+
+All runs use an M2 Pro (19 GPU cores, 32 GiB) and Q4_K_M checkpoints. Each
+server is a new process that starts when no other program loads the GPU.
+
+### Startup
+
+The first run found two faults. Three cached starts of Qwen3.5-9B printed
+pools of 549,760, 548,416 and 548,896 tokens. The calibration stored the
+largest pool that fit at that moment, so a few MiB less free memory gave a
+new plan. The plan now leaves headroom and stores the smaller size.
+
+| Checkpoint | Calibration | Cold start | Cached starts | `--calibrate off` | Four cached plans |
+|---|---:|---:|---:|---:|---|
+| Qwen3.5-9B | 14.1 s | 16.1 s | 0.38–0.42 s | 0.34–0.36 s | identical |
+| Qwen3-8B | 15.8 s | 18.0 s | 0.30–0.33 s | 0.32–0.33 s | identical |
+| Qwen3-4B | 17.0 s | 18.7 s | 0.18–0.20 s | 0.15–0.19 s | identical |
+
+The 9B row takes the start times from a repeat of five pairs. The added time
+was 30 to 70 ms per pair, 50 ms in the median. In the first series two cached
+starts took 2.49 s while another program used the GPU.
+
+The second fault concerns granite-4.2-3b. Its first calibration ended as
+provisional after 17.6 s, so gollama did not store it and calibrated again on
+the next start. The calibration measures one stream at the beginning and at
+the end and rejected a change above 3 %. Its own load warms the GPU:
+
+| Checkpoint | First | Last | Change |
+|---|---:|---:|---:|
+| granite-4.2-3b | 16.65 ms | 16.77 ms | 0.7 % |
+| granite-4.2-3b | 16.70 ms | 17.07 ms | 2.2 % |
+| granite-4.2-3b | 17.38 ms | 17.40 ms | 0.1 % |
+| granite-4.2-3b | 17.36 ms | 17.51 ms | 0.9 % |
+| Qwen3-4B | 18.59 ms | 18.95 ms | 1.9 % |
+| Qwen3-4B | 18.58 ms | 18.85 ms | 1.5 % |
+
+These six runs passed, but they come close to the limit. We did not record
+the change in the run that failed. A change of 3 to 6 % now gets a second
+look and passes if that stays within 6 % too. Larger changes, or no time
+for the second look, still make the result provisional.
+
+### One stream
+
+Median of three interleaved runs, 256 greedy tokens after about 800 prompt
+tokens. All twelve texts per model match.
+
+| Checkpoint | Speculation | Automatic | `--parallel 1` | Ratio |
+|---|---|---:|---:|---:|
+| Qwen3.5-9B | off | 31.48 | 31.45 | 1.001 |
+| Qwen3.5-9B | auto | 31.37 | 31.40 | 0.999 |
+| Qwen3-8B | off | 33.45 | 33.47 | 0.999 |
+| Qwen3-8B | auto | 33.27 | 33.26 | 1.000 |
+| Qwen3.8-27B | off | 9.12 | 9.12 | 0.999 |
+| Qwen3.8-27B | auto | 9.06 | 9.07 | 1.000 |
+
+The unit is tokens per second. The target is a ratio of at least 0.98.
+
+### Concurrent clients
+
+64 requests on Qwen3.5-9B with 144 prompt tokens (median) and 256 output
+tokens, seed 1867, 32 arrivals per second. The automatic plan runs before
+and after the fixed one.
+
+| Client cap | Automatic | Best fixed `--parallel` | Ratio | Median token gap, automatic / fixed |
+|---:|---:|---:|---:|---:|
+| 4 | 77.8, 78.7 | 78.2 (4) | 1.00 | 52 / 52 ms |
+| 8 | 113.5, 112.7 | 114.1 (8) | 0.99 | 64, 67 / 68 ms |
+| 16 | 152.7, 153.3 | 151.5 (16) | 1.01 | 85 / 85 ms |
+| 64 | 153.1, 153.0 | 173.4 (64) | 0.88 | 86 / 229 ms |
+
+Speeds are tokens per second over all clients. At 64 clients the balanced
+profile keeps 16 slots, because 64 slots stretch the gap between tokens to
+229 ms. The target of 95 % of the best fixed setting and the target of at
+most 100 ms exclude each other there. `--parallel 16` gives 153.1.
+
+A repeat of the 8-client row with a corrected clock gives 112.5 and 112.3
+against 111.4, and a median time to first token of 0.94 and 0.93 against
+1.05 s.
+
+24 requests with 4,802 prompt tokens (median) and 256 output tokens:
+
+| Client cap | Automatic | Fixed `--parallel` | Ratio | Median token gap, automatic / fixed |
+|---:|---:|---:|---:|---:|
+| 4 | 14.3, 14.4 | 14.4 (4) | 1.00 | 85, 93 / 93 ms |
+| 8 | 15.1, 15.1 | 15.2 (8) | 0.99 | 96, 93 / 93 ms |
+| 16 | 15.3, 15.3 | 15.3 (16) | 1.00 | 140, 140 / 140 ms |
+
+At 16 long clients the automatic plan misses the target of 100 ms. The
+8-client row shows that about 99 % of the speed is possible at 93 ms.
+The last section on pausing prompt rows closes this gap.
+
+The mixed load has 64 requests with 256 output tokens each. 62 prompts are
+short and two are long, up to 9,622 tokens. It ran after the prompt pauses
+described below were added.
+
+| Client cap | Automatic | Best fixed `--parallel` | Ratio | Median token gap, automatic / fixed |
+|---:|---:|---:|---:|---:|
+| 4 | 60.3, 60.4 | 61.0 (4) | 0.99 | 57 / 56 ms |
+| 8 | 79.3, 79.4 | 80.2 (8) | 0.99 | 85 / 82 ms |
+| 16 | 90.4, 90.3 | 91.5 (16) | 0.99 | 89 / 89 ms |
+| 64 | 90.1, 90.2 | 96.9 (64) | 0.93 | 89 / 312 ms |
+
+As with short requests, 64 slots are faster only at a gap far above 100 ms.
+
+### A slow timing that blocked admission
+
+Before the fix below, the 16-client row read 14.4 and 14.3 tokens/s against
+15.3, with gaps of 82 and 74 ms. The server stores the step times that it
+observes per batch width. One entry said 89.1 ms for five streams, next to
+50.7 ms for four and 59.2 ms for eight. Metal tests of another program had
+overlapped an earlier run, which probably caused it.
+
+The entry refused the fifth stream, because five streams looked slower in
+total than four. The batch then never reached five streams at that context
+length, so nothing corrected the entry, and a restart loaded it again. The
+gap of 74 ms was a side effect of the lost concurrency.
+
+Now a stored timing that refuses a request which the calibration would admit
+is dropped after 30 seconds and measured again. If it is slow again, the
+wait doubles, up to an hour. Both automatic runs in the table started from
+the bad entry.
+
+### Full context
+
+Three concurrent requests fill the context that gollama plans by default. The
+prompts run one after the other, so the times are those at which each request
+finished. Pageouts and swapouts are system-wide counters, and other programs
+ran on the machine. The target is zero pageouts, which no run met.
+
+| Model (M2 Pro, 32 GiB) | Prompt tokens each | Finished after | Pageouts | Swapouts |
+|---|---:|---:|---:|---:|
+| Qwen3-8B | 40,928 | 309, 621, 933 s | 9 | 0 |
+| Qwen2.5-Coder-7B | 32,736 | 164, 329, 494 s | 11 | 0 |
+| Qwen3.5-9B | 262,112 | 2,558, 5,118, 7,679 s | 135 | 0 |
+| Qwen3.6-35B-A3B | 87,584 | 383, 764, 1,145 s | 196 | 0 |
+| granite-4.2-3b | 131,040 | 1,077, 2,163, 3,253 s | 2 | 0 |
+| Phi-4-mini | 131,040 | 1,564, 3,132, 4,704 s | 142 | 17,700 |
+| Qwen3.8-27B | 42,368 | 553, 1,107, 1,660 s | 5,249 | 5,594 |
+| Qwen3-4B, first run | 149,920 | 3,027 s, two failed after about 3,817 s | 316 | 792,318 |
+| Qwen3-4B, second run | 140,096 | 2,746, 5,460, 8,157 s | not recorded | 55,992 |
+
+The check found three errors, all fixed:
+
+- The server refused prompts above 1 MiB of JSON.
+- `--timeout` ended every response after one hour, even while it waited or
+  streamed. The first run on Qwen3.5-9B lost two requests that way. The table
+  shows the run after the fix.
+- A macOS memory warning pauses the growth of the KV pool. With one running
+  request the scheduler failed it at once instead of waiting.
+
+The third error may explain the failed requests on Qwen3-4B, but that is not
+proven, because the first run did not record the error text. In the second run
+free memory was down to 0.1 GiB after 28 minutes, and macOS raised the warning
+nine times. The log samples the level every ten seconds, and each warning was
+gone in the next sample. All requests finished, without the fix.
+
+Qwen3-4B has 2.3 GiB of weights and a trained context of 262,144 tokens, so
+the KV pool takes what is left: 19 to 21 GiB, nearly all memory that was
+available at the start. Programs that need memory later then compete with it.
+`--ctx-size` or `--fit-target` leaves more room.
+
+A larger memory margin does not reach zero. We measured the counters with the
+GPU idle, then ran Qwen3.8-27B with two values of `--fit-target`, once each:
+
+| Arm | Prompt tokens each | Finished after | Pageouts | Per minute | Swapouts |
+|---|---:|---:|---:|---:|---:|
+| Idle, no model | – | 600 s | 0 | 0 | 0 |
+| 3 GiB margin | 31,712 | 405, 789, 1,174 s | 34 | 1.7 | 0 |
+| 1 GiB margin (default) | 77,184 | 1,260, 2,499, 3,738 s | 121 | 1.9 | 0 |
+
+All requests finished, and every sample showed the normal memory pressure
+level. Pageouts appeared only under load, at about the same rate with both
+margins. The 121 pages are 1.9 MiB in 62 minutes. The 3 GiB margin cut the
+planned context from 77,216 to 31,744 tokens, so the default stays at 1 GiB.
+The 5,594 swapouts of the earlier run on this model did not come back. That
+run planned a shorter context, and we did not find the cause.
+
+### Memory projection
+
+`TestMappedMetalMemoryProfile` ran on the merged code with all local
+checkpoints that it covers. The projected Metal allocation differs from the
+real one by at most 1.84 % (DeepSeek-V2-Lite). The second largest difference
+is 0.41 %. The limit is 5 %.
+
+### Pausing prompt rows when decoding misses its target
+
+A decode step that also reads 31 prompt rows takes more than 100 ms on
+Qwen3.5-9B. With 16 long clients some prompt is always waiting, so nearly
+every step was that slow. We tried three rules on the automatic plan. All
+rows come from interleaved runs of the loads above.
+
+1. **Admission.** Admit no request while the smoothed step time exceeds
+   100 ms. Rejected: prompts that are already admitted keep every step slow.
+2. **Smoothed step time.** Skip prompt rows in every second step while the
+   smoothed step time exceeds 100 ms. Rejected: it also slowed short bursts
+   that met the target on average.
+3. **Time credit.** Each decode step earns 100 ms and pays its own duration.
+   The credit starts at two seconds, which is also its limit. While it is
+   negative, every second step skips the prompt rows. Shipped.
+
+| Load | Rule | Tokens/s | Median token gap | Median first token |
+|---|---|---:|---:|---:|
+| 16 long clients | none | 15.3 | 140 ms | 217–218 s |
+| | admission | 15.2, 15.2 | 132, 131 ms | 217 s |
+| | smoothed | 15.0, 15.0 | 98, 98 ms | 218 s |
+| | credit | 15.1, 15.1 | 100, 100 ms | 217–218 s |
+| 16 short clients | none | 147.3–147.7 | 87–88 ms | 5.1–5.4 s |
+| | admission | 146.6, 146.0 | 86, 86 ms | 5.8, 5.9 s |
+| | smoothed | 142.5, 143.2 | 85, 85 ms | 6.4, 6.4 s |
+| | credit | 147.2, 147.4 | 87, 88 ms | 5.4, 5.4 s |
+| 8 long clients | none | 15.2 | 93–94 ms | 106–107 s |
+| | admission | 15.1, 15.1 | 95, 95 ms | 107 s |
+| | smoothed | 14.8, 14.8 | 93, 91 ms | 110, 111 s |
+| | credit | 14.9, 14.9 | 96, 98 ms | 109, 111 s |
+
+At 16 long clients the credit keeps 98.7 % of the speed and meets the
+target. At 8 long clients it costs 2 % and gains nothing. The target follows
+`--min-stream-tps` (10 by default). It is off with an explicit `--parallel`
+and in the latency profile, whose floor is close to a lone stream.

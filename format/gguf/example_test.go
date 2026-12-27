@@ -1,10 +1,12 @@
 package gguf_test
 
 import (
+	"bytes"
 	"fmt"
 	"sort"
 
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
 )
 
 // --- Level 1: trivial ---------------------------------------------------------
@@ -124,4 +126,37 @@ func ExampleRawFileHandle_Fingerprint() {
 	fmt.Println(len(id))
 	// Output:
 	// 32
+}
+
+// Read one row of a matrix from the file instead of the memory mapping.
+func ExampleTensorReader() {
+	model, err := gguf.OpenRawModel("testdata/sample.gguf")
+	if err != nil {
+		panic(err)
+	}
+	defer model.Close()
+	files, err := model.OpenTensorReader()
+	if err != nil {
+		panic(err)
+	}
+	defer files.Close()
+	weight, err := files.Section("dense_f32")
+	if err != nil {
+		panic(err)
+	}
+	row := make([]byte, 4*model.Tensors["dense_f32"].Shape[1])
+	if _, err := weight.ReadAt(row, int64(len(row))); err != nil {
+		panic(err)
+	}
+	fmt.Println(weight.Size(), len(row), bytes.Equal(row, model.Tensors["dense_f32"].Data[len(row):2*len(row)]))
+	// Output: 24 12 true
+}
+
+func ExampleQMatMulF32GroupInto() {
+	// Products without a half-precision kernel are declined, and the
+	// caller computes them with QMatMul.
+	x := tensor.New(tensor.F32, tensor.Shape{1, 256})
+	weights := []gguf.QuantTensor{{Shape: tensor.Shape{1, 256}, GGType: uint32(gguf.Q8_0)}}
+	fmt.Println(gguf.QMatMulF32GroupInto([][]float32{make([]float32, 1)}, x, weights))
+	// Output: false
 }

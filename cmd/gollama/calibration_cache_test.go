@@ -42,6 +42,7 @@ func TestCalibrationCacheKeyTracksRevisionModelAndPower(t *testing.T) {
 		{"low power", func(k *calibrationKey) { k.LowPower = true }},
 		{"operating system", func(k *calibrationKey) { k.OSVersion = "new" }},
 		{"KV storage", func(k *calibrationKey) { k.Q8 = true }},
+		{"KV value storage", func(k *calibrationKey) { k.Q4Values = true }},
 		{"admission profile", func(k *calibrationKey) { k.Profile = "latency" }},
 		{"minimum stream rate", func(k *calibrationKey) { k.MinStreamTPS = 12 }},
 	} {
@@ -289,6 +290,8 @@ func TestStartupCacheRemembersRecoveredPool(t *testing.T) {
 	}
 	check(settings{}, 8*gib, 8*gib)
 	check(settings{}, 5*gib, 8*gib)
+	check(settings{}, 15*gib/2, 15*gib/2)
+	check(settings{}, 8*gib, 8*gib)
 	check(settings{totalContext: 4096}, 9*gib, 8*gib)
 	check(settings{userSet: map[string]bool{"fit-target": true}}, 9*gib, 8*gib)
 	if rows := choosePrefill(cal, settings{}); rows != defaultPrefillRows {

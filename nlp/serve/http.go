@@ -103,6 +103,13 @@ type GenerationDefaults struct {
 	Seed *uint64
 	// SamplerOptions configure the sampler before request-specific options are applied.
 	SamplerOptions []nlp.SamplerOption
+	// Samplers is the order of the filters, as in llama-server's --samplers.
+	// Nil keeps the order of the sampler that SamplerOptions configure. Fields
+	// in a request override it and the two settings below.
+	Samplers []nlp.SamplerStage
+	// AdaptiveTarget and AdaptiveDecay configure [nlp.StageAdaptiveP]. Nil
+	// uses llama.cpp's defaults: -1, which disables it, and 0.9.
+	AdaptiveTarget, AdaptiveDecay *float64
 	// RepeatLastN sets the history window for repetition, frequency and
 	// presence penalties. Zero disables them. Nil keeps the sampler window.
 	// A request's repeat_last_n overrides this default.
@@ -119,6 +126,9 @@ type GenerationDefaults struct {
 	// Grammar is a GBNF grammar that constrains requests without a
 	// response_format, tools or ignore_eos. The model needs an EOS token.
 	Grammar string
+	// DRYLastN limits the history that DRY scans. Zero disables DRY, and -1
+	// scans everything. Nil keeps the range of the sampler.
+	DRYLastN *int
 	// DRYBreakers are strings at which DRY repetition matches stop, as
 	// llama.cpp's dry_sequence_breakers: every token whose text contains one
 	// of them is a breaker.
@@ -152,7 +162,7 @@ type Config struct {
 	Engine Engine
 	// Generation controls default completion settings.
 	Generation GenerationDefaults
-	// Embedder enables /v1/embeddings for this model.
+	// Embedder enables /v1/embeddings, /embeddings and /embedding.
 	Embedder EmbeddingEngine
 	// EmbeddingSuffix is appended to tokenized text inputs.
 	EmbeddingSuffix []int
@@ -165,6 +175,13 @@ type Config struct {
 	Vision *Vision
 	// Audio accepts a WAV recording in a chat message.
 	Audio *Audio
+	// PrefillToolTurn, when present, receives a request whose prompt starts
+	// the conversation's next one, once a reply has called a tool. An engine
+	// can evaluate it while the tool runs. The server calls it only when the
+	// next prompt will differ from the tokens just generated, which happens
+	// when the client leaves out the reasoning, and when no other request has
+	// arrived. See [gpu.BatchScheduler.Prefill].
+	PrefillToolTurn func(gpu.BatchRequest)
 	// Metrics, when present, reports scheduler state for /metrics.
 	Metrics func() gpu.BatchMetrics
 	// DisableMetrics returns HTTP 501 from /metrics instead of exposing counters.
@@ -272,6 +289,12 @@ func New(cfg Config) (http.Handler, error) {
 		cfg.Generation.RepeatLastN = new(*n)
 	}
 	cfg.Generation.SamplerOptions = slices.Clone(cfg.Generation.SamplerOptions)
+	cfg.Generation.Samplers = slices.Clone(cfg.Generation.Samplers)
+	for _, v := range []**float64{&cfg.Generation.AdaptiveTarget, &cfg.Generation.AdaptiveDecay} {
+		if *v != nil {
+			*v = new(**v)
+		}
+	}
 	cfg.Generation.LogitBias = maps.Clone(cfg.Generation.LogitBias)
 	for id, bias := range cfg.Generation.LogitBias {
 		if id < 0 || id >= cfg.Vocabulary || !(bias >= -100 && bias <= 100 || math.IsInf(float64(bias), -1)) {
@@ -285,6 +308,12 @@ func New(cfg Config) (http.Handler, error) {
 		if _, err := nlp.NewGrammarGuide(cfg.Generation.Grammar, nil); err != nil {
 			return nil, fmt.Errorf("serve: default grammar: %w", err)
 		}
+	}
+	if n := cfg.Generation.DRYLastN; n != nil {
+		if *n < -1 {
+			return nil, fmt.Errorf("serve: invalid default DRY range %d", *n)
+		}
+		cfg.Generation.DRYLastN = new(*n)
 	}
 	cfg.Generation.DRYBreakers = slices.Clone(cfg.Generation.DRYBreakers)
 	if slices.Contains(cfg.Generation.DRYBreakers, "") {
@@ -383,6 +412,7 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
+	mux.HandleFunc("GET /v1/health", s.health)
 	if cfg.DisableMetrics {
 		mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusNotImplemented, "metrics_disabled", "This server does not support the metrics endpoint")
@@ -391,13 +421,28 @@ func New(cfg Config) (http.Handler, error) {
 		mux.HandleFunc("GET /metrics", s.metrics)
 	}
 	mux.HandleFunc("GET /v1/models", s.models)
+	mux.HandleFunc("GET /models", s.models)
+	mux.HandleFunc("POST /tokenize", s.tokenize)
+	mux.HandleFunc("POST /detokenize", s.detokenize)
 	if cfg.Engine != nil {
-		mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-			s.complete(w, r, true)
-		})
+		// llama-server also serves these paths without /v1. Its other short
+		// paths answer in a different format.
+		for _, prefix := range []string{"", "/v1"} {
+			mux.HandleFunc("POST "+prefix+"/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+				s.complete(w, r, true)
+			})
+			mux.HandleFunc("POST "+prefix+"/chat/completions/input_tokens", s.countChatTokens)
+			mux.HandleFunc("POST "+prefix+"/responses", s.responses)
+			mux.HandleFunc("POST "+prefix+"/responses/input_tokens", s.countResponseTokens)
+		}
+		mux.HandleFunc("POST /apply-template", s.applyTemplate)
+		mux.HandleFunc("POST /v1/messages", s.messages)
+		mux.HandleFunc("POST /v1/messages/count_tokens", s.countMessageTokens)
 		mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
 			s.complete(w, r, false)
 		})
+		mux.HandleFunc("POST /completion", s.completion)
+		mux.HandleFunc("POST /completions", s.completion)
 		mux.HandleFunc("POST /infill", s.infill)
 		mux.HandleFunc("GET /lora-adapters", s.listLoRA)
 		mux.HandleFunc("POST /lora-adapters", s.setLoRA)
@@ -407,7 +452,9 @@ func New(cfg Config) (http.Handler, error) {
 			mux.HandleFunc("POST "+path, s.rerank)
 		}
 	} else if cfg.Embedder != nil {
-		mux.HandleFunc("POST /v1/embeddings", s.embed)
+		for path, native := range map[string]bool{"/v1/embeddings": false, "/embeddings": true, "/embedding": true} {
+			mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) { s.embed(w, r, native) })
+		}
 	}
 	return mux, nil
 }
@@ -449,6 +496,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	if other, ok := w.(interface{ writeAPIError(int, string) }); ok {
+		other.writeAPIError(status, message)
+		return
+	}
 	kind := "invalid_request_error"
 	if status == http.StatusNotImplemented {
 		kind = "not_supported_error"

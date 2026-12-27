@@ -22,6 +22,7 @@ import (
 
 type settings struct {
 	fastCachedAttention bool
+	headScreen          bool
 	logging             logSettings
 	log                 *serverLog
 	// slotSavePath is --slot-save-path, the directory for slot files.
@@ -31,6 +32,8 @@ type settings struct {
 	cacheDiskMaxMiB    int
 	cacheRAMMiB        int
 	cacheIdleSlots     bool
+	keepWarmSeconds    int
+	toolPrefill        bool
 	cacheDiskMinTokens int
 	checkpointMinStep  int
 	ctxCheckpoints     int
@@ -79,6 +82,8 @@ type settings struct {
 	cpuExpertCount                            int
 	cpuExpertLayers                           []int
 	cpuFFNCount                               int
+	cpuPrefill                                bool
+	expertCacheMiB                            int
 	cpuFFNLayers                              []int
 	tensorOverrides                           expertOverrides
 	cpuOnly, autoOffload                      bool
@@ -137,6 +142,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var repeatLastN, mirostat int
 	var mirostatEta, mirostatTau float64
 	var specType, cacheTypeK, cacheTypeV, draftTypeK, draftTypeV string
+	var samplers []nlp.SamplerStage
+	var adaptiveTarget, adaptiveDecay float64
 	var dryMultiplier, dryBase float64
 	var dryAllowed, dryLastN int
 	var dryBreakers []string
@@ -180,7 +187,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
 	fs.BoolVar(&cfg.reusePort, "reuse-port", false, "allow multiple servers to bind the same TCP port")
 	fs.Int64Var(&pingSeconds, "sse-ping-interval", 30, "idle seconds between SSE keepalives, -1 to disable")
-	fs.Int64Var(&timeoutSeconds, "timeout", 3600, "HTTP read and write timeout in seconds, 0 to disable")
+	fs.Int64Var(&timeoutSeconds, "timeout", 3600, "longest single HTTP read or write in seconds, 0 to disable")
 	fs.IntVar(&cfg.totalContext, "ctx-size", 0, "total context tokens across parallel generation slots, 0 to plan from the model and available memory")
 	fs.IntVar(&cfg.parallel, "parallel", -1, "number of server slots, -1 for adaptive admission")
 	fs.IntVar(&cfg.threads, "threads", -1, "CPU worker limit for Go operations, -1 to keep the Go runtime setting")
@@ -231,6 +238,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
 	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
 	fs.IntVar(&cfg.cacheRAMMiB, "cache-ram", 8192, "idle Metal prompt cache in MiB, 0 retains only slot KV, -1 sets no additional limit")
+	fs.BoolVar(&cfg.toolPrefill, "tool-prefill", true, "while a client runs a tool, evaluate the part of its next prompt that is already known; other requests come first, and it pauses on battery power")
+	fs.IntVar(&cfg.keepWarmSeconds, "keep-warm", 300, "seconds after the last request during which the idle GPU keeps the model mapped, so the next request starts at once; 0 disables, and it stops on battery power, in low power mode and under memory pressure")
 	fs.BoolVar(&cfg.cacheIdleSlots, "cache-idle-slots", true, "apply the unified prompt cache budget to unselected slots on admission")
 	fs.BoolFunc("no-cache-idle-slots", "keep idle slots available until the KV pool needs their pages", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -260,6 +269,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return err
 	})
 	fs.BoolVar(&cfg.propsEndpoint, "props", false, "accept POST /props, as llama-server does; no property can be changed yet")
+	fs.BoolVar(&cfg.headScreen, "head-screen", true, "find greedy tokens with a copy of the high bits of a Q6_K output head on Metal, if memory allows")
 	fs.BoolVar(&cfg.fastCachedAttention, "fast-cached-attention", false, "allow alternative Metal F16 cached-attention reductions that can change logits")
 	fs.BoolVar(&cfg.warmup, "warmup", true, "run one model step before accepting requests")
 	fs.BoolFunc("no-warmup", "skip the serving model warmup", func(value string) error {
@@ -339,7 +349,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cpuMoE, "cpu-moe", false, "run all Qwen3.5 MoE routed experts on the CPU")
 	fs.Func("override-tensor", "place Qwen MoE expert groups by tensor pattern (PATTERN=CPU,...)", cfg.tensorOverrides.add)
 	fs.IntVar(&cfg.cpuExpertCount, "n-cpu-moe", 0, "run routed experts in the first N Qwen3.5 MoE layers on the CPU")
+	fs.BoolVar(&cfg.cpuPrefill, "cpu-prefill", false, "let the CPU compute a quarter of the dense FFN gate and up projections of long prompt batches next to Metal (M2 Pro, Q4_K weights)")
 	fs.IntVar(&cfg.cpuFFNCount, "n-cpu-ffn", 0, "keep the dense FFN weights of the first N layers on the CPU (dense models; for MoE experts use --n-cpu-moe)")
+	fs.IntVar(&cfg.expertCacheMiB, "moe-cache-mib", 0, "memory in MiB for the routed experts of a Qwen3.5 MoE model, the others are read from the GGUF when needed; 0 disables this, unset uses it only if the model does not fit")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, mtp, or draft")
 	fs.StringVar(&calibrate, "calibrate", "auto", "Metal calibration: auto, off, force, or only")
@@ -347,7 +359,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.planning.profile, "profile", "balanced", "Metal planner profile: balanced, latency, or throughput")
 	fs.Float64Var(&cfg.planning.minStreamTPS, "min-stream-tps", 10, "minimum decode tokens per second for an admitted stream")
 	fs.StringVar(&mlaCache, "mla-cache", "compact", "DeepSeek-V2 Metal KV layout: compact or reconstructed (contiguous F16 per head)")
-	fs.StringVar(&kvType, "kv-type", "f16", "Metal attention cache: f16 or q8")
+	fs.StringVar(&kvType, "kv-type", "f16", "Metal attention cache: f16, q8, or q8q4 (Q8 keys, four-bit values)")
 	fs.StringVar(&fit, "fit", "on", "fit automatic Metal allocations to available memory: on or off")
 	fs.Int64Var(&cfg.planning.fitMarginMiB, "fit-target", 0, "unused host and Metal working-set margin in MiB")
 	fs.IntVar(&cfg.planning.fitContext, "fit-ctx", 0, "minimum context tokens for automatic Metal fitting")
@@ -392,10 +404,27 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Float64Var(&topNSigma, "top-n-sigma", -1, "default top-n-sigma threshold, -1 to disable")
 	fs.Float64Var(&xtcProbability, "xtc-probability", 0, "default XTC probability, 0 to disable")
 	fs.Float64Var(&xtcThreshold, "xtc-threshold", 0.1, "default XTC threshold, above 0.5 disables XTC")
+	for _, name := range []string{"samplers", "sampler-seq"} {
+		usage := "samplers in the order they run, one letter each, such as edskypmxt"
+		if name == "samplers" {
+			usage = "samplers in the order they run, separated by ';', such as top_k;top_p;temperature"
+		}
+		fs.Func(name, usage, func(v string) error {
+			var err error
+			if name != "samplers" {
+				samplers, err = nlp.ParseSamplerSequence(v)
+			} else if samplers = []nlp.SamplerStage{}; v != "" {
+				samplers, err = nlp.ParseSamplerStages(strings.Split(v, ";")...)
+			}
+			return err
+		})
+	}
+	fs.Float64Var(&adaptiveTarget, "adaptive-target", -1, "default target probability of adaptive_p in --samplers, negative to disable")
+	fs.Float64Var(&adaptiveDecay, "adaptive-decay", 0.9, "default decay of adaptive_p, from 0 to 0.99")
 	fs.Float64Var(&dryMultiplier, "dry-multiplier", 0, "default DRY multiplier, 0 to disable")
 	fs.Float64Var(&dryBase, "dry-base", 1.75, "default DRY base, at least 1")
 	fs.IntVar(&dryAllowed, "dry-allowed-length", 2, "default longest repetition DRY leaves alone")
-	fs.IntVar(&dryLastN, "dry-penalty-last-n", -1, "history tokens DRY scans, -1 for the whole context, 0 to disable")
+	fs.IntVar(&dryLastN, "dry-penalty-last-n", 64, "history tokens DRY scans, -1 for the whole context, 0 to disable")
 	fs.Func("dry-sequence-breaker", "add a DRY sequence breaker, replacing the defaults; none for no breakers", func(v string) error {
 		dryBreakers = append(dryBreakers, unescapeBreaker(v))
 		return nil
@@ -499,7 +528,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.draft.layers, "spec-draft-ngl", "auto", "draft model layers on Metal: auto, all, or a full-offload layer count")
 	fs.StringVar(&cfg.draft.device, "spec-draft-device", "", "draft model device: "+metalDeviceID+" (see --list-devices)")
 	fs.StringVar(&cacheTypeK, "cache-type-k", "", "llama-server KV type for K: f16 or q8_0 (sets --kv-type)")
-	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16 or q8_0 (sets --kv-type)")
+	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16, q8_0, or q4_0 with q8_0 for K (sets --kv-type)")
 
 	for _, option := range settingOptions {
 		for _, alias := range option.aliases {
@@ -612,6 +641,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"repeat-penalty", repetition, 0, math.MaxFloat64},
 		{"presence-penalty", presence, -2, 2}, {"frequency-penalty", frequency, -2, 2},
 		{"typical", typical, 0, 1}, {"xtc-probability", xtcProbability, 0, 1}, {"xtc-threshold", xtcThreshold, 0, 1},
+		{"adaptive-target", adaptiveTarget, -math.MaxFloat64, 1}, {"adaptive-decay", adaptiveDecay, 0, 0.99},
 		{"top-n-sigma", topNSigma, -math.MaxFloat64, math.MaxFloat64},
 		{"dynatemp-range", dynaRange, 0, math.MaxFloat64}, {"dynatemp-exp", dynaExp, math.SmallestNonzeroFloat64, math.MaxFloat64},
 	} {
@@ -632,11 +662,17 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			nlp.WithTypical(typical), nlp.WithTopNSigma(topNSigma),
 			nlp.WithXTC(xtcProbability), nlp.WithXTCThreshold(xtcThreshold),
 			// llama-server's chain filters first and applies the temperature last.
-			nlp.WithTemperatureLast(),
+			nlp.WithTemperatureLast(), nlp.WithDynamicTemperature(dynaRange, dynaExp),
 		},
 	}
-	if dynaRange > 0 {
-		cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDynamicTemperature(dynaRange, dynaExp))
+	cfg.generation.Samplers = samplers
+	cfg.generation.AdaptiveTarget, cfg.generation.AdaptiveDecay = &adaptiveTarget, &adaptiveDecay
+	if !slices.Contains(samplers, nlp.StageAdaptiveP) {
+		for _, name := range []string{"adaptive-target", "adaptive-decay"} {
+			if provided[name] {
+				cfg.compatNotes = append(cfg.compatNotes, "gollama: --"+name+" only affects requests that list adaptive_p, because --samplers does not")
+			}
+		}
 	}
 	if seed >= 0 {
 		cfg.generation.Seed = new(uint64(seed))
@@ -756,6 +792,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			return cfg, fmt.Errorf("--spec-draft-type-k/--spec-draft-type-v: %w", err)
 		}
 		if cfg.speculative == gpu.SpeculativeDraft {
+			if mode == "q8q4" {
+				return cfg, fmt.Errorf("gollama: --spec-draft-type-v must be f16 or q8_0")
+			}
 			cfg.draft.q8KV = mode == "q8"
 		} else {
 			cfg.compatNotes = append(cfg.compatNotes, "draft cache types have no effect without --spec-type draft-simple")
@@ -794,10 +833,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("gollama: --profile must be balanced, latency, or throughput")
 	}
 	switch kvType {
-	case "f16", "q8":
-		cfg.planning.q8KV = kvType == "q8"
+	case "f16", "q8", "q8q4":
+		cfg.planning.q8KV, cfg.planning.q4Values = kvType != "f16", kvType == "q8q4"
 	default:
-		return cfg, fmt.Errorf("gollama: --kv-type must be f16 or q8")
+		return cfg, fmt.Errorf("gollama: --kv-type must be f16, q8, or q8q4")
 	}
 	switch mlaCache {
 	case "compact":
@@ -842,6 +881,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if cfg.cpuExpertCount < 0 {
 		return cfg, fmt.Errorf("gollama: --n-cpu-moe must be nonnegative")
+	}
+	if cfg.expertCacheMiB < 0 {
+		return cfg, fmt.Errorf("gollama: --moe-cache-mib must be nonnegative")
 	}
 	if cfg.cpuFFNCount < 0 {
 		return cfg, fmt.Errorf("gollama: --n-cpu-ffn must be nonnegative")
@@ -1030,8 +1072,14 @@ func (cfg settings) validateNoAdapters() error {
 	if cfg.cpuExpertCount > 0 || len(cfg.tensorOverrides) > 0 {
 		return fmt.Errorf("gollama: CPU expert overrides require Metal generation")
 	}
+	if cfg.expertCacheMiB > 0 {
+		return fmt.Errorf("gollama: --moe-cache-mib requires Metal generation")
+	}
 	if cfg.cpuFFNCount > 0 {
 		return fmt.Errorf("gollama: --n-cpu-ffn requires Metal generation")
+	}
+	if cfg.cpuPrefill {
+		return fmt.Errorf("gollama: --cpu-prefill requires Metal generation")
 	}
 	if len(cfg.control.files) != 0 {
 		return fmt.Errorf("gollama: control vectors need Metal generation (no --embedding or CPU-only serving)")
@@ -1218,6 +1266,7 @@ var settingOptions = []settingOption{
 	{"override-tensor", "LLAMA_ARG_OVERRIDE_TENSOR", []string{"ot"}},
 	{"cpu-moe", "LLAMA_ARG_CPU_MOE", []string{"cmoe"}},
 	{"n-cpu-moe", "LLAMA_ARG_N_CPU_MOE", []string{"ncmoe"}},
+	{"moe-cache-mib", "LLAMA_ARG_MOE_CACHE_MIB", nil},
 	{"n-cpu-ffn", "LLAMA_ARG_N_CPU_FFN", []string{"ncffn"}},
 	{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 	{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
@@ -1279,6 +1328,10 @@ var settingOptions = []settingOption{
 	{"dynatemp-exp", "", nil},
 	{"top-n-sigma", "", []string{"top-nsigma"}},
 	{"xtc-probability", "", nil},
+	{"samplers", "", nil},
+	{"sampler-seq", "", []string{"sampling-seq"}},
+	{"adaptive-target", "", nil},
+	{"adaptive-decay", "", nil},
 	{"xtc-threshold", "", nil},
 	{"spec-type", "", nil},
 	{"spec-ngram-mod-n-match", "", nil},

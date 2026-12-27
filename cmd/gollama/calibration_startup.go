@@ -42,7 +42,9 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		if err != nil {
 			return startupPlan{}, err
 		}
-		if arch, _ := raw.Metadata["general.architecture"].(string); visionArchitecture(arch) {
+		arch, _ := raw.Metadata["general.architecture"].(string)
+		cfg.planning.vision.batches = sharesMediaDecoder(arch, true)
+		if visionArchitecture(arch) {
 			cfg.planning.vision, err = cfg.planning.vision.withImageCache(model.StatePerStream)
 			if err != nil {
 				return startupPlan{}, err
@@ -71,7 +73,9 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		return startupPlan{}, err
 	}
 	report := startupPlan{Plan: fallback, Host: host, Model: model, Profile: cfg.planning.profile, Source: "off", KVType: "f16"}
-	if cfg.planning.q8KV {
+	if cfg.planning.q4Values {
+		report.KVType = "q8q4"
+	} else if cfg.planning.q8KV {
 		report.KVType = "q8"
 	} else if cfg.planning.reconstructedMLA {
 		report.KVType = "f16-reconstructed"
@@ -80,6 +84,11 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		return report, nil
 	}
 	report.Source = "bandwidth fallback"
+	if initial.ExpertSlots > 0 {
+		// Step times depend on the experts that happen to be in memory.
+		report.Source = "off: experts are read on demand"
+		return report, nil
+	}
 	if (!model.Batchable && !cfg.planning.q8KV) || initial.MaxContext < 12 {
 		return report, nil
 	}
@@ -156,6 +165,16 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		report.cache = calibrationRecord{}
 		return report, nil
 	}
+	if report.Source == "fresh" && cfg.automaticPool() {
+		// The largest pool of today rarely fits again tomorrow. Plan as if
+		// free memory had dropped a little, which leaves headroom.
+		settled, tighter := cfg, host
+		settled.planning.calibratedPool = chosen.PoolBytes
+		tighter.HostAvailable -= 16 << 20
+		if p, err := MakePlan(tighter, model, measured, settled); err == nil && p.Capacity == chosen.Capacity {
+			chosen = p
+		}
+	}
 	report.Plan = chosen
 	if err := report.saveStartupCalibration(cfg); err != nil {
 		fmt.Fprintf(atLevel(log, logWarning), "gollama: warning: could not write calibration cache: %v\n", err)
@@ -167,9 +186,11 @@ func (s *startupPlan) saveStartupCalibration(cfg settings) error {
 	if s.CachePath == "" {
 		return nil
 	}
-	// Only write a cache hit to anchor a larger automatic pool.
-	grow := s.Source == "cache" && cfg.automaticPool() && s.Plan.PoolBytes > s.cache.PoolBytes
-	if s.Source != "fresh" && !grow {
+	// Only write a cache hit to anchor a larger automatic pool, or one that
+	// is a little smaller. A large drop comes from another program.
+	drop := s.cache.PoolBytes - s.Plan.PoolBytes
+	moved := s.Source == "cache" && cfg.automaticPool() && s.Plan.PoolBytes > 0 && drop != 0 && drop < 2*poolTolerance(s.cache.PoolBytes)
+	if s.Source != "fresh" && !moved {
 		return nil
 	}
 	unlock, err := lockCalibration(s.CachePath)
@@ -177,7 +198,7 @@ func (s *startupPlan) saveStartupCalibration(cfg settings) error {
 		return err
 	}
 	defer unlock()
-	if grow {
+	if moved {
 		latest, err := readCalibration(s.CachePath)
 		if err != nil || latest == nil || latest.PoolBytes != s.cache.PoolBytes {
 			return err
@@ -292,7 +313,7 @@ func calibrationProbePlan(plan Plan, model gpu.ModelMemory, cfg settings, budget
 	// Leave a page for the timed steps following the 16K midpoint.
 	probe.MaxContext = min(16*1024+32, plan.MaxContext)
 	probe.Speculation = gpu.SpeculativeAuto
-	req := gpu.MetalMemoryRequest{Slots: probe.Capacity, Context: probe.MaxContext, Q8: cfg.planning.q8KV, Budget: budget}
+	req := gpu.MetalMemoryRequest{Slots: probe.Capacity, Context: probe.MaxContext, Q8: cfg.planning.q8KV, Q4Values: cfg.planning.q4Values, Budget: budget}
 	if plan.PoolTokens > 0 {
 		// The long anchor and short grid reuse the same pages. Allow
 		// every probe slot to cross the page boundary at 512 tokens.

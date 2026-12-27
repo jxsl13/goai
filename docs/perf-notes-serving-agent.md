@@ -286,3 +286,49 @@ Flipt continuation it reproduced all five vectors from the previous
 warm path. This change protects ordinary prompt forks when an empty slot
 and tail page are available. Scheduling background work and bounding
 foreground admission delay remain separate checks for #2448.
+
+### The next prompt while a tool runs
+
+gollama does this work since December 23, 2026. After a reply with a tool
+call it renders the conversation twice with different dummy results. The
+tokens that both prompts share are known before the tool returns, whatever
+the template. If they differ from the tokens just generated, for example
+because the client leaves out the reasoning, `gpu.BatchScheduler.Prefill`
+evaluates them while no request runs or waits.
+
+On an M2 Pro, ask for a file of ten unit tests and return the tool result
+after five seconds without the reasoning. Each run starts a new server, and
+the two settings run in alternating order. The time covers a whole HTTP
+request with one output token.
+
+| Model | Next prompt | Cached, off → on | First token, off | First token, on |
+|---|---:|---:|---:|---:|
+| Qwen3.5-9B Q4_K_M | 1,775 | 785 → 1,761 | 3,472, 3,085 ms | 83, 80 ms |
+| Qwen3.8-27B Q4_K_M | 2,102 | 827 → 1,280 | 12,820, 12,649 ms | 8,387, 8,390 ms |
+
+Five seconds are not enough for the 27B model, whose request continued from
+what was done. Qwen3-4B does not reason, its next prompt repeats the
+generated tokens, and nothing is evaluated ahead.
+
+A request with another prompt has to wait for the step in progress. Steps
+have at least 32 rows and grow while they take less than 50 ms. On the 27B
+model 32 rows take about 0.35 s. We sent it an unrelated prompt of 318 tokens
+1.5 s after the tool call, and compared smaller steps:
+
+| Rows per step | Unrelated request | Tokens ready after five seconds |
+|---|---:|---:|
+| Off | 3,356 ms | |
+| 8 | 3,426, 3,421 ms | 277 |
+| 16 | 3,518, 3,523 ms | 325 |
+| **32** | 3,631, 3,627 ms | 453 |
+
+We kept 32 rows, because the expected next request comes from the same
+conversation. At 0.3 s after the call the times with 32 rows were 3,382 and
+3,378 ms, and 3,548 and 3,337 ms without background work.
+
+The prediction follows the client. If earlier assistant messages came back
+with their reasoning, so does the predicted one. With no such message yet,
+the server cannot know and evaluates nothing, so the first tool call of a
+conversation gains nothing. The same holds for conversations with images or
+audio. gollama also skips the work on battery power, in low power mode, under
+memory pressure and on a hot machine.

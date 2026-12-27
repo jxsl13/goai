@@ -102,6 +102,22 @@ func TestKQuantHalfGroupMatchesSingleProjections(t *testing.T) {
 		if !ok {
 			t.Fatalf("declined eligible group with %d rows and %d projections", m, count)
 		}
+		into := make([][]float32, count)
+		for i, w := range weights[:count] {
+			into[i] = make([]float32, m*w.Shape[0])
+		}
+		if !QMatMulF32GroupInto(into, x, weights[:count]) {
+			t.Fatalf("declined caller-owned results with %d rows", m)
+		}
+		for i := range into {
+			if !slices.Equal(into[i], out[i].Storage().F32()) {
+				t.Fatalf("caller-owned results of projection %d differ", i)
+			}
+		}
+		into[0] = into[0][1:]
+		if QMatMulF32GroupInto(into, x, weights[:count]) {
+			t.Fatal("accepted a short result buffer")
+		}
 		for i, w := range weights[:count] {
 			want, err := QMatMulF32(x, w.Data, QuantType(w.GGType), w.Shape[0], k)
 			if err != nil {

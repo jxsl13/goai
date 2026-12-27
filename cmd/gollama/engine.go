@@ -54,6 +54,9 @@ func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPla
 			config.ObserveDecode = engine.admission.observe
 		}
 	}
+	if cfg.keepWarmSeconds > 0 {
+		config.KeepWarm = keepWarm(time.Duration(cfg.keepWarmSeconds)*time.Second, hwprobe.Probe)
+	}
 	if plan.Speculation == gpu.SpeculativeDraft {
 		if config.Draft, err = openDraftModel(cfg, plan); err != nil {
 			dec.Close()
@@ -129,7 +132,7 @@ func (cfg *settings) loadBatchOptions(raw *gguf.RawFileHandle) error {
 	if err != nil {
 		return err
 	}
-	if !cfg.planning.reconstructedMLA && len(directions) == 0 && len(cfg.lora) == 0 && len(cfg.cpuExpertLayers) == 0 && len(cfg.cpuFFNLayers) == 0 {
+	if !cfg.planning.reconstructedMLA && len(directions) == 0 && len(cfg.lora) == 0 && len(cfg.cpuExpertLayers) == 0 && len(cfg.cpuFFNLayers) == 0 && !cfg.cpuPrefill {
 		return nil
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
@@ -146,6 +149,10 @@ func (cfg *settings) loadBatchOptions(raw *gguf.RawFileHandle) error {
 	if len(cfg.cpuFFNLayers) > 0 {
 		options = append(options, gpu.WithMetalCPUFFN(cfg.cpuFFNLayers))
 		fmt.Fprintf(layout, "cpu-ffn=%v\n", cfg.cpuFFNLayers)
+	}
+	if cfg.cpuPrefill {
+		options = append(options, gpu.WithMetalCPUPrefill())
+		fmt.Fprintln(layout, "cpu-prefill")
 	}
 	for layer, dir := range directions {
 		if dir != nil {
@@ -181,6 +188,9 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 		ReusePrompt:   cfg.cachePrompt, Speculative: plan.Speculation, LookupLimit: plan.LookupLimit,
 		Ngram:                     cfg.ngram,
 		DisableContinuousBatching: cfg.noContinuousBatching,
+	}
+	if plan.Admission.Adaptive && plan.Admission.retainedTPS == 0 && plan.Admission.MinStreamTPS > 0 {
+		config.TargetStep = time.Duration(min(float64(time.Hour), float64(time.Second)/plan.Admission.MinStreamTPS))
 	}
 	config.MaxCheckpoints = cfg.ctxCheckpoints
 	if cfg.userSet["ctx-checkpoints"] && cfg.ctxCheckpoints == 0 {
@@ -231,11 +241,11 @@ func openPlannedDecoderWithOptions(raw *gguf.RawFileHandle, cfg settings, plan P
 	if plan.Capacity < 1 || plan.MaxContext < 1 {
 		return nil, fmt.Errorf("gollama: invalid planned Metal capacity")
 	}
-	batched := cfg.planning.reconstructedMLA || plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(cfg.lora) != 0 || len(cfg.control.files) != 0
+	batched := cfg.planning.reconstructedMLA || plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || plan.ExpertSlots > 0 || cache || len(cfg.lora) != 0 || len(cfg.control.files) != 0
 	switch {
 	case batched && cfg.planning.q8KV && plan.PoolBytes == 0:
 		return nil, fmt.Errorf("gollama: Q8 Metal KV serves several sequences only from the shared KV pool")
-	case batched || (len(cfg.cpuExpertLayers) > 0 || len(cfg.cpuFFNLayers) > 0) && !cfg.planning.q8KV:
+	case batched || (len(cfg.cpuExpertLayers) > 0 || len(cfg.cpuFFNLayers) > 0 || cfg.cpuPrefill) && !cfg.planning.q8KV:
 		options := []gpu.MetalBatchOption{
 			gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache),
 			gpu.WithMetalSlotPromptSimilarity(float32(cfg.slotSimilarity)),
@@ -243,11 +253,19 @@ func openPlannedDecoderWithOptions(raw *gguf.RawFileHandle, cfg settings, plan P
 		if cfg.fastCachedAttention {
 			options = append(options, gpu.WithMetalFastCachedAttentionRows(plan.PrefillChunk))
 		}
-		if cfg.planning.q8KV {
+		if plan.HeadScreen {
+			options = append(options, gpu.WithMetalHeadScreen())
+		}
+		if cfg.planning.q4Values {
+			options = append(options, gpu.WithMetalKVQ8Q4())
+		} else if cfg.planning.q8KV {
 			options = append(options, gpu.WithMetalKVQ8())
 		}
 		if cfg.userSet["cache-ram"] && cfg.cacheRAMMiB == 0 {
 			options = append(options, gpu.WithMetalSlotOnlyCache())
+		}
+		if plan.ExpertSlots > 0 {
+			options = append(options, gpu.WithMetalExpertStream(plan.ExpertSlots))
 		}
 		options = append(options, cfg.batchOptions...)
 		if cfg.cacheDisk != "" {

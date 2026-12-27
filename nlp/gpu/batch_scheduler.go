@@ -63,7 +63,13 @@ type BatchSchedulerConfig struct {
 	// admission selects a slot. False charges only detached pages and extra
 	// snapshots. The KV pool can always reclaim idle slots under pressure.
 	CacheIdleSlots *bool
-	// Speculative controls prompt lookup for greedy requests on supporting decoders.
+	// Speculative controls prompt lookup on supporting decoders. Metal verifies
+	// drafts with the request's own sampler, grammar and biases, which run once
+	// per emitted token as in ordinary decoding. Several rows evaluated together
+	// round differently from one row, so a fixed seed repeats the tokens of
+	// ordinary decoding only while that does not change a draw. Requests for log
+	// probabilities decode without drafts, and MTP and draft models serve greedy
+	// requests only.
 	Speculative SpeculativeMode
 	// LookupLimit pauses adaptive lookup at this many active requests. Zero uses 16.
 	LookupLimit int
@@ -72,6 +78,11 @@ type BatchSchedulerConfig struct {
 	// Draft is the draft model of SpeculativeDraft. Drafts are verified for
 	// a lone greedy request; concurrent requests decode one token per step.
 	Draft *DraftModel
+	// TargetStep is the average step time that decoding streams should see
+	// while other prompts are read. When a load exceeds it for longer than a
+	// short burst, every second step skips the prompts until the average
+	// recovers. Zero lets every step read prompt rows.
+	TargetStep time.Duration
 	// Admit checks a queued candidate before reserving a decoder slot.
 	// Returning false leaves the queue in order. A lone request starts immediately.
 	Admit func(AdmissionState) bool
@@ -83,6 +94,13 @@ type BatchSchedulerConfig struct {
 	// no decoder slot is available. The next admission recomputes its cached
 	// prefix. A nil policy preserves the running sequences.
 	Preempt func(BatchMetrics) bool
+	// KeepWarm lets a Metal decoder keep its weights mapped between requests,
+	// because macOS drops the mappings of an idle model and the next request
+	// then starts late. The scheduler calls it about twice a second with the
+	// time since the last step. While it returns true, the GPU reads one byte of
+	// every weight. After false the scheduler waits for the next request.
+	// It runs on the scheduler goroutine and must not block.
+	KeepWarm func(idle time.Duration) bool
 }
 
 // AdmissionState is the scheduler's snapshot for an admission decision.
@@ -116,6 +134,10 @@ type BatchMetrics struct {
 	// MTPPauses counts requests that [SpeculativeMTP] continued with ordinary
 	// decoding because drafting for them measured slower.
 	MTPPauses uint64
+	// Experts counts the reads of [WithMetalExpertStream].
+	Experts gpudecode.ExpertStreamStats
+	// NGramReads counts the rows of Qwen4's n-gram table read from the checkpoint.
+	NGramReads nlp.Qwen4RowReads
 	// Generated is the total number of tokens emitted by the scheduler.
 	Generated uint64
 	// LastTTFT is the latest elapsed time from admission request to first token.
@@ -150,7 +172,11 @@ type BatchStream struct {
 	cached             atomic.Int64
 	proposed, accepted atomic.Int64
 	shifts             atomic.Int64
+	prompt             int
 }
+
+// PromptTokens returns the length of the prompt including its media rows.
+func (s *BatchStream) PromptTokens() int { return s.prompt }
 
 // ContextShifts returns how often the request's context was shifted
 // (BatchRequest.ContextShift).
@@ -198,6 +224,8 @@ type BatchScheduler struct {
 	ctxSize  int
 	cfg      BatchSchedulerConfig
 	lookup   bool
+	sampled  bool // lookup verifies requests that do not decode greedily
+	ahead    bool // the decoder can submit a step before its input is known
 	mtpSlots int
 	draft    *DraftModel
 	wake     chan struct{}
@@ -208,8 +236,11 @@ type BatchScheduler struct {
 	closed       bool
 	waiting      []*scheduledBatchRequest
 	checkWaiting bool
+	background   *scheduledBatchRequest // the next [BatchScheduler.Prefill]
 
 	metrics BatchMetrics
+
+	backgroundRows int // prompt rows per background step, set by the run loop
 }
 
 type scheduledBatchRequest struct {
@@ -220,6 +251,9 @@ type scheduledBatchRequest struct {
 	control             generation.Config
 	sampler             nlp.TokenSampler
 	history             []int
+	media               []mediaSpan
+	text                []int // history without media rows, see samplingHistory
+	mediaRows           int
 	end, pos, promptLen int
 	deferredTokens      int // requested output beyond the current context window
 	seq                 gpudecode.BatchSequence
@@ -235,6 +269,7 @@ type scheduledBatchRequest struct {
 	lookupText          []int // BatchRequest.LookupText
 	ngram               NgramLookup
 	mtp                 bool
+	mtpAccepted         mtpAcceptance
 	logprobs            int
 	logitBias           map[int]float32
 	lora                []float32
@@ -247,6 +282,7 @@ type scheduledBatchRequest struct {
 	bypasses                int
 	queuedAtWork            uint64 // evaluated prompt rows and output tokens at enqueue
 	waitedForAdmission      bool   // observed contention on a decoder without a slot count
+	background              bool   // evaluates its prompt while the scheduler is idle
 }
 
 var (
@@ -268,7 +304,7 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 }
 
 func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
-	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MergedPrefill < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
+	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MergedPrefill < 0 || cfg.TargetStep < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
 	}
 	if n := cfg.Ngram; n != (NgramLookup{}) && (cfg.Speculative != SpeculativePromptLookup || !n.valid()) {
@@ -340,10 +376,11 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 		}
 		mtpSlots = draft.mtpSlots()
 	}
+	_, sampled := dec.(sampledLookupDecoder)
 	s := &BatchScheduler{
-		dec: dec, ctxSize: n, cfg: cfg, wake: make(chan struct{}, 1),
+		sampled: sampled, dec: dec, ctxSize: n, cfg: cfg, wake: make(chan struct{}, 1),
 		lookup:   supported && (cfg.Speculative == SpeculativeAuto || cfg.Speculative == SpeculativePromptLookup) && spec.supportsLookup(),
-		mtpSlots: mtpSlots, draft: draft,
+		mtpSlots: mtpSlots, draft: draft, ahead: runsAhead(dec),
 		stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	return s, nil
@@ -353,6 +390,10 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 // The caller owns sampler state and must use one sampler per concurrent request.
 // The token callback, if provided, runs on the scheduler goroutine.
 func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchStream, error) {
+	return s.submit(ctx, req, false)
+}
+
+func (s *BatchScheduler) submit(ctx context.Context, req BatchRequest, background bool) (*BatchStream, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -367,6 +408,18 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		if token < 0 || token > math.MaxInt32 {
 			return nil, fmt.Errorf("nlp/gpu: invalid batch prompt token %d", token)
 		}
+	}
+	var media []mediaSpan
+	if len(req.Media) != 0 {
+		if req.ContextShift != nil {
+			return nil, fmt.Errorf("nlp/gpu: a request with media cannot shift its context")
+		}
+		var err error
+		if req.Prompt, media, err = expandMedia(s.dec, req.Prompt, req.Media, s.ctxSize); err != nil {
+			return nil, err
+		}
+		n = len(req.Prompt)
+		req.SharedPrefix = min(req.SharedPrefix, media[0].start)
 	}
 	if err := validateBatchLogitBias(req.LogitBias); err != nil {
 		return nil, err
@@ -383,8 +436,9 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	}
 	control := generation.Resolve(req.Options)
 	capacity := 1
-	eligible := !req.DisableSpeculation && req.Logprobs == nil && len(req.LogitBias) == 0 && (req.Sampler == nil || fastGreedySampler(req.Sampler))
-	lookup := s.lookup && eligible
+	speculate := !req.DisableSpeculation && len(media) == 0 && req.Logprobs == nil
+	eligible := speculate && len(req.LogitBias) == 0 && (req.Sampler == nil || fastGreedySampler(req.Sampler))
+	lookup := s.lookup && (eligible || speculate && s.sampled)
 	mtp := s.mtpSlots > 0 && eligible && min(req.MaxNew, s.ctxSize-n) > 1
 	drafts := s.draft != nil && eligible
 	var lookupText []int
@@ -398,9 +452,13 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 			capacity = min(batchedLookupRows, s.cfg.Ngram.Draft+1)
 		}
 	} else if mtp {
-		capacity = 4
+		// One cycle and the token after it, while the reader catches up.
+		capacity = 2 * (maxMTPDepth + 1)
 	}
-	t := &BatchStream{tokens: make(chan BatchToken, capacity), wake: s.signal}
+	if s.ahead {
+		capacity = max(capacity, 2) // a submitted step needs room for its token
+	}
+	t := &BatchStream{tokens: make(chan BatchToken, capacity), wake: s.signal, prompt: n}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -421,7 +479,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		close(t.tokens)
 		return t, nil
 	}
-	if len(s.waiting) >= s.cfg.MaxWaiting {
+	if !background && len(s.waiting) >= s.cfg.MaxWaiting {
 		return nil, ErrBatchQueueFull
 	}
 
@@ -431,7 +489,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		reusePrompt = *req.CachePrompt
 	}
 	st := &scheduledBatchRequest{
-		ctx: ctx, stopWake: context.AfterFunc(ctx, s.requestCanceled), stream: t,
+		ctx: ctx, stopWake: context.AfterFunc(ctx, s.requestCanceled), stream: t, media: media,
 		sampler: req.Sampler, control: control, history: history,
 		priority: req.Priority, expectedReply: req.ExpectedOutputTokens,
 		end: n + count, deferredTokens: deferredTokens, promptLen: n, sharedPrefix: req.SharedPrefix, submitted: time.Now(), logprobs: logprobs,
@@ -442,7 +500,16 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		st.ngram = s.cfg.Ngram
 		st.lookupText = lookupText
 	}
-	s.enqueueLocked(st)
+	if s.background != nil {
+		// The new request can be the one this prompt was meant for.
+		s.background.finish(nil)
+		s.background = nil
+	}
+	if background {
+		st.background, s.background = true, st
+	} else {
+		s.enqueueLocked(st)
+	}
 	s.signal()
 	return t, nil
 }
@@ -453,6 +520,14 @@ func (s *BatchScheduler) Metrics() BatchMetrics {
 	defer s.mu.Unlock()
 	m := s.metrics
 	m.Waiting = len(s.waiting)
+	if d, ok := s.dec.(interface {
+		expertStats() gpudecode.ExpertStreamStats
+	}); ok {
+		m.Experts = d.expertStats()
+	}
+	if d, ok := s.dec.(interface{ nGramReads() nlp.Qwen4RowReads }); ok {
+		m.NGramReads = d.nGramReads()
+	}
 	return m
 }
 

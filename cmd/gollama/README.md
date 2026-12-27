@@ -51,6 +51,18 @@ schedules requests onto a shared pool, so `/slots` marks as many slots busy
 as there are running requests. An OpenAI client can use the base URL
 `http://127.0.0.1:9931/v1` and any nonempty placeholder API key.
 
+These llama-server endpoints inspect prompts without generating:
+
+| Endpoint | Reply |
+|---|---|
+| `POST /tokenize` | Token IDs of `content`. `add_special` adds BOS, `parse_special` (default true) reads control tokens in the text, `with_pieces` adds each token's text. |
+| `POST /detokenize` | The text of `tokens`. |
+| `POST /apply-template` | The prompt that a chat request would generate from, as text. |
+| `POST /v1/chat/completions/input_tokens` | The number of prompt tokens of a chat request. |
+
+The last two refuse messages with images or audio. `/chat/completions`,
+`/models` and `/v1/health` are also served, as in llama-server.
+
 With `--slot-save-path DIR` (`LLAMA_ARG_SLOT_SAVE_PATH`), gollama
 serves llama-server's `POST /slots/{id}?action=save`, `restore` and
 `erase`, with `{"filename": NAME}` for save and restore. Each request
@@ -66,12 +78,36 @@ timings in llama-server's format. gollama refuses a file saved by
 another model and files of llama-server. File names must be plain names
 inside the directory.
 
+`POST /completion` and `/completions` take and return llama-server's own
+format; `/v1/completions` is the OpenAI one. Besides the sampling fields of the
+other endpoints they take:
+
+| Field | Effect |
+|---|---|
+| `prompt` | A string, an array of token IDs and strings, `{"prompt_string": ...}`, or an array of such prompts, which gives an array of replies. |
+| `n_predict` | The most tokens to generate. As in llama-server, 0 evaluates the prompt into the cache and returns one token. |
+| `n_cmpl` | Replies to each prompt, sampled with different seeds. |
+| `n_indent` | Ends the reply before a new line with less indentation. |
+| `t_max_predict_ms` | Ends the reply at the first new line after this time. |
+| `grammar`, `json_schema` | Constrain the reply with a GBNF grammar or a JSON schema, with the schema keywords of `response_format`. |
+| `logit_bias` | Also a list of `[token ID or text, bias]`; the bias `false` bans a token. |
+| `n_probs` | Reports up to 20 candidates per token in `completion_probabilities`. |
+| `return_tokens`, `timings_per_token` | Add the token IDs, and timings to each streamed event. |
+| `response_fields` | Returns only these fields, such as `["content", "timings/predicted_n"]`. |
+| `sse_ping_interval` | Seconds between pings in a silent stream; -1 turns them off. |
+
+Some differences from llama-server remain. Text in `prompt` never becomes a
+control token, as on `/v1/completions`. To send a rendered chat template, pass
+the token IDs that `/tokenize` returns for it. Replies leave out `id_slot` and
+`generation_settings`. `multimodal_data`, `min_keep`, `post_sampling_probs` and
+`return_progress` are refused. `prompt_ms` includes the time in the queue.
+
 Models with fill-in-the-middle tokens, such as Qwen2.5-Coder, also get
 llama-server's `POST /infill` for editor completion. It takes `input_prefix`,
 `input_suffix`, optional `input_extra` files (`{"filename", "text"}`), `prompt`
-and `n_predict`, builds the same FIM prompt as llama-server and replies in
-llama-server's `/completion` format (`content`, `stop`, `tokens_predicted`,
-`tokens_evaluated`). `--spm-infill` puts the suffix before the prefix. As in
+and the fields of `/completion` below, builds the same FIM prompt as
+llama-server and replies in the `/completion` format. It accepts the requests
+of the llama.vim and llama.vscode plugins. `--spm-infill` puts the suffix before the prefix. As in
 llama-server, the FIM pad, repository and file markers end generation on
 every endpoint.
 
@@ -94,6 +130,16 @@ layout can reduce time to first text and increase decode time. Rounding
 the reconstructed values can change logits and generated text. Shared
 pages and disk prompt caching use the compact layout.
 [Serving measurements](../../docs/perf-notes-mla.md#reconstructed-kv-in-the-http-server).
+
+Greedy steps on Metal need only the largest logit. For a Q6_K output head
+the server keeps a copy of the two high bits of each weight, finds the few
+tokens that can win, and computes exact logits only for them. The choice is
+statistical and allows for an error of eight standard deviations. The plan
+reserves the copy (326 MB for Qwen3.5-9B) if context, slots and prefill
+width stay the same and the prompt cache loses at most an eighth. Requests
+that sample, penalize or return log-probabilities use the full head. Pass
+`--head-screen=false` to use it for every request.
+[Measurements](../../docs/perf-notes-serving.md#greedy-steps-screen-the-output-head-december-23-2026).
 
 Use `--fast-cached-attention` to allow alternative Metal reductions for
 multi-token appends to supported F16 caches. On M2 Pro, compact DeepSeek-V2-Lite
@@ -169,6 +215,42 @@ Repeat the flag or separate rules with commas. The rules combine with
 Unmatched patterns, partial groups, draft blocks, other tensors and
 buffer types other than CPU are rejected. The router moves with its group.
 
+A `qwen35moe` model that does not fit into memory starts with an expert
+cache. Every layer keeps as many routed experts in Metal memory as fit
+next to a 32K context, or the context that you set, and reads the others
+from the GGUF when a token selects them. No expert is skipped or
+replaced. The startup log names the number of experts per layer.
+`--moe-cache-mib N` (`LLAMA_ARG_MOE_CACHE_MIB`) sets the memory for the
+experts instead, and `--moe-cache-mib 0` refuses models that do not fit.
+Unless you set `--parallel`, such a model serves one request at a time.
+With `--metrics`, `goai_expert_hits_total`, `goai_expert_misses_total`,
+`goai_expert_read_bytes_total` and `goai_expert_read_wait_seconds_total`
+show how well the cache works. See the
+[measurements](../../docs/perf-notes-expert-cache.md). The cache cannot be
+combined with `--cpu-moe` and similar options.
+
+Qwen4 models (`qwen4exp`) need macOS and the shared binary16 KV pool. For
+a sharded model, pass the first file to `--model`. Their n-gram table, more
+than 10 GiB in Qwen4-35B-A3B, stays on the SSD: the server reads the 16
+rows of each token from the GGUF, and during a long prompt the rows of the
+next chunk while Metal computes the current one. The startup log and
+`model_weight_bytes`, `disk_weight_bytes` in `/props` list both parts.
+With `--metrics`, `goai_ngram_rows_total`, `goai_ngram_read_seconds_total`
+and `goai_ngram_read_wait_seconds_total` count the reads and the time that
+the model waited for them. See the
+[measurements](../../docs/perf-notes-qwen4.md). Images, MTP, LoRA adapters,
+control vectors, `--cache-disk`, Q8 KV and experts outside Metal memory are
+not supported with Qwen4.
+
+On an M2 Pro, `--cpu-prefill` shares long prompts between Metal and the CPU.
+The CPU's matrix units compute a quarter of each feed-forward layer's gate and
+up projections, so the first token arrives 1.07 to 1.09 times as fast on
+Qwen3-8B, Qwen3.5-9B and Qwen3.8-27B. It applies to dense Qwen3.5 and
+Llama-style models with Q4_K weights and to prompt batches of at least 512
+tokens. Decoding is unchanged. Logits can differ slightly, and the CPU is busy
+while a prompt is read. See the
+[measurements](../../docs/perf-notes-serving.md#sharing-long-prompt-batches-with-the-cpu-december-24-2026).
+
 For a dense model, use `--n-cpu-ffn 8` (`-ncffn 8`, `LLAMA_ARG_N_CPU_FFN`)
 to keep the gate, up and down weights of the first eight transformer
 blocks on the CPU. The CPU computes those blocks' feed-forward layers.
@@ -188,7 +270,21 @@ Llama, dense Qwen2 and Qwen3, Granite, Phi-3, and Qwen3.5 reuse matching prefixe
 
 Use `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, and `--seed` to set sampling defaults. For example, `--temp 0 -n 128` gives greedy completions with a default output budget of 128 tokens. `--n-predict` defaults to `-1` and uses the remaining context. Fields provided in an HTTP request override the corresponding server defaults.
 
-Like llama-server, gollama applies the temperature after the other filters: top-k, typical, top-p, min-p and XTC see the unscaled distribution. `--samplers` and `--sampling-seq` accept only this default order.
+Like llama-server, gollama applies the temperature after the other filters: top-k, typical, top-p, min-p and XTC see the unscaled distribution. This is the default order. `--samplers` picks another one, and filters that it does not list are off:
+
+```sh
+--samplers 'top_k;top_p;temperature'
+--sampler-seq kpt                     # the same, one letter per filter
+--samplers 'min_p;adaptive_p' --adaptive-target 0.5
+```
+
+The names are `penalties`, `dry`, `top_n_sigma`, `top_k`, `typ_p`, `top_p`, `min_p`, `xtc`, `temperature`, `infill` and `adaptive_p`, and the default is `--sampler-seq edskypmxt`. Without `temperature`, `--temp` has no effect. `adaptive_p` prefers tokens whose probability is near `--adaptive-target`, always as the last step. A request can set `samplers` to an array of names or a string of letters, and `adaptive_target` and `adaptive_decay`. Unknown names are an error.
+
+`infill` (letter `i`) is for editor completion, after `top_k` and `top_p`: `--samplers 'top_k;top_p;infill;temperature'`. It ends the text when the end is likely enough, counts tokens that begin with the same text together and drops unlikely ones, as in llama-server.
+
+Requests can also set llama-server's fields for each filter: `typical_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `dynatemp_range`, `dynatemp_exponent`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n` and `dry_sequence_breakers`. The server's options are the defaults.
+
+Orders that only leave filters out, or that move the temperature before the filters, keep the fast sampling paths on Metal. Other orders, `infill` and `adaptive_p` read the scores of the whole vocabulary on the CPU for every token. With `top_p` first, Gemma 3 1B (262,144 tokens of vocabulary) decodes 71 instead of 125 tokens/s on an M2 Pro. Larger models lose less, because the cost per token stays the same.
 
 gollama renders chat templates natively. It detects the renderer from the
 GGUF's Jinja template. `--chat-template` selects a family by name (such as
@@ -244,7 +340,7 @@ send `continue_final_message` with `add_generation_prompt: false`, or
 `add_generation_prompt: false` alone to render the conversation without an
 assistant opener.
 
-The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Calibration compares ordinary and adaptive decoding at 1, 4, 8, 16 and 32 streams when the time, row and KV budgets permit. Lookup pauses at the first slower or mismatched width with proposals. With no such result, a measured win at 16 or 32 streams keeps lookup enabled through that width. The fallback pauses lookup at sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
+The default `--speculative auto` uses adaptive prompt lookup. On Metal it also serves requests that sample, use penalties, biases or a JSON schema: the request's own sampler checks each draft, so the distribution of the output stays the same. A fixed seed can still give a different text than with `--speculative off`, because rows that are evaluated together round differently. Requests for log probabilities decode without drafts. Metal can verify drafts from several active slots in one batch, within the row budget. Calibration compares ordinary and adaptive decoding at 1, 4, 8, 16 and 32 streams when the time, row and KV budgets permit. Lookup pauses at the first slower or mismatched width with proposals. With no such result, a measured win at 16 or 32 streams keeps lookup enabled through that width. The fallback pauses lookup at sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 
 Coding agents show files with line numbers, and the model writes them back
 without. Prompt lookup therefore also copies from the prompt's numbered lines
@@ -411,15 +507,58 @@ Serve HTTPS with `--ssl-key-file` and `--ssl-cert-file` (or
 `LLAMA_ARG_SSL_KEY_FILE` and `LLAMA_ARG_SSL_CERT_FILE`), both PEM files.
 gollama reads them before loading the model and accepts TLS 1.2 or newer.
 
-Set the HTTP request read and response write deadlines in seconds with
-`--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
-Use `0` to disable these deadlines.
+`--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT` sets how many seconds one read
+from or one write to a client may take. The default is 3,600 seconds, and `0`
+disables the limit. As in llama-server, the time restarts with each read or
+write. A request may wait or stream for longer than this.
 
 During streaming generation, gollama flushes an empty SSE comment
 after 30 seconds without an event, including while waiting for the
 first token. Set `--sse-ping-interval N` or `LLAMA_ARG_SSE_PING_INTERVAL`
 to change the interval in seconds. Zero or a negative value disables
 keepalives. Comments do not count as tokens or extend the HTTP deadline.
+
+## Anthropic Messages API
+
+`POST /v1/messages` and `POST /v1/messages/count_tokens` accept requests of
+Anthropic's Messages API, so its clients can use a local model. Point their
+base URL at `http://127.0.0.1:9931` without `/v1`; an API key may come in the
+`X-Api-Key` header.
+
+| Field | gollama |
+|---|---|
+| `system`, text, `tool_use`, `tool_result` | As in a chat request. Tools need a template that supports them. |
+| `thinking` | `enabled` and `adaptive` turn thinking on, `disabled` turns it off, and `budget_tokens` limits it. Templates without a thinking mode ignore the field. |
+| `output_config.effort` | The closest level of the template. |
+| `output_config.format` | A JSON schema for the reply, not together with tools. |
+| `max_tokens` | Shortened to the room left in the context. |
+| `image` blocks | One per request, with `--mmproj`. |
+| `extra_params` | Fields of the chat endpoint such as `min_p`, as in llama-server. |
+
+Unknown fields are ignored here, because clients send many that need no
+action. gollama refuses server tools such as web search, documents, images in
+tool results, and `tool_choice` `any` and `tool`. Signatures of thinking
+blocks are empty. With tools, a streamed reply arrives in one piece at the end.
+
+## OpenAI Responses API
+
+`POST /v1/responses` accepts requests of OpenAI's Responses API and streams
+its documented events. `POST /v1/responses/input_tokens` counts the prompt
+tokens. Both also work without `/v1`.
+
+| Field | gollama |
+|---|---|
+| `instructions`, `system` and `developer` messages | Those before the first other item become one system message. |
+| `input` | Text, messages, reasoning with readable content, `function_call` and `function_call_output`. One image per request, with `--mmproj`. |
+| `tools` | Functions. Other types, such as web search and custom tools, are not shown to the model, as in llama-server. `strict` is not enforced. |
+| `reasoning.effort` | The closest level of the template. Templates without a thinking mode ignore it. |
+| `text.format` | `text`, `json_object` or `json_schema`, the last two not together with tools. |
+| `max_output_tokens` | Shortened to the room left in the context. |
+| `extra_params` | Fields of the chat endpoint such as `min_p`, as in llama-server. |
+
+gollama stores no responses: it refuses `previous_response_id`,
+`conversation` and `background`, so send the whole input each time. It ignores
+unknown fields. With tools, a streamed reply arrives in one piece at the end.
 
 ## What gollama chooses for you
 
@@ -483,7 +622,7 @@ the completion routes. To print the plan as JSON and exit, run
   Explicit pool, context and fit constraints take precedence.
 - When calibration only measures a 256-row standalone prefill, the M2 Pro
   planner keeps its 512-row default for non-routed paged models if the
-  same context and slots still fit. Explicit batch settings and comparisons
+  same context and slots still fit. Qwen4 may give up 1/16 of the context. Explicit batch settings and comparisons
   between measured sizes take precedence. Mixed prompt/decode batches use
   their own stall budget.
 - Qwen3.5 MoE models prefill in 512-row chunks. While no other request
@@ -510,12 +649,18 @@ the completion routes. To print the plan as JSON and exit, run
   `/props` reports the live admission cap and the number of measured buckets.
 - The paged Metal KV pool commits additional storage in page-aligned extents
   up to 256 MiB. macOS memory warnings pause new extents, and the scheduler
-  can continue from committed pages until pressure clears.
+  can continue from committed pages until pressure clears. If those pages run
+  out, the newest requests go back to the queue. The last running request waits
+  up to five minutes for the warning to end and then fails.
 - `--profile balanced|latency|throughput` selects the admission policy.
   The latency profile admits another request only when its estimated batch
   rate retains at least 98% of the single-stream rate at the shortest
   request’s context. `--min-stream-tps` replaces that relative target with
   an absolute per-stream rate.
+- In the other profiles `--min-stream-tps` (10 by default) also paces
+  prompts. When long prompts keep the average decode step above that rate
+  for longer than a short burst, every second step reads no prompt rows.
+  An explicit `--parallel` turns this off.
 - `--fit on|off` controls fitting for automatic context selection.
   A plan uses the smaller of the Metal working set and the host memory
   the OS can reclaim without paging out other processes, which includes
@@ -534,6 +679,40 @@ the completion routes. To print the plan as JSON and exit, run
   `--cache-disk`. With `--no-kv-unified`, Qwen3.5
   instead keeps one contiguous Q8 slot. Q8 can change logits and generated
   text; binary16 KV remains the default.
+- `--kv-type q8q4` keeps the Q8 keys and stores the values in four bits,
+  with a binary16 step and minimum per 32 channels. The same memory holds
+  about 1.26 times as many tokens as Q8 and 2.37 times as many as binary16.
+  It needs the shared KV pool, supports the same models and changes logits
+  more than Q8 does ([measurements](../../docs/perf-notes-kv-q4-values.md)).
+  gollama never selects it on its own.
+
+### The first request after a pause
+
+macOS drops the GPU mappings of a model that has been idle for a few
+seconds, and the next request then waits while it restores them: 240 ms
+for an 18 GiB model on an M2 Pro. gollama avoids this on Metal. For five
+minutes after the last request, the GPU reads one byte of every weight
+twice a second, which cost 0.6 mW of GPU power and one percent of a CPU
+core in our [measurement](../../docs/perf-notes-calibration.md#keeping-an-idle-model-mapped).
+`--keep-warm N` changes the time in seconds and `--keep-warm 0` turns it
+off. Regardless of N it stops on battery power, in low power mode, under
+memory pressure and when the machine is hot, until the next request.
+
+### The first token after a tool call
+
+Many clients return a tool result without the model's reasoning. The next
+prompt then differs from the generated tokens, and the server has to read
+the last reply again. On Metal, gollama reads it while the tool runs. With
+Qwen3.5-9B on an M2 Pro and a tool that took five seconds, the first token
+came after 80 ms instead of 3.3 s
+([measurement](../../docs/perf-notes-serving-agent.md#the-next-prompt-while-a-tool-runs)).
+Any request goes first. It waits for the step in progress, which cost
+0.27 s with Qwen3.8-27B.
+
+The first tool call of a conversation gains nothing, because gollama first
+has to see whether the client returns the reasoning. The work also stops
+under the conditions listed above for `--keep-warm`.
+`--tool-prefill=false` turns it off.
 
 ## llama-server command lines
 
@@ -553,13 +732,14 @@ groups that describe its startup behavior:
   active tools or `ignore_eos` replace the default grammar. `--spec-type none`,
   `draft-simple`, `draft-mtp` and `ngram-*` set `--speculative off`,
   `draft`, `mtp` and `prompt-lookup`. `--cache-type-k`/`--cache-type-v` `f16` or `q8_0` set
-  `--kv-type`; K and V must match.
+  `--kv-type`; K and V must match, except that `q8_0` keys accept `q4_0`
+  values (`--kv-type q8q4`).
 - **No effect.** Options that only tune CPU placement, log colors, the web UI or
   caches gollama manages itself (for example `--flash-attn`, `--threads-batch`,
   `--log-colors`). gollama starts and prints one line per
   such option saying why it has no effect.
 - **Default only.** Options gollama supports only at llama-server's default,
-  such as `--samplers` with the default order. Other values are refused.
+  such as `--moe-cache-cpu-share 0`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
   feature, such as `--rpc`. gollama exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
@@ -575,7 +755,8 @@ sampling chain.
 presence penalties. A chat or completion request can set `repeat_last_n`
 to override the window, including re-enabling penalties. Negative windows
 are rejected as in b13417. For the entire history, use the context size. Use `--repeat-penalty 1`.
-`--dry-penalty-last-n 0` turns DRY off, as in llama-server.
+`--dry-penalty-last-n` also defaults to 64. Zero turns DRY off, and -1 scans the
+whole context.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
 
@@ -686,17 +867,21 @@ model.
 
 gollama keeps the projected rows of recent images, up to 64 MiB, so a chat
 that sends the same image again skips the projector. The key is a hash of the
-image's size and RGB pixels. The media decoder also keeps the boundary after
-the last image. If the preceding text, projected image and tile grid match,
-a follow-up starts at the text after the image. Gemma 3 reuses its live KV.
-Qwen3.5 also restores the convolution history and recurrent state at that
-boundary. The startup plan reserves the 64 MiB and one hybrid checkpoint.
+image's size and RGB pixels. The startup plan reserves the 64 MiB.
 
-Automatic sizing reserves the projector file and one separate image decoder
-before sizing the text pool. Both engines use the same context length. The
-image decoder keeps its own F16 KV cache even with `--kv-type q8` or CPU
-projection. The startup plan and `/props` report this reservation. Explicit
-context lengths that cannot fit both engines fail at startup.
+Qwen3.5 image requests run in the same batch as text requests and use the
+same KV pool, including `--kv-type q8`. Only the projector itself handles one
+image at a time. The prompt cache covers images: a follow-up reuses the
+prefix through the image if the preceding text, the projected image and its
+tile grid match. Qwen3-ASR recordings work the same way.
+
+Gemma 3 images, and Qwen3.5 images with `--no-kv-unified`, use a separate
+decoder that answers one request at a time from its own F16 KV cache, even
+with `--kv-type q8`. It keeps the prefix through the last image. Automatic
+sizing reserves this decoder, with the context length of the text engine,
+before it sizes the text pool. The startup plan and `/props` report the
+reservation. Explicit context lengths that cannot fit both engines fail at
+startup.
 
 `--mmproj-url URL` (`-mmu`) downloads the projector into the model cache
 first. With a Qwen3.5 or Gemma 3 model from `--hf-repo`, automatic selection uses
@@ -719,9 +904,8 @@ loopback, private, link-local (cloud metadata) and other internal
 addresses are refused. `--media-allow-private-urls`
 (`LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS`) allows them.
 
-Image projection and generation run one request at a time on a separate
-sequence that shares the mapped weights. Text requests use the
-batched engine. Chat requests can carry up to 32 MiB of JSON. Images
+Media requests do not use speculative decoding or `--context-shift`.
+Chat requests can carry up to 32 MiB of JSON. Images
 are limited to 50 million pixels. One image per request is supported,
 only in user messages. Image log probabilities and video are unsupported.
 
@@ -904,6 +1088,10 @@ The server uses the GGUF pooling mode and defaults to L2 normalization.
 Use `--pooling` or `--embd-normalize` to select another mode.
 Use `"encoding_format":"base64"` for
 base64-encoded little-endian float32 vectors.
+
+`POST /embeddings` and `/embedding` reply in llama-server's own format, an
+array of `{"index": 0, "embedding": [[...]]}`. All three endpoints accept
+`content` in place of `input`, which always selects that format.
 
 On Metal, causal Qwen3 last-token embeddings and rerank scores share a
 prefix across groups and requests. A reusable boundary has the same token

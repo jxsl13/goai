@@ -1,6 +1,6 @@
 # ADR-0021: SIMD + GPU combination — configurable split, overlap, heterogeneous
 
-Date: 2026-07-14 · Status: accepted (revised same day per user directive C23/C24) · §T629
+Date: 2026-07-14 · Status: accepted (revised same day per user directive C23/C24; prefill revised 2026-12-24, #2434) · §T629
 
 ## Context
 
@@ -27,6 +27,18 @@ all-in-VRAM device, but functional instead of failing. That is the llama.cpp
 rationale, and it is a first-class GoAI goal (C24). So: a configurable per-op /
 per-layer backend split (T630), off by default, auto-engaged when the model
 exceeds VRAM (T631) or when explicitly measured beneficial.
+
+**Update, December 24, 2026 (#2434).** The estimate above does not hold for
+prefill on Apple silicon. The matrix units of the M2 Pro take a quarter of the
+feed-forward gate and up channels in less time than the GPU needs for the rest,
+and unified memory removes the transfer. The isolated pair runs 1.30 times as
+fast and keeps that through ten minutes of load. Whole prompts reach their first
+token 1.07 to 1.09 times as fast. The split therefore ships as an option for
+prompt batches of at least 512 rows, `gpu.WithMetalCPUPrefill` and
+`gollama --cpu-prefill`. It stays off by default, because the CPU sums in
+float32 and logits change slightly. Decode stays on the GPU: it is limited by
+the memory bandwidth that both processors share. See
+[the serving notes](../perf-notes-serving.md#sharing-long-prompt-batches-with-the-cpu-december-24-2026).
 
 **2. Pipeline overlap (CPU-SIMD host work ∥ GPU forward) — the clean lever.**
 The decode loop (`gpu.Decoder.Generate`) is currently serial: GPU `Step` →
@@ -55,6 +67,15 @@ async-encodes step N+1), tHost is already minimized (§T626–628 made sampling
 higher-potential heterogeneous lever stays CPU-draft/GPU-target speculative
 decoding (3); low-VRAM offload (C24) is a separate functionality goal, so the
 §T630 routing mechanism is justified by that, not by decode-overlap.
+
+**Update, December 23, 2026 (#2428).** The dependency on the sampled token exists
+only while selection and embedding run on the host. For a lone greedy stream the
+GPU now selects the token and decodes its embedding row itself, so step N+1 is
+committed before step N ends. The idle time between two steps fell from about
+0.5 ms to 1–2 µs. The gain is what the ranking above predicts: 10 % on a
+4.7 ms step (Qwen3.5-0.8B) and 2 % on an 18 ms step (4B models). Host sampling,
+grammars and several streams keep the staged path. See
+[the serving notes](../perf-notes-serving.md#early-submission-of-greedy-steps-december-23-2026).
 
 **3. Heterogeneous speculative decoding (CPU-SIMD draft ∥ GPU target) — the
 highest-potential lever.** This is the one place SIMD + GPU genuinely multiply: a
@@ -120,6 +141,9 @@ with its activation ready on both devices and uses fresh command buffers.
 The decoder normally produces that activation, runs the FFN and reuses
 scratch within a larger command. A runtime change needs a sustained
 comparison and a cold-cache TTFT measurement at that decoder boundary.
+Both followed. With an event inside one command buffer instead of fresh
+command buffers, the gain carries over to the decoder
+([measurements](../perf-notes-serving.md#sharing-long-prompt-batches-with-the-cpu-december-24-2026)).
 
 The scheduling precedent commits the GPU slice before running the CPU
 slice on the caller. FusionML's experiments show why input readiness

@@ -119,13 +119,15 @@ func TestLlamaServerPrefixAndAPIKey(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("POST /tokenize", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	handler := cfg.wrapHandler(mux)
 	for _, tc := range []struct {
 		path, key string
 		code      int
 	}{
-		{"/health", "", 404}, {"/local/health", "", 200},
+		{"/health", "", 404}, {"/local/health", "", 200}, {"/local/v1/health", "", 200}, {"/local/tokenize", "", 401},
 		{"/local/v1/models", "", 401}, {"/local/v1/models", "Bearer other", 401},
 		{"/local/v1/models", "Bearer example", 200},
 	} {
@@ -135,6 +137,15 @@ func TestLlamaServerPrefixAndAPIKey(t *testing.T) {
 		handler.ServeHTTP(got, req)
 		if got.Code != tc.code {
 			t.Fatalf("%s: got HTTP %d want %d", tc.path, got.Code, tc.code)
+		}
+	}
+	for key, code := range map[string]int{"example": 200, "other": 401, "Bearer example": 401} {
+		req := httptest.NewRequest(http.MethodGet, "/local/v1/models", nil)
+		req.Header.Set("X-Api-Key", key)
+		got := httptest.NewRecorder()
+		handler.ServeHTTP(got, req)
+		if got.Code != code {
+			t.Errorf("X-Api-Key %q: HTTP %d, want %d", key, got.Code, code)
 		}
 	}
 }

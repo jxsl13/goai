@@ -95,6 +95,7 @@ const (
 	tQ5_K = 13 // k-quant super-block, asymmetric affine + high-bit plane (§R102)
 	tQ6_K = 14 // k-quant super-block (§R99)
 	tBF16 = 30
+	tI32  = 26 // integer tables, such as DeepSeek-V4's hash routes
 )
 
 // File is a parsed GGUF file: metadata and dequantized tensors.
@@ -778,7 +779,11 @@ func openRawFile(path string, mode LoadMode) (*RawFileHandle, error) {
 		if fi, statErr := f.Stat(); statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 &&
 			fi.Size() <= int64(^uint(0)>>1) {
 			if mapped, ok := mmapFileReadOnly(f, int(fi.Size())); ok {
-				return openRawMapped(mapped, func() error { return munmapFile(mapped) })
+				h, err := openRawMapped(mapped, func() error { return munmapFile(mapped) })
+				if absolute, pathErr := filepath.Abs(path); err == nil && pathErr == nil {
+					h.owner.parts[0].path, h.owner.parts[0].info = absolute, fi
+				}
+				return h, err
 			}
 		} else if mode == LoadMmap && statErr != nil {
 			return nil, fmt.Errorf("gguf: stat checkpoint %q: %w", path, statErr)
@@ -868,6 +873,8 @@ func decodeTensor(ti tensorInfo, data []byte) (*tensor.Tensor, error) {
 		return dequantF16(ti.shape, raw), nil
 	case tBF16:
 		return dequantBF16(ti.shape, raw), nil
+	case tI32:
+		return decodeI32(ti.shape, raw)
 	case tQ8_0:
 		return dequantQ8_0(ti.shape, raw)
 	case tQ4_0:
@@ -925,9 +932,9 @@ const blockElems = 32
 
 func byteSize(ggType uint32, n int) (int, error) {
 	switch ggType {
-	case tF32, tF16, tBF16:
+	case tF32, tF16, tBF16, tI32:
 		size := 2
-		if ggType == tF32 {
+		if ggType == tF32 || ggType == tI32 {
 			size = 4
 		}
 		if n < 0 || n > math.MaxInt/size {

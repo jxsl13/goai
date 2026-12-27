@@ -64,7 +64,7 @@ func TestMetalKVReusesCommittedIdlePageWhenGrowthIsUnavailable(t *testing.T) {
 				byHash:       make(map[metalKVHash]*metalCachedPage),
 				growthPaused: func() bool { return warning },
 				slabs:        [][]buffer{{nil, nil}},
-				alloc: func(int) (buffer, error) {
+				alloc: func(int, int) (buffer, error) {
 					attempts++
 					return nil, errors.New("mock Metal allocation failure")
 				},

@@ -54,7 +54,7 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 		}
 		seq = s.dec.(mtpBatchDecoder).newSequenceForMTP(prompt)
 	} else if single, ok := s.dec.(*singleDecoder); ok && r.reusePrompt {
-		seq = single.newPromptSequence(r.history, !r.preempted && (r.shift == nil || len(r.history) < s.ctxSize))
+		seq = single.newPromptSequence(r.history, !r.preempted && !r.background && (r.shift == nil || len(r.history) < s.ctxSize))
 	} else if cached, ok := s.dec.(promptBatchDecoder); ok && r.reusePrompt {
 		seq = cached.NewSequenceForPrompt(r.history)
 	} else {
@@ -69,6 +69,9 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudecode.BatchSequence) {
 	if limited, ok := seq.(interface{ setPromptLimits(*BatchSchedulerConfig) }); ok {
 		limited.setPromptLimits(&s.cfg)
+	}
+	if media, ok := seq.(mediaBatchSequence); ok && len(r.media) != 0 {
+		media.setMedia(r.media)
 	}
 	r.pos = seq.Len()
 	if !r.preempted {
@@ -86,8 +89,13 @@ func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudeco
 }
 
 type batchIteration struct {
+	ahead             *scheduledBatchRequest // its next step is already submitted
+	alone             bool                   // one request is running and none waits
+	plainSteps        int                    // since prompt lookup last had something to propose
 	lastRow           metalReplayRow
 	deferPrompts      bool
+	targetStep        time.Duration
+	stepCredit        time.Duration // time saved against targetStep, see payStep
 	mixed             mixedBatchDecoder
 	ready, prefill    []*scheduledBatchRequest
 	seqs              []gpudecode.BatchSequence
@@ -120,6 +128,7 @@ type batchIteration struct {
 	decodeEWMA        time.Duration
 	kvReservations    []pagedKVReservation
 	pressureAt        int
+	kvPausedSince     time.Time // first refused step of a lone request, or zero
 	observeDecode     func(DecodeTiming)
 	draft             *DraftModel
 	draftWindow       [servingDraftTokens + 1]int
@@ -129,6 +138,8 @@ type batchIteration struct {
 	lastMTPFirst      time.Time // last time an MTP stream delivered its first token
 	tokenBudget       int
 	lookupWindows     [][]int
+	pickHistory       []int // history of the window that is being sampled
+	plainLengths      []int
 	nextLookup        int
 	prefillEnd        []int
 	prefillWait       []bool
@@ -158,6 +169,10 @@ func (s *BatchScheduler) run() {
 			r.finish(ErrBatchSchedulerClosed)
 		}
 		s.waiting = nil
+		if s.background != nil {
+			s.background.finish(nil)
+			s.background = nil
+		}
 		s.metrics.Running, s.metrics.KVTokens = 0, 0
 		s.mu.Unlock()
 		if !s.borrowed {
@@ -170,9 +185,10 @@ func (s *BatchScheduler) run() {
 	}()
 	step := &batchIteration{
 		observeDecode: s.cfg.ObserveDecode, draft: s.draft,
-		deferPrompts: s.cfg.DisableContinuousBatching,
-		mergeRows:    s.cfg.MergedPrefill,
+		deferPrompts: s.cfg.DisableContinuousBatching, targetStep: s.cfg.TargetStep,
+		mergeRows: s.cfg.MergedPrefill,
 	}
+	step.stepCredit = step.creditLimit()
 	if s.mtpSlots > 1 {
 		step.mtpForkRows = min(s.cfg.PrefillBatch, s.cfg.TokenBudget)
 	}
@@ -196,6 +212,7 @@ func (s *BatchScheduler) run() {
 	lookAhead := step.checkpointSlots >= 2 && (step.checkpointLimit == 0 || step.checkpointLimit >= 2) &&
 		concurrentPrefix.canForkPromptTail()
 	step.mixed, _ = s.dec.(mixedBatchDecoder)
+	lastStep := time.Now()
 	for {
 		select {
 		case <-s.stop:
@@ -209,7 +226,9 @@ func (s *BatchScheduler) run() {
 			}
 			return false
 		})
+		running = s.pauseBackground(running)
 		running = s.admit(step, running)
+		running = s.startBackground(step, running)
 		running = s.shiftContexts(running)
 		if err := step.sharePromptPrefixes(concurrentPrefix, running); err != nil {
 			for _, r := range running {
@@ -229,35 +248,48 @@ func (s *BatchScheduler) run() {
 		case mode == SpeculativeMTP && len(running) >= batchedLookupSaturation:
 			mode = pauseMTP(running)
 		}
-		budget := s.cfg.TokenBudget
-		step.build(running, budget, s.cfg.PrefillBatch, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
+		step.alone = len(running) == 1 && !s.hasWaiting()
+		budget, prefillBatch := s.cfg.TokenBudget, s.cfg.PrefillBatch
+		background := len(running) == 1 && running[0].background
+		if background {
+			prefillBatch = min(prefillBatch, s.backgroundRows)
+		}
+		step.build(running, budget, prefillBatch, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
 		if len(step.ready)+len(step.prefill) == 0 {
-			select {
-			case <-s.stop:
+			if !s.waitForWork(lastStep) {
 				return
-			case <-s.wake:
 			}
 			continue
 		}
 		var started time.Time
-		if s.cfg.Admit != nil && len(step.ready) > 0 && step.residentPrompt() == nil {
+		if (s.cfg.Admit != nil || s.cfg.TargetStep > 0) && len(step.ready) > 0 && step.residentPrompt() == nil {
 			started = time.Now()
 		}
+		stepStart := time.Now()
 		err := withBatchResources(s.dec, func() error {
 			return step.execute(s.dec, prefiller, len(running) == 1, mode)
 		})
+		if background {
+			s.resizeBackground(time.Since(stepStart), prefillBatch)
+		}
+		lastStep = time.Now()
 		if err != nil {
 			if errors.Is(err, errMetalKVPoolExhausted) && len(running) > 1 {
 				running = s.yieldKVSlot(running)
 				step.pressureAt = len(running)
 				continue
 			}
+			if errors.Is(err, errMetalKVGrowthPaused) && !background && s.waitForKVGrowth(step, running[0]) {
+				continue
+			}
+			step.kvPausedSince = time.Time{}
 			for _, r := range running {
 				r.finish(err)
 			}
 			running = running[:0]
 			continue
 		}
+		step.kvPausedSince = time.Time{}
 		if !started.IsZero() {
 			// Zero marks an unmeasured EWMA, so a step faster than the
 			// clock's resolution (coarse on Windows) still counts as 1ns.
@@ -267,16 +299,34 @@ func (s *BatchScheduler) run() {
 			} else {
 				step.decodeEWMA += (elapsed - step.decodeEWMA) / 8
 			}
+			step.payStep(elapsed)
 		}
 		running = slices.DeleteFunc(running, func(r *scheduledBatchRequest) bool { return r.seq == nil })
 		s.publish(step, running)
 	}
 }
 
+// creditLimit lets about a hundred steps run a fifth over the target before
+// prompts have to wait, so a short burst of prompts is read without pauses.
+func (b *batchIteration) creditLimit() time.Duration {
+	return 20 * min(b.targetStep, math.MaxInt64/20)
+}
+
+// payStep books a finished decode step against the target. Fast steps earn
+// credit for later prompt rows.
+func (b *batchIteration) payStep(elapsed time.Duration) {
+	limit := b.creditLimit()
+	b.stepCredit = max(-limit, min(limit, b.stepCredit+b.targetStep-elapsed))
+}
+
 func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatchRequest) {
 	step.metrics.Running = len(running)
 	step.metrics.KVTokens = 0
 	for _, r := range running {
+		if r.background {
+			step.metrics.Running--
+			continue
+		}
 		step.metrics.KVTokens += r.pos
 	}
 	s.mu.Lock()
@@ -314,6 +364,11 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 	}
 	empty := len(s.waiting) == 0
 	s.mu.Unlock()
+	// A submitted step has moved its stream past the position on record.
+	// Take its result before the decoder does anything else.
+	if step.pendingAhead() {
+		return running
+	}
 	// After a KV retry, keep draining cancellations while waiting for a
 	// running request to release its slot.
 	if step.pressureAt != 0 && len(running) >= step.pressureAt {
@@ -500,6 +555,32 @@ func (s *BatchScheduler) yieldKVSlot(running []*scheduledBatchRequest) []*schedu
 	return slices.Delete(running, last, last+1)
 }
 
+// Memory warnings on macOS come and go within seconds while an application
+// fills most of the memory, so a pause of minutes means a lasting shortage.
+const (
+	kvGrowthPoll  = 100 * time.Millisecond
+	kvGrowthLimit = 5 * time.Minute
+)
+
+// waitForKVGrowth holds the last running request while macOS warns about
+// memory. No other request can give up pages for it, and failing it would lose
+// a prompt that may have taken an hour. It reports whether to try the step
+// again. A refused reservation has not changed the sequence. Background prompts
+// do not wait, since dropping one frees memory and loses no request.
+func (s *BatchScheduler) waitForKVGrowth(step *batchIteration, r *scheduledBatchRequest) bool {
+	if step.kvPausedSince.IsZero() {
+		step.kvPausedSince = time.Now()
+	} else if time.Since(step.kvPausedSince) >= kvGrowthLimit {
+		return false
+	}
+	select {
+	case <-s.stop:
+	case <-r.ctx.Done():
+	case <-time.After(kvGrowthPoll):
+	}
+	return true
+}
+
 func (r *scheduledBatchRequest) hasOutputSpace() bool {
 	space := cap(r.stream.tokens) - len(r.stream.tokens)
 	// A draft can commit two tokens. Wait for room instead of advancing
@@ -513,6 +594,7 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 
 func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefillBatch, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
+	hadPrompts := len(b.prefill) > 0
 	finishing := b.finishMTP
 	b.finishMTP = nil
 	b.mergeChunk = 0
@@ -539,7 +621,9 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	}
 	// A one-token prompt also uses the decode kernel. Wait until a
 	// stream has emitted its first token before giving it priority.
-	decodeOnly := b.deferPrompts && slices.ContainsFunc(running, (*scheduledBatchRequest).readyToDecode)
+	// Prompt rows of the previous step are still on record here.
+	relax := b.targetStep > 0 && b.stepCredit < 0 && hadPrompts
+	decodeOnly := (b.deferPrompts || relax) && slices.ContainsFunc(running, (*scheduledBatchRequest).readyToDecode)
 	longestPrompt := 0
 	for _, r := range running {
 		if decodeOnly && !r.readyToDecode() {
@@ -666,6 +750,9 @@ func (b *batchIteration) promptStop(r *scheduledBatchRequest, pos, ctxSize int) 
 		if !r.preempted && r.queuedPrefix > pos {
 			stop = min(stop, r.queuedPrefix)
 		}
+		if media := r.mediaBoundary(pos); media > pos && b.checkpointLimit >= 0 {
+			stop = min(stop, media)
+		}
 	}
 	if boundary := r.shiftBoundary(ctxSize); boundary > pos {
 		stop = min(stop, boundary)
@@ -682,7 +769,7 @@ const mergeQuietTime = time.Minute
 // before a shorter chunk, so every chunk keeps the size it has on its own.
 func (b *batchIteration) mergedRows(r *scheduledBatchRequest, chunk, ctxSize int) int {
 	rows := chunk
-	if b.mergeRows < 2*chunk || r.mtp || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
+	if b.mergeRows < 2*chunk || r.mtp || r.background || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
 		return rows
 	}
 	if merger, ok := b.mixed.(expertMerger); !ok || !merger.canMergeExperts(r.seq, chunk) {
@@ -754,7 +841,7 @@ func (r *scheduledBatchRequest) greedy() bool {
 }
 
 func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int) bool {
-	if r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp {
+	if r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp || r.background {
 		return false
 	}
 	if r.pos > 0 && (r.drafts || r.preempted) {
@@ -867,7 +954,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		return b.samplePrefill(prefiller)
 	}
 	rows := len(b.ready)
-	greedy := true
+	greedy, verifiable := true, true
 	for _, r := range b.ready {
 		if r.reusePrompt && !r.promptRemembered && r.pos+1 == len(r.history) {
 			if seq, ok := r.seq.(promptBatchSequence); ok {
@@ -877,15 +964,19 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		}
 		if r.pos+1 == len(r.history) && !r.greedy() {
 			greedy = false
+			verifiable = verifiable && r.lookup != nil
 		}
+		// Decoders without a prefiller read prompts token by token. Such a
+		// row has nothing to emit yet, so it cannot join a window.
+		verifiable = verifiable && r.pos+1 == len(r.history)
 	}
 	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].drafts && mode == SpeculativeDraft {
 		return b.draftStep(dec, b.draft)
 	}
-	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil && mode != SpeculativeOff {
+	if solo && verifiable && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil && mode != SpeculativeOff {
 		return b.lookupStep(dec, mode)
 	}
-	if greedy && rows > 1 && len(b.prefill) == 0 {
+	if verifiable && rows > 1 && len(b.prefill) == 0 {
 		if lookup, ok := dec.(groupedLookupDecoder); ok {
 			if used, err := b.groupedLookupStep(dec, lookup, mode); used {
 				return err
@@ -955,7 +1046,7 @@ func (b *batchIteration) advancePrefill(rows int) {
 		if r.preempted {
 			queued = 0
 		}
-		if queued == r.pos {
+		if queued == r.pos || b.checkpointSpacing > 0 && r.reusePrompt && r.mediaBoundary(r.pos-1) == r.pos {
 			r.rememberBlockPrefix(r.pos, branchCheckpoint)
 			continue
 		}
@@ -989,7 +1080,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 		b.samplingRows = slices.Grow(b.samplingRows[:0], len(b.ready))[:len(b.ready)]
 		for i, r := range b.ready {
 			b.samplingRows[i] = batchSamplingRow{
-				ctx: r.ctx, history: r.history, sampler: r.sampler, logprobs: r.logprobs, bias: r.logitBias,
+				ctx: r.ctx, history: r.samplingHistory(), sampler: r.sampler, logprobs: r.logprobs, bias: r.logitBias,
 				enabled: r.pos+1 >= len(r.history),
 			}
 		}
@@ -1047,7 +1138,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 					continue
 				}
 			}
-			token = sampleBatchRow(sampler, row, b.samplerLogits, r.history, r.logitBias)
+			token = sampleBatchRow(sampler, row, b.samplerLogits, r.samplingHistory(), r.logitBias)
 			if r.logprobs >= 0 && uint(token) < uint(width) {
 				scores = batchHostLogprobs(row, mask, r.logitBias, token, r.logprobs)
 			}

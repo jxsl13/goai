@@ -23,6 +23,9 @@ type ModelMemory struct {
 	Weights int64
 	// MetalWeights estimates the weight buffers retained at construction.
 	MetalWeights int64
+	// DiskWeights counts tensors that stay in the checkpoint file. The decoder
+	// reads single rows of them. Weights excludes them.
+	DiskWeights int64
 	// HostExpertBytes counts checkpoint weights placed exclusively on the CPU:
 	// MoE experts and router gates, and dense FFN matrices.
 	HostExpertBytes int64
@@ -51,6 +54,9 @@ type ModelMemory struct {
 	// merges the experts of several chunks, see [BatchSchedulerConfig].
 	// Zero means the model layout does not support this path.
 	MergedExpertRow int64
+	// HeadScreen is the size of the optional high-bit copy of the output
+	// projection, see [WithMetalHeadScreen]. Zero means no support.
+	HeadScreen int64
 	// Draft describes the optional embedded next-token predictor.
 	Draft *DraftMemory
 
@@ -64,6 +70,7 @@ type ModelMemory struct {
 	singleHistory int64
 	logitRowBytes int64
 	routedWeights []routedDecodeWeights
+	routed        expertMemory
 	windowKV      []windowKVMemory
 }
 
@@ -108,10 +115,18 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 	if err := memory.placeCPUExperts(raw, config.cpuExperts); err != nil {
 		return ModelMemory{}, err
 	}
+	if config.expertSlots != 0 {
+		if memory, err = memory.StreamExperts(config.expertSlots); err != nil {
+			return ModelMemory{}, err
+		}
+	}
 	if err := memory.placeCPUFFN(raw, config.cpuFFN); err != nil {
 		return ModelMemory{}, err
 	}
 	memory.Batchable = MetalSupportsBatching(memory.architecture) && !memory.f32KV
+	if memory.Batchable {
+		memory.HeadScreen = headScreenBytes(raw)
+	}
 	_, q8 := memory.KVPerToken[kvQ8]
 	memory.SupportsPagedQ8KV = memory.Batchable && q8 && len(memory.windowKV) == 0
 	if len(config.controlVector) > 0 {
@@ -198,6 +213,16 @@ func profileMetalGGUF(raw *gguf.RawFileHandle, config metalBatchConfig) (ModelMe
 		}
 		defer model.Close()
 		return sparkMemoryProfile(raw, w, sparkMetalLayoutFor(w))
+	case qwen4Arch:
+		if err := config.validateQwen4(); err != nil {
+			return ModelMemory{}, err
+		}
+		model, err := nlp.QuantQwen4FromGGUF(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return qwen4MemoryProfile(raw, model)
 	case "qwen35", "qwen35moe":
 		model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 		if err != nil {
@@ -220,6 +245,19 @@ func (m ModelMemory) KVBytes(q8 bool) int64 {
 	return m.KVPerToken[m.kvFormat(q8)]
 }
 
+// RequestKVBytes returns the unbounded cache bytes for one token in the
+// storage that req selects.
+func (m ModelMemory) RequestKVBytes(req MetalMemoryRequest) int64 {
+	return m.KVPerToken[m.requestFormat(req)]
+}
+
+func (m ModelMemory) requestFormat(req MetalMemoryRequest) kvStorage {
+	if req.Q8 && req.Q4Values {
+		return kvQ8Q4
+	}
+	return m.kvFormat(req.Q8)
+}
+
 func (m ModelMemory) kvFormat(q8 bool) kvStorage {
 	if q8 {
 		return kvQ8
@@ -234,6 +272,10 @@ func newMemoryProfile(raw *gguf.RawFileHandle, layers int) ModelMemory {
 	m := ModelMemory{architecture: ggufdispatch.Family(raw), layers: layers}
 	_, separateOutput := raw.Tensors["output.weight"]
 	for name, tensor := range raw.Tensors {
+		if m.architecture == qwen4Arch && name == qwen4NGramTable {
+			m.DiskWeights += int64(len(tensor.Data)) // only the rows of a batch are read
+			continue
+		}
 		m.Weights += int64(len(tensor.Data))
 		if name == "token_embd.weight" && separateOutput {
 			continue // the host gathers embedding rows from the shared mapping
@@ -291,6 +333,7 @@ func memoryKVByStorage(heads, width, layers int, q8 bool) (map[kvStorage]int64, 
 	}
 	if q8 {
 		result[kvQ8] = 2 * int64(layers) * kvQ8.bytesFor(row)
+		result[kvQ8Q4] = 2 * int64(layers) * kvQ8Q4.bytesFor(row)
 	}
 	return result, nil
 }

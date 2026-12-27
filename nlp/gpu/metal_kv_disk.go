@@ -70,9 +70,9 @@ type metalKVDisk struct {
 	namespace  metalKVHash
 	maxBytes   int64
 	minPages   int
-	pageBytes  int // bytes of one page over every attention layer, K and V
-	partBytes  int // bytes of one page in one K or V slab
-	stateBytes int // bytes of one recurrent state, zero without one
+	pageBytes  int    // bytes of one page over every attention layer, K and V
+	partBytes  [2]int // bytes of one page in one K and one V slab
+	stateBytes int    // bytes of one recurrent state, zero without one
 
 	mu      sync.Mutex
 	entries map[metalKVHash]*list.Element     // stored or queued pages, oldest first
@@ -174,6 +174,9 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, config metalBatchConf
 	if d.metalKVLayout.q8 {
 		// Q8 pages hold other bytes than binary16 pages of the same prefix.
 		digest.Write([]byte("q8 pages"))
+	}
+	if d.metalKVLayout.q4Values {
+		digest.Write([]byte("q4 values"))
 	}
 	writeUint := func(v uint64) {
 		binary.LittleEndian.PutUint64(word[:], v)
@@ -283,17 +286,19 @@ func newMetalKVDisk(cfg *metalKVDiskConfig, namespace metalKVHash, p *metalPaged
 			}
 		}
 	}
-	part := metalKVPageTokens * kvDim * 2
-	if p.layout.q8 {
-		part = metalKVPageBytesQ8 / 2 * kvDim
+	var partBytes [2]int
+	pageBytes := 0
+	for part := range p.layout.parts() {
+		partBytes[part] = p.layout.partBytes(kvDim, part)
+		pageBytes += layers * partBytes[part]
 	}
 	c := &metalKVDisk{
 		dir:        filepath.Join(cfg.dir, hex.EncodeToString(namespace[:16])),
 		namespace:  namespace,
 		maxBytes:   cfg.maxBytes,
 		minPages:   max(1, metalKVPages(cfg.minTokens)),
-		partBytes:  part,
-		pageBytes:  p.layout.parts() * layers * part,
+		partBytes:  partBytes,
+		pageBytes:  pageBytes,
 		stateBytes: stateBytes,
 		entries:    make(map[metalKVHash]*list.Element),
 		pending:    make(map[metalKVHash]*metalKVDiskWrite),
@@ -565,11 +570,11 @@ func (p *metalPagedKV) readPage(c *metalKVDisk, id uint32) ([]byte, error) {
 			continue
 		}
 		for v := range p.layout.parts() {
-			buf, offset := p.pageSpan(layer, id, v, c.partBytes)
-			if err := buf.(byteRangeBuffer).DownloadBytesRange(offset, data[at:at+c.partBytes]); err != nil {
+			buf, offset := p.pageSpan(layer, id, v, c.partBytes[v])
+			if err := buf.(byteRangeBuffer).DownloadBytesRange(offset, data[at:at+c.partBytes[v]]); err != nil {
 				return nil, err
 			}
-			at += c.partBytes
+			at += c.partBytes[v]
 		}
 	}
 	return data, nil
@@ -582,11 +587,11 @@ func (p *metalPagedKV) writePage(c *metalKVDisk, id uint32, data []byte) error {
 			continue
 		}
 		for v := range p.layout.parts() {
-			buf, offset := p.pageSpan(layer, id, v, c.partBytes)
-			if err := buf.(byteRangeBuffer).UploadBytesRange(offset, data[at:at+c.partBytes]); err != nil {
+			buf, offset := p.pageSpan(layer, id, v, c.partBytes[v])
+			if err := buf.(byteRangeBuffer).UploadBytesRange(offset, data[at:at+c.partBytes[v]]); err != nil {
 				return err
 			}
-			at += c.partBytes
+			at += c.partBytes[v]
 		}
 	}
 	return nil

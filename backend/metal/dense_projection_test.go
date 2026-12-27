@@ -26,7 +26,7 @@ func TestResidentDenseProjection(t *testing.T) {
 	}{{"F16", gguf.F16}, {"F32", gguf.F32}, {"BF16", gguf.BF16}} {
 		shapes := [][3]int{{1, 1031, 15}, {3, 137, 65}, {32, 256, 72}}
 		if format.typ == gguf.BF16 {
-			shapes = append(shapes, [3]int{129, 512, 512})
+			shapes = append(shapes, [3]int{129, 512, 512}, [3]int{130, 1024, 260})
 		}
 		for _, shape := range shapes {
 			rows, k, n := shape[0], shape[1], shape[2]
@@ -315,4 +315,52 @@ func TestMappedEagerF16Projection(t *testing.T) {
 	ctx := backend.NewContext().WithBackend(dev)
 	check(linear.Forward(ctx, x))
 	check(linear.Forward(ctx, narrow))
+}
+
+// The kernel pads batches that end in a partial 64-row tile.
+func TestMappedF16ProjectionPartialTiles(t *testing.T) {
+	if runtime.GOARCH != "arm64" || !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	const k, n = 512, 256
+	const name = "mm.0.weight"
+	data, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 29)), gguf.F16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := mappedProjectionFixture(t, name, data, gguf.F16, n, k)
+	defer model.Close()
+	pages, offset, ok := model.MappedTensorPages(name)
+	if !ok {
+		t.Fatal("could not map F16 weight pages")
+	}
+	resident, err := metal.Backend{}.MapQuant(pages, offset, uint32(gguf.F16), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resident.Close()
+	// The larger batch leaves other values in the reused scratch.
+	for _, rows := range []int{260, 33, 63, 64, 65, 100, 129} {
+		x := tensor.FromFloat64(tensor.Shape{rows, k}, qmRand(rows*k, rows)).Cast(tensor.F32)
+		for i := range x.Storage().F32() {
+			x.Storage().F32()[i] /= 16
+		}
+		want, err := gguf.QMatMul(x, data, gguf.F16, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := resident.QMatMul(x)
+		if errors.Is(err, backend.ErrQuantUnsupported) {
+			t.Skip("this GPU has no matrix products with F16 weights")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range got.Storage().F32() {
+			ref := float64(want.Storage().F32()[i])
+			if !(math.Abs(float64(v)-ref) <= 2e-5*math.Max(1, math.Abs(ref))) {
+				t.Fatalf("%d rows: output %d = %g, CPU = %g", rows, i, v, ref)
+			}
+		}
+	}
 }

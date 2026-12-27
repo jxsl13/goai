@@ -23,6 +23,7 @@ type pagedQ8Fixture struct {
 	table                  *DeviceBuffer
 	pageIDs                []uint32
 	f16Slabs, q8Slabs      []gpudecode.Buffer
+	mixedSlabs             []gpudecode.Buffer // Q8 keys and four-bit values
 	seedPages, extentPages int
 }
 
@@ -50,7 +51,7 @@ func newPagedQ8Fixture(t *testing.T, dim, heads, kvHeads, tokens int) *pagedQ8Fi
 	f.table = f.f32(tableData)
 	kvDim := kvHeads * dim
 	for _, pages := range []int{f.seedPages, f.extentPages} {
-		for range 2 {
+		for plane := range 2 {
 			f.f16Slabs = append(f.f16Slabs, f.f16(pages*32*kvDim))
 			q8, err := (Backend{}).NewDecodePagedQ8KVBuffer(pages * 32 * kvDim)
 			if err != nil {
@@ -58,6 +59,16 @@ func newPagedQ8Fixture(t *testing.T, dim, heads, kvHeads, tokens int) *pagedQ8Fi
 			}
 			t.Cleanup(q8.Release)
 			f.q8Slabs = append(f.q8Slabs, q8)
+			alloc := (Backend{}).NewDecodePagedQ8KVBuffer
+			if plane == 1 {
+				alloc = (Backend{}).NewDecodePagedQ4ValueBuffer
+			}
+			mixed, err := alloc(pages * 32 * kvDim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(mixed.Release)
+			f.mixedSlabs = append(f.mixedSlabs, mixed)
 		}
 	}
 	return f
@@ -86,10 +97,21 @@ func (f *pagedQ8Fixture) f16(n int) *DeviceBuffer {
 // q8Rows returns the dequantized K and V rows of the first n positions.
 func (f *pagedQ8Fixture) q8Rows(n int) (keys, values []float32) {
 	f.t.Helper()
+	return f.byteRows(f.q8Slabs, n, false)
+}
+
+// mixedRows is q8Rows for the slabs with four-bit values.
+func (f *pagedQ8Fixture) mixedRows(n int) (keys, values []float32) {
+	f.t.Helper()
+	return f.byteRows(f.mixedSlabs, n, true)
+}
+
+func (f *pagedQ8Fixture) byteRows(slabs []gpudecode.Buffer, n int, mixed bool) (keys, values []float32) {
+	f.t.Helper()
 	kvDim := f.kvHeads * f.dim
 	pageBytes := pagedQ8KVPageBytes(kvDim)
-	planes := make([][]byte, len(f.q8Slabs))
-	for i, slab := range f.q8Slabs {
+	planes := make([][]byte, len(slabs))
+	for i, slab := range slabs {
 		b := slab.(*DeviceBuffer)
 		planes[i] = make([]byte, b.ByteLen())
 		if err := b.DownloadBytesRange(0, planes[i]); err != nil {
@@ -101,6 +123,18 @@ func (f *pagedQ8Fixture) q8Rows(n int) (keys, values []float32) {
 		page := f.pageIDs[pos/32]
 		slab, local := int(page>>16), int(page&0xffff)
 		for plane, dst := range [][]float32{keys, values} {
+			if mixed && plane == 1 {
+				data := planes[2*slab+1][local*20*kvDim:]
+				for col := range kvDim {
+					at := (pos%32)*kvDim + col
+					// Eight values per word: four low nibbles, then four high ones.
+					code := data[at/8*4+at%4] >> (at & 4) & 15
+					span := data[16*kvDim+at/32*4:]
+					step, low := half.WidenF16(binary.LittleEndian.Uint16(span)), half.WidenF16(binary.LittleEndian.Uint16(span[2:]))
+					dst[pos*kvDim+col] = float32(code)*step + low
+				}
+				continue
+			}
 			data := planes[2*slab+plane][local*pageBytes:]
 			for col := range kvDim {
 				at := (pos%32)*kvDim + col
@@ -172,7 +206,7 @@ func TestPagedQ8KVAppendMatchesF16(t *testing.T) {
 				inv[i] = float32(math.Pow(10000, -2*float64(i)/dim))
 			}
 			freq := f.f32(inv)
-			run := func(q8 bool) []float32 {
+			run := func(storage pagedKVStorage) []float32 {
 				t.Helper()
 				input := f.f32(packed)
 				out := f.f32(make([]float32, rows*qDim))
@@ -182,8 +216,11 @@ func TestPagedQ8KVAppendMatchesF16(t *testing.T) {
 				}
 				defer rec.Free()
 				record, slabs := decodeRecorder{rec}.RecordPagedAttentionF16KV, f.f16Slabs
-				if q8 {
+				switch storage {
+				case pagedQ8:
 					record, slabs = decodeRecorder{rec}.RecordPagedAttentionQ8KV, f.q8Slabs
+				case pagedQ8Q4:
+					record, slabs = decodeRecorder{rec}.RecordPagedAttentionQ8Q4KV, f.mixedSlabs
 				}
 				if err := record(input, input, input, freq, out, f.table, slabs, states, len(states)/2, heads, kvHeads, dim, tc.rotary,
 					stride, stride, qDim, qDim+kvDim, f.tableStride, 0, 3, .125, 1.0625, tc.interleaved, false); err != nil {
@@ -198,12 +235,28 @@ func TestPagedQ8KVAppendMatchesF16(t *testing.T) {
 				}
 				return rotated
 			}
-			wantQ, gotQ := run(false), run(true)
-			if !slices.Equal(wantQ, gotQ) {
+			wantQ, gotQ, mixedQ := run(pagedF16), run(pagedQ8), run(pagedQ8Q4)
+			if !slices.Equal(wantQ, gotQ) || !slices.Equal(wantQ, mixedQ) {
 				t.Fatal("Q8 append rotated queries differently")
 			}
 			wantK, wantV := f.f16Rows(96)
 			gotK, gotV := f.q8Rows(96)
+			mixedK, mixedV := f.mixedRows(96)
+			if !slices.Equal(gotK, mixedK) {
+				t.Fatal("four-bit values changed the stored keys")
+			}
+			for pos := range 96 {
+				for first := pos * kvDim; first < (pos+1)*kvDim; first += 32 {
+					want, got := wantV[first:first+32], mixedV[first:first+32]
+					span := float64(slices.Max(want) - slices.Min(want))
+					for i := range want {
+						// Half of a fifteenth of the block's range plus binary16 rounding.
+						if diff := math.Abs(float64(want[i] - got[i])); diff > span/30+3e-3 {
+							t.Fatalf("row %d channel %d: four-bit value %g, binary16 %g", pos, first%kvDim+i, got[i], want[i])
+						}
+					}
+				}
+			}
 			checked := 0
 			for i := range rows {
 				pos := int(states[2*i+1])
@@ -234,18 +287,25 @@ func TestPagedQ8AttentionMatchesStoredBytes(t *testing.T) {
 	}
 	for _, dim := range []int{64, 96, 128, 256} {
 		t.Run("dim"+strconv.Itoa(dim), func(t *testing.T) {
-			checkPagedQ8Attention(t, dim)
+			checkPagedQ8Attention(t, dim, false)
+		})
+		t.Run("fourBitValues"+strconv.Itoa(dim), func(t *testing.T) {
+			checkPagedQ8Attention(t, dim, true)
 		})
 	}
 }
 
-func checkPagedQ8Attention(t *testing.T, dim int) {
+func checkPagedQ8Attention(t *testing.T, dim int, mixed bool) {
 	const heads, kvHeads, prompt, decode = 4, 2, 200, 3
 	kvDim, qDim := kvHeads*dim, heads*dim
 	stride := qDim + 2*kvDim
 	f := newPagedQ8Fixture(t, dim, heads, kvHeads, prompt+decode)
 	inv := f.f32(make([]float32, dim/2))
 	const scale = 0.09
+	label := "mha.paged.q8"
+	if mixed {
+		label = "mha.paged.q8q4"
+	}
 	step := func(first, rows int, tiled bool) (queries, out []float32, flash int) {
 		t.Helper()
 		states := make([]uint32, 2*rows)
@@ -259,7 +319,11 @@ func checkPagedQ8Attention(t *testing.T, dim int) {
 			t.Fatal(err)
 		}
 		defer rec.Free()
-		if err := (decodeRecorder{rec}).RecordPagedAttentionQ8KV(input, input, input, inv, result, f.table, f.q8Slabs, states,
+		record, slabs := decodeRecorder{rec}.RecordPagedAttentionQ8KV, f.q8Slabs
+		if mixed {
+			record, slabs = decodeRecorder{rec}.RecordPagedAttentionQ8Q4KV, f.mixedSlabs
+		}
+		if err := record(input, input, input, inv, result, f.table, slabs, states,
 			rows, heads, kvHeads, dim, dim, stride, stride, qDim, qDim+kvDim, f.tableStride, 0, 1, scale, 1, false, tiled); err != nil {
 			t.Fatal(err)
 		}
@@ -272,10 +336,11 @@ func checkPagedQ8Attention(t *testing.T, dim int) {
 		}
 		for _, event := range profile.Events {
 			switch event.Label {
-			case "mha.paged.q8.flash_mm":
+			case label + ".flash_mm":
 				flash++
-			case "mha.paged.f16.flash_mm", "mha.paged.f16.attention", "mha.paged.f16.rope_append":
-				t.Fatalf("Q8 attention recorded %s", event.Label)
+			case label + ".attention", label + ".rope_append":
+			default:
+				t.Fatalf("attention recorded %s, want %s kernels", event.Label, label)
 			}
 		}
 		queries, out = make([]float32, rows*stride), make([]float32, rows*qDim)
@@ -290,7 +355,11 @@ func checkPagedQ8Attention(t *testing.T, dim int) {
 	check := func(first int, queries, got []float32) {
 		t.Helper()
 		rows := len(got) / qDim
-		keys, values := f.q8Rows(first + rows)
+		read := f.q8Rows
+		if mixed {
+			read = f.mixedRows
+		}
+		keys, values := read(first + rows)
 		for row := range rows {
 			pos := first + row
 			for h := range heads {
@@ -360,8 +429,14 @@ func TestPagedQ8KVRejectsBinary16Slabs(t *testing.T) {
 	if err := d.RecordPagedKVF16(k, k, inv, f.table, f.q8Slabs[:2], []uint32{0, 0}, 1, dim, dim, dim, 0, 0, f.tableStride, 1, 1, false); err == nil {
 		t.Fatal("binary16 append accepted Q8 slabs")
 	}
-	if _, err := (Backend{}).NewDecodePagedQ8KVBuffer(32*dim + 32); err == nil {
-		t.Fatal("allocated a partial Q8 page")
+	// The value slab of a Q8 pair does not hold whole pages of four-bit values.
+	if err := d.RecordPagedKVQ8Q4(k, k, inv, f.table, f.q8Slabs[:2], []uint32{0, 0}, 1, dim, dim, dim, 0, 0, f.tableStride, 1, 1, false); err == nil {
+		t.Fatal("four-bit append accepted Q8 values")
+	}
+	for _, alloc := range []func(int) (gpudecode.Buffer, error){(Backend{}).NewDecodePagedQ8KVBuffer, (Backend{}).NewDecodePagedQ4ValueBuffer} {
+		if _, err := alloc(32*dim + 32); err == nil {
+			t.Fatal("allocated a partial Q8 page")
+		}
 	}
 }
 

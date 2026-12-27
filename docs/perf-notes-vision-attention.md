@@ -103,9 +103,29 @@ and both follow-ups produced punctuation. A diagnostic replay found
 524,288 nonfinite values in the fresh projection and 248,320 nonfinite
 values in the first logit row. This happened before decoder reuse.
 The Qwen projector now checks its output and retries once on the same
-prepared pixels. A second invalid projection returns an error. The
-specific Metal operation responsible remains unidentified.
+prepared pixels. A second invalid projection returns an error.
 
+The cause turned up when one server layout failed on every 640×427 image.
+All values were finite up to the input of the merger's first projection
+`mm.0`, an MPS product of float32 activations and 4096×4096 binary16 weights.
+Its output had 131,072 nonfinite values, which is 32 whole rows of 260. The
+row count matters: a product that ends in a partial 64-row tile can fail,
+as the quantized prefill paths had already found. The mapped F16 path now
+pads such batches with zero rows on M2 Pro. With one binary per side, the
+unpadded server rejected all 640×427 images in every launch, and the padded
+one answered all of them. Best of 12 runs with 4096×4096 weights, one process
+per side:
+
+| Rows | Unpadded | Padded |
+|---:|---:|---:|
+| 65 | 1.17 ms | 1.17 ms |
+| 260 | 2.41 ms | 2.48 ms |
+| 500 | 4.23 ms | 4.16 ms |
+| 1,040 | 8.08 ms | 8.85 ms |
+
+An isolated product with the same shape did not fail, even after a product
+that filled the output with NaN, so the unit test covers only the results of
+padded batches. The retry stays as a safeguard.
 
 The in-memory projection cache follows the feature-reuse idea in
 [oMLX's vision feature cache](https://github.com/jundot/omlx/blob/afdf706e904599741c600d87d135a55014186df9/omlx/cache/vision_feature_cache.py).
@@ -143,3 +163,33 @@ HTTP responses across two passes. Direct trained-checkpoint tests matched
 105 finite full-vocabulary rows bit for bit through continuation, changes
 to prefix, image and grid, an empty suffix and a failed sampler followed
 by a retry. The tests included the original 896×896 input.
+
+## Quantized text prompts
+
+Products of expanded Q4_K weights had the same fault in dense text models.
+Only DeepSeek models padded partial tiles, and only up to 2,048 rows. With the
+contiguous decoder and Qwen3-8B Q4_K_M, the attention output projection
+returned 1,024 rows with nonfinite values when a new process began with a
+32,001-token prompt. All later layers and the logits were then NaN. The first
+2–4 layers, five new processes per sequence:
+
+| Prompt lengths in one process | Prompts with NaN, unpadded | Padded |
+|---|---:|---:|
+| 32,001, 20,007 | 5 of 10 | 0 of 10 |
+| 32,000, 32,001, 32,167, 20,007, 28,007 | 10 of 25 | 0 of 25 |
+| 9,001, 9,002, 9,003, 5,001 | 0 of 20 | 0 of 20 |
+
+The padding costs no measurable time. Whole prefill in ms, best of six runs,
+two interleaved processes per side:
+
+| Tokens | Qwen3-8B unpadded | Padded | Phi-4-mini unpadded | Padded |
+|---:|---:|---:|---:|---:|
+| 33 | 124.5, 124.4 | 124.3, 125.0 | 66.5, 66.3 | 66.5, 66.5 |
+| 100 | 313.9, 313.9 | 314.1, 313.6 | 198.3, 198.4 | 198.8, 198.4 |
+| 500 | 1,445, 1,449 | 1,448, 1,443 | 796, 796 | 795, 794 |
+| 1,000 | 3,350, 3,351 | 3,223, 3,224 | 1,597, 1,598 | 1,547, 1,547 |
+
+The batched decoder of `gollama` uses tiles of at most 2,048 rows and the same
+products. No failure was seen there with these models.
+`TestMetalRaggedPrefillFinite` repeats the failing case when
+`GOAI_TEST_RAGGED_PREFILL_GGUF` names a checkpoint.

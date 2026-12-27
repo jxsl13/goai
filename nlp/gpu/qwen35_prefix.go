@@ -115,6 +115,10 @@ func (s *qwen35Decoder) checkpointSizes() (state, history int) {
 }
 
 func (d *Decoder) qwen35StateFloats() int {
+	return d.deltaStateFloats() + d.qwen35.qwen4.stateFloats()
+}
+
+func (d *Decoder) deltaStateFloats() int {
 	state, history := d.qwen35.checkpointSizes()
 	floats := 0
 	for _, layer := range d.blocks {
@@ -180,6 +184,9 @@ func (d *Decoder) recordQwen35StateCopy(r recorder, data buffer, offset, slot, h
 		if err := move(b.dnet.history[historyIndex], history); err != nil {
 			return err
 		}
+	}
+	if err := d.qwen35.qwen4.moveState(move); err != nil {
+		return err
 	}
 	if withLogits {
 		if err := move(d.logits.b, d.v); err != nil {

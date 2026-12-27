@@ -141,6 +141,87 @@ func renderQwenChat(messages []ChatMessage, cfg chatRenderCfg, family string) (s
 	return b.String(), nil
 }
 
+// renderQwen4Chat follows the template of the Qwen4 GGUF files. It always
+// starts with a system turn that names the reasoning effort, and it keeps
+// message text as it is. Tool results must be in the order of their calls.
+func renderQwen4Chat(messages []ChatMessage, cfg chatRenderCfg) (string, error) {
+	if len(messages) == 0 {
+		return "", fmt.Errorf("nlp: qwen4: no messages provided")
+	}
+	effort := cfg.effort
+	switch effort {
+	case "", "xhigh", "high", "low", "off":
+	default:
+		return "", fmt.Errorf("nlp: reasoning_effort %q is not supported by the qwen4 template, supported levels: off, low, high, xhigh", effort)
+	}
+	if cfg.thinking != nil && effort != "" && *cfg.thinking == (effort == "off") {
+		return "", fmt.Errorf("nlp: qwen4: thinking=%t conflicts with reasoning_effort %q", *cfg.thinking, effort)
+	}
+	if effort == "" {
+		effort = "high"
+		if cfg.thinking != nil && !*cfg.thinking {
+			effort = "off"
+		}
+	}
+	var b strings.Builder
+	b.WriteString("<|im_start|>system\nReasoning effort is set to " + effort + ".")
+	if len(cfg.tools) > 0 {
+		b.WriteString(qwen4ToolHeader)
+		for i, tool := range cfg.tools {
+			if err := writeQwenJSON(&b, tool); err != nil {
+				return "", fmt.Errorf("nlp: Qwen tool %d: %w", i, err)
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteString(qwen4ToolFooter)
+	}
+	b.WriteString(chatMLTurnEnd)
+	keepFrom := 0 // reasoning of earlier replies is dropped
+	if cfg.preserve != nil && !*cfg.preserve {
+		for i, m := range messages {
+			if m.Role == "user" {
+				keepFrom = i
+			}
+		}
+	}
+	for i, m := range messages {
+		switch m.Role {
+		case "system", "developer":
+			writeChatMLTurn(&b, "system", m.Content)
+		case "user":
+			writeChatMLTurn(&b, m.Role, m.Content)
+		case "assistant":
+			b.WriteString("<|im_start|>assistant\n<think>")
+			if m.ReasoningContent != nil && i >= keepFrom {
+				b.WriteString(qwenTrimSpace(*m.ReasoningContent))
+			}
+			b.WriteString("</think>")
+			b.WriteString(qwenTrimSpace(m.Content))
+			for _, call := range m.ToolCalls {
+				b.WriteString("<tool_call>\n<function=" + call.Name + ">\n")
+				if len(call.Arguments) > 0 {
+					if err := writeQwenParameters(&b, call.Arguments, true); err != nil {
+						return "", fmt.Errorf("nlp: Qwen arguments for %q: %w", call.Name, err)
+					}
+				}
+				b.WriteString("</function>\n</tool_call>")
+			}
+			b.WriteString(chatMLTurnEnd)
+		case "tool":
+			writeChatMLTurn(&b, m.Role, m.Content+"\n")
+		default:
+			return "", fmt.Errorf("nlp: qwen4: unexpected message role %q", m.Role)
+		}
+	}
+	if cfg.generationPrompt {
+		b.WriteString("<|im_start|>assistant\n<think>")
+		if effort == "off" {
+			b.WriteString("</think>")
+		}
+	}
+	return b.String(), nil
+}
+
 func qwenTrimSpace(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool {
 		return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
@@ -432,3 +513,24 @@ Reminder:
 - You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after
 - If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls
 </IMPORTANT>`
+
+const qwen4ToolHeader = `
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+`
+
+const qwen4ToolFooter = `</tools>
+
+If you choose to call a function, use exactly this format:
+<tool_call>
+<function={function-name}>
+<parameter={parameter-name}>
+{parameter-value}
+</parameter>
+</function>
+</tool_call>`

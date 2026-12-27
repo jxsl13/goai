@@ -9,14 +9,21 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
-// The image engine serializes requests on a second decoder. Its
-// contiguous F16 KV is independent of the text pool and its storage type.
+// A separate image decoder has a contiguous F16 KV cache that is independent
+// of the text pool and its storage type.
 const imagePrefillRows = 1024
 
 type visionMemory struct {
 	fixed, kv, scratch int64
 	checkpoint         int64 // bytes for one hybrid image boundary
 	images             int64 // the part of fixed for projected images
+	projector          int64 // the part of fixed for the projector
+	batches            bool  // the model accepts media in batches with shared KV
+}
+
+// joinBatch drops the separate decoder from the reservation.
+func (v visionMemory) joinBatch() visionMemory {
+	return visionMemory{fixed: v.projector + v.images, images: v.images, projector: v.projector, batches: true}
 }
 
 // withImageCache reserves projected rows and one hybrid image checkpoint.
@@ -46,7 +53,7 @@ func profileVision(path string, model gpu.ModelMemory) (visionMemory, error) {
 		return visionMemory{}, fmt.Errorf("gollama: invalid --mmproj file size")
 	}
 	kv := model.KVBytes(false)
-	return visionMemory{fixed: first - kv + info.Size(), kv: kv, scratch: model.ScratchPerRow}, nil
+	return visionMemory{fixed: first - kv + info.Size(), kv: kv, scratch: model.ScratchPerRow, projector: info.Size()}, nil
 }
 
 // reserve subtracts the image working set for exactly the requested

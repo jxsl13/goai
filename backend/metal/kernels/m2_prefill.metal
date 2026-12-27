@@ -1129,21 +1129,30 @@ kernel void shared_cache_merge_values(device const float *partials [[buffer(0)]]
                                       constant uint *p [[buffer(3)]],
                                       uint2 group [[threadgroup_position_in_grid]],
                                       ushort tid [[thread_index_in_threadgroup]]) {
+    // 64 columns by four chunk slices: each slice walks a quarter of the
+    // chunks, so four times as many threads keep loads in flight.
     uint rank = p[4], chunks = p[6];
-    uint row = group.y, col = group.x * 256 + tid;
-    if (col >= rank) return;
+    ushort lane = tid % 64, slice = tid / 64;
+    uint row = group.y, col = group.x * 64 + lane;
     device const float2 *rowStats = stats + ulong(row) * chunks;
     float peak = -INFINITY;
     for (uint c = 0; c < chunks; ++c) peak = max(peak, rowStats[c].x);
     float mass = 0.f, sum = 0.f;
-    for (uint c = 0; c < chunks; ++c) {
-        float2 st = rowStats[c];
-        if (st.x == -INFINITY) continue;
-        float w = exp(st.x - peak);
-        mass += w * st.y;
-        sum += w * partials[(ulong(row) * chunks + c) * rank + col];
+    if (col < rank) {
+        for (uint c = slice; c < chunks; c += 4) {
+            float2 st = rowStats[c];
+            if (st.x == -INFINITY) continue;
+            float w = exp(st.x - peak);
+            mass += w * st.y;
+            sum += w * partials[(ulong(row) * chunks + c) * rank + col];
+        }
     }
-    out[ulong(row) * rank + col] = sum / mass;
+    threadgroup float2 parts[4][64];
+    parts[slice][lane] = float2(sum, mass);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (slice != 0 || col >= rank) return;
+    float2 total = parts[0][lane] + parts[1][lane] + parts[2][lane] + parts[3][lane];
+    out[ulong(row) * rank + col] = total.x / total.y;
 }
 
 // Split each value vector into alternating strips of four adjacent features.
@@ -1249,6 +1258,21 @@ kernel void swiglu_packed_f32(device const float *gu [[buffer(0)]], device float
 kernel void swiglu_packed_f16(device const half *gu [[buffer(0)]], device half *out [[buffer(1)]],
                               constant uint &width [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
     out[id.y * width + id.x] = packed_swiglu(gu, width, id);
+}
+
+// The first width-tail columns come from the GPU projection and the last
+// tail columns from the CPU, both with gate and up side by side.
+kernel void swiglu_split_f16(device const half *gu [[buffer(0)]], device const float *gate [[buffer(1)]],
+                             device const float *up [[buffer(2)]], device half *out [[buffer(3)]],
+                             constant uint2 &shape [[buffer(4)]], uint2 id [[thread_position_in_grid]]) {
+    uint head = shape.x - shape.y;
+    if (id.x < head) {
+        out[id.y * shape.x + id.x] = packed_swiglu(gu, head, id);
+        return;
+    }
+    uint i = id.y * shape.y + id.x - head;
+    float g = gate[i];
+    out[id.y * shape.x + id.x] = half((g / (1.0f + exp(-g))) * up[i]);
 }
 
 kernel void add_half_residual(device const half *product [[buffer(0)]], device float *residual [[buffer(1)]],

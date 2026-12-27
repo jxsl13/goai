@@ -2,10 +2,14 @@ package nlp
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/bits"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"github.com/jxsl13/goai/format/gguf"
 )
@@ -103,6 +107,9 @@ func Qwen4NGramEmbeddingFromGGUF(meta map[string]any, tensors map[string]gguf.Qu
 // Width returns the number of float32 features per token.
 func (e *Qwen4NGramEmbedding) Width() int { return e.width }
 
+// Heads returns the number of table rows per token.
+func (e *Qwen4NGramEmbedding) Heads() int { return len(e.heads) }
+
 // Lookup fills dst with the concatenated head embeddings for token. History
 // contains preceding token IDs, oldest first. EOS or a missing predecessor
 // (a negative ID) pads the rest of the window with EOS. A current EOS token
@@ -112,6 +119,24 @@ func (e *Qwen4NGramEmbedding) Lookup(dst []float32, token int32, history []int32
 		return fmt.Errorf("nlp: invalid Qwen4 n-gram lookup for token %d and %d features", token, len(dst))
 	}
 	var rows [qwen4MaxNGramHeads]int
+	e.rows(rows[:len(e.heads)], token, history)
+	if err := e.table.GatherRowsF32(dst, rows[:len(e.heads)]); err != nil {
+		return err
+	}
+	e.applyScale(dst)
+	return nil
+}
+
+func (e *Qwen4NGramEmbedding) applyScale(dst []float32) {
+	if e.scale != 1 {
+		for i := range dst {
+			dst[i] *= e.scale
+		}
+	}
+}
+
+// rows computes the table row of each head from the token IDs alone.
+func (e *Qwen4NGramEmbedding) rows(dst []int, token int32, history []int32) {
 	hash := uint64(token) * e.multipliers[0]
 	cut := false
 	for back := 1; back < len(e.multipliers); back++ {
@@ -131,16 +156,79 @@ func (e *Qwen4NGramEmbedding) Lookup(dst []float32, token int32, history []int32
 			if rem >= head.size {
 				rem -= head.size
 			}
-			rows[base+i] = int(head.offset + rem)
+			dst[base+i] = int(head.offset + rem)
 		}
 	}
-	if err := e.table.GatherRowsF32(dst, rows[:len(e.heads)]); err != nil {
+}
+
+// Concurrent requests keep the queue of an SSD full. Each goroutine waits in
+// one small read, so there can be more of them than CPU cores.
+const qwen4RowReaders = 32
+
+// LookupTokens fills dst with the embeddings of consecutive tokens, as Lookup
+// does for each of them. History contains the token IDs before the first one.
+//
+// The rows of all tokens are read together: each distinct row once, and
+// several at a time. If src is not nil, they come from there instead of the
+// table's mapping. It must hold the bytes of per_layer_token_embd.weight, such
+// as a section of a [gguf.TensorReader]. LookupTokens returns the number of
+// rows read.
+func (e *Qwen4NGramEmbedding) LookupTokens(dst []float32, tokens, history []int32, src io.ReaderAt) (int, error) {
+	if e == nil || e.width == 0 || len(dst) != e.width*len(tokens) {
+		return 0, fmt.Errorf("nlp: invalid Qwen4 n-gram lookup for %d tokens and %d features", len(tokens), len(dst))
+	}
+	heads := len(e.heads)
+	rows := make([]int, heads*len(tokens))
+	window := slices.Concat(history[max(0, len(history)-len(e.multipliers)+1):], tokens)
+	before := len(window) - len(tokens)
+	for i, token := range tokens {
+		if token < 0 {
+			return 0, fmt.Errorf("nlp: invalid Qwen4 n-gram lookup for token %d", token)
+		}
+		e.rows(rows[i*heads:][:heads], token, window[:before+i])
+	}
+	distinct := slices.Clone(rows)
+	slices.Sort(distinct)
+	distinct = slices.Compact(distinct)
+	stride := len(e.table.Data) / e.table.Shape[0]
+	data := make([]byte, len(distinct)*stride)
+	read := func(i int) error {
+		at, out := int64(distinct[i])*int64(stride), data[i*stride:][:stride]
+		if src == nil {
+			copy(out, e.table.Data[at:])
+			return nil
+		}
+		_, err := src.ReadAt(out, at)
 		return err
 	}
-	if e.scale != 1 {
-		for i := range dst {
-			dst[i] *= e.scale
-		}
+	var (
+		next    atomic.Int64
+		readers = min(qwen4RowReaders, len(distinct))
+		errs    = make([]error, readers)
+		wait    sync.WaitGroup
+	)
+	for w := range readers {
+		wait.Go(func() {
+			for errs[w] == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(distinct) {
+					return
+				}
+				errs[w] = read(i)
+			}
+		})
 	}
-	return nil
+	wait.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return 0, fmt.Errorf("nlp: read Qwen4 n-gram rows: %w", err)
+	}
+	for i, row := range rows {
+		rows[i], _ = slices.BinarySearch(distinct, row)
+	}
+	table := gguf.QuantTensor{GGType: e.table.GGType, Shape: []int{len(distinct), e.table.Shape[1]}, Data: data}
+	if err := table.GatherRowsF32(dst, rows); err != nil {
+		return 0, err
+	}
+	e.applyScale(dst)
+	return len(distinct), nil
 }

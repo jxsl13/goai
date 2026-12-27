@@ -10,7 +10,7 @@ import (
 
 // withPings serializes idle comments with complete SSE frames and flushes.
 // Active streams update last without resetting a timer for every token.
-func withPings(ctx context.Context, cancel context.CancelFunc, w http.ResponseWriter, interval time.Duration, send func(choice) error) (func(choice) error, func()) {
+func withPings[T any](ctx context.Context, cancel context.CancelFunc, w http.ResponseWriter, interval time.Duration, send func(T) error) (func(T) error, func()) {
 	var mu sync.Mutex
 	var timer *time.Timer
 	last := time.Now()
@@ -34,7 +34,7 @@ func withPings(ctx context.Context, cancel context.CancelFunc, w http.ResponseWr
 	})
 	mu.Unlock()
 
-	emit := func(c choice) error {
+	emit := func(c T) error {
 		mu.Lock()
 		defer mu.Unlock()
 		err := send(c)

@@ -77,7 +77,7 @@ func TestSSEPingFailureCancelsGeneration(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		w := brokenPing{httptest.NewRecorder()}
-		_, stop := withPings(ctx, cancel, w, time.Second, nil)
+		_, stop := withPings[choice](ctx, cancel, w, time.Second, nil)
 		defer stop()
 		time.Sleep(3 * time.Second)
 		synctest.Wait()

@@ -16,19 +16,28 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
-func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
-	limit := int64(maxRequestBytes)
-	if chat && s.cfg.Vision != nil {
+// chatRequestBytes limits a chat request, which may carry media.
+func (s *server) chatRequestBytes() int64 {
+	limit := s.textRequestBytes()
+	if s.cfg.Vision != nil {
 		limit = s.cfg.Vision.maxBytes()
 	}
-	if chat && s.cfg.Audio != nil {
+	if s.cfg.Audio != nil {
 		if s.cfg.Vision == nil {
 			limit = s.cfg.Audio.MaxBytes
 		} else {
 			limit = min(limit, s.cfg.Audio.MaxBytes)
 		}
 	}
-	req, err := readJSONRequestLimit[completionRequest](w, r, limit)
+	return limit
+}
+
+func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
+	limit := s.textRequestBytes()
+	if chat {
+		limit = s.chatRequestBytes()
+	}
+	req, err := readJSONRequest[completionRequest](w, r, limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
@@ -36,28 +45,42 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 	s.respond(w, r, req, chat, nil)
 }
 
-// respond shares generation between OpenAI requests and llama-server's
-// /infill. A prebuilt infill prompt selects the native response format.
-func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat bool, infill []int) {
-	model := s.cfg.Model
+// resolveModel returns the name of the requested model, after selecting its
+// adapter if it names one. It answers the request if there is no such model.
+func (s *server) resolveModel(w http.ResponseWriter, req *completionRequest) (string, bool) {
 	if id, named := s.loraModels[req.Model]; named {
 		if req.LoRA != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", "a named LoRA model cannot be combined with a lora list")
-			return
+			return "", false
 		}
 		req.LoRA = []loraEntry{{ID: id, Scale: 1}}
-		model = req.Model
-	} else if !s.acceptsModel(req.Model) {
+		return req.Model, true
+	}
+	if !s.acceptsModel(req.Model) {
 		writeError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q is unavailable", req.Model))
+		return "", false
+	}
+	return s.cfg.Model, true
+}
+
+func writePrepareError(w http.ResponseWriter, err error) {
+	code := "invalid_request"
+	if errors.Is(err, errContext) {
+		code = "context_length_exceeded"
+	}
+	writeError(w, http.StatusBadRequest, code, err.Error())
+}
+
+// respond shares generation between the OpenAI endpoints and the chat APIs
+// of others, which set format.
+func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat bool, format replyFormat) {
+	model, ok := s.resolveModel(w, &req)
+	if !ok {
 		return
 	}
-	prepared, err := s.prepare(r.Context(), req, chat, infill)
+	prepared, err := s.prepare(r.Context(), req, chat, nil)
 	if err != nil {
-		code := "invalid_request"
-		if errors.Is(err, errContext) {
-			code = "context_length_exceeded"
-		}
-		writeError(w, http.StatusBadRequest, code, err.Error())
+		writePrepareError(w, err)
 		return
 	}
 
@@ -75,7 +98,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			return
 		}
 		batch := prepared.batch
-		batch.ContextShift, batch.CachePrompt = nil, nil
+		batch.ContextShift = nil
 		if media.samples != nil {
 			stream, err = s.cfg.Audio.Engine.SubmitAudio(ctx, AudioRequest{BatchRequest: batch, Suffix: media.suffix, Samples: media.samples})
 		} else {
@@ -106,6 +129,15 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 	}
 	response := completionResponse{ID: id, Object: object, Created: time.Now().Unix(), Model: model}
 
+	countTokens := func(output int) *usage {
+		counts := &usage{PromptTokens: promptTokens, CompletionTokens: output, TotalTokens: promptTokens + output}
+		if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
+			counts.PromptDetails = &promptTokenDetails{CachedTokens: cache.CachedPromptTokens()}
+		}
+		return counts
+	}
+	head := replyHead{created: s.created, serial: serial, model: model, usage: countTokens}
+
 	var send func(choice) error
 	if req.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -117,20 +149,19 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			response.Choices = []choice{c}
 			return sendEvent(w, response)
 		}
-		if infill != nil {
-			send = func(c choice) error {
-				if c.Text == nil || *c.Text == "" {
-					return nil
-				}
-				return sendEvent(w, nativeCompletion{Content: *c.Text})
-			}
-		}
-		if chat {
+		if format != nil {
+			send = func(c choice) error { return format.delta(w, head, *c.Delta) }
+		} else if chat {
 			if err := send(choice{Delta: &message{Role: "assistant"}}); err != nil {
 				return
 			}
 		}
 	}
+	if s.cfg.PrefillToolTurn != nil && len(prepared.tools) > 0 && prepared.media == nil {
+		prepared.generated = new([]int)
+	}
+	var matched string
+	prepared.matched = &matched
 	var stopPings func()
 	if send != nil && s.cfg.SSEPingInterval > 0 {
 		send, stopPings = withPings(ctx, cancel, w, s.cfg.SSEPingInterval, send)
@@ -142,7 +173,9 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 	}
 	if err != nil {
 		if req.Stream {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && format != nil {
+				format.fail(w, head, err.Error())
+			} else if ctx.Err() == nil {
 				_ = sendEvent(w, errorResponse{Error: apiError{Message: err.Error(), Type: "server_error", Code: "generation_failed"}})
 				_, _ = io.WriteString(w, "data: [DONE]\n\n")
 				_ = http.NewResponseController(w).Flush()
@@ -153,20 +186,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 		return
 	}
 
-	if infill != nil {
-		final := nativeCompletion{Stop: true, Model: model, TokensPredicted: tokens, TokensEvaluated: promptTokens}
-		if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
-			final.TokensCached = cache.CachedPromptTokens()
-		}
-		if req.Stream {
-			_ = sendEvent(w, final)
-			return
-		}
-		final.Content = text
-		writeJSON(w, http.StatusOK, final)
-		return
-	}
-	if p := prepared.prefill; p != nil && !req.Stream {
+	if p := prepared.prefill; p != nil && !req.Stream && format == nil {
 		// With reasoning_format none the restored thinking prefix in the
 		// content already holds a continued thought.
 		if p.reasoning != "" && (prepared.reasoning == nil || prepared.reasoning.extract) {
@@ -200,10 +220,11 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			}
 		}
 	}
-	counts := &usage{PromptTokens: promptTokens, CompletionTokens: tokens, TotalTokens: promptTokens + tokens}
-	if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
-		counts.PromptDetails = &promptTokenDetails{CachedTokens: cache.CachedPromptTokens()}
+	if len(reply.ToolCalls) > 0 && prepared.generated != nil {
+		// Rendering a long conversation again must not delay the reply.
+		defer func() { go s.prefillToolTurn(req, prepared, reply, serial) }()
 	}
+	counts := countTokens(tokens)
 	if speculative, ok := stream.(interface{ SpeculationStats() nlp.SpecStats }); ok {
 		if stats := speculative.SpeculationStats(); stats.Proposed > 0 {
 			counts.CompletionDetails = &completionTokenDetails{
@@ -211,6 +232,11 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 				RejectedPredictionTokens: stats.Proposed - stats.Accepted,
 			}
 		}
+	}
+	result := replyResult{message: reply, finish: finish, stop: matched, usage: counts}
+	if !req.Stream && format != nil {
+		format.whole(w, head, result)
+		return
 	}
 	if !req.Stream {
 		response.Choices = []choice{{FinishReason: &finish, Logprobs: scores}}
@@ -237,6 +263,10 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			return
 		}
 		scores = nil
+	}
+	if format != nil {
+		_ = format.end(w, head, result)
+		return
 	}
 	end := choice{FinishReason: &finish}
 	if scores != nil && len(scores.Content) > 0 {
@@ -368,7 +398,13 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			return "", "", nil, tokens, nil, err
 		}
 		tokens++
+		if req.generated != nil {
+			*req.generated = append(*req.generated, id)
+		}
 		now := time.Now()
+		if req.trace != nil {
+			req.trace.token(id, now)
+		}
 		if last.IsZero() {
 			s.stats.ttft.observe(now.Sub(start))
 		} else {
@@ -398,15 +434,32 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			prev = append(prev[:0], id)
 		}
 		delta, hit := filter.push(piece, req.stops)
+		cut := false
+		if req.trace != nil {
+			delta, cut = req.trace.text(delta)
+		}
 		if err := emit(delta, false); err != nil {
 			return "", "", nil, tokens, nil, err
 		}
+		if cut {
+			break
+		}
 		if hit {
 			finish = "stop"
+			if req.matched != nil {
+				*req.matched = filter.matched
+			}
 			break
 		}
 	}
-	if err := emit(strings.ToValidUTF8(filter.pending, "\uFFFD"), true); err != nil {
+	rest := strings.ToValidUTF8(filter.pending, "\uFFFD")
+	if req.trace != nil {
+		var cut bool
+		if rest, cut = req.trace.text(rest); cut {
+			finish = "length"
+		}
+	}
+	if err := emit(rest, true); err != nil {
 		return "", "", nil, tokens, nil, err
 	}
 	if thought.Len() > 0 {
@@ -472,7 +525,10 @@ func tokenBytes(text string) []int {
 	return out
 }
 
-type textFilter struct{ pending string }
+type textFilter struct {
+	pending string
+	matched string // the stop string that push found
+}
 
 func (f *textFilter) push(piece string, stops []string) (string, bool) {
 	f.pending += piece
@@ -480,7 +536,9 @@ func (f *textFilter) push(piece string, stops []string) (string, bool) {
 	hit := false
 	for _, stop := range stops {
 		if idx := strings.Index(f.pending, stop); idx >= 0 {
-			end, hit = min(end, idx), true
+			if !hit || idx < end {
+				end, hit, f.matched = idx, true, stop
+			}
 		}
 		for n := min(len(stop)-1, len(f.pending)); n > hold; n-- {
 			if strings.HasSuffix(f.pending, stop[:n]) {

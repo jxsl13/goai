@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -112,4 +113,36 @@ func ExampleEmbeddingEngine() {
 	fmt.Println(response.Body.String())
 	// Output:
 	// {"object":"list","model":"embed","data":[{"object":"embedding","index":0,"embedding":[5]},{"object":"embedding","index":1,"embedding":[4]}],"usage":{"prompt_tokens":9,"total_tokens":9}}
+}
+
+func TestNativeEmbeddings(t *testing.T) {
+	engine := testEmbedder(func(_ context.Context, input [][]int) ([][]float32, error) {
+		out := make([][]float32, len(input))
+		for i, tokens := range input {
+			out[i] = []float32{float32(tokens[0]), 0.5}
+		}
+		return out, nil
+	})
+	h, err := New(Config{Model: "embed", Context: 4, Vocabulary: 256, Tokenizer: bytesTokenizer{}, Embedder: engine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const one, two = `[{"index":0,"embedding":[[97,0.5]]}]`, `[{"index":0,"embedding":[[97,0.5]]},{"index":1,"embedding":[[98,0.5]]}]`
+	const openAI = `{"object":"list","model":"embed","data":[{"object":"embedding","index":0,"embedding":[97,0.5]}],"usage":{"prompt_tokens":1,"total_tokens":1}}`
+	for _, c := range []struct{ path, body, want string }{
+		{"/embedding", `{"content":"a"}`, one},
+		{"/embeddings", `{"content":["a","b"]}`, two},
+		{"/embeddings", `{"input":"a"}`, one},
+		{"/embeddings", `{"input":"a","content":"b"}`, one},
+		{"/v1/embeddings", `{"content":"a"}`, one},
+		{"/v1/embeddings", `{"input":"a"}`, openAI},
+	} {
+		w := post(h, c.path, c.body)
+		if got := strings.TrimSpace(w.Body.String()); w.Code != http.StatusOK || got != c.want {
+			t.Errorf("%s %s: %d %s, want %s", c.path, c.body, w.Code, got, c.want)
+		}
+	}
+	if w := post(h, "/embedding", `{}`); w.Code != http.StatusBadRequest {
+		t.Errorf("no input: %d %s", w.Code, w.Body)
+	}
 }

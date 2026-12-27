@@ -210,7 +210,7 @@ func run(ctx context.Context, cfg settings) error {
 	}
 	srv := &http.Server{
 		ErrorLog:          cfg.log.httpErrors(),
-		Handler:           cfg.wrapHandler(withProperties(handler, props)),
+		Handler:           limitStalls(cfg.wrapHandler(withProperties(handler, props)), cfg.httpTimeout),
 		ReadHeaderTimeout: headerTimeout,
 		ReadTimeout:       cfg.httpTimeout,
 		WriteTimeout:      cfg.httpTimeout,
@@ -328,10 +328,18 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				}
 				plan.print(cfg.log, filepath.Base(modelPath))
 				model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
+				if cfg.toolPrefill {
+					model.PrefillToolTurn = prefillToolTurn(engine.scheduler, cfg.log)
+				}
 				model.LoRA = cfg.lora
 				release = engine.close
 				if projector != "" {
-					projected, visionErr := openMediaEngine(raw, projector, engine.context, cfg.mmprojOffload, cfg.cpuExpertLayers)
+					arch, _ := raw.Metadata["general.architecture"].(string)
+					var shared serve.Engine
+					if sharesMediaDecoder(arch, plan.Plan.PoolBytes > 0) {
+						shared = engine
+					}
+					projected, visionErr := openMediaEngine(raw, projector, engine.context, cfg.mmprojOffload, cfg.cpuExpertLayers, shared)
 					if visionErr != nil {
 						engine.close(false)
 						return model, nil, props, visionErr

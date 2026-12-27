@@ -148,7 +148,6 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		{[]string{"--keep", "-2"}, "--keep must be at least -1"},
 		{[]string{"--context-shift", "-ngl", "0"}, "--context-shift needs Metal generation"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
-		{[]string{"--moe-cache-fit"}, whyOffload},
 		{[]string{"--chat-input-special"}, "server prompt boundary"},
 		{[]string{"--repeat-last-n", "-1"}, "--repeat-last-n must be between"},
 		{[]string{"--spec-type", "draft-eagle3"}, "--spec-type draft-eagle3 is not supported"},
@@ -250,7 +249,7 @@ func TestLlamaServerGenerationExtras(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := samplerFrom(cfg)
-	if s.DRYMultiplier != 0.8 || s.DRYBase != 2 || s.DRYAllowedLen != 3 || s.DRYRange != 0 {
+	if s.DRYMultiplier != 0.8 || s.DRYBase != 2 || s.DRYAllowedLen != 3 || *cfg.generation.DRYLastN != -1 {
 		t.Errorf("DRY sampler %+v", s)
 	}
 	if !slices.Equal(cfg.generation.DRYBreakers, defaultDRYBreakers) {
@@ -264,11 +263,11 @@ func TestLlamaServerGenerationExtras(t *testing.T) {
 	}
 
 	cfg, err = parse("--dry-multiplier", "0.8", "--dry-penalty-last-n", "0", "--dry-sequence-breaker", `\n`)
-	if err != nil || samplerFrom(cfg).DRYMultiplier != 0 || cfg.generation.DRYBreakers != nil {
+	if err != nil || *cfg.generation.DRYLastN != 0 {
 		t.Errorf("window 0 must disable DRY: %v %+v", err, cfg.generation)
 	}
 	cfg, err = parse("--dry-multiplier", "0.8", "--dry-penalty-last-n", "128", "--dry-sequence-breaker", `\n`, "--dry-sequence-breaker", "###")
-	if err != nil || samplerFrom(cfg).DRYRange != 128 || !slices.Equal(cfg.generation.DRYBreakers, []string{"\n", "###"}) {
+	if err != nil || *cfg.generation.DRYLastN != 128 || !slices.Equal(cfg.generation.DRYBreakers, []string{"\n", "###"}) {
 		t.Errorf("breakers: %v %q", err, cfg.generation.DRYBreakers)
 	}
 	cfg, err = parse("--dry-multiplier", "0.8", "--dry-sequence-breaker", "none")
@@ -280,7 +279,7 @@ func TestLlamaServerGenerationExtras(t *testing.T) {
 		t.Errorf("grammar: %v %q", err, cfg.generation.Grammar)
 	}
 	cfg, err = parse()
-	if err != nil || cfg.generation.Grammar != "" || cfg.generation.LogitBias != nil || cfg.generation.DRYBreakers != nil || samplerFrom(cfg).DRYMultiplier != 0 {
+	if err != nil || cfg.generation.Grammar != "" || cfg.generation.LogitBias != nil || !slices.Equal(cfg.generation.DRYBreakers, defaultDRYBreakers) || *cfg.generation.DRYLastN != 64 || samplerFrom(cfg).DRYMultiplier != 0 {
 		t.Errorf("defaults: %v %+v", err, cfg.generation)
 	}
 	for _, c := range []struct {
@@ -431,20 +430,69 @@ func TestLlamaServerChatTemplateKwargs(t *testing.T) {
 	}
 }
 
-// TestAdaptivePHasNoEffect checks that the adaptive-p options are accepted
-// and reported as inactive: llama-server b13171 gives the same post-sampling
-// distribution with and without them unless --samplers lists adaptive_p.
-func TestAdaptivePHasNoEffect(t *testing.T) {
-	cfg, err := parseSettings([]string{"-m", "fixture.gguf", "--adaptive-target", "0.3", "--adaptive-decay", "0.5"}, io.Discard, noEnvironment)
-	if err != nil {
-		t.Fatal(err)
+// TestSamplerOrderFlags checks the order that each spelling selects. As in
+// llama-server, the last flag wins and adaptive-p needs a chain that lists it.
+func TestSamplerOrderFlags(t *testing.T) {
+	const adaptive = "only affects requests that list adaptive_p"
+	for _, tc := range []struct {
+		args  []string
+		want  []nlp.SamplerStage // nil: the default
+		notes int
+	}{
+		{nil, nil, 0},
+		{[]string{"--samplers", "top_k;min-p;Temp"}, []nlp.SamplerStage{nlp.StageTopK, nlp.StageMinP, nlp.StageTemperature}, 0},
+		{[]string{"--samplers", "top_k;infill"}, []nlp.SamplerStage{nlp.StageTopK, nlp.StageInfill}, 0},
+		{[]string{"--samplers", ""}, []nlp.SamplerStage{}, 0},
+		{[]string{"--sampling-seq", "pk"}, []nlp.SamplerStage{nlp.StageTopP, nlp.StageTopK}, 0},
+		{[]string{"--samplers", "xtc", "--sampler-seq", "edskypmxt"}, nlp.DefaultSamplerStages(), 0},
+		{[]string{"--sampler-seq", "k", "--samplers", "xtc"}, []nlp.SamplerStage{nlp.StageXTC}, 0},
+		{[]string{"--samplers", "min_p;adaptive_p", "--adaptive-target", "0.3", "--adaptive-decay", "0.5"}, []nlp.SamplerStage{nlp.StageMinP, nlp.StageAdaptiveP}, 0},
+		{[]string{"--adaptive-target", "0.3", "--adaptive-decay", "0.5"}, nil, 2},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, noEnvironment)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.args, err)
+		}
+		got := cfg.generation.Samplers
+		if !slices.Equal(got, tc.want) || (got == nil) != (tc.want == nil) {
+			t.Errorf("%q: order %q, want %q", tc.args, got, tc.want)
+		}
+		if len(cfg.compatNotes) != tc.notes || tc.notes > 0 && !strings.Contains(cfg.compatNotes[0], adaptive) {
+			t.Errorf("%q: notes %q, want %d", tc.args, cfg.compatNotes, tc.notes)
+		}
+		target, decay := -1.0, 0.9
+		if slices.Contains(tc.args, "--adaptive-target") {
+			target, decay = 0.3, 0.5
+		}
+		if *cfg.generation.AdaptiveTarget != target || *cfg.generation.AdaptiveDecay != decay {
+			t.Errorf("%q: adaptive-p %v, %v", tc.args, *cfg.generation.AdaptiveTarget, *cfg.generation.AdaptiveDecay)
+		}
 	}
-	want := []string{
-		"gollama: --adaptive-target has no effect: " + whyAdaptiveP,
-		"gollama: --adaptive-decay has no effect: " + whyAdaptiveP,
+	for _, args := range [][]string{{"--samplers", "top_k;top_q"}, {"--sampler-seq", "kq"}, {"--adaptive-target", "1.1"}, {"--adaptive-decay", "1"}, {"--adaptive-decay", "-0.1"}} {
+		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment); err == nil {
+			t.Errorf("%q was accepted", args)
+		}
 	}
-	if !slices.Equal(cfg.compatNotes, want) {
-		t.Fatalf("startup notes %q, want %q", cfg.compatNotes, want)
+}
+
+// TestOptionsThatMatchGollama checks that options which ask for what gollama
+// already does are accepted.
+func TestOptionsThatMatchGollama(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		notes int
+		err   string
+	}{
+		{[]string{"--moe-cache-fit"}, 1, ""},
+		{[]string{"--moe-cache-cpu-share", "0"}, 0, ""},
+		{[]string{"--moe-cache-cpu-share", "0.5"}, 0, whyExpertCache},
+		{[]string{"--no-agent"}, 1, ""},
+		{[]string{"--agent"}, 0, whyTools},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, noEnvironment)
+		if tc.err == "" && (err != nil || len(cfg.compatNotes) != tc.notes) || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%q: notes %q, error %v", tc.args, cfg.compatNotes, err)
+		}
 	}
 }
 
@@ -566,5 +614,45 @@ func TestFixedNgramOptions(t *testing.T) {
 	cfg, err := parse("--spec-ngram-simple-size-n", "4")
 	if err != nil || cfg.ngram != (gpu.NgramLookup{}) || !strings.Contains(strings.Join(cfg.compatNotes, " "), "no effect") {
 		t.Fatalf("unused options: %v %v", cfg.compatNotes, err)
+	}
+}
+
+func TestFourBitKVValueOptions(t *testing.T) {
+	for _, args := range [][]string{
+		{"--kv-type", "q8q4"},
+		{"-ctk", "q8_0", "-ctv", "q4_0"},
+		{"--cache-type-k", "q8_0", "--cache-type-v", "q4_0", "--kv-type", "q8q4"},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if !cfg.planning.q8KV || !cfg.planning.q4Values {
+			t.Errorf("%v: Q8 %t, four-bit values %t", args, cfg.planning.q8KV, cfg.planning.q4Values)
+		}
+		memory := plannerFixture(t)
+		plan, err := MakePlan(planningHost(16), memory, nil, cfg)
+		perToken := memory.RequestKVBytes(gpu.MetalMemoryRequest{Q8: true, Q4Values: true})
+		if err != nil || plan.PoolTokens == 0 || plan.PoolBytes != plan.PoolTokens*perToken {
+			t.Errorf("%v: %+v, %v", args, plan, err)
+		}
+		props := startupPlan{Plan: plan, Model: memory, KVType: "q8q4"}.props()
+		if props.Plan.KVPerToken != perToken {
+			t.Errorf("%v: properties report %d bytes per token, want %d", args, props.Plan.KVPerToken, perToken)
+		}
+	}
+	if cfg, err := parseSettings([]string{"-m", "fixture.gguf", "--kv-type", "q8"}, io.Discard, noEnvironment); err != nil || cfg.planning.q4Values {
+		t.Errorf("Q8 selected four-bit values: %t, %v", cfg.planning.q4Values, err)
+	}
+	// Four-bit keys fail the quality limit, and drafts only offer Q8.
+	for _, args := range [][]string{
+		{"-ctk", "q4_0", "-ctv", "q4_0"}, {"-ctk", "q4_0", "-ctv", "q8_0"}, {"-ctv", "q4_0"}, {"--kv-type", "q4"},
+		{"-ctk", "q8_0", "-ctv", "q4_0", "--kv-type", "q8"},
+		{"-md", "draft.gguf", "--spec-type", "draft-simple", "-ctkd", "q8_0", "-ctvd", "q4_0"},
+		{"--mla-cache", "reconstructed", "--kv-type", "q8q4"},
+	} {
+		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment); err == nil {
+			t.Errorf("%v: accepted", args)
+		}
 	}
 }

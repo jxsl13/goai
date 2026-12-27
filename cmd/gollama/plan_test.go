@@ -228,7 +228,21 @@ func TestMakePlanQ8AndBudgetOverrides(t *testing.T) {
 	if f16.PoolBytes != f16.PoolTokens*m.KVBytes(false) || q8.PoolTokens*10 < f16.PoolTokens*18 {
 		t.Fatalf("Q8 pool holds %d tokens, binary16 %d", q8.PoolTokens, f16.PoolTokens)
 	}
-	cfg.planning.q8KV = true
+	cfg.planning.q8KV, cfg.planning.q4Values = true, true
+	mixed, err := MakePlan(planningHost(16), tight, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Four-bit values take 20 bytes per channel where Q8 takes 34.
+	if mixed.PoolTokens*100 < q8.PoolTokens*124 || mixed.PoolTokens*100 > q8.PoolTokens*128 {
+		t.Fatalf("pool with four-bit values holds %d tokens, Q8 %d", mixed.PoolTokens, q8.PoolTokens)
+	}
+	cfg.userSet["kv-unified"] = true
+	if _, err := MakePlan(planningHost(16), m, nil, cfg); err == nil || !strings.Contains(err.Error(), "q8q4") {
+		t.Fatalf("four-bit values without the shared pool: %v", err)
+	}
+	delete(cfg.userSet, "kv-unified")
+	cfg.planning.q4Values = false
 	// Without the shared pool, Q8 is the contiguous single-sequence cache.
 	cfg.userSet["kv-unified"] = true
 	contiguous, err := MakePlan(planningHost(16), m, nil, cfg)
@@ -344,6 +358,17 @@ func TestPartialPrefillGridKeepsContextAndOverrides(t *testing.T) {
 		}
 		host.HostAvailable -= tc.gain
 	}
+	// Qwen4 gives up a little context for the wider tile, but not much.
+	host.HostAvailable += 512 << 20
+	cfg.planning.calibratedPool = 0
+	model.DiskWeights = gib
+	if got := check(cfg, 512); got.MaxContext >= model.TrainedContext || got.MaxContext < model.TrainedContext*15/16 {
+		t.Fatalf("context %d with a table on disk", got.MaxContext)
+	}
+	scratch := model.ScratchPerRow
+	model.ScratchPerRow *= 8
+	host.HostAvailable += 255 * (model.ScratchPerRow - scratch)
+	check(cfg, 256)
 }
 
 func TestCalibratedFixedPoolReasons(t *testing.T) {
@@ -673,5 +698,86 @@ func TestMakePlanMergesExperts(t *testing.T) {
 		if merged := plan.MergedPrefill > 0; merged != (spare == extra) || plan.PrefillChunk != 512 {
 			t.Errorf("%d spare bytes: merged=%v, chunk %d", spare, merged, plan.PrefillChunk)
 		}
+	}
+}
+
+func TestMakePlanScreensOutputHead(t *testing.T) {
+	model := plannerFixture(t)
+	if model.HeadScreen != 0 {
+		t.Fatalf("a Q8_0 head asks for %d bytes", model.HeadScreen)
+	}
+	model.TrainedContext = 8192
+	model.HeadScreen = 128 << 20
+	base := settings{parallel: 1, slotContext: 8192, speculative: gpu.SpeculativeOff, headScreen: true}
+	off, contiguous, mtp := base, base, base
+	off.headScreen = false
+	contiguous.userSet = map[string]bool{"kv-unified": true}
+	mtp.speculative = gpu.SpeculativeMTP
+	model.Draft = &gpu.DraftMemory{KVPerToken: model.KVPerToken}
+	for name, tc := range map[string]struct {
+		cfg  settings
+		want bool
+	}{"default": {base, true}, "off": {off, false}, "contiguous": {contiguous, false}, "mtp": {mtp, true}} {
+		plan, err := MakePlan(planningHost(32), model, nil, tc.cfg)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if plan.HeadScreen != tc.want {
+			t.Errorf("%s: screens the head: %v, want %v", name, plan.HeadScreen, tc.want)
+		}
+	}
+	// The ordinary plan has priority on a full machine.
+	budget, err := model.MinimumMetalBudget(planMemoryRequest(model, base, 0, 1, 512, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spare := range []int64{0, model.HeadScreen - 1, model.HeadScreen} {
+		host := planningHost(32)
+		host.HostAvailable = budget + spare + gib
+		with, err := MakePlan(host, model, nil, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		without, err := MakePlan(host, model, nil, off)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if with.HeadScreen != (spare == model.HeadScreen) || with.MaxContext != without.MaxContext ||
+			with.PrefillChunk != without.PrefillChunk || with.Capacity != without.Capacity {
+			t.Errorf("%d spare bytes: %+v, without %+v", spare, with, without)
+		}
+	}
+	// The prompt cache may shrink by an eighth, but not by more.
+	base.parallel = 4
+	request := planMemoryRequest(model, base, 0, 4, 512, true)
+	request.PoolTokens = 3 * 8192 // less than the four slots could use
+	if budget, err = model.MinimumMetalBudget(request); err != nil {
+		t.Fatal(err)
+	}
+	pool := request.PoolTokens * model.KVBytes(false)
+	for _, share := range []int64{16, 4} {
+		model.HeadScreen = pool / share
+		host := planningHost(32)
+		host.HostAvailable = budget + gib
+		plan, err := MakePlan(host, model, nil, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.HeadScreen != (share == 16) || plan.PoolBytes < pool*7/8 || plan.Capacity != 4 {
+			t.Errorf("1/%d of the pool: %+v", share, plan)
+		}
+	}
+	// An automatic context must not shrink either.
+	auto := settings{parallel: 1, speculative: gpu.SpeculativeOff, headScreen: true}
+	model.TrainedContext = 1 << 20
+	model.HeadScreen = pool / 16
+	host := planningHost(32)
+	host.HostAvailable = budget + gib
+	plan, err := MakePlan(host, model, nil, auto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.HeadScreen || plan.MaxContext >= model.TrainedContext {
+		t.Errorf("automatic context: %+v", plan)
 	}
 }

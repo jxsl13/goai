@@ -19,21 +19,42 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
-const maxRequestBytes = 1 << 20
+const (
+	minRequestBytes      = 1 << 20
+	requestBytesPerToken = 32
+)
 
-func readJSONRequest[T any](w http.ResponseWriter, r *http.Request) (T, error) {
-	return readJSONRequestLimit[T](w, r, maxRequestBytes)
+// textRequestBytes limits a request without media. It grows with the context
+// so that a prompt which fits the model also fits the body, as token IDs, as
+// text or as escaped Unicode. The rest is for schemas and tools.
+func (s *server) textRequestBytes() int64 {
+	context := min(int64(s.cfg.Context), (math.MaxInt64-minRequestBytes)/requestBytesPerToken)
+	return minRequestBytes + requestBytesPerToken*context
 }
 
-// readJSONRequestLimit reads one JSON object of at most limit bytes.
-func readJSONRequestLimit[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
+// readJSONRequest reads one JSON object of at most limit bytes.
+func readJSONRequest[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
+	return decodeJSONRequest[T](w, r, limit, true)
+}
+
+// unmarshalStrict refuses fields that v does not have.
+func unmarshalStrict(raw json.RawMessage, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+// decodeJSONRequest is readJSONRequest, which refuses unknown fields if strict.
+func decodeJSONRequest[T any](w http.ResponseWriter, r *http.Request, limit int64, strict bool) (T, error) {
 	var zero T
 	var req *T
 	if r.Body == nil {
 		return zero, fmt.Errorf("missing request body")
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-	dec.DisallowUnknownFields()
+	if strict {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(&req); err != nil {
 		return zero, err
 	}
@@ -61,6 +82,12 @@ type generationRequest struct {
 	// non-streamed reply repeats before the generated text as llama-server
 	// does.
 	prefill *prefillText
+	// generated collects the reply's token IDs when it is not nil.
+	generated *[]int
+	// trace follows a native reply when it is not nil.
+	trace *replyTrace
+	// matched receives the stop string that ends the reply when it is not nil.
+	matched *string
 }
 
 type prefillText struct{ content, reasoning string }
@@ -103,8 +130,9 @@ const maxTopLogprobs = 20
 
 var errContext = errors.New("context length exceeded")
 
-// ctx bounds the download of a remote chat image.
-func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, infill []int) (generationRequest, error) {
+// prepare checks a request and builds its engine request. tokens, if not nil,
+// is the prompt. ctx bounds the download of a remote chat image.
+func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, tokens []int) (generationRequest, error) {
 	var out generationRequest
 	out.ignoreEOS = s.cfg.Generation.IgnoreEOS
 	if req.IgnoreEOS != nil {
@@ -137,7 +165,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		}
 	}
 	var err error
-	out.stops, err = parseStops(req.Stop)
+	out.stops, err = parseStops(req.Stop, req.manyStops)
 	if err != nil {
 		return out, err
 	}
@@ -163,8 +191,8 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 			req.ChatTemplateKwargs != nil || len(req.Modalities) != 0 {
 			return out, fmt.Errorf("chat parameters are unsupported on /v1/completions")
 		}
-		if infill != nil {
-			prompt = infill
+		if tokens != nil {
+			prompt = tokens
 		} else {
 			prompt, hints.text, err = s.textPrompt(req.Prompt)
 		}
@@ -172,7 +200,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 	if err != nil {
 		return out, err
 	}
-	if infill == nil && s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
+	if tokens == nil && s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
 		prompt = append([]int{*s.cfg.BOS}, prompt...)
 		if hints.shared > 0 {
 			hints.shared++
@@ -223,19 +251,25 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		if *budget <= 0 {
 			return out, fmt.Errorf("maximum generated tokens must be positive")
 		}
-		if *budget > room {
+		if *budget > room && !req.clampMaxTokens {
 			return out, fmt.Errorf("%w: %d prompt tokens and %d output tokens for context %d", errContext, promptLen, *budget, s.cfg.Context)
 		}
-		maxNew = *budget
+		maxNew = min(*budget, room)
 	}
-	sampler, err := makeSampler(req, s.cfg.Generation)
+	sampler, err := makeSampler(req, s.cfg.Generation, nlp.WithInfill(s.infillPiece, s.cfg.EOS...))
 	if err != nil {
 		return out, err
 	}
-	if len(s.cfg.Generation.DRYBreakers) != 0 {
-		if base, ok := sampler.(*nlp.Sampler); ok {
-			nlp.WithDRYBreakers(s.dryBreakers()...)(base)
+	base, _ := sampler.(*nlp.Sampler)
+	if chain, ok := sampler.(*nlp.SamplerChain); ok {
+		base = chain.Sampler
+	}
+	if base != nil && base.DRYMultiplier > 0 {
+		breakers := s.dryBreakers()
+		if req.DRYSequenceBreakers != nil {
+			breakers = s.tokensWith(req.DRYSequenceBreakers)
 		}
+		nlp.WithDRYBreakers(breakers...)(base)
 	}
 	// The default grammar yields to JSON output, tools and ignore_eos, like
 	// llama-server's --grammar; response_format "text" keeps it.
@@ -246,7 +280,19 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		prefill = out.prefill.content
 	}
 	constrained := false
-	if plainText && s.cfg.Generation.Grammar != "" && len(out.tools) == 0 && !out.ignoreEOS {
+	if req.grammar != "" || req.schema != nil {
+		if out.ignoreEOS {
+			return out, fmt.Errorf("constrained output requires end-of-generation tokens")
+		}
+		if req.schema != nil {
+			sampler, err = s.jsonSampler(sampler, &schemaSpec{Schema: req.schema}, "")
+		} else {
+			sampler, err = s.requestGrammar(sampler, req.grammar)
+		}
+		if err != nil {
+			return out, err
+		}
+	} else if plainText && s.cfg.Generation.Grammar != "" && len(out.tools) == 0 && !out.ignoreEOS {
 		sampler, err = s.grammarSampler(sampler, prefill)
 		if err != nil {
 			return out, err
@@ -287,7 +333,8 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		out.prefill.reasoning = ""
 	}
 	for id, bias := range req.LogitBias {
-		if id < 0 || id >= s.cfg.Vocabulary || !(bias >= -100 && bias <= 100) {
+		banned := math.IsInf(float64(bias), -1) // JSON cannot ask for it, native requests can
+		if id < 0 || id >= s.cfg.Vocabulary || !banned && !(bias >= -100 && bias <= 100) {
 			return out, fmt.Errorf("invalid logit_bias for token %d", id)
 		}
 	}
@@ -392,19 +439,49 @@ func (s *server) grammarSampler(inner nlp.TokenSampler, prefill string) (nlp.Tok
 	return s.grammarGuide.SamplerAfter(inner, s.cfg.EOS[0], prefill)
 }
 
+// requestGrammar constrains inner with a request's own GBNF grammar.
+func (s *server) requestGrammar(inner nlp.TokenSampler, grammar string) (nlp.TokenSampler, error) {
+	if len(s.cfg.EOS) == 0 {
+		return nil, fmt.Errorf("a grammar requires a model EOS token")
+	}
+	s.vocabulary()
+	// JSON schemas start with a brace, so the prefix keeps the keys apart.
+	guide, err := s.schemaGuides.get([]byte("gbnf "+grammar), func() (*nlp.GrammarGuide, int, error) {
+		guide, err := s.withInitialVocabulary(nlp.NewGrammarGuide(grammar, s.jsonVocabulary))
+		return guide, nlp.GrammarMaskBytes + 128*len(grammar), err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("grammar: %w", err)
+	}
+	return guide.SamplerAfter(inner, s.cfg.EOS[0], "")
+}
+
 // dryBreakers returns the ids of every token whose text contains one of the
 // default DRY sequence breakers.
 func (s *server) dryBreakers() []int {
 	s.breakerOnce.Do(func() {
-		for id := range s.cfg.Vocabulary {
-			text := s.cfg.Tokenizer.Decode([]int{id})
-			if slices.ContainsFunc(s.cfg.Generation.DRYBreakers, func(b string) bool { return strings.Contains(text, b) }) {
-				s.breakerIDs = append(s.breakerIDs, id)
-			}
-		}
+		s.breakerIDs = s.tokensWith(s.cfg.Generation.DRYBreakers)
 	})
 	return s.breakerIDs
 }
+
+// tokensWith returns the ids of every token whose text contains one of parts.
+func (s *server) tokensWith(parts []string) (ids []int) {
+	if len(parts) == 0 {
+		return nil
+	}
+	for id := range s.cfg.Vocabulary {
+		text := s.cfg.Tokenizer.Decode([]int{id})
+		if slices.ContainsFunc(parts, func(b string) bool { return strings.Contains(text, b) }) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// infillPiece is the text that a token adds inside a reply. It is empty for
+// control tokens that replies leave out.
+func (s *server) infillPiece(id int) string { return s.tokenPiece([]int{id}, id) }
 
 func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec, prefill string) (nlp.TokenSampler, error) {
 	if len(s.cfg.EOS) == 0 {
@@ -442,7 +519,9 @@ func (s *server) textPrompt(raw json.RawMessage) ([]int, string, error) {
 	return nil, "", fmt.Errorf("prompt must be a string or a single token array")
 }
 
-func parseStops(raw json.RawMessage) ([]string, error) {
+// parseStops reads a stop string or a list. OpenAI allows four nonempty
+// strings; llama-server, with many, any number and skips empty ones.
+func parseStops(raw json.RawMessage, many bool) ([]string, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
@@ -456,16 +535,22 @@ func parseStops(raw json.RawMessage) ([]string, error) {
 	} else if err := json.Unmarshal(raw, &list); err != nil {
 		return nil, fmt.Errorf("stop must be a string or an array of strings")
 	}
+	if many {
+		return slices.DeleteFunc(list, func(stop string) bool { return stop == "" }), nil
+	}
 	if len(list) > 4 || slices.Contains(list, "") {
 		return nil, fmt.Errorf("stop accepts at most four nonempty strings")
 	}
 	return list, nil
 }
 
-func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenSampler, error) {
+// maxDRYBreakers is llama.cpp's LLAMA_DRY_MAX_SEQ_BREAKERS.
+const maxDRYBreakers = 64
+
+func makeSampler(req completionRequest, defaults GenerationDefaults, chain ...nlp.SamplerChainOption) (nlp.TokenSampler, error) {
 	var seed uint64
 	switch {
-	case req.Seed != nil:
+	case req.Seed != nil && *req.Seed != -1: // -1 is random, as in llama-server
 		seed = uint64(*req.Seed)
 	case defaults.Seed != nil:
 		seed = *defaults.Seed
@@ -497,6 +582,18 @@ func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenS
 		{"min_p", req.MinP, 0, 1, nlp.WithMinP},
 		{"frequency_penalty", req.FrequencyPenalty, -2, 2, nlp.WithFrequencyPenalty},
 		{"presence_penalty", req.PresencePenalty, -2, 2, nlp.WithPresencePenalty},
+		{"typical_p", req.Typical, 0, 1, nlp.WithTypical},
+		{"top_n_sigma", req.TopNSigma, -math.MaxFloat64, math.MaxFloat64, nlp.WithTopNSigma},
+		{"xtc_probability", req.XTCProbability, 0, 1, nlp.WithXTC},
+		{"xtc_threshold", req.XTCThreshold, 0, 1, nlp.WithXTCThreshold},
+		{"dynatemp_range", req.DynaTempRange, 0, math.MaxFloat64, func(v float64) nlp.SamplerOption {
+			return func(s *nlp.Sampler) { s.DynaTempRange = v }
+		}},
+		{"dynatemp_exponent", req.DynaTempExponent, math.SmallestNonzeroFloat64, math.MaxFloat64, func(v float64) nlp.SamplerOption {
+			return func(s *nlp.Sampler) { s.DynaTempExp = v }
+		}},
+		{"dry_multiplier", req.DRYMultiplier, 0, math.MaxFloat64, nlp.WithDRY},
+		{"dry_base", req.DRYBase, 1, math.MaxFloat64, nlp.WithDRYBase},
 	} {
 		if f.value != nil {
 			if *f.value < f.low || *f.value > f.high {
@@ -519,6 +616,25 @@ func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenS
 			sampler.PenaltyLastN = *n
 		}
 	}
+	if n := req.DRYAllowedLength; n != nil {
+		if *n < 1 {
+			return nil, fmt.Errorf("dry_allowed_length must be positive")
+		}
+		sampler.DRYAllowedLen = *n
+	}
+	if n := cmp.Or(req.DRYPenaltyLastN, defaults.DRYLastN); n != nil {
+		switch {
+		case *n < -1:
+			return nil, fmt.Errorf("dry_penalty_last_n must be at least -1")
+		case *n == 0:
+			sampler.DRYMultiplier = 0
+		default:
+			sampler.DRYRange = max(*n, 0)
+		}
+	}
+	if b := req.DRYSequenceBreakers; b != nil && (len(b) == 0 || len(b) > maxDRYBreakers || slices.Contains(b, "")) {
+		return nil, fmt.Errorf("dry_sequence_breakers must hold 1 to %d nonempty strings", maxDRYBreakers)
+	}
 	mode, eta, tau, err := mirostatParameters(req, defaults)
 	if err != nil {
 		return nil, err
@@ -527,7 +643,27 @@ func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenS
 		return nlp.NewMirostat(seed, nlp.WithMirostatEta(eta), nlp.WithMirostatTau(tau),
 			nlp.WithLlamaMirostat(mode, sampler.Temperature)), nil
 	}
-	return sampler, nil
+	stages := defaults.Samplers
+	if req.Samplers != nil {
+		stages = req.Samplers
+	}
+	if stages == nil {
+		return sampler, nil
+	}
+	target, decay := -1.0, 0.9
+	if v := cmp.Or(req.AdaptiveTarget, defaults.AdaptiveTarget); v != nil {
+		target = *v
+	}
+	if v := cmp.Or(req.AdaptiveDecay, defaults.AdaptiveDecay); v != nil {
+		decay = *v
+	}
+	if !(target <= 1) {
+		return nil, fmt.Errorf("adaptive_target must be at most 1")
+	}
+	if !(decay >= 0 && decay <= 0.99) {
+		return nil, fmt.Errorf("adaptive_decay must be in [0,0.99]")
+	}
+	return nlp.NewSamplerChain(sampler, stages, append(chain, nlp.WithAdaptiveP(target, decay))...), nil
 }
 
 func mirostatParameters(req completionRequest, defaults GenerationDefaults) (mode int, eta, tau float64, err error) {
@@ -599,6 +735,9 @@ func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled 
 	}
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		enabled = req.ChatTemplateKwargs.EnableThinking
+		if !*enabled && req.ReasoningEffort == nil {
+			effort = "" // the server's default level is for thinking replies
+		}
 	}
 	if enabled != nil && *enabled && !template.SupportsThinking() {
 		return nil, "", fmt.Errorf("thinking is unsupported by the %s template", template.Family())
@@ -673,7 +812,7 @@ func (s *server) renderChat(ctx context.Context, req completionRequest, hints *p
 		return nil, nil, "", nil, err
 	}
 	family := tpl.Family()
-	qwenTools := family == "qwen3" || family == "qwen35" || family == "qwen38"
+	qwenTools := family == "qwen3" || family == "qwen35" || family == "qwen38" || family == "qwen4"
 	if len(req.Tools) != 0 && !qwenTools {
 		return nil, nil, "", nil, fmt.Errorf("tools are unsupported by the %s template", family)
 	}

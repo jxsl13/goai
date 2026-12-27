@@ -43,10 +43,10 @@ type rerankResult struct {
 }
 
 // maxRerankTokens bounds the tokens of all prompts of one rerank request.
-const maxRerankTokens = maxRequestBytes
+const maxRerankTokens = 1 << 20
 
 func (s *server) rerank(w http.ResponseWriter, r *http.Request) {
-	request, err := readJSONRequest[rerankRequest](w, r)
+	request, err := readJSONRequest[rerankRequest](w, r, s.textRequestBytes())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return

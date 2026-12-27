@@ -1,5 +1,42 @@
 # Grouped expert projections on Apple M2 Pro
 
+## Where MoE serving stands, December 24, 2026
+
+The gap that opened #2320 is closed. When it was opened, GoAI ran at 0.63 to
+0.68 times the prompt speed of llama.cpp on both models. The sections below
+describe the changes since then.
+
+Main at `7544d72aa` plus #2493 against the llama.cpp b13171 server on a 19-core
+M2 Pro with 32 GiB. Both engines got the same token IDs from this repository's
+documentation, one slot, F16 KV, greedy selection, no prompt cache and no
+speculation. GoAI ran with calibration off. Two interleaved launches with three
+prompts each, median and range in tokens/s. Prompt speed is measured with a
+one-token request and includes HTTP. Decode speed covers the next 64 tokens.
+
+| Model (Q4_K_M) | Prompt | GoAI prompt | llama.cpp prompt | Ratio | GoAI decode | llama.cpp decode | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.6-35B-A3B | 64 | 239 (228–240) | 241 (226–250) | 0.99 | 50.6 | 43.4 | 1.17 |
+| Qwen3.6-35B-A3B | 512 | 636 (622–640) | 582 (582–587) | 1.09 | 50.4 | 42.7 | 1.18 |
+| Qwen3.6-35B-A3B | 2,048 | 684 (679–684) | 603 (602–605) | 1.13 | 49.6 | 42.2 | 1.17 |
+| Qwen3.6-35B-A3B | 6,144 | 648 (644–652) | 571 (568–571) | 1.14 | 45.5 | 41.1 | 1.11 |
+| DeepSeek-V2-Lite | 64 | 345 (341–346) | 371 (338–375) | 0.93 | 70.5 | 74.9 | 0.94 |
+| DeepSeek-V2-Lite | 512 | 797 (796–798) | 818 (817–829) | 0.97 | 69.6 | 71.6 | 0.97 |
+| DeepSeek-V2-Lite | 2,048 | 729 (727–730) | 780 (779–789) | 0.94 | 64.9 | 63.3 | 1.02 |
+| DeepSeek-V2-Lite | 6,144 | 563 (562–564) | 676 (675–682) | 0.83 | 58.4 | 49.0 | 1.19 |
+
+The last row is the price of the compact latent KV cache, which decodes faster
+and takes less memory. `--mla-cache reconstructed` stores separate keys and
+values per head, as llama.cpp does, and moves the trade-off:
+
+| DeepSeek-V2-Lite, reconstructed | GoAI prompt | llama.cpp prompt | Ratio | GoAI decode | llama.cpp decode | Ratio |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 753 (587–823) | 819 (815–820) | 0.92 | 63.6 (61–72) | 72.2 (71–74) | 0.88 |
+| 2,048 | 781 (742–794) | 778 (774–787) | 1.00 | 40.7 (37–45) | 63.8 (61–66) | 0.64 |
+| 6,144 | 703 (689–712) | 675 (672–679) | 1.04 | 39.3 (37–46) | 49.4 (47–51) | 0.79 |
+
+Use it when prompts are long and replies short. The GoAI values in this second
+table vary by up to a third between runs.
+
 ## Server comparison for #2320
 
 Measured on 2026-12-18 with 19 GPU cores, 32 GiB unified memory and Go

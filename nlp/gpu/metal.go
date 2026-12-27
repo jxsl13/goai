@@ -47,6 +47,11 @@ func metalOpsWithPool(dev gpudecode.MetalFactory, acquire func(bool) (recorder, 
 	if scoped, ok := dev.(interface{ WithDecodeResources(func() error) error }); ok {
 		ops.withDecodeResources = scoped.WithDecodeResources
 	}
+	if touch, ok := dev.(interface {
+		TouchDecodeResources([]gpudecode.Buffer, []gpudecode.Weight) error
+	}); ok {
+		ops.touchResources = touch.TouchDecodeResources
+	}
 	return ops
 }
 
@@ -124,14 +129,9 @@ func newQuantOnMetal(dev gpudecode.MetalFactory, raw *gguf.RawFileHandle, contex
 		return nil, err
 	}
 	pooled := dev.NewDecodeRecorderPool()
-	configure := func(r recorder, err error) (recorder, error) {
-		r, err = uncachedMetalRecorder(r, err)
-		if err == nil && pool.cacheWeights(sequences) {
-			if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
-				cache.SetBatchWeightCache(true)
-			}
-		}
-		return r, err
+	configure, err := pool.recorderSetup(dev, sequences)
+	if err != nil {
+		return nil, err
 	}
 	acquire := func(concurrent bool) (recorder, error) {
 		return configure(pooled(concurrent))
@@ -184,6 +184,11 @@ func newQuantOnMetal(dev gpudecode.MetalFactory, raw *gguf.RawFileHandle, contex
 		ops.kvStorage = kvF16
 		if layout.q8 {
 			ops.kvStorage = kvQ8
+		}
+		if layout.q4Values {
+			ops.newKVValueBuffer = func(n int) (gpudecode.Buffer, error) {
+				return layout.newValueBuffer(dev, layout.seed*metalKVPageTokens*(n/model.Config.Ctx))
+			}
 		}
 		ops.newKVBuffer = func(n int) (gpudecode.Buffer, error) {
 			if layout.seed > 0 {
@@ -371,7 +376,7 @@ func setMetalKVStorage(ops *backendOps, dev gpudecode.MetalFactory, storage kvSt
 // post-norm, MoE, state-space, partial-RoPE, or fused FFN projection graphs retain the
 // established recorder.
 func concurrentMetalDecodeEligible(d *Decoder) bool {
-	if !denseMetalBatchEligible(d) || d.sandwich || d.qkNormFull || d.profiledRotary || d.hostExperts != nil {
+	if !denseMetalBatchEligible(d) || d.sandwich || d.qkNormFull || d.profiledRotary || d.waitsForHost() {
 		return false
 	}
 	for i := range d.blocks {

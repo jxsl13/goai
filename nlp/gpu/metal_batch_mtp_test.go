@@ -135,11 +135,11 @@ func TestBatchedQwen35MetalMTPDraftsForSeveralSlots(t *testing.T) {
 	if _, err := b.Prefill(active, prompts); err != nil {
 		t.Fatal(err)
 	}
-	out, proposed, err := b.verifyMTP(active, []int32{20, 9, 18}, []bool{true, true, false})
+	out, proposed, err := b.verifyMTP(active, []int32{20, 9, 18}, []int{1, 1, 0})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(proposed, []bool{true, true, false}) {
+	if !slices.Equal(proposed, []int{1, 1, 0}) {
 		t.Fatalf("grouped proposals: got %v", proposed)
 	}
 	for i, seq := range active {
@@ -231,7 +231,7 @@ func TestBatchedQwen35MetalMTPBranchScores(t *testing.T) {
 			d := b.mtp.draft
 			var batch metalLookupBatch
 			batch.append(s, []int{9}, uint32(s.slot*d.maxLen*d.kvDim))
-			if _, err := b.mtp.predict(&batch); err != nil {
+			if _, err := b.mtp.predict(&batch, nil); err != nil {
 				t.Fatal(err)
 			}
 			return append(target, read(d.logits.b, d.v)...)
@@ -335,11 +335,11 @@ func TestBatchedQwen35MetalMTPLiveFork(t *testing.T) {
 			var batch metalLookupBatch
 			window := []int{6}
 			if s.mtp.position < s.length {
-				window = []int{s.mtp.lagToken, 6}
+				window = []int{s.mtp.tokens[0], 6}
 			}
 			d := b.mtp.draft
 			batch.append(&metalBatchSequence{slot: s.slot, length: s.mtp.position}, window, uint32(s.slot*d.maxLen*d.kvDim))
-			if _, err := b.mtp.predict(&batch); err != nil {
+			if _, err := b.mtp.predict(&batch, nil); err != nil {
 				t.Fatal(err)
 			}
 			out := make([]float32, d.v+b.model.v)
@@ -359,7 +359,7 @@ func TestBatchedQwen35MetalMTPLiveFork(t *testing.T) {
 				prefill(s, 7, 3, 5, 11, 2, 17)
 				if lag == 1 {
 					s.mtp.position--
-					s.mtp.lagToken = 17
+					s.mtp.tokens[0] = 17
 				}
 			}
 			seed(target)
@@ -428,7 +428,7 @@ func TestBatchedQwen35MetalMTPKeepsDraftBesidePlainSteps(t *testing.T) {
 			}
 			var batch metalLookupBatch
 			batch.append(s, []int{6}, uint32(s.slot*d.maxLen*d.kvDim))
-			if _, err := b.mtp.predict(&batch); err != nil {
+			if _, err := b.mtp.predict(&batch, nil); err != nil {
 				t.Fatal(err)
 			}
 			out := make([]float32, d.v+b.model.v)
@@ -460,7 +460,7 @@ func TestBatchedQwen35MetalMTPKeepsDraftBesidePlainSteps(t *testing.T) {
 				if lag == 1 {
 					// An accepted draft leaves its last token to the next cycle.
 					seqs[i].mtp.position--
-					seqs[i].mtp.lagToken = int(prompt[len(prompt)-1])
+					seqs[i].mtp.tokens[0] = int(prompt[len(prompt)-1])
 				}
 			}
 			for _, tokens := range steps {

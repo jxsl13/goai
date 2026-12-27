@@ -94,6 +94,7 @@ func quantMappedGGUFLoader[M QuantModel](load func(*gguf.RawFileHandle) (M, erro
 var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"command-r":      quantGGUFLoader(QuantCohereFromGGUF),
 	"deepseek2":      quantMappedGGUFLoader(QuantDeepSeekV2FromMappedGGUF),
+	"deepseek4":      quantMappedGGUFLoader(QuantDeepSeekV4FromGGUF),
 	"falcon":         quantGGUFLoader(QuantFalconFromGGUF),
 	"gemma":          quantGGUFLoader(QuantGemmaFromGGUF),
 	"gemma2":         quantGGUFLoader(QuantGemma2FromGGUF),
@@ -124,6 +125,7 @@ var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"qwen3":          quantGGUFLoader(QuantQwen3FromGGUF),
 	"qwen35":         quantGGUFLoader(QuantQwen35FromGGUF),
 	"qwen35moe":      quantGGUFLoader(QuantQwen35FromGGUF),
+	"qwen4exp":       quantMappedGGUFLoader(QuantQwen4FromGGUF),
 	"qwen3moe":       quantMappedGGUFLoader(QuantQwen3MoEFromMappedGGUF),
 	"spark2_5":       quantMappedGGUFLoader(loadQuantSpark),
 	"stablelm":       quantGGUFLoader(QuantStableLMFromGGUF),

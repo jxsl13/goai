@@ -255,29 +255,20 @@ func (m decodeRecorder) MoEAddSquaredReLU(x, logits, residual, selectionBias gpu
 func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
 	rows, first, count, topK int, rawMode C.int, sigmoid bool, scale float32, expertBias [3]gpudecode.Buffer, squared bool,
 ) error {
-	w, ok := weights.(*residentMoE)
-	src, srcOK := x.(*DeviceBuffer)
-	gate, gateOK := logits.(*DeviceBuffer)
-	dst, dstOK := residual.(*DeviceBuffer)
-	if !ok || w == nil || w.handles[1] == nil || w.handles[2] == nil ||
-		(squared && (w.gateType != qtQ4_0 || w.downType != qtQ4_0)) || (!squared && w.handles[0] == nil) ||
-		m.r == nil || m.r.handle == nil ||
-		!srcOK || !gateOK || !dstOK || src == nil || gate == nil || dst == nil || src.handle == nil || gate.handle == nil || dst.handle == nil ||
-		src.bytes != 4 || gate.bytes != 4 || dst.bytes != 4 ||
-		rows <= 0 || first < 0 || count <= 0 || first > rows-count || topK < 1 || topK > w.experts || rows > src.n/w.dim ||
-		rows > gate.n/w.experts || rows > dst.n/w.dim ||
-		rows > math.MaxInt32/topK/max(w.dim, 2*w.hidden) {
-		return fmt.Errorf("metal: invalid resident MoE shape or buffers")
-	}
-	var biasHandle unsafe.Pointer
-	if selectionBias != nil {
-		bias, ok := selectionBias.(*DeviceBuffer)
-		if !ok || bias == nil || bias.handle == nil || bias.bytes != 4 || bias.n < w.experts || rawMode == 1 {
-			return fmt.Errorf("metal: invalid expert selection bias")
+	if streamed, ok := weights.(*streamedExperts); ok && streamed != nil {
+		if squared || expertBias[0] != nil {
+			return fmt.Errorf("metal: streamed experts support only SwiGLU without projection bias")
 		}
-		biasHandle = bias.handle
-	} else if sigmoid {
-		return fmt.Errorf("metal: sigmoid expert routing requires a selection bias")
+		return m.streamExperts(x, logits, residual, selectionBias, streamed, rows, first, count, topK, rawMode, sigmoid, scale)
+	}
+	w, ok := weights.(*residentMoE)
+	if !ok || w == nil || w.handles[1] == nil || w.handles[2] == nil ||
+		(squared && (w.gateType != qtQ4_0 || w.downType != qtQ4_0)) || (!squared && w.handles[0] == nil) {
+		return fmt.Errorf("metal: invalid resident MoE weights")
+	}
+	src, dst, biasHandle, err := m.expertBuffers(x, logits, residual, selectionBias, w, rows, first, count, topK, rawMode, sigmoid)
+	if err != nil {
+		return err
 	}
 	var biases [3]unsafe.Pointer
 	if expertBias[0] != nil {
@@ -292,11 +283,11 @@ func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buff
 			biases[i] = b.handle
 		}
 	}
-	rc := C.mtl_recorder_moe_add(m.r.handle, src.handle, gate.handle, dst.handle, biasHandle,
+	rc := C.mtl_recorder_moe_add(m.r.handle, src, logits.(*DeviceBuffer).handle, dst, biasHandle,
 		w.handles[0], w.offsets[0], w.handles[1], w.offsets[1], w.handles[2], w.offsets[2],
 		biases[0], biases[1], biases[2], C.int(rows), C.int(first), C.int(count), C.int(w.dim), C.int(w.hidden), C.int(w.experts), C.int(topK), C.int(w.gateType), C.int(w.downType),
 		rawMode, boolToCInt(sigmoid), C.float(scale), boolToCInt(squared), boolToCInt(m.r.groupedExpertPrefill), m.r.takeBarrier())
-	runtime.KeepAlive(selectionBias)
+	runtime.KeepAlive([]gpudecode.Buffer{x, logits, residual, selectionBias})
 	runtime.KeepAlive(expertBias)
 	runtime.KeepAlive(w)
 	if rc != 0 {

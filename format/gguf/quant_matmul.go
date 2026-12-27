@@ -42,6 +42,7 @@ const (
 	MXFP4   QuantType = tMXFP4   // OCP microscaling FP4 (gpt-oss): E2M1 elements + E8M0 block scale (§T555)
 	NVFP4   QuantType = tNVFP4   // E2M1 elements with per-group UE4M3 scales
 	BF16    QuantType = tBF16    // 16-bit bfloat weights widened exactly for multiplication
+	I32     QuantType = tI32     // 32-bit integer tables; not a multiplication format
 )
 
 // dotQ4KRowFn is dotQ4_KRow (scalar) on portable builds. ARM64 and amd64+simd
@@ -229,6 +230,17 @@ func QMatMulF32Group(x *tensor.Tensor, weights []QuantTensor) ([3]*tensor.Tensor
 		return [3]*tensor.Tensor{}, false
 	}
 	return quantDecodeAMXHalfGroup(x, weights)
+}
+
+// QMatMulF32GroupInto is [QMatMulF32Group] for one to three weights with
+// caller-owned results. dst[i] holds one row of outputs per row of x. If it
+// returns false, the contents of dst are undefined.
+func QMatMulF32GroupInto(dst [][]float32, x *tensor.Tensor, weights []QuantTensor) bool {
+	if x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
+		len(weights) < 1 || len(weights) > 3 || len(dst) != len(weights) {
+		return false
+	}
+	return quantDecodeAMXHalfGroupInto(dst, x, weights)
 }
 
 func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 bool) (*tensor.Tensor, error) {

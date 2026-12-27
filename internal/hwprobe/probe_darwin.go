@@ -12,6 +12,7 @@ import "C"
 import (
 	"fmt"
 	"math"
+	"syscall"
 	"unsafe"
 
 	"github.com/jxsl13/goai/backend/metal"
@@ -48,7 +49,11 @@ func Probe() (Host, error) {
 	if !ok {
 		return Host{}, fmt.Errorf("hwprobe: native host probe returned out-of-range values")
 	}
+	// 1 is normal, 2 a warning and 4 critical.
+	pressure, err := syscall.SysctlUint32("kern.memorystatus_vm_pressure_level")
 	return Host{
+		MemoryPressure: err == nil && pressure > 1,
+
 		GPUName: name, GPUCores: int(sample.cores), GPUUtilization: int(sample.utilization),
 		MetalBudget: budget, MetalAllocated: allocated, PhysicalRAM: int64(sample.physical),
 		HostAvailable: available, Thermal: ThermalState(sample.thermal),

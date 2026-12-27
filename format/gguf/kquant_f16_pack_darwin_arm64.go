@@ -121,34 +121,47 @@ func quantDecodeAMXHalf(input []float32, weight []byte, output []float32, qt Qua
 
 func quantDecodeAMXHalfGroup(x *tensor.Tensor, weights []QuantTensor) ([3]*tensor.Tensor, bool) {
 	var out [3]*tensor.Tensor
-	var rowBytes [3]int
-	var projections [3]bf16amx.F16Projection
+	var dst [3][]float32
 	m, k := x.Shape()[0], x.Shape()[1]
-	for i, w := range weights {
-		qt := QuantType(w.GGType)
-		if len(w.Shape) != 2 || w.Shape[1] != k || (qt != Q4_K && qt != Q6_K) ||
-			!bf16amx.EligibleF16(m, w.Shape[0], k) {
+	for _, w := range weights {
+		if !eligibleAMXHalf(w, m, k) {
 			return out, false
 		}
-		stride, err := byteSize(w.GGType, k)
-		if err != nil || stride <= 0 || m > math.MaxInt/w.Shape[0] ||
-			len(w.Data)/stride != w.Shape[0] || len(w.Data)%stride != 0 {
-			return out, false
-		}
-		rowBytes[i] = stride
 	}
 	for i, w := range weights {
-		n := w.Shape[0]
-		out[i] = tensor.New(tensor.F32, tensor.Shape{m, n})
-		projections[i] = bf16amx.F16Projection{
-			Output:  out[i].Storage().F32(),
-			Columns: n,
-			Pack:    kquantF16Packer(QuantType(w.GGType), w.Data, m, k, rowBytes[i]),
-		}
+		out[i] = tensor.New(tensor.F32, tensor.Shape{m, w.Shape[0]})
+		dst[i] = out[i].Storage().F32()
 	}
-	input := x.Storage().F32()[x.Offset():][:m*k]
-	if !bf16amx.PackedF16Group(input, m, k, qmatmulParallelChunks, projections[:len(weights)]) {
+	if !quantDecodeAMXHalfGroupInto(dst[:len(weights)], x, weights) {
 		return [3]*tensor.Tensor{}, false
 	}
 	return out, true
+}
+
+func eligibleAMXHalf(w QuantTensor, m, k int) bool {
+	qt := QuantType(w.GGType)
+	if len(w.Shape) != 2 || w.Shape[1] != k || (qt != Q4_K && qt != Q6_K) ||
+		!bf16amx.EligibleF16(m, w.Shape[0], k) {
+		return false
+	}
+	stride, err := byteSize(w.GGType, k)
+	return err == nil && stride > 0 && m <= math.MaxInt/w.Shape[0] &&
+		len(w.Data)/stride == w.Shape[0] && len(w.Data)%stride == 0
+}
+
+func quantDecodeAMXHalfGroupInto(dst [][]float32, x *tensor.Tensor, weights []QuantTensor) bool {
+	var projections [3]bf16amx.F16Projection
+	m, k := x.Shape()[0], x.Shape()[1]
+	for i, w := range weights {
+		if !eligibleAMXHalf(w, m, k) || len(dst[i]) != m*w.Shape[0] {
+			return false
+		}
+		projections[i] = bf16amx.F16Projection{
+			Output:  dst[i],
+			Columns: w.Shape[0],
+			Pack:    kquantF16Packer(QuantType(w.GGType), w.Data, m, k, len(w.Data)/w.Shape[0]),
+		}
+	}
+	input := x.Storage().F32()[x.Offset():][:m*k]
+	return bf16amx.PackedF16Group(input, m, k, qmatmulParallelChunks, projections[:len(weights)])
 }

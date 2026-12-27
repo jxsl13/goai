@@ -538,3 +538,19 @@ func TestSamplingScratchOwnership(t *testing.T) {
 		}
 	}
 }
+
+// BenchmarkSamplerChain compares a custom order with the plain sampler that
+// the default order uses, on the host.
+func BenchmarkSamplerChain(b *testing.B) {
+	logits := chainFixture(rand.New(rand.NewPCG(1, 1)), 151936)
+	for _, sequence := range []string{"kpmt", "pkmt"} {
+		stages, _ := ParseSamplerSequence(sequence)
+		s := NewSamplerChain(NewSampler(1, WithTopK(40), WithTopP(0.95), WithMinP(0.05), WithTemperature(0.8)), stages)
+		b.Run(sequence, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				s.Sample(logits)
+			}
+		})
+	}
+}

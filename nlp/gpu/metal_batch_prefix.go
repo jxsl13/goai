@@ -239,6 +239,9 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	b.prefixEpoch++
 	p.used = b.prefixEpoch
 	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, mtp: draft, lora: slices.Clone(scales)}
+	if b.model.qwen35 != nil && b.model.qwen35.qwen4 != nil {
+		seq.prompt = slices.Clone(tokens)
+	}
 	p.lora = key
 	if useShared && length != 0 {
 		seq.cachedBlocks, seq.cachedHash = len(shared), boundary.key
@@ -504,7 +507,10 @@ func (s *metalBatchSequence) pairedPromptState(state growBuffer) bool {
 func (b *batchedMetalDecoder) copyPromptState(data buffer, slot int, paired, restore bool) error {
 	d := b.model
 	if !paired {
-		return d.copyQwen35State(data, slot, 0, false, restore)
+		return b.copySlotState(data, slot, restore)
+	}
+	if err := firstErr(b.settleFolds(), b.settleMTP()); err != nil {
+		return err
 	}
 	r, err := d.ops.newRecorder()
 	if err != nil {
@@ -689,6 +695,9 @@ func (b *batchedMetalDecoder) parkPrivatePrompt(owner int, evictBefore uint64) i
 	}
 	pages := pool.pages[owner]
 	tail := pool.free[len(pool.free)-1]
+	if b.settleFolds() != nil {
+		return -1
+	}
 	r, err := b.model.ops.newRecorder()
 	if err != nil {
 		return -1
@@ -731,7 +740,7 @@ func (b *batchedMetalDecoder) parkEvictedCheckpoint(entry *metalCachedPage) bool
 	}
 	// A failed copy can leave the destination partially overwritten.
 	b.dropSlotPrefix(target)
-	if b.model.copyQwen35State(entry.state.b, target, 0, false, true) != nil {
+	if b.copySlotState(entry.state.b, target, true) != nil {
 		return false
 	}
 	b.prefixEpoch++
@@ -776,11 +785,18 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.prefixes != nil && b.slots[s.slot] == s && len(tokens) == s.length {
+		tokens, ok := b.keepAhead(s, tokens)
+		if !ok {
+			return
+		}
 		slot := &b.prefixes[s.slot]
 		// Other requests and parked checkpoints may have used slots
 		// since admission. Age the completed history from its last use.
 		b.prefixEpoch++
 		slot.used = b.prefixEpoch
+		if s.mtp != nil && s.length-s.mtp.position > 1 && b.settleMTP() != nil {
+			s.mtp = nil // the residuals do not outlive the sequence
+		}
 		slot.live, slot.liveMTP = slices.Clone(tokens), s.mtp
 		// Generated pages have no recurrent checkpoint for other slots.
 		// Publishing one would seal the private tail needed to restore
@@ -824,7 +840,7 @@ func (s *metalBatchSequence) rememberShiftState() {
 		return
 	}
 	s.shiftState = metalBlockCheckpoint{length: s.length, state: state}
-	if err := b.model.copyQwen35State(state.b, s.slot, 0, false, false); err != nil {
+	if err := b.copySlotState(state.b, s.slot, false); err != nil {
 		s.releaseShiftState()
 	}
 }
@@ -849,7 +865,7 @@ func (s *metalBatchSequence) retainPrefix(keep int) int {
 		if saved.state.b == nil || saved.length > keep {
 			return 0
 		}
-		if err := b.model.copyQwen35State(saved.state.b, s.slot, 0, false, true); err != nil {
+		if err := b.copySlotState(saved.state.b, s.slot, true); err != nil {
 			return 0
 		}
 		keep = saved.length
@@ -917,6 +933,9 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 	}
 	if b.paged != nil && d.qwen35 == nil {
 		return b.sharePagedPrefixes(forks)
+	}
+	if err := firstErr(b.settleFolds(), b.settleMTP()); err != nil {
+		return err
 	}
 
 	r, err := d.ops.newRecorder()
@@ -1032,6 +1051,9 @@ func (b *batchedMetalDecoder) recordSlotCopy(r recorder, source, target, length 
 				return err
 			}
 		}
+	}
+	if d.qwen35 != nil {
+		return d.qwen35.qwen4.moveState(func(state buffer, n int) error { return r.Blit(state, source*n, state, target*n, n) })
 	}
 	return nil
 }
