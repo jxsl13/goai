@@ -1031,6 +1031,14 @@ Compare complete output and response time in both cases.
     every position before changing selection or arithmetic.
     [MLX tie at output 32](perf-notes-omlx.md#first-differing-mlx-token-at-508-prompt-tokens).
 
+58. Around a prefill crossover, log the physical row count at the matrix
+    dispatch. Compare the direct decoder with the serving scheduler, which
+    can reserve a row for sampling. Test a request on each side of the
+    crossover and a longer request spanning several full chunks. Time the
+    changed GPU stage separately from unprofiled wall latency. Include
+    a request that bypasses the changed stage to expose timing variation.
+    [MLX4 expansion](perf-notes-omlx.md#coalesced-mlx4-expansion-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

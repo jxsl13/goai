@@ -180,6 +180,26 @@ kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
     device half *expanded [[buffer(1)]], constant QuantExpansion &s [[buffer(2)]],
     uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_threadgroup]]) {
     const bool rowMajor = s.stride == 0;
+    if (quantFormat == 1000 && rowMajor) {
+        // Each SIMD group expands 1,024 values. Adjacent lanes read one
+        // packed word each, then write eight adjacent binary16 weights.
+        const uint blocks = s.inputs / 64;
+        device const uchar *row = weights + ulong(group.y) * blocks * 36;
+        device const uint *codes = (device const uint *)row;
+        device half4 *out = (device half4 *)(expanded + ulong(group.y) * s.inputs);
+        for (uint part = 0; part < 4; ++part) {
+            const uint word = 128 * group.x + 32 * part + lane;
+            if (word >= s.inputs / 8) break;
+            const float2 params = mlx4_params(row, blocks, word / 8);
+            const uint q = codes[word];
+            const uint4 shift = uint4(0, 4, 8, 12);
+            const float4 lo = float4((uint4(q) >> shift) & 15u);
+            const float4 hi = float4((uint4(q >> 16) >> shift) & 15u);
+            out[2 * word] = half4(params.x * lo + params.y);
+            out[2 * word + 1] = half4(params.x * hi + params.y);
+        }
+        return;
+    }
     const uint column = rowMajor ? group.y : 32 * group.x + lane;
     const uint band = rowMajor ? 32 * group.x + lane : group.y;
     if (column < s.outputs && band < s.inputs / 32) {

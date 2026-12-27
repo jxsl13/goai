@@ -31,6 +31,9 @@ func TestMetalMLX4MatchesCPU(t *testing.T) {
 		{1, 1, 64, 2e-5}, {1, 7, 256, 2e-5}, {1, 129, 1024, 2e-5}, {3, 64, 512, 2e-5},
 		{1, 4096, 128, 2e-5}, {1, 4099, 64, 2e-5}, {2, 4102, 128, 2e-5},
 		{16, 136, 2048, 2e-5}, {96, 136, 2048, 3e-2}, {300, 520, 2048, 3e-2}, {520, 520, 2048, 1e-4},
+		// The last threadgroup has just one 64-value group. The odd
+		// number of groups also leaves alternate rows four-byte aligned.
+		{520, 520, 1088, 1e-4},
 	} {
 		x := tensor.New(tensor.F32, tensor.Shape{tc.m, tc.k})
 		for i, v := range qmRand(tc.m*tc.k, 81) {
@@ -65,7 +68,7 @@ func TestMetalMLX4MatchesCPU(t *testing.T) {
 			v := want.Storage().F32()[i]
 			worst = max(worst, math.Abs(float64(g-v))/max(1, math.Abs(float64(v))))
 		}
-		if worst > tc.tol {
+		if !(worst <= tc.tol) {
 			t.Fatalf("M=%d N=%d K=%d: largest relative difference %.3g > %g", tc.m, tc.n, tc.k, worst, tc.tol)
 		}
 	}
