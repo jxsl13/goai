@@ -1,0 +1,148 @@
+//go:build darwin && cgo
+
+package metal
+
+// #include "metal_bridge.h"
+import "C"
+
+import (
+	_ "embed"
+	"fmt"
+	"math"
+	"runtime"
+	"slices"
+	"unsafe"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
+)
+
+//go:embed kernels/iq_experts.metal
+var iqExpertSource string
+
+type iqBanks struct {
+	raw                  *gguf.RawFileHandle
+	dim, hidden, experts int
+	handles              [3]unsafe.Pointer
+	offsets              [3]C.size_t
+}
+
+func (b *iqBanks) Close() error {
+	for i, h := range b.handles {
+		if h != nil {
+			C.mtl_devbuf_free(h)
+			b.handles[i] = nil
+		}
+	}
+	b.raw = nil
+	return nil
+}
+
+// MapIQExperts borrows gate and up IQ1_S banks and an IQ3_XXS down
+// projection. Keep raw open until Close. Unsupported layouts return
+// backend.ErrQuantUnsupported.
+func (Backend) MapIQExperts(raw *gguf.RawFileHandle, names [3]string) (backend.RoutedIQExperts, error) {
+	if raw == nil || raw.RawFile == nil || !Available() {
+		return nil, backend.ErrQuantUnsupported
+	}
+	g := raw.Tensors[names[0]]
+	if len(g.Shape) != 3 {
+		return nil, backend.ErrQuantUnsupported
+	}
+	experts, dim, hidden := g.Shape[0], g.Shape[2], g.Shape[1]
+	if experts <= 0 || experts > math.MaxInt32 || dim <= 0 || hidden <= 0 || dim%256 != 0 || hidden%256 != 0 || dim > math.MaxInt32/hidden {
+		return nil, backend.ErrQuantUnsupported
+	}
+	bank := &iqBanks{raw: raw, dim: dim, hidden: hidden, experts: experts}
+	success := false
+	defer func() {
+		if !success {
+			bank.Close()
+		}
+	}()
+	limit, used, _, ok := MemoryBudget()
+	if !ok {
+		return nil, backend.ErrQuantUnsupported
+	}
+	for i, name := range names {
+		w := raw.Tensors[name]
+		qt, block, n, k := gguf.IQ1_S, 50, hidden, dim
+		if i == 2 {
+			qt, block, n, k = gguf.IQ3_XXS, 98, dim, hidden
+		}
+		if w.GGType != uint32(qt) || !slices.Equal(w.Shape, []int{experts, n, k}) || len(w.Data) != experts*(dim*hidden/256*block) {
+			return nil, backend.ErrQuantUnsupported
+		}
+		pages, off, ok := raw.MappedTensorPages(name)
+		if !ok || off%4 != 0 || int64(len(pages)) > limit-used {
+			return nil, backend.ErrQuantUnsupported
+		}
+		used += int64(len(pages))
+		handle := C.mtl_map_weight_pages(unsafe.Pointer(&pages[0]), C.size_t(len(pages)))
+		if handle == nil {
+			return nil, backend.ErrQuantUnsupported
+		}
+		bank.handles[i], bank.offsets[i] = handle, C.size_t(off)
+	}
+
+	if err := ensureIQ1Grid(); err != nil {
+		return nil, err
+	}
+	if err := ensureIQ3Grid(qtIQ3_XXS); err != nil {
+		return nil, err
+	}
+	if C.mtl_prepare_iq_experts((*C.char)(unsafe.Pointer(unsafe.StringData(iqExpertSource))), C.size_t(len(iqExpertSource))) == 0 {
+		return nil, backend.ErrQuantUnsupported
+	}
+	success = true
+	return bank, nil
+}
+
+func (b *iqBanks) Add(dst, x []float32, routes [][]backend.ExpertToken, limit float32) error {
+	dim, hidden := b.dim, b.hidden
+	if b.raw == nil || len(routes) != b.experts || len(x) == 0 || len(x) != len(dst) || len(x)%dim != 0 || len(x) > math.MaxInt32 {
+		return fmt.Errorf("metal: invalid IQ expert inputs")
+	}
+	rows := len(x) / dim
+	handles, offsets := b.handles, b.offsets
+	defer runtime.KeepAlive(b)
+	count := 0
+	for _, group := range routes {
+		if len(group) > math.MaxInt32/max(dim, hidden)-count {
+			return fmt.Errorf("metal: too many IQ expert routes")
+		}
+		count += len(group)
+	}
+	if count == 0 {
+		return nil
+	}
+	indices := make([]uint32, 0, 2*count)
+	for expert, group := range routes {
+		for _, r := range group {
+			if r.Row < 0 || r.Row >= rows {
+				return fmt.Errorf("metal: invalid IQ expert route")
+			}
+			indices = append(indices, uint32(expert), uint32(r.Row))
+		}
+	}
+	result := make([]float32, count*dim)
+	if limit <= 1e-6 {
+		limit = math.MaxFloat32
+	}
+	rc := C.mtl_iq_experts((*C.float)(&x[0]), (*C.uint32_t)(&indices[0]), (*C.float)(&result[0]),
+		C.uint32_t(rows), C.uint32_t(count), C.uint32_t(dim), C.uint32_t(hidden), C.float(limit),
+		handles[0], offsets[0], handles[1], offsets[1], handles[2], offsets[2])
+	if rc != 0 {
+		return fmt.Errorf("metal: IQ expert projection failed (%d)", rc)
+	}
+	for _, group := range routes {
+		for _, r := range group {
+			y := dst[r.Row*dim:][:dim]
+			for j, v := range result[:dim] {
+				y[j] += r.Weight * v
+			}
+			result = result[dim:]
+		}
+	}
+	return nil
+}

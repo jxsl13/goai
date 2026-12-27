@@ -37,3 +37,12 @@ func ExampleRoutedQ4KSwiGLU() {
 	}
 	// Output: use per-expert projections
 }
+
+func ExampleRoutedIQExperts() {
+	// An optional expert bank is absent when the checkpoint cannot be mapped.
+	var bank backend.RoutedIQExperts
+	if bank == nil {
+		fmt.Println("use per-expert projections")
+	}
+	// Output: use per-expert projections
+}

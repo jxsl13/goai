@@ -273,7 +273,15 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 		model.Generation.EnableThinking = cfg.thinkingDefault(model.Template)
 		model.SPMInfill, model.InfillBatch = cfg.spmInfill, cfg.infillBatch
 		model.ContextShift = cfg.contextShift
-		if cfg.cpuOnly {
+		// DeepSeek-V4 keeps its attention cache and scheduler on the host.
+		// Automatic offload can still run mapped IQ experts on Metal.
+		hybrid := !cfg.cpuOnly && cfg.autoOffload && cfg.device == "" && raw.Metadata["general.architecture"] == "deepseek4"
+		if hybrid {
+			if err := cfg.validateCPUSettings(); err != nil {
+				return model, nil, props, err
+			}
+		}
+		if cfg.cpuOnly || hybrid {
 			var projector string
 			if raw.Metadata["general.architecture"] == "qwen3vl" {
 				projector, err = cfg.projectorPath(ctx, modelPath, raw.Metadata)
@@ -286,6 +294,20 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			engine, contextLimit, openErr := openCPUEngine(raw, cfg, n)
 			if openErr != nil {
 				return model, nil, props, openErr
+			}
+			if hybrid {
+				device, _ := backend.Get(backend.Metal)
+				decoder, ok := engine.model.(*nlp.QuantDeepSeekV4)
+				if !ok {
+					engine.close()
+					return model, nil, props, fmt.Errorf("gollama: unexpected deepseek4 model %T", engine.model)
+				}
+				layers, mapErr := decoder.MapExperts(device)
+				if mapErr != nil {
+					engine.close()
+					return model, nil, props, mapErr
+				}
+				fmt.Fprintf(cfg.log, "gollama: DeepSeek-V4 on CPU with %d routed expert layers on Metal\n", layers)
 			}
 			if cfg.warmup {
 				if _, warmErr := engine.model.Generate([]int{warmupToken(raw.Metadata)}, 1, nlp.Greedy()); warmErr != nil {

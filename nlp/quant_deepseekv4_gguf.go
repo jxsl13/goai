@@ -24,7 +24,7 @@ func QuantDeepSeekV4FromGGUF(raw *gguf.RawFileHandle) (*QuantDeepSeekV4, error) 
 	if err != nil {
 		return nil, err
 	}
-	m := &QuantDeepSeekV4{Config: c}
+	m := &QuantDeepSeekV4{Config: c, raw: raw}
 	if m.TokEmb, err = t.get("token_embd.weight", 0, c.Dim); err != nil {
 		return nil, err
 	}

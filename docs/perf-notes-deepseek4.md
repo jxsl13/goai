@@ -1,8 +1,9 @@
-# DeepSeek-V4: CPU reference and bytes per token
+# DeepSeek-V4: CPU reference, Metal experts and bytes per token
 
 `nlp.QuantDeepSeekV4` decodes DeepSeek-V4 (`deepseek4`) on the CPU. It is the
-reference for a later GPU decoder (#2322). gollama serves it with `-ngl 0`.
-Metal, Vulkan and CUDA do not run the model yet.
+reference for [Metal expert offload](#mapped-iq-experts-on-metal) (#2322).
+Use `gollama -ngl 0` for the CPU reference. Attention, routing and shared
+experts stay on the host. There is no full GPU decoder yet.
 
 ## What differs from DeepSeek-V2
 
@@ -114,7 +115,7 @@ vocabulary rows as little-endian FP32 after checking finiteness.
 All 30 paired prompt comparisons matched exactly. The last case crosses
 the 128-token compression boundary with a single-token tail. Single-token
 decode still takes the existing path. These timings apply to the CPU
-extract only. The full model and GPU decoder remain unverified.
+extract only. These results do not cover the full model or GPU execution.
 
 For a held-out HTTP check use `gollama -ngl 0 -np 1 -c 1024 --no-mmproj
 --spec-type none` on the same extract. Run four alternating launch pairs.
@@ -123,3 +124,66 @@ that order, using (131 × i + 212) modulo 30000 and eight greedy outputs
 with EOS ignored. All 24 responses matched their corresponding token IDs.
 Median request times fell from 754 to 687 ms, 2096 to 1806 ms and
 1189 to 1024 ms respectively. These include the eight output tokens.
+
+## Mapped IQ experts on Metal
+
+For #2322 the model can call `MapExperts` once before serving, then
+`Close` before closing the GGUF handle. Metal reads the original mapped
+IQ1_S gate and up tensors and IQ3_XXS down tensor. The first kernel
+computes both projections and applies clamped SwiGLU. The second projects
+the selected rows back to the model width. The CPU adds their weighted
+contributions in expert order. No dense copy of the expert banks is needed.
+
+On the M2 Pro with Go 1.27.5, the first three feed-forward stages took
+565 ms of a warm 32-token CPU pass. All four attention stages together
+took 154 ms. The last layer only runs its feed-forward stage on the
+last row. A first prototype mapped the banks on every call. It reduced
+prompt time but increased the cost of four subsequent tokens from 166
+to 588 ms including logit checks. Retaining the banks removed that cost.
+Across three model lifetimes Metal reported 6.64 GB while mapped and
+442,368 bytes after each close.
+
+Use the same four-layer extract as above, SHA-256
+`af681dd788465ed6506fa2b87c0a76b1b38f9e3589896bd5f77fabb7064a3a21`.
+Compare the same binary with and without mapping, six process pairs in
+alternating order. Use the same token formula, prompt order and four
+teacher-forced continuations as the CPU test. Start each process below
+5% GPU utilization. Mapping all four layers took about 10 ms separately.
+These are medians, in milliseconds through the last prompt logit.
+
+| Prompt | CPU | CPU with Metal experts |
+|---|---:|---:|
+| 32, first use | 871.87 | 475.29 |
+| 4 | 102.79 | 44.04 |
+| 7 | 176.52 | 74.31 |
+| 32, warm | 725.48 | 296.64 |
+| 129 | 3007.57 | 1239.14 |
+
+All 20 distinct fixed-history positions had the same best token.
+The largest absolute probability difference was 0.00309, and maximum
+KL divergence from CPU to hybrid was 0.0000303 nats. The Metal kernels
+reduce in FP32, so logit bits differ.
+
+Compare `-ngl 0` and `-ngl auto` in the previous HTTP test with four
+alternating launch pairs and the same three requests. Median response
+times including eight generated tokens fell from 711 to 324 ms (16
+input tokens), 1798 to 860 ms (64) and 1029 to 534 ms (33). All 24
+responses agreed on the eight token IDs. Median launch to readiness
+increased from 251 to 319 ms. These are measurements on the extract.
+The full 43-layer model and CUDA execution remain unverified.
+
+For a separate natural-text check, tokenize "The capital of France is
+Paris. The capital of Germany is" and take 371 and 2081 tokens of the
+repeated text "At low tide, the boats near the harbour entrance wait for
+a pilot. The harbour master records the tide and the names of all ships
+in the log. " using the checkpoint BPE. Feed both paths the CPU winner
+for 16 predictions per prompt. All 48 winners agreed, with a maximum
+probability difference of 0.00411 and maximum KL of 0.0000753 nats.
+The last prompt exercises selection among more than 512 compressed
+blocks. One CPU-first run took 49.67 s for CPU prefill and 21.89 s with
+Metal experts.
+
+```sh
+go test ./backend/metal ./nlp ./cmd/gollama -run 'IQExperts|DeepSeekV4' -count=1
+GOEXPERIMENT=cgocheck2 go test ./backend/metal -run 'IQExperts' -count=5
+```

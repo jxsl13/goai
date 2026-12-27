@@ -61,8 +61,9 @@ type DeepSeekV4Config struct {
 }
 
 // QuantDeepSeekV4 is a DeepSeek-V4 decoder whose projections stay in their
-// GGUF encoding. Load it with [QuantDeepSeekV4FromGGUF]. It is a CPU reference
-// for inference, without the model's draft layer.
+// GGUF encoding. Load it with [QuantDeepSeekV4FromGGUF]. The CPU reference
+// supports optional routed expert offload through [QuantDeepSeekV4.MapExperts].
+// Draft layers are ignored.
 type QuantDeepSeekV4 struct {
 	Config    DeepSeekV4Config           // model geometry
 	TokEmb    gguf.QuantTensor           // [Vocab, Dim], rows are decoded on lookup
@@ -70,8 +71,10 @@ type QuantDeepSeekV4 struct {
 	Head      *DeepSeekV4HyperConnection // joins the streams before the output projection
 	Norm      []float32                  // [Dim]
 	Out       *nn.QuantLinear            // [Dim] -> [Vocab]
-	rates     []float64                  // rotary rates of layers without blocks
-	compRates []float64                  // rotary rates of layers with blocks
+	banks     []backend.RoutedIQExperts
+	raw       *gguf.RawFileHandle
+	rates     []float64 // rotary rates of layers without blocks
+	compRates []float64 // rotary rates of layers with blocks
 }
 
 // QuantDeepSeekV4Layer is one decoder block.
@@ -577,6 +580,52 @@ func rotateTail(v []float32, angles []qwen35Angle, direction float64) {
 	}
 }
 
+type iqExpertDevice interface {
+	MapIQExperts(*gguf.RawFileHandle, [3]string) (backend.RoutedIQExperts, error)
+}
+
+// MapExperts enables device execution of supported routed expert banks.
+// Call once after loading and before starting any sequences. Other layers,
+// routing, shared experts and attention continue on the CPU. The returned
+// count excludes unsupported layouts and banks outside the device budget.
+// Metal uses float32 reductions, which can change near-tied predictions.
+func (m *QuantDeepSeekV4) MapExperts(device backend.Backend) (int, error) {
+	dev, ok := device.(iqExpertDevice)
+	if !ok || m.raw == nil {
+		return 0, nil
+	}
+	if m.banks != nil {
+		return 0, fmt.Errorf("nlp: deepseek4 expert mapping already configured")
+	}
+	banks := make([]backend.RoutedIQExperts, len(m.Layers))
+	count := 0
+	for l := range banks {
+		names := expertWeightNames
+		for i, name := range names {
+			names[i] = fmt.Sprintf("blk.%d.%s", l, name)
+		}
+		bank, err := dev.MapIQExperts(m.raw, names)
+		if errors.Is(err, backend.ErrQuantUnsupported) {
+			continue
+		}
+		if err == nil && bank == nil {
+			err = errors.New("missing expert bank")
+		}
+		if err != nil {
+			for _, prev := range banks[:l] {
+				if prev != nil {
+					err = errors.Join(err, prev.Close())
+				}
+			}
+			return 0, fmt.Errorf("nlp: deepseek4 layer %d: %w", l, err)
+		}
+		banks[l] = bank
+		count++
+	}
+	m.banks = banks
+	return count, nil
+}
+
 // feedForward returns the output of the shared and the selected experts.
 func (m *QuantDeepSeekV4) feedForward(ctx *backend.Context, l int, h *tensor.Tensor, tokens []int) ([]float32, error) {
 	c, moe := m.Config, m.Layers[l].MoE
@@ -598,6 +647,12 @@ func (m *QuantDeepSeekV4) feedForward(ctx *backend.Context, l int, h *tensor.Ten
 	// The projection may own the result.
 	out = slices.Clone(out)
 	in := qwen35ProjectionData(h)
+	if m.banks != nil && m.banks[l] != nil {
+		if err := m.banks[l].Add(out, in, routes, c.ExpertClamp[l]); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
 	for e, group := range routes {
 		if len(group) == 0 {
 			continue
@@ -714,6 +769,11 @@ func (m *QuantDeepSeekV4) Close() error {
 			if w != nil {
 				err = errors.Join(err, w.Close())
 			}
+		}
+	}
+	for _, bank := range m.banks {
+		if bank != nil {
+			err = errors.Join(err, bank.Close())
 		}
 	}
 	note(m.Out, m.Head.Weights)

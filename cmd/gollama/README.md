@@ -111,6 +111,14 @@ of the llama.vim and llama.vscode plugins. `--spm-infill` puts the suffix before
 llama-server, the FIM pad, repository and file markers end generation on
 every endpoint.
 
+For DeepSeek-V4 GGUF, automatic placement uses the CPU engine and tries
+to map routed expert banks on Metal. This requires IQ1_S gate and up
+weights, IQ3_XXS down weights, and complete mapped pages. The startup
+log reports how many layers were mapped. Unsupported layers stay on the
+CPU. Use `-ngl 0` for CPU arithmetic throughout. Metal reductions can
+change near-tied token choices. The [four-layer measurements](../../docs/perf-notes-deepseek4.md#mapped-iq-experts-on-metal)
+do not establish that the full checkpoint fits on a 32 GiB Mac.
+
 On M2 Pro, the compact DeepSeek-V2-Lite decoder can use wider score tiles at
 32,769–65,536 visible keys. The planner first fits the context, KV pool and
 other reservations. With enough room it allows up to 128 MiB of additional
