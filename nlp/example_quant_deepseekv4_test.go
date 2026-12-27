@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp"
@@ -51,4 +52,14 @@ func ExampleQuantDeepSeekV4_DecodeStep() {
 	window, blocks := st.CachedKeys(m, 1)
 	fmt.Println(st.Len(), window, blocks)
 	// Output: 40 15 10
+}
+
+// An in-memory checkpoint has no mapped pages, so it stays on the CPU.
+func ExampleQuantDeepSeekV4_MapExperts() {
+	m := openDeepSeekV4Example()
+	defer m.Close()
+	device, _ := backend.Get(backend.Metal)
+	layers, err := m.MapExperts(device)
+	fmt.Println(layers, err)
+	// Output: 0 <nil>
 }

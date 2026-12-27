@@ -68,3 +68,13 @@ type Q4KExpert struct {
 type RoutedQ4KSwiGLU interface {
 	RoutedQ4KSwiGLU(x *tensor.Tensor, experts []Q4KExpert, hidden, topK int) (out *tensor.Tensor, used bool, err error)
 }
+
+// RoutedIQExperts evaluates selected clamped SwiGLU experts from mapped
+// checkpoint banks. Each routes entry lists one expert's input rows.
+// Add accumulates weighted contributions into dst in expert order.
+// Calls may overlap on disjoint destinations. Close after the last call
+// and before releasing the checkpoint.
+type RoutedIQExperts interface {
+	Add(dst, x []float32, routes [][]ExpertToken, limit float32) error
+	Close() error
+}

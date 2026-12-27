@@ -21217,3 +21217,63 @@ int mtl_record_qwen4(void *rec, const Qwen4Dispatch *d, int barrierBefore) {
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }
+
+static id<MTLComputePipelineState> iqGateUp, iqDown;
+
+int mtl_prepare_iq_experts(const char *source, size_t length) {
+    @autoreleasepool {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            NSString *src = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+            id<MTLLibrary> lib = [gDevice newLibraryWithSource:src options:nil error:NULL];
+            id<MTLFunction> gate = [lib newFunctionWithName:@"iq_gate_up"];
+            id<MTLFunction> down = [lib newFunctionWithName:@"iq_down"];
+            if (!gate || !down) return;
+            iqGateUp = [gDevice newComputePipelineStateWithFunction:gate error:NULL];
+            iqDown = [gDevice newComputePipelineStateWithFunction:down error:NULL];
+        });
+        return iqGateUp.threadExecutionWidth == 32 && iqDown.threadExecutionWidth == 32 &&
+               iqGateUp.maxTotalThreadsPerThreadgroup >= 64 && iqDown.maxTotalThreadsPerThreadgroup >= 64;
+    }
+}
+
+int mtl_iq_experts(const float *x, const uint32_t *routes, float *out,
+    uint32_t rows, uint32_t count, uint32_t dim, uint32_t hidden, float limit,
+    void *gate, size_t goff, void *up, size_t uoff, void *down, size_t doff) {
+    @autoreleasepool {
+        if (!gIQ1Grid || !gIQ3XXSGrid || !iqGateUp || !iqDown) return -1;
+        const struct { uint32_t dim, hidden; float limit; } shape = {dim, hidden, limit};
+        const size_t bytes = sizeof(float) * count * dim;
+        id<MTLBuffer> input = [gDevice newBufferWithBytes:x length:sizeof(float) * rows * dim options:MTLResourceStorageModeShared];
+        id<MTLBuffer> map = [gDevice newBufferWithBytes:routes length:sizeof(uint32_t) * count * 2 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> mid = [gDevice newBufferWithLength:sizeof(float) * count * hidden options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> result = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (!input || !map || !mid || !result) return -2;
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!enc) return -3;
+        [enc setComputePipelineState:iqGateUp];
+        [enc setBuffer:input offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)gate offset:goff atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)up offset:uoff atIndex:2];
+        [enc setBuffer:gIQ1Grid offset:0 atIndex:3];
+        [enc setBuffer:map offset:0 atIndex:4];
+        [enc setBuffer:mid offset:0 atIndex:5];
+        [enc setBytes:&shape length:sizeof(shape) atIndex:6];
+        [enc dispatchThreadgroups:MTLSizeMake(hidden / 2, count, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc setComputePipelineState:iqDown];
+        [enc setBuffer:mid offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)down offset:doff atIndex:1];
+        [enc setBuffer:gIQ3XXSGrid offset:0 atIndex:2];
+        [enc setBuffer:map offset:0 atIndex:3];
+        [enc setBuffer:result offset:0 atIndex:4];
+        [enc setBytes:&shape length:sizeof(shape) atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake(dim / 2, count, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        memcpy(out, result.contents, bytes);
+        return 0;
+    }
+}

@@ -1109,6 +1109,16 @@ Compare complete output and response time in both cases.
     them. Check allocations on the existing single-token path as well.
     [DeepSeek-V4 CPU prefill](perf-notes-deepseek4.md#wide-q8_0-prefill-on-m2-pro).
 
+67. Before moving a model stage to a device, measure each layer with
+    a warm prompt and a single token. Separate one-time mapping from
+    execution. Repeat both shapes with retained buffers and include setup
+    in the first-request comparison. Check device memory after multiple
+    close cycles and force a failure halfway through mapping. Where
+    reduction order changes, compare full distributions at fixed token
+    histories, including the first prompt that exceeds a sparse selector's
+    capacity. Verify greedy output independently through the server.
+    [Mapped IQ experts](perf-notes-deepseek4.md#mapped-iq-experts-on-metal).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
