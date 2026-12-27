@@ -976,3 +976,78 @@ request. The median fell from 4.543 s to 4.232 s (paired median 1.074×,
 range 0.977–1.130×). Peak sampled RSS fell from 12.90 to 10.51 GiB.
 Second-request decode medians were 37.01 and 37.03 tokens/s. All 16
 responses matched the previous MLX text digest.
+
+### Full 512-row MLX4 decoder chunks
+
+On an M2 Pro, the decoder previously switched at exactly 512 rows from
+the direct MLX4 kernel to expansion followed by a mixed-precision MPS
+product. The default scheduler issues 512-row chunks. For the 9B model
+this boundary made expansion a recurring cost on each long request.
+Doubling the scheduler budget to 1,024 rows changed median prefill from
+344.75 to 356.15 tokens/s on the 2,492-token report, but from 346.17
+to 327.16 on the 1,004-token report. Four measurements per configuration
+used the same prompt IDs, two process launches per width in reverse order
+and 32 greedy outputs. All 32-token text hashes matched across widths.
+The 128-thread expansion probe also left the expanded stage close to
+140 ms per 512-row pass.
+
+Keep the scheduler's chunk boundaries and share the existing pack across
+eight 64-row slices for eligible wide MLX4 products at 512 rows. This
+applies on M2 Pro when the decoder uses scratch weights and permits half
+precision. The shared pack requires at least 4,096 outputs, an input width
+divisible by 256 and at most 16,384 inputs. The direct path rounds both
+operands to binary16 before FP32 accumulation. The MPS path retains FP32
+activations, so small logit changes are possible.
+
+Check the crossover with six alternating pairs of complete 512-row
+products on quantized synthetic weights. Measure command-buffer duration
+including expansion and the MPS operation. The direct path took one pack
+and one product for the wide shapes. Forcing it on narrow matrices took
+32 dispatches, so those keep the expanded path.
+
+| Input × output | Expanded median (µs) | Direct median (µs) | Paired speedup |
+|---|---:|---:|---:|
+| 512 × 4,096 | 627 | 588 | 1.07× |
+| 4,096 × 4,096 | 3,906 | 3,503 | 1.11× |
+| 4,096 × 8,192 | 6,902 | 6,018 | 1.15× |
+| 4,096 × 12,288 | 10,196 | 8,972 | 1.14× |
+| 12,288 × 4,096 | 10,597 | 9,302 | 1.14× |
+| 4,096 × 1,024 | 1,372 | 2,222 | 0.62× |
+| 1,024 × 512 | 129 | 401 | 0.32× |
+| 2,048 × 2,048 | 907 | 1,381 | 0.66× |
+
+#### Fixed-history comparison
+
+Use the previous build at `b8bbe9b75` to generate 32 greedy IDs per
+prompt. Replay the same history on each build and use the explicit FP32
+reference described above. Compare each complete 248,320-element
+vocabulary. Test 513- and 1,025-token prefixes of the long report and the
+1,004- and 2,492-token reports. Hold back synthetic Go completion (770
+tokens), order retrieval (1,107) and notebook summarization (1,612).
+Across 224 rows the original and revised kernels matched 222 and 223
+reference winners respectively. Median softmax total variation against FP32
+went from 0.000126 to 0.000119 and the maximum from 0.010631 to 0.011627.
+The largest total variation between the builds was 0.003336.
+
+The only changed winner was output 32 on the 1,004-token report. The
+previous scores put ID 4740 ahead of 760 by 0.000006. The new path and
+FP32 picked 760 by 0.01662 and 0.04584 respectively. On the 2,492-token
+report both builds picked 561 at output 25. FP32 picked 4962 by 0.00845.
+Every winner on the three held-back prompts agreed with FP32.
+
+#### One-token serving latency
+
+Alternate the previous and revised dispatch in the same loaded
+Qwen3.5-9B-4bit server on M2 Pro, AC power and Go 1.27.5. Warm each
+arm once per length. Use one slot, 4,096 context rows, no prompt reuse,
+calibration or speculation, and time the HTTP handler through one greedy
+output. Four pairs per length used identical prompt IDs and returned
+identical first IDs. The 512-token control leaves 511 rows before
+sampling. The next token brings the changed kernel into use.
+
+| Input | Previous median (ms) | Revised median (ms) | Paired speedup | Range |
+|---:|---:|---:|---:|---:|
+| 512 | 1,355 | 1,355 | 1.000× | 0.999–1.002× |
+| 513 | 1,514 | 1,348 | 1.123× | 1.122–1.135× |
+| 1,004 | 2,904 | 2,717 | 1.068× | 1.065–1.071× |
+| 2,492 | 7,246 | 6,550 | 1.106× | 1.104–1.107× |

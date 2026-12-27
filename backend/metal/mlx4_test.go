@@ -15,7 +15,7 @@ import (
 // compares with the CPU reference. Fewer than 32 rows take the cooperative
 // matrix-vector kernel, 96 and 300 rows the short prefill kernel (binary16
 // activations, hence the looser bound; its exact check is
-// TestMLX4ShortPrefill), and 520 rows the binary16 weight expansion and
+// TestMLX4ShortPrefill), and narrow 512-row or larger 520-row batches the binary16 expansion and
 // GEMM, which reproduces the CPU within 1e-4 (an MLX4 weight fits binary16
 // almost exactly). Output counts that are not a multiple of the
 // channels per SIMD group (two below 4096 outputs, four from there) exercise
@@ -31,6 +31,7 @@ func TestMetalMLX4MatchesCPU(t *testing.T) {
 		{1, 1, 64, 2e-5}, {1, 7, 256, 2e-5}, {1, 129, 1024, 2e-5}, {3, 64, 512, 2e-5},
 		{1, 4096, 128, 2e-5}, {1, 4099, 64, 2e-5}, {2, 4102, 128, 2e-5},
 		{16, 136, 2048, 2e-5}, {96, 136, 2048, 3e-2}, {300, 520, 2048, 3e-2}, {520, 520, 2048, 1e-4},
+		{512, 1024, 512, 1e-4},
 		// The last threadgroup has just one 64-value group. The odd
 		// number of groups also leaves alternate rows four-byte aligned.
 		{520, 520, 1088, 1e-4},

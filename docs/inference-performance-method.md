@@ -1057,6 +1057,16 @@ Compare complete output and response time in both cases.
     heap allocation, process footprint and CPU time alongside wall time.
     [MLX4 loading on M2 Pro](perf-notes-omlx.md#avoid-intermediate-mlx4-weight-copies).
 
+61. When the scheduler repeatedly lands on a kernel crossover, first
+    sweep its existing chunk sizes. If the best size differs by prompt,
+    hold scheduling fixed and isolate the matrix dispatch. Compare the
+    full command duration for wide and narrow shapes, including expansion
+    and internal MPS work. Check one token below the first affected request
+    and a repeated-chunk request. For changes in operand precision, compare
+    both builds with the same explicit FP32 reference at fixed histories.
+    Report changed winners, margins and probability drift on held-back tasks.
+    [Full MLX4 chunks](perf-notes-omlx.md#full-512-row-mlx4-decoder-chunks).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -258,7 +258,7 @@ func TestMLX4SharedActivationPack(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro Metal profiling")
 	}
-	const k, n, rows = 512, 4096, 507
+	const k, n, rows = 512, 4096, 512
 	rng := rand.New(rand.NewPCG(2500, 64))
 	values := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range values.Storage().F32() {
@@ -292,7 +292,7 @@ func TestMLX4SharedActivationPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer x.Release()
-	for _, m := range []int{184, 185, 192, 507} {
+	for _, m := range []int{184, 185, 192, 507, 512} {
 		t.Run(fmt.Sprint(m), func(t *testing.T) {
 			got := make([]float32, (m+1)*n)
 			const guard = 1234567
@@ -309,7 +309,7 @@ func TestMLX4SharedActivationPack(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer rec.Free()
-			// Match the decoder scratch policy, which keeps the short kernel through 511 rows.
+			// Match the decoder scratch policy, which keeps the short kernel through 512 rows for MLX4.
 			rec.noWeightCache = true
 			if err := rec.QMatMulResident(x, w, out, m); err != nil {
 				t.Fatal(err)

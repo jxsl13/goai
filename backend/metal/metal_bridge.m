@@ -8517,7 +8517,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     // slice of a single activation pack. Only the final tile may be partial.
     // Keep scratch within the 16 MiB reusable buffer limit.
     const bool sharedPack = m > 128;
-    if (sharedPack && (m >= 512 || qt != 1000 || !wideSum || mixed || n < 4096 || k > 16384 ||
+    if (sharedPack && (m > 512 || qt != 1000 || !wideSum || mixed || n < 4096 || k > 16384 ||
                        ((m + 7) / 8) % 8 != 0)) return NO;
     const uint16_t packedTiles = (m + 7) / 8;
     const uint16_t tiles = sharedPack ? 8 : packedTiles;
@@ -10223,6 +10223,10 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     const bool medium = gDeviceIsM2Pro && M > 64 && M < 128;
     const bool narrowKV = medium && K >= 2048 && N >= 128;
     const bool decodeInPlace = quant_decodes_in_place(M, qtype, ordinaryCache);
+    // A full MLX4 decoder chunk can share one activation pack across all
+    // eight slices. Narrow outputs decline the shared grid and use MPS.
+    if (allowHalf && qtype == 1000 && M == 512 && splitLimit == 512 && K % 256 == 0 &&
+        encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, true)) return 0;
     if (allowHalf && (!ordinaryCache || decodeInPlace) && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14 || decodeInPlace) && K % 256 == 0) {
         // Keep mapped projections on the same accumulation path as active
         // batches grow or shrink across the eight-row tile boundary.
