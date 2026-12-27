@@ -34,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/mlxbank"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -297,7 +298,13 @@ func (l located) readWithPrefix(name, dtype string, width, prefix int64) ([]byte
 	if n*width > int64(math.MaxInt)-prefix {
 		return nil, fmt.Errorf("mlx: %s exceeds addressable memory", name)
 	}
-	b := make([]byte, prefix+n*width)
+	size := int(prefix + n*width)
+	var b []byte
+	if prefix > 0 && len(l.Shape) == 3 {
+		b = mlxbank.Allocate(size)
+	} else {
+		b = make([]byte, size)
+	}
 	if _, err := l.file.ReadAt(b[prefix:], l.base+l.Offsets[0]); err != nil {
 		return nil, fmt.Errorf("mlx: %s: %w", name, err)
 	}

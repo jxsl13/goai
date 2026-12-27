@@ -122,28 +122,8 @@ kernel void qmatmul_q4_0_indexed(
     }
 }
 
-// MLX4 experts. Each row holds its K/2 code bytes (the even value in the low
-// nibble), then one (scale, bias) bfloat16 pair per 64-value group, as
-// mlx4RowLayout in the Go package writes them. A row starts on an 8-byte
-// boundary when K/64 is even; otherwise the codes load as two words. As in
-// qmatmul_mlx4, four lanes share a group and each SIMD group computes two
-// output channels; the bias multiplies the sum of the inputs.
-inline uint2 indexed_mlx4_codes(device const uchar *row, uint offset, bool aligned) {
-    if (aligned) return *(device const uint2 *)(row + offset);
-    device const uint *p = (device const uint *)(row + offset);
-    return uint2(p[0], p[1]);
-}
-
-inline float2 indexed_mlx4_params(device const uchar *row, uint blocks, uint group) {
-    const uint pair = *(device const uint *)(row + 32 * blocks + 4 * group);
-    return float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
-}
-
-// Set when K/64 is even, so that every row starts on an 8-byte boundary.
-// A compile-time choice keeps the 8-byte code loads (see qmatmul_mlx4).
-constant bool indexedMLX4AlignedValue [[function_constant(40)]];
-constant bool indexedMLX4Aligned = is_function_constant_defined(indexedMLX4AlignedValue) && indexedMLX4AlignedValue;
-
+// MLX4 experts use the CPU's 36-byte groups in place. The first
+// word contains the BF16 parameters, followed by eight code words.
 inline float2 indexed_mlx4_dot(device const float *x, device const uchar *weights,
                                uint blocks, uint n, uint col, ushort lane) {
     if (col >= n) return float2(0);
@@ -164,11 +144,13 @@ inline float2 indexed_mlx4_dot(device const float *x, device const uchar *weight
         #pragma clang loop unroll(full)
         for (uint channel = 0; channel < 2; channel++) {
             device const uchar *r = rows + channel * next;
-            const uint2 q = indexed_mlx4_codes(r, 32 * block + 8 * part, indexedMLX4Aligned);
+            device const uint *group = (device const uint *)r + 9 * block;
+            const uint2 q = uint2(group[1 + 2 * part], group[2 + 2 * part]);
             const uchar4 q0 = as_type<uchar4>(q.x), q1 = as_type<uchar4>(q.y);
             const float dotq = dot(even0, float4(q0 & 15)) + dot(odd0, float4(q0 >> 4)) +
                                dot(even1, float4(q1 & 15)) + dot(odd1, float4(q1 >> 4));
-            const float2 params = indexed_mlx4_params(r, blocks, block);
+            const uint pair = group[0];
+            const float2 params = float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
             sum[channel] += params.x * dotq + params.y * inputs;
         }
     }

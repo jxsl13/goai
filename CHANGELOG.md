@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Metal shares aligned MLX4 expert banks with the CPU. On a four-layer Qwen3.6-35B-A3B-4bit extract, median peak footprint fell from 5.26 to 3.45 GB and startup from 1.40 to 1.20 seconds on M2 Pro (#2363).
+
 - Closing an MLX4 decoder now releases its shared Metal weight buffers even inside a long-lived native resource scope. A Qwen3.5-9B-4bit load previously left 4.46 GB allocated after close (#2363).
 
 - On M2 Pro, wide 512-row MLX4 decoder projections reuse packed activations. Median time to one output on a 2,492-token Qwen3.5-9B prompt fell from 7.25 to 6.55 seconds. Binary16 activation rounding can change near-tied token choices (#2500).

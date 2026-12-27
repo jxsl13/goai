@@ -58,10 +58,13 @@ func (m *ModelMemory) placeCPUExperts(raw *gguf.RawFileHandle, layers map[int]bo
 	return nil
 }
 
-// UnifiedBudget returns the smaller of available host RAM and the Metal
-// working set plus weights placed on the CPU. Both limits are in bytes.
+// UnifiedBudget accounts for both the available host RAM and the Metal
+// working set. Shared MLX4 banks already occupy host RAM when the server
+// probes the machine. They still count toward the Metal working set.
+// Both limits are in bytes.
 func (m ModelMemory) UnifiedBudget(host, metal int64) int64 {
 	host, metal = max(0, host), max(0, metal)
+	host += min(m.routed.shared, math.MaxInt64-host)
 	return min(host, metal+min(max(0, m.HostExpertBytes), math.MaxInt64-metal))
 }
 

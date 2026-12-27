@@ -148,12 +148,11 @@ inline void project_quant_tile(device const float *x, device const uchar *w,
         ushort sub = (base/32)%8;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (mlx4) {
-            // MLX4 rows hold their k/2 code bytes (the even value in the
-            // low nibble), then one bfloat16 (scale, bias) pair per group.
-            uint pair = *(device const uint *)(w + k/2 + 4*(base/64));
+            // The first word of each 64-weight block is the BF16 scale and bias.
+            uint pair = *(device const uint *)block;
             float scale = as_type<float>(pair << 16);
             float offset = as_type<float>(pair & 0xffff0000u);
-            device const uchar *codes = w + base/2 + wk/2;
+            device const uchar *codes = block + 4 + (base % 64)/2 + wk/2;
             #pragma clang loop unroll(full)
             for (ushort i = 0; i < 16; i++) {
                 uint inner = wk + i;

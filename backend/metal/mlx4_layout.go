@@ -2,7 +2,7 @@
 
 package metal
 
-// packMLX4Rows reorders MLX4 rows for the Metal kernels. A gguf.MLX4 row
+// packMLX4Rows reorders MLX4 rows for dense Metal kernels. A gguf.MLX4 row
 // holds K/64 groups of a bfloat16 scale, a bfloat16 bias and 32 code bytes.
 // On Metal each row holds its K/2 code bytes first and then the
 // (scale, bias) pairs, so the codes load as aligned 8-byte words and both

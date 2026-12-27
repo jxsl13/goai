@@ -15,6 +15,7 @@ import (
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/mlxbank"
 )
 
 //go:embed kernels/moe_decode.metal
@@ -108,30 +109,16 @@ func (Backend) UploadDecodeMoEExperts(experts []gpudecode.MoEExpert, dim, hidden
 	weights.offsets[2] = C.size_t(len(experts) * (sizes[0] + sizes[1]))
 	for i, expert := range experts {
 		for part, data := range [...][]byte{expert.Gate, expert.Up, expert.Down} {
-			weights.writeExpertPart(handle, weights.offsets[part]+C.size_t(i*sizes[part]), part, data)
+			C.mtl_expert_weights_set(handle, weights.offsets[part]+C.size_t(i*sizes[part]), unsafe.Pointer(&data[0]), C.size_t(len(data)))
 		}
 	}
 	return weights, nil
 }
 
-// writeExpertPart fills a validated gate, up or down range before the
-// shared buffer is visible to the GPU.
-func (w *residentMoE) writeExpertPart(handle unsafe.Pointer, offset C.size_t, part int, data []byte) {
-	qt, k := w.gateType, w.dim
-	if part == 2 {
-		qt, k = w.downType, w.hidden
-	}
-	if qt == qtMLX4 {
-		dst := unsafe.Add(C.mtl_buffer_contents(handle), offset)
-		packMLX4Rows(unsafe.Slice((*byte)(dst), len(data)), data, k)
-		return
-	}
-	C.mtl_expert_weights_set(handle, offset, unsafe.Pointer(&data[0]), C.size_t(len(data)))
-}
-
 // MapDecodeMoEExperts uses GGUF expert banks in gate, up, down order.
 // Banks with complete file pages are mapped. Others are copied into Metal
-// storage. Keep model open until the weight and its recorded work are released.
+// storage. Aligned MLX4 banks share their original allocation. Keep model
+// open and its bytes immutable until the weight and its recorded work are released.
 func (Backend) MapDecodeMoEExperts(model *gguf.RawFileHandle, names [3]string) (gpudecode.Weight, error) {
 	return mapResidentMoEBanks(model, names, false)
 }
@@ -176,9 +163,16 @@ func mapResidentMoEBanks(model *gguf.RawFileHandle, names [3]string, squared boo
 		}
 		pages, offset, ok := model.MappedTensorPages(names[i])
 		var handle unsafe.Pointer
-		// MLX4 banks change layout for Metal, so they are always copied.
-		ok = ok && w.GGType != qtMLX4
-		if ok {
+		if w.GGType == qtMLX4 && mlxbank.Shareable(w.Data) {
+			handle = shareMLX4Bank(w.Data)
+			if handle == nil {
+				// The planner counted these host pages once. A second bank
+				// could exceed the fitted working set.
+				_ = weights.Close()
+				return nil, fmt.Errorf("metal: could not share expert bank %s", names[i])
+			}
+			offset = 0
+		} else if ok {
 			handle = C.mtl_map_weight_pages(unsafe.Pointer(&pages[0]), C.size_t(len(pages)))
 		}
 		if handle == nil {
@@ -191,7 +185,7 @@ func mapResidentMoEBanks(model *gguf.RawFileHandle, names [3]string, squared boo
 				_ = weights.Close()
 				return nil, fmt.Errorf("metal: could not allocate expert bank %s", names[i])
 			}
-			weights.writeExpertPart(handle, 0, i, w.Data)
+			C.mtl_expert_weights_set(handle, 0, unsafe.Pointer(&w.Data[0]), size)
 		}
 		weights.handles[i], weights.offsets[i] = handle, C.size_t(offset)
 		weights.owned = append(weights.owned, handle)
