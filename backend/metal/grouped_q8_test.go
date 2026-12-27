@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -48,6 +49,14 @@ func TestMappedGroupedQ8(t *testing.T) {
 		if _, err := dev.MapGroupedQ8(raw, "stack", groups); !errors.Is(err, backend.ErrQuantUnsupported) {
 			t.Fatalf("groups %d: %v", groups, err)
 		}
+	}
+	// The M2Dense library is registered only for Apple M2 devices. Other
+	// Metal devices must return the fallback signal even for valid weights.
+	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
+		if _, err := dev.MapGroupedQ8(raw, "stack", 1); !errors.Is(err, backend.ErrQuantUnsupported) {
+			t.Fatalf("%s: expected host fallback, got %v", metal.DeviceName(), err)
+		}
+		return
 	}
 	dense, err := gguf.Dequantize(raw.Tensors["stack"].Data, gguf.Q8_0, n*k)
 	if err != nil {

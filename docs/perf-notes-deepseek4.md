@@ -196,7 +196,8 @@ For #2322 the 371-token trace on cd4fd966a spent about 1.4 seconds
 in three Q8_0 projection shapes. In particular, output factor A was
 stored as one stack, but each of eight groups copied its input slice
 and ran separately. `MapAttention` maps the stack, query factor B and
-output factor B independently before inference. The Metal grid assigns
+output factor B independently before inference on Apple M2 devices.
+Other Metal devices retain host projections. The Metal grid assigns
 one dimension to the group, one to a 32-token tile and one to eight
 output columns. The kernel reads Q8_0 in place, accumulates in FP32 and
 writes directly to the combined output. Short chunks, unavailable mappings
