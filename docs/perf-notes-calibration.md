@@ -8178,3 +8178,81 @@ At 16 long clients the credit keeps 98.7 % of the speed and meets the
 target. At 8 long clients it costs 2 % and gains nothing. The target follows
 `--min-stream-tps` (10 by default). It is off with an explicit `--parallel`
 and in the latency profile, whose floor is close to a lone stream.
+
+### Testing intermediate widths on the 64-client trace (#1928)
+
+On d7f75db30, Go 1.27.5, M2 Pro (19 GPU cores, 32 GiB), use the
+Step 0 Qwen3.5-9B checkpoint with SHA-256 starting `03b74727a860`.
+Use the #1926 short workload, Transformers 5.14.1, thinking disabled,
+64 clients and requests, 32 Poisson arrivals/s, seed 1867, four warmup
+outputs, automatic planning except for the indicated overrides. Start
+each arm below 5% GPU utilization. Every request had 128 prompt and
+256 output tokens, with median prompt reuse of 108. Each row represents
+one launch in order. ITL is the median of per-stream median token gaps.
+
+| Slots | Output tok/s | ITL ms | Median first token s |
+|---|---:|---:|---:|
+| Fresh auto (16) | 206.05 | 72.47 | 21.09 |
+| 64 | 246.08 | 236.30 | 3.81 |
+| 20 | 179.47 | 97.26 | 27.14 |
+| 16 | 206.54 | 72.53 | 20.90 |
+| 24 | 217.90 | 99.54 | 26.85 |
+| Cached auto (16) | 206.51 | 72.50 | 20.93 |
+
+At 20 slots, 11 of 91 one-second samples showed only four requests
+running after the first 60 finished. At 24 slots the final group fills
+16 slots. Check the last group before extrapolating from steady-state
+kernel speed. Neither width reaches 95% of the fixed 64 rate (233.78
+tok/s). The measured 16 to 17 transition (73.58 to 80.71 ms at 512 KV
+tokens per stream) also fails the incremental throughput requirement.
+
+The profiling recorder attributed 44.46 ms of an 86.95 ms 16-stream
+step to Q4_K short projections. Profiling serializes work. Across four
+alternating sweeps of 4096×4096, 12288×4096 and 4096×12288 projections at
+8, 16, 17, 20, 24 and 32 rows, no candidate improved the median 16-row
+time by even 1%. We tested moving the byte-position factor into the
+scale, paired header loads, advancing the packed input pointer, unpacking
+four scale pairs together and unrolling two blocks. Checking output hashes
+at 17 rows caught a prototype that lost the prefix for the trailing row.
+All five corrected variants matched the control. None shipped.
+
+### Avoiding a duplicate Metal buffer clear (#1928)
+
+The calibrated server reserved 16 slots and the calibration-off server
+reserved four. Qwen3.5-9B needs 50.25 MiB of recurrent state per slot.
+The extra 603 MiB made a second CPU write to each page visible in startup
+timing. [Metal's length-based allocator](https://developer.apple.com/documentation/metal/mtldevice/makebuffer%28length%3Aoptions%3A%29?language=objc)
+already returns zeroed buffers. This guarantee applies to fresh device
+allocations. Continue resetting reused sequence state.
+
+Compare d7f75db30 and the allocation change on the same host and checkpoint.
+Time process launch through a successful loopback GET /props, polling every
+2 ms. Use four blocks of parent, candidate, candidate, parent with
+`--calibrate off -c 32768 --no-mmproj --spec-type none` and fixed `-np`.
+Medians include the first launch of each binary.
+
+| Slots | Parent ms | Candidate ms | Reduction |
+|---:|---:|---:|---:|
+| 16 | 363.25 | 323.90 | 10.8% |
+| 64 | 548.69 | 391.56 | 28.6% |
+
+Repeat the 64-slot comparison with a barrier releasing 64 loopback
+clients after readiness. Each sends four tokens (10 + client index,
+51, 60, 98) to `/completion` and requests two greedy tokens with EOS
+ignored. From process launch through the last response the median fell
+from 1895.03 to 1715.84 ms. Across 16 launches all 1024 responses
+matched the corresponding first parent token IDs.
+
+For each build, alternate cached, off, off, cached three times using the
+default planner. Median cached and off times were 368.92 and 312.64 ms
+before, 329.31 and 314.41 ms after. The difference fell from 56.28 to
+14.90 ms. This includes the different slot counts. Fresh calibration
+took 17.801 seconds on the candidate. All six cached launches selected
+16 slots, 262144 context, 275232 shared KV tokens and 512/31 prompt rows.
+The parent cache had prior serving observations. The fixed-slot experiment
+isolates allocation time from these planner differences.
+
+For 16, 17 and 24 streams, the hashes of 40 greedy decode steps and
+the final FP32 logits matched the parent after 32 prompt tokens per
+stream. Test fresh allocations directly with
+`go test ./backend/metal -run 'FreshMetalBuffers|ZeroBufferReleaseWithinScope' -count=5`.

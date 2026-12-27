@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Metal avoids clearing fresh KV and recurrent buffers twice. Qwen3.5-9B median startup on M2 Pro fell from 363 to 324 ms at 16 slots and from 549 to 392 ms at 64 slots (#1928).
+
 - gollama recognizes the nine deprecated llama-server b10566 flag spellings missing from the b13435 help. The mapping switches select the corresponding GGUF loader. Direct I/O and defragmentation switches produce notices, and `--mlock` reports that locked pages are unavailable (#1877).
 
 - Metal shares aligned MLX4 expert banks with the CPU. On a four-layer Qwen3.6-35B-A3B-4bit extract, median peak footprint fell from 5.26 to 3.45 GB and startup from 1.40 to 1.20 seconds on M2 Pro (#2363).
