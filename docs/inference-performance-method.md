@@ -1119,6 +1119,14 @@ Compare complete output and response time in both cases.
     capacity. Verify greedy output independently through the server.
     [Mapped IQ experts](perf-notes-deepseek4.md#mapped-iq-experts-on-metal).
 
+68. Count copies and submissions when one checkpoint tensor holds a
+    stack of projections. Record input stride and offsets for each group.
+    Compare a single dispatch over all groups with the per-group loop.
+    Test a nonzero input offset, odd group counts and both sides of the
+    dispatch and tile boundaries. Verify the whole continuation. A small
+    prompt-logit change can alter the second token when the first agrees.
+    [DeepSeek-V4 grouped projections](perf-notes-deepseek4.md#grouped-attention-projections-on-metal).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

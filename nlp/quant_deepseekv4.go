@@ -62,19 +62,20 @@ type DeepSeekV4Config struct {
 
 // QuantDeepSeekV4 is a DeepSeek-V4 decoder whose projections stay in their
 // GGUF encoding. Load it with [QuantDeepSeekV4FromGGUF]. The CPU reference
-// supports optional routed expert offload through [QuantDeepSeekV4.MapExperts].
+// supports [QuantDeepSeekV4.MapExperts] and [QuantDeepSeekV4.MapAttention].
 // Draft layers are ignored.
 type QuantDeepSeekV4 struct {
-	Config    DeepSeekV4Config           // model geometry
-	TokEmb    gguf.QuantTensor           // [Vocab, Dim], rows are decoded on lookup
-	Layers    []*QuantDeepSeekV4Layer    // decoder blocks
-	Head      *DeepSeekV4HyperConnection // joins the streams before the output projection
-	Norm      []float32                  // [Dim]
-	Out       *nn.QuantLinear            // [Dim] -> [Vocab]
-	banks     []backend.RoutedIQExperts
-	raw       *gguf.RawFileHandle
-	rates     []float64 // rotary rates of layers without blocks
-	compRates []float64 // rotary rates of layers with blocks
+	Config      DeepSeekV4Config           // model geometry
+	TokEmb      gguf.QuantTensor           // [Vocab, Dim], rows are decoded on lookup
+	Layers      []*QuantDeepSeekV4Layer    // decoder blocks
+	Head        *DeepSeekV4HyperConnection // joins the streams before the output projection
+	Norm        []float32                  // [Dim]
+	Out         *nn.QuantLinear            // [Dim] -> [Vocab]
+	banks       []backend.RoutedIQExperts
+	projections []deepSeekV4Projections
+	raw         *gguf.RawFileHandle
+	rates       []float64 // rotary rates of layers without blocks
+	compRates   []float64 // rotary rates of layers with blocks
 }
 
 // QuantDeepSeekV4Layer is one decoder block.
@@ -280,7 +281,17 @@ func (m *QuantDeepSeekV4) streamWeights(ctx *backend.Context, w *DeepSeekV4Hyper
 	for i := 0; i < len(x); i += wide {
 		rmsNormUnitInto(normed[i:i+wide], x[i:i+wide], m.Config.Eps)
 	}
-	return qwen35Project(ctx, nil, w.Weights, tensor.WrapFloat32(tensor.Shape{len(x) / wide, wide}, normed))
+	input := tensor.WrapFloat32(tensor.Shape{len(x) / wide, wide}, normed)
+	// F32 GGUF projections accumulate in feature order even when batched.
+	// Decode each stream-mixing weight row only once per prompt chunk.
+	if w.Weights.QT == gguf.F32 && len(x) > wide && canReuseQuantBuffers(ctx) {
+		y, err := w.Weights.Forward(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+		return qwen35ProjectionData(y), nil
+	}
+	return qwen35Project(ctx, nil, w.Weights, input)
 }
 
 // joinStreams writes the weighted sum of the streams of one row to dst.
@@ -330,6 +341,84 @@ func sinkhorn(a []float32, n, steps int, eps float32) {
 	}
 }
 
+type deepSeekV4Projections struct {
+	qb, oa, ob backend.ResidentWeight
+}
+
+type groupedQ8Device interface {
+	MapGroupedQ8(*gguf.RawFileHandle, string, int) (backend.ResidentWeight, error)
+}
+
+func (p deepSeekV4Projections) close() error {
+	var err error
+	for _, w := range []backend.ResidentWeight{p.qb, p.oa, p.ob} {
+		if w != nil {
+			err = errors.Join(err, w.Close())
+		}
+	}
+	return err
+}
+
+// MapAttention maps supported Q8_0 query and output projections for
+// prompt chunks of at least 16 rows. Call once after loading and before
+// starting inference.
+// The return value counts matrices, including each stack as one matrix.
+// Unsupported projections stay on the host. FP32 reduction order may
+// change near-tied predictions.
+func (m *QuantDeepSeekV4) MapAttention(device backend.Backend) (int, error) {
+	dev, ok := device.(groupedQ8Device)
+	if !ok || m.raw == nil {
+		return 0, nil
+	}
+	if m.projections != nil {
+		return 0, fmt.Errorf("nlp: deepseek4 attention already mapped")
+	}
+	projections := make([]deepSeekV4Projections, len(m.Layers))
+	count := 0
+	for l := range projections {
+		p := &projections[l]
+		for _, spec := range []struct {
+			name   string
+			groups int
+			dst    *backend.ResidentWeight
+		}{
+			{"attn_q_b", 1, &p.qb},
+			{"attn_output_a", m.Config.OutputGroups, &p.oa},
+			{"attn_output_b", 1, &p.ob},
+		} {
+			name := fmt.Sprintf("blk.%d.%s.weight", l, spec.name)
+			w, err := dev.MapGroupedQ8(m.raw, name, spec.groups)
+			if errors.Is(err, backend.ErrQuantUnsupported) {
+				continue
+			}
+			if err == nil && w == nil {
+				err = errors.New("missing mapped attention weight")
+			}
+			if err != nil {
+				for _, prev := range projections[:l+1] {
+					err = errors.Join(err, prev.close())
+				}
+				return 0, fmt.Errorf("nlp: map %s: %w", name, err)
+			}
+			*spec.dst = w
+			count++
+		}
+	}
+	m.projections = projections
+	return count, nil
+}
+
+func deepSeekV4Project(ctx *backend.Context, w *nn.QuantLinear, mapped backend.ResidentWeight, x *tensor.Tensor) ([]float32, error) {
+	if mapped == nil {
+		return qwen35Project(ctx, nil, w, x)
+	}
+	y, err := mapped.QMatMul(x)
+	if err != nil {
+		return nil, err
+	}
+	return qwen35ProjectionData(y), nil
+}
+
 // attend appends the rows h to the keys of layer l and returns their
 // attention outputs. angles holds the rotations of the rows.
 func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState, l int, h *tensor.Tensor, angles []qwen35Angle) ([]float32, error) {
@@ -343,7 +432,13 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 		rmsNormInto(low[i:i+c.QueryRank], low[i:i+c.QueryRank], a.QNorm, c.Eps)
 	}
 	lowRows := tensor.WrapFloat32(tensor.Shape{rows, c.QueryRank}, low)
-	queries, err := qwen35Project(ctx, nil, a.QB, lowRows)
+	var mapped deepSeekV4Projections
+	// Keep the host reduction on short tails. At eight rows only one
+	// quarter of the Metal tile is active and the latency gain is small.
+	if rows >= 16 && m.projections != nil {
+		mapped = m.projections[l]
+	}
+	queries, err := deepSeekV4Project(ctx, a.QB, mapped.qb, lowRows)
 	if err != nil {
 		return nil, err
 	}
@@ -419,6 +514,13 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 	}
 
 	width := c.Heads / c.OutputGroups * dim
+	if mapped.oa != nil {
+		y, err := mapped.oa.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, width * c.OutputGroups}, out))
+		if err != nil {
+			return nil, err
+		}
+		return deepSeekV4Project(ctx, a.OB, mapped.ob, y)
+	}
 	reduced := make([]float32, rows*c.OutputGroups*c.OutputRank)
 	part := make([]float32, rows*width)
 	for g, w := range a.OA {
@@ -433,7 +535,7 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 			copy(reduced[(row*c.OutputGroups+g)*c.OutputRank:], y[row*c.OutputRank:][:c.OutputRank])
 		}
 	}
-	return qwen35Project(ctx, nil, a.OB, tensor.WrapFloat32(tensor.Shape{rows, c.OutputGroups * c.OutputRank}, reduced))
+	return deepSeekV4Project(ctx, a.OB, mapped.ob, tensor.WrapFloat32(tensor.Shape{rows, c.OutputGroups * c.OutputRank}, reduced))
 }
 
 // compress feeds the rows h, which start at position pos, to the compressor w
@@ -586,8 +688,9 @@ type iqExpertDevice interface {
 
 // MapExperts enables device execution of supported routed expert banks.
 // Call once after loading and before starting any sequences. Other layers,
-// routing, shared experts and attention continue on the CPU. The returned
-// count excludes unsupported layouts and banks outside the device budget.
+// routing and shared experts continue on the CPU. See also
+// [QuantDeepSeekV4.MapAttention]. The count excludes unsupported layouts
+// and banks outside the device budget.
 // Metal uses float32 reductions, which can change near-tied predictions.
 func (m *QuantDeepSeekV4) MapExperts(device backend.Backend) (int, error) {
 	dev, ok := device.(iqExpertDevice)
@@ -770,6 +873,9 @@ func (m *QuantDeepSeekV4) Close() error {
 				err = errors.Join(err, w.Close())
 			}
 		}
+	}
+	for _, p := range m.projections {
+		err = errors.Join(err, p.close())
 	}
 	for _, bank := range m.banks {
 		if bank != nil {

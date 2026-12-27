@@ -63,3 +63,13 @@ func ExampleQuantDeepSeekV4_MapExperts() {
 	fmt.Println(layers, err)
 	// Output: 0 <nil>
 }
+
+// An in-memory checkpoint has no mapped Q8_0 matrices.
+func ExampleQuantDeepSeekV4_MapAttention() {
+	m := openDeepSeekV4Example()
+	defer m.Close()
+	device, _ := backend.Get(backend.Metal)
+	matrices, err := m.MapAttention(device)
+	fmt.Println(matrices, err)
+	// Output: 0 <nil>
+}

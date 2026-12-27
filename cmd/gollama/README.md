@@ -112,10 +112,12 @@ llama-server, the FIM pad, repository and file markers end generation on
 every endpoint.
 
 For DeepSeek-V4 GGUF, automatic placement uses the CPU engine and tries
-to map routed expert banks on Metal. This requires IQ1_S gate and up
-weights, IQ3_XXS down weights, and complete mapped pages. The startup
-log reports how many layers were mapped. Unsupported layers stay on the
-CPU. Use `-ngl 0` for CPU arithmetic throughout. Metal reductions can
+to map routed expert banks and Q8_0 attention projections on Metal.
+Expert offload requires IQ1_S gate and up weights and IQ3_XXS down
+weights. Prompt chunks with at least 16 rows can use mapped query and
+output projections independently of the expert format. Both paths need
+complete mapped pages. The startup log reports how many expert layers
+and attention matrices were mapped. Unsupported operations stay on the CPU. Use `-ngl 0` for CPU arithmetic throughout. Metal reductions can
 change near-tied token choices. The [four-layer measurements](../../docs/perf-notes-deepseek4.md#mapped-iq-experts-on-metal)
 do not establish that the full checkpoint fits on a 32 GiB Mac.
 

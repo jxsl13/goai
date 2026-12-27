@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- DeepSeek-V4 batches FP32 stream mixing and can project Q8_0 query and output weights on Metal. On a four-layer Flash extract, median latency for 371 input and eight output tokens fell from 3.82 to 2.59 seconds on M2 Pro (#2322).
+
 - DeepSeek-V4 can run mapped IQ1_S/IQ3_XXS routed experts on Metal. On M2 Pro, warm 32-token prefill on a four-layer Flash extract fell from 725 to 297 ms. gollama selects eligible banks automatically. Use `-ngl 0` for CPU rounding (#2322).
 
 - CPUQ8K on M2 Pro shares Q8_0 weight decoding across prompt rows for wide projections. On a four-layer DeepSeek-V4-Flash extract, median warm 32-token prefill fell from 895 to 735 ms with identical FP32 logits (#2322).

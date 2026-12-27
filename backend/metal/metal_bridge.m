@@ -21277,3 +21277,45 @@ int mtl_iq_experts(const float *x, const uint32_t *routes, float *out,
         return 0;
     }
 }
+
+static id<MTLComputePipelineState> grouped_q8_pipeline(void) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"grouped_q8_prompt"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipeline;
+}
+
+int mtl_grouped_q8_supported(void) {
+    return grouped_q8_pipeline().threadExecutionWidth == 32;
+}
+
+int mtl_grouped_q8(void *handle, size_t offset, const float *x, float *out,
+                   uint32_t m, uint32_t k, uint32_t n, uint32_t width) {
+    @autoreleasepool {
+        const uint32_t groups = width / k;
+        const uint32_t shape[] = {m, k, n, width, n / groups};
+        size_t bytes = sizeof(float) * m * n;
+        id<MTLBuffer> input = [gDevice newBufferWithBytes:x length:sizeof(float) * m * width options:MTLResourceStorageModeShared];
+        id<MTLBuffer> result = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (!input || !result) return -1;
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!enc) return -2;
+        [enc setComputePipelineState:grouped_q8_pipeline()];
+        [enc setBuffer:input offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)handle offset:offset atIndex:1];
+        [enc setBuffer:result offset:0 atIndex:2];
+        [enc setBytes:shape length:sizeof(shape) atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(n / groups / 8, (m + 31) / 32, groups)
+            threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -3;
+        memcpy(out, result.contents, bytes);
+        return 0;
+    }
+}
