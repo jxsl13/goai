@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- An optional exporter converts trusted Hybrid CLS-v2 registers into a Qwen3 LoRA adapter and token prefix for gollama. It reduced warm request time on M2 Pro, with slower initial preparation and lossy recall (#2547).
+
 - DeepSeek-V4 batches FP32 stream mixing and can project Q8_0 query and output weights on Metal. On a four-layer Flash extract, median latency for 371 input and eight output tokens fell from 3.82 to 2.59 seconds on M2 Pro (#2322).
 
 - DeepSeek-V4 can run mapped IQ1_S/IQ3_XXS routed experts on Metal. On M2 Pro, warm 32-token prefill on a four-layer Flash extract fell from 725 to 297 ms. gollama selects eligible banks automatically. Use `-ngl 0` for CPU rounding (#2322).
