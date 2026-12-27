@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- MLX4 checkpoints interleave weights in place and pack directly into shared Metal buffers. On Qwen3.5-9B-4bit, median peak server RSS fell from 12.90 to 10.51 GiB across four M2 Pro launch pairs (#2500).
+
 - On M2 Pro, wide MLX4 projections share packed activations across 64-row slices. Median latency for the 508-token Qwen3.5-9B report fell from 1,531 to 1,451 ms for one greedy output (#2500).
 
 - Metal expands row-major MLX4 weights with adjacent reads and writes. On M2 Pro, the Qwen3.5-9B expansion stage ran 2.34× faster at 512 rows. The median paired speedup for a 2,492-token HTTP request was 1.086× (#2500).

@@ -108,26 +108,25 @@ func (Backend) UploadDecodeMoEExperts(experts []gpudecode.MoEExpert, dim, hidden
 	weights.offsets[2] = C.size_t(len(experts) * (sizes[0] + sizes[1]))
 	for i, expert := range experts {
 		for part, data := range [...][]byte{expert.Gate, expert.Up, expert.Down} {
-			data = metalExpertLayout(data, part, gateType, downType, dim, hidden)
-			C.mtl_expert_weights_set(handle, weights.offsets[part]+C.size_t(i*sizes[part]), unsafe.Pointer(&data[0]), C.size_t(len(data)))
+			weights.writeExpertPart(handle, weights.offsets[part]+C.size_t(i*sizes[part]), part, data)
 		}
 	}
 	return weights, nil
 }
 
-// metalExpertLayout returns expert weights of bank part (gate, up, down) in
-// the layout the Metal kernels read: MLX4 rows are reordered by
-// mlx4RowLayout, other types are unchanged. Gate and up rows have dim
-// inputs, down rows hidden.
-func metalExpertLayout(data []byte, part int, gateType, downType uint32, dim, hidden int) []byte {
-	qt, k := gateType, dim
+// writeExpertPart fills a validated gate, up or down range before the
+// shared buffer is visible to the GPU.
+func (w *residentMoE) writeExpertPart(handle unsafe.Pointer, offset C.size_t, part int, data []byte) {
+	qt, k := w.gateType, w.dim
 	if part == 2 {
-		qt, k = downType, hidden
+		qt, k = w.downType, w.hidden
 	}
-	if qt != qtMLX4 {
-		return data
+	if qt == qtMLX4 {
+		dst := unsafe.Add(C.mtl_buffer_contents(handle), offset)
+		packMLX4Rows(unsafe.Slice((*byte)(dst), len(data)), data, k)
+		return
 	}
-	return mlx4RowLayout(data, k)
+	C.mtl_expert_weights_set(handle, offset, unsafe.Pointer(&data[0]), C.size_t(len(data)))
 }
 
 // MapDecodeMoEExperts uses GGUF expert banks in gate, up, down order.
@@ -192,8 +191,7 @@ func mapResidentMoEBanks(model *gguf.RawFileHandle, names [3]string, squared boo
 				_ = weights.Close()
 				return nil, fmt.Errorf("metal: could not allocate expert bank %s", names[i])
 			}
-			data := metalExpertLayout(w.Data, i, gate.GGType, down.GGType, dim, hidden)
-			C.mtl_expert_weights_set(handle, 0, unsafe.Pointer(&data[0]), size)
+			weights.writeExpertPart(handle, 0, i, w.Data)
 		}
 		weights.handles[i], weights.offsets[i] = handle, C.size_t(offset)
 		weights.owned = append(weights.owned, handle)

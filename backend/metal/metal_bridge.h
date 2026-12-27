@@ -363,6 +363,8 @@ int mtl_qmatmul_q3k(const float* X, const unsigned char* W, float* O, int M, int
 // many matmuls — the decode loop, which reuses every weight for every token, is where this pays
 // off (§T153). Returns NULL on failure. Free with mtl_qweight_free.
 void* mtl_qweight_upload(const unsigned char* W, int len);
+// Allocate retained shared weight storage for a caller that fills it directly.
+void *mtl_shared_weight_new(size_t bytes, void **contents);
 
 // mtl_qweight_free releases a buffer returned by mtl_qweight_upload.
 void mtl_qweight_free(void* handle);
@@ -455,7 +457,6 @@ typedef struct {
     uint32_t vocab, blocks;
     float step, margin;
 } HeadScreen;
-void *mtl_head_plane(size_t bytes, void **contents);
 int mtl_recorder_greedy_logits(void *rec, const char *source, size_t length, const HeadScreen *head,
                                void *x, void *logits, int rows, int barrierBefore);
 int mtl_recorder_gated_delta_history(void *rec, const char *source, size_t sourceLen,
