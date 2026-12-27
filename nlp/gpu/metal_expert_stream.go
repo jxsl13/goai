@@ -7,6 +7,7 @@ import (
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/mlxbank"
 )
 
 // WithMetalExpertStream keeps only the given number of experts per Qwen3.5 MoE
@@ -24,8 +25,9 @@ type expertStreamDevice interface {
 	NewExpertStream(model *gguf.RawFileHandle, slots int) (gpudecode.ExpertStream, error)
 }
 
-// expertMemory is the size of the routed experts of a model that can stream them.
+// expertMemory is the size of the routed experts of a model.
 type expertMemory struct {
+	shared        int64 // MLX4 bytes already allocated by the host and shared with Metal
 	experts, topK int
 	// slot and draftSlot are the bytes of one expert in every target layer and
 	// in the layers of the next-token predictor.
@@ -37,6 +39,7 @@ type expertMemory struct {
 // routedExperts returns the experts of a Qwen3.5 MoE checkpoint.
 func routedExperts(raw *gguf.RawFileHandle, layers, topK int) expertMemory {
 	m := expertMemory{topK: topK}
+	var mlx bool
 	for name, t := range raw.Tensors {
 		key, block := strings.CutPrefix(name, "blk.")
 		index, kind, _ := strings.Cut(key, ".")
@@ -45,17 +48,25 @@ func routedExperts(raw *gguf.RawFileHandle, layers, topK int) expertMemory {
 			kind != "ffn_gate_exps.weight" && kind != "ffn_up_exps.weight" && kind != "ffn_down_exps.weight" {
 			continue
 		}
+		mlx = mlx || t.GGType == uint32(gguf.MLX4)
 		m.experts = t.Shape[0]
 		size := int64(len(t.Data) / t.Shape[0])
 		if layer >= layers {
 			m.draftSlot += size
 			continue
 		}
+		if t.GGType == uint32(gguf.MLX4) && mlxbank.Shareable(t.Data) {
+			m.shared += int64(len(t.Data))
+		}
 		m.slot += size
 		m.mapped += projectionBackingBytes(raw, name, t)
 		if kind == "ffn_down_exps.weight" {
 			m.row = 4 * int64(topK) * int64(t.Shape[1]+t.Shape[2]+4)
 		}
+	}
+	// MLX tensors have no GGUF file offsets for on-demand reads.
+	if mlx {
+		m.slot, m.draftSlot = 0, 0
 	}
 	return m
 }
@@ -64,6 +75,9 @@ func routedExperts(raw *gguf.RawFileHandle, layers, topK int) expertMemory {
 // number of experts per layer. Zero means that [WithMetalExpertStream] does
 // not support the model.
 func (m ModelMemory) ExpertSlotBytes() (size int64, experts int) {
+	if m.routed.slot == 0 {
+		return 0, 0
+	}
 	return m.routed.slot, m.routed.experts
 }
 

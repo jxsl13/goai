@@ -596,12 +596,11 @@ func (cfg settings) fitMargin() (int64, error) {
 	return cfg.planning.fitMarginMiB << 20, nil
 }
 
-// memoryBudget returns the bytes a plan may allocate: the smaller of the
-// Metal working set plus weights placed on the CPU and the reclaimable host
-// memory, less the margin.
+// memoryBudget limits the plan to the unified budget less the margin.
+// The host probe runs after loading any in-memory MLX weights.
 func memoryBudget(host hwprobe.Host, model gpu.ModelMemory, margin int64) int64 {
-	device := model.UnifiedBudget(math.MaxInt64, host.MetalBudget-host.MetalAllocated)
-	return max(0, min(device, max(0, host.HostAvailable))-margin)
+	budget := model.UnifiedBudget(host.HostAvailable, host.MetalBudget-host.MetalAllocated)
+	return max(0, budget-margin)
 }
 
 func (p plannerSettings) minimumContext(trained int) int {

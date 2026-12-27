@@ -1075,6 +1075,15 @@ Compare complete output and response time in both cases.
     retained weight buffers even when each launch's peak looks reasonable.
     [MLX weight lifetimes](perf-notes-omlx.md#metal-allocations-after-closing-mlx-weights).
 
+63. On unified memory, calculate how many bytes the two layouts duplicate.
+    Check pointer identity for aligned and unaligned inputs, then compare
+    the predicted saving with peak process footprint in alternating fresh
+    launches. Metal can report identical allocations for both builds.
+    Credit only the pages already resident when probing host capacity
+    and keep the full device charge. Time startup, grouped prefill and
+    indexed decode separately and compare vocabulary hashes at fixed inputs.
+    [Shared expert banks](perf-notes-omlx.md#sharing-mlx4-expert-banks-on-metal).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

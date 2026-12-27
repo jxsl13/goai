@@ -9179,6 +9179,20 @@ int mtl_expert_weights_supported(size_t maxBuffer, size_t workingSet) {
         workingSet <= gDevice.recommendedMaxWorkingSetSize && expert_pipelines();
 }
 
+extern void goMetalReleaseMLX4Bank(uintptr_t token);
+
+void *mtl_share_mlx4_bank(void *pages, size_t length, uintptr_t token) {
+    // The Go caller retains ownership of the pin if creation fails.
+    __block bool owned = false;
+    id<MTLBuffer> buffer = [gDevice newBufferWithBytesNoCopy:pages length:length
+        options:MTLResourceStorageModeShared deallocator:^(void *bytes, NSUInteger size) {
+            if (owned) goMetalReleaseMLX4Bank(token);
+        }];
+    if (!buffer) return NULL;
+    owned = true;
+    return (__bridge_retained void *)buffer;
+}
+
 void *mtl_map_weight_pages(void *pages, size_t length) {
     return (__bridge_retained void *)[gDevice newBufferWithBytesNoCopy:pages length:length
         options:MTLResourceStorageModeShared deallocator:nil];
@@ -9190,8 +9204,7 @@ void *mtl_expert_weights_new(size_t bytes, size_t maxBuffer, size_t workingSet) 
 }
 
 void mtl_expert_weights_set(void *handle, size_t offset, const void *bytes, size_t length) {
-    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
-    memcpy((char *)buf.contents + offset, bytes, length);
+    memcpy((char *)mtl_buffer_contents(handle) + offset, bytes, length);
 }
 
 typedef enum { ExpertDown, ExpertGate, ExpertUp, ExpertSquaredUp } ExpertPass;
@@ -10934,10 +10947,7 @@ static bool ensure_resident_moe(void) {
     return gMoERoute.threadExecutionWidth == 32 && gMoEAdd;
 }
 
-// moe_indexed_pipeline returns the indexed expert kernel for quant type qt
-// and K inputs per row. K only matters for MLX4, whose rows load their codes
-// as 8-byte words when K/64 is even.
-static id<MTLComputePipelineState> moe_indexed_pipeline(int qt, int k) {
+static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
     if (qt == 11 && lowKDecodeSource) {
         static dispatch_once_t init;
         static id<MTLComputePipelineState> pipe;
@@ -10961,17 +10971,13 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt, int k) {
         return pipe;
     }
     if (qt == 1000) {
-        static dispatch_once_t init[2];
-        static id<MTLComputePipelineState> pipes[2];
-        const int even = (k / 64) % 2 == 0;
-        dispatch_once(&init[even], ^{
-            bool aligned = even;
-            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
-            [values setConstantValue:&aligned type:MTLDataTypeBool atIndex:40];
-            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_mlx4_indexed" constantValues:values error:NULL];
-            if (fn) pipes[even] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        static dispatch_once_t init;
+        static id<MTLComputePipelineState> pipe;
+        dispatch_once(&init, ^{
+            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_mlx4_indexed"];
+            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
-        return pipes[even];
+        return pipe;
     }
     if (qt == 2) {
         static dispatch_once_t init;
@@ -11012,7 +11018,7 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt, int k) {
 }
 
 static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden, uint32_t *columns) {
-    id<MTLComputePipelineState> indexed = moe_indexed_pipeline(qt, hidden);
+    id<MTLComputePipelineState> indexed = moe_indexed_pipeline(qt);
     *columns = 4;
     if (hidden == 512 && indexed && ((qt == 12 && gMoEAppleM2) || (qt == 13 && gDeviceIsM2Pro))) {
         static dispatch_once_t init512[2];
@@ -11042,8 +11048,7 @@ static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden, uint32_
 
 int mtl_resident_moe_available(int gateType, int downType, int hidden) {
     if (!ensure_resident_moe()) return 0;
-    // Availability does not depend on K, so any MLX4 variant answers it.
-    id<MTLComputePipelineState> gate = moe_indexed_pipeline(gateType, 0);
+    id<MTLComputePipelineState> gate = moe_indexed_pipeline(gateType);
     uint32_t columns;
     id<MTLComputePipelineState> down = moe_down_pipeline(downType, hidden, &columns);
     return gate.threadExecutionWidth == 32 && gate.maxTotalThreadsPerThreadgroup >= 64 &&
@@ -11353,11 +11358,11 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
             downOffset, scratch, result, scratch, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe, downBias);
     } else {
         if (squared) {
-            encode_indexed_experts(rec, moe_indexed_pipeline(gateType, dim), (__bridge id<MTLBuffer>)xh, inputOffset,
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, inputOffset,
                 (__bridge id<MTLBuffer>)upH, upOffset, nil, 0,
                 scratch, active, scratch, slots, dim, hidden, topK, 4, gateType, NULL, NULL, true);
         } else {
-            encode_indexed_experts(rec, moe_indexed_pipeline(gateType, dim), (__bridge id<MTLBuffer>)xh, inputOffset,
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, inputOffset,
                 (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
                 scratch, active, scratch, slots, dim, hidden, topK, 2, gateType, gateBias, upBias, false);
         }
@@ -11477,7 +11482,7 @@ int mtl_recorder_expert_pass(void *rec, void *input, const ExpertStreamBatch *b,
         return 0;
     }
     NSUInteger slots = (NSUInteger)b->rows * b->topK;
-    encode_indexed_experts(rec, moe_indexed_pipeline(w->gateType, w->dim), x, offset, bank, 0, bank, w->up, values, 0,
+    encode_indexed_experts(rec, moe_indexed_pipeline(w->gateType), x, offset, bank, 0, bank, w->up, values, 0,
         plan, slots, w->dim, w->hidden, b->topK, 2, w->gateType, NULL, NULL, false);
     uint32_t columns;
     id<MTLComputePipelineState> down = moe_down_pipeline(w->downType, w->hidden, &columns);

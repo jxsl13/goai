@@ -1092,3 +1092,51 @@ resource scope ends.
 ```sh
 go test ./backend/metal -run '^TestMLX4ReleaseWithinScope$' -count=3 -v
 ```
+
+### Sharing MLX4 expert banks on Metal
+
+For #2363, the indexed decode and grouped prefill kernels now read the
+same 36-byte groups as the CPU. Each group starts with two BF16 parameters
+and ends with 32 bytes of codes. Whole, page-aligned expert banks stay
+pinned until Metal releases its last reference. Other banks use a copy.
+Dense projections retain their existing layout.
+
+Six alternating launch pairs on M2 Pro compared de15d4373 with shared
+banks using the trained **four-layer extract** of Qwen3.6-35B-A3B-4bit.
+The server used one slot, context 1024, no calibration, no prompt reuse
+and no speculation. Medians include checkpoint opening and engine setup
+for initialization. Process peaks come from macOS `/usr/bin/time -l`.
+
+| Metric | Separate banks | Shared banks |
+|---|---:|---:|
+| Initialization | 1.401 s | 1.200 s |
+| Peak footprint | 5.262 GB | 3.445 GB |
+| Peak RSS | 5.311 GB | 3.499 GB |
+
+The 1.817 GB footprint reduction closely matches the 1,811,939,328 bytes
+of expert weights. Both builds reported 2,196,717,568 Metal bytes after
+load in the first pair. Those counters include the shared buffers.
+
+For each prompt length N, token i was (311 × i + 97) modulo 32000,
+starting at i = 0. Run one warmup, sample five positions with full
+vocabulary readback, then time two greedy 32-token requests. Average the
+two timings within each launch. The table gives median paired baseline
+time divided by candidate time. Values above one favor sharing.
+
+| Prompt tokens | Time to first token | Next 31 tokens |
+|---:|---:|---:|
+| 1 | 0.981 | 1.012 |
+| 8 | 0.998 | 1.008 |
+| 64 | 1.005 | 0.998 |
+| 256 | 1.002 | 1.001 |
+| 512 | 1.004 | 1.001 |
+
+All generated IDs and all 25 FP32 vocabulary hashes agreed across launches.
+The benefit here is capacity and startup time. The 40-layer checkpoint
+has 16.875 GiB of expert banks by geometry. Full-model footprint and
+throughput against oMLX remain unmeasured.
+
+```sh
+GOEXPERIMENT=cgocheck2 go test ./backend/metal ./nlp/gpu -run 'MLX4|MLXMetal' -count=2
+go test -race ./backend/metal -run 'MLX4SharedBanks|MLX4ReleaseWithinScope' -count=3
+```

@@ -11,6 +11,7 @@
 void mtl_set_q4k_mm_source(const char *source, size_t length);
 int mtl_expert_weights_supported(size_t maxBuffer, size_t workingSet);
 void *mtl_map_weight_pages(void *pages, size_t length);
+void *mtl_share_mlx4_bank(void *pages, size_t length, uintptr_t token);
 void *mtl_expert_weights_new(size_t bytes, size_t maxBuffer, size_t workingSet);
 void mtl_expert_weights_set(void *handle, size_t offset, const void *bytes, size_t length);
 int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, void *downW, size_t downOffset, const float *x, const int32_t *tokens,
