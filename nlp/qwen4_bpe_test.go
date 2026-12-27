@@ -1,6 +1,8 @@
 package nlp
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -221,5 +223,106 @@ func TestLFM2BPEGroupsDigitsAndPreservesSplitInJSON(t *testing.T) {
 		if got := tokenizer.Encode("12345"); !slices.Equal(got, []int{threeDigits, '4', '5'}) {
 			t.Fatalf("LFM2 digit groups: %v", got)
 		}
+	}
+}
+
+// Qwen3.5's tokenizer.json uses the Qwen4 split (combining marks count as
+// letters) but keeps ignore_merges false. It must load as the qwen35 preset,
+// not fall back to the GPT-2 split that cuts "_start" into "_" and "start",
+// and keep that preset through ToJSON.
+func TestQwen35BPEFromJSON(t *testing.T) {
+	alphabet, _ := bytesToUnicode()
+	vocab := map[string]int{}
+	for _, token := range alphabet {
+		vocab[string(token)] = len(vocab)
+	}
+	for _, piece := range []string{"_s", "_st"} {
+		vocab[piece] = len(vocab)
+	}
+	split, err := json.Marshal(bpeSplitStage(true, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Appendf(nil, `{"model":{"type":"BPE","ignore_merges":false,"vocab":%s,"merges":["_ s","_s t"]},
+		"pre_tokenizer":{"type":"Sequence","pretokenizers":[%s,{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false}]}}`,
+		must(json.Marshal(vocab)), split)
+	for _, stage := range []string{"tokenizer.json", "ToJSON"} {
+		tok, err := BPEFromJSON(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tok.pre != &bpeQwen35 {
+			t.Fatalf("%s: loaded preset %+v, want qwen35", stage, tok.pre)
+		}
+		if got, want := tok.Encode("_st"), []int{vocab["_st"]}; !slices.Equal(got, want) {
+			t.Fatalf("%s: %q encoded as %v, want %v", stage, "_st", got, want)
+		}
+		if data, err = tok.ToJSON(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// BPEGGUFMetadataFromJSON must produce metadata that BPEFromGGUF loads into
+// the same tokenizer, pad the vocabulary to the embedding size with unused
+// entries, and classify added tokens as llama.cpp's converter does.
+func TestBPEGGUFMetadataFromJSON(t *testing.T) {
+	alphabet, _ := bytesToUnicode()
+	vocab := map[string]int{}
+	for _, token := range alphabet {
+		vocab[string(token)] = len(vocab)
+	}
+	vocab["_s"], vocab["_st"] = len(vocab), len(vocab)+1
+	split, err := json.Marshal(bpeSplitStage(true, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(vocab)
+	data := fmt.Appendf(nil, `{"model":{"type":"BPE","vocab":%s,"merges":[["_","s"],["_s","t"]]},
+		"added_tokens":[{"id":%d,"content":"<|im_end|>","special":true},{"id":%d,"content":"<|fim_pad|>","special":false},
+		{"id":%d,"content":"<tool_call>","special":false}],
+		"pre_tokenizer":{"type":"Sequence","pretokenizers":[%s,{"type":"ByteLevel","add_prefix_space":false,"use_regex":false}]}}`,
+		must(json.Marshal(vocab)), n, n+1, n+2, split)
+	meta, err := BPEGGUFMetadataFromJSON(data, n+5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, types := meta[ggufTokTokens].([]any), meta["tokenizer.ggml.token_type"].([]any)
+	if meta["tokenizer.ggml.pre"] != "qwen35" || len(tokens) != n+5 || len(types) != n+5 {
+		t.Fatalf("pre %v, %d tokens, %d types; want qwen35 and %d", meta["tokenizer.ggml.pre"], len(tokens), len(types), n+5)
+	}
+	for id, want := range map[int]int32{0: 1, n: 3, n + 1: 3, n + 2: 4, n + 3: 5, n + 4: 5} {
+		if types[id] != want {
+			t.Errorf("token %d (%v) has type %v, want %d", id, tokens[id], types[id], want)
+		}
+	}
+	if tokens[n+4] != fmt.Sprintf("[PAD%d]", n+4) {
+		t.Errorf("padding token %v", tokens[n+4])
+	}
+	if merges := meta["tokenizer.ggml.merges"].([]any); !slices.Equal(merges, []any{"_ s", "_s t"}) {
+		t.Errorf("merges %v", merges)
+	}
+	fromGGUF, err := BPEFromGGUF(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromJSON, err := BPEFromJSON(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"_st", "\tcode_start", "x<|im_end|>y"} {
+		if a, b := fromGGUF.Encode(text), fromJSON.Encode(text); !slices.Equal(a, b) {
+			t.Errorf("%q: GGUF %v, JSON %v", text, a, b)
+		}
+	}
+	if got := fromGGUF.Encode("_st"); !slices.Equal(got, []int{vocab["_st"]}) {
+		t.Errorf("merges lost: %v", got)
 	}
 }

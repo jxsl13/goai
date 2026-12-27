@@ -1,0 +1,252 @@
+//go:build darwin && cgo
+
+package metal
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"testing"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
+)
+
+// Prompt batches under 256 rows multiply MLX4 weights with the short prefill
+// kernel, which decodes the 4-bit groups in place, instead of expanding the
+// whole matrix to binary16. The kernel rounds each decoded weight and each
+// activation to binary16 and accumulates in float32, so it must match a CPU
+// product of the same rounded values up to the order of accumulation. Ragged
+// output counts and row counts that split into several slices are included.
+func TestMLX4ShortPrefill(t *testing.T) {
+	testShortPrefill(t, gguf.MLX4, "qmatmul.short.mlx4", "dequant.mlx4.f16")
+}
+
+// IQ4_XS takes the same short prefill kernel, decoding its nonlinear levels in
+// place, rather than the binary16 expansion and a dense product. It must do
+// so with the weight cache on as well, since the expansion it would cache
+// reads almost four times the bytes. Batches under 32 rows, which never
+// expanded, keep the exact single-precision kernel.
+func TestIQ4XSShortPrefill(t *testing.T) {
+	testShortPrefill(t, gguf.IQ4_XS, "qmatmul.short.iq4_xs", "dequant.iq4_xs.f16")
+	SetWeightCacheGB(4)
+	testShortPrefillCached(t, gguf.IQ4_XS, "qmatmul.short.iq4_xs", "dequant.iq4_xs.f16")
+}
+
+// IQ4_NL shares IQ4_XS's levels with one binary16 scale per 32 inputs.
+func TestIQ4NLShortPrefill(t *testing.T) {
+	testShortPrefill(t, gguf.IQ4_NL, "qmatmul.short.iq4_nl", "dequant.iq4_nl.f16")
+	SetWeightCacheGB(4)
+	testShortPrefillCached(t, gguf.IQ4_NL, "qmatmul.short.iq4_nl", "dequant.iq4_nl.f16")
+}
+
+// Q2_K and Q3_K decode their bit planes, per-16-input scales and (Q3_K) high
+// bits in place too, Q4_1 its per-32-input scale and minimum, Q5_K its
+// nibbles and fifth-bit plane, Q5_0 and Q5_1 their nibbles and fifth-bit
+// masks, and Q4_0 its nibbles, with the weight cache off and on.
+func TestLowKShortPrefill(t *testing.T) {
+	for _, c := range []struct {
+		typ          gguf.QuantType
+		short, dense string
+	}{
+		{gguf.Q2_K, "qmatmul.short.q2_k", "dequant.q2_k.f16"},
+		{gguf.Q3_K, "qmatmul.short.q3_k", "dequant.q3_k.f16"},
+		{gguf.Q4_1, "qmatmul.short.q4_1", "dequant.q4_1.f16"},
+		{gguf.Q5_K, "qmatmul.short.q5_k", "dequant.q5_k.f16"},
+		{gguf.Q5_0, "qmatmul.short.q5_0", "dequant.q5_0.f16"},
+		{gguf.Q5_1, "qmatmul.short.q5_1", "dequant.q5_1.f16"},
+		{gguf.Q4_0, "qmatmul.short.q4_0", "dequant.q4_0.f16"},
+	} {
+		t.Run(c.short, func(t *testing.T) {
+			testShortPrefill(t, c.typ, c.short, c.dense)
+			SetWeightCacheGB(4)
+			testShortPrefillCached(t, c.typ, c.short, c.dense)
+		})
+	}
+}
+
+// With the weight cache off, uploaded Q6_K batches of 32 rows or more decode
+// in place instead of expanding to single precision on every call. Smaller
+// batches keep their exact kernels.
+func TestUncachedQ6KShortPrefill(t *testing.T) {
+	testShortPrefill(t, gguf.Q6_K, "qmatmul.short.q6_k", "dequant.q6_k.f16")
+}
+
+func testShortPrefill(t *testing.T, typ gguf.QuantType, shortLabel, expandLabel string) {
+	t.Helper()
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro Metal profiling")
+	}
+	SetWeightCacheGB(0)
+	t.Cleanup(func() { SetWeightCacheGB(4) })
+	testShortPrefillCached(t, typ, shortLabel, expandLabel)
+}
+
+func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expandLabel string) {
+	t.Helper()
+	const rows = 214
+	for _, shape := range []struct{ k, n int }{{2048, 520}, {1024, 1036}} {
+		k, n := shape.k, shape.n
+		var err error
+		values := make([]float64, n*k)
+		for i := range values {
+			values[i] = math.Sin(float64(i)*0.013) + 0.3*math.Cos(float64(i)*0.0007)
+		}
+		var raw []byte
+		if typ == gguf.IQ4_XS || typ == gguf.IQ4_NL {
+			raw = iq4Blocks(typ, n, k) // there is no IQ4 quantizer
+		} else if raw, err = gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, values), typ); err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := gguf.Dequantize(raw, typ, n*k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := make([]float32, n*k)
+		tensor.RoundToHalfF32(w, decoded.Storage().F32(), tensor.F16)
+		input := make([]float32, rows*k)
+		for i := range input {
+			input[i] = float32(math.Sin(float64(i)*0.07)) / 4
+		}
+		a := make([]float32, len(input))
+		tensor.RoundToHalfF32(a, input, tensor.F16)
+		want := make([]float64, rows*n)
+		for r := range rows {
+			for c := range n {
+				var sum float64
+				for i, x := range a[r*k : (r+1)*k] {
+					sum += float64(x) * float64(w[c*k+i])
+				}
+				want[r*n+c] = sum
+			}
+		}
+		// Below exactRows, formats other than MLX4 keep their single-precision
+		// kernel, so those rows are checked against unrounded values. Q5_K
+		// keeps its single-precision kernel only at two rows and its binary16
+		// matrix kernel from 3 to 64 rows. Q5_0 and Q5_1 rounded through
+		// binary16 from eight rows before they decoded in place.
+		exactRows, shortRows := 32, 32
+		switch typ {
+		case gguf.Q5_K:
+			exactRows, shortRows = 3, 65
+		case gguf.Q5_0, gguf.Q5_1:
+			exactRows, shortRows = 8, 8
+		case gguf.Q4_0:
+			// Its binary16 matrix kernel takes up to 120 rows.
+			exactRows, shortRows = 3, 121
+		}
+		wantExact := make([]float64, exactRows*n)
+		for r := range exactRows {
+			for c := range n {
+				var sum float64
+				for i, x := range input[r*k : (r+1)*k] {
+					sum += float64(x) * float64(decoded.Storage().F32()[c*k+i])
+				}
+				wantExact[r*n+c] = sum
+			}
+		}
+
+		var weight backend.ResidentWeight
+		switch typ { // IQ4 and Q4_1 are recorder-only, not Backend uploads
+		case gguf.IQ4_XS:
+			weight, err = UploadQWeightIQ4_XS(raw, n, k)
+		case gguf.IQ4_NL:
+			weight, err = UploadQWeightIQ4_NL(raw, n, k)
+		case gguf.Q4_1:
+			weight, err = UploadQWeightQ4_1(raw, n, k)
+		default:
+			weight, err = (Backend{}).UploadQuant(raw, uint32(typ), n, k)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := NewDeviceBufferF32(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range []int{2, 9, 17, 24, 48, 64, 100, rows} {
+			t.Run(fmt.Sprintf("K%d_N%d_M%d", k, n, m), func(t *testing.T) {
+				const guard = -12345
+				got := make([]float32, (m+1)*n)
+				for i := range got {
+					got[i] = guard
+				}
+				out, err := NewDeviceBufferF32(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer out.Release()
+				rec, err := NewProfilingRecorder(32)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rec.Free()
+				if err := rec.QMatMulResident(x, weight.(*ResidentQWeight), out, m); err != nil {
+					t.Fatal(err)
+				}
+				if err := rec.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				if err := out.DownloadF32(got); err != nil {
+					t.Fatal(err)
+				}
+				profile, err := rec.Profile()
+				if err != nil {
+					t.Fatal(err)
+				}
+				short := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == shortLabel })
+				expanded := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == expandLabel })
+				exact := typ != gguf.MLX4 && m < exactRows
+				wantShort := typ == gguf.MLX4 || m >= shortRows
+				if short != wantShort || expanded {
+					t.Fatalf("short kernel %t, expansion %t; events %v", short, expanded, profile.Events)
+				}
+				want := want
+				if exact {
+					want = wantExact
+				}
+				for row := range m {
+					scale := 1.0
+					for _, v := range want[row*n:][:n] {
+						scale = max(scale, math.Abs(v))
+					}
+					for col, v := range got[row*n:][:n] {
+						if d := math.Abs(float64(v) - want[row*n+col]); !(d <= 2e-5*scale) {
+							t.Fatalf("row %d column %d: got %g, want %g (row scale %g)", row, col, v, want[row*n+col], scale)
+						}
+					}
+				}
+				for _, v := range got[m*n:] {
+					if v != guard {
+						t.Fatal("wrote past the last row")
+					}
+				}
+			})
+		}
+		x.Release()
+		weight.Close()
+	}
+}
+
+// iq4Blocks fills n rows of k inputs with IQ4_XS or IQ4_NL blocks: a small
+// positive binary16 scale and random codes and, for IQ4_XS, random scale bits,
+// so every band uses a different sub-scale (including negative ones) and
+// every level appears.
+func iq4Blocks(typ gguf.QuantType, n, k int) []byte {
+	size, inputs := 136, 256
+	if typ == gguf.IQ4_NL {
+		size, inputs = 18, 32
+	}
+	rng := rand.New(rand.NewPCG(uint64(typ), uint64(n*k)))
+	raw := make([]byte, n*k/inputs*size)
+	for b := 0; b < len(raw); b += size {
+		binary.LittleEndian.PutUint16(raw[b:], 0x1000+uint16(rng.IntN(0x400)))
+		for i := 2; i < size; i++ {
+			raw[b+i] = byte(rng.Uint32())
+		}
+	}
+	return raw
+}

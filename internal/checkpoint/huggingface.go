@@ -24,9 +24,10 @@ var (
 )
 
 type hfFile struct {
-	Name string `json:"rfilename"`
-	Size int64  `json:"size"`
-	LFS  struct {
+	Name   string `json:"rfilename"`
+	Size   int64  `json:"size"`
+	BlobID string `json:"blobId,omitempty"` // Git blob SHA-1 of files stored in Git
+	LFS    struct {
 		SHA256 string `json:"sha256"`
 	} `json:"lfs"`
 }
@@ -58,6 +59,14 @@ func (r resolver) huggingFace(ctx context.Context, s Source) (string, error) {
 	}
 	name, err := pickModel(index.Files, s.File, quant)
 	if err != nil {
+		// A repository without GGUF files may hold an MLX checkpoint folder.
+		if mlx, ok := mlxFiles(index.Files); ok && s.File == "" && quant == "" {
+			snapshot, err := r.fetchMLXFolder(ctx, repo, index.Revision, filepath.Join(dir, index.Revision), mlx, s)
+			if err == nil && !s.Offline {
+				err = atomicfile.Write(indexPath, func(file *os.File) error { return json.NewEncoder(file).Encode(index) })
+			}
+			return snapshot, err
+		}
 		return "", err
 	}
 	names, err := shardFiles(name)

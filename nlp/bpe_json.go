@@ -107,6 +107,8 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 		t.pre = &bpeQwen2
 	case tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
 		t.pre = &bpeQwen4
+	case !tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
+		t.pre = &bpeQwen35
 	}
 	t.addSpecialTokens(addedTokenSpecials(tj.AddedTokens), addedTokenOrdinary(tj.AddedTokens))
 	return t, nil
@@ -159,7 +161,7 @@ func (t *BPETokenizer) ToJSON() ([]byte, error) {
 	var out hfTokJSON
 	out.Model.Type = "BPE"
 	out.Model.Vocab = t.vocab
-	if t.pre == &bpeLlama3 || t.pre == &bpeQwen2 || t.pre == &bpeQwen4 {
+	if t.pre == &bpeLlama3 || t.pre == &bpeQwen2 || t.pre == &bpeQwen35 || t.pre == &bpeQwen4 {
 		out.AddedTokens = make([]addedToken, 0, len(t.specials.byText))
 		out.Model.IgnoreMerges = t.pre.wholePiece
 		numbers := 1
@@ -169,7 +171,7 @@ func (t *BPETokenizer) ToJSON() ([]byte, error) {
 		pre, err := json.Marshal(struct {
 			Type   string `json:"type"`
 			Stages []any  `json:"pretokenizers"`
-		}{"Sequence", []any{bpeSplitStage(t.pre == &bpeQwen4, numbers), hfByteLevel{Type: "ByteLevel"}}})
+		}{"Sequence", []any{bpeSplitStage(t.pre == &bpeQwen35 || t.pre == &bpeQwen4, numbers), hfByteLevel{Type: "ByteLevel"}}})
 		if err != nil {
 			return nil, err
 		}
@@ -240,4 +242,84 @@ func matchesBPESplit(raw json.RawMessage, want hfSplit) bool {
 	// The Hugging Face ByteLevel defaults enable both preprocessing options.
 	level := hfByteLevel{AddPrefixSpace: true, UseRegex: true}
 	return json.Unmarshal(sequence.Stages[1], &level) == nil && level.Type == "ByteLevel" && !level.AddPrefixSpace && !level.UseRegex
+}
+
+// BPEGGUFMetadataFromJSON converts a byte-level BPE tokenizer.json into the
+// tokenizer.ggml.* metadata that [BPEFromGGUF] reads, so a checkpoint that ships
+// tokenizer.json (such as an MLX folder) can take the GGUF loading path.
+//
+// The token list has at least vocabSize entries: ids the file does not define
+// become "[PAD<id>]" with type 5 (unused), as llama.cpp's converter writes them
+// for models whose embedding has more rows than the tokenizer. Like that
+// converter, added tokens get type 3 (control) when flagged special or when
+// they look special ("<|…|>", "<｜…｜>", "<pad>", "<unused…>" and a few more), other added
+// tokens type 4 (user-defined), and the rest type 1. Control tokens are only
+// parsed from trusted text, so this classification matters. The pre-tokenizer name is the GGUF name
+// of the preset BPEFromJSON recognizes, "default" when it recognizes none.
+func BPEGGUFMetadataFromJSON(data []byte, vocabSize int) (map[string]any, error) {
+	t, err := BPEFromJSON(data)
+	if err != nil {
+		return nil, err
+	}
+	var tj hfTokJSON
+	if err := json.Unmarshal(data, &tj); err != nil {
+		return nil, fmt.Errorf("nlp: parse tokenizer.json: %w", err)
+	}
+	merges, err := parseMerges(tj.Model.Merges)
+	if err != nil {
+		return nil, err
+	}
+	n := max(len(t.decoder), vocabSize)
+	tokens, types := make([]any, n), make([]any, n)
+	for id := range n {
+		tokens[id], types[id] = fmt.Sprintf("[PAD%d]", id), int32(5)
+	}
+	for text, id := range tj.Model.Vocab {
+		if id >= 0 {
+			tokens[id], types[id] = text, int32(1)
+		}
+	}
+	for _, a := range tj.AddedTokens {
+		if a.ID < 0 {
+			continue
+		}
+		tokens[a.ID], types[a.ID] = a.Content, int32(4)
+		if a.Special || addedTokenLooksSpecial(a.Content) {
+			types[a.ID] = int32(3)
+		}
+	}
+	pre := "default"
+	switch t.pre {
+	case &bpeLlama3:
+		pre = "llama-bpe"
+	case &bpeQwen2:
+		pre = "qwen2"
+	case &bpeQwen35:
+		pre = "qwen35"
+	case &bpeQwen4:
+		pre = "qwen4"
+	}
+	list := make([]any, len(merges))
+	for i, m := range merges {
+		list[i] = m
+	}
+	return map[string]any{
+		ggufTokModel:                "gpt2",
+		"tokenizer.ggml.pre":        pre,
+		ggufTokTokens:               tokens,
+		"tokenizer.ggml.token_type": types,
+		"tokenizer.ggml.merges":     list,
+	}, nil
+}
+
+// addedTokenLooksSpecial follows does_token_look_special in llama.cpp's
+// gguf-py vocabulary code.
+func addedTokenLooksSpecial(text string) bool {
+	switch text {
+	case "<pad>", "<mask>", "<2mass>", "[@BOS@]":
+		return true
+	}
+	return strings.HasPrefix(text, "<|") && strings.HasSuffix(text, "|>") ||
+		strings.HasPrefix(text, "<｜") && strings.HasSuffix(text, "｜>") ||
+		strings.HasPrefix(text, "<unused") && strings.HasSuffix(text, ">")
 }
