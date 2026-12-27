@@ -1084,6 +1084,22 @@ Compare complete output and response time in both cases.
     indexed decode separately and compare vocabulary hashes at fixed inputs.
     [Shared expert banks](perf-notes-omlx.md#sharing-mlx4-expert-banks-on-metal).
 
+64. When cached startup costs more than expected, compare the selected
+    plans before attributing the difference to cache I/O. Multiply the
+    extra slots by state bytes per slot. Hold context and warmup fixed,
+    vary only slot count and check whether startup time grows with bytes.
+    Verify the allocator contract and read every word of a fresh buffer
+    after releasing a dirty one. Measure through the first batch as well
+    as readiness to catch work deferred to first use.
+    [Metal buffer initialization](perf-notes-calibration.md#avoiding-a-duplicate-metal-buffer-clear-1928).
+
+65. Replay finite bursts at widths on both sides of a kernel boundary.
+    Sample running and waiting requests through the final completion.
+    Report how many requests occupy the last batch, time to first token,
+    aggregate throughput and median per-stream gap. Check the incremental
+    admission rule separately from the best fixed width.
+    [64-client trace](perf-notes-calibration.md#testing-intermediate-widths-on-the-64-client-trace-1928).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
