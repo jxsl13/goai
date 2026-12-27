@@ -165,3 +165,30 @@ func TestOpenMLXCheckpointRejectsUnknownSpecialToken(t *testing.T) {
 		t.Fatalf("err = %v, want a missing special token error", err)
 	}
 }
+
+func TestMLXFingerprintSymlinks(t *testing.T) {
+	source, linked := t.TempDir(), t.TempDir()
+	for _, name := range []string{"config.json", "model.safetensors", "chat_template.jinja"} {
+		path := filepath.Join(source, name)
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(linked, name)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	want, err := mlxFingerprint(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := mlxFingerprint(linked)
+	if err != nil || got != want {
+		t.Fatalf("linked checkpoint differs: %x, want %x, err %v", got, want, err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "model.safetensors"), []byte("other.safetensors"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := mlxFingerprint(linked); err != nil || updated == got {
+		t.Fatalf("changed linked weights kept the original fingerprint or failed: %x, %v", updated, err)
+	}
+}

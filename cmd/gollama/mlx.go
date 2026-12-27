@@ -145,10 +145,20 @@ func mlxFingerprint(dir string) ([sha256.Size]byte, error) {
 	const sample = 64 << 10
 	for _, entry := range entries { // ReadDir sorts by name
 		name := entry.Name()
-		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".json") && !strings.HasSuffix(name, ".safetensors") && !strings.HasSuffix(name, ".jinja") {
+		if !strings.HasSuffix(name, ".json") && !strings.HasSuffix(name, ".safetensors") && !strings.HasSuffix(name, ".jinja") {
 			continue
 		}
-		f, err := os.Open(filepath.Join(dir, name))
+		path := filepath.Join(dir, name)
+		// Hugging Face snapshots link checkpoint files to shared blobs.
+		// Check the target before opening so special files cannot block.
+		target, err := os.Stat(path)
+		if err != nil {
+			return [sha256.Size]byte{}, err
+		}
+		if !target.Mode().IsRegular() {
+			continue
+		}
+		f, err := os.Open(path)
 		if err != nil {
 			return [sha256.Size]byte{}, err
 		}
