@@ -976,6 +976,11 @@ KV pool, including for adapters loaded at scale zero. Calibration uses
 the configured scales and distinguishes adapter ranks and targets in
 its cache. The weight estimate in `/props` includes the adapter stacks.
 
+For repeated queries on a long dense Qwen3 prefix, the optional
+[Hybrid CLS-v2 exporter](../../docs/perf-notes-hybrid-cls.md) pairs a
+named adapter with a shorter token prefix. Compression is lossy and
+adds an offline preparation step. Keep the original context available.
+
 ## Control vectors
 
 `--control-vector FILE` steers generation with a llama.cpp control vector, such

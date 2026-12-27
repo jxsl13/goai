@@ -1127,6 +1127,17 @@ Compare complete output and response time in both cases.
     prompt-logit change can alter the second token when the first agrees.
     [DeepSeek-V4 grouped projections](perf-notes-deepseek4.md#grouped-attention-projections-on-metal).
 
+69. Benchmark learned prefix compression against **warm** full KV.
+    Keep the KV format, model, query IDs and output length fixed.
+    Record preparation, first request and later requests separately.
+    Check reported prefix reuse on both paths. Divide extra setup time
+    by the saving per warm request to estimate when a session pays off.
+    Count retained tokens, resident adapter stacks and original context
+    storage separately. Ask about ordinary records among similar facts,
+    even when the compressor reports no overflow. Compare the selected
+    tokens alone and a tail of equal length to isolate adapter value.
+    [Hybrid CLS-v2 evaluation](perf-notes-hybrid-cls.md).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
