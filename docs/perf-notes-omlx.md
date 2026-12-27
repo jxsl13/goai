@@ -784,3 +784,48 @@ Use the command in [Reproduce](#reproduce) with
 `--include-goai-mlx --streams 1 --blocks 8 40 --output 32`. Run twice with
 separate output directories. With one slot, the total context size also
 sets the per-slot context on llama.cpp versions that lack a separate flag.
+
+### First differing MLX token at 508 prompt tokens
+
+The first 31 greedy output IDs agreed. At position 32 the two candidates
+were ID 18142 (` Exchange`) and ID 5972 (` vs`). Two more streaming
+requests to oMLX 0.8.7 reproduced the original text digest with 508 prompt
+tokens, 32 outputs and zero cached tokens. Replaying the same token IDs
+directly through the release's bundled MLX-LM reproduced that text.
+Stream chunks can contain several tokens, so use the direct model's
+token IDs to locate the first difference.
+
+| Implementation | ID 18142 | ID 5972 | Selected ID |
+|---|---:|---:|---:|
+| Bundled MLX-LM, native precision | 18.50000 | 18.50000 | 5972 |
+| Same bundle, floating parameters widened to FP32 | 18.49723 | 18.41855 | 18142 |
+| Explicit FP32 dequantization | 18.49687 | 18.42011 | 18142 |
+| GoAI Metal scheduler | 18.49916 | 18.41699 | 18142 |
+
+The bundled runtime used MLX 0.32.5 and mlx-lm 0.32.3.dev8+g0d4d3d04f.
+Local MLX 0.32.0 with mlx-lm 0.31.3 also picked 18142 in native precision.
+Keep the runtime version fixed when testing precision. The last row of
+the bundled native run had exactly two maxima. Its argmax selected the
+lower ID. The FP32 reference separated them by 0.07676. GoAI agreed with
+the reference at all 32 positions in both free generation and a second
+pass feeding the reference history.
+
+For the reference, use the local MLX-LM model and widen its floating
+parameters with `set_dtype(mx.float32)`. Run a causal pass on the prompt
+and the first 31 reference outputs. For each affine quantized linear
+layer, call `mx.dequantize` on at most 8,192 output channels at a time
+with the layer's scales, biases, group size and bit width. Compute
+`x @ weights.T` in FP32, evaluate the result before expanding the next
+slice, concatenate along the output dimension and add any linear bias.
+Apply the output head only to the 32 relevant hidden rows. This run
+expanded 7,935,623,168 weights across 249 projections with a peak MLX
+allocation of 5.91 GB. Compare every vocabulary row before selection.
+Across 7,946,240 logits, the maximum absolute difference from GoAI was
+0.18915. Softmax total variation per row had median 0.00170 and maximum
+0.00958. This is a fixed-history comparison for this checkpoint and prompt.
+
+Run the opt-in check of prompt IDs, finite logits and greedy winners on Metal:
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MLX_MODEL" go test ./cmd/gollama -run '^TestMLXQwen35ReportParity$' -count=1 -v
+```

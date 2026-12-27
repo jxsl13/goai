@@ -1022,6 +1022,15 @@ Compare complete output and response time in both cases.
     used for timing, including decode when timing multiple generated tokens.
     [Exact short-row projection on M2](perf-notes-host-experts.md#exact-short-row-projection-on-m2).
 
+57. When two servers return different greedy text, verify the input IDs
+    and cache counts. Reproduce the text with the exact runtime bundled
+    with each server. Locate the first differing ID and inspect both
+    candidates' logits under identical history. Count tied maxima and
+    repeat with wider precision in that runtime. Check against explicitly
+    dequantized FP32 projections and compare the entire vocabulary at
+    every position before changing selection or arithmetic.
+    [MLX tie at output 32](perf-notes-omlx.md#first-differing-mlx-token-at-508-prompt-tokens).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
