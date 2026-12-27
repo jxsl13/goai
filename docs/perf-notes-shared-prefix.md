@@ -98,3 +98,37 @@ varies between runs. On Qwen3.6-35B-A3B with 16 streams both comparisons gave
 `TestPagedAttentionSharedPrefix` compares every row with a scalar softmax. It
 covers full and mixed groups, scattered rows, ragged tails and sliding
 windows. The largest allowed error is 0.00001.
+
+## Rechecking the page-table crossover
+
+On GoAI `5fa6f4ba2`, Go 1.27.5 and a 19-core M2 Pro, run
+`BenchmarkPagedSharedPrefix` in six alternating process pairs. Each
+measurement synchronizes six layers per iteration. Use 32 query heads,
+eight KV heads, width 128, an 8,192-token prefix and 256 private history
+tokens per row. The control gives each row a distinct first page but
+shares the rest of the prefix. This breaks the common leading run while
+keeping the later physical pages identical. Both arms use paged attention.
+
+| Rows | Distinct first page (µs/layer) | Shared prefix (µs/layer) | Median paired speedup | Range |
+|---:|---:|---:|---:|---:|
+| 4 | 878.1 | 719.0 | 1.22× | 1.19–1.24× |
+| 8 | 1,552.0 | 717.5 | 2.17× | 2.16–2.18× |
+| 16 | 3,018.5 | 1,263.0 | 2.38× | 2.38–2.41× |
+
+These are synchronized attention timings on synthetic buffers. The server
+comparison above also includes the rest of the model. Run each arm in a
+separate process and reverse the order on alternate rounds.
+
+```sh
+go test ./backend/metal -run '^TestPagedAttentionSharedPrefix$' -count=1
+(
+  for round in 1 2 3 4 5 6; do
+    set -- false true
+    if [ $((round % 2)) -eq 0 ]; then set -- true false; fi
+    for shared in "$@"; do
+      go test ./backend/metal -run '^$' -benchtime 250ms -count=1 \
+        -bench "^BenchmarkPagedSharedPrefix$/^32x128_kv8$/^prefix8192$/^rows(4|8|16)$/^shared=$shared$"
+    done
+  done
+)
+```
