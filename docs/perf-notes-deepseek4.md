@@ -248,3 +248,57 @@ prompts matched all 16 CPU winners at identical histories. The largest
 probability difference was 0.00250 on the longer prompt, with maximum
 KL divergence 0.0000594 nats. The four-layer model reported 7.07 GB
 of Metal allocations while mapped and 442,368 bytes after close.
+
+## Overlapping shared and routed experts
+
+Both experts consume the same normalized activations. Once routing
+finishes, the mapped bank can submit the selected experts to Metal
+while CPUQ8K computes the shared expert. Each request owns both
+destinations. Wait for both computations before adding the weighted
+rows to the shared result in the original expert order. Preserve the
+synchronous path for unmapped layers and other host contexts.
+
+On M2 Pro, Go 1.27.5, use the four-layer extract above and fb1de3ad2
+as the parent. First compare the same layer with the optional overlap
+method exposed and hidden. Give both paths identical inputs and routes,
+alternate the order within each pair, discard two warmup pairs and
+retain eight. Layer 0 uses the token table and layer 3 uses the router.
+The median feed-forward time at 32 rows fell from 32.98 to 25.86 ms and
+from 33.31 to 26.15 ms respectively. Overlap won at all tested widths
+(1, 2, 4, 7, 8, 16, 24 and 32), with identical outputs.
+
+In a separate four-round screen, expanding the 4 KiB IQ1 grid into
+128 KiB of floats in advance increased median 371-token prefill from
+2077 to 2685 ms on the prompt-only overlap prototype. Retain the
+packed grid.
+
+Repeat the prompt protocol above using both expert and attention
+mapping, token (97 + 311 × i) modulo 32000 and six alternating process
+pairs. The table gives median milliseconds through the last prompt
+logits. Model loading and mapping precede timing.
+
+| Prompt | Parent | Overlap |
+|---|---:|---:|
+| 32, first use | 352.05 | 290.66 |
+| 4 | 44.45 | 42.62 |
+| 16 | 103.59 | 91.40 |
+| 32, warm | 185.35 | 157.48 |
+| 129 | 793.23 | 683.26 |
+| 371 | 2389.87 | 2034.36 |
+
+All 36 paired FP32 vocabulary digests matched, each covering the
+prompt and four fixed continuation steps. In the previous nine-length
+HTTP test, all 72 responses matched the reference token IDs. Median
+time for 371 input and eight output tokens fell from 2.554 to 2.179 s.
+With 64 input and 64 output tokens, four alternating pairs increased
+median server-reported decode from 32.50 to 35.90 tokens/s. All eight
+64-token continuations matched.
+
+In the separate single-output comparison, two alternating pairs at
+371 tokens gave 2.054 s on GoAI and 0.534 s on llama-server b10566.
+The two engines agreed on the first token at all four lengths.
+The comparison covers only this extract.
+
+```sh
+go test -race ./backend/metal ./nlp -run 'IQExperts|DeepSeekV4SharedExpertDispatch' -count=4
+```

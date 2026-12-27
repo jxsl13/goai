@@ -729,6 +729,10 @@ func (m *QuantDeepSeekV4) MapExperts(device backend.Backend) (int, error) {
 	return count, nil
 }
 
+type concurrentIQExperts interface {
+	AddWithShared([]float32, [][]backend.ExpertToken, float32, func() ([]float32, error)) ([]float32, error)
+}
+
 // feedForward returns the output of the shared and the selected experts.
 func (m *QuantDeepSeekV4) feedForward(ctx *backend.Context, l int, h *tensor.Tensor, tokens []int) ([]float32, error) {
 	c, moe := m.Config, m.Layers[l].MoE
@@ -743,15 +747,30 @@ func (m *QuantDeepSeekV4) feedForward(ctx *backend.Context, l int, h *tensor.Ten
 			routes[e] = append(routes[e], backend.ExpertToken{Row: row, Weight: weights[i]})
 		}
 	}
-	out, err := clampedSwiGLU(ctx, moe.Shared, h, c.SharedClamp[l])
+	// The shared expert reads the same input but does not depend on
+	// routing. Keep its result private until the device work finishes.
+	shared := func() ([]float32, error) {
+		out, err := clampedSwiGLU(ctx, moe.Shared, h, c.SharedClamp[l])
+		if err != nil {
+			return nil, err
+		}
+		// The projection may own the result.
+		return slices.Clone(out), nil
+	}
+	in := qwen35ProjectionData(h)
+	var bank backend.RoutedIQExperts
+	if m.banks != nil {
+		bank = m.banks[l]
+	}
+	if concurrent, ok := bank.(concurrentIQExperts); ok && canReuseQuantBuffers(ctx) {
+		return concurrent.AddWithShared(in, routes, c.ExpertClamp[l], shared)
+	}
+	out, err := shared()
 	if err != nil {
 		return nil, err
 	}
-	// The projection may own the result.
-	out = slices.Clone(out)
-	in := qwen35ProjectionData(h)
-	if m.banks != nil && m.banks[l] != nil {
-		if err := m.banks[l].Add(out, in, routes, c.ExpertClamp[l]); err != nil {
+	if bank != nil {
+		if err := bank.Add(out, in, routes, c.ExpertClamp[l]); err != nil {
 			return nil, err
 		}
 		return out, nil

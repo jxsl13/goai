@@ -1138,6 +1138,15 @@ Compare complete output and response time in both cases.
     tokens alone and a tail of equal length to isolate adapter value.
     [Hybrid CLS-v2 evaluation](perf-notes-hybrid-cls.md).
 
+70. When CPU and GPU stages share inputs, check which outputs depend
+    on each other. Keep independent writes private until both stages
+    finish and preserve the original reduction order. Compare serial
+    and parallel execution on the same loaded layer by hiding the
+    optional interface. Sweep one-token decode and full prompt chunks,
+    then repeat across processes and through the server. Test failures
+    in either stage and simultaneous calls on the same mapped weights.
+    [Shared and routed experts](perf-notes-deepseek4.md#overlapping-shared-and-routed-experts).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

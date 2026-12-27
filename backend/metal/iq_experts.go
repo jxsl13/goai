@@ -7,10 +7,12 @@ import "C"
 
 import (
 	_ "embed"
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
 	"slices"
+	"sync"
 	"unsafe"
 
 	"github.com/jxsl13/goai/backend"
@@ -99,9 +101,44 @@ func (Backend) MapIQExperts(raw *gguf.RawFileHandle, names [3]string) (backend.R
 }
 
 func (b *iqBanks) Add(dst, x []float32, routes [][]backend.ExpertToken, limit float32) error {
+	if len(dst) != len(x) {
+		return fmt.Errorf("metal: invalid IQ expert destination")
+	}
+	result, err := b.project(x, routes, limit)
+	if err != nil {
+		return err
+	}
+	b.combine(dst, routes, result)
+	return nil
+}
+
+// AddWithShared overlaps the device submission with the CPU projection.
+// Accumulate into the shared result in the original expert order.
+func (b *iqBanks) AddWithShared(x []float32, routes [][]backend.ExpertToken, limit float32, shared func() ([]float32, error)) ([]float32, error) {
+	var result []float32
+	var gpuErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { result, gpuErr = b.project(x, routes, limit) })
+	// Join even if the host projection panics. The caller may release
+	// the input and mapped weights as soon as this method returns.
+	dst, err := func() ([]float32, error) {
+		defer wg.Wait()
+		return shared()
+	}()
+	if err != nil || gpuErr != nil {
+		return nil, errors.Join(err, gpuErr)
+	}
+	if len(dst) != len(x) {
+		return nil, fmt.Errorf("metal: invalid IQ expert destination")
+	}
+	b.combine(dst, routes, result)
+	return dst, nil
+}
+
+func (b *iqBanks) project(x []float32, routes [][]backend.ExpertToken, limit float32) ([]float32, error) {
 	dim, hidden := b.dim, b.hidden
-	if b.raw == nil || len(routes) != b.experts || len(x) == 0 || len(x) != len(dst) || len(x)%dim != 0 || len(x) > math.MaxInt32 {
-		return fmt.Errorf("metal: invalid IQ expert inputs")
+	if b.raw == nil || len(routes) != b.experts || len(x) == 0 || len(x)%dim != 0 || len(x) > math.MaxInt32 {
+		return nil, fmt.Errorf("metal: invalid IQ expert inputs")
 	}
 	rows := len(x) / dim
 	handles, offsets := b.handles, b.offsets
@@ -109,18 +146,18 @@ func (b *iqBanks) Add(dst, x []float32, routes [][]backend.ExpertToken, limit fl
 	count := 0
 	for _, group := range routes {
 		if len(group) > math.MaxInt32/max(dim, hidden)-count {
-			return fmt.Errorf("metal: too many IQ expert routes")
+			return nil, fmt.Errorf("metal: too many IQ expert routes")
 		}
 		count += len(group)
 	}
 	if count == 0 {
-		return nil
+		return nil, nil
 	}
 	indices := make([]uint32, 0, 2*count)
 	for expert, group := range routes {
 		for _, r := range group {
 			if r.Row < 0 || r.Row >= rows {
-				return fmt.Errorf("metal: invalid IQ expert route")
+				return nil, fmt.Errorf("metal: invalid IQ expert route")
 			}
 			indices = append(indices, uint32(expert), uint32(r.Row))
 		}
@@ -133,8 +170,13 @@ func (b *iqBanks) Add(dst, x []float32, routes [][]backend.ExpertToken, limit fl
 		C.uint32_t(rows), C.uint32_t(count), C.uint32_t(dim), C.uint32_t(hidden), C.float(limit),
 		handles[0], offsets[0], handles[1], offsets[1], handles[2], offsets[2])
 	if rc != 0 {
-		return fmt.Errorf("metal: IQ expert projection failed (%d)", rc)
+		return nil, fmt.Errorf("metal: IQ expert projection failed (%d)", rc)
 	}
+	return result, nil
+}
+
+func (b *iqBanks) combine(dst []float32, routes [][]backend.ExpertToken, result []float32) {
+	dim := b.dim
 	for _, group := range routes {
 		for _, r := range group {
 			y := dst[r.Row*dim:][:dim]
@@ -144,5 +186,4 @@ func (b *iqBanks) Add(dst, x []float32, routes [][]backend.ExpertToken, limit fl
 			result = result[dim:]
 		}
 	}
-	return nil
 }
