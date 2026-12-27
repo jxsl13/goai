@@ -70,10 +70,15 @@ func def(why string, accept []string, names ...string) compatFlag {
 	return compatFlag{names: names, value: true, action: compatDefault, accept: accept, reason: why}
 }
 
-// llamaServerCompat lists every llama-server (b13435) option that gollama
+// llamaServerCompat lists llama-server options that gollama
 // does not define as its own flag. TestLlamaServerFlagsClassified checks the
-// list against testdata/llama-server-b13435-help.txt.
+// list against the b13435 help and older b10566 spellings.
 var llamaServerCompat = []compatFlag{
+	// Deprecated switches still present in llama-server b10566.
+	ign("the paged KV cache needs no defragmentation threshold", true, "defrag-thold", "dt"),
+	ign("direct I/O is unavailable, use --load-mode to select the loader", false, "direct-io", "dio", "no-direct-io", "ndio"),
+	rej("gollama cannot guarantee locked model pages", false, "mlock"),
+
 	// Common parameters.
 	ign(whyCPU, true, "threads-batch", "tb"),
 	ign(whyCPU, true, "cpu-mask", "C"),

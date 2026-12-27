@@ -85,6 +85,13 @@ func readLlamaServerHelp(t *testing.T) []llamaServerOption {
 // a value option consumes its argument and a switch needs none.
 func TestLlamaServerFlagsClassified(t *testing.T) {
 	opts := readLlamaServerHelp(t)
+	// The Homebrew b10566 help also lists these deprecated options.
+	opts = append(opts,
+		llamaServerOption{names: []string{"mmap", "no-mmap"}},
+		llamaServerOption{names: []string{"mlock"}},
+		llamaServerOption{names: []string{"dio", "direct-io", "ndio", "no-direct-io"}},
+		llamaServerOption{names: []string{"dt", "defrag-thold"}, value: true},
+	)
 	known := map[string]bool{}
 	for _, opt := range opts {
 		for _, name := range opt.names {
@@ -110,7 +117,7 @@ func TestLlamaServerFlagsClassified(t *testing.T) {
 	for _, c := range llamaServerCompat {
 		for _, name := range c.names {
 			if !known[name] {
-				t.Errorf("llamaServerCompat lists --%s, which llama-server b13435 does not have", name)
+				t.Errorf("llamaServerCompat lists --%s, absent from both llama-server option lists", name)
 			}
 		}
 		if c.reason == "" || (c.action == compatDefault) != (len(c.accept) > 0) {

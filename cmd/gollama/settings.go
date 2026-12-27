@@ -159,6 +159,20 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.device, "device", "", "offload device ID (see --list-devices)")
 	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
 	fs.StringVar(&loadMode, "load-mode", "auto", "checkpoint loading: auto, mmap, or none (buffered)")
+	for _, name := range []string{"mmap", "no-mmap"} {
+		fs.BoolFunc(name, "deprecated mapping switch, use --load-mode mmap or none", func(value string) error {
+			on, err := parseServerBool(value)
+			if err != nil {
+				return err
+			}
+			if on == (name == "mmap") {
+				loadMode = "mmap"
+			} else {
+				loadMode = "none"
+			}
+			return nil
+		})
+	}
 	fs.Float64Var(&cfg.ropeFreqBase, "rope-freq-base", 0, "RoPE base frequency; 0 uses the model's")
 	fs.Func("override-kv", "override model metadata: KEY=TYPE:VALUE,... with type int, float, bool or str", func(value string) error {
 		overrides, err := parseKVOverrides(value)
@@ -586,6 +600,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			markProvided(option.name)
 		}
 	}
+	// The legacy mapping switches set the same mode as -lm. Any command
+	// line spelling wins over both environment variables.
+	if provided["mmap"] {
+		provided["load-mode"] = true
+	}
 	for _, option := range settingOptions {
 		if option.env == "" || provided[option.name] {
 			continue
@@ -595,6 +614,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 				return cfg, fmt.Errorf("gollama: invalid %s: %w", option.env, err)
 			}
 			provided[option.name] = true
+		}
+	}
+	if !provided["load-mode"] {
+		if value, ok := lookupEnv("LLAMA_ARG_MMAP"); ok {
+			if err := fs.Set("mmap", value); err != nil {
+				return cfg, fmt.Errorf("gollama: invalid LLAMA_ARG_MMAP: %w", err)
+			}
+			provided["load-mode"] = true
 		}
 	}
 	// Validate the rounded value the GGUF loaders will actually receive.
