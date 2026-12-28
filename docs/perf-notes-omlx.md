@@ -2686,3 +2686,174 @@ chunks. All 24 vocabulary rows after continuation tokens 271 and
 ```sh
 GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -run 'MergedPrefill|MLX4MergedExpertTail|MLX4MergeTailEligibility'
 ```
+
+## Short spans across a 256-row pass boundary
+
+On Qwen3.6-35B-A3B-4bit, eight 64-token requests leave 504 rows
+before sampling. A first pass of 256 rows gives each request 32.
+The second pass has 31 per request and 248 in total. The parent
+`2a2b4dddd` checked each span against the 32-row minimum and missed
+the grouped expert kernel in the second pass.
+
+Use total rows for the grouped expert decision on paged cache-only
+batches. The existing short projection range is 32 through 255
+total rows. Retain the per-prompt minimum for a pair to use FP32
+dense projections. Mixed decode rows stay on their original path.
+
+### Isolate the last pass
+
+On the 19-core M2 Pro with 32 GiB and Go 1.27.5, run the batched
+decoder directly with eight 2048-token slots. Split the report inputs
+evenly across 256-row passes, assigning any extra rows to the first
+clients. Feed each client's remaining cache rows in the next pass.
+Time the last cache call separately from the eight forced output
+steps. One sample per build and shape isolates the kernel change.
+Exclude the cold first shape from timings.
+
+| Clients | Inputs | Final cache rows | Parent ms | Revised ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 73 | 32 | 139 | 86 |
+| 4 | 81 | 64 | 235 | 130 |
+| 4 | 97 | 128 | 212 | 211 |
+| 5 | 78 | 129 | 499 | 221 |
+| 6 | 74 | 182 | 636 | 281 |
+| 7 | 68 | 213 | 771 | 299 |
+| 8 | 64 | 248 | 855 | 328 |
+| 7 | 74 | 255 | 356 | 360 |
+
+The 128- and 255-row cases already qualified on the parent. The
+248-row case ran 2.61 times as fast because no individual span had
+qualified before.
+
+### Numerical replay
+
+Compare the complete vocabulary at every step, feeding the parent's
+greedy IDs to both builds and FP32 MLX-LM from oMLX 0.8.7. Use the
+eight shapes above plus 4 × 72, 4 × 25, 2 × 17, 2 × 32, 3 × 21
+and 8 × 31. Both GoAI builds agreed on all 544 greedy winners.
+Three unchanged layouts (4 × 72, 4 × 97 and 7 × 74) had identical
+logits. Across builds the minimum cosine was 0.988766 and maximum
+softmax TV was 0.040663.
+
+Both builds agreed with MLX-LM on 542/544 winners. The two exceptions
+were Branch 0 output 1 at 8 × 64 and Branch 2 output 3 at 3 × 21.
+Against MLX-LM the number of rows below 0.995 cosine fell from five
+to three. The lowest cosine fell from 0.934635 to 0.931041 at Branch
+2 output 6 of 8 × 64. Maximum TV rose from 0.054441 to 0.061341.
+The new reduction changes rounding. These samples do not establish
+numerical equivalence on other prompts.
+
+### Explicit microbatch HTTP comparison
+
+The initial automatic run saw 13%, 17% and 12% GPU utilization before
+startup and chose four slots with 512 prefill rows. Stop that comparison
+and select 256 rows explicitly to exercise the split. An explicit
+microbatch also caps the overall token budget at 256. Allow the same
+two-pass idle admission used for automatic 256-row plans. The 500 µs
+deadline stays fixed and both individual passes still obey the limit.
+
+Use eight slots, 2048 tokens per client, `--ubatch-size 256`,
+calibration off, speculation off, no projector and prompt reuse off.
+Use the [short batch protocol](#http-prompt-groups) with eight greedy
+outputs per request. Use the first N report IDs, extending the report
+to three blocks for N above 74. Rotate the cases in table order by
+two places each cycle. Run three cycles per launch.
+
+First change expert grouping alone and launch parent, trial, trial,
+parent. At 8 × 64 the median completion moved from 1736 to 1778 ms
+and 47 of 48 texts matched. The scheduler could start decoding before
+all peers arrived. For the combined change launch revision, parent,
+parent, revision. GPU samples before those launches ranged from 10%
+to 33%. Treat these as measurements under load. Medians in ms over
+six batches per build start at the earliest send.
+
+| Clients | Inputs | First text anywhere | All saw text | All finished |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 72 | 473 → 517 | 705 → 517 | 878 → 738 |
+| 4 | 73 | 498 → 462 | 631 → 462 | 835 → 683 |
+| 4 | 81 | 514 → 515 | 752 → 515 | 933 → 750 |
+| 4 | 97 | 678 → 613 | 1035 → 614 | 1231 → 838 |
+| 5 | 78 | 494 → 616 | 1075 → 616 | 1258 → 865 |
+| 6 | 74 | 496 → 661 | 1342 → 662 | 1540 → 943 |
+| 7 | 68 | 455 → 704 | 1551 → 704 | 1783 → 1007 |
+| 8 | 64 | 516 → 715 | 1627 → 715 | 1826 → 1034 |
+| 7 | 74 | 494 → 738 | 1635 → 738 | 1867 → 1037 |
+| 4 | 25 | 382 → 258 | 446 → 314 | 658 → 519 |
+
+The revision finished sooner in 58 of 60 paired batches. All 318
+texts matched. At 8 × 64 the first client waited 199 ms longer,
+while all clients finished 792 ms sooner. The admission change can
+also affect layouts that already used grouped experts. These results
+apply to the explicit settings above.
+
+Repeat with 32 output tokens in parent, revision, revision, parent
+order. Use the five cases below and the same rotation. The first
+two launches had 11–22% GPU utilization before startup and the last
+two had three zero samples each. All 180 texts matched. The revision
+finished sooner in 29 of 30 batches.
+
+| Clients | Inputs | First text anywhere | All saw text | All finished |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 73 | 486 → 453 | 611 → 453 | 1575 → 1418 |
+| 5 | 78 | 493 → 593 | 1035 → 593 | 2040 → 1663 |
+| 6 | 74 | 465 → 636 | 1301 → 646 | 2401 → 1853 |
+| 7 | 68 | 452 → 670 | 1540 → 670 | 2742 → 1941 |
+| 8 | 64 | 489 → 702 | 1613 → 703 | 2891 → 2078 |
+
+### Automatic planning with short spans
+
+When the GPU became idle, repeat the eight-output HTTP comparison
+with automatic slot count, context, speculation and prefill width.
+Use separate empty homes. Before each launch all three GPU samples
+were zero. Both builds measured eight slots, 256 standalone rows
+and 56 mixed rows. The parent already admits peers across two
+passes here, so this comparison isolates the grouping change.
+Run parent then revision, three cycles per launch. Times are median
+milliseconds from the earliest send.
+
+| Clients | Inputs | First text anywhere | All saw text | All finished |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 72 | 481 → 483 | 481 → 483 | 697 → 705 |
+| 4 | 73 | 496 → 451 | 496 → 451 | 714 → 667 |
+| 4 | 81 | 600 → 494 | 600 → 494 | 823 → 717 |
+| 4 | 97 | 578 → 578 | 578 → 579 | 801 → 801 |
+| 5 | 78 | 833 → 591 | 833 → 591 | 1079 → 838 |
+| 6 | 74 | 992 → 636 | 993 → 637 | 1255 → 899 |
+| 7 | 68 | 1095 → 668 | 1096 → 669 | 1381 → 956 |
+| 8 | 64 | 1202 → 693 | 1202 → 693 | 1512 → 1002 |
+| 7 | 74 | 707 → 707 | 708 → 708 | 995 → 992 |
+| 4 | 25 | 306 → 244 | 432 → 298 | 632 → 497 |
+
+158 of 159 response texts matched. Branch 7 at eight clients gave
+two texts on the parent. The revision reproduced the more frequent
+one in all three cycles. The unchanged 28-row remainder at 4 × 72
+still takes longer than the 32-row remainder at 4 × 73.
+
+Restart in reverse order with the same plans. Before startup the GPU
+samples were 13%, 17%, 25% for the revision and 11%, 12%, 11% for the
+parent. Both servers reported cache hits for calibration. All 159
+response texts matched. At 8 × 64, median first text fell from 1247
+to 729 ms and completion fell from 1566 to 1064 ms. The two unchanged
+4 × 72 and 4 × 97 controls finished 22 and 27 ms later respectively.
+
+### Short span comparison with oMLX
+
+Use the [same checkpoint and token verification](#short-batch-comparison-with-omlx)
+with oMLX 0.8.7 and the cached automatic GoAI plan. Launch oMLX,
+GoAI, GoAI, oMLX. Each server used eight slots. Request 32 greedy
+outputs per client, using the table order and rotating by two on
+each cycle. GPU samples before launch ranged from 10% to 24%.
+Times are medians in ms over six batches per engine.
+
+| Clients | Inputs | First text anywhere, oMLX / GoAI | All saw text, oMLX / GoAI | All finished, oMLX / GoAI | Matching texts |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 73 | 355 / 476 | 1491 / 476 | 2494 / 1488 | 3/24 |
+| 6 | 74 | 360 / 660 | 2153 / 660 | 3430 / 1865 | 36/36 |
+| 7 | 68 | 370 / 704 | 2781 / 704 | 4131 / 2024 | 0/42 |
+| 8 | 64 | 374 / 728 | 4419 / 728 | 5113 / 2152 | 0/48 |
+
+oMLX started the first client sooner by median at every size. GoAI
+finished sooner in all 24 paired batches. The six-client case had
+identical text in every pair and finished 46% sooner by median.
+Only 39 of 150 texts agreed overall, so different histories limit
+the other comparisons to end-to-end timing.

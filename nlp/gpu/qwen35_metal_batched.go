@@ -431,13 +431,19 @@ func (b *batchedMetalDecoder) qwen35Batch(rows int, states []uint32, spans []met
 	return batch, decodeRows, nil
 }
 
-func groupedPromptSpans(spans []metalTokenSpan) bool {
-	for _, span := range spans {
-		if span.rows < groupedExpertRows {
-			return false
-		}
+// The recorder checks the total number of rows for expert grouping.
+// Only the paired FP32 dense path needs 32 rows from each prompt.
+func mlx4PromptGrouping(spans []metalTokenSpan, pagedCache bool) (grouped, fp32 bool) {
+	if len(spans) == 0 || spans[0].start != 0 {
+		return false, false // decode rows
 	}
-	return len(spans) > 1
+	if len(spans) == 1 {
+		return true, true
+	}
+	if !pagedCache {
+		return false, false
+	}
+	return true, len(spans) == 2 && min(spans[0].rows, spans[1].rows) >= groupedExpertRows
 }
 
 func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatchAttention, rows int, states []uint32, spans []metalTokenSpan, selected []int, cacheOnly bool) error {
@@ -465,15 +471,13 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 		return err
 	}
 	singlePrompt := decodeRows == 0 && len(spans) == 1
-	// Keep the projection precision of each batch layout when grouping
-	// expert work. Three or more prompts use the regular dense kernels.
-	if group := d.qwen35.mlx4PromptRecorder(r, rows); group != nil && decodeRows == 0 {
-		multiPrompt := cacheOnly && b.paged != nil && groupedPromptSpans(spans)
+	if group := d.qwen35.mlx4PromptRecorder(r, rows); group != nil {
+		grouped, fp32 := mlx4PromptGrouping(spans, cacheOnly && b.paged != nil)
 		switch {
-		case singlePrompt || (len(spans) == 2 && multiPrompt):
+		case fp32:
 			group.SetGroupedExpertPrefill(true)
 			defer group.SetGroupedExpertPrefill(false)
-		case multiPrompt:
+		case grouped:
 			if experts, ok := r.(interface{ SetGroupedExpertsOnly(bool) }); ok {
 				experts.SetGroupedExpertsOnly(true)
 				defer experts.SetGroupedExpertsOnly(false)

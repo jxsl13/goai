@@ -1409,6 +1409,15 @@ Compare complete output and response time in both cases.
      expose checkpoint boundaries.
      [Calibrated MLX4 tails](perf-notes-omlx.md#partial-mlx4-chunks-with-automatic-planning).
 
+101. Separate per-request limits from limits on a whole GPU dispatch.
+     Hold the first pass fixed, sweep the remaining rows per request
+     across the kernel threshold and record their sum. Compare with
+     cases where every span qualifies individually. Time the final
+     pass in isolation, then measure the same layouts with real
+     arrivals. Check that admission can collect enough peers while
+     each pass still respects its own token budget.
+     [Short MLX4 spans](perf-notes-omlx.md#short-spans-across-a-256-row-pass-boundary).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
