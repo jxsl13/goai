@@ -456,7 +456,11 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 		return err
 	}
 	singlePrompt := decodeRows == 0 && len(spans) == 1
-	if group := d.qwen35.mlx4PromptRecorder(r, rows); singlePrompt && group != nil {
+	// Two cache-only prompts can use the same FP32 projections and
+	// grouped experts as each prompt alone. Exclude mixed decode rows.
+	pairedPrompts := cacheOnly && b.paged != nil && decodeRows == 0 && len(spans) == 2 &&
+		min(spans[0].rows, spans[1].rows) >= groupedExpertRows
+	if group := d.qwen35.mlx4PromptRecorder(r, rows); group != nil && (singlePrompt || pairedPrompts) {
 		group.SetGroupedExpertPrefill(true)
 		defer group.SetGroupedExpertPrefill(false)
 	}

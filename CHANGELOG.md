@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, two MLX4 streams can share weight reads with FP32 accumulation. With two 198-token requests, median decode per client rose from 23.45 to 29.36 tokens/s on Qwen3.5-9B-4bit and from 41.40 to 46.80 on Qwen3.6-35B-A3B-4bit. The precision change can affect near-tied predictions (#2363).
+
 - On M2 Pro, wide MLX4 projections reuse activations across 16 channels and keep full 64-row slices together. Median time to first text on Qwen3.5-9B-4bit fell from 1288 to 1168 ms at 450 inputs and from 1346 to 1293 ms at 508 (#2363).
 
 - On M2 Pro, narrow MLX4 projections now pack activations once for partial batches of 129–511 rows. At 512 inputs the median time to first text on Qwen3.6-35B-A3B-4bit fell from 756 to 689 ms (#2363).

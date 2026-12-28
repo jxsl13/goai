@@ -1351,6 +1351,14 @@ Compare complete output and response time in both cases.
     order of accumulation.
     [Wide MLX4 projection](perf-notes-omlx.md#wide-mlx4-projections-on-m2-pro).
 
+94. Compare a small decode batch with both its previous implementation
+    and independent single-row calls. A two-row batch can pay for an
+    eight-row tile. Try sharing the weight loads across two full-precision
+    dot products. Check all vocabulary rows at fixed histories before
+    timing synchronized requests. Record agreement with the serial
+    winners separately from response hashes against the parent.
+    [Two-row MLX4 decode](perf-notes-omlx.md#two-row-mlx4-decode-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

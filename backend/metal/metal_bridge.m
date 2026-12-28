@@ -10156,9 +10156,34 @@ static bool encode_quant_prefill_f32(void *rec, void *x, void *w, size_t offset,
     return true;
 }
 
+// Two MLX4 rows share the weight stream without packing activations
+// into an eight-row half tile. Each group writes eight full channels.
+static bool encode_mlx4_pair(void *rec, void *x, void *weights, size_t offset, void *out, int k, int n) {
+    if (!gDeviceIsM2Pro || k < 512 || k % 256 || n < 512 || n % 8 || offset % 8) return false;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"qmatmul_mlx4_pair"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 64) return false;
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.mlx4.pair");
+    if (!enc) return false;
+    int shape[] = {2, k, n};
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(n/8, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf, int groupedPrefill) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
+    if (qtype == 1000 && M == 2 && allowHalf && encode_mlx4_pair(rec, xh, wbuf, weightOffset, oh, K, N)) return 0;
     bool ordinaryCache = cacheWeights == MTLProjectionCache || cacheWeights == MTLProjectionRowCache;
     if ((qtype == 8 || (qtype == 1000 && groupedPrefill)) &&
         encode_quant_prefill_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype == 1000)) return 0;

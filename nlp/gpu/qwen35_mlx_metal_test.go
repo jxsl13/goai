@@ -5,8 +5,10 @@ package gpu
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/format/mlx"
 	"github.com/jxsl13/goai/internal/testutil"
@@ -121,5 +123,55 @@ func TestNewQuantQwen35MetalRejects(t *testing.T) {
 	}
 	if _, err := NewQuantQwen35Metal(&nlp.QuantQwen35{}, 0); err == nil {
 		t.Error("zero context accepted")
+	}
+}
+
+// The second client diverged when paired FP32 decode followed a half
+// prompt projection. Check all 64 winners against widened MLX-LM on
+// the one-block report for Branch 1, with Branch 0 running beside it.
+func TestMLX4PairedPromptDecode(t *testing.T) {
+	b := openMLX4ExpertBatch(t, 2)
+	prompt := []int32{
+		17656, 220, 16, 13, 357, 14689, 6522, 3790,
+		28051, 6265, 11, 30801, 11, 321, 12266, 30459,
+		13, 39132, 82, 3150, 33606, 11, 9403, 854,
+		11, 5640, 5821, 11, 321, 279, 1324, 314,
+		6522, 20406, 13, 2302, 9150, 1330, 10964, 321,
+		1830, 836, 22980, 1754, 1936, 13, 24323, 287,
+		2426, 264, 2880, 314, 279, 8059, 1433, 748,
+		5395, 628, 1716, 9403, 12348, 321, 3019, 836,
+		14856, 13, 695, 22791, 279, 1830, 440, 13769,
+		9989, 13,
+	}
+	want := []int32{
+		271, 248068, 198, 8160, 579, 264, 7047, 7047,
+		8240, 271, 16, 13, 220, 2972, 1847, 7355,
+		321, 36189, 2891, 279, 57491, 64700, 198, 262,
+		348, 256, 348, 1905, 51595, 24323, 220, 16,
+		11, 264, 14689, 6522, 3790, 13, 198, 262,
+		348, 256, 348, 3916, 51595, 1326, 18778, 6265,
+		11, 30801, 11, 12266, 30459, 13, 198, 262,
+		348, 256, 348, 26443, 51595, 15859, 2820, 11,
+	}
+	other := slices.Clone(prompt)
+	other[2] = 15 // Branch 0
+	active := []gpudecode.BatchSequence{b.NewSequence(), b.NewSequence()}
+	for _, seq := range active {
+		defer seq.Release()
+	}
+	last := len(prompt) - 1
+	if err := b.prefillBatchCache(active, [][]int32{other[:last], prompt[:last]}); err != nil {
+		t.Fatal(err)
+	}
+	ids := []int32{other[last], prompt[last]}
+	for i, expected := range want {
+		next, err := b.Decode(active, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next[1] != expected {
+			t.Fatalf("position %d: got %d want %d", i+1, next[1], expected)
+		}
+		ids = next
 	}
 }

@@ -15,7 +15,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// Prompt batches under 256 rows multiply MLX4 weights with the short prefill
+// Eligible pairs use FP32 matvec. Other short MLX4 batches use the prefill
 // kernel, which decodes the 4-bit groups in place, instead of expanding the
 // whole matrix to binary16. The kernel rounds each decoded weight and each
 // activation to binary16 and accumulates in float32, so it must match a CPU
@@ -23,6 +23,92 @@ import (
 // output counts and row counts that split into several slices are included.
 func TestMLX4ShortPrefill(t *testing.T) {
 	testShortPrefill(t, gguf.MLX4, "qmatmul.short.mlx4", "dequant.mlx4.f16")
+}
+
+// Compare with the existing FP32 matvec on the same pair of inputs.
+// Include a value outside binary16 range and a sentinel after the live rows.
+func TestMLX4PairMatchesMatvec(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	for _, shape := range [][2]int{{512, 512}, {2048, 1024}, {4096, 4096}, {12288, 1024}} {
+		k, n := shape[0], shape[1]
+		t.Run(fmt.Sprintf("K%d_N%d", k, n), func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(uint64(k), uint64(n)))
+			weights := tensor.New(tensor.F32, tensor.Shape{n, k})
+			for i := range weights.Storage().F32() {
+				weights.Storage().F32()[i] = rng.Float32() - 0.5
+			}
+			data, err := gguf.Quantize(weights, gguf.MLX4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := (Backend{}).UploadDecodeWeight(data, uint32(gguf.MLX4), n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			input := make([]float32, 2*k)
+			for i := range input {
+				input[i] = rng.Float32() - 0.5
+			}
+			input[len(input)-1] = 65536.25
+			x, err := NewDeviceBufferF32(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer x.Release()
+			run := func(pair bool) []float32 {
+				t.Helper()
+				result := make([]float32, 3*n)
+				for i := range result {
+					result[i] = -1234567
+				}
+				out, err := NewDeviceBufferF32(result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer out.Release()
+				r, err := NewProfilingRecorder(8)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Free()
+				if err := r.recordResidentProjection(x, w, out, 2, false, pair); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				p, err := r.Profile()
+				if err != nil {
+					t.Fatal(err)
+				}
+				label := "qmatmul.mlx4"
+				if pair {
+					label += ".pair"
+				}
+				if len(p.Events) != 1 || p.Events[0].Label != label {
+					t.Fatalf("expected %s, got %v", label, p.Events)
+				}
+				if err := out.DownloadF32(result); err != nil {
+					t.Fatal(err)
+				}
+				for _, v := range result[2*n:] {
+					if v != -1234567 {
+						t.Fatal("overwrote the guard row")
+					}
+				}
+				return result[:2*n]
+			}
+			want, got := run(false), run(true)
+			for i, v := range got {
+				if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || math.Float32bits(v) != math.Float32bits(want[i]) {
+					t.Fatalf("row %d channel %d: paired %g, matvec %g", i/n, i%n, v, want[i])
+				}
+			}
+		})
+	}
 }
 
 // IQ4_XS takes the same short prefill kernel, decoding its nonlinear levels in
@@ -199,8 +285,13 @@ func testShortPrefillCached(t *testing.T, typ gguf.QuantType, shortLabel, expand
 				}
 				short := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == shortLabel })
 				expanded := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == expandLabel })
-				exact := typ != gguf.MLX4 && m < exactRows
-				wantShort := typ == gguf.MLX4 || m >= shortRows
+				pair := typ == gguf.MLX4 && m == 2 && n%8 == 0
+				paired := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "qmatmul.mlx4.pair" })
+				if pair != paired {
+					t.Fatalf("paired projection %t, want %t", paired, pair)
+				}
+				exact := pair || typ != gguf.MLX4 && m < exactRows
+				wantShort := typ == gguf.MLX4 && !pair || m >= shortRows
 				if short != wantShort || expanded {
 					t.Fatalf("short kernel %t, expansion %t; events %v", short, expanded, profile.Events)
 				}
