@@ -122,6 +122,10 @@ func TestMLX4GroupedPromptF32(t *testing.T) {
 			}
 			defer r.Free()
 			r.(interface{ SetGroupedExpertPrefill(bool) }).SetGroupedExpertPrefill(tc.enabled)
+			if !tc.enabled {
+				// Grouping routed experts alone must preserve the dense path.
+				r.(interface{ SetGroupedExpertsOnly(bool) }).SetGroupedExpertsOnly(true)
+			}
 			if err := r.QMatMulResident(x, w, out, tc.rows); err != nil {
 				t.Fatal(err)
 			}

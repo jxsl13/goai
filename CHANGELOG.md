@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, short batches of three to seven Qwen MLX4 prompts can share expert reads within the existing idle admission window. With seven 37-token inputs, median time until every client saw text fell from 1013 to 377 ms on Qwen3.6-35B-A3B-4bit. Batch layout and reduction order can affect close predictions (#2363, #1928).
+
 - On M2 Pro, calibration now measures 56 grouped MLX4 prompt rows alongside active decode. With two staggered 508-token Qwen3.6-35B-A3B requests, the measured plan cut the late client's median wait from 2165 to 1653 ms. The active stream's median longest pause rose from 144 to 182 ms. Busy hosts keep the existing fallback (#1928, #2363).
 
 - Idle multi-slot Metal servers with resident Qwen MLX4 experts can wait up to 500 µs from submission to pair prompts. On M2 Pro, two 508-token requests launched with a requested 250 µs offset finished in 1.98 instead of 3.28 seconds. The earlier response began 531 ms later. Single-slot servers and active decodes skip the wait (#1928, #2363).

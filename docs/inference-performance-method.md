@@ -1384,6 +1384,14 @@ Compare complete output and response time in both cases.
     compare per-client hashes within each build as well as across builds.
     [Idle calibration replay](perf-notes-omlx.md#idle-cli-calibration-and-http-replay).
 
+98. Hold token histories and decode width fixed while changing how
+    prefill splits prompts across calls. Then fix prefill and vary
+    decode width. At the first disagreement, compare the two candidate
+    logits with an independent reference. Test expert grouping and
+    dense projection precision separately. Replay the winning layout
+    over HTTP to include the cost of waiting for peers.
+    [MLX4 prompt groups](perf-notes-omlx.md#short-mlx4-batches-with-three-to-seven-prompts).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

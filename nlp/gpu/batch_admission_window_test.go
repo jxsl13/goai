@@ -15,6 +15,7 @@ func TestPromptPeerWindow(t *testing.T) {
 		name string
 		want time.Duration
 	}{
+		{"three-fit", 500 * us}, {"three-ready", 0}, {"two-fit", 0}, {"no-groups", 0},
 		{"alone", 500 * us}, {"age", 150 * us}, {"expired", 0}, {"wake", 500 * us},
 		{"peer", 100 * us}, {"queued", 0}, {"closed", 100 * us}, {"canceled", 100 * us},
 		{"active", 0}, {"single-slot", 0}, {"short", 0}, {"long", 0}, {"full", 500 * us}, {"budget", 0}, {"prefill", 0}, {"dense", 0}, {"unpaged", 0},
@@ -33,6 +34,16 @@ func TestPromptPeerWindow(t *testing.T) {
 					wake: make(chan struct{}, 1), stop: make(chan struct{}),
 					cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				switch tc.name {
+				case "three-fit", "three-ready", "two-fit", "no-groups":
+					first.promptLen = 74
+					dec.model.blocks = []block{{moeBank: tailBank{grouped: tc.name != "no-groups"}}}
+					s.waiting = append(s.waiting, &scheduledBatchRequest{})
+					if tc.name == "three-ready" {
+						s.waiting = append(s.waiting, &scheduledBatchRequest{})
+					}
+					if tc.name == "two-fit" {
+						s.cfg.PrefillBatch = 218
+					}
 				case "age":
 					first.submitted = first.submitted.Add(-350 * us)
 				case "expired":
@@ -95,5 +106,27 @@ func TestPromptPeerWindow(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestGroupedPromptSpans(t *testing.T) {
+	for _, tc := range []struct {
+		rows []int
+		want bool
+	}{
+		{nil, false},
+		{[]int{74}, false},
+		{[]int{32, 32}, true},
+		{[]int{32, 31, 32}, false},
+		{[]int{73, 73, 73}, true},
+		{[]int{32, 32, 32, 32, 32, 32, 32}, true},
+	} {
+		spans := make([]metalTokenSpan, len(tc.rows))
+		for i, n := range tc.rows {
+			spans[i].rows = n
+		}
+		if got := groupedPromptSpans(spans); got != tc.want {
+			t.Errorf("rows %v: got %t, want %t", tc.rows, got, tc.want)
+		}
 	}
 }

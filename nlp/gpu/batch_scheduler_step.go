@@ -345,7 +345,8 @@ func (s *BatchScheduler) waitForPromptPeers() {
 	target := len(d.slots)
 	if !d.model.mlaCompact {
 		// A second MLX4 prompt arriving after prefill starts would run
-		// in small chunks between decode steps. Only wait for a pair.
+		// in small chunks between decode steps. For short prompts, estimate
+		// how many peers of the same size fit one grouped projection.
 		q := d.model.qwen35
 		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch)
 		rows := first.promptLen - 1 // reserve the sampling token
@@ -354,7 +355,11 @@ func (s *BatchScheduler) waitForPromptPeers() {
 			first.preempted || first.mtp || first.drafts {
 			return
 		}
+		peers := min(target, min(budget, maxMLX4PromptRows)/rows)
 		target = 2
+		if peers > 2 && d.model.groupsMLX4Prompt(peers*rows) {
+			target = peers
+		}
 	}
 	deadline := first.submitted.Add(500 * time.Microsecond)
 	for len(s.waiting) < target && !s.closed {
