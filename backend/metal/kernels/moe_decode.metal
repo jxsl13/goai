@@ -124,8 +124,12 @@ kernel void qmatmul_q4_0_indexed(
 
 constant ushort indexedMLX4Channels [[function_constant(1)]];
 
+constant bool indexedShared [[function_constant(2)]];
+
 // MLX4 experts use the CPU's 36-byte groups in place. The first
 // word contains the BF16 parameters, followed by eight code words.
+// Dense rows store all parameter pairs after the code words.
+template<bool dense>
 inline float4 indexed_mlx4_dot(device const float *x, device const uchar *weights,
                                uint blocks, uint n, uint col, ushort lane) {
     if (col >= n) return float4(0);
@@ -149,12 +153,13 @@ inline float4 indexed_mlx4_dot(device const float *x, device const uchar *weight
         #pragma clang loop unroll(full)
         for (uint channel = 0; channel < indexedMLX4Channels; channel++) {
             device const uchar *r = rows + (col + channel < n ? channel * stride : 0);
-            device const uint *group = (device const uint *)r + 9 * block;
-            const uint2 q = uint2(group[1 + 2 * part], group[2 + 2 * part]);
+            device const uint *words = (device const uint *)r;
+            device const uint *group = words + (dense ? 8 * block : 9 * block + 1);
+            const uint2 q = uint2(group[2 * part], group[1 + 2 * part]);
             const uchar4 q0 = as_type<uchar4>(q.x), q1 = as_type<uchar4>(q.y);
             const float dotq = dot(even0, float4(q0 & 15)) + dot(hi0, float4(indexedMLX4Channels == 4 ? (q0 & 240) : (q0 >> 4))) +
                                dot(even1, float4(q1 & 15)) + dot(hi1, float4(indexedMLX4Channels == 4 ? (q1 & 240) : (q1 >> 4)));
-            const uint pair = group[0];
+            const uint pair = words[dense ? 8 * blocks + block : 9 * block];
             const float2 params = float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
             sum[channel] += params.x * dotq + params.y * inputs;
         }
@@ -168,6 +173,8 @@ kernel void qmatmul_mlx4_indexed(
     device const float *input [[buffer(0)]], device const uchar *weights [[buffer(1)]],
     device const uchar *up [[buffer(2)]], device float *out [[buffer(3)]],
     device const uint *expert [[buffer(4)]], constant uint *shape [[buffer(5)]],
+    device const uchar *sharedW [[buffer(6), function_constant(indexedShared)]],
+    device const uchar *sharedU [[buffer(7), function_constant(indexedShared)]],
     uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],
     ushort simd [[simdgroup_index_in_threadgroup]]) {
     threadgroup float4 projectedUp;
@@ -177,9 +184,15 @@ kernel void qmatmul_mlx4_indexed(
     uint col = indexedMLX4Channels * (pass == gateUp ? group.x : 2*group.x + simd);
     uint blocks = k/64;
     bool upPass = pass == gateUp && simd == 1;
-    device const uchar *bank = (upPass ? up : weights) + ulong(expert[slot])*n*blocks*36;
-    device const float *x = input + ulong(pass == down ? slot : slot/topK)*k;
-    float4 sum = indexed_mlx4_dot(x, bank, blocks, n, col, lane);
+    device const float *x = input + ulong(pass == down ? slot : (indexedShared ? 0 : slot/topK))*k;
+    float4 sum;
+    if (indexedShared && slot == topK) {
+        // The extra slot has no route ID. Its weights use the dense row layout.
+        sum = indexed_mlx4_dot<true>(x, upPass ? sharedU : sharedW, blocks, n, col, lane);
+    } else {
+        device const uchar *bank = (upPass ? up : weights) + ulong(expert[slot])*n*blocks*36;
+        sum = indexed_mlx4_dot<false>(x, bank, blocks, n, col, lane);
+    }
     if (pass == gateUp) {
         if (upPass && lane == 0) projectedUp = sum;
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -450,16 +463,11 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
 
 // The M2 Pro single-column projection accumulates in input order.
 // Preserve its rounding before broadcasting the gate to the residual row.
-kernel void add_shared_expert(device const float4 *input [[buffer(0)]],
-    device const float4 *gate [[buffer(1)]], device const float4 *update [[buffer(2)]],
-    device float4 *residual [[buffer(3)]],
-    uint row [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+inline float shared_expert_factor(device const float4 *input, device const float4 *gate,
+                                  threadgroup float4 *inputs, threadgroup float4 *weights, ushort tid) {
     constexpr uint vectors = 2048 / 4;
-    threadgroup float weight;
-    uint start = row * vectors;
-    threadgroup float4 inputs[vectors], weights[vectors];
     for (uint j = tid; j < vectors; j += 256) {
-        inputs[j] = input[start+j];
+        inputs[j] = input[j];
         weights[j] = gate[j];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -473,8 +481,30 @@ kernel void add_shared_expert(device const float4 *input [[buffer(0)]],
             sum = fma(a.z, b.z, sum);
             sum = fma(a.w, b.w, sum);
         }
-        weight = 1.0f / (1.0f + exp(-sum));
+        return 1.0f / (1.0f + exp(-sum));
     }
+    return 0;
+}
+
+// Keep the 16 KiB staging area out of the projection threadgroups.
+kernel void mlx4_shared_factor(device const float4 *input [[buffer(0)]],
+    device const float4 *gate [[buffer(1)]], device float *factor [[buffer(2)]],
+    ushort tid [[thread_index_in_threadgroup]]) {
+    threadgroup float4 inputs[512], weights[512];
+    float value = shared_expert_factor(input, gate, inputs, weights, tid);
+    if (tid == 0) *factor = value;
+}
+
+kernel void add_shared_expert(device const float4 *input [[buffer(0)]],
+    device const float4 *gate [[buffer(1)]], device const float4 *update [[buffer(2)]],
+    device float4 *residual [[buffer(3)]],
+    uint row [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+    constexpr uint vectors = 2048 / 4;
+    threadgroup float weight;
+    uint start = row * vectors;
+    threadgroup float4 inputs[vectors], weights[vectors];
+    float value = shared_expert_factor(input + start, gate, inputs, weights, tid);
+    if (tid == 0) weight = value;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint j = tid; j < vectors; j += 256) residual[start+j] += update[start+j] * weight;
 }

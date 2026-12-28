@@ -1329,3 +1329,80 @@ pairs. All 36 responses matched by text digest. Median first text
 fell from 157 to 129 ms at 31 inputs and rose from 223 to 236 ms at
 74 inputs. This first-use result includes the transition to the
 grouped path. The direct 74-row measurements above were steady.
+
+## Shared MLX4 expert on M2 Pro
+
+Use the full 40-layer Qwen3.6-35B-A3B-4bit checkpoint above with
+Go 1.27.5 and parent `0a9d6c9d2`. For one row, project the shared
+expert in a ninth slot beside the eight selected experts. The routed
+banks store BF16 parameters before each group of codes. The shared
+weights store them after the row's codes. Read both layouts in place.
+Normalize the eight router weights as before and add the independently
+gated ninth result last. This also applies to the single final query
+of longer prefills. Wider expert batches keep their existing kernels.
+
+### Dispatch and numerical checks
+
+After the 508-token report, profile ten greedy steps and inspect
+the last seven. The parent recorded 892 events per step. Computing
+the shared sigmoid inside the projection reduced this to 692 but
+reserved 16 KiB of staging per threadgroup. A separate scalar dispatch
+can overlap the gate and up projections and reserves the storage only
+once per layer. This version recorded 732 events.
+
+For each of five repetitions, prefill again, then time 128 StepInto
+calls forcing IDs 212 through 339. Include a copy of the complete
+FP32 logit row into a running digest every 32 steps. Median wall
+time was 1.870 s on the parent, 2.161 s with the embedded sigmoid
+and 1.749 s with the separate scalar. The parent and final digest
+matched including all IDs from four additional 128-output greedy
+generations. The seven-prefix check above including length one also
+matched on all five repetitions. Median direct prefill at 31 inputs
+was 118.1 versus 118.0 ms. These measurements establish a decode
+gain. They provide no evidence of a large multi-row prefill gain.
+
+Run the analytic gated residual test and the trained-model dispatch
+test on M2 Pro with the local checkpoint directory in MODEL.
+
+```sh
+go test ./backend/metal -run 'MLX4SharedMoE|SharedExpertAdd' -count=1
+GOAI_TEST_MLX_QWEN36_35B="$MODEL" go test ./cmd/gollama -run TestMLXQwen36ExpertPrefill -count=1
+```
+
+### Paired serving results
+
+Repeat the 128-output serving protocol above in six fresh process
+pairs, alternating order. All 36 timed responses matched the parent
+by text digest with identical input IDs and zero cached tokens.
+Decode improved in all 18 pairs. Medians exclude the warmup request.
+
+| Input | Parent tok/s | Revised tok/s | Parent elapsed s | Revised elapsed s |
+|---|---:|---:|---:|---:|
+| 74 | 68.84 | 73.95 | 2.067 | 1.939 |
+| 508 | 68.06 | 72.87 | 2.633 | 2.508 |
+| 2492 | 65.95 | 70.58 | 5.219 | 5.089 |
+
+### Fresh oMLX 0.8.7 comparison
+
+Repeat the 64-output protocol under [Serving the same weights](#serving-the-same-weights)
+with the revised GoAI build and oMLX. Alternate process order in
+four pairs, starting with GoAI. Each server handles the seven cases
+in table order after warmup. The first 74-token case and its repeat
+are both uncached. Times are median seconds.
+
+| Input | GoAI first | oMLX first | GoAI tok/s | oMLX tok/s | GoAI total | oMLX total |
+|---|---:|---:|---:|---:|---:|---:|
+| 74 first | 0.224 | 0.362 | 73.56 | 74.82 | 1.081 | 1.204 |
+| 74 repeat | 0.196 | 0.339 | 73.47 | 74.77 | 1.054 | 1.181 |
+| 136 | 0.287 | 0.443 | 73.88 | 74.67 | 1.139 | 1.287 |
+| 198 | 0.368 | 0.563 | 73.13 | 74.14 | 1.230 | 1.413 |
+| 260 | 0.469 | 0.675 | 73.54 | 74.38 | 1.326 | 1.522 |
+| 508 | 0.761 | 1.074 | 73.14 | 73.79 | 1.622 | 1.929 |
+| 2492 | 3.292 | 5.227 | 70.78 | 71.21 | 4.181 | 6.112 |
+
+GoAI completed all 28 paired requests sooner. oMLX maintained
+higher median decode throughput at every length. The engines
+produced identical text in 20 pairs and differed at 198 and 2492
+inputs as in the earlier run. Those two cases compare different
+generated histories. The forced-ID comparison above isolates the
+GoAI change from that effect.

@@ -1099,10 +1099,47 @@ func (d *Decoder) recordFFNRows(r recorder, experts expertMixRecorder, b block, 
 // weighted expert outputs to the residual. Resident expert banks use indexed
 // routing. Individual expert weights use the recorder's per-expert dispatch.
 func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int, selected []int) error {
+	if b.hostMoE == nil && b.moeBank != nil {
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+		if err := b.moeRouter.record(r, in, d.moeGate.b, rows); err != nil {
+			return err
+		}
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+		if rows == 1 && len(selected) == 0 && d.qwen35 != nil && d.qwen35.mlx4Experts {
+			if used, err := d.recordMLX4SharedMoE(r, b, in); used || err != nil {
+				return err
+			}
+		}
+	}
 	if err := d.recordRoutedMoE(r, experts, b, in, rows, selected); err != nil {
 		return err
 	}
 	return d.recordSharedExpert(r, b, in, rows)
+}
+
+// The single-row MLX4 kernel appends the shared expert after the eight
+// normalized routes. Declining it leaves the router logits ready for MoEAdd.
+func (d *Decoder) recordMLX4SharedMoE(r recorder, b block, in buffer) (bool, error) {
+	native, ok := r.(interface {
+		MLX4SharedMoE(input, logits, residual, scalar buffer, bank, gate, up, down qweight) (bool, error)
+	})
+	if !ok || d.moeRaw || d.moeSigmoid || d.routedScale != 1 || b.moeSelectionBias != nil ||
+		b.routerBias != nil || b.expertBias[0] != nil || b.moeSharedWidth != d.hidden || b.moeShared.wGU != nil {
+		return false, nil
+	}
+	scalar, scalarOK := b.moeSharedGate.(f32Linear)
+	gate, gateOK := b.moeShared.wG.(quantLinear)
+	up, upOK := b.moeShared.wU.(quantLinear)
+	down, downOK := b.moeShared.wD.(quantLinear)
+	if !scalarOK || scalar.n != 1 || scalar.k != d.d || !gateOK || !upOK || !downOK ||
+		gate.float32Projection || up.float32Projection || down.float32Projection {
+		return false, nil
+	}
+	return native.MLX4SharedMoE(in, d.moeGate.b, d.dx.b, scalar.w, b.moeBank, gate.w, up.w, down.w)
 }
 
 // packedSharedMaxRows is the largest batch that reads a packed shared expert
@@ -1168,15 +1205,6 @@ func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block
 		return d.recordHostExperts(r, b.hostMoE, in, rows)
 	}
 	if b.moeBank != nil {
-		if err := recordBarrier(r); err != nil {
-			return err
-		}
-		if err := b.moeRouter.record(r, in, d.moeGate.b, rows); err != nil {
-			return err
-		}
-		if err := recordBarrier(r); err != nil {
-			return err
-		}
 		if b.routerBias != nil {
 			if err := r.AddBias(d.moeGate.b, b.routerBias, d.moeGate.b, rows, d.nExperts); err != nil {
 				return err

@@ -40,7 +40,7 @@ type qwen35Scratch struct {
 // prompt chunk.
 type qwen35Decoder struct {
 	groupedExpertPrefill       bool
-	mlx4ExpertPrefill          bool
+	mlx4Experts                bool
 	nextPos                    int
 	prefillRows                int
 	visionSections             [4]int
@@ -370,7 +370,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if supported, ok := dev.(interface{ SupportsF32Q8Prefill() bool }); ok && !d.waitsForHost() &&
 		d.kvStorage == kvF16 && len(d.blocks) == 40 && d.d == 2048 && d.hidden == 512 && d.topK == 8 && d.nExperts == 256 {
 		d.qwen35.groupedExpertPrefill = qwen35Q8BlockMatrices(raw) && supported.SupportsF32Q8Prefill()
-		d.qwen35.mlx4ExpertPrefill = qwen35MLX4Experts(raw, len(d.blocks))
+		d.qwen35.mlx4Experts = qwen35MLX4Experts(raw, len(d.blocks))
 	}
 
 	if draft, draftErr := model.MTP(); draft != nil || draftErr != nil {
@@ -659,7 +659,7 @@ type groupedPrefillRecorder interface{ SetGroupedExpertPrefill(bool) }
 // Short MLX4 prompts use FP32 dense projections together with grouped
 // experts. Keep the existing path for decode and ordinary wide batches.
 func (q *qwen35Decoder) mlx4PromptRecorder(r recorder, rows int) groupedPrefillRecorder {
-	if !q.mlx4ExpertPrefill || rows < 32 || rows >= 256 {
+	if !q.mlx4Experts || rows < 32 || rows >= 256 {
 		return nil
 	}
 	group, _ := r.(groupedPrefillRecorder)

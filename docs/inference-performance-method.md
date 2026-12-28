@@ -1284,6 +1284,15 @@ Compare complete output and response time in both cases.
     before timing long generations on the complete checkpoint.
     [MLX4 indexed experts](perf-notes-omlx.md#four-channel-indexed-mlx4-experts).
 
+86. When a shared expert has the same width as routed experts, test an
+    extra slot in the projection grid. Normalize only the original
+    routes and add the shared result last. Measure a separate scalar
+    gate alongside the projections and a gate inside the kernel. Count
+    threadgroup storage even for a branch taken by only one group.
+    Compare full-vocabulary rows at fixed histories before timing
+    streamed text. A lower dispatch count can still increase latency.
+    [Shared MLX4 expert](perf-notes-omlx.md#shared-mlx4-expert-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

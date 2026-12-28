@@ -3,6 +3,7 @@
 package metal
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"slices"
@@ -109,5 +110,85 @@ func TestSharedExpertAddFallback(t *testing.T) {
 	}
 	if used, err := r.SharedExpertAdd(nil, nil, nil, nil, 1, 2048); err == nil || used || !rec.pendingBarrier {
 		t.Fatal("invalid buffers accepted or pending barrier lost")
+	}
+}
+
+// Give every routed matrix the same constant weight. The top-eight
+// probabilities sum to one, so the routed contribution is independent of
+// the logits. The ninth projection must use its own sigmoid factor.
+func TestMLX4SharedMoE(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	const dim, hidden, experts = 2048, 512, 256
+	upload := func(data []float32) *DeviceBuffer {
+		b, err := NewDeviceBufferF32(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.Release)
+		return b
+	}
+	// A group has a BF16 scale and bias followed by eight code words.
+	// Zero codes and bias 1/dim make each routed output SiLU(1)/4.
+	data := make([]float32, experts*hidden*dim/64*9)
+	for i := 0; i < len(data); i += 9 {
+		data[i] = 1.0 / dim
+	}
+	storage := upload(data)
+	bank := &residentMoE{dim: dim, hidden: hidden, experts: experts, gateType: qtMLX4, downType: qtMLX4}
+	for i := range bank.handles {
+		bank.handles[i] = storage.handle
+	}
+	dense := func(n, k int, code byte) *ResidentQWeight {
+		raw := make([]byte, n*k/64*36)
+		for i := 0; i < len(raw); i += 36 {
+			binary.LittleEndian.PutUint16(raw[i:], uint16(math.Float32bits(1/float32(k))>>16))
+			for j := 4; j < 36; j++ {
+				raw[i+j] = code * 17
+			}
+		}
+		w, err := (Backend{}).UploadQuant(raw, qtMLX4, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { w.Close() })
+		return w.(*ResidentQWeight)
+	}
+	gate, up, down := dense(hidden, dim, 2), dense(hidden, dim, 3), dense(dim, hidden, 1)
+	ones := make([]float32, dim)
+	for i := range ones {
+		ones[i] = 1
+	}
+	input, logits := upload(ones), upload(make([]float32, experts))
+	for _, score := range []float32{-10, 0, 2} {
+		scalar := make([]float32, dim)
+		scalar[dim-1] = score
+		weights, out := upload(scalar), upload(ones)
+		rec, err := NewConcurrentRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rec.Free()
+		r := decodeRecorder{rec}
+		if used, err := r.MLX4SharedMoE(input, logits, out, weights, bank, gate, up, gate); used || err != nil {
+			t.Fatalf("wrong down shape: used=%t err=%v", used, err)
+		}
+		if used, err := r.MLX4SharedMoE(input, logits, out, weights, bank, gate, up, down); !used || err != nil {
+			t.Fatalf("used=%t err=%v", used, err)
+		}
+		if err := r.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]float32, dim)
+		if err := out.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		want := 1 + 0.25/(1+math.Exp(-1)) + 6/(1+math.Exp(-2))/(1+math.Exp(-float64(score)))
+		for i, x := range got {
+			if !(math.Abs(float64(x)-want) < 1e-5) {
+				t.Fatalf("score %g element %d got %g want %g", score, i, x, want)
+			}
+		}
 	}
 }
