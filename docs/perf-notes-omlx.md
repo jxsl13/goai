@@ -2857,3 +2857,114 @@ finished sooner in all 24 paired batches. The six-client case had
 identical text in every pair and finished 46% sooner by median.
 Only 39 of 150 texts agreed overall, so different histories limit
 the other comparisons to end-to-end timing.
+
+## Short MLX4 expert crossover on M2 Pro
+
+With four clients, 72 input tokens each left 28 cache rows after the
+first 256-row pass. Adding one token per client brought the remainder
+to 32 and made the batch faster. Investigate this inversion by varying
+the number of cache rows independently of the number of clients.
+Use parent `a727af61a`, Go 1.27.5, the 19-core M2 Pro with 32 GiB
+and the full Qwen3.6-35B-A3B-4bit checkpoint.
+
+### Select the minimum number of rows
+
+In a trial, allow grouped expert products from eight cache rows.
+Preserve dense projection precision. For a single client the scheduler
+reserves one input token for sampling. With 8 and 12 cache rows,
+median time to first text increased from 52.1 to 56.9 ms and from
+67.1 to 70.4 ms respectively. At 16 cache rows the gain was 1.7 ms.
+At 24 through 31 cache rows the observed gains were 12–25 ms on the
+sampled widths. Choose 24 as the conservative cutoff. At 24 rows the
+router assigns 192 slots across 256 experts, so an average of one
+assignment per expert is too strict for this workload.
+
+The new range requires a full paged cache-only pass on M2 Pro,
+2048 input and 512 hidden features, 256 resident MLX4 experts and
+eight routes per row. Keep the existing paths for decode, partial
+output selections and mixed batches. The dense FP32 cutoff and
+the partial chunk merge threshold stay at 32 rows.
+
+### Fresh process validation
+
+Use the [short batch protocol](#http-prompt-groups) with an explicit
+256-row microbatch, eight slots, 2048 tokens per client, eight greedy
+outputs, speculation and calibration off, no prompt reuse and no
+vision projector. Warm with one 37-token request. Launch revision,
+parent, parent, revision. Each launch began after three 0% GPU
+samples. Run the table in order for four cycles per launch, rotating
+by three positions each cycle. Measure from the earliest send until
+every client receives nonempty text. Medians in ms over eight batches
+per build follow.
+
+| Clients | Inputs each | Last cache pass rows | Parent | Revised |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 8 | 53.7 | 53.6 |
+| 1 | 17 | 16 | 78.0 | 78.8 |
+| 1 | 24 | 23 | 102.3 | 102.2 |
+| 1 | 25 | 24 | 104.8 | 92.9 |
+| 1 | 26 | 25 | 112.4 | 98.3 |
+| 1 | 27 | 26 | 115.3 | 98.7 |
+| 1 | 28 | 27 | 117.7 | 99.5 |
+| 1 | 29 | 28 | 120.8 | 100.6 |
+| 1 | 30 | 29 | 123.2 | 101.3 |
+| 1 | 31 | 30 | 126.1 | 102.7 |
+| 1 | 32 | 31 | 128.7 | 103.8 |
+| 1 | 33 | 32 | 124.6 | 124.5 |
+| 4 | 70 | 20 | 455.1 | 454.7 |
+| 4 | 71 | 24 | 465.4 | 432.1 |
+| 4 | 72 | 28 | 481.9 | 441.2 |
+| 4 | 73 | 32 | 448.6 | 448.3 |
+| 8 | 36 | 24 | 472.8 | 433.8 |
+
+All 288 response text digests matched their counterparts. The revised
+build delivered text sooner in all 64 single-client comparisons within
+the new range. The row counts assume simultaneous admission. Check
+the actual dispatch independently with
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^TestMLX4ShortCacheDispatch$' -count=1 -v
+```
+
+The test checks Metal profiling events for grouped expert products at
+24, 31 and 32 rows, with 23 as a control. Only 32 uses FP32 dense
+prefill projections among these four cases.
+
+### Short cache vocabulary replay
+
+Use the [fixed history procedure](#numerical-replay) with 256-row
+passes and compare all 248320 scores per output step. Run 16 steps
+at single-client input lengths 8, 9, 13, 16, 17, 19, 21, 24, 25, 27,
+29, 31, 32 and 33. Run eight steps at 2 × 13, 3 × 9, 4 × 7, 4 × 70,
+4 × 71, 4 × 72, 4 × 73 and 8 × 36.
+
+Both GoAI builds agreed on all 488 winners. Minimum cosine between
+builds was 0.997313 and maximum softmax total variation was 0.047234.
+The controls outside the new dispatch range reproduced the parent's
+scores exactly.
+
+Use MLX 0.32.0 and MLX-LM 0.31.3 with the same weights and FP32
+activations as an independent reference. Both builds matched 481/488
+winners. Both missed the 0.995 cosine or 0.10 TV threshold on the
+same 20 rows. The worst TV changed from 0.252995 to 0.253598 at
+4 × 72. All single-client cases in the new range passed both
+thresholds and matched every reference winner. A change in the
+expert reduction order can still affect close predictions.
+
+### Automatic planning on short requests
+
+Use 12 English and four German prompts covering programming,
+translation, explanations, arithmetic and writing. Tokenize locally
+with the checkpoint tokenizer and send IDs. Request 16 greedy outputs.
+Keep default prompt caching enabled, require zero cache hits and leave
+parallelism, context and speculation automatic. Warm each launch with
+37 input tokens. Run parent, revision, revision, parent with separate
+homes. All three GPU samples before each launch were zero. Both builds
+measured eight slots, 256 standalone rows and 56 mixed rows on first
+launch, then reused their calibration caches.
+
+Thirteen prompts of 25–32 tokens exercised the new range. All 26
+comparisons improved. Median first text fell from 123.6 to 99.4 ms
+and completion fell from 321.3 to 296.5 ms. On three control prompts
+of 23, 24 and 34 tokens, median first text changed from 105.2 to
+104.2 ms. All 32 response texts matched the parent.

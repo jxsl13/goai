@@ -11344,9 +11344,11 @@ static bool moe_can_group(int gateType, int downType, bool biased, bool squared,
     if (groupedPrefill && gDeviceIsM2Pro && qwen35 && rows > 64 && rows == batchRows) minimum = 2;
     // Retain the full batch's reduction order when only some rows reach the head.
     bool mlx4 = gateType == 1000 && downType == 1000;
-    // Qwen3.6 MLX4 reuses weights even at one assignment per expert
-    // on average. Keep the 32-row floor and the original batch width.
+    // The short MLX4 cache path breaks even below one assignment per
+    // expert. Only a complete batch can use the lower threshold.
     if (mlx4 && groupedPrefill && gDeviceIsM2Pro && quant_prefill_f32_pipeline(true)) {
+        if (batchRows < 32 && rows == batchRows && dim == 2048 && hidden == 512 && experts == 256 && topK == 8)
+            return batchRows >= 24 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
         minimum = 1;
     }
     return batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || mlx4 || gptOSS || squared) &&

@@ -1418,6 +1418,14 @@ Compare complete output and response time in both cases.
      each pass still respects its own token budget.
      [Short MLX4 spans](perf-notes-omlx.md#short-spans-across-a-256-row-pass-boundary).
 
+102. When an extra input token reduces latency, count the rows that
+     actually reach the last GPU pass. Check the same width with one
+     client and several clients. Sweep below the current cutoff to
+     find the break-even point. Retest every enabled width and its
+     immediate neighbors, then inspect dispatch labels to verify that
+     unrelated projection kernels stayed on their original paths.
+     [Short MLX4 crossover](perf-notes-omlx.md#short-mlx4-expert-crossover-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

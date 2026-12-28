@@ -138,6 +138,14 @@ func TestMLX4PromptGrouping(t *testing.T) {
 		pagedCache, grouped, fp32 bool
 	}{
 		{nil, 32, true, false, false},
+		{[]int{23}, 0, true, false, false},
+		{[]int{24}, 0, true, true, false},
+		{[]int{12, 12}, 0, true, true, false},
+		{[]int{7, 7, 7, 7}, 0, true, true, false},
+		{[]int{31}, 0, false, false, false},
+		{[]int{31}, 1, true, false, false},
+		{[]int{32}, 0, true, true, true},
+		{[]int{128, 128}, 0, true, false, false},
 		{[]int{74}, 0, false, true, true},
 		{[]int{32, 32}, 0, true, true, true},
 		{[]int{32, 31}, 0, true, true, false},
@@ -153,7 +161,7 @@ func TestMLX4PromptGrouping(t *testing.T) {
 			spans[i] = metalTokenSpan{start: start, rows: n}
 			start += n
 		}
-		grouped, fp32 := mlx4PromptGrouping(spans, tc.pagedCache)
+		grouped, fp32 := mlx4PromptGrouping(start, spans, tc.pagedCache)
 		if grouped != tc.grouped || fp32 != tc.fp32 {
 			t.Errorf("%+v: grouped=%t fp32=%t", tc, grouped, fp32)
 		}

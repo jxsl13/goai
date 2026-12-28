@@ -7,7 +7,9 @@ import (
 	"math"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/format/mlx"
 	"github.com/jxsl13/goai/internal/testutil"
@@ -200,5 +202,37 @@ func checkMLX4Report(t *testing.T, slots int, want []int32) {
 			t.Fatalf("position %d: got %d want %d", i+1, next[slots-1], expected)
 		}
 		ids = next
+	}
+}
+
+// Observe the actual Metal dispatch on both sides of the short cache
+// threshold. Grouping the experts must not widen the dense products.
+func TestMLX4ShortCacheDispatch(t *testing.T) {
+	if !metal.RecorderProfilingAvailable() {
+		t.Skip("requires Metal timestamps")
+	}
+	b := openMLX4ExpertBatch(t, 2)
+	ops := &b.model.ops
+	original := ops.newRecorder
+	defer func() { ops.newRecorder = original }()
+	for _, rows := range []int{23, 24, 31, 32} {
+		var profile backend.RecorderProfile
+		ops.newRecorder = func() (recorder, error) {
+			return metal.Backend{}.NewDecodeProfilingRecorder(2048, &profile)
+		}
+		seq := b.NewSequence()
+		err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{mlx4ReportPrompt(0)[:rows]})
+		seq.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var grouped, fp32 bool
+		for _, event := range profile.Events {
+			grouped = grouped || event.Label == "moe.grouped_mm"
+			fp32 = fp32 || event.Label == "qmatmul.mlx4.prefill_f32"
+		}
+		if len(profile.Events) == 0 || grouped != (rows >= 24) || fp32 != (rows >= 32) {
+			t.Errorf("%d rows: events=%d grouped=%t fp32=%t", rows, len(profile.Events), grouped, fp32)
+		}
 	}
 }

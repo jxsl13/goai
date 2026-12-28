@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, Qwen3.6 MLX4 cache passes with 24–31 rows can share routed expert reads. With 32 input tokens on the 35B-A3B checkpoint, median time to first text fell from 129 to 104 ms. The changed reduction order can affect close predictions (#2363, #1928).
+
 - On M2 Pro, short MLX4 prompt spans can share expert reads across requests. With an explicit 256-row microbatch, eight concurrent 64-token Qwen3.6-35B-A3B requests finished in 1034 instead of 1826 ms by median. The earliest text arrived 199 ms later. Grouping changes reduction order and can affect close predictions (#2363, #1928).
 
 - On M2 Pro, automatic 256-row Qwen MLX4 prefill can share expert reads with the last partial chunk of a lone prompt. At 321 inputs on Qwen3.6-35B-A3B-4bit, median time to first text fell from 552 to 498 ms with prompt reuse off. Required prefix checkpoints still split the pass (#1928, #2363).
