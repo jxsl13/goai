@@ -1470,3 +1470,81 @@ For the 128-step forced history above, vectorizing the FP32 router
 took 1.748 s versus 1.742 s. Writing the next convolution history
 during preparation cut the event count from 732 to 672 but still
 took 1.742 s. Both matched the original digest.
+
+## Packed Qwen router on M2 Pro
+
+Use parent `fb54d4ab2`, Go 1.27.5 and the full Qwen3.6-35B-A3B-4bit
+model above. The MLX loader expands 8-bit router groups into FP32.
+The 40 routers each have 256 experts and 2048 input features, so
+reading every weight once takes 80 MiB per decode step. The optional
+single-row representation stores two FP32 parameters and 64 byte
+codes per group, or 22.5 MiB across the model. Keeping FP32 for
+prefill and fallback increases retained weight storage by 22.5 MiB.
+
+Inspect the range of the original byte codes in the 327,680 router
+groups. In 265,286 groups the maximum minus minimum is 255, and in
+62,394 it is 254. Try these two divisors on the FP32 range. Reject
+the packed matrix if any weight fails bitwise reconstruction.
+The product of a byte and the accepted step is
+exact in FP32. Keep the 128 partial sums and shuffle order of the
+original narrow matrix-vector kernel. One threadgroup owns one
+expert. Test exact projection outputs and all 40 trained dispatches.
+
+```sh
+go test ./nlp/gpu ./backend/metal -run 'TestPack(ed)?Router$' -count=1
+GOAI_TEST_MLX_QWEN36_35B="$MODEL" go test ./cmd/gollama -run TestMLXQwen36ExpertPrefill -count=1
+```
+
+To measure packing alone, load only the 40 MLX router matrices
+and benchmark one full pass over them after loading. The reference
+packer sorts each 64-value group and tries the smallest positive
+spacing. Compare every packed word with the reference before
+timing. Both produced identical bytes. Median time across three
+Go benchmark runs fell from 594 to 52 ms. This excludes upload,
+checkpoint I/O and GPU compilation.
+
+Repeat the [fixed-history protocol](#dispatch-and-numerical-checks).
+Median summed router timestamps over the last seven profiled steps
+fell from 0.686 to 0.398 ms. A transposed FP32 control took 0.650 ms.
+Compare unprofiled wall time separately. For 128 forced steps the
+median of five runs was 1.738 s on the parent, 1.755 s transposed
+and 1.699 s packed. The digests of the sampled full FP32 vocabulary
+rows and greedy IDs matched, as did the seven-prefix sweep.
+
+### Packed router serving comparison
+
+Use six alternating fresh pairs, 128 greedy outputs and the
+[paired serving setup](#paired-serving-results). All 36 timed
+responses matched the parent by text digest. Decode improved in 17
+of 18 pairs. Median process launch to readiness rose from 10.94
+to 11.04 seconds. Median total request time at 2492 inputs rose
+slightly as the first text arrived 22 ms later.
+
+| Inputs | Parent tok/s | Packed tok/s | Parent total s | Packed total s |
+|---|---:|---:|---:|---:|
+| 74 | 73.47 | 74.76 | 1.951 | 1.914 |
+| 508 | 72.85 | 73.89 | 2.509 | 2.483 |
+| 2492 | 70.07 | 70.89 | 5.109 | 5.115 |
+
+For a fresh comparison with oMLX 0.8.7, repeat the
+[64-output protocol](#serving-the-same-weights) in four alternating pairs.
+Confirm identical input IDs and zero reused tokens. Medians follow.
+
+| Inputs | GoAI tok/s | oMLX tok/s | GoAI total s | oMLX total s |
+|---|---:|---:|---:|---:|
+| 74 first | 74.34 | 74.85 | 1.065 | 1.199 |
+| 74 repeat | 74.42 | 74.70 | 1.027 | 1.181 |
+| 136 | 75.02 | 74.65 | 1.112 | 1.287 |
+| 198 | 74.18 | 74.14 | 1.203 | 1.413 |
+| 260 | 74.57 | 74.33 | 1.304 | 1.522 |
+| 508 | 74.20 | 73.77 | 1.606 | 1.928 |
+| 2492 | 71.31 | 71.31 | 4.197 | 6.114 |
+
+GoAI decoded faster in 19 of 28 pairs and completed 27 sooner.
+The first 74-token request in the first GoAI launch took 1.052 s
+to first text and 1.901 s total. Keep that outlier in the sample.
+The two engines matched text in 20 pairs and differed at 198 and
+2492 inputs. Small differences in decode rates warrant caution.
+In a separate four-pair run with the slower sorting packer and
+identical packed bytes, GoAI won 20 decode comparisons and all
+28 total times. Both runs favored oMLX decode at 74 inputs.

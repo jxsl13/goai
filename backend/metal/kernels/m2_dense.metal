@@ -43,6 +43,32 @@ kernel void dense_matvec_narrow(device const float *x [[buffer(0)]],
     }
 }
 
+// Each threadgroup projects one expert. Preserve dense_matvec_narrow's
+// 128 partial sums and both levels of its eight-way reduction.
+kernel void packed_router(device const float *x [[buffer(0)]],
+    device const float *weights [[buffer(1)]], device float *out [[buffer(2)]],
+    uint col [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+    constexpr uint groupWords = 18, groups = 2048 / 64;
+    weights += col * groups * groupWords;
+    float sum = 0;
+    #pragma clang loop unroll(full)
+    for (uint j = 0; j < groups / 2; j++) {
+        device const float *g = weights + groupWords * (2*j + tid/64);
+        uchar code = ((device const uchar *)(g + 2))[tid%64];
+        float value = float(code) * g[0] + g[1];
+        sum = fma(x[j*128 + tid], value, sum);
+    }
+    for (ushort d = 1; d < 8; d *= 2) sum += simd_shuffle_xor(sum, d);
+    threadgroup float partials[16];
+    if (tid % 8 == 0) partials[tid/8] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < 8) {
+        sum = partials[tid] + partials[tid + 8];
+        for (ushort d = 1; d < 8; d *= 2) sum += simd_shuffle_xor(sum, d);
+        if (tid == 0) out[col] = sum;
+    }
+}
+
 struct RMSNormMatVecShape {
     uint width, outputs;
     float eps;

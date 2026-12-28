@@ -13,6 +13,10 @@ func hybridMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) (Model
 	c := model.Config
 	m := newMemoryProfile(raw, len(c.Recurrent))
 	m.MetalWeights += hybridRepackedWeightBytes(raw, model)
+	// Budget the optional single-row router alongside the prefill weights.
+	if len(model.Layers) == 40 && c.Dim == routerWidth && qwen35MLX4Experts(raw, len(model.Layers)) {
+		m.MetalWeights += int64(len(model.Layers)) * routerPackedSize * 4
+	}
 	routed := 0
 	for _, layer := range model.Layers {
 		if layer.MoE != nil {

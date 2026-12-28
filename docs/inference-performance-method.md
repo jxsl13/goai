@@ -1302,6 +1302,15 @@ Compare complete output and response time in both cases.
     reference test. Check first use separately from warm throughput.
     [MLX4 expert tiles](perf-notes-omlx.md#short-mlx4-expert-tiles-on-m2-pro).
 
+88. Compare on-disk and resident bytes for every projection that runs
+    once per layer. Measure a transpose alone before adding compression.
+    For a routing decision, check every reconstructed weight bitwise
+    and preserve the original reduction order. Compare all router logits,
+    then the full vocabulary at fixed token histories. Include the
+    retained prefill copy in the memory budget and time cold startup
+    separately from steady decode.
+    [Packed router](perf-notes-omlx.md#packed-qwen-router-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
