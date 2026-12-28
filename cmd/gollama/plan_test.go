@@ -522,6 +522,24 @@ func TestDensePromptFallback(t *testing.T) {
 	}
 }
 
+func TestMixedProbeRespectsStallBudget(t *testing.T) {
+	policy := AdmissionPolicy{StallBudget: 200 * time.Millisecond}
+	cal := &gpu.Calibration{Prompt: []gpu.PromptTiming{
+		{Rows: 256, Active: 1, Prefill: 390 * time.Millisecond, Mixed: 405 * time.Millisecond},
+		{Rows: 56, Active: 1, Mixed: 170 * time.Millisecond},
+	}}
+	if got, _ := choosePromptChunk(cal, policy, 2, 512); got != 56 {
+		t.Fatalf("measured width %d, want 56", got)
+	}
+	if got, _ := choosePromptChunk(cal, policy, 2, 40); got != defaultPromptChunk {
+		t.Fatalf("scratch limit allowed %d rows", got)
+	}
+	policy.StallBudget = 150 * time.Millisecond
+	if got, _ := choosePromptChunk(cal, policy, 2, 512); got != defaultPromptChunk {
+		t.Fatalf("stall budget allowed %d rows", got)
+	}
+}
+
 func TestPlanPreservesMeasuredMixedRows(t *testing.T) {
 	model := plannerFixture(t)
 	model.TrainedContext = 2048

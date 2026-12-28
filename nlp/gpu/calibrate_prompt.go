@@ -85,20 +85,29 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 	return nil
 }
 
-// A decoder may reserve one row inside the scheduler's default tile for
-// the active sequence. Probe that shared forward before a standalone
-// prefill median can consume the rest of the startup budget.
+// Probe a useful mixed width before standalone prompt measurements
+// consume the startup budget. A decoder may share one forward pass or
+// run the prompt and decode separately within the same iteration.
 func (r calibrationRun) sharedPrompt(prefill gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, capacity, contextLimit int, decodeStep time.Duration) (PromptTiming, error) {
 	if mixed == nil || capacity < 2 || contextLimit < 2 || !r.hasSamples(decodeStep, calibrationSteps) {
 		return PromptTiming{}, nil
 	}
-	limit := min(defaultMixedPromptRows, contextLimit)
-	width := mixed.mixedPromptRows(1, limit, limit)
-	if r.tokenBudget > 0 {
-		width = min(width, r.tokenBudget-1)
+	width := 0
+	if preferred, ok := mixed.(interface{ mixedProbeRows() int }); ok {
+		width = preferred.mixedProbeRows()
 	}
-	if width <= 0 || width >= defaultMixedPromptRows || !mixed.canMix(1, width+1) {
-		return PromptTiming{}, nil
+	// Reserve one token and at least one KV page for the active stream.
+	if width <= 0 || width > contextLimit ||
+		r.tokenBudget > 0 && width >= r.tokenBudget ||
+		r.poolPages > 0 && metalKVPages(width) >= r.poolPages {
+		limit := min(defaultMixedPromptRows, contextLimit)
+		width = mixed.mixedPromptRows(1, limit, limit)
+		if r.tokenBudget > 0 {
+			width = min(width, r.tokenBudget-1)
+		}
+		if width <= 0 || width >= defaultMixedPromptRows || !mixed.canMix(1, width+1) {
+			return PromptTiming{}, nil
+		}
 	}
 	groups := [][]int32{{r.tokens[0]}, r.sampleTokens(width)}
 	duration, err := r.median(decodeStep, func() (time.Duration, error) {

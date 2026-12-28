@@ -69,12 +69,15 @@ func (b *batchedMetalDecoder) canMergeExpertTail(fullRows, chunk, tail int) bool
 // the savings disappeared as the combined pass approached 1536 rows.
 func (d *Decoder) mergeMLX4Tail(fullRows, chunk, tail int) bool {
 	const maxRows = 1280
-	if chunk != metalBatchTile || fullRows < chunk || tail < groupedExpertRows || tail >= chunk || fullRows > maxRows-tail ||
-		d.qwen35 == nil || !d.qwen35.mlx4Experts || d.expertStream != nil || len(d.blocks) == 0 {
+	return chunk == metalBatchTile && fullRows >= chunk && tail < chunk && fullRows <= maxRows-tail && d.groupsMLX4Prompt(tail)
+}
+
+func (d *Decoder) groupsMLX4Prompt(rows int) bool {
+	if rows < groupedExpertRows || d.qwen35 == nil || !d.qwen35.mlx4Experts || d.expertStream != nil || len(d.blocks) == 0 {
 		return false
 	}
 	bank, ok := d.blocks[0].moeBank.(interface{ GroupsMLX4Prompt(int) bool })
-	return ok && bank.GroupsMLX4Prompt(tail)
+	return ok && bank.GroupsMLX4Prompt(rows)
 }
 
 // prefillMergedExperts appends chunks of one prompt in a single
