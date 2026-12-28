@@ -219,7 +219,7 @@ func TestStateReadersSeeVerifiedRows(t *testing.T) {
 			return seq.(*metalBatchSequence).slot
 		}},
 		{"merged prompt", []int{1024}, func(t *testing.T, b *batchedMetalDecoder, seqs []gpudecode.BatchSequence) int {
-			check(t, b.prefillMergedExperts(seqs[0], make([]int32, 64), 32))
+			check(t, b.prefillMergedExperts(seqs[0], make([]int32, 64), 32, nil))
 			return 0
 		}},
 		{"park prompt", []int{1024}, func(t *testing.T, b *batchedMetalDecoder, seqs []gpudecode.BatchSequence) int {

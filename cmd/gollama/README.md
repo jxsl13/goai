@@ -1271,10 +1271,15 @@ full prefill chunk if the chunk covers at least 256 tokens, ends on a
 32-token page inside the shared text and leaves more prompt rows to
 process. This needs room for at least two checkpoints. It can cost an
 extra expert pass on the first request. With 256-row solo chunks and the
-default spacing, a new chat sharing 300 system tokens can reuse 256.
+default spacing, a new chat sharing 268 system tokens can reuse 256.
 On M2 Pro, eligible resident MLX4 experts also support a snapshot
 inside a wide prefill pass. A 512-row pass crossing a 454-token
 shared header can retain 448 tokens without splitting the projections.
+With two 256-row chunks sharing expert reads, GoAI can retain 416
+of those tokens. It leaves one extra page to keep short follow-ups
+on the grouped FP32 projection path. This replaces the earlier
+256-token checkpoint, so a different header that branches before
+token 416 may need a fresh prefill.
 Restoring a shorter suffix can introduce floating-point differences.
 For a Go scheduler, set `gpu.BatchRequest.SharedPrefix`.
 

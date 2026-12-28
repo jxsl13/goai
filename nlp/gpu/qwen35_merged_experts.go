@@ -86,8 +86,9 @@ func (d *Decoder) groupsMLX4Prompt(rows int) bool {
 // pass without scoring them. An expert's weights are read once for the rows of
 // all chunks. Everything else runs chunk by chunk with the buffers and shapes
 // of an ordinary pass, because the width of a product decides its rounding,
-// and rounding can change which experts a token selects.
-func (b *batchedMetalDecoder) prefillMergedExperts(sequence gpudecode.BatchSequence, prompt []int32, chunk int) error {
+// and rounding can change which experts a token selects. An optional
+// prefix ends inside the second chunk, whose scan saves the checkpoint.
+func (b *batchedMetalDecoder) prefillMergedExperts(sequence gpudecode.BatchSequence, prompt []int32, chunk int, prefix []int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.selectSequences([]gpudecode.BatchSequence{sequence}, 1); err != nil {
@@ -99,6 +100,10 @@ func (b *batchedMetalDecoder) prefillMergedExperts(sequence gpudecode.BatchSeque
 	}
 	if tail := len(prompt) % chunk; tail != 0 && !d.mergeMLX4Tail(len(prompt)-tail, chunk, tail) {
 		return fmt.Errorf("nlp/gpu: unsupported merged prefill tail of %d rows", tail)
+	}
+	if prefix != nil && (seq.length != 0 || len(prompt) > 2*chunk || len(prefix) <= chunk ||
+		len(prefix) >= len(prompt) || len(prefix)%metalKVPageTokens != 0) {
+		return fmt.Errorf("nlp/gpu: invalid merged checkpoint boundary")
 	}
 	tokens, states := b.promptInputs(len(prompt))
 	base := b.cacheBase(seq)
@@ -113,15 +118,29 @@ func (b *batchedMetalDecoder) prefillMergedExperts(sequence gpudecode.BatchSeque
 	if err := b.reservePaged(1); err != nil {
 		return err
 	}
-	if err := b.forwardMergedExperts(tokens, states, seq, chunk); err != nil {
+	var snapshot growBuffer
+	var replay *qwen35Replay
+	if prefix != nil && b.prefixes != nil && !seq.slotOnlyCache() && seq.maxSnapshots >= 0 {
+		snapshot = seq.promptState()
+		if snapshot.b != nil {
+			replay = &qwen35Replay{data: snapshot.b, rows: len(prefix) - chunk}
+		}
+	}
+	if err := b.forwardMergedExperts(tokens, states, seq, chunk, replay); err != nil {
+		if replay != nil {
+			b.releasePrefixState(snapshot)
+		}
 		b.invalidateRecurrent(1)
 		return err
+	}
+	if replay != nil {
+		b.publishReplay(seq, prefix, snapshot, sharedCheckpoint)
 	}
 	seq.length += len(prompt)
 	return nil
 }
 
-func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32, seq *metalBatchSequence, chunk int) error {
+func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32, seq *metalBatchSequence, chunk int, replay *qwen35Replay) error {
 	b.dropNextDecode()
 	if err := b.settleFolds(); err != nil {
 		return err
@@ -186,6 +205,9 @@ func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32
 				group.SetGroupedExpertPrefill(count < chunk)
 			}
 			part := metalTokenSpan{rows: count, slot: seq.slot, pos: seq.length + at}
+			if at == chunk {
+				part.replay = replay
+			}
 			if err := r.Blit(residual, at*width, d.dx.b, 0, count*width); err != nil {
 				return err
 			}

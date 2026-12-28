@@ -1501,6 +1501,14 @@ Compare complete output and response time in both cases.
      greedy winner, cosine and total variation.
      [Wide MLX4 pass](perf-notes-omlx.md#short-header-snapshots-inside-a-wide-mlx4-pass).
 
+112. When one operation spans multiple prefill chunks, distinguish
+     the cache position in the full prompt from the offset inside the
+     current chunk. Test a checkpoint just inside the next chunk and
+     one row before its end. Check a queued branch that must stop the
+     merge. Alternate related headers to measure the cost of moving a
+     checkpoint beyond their common prefix.
+     [Merged header checkpoints](perf-notes-omlx.md#shared-headers-in-the-second-merged-chunk).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

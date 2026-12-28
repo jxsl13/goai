@@ -153,7 +153,7 @@ type batchIteration struct {
 	checkpointLimit   int
 	checkpointSlots   int
 	prefixForks       []promptPrefixFork
-	saveShared        bool      // the first full chunk is inside a short system prompt
+	saveShared        bool      // save a checkpoint inside a short system prompt
 	mergeRows         int       // most prompt rows in a pass with merged experts
 	lastShared        time.Time // last step with several requests
 	mergeChunk        int       // chunk size of the current merged pass, or zero
@@ -811,12 +811,23 @@ const mergeQuietTime = time.Minute
 // before the token reserved for sampling.
 func (b *batchIteration) mergedRows(r *scheduledBatchRequest, chunk, ctxSize int) int {
 	rows := chunk
-	if b.saveShared || b.mergeRows < 2*chunk || r.mtp || r.background || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
+	if b.mergeRows < 2*chunk || r.mtp || r.background || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
 		return rows
 	}
 	merger, ok := b.mixed.(expertMerger)
 	if !ok || !merger.canMergeExperts(r.seq, chunk) {
 		return rows
+	}
+	// A second MLX4 chunk can save a shared page during its
+	// recurrent scan. Otherwise keep the first chunk checkpoint.
+	if b.saveShared {
+		d, ok := b.mixed.(*batchedMetalDecoder)
+		header := r.mergedHeaderEnd()
+		end := len(r.history) - 1
+		if !ok || r.drafts || chunk != metalBatchTile/2 || end > 2*chunk ||
+			header <= chunk || header >= end || !d.model.groupsMLX4Prompt(chunk) {
+			return rows
+		}
 	}
 	for rows+chunk <= b.mergeRows {
 		pos := r.pos + rows
@@ -857,7 +868,7 @@ func (b *batchIteration) savesPrompt(r *scheduledBatchRequest, pos, chunk int) b
 type expertMerger interface {
 	canMergeExperts(seq gpudecode.BatchSequence, chunk int) bool
 	canMergeExpertTail(fullRows, chunk, tail int) bool
-	prefillMergedExperts(seq gpudecode.BatchSequence, prompt []int32, chunk int) error
+	prefillMergedExperts(seq gpudecode.BatchSequence, prompt []int32, chunk int, prefix []int) error
 }
 
 // A shorter runnable prompt can take the extra turn if its remaining
@@ -1042,7 +1053,12 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		total += len(b.groups[rows+i])
 	}
 	if b.mergeChunk > 0 {
-		if err := b.mixed.(expertMerger).prefillMergedExperts(b.seqs[0], b.groups[0], b.mergeChunk); err != nil {
+		var prefix []int
+		if b.saveShared {
+			r := b.prefill[0]
+			prefix = r.history[:r.mergedHeaderEnd()]
+		}
+		if err := b.mixed.(expertMerger).prefillMergedExperts(b.seqs[0], b.groups[0], b.mergeChunk, prefix); err != nil {
 			return err
 		}
 	} else if d, prefix := b.scanHeader(solo, total); prefix != nil {
@@ -1103,7 +1119,7 @@ func (b *batchIteration) advancePrefill(rows int) {
 			r.rememberBlockPrefix(r.pos, branchCheckpoint)
 			continue
 		}
-		if b.saveShared {
+		if b.saveShared && b.mergeChunk == 0 {
 			r.rememberBlockPrefix(r.pos, sharedCheckpoint)
 			continue
 		}
