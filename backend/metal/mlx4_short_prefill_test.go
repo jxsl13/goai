@@ -258,7 +258,13 @@ func TestMLX4SharedActivationPack(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro Metal profiling")
 	}
-	const k, n, rows = 512, 4096, 512
+	for _, n := range []int{512, 1027, 2048, 4096} {
+		t.Run(fmt.Sprintf("N%d", n), func(t *testing.T) { testMLX4SharedPack(t, n) })
+	}
+}
+
+func testMLX4SharedPack(t *testing.T, n int) {
+	const k, rows = 512, 512
 	rng := rand.New(rand.NewPCG(2500, 64))
 	values := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range values.Storage().F32() {
@@ -292,7 +298,11 @@ func TestMLX4SharedActivationPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer x.Release()
-	for _, m := range []int{184, 185, 192, 507, 512} {
+	cases := []int{184, 185, 192, 507, 512}
+	if n < 4096 {
+		cases = []int{129, 184, 257, 443, 449, 511, 512}
+	}
+	for _, m := range cases {
 		t.Run(fmt.Sprint(m), func(t *testing.T) {
 			got := make([]float32, (m+1)*n)
 			const guard = 1234567
@@ -309,7 +319,7 @@ func TestMLX4SharedActivationPack(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer rec.Free()
-			// Match the decoder scratch policy, which keeps the short kernel through 512 rows for MLX4.
+			// Match the decoder scratch policy, including the 512-row fallback.
 			rec.noWeightCache = true
 			if err := rec.QMatMulResident(x, w, out, m); err != nil {
 				t.Fatal(err)
@@ -334,8 +344,21 @@ func TestMLX4SharedActivationPack(t *testing.T) {
 				}
 			}
 			count := 1
-			if m == 184 {
+			if n >= 4096 && m == 184 {
 				count = 3
+			}
+			for _, v := range got[m*n:] {
+				if v != guard {
+					t.Fatal("overwrote the guard row")
+				}
+			}
+			if n < 4096 && m == 512 {
+				// Aligned outputs use MPS. Ragged outputs use the FP32 matvec.
+				matvec := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "qmatmul.mlx4" })
+				if packs != 0 || products != 0 || (n%8 == 0 && profile.OmittedMPS == 0) || (n%8 != 0 && !matvec) {
+					t.Fatalf("unexpected 512-row fallback: %+v", profile)
+				}
+				return
 			}
 			if packs != count || products != count {
 				t.Fatalf("got %d packs and %d products, want %d each", packs, products, count)
@@ -343,11 +366,6 @@ func TestMLX4SharedActivationPack(t *testing.T) {
 			for i, v := range got[:m*n] {
 				if math.Float32bits(v) != math.Float32bits(want[i]) {
 					t.Fatalf("row %d column %d: got %g want %g", i/n, i%n, v, want[i])
-				}
-			}
-			for _, v := range got[m*n:] {
-				if v != guard {
-					t.Fatal("overwrote the guard row")
 				}
 			}
 		})

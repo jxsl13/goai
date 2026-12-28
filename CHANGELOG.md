@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, narrow MLX4 projections now pack activations once for partial batches of 129–511 rows. At 512 inputs the median time to first text on Qwen3.6-35B-A3B-4bit fell from 756 to 689 ms (#2363).
+
 - On M2 Pro, a partial final prompt chunk can share an expert pass with earlier chunks for resident Qwen3.6-35B-A3B-4bit. Median time to first text at 769 inputs fell from 1114 to 1037 ms with prompt reuse off (#2363).
 
 - On M2 Pro, the Qwen3.6-35B-A3B-4bit decoder can read an exact packed copy of the router weights. Median decode after 508 inputs rose from 72.85 to 73.89 tokens/s. Keeping FP32 for prefill costs 22.5 MiB extra across the model (#2363).

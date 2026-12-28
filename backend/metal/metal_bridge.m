@@ -8528,13 +8528,21 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     if (!m2Sources[M2Prefill] || m < 1 || (m == 1 && !outOffset)) return NO;
     const bool ragged = n % 8 != 0;
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
-    // A wide MLX4 projection can reuse its 64-row pipeline for every
-    // slice of a single activation pack. Only the final tile may be partial.
-    // Keep scratch within the 16 MiB reusable buffer limit.
+    // Share one compact pack across 64-row slices. Keep at most
+    // 512 x 16384 half values in the 16 MiB scratch buffer.
     const bool sharedPack = m > 128;
-    if (sharedPack && (m > 512 || qt != 1000 || !wideSum || mixed || n < 4096 || k > 16384 ||
-                       ((m + 7) / 8) % 8 != 0)) return NO;
-    const uint16_t packedTiles = (m + 7) / 8;
+    if (sharedPack && (m > 512 || qt != 1000 || !wideSum || mixed || k > 16384)) return NO;
+    uint16_t packedTiles = (m + 7) / 8;
+    if (sharedPack) {
+        if (n >= 4096) {
+            // Extra padded matrix work can outweigh the saved packing.
+            if (packedTiles % 8) return NO;
+        } else {
+            // Preserve the FP32 activations used by narrow 512-row products.
+            if (!gDeviceIsM2Pro || n < 512 || m == 512) return NO;
+            packedTiles = ((m + 63) / 64) * 8;
+        }
+    }
     const uint16_t tiles = sharedPack ? 8 : packedTiles;
     const bool grouped = mixed != NULL;
     const bool q6 = qt == 14;
@@ -8553,7 +8561,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     if (grouped && ragged) return NO;
     // With fewer output groups, 16-row slices provide more parallelism
     // when the token tiles divide evenly.
-    const bool compact = mapped && (tiles <= 3 || !pair || n >= 4096);
+    const bool compact = mapped && (sharedPack || tiles <= 3 || !pair || n >= 4096);
     const unsigned tilesPerLoad = compact ? 4 : pair ? 2 : 1;
     // Longer transformer prompts will also need attention. Start building
     // its library while the first projection compiles.
