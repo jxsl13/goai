@@ -1165,6 +1165,16 @@ Compare complete output and response time in both cases.
     to catch costs that a kernel-only comparison misses.
     [Grouped IQ experts](perf-notes-deepseek4.md#grouping-iq-expert-rows).
 
+73. Trace each weight type through the host fallback during GPU prefill.
+    A batch can silently become one projection per row when a packed
+    kernel declines the format. Benchmark the exact batch operation
+    against that retry loop at the real router shape. Sweep tile size
+    while tracking both bytes and allocations per call. For independent
+    normalization work, split rows and preserve each reduction order.
+    Compare full logits after prefill and forced continuation steps,
+    including an input slice with an offset and a short final tile.
+    [DeepSeek-V4 host work](perf-notes-deepseek4.md#batching-host-work-around-metal).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

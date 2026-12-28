@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- DeepSeek-V4 now batches BF16 routing and parallelizes prompt normalization. On M2 Pro, median prefill for 2081 tokens fell from 6.56 to 5.48 seconds on a four-layer Flash extract (#2322).
+
 - On M2 Pro, DeepSeek-V4 can group prompt rows by expert for Metal matrix multiplication. Median prefill for 2081 tokens fell from 10.54 to 6.73 seconds on a four-layer Flash extract. The change in accumulation order can affect near ties (#2322).
 
 - DeepSeek-V4 can compute shared-key attention on Metal during prefill and decode. On a four-layer Flash extract on M2 Pro, median decode after 2081 tokens rose from 26.4 to 38.4 tokens/s. Floating-point reduction order can change near-tied predictions (#2322).

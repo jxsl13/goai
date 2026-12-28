@@ -9,6 +9,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -189,6 +190,85 @@ func TestDeepSeekV4HostProjectionChunks(t *testing.T) {
 		}
 		if !slices.Equal(got, want[:n*w.Out]) {
 			t.Fatalf("host projection changed with %d rows", n)
+		}
+	}
+}
+
+func deepSeekV4BF16Fixture(t testing.TB, rows, in, out int) (*backend.Context, *nn.QuantLinear, *tensor.Tensor) {
+	t.Helper()
+	dev, ok := backend.Get(backend.CPUQ8K)
+	if !ok {
+		t.Skip("requires CPUQ8K")
+	}
+	ctx := backend.NewContext().WithBackend(dev)
+	weights := tensor.New(tensor.F32, tensor.Shape{out, in})
+	for i := range weights.Storage().F32() {
+		weights.Storage().F32()[i] = float32(math.Sin(float64(i) * .047))
+	}
+	raw, err := gguf.Quantize(weights, gguf.BF16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &nn.QuantLinear{Weight: raw, In: in, Out: out, QT: gguf.BF16}
+	t.Cleanup(func() { _ = w.Close() })
+	x := tensor.New(tensor.F32, tensor.Shape{rows + 1, in})
+	for i := range x.Storage().F32() {
+		x.Storage().F32()[i] = float32(math.Cos(float64(i) * .013))
+	}
+	return ctx, w, x
+}
+
+func TestDeepSeekV4BF16Router(t *testing.T) {
+	ctx, w, x := deepSeekV4BF16Fixture(t, 256, 512, 64)
+	var want []float32
+	for i := 1; i <= 256; i++ {
+		row, err := x.Slice(0, i, i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		y, err := qwen35Project(ctx, nil, w, row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, y...)
+	}
+	for _, n := range []int{1, 7, 8, 9, 16, 31, 32, 33, 115, 256} {
+		rows, err := x.Slice(0, 1, n+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := deepSeekV4HostProject(ctx, w, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want[:n*w.Out]) {
+			t.Fatalf("BF16 router differs from the single-row reference at %d rows", n)
+		}
+	}
+}
+
+func BenchmarkDeepSeekV4BF16Router(b *testing.B) {
+	ctx, w, x := deepSeekV4BF16Fixture(b, 256, 4096, 256)
+	for _, n := range []int{8, 32, 256} {
+		rows, err := x.Slice(0, 1, n+1)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for _, mode := range []string{"single", "batch"} {
+			b.Run(fmt.Sprintf("%d/%s", n, mode), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					var err error
+					if mode == "single" {
+						_, err = qwen35Project(ctx, nil, w, rows)
+					} else {
+						_, err = deepSeekV4HostProject(ctx, w, rows)
+					}
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 		}
 	}
 }
