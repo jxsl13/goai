@@ -259,12 +259,13 @@ func TestMLX4SharedActivationPack(t *testing.T) {
 		t.Skip("requires M2 Pro Metal profiling")
 	}
 	for _, n := range []int{512, 1027, 2048, 4096} {
-		t.Run(fmt.Sprintf("N%d", n), func(t *testing.T) { testMLX4SharedPack(t, n) })
+		t.Run(fmt.Sprintf("N%d", n), func(t *testing.T) { testMLX4SharedPack(t, 512, n) })
 	}
+	t.Run("wide", func(t *testing.T) { testMLX4SharedPack(t, 4096, 4096) })
 }
 
-func testMLX4SharedPack(t *testing.T, n int) {
-	const k, rows = 512, 512
+func testMLX4SharedPack(t *testing.T, k, n int) {
+	const rows = 512
 	rng := rand.New(rand.NewPCG(2500, 64))
 	values := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range values.Storage().F32() {
@@ -299,7 +300,11 @@ func testMLX4SharedPack(t *testing.T, n int) {
 	}
 	defer x.Release()
 	cases := []int{184, 185, 192, 507, 512}
-	if n < 4096 {
+	if k == 4096 {
+		// Exercise the first wide grid and the remainders that would
+		// otherwise select a different reduction for the last rows.
+		cases = []int{185, 192, 193, 201, 202, 209, 210, 257, 265, 266, 273, 274, 333, 449, 480, 507, 511, 512}
+	} else if n < 4096 {
 		cases = []int{129, 184, 257, 443, 449, 511, 512}
 	}
 	for _, m := range cases {
@@ -334,17 +339,25 @@ func testMLX4SharedPack(t *testing.T, n int) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var packs, products int
+			var packs, products, wide int
 			for _, ev := range profile.Events {
 				switch ev.Label {
 				case "qmatmul.short.pack":
 					packs++
+				case "qmatmul.short.mlx4.wide":
+					wide++
+					products++
 				case "qmatmul.short.mlx4":
 					products++
 				}
 			}
+			if k == 4096 && wide != 1 {
+				t.Fatalf("wide projections %d, want one", wide)
+			}
 			count := 1
-			if n >= 4096 && m == 184 {
+			if k == 4096 && (m+7)/8%8 != 0 {
+				count = 2
+			} else if n >= 4096 && m == 184 {
 				count = 3
 			}
 			for _, v := range got[m*n:] {

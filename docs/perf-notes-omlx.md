@@ -1907,3 +1907,116 @@ control still uses FP32 for eligible dense products. At 513 and
 1025 inputs the sampling token leaves complete 512-row chunks, so
 the narrow projections retain the existing fallback. The dense 9B
 model saw gains below 1% at the measured lengths.
+
+## Wide MLX4 projections on M2 Pro
+
+Use parent `279f85aef`, Go 1.27.5, 19 GPU cores and the same MLX
+checkpoints as above. The dense Qwen3.5-9B-4bit model has a 4096-wide
+residual stream and 12288 intermediate features. At 507 rows,
+`ProfileMetalStepN` recorded 197 short MLX4 projections totaling
+1213 ms and 197 activation packs totaling 17 ms. The command took
+1309 ms with 729 recorded events, no overflow and 24 omitted MPS
+operations. GPU events can overlap. Use unprofiled request latency
+to judge the change.
+
+A SIMD group now computes two eight-channel blocks for 64 tokens,
+reusing each activation in both products. Keep the half operands
+and FP32 accumulation order. Use this grid only for shared packs
+with at least three slices, 2048–16384 inputs divisible by 256
+and at least 4096 outputs divisible by 16. A 64-row product with
+4096 inputs and outputs took 428 µs on the original grid and
+475 µs with two channel blocks, so small grids stay unchanged.
+
+Where a prompt leaves an incomplete slice outside the existing
+shared pack, process the complete 64-row slices in one pass and
+the remaining rows in a second pass. In the first trial, remainders
+of 9, 10, 17 or 18 rows could select a scalar dot product. This
+changed 26 of 162 matrix comparisons. Keeping the matrix reduction
+for the remainder restored agreement for all 162.
+
+### Matrix and scheduler measurements
+
+Use the [projection measurement method](#projection-measurements)
+with four alternating pairs at each of 27 widths per shape.
+Cross 2048 inputs with 4096 and 8192 outputs, 4096 inputs with
+4096, 8192 and 12288 outputs, and 12288 inputs with 4096 outputs.
+Include the four sensitive remainders after 256 rows. For 4096
+inputs and 12288 outputs, the GPU command medians were as follows.
+
+| Rows | Parent µs | Revised µs | Parent dispatches | Revised dispatches |
+|---|---:|---:|---:|---:|
+| 198 | 3763.5 | 3539.0 | 8 | 4 |
+| 257 | 4930.5 | 4580.5 | 10 | 4 |
+| 265 | 5059.0 | 4706.5 | 10 | 4 |
+| 449 | 8442.5 | 7708.0 | 16 | 4 |
+| 507 | 8972.0 | 8549.5 | 2 | 2 |
+| 512 | 8966.0 | 8551.0 | 2 | 2 |
+
+Run the 9B scheduler with one slot, context 4096, reuse and
+speculation off. Alternate dispatch in a single process at 193,
+198, 257, 258, 266, 275, 334, 444, 450, 481, 508, 513 and 1024
+inputs from the sixty-block report. Reverse the order on each of
+four sweeps. Force IDs 271, 16, 13 and 220 and compare all four
+FP32 vocabulary rows per request. All 104 request digests matched.
+After the first sweep the new path reached the first token sooner
+in 39 of 39 pairs. At 481 inputs the median fell from 1356 to
+1234 ms. At 508 it fell from 1348 to 1293 ms.
+
+### Wide projection serving results
+
+Alternate four pairs of fresh processes per model. Keep the same
+one-slot settings and use prefixes of the forty-block report at
+129, 185, 193, 198, 257, 258, 266, 275, 334, 444, 450, 481, 508,
+513 and 1024 tokens. Warm each process with seven inputs and 32
+outputs, then request eight greedy outputs at each length. Check
+zero cached tokens and identical input IDs. All 240 response
+digests matched the parent. Selected medians in milliseconds to
+first text follow.
+
+| Inputs | 9B parent | 9B revised | 35B parent | 35B revised |
+|---|---:|---:|---:|---:|
+| 185 | 536.4 | 534.1 | 329.9 | 330.5 |
+| 193 | 526.9 | 515.2 | 334.7 | 336.0 |
+| 198 | 588.5 | 552.8 | 352.6 | 352.7 |
+| 257 | 688.6 | 671.1 | 395.7 | 393.5 |
+| 258 | 760.6 | 708.2 | 421.6 | 409.9 |
+| 334 | 951.8 | 879.8 | 505.4 | 491.7 |
+| 450 | 1288.4 | 1167.5 | 649.2 | 626.6 |
+| 481 | 1348.5 | 1234.6 | 675.7 | 655.4 |
+| 508 | 1345.9 | 1293.2 | 685.8 | 679.6 |
+| 513 | 1350.5 | 1297.9 | 705.3 | 698.9 |
+| 1024 | 2669.5 | 2559.5 | 1311.2 | 1298.0 |
+
+The new path improved first text in all 52 affected 9B pairs
+and all 44 affected 35B pairs. After reserving the sampling token,
+the 185-input control leaves 184 rows. The 35B model keeps its
+existing FP32 path below 256 grouped rows. Run the independent
+slice comparisons and guard checks with
+`go test ./backend/metal -run '^TestMLX4SharedActivationPack$' -count=1`.
+
+### Dense 9B comparison with oMLX 0.8.7
+
+Repeat the [same-weights serving protocol](#serving-the-same-weights)
+with the 9B checkpoint in both engines, alternating fresh process
+order in four pairs. Each launch handles the seven reports below
+in order with 64 greedy outputs. All prompt IDs matched and no
+request reused cached tokens. Median first text and total times
+are seconds. Decode counts 63 intervals.
+
+| Inputs | GoAI first | oMLX first | GoAI tok/s | oMLX tok/s | GoAI total | oMLX total |
+|---|---:|---:|---:|---:|---:|---:|
+| 74 first | 0.266 | 0.452 | 37.22 | 37.41 | 1.958 | 2.137 |
+| 74 repeat | 0.252 | 0.450 | 37.19 | 37.42 | 1.947 | 2.135 |
+| 136 | 0.419 | 0.684 | 37.32 | 37.42 | 2.108 | 2.368 |
+| 198 | 0.553 | 0.929 | 37.11 | 37.24 | 2.250 | 2.621 |
+| 260 | 0.709 | 1.174 | 37.18 | 37.35 | 2.404 | 2.861 |
+| 508 | 1.294 | 2.021 | 37.14 | 37.21 | 2.990 | 3.715 |
+| 2492 | 6.287 | 10.307 | 36.56 | 36.45 | 8.009 | 12.040 |
+
+GoAI reached first text and finished sooner in all 28 pairs.
+oMLX decoded faster in 24 pairs. The engines returned identical
+text in 16 pairs and differed at 74 and 508 inputs. Those decode
+rates include different token histories. Neither engine's speed
+establishes numerical correctness.
+A separate parent launch reproduced all seven revised GoAI text
+digests, including the two lengths that differed from oMLX.

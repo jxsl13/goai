@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, wide MLX4 projections reuse activations across 16 channels and keep full 64-row slices together. Median time to first text on Qwen3.5-9B-4bit fell from 1288 to 1168 ms at 450 inputs and from 1346 to 1293 ms at 508 (#2363).
+
 - On M2 Pro, narrow MLX4 projections now pack activations once for partial batches of 129–511 rows. At 512 inputs the median time to first text on Qwen3.6-35B-A3B-4bit fell from 756 to 689 ms (#2363).
 
 - On M2 Pro, a partial final prompt chunk can share an expert pass with earlier chunks for resident Qwen3.6-35B-A3B-4bit. Median time to first text at 769 inputs fell from 1114 to 1037 ms with prompt reuse off (#2363).
