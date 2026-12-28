@@ -9134,7 +9134,7 @@ static bool expert_pipelines(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         MTLCompileOptions *opts = [MTLCompileOptions new];
-        opts.preprocessorMacros = @{@"ROUTED": @1};
+        opts.preprocessorMacros = @{@"ROUTED": @1, @"MLX4_DIRECT_TILES": @(gDeviceIsM2Pro ? 1 : 0)};
         gExpertLibrary = [gDevice newLibraryWithSource:kQ4KMMSource options:opts error:NULL];
         if (!gExpertLibrary) return;
         gExpertMM = make_quant_projection(@"moe_expert_mm", 12);

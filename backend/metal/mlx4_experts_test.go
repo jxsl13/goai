@@ -59,7 +59,11 @@ func TestMetalMLX4Experts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, rows := range []int{1, 3, 17, 40} {
+		batches := []int{1, 3, 17, 40}
+		if dim == 256 {
+			batches = append(batches, 32, 33)
+		}
+		for _, rows := range batches {
 			t.Run(fmt.Sprintf("dim%d_hidden%d_rows%d", dim, hidden, rows), func(t *testing.T) {
 				x := make([]float32, rows*dim)
 				for i := range x {
@@ -68,6 +72,26 @@ func TestMetalMLX4Experts(t *testing.T) {
 				scores := make([]float32, rows*count)
 				for i := range scores {
 					scores[i] = float32(math.Sin(0.71*float64(i)+0.4)) * 2
+				}
+				// Force all short tile lengths in the same dispatch as larger
+				// experts. Four hot experts take the remaining assignments.
+				if rows == 32 || rows == 33 {
+					counts := []int{1, 3, 7, 8}
+					if rows == 33 {
+						counts = []int{2, 4, 5, 6}
+					}
+					for r := range rows {
+						for i := range 3 {
+							scores[r*count+4+(r+i)%4] += 5
+						}
+					}
+					row := 0
+					for expert, slots := range counts {
+						for range slots {
+							scores[row*count+expert] += 10
+							row++
+						}
+					}
 				}
 				residual := make([]float32, rows*dim)
 				for i := range residual {

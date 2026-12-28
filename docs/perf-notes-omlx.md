@@ -1406,3 +1406,67 @@ produced identical text in 20 pairs and differed at 198 and 2492
 inputs as in the earlier run. Those two cases compare different
 generated histories. The forced-ID comparison above isolates the
 GoAI change from that effect.
+
+## Short MLX4 expert tiles on M2 Pro
+
+Compare parent `ffdeccd9c` with the revised Metal kernel on the same
+Qwen3.6-35B-A3B-4bit checkpoint and 19-core M2 Pro using Go 1.27.5.
+For each grouped expert tile of one to eight tokens, compute the
+transposed product W × Xᵀ. Each SIMD lane unpacks adjacent K values
+from one byte into FP32 registers. Each group handles 16 channels
+independently. Gate and up gather input rows. Down reads grouped
+activations. Write the result back in the original token order within
+the tile. Larger tiles still share staged weights across SIMD groups.
+
+Use the 508-token report above and take prefixes in table order.
+Time StepNLastInto and force four more report tokens outside the
+timer. Digest all five FP32 vocabulary rows per case. Run five
+sweeps per build and take median milliseconds after the first sweep.
+All 45 prefix and continuation digests matched across builds.
+
+| Inputs | Parent | Direct X × Wᵀ | Direct W × Xᵀ |
+|---|---:|---:|---:|
+| 24 | 94.8 | 95.0 | 94.8 |
+| 31 | 118.7 | 118.9 | 118.5 |
+| 32 | 126.8 | 119.9 | 114.2 |
+| 48 | 151.7 | 144.6 | 138.7 |
+| 74 | 191.7 | 183.8 | 177.9 |
+| 128 | 258.8 | 250.2 | 244.3 |
+| 198 | 363.7 | 355.8 | 348.7 |
+| 256 | 428.1 | 422.0 | 417.8 |
+| 504 | 769.7 | 771.2 | 764.3 |
+
+The first two widths use indexed experts. Extending direct loads
+to 16- and 32-row tiles raised the 504-token median to 812.3 ms.
+Forcing a maximum tile size of eight on prompts up to 256 inputs
+reduced the 32-token median to 111.6 ms but raised the 256-token
+median to 437.6 ms. Keep the existing tile planner. Check both
+partial and larger tiles against dequantized CPU weights with
+`go test ./backend/metal -run '^TestMetalMLX4Experts$' -count=1`.
+
+For serving, launch four pairs in alternating order with one slot,
+4096 context, 512 prefill, FP16 KV, speculation off and reuse off.
+Warm each process with seven inputs and 32 greedy outputs. Request
+eight greedy outputs for each report prefix below in table order.
+All 72 timed responses matched by text digest for identical input
+IDs and zero cached tokens. Median time to first text in milliseconds
+improved in every pair from 48 through 256 inputs. The direct gain
+at 32 inputs did not carry over to HTTP.
+
+| Inputs | Parent first text | Revised first text |
+|---|---:|---:|
+| 31 | 129.0 | 128.7 |
+| 32 first | 129.0 | 128.8 |
+| 32 repeat | 128.9 | 128.7 |
+| 48 | 190.9 | 174.8 |
+| 74 | 196.4 | 181.7 |
+| 128 | 265.7 | 250.4 |
+| 198 | 367.6 | 354.2 |
+| 256 | 428.7 | 418.3 |
+| 504 | 777.6 | 775.1 |
+
+Two earlier decode experiments on the same parent were discarded.
+For the 128-step forced history above, vectorizing the FP32 router
+took 1.748 s versus 1.742 s. Writing the next convolution history
+during preparation cut the event count from 732 to 672 but still
+took 1.742 s. Both matched the original digest.
