@@ -190,6 +190,35 @@ The test verifies both prompt hashes, greedy generation and the
 winner at every forced step. See the [Qwen3.6 server audit](perf-notes-omlx.md#first-differing-qwen36-server-tokens)
 for the reference procedure and distribution-level exceptions.
 
+### Replay full MLX vocabulary rows
+
+Set `GOAI_TEST_MLX_REPORT_DIR` to an existing empty directory to
+export the forced histories and little-endian FP32 logits from the
+trained report tests. Allow about 122 MiB for the two 35B cases.
+The test refuses to overwrite an existing report directory. Export
+and replay one checkpoint at a time, in separate processes, to free
+model memory between runs. Use the same local checkpoint for both.
+
+With `MODEL35` pointing at Qwen3.6-35B-A3B-4bit, run the following
+on an M2 Pro. The Python environment needs NumPy, MLX and mlx-lm.
+The published comparison used MLX 0.32.5 and mlx-lm 0d4d3d04f8ab
+from oMLX 0.8.7.
+
+```sh
+out=$(mktemp -d)
+GOAI_TEST_MLX_REPORT_DIR="$out" GOAI_TEST_MLX_QWEN36_35B="$MODEL35"   go test ./cmd/gollama -run '^TestMLXQwen36ReportParity$' -count=1 -v
+python3 internal/benchcompare/mlx_report.py "$MODEL35"   "$out/report-198" "$out/report-2492" > "$out/full.json"
+python3 internal/benchcompare/mlx_report.py "$MODEL35"   "$out/report-198" "$out/report-2492" --half-kv --chunk 512 > "$out/split.json"
+```
+
+The Python command returns 1 for any winner mismatch, a GoAI winner
+different from the supplied history, cosine below 0.995 or total
+variation above 0.10. Inspect both JSON results even when the first
+run fails. The original FP32 comparison flags outputs 12 and 49 in
+the short and long cases respectively. The split control flags only
+49. Keep both results. See the [router sensitivity measurements](perf-notes-omlx.md#qwen36-router-sensitivity-on-m2-pro)
+for the isolated expert substitutions and their limits.
+
 ## Qwen3 CPU and Metal reference selection
 
 Use Qwen3-4B-Instruct-2507 Q4_K_M from the matrix above on a 19-core

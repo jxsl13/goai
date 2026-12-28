@@ -1318,6 +1318,14 @@ Compare complete output and response time in both cases.
     output hash and exclude synchronized score reads from throughput runs.
     [Server disagreement checks](inference-correctness.md#diagnose-a-disagreement-between-servers).
 
+90. For a routed model, compare expert sets at each layer before
+    changing precision. Record the score gap between the last selected
+    and first excluded expert. In a separate diagnostic replay, swap
+    those two scores at the first differing layer of the flagged token.
+    Check preceding rows byte for byte and measure later rows against
+    the original reference. Never use forced routes for throughput.
+    [Qwen3.6 router sensitivity](perf-notes-omlx.md#qwen36-router-sensitivity-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

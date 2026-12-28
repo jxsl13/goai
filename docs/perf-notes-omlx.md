@@ -1636,3 +1636,90 @@ Run both trained-model replay tests with local checkpoint directories.
 GOAI_TEST_MLX_QWEN35_9B="$MODEL9" GOAI_TEST_MLX_QWEN36_35B="$MODEL35" \
   go test ./cmd/gollama -run '^TestMLXQwen3(5|6)ReportParity$' -count=1 -v
 ```
+
+## Qwen3.6 router sensitivity on M2 Pro
+
+The [server audit](#first-differing-qwen36-server-tokens) left two
+cosine misses at `978a42847`. Both predictions were confident.
+At output 12 after 198 inputs, GoAI assigned 0.99476 probability to
+ID 1847. At output 49 after 2492 inputs it assigned 0.99999 to ID 348.
+Subtracting the mean of each logit row gave cosine 0.98721 and
+0.93326 respectively. A uniform logit offset cannot explain the misses.
+
+### Trace the first expert change
+
+Use the same 40-layer checkpoint and the same 64 forced IDs per
+prompt. In a diagnostic build, copy the 256 FP32 router scores just
+after each single-row projection into a separate device buffer, with
+a barrier before and after the copy. Read them after the stream ends.
+Align 40 layers with each emitted token and exclude unexecuted
+lookahead work. In the bundled mlx-lm reference, retain the final
+row of each 2048-to-256 router projection per step. Check that tracing
+leaves both runs' full logit arrays byte-identical to their respective
+untraced baselines.
+
+Compare the sets of eight largest scores at each layer. Across
+5120 layer-token pairs, 408 sets differed. On each failing token
+find the first layer whose set differs. Layers and experts are
+zero-based. Output positions are one-based.
+
+| Inputs | Output | Layer | GoAI eighth / ninth | GoAI gap | FP32 eighth / ninth | FP32 gap |
+|---|---:|---:|---|---:|---|---:|
+| 198 | 12 | 8 | 194 / 3 | 0.000419 | 3 / 194 | 0.000114 |
+| 2492 | 49 | 9 | 54 / 146 | 0.002905 | 146 / 54 | 0.006458 |
+
+In a second GoAI replay, replace just that layer's router row at
+that step with a copy of its original scores with ranks eight and
+nine exchanged. This changes one selected expert while preserving
+the ordered top-eight scores. Run all subsequent computations
+normally. Verify the preceding vocabulary rows are identical.
+
+| Inputs | Differing layers on that token, before → after | Cosine, before → after |
+|---|---:|---:|
+| 198 | 23 → 5 | 0.990539 → 0.996413 |
+| 2492 | 16 → 14 | 0.976490 → 0.998407 |
+
+Both interventions passed the original cosine and TV limits on all
+64 rows in their respective runs. The swaps use reference knowledge
+and are diagnostic only. A different expert set alone does not
+prove that the router kernel made an error.
+
+### Separate cache precision from projection precision
+
+Keep the original FP32 comparison. Independently round the keys and
+values passed to each mlx-lm attention cache to binary16 and back to
+FP32. This approximates storage rounding while keeping attention math
+in FP32. Also test a 512-token chunk limit and hold back the final
+prompt token for the first decode call. The actual widths are
+197 + 1 and 512 + 512 + 512 + 512 + 443 + 1.
+
+| Inputs | Reference | GoAI cosine on flagged row | Differing expert sets over 64 steps |
+|---|---|---:|---:|
+| 198 | Full FP32 | 0.990539 | 210 |
+| 198 | Rounded KV | 0.999970 | 13 |
+| 2492 | Full FP32 | 0.976490 | 198 |
+| 2492 | Rounded KV | 0.971187 | 210 |
+
+With the split and rounded reference, the short prompt passed every
+row with minimum cosine 0.998906 and maximum TV 0.016884. The long
+prompt still missed output 49 at 0.973017. In a separate GoAI
+experiment, extend the MLX4 FP32 dense projection kernel to 256–512
+rows including merged prefill. Confirm the wide dispatch runs.
+On the long prompt, this reduced expert-set differences against
+the split and rounded reference from 204 to 53. Minimum cosine
+rose to 0.998596 and maximum TV fell to 0.020963. All 64 winners
+agreed. This changes several projections together and does not
+identify a unique arithmetic operation responsible for the change.
+
+Keep the production dispatch. In a same-binary screen the last warm
+2492-input replay with 64 outputs took 4.38 seconds with all wide
+projections in FP32 versus 4.27 seconds on the original path.
+Widening only 8192-output projections changed a greedy winner.
+These are exploratory timings with tracing enabled.
+
+As a dense control, export the 508-token Qwen3.5-9B-4bit report
+through the same scheduler fixture and replay with the bundled
+FP32 mlx-lm. All 32 winners matched. Minimum cosine was 0.999997
+and maximum TV was 0.002034. Run the models in separate processes
+to release the first checkpoint before the next memory admission
+check. See [full vocabulary replay](inference-correctness.md#replay-full-mlx-vocabulary-rows).
