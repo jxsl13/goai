@@ -1443,6 +1443,14 @@ Compare complete output and response time in both cases.
      shipping a faster isolated kernel.
      [MLX4 assignment boundaries](perf-notes-omlx.md#mlx4-assignment-boundaries).
 
+105. Separate calibration cache lookup, tokenizer conversion, runtime
+     index construction and model loading. Look for intermediate
+     objects built only to recover metadata. Hash the entire metadata
+     map and measure allocations before testing fresh server processes
+     through their first streamed text. Record whether checkpoints
+     actually use distinct tokenizer layouts.
+     [MLX startup costs](perf-notes-calibration.md#mlx-tokenizer-conversion-and-startup-cache-costs).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

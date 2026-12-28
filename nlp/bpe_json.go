@@ -1,6 +1,7 @@
 package nlp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -32,9 +33,13 @@ func parseMerges(raw json.RawMessage) ([]string, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	var asStrings []string
-	if err := json.Unmarshal(raw, &asStrings); err == nil {
-		return asStrings, nil
+	// A nested array cannot decode into []string. Avoid walking every
+	// pair once to report a type mismatch and again to read the values.
+	if raw[0] != '[' || !bytes.HasPrefix(bytes.TrimSpace(raw[1:]), []byte("[")) {
+		var asStrings []string
+		if err := json.Unmarshal(raw, &asStrings); err == nil {
+			return asStrings, nil
+		}
 	}
 	var asPairs [][]string
 	if err := json.Unmarshal(raw, &asPairs); err != nil {
@@ -50,9 +55,15 @@ func parseMerges(raw json.RawMessage) ([]string, error) {
 	return out, nil
 }
 
-// BPEFromJSON builds a byte-level BPETokenizer from HuggingFace tokenizer.json bytes. It
-// errors on invalid JSON, a non-BPE model type, or an empty vocabulary.
-func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
+type parsedBPEJSON struct {
+	hfTokJSON
+	size   int
+	merges []string
+}
+
+// parseBPEJSON validates the shared inputs before either caller allocates
+// an ID-indexed table. Only BPEFromJSON needs the runtime lookup indexes.
+func parseBPEJSON(data []byte) (*parsedBPEJSON, error) {
 	var tj hfTokJSON
 	if err := json.Unmarshal(data, &tj); err != nil {
 		return nil, fmt.Errorf("nlp: parse tokenizer.json: %w", err)
@@ -81,7 +92,35 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 	if nTok := len(tj.Model.Vocab) + len(tj.AddedTokens); maxID >= 4*nTok+1024 {
 		return nil, fmt.Errorf("nlp: tokenizer.json max token id %d implausible for %d tokens", maxID, nTok)
 	}
-	vocab := make([]string, maxID+1)
+	merges, err := parseMerges(tj.Model.Merges)
+	if err != nil {
+		return nil, err
+	}
+	return &parsedBPEJSON{hfTokJSON: tj, size: maxID + 1, merges: merges}, nil
+}
+
+func (tj *hfTokJSON) preset() *bpePreset {
+	switch {
+	case tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 3)):
+		return &bpeLlama3
+	case !tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 1)):
+		return &bpeQwen2
+	case tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
+		return &bpeQwen4
+	case !tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
+		return &bpeQwen35
+	}
+	return nil
+}
+
+// BPEFromJSON builds a byte-level BPETokenizer from HuggingFace tokenizer.json bytes. It
+// errors on invalid JSON, a non-BPE model type, or an empty vocabulary.
+func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
+	tj, err := parseBPEJSON(data)
+	if err != nil {
+		return nil, err
+	}
+	vocab := make([]string, tj.size)
 	for tok, id := range tj.Model.Vocab {
 		if id >= 0 {
 			vocab[id] = tok
@@ -92,23 +131,12 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 			vocab[a.ID] = a.Content
 		}
 	}
-	merges, err := parseMerges(tj.Model.Merges)
+	t, err := newBPE(vocab, len(tj.merges), func(i int) string { return tj.merges[i] }, opts...)
 	if err != nil {
 		return nil, err
 	}
-	t, err := newBPE(vocab, len(merges), func(i int) string { return merges[i] }, opts...)
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 3)):
-		t.pre = &bpeLlama3
-	case !tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 1)):
-		t.pre = &bpeQwen2
-	case tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
-		t.pre = &bpeQwen4
-	case !tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
-		t.pre = &bpeQwen35
+	if pre := tj.preset(); pre != nil {
+		t.pre = pre
 	}
 	t.addSpecialTokens(addedTokenSpecials(tj.AddedTokens), addedTokenOrdinary(tj.AddedTokens))
 	return t, nil
@@ -257,23 +285,12 @@ func matchesBPESplit(raw json.RawMessage, want hfSplit) bool {
 // parsed from trusted text, so this classification matters. The pre-tokenizer name is the GGUF name
 // of the preset BPEFromJSON recognizes, "default" when it recognizes none.
 func BPEGGUFMetadataFromJSON(data []byte, vocabSize int) (map[string]any, error) {
-	t, err := BPEFromJSON(data)
+	tj, err := parseBPEJSON(data)
 	if err != nil {
 		return nil, err
 	}
-	var tj hfTokJSON
-	if err := json.Unmarshal(data, &tj); err != nil {
-		return nil, fmt.Errorf("nlp: parse tokenizer.json: %w", err)
-	}
-	merges, err := parseMerges(tj.Model.Merges)
-	if err != nil {
-		return nil, err
-	}
-	n := max(len(t.decoder), vocabSize)
+	n := max(tj.size, vocabSize)
 	tokens, types := make([]any, n), make([]any, n)
-	for id := range n {
-		tokens[id], types[id] = fmt.Sprintf("[PAD%d]", id), int32(5)
-	}
 	for text, id := range tj.Model.Vocab {
 		if id >= 0 {
 			tokens[id], types[id] = text, int32(1)
@@ -288,8 +305,13 @@ func BPEGGUFMetadataFromJSON(data []byte, vocabSize int) (map[string]any, error)
 			types[a.ID] = int32(3)
 		}
 	}
+	for id, token := range tokens {
+		if token == nil {
+			tokens[id], types[id] = fmt.Sprintf("[PAD%d]", id), int32(5)
+		}
+	}
 	pre := "default"
-	switch t.pre {
+	switch tj.preset() {
 	case &bpeLlama3:
 		pre = "llama-bpe"
 	case &bpeQwen2:
@@ -299,8 +321,8 @@ func BPEGGUFMetadataFromJSON(data []byte, vocabSize int) (map[string]any, error)
 	case &bpeQwen4:
 		pre = "qwen4"
 	}
-	list := make([]any, len(merges))
-	for i, m := range merges {
+	list := make([]any, len(tj.merges))
+	for i, m := range tj.merges {
 		list[i] = m
 	}
 	return map[string]any{

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- MLX startup parses BPE tokenizer metadata once and skips unused runtime indexes. On M2 Pro, median launch to first text fell from 2786 to 2509 ms on Qwen3.5-9B-4bit with calibration off (#1928).
+
 - On M2 Pro, eligible Qwen MLX4 servers now measure 512-row concurrent prefill first while keeping lone prompts at 256 rows on that plan. With five simultaneous 78-token inputs on Qwen3.6-35B-A3B-4bit, median first text fell from 592 to 534 ms. The optional scheduler setting `SoloPrefillBatch` limits lone prompt chunks (#1928, #2363).
 
 - On M2 Pro, Qwen3.6 MLX4 cache passes with 24–31 rows can share routed expert reads. With 32 input tokens on the 35B-A3B checkpoint, median time to first text fell from 129 to 104 ms. The changed reduction order can affect close predictions (#2363, #1928).
