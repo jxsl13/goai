@@ -30,8 +30,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/mlxbank"
@@ -132,12 +135,13 @@ func Open(dir string, opts ...Option) (*Checkpoint, error) {
 		}
 	}
 
-	ck := &Checkpoint{Config: cfg, Tensors: map[string]gguf.QuantTensor{}}
 	names := make([]string, 0, len(all))
 	for name := range all {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	// Filters may hold caller state. Run them serially in name order.
+	kept := names[:0]
 	for _, name := range names {
 		if base, ok := strings.CutSuffix(name, ".scales"); ok {
 			if _, ok := all[base+".weight"]; !ok {
@@ -151,33 +155,77 @@ func Open(dir string, opts ...Option) (*Checkpoint, error) {
 			}
 			continue
 		}
-		if !o.keep(name) {
-			continue
+		if o.keep(name) {
+			kept = append(kept, name)
 		}
-		var t gguf.QuantTensor
-		if base, ok := strings.CutSuffix(name, ".weight"); ok && all[name].Dtype == "U32" {
-			scales, ok1 := all[base+".scales"]
-			biases, ok2 := all[base+".biases"]
-			if !ok1 || !ok2 {
-				return nil, fmt.Errorf("mlx: quantized %s lacks scales or biases", name)
-			}
-			b, ok := bits[base]
-			if !ok {
-				b = bits[""]
-			}
-			if b == 0 {
-				return nil, fmt.Errorf("mlx: %s is quantized, but config.json does not quantize it", name)
-			}
-			t, err = readQuantized(name, all[name], scales, biases, b)
-		} else {
-			t, err = readFloat(name, all[name])
-		}
-		if err != nil {
-			return nil, err
-		}
-		ck.Tensors[name] = t
 	}
-	return ck, nil
+	tensors, err := readTensors(kept, all, bits)
+	if err != nil {
+		return nil, err
+	}
+	return &Checkpoint{Config: cfg, Tensors: tensors}, nil
+}
+
+// ReadAt leaves the file position alone, and each tensor owns its output.
+// Overlap two reads and their packing work. More readers increase temporary
+// storage and slowed large expert checkpoints on M2 Pro.
+func readTensors(names []string, all map[string]located, bits map[string]int) (map[string]gguf.QuantTensor, error) {
+	type result struct {
+		tensor gguf.QuantTensor
+		err    error
+	}
+	results := make([]result, len(names))
+	var next atomic.Int64
+	read := func() {
+		for {
+			i := int(next.Add(1) - 1)
+			if i >= len(names) {
+				return
+			}
+			results[i].tensor, results[i].err = readTensor(names[i], all, bits)
+			if results[i].err != nil {
+				// Earlier reads may still be in flight. Stop issuing new work.
+				next.Store(int64(len(names)))
+				return
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	if len(names) > 1 && runtime.GOMAXPROCS(0) > 1 {
+		wg.Go(read)
+	}
+	read()
+	wg.Wait()
+	// Publish only complete tensors and report the first error by name.
+	out := make(map[string]gguf.QuantTensor, len(names))
+	for i, name := range names {
+		if results[i].err != nil {
+			return nil, results[i].err
+		}
+		out[name] = results[i].tensor
+	}
+	return out, nil
+}
+
+func readTensor(name string, all map[string]located, bits map[string]int) (gguf.QuantTensor, error) {
+	w := all[name]
+	base, ok := strings.CutSuffix(name, ".weight")
+	if !ok || w.Dtype != "U32" {
+		return readFloat(name, w)
+	}
+	scales, ok1 := all[base+".scales"]
+	biases, ok2 := all[base+".biases"]
+	if !ok1 || !ok2 {
+		return gguf.QuantTensor{}, fmt.Errorf("mlx: quantized %s lacks scales or biases", name)
+	}
+	b, ok := bits[base]
+	if !ok {
+		b = bits[""]
+	}
+	if b == 0 {
+		return gguf.QuantTensor{}, fmt.Errorf("mlx: %s is quantized, but config.json does not quantize it", name)
+	}
+	return readQuantized(name, w, scales, biases, b)
 }
 
 // quantization returns the bits of each quantized module: the default under

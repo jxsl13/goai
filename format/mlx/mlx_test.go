@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -201,6 +202,89 @@ func BenchmarkOpenMLX4(b *testing.B) {
 		}
 		if got := len(ck.Tensors["experts.weight"].Data); got != n*blockBytes {
 			b.Fatalf("got %d bytes, want %d", got, n*blockBytes)
+		}
+	}
+}
+
+// Keep the total output size of BenchmarkOpenMLX4, split across
+// independent tensors so multiple reads can overlap.
+func BenchmarkOpenMLX4Layers(b *testing.B) {
+	const rows, groups = 512, 32
+	const n = rows * groups
+	ts := map[string]fileTensor{}
+	for _, prefix := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		ts[prefix+".weight"] = fileTensor{"U32", []int{rows, 8 * groups}, make([]byte, 32*n)}
+		ts[prefix+".scales"] = fileTensor{"BF16", []int{rows, groups}, make([]byte, 2*n)}
+		ts[prefix+".biases"] = fileTensor{"BF16", []int{rows, groups}, make([]byte, 2*n)}
+	}
+	dir := writeCheckpoint(b, q4, ts)
+	b.ReportAllocs()
+	b.SetBytes(8 * n * blockBytes)
+	for b.Loop() {
+		ck, err := Open(dir)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(ck.Tensors) != 8 {
+			b.Fatalf("got %d layers", len(ck.Tensors))
+		}
+	}
+}
+
+func TestOpenShardedFilterOrder(t *testing.T) {
+	// Keep the scales and biases on a different shard from their codes.
+	ts := quantized()
+	second := map[string]fileTensor{
+		"layer.scales": ts["layer.scales"],
+		"layer.biases": ts["layer.biases"],
+		"a.weight":     {"BF16", []int{1}, []byte{1, 2}},
+		"skip.weight":  {"I64", []int{1}, make([]byte, 8)},
+	}
+	delete(ts, "layer.scales")
+	delete(ts, "layer.biases")
+	ts["z.weight"] = fileTensor{"F32", []int{1}, []byte{3, 4, 5, 6}}
+	dir := writeCheckpoint(t, q4, ts)
+	other := writeCheckpoint(t, q4, second)
+	if err := os.Rename(filepath.Join(other, "model.safetensors"), filepath.Join(dir, "second.safetensors")); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	ck, err := Open(dir, WithTensorFilter(func(name string) bool {
+		seen = append(seen, name)
+		return name != "skip.weight"
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(seen, []string{"a.weight", "layer.weight", "skip.weight", "z.weight"}) {
+		t.Fatalf("filter order: %v", seen)
+	}
+	if len(ck.Tensors) != 3 ||
+		!bytes.Equal(ck.Tensors["a.weight"].Data, second["a.weight"].data) ||
+		!bytes.Equal(ck.Tensors["z.weight"].Data, ts["z.weight"].data) {
+		t.Fatal("incorrect filtered tensors")
+	}
+	// Compare with a one-tensor file, which always takes the serial path.
+	single, err := Open(writeCheckpoint(t, q4, quantized()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(ck.Tensors["layer.weight"].Data, single.Tensors["layer.weight"].Data) {
+		t.Fatal("sharded MLX4 data differs from the single-tensor checkpoint")
+	}
+}
+
+func TestOpenFirstTensorError(t *testing.T) {
+	ts := quantized()
+	// The first error requires opening the codes before checking scales.
+	// The second tensor can fail immediately.
+	ts["layer.scales"] = fileTensor{"F32", []int{2, 2}, make([]byte, 16)}
+	ts["z.weight"] = fileTensor{"I64", []int{1}, make([]byte, 8)}
+	dir := writeCheckpoint(t, q4, ts)
+	for range 10 {
+		ck, err := Open(dir)
+		if ck != nil || err == nil || !strings.Contains(err.Error(), "layer.weight scales") {
+			t.Fatalf("expected first tensor error, got %v", err)
 		}
 	}
 }
