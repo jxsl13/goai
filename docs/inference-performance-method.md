@@ -1156,6 +1156,15 @@ Compare complete output and response time in both cases.
     consumes the same selection when computing it mutates the query.
     [Shared-key attention](perf-notes-deepseek4.md#shared-key-attention-on-metal).
 
+72. Count actual route assignments per expert before choosing a tile.
+    For a tile of width T, sum ceil(assignments / T) across experts and
+    compare the number of real rows to the padded capacity. Sweep the
+    outer prompt chunk independently of the host projection width. Check
+    singleton groups, partial tiles and repeated output rows against the
+    indexed kernel. Measure temporary memory and generation after prefill
+    to catch costs that a kernel-only comparison misses.
+    [Grouped IQ experts](perf-notes-deepseek4.md#grouping-iq-expert-rows).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

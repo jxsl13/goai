@@ -114,7 +114,10 @@ every endpoint.
 For DeepSeek-V4 GGUF, automatic placement uses the CPU engine and tries
 to map routed expert banks and Q8_0 attention projections on Metal.
 Expert offload requires IQ1_S gate and up weights and IQ3_XXS down
-weights. On Apple M2 devices, chunks of at least 16 rows can use mapped query and
+weights. When all expert banks support the M2 Pro matrix kernels and
+attention is mapped, [grouped expert prefill](../../docs/perf-notes-deepseek4.md#grouping-iq-expert-rows)
+can use up to 256 prompt rows. CPU projection batches stay at 32 rows.
+On Apple M2 devices, chunks of at least 16 rows can use mapped query and
 output projections independently of the expert format. Both paths need
 complete mapped pages. The startup log reports how many expert layers
 and attention matrices were mapped. With attention matrices mapped,

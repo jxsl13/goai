@@ -21218,7 +21218,7 @@ int mtl_record_qwen4(void *rec, const Qwen4Dispatch *d, int barrierBefore) {
     return 0;
 }
 
-static id<MTLComputePipelineState> iqGateUp, iqDown;
+static id<MTLComputePipelineState> iqGateUp, iqDown, iqGateTile, iqDownTile;
 
 int mtl_prepare_iq_experts(const char *source, size_t length) {
     @autoreleasepool {
@@ -21237,22 +21237,46 @@ int mtl_prepare_iq_experts(const char *source, size_t length) {
     }
 }
 
+// Keep matrix support independent of the indexed kernels. A GPU without
+// this pipeline can still use the original mapped expert dispatch.
+int mtl_prepare_iq_tiles(const char *source, size_t length) {
+    if (!gDeviceIsM2Pro) return 0;
+    @autoreleasepool {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            NSString *src = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+            id<MTLLibrary> lib = [gDevice newLibraryWithSource:src options:nil error:NULL];
+            id<MTLFunction> gate = [lib newFunctionWithName:@"iq_gate_tile"];
+            id<MTLFunction> down = [lib newFunctionWithName:@"iq_down_tile"];
+            if (!gate || !down) return;
+            iqGateTile = [gDevice newComputePipelineStateWithFunction:gate error:NULL];
+            iqDownTile = [gDevice newComputePipelineStateWithFunction:down error:NULL];
+        });
+        return iqGateTile.threadExecutionWidth == 32 && iqDownTile.threadExecutionWidth == 32;
+    }
+}
+
 int mtl_iq_experts(const float *x, const uint32_t *routes, float *out,
-    uint32_t rows, uint32_t count, uint32_t dim, uint32_t hidden, float limit,
+    uint32_t rows, uint32_t count, uint32_t tiles, uint32_t dim, uint32_t hidden, float limit,
     void *gate, size_t goff, void *up, size_t uoff, void *down, size_t doff) {
     @autoreleasepool {
         if (!gIQ1Grid || !gIQ3XXSGrid || !iqGateUp || !iqDown) return -1;
+        const uint32_t columns = tiles ? 8 : 2;
+        const uint32_t groups = tiles ? tiles : count;
+        const MTLSize threads = MTLSizeMake(tiles ? 32 : 64, 1, 1);
+        // IQTile contains three header words and eight input row indices.
+        const size_t routeBytes = sizeof(uint32_t) * (tiles ? tiles * 11 : count * 2);
         const struct { uint32_t dim, hidden; float limit; } shape = {dim, hidden, limit};
         const size_t bytes = sizeof(float) * count * dim;
         id<MTLBuffer> input = [gDevice newBufferWithBytes:x length:sizeof(float) * rows * dim options:MTLResourceStorageModeShared];
-        id<MTLBuffer> map = [gDevice newBufferWithBytes:routes length:sizeof(uint32_t) * count * 2 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> map = [gDevice newBufferWithBytes:routes length:routeBytes options:MTLResourceStorageModeShared];
         id<MTLBuffer> mid = [gDevice newBufferWithLength:sizeof(float) * count * hidden options:MTLResourceStorageModePrivate];
         id<MTLBuffer> result = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
         if (!input || !map || !mid || !result) return -2;
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (!enc) return -3;
-        [enc setComputePipelineState:iqGateUp];
+        [enc setComputePipelineState:(tiles ? iqGateTile : iqGateUp)];
         [enc setBuffer:input offset:0 atIndex:0];
         [enc setBuffer:(__bridge id<MTLBuffer>)gate offset:goff atIndex:1];
         [enc setBuffer:(__bridge id<MTLBuffer>)up offset:uoff atIndex:2];
@@ -21260,15 +21284,15 @@ int mtl_iq_experts(const float *x, const uint32_t *routes, float *out,
         [enc setBuffer:map offset:0 atIndex:4];
         [enc setBuffer:mid offset:0 atIndex:5];
         [enc setBytes:&shape length:sizeof(shape) atIndex:6];
-        [enc dispatchThreadgroups:MTLSizeMake(hidden / 2, count, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
-        [enc setComputePipelineState:iqDown];
+        [enc dispatchThreadgroups:MTLSizeMake(hidden / columns, groups, 1) threadsPerThreadgroup:threads];
+        [enc setComputePipelineState:(tiles ? iqDownTile : iqDown)];
         [enc setBuffer:mid offset:0 atIndex:0];
         [enc setBuffer:(__bridge id<MTLBuffer>)down offset:doff atIndex:1];
         [enc setBuffer:gIQ3XXSGrid offset:0 atIndex:2];
         [enc setBuffer:map offset:0 atIndex:3];
         [enc setBuffer:result offset:0 atIndex:4];
         [enc setBytes:&shape length:sizeof(shape) atIndex:5];
-        [enc dispatchThreadgroups:MTLSizeMake(dim / 2, count, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc dispatchThreadgroups:MTLSizeMake(dim / columns, groups, 1) threadsPerThreadgroup:threads];
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
