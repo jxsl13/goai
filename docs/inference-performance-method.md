@@ -1434,6 +1434,15 @@ Compare complete output and response time in both cases.
      reference before applying the same width to both workloads.
      [MLX4 calibration order](perf-notes-omlx.md#calibrating-the-wide-mlx4-prefill-pass-first).
 
+104. For routed prefill, keep the total assignments, activated expert
+     set and input matrix fixed. Move one token between each pair of
+     equally loaded expert groups. Compare the rows whose assignments
+     stayed fixed to catch changes at tile boundaries. Verify the
+     expected kernel labels in a profiling pass and warm the ordinary
+     recorder separately. Require a gain on real requests before
+     shipping a faster isolated kernel.
+     [MLX4 assignment boundaries](perf-notes-omlx.md#mlx4-assignment-boundaries).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
