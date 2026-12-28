@@ -2270,5 +2270,96 @@ These are direct API measurements under load. GPU utilization sampled
 before opening the decoder was 19%, 94%, 94% and 94%. The API harness
 omitted the optional utilization check and wrote no serving cache.
 The CLI reported a busy GPU and kept 32 rows on both builds. Two
-further sets of 60 checks found no quiet window. The automatic startup
-path on an idle host remains unverified for this checkpoint.
+further sets of 60 checks found no quiet window. The follow-up below covers idle startup.
+
+### Idle CLI calibration and HTTP replay
+
+Compare `c835f1c59` and `93d7549fa` with the same model, host and Go
+version. Build each CLI in a clean checkout. Use separate empty home
+directories per revision and configuration. Before each calibration
+wait for three consecutive one-second GPU samples at or below 5%.
+All four starts recorded 0% before GPU work.
+
+Run `gollama -m "$MODEL" --no-mmproj --no-cache-prompt --calibrate only`.
+For the fixed configuration also pass `-np 2 -c 8192 --spec-type none`.
+Check `goai_plan.calibration` for `fresh`, then serve with the same
+home and settings, changing `only` to `auto`. Confirm `cache` and
+`mixed_prompt_chunk` via `/props` at each launch. Both configurations
+selected 32 rows on the parent and 56 on the merge. The merge measured
+159 ms for the mixed step in both cases. Reported calibration time
+changed from 13.21 to 16.69 s with fixed settings and 16.11 to 17.58 s
+with automatic settings. Automatic planning chose eight slots in both
+builds. Context limits during serving differed with available memory
+(232640 and 223776 tokens respectively).
+
+Warm each server with one 74-token request for eight tokens. Replay
+the two clients above via streaming `/v1/completions`, starting the
+second request on the third nonempty text event. Use temperature zero,
+repeat penalty one and ignore EOS. Require the exact output token
+counts and explicit zero cached prompt tokens in usage. Run parent,
+merge, merge, parent for fixed settings and reverse the order for
+automatic settings. Each launch runs three cycles of all lengths.
+All 72 pairs reproduced both text digests for their input length.
+
+Medians in ms from the third text event over six pairs per build.
+The gap column measures the largest subsequent interval between
+nonempty text events on the active stream in each pair.
+
+| Settings | Tokens | Late first text | Both finished | Active gap |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed | 74 | 329.5 → 275.5 | 707 → 671 | 122 → 157 |
+| Fixed | 198 | 821 → 640.5 | 1149 → 1010.5 | 130 → 164 |
+| Fixed | 508 | 2073.5 → 1560 | 2279.5 → 1848.5 | 133 → 171 |
+| Auto | 74 | 331 → 275 | 712.5 → 670.5 | 122 → 156 |
+| Auto | 198 | 825 → 640 | 1120 → 976 | 130 → 164 |
+| Auto | 508 | 2078.5 → 1559 | 2287 → 1847.5 | 134 → 171 |
+
+For the concurrency check, reuse the automatic plans. Start two, four
+or seven clients with distinct 74-token prompts (branches numbered
+from zero), requesting 64 tokens each. As soon as every client has
+received three text events, submit branch 9 with 508 input tokens for
+eight tokens. Keep reading the earlier streams independently. Include
+the entire gap overlapping submission and any gap starting before the
+late client's first text. Take the largest over all active clients.
+
+Launch merge, parent, parent, merge. Rotate the active counts each
+cycle for three cycles per launch. Times below are medians in ms over
+six batches per build, measured from submission of the late request.
+
+| Active | Late first text | All finished | Largest gap |
+| ---: | ---: | ---: | ---: |
+| 2 | 2242.5 → 1666 | 3214.5 → 2769 | 142.3 → 179.9 |
+| 4 | 2419.5 → 1783.5 | 3786 → 3328 | 152.4 → 190.9 |
+| 7 | 2603.5 → 1904.5 | 4310 → 3875.5 | 162.5 → 200.5 |
+
+Five of six seven-stream batches on the merge crossed 200 ms, peaking
+at 200.806 ms. The calibration probe measures one active decode.
+Combined text hashes varied at four and seven streams. On the second
+launch of each build, per-client hashes localized variation to active
+branches 1 or 2. Branch 2 varied on the parent and branch 1 varied on
+the merge. The late request matched throughout that per-client replay.
+The cause of the variation remains unresolved.
+
+As a separate experiment, cap a 56-row mixed step at 48 or 52 rows
+once more than four clients are decoding on this model. Run one
+server per width in order 48, 52, 56 with the same automatic settings.
+The two experimental builds calibrated fresh and the control used its
+cache. All three plans selected 56 before applying the experimental
+cap. Alternate five and seven active clients for three repetitions
+each. At seven active clients the combined output digest matched in
+all nine batches. Five active clients produced two different digests.
+
+| Cap | Active | Median late first text (ms) | Median all finished (ms) | Maximum gap (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 48 | 5 | 1988 | 3647 | 181.94 |
+| 52 | 5 | 1901 | 3585 | 188.35 |
+| 56 | 5 | 1824 | 3517 | 194.29 |
+| 48 | 7 | 2075 | 4032 | 188.66 |
+| 52 | 7 | 1982 | 3969 | 195.90 |
+| 56 | 7 | 1909 | 3887 | 201.60 |
+
+Both caps reduced the worst pause at the cost of longer waits and
+slower batch completion. Keep them experimental. A single launch per
+width gives limited evidence for a fixed cutoff. A follow-up should
+measure the mixed step near the admission limit and check intermediate
+stream counts and longer contexts before changing the serving policy.
