@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On Apple M2, grouped Q8_0 Metal projections reuse input fragments across 32 output channels. Median warm prefill at 371 tokens fell from 1035 to 948 ms on the four-layer DeepSeek-V4 Flash extract (#2322).
+
 - DeepSeek-V4 now batches BF16 routing and parallelizes prompt normalization. On M2 Pro, median prefill for 2081 tokens fell from 6.56 to 5.48 seconds on a four-layer Flash extract (#2322).
 
 - On M2 Pro, DeepSeek-V4 can group prompt rows by expert for Metal matrix multiplication. Median prefill for 2081 tokens fell from 10.54 to 6.73 seconds on a four-layer Flash extract. The change in accumulation order can affect near ties (#2322).

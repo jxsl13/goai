@@ -4,6 +4,7 @@ package metal_test
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -63,7 +64,7 @@ func TestMappedGroupedQ8(t *testing.T) {
 		t.Fatal(err)
 	}
 	weights := dense.Storage().F32()
-	for _, groups := range []int{1, 3, 8} {
+	for _, groups := range []int{1, 3, 4, 8, 12, 24} {
 		mapped, err := dev.MapGroupedQ8(raw, "stack", groups)
 		if err != nil {
 			t.Fatal(err)
@@ -102,6 +103,50 @@ func TestMappedGroupedQ8(t *testing.T) {
 		}
 		if _, err := mapped.QMatMul(all); !errors.Is(err, backend.ErrQuantUnsupported) {
 			t.Fatalf("closed weight: %v", err)
+		}
+	}
+}
+
+func BenchmarkGroupedQ8DeepSeekV4(b *testing.B) {
+	path := os.Getenv("GOAI_BENCH_DEEPSEEK_V4_GGUF")
+	if path == "" || !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
+		b.Skip("requires Apple M2 and GOAI_BENCH_DEEPSEEK_V4_GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	groups, ok := raw.Metadata["deepseek4.attention.output_group_count"].(uint32)
+	if !ok || groups == 0 {
+		b.Fatal("missing DeepSeek-V4 output group count")
+	}
+	for _, spec := range []struct {
+		name   string
+		groups int
+	}{
+		{"attn_q_b", 1}, {"attn_output_a", int(groups)}, {"attn_output_b", 1},
+	} {
+		key := "blk.0." + spec.name + ".weight"
+		w, err := (metal.Backend{}).MapGroupedQ8(raw, key, spec.groups)
+		if err != nil {
+			b.Fatalf("%s: %v", key, err)
+		}
+		defer w.Close()
+		width := raw.Tensors[key].Shape[1] * spec.groups
+		for _, rows := range []int{32, 115, 256} {
+			b.Run(fmt.Sprintf("%s/%d", spec.name, rows), func(b *testing.B) {
+				x := tensor.New(tensor.F32, tensor.Shape{rows, width})
+				data := x.Storage().F32()
+				for j := range data {
+					data[j] = float32(j%31) / 31
+				}
+				for b.Loop() {
+					if _, err := w.QMatMul(x); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 		}
 	}
 }
