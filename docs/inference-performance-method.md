@@ -1334,6 +1334,14 @@ Compare complete output and response time in both cases.
     merged. Check every continuation logit and checkpoint location.
     [MLX4 partial chunks](perf-notes-omlx.md#partial-mlx4-prefill-chunks-on-m2-pro).
 
+92. At a projection crossover, count activation packs and products
+    separately. Cross input and output widths with lengths just before
+    and after a complete slice. Try padding only scratch storage.
+    Keep the logical row count for reads and stores and check an extra
+    guard row. Compare every output with independent smaller products
+    and verify the fallback precision at the next dispatch boundary.
+    [MLX4 partial activation packs](perf-notes-omlx.md#partial-activation-packs-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

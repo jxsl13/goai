@@ -1816,3 +1816,94 @@ of two continuation tokens. Run the scheduler boundary tests as well.
 ```sh
 GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -run 'MergedPrefill|MergedExpert|MLX4Merge'
 ```
+
+## Partial activation packs on M2 Pro
+
+After the [scheduler change](#partial-mlx4-prefill-chunks-on-m2-pro)
+at `9c8f77428`, 1024 inputs still required more time than 1025.
+The sampling token leaves a final chunk of 511 or 512 cache rows.
+At 511, a narrow MLX4 projection split the work into 16 pieces and
+ran a pack and product for each. The revised path packs once and
+dispatches all 64-row slices together. Only the internal activation
+buffer is padded. Its stride rounds up to a multiple of eight
+eight-row tiles. Logical dimensions still bound loads and stores.
+
+Apply this to direct MLX4 products with 129–511 rows, 512–4095
+outputs and at most 16384 input features in multiples of 256.
+Existing FP32 overrides take precedence. At the maximum padded
+shape the scratch buffer uses 16 MiB. Keep the existing dispatch
+for narrow 512-row products. Forcing the half-activation path there
+changed the output in all five narrow shapes of the initial screen.
+Also keep the existing alignment check for 4096 or more outputs.
+For example, padding 129 rows to 192 at 4096 inputs and 12288
+outputs took about 31% longer than the original split.
+
+### Projection measurements
+
+On the 19-core M2 Pro with Go 1.27.5, generate uniform FP32 inputs
+and weights in [-0.5, 0.5) from Go PCG seeds 2500 and 512. Quantize
+weights to MLX4. Use a Metal profiling recorder with the decoder's
+scratch policy. Compare all live outputs after warmup. Then alternate
+the original and candidate dispatch in six pairs per shape. Report
+median command microseconds and median paired speedup.
+
+| Rows | Inputs | Outputs | Parent µs | Revised µs | Speedup |
+|---:|---:|---:|---:|---:|---:|
+| 257 | 2048 | 512 | 537.5 | 275.0 | 1.96× |
+| 511 | 256 | 512 | 576.0 | 133.5 | 4.37× |
+| 511 | 512 | 2048 | 1468.5 | 668.5 | 2.18× |
+| 511 | 2048 | 512 | 566.0 | 234.0 | 2.40× |
+| 511 | 2048 | 2048 | 1381.5 | 797.5 | 1.73× |
+| 511 | 4096 | 2048 | 2573.5 | 1578.5 | 1.63× |
+
+Across 17 matrix shapes at 129, 191, 257, 288, 320, 333, 384, 443,
+449, 480, 511 and 512 rows, all 204 output comparisons matched.
+Among the 143 affected cases the median paired speedup across
+shapes was 1.63×. Verify dispatch counts, exact independent slice
+outputs and guard rows on M2 Pro with
+`go test ./backend/metal -run '^TestMLX4SharedActivationPack$' -count=1`.
+
+### Partial pack serving results
+
+Use the report prefixes, one slot, context 4096, 512 prefill rows,
+calibration off, speculation off and no prompt reuse. For the 35B
+model, alternate both dispatch policies in one binary in five sweeps
+over 129, 130, 198, 256, 257, 258, 289, 334, 385, 444, 450, 481,
+512, 513, 769, 1024, 1025 and 2492 input tokens. Reverse order
+on each sweep. Hash the entire vocabulary at each of four forced
+positions with IDs 271, 16, 13 and 220. All 180 request digests
+matched at their respective lengths. After the first sweep, median
+time to first token at 512 inputs fell from 767 to 690 ms.
+
+Now alternate fresh server processes in four pairs per model.
+Use the same lengths for Qwen3.6-35B-A3B-4bit. For Qwen3.5-9B-4bit
+use 129, 130, 198, 257, 334, 444, 512, 513 and 1024. Warm each
+launch with seven inputs and 32 outputs. Generate eight greedy
+outputs per timed request. All 216 responses matched by text
+digest with identical prompt IDs and zero cached tokens. Selected
+median times to first text in milliseconds follow.
+
+| Model | Input tokens | Parent | Revised |
+|---|---:|---:|---:|
+| 35B | 256 | 417.7 | 418.3 |
+| 35B | 257 | 429.2 | 396.9 |
+| 35B | 334 | 550.1 | 506.3 |
+| 35B | 385 | 591.9 | 540.0 |
+| 35B | 444 | 668.5 | 609.6 |
+| 35B | 512 | 755.9 | 688.5 |
+| 35B | 513 | 706.3 | 706.0 |
+| 35B | 769 | 1036.6 | 1007.8 |
+| 35B | 1024 | 1379.2 | 1309.5 |
+| 35B | 1025 | 1316.0 | 1316.3 |
+| 35B | 2492 | 3295.2 | 3244.8 |
+| 9B | 257 | 693.8 | 689.1 |
+| 9B | 444 | 1189.3 | 1180.1 |
+| 9B | 512 | 1358.2 | 1346.8 |
+| 9B | 513 | 1349.8 | 1351.0 |
+| 9B | 1024 | 2676.9 | 2667.6 |
+
+On the 35B model, 47 of 48 affected pairs improved. The 256-input
+control still uses FP32 for eligible dense products. At 513 and
+1025 inputs the sampling token leaves complete 512-row chunks, so
+the narrow projections retain the existing fallback. The dense 9B
+model saw gains below 1% at the measured lengths.

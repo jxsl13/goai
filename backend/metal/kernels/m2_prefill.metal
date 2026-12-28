@@ -51,10 +51,16 @@ inline void pack_compact(device const float *x, device uint4 *packed, constant S
     packed[id] = values;
 }
 
+// Above 128 rows only MLX4 shares the compact pack. Round the stride
+// to whole 64-row slices, retaining the live row count for loads and stores.
+inline uint compact_tiles(uint rows) {
+    return rows > 128 ? ((rows + 63) / 64) * 8 : (rows + 7) / 8;
+}
+
 kernel void pack_prefill_compact(device const float *x [[buffer(0)]],
     device uint4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
     uint id [[thread_position_in_grid]]) {
-    pack_compact(x, packed, s, id, (s.tokens + 7) / 8);
+    pack_compact(x, packed, s, id, compact_tiles(s.tokens));
 }
 
 kernel void pack_prefill_tail(device const float *x [[buffer(0)]],
@@ -596,7 +602,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     uint prefix = tokenTiles == 3 ? tail * (s.inputs / 8) : 0;
     // Eight-tile MLX4 groups can share a wider packed activation matrix.
     uint stride = tail ? 2 : tokenTiles;
-    if (mlx4Prefill && tokenTiles == 8) stride = (s.tokens + 7) / 8;
+    if (mlx4Prefill && tokenTiles == 8) stride = compact_tiles(s.tokens);
     device const uint4 *packedInput = (device const uint4 *)x + prefix + lane;
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));
