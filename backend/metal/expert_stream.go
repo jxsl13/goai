@@ -137,6 +137,14 @@ func (s *expertStream) MapExperts(names [3]string) (gpudecode.Weight, error) {
 	return w, nil
 }
 
+// GroupsExpertRows reports whether a single chunk already uses the
+// grouped kernel, regardless of which experts are currently cached.
+func (w *streamedExperts) GroupsExpertRows(rows, topK int) bool {
+	g := w.geometry
+	return C.mtl_expert_stream_groups(w.bank.gateType, w.bank.downType, w.bank.dim, w.bank.hidden,
+		C.int(g.experts), C.int(topK), C.int(rows), C.int(rows)) != 0
+}
+
 func (w *streamedExperts) Close() error {
 	C.mtl_devbuf_free(w.bank.weights)
 	w.bank.weights, w.memory = nil, nil

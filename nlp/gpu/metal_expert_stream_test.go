@@ -116,11 +116,23 @@ func TestStreamExpertsMemory(t *testing.T) {
 	if saved := whole.MetalWeights - half.MetalWeights; saved < 8*size || saved > 8*size+12*32<<10 {
 		t.Errorf("eight slots save %d Metal bytes, want about %d", saved, 8*size)
 	}
-	if half.ScratchPerRow <= whole.ScratchPerRow || half.MergedExpertRow != 0 {
+	if half.ScratchPerRow <= whole.ScratchPerRow || half.MergedExpertRow == 0 || half.MergedExpertRow != whole.MergedExpertRow {
 		t.Errorf("scratch %d after %d, merged row %d", half.ScratchPerRow, whole.ScratchPerRow, half.MergedExpertRow)
 	}
 	if profiled, err := ProfileGGUF(raw, WithMetalExpertStream(8)); err != nil || profiled.MetalWeights != half.MetalWeights {
 		t.Errorf("profile with the option: %d, %v, want %d", profiled.MetalWeights, err, half.MetalWeights)
+	}
+	// A single incompatible layer rules out merging the whole pass.
+	const name = "blk.1.ffn_gate_exps.weight"
+	gate := raw.Tensors[name]
+	changed := gate
+	changed.GGType = uint32(gguf.Q8_0)
+	raw.Tensors[name] = changed
+	incompatible := whole
+	incompatible.routed = routedExperts(raw, testutil.Qwen35Fixture.Layers, whole.routed.topK)
+	raw.Tensors[name] = gate
+	if profile, err := incompatible.StreamExperts(8); err != nil || profile.MergedExpertRow != 0 {
+		t.Fatalf("incompatible streamed banks: merged row %d, %v", profile.MergedExpertRow, err)
 	}
 	for _, slots := range []int{-1, 1, 17} {
 		if _, err := whole.StreamExperts(slots); err == nil {

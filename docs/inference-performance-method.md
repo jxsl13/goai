@@ -1231,6 +1231,15 @@ Compare complete output and response time in both cases.
     experts. Compare prefill and total request time separately.
     [Overlapping expert reads](perf-notes-expert-cache.md#computing-cache-hits-during-reads).
 
+80. Compare expert reads at a fixed cache capacity before testing
+    automatic placement. Merging chunks can reduce repeated reads but
+    needs extra workspace that competes with the cache. Record both
+    slot count and context capacity. Repeat with prefix caching enabled
+    because recurrent checkpoint boundaries limit merging even when no
+    prefix is reused. Keep ordinary projection widths fixed and confirm
+    the smaller batch already uses the same grouped kernel in every layer.
+    [Shared reads across prompt chunks](perf-notes-expert-cache.md#sharing-reads-across-prompt-chunks).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

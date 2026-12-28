@@ -24,6 +24,11 @@ func (d *mergedPassProbe) prefillMergedExperts(seq gpudecode.BatchSequence, prom
 }
 
 func TestMergedExpertPrefillMatchesChunks(t *testing.T) {
+	t.Run("resident", func(t *testing.T) { testMergedExpertPrefill(t, 0) })
+	t.Run("streamed", func(t *testing.T) { testMergedExpertPrefill(t, 9) })
+}
+
+func testMergedExpertPrefill(t *testing.T, slots int) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
@@ -35,7 +40,7 @@ func TestMergedExpertPrefillMatchesChunks(t *testing.T) {
 	defer raw.Close()
 	raw.Metadata["qwen35moe.context_length"] = uint32(ctxSize)
 	open := func(merge int) (*BatchScheduler, *mergedPassProbe) {
-		dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, ctxSize, WithMetalKVPoolTokens(2*ctxSize))
+		dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, ctxSize, WithMetalKVPoolTokens(2*ctxSize), WithMetalExpertStream(slots))
 		if err != nil {
 			t.Fatal(err)
 		}

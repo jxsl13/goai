@@ -39,13 +39,19 @@ func (b *batchedMetalDecoder) canMergeExperts(sequence gpudecode.BatchSequence, 
 	d := b.model
 	seq, ok := sequence.(*metalBatchSequence)
 	if !ok || seq.mtp != nil || seq.media != nil || b.paged == nil || b.mtp != nil || b.lora != nil || len(b.control) != 0 ||
-		d == nil || d.qwen35 == nil || d.qwen35.qwen4 != nil || d.waitsForHost() || chunk > d.qwen35.prefillRows ||
+		d == nil || d.qwen35 == nil || d.qwen35.qwen4 != nil || d.hostExperts != nil || chunk > d.qwen35.prefillRows ||
 		d.qwen35.groupedExpertPrefill && chunk > 64 && chunk < 128 ||
 		chunk < groupedExpertRows || chunk*d.topK < groupedExpertLoad*d.nExperts {
 		return false
 	}
 	for i := range d.blocks {
 		layer := &d.blocks[i]
+		if d.expertStream != nil {
+			bank, ok := layer.moeBank.(interface{ GroupsExpertRows(rows, topK int) bool })
+			if !ok || !bank.GroupsExpertRows(chunk, d.topK) {
+				return false
+			}
+		}
 		if layer.moeBank == nil || layer.hostMoE != nil || layer.routerBias != nil || layer.expertBias[0] != nil {
 			return false
 		}
