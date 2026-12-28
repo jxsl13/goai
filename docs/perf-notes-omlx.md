@@ -3112,3 +3112,102 @@ caching on the separate limits and the parent. Verify zero reused
 tokens. All 20 response digests matched, including the 513-token
 code input. This restores the original behavior for lone prompts.
 It does not resolve the reference differences on the repeated report.
+
+## MLX4 assignment boundaries
+
+On `92a2b0b43`, the M2 Pro Metal kernel uses SIMD registers for
+at most eight rows of an MLX4 expert. Larger groups stage weights
+in threadgroup memory. Each tile covers at most 32 rows. Measure
+the effect of this choice without changing the amount of logical
+work or the number of active experts.
+
+Use the first layer of Qwen3.6-35B-A3B-4bit, with 256 experts,
+eight routes per token, 2048 input and 512 hidden features. Prepare
+32 groups of eight distinct experts. At 256 input rows the even
+case routes eight tokens to each group. Move the last token of
+each even-numbered group to the following group to produce alternating
+counts of seven and nine. Repeat around 16 and 32. Each comparison
+changes 16 token assignments, retains all 256 experts and keeps the
+same synthetic activations. The test compares every output channel
+of the other 240, 496 or 1008 rows for exact equality.
+
+Set `GOAI_TEST_MLX_QWEN36_35B` to the local MLX checkpoint. A
+four-layer extract containing the same first layer also works.
+On a 19-core M2 Pro with 32 GiB and Go 1.27.5, run
+
+```sh
+go test ./backend/metal -run '^TestMLX4(ExpertTileNeighbors|TileScores)$' -bench '^BenchmarkMLX4ExpertTiles$' -benchtime=30x -count=5
+```
+
+Check for three grouped projections in the untimed profile, covering
+gate, up and down. This matters because a rejected shader during
+development silently selected the indexed path and produced
+misleading timings. Warm the ordinary recorder separately with five
+calls. In an earlier single run without those warmups the first
+full-model case took 8.34 ms and reversed the apparent comparison.
+Time one recorded expert layer including submission and completion.
+These are synthetic routes and exclude the rest of the model.
+
+Medians of five runs of 30 iterations per layout, in milliseconds
+per layer, using the full checkpoint as the tensor source.
+
+| Rows | Routes | Even hits | Uneven hits | Even ms | Uneven ms | Increase |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 2048 | 8 | 7 and 9 | 5.075 | 6.747 | 32.9% |
+| 512 | 4096 | 16 | 15 and 17 | 9.386 | 10.232 | 9.0% |
+| 1024 | 8192 | 32 | 31 and 33 | 14.367 | 16.223 | 12.9% |
+
+The four-layer extract gave increases of 32.6%, 9.3% and 13.1%.
+The 16-row case keeps the staged kernel but changes the number
+of active eight-row SIMD groups. At 33 rows an expert needs a
+second tile. On both checkpoint files every moved row changed
+and every untouched row matched exactly. Filtering to the first
+layer's gate, up and down tensors kept maximum resident set size
+below 1.12 GB for both commands, measured with macOS time -l.
+Repeated runs that opened the entire decoder caused heavy swap
+activity and were stopped.
+
+### Reject a local speedup that loses on full prompts
+
+A separate experiment projected 9–16 tokens in registers using two
+eight-token fragments and a second Metal pipeline. The same 256
+experts received synthetic random scores from Go PCG seeds 1234
+and 10. After three warmups take the median of ten calls from
+submission through completion. At 256 and 512 rows the extra
+pipeline reduced that interval from 6.311 to 6.013 ms and from
+10.047 to 9.638 ms. At 1024 rows it rose from 16.403 to 16.470 ms.
+The downloaded output hashes matched the parent across all 12
+synthetic cases. These timings exclude encoding, unlike the Go
+benchmark above.
+
+Use the full 35B checkpoint to test whether that gain survives
+real routing and extra dispatch costs. Launch parent, candidate,
+candidate, parent. Before each launch three GPU samples were zero.
+Use eight slots, 4096 context tokens per client, 512 prefill rows,
+and disable prompt reuse, calibration, speculation and the projector.
+Warm with 37 inputs and eight greedy outputs. Run a lone request
+at each length below with eight greedy outputs. Use the first N IDs
+of the one-block report through 74 inputs and the 32-block report
+above that length. Rotate the order by two positions over three
+cycles per launch. Verify the input length, zero prompt reuse and
+the output count before comparing times.
+
+| Inputs | Parent first text ms | Candidate first text ms |
+| ---: | ---: | ---: |
+| 33 | 124.7 | 127.3 |
+| 74 | 186.5 | 189.3 |
+| 128 | 253.9 | 256.3 |
+| 198 | 356.3 | 358.3 |
+| 256 | 418.2 | 420.3 |
+| 257 | 391.3 | 392.8 |
+| 385 | 530.6 | 530.9 |
+| 513 | 688.6 | 690.6 |
+| 769 | 1000.0 | 1002.2 |
+| 1025 | 1304.5 | 1304.1 |
+| 1537 | 1993.7 | 1976.1 |
+
+All 66 response pairs matched by text digest. The candidate lost
+at 33 inputs in all six pairs and improved only three of six at
+1537 inputs. Keep the existing Metal kernel. The fixed assignment
+test identifies a cost boundary, but a kernel change also has to
+help the mix of tile sizes that the trained model actually produces.
