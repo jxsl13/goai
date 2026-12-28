@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Streamed MoE inference gives less eviction weight to repeated selections within a large prompt batch. On M2 Pro the full Qwen3.6-35B-A3B Q4 model served a four-request workload in 33.38 instead of 41.19 seconds with 13000 MiB cached. Some prefills took longer (#1928).
+
 - Metal can share streamed Q4_K expert reads across complete Qwen3.6 prompt chunks. With 13,000 MiB cached on M2 Pro, median natural-text prefill at 4097 inputs fell from 7.82 to 6.57 seconds with prompt reuse off. The extra workspace can reduce the automatic cache size (#1928).
 
 - Metal can compute cached experts while reading missing ones during grouped Qwen3.6 prefill. With a 13,000 MiB expert cache on M2 Pro, warm prefill time fell by 2–4% on natural text and 7–18% on fixed token sequences (#1928).

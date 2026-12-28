@@ -1240,6 +1240,17 @@ Compare complete output and response time in both cases.
     the smaller batch already uses the same grouped kernel in every layer.
     [Shared reads across prompt chunks](perf-notes-expert-cache.md#sharing-reads-across-prompt-chunks).
 
+81. Replay routing decisions before benchmarking a cache policy.
+    Record the layer, batch size and ordered expert IDs immediately
+    before placement. Replay each layer independently at the measured
+    capacity. Require the baseline miss count to match the server.
+    Separate prompt misses from decode misses and count how many
+    batches actually stall. Check a different input sequence and a
+    topic change. Then run both servers without tracing, holding cache
+    capacity and chunk width fixed. Reproduce mismatches at the same
+    capacity before attributing them to eviction.
+    [Expert reuse measurements](perf-notes-expert-cache.md#ranking-experts-by-reuse).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

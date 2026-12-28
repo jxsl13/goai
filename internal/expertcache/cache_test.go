@@ -162,3 +162,36 @@ func TestPlanAfterReset(t *testing.T) {
 		}
 	}
 }
+
+// A prompt can select one expert on every row but only needs it loaded
+// once. Three successive decode steps need their expert independently.
+func TestPlanKeepsDecodeExpertAfterLongPrompt(t *testing.T) {
+	const experts = 3
+	for _, tc := range []struct {
+		rows int
+		keep uint32
+	}{
+		{2*experts - 1, 0}, // sparse batch counts all five selections
+		{2 * experts, 1},   // repeats share a read from this point on
+		{512, 1},
+	} {
+		c, m := newCache(t, experts, 2)
+		run := func(routes []uint32) {
+			passes, err := c.Plan(routes, len(routes))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.run(passes, routes)
+		}
+		run(make([]uint32, tc.rows))
+		for range 3 {
+			run([]uint32{1})
+		}
+		run([]uint32{2})
+		m.loaded = 0
+		run([]uint32{tc.keep})
+		if m.loaded != 0 {
+			t.Errorf("%d rows: evicted expert %d", tc.rows, tc.keep)
+		}
+	}
+}

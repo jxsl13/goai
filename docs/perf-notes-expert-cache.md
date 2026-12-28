@@ -20,7 +20,10 @@ every selected expert is computed.
 4. The outputs of all passes are added in one step, in the order that the
    path with resident experts uses.
 
-An expert's rank is its selection count with a half-life of 512 tokens.
+The cache decays expert scores with a half-life of 512 tokens. When a
+batch averages at least two selections per expert, the first selection
+adds one and each repeat adds the reciprocal of the batch's token count.
+Otherwise each selection adds one. See [the eviction experiment](#ranking-experts-by-reuse).
 If an expert batch does not fit, its rare experts take turns in an eighth
 of the slots, so a long prompt does not empty the cache.
 
@@ -226,3 +229,78 @@ matched. The 2291 case includes a partial final chunk.
 ```sh
 go test ./nlp/gpu ./cmd/gollama -run 'MergedExpertPrefill|StreamExpertsMemory|ExpertCacheMergeBudget'
 ```
+
+## Ranking experts by reuse
+
+One placement serves all rows that select an expert in a prompt batch.
+Counting every selection at full weight can keep that expert resident
+long after generation starts evicting experts it uses on successive
+steps. At two or more assignments per expert on average, score n
+selections of an expert in a batch of T tokens as 1 + (n − 1) / T
+for n > 0. Unselected experts only decay. Keep the 512-token half-life,
+the original sparse-batch scoring and the existing eviction order for
+ties. This changes which weights remain cached. Every selected expert
+still runs.
+
+### Replay before timing
+
+On an M2 Pro with Go 1.27.5, record the routes entering Cache.Plan
+on 36b39fc0d. Use a separate cache per layer and replay in recorded
+order. At 178 slots per layer the baseline replay exactly reproduced
+the 22360 and 12175 misses reported by the two Q4 server traces below.
+Count a single-row call as decode for this breakdown, including any
+one-row prompt tails. Each layer call with a load counts once in the
+last column.
+
+| Q4 trace | Policy | Multi-row misses | Single-row misses | Single-row calls with misses |
+|---|---|---:|---:|---:|
+| Reports | Parent | 13037 | 9323 | 6448 |
+| Reports | Revised | 13712 | 5701 | 4218 |
+| Fixed IDs | Parent | 8059 | 4116 | 2724 |
+| Fixed IDs | Revised | 8129 | 3556 | 2394 |
+
+A prototype using the fraction of rows selecting each expert and
+decaying once per batch failed TestPlanKeepsFrequentExperts after a
+topic change. Applying the repeat discount to sparse batches also
+increased total misses on four short coding and prose prompts from
+22272 to 22481. With the density check, both builds recorded 22272
+misses and identical token IDs for the 30, 26, 60 and 35 input tokens
+with 128 outputs each and 9000 MiB cached. Elapsed time in this single
+pair was 46.79 vs 47.14 seconds. The new boundary test fails on the
+parent at six and 512 rows with three experts and two cache slots.
+
+### Full-model serving
+
+Use the same server and report prompts as [the overlap experiment](#computing-cache-hits-during-reads).
+Disable tracing and prompt reuse. Alternate process order in each
+pair. Use one fresh process per build per pair. The table gives
+median sums of elapsed HTTP request times per process, excluding
+startup, and cumulative expert reads in decimal GB.
+
+| Full Qwen3.6-35B-A3B | Cache MiB | Pairs | Parent s | Revised s | Parent GB | Revised GB |
+|---|---:|---:|---:|---:|---:|---:|
+| UD-Q4_K_M reports | 13000 | 3 | 41.187 | 33.384 | 42.633 | 37.024 |
+| UD-Q4_K_M fixed IDs | 13000 | 2 | 19.613 | 18.595 | 23.224 | 22.292 |
+| Q8_0 reports | 18000 | 2 | 35.339 | 31.110 | 89.545 | 84.003 |
+
+For Q4 reports use 2049, 512, 1024 and 2049 inputs with 128 greedy
+outputs each. For fixed IDs use 64, 600, 2049 and 128 inputs with
+64 outputs. For Q8 use the first three report subjects at 512, 1024
+and 2049 inputs with 64 outputs. Verify 512-row prefill chunks and
+178 Q4 or 141 Q8 slots per layer. All 52 responses matched by token
+ID. In a separate Q4 scheduler test at the report lengths, all 128
+finite full-vocabulary rows matched with the fixed-ID prompt recipe
+and 32 forced tokens starting at 213 per request.
+
+On the final Q4 report, median decode rose from 15.58 to 23.57
+tokens/s. The tradeoff is visible at 1024 inputs, where Q4 prefill
+rose from 1.951 to 2.014 s. Q8 prefill at 2049 rose from 6.214 to
+6.432 s while decode improved from 8.36 to 9.73 tokens/s. These
+workloads favor longer replies. A prompt-only benchmark can regress.
+
+In an exploratory Q8 run with automatic placement, the host chose
+142, 162 or 169 slots at 256-row chunks. Some greedy continuations
+differed across capacities, even between launches of the parent.
+All nine matched when repeated with the opposite build at equal
+capacity and width. A batch that no longer fits can switch between
+indexed and grouped arithmetic. Exclude these runs from timing claims.
