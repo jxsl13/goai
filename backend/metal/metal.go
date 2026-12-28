@@ -4657,6 +4657,7 @@ type Recorder struct {
 	slabHandles        []C.uintptr_t // reused only while encoding paged KV commands
 
 	groupedExpertPrefill bool
+	groupedExpertsOnly   bool
 
 	cpu   *cpuPrefill
 	share *cpuShare

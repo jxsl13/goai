@@ -659,10 +659,12 @@ func qwen35MLX4Experts(raw *gguf.RawFileHandle, layers int) bool {
 
 type groupedPrefillRecorder interface{ SetGroupedExpertPrefill(bool) }
 
+const maxMLX4PromptRows = 255
+
 // Short MLX4 prompts use FP32 dense projections together with grouped
 // experts. Keep the existing path for decode and ordinary wide batches.
 func (q *qwen35Decoder) mlx4PromptRecorder(r recorder, rows int) groupedPrefillRecorder {
-	if !q.mlx4Experts || rows < 32 || rows >= 256 {
+	if !q.mlx4Experts || rows < groupedExpertRows || rows > maxMLX4PromptRows {
 		return nil
 	}
 	group, _ := r.(groupedPrefillRecorder)

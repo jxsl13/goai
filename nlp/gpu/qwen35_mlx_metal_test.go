@@ -5,7 +5,6 @@ package gpu
 import (
 	"fmt"
 	"math"
-	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -126,11 +125,7 @@ func TestNewQuantQwen35MetalRejects(t *testing.T) {
 	}
 }
 
-// The second client diverged when paired FP32 decode followed a half
-// prompt projection. Check all 64 winners against widened MLX-LM on
-// the one-block report for Branch 1, with Branch 0 running beside it.
-func TestMLX4PairedPromptDecode(t *testing.T) {
-	b := openMLX4ExpertBatch(t, 2)
+func mlx4ReportPrompt(branch int32) []int32 {
 	prompt := []int32{
 		17656, 220, 16, 13, 357, 14689, 6522, 3790,
 		28051, 6265, 11, 30801, 11, 321, 12266, 30459,
@@ -143,7 +138,15 @@ func TestMLX4PairedPromptDecode(t *testing.T) {
 		14856, 13, 695, 22791, 279, 1830, 440, 13769,
 		9989, 13,
 	}
-	want := []int32{
+	prompt[2] = 15 + branch
+	return prompt
+}
+
+// The second client diverged when paired FP32 decode followed a half
+// prompt projection. Check all 64 winners against widened MLX-LM on
+// the one-block report for Branch 1, with Branch 0 running beside it.
+func TestMLX4PairedPromptDecode(t *testing.T) {
+	checkMLX4Report(t, 2, []int32{
 		271, 248068, 198, 8160, 579, 264, 7047, 7047,
 		8240, 271, 16, 13, 220, 2972, 1847, 7355,
 		321, 36189, 2891, 279, 57491, 64700, 198, 262,
@@ -152,25 +155,49 @@ func TestMLX4PairedPromptDecode(t *testing.T) {
 		348, 256, 348, 3916, 51595, 1326, 18778, 6265,
 		11, 30801, 11, 12266, 30459, 13, 198, 262,
 		348, 256, 348, 26443, 51595, 15859, 2820, 11,
-	}
-	other := slices.Clone(prompt)
-	other[2] = 15 // Branch 0
-	active := []gpudecode.BatchSequence{b.NewSequence(), b.NewSequence()}
-	for _, seq := range active {
+	})
+}
+
+// Grouping the experts and widening the dense projections together
+// changed the 33rd winner on Branch 2. Compare with FP32 MLX-LM.
+func TestMLX4ThreePromptDecode(t *testing.T) {
+	checkMLX4Report(t, 3, []int32{
+		271, 248068, 198, 8160, 579, 264, 7047, 7047,
+		8240, 271, 16, 13, 220, 2972, 1847, 7355,
+		321, 36189, 2891, 279, 57491, 64700, 198, 262,
+		348, 256, 348, 1905, 51595, 24323, 220, 17,
+		11, 264, 14689, 6522, 3790, 13, 198, 262,
+		348, 256, 348, 3916, 51595, 1326, 18778, 6265,
+		11, 30801, 11, 12266, 30459, 13, 198, 262,
+		348, 256, 348, 26443, 93034, 51595, 15859, 2820,
+	})
+}
+
+func checkMLX4Report(t *testing.T, slots int, want []int32) {
+	t.Helper()
+	b := openMLX4ExpertBatch(t, slots)
+	var active []gpudecode.BatchSequence
+	var prompts [][]int32
+	var ids []int32
+	for i := range slots {
+		seq := b.NewSequence()
 		defer seq.Release()
+		active = append(active, seq)
+		prompt := mlx4ReportPrompt(int32(i))
+		last := len(prompt) - 1
+		prompts = append(prompts, prompt[:last])
+		ids = append(ids, prompt[last])
 	}
-	last := len(prompt) - 1
-	if err := b.prefillBatchCache(active, [][]int32{other[:last], prompt[:last]}); err != nil {
+	if err := b.prefillBatchCache(active, prompts); err != nil {
 		t.Fatal(err)
 	}
-	ids := []int32{other[last], prompt[last]}
 	for i, expected := range want {
 		next, err := b.Decode(active, ids)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if next[1] != expected {
-			t.Fatalf("position %d: got %d want %d", i+1, next[1], expected)
+		if next[slots-1] != expected {
+			t.Fatalf("position %d: got %d want %d", i+1, next[slots-1], expected)
 		}
 		ids = next
 	}

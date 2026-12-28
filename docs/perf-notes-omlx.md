@@ -2363,3 +2363,130 @@ slower batch completion. Keep them experimental. A single launch per
 width gives limited evidence for a fixed cutoff. A follow-up should
 measure the mixed step near the admission limit and check intermediate
 stream counts and longer contexts before changing the serving policy.
+
+## Short MLX4 batches with three to seven prompts
+
+Compare `0cb3ed3c4` with grouped expert prefill on the full
+Qwen3.6-35B-A3B-4bit checkpoint above. Use Go 1.27.5 on the 19-core
+M2 Pro with 32 GiB. Keep the 500 µs idle admission deadline measured
+from submission. Instead of waking on the second prompt, estimate how
+many prompts of the first one's size fit in the slots, row budget and
+255-row projection limit. Keep a target of at least two. This estimate
+only controls how soon to stop waiting. Dispatch uses the real spans.
+
+### Isolate prefill from decode
+
+Use the first three branches of the one-block report. Reserve the last
+token of each 74-token input for sampling. Compare the three 73-row
+cache spans processed separately, as two plus one, and together.
+Feed the same 64 output histories back to all variants. Changing only
+the decode width from three to four or seven after separate prefills
+preserved the first three vocabulary rows at the first step. Changing
+the prefill layout changed Branch 2 at output 33. At that step the
+separate and paired layouts favored 314, while the parent three-way
+batch favored 11. Independent FP32 MLX-LM favored 11 by 0.116 logits.
+
+A prototype that enabled both grouped expert reads and FP32 dense
+projections for three prompts ran in 334–335 ms versus 739 ms for the
+parent but picked 314. Grouping just the experts took 319 ms in the
+first warm trial and preserved token 11. These timings isolate the
+prefill call. The HTTP comparison below includes scheduling.
+
+Use grouped experts alone for three or more paged, cache-only spans
+of at least 32 rows each and fewer than 256 total rows. Exclude active
+decode rows. Keep the existing dense projection choice for each layout.
+The changed expert reduction can still affect rounding and close
+predictions. Run the independent reference fixtures with
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^TestMLX4(Three|Paired)PromptDecode$' -count=1 -v
+go test ./backend/metal -run '^TestMLX4GroupedPromptF32$' -count=1 -v
+```
+
+### HTTP prompt groups
+
+Use eight slots with 2048 tokens per client, calibration off, no
+speculation, no prompt reuse and no vision projector. Launch parent,
+revision, revision, parent from separate checkouts. Each launch began
+after three one-second GPU samples at 0%. Warm with 37 inputs and
+eight outputs. Use the first N tokens of the 74-token report, changing
+the third token to 15 plus the zero-based client index. Use a barrier,
+temperature zero, repetition penalty one and ignore EOS. Require the
+requested output count and explicit zero cached prompt tokens in usage.
+
+Run three cycles per launch. In the first cycle use the five affected
+shapes in ascending client count, followed by two and four clients at
+74 inputs. Rotate by two places per cycle. Measure from the earliest
+send until all clients have received nonempty text and until all have
+received their last text. Medians in ms over six batches per build.
+
+| Clients | Inputs each | Outputs each | All started | All finished | Matching texts |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 74 | 64 | 614 → 348 | 2336 → 2099 | 14/18 |
+| 4 | 57 | 8 | 762 → 347 | 956 → 564 | 22/24 |
+| 5 | 47 | 8 | 889 → 356 | 1087 → 595 | 30/30 |
+| 6 | 41 | 8 | 935 → 366 | 1163 → 629 | 36/36 |
+| 7 | 37 | 8 | 1013 → 377 | 1255 → 662 | 42/42 |
+| 2 | 74 | 8 | 281 → 282 | 429 → 430 | 12/12 |
+| 4 | 74 | 8 | 1005 → 694 | 1172 → 860 | 24/24 |
+
+Compare text hashes by client, launch and cycle. On the parent,
+Branch 2 at three clients and Branch 3 at four clients with 57 inputs
+each produced two different texts across repetitions. Every revised
+client produced a single text per shape, also observed on the parent.
+This does not establish determinism for arbitrary arrival schedules.
+Four 74-token requests exceed the limit in one pass. Staggered
+admission can still place a subset on the new path.
+
+### Vocabulary checks
+
+Force the parent history on both builds with all prompts of each
+shape present from the start. Compare 248320 scores per row in FP64.
+All 416 greedy winners matched. Two clients at 74 tokens and four
+clients at 74 tokens matched bit for bit. Across all rows the minimum
+cosine between builds was 0.994198 and maximum softmax total variation
+was 0.042306.
+
+Repeat with the FP32 MLX-LM bundled in oMLX 0.8.7. Every winner agreed
+with both builds. Both missed the 0.995 cosine threshold at the same
+five positions in the three-client batch, Branch 0 output 16 and
+Branch 2 outputs 20, 43, 57 and 58. Parent and revision had minimum
+cosines of 0.989228 and 0.988242 and maximum TV of 0.057250 and
+0.060477. All other shapes cleared both distribution thresholds.
+
+For a second reference, split off the last input token and round the
+attention keys and values through FP16 before caching. Keep attention
+math in FP32. Both GoAI builds then matched 414/416 winners. The
+reference chose 314 at Branch 2 output 33 with three clients and
+9403 at Branch 3 output 7 with four 57-token inputs. GoAI chose 11
+and 42304 respectively. Both builds fell below 0.995 cosine on four
+rows, the same positions as above except Branch 2 output 20. Minimum
+cosine rose from 0.990183 to 0.990424 and maximum TV fell from 0.076418
+to 0.065194. The two reference modes favor different predictions at
+the same two positions that varied in the parent HTTP replay.
+
+### Short batch comparison with oMLX
+
+Use the same checkpoint and workload. Launch oMLX 0.8.7, GoAI, GoAI,
+oMLX with the 23 GiB oMLX process guard, caching off and eight
+concurrent requests. Before each request, decode the prompt IDs to
+text and check that oMLX returns the same IDs from `/tokenize`. Send
+text to oMLX and IDs to GoAI. Exclude token verification from the
+timed interval. Require the exact requested counts and zero cached
+tokens. Both measurements use nonempty streamed text events.
+
+| Clients | Inputs | Outputs | All started, oMLX / GoAI ms | All finished, oMLX / GoAI ms | Matching texts |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 74 | 8 | 785 / 282 | 890 / 430 | 12/12 |
+| 3 | 74 | 64 | 1603 / 350 | 2994 / 2104 | 16/18 |
+| 4 | 57 | 8 | 1344 / 348 | 1503 / 566 | 0/24 |
+| 4 | 74 | 8 | 1132 / 559 | 1428 / 751 | 24/24 |
+| 5 | 47 | 8 | 1527 / 356 | 1715 / 596 | 0/30 |
+| 6 | 41 | 8 | 1750 / 366 | 1978 / 628 | 0/36 |
+| 7 | 37 | 8 | 1949 / 377 | 2198 / 662 | 0/42 |
+
+GoAI finished sooner on all seven shapes. At four clients with
+74-token prompts, all texts agreed and the median time to finish
+fell by 47%. Across all shapes only 52 of 186 text digests agreed.
+Different generated histories and streaming behavior limit the
+comparison to end-to-end serving on these inputs.
