@@ -263,3 +263,34 @@ func TestShortSharedCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestMLX4SharedScanEligibility(t *testing.T) {
+	d := &batchedMetalDecoder{paged: &metalPagedKV{}, model: &Decoder{
+		qwen35: &qwen35Decoder{mlx4Experts: true, prefillRows: 512},
+		blocks: []block{{moeBank: tailBank{grouped: true}}}, topK: 8, nExperts: 256,
+	}}
+	r := &scheduledBatchRequest{seq: &metalBatchSequence{decoder: d}, reusePrompt: true, history: make([]int, 513)}
+	b := batchIteration{mixed: d, checkpointSpacing: 512, checkpointSlots: 2, prefill: []*scheduledBatchRequest{r}}
+	for _, tc := range []struct{ header, rows, want int }{
+		{255, 300, 0}, {256, 256, 0}, {256, 257, 256}, {330, 345, 320}, {511, 512, 480}, {512, 512, 0}, {330, 513, 0},
+	} {
+		r.sharedPrefix = tc.header
+		dec, got := b.scanHeader(true, tc.rows)
+		if len(got) != tc.want || (dec != nil) != (tc.want > 0) {
+			t.Errorf("%+v: got %d", tc, len(got))
+		}
+	}
+	r.sharedPrefix = 300
+	if _, got := b.scanHeader(false, 400); got != nil {
+		t.Error("multi-client scan")
+	}
+	b.saveShared = true
+	if _, got := b.scanHeader(true, 400); got != nil {
+		t.Error("duplicate checkpoint")
+	}
+	b.saveShared = false
+	d.model.blocks[0].moeBank = tailBank{}
+	if _, got := b.scanHeader(true, 400); got != nil {
+		t.Error("unsupported expert backend")
+	}
+}

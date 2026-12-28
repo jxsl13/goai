@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, eligible MLX4 expert models can save shared chat headers inside a 512-row prefill pass. Across 64 follow-ups about source excerpts with Qwen3.6-35B-A3B-4bit and calibration off, median first output fell from 554 to 110 ms. The first chat can take longer (#1928, #2363).
+
 - Recurrent chat models can reuse the first full prefill chunk of a shared system prompt shorter than the checkpoint interval. With 256-row solo chunks on M2 Pro, median first output in new Qwen3.6-35B-A3B-4bit chats with about 283 input tokens fell from 482 to 110 ms. Saving the checkpoint can slow the first chat (#1928, #2363).
 
 - Idle Metal servers can group simultaneous MLX4 expert prompts across two 512-row passes. On M2 Pro with Qwen3.6-35B-A3B-4bit, six 161-token prompts with 16 outputs finished in a median 1740 ms, down from 2520 ms. The earliest text arrived 442 ms later (#1928, #2363).

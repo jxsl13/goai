@@ -5,6 +5,7 @@ package gpu
 import (
 	"context"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -243,6 +244,72 @@ func TestMLX4MergedExpertTail(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("merging %d rows in chunks of %d changed continuation logits", n, tc.chunk)
 			}
+		}
+	}
+}
+
+// Keep slot zero occupied so a bad state offset cannot hide behind it.
+// Capturing a checkpoint must preserve the cold logits exactly. A restored
+// suffix uses narrower projections, so compare its distribution separately.
+func TestMLX4SharedScan(t *testing.T) {
+	b := openMLX4ExpertBatch(t, 2)
+	held := b.NewSequence()
+	defer held.Release()
+	for _, tail := range []int{1, 2, 7, 23, 24, 31, 32, 33, 64, 127, 128, 192, 255, 256} {
+		const header = 256
+		prompt := make([]int, header+tail+1)
+		tokens := make([]int32, len(prompt))
+		for i := range prompt {
+			prompt[i] = 100 + (17*i+i*i+tail)%8191
+			tokens[i] = int32(prompt[i])
+		}
+		run := func(seq gpudecode.BatchSequence, prefix []int) []float32 {
+			t.Helper()
+			defer seq.Release()
+			a := []gpudecode.BatchSequence{seq}
+			_, _, err := b.prefill(a, [][]int32{tokens[seq.Len() : len(tokens)-1]}, prefillCache, prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logits, err := b.Logits(a, tokens[len(tokens)-1:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer logits.Free()
+			row := make([]float32, logits.Cols())
+			if err := logits.DownloadF32(row); err != nil {
+				t.Fatal(err)
+			}
+			return row
+		}
+		want := run(b.NewSequence(), nil)
+		got := run(b.NewSequenceForPrompt(prompt), prompt[:header])
+		if !slices.Equal(got, want) {
+			t.Errorf("tail %d changed cold logits", tail)
+		}
+		seq := b.NewSequenceForPrompt(prompt)
+		if seq.Len() != header {
+			t.Fatalf("tail %d cached %d", tail, seq.Len())
+		}
+		warm := run(seq, nil)
+		top, ref := slices.Max(warm), slices.Max(want)
+		var dot, xx, yy, a, c float64
+		for i, v := range warm {
+			x, y := float64(v), float64(want[i])
+			dot += x * y
+			xx += x * x
+			yy += y * y
+			a += math.Exp(x - float64(top))
+			c += math.Exp(y - float64(ref))
+		}
+		var tv float64
+		for i, v := range warm {
+			tv += math.Abs(math.Exp(float64(v)-float64(top))/a-math.Exp(float64(want[i])-float64(ref))/c) * 0.5
+		}
+		cosine := dot / math.Sqrt(xx*yy)
+		t.Logf("tail %d cosine %.8f TV %.6f", tail, cosine, tv)
+		if !(cosine >= 0.995 && tv <= 0.10) || slices.Index(warm, top) != slices.Index(want, ref) {
+			t.Errorf("tail %d changed the continuation distribution or greedy token", tail)
 		}
 	}
 }

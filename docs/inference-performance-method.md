@@ -1493,6 +1493,14 @@ Compare complete output and response time in both cases.
      including when automatic calibration falls back under load.
      [Short system prompts](perf-notes-omlx.md#short-system-prompts-between-prefill-boundaries).
 
+111. Isolate a busy startup policy by overriding only the utilization
+     sample in a test build, then repeat with production binaries and
+     explicit settings. Where a recurrent checkpoint falls inside a
+     matrix pass, split the scan independently. Check cold logits for
+     exact agreement, then compare the narrower restored suffix by
+     greedy winner, cosine and total variation.
+     [Wide MLX4 pass](perf-notes-omlx.md#short-header-snapshots-inside-a-wide-mlx4-pass).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -287,6 +287,7 @@ type qwen35DeltaBatch struct {
 
 // qwen35Replay writes each layer in the order used by recordQwen35StateCopy.
 type qwen35Replay struct {
+	rows   int
 	data   buffer
 	offset int
 }
@@ -297,16 +298,16 @@ type qwen35Replay struct {
 func (q *qwen35Decoder) recordReplayPrefix(r recorder, gd qwen35BatchRecorder, s qwen35Scratch, n *deltaNetBlock, stride int, batch *qwen35DeltaBatch) error {
 	span := batch.spans[0]
 	save := span.replay
-	last := span.rows - 1
+	prefixRows, suffixRows := save.rows, span.rows-save.rows
 	state, history := q.checkpointSizes()
 	if history > 0 {
-		prefix := [][4]uint32{{0, uint32(last), uint32(span.slot), uint32(span.pos)}}
+		prefix := [][4]uint32{{0, uint32(prefixRows), uint32(span.slot), uint32(span.pos)}}
 		if err := gd.GatedDeltaHistory(s.qkv, n.history[0], q.taps-1, (2*q.keyHeads+q.valueHeads)*128, stride, prefix); err != nil {
 			return err
 		}
 	}
 	if err := gd.GatedDeltaSlot128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out,
-		last, q.keyHeads, q.valueHeads, span.slot, 0, span.pos == 0); err != nil {
+		prefixRows, q.keyHeads, q.valueHeads, span.slot, 0, span.pos == 0); err != nil {
 		return err
 	}
 	if err := recordBarrier(r); err != nil {
@@ -319,10 +320,10 @@ func (q *qwen35Decoder) recordReplayPrefix(r recorder, gd qwen35BatchRecorder, s
 		if err := r.Blit(n.history[0], span.slot*history, save.data, save.offset+state, history); err != nil {
 			return err
 		}
-		batch.history = [][4]uint32{{uint32(last), 1, uint32(span.slot), uint32(span.pos + last)}}
+		batch.history = [][4]uint32{{uint32(prefixRows), uint32(suffixRows), uint32(span.slot), uint32(span.pos + prefixRows)}}
 	}
 	save.offset += state + history
-	batch.spans = []metalTokenSpan{{start: last, rows: 1, slot: span.slot, pos: span.pos + last}}
+	batch.spans = []metalTokenSpan{{start: prefixRows, rows: suffixRows, slot: span.slot, pos: span.pos + prefixRows}}
 	return recordBarrier(r)
 }
 
