@@ -151,3 +151,22 @@ func TestStreamExpertsMemory(t *testing.T) {
 		t.Error("accepted a dense model")
 	}
 }
+
+func TestStreamExpertsQ8MergeBudget(t *testing.T) {
+	// Only the layout metadata is needed for this planning decision.
+	tensors := make(map[string]gguf.QuantTensor)
+	for _, part := range []string{"gate", "up", "down"} {
+		tensors["blk.0.ffn_"+part+"_exps.weight"] = gguf.QuantTensor{GGType: uint32(gguf.Q8_0), Shape: []int{16, 256, 256}, Data: make([]byte, 16*256*256/32*34)}
+	}
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Tensors: tensors}}
+	m := ModelMemory{routed: routedExperts(raw, 1, 4), MergedExpertRow: mergedExpertRowBytes(256, 256, 16, 4)}
+	for _, slots := range []int{8, 16} {
+		got, err := m.StreamExperts(slots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (got.MergedExpertRow > 0) != (slots < 16) {
+			t.Errorf("%d slots: merge budget %d", slots, got.MergedExpertRow)
+		}
+	}
+}

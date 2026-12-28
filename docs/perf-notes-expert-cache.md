@@ -178,9 +178,10 @@ routing decisions. Keep separate passes across checkpoint boundaries,
 for short tails and when another request needs service. A request
 arriving during a pass still has to wait for it to finish.
 
-For streamed experts the planner reserves merge space only for Q4_K
-gate banks. The decoder checks each layer's actual Metal grouping
-decision at the original width. A larger batch could otherwise switch
+The planner reserves merge space for streamed Q4_K gate banks and
+[partially cached Q8_0 banks](#stable-q8-prefill-across-cache-sizes).
+The decoder checks each layer's actual Metal grouping decision at the
+original width. A larger batch could otherwise switch
 from indexed to grouped arithmetic. The existing memory fit can fall
 back to ordinary chunks when the workspace does not fit.
 
@@ -304,3 +305,72 @@ differed across capacities, even between launches of the parent.
 All nine matched when repeated with the opposite build at equal
 capacity and width. A batch that no longer fits can switch between
 indexed and grouped arithmetic. Exclude these runs from timing claims.
+
+## Stable Q8 prefill across cache sizes
+
+On 23455b74c a Q8_0 layer used indexed arithmetic if all requested
+experts fit in the cache and grouped arithmetic if they needed multiple
+passes. Changing the cache size could therefore change the logits even
+with the same tokens, weights and batch width.
+
+For a partial Q8_0 bank with at least 32 physical rows and at least four
+assignments per expert on average, use the grouped product in both
+cases. This starts at 128 rows for Qwen3.6 with eight of 256 experts.
+It lets a lone prompt share streamed weights across complete chunks
+when all layers qualify. The planner reserves merge space for partial
+caches with Q8_0 gate, up and down banks throughout the target model.
+Smaller batches can still depend on capacity. Fully cached banks keep
+the resident arithmetic. Rounding can change near-tied predictions
+relative to the parent.
+
+### Isolating capacity from chunk width
+
+Use the full 34.36 GiB Qwen3.6-35B-A3B Q8_0 checkpoint on M2 Pro,
+Go 1.27.5. Run the report prompts above at 512, 1024, 2049 and 2291
+tokens with an 8192-token paged pool, 256-row prefill chunks and
+142 or 169 slots per layer. Compare the first full vocabulary row
+and three continuations forced with IDs 213, 214 and 215. On the
+parent all four digests differed across capacities. The maximum
+absolute probability differences at the prompt boundaries were
+0.01157, 0.00437, 0.01529 and 0.03966. First choices still agreed.
+
+All 16 revised vocabulary rows matched exactly across the two
+capacities and with merging enabled at 142 slots. This establishes
+repeatability at these widths. It does not establish exact equality
+with the parent or with a fully resident model. With 256-row chunks
+and merging off, all three 64-token HTTP continuations at 512, 1024
+and 2049 inputs matched across 18110 and 21550 MiB caches.
+
+### Serving measurements
+
+Use the report prompt and server protocol above with 18000 MiB cached
+(141 slots), one stream and 8192 context. Alternate the build order
+in each successive process pair. Use four pairs with 16 greedy outputs
+and prompt reuse disabled, then two pairs with eight outputs and default
+prefix caching. For the latter, extend the report source to 180 entries.
+All requests reported zero reused prompt tokens. Checkpoint boundaries
+can still limit merging. These are median prefill seconds and decimal
+GB read per request including decode.
+
+| Prefix caching | Inputs | Parent s | Revised s | Parent GB | Revised GB |
+|---|---:|---:|---:|---:|---:|
+| Off | 2049 cold | 9.118 | 6.430 | 46.73 | 31.24 |
+| Off | 2049 warm | 6.328 | 3.955 | 27.96 | 10.58 |
+| Off | 4097 | 12.789 | 8.086 | 54.98 | 22.54 |
+| Default | 2049 cold | 9.247 | 9.119 | 45.60 | 45.60 |
+| Default | 4097 | 12.910 | 9.944 | 53.18 | 33.75 |
+| Default | 6145 | 23.161 | 13.497 | 81.79 | 37.81 |
+
+For two more pairs at 128, 129, 257 and 513 inputs with eight outputs
+and reuse off, 129-token prefill fell from 761 to 638 ms. At 257 and
+513 it rose by 8 and 10 ms. With automatic placement, context, slots
+and calibration, two pairs at 2049 and 4097 inputs and eight outputs
+gave 10.00 to 9.36 s and 12.32 to 9.24 s. The revised plan reserved
+210 MiB and kept 163 experts per layer versus 164 on the parent.
+At 2049 inputs the short decode sample dropped from 11.88 to 10.36
+tokens/s. All 60 HTTP responses in these comparisons matched the
+corresponding parent token IDs.
+
+```sh
+go test ./backend/metal ./nlp/gpu -run 'StreamedExpertsQ8Capacity|StreamExpertsQ8MergeBudget|MergedExpertPrefill'
+```
