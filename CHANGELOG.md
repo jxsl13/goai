@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, automatic 256-row Qwen MLX4 prefill can share expert reads with the last partial chunk of a lone prompt. At 321 inputs on Qwen3.6-35B-A3B-4bit, median time to first text fell from 552 to 498 ms with prompt reuse off. Required prefix checkpoints still split the pass (#1928, #2363).
+
 - On M2 Pro, idle Qwen MLX4 servers can collect peers for up to 512 prompt rows within the existing 500 µs deadline. With automatic planning and seven simultaneous 74-token requests on Qwen3.6-35B-A3B-4bit, median completion fell from 1588 to 994 ms. The earliest text arrived 218 ms later (#2363, #1928).
 
 - On M2 Pro, short batches of three to seven Qwen MLX4 prompts can share expert reads within the existing idle admission window. With seven 37-token inputs, median time until every client saw text fell from 1013 to 377 ms on Qwen3.6-35B-A3B-4bit. Batch layout and reduction order can affect close predictions (#2363, #1928).
