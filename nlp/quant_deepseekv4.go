@@ -348,16 +348,20 @@ func sinkhorn(a []float32, n, steps int, eps float32) {
 }
 
 type deepSeekV4Projections struct {
-	qb, oa, ob backend.ResidentWeight
+	qa, qb, kv, oa, ob backend.ResidentWeight
 }
 
 type groupedQ8Device interface {
 	MapGroupedQ8(*gguf.RawFileHandle, string, int) (backend.ResidentWeight, error)
 }
 
+type groupedQ5KDevice interface {
+	MapGroupedQ5K(*gguf.RawFileHandle, string, int) (backend.ResidentWeight, error)
+}
+
 func (p deepSeekV4Projections) close() error {
 	var err error
-	for _, w := range []backend.ResidentWeight{p.qb, p.oa, p.ob} {
+	for _, w := range []backend.ResidentWeight{p.qa, p.qb, p.kv, p.oa, p.ob} {
 		if w != nil {
 			err = errors.Join(err, w.Close())
 		}
@@ -365,9 +369,10 @@ func (p deepSeekV4Projections) close() error {
 	return err
 }
 
-// MapAttention maps supported Q8_0 query and output projections for
-// prompt chunks of at least 16 rows. Call once after loading and before
-// starting inference.
+// MapAttention maps supported Q8_0 attention projections and Q5_K query
+// factor A. Query factor B and the output factors use mapped weights at
+// 16 or more prompt rows. Query factor A and the shared key/value
+// projection use them above 32 rows. Call once before inference.
 // The return value counts matrices, including each stack as one matrix.
 // With at least one mapping, supported devices can also evaluate shared
 // key/value attention for longer contexts during prefill and decode.
@@ -390,12 +395,22 @@ func (m *QuantDeepSeekV4) MapAttention(device backend.Backend) (int, error) {
 			groups int
 			dst    *backend.ResidentWeight
 		}{
+			{"attn_q_a", 1, &p.qa},
 			{"attn_q_b", 1, &p.qb},
+			{"attn_kv", 1, &p.kv},
 			{"attn_output_a", m.Config.OutputGroups, &p.oa},
 			{"attn_output_b", 1, &p.ob},
 		} {
 			name := fmt.Sprintf("blk.%d.%s.weight", l, spec.name)
-			w, err := dev.MapGroupedQ8(m.raw, name, spec.groups)
+			mapWeight := dev.MapGroupedQ8
+			if spec.dst == &p.qa && m.Layers[l].Attn.QA.QT == gguf.Q5_K {
+				q5, ok := device.(groupedQ5KDevice)
+				if !ok {
+					continue
+				}
+				mapWeight = q5.MapGroupedQ5K
+			}
+			w, err := mapWeight(m.raw, name, spec.groups)
 			if errors.Is(err, backend.ErrQuantUnsupported) {
 				continue
 			}
@@ -552,7 +567,18 @@ func (m *QuantDeepSeekV4) attendValues(st *DeepSeekV4DecodeState, l, before int,
 func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState, l int, h *tensor.Tensor, angles []qwen35Angle) ([]float32, error) {
 	c, a, state := m.Config, m.Layers[l].Attn, &st.layers[l]
 	rows, dim, half := h.Shape()[0], c.HeadDim, c.RopeDim/2
-	low, err := deepSeekV4HostProject(ctx, a.QA, h)
+	var mapped deepSeekV4Projections
+	// Keep the host reduction on short tails. At eight rows only one
+	// quarter of the Metal tile is active and the latency gain is small.
+	if rows >= 16 && m.projections != nil {
+		mapped = m.projections[l]
+		// The narrow input projections only amortize submission beyond
+		// a single 32-row tile. Keep the host reduction for short tails.
+		if rows <= 32 {
+			mapped.qa, mapped.kv = nil, nil
+		}
+	}
+	low, err := deepSeekV4Project(ctx, a.QA, mapped.qa, h)
 	if err != nil {
 		return nil, err
 	}
@@ -560,17 +586,11 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 		rmsNormInto(low[i:i+c.QueryRank], low[i:i+c.QueryRank], a.QNorm, c.Eps)
 	}
 	lowRows := tensor.WrapFloat32(tensor.Shape{rows, c.QueryRank}, low)
-	var mapped deepSeekV4Projections
-	// Keep the host reduction on short tails. At eight rows only one
-	// quarter of the Metal tile is active and the latency gain is small.
-	if rows >= 16 && m.projections != nil {
-		mapped = m.projections[l]
-	}
 	queries, err := deepSeekV4Project(ctx, a.QB, mapped.qb, lowRows)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := deepSeekV4HostProject(ctx, a.KV, h)
+	keys, err := deepSeekV4Project(ctx, a.KV, mapped.kv, h)
 	if err != nil {
 		return nil, err
 	}

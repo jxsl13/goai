@@ -13,8 +13,8 @@ int mtl_expert_weights_supported(size_t maxBuffer, size_t workingSet);
 void *mtl_map_weight_pages(void *pages, size_t length);
 int mtl_shared_kv_supported(const char *, size_t);
 int mtl_shared_kv(const float *, const float *, size_t, const float *, size_t, const uint32_t *, const float *, float *, uint32_t, uint32_t, uint32_t);
-int mtl_grouped_q8_supported(void);
-int mtl_grouped_q8(void *, size_t, const float *, float *, uint32_t, uint32_t, uint32_t, uint32_t);
+int mtl_grouped_prompt_supported(int);
+int mtl_grouped_prompt(int, void *, size_t, const float *, float *, uint32_t, uint32_t, uint32_t, uint32_t);
 int mtl_prepare_iq_experts(const char *source, size_t length);
 int mtl_prepare_iq_tiles(const char *source, size_t length);
 int mtl_iq_experts(const float *x, const uint32_t *routes, float *out,

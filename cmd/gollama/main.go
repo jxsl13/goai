@@ -312,7 +312,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 					engine.close()
 					return model, nil, props, err
 				}
-				fmt.Fprintf(cfg.log, "gollama: DeepSeek-V4 on CPU with %d routed expert layers on Metal and %d mapped Q8_0 attention matrices\n", layers, count)
+				fmt.Fprintf(cfg.log, "gollama: DeepSeek-V4 on CPU with %d routed expert layers on Metal and %d mapped attention matrices\n", layers, count)
 			}
 			if cfg.warmup {
 				if _, warmErr := engine.model.Generate([]int{warmupToken(raw.Metadata)}, 1, nlp.Greedy()); warmErr != nil {

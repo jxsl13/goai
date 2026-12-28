@@ -286,20 +286,30 @@ kernel void dense_pack(device const float *a [[buffer(0)]], device const float *
     else packedA[id] = value;
 }
 
+// Each Q5_K band holds 32 codes. Combine two adjacent low nibbles
+// with their bits from the high plane before applying the band scale.
+inline float2 q5_prompt_pair(device const uchar *block, uint band, uint offset) {
+    device const uchar *s = block + 4;
+    uint scale = band < 4 ? s[band] & 63 : (s[band + 4] & 15) | ((s[band - 4] >> 6) << 4);
+    uint bias = band < 4 ? s[band + 4] & 63 : (s[band + 4] >> 4) | ((s[band] >> 6) << 4);
+    ushort q = *(device const ushort *)(block + 48 + 32 * (band / 2) + offset) >> (4 * (band % 2));
+    ushort h = *(device const ushort *)(block + 16 + offset) >> band;
+    ushort pair = (q & 0x0f0f) | ((h & 0x0101) << 4);
+    float2 d = float2(*(device const half2 *)block);
+    return (d.x * scale) * float2(pair & 255, pair >> 8) - d.y * bias;
+}
+
 // One SIMD group reuses each input fragment across 32 outputs. Groups
 // of output channels consume disjoint contiguous slices of the input.
-kernel void grouped_q8_prompt(device const float *x [[buffer(0)]],
-                              device const uchar *w [[buffer(1)]],
-                              device float *y [[buffer(2)]],
-                              constant uint *shape [[buffer(3)]],
-                              uint3 group [[threadgroup_position_in_grid]],
-                              ushort lane [[thread_index_in_simdgroup]]) {
+template <bool q5>
+inline void grouped_prompt(device const float *x, device const uchar *w, device float *y,
+                           constant uint *shape, uint3 group, ushort lane) {
     const uint m = shape[0], k = shape[1], n = shape[2], width = shape[3];
     const ushort2 pos = fragment_position(lane);
     constexpr ushort tiles = 4;
     const uint start = group.x * 8 * tiles + pos.x;
     const uint first = group.y * 32;
-    const ulong stride = ulong(k / 32) * 34;
+    const ulong stride = q5 ? ulong(k / 256) * 176 : ulong(k / 32) * 34;
     x += group.z * k;
     w += (group.z * shape[4] + start) * stride;
     simdgroup_float8x8 sum[tiles][4];
@@ -308,7 +318,7 @@ kernel void grouped_q8_prompt(device const float *x [[buffer(0)]],
         #pragma clang loop unroll(full)
         for (ushort t = 0; t < 4; ++t) sum[c][t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
     }
-    for (uint b = 0; b < k; b += 32, w += 34) {
+    for (uint b = 0; b < k; b += 32) {
         #pragma clang loop unroll(full)
         for (ushort part = 0; part < 4; ++part) {
             simdgroup_float8x8 input[4];
@@ -323,8 +333,14 @@ kernel void grouped_q8_prompt(device const float *x [[buffer(0)]],
             for (ushort c = 0; c < tiles; ++c) {
                 // Repeat a valid block for masked columns in the final tile.
                 device const uchar *block = w + (start + 8 * c < shape[4] ? 8 * c * stride : 0);
-                float scale = float(*(device const half *)block);
-                float2 q = scale * float2(*(device const char2 *)(block + 2 + 8 * part + pos.y));
+                float2 q;
+                if (q5) {
+                    q = q5_prompt_pair(block + (b / 256) * 176, (b / 32) % 8, 8 * part + pos.y);
+                } else {
+                    block += (b / 32) * 34;
+                    float scale = float(*(device const half *)block);
+                    q = scale * float2(*(device const char2 *)(block + 2 + 8 * part + pos.y));
+                }
                 simdgroup_float8x8 weight;
                 weight.thread_elements()[0] = q.x;
                 weight.thread_elements()[1] = q.y;
@@ -345,4 +361,22 @@ kernel void grouped_q8_prompt(device const float *x [[buffer(0)]],
             if (row + 1 < m) y[(row + 1) * n + col] = sum[c][t].thread_elements()[1];
         }
     }
+}
+
+kernel void grouped_q8_prompt(device const float *x [[buffer(0)]],
+                              device const uchar *w [[buffer(1)]],
+                              device float *y [[buffer(2)]],
+                              constant uint *shape [[buffer(3)]],
+                              uint3 group [[threadgroup_position_in_grid]],
+                              ushort lane [[thread_index_in_simdgroup]]) {
+    grouped_prompt<false>(x, w, y, shape, group, lane);
+}
+
+kernel void grouped_q5k_prompt(device const float *x [[buffer(0)]],
+                              device const uchar *w [[buffer(1)]],
+                              device float *y [[buffer(2)]],
+                              constant uint *shape [[buffer(3)]],
+                              uint3 group [[threadgroup_position_in_grid]],
+                              ushort lane [[thread_index_in_simdgroup]]) {
+    grouped_prompt<true>(x, w, y, shape, group, lane);
 }
