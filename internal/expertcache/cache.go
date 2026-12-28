@@ -31,7 +31,7 @@ type Pass struct {
 type Cache struct {
 	slotOf   []int     // by expert, or absent
 	expertAt []int     // by slot, or absent
-	score    []float64 // decayed number of selections by expert
+	score    []float64 // decayed demand by expert
 	selected []int     // selections by expert in the current batch
 }
 
@@ -77,14 +77,24 @@ func (c *Cache) Plan(routes []uint32, tokens int) ([]Pass, error) {
 		c.selected[expert]++
 	}
 	decay := math.Exp2(-float64(tokens) / halfLife)
+	// When the batch averages at least two selections per expert, a
+	// repeated selection usually shares the first one's read. Keep one
+	// full credit and scale repeats by batch size. Sparse batches and
+	// individual decode steps keep their original frequency weighting.
+	repeatWeight := 1.0
+	if len(routes)/2 >= len(c.selected) && tokens > 1 {
+		repeatWeight = 1 / float64(tokens)
+	}
 	var hits, missing, idle []int // idle holds slots, the others experts
 	for expert, n := range c.selected {
-		c.score[expert] = c.score[expert]*decay + float64(n)
-		switch {
-		case n == 0:
-		case c.slotOf[expert] == absent:
+		c.score[expert] *= decay
+		if n == 0 {
+			continue
+		}
+		c.score[expert] += 1 + float64(n-1)*repeatWeight
+		if c.slotOf[expert] == absent {
 			missing = append(missing, expert)
-		default:
+		} else {
 			hits = append(hits, expert)
 		}
 	}
