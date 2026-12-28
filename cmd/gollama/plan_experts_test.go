@@ -117,3 +117,33 @@ func TestExpertCacheSize(t *testing.T) {
 		t.Errorf("the environment does not disable the expert cache: %v", err)
 	}
 }
+
+func TestExpertCacheMergeBudget(t *testing.T) {
+	model := moePlannerFixture(t)
+	model.TrainedContext = 8192
+	cfg := settings{parallel: 1, slotContext: 8192, speculative: gpu.SpeculativeOff}
+	const slots = 9
+	streamed, err := model.StreamExperts(slots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget, err := streamed.MinimumMetalBudget(planMemoryRequest(streamed, cfg, 0, 1, 512, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := 2048 * streamed.MergedExpertRow
+	if extra == 0 {
+		t.Fatal("missing merge budget")
+	}
+	for _, spare := range []int64{0, extra} {
+		host := planningHost(32)
+		host.HostAvailable = budget + spare + gib
+		plan, err := planExpertSlots(host, model, nil, cfg, slots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.ExpertSlots != slots || plan.MaxContext != 8192 || plan.PrefillChunk != 512 || (plan.MergedPrefill == 2048) != (spare == extra) {
+			t.Fatalf("%d spare bytes: slots=%d context=%d chunk=%d merge=%d", spare, plan.ExpertSlots, plan.MaxContext, plan.PrefillChunk, plan.MergedPrefill)
+		}
+	}
+}

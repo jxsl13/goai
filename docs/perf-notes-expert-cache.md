@@ -164,3 +164,65 @@ and bytes read for the corresponding request. Decode rates varied.
 The gain comes from hiding read time, and total latency can rise on
 shorter requests. Run the independent resident comparison with
 `go test ./backend/metal -run TestStreamedExpertsMixedGroupedPass`.
+
+## Sharing reads across prompt chunks
+
+At each layer a lone request can route several complete prompt chunks
+together, so it only has to load a selected expert once per pass. The
+attention and recurrent computations keep their original chunk size.
+This differs from simply increasing the prefill width, which can change
+routing decisions. Keep separate passes across checkpoint boundaries,
+for short tails and when another request needs service. A request
+arriving during a pass still has to wait for it to finish.
+
+For streamed experts the planner reserves merge space only for Q4_K
+gate banks. The decoder checks each layer's actual Metal grouping
+decision at the original width. A larger batch could otherwise switch
+from indexed to grouped arithmetic. The existing memory fit can fall
+back to ordinary chunks when the workspace does not fit.
+
+Compare 1f5e42896 with the change on Go 1.27.5, M2 Pro and the full
+Qwen3.6-35B-A3B UD-Q4_K_M. Use the preceding launch and prompt recipes
+with 13000 MiB (178 experts per layer), 8192 context and prompt reuse
+disabled. Each process receives 2049, 2049 and 4097 tokens. The final
+token generates the prediction. The preceding 512-row chunks can share
+expert reads over 2048 rows using a 210 MiB reservation.
+
+Alternate the builds in four process pairs for fixed IDs with eight
+outputs and three pairs for natural text with 32 outputs. The table
+gives median prefill in seconds and the change in the expert byte
+counter per request in decimal GB, including generation.
+
+| Input | Tokens | Parent s | New s | Parent GB | New GB |
+|---|---:|---:|---:|---:|---:|
+| Fixed, cold | 2049 | 5.254 | 4.870 | 16.51 | 14.69 |
+| Fixed, warm | 2049 | 3.564 | 3.056 | 5.34 | 2.79 |
+| Fixed | 4097 | 7.431 | 6.365 | 10.04 | 5.14 |
+| Text, cold | 2049 | 5.785 | 4.897 | 20.46 | 17.87 |
+| Text, warm | 2049 | 3.846 | 3.200 | 7.89 | 4.69 |
+| Text | 4097 | 7.821 | 6.572 | 14.20 | 7.64 |
+
+With default prompt caching, repeat two pairs with 180 reports per
+source, lengths 2049, 4097 and 6145 and eight outputs. Each request
+reported zero reused tokens. Both builds read 19.56 GB at 2049 and
+each won one trial. At 4097 median prefill fell from 7.81 to 7.09 s.
+At 6145 it fell from 12.13 to 10.53 s and reads from 20.61 to 11.96 GB.
+
+For two more fixed-ID pairs, omit the cache size, context, parallel,
+calibration and cache_prompt overrides and use --fit-target 6144 to
+reserve 6 GiB. At 21.79 GiB available, the parent chose 175 slots per
+layer and 32832 context, the revised build 172 and 32960. Across both
+pairs warm 2049-token prefill rose from 3.62 to 3.68 s. At 4097 it fell
+from 7.53 to 6.92 s. Cache size and checkpoint placement affect the
+result, especially when only a few full chunks are available.
+
+All 66 HTTP responses matched the corresponding parent token IDs.
+Separately compare MergedPrefill 0 and 2048 in the batch scheduler
+with 178 slots per layer, 512-row chunks and the fixed-ID recipe at
+1025, 2049, 2291 and 4097 inputs. Force the next IDs starting at 213
+and hash eight finite vocabulary rows per prompt. All four hashes
+matched. The 2291 case includes a partial final chunk.
+
+```sh
+go test ./nlp/gpu ./cmd/gollama -run 'MergedExpertPrefill|StreamExpertsMemory|ExpertCacheMergeBudget'
+```

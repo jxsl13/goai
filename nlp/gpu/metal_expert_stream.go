@@ -29,6 +29,7 @@ type expertStreamDevice interface {
 type expertMemory struct {
 	shared        int64 // MLX4 bytes already allocated by the host and shared with Metal
 	experts, topK int
+	grouped       bool // all target gate banks support grouped streamed products
 	// slot and draftSlot are the bytes of one expert in every target layer and
 	// in the layers of the next-token predictor.
 	slot, draftSlot int64
@@ -38,7 +39,7 @@ type expertMemory struct {
 
 // routedExperts returns the experts of a Qwen3.5 MoE checkpoint.
 func routedExperts(raw *gguf.RawFileHandle, layers, topK int) expertMemory {
-	m := expertMemory{topK: topK}
+	m := expertMemory{topK: topK, grouped: true}
 	var mlx bool
 	for name, t := range raw.Tensors {
 		key, block := strings.CutPrefix(name, "blk.")
@@ -54,6 +55,9 @@ func routedExperts(raw *gguf.RawFileHandle, layers, topK int) expertMemory {
 		if layer >= layers {
 			m.draftSlot += size
 			continue
+		}
+		if kind == "ffn_gate_exps.weight" && t.GGType != uint32(gguf.Q4_K) {
+			m.grouped = false
 		}
 		if t.GGType == uint32(gguf.MLX4) && mlxbank.Shareable(t.Data) {
 			m.shared += int64(len(t.Data))
@@ -97,7 +101,12 @@ func (m ModelMemory) StreamExperts(slots int) (ModelMemory, error) {
 	m.MetalWeights += e.slot*int64(slots) - e.mapped
 	m.Weights -= (e.slot + e.draftSlot) * int64(e.experts-slots)
 	m.ScratchPerRow += e.row
-	m.MergedExpertRow = 0
+	// A wider batch can force an indexed projection into a grouped
+	// product with different rounding. Only reserve merge space for
+	// formats that can group a single chunk on their own.
+	if !e.grouped {
+		m.MergedExpertRow = 0
+	}
 	return m, nil
 }
 
