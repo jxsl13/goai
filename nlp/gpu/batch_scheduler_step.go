@@ -334,6 +334,44 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 	s.mu.Unlock()
 }
 
+// waitForPromptPeers lets simultaneous prompts share one expert pass.
+// Called with s.mu held only when idle. A wake never resets the deadline.
+func (s *BatchScheduler) waitForPromptPeers() {
+	d, ok := s.dec.(*batchedMetalDecoder)
+	if !ok || d.model == nil || len(d.slots) < 2 || len(s.waiting) >= len(d.slots) {
+		return
+	}
+	first := s.waiting[0]
+	target := len(d.slots)
+	if !d.model.mlaCompact {
+		// A second MLX4 prompt arriving after prefill starts would run
+		// in small chunks between decode steps. Only wait for a pair.
+		q := d.model.qwen35
+		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch)
+		rows := first.promptLen - 1 // reserve the sampling token
+		if q == nil || !q.mlx4Experts || d.paged == nil || d.experts != nil ||
+			budget < 2*groupedExpertRows || rows < groupedExpertRows || rows > budget ||
+			first.preempted || first.mtp || first.drafts {
+			return
+		}
+		target = 2
+	}
+	deadline := first.submitted.Add(500 * time.Microsecond)
+	for len(s.waiting) < target && !s.closed {
+		remaining := time.Until(deadline)
+		if remaining <= 0 || first.ctx.Err() != nil {
+			return
+		}
+		s.mu.Unlock()
+		select {
+		case <-s.wake:
+		case <-s.stop:
+		case <-time.After(remaining):
+		}
+		s.mu.Lock()
+	}
+}
+
 func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRequest) []*scheduledBatchRequest {
 	s.mu.Lock()
 	if s.checkWaiting {
@@ -346,21 +384,8 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 			return false
 		})
 	}
-	// Give simultaneous MLA prompts a chance to share one large expert
-	// projection instead of splitting later arrivals into mixed steps.
-	// Never delay active decoding or extend the first request's deadline.
-	if d, ok := s.dec.(*batchedMetalDecoder); ok && d.model.mlaCompact && len(running) == 0 &&
-		len(s.waiting) > 0 && len(s.waiting) < len(d.slots) {
-		deadline := s.waiting[0].submitted.Add(500 * time.Microsecond)
-		for len(s.waiting) < len(d.slots) && !s.closed && time.Now().Before(deadline) {
-			s.mu.Unlock()
-			select {
-			case <-s.wake:
-			case <-s.stop:
-			case <-time.After(time.Until(deadline)):
-			}
-			s.mu.Lock()
-		}
+	if len(running) == 0 && len(s.waiting) > 0 {
+		s.waitForPromptPeers()
 	}
 	empty := len(s.waiting) == 0
 	s.mu.Unlock()

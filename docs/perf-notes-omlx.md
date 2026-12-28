@@ -2136,3 +2136,85 @@ different token histories when interpreting rates.
 | 35B | 74 | 47.04 | 48.14 | 1.662 | 2.050 |
 | 35B | 198 | 46.73 | 48.50 | 1.904 | 2.455 |
 | 35B | 508 | 46.07 | 48.12 | 2.687 | 3.489 |
+
+## Idle MLX4 prompt admission on M2 Pro
+
+After the [paired decode change](#two-row-mlx4-decode-on-m2-pro),
+several clients released from a common barrier still received first
+text hundreds of milliseconds apart. Trace the scheduler submission
+time, prefill step start, step duration and prompt and decode row
+counts. Write the trace after each step to avoid blocking admission
+on log output. Compare submission times within the server. Client
+timestamps also include work in the client and HTTP handler.
+
+On parent `4346c66a6` one pair of 198-token requests reached the
+scheduler 23 µs apart. The first step began after 9 µs. The second
+request then needed seven prompt steps interleaved with decoding.
+At 508 inputs a separate request needed 16 steps. The diagnostic
+processes started with about 10–14% GPU activity. Use these traces
+to identify the scheduling decision and time the final builds
+without tracing.
+
+An idle multi-slot paged Metal decoder with resident Qwen MLX4
+experts can now collect a second prompt until 500 µs after the
+first submission. Require room for two 32-row groups and a first
+prompt with at least 32 cache rows that fits in one prefill pass.
+Skip preempted requests, draft and MTP requests, and active decode.
+Keep normal admission and KV capacity checks. A second queued
+request ends the wait even if more slots exist. Compact MLA retains
+its existing full-slot target. Timers can wake late under load.
+A lone eligible request pays this waiting cost even when no peer
+arrives. Single-slot servers skip it.
+
+### Arrival sweep
+
+Use Go 1.27.5, the 19-core M2 Pro, the full Qwen3.6-35B-A3B-4bit
+checkpoint, two slots, 4096 context per slot, 512 prefill rows and
+32 prompt rows during decode. Turn calibration, prompt reuse and
+speculation off. Warm each fresh process with seven inputs and
+16 outputs. Send each Branch 0 report alone before the pairs.
+Request 32 greedy outputs for all measured requests. For each
+of 0, 250, 2000, 0 and 250 µs in order, send the one-, three-
+and eight-block reports. Release two workers at a barrier and
+ask the Branch 1 worker to sleep for the specified delay before
+sending. Measure from the earlier client send to first text on
+each stream and through the end of both requests. Start offsets
+vary with thread scheduling. Keep every observation.
+
+In an exploratory four-pair run, two pairs started with 10–13%
+background GPU activity. At the requested 250 µs delay, first-text
+skew exceeded 100 ms in 21 of 24 parent batches and none of the
+candidate batches. Repeat separately with the final one-pass size
+guard in four fresh alternating pairs. All eight launches in the
+validation run had three consecutive 0% GPU samples before launch.
+The table reports validation medians in seconds for the 250 µs
+case, with eight batches per length per build. The median actual
+client start separation over the three lengths was 566 µs on
+the parent and 564 µs on the revision.
+
+| Inputs each | Earlier text, parent | Earlier text, revised | Later text, parent | Later text, revised | Both done, parent | Both done, revised |
+|---|---:|---:|---:|---:|---:|---:|
+| 74 | 0.296 | 0.281 | 0.492 | 0.281 | 1.146 | 0.943 |
+| 198 | 0.465 | 0.553 | 1.156 | 0.553 | 1.781 | 1.218 |
+| 508 | 0.782 | 1.313 | 2.733 | 1.313 | 3.282 | 1.978 |
+
+At 508 inputs the earlier response arrived 531 ms later when both
+prompts shared prefill. The later response arrived 1420 ms sooner.
+The median longest gap between consecutive text events fell from
+134 to 22 ms. Across the three lengths, both requests finished
+sooner in 22 of 24 comparisons. Skew over 100 ms fell from 20
+batches to zero.
+
+With no requested delay, skew over 100 ms occurred in two of 24
+parent batches and zero revised batches. With 2 ms requested, all
+12 batches per build exceeded that threshold. At that delay median
+elapsed times at each length differed by at most 5 ms. Median first
+text for a lone client changed from 228 to 226 ms, 356 to 357 ms
+and 676 to 678 ms respectively. All 264 validation responses
+matched by text digest for each input ID sequence, with zero cache
+hits. Changing which prompts share a batch may still affect rounding
+on other inputs.
+
+Run `go test ./nlp/gpu -run '^TestPromptPeerWindow$' -count=10`
+to check peer arrival, wakeups, cancellation, shutdown and skipped
+waits against a virtual clock.
