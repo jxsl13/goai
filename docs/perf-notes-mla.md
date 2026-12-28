@@ -443,8 +443,70 @@ arithmetic, additional buffers and cache hits all affect the result.
 The gap is a screening estimate. In particular, reducing routed
 gate/up traffic alone offers limited headroom at short context.
 The split value pass has the largest long-context gap among these
-labels. A routing knockout is still needed to separate routing from
-the rest of the short-context cost.
+labels. The [routing experiment](https://github.com/jxsl13/goai/issues/2323#issuecomment-8017649545)
+then repeated the route behind a barrier to keep expert IDs valid.
+The added work cost at most about 0.1 ms per DeepSeek step and 0.2 ms
+per Qwen step in that screen. This measures marginal cost. Summing
+profiled route events overstates how much removing routing would save.
+
+### Counting submitted expert work
+
+After [#2497](https://github.com/jxsl13/goai/pull/2497) and
+[#2498](https://github.com/jxsl13/goai/pull/2498), repeat the audit
+on 815080fbc with Go 1.27.5 and an M2 Pro. Use separate builds for
+timings and counters. For the timing control, make packSharedGateUp
+return three nil values before allocation, selecting the existing
+separate projections. Leave asynchronous recording enabled for timing.
+
+Use NewMetalFromGGUF with capacity 6200, fast cached attention enabled
+and token i equal to (212 + 131 × i) mod 30000. Warm up on 64 tokens.
+At each length start StepNLastInto at position zero, then time 128
+StepInto calls with the next fixed IDs and preallocated vocabulary
+rows. Check finiteness and hash all 129 FP32 rows after timing.
+Alternate the two fresh processes within four pairs per checkpoint.
+The table reports median milliseconds per step. Lower is faster.
+
+| Checkpoint | Prompt | Separate | Fused | Fused wins |
+|---|---:|---:|---:|---:|
+| DeepSeek-V2-Lite-Chat Q4_K_M, 27 layers | 600 | 13.987 | 14.053 | 2/4 |
+| DeepSeek-V2-Lite-Chat Q4_K_M, 27 layers | 6000 | 16.761 | 16.613 | 4/4 |
+| Qwen3.6-35B-A3B UD-Q4_K_M, four-layer extract | 600 | 4.165 | 4.157 | 2/4 |
+| Qwen3.6-35B-A3B UD-Q4_K_M, four-layer extract | 6000 | 4.260 | 4.275 | 1/4 |
+
+All hashes matched within each row. Only the longer DeepSeek case
+improved in every pair. The extract is a correctness control. The
+complete 40-layer Qwen model paged heavily on this host. A retry
+with 128-row chunks spent 38.44 s prefilling 600 tokens. Exclude both
+attempts from throughput comparisons. See the [original full-model
+measurements](https://github.com/jxsl13/goai/pull/2498) for the earlier
+resident runs.
+
+For an isolated step, disable Decoder.ops.asyncEncode before the
+first submission. Count slots at encode_indexed_experts, requests at
+recorder_memory_barrier and actual Metal buffer barrier calls inside
+the encoder. A first Qwen Step with lookahead recorded 80 gate/up
+grids. Only 40 belonged to the submitted step. The other 40 were for
+the pending next token. Disabling lookahead halved the recorded grids
+and left the full first-token logits identical on both builds.
+
+| Complete checkpoint | MoE layers | Requested / dispatched slots per layer | Routed projections per step | Barrier requests / explicit buffer barriers |
+|---|---:|---:|---:|---:|
+| DeepSeek-V2-Lite | 26 | 6 / 6 | 468 | 350 / 0 |
+| Qwen3.6-35B-A3B | 40 | 8 / 8 | 960 | 621 / 591 |
+
+Count gate and up separately even though a single kernel computes
+both. Exclude shared experts. DeepSeek uses serial encoders, so zero
+explicit buffer barriers does not imply zero synchronization cost.
+The DeepSeek counts held after both histories. Full Qwen counts cover
+the initial step only.
+
+ProfileMetalStep recorded 538 events before fusion and 512 after at
+both DeepSeek lengths with no omissions. For seven further profiles
+starting at positions 729 and 6129, median fused gate/up times were
+3.198 and 3.224 ms. Down took 2.570 ms at both lengths. Using the
+weight volumes above gives about 157–158 GB/s for gate/up and 151 GB/s
+for down. The extra dispatches were measurable, but the original
+dense-bandwidth estimate did not translate into a large fusion gain.
 
 ## DeepSeek prefill projections (#2320)
 
