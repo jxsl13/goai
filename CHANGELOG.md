@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, eligible Qwen MLX4 servers now measure 512-row concurrent prefill first while keeping lone prompts at 256 rows on that plan. With five simultaneous 78-token inputs on Qwen3.6-35B-A3B-4bit, median first text fell from 592 to 534 ms. The optional scheduler setting `SoloPrefillBatch` limits lone prompt chunks (#1928, #2363).
+
 - On M2 Pro, Qwen3.6 MLX4 cache passes with 24–31 rows can share routed expert reads. With 32 input tokens on the 35B-A3B checkpoint, median time to first text fell from 129 to 104 ms. The changed reduction order can affect close predictions (#2363, #1928).
 
 - On M2 Pro, short MLX4 prompt spans can share expert reads across requests. With an explicit 256-row microbatch, eight concurrent 64-token Qwen3.6-35B-A3B requests finished in 1034 instead of 1826 ms by median. The earliest text arrived 199 ms later. Grouping changes reduction order and can affect close predictions (#2363, #1928).

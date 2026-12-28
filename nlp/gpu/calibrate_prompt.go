@@ -15,13 +15,25 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 		capacity = 1
 	}
 	mixed, _ := r.dec.(mixedBatchDecoder)
-	shared, err := r.sharedPrompt(prefill, mixed, capacity, contextLimit, decodeStep)
+	var mixedRows int
+	var wideFirst bool
+	if preferred, ok := mixed.(interface{ promptProbeOrder() (int, bool) }); ok {
+		mixedRows, wideFirst = preferred.promptProbeOrder()
+	}
+	shared, err := r.sharedPrompt(prefill, mixed, capacity, contextLimit, mixedRows, decodeStep)
 	if err != nil {
 		return err
 	}
 	estimate := calibrationSteps * min(decodeStep, r.deadline.Sub(r.now())/calibrationSteps)
-	first := min(256, contextLimit)
-	for _, rows := range [...]int{first, 512, 1024} {
+	// A full tile avoids splitting concurrent prompts across two passes.
+	// Keep the narrow probe first if the mixed measurement was incomplete
+	// or the larger tile cannot fit the decoder.
+	widths := [...]int{min(256, contextLimit), metalBatchTile, 1024}
+	if wideFirst && shared.Mixed > 0 && contextLimit >= metalBatchTile &&
+		(r.poolPages == 0 || metalKVPages(metalBatchTile) <= r.poolPages) {
+		widths[0], widths[1] = widths[1], widths[0]
+	}
+	for i, rows := range widths {
 		if rows > contextLimit || !r.hasTime(estimate) {
 			break
 		}
@@ -38,6 +50,9 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 		if prefillStep > 0 {
 			cal.Prompt = append(cal.Prompt, PromptTiming{Rows: rows, Prefill: prefillStep})
 			prefillEstimate = prefillStep
+		} else if i == 0 && rows == metalBatchTile {
+			// A wide warmup can leave enough time for a complete narrow median.
+			continue
 		} else if shared.Mixed > 0 || capacity < 2 || len(cal.Prompt) != 0 || prefillEstimate <= 0 {
 			break
 		}
@@ -74,6 +89,9 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 			timing.Active, timing.Mixed = 1, duration
 		}
 		estimate = 2 * prefillStep
+		if i == 0 && rows == metalBatchTile {
+			estimate = prefillStep
+		}
 		if !r.hasSamples(estimate, calibrationSteps) {
 			break
 		}
@@ -88,13 +106,9 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 // Probe a useful mixed width before standalone prompt measurements
 // consume the startup budget. A decoder may share one forward pass or
 // run the prompt and decode separately within the same iteration.
-func (r calibrationRun) sharedPrompt(prefill gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, capacity, contextLimit int, decodeStep time.Duration) (PromptTiming, error) {
+func (r calibrationRun) sharedPrompt(prefill gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, capacity, contextLimit, width int, decodeStep time.Duration) (PromptTiming, error) {
 	if mixed == nil || capacity < 2 || contextLimit < 2 || !r.hasSamples(decodeStep, calibrationSteps) {
 		return PromptTiming{}, nil
-	}
-	width := 0
-	if preferred, ok := mixed.(interface{ mixedProbeRows() int }); ok {
-		width = preferred.mixedProbeRows()
 	}
 	// Reserve one token and at least one KV page for the active stream.
 	if width <= 0 || width > contextLimit ||

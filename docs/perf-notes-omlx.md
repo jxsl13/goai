@@ -2968,3 +2968,147 @@ comparisons improved. Median first text fell from 123.6 to 99.4 ms
 and completion fell from 321.3 to 296.5 ms. On three control prompts
 of 23, 24 and 34 tokens, median first text changed from 105.2 to
 104.2 ms. All 32 response texts matched the parent.
+
+## Calibrating the wide MLX4 prefill pass first
+
+On the 19-core M2 Pro with 32 GiB and Go 1.27.5, the startup budget
+often fits a single standalone prompt measurement after the decode
+grid and mixed step. Compare `24467a375` with a different measurement
+order on Qwen3.6-35B-A3B-4bit. The model and decoder already support
+both 256 and 512 rows.
+
+### Check the first response and the last
+
+First try filling the earliest requests before spreading prompt rows
+among all peers. When the remaining cache rows fit one mixed step,
+emit the completed clients' first tokens before continuing prefill.
+Use eight slots, 2048 tokens per client, 256-row microbatches,
+calibration and speculation off and 16 greedy outputs. With four
+73-token prompts, the first client received text in 389 instead of
+467 ms. The last client started in 564 instead of 467 ms, the longest
+observed inter-event pause rose from 34 to 140 ms, and completion
+went from 946 to 1005 ms. Reject this prototype. It delayed completion
+on all six affected shapes in the three-cycle screen under load.
+
+Instead, keep the same scheduling policy and try fitting the prompt
+rows into one pass. A same-binary comparison of explicit 256 rows
+against the 512-row default suggested a gain. The explicit limit
+also disables expert merging, so validate again with both builds
+using automatic settings.
+
+### Trial with one width for all prompts
+
+The eligible paged MLX4 decoder requests a 56-row mixed probe and
+prefers measuring 512 standalone rows first. Require a completed
+mixed measurement, enough context, token budget and KV pages.
+If the wide median cannot finish, try 256 rows with the remaining
+time. The planner still selects from completed measurements.
+
+The first trial used that width for both lone and concurrent prompts.
+Launch trial, parent, parent, trial. Each launch began after
+three zero GPU samples. Keep separate homes, disable prompt reuse
+and vision, and use automatic context, parallelism and speculation.
+Both fresh calibrations measured eight slots and a 159 ms mixed step
+for 56 prompt rows plus one decode. The parent measured 375 ms at
+256 standalone rows and 389 ms for 256 rows with a decode. The new
+order measured 674 ms at 512 standalone rows. The reported calibration
+durations were 17.84 and 16.59 seconds respectively. Both restarts
+used their own caches.
+
+Use the [short batch protocol](#http-prompt-groups) with eight greedy
+outputs. Use the first N IDs of the one-block report for N up to 74
+and of the 24-block report otherwise. Warm each launch with 37 inputs.
+Run three cycles per launch in table order, rotating by two positions
+per cycle. Report median milliseconds to the earliest and latest
+first text from the first send and until everyone finishes.
+
+| Clients | Inputs | First text anywhere | All saw text | All finished |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 72 | 441 → 417 | 442 → 419 | 659 → 636 |
+| 4 | 73 | 449 → 420 | 449 → 421 | 666 → 639 |
+| 5 | 78 | 591 → 535 | 592 → 535 | 839 → 781 |
+| 6 | 74 | 636 → 580 | 636 → 580 | 899 → 843 |
+| 7 | 68 | 667 → 620 | 667 → 620 | 953 → 906 |
+| 8 | 64 | 694 → 645 | 694 → 645 | 1003 → 953 |
+| 4 | 129 | 717 → 668 | 718 → 669 | 938 → 891 |
+| 1 | 289 | 507 → 438 | 507 → 438 | 568 → 498 |
+| 1 | 321 | 552 → 462 | 552 → 462 | 613 → 524 |
+| 1 | 385 | 626 → 532 | 626 → 532 | 686 → 593 |
+| 1 | 508 | 780 → 673 | 780 → 673 | 842 → 735 |
+| 1 | 513 | 754 → 692 | 754 → 692 | 871 → 782 |
+| 1 | 641 | 990 → 928 | 990 → 928 | 1072 → 1009 |
+| 1 | 833 | 1293 → 1132 | 1293 → 1132 | 1410 → 1249 |
+
+The earliest text arrived sooner in 83 of 84 paired batches and all
+clients received text sooner in 82. The longest observed pause in the
+revision was 156 ms. Text digests agreed in 264 of 270 comparisons.
+The six differences all came from the single-client 513-token case.
+
+### Why preserve the single-client width
+
+Force the parent's token history with 256- and 512-row passes in the
+batched decoder. Compare every vocabulary score with FP32 MLX-LM
+0.31.3 on MLX 0.32.0. Across 304 multi-client rows, both widths
+agreed on every winner and matched 302 reference winners. Distribution
+exceptions (cosine below 0.995 or total variation above 0.10) fell
+from 19 to 16. The worst TV changed from 0.253598 to 0.240669.
+
+The 56 lone-prompt rows were less conclusive. At 513 inputs the 512-row
+pass matched the reference on output four, choosing 33606 instead of
+795, but both GoAI widths had already missed output three. The two
+GoAI widths agreed on 55 of 56 winners. Only 49 and 50 respectively
+matched the reference. Maximum TV versus the reference exceeded 0.97
+at both widths on the repeated report.
+
+Repeat with default prompt caching and zero cache hits on 20 distinct
+inputs. Use excerpts from the parent README and
+`nlp/gpu/batch_scheduler_step.go`, offsetting each successive pair
+by 256 tokens. Prepend the task number and filename, append a one-sentence
+summary request, and truncate the excerpt to reach 256, 289, 321,
+385, 508, 513, 641, 833, 1024 and 1281 inputs. Request 16 greedy
+outputs. At 513 tokens of Go code, the 512-row trial changed output
+seven from 1970 to 5805. Unsplit FP32 MLX-LM and both 256- and
+512-row split references with FP16-rounded KV favored 1970 by
+0.26 logits. At that step TV against unsplit FP32 rose to 0.135.
+Reject the uniform width despite its lower median first-text times.
+
+### Separate limits for lone and concurrent prompts
+
+Keep the measured 512-row capacity for concurrent prefill and use
+`SoloPrefillBatch` to cap a lone request at 256 when the M2 Pro
+MLX4 planner measures the wide tile first and selects it. A zero
+limit retains the original scheduler behavior. An explicit microbatch
+size takes precedence. The lower limit preserves the previous dense
+projection width even when a lone prompt shares expert reads across
+several chunks.
+
+Repeat the report comparison with the separate limits and the same
+launch order. The revised server measured a fresh plan in 18.17 s
+then reused it on restart. The parent reused its original plan on
+both launches. All four launches had three zero GPU samples.
+Medians in ms over six pairs follow.
+
+| Clients | Inputs | First text anywhere | All saw text | All finished |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 72 | 441 → 420 | 441 → 420 | 660 → 636 |
+| 4 | 73 | 450 → 420 | 451 → 420 | 669 → 638 |
+| 5 | 78 | 592 → 534 | 592 → 535 | 837 → 781 |
+| 6 | 74 | 635 → 580 | 635 → 580 | 897 → 843 |
+| 7 | 68 | 668 → 618 | 668 → 619 | 954 → 905 |
+| 8 | 64 | 693 → 645 | 693 → 645 | 1002 → 954 |
+| 4 | 129 | 717 → 667 | 717 → 667 | 938 → 889 |
+
+The first and last clients saw text sooner in all 42 concurrent
+comparisons. The longest observed pause stayed below 46 ms on
+both builds. All 270 text digests matched, including the 42 lone
+requests. The largest absolute change in median lone first text
+was 2.1 ms. The wider scratch reservation can reduce available
+context. Actual planned contexts varied between launches with free
+memory. The server reports both sizes through `/props` and logs
+the reason for the lower solo limit.
+
+Finally, replay all 20 document and code prompts with default prompt
+caching on the separate limits and the parent. Verify zero reused
+tokens. All 20 response digests matched, including the 513-token
+code input. This restores the original behavior for lone prompts.
+It does not resolve the reference differences on the repeated report.

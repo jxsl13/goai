@@ -1426,6 +1426,14 @@ Compare complete output and response time in both cases.
      unrelated projection kernels stayed on their original paths.
      [Short MLX4 crossover](perf-notes-omlx.md#short-mlx4-expert-crossover-on-m2-pro).
 
+103. Audit which calibration measurements actually fit the startup
+     deadline. Compare the same widths in different probe orders and
+     check fresh and cached plans. Record both solo and concurrent
+     performance. A wider pass can change expert routing, so replay
+     differing outputs on identical histories and check an independent
+     reference before applying the same width to both workloads.
+     [MLX4 calibration order](perf-notes-omlx.md#calibrating-the-wide-mlx4-prefill-pass-first).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
