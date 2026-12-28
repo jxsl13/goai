@@ -16,8 +16,9 @@ int mtl_shared_kv(const float *, const float *, size_t, const float *, size_t, c
 int mtl_grouped_q8_supported(void);
 int mtl_grouped_q8(void *, size_t, const float *, float *, uint32_t, uint32_t, uint32_t, uint32_t);
 int mtl_prepare_iq_experts(const char *source, size_t length);
+int mtl_prepare_iq_tiles(const char *source, size_t length);
 int mtl_iq_experts(const float *x, const uint32_t *routes, float *out,
-    uint32_t rows, uint32_t count, uint32_t dim, uint32_t hidden, float limit,
+    uint32_t rows, uint32_t count, uint32_t tiles, uint32_t dim, uint32_t hidden, float limit,
     void *gate, size_t goff, void *up, size_t uoff, void *down, size_t doff);
 void *mtl_share_mlx4_bank(void *pages, size_t length, uintptr_t token);
 void *mtl_expert_weights_new(size_t bytes, size_t maxBuffer, size_t workingSet);

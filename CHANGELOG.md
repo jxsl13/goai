@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, DeepSeek-V4 can group prompt rows by expert for Metal matrix multiplication. Median prefill for 2081 tokens fell from 10.54 to 6.73 seconds on a four-layer Flash extract. The change in accumulation order can affect near ties (#2322).
+
 - DeepSeek-V4 can compute shared-key attention on Metal during prefill and decode. On a four-layer Flash extract on M2 Pro, median decode after 2081 tokens rose from 26.4 to 38.4 tokens/s. Floating-point reduction order can change near-tied predictions (#2322).
 
 - DeepSeek-V4 overlaps CPUQ8K shared experts with routed Metal experts. On a four-layer Flash extract on M2 Pro, median 371-token prefill fell from 2.39 to 2.03 seconds and median decode rose from 32.5 to 35.9 tokens/s (#2322).

@@ -22,7 +22,13 @@ import (
 //go:embed kernels/iq_experts.metal
 var iqExpertSource string
 
+//go:embed kernels/iq_tiles.metal
+var iqTileSource string
+
+var iqTileLibrary = m2CommonSource + iqTileSource
+
 type iqBanks struct {
+	tiled                bool
 	raw                  *gguf.RawFileHandle
 	dim, hidden, experts int
 	handles              [3]unsafe.Pointer
@@ -96,6 +102,7 @@ func (Backend) MapIQExperts(raw *gguf.RawFileHandle, names [3]string) (backend.R
 	if C.mtl_prepare_iq_experts((*C.char)(unsafe.Pointer(unsafe.StringData(iqExpertSource))), C.size_t(len(iqExpertSource))) == 0 {
 		return nil, backend.ErrQuantUnsupported
 	}
+	bank.tiled = C.mtl_prepare_iq_tiles((*C.char)(unsafe.Pointer(unsafe.StringData(iqTileLibrary))), C.size_t(len(iqTileLibrary))) != 0
 	success = true
 	return bank, nil
 }
@@ -153,21 +160,16 @@ func (b *iqBanks) project(x []float32, routes [][]backend.ExpertToken, limit flo
 	if count == 0 {
 		return nil, nil
 	}
-	indices := make([]uint32, 0, 2*count)
-	for expert, group := range routes {
-		for _, r := range group {
-			if r.Row < 0 || r.Row >= rows {
-				return nil, fmt.Errorf("metal: invalid IQ expert route")
-			}
-			indices = append(indices, uint32(expert), uint32(r.Row))
-		}
+	indices, tiles, err := iqRouteTable(routes, rows, count, b.tiled)
+	if err != nil {
+		return nil, err
 	}
 	result := make([]float32, count*dim)
 	if limit <= 1e-6 {
 		limit = math.MaxFloat32
 	}
 	rc := C.mtl_iq_experts((*C.float)(&x[0]), (*C.uint32_t)(&indices[0]), (*C.float)(&result[0]),
-		C.uint32_t(rows), C.uint32_t(count), C.uint32_t(dim), C.uint32_t(hidden), C.float(limit),
+		C.uint32_t(rows), C.uint32_t(count), C.uint32_t(tiles), C.uint32_t(dim), C.uint32_t(hidden), C.float(limit),
 		handles[0], offsets[0], handles[1], offsets[1], handles[2], offsets[2])
 	if rc != 0 {
 		return nil, fmt.Errorf("metal: IQ expert projection failed (%d)", rc)
@@ -186,4 +188,55 @@ func (b *iqBanks) combine(dst []float32, routes [][]backend.ExpertToken, result 
 			result = result[dim:]
 		}
 	}
+}
+
+// ExpertPromptRows gives the largest measured prompt chunk that keeps
+// activation and routing storage bounded on the M2 Pro.
+func (b *iqBanks) ExpertPromptRows() int {
+	if b.tiled {
+		return 256
+	}
+	return 0
+}
+
+// iqRouteTable keeps result slots consecutive in expert order. A tile
+// with fewer than eight rows duplicates its last input for masked lanes.
+func iqRouteTable(routes [][]backend.ExpertToken, rows, count int, tiled bool) ([]uint32, int, error) {
+	tiles := 0
+	if tiled && rows >= 96 {
+		for _, group := range routes {
+			tiles += (len(group) + 7) / 8
+		}
+		// A sparse tile still pays for all eight lanes.
+		if tiles*2 > count {
+			tiles = 0
+		}
+	}
+	size := count * 2
+	if tiles > 0 {
+		size = tiles * 11
+	}
+	indices := make([]uint32, 0, size)
+	start := 0
+	for expert, group := range routes {
+		for _, r := range group {
+			if r.Row < 0 || r.Row >= rows {
+				return nil, 0, fmt.Errorf("metal: invalid IQ expert route")
+			}
+			if tiles == 0 {
+				indices = append(indices, uint32(expert), uint32(r.Row))
+			}
+		}
+		if tiles == 0 {
+			continue
+		}
+		for chunk := range slices.Chunk(group, 8) {
+			indices = append(indices, uint32(expert), uint32(start), uint32(len(chunk)))
+			for j := range 8 {
+				indices = append(indices, uint32(chunk[min(j, len(chunk)-1)].Row))
+			}
+			start += len(chunk)
+		}
+	}
+	return indices, tiles, nil
 }

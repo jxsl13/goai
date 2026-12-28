@@ -223,7 +223,7 @@ func (m *QuantDeepSeekV4) decodeRows(ctx *backend.Context, st *DeepSeekV4DecodeS
 	out := make([]float32, c.Dim)
 	m.joinStreams(out, x, mixes, m.Head)
 	rmsNormInto(out, out, m.Norm, c.Eps)
-	return qwen35Project(ctx, nil, m.Out, tensor.WrapFloat32(tensor.Shape{1, c.Dim}, out))
+	return deepSeekV4HostProject(ctx, m.Out, tensor.WrapFloat32(tensor.Shape{1, c.Dim}, out))
 }
 
 // throughStreams runs a block part between its hyper-connections and updates
@@ -292,7 +292,7 @@ func (m *QuantDeepSeekV4) streamWeights(ctx *backend.Context, w *DeepSeekV4Hyper
 		}
 		return qwen35ProjectionData(y), nil
 	}
-	return qwen35Project(ctx, nil, w.Weights, input)
+	return deepSeekV4HostProject(ctx, w.Weights, input)
 }
 
 // joinStreams writes the weighted sum of the streams of one row to dst.
@@ -416,7 +416,7 @@ func (m *QuantDeepSeekV4) MapAttention(device backend.Backend) (int, error) {
 
 func deepSeekV4Project(ctx *backend.Context, w *nn.QuantLinear, mapped backend.ResidentWeight, x *tensor.Tensor) ([]float32, error) {
 	if mapped == nil {
-		return qwen35Project(ctx, nil, w, x)
+		return deepSeekV4HostProject(ctx, w, x)
 	}
 	y, err := mapped.QMatMul(x)
 	if err != nil {
@@ -547,7 +547,7 @@ func (m *QuantDeepSeekV4) attendValues(st *DeepSeekV4DecodeState, l, before int,
 func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState, l int, h *tensor.Tensor, angles []qwen35Angle) ([]float32, error) {
 	c, a, state := m.Config, m.Layers[l].Attn, &st.layers[l]
 	rows, dim, half := h.Shape()[0], c.HeadDim, c.RopeDim/2
-	low, err := qwen35Project(ctx, nil, a.QA, h)
+	low, err := deepSeekV4HostProject(ctx, a.QA, h)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +565,7 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 	if err != nil {
 		return nil, err
 	}
-	keys, err := qwen35Project(ctx, nil, a.KV, h)
+	keys, err := deepSeekV4HostProject(ctx, a.KV, h)
 	if err != nil {
 		return nil, err
 	}
@@ -616,7 +616,7 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 		for row := range rows {
 			copy(part[row*width:][:width], out[(row*c.OutputGroups+g)*width:])
 		}
-		y, err := qwen35Project(ctx, nil, w, tensor.WrapFloat32(tensor.Shape{rows, width}, part))
+		y, err := deepSeekV4HostProject(ctx, w, tensor.WrapFloat32(tensor.Shape{rows, width}, part))
 		if err != nil {
 			return nil, err
 		}
@@ -630,11 +630,11 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 // compress feeds the rows h, which start at position pos, to the compressor w
 // and appends the keys of the blocks they complete.
 func (m *QuantDeepSeekV4) compress(ctx *backend.Context, w *QuantDeepSeekV4Compressor, st *deepSeekV4Blocks, h *tensor.Tensor, pos, ratio int) error {
-	values, err := qwen35Project(ctx, nil, w.KV, h)
+	values, err := deepSeekV4HostProject(ctx, w.KV, h)
 	if err != nil {
 		return err
 	}
-	scores, err := qwen35Project(ctx, nil, w.Gate, h)
+	scores, err := deepSeekV4HostProject(ctx, w.Gate, h)
 	if err != nil {
 		return err
 	}
@@ -693,11 +693,11 @@ func (m *QuantDeepSeekV4) selectBlocks(ctx *backend.Context, st *DeepSeekV4Decod
 	if (st.pos+rows)/c.Ratios[l] <= c.IndexBlocks {
 		return nil, nil
 	}
-	queries, err := qwen35Project(ctx, nil, a.IndexQ, low)
+	queries, err := deepSeekV4HostProject(ctx, a.IndexQ, low)
 	if err != nil {
 		return nil, err
 	}
-	weights, err := qwen35Project(ctx, nil, a.IndexHeadScale, h)
+	weights, err := deepSeekV4HostProject(ctx, a.IndexHeadScale, h)
 	if err != nil {
 		return nil, err
 	}
@@ -825,7 +825,7 @@ type concurrentIQExperts interface {
 // feedForward returns the output of the shared and the selected experts.
 func (m *QuantDeepSeekV4) feedForward(ctx *backend.Context, l int, h *tensor.Tensor, tokens []int) ([]float32, error) {
 	c, moe := m.Config, m.Layers[l].MoE
-	logits, err := qwen35Project(ctx, nil, moe.Router, h)
+	logits, err := deepSeekV4HostProject(ctx, moe.Router, h)
 	if err != nil {
 		return nil, err
 	}
@@ -923,11 +923,11 @@ func (moe *QuantDeepSeekV4MoE) route(c DeepSeekV4Config, logits []float32, token
 // clampedSwiGLU is a SwiGLU network that bounds the gate from above and the up
 // activations from both sides before it multiplies them. A limit of 1e-6 or less is none.
 func clampedSwiGLU(ctx *backend.Context, w *nn.QuantSwiGLU, x *tensor.Tensor, limit float32) ([]float32, error) {
-	gate, err := qwen35Project(ctx, nil, w.Gate, x)
+	gate, err := deepSeekV4HostProject(ctx, w.Gate, x)
 	if err != nil {
 		return nil, err
 	}
-	up, err := qwen35Project(ctx, nil, w.Up, x)
+	up, err := deepSeekV4HostProject(ctx, w.Up, x)
 	if err != nil {
 		return nil, err
 	}
@@ -938,7 +938,46 @@ func clampedSwiGLU(ctx *backend.Context, w *nn.QuantSwiGLU, x *tensor.Tensor, li
 	for i, g := range gate {
 		hidden[i] = silu32(min(g, limit)) * min(max(up[i], -limit), limit)
 	}
-	return qwen35Project(ctx, nil, w.Down, tensor.WrapFloat32(tensor.Shape{x.Shape()[0], w.Down.In}, hidden))
+	return deepSeekV4HostProject(ctx, w.Down, tensor.WrapFloat32(tensor.Shape{x.Shape()[0], w.Down.In}, hidden))
+}
+
+// The host kernels preserve the single-row reduction order for batches
+// through 32 rows. Keep this width when the device can reuse expert
+// weights across a larger chunk.
+func deepSeekV4HostProject(ctx *backend.Context, w *nn.QuantLinear, x *tensor.Tensor) ([]float32, error) {
+	rows := x.Shape()[0]
+	if rows <= qwen35PrefillRows || !canReuseQuantBuffers(ctx) {
+		return qwen35Project(ctx, nil, w, x)
+	}
+	out := make([]float32, rows*w.Out)
+	for i := 0; i < rows; i += qwen35PrefillRows {
+		hi := min(rows, i+qwen35PrefillRows)
+		part, err := x.Slice(0, i, hi)
+		if err != nil {
+			return nil, err
+		}
+		y, err := qwen35Project(ctx, nil, w, part)
+		if err != nil {
+			return nil, err
+		}
+		copy(out[i*w.Out:], y)
+	}
+	return out, nil
+}
+
+func (m *QuantDeepSeekV4) promptRows(ctx *backend.Context) int {
+	if !canReuseQuantBuffers(ctx) || m.attention == nil || len(m.banks) == 0 {
+		return qwen35PrefillRows
+	}
+	rows := math.MaxInt
+	for _, bank := range m.banks {
+		dev, ok := bank.(interface{ ExpertPromptRows() int })
+		if !ok {
+			return qwen35PrefillRows
+		}
+		rows = min(rows, dev.ExpertPromptRows())
+	}
+	return max(rows, qwen35PrefillRows)
 }
 
 // Generate decodes up to maxNew tokens after prompt and returns prompt plus
@@ -952,7 +991,7 @@ func (m *QuantDeepSeekV4) Generate(prompt []int, maxNew int, s TokenSampler, opt
 	st := m.NewDecodeState()
 	out := slices.Clone(prompt)
 	var logits []float32
-	for chunk := range slices.Chunk(prompt, qwen35PrefillRows) {
+	for chunk := range slices.Chunk(prompt, m.promptRows(ctx)) {
 		var err error
 		if logits, err = m.decodeRows(ctx, st, chunk, st.Len()+len(chunk) == len(prompt)); err != nil {
 			return nil, err

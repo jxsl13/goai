@@ -203,3 +203,68 @@ func TestMappedIQExpertsWithShared(t *testing.T) {
 		t.Fatal("accepted a short shared result")
 	}
 }
+
+// Compare grouped projections to indexed ones on the same banks. Each
+// expert sees a different number of rows and output slots can overlap.
+func TestMappedIQExpertTiles(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	raw, names := mappedIQFixture(t)
+	bank, err := (metal.Backend{}).MapIQExperts(raw, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bank.Close()
+	width := bank.(interface{ ExpertPromptRows() int }).ExpertPromptRows()
+	if metal.DeviceName() != "Apple M2 Pro" {
+		if width != 0 {
+			t.Fatalf("unexpected tile width %d", width)
+		}
+		return
+	}
+	if width != 256 {
+		t.Fatalf("prompt rows = %d", width)
+	}
+	const dim, rows = 256, 103
+	input := make([]float32, rows*dim)
+	for i := range input {
+		input[i] = float32(math.Sin(.029*float64(i)) * .033)
+	}
+	routes := make([][]backend.ExpertToken, 3)
+	for i := range rows {
+		routes[0] = append(routes[0], backend.ExpertToken{Row: i, Weight: .3})
+		if i%2 == 0 {
+			routes[1] = append(routes[1], backend.ExpertToken{Row: i, Weight: .7})
+		}
+		if i == 4 {
+			routes[2] = append(routes[2], backend.ExpertToken{Row: i, Weight: .6})
+		}
+	}
+	for _, limit := range []float32{0, .05} {
+		got, want := slices.Clone(input), slices.Clone(input)
+		if err := bank.Add(got, input, routes, limit); err != nil {
+			t.Fatal(err)
+		}
+		for start := 0; start < rows; start += 32 {
+			end := min(start+32, rows)
+			chunk := make([][]backend.ExpertToken, 3)
+			for expert, group := range routes {
+				for _, r := range group {
+					if r.Row >= start && r.Row < end {
+						r.Row -= start
+						chunk[expert] = append(chunk[expert], r)
+					}
+				}
+			}
+			if err := bank.Add(want[start*dim:end*dim], input[start*dim:end*dim], chunk, limit); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, v := range got {
+			if !(math.Abs(float64(v-want[i])) <= 1e-4*(1+math.Abs(float64(want[i])))) {
+				t.Fatalf("limit %g value %d got %g want %g", limit, i, v, want[i])
+			}
+		}
+	}
+}

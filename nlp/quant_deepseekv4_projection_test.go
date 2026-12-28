@@ -116,3 +116,79 @@ func TestDeepSeekV4StreamWeightsBatch(t *testing.T) {
 		}
 	}
 }
+
+type v4PromptBank struct {
+	v4TestBank
+	rows int
+}
+
+func (b *v4PromptBank) ExpertPromptRows() int { return b.rows }
+
+func TestDeepSeekV4PromptRows(t *testing.T) {
+	dev, ok := backend.Get(backend.CPUQ8K)
+	if !ok {
+		t.Skip("requires CPUQ8K")
+	}
+	ctx := backend.NewContext().WithBackend(dev)
+	m := loadDeepSeekV4Fixture(t, true)
+	check := func(want int) {
+		t.Helper()
+		if got := m.promptRows(ctx); got != want {
+			t.Fatalf("prompt rows = %d, want %d", got, want)
+		}
+	}
+	check(32)
+	m.banks = make([]backend.RoutedIQExperts, len(m.Layers))
+	for i := range m.banks {
+		m.banks[i] = &v4PromptBank{rows: 256}
+	}
+	check(32)
+	m.attention = new(v4AttentionProbe)
+	check(256)
+	if got := m.promptRows(ctx.WithBackend(backend.Reference())); got != 32 {
+		t.Fatalf("reference rows = %d", got)
+	}
+	m.banks[1] = &v4PromptBank{rows: 0}
+	check(32)
+	m.banks[1] = nil
+	check(32)
+}
+
+func TestDeepSeekV4HostProjectionChunks(t *testing.T) {
+	dev, ok := backend.Get(backend.CPUQ8K)
+	if !ok {
+		t.Skip("requires CPUQ8K")
+	}
+	ctx := backend.NewContext().WithBackend(dev)
+	m := loadDeepSeekV4Fixture(t, true)
+	w := m.Layers[0].Attn.QA
+	x := tensor.New(tensor.F32, tensor.Shape{259, w.In})
+	for i := range x.Storage().F32() {
+		x.Storage().F32()[i] = float32(math.Sin(.013 * float64(i)))
+	}
+	var want []float32
+	for i := 1; i < 259; i++ {
+		row, err := x.Slice(0, i, i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		y, err := qwen35Project(ctx, nil, w, row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, y...)
+	}
+	for _, n := range []int{31, 32, 33, 64, 95, 96, 129, 255, 256, 258} {
+		rows, err := x.Slice(0, 1, 1+n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := deepSeekV4HostProject(ctx, w, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want[:n*w.Out]) {
+			t.Fatalf("host projection changed with %d rows", n)
+		}
+	}
+}

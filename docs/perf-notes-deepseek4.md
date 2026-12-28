@@ -355,3 +355,61 @@ extract only. The full model and CUDA remain unverified.
 ```sh
 go test ./backend/metal ./nlp -run 'SharedKV512|DeepSeekV4SharedKV' -count=2
 ```
+
+## Grouping IQ expert rows
+
+For #2322 the original 32-row chunks sent six routed assignments
+per token. On the four-layer extract, the first three layers averaged
+137 to 138 distinct experts for 192 assignments. This left most of an
+eight-row tile empty. A two-row prototype reduced the number of weight
+passes to about 147 but slowed 371-token prefill from 1.81 to 2.91 s.
+Changing load order or unrolling the indexed kernel gave little benefit.
+
+The revised decoder uses up to 256 prompt rows when all expert banks
+support the M2 Pro matrix kernels, attention is mapped and CPUQ8K is
+active. Host projections still run in chunks of at most 32 rows. For
+at least 96 input rows and an average of two or more assignments per
+tile, each SIMD group computes eight channels for up to eight inputs
+of one expert. Pad missing lanes with the last input, mask their stores
+and preserve the existing result order. Other shapes keep indexed
+execution. Single-token decode still takes the indexed path.
+
+In a 1024-token sweep, 256-row chunks had a peak process footprint of
+about 1.06 GB in macOS `time -l`, versus 1.36 GB for 512 and 1.94 GB
+for 1024. These readings exclude some mapped storage. The 1024-row
+variant saved little time over 256. At 371 tokens, widening the chunk
+alone to 256 took 1.68–1.70 s. Adding the matrix kernels brought that
+to 1.24–1.30 s in the two-run screen.
+
+Compare b8d07abd5 with this change on the same M2 Pro, Go 1.27.5 and
+four-layer Flash extract. Repeat the preceding 4096-context HTTP test
+with 32 greedy outputs in four alternating process pairs. Each input
+ID is (131 × i + 212) modulo 30000 and every request evaluated the full
+prompt. The table gives medians of the server timings.
+
+| Input tokens | Parent prefill s | Revised prefill s | Parent decode tok/s | Revised decode tok/s |
+|---|---:|---:|---:|---:|
+| 371 | 1.905 | 1.298 | 40.05 | 40.14 |
+| 1024 | 5.179 | 3.295 | 39.98 | 38.03 |
+| 2081 | 10.537 | 6.729 | 37.34 | 34.88 |
+
+At 2081 input tokens the 32-output decode rate fell by 6.6%. With
+128 outputs in two more alternating pairs, decode varied from 31.3
+to 33.9 tok/s before and 32.7 to 36.9 after. Median total request time
+fell from 14.32 to 10.47 s. These results support a prefill gain.
+The direction of the decode difference depends on the run.
+
+All 24 long responses, four 128-token continuations and the 72 responses
+in the nine-length short test matched the parent token IDs. Against the
+CPU reference all 32 teacher-forced choices on the 12- and 2081-token
+natural prompts matched. Maximum probability drift was 0.00266 and
+maximum KL divergence was 0.000086 nats. The matrix reduction can
+change near ties.
+
+With a single output at 371 tokens, two alternating process pairs
+gave 1.268 s on GoAI and 0.565 s on llama-server b10566. All four
+first-token choices matched. The full model remains unmeasured.
+
+```sh
+go test ./backend/metal ./nlp -run 'IQRouteTable|IQExpert|DeepSeekV4PromptRows|DeepSeekV4HostProjectionChunks'
+```
