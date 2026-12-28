@@ -247,8 +247,8 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 }
 
 // publishReplay transfers a completed scan snapshot to its cache owner.
-// The final sampling row follows this prefix and stays private to the slot.
-func (b *batchedMetalDecoder) publishReplay(seq *metalBatchSequence, prefix []int, state growBuffer) {
+// A partial page before the sampling row stays private to the slot.
+func (b *batchedMetalDecoder) publishReplay(seq *metalBatchSequence, prefix []int, state growBuffer, kind checkpointKind) {
 	p := b.paged
 	entry := p.publishPrefix(seq, prefix)
 	if len(prefix)%metalKVPageTokens != 0 {
@@ -256,11 +256,11 @@ func (b *batchedMetalDecoder) publishReplay(seq *metalBatchSequence, prefix []in
 		slot.prompt, slot.state = slices.Clone(prefix), state
 		return
 	}
-	if entry == nil || p.reuseCheckpoint(entry, promptCheckpoint) {
+	if entry == nil || p.reuseCheckpoint(entry, kind) {
 		b.releasePrefixState(state)
 		return
 	}
-	p.installCheckpoint(entry, seq.slot, promptCheckpoint, state)
+	p.installCheckpoint(entry, seq.slot, kind, state)
 }
 
 func (p *metalPagedKV) reuseCheckpoint(entry *metalCachedPage, kind checkpointKind) bool {

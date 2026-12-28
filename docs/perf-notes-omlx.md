@@ -3655,3 +3655,83 @@ utilization and again selected 512/256/56 rows. All 35 digests
 matched. Median first output for the later chats moved from 483
 to 110 ms at N = 4 and 685 to 376 ms at N = 7. First and last
 output improved in all 16 affected pairs.
+
+## Short header snapshots inside a wide MLX4 pass
+
+On M2 Pro with Qwen3.6-35B-A3B-4bit, a 512-row solo pass can
+cross a shared system header before any checkpoint. Compare
+`8189450c8` with a snapshot at the last complete 32-token page
+inside the header. Require at least 256 shared tokens, a lone
+cacheable prompt, space for two checkpoints and support for
+resident grouped experts. Split only the recurrent scan and
+convolution history update. Record the state of each layer before
+the remaining rows advance it. The projections, attention and
+experts process the original tile. A later request still has to
+match the actual prefix to reuse that state.
+
+### Separate the launch policy from the workload
+
+Use the [chat trace](#reproduce-the-chat-trace). Give each launch a
+fresh home. In a test-only Go overlay, set `host.GPUUtilization = 11`
+after the startup probe in `makeStartupPlan` on both builds. This
+selects the busy fallback without running a competing GPU workload.
+Verify four slots, 512 prefill rows, no separate solo limit and 32
+mixed rows. Launch revision, parent, parent, revision. Each launch
+began with three 0% GPU samples. The table shows median times in ms
+over eight follow-ups per header per build. Each first-chat column
+uses two measurements per build.
+
+| Shared tokens | Reused tokens | First output on first chat | First output on follow-ups | Last output on follow-ups |
+| ---: | ---: | ---: | ---: | ---: |
+| 268 | 0 → 256 | 437 → 439 | 435 → 110 | 649 → 324 |
+| 330 | 0 → 320 | 502 → 503 | 499 → 109 | 707 → 310 |
+| 392 | 0 → 384 | 574 → 573 | 570 → 107 | 776 → 312 |
+| 454 | 0 → 448 | 647 → 648 | 645 → 101 | 851 → 308 |
+
+All 70 response hashes matched, including the 206-, 516- and
+578-token controls. The first 206-token header on the first launch
+took 1256 ms to first output versus 393–399 ms on the other three
+launches. This input cannot use the new path. Its subsequent chats
+took 377 and 379 ms by median.
+
+### Check the scan boundary and the restored suffix
+
+Run the following on an M2 Pro with the full checkpoint.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -v -run 'TestMLX4SharedScan|TestMetalRecurrentHeaderReplay'
+```
+
+With a 256-row header and 14 suffix lengths from 1 to 256, saving
+the snapshot preserved every cold continuation logit exactly.
+After restoration the suffix projections run at a different width.
+All 14 greedy winners matched. The lowest cosine was 0.99973678
+and the highest total variation distance was 0.018179.
+
+Reject a separate trial that changed the entire fallback to
+256-row solo chunks. That trial matched a calibrated launch on
+35/35 chats but changed three responses versus the original
+fallback. Both widths matched standalone FP32 MLX-LM on 28/35
+chats. On 20 uncached README and Go excerpts from 256 to 1281
+tokens, summed first-output time increased from 17.02 to 17.71 s.
+Keep the existing planner.
+
+### Production binaries on source excerpts
+
+Repeat with no probe overlay and `--calibrate off`, which also gave
+512-row solo passes. Launch parent, revision, revision, parent.
+Use the same chat settings. For N from 3 to 10, choose README.md for
+odd N and nlp/gpu/batch_scheduler_step.go for even N. Prefix the
+system message with `Task N. Review the following excerpt from FILE. `
+and take 1050 + 60 × (N − 3) characters starting at offset
+500 × (N − 3). Ask in separate chats, in order, “Describe the main
+purpose.”, “Identify three important details.”, “Explain it in German.”,
+“Suggest a performance test for this component.” and “What is missing
+from this description?”.
+
+Across 64 follow-ups, median first output fell from 554.31 to
+109.85 ms and last output from 761.77 to 314.45 ms. Both improved
+in every pair. The first chat per excerpt took between 2.58 ms less
+and 28.33 ms more to first output. All 80 response hashes matched.
+These measurements cover the 512-row plan. A calibrated plan with
+256-row solo chunks still uses its existing chunk checkpoint.

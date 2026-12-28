@@ -692,8 +692,14 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 	if (mode == prefillScores || replay != nil) && (len(prompts) != 1 || !b.canPrefillScores(len(prompts[0]), b.active[0].length)) {
 		return nil, nil, fmt.Errorf("nlp/gpu: unsupported Metal sampling tile")
 	}
-	if replay != nil && (d.qwen35 == nil || mode == prefillCache || len(replay) != b.active[0].length+len(prompts[0])-1) {
-		return nil, nil, fmt.Errorf("nlp/gpu: invalid replay boundary")
+	if replay != nil {
+		pos := b.active[0].length
+		end := pos + len(prompts[0])
+		if d.qwen35 == nil || len(replay) <= pos || len(replay) >= end ||
+			mode != prefillCache && len(replay) != end-1 ||
+			mode == prefillCache && (pos != 0 || len(replay)%metalKVPageTokens != 0) {
+			return nil, nil, fmt.Errorf("nlp/gpu: invalid replay boundary")
+		}
 	}
 	predict := mode != prefillCache
 	oneRowPerSlot := true
@@ -743,7 +749,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 	// sequence slot but write distinct positions. Attention sees only the
 	// prefix through the row's position after all new keys have been written.
 	tile := metalBatchTile
-	if !predict && len(prompts) == 1 && b.active[0].length == 0 {
+	if !predict && replay == nil && len(prompts) == 1 && b.active[0].length == 0 {
 		tile = b.initialPrefillTile(len(prompts[0]))
 	}
 	var selected []int
@@ -801,7 +807,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		if d.qwen35 != nil {
 			s := b.active[0]
 			span := metalTokenSpan{rows: len(tokens), slot: s.slot, pos: s.length}
-			if replay != nil && !s.slotOnlyCache() && s.maxSnapshots >= 0 {
+			if replay != nil && b.prefixes != nil && !s.slotOnlyCache() && s.maxSnapshots >= 0 {
 				// A partial page replaces the slot's private snapshot. A
 				// complete page can coexist with it if the budget permits.
 				if len(replay)%metalKVPageTokens != 0 {
@@ -809,7 +815,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 				}
 				snapshot = s.promptState()
 				if snapshot.b != nil {
-					span.replay = &qwen35Replay{data: snapshot.b}
+					span.replay = &qwen35Replay{data: snapshot.b, rows: len(replay) - s.length}
 				}
 			}
 			spans = []metalTokenSpan{span}
@@ -825,7 +831,11 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 			return nil, nil, err
 		}
 		if snapshot.b != nil {
-			b.publishReplay(b.active[0], replay, snapshot)
+			kind := promptCheckpoint
+			if mode == prefillCache {
+				kind = sharedCheckpoint
+			}
+			b.publishReplay(b.active[0], replay, snapshot, kind)
 		}
 		if owned != nil {
 			b.active[0].length += len(tokens)

@@ -1045,6 +1045,8 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		if err := b.mixed.(expertMerger).prefillMergedExperts(b.seqs[0], b.groups[0], b.mergeChunk); err != nil {
 			return err
 		}
+	} else if d, prefix := b.scanHeader(solo, total); prefix != nil {
+		_, _, err = d.prefill(b.seqs, b.groups[:1], prefillCache, prefix)
 	} else if len(b.prefill) > 0 && rows > 0 && b.mixed != nil && b.mixed.canMix(rows, total) {
 		next, logits, err = b.mixed.mixedStep(b.seqs, b.groups[:len(b.seqs)], rows, greedy)
 	} else {

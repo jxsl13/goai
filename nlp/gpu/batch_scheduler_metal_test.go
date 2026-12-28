@@ -946,3 +946,58 @@ func TestMetalResidentReplaySampling(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalRecurrentHeaderReplay(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 256)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 256, WithMetalKVPoolTokens(512))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	held := b.NewSequence()
+	defer held.Release()
+	for _, tail := range []int{1, 2, 3, 7, 32, 60} {
+		const header = 64
+		prompt := make([]int, header+tail+1)
+		tokens := make([]int32, len(prompt))
+		for i := range prompt {
+			prompt[i] = 1 + (17*i+tail)%61
+			tokens[i] = int32(prompt[i])
+		}
+		seq := b.NewSequenceForPrompt(prompt)
+		active := []gpudecode.BatchSequence{seq}
+		for _, n := range []int{0, header - 1, len(prompt) - 1, len(prompt)} {
+			if _, _, err := b.prefill(active, [][]int32{tokens[:len(tokens)-1]}, prefillCache, prompt[:n]); err == nil || seq.Len() != 0 {
+				t.Fatalf("accepted replay at %d", n)
+			}
+		}
+		if _, _, err := b.prefill(active, [][]int32{tokens[:len(tokens)-1]}, prefillCache, prompt[:header]); err != nil {
+			t.Fatal(err)
+		}
+		want, err := b.Logits(active, tokens[len(tokens)-1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq.Release()
+		replay := b.NewSequenceForPrompt(prompt)
+		if replay.Len() != header {
+			t.Fatalf("cached %d, want %d", replay.Len(), header)
+		}
+		active[0] = replay
+		if err := b.prefillBatchCache(active, [][]int32{tokens[header : len(tokens)-1]}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := b.Logits(active, tokens[len(tokens)-1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkMixedLogits(t, got, want)
+		got.Free()
+		want.Free()
+		replay.Release()
+	}
+}

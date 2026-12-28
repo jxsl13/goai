@@ -681,7 +681,7 @@ func TestMetalDuplicateSharedReplay(t *testing.T) {
 	for slot, buf := range []*gptStorageBuffer{first, duplicate} {
 		p.appendPage(slot, b.takePagedPage())
 		b.checkpointBytes += buf.n * 4
-		b.publishReplay(&metalBatchSequence{decoder: b, slot: slot}, prefix, growBuffer{b: buf, n: buf.n})
+		b.publishReplay(&metalBatchSequence{decoder: b, slot: slot}, prefix, growBuffer{b: buf, n: buf.n}, promptCheckpoint)
 	}
 	_, entry := p.matchPrefix(prefix, true, "")
 	if entry == nil || entry.owner != 0 || entry.state.b != first || entry.kind != promptCheckpoint || p.states.Len() != 1 {

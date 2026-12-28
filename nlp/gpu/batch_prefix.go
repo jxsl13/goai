@@ -79,6 +79,25 @@ func (b *batchIteration) firstSharedChunk(r *scheduledBatchRequest, rows int) bo
 		rows <= r.sharedPrefix && r.sharedPrefix < b.checkpointSpacing && rows < len(r.history)-1
 }
 
+// scanHeader finds a shared page boundary inside a lone MLX4 tile.
+// Only the recurrent scan stops there. Projections and expert products
+// keep all their rows, including those after the shared header.
+func (b *batchIteration) scanHeader(solo bool, rows int) (*batchedMetalDecoder, []int) {
+	if !solo || b.saveShared || len(b.prefill) != 1 || rows > metalBatchTile {
+		return nil, nil
+	}
+	r := b.prefill[0]
+	header := r.sharedPrefix - r.sharedPrefix%sharedPromptBlock
+	if r.drafts || r.background || header >= rows || !b.firstSharedChunk(r, header) {
+		return nil, nil
+	}
+	d, ok := b.mixed.(*batchedMetalDecoder)
+	if !ok || !d.model.groupsMLX4Prompt(rows) || !d.canMergeExperts(r.seq, rows) {
+		return nil, nil
+	}
+	return d, r.history[:header]
+}
+
 // keepPromptCheckpoint spreads the available snapshots over the stops
 // selected by nextQwenPromptCheckpoint. Do not merge the intervening
 // prefill chunks: that changes the projection widths and their rounding.
