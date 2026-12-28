@@ -370,8 +370,9 @@ func readQuantized(name string, w, scales, biases located, bits int) (gguf.Quant
 	// at 4*n + 32*(g+1). The current copy may overlap near the end.
 	for g := range n {
 		blk := data[g*blockBytes : (g+1)*blockBytes]
-		copy(blk[0:2], s[2*g:])
-		copy(blk[2:4], b[2*g:])
+		// Bound both sides so the compiler can inline each BF16 copy.
+		copy(blk[0:2], s[2*g:2*g+2])
+		copy(blk[2:4], b[2*g:2*g+2])
 		// Element i of a word sits in bits 4i..4i+3, so the little-endian
 		// bytes already hold two elements each, the even one low.
 		copy(blk[4:], codes[32*g:32*g+32])

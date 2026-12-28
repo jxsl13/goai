@@ -1451,6 +1451,14 @@ Compare complete output and response time in both cases.
      actually use distinct tokenizer layouts.
      [MLX startup costs](perf-notes-calibration.md#mlx-tokenizer-conversion-and-startup-cache-costs).
 
+106. Inspect the machine code of repeated fixed-size copies. A constant
+     destination length alone may still leave a variable-length copy
+     in the inner loop. Check the generated instructions for both
+     builds, compare complete tensor digests, then measure file loading
+     separately from first text. Reverse launch order to expose page
+     cache effects.
+     [MLX4 BF16 copies](perf-notes-omlx.md#fixed-size-mlx4-parameter-copies).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
