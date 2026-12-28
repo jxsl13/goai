@@ -15,6 +15,7 @@ func TestPromptPeerWindow(t *testing.T) {
 		name string
 		want time.Duration
 	}{
+		{"wide", 500 * us}, {"two-passes", 500 * us}, {"half-budget", 0}, {"token-limit", 0}, {"batch-limit", 0}, {"tile-limit", 0},
 		{"three-fit", 500 * us}, {"three-ready", 0}, {"two-fit", 0}, {"no-groups", 0},
 		{"alone", 500 * us}, {"age", 150 * us}, {"expired", 0}, {"wake", 500 * us},
 		{"peer", 100 * us}, {"queued", 0}, {"closed", 100 * us}, {"canceled", 100 * us},
@@ -34,7 +35,26 @@ func TestPromptPeerWindow(t *testing.T) {
 					wake: make(chan struct{}, 1), stop: make(chan struct{}),
 					cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				switch tc.name {
+				case "wide", "two-passes", "half-budget", "token-limit", "batch-limit", "tile-limit":
+					// Four 129-token prompts fill a 512-row pass exactly.
+					first.promptLen = 129
+					dec.model.blocks = []block{{moeBank: tailBank{grouped: true}}}
+					s.waiting = append(s.waiting, &scheduledBatchRequest{}, &scheduledBatchRequest{})
+					switch tc.name {
+					case "two-passes":
+						s.cfg.PrefillBatch = 256
+					case "half-budget":
+						s.cfg.PrefillBatch, s.cfg.TokenBudget = 256, 256
+					case "token-limit":
+						s.cfg.TokenBudget = 511
+					case "batch-limit":
+						s.cfg.PrefillBatch = 511
+					case "tile-limit":
+						first.promptLen++
+						s.cfg.TokenBudget, s.cfg.PrefillBatch = 1024, 1024
+					}
 				case "three-fit", "three-ready", "two-fit", "no-groups":
+					s.cfg.PrefillBatch, s.cfg.TokenBudget = 256, 256
 					first.promptLen = 74
 					dec.model.blocks = []block{{moeBank: tailBank{grouped: tc.name != "no-groups"}}}
 					s.waiting = append(s.waiting, &scheduledBatchRequest{})

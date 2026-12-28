@@ -344,9 +344,9 @@ func (s *BatchScheduler) waitForPromptPeers() {
 	first := s.waiting[0]
 	target := len(d.slots)
 	if !d.model.mlaCompact {
-		// A second MLX4 prompt arriving after prefill starts would run
-		// in small chunks between decode steps. For short prompts, estimate
-		// how many peers of the same size fit one grouped projection.
+		// Late prompts run in small chunks between decode steps.
+		// Estimate how many equal prompts can share grouped experts
+		// before the first decode.
 		q := d.model.qwen35
 		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch)
 		rows := first.promptLen - 1 // reserve the sampling token
@@ -355,7 +355,13 @@ func (s *BatchScheduler) waitForPromptPeers() {
 			first.preempted || first.mtp || first.drafts {
 			return
 		}
-		peers := min(target, min(budget, maxMLX4PromptRows)/rows)
+		// Calibration can select 256 rows with a 512-token budget.
+		// Let peers share both passes. build still enforces each limit.
+		peerRows := min(budget, metalBatchTile)
+		if budget == metalBatchTile/2 && s.cfg.TokenBudget >= metalBatchTile {
+			peerRows = metalBatchTile
+		}
+		peers := min(target, peerRows/rows)
 		target = 2
 		if peers > 2 && d.model.groupsMLX4Prompt(peers*rows) {
 			target = peers

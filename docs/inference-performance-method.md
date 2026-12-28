@@ -1392,6 +1392,14 @@ Compare complete output and response time in both cases.
     over HTTP to include the cost of waiting for peers.
     [MLX4 prompt groups](perf-notes-omlx.md#short-mlx4-batches-with-three-to-seven-prompts).
 
+99. Test whether a kernel cutoff also belongs in admission control.
+    Hold the waiting deadline fixed. Pack equal prompts around the
+    cutoff, then repeat with automatic planning and mixed lengths.
+    Time the earliest and latest first text from the same clock.
+    Compare one large pass with two calibrated passes while keeping
+    the scheduler's actual row and token limits intact.
+    [MLX4 admission limits](perf-notes-omlx.md#idle-admission-across-the-mlx4-projection-boundary).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
