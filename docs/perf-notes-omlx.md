@@ -1723,3 +1723,96 @@ FP32 mlx-lm. All 32 winners matched. Minimum cosine was 0.999997
 and maximum TV was 0.002034. Run the models in separate processes
 to release the first checkpoint before the next memory admission
 check. See [full vocabulary replay](inference-correctness.md#replay-full-mlx-vocabulary-rows).
+
+## Partial MLX4 prefill chunks on M2 Pro
+
+Compare against `5e270f739` with Qwen3.6-35B-A3B-4bit, Go 1.27.5,
+19 GPU cores and 32 GiB. With 512-row chunks, 1024 input tokens
+leave 512 + 511 cache rows and one token for sampling. At 1025
+inputs, both chunks are full and already share a pass. At 1024
+the old scheduler rereads many of the same expert weights for a
+separate 511-row pass.
+
+Extend only the grouped expert projections across the final partial
+chunk. Keep attention, DeltaNet, router and shared expert calls at
+their existing widths. In particular, tails of 32–255 rows use
+their ordinary FP32 dense projection path. Require a resident MLX4
+bank, grouped Metal support, a lone foreground prompt and room
+within the configured pass budget. Preserve all earlier checkpoint
+stops, the final sampling token and the quiet period after concurrent
+requests. A new request may wait for the extra rows in this pass.
+
+### Finding the pass limit
+
+Use the report prefixes below with context 4096, one slot, reuse
+and speculation off. In a diagnostic build, alternate the partial
+chunk policy on each request, reversing order on each sweep. Time
+submission through the first token. Force IDs 271, 16, 13 and 220
+and hash all four complete FP32 vocabulary rows outside the timer.
+Use five sweeps and discard the first for timing. All 180 requests
+matched by digest for their respective lengths.
+
+| Input | Separate tail ms | Shared pass ms | Faster pairs out of four |
+|---|---:|---:|---:|
+| 544 | 823.8 | 823.2 | 3 |
+| 545 | 818.1 | 775.4 | 4 |
+| 561 | 847.0 | 793.7 | 4 |
+| 577 | 861.6 | 806.4 | 4 |
+| 641 | 941.8 | 878.8 | 4 |
+| 705 | 1022.9 | 957.5 | 4 |
+| 768 | 1100.8 | 1036.0 | 4 |
+| 769 | 1115.4 | 1044.0 | 4 |
+| 897 | 1284.7 | 1209.1 | 4 |
+| 1024 | 1455.8 | 1379.0 | 4 |
+| 1025 | 1320.3 | 1320.9 | 1 |
+| 1089 | 1481.2 | 1428.1 | 4 |
+| 1280 | 1728.2 | 1704.1 | 4 |
+| 1281 | 1737.9 | 1701.8 | 3 |
+| 1536 | 2082.6 | 2086.1 | 2 |
+| 1601 | 2124.6 | 2103.7 | 3 |
+| 1792 | 2367.7 | 2386.3 | 0 |
+| 1985 | 2631.3 | 2674.8 | 0 |
+
+At 544 and 1025 inputs both arms use the same path. The exploratory
+policy also accepted the four longest cases. Cap passes containing
+a partial chunk at 1280 cache rows because the gain became unreliable
+beyond that point. Full chunks retain the existing pass limit.
+
+### Fresh server validation
+
+Use the first N token IDs of the forty-block report, 512 prefill
+rows, a 2048-row merge budget, one slot and context 4096. Disable
+calibration, speculation and prompt reuse. Alternate process order
+in four pairs, warming each launch with seven inputs and 32 outputs.
+Request eight greedy outputs at each length in table order. Verify
+identical prompt IDs, zero cached tokens and matching response hashes
+across all 96 timed requests. Median milliseconds to first text follow.
+
+| Inputs | Parent | Revised | Partial chunk merged |
+|---|---:|---:|:---:|
+| 544 | 854.9 | 852.5 | No |
+| 545 | 819.4 | 775.0 | Yes |
+| 641 | 941.3 | 878.3 | Yes |
+| 768 | 1099.1 | 1034.1 | Yes |
+| 769 | 1114.1 | 1036.5 | Yes |
+| 897 | 1283.1 | 1202.2 | Yes |
+| 1024 | 1447.3 | 1374.9 | Yes |
+| 1025 | 1317.2 | 1321.2 | No |
+| 1089 | 1474.3 | 1426.8 | Yes |
+| 1281 | 1732.9 | 1681.2 | Yes |
+| 1282 | 1756.8 | 1760.9 | No |
+| 1792 | 2363.0 | 2364.7 | No |
+
+All 32 pairs using the new path improved. The remaining 16 used
+the original scheduling policy. At 1024 inputs the 1025-input case
+is still faster. Sharing routed weights addresses only part of
+the difference between a 511-row and 512-row projection.
+
+For independent verification, compare separate and merged passes
+on the full checkpoint at five additional synthetic lengths, including
+the 255/256-row transition. Compare the entire vocabulary for each
+of two continuation tokens. Run the scheduler boundary tests as well.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -run 'MergedPrefill|MergedExpert|MLX4Merge'
+```

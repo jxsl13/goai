@@ -24,10 +24,12 @@ func (p *mergeProbe) mixedStep([]gpudecode.BatchSequence, [][]int32, int, bool) 
 
 func (p *mergeProbe) canMergeExperts(gpudecode.BatchSequence, int) bool { return !p.refuse }
 
+func (p *mergeProbe) canMergeExpertTail(_, _, rows int) bool { return rows >= groupedExpertRows }
+
 func (p *mergeProbe) prefillMergedExperts(_ gpudecode.BatchSequence, prompt []int32, chunk int) error {
 	p.passes++
-	for range len(prompt) / chunk {
-		p.chunks = append(p.chunks, chunk)
+	for at := 0; at < len(prompt); at += chunk {
+		p.chunks = append(p.chunks, min(chunk, len(prompt)-at))
 	}
 	return nil
 }
@@ -141,5 +143,60 @@ func TestMergedPrefillNeedsLonePrompt(t *testing.T) {
 		if got != 0 {
 			t.Errorf("%s: merged chunks of %d", name, got)
 		}
+	}
+}
+
+func TestMergedPrefillTail(t *testing.T) {
+	const chunk = 512
+	for _, tc := range []struct {
+		tokens, limit, checkpoint, want int
+	}{
+		{544, 2048, 0, 512}, // 31 remaining cache rows
+		{545, 2048, 0, 544},
+		{1024, 2048, 0, 1023},
+		{1281, 2048, 0, 1280},
+		{1281, 1024, 0, 1024},
+		{1281, 2048, 512, 512},
+		{1281, 2048, 1024, 1024},
+		{1281, 2048, 1200, 1024}, // a partial checkpoint is not the final chunk
+	} {
+		probe := new(mergeProbe)
+		step := batchIteration{mixed: probe, mergeRows: tc.limit, checkpointSpacing: 512, checkpointLimit: -1}
+		r := scheduledBatchRequest{seq: new(mergeSequence), history: make([]int, tc.tokens), promptLen: tc.tokens, end: tc.tokens + 1,
+			reusePrompt: tc.checkpoint > 0, queuedPrefix: tc.checkpoint}
+		if got := step.mergedRows(&r, chunk, 4096); got != tc.want {
+			t.Errorf("tokens=%d limit=%d checkpoint=%d: merged %d, want %d", tc.tokens, tc.limit, tc.checkpoint, got, tc.want)
+		}
+	}
+}
+
+type tailBank struct {
+	gpudecode.Weight
+	grouped bool
+}
+
+func (b tailBank) GroupsMLX4Prompt(int) bool { return b.grouped }
+
+func TestMLX4MergeTailEligibility(t *testing.T) {
+	d := Decoder{qwen35: &qwen35Decoder{mlx4Experts: true}, blocks: []block{{moeBank: tailBank{grouped: true}}}}
+	for _, tc := range []struct {
+		full, chunk, tail int
+		want              bool
+	}{
+		{512, 512, 31, false}, {512, 512, 32, true}, {512, 512, 511, true}, {512, 512, 512, false},
+		{256, 256, 128, false}, {1024, 512, 256, true}, {1024, 512, 257, false}, {1536, 512, 128, false},
+	} {
+		if got := d.mergeMLX4Tail(tc.full, tc.chunk, tc.tail); got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+	}
+	d.blocks[0].moeBank = tailBank{}
+	if d.mergeMLX4Tail(512, 512, 64) {
+		t.Fatal("merged without grouped kernel support")
+	}
+	d.blocks[0].moeBank = tailBank{grouped: true}
+	d.qwen35.mlx4Experts = false
+	if d.mergeMLX4Tail(512, 512, 64) {
+		t.Fatal("merged without MLX4 experts")
 	}
 }

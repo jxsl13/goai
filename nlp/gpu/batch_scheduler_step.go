@@ -764,20 +764,28 @@ func (b *batchIteration) promptStop(r *scheduledBatchRequest, pos, ctxSize int) 
 // Keep passes short for a while after requests ran side by side.
 const mergeQuietTime = time.Minute
 
-// mergedRows extends a complete chunk of a lone prompt by the complete
-// chunks after it. It stops where the recurrent state has to be saved and
-// before a shorter chunk, so every chunk keeps the size it has on its own.
+// mergedRows extends a lone prompt up to a required checkpoint. A
+// shorter chunk is eligible only at the end of the prompt, immediately
+// before the token reserved for sampling.
 func (b *batchIteration) mergedRows(r *scheduledBatchRequest, chunk, ctxSize int) int {
 	rows := chunk
 	if b.mergeRows < 2*chunk || r.mtp || r.background || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
 		return rows
 	}
-	if merger, ok := b.mixed.(expertMerger); !ok || !merger.canMergeExperts(r.seq, chunk) {
+	merger, ok := b.mixed.(expertMerger)
+	if !ok || !merger.canMergeExperts(r.seq, chunk) {
 		return rows
 	}
 	for rows+chunk <= b.mergeRows {
 		pos := r.pos + rows
-		if b.savesPrompt(r, pos, chunk) || pos == r.shiftBoundary(ctxSize) || b.promptStop(r, pos, ctxSize)-pos < chunk {
+		if b.savesPrompt(r, pos, chunk) || pos == r.shiftBoundary(ctxSize) {
+			break
+		}
+		next := b.promptStop(r, pos, ctxSize) - pos
+		if next < chunk {
+			if next > 0 && pos+next == len(r.history)-1 && merger.canMergeExpertTail(rows, chunk, next) {
+				rows += next
+			}
 			break
 		}
 		rows += chunk
@@ -806,6 +814,7 @@ func (b *batchIteration) savesPrompt(r *scheduledBatchRequest, pos, chunk int) b
 // chunks of a prompt.
 type expertMerger interface {
 	canMergeExperts(seq gpudecode.BatchSequence, chunk int) bool
+	canMergeExpertTail(fullRows, chunk, tail int) bool
 	prefillMergedExperts(seq gpudecode.BatchSequence, prompt []int32, chunk int) error
 }
 

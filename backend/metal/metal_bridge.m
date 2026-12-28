@@ -11484,6 +11484,13 @@ int mtl_expert_stream_available(int gateType, int downType, int dim, int hidden)
         expert_projection_pipeline(gateType) && expert_projection_pipeline(downType);
 }
 
+// A short final chunk may share a pass only when its standalone
+// projection already uses the grouped reduction.
+int mtl_mlx4_prompt_groups(int rows) {
+    return gDeviceIsM2Pro && mtl_expert_stream_available(1000, 1000, 2048, 512) &&
+        moe_can_group(1000, 1000, false, false, 2048, 512, 256, 8, rows, rows, true);
+}
+
 int mtl_expert_stream_groups(int gateType, int downType, int dim, int hidden, int experts, int topK, int rows, int batchRows) {
     return moe_can_group(gateType, downType, false, false, dim, hidden, experts, topK, rows, batchRows, false);
 }

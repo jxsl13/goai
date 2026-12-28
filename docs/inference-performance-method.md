@@ -1326,6 +1326,14 @@ Compare complete output and response time in both cases.
     the original reference. Never use forced routes for throughput.
     [Qwen3.6 router sensitivity](perf-notes-omlx.md#qwen36-router-sensitivity-on-m2-pro).
 
+91. Sweep one token below, at and above each scheduler boundary.
+    Subtract the token reserved for sampling before calculating the
+    final chunk size. Compare a separate pass with sharing just the
+    routed expert work. Keep other products at their original widths.
+    Cross the final chunk size with the number of full chunks already
+    merged. Check every continuation logit and checkpoint location.
+    [MLX4 partial chunks](perf-notes-omlx.md#partial-mlx4-prefill-chunks-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

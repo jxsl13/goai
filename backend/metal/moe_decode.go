@@ -409,6 +409,11 @@ func (m decodeRecorder) MLX4SharedMoE(x, logits, residual, scalar gpudecode.Buff
 	return true, nil
 }
 
+func (w *residentMoE) GroupsMLX4Prompt(rows int) bool {
+	return w.gateType == qtMLX4 && w.downType == qtMLX4 && w.dim == 2048 && w.hidden == 512 &&
+		w.experts == 256 && C.mtl_mlx4_prompt_groups(C.int(rows)) != 0
+}
+
 func (w *residentMoE) SupportsPackedRouter() bool {
 	return w.dim == 2048 && w.experts == 256 && w.gateType == qtMLX4 && DeviceName() == "Apple M2 Pro"
 }
