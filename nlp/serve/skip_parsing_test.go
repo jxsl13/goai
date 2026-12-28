@@ -40,7 +40,7 @@ func TestSkipChatParsingConstrainedPrefill(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := func(field string) string {
-		return `{"model":"qwen","messages":[{"role":"user","content":"Hi"},{"role":"assistant",` + field + `}],"chat_template_kwargs":{"enable_thinking":true},"response_format":{"type":"json_object"}}`
+		return `{"model":"qwen","temperature":0,"messages":[{"role":"user","content":"Hi"},{"role":"assistant",` + field + `}],"chat_template_kwargs":{"enable_thinking":true},"response_format":{"type":"json_object"}}`
 	}
 	w := post(h, "/v1/chat/completions", request(`"reasoning_content":"Plan"`))
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "constrained output cannot continue") {

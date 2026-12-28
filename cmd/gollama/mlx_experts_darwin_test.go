@@ -42,22 +42,24 @@ func TestMLXQwen36ExpertPrefill(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		grouped, indexed := 0, 0
+		grouped, indexed, joined := 0, 0, 0
 		for _, event := range p.Events {
 			switch event.Label {
 			case "moe.grouped_mm":
 				grouped++
+			case "moe.joined.gate":
+				joined++
 			case "moe.gate_up":
 				indexed++
 			}
 		}
 		// Only the final query reaches the last expert layer.
-		wantGrouped, wantIndexed := 3*39, 1
+		wantGrouped, wantIndexed := 3*39, 0
 		if n < 32 {
-			wantGrouped, wantIndexed = 0, 40
+			wantGrouped, wantIndexed = 0, 39
 		}
-		if p.OmittedOverflow != 0 || grouped != wantGrouped || indexed != wantIndexed {
-			t.Errorf("%d rows: grouped=%d indexed=%d overflow=%d", n, grouped, indexed, p.OmittedOverflow)
+		if p.OmittedOverflow != 0 || grouped != wantGrouped || indexed != wantIndexed || joined != 1 {
+			t.Errorf("%d rows: grouped=%d indexed=%d joined=%d overflow=%d", n, grouped, indexed, joined, p.OmittedOverflow)
 		}
 	}
 	// Wider commands exceed the profiling recorder's 2048 events.
@@ -78,6 +80,26 @@ func TestMLXQwen36ExpertPrefill(t *testing.T) {
 		}
 		if best != tc.winner {
 			t.Errorf("%d rows: winner %d, want %d", tc.n, best, tc.winner)
+		}
+	}
+
+	// Continue the 256-token prefill with a teacher-forced decode row.
+	y, profile, err := d.ProfileMetalStep(ids[256], 256, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, event := range profile.Events {
+		counts[event.Label]++
+	}
+	for _, label := range []string{"moe.joined.gate", "moe.joined.down", "moe.scalar", "moe.combine"} {
+		if counts[label] != 40 {
+			t.Errorf("%s: got %d events, want 40", label, counts[label])
+		}
+	}
+	for i, v := range y {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("nonfinite decode logit %d", i)
 		}
 	}
 }

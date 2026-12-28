@@ -31,6 +31,9 @@ int mtl_q8_prefill_f32_available(void);
 int mtl_resident_moe_available(int gateType, int downType, int hidden);
 int mtl_record_shared_expert(void *rec, void *input, void *gate, void *update, void *dst, int rows);
 int mtl_recorder_moe_row_axpy(void *rec, void *dst, void *src, void *weights, int rows, int cols, int barrierBefore);
+int mtl_record_mlx4_shared_moe(void *rec, void *xh, void *logitsH, void *dstH,
+                               void *gate, void *up, void *down, void *sharedGate, void *sharedUp,
+                               void *sharedDown, void *scalar, int barrierBefore);
 int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *biasH,
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
                         void *gateBias, void *upBias, void *downBias,

@@ -359,3 +359,52 @@ func (m decodeRecorder) SharedExpertAdd(input, gate, update, residual gpudecode.
 	}
 	return used, nil
 }
+
+// MLX4SharedMoE records one normalized 8-of-256 row with a gated shared expert.
+func (m decodeRecorder) MLX4SharedMoE(x, logits, residual, scalar gpudecode.Buffer,
+	bank, gate, up, down gpudecode.Weight) (bool, error) {
+	w, ok := bank.(*residentMoE)
+	if !ok || w == nil || w.gateType != qtMLX4 || w.downType != qtMLX4 || w.experts != 256 ||
+		w.dim != 2048 || w.hidden != 512 || w.offsets != [3]C.size_t{} {
+		return false, nil
+	}
+	shared := [3]gpudecode.Weight{gate, up, down}
+	var handles [3]unsafe.Pointer
+	for i, weight := range shared {
+		q, ok := weight.(*ResidentQWeight)
+		n, k := w.hidden, w.dim
+		if i == 2 {
+			n, k = k, n
+		}
+		if !ok || q == nil || q.qt != qtMLX4 || q.offset != 0 || q.n != n || q.k != k ||
+			q.handle == nil || w.handles[i] == nil {
+			return false, nil
+		}
+		handles[i] = q.handle
+	}
+	src, dst, _, err := m.expertBuffers(x, logits, residual, nil, w, 1, 0, 1, 8, 0, false)
+	if err != nil {
+		return false, err
+	}
+	scale, ok := scalar.(*DeviceBuffer)
+	if !ok || scale == nil || scale.handle == nil || scale.bytes != 4 || scale.n < w.dim || scale.handle == dst {
+		return false, fmt.Errorf("metal: invalid MLX4 shared expert gate")
+	}
+	barrier := m.r.takeBarrier()
+	rc := C.mtl_record_mlx4_shared_moe(m.r.handle, src, logits.(*DeviceBuffer).handle, dst,
+		w.handles[0], w.handles[1], w.handles[2], handles[0], handles[1], handles[2], scale.handle, barrier)
+	runtime.KeepAlive(w)
+	runtime.KeepAlive(shared)
+	runtime.KeepAlive(x)
+	runtime.KeepAlive(logits)
+	runtime.KeepAlive(residual)
+	runtime.KeepAlive(scalar)
+	if rc == 1 {
+		m.r.pendingBarrier = barrier != 0
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: MLX4 shared MoE recording failed (%d)", rc)
+	}
+	return true, nil
+}
