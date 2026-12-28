@@ -10949,6 +10949,11 @@ static bool ensure_resident_moe(void) {
     return gMoERoute.threadExecutionWidth == 32 && gMoEAdd;
 }
 
+// Keep the indexed MLX4 grid and the shader specialization in sync.
+static uint16_t mlx4_indexed_channels(void) {
+    return gDeviceIsM2Pro ? 4 : 2;
+}
+
 static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
     if (qt == 11 && lowKDecodeSource) {
         static dispatch_once_t init;
@@ -10976,7 +10981,10 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
         static dispatch_once_t init;
         static id<MTLComputePipelineState> pipe;
         dispatch_once(&init, ^{
-            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_mlx4_indexed"];
+            uint16_t channels = mlx4_indexed_channels();
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValue:&channels type:MTLDataTypeUShort atIndex:1];
+            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_mlx4_indexed" constantValues:values error:NULL];
             if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
         return pipe;
@@ -11174,6 +11182,7 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
                                    uint32_t k, uint32_t n, uint32_t topK, uint32_t columns, int qt,
                                    void *bias, void *upBias, bool squaredUp) {
     uint32_t pair = up != nil;
+    if (qt == 1000) columns = mlx4_indexed_channels() * (pair ? 1 : 2);
     uint32_t shape[] = {k, n, topK, squaredUp ? 2 : pair, bias != NULL};
     recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, pair ? @"moe.gate_up" : squaredUp ? @"moe.relu_squared_up" : @"moe.down");

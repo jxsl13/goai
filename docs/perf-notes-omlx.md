@@ -1253,3 +1253,79 @@ python3.11 internal/benchcompare/omlx_prefill.py \
 GOAI_TEST_MLX_QWEN36_35B="$MLX_MODEL" go test ./cmd/gollama -run TestMLXQwen36ExpertPrefill
 go test ./backend/metal -run 'MLX4GroupedPromptF32|MetalMLX4Experts|Q8PrefillF32'
 ```
+
+## Four-channel indexed MLX4 experts
+
+For #2363, compare 662259e68 with the revised indexed kernel on the
+same M2 Pro and 40-layer Qwen3.6-35B-A3B-4bit checkpoint. A SIMD group
+now projects four adjacent channels. Gate and up share the column
+range and the two SIMD groups in a down projection take separate
+ranges. Keep each high nibble in place and multiply the corresponding
+activation by 1/16 once per input fragment. Keep the unscaled input
+sum for the affine bias. Other devices use two channels and shift the
+codes. The grouped matrix path is unchanged.
+
+Rotate eight selections through a bank of 256 experts with 2048 inputs and
+512 hidden channels. Submit 32 layer calls per command buffer to
+amortize host submission. In a screen at 24 rows, changing only the
+width took 2010 µs per layer, changing only nibble extraction took
+1998 µs, and combining both took 1741 µs against 2214 µs initially.
+The synthetic output digests matched across all four variants.
+
+Run the same benchmark on both implementations in four alternating
+process pairs. The table gives median microseconds per layer.
+
+```sh
+go test ./backend/metal -run TestMetalMLX4Experts -bench BenchmarkIndexedMLX4Experts -benchtime=500ms
+```
+
+| Rows | Parent | Revised |
+|---:|---:|---:|
+| 1 | 120.6 | 106.3 |
+| 8 | 757.6 | 592.9 |
+| 24 | 2222 | 1707 |
+
+The CPU reference test now includes the 2048 by 512 shape. A forced
+two-channel build also passed on this Mac. The change to nibble scaling
+can underflow on extremely small activations. Matching digests for the
+tested inputs do not establish bitwise equality for every FP32 input.
+
+Use prefixes of the 508-token report above in order, repeating the
+sweep five times on each build. Time StepNLastInto through the logits
+and then force the next four IDs of the report outside the timer.
+All 35 full-vocabulary rows matched by digest on every sweep. Median
+milliseconds after the first sweep were as follows.
+
+| Input | Parent | Revised |
+|---|---:|---:|
+| 8 | 49.26 | 41.83 |
+| 16 | 82.40 | 67.41 |
+| 24 | 116.93 | 94.20 |
+| 31 | 147.31 | 117.98 |
+| 32 | 125.80 | 125.98 |
+| 74 | 191.08 | 191.00 |
+
+For serving, use one slot, context 4096, speculation and prompt reuse
+off, and 32 greedy warmup outputs after seven tokens. Request 128
+outputs for the one-, eight- and forty-block reports. Alternate fresh
+process order in six pairs. All 36 timed text digests matched the
+parent. Divide 127 by the seconds from first to last text. Every
+pair improved at each prompt length.
+
+| Input | Parent tok/s | Revised tok/s | Parent elapsed s | Revised elapsed s |
+|---|---:|---:|---:|---:|
+| 74 | 66.16 | 68.75 | 2.153 | 2.078 |
+| 508 | 65.55 | 68.07 | 2.705 | 2.634 |
+| 2492 | 63.88 | 66.11 | 5.296 | 5.213 |
+
+The earlier oMLX run used 64 outputs, so it remains a separate
+comparison. Decode still trails its measured rates. A separate
+shared-expert fusion removed 80 dispatches but failed to reduce
+whole-model step time. Keep the existing shared expert path.
+
+For a short-output control, replay the 8, 16, 24, 31, 32 and 74
+token prefixes with eight greedy outputs in three alternating server
+pairs. All 36 responses matched by text digest. Median first text
+fell from 157 to 129 ms at 31 inputs and rose from 223 to 236 ms at
+74 inputs. This first-use result includes the transition to the
+grouped path. The direct 74-row measurements above were steady.
