@@ -196,7 +196,16 @@ func (m *QuantDeepSeekV4) decodeRows(ctx *backend.Context, st *DeepSeekV4DecodeS
 			turn = compAngles
 		}
 		err := m.throughStreams(ctx, layer.AttnMix, layer.AttnNorm, x, func(h *tensor.Tensor) ([]float32, error) {
-			return m.attend(ctx, st, l, h, turn)
+			// Later layers consume every row. The last layer only needs
+			// queries for rows that produce logits, but caches every key.
+			queries := rows
+			if l == c.Layers-1 {
+				queries = 0
+				if wantLogits {
+					queries = 1
+				}
+			}
+			return m.attend(ctx, *st, l, h, turn, queries)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("nlp: deepseek4 layer %d attention: %w", l, err)
@@ -230,7 +239,7 @@ func (m *QuantDeepSeekV4) decodeRows(ctx *backend.Context, st *DeepSeekV4DecodeS
 }
 
 // throughStreams runs a block part between its hyper-connections and updates
-// the streams x.
+// the streams x. A part may return just the trailing rows that are live.
 func (m *QuantDeepSeekV4) throughStreams(ctx *backend.Context, w *DeepSeekV4HyperConnection, norm, x []float32, part func(*tensor.Tensor) ([]float32, error)) error {
 	c := m.Config
 	n, wide := c.Streams, c.Streams*c.Dim
@@ -251,6 +260,12 @@ func (m *QuantDeepSeekV4) throughStreams(ctx *backend.Context, w *DeepSeekV4Hype
 	if err != nil {
 		return err
 	}
+	if len(out) == 0 {
+		return nil
+	}
+	rows = len(out) / c.Dim
+	x = x[len(x)-rows*wide:]
+	mixes = mixes[len(mixes)-rows*width:]
 	parallel.Rows(rows, func(lo, hi int) {
 		old, comb := make([]float32, wide), make([]float32, n*n)
 		for row := lo; row < hi; row++ {
@@ -562,9 +577,16 @@ func (m *QuantDeepSeekV4) attendValues(st *DeepSeekV4DecodeState, l, before int,
 	return nil
 }
 
-// attend appends the rows h to the keys of layer l and returns their
-// attention outputs. angles holds the rotations of the rows.
-func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState, l int, h *tensor.Tensor, angles []qwen35Angle) ([]float32, error) {
+func (state *deepSeekV4LayerState) trimWindow(c DeepSeekV4Config) {
+	if keep := (c.Window - 1) * c.HeadDim; len(state.window) > keep {
+		state.window = append(state.window[:0], state.window[len(state.window)-keep:]...)
+	}
+}
+
+// attend caches every row but only returns the trailing queryRows outputs.
+// Pass st by value to advance the query position locally while sharing
+// the layer caches with the caller.
+func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st DeepSeekV4DecodeState, l int, h *tensor.Tensor, angles []qwen35Angle, queryRows int) ([]float32, error) {
 	c, a, state := m.Config, m.Layers[l].Attn, &st.layers[l]
 	rows, dim, half := h.Shape()[0], c.HeadDim, c.RopeDim/2
 	var mapped deepSeekV4Projections
@@ -578,18 +600,6 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 			mapped.qa, mapped.kv = nil, nil
 		}
 	}
-	low, err := deepSeekV4Project(ctx, a.QA, mapped.qa, h)
-	if err != nil {
-		return nil, err
-	}
-	for i := 0; i < len(low); i += c.QueryRank {
-		rmsNormInto(low[i:i+c.QueryRank], low[i:i+c.QueryRank], a.QNorm, c.Eps)
-	}
-	lowRows := tensor.WrapFloat32(tensor.Shape{rows, c.QueryRank}, low)
-	queries, err := deepSeekV4Project(ctx, a.QB, mapped.qb, lowRows)
-	if err != nil {
-		return nil, err
-	}
 	keys, err := deepSeekV4Project(ctx, a.KV, mapped.kv, h)
 	if err != nil {
 		return nil, err
@@ -597,11 +607,6 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 	parallel.Rows(rows, func(lo, hi int) {
 		for row := lo; row < hi; row++ {
 			turn := angles[row*half:][:half]
-			for head := range c.Heads {
-				q := queries[(row*c.Heads+head)*dim:][:dim]
-				rmsNormUnitInto(q, q, c.Eps)
-				rotateTail(q, turn, 1)
-			}
 			k := keys[row*dim:][:dim]
 			rmsNormInto(k, k, a.KVNorm, c.Eps)
 			rotateTail(k, turn, 1)
@@ -614,20 +619,61 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 			return nil, err
 		}
 	}
+	if a.Index != nil {
+		if err := m.compress(ctx, a.Index, &state.index, h, st.pos, c.Ratios[l]); err != nil {
+			return nil, err
+		}
+	}
+	if queryRows == 0 {
+		state.trimWindow(c)
+		return nil, nil
+	}
+	// Preserve the full chunk's projection dispatch and causal positions.
+	if skip := rows - queryRows; skip > 0 {
+		var err error
+		h, err = h.Slice(0, skip, rows)
+		if err != nil {
+			return nil, err
+		}
+		angles = angles[skip*half:]
+		before += skip
+		st.pos += skip
+		rows = queryRows
+	}
+	low, err := deepSeekV4Project(ctx, a.QA, mapped.qa, h)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i < len(low); i += c.QueryRank {
+		rmsNormInto(low[i:i+c.QueryRank], low[i:i+c.QueryRank], a.QNorm, c.Eps)
+	}
+	lowRows := tensor.WrapFloat32(tensor.Shape{rows, c.QueryRank}, low)
+	queries, err := deepSeekV4Project(ctx, a.QB, mapped.qb, lowRows)
+	if err != nil {
+		return nil, err
+	}
+	parallel.Rows(rows, func(lo, hi int) {
+		for row := lo; row < hi; row++ {
+			turn := angles[row*half:][:half]
+			for head := range c.Heads {
+				q := queries[(row*c.Heads+head)*dim:][:dim]
+				rmsNormUnitInto(q, q, c.Eps)
+				rotateTail(q, turn, 1)
+			}
+		}
+	})
 	var selected func(row, visible int) []int
 	if a.Index != nil {
-		if selected, err = m.selectBlocks(ctx, st, l, h, lowRows, angles); err != nil {
+		if selected, err = m.selectBlocks(ctx, &st, l, h, lowRows, angles); err != nil {
 			return nil, err
 		}
 	}
 
 	out := make([]float32, rows*c.Heads*dim)
-	if err := m.attendValues(st, l, before, queries, out, angles, selected); err != nil {
+	if err := m.attendValues(&st, l, before, queries, out, angles, selected); err != nil {
 		return nil, err
 	}
-	if keep := (c.Window - 1) * dim; len(state.window) > keep {
-		state.window = append(state.window[:0], state.window[len(state.window)-keep:]...)
-	}
+	state.trimWindow(c)
 
 	width := c.Heads / c.OutputGroups * dim
 	if mapped.oa != nil {
@@ -709,13 +755,10 @@ func (m *QuantDeepSeekV4) compress(ctx *backend.Context, w *QuantDeepSeekV4Compr
 	return nil
 }
 
-// selectBlocks appends the indexer keys of the rows h. The returned function
-// lists the blocks that a row reads, or nil if it reads all visible ones.
+// selectBlocks uses the cached index keys to list the blocks read by each
+// query. A nil selection means all visible blocks are read.
 func (m *QuantDeepSeekV4) selectBlocks(ctx *backend.Context, st *DeepSeekV4DecodeState, l int, h, low *tensor.Tensor, angles []qwen35Angle) (func(row, visible int) []int, error) {
 	c, a, state := m.Config, m.Layers[l].Attn, &st.layers[l].index
-	if err := m.compress(ctx, a.Index, state, h, st.pos, c.Ratios[l]); err != nil {
-		return nil, err
-	}
 	rows, dim, half := h.Shape()[0], c.IndexDim, c.RopeDim/2
 	if (st.pos+rows)/c.Ratios[l] <= c.IndexBlocks {
 		return nil, nil
