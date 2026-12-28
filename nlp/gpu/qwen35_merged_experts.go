@@ -59,7 +59,25 @@ func (b *batchedMetalDecoder) canMergeExperts(sequence gpudecode.BatchSequence, 
 	return true
 }
 
-// prefillMergedExperts appends complete chunks of one prompt in a single
+func (b *batchedMetalDecoder) canMergeExpertTail(fullRows, chunk, tail int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.model.mergeMLX4Tail(fullRows, chunk, tail)
+}
+
+// Short final passes reread weights used by earlier chunks. On M2 Pro
+// the savings disappeared as the combined pass approached 1536 rows.
+func (d *Decoder) mergeMLX4Tail(fullRows, chunk, tail int) bool {
+	const maxRows = 1280
+	if chunk != metalBatchTile || fullRows < chunk || tail < groupedExpertRows || tail >= chunk || fullRows > maxRows-tail ||
+		d.qwen35 == nil || !d.qwen35.mlx4Experts || d.expertStream != nil || len(d.blocks) == 0 {
+		return false
+	}
+	bank, ok := d.blocks[0].moeBank.(interface{ GroupsMLX4Prompt(int) bool })
+	return ok && bank.GroupsMLX4Prompt(tail)
+}
+
+// prefillMergedExperts appends chunks of one prompt in a single
 // pass without scoring them. An expert's weights are read once for the rows of
 // all chunks. Everything else runs chunk by chunk with the buffers and shapes
 // of an ordinary pass, because the width of a product decides its rounding,
@@ -71,8 +89,11 @@ func (b *batchedMetalDecoder) prefillMergedExperts(sequence gpudecode.BatchSeque
 		return err
 	}
 	d, seq := b.model, b.active[0]
-	if chunk < 1 || len(prompt) == 0 || len(prompt)%chunk != 0 || len(prompt) > d.maxLen-seq.length {
+	if chunk < 1 || len(prompt) < chunk || len(prompt) > d.maxLen-seq.length {
 		return fmt.Errorf("nlp/gpu: invalid merged prefill of %d rows in chunks of %d", len(prompt), chunk)
+	}
+	if tail := len(prompt) % chunk; tail != 0 && !d.mergeMLX4Tail(len(prompt)-tail, chunk, tail) {
+		return fmt.Errorf("nlp/gpu: unsupported merged prefill tail of %d rows", tail)
 	}
 	tokens, states := b.promptInputs(len(prompt))
 	base := b.cacheBase(seq)
@@ -146,19 +167,29 @@ func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32
 		return missingRecorderFeature(d.ops.name, "paged KV append")
 	}
 	b.rowAngles = nil // canMergeExperts excludes media
+	// Match the standalone tail's dense projections, including the
+	// preceding layer's shared expert. Full chunks retain their own mode.
+	group := d.qwen35.mlx4PromptRecorder(r, rows%chunk)
+	if group != nil {
+		defer group.SetGroupedExpertPrefill(false)
+	}
 	last := len(d.blocks) - 1
 	for i, layer := range d.blocks {
 		for at := 0; at < rows; at += chunk {
-			part := metalTokenSpan{rows: chunk, slot: seq.slot, pos: seq.length + at}
-			if err := r.Blit(residual, at*width, d.dx.b, 0, chunk*width); err != nil {
+			count := min(chunk, rows-at)
+			if group != nil {
+				group.SetGroupedExpertPrefill(count < chunk)
+			}
+			part := metalTokenSpan{rows: count, slot: seq.slot, pos: seq.length + at}
+			if err := r.Blit(residual, at*width, d.dx.b, 0, count*width); err != nil {
 				return err
 			}
 			if i > 0 {
 				// The shared expert adds to the residual after the routed ones.
 				if err := firstErr(
-					r.Blit(normed, at*width, d.xn2.b, 0, chunk*width),
+					r.Blit(normed, at*width, d.xn2.b, 0, count*width),
 					recordBarrier(r),
-					d.recordSharedExpert(r, d.blocks[i-1], d.xn2.b, chunk),
+					d.recordSharedExpert(r, d.blocks[i-1], d.xn2.b, count),
 				); err != nil {
 					return err
 				}
@@ -166,9 +197,9 @@ func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32
 			if err := recordBarrier(r); err != nil {
 				return err
 			}
-			rowStates := states[2*at : 2*(at+chunk)]
+			rowStates := states[2*at : 2*(at+count)]
 			if layer.dnet == nil && i == last {
-				if err := firstErr(b.recordPagedQwen35KV(r, appendKV, i, chunk, rowStates), recordBarrier(r)); err != nil {
+				if err := firstErr(b.recordPagedQwen35KV(r, appendKV, i, count, rowStates), recordBarrier(r)); err != nil {
 					return err
 				}
 				continue
@@ -178,10 +209,10 @@ func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32
 				if err != nil {
 					return err
 				}
-				if err := d.recordQwen35DeltaRows(r, native, s, layer, chunk, batch); err != nil {
+				if err := d.recordQwen35DeltaRows(r, native, s, layer, count, batch); err != nil {
 					return err
 				}
-			} else if err := b.recordPagedQwen35Attention(r, s, layer, i, chunk, rowStates, true); err != nil {
+			} else if err := b.recordPagedQwen35Attention(r, s, layer, i, count, rowStates, true); err != nil {
 				return err
 			}
 			if err := recordBarrier(r); err != nil {
@@ -191,17 +222,20 @@ func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32
 				continue
 			}
 			if err := firstErr(
-				d.norm(r, d.dx.b, layer.gFFN, layer.bFFN, d.xn2.b, chunk),
+				d.norm(r, d.dx.b, layer.gFFN, layer.bFFN, d.xn2.b, count),
 				recordBarrier(r),
-				layer.moeRouter.record(r, d.xn2.b, d.moeGate.b, chunk),
+				layer.moeRouter.record(r, d.xn2.b, d.moeGate.b, count),
 				recordBarrier(r),
-				r.Blit(d.dx.b, 0, residual, at*width, chunk*width),
-				r.Blit(d.xn2.b, 0, normed, at*width, chunk*width),
-				r.Blit(d.moeGate.b, 0, routes, at*d.nExperts, chunk*d.nExperts),
+				r.Blit(d.dx.b, 0, residual, at*width, count*width),
+				r.Blit(d.xn2.b, 0, normed, at*width, count*width),
+				r.Blit(d.moeGate.b, 0, routes, at*d.nExperts, count*d.nExperts),
 				recordBarrier(r),
 			); err != nil {
 				return err
 			}
+		}
+		if group != nil {
+			group.SetGroupedExpertPrefill(false)
 		}
 		if i == last {
 			break

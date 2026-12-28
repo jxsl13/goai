@@ -5,12 +5,17 @@ package gpu
 import (
 	"context"
 	"io"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/format/mlx"
 	"github.com/jxsl13/goai/internal/testutil"
+	"github.com/jxsl13/goai/nlp"
 )
 
 type mergedPassProbe struct {
@@ -149,5 +154,82 @@ func TestMergedExpertPrefillRejectsPartialChunks(t *testing.T) {
 		}
 		seq.Release()
 		dec.Close()
+	}
+}
+
+// Compare both sides of the short FP32 projection boundary using the
+// checkpoint whose expert groups and dense projections enable this path.
+func TestMLX4MergedExpertTail(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_MLX_QWEN36_35B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN36_35B")
+	}
+	ck, err := mlx.Open(path, mlx.WithTensorFilter(func(name string) bool {
+		return !strings.Contains(name, "vision") && !strings.Contains(name, "visual")
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors, err := nlp.Qwen35GGUFFromMLX(ck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Version: 3, Metadata: meta, Tensors: tensors}}
+	defer raw.Close()
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 2048, WithMetalKVPoolTokens(2048))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	const chunk = 512
+	run := func(prompt []int32, merged bool) []float32 {
+		t.Helper()
+		seq := b.NewSequence()
+		defer seq.Release()
+		active := []gpudecode.BatchSequence{seq}
+		if merged {
+			tail := len(prompt) % chunk
+			if !b.canMergeExperts(seq, chunk) || !b.canMergeExpertTail(len(prompt)-tail, chunk, tail) {
+				t.Fatal("merged tail unavailable")
+			}
+			if err := b.prefillMergedExperts(seq, prompt, chunk); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			for part := range slices.Chunk(prompt, chunk) {
+				if err := b.prefillBatchCache(active, [][]int32{part}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if seq.Len() != len(prompt) {
+			t.Fatalf("cached %d rows, want %d", seq.Len(), len(prompt))
+		}
+		var result []float32
+		for _, id := range []int32{271, 16} {
+			logits, err := b.Logits(active, []int32{id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := make([]float32, logits.Cols())
+			err = logits.DownloadF32(row)
+			logits.Free()
+			if err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, row...)
+		}
+		return result
+	}
+	prompt := make([]int32, 1536)
+	for i := range prompt {
+		prompt[i] = int32(100 + (17*i+i*i)%8191)
+	}
+	for _, n := range []int{544, 767, 768, 1023, 1152} {
+		want, got := run(prompt[:n], false), run(prompt[:n], true)
+		if !slices.Equal(got, want) {
+			t.Errorf("merged %d rows changed continuation logits", n)
+		}
 	}
 }
