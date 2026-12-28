@@ -301,7 +301,7 @@ inline float2 q5_prompt_pair(device const uchar *block, uint band, uint offset) 
 
 // One SIMD group reuses each input fragment across 32 outputs. Groups
 // of output channels consume disjoint contiguous slices of the input.
-template <bool q5>
+template <bool q5, ushort rowTiles = 4>
 inline void grouped_prompt(device const float *x, device const uchar *w, device float *y,
                            constant uint *shape, uint3 group, ushort lane) {
     const uint m = shape[0], k = shape[1], n = shape[2], width = shape[3];
@@ -312,18 +312,18 @@ inline void grouped_prompt(device const float *x, device const uchar *w, device 
     const ulong stride = q5 ? ulong(k / 256) * 176 : ulong(k / 32) * 34;
     x += group.z * k;
     w += (group.z * shape[4] + start) * stride;
-    simdgroup_float8x8 sum[tiles][4];
+    simdgroup_float8x8 sum[tiles][rowTiles];
     #pragma clang loop unroll(full)
     for (ushort c = 0; c < tiles; ++c) {
         #pragma clang loop unroll(full)
-        for (ushort t = 0; t < 4; ++t) sum[c][t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+        for (ushort t = 0; t < rowTiles; ++t) sum[c][t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
     }
     for (uint b = 0; b < k; b += 32) {
         #pragma clang loop unroll(full)
         for (ushort part = 0; part < 4; ++part) {
-            simdgroup_float8x8 input[4];
+            simdgroup_float8x8 input[rowTiles];
             #pragma clang loop unroll(full)
-            for (ushort t = 0; t < 4; ++t) {
+            for (ushort t = 0; t < rowTiles; ++t) {
                 uint row = first + 8 * t + pos.y;
                 uint j = b + 8 * part + pos.x;
                 input[t].thread_elements()[0] = row < m ? x[row * width + j] : 0;
@@ -345,7 +345,7 @@ inline void grouped_prompt(device const float *x, device const uchar *w, device 
                 weight.thread_elements()[0] = q.x;
                 weight.thread_elements()[1] = q.y;
                 #pragma clang loop unroll(full)
-                for (ushort t = 0; t < 4; ++t)
+                for (ushort t = 0; t < rowTiles; ++t)
                     simdgroup_multiply_accumulate(sum[c][t], weight, input[t], sum[c][t]);
             }
         }
@@ -355,7 +355,7 @@ inline void grouped_prompt(device const float *x, device const uchar *w, device 
         if (start + c * 8 >= shape[4]) break;
         uint col = group.z * shape[4] + start + c * 8;
         #pragma clang loop unroll(full)
-        for (ushort t = 0; t < 4; ++t) {
+        for (ushort t = 0; t < rowTiles; ++t) {
             uint row = first + 8 * t + pos.y;
             if (row < m) y[row * n + col] = sum[c][t].thread_elements()[0];
             if (row + 1 < m) y[(row + 1) * n + col] = sum[c][t].thread_elements()[1];
@@ -369,7 +369,10 @@ kernel void grouped_q8_prompt(device const float *x [[buffer(0)]],
                               constant uint *shape [[buffer(3)]],
                               uint3 group [[threadgroup_position_in_grid]],
                               ushort lane [[thread_index_in_simdgroup]]) {
-    grouped_prompt<false>(x, w, y, shape, group, lane);
+    // A short prompt or last-layer query occupies only part of one tile.
+    if (shape[0] <= 8) grouped_prompt<false, 1>(x, w, y, shape, group, lane);
+    else if (shape[0] <= 16) grouped_prompt<false, 2>(x, w, y, shape, group, lane);
+    else grouped_prompt<false>(x, w, y, shape, group, lane);
 }
 
 kernel void grouped_q5k_prompt(device const float *x [[buffer(0)]],

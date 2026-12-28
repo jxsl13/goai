@@ -4,6 +4,7 @@ package metal_test
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -266,5 +267,53 @@ func TestMappedIQExpertTiles(t *testing.T) {
 				t.Fatalf("limit %g value %d got %g want %g", limit, i, v, want[i])
 			}
 		}
+	}
+}
+
+// Use trained weights with fixed routes to isolate indexed projection
+// and accumulation from router and attention changes.
+func BenchmarkIndexedIQExperts(b *testing.B) {
+	path := os.Getenv("GOAI_BENCH_DEEPSEEK_V4_GGUF")
+	if path == "" || !metal.Available() {
+		b.Skip("requires Metal and GOAI_BENCH_DEEPSEEK_V4_GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	names := [3]string{"blk.0.ffn_gate_exps.weight", "blk.0.ffn_up_exps.weight", "blk.0.ffn_down_exps.weight"}
+	bank, err := (metal.Backend{}).MapIQExperts(raw, names)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer bank.Close()
+	shape := raw.Tensors[names[0]].Shape
+	experts, dim := shape[0], shape[2]
+	k, _ := raw.Metadata["deepseek4.expert_used_count"].(uint32)
+	if k == 0 || int(k) > experts {
+		b.Fatal("invalid expert count")
+	}
+	for _, rows := range []int{1, 8, 16, 32, 64} {
+		b.Run(fmt.Sprintf("rows=%d", rows), func(b *testing.B) {
+			x := make([]float32, rows*dim)
+			for i := range x {
+				x[i] = float32(i%31) / 31
+			}
+			routes := make([][]backend.ExpertToken, experts)
+			for row := range rows {
+				for j := range int(k) {
+					e := (row*37 + j) % experts
+					routes[e] = append(routes[e], backend.ExpertToken{Row: row, Weight: 1 / float32(k)})
+				}
+			}
+			dst := make([]float32, len(x))
+			for b.Loop() {
+				clear(dst)
+				if err := bank.Add(dst, x, routes, 1); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

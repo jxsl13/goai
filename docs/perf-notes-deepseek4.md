@@ -655,3 +655,65 @@ against llama-server b10566, the median request times were as follows.
 First tokens matched across engines. Only one layer skips queries,
 so the relative gain on this four-layer extract should not be
 extrapolated to the unmeasured 43-layer model.
+
+## Short prompts and indexed experts
+
+The short-prompt path assigns an expert and an input row to each
+route. On M2 Pro each SIMD group now projects four adjacent channels
+from that input. Two SIMD groups therefore write eight channels per
+threadgroup. Both expert dimensions are multiples of 256. Other GPUs
+retain one channel per SIMD group. The separate eight-row expert
+matrix kernel is unchanged.
+
+For Q8_0 attention projections with at most eight or sixteen inputs,
+use one or two eight-row fragments respectively. This also covers a
+single final-layer query. Larger batches keep the 32-row tile.
+
+On M2 Pro with Go 1.27.5, compare 8bce3b9d2 with the new kernels on
+the four-layer Flash IQ1_S extract. First hold the route sequence fixed.
+Use the same benchmark on both revisions with GOAI_BENCH_DEEPSEEK_V4_GGUF
+set to the extract path. Alternate process order in four pairs. Times
+include the indexed gate, up and down projections and host accumulation.
+
+```sh
+go test ./backend/metal -run 'IQExpert|GroupedQ' -bench IndexedIQExperts -benchtime=350ms -count=1
+```
+
+| Rows | Parent ms | Revised ms |
+|---|---:|---:|
+| 1 | 1.015 | 0.900 |
+| 8 | 5.955 | 5.013 |
+| 16 | 11.649 | 9.773 |
+| 32 | 23.181 | 19.461 |
+| 64 | 46.270 | 38.666 |
+
+In a four-round screen, warm 16-input prefill took 78.76 ms on the
+parent, 75.53 ms with four expert channels and 72.78 ms with smaller
+Q8_0 tiles as well. Unrolling the superblock loop and replacing the
+scalar IQ1 dot product with vector dot products both changed logits.
+Discard those variants.
+
+For six alternating pairs, repeat the host experiment with lengths
+16, 8, 16, 32 and 64 in that order. All 30 full-vocabulary digests
+matched through four forced continuations. The second 16-input median
+fell from 79.08 to 72.29 ms. At 64 it fell from 240.31 to 214.04 ms.
+
+The HTTP protocol above gave matching token IDs for all 96 GoAI
+responses. Median server prefill at 64 inputs fell from 235.33 to
+211.98 ms. At 1024 and 2081 inputs it rose from 2.007 to 2.021 s
+and from 4.162 to 4.177 s. There is no demonstrated long-prompt gain.
+For one output against llama-server b10566, all first tokens matched.
+
+| Input | GoAI ms | llama.cpp ms | GoAI wins |
+|---|---:|---:|---:|
+| 16 | 83.3 | 70.9 | 1/6 |
+| 64 | 213.6 | 287.4 | 6/6 |
+| 129 | 333.5 | 376.4 | 6/6 |
+| 371 | 805.4 | 532.3 | 0/6 |
+
+For a separate decode check with 128 greedy outputs and four alternating
+pairs, all 16 responses matched by token ID. Median decode rate rose
+from 38.31 to 40.24 tokens/s after 16 inputs and from 40.65 to 41.16
+after 64. A forced one-channel build passed the independent host
+reference on this M2 Pro. Other devices and the full model remain
+unmeasured.

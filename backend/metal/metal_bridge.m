@@ -21220,12 +21220,20 @@ int mtl_record_qwen4(void *rec, const Qwen4Dispatch *d, int barrierBefore) {
 
 static id<MTLComputePipelineState> iqGateUp, iqDown, iqGateTile, iqDownTile;
 
+// Two SIMD groups share a threadgroup. Keep the shader width and the
+// host grid in sync, using the measured wider projection only on M2 Pro.
+static uint32_t iq_indexed_channels(void) {
+    return gDeviceIsM2Pro ? 4 : 1;
+}
+
 int mtl_prepare_iq_experts(const char *source, size_t length) {
     @autoreleasepool {
         static dispatch_once_t once;
         dispatch_once(&once, ^{
             NSString *src = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
-            id<MTLLibrary> lib = [gDevice newLibraryWithSource:src options:nil error:NULL];
+            MTLCompileOptions *opts = [MTLCompileOptions new];
+            opts.preprocessorMacros = @{@"IQ_CHANNELS": @(iq_indexed_channels())};
+            id<MTLLibrary> lib = [gDevice newLibraryWithSource:src options:opts error:NULL];
             id<MTLFunction> gate = [lib newFunctionWithName:@"iq_gate_up"];
             id<MTLFunction> down = [lib newFunctionWithName:@"iq_down"];
             if (!gate || !down) return;
@@ -21261,7 +21269,7 @@ int mtl_iq_experts(const float *x, const uint32_t *routes, float *out,
     void *gate, size_t goff, void *up, size_t uoff, void *down, size_t doff) {
     @autoreleasepool {
         if (!gIQ1Grid || !gIQ3XXSGrid || !iqGateUp || !iqDown) return -1;
-        const uint32_t columns = tiles ? 8 : 2;
+        const uint32_t columns = tiles ? 8 : 2 * iq_indexed_channels();
         const uint32_t groups = tiles ? tiles : count;
         const MTLSize threads = MTLSizeMake(tiles ? 32 : 64, 1, 1);
         // IQTile contains three header words and eight input row indices.

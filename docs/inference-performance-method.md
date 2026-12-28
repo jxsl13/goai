@@ -1204,6 +1204,15 @@ Compare complete output and response time in both cases.
     one layer have a larger relative effect on a shallow extract.
     [Final-layer queries](perf-notes-deepseek4.md#skipping-unused-final-layer-queries).
 
+77. For sparse expert batches, hold routes fixed and sweep adjacent
+    output channels per SIMD group independently of token count. Scale
+    the host dispatch with the shader width. Check single-token decode
+    separately because a wider group reduces the number of independent
+    work items. Compare cold and warm runs, and isolate the effect of
+    attention tiles with a separate build. Reject arithmetic rewrites
+    that change full-logit digests when the goal is input reuse.
+    [Indexed expert measurements](perf-notes-deepseek4.md#short-prompts-and-indexed-experts).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
