@@ -337,7 +337,7 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 	s.mu.Unlock()
 }
 
-// waitForPromptPeers lets simultaneous prompts share one expert pass.
+// waitForPromptPeers lets simultaneous prompts share expert reads.
 // Called with s.mu held only when idle. A wake never resets the deadline.
 func (s *BatchScheduler) waitForPromptPeers() {
 	d, ok := s.dec.(*batchedMetalDecoder)
@@ -358,12 +358,11 @@ func (s *BatchScheduler) waitForPromptPeers() {
 			first.preempted || first.mtp || first.drafts {
 			return
 		}
-		// With 256 rows per pass, collect peers for up to two passes.
-		// TokenBudget limits each pass independently, including when
-		// an explicit microbatch size sets both limits to 256.
+		// Both the calibrated and default tile widths can collect peers
+		// for two passes. TokenBudget still limits each pass independently.
 		peerRows := min(budget, metalBatchTile)
-		if budget == metalBatchTile/2 {
-			peerRows = metalBatchTile
+		if budget == metalBatchTile/2 || budget == metalBatchTile {
+			peerRows = 2 * budget
 		}
 		peers := min(target, peerRows/rows)
 		target = 2
