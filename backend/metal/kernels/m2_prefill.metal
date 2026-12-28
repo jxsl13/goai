@@ -836,6 +836,75 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     }
 }
 
+// One SIMD group computes 16 outputs across 64 tokens. Both output
+// fragments consume the same packed activation. Keep project_tile's
+// input order, half operands and FP32 accumulation.
+kernel void mlx4_prefill_wide(device const uint4 *input [[buffer(0)]],
+    device const uchar *weights [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr ushort channels = 2, tiles = 8;
+    ushort2 pos = fragment_position(lane);
+    uint col = group.x * 16 + pos.x, first = group.y * tiles;
+    uint stride = compact_tiles(s.tokens), pitch = s.inputs / 64 * 36;
+    weights += ulong(col) * pitch;
+    input += first * 32 + lane;
+
+    simdgroup_float8x8 sum[channels][tiles];
+    #pragma clang loop unroll(full)
+    for (ushort c = 0; c < channels; c++)
+        for (ushort t = 0; t < tiles; t++)
+            sum[c][t] = make_filled_simdgroup_matrix<float,8,8>(0.f);
+
+    for (uint base = 0; base < s.inputs; base += 64) {
+        float2 factors[channels];
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < channels; c++)
+            factors[c] = mlx4_prefill_params(weights + 8*c*pitch, s.inputs, base/64);
+
+        // A 64-input quantization group spans two 32-input bands.
+        #pragma clang loop unroll(full)
+        for (ushort band = 0; band < 2; band++) {
+            uint4 values[tiles];
+            #pragma clang loop unroll(full)
+            for (ushort t = 0; t < tiles; t++)
+                values[t] = input[((base/32 + band)*stride + t)*32];
+
+            #pragma clang loop unroll(full)
+            for (ushort part = 0; part < 4; part++) {
+                simdgroup_half8x8 w[channels];
+                #pragma clang loop unroll(full)
+                for (ushort c = 0; c < channels; c++) {
+                    uchar q = weights[8*c*pitch + base/2 + band*16 + part*4 + pos.y/2];
+                    half2 pair = half2(factors[c].x * float2(q & 15, q >> 4) + factors[c].y);
+                    w[c].thread_elements()[0] = pair.x;
+                    w[c].thread_elements()[1] = pair.y;
+                }
+                #pragma clang loop unroll(full)
+                for (ushort t = 0; t < tiles; t++) {
+                    half2 pair = as_type<half2>(values[t][part]);
+                    simdgroup_half8x8 a;
+                    a.thread_elements()[0] = pair.x;
+                    a.thread_elements()[1] = pair.y;
+                    #pragma clang loop unroll(full)
+                    for (ushort c = 0; c < channels; c++)
+                        simdgroup_multiply_accumulate(sum[c][t], w[c], a, sum[c][t]);
+                }
+            }
+        }
+    }
+
+    #pragma clang loop unroll(full)
+    for (ushort t = 0; t < tiles; t++) {
+        uint token = 8*(first + t) + pos.y;
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < channels; c++) {
+            if (token < s.tokens) out[ulong(token)*s.outputs + col + 8*c] = sum[c][t].thread_elements()[0];
+            if (token + 1 < s.tokens) out[ulong(token+1)*s.outputs + col + 8*c] = sum[c][t].thread_elements()[1];
+        }
+    }
+}
+
 kernel void quant_prefill(device const half2 *x [[buffer(0)]],
                           device const uchar *weights [[buffer(1)]],
                           device float *out [[buffer(2)]],

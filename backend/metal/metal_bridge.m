@@ -8512,6 +8512,16 @@ int mtl_prepare_short_mixed_qkv(void) {
     return 1;
 }
 
+static id<MTLComputePipelineState> mlx4_wide_prefill_pipeline(void) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"mlx4_prefill_wide"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 32 ? pipe : nil;
+}
+
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
                                     const struct MixedPrefill *mixed, bool wideSum);
@@ -8573,7 +8583,10 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
             });
         });
     }
-    const uint16_t tail = mapped && gDeviceIsM2Pro ? short_tail_rows(m, k, n) : 0;
+    // A sliced MLX4 projection used matrix accumulation for every row
+    // before splitting. A 9/10/17/18-row remainder must not switch to a dot.
+    const bool matrixRemainder = mlx4 && xOffset != 0;
+    const uint16_t tail = mapped && gDeviceIsM2Pro && !matrixRemainder ? short_tail_rows(m, k, n) : 0;
     id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad, tail);
     if (!pack) return NO;
     uint16_t sliceTiles = tiles;
@@ -8581,7 +8594,12 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     else if (!compact && !grouped && tiles >= 4) sliceTiles = mapped ? 2 : tiles / 2;
     // Group all 16-token slices for nearby Q4_K outputs in one stripe.
     uint16_t stripe = qt == 12 && sliceTiles == 2 && tiles > 2 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail, mlx4 ? 1 : iq4xs ? 2 : iq4nl ? 3 : q2 ? 4 : q3 ? 5 : q41 ? 6 : q5k ? 14 : q5 ? q5 : gridFormat);
+    // Three or more 64-row slices keep the wider grid occupied.
+    id<MTLComputePipelineState> pipeline = nil;
+    if (mlx4 && sharedPack && gDeviceIsM2Pro && packedTiles >= 24 && k >= 2048 && n >= 4096 && n % 16 == 0)
+        pipeline = mlx4_wide_prefill_pipeline();
+    const bool wideMLX4 = pipeline != nil;
+    if (!pipeline) pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles, tail, mlx4 ? 1 : iq4xs ? 2 : iq4nl ? 3 : q2 ? 4 : q3 ? 5 : q41 ? 6 : q5k ? 14 : q5 ? q5 : gridFormat);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -8602,7 +8620,8 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     recorder_end_compute_encoder(rec, enc);
 
     recorder_memory_barrier(rec);
-    NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k" : mlx4 ? @"qmatmul.short.mlx4"
+    NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k"
+                        : wideMLX4 ? @"qmatmul.short.mlx4.wide" : mlx4 ? @"qmatmul.short.mlx4"
                         : iq4xs ? @"qmatmul.short.iq4_xs" : iq4nl ? @"qmatmul.short.iq4_nl"
                         : q2 ? @"qmatmul.short.q2_k" : q3 ? @"qmatmul.short.q3_k" : q41 ? @"qmatmul.short.q4_1" : q5k ? @"qmatmul.short.q5_k"
                         : q5 == 15 ? @"qmatmul.short.q5_0" : q5 == 16 ? @"qmatmul.short.q5_1" : q5 == 17 ? @"qmatmul.short.q4_0"
@@ -8624,7 +8643,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     // On M2 Pro a single SIMD group per threadgroup keeps more
     // independent output tiles in flight for small mapped batches.
     const bool single = compact && tiles >= 2;
-    const NSUInteger outputsPerGroup = single ? 8 : 16;
+    const NSUInteger outputsPerGroup = single && !wideMLX4 ? 8 : 16;
     NSUInteger groups = ((NSUInteger)n + outputsPerGroup - 1) / outputsPerGroup;
     NSUInteger slices = packedTiles / sliceTiles;
     if (stripe) {
@@ -10278,6 +10297,15 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         // Pack once when all row slices fit the same projection grid.
         if (wideSum && M > 32 && (M <= 128 || qtype == 1000) &&
             encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, true)) return 0;
+        // A partial final slice need not fragment the preceding full
+        // slices. Pack the aligned prefix once, then its remainder.
+        if (qtype == 1000 && wideSum && M > 192 && M % 64 && K >= 2048 && K <= 16384 &&
+            N >= 4096 && N % 16 == 0) {
+            int prefix = M - M % 64;
+            if (encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, prefix, K, N, qtype, NULL, true) &&
+                encode_short_prefill_at(rec, xb, (NSUInteger)prefix * K * sizeof(float), wb, weightOffset,
+                    ob, (NSUInteger)prefix * N * sizeof(float), M - prefix, K, N, qtype, NULL, true)) return 0;
+        }
         // Round all but the last chunk to whole eight-row tiles.
         // An odd number of tiles above 64 rows cannot share a single
         // pack. Two aligned slices avoid extra pack and projection passes.

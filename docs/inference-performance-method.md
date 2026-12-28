@@ -1342,6 +1342,15 @@ Compare complete output and response time in both cases.
     and verify the fallback precision at the next dispatch boundary.
     [MLX4 partial activation packs](perf-notes-omlx.md#partial-activation-packs-on-m2-pro).
 
+93. When wide products dominate, vary both output channels and
+    token rows per SIMD group. Count the resulting threadgroups as
+    well as the bytes reused. Test full slices separately from a
+    partial last slice. A short remainder can select a different
+    reduction even if the full prefix is identical. Compare every
+    live value around each remainder threshold and retain the original
+    order of accumulation.
+    [Wide MLX4 projection](perf-notes-omlx.md#wide-mlx4-projections-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
