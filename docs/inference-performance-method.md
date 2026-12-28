@@ -1476,6 +1476,14 @@ Compare complete output and response time in both cases.
      across runs and against a separate greedy implementation.
      [Idle MLX4 admission](perf-notes-omlx.md#two-512-row-passes-for-idle-mlx4-admission).
 
+109. When servers disagree, run the same token IDs through both
+     a pinned reference and the reference bundled with the peer.
+     Keep the weights, cache initialization, precision and greedy
+     policy fixed. Compare reference token IDs at the first differing
+     step. Report timing for equal texts separately and count unique
+     inputs alongside repeated responses.
+     [Version comparison](perf-notes-omlx.md#cross-check-the-reference-version).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

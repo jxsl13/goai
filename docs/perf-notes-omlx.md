@@ -3481,3 +3481,85 @@ on 123 of 140 responses. Each matched MLX-LM on 94 of 140.
 Speculative lookup therefore cannot explain all the differences.
 At eight clients with 129 inputs, all 32 responses again matched
 the reference and median completion fell from 3056 to 2647 ms.
+
+## Two-pass admission compared with oMLX
+
+On 28 December 2026 compare GoAI `5a2135da1` with the official
+[oMLX 0.8.7 macOS 26–27 bundle](https://github.com/jundot/omlx/releases/tag/v0.8.7)
+on the same Qwen3.6-35B-A3B-4bit shards and M2 Pro as above.
+Use the [short batch comparison](#short-batch-comparison-with-omlx)
+protocol with 16 greedy outputs. Run oMLX, GoAI, GoAI, oMLX.
+Use the native VLMBatchedEngine with a 23 GiB guard and eight slots.
+GoAI used cached automatic plans with eight slots, 512 concurrent,
+256 solo and 56 mixed prompt rows, automatic speculation and no
+vision projector. Disable prompt reuse. Check text against oMLX's
+tokenizer before the barrier, then send text to oMLX and IDs to
+GoAI. Require zero cached tokens and exact input and output counts.
+
+Use the 74-token report from
+[serve_workload.py](../internal/benchcompare/serve_workload.py)
+with the Branch prefix and continuation request from
+[omlx_prefill.py](../internal/benchcompare/omlx_prefill.py).
+Use token 15 plus client index at offset two. For longer inputs,
+repeat offsets 4 through 65 three times (ten for 512), append the
+suffix and truncate. Warm each launch with 37 inputs and eight
+outputs. Run the table in order, then rotate left by two and repeat.
+Require three one-second GPU samples at or below 10% before launch.
+Defer the third launch after samples of 15, 13 and 27%. The four
+successful starts measured 0–1%. This checks initial load only.
+
+Measure from the earliest send. Times in ms are medians over four
+batches per server. First is the earliest nonempty text, started
+is the last client's first text and finished is the final text
+across clients. Compare SHA-256 of concatenated UTF-8 text per
+client, launch pair and cycle.
+
+| Clients | Inputs | First oMLX / GoAI | Started oMLX / GoAI | Finished oMLX / GoAI | Matching texts |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 198 | 608 / 360 | 608 / 360 | 820 / 562 | 4/4 |
+| 5 | 198 | 569 / 1280 | 3155 / 1312 | 3542 / 1851 | 20/20 |
+| 6 | 161 | 478 / 1232 | 3129 / 1232 | 3569 / 1750 | 0/24 |
+| 7 | 129 | 419 / 1146 | 3050 / 1147 | 3990 / 1752 | 0/28 |
+| 8 | 129 | 535 / 1306 | 3631 / 1306 | 4251 / 2020 | 0/32 |
+| 1 | 512 | 1081 / 809 | 1081 / 809 | 1300 / 936 | 0/4 |
+| 8 | 74 | 347 / 806 | 2776 / 806 | 3806 / 1485 | 32/32 |
+
+GoAI finished sooner in all 28 pairs. At eight clients with 74 inputs
+the ratio of median completion times was 2.56 and the longest gap
+between text events fell from 893 to 53 ms. At five clients with
+198 inputs the ratio was 1.91. Both comparisons had identical text.
+oMLX delivered the earliest text sooner at every concurrent width.
+Different generated histories limit four rows to serving comparisons.
+
+### Cross-check the reference version
+
+Run all 28 distinct inputs individually with an empty KV cache and
+the same quantized weights. Use MLX-LM with `set_dtype(mx.float32)`,
+one unsplit prompt pass, finite logits and 16 argmax decisions.
+Decode the IDs and compare the same text digests. With MLX 0.32.0
+and MLX-LM 0.31.3, GoAI matched 140/144 and oMLX matched 56/144.
+Repeat with the bundle's MLX 0.32.5 and MLX-LM. GoAI matched
+144/144 and oMLX matched 56/144. The references produced identical
+IDs on 27 inputs. At 512 inputs both began with 13, 39132 and 82,
+then chose 271 and 3150 respectively. Preserve both results.
+These are repeated completions of one report template. Text hashes
+alone cannot distinguish formatting differences from model errors.
+
+### Limits of further scheduling changes
+
+On the same checkpoint, time a lone prompt three times before and
+after a four-client burst of 74-token prompts. Request eight outputs,
+alternate ascending and descending length order and use 32 report
+blocks truncated to length. The minute-long limit on expert merging
+after concurrent use raised median first text from 1321 to 1503 ms
+at 1025 inputs. Across eleven lengths from 257 to 1537 the largest
+increase was 14%. Keep the limit given the
+[cost to a new arrival](perf-notes-grouped-experts.md#merged-expert-passes-in-the-scheduler-december-23-2026)
+when a long pass is already running.
+
+Separately try collecting up to three 512-row passes within the
+same deadline. Run one launch per build and three cycles of 16
+outputs with 3 × 385, 4 × 321, 4 × 385, 5 × 289, 6 × 198, 7 × 198,
+8 × 193 and 8 × 198. Use ten report blocks before truncation.
+The largest median completion reduction was 2798 to 2610 ms at
+8 × 193 and only 23/24 texts matched there. Keep two passes.
