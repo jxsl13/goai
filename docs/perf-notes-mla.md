@@ -477,8 +477,8 @@ All hashes matched within each row. Only the longer DeepSeek case
 improved in every pair. The extract is a correctness control. The
 complete 40-layer Qwen model paged heavily on this host. A retry
 with 128-row chunks spent 38.44 s prefilling 600 tokens. Exclude both
-attempts from throughput comparisons. See the [original full-model
-measurements](https://github.com/jxsl13/goai/pull/2498) for the earlier
+attempts from throughput comparisons. See the
+[original full-model measurements](https://github.com/jxsl13/goai/pull/2498) for the earlier
 resident runs.
 
 For an isolated step, disable Decoder.ops.asyncEncode before the
