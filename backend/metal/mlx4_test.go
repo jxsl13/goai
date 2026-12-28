@@ -3,9 +3,11 @@
 package metal_test
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/tensor"
@@ -72,5 +74,82 @@ func TestMetalMLX4MatchesCPU(t *testing.T) {
 		if !(worst <= tc.tol) {
 			t.Fatalf("M=%d N=%d K=%d: largest relative difference %.3g > %g", tc.m, tc.n, tc.k, worst, tc.tol)
 		}
+	}
+}
+
+// Use exactly one nonzero input per row to isolate code and parameter
+// addressing from summation order. The amplitude does not fit in FP16.
+func TestMLX4GroupedPromptF32(t *testing.T) {
+	dev := metal.Backend{}
+	if !metal.Available() || metal.DeviceName() != "Apple M2 Pro" || !metal.RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro timestamps")
+	}
+	const k, n = 576, 512
+	data, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 42)), gguf.MLX4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := gguf.Dequantize(data, gguf.MLX4, n*k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := dev.UploadDecodeWeight(data, uint32(gguf.MLX4), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for _, tc := range []struct {
+		rows    int
+		enabled bool
+	}{{31, true}, {32, true}, {74, false}, {74, true}, {255, true}, {256, true}} {
+		t.Run(fmt.Sprintf("%d/%t", tc.rows, tc.enabled), func(t *testing.T) {
+			active := tc.enabled && tc.rows >= 32 && tc.rows < 256
+			input := make([]float32, tc.rows*k)
+			for i := range tc.rows {
+				v := float32(1)
+				if active {
+					v = 65536.25
+				}
+				input[i*k+(i*37+31)%k] = v
+			}
+			x := profileBuffer(t, input)
+			got := make([]float32, tc.rows*n)
+			out := profileBuffer(t, got)
+			var trace backend.RecorderProfile
+			r, err := dev.NewDecodeProfilingRecorder(32, &trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Free()
+			r.(interface{ SetGroupedExpertPrefill(bool) }).SetGroupedExpertPrefill(tc.enabled)
+			if err := r.QMatMulResident(x, w, out, tc.rows); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			used := false
+			for _, ev := range trace.Events {
+				used = used || ev.Label == "qmatmul.mlx4.prefill_f32"
+			}
+			if used != active {
+				t.Fatalf("FP32 projection=%v, want %v", used, active)
+			}
+			if !active {
+				return
+			}
+			if err := out.DownloadF32(got); err != nil {
+				t.Fatal(err)
+			}
+			for row := range tc.rows {
+				j := (row*37 + 31) % k
+				for col := range n {
+					want := input[row*k+j] * decoded.Storage().F32()[col*k+j]
+					if got[row*n+col] != want {
+						t.Fatalf("row %d col %d: %g, want %g", row, col, got[row*n+col], want)
+					}
+				}
+			}
+		})
 	}
 }

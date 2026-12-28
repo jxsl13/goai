@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, single-prompt Qwen3.6-35B-A3B MLX4 prefill now groups expert work at 32–255 rows and retains FP32 activations for eligible dense projections. At 198 input tokens, median time to first text fell from 907 to 372 ms. Rounding can affect near-tied predictions (#2363).
+
 - The streamed expert cache skips eviction work on hits and selects up to eight victims without sorting every slot. On Qwen3.6-35B-A3B Q4 with 17000 MiB cached, median time for four requests fell from 24.85 to 24.32 seconds on M2 Pro (#1928).
 
 - Metal can reuse Q8_0 expert weights across prompt chunks in a partial cache. On Qwen3.6-35B-A3B Q8_0, automatic 4097-token prefill fell from 12.32 to 9.24 seconds on M2 Pro. Wide batches now use grouped arithmetic consistently across partial cache sizes, which can change near-tied predictions (#1928).

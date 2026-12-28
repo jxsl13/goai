@@ -455,6 +455,11 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 	if err := b.recordFolds(r, native); err != nil {
 		return err
 	}
+	singlePrompt := decodeRows == 0 && len(spans) == 1
+	if group := d.qwen35.mlx4PromptRecorder(r, rows); singlePrompt && group != nil {
+		group.SetGroupedExpertPrefill(true)
+		defer group.SetGroupedExpertPrefill(false)
+	}
 	for i := range d.blocks {
 		if cacheOnly && i == len(d.blocks)-1 && d.blocks[i].dnet == nil && b.paged != nil {
 			if appendKV, ok := b.paged.appender(r); ok {
@@ -493,7 +498,7 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 				}
 			}
 		}
-		if err := firstErr(recordBarrier(r), d.recordQwen35FFN(r, features.experts, layer, ffnRows, decodeRows == 0 && len(spans) == 1), recordBarrier(r),
+		if err := firstErr(recordBarrier(r), d.recordQwen35FFN(r, features.experts, layer, ffnRows, singlePrompt), recordBarrier(r),
 			b.recordControl(r, i, ffnRows)); err != nil {
 			return err
 		}

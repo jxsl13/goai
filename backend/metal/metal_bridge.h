@@ -654,7 +654,7 @@ int mtl_recorder_mapped_gated_ffn(void *rec, void *x, void *gate, size_t gateOff
 // mtl_recorder_qmatmul (§T413): record-mode quantized matmul over a DeviceBuffer X/O and a resident
 // quantized weight — the quantized batched-decode building block. Same qtype codes as above.
 enum { MTLProjectionScratch, MTLProjectionCache, MTLProjectionBatchCache, MTLProjectionRowCache };
-int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf);
+int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf, int groupedPrefill);
 enum {
     MTLPairedQKMaxNarrowOutputs = 1024,
     MTLPairedQKDownInputs = 12288,

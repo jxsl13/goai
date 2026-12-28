@@ -112,7 +112,7 @@ inline uint2 expert_lane(ushort lane) {
 // Each SIMD group computes eight rows. When the entire expert tile
 // fits in those rows, split its 64 channels across the four groups.
 // Larger tiles split rows instead, skipping unused groups after staging.
-template<ushort tokenRows>
+template<ushort tokenRows, bool dense = false>
 inline void project_quant_tile(device const float *x, device const uchar *w,
                                 device float *out, int k, int n, int pass,
                                 device const int *tokens, device const float *bias, ExpertTile tile,
@@ -148,11 +148,13 @@ inline void project_quant_tile(device const float *x, device const uchar *w,
         ushort sub = (base/32)%8;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (mlx4) {
-            // The first word of each 64-weight block is the BF16 scale and bias.
-            uint pair = *(device const uint *)block;
+            // Expert blocks begin with parameters. Dense MLX4 rows keep
+            // all parameters after the K/2 packed code bytes.
+            device const uchar *params = dense ? w + k/2 + 4*(base/64) : block;
+            uint pair = *(device const uint *)params;
             float scale = as_type<float>(pair << 16);
             float offset = as_type<float>(pair & 0xffff0000u);
-            device const uchar *codes = block + 4 + (base % 64)/2 + wk/2;
+            device const uchar *codes = (dense ? w + base/2 : block + 4 + (base % 64)/2) + wk/2;
             #pragma clang loop unroll(full)
             for (ushort i = 0; i < 16; i++) {
                 uint inner = wk + i;
@@ -293,14 +295,14 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
 
 // A dense product has one bank and contiguous token rows. Reuse the
 // projection tile's FP32 dequantization, accumulation and tail stores.
-kernel void q8_prefill_f32(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
+kernel void quant_prefill_f32(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
                            device float *out [[buffer(2)]], constant int *shape [[buffer(3)]],
                            uint2 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                            ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
     threadgroup float weights[32*64];
     int first = int(group.y)*32;
     ExpertTile tile = {0, first, min(32, shape[2]-first)};
-    project_quant_tile<32>(x,w,out,shape[0],shape[1],0,nullptr,nullptr,tile,group.x,tid,sg,lane,weights);
+    project_quant_tile<32, true>(x,w,out,shape[0],shape[1],0,nullptr,nullptr,tile,group.x,tid,sg,lane,weights);
 }
 
 inline void stage_dense_weight(device const uchar *block, device half *dest, ushort sub, ushort wk) {

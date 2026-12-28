@@ -5926,7 +5926,7 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 		}
 		rc = C.mtl_recorder_qmatmul(r.handle, x.handle, weight, offset, o.handle,
 			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier(), cacheWeights,
-			boolToCInt(allowHalf))
+			boolToCInt(allowHalf), boolToCInt(r.groupedExpertPrefill))
 	}
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder qmatmul failed (%d)", int(rc))

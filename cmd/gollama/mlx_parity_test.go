@@ -14,6 +14,16 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
+func mlxReportPrompt() string {
+	// Same input as internal/benchcompare/omlx_prefill.py at eight blocks.
+	const report = "A regional library network exchanges books, magazines, and teaching kits. " +
+		"Analysts record circulation, delivery time, travel distance, and the number " +
+		"of library visits. They compare two routes and report their observations " +
+		"each week. Branches keep a copy of the transfer log so staff can check " +
+		"delivery dates and plan their collections. "
+	return "Branch 0. " + strings.Repeat(report, 8) + "\nContinue the report with concrete examples."
+}
+
 // The reference IDs are the winners of a causal FP32 forward pass using
 // explicitly dequantized MLX weights. See docs/perf-notes-omlx.md.
 func TestMLXQwen35ReportParity(t *testing.T) {
@@ -36,13 +46,7 @@ func TestMLXQwen35ReportParity(t *testing.T) {
 	}
 	defer release(true)
 
-	// Same input as internal/benchcompare/omlx_prefill.py at eight blocks.
-	const report = "A regional library network exchanges books, magazines, and teaching kits. " +
-		"Analysts record circulation, delivery time, travel distance, and the number " +
-		"of library visits. They compare two routes and report their observations " +
-		"each week. Branches keep a copy of the transfer log so staff can check " +
-		"delivery dates and plan their collections. "
-	prompt := m.Tokenizer.Encode("Branch 0. " + strings.Repeat(report, 8) + "\nContinue the report with concrete examples.")
+	prompt := m.Tokenizer.Encode(mlxReportPrompt())
 	h := sha256.New()
 	for _, id := range prompt {
 		if err := binary.Write(h, binary.LittleEndian, int32(id)); err != nil {
