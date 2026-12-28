@@ -21,10 +21,10 @@ type v4ProjectionMapper struct {
 	calls  int
 	groups int
 }
-type v4ProjectionProbe struct{ in, out, used, closed int }
+type v4ProjectionProbe struct{ in, out, used, closed, minRows int }
 
 func (p *v4ProjectionProbe) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
-	if x.Shape()[1] != p.in || x.Shape()[0] < 16 || p.closed != 0 {
+	if x.Shape()[1] != p.in || x.Shape()[0] < p.minRows || p.closed != 0 {
 		return nil, fmt.Errorf("unexpected projection %v", x.Shape())
 	}
 	p.used++
@@ -34,18 +34,47 @@ func (p *v4ProjectionProbe) Close() error { p.closed++; return nil }
 func (d *v4ProjectionMapper) MapGroupedQ8(raw *gguf.RawFileHandle, name string, groups int) (backend.ResidentWeight, error) {
 	call := d.calls
 	d.calls++
-	suffix := []string{"attn_q_b", "attn_output_a", "attn_output_b"}[call%3]
-	if name != fmt.Sprintf("blk.%d.%s.weight", call/3, suffix) || groups != []int{1, d.groups, 1}[call%3] {
+	suffix := []string{"attn_q_a", "attn_q_b", "attn_kv", "attn_output_a", "attn_output_b"}[call%5]
+	if name != fmt.Sprintf("blk.%d.%s.weight", call/5, suffix) || groups != []int{1, 1, 1, d.groups, 1}[call%5] {
 		return nil, fmt.Errorf("unexpected mapping %s groups %d", name, groups)
 	}
 	if call == d.failAt {
 		return nil, d.err
 	}
 	shape := raw.Tensors[name].Shape
-	p := &v4ProjectionProbe{in: shape[1] * groups, out: shape[0]}
+	p := &v4ProjectionProbe{in: shape[1] * groups, out: shape[0], minRows: 16}
+	if suffix == "attn_q_a" || suffix == "attn_kv" {
+		p.minRows = 33
+	}
 	d.mapped = append(d.mapped, p)
 	return p, nil
 }
+
+type v4Q5Mapper struct {
+	*v4ProjectionMapper
+	queries int
+}
+
+func (d *v4Q5Mapper) MapGroupedQ5K(raw *gguf.RawFileHandle, name string, groups int) (backend.ResidentWeight, error) {
+	if name != fmt.Sprintf("blk.%d.attn_q_a.weight", d.queries) || groups != 1 {
+		return nil, fmt.Errorf("unexpected Q5_K mapping %s groups %d", name, groups)
+	}
+	d.queries++
+	return d.v4ProjectionMapper.MapGroupedQ8(raw, name, groups)
+}
+
+func TestDeepSeekV4MapQueryQ5K(t *testing.T) {
+	m := loadDeepSeekV4Fixture(t, true)
+	// The probe checks dispatch only and never reads the fixture weights.
+	for _, layer := range m.Layers {
+		layer.Attn.QA.QT = gguf.Q5_K
+	}
+	dev := &v4Q5Mapper{v4ProjectionMapper: &v4ProjectionMapper{failAt: -1, groups: m.Config.OutputGroups}}
+	if n, err := m.MapAttention(dev); err != nil || n != 5*len(m.Layers) || dev.queries != len(m.Layers) {
+		t.Fatalf("mapped %d, Q5_K calls %d: %v", n, dev.queries, err)
+	}
+}
+
 func TestDeepSeekV4MapAttention(t *testing.T) {
 	m, err := QuantDeepSeekV4FromGGUF(readDeepSeekV4Fixture(t, true))
 	if err != nil {
@@ -62,24 +91,33 @@ func TestDeepSeekV4MapAttention(t *testing.T) {
 		}
 	}
 	dev := &v4ProjectionMapper{failAt: 1, err: backend.ErrQuantUnsupported, groups: m.Config.OutputGroups}
-	if n, err := m.MapAttention(dev); err != nil || n != 3*len(m.Layers)-1 {
+	if n, err := m.MapAttention(dev); err != nil || n != 5*len(m.Layers)-1 {
 		t.Fatalf("mapped %d: %v", n, err)
 	}
 	if _, err = m.MapAttention(dev); err == nil {
 		t.Fatal("replaced active mapping")
 	}
-	if _, err = m.Generate(deepSeekV4TestPrompt(15), 2, Greedy()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = m.Generate(deepSeekV4TestPrompt(16), 2, Greedy()); err != nil {
-		t.Fatal(err)
+	for _, rows := range []int{15, 16, 32, 33} {
+		if _, err = m.decodeRows(NewQuantProjectionContext(m.Out), m.NewDecodeState(), deepSeekV4TestPrompt(rows), true); err != nil {
+			t.Fatal(err)
+		}
+		for i, p := range dev.mapped {
+			want := 0
+			if rows >= p.minRows {
+				want = 1
+			}
+			if p.used != want {
+				t.Fatalf("projection %d used %d times at %d rows, want %d", i, p.used, rows, want)
+			}
+			p.used = 0
+		}
 	}
 	if err = m.Close(); err != nil {
 		t.Fatal(err)
 	}
 	for i, p := range dev.mapped {
-		if p.used != 1 || p.closed != 1 {
-			t.Fatalf("projection %d used %d closed %d", i, p.used, p.closed)
+		if p.closed != 1 {
+			t.Fatalf("projection %d closed %d times", i, p.closed)
 		}
 	}
 }

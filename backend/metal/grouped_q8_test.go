@@ -18,10 +18,18 @@ import (
 )
 
 func TestMappedGroupedQ8(t *testing.T) {
+	testMappedGroupedPrompt(t, gguf.Q8_0, 96)
+}
+
+func TestMappedGroupedQ5K(t *testing.T) {
+	testMappedGroupedPrompt(t, gguf.Q5_K, 512)
+}
+
+func testMappedGroupedPrompt(t *testing.T, qt gguf.QuantType, k int) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
-	const k, n = 96, 192
+	const n = 192
 	w := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for j := range w.Storage().F32() {
 		w.Storage().F32()[j] = float32(math.Sin(float64(j)*.173) * .03)
@@ -31,7 +39,7 @@ func TestMappedGroupedQ8(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	if err := gguf.WriteQuantized(file, &gguf.File{Tensors: map[string]*tensor.Tensor{"stack": w}}, map[string]gguf.QuantType{"stack": gguf.Q8_0}); err != nil {
+	if err := gguf.WriteQuantized(file, &gguf.File{Tensors: map[string]*tensor.Tensor{"stack": w}}, map[string]gguf.QuantType{"stack": qt}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := file.Write(make([]byte, os.Getpagesize())); err != nil {
@@ -46,26 +54,33 @@ func TestMappedGroupedQ8(t *testing.T) {
 	}
 	defer raw.Close()
 	dev := metal.Backend{}
+	mapper, other := dev.MapGroupedQ8, dev.MapGroupedQ5K
+	if qt == gguf.Q5_K {
+		mapper, other = other, mapper
+	}
+	if _, err := other(raw, "stack", 1); !errors.Is(err, backend.ErrQuantUnsupported) {
+		t.Fatalf("wrong weight type: %v", err)
+	}
 	for _, groups := range []int{0, 5, 32} {
-		if _, err := dev.MapGroupedQ8(raw, "stack", groups); !errors.Is(err, backend.ErrQuantUnsupported) {
+		if _, err := mapper(raw, "stack", groups); !errors.Is(err, backend.ErrQuantUnsupported) {
 			t.Fatalf("groups %d: %v", groups, err)
 		}
 	}
 	// The M2Dense library is registered only for Apple M2 devices. Other
 	// Metal devices must return the fallback signal even for valid weights.
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
-		if _, err := dev.MapGroupedQ8(raw, "stack", 1); !errors.Is(err, backend.ErrQuantUnsupported) {
+		if _, err := mapper(raw, "stack", 1); !errors.Is(err, backend.ErrQuantUnsupported) {
 			t.Fatalf("%s: expected host fallback, got %v", metal.DeviceName(), err)
 		}
 		return
 	}
-	dense, err := gguf.Dequantize(raw.Tensors["stack"].Data, gguf.Q8_0, n*k)
+	dense, err := gguf.Dequantize(raw.Tensors["stack"].Data, qt, n*k)
 	if err != nil {
 		t.Fatal(err)
 	}
 	weights := dense.Storage().F32()
 	for _, groups := range []int{1, 3, 4, 8, 12, 24} {
-		mapped, err := dev.MapGroupedQ8(raw, "stack", groups)
+		mapped, err := mapper(raw, "stack", groups)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,6 +123,14 @@ func TestMappedGroupedQ8(t *testing.T) {
 }
 
 func BenchmarkGroupedQ8DeepSeekV4(b *testing.B) {
+	benchmarkGroupedDeepSeekV4(b, false)
+}
+
+func BenchmarkGroupedQ5KDeepSeekV4(b *testing.B) {
+	benchmarkGroupedDeepSeekV4(b, true)
+}
+
+func benchmarkGroupedDeepSeekV4(b *testing.B, q5 bool) {
 	path := os.Getenv("GOAI_BENCH_DEEPSEEK_V4_GGUF")
 	if path == "" || !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
 		b.Skip("requires Apple M2 and GOAI_BENCH_DEEPSEEK_V4_GGUF")
@@ -121,14 +144,19 @@ func BenchmarkGroupedQ8DeepSeekV4(b *testing.B) {
 	if !ok || groups == 0 {
 		b.Fatal("missing DeepSeek-V4 output group count")
 	}
-	for _, spec := range []struct {
+	type projection struct {
 		name   string
 		groups int
-	}{
-		{"attn_q_b", 1}, {"attn_output_a", int(groups)}, {"attn_output_b", 1},
-	} {
+	}
+	mapper := (metal.Backend{}).MapGroupedQ8
+	specs := []projection{{"attn_q_b", 1}, {"attn_output_a", int(groups)}, {"attn_output_b", 1}, {"attn_kv", 1}}
+	if q5 {
+		specs = []projection{{"attn_q_a", 1}}
+		mapper = (metal.Backend{}).MapGroupedQ5K
+	}
+	for _, spec := range specs {
 		key := "blk.0." + spec.name + ".weight"
-		w, err := (metal.Backend{}).MapGroupedQ8(raw, key, spec.groups)
+		w, err := mapper(raw, key, spec.groups)
 		if err != nil {
 			b.Fatalf("%s: %v", key, err)
 		}

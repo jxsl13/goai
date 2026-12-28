@@ -21302,21 +21302,23 @@ int mtl_iq_experts(const float *x, const uint32_t *routes, float *out,
     }
 }
 
-static id<MTLComputePipelineState> grouped_q8_pipeline(void) {
-    static dispatch_once_t once;
-    static id<MTLComputePipelineState> pipeline;
-    dispatch_once(&once, ^{
-        id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:@"grouped_q8_prompt"];
-        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+static id<MTLComputePipelineState> grouped_prompt_pipeline(int q5) {
+    static dispatch_once_t once[2];
+    static id<MTLComputePipelineState> pipeline[2];
+    const int index = q5 != 0;
+    dispatch_once(&once[index], ^{
+        NSString *name = q5 ? @"grouped_q5k_prompt" : @"grouped_q8_prompt";
+        id<MTLFunction> fn = [m2_library(M2Dense) newFunctionWithName:name];
+        if (fn) pipeline[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    return pipeline;
+    return pipeline[index];
 }
 
-int mtl_grouped_q8_supported(void) {
-    return grouped_q8_pipeline().threadExecutionWidth == 32;
+int mtl_grouped_prompt_supported(int q5) {
+    return grouped_prompt_pipeline(q5).threadExecutionWidth == 32;
 }
 
-int mtl_grouped_q8(void *handle, size_t offset, const float *x, float *out,
+int mtl_grouped_prompt(int q5, void *handle, size_t offset, const float *x, float *out,
                    uint32_t m, uint32_t k, uint32_t n, uint32_t width) {
     @autoreleasepool {
         const uint32_t groups = width / k;
@@ -21328,7 +21330,7 @@ int mtl_grouped_q8(void *handle, size_t offset, const float *x, float *out,
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (!enc) return -2;
-        [enc setComputePipelineState:grouped_q8_pipeline()];
+        [enc setComputePipelineState:grouped_prompt_pipeline(q5)];
         [enc setBuffer:input offset:0 atIndex:0];
         [enc setBuffer:(__bridge id<MTLBuffer>)handle offset:offset atIndex:1];
         [enc setBuffer:result offset:0 atIndex:2];

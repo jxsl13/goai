@@ -3,7 +3,7 @@
 `nlp.QuantDeepSeekV4` decodes DeepSeek-V4 (`deepseek4`) on the CPU. It is the
 reference for [Metal expert offload](#mapped-iq-experts-on-metal) (#2322).
 Use `gollama -ngl 0` for the CPU reference. Metal also supports
-[Q8_0 prompt projections](#grouped-attention-projections-on-metal).
+[Q8_0 and Q5_K prompt projections](#mapping-the-attention-inputs).
 [Shared-key attention](#shared-key-attention-on-metal) can run on Metal.
 Routing, sparse selection and shared experts stay on the host.
 There is no full GPU decoder yet.
@@ -524,3 +524,73 @@ in ms were 95.6 vs 70.6 at 16 inputs, 255.9 vs 287.1 at 64,
 385.3 vs 376.3 at 129 and 956.4 vs 532.3 at 371. GoAI won six
 of six pairs at 64 and zero at each other length. First tokens
 matched across engines. The full model remains unmeasured.
+
+## Mapping the attention inputs
+
+On 264134125, time the two expert paths from a common launch to each
+completion. At 256 rows the shared expert finished around 67 ms and the
+Metal bank around 76 ms. At 115 rows these times were about 30 and 57 ms.
+The shared work already overlaps the longer path. Look next at query A
+and shared key/value projection, which run serially.
+
+The M2 kernel now decodes Q5_K pairs from the nibble and high-bit
+planes inside the same 32-by-32 tile used for Q8_0. It maps query A
+and reuses the Q8_0 path for shared keys and values. The Flash extract
+maps 20 attention matrices across four layers. The CPU still handles
+these two projections through 32 rows, including short tails. Devices
+may decline individual mappings.
+
+On M2 Pro and Go 1.27.5, use the four-layer IQ1_S extract above.
+Compare layer-zero CPUQ8K and Metal projections on the same input
+(element i is (i mod 31) / 31). Each entry gives median milliseconds
+over four 250 ms runs including transfers.
+
+| Projection | 32 rows CPU → Metal | 115 rows CPU → Metal | 256 rows CPU → Metal |
+|---|---:|---:|---:|
+| Q5_K query A | 1.690 → 1.668 | 6.299 → 1.990 | 15.174 → 3.897 |
+| Q8_0 shared key/value | 0.608 → 0.628 | 2.339 → 0.787 | 5.132 → 1.078 |
+
+Set GOAI_BENCH_DEEPSEEK_V4_GGUF to the extract path to repeat the
+Metal measurements. The scalar tests cover two Q5_K superblocks per
+row, sliced inputs, partial tiles and mismatched formats.
+
+```sh
+go test ./backend/metal -run 'GroupedQ' -bench 'GroupedQ(5K|8)DeepSeekV4/(attn_q_a|attn_kv)' -benchtime=250ms -count=4
+go test ./nlp -run 'DeepSeekV4Map|QuantDeepSeekV4Chunks'
+```
+
+Use the same HTTP protocol as the host experiment above. With four
+alternating process pairs, zero cached tokens and 32 greedy outputs,
+the server reported the following medians.
+
+| Input | Parent prefill s | New prefill s | Parent decode tok/s | New decode tok/s |
+|---|---:|---:|---:|---:|
+| 371 | 0.962 | 0.884 | 41.30 | 41.31 |
+| 1024 | 2.424 | 2.211 | 41.28 | 41.26 |
+| 2081 | 5.063 | 4.620 | 38.20 | 38.22 |
+
+All 24 long and 72 short responses matched the parent by token ID.
+With a single output, all first tokens matched llama-server b10566.
+The table reports median elapsed request time over six pairs.
+
+| Input | GoAI ms | llama.cpp ms | GoAI wins |
+|---|---:|---:|---:|
+| 16 | 91.3 | 70.8 | 1/6 |
+| 64 | 249.6 | 287.0 | 6/6 |
+| 129 | 358.7 | 376.8 | 5/6 |
+| 371 | 876.7 | 532.6 | 0/6 |
+
+Logits differ. Repeat the 12- and 2081-token natural prompts, advancing
+every path with the CPU winner for 16 decisions each. All 32 choices
+matched for each configuration. The longer prompt exposed more drift.
+The table shows maxima across its 16 full-vocabulary comparisons.
+
+| Additional mappings | Absolute probability difference | KL from CPU, nats |
+|---|---:|---:|
+| Neither | 0.00266 | 0.000086 |
+| Query A | 0.00778 | 0.000258 |
+| Shared key/value | 0.00505 | 0.000101 |
+| Both | 0.00709 | 0.000318 |
+
+The changed accumulation order can flip near ties. Use -ngl 0 for
+the CPU reference. Full-model quality and performance remain unverified.

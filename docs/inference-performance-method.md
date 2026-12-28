@@ -1185,6 +1185,15 @@ Compare complete output and response time in both cases.
     effect on the request.
     [Grouped Q8 input reuse](perf-notes-deepseek4.md#reusing-q8-input-fragments).
 
+75. Measure each side of overlapping CPU and GPU work from the same
+    start time. The later completion determines when the caller resumes.
+    Test the independent serial stages as well. If two projections change
+    reduction order, run each alone and both together, feeding every path
+    the same CPU-selected tokens. Compare probability drift and KL
+    divergence even when greedy IDs agree. Measure the crossover at the
+    final partial tile as well as the full prompt chunk.
+    [DeepSeek-V4 input projections](perf-notes-deepseek4.md#mapping-the-attention-inputs).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
