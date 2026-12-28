@@ -167,6 +167,29 @@ reproduce the difference before changing a tolerance. For distribution-level
 comparison methods, see the
 [llama.cpp perplexity and KL-divergence guide](https://github.com/ggml-org/llama.cpp/blob/b13171/tools/perplexity/README.md).
 
+## Diagnose a disagreement between servers
+
+Capture the exact emitted token IDs, including special tokens. Locate
+the first difference before comparing logits. Decode the two IDs for
+readability only. Re-encoding a text stream can change segmentation.
+Confirm that observing the logits still produces the original output.
+Use separate runs for timing.
+
+Replay the common prefix through the serving scheduler and through
+a second implementation with higher precision. Vary precision and
+prefill chunk boundaries independently. Preserve the final prompt
+token split and record the actual chunks, including any imposed by
+a memory guard. Report greedy winners separately from cosine and
+probability differences. A missing winner match after the histories
+have diverged says little about the original disagreement.
+
+On M2 Pro, set `GOAI_TEST_MLX_QWEN36_35B` to the local
+Qwen3.6-35B-A3B-4bit folder and run
+`go test ./cmd/gollama -run '^TestMLXQwen36ReportParity$' -count=1 -v`.
+The test verifies both prompt hashes, greedy generation and the
+winner at every forced step. See the [Qwen3.6 server audit](perf-notes-omlx.md#first-differing-qwen36-server-tokens)
+for the reference procedure and distribution-level exceptions.
+
 ## Qwen3 CPU and Metal reference selection
 
 Use Qwen3-4B-Instruct-2507 Q4_K_M from the matrix above on a 19-core

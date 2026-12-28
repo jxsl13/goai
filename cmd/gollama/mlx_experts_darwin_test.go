@@ -28,7 +28,7 @@ func TestMLXQwen36ExpertPrefill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := tok.Encode(mlxReportPrompt())
+	ids := tok.Encode(mlxReportPrompt(8))
 	if len(ids) != 508 {
 		t.Fatalf("got %d input tokens, want 508", len(ids))
 	}
@@ -102,4 +102,44 @@ func TestMLXQwen36ExpertPrefill(t *testing.T) {
 			t.Fatalf("nonfinite decode logit %d", i)
 		}
 	}
+}
+
+// The oMLX server and GoAI first differed at outputs 39 and 44.
+// Replay the complete histories checked against the bundled MLX-LM
+// model with floating parameters widened to FP32 (docs/perf-notes-omlx.md).
+func TestMLXQwen36ReportParity(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_MLX_QWEN36_35B")
+	if path == "" || !metal.Available() || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN36_35B")
+	}
+	checkMLXReports(t, path,
+		mlxReportCase{
+			blocks: 3, tokens: 198,
+			digest: "9247ea22ee84c58720228d72e0d50a592f813bba5e7a66c89bbe8107dcc589fe",
+			want: []int{
+				271, 248068, 198, 90700, 8340, 25, 271, 16,
+				13, 220, 2972, 1847, 7355, 279, 5396, 64700,
+				198, 262, 348, 256, 9237, 5524, 25, 24491,
+				6522, 3790, 28051, 6265, 11, 30801, 11, 12266,
+				30459, 13, 198, 262, 348, 256, 2791, 12076,
+				25, 15859, 2820, 11, 9403, 854, 11, 5640,
+				5821, 11, 1324, 314, 6522, 20406, 13, 198,
+				262, 348, 256, 5411, 25, 23024, 1330, 10964,
+			},
+		},
+		mlxReportCase{
+			blocks: 40, tokens: 2492,
+			digest: "7fccc0b0ef91edb6def445e53c1d3ce2c0cc9d63f251217a67955e667f46e813",
+			want: []int{
+				271, 248068, 198, 90700, 8340, 25, 271, 16,
+				13, 220, 2972, 1847, 7355, 279, 5396, 64700,
+				198, 262, 348, 256, 561, 1156, 5529, 264,
+				1414, 421, 369, 7309, 56127, 13, 1049, 42151,
+				279, 1788, 13901, 883, 264, 328, 1525, 3782,
+				6522, 3790, 1, 1599, 2942, 13, 198, 262,
+				348, 256, 5141, 1928, 303, 279, 1414, 25,
+				198, 285, 348, 256, 10080, 25, 24491, 6522,
+			},
+		},
+	)
 }
