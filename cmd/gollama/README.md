@@ -1266,8 +1266,13 @@ With paged KV, a chat request marks where its system prompt and tool
 declarations end. GoAI keeps the last periodic snapshot in that part
 while such snapshots take at most half of the budget. A new conversation
 with the same system prompt can resume there after a long one filled the
-budget. System prompts shorter than the snapshot spacing have none. For a
-Go scheduler, set `gpu.BatchRequest.SharedPrefix`.
+budget. For a shorter system prompt, a lone request can save its first
+full prefill chunk if the chunk covers at least 256 tokens, ends on a
+32-token page inside the shared text and leaves more prompt rows to
+process. This needs room for at least two checkpoints. It can cost an
+extra expert pass on the first request. With 256-row solo chunks and the
+default spacing, a new chat sharing 300 system tokens can reuse 256.
+For a Go scheduler, set `gpu.BatchRequest.SharedPrefix`.
 
 With paged KV, GoAI can also save a checkpoint where a running
 prompt diverges from the next queued prompt, even while other slots

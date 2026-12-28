@@ -153,6 +153,7 @@ type batchIteration struct {
 	checkpointLimit   int
 	checkpointSlots   int
 	prefixForks       []promptPrefixFork
+	saveShared        bool      // the first full chunk is inside a short system prompt
 	mergeRows         int       // most prompt rows in a pass with merged experts
 	lastShared        time.Time // last step with several requests
 	mergeChunk        int       // chunk size of the current merged pass, or zero
@@ -637,6 +638,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	finishing := b.finishMTP
 	b.finishMTP = nil
 	b.mergeChunk = 0
+	b.saveShared = false
 	if len(running) > 1 {
 		b.lastShared = time.Now()
 	}
@@ -747,6 +749,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			n++
 		}
 		if len(running) == 1 && len(b.ready) == 0 && n == prefillBatch {
+			b.saveShared = b.firstSharedChunk(r, n)
 			if merged := b.mergedRows(r, n, ctxSize); merged > n {
 				n, b.mergeChunk = merged, n
 			}
@@ -808,7 +811,7 @@ const mergeQuietTime = time.Minute
 // before the token reserved for sampling.
 func (b *batchIteration) mergedRows(r *scheduledBatchRequest, chunk, ctxSize int) int {
 	rows := chunk
-	if b.mergeRows < 2*chunk || r.mtp || r.background || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
+	if b.saveShared || b.mergeRows < 2*chunk || r.mtp || r.background || !b.lastShared.IsZero() && time.Since(b.lastShared) < mergeQuietTime {
 		return rows
 	}
 	merger, ok := b.mixed.(expertMerger)
@@ -1096,6 +1099,10 @@ func (b *batchIteration) advancePrefill(rows int) {
 		}
 		if queued == r.pos || b.checkpointSpacing > 0 && r.reusePrompt && r.mediaBoundary(r.pos-1) == r.pos {
 			r.rememberBlockPrefix(r.pos, branchCheckpoint)
+			continue
+		}
+		if b.saveShared {
+			r.rememberBlockPrefix(r.pos, sharedCheckpoint)
 			continue
 		}
 		if b.mergeChunk > 0 {

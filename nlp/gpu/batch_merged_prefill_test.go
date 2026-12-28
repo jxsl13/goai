@@ -222,3 +222,44 @@ func TestMLX4MergeTailEligibility(t *testing.T) {
 		t.Fatal("merged without MLX4 experts")
 	}
 }
+
+func TestShortSharedCheckpoint(t *testing.T) {
+	const chunk = 256
+	for _, tc := range []struct {
+		name                 string
+		shared, slots, limit int
+		reuse, want          bool
+	}{
+		{"inside", 300, 2, 0, true, true},
+		{"exact", 256, 2, 2, true, true},
+		{"short", 255, 2, 0, true, false},
+		{"periodic", 512, 2, 0, true, false},
+		{"disabled", 300, 2, -1, true, false},
+		{"last-only", 300, 2, 1, true, false},
+		{"tight", 300, 1, 0, true, false},
+		{"private", 300, 2, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe, seq := new(mergeProbe), new(mergeSequence)
+			step := batchIteration{mixed: probe, mergeRows: 1024, checkpointSpacing: 512, checkpointSlots: tc.slots, checkpointLimit: tc.limit}
+			r := &scheduledBatchRequest{history: make([]int, 513), promptLen: 513, end: 514, seq: seq,
+				stream: &BatchStream{tokens: make(chan BatchToken, 1)}, reusePrompt: tc.reuse, sharedPrefix: tc.shared}
+			for r.pos < 512 {
+				step.build([]*scheduledBatchRequest{r}, 512, chunk, 32, true, false, 2048)
+				if err := step.execute(nil, probe, true, SpeculativeOff); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Equal(probe.chunks, []int{chunk, chunk}) {
+				t.Fatalf("chunks %v", probe.chunks)
+			}
+			var want []savedStop
+			if tc.want {
+				want = []savedStop{{chunk, sharedCheckpoint}}
+			}
+			if !slices.Equal(seq.saved, want) || probe.passes != 1+len(want) {
+				t.Fatalf("saved %v in %d passes, want %v", seq.saved, probe.passes, want)
+			}
+		})
+	}
+}

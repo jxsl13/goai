@@ -69,6 +69,16 @@ func (b *batchIteration) nextQwenPromptCheckpoint(pos, promptEnd int) int {
 	return next
 }
 
+// firstSharedChunk keeps an existing full prefill chunk when the system
+// prompt ends before the first periodic checkpoint. Save at least half the
+// default interval to justify a snapshot and leave space for the prompt tip.
+func (b *batchIteration) firstSharedChunk(r *scheduledBatchRequest, rows int) bool {
+	return r.pos == 0 && b.needsReplay(r) && !r.mtp && !r.preempted &&
+		b.checkpointSlots >= 2 && b.checkpointLimit != 1 &&
+		rows >= qwenPromptCheckpointTokens/2 && rows%sharedPromptBlock == 0 &&
+		rows <= r.sharedPrefix && r.sharedPrefix < b.checkpointSpacing && rows < len(r.history)-1
+}
+
 // keepPromptCheckpoint spreads the available snapshots over the stops
 // selected by nextQwenPromptCheckpoint. Do not merge the intervening
 // prefill chunks: that changes the projection widths and their rounding.
