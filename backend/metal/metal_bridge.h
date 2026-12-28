@@ -491,6 +491,7 @@ int mtl_recorder_qk_head_norm(void *rec, void *qg, void *q, void *k, void *qGain
                               int barrierBefore);
 int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weights, size_t offset,
                                     void *normalized, void *out, int inputs, int outputs, float eps, int barrierBefore);
+int mtl_record_packed_router(void *rec, void *x, void *weights, void *out, int barrierBefore);
 int mtl_recorder_rmsnorm_f32_matvec(void *rec, void *x, void *gain, void *weights,
                                     void *normalized, void *out, int k, int n, float eps, int barrierBefore);
 

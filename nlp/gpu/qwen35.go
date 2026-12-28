@@ -371,6 +371,9 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		d.kvStorage == kvF16 && len(d.blocks) == 40 && d.d == 2048 && d.hidden == 512 && d.topK == 8 && d.nExperts == 256 {
 		d.qwen35.groupedExpertPrefill = qwen35Q8BlockMatrices(raw) && supported.SupportsF32Q8Prefill()
 		d.qwen35.mlx4Experts = qwen35MLX4Experts(raw, len(d.blocks))
+		if d.qwen35.mlx4Experts {
+			d.packQwenRouters(model)
+		}
 	}
 
 	if draft, draftErr := model.MTP(); draft != nil || draftErr != nil {

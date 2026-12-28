@@ -408,3 +408,33 @@ func (m decodeRecorder) MLX4SharedMoE(x, logits, residual, scalar gpudecode.Buff
 	}
 	return true, nil
 }
+
+func (w *residentMoE) SupportsPackedRouter() bool {
+	return w.dim == 2048 && w.experts == 256 && w.gateType == qtMLX4 && DeviceName() == "Apple M2 Pro"
+}
+
+func (m decodeRecorder) PackedRouter(x, weights, out gpudecode.Buffer) (bool, error) {
+	if m.r == nil || m.r.handle == nil {
+		return false, fmt.Errorf("metal: invalid router recorder")
+	}
+	buffers := [...]gpudecode.Buffer{x, weights, out}
+	sizes := [...]int{2048, 256 * (2048 / 64) * 18, 256}
+	var handles [3]unsafe.Pointer
+	for i, v := range buffers {
+		b, ok := v.(*DeviceBuffer)
+		if !ok || b == nil || b.handle == nil || b.bytes != 4 || b.n < sizes[i] || slices.Contains(handles[:i], b.handle) {
+			return false, fmt.Errorf("metal: invalid packed router buffers")
+		}
+		handles[i] = b.handle
+	}
+	rc := C.mtl_record_packed_router(m.r.handle, handles[0], handles[1], handles[2], boolToCInt(m.r.pendingBarrier))
+	runtime.KeepAlive(buffers)
+	if rc == 1 {
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: packed router recording failed (%d)", rc)
+	}
+	m.r.takeBarrier()
+	return true, nil
+}

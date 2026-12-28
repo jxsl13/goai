@@ -92,7 +92,7 @@ func TestMLXQwen36ExpertPrefill(t *testing.T) {
 	for _, event := range profile.Events {
 		counts[event.Label]++
 	}
-	for _, label := range []string{"moe.joined.gate", "moe.joined.down", "moe.scalar", "moe.combine"} {
+	for _, label := range []string{"moe.packed_router", "moe.joined.gate", "moe.joined.down", "moe.scalar", "moe.combine"} {
 		if counts[label] != 40 {
 			t.Errorf("%s: got %d events, want 40", label, counts[label])
 		}
