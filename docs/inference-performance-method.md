@@ -1213,6 +1213,15 @@ Compare complete output and response time in both cases.
     that change full-logit digests when the goal is input reuse.
     [Indexed expert measurements](perf-notes-deepseek4.md#short-prompts-and-indexed-experts).
 
+78. Count submitted work separately from recorded work. A decoder
+    can prepare the next command buffer while the current token runs.
+    For a single-step audit, disable lookahead before the first step
+    or track recorder identity through commit. Count expert slots at
+    dispatch and distinguish barrier requests from emitted buffer
+    barriers. Confirm logits against normal recording, then restore
+    lookahead and remove the counters for throughput measurements.
+    [Metal MoE dispatch audit](perf-notes-mla.md#counting-submitted-expert-work).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
