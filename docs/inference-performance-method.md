@@ -1359,6 +1359,14 @@ Compare complete output and response time in both cases.
     winners separately from response hashes against the parent.
     [Two-row MLX4 decode](perf-notes-omlx.md#two-row-mlx4-decode-on-m2-pro).
 
+95. Sweep the delay between two clients around the scheduler's
+    admission deadline. Timestamp client sends, scheduler submissions
+    and the first prompt dispatch separately. Count later prompt steps
+    interleaved with decoding. Report each client's first text, the
+    longest inter-token gap and the time both clients finish. Keep lone
+    requests and arrivals beyond the deadline as controls.
+    [MLX4 prompt admission](perf-notes-omlx.md#idle-mlx4-prompt-admission-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

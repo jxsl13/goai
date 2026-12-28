@@ -85,7 +85,9 @@ type BatchSchedulerConfig struct {
 	// recovers. Zero lets every step read prompt rows.
 	TargetStep time.Duration
 	// Admit checks a queued candidate before reserving a decoder slot.
-	// Returning false leaves the queue in order. A lone request starts immediately.
+	// Returning false leaves the queue in order. A lone request bypasses this
+	// hook. Idle multi-slot Metal decoders with compact MLA or resident
+	// MLX4 experts may collect peers for 500 µs from the first submission.
 	Admit func(AdmissionState) bool
 	// ObserveDecode receives ordinary decode times including token selection
 	// and excluding prompt work. It runs on the scheduler goroutine outside
