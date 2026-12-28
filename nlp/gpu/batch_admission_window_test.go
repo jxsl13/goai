@@ -15,6 +15,7 @@ func TestPromptPeerWindow(t *testing.T) {
 		name string
 		want time.Duration
 	}{
+		{"full-two-passes", 500 * us}, {"over-two-passes", 0}, {"wide-no-groups", 0},
 		{"wide", 500 * us}, {"two-passes", 500 * us}, {"half-budget", 500 * us}, {"below-half", 0}, {"token-limit", 0}, {"batch-limit", 0}, {"tile-limit", 0},
 		{"three-fit", 500 * us}, {"three-ready", 0}, {"two-fit", 0}, {"no-groups", 0},
 		{"alone", 500 * us}, {"age", 150 * us}, {"expired", 0}, {"wake", 500 * us},
@@ -35,6 +36,15 @@ func TestPromptPeerWindow(t *testing.T) {
 					wake: make(chan struct{}, 1), stop: make(chan struct{}),
 					cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				switch tc.name {
+				case "full-two-passes", "over-two-passes", "wide-no-groups":
+					// Three requests are queued. A fourth fits after reserving
+					// one sampling row per prompt at 257 tokens but not 258.
+					first.promptLen = 257
+					if tc.name == "over-two-passes" {
+						first.promptLen++
+					}
+					dec.model.blocks = []block{{moeBank: tailBank{grouped: tc.name != "wide-no-groups"}}}
+					s.waiting = append(s.waiting, &scheduledBatchRequest{}, &scheduledBatchRequest{})
 				case "wide", "two-passes", "half-budget", "below-half", "token-limit", "batch-limit", "tile-limit":
 					// Four 129-token prompts fill a 512-row pass exactly.
 					first.promptLen = 129
@@ -169,18 +179,26 @@ func TestMLX4PromptGrouping(t *testing.T) {
 }
 
 func TestMLX4PeerPassBudget(t *testing.T) {
-	// Eight peers can be admitted together even with an explicit limit
-	// of 256. The last token of each request stays reserved for decode.
-	running := make([]*scheduledBatchRequest, 8)
+	// The last token of each request stays reserved for decode.
+	for _, limit := range []int{256, 512} {
+		checkPeerPassBudget(t, limit)
+	}
+}
+
+func checkPeerPassBudget(t *testing.T, limit int) {
+	t.Helper()
+	const peers = 8
+	perPeer := limit / peers
+	running := make([]*scheduledBatchRequest, peers)
 	for i := range running {
 		running[i] = &scheduledBatchRequest{
-			history: make([]int, 64),
+			history: make([]int, 2*perPeer),
 			stream:  &BatchStream{tokens: make(chan BatchToken, 1)},
 		}
 	}
 	var step batchIteration
-	for pass, rows := range []int{32, 31} {
-		step.build(running, 256, 256, 32, true, true, 2048)
+	for pass, rows := range []int{perPeer, perPeer - 1} {
+		step.build(running, limit, limit, 32, true, true, 2048)
 		if len(step.ready) != 0 || len(step.prefill) != len(running) {
 			t.Fatalf("pass %d: %d ready, %d prefilling", pass, len(step.ready), len(step.prefill))
 		}
@@ -191,7 +209,7 @@ func TestMLX4PeerPassBudget(t *testing.T) {
 			r.pos += rows
 		}
 	}
-	step.build(running, 256, 256, 32, true, true, 2048)
+	step.build(running, limit, limit, 32, true, true, 2048)
 	if len(step.ready) != len(running) || len(step.prefill) != 0 {
 		t.Fatalf("expected all peers ready, got %d", len(step.ready))
 	}

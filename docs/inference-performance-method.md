@@ -1467,6 +1467,15 @@ Compare complete output and response time in both cases.
      deterministic failure handling before timing the server.
      [Concurrent MLX loading](perf-notes-omlx.md#concurrent-mlx-checkpoint-loading).
 
+108. Sweep the number of simultaneous prompts across one and two
+     prefill passes. Count cache rows after reserving the sampling
+     token. Record first text for each client, longest pause and
+     last completion against a common clock. A late prompt can
+     inflate decode time for clients already streaming. Repeat with
+     unequal lengths and longer generations. Compare each prompt
+     across runs and against a separate greedy implementation.
+     [Idle MLX4 admission](perf-notes-omlx.md#two-512-row-passes-for-idle-mlx4-admission).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -3378,3 +3378,106 @@ All 24 response digests matched within their respective checkpoints.
 On the full 35B model three pairs improved and one took 69 ms longer.
 This change affects loading. Steady-state generation uses the same
 weights and kernels.
+
+## Two 512-row passes for idle MLX4 admission
+
+Compare `a5a51ec77` and the revised idle scheduler on the 19-core
+M2 Pro, 32 GiB and Go 1.27.5. A decode experiment on the full
+Qwen3.6-35B-A3B-4bit model showed large changes in apparent
+per-client decode speed at eight clients but little difference at
+three through seven. Check first-text timestamps before attributing
+that change to GPU arithmetic. At eight clients with 74 input tokens,
+the 584 cache rows cross a 512-row pass boundary. If the scheduler
+stops waiting after seven submissions, a later arrival can take
+several small prompt steps while the other streams are decoding.
+The decode interval then includes prompt work.
+
+Discard the experimental projection changes. Instead, use the same
+two-pass estimate for 512-row prefill that already applies at 256
+rows. Use the first request's length minus its sampling token to
+estimate how many peers fit. The estimate changes when an idle
+scheduler stops waiting. Keep the 500 µs deadline from submission,
+slot count, admission policy and actual token limit per pass. The
+grouped expert capability check still applies.
+
+### Fixed and automatic comparison
+
+Use the [short batch protocol](#http-prompt-groups) with 16 greedy
+outputs, eight available slots, no projector and no prompt reuse.
+For lengths above 74 use the first N tokens of the three-block
+report. Warm with one 37-token prompt and eight outputs. Run two
+cycles per launch in table order, rotating by three positions in
+the second. Record the first and last clients to see nonempty text,
+the last text event across all clients and the largest inter-event
+gap within any stream. Calculate elapsed times from the earliest
+send. The table gives medians over four paired batches per build
+in ms. The gap column gives maxima.
+
+First use fixed settings with 2048 tokens per client, speculation
+and calibration off. Launch parent, revision, revision, parent.
+Use the reverse order for automatic context, parallelism, speculation
+and calibration, with separate homes. Both fresh plans measured
+512 concurrent rows, 256 solo rows and 56 mixed rows. Both restarts
+reported cache hits. GPU samples before launch were 0–1% for the
+fixed runs and zero throughout the automatic checks.
+
+| Clients | Inputs | Auto first text | Auto all started | Auto all finished | Auto max gap | Fixed all finished |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 198 | 834 → 833 | 834 → 833 | 1252 → 1244 | 30 → 30 | 1254 → 1255 |
+| 4 | 198 | 1083 → 1060 | 1084 → 1060 | 1550 → 1528 | 33 → 32 | 1535 → 1536 |
+| 5 | 198 | 1034 → 1272 | 1889 → 1272 | 2362 → 1788 | 176 → 36 | 3262 → 1790 |
+| 6 | 161 | 780 → 1222 | 2175 → 1223 | 2520 → 1740 | 176 → 74 | 3149 → 1791 |
+| 7 | 129 | 811 → 1142 | 1882 → 1143 | 2338 → 1720 | 180 → 79 | 2812 → 1760 |
+| 8 | 74 | 794 → 787 | 874 → 788 | 1507 → 1451 | 237 → 46 | 1605 → 1452 |
+| 8 | 129 | 1269 → 1276 | 1660 → 1277 | 2244 → 1967 | 179 → 76 | 3384 → 1944 |
+| 4 | 129 | 667 → 667 | 667 → 668 | 1039 → 1039 | 65 → 65 | 1134 → 1137 |
+| 2 | 198 | 554 → 556 | 554 → 556 | 875 → 878 | 22 → 23 | 876 → 881 |
+
+All 188 response digests per configuration matched the parent.
+For the 5 × 198, 6 × 161, 7 × 129 and 8 × 129 cases, completion
+improved in every pair under both configurations. This comes at a
+cost for the earliest client. At 6 × 161, automatic scheduling
+delivered the first text 442 ms later while all clients finished
+780 ms sooner. The two-client and exact one-pass controls changed
+by less than 5 ms in median completion.
+
+### Longer outputs and unequal lengths
+
+Repeat with 32 greedy outputs and cached automatic plans. For
+lengths above 74, repeat the 62 report tokens at offsets 4 through
+65 ten times after the first four tokens, then truncate. This changes
+the end of the 198-token input compared with the short run. Keep
+the branch index at offset two. Use one 74-token request, lengths
+74/198/130/161/96/198, five at 198, eight at 129, four at 257,
+four at 258, lengths 37/321/161/129/75 and two at 198. Reverse
+the length assignments on alternate repetitions. Run four cycles
+per launch after a 37-token warmup, in parent, revision, revision,
+parent launch order.
+
+Median completion at eight clients fell from 3329 to 2451 ms and
+the longest pause from 183 to 136 ms. First text moved from 812
+to 1279 ms. Four 257-token requests fit exactly in two passes and
+finished in 2402 vs 2617 ms. At 258 tokens the estimate allows
+three peers and completion took 2477 vs 2852 ms. The two unequal
+groups improved by just 40 and 2 ms. Two clients took 32 ms longer.
+
+Compare full SHA-256 digests of the streamed text by client and
+repetition. Across builds 248 of 280 matched. Both builds varied
+on repeated requests. For an independent check, run each of the
+36 distinct inputs alone with MLX 0.32.0 and MLX-LM 0.31.3 on the
+same checkpoint. Set floating parameters to FP32, start with an
+empty cache, take argmax for 32 steps and hash the decoded text.
+The parent matched 191 of 280 responses and the revision 192.
+All 64 eight-client responses agreed with this reference in both
+builds. Only 16 of 40 agreed in each build at five clients with
+198 tokens. These counts measure exact text agreement on repeated
+inputs. They do not establish numerical equivalence or output quality.
+
+Repeat once per build with speculation disabled, revision first.
+Fresh plans again chose eight slots and 512/256/56 rows for
+concurrent, solo and mixed prompts. Available context varied by
+launch and exceeded 160,000 tokens throughout. The builds agreed
+on 123 of 140 responses. Each matched MLX-LM on 94 of 140.
+Speculative lookup therefore cannot explain all the differences.
+At eight clients with 129 inputs, all 32 responses again matched
+the reference and median completion fell from 3056 to 2647 ms.
