@@ -3,10 +3,12 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -79,11 +81,14 @@ func checkMLXReports(t *testing.T, path string, cases ...mlxReportCase) {
 				t.Fatal("report tokenization differs from the reference")
 			}
 			want := tc.want
-			for _, forced := range []bool{false, true} {
+			dir := os.Getenv("GOAI_TEST_MLX_REPORT_DIR")
+			// Capture the fixed history even if greedy generation later diverges.
+			for _, forced := range []bool{true, false} {
 				req := gpu.BatchRequest{Prompt: prompt, MaxNew: len(want)}
 				draw := &mlxReportSampler{history: want}
 				if forced {
 					req.Sampler = draw
+					draw.capture = dir != ""
 				}
 				stream, err := m.Engine.Submit(t.Context(), req)
 				if err != nil {
@@ -98,6 +103,9 @@ func checkMLXReports(t *testing.T, path string, cases ...mlxReportCase) {
 				if _, err := stream.Next(t.Context()); err != io.EOF {
 					t.Fatalf("expected end of stream, got %v", err)
 				}
+				if draw.capture {
+					draw.writeReport(t, dir, prompt)
+				}
 				if forced && !slices.Equal(draw.winners, want) {
 					t.Fatalf("fixed-history winners %v, want %v", draw.winners, want)
 				}
@@ -106,7 +114,44 @@ func checkMLXReports(t *testing.T, path string, cases ...mlxReportCase) {
 	}
 }
 
-type mlxReportSampler struct{ history, winners []int }
+type mlxReportSampler struct {
+	history, winners []int
+	capture          bool
+	rows             [][]float32
+}
+
+// Export after the stream ends. The sampler runs on the scheduler goroutine.
+func (s *mlxReportSampler) writeReport(t *testing.T, dir string, prompt []int) {
+	t.Helper()
+	path := filepath.Join(dir, fmt.Sprintf("report-%d", len(prompt)))
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(path, "logits.f32"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range s.rows {
+		if len(row) != len(s.rows[0]) {
+			f.Close()
+			t.Fatal("inconsistent vocabulary size")
+		}
+		if err := binary.Write(f, binary.LittleEndian, row); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{"prompt": prompt, "history": s.history, "vocab": len(s.rows[0])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "inputs.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func (s *mlxReportSampler) Sample(logits []float64) int { return s.SampleWithHistory(logits, nil) }
 
@@ -121,7 +166,54 @@ func (s *mlxReportSampler) SampleWithHistory(logits []float64, _ []int) int {
 			best = i
 		}
 	}
+	if s.capture {
+		row := make([]float32, len(logits))
+		for i, v := range logits {
+			row[i] = float32(v)
+		}
+		s.rows = append(s.rows, row)
+	}
 	id := s.history[len(s.winners)]
 	s.winners = append(s.winners, best)
 	return id
+}
+
+func TestMLXReportExport(t *testing.T) {
+	// The second forced token differs from the observed winner.
+	s := mlxReportSampler{history: []int{1, 1}, capture: true}
+	logits := []float64{-2, 3}
+	s.Sample(logits)
+	logits[0] = 4
+	s.Sample(logits)
+	if !slices.Equal(s.winners, []int{1, 0}) {
+		t.Fatal(s.winners)
+	}
+	dir := t.TempDir()
+	s.writeReport(t, dir, []int{0})
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join(dir, "report-1", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var data struct {
+		Prompt, History []int
+		Vocab           int
+	}
+	if err := json.Unmarshal(read("inputs.json"), &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Vocab != 2 || !slices.Equal(data.Prompt, []int{0}) || !slices.Equal(data.History, s.history) {
+		t.Fatal(data)
+	}
+	raw := read("logits.f32")
+	if len(raw) != 16 {
+		t.Fatalf("got %d logit bytes", len(raw))
+	}
+	for i, want := range []float32{-2, 3, 4, 3} {
+		if got := math.Float32frombits(binary.LittleEndian.Uint32(raw[4*i:])); got != want {
+			t.Fatalf("logit %d: got %g want %g", i, got, want)
+		}
+	}
 }
