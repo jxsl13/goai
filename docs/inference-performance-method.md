@@ -1484,6 +1484,15 @@ Compare complete output and response time in both cases.
      inputs alongside repeated responses.
      [Version comparison](perf-notes-omlx.md#cross-check-the-reference-version).
 
+110. Sweep the shared chat header independently of the user message.
+     Compare the token counts of the rendered header, the first prefill
+     chunk and the first recurrent checkpoint. If an entire chunk fits
+     before the first checkpoint, test retaining its state. Measure
+     the cost of the first request separately from new conversations
+     with varying questions. Verify cache hits and output hashes,
+     including when automatic calibration falls back under load.
+     [Short system prompts](perf-notes-omlx.md#short-system-prompts-between-prefill-boundaries).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

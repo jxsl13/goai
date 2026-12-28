@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Recurrent chat models can reuse the first full prefill chunk of a shared system prompt shorter than the checkpoint interval. With 256-row solo chunks on M2 Pro, median first output in new Qwen3.6-35B-A3B-4bit chats with about 283 input tokens fell from 482 to 110 ms. Saving the checkpoint can slow the first chat (#1928, #2363).
+
 - Idle Metal servers can group simultaneous MLX4 expert prompts across two 512-row passes. On M2 Pro with Qwen3.6-35B-A3B-4bit, six 161-token prompts with 16 outputs finished in a median 1740 ms, down from 2520 ms. The earliest text arrived 442 ms later (#1928, #2363).
 
 - MLX checkpoint loading can now read and pack two independent tensors concurrently. On M2 Pro, median Qwen3.6-35B-A3B-4bit loading fell from 5.56 to 4.17 seconds. The extra reader uses some additional CPU time and temporary storage (#1928, #2363).

@@ -29,8 +29,10 @@ type BatchRequest struct {
 	// SharedPrefix counts the prompt tokens that later requests are likely to
 	// start with, such as a system prompt and tool declarations. For models
 	// that resume prompts from recurrent checkpoints, BatchScheduler keeps
-	// the last periodic checkpoint within it longer than others. It changes
-	// no output, and other decoders ignore it.
+	// the last periodic checkpoint within it longer than others. A lone
+	// prompt can also retain its first full chunk when it fits inside
+	// a shorter shared prefix. This hint changes no output. Other decoders
+	// ignore it.
 	SharedPrefix int
 	// Priority orders waiting requests when admission is constrained. Larger values go first.
 	// Ageing bounds how many times a later request can pass an older one.

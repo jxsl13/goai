@@ -3563,3 +3563,95 @@ outputs with 3 × 385, 4 × 321, 4 × 385, 5 × 289, 6 × 198, 7 × 198,
 8 × 193 and 8 × 198. Use ten report blocks before truncation.
 The largest median completion reduction was 2798 to 2610 ms at
 8 × 193 and only 23/24 texts matched there. Keep two passes.
+
+## Short system prompts between prefill boundaries
+
+Compare `dd6dcabe0` with the revised scheduler on a 19-core M2 Pro,
+32 GiB and Go 1.27.5. A chat template can identify a shared system
+prompt before the first periodic recurrent checkpoint. Count the
+actual cached tokens as the shared header grows. With 256-row solo
+chunks and default 512-token checkpoint spacing, the parent reused
+zero tokens even after processing a full chunk inside the header.
+
+For a lone request with reuse enabled, save the first full chunk
+when it ends inside that header, before the first periodic checkpoint
+and before the final cache row. Require whole pages, at least 256
+rows and room for two snapshots. Leave the sampling row and projection
+widths unchanged. The scheduler cannot merge expert reads across this
+new checkpoint. Measure the first request separately.
+
+### Reproduce the chat trace
+
+Use the streaming chat completions endpoint with the native
+Qwen3.6-35B-A3B-4bit and Qwen3.5-9B-4bit checkpoints. Use default
+prompt caching, no vision projector, temperature zero, repetition
+penalty one, thinking disabled via chat template options, ignore EOS
+and require 16 generated tokens. Warm each launch by asking how
+libraries manage returns. For N from 3 to 9, concatenate
+`Network N. Refer to the following reports when answering questions. `
+and N copies of
+[CONTEXT_TEXT](../internal/benchcompare/serve_workload.py).
+Use that system message for five separate chats. The user messages
+in order are “Describe a shipping delay.”, “Outline two policies.”,
+“Compare buses and vans.”, “Design an experiment.” and “Identify
+three possible errors.” Each network starts with a distinct prefix.
+
+Measure from send to first and last nonempty streamed content or
+reasoning, record cached input tokens from usage and compare text
+digests by network and question. For fixed settings use
+`--calibrate off -ub 256 -np 8 -c 2048`. Launch parent, revision,
+revision, parent for 35B and revision, parent for 9B. These runs
+include background GPU activity. Three samples before each launch
+ranged from 0 to 98%. Use the cache counts to check the mechanism
+and keep these timings separate from idle runs.
+
+Median first output in ms over the four later chats per launch
+(eight pairs per row for 35B, four for 9B).
+
+| N | Cached tokens | 35B parent → revised | 9B parent → revised |
+| ---: | ---: | ---: | ---: |
+| 4 | 0 → 256 | 490 → 110 | 762 → 129 |
+| 5 | 0 → 256 | 603 → 219 | 922 → 287 |
+| 6 | 0 → 256 | 687 → 301 | 1096 → 457 |
+| 7 | 0 → 256 | 765 → 376 | 1234 → 594 |
+
+All 105 paired response digests matched, including the first
+requests and three control lengths. The controls retained zero,
+512 and 576 cached tokens respectively at N = 3, 8 and 9.
+At N = 4 the median last output moved from 707 to 322 ms on 35B
+and from 1164 to 533 ms on 9B. With a busy GPU and no cached
+calibration, a separate 35B run selected a provisional 512-row
+plan without a smaller solo chunk. Short headers still had no
+checkpoint on that plan.
+
+### Automatic planning on the 35B model
+
+Repeat the same chats with automatic settings, in revision, parent,
+parent, revision order. Each launch began with three 0% GPU samples.
+Both fresh plans and both cached plans chose eight slots, 512
+concurrent rows, 256 solo rows and 56 mixed rows. The parent chose
+speculation off and the revision chose automatic speculation.
+The first chat has two measurements per build at each length and
+the later chats have eight. Times in ms are medians.
+
+| N | First output, first chat | First output, later chats | Last output, later chats |
+| ---: | ---: | ---: | ---: |
+| 3 | 389 → 387 | 378 → 378 | 583 → 583 |
+| 4 | 489 → 489 | 482 → 110 | 685 → 320 |
+| 5 | 538 → 599 | 531 → 219 | 736 → 426 |
+| 6 | 611 → 676 | 610 → 302 | 810 → 506 |
+| 7 | 686 → 751 | 683 → 377 | 887 → 584 |
+| 8 | 782 → 782 | 93 → 93 | 298 → 296 |
+| 9 | 938 → 935 | 85 → 84 | 292 → 288 |
+
+All 70 paired digests matched. Both first and last output arrived
+sooner in all 32 affected follow-ups. At N = 5 through 7, separating
+the two expert passes cost 61–65 ms on the first chat. One later
+chat with the same header recovered that cost in this workload.
+
+Control for speculation with one fresh calibration per build,
+parent first, using `--spec-type none`. Both started at 0% GPU
+utilization and again selected 512/256/56 rows. All 35 digests
+matched. Median first output for the later chats moved from 483
+to 110 ms at N = 4 and 685 to 376 ms at N = 7. First and last
+output improved in all 16 affected pairs.

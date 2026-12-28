@@ -20,7 +20,7 @@ func TestRecurrentCheckpointsKeepSystemPrompt(t *testing.T) {
 	}
 	const ctxSize = 8192
 	raw := batchPrefixFixture(t, "qwen35", ctxSize)
-	for _, system := range []int{1024, 1100, 2600} {
+	for _, system := range []int{300, 1024, 1100, 2600} {
 		for _, slots := range []int{1, 2, 4} {
 			for _, turn := range []int{100, 300} {
 				t.Run(fmt.Sprintf("system %d slots %d turn %d", system, slots, turn), func(t *testing.T) {
@@ -32,7 +32,13 @@ func TestRecurrentCheckpointsKeepSystemPrompt(t *testing.T) {
 					held := metalPrefixCheckpointBytes - 5*int(b.snapshotBytes())
 					b.checkpointBytes = held
 					probe := &fiveCheckpoints{prefixProbeDecoder{batchedMetalDecoder: b}}
-					s, err := NewBatchScheduler(probe, BatchSchedulerConfig{ReusePrompt: true, TokenBudget: 512})
+					cfg := BatchSchedulerConfig{ReusePrompt: true, TokenBudget: 512}
+					want := system / 512 * 512
+					if system < 512 {
+						cfg.SoloPrefillBatch = 256
+						want = 256
+					}
+					s, err := NewBatchScheduler(probe, cfg)
 					if err != nil {
 						dec.Close()
 						t.Fatal(err)
@@ -73,7 +79,7 @@ func TestRecurrentCheckpointsKeepSystemPrompt(t *testing.T) {
 					}
 					_, cached := ask(append(append([]int{}, shared...), text(turn)...))
 					t.Logf("reused %d of %d", cached, system)
-					if want := system / 512 * 512; cached < want {
+					if cached < want {
 						t.Errorf("a new conversation reused %d tokens of its system prompt, want %d", cached, want)
 					}
 				})
