@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Metal can compute cached experts while reading missing ones during grouped Qwen3.6 prefill. With a 13,000 MiB expert cache on M2 Pro, warm prefill time fell by 2–4% on natural text and 7–18% on fixed token sequences (#1928).
+
 - On M2 Pro, DeepSeek-V4 reuses inputs across four indexed expert channels and trims Q8_0 tiles for short prompts. On a four-layer Flash extract, median warm 64-token prefill fell from 240 to 214 ms (#2322).
 
 - DeepSeek-V4 skips unused final-layer attention queries during prefill while retaining all key and compressor updates. On a four-layer Flash extract on M2 Pro, median hybrid prefill at 2081 inputs fell from 4.63 to 4.19 seconds (#2322).

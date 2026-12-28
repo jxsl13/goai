@@ -12,6 +12,8 @@ every selected expert is computed.
    The host waits for this command buffer.
 2. The host looks up the experts of the batch and reads the missing ones
    with up to eight parallel reads directly into the shared Metal bank.
+   When one grouped pass contains both hits and misses, start computing
+   the hits while reading the misses into separate slots.
 3. Metal computes the experts. If a prompt chunk selects more experts than
    the bank holds, several passes run, and the reads for the next pass run
    during the current one.
@@ -90,3 +92,75 @@ from the SSD: the device had only 9 of its 22 GiB in use.
 The shared event was faster in a test with small buffers (12.8 instead of
 15.8 ms for 40 round trips). In the decoder, the GPU started each command
 buffer about 0.9 ms after the commit. The blocking wait stayed.
+
+## Computing cache hits during reads
+
+The automatic plan depends on available memory. On the same 32 GiB
+M2 Pro, a launch with 20.23 GiB available selected 223 expert slots per
+layer. At 22.75 GiB another launch could keep the full model resident.
+Check the startup report before comparing rates. In particular,
+a full-residency run cannot measure changes to streamed experts.
+
+For a grouped batch that fits the cache, hits occupy slots disjoint
+from the incoming weights. Submit those hits while the next pass reads
+the misses. Keep the order of experts, the original route mapping and
+the single final sum. Indexed decode, all-hit and all-miss batches,
+and existing multi-pass eviction schedules keep their previous paths.
+An earlier prototype also split cold loads into groups of 24. One cold
+600-token request rose from 2.66 to 4.70 s of prefill, so we dropped
+that split.
+
+Compare 42717ba36 with this change on the full Qwen3.6-35B-A3B
+UD-Q4_K_M GGUF, Go 1.27.5, M2 Pro. Launch each build with the same
+settings, alternating process order in each successive pair.
+
+```sh
+go run ./cmd/gollama -m "$MODEL" --no-mmproj --spec-type none --calibrate off \
+  --metrics -np 1 -c 8192 --moe-cache-mib 13000
+```
+
+For each process send four sequential /completion requests with
+512, 512, 1024 and 2048 inputs, temperature zero, eight outputs,
+ignore_eos and return_tokens enabled, cache_prompt disabled. Use ID
+(212 + 131 × j + 19 × i) mod 30000 at position j of request i,
+both zero-based. Confirm zero cached prompt tokens. Take differences
+of the cumulative expert counters after each response. Wait includes
+generation. The table gives medians in ms over six pairs with 178
+of 256 experts per layer cached. Each revised prefill won all six pairs.
+
+| Input | Parent prefill | New prefill | Parent read wait | New read wait | Misses |
+|---|---:|---:|---:|---:|---:|
+| 512 cold | 2322 | 2297 | 1482 | 1456 | 6144 |
+| 512 warm | 1107 | 902 | 307 | 103 | 1257 |
+| 1024 | 1981 | 1764 | 363 | 139 | 1734 |
+| 2048 | 3762 | 3514 | 472 | 224 | 2578 |
+
+With 17000 MiB (233 slots), 32 outputs and lengths 512, 128, 256
+and 512 in two pairs, median warm 256-token prefill fell from 694
+to 571 ms. At 128 tokens total latency rose from 2.183 to 2.215 s.
+
+Repeat the 13000 MiB run for three pairs with 32 outputs using the
+model tokenizer without special tokens. Concatenate reports numbered
+0–99, replacing SUBJECT per request with branch library, railway
+station, health centre and community college. Each report ends with
+a newline. Truncate the token array to leave room for the separately
+tokenized suffix, including a leading and trailing newline.
+
+```text
+Report {j}. The {SUBJECT} board is comparing ways to improve access without increasing fixed costs. Volunteers spent {j%23+1} hours interviewing local residents in district {j%17}. The goal is to improve evening service.
+
+Summarize the proposals in three paragraphs and give a concrete example for each.
+```
+
+| Input | Parent prefill ms | New prefill ms | Parent total s | New total s |
+|---|---:|---:|---:|---:|
+| 512 cold | 2961 | 2955 | 4.288 | 4.283 |
+| 512 warm | 955 | 934 | 2.690 | 2.724 |
+| 1024 | 2014 | 1955 | 3.652 | 3.549 |
+| 2048 | 3970 | 3820 | 5.801 | 5.616 |
+
+All 88 responses matched by generated token IDs, expert hits, misses
+and bytes read for the corresponding request. Decode rates varied.
+The gain comes from hiding read time, and total latency can rise on
+shorter requests. Run the independent resident comparison with
+`go test ./backend/metal -run TestStreamedExpertsMixedGroupedPass`.

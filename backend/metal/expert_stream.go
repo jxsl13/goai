@@ -280,6 +280,12 @@ func (m decodeRecorder) streamExperts(x, logits, residual, selectionBias gpudeco
 	}
 	var selections [][]int32
 	if batch.grouped != 0 {
+		// A grouped batch can start on resident slots while the missing
+		// experts load into disjoint slots. Preserve the plan's expert order
+		// and leave multi-pass eviction schedules intact.
+		if len(passes) == 1 && len(passes[0].Hits) > 0 && len(passes[0].Loads) > 0 {
+			passes = []expertcache.Pass{{Hits: passes[0].Hits}, {Loads: passes[0].Loads}}
+		}
 		selections = make([][]int32, g.experts)
 		for i, expert := range plan.routes {
 			selections[expert] = append(selections[expert], int32(i))
