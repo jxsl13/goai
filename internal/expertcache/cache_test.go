@@ -1,6 +1,8 @@
 package expertcache
 
 import (
+	"cmp"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -193,5 +195,67 @@ func TestPlanKeepsDecodeExpertAfterLongPrompt(t *testing.T) {
 		if m.loaded != 0 {
 			t.Errorf("%d rows: evicted expert %d", tc.rows, tc.keep)
 		}
+	}
+}
+
+// Compare both sides of the short victim list cutoff with a full stable
+// sort. Equal scores and empty slots must retain their original order.
+func TestLoadStableVictims(t *testing.T) {
+	rng := rand.New(rand.NewPCG(62, 95))
+	for _, slots := range []int{9, 32, 178, 256} {
+		for count := 1; count <= 9; count++ {
+			c, _ := newCache(t, slots+count, slots)
+			free := rng.Perm(slots)
+			scores := make([]float64, slots)
+			for i := range slots {
+				if rng.IntN(10) == 0 {
+					scores[i] = -1
+					continue
+				}
+				scores[i] = float64(rng.IntN(7))
+				c.expertAt[i], c.slotOf[i], c.score[i] = i, i, scores[i]
+			}
+			want := slices.Clone(free)
+			slices.SortStableFunc(want, func(a, b int) int { return cmp.Compare(scores[a], scores[b]) })
+			missing := make([]int, count)
+			for i := range missing {
+				missing[i] = slots + i
+			}
+			for i, p := range c.load(missing, free) {
+				if p.Slot != want[i] || p.Expert != missing[i] {
+					t.Fatalf("%d slots, %d loads: placement %d = %+v, want slot %d", slots, count, i, p, want[i])
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkPlanDecode(b *testing.B) {
+	const experts, slots, topK = 256, 178, 8
+	for _, workingSet := range []int{128, 192, 256} {
+		b.Run(fmt.Sprintf("experts=%d", workingSet), func(b *testing.B) {
+			c, err := New(experts, slots)
+			if err != nil {
+				b.Fatal(err)
+			}
+			rng := rand.New(rand.NewPCG(7, 29))
+			routes := make([][topK]uint32, 1024)
+			for i := range routes {
+				for j, e := range rng.Perm(workingSet)[:topK] {
+					routes[i][j] = uint32(e)
+				}
+				if _, err := c.Plan(routes[i][:], 1); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				if _, err := c.Plan(routes[i][:], 1); err != nil {
+					b.Fatal(err)
+				}
+				i = (i + 1) % len(routes)
+			}
+		})
 	}
 }

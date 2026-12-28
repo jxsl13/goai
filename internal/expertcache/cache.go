@@ -98,6 +98,10 @@ func (c *Cache) Plan(routes []uint32, tokens int) ([]Pass, error) {
 			hits = append(hits, expert)
 		}
 	}
+	if len(missing) == 0 {
+		return []Pass{{Hits: c.placements(hits)}}, nil
+	}
+	idle = make([]int, 0, len(c.expertAt)-len(hits))
 	for slot, expert := range c.expertAt {
 		if expert == absent || c.selected[expert] == 0 {
 			idle = append(idle, slot)
@@ -155,7 +159,23 @@ func (c *Cache) load(experts, free []int) []Placement {
 		}
 		return -1
 	}
-	slices.SortStableFunc(free, func(a, b int) int { return cmp.Compare(value(a), value(b)) })
+	if len(experts) <= 8 {
+		// Decode needs only the first few victims. Move each minimum to
+		// the front without changing the order of tied candidates.
+		for i := range experts {
+			best := i
+			for j := i + 1; j < len(free); j++ {
+				if value(free[j]) < value(free[best]) {
+					best = j
+				}
+			}
+			slot := free[best]
+			copy(free[i+1:best+1], free[i:best])
+			free[i] = slot
+		}
+	} else {
+		slices.SortStableFunc(free, func(a, b int) int { return cmp.Compare(value(a), value(b)) })
+	}
 	loads := make([]Placement, len(experts))
 	for i, expert := range experts {
 		slot := free[i]

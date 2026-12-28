@@ -374,3 +374,54 @@ corresponding parent token IDs.
 ```sh
 go test ./backend/metal ./nlp/gpu -run 'StreamedExpertsQ8Capacity|StreamExpertsQ8MergeBudget|MergedExpertPrefill'
 ```
+
+## Selecting only the required evictions
+
+On f542946cb even an all-hit decode step sorted the idle slots of each
+layer. Update the scores as usual but return immediately when there
+are no misses. For up to eight loads, repeatedly move the least valuable
+slot to the front, preserving the order of the intervening slots.
+A swap can reverse a tie and change later placements. Larger loads
+keep the full stable sort.
+
+On an M2 Pro with Go 1.27.5, run the same benchmark with both versions
+of cache.go. The benchmark warms a 178-slot bank with 1024 batches of
+eight distinct IDs before timing. Four alternating pairs gave the
+following medians per single-layer placement.
+
+```sh
+go test ./internal/expertcache -run TestLoadStableVictims -bench BenchmarkPlanDecode -benchmem -benchtime=300ms
+```
+
+| Working set | Parent ns | Revised ns | Parent B | Revised B |
+|---|---:|---:|---:|---:|
+| 128 | 10962 | 419 | 4272 | 240 |
+| 192 | 15586 | 738 | 4272 | 834 |
+| 256 | 15562 | 1471 | 4265 | 1524 |
+
+Replay the report and fixed-ID traces from the eviction experiment
+at 96, 178 and 233 slots per layer. For each trace, visit each layer
+in first-seen order and preserve its batch order. Hash every pass's
+ordered hits and loads, including the slot IDs. All six digests matched.
+Time only single-row Plan calls, excluding hashing. At 178 slots the
+median of four replay averages fell from 14076 to 590 ns for reports
+(20520 calls) and 12274 to 640 ns for fixed IDs (10280 calls).
+
+For an end-to-end check, run the full UD-Q4_K_M model with 17000 MiB
+cached (233 slots per layer), 8192 context, one stream, prompt reuse
+off and 128 greedy outputs. Use the report subjects above with 512,
+1024, 2049 and 512 inputs in order. Alternate process order over six
+pairs. Total elapsed HTTP time for the four requests fell in all six
+pairs, with a median of 24.848 versus 24.323 s. Median decode rate
+on the third request rose from 32.43 to 33.69 tokens/s. This modest
+workload gain is consistent with saving less than a millisecond of
+host work per token. All runs recorded 9571 misses and 18.273 GB of
+expert reads. All 48 responses matched by generated IDs. The separate
+178-slot forced-history check above matched all 128 vocabulary rows.
+
+Two alternatives did not justify changing the defaults. Reassigning
+capacity to keep the first three layers fully cached reduced decode
+misses at 178 slots but increased them at 96 in the report replay.
+Splitting each of a missing expert's three reads in two increased
+median load time from 578 to 679 µs for Q4 and 806 to 888 µs for Q8
+over five rounds of 100 single-expert reads with up to eight workers.
