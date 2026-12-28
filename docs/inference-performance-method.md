@@ -1311,6 +1311,13 @@ Compare complete output and response time in both cases.
     separately from steady decode.
     [Packed router](perf-notes-omlx.md#packed-qwen-router-on-m2-pro).
 
+89. Before attributing different completions to an optimized kernel,
+    capture the actual server token IDs and replay its physical prompt
+    chunks. A direct call using the same checkpoint can cross a different
+    kernel threshold. Confirm that instrumentation preserves the original
+    output hash and exclude synchronized score reads from throughput runs.
+    [Server disagreement checks](inference-correctness.md#diagnose-a-disagreement-between-servers).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

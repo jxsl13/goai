@@ -1548,3 +1548,91 @@ The two engines matched text in 20 pairs and differed at 198 and
 In a separate four-pair run with the slower sorting packer and
 identical packed bytes, GoAI won 20 decode comparisons and all
 28 total times. Both runs favored oMLX decode at 74 inputs.
+
+## First differing Qwen3.6 server tokens
+
+Replayed the two unmatched 64-output requests from the
+[packed router comparison](#packed-router-serving-comparison) on
+`eec0589a4`. Use the same Qwen3.6-35B-A3B-4bit shards, oMLX 0.8.7,
+Go 1.27.5, 4096 context, one slot and no prompt reuse or speculation.
+Use three and forty report blocks respectively. Check the SHA-256
+of the little-endian 32-bit prompt IDs before running the model.
+
+Capture output IDs at `Request.append_output_token` in the local
+oMLX scheduler. In a separate process, also observe the last logit
+row returned by `VLMModelAdapter.__call__`. Align the 64 consecutive
+argmax IDs with the request's emitted IDs. Both runs reproduced the
+original text hashes. Reading scores synchronizes the GPU, so exclude
+these runs from performance measurements.
+
+For GoAI, submit the prompts through the serving engine and replay
+the greedy IDs through a sampler that records each vocabulary row.
+For the reference, use the bundled mlx-lm with `set_dtype(mx.float32)`
+on floating parameters, keeping the quantized codes. Start with an
+empty prompt cache per request, prefill the whole prompt, then feed
+one GoAI ID per step. Check that the reference itself picks every
+forced ID before using the history as a greedy regression fixture.
+
+The scores below are raw logits at the first disagreement, with
+one-based output positions. Each score pair uses the same prefix.
+
+| Inputs | Position | Candidate | ID | GoAI | oMLX server | FP32 mlx-lm |
+|---:|---:|---|---:|---:|---:|---:|
+| 198 | 39 | ` Data` | 2791 | 24.0732 | 24.000 | 24.0076 |
+| 198 | 39 | ` Metrics` | 52369 | 23.6319 | 24.375 | 23.8458 |
+| 2492 | 44 | ` many` | 1599 | 21.7559 | 21.250 | 21.7076 |
+| 2492 | 44 | ` exchanging` | 75743 | 21.3373 | 21.625 | 21.3874 |
+
+GoAI and the widened reference agreed on all 128 winners. The
+server chose the reference runner-up at both divergences. Neither
+was an exact tie. Across the 128 full-vocabulary rows, 126 met
+both prior thresholds of cosine at least 0.995 and softmax total
+variation at most 0.10. Maximum TV was 0.06414. Output 12 at 198
+inputs missed the cosine threshold at 0.99054 with TV 0.00179.
+Output 49 at 2492 inputs had cosine 0.97649 and TV 0.000022.
+The regression test checks finite scores and greedy winners.
+These results leave the two distribution differences unresolved.
+
+### Varying the reference prefill
+
+On the long prompt, native-precision mlx-lm with one prefill call
+first differed from GoAI at output 36. Holding back the last prompt
+token and processing the preceding 2491 IDs in one call gave the
+same first difference. Splitting those IDs into chunks of at most
+736 or 2048 tokens reproduced all 64 oMLX server IDs. On the short
+prompt, both a single pass and a 197-plus-one split reproduced
+GoAI. A direct native model call alone would therefore have
+misidentified the server's first difference.
+
+### Isolating the server prefill path
+
+The memory guard chose different widths between initial trials.
+Repeat with a fresh local oMLX process per variant and set
+`SchedulerConfig.prefill_step_size` to 256 before scheduler creation.
+Use a seven-input warmup, then the short and long requests. Verify
+the adapter sees 197 rows for the short prefill and nine batches
+of 256 followed by 187 for the long one. The final prompt token
+runs separately. Confirm zero cached tokens and compare all 64
+emitted IDs per case. Change only the named option per process.
+
+| oMLX configuration | 198 inputs | 2492 inputs |
+|---|---|---|
+| Control | Original server IDs | Original server IDs |
+| Skip fused routed-expert decode | Original server IDs | Original server IDs |
+| Skip fused top-k routing and its dependent expert fusion | Original server IDs | Original server IDs |
+| Raise Gated DeltaNet prefill minimum from 64 to 4096 | GoAI IDs | Native single-pass mlx-lm IDs |
+
+For the last trial, set `omlx.patches.qwen35_gdn_chunked._MIN_T`
+in the benchmark process before applying the prefill patch. Check
+the active threshold in the server log. The optimized Gated DeltaNet
+prefill changed both completions at fixed widths. Bypassing it
+resolved the short disagreement and moved the long one to output
+36. This establishes sensitivity to the reference execution path.
+It does not establish a defect in either implementation.
+
+Run both trained-model replay tests with local checkpoint directories.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MODEL9" GOAI_TEST_MLX_QWEN36_35B="$MODEL35" \
+  go test ./cmd/gollama -run '^TestMLXQwen3(5|6)ReportParity$' -count=1 -v
+```
