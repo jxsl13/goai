@@ -89,7 +89,7 @@ func testMappedGroupedPrompt(t *testing.T, qt gguf.QuantType, k int) {
 		for j := range all.Storage().F32() {
 			all.Storage().F32()[j] = float32(math.Cos(.073 * float64(j)))
 		}
-		for _, rows := range []int{1, 7, 8, 9, 17, 31, 32, 33, 65} {
+		for _, rows := range []int{1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65} {
 			x, err := all.Slice(0, 1, 1+rows)
 			if err != nil {
 				t.Fatal(err)
