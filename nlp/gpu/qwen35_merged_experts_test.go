@@ -157,9 +157,8 @@ func TestMergedExpertPrefillRejectsPartialChunks(t *testing.T) {
 	}
 }
 
-// Compare both sides of the short FP32 projection boundary using the
-// checkpoint whose expert groups and dense projections enable this path.
-func TestMLX4MergedExpertTail(t *testing.T) {
+func openMLX4ExpertBatch(t *testing.T, slots int) *batchedMetalDecoder {
+	t.Helper()
 	path := os.Getenv("GOAI_TEST_MLX_QWEN36_35B")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN36_35B")
@@ -175,13 +174,19 @@ func TestMLX4MergedExpertTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Version: 3, Metadata: meta, Tensors: tensors}}
-	defer raw.Close()
-	dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 2048, WithMetalKVPoolTokens(2048))
+	t.Cleanup(func() { raw.Close() })
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, slots, 2048, WithMetalKVPoolTokens(slots*2048))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dec.Close()
-	b := dec.(*batchedMetalDecoder)
+	t.Cleanup(dec.Close)
+	return dec.(*batchedMetalDecoder)
+}
+
+// Compare both sides of the short FP32 projection boundary using the
+// checkpoint whose expert groups and dense projections enable this path.
+func TestMLX4MergedExpertTail(t *testing.T) {
+	b := openMLX4ExpertBatch(t, 1)
 	const chunk = 512
 	run := func(prompt []int32, merged bool) []float32 {
 		t.Helper()

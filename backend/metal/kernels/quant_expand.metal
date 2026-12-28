@@ -386,3 +386,53 @@ kernel void qmatmul_mlx4(device const float *x [[buffer(0)]],
             if (col + c < n) out[ulong(row) * n + col + c] = total[c];
     }
 }
+
+// A pair of active streams can share every code and parameter load.
+// Each SIMD group produces four channels of both rows. Keep the FP32
+// dot products and reduction order of two independent qmatmul_mlx4 calls.
+kernel void qmatmul_mlx4_pair(device const float *x [[buffer(0)]],
+    device const uchar *weights [[buffer(1)]], device float *out [[buffer(2)]],
+    constant int *shape [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {
+    const uint k = shape[1], n = shape[2], col = 8*group + 4*simd;
+    const uint blocks = k/64, part = lane%4;
+    weights += ulong(col) * blocks * 36;
+    float sum[4][2] = {};
+    for (uint block = lane/4; block < blocks; block += 8) {
+        float4 even0[2], odd0[2], even1[2], odd1[2];
+        float inputs[2];
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 2; i++) {
+            device const float4 *xi = (device const float4 *)(x + i*k) + 16*block + 4*part;
+            const float4 x0 = xi[0], x1 = xi[1], x2 = xi[2], x3 = xi[3];
+            even0[i] = float4(x0.xz, x1.xz);
+            odd0[i] = float4(x0.yw, x1.yw);
+            even1[i] = float4(x2.xz, x3.xz);
+            odd1[i] = float4(x2.yw, x3.yw);
+            inputs[i] = dot((x0 + x1) + (x2 + x3), float4(1.0f));
+        }
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < 4; c++) {
+            device const uchar *row = weights + ulong(c)*blocks*36;
+            const uint2 q = mlx4_codes(row, 32*block + 8*part, true);
+            const uchar4 q0 = as_type<uchar4>(q.x), q1 = as_type<uchar4>(q.y);
+            const float4 lo0 = float4(q0 & 15), hi0 = float4(q0 >> 4);
+            const float4 lo1 = float4(q1 & 15), hi1 = float4(q1 >> 4);
+            const float2 params = mlx4_params(row, blocks, block);
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < 2; i++) {
+                float dotq = dot(even0[i], lo0) + dot(odd0[i], hi0) +
+                             dot(even1[i], lo1) + dot(odd1[i], hi1);
+                sum[c][i] += params.x * dotq + params.y * inputs[i];
+            }
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (ushort c = 0; c < 4; c++) {
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 2; i++) {
+            float total = simd_sum(sum[c][i]);
+            if (lane == 0) out[ulong(i)*n + col + c] = total;
+        }
+    }
+}

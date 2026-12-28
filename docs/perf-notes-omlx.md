@@ -2020,3 +2020,119 @@ rates include different token histories. Neither engine's speed
 establishes numerical correctness.
 A separate parent launch reproduced all seven revised GoAI text
 digests, including the two lengths that differed from oMLX.
+
+## Two-row MLX4 decode on M2 Pro
+
+Compare parent `6b510bca8` with the revised recorder on a 19-core
+M2 Pro, 32 GiB and Go 1.27.5. Use the same Qwen3.5-9B-4bit and
+Qwen3.6-35B-A3B-4bit checkpoints as above. The single-row 9B
+vocabulary head already read its 248320 × 4096 MLX4 matrix in about
+2.95 ms, equivalent to 194 GB/s of encoded weights. Changing the
+threadgroup size or combining residual addition with the projection
+did not produce a reliable full-model gain.
+
+With two active rows the parent packed activations into an eight-row
+half-precision matrix tile. Instead, read each group of weight codes
+and BF16 parameters once for both rows. A SIMD group computes four
+channels for both inputs with separate FP32 sums. The two-row kernel
+requires at least 512 inputs and outputs, input width divisible by
+256, output width divisible by eight and an eight-byte aligned weight
+offset. Keep the existing paths for other batch sizes and explicit
+FP32 requests. This also applies to eligible two-row prompt chunks.
+
+A separate experiment split the input dimension among SIMD groups.
+It helped some matrices but changed the reduction order. Two variants
+each changed a winner on the eight-stream 9B replay. The paired kernel
+keeps the single-row dot-product order. Run
+`go test ./backend/metal -run 'TestMLX4PairMatchesMatvec|TestMLX4ShortPrefill' -count=1`
+to compare with the original FP32 matvec and the dequantized CPU
+product, including guard rows and a value outside binary16 range.
+
+### Paired projection correctness
+
+Load each checkpoint once through the batched Metal decoder. Allocate
+eight slots with a 1024-token context and an 8192-token paged pool.
+Use two active sequences. Stream the first 96 IDs of the ten-block
+report into one sequence and start the other at offset 13. At every
+step feed the same IDs to the serial and paired paths and compare
+both complete vocabulary rows. Use fresh sequences between runs.
+The parent used half activations for eligible two-row products.
+The revised model uses FP32 for those products.
+
+| Model | Parent winners matching serial | Revised winners matching serial | Parent minimum cosine | Revised minimum cosine |
+|---|---:|---:|---:|---:|
+| Qwen3.5-9B | 192/192 | 192/192 | 0.99997933 | 0.99999996 |
+| Qwen3.6-35B-A3B | 186/192 | 192/192 | 0.98843635 | 0.99945364 |
+
+Also test the transition from prompt processing to paired decode.
+The first prototype changed the second client's completion after
+74 inputs on the 35B model. Serial GoAI and the bundled FP32
+mlx-lm reference both reproduced the parent text. Two 73-row
+cache spans had used a different projection path from standalone
+prefill. Keep the existing FP32 and grouped expert path when both
+cache-only spans have at least 32 rows and their total is below
+256. Mixed batches containing decode rows retain their prior
+prefill policy. The trained test runs the first branch beside
+the second and checks all 64 reference winners.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^TestMLX4PairedPromptDecode$' -count=1 -v
+```
+
+### Two-client serving protocol
+
+Use one server at a time with two slots, context 4096 per client,
+calibration off for GoAI, speculation off and no reuse. Warm each
+launch with seven inputs and 16 outputs. At each of one, three and
+eight report blocks, prepare Branch 0 and Branch 1 and release both
+clients from one barrier. Verify the input IDs, zero cached tokens
+and 64 greedy outputs per request. Measure per-client decode as
+63 divided by the time from first to last text. Take the median
+of the two rates for each run. Batch elapsed time ends when both
+requests finish. Alternate fresh process order in four pairs per
+model. Repeat separately with oMLX 0.8.7 and the same weights,
+using its 23 GiB process limit. A different history can affect
+measured throughput, so report text agreement separately.
+
+### Paired serving results
+
+The first four 35B pairs showed staggered first text in three
+candidate batches. Repeat four more pairs in reverse order and keep
+all eight. Use four pairs for 9B. The table shows median tokens/s
+per client and elapsed seconds for the whole batch.
+
+| Model | Inputs per client | Parent tok/s | Revised tok/s | Parent elapsed | Revised elapsed |
+|---|---:|---:|---:|---:|---:|
+| 9B | 74 | 23.56 | 29.44 | 3.152 | 2.605 |
+| 9B | 198 | 23.45 | 29.36 | 3.728 | 3.175 |
+| 9B | 508 | 23.47 | 29.25 | 5.223 | 4.685 |
+| 35B | 74 | 41.57 | 47.05 | 2.071 | 1.668 |
+| 35B | 198 | 41.40 | 46.80 | 2.092 | 1.902 |
+| 35B | 508 | 40.90 | 46.19 | 2.862 | 2.685 |
+
+All 144 timed responses matched by text digest across builds.
+Both throughput and elapsed time improved in 12 of 12 dense
+and 20 of 24 routed comparisons. In the four slower candidate
+batches, the two clients saw first text more than 100 ms apart.
+At 198 inputs this happened three times. Median elapsed time
+over the first four pairs rose from 2.092 to 2.185 seconds at
+that length. In the full eight pairs it fell to 1.902 seconds.
+First-text skew above 100 ms occurred once on the parent. These
+synchronized launches do not guarantee simultaneous admission.
+The change can affect near-tied predictions on other histories.
+
+The separate oMLX comparison used four alternating pairs on each
+model. GoAI completed all 24 batches sooner. It decoded faster
+in all 12 dense cases and one of 12 routed cases. Only 16 of 48
+client pairs had matching text across engines. Both clients agreed
+at 198 inputs on the dense model. For other lengths, account for
+different token histories when interpreting rates.
+
+| Model | Inputs per client | GoAI tok/s | oMLX tok/s | GoAI elapsed | oMLX elapsed |
+|---|---:|---:|---:|---:|---:|
+| 9B | 74 | 29.30 | 28.21 | 2.615 | 3.171 |
+| 9B | 198 | 29.27 | 28.14 | 3.181 | 4.122 |
+| 9B | 508 | 29.21 | 28.17 | 4.686 | 6.320 |
+| 35B | 74 | 47.04 | 48.14 | 1.662 | 2.050 |
+| 35B | 198 | 46.73 | 48.50 | 1.904 | 2.455 |
+| 35B | 508 | 46.07 | 48.12 | 2.687 | 3.489 |
