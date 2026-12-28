@@ -1375,6 +1375,15 @@ Compare complete output and response time in both cases.
     separately and compare token IDs for both streams.
     [MLX4 mixed steps](perf-notes-omlx.md#grouped-mlx4-prefill-during-active-decode).
 
+97. Verify startup and serving separately. Give each revision and
+    configuration its own empty calibration cache. Check for a fresh
+    measurement on an idle host and a cache hit on every restart.
+    Record the actual slot count, context, chunk size and speculation
+    mode. Increase active streams up to one below capacity before
+    admitting a late prompt. Count individual budget overruns and
+    compare per-client hashes within each build as well as across builds.
+    [Idle calibration replay](perf-notes-omlx.md#idle-cli-calibration-and-http-replay).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
