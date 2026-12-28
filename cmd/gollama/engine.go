@@ -184,8 +184,8 @@ func (cfg *settings) loadBatchOptions(raw *gguf.RawFileHandle) error {
 func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	config := gpu.BatchSchedulerConfig{
 		TokenBudget: plan.TokenBudget, PrefillBatch: plan.PrefillChunk, PrefillChunk: plan.PromptChunk,
-		MergedPrefill: plan.MergedPrefill,
-		ReusePrompt:   cfg.cachePrompt, Speculative: plan.Speculation, LookupLimit: plan.LookupLimit,
+		MergedPrefill: plan.MergedPrefill, SoloPrefillBatch: plan.SoloPrefillBatch,
+		ReusePrompt: cfg.cachePrompt, Speculative: plan.Speculation, LookupLimit: plan.LookupLimit,
 		Ngram:                     cfg.ngram,
 		DisableContinuousBatching: cfg.noContinuousBatching,
 	}

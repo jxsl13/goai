@@ -563,7 +563,7 @@ func TestCalibrationColdAnchor(t *testing.T) {
 // stream. The measurement must include the cost of both operations.
 type separatePromptDecoder struct{ timedPromptDecoder }
 
-func (*separatePromptDecoder) mixedProbeRows() int                 { return 56 }
+func (*separatePromptDecoder) promptProbeOrder() (int, bool)       { return 56, true }
 func (*separatePromptDecoder) mixedPromptRows(_, limit, _ int) int { return limit }
 func (*separatePromptDecoder) canMix(int, int) bool                { return false }
 func (*separatePromptDecoder) mixedStep([]gpudecode.BatchSequence, [][]int32, int, bool) ([]int32, gpudecode.BatchLogits, error) {
@@ -588,7 +588,7 @@ func TestCalibrateSeparatePromptFirst(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &separatePromptDecoder{}
 			run := calibrationRun{ctx: t.Context(), dec: d, positioner: d, tokens: []int32{1}, tokenBudget: tc.budget, poolPages: tc.pages, now: func() time.Time { return d.now }, deadline: d.now.Add(tc.duration)}
-			got, err := run.sharedPrompt(d, d, tc.slots, tc.context, 24*time.Millisecond)
+			got, err := run.sharedPrompt(d, d, tc.slots, tc.context, 56, 24*time.Millisecond)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -606,20 +606,60 @@ func TestCalibrateSeparatePromptFirst(t *testing.T) {
 	}
 }
 
-func TestMLX4MixedProbeRows(t *testing.T) {
+func TestMLX4PromptProbeOrder(t *testing.T) {
 	b := &batchedMetalDecoder{paged: &metalPagedKV{}, model: &Decoder{
 		qwen35: &qwen35Decoder{mlx4Experts: true}, blocks: []block{{moeBank: tailBank{grouped: true}}},
 	}}
-	if got := b.mixedProbeRows(); got != 56 {
+	if got, wide := b.promptProbeOrder(); got != 56 || !wide {
 		t.Fatalf("probe rows %d", got)
 	}
 	b.paged = nil
-	if b.mixedProbeRows() != 0 {
+	if rows, wide := b.promptProbeOrder(); rows != 0 || wide {
 		t.Fatal("unpaged decoder requested a probe")
 	}
 	b.paged = &metalPagedKV{}
 	b.model.blocks[0].moeBank = tailBank{}
-	if b.mixedProbeRows() != 0 {
+	if rows, wide := b.promptProbeOrder(); rows != 0 || wide {
 		t.Fatal("unsupported expert kernel requested a probe")
+	}
+}
+
+func TestCalibrateWidePromptFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		slots, context, budget, pages int
+		seconds, want                 int
+	}{
+		{"wide", 2, 1024, 0, 0, 9, 512},
+		{"exact", 2, 512, 512, metalKVPages(512), 9, 512},
+		{"short context", 2, 511, 0, 0, 9, 256},
+		{"token budget", 2, 1024, 511, 0, 9, 256},
+		{"pool", 2, 1024, 0, metalKVPages(512) - 1, 9, 256},
+		{"one stream", 1, 1024, 0, 0, 9, 256},
+		{"wide warmup only", 2, 1024, 0, 0, 6, 256},
+		{"neither fits", 2, 1024, 0, 0, 3, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &separatePromptDecoder{}
+			run := calibrationRun{ctx: t.Context(), dec: d, positioner: d, tokens: []int32{1},
+				tokenBudget: tc.budget, poolPages: tc.pages, now: func() time.Time { return d.now },
+				deadline: d.now.Add(time.Duration(tc.seconds) * time.Second)}
+			var cal Calibration
+			if err := run.prompts(&cal, d, tc.slots, tc.context, 24*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			got := 0
+			for _, sample := range cal.Prompt {
+				if sample.Prefill > 0 && got == 0 {
+					got = sample.Rows
+				}
+			}
+			if got != tc.want || d.active != 0 || d.now.After(run.deadline) {
+				t.Fatalf("first prefill %d, want %d, live %d, timings %+v", got, tc.want, d.active, cal.Prompt)
+			}
+			if tc.slots > 1 && (len(cal.Prompt) == 0 || cal.Prompt[len(cal.Prompt)-1].Rows != 56) {
+				t.Fatalf("missing mixed probe: %+v", cal.Prompt)
+			}
+		})
 	}
 }

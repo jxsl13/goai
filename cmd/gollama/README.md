@@ -640,6 +640,12 @@ the completion routes. To print the plan as JSON and exit, run
   it leaves up to 768 MiB of headroom for fluctuations between starts.
   Memory loss immediately reduces the limit when necessary.
   Explicit pool, context and fit constraints take precedence.
+- On M2 Pro, eligible paged MLX4 expert models measure the mixed step
+  before trying a 512-row prefill pass. A calibrated plan can use 512
+  rows for concurrent prompts and retain 256-row projections for a
+  lone prompt. The narrower width protects the original routing choices
+  on lone requests. See `goai_plan.solo_prefill_batch` in `/props` for
+  the optional lower limit. Explicit `--ubatch-size` takes precedence.
 - When calibration only measures a 256-row standalone prefill, the M2 Pro
   planner keeps its 512-row default for non-routed paged models if the
   same context and slots still fit. Qwen4 may give up 1/16 of the context. Explicit batch settings and comparisons

@@ -676,6 +676,36 @@ func TestMakePlanMergesExperts(t *testing.T) {
 		change(&cfg)
 		return cfg
 	}
+	t.Run("MLX4 standalone width", func(t *testing.T) {
+		cfg := base
+		cfg.parallel = 8
+		measured := &gpu.Calibration{Prompt: []gpu.PromptTiming{
+			{Rows: 512, Prefill: 674 * time.Millisecond},
+			{Rows: 56, Active: 1, Mixed: 159 * time.Millisecond},
+		}}
+		for _, tc := range []struct {
+			name             string
+			cal              *gpu.Calibration
+			mlx              bool
+			microBatch, want int
+		}{
+			{"wide", measured, true, 0, 256},
+			{"fallback", nil, true, 0, 0},
+			{"other weights", measured, false, 0, 0},
+			{"explicit width", measured, true, 512, 0},
+		} {
+			cfg.planning.mlx4Experts = tc.mlx
+			cfg.microBatch, cfg.batchSize = tc.microBatch, 2048
+			plan, err := MakePlan(planningHost(32), model, tc.cal, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := plannedSchedulerConfig(cfg, plan)
+			if config.PrefillBatch != 512 || config.SoloPrefillBatch != tc.want {
+				t.Errorf("%s: batch %d solo %d, want 512 and %d", tc.name, config.PrefillBatch, config.SoloPrefillBatch, tc.want)
+			}
+		}
+	})
 	for name, tc := range map[string]struct {
 		cfg           settings
 		cal           *gpu.Calibration

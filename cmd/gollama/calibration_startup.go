@@ -62,6 +62,8 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	cfg.planning.denseTiles = host.GPUName == "Apple M2 Pro" && raw.Metadata["general.architecture"] == "llama" &&
 		gate.GGType == uint32(gguf.Q4_K) && len(gate.Shape) == 2 && gate.Shape[0] >= 4096 && gate.Shape[1] >= 2048 &&
 		len(cfg.lora) == 0 && !model.RoutedDecode() && model.StatePerStream == 0
+	cfg.planning.mlx4Experts = raw.Metadata["general.architecture"] == "qwen35moe" &&
+		raw.Tensors["blk.0.ffn_gate_exps.weight"].GGType == uint32(gguf.MLX4)
 	initial, err := MakePlan(host, model, nil, cfg)
 	if err != nil {
 		return startupPlan{}, err

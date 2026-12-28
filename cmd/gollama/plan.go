@@ -31,6 +31,7 @@ const (
 
 type plannerSettings struct {
 	denseTiles       bool
+	mlx4Experts      bool
 	vision           visionMemory
 	draft            *gpu.ModelMemory
 	calibrate        calibrationMode
@@ -66,6 +67,8 @@ type Plan struct {
 	TokenBudget int
 	// PrefillChunk limits rows for a standalone prefill pass.
 	PrefillChunk int
+	// SoloPrefillBatch preserves the narrower projection width for a lone request.
+	SoloPrefillBatch int
 	// MergedPrefill limits a lone prompt's pass over several chunks that
 	// share one read of the expert weights. Zero disables such passes.
 	MergedPrefill int
@@ -344,6 +347,15 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if plan.DraftContext > 0 {
 		rows := user.draft.prefillRows(plan.PrefillChunk, min(plan.MaxContext, plan.DraftContext))
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("draft prefill limited to %d rows", rows))
+	}
+	// A full tile helps concurrent prompts, but the 512-row projection
+	// can change expert routing on a lone prompt. Retain the previous
+	// chunk size when calibration measured the wide tile first.
+	if host.GPUName == "Apple M2 Pro" && user.planning.mlx4Experts && request.Paged && user.microBatch == 0 &&
+		plan.PrefillChunk == defaultPrefillRows && cal != nil && len(cal.Prompt) > 0 &&
+		cal.Prompt[0].Rows == defaultPrefillRows && cal.Prompt[0].Prefill > 0 {
+		plan.SoloPrefillBatch = defaultPrefillRows / 2
+		plan.Reasons = append(plan.Reasons, "using 256-row projections for lone MLX4 prompts and 512 rows for concurrent prefill")
 	}
 	plan.TokenBudget = max(defaultPrefillRows, plan.PrefillChunk)
 	if limit := user.explicitTokenBudget(); limit > 0 {

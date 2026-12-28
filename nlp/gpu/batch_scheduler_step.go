@@ -250,6 +250,9 @@ func (s *BatchScheduler) run() {
 		}
 		step.alone = len(running) == 1 && !s.hasWaiting()
 		budget, prefillBatch := s.cfg.TokenBudget, s.cfg.PrefillBatch
+		if len(running) == 1 && s.cfg.SoloPrefillBatch > 0 {
+			prefillBatch = min(prefillBatch, s.cfg.SoloPrefillBatch)
+		}
 		background := len(running) == 1 && running[0].background
 		if background {
 			prefillBatch = min(prefillBatch, s.backgroundRows)

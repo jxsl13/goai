@@ -975,3 +975,57 @@ func TestMetalPromptInputs(t *testing.T) {
 		t.Fatal("staging shortened decode storage")
 	}
 }
+
+type prefillWidthDecoder struct {
+	lookupTestDecoder
+	widths []int
+}
+
+func (d *prefillWidthDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
+	rows := 0
+	for _, p := range prompts {
+		rows += len(p)
+	}
+	d.widths = append(d.widths, rows)
+	return d.lookupTestDecoder.Prefill(active, prompts)
+}
+
+func TestSoloPrefillBatch(t *testing.T) {
+	if _, err := newBatchScheduler(&schedulerTestDecoder{}, BatchSchedulerConfig{SoloPrefillBatch: -1}); err == nil {
+		t.Fatal("negative solo prefill limit accepted")
+	}
+	for _, tc := range []struct {
+		requests, solo int
+		want           []int
+	}{
+		{1, 0, []int{4}},
+		{1, 2, []int{2, 2}},
+		{2, 2, []int{8}},
+		{1, 16, []int{4}},
+	} {
+		d := &prefillWidthDecoder{}
+		d.slots = 2
+		s, err := newBatchScheduler(d, BatchSchedulerConfig{TokenBudget: 8, PrefillBatch: 8, SoloPrefillBatch: tc.solo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var streams []*BatchStream
+		for range tc.requests {
+			stream, err := s.Submit(t.Context(), BatchRequest{Prompt: []int{1, 2, 3, 4, 5}, MaxNew: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			streams = append(streams, stream)
+		}
+		go s.run()
+		for _, stream := range streams {
+			if got, err := stream.Next(t.Context()); err != nil || got != 6 {
+				t.Errorf("got %d, %v", got, err)
+			}
+		}
+		s.Close()
+		if !slices.Equal(d.widths, tc.want) {
+			t.Errorf("%d requests, solo %d: got %v, want %v", tc.requests, tc.solo, d.widths, tc.want)
+		}
+	}
+}

@@ -25,6 +25,10 @@ type BatchSchedulerConfig struct {
 	TokenBudget int
 	// PrefillBatch limits prompt-only iterations. Zero uses TokenBudget.
 	PrefillBatch int
+	// SoloPrefillBatch optionally lowers the prompt chunk size when only
+	// one request is running. Zero keeps PrefillBatch. MergedPrefill may
+	// still group several chunks while preserving their projection widths.
+	SoloPrefillBatch int
 	// DisableContinuousBatching defers prompt rows while any stream can
 	// decode a generated token. The default allows mixed prompt and decode steps.
 	DisableContinuousBatching bool
@@ -307,7 +311,8 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 }
 
 func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
-	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MergedPrefill < 0 || cfg.TargetStep < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
+	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.SoloPrefillBatch < 0 ||
+		cfg.PrefillChunk < 0 || cfg.MergedPrefill < 0 || cfg.TargetStep < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
 	}
 	if n := cfg.Ngram; n != (NgramLookup{}) && (cfg.Speculative != SpeculativePromptLookup || !n.valid()) {
