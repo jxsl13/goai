@@ -31,3 +31,18 @@ func TestQwen35Q8BlockMatrices(t *testing.T) {
 		}
 	}
 }
+
+func TestQwen35MLX4Experts(t *testing.T) {
+	banks := make(map[string]gguf.QuantTensor)
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Tensors: banks}}
+	for _, part := range []string{"gate", "up", "down"} {
+		banks["blk.0.ffn_"+part+"_exps.weight"] = gguf.QuantTensor{GGType: uint32(gguf.MLX4)}
+	}
+	if !qwen35MLX4Experts(raw, 1) || qwen35MLX4Experts(raw, 2) {
+		t.Fatal("expected exactly one complete MLX4 layer")
+	}
+	banks["blk.0.ffn_down_exps.weight"] = gguf.QuantTensor{GGType: uint32(gguf.Q8_0)}
+	if qwen35MLX4Experts(raw, 1) {
+		t.Fatal("accepted a mixed expert bank")
+	}
+}

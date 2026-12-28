@@ -1,5 +1,6 @@
 import io
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,6 +16,15 @@ class NativePrefillTest(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("-c") + 1], "{context_total}")
             self.assertEqual("--kv-unified-per-slot" in cmd, engine != "llama.cpp")
         self.assertIn("--kv-unified-per-slot", compare.server_command(args, "llama.cpp", 4))
+
+    def test_memory_guard_is_opt_in(self):
+        args = SimpleNamespace(omlx="omlx", mlx_model=Path("models/model"),
+                               dir=Path("trial"), omlx_memory_guard_gb=None)
+        self.assertNotIn("--memory-guard-gb", compare.native_command(args, "0"))
+        args.omlx_memory_guard_gb = 23
+        cmd = compare.native_command(args, "1")
+        self.assertEqual(cmd[cmd.index("--memory-guard-gb") + 1], "23")
+        self.assertEqual(cmd[cmd.index("--base-path") + 1], str(Path("trial/state-1")))
 
     def test_native_tokens_must_match_gguf_in_order(self):
         with patch.object(compare, "post", return_value=io.BytesIO(b'{"tokens":[3,2]}')):

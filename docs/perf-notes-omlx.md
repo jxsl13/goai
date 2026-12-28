@@ -1133,10 +1133,123 @@ time divided by candidate time. Values above one favor sharing.
 
 All generated IDs and all 25 FP32 vocabulary hashes agreed across launches.
 The benefit here is capacity and startup time. The 40-layer checkpoint
-has 16.875 GiB of expert banks by geometry. Full-model footprint and
-throughput against oMLX remain unmeasured.
+has 16.875 GiB of expert banks by geometry. The [full-model comparison](#full-qwen36-mlx4-on-m2-pro) below
+measures footprint and throughput against oMLX.
 
 ```sh
 GOEXPERIMENT=cgocheck2 go test ./backend/metal ./nlp/gpu -run 'MLX4|MLXMetal' -count=2
 go test -race ./backend/metal -run 'MLX4SharedBanks|MLX4ReleaseWithinScope' -count=3
+```
+
+## Full Qwen3.6 MLX4 on M2 Pro
+
+For #2363, compare ba2f379d6 and the revision on the same 40-layer
+[Qwen3.6-35B-A3B-4bit checkpoint](https://huggingface.co/mlx-community/Qwen3.6-35B-A3B-4bit/tree/38740b847e4cb78f352aba30aa41c76e08e6eb46)
+as oMLX 0.8.7. Verify all four shard hashes. Use a 19-core M2 Pro,
+32 GiB and Go 1.27.5. The safetensors headers give 18,119,393,280
+bytes for routed experts. Excluding vision and embeddings, counting
+all other language-model weights and eight of 256 experts gives
+1.670 GB per token in the file format. This is a byte estimate.
+GoAI expands the 8-bit router weights to FP32. A direct decoder
+load through five vocabulary rows peaked at 22.73 GB according to
+macOS time -l, including checkpoint loading.
+
+### Finding the crossover
+
+On the parent, prefill of 255 rows took 1129 ms while 256 took
+427 ms. The latter grouped assignments by expert. The revision
+enables grouping from one assignment per expert on average for
+this single-prompt MLX4 geometry. The minimum is 32 rows. Keep
+the original paths for decode, mixed requests and batches of at
+least 256 rows. For the new range, eligible dense projections use
+the FP32 tile as well. In dense rows the scale and bias pairs follow
+the codes. In expert banks each pair precedes its own 64 codes.
+
+For the report prefixes, run StepNLastInto four times per length
+and take the median after the first sweep. These direct measurements
+exclude the sampler and HTTP.
+
+| Rows | Parent ms | Revised ms |
+|---:|---:|---:|
+| 32 | 157.5 | 128.0 |
+| 64 | 291.6 | 169.1 |
+| 74 | 340.0 | 191.9 |
+| 128 | 563.1 | 258.8 |
+| 192 | 852.5 | 341.5 |
+| 255 | 1128.7 | 420.0 |
+| 256 | 427.1 | 427.2 |
+
+In a separate four-layer screen, computing gate and up inside
+one SIMD group removed a barrier but changed median generation
+time only from 445 to 444.5 ms. Discard that variant.
+
+### Serving the same weights
+
+Use the macOS 26–27 oMLX bundle, its native VLM engine with text
+inputs and MTP off. Its default balanced memory guard rejected the
+74-token request twice after warmup. Keep the guard enabled and set
+its process ceiling to 23 GiB for these comparisons. This is below the
+24.96 GiB recommended Metal working set. GoAI used one slot, context
+4096, calibration off and speculation off. The GGUF supplies tokenizer
+IDs only. Check them against oMLX for every prompt. Disable prompt
+reuse and require zero cached tokens in usage. Warm each process with
+seven inputs and 32 outputs. Request 64 greedy output tokens per case.
+
+Run the parent, revision and oMLX, then reverse that order. Repeat
+with the first two builds exchanged. Use one server at a time and
+three idle GPU samples before launch. The table gives medians across
+four launches per engine. First text and total request times are in
+seconds. Decode counts 63 tokens between the first and last text events.
+
+| Input | Parent first | Revised first | oMLX first | Revised tok/s | oMLX tok/s | Revised total | oMLX total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 74 first | 0.362 | 0.233 | 0.364 | 66.0 | 74.9 | 1.190 | 1.207 |
+| 74 repeat | 0.346 | 0.197 | 0.337 | 65.9 | 74.8 | 1.153 | 1.180 |
+| 136 | 0.631 | 0.289 | 0.443 | 66.3 | 74.7 | 1.240 | 1.288 |
+| 198 | 0.907 | 0.372 | 0.562 | 65.7 | 74.2 | 1.331 | 1.412 |
+| 260 | 0.470 | 0.472 | 0.674 | 66.0 | 74.3 | 1.426 | 1.522 |
+| 508 | 0.763 | 0.762 | 1.074 | 65.7 | 73.8 | 1.721 | 1.928 |
+| 2492 | 3.298 | 3.300 | 5.231 | 63.6 | 71.3 | 4.295 | 6.115 |
+
+The revision finished 27 of 28 paired requests sooner than oMLX.
+oMLX decoded faster at every length. A longer answer can reverse
+the total-time ranking. All 28 revised text digests matched the
+parent. Twenty matched oMLX. The engines differed at 198 and 2492
+inputs. No swap-outs were observed between warmup and the end of
+the measured requests.
+
+### Numerical checks
+
+Use the bundled mlx-lm at 0d4d3d04f8ab with floating weights and
+activations set to FP32 and the same quantized codes. Evaluate a
+causal 256-token forward pass and apply the head to positions ending
+at 32, 48, 64, 74, 96, 128, 160, 192, 224, 255 and 256 tokens.
+Compare every logit with a separate GoAI prefill of each prefix.
+Use the report plus held-out Go source, multilingual text and JSON.
+The checks require cosine at least 0.995 and softmax total variation
+at most 0.10. Count greedy matches separately.
+
+| Build | Rows passing both | Top token matches | Worst cosine | Maximum TV |
+|---|---:|---:|---:|---:|
+| Parent | 40/44 | 43/44 | 0.93653 | 0.04864 |
+| Grouping alone | 37/44 | 43/44 | 0.97560 | 0.06129 |
+| Grouping with FP32 | 41/44 | 43/44 | 0.98549 | 0.03385 |
+
+All three remaining cosine misses also missed on the parent. They
+are Go source at 256, multilingual text at 224 and JSON at 192.
+The largest TV among those rows was 0.000382. At 64 report tokens
+both GoAI builds and single-step GoAI chose 20406. MLX preferred
+35551 by 0.039 logits. These checks do not prove complete parity.
+
+For a two-engine replication, use a fresh results directory and the
+matching Qwen3.6 GGUF with llama-tokenize beside llama-server.
+
+```sh
+python3.11 internal/benchcompare/omlx_prefill.py \
+  --goai ./gollama --llama "$LLAMA_SERVER" --omlx "$OMLX_CLI" \
+  --gguf "$GGUF" --mlx-model "$MLX_MODEL" --dir mlx35-results \
+  --mlx-only --omlx-memory-guard-gb 23 --streams 1 --context 4096 \
+  --blocks 1 1 2 3 4 8 40 --warmup-output 32 --output 64
+GOAI_TEST_MLX_QWEN36_35B="$MLX_MODEL" go test ./cmd/gollama -run TestMLXQwen36ExpertPrefill
+go test ./backend/metal -run 'MLX4GroupedPromptF32|MetalMLX4Experts|Q8PrefillF32'
 ```

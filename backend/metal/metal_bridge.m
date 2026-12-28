@@ -6963,7 +6963,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         if (qtype == 1 || qtype == 30 || qtype == 1000 || (mapped && M >= 2 && (qtype == 12 || qtype == 14))) {
             void* rec = (__bridge void*)cmd;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void*)xb, wbuf, weightOffset,
-                (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch, 1);
+                (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch, 1, 0);
             if (rc != 0) return rc;
             recorder_end_active_compute_encoder(rec);
             encoded = true;
@@ -7015,7 +7015,7 @@ int mtl_qmatmul_resident_group(const float *x, float *out, int m, int k, const m
             buffers[i] = pool_buf((size_t)m * p->rows * sizeof(float));
             if (!buffers[i]) return -2;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void *)xb, p->weight, p->offset,
-                (__bridge void *)buffers[i], m, k, p->rows, p->qtype, 0, MTLProjectionScratch, 1);
+                (__bridge void *)buffers[i], m, k, p->rows, p->qtype, 0, MTLProjectionScratch, 1, 0);
             if (rc) return rc;
         }
         recorder_end_active_compute_encoder(rec);
@@ -10066,29 +10066,36 @@ static bool encode_paired_qk_decode(void *rec, void *x, void *weights, size_t of
     return true;
 }
 
-static id<MTLComputePipelineState> q8_prefill_f32_pipeline(void) {
+static id<MTLComputePipelineState> quant_prefill_f32_pipeline(bool mlx4) {
     if (!gDeviceIsM2Pro || !expert_pipelines()) return nil;
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> pipe;
-    dispatch_once(&init, ^{ pipe = make_quant_projection(@"q8_prefill_f32", 8); });
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipes[2];
+    dispatch_once(&init[mlx4], ^{
+        pipes[mlx4] = make_quant_projection(@"quant_prefill_f32", mlx4 ? 1000 : 8);
+    });
+    id<MTLComputePipelineState> pipe = pipes[mlx4];
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 128 ? pipe : nil;
 }
 
 int mtl_q8_prefill_f32_available(void) {
-    return ensure_init() == 0 && q8_prefill_f32_pipeline() != nil;
+    return ensure_init() == 0 && quant_prefill_f32_pipeline(false) != nil;
 }
 
-// Stage each Q8_0 weight tile once for up to 32 input rows. The activations,
-// dequantized weights and output stay in FP32.
-static bool encode_q8_prefill_f32(void *rec, void *x, void *w, size_t offset, void *out, int rows, int k, int n) {
-    // DeepSeek-V2-Lite's first FFN down projection needs the original
-    // path for finite logits on warmed, multi-chunk prompt requests.
-    if (k == 10944 && n == 2048) return false;
-    if (rows <= 64 || rows > 2048 || k < 512 || n < 512 || k % 32 || n % 64 ||
-        (size_t)k*n < (1u << 20) || rows > INT_MAX / MAX(k,n) || x == out) return false;
-    id<MTLComputePipelineState> pipe = q8_prefill_f32_pipeline();
+// Keep activations, dequantized weights and accumulation in FP32.
+static bool encode_quant_prefill_f32(void *rec, void *x, void *w, size_t offset, void *out,
+                                      int rows, int k, int n, bool mlx4) {
+    if (k < 512 || n < 512 || n % 64 || rows > INT_MAX / MAX(k,n) || x == out) return false;
+    if (mlx4) {
+        if (rows < 32 || rows >= 256 || k % 64) return false;
+    } else {
+        // DeepSeek-V2-Lite's first FFN down projection needs the original
+        // path for finite logits on warmed, multi-chunk prompt requests.
+        if (k == 10944 && n == 2048) return false;
+        if (rows <= 64 || rows > 2048 || k % 32 || (size_t)k*n < (1u << 20)) return false;
+    }
+    id<MTLComputePipelineState> pipe = quant_prefill_f32_pipeline(mlx4);
     if (!pipe) return false;
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.q8_0.prefill_f32");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, mlx4 ? @"qmatmul.mlx4.prefill_f32" : @"qmatmul.q8_0.prefill_f32");
     if (!enc) return false;
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
@@ -10101,11 +10108,12 @@ static bool encode_q8_prefill_f32(void *rec, void *x, void *w, size_t offset, vo
     return true;
 }
 
-int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf) {
+int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf, int groupedPrefill) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
     bool ordinaryCache = cacheWeights == MTLProjectionCache || cacheWeights == MTLProjectionRowCache;
-    if (qtype == 8 && encode_q8_prefill_f32(rec, xh, wbuf, weightOffset, oh, M, K, N)) return 0;
+    if ((qtype == 8 || (qtype == 1000 && groupedPrefill)) &&
+        encode_quant_prefill_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype == 1000)) return 0;
     if (M == 1 && encode_packed_iq_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
     if (!ordinaryCache && (qtype == 12 || qtype == 14) &&
         encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
@@ -11235,6 +11243,11 @@ static bool moe_can_group(int gateType, int downType, bool biased, bool squared,
     if (groupedPrefill && gDeviceIsM2Pro && qwen35 && rows > 64 && rows == batchRows) minimum = 2;
     // Retain the full batch's reduction order when only some rows reach the head.
     bool mlx4 = gateType == 1000 && downType == 1000;
+    // Qwen3.6 MLX4 reuses weights even at one assignment per expert
+    // on average. Keep the 32-row floor and the original batch width.
+    if (mlx4 && groupedPrefill && gDeviceIsM2Pro && quant_prefill_f32_pipeline(true)) {
+        minimum = 1;
+    }
     return batchRows >= 32 && (NSUInteger)batchRows * topK >= minimum * experts && (gateType == 12 || mlx4 || gptOSS || squared) &&
                     dim % 64 == 0 && hidden % 64 == 0 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
 }

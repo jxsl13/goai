@@ -75,6 +75,15 @@ def server_command(args, engine, width):
     return cmd
 
 
+def native_command(args, tag):
+    cmd = [str(args.omlx), "serve", "--headless", "--model-dir", str(args.mlx_model.parent),
+           "--base-path", str(args.dir / ("state-" + tag)), "--host", "{host}", "--port", "{port}",
+           "--no-cache", "--max-concurrent-requests", "{concurrency}"]
+    if args.omlx_memory_guard_gb is not None:
+        cmd.extend(["--memory-guard-gb", str(args.omlx_memory_guard_gb)])
+    return cmd
+
+
 def run(args):
     prompts = {}
     warm = "One useful characteristic of an apple is"
@@ -103,7 +112,9 @@ def run(args):
             [binary, "--version"], text=True, stderr=subprocess.STDOUT).strip()
 
     order = ORDER
-    if args.include_goai_mlx:
+    if args.mlx_only:
+        order = ("goai-mlx", "omlx", "omlx", "goai-mlx")
+    elif args.include_goai_mlx:
         first = ("omlx", "goai", "goai-mlx", "llama.cpp")
         order = first + first[::-1]
     for width in args.streams:
@@ -111,9 +122,7 @@ def run(args):
             native = engine == "omlx"
             tag = f"{width}-{index}"
             if native:
-                cmd = [str(args.omlx), "serve", "--headless", "--model-dir", str(args.mlx_model.parent),
-                       "--base-path", str(args.dir / ("state-" + tag)), "--host", "{host}", "--port", "{port}",
-                       "--no-cache", "--max-concurrent-requests", "{concurrency}"]
+                cmd = native_command(args, tag)
             else:
                 cmd = server_command(args, engine, width)
             spec = dict(command=cmd, env={"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
@@ -122,7 +131,7 @@ def run(args):
                     return verified_input(url, text, tokens[text], args.mlx_model.name if native else None, args.timeout)
 
                 send = partial(send_completion, native_model=args.mlx_model.name if native else None)
-                send(url, checked_row(warm), args.output, args.timeout)
+                send(url, checked_row(warm), args.warmup_output or args.output, args.timeout)
                 cases = []
                 for count in args.blocks:
                     rows = [checked_row(text) for text in prompts[width, count]]
@@ -137,14 +146,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("goai", "llama", "omlx", "gguf", "mlx-model", "dir"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--include-goai-mlx", action="store_true",
-                        help="also load the same native MLX checkpoint in gollama")
+    engines = parser.add_mutually_exclusive_group()
+    engines.add_argument("--mlx-only", action="store_true",
+                         help="compare only oMLX and GoAI on the native weights, using the GGUF for tokenization")
+    engines.add_argument("--include-goai-mlx", action="store_true",
+                         help="also load the same native MLX checkpoint in gollama")
+    parser.add_argument("--omlx-memory-guard-gb", type=int, help="override oMLX's process memory ceiling in GiB")
+    parser.add_argument("--warmup-output", type=int, help="warmup tokens (defaults to --output)")
     parser.add_argument("--streams", nargs="+", type=int, default=[1, 4])
     parser.add_argument("--blocks", nargs="+", type=int, default=[8, 40])
     parser.add_argument("--context", type=int, default=4096)
     parser.add_argument("--output", type=int, default=32)
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
+    if args.omlx_memory_guard_gb is not None and args.omlx_memory_guard_gb < 1:
+        parser.error("positive memory guard required")
+    if args.warmup_output is not None and args.warmup_output < 2:
+        parser.error("at least two warmup tokens required")
     if min(args.streams + args.blocks + [args.context, args.timeout]) < 1 or args.output < 2:
         parser.error("positive dimensions and at least two generated tokens required")
     for field in ("goai", "llama", "omlx", "gguf", "mlx_model"):

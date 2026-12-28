@@ -1267,6 +1267,15 @@ Compare complete output and response time in both cases.
     change to placement time. Report the full workload independently.
     [Expert placement costs](perf-notes-expert-cache.md#selecting-only-the-required-evictions).
 
+84. Sweep both sides of the expert grouping threshold on the full
+    checkpoint. A longer input finishing sooner can expose a dispatch
+    change. Compare grouping alone with grouping plus higher precision
+    in the dense projections feeding the router. Verify complete
+    vocabulary rows against an independent engine at fixed histories.
+    Separate first use from repeated uncached prompts and report time
+    to first text, decode, total time and output agreement independently.
+    [Full Qwen3.6 comparison](perf-notes-omlx.md#full-qwen36-mlx4-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
