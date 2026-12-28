@@ -2490,3 +2490,107 @@ GoAI finished sooner on all seven shapes. At four clients with
 fell by 47%. Across all shapes only 52 of 186 text digests agreed.
 Different generated histories and streaming behavior limit the
 comparison to end-to-end serving on these inputs.
+
+## Idle admission across the MLX4 projection boundary
+
+The 255-row cutoff selects a short projection kernel. At 256 rows
+the resident MLX4 expert path can already group eight assignments
+per expert on average. Ending admission at the smaller cutoff can
+leave peers processing many small prompt chunks after decoding starts.
+
+Compare `f5632be81` and the revised idle scheduler on the 19-core M2 Pro
+with 32 GiB, Go 1.27.5 and Qwen3.6-35B-A3B-4bit. Estimate the number of
+similar prompts using up to 512 rows, subject to the backend confirming
+grouping, slot count and token budget. When the planner picks 256 rows
+with a token budget of at least 512, count two passes for admission.
+This only changes when an idle scheduler stops waiting within its
+500 µs deadline. Each actual pass keeps its existing row limit.
+
+### Fixed 512-row passes
+
+Use the [short batch protocol](#http-prompt-groups) with eight output
+tokens throughout. For inputs longer than 74 tokens use the first
+four report IDs followed by three copies of IDs at zero-based offsets
+4 through 65 and the remaining eight IDs, then truncate. Start with
+3 × 161, 4 × 129, 5 × 97, 6 × 81, 7 × 74, 8 × 65, 4 × 74, 2 × 129
+and 3 × 74. Rotate by two each cycle. Run parent, revision, revision,
+parent with calibration off. Both scheduler variants described below
+use the same rule with this 512-row configuration.
+
+Medians in ms over six batches per build. From the earliest client
+send, record when the first client sees text, when every client has
+seen text and when every client has received its final text.
+
+| Clients | Inputs | First started | All started | All finished |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 129 | 381 → 383 | 381 → 383 | 528 → 530 |
+| 3 | 74 | 347 → 349 | 347 → 349 | 540 → 542 |
+| 3 | 161 | 609 → 638 | 881 → 638 | 1040 → 833 |
+| 4 | 74 | 454 → 424 | 686 → 424 | 848 → 642 |
+| 4 | 129 | 666 → 668 | 672 → 668 | 888 → 885 |
+| 5 | 97 | 439 → 632 | 1505 → 632 | 1682 → 874 |
+| 6 | 81 | 475 → 628 | 1428 → 628 | 1610 → 893 |
+| 7 | 74 | 456 → 654 | 1568 → 654 | 1787 → 941 |
+| 8 | 65 | 411 → 657 | 1666 → 658 | 1868 → 966 |
+
+All 252 responses matched the parent by text digest. At five to eight
+clients all 24 batches finished sooner. The first client waited up
+to 246 ms longer by median across these shapes. This latency comes
+from processing more rows before decoding, even though the admission
+deadline itself stays at 500 µs.
+
+### Automatic 256-row passes
+
+Repeat without forcing slot count, context, speculation or disabling
+calibration. Keep prompt reuse off. Use separate homes for each build.
+Run parent, a one-pass trial, then the two-pass revision with fresh
+calibration. Restart the revision and parent in reverse order with
+their respective caches. All plans picked eight slots, 256 standalone
+rows and 56 mixed rows. Context limits varied with available memory.
+The one-pass trial at seven clients with 74 inputs still took 1589 ms
+to finish by median over three batches. Waiting for enough peers to
+share two passes took 994 ms on that fresh launch.
+
+Use 4 × 65, 8 × 33, 4 × 74, 7 × 74, 4 × 129, 6 × 81, 3 × 74 and
+2 × 74 with the same rotation. Below are the medians in ms for parent
+and revision over six batches each, combining fresh and cached launches.
+
+| Clients | Inputs | First started | All started | All finished |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 74 | 281 → 282 | 282 → 282 | 431 → 430 |
+| 3 | 74 | 348 → 348 | 348 → 348 | 541 → 541 |
+| 4 | 65 | 444 → 373 | 545 → 374 | 729 → 591 |
+| 4 | 74 | 489 → 513 | 619 → 513 | 803 → 730 |
+| 4 | 129 | 524 → 717 | 1202 → 717 | 1369 → 939 |
+| 6 | 81 | 508 → 686 | 1224 → 686 | 1412 → 956 |
+| 7 | 74 | 491 → 708 | 1373 → 709 | 1588 → 994 |
+| 8 | 33 | 458 → 378 | 504 → 378 | 783 → 687 |
+
+All 228 text digests matched their counterparts. At seven clients
+the earlier client waited about 218 ms longer, while all clients
+received text 664 ms sooner. On the two- and three-client controls
+the median completion time changed by less than 1 ms.
+
+### Unequal lengths and longer decode
+
+Return to the fixed 512-row setup. Launch revision, parent, parent,
+revision. Repeat each case four times per launch and reverse the
+assignment of lengths to branch indices on alternate cycles. Use
+32 outputs for seven clients and eight otherwise. Times are medians
+in ms over eight batches per build.
+
+| Inputs by client | First started | All started | All finished | Matching texts |
+| --- | ---: | ---: | ---: | ---: |
+| 65, 129, 97, 129, 73 | 501 → 718 | 1428 → 792 | 1568 → 1014 | 38/40 |
+| 7 × 74 | 456 → 653 | 1660 → 654 | 2823 → 1926 | 56/56 |
+| 4 × 129 | 491 → 667 | 1431 → 668 | 1575 → 886 | 32/32 |
+| 97, 33, 33, 33, 33 | 366 → 366 | 367 → 367 | 609 → 608 | 40/40 |
+| 65, 161, 161, 161, 161 | 636 → 744 | 1761 → 1630 | 1919 → 1758 | 40/40 |
+| 2 × 74 | 281 → 282 | 281 → 282 | 430 → 430 | 16/16 |
+| 1 × 74 | 187 → 187 | 187 → 187 | 280 → 281 | 8/8 |
+
+Both text differences involved Branch 4 with 73 tokens in the first
+case. The parent produced two texts twice each. The revision produced
+one of those texts all four times. No projection kernel changed, but
+batch membership can affect rounding. These comparisons check
+repeatability and agreement with the parent. They do not measure independent accuracy.
