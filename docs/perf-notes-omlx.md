@@ -3211,3 +3211,27 @@ at 33 inputs in all six pairs and improved only three of six at
 1537 inputs. Keep the existing Metal kernel. The fixed assignment
 test identifies a cost boundary, but a kernel change also has to
 help the mix of tile sizes that the trained model actually produces.
+
+### Weight staging controls
+
+Repeat the fixed-route benchmark on `70d84455b` with the full
+checkpoint as tensor source. Use two series of 20 iterations per
+layout to screen variants. Compile the shader directly before each
+run and verify the dispatch and unchanged neighbors. Times below
+are mean milliseconds per layer across the two series.
+
+| Change | 8 hits | 7/9 hits | 16 hits | 15/17 hits |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | 5.08 | 6.73 | 9.36 | 10.29 |
+| Load one channel per lane across 64 channels | 5.02 | 6.80 | 9.49 | 10.31 |
+| Unpack two 32-bit words per lane | 5.08 | 6.78 | 9.49 | 10.33 |
+| Write live FP32 pairs directly | 5.05 | 6.69 | 9.22 | 10.17 |
+| Alternate two shared weight buffers | 5.50 | 8.17 | 11.77 | 12.54 |
+| Double the input slice to 64 | 5.51 | 7.72 | 10.59 | 11.27 |
+| Read codes before the first barrier | 5.09 | 6.67 | 9.35 | 10.21 |
+
+The double-buffer variant removed one barrier per input slice but
+raised static threadgroup memory from 8192 to 16384 bytes. It also
+slowed the eight-hit case that bypasses shared staging. A change to
+resource requirements can affect the entire compiled pipeline.
+None of these trials justified a production kernel change.

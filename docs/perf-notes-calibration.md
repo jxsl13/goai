@@ -8256,3 +8256,63 @@ For 16, 17 and 24 streams, the hashes of 40 greedy decode steps and
 the final FP32 logits matched the parent after 32 prompt tokens per
 stream. Test fresh allocations directly with
 `go test ./backend/metal -run 'FreshMetalBuffers|ZeroBufferReleaseWithinScope' -count=5`.
+
+## MLX tokenizer conversion and startup cache costs
+
+Compare `70d84455b` and the revised tokenizer loader on a 19-core
+M2 Pro with 32 GiB and Go 1.27.5. Measure the local calibration
+lookup separately from preparing the tokenizer. With a valid saved
+one-stream record and a fixed host description, time
+`makeCalibrationKey`, cache path derivation and `readCalibration`
+together. This includes the MLX fingerprint. Use ten calls per
+checkpoint and build. Median times were 13.1 and 13.2 ms on
+Qwen3.5-9B-4bit, 12.5 and 12.5 ms on Qwen3.6-35B-A3B-4bit.
+Every sample was under 18 ms. This isolates the cache operations
+in the 50 ms target from hardware probing and memory planning.
+
+Both local checkpoints have a 19,989,343-byte tokenizer.json and
+produced the same metadata digest. They exercise one tokenizer
+layout. Time conversion from in-memory JSON separately from loading
+weights and building runtime BPE indexes.
+
+```sh
+GOAI_BENCH_TOKENIZER_JSON="$MODEL35/tokenizer.json" CGO_ENABLED=0 go test ./nlp -run '^$' -bench '^BenchmarkBPEGGUFMetadataFromJSON$' -benchmem -benchtime=5x -count=3
+```
+
+Run the benchmark with the same test source on parent and revision,
+then in reverse order. Medians over six measurements per build follow.
+
+| Conversion | Parent | Revised |
+| --- | ---: | ---: |
+| Time | 451.7 ms | 177.7 ms |
+| Bytes allocated | 302,754,275 | 119,683,741 |
+| Allocations | 4,043,809 | 1,896,868 |
+
+The old converter built a complete tokenizer to identify the preset
+and vocabulary size, then parsed the same JSON and merge rules again.
+Share validation and preset recognition between callers. Skip the
+failed string-array decode for pair arrays. Generate padding only for
+undefined IDs. With a vocabulary size of 248320, SHA-256 of the entire
+JSON-serialized metadata map matched across both builds for both files.
+Check both merge formats, duplicates, sparse IDs, explicit empty tokens,
+added-token overrides and malformed inputs in the package tests.
+
+### Launch to first text
+
+Build Metal-enabled CLI binaries. Use one process at a time in order
+parent, revision, revision, parent, revision, parent, parent, revision.
+Set one slot, context 2048, calibration off, no prompt reuse, no
+projector and speculation off. Keep normal warmup. Poll the health
+endpoint every 10 ms and immediately request eight greedy tokens
+from the 74-token Branch 0 report. Measure from before launching
+the server. Include the first process in each median. Filesystem
+caches were not flushed.
+
+| Model | Ready ms, parent / revised | First text ms, parent / revised |
+| --- | ---: | ---: |
+| Qwen3.6-35B-A3B-4bit, four-layer extract | 1251 / 1002 | 1290 / 1040 |
+| Qwen3.5-9B-4bit, full | 2525 / 2249 | 2786 / 2509 |
+
+All eight responses per checkpoint matched by text digest. These are
+startup gains. The loader runs once per process, so the results do
+not imply faster steady-state token generation.

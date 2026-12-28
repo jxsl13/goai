@@ -2,6 +2,8 @@ package nlp_test
 
 import (
 	"fmt"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/nlp"
@@ -108,6 +110,10 @@ func FuzzBPEFromJSON(f *testing.F) {
 	f.Add([]byte(`{"model":{"type":"BPE","vocab":{"x":-1,"y":9999999}}}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		tok, err := nlp.BPEFromJSON(data)
+		_, metaErr := nlp.BPEGGUFMetadataFromJSON(data, 0)
+		if (err == nil) != (metaErr == nil) {
+			t.Fatalf("direct and metadata validation differ: %v vs %v", err, metaErr)
+		}
 		if err == nil && tok != nil {
 			_ = tok.Encode("hello world") // must not panic on a parsed tokenizer
 			if out, e := tok.ToJSON(); e == nil {
@@ -137,5 +143,62 @@ func TestBPEFromJSONRejectsImplausibleID(t *testing.T) {
 	ok := []byte(`{"model":{"type":"BPE","vocab":{"x":0,"y":7}}}`)
 	if _, err := nlp.BPEFromJSON(ok); err != nil {
 		t.Fatalf("plausible sparse ids must load: %v", err)
+	}
+}
+
+func TestBPEMetadataSparseTokens(t *testing.T) {
+	for _, merges := range []string{`["a b","a b"]`, `[ ["a","b"],["a","b"] ]`} {
+		data := []byte(fmt.Sprintf(`{"model":{"type":"BPE","vocab":{"a":0,"b":1,"ab":2,"":4,"old":5,"ignored":-1},"merges":%s},
+			"added_tokens":[{"id":5,"content":"new"},{"id":7,"content":"<|end|>"},{"id":-1,"content":"skipped"}]}`, merges))
+		meta, err := nlp.BPEGGUFMetadataFromJSON(data, 9)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []any{"a", "b", "ab", "[PAD3]", "", "new", "[PAD6]", "<|end|>", "[PAD8]"}
+		if got := meta["tokenizer.ggml.tokens"].([]any); !slices.Equal(got, want) {
+			t.Fatalf("tokens %v, want %v", got, want)
+		}
+		types := []any{int32(1), int32(1), int32(1), int32(5), int32(1), int32(4), int32(5), int32(3), int32(5)}
+		if got := meta["tokenizer.ggml.token_type"].([]any); !slices.Equal(got, types) {
+			t.Fatalf("types %v, want %v", got, types)
+		}
+		if got := meta["tokenizer.ggml.merges"].([]any); !slices.Equal(got, []any{"a b", "a b"}) {
+			t.Fatalf("merges %v", got)
+		}
+	}
+}
+
+func TestBPEMetadataRejectsInvalidJSON(t *testing.T) {
+	for _, data := range []string{
+		`{bad`, `{}`, `{"model":{"type":"Unigram","vocab":{"a":0}}}`,
+		`{"model":{"vocab":{"a":0},"merges":[["a"]]}}`,
+		`{"model":{"vocab":{"a":0},"merges":[["a","b","c"]]}}`,
+		`{"model":{"vocab":{"a":0},"merges":["a b",["a","b"]]}}`,
+		`{"model":{"vocab":{"a":0}},"added_tokens":[{"id":9999999999}]}`,
+	} {
+		_, direct := nlp.BPEFromJSON([]byte(data))
+		_, metadata := nlp.BPEGGUFMetadataFromJSON([]byte(data), 0)
+		if direct == nil || metadata == nil || direct.Error() != metadata.Error() {
+			t.Fatalf("input %q: direct %v, metadata %v", data, direct, metadata)
+		}
+	}
+}
+
+// BenchmarkBPEGGUFMetadataFromJSON isolates the tokenizer conversion at MLX startup.
+func BenchmarkBPEGGUFMetadataFromJSON(b *testing.B) {
+	path := os.Getenv("GOAI_BENCH_TOKENIZER_JSON")
+	if path == "" {
+		b.Skip("set GOAI_BENCH_TOKENIZER_JSON to a BPE tokenizer.json")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		if _, err := nlp.BPEGGUFMetadataFromJSON(data, 0); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
