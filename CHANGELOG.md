@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- M2 Pro now reuses MLX4 expert inputs across four output channels. On the full Qwen3.6-35B-A3B-4bit model, median 31-row direct prefill fell from 147 to 118 ms and decode after 508 inputs rose from 65.55 to 68.07 tokens/s (#2363).
+
 - On M2 Pro, single-prompt Qwen3.6-35B-A3B MLX4 prefill now groups expert work at 32–255 rows and retains FP32 activations for eligible dense projections. At 198 input tokens, median time to first text fell from 907 to 372 ms. Rounding can affect near-tied predictions (#2363).
 
 - The streamed expert cache skips eviction work on hits and selects up to eight victims without sorting every slot. On Qwen3.6-35B-A3B Q4 with 17000 MiB cached, median time for four requests fell from 24.85 to 24.32 seconds on M2 Pro (#1928).

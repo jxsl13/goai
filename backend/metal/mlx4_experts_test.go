@@ -25,7 +25,7 @@ func TestMetalMLX4Experts(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
-	for _, shape := range []struct{ dim, hidden int }{{256, 192}, {320, 128}, {640, 576}} {
+	for _, shape := range []struct{ dim, hidden int }{{256, 192}, {320, 128}, {640, 576}, {2048, 512}} {
 		dim, hidden := shape.dim, shape.hidden
 		const count, topK = 8, 3
 		seed := 0.0
@@ -166,4 +166,66 @@ func cmpF(a, b float32) int {
 		return 1
 	}
 	return 0
+}
+
+// Rotate the eight selected experts through a 256-expert bank. Repeating
+// a single route would allow the weights to stay hot between dispatches.
+func BenchmarkIndexedMLX4Experts(b *testing.B) {
+	if !metal.Available() {
+		b.Skip("requires Metal")
+	}
+	const dim, hidden, count, topK = 2048, 512, 256, 8
+	data, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{hidden, dim}, qmRand(dim*hidden, 83)), gguf.MLX4)
+	if err != nil {
+		b.Fatal(err)
+	}
+	experts := make([]gpudecode.MoEExpert, count)
+	for i := range experts {
+		experts[i] = gpudecode.MoEExpert{Gate: data, Up: data, Down: data}
+	}
+	dev := metal.Backend{}
+	bank, err := dev.UploadDecodeMoEExperts(experts, dim, hidden, uint32(gguf.MLX4), uint32(gguf.MLX4))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer bank.Close()
+	for _, rows := range []int{1, 8, 24} {
+		b.Run(fmt.Sprintf("rows=%d", rows), func(b *testing.B) {
+			input := make([]float32, dim*rows)
+			for i := range input {
+				input[i] = float32(math.Sin(.27 * float64(i)))
+			}
+			x := profileBuffer(b, input)
+			out := profileBuffer(b, make([]float32, len(input)))
+			var routes [count / topK]gpudecode.Buffer
+			for i := range routes {
+				scores := make([]float32, rows*count)
+				for row := range rows {
+					for j := range topK {
+						scores[row*count+(i*topK+row*7+j)%count] = float32(j + 1)
+					}
+				}
+				routes[i] = profileBuffer(b, scores)
+			}
+			for b.Loop() {
+				r, err := dev.NewDecodeRecorder()
+				if err != nil {
+					b.Fatal(err)
+				}
+				for _, logits := range routes {
+					if err = r.(gpudecode.MoERecorder).MoEAdd(x, logits, out, nil, bank, rows, topK, false, false, 1); err != nil {
+						break
+					}
+				}
+				if err == nil {
+					err = r.Finish()
+				}
+				r.Free()
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(b.Elapsed().Microseconds())/float64(b.N*len(routes)), "µs/layer")
+		})
+	}
 }

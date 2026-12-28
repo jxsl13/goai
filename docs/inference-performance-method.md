@@ -1276,6 +1276,14 @@ Compare complete output and response time in both cases.
     to first text, decode, total time and output agreement independently.
     [Full Qwen3.6 comparison](perf-notes-omlx.md#full-qwen36-mlx4-on-m2-pro).
 
+85. Rotate routed expert IDs across the entire bank when measuring
+    a decode kernel. A fixed route can turn a memory bandwidth test
+    into a cache hit test. Cross output width with the packed-code
+    arithmetic and verify the host grid uses the same width as the
+    shader. Check short indexed prompts and the first grouped width
+    before timing long generations on the complete checkpoint.
+    [MLX4 indexed experts](perf-notes-omlx.md#four-channel-indexed-mlx4-experts).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

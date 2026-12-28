@@ -122,39 +122,46 @@ kernel void qmatmul_q4_0_indexed(
     }
 }
 
+constant ushort indexedMLX4Channels [[function_constant(1)]];
+
 // MLX4 experts use the CPU's 36-byte groups in place. The first
 // word contains the BF16 parameters, followed by eight code words.
-inline float2 indexed_mlx4_dot(device const float *x, device const uchar *weights,
+inline float4 indexed_mlx4_dot(device const float *x, device const uchar *weights,
                                uint blocks, uint n, uint col, ushort lane) {
-    if (col >= n) return float2(0);
+    if (col >= n) return float4(0);
     const uint part = lane % 4;
     // Address rows only by adding offsets: subtracting an unsigned offset
     // from a device pointer wraps in 32 bits.
     device const uchar *rows = weights + ulong(col) * blocks * 36;
-    // An odd output count reuses the first row for the unused second channel.
-    const ulong next = col + 1 < n ? ulong(blocks) * 36 : 0;
+    const ulong stride = ulong(blocks) * 36;
     device const float4 *input = (device const float4 *)x + 4 * part;
-    float2 sum = 0.0f;
+    float4 sum = 0.0f;
     for (uint block = lane / 4; block < blocks; block += 8) {
         device const float4 *xi = input + 16 * block;
         const float4 x0 = xi[0], x1 = xi[1], x2 = xi[2], x3 = xi[3];
         const float4 even0 = float4(x0.xz, x1.xz), odd0 = float4(x0.yw, x1.yw);
         const float4 even1 = float4(x2.xz, x3.xz), odd1 = float4(x2.yw, x3.yw);
+        // The odd codes stay in their high nibbles. Scale the corresponding
+        // inputs once, then reuse them across output channels.
+        const float factor = indexedMLX4Channels == 4 ? 0.0625f : 1.0f;
+        const float4 hi0 = odd0 * factor, hi1 = odd1 * factor;
         const float inputs = dot((x0 + x1) + (x2 + x3), float4(1.0f));
         #pragma clang loop unroll(full)
-        for (uint channel = 0; channel < 2; channel++) {
-            device const uchar *r = rows + channel * next;
+        for (uint channel = 0; channel < indexedMLX4Channels; channel++) {
+            device const uchar *r = rows + (col + channel < n ? channel * stride : 0);
             device const uint *group = (device const uint *)r + 9 * block;
             const uint2 q = uint2(group[1 + 2 * part], group[2 + 2 * part]);
             const uchar4 q0 = as_type<uchar4>(q.x), q1 = as_type<uchar4>(q.y);
-            const float dotq = dot(even0, float4(q0 & 15)) + dot(odd0, float4(q0 >> 4)) +
-                               dot(even1, float4(q1 & 15)) + dot(odd1, float4(q1 >> 4));
+            const float dotq = dot(even0, float4(q0 & 15)) + dot(hi0, float4(indexedMLX4Channels == 4 ? (q0 & 240) : (q0 >> 4))) +
+                               dot(even1, float4(q1 & 15)) + dot(hi1, float4(indexedMLX4Channels == 4 ? (q1 & 240) : (q1 >> 4)));
             const uint pair = group[0];
             const float2 params = float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
             sum[channel] += params.x * dotq + params.y * inputs;
         }
     }
-    return float2(simd_sum(sum.x), simd_sum(sum.y));
+    #pragma clang loop unroll(full)
+    for (ushort c = 0; c < indexedMLX4Channels; c++) sum[c] = simd_sum(sum[c]);
+    return sum;
 }
 
 kernel void qmatmul_mlx4_indexed(
@@ -163,15 +170,16 @@ kernel void qmatmul_mlx4_indexed(
     device const uint *expert [[buffer(4)]], constant uint *shape [[buffer(5)]],
     uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],
     ushort simd [[simdgroup_index_in_threadgroup]]) {
-    threadgroup float2 projectedUp;
+    threadgroup float4 projectedUp;
     constexpr uint down = 0, gateUp = 1, squaredUp = 2;
     uint k = shape[0], n = shape[1], topK = shape[2], pass = shape[3], slot = group.y;
-    uint col = pass == gateUp ? 2*group.x : 4*group.x+2*simd;
+    // Gate and up share columns. Down uses both SIMD groups independently.
+    uint col = indexedMLX4Channels * (pass == gateUp ? group.x : 2*group.x + simd);
     uint blocks = k/64;
     bool upPass = pass == gateUp && simd == 1;
     device const uchar *bank = (upPass ? up : weights) + ulong(expert[slot])*n*blocks*36;
     device const float *x = input + ulong(pass == down ? slot : slot/topK)*k;
-    float2 sum = indexed_mlx4_dot(x, bank, blocks, n, col, lane);
+    float4 sum = indexed_mlx4_dot(x, bank, blocks, n, col, lane);
     if (pass == gateUp) {
         if (upPass && lane == 0) projectedUp = sum;
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -182,8 +190,9 @@ kernel void qmatmul_mlx4_indexed(
         sum *= sum;
     }
     if (lane == 0) {
-        if (col < n) out[ulong(slot)*n+col] = sum.x;
-        if (col+1 < n) out[ulong(slot)*n+col+1] = sum.y;
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < indexedMLX4Channels; c++)
+            if (col + c < n) out[ulong(slot)*n+col+c] = sum[c];
     }
 }
 
