@@ -471,3 +471,56 @@ These timings cover only the extract.
 ```sh
 go test ./nlp -run DeepSeekV4BF16Router -bench DeepSeekV4BF16Router -benchmem -count=4 -benchtime=250ms
 ```
+
+## Reusing Q8 input fragments
+
+On the M2 Pro, the CPU profile showed mostly waits and native calls.
+A wall-clock trace of a warm 371-token prefill on 38ba83c01 attributed
+429 ms to the overlapping shared and routed experts and 164 ms to
+query B and output A together. Measure the latter projections separately
+because their inputs are shared across thousands of output channels.
+
+Keep the 32-row tile. Each SIMD group now loads four input fragments
+and uses them for four adjacent eight-column blocks. This preserves
+the reduction order. A final partial tile reads its first valid block
+again for unused columns and suppresses their stores. Compare groups
+of 8, 16, 24, 48, 64 and 192 channels with a scalar dot product.
+
+In a two-pair screen, warm 371-token medians were 1021, 983 and 946 ms
+for 8, 16 and 32 output columns. Doubling the IQ expert tile width in
+a separate trial increased 129-token latency from 406 to 420 ms with
+less than 1% improvement at 1024. Keep that kernel unchanged.
+
+Use Go 1.27.5 with the four-layer Flash extract above. Set
+GOAI_BENCH_DEEPSEEK_V4_GGUF to its path. Compare the same benchmark
+on both kernels, alternating process order in four pairs. These are
+median milliseconds per layer-zero QMatMul including transfers.
+
+| Projection | 32 rows old → new | 115 rows old → new | 256 rows old → new |
+|---|---:|---:|---:|
+| Query B | 2.62 → 1.44 | 6.52 → 4.93 | 12.55 → 10.27 |
+| Output A | 2.68 → 2.08 | 6.40 → 5.83 | 12.62 → 10.10 |
+| Output B | 1.58 → 1.33 | 5.46 → 3.67 | 9.78 → 7.11 |
+
+```sh
+go test ./backend/metal -run GroupedQ8 -bench GroupedQ8DeepSeekV4 -benchtime=250ms -count=1
+```
+
+Repeat the preceding host experiment against 38ba83c01. In six pairs
+warm 371-token prefill fell from 1035 to 948 ms and 1024 tokens from
+2584 to 2443 ms. All 30 full-logit digest pairs matched. All 96 HTTP
+responses matched the parent by token ID. At 16 inputs median prefill
+rose from 86 to 88 ms. With 32 outputs and four alternating pairs,
+median server timings were as follows.
+
+| Input | Parent prefill s | New prefill s | Parent decode tok/s | New decode tok/s |
+|---|---:|---:|---:|---:|
+| 371 | 1.051 | 0.983 | 41.31 | 41.40 |
+| 1024 | 2.605 | 2.440 | 41.18 | 41.20 |
+| 2081 | 5.387 | 5.082 | 37.87 | 38.10 |
+
+For one output against llama-server b10566, median request times
+in ms were 95.6 vs 70.6 at 16 inputs, 255.9 vs 287.1 at 64,
+385.3 vs 376.3 at 129 and 956.4 vs 532.3 at 371. GoAI won six
+of six pairs at 64 and zero at each other length. First tokens
+matched across engines. The full model remains unmeasured.

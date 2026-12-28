@@ -21333,7 +21333,7 @@ int mtl_grouped_q8(void *handle, size_t offset, const float *x, float *out,
         [enc setBuffer:(__bridge id<MTLBuffer>)handle offset:offset atIndex:1];
         [enc setBuffer:result offset:0 atIndex:2];
         [enc setBytes:shape length:sizeof(shape) atIndex:3];
-        [enc dispatchThreadgroups:MTLSizeMake(n / groups / 8, (m + 31) / 32, groups)
+        [enc dispatchThreadgroups:MTLSizeMake((n / groups + 31) / 32, (m + 31) / 32, groups)
             threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
         [enc endEncoding];
         [cmd commit];

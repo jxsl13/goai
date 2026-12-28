@@ -1175,6 +1175,16 @@ Compare complete output and response time in both cases.
     including an input slice with an offset and a short final tile.
     [DeepSeek-V4 host work](perf-notes-deepseek4.md#batching-host-work-around-metal).
 
+74. Time GPU calls at their synchronization points. When shared CPU
+    work overlaps a kernel, attribute the elapsed interval to both
+    together. Then benchmark the individual projections at real shapes.
+    Hold the token tile fixed and sweep the output tile independently
+    to test input reuse. Include partially filled output groups and
+    compare every column with a scalar reference. Recheck full logits
+    and server latency because a faster projection may have little
+    effect on the request.
+    [Grouped Q8 input reuse](perf-notes-deepseek4.md#reusing-q8-input-fragments).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
