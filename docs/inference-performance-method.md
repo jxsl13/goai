@@ -1259,6 +1259,14 @@ Compare complete output and response time in both cases.
     the boundary below which grouping is still conditional.
     [Q8 capacity comparison](perf-notes-expert-cache.md#stable-q8-prefill-across-cache-sizes).
 
+83. Check the work done on cache hits. When a caller consumes only
+    the first few entries of a sorted list, benchmark stable partial
+    selection against the full sort. Replay the original routing order
+    and compare every assignment, including ties and empty slots.
+    Keep the number of transfers and bytes fixed when attributing a
+    change to placement time. Report the full workload independently.
+    [Expert placement costs](perf-notes-expert-cache.md#selecting-only-the-required-evictions).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
