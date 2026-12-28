@@ -269,3 +269,50 @@ func TestStreamedExpertsMixedGroupedPass(t *testing.T) {
 		t.Fatal("replaying the cached experts changed outputs or reloaded weights")
 	}
 }
+
+// The same 16 experts fit in one partial bank and require multiple
+// passes in the other. Capacity must not change the wide Q8 reduction.
+func TestStreamedExpertsQ8Capacity(t *testing.T) {
+	const experts, topK, dim, rows = 32, 4, 256, 32
+	raw, _ := writeExperts(t, experts, dim, dim, gguf.Q8_0, gguf.Q8_0)
+	batch := randomExpertBatch(rand.New(rand.NewPCG(4, 9)), rows, dim, experts)
+	clear(batch.scores)
+	for row := range rows {
+		for i := range topK {
+			batch.scores[row*experts+(row*topK+i)%16] = float32(i + 1)
+		}
+	}
+	var want []float32
+	for _, slots := range []int{8, 24, experts} {
+		stream, err := metal.Backend{}.NewExpertStream(raw, slots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close()
+		bank, err := stream.MapExperts(streamedNames)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer bank.Close()
+		group := bank.(interface{ GroupsExpertRows(int, int) bool })
+		if group.GroupsExpertRows(rows-1, topK) || group.GroupsExpertRows(rows, topK) != (slots < experts) {
+			t.Fatalf("unexpected grouping with %d slots", slots)
+		}
+		got := runExperts(t, bank, batch, rows, topK, nil)
+		if stream.Stats().Misses != 16 {
+			t.Fatalf("expected 16 experts with %d slots", slots)
+		}
+		if want == nil {
+			want = got
+			continue
+		}
+		if slots < experts && !slices.Equal(got, want) {
+			t.Fatalf("capacity changed grouped Q8 output with %d slots", slots)
+		}
+		for i, v := range got {
+			if !(math.Abs(float64(v-want[i])) <= 1e-4*(1+math.Abs(float64(want[i])))) {
+				t.Fatalf("slots=%d output %d: %g vs %g", slots, i, v, want[i])
+			}
+		}
+	}
+}

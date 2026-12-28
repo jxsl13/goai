@@ -140,9 +140,19 @@ func (s *expertStream) MapExperts(names [3]string) (gpudecode.Weight, error) {
 // GroupsExpertRows reports whether a single chunk already uses the
 // grouped kernel, regardless of which experts are currently cached.
 func (w *streamedExperts) GroupsExpertRows(rows, topK int) bool {
+	return w.groups(rows, rows, topK)
+}
+
+func (w *streamedExperts) groups(count, rows, topK int) bool {
 	g := w.geometry
+	// A partial Q8 cache can require several grouped passes. Select the
+	// same reduction on wide prompts even when every selection fits.
+	// Preserve the resident path if the entire bank fits.
+	if g.gateType == qtQ8_0 && g.downType == qtQ8_0 && w.cache.Slots() < g.experts && rows >= 32 && rows*topK >= 4*g.experts {
+		return true
+	}
 	return C.mtl_expert_stream_groups(w.bank.gateType, w.bank.downType, w.bank.dim, w.bank.hidden,
-		C.int(g.experts), C.int(topK), C.int(rows), C.int(rows)) != 0
+		C.int(g.experts), C.int(topK), C.int(count), C.int(rows)) != 0
 }
 
 func (w *streamedExperts) Close() error {
@@ -282,8 +292,7 @@ func (m decodeRecorder) streamExperts(x, logits, residual, selectionBias gpudeco
 			w.cache.Reset()
 		}
 	}()
-	if len(passes) > 1 || C.mtl_expert_stream_groups(w.bank.gateType, w.bank.downType, w.bank.dim, w.bank.hidden,
-		C.int(g.experts), C.int(topK), C.int(count), C.int(rows)) != 0 {
+	if len(passes) > 1 || w.groups(count, rows, topK) {
 		batch.grouped = 1
 	}
 	var selections [][]int32

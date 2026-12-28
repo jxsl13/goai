@@ -15,6 +15,8 @@ import (
 // token selects them. Every selected expert is computed, so this changes speed
 // and not the model. Each layer waits for its router, so use it only for
 // models that do not fit. Zero keeps all experts in memory.
+// Grouped and indexed projections can round differently. Wide Q8_0
+// batches use grouped projections at every partial cache size.
 //
 // Pass the same option to [ProfileGGUF], or see [ModelMemory.StreamExperts].
 func WithMetalExpertStream(slots int) MetalBatchOption {
@@ -29,7 +31,8 @@ type expertStreamDevice interface {
 type expertMemory struct {
 	shared        int64 // MLX4 bytes already allocated by the host and shared with Metal
 	experts, topK int
-	grouped       bool // all target gate banks support grouped streamed products
+	q4Gate        bool // all target gate banks use Q4_K
+	allQ8         bool // all target expert projections use Q8_0
 	// slot and draftSlot are the bytes of one expert in every target layer and
 	// in the layers of the next-token predictor.
 	slot, draftSlot int64
@@ -39,7 +42,7 @@ type expertMemory struct {
 
 // routedExperts returns the experts of a Qwen3.5 MoE checkpoint.
 func routedExperts(raw *gguf.RawFileHandle, layers, topK int) expertMemory {
-	m := expertMemory{topK: topK, grouped: true}
+	m := expertMemory{topK: topK, q4Gate: true, allQ8: true}
 	var mlx bool
 	for name, t := range raw.Tensors {
 		key, block := strings.CutPrefix(name, "blk.")
@@ -56,8 +59,11 @@ func routedExperts(raw *gguf.RawFileHandle, layers, topK int) expertMemory {
 			m.draftSlot += size
 			continue
 		}
+		if t.GGType != uint32(gguf.Q8_0) {
+			m.allQ8 = false
+		}
 		if kind == "ffn_gate_exps.weight" && t.GGType != uint32(gguf.Q4_K) {
-			m.grouped = false
+			m.q4Gate = false
 		}
 		if t.GGType == uint32(gguf.MLX4) && mlxbank.Shareable(t.Data) {
 			m.shared += int64(len(t.Data))
@@ -104,7 +110,7 @@ func (m ModelMemory) StreamExperts(slots int) (ModelMemory, error) {
 	// A wider batch can force an indexed projection into a grouped
 	// product with different rounding. Only reserve merge space for
 	// formats that can group a single chunk on their own.
-	if !e.grouped {
+	if !e.q4Gate && (!e.allQ8 || slots == e.experts) {
 		m.MergedExpertRow = 0
 	}
 	return m, nil

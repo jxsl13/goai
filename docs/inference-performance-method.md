@@ -1251,6 +1251,14 @@ Compare complete output and response time in both cases.
     capacity before attributing them to eviction.
     [Expert reuse measurements](perf-notes-expert-cache.md#ranking-experts-by-reuse).
 
+82. Check whether cache capacity changes the arithmetic kernel. Choose
+    two partial banks so a fixed set of experts fits in only one. Compare
+    complete vocabulary rows at forced histories across capacities, then
+    compare merged and separate passes. Hold chunk width fixed before
+    testing automatic placement. Keep an all-resident control and exercise
+    the boundary below which grouping is still conditional.
+    [Q8 capacity comparison](perf-notes-expert-cache.md#stable-q8-prefill-across-cache-sizes).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
