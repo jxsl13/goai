@@ -20,7 +20,7 @@ type fileTensor struct {
 	data  []byte
 }
 
-func writeCheckpoint(t *testing.T, cfg map[string]any, ts map[string]fileTensor) string {
+func writeCheckpoint(t testing.TB, cfg map[string]any, ts map[string]fileTensor) string {
 	t.Helper()
 	dir := t.TempDir()
 	js, err := json.Marshal(cfg)
@@ -178,6 +178,29 @@ func TestOpenPackedExpertGroups(t *testing.T) {
 		block := got[i*blockBytes:][:blockBytes]
 		if !bytes.Equal(block[:2], scales[i*2:][:2]) || !bytes.Equal(block[2:4], biases[i*2:][:2]) || !bytes.Equal(block[4:], codes[i*32:][:32]) {
 			t.Fatalf("group %d differs from checkpoint", i)
+		}
+	}
+}
+
+// BenchmarkOpenMLX4 measures reading and folding the three arrays of
+// an expert bank. Create the file outside the timed interval.
+func BenchmarkOpenMLX4(b *testing.B) {
+	const experts, rows, groups = 8, 512, 32
+	const n = experts * rows * groups
+	dir := writeCheckpoint(b, q4, map[string]fileTensor{
+		"experts.weight": {"U32", []int{experts, rows, 8 * groups}, make([]byte, 32*n)},
+		"experts.scales": {"BF16", []int{experts, rows, groups}, make([]byte, 2*n)},
+		"experts.biases": {"BF16", []int{experts, rows, groups}, make([]byte, 2*n)},
+	})
+	b.ReportAllocs()
+	b.SetBytes(n * blockBytes)
+	for b.Loop() {
+		ck, err := Open(dir)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if got := len(ck.Tensors["experts.weight"].Data); got != n*blockBytes {
+			b.Fatalf("got %d bytes, want %d", got, n*blockBytes)
 		}
 	}
 }

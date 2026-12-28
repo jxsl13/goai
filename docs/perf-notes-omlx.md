@@ -3235,3 +3235,63 @@ raised static threadgroup memory from 8192 to 16384 bytes. It also
 slowed the eight-hit case that bypasses shared staging. A change to
 resource requirements can affect the entire compiled pipeline.
 None of these trials justified a production kernel change.
+
+## Fixed-size MLX4 parameter copies
+
+Compare `d996e8b7f` and the revised loader on a 19-core M2 Pro with
+32 GiB and Go 1.27.5. Each group of 64 weights needs a two-byte BF16
+scale and a two-byte BF16 bias before its 32 packed code bytes. The
+parent passed each remaining parameter slice to a two-byte destination.
+The compiler emitted two calls to `runtime.memmove` per group. Bounding
+both source slices to two bytes let it emit halfword loads and stores
+instead. The layout, in-place traversal and overlapping code copy are
+unchanged. This is portable Go. Check generated code on each target
+because the compiler can make a different choice.
+
+Use the same benchmark source for both builds. With cgo disabled,
+build a test binary with `go test -c ./format/mlx`. Inspect
+`format/mlx.readQuantized` with `otool -tvV` on macOS. Run
+
+```sh
+CGO_ENABLED=0 go test ./format/mlx -run '^TestOpen' -bench '^BenchmarkOpenMLX4$' -benchmem -benchtime=100x -count=4
+```
+
+The benchmark writes an eight-expert stack with 512 rows per expert
+and 2048 weights per row before starting the timer. Measure the entire
+open and conversion of 4,718,592 bytes including the temporary scales
+and biases. Run parent, revision, revision, parent. Across eight
+measurements per build, median time fell from 1.288 to 0.827 ms.
+Both allocated about 5.27 MB in 99 allocations per open.
+
+### Checkpoint and serving controls
+
+In a fresh process, time `mlx.Open` with the CLI text filter excluding
+vision and visual tensors. Stop timing before hashing. In sorted name
+order write each tensor's name, shape and GGUF type as separate JSON
+lines to SHA-256, followed by its exact data bytes. The digests matched
+across builds on all three checkpoints. Use two reversed pairs for
+the 9B checkpoint and the four-layer extract. Use four pairs on the
+full 35B model, hashing the first pair and timing the remaining opens
+without a digest. Leave the filesystem caches in place.
+
+| Checkpoint | Text tensors | Tensor bytes | Median open, parent / revised |
+| --- | ---: | ---: | ---: |
+| Qwen3.6-35B-A3B-4bit four-layer extract | 76 | 2,471,983,232 | 708 / 473 ms |
+| Qwen3.5-9B-4bit | 427 | 5,038,041,600 | 1431 / 981 ms |
+| Qwen3.6-35B-A3B-4bit full | 733 | 19,570,631,936 | 7884 / 5995 ms |
+
+The full-model parent range was 7.82–8.48 s and the revised range
+was 5.93–6.26 s. For the serving check, repeat the
+[launch-to-first-text protocol](perf-notes-calibration.md#launch-to-first-text)
+with Metal-enabled binaries. Keep normal warmup, disable calibration,
+speculation, prompt reuse and the projector. Use one slot, 2048 context
+tokens, a 74-token input and eight greedy outputs. Include every launch
+in the medians over four processes per build.
+
+| Checkpoint | Ready ms, parent / revised | First text ms, parent / revised |
+| --- | ---: | ---: |
+| Four-layer extract | 1077 / 843 | 1120 / 883 |
+| Full 9B | 2466 / 1974 | 2735 / 2243 |
+
+All response digests agreed within each checkpoint. The full 35B
+measurement covers loading only. No steady-state kernel changed.
