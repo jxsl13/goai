@@ -187,8 +187,7 @@ func openMLX4ExpertBatch(t *testing.T, slots int) *batchedMetalDecoder {
 // checkpoint whose expert groups and dense projections enable this path.
 func TestMLX4MergedExpertTail(t *testing.T) {
 	b := openMLX4ExpertBatch(t, 1)
-	const chunk = 512
-	run := func(prompt []int32, merged bool) []float32 {
+	run := func(prompt []int32, chunk int, merged bool) []float32 {
 		t.Helper()
 		seq := b.NewSequence()
 		defer seq.Release()
@@ -231,10 +230,19 @@ func TestMLX4MergedExpertTail(t *testing.T) {
 	for i := range prompt {
 		prompt[i] = int32(100 + (17*i+i*i)%8191)
 	}
-	for _, n := range []int{544, 767, 768, 1023, 1152} {
-		want, got := run(prompt[:n], false), run(prompt[:n], true)
-		if !slices.Equal(got, want) {
-			t.Errorf("merged %d rows changed continuation logits", n)
+	for _, tc := range []struct {
+		chunk   int
+		lengths []int
+	}{
+		{256, []int{288, 384, 511, 544, 831, 1152, 1279}},
+		{512, []int{544, 767, 768, 1023, 1152}},
+	} {
+		for _, n := range tc.lengths {
+			want := run(prompt[:n], tc.chunk, false)
+			got := run(prompt[:n], tc.chunk, true)
+			if !slices.Equal(got, want) {
+				t.Errorf("merging %d rows in chunks of %d changed continuation logits", n, tc.chunk)
+			}
 		}
 	}
 }

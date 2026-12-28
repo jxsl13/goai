@@ -170,6 +170,26 @@ func TestMergedPrefillTail(t *testing.T) {
 	}
 }
 
+func TestMergedPrefillCalibratedCheckpoints(t *testing.T) {
+	const chunk = 256
+	for _, tc := range []struct {
+		pos, end, want int
+	}{
+		{0, 287, 256},   // tail too short
+		{0, 288, 288},   // first eligible tail
+		{0, 507, 507},   // before the first checkpoint
+		{0, 640, 512},   // retain the periodic checkpoint
+		{512, 832, 320}, // merge after a saved checkpoint
+		{512, 833, 256}, // the final page boundary is inside the tail
+	} {
+		step := batchIteration{mixed: new(mergeProbe), mergeRows: 2048, checkpointSpacing: 512, checkpointLimit: 32}
+		r := scheduledBatchRequest{seq: new(mergeSequence), pos: tc.pos, history: make([]int, tc.end+1), reusePrompt: true}
+		if got := step.mergedRows(&r, chunk, 4096); got != tc.want {
+			t.Errorf("cache rows [%d,%d): merged %d, want %d", tc.pos, tc.end, got, tc.want)
+		}
+	}
+}
+
 type tailBank struct {
 	gpudecode.Weight
 	grouped bool
@@ -184,7 +204,9 @@ func TestMLX4MergeTailEligibility(t *testing.T) {
 		want              bool
 	}{
 		{512, 512, 31, false}, {512, 512, 32, true}, {512, 512, 511, true}, {512, 512, 512, false},
-		{256, 256, 128, false}, {1024, 512, 256, true}, {1024, 512, 257, false}, {1536, 512, 128, false},
+		{128, 128, 64, false}, {256, 256, 31, false}, {256, 256, 32, true}, {256, 256, 255, true},
+		{256, 256, 256, false}, {1024, 256, 255, true}, {1280, 256, 32, false},
+		{1024, 512, 256, true}, {1024, 512, 257, false}, {1536, 512, 128, false},
 	} {
 		if got := d.mergeMLX4Tail(tc.full, tc.chunk, tc.tail); got != tc.want {
 			t.Errorf("%+v: got %v", tc, got)

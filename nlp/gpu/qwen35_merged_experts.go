@@ -65,11 +65,13 @@ func (b *batchedMetalDecoder) canMergeExpertTail(fullRows, chunk, tail int) bool
 	return b.model.mergeMLX4Tail(fullRows, chunk, tail)
 }
 
-// Short final passes reread weights used by earlier chunks. On M2 Pro
-// the savings disappeared as the combined pass approached 1536 rows.
+// Both the calibrated 256-row chunk and the default 512-row chunk
+// can share expert reads with a grouped tail. On M2 Pro the savings
+// disappeared as the combined pass approached 1536 rows.
 func (d *Decoder) mergeMLX4Tail(fullRows, chunk, tail int) bool {
 	const maxRows = 1280
-	return chunk == metalBatchTile && fullRows >= chunk && tail < chunk && fullRows <= maxRows-tail && d.groupsMLX4Prompt(tail)
+	return (chunk == metalBatchTile || chunk == metalBatchTile/2) &&
+		fullRows >= chunk && tail < chunk && fullRows <= maxRows-tail && d.groupsMLX4Prompt(tail)
 }
 
 func (d *Decoder) groupsMLX4Prompt(rows int) bool {

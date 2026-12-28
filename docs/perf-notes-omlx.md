@@ -2594,3 +2594,95 @@ case. The parent produced two texts twice each. The revision produced
 one of those texts all four times. No projection kernel changed, but
 batch membership can affect rounding. These comparisons check
 repeatability and agreement with the parent. They do not measure independent accuracy.
+
+## Partial MLX4 chunks with automatic planning
+
+On the 19-core M2 Pro with 32 GiB and Go 1.27.5, automatic calibration
+of Qwen3.6-35B-A3B-4bit selected 256 prefill rows and 56 mixed rows.
+The [partial chunk optimization](#partial-mlx4-prefill-chunks-on-m2-pro)
+only accepted 512-row chunks. With 321 input tokens, the decoder
+therefore read expert weights again for the last 64 cache rows after
+a full 256-row chunk. One token is reserved for sampling.
+
+Allow the same merging for 256-row chunks. Keep the 32-row minimum
+for grouped tails and the 1280-row cap on passes containing a tail.
+The dense projections still use their original chunk sizes. A required
+checkpoint or active stream can prevent merging. A request arriving
+mid-pass may wait longer because the scheduler checks the queue at
+the end of the combined pass.
+
+### Single-client timing
+
+Build parent `d3fdc62aa` and revision. Use separate empty calibration
+caches. Launch parent, revision, revision, parent. Check for fresh plans
+on the first launches and cache hits on the second. Use automatic
+context, parallelism and speculation. Disable the vision projector
+and prompt reuse. Each launch began after three 0% GPU samples a
+second apart. Warm with 37 input tokens and eight outputs.
+
+Send the first N tokens of the 24-block Branch 0 report to streaming
+`/v1/completions`. Request eight greedy tokens, ignore EOS and set
+repetition penalty to one. Verify the input and output counts and
+zero cached tokens. Run the lengths below twice per launch, rotating
+the order by two positions on the second cycle. Measure from send
+to the first nonempty text event. Medians in ms over four requests
+per build follow.
+
+| Inputs | Partial rows | Parent | Revised |
+| ---: | ---: | ---: | ---: |
+| 288 | 31 | 510.6 | 508.5 |
+| 289 | 32 | 507.3 | 467.4 |
+| 321 | 64 | 552.3 | 498.0 |
+| 385 | 128 | 626.8 | 571.4 |
+| 508 | 251 | 779.7 | 724.3 |
+| 513 | 0 | 698.1 | 699.5 |
+| 545 | 32 | 816.2 | 769.6 |
+| 641 | 128 | 935.9 | 874.0 |
+| 769 | 0 | 1002.4 | 1002.5 |
+| 833 | 64 | 1174.0 | 1102.6 |
+| 1024 | 255 | 1406.9 | 1368.7 |
+| 1153 | 128 | 1564.0 | 1527.8 |
+| 1281 | 0 | 1665.4 | 1671.1 |
+
+All 36 affected pairs improved and all 52 response texts matched
+by digest. The 31-row tail and exact multiples used the original
+path. At 508 inputs the revised latency still exceeds the 513-input
+case because a partial chunk uses different dense projections.
+
+### Prompt cache and continuation checks
+
+Repeat with default prompt caching, using the existing calibration
+caches in revision, parent, parent, revision order. Change the first
+token to 17656 plus the one-based request index including warmup,
+resetting the index per launch. Require zero cache hits. This time
+the GPU was already active before launch, with three samples each
+of 24/25/20%, 11/12/12%, 11/12/12% and 11/11/11%. Keep this run
+separate from the idle comparison.
+
+| Inputs | Parent ms | Revised ms |
+| ---: | ---: | ---: |
+| 288 | 530.6 | 534.8 |
+| 289 | 526.2 | 498.6 |
+| 321 | 570.4 | 526.3 |
+| 385 | 644.2 | 596.9 |
+| 508 | 806.1 | 768.5 |
+| 513 | 725.2 | 738.7 |
+| 545 | 848.5 | 860.9 |
+| 641 | 969.4 | 985.2 |
+| 833 | 1271.6 | 1250.7 |
+
+All 36 text digests matched. Every pair at 289, 321, 385 and 508
+inputs improved. The checkpoint at cache row 512 prevents the first
+two full chunks from absorbing the tail at 545 and 641 inputs.
+At 833 inputs the 320 rows after that checkpoint can merge.
+The checkpoint tests cover the stop at 512, resumption and a last
+full page inside a partial chunk.
+
+On the full checkpoint, compare merged and separate calls at seven
+synthetic cache lengths with 256-row chunks and five with 512-row
+chunks. All 24 vocabulary rows after continuation tokens 271 and
+16 were exactly equal. Run the tests with
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -run 'MergedPrefill|MLX4MergedExpertTail|MLX4MergeTailEligibility'
+```

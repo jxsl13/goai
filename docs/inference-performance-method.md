@@ -1400,6 +1400,15 @@ Compare complete output and response time in both cases.
     the scheduler's actual row and token limits intact.
     [MLX4 admission limits](perf-notes-omlx.md#idle-admission-across-the-mlx4-projection-boundary).
 
+100. Replay a verified optimization with the actual chunk sizes chosen
+     by fresh and cached startup plans. Sweep the remainder after
+     reserving the sampling token. Include zero, one below eligibility,
+     the first eligible remainder and the largest possible tail.
+     Compare continuation logits exactly when sharing reads preserves
+     the arithmetic. Repeat with prompt caching and cold prefixes to
+     expose checkpoint boundaries.
+     [Calibrated MLX4 tails](perf-notes-omlx.md#partial-mlx4-chunks-with-automatic-planning).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
