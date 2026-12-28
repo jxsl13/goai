@@ -1367,6 +1367,14 @@ Compare complete output and response time in both cases.
     requests and arrivals beyond the deadline as controls.
     [MLX4 prompt admission](perf-notes-omlx.md#idle-mlx4-prompt-admission-on-m2-pro).
 
+96. Submit a second prompt after a fixed token of an active stream.
+    Rotate chunk sizes on one loaded model and measure both the late
+    client's wait and the longest gap in the first stream. Leave margin
+    below the stall budget. Then repeat with fresh processes and pass
+    each measured plan to the scheduler. Record busy-host fallbacks
+    separately and compare token IDs for both streams.
+    [MLX4 mixed steps](perf-notes-omlx.md#grouped-mlx4-prefill-during-active-decode).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

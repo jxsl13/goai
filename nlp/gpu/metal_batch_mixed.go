@@ -8,6 +8,17 @@ import (
 
 const qwenMixedRows = 32
 
+// mixedProbeRows proposes a width for the planner to measure.
+// On M2 Pro, 56 grouped rows amortize expert reads with more headroom
+// under the default 200 ms stall budget than 64 rows.
+func (b *batchedMetalDecoder) mixedProbeRows() int {
+	const rows = 56
+	if b.paged != nil && b.mtp == nil && b.model != nil && b.model.groupsMLX4Prompt(rows) {
+		return rows
+	}
+	return 0
+}
+
 // Keep prompt and decode rows in one projection when they fit. For long
 // prompts, only trade extra iterations for a cheaper shared projection
 // at widths where this improves throughput.

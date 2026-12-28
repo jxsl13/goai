@@ -558,3 +558,68 @@ func TestCalibrationColdAnchor(t *testing.T) {
 		}
 	}
 }
+
+// These prompts run in a separate forward pass alongside the active
+// stream. The measurement must include the cost of both operations.
+type separatePromptDecoder struct{ timedPromptDecoder }
+
+func (*separatePromptDecoder) mixedProbeRows() int                 { return 56 }
+func (*separatePromptDecoder) mixedPromptRows(_, limit, _ int) int { return limit }
+func (*separatePromptDecoder) canMix(int, int) bool                { return false }
+func (*separatePromptDecoder) mixedStep([]gpudecode.BatchSequence, [][]int32, int, bool) ([]int32, gpudecode.BatchLogits, error) {
+	panic("separate prompt probe should not request a shared forward")
+}
+
+func TestCalibrateSeparatePromptFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		slots, context, budget, pages int
+		duration                      time.Duration
+		measured                      bool
+	}{
+		{"complete", 2, 1024, 0, 0, 2 * time.Second, true},
+		{"exact budget", 2, 1024, 57, 0, 2 * time.Second, true},
+		{"short budget", 2, 1024, 56, 0, 2 * time.Second, false},
+		{"short context", 2, 55, 0, 0, 2 * time.Second, false},
+		{"one slot", 1, 1024, 0, 0, 2 * time.Second, false},
+		{"one page", 2, 1024, 0, 1, 2 * time.Second, false},
+		{"partial", 2, 1024, 0, 0, 600 * time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &separatePromptDecoder{}
+			run := calibrationRun{ctx: t.Context(), dec: d, positioner: d, tokens: []int32{1}, tokenBudget: tc.budget, poolPages: tc.pages, now: func() time.Time { return d.now }, deadline: d.now.Add(tc.duration)}
+			got, err := run.sharedPrompt(d, d, tc.slots, tc.context, 24*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := PromptTiming{}
+			if tc.measured {
+				want = PromptTiming{Rows: 56, Active: 1, Mixed: 56*time.Millisecond + scriptedCalibrationTime(1, 512)}
+				if len(d.widths) != calibrationSteps || d.calls != calibrationSteps {
+					t.Fatalf("prefills %v decode count %d", d.widths, d.calls)
+				}
+			}
+			if got != want || d.active != 0 || d.now.After(run.deadline) {
+				t.Fatalf("timing %+v, want %+v, live %d, time %v", got, want, d.active, d.now)
+			}
+		})
+	}
+}
+
+func TestMLX4MixedProbeRows(t *testing.T) {
+	b := &batchedMetalDecoder{paged: &metalPagedKV{}, model: &Decoder{
+		qwen35: &qwen35Decoder{mlx4Experts: true}, blocks: []block{{moeBank: tailBank{grouped: true}}},
+	}}
+	if got := b.mixedProbeRows(); got != 56 {
+		t.Fatalf("probe rows %d", got)
+	}
+	b.paged = nil
+	if b.mixedProbeRows() != 0 {
+		t.Fatal("unpaged decoder requested a probe")
+	}
+	b.paged = &metalPagedKV{}
+	b.model.blocks[0].moeBank = tailBank{}
+	if b.mixedProbeRows() != 0 {
+		t.Fatal("unsupported expert kernel requested a probe")
+	}
+}

@@ -2218,3 +2218,57 @@ on other inputs.
 Run `go test ./nlp/gpu -run '^TestPromptPeerWindow$' -count=10`
 to check peer arrival, wakeups, cancellation, shutdown and skipped
 waits against a virtual clock.
+
+## Grouped MLX4 prefill during active decode
+
+On Qwen3.6-35B-A3B-4bit, a prompt arriving during decode runs a
+separate forward pass. The original early calibration probe only
+covered decoders that could combine the two operations. In two runs
+on M2 Pro, the parent measured only 256 mixed prompt rows at 402 and
+408 ms. Both exceeded the 200 ms stall budget, leaving the 32-row
+fallback. Measure a smaller grouped pass plus one decode before
+standalone prefill consumes the startup budget. The planner still
+requires a complete median within its budget to select 56 rows.
+
+For the width sweep, use two slots with 8192 tokens each, no prompt
+reuse and speculation disabled. Generate 32 greedy tokens from
+`mlxReportPrompt` with 1, 3 or 8 blocks. On token three, submit the
+same prompt with Branch 0 changed to Branch 1 for eight greedy tokens.
+Read both streams independently. Time the late client's first token
+and completion of both requests from token three. Record the longest
+subsequent inter-token gap in the first stream.
+
+Rotate 32, 40, 48, 56, 64, 80 and 112 rows by three positions between
+three repetitions on one loaded model. At 508 tokens, the maximum
+observed gaps for 56, 64, 80 and 112 rows were 188, 195, 224 and
+266 ms. Choose 56 for measurement to leave more margin. Both streams'
+combined token digest matched at each length across all 63 pairs.
+Different grouping can still change rounding on other inputs.
+
+For validation, launch parent `c835f1c59`, candidate, candidate and
+parent in separate processes on the 19-core M2 Pro with Go 1.27.5.
+Give `gpu.Calibrate` 20 seconds, pass the result to `MakePlan` and
+use `plannedSchedulerConfig` with `gpu.NewBatchScheduler`. Repeat
+each length three times per process without overriding chunk size.
+The parent picked 32 twice. The candidate measured 165 and 171 ms
+and picked 56 twice. Calibration took 13.3–14.4 s on the parent and
+15.1–15.7 s on the candidate.
+
+Medians in ms over six pairs per version, parent → candidate.
+
+| Tokens per prompt | Late first token | Both finished | Longest active gap |
+| ---: | ---: | ---: | ---: |
+| 74 | 347 → 284.5 | 738 → 702.5 | 128.7 → 160.8 |
+| 198 | 854 → 684 | 1204 → 1069 | 134.9 → 175.4 |
+| 508 | 2165 → 1652.5 | 2389 → 1951.5 | 143.8 → 182.3 |
+
+All 36 pairs reproduced their respective token digests. The largest
+individual gap reached 199.934 ms. A median calibration target cannot
+guarantee a maximum pause, particularly with more active streams.
+
+These are direct API measurements under load. GPU utilization sampled
+before opening the decoder was 19%, 94%, 94% and 94%. The API harness
+omitted the optional utilization check and wrote no serving cache.
+The CLI reported a busy GPU and kept 32 rows on both builds. Two
+further sets of 60 checks found no quiet window. The automatic startup
+path on an idle host remains unverified for this checkpoint.
