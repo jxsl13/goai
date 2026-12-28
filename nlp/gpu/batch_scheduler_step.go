@@ -355,10 +355,11 @@ func (s *BatchScheduler) waitForPromptPeers() {
 			first.preempted || first.mtp || first.drafts {
 			return
 		}
-		// Calibration can select 256 rows with a 512-token budget.
-		// Let peers share both passes. build still enforces each limit.
+		// With 256 rows per pass, collect peers for up to two passes.
+		// TokenBudget limits each pass independently, including when
+		// an explicit microbatch size sets both limits to 256.
 		peerRows := min(budget, metalBatchTile)
-		if budget == metalBatchTile/2 && s.cfg.TokenBudget >= metalBatchTile {
+		if budget == metalBatchTile/2 {
 			peerRows = metalBatchTile
 		}
 		peers := min(target, peerRows/rows)

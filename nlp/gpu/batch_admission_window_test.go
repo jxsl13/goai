@@ -15,7 +15,7 @@ func TestPromptPeerWindow(t *testing.T) {
 		name string
 		want time.Duration
 	}{
-		{"wide", 500 * us}, {"two-passes", 500 * us}, {"half-budget", 0}, {"token-limit", 0}, {"batch-limit", 0}, {"tile-limit", 0},
+		{"wide", 500 * us}, {"two-passes", 500 * us}, {"half-budget", 500 * us}, {"below-half", 0}, {"token-limit", 0}, {"batch-limit", 0}, {"tile-limit", 0},
 		{"three-fit", 500 * us}, {"three-ready", 0}, {"two-fit", 0}, {"no-groups", 0},
 		{"alone", 500 * us}, {"age", 150 * us}, {"expired", 0}, {"wake", 500 * us},
 		{"peer", 100 * us}, {"queued", 0}, {"closed", 100 * us}, {"canceled", 100 * us},
@@ -35,7 +35,7 @@ func TestPromptPeerWindow(t *testing.T) {
 					wake: make(chan struct{}, 1), stop: make(chan struct{}),
 					cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				switch tc.name {
-				case "wide", "two-passes", "half-budget", "token-limit", "batch-limit", "tile-limit":
+				case "wide", "two-passes", "half-budget", "below-half", "token-limit", "batch-limit", "tile-limit":
 					// Four 129-token prompts fill a 512-row pass exactly.
 					first.promptLen = 129
 					dec.model.blocks = []block{{moeBank: tailBank{grouped: true}}}
@@ -45,6 +45,8 @@ func TestPromptPeerWindow(t *testing.T) {
 						s.cfg.PrefillBatch = 256
 					case "half-budget":
 						s.cfg.PrefillBatch, s.cfg.TokenBudget = 256, 256
+					case "below-half":
+						s.cfg.TokenBudget = 255
 					case "token-limit":
 						s.cfg.TokenBudget = 511
 					case "batch-limit":
@@ -54,7 +56,7 @@ func TestPromptPeerWindow(t *testing.T) {
 						s.cfg.TokenBudget, s.cfg.PrefillBatch = 1024, 1024
 					}
 				case "three-fit", "three-ready", "two-fit", "no-groups":
-					s.cfg.PrefillBatch, s.cfg.TokenBudget = 256, 256
+					s.cfg.PrefillBatch, s.cfg.TokenBudget = 255, 255
 					first.promptLen = 74
 					dec.model.blocks = []block{{moeBank: tailBank{grouped: tc.name != "no-groups"}}}
 					s.waiting = append(s.waiting, &scheduledBatchRequest{})
@@ -129,24 +131,60 @@ func TestPromptPeerWindow(t *testing.T) {
 	}
 }
 
-func TestGroupedPromptSpans(t *testing.T) {
+func TestMLX4PromptGrouping(t *testing.T) {
 	for _, tc := range []struct {
-		rows []int
-		want bool
+		rows                      []int
+		decode                    int
+		pagedCache, grouped, fp32 bool
 	}{
-		{nil, false},
-		{[]int{74}, false},
-		{[]int{32, 32}, true},
-		{[]int{32, 31, 32}, false},
-		{[]int{73, 73, 73}, true},
-		{[]int{32, 32, 32, 32, 32, 32, 32}, true},
+		{nil, 32, true, false, false},
+		{[]int{74}, 0, false, true, true},
+		{[]int{32, 32}, 0, true, true, true},
+		{[]int{32, 31}, 0, true, true, false},
+		{[]int{16, 16}, 0, true, true, false},
+		{[]int{73, 73, 73}, 0, true, true, false},
+		{[]int{8, 8, 8, 8}, 0, true, true, false},
+		{[]int{8, 8, 8, 8}, 0, false, false, false},
+		{[]int{32, 32}, 1, true, false, false},
 	} {
 		spans := make([]metalTokenSpan, len(tc.rows))
+		start := tc.decode
 		for i, n := range tc.rows {
-			spans[i].rows = n
+			spans[i] = metalTokenSpan{start: start, rows: n}
+			start += n
 		}
-		if got := groupedPromptSpans(spans); got != tc.want {
-			t.Errorf("rows %v: got %t, want %t", tc.rows, got, tc.want)
+		grouped, fp32 := mlx4PromptGrouping(spans, tc.pagedCache)
+		if grouped != tc.grouped || fp32 != tc.fp32 {
+			t.Errorf("%+v: grouped=%t fp32=%t", tc, grouped, fp32)
 		}
+	}
+}
+
+func TestMLX4PeerPassBudget(t *testing.T) {
+	// Eight peers can be admitted together even with an explicit limit
+	// of 256. The last token of each request stays reserved for decode.
+	running := make([]*scheduledBatchRequest, 8)
+	for i := range running {
+		running[i] = &scheduledBatchRequest{
+			history: make([]int, 64),
+			stream:  &BatchStream{tokens: make(chan BatchToken, 1)},
+		}
+	}
+	var step batchIteration
+	for pass, rows := range []int{32, 31} {
+		step.build(running, 256, 256, 32, true, true, 2048)
+		if len(step.ready) != 0 || len(step.prefill) != len(running) {
+			t.Fatalf("pass %d: %d ready, %d prefilling", pass, len(step.ready), len(step.prefill))
+		}
+		for i, r := range step.prefill {
+			if got := len(step.groups[i]); got != rows {
+				t.Fatalf("pass %d peer %d: got %d rows, want %d", pass, i, got, rows)
+			}
+			r.pos += rows
+		}
+	}
+	step.build(running, 256, 256, 32, true, true, 2048)
+	if len(step.ready) != len(running) || len(step.prefill) != 0 {
+		t.Fatalf("expected all peers ready, got %d", len(step.ready))
 	}
 }
