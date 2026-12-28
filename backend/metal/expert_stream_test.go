@@ -218,3 +218,54 @@ func TestStreamedExpertsMatchResident(t *testing.T) {
 		})
 	}
 }
+
+// Every row selects both cached and missing experts. Their grouped outputs
+// must return to the original route order even across the two submissions.
+func TestStreamedExpertsMixedGroupedPass(t *testing.T) {
+	const experts, slots, topK, dim, rows = 32, 8, 4, 256, 129
+	raw, _ := writeExperts(t, experts, dim, dim, gguf.Q4_K, gguf.Q5_K)
+	dev := metal.Backend{}
+	stream, err := dev.NewExpertStream(raw, slots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	bank, err := stream.MapExperts(streamedNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bank.Close()
+	resident, err := dev.MapDecodeMoEExperts(raw, streamedNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resident.Close()
+	rng := rand.New(rand.NewPCG(45, 83))
+	warm := randomExpertBatch(rng, 1, dim, experts)
+	clear(warm.scores)
+	for i := range topK {
+		warm.scores[i] = float32(i + 1)
+	}
+	runExperts(t, bank, warm, 1, topK, nil)
+	before := stream.Stats()
+	batch := randomExpertBatch(rng, rows, dim, experts)
+	clear(batch.scores)
+	for row := range rows {
+		for i := range topK {
+			expert := (row+i/2)%topK + (i%2)*topK
+			batch.scores[row*experts+expert] = float32(topK - i)
+		}
+	}
+	want := runExperts(t, resident, batch, rows, topK, nil)
+	got := runExperts(t, bank, batch, rows, topK, nil)
+	if !slices.Equal(got, want) {
+		t.Fatal("mixed pass differs from resident execution")
+	}
+	after := stream.Stats()
+	if after.Hits-before.Hits != topK || after.Misses-before.Misses != topK || after.BytesRead != 2*before.BytesRead {
+		t.Fatalf("unexpected reads: before %+v after %+v", before, after)
+	}
+	if !slices.Equal(runExperts(t, bank, batch, rows, topK, nil), want) || stream.Stats().BytesRead != after.BytesRead {
+		t.Fatal("replaying the cached experts changed outputs or reloaded weights")
+	}
+}

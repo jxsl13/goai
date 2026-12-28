@@ -1222,6 +1222,15 @@ Compare complete output and response time in both cases.
     lookahead and remove the counters for throughput measurements.
     [Metal MoE dispatch audit](perf-notes-mla.md#counting-submitted-expert-work).
 
+79. Separate file-backed paging from explicit expert reads. Record
+    the selected plan, page-ins, swap-outs and per-request deltas for
+    expert hits, misses, bytes and read wait. Pin the same expert cache
+    size across builds. Reuse the process but disable prompt reuse to
+    distinguish warm weights from cached KV. Check both fixed routes
+    and natural prompts because they can select different numbers of
+    experts. Compare prefill and total request time separately.
+    [Overlapping expert reads](perf-notes-expert-cache.md#computing-cache-hits-during-reads).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
