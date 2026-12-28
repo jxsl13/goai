@@ -413,3 +413,61 @@ first-token choices matched. The full model remains unmeasured.
 ```sh
 go test ./backend/metal ./nlp -run 'IQRouteTable|IQExpert|DeepSeekV4PromptRows|DeepSeekV4HostProjectionChunks'
 ```
+
+## Batching host work around Metal
+
+On the four-layer DeepSeek-V4-Flash-UD-IQ1_S extract, CPUQ8K retried
+BF16 routing one row at a time. Use the exact GGUF batch product for
+8–32 rows and retain the existing fallback for shorter tails. Copy
+each embedding into its residual streams and distribute stream RMS,
+query RMS and rotary work over independent prompt rows. Within each
+row the reduction order stays fixed.
+
+On M2 Pro with Go 1.27.5, the 4096-input, 256-output router at 256 rows
+took 16.75 ms in the retry loop and 2.78 ms with 32-row tiles (medians of four
+benchmark runs). Allocations fell from 7943 to 229 per call while
+allocated bytes rose from 5.02 to 6.48 MB. A single 256-row product
+took 2.44 ms but allocated 15.4 MB. We kept the smaller tiles.
+In a separate two-pair screen, overlapping CPU key and GPU query
+projection saved 13 ms at 371 tokens but cost 12 ms at 129. We
+left projection scheduling unchanged.
+
+Compare against ce5fd2fc5 with Metal experts and 12 mapped attention
+projections. Use token ID (212 + 131 × i) mod 30000 starting at i = 0.
+In six alternating process pairs, start fresh decode states at 32,
+129, 371, 371 and 1024 tokens. Median time through final logits fell
+from 1226 to 1019 ms on the second 371 and from 3122 to 2581 ms at 1024.
+All 30 paired SHA-256 digests matched, each covering the full finite
+FP32 logits at the prompt boundary and after each forced ID 212–215.
+
+For HTTP, run gollama with -ngl auto -np 1 -c 4096 --no-mmproj
+--spec-type none. Request 32 greedy tokens ignoring EOS and verify
+zero cached tokens. Four alternating process pairs gave these medians.
+
+| Input | Parent prefill s | New prefill s | Parent decode tok/s | New decode tok/s | Parent total s | New total s |
+|---|---:|---:|---:|---:|---:|---:|
+| 371 | 1.252 | 1.049 | 41.15 | 41.21 | 2.008 | 1.802 |
+| 1024 | 3.209 | 2.625 | 41.01 | 40.97 | 3.965 | 3.382 |
+| 2081 | 6.564 | 5.483 | 38.00 | 38.14 | 7.382 | 6.343 |
+
+All 24 responses matched by token ID, as did 72 responses with eight
+outputs at context 1024 for lengths 8, 15, 16, 17, 32, 33, 64, 129
+and 371. Decode rates provide no clear evidence of a speedup.
+
+At context 1024 with one output and prompt caching disabled, compare
+against llama-server b10566 with -ngl all --skip-chat-parsing. Median
+request times in ms across six alternating pairs were as follows.
+
+| Input | GoAI | llama.cpp | GoAI wins |
+|---|---:|---:|---:|
+| 16 | 96.6 | 70.8 | 0/6 |
+| 64 | 277.9 | 287.5 | 6/6 |
+| 129 | 414.5 | 376.9 | 0/6 |
+| 371 | 1055.0 | 532.2 | 0/6 |
+
+All first tokens matched. The remaining gap grows at 371 tokens.
+These timings cover only the extract.
+
+```sh
+go test ./nlp -run DeepSeekV4BF16Router -bench DeepSeekV4BF16Router -benchmem -count=4 -benchtime=250ms
+```

@@ -183,8 +183,11 @@ func (m *QuantDeepSeekV4) decodeRows(ctx *backend.Context, st *DeepSeekV4DecodeS
 		return nil, err
 	}
 	x := make([]float32, rows*wide)
-	for i := range x {
-		x[i] = in[i/wide*c.Dim+i%c.Dim]
+	for row := range rows {
+		embedding := in[row*c.Dim:][:c.Dim]
+		for stream := range c.Streams {
+			copy(x[row*wide+stream*c.Dim:], embedding)
+		}
 	}
 	angles, compAngles := ropeAngles(m.rates, st.pos, rows), ropeAngles(m.compRates, st.pos, rows)
 	for l, layer := range m.Layers {
@@ -279,9 +282,11 @@ func (m *QuantDeepSeekV4) throughStreams(ctx *backend.Context, w *DeepSeekV4Hype
 func (m *QuantDeepSeekV4) streamWeights(ctx *backend.Context, w *DeepSeekV4HyperConnection, x []float32) ([]float32, error) {
 	wide := m.Config.Streams * m.Config.Dim
 	normed := make([]float32, len(x))
-	for i := 0; i < len(x); i += wide {
-		rmsNormUnitInto(normed[i:i+wide], x[i:i+wide], m.Config.Eps)
-	}
+	parallel.Rows(len(x)/wide, func(lo, hi int) {
+		for row := lo; row < hi; row++ {
+			rmsNormUnitInto(normed[row*wide:][:wide], x[row*wide:][:wide], m.Config.Eps)
+		}
+	})
 	input := tensor.WrapFloat32(tensor.Shape{len(x) / wide, wide}, normed)
 	// F32 GGUF projections accumulate in feature order even when batched.
 	// Decode each stream-mixing weight row only once per prompt chunk.
@@ -569,17 +574,19 @@ func (m *QuantDeepSeekV4) attend(ctx *backend.Context, st *DeepSeekV4DecodeState
 	if err != nil {
 		return nil, err
 	}
-	for row := range rows {
-		turn := angles[row*half:][:half]
-		for head := range c.Heads {
-			q := queries[(row*c.Heads+head)*dim:][:dim]
-			rmsNormUnitInto(q, q, c.Eps)
-			rotateTail(q, turn, 1)
+	parallel.Rows(rows, func(lo, hi int) {
+		for row := lo; row < hi; row++ {
+			turn := angles[row*half:][:half]
+			for head := range c.Heads {
+				q := queries[(row*c.Heads+head)*dim:][:dim]
+				rmsNormUnitInto(q, q, c.Eps)
+				rotateTail(q, turn, 1)
+			}
+			k := keys[row*dim:][:dim]
+			rmsNormInto(k, k, a.KVNorm, c.Eps)
+			rotateTail(k, turn, 1)
 		}
-		k := keys[row*dim:][:dim]
-		rmsNormInto(k, k, a.KVNorm, c.Eps)
-		rotateTail(k, turn, 1)
-	}
+	})
 	before := len(state.window) / dim // cached positions before the first row
 	state.window = append(state.window, keys...)
 	if a.Blocks != nil {
@@ -941,13 +948,27 @@ func clampedSwiGLU(ctx *backend.Context, w *nn.QuantSwiGLU, x *tensor.Tensor, li
 	return deepSeekV4HostProject(ctx, w.Down, tensor.WrapFloat32(tensor.Shape{x.Shape()[0], w.Down.In}, hidden))
 }
 
-// The host kernels preserve the single-row reduction order for batches
-// through 32 rows. Keep this width when the device can reuse expert
-// weights across a larger chunk.
+// Keep the packed CPU kernels within their 32-row limit even when Metal
+// reuses expert weights across a larger prompt chunk.
 func deepSeekV4HostProject(ctx *backend.Context, w *nn.QuantLinear, x *tensor.Tensor) ([]float32, error) {
 	rows := x.Shape()[0]
-	if rows <= qwen35PrefillRows || !canReuseQuantBuffers(ctx) {
+	if rows < 8 || !canReuseQuantBuffers(ctx) {
 		return qwen35Project(ctx, nil, w, x)
+	}
+	project := func(part *tensor.Tensor) ([]float32, error) {
+		// The BF16 router can use GGUF's exact batch product directly. The
+		// strict packed path otherwise retries one input row at a time.
+		if w.QT == gguf.BF16 && part.Shape()[0] >= 8 {
+			y, err := w.Forward(ctx, part)
+			if err != nil {
+				return nil, err
+			}
+			return qwen35ProjectionData(y), nil
+		}
+		return qwen35Project(ctx, nil, w, part)
+	}
+	if rows <= qwen35PrefillRows {
+		return project(x)
 	}
 	out := make([]float32, rows*w.Out)
 	for i := 0; i < rows; i += qwen35PrefillRows {
@@ -956,7 +977,7 @@ func deepSeekV4HostProject(ctx *backend.Context, w *nn.QuantLinear, x *tensor.Te
 		if err != nil {
 			return nil, err
 		}
-		y, err := qwen35Project(ctx, nil, w, part)
+		y, err := project(part)
 		if err != nil {
 			return nil, err
 		}
