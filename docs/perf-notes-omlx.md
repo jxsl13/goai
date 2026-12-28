@@ -3295,3 +3295,86 @@ in the medians over four processes per build.
 
 All response digests agreed within each checkpoint. The full 35B
 measurement covers loading only. No steady-state kernel changed.
+
+## Concurrent MLX checkpoint loading
+
+On a 19-core M2 Pro with 32 GiB and Go 1.27.5, compare `3435b9865`
+with two readers. Each reader handles a whole tensor, including the
+in-place expansion of the 4-bit blocks. Reads use explicit file offsets,
+so unrelated tensors in the same shard can proceed independently.
+The caller applies the filter serially in sorted name order. One extra
+goroutine can help if at least two tensors remain and GOMAXPROCS is
+above one. Join the readers before publishing results or closing
+shards. Report the first tensor read error in sorted order.
+
+### Choose the reader count
+
+Use a fresh process for every open. Time only the MLX reader with
+the CLI text filter. Start with a serial run, overlap packing with
+reading, then try two, three and four readers. Reverse the order on
+the smaller models. On the full 35B checkpoint compare four readers,
+serial, serial, four readers, then one packing worker, two readers,
+three readers and the reverse. These two-run averages are a screen.
+Filesystem caches were left in place.
+
+| Loader | Four-layer extract ms | Full 9B ms | Full 35B ms | Full 35B CPU s |
+| --- | ---: | ---: | ---: | ---: |
+| Serial | 510 | 1141 | 5595 | 5.39 |
+| One packing worker | 328 | 638 | 4483 | 5.85 |
+| Two readers | 245 | 498 | 4237 | 6.09 |
+| Three readers | 181 | 370 | 5086 | 7.60 |
+| Four readers | 154 | 308 | 5286 | 9.03 |
+
+Four readers were fastest for the smaller models. Two were fastest
+for the full 35B checkpoint and kept the extra temporary storage to
+one additional tensor's working buffers. More concurrency also raised
+the CPU time substantially. Use two readers as the portable limit.
+
+### Matched loader measurements
+
+Use four pairs per model in parent, revision, revision, parent,
+revision, parent, parent, revision order. The first pair hashes every
+text tensor after timing, following the [fixed-size copy protocol](#checkpoint-and-serving-controls).
+All digests matched, including the full 35B checkpoint's 733 tensors
+and 19,570,631,936 bytes. Report median open time over four runs per
+build. For process CPU time (user plus system) exclude the first
+pair to omit hashing. Report the median of peak memory footprints
+from macOS time -l in decimal GB.
+
+| Model | Open ms, parent / revised | CPU s, parent / revised | Peak GB, parent / revised |
+| --- | ---: | ---: | ---: |
+| Qwen3.6-35B-A3B-4bit four-layer extract | 406 / 226 | 0.41 / 0.46 | 2.574 / 2.585 |
+| Qwen3.5-9B-4bit | 842 / 467 | 0.87 / 0.95 | 5.245 / 5.248 |
+| Qwen3.6-35B-A3B-4bit full | 5556 / 4169 | 5.31 / 6.03 | 20.228 / 20.243 |
+
+Run the following with the same benchmark source on each revision.
+
+```sh
+CGO_ENABLED=0 go test ./format/mlx -run '^TestOpen' -bench '^BenchmarkOpenMLX4' -benchmem -benchtime=100x -count=4
+go test -race -cpu=1,2,8 ./format/mlx -count=10
+```
+
+With the same 4,718,592 bytes, one stack stayed serial (725 to
+735 µs) while eight independent matrices went from 832 to 617 µs.
+Use parent, revision, revision, parent order and take medians over
+eight benchmark measurements per build. The tests check sharded
+parameter triples, stateful filtering and multiple read failures.
+
+### End-to-end startup
+
+Use the [launch-to-first-text protocol](perf-notes-calibration.md#launch-to-first-text)
+with Metal-enabled gollama binaries and the same four-pair order.
+Keep the normal startup warmup and disable calibration, speculation,
+prompt reuse and the projector. Use one slot, 2048 context tokens,
+74 prompt IDs and eight greedy output tokens. Include all launches.
+
+| Model | Ready ms, parent / revised | First text ms, parent / revised |
+| --- | ---: | ---: |
+| Qwen3.6-35B-A3B-4bit four-layer extract | 738 / 561 | 776 / 600 |
+| Qwen3.5-9B-4bit | 1728 / 1359 | 1987 / 1618 |
+| Qwen3.6-35B-A3B-4bit full | 9214 / 7967 | 9422 / 8180 |
+
+All 24 response digests matched within their respective checkpoints.
+On the full 35B model three pairs improved and one took 69 ms longer.
+This change affects loading. Steady-state generation uses the same
+weights and kernels.

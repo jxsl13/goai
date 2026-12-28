@@ -1459,6 +1459,14 @@ Compare complete output and response time in both cases.
      cache effects.
      [MLX4 BF16 copies](perf-notes-omlx.md#fixed-size-mlx4-parameter-copies).
 
+107. Hold checkpoint bytes fixed and vary the number of independent
+     tensors. Compare serial loading, a packing worker and concurrent
+     readers. Sweep reader counts on both small and memory-intensive
+     models. Record wall time, process CPU time and peak footprint
+     separately. Check the full tensor digest, filter order and
+     deterministic failure handling before timing the server.
+     [Concurrent MLX loading](perf-notes-omlx.md#concurrent-mlx-checkpoint-loading).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
