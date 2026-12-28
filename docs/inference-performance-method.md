@@ -1293,6 +1293,15 @@ Compare complete output and response time in both cases.
     streamed text. A lower dispatch count can still increase latency.
     [Shared MLX4 expert](perf-notes-omlx.md#shared-mlx4-expert-on-m2-pro).
 
+87. Measure grouped projections by the number of tokens assigned to
+    each expert. The same prompt can contain one-row and full tiles.
+    If the packed values run along K, try computing the transposed
+    product so adjacent values belong to the same SIMD lane. Compare
+    loading fragments directly with staging them in threadgroup memory.
+    Force every partial tile length alongside full groups in a CPU
+    reference test. Check first use separately from warm throughput.
+    [MLX4 expert tiles](perf-notes-omlx.md#short-mlx4-expert-tiles-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
