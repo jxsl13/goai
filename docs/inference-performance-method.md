@@ -1194,6 +1194,16 @@ Compare complete output and response time in both cases.
     final partial tile as well as the full prompt chunk.
     [DeepSeek-V4 input projections](perf-notes-deepseek4.md#mapping-the-attention-inputs).
 
+76. Trace which rows feed the next layer and which update persistent
+    state. At the final layer, distinguish chunks with no requested
+    logits from those needing the last prediction. Keep cache writes
+    for every row and preserve absolute positions, rotary offsets and
+    the original projection dispatch. Compare cached values and partial
+    compressor buffers after each chunk, then check full logits over a
+    forced continuation. Report model depth because savings limited to
+    one layer have a larger relative effect on a shallow extract.
+    [Final-layer queries](perf-notes-deepseek4.md#skipping-unused-final-layer-queries).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

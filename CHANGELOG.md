@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- DeepSeek-V4 skips unused final-layer attention queries during prefill while retaining all key and compressor updates. On a four-layer Flash extract on M2 Pro, median hybrid prefill at 2081 inputs fell from 4.63 to 4.19 seconds (#2322).
+
 - DeepSeek-V4 can project Q5_K queries and Q8_0 keys and values on Metal above 32 prompt rows. On an M2 Pro, median 2081-token prefill fell from 5.06 to 4.62 seconds on a four-layer Flash extract. The changed reduction order can affect near-tied predictions (#2322).
 
 - On Apple M2, grouped Q8_0 Metal projections reuse input fragments across 32 output channels. Median warm prefill at 371 tokens fell from 1035 to 948 ms on the four-layer DeepSeek-V4 Flash extract (#2322).

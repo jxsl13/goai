@@ -21,10 +21,10 @@ type v4ProjectionMapper struct {
 	calls  int
 	groups int
 }
-type v4ProjectionProbe struct{ in, out, used, closed, minRows int }
+type v4ProjectionProbe struct{ in, out, used, closed, minRows, rows int }
 
 func (p *v4ProjectionProbe) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
-	if x.Shape()[1] != p.in || x.Shape()[0] < p.minRows || p.closed != 0 {
+	if x.Shape()[1] != p.in || x.Shape()[0] != p.rows || p.closed != 0 {
 		return nil, fmt.Errorf("unexpected projection %v", x.Shape())
 	}
 	p.used++
@@ -97,13 +97,29 @@ func TestDeepSeekV4MapAttention(t *testing.T) {
 	if _, err = m.MapAttention(dev); err == nil {
 		t.Fatal("replaced active mapping")
 	}
-	for _, rows := range []int{15, 16, 32, 33} {
-		if _, err = m.decodeRows(NewQuantProjectionContext(m.Out), m.NewDecodeState(), deepSeekV4TestPrompt(rows), true); err != nil {
+	last := m.projections[len(m.projections)-1]
+	for _, tc := range []struct {
+		rows   int
+		logits bool
+	}{{15, true}, {16, true}, {32, true}, {33, true}, {33, false}} {
+		rows := tc.rows
+		for _, p := range dev.mapped {
+			p.rows = rows
+			if rows < p.minRows {
+				p.rows = 0
+			} else if p == last.qa || p == last.qb || p == last.oa || p == last.ob {
+				p.rows = 0
+				if tc.logits {
+					p.rows = 1
+				}
+			}
+		}
+		if _, err = m.decodeRows(NewQuantProjectionContext(m.Out), m.NewDecodeState(), deepSeekV4TestPrompt(rows), tc.logits); err != nil {
 			t.Fatal(err)
 		}
 		for i, p := range dev.mapped {
 			want := 0
-			if rows >= p.minRows {
+			if p.rows > 0 {
 				want = 1
 			}
 			if p.used != want {

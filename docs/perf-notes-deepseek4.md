@@ -594,3 +594,64 @@ The table shows maxima across its 16 full-vocabulary comparisons.
 
 The changed accumulation order can flip near ties. Use -ngl 0 for
 the CPU reference. Full-model quality and performance remain unverified.
+
+## Skipping unused final-layer queries
+
+Every layer must update its sliding window, compressed keys and indexer
+state for the full input. Earlier layers must also produce all rows
+for the next layer. At the last layer a prompt chunk without logits
+can stop after the cache updates. Only the final query contributes to
+the first prediction. Skip the other query and output projections,
+attention reads and residual stream updates. Select the projection
+backend using the original chunk size so the surviving row follows
+the same reduction path. Advance its local position, window offset
+and rotation slice together.
+
+Compare against 7f811c415 on M2 Pro with Go 1.27.5 using the four-layer
+Flash extract and token sequence from the host experiment above. In six
+alternating process pairs, warm 371-token prefill through final logits
+fell from 877 to 801 ms and 1024 tokens from 2219 to 2029 ms. All 30
+paired digests matched across the full FP32 vocabulary at the prompt
+boundary and four teacher-forced continuation steps.
+
+On both quantized and floating-point fixtures, run every attention
+layout as the final layer. Alternate cache-only and last-query chunks
+of lengths 33, 105, 5, 7 and 1. Compare window contents, compressed
+keys, pending compressor values and index state exactly with the
+all-query path, and compare each retained output within 0.0001.
+
+```sh
+go test ./nlp -run 'DeepSeekV4TrailingQueries|DeepSeekV4MapAttention|QuantDeepSeekV4ChunksMatchSteps'
+```
+
+Using the preceding HTTP protocol with four alternating pairs and
+zero cached tokens, the table gives median prefill in seconds.
+CPU uses -ngl 0 with context 1024 and eight outputs. Hybrid uses
+-ngl auto with context 4096 and 32 outputs.
+
+| Backend | Input | Parent | Revised |
+|---|---:|---:|---:|
+| CPU | 32 | 0.726 | 0.693 |
+| CPU | 129 | 2.818 | 2.657 |
+| CPU | 371 | 8.058 | 7.629 |
+| Hybrid | 371 | 0.908 | 0.847 |
+| Hybrid | 1024 | 2.207 | 2.024 |
+| Hybrid | 2081 | 4.631 | 4.186 |
+
+All 24 CPU and 96 hybrid responses matched the parent by token ID.
+At 2081 inputs hybrid decode stayed near 38.2 tokens/s. At 16 inputs
+the median total time for eight outputs rose from 244 to 246 ms.
+
+With one output, context 1024 and six alternating process pairs
+against llama-server b10566, the median request times were as follows.
+
+| Input | GoAI ms | llama.cpp ms | GoAI wins |
+|---|---:|---:|---:|
+| 16 | 93.1 | 70.8 | 0/6 |
+| 64 | 238.4 | 287.3 | 6/6 |
+| 129 | 339.9 | 376.4 | 6/6 |
+| 371 | 811.4 | 532.4 | 0/6 |
+
+First tokens matched across engines. Only one layer skips queries,
+so the relative gain on this four-layer extract should not be
+extrapolated to the unmeasured 43-layer model.
