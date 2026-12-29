@@ -346,10 +346,9 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 
 const densePromptPeers = 8
 
-// Collect fresh text requests before cache lookup. Reusable prompts
-// still require private checkpoints when choosing the scoring pass.
-func (r *scheduledBatchRequest) freshBatchPrompt() bool {
-	return r.promptLen >= 2 && r.pos == 0 && !r.preempted && !r.mtp && !r.drafts &&
+// Short text prompts may fit the same pass before or after a cache hit.
+func (r *scheduledBatchRequest) batchPrompt() bool {
+	return r.promptLen-r.pos >= 2 && !r.preempted && !r.mtp && !r.drafts &&
 		!r.background && r.lora == nil && r.deferredTokens == 0 && len(r.media) == 0
 }
 
@@ -365,7 +364,7 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	if d.model.denseQwen35() && d.sampleRowLimit > 0 {
 		// A lone request after an idle period starts immediately. Collect
 		// peers only when a burst is queued or streams just ran together.
-		if !first.freshBatchPrompt() || len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
+		if first.pos != 0 || !first.batchPrompt() || len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
 			return
 		}
 		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch, d.sampleRowLimit)
@@ -728,7 +727,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		b.sampleBatch = true
 		for _, r := range running {
 			b.prefill = append(b.prefill, r)
-			add(r, len(r.history))
+			add(r, len(r.history)-r.pos)
 		}
 		return
 	}
@@ -994,16 +993,20 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		if len(b.prefillWait) != 0 && b.prefillWait[i] || len(b.prefillEnd) != 0 && b.prefillEnd[i] != 0 || r.queuedPrefix > 0 {
 			return false
 		}
-		// A replay ends before the sampling row. Keep it private to the
-		// slot and leave full pages to the shared checkpoint path.
-		if r.reusePrompt != reuse || reuse && r.promptLen > metalKVPageTokens {
+		if !r.batchPrompt() || r.reusePrompt != reuse || !reuse && r.pos != 0 {
 			return false
 		}
-		if !r.freshBatchPrompt() || r.promptLen > limit-total || r.promptLen > ctxSize ||
+		// The combined scan saves only the state before the sampling row.
+		// A required earlier checkpoint needs a separate pass.
+		if reuse && b.promptStop(r, r.pos, ctxSize) != r.promptLen-1 {
+			return false
+		}
+		rows := r.promptLen - r.pos
+		if rows > limit-total || r.promptLen > ctxSize ||
 			!r.hasOutputSpace() || !b.canSamplePrefill(r, ctxSize) {
 			return false
 		}
-		total += r.promptLen
+		total += rows
 	}
 	return true
 }
@@ -1015,15 +1018,21 @@ func (b *batchIteration) sampleTogether() error {
 	for _, r := range b.prefill {
 		greedy = greedy && r.greedy()
 	}
-	replay := b.prefill[0].reusePrompt
+	var replay [][]int
+	if b.prefill[0].reusePrompt {
+		replay = make([][]int, len(b.prefill))
+		for i, r := range b.prefill {
+			replay[i] = r.history[:r.promptLen-1]
+		}
+	}
 	next, logits, err := b.mixed.(*batchedMetalDecoder).selectedStep(b.seqs, b.groups[:len(b.seqs)], 0, greedy, replay)
 	if err != nil {
 		return err
 	}
 	for _, r := range b.prefill {
+		b.metrics.PrefillTokens += uint64(r.promptLen - 1 - r.pos)
 		r.pos = r.promptLen - 1
 		r.promptRemembered = r.reusePrompt
-		b.metrics.PrefillTokens += uint64(r.pos)
 	}
 	b.ready = append(b.ready, b.prefill...)
 	return b.emit(next, logits, greedy)

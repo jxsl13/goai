@@ -1680,6 +1680,13 @@ Compare complete output and response time in both cases.
      every surviving snapshot against separate scoring.
      [Batched scoring with private replay](perf-notes-omlx.md#batched-scoring-with-private-replay).
 
+136. Sweep the replay boundary as well as the prompt length. Hold
+     the cached prefix fixed, then vary suffix length so the snapshot
+     falls before, on and after a page boundary. Track per-client hits,
+     original answers, repeats, extensions and returns to older seeds.
+     Compare differing repeats with both direct and cold scoring.
+     [Batched suffix results](perf-notes-omlx.md#batched-suffixes-across-replay-boundaries).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

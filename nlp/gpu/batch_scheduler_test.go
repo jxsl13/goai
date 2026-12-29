@@ -1213,9 +1213,10 @@ func TestDensePrivateReplayBudget(t *testing.T) {
 		rows int
 		want bool
 	}{
-		{"unrelated", 8, true}, {"private", 32, true}, {"shared-page", 33, false},
+		{"unrelated", 8, true}, {"private", 32, true}, {"shared-page", 33, true},
 		{"mixed-reuse", 8, false}, {"waiting", 8, false}, {"leader", 8, false},
-		{"queued", 8, false}, {"disabled", 8, false}, {"restored", 8, false},
+		{"queued", 8, false}, {"disabled", 8, false}, {"restored", 8, true},
+		{"warm-full", 70, true}, {"warm-over", 71, false}, {"warm-page", 65, true}, {"intermediate", 70, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step := batchIteration{mixed: d, checkpointSpacing: qwenPromptCheckpointTokens,
@@ -1240,8 +1241,20 @@ func TestDensePrivateReplayBudget(t *testing.T) {
 				step.checkpointLimit = -1
 			case "restored":
 				running[0].pos = 1
+			case "intermediate":
+				step.checkpointSpacing = 32
+				running[1].pos = 9
+			case "warm-full", "warm-over", "warm-page":
+				running[1].pos = 9
 			}
 			step.build(running, 64, 64, 32, true, true, 128)
+			if step.sampleBatch {
+				for i, r := range running {
+					if got, want := len(step.groups[i]), r.promptLen-r.pos; got != want {
+						t.Fatalf("group %d has %d rows, want %d", i, got, want)
+					}
+				}
+			}
 			if step.sampleBatch != tc.want {
 				t.Fatalf("combined %v, want %v", step.sampleBatch, tc.want)
 			}

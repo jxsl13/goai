@@ -2302,8 +2302,20 @@ func TestMetalDenseBatchReplay(t *testing.T) {
 	}
 	const limit = 128
 	raw := batchPrefixFixture(t, "qwen35", limit)
-	for _, capacity := range []int{1, 3} {
-		t.Run(fmt.Sprint(capacity), func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		capacity  int
+		positions [3]int
+	}{
+		{"fresh", 3, [3]int{}},
+		{"pressure", 1, [3]int{}},
+		{"mixed", 3, [3]int{0, 31, 64}},
+		{"mixed-pressure", 1, [3]int{7, 31, 64}},
+		{"aligned", 3, [3]int{31, 28, 57}},
+		{"aligned-pressure", 1, [3]int{31, 28, 57}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capacity := tc.capacity
 			dec, err := NewBatchedMetalFromGGUF(raw, 3, limit, WithMetalKVPoolTokens(3*limit))
 			if err != nil {
 				t.Fatal(err)
@@ -2314,15 +2326,30 @@ func TestMetalDenseBatchReplay(t *testing.T) {
 			prompts := [][]int{{1, 2}, {3, 4, 5, 6, 7}, {8, 9, 10, 11, 12, 13, 14, 15}}
 			var active []gpudecode.BatchSequence
 			var groups [][]int32
-			for _, prompt := range prompts {
-				active = append(active, b.NewSequenceForPrompt(prompt))
+			for i, prompt := range prompts {
+				pos := tc.positions[i]
+				if pos > 0 {
+					prompt = append(slices.Repeat([]int{20 + i}, pos), prompt...)
+					prompts[i] = prompt
+				}
+				seq := b.NewSequenceForPrompt(prompt)
+				active = append(active, seq)
 				group := make([]int32, len(prompt))
 				for i, id := range prompt {
 					group[i] = int32(id)
 				}
-				groups = append(groups, group)
+				if pos > 0 {
+					if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{group[:pos]}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				groups = append(groups, group[pos:])
 			}
-			_, scores, err := b.selectedStep(active, groups, 0, false, true)
+			replay := make([][]int, len(prompts))
+			for i, prompt := range prompts {
+				replay[i] = prompt[:len(prompt)-1]
+			}
+			_, scores, err := b.selectedStep(active, groups, 0, false, replay)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2341,7 +2368,11 @@ func TestMetalDenseBatchReplay(t *testing.T) {
 			}
 			hits := 0
 			for i, prompt := range prompts {
-				if b.prefixes[i].state.b == nil {
+				if len(replay[i])%metalKVPageTokens == 0 {
+					if _, boundary := b.paged.matchPrefix(replay[i], true, ""); boundary == nil || boundary.state.b == nil {
+						continue
+					}
+				} else if b.prefixes[i].state.b == nil {
 					continue
 				}
 				seq := b.NewSequenceForPrompt(prompt)

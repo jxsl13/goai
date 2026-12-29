@@ -5243,3 +5243,102 @@ Every winner pair reproduced the earlier uncached result. The two
 differences were the same six-token prompt at step four in two groups.
 The archived FP32 MLX-LM reference and batched path selected 1560
 while separate scoring selected 3254. Near ties can change output.
+
+## Batched suffixes across replay boundaries
+
+Compare `88c8c6ba0` on a 19-core M2 Pro, Go 1.27.5. After a hit,
+budget only the remaining rows of each independent dense Qwen3.5
+prompt. Retain the full token history up to the sampling row for
+replay. Respect intermediate checkpoints, dependencies, context
+and the existing 64-row cap. Prefill metrics exclude cached tokens
+and the final sampling rows.
+
+### Vary the checkpoint location independently
+
+An initial experiment allowed only private tails. Four clients
+continuing seven cached tokens with six inputs got text in 90.1 ms
+versus 128.2 ms on fixed MLX4. But at 31 cached tokens plus two
+inputs only one of four immediate repeats hit, just like the parent.
+The snapshot belongs to the first 32 tokens, one before the end
+of the request. The separate path tried to retain both older
+private states and new page snapshots in a five-buffer pool.
+
+Reserve the slot buffers before recording the scan. After the pass,
+transfer each surviving buffer to the completed page or return it to
+its slot with the entire private prefix. This can replace an older
+private snapshot. Test the original seed again after the extension.
+
+Use the [burst settings](#measure-the-entire-burst), including eight
+greedy outputs and the same two launch orders. Start each stage
+behind a client barrier. For case J, round R and client i, all
+zero-based, send ID 2000 + 100R + 10J + i followed by P tokens from
+history i mod 3. Append N − 1 tokens from offset 90 of history
+(i + 1) mod 3. With P restored rows, N includes the seed's sampling
+row. Repeat this request and then append five tokens from offset 110
+of the second history. Run cases in order for R = 0 and reverse
+order for R = 1. Compare hashes and cached counts at every stage.
+
+For automatic MLX4 and fixed IQ4_XS use (clients, P, N) of (1, 7, 6),
+(2, 7, 6), (4, 7, 6), (4, 15, 2), (4, 15, 16), (4, 31, 2),
+(4, 31, 3), (4, 31, 8), (2, 63, 8) and (4, 64, 6).
+Automatic planning selected 16 slots and 31 mixed rows. Medians
+below measure milliseconds until every client saw text over four
+bursts per build.
+
+| Clients | P | N | Stage | MLX4 | IQ4_XS |
+| ---: | ---: | ---: | --- | ---: | ---: |
+| 1 | 7 | 6 | Extend | 46.8 → 46.1 | 59.6 → 59.2 |
+| 2 | 7 | 6 | Extend | 90.8 → 66.8 | 135.2 → 87.1 |
+| 4 | 15 | 2 | Extend | 92.0 → 54.1 | 116.1 → 68.0 |
+| 4 | 31 | 2 | Extend | 92.1 → 53.7 | 116.5 → 67.8 |
+| 4 | 31 | 2 | Repeat | 415.4 → 49.9 | 376.8 → 61.8 |
+| 4 | 31 | 8 | Extend | 149.5 → 118.5 | 186.5 → 115.1 |
+| 4 | 64 | 6 | Extend | 129.4 → 90.3 | 163.8 → 114.4 |
+
+All 72 concurrent first extensions reached first and last text for
+everyone sooner. All 1,056 response hashes matched. For each file
+the 32-token repeat hit 16 times versus four on the parent. Other
+cached counts matched.
+
+### Four-client boundary sweep
+
+On fixed MLX4 use (4, 31, 2), (4, 30, 3), (4, 27, 6), (4, 63, 2),
+(4, 59, 6), (2, 31, 2) and (4, 31, 3). Add a fifth stage revisiting
+the original seed. Across the first five cases, immediate repeat
+hits rose from 26/80 to 80/80. Median first text for everyone fell
+from 434.9 to 49.9 ms and completion from 717.0 to 356.3 ms.
+Both builds missed all 80 original seed revisits. At two clients
+both retained all repeats and first text went from 37.0 to 38.1 ms.
+
+Of 520 response pairs, 519 matched. On the repeat for J = 3,
+R = 1, i = 0, the parent missed once and recomputed from scratch.
+At output six cold GoAI favored 14989 over 3165 by 0.000574 logits.
+Float32 MLX-LM also chose 14989 for splits (65), (63, 2) and (64, 1).
+Separate, combined and restored GoAI continuation from the original
+63-row scan all favored 3165 by 0.000463 logits. The revision
+reproduced the original answer in both process orders. Reuse can
+preserve a different answer from the independent reference.
+
+### Complete score checks
+
+For each file use three histories and groups of 2, 3, 4, 5, 6 and
+8 clients. For history index J and client i select history (i + J)
+mod 3, starting at offset 7i after a unique leading ID
+3100 + i + 10 × group size + 100J. Use starting positions 7, 31
+and 64 by selected history. Test suffix lengths 2, 6, floor of 64
+divided by group size and 2 + i. Decrement the starting position
+by one if the snapshot would land on a complete page.
+
+Then test snapshots at 32, 64 and 96 tokens for 2, 4 and 5 clients,
+using suffix lengths 2 and 6. Use the same input rule with 4000
+instead of 3100, J equal to the zero-based boundary index, and
+starting position equal to the boundary plus one minus suffix length.
+Compare against separate scoring at the last input and three more
+steps forced from its greedy outputs. Release the sequences and
+restore every surviving snapshot. Each group retained the smaller
+of five and its client count.
+
+| File | Matching winners | Minimum cosine | Max TV | Restored winners | Max restored TV |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MLX4 | 1608/1608 | 0.99999398 | 0.005261 | 354/354 | 0.000665 |
+| IQ4_XS | 1608/1608 | 0.99999961 | 0.000852 | 354/354 | 0.000593 |
