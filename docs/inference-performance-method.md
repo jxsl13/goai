@@ -1548,6 +1548,13 @@ Compare complete output and response time in both cases.
      and verify the saved state immediately before the sampling token.
      [Dense short prompts](perf-notes-omlx.md#cold-short-prompts-on-dense-mlx4).
 
+118. When including the sampling row changes the cost of a routed
+     prompt, inspect both the row count and the output selection.
+     Check whether a full expert product lost grouping just because
+     the final layer returns one row. Test the first partial tile
+     against immediate replay and an independent FP32 reference.
+     [Routed short prompts](perf-notes-omlx.md#cold-short-prompts-on-routed-mlx4).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

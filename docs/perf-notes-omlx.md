@@ -4209,3 +4209,103 @@ Run the full-model replay checks with the 9B checkpoint in MODEL9.
 ```sh
 GOAI_TEST_MLX_QWEN35_9B="$MODEL9" go test ./nlp/gpu -count=1 -v -run 'TestDenseMLXShortPrompt|TestFreshDensePromptSampling'
 ```
+
+## Cold short prompts on routed MLX4
+
+Compare `dbc244c88` with Qwen3.6-35B-A3B-4bit on a 19-core M2 Pro,
+32 GiB and Go 1.27.5. For a single fresh text prompt of 8–31 tokens,
+score the final token in the prefill pass. Require the existing
+40-layer MLX4 expert layout and support for 24-row grouping from
+every resident bank. Use paged F16 KV. Leave draft, MTP, media,
+adapter, control-vector and restored-prefix requests on their
+existing paths.
+
+### Two crossover points
+
+Repeat the [dense sweep](#find-the-crossover), first trying the
+combined pass up to 40 rows. At 24 inputs median first output fell
+from 102 to 93 ms, but at 25 it rose from 86 to 101 ms. The parent
+had 24 cache rows at 25 inputs, enough to group the expert reads.
+Selecting the final token inside prefill lost this grouping. Retain
+grouping for the full expert products at 24–31 inputs. The last layer
+still scores only the selected row. At 32 rows the dense projections
+switch precision, so keep the existing policy from there.
+
+A four-token prompt with IDs 1104, 2, 5805 and 15015 gave different
+text on the first request and its immediate replay in both process
+orders. The separate pass and FP32 MLX-LM agreed. A second check
+using arithmetic token sequences changed greedy winners at three
+and four inputs. Exclude prompts shorter than a full eight-row tile.
+
+### Serving checks
+
+Use the dense sweep settings with three histories at widths 1–33,
+40 and 65. Warm in descending order and time the three sweeps in
+ascending, descending and ascending order. Launch parent, revision,
+revision, parent. Pre-launch GPU samples ranged from 0 to 1%.
+All 210 response hashes matched and all 144 eligible pairs reached
+first text sooner. At 24 inputs the median fell from 102.25 to
+74.13 ms. Medians in ms by range follow.
+
+| Inputs | Pairs | First output | Last output |
+| ---: | ---: | ---: | ---: |
+| 8–16 | 54 | 65.00 → 55.43 | 156.38 → 148.45 |
+| 17–23 | 42 | 91.37 → 81.91 | 183.44 → 173.98 |
+| 24–31 | 48 | 94.07 → 82.23 | 186.29 → 175.13 |
+
+Use the [automatic comparison](#automatic-serving-and-prompt-reuse)
+with lengths 2 through 33 and 65. Launch revision, parent, parent,
+revision. All chose eight slots, 512 concurrent, 256 solo and 56
+mixed rows with automatic speculation. All 396 text hashes and
+cached counts matched. All 96 eligible fresh requests improved
+first output, from a median 90.67 to 80.21 ms. Last output fell
+from 183.21 to 171.24 ms. Median first output on repeats changed
+from 15.70 to 15.66 ms and on extensions from 47.08 to 47.01 ms.
+
+### Routed distribution check
+
+Use the [independent check](#independent-distribution-check) at all
+24 eligible widths with the same three offsets and three sources.
+The 216 distinct prompts give 864 vocabulary rows. Every greedy
+winner agreed with the parent. Both builds agreed with FP32 MLX-LM
+on 851 of 864 winners. Both missed the 0.995 cosine threshold on
+the same one reference row and stayed within 0.10 total variation.
+
+| Comparison | Minimum cosine | Maximum TV |
+| --- | ---: | ---: |
+| Separate vs combined | 0.999069 | 0.035476 |
+| Separate vs MLX-LM | 0.989198 | 0.091700 |
+| Combined vs MLX-LM | 0.989205 | 0.091732 |
+
+Recheck every eligible width and the saved state before the sampling
+row with the full model.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -v -run 'TestRoutedMLXShortPrompt|TestFreshMLX4ExpertSampling|TestMLX4PromptSampleGrouping'
+```
+
+### Natural-language chat control
+
+Use the streaming chat endpoint, one user message, thinking off,
+16 greedy outputs and automatic server settings. Warm with “How do
+libraries manage returns?” and run these prompts in order.
+
+```text
+Explain inertia.
+Why do leaves change color?
+What is the capital of Italy?
+Count from one to five.
+Name three prime numbers.
+Write a haiku about rain.
+Define a Go interface.
+Where does the Rhine begin?
+Translate hello into German.
+Wie funktioniert ein Kompass?
+List two advantages of caching.
+Calculate 72 times 3.
+```
+
+Launch revision, parent, parent, revision. The rendered prompts had
+16–20 tokens. All 24 pairs had zero cached tokens and identical text.
+First output improved in each pair, from a median 83.81 to 77.30 ms.
+Last output moved from 280.60 to 276.21 ms.

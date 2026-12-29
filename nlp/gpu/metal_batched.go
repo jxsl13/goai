@@ -609,6 +609,20 @@ func (d *Decoder) shortPromptSampleRows() int {
 	if dense && (d.d != 4096 || len(d.blocks) != 32) {
 		return 0
 	}
+	if d.qwen35.mlx4Experts {
+		// At 32 rows the dense projections switch precision.
+		// Require every bank to group the shorter expert batches.
+		if d.expertStream != nil {
+			return 0
+		}
+		for i := range d.blocks {
+			bank, ok := d.blocks[i].moeBank.(interface{ GroupsMLX4Prompt(int) bool })
+			if !ok || !bank.GroupsMLX4Prompt(shortMLX4ExpertRows) {
+				return 0
+			}
+		}
+		return groupedExpertRows - 1
+	}
 	rows := math.MaxInt
 	for i := range d.blocks {
 		w := d.blocks[i].moeBank
@@ -640,7 +654,14 @@ func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
 	// A fresh prompt can score the last row while its neighbors
 	// are using the same weights. Preserve the separate extension path.
 	if pos == 0 && !drafting && rows >= 2 && rows <= b.freshSampleRows {
-		return !b.model.denseQwen35() || b.mtp == nil && len(b.control) == 0
+		// Partial first tiles changed greedy decisions on routed MLX4.
+		if b.model.qwen35.mlx4Experts && rows < 8 {
+			return false
+		}
+		if b.model.denseQwen35() || b.model.qwen35.mlx4Experts {
+			return b.mtp == nil && len(b.control) == 0
+		}
+		return true
 	}
 	// Include the sample when it fits in the same direct matrix tile.
 	// At 128 rows narrow KV projections switch to expanded weights.

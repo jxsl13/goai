@@ -1075,3 +1075,30 @@ func TestFreshDensePromptSampling(t *testing.T) {
 		t.Fatal("accepted media")
 	}
 }
+
+func TestFreshMLX4ExpertSampling(t *testing.T) {
+	bank := tailBank{grouped: true}
+	model := &Decoder{qwen35: &qwen35Decoder{mlx4Experts: true, prefillRows: 512}, topK: 8, nExperts: 256, blocks: []block{{moeBank: bank}, {moeBank: bank}}}
+	d := &batchedMetalDecoder{model: model, paged: &metalPagedKV{}, freshSampleRows: model.shortPromptSampleRows()}
+	if d.freshSampleRows != 31 {
+		t.Fatalf("got %d fresh rows", d.freshSampleRows)
+	}
+	for n := 1; n <= 33; n++ {
+		if d.predictPrompt(n, 0, false) != (n >= 8 && n <= 31) || d.predictPrompt(n, 1, false) || d.predictPrompt(n, 0, true) {
+			t.Errorf("wrong sampling policy at %d rows", n)
+		}
+	}
+	d.mtp = new(metalBatchMTP)
+	if d.predictPrompt(24, 0, false) {
+		t.Fatal("accepted MTP")
+	}
+	d.mtp = nil
+	d.control = []buffer{nil}
+	if d.predictPrompt(24, 0, false) {
+		t.Fatal("accepted control vector")
+	}
+	model.blocks[1].moeBank = tailBank{}
+	if model.shortPromptSampleRows() != 0 {
+		t.Fatal("ignored unsupported second bank")
+	}
+}
