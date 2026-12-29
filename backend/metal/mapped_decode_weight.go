@@ -99,8 +99,8 @@ func (w *mappedDecodeWeight) LlamaPromptMinRows() int {
 	return 0
 }
 
-// ShortPromptSampleRows limits combined scoring on dense Qwen3.5
-// gates. The next row starts another tile and erases the measured saving.
+// ShortPromptSampleRows limits combined scoring for dense Qwen3.5 prompt
+// rows. The next row starts another tile and erases the measured saving.
 func (w *mappedDecodeWeight) ShortPromptSampleRows() int {
 	if w.qt == qtIQ4_XS && w.k == 4096 && w.n == 12288 && DeviceName() == "Apple M2 Pro" {
 		return 64

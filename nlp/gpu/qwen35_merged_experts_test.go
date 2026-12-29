@@ -563,11 +563,11 @@ func TestRoutedMLXShortPrompt(t *testing.T) {
 // before the last prompt token to exercise the replay boundary.
 func checkQwen35ShortPrompt(t *testing.T, b *batchedMetalDecoder, first, limit int) {
 	t.Helper()
-	if b.freshSampleRows != limit {
-		t.Fatalf("got %d fresh rows", b.freshSampleRows)
+	if b.sampleRowLimit != limit {
+		t.Fatalf("got %d sampling rows", b.sampleRowLimit)
 	}
-	if b.predictPrompt(limit+1, 0, false) || b.predictPrompt(limit, 1, false) || b.predictPrompt(limit, 0, true) {
-		t.Fatal("combined scoring outside the fresh prompt range")
+	if b.predictPrompt(limit+1, 0, false) || b.predictPrompt(limit, 1, false) != b.model.denseQwen35() || b.predictPrompt(limit, 0, true) {
+		t.Fatal("combined scoring outside the prompt range")
 	}
 	held := b.NewSequence()
 	defer held.Release()
@@ -578,36 +578,62 @@ func checkQwen35ShortPrompt(t *testing.T, b *batchedMetalDecoder, first, limit i
 		if n < first {
 			continue
 		}
-		prompt := make([]int, n)
-		tokens := make([]int32, n)
-		for i := range prompt {
-			prompt[i] = 1000 + 17*i + n
-			tokens[i] = int32(prompt[i])
+		checkQwen35PromptReplay(t, b, 0, n)
+		if b.model.denseQwen35() {
+			checkQwen35PromptReplay(t, b, 31, n)
 		}
-		cold := b.NewSequence()
-		if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, [][]int32{tokens[:n-1]}); err != nil {
-			t.Fatal(err)
-		}
-		want := readPagedLogits(t, b, cold, tokens[n-1])
-		cold.Release()
-		seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
-		_, scores, err := b.prefill([]gpudecode.BatchSequence{seq}, [][]int32{tokens}, prefillScores, prompt[:n-1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := make([]float32, scores.Cols())
-		if err := scores.DownloadF32(got); err != nil {
-			t.Fatal(err)
-		}
-		scores.Free()
-		checkMLX4Distribution(t, got, want, n-1, 1)
-		seq.RememberConsumed(prompt)
-		seq.Release()
-		replay := b.NewSequenceForPrompt(prompt)
-		if replay.Len() != n-1 {
-			t.Fatalf("%d tokens restored %d rows", n, replay.Len())
-		}
-		checkMLX4Distribution(t, readPagedLogits(t, b, replay, tokens[n-1]), want, n-1, 1)
-		replay.Release()
 	}
+}
+
+func checkQwen35PromptReplay(t *testing.T, b *batchedMetalDecoder, pos, rows int) {
+	t.Helper()
+	prompt := make([]int, pos+rows)
+	tokens := make([]int32, len(prompt))
+	n := len(prompt)
+	for i := range prompt {
+		prompt[i] = 1000 + 17*i + n + 100*pos
+		tokens[i] = int32(prompt[i])
+	}
+	start := func() *metalBatchSequence {
+		seq := b.NewSequence().(*metalBatchSequence)
+		if pos > 0 {
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[:pos]}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return seq
+	}
+	cold := start()
+	if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, [][]int32{tokens[pos : n-1]}); err != nil {
+		t.Fatal(err)
+	}
+	want := readPagedLogits(t, b, cold, tokens[n-1])
+	cold.Release()
+	if pos > 0 {
+		seed := start()
+		seed.RememberConsumed(prompt[:pos])
+		seed.Release()
+	}
+	seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+	if seq.Len() != pos {
+		t.Fatalf("restored %d rows before scoring, want %d", seq.Len(), pos)
+	}
+	_, scores, err := b.prefill([]gpudecode.BatchSequence{seq}, [][]int32{tokens[pos:]}, prefillScores, prompt[:n-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]float32, scores.Cols())
+	if err := scores.DownloadF32(got); err != nil {
+		t.Fatal(err)
+	}
+	scores.Free()
+	checkMLX4Distribution(t, got, want, n-1, 1)
+	seq.RememberConsumed(prompt)
+	seq.Release()
+	replay := b.NewSequenceForPrompt(prompt)
+	if replay.Len() != n-1 {
+		t.Fatalf("%d tokens restored %d rows", n, replay.Len())
+	}
+	checkMLX4Distribution(t, readPagedLogits(t, b, replay, tokens[n-1]), want, n-1, 1)
+	replay.Release()
 }

@@ -1012,7 +1012,7 @@ func TestDensePromptGroupSampling(t *testing.T) {
 	}
 	defer dec.Close()
 	b := dec.(*batchedMetalDecoder)
-	b.freshSampleRows = 64
+	b.sampleRowLimit = 64
 	for _, biased := range []bool{false, true} {
 		func() {
 			var requests []*scheduledBatchRequest

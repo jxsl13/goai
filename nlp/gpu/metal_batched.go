@@ -26,7 +26,7 @@ type batchedMetalDecoder struct {
 	mu               sync.Mutex
 	cacheWeights     bool
 	shortPrefillTile int
-	freshSampleRows  int
+	sampleRowLimit   int
 	llamaSampleMin   int
 	mlaPrefillRows   int
 	denseTile        int
@@ -242,7 +242,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		d.all = append(d.all, batch.latentWindow)
 	}
 	if config.usesPagedKV() && !config.q8KV && len(config.lora) == 0 && len(config.cpuExperts) == 0 {
-		batch.freshSampleRows = d.shortPromptSampleRows()
+		batch.sampleRowLimit = d.shortPromptSampleRows()
 		if arch == "llama" && !batch.cacheWeights && !config.cpuPrefill && len(config.cpuFFN) == 0 {
 			batch.llamaSampleMin = d.llamaPromptMinRows()
 		}
@@ -682,9 +682,9 @@ func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
 	if !drafting && b.sampleMLATile(rows, pos) {
 		return true
 	}
-	// A fresh prompt can score the last row while its neighbors
-	// are using the same weights. Preserve the separate extension path.
-	if pos == 0 && !drafting && rows >= 2 && rows <= b.freshSampleRows {
+	// Dense Qwen3.5 can continue the recurrent scan from a cached
+	// position. Routed models only group fresh prompts.
+	if !drafting && rows >= 2 && rows <= b.sampleRowLimit && (pos == 0 || b.model.denseQwen35()) {
 		// Partial first tiles changed greedy decisions on routed MLX4.
 		if b.model.qwen35.mlx4Experts && rows < 8 {
 			return false

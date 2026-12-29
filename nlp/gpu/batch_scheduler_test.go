@@ -275,7 +275,7 @@ func TestCompleteMLAPromptSampling(t *testing.T) {
 }
 
 func TestRoutedPromptSamplingBudget(t *testing.T) {
-	dec := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 1024}}, paged: &metalPagedKV{}, freshSampleRows: 12}
+	dec := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 1024}, nExperts: 256}, paged: &metalPagedKV{}, sampleRowLimit: 12}
 	for _, tc := range []struct {
 		pos, rows, budget int
 		reuse, draft      bool
@@ -1054,10 +1054,11 @@ func TestFreshDensePromptSampling(t *testing.T) {
 	if d.shortPromptSampleRows() != 0 {
 		t.Fatal("accepted unsupported last gate")
 	}
-	b := &batchedMetalDecoder{model: d, paged: &metalPagedKV{}, freshSampleRows: limit}
+	b := &batchedMetalDecoder{model: d, paged: &metalPagedKV{}, sampleRowLimit: limit}
 	for n := 1; n <= limit+1; n++ {
-		if b.predictPrompt(n, 0, false) != (n >= 2 && n <= limit) || b.predictPrompt(n, 1, false) || b.predictPrompt(n, 0, true) {
-			t.Errorf("wrong fresh prompt policy at %d", n)
+		want := n >= 2 && n <= limit
+		if b.predictPrompt(n, 0, false) != want || b.predictPrompt(n, 31, false) != want || b.predictPrompt(n, 31, true) || b.predictPrompt(n, 0, true) {
+			t.Errorf("wrong dense prompt policy at %d", n)
 		}
 	}
 	b.mtp = new(metalBatchMTP)
@@ -1079,9 +1080,9 @@ func TestFreshDensePromptSampling(t *testing.T) {
 func TestFreshMLX4ExpertSampling(t *testing.T) {
 	bank := tailBank{grouped: true}
 	model := &Decoder{qwen35: &qwen35Decoder{mlx4Experts: true, prefillRows: 512}, topK: 8, nExperts: 256, blocks: []block{{moeBank: bank}, {moeBank: bank}}}
-	d := &batchedMetalDecoder{model: model, paged: &metalPagedKV{}, freshSampleRows: model.shortPromptSampleRows()}
-	if d.freshSampleRows != 31 {
-		t.Fatalf("got %d fresh rows", d.freshSampleRows)
+	d := &batchedMetalDecoder{model: model, paged: &metalPagedKV{}, sampleRowLimit: model.shortPromptSampleRows()}
+	if d.sampleRowLimit != 31 {
+		t.Fatalf("got %d fresh rows", d.sampleRowLimit)
 	}
 	for n := 1; n <= 33; n++ {
 		if d.predictPrompt(n, 0, false) != (n >= 8 && n <= 31) || d.predictPrompt(n, 1, false) || d.predictPrompt(n, 0, true) {
@@ -1155,7 +1156,7 @@ func TestLlamaPromptSamplingBoundaries(t *testing.T) {
 }
 
 func TestDensePromptGroupBudget(t *testing.T) {
-	d := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 64}}, paged: &metalPagedKV{}, freshSampleRows: 64}
+	d := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 64}}, paged: &metalPagedKV{}, sampleRowLimit: 64}
 	step := batchIteration{mixed: d}
 	for _, tc := range []struct {
 		name                string
@@ -1195,6 +1196,47 @@ func TestDensePromptGroupBudget(t *testing.T) {
 			for i, r := range step.prefill {
 				if (len(step.groups[i])+r.pos == r.promptLen) != tc.want {
 					t.Fatalf("invalid group %d length %d", i, len(step.groups[i]))
+				}
+			}
+		})
+	}
+}
+
+func TestDenseQwenPromptSuffixBudget(t *testing.T) {
+	d := &batchedMetalDecoder{
+		model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 64}},
+		paged: &metalPagedKV{}, sampleRowLimit: 64,
+	}
+	for _, tc := range []struct {
+		name                    string
+		pos, rows, budget, want int
+	}{
+		{"single", 31, 1, 64, 1},
+		{"full-page", 31, 2, 64, 2},
+		{"max", 31, 64, 64, 64},
+		{"over-limit", 31, 65, 128, 64},
+		{"no-spare-row", 31, 8, 7, 7},
+		{"next-checkpoint", 500, 32, 64, 12},
+		{"after-checkpoint", 512, 20, 64, 20},
+		{"preempted", 31, 8, 64, 7},
+		{"draft", 31, 8, 64, 7},
+		{"media", 31, 8, 64, 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, scores := range []int{-1, 2} {
+				n := tc.pos + tc.rows
+				r := &scheduledBatchRequest{
+					history: make([]int, n), pos: tc.pos, promptLen: n, end: n + 1,
+					stream: &BatchStream{tokens: make(chan BatchToken, 1)}, logprobs: scores,
+					reusePrompt: true, drafts: tc.name == "draft", preempted: tc.name == "preempted",
+				}
+				if tc.name == "media" {
+					r.media = []mediaSpan{{}}
+				}
+				step := batchIteration{mixed: d, checkpointSpacing: qwenPromptCheckpointTokens}
+				step.build([]*scheduledBatchRequest{r}, tc.budget, tc.budget, 32, true, false, 2048)
+				if len(step.seqs) != 1 || len(step.groups[0]) != tc.want {
+					t.Fatalf("logprobs %d: groups %v, want %d rows", scores, step.groups, tc.want)
 				}
 			}
 		})
