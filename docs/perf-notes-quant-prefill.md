@@ -40,6 +40,76 @@ Q4_0 already rounded through binary16 where they now decode in place.
 Q8_0 keeps float32 above 64 rows because DeepSeek-V2-Lite needs it for
 finite logits.
 
+## Scoring short Llama prompts
+
+At `e03bd5fb2`, the scheduler reserved one token for decode on
+these mapped Llama projections. An eight-token Q4_1 request left
+seven rows for prefill. The narrow projections needed eight to
+use the FP32 matrix path. Scoring the final token in the same pass
+both reaches that threshold and avoids a second weight read.
+
+Test the opposite transition too. In a discovery build, include
+the final token unconditionally on fresh prompts of 2–64 tokens.
+Compare complete vocabulary vectors against separate final-token
+decode. On Q4_1, 32 inputs crossed into binary16 and changed the
+top token at the third scoring step. IQ1_M also changed a top
+token with five inputs. At two inputs a separate decode was
+faster. Adding a token to a full eight-row tile can consume the
+entire saving.
+
+On M2 Pro require mapped 2048-input, 5632-output gates throughout
+the decoder. Start at three inputs for Q2_K, Q3_K, IQ2_XS and
+IQ3_S gates and eight for IQ1_M, Q4_1, IQ4_NL and IQ4_XS.
+Use the strictest layer minimum. Stop at 31 inputs and exclude
+9, 17 and 25. Restrict this to fresh text prompts with paged F16
+KV, no draft, no expanded weight cache and no CPU placement or
+adapters. Keep prefix extensions on their existing schedule.
+
+### Measurement
+
+Repeat the [TinyLlama protocol](#four-bit-layout-comparison)
+using Go 1.27.5. Warm each process with 3, 5, 7, 9, 12, 17, 25,
+32, 33, 40, 48, 56 and 64 tokens. Measure 2 through 10, 12, 16,
+17, 18, 21, 24, 25, 26, 31, 32 and 33. Use the same two input
+histories in opposite length orders. Request eight greedy outputs
+with EOS suppressed, which exercises the scores path. Each cell
+shows median milliseconds to first text over four requests.
+
+| Format | 8 inputs | 16 inputs | 24 inputs | 31 inputs |
+| --- | ---: | ---: | ---: | ---: |
+| IQ1_M | 16.89 → 13.28 | 20.26 → 16.86 | 24.13 → 21.26 | 30.12 → 26.68 |
+| IQ2_XS | 17.52 → 14.62 | 21.47 → 18.81 | 25.59 → 23.26 | 31.69 → 29.38 |
+| IQ3_S | 19.0 → 15.83 | 22.91 → 19.52 | 27.76 → 24.5 | 33.2 → 30.18 |
+| IQ4_NL | 31.59 → 10.82 | 19.65 → 15.41 | 25.16 → 21.79 | 29.94 → 26.31 |
+| IQ4_XS | 28.23 → 10.71 | 19.17 → 15.3 | 25.32 → 21.29 | 29.29 → 26.49 |
+| Q2_K | 18.16 → 14.67 | 23.34 → 19.75 | 28.65 → 25.78 | 36.07 → 33.01 |
+| Q3_K_M | 19.85 → 16.31 | 25.59 → 22.33 | 31.58 → 28.63 | 36.29 → 33.14 |
+| Q4_1 | 36.19 → 10.04 | 20.25 → 16.09 | 25.88 → 22.2 | 32.35 → 28.46 |
+
+All 92 measured combinations of format and length that used the
+new path improved. All 640 paired responses matched, including
+the controls. In the distribution comparison, use lengths 2–33,
+40, 48, 56 and 64 at offsets 0 and 37 in the three input histories.
+Score the first output and force IDs 271, 16 and 13 as in the
+[distribution checks](#distribution-and-chat-checks). Compare the
+two schedules on the same weights, starting a fresh sequence each
+time. All 6912 top tokens matched. The 2400 fallback vectors were
+bit-identical. Across all vectors, maximum total variation was below
+0.003105 and minimum cosine exceeded 0.999999.
+
+For cache checks, request one greedy output with normal EOS handling
+and caching enabled. At lengths 3, 8, 16, 24 and 31, prepend ID
+100 + length to the first history truncated to length minus one.
+Repeat the prompt, append the first five IDs from the second history,
+then branch from the original prompt with IDs 765, 573 and 994.
+All 160 paired responses matched text and cached-token counts.
+
+With the same files and IDs, GoAI had lower median first-text latency
+than llama.cpp `bb4caa754` in 100 of 160 cells, including all files
+at eight and 16 inputs. At 31 and 32 inputs llama.cpp led on every
+file. Only 432 of 640 cross-server responses matched text. Use
+this comparison for latency and the parent checks for correctness.
+
 ## Short IQ grid batches
 
 On M2 Pro, the IQ1, IQ2 and IQ3 projections below 32 rows

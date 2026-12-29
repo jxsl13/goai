@@ -1102,3 +1102,54 @@ func TestFreshMLX4ExpertSampling(t *testing.T) {
 		t.Fatal("ignored unsupported second bank")
 	}
 }
+
+type llamaSampleGate struct {
+	gpudecode.Weight
+	first int
+}
+
+func (g llamaSampleGate) LlamaPromptMinRows() int { return g.first }
+
+func TestLlamaPromptSamplingBoundaries(t *testing.T) {
+	d := &Decoder{blocks: make([]block, 2)}
+	for i := range d.blocks {
+		d.blocks[i].wG = quantLinear{w: llamaSampleGate{first: 3}}
+	}
+	if d.llamaPromptMinRows() != 3 {
+		t.Fatal("missing low-bit gate policy")
+	}
+	d.blocks[1].wG = quantLinear{w: llamaSampleGate{first: 8}}
+	if d.llamaPromptMinRows() != 8 {
+		t.Fatal("ignored stricter final gate")
+	}
+	for _, gate := range []quantLinear{{}, {w: llamaSampleGate{}}, {w: llamaSampleGate{first: 8}, float32Projection: true}} {
+		d.blocks[1].wG = gate
+		if d.llamaPromptMinRows() != 0 {
+			t.Fatal("accepted unsupported last gate")
+		}
+	}
+	b := &batchedMetalDecoder{model: d, llamaSampleMin: 8}
+	for n := 1; n <= 64; n++ {
+		want := n == 8 || n >= 10 && n <= 16 || n >= 18 && n <= 24 || n >= 26 && n <= 31
+		if b.predictPrompt(n, 0, false) != want || b.predictPrompt(n, 1, false) || b.predictPrompt(n, 0, true) {
+			t.Errorf("wrong Llama sample policy at %d rows", n)
+		}
+	}
+	step := batchIteration{mixed: b}
+	r := &scheduledBatchRequest{history: make([]int, 8), promptLen: 8, end: 16, logprobs: -1}
+	if !step.canSamplePrefill(r, 64) {
+		t.Fatal("skipped fresh greedy prompt")
+	}
+	r.logprobs = 2
+	if !step.canSamplePrefill(r, 64) {
+		t.Fatal("skipped fresh scores")
+	}
+	r.media = []mediaSpan{{}}
+	if step.canSamplePrefill(r, 64) {
+		t.Fatal("accepted media")
+	}
+	b.control = []buffer{nil}
+	if b.predictPrompt(8, 0, false) {
+		t.Fatal("accepted control vector")
+	}
+}

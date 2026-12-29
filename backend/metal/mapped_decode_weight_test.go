@@ -434,3 +434,26 @@ func TestQuantResidualFallbackPreservesBarrier(t *testing.T) {
 		t.Fatal("declining a fused residual consumed the pending barrier")
 	}
 }
+
+func TestMappedLlamaPromptMinRows(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	for _, tc := range []struct {
+		qt   uint32
+		want int
+	}{
+		{qtQ2_K, 3}, {qtQ3_K, 3}, {qtIQ2_XS, 3}, {qtIQ3_S, 3},
+		{qtIQ1_M, 8}, {qtIQ4_NL, 8}, {qtIQ4_XS, 8}, {qtQ4_1, 8},
+		{qtQ4_K, 0}, {qtQ8_0, 0}, {qtIQ1_S, 0},
+	} {
+		w := mappedDecodeWeight{k: 2048, n: 5632, qt: tc.qt}
+		if got := w.LlamaPromptMinRows(); got != tc.want {
+			t.Errorf("type %d: got %d, want %d", tc.qt, got, tc.want)
+		}
+		w.n = 4096
+		if w.LlamaPromptMinRows() != 0 {
+			t.Errorf("type %d: accepted unmeasured width", tc.qt)
+		}
+	}
+}

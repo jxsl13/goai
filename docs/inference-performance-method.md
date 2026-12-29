@@ -1594,6 +1594,14 @@ Compare complete output and response time in both cases.
      slowest layout and validate it with independent server builds.
      [Short IQ grid batches](perf-notes-quant-prefill.md#short-iq-grid-batches).
 
+124. At a row threshold, benchmark both reserving and including
+     the sampling token. Check which projection actually changes
+     precision. Compare whole vocabulary vectors through subsequent
+     forced steps, since a changed winner can first appear after the
+     initial output. Recheck exact replay, extension and branching
+     with the prompt cache enabled.
+     [Scoring short Llama prompts](perf-notes-quant-prefill.md#scoring-short-llama-prompts).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
