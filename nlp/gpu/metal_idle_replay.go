@@ -3,7 +3,7 @@ package gpu
 import "slices"
 
 // Use already allocated recurrent storage only when configured slots
-// outnumber snapshot buffers. Never displace a checkpoint or a long history.
+// outnumber snapshot buffers. Keep checkpoints and substantially longer histories.
 func (s *metalBatchSequence) idleReplaySlot(reserved []metalTokenSpan) int {
 	b := s.decoder
 	if b.paged == nil || !b.model.denseQwen35() || b.mtp != nil || b.lora != nil || len(s.media) != 0 ||
@@ -22,6 +22,9 @@ func (s *metalBatchSequence) idleReplaySlot(reserved []metalTokenSpan) int {
 	if s.cacheBytes > 0 && s.cacheBytes < int64(b.checkpointBytes)+int64(len(b.slots))*size {
 		return -1
 	}
+	// A continuation may have advanced into the next page. Let a
+	// comparable scan replace it, while protecting longer histories.
+	limit := max(metalBatchTile/2-1, s.length+metalKVPageTokens)
 	target := -1
 slots:
 	for i, seq := range b.slots {
@@ -30,7 +33,7 @@ slots:
 		}
 		p := &b.prefixes[i]
 		if p.state.b != nil || len(p.blocks) > 0 || p.parked.length != 0 ||
-			len(p.live) >= metalBatchTile/2 || p.used > b.prefixes[s.slot].used {
+			len(p.live) > limit || p.used > b.prefixes[s.slot].used {
 			continue
 		}
 		for _, span := range reserved {
