@@ -3817,3 +3817,90 @@ first continuation's vocabulary scores against separate chunks.
 Saving state in the merged pass preserved those logits exactly.
 Restoring the shorter suffix preserved every greedy winner, with
 minimum cosine 0.99999996 and maximum total variation 0.000195.
+
+## Retaining a common chunk for related headers
+
+On `dd86acf88`, a second system header could match the first
+256 rows but diverge before the only saved recurrent state.
+The KV pages were present, but the model could not rewind its
+recurrent state. Check the first switch separately from later hits.
+
+During merged prefill, copy each recurrent layer's state and
+convolution history after chunk one into an idle slot. Publish the
+page key only after the combined pass completes. This uses existing
+slot storage, pins no additional KV pages and keeps the longer
+checkpoint in the usual budget. A hit at 256 can then save the
+new branch's own longer checkpoint during its remaining scan.
+
+### Slot pressure
+
+Use the [alternating-header workload](#why-leave-one-page-in-the-suffix)
+on Qwen3.6-35B-A3B-4bit, M2 Pro with 19 GPU cores and 32 GiB,
+Go 1.27.5. Require three idle GPU samples before launch. The first
+trial used only empty slots. It avoided the first miss at N = 5 but
+missed again at N = 6 and 7. A trace of slot ownership showed that
+old conversations still occupied the idle slots. Allowing only older
+histories shorter than 256 tokens helped two of six switches in a
+longer run. Prefer the usual idle checkpoint destinations. If none
+is available, a merged prompt can replace the least recently used
+eligible history of at most one 512-row tile. Exclude active slots,
+private snapshots and the newest idle continuation.
+
+### First switch and repeat measurements
+
+Use the [chat settings](#reproduce-the-chat-trace). Launch parent,
+revision, revision, parent for each workload. All eight launches
+measured 0% GPU activity on three samples and used eight slots and
+512/256/56 concurrent, solo and mixed rows. Use network IDs J from
+0 through 5 in the first sentence of the system message. Start each
+header with four report blocks, then insert `Region A. ` or
+`Region B. ` as before.
+
+- For reports, append 1, 2, 3, 1, 2 and 3 more blocks respectively.
+  Use the six alternating requests above with speculation disabled.
+- For source excerpts, append 450 characters starting at offset
+  810 × J from README.md for even J and nlp/gpu/batch_scheduler_step.go
+  for odd J. Use automatic speculation and the sequence A, B, A, B.
+  Ask “Explain the purpose.”, “Review the limitations.”, “Identify
+  the main risks.” and “Give a concise overview.” in separate chats.
+
+Median elapsed ms across 12 paired requests at each position.
+The first B request gained 256 cached tokens in every case.
+
+| Workload | First A output | First B output | Last text of first B | Next A output | Next B output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reports | 618 → 618 | 617 → 313 | 821 → 517 | 188 → 187 | 187 → 186 |
+| Source excerpts | 616 → 615 | 613 → 300 | 816 → 504 | 177 → 176 | 175 → 173 |
+
+All 72 report and 48 source responses matched by text digest.
+First and last output improved on all 24 first switches. Starting
+with the third request, both builds reused the same longer prefixes.
+A parked state can disappear when its slot is needed or its KV
+pages are evicted. A different request can also lose an old short
+continuation when that slot is reused.
+
+### Revisit older conversations
+
+Run revision then parent, with speculation off, on eight distinct
+headers numbered 0 through 7 with 5 + (J mod 3) blocks each. Omit
+the region marker. Ask the report question with task 0, 1 and 2,
+visiting the headers in ascending order twice and descending order
+once. Separately, ask “Describe the work of the librarians.” in
+ascending order. In reverse order append each actual assistant answer
+and ask “Elaborate on the answer.” Both builds had the same cache
+counts and response digests on all 40 requests. Only the newest three
+continuations hit, reusing 1056 tokens in total. The median first
+output across the eight continuations moved from 576 to 575 ms.
+These controls do not establish that an older slot will always survive.
+
+Run the branch checks with the checkpoint directory in MODEL35.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -v -run 'TestMLX4MergedHeaderFork|TestMergedHeaderFork'
+```
+
+With a slot already occupied, the branch used the last free slot
+and restored exactly one chunk. Only one snapshot buffer was charged
+after the merged pass. Both longer headers restored independently.
+The branch continuation logits matched separate cold chunks exactly
+on the small Metal fixture and full 35B checkpoint.

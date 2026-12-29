@@ -126,12 +126,31 @@ func (b *batchedMetalDecoder) prefillMergedExperts(sequence gpudecode.BatchSeque
 			replay = &qwen35Replay{data: snapshot.b, rows: len(prefix) - chunk}
 		}
 	}
-	if err := b.forwardMergedExperts(tokens, states, seq, chunk, replay); err != nil {
+	// An idle slot can retain the first chunk for a different header
+	// that branches before the checkpoint in the second chunk.
+	parked := -1
+	if replay != nil {
+		parked = b.checkpointSlot(metalBatchTile)
+		if parked >= 0 {
+			b.dropSlotPrefix(parked)
+			b.paged.trim(parked, 0)
+		}
+	}
+	if err := b.forwardMergedExperts(tokens, states, seq, chunk, replay, parked); err != nil {
 		if replay != nil {
 			b.releasePrefixState(snapshot)
 		}
 		b.invalidateRecurrent(1)
 		return err
+	}
+	if parked >= 0 {
+		if entry := b.paged.publishPrefix(seq, prefix[:chunk]); entry != nil {
+			b.prefixEpoch++
+			b.prefixes[parked] = metalSlotPrefix{
+				used: b.prefixEpoch, lora: seq.loraKey(),
+				parked: metalPrefixDigest{length: chunk, key: entry.key},
+			}
+		}
 	}
 	if replay != nil {
 		b.publishReplay(seq, prefix, snapshot, sharedCheckpoint)
@@ -140,7 +159,7 @@ func (b *batchedMetalDecoder) prefillMergedExperts(sequence gpudecode.BatchSeque
 	return nil
 }
 
-func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32, seq *metalBatchSequence, chunk int, replay *qwen35Replay) error {
+func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32, seq *metalBatchSequence, chunk int, replay *qwen35Replay, parked int) error {
 	b.dropNextDecode()
 	if err := b.settleFolds(); err != nil {
 		return err
@@ -238,6 +257,11 @@ func (b *batchedMetalDecoder) forwardMergedExperts(tokens []int, states []uint32
 				}
 				if err := d.recordQwen35DeltaRows(r, native, s, layer, count, batch); err != nil {
 					return err
+				}
+				if at == 0 && parked >= 0 {
+					if err := firstErr(recordBarrier(r), d.qwen35.copyDeltaSlot(r, layer.dnet, seq.slot, parked)); err != nil {
+						return err
+					}
 				}
 			} else if err := b.recordPagedQwen35Attention(r, s, layer, i, count, rowStates, true); err != nil {
 				return err

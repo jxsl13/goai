@@ -1015,21 +1015,26 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 	return nil
 }
 
+func (q *qwen35Decoder) copyDeltaSlot(r recorder, n *deltaNetBlock, source, target int) error {
+	state, history := q.checkpointSizes()
+	if err := r.Blit(n.state, source*state, n.state, target*state, state); err != nil {
+		return err
+	}
+	if history > 0 {
+		windows := n.history[0]
+		return r.Blit(windows, source*history, windows, target*history, history)
+	}
+	return nil
+}
+
 // recordSlotCopy copies the recurrent state and convolution windows.
 // Paged attention uses shared page IDs instead of copying contiguous KV.
 func (b *batchedMetalDecoder) recordSlotCopy(r recorder, source, target, length int) error {
 	d := b.model
 	for i, layer := range d.blocks {
 		if layer.dnet != nil {
-			state, history := d.qwen35.checkpointSizes()
-			if err := r.Blit(layer.dnet.state, source*state, layer.dnet.state, target*state, state); err != nil {
+			if err := d.qwen35.copyDeltaSlot(r, layer.dnet, source, target); err != nil {
 				return err
-			}
-			if history > 0 {
-				windows := layer.dnet.history[0]
-				if err := r.Blit(windows, source*history, windows, target*history, history); err != nil {
-					return err
-				}
 			}
 		} else if b.reconstructed != nil {
 			src, dst := b.reconstructed[source][i], b.reconstructed[target][i]
@@ -1070,30 +1075,7 @@ func (s *metalBatchSequence) parkPromptCheckpoint(tokens []int) {
 		b.slots[s.slot] != s || s.maxSnapshots < 0 || len(tokens) == 0 || len(tokens) != s.length || s.length%metalKVPageTokens != 0 {
 		return
 	}
-	latest := -1
-	for i, peer := range b.slots {
-		if peer == nil && len(b.prefixes[i].live) != 0 && (latest < 0 || b.prefixes[i].used > b.prefixes[latest].used) {
-			latest = i
-		}
-	}
-	target := -1
-	for i, peer := range b.slots {
-		p := &b.prefixes[i]
-		if peer != nil || i == latest || p.state.b != nil || len(p.blocks) != 0 {
-			continue
-		}
-		if pages := b.paged.pages[i]; len(pages) > 0 {
-			// A shared physical page also identifies its causal prefix.
-			// Leave unrelated conversations and long divergent tails alone.
-			at := max(0, len(pages)-3)
-			if latest < 0 || len(b.paged.pages[latest]) <= at || b.paged.pages[latest][at] != pages[at] {
-				continue
-			}
-		}
-		if target < 0 || p.used < b.prefixes[target].used {
-			target = i
-		}
-	}
+	target := b.checkpointSlot(0)
 	if target < 0 {
 		return
 	}
@@ -1111,6 +1093,43 @@ func (s *metalBatchSequence) parkPromptCheckpoint(tokens []int) {
 		b.prefixEpoch++
 		b.prefixes[target] = metalSlotPrefix{used: b.prefixEpoch, lora: s.loraKey(), parked: saved}
 	}
+}
+
+// checkpointSlot selects an idle destination without displacing a
+// private snapshot, the newest continuation or a long unrelated tail.
+func (b *batchedMetalDecoder) checkpointSlot(maxReplace int) int {
+	latest := -1
+	for i, peer := range b.slots {
+		if peer == nil && len(b.prefixes[i].live) != 0 && (latest < 0 || b.prefixes[i].used > b.prefixes[latest].used) {
+			latest = i
+		}
+	}
+	target, fallback := -1, -1
+	for i, peer := range b.slots {
+		p := &b.prefixes[i]
+		if peer != nil || i == latest || p.state.b != nil || len(p.blocks) != 0 {
+			continue
+		}
+		if pages := b.paged.pages[i]; len(pages) > 0 {
+			// A shared physical page also identifies its causal prefix.
+			// Prefer short divergent tails. For a merged header only,
+			// an older single-tile continuation can yield as a last resort.
+			at := max(0, len(pages)-3)
+			if latest < 0 || len(b.paged.pages[latest]) <= at || b.paged.pages[latest][at] != pages[at] {
+				if maxReplace > 0 && len(p.live) <= maxReplace && (fallback < 0 || p.used < b.prefixes[fallback].used) {
+					fallback = i
+				}
+				continue
+			}
+		}
+		if target < 0 || p.used < b.prefixes[target].used {
+			target = i
+		}
+	}
+	if target < 0 {
+		return fallback
+	}
+	return target
 }
 
 // copyIdleState copies recurrent state into a free slot under the decoder

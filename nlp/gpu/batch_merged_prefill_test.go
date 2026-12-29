@@ -280,6 +280,22 @@ func TestMLX4SharedScanEligibility(t *testing.T) {
 			t.Errorf("%+v: got %d", tc, len(got))
 		}
 	}
+	r.sharedPrefix = 454
+	r.pos = 256
+	r.stream = new(BatchStream)
+	if _, got := b.scanHeader(true, 212); got != nil {
+		t.Error("saved another header without a cache hit")
+	}
+	r.stream.cached.Store(256)
+	if _, got := b.scanHeader(true, 212); len(got) != 416 {
+		t.Fatalf("restored branch saves %d rows, want 416", len(got))
+	}
+	for _, rows := range []int{160, 257} {
+		if _, got := b.scanHeader(true, rows); got != nil {
+			t.Errorf("unexpected checkpoint at %d rows", rows)
+		}
+	}
+	r.pos = 0
 	r.sharedPrefix = 300
 	if _, got := b.scanHeader(false, 400); got != nil {
 		t.Error("multi-client scan")
@@ -328,4 +344,29 @@ func TestMergedHeaderBoundary(t *testing.T) {
 			t.Errorf("%+v: shared %t, %d rows, merge chunk %d", tc, step.saveShared, len(step.groups[0]), step.mergeChunk)
 		}
 	}
+}
+
+func TestMergedHeaderSlotSelection(t *testing.T) {
+	b := &batchedMetalDecoder{
+		slots:    make([]*metalBatchSequence, 4),
+		prefixes: make([]metalSlotPrefix, 4),
+		paged:    &metalPagedKV{pages: [][]uint32{{0}, {1}, {2}, nil}},
+	}
+	for i := range 3 {
+		b.prefixes[i] = metalSlotPrefix{used: uint64(i + 1), live: make([]int, 32)}
+	}
+	check := func(limit, want int) {
+		t.Helper()
+		if got := b.checkpointSlot(limit); got != want {
+			t.Fatalf("slot %d, want %d", got, want)
+		}
+	}
+	check(512, 3) // empty
+	b.slots[3] = new(metalBatchSequence)
+	check(0, -1) // ordinary parking protects unrelated histories
+	check(512, 0)
+	b.prefixes[0].live = make([]int, 513)
+	check(512, 1)
+	b.prefixes[1].blocks = []metalBlockCheckpoint{{}}
+	check(512, -1) // newest and long unrelated histories stay intact
 }

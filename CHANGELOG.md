@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Eligible merged MLX4 prompts on M2 Pro now keep their first 256 tokens in an idle slot for related chats. With Qwen3.6-35B-A3B-4bit, median first output when switching between related source excerpts fell from 613 to 300 ms. The slot may replace an older short continuation (#1928, #2363).
+
 - On M2 Pro, the calibrated Qwen3.6-35B-A3B-4bit server can save a longer shared header while reading expert weights once for two prefill chunks. With a 454-token shared header and speculation off, median first output fell from 752 to 687 ms on the first chat and from 377 to 177 ms on follow-ups. A different header branching earlier may miss the checkpoint (#1928, #2363).
 
 - On M2 Pro, eligible MLX4 expert models can save shared chat headers inside a 512-row prefill pass. Across 64 follow-ups about source excerpts with Qwen3.6-35B-A3B-4bit and calibration off, median first output fell from 554 to 110 ms. The first chat can take longer (#1928, #2363).

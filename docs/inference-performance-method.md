@@ -1509,6 +1509,14 @@ Compare complete output and response time in both cases.
      checkpoint beyond their common prefix.
      [Merged header checkpoints](perf-notes-omlx.md#shared-headers-in-the-second-merged-chunk).
 
+113. Test a cache optimization both before and after the slots fill.
+     Log which idle slots can hold a state, the restored position on
+     the first branch switch and the positions on both later branches.
+     Repeat with more header families than the initial empty slots can
+     serve. Revisit unrelated chats using their actual generated
+     answers to detect displaced continuations.
+     [Idle-slot comparison](perf-notes-omlx.md#retaining-a-common-chunk-for-related-headers).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
