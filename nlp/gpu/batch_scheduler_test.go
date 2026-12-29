@@ -1040,10 +1040,10 @@ func (g shortSampleGate) ShortPromptSampleRows() int { return g.rows }
 func TestFreshDensePromptSampling(t *testing.T) {
 	d := &Decoder{d: 4096, qwen35: &qwen35Decoder{prefillRows: 512}, blocks: make([]block, 32)}
 	for i := range d.blocks {
-		d.blocks[i].wG = quantLinear{w: shortSampleGate{rows: 24}}
+		d.blocks[i].wG = quantLinear{w: shortSampleGate{rows: 64}}
 	}
 	limit := d.shortPromptSampleRows()
-	if limit != 24 {
+	if limit != 64 {
 		t.Fatalf("got %d rows", limit)
 	}
 	d.blocks[31].wG = quantLinear{w: shortSampleGate{rows: 12}}
@@ -1055,8 +1055,8 @@ func TestFreshDensePromptSampling(t *testing.T) {
 		t.Fatal("accepted unsupported last gate")
 	}
 	b := &batchedMetalDecoder{model: d, paged: &metalPagedKV{}, freshSampleRows: limit}
-	for n := 1; n <= 26; n++ {
-		if b.predictPrompt(n, 0, false) != (n >= 2 && n <= 24) || b.predictPrompt(n, 1, false) || b.predictPrompt(n, 0, true) {
+	for n := 1; n <= limit+1; n++ {
+		if b.predictPrompt(n, 0, false) != (n >= 2 && n <= limit) || b.predictPrompt(n, 1, false) || b.predictPrompt(n, 0, true) {
 			t.Errorf("wrong fresh prompt policy at %d", n)
 		}
 	}

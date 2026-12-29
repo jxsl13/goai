@@ -4127,6 +4127,9 @@ every greedy winner with maximum total variation 0.000109.
 
 ## Cold short prompts on dense MLX4
 
+The [follow-up sweep](#extending-dense-mlx4-scoring-to-64-inputs)
+extends this original 24-input limit to 64.
+
 On the 19-core M2 Pro, 32 GiB and Go 1.27.5, compare `639464bdd`
 with scoring the final input token in the same prefill pass as its
 neighbors on Qwen3.5-9B-4bit. This saves a separate pass over model
@@ -4397,3 +4400,114 @@ lengths. At 32 inputs llama.cpp took 222.99 ms and GoAI took
 times. This result applies to this GGUF and workload. The
 [native oMLX comparison](#dense-9b-comparison-with-omlx-087)
 uses a different four-bit checkpoint.
+
+## Extending dense MLX4 scoring to 64 inputs
+
+Compare `b96036b04` with Qwen3.5-9B-4bit on a 19-core M2 Pro,
+32 GiB and Go 1.27.5. Keep the existing dense 32-layer, 4096-wide,
+paged F16 KV policy. Require every gate to use the 4096-input,
+12288-output MLX4 layout. Only the limit changes, from 24 to 64
+fresh input tokens. Mapped GGUF and routed expert limits stay put.
+
+The [original trial](#find-the-crossover) stopped at 24 because
+the next token opened a new tile and hardly saved time. Sweep
+the rest of the tile too. At 25 inputs, scoring the last row
+during prefill took 99.48 ms versus 101.83 ms separately. At 26
+the parent now had to open that same tile. It took 122.26 ms
+while combined scoring took 99.62 ms. At 65 the combined pass
+rose to 220.44 ms versus 207.11 ms separately. Keep the old
+schedule from there.
+
+### Native serving comparison
+
+Run the [official oMLX 0.8.7 bundle](https://github.com/jundot/omlx/releases/tag/v0.8.7)
+for macOS 26–27 and GoAI on the same MLX shards. Use the
+`VLMBatchedEngine` with one slot and cache disabled. Use one
+GoAI slot with 4096 context, calibration, speculation, projector
+and prompt cache off. Launch oMLX, GoAI, GoAI, oMLX. Each launch
+began with three 0% GPU samples.
+
+Use the [dense histories](#find-the-crossover) at 24, 25, 26, 28,
+31, 32, 33, 36, 40, 41, 44, 48, 49, 53, 56, 57, 60, 64 and 65
+tokens. Warm every length on the third history in descending
+order and time the first two in ascending and descending order.
+Before timing, decode each prefix and verify that both the local
+tokenizer and oMLX's tokenize endpoint recover the exact IDs.
+Send text to oMLX and IDs to GoAI. Request eight greedy outputs
+and require exact token counts and zero cache hits. Each median
+below is in milliseconds over four requests per engine and length.
+
+| Inputs | oMLX first | GoAI first | oMLX last | GoAI last |
+| ---: | ---: | ---: | ---: | ---: |
+| 25 | 197.91 | 99.97 | 403.32 | 286.48 |
+| 32 | 201.03 | 107.33 | 403.81 | 294.36 |
+| 40 | 318.48 | 124.52 | 524.75 | 313.05 |
+| 48 | 321.60 | 144.52 | 528.80 | 331.87 |
+| 56 | 322.24 | 164.35 | 527.80 | 351.99 |
+| 64 | 325.55 | 184.64 | 528.46 | 372.37 |
+
+GoAI reached first and last text sooner in all 76 pairs. Pooled
+first text was 143.41 ms versus 318.36 ms. Both servers repeated
+their own text on all 38 inputs. Only 32 of 76 cross-server
+response hashes matched. The timing comparison includes different
+decode histories.
+
+### Parent and automatic settings
+
+For the fixed comparison, repeat the [original protocol](#find-the-crossover)
+for every width from 23 through 65. Warm on the third history at
+2, 3, 8, 9, 10, 16, 17, 18, 24, 25, 26, 31, 32, 33, 40, 41,
+48, 49, 56, 57, 64 and 65 inputs. Launch parent, revision, revision,
+parent. All 172 response digests matched. Every one of the 160
+newly eligible pairs reached first text sooner. Median first text
+fell from 167.43 to 144.80 ms and last text from 354.46 to 331.79 ms.
+
+| Inputs | Parent first, ms | Combined first, ms |
+| ---: | ---: | ---: |
+| 25 | 102.35 | 99.42 |
+| 26 | 122.85 | 99.50 |
+| 32 | 123.44 | 107.77 |
+| 40 | 148.54 | 125.64 |
+| 48 | 167.74 | 145.26 |
+| 56 | 187.19 | 164.35 |
+| 64 | 207.23 | 184.93 |
+| 65 | 207.15 | 207.20 |
+
+For automatic settings, use the same lengths as the native comparison
+and the [reuse protocol](#automatic-serving-and-prompt-reuse). Launch
+revision, parent, parent, revision. Each chose 16 slots, 512 prefill
+rows and 31 mixed rows. All 228 pairs matched text and cached-token
+counts. Across the 68 newly eligible fresh requests, median paired
+first-text savings were 21.98 ms. The two pooled medians were 149.87
+and 145.38 ms. Median first text on repeats changed from 29.08 to
+29.19 ms and on extensions from 67.65 to 67.70 ms.
+
+### Independent checks for the extended range
+
+Use the [distribution protocol](#independent-distribution-check)
+with the same checkpoint and FP32 MLX-LM 0.31.3 on MLX 0.32.0.
+For each width from 25 through 64, take each of the three histories
+at offsets 0, 31 and 77. Compare all vocabulary scores for the
+first output and three continuation steps, forcing IDs from the
+separate GoAI pass. All 1440 winners matched across the three
+paths. Low bits changed with the order of accumulation.
+
+| Comparison | Minimum cosine | Maximum TV |
+| --- | ---: | ---: |
+| Separate vs combined | 0.99999352 | 0.000704 |
+| Separate vs MLX-LM | 0.99955060 | 0.006255 |
+| Combined vs MLX-LM | 0.99956320 | 0.006359 |
+
+For the 38 distinct prompts in the native comparison, also generate
+eight greedy tokens independently with MLX-LM. Compare the decoded
+text with the streamed responses. GoAI matched all 38 and oMLX
+matched 16 per run. These are exact text matches on this workload.
+They do not measure general output quality.
+
+Run the full-model replay test with the MLX checkpoint directory
+in MODEL9. It checks every length from two through 64, including
+the recurrent state restored immediately before the final token.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MODEL9" go test ./nlp/gpu -count=1 -run '^TestDenseMLXShortPrompt$' -v
+```

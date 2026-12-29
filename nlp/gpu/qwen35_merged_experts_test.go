@@ -533,7 +533,7 @@ func TestDenseMLXShortPrompt(t *testing.T) {
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
 	}
-	checkQwen35ShortPrompt(t, openQwen35MLXBatch(t, path, 2), 2, 24)
+	checkQwen35ShortPrompt(t, openQwen35MLXBatch(t, path, 2), 2, 64)
 }
 
 func TestDenseIQ4XSShortPrompt(t *testing.T) {
@@ -551,11 +551,7 @@ func TestDenseIQ4XSShortPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dec.Close()
-	b := dec.(*batchedMetalDecoder)
-	if b.predictPrompt(65, 0, false) || b.predictPrompt(32, 1, false) || b.predictPrompt(32, 0, true) {
-		t.Fatal("combined scoring outside the fresh IQ4_XS prompt range")
-	}
-	checkQwen35ShortPrompt(t, b, 2, 64)
+	checkQwen35ShortPrompt(t, dec.(*batchedMetalDecoder), 2, 64)
 }
 
 func TestRoutedMLXShortPrompt(t *testing.T) {
@@ -569,6 +565,9 @@ func checkQwen35ShortPrompt(t *testing.T, b *batchedMetalDecoder, first, limit i
 	t.Helper()
 	if b.freshSampleRows != limit {
 		t.Fatalf("got %d fresh rows", b.freshSampleRows)
+	}
+	if b.predictPrompt(limit+1, 0, false) || b.predictPrompt(limit, 1, false) || b.predictPrompt(limit, 0, true) {
+		t.Fatal("combined scoring outside the fresh prompt range")
 	}
 	held := b.NewSequence()
 	defer held.Release()
