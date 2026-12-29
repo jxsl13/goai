@@ -59,6 +59,27 @@ func (b *batchedMetalDecoder) newSequenceForPrefix(tokens []int, limit int, mtp 
 	return b.newSequenceForPrefixLocked(tokens, limit, mtp, nil)
 }
 
+// A displaced header is useful only while the matching KV page remains
+// resident. If another snapshot now covers that page, its slot can yield.
+func (b *batchedMetalDecoder) parkedHeader(slot int) bool {
+	saved := b.prefixes[slot].parked
+	if saved.length <= metalBatchTile/2 || saved.length >= metalBatchTile || b.paged == nil ||
+		b.slotSimilarity != nil && *b.slotSimilarity == 0 {
+		return false
+	}
+	entry := b.paged.byHash[saved.key]
+	return entry != nil && entry.kind == sharedCheckpoint && entry.state.b == nil
+}
+
+// Prefer recycling a duplicate or ordinary history before the only
+// remaining copy of a shared header. Break ties by recency.
+func (b *batchedMetalDecoder) recycleBefore(i, j int) bool {
+	if a, c := b.parkedHeader(i), b.parkedHeader(j); a != c {
+		return !a
+	}
+	return b.prefixes[i].used < b.prefixes[j].used
+}
+
 // preferredPromptSlot scores similarity against the entire input, but
 // checks recurrent state against the prefix the decoder can reuse. Return
 // the winning live match to avoid scanning it twice. A negative slot
@@ -76,7 +97,7 @@ func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, limit int, key s
 			continue
 		}
 		p := &b.prefixes[i]
-		if oldest < 0 || p.used < b.prefixes[oldest].used {
+		if oldest < 0 || b.recycleBefore(i, oldest) {
 			oldest = i
 		}
 		if threshold == 0 || p.lora != key || len(tokens) == 0 {
@@ -270,7 +291,7 @@ func (b *batchedMetalDecoder) selectPrefixSlot(tokens []int, limit int, mtp bool
 			continue
 		}
 		p := &b.prefixes[i]
-		if oldest < 0 || p.used < b.prefixes[oldest].used {
+		if oldest < 0 || b.recycleBefore(i, oldest) {
 			oldest = i
 		}
 		// A preferred checkpoint is the source. Keep track of other
@@ -321,7 +342,7 @@ func (b *batchedMetalDecoder) selectPrefixSlot(tokens []int, limit int, mtp bool
 				n -= n % metalKVPageTokens
 			}
 		}
-		if slot < 0 || n > length || n == length && p.used < b.prefixes[slot].used {
+		if slot < 0 || n > length || n == length && b.recycleBefore(i, slot) {
 			slot, length, restore = i, n, checkpoint
 		}
 	}
@@ -720,10 +741,55 @@ func (b *batchedMetalDecoder) parkPrivatePrompt(owner int, evictBefore uint64) i
 	return target
 }
 
+// parkSharedHeader moves a short MLX4 header into idle recurrent
+// storage before its buffer is reused. The slot originally charged for
+// the checkpoint may already serve another request. Recover the exact
+// boundary from the page chain, stopping after one tile.
+func (b *batchedMetalDecoder) parkSharedHeader(entry *metalCachedPage) bool {
+	if b.lora != nil || b.mtp != nil || b.slotSimilarity != nil && *b.slotSimilarity == 0 {
+		return false
+	}
+	length := 0
+	for page := entry; ; page = b.paged.byHash[page.parent] {
+		length += metalKVPageTokens
+		if page == nil || length >= metalBatchTile {
+			return false
+		}
+		if page.parent == b.paged.rootHash {
+			break
+		}
+	}
+	if length <= metalBatchTile/2 {
+		return false
+	}
+	saved := metalPrefixDigest{length: length, key: entry.key}
+	for i := range b.prefixes {
+		if b.prefixes[i].parked == saved {
+			return true
+		}
+	}
+	target := b.checkpointSlot(metalBatchTile)
+	if target < 0 {
+		return false
+	}
+	b.dropSlotPrefix(target)
+	b.paged.trim(target, 0)
+	if b.copySlotState(entry.state.b, target, true) != nil {
+		return false
+	}
+	b.prefixEpoch++
+	b.prefixes[target] = metalSlotPrefix{used: b.prefixEpoch, parked: saved}
+	return true
+}
+
 // parkEvictedCheckpoint saves the last full page before an idle slot's
 // replay token when another request needs its checkpoint buffer. Use
 // empty slots or older parked states without pinning any KV pages.
 func (b *batchedMetalDecoder) parkEvictedCheckpoint(entry *metalCachedPage) bool {
+	if entry.kind == sharedCheckpoint && b.model != nil && b.model.groupsMLX4Prompt(metalBatchTile/2) &&
+		b.parkSharedHeader(entry) {
+		return true
+	}
 	owner := entry.owner
 	if owner >= len(b.slots) || b.slots[owner] != nil {
 		return false
@@ -759,7 +825,7 @@ func (b *batchedMetalDecoder) sparePromptSlot(used uint64, saved metalPrefixDige
 			candidate.state.b != nil || len(candidate.blocks) != 0 {
 			continue
 		}
-		if candidate.parked.length != 0 && candidate.used >= used {
+		if candidate.parked.length != 0 && (b.parkedHeader(i) || candidate.used >= used) {
 			continue
 		}
 		if target < 0 || candidate.used < b.prefixes[target].used {
@@ -1107,6 +1173,11 @@ func (b *batchedMetalDecoder) checkpointSlot(maxReplace int) int {
 	target, fallback := -1, -1
 	for i, peer := range b.slots {
 		p := &b.prefixes[i]
+		// The current merged pass may just have parked its first
+		// chunk. Keep it through the subsequent prompt-end snapshot.
+		if maxReplace > 0 && p.parked.length == metalBatchTile/2 && p.used == b.prefixEpoch {
+			continue
+		}
 		if peer != nil || i == latest || p.state.b != nil || len(p.blocks) != 0 {
 			continue
 		}
@@ -1122,11 +1193,11 @@ func (b *batchedMetalDecoder) checkpointSlot(maxReplace int) int {
 				continue
 			}
 		}
-		if target < 0 || p.used < b.prefixes[target].used {
+		if target < 0 || b.recycleBefore(i, target) {
 			target = i
 		}
 	}
-	if target < 0 {
+	if target < 0 || fallback >= 0 && b.parkedHeader(target) {
 		return fallback
 	}
 	return target

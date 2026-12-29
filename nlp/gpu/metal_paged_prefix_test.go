@@ -691,3 +691,57 @@ func TestMetalDuplicateSharedReplay(t *testing.T) {
 		t.Fatalf("checkpoint bytes %d, releases %d/%d", b.checkpointBytes, first.releases, duplicate.releases)
 	}
 }
+
+func TestParkedSharedHeaderPriority(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.slotSimilarity = new(float32(.1))
+	key := metalKVHash{3}
+	page := &metalCachedPage{key: key, kind: sharedCheckpoint}
+	b.paged.byHash[key] = page
+	b.prefixes[0] = metalSlotPrefix{used: 1, parked: metalPrefixDigest{length: 352, key: key}}
+	b.prefixes[1].used = 2
+	check := func(want int) {
+		t.Helper()
+		if got, _ := b.preferredPromptSlot([]int{5}, 0, ""); got != want {
+			t.Fatalf("selected slot %d, want %d", got, want)
+		}
+	}
+	check(1)
+	if b.sparePromptSlot(3, metalPrefixDigest{}) != 1 {
+		t.Fatal("private snapshot would overwrite the header")
+	}
+	b.slotSimilarity = new(float32(0))
+	check(0)
+	b.slotSimilarity = new(float32(.1))
+	page.state.b = &gptStorageBuffer{}
+	check(0)
+	page.state.b = nil
+	delete(b.paged.byHash, key)
+	check(0)
+}
+
+func TestHeaderParkingKeepsCurrentFork(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.prefixEpoch = 2
+	b.prefixes[0] = metalSlotPrefix{used: 2, parked: metalPrefixDigest{length: metalBatchTile / 2, key: metalKVHash{1}}}
+	b.slots[1] = new(metalBatchSequence)
+	if slot := b.checkpointSlot(metalBatchTile); slot != -1 {
+		t.Fatal("overwriting the first chunk of the same request")
+	}
+	b.prefixEpoch++
+	if slot := b.checkpointSlot(metalBatchTile); slot != 0 {
+		t.Fatal("old first chunk is no longer protected")
+	}
+}
+
+func TestSharedHeaderRejectsIncompleteChain(t *testing.T) {
+	b := idleSlotCacheFixture()
+	entry := &metalCachedPage{key: metalKVHash{1}, parent: metalKVHash{2}}
+	if b.parkSharedHeader(entry) {
+		t.Fatal("missing parent accepted")
+	}
+	b.paged.byHash[entry.parent] = entry
+	if b.parkSharedHeader(entry) {
+		t.Fatal("unbounded chain accepted")
+	}
+}

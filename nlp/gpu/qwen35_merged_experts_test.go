@@ -416,3 +416,74 @@ func checkMergedHeaderFork(t *testing.T, b *batchedMetalDecoder, chunk, header i
 		t.Fatal("parked first chunk changed continuation logits")
 	}
 }
+
+func TestMetalEvictedSharedHeader(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35moe", 512)
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, 512, WithMetalKVPoolTokens(1024))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	checkEvictedHeader(t, dec.(*batchedMetalDecoder), false)
+}
+
+func TestMLX4EvictedSharedHeader(t *testing.T) {
+	checkEvictedHeader(t, openMLX4ExpertBatch(t, 2), true)
+}
+
+// Force reuse while the original slot is still active. The idle slot
+// must hold an independent copy after the snapshot buffer is released.
+func checkEvictedHeader(t *testing.T, b *batchedMetalDecoder, full bool) {
+	t.Helper()
+	const header = 352
+	ids := make([]int, header+1)
+	input := make([]int32, header)
+	for i := range input {
+		ids[i] = 1 + i%37
+		input[i] = int32(ids[i])
+	}
+	ids[header] = 17
+	leader := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+	defer leader.Release()
+	if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input}); err != nil {
+		t.Fatal(err)
+	}
+	leader.rememberBlockPrefix(ids[:header], sharedCheckpoint)
+	want := readPagedLogits(t, b, leader, 17)
+	if b.paged.states.Len() != 1 {
+		t.Fatal("missing initial shared checkpoint")
+	}
+	refs := slices.Clone(b.paged.refs)
+	used := b.checkpointBytes
+	var state growBuffer
+	if full {
+		b.checkpointBytes = metalPrefixCheckpointBytes
+		state = b.allocatePrefixState()
+		b.checkpointBytes = used
+	} else {
+		// The small fixture has no MLX4 bank. Exercise the transfer directly.
+		entry := b.paged.states.Front().Value.(*metalCachedPage)
+		if !b.parkSharedHeader(entry) {
+			t.Fatal("failed to park shared header")
+		}
+		state = b.paged.takeCheckpoint(entry)
+	}
+	if state.b == nil || state.n*4 != used || b.paged.states.Len() != 0 || !slices.Equal(refs, b.paged.refs) {
+		t.Fatal("transfer allocated storage or changed KV ownership")
+	}
+	b.releasePrefixState(state)
+	next := b.NewSequenceForPrompt(ids)
+	if next == nil {
+		t.Fatal("parked state consumed the last slot")
+	}
+	defer next.Release()
+	if next.Len() != header {
+		t.Fatalf("restored %d rows, want %d", next.Len(), header)
+	}
+	if got := readPagedLogits(t, b, next, 17); !slices.Equal(got, want) {
+		t.Fatal("restored header changed logits")
+	}
+}
