@@ -275,7 +275,7 @@ func TestCompleteMLAPromptSampling(t *testing.T) {
 }
 
 func TestRoutedPromptSamplingBudget(t *testing.T) {
-	dec := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 1024}}, paged: &metalPagedKV{}, routedSampleRows: 12}
+	dec := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 1024}}, paged: &metalPagedKV{}, freshSampleRows: 12}
 	for _, tc := range []struct {
 		pos, rows, budget int
 		reuse, draft      bool
@@ -1027,5 +1027,51 @@ func TestSoloPrefillBatch(t *testing.T) {
 		if !slices.Equal(d.widths, tc.want) {
 			t.Errorf("%d requests, solo %d: got %v, want %v", tc.requests, tc.solo, d.widths, tc.want)
 		}
+	}
+}
+
+type shortSampleGate struct {
+	gpudecode.Weight
+	rows int
+}
+
+func (g shortSampleGate) ShortPromptSampleRows() int { return g.rows }
+
+func TestFreshDensePromptSampling(t *testing.T) {
+	d := &Decoder{d: 4096, qwen35: &qwen35Decoder{prefillRows: 512}, blocks: make([]block, 32)}
+	for i := range d.blocks {
+		d.blocks[i].wG = quantLinear{w: shortSampleGate{rows: 24}}
+	}
+	limit := d.shortPromptSampleRows()
+	if limit != 24 {
+		t.Fatalf("got %d rows", limit)
+	}
+	d.blocks[31].wG = quantLinear{w: shortSampleGate{rows: 12}}
+	if d.shortPromptSampleRows() != 12 {
+		t.Fatal("ignored narrower last gate")
+	}
+	d.blocks[31].wG = quantLinear{}
+	if d.shortPromptSampleRows() != 0 {
+		t.Fatal("accepted unsupported last gate")
+	}
+	b := &batchedMetalDecoder{model: d, paged: &metalPagedKV{}, freshSampleRows: limit}
+	for n := 1; n <= 26; n++ {
+		if b.predictPrompt(n, 0, false) != (n >= 2 && n <= 24) || b.predictPrompt(n, 1, false) || b.predictPrompt(n, 0, true) {
+			t.Errorf("wrong fresh prompt policy at %d", n)
+		}
+	}
+	b.mtp = new(metalBatchMTP)
+	if b.predictPrompt(8, 0, false) {
+		t.Fatal("accepted MTP")
+	}
+	b.mtp = nil
+	step := batchIteration{mixed: b, checkpointSpacing: 512}
+	r := &scheduledBatchRequest{history: make([]int, 8), promptLen: 8, end: 16, logprobs: -1, reusePrompt: true}
+	if !step.canSamplePrefill(r, 64) {
+		t.Fatal("missed a fresh prompt")
+	}
+	r.media = []mediaSpan{{}}
+	if step.canSamplePrefill(r, 64) {
+		t.Fatal("accepted media")
 	}
 }

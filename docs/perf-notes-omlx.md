@@ -4124,3 +4124,88 @@ snapshot buffer before comparing every continuation logit. All matched
 exactly. At 11 suffix lengths from 1 to 256, capturing the 256-token
 snapshot preserved all cold logits exactly. Restored suffixes retained
 every greedy winner with maximum total variation 0.000109.
+
+## Cold short prompts on dense MLX4
+
+On the 19-core M2 Pro, 32 GiB and Go 1.27.5, compare `639464bdd`
+with scoring the final input token in the same prefill pass as its
+neighbors on Qwen3.5-9B-4bit. This saves a separate pass over model
+weights. Require paged F16 KV, 32 dense Qwen3.5 layers, width 4096
+and resident MLX4 gate projections with 12288 outputs on every layer.
+Use a fresh single text prompt of 2–24 tokens. Exclude media,
+adapters, control vectors, drafting and MTP. An extension keeps the
+existing decode path. The earlier routed limit stays at 12 tokens
+for its eligible Q4_K layout.
+
+### Find the crossover
+
+Use streaming completions, no projector, temperature zero, repetition
+penalty one, ignore EOS and eight outputs. Check exact token counts.
+Time first and last nonempty streamed text. For an exploratory run
+enable the combined pass up to 80 inputs. On three histories median
+first output went from 102 to 79 ms at 24 tokens but only 102 to
+100 ms at 25. At 65 it increased from 207 to 220 ms. Stop at 24.
+
+For the bounded comparison use one slot, context 4096, calibration,
+prompt caching and speculation off. Launch revision, parent, parent,
+revision. Tokenize three inputs without added special tokens using
+the checkpoint tokenizer. Use three copies of
+[CONTEXT_TEXT](../internal/benchcompare/serve_workload.py) concatenated,
+the first 2500 characters of README.md and the first 2500 characters
+of nlp/gpu/batch_prefix.go. Take prefixes of 1 through 26, 32 and 65
+tokens. Warm each width with the third input in descending order.
+Time one sweep per input, reversing the second. All 168 response
+digests matched. Every one of the 138 eligible pairs reached first
+text sooner. Medians in ms follow.
+
+| Inputs | Pairs | First output | Last output |
+| ---: | ---: | ---: | ---: |
+| 2–8 | 42 | 64.9 → 42.2 | 250.4 → 228.2 |
+| 9–16 | 48 | 82.1 → 59.6 | 267.9 → 246.0 |
+| 17–24 | 48 | 101.3 → 78.4 | 286.9 → 265.1 |
+
+### Automatic serving and prompt reuse
+
+Launch parent, revision, revision, parent with automatic calibration,
+speculation and default prompt caching. All selected 16 slots and
+512 prefill rows. All automatic and fixed launches began after
+three 0% GPU samples. For inputs N = 2 through 25, 32 and 65,
+prepend token 1000 + 100 × J + N to the first N − 1 IDs of input
+J = 0 or 1 above. Send it fresh, repeat immediately and then append
+five tokens from offset 80 of input 2. Require zero hits for fresh
+requests and compare both the text digest and cached count by case.
+
+All 312 pairs matched on both checks. Median times in ms across 92
+eligible histories per stage follow. First output improved on every
+fresh pair. The remaining decode steps still dominate time to last text.
+
+| Stage | First output | Last output |
+| --- | ---: | ---: |
+| Fresh | 84.44 → 61.28 | 270.25 → 247.15 |
+| Repeat | 28.97 → 28.92 | 214.80 → 214.47 |
+| Extension | 67.31 → 67.26 | 253.31 → 252.93 |
+
+### Independent distribution check
+
+From each of the three token arrays, take N consecutive IDs at
+offsets 0, 31 and 77 for every eligible N. For each of 207 distinct
+prompts, compare all vocabulary scores for the prompt and the next
+three steps. Force greedy IDs from the separate pass in all runs.
+Use a fresh paged GoAI decoder sequence for each pass and a fresh
+cache with MLX-LM 0.31.3 on MLX 0.32.0 with floating parameters
+set to FP32. Keep the same quantized weights. Use
+[mlx_report.compare](../internal/benchcompare/mlx_report.py) for
+cosine and total variation. All 828 greedy winners agreed across
+the three implementations. Score vectors can differ in rounding.
+
+| Comparison | Minimum cosine | Maximum TV |
+| --- | ---: | ---: |
+| Separate vs combined | 0.99999969 | 0.000960 |
+| Separate vs MLX-LM | 0.99985020 | 0.009622 |
+| Combined vs MLX-LM | 0.99983957 | 0.009842 |
+
+Run the full-model replay checks with the 9B checkpoint in MODEL9.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MODEL9" go test ./nlp/gpu -count=1 -v -run 'TestDenseMLXShortPrompt|TestFreshDensePromptSampling'
+```

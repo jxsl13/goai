@@ -1541,6 +1541,13 @@ Compare complete output and response time in both cases.
      distributions, and include a header below the eligibility limit.
      [Dense recurrent headers](perf-notes-omlx.md#dense-qwen35-header-reuse).
 
+117. Time fresh requests separately from exact repeats and extensions.
+     Sweep one input row at a time around matrix tile boundaries to
+     find where scoring the final prompt token in the same pass pays
+     off. Force identical continuation IDs for the full-logit comparison
+     and verify the saved state immediately before the sampling token.
+     [Dense short prompts](perf-notes-omlx.md#cold-short-prompts-on-dense-mlx4).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

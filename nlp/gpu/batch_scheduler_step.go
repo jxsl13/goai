@@ -917,6 +917,9 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int)
 	if !ok || !d.predictPrompt(rows, r.pos, r.drafts) {
 		return false
 	}
+	if len(r.media) > 0 && d.freshSampleRows > 0 && d.model.denseQwen35() {
+		return false
+	}
 	if b.checkpointSpacing > 0 {
 		// A context shift needs a separate private copy at this boundary.
 		if r.shiftBoundary(ctxSize) == r.promptLen-1 {

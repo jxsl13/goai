@@ -26,7 +26,7 @@ type batchedMetalDecoder struct {
 	mu               sync.Mutex
 	cacheWeights     bool
 	shortPrefillTile int
-	routedSampleRows int
+	freshSampleRows  int
 	mlaPrefillRows   int
 	denseTile        int
 	model            *Decoder
@@ -241,7 +241,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		d.all = append(d.all, batch.latentWindow)
 	}
 	if config.usesPagedKV() && !config.q8KV && len(config.lora) == 0 && len(config.cpuExperts) == 0 {
-		batch.routedSampleRows = d.shortRoutedSampleRows()
+		batch.freshSampleRows = d.shortPromptSampleRows()
 	}
 
 	// Only mapped projections with a backend tile policy opt in.
@@ -599,18 +599,31 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 	return err
 }
 
-// A prompt-level choice must fit every routed layer in the decoder.
-func (d *Decoder) shortRoutedSampleRows() int {
-	if d.qwen35 == nil || d.topK != 8 || len(d.blocks) == 0 {
+// A prompt-level choice must fit every layer. The dense MLX4 policy
+// covers the measured 9B layout. Routed layers use their expert bank.
+func (d *Decoder) shortPromptSampleRows() int {
+	dense := d.denseQwen35()
+	if d.qwen35 == nil || len(d.blocks) == 0 || !dense && d.topK != 8 {
+		return 0
+	}
+	if dense && (d.d != 4096 || len(d.blocks) != 32) {
 		return 0
 	}
 	rows := math.MaxInt
 	for i := range d.blocks {
-		bank, ok := d.blocks[i].moeBank.(interface{ ShortPromptSampleRows() int })
+		w := d.blocks[i].moeBank
+		if dense {
+			gate, ok := d.blocks[i].wG.(quantLinear)
+			if !ok || gate.float32Projection {
+				return 0
+			}
+			w = gate.w
+		}
+		policy, ok := w.(interface{ ShortPromptSampleRows() int })
 		if !ok {
 			return 0
 		}
-		rows = min(rows, bank.ShortPromptSampleRows())
+		rows = min(rows, policy.ShortPromptSampleRows())
 		if rows == 0 {
 			return 0
 		}
@@ -624,9 +637,10 @@ func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
 	if !drafting && b.sampleMLATile(rows, pos) {
 		return true
 	}
-	// The last prompt row can use the same routed weights as its neighbors.
-	if pos == 0 && !drafting && rows >= 2 && rows <= b.routedSampleRows {
-		return true
+	// A fresh prompt can score the last row while its neighbors
+	// are using the same weights. Preserve the separate extension path.
+	if pos == 0 && !drafting && rows >= 2 && rows <= b.freshSampleRows {
+		return !b.model.denseQwen35() || b.mtp == nil && len(b.control) == 0
 	}
 	// Include the sample when it fits in the same direct matrix tile.
 	// At 128 rows narrow KV projections switch to expanded weights.
