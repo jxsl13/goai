@@ -89,7 +89,11 @@ func (w *mappedDecodeWeight) LlamaPromptMinRows() int {
 	switch w.qt {
 	case qtQ2_K, qtQ3_K, qtIQ2_XS, qtIQ3_S:
 		return 3
-	case qtIQ1_M, qtIQ4_NL, qtIQ4_XS, qtQ4_1:
+	case qtIQ4_NL, qtIQ4_XS:
+		return 5
+	case qtQ4_1:
+		return 6
+	case qtIQ1_M:
 		return 8
 	}
 	return 0

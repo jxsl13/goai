@@ -444,7 +444,7 @@ func TestMappedLlamaPromptMinRows(t *testing.T) {
 		want int
 	}{
 		{qtQ2_K, 3}, {qtQ3_K, 3}, {qtIQ2_XS, 3}, {qtIQ3_S, 3},
-		{qtIQ1_M, 8}, {qtIQ4_NL, 8}, {qtIQ4_XS, 8}, {qtQ4_1, 8},
+		{qtIQ1_M, 8}, {qtIQ4_NL, 5}, {qtIQ4_XS, 5}, {qtQ4_1, 6},
 		{qtQ4_K, 0}, {qtQ8_0, 0}, {qtIQ1_S, 0},
 	} {
 		w := mappedDecodeWeight{k: 2048, n: 5632, qt: tc.qt}

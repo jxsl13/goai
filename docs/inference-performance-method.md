@@ -1602,6 +1602,13 @@ Compare complete output and response time in both cases.
      with the prompt cache enabled.
      [Scoring short Llama prompts](perf-notes-quant-prefill.md#scoring-short-llama-prompts).
 
+125. When a request crosses both a scheduler and a kernel threshold,
+     test the parent, kernel-only and combined builds on the same
+     histories. If a later prediction changes, replay with the old
+     scheduler before deciding which threshold to adjust. Sweep
+     neighboring output widths and include partial final chunks.
+     [Narrow four-bit projections](perf-notes-quant-prefill.md#narrow-four-bit-projections).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

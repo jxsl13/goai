@@ -40,6 +40,86 @@ Q4_0 already rounded through binary16 where they now decode in place.
 Q8_0 keeps float32 above 64 rows because DeepSeek-V2-Lite needs it for
 finite logits.
 
+## Narrow four-bit projections
+
+At `8bab5f2cb`, seven TinyLlama Q4_1 inputs took longer than
+eight. The scheduler reserved the last token at seven inputs.
+Six rows on narrow projections used independent weight reads.
+Eight inputs went through prefill together and shared the weights.
+
+### Separating dispatch and scheduling
+
+Use the [paired GPU protocol](#choosing-the-minimum-batch) with
+the packed blocks from `TestFourBitBatch`, zero activations and
+two through seven rows. Compare cooperative reduction with FP32
+matrix tiles. Sweep each of IQ4_XS, IQ4_NL and Q4_1 twice.
+
+| Input widths | Output widths |
+| --- | --- |
+| 2048, 4096, 5632 | 512, 768, 1024, 1536, 2048, 2560, 3072, 3584, 4064 |
+| 2304, 3072, 8192 | 512, 544, 736, 992, 1024, 1056, 1280, 2016, 2048, 2080, 2304, 3072, 4064 |
+
+At 2048 inputs and 512 outputs, two IQ4_XS rows took 55 µs
+with cooperative reduction and 87 µs with tiles. At 2048 outputs
+seven rows took 268 and 60 µs respectively. Across both sweeps
+all 846 cases selected by the final thresholds out of 1188 tested
+cleared 1.10×. Existing device, shape and alignment guards apply.
+
+Then compare three server builds on the same weights. In a discovery
+run with seven Q4_1 inputs, median first text fell from 32.53 ms
+to 14.21 ms with the kernel change alone and 9.65 ms when scoring
+the last token during prefill. The unrestricted trial changed a
+later top token on both a three-input IQ4_XS prompt and a five-input
+Q4_1 prompt. Keeping separate final-token decode removed only
+the first difference. Keep the Q4_1 reduction through four rows
+on narrow projections and use conservative scheduling minima.
+
+| Format | 512–1023 outputs | 1024–2047 | 2048–4095 | ≥4096 | Fresh Llama inputs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IQ4_XS, IQ4_NL | 5 | 3 | 2 | 2 | 5 |
+| Q4_1 | 5 | 5 | 5 | 2 | 6 |
+
+The output columns give minimum physical rows. The last column
+gives the minimum prompt length for [combined scoring](#scoring-short-llama-prompts).
+The upper bound and tile exclusions stay the same.
+
+### Whole-model validation
+
+Use the [TinyLlama protocol](#four-bit-layout-comparison) on M2 Pro,
+Go 1.27.5. Warm each build at 2 through 9, 16, 24, 31 and 32
+inputs. Time 2 through 9, 16, 31, 32, 515, 517, 519, 520 and 521.
+Compare median ms to first text across four requests per build.
+At 519 inputs the scheduler reserves the last token after one
+full chunk, so the remaining six prefill rows test the kernel
+independently of fresh prompt scoring.
+
+| File | 3 inputs | 5 | 6 | 7 | 8 | 519 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| IQ4_NL | 17.27 → 14.84 | 22.81 → 10.38 | 26.15 → 10.68 | 28.87 → 10.87 | 11.0 → 11.02 | 275.91 → 262.98 |
+| IQ4_XS | 15.64 → 14.3 | 20.6 → 10.4 | 23.18 → 10.79 | 25.43 → 10.86 | 10.74 → 10.76 | 273.27 → 262.0 |
+| Q4_1 | 17.36 → 17.72 | 25.28 → 25.26 | 28.77 → 9.95 | 32.72 → 10.05 | 9.93 → 9.83 | 278.63 → 259.39 |
+
+All 192 GoAI response pairs matched. Repeat the cache checks below
+with lengths 3 through 8. All 72 pairs matched text and reused
+token counts. GoAI led llama.cpp `bb4caa754` on all three files
+at six, seven and eight inputs. llama.cpp still led at 32 inputs.
+Only 122 of 192 cross-server text pairs matched, so compare scores
+against the parent for numerical checks.
+
+Use independent binaries and the same three TinyLlama token arrays
+at offsets 0, 7, 19, 37, 59, 77, 91 and 117 for lengths 2 through
+9. Add lengths 514 through 521 on the repeated first array at
+offset zero. Compare the first output and three forced steps as
+in the [distribution checks](#distribution-and-chat-checks).
+Repeat lengths 2 through 9 with the same IDs at offsets 0 and 59
+on Qwen3.5-9B IQ4_XS. All 2592 top tokens matched. Minimum cosine
+exceeded 0.9999994 and maximum total variation stayed below
+0.001633. The reduction order changes low bits.
+
+For a Qwen3.5 serving control, use lengths 2 through 9 and warm
+with 3, 5, 7 and 9 inputs. All 32 response pairs matched.
+Median first-text latencies stayed within 2% of the parent.
+
 ## Scoring short Llama prompts
 
 At `e03bd5fb2`, the scheduler reserved one token for decode on
@@ -59,7 +139,9 @@ entire saving.
 
 On M2 Pro require mapped 2048-input, 5632-output gates throughout
 the decoder. Start at three inputs for Q2_K, Q3_K, IQ2_XS and
-IQ3_S gates and eight for IQ1_M, Q4_1, IQ4_NL and IQ4_XS.
+IQ3_S gates. This comparison used eight for IQ1_M, Q4_1, IQ4_NL
+and IQ4_XS. The [four-bit follow-up](#narrow-four-bit-projections)
+lowers the latter three minima.
 Use the strictest layer minimum. Stop at 31 inputs and exclude
 9, 17 and 25. Restrict this to fresh text prompts with paged F16
 KV, no draft, no expanded weight cache and no CPU placement or
@@ -413,7 +495,9 @@ rows with 4096 inputs and 12288 outputs, two tiles and two fragments
 took 467 µs versus 4817 µs on the original path. With 512 outputs
 and 2048 inputs, two rows took 53 µs even on a single fragment
 versus 26 µs originally. Use one fragment and one tile for narrow
-outputs starting at eight rows. Use two fragments from 4096 outputs
+outputs starting at eight rows in this trial. See the
+[revised thresholds](#narrow-four-bit-projections).
+Use two fragments from 4096 outputs
 and two rows. Require cooperative dispatch, at least 2048 inputs
 divisible by 256, at least 512 outputs divisible by 32 and a
 four-byte aligned weight offset. Keep the old dispatch at one row,
