@@ -1587,6 +1587,13 @@ Compare complete output and response time in both cases.
      when the reduction order should stay fixed.
      [Single-fragment tiles](perf-notes-quant-prefill.md#single-fragment-tiles).
 
+123. When separate GPU timing sweeps disagree, pair the two paths
+     in one profiling recorder. Use the same input and weight buffers,
+     alternate the dispatch order and check both event labels. Compare
+     warm medians at each shape. Choose a common threshold from the
+     slowest layout and validate it with independent server builds.
+     [Short IQ grid batches](perf-notes-quant-prefill.md#short-iq-grid-batches).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

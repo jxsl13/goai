@@ -10164,13 +10164,21 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
                                    void *out, int m, int k, int n, int qtype) {
     if (!gDeviceIsM2Pro || !m2Sources[M2Prefill] || m < 2 || m >= 32 || k < 2048 ||
         k % 256 || n < 512 || n % 32 || offset % 4 || x == out) return false;
-    if (qtype == 10 || qtype == 11) {
+    const int iq = iq_grid_format(qtype);
+    id<MTLBuffer> grid = nil;
+    if (iq >= 0) {
+        // Narrow grids need more rows to amortize the table lookups.
+        if (m < (n < 1024 ? 8 : n < 2048 ? 5 : 3)) return false;
+        if (qtype == 29 && offset % 8) return false; // IQ1_M reads uint2 scales.
+        grid = iq_grid_prefill_buffer(qtype, iq);
+        if (!grid) return false;
+    } else if (qtype == 10 || qtype == 11) {
         if (m == 2 && n < (qtype == 10 ? 5632 : 1024)) return false;
     } else if (n < 4096 && m < 8) return false;
     // A single output fragment keeps enough groups in flight at 2048
     // outputs. Reuse low-bit K weights across all token tiles there.
     const bool wide = n >= 4096;
-    const bool share = wide || ((qtype == 10 || qtype == 11) && n >= 2048);
+    const bool share = wide || ((iq >= 0 || qtype == 10 || qtype == 11) && n >= 2048);
     const int rows = (m + 7) / 8;
     const uint16_t variant = (wide ? 4 : 0) + (share ? rows - 1 : 0);
     int format;
@@ -10181,14 +10189,21 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
         case 3:  format = 2; label = @"qmatmul.q4_1.batch"; break;
         case 10: format = 3; label = @"qmatmul.q2_k.batch"; break;
         case 11: format = 4; label = @"qmatmul.q3_k.batch"; break;
-        default: return false;
+        default:
+            if (iq < 0) return false;
+            format = 5 + iq;
+            label = @"qmatmul.iq.grid.batch";
+            break;
     }
     const int slot = format * 8 + variant;
-    static dispatch_once_t init[40];
-    static id<MTLComputePipelineState> pipes[40];
+    // Five scalar layouts and seven grid layouts, eight tile variants each.
+    static dispatch_once_t init[12 * 8];
+    static id<MTLComputePipelineState> pipes[12 * 8];
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&variant type:MTLDataTypeUShort atIndex:0];
+        uint16_t gridType = iq >= 0 ? qtype : 0;
+        [values setConstantValue:&gridType type:MTLDataTypeUShort atIndex:33];
         uint16_t lowK = qtype == 10 || qtype == 11 ? qtype : 0;
         [values setConstantValue:&lowK type:MTLDataTypeUShort atIndex:31];
         bool nl = qtype == 20, affine = qtype == 3;
@@ -10207,6 +10222,7 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
     [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    if (grid) [enc setBuffer:grid offset:0 atIndex:4];
     [enc dispatchThreadgroups:MTLSizeMake(wide ? n/32 : n/16, share ? 1 : rows, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
@@ -10343,6 +10359,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         case 1000: pipe = mlx4_matvec_pipeline(N, K); if (!pipe) return -6; profileLabel = @"qmatmul.mlx4"; cooperative = 1; coopRows = 2 * mlx4_matvec_channels(N); break;
         default: return -7;
     }
+    if (iqGrid && cooperative && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
     if (M == 2 && cooperative && (qtype == 12 || qtype == 14) &&
         encode_paired_qk_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype, false, 0)) return 0;
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;

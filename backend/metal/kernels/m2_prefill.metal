@@ -458,6 +458,9 @@ constant ushort lowKPrefill = is_function_constant_defined(lowKPrefillValue) ? l
 constant ushort gridPrefillValue [[function_constant(33)]];
 constant ushort gridPrefill = is_function_constant_defined(gridPrefillValue) ? gridPrefillValue : 0;
 constant bool gridPrefillOn = gridPrefill != 0;
+constant uint gridBlockBytes = gridPrefill == 16 ? 66 : gridPrefill == 17 ? 74 :
+    gridPrefill == 18 ? 98 : gridPrefill == 21 ? 110 : gridPrefill == 22 ? 82 :
+    gridPrefill == 19 ? 50 : 56;
 constant bool ternaryPrefill = gridPrefill == 19 || gridPrefill == 29;
 // GGUF Q5_K weights in their file layout, 176 bytes per 256 inputs: the
 // Q4_K header and nibbles, with the fifth bit of input i of band b at bit b
@@ -560,6 +563,25 @@ inline float2 grid_scales(uint scale) {
     return 0.25f * (float2(0.5f) + float2(scale & 15, scale >> 4));
 }
 
+// Each lane selects two adjacent entries from a group of eight.
+// Keep the product in float until the caller chooses its operand type.
+inline float2 grid_pair(device const uchar *block, device const uchar4 *grid,
+                        uint band, ushort part, ushort e) {
+    const GridBand gb = grid_band(block, band);
+    if (ternaryPrefill) {
+        const float3 g = grid_ternary(block, gb, band, part);
+        const uint codes = ((device const ushort *)grid)[uint(g.x)] >> (2 * e);
+        const float2 v = float2(codes & 3, (codes >> 2) & 3) - g.z;
+        return gb.d * g.y * v;
+    }
+    const uint3 g = grid_group(block, gb, band, part);
+    const uchar4 entry = grid[e < 4 ? g.x : g.y];
+    const uint signs = g.z >> e;
+    float2 v = e % 4 ? float2(entry.z, entry.w) : float2(entry.x, entry.y);
+    v = select(v, -v, bool2(signs & 1, signs & 2));
+    return gb.d * grid_scales(gb.scale)[part / 2] * v;
+}
+
 inline float2 mlx4_prefill_params(device const uchar *row, uint inputs, uint group) {
     const uint pair = *(device const uint *)(row + inputs / 2 + 4 * group);
     return float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
@@ -604,8 +626,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     bool paired = wideSum && !compact;
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || compact);
     uint blocks = s.inputs / 256;
-    uint bytes = sixBit ? 210 : q5kPrefill ? 176 : q5Prefill == 6 ? 176 : q5Prefill == 7 ? 192 : q5Prefill == 2 ? 144 : iq4xsPrefill ? 136 : q41Prefill ? 160 : gridPrefill == 16 ? 66 : gridPrefill == 17 ? 74 :
-                 gridPrefill == 18 ? 98 : gridPrefill == 21 ? 110 : gridPrefill == 22 ? 82 : gridPrefill == 19 ? 50 : gridPrefill == 29 ? 56 : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 : 144;
+    uint bytes = sixBit ? 210 : q5kPrefill ? 176 : q5Prefill == 6 ? 176 : q5Prefill == 7 ? 192 : q5Prefill == 2 ? 144 : iq4xsPrefill ? 136 : q41Prefill ? 160 : gridPrefillOn ? gridBlockBytes : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
     // MLX4 rows hold all codes before the group parameters; see mlx4Prefill.
@@ -741,25 +762,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         q >>= 4 * (part / 2);
                         const float2 v = float2((q & 15) | ((high & 1) << 4), ((q >> 8) & 15) | ((high & 2) << 3));
                         pair = half2(q50 ? params.x * (v - 16) : params.x * v + params.y);
-                    } else if (ternaryPrefill) {
-                        // Part j is the band's group of eight inputs; each grid
-                        // ushort holds its eight 2-bit codes, two per lane.
-                        const GridBand gb = grid_band(block, band);
-                        const float3 g = grid_ternary(block, gb, band, part);
-                        const uint codes = ((device const ushort *)grid)[uint(g.x)] >> (2 * pos.y);
-                        const float2 v = float2(codes & 3, (codes >> 2) & 3) - g.z;
-                        pair = half2(gb.d * g.y * v);
                     } else if (gridPrefillOn) {
-                        // Part j is the band's group of eight inputs. The lane's two
-                        // inputs are neighbors within the low or high quartet.
-                        const GridBand gb = grid_band(block, band);
-                        const uint3 g = grid_group(block, gb, band, part);
-                        const ushort e = pos.y;
-                        const uchar4 entry = grid[e < 4 ? g.x : g.y];
-                        const uint signs = (e < 4 ? g.z : g.z >> 4) >> (e % 4);
-                        float2 v = e % 4 ? float2(entry.z, entry.w) : float2(entry.x, entry.y);
-                        v = select(v, -v, bool2(signs & 1, signs & 2));
-                        pair = half2(gb.d * grid_scales(gb.scale)[part / 2] * v);
+                        pair = half2(grid_pair(block, grid, band, part, pos.y));
                     } else if (q41Prefill) {
                         // The same nibble layout as IQ4_NL, linear in the code.
                         ushort q = *(device const ushort *)(block + 20 * band + 4 + 8 * (part % 2) + pos.y);
@@ -847,11 +851,11 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
 // activations or weights to half. Clamp only the reads of missing rows.
 template <ushort T, ushort C, ushort U = 1>
 inline void quant_batch_f32_tile(device const float *x, device const uchar *w, device float *out,
-                             constant Shape &s, uint2 g, ushort lane, ushort sg) {
+                             device const uchar4 *grid, constant Shape &s, uint2 g, ushort lane, ushort sg) {
     uint m = s.tokens, k = s.inputs, n = s.outputs, blocks = k / 256;
     ushort2 pos = fragment_position(lane);
     uint col = (2 * g.x + sg) * C * 8 + pos.x, first = g.y * 8 * T;
-    const uint bytes = lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 :
+    const uint bytes = gridPrefillOn ? gridBlockBytes : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 :
                        iq4nlPrefill ? 144 : q41Prefill ? 160 : 136;
     uint stride = blocks * bytes;
     simdgroup_float8x8 sum[C][T];
@@ -867,7 +871,7 @@ inline void quant_batch_f32_tile(device const float *x, device const uchar *w, d
         #pragma clang loop unroll(full)
         for (ushort c = 0; c < C; c++) {
             device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes;
-            if (lowKPrefill || iq4nlPrefill || q41Prefill) continue;
+            if (gridPrefillOn || lowKPrefill || iq4nlPrefill || q41Prefill) continue;
             d[c] = float(*(device const half *)p);
             high[c] = *(device const ushort *)(p + 2);
             low[c] = *(device const uint *)(p + 4);
@@ -877,7 +881,7 @@ inline void quant_batch_f32_tile(device const float *x, device const uchar *w, d
             float scale[C], bias[C];
             #pragma clang loop unroll(full)
             for (ushort c = 0; c < C; c++) {
-                if (lowKPrefill) continue;
+                if (gridPrefillOn || lowKPrefill) continue;
                 if (iq4nlPrefill || q41Prefill) {
                     device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes + sub * (bytes / 8);
                     scale[c] = float(*(device const half *)p);
@@ -893,8 +897,9 @@ inline void quant_batch_f32_tile(device const float *x, device const uchar *w, d
                 #pragma clang loop unroll(full)
                 for (ushort c = 0; c < C; c++) {
                     device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes;
-                    if (lowKPrefill) {
-                        float2 pair = low_k_pair(p, sub, j, pos.y);
+                    if (gridPrefillOn || lowKPrefill) {
+                        float2 pair = gridPrefillOn ? grid_pair(p, grid, sub, j, pos.y)
+                                                    : low_k_pair(p, sub, j, pos.y);
                         a[c].thread_elements()[0] = pair.x;
                         a[c].thread_elements()[1] = pair.y;
                         continue;
@@ -940,25 +945,28 @@ inline void quant_batch_f32_tile(device const float *x, device const uchar *w, d
 // single-fragment cases, where there is room for the extra registers.
 kernel void quant_batch_f32(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
                         device float *out [[buffer(2)]], constant Shape &s [[buffer(3)]],
+                        device const uchar4 *entries [[buffer(4), function_constant(gridPrefillOn)]],
                         uint2 group [[threadgroup_position_in_grid]],
                         ushort lane [[thread_index_in_simdgroup]],
                         ushort sg [[simdgroup_index_in_threadgroup]]) {
+    device const uchar4 *grid = nullptr;
+    if (gridPrefillOn) grid = entries;
     if (tokenTiles == 0)
-        quant_batch_f32_tile<1, 1>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<1, 1>(x, w, out, grid, s, group, lane, sg);
     else if (tokenTiles == 1)
-        quant_batch_f32_tile<2, 1, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<2, 1, 2>(x, w, out, grid, s, group, lane, sg);
     else if (tokenTiles == 2)
-        quant_batch_f32_tile<3, 1, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<3, 1, 2>(x, w, out, grid, s, group, lane, sg);
     else if (tokenTiles == 3)
-        quant_batch_f32_tile<4, 1>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<4, 1>(x, w, out, grid, s, group, lane, sg);
     else if (tokenTiles == 4)
-        quant_batch_f32_tile<1, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<1, 2>(x, w, out, grid, s, group, lane, sg);
     else if (tokenTiles == 5)
-        quant_batch_f32_tile<2, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<2, 2>(x, w, out, grid, s, group, lane, sg);
     else if (tokenTiles == 6)
-        quant_batch_f32_tile<3, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<3, 2>(x, w, out, grid, s, group, lane, sg);
     else
-        quant_batch_f32_tile<4, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<4, 2>(x, w, out, grid, s, group, lane, sg);
 }
 
 // One SIMD group computes 16 outputs across 64 tokens. Both output

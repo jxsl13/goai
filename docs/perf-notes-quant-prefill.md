@@ -27,7 +27,7 @@ Batches of `N ≥ 512` outputs and `K % 256 == 0` inputs, below the
 | MLX 4-bit | 2 rows | — |
 | IQ4_XS, IQ4_NL, Q4_1 | 32 rows | FP32 matrix tiles on eligible shapes, otherwise cooperative or scalar FP32 |
 | Q2_K, Q3_K | 32 rows | FP32 matrix tiles on eligible shapes, otherwise cooperative or scalar FP32 |
-| IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S | 32 rows | exact single-precision kernels |
+| IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S | 32 rows | FP32 matrix tiles on eligible shapes, otherwise cooperative or scalar FP32 |
 | Q5_K | 65 rows | binary16 matrix kernel (3–64), exact (2) |
 | Q5_0, Q5_1 | 8 rows | exact kernels |
 | Q4_0 | 121 rows | binary16 matrix kernel |
@@ -39,6 +39,85 @@ that `TestMappedDecodeProjection` compares with the CPU. Q5_0, Q5_1 and
 Q4_0 already rounded through binary16 where they now decode in place.
 Q8_0 keeps float32 above 64 rows because DeepSeek-V2-Lite needs it for
 finite logits.
+
+## Short IQ grid batches
+
+On M2 Pro, the IQ1, IQ2 and IQ3 projections below 32 rows
+repeated a codebook lookup for each row. Decode each adjacent
+pair once per SIMD group and share it across FP32 token tiles.
+The existing binary16 path uses the same reader and rounds at
+the call site. IQ1 uses a ternary codebook. IQ2 and IQ3 use
+signed groups. Bind the compact prefill table for each format
+and key the pipeline by both the format and the tile variant.
+
+### Choosing the minimum batch
+
+Compare against `a888b251d` on a 19-core M2 Pro with Go 1.27.5.
+For discovery, temporarily force either path before the final
+threshold check. Record a pair of projections on the same buffers
+in a profiling recorder, alternating which path runs first.
+Check both event labels. Discard two pairs and compare median
+GPU durations for the next nine pairs. Separate runs at different
+GPU clock rates had produced inconsistent ratios.
+
+Use the synthetic grid blocks from `TestIQGridShortPrefill` with
+seed 53 and zero activations. Sweep all seven layouts at 2048 and
+5632 inputs, 512, 1024, 2048, 4096 and 5632 outputs, and 2, 3, 4,
+5, 6, 7, 8, 9, 10, 12, 16, 17, 24, 25 and 31 rows. Choose the
+smallest tested row count from which every tested size and format
+at that width cleared 1.10×. Require eight rows below 1024 outputs,
+five below 2048 and three otherwise. Keep the existing FP32 shape
+and device restrictions. IQ1_M needs eight-byte alignment for its
+packed scales.
+
+At 2048 inputs, 5632 outputs and 31 rows, median GPU times in
+microseconds were as follows.
+
+| Format | Parent | FP32 tiles |
+| --- | ---: | ---: |
+| IQ1_S | 1856 | 216 |
+| IQ1_M | 1842 | 261 |
+| IQ2_XXS | 3189 | 261 |
+| IQ2_XS | 3602 | 269 |
+| IQ2_S | 2317 | 270 |
+| IQ3_XXS | 2985 | 274 |
+| IQ3_S | 3407 | 278 |
+
+### Full-model checks
+
+Use the [TinyLlama protocol](#four-bit-layout-comparison) with a
+nine-token warmup added to cover the one-tile variant. Check the
+SHA-256 of each [TinyLlama 1.1B Chat i1 file](https://huggingface.co/mradermacher/TinyLlama-1.1B-Chat-v1.0-i1-GGUF/tree/7e5548ff3cd9e52ff8f3963aa4cb3a882e5ff1c3)
+against its LFS metadata. Count the two-dimensional tensor types
+with `gguf.OpenRawModel`. The IQ1_M file contains 108 IQ1_M and
+22 IQ2_XXS matrices, the IQ2_XS file has 130 IQ2_XS matrices
+and the IQ3_S file has 133 IQ3_S matrices. IQ1_S, IQ2_S and
+IQ3_XXS have synthetic coverage only in this comparison.
+
+Each latency is the median in milliseconds over four requests per
+build. The first two pairs of columns measure time to first text.
+The last pair measures time until all eight clients receive their
+last text, with 17 input and 16 output tokens per client.
+
+| File | 32 before | 32 after | 544 before | 544 after | Eight before | Eight after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| IQ1_M | 162.08 | 30.26 | 386.77 | 254.59 | 897 | 316 |
+| IQ2_XS | 260.86 | 32.20 | 485.13 | 256.78 | 1406 | 343 |
+| IQ3_S | 273.94 | 33.70 | 498.22 | 258.67 | 1204 | 361 |
+
+Run `go test ./backend/metal -run '^TestIQGridShortPrefill$' -count=1`
+for the float64 oracle, dispatch checks and guard rows. In separate
+builds all 252 single-client and 168 concurrent response pairs
+matched. All 2400 top tokens matched across 200 prompts per file
+and four scoring steps per prompt. Matrix reduction changes rounding.
+Only 252 full vectors matched bitwise. Minimum cosine exceeded
+0.9999996 and maximum total variation was below 0.001087.
+
+GoAI had lower median first-text latency than llama.cpp
+`bb4caa754` at 17 inputs on all three files. At 32 inputs llama.cpp
+still led at 23.76, 23.85 and 24.88 ms respectively. The two
+servers returned identical text for 150 of 252 pairs. Use the
+independent reference and parent checks for correctness.
 
 ## Single-fragment tiles
 
