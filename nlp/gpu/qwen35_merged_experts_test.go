@@ -743,14 +743,20 @@ func TestRoutedMLXIdleReplays(t *testing.T) {
 	// Leave full-page snapshots resident before the longer replay.
 	for _, length := range []int{64, 257, 512} {
 		t.Run(fmt.Sprint(length), func(t *testing.T) {
-			checkRoutedIdleReplays(t, b, length)
+			checkRoutedReplays(t, b, length, 6, 4)
 		})
 	}
 }
 
-func checkRoutedIdleReplays(t *testing.T, b *batchedMetalDecoder, length int) {
+func TestPlannedMLXReplays(t *testing.T) {
+	b := openMLX4ExpertBatch(t, 8)
+	b.slotSimilarity = new(float32(.1))
+	b.SetPromptReplayBudget(8 * b.snapshotBytes())
+	checkRoutedReplays(t, b, 320, 8, 8)
+}
+
+func checkRoutedReplays(t *testing.T, b *batchedMetalDecoder, length, clients, snapshots int) {
 	t.Helper()
-	const clients = 6
 	prompts := make([][]int, clients)
 	prefixes := make([][]int32, clients)
 	active := make([]gpudecode.BatchSequence, clients)
@@ -794,7 +800,7 @@ func checkRoutedIdleReplays(t *testing.T, b *batchedMetalDecoder, length int) {
 		seq.(*metalBatchSequence).RememberConsumed(prompts[i])
 		seq.Release()
 	}
-	if b.checkpointBytes != 4*int(b.snapshotBytes()) {
+	if b.checkpointBytes != snapshots*int(b.snapshotBytes()) {
 		t.Fatalf("allocated %d snapshot bytes", b.checkpointBytes)
 	}
 	for i, prompt := range prompts {

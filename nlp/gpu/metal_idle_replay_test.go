@@ -161,3 +161,41 @@ func TestIdleReplayVictimPriority(t *testing.T) {
 		t.Fatalf("discarded a newer history, selected %d", got)
 	}
 }
+
+func TestPlannedReplayGrowth(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.model.qwen35 = &qwen35Decoder{valueHeads: 1024, taps: 1, mlx4Experts: true}
+	b.model.nExperts = 256
+	b.model.blocks = []block{{dnet: &deltaNetBlock{}, moeBank: tailBank{grouped: true}}}
+	b.slots = make([]*metalBatchSequence, 8)
+	size := int(b.snapshotBytes())
+	b.checkpointBytes = metalPrefixCheckpointBytes
+	for i := range b.slots {
+		b.slots[i] = &metalBatchSequence{decoder: b, slot: i}
+	}
+	if b.canGrowReplays(size) {
+		t.Fatal("grew without a planner reservation")
+	}
+	b.SetPromptReplayBudget(int64(size*8 - 1))
+	if b.canGrowReplays(size) {
+		t.Fatal("accepted a mismatched model reservation")
+	}
+	b.SetPromptReplayBudget(int64(size * 8))
+	if !b.canGrowReplays(size) {
+		t.Fatal("missed budget at full concurrency")
+	}
+	b.paged.growthPaused = func() bool { return true }
+	if b.canGrowReplays(size) {
+		t.Fatal("grew under memory pressure")
+	}
+	b.paged.growthPaused = nil
+	b.checkpointBytes = 8 * size
+	if b.canGrowReplays(size) {
+		t.Fatal("exceeded planned bytes")
+	}
+	b.checkpointBytes = metalPrefixCheckpointBytes
+	clear(b.slots[4:])
+	if b.canGrowReplays(size) {
+		t.Fatal("grew while ordinary buffers cover all streams")
+	}
+}

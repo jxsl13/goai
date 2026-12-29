@@ -32,6 +32,7 @@ const (
 type plannerSettings struct {
 	denseTiles       bool
 	mlx4Experts      bool
+	replayMLX4       bool
 	vision           visionMemory
 	draft            *gpu.ModelMemory
 	calibrate        calibrationMode
@@ -82,6 +83,7 @@ type Plan struct {
 	// WeightCacheBytes reserves optional expanded weights.
 	WeightCacheBytes    int64
 	mlaPrefillWorkspace int64
+	replayBudget        int64
 	// Speculation is the requested or measured default draft mode.
 	Speculation gpu.SpeculativeMode
 	// LookupLimit is the measured width that pauses adaptive lookup.
@@ -267,6 +269,21 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		return fit
 	}
 	capacity = selectPool(request, capacity)
+	// At full concurrency no idle slots remain to hold overflow replays.
+	// Keep at least four fifths of both automatic context and shared KV.
+	if host.GPUName == "Apple M2 Pro" && user.planning.replayMLX4 && model.MergedExpertRow > 0 &&
+		request.Paged && !request.Q8 && user.cachePrompt && len(user.lora) == 0 &&
+		len(user.cpuExpertLayers) == 0 && user.expertCacheMiB == 0 && plan.DraftContext == 0 {
+		trial, fit, reserve := reservePromptReplays(model, user, request)
+		if reserve > 0 {
+			fit = selectPool(trial, fit)
+			if fit.PoolBytes >= capacity.PoolBytes-capacity.PoolBytes/5 && fit.Context >= capacity.Context-capacity.Context/5 &&
+				(trial.Context != 0 || fit.Context >= user.planning.minimumContext(model.TrainedContext)) {
+				request, capacity, plan.replayBudget = trial, fit, reserve
+				plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f MiB for up to %d recurrent prompt replays under load", float64(reserve)/(1<<20), request.Slots))
+			}
+		}
+	}
 	// On M2 Pro the first standalone sample is slower than the default
 	// on long dense prompts. Use the wider tile only when its scratch
 	// still fits the selected slot count and context. Qwen4 reads prompts

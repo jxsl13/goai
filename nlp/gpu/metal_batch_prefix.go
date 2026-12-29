@@ -679,13 +679,39 @@ func (p *metalSlotPrefix) takePrivateState() growBuffer {
 	return state
 }
 
+// SetPromptReplayBudget applies the server's memory reservation before
+// scheduling starts. The library default and other model layouts stay fixed.
+func (b *batchedMetalDecoder) SetPromptReplayBudget(bytes int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.model != nil && b.paged != nil && !b.slotOnly && b.mtp == nil && b.lora == nil && b.model.groupsMLX4Prompt(metalBatchTile/2) &&
+		bytes > metalPrefixCheckpointBytes && bytes <= 2*metalPrefixCheckpointBytes && bytes == int64(len(b.slots))*b.snapshotBytes() {
+		b.replayBudget = int(bytes)
+	}
+}
+
+// Use the additional reservation only when concurrent requests exceed
+// the ordinary snapshot capacity. Keep the single-stream schedule intact.
+func (b *batchedMetalDecoder) canGrowReplays(size int) bool {
+	if b.replayBudget == 0 || b.checkpointBytes+size > b.replayBudget || b.paged.pressured() {
+		return false
+	}
+	active := 0
+	for _, s := range b.slots {
+		if s != nil {
+			active++
+		}
+	}
+	return int64(active)*int64(size) > metalPrefixCheckpointBytes
+}
+
 func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 	d := b.model
 	floats := int(b.snapshotBytes() / 4)
 	if floats == 0 || floats > metalPrefixCheckpointBytes/4 {
 		return growBuffer{}
 	}
-	if b.checkpointBytes+floats*4 <= metalPrefixCheckpointBytes {
+	if b.checkpointBytes+floats*4 <= metalPrefixCheckpointBytes || b.canGrowReplays(floats*4) {
 		buf, err := d.ops.scratchBuffer(floats)
 		if err != nil {
 			return growBuffer{}

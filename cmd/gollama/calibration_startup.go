@@ -64,6 +64,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		len(cfg.lora) == 0 && !model.RoutedDecode() && model.StatePerStream == 0
 	cfg.planning.mlx4Experts = raw.Metadata["general.architecture"] == "qwen35moe" &&
 		raw.Tensors["blk.0.ffn_gate_exps.weight"].GGType == uint32(gguf.MLX4)
+	cfg.planning.replayMLX4 = cfg.planning.mlx4Experts && groupedReplayLayout(raw)
 	initial, err := MakePlan(host, model, nil, cfg)
 	if err != nil {
 		return startupPlan{}, err
@@ -311,6 +312,7 @@ const maxCalibrationPromptRows = 1024
 
 func calibrationProbePlan(plan Plan, model gpu.ModelMemory, cfg settings, budget int64) (Plan, error) {
 	probe := plan
+	probe.replayBudget = 0
 	probe.Capacity = min(64, plan.Capacity)
 	// Leave a page for the timed steps following the 16K midpoint.
 	probe.MaxContext = min(16*1024+32, plan.MaxContext)

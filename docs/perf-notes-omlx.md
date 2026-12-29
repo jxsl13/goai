@@ -5777,3 +5777,87 @@ text explained 42 additional oMLX matches. The parent in two
 additional launches agreed with MLX-LM on 54/144, oMLX on 8/144
 and the revision on 137/144. Treat these as server timings for
 equal input and output token counts. Output equivalence is unresolved.
+
+## Full-concurrency replay planning on M2 Pro
+
+Compare `cfb79a09f` on a 19-core M2 Pro, Go 1.27.5. At eight
+active requests, the [idle-slot strategy](#routed-replay-capacity-and-idle-page-eviction)
+had nowhere to store the four remaining 62.8125 MiB recurrent states.
+An exploratory 512 MiB pool avoided the misses through 320 inputs,
+but 4096 shared KV tokens could not hold eight 512-token prompts and
+their continuations. Test the final policy with extra KV space and
+a separate automatic fit.
+
+### Account for memory before changing the limit
+
+For the measured resident 40-layer MLX4 expert layout, try one
+snapshot per slot. Check the gate, up and down expert banks throughout
+the model. Refit the same paged F16 request after subtracting the full
+reservation, including the ordinary 256 MiB allowance. Require an
+enabled prompt cache, room under the cache limit, unchanged slot count
+and scratch width, and at least 80% of both automatic context and KV
+capacity. Preserve explicit limits and the requested context floor.
+Skip reservations above 512 MiB. The calibration probe does not get
+this allowance.
+
+At eight slots the server reports 502.5 MiB, an increase of up to
+246.5 MiB in snapshot buffers. Allocation remains lazy. Extra buffers
+can grow only while active streams exceed the original capacity
+and Metal is not reporting memory pressure. A smaller cache setting
+such as `--cache-ram 256` prevents the reservation. The library
+default stays at 256 MiB.
+
+In the first automatic pair the per-request contexts were 140384
+tokens on the parent and 117248 on the revision. In the other pair
+they were 243712 and 210304. Host availability varies between launches.
+For a matched-budget control, `TestPromptReplayProtectsAutomaticContext`
+uses a simulated profile with 62 MiB per stream and 20 KiB per KV
+token. At 3 GiB available both fits kept 65824 tokens. At 5 GiB
+the fit went from 170688 to 145280. Requiring the original context
+as a minimum kept 170688 and disabled the reservation.
+
+### Separate snapshot and KV saturation
+
+Use the [routed protocol](#vary-client-count-and-history-order)
+with (clients, inputs) of (6, 64), (7, 64), (8, 64), (8, 128),
+(8, 256), (8, 320) and (8, 512). Serve Qwen3.6-35B-A3B-4bit.
+For automatic planning launch revision, parent, parent, revision.
+Both builds selected eight slots, 512 prefill and 56 mixed rows.
+Reverse the order for fixed planning, with eight slots, 8192 total
+context, calibration and speculation off. All eight launches began
+with three 0% GPU samples. The table covers only the five
+eight-client shapes. Each row gives medians in milliseconds over
+ten bursts per build. A full hit restores the initial prompt except
+its sampling row.
+
+| Plan | Stage | Everyone has text | All finished | Full hits out of 80 |
+| --- | --- | ---: | ---: | ---: |
+| Auto | New | 3370.0 → 3589.2 | 3604.2 → 3810.9 | 0 → 0 |
+| Auto | Repeat | 2281.3 → 58.8 | 2512.2 → 373.6 | 40 → 80 |
+| Auto | Extend | 2352.0 → 168.3 | 2575.0 → 480.5 | 40 → 80 |
+| Fixed | New | 3566.3 → 3284.1 | 3790.3 → 3522.3 | 0 → 0 |
+| Fixed | Repeat | 2218.2 → 58.9 | 2440.3 → 374.8 | 40 → 80 |
+| Fixed | Extend | 2320.3 → 169.0 | 2534.0 → 483.6 | 39 → 80 |
+
+All 40 paired eight-client repeats and extensions improved both
+timings. Cold timings varied. At six clients automatic repeats
+already fit with two spare slots and went from 49.1 to 49.6 ms.
+
+### Score and text checks
+
+Use the same seven shapes in one eight-slot decoder with the
+reservation applied. Compare batched scoring with a replay after
+release, including three steps forced from the original greedy IDs.
+All 212 vectors of 248320 scores matched exactly. For a smaller
+check, run the following with the local model directory.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^Test(PlannedMLXReplays|RoutedMLXIdleReplays)$' -count=1 -v
+```
+
+Across all client counts, 314/318 automatic and 305/318 fixed
+response hashes matched the parent. Against continuous FP32 MLX-LM,
+both automatic builds matched 254/318 texts. Fixed agreement changed
+from 258/318 to 252/318. Every revised repeat reproduced its own
+first answer. Caching preserves the original scan, which may choose
+different experts than recomputation under another batch shape.
