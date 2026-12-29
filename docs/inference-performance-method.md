@@ -1526,6 +1526,14 @@ Compare complete output and response time in both cases.
      control for related headers.
      [Header eviction](perf-notes-omlx.md#retaining-evicted-shared-headers).
 
+115. Check cache limits against actual checkpoint positions. A
+     512-token prefill tile and a 512-token checkpoint interval can
+     hide two separate limits. Vary the maximum chain length and
+     the size of the history eligible for replacement independently.
+     Confirm the hit count in forward and reverse order and compare
+     restored logits after releasing the original state buffer.
+     [Long shared headers](perf-notes-omlx.md#long-shared-headers).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

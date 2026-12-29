@@ -63,7 +63,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefix(tokens []int, limit int, mtp 
 // resident. If another snapshot now covers that page, its slot can yield.
 func (b *batchedMetalDecoder) parkedHeader(slot int) bool {
 	saved := b.prefixes[slot].parked
-	if saved.length <= metalBatchTile/2 || saved.length >= metalBatchTile || b.paged == nil ||
+	if saved.length <= metalBatchTile/2 || b.paged == nil ||
 		b.slotSimilarity != nil && *b.slotSimilarity == 0 {
 		return false
 	}
@@ -741,24 +741,26 @@ func (b *batchedMetalDecoder) parkPrivatePrompt(owner int, evictBefore uint64) i
 	return target
 }
 
-// parkSharedHeader moves a short MLX4 header into idle recurrent
-// storage before its buffer is reused. The slot originally charged for
-// the checkpoint may already serve another request. Recover the exact
-// boundary from the page chain, stopping after one tile.
+// sharedHeaderRows returns zero for a broken chain. A complete prefix
+// visits each resident page at most once, even across many prefill tiles.
+func (p *metalPagedKV) sharedHeaderRows(page *metalCachedPage) int {
+	for depth := 1; page != nil && depth <= len(p.byHash); depth++ {
+		if page.parent == p.rootHash {
+			return depth * metalKVPageTokens
+		}
+		page = p.byHash[page.parent]
+	}
+	return 0
+}
+
+// parkSharedHeader moves an MLX4 header into idle recurrent storage
+// before its buffer is reused. The slot originally charged for the
+// checkpoint may already serve another request.
 func (b *batchedMetalDecoder) parkSharedHeader(entry *metalCachedPage) bool {
 	if b.lora != nil || b.mtp != nil || b.slotSimilarity != nil && *b.slotSimilarity == 0 {
 		return false
 	}
-	length := 0
-	for page := entry; ; page = b.paged.byHash[page.parent] {
-		length += metalKVPageTokens
-		if page == nil || length >= metalBatchTile {
-			return false
-		}
-		if page.parent == b.paged.rootHash {
-			break
-		}
-	}
+	length := b.paged.sharedHeaderRows(entry)
 	if length <= metalBatchTile/2 {
 		return false
 	}
@@ -768,7 +770,14 @@ func (b *batchedMetalDecoder) parkSharedHeader(entry *metalCachedPage) bool {
 			return true
 		}
 	}
-	target := b.checkpointSlot(metalBatchTile)
+	// A periodic checkpoint can trail the full header by almost one
+	// tile. Allow a comparable idle history to yield, keeping the
+	// original one-tile limit for shorter headers.
+	limit := metalBatchTile
+	if length >= metalBatchTile {
+		limit += length
+	}
+	target := b.checkpointSlot(limit)
 	if target < 0 {
 		return false
 	}
@@ -1183,8 +1192,8 @@ func (b *batchedMetalDecoder) checkpointSlot(maxReplace int) int {
 		}
 		if pages := b.paged.pages[i]; len(pages) > 0 {
 			// A shared physical page also identifies its causal prefix.
-			// Prefer short divergent tails. For a merged header only,
-			// an older single-tile continuation can yield as a last resort.
+			// Prefer short divergent tails. An older continuation
+			// within the caller's limit can yield as a last resort.
 			at := max(0, len(pages)-3)
 			if latest < 0 || len(b.paged.pages[latest]) <= at || b.paged.pages[latest][at] != pages[at] {
 				if maxReplace > 0 && len(p.live) <= maxReplace && (fallback < 0 || p.used < b.prefixes[fallback].used) {

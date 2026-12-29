@@ -745,3 +745,28 @@ func TestSharedHeaderRejectsIncompleteChain(t *testing.T) {
 		t.Fatal("unbounded chain accepted")
 	}
 }
+
+func TestSharedHeaderRowsAcrossTiles(t *testing.T) {
+	b := idleSlotCacheFixture()
+	p := b.paged
+	var page *metalCachedPage
+	parent := p.rootHash
+	for depth := 1; depth <= 64; depth++ {
+		key := metalKVHash{byte(depth)}
+		page = &metalCachedPage{key: key, parent: parent, kind: sharedCheckpoint}
+		p.byHash[key] = page
+		parent = key
+		rows := depth * metalKVPageTokens
+		if got := p.sharedHeaderRows(page); got != rows {
+			t.Fatalf("depth %d: recovered %d rows, want %d", depth, got, rows)
+		}
+		b.prefixes[0].parked = metalPrefixDigest{length: rows, key: key}
+		if got := b.parkedHeader(0); got != (rows > metalBatchTile/2) {
+			t.Fatalf("header priority at %d rows: %t", rows, got)
+		}
+	}
+	delete(p.byHash, metalKVHash{17})
+	if got := p.sharedHeaderRows(page); got != 0 {
+		t.Fatalf("broken chain reported %d rows", got)
+	}
+}

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, paged MLX4 expert models can retain shared checkpoints of 512 tokens and longer in idle slots. With Qwen3.6-35B-A3B-4bit, median first output across 16 longer chat continuations fell from 1830 to 458 ms. The slot may replace an older idle history (#1928, #2363).
+
 - On M2 Pro, eligible MLX4 expert models can retain evicted shared headers in idle slots. Across two rotations of eight Qwen3.6-35B-A3B-4bit chats, continuation hits rose from 6 to 16 and median first output fell from 577 to 225 ms. An older idle history may need more replay (#1928, #2363).
 
 - Eligible merged MLX4 prompts on M2 Pro now keep their first 256 tokens in an idle slot for related chats. With Qwen3.6-35B-A3B-4bit, median first output when switching between related source excerpts fell from 613 to 300 ms. The slot may replace an older short continuation (#1928, #2363).
