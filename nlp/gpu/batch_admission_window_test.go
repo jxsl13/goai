@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,7 +17,8 @@ func TestPromptPeerWindow(t *testing.T) {
 		want time.Duration
 	}{
 		{"dense-idle", 0}, {"dense-recent", 500 * us}, {"dense-queued", 500 * us},
-		{"dense-enough", 0}, {"dense-cache", 0}, {"dense-budget", 0},
+		{"dense-enough", 0}, {"dense-cache", 500 * us}, {"dense-budget", 0},
+		{"dense-cache-idle", 0}, {"dense-cache-queued", 500 * us}, {"dense-cache-media", 0},
 		{"full-two-passes", 500 * us}, {"over-two-passes", 0}, {"wide-no-groups", 0},
 		{"wide", 500 * us}, {"two-passes", 500 * us}, {"half-budget", 500 * us}, {"below-half", 0}, {"token-limit", 0}, {"batch-limit", 0}, {"tile-limit", 0},
 		{"three-fit", 500 * us}, {"three-ready", 0}, {"two-fit", 0}, {"no-groups", 0},
@@ -39,22 +41,24 @@ func TestPromptPeerWindow(t *testing.T) {
 					cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				var lastShared time.Time
 				switch tc.name {
-				case "dense-idle", "dense-recent", "dense-queued", "dense-enough", "dense-cache", "dense-budget":
+				case "dense-idle", "dense-recent", "dense-queued", "dense-enough", "dense-cache", "dense-budget",
+					"dense-cache-idle", "dense-cache-queued", "dense-cache-media":
 					dec.model.qwen35.mlx4Experts = false
 					dec.sampleRowLimit = 64
 					first.promptLen = 16
+					first.reusePrompt = strings.HasPrefix(tc.name, "dense-cache")
 					lastShared = time.Now()
 					switch tc.name {
-					case "dense-idle":
+					case "dense-idle", "dense-cache-idle":
 						lastShared = lastShared.Add(-time.Second)
-					case "dense-queued":
+					case "dense-queued", "dense-cache-queued":
 						lastShared = time.Time{}
 						s.waiting = append(s.waiting, &scheduledBatchRequest{})
 					case "dense-enough":
 						first.promptLen = 32
 						s.waiting = append(s.waiting, &scheduledBatchRequest{})
-					case "dense-cache":
-						first.reusePrompt = true
+					case "dense-cache-media":
+						first.media = []mediaSpan{{}}
 					case "dense-budget":
 						s.cfg.TokenBudget = 31
 					}

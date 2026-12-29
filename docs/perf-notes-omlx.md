@@ -5093,3 +5093,75 @@ not imply bitwise equivalence across schedules.
 ```sh
 GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -run 'TestRoutedMLXShortPrompt|TestMLX4ExpertSuffixBudget|TestMLX4ExpertSampling|TestMLX4PromptSampleGrouping'
 ```
+
+## Short dense bursts with prompt reuse enabled
+
+Compare `20f1e5088` with Qwen3.5-9B-4bit and Qwen3.5-9B-IQ4_XS
+on a 19-core M2 Pro, Go 1.27.5. Before cache lookup the scheduler
+excluded requests allowing reuse from the [peer window](#short-concurrent-dense-prompts).
+That restriction belongs at scoring time, where private snapshots
+must survive. Allow these requests to join the same admission window
+and keep separate final-row scoring for them.
+
+When idle, wait only if at least two requests are queued or a shared
+step occurred within the last second. Stop at the existing target or
+500 µs from submission. A single request after a quiet second starts
+immediately. A timer can wake late. Verify timing with
+`TestPromptPeerWindow` and private replay eligibility with
+`TestDensePromptGroupBudget`.
+
+### Measure the entire burst
+
+Use streaming completions, no projector, prompt caching enabled,
+temperature zero, repetition penalty one, EOS suppressed and eight
+outputs. Start K clients behind a barrier. Record each client's
+first and last nonempty text relative to the earliest start in the
+burst. Compare both the first client and time until everyone has text.
+Also measure the largest gap between consecutive nonempty chunks.
+
+Run three rounds R = 0, 1, 2. Use the first N tokens of the first
+[dense history](#find-the-crossover), replacing token zero with
+4000 + 2000R + 200K + 9N + i for zero-based client i. Require zero
+hits. Warm with one 37-token request at R = −1. Rotate each list
+of (K, N) pairs left by 3R.
+
+- For fixed MLX4 use (2, 8), (2, 12), (2, 16), (2, 24), (2, 32),
+  (3, 8), (3, 16), (4, 8), (4, 12), (4, 16), (8, 4), (8, 8).
+- For automatic MLX4 and fixed IQ4_XS use (1, 8), (2, 8), (3, 8),
+  (4, 4), (4, 8), (4, 12), (4, 16), (6, 8), (8, 4), (8, 8).
+
+Fix eight slots, context 2048, calibration and speculation off.
+Launch parent, revision, revision, parent. Reverse this for automatic
+planning, which selected 16 slots and 31 mixed rows. Each launch
+started with three 0% GPU samples. Medians in milliseconds over six
+bursts per build follow. The final column is the maximum observed
+gap across those bursts.
+
+| Plan | Clients × inputs | Earliest text | Everyone has text | All finished | Max gap |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Fixed MLX4 | 8 × 8 | 44.8 → 213.7 | 286.9 → 214.1 | 605.1 → 533.9 | 107.6 → 47.6 |
+| Auto MLX4 | 1 × 8 | 44.2 → 45.0 | 44.2 → 45.0 | 230.6 → 231.3 | 28.6 → 28.6 |
+| Auto MLX4 | 4 × 12 | 123.8 → 189.4 | 246.2 → 189.6 | 534.9 → 494.4 | 107.8 → 45.8 |
+| Auto MLX4 | 8 × 8 | 44.6 → 214.1 | 287.5 → 214.5 | 605.8 → 534.8 | 107.4 → 48.3 |
+| Fixed IQ4_XS | 4 × 8 | 159.8 → 181.5 | 217.4 → 182.3 | 606.6 → 571.7 | 59.0 → 108.7 |
+| Fixed IQ4_XS | 8 × 8 | 59.3 → 225.4 | 343.3 → 225.8 | 756.3 → 644.1 | 122.7 → 66.5 |
+
+The first client can wait substantially longer for a shared GPU
+pass. The change favors completing the burst. Across four to eight
+clients, 111 of 114 pairs got text to everyone sooner. All 792
+response hashes matched. A fixed MLX4 trial requiring two requests
+already queued even after a shared step improved that metric by
+only 0.76% at the median across four to eight clients. With eight
+clients and eight inputs it took 286.5 ms versus 287.0 ms.
+
+### Repeat and extend
+
+On fixed MLX4 use four, eight, two and one clients in that order
+for three rounds. Send ID 1000 + 100R + 10K + i and the first seven
+tokens from history i mod 3. Repeat, then append five tokens from
+offset 110 of the second history. Compare text and cached counts
+across the same four launches. All 270 response hashes matched.
+At eight clients the five snapshot buffers could not cover every
+request. The revision reused 210 tokens across six repeat bursts
+versus 196, and 210 versus 182 on extension. Median time until
+everyone saw text on extension fell from 326.5 to 239.9 ms.

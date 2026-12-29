@@ -346,10 +346,10 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 
 const densePromptPeers = 8
 
-// Only fresh prompts that need no private checkpoint can share a
-// final-row pass. Leave media, shifts and speculative state untouched.
+// Collect fresh text requests before cache lookup. Reusable prompts
+// still require private checkpoints when choosing the scoring pass.
 func (r *scheduledBatchRequest) freshBatchPrompt() bool {
-	return r.promptLen >= 2 && r.pos == 0 && !r.reusePrompt && !r.preempted && !r.mtp && !r.drafts &&
+	return r.promptLen >= 2 && r.pos == 0 && !r.preempted && !r.mtp && !r.drafts &&
 		!r.background && r.lora == nil && r.deferredTokens == 0 && len(r.media) == 0
 }
 
@@ -986,7 +986,7 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 	limit := min(budget, d.sampleRowLimit, d.model.qwen35.prefillRows)
 	total := 0
 	for _, r := range running {
-		if !r.freshBatchPrompt() || r.promptLen > limit-total || r.promptLen > ctxSize ||
+		if r.reusePrompt || !r.freshBatchPrompt() || r.promptLen > limit-total || r.promptLen > ctxSize ||
 			!r.hasOutputSpace() || !b.canSamplePrefill(r, ctxSize) {
 			return false
 		}
