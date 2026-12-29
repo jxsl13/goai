@@ -223,3 +223,23 @@ func TestDenseReplayTargetLayers(t *testing.T) {
 		})
 	}
 }
+
+func TestDenseMidpointBudget(t *testing.T) {
+	m := plannerFixture(t)
+	m.StatePerStream = 20201472 // Qwen3.5 0.8B
+	cfg := settings{parallel: 16, batchSize: 512, cachePrompt: true, speculative: gpu.SpeculativeOff}
+	cfg.planning.denseReplays = true
+	for _, tc := range []struct{ cacheMiB, checkpoints, depth int }{
+		{925, 3, 3}, {924, 3, 2}, {8192, 2, 2}, {8192, 1, 1}, {-1, 32, 3}, {616, 3, 1}, {308, 3, 0},
+	} {
+		cfg.cacheRAMMiB = tc.cacheMiB
+		cfg.ctxCheckpoints = tc.checkpoints
+		p, err := MakePlan(planningHost(32), m, nil, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := int64(16*tc.depth) * m.StatePerStream; p.replayBudget != want {
+			t.Fatalf("%+v: got %d bytes, want %d", tc, p.replayBudget, want)
+		}
+	}
+}

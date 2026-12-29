@@ -819,7 +819,7 @@ func checkRoutedReplays(t *testing.T, b *batchedMetalDecoder, length, clients, s
 // Grow the KV pool between prompt and decode and compare every score
 // with a second pass that starts with the entire pool committed.
 func TestMLXReplayReturnsKVSpace(t *testing.T) {
-	checkReplayReturnsKVSpace(t, openMLX4ExpertBatch(t, 8), 4, false)
+	checkReplayReturnsKVSpace(t, openMLX4ExpertBatch(t, 8), 4)
 }
 
 func TestDenseMLXReplayReturnsKVSpace(t *testing.T) {
@@ -828,23 +828,20 @@ func TestDenseMLXReplayReturnsKVSpace(t *testing.T) {
 		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
 	}
 	b := openQwen35MLXBatch(t, path, 16)
-	checkReplayReturnsKVSpace(t, b, 5, false)
+	checkReplayReturnsKVSpace(t, b, 5)
 }
 
-func checkReplayReturnsKVSpace(t *testing.T, b *batchedMetalDecoder, retained int64, tails bool) {
+func checkReplayReturnsKVSpace(t *testing.T, b *batchedMetalDecoder, retained int64, stops ...checkpointKind) {
 	t.Helper()
 	clients := len(b.slots)
 	size := b.snapshotBytes()
-	total := int64(clients) * size
-	if tails {
-		total *= 2
-	}
+	total := int64(clients*(1+len(stops))) * size
 	b.ConfigurePromptReplays(total, true)
 	prompts := make([][]int, clients)
 	inputs := make([][]int32, clients)
 	last := make([]int32, clients)
 	for i := range clients {
-		for j := range 63 {
+		for j := range max(63, 32*len(stops)+31) {
 			id := 1000 + 100*i + j
 			prompts[i] = append(prompts[i], id)
 			inputs[i] = append(inputs[i], int32(id))
@@ -861,22 +858,23 @@ func checkReplayReturnsKVSpace(t *testing.T, b *batchedMetalDecoder, retained in
 			}
 			defer active[i].Release()
 		}
-		rows := inputs
-		if tails {
-			heads := make([][]int32, clients)
-			rows = make([][]int32, clients)
-			for i, input := range inputs {
-				heads[i], rows[i] = input[:32], input[32:]
+		rows := make([][]int32, clients)
+		for k := 0; k <= len(stops); k++ {
+			end := len(inputs[0])
+			if k < len(stops) {
+				end = (k + 1) * 32
 			}
-			if err := b.prefillBatchCache(active, heads); err != nil {
+			for i, input := range inputs {
+				rows[i] = input[k*32 : end]
+			}
+			if err := b.prefillBatchCache(active, rows); err != nil {
 				t.Fatal(err)
 			}
-			for i, seq := range active {
-				seq.(*metalBatchSequence).rememberBlockPrefix(prompts[i][:32], tailCheckpoint)
+			if k < len(stops) {
+				for i, seq := range active {
+					seq.(*metalBatchSequence).rememberBlockPrefix(prompts[i][:end], stops[k])
+				}
 			}
-		}
-		if err := b.prefillBatchCache(active, rows); err != nil {
-			t.Fatal(err)
 		}
 		for i, seq := range active {
 			seq.(*metalBatchSequence).RememberPrompt(prompts[i])
@@ -965,7 +963,7 @@ func TestDenseIQ4XSPairedDecode(t *testing.T) {
 	}
 }
 
-func openDenseQ4KReplayBatch(t *testing.T, context int) *batchedMetalDecoder {
+func openDenseQ4KReplayBatch(t *testing.T, slots, context int) *batchedMetalDecoder {
 	t.Helper()
 	path := os.Getenv("GOAI_TEST_Q4_K_QWEN35")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
@@ -976,7 +974,6 @@ func openDenseQ4KReplayBatch(t *testing.T, context int) *batchedMetalDecoder {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { raw.Close() })
-	const slots = 16
 	dec, err := NewBatchedQuantMetalFromGGUF(raw, slots, context, WithMetalKVPoolTokens(slots*context))
 	if err != nil {
 		t.Fatal(err)
@@ -986,19 +983,19 @@ func openDenseQ4KReplayBatch(t *testing.T, context int) *batchedMetalDecoder {
 }
 
 func TestDenseQ4KReplayReturnsKVSpace(t *testing.T) {
-	b := openDenseQ4KReplayBatch(t, 2048)
+	b := openDenseQ4KReplayBatch(t, 16, 2048)
 	slots := len(b.slots)
 	size := b.snapshotBytes()
 	if size <= metalPrefixCheckpointBytes/int64(slots) {
 		t.Fatal("fixture cannot exercise borrowed storage")
 	}
-	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/size, false)
+	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/size)
 }
 
 // Fill the slots one at a time, then require every replay at once.
 // Move from private tails to shared pages without clearing the decoder.
 func TestDenseQ4KStaggeredReplays(t *testing.T) {
-	b := openDenseQ4KReplayBatch(t, 2048)
+	b := openDenseQ4KReplayBatch(t, 16, 2048)
 	slots := len(b.slots)
 	b.ConfigurePromptReplays(int64(slots)*b.snapshotBytes(), true)
 	for _, n := range []int{63, 64} {
@@ -1038,14 +1035,14 @@ func TestDenseQ4KStaggeredReplays(t *testing.T) {
 }
 
 func TestDenseQ4KTailsReturnKVSpace(t *testing.T) {
-	b := openDenseQ4KReplayBatch(t, 4096)
-	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/b.snapshotBytes(), true)
+	b := openDenseQ4KReplayBatch(t, 16, 4096)
+	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/b.snapshotBytes(), tailCheckpoint)
 }
 
 // Save three intermediate stops and a private tail per prompt. Two
 // snapshots per slot suffice for the last full page and exact replay.
 func TestDenseQ4KMultiChunkReplays(t *testing.T) {
-	b := openDenseQ4KReplayBatch(t, 4096)
+	b := openDenseQ4KReplayBatch(t, 16, 4096)
 	budget := 2 * int64(len(b.slots)) * b.snapshotBytes()
 	b.ConfigurePromptReplays(budget, true)
 	const end = 127
@@ -1093,4 +1090,9 @@ func TestDenseQ4KMultiChunkReplays(t *testing.T) {
 			t.Fatalf("prompt %d changed scores", i)
 		}
 	}
+}
+
+func TestDenseQ4KMidpointsReturnKVSpace(t *testing.T) {
+	b := openDenseQ4KReplayBatch(t, 8, 8192)
+	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/b.snapshotBytes(), midpointCheckpoint, tailCheckpoint)
 }

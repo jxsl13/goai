@@ -420,3 +420,25 @@ func TestDenseSharedScanEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestMidpointCheckpointPriority(t *testing.T) {
+	for _, tc := range []struct {
+		depth, stop, queued, shared int
+		want                        checkpointKind
+	}{
+		{2, 1024, 0, 0, periodicCheckpoint},
+		{3, 512, 0, 0, periodicCheckpoint},
+		{3, 1024, 0, 0, midpointCheckpoint},
+		{3, 1024, 1024, 0, branchCheckpoint},
+		{3, 1024, 0, 1024, sharedCheckpoint},
+		{3, 2048, 0, 0, tailCheckpoint},
+	} {
+		seq := new(mergeSequence)
+		r := &scheduledBatchRequest{seq: seq, history: make([]int, 2080), pos: tc.stop - 512, reusePrompt: true, queuedPrefix: tc.queued, sharedPrefix: tc.shared}
+		step := batchIteration{mixed: &batchedMetalDecoder{replayDepth: tc.depth}, prefill: []*scheduledBatchRequest{r}, groups: [][]int32{make([]int32, 512)}, checkpointSpacing: 512, checkpointSlots: 13}
+		step.advancePrefill(0)
+		if len(seq.saved) != 1 || seq.saved[0] != (savedStop{tc.stop, tc.want}) {
+			t.Fatalf("%+v: saved %+v", tc, seq.saved)
+		}
+	}
+}

@@ -115,10 +115,10 @@ func (p *metalPagedKV) idlePromptBefore(rows int) *metalCachedPage {
 // from a slot with multiple stops, leaving its most recent stop intact.
 // Walk newest to oldest so the last eligible victim is the least recent.
 func (b *batchedMetalDecoder) replayVictim() *metalCachedPage {
-	if !b.replayTails {
+	if b.replayDepth < 2 {
 		return nil
 	}
-	var seen uint16 // two-state plans support at most 16 slots
+	var seen uint16 // dense replay plans support at most 16 slots
 	var detached, redundant *metalCachedPage
 	for e := b.paged.states.Back(); e != nil; e = e.Prev() {
 		entry := e.Value.(*metalCachedPage)
@@ -129,7 +129,7 @@ func (b *batchedMetalDecoder) replayVictim() *metalCachedPage {
 			detached = entry
 			continue
 		}
-		if entry.kind >= branchCheckpoint {
+		if entry.kind >= midpointCheckpoint {
 			continue
 		}
 		bit := uint16(1) << entry.owner

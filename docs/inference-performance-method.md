@@ -1773,6 +1773,13 @@ Compare complete output and response time in both cases.
      Report losses for early edits separately from aggregate gains.
      [Checkpoint competition across chunks](perf-notes-calibration.md#checkpoint-competition-across-chunks).
 
+149. Reproduce the worst regression from the preceding sweep. Keep
+     the prefill splits unchanged and vary only the retention policy.
+     Measure the extra storage at the same stream count. Check that
+     lower cache limits still work and that growing KV releases the
+     additional states first. Verify both the recovered case and the
+     original wins. [Midpoint edits](perf-notes-calibration.md#recovering-midpoint-edits).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

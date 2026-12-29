@@ -49,7 +49,7 @@ type batchedMetalDecoder struct {
 	checkpointBytes  int
 	replayBudget     int
 	shareReplayKV    bool
-	replayTails      bool
+	replayDepth      int // planned snapshots per stream, including the final prompt
 	prefixEpoch      uint64
 	slotSimilarity   *float32
 	slotOnly         bool

@@ -15,6 +15,7 @@ type checkpointKind uint8
 const (
 	periodicCheckpoint checkpointKind = iota
 	tailCheckpoint                    // one of the last two stops before the prompt end
+	midpointCheckpoint
 	branchCheckpoint
 	promptCheckpoint
 	sharedCheckpoint // in the part of a prompt that new conversations share
