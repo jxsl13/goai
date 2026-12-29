@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Keep a live dense Qwen3.5 prefix when extending it on paged Metal so later branches can reuse the recurrent state. On M2 Pro a sibling of a 512-token seed reached first text in 46.56 ms versus 1307.57 ms on Qwen3.5-9B-4bit. The first extension paid 1.12 ms for the snapshot (#1928, #2363).
+
 - Score short dense Qwen3.5 suffixes during paged Metal prefill on M2 Pro. After a 31-token hit, median first text for eight new inputs fell from 66.65 to 43.70 ms on MLX4 and 76.59 to 53.83 ms on IQ4_XS. Rounding can differ (#1928, #2363).
 
 - Score up to eight short uncached dense Qwen3.5 prompts in one Metal pass on M2 Pro. With eight clients sending eight tokens each on Qwen3.5-9B-4bit, median time until everyone saw text fell from 280 to 186 ms. The earliest client can wait longer and near-tied predictions can change (#1928, #2363).

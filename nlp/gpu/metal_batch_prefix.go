@@ -254,6 +254,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			draft = p.liveMTP
 		}
 	}
+	livePrefix := length > 0 && length == len(p.live) && restore == nil && !useShared
 	p.parked = metalPrefixDigest{}
 	p.live, p.liveMTP = nil, nil
 	for len(p.blocks) > 0 && p.blocks[len(p.blocks)-1].length > length {
@@ -265,7 +266,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	}
 	b.prefixEpoch++
 	p.used = b.prefixEpoch
-	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, mtp: draft, lora: slices.Clone(scales)}
+	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, livePrefix: livePrefix, mtp: draft, lora: slices.Clone(scales)}
 	if b.model.qwen35 != nil && b.model.qwen35.qwen4 != nil {
 		seq.prompt = slices.Clone(tokens)
 	}
@@ -484,6 +485,22 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 		p.prompt = slices.Clone(tokens)
 		p.promptMTP = paired
 	}
+}
+
+// A completed request may leave its last token only in live state.
+// The prompt checkpoint ends before the sampling token.
+// Save the current scan before appending, so a sibling can reuse it.
+func (s *metalBatchSequence) rememberLivePrefix(tokens []int) {
+	b := s.decoder
+	if !s.livePrefix || b.paged == nil || b.mtp != nil || b.lora != nil || len(s.media) != 0 ||
+		!b.model.denseQwen35() || !b.retainHeaderRows(len(tokens)) || s.slotOnlyCache() {
+		return
+	}
+	// Leave space for the new prompt's own replay state.
+	if s.maxSnapshots < 0 || s.maxSnapshots == 1 || s.cacheBytes > 0 && s.cacheBytes < 2*b.snapshotBytes() {
+		return
+	}
+	s.rememberBlockPrefix(tokens, tailCheckpoint)
 }
 
 // rememberBlockPrefix retains recurrent state at a committed page or fork

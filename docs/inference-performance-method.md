@@ -1637,6 +1637,14 @@ Compare complete output and response time in both cases.
      the pre-sampling state can fall exactly on a page boundary.
      [Dense Qwen3.5 suffixes](perf-notes-omlx.md#short-dense-qwen35-suffixes).
 
+130. After a successful continuation, fork again from the original
+     prefix. Record how many rows survive at each branch, including
+     one token before and after a page boundary. Separate the cost
+     of copying the live state on the first extension from the saving
+     on the next branch. Compare restored logits with a direct live
+     continuation and test under constrained snapshot budgets.
+     [Live Qwen3.5 prefixes](perf-notes-omlx.md#keeping-a-live-qwen35-prefix-for-sibling-requests).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
