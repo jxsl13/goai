@@ -28,13 +28,36 @@ func groupedReplayLayout(raw *gguf.RawFileHandle) bool {
 	return true
 }
 
+// Match the measured dense Qwen3.5 9B projections.
+func denseReplayLayout(raw *gguf.RawFileHandle) bool {
+	if raw.Metadata["general.architecture"] != "qwen35" {
+		return false
+	}
+	layers, _ := metadataInt(raw.Metadata["qwen35.block_count"])
+	width, _ := metadataInt(raw.Metadata["qwen35.embedding_length"])
+	if layers != 32 || width != 4096 {
+		return false
+	}
+	for i := range layers {
+		if raw.Tensors[fmt.Sprintf("blk.%d.ffn_gate.weight", i)].GGType != uint32(gguf.MLX4) {
+			return false
+		}
+	}
+	return true
+}
+
 // Reserve one replay per stream, including the ordinary 256 MiB pool.
 // Refit the unchanged request so explicit limits, slot count and
 // scratch width must still fit. The caller compares automatic capacities
 // after applying the cached pool preference to both plans.
 func reservePromptReplays(model gpu.ModelMemory, cfg settings, req gpu.MetalMemoryRequest) (gpu.MetalMemoryRequest, gpu.MetalMemoryCapacity, int64) {
 	const base = 256 << 20
-	if req.Slots < 2 || model.StatePerStream <= 0 || model.StatePerStream > 2*base/int64(req.Slots) ||
+	limit := int64(2 * base)
+	if cfg.planning.denseReplays && shareReplayKV(req) {
+		// Sixteen 50.25 MiB states fit below 1 GiB. Only the base is reserved.
+		limit = 4 * base
+	}
+	if req.Slots < 2 || model.StatePerStream <= 0 || model.StatePerStream > limit/int64(req.Slots) ||
 		cfg.userSet["ctx-checkpoints"] && cfg.ctxCheckpoints == 0 {
 		return req, gpu.MetalMemoryCapacity{}, 0
 	}

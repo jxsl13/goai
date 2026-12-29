@@ -65,6 +65,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	cfg.planning.mlx4Experts = raw.Metadata["general.architecture"] == "qwen35moe" &&
 		raw.Tensors["blk.0.ffn_gate_exps.weight"].GGType == uint32(gguf.MLX4)
 	cfg.planning.replayMLX4 = cfg.planning.mlx4Experts && groupedReplayLayout(raw)
+	cfg.planning.denseReplays = denseReplayLayout(raw)
 	initial, err := MakePlan(host, model, nil, cfg)
 	if err != nil {
 		return startupPlan{}, err

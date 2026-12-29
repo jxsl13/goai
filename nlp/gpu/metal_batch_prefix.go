@@ -690,8 +690,16 @@ func (b *batchedMetalDecoder) SetPromptReplayBudget(bytes int64) {
 func (b *batchedMetalDecoder) ConfigurePromptReplays(bytes int64, shareKV bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.model != nil && b.paged != nil && !b.slotOnly && b.mtp == nil && b.lora == nil && b.model.groupsMLX4Prompt(metalBatchTile/2) &&
-		bytes > metalPrefixCheckpointBytes && bytes <= 2*metalPrefixCheckpointBytes && bytes == int64(len(b.slots))*b.snapshotBytes() {
+	if b.model == nil || b.paged == nil || b.slotOnly || b.mtp != nil || b.lora != nil {
+		return
+	}
+	limit := int64(2 * metalPrefixCheckpointBytes)
+	if shareKV && b.model.denseQwen35() && len(b.slots) <= 16 {
+		limit = 4 * metalPrefixCheckpointBytes
+	} else if !b.model.groupsMLX4Prompt(metalBatchTile / 2) {
+		return
+	}
+	if bytes > metalPrefixCheckpointBytes && bytes <= limit && bytes == int64(len(b.slots))*b.snapshotBytes() {
 		b.replayBudget = int(bytes)
 		b.shareReplayKV = shareKV
 	}

@@ -5943,3 +5943,59 @@ were slower. All new and repeated text hashes matched. Seven of
 48 extension texts differed. FP32 MLX-LM agreed with 135/144
 parent and 137/144 revised responses. Reusing the original scan
 can select different experts than recomputation.
+
+## Dense replay capacity at full occupancy
+
+Compare `0b09900c5` on a 19-core M2 Pro with Go 1.27.5. Start with
+two counts. Divide the 256 MiB snapshot allowance by 50.25 MiB per
+dense Qwen3.5 9B state, rounding down to five. Then add the number
+of idle slots that can hold another scan. With 16 calibrated slots,
+eight clients have room for 13 states, twelve for nine and sixteen
+for five. The latter two predict misses even on immediate repeats
+of unrelated prompts. Sweep across this boundary before tuning the
+prefill kernels. Record cached tokens for each request because one
+miss can delay the entire burst.
+
+Use the [eight-client protocol](#eight-client-measurements) with
+Qwen3.5-9B-4bit, automatic calibration, and a barrier for each burst.
+Run (clients, prompt length) in order as (8, 128), (12, 128),
+(16, 128), (16, 256), (16, 320). For zero-based round j and client i
+start with token 1000 + 100j + 10 × clients + i, then cycle source
+i mod 3 to fill the requested length. Repeat and then append five
+tokens. Generate eight greedy tokens per request. Reverse launch
+order in the second pair. Both servers chose 16 slots, 262144 tokens
+per request, 512 prefill rows and 31 mixed rows.
+
+Medians in milliseconds from the earliest request. Each 16-client
+row covers six bursts. Hits count requests reporting cached tokens.
+
+| Clients | Stage | Everyone has text | All finished | Hits |
+| ---: | --- | ---: | ---: | ---: |
+| 12 | Repeat | 1611.3 → 99.3 | 1871.3 → 577.6 | 18 → 24 of 24 |
+| 12 | Extend | 1963.0 → 313.2 | 2232.0 → 778.4 | 17 → 24 of 24 |
+| 16 | New | 10726.8 → 10560.0 | 11066.7 → 10978.2 | 0 → 0 of 96 |
+| 16 | Repeat | 7484.8 → 91.0 | 7908.7 → 595.9 | 30 → 96 of 96 |
+| 16 | Extend | 8097.1 → 336.4 | 8502.6 → 842.4 | 30 → 96 of 96 |
+
+Use the [KV borrowing policy](#sharing-uncommitted-metal-kv-capacity-with-replays)
+for automatic paged FP16 KV plans with at most 16 slots. A 256 MiB
+reservation can cost 8192 shared KV tokens at 32 KiB per token.
+The other 548 MiB at full occupancy must be reclaimable before
+allocating KV slabs. With all 16 requests active, force the pool
+to grow after prefill and before decode. Snapshot count fell from
+16 to five. Every live score matched the fully committed control.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MODEL9" go test ./nlp/gpu -run '^TestDenseMLXReplayReturnsKVSpace$' -count=1 -v
+```
+
+All 408 paired response hashes matched each other and the greedy
+float32 MLX-LM 0.32.2 reference on identical token IDs. This covers
+136 distinct inputs including extensions. One eight-client extension
+missed in the first candidate launch, taking 798 ms versus 165 ms.
+Repeat the reversed pairs with one solo round followed by five
+eight-client rounds at 128 tokens. Both builds hit all 80 repeats
+and 80 extensions. Median time to first text for everyone on
+extensions moved from 162.0 to 165.7 ms. Solo cold time moved from
+393.8 to 392.8 ms. All 246 paired texts matched in this follow-up.
+The advantage depends on filling the slots and reusing prompts.
