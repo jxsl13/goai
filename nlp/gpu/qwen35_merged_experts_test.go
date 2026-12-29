@@ -946,7 +946,8 @@ func TestDenseIQ4XSPairedDecode(t *testing.T) {
 	}
 }
 
-func TestDenseQ4KReplayReturnsKVSpace(t *testing.T) {
+func openDenseQ4KReplayBatch(t *testing.T) *batchedMetalDecoder {
+	t.Helper()
 	path := os.Getenv("GOAI_TEST_Q4_K_QWEN35")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_Q4_K_QWEN35")
@@ -955,17 +956,64 @@ func TestDenseQ4KReplayReturnsKVSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer raw.Close()
+	t.Cleanup(func() { raw.Close() })
 	const slots = 16
 	dec, err := NewBatchedQuantMetalFromGGUF(raw, slots, 2048, WithMetalKVPoolTokens(slots*2048))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dec.Close()
-	b := dec.(*batchedMetalDecoder)
+	t.Cleanup(dec.Close)
+	return dec.(*batchedMetalDecoder)
+}
+
+func TestDenseQ4KReplayReturnsKVSpace(t *testing.T) {
+	b := openDenseQ4KReplayBatch(t)
+	slots := len(b.slots)
 	size := b.snapshotBytes()
-	if size <= metalPrefixCheckpointBytes/slots {
+	if size <= metalPrefixCheckpointBytes/int64(slots) {
 		t.Fatal("fixture cannot exercise borrowed storage")
 	}
 	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/size)
+}
+
+// Fill the slots one at a time, then require every replay at once.
+// Move from private tails to shared pages without clearing the decoder.
+func TestDenseQ4KStaggeredReplays(t *testing.T) {
+	b := openDenseQ4KReplayBatch(t)
+	slots := len(b.slots)
+	b.ConfigurePromptReplays(int64(slots)*b.snapshotBytes(), true)
+	for _, n := range []int{63, 64} {
+		prompts := make([][]int, slots)
+		for i := range slots {
+			tokens := make([]int32, n)
+			for j := range tokens {
+				tokens[j] = int32(2000*(n-62) + 100*i + j)
+				prompts[i] = append(prompts[i], int(tokens[j]))
+			}
+			seq := b.NewSequenceForPrompt(prompts[i]).(*metalBatchSequence)
+			if seq.Len() != 0 {
+				t.Fatal("unexpected hit during serial fill")
+			}
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+				t.Fatal(err)
+			}
+			seq.RememberPrompt(prompts[i])
+			readPagedLogits(t, b, seq, 500)
+			prompts[i] = append(prompts[i], 500)
+			seq.RememberConsumed(prompts[i])
+			seq.Release()
+		}
+		active := make([]gpudecode.BatchSequence, slots)
+		for i, prompt := range prompts {
+			seq := b.NewSequenceForPrompt(prompt)
+			if seq.Len() != n {
+				t.Fatalf("slot %d restored %d of %d", i, seq.Len(), n)
+			}
+			active[i] = seq
+		}
+		for i, seq := range active {
+			seq.(*metalBatchSequence).RememberConsumed(prompts[i][:n])
+			seq.Release()
+		}
+	}
 }

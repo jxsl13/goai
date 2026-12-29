@@ -199,3 +199,46 @@ func TestPlannedReplayGrowth(t *testing.T) {
 		t.Fatal("grew while ordinary buffers cover all streams")
 	}
 }
+
+func TestStaggeredReplayGrowth(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.model.qwen35 = &qwen35Decoder{valueHeads: 1024, taps: 1}
+	b.model.blocks = []block{{dnet: &deltaNetBlock{}}}
+	b.slots = make([]*metalBatchSequence, 8)
+	b.prefixes = make([]metalSlotPrefix, 8)
+	size := int(b.snapshotBytes())
+	b.paged.layout.pages = 8
+	b.paged.layout.pageBytes = int64(size)
+	b.ConfigurePromptReplays(int64(8*size), true)
+	s := &metalBatchSequence{decoder: b, slot: 0}
+	b.slots[0] = s
+	state := func() growBuffer { return growBuffer{b: &gptStorageBuffer{}, n: size / 4} }
+	for i := 1; i <= 3; i++ {
+		b.prefixes[i] = metalSlotPrefix{live: []int{i, 1}, prompt: []int{i}, state: state()}
+	}
+	page := &metalCachedPage{}
+	b.paged.installCheckpoint(page, 4, promptCheckpoint, state())
+	b.checkpointBytes = 4 * size
+	if !b.canGrowReplays(size) || s.idleReplaySlot(127, nil) != -1 {
+		t.Fatal("displaced a history despite available replay storage")
+	}
+	page.kind = periodicCheckpoint
+	if b.canGrowReplays(size) {
+		t.Fatal("counted an intermediate checkpoint as a completed prompt")
+	}
+	page.kind = promptCheckpoint
+	b.prefixes[1].prompt = nil
+	if b.canGrowReplays(size) {
+		t.Fatal("counted an invalidated snapshot")
+	}
+	b.prefixes[1].prompt = []int{1}
+	b.paged.growthPaused = func() bool { return true }
+	if b.canGrowReplays(size) || s.idleReplaySlot(127, nil) < 0 {
+		t.Fatal("lost idle fallback under pressure")
+	}
+	b.prefixes[0].state = state()
+	b.checkpointBytes += size
+	if s.idleReplaySlot(128, nil) != -1 {
+		t.Fatal("parked an aligned replay instead of reusing its private buffer")
+	}
+}
