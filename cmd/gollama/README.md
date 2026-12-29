@@ -1314,6 +1314,14 @@ GoAI can preserve the last full page before that token in an empty
 slot or replace an older parked state. The saved state remains useful
 only while the corresponding KV pages are available.
 
+On M2 Pro, the paged MLX4 expert decoder can also move an evicted
+shared header of 288–480 tokens into idle recurrent storage. The
+decoder prefers keeping a header with no other snapshot over an
+ordinary idle history. An older short conversation may need more
+replay as a result. The slot stays available for active requests.
+Setting `--slot-prompt-similarity 0` keeps recency-based selection
+and disables this transfer.
+
 If no spare state is available, the decoder can keep the most recently
 completed prompt by recycling a periodic checkpoint. It first considers
 idle checkpoints, then the most recent periodic stop in a running prefill.

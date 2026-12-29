@@ -1517,6 +1517,15 @@ Compare complete output and response time in both cases.
      answers to detect displaced continuations.
      [Idle-slot comparison](perf-notes-omlx.md#retaining-a-common-chunk-for-related-headers).
 
+114. Distinguish a KV page hit from a usable recurrent checkpoint.
+     Trace the stored lengths and slot choices through eviction.
+     Compare keeping an early boundary, moving the longer state and
+     changing which idle slot yields next. Revisit in both orders,
+     then replace the entire working set to check that old entries
+     cannot crowd out new ones. Repeat the first-switch test as a
+     control for related headers.
+     [Header eviction](perf-notes-omlx.md#retaining-evicted-shared-headers).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

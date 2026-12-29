@@ -3904,3 +3904,70 @@ and restored exactly one chunk. Only one snapshot buffer was charged
 after the merged pass. Both longer headers restored independently.
 The branch continuation logits matched separate cold chunks exactly
 on the small Metal fixture and full 35B checkpoint.
+
+## Retaining evicted shared headers
+
+Compare `d14ba8e24` with the revised idle-slot policy on Qwen3.6-35B-A3B-4bit,
+19-core M2 Pro, 32 GiB and Go 1.27.5. Eight slots held only three
+usable shared headers after eight chats. The trace showed KV pages
+still present after the recurrent checkpoint buffer was reassigned.
+Some idle slots held different versions of the same conversation.
+
+Use the [eight-chat controls](#revisit-older-conversations).
+In single-launch trials, protecting the 256-token boundary from
+private prompt copies gave four continuation hits. Moving the
+longer evicted header into idle storage gave five. Giving these
+headers priority when choosing an idle slot gave eight, but lost
+four of six first switches between related headers. Preserve the
+256-token checkpoint made by the current merged pass while saving
+its prompt endpoint.
+
+On eviction, follow the KV page chain back to its root. Only consider
+complete shared headers longer than 256 and shorter than 512 tokens.
+Copy the recurrent state before reusing its buffer. Record the page
+key only after the copy succeeds. A missing terminal page or a new snapshot
+for that header removes its priority. Reuse still requires matching
+the full chain. Keep the 256 MiB checkpoint budget and existing idle
+cache accounting. A slot retaining a header can be reassigned to an
+active request, and replacing an older idle history may cost replay.
+
+### Rotation and turnover
+
+For each workload, launch parent, revision, revision, parent with
+automatic calibration and speculation off. All launches had eight
+slots, 512/256/56 concurrent, solo and mixed rows and three 0% GPU
+samples before startup. Use separate processes for the continuation
+and revisit controls. For turnover, use the revisit protocol with
+two-digit network IDs 00 through 15, then revisit 15 through 08
+and finally 08 through 15. Use 5 + (ID mod 3) blocks throughout.
+Also rerun the six alternating report families from the
+[first-switch comparison](#first-switch-and-repeat-measurements).
+
+Medians in ms over 16 paired requests per row. A hit means the server
+reported a positive cached-token count. These hits typically reused
+288, 352 or 416 input tokens, leaving the rest to compute.
+
+| Request | Hits out of 16 | First output | Last output |
+| --- | ---: | ---: | ---: |
+| Continue eight chats in reverse | 6 → 16 | 577 → 225 | 780 → 429 |
+| Revisit eight headers in original order | 0 → 16 | 615 → 183 | 817 → 387 |
+| Revisit the same eight in reverse | 6 → 16 | 538 → 184 | 743 → 388 |
+| After 16 headers, newest eight in reverse | 6 → 16 | 539 → 184 | 743 → 390 |
+| Then those eight in ascending order | 6 → 16 | 538 → 184 | 743 → 390 |
+
+All 216 paired response digests matched. Both first and last text
+arrived sooner in all 56 pairs gaining a hit. For the 12 first
+switches between related headers, both builds reused 256 tokens
+each. Median first output moved from 313 to 314 ms. The tests
+cover short headers on one model. They do not guarantee eight hits
+when active requests occupy the slots or memory pressure evicts KV.
+
+Force the 352-token snapshot out of the checkpoint budget while its
+original slot is active. Release the old buffer before restoration.
+On the full checkpoint and a small Metal fixture the last slot
+remained available, KV reference counts stayed unchanged and every
+continuation logit matched the original.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -v -run 'TestMLX4EvictedSharedHeader|TestMetalEvictedSharedHeader'
+```
