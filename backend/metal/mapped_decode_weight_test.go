@@ -470,7 +470,11 @@ func TestMappedShortPromptSampleRows(t *testing.T) {
 		{qtIQ4_XS, 2048, 12288, 0},
 		{qtIQ4_XS, 4096, 4096, 0},
 		{qtIQ4_NL, 4096, 12288, 0},
-		{qtQ4_K, 4096, 12288, 0},
+		{qtQ4_K, 4096, 12288, 64},
+		{qtQ4_K, 2560, 9216, 64},
+		{qtQ4_K, 1024, 3584, 64},
+		{qtQ4_K, 4096, 9216, 0},
+		{qtQ4_K, 2560, 3584, 0},
 	} {
 		w := mappedDecodeWeight{qt: tc.qt, k: tc.k, n: tc.n}
 		if got := w.ShortPromptSampleRows(); got != tc.want {

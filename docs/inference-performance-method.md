@@ -1787,6 +1787,13 @@ Compare complete output and response time in both cases.
      and verify the count across budgets before timing fresh binaries.
      [Midpoint selection under pressure](perf-notes-calibration.md#midpoint-selection-under-pressure).
 
+151. Compare single-request and multi-request eligibility for the
+     same projection layout. Sweep the sum of input rows across
+     dispatch thresholds as well as each prompt length. Require zero
+     cached rows for every cold measurement. Check grouped scores and
+     restored scores against separate scans before comparing text.
+     [Dense Q4_K bursts](perf-notes-omlx.md#cold-q4_k-prompt-bursts).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
