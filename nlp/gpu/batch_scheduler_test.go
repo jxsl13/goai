@@ -1329,3 +1329,31 @@ func checkQwenSuffixBudget(t *testing.T, d *batchedMetalDecoder, cases []suffixB
 		})
 	}
 }
+
+func TestDenseShortPromptLayouts(t *testing.T) {
+	for _, tc := range []struct{ width, layers, want int }{
+		{1024, 24, 64}, {2560, 32, 64}, {4096, 32, 64}, {1024, 32, 0}, {2560, 24, 0}, {2048, 32, 0},
+	} {
+		d := &Decoder{d: tc.width, qwen35: &qwen35Decoder{}, blocks: make([]block, tc.layers)}
+		for i := range d.blocks {
+			d.blocks[i].wG = quantLinear{w: shortSampleGate{rows: 64}}
+		}
+		if got := d.shortPromptSampleRows(); got != tc.want {
+			t.Fatalf("%dx%d got %d rows, want %d", tc.width, tc.layers, got, tc.want)
+		}
+		d.blocks[tc.layers-1].wG = quantLinear{w: shortSampleGate{rows: 64}, float32Projection: true}
+		if d.shortPromptSampleRows() != 0 {
+			t.Fatal("accepted FP32 final gate")
+		}
+	}
+}
+
+func TestMappedQ4KSamplingBoundaries(t *testing.T) {
+	b := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{}}, shortPrefillTile: 64, sampleRowLimit: 64}
+	for _, n := range []int{32, 33, 34, 48, 49, 50, 64, 65} {
+		want := n <= 64 && n != 33 && n != 49
+		if b.predictPrompt(n, 0, false) != want || b.predictPrompt(n, 31, false) != want {
+			t.Errorf("unexpected policy for %d rows", n)
+		}
+	}
+}

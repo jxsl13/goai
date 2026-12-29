@@ -1096,3 +1096,78 @@ func TestDenseQ4KMidpointsReturnKVSpace(t *testing.T) {
 	b := openDenseQ4KReplayBatch(t, 8, 8192)
 	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/b.snapshotBytes(), midpointCheckpoint, tailCheckpoint)
 }
+
+// Compare grouped prompt scores and each restored sampling row with
+// independent prefill and decode on the same checkpoint.
+func TestDenseQ4KPromptPeers(t *testing.T) {
+	b := openDenseQ4KReplayBatch(t, 4, 2048)
+	if b.sampleRowLimit != 64 {
+		t.Fatalf("combined limit %d", b.sampleRowLimit)
+	}
+	for round, lengths := range [][]int{{4, 6, 9, 12}, {8, 8, 8, 8}, {7, 8, 8, 10}, {16, 16, 16, 16}} {
+		var groups [][]int32
+		var prompts, replays [][]int
+		var want [][]float32
+		for i, n := range lengths {
+			tokens := make([]int32, n)
+			prompt := make([]int, n)
+			for j := range n {
+				prompt[j] = 1000 + round*500 + i*100 + j
+				tokens[j] = int32(prompt[j])
+			}
+			seq := b.NewSequence()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[:n-1]}); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, readPagedLogits(t, b, seq, tokens[n-1]))
+			seq.Release()
+			groups = append(groups, tokens)
+			prompts = append(prompts, prompt)
+			replays = append(replays, prompt[:n-1])
+		}
+		active := make([]gpudecode.BatchSequence, len(prompts))
+		for i, prompt := range prompts {
+			active[i] = b.NewSequenceForPrompt(prompt)
+			if active[i].Len() != 0 {
+				t.Fatal("unexpected hit on cold prompt")
+			}
+		}
+		_, scores, err := b.selectedStep(active, groups, 0, false, replays)
+		if err != nil {
+			t.Fatal(err)
+		}
+		width := scores.Cols()
+		data := make([]float32, len(active)*width)
+		err = scores.DownloadF32(data)
+		scores.Free()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, seq := range active {
+			checkMLX4Distribution(t, data[i*width:][:width], want[i], round, i)
+			seq.(*metalBatchSequence).RememberConsumed(prompts[i])
+			seq.Release()
+		}
+		for i, prompt := range prompts {
+			seq := b.NewSequenceForPrompt(prompt)
+			if seq.Len() != len(prompt)-1 {
+				t.Fatalf("prompt %d restored %d rows", i, seq.Len())
+			}
+			checkMLX4Distribution(t, readPagedLogits(t, b, seq, int32(prompt[len(prompt)-1])), want[i], round, i)
+			seq.Release()
+		}
+	}
+}
+
+func TestDenseQ4KShortPrompt(t *testing.T) {
+	b := openDenseQ4KReplayBatch(t, 2, 2048)
+	held := b.NewSequence()
+	defer held.Release()
+	for rows := 2; rows <= 64; rows++ {
+		if !b.predictPrompt(rows, 0, false) {
+			continue
+		}
+		checkQwen35PromptReplay(t, b, 0, rows)
+		checkQwen35PromptReplay(t, b, 31, rows)
+	}
+}

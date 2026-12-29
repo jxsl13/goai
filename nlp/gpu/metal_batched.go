@@ -608,14 +608,25 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 }
 
 // A prompt-level choice must fit every layer. The dense gate policy
-// covers the measured 9B layout. Routed layers use their expert bank.
+// covers the measured 0.8B, 4B and 9B layouts. Routed layers use their expert bank.
 func (d *Decoder) shortPromptSampleRows() int {
 	dense := d.denseQwen35()
 	if d.qwen35 == nil || len(d.blocks) == 0 || !dense && d.topK != 8 {
 		return 0
 	}
-	if dense && (d.d != 4096 || len(d.blocks) != 32) {
-		return 0
+	if dense {
+		switch d.d {
+		case 1024:
+			if len(d.blocks) != 24 {
+				return 0
+			}
+		case 2560, 4096:
+			if len(d.blocks) != 32 {
+				return 0
+			}
+		default:
+			return 0
+		}
 	}
 	if d.qwen35.mlx4Experts {
 		// At 32 rows the dense projections switch precision.
@@ -692,6 +703,10 @@ func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
 		(pos == 0 || b.model.denseQwen35() || b.model.qwen35.mlx4Experts) {
 		// Partial first tiles changed greedy decisions on routed MLX4.
 		if b.model.qwen35.mlx4Experts && rows < 8 {
+			return false
+		}
+		// Preserve the existing mapped short-tile crossovers for Q4_K.
+		if b.shortPrefillTile > 0 && (rows == 33 || rows == 49) {
 			return false
 		}
 		if b.model.denseQwen35() || b.model.qwen35.mlx4Experts {

@@ -102,8 +102,18 @@ func (w *mappedDecodeWeight) LlamaPromptMinRows() int {
 // ShortPromptSampleRows limits combined scoring for dense Qwen3.5 prompt
 // rows. The next row starts another tile and erases the measured saving.
 func (w *mappedDecodeWeight) ShortPromptSampleRows() int {
-	if w.qt == qtIQ4_XS && w.k == 4096 && w.n == 12288 && DeviceName() == "Apple M2 Pro" {
-		return 64
+	if DeviceName() != "Apple M2 Pro" {
+		return 0
+	}
+	switch w.qt {
+	case qtIQ4_XS:
+		if w.k == 4096 && w.n == 12288 {
+			return 64
+		}
+	case qtQ4_K:
+		if (w.k == 1024 && w.n == 3584) || (w.k == 2560 && w.n == 9216) || (w.k == 4096 && w.n == 12288) {
+			return 64
+		}
 	}
 	return 0
 }

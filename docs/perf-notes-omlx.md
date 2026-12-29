@@ -5999,3 +5999,75 @@ and 80 extensions. Median time to first text for everyone on
 extensions moved from 162.0 to 165.7 ms. Solo cold time moved from
 393.8 to 392.8 ms. All 246 paired texts matched in this follow-up.
 The advantage depends on filling the slots and reusing prompts.
+
+## Cold Q4_K prompt bursts
+
+Compare `096a9ba4e` with Go 1.27.5 on a 19-core M2 Pro.
+The mapped Q4_K gates on Qwen3.5 4B and 9B could score individual
+short prompts, but the [concurrent path](#short-concurrent-dense-prompts)
+required a separate per-layer policy. Enable it for the measured
+Q4_K gate shapes (input width, output width) of (1024, 3584),
+(2560, 9216) and (4096, 12288). Check every layer. The 0.8B
+layout has 24 layers and the other two have 32. The 0.8B path
+also gains single-prompt scoring. Keep the existing 33- and
+49-row exceptions for mapped short tiles on 4B and 9B.
+
+Use the Qwen3.5 Q4_K_M files with automatic calibration and
+`--no-mmproj`. Both builds chose 16 slots. Use the
+[eight-client protocol](#eight-client-measurements) with a fresh
+calibration directory per launch, reversing launch order in the
+second pair. Run this sequence twice per process, numbering the
+rounds continuously from zero.
+
+- (clients, tokens per request) in order are (1, 8), (2, 8),
+  (4, 8), (8, 8), (8, 4), (4, 12), (4, 16), (2, 24), (2, 32),
+  (8, 9), (1, 32) and (1, 64).
+- Start with token 1000 + 100 × round + client. Take the remaining
+  IDs from source (client + round) mod 3. Repeat each prompt then
+  extend it with five IDs from source one at offset 110. Use a
+  barrier per stage and request eight greedy tokens.
+- Report solo requests and the 72-row case separately. The table
+  covers two to eight clients with at most 64 total input rows.
+  Across 32 bursts per stage and file, all 136 cold requests
+  reported zero cached tokens and all 136 repeats and extensions
+  per stage reported reuse on both builds.
+
+Median milliseconds from the earliest request until everyone has
+text and until all clients finish. Run llama-server `bb4caa754`
+once per file on the same IDs with `-np 8 -c 8192 -ngl 999 -fa on`.
+Its smaller pool fits the tested requests. Compare cold stages
+directly. The peer reported reuse for only 52 of 68 requests in
+each warm stage. Its single launch is a directional comparison.
+
+| Model | Stage | Everyone has text | All finished | llama.cpp first text for all |
+| --- | --- | ---: | ---: | ---: |
+| 0.8B | Cold | 33.2 → 21.8 | 88.2 → 77.6 | 76.6 |
+| 4B | Cold | 124.7 → 89.6 | 319.7 → 281.6 | 264.3 |
+| 9B | Cold | 219.5 → 147.4 | 531.9 → 469.4 | 401.5 |
+| 0.8B | Extend | 24.1 → 16.8 | 79.1 → 72.8 | 66.8 |
+| 4B | Extend | 81.7 → 58.6 | 273.3 → 251.8 | 233.0 |
+| 9B | Extend | 131.6 → 91.7 | 452.5 → 414.1 | 342.9 |
+
+Exact repeats changed by less than 1 ms on all three files. Solo
+cold time moved from 20.7 to 16.4 ms on 0.8B, 62.6 to 63.0 ms on
+4B and 103.3 to 103.8 ms on 9B. Eight simultaneous nine-token
+inputs exceed the joint limit. On 9B that case moved from 314 to
+307 ms. Actual grouping depends on arrival timing.
+
+Across all shapes, 1617 of 1620 paired response hashes matched.
+All three changes were on 0.8B. One cold response switched to
+the peer's output and the same extension in two launches switched
+away from it. Agreement with the peer on 0.8B moved from 492 to
+491 of 540. Both larger files stayed at 510 of 540 each.
+
+Check grouped scoring at 31, 32, 33 and 64 combined rows. Compare
+every vocabulary score for each sequence and replay with a separate
+prefill and sampling step. All 96 distributions kept their top
+token with maximum total variation 0.001158. A separate sweep at
+each eligible length from two to 64, at offsets zero and 31,
+kept the same top token in 740 comparisons with maximum total
+variation 0.000914. Run once per file.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K(PromptPeers|ShortPrompt)$' -count=1 -v
+```
