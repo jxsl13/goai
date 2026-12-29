@@ -1,0 +1,76 @@
+package gpu
+
+import "slices"
+
+// Use already allocated recurrent storage only when configured slots
+// outnumber snapshot buffers. Never displace a checkpoint or a long history.
+func (s *metalBatchSequence) idleReplaySlot(reserved []metalTokenSpan) int {
+	b := s.decoder
+	if b.paged == nil || !b.model.denseQwen35() || b.mtp != nil || b.lora != nil || len(s.media) != 0 ||
+		s.maxSnapshots < 0 || s.slotOnlyCache() || b.slotSimilarity != nil && *b.slotSimilarity == 0 {
+		return -1
+	}
+	if len(b.paged.free)+b.paged.idle.Len() <= len(reserved) {
+		return -1
+	}
+	size := b.snapshotBytes()
+	if size <= 0 || size > metalPrefixCheckpointBytes || int64(b.checkpointBytes)+size <= metalPrefixCheckpointBytes ||
+		int64(len(b.slots))*size <= metalPrefixCheckpointBytes {
+		return -1
+	}
+	// Leave room for all idle states under an explicit cache budget.
+	if s.cacheBytes > 0 && s.cacheBytes < int64(b.checkpointBytes)+int64(len(b.slots))*size {
+		return -1
+	}
+	target := -1
+slots:
+	for i, seq := range b.slots {
+		if seq != nil {
+			continue
+		}
+		p := &b.prefixes[i]
+		if p.state.b != nil || len(p.blocks) > 0 || p.parked.length != 0 ||
+			len(p.live) >= metalBatchTile/2 || p.used > b.prefixes[s.slot].used {
+			continue
+		}
+		for _, span := range reserved {
+			if r := span.replay; r != nil && r.data == nil && r.idleSlot == i {
+				continue slots
+			}
+		}
+		if target < 0 || p.used < b.prefixes[target].used {
+			target = i
+		}
+	}
+	return target
+}
+
+// The scan state is already in target. Share complete KV pages and
+// give the replay a writable tail independent of the source's decode.
+func (b *batchedMetalDecoder) publishIdleReplay(source, target int, prompt []int) bool {
+	p := b.paged
+	var tail uint32
+	if len(prompt)%metalKVPageTokens != 0 {
+		var ok bool
+		tail, ok = b.copyBranchPage(p.pages[source][len(prompt)/metalKVPageTokens])
+		if !ok {
+			return false
+		}
+	}
+	p.installPrefix(target, p.pages[source], len(prompt), tail)
+	b.prefixEpoch++
+	b.prefixes[target] = metalSlotPrefix{live: slices.Clone(prompt), used: b.prefixEpoch, idleReplay: true}
+	return true
+}
+
+func (s *metalBatchSequence) parkActivePrompt(tokens []int) bool {
+	b := s.decoder
+	target := s.idleReplaySlot(nil)
+	if target < 0 || b.settleFolds() != nil || !b.copyIdleState(s.slot, target, len(tokens)) {
+		return false
+	}
+	if len(tokens)%metalKVPageTokens == 0 {
+		b.paged.publishPrefix(s, tokens)
+	}
+	return b.publishIdleReplay(s.slot, target, tokens)
+}

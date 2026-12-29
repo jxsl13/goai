@@ -299,9 +299,10 @@ type qwen35DeltaBatch struct {
 
 // qwen35Replay writes each layer in the order used by recordQwen35StateCopy.
 type qwen35Replay struct {
-	rows   int
-	data   buffer
-	offset int
+	idleSlot int // destination when data is nil
+	rows     int
+	data     buffer
+	offset   int
 }
 
 // Split only the scan and convolution history at the replay boundary.
@@ -346,6 +347,12 @@ func (q *qwen35Decoder) recordReplayPrefix(r recorder, gd qwen35BatchRecorder, s
 	for _, span := range spans {
 		save := span.replay
 		if save == nil {
+			continue
+		}
+		if save.data == nil {
+			if err := q.copyDeltaSlot(r, n, span.slot, save.idleSlot); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := r.Blit(n.state, span.slot*state, save.data, save.offset, state); err != nil {

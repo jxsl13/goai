@@ -19,6 +19,7 @@ type metalBlockCheckpoint struct {
 }
 
 type metalSlotPrefix struct {
+	idleReplay   bool // replay placed in the live state of a spare slot
 	parked       metalPrefixDigest
 	live, prompt []int
 	state        growBuffer
@@ -104,6 +105,7 @@ func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, limit int, key s
 	oldest, best := -1, -1
 	parked, saved := -1, 0
 	replay := -1
+	resume, resumable := -1, 0
 	for i, seq := range b.slots {
 		if seq != nil {
 			continue
@@ -117,6 +119,9 @@ func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, limit int, key s
 		}
 		n := generation.SharedPrefix(tokens, p.live)
 		if float32(n)/float32(len(tokens)) > threshold {
+			if p.idleReplay && n == len(p.live) && n <= limit && n > resumable {
+				resume, resumable = i, n
+			}
 			if n > liveMatch {
 				best, liveMatch = i, n
 			}
@@ -143,6 +148,12 @@ func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, limit int, key s
 	p := &b.prefixes[best]
 	if replay >= 0 && b.paged != nil && b.model.qwen35 != nil && len(p.live) > limit && len(p.prompt) != limit {
 		return replay, limit
+	}
+	// An idle replay can resume an extension even if the original slot
+	// matched one more token and then generated past the branch.
+	if resume >= 0 && resumable > saved && min(liveMatch, limit) < len(p.live) &&
+		(len(p.prompt) < resumable || !p.matchesPrompt(tokens[:limit])) {
+		return resume, resumable
 	}
 	if parked >= 0 && min(liveMatch, limit) < len(p.live) {
 		if len(p.prompt) < saved || !p.matchesPrompt(tokens[:limit]) {
@@ -260,8 +271,11 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			draft = p.liveMTP
 		}
 	}
-	livePrefix := length > 0 && length == len(p.live) && restore == nil && !useShared
+	// A replay is already a checkpoint. Saving it again during admission
+	// could evict a sibling that has not yet started.
+	livePrefix := !p.idleReplay && length > 0 && length == len(p.live) && restore == nil && !useShared
 	p.parked = metalPrefixDigest{}
+	p.idleReplay = false
 	p.live, p.liveMTP = nil, nil
 	for len(p.blocks) > 0 && p.blocks[len(p.blocks)-1].length > length {
 		b.releasePrefixState(p.takeBlock(len(p.blocks) - 1))
@@ -459,6 +473,9 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	}
 	if b.paged != nil {
 		if b.model.qwen35 != nil && len(tokens)%metalKVPageTokens == 0 {
+			if s.parkActivePrompt(tokens) {
+				return
+			}
 			b.rememberPagedCheckpoint(s, tokens, promptCheckpoint)
 			return
 		}
@@ -481,6 +498,9 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	p.prompt = nil
 	p.promptMTP = false
 	if p.state.b == nil {
+		if s.parkActivePrompt(tokens) {
+			return
+		}
 		p.state = s.promptState()
 		if p.state.b == nil {
 			return
