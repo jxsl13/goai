@@ -8384,3 +8384,74 @@ the three files. Run once per checkpoint.
 ```sh
 GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KReplayReturnsKVSpace$' -count=1 -v
 ```
+
+## Staggered prompt reuse
+
+Compare `18e3e13a9` on a 19-core M2 Pro with Go 1.27.5. The
+[full occupancy sweep](#qwen35-q4_k_m-prompt-reuse) populated all
+slots at once. Vary the number of simultaneous requests during
+population separately from the number during replay. With 16
+clients, the same working set can fit during concurrent prefill
+and still lose snapshots if admissions are spread out.
+
+On the first Qwen3.5-9B Q4_K_M trial, submitting 16 distinct
+128-token prompts serially left only seven hits on a simultaneous
+repeat. The decoder counted active requests when deciding to use
+the planned snapshot allowance beyond 256 MiB. It could consume
+spare slots to hold replays even with enough memory to keep the
+replay and continuation together.
+
+Repeat with 128, 129, 256 and 257 tokens in that order. Keep the
+decoder alive between rounds. The snapshot precedes the final
+sampling token, so 129 and 257 put it on a complete 32-token page.
+A first revision that counted only private replays restored all
+16 prompts at 128 and 256, but only two at 129 and 257. Count
+completed prompt checkpoints in the page cache as well. If a
+slot still has a private buffer from an invalidated prompt, reuse
+it before moving an aligned snapshot to an idle slot. The existing
+reservation, KV growth limits and memory pressure checks still
+apply. Staggered traffic can now use more of the planned memory.
+
+Use the [dense occupancy protocol](perf-notes-omlx.md#dense-replay-capacity-at-full-occupancy)
+with the four lengths above. In each round wait for each of the
+16 original requests to finish before sending the next. Release
+the repeats together at a barrier, then do the same for five-token
+extensions. Compare two launches per build in opposite orders
+with fresh calibration. Measure all eight greedy output tokens.
+
+Both Qwen3.5 Q4_K_M models selected 16 slots and a 262144-token
+per-request context. Medians in milliseconds from the first request
+of each stage over eight rounds per model. The first stage includes
+the wait for earlier serial requests. Hits count requests reporting
+cached tokens.
+
+| Model | Stage | Everyone has text | All finished | Hits out of 128 |
+| --- | --- | ---: | ---: | ---: |
+| 4B | Serial fill | 7480.4 → 7487.5 | 7546.1 → 7552.7 | 0 → 0 |
+| 4B | Repeat | 2499.0 → 71.8 | 2739.2 → 397.7 | 56 → 128 |
+| 4B | Extend | 217.7 → 215.3 | 543.9 → 541.1 | 128 → 128 |
+| 9B | Serial fill | 11825.4 → 11808.6 | 11934.6 → 11917.8 | 0 → 0 |
+| 9B | Repeat | 4368.8 → 98.4 | 4786.9 → 606.6 | 54 → 128 |
+| 9B | Extend | 333.3 → 331.3 | 842.6 → 837.9 | 128 → 128 |
+
+All 768 paired response hashes matched. For the page-aligned
+snapshots alone, each model improved from 8 to 64 hits out of 64.
+The repeat itself repopulates the cache in parallel, which explains
+why the following extensions already hit in both builds.
+
+One 9B run of llama-server `bb4caa754` with the same IDs and
+`-np 16 -c 16384 -ngl 999 -fa on` took 447.8 ms to first text
+for everyone on repeats, with 64 hits. Both GoAI builds agreed
+with it on 190 of 192 texts. The peer used a smaller pool. This
+single run gives a directional comparison.
+
+Check mixed private and shared ownership and pressure fallback with
+`TestStaggeredReplayGrowth`. Use disjoint initial prompts and assert
+zero hits before inserting any rows. For example, with 16 clients and
+a stride of 100 tokens between seeds, advancing the next round by
+1000 accidentally reuses six histories. Verify 63 and 64 restored
+rows per client with the real model, then force KV growth separately.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K(StaggeredReplays|ReplayReturnsKVSpace)$' -count=1 -v
+```

@@ -1751,6 +1751,14 @@ Compare complete output and response time in both cases.
      measuring the hit rate and forcing KV growth.
      [Qwen3.5 GGUF measurements](perf-notes-calibration.md#qwen35-q4_k_m-prompt-reuse).
 
+146. Vary how the cache is populated independently of how it is
+     queried. Fill one request at a time and replay the whole set
+     simultaneously. Keep the process alive as lengths cross a page
+     boundary. Include the sampling token when translating checkpoint
+     positions to prompt lengths. Check for unused storage before
+     evicting an idle history.
+     [Staggered prompt reuse](perf-notes-calibration.md#staggered-prompt-reuse).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

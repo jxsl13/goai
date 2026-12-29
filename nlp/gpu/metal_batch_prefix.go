@@ -705,19 +705,30 @@ func (b *batchedMetalDecoder) ConfigurePromptReplays(bytes int64, shareKV bool) 
 	}
 }
 
-// Use the additional reservation only when concurrent requests exceed
-// the ordinary snapshot capacity. Keep the single-stream schedule intact.
+// Account for completed prompts as well as running streams. Partial
+// prompts live in slots, while aligned prompts belong to the page cache.
 func (b *batchedMetalDecoder) canGrowReplays(size int) bool {
 	if b.replayBudget == 0 || b.checkpointBytes+size > b.replayLimit(len(b.paged.refs)) || b.paged.pressured() {
 		return false
 	}
-	active := 0
-	for _, s := range b.slots {
+	active, saved := 0, 0
+	for i, s := range b.slots {
 		if s != nil {
 			active++
+		} else if i < len(b.prefixes) && b.prefixes[i].state.b != nil && len(b.prefixes[i].prompt) > 0 {
+			saved++
 		}
 	}
-	return int64(active)*int64(size) > metalPrefixCheckpointBytes
+	if active*size > metalPrefixCheckpointBytes {
+		return true
+	}
+	for e := b.paged.states.Front(); e != nil; e = e.Next() {
+		if e.Value.(*metalCachedPage).kind == promptCheckpoint {
+			saved++
+		}
+	}
+	// Intermediate checkpoints and shift states do not count as saved prompts.
+	return (active+saved)*size >= b.checkpointBytes+size
 }
 
 func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {

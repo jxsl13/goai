@@ -15,7 +15,12 @@ func (s *metalBatchSequence) idleReplaySlot(length int, reserved []metalTokenSpa
 	}
 	size := b.snapshotBytes()
 	if size <= 0 || size > metalPrefixCheckpointBytes || int64(b.checkpointBytes)+size <= metalPrefixCheckpointBytes ||
-		int64(len(b.slots))*size <= metalPrefixCheckpointBytes {
+		int64(len(b.slots))*size <= metalPrefixCheckpointBytes || b.canGrowReplays(int(size)) {
+		return -1
+	}
+	// An aligned prompt can transfer its slot's invalidated private
+	// buffer to the page cache without displacing another history.
+	if b.replayBudget > 0 && b.prefixes[s.slot].state.b != nil && len(b.prefixes[s.slot].prompt) == 0 {
 		return -1
 	}
 	// Leave room for all idle states under an explicit cache budget.
