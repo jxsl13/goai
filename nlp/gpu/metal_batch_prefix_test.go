@@ -2397,3 +2397,78 @@ func TestMetalDenseBatchReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalDeferredReplayTail(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const end = 2*metalKVPageTokens - 1
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	for _, tc := range []struct {
+		name     string
+		q8, fail bool
+	}{
+		{"f16", false, false}, {"q8", true, false}, {"copy-failure", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(3 * metalKVPageTokens)}
+			if tc.q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 3, 128, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			ids := make([]int, end+1)
+			input := make([]int32, end)
+			for i := range input {
+				ids[i] = 1 + i%29
+				input[i] = int32(ids[i])
+			}
+			ids[end] = 11
+			owner := b.NewSequenceForPrompt(ids)
+			holder := b.NewSequence()
+			defer owner.Release()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{owner, holder}, [][]int32{input, {5}}); err != nil {
+				t.Fatal(err)
+			}
+			p := b.paged
+			if len(p.free) != 0 || !b.copyIdleState(0, 2, end) || !b.publishIdleReplay(0, 2, ids[:end]) {
+				t.Fatal("failed to park with no spare page")
+			}
+			tail := p.pages[0][1]
+			if p.pages[2][1] != tail || p.refs[tail] != 2 {
+				t.Fatal("idle replay did not share the final page")
+			}
+			if choice := b.selectPrefixSlot(ids, end, false, "", 0); choice.length != 0 {
+				t.Fatal("credited replay without writable storage")
+			}
+			want := readPagedLogits(t, b, owner, 11)
+			holder.Release()
+			start := b.model.ops.newRecorder
+			if tc.fail {
+				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("no recorder") }
+			}
+			repeat := b.NewSequenceForPrompt(ids)
+			b.model.ops.newRecorder = start
+			defer repeat.Release()
+			if p.refs[tail] != 1 {
+				t.Fatal("source tail still shared")
+			}
+			if tc.fail {
+				if repeat.Len() != 0 || len(p.free) != 1 {
+					t.Fatal("failed copy kept a rewound state or leaked a page")
+				}
+				return
+			}
+			if repeat.Len() != end || p.pages[2][1] == tail || p.pages[2][0] != p.pages[0][0] {
+				t.Fatal("replay did not detach only its tail")
+			}
+			if !slices.Equal(readPagedLogits(t, b, repeat, 11), want) {
+				t.Fatal("deferred copy changed logits")
+			}
+		})
+	}
+}
