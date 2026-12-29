@@ -26,7 +26,7 @@ Batches of `N ≥ 512` outputs and `K % 256 == 0` inputs, below the
 | Q4_K, Q6_K (uploaded, weight cache on) | — | cached binary16 expansion |
 | MLX 4-bit | 2 rows | — |
 | IQ4_XS, IQ4_NL, Q4_1 | 32 rows | FP32 matrix tiles on eligible shapes, otherwise cooperative or scalar FP32 |
-| Q2_K, Q3_K | 32 rows | exact single-precision kernels |
+| Q2_K, Q3_K | 32 rows | FP32 matrix tiles on eligible shapes, otherwise cooperative or scalar FP32 |
 | IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S | 32 rows | exact single-precision kernels |
 | Q5_K | 65 rows | binary16 matrix kernel (3–64), exact (2) |
 | Q5_0, Q5_1 | 8 rows | exact kernels |
@@ -39,6 +39,76 @@ that `TestMappedDecodeProjection` compares with the CPU. Q5_0, Q5_1 and
 Q4_0 already rounded through binary16 where they now decode in place.
 Q8_0 keeps float32 above 64 rows because DeepSeek-V2-Lite needs it for
 finite logits.
+
+## Q2_K and Q3_K row thresholds
+
+Start at `5331ce1af` with Go 1.27.5 on a 19-core M2 Pro. A 32-token
+TinyLlama Q2_K prompt took 674 ms to produce text in a discovery
+run. Adding one token cut that to 30 ms. Reserving the sampling
+token left 31 independent row reductions in the first case and one
+32-row matrix operation in the second.
+
+Share the packed weight reader between the two matrix paths.
+Read a pair from a 32-input band, selecting a new scale every
+16 inputs. Q2_K subtracts a scaled minimum. Q3_K combines the
+low two bits with a separate sign plane and a signed six-bit
+scale. Return a float pair and defer rounding to the existing
+binary16 caller. This keeps the short path in FP32 without a
+second copy of either unpacker.
+
+Profile `QMatMulResident` with one operation per recording and
+2048 inputs. Sweep 2, 3, 4, 5, 7, 8, 9, 16, 24 and 31 rows at
+512, 1024, 2048, 4096 and 5632 outputs. Use random packed codes,
+finite scales and zero activations for timing. Discard one warmup
+and take the median of seven GPU durations. The trial forced FP32
+tiles even at two rows. Times below are in microseconds.
+
+| Format | Rows | Outputs | Parent | Trial | Selected |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Q2_K | 2 | 512 | 80 | 100 | Parent |
+| Q3_K | 2 | 512 | 32 | 51 | Parent |
+| Q2_K | 2 | 5632 | 311 | 169 | Trial |
+| Q3_K | 2 | 5632 | 359 | 164 | Trial |
+| Q2_K | 31 | 5632 | 7753 | 336 | Trial |
+| Q3_K | 31 | 5632 | 8340 | 288 | Trial |
+
+Across those widths, the trial won every measurement from three
+rows up. At two rows Q2_K lost at 2048 and 4096 outputs even
+though it narrowly won at 1024. Use the contiguous winning range
+starting at 5632 for Q2_K and 1024 for Q3_K. Keep the alignment,
+device and cooperative dispatch conditions of the four-bit kernel.
+
+Repeat the [TinyLlama protocol](#four-bit-layout-comparison) on
+Q2_K and Q3_K_M with the same token IDs. These are whole-model
+times to first text in ms, with four requests per build and length.
+Q3_K_M mixes projection formats.
+
+| Inputs | Q2_K parent | Q2_K revision | Q3_K_M parent | Q3_K_M revision |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 35.80 | 17.87 | 28.04 | 17.81 |
+| 9 | 177.93 | 18.43 | 118.21 | 20.30 |
+| 17 | 352.52 | 27.94 | 231.13 | 26.98 |
+| 32 | 671.52 | 44.68 | 441.01 | 38.80 |
+| 33 | 29.95 | 29.58 | 29.90 | 29.28 |
+| 544 | 920.22 | 294.06 | 683.19 | 281.46 |
+| 545 | 276.95 | 276.71 | 269.75 | 269.40 |
+| 1049 | 1030.48 | 544.25 | 836.59 | 527.53 |
+
+At eight clients the median time to last text dropped from 3433
+to 347 ms on Q2_K and 1931 to 359 ms on Q3_K_M. All 168 single
+and 112 concurrent response pairs matched across builds.
+Run `go test ./backend/metal -run '^TestLowKBatch$' -count=1`
+for the float64 oracle, nonzero offsets and guard rows. Across
+1600 full vocabulary comparisons the top tokens matched, minimum
+cosine exceeded 0.9999989 and maximum total variation was below
+0.003873. Only 112 vectors matched bitwise.
+
+Against llama.cpp `bb4caa754` under the same protocol, GoAI
+had lower median first-text latency at 9 and 33 inputs on both
+files. At 32 inputs llama.cpp still led with 23.17 ms for Q2_K
+and 24.65 ms for Q3_K_M. At 1049 inputs on Q3_K_M the medians
+were within 0.4 ms. Only 104 of 168 text pairs matched between
+servers, so the timing comparison cannot establish correctness.
 
 ## Four-bit layout comparison
 

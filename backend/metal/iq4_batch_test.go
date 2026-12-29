@@ -66,13 +66,57 @@ func TestFourBitBatch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				checkFourBitBatch(t, k, n, weight, decoded.Storage().F32(), "qmatmul."+format.name+".batch")
+				checkQuantBatch(t, k, n, weight, decoded.Storage().F32(), "qmatmul."+format.name+".batch")
 			})
 		}
 	}
 }
 
-func checkFourBitBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float32, label string) {
+func TestLowKBatch(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	for _, format := range []struct {
+		typ  gguf.QuantType
+		name string
+		size int
+	}{{gguf.Q2_K, "q2_k", 84}, {gguf.Q3_K, "q3_k", 110}} {
+		for _, shape := range []struct{ k, n int }{{2048, 512}, {2048, 1024}, {2048, 2048}, {2048, 4096}, {2048, 5632}, {2304, 1056}, {2048, 4097}, {1024, 4096}} {
+			k, n := shape.k, shape.n
+			t.Run(fmt.Sprintf("%s/K%d_N%d", format.name, k, n), func(t *testing.T) {
+				// Randomize all bit planes and scale codes. Keep half factors finite.
+				rng := rand.New(rand.NewPCG(uint64(format.typ), 2363))
+				raw := make([]byte, (n+1)*k/256*format.size)
+				for i := range raw {
+					raw[i] = byte(rng.Uint32())
+				}
+				for end := format.size; end <= len(raw); end += format.size {
+					binary.LittleEndian.PutUint16(raw[end-2:], 0x1800+uint16(rng.IntN(1024)))
+					if format.typ == gguf.Q2_K {
+						binary.LittleEndian.PutUint16(raw[end-4:], 0x1800+uint16(rng.IntN(1024)))
+					}
+				}
+				weight, err := uploadResident(raw, uint32(format.typ), n+1, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer weight.Close()
+				weight.n = n
+				weight.offset = 84
+				if format.typ == gguf.Q3_K {
+					weight.offset = 220 // Two 110-byte blocks for four-byte alignment.
+				}
+				decoded, err := gguf.Dequantize(raw[weight.offset:][:n*k/256*format.size], format.typ, n*k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkQuantBatch(t, k, n, weight, decoded.Storage().F32(), "qmatmul."+format.name+".batch")
+			})
+		}
+	}
+}
+
+func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float32, label string) {
 	const rows = 31
 	rng := rand.New(rand.NewPCG(2363, 31))
 	input := make([]float32, rows*k)
@@ -94,7 +138,7 @@ func checkFourBitBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []floa
 			want[i*n+j] = sum
 		}
 	}
-	for _, m := range []int{2, 7, 8, 9, 16, 17, 24, 25, 31} {
+	for _, m := range []int{2, 3, 7, 8, 9, 16, 17, 24, 25, 31} {
 		t.Run(fmt.Sprint(m), func(t *testing.T) {
 			const guard = 1234567
 			got := make([]float32, (m+1)*n)
@@ -122,7 +166,14 @@ func checkFourBitBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []floa
 				t.Fatal(err)
 			}
 			batch := slices.ContainsFunc(prof.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == label })
-			if batch != (k >= 2048 && n%32 == 0 && (m >= 8 || n >= 4096)) {
+			eligible := m >= 8 || n >= 4096
+			switch weight.qt {
+			case qtQ2_K:
+				eligible = m >= 3 || n >= 5632
+			case qtQ3_K:
+				eligible = m >= 3 || n >= 1024
+			}
+			if batch != (k >= 2048 && n%32 == 0 && eligible) {
 				t.Fatalf("unexpected dispatch: %v", prof.Events)
 			}
 			if err := out.DownloadF32(got); err != nil {

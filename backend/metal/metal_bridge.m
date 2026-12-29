@@ -10158,30 +10158,42 @@ static bool encode_quant_prefill_f32(void *rec, void *x, void *w, size_t offset,
 
 // Below the 32-row half-precision crossover, share decoded
 // weights across token rows using FP32 matrix instructions. Narrow
-// projections need at least eight tokens and more independent groups.
-static bool encode_four_bit_batch(void *rec, void *x, void *weights, size_t offset,
-                               void *out, int m, int k, int n, int qtype) {
+// projections need more independent groups. Low-bit K blocks are
+// expensive enough to amortize a partial tile from three rows.
+static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t offset,
+                                   void *out, int m, int k, int n, int qtype) {
     if (!gDeviceIsM2Pro || !m2Sources[M2Prefill] || m < 2 || m >= 32 || k < 2048 ||
         k % 256 || n < 512 || n % 32 || offset % 4 || x == out) return false;
-    if (n < 4096 && m < 8) return false;
+    if (qtype == 10 || qtype == 11) {
+        if (m == 2 && n < (qtype == 10 ? 5632 : 1024)) return false;
+    } else if (n < 4096 && m < 8) return false;
     uint16_t tiles = n < 4096 ? 0 : (m + 7) / 8;
-    const int format = qtype == 23 ? 0 : qtype == 20 ? 1 : 2;
+    int format;
+    NSString *label;
+    switch (qtype) {
+        case 23: format = 0; label = @"qmatmul.iq4_xs.batch"; break;
+        case 20: format = 1; label = @"qmatmul.iq4_nl.batch"; break;
+        case 3:  format = 2; label = @"qmatmul.q4_1.batch"; break;
+        case 10: format = 3; label = @"qmatmul.q2_k.batch"; break;
+        case 11: format = 4; label = @"qmatmul.q3_k.batch"; break;
+        default: return false;
+    }
     const int slot = format * 5 + tiles;
-    static dispatch_once_t init[15];
-    static id<MTLComputePipelineState> pipes[15];
+    static dispatch_once_t init[25];
+    static id<MTLComputePipelineState> pipes[25];
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
+        uint16_t lowK = qtype == 10 || qtype == 11 ? qtype : 0;
+        [values setConstantValue:&lowK type:MTLDataTypeUShort atIndex:31];
         bool nl = qtype == 20, affine = qtype == 3;
         [values setConstantValue:&nl type:MTLDataTypeBool atIndex:30];
         [values setConstantValue:&affine type:MTLDataTypeBool atIndex:32];
-        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"four_bit_batch" constantValues:values error:NULL];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"quant_batch_f32" constantValues:values error:NULL];
         if (fn) pipes[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipes[slot];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 64) return false;
-    NSString *label = qtype == 23 ? @"qmatmul.iq4_xs.batch" :
-                      qtype == 20 ? @"qmatmul.iq4_nl.batch" : @"qmatmul.q4_1.batch";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     if (!enc) return false;
     int shape[] = {m, k, n};
@@ -10251,7 +10263,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             if (ensure_qmatmul_q4_1() != 0) return -6;
             profileLabel = @"qmatmul.q4_1";
             cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled();
-            if (cooperative && encode_four_bit_batch(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
+            if (cooperative && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
             if (M == 1 && cooperative &&
                 encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 3)) return 0;
             coopRows = 2;
@@ -10264,6 +10276,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             if (ensure_qmatmul_q2k() != 0) return -6;
             profileLabel = @"qmatmul.q2_k";
             cooperative = M <= gCoopMaxM && q2k_cooperative_enabled();
+            if (cooperative && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
             if (M == 1 && cooperative && q2k_word_load_enabled() &&
                 encode_packed_low_k_decode(rec, xh, wbuf, weightOffset, oh, K, N, false)) return 0;
             coopRows = 2;
@@ -10273,6 +10286,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             if (ensure_qmatmul_q3k() != 0) return -6;
             profileLabel = @"qmatmul.q3_k";
             cooperative = M <= gCoopMaxM && q3k_cooperative_enabled();
+            if (cooperative && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
             if (M == 1 && cooperative &&
                 encode_packed_low_k_decode(rec, xh, wbuf, weightOffset, oh, K, N, true)) return 0;
             coopRows = 2;
@@ -10297,7 +10311,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             if (ensure_qmatmul_iq4_nl() != 0) return -6;
             profileLabel = @"qmatmul.iq4_nl";
             cooperative = M <= gCoopMaxM && iq4_nl_cooperative_enabled();
-            if (cooperative && encode_four_bit_batch(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
+            if (cooperative && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
             if (M == 1 && cooperative &&
                 encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 20)) return 0;
             coopRows = 2;
@@ -10309,7 +10323,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             if (ensure_qmatmul_iq4_xs() != 0) return -6;
             profileLabel = @"qmatmul.iq4_xs";
             cooperative = M <= gCoopMaxM && iq4_xs_cooperative_enabled();
-            if (cooperative && encode_four_bit_batch(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
+            if (cooperative && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
             if (M == 1 && cooperative &&
                 encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 23)) return 0;
             coopRows = 2;
