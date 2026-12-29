@@ -969,6 +969,11 @@ func openDenseQ4KReplayBatch(t *testing.T, slots, context int) *batchedMetalDeco
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_Q4_K_QWEN35")
 	}
+	return openDenseReplayBatch(t, path, slots, context)
+}
+
+func openDenseReplayBatch(t *testing.T, path string, slots, context int) *batchedMetalDecoder {
+	t.Helper()
 	raw, err := gguf.OpenRawModel(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1097,10 +1102,30 @@ func TestDenseQ4KMidpointsReturnKVSpace(t *testing.T) {
 	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/b.snapshotBytes(), midpointCheckpoint, tailCheckpoint)
 }
 
+func TestDenseQ4KPromptPeers(t *testing.T) {
+	checkDensePromptPeers(t, openDenseQ4KReplayBatch(t, 16, 4096))
+}
+
+func TestDenseMLXPromptPeers(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_MLX_QWEN35_9B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
+	}
+	checkDensePromptPeers(t, openQwen35MLXBatch(t, path, 16))
+}
+
+func TestDenseIQ4XSPromptPeers(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_IQ4_XS_QWEN35_9B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_IQ4_XS_QWEN35_9B")
+	}
+	checkDensePromptPeers(t, openDenseReplayBatch(t, path, 16, 4096))
+}
+
 // Compare grouped prompt scores and each restored sampling row with
 // independent prefill and decode on the same checkpoint.
-func TestDenseQ4KPromptPeers(t *testing.T) {
-	b := openDenseQ4KReplayBatch(t, 16, 4096)
+func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
+	t.Helper()
 	b.ConfigurePromptReplays(16*b.snapshotBytes(), true)
 	if peers, rows := b.densePeerLimits(); peers != 16 || rows != 112 {
 		t.Fatalf("peer limits %d/%d", peers, rows)

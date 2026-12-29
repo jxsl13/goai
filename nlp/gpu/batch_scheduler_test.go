@@ -1369,13 +1369,17 @@ func TestDensePeerScoringLimits(t *testing.T) {
 		{"extra-rows", 16, 8, 128, 128, false},
 		{"token-limit", 16, 7, 111, 112, false},
 		{"scratch-limit", 16, 7, 112, 111, false},
-		{"other-layout", 12, 4, 112, 112, false},
+		{"wide-gate", 12, 4, 112, 112, true},
+		{"narrow-gate", 12, 2, 112, 112, false},
 		{"per-request", 2, 48, 112, 112, true},
 		{"single-over", 2, 10, 112, 112, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &batchedMetalDecoder{model: &Decoder{d: 4096, qwen35: &qwen35Decoder{prefillRows: tc.scratch}}, paged: &metalPagedKV{}, sampleRowLimit: 64, shortPrefillTile: 64}
-			if tc.name == "other-layout" {
+			if tc.name == "narrow-gate" {
+				d.sampleRowLimit = 32
+			}
+			if tc.name == "wide-gate" || tc.name == "narrow-gate" {
 				d.shortPrefillTile = 0
 			}
 			step := batchIteration{mixed: d}

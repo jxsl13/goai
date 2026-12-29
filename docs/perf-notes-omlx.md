@@ -6141,3 +6141,90 @@ using `TestDenseQ4KPromptPeers` with each model. All 402 comparisons
 kept the same top token, with maximum total variation 0.002322.
 Use `TestDenseBurstDeadline` for the virtual clock and
 `TestDensePeerScoringLimits` for admission boundaries.
+
+## Dense 9B bursts on MLX4 and IQ4_XS
+
+Compare `dc2a5f467` on a 19-core M2 Pro with Go 1.27.5. After
+checking every layer's short scoring capability, the scheduler
+also checked the short prefill tile or the model width. That
+second condition excluded Qwen3.5-9B-4bit and Qwen3.5-9B-IQ4_XS
+from the [wider arrival window](#dense-prompt-arrival-window).
+Use the same 16-peer and 112-row limits for dense models that
+pass the 64-row scoring check. Keep each prompt within that
+original limit. All other scratch, dependency and timing gates
+remain in place.
+
+### Automatic plans
+
+Repeat the preceding sweep in both launch orders. Report median
+milliseconds from the earliest request until everyone has text
+and until all eight-token greedy responses finish. The table
+covers 28 bursts of 12 or 16 clients with 32–112 aggregate rows,
+416 requests per stage per build. Every cold request reported
+zero cached tokens.
+
+| Layout | Stage | Everyone has text | All finished |
+| --- | --- | ---: | ---: |
+| MLX4 | Cold | 364.2 → 211.3 | 800.7 → 705.8 |
+| MLX4 | Repeat | 87.9 → 88.4 | 580.9 → 581.6 |
+| MLX4 | Extend | 330.5 → 310.7 | 823.0 → 805.8 |
+| IQ4_XS | Cold | 339.1 → 207.9 | 938.5 → 839.4 |
+| IQ4_XS | Repeat | 107.8 → 107.9 | 738.2 → 737.9 |
+| IQ4_XS | Extend | 346.6 → 309.6 | 976.5 → 941.2 |
+
+One IQ4_XS parent chose 19 slots. Every other launch chose 16.
+The matched 16-slot IQ4_XS pair went from 322.7 to 208.8 ms cold.
+The parent hit 336 of 416 requests per warm stage across both
+launches versus 416 for the revision. The matched pair hit every
+warm request. Eight-client repeat latency rose from 56.5 to 59.4 ms
+on MLX4 and 70.9 to 73.5 ms on IQ4_XS. The extra wait can cost
+smaller groups time. A single llama.cpp `bb4caa754` launch with
+the preceding flags took 558.7 ms cold on IQ4_XS.
+
+Across all shapes including controls, eleven of 1932 MLX4 response
+hashes changed. Compare each input with a fresh greedy float32
+MLX-LM 0.31.3 cache on the same weights. Exact agreement fell from
+1902 to 1895 of 1932. On IQ4_XS two extensions changed. Agreement
+with llama.cpp rose from 1926 to 1928 of 1932. Check grouped scores
+and restored sampling rows against independent prefill and decode.
+All 268 comparisons retained the same top token. Maximum total
+variation was 0.002123. One-step agreement does not guarantee
+identical eight-token continuations.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MLX" GOAI_TEST_IQ4_XS_QWEN35_9B="$IQ" go test ./nlp/gpu -run '^TestDense(MLX|IQ4XS)PromptPeers$' -count=1 -v
+```
+
+### Same-weight oMLX comparison
+
+Use the same 9B MLX4 directory for all servers. Start the parent,
+revision, oMLX, oMLX, revision and parent in that order. Wait for
+three idle GPU samples before each launch. Run GoAI with
+`--no-mmproj -np 16 --calibrate off --spec-type none` and oMLX
+0.8.9 with `--headless --no-cache --max-concurrent-requests 16`.
+Use the cache-disabled completion method in
+`internal/benchcompare/omlx_prefill.py`. Assert zero cached tokens,
+matching prompt lengths and eight output tokens in every stream.
+
+Start each prompt with one of Paris, London, Berlin, Madrid,
+Boston, Chicago, Toronto, Washington, Singapore, Houston, Austin,
+Mexico, Canada, China, Germany and Japan in that order. Append
+successive words of “is the capital of which country” up to the
+desired token count. Warm up with the seven-token Paris prompt.
+Verify the model tokenizer's IDs against oMLX's tokenize endpoint
+before timing. Submit the first K prompts at a barrier. Repeat
+(K, length) of (12, 4), (16, 4), (16, 3), (16, 2), (12, 6),
+(16, 6) and (16, 7) twice per launch.
+
+| Server | Everyone has text (ms) | All finished (ms) |
+| --- | ---: | ---: |
+| Parent | 314.9 | 747.9 |
+| Revision | 219.4 | 696.9 |
+| oMLX | 2365.1 | 2747.6 |
+
+All 416 responses per GoAI build matched float32 MLX-LM exactly.
+On oMLX 64 matched exactly, 332 matched after removing a single
+leading space from the reference and 20 differed further. oMLX
+loaded its vision-language engine while GoAI disabled the vision
+projector. These are HTTP timings for short text requests with
+caching disabled. They include scheduling and streaming overhead.

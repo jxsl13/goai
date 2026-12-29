@@ -1801,6 +1801,13 @@ Compare complete output and response time in both cases.
      extra waiting time without filling the batch.
      [Dense prompt arrival window](perf-notes-omlx.md#dense-prompt-arrival-window).
 
+153. Check whether batching limits duplicate an existing eligibility
+     check in the projection code. Test each newly eligible format.
+     Repeat comparisons with identical native weights, verified IDs,
+     caches disabled and a separate numerical reference. Count exact
+     matches before inspecting whitespace differences.
+     [Dense 9B comparison](perf-notes-omlx.md#dense-9b-bursts-on-mlx4-and-iq4_xs).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
