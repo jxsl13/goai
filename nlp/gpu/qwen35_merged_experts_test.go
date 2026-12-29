@@ -566,22 +566,20 @@ func checkQwen35ShortPrompt(t *testing.T, b *batchedMetalDecoder, first, limit i
 	if b.sampleRowLimit != limit {
 		t.Fatalf("got %d sampling rows", b.sampleRowLimit)
 	}
-	if b.predictPrompt(limit+1, 0, false) || b.predictPrompt(limit, 1, false) != b.model.denseQwen35() || b.predictPrompt(limit, 0, true) {
+	if b.predictPrompt(limit+1, 0, false) || b.predictPrompt(limit+1, 31, false) || b.predictPrompt(limit, 0, true) {
 		t.Fatal("combined scoring outside the prompt range")
 	}
 	held := b.NewSequence()
 	defer held.Release()
 	for n := 2; n <= limit; n++ {
-		if b.predictPrompt(n, 0, false) != (n >= first) {
+		if b.predictPrompt(n, 0, false) != (n >= first) || b.predictPrompt(n, 31, false) != (n >= first) {
 			t.Fatalf("wrong sampling policy for %d rows", n)
 		}
 		if n < first {
 			continue
 		}
 		checkQwen35PromptReplay(t, b, 0, n)
-		if b.model.denseQwen35() {
-			checkQwen35PromptReplay(t, b, 31, n)
-		}
+		checkQwen35PromptReplay(t, b, 31, n)
 	}
 }
 

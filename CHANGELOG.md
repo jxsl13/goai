@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Score 8–31 new inputs after a prefix hit in one prefill pass on supported paged Metal MLX4 expert models. With automatic planning on M2 Pro, Qwen3.6-35B-A3B first text for 24 new tokens fell from 104.41 to 78.25 ms. Routed follow-ups can differ with rounding (#2363, #1928).
+
 - Reuse live prefixes of 32–255 tokens on supported paged Metal models and recycle short snapshots first under pressure. On M2 Pro, first text for a sibling of a 255-token Qwen3.5-9B MLX4 prefix fell from 709.82 to 45.51 ms. Saving the prefix cost 1.48 ms on the first extension. Routed text can differ from cold prefill (#1928, #2363).
 
 - Retain live prefixes from 256 tokens for grouped MLX4 expert models on paged Metal. On M2 Pro a Qwen3.6-35B-A3B sibling of a 512-token seed reached first text in 38.28 ms versus 717.97 ms. Restored scores matched direct continuation. Cold recomputation can select different experts and produce different text (#1928, #2363).

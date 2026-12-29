@@ -1077,15 +1077,16 @@ func TestFreshDensePromptSampling(t *testing.T) {
 	}
 }
 
-func TestFreshMLX4ExpertSampling(t *testing.T) {
+func TestMLX4ExpertSampling(t *testing.T) {
 	bank := tailBank{grouped: true}
 	model := &Decoder{qwen35: &qwen35Decoder{mlx4Experts: true, prefillRows: 512}, topK: 8, nExperts: 256, blocks: []block{{moeBank: bank}, {moeBank: bank}}}
 	d := &batchedMetalDecoder{model: model, paged: &metalPagedKV{}, sampleRowLimit: model.shortPromptSampleRows()}
 	if d.sampleRowLimit != 31 {
-		t.Fatalf("got %d fresh rows", d.sampleRowLimit)
+		t.Fatalf("got %d sampling rows", d.sampleRowLimit)
 	}
 	for n := 1; n <= 33; n++ {
-		if d.predictPrompt(n, 0, false) != (n >= 8 && n <= 31) || d.predictPrompt(n, 1, false) || d.predictPrompt(n, 0, true) {
+		want := n >= 8 && n <= 31
+		if d.predictPrompt(n, 0, false) != want || d.predictPrompt(n, 31, false) != want || d.predictPrompt(n, 31, true) || d.predictPrompt(n, 0, true) {
 			t.Errorf("wrong sampling policy at %d rows", n)
 		}
 	}
@@ -1202,15 +1203,32 @@ func TestDensePromptGroupBudget(t *testing.T) {
 	}
 }
 
+func TestMLX4ExpertSuffixBudget(t *testing.T) {
+	d := &batchedMetalDecoder{
+		model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 512, mlx4Experts: true}, nExperts: 256},
+		paged: &metalPagedKV{}, sampleRowLimit: 31,
+	}
+	checkQwenSuffixBudget(t, d, []suffixBudgetCase{
+		{"partial-tile", 31, 7, 64, 6},
+		{"first-tile", 31, 8, 64, 8},
+		{"grouped", 31, 24, 64, 24},
+		{"max", 31, 31, 64, 31},
+		{"over-limit", 31, 32, 64, 31},
+		{"no-spare-row", 31, 8, 7, 7},
+		{"next-checkpoint", 500, 24, 64, 12},
+		{"after-checkpoint", 512, 24, 64, 24},
+		{"preempted", 31, 8, 64, 7},
+		{"draft", 31, 8, 64, 7},
+		{"media", 31, 8, 64, 7},
+	})
+}
+
 func TestDenseQwenPromptSuffixBudget(t *testing.T) {
 	d := &batchedMetalDecoder{
 		model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 64}},
 		paged: &metalPagedKV{}, sampleRowLimit: 64,
 	}
-	for _, tc := range []struct {
-		name                    string
-		pos, rows, budget, want int
-	}{
+	checkQwenSuffixBudget(t, d, []suffixBudgetCase{
 		{"single", 31, 1, 64, 1},
 		{"full-page", 31, 2, 64, 2},
 		{"max", 31, 64, 64, 64},
@@ -1221,7 +1239,17 @@ func TestDenseQwenPromptSuffixBudget(t *testing.T) {
 		{"preempted", 31, 8, 64, 7},
 		{"draft", 31, 8, 64, 7},
 		{"media", 31, 8, 64, 7},
-	} {
+	})
+}
+
+type suffixBudgetCase struct {
+	name                    string
+	pos, rows, budget, want int
+}
+
+func checkQwenSuffixBudget(t *testing.T, d *batchedMetalDecoder, cases []suffixBudgetCase) {
+	t.Helper()
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, scores := range []int{-1, 2} {
 				n := tc.pos + tc.rows

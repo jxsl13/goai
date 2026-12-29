@@ -1659,6 +1659,13 @@ Compare complete output and response time in both cases.
      snapshot types, including ordinary prompt replay.
      [Short live prefixes](perf-notes-omlx.md#short-live-prefixes-under-cache-pressure).
 
+133. Count the rows that actually reach each kernel on a cache hit.
+     A separate sampling pass can put the remaining prefill one row
+     below a grouping threshold. Test both sides, then replay and
+     extend the prompt. Compare any changed follow-up against an
+     independent engine with the same split and with continuous input.
+     [Routed suffix measurements](perf-notes-omlx.md#short-routed-mlx4-suffixes).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
