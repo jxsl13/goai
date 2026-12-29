@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, the paged Qwen3.6-35B-A3B-4bit decoder scores the last token of fresh 8–31-token text prompts during prefill. Across 96 requests with automatic settings, median first output fell from 90.67 to 80.21 ms. Floating-point rounding can differ (#1928, #2363).
+
 - On M2 Pro, the paged Qwen3.5-9B-4bit decoder scores the last token of fresh 2–24-token text prompts during prefill. Across 92 fresh requests with automatic settings, median first output fell from 84 to 61 ms. Repeats and extensions keep their original path (#1928, #2363).
 
 - Dense Qwen3.5 models on Metal can capture shared system headers during prefill and keep evicted checkpoints in idle slots. On M2 Pro, median first output across 16 Qwen3.5-9B-4bit source-excerpt follow-ups fell from 1023 to 118 ms. Replacing an older idle history may cost replay (#1928, #2363).

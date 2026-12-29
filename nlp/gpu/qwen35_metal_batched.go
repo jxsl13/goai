@@ -432,22 +432,36 @@ func (b *batchedMetalDecoder) qwen35Batch(rows int, states []uint32, spans []met
 	return batch, decodeRows, nil
 }
 
-// Short cache-only batches can group just the routed experts from 24 rows.
+const shortMLX4ExpertRows = 24
+
+// Short cache batches and fresh standalone prompts can group just
+// the routed experts from 24 rows.
 // Only the paired FP32 dense path needs 32 rows from each prompt.
-func mlx4PromptGrouping(rows int, spans []metalTokenSpan, pagedCache bool) (grouped, fp32 bool) {
+func mlx4PromptGrouping(rows int, spans []metalTokenSpan, pagedPrompt bool) (grouped, fp32 bool) {
 	if len(spans) == 0 || spans[0].start != 0 || rows > maxMLX4PromptRows {
 		return false, false
 	}
 	if rows < groupedExpertRows {
-		return pagedCache && rows >= 24, false
+		return pagedPrompt && rows >= shortMLX4ExpertRows, false
 	}
 	if len(spans) == 1 {
 		return true, true
 	}
-	if !pagedCache {
+	if !pagedPrompt {
 		return false, false
 	}
 	return true, len(spans) == 2 && min(spans[0].rows, spans[1].rows) >= groupedExpertRows
+}
+
+// A single prompt still runs every row through the routed layers before
+// the last. Keep the existing mixed, verification and extension paths.
+func (b *batchedMetalDecoder) groupPromptSample(rows int, span metalTokenSpan, selected []int) bool {
+	if rows < shortMLX4ExpertRows || rows > b.freshSampleRows || span.pos != 0 || span.verify ||
+		len(selected) != 1 || selected[0] != rows-1 || b.mtp != nil || len(b.control) != 0 {
+		return false
+	}
+	seq := b.slots[span.slot]
+	return seq != nil && len(seq.media) == 0
 }
 
 func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatchAttention, rows int, states []uint32, spans []metalTokenSpan, selected []int, cacheOnly bool) error {
@@ -476,7 +490,8 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 	}
 	singlePrompt := decodeRows == 0 && len(spans) == 1
 	if d.qwen35.mlx4Experts {
-		grouped, fp32 := mlx4PromptGrouping(rows, spans, cacheOnly && b.paged != nil)
+		pagedPrompt := b.paged != nil && (cacheOnly || singlePrompt && b.groupPromptSample(rows, spans[0], selected))
+		grouped, fp32 := mlx4PromptGrouping(rows, spans, pagedPrompt)
 		switch {
 		case fp32:
 			if group, ok := r.(groupedPrefillRecorder); ok {

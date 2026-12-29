@@ -214,3 +214,31 @@ func checkPeerPassBudget(t *testing.T, limit int) {
 		t.Fatalf("expected all peers ready, got %d", len(step.ready))
 	}
 }
+
+func TestMLX4PromptSampleGrouping(t *testing.T) {
+	b := &batchedMetalDecoder{freshSampleRows: 31, slots: []*metalBatchSequence{{}}}
+	for _, tc := range []struct {
+		rows, pos int
+		verify    bool
+		selected  []int
+		want      bool
+	}{
+		{23, 0, false, []int{22}, false},
+		{24, 0, false, []int{23}, true},
+		{31, 0, false, []int{30}, true},
+		{32, 0, false, []int{31}, false},
+		{24, 1, false, []int{23}, false},
+		{24, 0, true, []int{23}, false},
+		{24, 0, false, []int{0}, false},
+		{24, 0, false, []int{0, 23}, false},
+	} {
+		span := metalTokenSpan{pos: tc.pos, rows: tc.rows, verify: tc.verify}
+		if b.groupPromptSample(tc.rows, span, tc.selected) != tc.want {
+			t.Errorf("unexpected grouping: %+v", tc)
+		}
+	}
+	b.slots[0].media = []mediaSpan{{}}
+	if b.groupPromptSample(24, metalTokenSpan{rows: 24}, []int{23}) {
+		t.Fatal("grouped a media prompt")
+	}
+}

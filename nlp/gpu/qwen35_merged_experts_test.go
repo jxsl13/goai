@@ -528,21 +528,35 @@ func checkEvictedHeaderRows(t *testing.T, b *batchedMetalDecoder, forceEviction 
 	}
 }
 
-// Compare an ordinary prefill followed by a separate sampling row with
-// scoring the prompt in one pass. Repeat using the saved state immediately
-// before the last prompt token to exercise the replay boundary.
 func TestDenseMLXShortPrompt(t *testing.T) {
 	path := os.Getenv("GOAI_TEST_MLX_QWEN35_9B")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
 	}
-	b := openQwen35MLXBatch(t, path, 2)
-	if b.freshSampleRows != 24 {
+	checkMLXShortPrompt(t, openQwen35MLXBatch(t, path, 2), 2, 24)
+}
+
+func TestRoutedMLXShortPrompt(t *testing.T) {
+	checkMLXShortPrompt(t, openMLX4ExpertBatch(t, 2), 8, 31)
+}
+
+// Compare an ordinary prefill followed by a separate sampling row with
+// scoring the prompt in one pass. Repeat using the saved state immediately
+// before the last prompt token to exercise the replay boundary.
+func checkMLXShortPrompt(t *testing.T, b *batchedMetalDecoder, first, limit int) {
+	t.Helper()
+	if b.freshSampleRows != limit {
 		t.Fatalf("got %d fresh rows", b.freshSampleRows)
 	}
 	held := b.NewSequence()
 	defer held.Release()
-	for n := 2; n <= 24; n++ {
+	for n := 2; n <= limit; n++ {
+		if b.predictPrompt(n, 0, false) != (n >= first) {
+			t.Fatalf("wrong sampling policy for %d rows", n)
+		}
+		if n < first {
+			continue
+		}
 		prompt := make([]int, n)
 		tokens := make([]int32, n)
 		for i := range prompt {
