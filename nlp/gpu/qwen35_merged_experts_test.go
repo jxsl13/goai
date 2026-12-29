@@ -324,6 +324,11 @@ func checkMLX4SharedScan(t *testing.T, b *batchedMetalDecoder, header, tail int)
 		t.Fatalf("tail %d cached %d", tail, seq.Len())
 	}
 	warm := run(seq, nil)
+	checkMLX4Distribution(t, warm, want, header, tail)
+}
+
+func checkMLX4Distribution(t *testing.T, warm, want []float32, header, tail int) {
+	t.Helper()
 	top, ref := slices.Max(warm), slices.Max(want)
 	var dot, xx, yy, a, c float64
 	for i, v := range warm {
@@ -520,5 +525,54 @@ func checkEvictedHeaderRows(t *testing.T, b *batchedMetalDecoder, forceEviction 
 	}
 	if got := readPagedLogits(t, b, next, 17); !slices.Equal(got, want) {
 		t.Fatalf("restored %d-token header changed logits", header)
+	}
+}
+
+// Compare an ordinary prefill followed by a separate sampling row with
+// scoring the prompt in one pass. Repeat using the saved state immediately
+// before the last prompt token to exercise the replay boundary.
+func TestDenseMLXShortPrompt(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_MLX_QWEN35_9B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
+	}
+	b := openQwen35MLXBatch(t, path, 2)
+	if b.freshSampleRows != 24 {
+		t.Fatalf("got %d fresh rows", b.freshSampleRows)
+	}
+	held := b.NewSequence()
+	defer held.Release()
+	for n := 2; n <= 24; n++ {
+		prompt := make([]int, n)
+		tokens := make([]int32, n)
+		for i := range prompt {
+			prompt[i] = 1000 + 17*i + n
+			tokens[i] = int32(prompt[i])
+		}
+		cold := b.NewSequence()
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, [][]int32{tokens[:n-1]}); err != nil {
+			t.Fatal(err)
+		}
+		want := readPagedLogits(t, b, cold, tokens[n-1])
+		cold.Release()
+		seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+		_, scores, err := b.prefill([]gpudecode.BatchSequence{seq}, [][]int32{tokens}, prefillScores, prompt[:n-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]float32, scores.Cols())
+		if err := scores.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		scores.Free()
+		checkMLX4Distribution(t, got, want, n-1, 1)
+		seq.RememberConsumed(prompt)
+		seq.Release()
+		replay := b.NewSequenceForPrompt(prompt)
+		if replay.Len() != n-1 {
+			t.Fatalf("%d tokens restored %d rows", n, replay.Len())
+		}
+		checkMLX4Distribution(t, readPagedLogits(t, b, replay, tokens[n-1]), want, n-1, 1)
+		replay.Release()
 	}
 }

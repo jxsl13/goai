@@ -537,6 +537,15 @@ func (Backend) DecodeWeightRows(weight gpudecode.Weight, first, n int) (gpudecod
 	return &ResidentQWeight{handle: w.handle, offset: C.size_t(offset), mapped: w.mapped, view: true, n: n, k: w.k, qt: w.qt}, nil
 }
 
+// ShortPromptSampleRows reports the measured limit for including the
+// sampling row in a fresh dense Qwen3.5 prompt with this gate projection.
+func (w *ResidentQWeight) ShortPromptSampleRows() int {
+	if w.qt == qtMLX4 && w.k == 4096 && w.n == 12288 && DeviceName() == "Apple M2 Pro" {
+		return 24
+	}
+	return 0
+}
+
 // UploadDecodeWeight uploads the recorder-compatible representation of a quantized matrix.
 func (Backend) UploadDecodeWeight(weight []byte, qt uint32, n, k int) (gpudecode.Weight, error) {
 	if qt == qtF32 || qt == qtF16 || qt == qtBF16 {
