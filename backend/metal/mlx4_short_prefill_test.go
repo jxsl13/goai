@@ -475,3 +475,24 @@ func testMLX4SharedPack(t *testing.T, k, n int) {
 		})
 	}
 }
+
+func TestMLX4ShortPromptSampleRows(t *testing.T) {
+	limit := 0
+	if DeviceName() == "Apple M2 Pro" {
+		limit = 64
+	}
+	for _, tc := range []struct {
+		qt         uint32
+		k, n, want int
+	}{
+		{qtMLX4, 4096, 12288, limit},
+		{qtMLX4, 2048, 12288, 0},
+		{qtMLX4, 4096, 4096, 0},
+		{qtIQ4_XS, 4096, 12288, 0},
+	} {
+		w := ResidentQWeight{qt: tc.qt, k: tc.k, n: tc.n}
+		if got := w.ShortPromptSampleRows(); got != tc.want {
+			t.Errorf("type %d, %dx%d: got %d, want %d", tc.qt, tc.k, tc.n, got, tc.want)
+		}
+	}
+}

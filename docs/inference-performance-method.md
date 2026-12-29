@@ -1616,6 +1616,12 @@ Compare complete output and response time in both cases.
      state from immediately before sampling and compare the next scores.
      [Mapped Qwen3.5 IQ4_XS](perf-notes-omlx.md#short-mapped-iq4_xs-prompts-on-qwen35).
 
+127. When the first input in a new tile breaks even, time the rest
+     of that tile before setting a cutoff. The baseline may start the
+     same tile one input later. Include every width in the validation
+     sweep and keep the first width beyond the limit as a control.
+     [Dense MLX4 scoring](perf-notes-omlx.md#extending-dense-mlx4-scoring-to-64-inputs).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
