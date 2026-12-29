@@ -370,3 +370,53 @@ func TestMergedHeaderSlotSelection(t *testing.T) {
 	b.prefixes[1].blocks = []metalBlockCheckpoint{{}}
 	check(512, -1) // newest and long unrelated histories stay intact
 }
+
+func TestDenseSharedScanEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"dense", 256}, {"longer", 320}, {"too-short", 0}, {"private", 0}, {"busy", 0},
+		{"resumed", 0}, {"media", 0}, {"adapter", 0}, {"control", 0}, {"mtp", 0},
+		{"contiguous", 0}, {"scratch", 0}, {"qwen4", 0}, {"routed", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &batchedMetalDecoder{paged: &metalPagedKV{}, model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 512}}}
+			r := &scheduledBatchRequest{reusePrompt: true, sharedPrefix: 256, history: make([]int, 351)}
+			b := batchIteration{mixed: d, checkpointSpacing: 512, checkpointSlots: 2, prefill: []*scheduledBatchRequest{r}}
+			switch tc.name {
+			case "longer":
+				r.sharedPrefix = 330
+			case "too-short":
+				r.sharedPrefix = 255
+			case "private":
+				r.reusePrompt = false
+			case "resumed":
+				r.pos = 256
+				r.stream = new(BatchStream)
+				r.stream.cached.Store(256)
+				r.sharedPrefix = 330
+			case "media":
+				r.media = []mediaSpan{{}}
+			case "adapter":
+				d.lora = new(metalLoRA)
+			case "control":
+				d.control = []buffer{nil}
+			case "mtp":
+				d.mtp = new(metalBatchMTP)
+			case "contiguous":
+				d.paged = nil
+			case "scratch":
+				d.model.qwen35.prefillRows = 256
+			case "qwen4":
+				d.model.qwen35.qwen4 = new(qwen4Decoder)
+			case "routed":
+				d.model.nExperts = 256
+			}
+			dec, prefix := b.scanHeader(tc.name != "busy", 350-r.pos)
+			if len(prefix) != tc.want || (dec != nil) != (tc.want > 0) {
+				t.Fatalf("got %d rows, want %d", len(prefix), tc.want)
+			}
+		})
+	}
+}

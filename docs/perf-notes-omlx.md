@@ -4043,3 +4043,84 @@ pairs median first output fell from 3183 to 470 ms and last output
 from 3393 to 681 ms. Across all 16 follow-ups the median first
 output was almost unchanged at 186 ms because most requests were
 already hits. All 32 hashes matched including the first chats.
+
+## Dense Qwen3.5 header reuse
+
+On `e28aadb51`, moving a shared checkpoint into an idle slot and
+capturing it inside a prefill pass both checked for a grouped expert
+kernel. Dense Qwen3.5 uses the same recurrent state and convolution
+history with no routed experts. Test the two operations separately
+on the 19-core M2 Pro, 32 GiB and Go 1.27.5.
+
+First allow eviction into idle storage for dense checkpoints. With
+eight long report headers, one launch per build, median first output
+on same-order revisits fell from 1916 to 655 ms on Qwen3.5-9B-4bit.
+Next try capturing a full page inside the first prompt tile, keeping
+the original projection widths. The trial reused 320, 384 and 448
+tokens on short report headers, but lost a 256-token checkpoint
+under pressure. Allow the 256-token boundary on dense models. The
+routed decoder still reserves it for the first chunk of a merged pass.
+
+### Dense chat protocol
+
+Use the [chat trace](#reproduce-the-chat-trace) with automatic
+calibration, the [revisit questions](#revisit-older-conversations),
+temperature zero and 16 output tokens. For short reports, use five
+headers with 3 through 7 report blocks, including the below-threshold
+control. For long reports use eight with 10 + (J mod 6) blocks.
+Disable speculation for the reports. Run in ascending order twice
+then in descending order. Compare time from send to first and last
+nonempty output and SHA-256 of concatenated streamed text.
+
+For source excerpts use the [long-header protocol](#long-shared-headers)
+with automatic speculation. Take 1050 + 60 × J characters at offset
+500 × J. On the 9B model launch revision, parent, parent, revision.
+Both builds selected 16 slots and 512 prefill rows. Across 16
+follow-ups, 289–463 input tokens each, median first output fell
+from 1023 to 118 ms and last output from 1409 to 512 ms. Median
+first output on the initial chats moved from 1024 to 1027 ms.
+All 32 response digests matched.
+
+### Dense report results
+
+Use Qwen3.5-9B-4bit (MLX) and Qwen3.5-4B-MTP-Q4_K_M and
+Qwen3.5-0.8B-MTP-Q4_K_M (GGUF). Launch parent, revision, revision,
+parent for the short 9B and 0.8B reports and the long 4B reports.
+Reverse the order for the other two rows. All used 16 slots.
+The 0.8B plan selected 1024 prefill rows and the others selected 512.
+The short prompts still fit the 512-row scan limit.
+
+Medians in ms. The same-order revisit includes the 225-token
+below-threshold request for each short run. Each row represents
+10 paired initial requests and 10 paired revisits for short reports,
+16 of each for long reports.
+
+| Model | Reports | First output, initial | First output, revisit | Last output, revisit |
+| --- | --- | ---: | ---: | ---: |
+| 0.8B | Short | 111 → 112 | 109 → 22 | 192 → 104 |
+| 4B | Short | 609 → 617 | 607 → 67 | 896 → 357 |
+| 9B | Short | 922 → 922 | 919 → 129 | 1323 → 532 |
+| 4B | Long | 1216 → 1216 | 1214 → 449 | 1504 → 741 |
+| 9B | Long | 1916 → 1917 | 1915 → 655 | 2320 → 1059 |
+
+On the first 4B short run the 225-token cold control took 122 ms
+longer. With launch order reversed the difference was 1.4 ms.
+All 218 paired response hashes matched across the report and source
+tests, counting both revisit orders. All 124 requests with additional
+cache hits improved time to both first and last output. The gains
+depend on shared text, available idle slots and matching KV pages.
+An older idle history may need more replay.
+
+### Dense state verification
+
+Run the following with the 9B MLX checkpoint directory in MODEL9.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MODEL9" go test ./nlp/gpu -count=1 -v -run 'TestDenseMLXSharedHeader|TestMetalEvictedSharedHeader|TestDenseSharedScanEligibility'
+```
+
+Force eviction at 256, 352, 512 and 1024 tokens. Release the original
+snapshot buffer before comparing every continuation logit. All matched
+exactly. At 11 suffix lengths from 1 to 256, capturing the 256-token
+snapshot preserved all cold logits exactly. Restored suffixes retained
+every greedy winner with maximum total variation 0.000109.

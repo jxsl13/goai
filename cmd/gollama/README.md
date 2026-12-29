@@ -1272,8 +1272,8 @@ full prefill chunk if the chunk covers at least 256 tokens, ends on a
 process. This needs room for at least two checkpoints. It can cost an
 extra expert pass on the first request. With 256-row solo chunks and the
 default spacing, a new chat sharing 268 system tokens can reuse 256.
-On M2 Pro, eligible resident MLX4 experts also support a snapshot
-inside a wide prefill pass. A 512-row pass crossing a 454-token
+Dense Qwen3.5 models with paged Metal KV and eligible resident MLX4
+expert models on M2 Pro can save a snapshot inside a wide prefill pass. A 512-row pass crossing a 454-token
 shared header can retain 448 tokens without splitting the projections.
 With two 256-row chunks sharing expert reads, GoAI can retain 416
 of those tokens. It leaves one extra page to keep short follow-ups
@@ -1314,8 +1314,9 @@ GoAI can preserve the last full page before that token in an empty
 slot or replace an older parked state. The saved state remains useful
 only while the corresponding KV pages are available.
 
-On M2 Pro, the paged MLX4 expert decoder can also move an evicted
-shared header of at least 288 tokens into idle recurrent storage.
+The paged Metal decoder can move an evicted shared header into idle
+recurrent storage from 256 tokens on dense Qwen3.5 and from 288 tokens
+on eligible MLX4 expert models on M2 Pro.
 The decoder prefers a header with no other snapshot over an ordinary
 idle history. For headers of 512 tokens or more, an older history
 up to 512 tokens longer than the checkpoint can yield its slot and

@@ -169,6 +169,11 @@ func openMLX4ExpertBatch(t *testing.T, slots int) *batchedMetalDecoder {
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN36_35B")
 	}
+	return openQwen35MLXBatch(t, path, slots)
+}
+
+func openQwen35MLXBatch(t *testing.T, path string, slots int) *batchedMetalDecoder {
+	t.Helper()
 	ck, err := mlx.Open(path, mlx.WithTensorFilter(func(name string) bool {
 		return !strings.Contains(name, "vision") && !strings.Contains(name, "visual")
 	}))
@@ -421,13 +426,34 @@ func TestMetalEvictedSharedHeader(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires paged Metal KV")
 	}
-	raw := batchPrefixFixture(t, "qwen35moe", 1536)
-	dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, 1536, WithMetalKVPoolTokens(3072))
-	if err != nil {
-		t.Fatal(err)
+	for _, arch := range []string{"qwen35", "qwen35moe"} {
+		t.Run(arch, func(t *testing.T) {
+			raw := batchPrefixFixture(t, arch, 1536)
+			dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, 1536, WithMetalKVPoolTokens(3072))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			checkEvictedHeader(t, dec.(*batchedMetalDecoder), arch == "qwen35")
+		})
 	}
-	defer dec.Close()
-	checkEvictedHeader(t, dec.(*batchedMetalDecoder), false)
+}
+
+func TestDenseMLXSharedHeader(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_MLX_QWEN35_9B")
+	if path == "" || !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires GOAI_TEST_MLX_QWEN35_9B and paged Metal KV")
+	}
+	b := openQwen35MLXBatch(t, path, 2)
+	if !b.model.denseQwen35() {
+		t.Fatal("expected dense Qwen3.5")
+	}
+	checkEvictedHeader(t, b, true)
+	held := b.NewSequence()
+	defer held.Release()
+	for _, tail := range []int{1, 7, 23, 31, 32, 33, 64, 127, 128, 255, 256} {
+		checkMLX4SharedScan(t, b, 256, tail)
+	}
 }
 
 func TestMLX4EvictedSharedHeader(t *testing.T) {
@@ -436,14 +462,17 @@ func TestMLX4EvictedSharedHeader(t *testing.T) {
 
 // Force reuse while the original slot is still active. The idle slot
 // must hold an independent copy after the snapshot buffer is released.
-func checkEvictedHeader(t *testing.T, b *batchedMetalDecoder, full bool) {
+func checkEvictedHeader(t *testing.T, b *batchedMetalDecoder, forceEviction bool) {
 	t.Helper()
+	if b.model.denseQwen35() {
+		checkEvictedHeaderRows(t, b, forceEviction, 256)
+	}
 	for _, header := range []int{352, 512, 1024} {
-		checkEvictedHeaderRows(t, b, full, header)
+		checkEvictedHeaderRows(t, b, forceEviction, header)
 	}
 }
 
-func checkEvictedHeaderRows(t *testing.T, b *batchedMetalDecoder, full bool, header int) {
+func checkEvictedHeaderRows(t *testing.T, b *batchedMetalDecoder, forceEviction bool, header int) {
 	t.Helper()
 	ids := make([]int, header+1)
 	input := make([]int32, header)
@@ -465,12 +494,12 @@ func checkEvictedHeaderRows(t *testing.T, b *batchedMetalDecoder, full bool, hea
 	refs := slices.Clone(b.paged.refs)
 	used := b.checkpointBytes
 	var state growBuffer
-	if full {
+	if forceEviction {
 		b.checkpointBytes = metalPrefixCheckpointBytes
 		state = b.allocatePrefixState()
 		b.checkpointBytes = used
 	} else {
-		// The small fixture has no MLX4 bank. Exercise the transfer directly.
+		// The small routed fixture has no MLX4 bank. Exercise the transfer directly.
 		entry := b.paged.states.Front().Value.(*metalCachedPage)
 		if !b.parkSharedHeader(entry) {
 			t.Fatal("failed to park shared header")

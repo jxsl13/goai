@@ -706,6 +706,13 @@ func TestParkedSharedHeaderPriority(t *testing.T) {
 			t.Fatalf("selected slot %d, want %d", got, want)
 		}
 	}
+	b.prefixes[0].parked.length = 256
+	check(0)
+	b.model.qwen35 = new(qwen35Decoder)
+	check(1)
+	b.model.nExperts = 256
+	check(0)
+	b.prefixes[0].parked.length = 352
 	check(1)
 	if b.sparePromptSlot(3, metalPrefixDigest{}) != 1 {
 		t.Fatal("private snapshot would overwrite the header")
