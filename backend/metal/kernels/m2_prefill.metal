@@ -565,6 +565,31 @@ inline float2 mlx4_prefill_params(device const uchar *row, uint inputs, uint gro
     return float2(as_type<float>(pair << 16), as_type<float>(pair & 0xffff0000u));
 }
 
+// Two adjacent weights from a 32-input band. Each half of the band
+// has its own scale. Only the half-precision caller rounds the result.
+inline float2 low_k_pair(device const uchar *block, uint band, uint part, ushort laneOffset) {
+    const bool q2 = lowKPrefill == 10;
+    const uint si = 2 * band + part / 2, input = 8 * part + laneOffset;
+    const float scale0 = *(device const half *)(block + (q2 ? 80 : 108));
+    float scale, minimum = 0.f;
+    if (q2) {
+        const uchar packed = block[si];
+        scale = scale0 * (packed & 15);
+        minimum = float(*(device const half *)(block + 82)) * (packed >> 4);
+    } else {
+        const uint low = (block[96 + si % 8] >> (4 * (si / 8))) & 15;
+        const uint high = (block[104 + si % 4] >> (2 * (si / 4))) & 3;
+        scale = scale0 * float(int(low | (high << 4)) - 32);
+    }
+    const ushort q = *(device const ushort *)(block + (q2 ? 16 : 32) + 32 * (band / 4) + input) >> (2 * (band % 4));
+    float2 v = float2(q & 3, (q >> 8) & 3);
+    if (!q2) {
+        const ushort h = *(device const ushort *)(block + input) >> band;
+        v -= float2((h & 1) ? 0 : 4, (h & 0x100) ? 0 : 4);
+    }
+    return scale * v - minimum;
+}
+
 // Each group processes one slice of the packed activation buffer.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
 template<bool sixBit>
@@ -692,26 +717,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         uchar q = mlx4Row[128 * b + 32 * (band / 2) + 16 * (band % 2) + (8 * part + pos.y) / 2];
                         pair = half2(params.x * float2(q & 15, q >> 4) + params.y);
                     } else if (lowKPrefill) {
-                        const bool q2 = lowKPrefill == 10;
-                        const uint si = 2 * band + part / 2, input = 8 * part + pos.y;
-                        const float scale0 = *(device const half *)(block + (q2 ? 80 : 108));
-                        float scale, minimum = 0.f;
-                        if (q2) {
-                            const uchar packed = block[si];
-                            scale = scale0 * (packed & 15);
-                            minimum = float(*(device const half *)(block + 82)) * (packed >> 4);
-                        } else {
-                            const uint low = (block[96 + si % 8] >> (4 * (si / 8))) & 15;
-                            const uint high = (block[104 + si % 4] >> (2 * (si / 4))) & 3;
-                            scale = scale0 * float(int(low | (high << 4)) - 32);
-                        }
-                        const ushort q = *(device const ushort *)(block + (q2 ? 16 : 32) + 32 * (band / 4) + input) >> (2 * (band % 4));
-                        float2 v = float2(q & 3, (q >> 8) & 3);
-                        if (!q2) {
-                            const ushort h = *(device const ushort *)(block + input) >> band;
-                            v -= float2((h & 1) ? 0 : 4, (h & 0x100) ? 0 : 4);
-                        }
-                        pair = half2(scale * v - minimum);
+                        pair = half2(low_k_pair(block, band, part, pos.y));
                     } else if (q5kPrefill) {
                         // The lane's two inputs are adjacent bytes of the band's
                         // nibbles and of the fifth-bit plane.
@@ -840,12 +846,13 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
 // Reuse each decoded weight across up to 32 tokens without rounding
 // activations or weights to half. Clamp only the reads of missing rows.
 template <ushort T, ushort C>
-inline void four_bit_batch_tile(device const float *x, device const uchar *w, device float *out,
+inline void quant_batch_f32_tile(device const float *x, device const uchar *w, device float *out,
                              constant Shape &s, uint2 g, ushort lane, ushort sg) {
     uint m = s.tokens, k = s.inputs, n = s.outputs, blocks = k / 256;
     ushort2 pos = fragment_position(lane);
     uint col = (2 * g.x + sg) * C * 8 + pos.x, first = g.y * 8 * T;
-    const uint bytes = iq4nlPrefill ? 144 : q41Prefill ? 160 : 136;
+    const uint bytes = lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 :
+                       iq4nlPrefill ? 144 : q41Prefill ? 160 : 136;
     uint stride = blocks * bytes;
     simdgroup_float8x8 sum[C][T];
     #pragma clang loop unroll(full)
@@ -860,7 +867,7 @@ inline void four_bit_batch_tile(device const float *x, device const uchar *w, de
         #pragma clang loop unroll(full)
         for (ushort c = 0; c < C; c++) {
             device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes;
-            if (iq4nlPrefill || q41Prefill) continue;
+            if (lowKPrefill || iq4nlPrefill || q41Prefill) continue;
             d[c] = float(*(device const half *)p);
             high[c] = *(device const ushort *)(p + 2);
             low[c] = *(device const uint *)(p + 4);
@@ -870,6 +877,7 @@ inline void four_bit_batch_tile(device const float *x, device const uchar *w, de
             float scale[C], bias[C];
             #pragma clang loop unroll(full)
             for (ushort c = 0; c < C; c++) {
+                if (lowKPrefill) continue;
                 if (iq4nlPrefill || q41Prefill) {
                     device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes + sub * (bytes / 8);
                     scale[c] = float(*(device const half *)p);
@@ -885,6 +893,12 @@ inline void four_bit_batch_tile(device const float *x, device const uchar *w, de
                 #pragma clang loop unroll(full)
                 for (ushort c = 0; c < C; c++) {
                     device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes;
+                    if (lowKPrefill) {
+                        float2 pair = low_k_pair(p, sub, j, pos.y);
+                        a[c].thread_elements()[0] = pair.x;
+                        a[c].thread_elements()[1] = pair.y;
+                        continue;
+                    }
                     // Two adjacent bytes give this lane its pair. The first
                     // two products read low nibbles, the next two high.
                     uint codes = iq4nlPrefill ? 2 + sub * 18 : q41Prefill ? 4 + sub * 20 : 8 + sub * 16;
@@ -923,21 +937,21 @@ inline void four_bit_batch_tile(device const float *x, device const uchar *w, de
 
 // Zero selects one output fragment and one token tile for narrow
 // projections. Wider grids share each activation across two fragments.
-kernel void four_bit_batch(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
+kernel void quant_batch_f32(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
                         device float *out [[buffer(2)]], constant Shape &s [[buffer(3)]],
                         uint2 group [[threadgroup_position_in_grid]],
                         ushort lane [[thread_index_in_simdgroup]],
                         ushort sg [[simdgroup_index_in_threadgroup]]) {
     if (tokenTiles == 0)
-        four_bit_batch_tile<1, 1>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<1, 1>(x, w, out, s, group, lane, sg);
     else if (tokenTiles == 1)
-        four_bit_batch_tile<1, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<1, 2>(x, w, out, s, group, lane, sg);
     else if (tokenTiles == 2)
-        four_bit_batch_tile<2, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<2, 2>(x, w, out, s, group, lane, sg);
     else if (tokenTiles == 3)
-        four_bit_batch_tile<3, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<3, 2>(x, w, out, s, group, lane, sg);
     else
-        four_bit_batch_tile<4, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<4, 2>(x, w, out, s, group, lane, sg);
 }
 
 // One SIMD group computes 16 outputs across 64 tokens. Both output

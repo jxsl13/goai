@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, share Q2_K and Q3_K weights across short FP32 batches. With 32 TinyLlama inputs, median first text fell from 672 to 45 ms on Q2_K and from 441 to 39 ms on Q3_K_M. The new reduction order can change low bits (#1928, #2363).
+
 - On M2 Pro, reuse decoded IQ4_NL and Q4_1 weights across short FP32 batches. With 32 TinyLlama inputs, median first text fell from 207 to 30 ms and 251 to 32 ms respectively. The new reduction order can change low bits (#1928, #2363).
 
 - On M2 Pro, IQ4_XS projections reuse weights across short batches with FP32 matrix instructions. With Qwen3.5-9B-IQ4_XS, median first text fell from 1210 to 146 ms at 32 inputs and from 2874 to 1819 ms at 544 inputs. The reduction order changes, so low bits can differ (#1928, #2363).

@@ -1571,6 +1571,14 @@ Compare complete output and response time in both cases.
      keep the crossover device-specific. Remeasure it for each new layout.
      [Four-bit layout comparison](perf-notes-quant-prefill.md#four-bit-layout-comparison).
 
+121. Before lowering a row threshold, sweep output widths at the
+     smallest proposed batch. Include the widths between a small win
+     and a large win. GPU occupancy can change at tile boundaries.
+     Keep the old dispatch through any intervening losses and test
+     the first enabled width separately. Confirm the result on a
+     full model with both short inputs and partial final chunks.
+     [Q2_K and Q3_K row thresholds](perf-notes-quant-prefill.md#q2_k-and-q3_k-row-thresholds).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
