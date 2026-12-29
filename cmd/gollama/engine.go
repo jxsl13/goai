@@ -229,6 +229,11 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 		return nil, err
 	}
 	limitMLAPrefillWorkspace(dec, plan.mlaPrefillWorkspace)
+	if plan.replayBudget > 0 {
+		if replay, ok := dec.(interface{ SetPromptReplayBudget(int64) }); ok {
+			replay.SetPromptReplayBudget(plan.replayBudget)
+		}
+	}
 	// Batched decoders select the mode before opening their disk namespace.
 	// Single-slot adapters can configure it directly before their first use.
 	if single, ok := dec.(interface{ SetFastCachedAttention(bool) }); ok && cfg.fastCachedAttention {

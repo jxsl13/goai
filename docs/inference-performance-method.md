@@ -1722,6 +1722,13 @@ Compare complete output and response time in both cases.
      across launches and against an independent implementation.
      [Routed replay capacity](perf-notes-omlx.md#routed-replay-capacity-and-idle-page-eviction).
 
+142. Saturate all slots and distinguish a snapshot shortage from a
+     KV shortage. Include output rows when sizing the control pool.
+     Refit the full memory request before increasing a buffer limit.
+     Compare identical host budgets, explicit context floors and
+     pressure fallback alongside cold, repeat and extension timings.
+     [Full-concurrency replay planning](perf-notes-omlx.md#full-concurrency-replay-planning-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

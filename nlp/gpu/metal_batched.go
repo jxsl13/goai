@@ -47,6 +47,7 @@ type batchedMetalDecoder struct {
 	historySpans     [][4]uint32
 	prefixes         []metalSlotPrefix
 	checkpointBytes  int
+	replayBudget     int
 	prefixEpoch      uint64
 	slotSimilarity   *float32
 	slotOnly         bool
