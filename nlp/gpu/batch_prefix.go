@@ -94,7 +94,11 @@ func (r *scheduledBatchRequest) mergedHeaderEnd() int {
 	return r.sharedPageEnd() - sharedPromptBlock
 }
 
-// scanHeader finds a shared page boundary inside a lone MLX4 tile.
+func (d *Decoder) denseQwen35() bool {
+	return d != nil && d.qwen35 != nil && d.qwen35.qwen4 == nil && d.nExperts == 0
+}
+
+// scanHeader finds a shared page boundary inside a lone Qwen3.5 tile.
 // Only the recurrent scan stops there. Projections and expert products
 // keep all their rows, including those after the shared header.
 func (b *batchIteration) scanHeader(solo bool, rows int) (*batchedMetalDecoder, []int) {
@@ -116,7 +120,15 @@ func (b *batchIteration) scanHeader(solo bool, rows int) (*batchedMetalDecoder, 
 		return nil, nil
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
-	if !ok || !d.model.groupsMLX4Prompt(rows) || !d.canMergeExperts(r.seq, chunk) {
+	if !ok || d.model == nil {
+		return nil, nil
+	}
+	if d.model.denseQwen35() {
+		// Dense prompts need only the paged scan, without expert merging.
+		if r.pos != 0 || len(r.media) != 0 || d.lora != nil || len(d.control) != 0 || !d.canPrefillScores(rows, 0) {
+			return nil, nil
+		}
+	} else if !d.model.groupsMLX4Prompt(rows) || !d.canMergeExperts(r.seq, chunk) {
 		return nil, nil
 	}
 	return d, r.history[:header]

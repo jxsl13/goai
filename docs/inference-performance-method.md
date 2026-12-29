@@ -1534,6 +1534,13 @@ Compare complete output and response time in both cases.
      restored logits after releasing the original state buffer.
      [Long shared headers](perf-notes-omlx.md#long-shared-headers).
 
+116. When a cache path checks a kernel capability, identify which
+     operation actually needs that kernel. Test eviction of existing
+     checkpoints separately from capture inside a pass. For dense
+     and routed models, compare exact cold logits and restored
+     distributions, and include a header below the eligibility limit.
+     [Dense recurrent headers](perf-notes-omlx.md#dense-qwen35-header-reuse).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

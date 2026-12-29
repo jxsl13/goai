@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Dense Qwen3.5 models on Metal can capture shared system headers during prefill and keep evicted checkpoints in idle slots. On M2 Pro, median first output across 16 Qwen3.5-9B-4bit source-excerpt follow-ups fell from 1023 to 118 ms. Replacing an older idle history may cost replay (#1928, #2363).
+
 - On M2 Pro, paged MLX4 expert models can retain shared checkpoints of 512 tokens and longer in idle slots. With Qwen3.6-35B-A3B-4bit, median first output across 16 longer chat continuations fell from 1830 to 458 ms. The slot may replace an older idle history (#1928, #2363).
 
 - On M2 Pro, eligible MLX4 expert models can retain evicted shared headers in idle slots. Across two rotations of eight Qwen3.6-35B-A3B-4bit chats, continuation hits rose from 6 to 16 and median first output fell from 577 to 225 ms. An older idle history may need more replay (#1928, #2363).

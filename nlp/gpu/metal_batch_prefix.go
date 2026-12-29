@@ -59,11 +59,17 @@ func (b *batchedMetalDecoder) newSequenceForPrefix(tokens []int, limit int, mtp 
 	return b.newSequenceForPrefixLocked(tokens, limit, mtp, nil)
 }
 
+// A dense scan can save a header at exactly 256 tokens. On routed
+// models that boundary is reserved for the first chunk of a merged pass.
+func (b *batchedMetalDecoder) retainHeaderRows(rows int) bool {
+	return rows > metalBatchTile/2 || rows == metalBatchTile/2 && b.model.denseQwen35()
+}
+
 // A displaced header is useful only while the matching KV page remains
 // resident. If another snapshot now covers that page, its slot can yield.
 func (b *batchedMetalDecoder) parkedHeader(slot int) bool {
 	saved := b.prefixes[slot].parked
-	if saved.length <= metalBatchTile/2 || b.paged == nil ||
+	if !b.retainHeaderRows(saved.length) || b.paged == nil ||
 		b.slotSimilarity != nil && *b.slotSimilarity == 0 {
 		return false
 	}
@@ -753,7 +759,7 @@ func (p *metalPagedKV) sharedHeaderRows(page *metalCachedPage) int {
 	return 0
 }
 
-// parkSharedHeader moves an MLX4 header into idle recurrent storage
+// parkSharedHeader moves a shared header into idle recurrent storage
 // before its buffer is reused. The slot originally charged for the
 // checkpoint may already serve another request.
 func (b *batchedMetalDecoder) parkSharedHeader(entry *metalCachedPage) bool {
@@ -761,7 +767,7 @@ func (b *batchedMetalDecoder) parkSharedHeader(entry *metalCachedPage) bool {
 		return false
 	}
 	length := b.paged.sharedHeaderRows(entry)
-	if length <= metalBatchTile/2 {
+	if !b.retainHeaderRows(length) {
 		return false
 	}
 	saved := metalPrefixDigest{length: length, key: entry.key}
@@ -795,7 +801,8 @@ func (b *batchedMetalDecoder) parkSharedHeader(entry *metalCachedPage) bool {
 // replay token when another request needs its checkpoint buffer. Use
 // empty slots or older parked states without pinning any KV pages.
 func (b *batchedMetalDecoder) parkEvictedCheckpoint(entry *metalCachedPage) bool {
-	if entry.kind == sharedCheckpoint && b.model != nil && b.model.groupsMLX4Prompt(metalBatchTile/2) &&
+	if entry.kind == sharedCheckpoint && b.model != nil &&
+		(b.model.denseQwen35() || b.model.groupsMLX4Prompt(metalBatchTile/2)) &&
 		b.parkSharedHeader(entry) {
 		return true
 	}
