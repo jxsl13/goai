@@ -1735,6 +1735,14 @@ Compare complete output and response time in both cases.
      the byte bound before allocation and every score after growth.
      [Sharing uncommitted KV capacity](perf-notes-omlx.md#sharing-uncommitted-metal-kv-capacity-with-replays).
 
+144. Check whether a slow intermediate batch width prevents reaching
+     faster widths. Divide each measured stream count by its step time,
+     including widths beyond the first admission rejection. Measure the
+     rejected width with fixed parallelism, then recalibrate from scratch.
+     Separate kernel speed from the effect of more slots and more cached
+     prompts by running the kernel alone and with the new cache policy.
+     [IQ4_XS paired decode](perf-notes-quant-prefill.md#paired-iq4_xs-decode-and-automatic-admission).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

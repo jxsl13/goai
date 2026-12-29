@@ -10024,15 +10024,16 @@ static bool encode_packed_low_k_decode(void *rec, void *x, void *weights, size_t
 }
 
 static bool encode_packed_four_decode(void *rec, void *x, void *weights, size_t offset,
-                                      void *out, int k, int n, uint16_t type) {
+                                      void *out, int k, int n, uint16_t type, bool pair) {
     const bool scaledBlocks = type == 23;
     if (!m2Sources[M2Prefill] || k <= 0 || k % (scaledBlocks ? 256 : 32) || n < 128) return false;
-    const unsigned slot = type == 3 ? 0 : scaledBlocks ? 2 : 1;
-    static dispatch_once_t init[3];
-    static id<MTLComputePipelineState> pipelines[3];
+    const unsigned slot = pair ? 3 : type == 3 ? 0 : scaledBlocks ? 2 : 1;
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pipelines[4];
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&pair type:MTLDataTypeBool atIndex:3];
         id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"quant_packed_four_decode"
                                                          constantValues:values error:NULL];
         if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -10040,7 +10041,7 @@ static bool encode_packed_four_decode(void *rec, void *x, void *weights, size_t 
     const NSUInteger threads = 64, rowsPerGroup = 8;
     id<MTLComputePipelineState> pipe = pipelines[slot];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < threads) return false;
-    NSString *label = type == 3 ? @"qmatmul.q4_1.packed" : scaledBlocks ? @"qmatmul.iq4_xs.packed" : @"qmatmul.iq4_nl.packed";
+    NSString *label = pair ? @"qmatmul.iq4_xs.pair" : type == 3 ? @"qmatmul.q4_1.packed" : scaledBlocks ? @"qmatmul.iq4_xs.packed" : @"qmatmul.iq4_nl.packed";
     uint32_t shape[] = {k, n};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
@@ -10291,7 +10292,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled();
             if (cooperative && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
             if (M == 1 && cooperative &&
-                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 3)) return 0;
+                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 3, false)) return 0;
             coopRows = 2;
             pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1;
             break;
@@ -10339,7 +10340,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             cooperative = M <= gCoopMaxM && iq4_nl_cooperative_enabled();
             if (cooperative && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
             if (M == 1 && cooperative &&
-                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 20)) return 0;
+                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 20, false)) return 0;
             coopRows = 2;
             pipe = cooperative ? gQMatMulIQ4NLCooperative : gQMatMulIQ4NL;
             break;
@@ -10349,9 +10350,13 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             if (ensure_qmatmul_iq4_xs() != 0) return -6;
             profileLabel = @"qmatmul.iq4_xs";
             cooperative = M <= gCoopMaxM && iq4_xs_cooperative_enabled();
+            // Share the packed weights across both inputs without padding to eight rows.
+            if (M == 2 && cooperative && gDeviceIsM2Pro && K >= 2048 && N >= 2048 &&
+                N % 32 == 0 && weightOffset % 4 == 0 && xh != oh &&
+                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 23, true)) return 0;
             if (cooperative && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
             if (M == 1 && cooperative &&
-                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 23)) return 0;
+                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 23, false)) return 0;
             coopRows = 2;
             pipe = cooperative ? gQMatMulIQ4XSCooperative : gQMatMulIQ4XS;
             break;

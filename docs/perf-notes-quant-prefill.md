@@ -656,3 +656,74 @@ formats that decode in place keep 256 rows from 512-row prompts on, and all
 rows below that. Q8_0 still keeps 128.
 `TestFinalProjectionRowsPreservePrefillAndCache` compares the logits bit for
 bit. It needs an M2, so CI does not run the comparison.
+
+## Paired IQ4_XS decode and automatic admission
+
+Compare `89aaa37eb` on the 19-core M2 Pro, Go 1.27.5, with
+Qwen3.5-9B-IQ4_XS.gguf. Run automatic calibration with a fresh
+cache per launch. In the first control, 512 KV tokens per stream
+gave 25.685, 52.879 and 56.381 ms per step at widths one, two and
+four. Aggregate throughput was 38.9, 37.8 and 70.9 tokens/s.
+The two-stream measurement failed the 1% gain requirement, leaving
+the four-stream result unreachable. Both control launches chose
+one slot. This also limited how many prompts could be restored.
+
+For two input rows, reuse the packed nonlinear code pairs and scale
+across two FP32 accumulators with the single-row shuffle reduction.
+The previous FP32 matrix path filled only two of eight input rows.
+Use the paired path on M2 Pro for K and N at least 2048, N divisible
+by 32, aligned offsets and separate input and output buffers. Retain
+the previous fallback. Reductions can differ in low bits. Two
+fresh launches measured 36.723 and 36.926 ms at width two and
+25.764 and 25.732 ms at width one. Both selected 16 slots under
+the original speed policy. A cached one-slot plan can require
+recalibration.
+
+Run the [dense occupancy sweep](perf-notes-omlx.md#dense-replay-capacity-at-full-occupancy)
+on this GGUF with the same two launch orders and identical prompt
+IDs. Also run the paired kernel without the planner change. In the
+combined build, the existing dense replay policy can reserve 256 MiB
+and borrow another 548 MiB from uncommitted KV at 16 slots. Both
+automatic plans kept 262144 tokens per request. An explicit pool
+or context disables borrowing.
+
+For an independent comparison, run llama-server `bb4caa754` once
+with the same file and requests, 16 slots and 16384 total context
+tokens (`-np 16 -c 16384 -ngl 999 -fa on`). All tested prompts fit.
+The peer uses a smaller pool. Treat its timings as directional.
+
+Median milliseconds until all 16 clients received text, then until
+all finished. Each automatic comparison covers six bursts per stage.
+The kernel-only and llama.cpp runs each cover three. Hits count
+nonzero cached tokens and may cover only part of the prompt.
+
+| Build | New | Repeat | Extend | Repeat hits | Extension hits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent | 14177 / 14329 | 14173 / 14326 | 15136 / 15289 | 1/96 | 0/96 |
+| Kernel only | 13240 / 13665 | 9404 / 9879 | 9710 / 10208 | 15/48 | 15/48 |
+| Kernel and replays | 13253 / 13676 | 113 / 754 | 355 / 998 | 96/96 | 96/96 |
+| llama.cpp | 14178 / 15818 | 535 / 2214 | 916 / 2595 | 48/48 | 48/48 |
+
+All 408 paired eight-token outputs matched the control. The
+kernel-only and llama.cpp runs matched all 204 corresponding
+responses each. These short greedy outputs do not establish parity
+over longer generations or other quantizations. The warm timing
+depends on selecting more slots and restoring the prompts. The
+kernel alone cannot retain 16 states in the ordinary 256 MiB budget.
+
+To isolate decode, fix `-np 2 -c 8192 --calibrate off --spec-type none`.
+In each launch use one solo request and three pairs, 16 input tokens
+and 32 greedy outputs. Reverse launch order for the second pair of
+processes. Median time until both requests finished fell from 1803 to
+1308 ms across six bursts. The interval from everyone's first text
+to completion divided by 31 fell from 54.65 to 38.62 ms. Solo time
+to completion was 964 versus 958 ms. All 14 paired texts matched.
+
+Check dispatch, a guard row and float64 reference sums with
+`TestFourBitBatch`. Compare both streams with independent scans
+across a KV page boundary, then exercise short prompt scoring
+and replay on the real file.
+
+```sh
+GOAI_TEST_IQ4_XS_QWEN35_9B="$MODEL" go test ./nlp/gpu -run '^TestDenseIQ4XS(PairedDecode|ShortPrompt)$' -count=1 -v
+```

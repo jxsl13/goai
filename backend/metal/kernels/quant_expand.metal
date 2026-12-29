@@ -69,6 +69,8 @@ inline float packed_four_dot(uchar4 packed, float4 low, float4 high, float scale
            dot(high, scale * float4(p0.y, p1.y, p2.y, p3.y));
 }
 
+constant bool packedPair [[function_constant(3)]];
+
 // Each lane reads eight packed bytes and applies them to 16 activations.
 kernel void quant_packed_four_decode(device const float4 *input [[buffer(0)]], device const uchar *weights [[buffer(1)]],
     device float *out [[buffer(2)]], constant uint2 &shape [[buffer(3)]],
@@ -92,14 +94,18 @@ kernel void quant_packed_four_decode(device const float4 *input [[buffer(0)]], d
     const unsigned firstRow = rows * ((group * groups + sg) * (32 / lanes) + lane / lanes);
     if (firstRow >= shape.y) return;
 
-    float acc[2] = {};
+    float acc[2] = {}, second[2] = {};
     for (uint band = localLane / 2; band < nBands; band += bandsPerTeam) {
-        float4 low[2], high[2];
+        float4 low[2], high[2], nextLow[2], nextHigh[2];
         #pragma clang loop unroll(full)
         for (ushort part = 0; part < 2; ++part) {
             uint xi = band * 8 + offset / 4 + part;
             low[part] = input[xi];
             high[part] = input[xi + 4];
+            if (packedPair) {
+                nextLow[part] = input[shape.x / 4 + xi];
+                nextHigh[part] = input[shape.x / 4 + xi + 4];
+            }
         }
         #pragma clang loop unroll(full)
         for (ushort row = 0; row < rows; ++row) {
@@ -119,6 +125,8 @@ kernel void quant_packed_four_decode(device const float4 *input [[buffer(0)]], d
             for (ushort part = 0; part < 2; ++part) {
                 uchar4 packed = *(device const packed_uchar4 *)(w + header + offset + 4 * part);
                 acc[row] += packed_four_dot(packed, low[part], high[part], d, minimum, pairs);
+                if (packedPair)
+                    second[row] += packed_four_dot(packed, nextLow[part], nextHigh[part], d, minimum, pairs);
             }
         }
     }
@@ -128,6 +136,12 @@ kernel void quant_packed_four_decode(device const float4 *input [[buffer(0)]], d
         for (ushort step = lanes / 2; step > 0; step /= 2)
             total += simd_shuffle_xor(total, step);
         if (localLane == 0 && firstRow + row < shape.y) out[firstRow + row] = total;
+        if (packedPair) {
+            float other = second[row];
+            for (ushort step = lanes / 2; step > 0; step /= 2)
+                other += simd_shuffle_xor(other, step);
+            if (localLane == 0 && firstRow + row < shape.y) out[shape.y + firstRow + row] = other;
+        }
     }
 }
 

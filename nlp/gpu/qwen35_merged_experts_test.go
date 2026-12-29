@@ -893,3 +893,55 @@ func checkReplayReturnsKVSpace(t *testing.T, b *batchedMetalDecoder, retained in
 		t.Fatal("KV growth changed live scores")
 	}
 }
+
+// Compare both lanes with independent single-stream scans through a KV page change.
+func TestDenseIQ4XSPairedDecode(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_IQ4_XS_QWEN35_9B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_IQ4_XS_QWEN35_9B")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 4, 2048, WithMetalKVPoolTokens(8192))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	pair := []gpudecode.BatchSequence{b.NewSequence(), b.NewSequence()}
+	solo := []gpudecode.BatchSequence{b.NewSequence(), b.NewSequence()}
+	for lane := range pair {
+		defer pair[lane].Release()
+		defer solo[lane].Release()
+		prompt := make([]int32, 31+lane)
+		for i := range prompt {
+			prompt[i] = int32(500 + lane*100 + i)
+		}
+		for _, seq := range []gpudecode.BatchSequence{pair[lane], solo[lane]} {
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{prompt}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for step := range 8 {
+		tokens := []int32{int32(700 + step), int32(1000 + 17*step)}
+		logits, err := b.Logits(pair, tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		width := logits.Cols()
+		data := make([]float32, 2*width)
+		err = logits.DownloadF32(data)
+		logits.Free()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, seq := range solo {
+			want := readPagedLogits(t, b, seq, tokens[i])
+			checkMLX4Distribution(t, data[i*width:][:width], want, 31+i, step+1)
+		}
+	}
+}
