@@ -1766,6 +1766,13 @@ Compare complete output and response time in both cases.
      full restoration from a partial hit. Force KV growth at peak usage.
      [Long prompt replay and branching](perf-notes-calibration.md#keeping-a-branch-point-and-a-final-prompt).
 
+148. Hold the cache budget and request count fixed while increasing
+     the number of intermediate checkpoints per prompt. Measure hits
+     at the exact end, at the preceding full page and farther back.
+     Compare edits near the end and halfway through the same input.
+     Report losses for early edits separately from aggregate gains.
+     [Checkpoint competition across chunks](perf-notes-calibration.md#checkpoint-competition-across-chunks).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

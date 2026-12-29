@@ -8534,3 +8534,77 @@ pass starting with the entire pool committed.
 ```sh
 GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KTailsReturnKVSpace$' -count=1 -v
 ```
+
+## Checkpoint competition across chunks
+
+Compare `23d077f82` on a 19-core M2 Pro with Go 1.27.5 and
+Qwen3.5-0.8B-MTP-Q4_K_M.gguf. Use the
+[staggered protocol](#staggered-prompt-reuse) with 16 clients and
+1024, 1056, 1568 and 2080 input tokens in order. Repeat the source
+IDs as needed before slicing to length minus one. For each length
+fill serially, repeat concurrently, then append five tokens and
+submit concurrently again. Reverse launch order in the second pair.
+A full hit restores the original length minus one sampling token.
+A partial hit still requires prompt processing.
+
+With 512-token checkpoint spacing a single slot can own several
+intermediate snapshots. At 2080 inputs the last full page ends at
+2048. A 1024-token checkpoint still counts as a cache hit but
+leaves 1056 tokens to process. A count of nonzero hits hides
+this difference.
+
+In the existing two-state plans, traverse checkpoints from most
+recently used to least recently used. A 16-bit mask records which
+slots already have a newer intermediate snapshot. Prefer a detached
+page as before, then reuse the least recently used surplus stop.
+Keep explicitly queued branches, shared headers and the most recent
+attached intermediate per owner out of this selection. The memory
+ceiling stays at 616.5 MiB for this model at 16 slots.
+
+Test edits in a separate process with the same fill pattern and
+1056, 1568, 2080 and 2080 tokens. Change one token immediately
+after the first 1024, 1536, 2048 and 1024 tokens respectively to
+10000 plus the zero-based client index. Keep this edit during the
+following five-token extension. The last two rounds separate a
+late edit from an earlier edit at the same prompt length.
+
+### Measured reuse and the cost of earlier edits
+
+All runs selected 16 slots, 262144 tokens per request and 1024
+prefill rows. Times are medians in milliseconds from the first
+request in a stage until everyone has text and until all eight
+greedy outputs finish. Serial fills include all preceding requests.
+For an edit, a full hit restores the entire unchanged prefix. For
+a repeat or extension, it restores the original prompt up to the
+sampling token.
+
+| Stage | Everyone has text | All finished | Full hits |
+| --- | ---: | ---: | ---: |
+| Serial fill | 6574 → 6578 | 6593 → 6598 | 0 → 0 of 128 |
+| Repeat | 1525 → 31 | 1577 → 132 | 67 → 128 of 128 |
+| Extend | 1597 → 74 | 1656 → 175 | 61 → 128 of 128 |
+| Edit token 1025 of 1056 | 1737 → 238 | 1793 → 337 | 22 → 32 of 32 |
+| Edit token 1537 of 1568 | 3129 → 247 | 3186 → 350 | 17 → 32 of 32 |
+| Edit token 2049 of 2080 | 5581 → 256 | 5644 → 364 | 11 → 32 of 32 |
+| Edit token 1025 of 2080 | 7795 → 9637 | 7865 → 9722 | 13 → 0 of 32 |
+
+The new policy favors the most recent stop. All requests in the
+last row lost the earlier position and needed fresh prefill.
+The following extension improved from 4676 to 80 ms. Measure the
+edit itself separately if users frequently rewrite earlier inputs.
+
+All 768 paired texts matched across the two sweeps. Run the first
+sweep once with llama-server `bb4caa754` at
+`-np 16 -c 65536 -ngl 999 -fa on` on identical token IDs. It took
+124 ms on repeats and 218 ms on extensions until everyone saw text.
+Both GoAI builds agreed with the peer on 185 of 192 responses per
+launch. This single comparison uses a smaller peer KV pool.
+
+Check victim order and exclusions with `TestReplayVictimKeepsOneStopPerOwner`.
+Fill three page checkpoints and a private tail per slot. Hold all
+replayed sequences open while comparing complete scores to their
+originals. Run once for each Qwen3.5 Q4_K_M checkpoint.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KMultiChunkReplays$' -count=1 -v
+```

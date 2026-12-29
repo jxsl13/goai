@@ -1363,7 +1363,9 @@ and 804 MiB for 4B and 9B. If the memory and cache limits permit,
 the server can also save a [page near the prompt end](../../docs/perf-notes-calibration.md#keeping-a-branch-point-and-a-final-prompt)
 for later edits. This raises the ceiling to 616.5 or 1608 MiB.
 The server prints its selected allowance at startup.
-A growing context can evict earlier snapshots. An explicit context
+When several prompts compete for storage, the decoder favors the
+most recent intermediate stop per slot. [Edits farther back](../../docs/perf-notes-calibration.md#checkpoint-competition-across-chunks)
+can require more prefill. A growing context can evict earlier snapshots. An explicit context
 or pool size disables this borrowing. See the
 [concurrency measurements](../../docs/perf-notes-omlx.md#dense-replay-capacity-at-full-occupancy).
 
