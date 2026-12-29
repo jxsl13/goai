@@ -49,6 +49,7 @@ type batchedMetalDecoder struct {
 	checkpointBytes  int
 	replayBudget     int
 	shareReplayKV    bool
+	replayTails      bool
 	prefixEpoch      uint64
 	slotSimilarity   *float32
 	slotOnly         bool

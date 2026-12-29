@@ -555,6 +555,12 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int, kind checkpointKi
 		return
 	}
 	if b.paged != nil {
+		// Preserve the last position of completed requests when the
+		// planned allowance has filled. Keep explicit branches and headers.
+		if b.replayTails && kind < branchCheckpoint &&
+			b.checkpointBytes+int(b.snapshotBytes()) > b.replayLimit(len(b.paged.refs)) && b.detachedReplay() == nil {
+			return
+		}
 		b.rememberPagedCheckpoint(s, tokens, kind)
 		return
 	}
@@ -693,15 +699,20 @@ func (b *batchedMetalDecoder) ConfigurePromptReplays(bytes int64, shareKV bool) 
 	if b.model == nil || b.paged == nil || b.slotOnly || b.mtp != nil || b.lora != nil {
 		return
 	}
-	limit := int64(2 * metalPrefixCheckpointBytes)
-	if shareKV && b.model.denseQwen35() && len(b.slots) <= 16 {
-		limit = 4 * metalPrefixCheckpointBytes
-	} else if !b.model.groupsMLX4Prompt(metalBatchTile / 2) {
+	one := int64(len(b.slots)) * b.snapshotBytes()
+	dense := shareKV && b.model.denseQwen35() && len(b.slots) <= 16
+	if dense {
+		if one > 4*metalPrefixCheckpointBytes {
+			return
+		}
+	} else if one > 2*metalPrefixCheckpointBytes || !b.model.groupsMLX4Prompt(metalBatchTile/2) {
 		return
 	}
-	if bytes > metalPrefixCheckpointBytes && bytes <= limit && bytes == int64(len(b.slots))*b.snapshotBytes() {
+	tails := dense && bytes == 2*one
+	if bytes > metalPrefixCheckpointBytes && (bytes == one || tails) {
 		b.replayBudget = int(bytes)
 		b.shareReplayKV = shareKV
+		b.replayTails = tails
 	}
 }
 
@@ -723,11 +734,12 @@ func (b *batchedMetalDecoder) canGrowReplays(size int) bool {
 		return true
 	}
 	for e := b.paged.states.Front(); e != nil; e = e.Next() {
-		if e.Value.(*metalCachedPage).kind == promptCheckpoint {
+		kind := e.Value.(*metalCachedPage).kind
+		if kind == promptCheckpoint || kind == tailCheckpoint && b.replayTails {
 			saved++
 		}
 	}
-	// Intermediate checkpoints and shift states do not count as saved prompts.
+	// Only the two-state plan counts the last page before the prompt end.
 	return (active+saved)*size >= b.checkpointBytes+size
 }
 
@@ -744,6 +756,11 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 		}
 		b.checkpointBytes += floats * 4
 		return growBuffer{b: buf, n: floats}
+	}
+
+	if victim := b.detachedReplay(); victim != nil {
+		b.spillCheckpoint(victim, false)
+		return b.paged.takeCheckpoint(victim)
 	}
 
 	// All snapshots on this decoder have the same size. Transfer an

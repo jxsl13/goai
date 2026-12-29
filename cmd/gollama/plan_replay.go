@@ -67,7 +67,7 @@ func denseReplayLayout(raw *gguf.RawFileHandle) bool {
 	return true
 }
 
-// Reserve one replay per stream, including the ordinary 256 MiB pool.
+// Fit prompt replays, including the ordinary 256 MiB pool.
 // Refit the unchanged request so explicit limits, slot count and
 // scratch width must still fit. The caller compares automatic capacities
 // after applying the cached pool preference to both plans.
@@ -91,6 +91,12 @@ func reservePromptReplays(model gpu.ModelMemory, cfg settings, req gpu.MetalMemo
 	// optional replays. Explicit capacities retain a separate reservation.
 	if shareReplayKV(req) {
 		trial.Budget -= base
+		// A long prompt may need its last full page and its final state.
+		// Both must fit the configured cache and the second is reclaimable.
+		if cfg.planning.denseReplays && cfg.ctxCheckpoints != 1 && total <= req.Budget/2 &&
+			(cfg.cacheRAMMiB < 0 || int64(cfg.cacheRAMMiB)<<20 >= 2*total) {
+			total *= 2
+		}
 	} else {
 		trial.Budget -= total
 	}

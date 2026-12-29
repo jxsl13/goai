@@ -1759,6 +1759,13 @@ Compare complete output and response time in both cases.
      evicting an idle history.
      [Staggered prompt reuse](perf-notes-calibration.md#staggered-prompt-reuse).
 
+147. Test replacement policy with a changed suffix as well as an
+     exact repeat. Run two rounds on the same decoder. A hit can change
+     the eviction priority of a checkpoint in the next round. Count
+     private, page-backed and detached states separately and distinguish
+     full restoration from a partial hit. Force KV growth at peak usage.
+     [Long prompt replay and branching](perf-notes-calibration.md#keeping-a-branch-point-and-a-final-prompt).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

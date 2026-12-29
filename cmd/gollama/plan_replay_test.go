@@ -155,7 +155,15 @@ func TestPlanDensePromptReplays(t *testing.T) {
 			t.Fatalf("budget %d, shared %v, want %d", p.replayBudget, p.shareReplayKV, want)
 		}
 	}
-	check(cfg, 804<<20)
+	check(cfg, 1608<<20)
+	limited := cfg
+	limited.ctxCheckpoints = 1
+	check(limited, 804<<20)
+	limited = cfg
+	limited.cacheRAMMiB = 1607
+	check(limited, 804<<20)
+	limited.cacheRAMMiB = 1608
+	check(limited, 1608<<20)
 	for _, change := range []func(*settings){
 		func(c *settings) { c.totalContext = 8192 },
 		func(c *settings) { c.cacheRAMMiB = 803 },
@@ -170,7 +178,7 @@ func TestPlanDensePromptReplays(t *testing.T) {
 		raw.Tensors[name] = gguf.QuantTensor{GGType: uint32(gguf.IQ4_XS)}
 	}
 	cfg.planning.denseReplays = denseReplayLayout(raw)
-	check(cfg, 804<<20)
+	check(cfg, 1608<<20)
 	raw.Tensors["blk.31.ffn_gate.weight"] = gguf.QuantTensor{GGType: uint32(gguf.MLX4)}
 	cfg.planning.denseReplays = denseReplayLayout(raw)
 	check(cfg, 0)
