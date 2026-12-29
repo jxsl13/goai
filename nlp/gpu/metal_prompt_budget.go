@@ -176,6 +176,17 @@ func (b *batchedMetalDecoder) reclaimReplayBytes(limit int) bool {
 	if b.checkpointBytes <= limit {
 		return true
 	}
+	// Return optional midpoints before sacrificing exact replays.
+	if b.replayDepth >= 3 {
+		for e := b.paged.states.Front(); e != nil && b.checkpointBytes > limit; {
+			entry := e.Value.(*metalCachedPage)
+			e = e.Next()
+			if entry.kind == midpointCheckpoint && !entry.queued {
+				b.spillCheckpoint(entry, false)
+				b.releasePrefixState(b.paged.takeCheckpoint(entry))
+			}
+		}
+	}
 	b.trimPrivateSnapshots(int64(b.checkpointBytes - limit))
 	for b.checkpointBytes > limit && b.paged.states.Len() > 0 {
 		entry := b.paged.oldestCheckpoint(-1)

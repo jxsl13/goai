@@ -1243,6 +1243,14 @@ func (b *batchIteration) advancePrefill(rows int) {
 			if r.pos == last || b.nextQwenPromptCheckpoint(r.pos, end) == last {
 				kind = tailCheckpoint
 			}
+			// Tag an existing stop at or before halfway. Splitting a
+			// projection here would change both its cost and its rounding.
+			if d, ok := b.mixed.(*batchedMetalDecoder); ok && d.replayDepth >= 3 {
+				half := end / 2
+				if r.pos == half-half%b.checkpointSpacing {
+					kind = midpointCheckpoint
+				}
+			}
 			r.rememberBlockPrefix(r.pos, kind)
 		} else if seq, ok := r.seq.(interface{ parkPromptCheckpoint([]int) }); ok {
 			seq.parkPromptCheckpoint(r.history[:r.pos])

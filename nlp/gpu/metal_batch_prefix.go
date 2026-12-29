@@ -555,9 +555,12 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int, kind checkpointKi
 		return
 	}
 	if b.paged != nil {
+		if kind == midpointCheckpoint && b.replayLimit(len(b.paged.refs)) < b.replayBudget {
+			kind = periodicCheckpoint
+		}
 		// Preserve the last position of completed requests when the
 		// planned allowance has filled. Keep explicit branches and headers.
-		if b.replayTails && kind < branchCheckpoint &&
+		if b.replayDepth >= 2 && kind < branchCheckpoint &&
 			b.checkpointBytes+int(b.snapshotBytes()) > b.replayLimit(len(b.paged.refs)) && b.replayVictim() == nil {
 			return
 		}
@@ -708,12 +711,16 @@ func (b *batchedMetalDecoder) ConfigurePromptReplays(bytes int64, shareKV bool) 
 	} else if one > 2*metalPrefixCheckpointBytes || !b.model.groupsMLX4Prompt(metalBatchTile/2) {
 		return
 	}
-	tails := dense && bytes == 2*one
-	if bytes > metalPrefixCheckpointBytes && (bytes == one || tails) {
-		b.replayBudget = int(bytes)
-		b.shareReplayKV = shareKV
-		b.replayTails = tails
+	if one <= 0 || bytes <= metalPrefixCheckpointBytes || bytes%one != 0 {
+		return
 	}
+	depth := bytes / one
+	if depth > 1 && (!dense || depth > 3 || bytes > 8*metalPrefixCheckpointBytes) {
+		return
+	}
+	b.replayBudget = int(bytes)
+	b.shareReplayKV = shareKV
+	b.replayDepth = int(depth)
 }
 
 // Account for completed prompts as well as running streams. Partial
@@ -735,11 +742,11 @@ func (b *batchedMetalDecoder) canGrowReplays(size int) bool {
 	}
 	for e := b.paged.states.Front(); e != nil; e = e.Next() {
 		kind := e.Value.(*metalCachedPage).kind
-		if kind == promptCheckpoint || kind == tailCheckpoint && b.replayTails {
+		if kind == promptCheckpoint || kind == tailCheckpoint && b.replayDepth >= 2 || kind == midpointCheckpoint && b.replayDepth >= 3 {
 			saved++
 		}
 	}
-	// Only the two-state plan counts the last page before the prompt end.
+	// Count only checkpoint positions covered by the plan.
 	return (active+saved)*size >= b.checkpointBytes+size
 }
 

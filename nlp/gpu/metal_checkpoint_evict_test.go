@@ -175,7 +175,7 @@ func TestDetachedReplay(t *testing.T) {
 	if b.replayVictim() != nil {
 		t.Fatal("changed the ordinary eviction policy")
 	}
-	b.replayTails = true
+	b.replayDepth = 2
 	if b.replayVictim() != nil {
 		t.Fatal("selected queued or shared checkpoint")
 	}
@@ -204,7 +204,7 @@ func TestReplayVictimKeepsOneStopPerOwner(t *testing.T) {
 	add(15, sharedCheckpoint)
 	add(15, branchCheckpoint)
 	add(15, promptCheckpoint)
-	b.replayTails = true
+	b.replayDepth = 2
 	if b.replayVictim() != nil {
 		t.Fatal("counted protected states or another owner's stop")
 	}
@@ -225,7 +225,7 @@ func TestReplayVictimKeepsOneStopPerOwner(t *testing.T) {
 	if b.replayVictim() != other {
 		t.Fatal("selected a queued page")
 	}
-	b.replayTails = false
+	b.replayDepth = 1
 	if b.replayVictim() != nil {
 		t.Fatal("changed the single-state policy")
 	}

@@ -291,3 +291,32 @@ func TestShiftStateCannotBorrowKV(t *testing.T) {
 		t.Fatal("allocated non-reclaimable shift state from uncommitted pages")
 	}
 }
+
+func TestMidpointsYieldBeforePromptReplays(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.model.qwen35 = &qwen35Decoder{valueHeads: 1024, taps: 1}
+	b.model.blocks = []block{{dnet: &deltaNetBlock{}}}
+	b.slots = make([]*metalBatchSequence, 8)
+	b.prefixes = make([]metalSlotPrefix, 8)
+	one := int64(len(b.slots)) * b.snapshotBytes()
+	for _, invalid := range []int64{one*3 - 1, one * 4} {
+		b.ConfigurePromptReplays(invalid, true)
+		if b.replayBudget != 0 {
+			t.Fatal("accepted invalid midpoint budget")
+		}
+	}
+	b.ConfigurePromptReplays(3*one, true)
+	if b.replayDepth != 3 {
+		t.Fatal("missing midpoint allowance")
+	}
+	size := int(b.snapshotBytes())
+	state := func() growBuffer { return growBuffer{b: &gptStorageBuffer{}, n: size / 4} }
+	b.prefixes[0].state = state()
+	tail, mid := &metalCachedPage{}, &metalCachedPage{}
+	b.paged.installCheckpoint(tail, 1, tailCheckpoint, state())
+	b.paged.installCheckpoint(mid, 1, midpointCheckpoint, state())
+	b.checkpointBytes = 3 * size
+	if !b.reclaimReplayBytes(2*size) || b.checkpointBytes != 2*size || mid.state.b != nil || tail.state.b == nil || b.prefixes[0].state.b == nil {
+		t.Fatal("failed to reclaim midpoint before other snapshots")
+	}
+}

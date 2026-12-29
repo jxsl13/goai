@@ -1361,11 +1361,15 @@ This applies to 9B MLX4 and IQ4_XS and to the tested
 At 16 slots, one snapshot per stream needs 308.25 MiB for 0.8B
 and 804 MiB for 4B and 9B. If the memory and cache limits permit,
 the server can also save a [page near the prompt end](../../docs/perf-notes-calibration.md#keeping-a-branch-point-and-a-final-prompt)
-for later edits. This raises the ceiling to 616.5 or 1608 MiB.
-The server prints its selected allowance at startup.
-When several prompts compete for storage, the decoder favors the
-most recent intermediate stop per slot. [Edits farther back](../../docs/perf-notes-calibration.md#checkpoint-competition-across-chunks)
-can require more prefill. A growing context can evict earlier snapshots. An explicit context
+for later edits. At 16 slots that uses up to 616.5 or 1608 MiB.
+When three snapshots per stream fit the 2 GiB ceiling, the cache
+and the checkpoint limit, the plan can also keep an existing stop
+[near the midpoint](../../docs/perf-notes-calibration.md#recovering-midpoint-edits).
+At 16 slots this increases the 0.8B limit to 924.75 MiB. The 4B
+and 9B plans remain at two snapshots per stream at this width.
+
+The server prints its selected allowance at startup. A growing
+context can evict earlier snapshots. An explicit context
 or pool size disables this borrowing. See the
 [concurrency measurements](../../docs/perf-notes-omlx.md#dense-replay-capacity-at-full-occupancy).
 

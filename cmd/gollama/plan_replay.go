@@ -83,19 +83,24 @@ func reservePromptReplays(model gpu.ModelMemory, cfg settings, req gpu.MetalMemo
 		return req, gpu.MetalMemoryCapacity{}, 0
 	}
 	total := model.StatePerStream * int64(req.Slots)
-	if total <= base || total > req.Budget || cfg.cacheRAMMiB >= 0 && int64(cfg.cacheRAMMiB)<<20 < total {
+	available := req.Budget
+	if cfg.cacheRAMMiB >= 0 {
+		available = min(available, int64(cfg.cacheRAMMiB)<<20)
+	}
+	if total <= base || total > available {
 		return req, gpu.MetalMemoryCapacity{}, 0
 	}
 	trial := req
-	// A dynamically sized KV pool can lend uncommitted storage to
-	// optional replays. Explicit capacities retain a separate reservation.
 	if shareReplayKV(req) {
+		// Only the base is reserved. The tail and midpoint must fit both
+		// the cache limit and the existing 2 GiB ceiling for dense plans.
 		trial.Budget -= base
-		// A long prompt may need its last full page and its final state.
-		// Both must fit the configured cache and the second is reclaimable.
-		if cfg.planning.denseReplays && cfg.ctxCheckpoints != 1 && total <= req.Budget/2 &&
-			(cfg.cacheRAMMiB < 0 || int64(cfg.cacheRAMMiB)<<20 >= 2*total) {
-			total *= 2
+		if cfg.planning.denseReplays {
+			depth := min(int64(3), min(available, 8*base)/total)
+			if cfg.ctxCheckpoints > 0 {
+				depth = min(depth, int64(cfg.ctxCheckpoints))
+			}
+			total *= depth
 		}
 	} else {
 		trial.Budget -= total

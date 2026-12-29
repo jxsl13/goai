@@ -8608,3 +8608,72 @@ originals. Run once for each Qwen3.5 Q4_K_M checkpoint.
 ```sh
 GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KMultiChunkReplays$' -count=1 -v
 ```
+
+## Recovering midpoint edits
+
+Reproduce the early-edit loss in the [preceding sweep](#checkpoint-competition-across-chunks)
+against `f066d3d3d` on a 19-core M2 Pro with Go 1.27.5.
+Keep the same Qwen3.5-0.8B-MTP-Q4_K_M.gguf, prompt IDs, 16 clients,
+serial fills, concurrent repeats or edits and five-token extensions.
+Use a fresh automatic calibration per launch and reverse launch
+order in the second pair.
+
+The previous two snapshots per stream held the final state and a
+recent intermediate stop. A third can preserve the last scheduled
+checkpoint at or before halfway. For a 2080-token prompt, exclude the
+sampling token, halve the remaining 2079 rows and round down to a
+multiple of the 512-row checkpoint interval. This keeps row 1024
+without splitting a projection or changing the prefill schedule.
+A queued branch or shared header takes priority. A prompt with
+no saved stop at this position gains no midpoint.
+
+The third state is optional. Its allowance must fit the configured
+cache, per-slot checkpoint count, host budget and 2 GiB dense
+replay ceiling. The 16-slot 0.8B ceiling grows from 616.5 to
+924.75 MiB. The fixed reservation stays at 256 MiB. As KV slabs
+grow, release midpoint snapshots before private replays. The
+16-slot 4B and 9B layouts still fit only two states per stream.
+
+### Results at 16 clients
+
+Median milliseconds from the first request of a stage until all
+clients saw text and until all eight greedy outputs finished.
+The edit rows count hits reaching the entire unchanged prefix.
+Repeats and extensions count restoration through the original
+sampling boundary. Each edit row covers two bursts.
+
+| Stage | Everyone has text | All finished | Full hits |
+| --- | ---: | ---: | ---: |
+| Serial fill | 6595 → 6589 | 6615 → 6608 | 0 → 0 of 128 |
+| Repeat | 30.6 → 30.8 | 131.7 → 132.0 | 128 → 128 of 128 |
+| Extend | 73.5 → 77.2 | 174.8 → 179.1 | 128 → 128 of 128 |
+| Edit token 1025 of 1056 | 215 → 237 | 314 → 338 | 32 → 32 of 32 |
+| Edit token 1537 of 1568 | 226 → 243 | 330 → 347 | 32 → 32 of 32 |
+| Edit token 2049 of 2080 | 235 → 254 | 344 → 363 | 32 → 32 of 32 |
+| Edit token 1025 of 2080 | 9518 → 5286 | 9608 → 5394 | 0 → 32 of 32 |
+
+The midpoint recovered all 32 earlier edits. The final 1056 tokens
+still needed processing. Late edits took 17–22 ms longer in this
+sample despite unchanged hit counts. All 768 paired texts matched.
+
+### Smaller stream count and memory pressure
+
+Check Qwen3.5-4B-MTP-Q4_K_M.gguf at `-np 8 --calibrate off --spec-type none`
+with automatic context and pool sizing. Use only the 2080-token
+round, eight clients, round index zero and edit token 1025.
+Reverse the launch order in a second pair. The allowance grew from
+804 to 1206 MiB. Midpoint hits rose from zero to 14 of 16. Median
+time until everyone saw text fell from 26127 to 15030 ms. The
+following extension took 152 versus 163 ms. All 48 texts matched.
+
+Run the following on each of the 0.8B, 4B and 9B Q4_K_M files.
+The direct growth test configures three states for each of eight
+slots independently of server defaults. Force the entire KV pool
+to commit between prefill and decode. All 24 vocabulary vectors
+matched a second pass starting with the pool fully committed.
+The separate multi-chunk test checks 16 replays per file under
+the original two-state allowance.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K(MidpointsReturnKVSpace|MultiChunkReplays)$' -count=1 -v
+```
