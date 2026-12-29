@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Batch independent dense Qwen3.5 suffixes on paged Metal and transfer replay snapshots to completed KV pages. On M2 Pro, four simultaneous repeats at the 32-token checkpoint reached first text for everyone in 49.9 ms versus 415.4 ms on automatic MLX4. Reusing the original scan can differ from cold scoring (#1928, #2363).
+
 - Score short independent dense Qwen3.5 prompts together on paged Metal while retaining private replay snapshots. On M2 Pro, four simultaneous eight-token IQ4_XS prompts reached first text for everyone in 110.6 ms versus 183.4 ms. Rounding can affect near ties (#1928, #2363).
 
 - Let short dense Qwen3.5 Metal requests share the existing admission window with prompt reuse enabled. On M2 Pro with eight simultaneous eight-token MLX4 prompts, automatic time until everyone received text fell from 287.5 to 214.5 ms. The earliest client waited longer for the shared pass (#1928, #2363).
