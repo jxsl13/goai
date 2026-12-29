@@ -5593,3 +5593,76 @@ paired bursts and delivered text to everyone sooner in 17. One
 320-token repeat took 1573 ms on GoAI after one client's cache miss.
 GoAI reported 95/96 warm hits versus 96/96 for llama.cpp. The result
 covers this model, concurrency and prompt sequence only.
+
+## Staggered arrivals under snapshot pressure
+
+Compare `42a328092` on a 19-core M2 Pro, Go 1.27.5. Eight
+Qwen3.5-9B requests compete for five private recurrent buffers
+with 16 slots available. A trace of an extension arriving in two
+groups showed the first three clients recycling three private
+buffers. Two evicted prompts moved to empty slots. The third was
+gone when its owner arrived.
+
+First try to assign the entire warm batch to its own buffers and
+eligible idle slots without evicting any private snapshots. If the
+plan fails, allocate as before and recompute every destination.
+The final allocation can change earlier choices. A second trace
+showed an early extension overwriting a parked replay because the
+original continuation had run more recently. Prefer an eligible
+completed continuation over an idle replay, keeping the existing
+age and length limits. This can discard an older continuation.
+
+### Separate simultaneous and staggered requests
+
+Use the [eight-client protocol](#eight-client-measurements) with
+four rounds of exactly 320 inputs. In round R, client i starts with
+ID 1080 + 100R + i. Repeat the corresponding history before slicing
+319 tokens. After the barrier, delay the initial submissions by
+3i ms. Repeat without delay. On extension append five tokens from
+offset 110 of history 1 and delay clients 0–4 by 15 ms. Time from
+the earliest submission, including the arrival skew. Compare the
+hash and cached count of every response, including the later group.
+
+Run IQ4_XS with 16 slots, 16384 context, speculation and calibration
+off. Launch parent, revision, revision, parent. Reverse this order
+for automatic MLX4, which selected 16 slots and 31 mixed rows.
+All launches began below 2% GPU utilization. Each row covers eight
+paired bursts. Times are milliseconds until every client saw text.
+The maximum is the worst observed burst, not a percentile estimate.
+A hit here requires exactly 319 cached tokens.
+
+| File | Stage | Median | Maximum | Hits out of 64 |
+| --- | --- | ---: | ---: | ---: |
+| IQ4_XS | Repeat | 806.1 → 73.4 | 1524.2 → 101.1 | 60 → 64 |
+| IQ4_XS | Extend | 324.1 → 311.0 | 1659.7 → 322.3 | 62 → 64 |
+| MLX4 | Repeat | 58.7 → 58.8 | 1421.9 → 85.9 | 62 → 64 |
+| MLX4 | Extend | 242.5 → 241.1 | 2331.5 → 280.1 | 61 → 64 |
+
+All 384 response hashes matched. The large IQ4_XS median change
+depends on four misses in eight parent repeats, three from one
+process. Cold median latency changed by less than 1 ms on both
+files. The benefit comes from avoiding occasional recomputation.
+
+Run `TestWarmBatchPreservesWaitingReplay`, `TestWarmReplayPlanFallback`
+and `TestIdleReplayVictimPriority` for ownership and fallback.
+With the [full-model test](#replaying-bursts-beyond-the-snapshot-capacity)
+compare eight prompts together and five followed by three extensions.
+Both retained five buffers. All 16 replayed winners matched the
+original scores with minimum cosine 0.99999996 and maximum total
+variation 0.000349.
+
+### Simultaneous bursts against llama.cpp
+
+Repeat the [same-file comparison](#direct-comparison-with-llamacpp)
+without artificial delays, using llama.cpp build 10566
+(`bb4caa754`), IQ4_XS, 16 slots and eight clients. All 144 hashes
+matched. Both engines reported nonzero hits for all 96 warm requests.
+GoAI reached first text for every client and finished sooner in
+18/18 paired bursts. Each time is the median in milliseconds across
+six bursts per stage. These runs cover one file and concurrency.
+
+| Stage | Everyone has text, llama.cpp | GoAI | All finished, llama.cpp | GoAI |
+| --- | ---: | ---: | ---: | ---: |
+| New | 10427.6 | 7996.1 | 11550.3 | 8411.9 |
+| Repeat | 340.3 | 88.7 | 1813.6 | 513.6 |
+| Extend | 572.0 | 249.9 | 2042.4 | 660.1 |

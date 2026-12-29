@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -643,13 +644,10 @@ func TestDenseMLXIdleReplays(t *testing.T) {
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
 	}
-	b := openQwen35MLXBatch(t, path, 16)
-	b.slotSimilarity = new(float32(.1))
 	const clients = 8
 	groups := make([][]int32, clients)
 	prompts := make([][]int, clients)
 	replays := make([][]int, clients)
-	active := make([]gpudecode.BatchSequence, clients)
 	for i := range clients {
 		for j := range 8 {
 			id := 1000 + i*10 + j
@@ -657,24 +655,66 @@ func TestDenseMLXIdleReplays(t *testing.T) {
 			groups[i] = append(groups[i], int32(id))
 		}
 		replays[i] = prompts[i][:7]
-		active[i] = b.NewSequenceForPrompt(prompts[i])
 	}
-	_, scores, err := b.selectedStep(active, groups, 0, false, replays)
-	if err != nil {
-		t.Fatal(err)
+	for _, first := range []int{clients, 5} {
+		t.Run(fmt.Sprintf("first-%d", first), func(t *testing.T) {
+			b := openQwen35MLXBatch(t, path, 16)
+			b.slotSimilarity = new(float32(.1))
+			checkDenseMLXReplayBatches(t, b, prompts, groups, replays, first)
+		})
 	}
-	width := scores.Cols()
-	want := make([]float32, width*clients)
-	if err := scores.DownloadF32(want); err != nil {
-		t.Fatal(err)
+}
+
+func checkDenseMLXReplayBatches(t *testing.T, b *batchedMetalDecoder, prompts [][]int, groups [][]int32, replays [][]int, first int) {
+	t.Helper()
+	var want []float32
+	var width int
+	for start := 0; start < len(groups); start += first {
+		end := min(start+first, len(groups))
+		active := make([]gpudecode.BatchSequence, end-start)
+		for i := range active {
+			active[i] = b.NewSequenceForPrompt(prompts[start+i])
+		}
+		rows := groups[start:end]
+		if start > 0 {
+			// Earlier clients own all five buffers. Advance the other
+			// requests before jointly scoring their two remaining rows.
+			seeds := make([][]int32, len(rows))
+			suffix := make([][]int32, len(rows))
+			for i, row := range rows {
+				seeds[i], suffix[i] = row[:6], row[6:]
+			}
+			if err := b.prefillBatchCache(active, seeds); err != nil {
+				t.Fatal(err)
+			}
+			rows = suffix
+		}
+		_, scores, err := b.selectedStep(active, rows, 0, false, replays[start:end])
+		if err != nil {
+			t.Fatal(err)
+		}
+		width = scores.Cols()
+		data := make([]float32, width*len(active))
+		err = scores.DownloadF32(data)
+		scores.Free()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, data...)
+		for i, seq := range active {
+			seq.(*metalBatchSequence).RememberConsumed(prompts[start+i])
+			seq.Release()
+		}
+		if start > 0 {
+			for i := range first {
+				if !slices.Equal(b.prefixes[i].prompt, replays[i]) {
+					t.Fatalf("evicted earlier prompt %d", i)
+				}
+			}
+		}
 	}
-	scores.Free()
 	if b.checkpointBytes != 5*int(b.snapshotBytes()) {
 		t.Fatalf("allocated %d snapshot bytes", b.checkpointBytes)
-	}
-	for i, seq := range active {
-		seq.(*metalBatchSequence).RememberConsumed(prompts[i])
-		seq.Release()
 	}
 	for i, prompt := range prompts {
 		seq := b.NewSequenceForPrompt(append(slices.Clone(prompt), 1200))

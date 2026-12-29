@@ -25,7 +25,7 @@ func (s *metalBatchSequence) idleReplaySlot(length int, reserved []metalTokenSpa
 	// A continuation may have advanced into the next page. Let a
 	// comparable scan replace it, while protecting longer histories.
 	limit := max(metalBatchTile/2-1, s.length+metalKVPageTokens)
-	target := -1
+	target, replay := -1, -1
 slots:
 	for i, seq := range b.slots {
 		if seq != nil {
@@ -41,9 +41,20 @@ slots:
 				continue slots
 			}
 		}
+		// A saved replay can be the only state that resumes a sibling.
+		// Prefer a completed continuation even if it ran more recently.
+		if p.idleReplay {
+			if replay < 0 || p.used < b.prefixes[replay].used {
+				replay = i
+			}
+			continue
+		}
 		if target < 0 || p.used < b.prefixes[target].used {
 			target = i
 		}
+	}
+	if target < 0 {
+		return replay
 	}
 	return target
 }
