@@ -917,7 +917,7 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int)
 	if !ok || !d.predictPrompt(rows, r.pos, r.drafts) {
 		return false
 	}
-	if len(r.media) > 0 && d.freshSampleRows > 0 && (d.model.denseQwen35() || d.model.qwen35.mlx4Experts) {
+	if len(r.media) > 0 && (d.llamaSampleMin > 0 || d.freshSampleRows > 0 && (d.model.denseQwen35() || d.model.qwen35.mlx4Experts)) {
 		return false
 	}
 	if b.checkpointSpacing > 0 {

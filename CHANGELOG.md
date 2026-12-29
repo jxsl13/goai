@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Score the final token of eligible short Llama prompts during paged Metal prefill on M2 Pro. With eight TinyLlama Q4_1 inputs, median first text fell from 36.19 to 10.04 ms. Rounding can differ. The 32-input precision boundary keeps separate decode (#1928, #2363).
+
 - On M2 Pro, reuse IQ1, IQ2 and IQ3 codebook lookups across short FP32 batches. With 32 TinyLlama inputs, median first text fell from 162 to 30 ms on IQ1_M, 261 to 32 ms on IQ2_XS and 274 to 34 ms on IQ3_S. The reduction order changes low bits (#1928, #2363).
 
 - On M2 Pro, reuse Q2_K and Q3_K weights across more token rows at 2048–4095 outputs. Median first text for 32 TinyLlama inputs fell from 44.54 to 36.28 ms on Q2_K and from 38.74 to 36.81 ms on Q3_K_M (#1928, #2363).

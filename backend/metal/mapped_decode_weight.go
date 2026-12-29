@@ -79,3 +79,18 @@ func (w *mappedDecodeWeight) ShortPrefillTile() int {
 	}
 	return 0
 }
+
+// LlamaPromptMinRows is the smallest fresh prompt that amortizes
+// scoring the last row with the rest of this mapped gate projection.
+func (w *mappedDecodeWeight) LlamaPromptMinRows() int {
+	if w.k != 2048 || w.n != 5632 || DeviceName() != "Apple M2 Pro" {
+		return 0
+	}
+	switch w.qt {
+	case qtQ2_K, qtQ3_K, qtIQ2_XS, qtIQ3_S:
+		return 3
+	case qtIQ1_M, qtIQ4_NL, qtIQ4_XS, qtQ4_1:
+		return 8
+	}
+	return 0
+}

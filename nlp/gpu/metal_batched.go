@@ -27,6 +27,7 @@ type batchedMetalDecoder struct {
 	cacheWeights     bool
 	shortPrefillTile int
 	freshSampleRows  int
+	llamaSampleMin   int
 	mlaPrefillRows   int
 	denseTile        int
 	model            *Decoder
@@ -242,6 +243,9 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	}
 	if config.usesPagedKV() && !config.q8KV && len(config.lora) == 0 && len(config.cpuExperts) == 0 {
 		batch.freshSampleRows = d.shortPromptSampleRows()
+		if arch == "llama" && !batch.cacheWeights && !config.cpuPrefill && len(config.cpuFFN) == 0 {
+			batch.llamaSampleMin = d.llamaPromptMinRows()
+		}
 	}
 
 	// Only mapped projections with a backend tile policy opt in.
@@ -645,9 +649,36 @@ func (d *Decoder) shortPromptSampleRows() int {
 	return rows
 }
 
+// Require a measured mapped gate in every layer. A mixed model
+// must satisfy the largest minimum across all of its gates.
+func (d *Decoder) llamaPromptMinRows() int {
+	var first int
+	for i := range d.blocks {
+		gate, ok := d.blocks[i].wG.(quantLinear)
+		if !ok || gate.float32Projection {
+			return 0
+		}
+		policy, ok := gate.w.(interface{ LlamaPromptMinRows() int })
+		if !ok {
+			return 0
+		}
+		rows := policy.LlamaPromptMinRows()
+		if rows == 0 {
+			return 0
+		}
+		first = max(first, rows)
+	}
+	return first
+}
+
 // Crossing a token tile boundary for just the sampling row can cost
 // as much as a separate decode. A draft can reuse the combined pass.
 func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
+	if b.llamaSampleMin > 0 {
+		// At 32 rows these projections switch to binary16 operands.
+		// An extra tile for one row can cost more than a decode.
+		return pos == 0 && !drafting && rows >= b.llamaSampleMin && rows < 32 && rows%8 != 1 && len(b.control) == 0
+	}
 	if !drafting && b.sampleMLATile(rows, pos) {
 		return true
 	}
