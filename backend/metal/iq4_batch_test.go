@@ -30,7 +30,10 @@ func TestFourBitBatch(t *testing.T) {
 		{gguf.IQ4_NL, "iq4_nl", UploadQWeightIQ4_NL},
 		{gguf.Q4_1, "q4_1", UploadQWeightQ4_1},
 	} {
-		for _, shape := range []struct{ k, n int }{{2048, 512}, {2304, 1056}, {2048, 4096}, {4096, 4096}, {2048, 4097}, {1024, 4096}} {
+		for _, shape := range []struct{ k, n int }{
+			{2048, 512}, {2048, 992}, {2048, 1024}, {2304, 1056}, {2048, 2016}, {2048, 2048},
+			{5632, 2048}, {2048, 4096}, {4096, 4096}, {2048, 4097}, {1024, 4096},
+		} {
 			k, n := shape.k, shape.n
 			t.Run(fmt.Sprintf("%s/K%d_N%d", format.name, k, n), func(t *testing.T) {
 				var raw []byte
@@ -143,7 +146,7 @@ func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float3
 			want[i*n+j] = sum
 		}
 	}
-	for _, m := range []int{2, 3, 7, 8, 9, 16, 17, 24, 25, 31} {
+	for _, m := range []int{2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 24, 25, 31} {
 		t.Run(fmt.Sprint(m), func(t *testing.T) {
 			const guard = 1234567
 			got := make([]float32, (m+1)*n)
@@ -171,8 +174,10 @@ func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float3
 				t.Fatal(err)
 			}
 			batch := slices.ContainsFunc(prof.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == label })
-			eligible := m >= 8 || n >= 4096
+			eligible := n >= 2048 || n >= 1024 && m >= 3 || m >= 5
 			switch weight.qt {
+			case qtQ4_1:
+				eligible = n >= 4096 || m >= 5
 			case qtQ2_K:
 				eligible = m >= 3 || n >= 5632
 			case qtQ3_K:

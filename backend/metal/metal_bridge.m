@@ -10174,7 +10174,12 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
         if (!grid) return false;
     } else if (qtype == 10 || qtype == 11) {
         if (m == 2 && n < (qtype == 10 ? 5632 : 1024)) return false;
-    } else if (n < 4096 && m < 8) return false;
+    } else if (n < 4096) {
+        // Keep Q4_1 on the original reduction below five rows. Smaller
+        // tiles changed a later greedy decision on a five-token prompt.
+        const int minRows = qtype == 3 || n < 1024 ? 5 : n < 2048 ? 3 : 2;
+        if (m < minRows) return false;
+    }
     // A single output fragment keeps enough groups in flight at 2048
     // outputs. Reuse low-bit K weights across all token tiles there.
     const bool wide = n >= 4096;
