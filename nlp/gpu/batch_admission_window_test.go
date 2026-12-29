@@ -17,7 +17,7 @@ func TestPromptPeerWindow(t *testing.T) {
 		want time.Duration
 	}{
 		{"dense-idle", 0}, {"dense-recent", 500 * us}, {"dense-queued", 500 * us},
-		{"dense-enough", 0}, {"dense-cache", 500 * us}, {"dense-budget", 0},
+		{"dense-enough", 0}, {"dense-room", 500 * us}, {"dense-cache", 500 * us}, {"dense-budget", 0},
 		{"dense-cache-idle", 0}, {"dense-cache-queued", 500 * us}, {"dense-cache-media", 0},
 		{"full-two-passes", 500 * us}, {"over-two-passes", 0}, {"wide-no-groups", 0},
 		{"wide", 500 * us}, {"two-passes", 500 * us}, {"half-budget", 500 * us}, {"below-half", 0}, {"token-limit", 0}, {"batch-limit", 0}, {"tile-limit", 0},
@@ -41,7 +41,7 @@ func TestPromptPeerWindow(t *testing.T) {
 					cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				var lastShared time.Time
 				switch tc.name {
-				case "dense-idle", "dense-recent", "dense-queued", "dense-enough", "dense-cache", "dense-budget",
+				case "dense-idle", "dense-recent", "dense-queued", "dense-enough", "dense-room", "dense-cache", "dense-budget",
 					"dense-cache-idle", "dense-cache-queued", "dense-cache-media":
 					dec.model.qwen35.mlx4Experts = false
 					dec.sampleRowLimit = 64
@@ -54,8 +54,11 @@ func TestPromptPeerWindow(t *testing.T) {
 					case "dense-queued", "dense-cache-queued":
 						lastShared = time.Time{}
 						s.waiting = append(s.waiting, &scheduledBatchRequest{})
-					case "dense-enough":
-						first.promptLen = 32
+					case "dense-enough", "dense-room":
+						first.promptLen = 56
+						if tc.name == "dense-room" {
+							first.promptLen = 32
+						}
 						s.waiting = append(s.waiting, &scheduledBatchRequest{})
 					case "dense-cache-media":
 						first.media = []mediaSpan{{}}

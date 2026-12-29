@@ -347,7 +347,7 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 // Keep each prompt on its measured scoring path. A wider batch can
 // share projections below the 128-row expansion crossover.
 func (d *batchedMetalDecoder) densePeerLimits() (peers, rows int) {
-	if d.sampleRowLimit == 64 && (d.shortPrefillTile == 64 || d.model.d == 1024) {
+	if d.sampleRowLimit == 64 {
 		return 16, 112
 	}
 	return 8, d.sampleRowLimit
