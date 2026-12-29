@@ -5423,3 +5423,93 @@ total variation 0.000349.
 ```sh
 GOAI_TEST_MLX_QWEN35_9B="$MODEL9" go test ./nlp/gpu -run '^TestDenseMLXIdleReplays$' -count=1 -v
 ```
+
+## Replacing comparable idle histories
+
+Compare `c93f87c6d` on a 19-core M2 Pro with Go 1.27.5. The
+[overflow replay policy](#replaying-bursts-beyond-the-snapshot-capacity)
+previously excluded every history of at least 256 tokens. After a
+256-token prompt and eight outputs, even a continuation of equal
+cost could no longer replace the old history. Under snapshot pressure
+allow a candidate up to one KV page (32 tokens) longer than the
+current scan, keeping the previous allowance through 255. This can
+evict older continuations. Keep the existing age, snapshot and active
+slot exclusions. No new snapshot buffers are allocated by this rule.
+
+A trace of slot selection, private state transfers and restores also
+showed that moving a private replay to an empty slot during eviction
+lost its replay identity. Mark that copy as an idle replay for dense
+Qwen3.5. An extension can then select it behind a longer history that
+cannot rewind, without creating a duplicate checkpoint on admission.
+A temporary copy for an immediate fork keeps its existing behavior.
+
+### Sweep up and back down
+
+Use the [eight-client protocol](#eight-client-measurements) with
+lengths 256, 256, 320, 384, 512 and 256 in that order. Repeat each
+source history as needed before slicing it to length minus one.
+Assert every submitted length and verify server token counts.
+Keep the same seed formula, third-stage five-token extension and
+reversed launch orders. Use 8192 context tokens for fixed IQ4_XS.
+Automatic MLX4 selected 16 slots and 31 mixed rows. Each launch began
+with three 0% GPU samples. Across two processes per build and file,
+each stage has 12 paired bursts. Times are medians in milliseconds.
+A full hit restores the entire original prompt except the sampling
+token, including when five more inputs follow.
+
+| File | Stage | Everyone has text | All finished | Full hits out of 96 |
+| --- | --- | ---: | ---: | ---: |
+| MLX4 | New | 5994.5 → 5983.7 | 6322.9 → 6318.8 | 0 → 0 |
+| MLX4 | Repeat | 2730.9 → 85.8 | 2998.1 → 413.3 | 66 → 88 |
+| MLX4 | Extend | 2871.0 → 233.5 | 3143.1 → 558.7 | 63 → 88 |
+| IQ4_XS | New | 7842.4 → 7280.0 | 8243.9 → 7650.0 | 0 → 0 |
+| IQ4_XS | Repeat | 3009.1 → 101.7 | 3394.1 → 526.0 | 66 → 83 |
+| IQ4_XS | Extend | 3119.6 → 323.4 | 3507.9 → 717.4 | 62 → 89 |
+
+A single miss can delay the whole group. Between the first and last
+rounds, MLX4 repeat hits rose from 40/64 to 63/64 and IQ4_XS from
+40/64 to 61/64. At the final drop from 512 to 256, both builds kept
+10/16 repeat hits per file. The longer histories stayed protected.
+
+The first 256-token IQ4_XS repeat regressed from 88.0 to 2039.7 ms
+over the initial two launch pairs. Run that round alone with four
+additional fresh processes per build, alternating the starting build
+in each pair. The parent retained 29/32 repeats and the revision
+31/32. Median first text for everyone was 115.7 versus 71.5 ms,
+but one revised burst still took 1291 ms. All 96 additional text
+pairs agreed. Treat first-burst latency as variable.
+
+Across the six-round sweeps, all 288 MLX4 hashes and 286/288
+IQ4_XS hashes matched. The two differences were client 6 at 512
+inputs in one launch pair, on first use and repeat. Both builds
+reproduced their own first answer on repeat. Running this exact
+prompt alone on both builds and llama.cpp with one slot and
+2048 context gave the revised answer on all six requests. The
+concurrent result is sensitive to scheduling.
+
+### Direct comparison with llama.cpp
+
+Use the identical Qwen3.5-9B-IQ4_XS file with the same eight-client
+barrier, cached streaming completions and exact input IDs. Use
+rounds of 256, 320 and 512 tokens with R starting at zero. Request
+eight greedy outputs, suppress EOS and set repetition penalty to
+one. Both servers use 16 slots and a context flag of 16384, enough
+for every request. GoAI uses fixed planning without speculation.
+For llama-server build 10566 (`bb4caa754`) request 999 GPU layers,
+flash attention and 512 for batch and microbatch. Launch llama.cpp,
+GoAI, GoAI, llama.cpp. Each process began with three 0% GPU samples.
+Medians below are milliseconds across six bursts per stage.
+
+| Stage | Everyone has text, llama.cpp | GoAI | All finished, llama.cpp | GoAI |
+| --- | ---: | ---: | ---: | ---: |
+| New | 10456.5 | 7994.5 | 11588.1 | 8405.2 |
+| Repeat | 338.6 | 88.3 | 1808.6 | 513.6 |
+| Extend | 578.8 | 330.5 | 2049.7 | 740.3 |
+
+All 144 response hashes matched. GoAI got text to everyone sooner
+in 15/18 paired bursts and finished sooner in 17/18. The three
+first-text losses occurred on one 256-token repeat and extensions
+of 256 and 320 tokens. Each had at least one GoAI miss. In this
+sample llama.cpp reported a nonzero hit for all 96 warm requests
+versus 91 for GoAI. This comparison covers one checkpoint and one
+concurrency level.

@@ -2056,7 +2056,13 @@ func TestMetalEvictedPrivatePrompt(t *testing.T) {
 			if len(b.paged.free) != free-1 || b.paged.pages[0][0] != b.paged.pages[1][0] || b.paged.pages[0][1] == b.paged.pages[1][1] {
 				t.Fatal("expected one shared full page and independent tails")
 			}
+			if !b.prefixes[1].idleReplay {
+				t.Fatal("eviction lost the replay marker")
+			}
 			repeat := b.NewSequenceForPrompt(ids)
+			if repeat.(*metalBatchSequence).livePrefix {
+				t.Fatal("restoring an evicted replay would save it again")
+			}
 			defer repeat.Release()
 			if repeat.Len() != end || !slices.Equal(readPagedLogits(t, b, repeat, 11), want) {
 				t.Fatal("replaying the partial page changed logits")

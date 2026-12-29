@@ -35,6 +35,15 @@ func TestIdleReplaySlot(t *testing.T) {
 		b.prefixes[1] = p
 		check(-1)
 	}
+	// A continuation may have advanced one page past a comparable
+	// prompt. Keep it when the incoming scan is substantially shorter.
+	s.length = metalBatchTile / 2
+	b.prefixes[1] = metalSlotPrefix{live: make([]int, s.length+metalKVPageTokens+1), used: 1}
+	check(-1)
+	b.prefixes[1].live = b.prefixes[1].live[:s.length+metalKVPageTokens]
+	check(1)
+	s.length = 0
+	check(-1)
 	b.prefixes[1] = metalSlotPrefix{live: []int{1, 2}, used: 1}
 	check(1)
 	s.cacheBytes = b.snapshotBytes()

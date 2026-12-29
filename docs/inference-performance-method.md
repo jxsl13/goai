@@ -1694,6 +1694,13 @@ Compare complete output and response time in both cases.
      performance. Verify the retained continuations and buffer count.
      [Replays under pressure](perf-notes-omlx.md#replaying-bursts-beyond-the-snapshot-capacity).
 
+138. Sweep replay lengths upward, then return to a shorter request.
+     Record full hits per client and the time until everyone has text.
+     Separate first launch, steady replacement and protected longer
+     histories. Trace ownership when eviction moves a snapshot and
+     assert the input length after constructing token fixtures.
+     [Comparable idle histories](perf-notes-omlx.md#replacing-comparable-idle-histories).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

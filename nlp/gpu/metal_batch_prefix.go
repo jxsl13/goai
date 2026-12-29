@@ -813,7 +813,12 @@ func (b *batchedMetalDecoder) parkPrivatePrompt(owner int, evictBefore uint64) i
 	pool.free = pool.free[:len(pool.free)-1]
 	pool.installPrefix(target, pages, n, tail)
 	b.prefixEpoch++
-	b.prefixes[target] = metalSlotPrefix{live: p.prompt, lora: p.lora, used: b.prefixEpoch}
+	// Eviction leaves a replay for later admission. A zero cutoff
+	// copies the state for a branch that starts immediately.
+	b.prefixes[target] = metalSlotPrefix{
+		live: p.prompt, lora: p.lora, used: b.prefixEpoch,
+		idleReplay: evictBefore != 0 && b.model.denseQwen35(),
+	}
 	return target
 }
 
