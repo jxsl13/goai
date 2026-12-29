@@ -33,6 +33,7 @@ type plannerSettings struct {
 	denseTiles       bool
 	mlx4Experts      bool
 	replayMLX4       bool
+	denseReplays     bool
 	vision           visionMemory
 	draft            *gpu.ModelMemory
 	calibrate        calibrationMode
@@ -272,7 +273,9 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	capacity = selectPool(request, capacity)
 	// At full concurrency no idle slots remain to hold overflow replays.
 	// Keep at least 90% of both automatic context and shared KV when lending.
-	if host.GPUName == "Apple M2 Pro" && user.planning.replayMLX4 && model.MergedExpertRow > 0 &&
+	expertReplays := user.planning.replayMLX4 && model.MergedExpertRow > 0
+	denseReplays := user.planning.denseReplays && !model.RoutedDecode() && shareReplayKV(request) && request.Slots <= 16
+	if host.GPUName == "Apple M2 Pro" && (expertReplays || denseReplays) &&
 		request.Paged && !request.Q8 && user.cachePrompt && len(user.lora) == 0 &&
 		len(user.cpuExpertLayers) == 0 && user.expertCacheMiB == 0 && plan.DraftContext == 0 {
 		trial, fit, reserve := reservePromptReplays(model, user, request)

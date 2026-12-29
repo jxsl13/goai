@@ -819,10 +819,24 @@ func checkRoutedReplays(t *testing.T, b *batchedMetalDecoder, length, clients, s
 // Grow the KV pool between prompt and decode and compare every score
 // with a second pass that starts with the entire pool committed.
 func TestMLXReplayReturnsKVSpace(t *testing.T) {
-	b := openMLX4ExpertBatch(t, 8)
+	checkReplayReturnsKVSpace(t, openMLX4ExpertBatch(t, 8), 4)
+}
+
+func TestDenseMLXReplayReturnsKVSpace(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_MLX_QWEN35_9B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
+	}
+	b := openQwen35MLXBatch(t, path, 16)
+	checkReplayReturnsKVSpace(t, b, 5)
+}
+
+func checkReplayReturnsKVSpace(t *testing.T, b *batchedMetalDecoder, retained int64) {
+	t.Helper()
+	clients := len(b.slots)
 	size := b.snapshotBytes()
-	b.ConfigurePromptReplays(8*size, true)
-	const clients = 8
+	total := int64(clients) * size
+	b.ConfigurePromptReplays(total, true)
 	prompts := make([][]int, clients)
 	inputs := make([][]int32, clients)
 	last := make([]int32, clients)
@@ -852,7 +866,7 @@ func TestMLXReplayReturnsKVSpace(t *testing.T) {
 		}
 		p := b.paged
 		if grow {
-			if int64(b.checkpointBytes) != 8*size {
+			if int64(b.checkpointBytes) != total {
 				t.Fatalf("before growth: %d bytes", b.checkpointBytes)
 			}
 			used := len(p.refs) - len(p.free)
@@ -860,7 +874,7 @@ func TestMLXReplayReturnsKVSpace(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if len(p.refs) != p.layout.pages || int64(b.checkpointBytes) != 4*size {
+		if len(p.refs) != p.layout.pages || int64(b.checkpointBytes) != retained*size {
 			t.Fatalf("committed %d/%d pages with %d replay bytes", len(p.refs), p.layout.pages, b.checkpointBytes)
 		}
 		logits, err := b.Logits(active, last)

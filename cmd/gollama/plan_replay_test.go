@@ -132,3 +132,41 @@ func TestGroupedReplayLayout(t *testing.T) {
 		t.Fatal("accepted incomplete expert bank")
 	}
 }
+
+func TestPlanDensePromptReplays(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{
+		"general.architecture": "qwen35", "qwen35.block_count": uint32(32), "qwen35.embedding_length": uint32(4096),
+	}, Tensors: make(map[string]gguf.QuantTensor)}}
+	for i := range 32 {
+		raw.Tensors[fmt.Sprintf("blk.%d.ffn_gate.weight", i)] = gguf.QuantTensor{GGType: uint32(gguf.MLX4)}
+	}
+	m := plannerFixture(t)
+	m.TrainedContext = 262144
+	m.StatePerStream = (50 << 20) + (256 << 10)
+	cfg := settings{parallel: 16, batchSize: 512, cachePrompt: true, cacheRAMMiB: 8192, speculative: gpu.SpeculativeOff}
+	cfg.planning.denseReplays = denseReplayLayout(raw)
+	check := func(c settings, want int64) {
+		t.Helper()
+		p, err := MakePlan(planningHost(32), m, nil, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.replayBudget != want || p.shareReplayKV != (want > 0) {
+			t.Fatalf("budget %d, shared %v, want %d", p.replayBudget, p.shareReplayKV, want)
+		}
+	}
+	check(cfg, 804<<20)
+	for _, change := range []func(*settings){
+		func(c *settings) { c.totalContext = 8192 },
+		func(c *settings) { c.cacheRAMMiB = 803 },
+		func(c *settings) { c.parallel = 17 },
+		func(c *settings) { c.parallel = 5 },
+	} {
+		c := cfg
+		change(&c)
+		check(c, 0)
+	}
+	delete(raw.Tensors, "blk.31.ffn_gate.weight")
+	cfg.planning.denseReplays = denseReplayLayout(raw)
+	check(cfg, 0)
+}
