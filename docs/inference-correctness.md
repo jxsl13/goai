@@ -219,6 +219,42 @@ the short and long cases respectively. The split control flags only
 49. Keep both results. See the [router sensitivity measurements](perf-notes-omlx.md#qwen36-router-sensitivity-on-m2-pro)
 for the isolated expert substitutions and their limits.
 
+### Score the first differing greedy token
+
+Use this diagnostic when two builds produce different continuations
+on identical token inputs. Request `return_tokens: true` from the
+native `/completion` endpoint with temperature zero. Use the same
+local model, prompt IDs and output length on both builds. Disable
+penalties, constraints and token biases that could change the winner.
+Pair responses by input and trial, never by completion order.
+
+Write one JSON object per line to `pairs.jsonl`. Each field is a
+nonempty array of token IDs. The two output arrays must have equal
+length. This example first differs at output position two.
+
+```json
+{"prompt":[1000,32],"baseline":[11,42],"candidate":[11,43]}
+```
+
+```sh
+python3 internal/benchcompare/mlx_report.py "$MODEL" --paired pairs.jsonl > decisions.json
+python3 internal/benchcompare/mlx_report.py "$MODEL" --paired pairs.jsonl --half-kv > rounded.json
+```
+
+The model directory must declare `vocab_size` in its configuration
+or nested `text_config`. Each differing pair gets a fresh MLX-LM
+cache. Prefill in one pass, then feed the shared output tokens one
+at a time. Stop before the first difference so both choices are
+evaluated on the same history. Record and position numbers start
+at one. The margin is the reference winner's logit minus the
+runner-up's. Each choice reports its token ID, rank and logit gap
+from the winner. Equal logits share a rank.
+
+A successful paired command means the diagnostic ran. Identical
+pairs skip model evaluation and can still be wrong. Use the full
+vocabulary replay above for distribution checks. A small margin
+does not excuse a changed output. See the [9B investigation](perf-notes-omlx.md#first-decision-audit-for-dense-mlx4).
+
 ## Qwen3 CPU and Metal reference selection
 
 Use Qwen3-4B-Instruct-2507 Q4_K_M from the matrix above on a 19-core

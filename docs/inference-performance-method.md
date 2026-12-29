@@ -1808,6 +1808,12 @@ Compare complete output and response time in both cases.
      matches before inspecting whitespace differences.
      [Dense 9B comparison](perf-notes-omlx.md#dense-9b-bursts-on-mlx4-and-iq4_xs).
 
+154. After a batching change, compare the first unequal greedy IDs
+     on the shared history. Check their reference ranks and margin.
+     Vary prefill, decode, output projection and KV storage precision
+     independently. Reject expensive changes that merely move the
+     disagreements. [First-decision audit](perf-notes-omlx.md#first-decision-audit-for-dense-mlx4).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

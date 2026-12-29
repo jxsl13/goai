@@ -6228,3 +6228,67 @@ leading space from the reference and 20 differed further. oMLX
 loaded its vision-language engine while GoAI disabled the vision
 projector. These are HTTP timings for short text requests with
 caching disabled. They include scheduling and streaming overhead.
+
+## First-decision audit for dense MLX4
+
+Investigate the [9B synthetic sweep](#dense-9b-bursts-on-mlx4-and-iq4_xs)
+on a 19-core M2 Pro with Go 1.27.5, MLX 0.32.0 and mlx-lm 0.31.3.
+Compare the original eight-peer rule with the 16-peer rule at
+`3022d8b95`. Use the same MLX4 checkpoint and input IDs. Keep
+the eight-token greedy budget, repeats and five-token extensions.
+The original automatic runs had eleven differing texts out of 1932.
+Capture token IDs separately with `/completion` and `return_tokens`
+at `-np 16 --calibrate off --spec-type none`. Run the narrow rule,
+the current rule twice, then the narrow rule again.
+
+Use [paired MLX-LM replay](inference-correctness.md#score-the-first-differing-greedy-token)
+on equal prompts. The new captures contained 12 differing pairs
+and 1920 identical pairs. The two choices always ranked first and
+second under float32 replay. Nine favored the narrow rule and
+three favored the wider rule. Seven differences started at output
+seven, two at five, two at six and one at the first output. Running
+the paired diagnostic again on the same 1932 records took 6.76 s
+including model load and reproduced the JSON byte for byte.
+
+For the original eleven cases, match the same input IDs and
+the SHA-256 of decoded output text against the new captures from
+either launch. Each original text had one matching token sequence
+in the captures. Text hashes alone cannot prove unique tokenization.
+The matching pairs gave the following first differing decisions.
+
+| Reference | Narrow rule wins | Wider rule wins | Minimum margin | Maximum margin |
+| --- | ---: | ---: | ---: | ---: |
+| FP32 | 9 | 2 | 0.000149 | 0.006876 |
+| FP32 with binary16 KV storage | 9 | 2 | 0.000311 | 0.007050 |
+
+Two differences started at the first output and nine at outputs
+five through seven. Rounding just the keys and values changed
+one of 644 independently generated reference continuations.
+Neither finding identifies which kernel first perturbed the logits.
+
+### Precision experiments
+
+Screen one launch per variant with the same fixed 16-slot settings.
+Use 14 cold bursts of 12 or 16 clients with at most 112 combined
+input rows for the timing medians. Count complete text matches
+against FP32 over all 966 requests including controls and warm
+stages. Times are milliseconds until everyone had text and until
+all clients finished. The experiments used temporary builds.
+
+| FP32 projection change | First text for all | All finished | Matches |
+| --- | ---: | ---: | ---: |
+| Unchanged | 219 | 713 | 948 |
+| Multi-prompt passes at 32–112 rows | 251 | 745 | 947 |
+| Staged 32-row kernel at 3–16 rows | 213 | 979 | 949 |
+| Direct SIMD kernel at 3–16 rows | 214 | 833 | 949 |
+| Direct kernel only for large output heads at 3–16 rows | 212 | 717 | 948 |
+| Direct through 16 rows and staged through 112 | 286 | 906 | 949 |
+
+The direct kernel decoded MLX4 codes into FP32 registers for
+two eight-channel fragments and up to two eight-token tiles.
+The staged version used the existing FP32 projection kernel.
+Row counts select kernels, so the 3–16 row tests can also affect
+short prompt passes. The largest apparent improvement was one
+response and did not justify the added completion time. Keep
+the production kernels unchanged. These one-launch screens do
+not establish a statistically significant ranking.
