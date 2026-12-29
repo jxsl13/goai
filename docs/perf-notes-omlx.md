@@ -3971,3 +3971,75 @@ continuation logit matched the original.
 ```sh
 GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -v -run 'TestMLX4EvictedSharedHeader|TestMetalEvictedSharedHeader'
 ```
+
+## Long shared headers
+
+On `c297a4aaa`, the MLX4 decoder stopped following a checkpoint's
+KV page chain at 512 tokens. That excluded the default periodic
+checkpoint at exactly 512. The policy also protected idle histories
+longer than 512 tokens from replacement by unrelated headers.
+
+Use the [eight-chat protocol](#revisit-older-conversations) on
+Qwen3.6-35B-A3B-4bit, 19-core M2 Pro, 32 GiB and Go 1.27.5.
+Increase the block count to 10 + (J mod 6), giving 659–969 inputs.
+In a single-launch screen, lifting just the chain limit kept zero
+of eight same-order hits and improved reverse-order hits from two
+to four. Letting a comparable idle history yield improved both to
+eight. For checkpoints of at least 512 tokens, allow an older idle
+history up to one 512-row tile longer than the checkpoint to yield.
+Keep the existing protections for active slots, the newest idle
+continuation and private snapshots. Bound the chain walk by the
+number of resident pages and require the root. This leaves the
+memory budget and actual projection widths unchanged.
+
+### Repeated comparison
+
+Launch parent, revision, revision, parent separately for each test.
+Use automatic calibration. All launches used eight slots, 512/256/56
+concurrent, solo and mixed rows and three GPU samples of 0–3% before
+startup. Require 16 outputs. Compare text digests per launch pair,
+network and turn. Use the same-order and reverse revisits above.
+For the continuation test, use 18 + (J mod 6) blocks and include each
+actual generated answer in the follow-up, giving 1187–1497 inputs.
+Disable speculation for both report workloads.
+
+For a separate test with automatic speculation, use README.md for
+even J and nlp/gpu/batch_scheduler_step.go for odd J, from the parent.
+Start the system message with `Task J. Review the following excerpt from FILE. `
+and append 2450 + 220 × J characters starting at offset 810 × J.
+Ask “Explain the purpose.” in ascending order, then “Review the
+limitations.” in separate chats in reverse order.
+
+Medians in ms over 16 paired requests per row. Hits count requests
+with at least one reported cached token.
+
+| Request | Hits out of 16 | First output | Last output |
+| --- | ---: | ---: | ---: |
+| Reports, original order | 0 → 16 | 1125 → 435 | 1331 → 640 |
+| Reports, reverse order | 4 → 16 | 1118 → 436 | 1323 → 642 |
+| Longer continuations | 4 → 16 | 1830 → 458 | 2036 → 666 |
+| Source excerpts | 4 → 16 | 1259 → 595 | 1434 → 772 |
+
+All 112 paired hashes matched, including cold requests. Both first
+and last output improved in all 52 pairs gaining a cache hit.
+Cold medians for first output changed by at most 2.2 ms across the
+three tests. A different access pattern can require replay of an
+older conversation displaced by the shared header.
+
+Run the [eviction checks](#rotation-and-turnover) with the full
+checkpoint and small fixture. At 352, 512 and 1024 tokens each
+restored continuation matched every original logit after the
+snapshot buffer was released. The portable page-chain test checks
+32 through 2048 tokens and rejects a missing intermediate page.
+
+### Mixed lengths
+
+Use the report revisit test with block counts 5, 35, 6, 36, 7,
+37, 5 and 38. Follow task 0 with task 1 in reverse order. Launch
+revision, parent, parent, revision. The revision retained all
+eight short-header hits across the two launches. Six longer
+follow-ups went from zero to 2048 cached tokens. For those six
+pairs median first output fell from 3183 to 470 ms and last output
+from 3393 to 681 ms. Across all 16 follow-ups the median first
+output was almost unchanged at 186 ms because most requests were
+already hits. All 32 hashes matched including the first chats.

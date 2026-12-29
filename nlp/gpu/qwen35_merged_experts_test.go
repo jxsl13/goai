@@ -421,8 +421,8 @@ func TestMetalEvictedSharedHeader(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires paged Metal KV")
 	}
-	raw := batchPrefixFixture(t, "qwen35moe", 512)
-	dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, 512, WithMetalKVPoolTokens(1024))
+	raw := batchPrefixFixture(t, "qwen35moe", 1536)
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, 1536, WithMetalKVPoolTokens(3072))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,11 +438,17 @@ func TestMLX4EvictedSharedHeader(t *testing.T) {
 // must hold an independent copy after the snapshot buffer is released.
 func checkEvictedHeader(t *testing.T, b *batchedMetalDecoder, full bool) {
 	t.Helper()
-	const header = 352
+	for _, header := range []int{352, 512, 1024} {
+		checkEvictedHeaderRows(t, b, full, header)
+	}
+}
+
+func checkEvictedHeaderRows(t *testing.T, b *batchedMetalDecoder, full bool, header int) {
+	t.Helper()
 	ids := make([]int, header+1)
 	input := make([]int32, header)
 	for i := range input {
-		ids[i] = 1 + i%37
+		ids[i] = 1 + (i+header)%37
 		input[i] = int32(ids[i])
 	}
 	ids[header] = 17
@@ -484,6 +490,6 @@ func checkEvictedHeader(t *testing.T, b *batchedMetalDecoder, full bool) {
 		t.Fatalf("restored %d rows, want %d", next.Len(), header)
 	}
 	if got := readPagedLogits(t, b, next, 17); !slices.Equal(got, want) {
-		t.Fatal("restored header changed logits")
+		t.Fatalf("restored %d-token header changed logits", header)
 	}
 }

@@ -1315,10 +1315,12 @@ slot or replace an older parked state. The saved state remains useful
 only while the corresponding KV pages are available.
 
 On M2 Pro, the paged MLX4 expert decoder can also move an evicted
-shared header of 288–480 tokens into idle recurrent storage. The
-decoder prefers keeping a header with no other snapshot over an
-ordinary idle history. An older short conversation may need more
-replay as a result. The slot stays available for active requests.
+shared header of at least 288 tokens into idle recurrent storage.
+The decoder prefers a header with no other snapshot over an ordinary
+idle history. For headers of 512 tokens or more, an older history
+up to 512 tokens longer than the checkpoint can yield its slot and
+need more replay. For shorter headers this limit stays at 512 tokens.
+The slot stays available for active requests.
 Setting `--slot-prompt-similarity 0` keeps recency-based selection
 and disables this transfer.
 
