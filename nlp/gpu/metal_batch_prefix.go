@@ -682,18 +682,25 @@ func (p *metalSlotPrefix) takePrivateState() growBuffer {
 // SetPromptReplayBudget applies the server's memory reservation before
 // scheduling starts. The library default and other model layouts stay fixed.
 func (b *batchedMetalDecoder) SetPromptReplayBudget(bytes int64) {
+	b.ConfigurePromptReplays(bytes, false)
+}
+
+// ConfigurePromptReplays optionally backs the excess above the ordinary
+// allowance with pages that the KV pool has not committed yet.
+func (b *batchedMetalDecoder) ConfigurePromptReplays(bytes int64, shareKV bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.model != nil && b.paged != nil && !b.slotOnly && b.mtp == nil && b.lora == nil && b.model.groupsMLX4Prompt(metalBatchTile/2) &&
 		bytes > metalPrefixCheckpointBytes && bytes <= 2*metalPrefixCheckpointBytes && bytes == int64(len(b.slots))*b.snapshotBytes() {
 		b.replayBudget = int(bytes)
+		b.shareReplayKV = shareKV
 	}
 }
 
 // Use the additional reservation only when concurrent requests exceed
 // the ordinary snapshot capacity. Keep the single-stream schedule intact.
 func (b *batchedMetalDecoder) canGrowReplays(size int) bool {
-	if b.replayBudget == 0 || b.checkpointBytes+size > b.replayBudget || b.paged.pressured() {
+	if b.replayBudget == 0 || b.checkpointBytes+size > b.replayLimit(len(b.paged.refs)) || b.paged.pressured() {
 		return false
 	}
 	active := 0
@@ -1027,6 +1034,18 @@ func (s *metalBatchSequence) rememberShiftState() {
 	defer b.mu.Unlock()
 	if b.model == nil || b.model.qwen35 == nil || s.mtp != nil || b.slots[s.slot] != s || s.shiftState.state.b != nil {
 		return
+	}
+	// Shift state must survive KV growth. Only cache entries can borrow.
+	if b.shareReplayKV {
+		pinned := b.snapshotBytes()
+		for _, seq := range b.slots {
+			if seq != nil {
+				pinned += int64(seq.shiftState.state.n) * 4
+			}
+		}
+		if pinned > metalPrefixCheckpointBytes {
+			return
+		}
 	}
 	state := b.allocatePrefixState()
 	if state.b == nil {

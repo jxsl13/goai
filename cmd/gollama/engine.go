@@ -230,8 +230,8 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 	}
 	limitMLAPrefillWorkspace(dec, plan.mlaPrefillWorkspace)
 	if plan.replayBudget > 0 {
-		if replay, ok := dec.(interface{ SetPromptReplayBudget(int64) }); ok {
-			replay.SetPromptReplayBudget(plan.replayBudget)
+		if replay, ok := dec.(interface{ ConfigurePromptReplays(int64, bool) }); ok {
+			replay.ConfigurePromptReplays(plan.replayBudget, plan.shareReplayKV)
 		}
 	}
 	// Batched decoders select the mode before opening their disk namespace.

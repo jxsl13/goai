@@ -541,11 +541,15 @@ func (p *metalPagedKV) pressured() bool {
 	return p.growthPaused != nil && p.growthPaused()
 }
 
+func (p *metalPagedKV) nextExtentPages() int {
+	return min(p.layout.extent, p.layout.pages-len(p.refs))
+}
+
 func (p *metalPagedKV) grow(d *Decoder) (err error) {
 	if p.pressured() {
 		return errMetalKVGrowthPaused
 	}
-	n := min(p.layout.extent, p.layout.pages-len(p.refs))
+	n := p.nextExtentPages()
 	size := n * metalKVPageTokens * d.kvDim
 	parts := p.layout.parts()
 	allocated := make([]buffer, 0, len(p.slabs)*parts)
@@ -804,6 +808,14 @@ func (b *batchedMetalDecoder) preparePagedSpace(need int) error {
 		}
 		if len(p.free) >= need || growth == 0 {
 			return nil
+		}
+		// Return borrowed bytes before allocating even the first layer.
+		if b.shareReplayKV {
+			next := len(p.refs) + p.nextExtentPages()
+			if !b.reclaimReplayBytes(b.replayLimit(next)) {
+				growthErr = errMetalKVPoolExhausted
+				continue
+			}
 		}
 		// If the device refuses an allocation before the OS delivers its
 		// warning, try the same committed-page fallback.

@@ -1729,6 +1729,12 @@ Compare complete output and response time in both cases.
      pressure fallback alongside cold, repeat and extension timings.
      [Full-concurrency replay planning](perf-notes-omlx.md#full-concurrency-replay-planning-on-m2-pro).
 
+143. Separate reserved, committed and live memory. Measure the fit
+     on identical host budgets, then test a minimum context between
+     the two fits. Force growth during live inference and verify both
+     the byte bound before allocation and every score after growth.
+     [Sharing uncommitted KV capacity](perf-notes-omlx.md#sharing-uncommitted-metal-kv-capacity-with-replays).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -313,6 +313,7 @@ const maxCalibrationPromptRows = 1024
 func calibrationProbePlan(plan Plan, model gpu.ModelMemory, cfg settings, budget int64) (Plan, error) {
 	probe := plan
 	probe.replayBudget = 0
+	probe.shareReplayKV = false
 	probe.Capacity = min(64, plan.Capacity)
 	// Leave a page for the timed steps following the 16K midpoint.
 	probe.MaxContext = min(16*1024+32, plan.MaxContext)

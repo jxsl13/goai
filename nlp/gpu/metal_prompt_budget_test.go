@@ -194,3 +194,100 @@ func TestIdleSlotCacheTrimsSnapshots(t *testing.T) {
 		t.Fatalf("snapshot trim damaged slot KV or live state: %d bytes, pages %v", b.checkpointBytes, p.pages)
 	}
 }
+
+func TestReplayBudgetFollowsKVCommit(t *testing.T) {
+	const size = 64 << 20
+	b := idleSlotCacheFixture()
+	p := b.paged
+	p.layout = metalKVLayout{pages: 7, seed: 3, extent: 2, pageBytes: size}
+	b.shareReplayKV = true
+	b.replayBudget = 8 * size
+	b.checkpointBytes = b.replayBudget
+	if got := b.replayLimit(len(p.refs)); got != 8*size {
+		t.Fatalf("initial limit %d", got)
+	}
+	b.slots = make([]*metalBatchSequence, 8)
+	b.prefixes = make([]metalSlotPrefix, 8)
+	newState := func() growBuffer { return growBuffer{b: &gptStorageBuffer{}, n: size / 4} }
+	for i := range b.slots {
+		b.slots[i] = &metalBatchSequence{decoder: b, slot: i, length: 7}
+	}
+	// One pinned shift, one idle private replay, two page checkpoints
+	// and four active private replays. Only the shift must survive.
+	b.slots[0].shiftState = metalBlockCheckpoint{length: 7, state: newState()}
+	pinned := b.slots[0].shiftState.state.b.(*gptStorageBuffer)
+	b.slots[1] = nil
+	b.prefixes[1] = metalSlotPrefix{live: []int{1, 2}, state: newState(), prompt: []int{1}}
+	for i := 2; i < 4; i++ {
+		p.installCheckpoint(&metalCachedPage{}, i, promptCheckpoint, newState())
+	}
+	for i := 4; i < 8; i++ {
+		b.prefixes[i] = metalSlotPrefix{state: newState(), prompt: []int{1}}
+	}
+	// Verify the cap before the allocator sees the first buffer of each slab.
+	p.slabs = [][]buffer{{&gptStorageBuffer{}, &gptStorageBuffer{}}}
+	p.alloc = func(n, part int) (buffer, error) {
+		if got, want := b.checkpointBytes, b.replayLimit(len(p.refs)+2); got != want {
+			t.Fatalf("allocated KV before trimming: %d bytes, want %d", got, want)
+		}
+		return &gptStorageBuffer{}, nil
+	}
+	if err := b.preparePagedSpace(4); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.refs) != 5 || b.checkpointBytes != 6*size || len(b.prefixes[1].live) != 2 || p.states.Len() != 1 {
+		t.Fatal("wrong first reclamation")
+	}
+	if b.canGrowReplays(size) {
+		t.Fatal("credited free pages in a committed slab")
+	}
+	if err := b.preparePagedSpace(6); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.refs) != 7 || p.states.Len() != 0 || b.checkpointBytes != metalPrefixCheckpointBytes || pinned.releases != 0 {
+		t.Fatal("wrong final reclamation")
+	}
+	for i, seq := range b.slots {
+		if seq != nil && seq.length != 7 {
+			t.Fatalf("rewound slot %d", i)
+		}
+	}
+}
+
+func TestReplayLimitAccountsForPartialSlab(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.replayBudget = 2 * metalPrefixCheckpointBytes
+	b.paged.layout = metalKVLayout{pages: 5, seed: 3, extent: 4, pageBytes: 1 << 20}
+	if b.replayLimit(5) != b.replayBudget {
+		t.Fatal("separate replay budget shrank")
+	}
+	b.shareReplayKV = true
+	if got := b.replayLimit(3); got != metalPrefixCheckpointBytes+2<<20 {
+		t.Fatalf("limit %d", got)
+	}
+	b.checkpointBytes = metalPrefixCheckpointBytes + 1
+	if err := b.preparePagedSpace(4); err == nil || len(b.paged.refs) != 3 {
+		t.Fatal("grew over non-reclaimable storage")
+	}
+}
+
+func TestShiftStateCannotBorrowKV(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.model.qwen35 = &qwen35Decoder{valueHeads: 2048, taps: 1}
+	b.model.blocks = []block{{dnet: &deltaNetBlock{}}}
+	b.shareReplayKV = true
+	b.replayBudget = 2 * metalPrefixCheckpointBytes
+	b.paged.layout.pages = 1 << 20
+	b.checkpointBytes = metalPrefixCheckpointBytes
+	b.slots = make([]*metalBatchSequence, 3)
+	for i := range b.slots {
+		b.slots[i] = &metalBatchSequence{decoder: b, slot: i, length: 32}
+		if i < 2 {
+			b.slots[i].shiftState.state = growBuffer{b: &gptStorageBuffer{}, n: int(b.snapshotBytes() / 4)}
+		}
+	}
+	b.slots[2].rememberShiftState()
+	if b.slots[2].shiftState.state.b != nil || b.checkpointBytes != metalPrefixCheckpointBytes {
+		t.Fatal("allocated non-reclaimable shift state from uncommitted pages")
+	}
+}
