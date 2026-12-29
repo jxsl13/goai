@@ -18,6 +18,15 @@ func TestIdleReplaySlot(t *testing.T) {
 		}
 	}
 	check(1)
+	b.model.nExperts = 256
+	check(-1)
+	b.model.qwen35.mlx4Experts = true
+	b.model.blocks[0].moeBank = tailBank{}
+	check(-1)
+	b.model.blocks[0].moeBank = tailBank{grouped: true}
+	check(1)
+	b.model.nExperts = 0
+	b.model.qwen35.mlx4Experts = false
 	free := b.paged.free
 	b.paged.free = nil
 	s.length = metalKVPageTokens - 2

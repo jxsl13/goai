@@ -5666,3 +5666,114 @@ six bursts per stage. These runs cover one file and concurrency.
 | New | 10427.6 | 7996.1 | 11550.3 | 8411.9 |
 | Repeat | 340.3 | 88.7 | 1813.6 | 513.6 |
 | Extend | 572.0 | 249.9 | 2042.4 | 660.1 |
+
+## Routed replay capacity and idle page eviction
+
+Compare `4e9728b99` on a 19-core M2 Pro, Go 1.27.5. With
+Qwen3.6-35B-A3B-4bit a snapshot takes 62.81 MiB. Four fit in the
+256 MiB pool. Reuse the [idle replay path](#replaying-bursts-beyond-the-snapshot-capacity)
+for resident grouped MLX4 experts that already support sharing
+recurrent state. With eight slots, six active clients can use four
+buffers and two idle slots. Eight active clients have no spare slots.
+
+### Vary client count and history order
+
+Use the [eight-client protocol](#eight-client-measurements) with
+client count K from each case. In round R, give client i a leading
+ID of 1000 + 100R + 10K + i. Repeat history i mod 3 before slicing
+to the requested length minus one. Confirm each exact input count.
+Request eight greedy outputs, repeat, then extend by five tokens.
+Launch revision, parent, parent, revision with automatic planning.
+All selected eight slots, 512 prefill and 56 mixed rows. Each
+launch began with three 0% GPU samples.
+
+Use (clients, inputs) of (4, 64), (5, 64), (6, 64), (6, 128),
+(6, 256), (6, 320), (7, 320), (8, 320), (6, 257) and (6, 512).
+Medians in milliseconds measure from earliest submission to first
+text for everyone and to last text for everyone. A full hit restores
+the original prompt except its last token.
+
+| Clients | Stage | Everyone has text | All finished | Full hits |
+| --- | --- | ---: | ---: | ---: |
+| 5–6 | New | 2363.9 → 2319.4 | 2583.3 → 2525.6 | 0/82 → 0/82 |
+| 5–6 | Repeat | 1610.0 → 50.1 | 1759.0 → 327.0 | 50/82 → 76/82 |
+| 5–6 | Extend | 1169.3 → 138.4 | 1339.2 → 410.9 | 50/82 → 76/82 |
+| 7–8 | Repeat | 2397.6 → 2208.5 | 2593.1 → 2394.2 | 16/30 → 18/30 |
+| 7–8 | Extend | 2530.2 → 2334.5 | 2733.3 → 2508.5 | 16/30 → 18/30 |
+
+All 28 five- and six-client repeats and extensions improved both
+timings. The four-client repeat stayed at 39.5 ms. The eight-client
+extension rose from 2732.7 to 2991.7 ms with the same 8/16 hits.
+Cold timings varied. With six clients and 320 inputs the repeat
+fell from 1791.7 to 50.2 ms. After returning from 320 to 257 inputs,
+both builds hit only 8/12 repeats.
+
+### Preserve the original scan
+
+After the 257-input case, an initial direct test missed on the
+third 512-token replay. Three unreferenced 256-row page snapshots
+remained while active 511-row private snapshots were recycled.
+Before taking an active private state, look for an idle shorter
+prompt checkpoint. Skip queued branches, shared headers and pages
+still referenced by slots. This can trade an older prompt for a
+longer current one. Test with `TestIdlePromptBeforeActiveReplay`.
+
+Run the following with the 35B model path.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^TestRoutedMLXIdleReplays$' -count=1 -v
+```
+
+Also run direct grouped prefill and replay for rounds 1 through 5
+above followed by six clients with 33, 65, 257 and 512 inputs.
+Keep the seed formula with rounds 6–9 for these last four cases.
+Release private slots between cases while retaining published pages.
+Compare all 248,320 vocabulary scores after replaying the sampling
+row and three more steps forced from original greedy IDs. All 212
+vectors matched exactly.
+
+Across the automatic server sweep 326/360 texts matched between
+builds. Repeating the same build across launches changed 13/180
+parent texts and 18/180 revised texts. The parent repeated its
+first answer in 114/120 requests and the revision in 119/120.
+Independent continuous FP32 MLX-LM greedy generation agreed on
+314/360 parent and 315/360 revised texts. Identical replay scores
+for the same scan do not imply identical routing after recomputation
+with a different batch.
+
+### Six clients on the official oMLX bundle
+
+Use the [oMLX 0.8.7 macOS 26–27 release](https://github.com/jundot/omlx/releases/tag/v0.8.7)
+with its VLM engine, eight slots, prompt caching on and isolated
+1 GB SSD and 1 GB hot caches. A 23 GiB guard unloaded the model
+during the trial. Discard those timings. Repeat with a 24.9 GiB
+guard below the reported Metal limit. Neither process reloaded the
+model during measurement. Leave system memory settings unchanged.
+Use GoAI with eight slots, 4096 context, caching on, projector,
+calibration and speculation off. Launch oMLX, GoAI, GoAI, oMLX.
+Initial GPU samples were 0–1%.
+
+Warm each server with one 37-token request. Use six clients for 64,
+128, 256 and 320 inputs. In round J starting at one for timed runs,
+tokenize `Branch {i}. Round {J}. ` followed by ten copies of
+[CONTEXT_TEXT](../internal/benchcompare/serve_workload.py). Take
+the first N tokens, repeat, then use N + 5. Verify the exact IDs
+with the checkpoint tokenizer and oMLX tokenize endpoint before
+the barrier. Send text to oMLX and IDs to GoAI. Require exact usage
+counts and eight outputs with temperature zero and repetition
+penalty one. Medians in milliseconds cover eight bursts per stage.
+
+| Stage | Everyone has text, oMLX | GoAI | All finished, oMLX | GoAI |
+| --- | ---: | ---: | ---: | ---: |
+| New | 3321.7 | 1662.7 | 3508.0 | 1902.5 |
+| Repeat | 447.7 | 49.0 | 870.4 | 315.6 |
+| Extend | 1173.6 | 124.8 | 1352.6 | 390.0 |
+
+GoAI was faster on both measures for all 24 bursts. Both servers
+reported hits for all 96 warm requests. Only 8/144 streamed texts
+matched between servers. Against FP32 MLX-LM, GoAI matched 56/144
+and oMLX 10/144 exactly. Removing leading whitespace from reference
+text explained 42 additional oMLX matches. The parent in two
+additional launches agreed with MLX-LM on 54/144, oMLX on 8/144
+and the revision on 137/144. Treat these as server timings for
+equal input and output token counts. Output equivalence is unresolved.

@@ -6,7 +6,7 @@ import "slices"
 // outnumber snapshot buffers. Keep checkpoints and substantially longer histories.
 func (s *metalBatchSequence) idleReplaySlot(length int, reserved []metalTokenSpan) int {
 	b := s.decoder
-	if b.paged == nil || !b.model.denseQwen35() || b.mtp != nil || b.lora != nil || len(s.media) != 0 ||
+	if b.paged == nil || !b.model.canShareHeaderState() || b.mtp != nil || b.lora != nil || len(s.media) != 0 ||
 		s.maxSnapshots < 0 || s.slotOnlyCache() || b.slotSimilarity != nil && *b.slotSimilarity == 0 {
 		return -1
 	}

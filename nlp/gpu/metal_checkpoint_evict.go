@@ -92,3 +92,21 @@ func (s *metalBatchSequence) canSaveShortCheckpoint() bool {
 	}
 	return used < s.maxSnapshots
 }
+
+// Keep an active request's snapshot when a shorter prompt
+// checkpoint no longer has any slot referencing its KV page.
+func (p *metalPagedKV) idlePromptBefore(rows int) *metalCachedPage {
+	if rows <= metalBatchTile/2 {
+		return nil
+	}
+	for e := p.states.Front(); e != nil; e = e.Next() {
+		entry := e.Value.(*metalCachedPage)
+		if entry.idle == nil || entry.kind != promptCheckpoint || entry.queued {
+			continue
+		}
+		if n := p.sharedHeaderRows(entry); n > 0 && n < rows {
+			return entry
+		}
+	}
+	return nil
+}
