@@ -603,7 +603,7 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 	return err
 }
 
-// A prompt-level choice must fit every layer. The dense MLX4 policy
+// A prompt-level choice must fit every layer. The dense gate policy
 // covers the measured 9B layout. Routed layers use their expert bank.
 func (d *Decoder) shortPromptSampleRows() int {
 	dense := d.denseQwen35()

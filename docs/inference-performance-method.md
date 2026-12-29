@@ -1609,6 +1609,13 @@ Compare complete output and response time in both cases.
      neighboring output widths and include partial final chunks.
      [Narrow four-bit projections](perf-notes-quant-prefill.md#narrow-four-bit-projections).
 
+126. At a precision boundary, retest the scheduling choice for each
+     architecture and weight layout. Include several offsets from
+     natural histories and arithmetic token sequences. Feed both paths
+     the same continuation IDs. For recurrent layers, also restore the
+     state from immediately before sampling and compare the next scores.
+     [Mapped Qwen3.5 IQ4_XS](perf-notes-omlx.md#short-mapped-iq4_xs-prompts-on-qwen35).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
