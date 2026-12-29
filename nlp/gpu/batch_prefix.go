@@ -73,7 +73,11 @@ func (b *batchIteration) nextQwenPromptCheckpoint(pos, promptEnd int) int {
 // prompt ends before the first periodic checkpoint. Save at least half the
 // default interval to justify a snapshot and leave space for the prompt tip.
 func (b *batchIteration) firstSharedChunk(r *scheduledBatchRequest, rows int) bool {
-	return r.pos == 0 && b.needsReplay(r) && !r.mtp && !r.preempted &&
+	return r.pos == 0 && b.canSaveShared(r, rows)
+}
+
+func (b *batchIteration) canSaveShared(r *scheduledBatchRequest, rows int) bool {
+	return b.needsReplay(r) && !r.mtp && !r.preempted &&
 		b.checkpointSlots >= 2 && b.checkpointLimit != 1 &&
 		rows >= qwenPromptCheckpointTokens/2 && rows%sharedPromptBlock == 0 &&
 		rows <= r.sharedPrefix && r.sharedPrefix < b.checkpointSpacing && rows < len(r.history)-1
@@ -98,12 +102,21 @@ func (b *batchIteration) scanHeader(solo bool, rows int) (*batchedMetalDecoder, 
 		return nil, nil
 	}
 	r := b.prefill[0]
-	header := r.sharedPageEnd()
-	if r.drafts || r.background || header >= rows || !b.firstSharedChunk(r, header) {
+	header, chunk := r.sharedPageEnd(), rows
+	// After a hit on the first chunk, capture the new branch at the
+	// same page the merged pass would have retained.
+	if r.pos != 0 {
+		chunk = metalBatchTile / 2
+		if r.pos != chunk || rows > chunk || r.stream == nil || r.stream.CachedPromptTokens() != chunk {
+			return nil, nil
+		}
+		header = r.mergedHeaderEnd()
+	}
+	if r.drafts || r.background || header <= r.pos || header >= r.pos+rows || !b.canSaveShared(r, header) {
 		return nil, nil
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
-	if !ok || !d.model.groupsMLX4Prompt(rows) || !d.canMergeExperts(r.seq, rows) {
+	if !ok || !d.model.groupsMLX4Prompt(rows) || !d.canMergeExperts(r.seq, chunk) {
 		return nil, nil
 	}
 	return d, r.history[:header]

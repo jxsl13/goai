@@ -1277,9 +1277,12 @@ inside a wide prefill pass. A 512-row pass crossing a 454-token
 shared header can retain 448 tokens without splitting the projections.
 With two 256-row chunks sharing expert reads, GoAI can retain 416
 of those tokens. It leaves one extra page to keep short follow-ups
-on the grouped FP32 projection path. This replaces the earlier
-256-token checkpoint, so a different header that branches before
-token 416 may need a fresh prefill.
+on the grouped FP32 projection path. When an idle slot is available,
+GoAI also keeps the 256-token state there for related headers. This
+uses existing recurrent storage and leaves the slot available for new
+requests. The slot may previously have held an older continuation of
+up to 512 tokens. The newest continuation and private checkpoints
+are protected. Reuse depends on both the state and KV pages surviving.
 Restoring a shorter suffix can introduce floating-point differences.
 For a Go scheduler, set `gpu.BatchRequest.SharedPrefix`.
 

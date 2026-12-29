@@ -339,3 +339,80 @@ func checkMLX4SharedScan(t *testing.T, b *batchedMetalDecoder, header, tail int)
 		t.Errorf("tail %d changed the continuation distribution or greedy token", tail)
 	}
 }
+
+// A second header can branch after the first chunk but before the
+// checkpoint in the second chunk. The two states must remain independent.
+func TestMergedHeaderFork(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35moe", 256)
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 3, 256, WithMetalKVPoolTokens(768))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	checkMergedHeaderFork(t, dec.(*batchedMetalDecoder), 64, 96)
+}
+
+func TestMLX4MergedHeaderFork(t *testing.T) {
+	checkMergedHeaderFork(t, openMLX4ExpertBatch(t, 3), 256, 352)
+}
+
+func checkMergedHeaderFork(t *testing.T, b *batchedMetalDecoder, chunk, header int) {
+	t.Helper()
+	held := b.NewSequence()
+	defer held.Release()
+	ids := make([]int, 2*chunk+1)
+	tokens := make([]int32, len(ids))
+	for i := range ids {
+		ids[i] = 1 + (i*i+17*i)%37
+		tokens[i] = int32(ids[i])
+	}
+	leader := b.NewSequenceForPrompt(ids)
+	if err := b.prefillMergedExperts(leader, tokens[:2*chunk], chunk, ids[:header]); err != nil {
+		t.Fatal(err)
+	}
+	if b.paged.states.Len() != 1 || int64(b.checkpointBytes) != b.snapshotBytes() {
+		t.Fatal("expected one allocated checkpoint")
+	}
+	branch := slices.Clone(ids)
+	branch[chunk]++
+	fork := b.NewSequenceForPrompt(branch)
+	if fork == nil {
+		t.Fatal("parked checkpoint consumed the last slot")
+	}
+	if fork.Len() != chunk {
+		t.Fatalf("restored %d rows, want %d", fork.Len(), chunk)
+	}
+	tokens[chunk]++
+	suffix := [][]int32{tokens[chunk : 2*chunk]}
+	if _, _, err := b.prefill([]gpudecode.BatchSequence{fork}, suffix, prefillCache, branch[:header]); err != nil {
+		t.Fatal(err)
+	}
+	got := readPagedLogits(t, b, fork, tokens[2*chunk])
+	fork.Release()
+	leader.Release()
+	old := b.NewSequenceForPrompt(ids)
+	if old.Len() != header {
+		t.Fatalf("lost longer header, restored %d", old.Len())
+	}
+	old.Release()
+	other := b.NewSequenceForPrompt(branch)
+	if other.Len() != header {
+		t.Fatalf("new branch restored %d rows, want %d", other.Len(), header)
+	}
+	other.Release()
+	cold := b.NewSequence()
+	defer cold.Release()
+	if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, [][]int32{tokens[:chunk]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, suffix); err != nil {
+		t.Fatal(err)
+	}
+	want := readPagedLogits(t, b, cold, tokens[2*chunk])
+	if !slices.Equal(got, want) {
+		t.Fatal("parked first chunk changed continuation logits")
+	}
+}

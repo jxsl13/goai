@@ -697,7 +697,7 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 		end := pos + len(prompts[0])
 		if d.qwen35 == nil || len(replay) <= pos || len(replay) >= end ||
 			mode != prefillCache && len(replay) != end-1 ||
-			mode == prefillCache && (pos != 0 || len(replay)%metalKVPageTokens != 0) {
+			mode == prefillCache && (pos%metalKVPageTokens != 0 || len(replay)%metalKVPageTokens != 0) {
 			return nil, nil, fmt.Errorf("nlp/gpu: invalid replay boundary")
 		}
 	}
