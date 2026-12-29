@@ -177,6 +177,14 @@ func (b *batchIteration) keepPromptCheckpoint(pos, end, queued int) bool {
 	}
 	// Keep the last stop in each equal fraction of the eligible range.
 	i := pos/b.checkpointSpacing - (periods - eligible)
+	// When the midpoint has a reserved state, use it instead of the
+	// last stop in its own interval without increasing the number saved.
+	if d, ok := b.mixed.(*batchedMetalDecoder); ok && d.replayDepth >= 3 && queued == 0 {
+		mid := end/2/b.checkpointSpacing - (periods - eligible)
+		if mid > 0 && mid <= eligible && (i-1)*keep/eligible == (mid-1)*keep/eligible {
+			return i == mid
+		}
+	}
 	return i*keep/eligible != (i-1)*keep/eligible
 }
 

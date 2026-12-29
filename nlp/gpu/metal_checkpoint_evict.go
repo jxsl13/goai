@@ -129,11 +129,13 @@ func (b *batchedMetalDecoder) replayVictim() *metalCachedPage {
 			detached = entry
 			continue
 		}
-		if entry.kind >= midpointCheckpoint {
+		if entry.kind >= branchCheckpoint {
 			continue
 		}
 		bit := uint16(1) << entry.owner
-		if seen&bit != 0 {
+		// A protected midpoint covers earlier stops even before
+		// this prompt has reached its tail.
+		if entry.kind != midpointCheckpoint && seen&bit != 0 {
 			redundant = entry
 		}
 		seen |= bit
