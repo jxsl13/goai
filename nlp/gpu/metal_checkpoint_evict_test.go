@@ -172,20 +172,61 @@ func TestDetachedReplay(t *testing.T) {
 	add(branchCheckpoint)
 	promoted := add(tailCheckpoint)
 	p.reuseCheckpoint(promoted, branchCheckpoint)
-	if b.detachedReplay() != nil {
+	if b.replayVictim() != nil {
 		t.Fatal("changed the ordinary eviction policy")
 	}
 	b.replayTails = true
-	if b.detachedReplay() != nil {
+	if b.replayVictim() != nil {
 		t.Fatal("selected queued or shared checkpoint")
 	}
 	promoted.queued = false
-	if b.detachedReplay() != promoted {
+	if b.replayVictim() != promoted {
 		t.Fatal("missed detached branch without a queue dependency")
 	}
 	p.idle.Remove(promoted.idle)
 	promoted.idle = nil
-	if b.detachedReplay() != nil {
+	if b.replayVictim() != nil {
 		t.Fatal("selected checkpoint with a live page")
+	}
+}
+
+func TestReplayVictimKeepsOneStopPerOwner(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.slots = make([]*metalBatchSequence, 16)
+	p := b.paged
+	add := func(owner int, kind checkpointKind) *metalCachedPage {
+		e := &metalCachedPage{}
+		p.installCheckpoint(e, owner, kind, growBuffer{b: &gptStorageBuffer{}, n: 1})
+		return e
+	}
+	first := add(15, periodicCheckpoint)
+	other := add(0, tailCheckpoint)
+	add(15, sharedCheckpoint)
+	add(15, branchCheckpoint)
+	add(15, promptCheckpoint)
+	b.replayTails = true
+	if b.replayVictim() != nil {
+		t.Fatal("counted protected states or another owner's stop")
+	}
+	last := add(15, tailCheckpoint)
+	add(0, tailCheckpoint)
+	if b.replayVictim() != first {
+		t.Fatal("did not select the oldest surplus stop")
+	}
+	p.states.MoveToBack(first.checkpoint)
+	if b.replayVictim() != other {
+		t.Fatal("ignored recency change")
+	}
+	last.idle = p.idle.PushBack(last)
+	if b.replayVictim() != last {
+		t.Fatal("did not prefer a detached page")
+	}
+	last.queued = true
+	if b.replayVictim() != other {
+		t.Fatal("selected a queued page")
+	}
+	b.replayTails = false
+	if b.replayVictim() != nil {
+		t.Fatal("changed the single-state policy")
 	}
 }

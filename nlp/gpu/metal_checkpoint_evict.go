@@ -111,18 +111,35 @@ func (p *metalPagedKV) idlePromptBefore(rows int) *metalCachedPage {
 	return nil
 }
 
-// Prefer detached pages to snapshots that still have a live history.
-// A previous cache hit can promote a tail to a branch. Once detached,
-// only an explicit queue dependency or shared header protects it here.
-func (b *batchedMetalDecoder) detachedReplay() *metalCachedPage {
+// Prefer detached pages. Otherwise take an older intermediate state
+// from a slot with multiple stops, leaving its most recent stop intact.
+// Walk newest to oldest so the last eligible victim is the least recent.
+func (b *batchedMetalDecoder) replayVictim() *metalCachedPage {
 	if !b.replayTails {
 		return nil
 	}
-	for e := b.paged.states.Front(); e != nil; e = e.Next() {
+	var seen uint16 // two-state plans support at most 16 slots
+	var detached, redundant *metalCachedPage
+	for e := b.paged.states.Back(); e != nil; e = e.Prev() {
 		entry := e.Value.(*metalCachedPage)
-		if entry.idle != nil && !entry.queued && entry.kind != sharedCheckpoint {
-			return entry
+		if entry.queued || entry.kind == sharedCheckpoint {
+			continue
 		}
+		if entry.idle != nil {
+			detached = entry
+			continue
+		}
+		if entry.kind >= branchCheckpoint {
+			continue
+		}
+		bit := uint16(1) << entry.owner
+		if seen&bit != 0 {
+			redundant = entry
+		}
+		seen |= bit
 	}
-	return nil
+	if detached != nil {
+		return detached
+	}
+	return redundant
 }

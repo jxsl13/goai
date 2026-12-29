@@ -1041,3 +1041,56 @@ func TestDenseQ4KTailsReturnKVSpace(t *testing.T) {
 	b := openDenseQ4KReplayBatch(t, 4096)
 	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/b.snapshotBytes(), true)
 }
+
+// Save three intermediate stops and a private tail per prompt. Two
+// snapshots per slot suffice for the last full page and exact replay.
+func TestDenseQ4KMultiChunkReplays(t *testing.T) {
+	b := openDenseQ4KReplayBatch(t, 4096)
+	budget := 2 * int64(len(b.slots)) * b.snapshotBytes()
+	b.ConfigurePromptReplays(budget, true)
+	const end = 127
+	prompts := make([][]int, len(b.slots))
+	want := make([][]float32, len(b.slots))
+	for i := range prompts {
+		tokens := make([]int32, end)
+		for j := range tokens {
+			tokens[j] = int32(500 + 200*i + j)
+			prompts[i] = append(prompts[i], int(tokens[j]))
+		}
+		prompts[i] = append(prompts[i], 100)
+		seq := b.NewSequenceForPrompt(prompts[i]).(*metalBatchSequence)
+		if seq.Len() != 0 {
+			t.Fatal("unexpected hit during fill")
+		}
+		for pos := 0; pos < end; pos += 32 {
+			next := min(pos+32, end)
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[pos:next]}); err != nil {
+				t.Fatal(err)
+			}
+			if next < end {
+				kind := tailCheckpoint
+				if pos == 0 {
+					kind = periodicCheckpoint
+				}
+				seq.rememberBlockPrefix(prompts[i][:next], kind)
+			}
+		}
+		seq.RememberPrompt(prompts[i][:end])
+		want[i] = readPagedLogits(t, b, seq, 100)
+		seq.RememberConsumed(prompts[i])
+		seq.Release()
+	}
+	if int64(b.checkpointBytes) > budget {
+		t.Fatal("exceeded planned storage")
+	}
+	for i, prompt := range prompts {
+		seq := b.NewSequenceForPrompt(prompt)
+		defer seq.Release()
+		if seq.Len() != end {
+			t.Fatalf("prompt %d restored %d rows", i, seq.Len())
+		}
+		if !slices.Equal(readPagedLogits(t, b, seq, 100), want[i]) {
+			t.Fatalf("prompt %d changed scores", i)
+		}
+	}
+}

@@ -558,7 +558,7 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int, kind checkpointKi
 		// Preserve the last position of completed requests when the
 		// planned allowance has filled. Keep explicit branches and headers.
 		if b.replayTails && kind < branchCheckpoint &&
-			b.checkpointBytes+int(b.snapshotBytes()) > b.replayLimit(len(b.paged.refs)) && b.detachedReplay() == nil {
+			b.checkpointBytes+int(b.snapshotBytes()) > b.replayLimit(len(b.paged.refs)) && b.replayVictim() == nil {
 			return
 		}
 		b.rememberPagedCheckpoint(s, tokens, kind)
@@ -758,7 +758,7 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 		return growBuffer{b: buf, n: floats}
 	}
 
-	if victim := b.detachedReplay(); victim != nil {
+	if victim := b.replayVictim(); victim != nil {
 		b.spillCheckpoint(victim, false)
 		return b.paged.takeCheckpoint(victim)
 	}
