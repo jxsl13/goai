@@ -1666,6 +1666,13 @@ Compare complete output and response time in both cases.
      independent engine with the same split and with continuous input.
      [Routed suffix measurements](perf-notes-omlx.md#short-routed-mlx4-suffixes).
 
+134. Separate queue admission from scoring eligibility. Enable the
+     default cache, vary the first token to force misses, then replay
+     and extend. Measure the earliest client, the last client to see
+     text, completion and gaps between chunks. Compare a lone request
+     after a burst with one after idle time.
+     [Dense burst measurements](perf-notes-omlx.md#short-dense-bursts-with-prompt-reuse-enabled).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

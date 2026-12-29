@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Let short dense Qwen3.5 Metal requests share the existing admission window with prompt reuse enabled. On M2 Pro with eight simultaneous eight-token MLX4 prompts, automatic time until everyone received text fell from 287.5 to 214.5 ms. The earliest client waited longer for the shared pass (#1928, #2363).
+
 - Score 8–31 new inputs after a prefix hit in one prefill pass on supported paged Metal MLX4 expert models. With automatic planning on M2 Pro, Qwen3.6-35B-A3B first text for 24 new tokens fell from 104.41 to 78.25 ms. Routed follow-ups can differ with rounding (#2363, #1928).
 
 - Reuse live prefixes of 32–255 tokens on supported paged Metal models and recycle short snapshots first under pressure. On M2 Pro, first text for a sibling of a 255-token Qwen3.5-9B MLX4 prefix fell from 709.82 to 45.51 ms. Saving the prefix cost 1.48 ms on the first extension. Routed text can differ from cold prefill (#1928, #2363).
