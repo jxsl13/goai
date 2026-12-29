@@ -74,6 +74,11 @@ func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudeco
 		media.setMedia(r.media)
 	}
 	r.pos = seq.Len()
+	if r.reusePrompt && !r.preempted && !r.mtp && r.pos > 0 && r.pos+1 < r.promptLen {
+		if m, ok := seq.(*metalBatchSequence); ok {
+			m.rememberLivePrefix(r.history[:r.pos])
+		}
+	}
 	if !r.preempted {
 		r.stream.cached.Store(int64(r.pos))
 	}

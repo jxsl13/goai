@@ -2192,3 +2192,85 @@ func TestMetalSlotOnlyCache(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalLivePrefixBranch(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const size = 640
+	raw := batchPrefixFixture(t, "qwen35", size)
+	for _, tc := range []struct {
+		name                string
+		length, limit, want int
+		slotOnly            bool
+	}{
+		{"aligned", 512, 0, 512, false},
+		{"partial", 511, 0, 511, false},
+		{"minimum", 256, 2, 256, false},
+		{"short", 255, 0, 0, false},
+		{"disabled", 512, -1, 0, false},
+		{"byte-limit", 512, 0, 0, false},
+		{"prompt-only", 512, 1, 0, false},
+		{"slot-only", 512, 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(size)}
+			if tc.slotOnly {
+				opts = append(opts, WithMetalSlotOnlyCache())
+			}
+			dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, size, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := BatchSchedulerConfig{ReusePrompt: true, MaxCheckpoints: tc.limit}
+			if tc.name == "byte-limit" {
+				cfg.PromptCacheBytes = dec.(*batchedMetalDecoder).snapshotBytes()
+				cfg.CacheIdleSlots = new(bool)
+			}
+			scheduler, err := NewBatchScheduler(dec, cfg)
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			defer scheduler.Close()
+			run := func(prompt []int, want int) []float64 {
+				t.Helper()
+				sampler := &prefixProbeSampler{}
+				stream, err := scheduler.Submit(t.Context(), BatchRequest{Prompt: prompt, MaxNew: 1, Sampler: sampler})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(t.Context()); err != io.EOF {
+					t.Fatalf("finish: %v", err)
+				}
+				if got := stream.CachedPromptTokens(); got != want {
+					t.Fatalf("prompt length %d reused %d, want %d", len(prompt), got, want)
+				}
+				return sampler.logits
+			}
+			seed := make([]int, tc.length)
+			for i := range seed {
+				seed[i] = 1 + i%29
+			}
+			run(seed, 0)
+			branch := append(slices.Clone(seed), 31, 32, 33)
+			want := run(branch, len(seed))
+			run(append(slices.Clone(seed), 41, 42, 43), tc.want)
+			if tc.want != 0 {
+				// At 511 tokens the first branch also created a full
+				// page checkpoint one token beyond the shared seed.
+				reused := tc.want
+				if tc.length == 511 {
+					reused = 512
+				}
+				got := run(branch, reused)
+				if len(want) == 0 || !slices.Equal(got, want) {
+					t.Fatal("restoring the branch changed continuation scores")
+				}
+			}
+		})
+	}
+}

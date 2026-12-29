@@ -4723,3 +4723,92 @@ continuation test through FP32 MLX-LM 0.31.3 on MLX 0.32.0 with
 the same forced IDs. Both GoAI schedules matched all 756 top
 tokens. Maximum TV against MLX-LM was below 0.01548 for separate
 scoring and 0.01537 for combined scoring.
+
+## Keeping a live Qwen3.5 prefix for sibling requests
+
+The [suffix sweep](#short-dense-qwen35-suffixes) exposed a miss
+on the second branch from a 512-token seed. The seed had a prompt
+checkpoint at 511, immediately before its sampling token. The live
+slot knew all 512 tokens. After a successful extension, its scan
+state had advanced and the private prompt snapshot had been replaced.
+The stored KV pages alone could not restore the recurrent state.
+
+When a longer request actually takes over a live prefix, save the
+current scan before appending. Wait until admission has applied the
+request's cache limits. Skip a restored checkpoint, a preempted
+request and exact replay. Use the existing dense header threshold
+of 256 tokens. Keep the existing paged checkpoint allocator, owner
+limits and eviction policy. A partial page uses the existing copy
+for a writable branch. A trial saving only full pages recovered the
+512-token case but still missed at 511.
+
+For the tested 9B files this can use another 50.25 MiB recurrent
+snapshot within the existing 256 MiB budget and one KV page for an
+unaligned end. Skip slot-only caching, disabled checkpoints, a
+single-checkpoint limit and byte limits below two snapshots. Keep
+routed models, MTP, adapters and media on their existing paths.
+
+### Branch sequence
+
+Compare `13c5eabed` and the revision on a 19-core M2 Pro with
+Go 1.27.5. Use one slot, 4096 context, prompt reuse on, temperature
+zero, repetition penalty one and EOS suppressed. Disable calibration,
+speculation and the projector. Launch parent, revision, revision,
+parent. For each seed length S in 255, 256, 384, 511, 512, 513 and
+1024, send ID S followed by S − 1 IDs from the repeated first
+[dense history](#find-the-crossover). Request one output so that
+the live slot ends exactly at S.
+
+In order, branch from that seed with N = 2, 3 and 5 new tokens.
+Append ID 3000 + N and N − 1 IDs from offset 80 of the third history.
+For each branch, send it, repeat it, then append five tokens from
+offset 110 of the second history. Request four outputs each time.
+Compare text hashes, restored counts and latency at every stage.
+The first extension pays for the snapshot. The three-token branch
+shows whether the seed survived.
+
+### First text after branching
+
+Median milliseconds over two processes per build and file for
+the three-token branch follow. The count column gives the number
+of cached tokens before and after the change on both files.
+
+| Seed | Cached | MLX4 parent | MLX4 revised | IQ4_XS parent | IQ4_XS revised |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 255 | 0 → 0 | 711.20 | 711.99 | 879.09 | 794.06 |
+| 256 | 0 → 256 | 709.99 | 46.04 | 784.75 | 53.62 |
+| 384 | 0 → 384 | 1012.88 | 46.46 | 1147.04 | 54.50 |
+| 511 | 0 → 511 | 1303.21 | 63.73 | 1722.81 | 79.79 |
+| 512 | 0 → 512 | 1307.57 | 46.56 | 1714.55 | 54.78 |
+| 513 | 512 → 513 | 46.36 | 46.29 | 55.06 | 54.74 |
+| 1024 | 992 → 1024 | 158.79 | 49.85 | 162.20 | 54.40 |
+
+At 512 tokens, the first two-token extension rose from 35.11 to
+36.23 ms on MLX4 and 52.93 to 53.80 ms on IQ4_XS. The extra copy
+can cost more than it saves if no sibling arrives or a previous
+checkpoint already covers almost the entire prefix, as at 513.
+The 255-token control keeps the original dispatch.
+
+Repeat on MLX4 with automatic settings, seed lengths 256, 511,
+512 and 1024 and launch order revision, parent, parent, revision.
+All launches chose 16 slots. Three used 512 prefill rows and one
+revision launch used 256. At 512 tokens first text on the sibling
+fell from 1300.99 to 46.55 ms. All 360 paired responses across the
+fixed and automatic runs matched text, including 36 seed pairs.
+No branch, repeat or follow-up lost cached tokens.
+
+### Score and budget checks
+
+Seed a single slot with 256, 270, 383, 480, 511, 512, 513, 544
+and 1024 tokens. Append the first five IDs from the second history,
+then branch with eight IDs from the third, then return to the first
+branch. Use one output each time. Compare all 248320 scores of the
+returning branch against its original live continuation. All 27
+vectors matched exactly across MLX4, IQ4_XS and Q4_K_M on
+Qwen3.5-9B. Snapshot storage peaked at 263454720 bytes per decoder.
+At 511 tokens the sibling reused 511 and the returning branch
+reused its longer 512-token checkpoint.
+
+```sh
+go test -race ./nlp/gpu -run '^Test(MetalLivePrefixBranch|MetalSlotOnlyCache|MetalPromptCheckpointLimit)$' -count=1
+```
