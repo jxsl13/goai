@@ -840,34 +840,42 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
 // Reuse each decoded weight across up to 32 tokens without rounding
 // activations or weights to half. Clamp only the reads of missing rows.
 template <ushort T, ushort C>
-inline void iq4xs_batch_tile(device const float *x, device const uchar *w, device float *out,
+inline void four_bit_batch_tile(device const float *x, device const uchar *w, device float *out,
                              constant Shape &s, uint2 g, ushort lane, ushort sg) {
     uint m = s.tokens, k = s.inputs, n = s.outputs, blocks = k / 256;
     ushort2 pos = fragment_position(lane);
     uint col = (2 * g.x + sg) * C * 8 + pos.x, first = g.y * 8 * T;
-    uint stride = blocks * 136;
+    const uint bytes = iq4nlPrefill ? 144 : q41Prefill ? 160 : 136;
+    uint stride = blocks * bytes;
     simdgroup_float8x8 sum[C][T];
     #pragma clang loop unroll(full)
     for (ushort c = 0; c < C; c++)
         for (ushort t = 0; t < T; t++)
             sum[c][t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
-    // Each 136-byte block has a shared half scale and eight signed
-    // six-bit scale codes. Each code covers four 8-wide products.
+    // IQ4_XS shares a half scale across eight signed
+    // six-bit codes. IQ4_NL and Q4_1 store a scale per 32 weights.
     for (uint i = 0; i < blocks; i++) {
         uint high[C], low[C];
         float d[C];
         #pragma clang loop unroll(full)
         for (ushort c = 0; c < C; c++) {
-            device const uchar *p = w + ulong(col + c * 8) * stride + i * 136;
+            device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes;
+            if (iq4nlPrefill || q41Prefill) continue;
             d[c] = float(*(device const half *)p);
             high[c] = *(device const ushort *)(p + 2);
             low[c] = *(device const uint *)(p + 4);
         }
         #pragma clang loop unroll(disable)
         for (ushort sub = 0; sub < 8; sub++) {
-            float scale[C];
+            float scale[C], bias[C];
             #pragma clang loop unroll(full)
             for (ushort c = 0; c < C; c++) {
+                if (iq4nlPrefill || q41Prefill) {
+                    device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes + sub * (bytes / 8);
+                    scale[c] = float(*(device const half *)p);
+                    if (q41Prefill) bias[c] = float(*(device const half *)(p + 2));
+                    continue;
+                }
                 uint code = ((low[c] >> (4 * sub)) & 15) | (((high[c] >> (2 * sub)) & 3) << 4);
                 scale[c] = d[c] * float(int(code) - 32);
             }
@@ -876,13 +884,17 @@ inline void iq4xs_batch_tile(device const float *x, device const uchar *w, devic
                 simdgroup_float8x8 a[C];
                 #pragma clang loop unroll(full)
                 for (ushort c = 0; c < C; c++) {
-                    device const uchar *p = w + ulong(col + c * 8) * stride + i * 136;
+                    device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes;
                     // Two adjacent bytes give this lane its pair. The first
                     // two products read low nibbles, the next two high.
-                    ushort q = *(device const ushort *)(p + 8 + sub * 16 + (j % 2) * 8 + pos.y);
+                    uint codes = iq4nlPrefill ? 2 + sub * 18 : q41Prefill ? 4 + sub * 20 : 8 + sub * 16;
+                    ushort q = *(device const ushort *)(p + codes + (j % 2) * 8 + pos.y);
                     q >>= 4 * (j / 2);
-                    a[c].thread_elements()[0] = scale[c] * iq4xsLevels[q & 15];
-                    a[c].thread_elements()[1] = scale[c] * iq4xsLevels[(q >> 8) & 15];
+                    for (ushort h = 0; h < 2; h++) {
+                        ushort code = (q >> (8 * h)) & 15;
+                        a[c].thread_elements()[h] = q41Prefill ? scale[c] * float(code) + bias[c]
+                                                              : scale[c] * iq4xsLevels[code];
+                    }
                 }
                 #pragma clang loop unroll(full)
                 for (ushort t = 0; t < T; t++) {
@@ -911,21 +923,21 @@ inline void iq4xs_batch_tile(device const float *x, device const uchar *w, devic
 
 // Zero selects one output fragment and one token tile for narrow
 // projections. Wider grids share each activation across two fragments.
-kernel void iq4xs_batch(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
+kernel void four_bit_batch(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
                         device float *out [[buffer(2)]], constant Shape &s [[buffer(3)]],
                         uint2 group [[threadgroup_position_in_grid]],
                         ushort lane [[thread_index_in_simdgroup]],
                         ushort sg [[simdgroup_index_in_threadgroup]]) {
     if (tokenTiles == 0)
-        iq4xs_batch_tile<1, 1>(x, w, out, s, group, lane, sg);
+        four_bit_batch_tile<1, 1>(x, w, out, s, group, lane, sg);
     else if (tokenTiles == 1)
-        iq4xs_batch_tile<1, 2>(x, w, out, s, group, lane, sg);
+        four_bit_batch_tile<1, 2>(x, w, out, s, group, lane, sg);
     else if (tokenTiles == 2)
-        iq4xs_batch_tile<2, 2>(x, w, out, s, group, lane, sg);
+        four_bit_batch_tile<2, 2>(x, w, out, s, group, lane, sg);
     else if (tokenTiles == 3)
-        iq4xs_batch_tile<3, 2>(x, w, out, s, group, lane, sg);
+        four_bit_batch_tile<3, 2>(x, w, out, s, group, lane, sg);
     else
-        iq4xs_batch_tile<4, 2>(x, w, out, s, group, lane, sg);
+        four_bit_batch_tile<4, 2>(x, w, out, s, group, lane, sg);
 }
 
 // One SIMD group computes 16 outputs across 64 tokens. Both output

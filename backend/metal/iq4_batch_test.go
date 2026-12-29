@@ -3,6 +3,7 @@
 package metal
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -13,34 +14,66 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 )
 
-// IQ4_XS below 32 rows must keep full-precision activations and weights.
+// Four-bit batches below 32 rows must keep full-precision activations and weights.
 // Check every output against float64 accumulation, including the last
 // partially populated tile and a guard row immediately beyond it.
-func TestIQ4XSBatch(t *testing.T) {
+func TestFourBitBatch(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro profiling")
 	}
-	for _, shape := range []struct{ k, n int }{{2048, 512}, {2304, 1056}, {2048, 4096}, {4096, 4096}, {2048, 4097}, {1024, 4096}} {
-		t.Run(fmt.Sprintf("K%d_N%d", shape.k, shape.n), func(t *testing.T) { checkIQ4XSBatch(t, shape.k, shape.n) })
+	for _, format := range []struct {
+		typ    gguf.QuantType
+		name   string
+		upload func([]byte, int, int) (*ResidentQWeight, error)
+	}{
+		{gguf.IQ4_XS, "iq4_xs", UploadQWeightIQ4_XS},
+		{gguf.IQ4_NL, "iq4_nl", UploadQWeightIQ4_NL},
+		{gguf.Q4_1, "q4_1", UploadQWeightQ4_1},
+	} {
+		for _, shape := range []struct{ k, n int }{{2048, 512}, {2304, 1056}, {2048, 4096}, {4096, 4096}, {2048, 4097}, {1024, 4096}} {
+			k, n := shape.k, shape.n
+			t.Run(fmt.Sprintf("%s/K%d_N%d", format.name, k, n), func(t *testing.T) {
+				var raw []byte
+				if format.typ == gguf.Q4_1 {
+					rng := rand.New(rand.NewPCG(2363, 20))
+					raw = make([]byte, (n+1)*k/32*20)
+					for i := 0; i < len(raw); i += 20 {
+						binary.LittleEndian.PutUint16(raw[i:], 0x2000+uint16(rng.IntN(1024)))
+						binary.LittleEndian.PutUint16(raw[i+2:], 0xac00+uint16(rng.IntN(1024)))
+						for j := 4; j < 20; j++ {
+							raw[i+j] = byte(rng.Uint32())
+						}
+					}
+				} else {
+					raw = iq4Blocks(format.typ, n+1, k)
+				}
+				weight, err := format.upload(raw, n+1, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer weight.Close()
+				// Skip whole blocks while retaining four-byte alignment.
+				weight.n = n
+				switch format.typ {
+				case gguf.IQ4_XS:
+					weight.offset = 136
+				case gguf.IQ4_NL:
+					weight.offset = 36
+				case gguf.Q4_1:
+					weight.offset = 20
+				}
+				decoded, err := gguf.Dequantize(raw[weight.offset:][:len(raw)/(n+1)*n], format.typ, n*k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkFourBitBatch(t, k, n, weight, decoded.Storage().F32(), "qmatmul."+format.name+".batch")
+			})
+		}
 	}
 }
 
-func checkIQ4XSBatch(t *testing.T, k, n int) {
+func checkFourBitBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float32, label string) {
 	const rows = 31
-	raw := iq4Blocks(gguf.IQ4_XS, n+1, k)
-	weight, err := UploadQWeightIQ4_XS(raw, n+1, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer weight.Close()
-	// Start one block into the allocation to exercise the encoder offset.
-	weight.n = n
-	weight.offset = 136
-	decoded, err := gguf.Dequantize(raw[136:136+n*k/256*136], gguf.IQ4_XS, n*k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := decoded.Storage().F32()
 	rng := rand.New(rand.NewPCG(2363, 31))
 	input := make([]float32, rows*k)
 	for i := range input {
@@ -88,7 +121,7 @@ func checkIQ4XSBatch(t *testing.T, k, n int) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			batch := slices.ContainsFunc(prof.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "qmatmul.iq4_xs.batch" })
+			batch := slices.ContainsFunc(prof.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == label })
 			if batch != (k >= 2048 && n%32 == 0 && (m >= 8 || n >= 4096)) {
 				t.Fatalf("unexpected dispatch: %v", prof.Events)
 			}
