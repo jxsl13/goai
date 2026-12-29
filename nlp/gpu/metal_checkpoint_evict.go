@@ -28,12 +28,17 @@ func (p *metalPagedKV) oldestCheckpoint(slot int) *metalCachedPage {
 	return oldest
 }
 
+// A queued sibling may already depend on a branch point.
+func (entry *metalCachedPage) recyclableShort() bool {
+	return entry.short && !entry.queued && entry.kind != sharedCheckpoint
+}
+
 // A short prefix is cheap to recompute. Even after a hit, prefer
 // recycling it over displacing a longer conversation or private replay.
 func (p *metalPagedKV) shortCheckpoint(slot int) *metalCachedPage {
 	for e := p.states.Front(); e != nil; e = e.Next() {
 		entry := e.Value.(*metalCachedPage)
-		if entry.short && entry.kind != sharedCheckpoint && (slot < 0 || entry.owner == slot) {
+		if entry.recyclableShort() && (slot < 0 || entry.owner == slot) {
 			return entry
 		}
 	}
@@ -79,7 +84,7 @@ func (s *metalBatchSequence) canSaveShortCheckpoint() bool {
 	for e := b.paged.states.Front(); e != nil; e = e.Next() {
 		entry := e.Value.(*metalCachedPage)
 		if entry.owner == s.slot {
-			if entry.short && entry.kind != sharedCheckpoint {
+			if entry.recyclableShort() {
 				return true
 			}
 			used++

@@ -13,6 +13,7 @@ type metalKVHash [sha256.Size]byte
 type metalCachedPage struct {
 	kind       checkpointKind
 	short      bool // checkpoint covers less than half a prefill tile
+	queued     bool // explicitly saved for a queued branch, not promoted by a hit
 	key        metalKVHash
 	parent     metalKVHash // key of the page before; names no page for the first
 	page       uint32
@@ -268,12 +269,14 @@ func (p *metalPagedKV) reuseCheckpoint(entry *metalCachedPage, kind checkpointKi
 	if entry.state.b == nil {
 		return false
 	}
+	entry.queued = entry.queued || kind == branchCheckpoint
 	entry.kind = max(entry.kind, kind)
 	p.states.MoveToBack(entry.checkpoint)
 	return true
 }
 
 func (p *metalPagedKV) installCheckpoint(entry *metalCachedPage, owner int, kind checkpointKind, state growBuffer) {
+	entry.queued = kind == branchCheckpoint
 	entry.kind = kind
 	entry.owner = owner
 	entry.state = state

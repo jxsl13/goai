@@ -4934,10 +4934,21 @@ models, first look for a short private replay in an idle slot
 at the global limit. A 16-slot trial filled all five buffers with
 private states. Looking only at the shared page table left no room
 for the next branch. If no private candidate exists, prefer the
-oldest short page checkpoint without shared-header priority. At
-the per-slot limit consider only that slot's page checkpoints. Skip a speculative short
+oldest short page checkpoint apart from shared headers and queued
+branch points. At the per-slot limit consider only that slot's page
+checkpoints. Skip a speculative short
 snapshot when no eligible storage is available. Preserve the byte
 limit, shared-header priority and disk spill path.
+
+Run `TestMetalQueuedCheckpointBudget` alongside isolated branch
+measurements. Treating every short non-shared page as cheap to
+evict lost 96- and 108-token hits for siblings already in the queue.
+Protecting every prior branch instead filled the pool after repeated
+hits. The 255-token automatic sibling reverted to a miss at 708 ms.
+Track whether the scheduler explicitly saved a branch for followers.
+Exclude these checkpoints from preferential recycling, while keeping
+ordinary hits eligible. Check both queue behavior and sustained
+reuse after filling the pool.
 
 In revision, parent, parent, revision order the new policy retained
 288, 320 and 384 tokens on both passes. The parent retained only
@@ -5003,3 +5014,9 @@ return to the five-token suffix. Require a seed-length hit each time.
 For all 13 lengths from 32 through 256 in the fixed sweep across
 all three files, every restored vector matched direct continuation
 exactly (39 comparisons of 248,320 scores each).
+
+The tables describe the initial short-prefix policy. After protecting
+queued checkpoints, the automatic dense 255-token sibling took
+46.75 ms versus 707.59 ms on the parent. All 200 dense automatic
+and 60 pressure requests on the revision reproduced the original
+candidate's cached counts and text hashes.

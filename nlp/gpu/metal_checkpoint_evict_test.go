@@ -47,6 +47,14 @@ func TestShortCheckpointPressure(t *testing.T) {
 	if s.canSaveShortCheckpoint() {
 		t.Fatal("evicted a long or shared checkpoint")
 	}
+	shared.kind = tailCheckpoint
+	if !b.paged.reuseCheckpoint(shared, branchCheckpoint) {
+		t.Fatal("missed the existing tail")
+	}
+	if s.canSaveShortCheckpoint() {
+		t.Fatal("selected a queued branch")
+	}
+	shared.kind = sharedCheckpoint
 	other := add(1, true, promptCheckpoint)
 	if s.canSaveShortCheckpoint() {
 		t.Fatal("borrowed capacity from a different slot at the per-slot limit")
@@ -63,7 +71,8 @@ func TestShortCheckpointPressure(t *testing.T) {
 		t.Fatal("displaced a protected entry or changed accounting")
 	}
 	s.maxSnapshots = 3
-	own := add(0, true, branchCheckpoint)
+	own := add(0, true, tailCheckpoint)
+	own.kind = branchCheckpoint // promoted on a hit
 	want = own.state
 	if !s.canSaveShortCheckpoint() || s.promptState() != want {
 		t.Fatal("did not recycle within the owning slot")
