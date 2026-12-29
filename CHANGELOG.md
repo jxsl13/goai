@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Score fresh Qwen3.5-9B IQ4_XS prompts of 2–64 inputs in one paged Metal pass on M2 Pro. At 32 inputs median first text fell from 144.43 to 104.21 ms. Rounding can differ (#1928, #2363).
+
 - On M2 Pro, reuse four-bit weights in smaller FP32 batches and score eligible short Llama prompts in one pass. Median first text for seven TinyLlama Q4_1 inputs fell from 32.72 to 10.05 ms. Rounding can differ (#1928, #2363).
 
 - Score the final token of eligible short Llama prompts during paged Metal prefill on M2 Pro. With eight TinyLlama Q4_1 inputs, median first text fell from 36.19 to 10.04 ms. Rounding can differ. The 32-input precision boundary keeps separate decode (#1928, #2363).

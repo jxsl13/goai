@@ -533,17 +533,39 @@ func TestDenseMLXShortPrompt(t *testing.T) {
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
 	}
-	checkMLXShortPrompt(t, openQwen35MLXBatch(t, path, 2), 2, 24)
+	checkQwen35ShortPrompt(t, openQwen35MLXBatch(t, path, 2), 2, 24)
+}
+
+func TestDenseIQ4XSShortPrompt(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_IQ4_XS_QWEN35_9B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_IQ4_XS_QWEN35_9B")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, 2048, WithMetalKVPoolTokens(4096))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	if b.predictPrompt(65, 0, false) || b.predictPrompt(32, 1, false) || b.predictPrompt(32, 0, true) {
+		t.Fatal("combined scoring outside the fresh IQ4_XS prompt range")
+	}
+	checkQwen35ShortPrompt(t, b, 2, 64)
 }
 
 func TestRoutedMLXShortPrompt(t *testing.T) {
-	checkMLXShortPrompt(t, openMLX4ExpertBatch(t, 2), 8, 31)
+	checkQwen35ShortPrompt(t, openMLX4ExpertBatch(t, 2), 8, 31)
 }
 
 // Compare an ordinary prefill followed by a separate sampling row with
 // scoring the prompt in one pass. Repeat using the saved state immediately
 // before the last prompt token to exercise the replay boundary.
-func checkMLXShortPrompt(t *testing.T, b *batchedMetalDecoder, first, limit int) {
+func checkQwen35ShortPrompt(t *testing.T, b *batchedMetalDecoder, first, limit int) {
 	t.Helper()
 	if b.freshSampleRows != limit {
 		t.Fatalf("got %d fresh rows", b.freshSampleRows)

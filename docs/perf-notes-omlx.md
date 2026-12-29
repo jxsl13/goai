@@ -4309,3 +4309,91 @@ Launch revision, parent, parent, revision. The rendered prompts had
 16–20 tokens. All 24 pairs had zero cached tokens and identical text.
 First output improved in each pair, from a median 83.81 to 77.30 ms.
 Last output moved from 280.60 to 276.21 ms.
+
+## Short mapped IQ4_XS prompts on Qwen3.5
+
+Compare `96f627911` on a 19-core M2 Pro, Go 1.27.5, with
+Qwen3.5-9B-IQ4_XS.gguf. All 32 feed-forward gates are mapped
+4096-input, 12288-output IQ4_XS projections. Use the existing
+dense Qwen3.5 sampling path for fresh single prompts from two
+through 64 inputs. Preserve the checks for paged F16 KV, media,
+adapters, control vectors, drafting, MTP and restored prefixes.
+Other gate shapes and formats do not opt in through this policy.
+
+The separate pass rereads the weights for the last token. The
+saving shrinks when that token starts an additional tile. At 65
+inputs the discovery medians were 204.47 and 204.71 ms. At 32
+inputs, including the final token switches the main projections
+from FP32 matrix tiles to binary16 operands. A [TinyLlama trial](perf-notes-quant-prefill.md#scoring-short-llama-prompts)
+changed a greedy decision at this boundary. Test the actual
+checkpoint before enabling the combined path.
+
+### Vocabulary and replay
+
+Use the [dense histories](#find-the-crossover), lengths 2–64
+and offsets 0, 31 and 77. Start a new paged sequence per path.
+Score the first output and three continuation steps. At each step
+feed both paths the greedy ID from separate scoring. For extra
+32-input cases, take slices from all three arrays at offsets
+0 through 152 with stride four. Deduplicate these slices within
+the extra set. Add 24 prompts with IDs 1000 + 17 × position +
+73 × prompt index, counting from zero. The extra set can overlap
+the original sweep.
+
+Across 2268 vocabulary pairs in the width sweep and 536 extra
+pairs, all top tokens matched. Minimum cosine exceeded 0.9999948
+and maximum total variation stayed below 0.003008. Rounding
+changed low bits. The replay check compares a fresh combined pass
+and the state saved just before sampling against separate scoring
+at each eligible length.
+
+```sh
+GOAI_TEST_IQ4_XS_QWEN35_9B="$MODEL" go test ./nlp/gpu -run '^TestDenseIQ4XSShortPrompt$' -count=1 -v
+```
+
+### Server measurements
+
+Use the [fixed comparison](#find-the-crossover) with two measured
+histories in opposite length orders. Warm on the third at lengths
+2, 3, 8, 9, 10, 16, 17, 18, 24, 25, 26, 31, 32, 33, 40, 41,
+48, 49, 56, 57, 64 and 65. Time all lengths from 1 through 65.
+Launch parent, revision, revision, parent. Each cell below shows
+median milliseconds to first nonempty text.
+
+| Inputs | Parent | Combined |
+| ---: | ---: | ---: |
+| 2 | 52.04 | 50.20 |
+| 8 | 74.95 | 52.51 |
+| 16 | 98.39 | 75.93 |
+| 24 | 120.45 | 98.23 |
+| 25 | 120.41 | 120.78 |
+| 32 | 144.43 | 104.21 |
+| 48 | 164.59 | 142.85 |
+| 64 | 203.88 | 182.02 |
+| 65 | 204.25 | 204.65 |
+
+First text arrived sooner on 249 of 252 eligible pairs. The
+pooled median fell from 144.45 to 122.03 ms. At 25 inputs, the
+extra tile erased the saving. All 260 response digests matched
+including the controls.
+
+Repeat the [automatic comparison](#automatic-serving-and-prompt-reuse)
+with lengths 2, 3, 4, 5, 7, 8, 9, 10, 12, 16, 17, 18, 21, 24,
+25, 26, 29, 31, 32, 33, 34, 40, 41, 48, 49, 56, 57, 64 and 65.
+Launch revision, parent, parent, revision. Each chose a single
+slot with 262144 context, 512 prefill rows and automatic speculation.
+All 348 pairs matched text and cached counts. Across 112 eligible
+fresh requests, median first text fell from 122.21 to 103.03 ms
+and last text from 316.34 to 294.72 ms. First text changed from
+30.47 to 30.45 ms on repeats and 75.77 to 75.71 ms on extensions.
+
+Run llama-server `bb4caa754` twice on the identical GGUF after
+the GoAI sweeps. Use the fixed protocol above, 999 requested GPU
+layers, flash attention on, 512 batch and microbatch, one slot,
+4096 context and prompt caching off. All 260 response hashes
+matched. GoAI had lower median first-text latency at all 65
+lengths. At 32 inputs llama.cpp took 222.99 ms and GoAI took
+104.21 ms. The servers ran in separate processes at different
+times. This result applies to this GGUF and workload. The
+[native oMLX comparison](#dense-9b-comparison-with-omlx-087)
+uses a different four-bit checkpoint.

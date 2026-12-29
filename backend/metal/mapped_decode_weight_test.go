@@ -457,3 +457,24 @@ func TestMappedLlamaPromptMinRows(t *testing.T) {
 		}
 	}
 }
+
+func TestMappedShortPromptSampleRows(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	for _, tc := range []struct {
+		qt         uint32
+		k, n, want int
+	}{
+		{qtIQ4_XS, 4096, 12288, 64},
+		{qtIQ4_XS, 2048, 12288, 0},
+		{qtIQ4_XS, 4096, 4096, 0},
+		{qtIQ4_NL, 4096, 12288, 0},
+		{qtQ4_K, 4096, 12288, 0},
+	} {
+		w := mappedDecodeWeight{qt: tc.qt, k: tc.k, n: tc.n}
+		if got := w.ShortPromptSampleRows(); got != tc.want {
+			t.Errorf("type %d, %dx%d: got %d, want %d", tc.qt, tc.k, tc.n, got, tc.want)
+		}
+	}
+}
