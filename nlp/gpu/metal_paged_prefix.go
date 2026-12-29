@@ -12,6 +12,8 @@ type metalKVHash [sha256.Size]byte
 
 type metalCachedPage struct {
 	kind       checkpointKind
+	short      bool // checkpoint covers less than half a prefill tile
+	queued     bool // explicitly saved for a queued branch, not promoted by a hit
 	key        metalKVHash
 	parent     metalKVHash // key of the page before; names no page for the first
 	page       uint32
@@ -68,7 +70,7 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 		key := metalPrefixHash(seq.cachedHash, tokens[first:first+metalKVPageTokens])
 		if p.byHash[key] == nil {
 			page := p.pages[seq.slot][index]
-			entry := &metalCachedPage{key: key, parent: seq.cachedHash, page: page}
+			entry := &metalCachedPage{key: key, parent: seq.cachedHash, page: page, short: first+metalKVPageTokens < metalBatchTile/2}
 			p.pageCache[page] = entry
 			p.byHash[key] = entry
 		}
@@ -225,7 +227,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 			if !ok {
 				return
 			}
-			entry = &metalCachedPage{key: key, parent: parent.key, page: page}
+			entry = &metalCachedPage{key: key, parent: parent.key, page: page, short: len(tokens) < metalBatchTile/2}
 			entry.idle = p.idle.PushBack(entry)
 			p.pageCache[page] = entry
 			p.byHash[key] = entry
@@ -267,12 +269,14 @@ func (p *metalPagedKV) reuseCheckpoint(entry *metalCachedPage, kind checkpointKi
 	if entry.state.b == nil {
 		return false
 	}
+	entry.queued = entry.queued || kind == branchCheckpoint
 	entry.kind = max(entry.kind, kind)
 	p.states.MoveToBack(entry.checkpoint)
 	return true
 }
 
 func (p *metalPagedKV) installCheckpoint(entry *metalCachedPage, owner int, kind checkpointKind, state growBuffer) {
+	entry.queued = kind == branchCheckpoint
 	entry.kind = kind
 	entry.owner = owner
 	entry.state = state

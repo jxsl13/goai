@@ -27,3 +27,68 @@ func (p *metalPagedKV) oldestCheckpoint(slot int) *metalCachedPage {
 	}
 	return oldest
 }
+
+// A queued sibling may already depend on a branch point.
+func (entry *metalCachedPage) recyclableShort() bool {
+	return entry.short && !entry.queued && entry.kind != sharedCheckpoint
+}
+
+// A short prefix is cheap to recompute. Even after a hit, prefer
+// recycling it over displacing a longer conversation or private replay.
+func (p *metalPagedKV) shortCheckpoint(slot int) *metalCachedPage {
+	for e := p.states.Front(); e != nil; e = e.Next() {
+		entry := e.Value.(*metalCachedPage)
+		if entry.recyclableShort() && (slot < 0 || entry.owner == slot) {
+			return entry
+		}
+	}
+	return nil
+}
+
+// A multi-slot server can fill its entire snapshot pool with
+// private replay states. Keep live requests out of this search.
+func (b *batchedMetalDecoder) idleShortPrompt() int {
+	oldest := -1
+	for i := range min(len(b.prefixes), len(b.slots)) {
+		p := &b.prefixes[i]
+		if b.slots[i] == nil && p.state.b != nil && len(p.prompt) < metalBatchTile/2 &&
+			(oldest < 0 || p.used < b.prefixes[oldest].used) {
+			oldest = i
+		}
+	}
+	return oldest
+}
+
+func (b *batchedMetalDecoder) preferShortCheckpoints() bool {
+	return b.paged != nil && b.mtp == nil && b.lora == nil && b.model.canShareHeaderState()
+}
+
+// Only use spare capacity or another short snapshot. Check before
+// publishing pages so a declined snapshot costs no KV or state copy.
+func (s *metalBatchSequence) canSaveShortCheckpoint() bool {
+	b := s.decoder
+	size := b.snapshotBytes()
+	if s.cacheBytes > 0 && int64(b.checkpointBytes)+size > s.cacheBytes {
+		return false
+	}
+	if int64(b.checkpointBytes)+size > metalPrefixCheckpointBytes && b.paged.shortCheckpoint(-1) == nil && b.idleShortPrompt() < 0 {
+		return false
+	}
+	if s.maxSnapshots == 0 {
+		return true
+	}
+	used := 0
+	if b.prefixes[s.slot].state.b != nil {
+		used++
+	}
+	for e := b.paged.states.Front(); e != nil; e = e.Next() {
+		entry := e.Value.(*metalCachedPage)
+		if entry.owner == s.slot {
+			if entry.recyclableShort() {
+				return true
+			}
+			used++
+		}
+	}
+	return used < s.maxSnapshots
+}

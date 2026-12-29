@@ -497,16 +497,24 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 // The prompt checkpoint ends before the sampling token.
 // Save the current scan before appending, so a sibling can reuse it.
 func (s *metalBatchSequence) rememberLivePrefix(tokens []int) {
+	if !s.livePrefix || len(tokens) < metalKVPageTokens || s.maxSnapshots < 0 || s.maxSnapshots == 1 {
+		return
+	}
 	b := s.decoder
-	if !s.livePrefix || b.paged == nil || b.mtp != nil || b.lora != nil || len(s.media) != 0 ||
-		len(tokens) < metalBatchTile/2 || s.slotOnlyCache() || !b.model.canShareHeaderState() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.paged == nil || b.mtp != nil || b.lora != nil || len(s.media) != 0 || s.slotOnlyCache() ||
+		!b.model.canShareHeaderState() || b.slots[s.slot] != s || len(tokens) != s.length {
 		return
 	}
 	// Leave space for the new prompt's own replay state.
-	if s.maxSnapshots < 0 || s.maxSnapshots == 1 || s.cacheBytes > 0 && s.cacheBytes < 2*b.snapshotBytes() {
+	if s.cacheBytes > 0 && s.cacheBytes < 2*b.snapshotBytes() {
 		return
 	}
-	s.rememberBlockPrefix(tokens, tailCheckpoint)
+	if len(tokens) < metalBatchTile/2 && !s.canSaveShortCheckpoint() {
+		return
+	}
+	b.rememberPagedCheckpoint(s, tokens, tailCheckpoint)
 }
 
 // rememberBlockPrefix retains recurrent state at a committed page or fork
@@ -613,6 +621,12 @@ func (s *metalBatchSequence) promptState() growBuffer {
 			}
 			count++
 			if count == s.maxSnapshots {
+				if b.preferShortCheckpoints() {
+					if short := b.paged.shortCheckpoint(s.slot); short != nil {
+						b.spillCheckpoint(short, false)
+						return b.paged.takeCheckpoint(short)
+					}
+				}
 				// As with the global budget, prefer an older private
 				// prompt over a shared branch needed by another request.
 				if p.state.b != nil {
@@ -656,12 +670,23 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 	// All snapshots on this decoder have the same size. Transfer an
 	// evicted buffer without changing the budget. The caller overwrites
 	// its complete recurrent state and convolution history before reuse.
-	// Prefer a private snapshot over a page usable by any slot.
+	// Choose a short victim first, then use the same parking and
+	// spill logic as for ordinary eviction.
 	oldest := -1
-	for i := range b.prefixes {
-		p := &b.prefixes[i]
-		if (p.state.b != nil || len(p.blocks) > 0) && (oldest < 0 || p.used < b.prefixes[oldest].used) {
-			oldest = i
+	var entry *metalCachedPage
+	if b.preferShortCheckpoints() {
+		oldest = b.idleShortPrompt()
+		if oldest < 0 {
+			entry = b.paged.shortCheckpoint(-1)
+		}
+	}
+	if oldest < 0 && entry == nil {
+		// Prefer a private snapshot over a page usable by any slot.
+		for i := range b.prefixes {
+			p := &b.prefixes[i]
+			if (p.state.b != nil || len(p.blocks) > 0) && (oldest < 0 || p.used < b.prefixes[oldest].used) {
+				oldest = i
+			}
 		}
 	}
 	if oldest >= 0 {
@@ -674,7 +699,9 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 		return p.takePrivateState()
 	}
 	if b.paged != nil && b.paged.states.Len() > 0 {
-		entry := b.paged.oldestCheckpoint(-1)
+		if entry == nil {
+			entry = b.paged.oldestCheckpoint(-1)
+		}
 		if !b.parkEvictedCheckpoint(entry) && entry.kind == promptCheckpoint &&
 			entry.owner < len(b.paged.pages) && slices.Contains(b.paged.pages[entry.owner], entry.page) {
 			if state := b.recyclePeriodic(entry.owner); state.b != nil {
