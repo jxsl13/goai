@@ -1645,6 +1645,13 @@ Compare complete output and response time in both cases.
      continuation and test under constrained snapshot budgets.
      [Live Qwen3.5 prefixes](perf-notes-omlx.md#keeping-a-live-qwen35-prefix-for-sibling-requests).
 
+131. For a routed cache hit, compare direct live continuation,
+     restoration after a sibling and cold recomputation. Keep the
+     seed and next tokens identical. Compare every score before
+     drawing the next token and stop at the first differing history.
+     Check an independent engine with both split and continuous input.
+     [Direct continuation as a cache oracle](perf-notes-omlx.md#direct-continuation-as-a-cache-oracle).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -4812,3 +4812,96 @@ reused its longer 512-token checkpoint.
 ```sh
 go test -race ./nlp/gpu -run '^Test(MetalLivePrefixBranch|MetalSlotOnlyCache|MetalPromptCheckpointLimit)$' -count=1
 ```
+
+## Live prefixes on routed MLX4
+
+Apply the [live branch protocol](#branch-sequence) to
+Qwen3.6-35B-A3B-4bit on a 19-core M2 Pro, Go 1.27.5.
+Compare `2bed78cca` with retaining live recurrent state for the
+grouped MLX4 expert path. A checkpoint at 256 tokens can preserve
+an actual continuation. The [idle slot policy](#retaining-evicted-shared-headers)
+still reserves that boundary for a merged pass. Keep the existing
+snapshot limits and fallbacks. Each additional snapshot here costs
+62.81 MiB within the 256 MiB budget. An unaligned end can also
+require a KV page copy.
+
+### Serving results
+
+Median milliseconds to first text over two processes per build.
+The first extension has two new tokens. Its sibling has three.
+The last column reports sibling hits in tokens.
+
+| Seed | First extension | Sibling | Cached |
+| ---: | ---: | ---: | ---: |
+| 255 | 32.14 → 32.25 | 410.32 → 411.71 | 0 → 0 |
+| 256 | 28.50 → 31.74 | 408.93 → 39.86 | 0 → 256 |
+| 384 | 29.44 → 31.21 | 553.57 → 37.72 | 0 → 384 |
+| 511 | 30.59 → 31.13 | 716.87 → 45.93 | 0 → 511 |
+| 512 | 30.07 → 30.52 | 717.97 → 38.28 | 0 → 512 |
+| 513 | 29.05 → 32.36 | 45.18 → 37.95 | 512 → 513 |
+| 1024 | 29.61 → 30.97 | 156.40 → 38.22 | 992 → 1024 |
+
+The first extension can pay for a snapshot even when no sibling
+arrives. All 14 seeds and 122 of 126 subsequent responses matched
+text. The five-token branch after 511 inputs and its immediate
+repeat differed in both process pairs. Neither build changed its
+answer on repeat. No request lost cached tokens.
+
+With automatic planning, repeat at 256, 511, 512 and 1024 inputs
+in revision, parent, parent, revision order. Each launch chose
+eight slots, 512 prefill rows and 56 mixed rows. The three-token
+sibling at 512 inputs fell from 720.60 to 39.86 ms. All 80 response
+pairs including seeds matched. The automatic parent returned the same
+text as the revision on the five-token branch at 511.
+
+### Direct continuation as a cache oracle
+
+Compare three histories in separate single-slot processes. Use
+the same seeds and five-token branch, adding seed lengths 270,
+383, 480 and 544 and omitting 255. In the first process follow
+each seed directly with the five-token branch. In the second,
+run the two- and three-token branches, repeats and follow-ups
+first. In the third, evaluate the five-token branch cold. Generate
+four greedy outputs and save all 248320 scores per step.
+
+The direct and restored runs produced byte-identical scores on
+all 40 rows. Cold evaluation can use different projection widths
+and change expert selection. At 511 inputs its second token was
+1267, while direct and restored scoring both chose 2738. FP32
+MLX-LM 0.31.3 on MLX 0.32.0 chose 4532 with both a split and an
+uninterrupted prompt. Stop comparing after a token differs to
+avoid comparing different histories.
+
+For the 38 comparable rows force the direct IDs into MLX-LM
+after the initial scores. With the split prompt the restored and
+cold runs each matched 36 reference winners. Two restored and
+four cold rows missed the cosine ≥ 0.995 or total variation ≤ 0.10
+checks. The worst restored cosine was 0.99029 and maximum TV
+was 0.13788. Cache fidelity and cross-engine agreement are
+separate results for this model.
+
+### Natural-language control
+
+Use 12 reports of 256, 270, 300, 351, 384, 420, 479, 480, 500,
+511, 512 and 544 tokens. Start with `Report J. Read these notes on weekly library transfers. `
+where J starts at one, then repeat CONTEXT_TEXT ten times. Truncate
+to the requested length and replace the last ID with a period.
+After the one-output seed, first append ` Give a short title for the report.\nTitle`.
+Then branch from the seed with one of ` Which items are exchanged?\nAnswer`,
+` What metrics are tracked?\nAnswer` and ` How often are results reported?\nAnswer`
+in rotation. Use actual newlines and request eight greedy outputs.
+
+Run a separate parent process without the title request as a live
+control. All 12 revised branches recovered the full seed. The
+parent with the title request had 11 misses and one partial hit.
+Median first text across the 12 questions was 574.49 ms on the
+parent, 54.67 ms after restoration and 50.88 ms on the direct
+continuation. All 12 eight-token responses matched across the three
+runs and split-input FP32 MLX-LM. The responses include formatting
+tokens, so this check says little about longer answers.
+
+Run the live branch test with the 35B MLX checkpoint in MODEL35.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^Test(RoutedMLXLivePrefixBranch|MetalLivePrefixBranch|RoutedLiveHeaderPolicy)$' -count=1
+```

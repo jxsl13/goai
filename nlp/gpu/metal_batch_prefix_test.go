@@ -2233,44 +2233,62 @@ func TestMetalLivePrefixBranch(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer scheduler.Close()
-			run := func(prompt []int, want int) []float64 {
-				t.Helper()
-				sampler := &prefixProbeSampler{}
-				stream, err := scheduler.Submit(t.Context(), BatchRequest{Prompt: prompt, MaxNew: 1, Sampler: sampler})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := stream.Next(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := stream.Next(t.Context()); err != io.EOF {
-					t.Fatalf("finish: %v", err)
-				}
-				if got := stream.CachedPromptTokens(); got != want {
-					t.Fatalf("prompt length %d reused %d, want %d", len(prompt), got, want)
-				}
-				return sampler.logits
-			}
-			seed := make([]int, tc.length)
-			for i := range seed {
-				seed[i] = 1 + i%29
-			}
-			run(seed, 0)
-			branch := append(slices.Clone(seed), 31, 32, 33)
-			want := run(branch, len(seed))
-			run(append(slices.Clone(seed), 41, 42, 43), tc.want)
-			if tc.want != 0 {
-				// At 511 tokens the first branch also created a full
-				// page checkpoint one token beyond the shared seed.
-				reused := tc.want
-				if tc.length == 511 {
-					reused = 512
-				}
-				got := run(branch, reused)
-				if len(want) == 0 || !slices.Equal(got, want) {
-					t.Fatal("restoring the branch changed continuation scores")
-				}
-			}
+			checkLivePrefixBranch(t, scheduler, tc.length, tc.want)
 		})
+	}
+}
+
+func TestRoutedMLXLivePrefixBranch(t *testing.T) {
+	b := openMLX4ExpertBatch(t, 1)
+	scheduler, err := NewBatchScheduler(b, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scheduler.Close()
+	for _, length := range []int{256, 511, 512, 1024} {
+		checkLivePrefixBranch(t, scheduler, length, length)
+	}
+}
+
+func checkLivePrefixBranch(t *testing.T, scheduler *BatchScheduler, length, hit int) {
+	t.Helper()
+	run := func(prompt []int, want int) []float64 {
+		t.Helper()
+		sampler := &prefixProbeSampler{}
+		stream, err := scheduler.Submit(t.Context(), BatchRequest{Prompt: prompt, MaxNew: 1, Sampler: sampler})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(t.Context()); err != io.EOF {
+			t.Fatalf("finish: %v", err)
+		}
+		if got := stream.CachedPromptTokens(); got != want {
+			t.Fatalf("prompt length %d reused %d, want %d", len(prompt), got, want)
+		}
+		return sampler.logits
+	}
+	seed := make([]int, length)
+	for i := range seed {
+		seed[i] = 1 + i%29
+	}
+	seed[0] = 1 + length%37
+	run(seed, 0)
+	branch := append(slices.Clone(seed), 31, 32, 33)
+	want := run(branch, len(seed))
+	run(append(slices.Clone(seed), 41, 42, 43), hit)
+	if hit != 0 {
+		// At 511 tokens the first branch also created a full
+		// page checkpoint one token beyond the shared seed.
+		reused := hit
+		if length == 511 {
+			reused = 512
+		}
+		got := run(branch, reused)
+		if len(want) == 0 || !slices.Equal(got, want) {
+			t.Fatal("restoring the branch changed continuation scores")
+		}
 	}
 }
