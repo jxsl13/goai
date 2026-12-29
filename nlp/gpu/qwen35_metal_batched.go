@@ -239,6 +239,17 @@ func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitR
 // Build the history descriptors once for all recurrent layers.
 func (b *batchedMetalDecoder) qwen35SpanBatch(spans []metalTokenSpan) (qwen35DeltaBatch, error) {
 	batch := qwen35DeltaBatch{spans: spans}
+	// Only the recurrent scan and history split at the sampling rows.
+	// Keep the full spans for preparation and reuse both lists in every layer.
+	if len(spans) > 1 && slices.ContainsFunc(spans, func(s metalTokenSpan) bool { return s.replay != nil }) {
+		batch.prefix = make([][4]uint32, len(spans))
+		batch.tail = make([][4]uint32, len(spans))
+		for i, s := range spans {
+			batch.prefix[i] = s.fields()
+			batch.prefix[i][1]--
+			batch.tail[i] = [4]uint32{uint32(s.start + s.rows - 1), 1, uint32(s.slot), uint32(s.pos + s.rows - 1)}
+		}
+	}
 	q := b.model.qwen35
 	if spans[0].verify {
 		if err := b.folds.reserve(b.model); err != nil {
@@ -282,6 +293,7 @@ type qwen35DeltaBatch struct {
 	spans                         []metalTokenSpan
 	zero                          buffer
 	history                       [][4]uint32
+	prefix, tail                  [][4]uint32
 	records                       []qwen35Scratch // per layer, for a pass that verifies
 }
 
@@ -296,34 +308,56 @@ type qwen35Replay struct {
 // The projections and attention still process the entire prompt tile.
 // The caller passes a local batch copy so the next layer sees all rows.
 func (q *qwen35Decoder) recordReplayPrefix(r recorder, gd qwen35BatchRecorder, s qwen35Scratch, n *deltaNetBlock, stride int, batch *qwen35DeltaBatch) error {
-	span := batch.spans[0]
-	save := span.replay
-	prefixRows, suffixRows := save.rows, span.rows-save.rows
+	prefix := batch.prefix
+	if len(batch.spans) == 1 {
+		span := batch.spans[0]
+		prefix = [][4]uint32{{0, uint32(span.replay.rows), uint32(span.slot), uint32(span.pos)}}
+	}
 	state, history := q.checkpointSizes()
 	if history > 0 {
-		prefix := [][4]uint32{{0, uint32(prefixRows), uint32(span.slot), uint32(span.pos)}}
 		if err := gd.GatedDeltaHistory(s.qkv, n.history[0], q.taps-1, (2*q.keyHeads+q.valueHeads)*128, stride, prefix); err != nil {
 			return err
 		}
 	}
-	if err := gd.GatedDeltaSlot128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out,
-		prefixRows, q.keyHeads, q.valueHeads, span.slot, 0, span.pos == 0); err != nil {
-		return err
+	spans := batch.spans
+	if len(spans) == 1 {
+		span := spans[0]
+		rows := span.replay.rows
+		if err := gd.GatedDeltaSlot128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out,
+			rows, q.keyHeads, q.valueHeads, span.slot, 0, span.pos == 0); err != nil {
+			return err
+		}
+		tail := metalTokenSpan{start: rows, rows: span.rows - rows, slot: span.slot, pos: span.pos + rows}
+		batch.spans = []metalTokenSpan{tail}
+		if history > 0 {
+			batch.history = [][4]uint32{tail.fields()}
+		}
+	} else {
+		last := spans[len(spans)-1]
+		if err := gd.GatedDeltaSpans128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out,
+			last.start+last.rows, q.keyHeads, q.valueHeads, prefix); err != nil {
+			return err
+		}
+		batch.history = batch.tail
 	}
 	if err := recordBarrier(r); err != nil {
 		return err
 	}
-	if err := r.Blit(n.state, span.slot*state, save.data, save.offset, state); err != nil {
-		return err
-	}
-	if history > 0 {
-		if err := r.Blit(n.history[0], span.slot*history, save.data, save.offset+state, history); err != nil {
+	for _, span := range spans {
+		save := span.replay
+		if save == nil {
+			continue
+		}
+		if err := r.Blit(n.state, span.slot*state, save.data, save.offset, state); err != nil {
 			return err
 		}
-		batch.history = [][4]uint32{{uint32(prefixRows), uint32(suffixRows), uint32(span.slot), uint32(span.pos + prefixRows)}}
+		if history > 0 {
+			if err := r.Blit(n.history[0], span.slot*history, save.data, save.offset+state, history); err != nil {
+				return err
+			}
+		}
+		save.offset += state + history
 	}
-	save.offset += state + history
-	batch.spans = []metalTokenSpan{{start: prefixRows, rows: suffixRows, slot: span.slot, pos: span.pos + prefixRows}}
 	return recordBarrier(r)
 }
 
@@ -366,7 +400,7 @@ func (d *Decoder) recordQwen35DeltaRows(r recorder, gd qwen35BatchRecorder, s qw
 	if err := recordBarrier(r); err != nil {
 		return err
 	}
-	if len(batch.spans) == 1 && batch.spans[0].replay != nil {
+	if batch.prefix != nil || len(batch.spans) == 1 && batch.spans[0].replay != nil {
 		if err := q.recordReplayPrefix(r, gd, s, n, qkvStride, &batch); err != nil {
 			return err
 		}

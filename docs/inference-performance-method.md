@@ -1673,6 +1673,13 @@ Compare complete output and response time in both cases.
      after a burst with one after idle time.
      [Dense burst measurements](perf-notes-omlx.md#short-dense-bursts-with-prompt-reuse-enabled).
 
+135. Check that the scheduler actually reaches the optimized kernel.
+     Populate dependency lists for both unrelated prompts and real
+     forks. Test the decision on their contents. When a batch records
+     several snapshots, force fewer buffers than requests and replay
+     every surviving snapshot against separate scoring.
+     [Batched scoring with private replay](perf-notes-omlx.md#batched-scoring-with-private-replay).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

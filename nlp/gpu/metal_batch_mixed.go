@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
@@ -85,14 +86,14 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 	if decodeRows <= 0 {
 		return nil, nil, fmt.Errorf("nlp/gpu: invalid mixed Metal batch")
 	}
-	return b.selectedStep(active, groups, decodeRows, greedy)
+	return b.selectedStep(active, groups, decodeRows, greedy, false)
 }
 
 // With no leading decode rows each prompt contributes its final row.
-func (b *batchedMetalDecoder) selectedStep(active []gpudecode.BatchSequence, groups [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error) {
+func (b *batchedMetalDecoder) selectedStep(active []gpudecode.BatchSequence, groups [][]int32, decodeRows int, greedy, replay bool) ([]int32, gpudecode.BatchLogits, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if decodeRows < 0 || decodeRows >= len(active) {
+	if decodeRows < 0 || decodeRows >= len(active) || replay && decodeRows != 0 {
 		return nil, nil, fmt.Errorf("nlp/gpu: invalid mixed Metal batch")
 	}
 	if err := b.selectSequences(active, len(groups)); err != nil {
@@ -112,6 +113,9 @@ func (b *batchedMetalDecoder) selectedStep(active []gpudecode.BatchSequence, gro
 	}
 	for i, group := range groups {
 		seq := b.active[i]
+		if replay && (seq.length != 0 || len(group) < 2 || len(group) > metalKVPageTokens) {
+			return nil, nil, fmt.Errorf("nlp/gpu: invalid private replay at row %d", i)
+		}
 		if len(group) == 0 || len(group) > d.maxLen-seq.length ||
 			len(group) > metalBatchTile-len(tokens) || (i < decodeRows && len(group) != 1) {
 			return nil, nil, fmt.Errorf("nlp/gpu: invalid mixed Metal batch length at row %d", i)
@@ -158,12 +162,20 @@ func (b *batchedMetalDecoder) selectedStep(active []gpudecode.BatchSequence, gro
 	if err != nil {
 		return nil, nil, err
 	}
+	if replay && b.prefixes != nil {
+		b.preparePrivateReplays(spans)
+	}
 	if err := b.forward(tokens, states, logits, selected, spans, nil); err != nil {
 		b.invalidateRecurrent(len(groups))
 		if !greedy {
 			logits.Release()
 		}
 		return nil, nil, err
+	}
+	for _, span := range spans {
+		if span.replay != nil {
+			b.prefixes[span.slot].prompt = slices.Clone(tokens[span.start : span.start+span.replay.rows])
+		}
 	}
 	if greedy {
 		next := make([]int32, outputs)
@@ -181,5 +193,27 @@ func (b *batchedMetalDecoder) selectedStep(active []gpudecode.BatchSequence, gro
 func (b *batchedMetalDecoder) advanceMixed(groups [][]int32) {
 	for i, group := range groups {
 		b.active[i].length += len(group)
+	}
+}
+
+func (b *batchedMetalDecoder) preparePrivateReplays(spans []metalTokenSpan) {
+	// Reserve every private buffer before attaching any of them.
+	// Under pressure the last allocation may recycle the first.
+	for i := range spans {
+		seq := b.active[i]
+		if seq.slotOnlyCache() || seq.maxSnapshots < 0 {
+			continue
+		}
+		p := &b.prefixes[seq.slot]
+		p.prompt, p.promptMTP = nil, false
+		if p.state.b == nil {
+			p.state = seq.promptState()
+		}
+	}
+	for i, span := range spans {
+		seq := b.active[i]
+		if !seq.slotOnlyCache() && seq.maxSnapshots >= 0 && b.prefixes[span.slot].state.b != nil {
+			spans[i].replay = &qwen35Replay{data: b.prefixes[span.slot].state.b, rows: span.rows - 1}
+		}
 	}
 }
