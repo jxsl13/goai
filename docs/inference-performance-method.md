@@ -1794,6 +1794,13 @@ Compare complete output and response time in both cases.
      restored scores against separate scans before comparing text.
      [Dense Q4_K bursts](perf-notes-omlx.md#cold-q4_k-prompt-bursts).
 
+152. Vary peer count, aggregate rows and the time allowed for arrivals
+     independently. A higher row ceiling alone may leave a burst
+     split across several steps. Check the first-arrival deadline
+     with a virtual clock and benchmark smaller bursts that may pay
+     extra waiting time without filling the batch.
+     [Dense prompt arrival window](perf-notes-omlx.md#dense-prompt-arrival-window).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

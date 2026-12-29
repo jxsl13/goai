@@ -269,3 +269,47 @@ func TestMLX4PromptSampleGrouping(t *testing.T) {
 		t.Fatal("grouped a media prompt")
 	}
 }
+
+func TestDenseBurstDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		rows, slots, queued int
+		age, wait           time.Duration
+	}{
+		{"single", 7, 16, 1, 0, 500 * time.Microsecond},
+		{"burst", 7, 16, 2, 0, 3 * time.Millisecond},
+		{"arrivals", 7, 16, 1, 0, 3 * time.Millisecond},
+		{"aged", 7, 16, 3, time.Millisecond, 2 * time.Millisecond},
+		{"expired", 7, 16, 3, 4 * time.Millisecond, 0},
+		{"full", 7, 16, 16, 0, 0},
+		{"small", 7, 8, 2, 0, 500 * time.Microsecond},
+		{"longer", 10, 16, 2, 0, 500 * time.Microsecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dec := &batchedMetalDecoder{model: &Decoder{d: 2560, qwen35: &qwen35Decoder{prefillRows: 512}}, slots: make([]*metalBatchSequence, tc.slots), sampleRowLimit: 64, shortPrefillTile: 64}
+				s := &BatchScheduler{dec: dec, waiting: make([]*scheduledBatchRequest, tc.queued), cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
+				start := time.Now()
+				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), promptLen: tc.rows, submitted: start.Add(-tc.age)}
+				if tc.name == "arrivals" {
+					s.wake = make(chan struct{}, 1)
+					go func() {
+						for _, delay := range []time.Duration{200 * time.Microsecond, time.Millisecond} {
+							time.Sleep(delay)
+							s.mu.Lock()
+							s.waiting = append(s.waiting, &scheduledBatchRequest{})
+							s.mu.Unlock()
+							s.signal()
+						}
+					}()
+				}
+				s.mu.Lock()
+				s.waitForPromptPeers(start)
+				s.mu.Unlock()
+				if elapsed := time.Since(start); elapsed != tc.wait {
+					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
+				}
+			})
+		})
+	}
+}
