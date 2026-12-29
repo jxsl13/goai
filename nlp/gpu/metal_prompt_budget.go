@@ -158,3 +158,37 @@ func (b *batchedMetalDecoder) trimPrivateSnapshots(excess int64) {
 		b.releasePrefixState(state)
 	}
 }
+
+// Free pages in an allocated slab already consume memory. Only future
+// slabs can back additional replay buffers.
+func (b *batchedMetalDecoder) replayLimit(committed int) int {
+	if !b.shareReplayKV {
+		return b.replayBudget
+	}
+	layout := b.paged.layout
+	uncommitted := int64(layout.pages-committed) * layout.pageBytes
+	return metalPrefixCheckpointBytes + int(min(int64(b.replayBudget-metalPrefixCheckpointBytes), uncommitted))
+}
+
+// Called under the decoder lock before committing another KV slab.
+// Snapshots are optional copies. Keep live KV, scans and shift states.
+func (b *batchedMetalDecoder) reclaimReplayBytes(limit int) bool {
+	if b.checkpointBytes <= limit {
+		return true
+	}
+	b.trimPrivateSnapshots(int64(b.checkpointBytes - limit))
+	for b.checkpointBytes > limit && b.paged.states.Len() > 0 {
+		entry := b.paged.oldestCheckpoint(-1)
+		b.spillCheckpoint(entry, false)
+		b.releasePrefixState(b.paged.takeCheckpoint(entry))
+	}
+	for i := range b.prefixes {
+		if b.checkpointBytes <= limit {
+			break
+		}
+		if p := &b.prefixes[i]; p.state.b != nil {
+			b.releasePrefixState(p.takePrivateState())
+		}
+	}
+	return b.checkpointBytes <= limit
+}

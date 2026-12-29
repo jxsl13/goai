@@ -815,3 +815,67 @@ func checkRoutedReplays(t *testing.T, b *batchedMetalDecoder, length, clients, s
 		t.Fatal("routed replay changed logits")
 	}
 }
+
+// Grow the KV pool between prompt and decode and compare every score
+// with a second pass that starts with the entire pool committed.
+func TestMLXReplayReturnsKVSpace(t *testing.T) {
+	b := openMLX4ExpertBatch(t, 8)
+	size := b.snapshotBytes()
+	b.ConfigurePromptReplays(8*size, true)
+	const clients = 8
+	prompts := make([][]int, clients)
+	inputs := make([][]int32, clients)
+	last := make([]int32, clients)
+	for i := range clients {
+		for j := range 63 {
+			id := 1000 + 100*i + j
+			prompts[i] = append(prompts[i], id)
+			inputs[i] = append(inputs[i], int32(id))
+		}
+		last[i] = int32(1100 + i)
+	}
+	run := func(grow bool) []float32 {
+		t.Helper()
+		active := make([]gpudecode.BatchSequence, clients)
+		for i := range active {
+			active[i] = b.NewSequenceForPrompt(append(slices.Clone(prompts[i]), int(last[i])))
+			if active[i].Len() != 0 {
+				t.Fatal("unexpected hit")
+			}
+			defer active[i].Release()
+		}
+		if err := b.prefillBatchCache(active, inputs); err != nil {
+			t.Fatal(err)
+		}
+		for i, seq := range active {
+			seq.(*metalBatchSequence).RememberPrompt(prompts[i])
+		}
+		p := b.paged
+		if grow {
+			if int64(b.checkpointBytes) != 8*size {
+				t.Fatalf("before growth: %d bytes", b.checkpointBytes)
+			}
+			used := len(p.refs) - len(p.free)
+			if err := b.preparePagedSpace(p.layout.pages - used); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(p.refs) != p.layout.pages || int64(b.checkpointBytes) != 4*size {
+			t.Fatalf("committed %d/%d pages with %d replay bytes", len(p.refs), p.layout.pages, b.checkpointBytes)
+		}
+		logits, err := b.Logits(active, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer logits.Free()
+		out := make([]float32, clients*logits.Cols())
+		if err := logits.DownloadF32(out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	got := run(true)
+	if want := run(false); !slices.Equal(got, want) {
+		t.Fatal("KV growth changed live scores")
+	}
+}

@@ -43,10 +43,20 @@ func reservePromptReplays(model gpu.ModelMemory, cfg settings, req gpu.MetalMemo
 		return req, gpu.MetalMemoryCapacity{}, 0
 	}
 	trial := req
-	trial.Budget -= total
+	// A dynamically sized KV pool can lend uncommitted storage to
+	// optional replays. Explicit capacities retain a separate reservation.
+	if shareReplayKV(req) {
+		trial.Budget -= base
+	} else {
+		trial.Budget -= total
+	}
 	fit, err := model.PlanMetalMemory(trial)
 	if err != nil {
 		return req, gpu.MetalMemoryCapacity{}, 0
 	}
 	return trial, fit, total
+}
+
+func shareReplayKV(req gpu.MetalMemoryRequest) bool {
+	return req.Paged && req.Context == 0 && req.PoolTokens == 0 && req.PoolBytes == 0
 }

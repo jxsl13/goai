@@ -29,12 +29,12 @@ func TestPlanPromptReplayBudget(t *testing.T) {
 	}
 	const reserve = 8 * 62 << 20
 	p := check(cfg, reserve)
-	if p.Capacity != 8 || p.MaxContext != m.TrainedContext {
+	if !p.shareReplayKV || p.Capacity != 8 || p.MaxContext != m.TrainedContext {
 		t.Fatal("lost slots or context on an ample host")
 	}
 	fixed := cfg
 	fixed.totalContext = 8192
-	if got := check(fixed, reserve); got.MaxContext != 8192 || got.PoolTokens != 8192 {
+	if got := check(fixed, reserve); got.shareReplayKV || got.MaxContext != 8192 || got.PoolTokens != 8192 {
 		t.Fatalf("changed explicit pool: %+v", got)
 	}
 	for _, change := range []func(*settings){
@@ -50,7 +50,7 @@ func TestPlanPromptReplayBudget(t *testing.T) {
 		check(c, 0)
 	}
 	probe, err := calibrationProbePlan(p, m, cfg, 20*gib)
-	if err != nil || probe.replayBudget != 0 {
+	if err != nil || probe.replayBudget != 0 || probe.shareReplayKV {
 		t.Fatalf("calibration retained replay reservation: %v, %d", err, probe.replayBudget)
 	}
 }
@@ -100,7 +100,7 @@ func TestPromptReplayProtectsAutomaticContext(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("available=%d context=%d -> %d replay=%d", available, base.MaxContext, got.MaxContext, got.replayBudget)
-		if (got.replayBudget > 0) != (available == 5*gib) || got.MaxContext < base.MaxContext-base.MaxContext/5 || got.PoolBytes < base.PoolBytes-base.PoolBytes/5 {
+		if (got.replayBudget > 0) != (available == 5*gib) || got.MaxContext < base.MaxContext-base.MaxContext/10 || got.PoolBytes < base.PoolBytes-base.PoolBytes/10 {
 			t.Fatalf("available %d base %+v revised %+v", available, base, got)
 		}
 		if got.replayBudget > 0 {

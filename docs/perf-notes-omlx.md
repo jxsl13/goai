@@ -5861,3 +5861,85 @@ both automatic builds matched 254/318 texts. Fixed agreement changed
 from 258/318 to 252/318. Every revised repeat reproduced its own
 first answer. Caching preserves the original scan, which may choose
 different experts than recomputation under another batch shape.
+
+## Sharing uncommitted Metal KV capacity with replays
+
+Compare `56623640c` on a 19-core M2 Pro, Go 1.27.5. In the previous
+[full-concurrency plan](#full-concurrency-replay-planning-on-m2-pro),
+the 35B model's eight snapshots permanently occupied 502.5 MiB of
+the planning budget even when only one request was active.
+
+When both context and KV capacity are fitted automatically, reserve
+256 MiB and let optional replay buffers use the uncommitted portion
+of the KV pool. Retain at least 90% of the context and pool that
+would fit without the reservation. Explicit capacities continue to
+use the separate reservation. The existing model, concurrency,
+cache and pressure checks apply.
+
+### Count bytes before every allocation
+
+The maximum snapshot allocation is the smaller of the planned cap
+and 256 MiB plus the bytes of pages in future slabs. Free pages in
+a committed slab still occupy device memory. Before growing the pool,
+calculate the allowance after the next slab, including a partial
+last slab. Free idle private snapshots, then page checkpoints and
+finally optional private copies of active requests until they fit.
+Do not grow if the excess cannot be returned. Keep the live scans,
+KV and context-shift states. Shift snapshots can only use the fixed
+allowance. A missing shift snapshot can require recomputation.
+
+Run `TestReplayBudgetFollowsKVCommit` with an allocator that checks
+the byte count before creating a new buffer. Check the last slab and
+non-reclaimable state with `TestReplayLimitAccountsForPartialSlab`
+and `TestShiftStateCannotBorrowKV`. On Qwen3.6-35B-A3B-4bit,
+force a real pool expansion between prefill and decode. The replay
+count fell from eight to four. Every score across all eight active
+streams matched a second pass starting with the entire pool committed.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^TestMLXReplayReturnsKVSpace$' -count=1 -v
+```
+
+As the context grows, previously saved repeats may therefore miss.
+This policy cannot promise both full replay retention and full KV
+occupancy at once.
+
+### Compare identical budgets before timing
+
+In `TestPromptReplayProtectsAutomaticContext`, the simulated 5 GiB
+host fits 170688 tokens with the reservation disabled. The previous
+planner kept 145280 and this revision keeps 157568. At 3 GiB both
+skip the reservation and keep 65824 tokens. Real host availability
+varies. The two automatic launch pairs yielded 115584 and 223136
+tokens on the parent and 125408 and 235744 on the revision.
+
+Repeat the [automatic sweep](#separate-snapshot-and-kv-saturation)
+with the same seven shapes and process order. All 160 eight-client
+repeats and extensions restored the full original prefix on both
+builds. Median time until everyone saw text was 58.5 versus 58.7 ms
+for repeats and 169.0 versus 168.8 ms for extensions. Across all
+client counts 311/318 texts matched. Both agreed with continuous
+FP32 MLX-LM in 256/318 responses.
+
+### Exercise a minimum context between the two fits
+
+Use the same model and seed formula with eight clients at 128, 256
+and 320 inputs. Set `--fit-ctx 230000 -np 8 --calibrate off --spec-type none`
+and leave the pool and context sizes automatic. Launch parent,
+revision, revision, parent. All launches began with three 0% GPU
+samples. The parent fit 252128 tokens with four buffers, while the
+revision fit 239040 and 231232 with eight buffers available at
+short contexts. Both met the requested minimum. Each row gives
+median milliseconds over six bursts per build.
+
+| Stage | Everyone has text | All finished | Full hits out of 48 |
+| --- | ---: | ---: | ---: |
+| New | 3382.7 → 3547.9 | 3607.2 → 3768.4 | 0 → 0 |
+| Repeat | 2193.9 → 59.8 | 2412.9 → 373.5 | 24 → 48 |
+| Extend | 2291.1 → 167.2 | 2509.8 → 481.3 | 24 → 48 |
+
+All 12 warm pairs improved both measures. Five of six new bursts
+were slower. All new and repeated text hashes matched. Seven of
+48 extension texts differed. FP32 MLX-LM agreed with 135/144
+parent and 137/144 revised responses. Reusing the original scan
+can select different experts than recomputation.

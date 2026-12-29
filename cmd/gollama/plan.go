@@ -84,6 +84,7 @@ type Plan struct {
 	WeightCacheBytes    int64
 	mlaPrefillWorkspace int64
 	replayBudget        int64
+	shareReplayKV       bool
 	// Speculation is the requested or measured default draft mode.
 	Speculation gpu.SpeculativeMode
 	// LookupLimit is the measured width that pauses adaptive lookup.
@@ -270,17 +271,26 @@ func makePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	}
 	capacity = selectPool(request, capacity)
 	// At full concurrency no idle slots remain to hold overflow replays.
-	// Keep at least four fifths of both automatic context and shared KV.
+	// Keep at least 90% of both automatic context and shared KV when lending.
 	if host.GPUName == "Apple M2 Pro" && user.planning.replayMLX4 && model.MergedExpertRow > 0 &&
 		request.Paged && !request.Q8 && user.cachePrompt && len(user.lora) == 0 &&
 		len(user.cpuExpertLayers) == 0 && user.expertCacheMiB == 0 && plan.DraftContext == 0 {
 		trial, fit, reserve := reservePromptReplays(model, user, request)
 		if reserve > 0 {
 			fit = selectPool(trial, fit)
-			if fit.PoolBytes >= capacity.PoolBytes-capacity.PoolBytes/5 && fit.Context >= capacity.Context-capacity.Context/5 &&
+			divisor := 5
+			if shareReplayKV(trial) {
+				divisor = 10
+			}
+			if fit.PoolBytes >= capacity.PoolBytes-capacity.PoolBytes/int64(divisor) && fit.Context >= capacity.Context-capacity.Context/divisor &&
 				(trial.Context != 0 || fit.Context >= user.planning.minimumContext(model.TrainedContext)) {
 				request, capacity, plan.replayBudget = trial, fit, reserve
-				plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f MiB for up to %d recurrent prompt replays under load", float64(reserve)/(1<<20), request.Slots))
+				plan.shareReplayKV = shareReplayKV(trial)
+				reason := fmt.Sprintf("reserved %.2f MiB for up to %d recurrent prompt replays under load", float64(reserve)/(1<<20), request.Slots)
+				if plan.shareReplayKV {
+					reason = fmt.Sprintf("reserved 256 MiB for recurrent replays, up to %.2f MiB using uncommitted KV space", float64(reserve)/(1<<20))
+				}
+				plan.Reasons = append(plan.Reasons, reason)
 			}
 		}
 	}
