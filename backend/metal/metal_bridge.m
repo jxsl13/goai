@@ -10167,7 +10167,12 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
     if (qtype == 10 || qtype == 11) {
         if (m == 2 && n < (qtype == 10 ? 5632 : 1024)) return false;
     } else if (n < 4096 && m < 8) return false;
-    uint16_t tiles = n < 4096 ? 0 : (m + 7) / 8;
+    // A single output fragment keeps enough groups in flight at 2048
+    // outputs. Reuse low-bit K weights across all token tiles there.
+    const bool wide = n >= 4096;
+    const bool share = wide || ((qtype == 10 || qtype == 11) && n >= 2048);
+    const int rows = (m + 7) / 8;
+    const uint16_t variant = (wide ? 4 : 0) + (share ? rows - 1 : 0);
     int format;
     NSString *label;
     switch (qtype) {
@@ -10178,12 +10183,12 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
         case 11: format = 4; label = @"qmatmul.q3_k.batch"; break;
         default: return false;
     }
-    const int slot = format * 5 + tiles;
-    static dispatch_once_t init[25];
-    static id<MTLComputePipelineState> pipes[25];
+    const int slot = format * 8 + variant;
+    static dispatch_once_t init[40];
+    static id<MTLComputePipelineState> pipes[40];
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
-        [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&variant type:MTLDataTypeUShort atIndex:0];
         uint16_t lowK = qtype == 10 || qtype == 11 ? qtype : 0;
         [values setConstantValue:&lowK type:MTLDataTypeUShort atIndex:31];
         bool nl = qtype == 20, affine = qtype == 3;
@@ -10202,7 +10207,7 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
     [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake(tiles ? n/32 : n/16, tiles ? 1 : (m+7)/8, 1)
+    [enc dispatchThreadgroups:MTLSizeMake(wide ? n/32 : n/16, share ? 1 : rows, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return true;

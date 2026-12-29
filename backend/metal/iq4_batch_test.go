@@ -81,7 +81,12 @@ func TestLowKBatch(t *testing.T) {
 		name string
 		size int
 	}{{gguf.Q2_K, "q2_k", 84}, {gguf.Q3_K, "q3_k", 110}} {
-		for _, shape := range []struct{ k, n int }{{2048, 512}, {2048, 1024}, {2048, 2048}, {2048, 4096}, {2048, 5632}, {2304, 1056}, {2048, 4097}, {1024, 4096}} {
+		for _, shape := range []struct{ k, n int }{
+			{2048, 512}, {2048, 1024},
+			// Cover both sides of the token and output sharing thresholds.
+			{2048, 2016}, {2048, 2048}, {5632, 2048}, {2048, 4064}, {2048, 4096},
+			{2048, 5632}, {2304, 1056}, {2048, 4097}, {1024, 4096},
+		} {
 			k, n := shape.k, shape.n
 			t.Run(fmt.Sprintf("%s/K%d_N%d", format.name, k, n), func(t *testing.T) {
 				// Randomize all bit planes and scale codes. Keep half factors finite.

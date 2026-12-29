@@ -40,6 +40,75 @@ Q4_0 already rounded through binary16 where they now decode in place.
 Q8_0 keeps float32 above 64 rows because DeepSeek-V2-Lite needs it for
 finite logits.
 
+## Single-fragment tiles
+
+At `bd121c0ed` the Q2_K and Q3_K paths made two changes together
+at 4096 outputs. They doubled the outputs per SIMD group and began
+sharing decoded weights across up to four eight-token tiles.
+Separate these choices. From 2048 through 4095 outputs, keep
+one eight-output fragment and reuse each decoded pair across
+the entire batch of up to 31 rows. Smaller outputs keep separate
+groups for each token tile. At 4096 outputs and above, retain
+the two-fragment path.
+
+For the discovery sweep, time one recorded projection with 8,
+16, 24 and 31 rows. Take the median of seven GPU durations after
+one warmup. Compare one and two output fragments sharing all
+tiles with one fragment per eight tokens. Also try groups
+covering two tiles at a time. At 31 rows and 2048 outputs, the
+single-fragment schedule sharing four tiles changed timings in
+microseconds as follows.
+
+| Format | Inputs | Separate tiles | Shared tiles |
+| --- | ---: | ---: | ---: |
+| Q2_K | 2048 | 139 | 102 |
+| Q2_K | 5632 | 383 | 275 |
+| Q3_K | 2048 | 216 | 126 |
+| Q3_K | 5632 | 596 | 340 |
+
+Test unrolling the eight 32-input bands by factors of two, four
+and eight. Full unrolling slowed the wide projections. Keep a
+factor of two only for the new two- and three-tile cases. A
+separate FP32 activation pack also added a dispatch and scratch
+storage for little gain. Four-bit trials gave mixed results, so
+those layouts keep their original schedules.
+
+Use the [TinyLlama protocol](#four-bit-layout-comparison) on M2 Pro
+with Go 1.27.5. Add a nine-input warmup to cover the one-tile
+case. These are median milliseconds to first text across four
+requests per build. Nine and 33 inputs bracket the affected range.
+
+| Inputs | Q2_K parent | Q2_K revision | Q3_K_M parent | Q3_K_M revision |
+| ---: | ---: | ---: | ---: | ---: |
+| 9 | 18.83 | 18.36 | 20.16 | 20.30 |
+| 10 | 24.19 | 20.89 | 22.98 | 21.84 |
+| 17 | 27.59 | 23.36 | 27.03 | 25.70 |
+| 25 | 36.25 | 28.82 | 33.80 | 32.32 |
+| 32 | 44.54 | 36.28 | 38.74 | 36.81 |
+| 33 | 29.28 | 29.30 | 29.23 | 29.02 |
+| 544 | 293.91 | 285.13 | 280.40 | 278.87 |
+
+The new schedule passed the float64 and guard checks at 2016,
+2048, 4064 and 4096 outputs and on the 5632-input down projection.
+For Q2_K, Q3_K_M, IQ4_NL, IQ4_XS and Q4_1 compare the 200
+prompt histories and four scoring steps described below using
+independently built binaries. All 4000 logit vectors matched
+byte for byte. All 280 paired responses in the single-client
+and concurrent sweeps matched.
+
+The llama.cpp comparison used build `bb4caa754` and the same
+weights. At 17 inputs GoAI led by 1.30 ms on Q2_K and 0.62 ms
+on Q3_K_M. At 32 inputs llama.cpp still led with 23.22 and
+24.81 ms respectively. Text matched in 104 of 168 cross-server
+pairs. These timings do not establish numerical equivalence.
+
+The initial four eight-client bursts on Q3_K_M showed a small
+slowdown from 356 to 361 ms until last text. Repeat with ten
+bursts per launch in parent, revision, revision, parent order.
+The medians over 20 bursts per build were 366 and 363 ms with
+all 160 paired responses matching. Treat this as inconclusive
+for concurrent performance.
+
 ## Q2_K and Q3_K row thresholds
 
 Start at `5331ce1af` with Go 1.27.5 on a 19-core M2 Pro. A 32-token
