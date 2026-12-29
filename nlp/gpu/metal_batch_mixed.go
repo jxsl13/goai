@@ -202,31 +202,60 @@ func (b *batchedMetalDecoder) advanceMixed(groups [][]int32) {
 	}
 }
 
-func (b *batchedMetalDecoder) prepareBatchReplays(spans []metalTokenSpan) {
-	// Reserve every private buffer before attaching any of them.
-	// Under pressure the last allocation may recycle the first.
-	for i := range spans {
-		seq := b.active[i]
-		if seq.slotOnlyCache() || seq.maxSnapshots < 0 {
-			continue
-		}
-		p := &b.prefixes[seq.slot]
-		p.prompt, p.promptMTP = nil, false
-		if p.state.b == nil {
-			p.state = seq.promptState()
-		}
-	}
+// A short extension may arrive before the rest of its burst. First try
+// to fit the batch without recycling another client's private snapshot.
+// The trial only records destinations. A failed trial changes no slots.
+func (b *batchedMetalDecoder) planBatchReplays(spans []metalTokenSpan, warmOnly bool) bool {
 	for i, span := range spans {
+		spans[i].replay = nil
 		seq := b.active[i]
 		if seq.slotOnlyCache() || seq.maxSnapshots < 0 {
 			continue
 		}
 		if state := b.prefixes[span.slot].state.b; state != nil {
 			spans[i].replay = &qwen35Replay{data: state, rows: span.rows - 1}
-		} else if target := seq.idleReplaySlot(span.pos+span.rows-1, spans[:i]); target >= 0 {
-			b.dropSlotPrefix(target)
-			b.paged.trim(target, 0)
-			spans[i].replay = &qwen35Replay{idleSlot: target, rows: span.rows - 1}
+			continue
 		}
+		if warmOnly && span.pos == 0 {
+			return false
+		}
+		if target := seq.idleReplaySlot(span.pos+span.rows-1, spans[:i]); target >= 0 {
+			spans[i].replay = &qwen35Replay{idleSlot: target, rows: span.rows - 1}
+		} else if warmOnly {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *batchedMetalDecoder) prepareBatchReplays(spans []metalTokenSpan) {
+	if !b.planBatchReplays(spans, true) {
+		// Rebuild the plan after all allocations. The last allocation
+		// may recycle the first buffer or occupy an idle destination.
+		for i := range spans {
+			seq := b.active[i]
+			if seq.slotOnlyCache() || seq.maxSnapshots < 0 {
+				continue
+			}
+			p := &b.prefixes[seq.slot]
+			p.prompt, p.promptMTP = nil, false
+			if p.state.b == nil {
+				p.state = seq.promptState()
+			}
+		}
+		b.planBatchReplays(spans, false)
+	}
+	for _, span := range spans {
+		if span.replay == nil {
+			continue
+		}
+		if span.replay.data != nil {
+			p := &b.prefixes[span.slot]
+			p.prompt, p.promptMTP = nil, false
+			continue
+		}
+		target := span.replay.idleSlot
+		b.dropSlotPrefix(target)
+		b.paged.trim(target, 0)
 	}
 }

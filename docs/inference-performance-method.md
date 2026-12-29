@@ -1708,6 +1708,13 @@ Compare complete output and response time in both cases.
      then compare restored scores and check reference counts.
      [Deferred KV page copy](perf-notes-omlx.md#deferring-the-final-kv-page-copy).
 
+140. Split arrivals into early and late groups while keeping prompts
+     and total concurrency fixed. Trace which earlier snapshots survive
+     the first group. Force a partial reservation to fail and check that
+     fallback rebuilds all destinations. Report per-client hits, median
+     and maximum latency, and an unstaggered control.
+     [Staggered arrivals](perf-notes-omlx.md#staggered-arrivals-under-snapshot-pressure).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

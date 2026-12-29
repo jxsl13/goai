@@ -88,3 +88,67 @@ func TestIdleReplayBehindLongerHistory(t *testing.T) {
 	b.slotSimilarity = new(float32(.5))
 	check(0, 4)
 }
+
+// Two extensions arrive with a third client's private replay still
+// resident. Model a full pool with a single large snapshot.
+func warmReplayFixture(slots int) (*batchedMetalDecoder, []metalTokenSpan, growBuffer) {
+	b := idleSlotCacheFixture()
+	b.model.qwen35 = &qwen35Decoder{valueHeads: 3072, taps: 1}
+	b.model.blocks = []block{{dnet: &deltaNetBlock{}}}
+	b.slots = make([]*metalBatchSequence, slots)
+	b.prefixes = make([]metalSlotPrefix, slots)
+	b.paged.pages = make([][]uint32, slots)
+	b.paged.free = nil
+	b.checkpointBytes = int(b.snapshotBytes())
+	state := growBuffer{b: &gptStorageBuffer{}, n: b.checkpointBytes / 4}
+	b.prefixes[2] = metalSlotPrefix{live: []int{1, 2}, prompt: []int{1}, state: state}
+	spans := make([]metalTokenSpan, 2)
+	for i := range spans {
+		b.slots[i] = &metalBatchSequence{decoder: b, slot: i, length: 30}
+		b.active = append(b.active, b.slots[i])
+		spans[i] = metalTokenSpan{slot: i, pos: 30, rows: 2}
+	}
+	return b, spans, state
+}
+
+func TestWarmBatchPreservesWaitingReplay(t *testing.T) {
+	b, spans, state := warmReplayFixture(5)
+	b.prepareBatchReplays(spans)
+	if b.prefixes[2].state != state || len(b.prefixes[2].prompt) != 1 {
+		t.Fatal("evicted waiting prompt despite two idle destinations")
+	}
+	for i, span := range spans {
+		if span.replay == nil || span.replay.data != nil || span.replay.idleSlot != 3+i {
+			t.Fatalf("span %d got replay %+v", i, span.replay)
+		}
+	}
+}
+
+func TestWarmReplayPlanFallback(t *testing.T) {
+	b, spans, state := warmReplayFixture(4)
+	b.prefixes[3] = metalSlotPrefix{live: []int{3, 4}}
+	if b.planBatchReplays(spans, true) || len(b.prefixes[3].live) != 2 || b.prefixes[2].state != state {
+		t.Fatal("incomplete trial claimed storage")
+	}
+	b.prepareBatchReplays(spans)
+	if spans[0].replay == nil || spans[0].replay.data != nil || spans[1].replay == nil || spans[1].replay.data != state.b {
+		t.Fatal("did not rebuild destinations after recycling the first buffer")
+	}
+}
+
+func TestIdleReplayVictimPriority(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.model.qwen35 = &qwen35Decoder{valueHeads: 3072, taps: 1}
+	b.model.blocks = []block{{dnet: &deltaNetBlock{}}}
+	b.checkpointBytes = int(b.snapshotBytes())
+	s := &metalBatchSequence{decoder: b}
+	b.slots = []*metalBatchSequence{s, nil, nil}
+	b.prefixes = []metalSlotPrefix{{used: 3}, {idleReplay: true, used: 1}, {used: 2, live: []int{3}}}
+	if got := s.idleReplaySlot(7, nil); got != 2 {
+		t.Fatalf("discarded replay before continuation, selected %d", got)
+	}
+	b.prefixes[2].used = 4
+	if got := s.idleReplaySlot(7, nil); got != 1 {
+		t.Fatalf("discarded a newer history, selected %d", got)
+	}
+}
