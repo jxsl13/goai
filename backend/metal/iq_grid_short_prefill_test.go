@@ -37,6 +37,10 @@ func TestIQGridShortPrefill(t *testing.T) {
 		{gguf.IQ1_S, syntheticIQ1S, metal.UploadQWeightIQ1_S},
 		{gguf.IQ1_M, syntheticIQ1M, metal.UploadQWeightIQ1_M},
 	} {
+		metal.SetWeightCacheGB(0)
+		for _, n := range []int{512, 1024, 2048, 4096} {
+			testIQGridShortPrefill(t, tc.qt, tc.synthetic, tc.upload, 2048, n, 0)
+		}
 		for _, cache := range []int{0, 4} {
 			metal.SetWeightCacheGB(float64(cache))
 			for _, shape := range []struct{ k, n int }{{2048, 520}, {1024, 1036}} {
@@ -50,7 +54,23 @@ func TestIQGridShortPrefill(t *testing.T) {
 func testIQGridShortPrefill(t *testing.T, qt gguf.QuantType, synthetic func(n, k, seed int) []byte,
 	upload func([]byte, int, int) (*metal.ResidentQWeight, error), k, n, cache int) {
 	t.Helper()
-	const rows, exactRows = 214, 32
+	const exactRows = 32
+	rows := 214
+	sizes := []int{2, 17, 48, 64, 100, rows}
+	// Probe the FP32 row thresholds and each partially populated tile.
+	batchFrom := exactRows
+	if n%32 == 0 && k >= 2048 {
+		rows = exactRows
+		sizes = []int{2, 3, 4, 5, 7, 8, 9, 16, 17, 24, 25, 31, 32}
+		switch {
+		case n < 1024:
+			batchFrom = 8
+		case n < 2048:
+			batchFrom = 5
+		default:
+			batchFrom = 3
+		}
+	}
 	raw := synthetic(n, k, 53)
 	decoded, err := gguf.Dequantize(raw, qt, n*k)
 	if err != nil {
@@ -90,7 +110,7 @@ func testIQGridShortPrefill(t *testing.T, qt gguf.QuantType, synthetic func(n, k
 		t.Fatal(err)
 	}
 	defer x.Release()
-	for _, m := range []int{2, 17, 48, 64, 100, rows} {
+	for _, m := range sizes {
 		t.Run(fmt.Sprintf("%v/cache%d/K%d_N%d_M%d", qt, cache, k, n, m), func(t *testing.T) {
 			const guard = -12345
 			got := make([]float32, (m+1)*n)
@@ -125,6 +145,9 @@ func testIQGridShortPrefill(t *testing.T, qt gguf.QuantType, synthetic func(n, k
 			}
 			short, expanded := has("qmatmul.short.iq.grid"), has("dequant.iq.grid.f16")
 			small := m < exactRows
+			if has("qmatmul.iq.grid.batch") != (small && m >= batchFrom) {
+				t.Fatalf("unexpected grid batch dispatch: %v", profile.Events)
+			}
 			if short == small || expanded {
 				t.Fatalf("short kernel %t, expansion %t; events %v", short, expanded, profile.Events)
 			}
