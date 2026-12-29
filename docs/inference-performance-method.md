@@ -1579,6 +1579,14 @@ Compare complete output and response time in both cases.
      full model with both short inputs and partial final chunks.
      [Q2_K and Q3_K row thresholds](perf-notes-quant-prefill.md#q2_k-and-q3_k-row-thresholds).
 
+122. Separate token reuse from output reuse. Sweep the number of
+     eight-token tiles per SIMD group independently of the number of
+     output fragments. Include both short and long input dimensions
+     at the same output width. Check unrolling at each tile count.
+     Warm every specialization and compare full logits byte for byte
+     when the reduction order should stay fixed.
+     [Single-fragment tiles](perf-notes-quant-prefill.md#single-fragment-tiles).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

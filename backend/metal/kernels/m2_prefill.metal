@@ -845,7 +845,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
 // Each SIMD group computes W times the transposed activation tile.
 // Reuse each decoded weight across up to 32 tokens without rounding
 // activations or weights to half. Clamp only the reads of missing rows.
-template <ushort T, ushort C>
+template <ushort T, ushort C, ushort U = 1>
 inline void quant_batch_f32_tile(device const float *x, device const uchar *w, device float *out,
                              constant Shape &s, uint2 g, ushort lane, ushort sg) {
     uint m = s.tokens, k = s.inputs, n = s.outputs, blocks = k / 256;
@@ -872,7 +872,7 @@ inline void quant_batch_f32_tile(device const float *x, device const uchar *w, d
             high[c] = *(device const ushort *)(p + 2);
             low[c] = *(device const uint *)(p + 4);
         }
-        #pragma clang loop unroll(disable)
+        #pragma clang loop unroll_count(U)
         for (ushort sub = 0; sub < 8; sub++) {
             float scale[C], bias[C];
             #pragma clang loop unroll(full)
@@ -935,8 +935,9 @@ inline void quant_batch_f32_tile(device const float *x, device const uchar *w, d
     }
 }
 
-// Zero selects one output fragment and one token tile for narrow
-// projections. Wider grids share each activation across two fragments.
+// The low two bits encode the token tile count minus one. Bit two
+// selects two output fragments. Unroll two bands only for the middle
+// single-fragment cases, where there is room for the extra registers.
 kernel void quant_batch_f32(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
                         device float *out [[buffer(2)]], constant Shape &s [[buffer(3)]],
                         uint2 group [[threadgroup_position_in_grid]],
@@ -945,10 +946,16 @@ kernel void quant_batch_f32(device const float *x [[buffer(0)]], device const uc
     if (tokenTiles == 0)
         quant_batch_f32_tile<1, 1>(x, w, out, s, group, lane, sg);
     else if (tokenTiles == 1)
-        quant_batch_f32_tile<1, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<2, 1, 2>(x, w, out, s, group, lane, sg);
     else if (tokenTiles == 2)
-        quant_batch_f32_tile<2, 2>(x, w, out, s, group, lane, sg);
+        quant_batch_f32_tile<3, 1, 2>(x, w, out, s, group, lane, sg);
     else if (tokenTiles == 3)
+        quant_batch_f32_tile<4, 1>(x, w, out, s, group, lane, sg);
+    else if (tokenTiles == 4)
+        quant_batch_f32_tile<1, 2>(x, w, out, s, group, lane, sg);
+    else if (tokenTiles == 5)
+        quant_batch_f32_tile<2, 2>(x, w, out, s, group, lane, sg);
+    else if (tokenTiles == 6)
         quant_batch_f32_tile<3, 2>(x, w, out, s, group, lane, sg);
     else
         quant_batch_f32_tile<4, 2>(x, w, out, s, group, lane, sg);
