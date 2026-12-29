@@ -15,7 +15,7 @@ func (s *metalBatchSequence) idleReplaySlot(length int, reserved []metalTokenSpa
 	}
 	size := b.snapshotBytes()
 	if size <= 0 || size > metalPrefixCheckpointBytes || int64(b.checkpointBytes)+size <= metalPrefixCheckpointBytes ||
-		int64(len(b.slots))*size <= metalPrefixCheckpointBytes || b.canGrowReplays(int(size)) {
+		int64(len(b.slots))*size <= metalPrefixCheckpointBytes || b.canGrowReplays(int(size)) || b.detachedReplay() != nil {
 		return -1
 	}
 	// An aligned prompt can transfer its slot's invalidated private

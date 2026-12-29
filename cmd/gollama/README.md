@@ -1358,8 +1358,11 @@ On M2 Pro, automatic context and KV planning can reserve 256 MiB
 and borrow unused KV memory for additional dense Qwen3.5 snapshots.
 This applies to 9B MLX4 and IQ4_XS and to the tested
 [0.8B, 4B and 9B Q4_K_M layouts](../../docs/perf-notes-calibration.md#qwen35-q4_k_m-prompt-reuse).
-At 16 slots the combined limit is 308.25 MiB for 0.8B and 804 MiB
-for 4B and 9B. The server prints the selected allowance at startup.
+At 16 slots, one snapshot per stream needs 308.25 MiB for 0.8B
+and 804 MiB for 4B and 9B. If the memory and cache limits permit,
+the server can also save a [page near the prompt end](../../docs/perf-notes-calibration.md#keeping-a-branch-point-and-a-final-prompt)
+for later edits. This raises the ceiling to 616.5 or 1608 MiB.
+The server prints its selected allowance at startup.
 A growing context can evict earlier snapshots. An explicit context
 or pool size disables this borrowing. See the
 [concurrency measurements](../../docs/perf-notes-omlx.md#dense-replay-capacity-at-full-occupancy).

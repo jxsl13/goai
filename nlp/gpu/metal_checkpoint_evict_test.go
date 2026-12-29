@@ -158,3 +158,34 @@ func TestIdlePromptBeforeActiveReplay(t *testing.T) {
 		t.Fatal("snapshot transfer changed allocation")
 	}
 }
+
+func TestDetachedReplay(t *testing.T) {
+	b := idleSlotCacheFixture()
+	p := b.paged
+	add := func(kind checkpointKind) *metalCachedPage {
+		e := &metalCachedPage{}
+		p.installCheckpoint(e, 0, kind, growBuffer{b: &gptStorageBuffer{}, n: 1})
+		e.idle = p.idle.PushBack(e)
+		return e
+	}
+	add(sharedCheckpoint)
+	add(branchCheckpoint)
+	promoted := add(tailCheckpoint)
+	p.reuseCheckpoint(promoted, branchCheckpoint)
+	if b.detachedReplay() != nil {
+		t.Fatal("changed the ordinary eviction policy")
+	}
+	b.replayTails = true
+	if b.detachedReplay() != nil {
+		t.Fatal("selected queued or shared checkpoint")
+	}
+	promoted.queued = false
+	if b.detachedReplay() != promoted {
+		t.Fatal("missed detached branch without a queue dependency")
+	}
+	p.idle.Remove(promoted.idle)
+	promoted.idle = nil
+	if b.detachedReplay() != nil {
+		t.Fatal("selected checkpoint with a live page")
+	}
+}

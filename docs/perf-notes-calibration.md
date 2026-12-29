@@ -8455,3 +8455,82 @@ rows per client with the real model, then force KV growth separately.
 ```sh
 GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K(StaggeredReplays|ReplayReturnsKVSpace)$' -count=1 -v
 ```
+
+## Keeping a branch point and a final prompt
+
+Compare `66105d469` on a 19-core M2 Pro with Go 1.27.5 and
+Qwen3.5-4B-MTP-Q4_K_M.gguf. Repeat the [staggered protocol](#staggered-prompt-reuse)
+with 512, 513, 544 and 545 input tokens. Cycle the source IDs
+enough times to reach each length. Keep one server for all four
+rounds. For prompts ending after the first 512-token checkpoint,
+a final snapshot and a full page can compete for storage. Count
+a full repeat only if the server restores at least the original
+length minus the sampling token.
+
+Trace the checkpoint kinds after saving each final state. In one
+control launch the 512-token round's extensions left 15 intermediate
+states and one private replay. In the next round, saving the new
+prompts in spare slots displaced histories still needed for replay.
+
+### Change the suffix to test for regressions
+
+In a separate launch, run rounds of 544 and 545 tokens. After the
+serial fill change token 513 to 10000 plus the zero-based client
+index. Keep that change when extending the prompt. A run that
+prioritized only final states restored all 64 exact repeats in the
+first sweep but missed all 32 branches here. It took 13943 ms to
+reach everyone in the second branch round versus 911 ms before.
+
+Allow a second state per stream only in automatically sized dense
+replay plans when both fit the cache and memory budget. At 16
+streams, the 4B snapshot ceiling rises from 804 to 1608 MiB.
+The fixed reservation remains 256 MiB. The rest comes from
+uncommitted KV slabs. Under pressure the server can lose these
+snapshots. Explicit pool sizes and single-checkpoint limits do
+not opt into this larger allowance.
+
+Increasing the limit alone still lost every second-round branch.
+The first round promoted all 16 intermediate snapshots to branch
+checkpoints on reuse. A page with no remaining slot reference
+can now supply a buffer before the decoder sacrifices a current
+history. Exclude shared headers and explicitly queued branches
+from this preference. An older detached branch can require more
+work on a later visit.
+
+### Measurements
+
+Reverse launch order in the second pair for each sweep. Each
+launch selected 16 slots and 262144 tokens per request. Times
+are medians in milliseconds until everyone received first text
+and until all eight-token greedy responses finished. For branches
+count restoration of the shared 512 tokens.
+
+| Stage | Everyone has text | All finished | Full hits |
+| --- | ---: | ---: | ---: |
+| Serial fill | 15178.8 → 15182.0 | 15246.0 → 15248.9 | 0 → 0 of 128 |
+| Exact repeat | 4461.9 → 74.4 | 4745.2 → 412.3 | 54 → 128 of 128 |
+| Extend by five | 852.1 → 235.8 | 1089.0 → 573.7 | 122 → 128 of 128 |
+| Branch at 513 of 544 | 11562.6 → 983.4 | 11773.1 → 1321.6 | 6 → 32 of 32 |
+| Branch at 513 of 545 | 911.0 → 916.2 | 1249.1 → 1254.6 | 32 → 32 of 32 |
+
+The largest gains depend on earlier misses. At 512 inputs both
+builds restored every repeat. Extensions at that length went from
+251 to 268 ms. The two builds agreed on all 192 branch-sweep texts
+and 380 of 384 main-sweep texts. All four differences were 544-token
+extensions. Compare both main-sweep launches to a single llama-server
+`bb4caa754` launch with the same IDs and
+`-np 16 -c 16384 -ngl 999 -fa on`. Of the four differences, two
+matched the new build, one matched the parent and one matched
+neither. Overall agreement moved from 365 to 366 of 384.
+The peer used a smaller pool. Its median time to first text for
+everyone was 325 ms on repeats and 659 ms on extensions.
+
+Run `TestDetachedReplay` to distinguish promoted page hits from
+queued branches. With both snapshots present for each of 16
+live requests, commit the full KV pool before decode. The decoder
+kept five of 32 snapshots. Every vocabulary score matched a second
+pass starting with the entire pool committed.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KTailsReturnKVSpace$' -count=1 -v
+```

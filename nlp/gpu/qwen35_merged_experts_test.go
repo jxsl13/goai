@@ -819,7 +819,7 @@ func checkRoutedReplays(t *testing.T, b *batchedMetalDecoder, length, clients, s
 // Grow the KV pool between prompt and decode and compare every score
 // with a second pass that starts with the entire pool committed.
 func TestMLXReplayReturnsKVSpace(t *testing.T) {
-	checkReplayReturnsKVSpace(t, openMLX4ExpertBatch(t, 8), 4)
+	checkReplayReturnsKVSpace(t, openMLX4ExpertBatch(t, 8), 4, false)
 }
 
 func TestDenseMLXReplayReturnsKVSpace(t *testing.T) {
@@ -828,14 +828,17 @@ func TestDenseMLXReplayReturnsKVSpace(t *testing.T) {
 		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
 	}
 	b := openQwen35MLXBatch(t, path, 16)
-	checkReplayReturnsKVSpace(t, b, 5)
+	checkReplayReturnsKVSpace(t, b, 5, false)
 }
 
-func checkReplayReturnsKVSpace(t *testing.T, b *batchedMetalDecoder, retained int64) {
+func checkReplayReturnsKVSpace(t *testing.T, b *batchedMetalDecoder, retained int64, tails bool) {
 	t.Helper()
 	clients := len(b.slots)
 	size := b.snapshotBytes()
 	total := int64(clients) * size
+	if tails {
+		total *= 2
+	}
 	b.ConfigurePromptReplays(total, true)
 	prompts := make([][]int, clients)
 	inputs := make([][]int32, clients)
@@ -858,7 +861,21 @@ func checkReplayReturnsKVSpace(t *testing.T, b *batchedMetalDecoder, retained in
 			}
 			defer active[i].Release()
 		}
-		if err := b.prefillBatchCache(active, inputs); err != nil {
+		rows := inputs
+		if tails {
+			heads := make([][]int32, clients)
+			rows = make([][]int32, clients)
+			for i, input := range inputs {
+				heads[i], rows[i] = input[:32], input[32:]
+			}
+			if err := b.prefillBatchCache(active, heads); err != nil {
+				t.Fatal(err)
+			}
+			for i, seq := range active {
+				seq.(*metalBatchSequence).rememberBlockPrefix(prompts[i][:32], tailCheckpoint)
+			}
+		}
+		if err := b.prefillBatchCache(active, rows); err != nil {
 			t.Fatal(err)
 		}
 		for i, seq := range active {
@@ -889,6 +906,8 @@ func checkReplayReturnsKVSpace(t *testing.T, b *batchedMetalDecoder, retained in
 		return out
 	}
 	got := run(true)
+	// Start the control with the same prompts but no saved page states.
+	b.trimPromptCache(0)
 	if want := run(false); !slices.Equal(got, want) {
 		t.Fatal("KV growth changed live scores")
 	}
@@ -946,7 +965,7 @@ func TestDenseIQ4XSPairedDecode(t *testing.T) {
 	}
 }
 
-func openDenseQ4KReplayBatch(t *testing.T) *batchedMetalDecoder {
+func openDenseQ4KReplayBatch(t *testing.T, context int) *batchedMetalDecoder {
 	t.Helper()
 	path := os.Getenv("GOAI_TEST_Q4_K_QWEN35")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
@@ -958,7 +977,7 @@ func openDenseQ4KReplayBatch(t *testing.T) *batchedMetalDecoder {
 	}
 	t.Cleanup(func() { raw.Close() })
 	const slots = 16
-	dec, err := NewBatchedQuantMetalFromGGUF(raw, slots, 2048, WithMetalKVPoolTokens(slots*2048))
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, slots, context, WithMetalKVPoolTokens(slots*context))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -967,19 +986,19 @@ func openDenseQ4KReplayBatch(t *testing.T) *batchedMetalDecoder {
 }
 
 func TestDenseQ4KReplayReturnsKVSpace(t *testing.T) {
-	b := openDenseQ4KReplayBatch(t)
+	b := openDenseQ4KReplayBatch(t, 2048)
 	slots := len(b.slots)
 	size := b.snapshotBytes()
 	if size <= metalPrefixCheckpointBytes/int64(slots) {
 		t.Fatal("fixture cannot exercise borrowed storage")
 	}
-	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/size)
+	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/size, false)
 }
 
 // Fill the slots one at a time, then require every replay at once.
 // Move from private tails to shared pages without clearing the decoder.
 func TestDenseQ4KStaggeredReplays(t *testing.T) {
-	b := openDenseQ4KReplayBatch(t)
+	b := openDenseQ4KReplayBatch(t, 2048)
 	slots := len(b.slots)
 	b.ConfigurePromptReplays(int64(slots)*b.snapshotBytes(), true)
 	for _, n := range []int{63, 64} {
@@ -1016,4 +1035,9 @@ func TestDenseQ4KStaggeredReplays(t *testing.T) {
 			seq.Release()
 		}
 	}
+}
+
+func TestDenseQ4KTailsReturnKVSpace(t *testing.T) {
+	b := openDenseQ4KReplayBatch(t, 4096)
+	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/b.snapshotBytes(), true)
 }
