@@ -473,6 +473,8 @@ func TestMappedShortPromptSampleRows(t *testing.T) {
 		{qtQ4_K, 4096, 12288, 64},
 		{qtQ4_K, 2560, 9216, 64},
 		{qtQ4_K, 1024, 3584, 64},
+		{qtQ4_K, 2048, 6144, 64},
+		{qtQ4_K, 2048, 9216, 0},
 		{qtQ4_K, 4096, 9216, 0},
 		{qtQ4_K, 2560, 3584, 0},
 	} {

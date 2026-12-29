@@ -1814,6 +1814,13 @@ Compare complete output and response time in both cases.
      independently. Reject expensive changes that merely move the
      disagreements. [First-decision audit](perf-notes-omlx.md#first-decision-audit-for-dense-mlx4).
 
+155. When admission leaves one client waiting, measure adjacent
+     widths with fixed slots before changing the estimator. Match
+     dispatch thresholds against the actual projection dimensions
+     after concatenation. Isolate the kernel on identical plans and
+     check that the wider batch adds throughput before recalibrating.
+     [Qwen3.5 2B gate crossover](perf-notes-calibration.md#qwen35-2b-at-the-16-stream-boundary).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

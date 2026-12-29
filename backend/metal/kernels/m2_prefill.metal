@@ -110,6 +110,8 @@ kernel void pack_quant_projection(device const float *x [[buffer(0)]],
         token + 1 < s.tokens ? x[(token + 1) * s.inputs + k] : 0);
 }
 
+constant ushort q8GateBlocks [[function_constant(36)]];
+
 // Qwen recurrent gates are narrow Q8_0 projections. Assign a SIMD
 // group to each 8x8 output tile, keeping the expanded half-dot order.
 kernel void q8_gate(device const half2 *x [[buffer(0)]], device const uchar *weight [[buffer(1)]],
@@ -118,8 +120,7 @@ kernel void q8_gate(device const half2 *x [[buffer(0)]], device const uchar *wei
     ushort2 pos = fragment_position(lane);
     uint row = group.x * 8 + pos.x;
     uint token = group.y * 8 + pos.y;
-    // The narrow gate pipeline is selected only for 4096 input channels.
-    constexpr uint blocks = 4096 / 32;
+    const uint blocks = q8GateBlocks;
     uint tiles = (s.tokens + 7) / 8;
     device const uchar *w = weight + ulong(row) * blocks * 34;
     float2 sum = 0;

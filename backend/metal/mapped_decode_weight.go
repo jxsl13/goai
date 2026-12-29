@@ -111,7 +111,7 @@ func (w *mappedDecodeWeight) ShortPromptSampleRows() int {
 			return 64
 		}
 	case qtQ4_K:
-		if (w.k == 1024 && w.n == 3584) || (w.k == 2560 && w.n == 9216) || (w.k == 4096 && w.n == 12288) {
+		if (w.k == 1024 && w.n == 3584) || (w.k == 2560 && w.n == 9216) || ((w.k == 2048 || w.k == 4096) && w.n == 3*w.k) {
 			return 64
 		}
 	}

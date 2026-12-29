@@ -53,7 +53,7 @@ func denseReplayLayout(raw *gguf.RawFileHandle) bool {
 			return false
 		}
 	case gguf.Q4_K:
-		if !(layers == 32 && (width == 4096 || width == 2560) || layers == 24 && width == 1024) {
+		if !(layers == 32 && (width == 4096 || width == 2560) || layers == 24 && (width == 1024 || width == 2048)) {
 			return false
 		}
 	default:
