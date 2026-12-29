@@ -5165,3 +5165,81 @@ At eight clients the five snapshot buffers could not cover every
 request. The revision reused 210 tokens across six repeat bursts
 versus 196, and 210 versus 182 on extension. Median time until
 everyone saw text on extension fell from 326.5 to 239.9 ms.
+
+## Batched scoring with private replay
+
+Compare `56c1fad04` on a 19-core M2 Pro, Go 1.27.5. After admission,
+a dense Qwen3.5 burst still needed a separate pass for the final
+tokens when prompt reuse was enabled. Share projections and attention
+for the whole batch. Split the recurrent scan and convolution history
+immediately before each sampling row, save the surviving snapshots
+and advance the last rows together.
+
+### Prove that the scheduler reaches the kernel
+
+The first prototype produced almost identical timings. Four MLX4
+clients with eight inputs each all received text in 145.2 ms versus
+145.1 ms. The direct Metal test alone missed the reason. Prefix
+discovery sizes the dependency lists even when no requests share a
+prefix. Check the actual waits and required stops. Keep requests with
+dependencies or queued branches on the separate path.
+
+Use the existing two to eight client and 64 total row limits. Require
+all requests to start fresh with the same reuse policy. With reuse,
+limit each to 2–32 tokens so the snapshot covers a partial page.
+Reserve all buffers before recording any copies. A later reservation
+can take a buffer from an earlier request. Attach only the surviving
+buffers and publish the token prefixes after a successful pass.
+Exercise one and three buffers for three unequal prompts with
+`TestMetalDenseBatchReplay`. Exercise empty dependency lists, real
+dependencies and page boundaries with `TestDensePrivateReplayBudget`.
+
+### Latency and output
+
+Repeat the [burst protocol](#measure-the-entire-burst), using the
+automatic shape list for all three plans. Use an eight-slot fixed
+plan for IQ4_XS and the fixed MLX4 run. Automatic MLX4 selected
+16 slots with 31 mixed rows. Each row below shows median milliseconds
+over six bursts per build. The last column gives the maximum observed
+gap between nonempty text chunks.
+
+| Plan | Clients × inputs | Earliest text | Everyone has text | All finished | Max gap |
+| --- | --- | --- | --- | --- | --- |
+| Auto MLX4 | 2 × 8 | 93.0 → 64.2 | 93.1 → 64.6 | 329.3 → 300.9 | 36.3 → 42.7 |
+| Auto MLX4 | 4 × 4 | 106.0 → 69.2 | 106.2 → 69.4 | 410.9 → 375.2 | 45.7 → 46.3 |
+| Auto MLX4 | 8 × 8 | 214.3 → 192.8 | 214.7 → 193.9 | 536.1 → 515.6 | 48.2 → 81.9 |
+| Fixed IQ4_XS | 4 × 8 | 183.3 → 110.4 | 183.4 → 110.6 | 573.7 → 502.1 | 56.8 → 57.3 |
+| Fixed IQ4_XS | 8 × 8 | 225.6 → 190.3 | 225.9 → 190.6 | 644.1 → 609.9 | 61.0 → 61.9 |
+| Fixed MLX4 | 4 × 8 | 145.0 → 113.3 | 145.1 → 113.5 | 449.3 → 420.0 | 44.6 → 46.0 |
+
+For three to eight clients, time until everyone saw text improved
+in 140 of 144 paired bursts. Completion also improved in 140 pairs.
+The largest observed streaming gap sometimes increased. This reduces
+the cost of a shared pass but does not restore the earliest-client
+latency of starting the first request separately.
+
+All 792 fresh response hashes matched. Repeat the fixed MLX4
+[replay and extension protocol](#repeat-and-extend). All 270 hashes
+matched and total cached tokens agreed per shape and stage. Both
+builds restored 210 tokens over six eight-client repeat bursts
+and another 210 on extension.
+
+### Numerical and eviction checks
+
+Use the [short concurrent prompt matrix](#short-concurrent-dense-prompts)
+with private replay enabled. Compare separate scoring with batched
+scoring, including three teacher-forced steps. Compare each winner
+pair against the archived uncached experiment as well. After release,
+restore every retained prompt and score the sampling row again.
+Require the number retained to equal the smaller of the group size
+and the five-buffer capacity.
+
+| File | Matching winners | Min cosine | Max TV | Restored winners | Max restored TV |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MLX4 | 2098/2100 | 0.99999931 | 0.001570 | 435/435 | 0.002121 |
+| IQ4_XS | 2100/2100 | 0.99999880 | 0.001284 | 435/435 | 0.000874 |
+
+Every winner pair reproduced the earlier uncached result. The two
+differences were the same six-token prompt at step four in two groups.
+The archived FP32 MLX-LM reference and batched path selected 1560
+while separate scoring selected 3254. Near ties can change output.

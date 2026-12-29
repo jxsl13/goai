@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Score short independent dense Qwen3.5 prompts together on paged Metal while retaining private replay snapshots. On M2 Pro, four simultaneous eight-token IQ4_XS prompts reached first text for everyone in 110.6 ms versus 183.4 ms. Rounding can affect near ties (#1928, #2363).
+
 - Let short dense Qwen3.5 Metal requests share the existing admission window with prompt reuse enabled. On M2 Pro with eight simultaneous eight-token MLX4 prompts, automatic time until everyone received text fell from 287.5 to 214.5 ms. The earliest client waited longer for the shared pass (#1928, #2363).
 
 - Score 8–31 new inputs after a prefix hit in one prefill pass on supported paged Metal MLX4 expert models. With automatic planning on M2 Pro, Qwen3.6-35B-A3B first text for 24 new tokens fell from 104.41 to 78.25 ms. Routed follow-ups can differ with rounding (#2363, #1928).

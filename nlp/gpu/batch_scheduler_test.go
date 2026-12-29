@@ -1203,6 +1203,52 @@ func TestDensePromptGroupBudget(t *testing.T) {
 	}
 }
 
+func TestDensePrivateReplayBudget(t *testing.T) {
+	d := &batchedMetalDecoder{
+		model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 64, taps: 4}},
+		paged: &metalPagedKV{}, sampleRowLimit: 64,
+	}
+	for _, tc := range []struct {
+		name string
+		rows int
+		want bool
+	}{
+		{"unrelated", 8, true}, {"private", 32, true}, {"shared-page", 33, false},
+		{"mixed-reuse", 8, false}, {"waiting", 8, false}, {"leader", 8, false},
+		{"queued", 8, false}, {"disabled", 8, false}, {"restored", 8, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := batchIteration{mixed: d, checkpointSpacing: qwenPromptCheckpointTokens,
+				prefillWait: make([]bool, 2), prefillEnd: make([]int, 2)}
+			var running []*scheduledBatchRequest
+			for _, n := range []int{3, tc.rows} {
+				running = append(running, &scheduledBatchRequest{
+					history: make([]int, n), promptLen: n, end: n + 1, reusePrompt: true,
+					logprobs: -1, stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+				})
+			}
+			switch tc.name {
+			case "mixed-reuse":
+				running[1].reusePrompt = false
+			case "waiting":
+				step.prefillWait[1] = true
+			case "leader":
+				step.prefillEnd[0] = 2
+			case "queued":
+				running[1].queuedPrefix = 4
+			case "disabled":
+				step.checkpointLimit = -1
+			case "restored":
+				running[0].pos = 1
+			}
+			step.build(running, 64, 64, 32, true, true, 128)
+			if step.sampleBatch != tc.want {
+				t.Fatalf("combined %v, want %v", step.sampleBatch, tc.want)
+			}
+		})
+	}
+}
+
 func TestMLX4ExpertSuffixBudget(t *testing.T) {
 	d := &batchedMetalDecoder{
 		model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 512, mlx4Experts: true}, nExperts: 256},

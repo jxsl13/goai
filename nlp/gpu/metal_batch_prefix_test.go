@@ -2295,3 +2295,68 @@ func checkLivePrefixBranch(t *testing.T, scheduler *BatchScheduler, length, hit 
 		}
 	}
 }
+
+func TestMetalDenseBatchReplay(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const limit = 128
+	raw := batchPrefixFixture(t, "qwen35", limit)
+	for _, capacity := range []int{1, 3} {
+		t.Run(fmt.Sprint(capacity), func(t *testing.T) {
+			dec, err := NewBatchedMetalFromGGUF(raw, 3, limit, WithMetalKVPoolTokens(3*limit))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			b.checkpointBytes = metalPrefixCheckpointBytes - capacity*int(b.snapshotBytes())
+			prompts := [][]int{{1, 2}, {3, 4, 5, 6, 7}, {8, 9, 10, 11, 12, 13, 14, 15}}
+			var active []gpudecode.BatchSequence
+			var groups [][]int32
+			for _, prompt := range prompts {
+				active = append(active, b.NewSequenceForPrompt(prompt))
+				group := make([]int32, len(prompt))
+				for i, id := range prompt {
+					group[i] = int32(id)
+				}
+				groups = append(groups, group)
+			}
+			_, scores, err := b.selectedStep(active, groups, 0, false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			width := scores.Cols()
+			want := make([]float32, width*len(active))
+			if err := scores.DownloadF32(want); err != nil {
+				t.Fatal(err)
+			}
+			scores.Free()
+			for i, seq := range active {
+				seq.(*metalBatchSequence).RememberConsumed(prompts[i])
+				seq.Release()
+			}
+			if b.checkpointBytes != metalPrefixCheckpointBytes {
+				t.Fatalf("snapshot bytes %d, want %d", b.checkpointBytes, metalPrefixCheckpointBytes)
+			}
+			hits := 0
+			for i, prompt := range prompts {
+				if b.prefixes[i].state.b == nil {
+					continue
+				}
+				seq := b.NewSequenceForPrompt(prompt)
+				last := len(prompt) - 1
+				if seq.Len() != last {
+					t.Fatalf("prompt %d restored %d rows, want %d", i, seq.Len(), last)
+				}
+				got := readPagedLogits(t, b, seq, int32(prompt[last]))
+				checkMLX4Distribution(t, got, want[i*width:][:width], last, 1)
+				seq.Release()
+				hits++
+			}
+			if hits != capacity {
+				t.Fatalf("restored %d, want %d, bytes %d", hits, capacity, b.checkpointBytes)
+			}
+		})
+	}
+}

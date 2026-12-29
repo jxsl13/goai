@@ -976,17 +976,30 @@ func (b *batchIteration) needsReplay(r *scheduledBatchRequest) bool {
 // Keep the entire batch within the measured dense prompt tile. A
 // partial prompt must still reserve its final token for a later step.
 func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, budget, ctxSize int) bool {
-	if len(running) < 2 || len(running) > densePromptPeers || len(b.prefillWait) != 0 || len(b.prefillEnd) != 0 {
+	if len(running) < 2 || len(running) > densePromptPeers {
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
 	if !ok || d.sampleRowLimit == 0 || !d.model.denseQwen35() || d.paged == nil {
 		return false
 	}
+	reuse := running[0].reusePrompt
+	if reuse && (!b.needsReplay(running[0]) || d.model.qwen35.taps <= 1) {
+		return false
+	}
 	limit := min(budget, d.sampleRowLimit, d.model.qwen35.prefillRows)
 	total := 0
-	for _, r := range running {
-		if r.reusePrompt || !r.freshBatchPrompt() || r.promptLen > limit-total || r.promptLen > ctxSize ||
+	for i, r := range running {
+		// Prefix discovery also allocates these lists for unrelated prompts.
+		if len(b.prefillWait) != 0 && b.prefillWait[i] || len(b.prefillEnd) != 0 && b.prefillEnd[i] != 0 || r.queuedPrefix > 0 {
+			return false
+		}
+		// A replay ends before the sampling row. Keep it private to the
+		// slot and leave full pages to the shared checkpoint path.
+		if r.reusePrompt != reuse || reuse && r.promptLen > metalKVPageTokens {
+			return false
+		}
+		if !r.freshBatchPrompt() || r.promptLen > limit-total || r.promptLen > ctxSize ||
 			!r.hasOutputSpace() || !b.canSamplePrefill(r, ctxSize) {
 			return false
 		}
@@ -1002,12 +1015,14 @@ func (b *batchIteration) sampleTogether() error {
 	for _, r := range b.prefill {
 		greedy = greedy && r.greedy()
 	}
-	next, logits, err := b.mixed.(*batchedMetalDecoder).selectedStep(b.seqs, b.groups[:len(b.seqs)], 0, greedy)
+	replay := b.prefill[0].reusePrompt
+	next, logits, err := b.mixed.(*batchedMetalDecoder).selectedStep(b.seqs, b.groups[:len(b.seqs)], 0, greedy, replay)
 	if err != nil {
 		return err
 	}
 	for _, r := range b.prefill {
 		r.pos = r.promptLen - 1
+		r.promptRemembered = r.reusePrompt
 		b.metrics.PrefillTokens += uint64(r.pos)
 	}
 	b.ready = append(b.ready, b.prefill...)
