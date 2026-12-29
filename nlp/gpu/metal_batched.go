@@ -683,9 +683,10 @@ func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
 	if !drafting && b.sampleMLATile(rows, pos) {
 		return true
 	}
-	// Dense Qwen3.5 can continue the recurrent scan from a cached
-	// position. Routed models only group fresh prompts.
-	if !drafting && rows >= 2 && rows <= b.sampleRowLimit && (pos == 0 || b.model.denseQwen35()) {
+	// Dense Qwen3.5 and grouped MLX4 experts can continue the scan
+	// at a cached position. Other routed formats require a fresh prompt.
+	if !drafting && rows >= 2 && rows <= b.sampleRowLimit &&
+		(pos == 0 || b.model.denseQwen35() || b.model.qwen35.mlx4Experts) {
 		// Partial first tiles changed greedy decisions on routed MLX4.
 		if b.model.qwen35.mlx4Experts && rows < 8 {
 			return false

@@ -4284,7 +4284,7 @@ Recheck every eligible width and the saved state before the sampling
 row with the full model.
 
 ```sh
-GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -v -run 'TestRoutedMLXShortPrompt|TestFreshMLX4ExpertSampling|TestMLX4PromptSampleGrouping'
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -v -run 'TestRoutedMLXShortPrompt|TestMLX4ExpertSampling|TestMLX4PromptSampleGrouping'
 ```
 
 ### Natural-language chat control
@@ -5020,3 +5020,76 @@ queued checkpoints, the automatic dense 255-token sibling took
 46.75 ms versus 707.59 ms on the parent. All 200 dense automatic
 and 60 pressure requests on the revision reproduced the original
 candidate's cached counts and text hashes.
+
+## Short routed MLX4 suffixes
+
+Compare `753f28144` with Qwen3.6-35B-A3B-4bit on a 19-core M2 Pro,
+Go 1.27.5. The scheduler scored the final token inside prefill for
+fresh prompts of 8–31 rows. On a hit it required a separate decode
+for the same row count. The expert dispatch also checked for a
+zero starting position. Change both decisions together for the
+existing supported MLX4 banks. Keep the 8-row minimum and stop
+before the precision change at 32 rows.
+
+### Check the rows reaching each kernel
+
+With 24 new inputs the parent processed 23 cache rows, one below
+the expert grouping threshold. Including the sampling row reaches
+24. Group the full routed layers and still select only the final
+row for the last layer. At 25 inputs both schedules can group.
+Use 7 and 32 inputs as controls. Verify cache hits and the next
+extension, since the prompt snapshot precedes the sampling row.
+
+Use the [three histories](#find-the-crossover), streaming completions,
+temperature zero, repetition penalty one, EOS suppressed, prompt
+reuse on and no projector. For history index J of 0 then 1, sweep
+N from 7 to 32 then 32 to 7 respectively. Seed with ID 500 + 100J + N
+and the first 30 tokens of history J. Request one output. Append N
+tokens starting at offset 80 of the third history, repeat that
+request, then append five tokens from offset 110 of the second
+history. Request four outputs at each stage. Warm each process with
+J = −1 (third history) and N of 8, 16, 24, 31 and 32.
+
+Use one slot, context 4096, speculation and calibration off, launching
+parent, revision, revision, parent. Reverse this order with automatic
+planning. All launches had three GPU samples at 0% utilization.
+Automatic planning chose eight slots, 512 prefill and 56 mixed rows,
+with varying KV capacities. Median milliseconds to first nonempty
+text after a 31-token hit follow.
+
+| New inputs | Fixed parent | Fixed revised | Auto parent | Auto revised |
+| ---: | ---: | ---: | ---: | ---: |
+| 7 | 48.46 | 48.77 | 49.38 | 49.36 |
+| 8 | 51.92 | 42.33 | 51.92 | 42.65 |
+| 16 | 76.79 | 67.76 | 77.21 | 68.16 |
+| 23 | 100.86 | 91.60 | 101.04 | 92.45 |
+| 24 | 103.45 | 76.03 | 104.41 | 78.25 |
+| 25 | 87.24 | 81.75 | 88.10 | 82.09 |
+| 31 | 100.50 | 89.87 | 100.70 | 91.37 |
+| 32 | 102.12 | 101.71 | 102.95 | 103.35 |
+
+All 192 eligible pairs reached first text sooner. Across 8–31 inputs,
+median first and last text fell from 88.20 and 128.19 to 79.13 and
+120.25 ms fixed, and from 89.42 and 129.54 to 80.05 and 121.60 ms
+automatic. These are short continuation measurements.
+
+### Follow-up and score checks
+
+All 832 timed request pairs agreed on cached counts. Text matched
+in 828. All four differences were the five-token follow-up with
+J = 0 and N = 24. Both schedules restored 54 tokens. Independent
+float32 MLX-LM gave the revised IDs 421, 557, 5158 and 310 for
+splits (31, 24, 5), (31, 23, 6) and (60).
+
+Separately continue 7, 31 and 64 tokens of the respective histories
+with the next 8 through 31 tokens. Compare the full score vectors
+at the end and after each of three teacher-forced greedy steps
+from the parent. All 288 top tokens agreed between GoAI paths.
+Minimum cosine was 0.9991277 and maximum total variation was 0.03364.
+Against continuous float32 MLX-LM both schedules matched 285 of 288
+top tokens with identical disagreement positions. Cache reuse does
+not imply bitwise equivalence across schedules.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -run 'TestRoutedMLXShortPrompt|TestMLX4ExpertSuffixBudget|TestMLX4ExpertSampling|TestMLX4PromptSampleGrouping'
+```
