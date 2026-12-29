@@ -538,7 +538,7 @@ func (Backend) DecodeWeightRows(weight gpudecode.Weight, first, n int) (gpudecod
 }
 
 // ShortPromptSampleRows reports the measured limit for including the
-// sampling row in a fresh dense Qwen3.5 prompt with this gate projection.
+// sampling row in a dense Qwen3.5 prompt or suffix with this gate projection.
 func (w *ResidentQWeight) ShortPromptSampleRows() int {
 	if w.qt == qtMLX4 && w.k == 4096 && w.n == 12288 && DeviceName() == "Apple M2 Pro" {
 		return 64

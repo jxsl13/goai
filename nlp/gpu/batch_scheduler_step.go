@@ -357,13 +357,13 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	}
 	first := s.waiting[0]
 	target := len(d.slots)
-	if d.model.denseQwen35() && d.freshSampleRows > 0 {
+	if d.model.denseQwen35() && d.sampleRowLimit > 0 {
 		// A lone request after an idle period starts immediately. Collect
 		// peers only when a burst is queued or streams just ran together.
 		if !first.freshBatchPrompt() || len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
 			return
 		}
-		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch, d.freshSampleRows)
+		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch, d.sampleRowLimit)
 		target = min(target, densePromptPeers, budget/first.promptLen)
 	} else if !d.model.mlaCompact {
 		// Late prompts run in small chunks between decode steps.
@@ -944,7 +944,7 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int)
 	if !ok || !d.predictPrompt(rows, r.pos, r.drafts) {
 		return false
 	}
-	if len(r.media) > 0 && (d.llamaSampleMin > 0 || d.freshSampleRows > 0 && (d.model.denseQwen35() || d.model.qwen35.mlx4Experts)) {
+	if len(r.media) > 0 && (d.llamaSampleMin > 0 || d.sampleRowLimit > 0 && (d.model.denseQwen35() || d.model.qwen35.mlx4Experts)) {
 		return false
 	}
 	if b.checkpointSpacing > 0 {
@@ -975,10 +975,10 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
-	if !ok || d.freshSampleRows == 0 || !d.model.denseQwen35() || d.paged == nil {
+	if !ok || d.sampleRowLimit == 0 || !d.model.denseQwen35() || d.paged == nil {
 		return false
 	}
-	limit := min(budget, d.freshSampleRows, d.model.qwen35.prefillRows)
+	limit := min(budget, d.sampleRowLimit, d.model.qwen35.prefillRows)
 	total := 0
 	for _, r := range running {
 		if !r.freshBatchPrompt() || r.promptLen > limit-total || r.promptLen > ctxSize ||

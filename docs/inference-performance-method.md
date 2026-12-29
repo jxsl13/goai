@@ -1630,6 +1630,13 @@ Compare complete output and response time in both cases.
      Resolve changed near ties with an independent reference.
      [Short concurrent dense prompts](perf-notes-omlx.md#short-concurrent-dense-prompts).
 
+129. Sweep the remaining prompt length separately from the cached
+     prefix length. Seed, extend, repeat and extend again. Compare
+     both returned text and the number of restored tokens at each
+     stage. Include a prefix one token short of a full page so that
+     the pre-sampling state can fall exactly on a page boundary.
+     [Dense Qwen3.5 suffixes](perf-notes-omlx.md#short-dense-qwen35-suffixes).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

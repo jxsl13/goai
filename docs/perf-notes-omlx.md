@@ -4621,3 +4621,105 @@ log probabilities, continuation logits and token accounting.
 ```sh
 go test -race ./nlp/gpu -run '^Test(PromptPeerWindow|DensePromptGroupBudget|DensePromptGroupSampling|MetalMixedStep)$' -count=3
 ```
+
+## Short dense Qwen3.5 suffixes
+
+Compare `1c6f51be2` on a 19-core M2 Pro with Go 1.27.5. After
+a prefix hit the scheduler used a separate decode pass for the
+final input token, even when the remaining rows fit the same
+short prompt pass. Let the dense Qwen3.5 scan continue at its
+current position and score the final row in that pass. Keep the
+snapshot immediately before the sampling row for exact repeats.
+
+Use the existing measured MLX4 and mapped IQ4_XS gate policies.
+The limit applies to the remaining 2–64 rows including the final
+token. The same choice can apply after a required prompt chunk.
+Keep the existing checkpoint, token budget, context shift, media,
+MTP, control vector and speculative decoding checks. Routed models
+keep their fresh-only policy.
+
+### Checking the continuation state
+
+Use the [dense histories](#find-the-crossover). Start each sequence
+with 7, 31 and 64 tokens respectively from the three histories.
+Continue each with the next N tokens for every N from 2 through
+64. Compare separate final-token decode with scoring all N rows
+and saving the state at N − 1. Feed the greedy IDs from separate
+scoring to both paths for the next three steps. Compare all
+vocabulary entries and verify the resulting sequence length.
+
+| File | Top tokens matched | Minimum cosine | Maximum TV |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-9B-4bit | 756/756 | 0.99999918 | 0.001066 |
+| Qwen3.5-9B-IQ4_XS | 756/756 | 0.99999978 | 0.000664 |
+
+Rounding differs. The full-model tests also release and restore a
+31-token prefix, score each suffix, release the resulting sequence
+and restore the state before its last token. Check both the combined
+scores and replay against the original two-pass result. The first
+two-token suffix leaves the replay checkpoint on a full page.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MODEL9" GOAI_TEST_IQ4_XS_QWEN35_9B="$GGUF" go test ./nlp/gpu -run '^TestDense(MLX|IQ4XS)ShortPrompt$' -count=1
+```
+
+### Serving suffixes and repeats
+
+Use a single slot, 4096 context, prompt reuse on, no projector,
+calibration or speculation. Launch parent, revision, revision,
+parent. Use temperature zero, repetition penalty one and ignore
+EOS. For each suffix length N, seed the cache with ID 500 + 100 × j
++ N followed by 30 IDs from history j. Request one output. Append
+N IDs from offset 80 of the third history, repeat that request,
+then append five IDs from offset 110 of the second history. Request
+four outputs for each of those three stages. Verify text hashes,
+usage counts and cached-token counts.
+
+Warm with j = −1 using the third history at lengths 2, 8, 16, 24,
+32, 40, 48, 56 and 64. Use j = 0 for ascending lengths and j = 1
+for descending. Sweep 1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 16, 17,
+18, 24, 25, 26, 31, 32, 33, 40, 41, 48, 49, 56, 57, 64 and 65.
+Each cell gives median ms to first text across four requests.
+
+| New inputs | MLX4 parent | MLX4 combined | IQ4_XS parent | IQ4_XS combined |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 54.27 | 35.25 | 55.35 | 51.96 |
+| 5 | 66.47 | 43.35 | 74.46 | 51.97 |
+| 8 | 66.65 | 43.70 | 76.59 | 53.83 |
+| 16 | 84.37 | 61.48 | 99.45 | 77.56 |
+| 24 | 102.94 | 80.00 | 122.28 | 99.48 |
+| 25 | 103.03 | 100.88 | 122.21 | 121.79 |
+| 32 | 124.28 | 109.04 | 145.78 | 105.93 |
+| 64 | 208.68 | 186.17 | 205.84 | 183.36 |
+
+All 864 pairs matched text and cached counts. Among the 100 eligible
+extensions per file, first text improved on 100 MLX4 and 98 IQ4_XS
+requests. Repeats changed by less than 0.1 ms in the median.
+
+For automatic MLX4 serving, use a 64-token seed and lengths 1, 2,
+3, 5, 8, 12, 16, 24, 25, 31, 32, 33, 48, 56, 64 and 65. Launch
+revision, parent, parent, revision. Each chose 16 slots and 512
+prefill rows. All 256 pairs matched. Each of the 56 eligible first
+extensions improved. Median first text for those extensions fell
+from 104.24 to 92.40 ms and for the second follow-up across all
+64 cases from 68.15 to 45.68 ms.
+
+For a longer MLX4 control use the fixed settings and seed lengths
+512 and 1024. Use the seed length as the first ID and fill the
+rest from the repeated first history. Append ID 3000 + N and
+N − 1 IDs from offset 80 of the third history. Repeat and extend
+as above. Use lengths 2, 3, 5, 8, 16, 24, 31, 32, 33, 40, 48, 56,
+64 and 65 in that order. All 168 branch, replay and follow-up
+pairs matched text and cached counts.
+
+Inspect the counts before attributing the timings to a suffix.
+After the two-token branch and its follow-up, the three-token
+branch reused zero of 512 tokens and 992 of 1024 on both builds.
+The 512-token case took about 1.3 seconds on both. This experiment
+changes scheduling after a hit and leaves prefix retention unchanged.
+
+For an independent check, run the complete MLX4 histories from the
+continuation test through FP32 MLX-LM 0.31.3 on MLX 0.32.0 with
+the same forced IDs. Both GoAI schedules matched all 756 top
+tokens. Maximum TV against MLX-LM was below 0.01548 for separate
+scoring and 0.01537 for combined scoring.

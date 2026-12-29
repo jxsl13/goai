@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Score short dense Qwen3.5 suffixes during paged Metal prefill on M2 Pro. After a 31-token hit, median first text for eight new inputs fell from 66.65 to 43.70 ms on MLX4 and 76.59 to 53.83 ms on IQ4_XS. Rounding can differ (#1928, #2363).
+
 - Score up to eight short uncached dense Qwen3.5 prompts in one Metal pass on M2 Pro. With eight clients sending eight tokens each on Qwen3.5-9B-4bit, median time until everyone saw text fell from 280 to 186 ms. The earliest client can wait longer and near-tied predictions can change (#1928, #2363).
 
 - Extend combined scoring for fresh Qwen3.5-9B MLX4 prompts on M2 Pro from 24 to 64 inputs. Across 160 newly eligible requests median first text fell from 167.43 to 144.80 ms. Rounding can differ (#1928, #2363).

@@ -38,7 +38,7 @@ func BenchmarkQwen35MoEShortFirstToken(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	if d := model.(*batchedMetalDecoder); d.freshSampleRows == 0 || d.model.denseQwen35() {
+	if d := model.(*batchedMetalDecoder); d.sampleRowLimit == 0 || d.model.denseQwen35() {
 		model.Close()
 		b.Skip("requires the M2 Pro Qwen MoE short prefill path")
 	}

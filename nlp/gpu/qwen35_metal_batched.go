@@ -456,7 +456,7 @@ func mlx4PromptGrouping(rows int, spans []metalTokenSpan, pagedPrompt bool) (gro
 // A single prompt still runs every row through the routed layers before
 // the last. Keep the existing mixed, verification and extension paths.
 func (b *batchedMetalDecoder) groupPromptSample(rows int, span metalTokenSpan, selected []int) bool {
-	if rows < shortMLX4ExpertRows || rows > b.freshSampleRows || span.pos != 0 || span.verify ||
+	if rows < shortMLX4ExpertRows || rows > b.sampleRowLimit || span.pos != 0 || span.verify ||
 		len(selected) != 1 || selected[0] != rows-1 || b.mtp != nil || len(b.control) != 0 {
 		return false
 	}

@@ -41,7 +41,7 @@ func TestPromptPeerWindow(t *testing.T) {
 				switch tc.name {
 				case "dense-idle", "dense-recent", "dense-queued", "dense-enough", "dense-cache", "dense-budget":
 					dec.model.qwen35.mlx4Experts = false
-					dec.freshSampleRows = 64
+					dec.sampleRowLimit = 64
 					first.promptLen = 16
 					lastShared = time.Now()
 					switch tc.name {
@@ -238,7 +238,7 @@ func checkPeerPassBudget(t *testing.T, limit int) {
 }
 
 func TestMLX4PromptSampleGrouping(t *testing.T) {
-	b := &batchedMetalDecoder{freshSampleRows: 31, slots: []*metalBatchSequence{{}}}
+	b := &batchedMetalDecoder{sampleRowLimit: 31, slots: []*metalBatchSequence{{}}}
 	for _, tc := range []struct {
 		rows, pos int
 		verify    bool
