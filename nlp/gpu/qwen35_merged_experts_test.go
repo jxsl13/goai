@@ -1100,11 +1100,19 @@ func TestDenseQ4KMidpointsReturnKVSpace(t *testing.T) {
 // Compare grouped prompt scores and each restored sampling row with
 // independent prefill and decode on the same checkpoint.
 func TestDenseQ4KPromptPeers(t *testing.T) {
-	b := openDenseQ4KReplayBatch(t, 4, 2048)
+	b := openDenseQ4KReplayBatch(t, 16, 4096)
+	b.ConfigurePromptReplays(16*b.snapshotBytes(), true)
+	if peers, rows := b.densePeerLimits(); peers != 16 || rows != 112 {
+		t.Fatalf("peer limits %d/%d", peers, rows)
+	}
 	if b.sampleRowLimit != 64 {
 		t.Fatalf("combined limit %d", b.sampleRowLimit)
 	}
-	for round, lengths := range [][]int{{4, 6, 9, 12}, {8, 8, 8, 8}, {7, 8, 8, 10}, {16, 16, 16, 16}} {
+	for round, lengths := range [][]int{
+		{4, 6, 9, 12}, {8, 8, 8, 8}, {7, 8, 8, 10}, {16, 16, 16, 16},
+		{32, 31, 2}, {48, 48}, {52, 60},
+		slices.Repeat([]int{2, 4, 6}, 4), slices.Repeat([]int{2, 4, 6, 8}, 4), slices.Repeat([]int{7}, 16),
+	} {
 		var groups [][]int32
 		var prompts, replays [][]int
 		var want [][]float32
@@ -1112,7 +1120,7 @@ func TestDenseQ4KPromptPeers(t *testing.T) {
 			tokens := make([]int32, n)
 			prompt := make([]int, n)
 			for j := range n {
-				prompt[j] = 1000 + round*500 + i*100 + j
+				prompt[j] = 1000 + round*2000 + i*100 + j
 				tokens[j] = int32(prompt[j])
 			}
 			seq := b.NewSequence()

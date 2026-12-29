@@ -6071,3 +6071,73 @@ variation 0.000914. Run once per file.
 ```sh
 GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K(PromptPeers|ShortPrompt)$' -count=1 -v
 ```
+
+## Dense prompt arrival window
+
+Compare `56d9ccc77` on a 19-core M2 Pro with Go 1.27.5. The
+[short prompt sweep](#cold-q4_k-prompt-bursts) stopped at eight
+clients and 64 combined rows. Separate the per-request scoring
+limit from the aggregate budget. In exploratory runs, increasing
+the aggregate limit to 256 alone slowed the two-client 32-token
+4B case from 133 to 268 ms. Raising the peer limit to 16 as well
+still left 16-client 4B bursts of six tokens at 329 versus 326 ms.
+
+For the measured dense Qwen3.5 Q4_K layouts allow up to 16 peers
+and 112 combined rows, below the 128-row expansion crossover.
+Keep each input within the original 64-row scoring policy, including
+its tile exceptions. The scheduler still checks scratch capacity,
+token budget, output space and required checkpoints.
+
+Use the existing 500 µs collection window. If at least two prompts
+are waiting, the first has at most nine tokens and the estimated
+batch can hold more than eight such prompts, allow up to 3 ms
+from the first submission. A wake never resets the deadline.
+A lone request after a quiet second still starts immediately.
+A small burst may now wait longer for peers that never arrive.
+
+### Client and row sweep
+
+Repeat the [short prompt protocol](#cold-q4_k-prompt-bursts) on
+the same files, with 16 client workers. Run these pairs of client
+count and prompt length twice per launch in order. Use (1, 8),
+(8, 8), (12, 4), (16, 4), (16, 3), (16, 2), (12, 8), (16, 6),
+(16, 7), (16, 8), (16, 10) and (16, 16). Keep the same prompt
+seed, repeats, five-token extensions and eight greedy outputs.
+Both builds selected 16 slots under automatic calibration. Reverse
+the second launch pair. Compare with one llama-server `bb4caa754`
+launch per model using `-np 16 -c 8192 -ngl 999 -fa on` and the
+same token IDs. The peer used a smaller pool. All requests fit.
+
+The table covers the seven 12–16 client shapes with 32–112
+aggregate input rows. Report median milliseconds over 28 bursts
+per GoAI build and 14 per peer from the earliest request until
+everyone received text and until all finished. Each GoAI build
+reported zero cached tokens on all 416 cold requests per file.
+All 416 requests per warm stage reused tokens. The peer reported
+reuse for 88 of 208 requests per warm stage, so compare only
+cold timings across servers.
+
+| Model | Cold first text for all | Cold completion | llama.cpp cold first text for all | Extension first text for all |
+| --- | ---: | ---: | ---: | ---: |
+| 0.8B | 57.7 → 33.9 | 139.2 → 124.1 | 145.2 | 56.5 → 48.8 |
+| 4B | 233.4 → 132.4 | 521.3 → 452.4 | 407.0 | 210.3 → 200.0 |
+| 9B | 332.1 → 206.7 | 789.6 → 707.5 | 552.8 | 325.9 → 308.7 |
+
+Exact repeats changed by less than 1 ms in the table's shapes.
+For eight clients with eight tokens, cold latency moved from 41.5
+to 46.4 ms on 0.8B, 152.8 to 154.4 ms on 4B and 245.8 to
+197.9 ms on 9B. For 128–256 combined rows the three cold medians
+rose from 82.4 to 84.0, 511.0 to 527.3 and 826.7 to 850.4 ms.
+Solo cold medians moved from 11.2 to 12.6, 32.2 to 31.4 and
+52.0 to 50.6 ms respectively. These controls have only four
+bursts per shape.
+
+All 5796 paired texts matched except one 4B extension after a
+16-client burst of ten tokens. The peer matched the new output.
+Agreement with the peer per 1932 responses was 1774 on 0.8B,
+1794 → 1795 on 4B and 1846 on 9B. Compare grouped and replayed
+vocabulary scores against separate scoring at 31–112 total rows
+using `TestDenseQ4KPromptPeers` with each model. All 402 comparisons
+kept the same top token, with maximum total variation 0.002322.
+Use `TestDenseBurstDeadline` for the virtual clock and
+`TestDensePeerScoringLimits` for admission boundaries.

@@ -344,7 +344,14 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 	s.mu.Unlock()
 }
 
-const densePromptPeers = 8
+// Keep each prompt on its measured scoring path. A wider batch can
+// share projections below the 128-row expansion crossover.
+func (d *batchedMetalDecoder) densePeerLimits() (peers, rows int) {
+	if d.sampleRowLimit == 64 && (d.shortPrefillTile == 64 || d.model.d == 1024) {
+		return 16, 112
+	}
+	return 8, d.sampleRowLimit
+}
 
 // Short text prompts may fit the same pass before or after a cache hit.
 func (r *scheduledBatchRequest) batchPrompt() bool {
@@ -353,7 +360,7 @@ func (r *scheduledBatchRequest) batchPrompt() bool {
 }
 
 // waitForPromptPeers lets simultaneous prompts share weight reads.
-// Called with s.mu held only when idle. A wake never resets the deadline.
+// Called with s.mu held only when idle. All deadlines start at the first submission.
 func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	d, ok := s.dec.(*batchedMetalDecoder)
 	if !ok || d.model == nil || len(d.slots) < 2 || len(s.waiting) >= len(d.slots) {
@@ -361,14 +368,19 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	}
 	first := s.waiting[0]
 	target := len(d.slots)
+	window := 500 * time.Microsecond
 	if d.model.denseQwen35() && d.sampleRowLimit > 0 {
 		// A lone request after an idle period starts immediately. Collect
 		// peers only when a burst is queued or streams just ran together.
 		if first.pos != 0 || !first.batchPrompt() || len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
 			return
 		}
-		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch, d.sampleRowLimit)
-		target = min(target, densePromptPeers, budget/first.promptLen)
+		peers, rows := d.densePeerLimits()
+		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch, rows)
+		target = min(target, peers, budget/first.promptLen)
+		if target > 8 && first.promptLen <= 9 {
+			window = 3 * time.Millisecond
+		}
 	} else if !d.model.mlaCompact {
 		// Late prompts run in small chunks between decode steps.
 		// Estimate how many equal prompts can share grouped experts
@@ -395,6 +407,10 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	}
 	deadline := first.submitted.Add(500 * time.Microsecond)
 	for len(s.waiting) < target && !s.closed {
+		// Extend only for a confirmed burst, always from the first arrival.
+		if len(s.waiting) > 1 {
+			deadline = first.submitted.Add(window)
+		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 || first.ctx.Err() != nil {
 			return
@@ -975,7 +991,7 @@ func (b *batchIteration) needsReplay(r *scheduledBatchRequest) bool {
 // Keep the entire batch within the measured dense prompt tile. A
 // partial prompt must still reserve its final token for a later step.
 func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, budget, ctxSize int) bool {
-	if len(running) < 2 || len(running) > densePromptPeers {
+	if len(running) < 2 {
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
@@ -986,7 +1002,11 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 	if reuse && (!b.needsReplay(running[0]) || d.model.qwen35.taps <= 1) {
 		return false
 	}
-	limit := min(budget, d.sampleRowLimit, d.model.qwen35.prefillRows)
+	peers, rows := d.densePeerLimits()
+	if len(running) > peers {
+		return false
+	}
+	limit := min(budget, rows, d.model.qwen35.prefillRows)
 	total := 0
 	for i, r := range running {
 		// Prefix discovery also allocates these lists for unrelated prompts.

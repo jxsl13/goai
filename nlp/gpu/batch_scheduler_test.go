@@ -1357,3 +1357,39 @@ func TestMappedQ4KSamplingBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestDensePeerScoringLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		peers, rows, budget, scratch int
+		want                         bool
+	}{
+		{"full", 16, 7, 112, 112, true},
+		{"extra-peer", 17, 4, 112, 112, false},
+		{"extra-rows", 16, 8, 128, 128, false},
+		{"token-limit", 16, 7, 111, 112, false},
+		{"scratch-limit", 16, 7, 112, 111, false},
+		{"other-layout", 12, 4, 112, 112, false},
+		{"per-request", 2, 48, 112, 112, true},
+		{"single-over", 2, 10, 112, 112, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &batchedMetalDecoder{model: &Decoder{d: 4096, qwen35: &qwen35Decoder{prefillRows: tc.scratch}}, paged: &metalPagedKV{}, sampleRowLimit: 64, shortPrefillTile: 64}
+			if tc.name == "other-layout" {
+				d.shortPrefillTile = 0
+			}
+			step := batchIteration{mixed: d}
+			var running []*scheduledBatchRequest
+			for i := range tc.peers {
+				n := tc.rows
+				if tc.name == "single-over" && i == 0 {
+					n = 65
+				}
+				running = append(running, &scheduledBatchRequest{promptLen: n, history: make([]int, n), end: n + 1, logprobs: -1, stream: &BatchStream{tokens: make(chan BatchToken, 1)}})
+			}
+			if got := step.canSampleTogether(running, tc.budget, 128); got != tc.want {
+				t.Fatalf("combined %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
