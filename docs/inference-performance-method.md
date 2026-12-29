@@ -1687,6 +1687,13 @@ Compare complete output and response time in both cases.
      Compare differing repeats with both direct and cold scoring.
      [Batched suffix results](perf-notes-omlx.md#batched-suffixes-across-replay-boundaries).
 
+137. Compare simultaneous requests with the number of recurrent
+     snapshots that fit, then count idle slots separately. Trace the
+     state owner during admission, prefill, release, repeat and
+     extension. Fill previously empty slots before judging steady
+     performance. Verify the retained continuations and buffer count.
+     [Replays under pressure](perf-notes-omlx.md#replaying-bursts-beyond-the-snapshot-capacity).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

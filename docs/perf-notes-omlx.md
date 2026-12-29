@@ -5342,3 +5342,84 @@ of five and its client count.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | MLX4 | 1608/1608 | 0.99999398 | 0.005261 | 354/354 | 0.000665 |
 | IQ4_XS | 1608/1608 | 0.99999961 | 0.000852 | 354/354 | 0.000593 |
+
+## Replaying bursts beyond the snapshot capacity
+
+Compare `6de64670b` on a 19-core M2 Pro, Go 1.27.5. One Qwen3.5-9B
+recurrent snapshot occupies 50.25 MiB. The 256 MiB pool fits five,
+but automatic planning provisioned 16 slots. A burst of eight clients
+could miss three repeats even with eight slots idle.
+
+Keep the snapshot limit. Use an eligible idle slot's existing scan
+state and convolution history for overflow. Share complete KV pages
+and copy the partial page so the original slot can continue writing.
+A combined prefill records the copy before the sampling rows. The
+ordinary path can copy the completed scan before decode. Do not
+reuse a slot with an active request, a snapshot, a parked checkpoint,
+a newer history or at least 256 live tokens. This can evict an older
+short continuation. The extra tail also consumes a KV page.
+
+### Trace state ownership across stages
+
+Record the serving slot, live length, private snapshot, age, free
+page count and placement of each replay. Test a new burst after
+the first one has populated the slots.
+
+- Using only empty slots improved one eight-client repeat but the
+  median over six bursts stayed at 159 ms. Idle slots still held
+  old short histories.
+- Reusing older slots reduced that median to 57 ms. The next
+  extension still took 240 ms. Its longest token match had advanced
+  past the shared prefix. Prefer the earlier resumable scan when
+  the longer match cannot restore an equally useful checkpoint.
+- With staggered arrivals, the number of active requests fluctuated
+  while saving prompts. Check configured capacity and actual buffer
+  pressure. Tag the idle replay so admission does not save another
+  copy and displace a waiting sibling.
+
+### Eight-client measurements
+
+Use the [burst settings](#measure-the-entire-burst) with prompt
+reuse, eight greedy outputs and a barrier before each stage. For
+round R use lengths 8, 16, 32, 33, 64, 96, 128 and 64 in that order.
+For client i send ID 1080 + 100R + i followed by length minus one
+tokens of history i mod 3. Repeat immediately, then append five
+tokens from offset 110 of history 1. Indices start at zero.
+
+For MLX4 use automatic planning (16 slots, 512 prefill, 31 mixed
+rows) and launch revision, parent, parent, revision. For IQ4_XS
+use 16 slots, context 2048, calibration and speculation off and
+reverse the launch order. All launches began with three 0% GPU
+samples. Compare 16 bursts per stage and format. The table shows
+medians in milliseconds from the earliest submission and counts
+requests reporting a nonzero cached prefix.
+
+| File | Stage | Everyone has text | All finished | Hits out of 128 |
+| --- | --- | ---: | ---: | ---: |
+| MLX4 | New | 1261.4 → 1259.0 | 1579.6 → 1577.8 | 0 → 0 |
+| MLX4 | Repeat | 586.6 → 58.2 | 875.1 → 381.3 | 80 → 121 |
+| MLX4 | Extend | 703.9 → 162.4 | 1013.6 → 485.6 | 79 → 127 |
+| IQ4_XS | New | 1280.9 → 1286.3 | 1692.8 → 1694.4 | 0 → 0 |
+| IQ4_XS | Repeat | 793.8 → 99.6 | 1187.4 → 520.1 | 79 → 126 |
+| IQ4_XS | Extend | 720.5 → 158.3 | 1139.3 → 581.0 | 79 → 128 |
+
+All 64 paired repeats and extensions improved both timings. New
+requests showed no consistent gain. In particular, the first
+eight-token IQ4_XS burst took 357.1 ms versus 246.6 ms over two
+launches each. The benefit depends on spare slots and later reuse.
+
+All 768 response hashes matched. A preliminary fixed MLX4 trial
+changed one of 192 responses on the 64-token extension in round
+four, client three. Both builds reported 63 cached tokens. Independent
+float32 MLX-LM agreed with the trial revision for continuous input
+and the 63-token split. Scheduling and rounding can change text.
+
+Run `TestIdleReplaySlot` and `TestIdleReplayBehindLongerHistory`
+for selection rules. The full model test below retained all eight
+continuations with five buffers. All eight replayed top tokens
+matched original scoring, with minimum cosine 0.99999996 and maximum
+total variation 0.000349.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MODEL9" go test ./nlp/gpu -run '^TestDenseMLXIdleReplays$' -count=1 -v
+```

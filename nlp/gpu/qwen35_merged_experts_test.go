@@ -635,3 +635,62 @@ func checkQwen35PromptReplay(t *testing.T, b *batchedMetalDecoder, pos, rows int
 	checkMLX4Distribution(t, readPagedLogits(t, b, replay, tokens[n-1]), want, n-1, 1)
 	replay.Release()
 }
+
+// Eight live prompts compete for five snapshots. Check the three
+// extra states after the original requests have decoded past them.
+func TestDenseMLXIdleReplays(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_MLX_QWEN35_9B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
+	}
+	b := openQwen35MLXBatch(t, path, 16)
+	b.slotSimilarity = new(float32(.1))
+	const clients = 8
+	groups := make([][]int32, clients)
+	prompts := make([][]int, clients)
+	replays := make([][]int, clients)
+	active := make([]gpudecode.BatchSequence, clients)
+	for i := range clients {
+		for j := range 8 {
+			id := 1000 + i*10 + j
+			prompts[i] = append(prompts[i], id)
+			groups[i] = append(groups[i], int32(id))
+		}
+		replays[i] = prompts[i][:7]
+		active[i] = b.NewSequenceForPrompt(prompts[i])
+	}
+	_, scores, err := b.selectedStep(active, groups, 0, false, replays)
+	if err != nil {
+		t.Fatal(err)
+	}
+	width := scores.Cols()
+	want := make([]float32, width*clients)
+	if err := scores.DownloadF32(want); err != nil {
+		t.Fatal(err)
+	}
+	scores.Free()
+	if b.checkpointBytes != 5*int(b.snapshotBytes()) {
+		t.Fatalf("allocated %d snapshot bytes", b.checkpointBytes)
+	}
+	for i, seq := range active {
+		seq.(*metalBatchSequence).RememberConsumed(prompts[i])
+		seq.Release()
+	}
+	for i, prompt := range prompts {
+		seq := b.NewSequenceForPrompt(append(slices.Clone(prompt), 1200))
+		if seq.Len() != len(prompt) {
+			t.Fatalf("slot %d lost the live continuation", i)
+		}
+		seq.(*metalBatchSequence).RememberConsumed(prompt)
+		seq.Release()
+	}
+	for i, prompt := range prompts {
+		seq := b.NewSequenceForPrompt(prompt)
+		if seq.Len() != 7 {
+			t.Fatalf("slot %d restored %d rows", i, seq.Len())
+		}
+		got := readPagedLogits(t, b, seq, groups[i][7])
+		checkMLX4Distribution(t, got, want[i*width:][:width], 7, 1)
+		seq.Release()
+	}
+}

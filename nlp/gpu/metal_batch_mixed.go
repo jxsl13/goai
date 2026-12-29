@@ -172,7 +172,9 @@ func (b *batchedMetalDecoder) selectedStep(active []gpudecode.BatchSequence, gro
 		return nil, nil, err
 	}
 	for i, span := range spans {
-		if span.replay != nil {
+		if span.replay != nil && span.replay.data == nil {
+			b.publishIdleReplay(span.slot, span.replay.idleSlot, replay[i])
+		} else if span.replay != nil {
 			// Transfer ownership to the shared page for an aligned replay,
 			// or back to this slot for a private tail.
 			slot := &b.prefixes[span.slot]
@@ -216,8 +218,15 @@ func (b *batchedMetalDecoder) prepareBatchReplays(spans []metalTokenSpan) {
 	}
 	for i, span := range spans {
 		seq := b.active[i]
-		if !seq.slotOnlyCache() && seq.maxSnapshots >= 0 && b.prefixes[span.slot].state.b != nil {
-			spans[i].replay = &qwen35Replay{data: b.prefixes[span.slot].state.b, rows: span.rows - 1}
+		if seq.slotOnlyCache() || seq.maxSnapshots < 0 {
+			continue
+		}
+		if state := b.prefixes[span.slot].state.b; state != nil {
+			spans[i].replay = &qwen35Replay{data: state, rows: span.rows - 1}
+		} else if target := seq.idleReplaySlot(spans[:i]); target >= 0 {
+			b.dropSlotPrefix(target)
+			b.paged.trim(target, 0)
+			spans[i].replay = &qwen35Replay{idleSlot: target, rows: span.rows - 1}
 		}
 	}
 }
