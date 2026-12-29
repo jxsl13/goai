@@ -1622,6 +1622,14 @@ Compare complete output and response time in both cases.
      sweep and keep the first width beyond the limit as a control.
      [Dense MLX4 scoring](perf-notes-omlx.md#extending-dense-mlx4-scoring-to-64-inputs).
 
+128. Separate admission timing from prompt scoring in concurrent
+     tests. Measure each change alone and both together, rotating
+     the burst order. Record the earliest response, the time until
+     everyone has text, the longest stream gap and completion time.
+     Check uneven prompt lengths and each sequence's continuation.
+     Resolve changed near ties with an independent reference.
+     [Short concurrent dense prompts](perf-notes-omlx.md#short-concurrent-dense-prompts).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -1153,3 +1153,50 @@ func TestLlamaPromptSamplingBoundaries(t *testing.T) {
 		t.Fatal("accepted control vector")
 	}
 }
+
+func TestDensePromptGroupBudget(t *testing.T) {
+	d := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{prefillRows: 64}}, paged: &metalPagedKV{}, freshSampleRows: 64}
+	step := batchIteration{mixed: d}
+	for _, tc := range []struct {
+		name                string
+		first, last, budget int
+		want                bool
+	}{
+		{"uneven", 8, 15, 23, true}, {"over-budget", 8, 15, 22, false},
+		{"below", 16, 15, 64, true}, {"cross", 16, 16, 64, true}, {"cross-one", 16, 17, 64, true},
+		{"above", 16, 18, 64, true}, {"full", 32, 32, 64, true}, {"over", 32, 33, 128, false},
+		{"reuse", 8, 8, 64, false}, {"partial", 8, 8, 64, false}, {"media", 8, 8, 64, false},
+		{"blocked", 8, 8, 64, false}, {"draft", 8, 8, 64, false}, {"scores", 8, 8, 64, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var running []*scheduledBatchRequest
+			for _, n := range []int{tc.first, tc.last} {
+				running = append(running, &scheduledBatchRequest{promptLen: n, history: make([]int, n), end: n + 1, logprobs: -1, stream: &BatchStream{tokens: make(chan BatchToken, 1)}})
+			}
+			r := running[1]
+			switch tc.name {
+			case "reuse":
+				r.reusePrompt = true
+			case "partial":
+				r.pos = 1
+			case "media":
+				r.media = []mediaSpan{{}}
+			case "blocked":
+				r.stream.tokens <- BatchToken{}
+			case "draft":
+				r.drafts = true
+			case "scores":
+				r.logprobs = 2
+			}
+			step.build(running, tc.budget, tc.budget, 32, true, true, 128)
+			if step.sampleBatch != tc.want {
+				t.Fatalf("combined %v, want %v", step.sampleBatch, tc.want)
+			}
+			for i, r := range step.prefill {
+				if (len(step.groups[i])+r.pos == r.promptLen) != tc.want {
+					t.Fatalf("invalid group %d length %d", i, len(step.groups[i]))
+				}
+			}
+		})
+	}
+}

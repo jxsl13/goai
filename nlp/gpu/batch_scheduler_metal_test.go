@@ -1001,3 +1001,70 @@ func TestMetalRecurrentHeaderReplay(t *testing.T) {
 		replay.Release()
 	}
 }
+
+func TestDensePromptGroupSampling(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	dec, err := NewBatchedMetalFromGGUF(batchPrefixFixture(t, "qwen35", 128), 4, 128, WithMetalKVPoolTokens(512))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	b.freshSampleRows = 64
+	for _, biased := range []bool{false, true} {
+		func() {
+			var requests []*scheduledBatchRequest
+			var active, reference []gpudecode.BatchSequence
+			for _, ids := range [][]int{{4, 7, 9}, {12, 14, 18, 1, 6}} {
+				s, ref := b.NewSequence(), b.NewSequence()
+				defer s.Release()
+				defer ref.Release()
+				active = append(active, s)
+				reference = append(reference, ref)
+				requests = append(requests, &scheduledBatchRequest{ctx: t.Context(), seq: s, history: ids, promptLen: len(ids), end: len(ids) + 2, logprobs: -1, stream: &BatchStream{tokens: make(chan BatchToken, 2)}})
+			}
+			step := batchIteration{mixed: b}
+			step.build(requests, 64, 64, 32, true, false, 128)
+			if !step.sampleBatch {
+				t.Fatal("did not select complete prompts")
+			}
+			want, err := b.Prefill(reference, step.groups)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if biased {
+				want[1] = (want[1] + 1) % 128
+				requests[1].logprobs = 2
+				requests[1].logitBias = map[int]float32{int(want[1]): 100}
+			}
+			if err := step.execute(b, b, false, SpeculativeOff); err != nil {
+				t.Fatal(err)
+			}
+			if step.metrics.Generated != 2 || step.metrics.PrefillTokens != 6 {
+				t.Fatalf("wrong accounting: %+v", step.metrics)
+			}
+			for i, r := range requests {
+				if r.pos != r.promptLen || r.seq.Len() != r.pos || len(r.stream.tokens) != 1 {
+					t.Fatalf("wrong advancement at %d", i)
+				}
+				got := <-r.stream.tokens
+				if got.ID != int(want[i]) || biased && i == 1 && len(got.Logprobs) != 3 {
+					t.Fatalf("row %d: got %+v, want %d", i, got, want[i])
+				}
+			}
+			got, err := b.Logits(active, want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer got.Free()
+			next, err := b.Logits(reference, want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Free()
+			checkMixedLogits(t, got, next)
+		}()
+	}
+}

@@ -15,6 +15,8 @@ func TestPromptPeerWindow(t *testing.T) {
 		name string
 		want time.Duration
 	}{
+		{"dense-idle", 0}, {"dense-recent", 500 * us}, {"dense-queued", 500 * us},
+		{"dense-enough", 0}, {"dense-cache", 0}, {"dense-budget", 0},
 		{"full-two-passes", 500 * us}, {"over-two-passes", 0}, {"wide-no-groups", 0},
 		{"wide", 500 * us}, {"two-passes", 500 * us}, {"half-budget", 500 * us}, {"below-half", 0}, {"token-limit", 0}, {"batch-limit", 0}, {"tile-limit", 0},
 		{"three-fit", 500 * us}, {"three-ready", 0}, {"two-fit", 0}, {"no-groups", 0},
@@ -35,7 +37,27 @@ func TestPromptPeerWindow(t *testing.T) {
 				s := &BatchScheduler{dec: dec, waiting: []*scheduledBatchRequest{first},
 					wake: make(chan struct{}, 1), stop: make(chan struct{}),
 					cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
+				var lastShared time.Time
 				switch tc.name {
+				case "dense-idle", "dense-recent", "dense-queued", "dense-enough", "dense-cache", "dense-budget":
+					dec.model.qwen35.mlx4Experts = false
+					dec.freshSampleRows = 64
+					first.promptLen = 16
+					lastShared = time.Now()
+					switch tc.name {
+					case "dense-idle":
+						lastShared = lastShared.Add(-time.Second)
+					case "dense-queued":
+						lastShared = time.Time{}
+						s.waiting = append(s.waiting, &scheduledBatchRequest{})
+					case "dense-enough":
+						first.promptLen = 32
+						s.waiting = append(s.waiting, &scheduledBatchRequest{})
+					case "dense-cache":
+						first.reusePrompt = true
+					case "dense-budget":
+						s.cfg.TokenBudget = 31
+					}
 				case "full-two-passes", "over-two-passes", "wide-no-groups":
 					// Three requests are queued. A fourth fits after reserving
 					// one sampling row per prompt at 257 tokens but not 258.
@@ -130,7 +152,7 @@ func TestPromptPeerWindow(t *testing.T) {
 					s.admit(&batchIteration{pressureAt: 1}, []*scheduledBatchRequest{{}})
 				} else {
 					s.mu.Lock()
-					s.waitForPromptPeers()
+					s.waitForPromptPeers(lastShared)
 					s.mu.Unlock()
 				}
 				if elapsed := time.Since(start); elapsed != tc.want {
