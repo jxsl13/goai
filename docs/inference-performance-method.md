@@ -1701,6 +1701,13 @@ Compare complete output and response time in both cases.
      assert the input length after constructing token fixtures.
      [Comparable idle histories](perf-notes-omlx.md#replacing-comparable-idle-histories).
 
+139. Trace committed storage separately from configured capacity.
+     Align simultaneous requests with a pool growth boundary and
+     repeat from fresh processes. Identify the last writer and first
+     reader before deferring a copy. Force exhaustion and copy failure,
+     then compare restored scores and check reference counts.
+     [Deferred KV page copy](perf-notes-omlx.md#deferring-the-final-kv-page-copy).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -223,7 +223,7 @@ func (b *batchedMetalDecoder) prepareBatchReplays(spans []metalTokenSpan) {
 		}
 		if state := b.prefixes[span.slot].state.b; state != nil {
 			spans[i].replay = &qwen35Replay{data: state, rows: span.rows - 1}
-		} else if target := seq.idleReplaySlot(spans[:i]); target >= 0 {
+		} else if target := seq.idleReplaySlot(span.pos+span.rows-1, spans[:i]); target >= 0 {
 			b.dropSlotPrefix(target)
 			b.paged.trim(target, 0)
 			spans[i].replay = &qwen35Replay{idleSlot: target, rows: span.rows - 1}

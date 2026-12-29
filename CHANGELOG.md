@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Defer the idle replay tail copy on paged Metal when eight 256-token prompts fill the initial KV pool on M2 Pro. With Qwen3.5-9B IQ4_XS, 32/32 repeats hit versus 25/32 before. Median time for all eight clients to see text fell from 2025 to 72 ms in four fresh-server pairs (#1928, #2363).
+
 - Allow dense Qwen3.5 replays under pressure to replace older idle continuations up to one page longer than the scan. Across eight-client repeats of 256–512 inputs on M2 Pro, automatic MLX4 median time until everyone saw text fell from 2731 to 86 ms. First-burst latency varied (#1928, #2363).
 
 - Keep overflow dense Qwen3.5 replays in idle Metal slots when the snapshot pool fills. On M2 Pro with eight clients, automatic MLX4 median time until everyone saw text on repeat fell from 586.6 to 58.2 ms. Reuse may displace older short histories and slow a first request (#1928, #2363).

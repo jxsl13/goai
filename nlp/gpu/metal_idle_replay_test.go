@@ -13,13 +13,21 @@ func TestIdleReplaySlot(t *testing.T) {
 	b.checkpointBytes = int(b.snapshotBytes())
 	check := func(want int) {
 		t.Helper()
-		if got := s.idleReplaySlot(nil); got != want {
+		if got := s.idleReplaySlot(s.length, nil); got != want {
 			t.Fatalf("slot %d, want %d", got, want)
 		}
 	}
 	check(1)
+	free := b.paged.free
+	b.paged.free = nil
+	s.length = metalKVPageTokens - 2
+	check(-1)
+	s.length++
+	check(1)
+	s.length = 0
+	b.paged.free = free
 	reserved := []metalTokenSpan{{replay: &qwen35Replay{idleSlot: 1}}}
-	if s.idleReplaySlot(reserved) != -1 {
+	if s.idleReplaySlot(s.length, reserved) != -1 {
 		t.Fatal("assigned the same destination twice")
 	}
 	b.slots[1] = &metalBatchSequence{decoder: b, slot: 1}

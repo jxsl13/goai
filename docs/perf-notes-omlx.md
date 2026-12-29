@@ -5513,3 +5513,83 @@ of 256 and 320 tokens. Each had at least one GoAI miss. In this
 sample llama.cpp reported a nonzero hit for all 96 warm requests
 versus 91 for GoAI. This comparison covers one checkpoint and one
 concurrency level.
+
+## Deferring the final KV page copy
+
+Compare `18bb7ce6c` on a 19-core M2 Pro, Go 1.27.5. The first
+eight-client repeat sometimes lost exactly three of eight histories.
+Trace the source and destination slots, committed KV pages, free and
+idle counts, and the snapshot victim before each sampling row.
+
+With eight 256-token prompts the scheduler could fill all 64 initial
+pages before any client reached decode. Five recurrent snapshots fit
+the buffer pool. The other three had idle slots available, but no
+spare page for a private copy of the first 255 tokens. Saving the
+later prompts recycled three earlier buffers. If clients arrived
+far enough apart for decode to grow the pool first, the problem
+disappeared. This explains why launch order alone did not reproduce
+the miss reliably.
+
+### Test ownership under pressure
+
+Allow the idle state to reference the source page read-only when
+only its final row remains and no free or idle page exists. The
+source alone writes that row. If the page is still shared, require
+a free page at admission and copy the tail before allowing the
+replay to write. A failed copy restarts at zero because the recurrent
+scan cannot rewind to the previous page. This does not grow the
+pool for a speculative replay.
+
+Use `TestMetalDeferredReplayTail` to fill three pages with two
+requests. Check the shared reference count, reject a hit before a
+page is freed, then release the competing request. Verify the copied
+tail and compare every score with the original continuation for F16
+and Q8 KV. Also force a recorder failure and check that no page leaks.
+`TestIdleReplaySlot` checks the adjacent ineligible length.
+
+### Fresh server runs
+
+Repeat the [eight-client protocol](#eight-client-measurements) on
+a new server for every sample. Use only R = 0 with 256 exact inputs
+including ID 1080 + i. Repeat the source history before slicing.
+For fixed Qwen3.5-9B-IQ4_XS use 16 slots, 8192 context, calibration
+and speculation off. Launch pairs in parent/revision, revision/parent,
+revision/parent, parent/revision order. Times below are medians in
+milliseconds across four processes per build.
+
+| Stage | Everyone has text | All finished | Hits out of 32 |
+| --- | ---: | ---: | ---: |
+| New | 6383.0 → 6386.2 | 6799.4 → 6806.3 | 0 → 0 |
+| Repeat | 2025.0 → 72.4 | 2317.2 → 495.0 | 25 → 32 |
+| Extend | 1157.2 → 215.1 | 1435.5 → 636.5 | 29 → 32 |
+
+All 96 response hashes matched. The improvement depends on a miss
+in the parent. Where both builds hit every repeat, first text for
+everyone took 72.2 versus 72.6 ms and extension took 162.8 versus
+326.7 ms. Cold latency showed no consistent improvement.
+
+For automatic Qwen3.5-9B-4bit, launch revision, parent, parent,
+revision. Both selected 16 slots and 31 mixed rows. Repeats hit
+16/16 versus 13/16 on the parent. The two revised bursts took
+57 and 59 ms until everyone saw text, versus 2509 and 60 ms.
+One extension missed in the revision, taking 1355 ms versus 171 ms.
+The other took 167 ms on both. All 48 hashes matched.
+
+### Same-file comparison after deferring the copy
+
+Repeat the [direct llama.cpp comparison](#direct-comparison-with-llamacpp)
+with the same build, file, flags, launch order and eight clients.
+Each launch in these comparisons began with three 0% GPU samples.
+Medians in milliseconds across the six bursts per stage follow.
+
+| Stage | Everyone has text, llama.cpp | GoAI | All finished, llama.cpp | GoAI |
+| --- | ---: | ---: | ---: | ---: |
+| New | 10430.0 | 8001.0 | 11552.4 | 8413.2 |
+| Repeat | 329.4 | 73.6 | 1799.3 | 504.3 |
+| Extend | 577.9 | 196.9 | 2048.9 | 624.7 |
+
+All 144 response hashes matched. GoAI finished sooner in all 18
+paired bursts and delivered text to everyone sooner in 17. One
+320-token repeat took 1573 ms on GoAI after one client's cache miss.
+GoAI reported 95/96 warm hits versus 96/96 for llama.cpp. The result
+covers this model, concurrency and prompt sequence only.

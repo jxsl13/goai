@@ -247,7 +247,12 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			if pool.protectedTail(slot, length) {
 				index := length / metalKVPageTokens
 				if !b.copyTail(slot, index, pool.pages[slot][index]) {
-					length = index * metalKVPageTokens
+					if b.model.qwen35 != nil {
+						// The recurrent state cannot rewind to the page start.
+						length, restore = 0, nil
+					} else {
+						length = index * metalKVPageTokens
+					}
 				}
 			}
 			pool.trim(slot, metalKVPages(length))
@@ -364,7 +369,9 @@ func (b *batchedMetalDecoder) selectPrefixSlot(tokens []int, limit int, mtp bool
 		}
 		if b.paged != nil && b.paged.protectedTail(i, n) {
 			if b.model.qwen35 != nil {
-				n, checkpoint = 0, nil
+				if !p.idleReplay || len(b.paged.free) == 0 {
+					n, checkpoint = 0, nil
+				}
 			} else if len(b.paged.free) == 0 {
 				n -= n % metalKVPageTokens
 			}

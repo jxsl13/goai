@@ -4,13 +4,13 @@ import "slices"
 
 // Use already allocated recurrent storage only when configured slots
 // outnumber snapshot buffers. Keep checkpoints and substantially longer histories.
-func (s *metalBatchSequence) idleReplaySlot(reserved []metalTokenSpan) int {
+func (s *metalBatchSequence) idleReplaySlot(length int, reserved []metalTokenSpan) int {
 	b := s.decoder
 	if b.paged == nil || !b.model.denseQwen35() || b.mtp != nil || b.lora != nil || len(s.media) != 0 ||
 		s.maxSnapshots < 0 || s.slotOnlyCache() || b.slotSimilarity != nil && *b.slotSimilarity == 0 {
 		return -1
 	}
-	if len(b.paged.free)+b.paged.idle.Len() <= len(reserved) {
+	if len(b.paged.free)+b.paged.idle.Len() <= len(reserved) && length%metalKVPageTokens != metalKVPageTokens-1 {
 		return -1
 	}
 	size := b.snapshotBytes()
@@ -49,15 +49,22 @@ slots:
 }
 
 // The scan state is already in target. Share complete KV pages and
-// give the replay a writable tail independent of the source's decode.
+// copy the tail now or detach it before the replay becomes writable.
 func (b *batchedMetalDecoder) publishIdleReplay(source, target int, prompt []int) bool {
 	p := b.paged
 	var tail uint32
 	if len(prompt)%metalKVPageTokens != 0 {
-		var ok bool
-		tail, ok = b.copyBranchPage(p.pages[source][len(prompt)/metalKVPageTokens])
-		if !ok {
-			return false
+		src := p.pages[source][len(prompt)/metalKVPageTokens]
+		if len(p.free) == 0 && p.idle.Len() == 0 && len(prompt)%metalKVPageTokens == metalKVPageTokens-1 {
+			// The source owns the only remaining row. Keep the replay
+			// read-only until it can copy the page on admission.
+			tail = src
+		} else {
+			var ok bool
+			tail, ok = b.copyBranchPage(src)
+			if !ok {
+				return false
+			}
 		}
 	}
 	p.installPrefix(target, p.pages[source], len(prompt), tail)
@@ -68,7 +75,7 @@ func (b *batchedMetalDecoder) publishIdleReplay(source, target int, prompt []int
 
 func (s *metalBatchSequence) parkActivePrompt(tokens []int) bool {
 	b := s.decoder
-	target := s.idleReplaySlot(nil)
+	target := s.idleReplaySlot(len(tokens), nil)
 	if target < 0 || b.settleFolds() != nil || !b.copyIdleState(s.slot, target, len(tokens)) {
 		return false
 	}

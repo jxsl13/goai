@@ -837,7 +837,8 @@ func (b *batchedMetalDecoder) canForkPromptTail() bool {
 }
 
 // installPrefix shares complete pages. The caller has already
-// copied the final partial page, if any, into a private destination.
+// copied any writable tail. An idle replay can instead reference a
+// read-only tail until admission copies it.
 func (p *metalPagedKV) installPrefix(slot int, pages []uint32, length int, tail uint32) {
 	p.trim(slot, 0)
 	for _, id := range pages[:length/metalKVPageTokens] {
