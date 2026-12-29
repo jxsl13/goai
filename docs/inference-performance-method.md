@@ -1555,6 +1555,13 @@ Compare complete output and response time in both cases.
      against immediate replay and an independent FP32 reference.
      [Routed short prompts](perf-notes-omlx.md#cold-short-prompts-on-routed-mlx4).
 
+119. When a longer prompt runs faster, sweep the physical row count
+     after reserving the sampling token. Repeat at offsets of whole
+     prefill chunks. Check whether each output row reloads and decodes
+     the same quantized weights. Compare scalar reuse and matrix tiles
+     at the same precision, checking both wide and narrow outputs.
+     [IQ4_XS FP32 batches](perf-notes-quant-prefill.md#iq4_xs-fp32-batches-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

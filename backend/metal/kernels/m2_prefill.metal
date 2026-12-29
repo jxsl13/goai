@@ -836,6 +836,98 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     }
 }
 
+// Each SIMD group computes W times the transposed activation tile.
+// Reuse each decoded weight across up to 32 tokens without rounding
+// activations or weights to half. Clamp only the reads of missing rows.
+template <ushort T, ushort C>
+inline void iq4xs_batch_tile(device const float *x, device const uchar *w, device float *out,
+                             constant Shape &s, uint2 g, ushort lane, ushort sg) {
+    uint m = s.tokens, k = s.inputs, n = s.outputs, blocks = k / 256;
+    ushort2 pos = fragment_position(lane);
+    uint col = (2 * g.x + sg) * C * 8 + pos.x, first = g.y * 8 * T;
+    uint stride = blocks * 136;
+    simdgroup_float8x8 sum[C][T];
+    #pragma clang loop unroll(full)
+    for (ushort c = 0; c < C; c++)
+        for (ushort t = 0; t < T; t++)
+            sum[c][t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    // Each 136-byte block has a shared half scale and eight signed
+    // six-bit scale codes. Each code covers four 8-wide products.
+    for (uint i = 0; i < blocks; i++) {
+        uint high[C], low[C];
+        float d[C];
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < C; c++) {
+            device const uchar *p = w + ulong(col + c * 8) * stride + i * 136;
+            d[c] = float(*(device const half *)p);
+            high[c] = *(device const ushort *)(p + 2);
+            low[c] = *(device const uint *)(p + 4);
+        }
+        #pragma clang loop unroll(disable)
+        for (ushort sub = 0; sub < 8; sub++) {
+            float scale[C];
+            #pragma clang loop unroll(full)
+            for (ushort c = 0; c < C; c++) {
+                uint code = ((low[c] >> (4 * sub)) & 15) | (((high[c] >> (2 * sub)) & 3) << 4);
+                scale[c] = d[c] * float(int(code) - 32);
+            }
+            #pragma clang loop unroll(full)
+            for (ushort j = 0; j < 4; j++) {
+                simdgroup_float8x8 a[C];
+                #pragma clang loop unroll(full)
+                for (ushort c = 0; c < C; c++) {
+                    device const uchar *p = w + ulong(col + c * 8) * stride + i * 136;
+                    // Two adjacent bytes give this lane its pair. The first
+                    // two products read low nibbles, the next two high.
+                    ushort q = *(device const ushort *)(p + 8 + sub * 16 + (j % 2) * 8 + pos.y);
+                    q >>= 4 * (j / 2);
+                    a[c].thread_elements()[0] = scale[c] * iq4xsLevels[q & 15];
+                    a[c].thread_elements()[1] = scale[c] * iq4xsLevels[(q >> 8) & 15];
+                }
+                #pragma clang loop unroll(full)
+                for (ushort t = 0; t < T; t++) {
+                    simdgroup_float8x8 b;
+                    uint token = first + t * 8 + pos.y;
+                    uint off = i * 256 + sub * 32 + j * 8 + pos.x;
+                    b.thread_elements()[0] = x[ulong(min(token, m - 1)) * k + off];
+                    b.thread_elements()[1] = x[ulong(min(token + 1, m - 1)) * k + off];
+                    #pragma clang loop unroll(full)
+                    for (ushort c = 0; c < C; c++)
+                        simdgroup_multiply_accumulate(sum[c][t], a[c], b, sum[c][t]);
+                }
+            }
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (ushort c = 0; c < C; c++) {
+        #pragma clang loop unroll(full)
+        for (ushort t = 0; t < T; t++) {
+            uint token = first + t * 8 + pos.y;
+            if (token < m) out[ulong(token) * n + col + c * 8] = sum[c][t].thread_elements()[0];
+            if (token + 1 < m) out[ulong(token + 1) * n + col + c * 8] = sum[c][t].thread_elements()[1];
+        }
+    }
+}
+
+// Zero selects one output fragment and one token tile for narrow
+// projections. Wider grids share each activation across two fragments.
+kernel void iq4xs_batch(device const float *x [[buffer(0)]], device const uchar *w [[buffer(1)]],
+                        device float *out [[buffer(2)]], constant Shape &s [[buffer(3)]],
+                        uint2 group [[threadgroup_position_in_grid]],
+                        ushort lane [[thread_index_in_simdgroup]],
+                        ushort sg [[simdgroup_index_in_threadgroup]]) {
+    if (tokenTiles == 0)
+        iq4xs_batch_tile<1, 1>(x, w, out, s, group, lane, sg);
+    else if (tokenTiles == 1)
+        iq4xs_batch_tile<1, 2>(x, w, out, s, group, lane, sg);
+    else if (tokenTiles == 2)
+        iq4xs_batch_tile<2, 2>(x, w, out, s, group, lane, sg);
+    else if (tokenTiles == 3)
+        iq4xs_batch_tile<3, 2>(x, w, out, s, group, lane, sg);
+    else
+        iq4xs_batch_tile<4, 2>(x, w, out, s, group, lane, sg);
+}
+
 // One SIMD group computes 16 outputs across 64 tokens. Both output
 // fragments consume the same packed activation. Keep project_tile's
 // input order, half operands and FP32 accumulation.

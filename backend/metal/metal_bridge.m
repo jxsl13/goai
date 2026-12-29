@@ -10156,6 +10156,39 @@ static bool encode_quant_prefill_f32(void *rec, void *x, void *w, size_t offset,
     return true;
 }
 
+// Below the 32-row half-precision crossover, IQ4_XS can share decoded
+// weights across token rows using FP32 matrix instructions. Narrow
+// projections need at least eight tokens and more independent groups.
+static bool encode_iq4xs_batch(void *rec, void *x, void *weights, size_t offset,
+                               void *out, int m, int k, int n) {
+    if (!gDeviceIsM2Pro || !m2Sources[M2Prefill] || m < 2 || m >= 32 || k < 2048 ||
+        k % 256 || n < 512 || n % 32 || offset % 4 || x == out) return false;
+    if (n < 4096 && m < 8) return false;
+    uint16_t tiles = n < 4096 ? 0 : (m + 7) / 8;
+    static dispatch_once_t init[5];
+    static id<MTLComputePipelineState> pipes[5];
+    dispatch_once(&init[tiles], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [m2_library(M2Prefill) newFunctionWithName:@"iq4xs_batch" constantValues:values error:NULL];
+        if (fn) pipes[tiles] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipes[tiles];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 64) return false;
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.iq4_xs.batch");
+    if (!enc) return false;
+    int shape[] = {m, k, n};
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(tiles ? n/32 : n/16, tiles ? 1 : (m+7)/8, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 // Two MLX4 rows share the weight stream without packing activations
 // into an eight-row half tile. Each group writes eight full channels.
 static bool encode_mlx4_pair(void *rec, void *x, void *weights, size_t offset, void *out, int k, int n) {
@@ -10267,6 +10300,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             if (ensure_qmatmul_iq4_xs() != 0) return -6;
             profileLabel = @"qmatmul.iq4_xs";
             cooperative = M <= gCoopMaxM && iq4_xs_cooperative_enabled();
+            if (cooperative && encode_iq4xs_batch(rec, xh, wbuf, weightOffset, oh, M, K, N)) return 0;
             if (M == 1 && cooperative &&
                 encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 23)) return 0;
             coopRows = 2;
