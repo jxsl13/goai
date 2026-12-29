@@ -25,20 +25,80 @@ Batches of `N ≥ 512` outputs and `K % 256 == 0` inputs, below the
 | Q4_K, Q6_K (uploaded, weight cache off) | 32 rows | exact single-precision kernels |
 | Q4_K, Q6_K (uploaded, weight cache on) | — | cached binary16 expansion |
 | MLX 4-bit | 2 rows | — |
-| IQ4_XS | 32 rows | FP32 matrix tiles on eligible shapes, otherwise cooperative or scalar FP32 |
-| IQ4_NL, Q2_K, Q3_K, Q4_1 | 32 rows | exact single-precision kernels |
+| IQ4_XS, IQ4_NL, Q4_1 | 32 rows | FP32 matrix tiles on eligible shapes, otherwise cooperative or scalar FP32 |
+| Q2_K, Q3_K | 32 rows | exact single-precision kernels |
 | IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S | 32 rows | exact single-precision kernels |
 | Q5_K | 65 rows | binary16 matrix kernel (3–64), exact (2) |
 | Q5_0, Q5_1 | 8 rows | exact kernels |
 | Q4_0 | 121 rows | binary16 matrix kernel |
 | Q8_0 | — | binary16 matrix kernel, then the float32 prefill kernel above 64 rows |
 
-Formats whose small batches ran on an exact single-precision kernel keep
-it below 32 rows. Moving those rows onto the binary16 tiles changed results
+Formats using single precision for small batches keep that precision
+below 32 rows. Moving those rows onto the binary16 tiles changed results
 that `TestMappedDecodeProjection` compares with the CPU. Q5_0, Q5_1 and
 Q4_0 already rounded through binary16 where they now decode in place.
 Q8_0 keeps float32 above 64 rows because DeepSeek-V2-Lite needs it for
 finite logits.
+
+## Four-bit layout comparison
+
+On the same M2 Pro, compare `bd0a041f3` with the shared FP32 kernel.
+IQ4_NL and Q4_1 put the first 16 codes in the low nibbles and the
+next 16 in the high nibbles, just like each IQ4_XS group. For every
+256 inputs, read eight 18-byte IQ4_NL blocks or eight 20-byte Q4_1
+blocks. The former use a nonlinear table, the latter a scale and
+minimum. Select the layout when compiling the pipeline and include
+it in the cache key. Keep the shape limits below.
+
+Use TinyLlama 1.1B Chat v1.0, Go 1.27.5 and 512-row chunks. Run the
+single-slot protocol below with a 2048-token model limit. Tokenize
+four copies of `serve_workload.CONTEXT_TEXT` and the first 2500
+characters of README.md with llama-tokenize. Warm up on the first
+2500 characters of nlp/gpu/batch_prefix.go. Compare median ms to
+first text over four requests per build and length. At 544 inputs
+the last chunk has 31 rows after reserving one token for sampling.
+The 33 and 545 controls use the existing 32-row kernel.
+
+| Inputs | IQ4_NL parent | IQ4_NL revision | Q4_1 parent | Q4_1 revision |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 21.59 | 17.02 | 23.35 | 17.43 |
+| 9 | 59.61 | 15.20 | 70.41 | 14.22 |
+| 17 | 111.18 | 19.85 | 133.10 | 20.35 |
+| 32 | 207.20 | 30.11 | 250.81 | 32.43 |
+| 33 | 27.65 | 27.25 | 29.72 | 29.64 |
+| 544 | 456.58 | 281.08 | 499.35 | 281.11 |
+| 545 | 276.28 | 275.26 | 276.80 | 277.07 |
+| 1049 | 672.53 | 535.13 | 702.51 | 533.10 |
+
+Repeat with eight slots, 17 input tokens (a distinct initial ID
+per client and 16 common IDs) and 16 greedy outputs. Sweep 2, 4,
+8 then 8, 4, 2 simultaneous clients per launch. With eight clients
+the median time from first send to last text across four bursts
+fell from 1087 to 314 ms for IQ4_NL and 1346 to 319 ms for Q4_1.
+All 168 single-client and 112 concurrent text pairs matched.
+
+Run `go test ./backend/metal -run '^TestFourBitBatch$' -count=1`
+on M2 Pro. Compare every output with a float64 dot product using
+the original weights, verify the dispatch and check a guard row.
+Repeat the distribution check below with the three TinyLlama
+input arrays and a 2048-token context. Across both formats all
+1600 top tokens matched. Minimum cosine exceeded 0.9999998 and
+maximum total variation stayed below 0.000893. Only 112 vectors
+were bit-identical. FP32 matrix accumulation changes rounding.
+
+As a regression check, feed the same integer arrays to Qwen3.5-9B
+IQ4_XS at lengths 3, 8, 9, 10, 16, 17, 18, 24, 25, 26, 32 and 33.
+All 144 vectors were bit-identical across builds.
+
+Run llama-server `bb4caa754` twice per file with the same token IDs,
+one slot, 2048 context, no prompt cache, flash attention on, 999
+requested GPU layers and batch and microbatch limits of 512.
+Of the 21 lengths measured per format, GoAI had lower median
+first-text latency at 9, 10, 16, 17 and 33 inputs. At 32 inputs
+llama.cpp still took only 22.45 and 20.39 ms respectively. The
+servers produced identical text in 112 of 168 pairs. Treat this
+as a timing comparison. Use the independent float64 and parent
+checks above for correctness.
 
 ## IQ4_XS FP32 batches on M2 Pro
 

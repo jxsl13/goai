@@ -1562,6 +1562,15 @@ Compare complete output and response time in both cases.
      at the same precision, checking both wide and narrow outputs.
      [IQ4_XS FP32 batches](perf-notes-quant-prefill.md#iq4_xs-fp32-batches-on-m2-pro).
 
+120. Group formats by the order in which lanes read packed values.
+     Keep the matrix schedule fixed while specializing the byte stride,
+     scale and bias at pipeline creation. Exercise every format in one
+     process to catch shared pipeline cache keys. Check nonzero offsets,
+     partial tiles and fallback shapes against independent dequantization.
+     Like [Unsloth's row limits](https://github.com/unslothai/unsloth/blob/main/unsloth/kernels/utils.py),
+     keep the crossover device-specific. Remeasure it for each new layout.
+     [Four-bit layout comparison](perf-notes-quant-prefill.md#four-bit-layout-comparison).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
