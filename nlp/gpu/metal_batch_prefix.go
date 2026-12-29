@@ -716,6 +716,11 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 			}
 		}
 	}
+	if oldest >= 0 && oldest < len(b.slots) && b.slots[oldest] != nil && b.preferShortCheckpoints() {
+		if entry = b.paged.idlePromptBefore(len(b.prefixes[oldest].prompt)); entry != nil {
+			oldest = -1
+		}
+	}
 	if oldest >= 0 {
 		p := &b.prefixes[oldest]
 		if b.paged != nil && len(p.blocks) == 0 && len(p.prompt) > 0 && b.parkPrivatePrompt(oldest, p.used) < 0 {
@@ -824,7 +829,7 @@ func (b *batchedMetalDecoder) parkPrivatePrompt(owner int, evictBefore uint64) i
 	// copies the state for a branch that starts immediately.
 	b.prefixes[target] = metalSlotPrefix{
 		live: p.prompt, lora: p.lora, used: b.prefixEpoch,
-		idleReplay: evictBefore != 0 && b.model.denseQwen35(),
+		idleReplay: evictBefore != 0 && b.model.canShareHeaderState(),
 	}
 	return target
 }

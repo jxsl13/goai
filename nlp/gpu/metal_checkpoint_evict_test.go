@@ -114,3 +114,47 @@ func TestIdleShortPromptRecycling(t *testing.T) {
 		t.Fatal("changed the active state or total allocation")
 	}
 }
+
+func TestIdlePromptBeforeActiveReplay(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.model.qwen35 = &qwen35Decoder{valueHeads: 1, taps: 1}
+	b.model.blocks = []block{{dnet: &deltaNetBlock{}}}
+	b.checkpointBytes = metalPrefixCheckpointBytes
+	b.slots[0] = &metalBatchSequence{decoder: b, slot: 0}
+	buf := func() growBuffer { return growBuffer{b: &gptStorageBuffer{}, n: int(b.snapshotBytes() / 4)} }
+	active, idle := buf(), buf()
+	b.prefixes[0] = metalSlotPrefix{state: active, prompt: make([]int, 511)}
+	p := b.paged
+	parent := p.rootHash
+	var page *metalCachedPage
+	for i := 1; i <= 8; i++ {
+		key := metalKVHash{byte(i)}
+		page = &metalCachedPage{key: key, parent: parent}
+		p.byHash[key] = page
+		parent = key
+	}
+	p.installCheckpoint(page, 1, promptCheckpoint, idle)
+	if p.idlePromptBefore(511) != nil {
+		t.Fatal("selected a referenced page")
+	}
+	page.idle = p.idle.PushBack(page)
+	if p.idlePromptBefore(256) != nil {
+		t.Fatal("selected equal-length prompt")
+	}
+	page.queued = true
+	if p.idlePromptBefore(511) != nil {
+		t.Fatal("selected queued prompt")
+	}
+	page.queued = false
+	page.kind = sharedCheckpoint
+	if p.idlePromptBefore(511) != nil {
+		t.Fatal("selected shared header")
+	}
+	page.kind = promptCheckpoint
+	if got := b.allocatePrefixState(); got != idle || page.state.b != nil || b.prefixes[0].state != active {
+		t.Fatal("did not preserve the longer active replay")
+	}
+	if b.checkpointBytes != metalPrefixCheckpointBytes {
+		t.Fatal("snapshot transfer changed allocation")
+	}
+}

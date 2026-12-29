@@ -1715,6 +1715,13 @@ Compare complete output and response time in both cases.
      and maximum latency, and an unstaggered control.
      [Staggered arrivals](perf-notes-omlx.md#staggered-arrivals-under-snapshot-pressure).
 
+141. Sweep client counts below, at and above the combined capacity
+     of private buffers and spare slots. Precede a long prompt with a
+     page-aligned one and inspect which states survive. Compare full
+     score vectors on the same scan, then measure text variation
+     across launches and against an independent implementation.
+     [Routed replay capacity](perf-notes-omlx.md#routed-replay-capacity-and-idle-page-eviction).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

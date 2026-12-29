@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Keep overflow grouped MLX4 expert replays in idle Metal slots and prefer shorter unreferenced prompt checkpoints over longer active scans. With five or six concurrent Qwen3.6-35B-A3B clients on M2 Pro, median repeat time until everyone saw text fell from 1610 to 50 ms. Routed output can vary across batches (#2363, #1928).
+
 - Preserve private Metal snapshots when a batch of prompt extensions fits in idle slots. With eight staggered Qwen3.5-9B clients on M2 Pro, 256 of 256 repeats and extensions restored 319 tokens versus 245 previously (#1928, #2363).
 
 - Defer the idle replay tail copy on paged Metal when eight 256-token prompts fill the initial KV pool on M2 Pro. With Qwen3.5-9B IQ4_XS, 32/32 repeats hit versus 25/32 before. Median time for all eight clients to see text fell from 2025 to 72 ms in four fresh-server pairs (#1928, #2363).

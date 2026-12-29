@@ -734,3 +734,78 @@ func checkDenseMLXReplayBatches(t *testing.T, b *batchedMetalDecoder, prompts []
 		seq.Release()
 	}
 }
+
+// Six clients fill four snapshot buffers and two spare recurrent slots.
+// Compare complete score vectors in the same row order before and after replay.
+func TestRoutedMLXIdleReplays(t *testing.T) {
+	b := openMLX4ExpertBatch(t, 8)
+	b.slotSimilarity = new(float32(.1))
+	// Leave full-page snapshots resident before the longer replay.
+	for _, length := range []int{64, 257, 512} {
+		t.Run(fmt.Sprint(length), func(t *testing.T) {
+			checkRoutedIdleReplays(t, b, length)
+		})
+	}
+}
+
+func checkRoutedIdleReplays(t *testing.T, b *batchedMetalDecoder, length int) {
+	t.Helper()
+	const clients = 6
+	prompts := make([][]int, clients)
+	prefixes := make([][]int32, clients)
+	active := make([]gpudecode.BatchSequence, clients)
+	last := make([]int32, clients)
+	for i := range clients {
+		for j := range length {
+			id := 1000 + 10*length + 100*i + j
+			prompts[i] = append(prompts[i], id)
+			if j < length-1 {
+				prefixes[i] = append(prefixes[i], int32(id))
+			} else {
+				last[i] = int32(id)
+			}
+		}
+		active[i] = b.NewSequenceForPrompt(prompts[i])
+		if active[i].Len() != 0 {
+			t.Fatal("unexpected prefix hit")
+		}
+	}
+	if err := b.prefillBatchCache(active, prefixes); err != nil {
+		t.Fatal(err)
+	}
+	for i, seq := range active {
+		seq.(*metalBatchSequence).RememberPrompt(prompts[i][:length-1])
+	}
+	score := func() []float32 {
+		t.Helper()
+		logits, err := b.Logits(active, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer logits.Free()
+		data := make([]float32, clients*logits.Cols())
+		if err := logits.DownloadF32(data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	want := score()
+	for i, seq := range active {
+		seq.(*metalBatchSequence).RememberConsumed(prompts[i])
+		seq.Release()
+	}
+	if b.checkpointBytes != 4*int(b.snapshotBytes()) {
+		t.Fatalf("allocated %d snapshot bytes", b.checkpointBytes)
+	}
+	for i, prompt := range prompts {
+		seq := b.NewSequenceForPrompt(prompt)
+		if seq.Len() != length-1 {
+			t.Fatalf("request %d restored %d rows", i, seq.Len())
+		}
+		active[i] = seq
+		defer seq.Release()
+	}
+	if got := score(); !slices.Equal(got, want) {
+		t.Fatal("routed replay changed logits")
+	}
+}
