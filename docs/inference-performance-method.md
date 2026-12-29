@@ -1743,6 +1743,14 @@ Compare complete output and response time in both cases.
      prompts by running the kernel alone and with the new cache policy.
      [IQ4_XS paired decode](perf-notes-quant-prefill.md#paired-iq4_xs-decode-and-automatic-admission).
 
+145. Compare the planner's model dimensions with the layers the
+     decoder actually runs. Subtract declared draft layers before
+     counting generation projections. Check one file with and one
+     without a draft in tests. Sweep real checkpoints with different
+     state sizes and predict how many simultaneous prompts fit before
+     measuring the hit rate and forcing KV growth.
+     [Qwen3.5 GGUF measurements](perf-notes-calibration.md#qwen35-q4_k_m-prompt-reuse).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

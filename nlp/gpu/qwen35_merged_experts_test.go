@@ -945,3 +945,27 @@ func TestDenseIQ4XSPairedDecode(t *testing.T) {
 		}
 	}
 }
+
+func TestDenseQ4KReplayReturnsKVSpace(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_Q4_K_QWEN35")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_Q4_K_QWEN35")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	const slots = 16
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, slots, 2048, WithMetalKVPoolTokens(slots*2048))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	size := b.snapshotBytes()
+	if size <= metalPrefixCheckpointBytes/slots {
+		t.Fatal("fixture cannot exercise borrowed storage")
+	}
+	checkReplayReturnsKVSpace(t, b, metalPrefixCheckpointBytes/size)
+}

@@ -1354,12 +1354,15 @@ pressure. Live forks and state needed for context shifts still work.
 For a Go scheduler, `BatchSchedulerConfig.MaxCheckpoints` uses zero
 for the decoder's shared budget alone and −1 to disable snapshots.
 
-On M2 Pro, the automatic context and KV plan for dense Qwen3.5 9B
-MLX4 or IQ4_XS can reserve 256 MiB and borrow unused KV memory for additional
-snapshots. At 16 slots the combined limit is 804 MiB. The server
-prints the selected allowance at startup. A growing context can
-evict earlier snapshots. An explicit context or pool size disables
-this borrowing. See the [concurrency measurements](../../docs/perf-notes-omlx.md#dense-replay-capacity-at-full-occupancy).
+On M2 Pro, automatic context and KV planning can reserve 256 MiB
+and borrow unused KV memory for additional dense Qwen3.5 snapshots.
+This applies to 9B MLX4 and IQ4_XS and to the tested
+[0.8B, 4B and 9B Q4_K_M layouts](../../docs/perf-notes-calibration.md#qwen35-q4_k_m-prompt-reuse).
+At 16 slots the combined limit is 308.25 MiB for 0.8B and 804 MiB
+for 4B and 9B. The server prints the selected allowance at startup.
+A growing context can evict earlier snapshots. An explicit context
+or pool size disables this borrowing. See the
+[concurrency measurements](../../docs/perf-notes-omlx.md#dense-replay-capacity-at-full-occupancy).
 
 Use `--ignore-eos` to mask the model's end-of-generation tokens for
 fixed-length runs. A request can override it with `"ignore_eos": false`
