@@ -4177,8 +4177,7 @@ requests and compare both the text digest and cached count by case.
 
 All 312 pairs matched on both checks. Median times in ms across 92
 eligible histories per stage follow. First output improved on every
-fresh pair. The initial text and the last text measure different
-parts of the user-visible benefit.
+fresh pair. The remaining decode steps still dominate time to last text.
 
 | Stage | First output | Last output |
 | --- | ---: | ---: |
