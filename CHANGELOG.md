@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- On M2 Pro, IQ4_XS projections reuse weights across short batches with FP32 matrix instructions. With Qwen3.5-9B-IQ4_XS, median first text fell from 1210 to 146 ms at 32 inputs and from 2874 to 1819 ms at 544 inputs. The reduction order changes, so low bits can differ (#1928, #2363).
+
 - On M2 Pro, the paged Qwen3.6-35B-A3B-4bit decoder scores the last token of fresh 8–31-token text prompts during prefill. Across 96 requests with automatic settings, median first output fell from 90.67 to 80.21 ms. Floating-point rounding can differ (#1928, #2363).
 
 - On M2 Pro, the paged Qwen3.5-9B-4bit decoder scores the last token of fresh 2–24-token text prompts during prefill. Across 92 fresh requests with automatic settings, median first output fell from 84 to 61 ms. Repeats and extensions keep their original path (#1928, #2363).

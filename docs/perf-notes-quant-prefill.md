@@ -25,7 +25,8 @@ Batches of `N ≥ 512` outputs and `K % 256 == 0` inputs, below the
 | Q4_K, Q6_K (uploaded, weight cache off) | 32 rows | exact single-precision kernels |
 | Q4_K, Q6_K (uploaded, weight cache on) | — | cached binary16 expansion |
 | MLX 4-bit | 2 rows | — |
-| IQ4_XS, IQ4_NL, Q2_K, Q3_K, Q4_1 | 32 rows | exact single-precision kernels |
+| IQ4_XS | 32 rows | FP32 matrix tiles on eligible shapes, otherwise cooperative or scalar FP32 |
+| IQ4_NL, Q2_K, Q3_K, Q4_1 | 32 rows | exact single-precision kernels |
 | IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S | 32 rows | exact single-precision kernels |
 | Q5_K | 65 rows | binary16 matrix kernel (3–64), exact (2) |
 | Q5_0, Q5_1 | 8 rows | exact kernels |
@@ -38,6 +39,119 @@ that `TestMappedDecodeProjection` compares with the CPU. Q5_0, Q5_1 and
 Q4_0 already rounded through binary16 where they now decode in place.
 Q8_0 keeps float32 above 64 rows because DeepSeek-V2-Lite needs it for
 finite logits.
+
+## IQ4_XS FP32 batches on M2 Pro
+
+Compare `e2f780cc9` with Qwen3.5-9B-IQ4_XS.gguf, 19 GPU cores,
+32 GiB and Go 1.27.5. At 32 input tokens the scheduler reserves
+one for sampling. The remaining 31 rows used a separate SIMD
+reduction for every token and output, repeatedly decoding the same
+weights. At 33 inputs the remaining 32 rows already used half
+matrix tiles. Measure either side of this abrupt latency change,
+then repeat at offsets of 512 and 1024 tokens.
+
+A first trial sharing each nonlinear weight between two scalar
+accumulators reduced median GPU time for 16 × 4096 × 12288 from
+4818 to 3210 µs. It still changed low bits. Instead, use FP32
+SIMD-group matrices for both the operands and accumulation. Each
+lane decodes a pair of adjacent IQ4_XS codes. Reuse the two weights
+across up to four eight-token tiles and the activations across two
+eight-output fragments. Keep the 136-byte file blocks. No new
+activation pack or expanded weight buffer is needed.
+
+Sweep one to four token tiles and one or two output fragments.
+Rotate the dispatch order over five rounds after a warmup. At 16
+rows with 4096 inputs and 12288 outputs, two tiles and two fragments
+took 467 µs versus 4817 µs on the original path. With 512 outputs
+and 2048 inputs, two rows took 53 µs even on a single fragment
+versus 26 µs originally. Use one fragment and one tile for narrow
+outputs starting at eight rows. Use two fragments from 4096 outputs
+and two rows. Require cooperative dispatch, at least 2048 inputs
+divisible by 256, at least 512 outputs divisible by 32 and a
+four-byte aligned weight offset. Keep the old dispatch at one row,
+from 32 rows, and when pipeline creation fails.
+
+### Serving measurements
+
+Use the [dense prompt inputs](perf-notes-omlx.md#find-the-crossover)
+from the Qwen3.5-9B-4bit tokenizer. Repeat each ID array eight times
+before truncating. Use the first two histories in ascending and
+descending length order respectively. Warm with the third at 7, 17,
+25, 32 and 33 tokens. Serve eight greedy outputs, no projector,
+one slot, 4096 context, calibration, speculation and prompt reuse
+off. Require zero cached tokens and exact counts. Launch parent,
+revision, revision, parent. All launches began with three 0% GPU
+samples. Measure from send until first nonempty text. Each median
+in ms covers four requests per build.
+
+| Inputs | Parent | Revision |
+| ---: | ---: | ---: |
+| 3 | 113 | 72 |
+| 5 | 187 | 73 |
+| 9 | 336 | 74 |
+| 10 | 374 | 96 |
+| 16 | 600 | 97 |
+| 17 | 638 | 98 |
+| 21 | 788 | 120 |
+| 24 | 900 | 121 |
+| 25 | 938 | 121 |
+| 26 | 977 | 144 |
+| 32 | 1210 | 146 |
+| 33 | 128 | 127 |
+| 64 | 206 | 205 |
+| 265 | 790 | 791 |
+| 513 | 1709 | 1698 |
+| 521 | 2006 | 1748 |
+| 529 | 2311 | 1771 |
+| 537 | 2613 | 1793 |
+| 544 | 2874 | 1819 |
+| 545 | 1806 | 1805 |
+| 1049 | 4269 | 3445 |
+
+All 84 paired response digests matched. Every one of the 64 pairs
+with an eligible final chunk improved first output. At 544 inputs
+the cache tail has 31 rows. Adding one token switches the tail to
+the existing 32-row kernel. These gains depend on the remainder.
+
+### Distribution and chat checks
+
+Use the [natural-language prompts](perf-notes-omlx.md#natural-language-chat-control)
+in the same order with 16 greedy outputs. Both servers chose one
+slot. The parent disabled speculation and the revision selected
+automatic speculation. Across 24 paired chats with 16–20 inputs,
+median first text fell from 676 to 120 ms and last text from
+1096 to 540 ms. Every first response improved. All digests matched
+and each prompt had zero cached tokens. Use the fixed comparison
+above to isolate the kernel.
+
+FP32 matrix instructions change the reduction order. Compare
+independently compiled builds with a one-slot paged F16 decoder
+and 4096 context. Use the three token arrays at offsets 0 and 37
+for lengths 2 through 33, plus 513, 515, 521, 529, 537, 544, 545
+and 1049 inputs at offset zero on the repeated report. Process
+cache rows in chunks of 512, then score the final input token.
+Force 271, 16 and 13 as the next three tokens. Compare the four
+complete vocabulary vectors for each of the 200 prompts with
+[mlx_report.compare](../internal/benchcompare/mlx_report.py).
+All 800 greedy winners matched the parent. Minimum cosine was
+0.99999903 and maximum total variation was 0.0002912. Only 56
+rows were byte-identical. Check CPU accuracy independently with
+`go test ./backend/metal -run '^TestIQ4XS(Batch|ShortPrefill)$' -count=1`.
+The batch test exercises a nonzero offset, dispatch boundaries,
+ragged output fallback, a guard row and unrounded inputs against
+a float64 dot product.
+
+### Concurrent IQ4_XS requests
+
+Use the fixed server settings with eight slots, 2048 context and
+16 outputs. Prepend token 1000 plus the client index to the first
+16 report IDs. Warm with one request, then release 2, 4 and 8 clients
+from a barrier and repeat in reverse. Launch parent, revision,
+revision, parent. Measure from earliest send to the last text event
+in the batch. Across four batches per width, median completion
+went from 1574 to 980 ms at two clients, 3430 to 1134 ms at four
+and 6183 to 1453 ms at eight. All 56 paired response hashes matched.
+These are whole-request timings, including both prefill and decode.
 
 ## Leaf times
 
