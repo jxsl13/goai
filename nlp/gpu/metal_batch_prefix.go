@@ -59,6 +59,12 @@ func (b *batchedMetalDecoder) newSequenceForPrefix(tokens []int, limit int, mtp 
 	return b.newSequenceForPrefixLocked(tokens, limit, mtp, nil)
 }
 
+// Both dense and grouped MLX4 checkpoints can be shared by sibling
+// requests. Parking a snapshot in an idle slot has a separate length policy.
+func (d *Decoder) canShareHeaderState() bool {
+	return d != nil && (d.denseQwen35() || d.groupsMLX4Prompt(metalBatchTile/2))
+}
+
 // A dense scan can save a header at exactly 256 tokens. On routed
 // models that boundary is reserved for the first chunk of a merged pass.
 func (b *batchedMetalDecoder) retainHeaderRows(rows int) bool {
@@ -493,7 +499,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 func (s *metalBatchSequence) rememberLivePrefix(tokens []int) {
 	b := s.decoder
 	if !s.livePrefix || b.paged == nil || b.mtp != nil || b.lora != nil || len(s.media) != 0 ||
-		!b.model.denseQwen35() || !b.retainHeaderRows(len(tokens)) || s.slotOnlyCache() {
+		len(tokens) < metalBatchTile/2 || s.slotOnlyCache() || !b.model.canShareHeaderState() {
 		return
 	}
 	// Leave space for the new prompt's own replay state.
@@ -818,9 +824,7 @@ func (b *batchedMetalDecoder) parkSharedHeader(entry *metalCachedPage) bool {
 // replay token when another request needs its checkpoint buffer. Use
 // empty slots or older parked states without pinning any KV pages.
 func (b *batchedMetalDecoder) parkEvictedCheckpoint(entry *metalCachedPage) bool {
-	if entry.kind == sharedCheckpoint && b.model != nil &&
-		(b.model.denseQwen35() || b.model.groupsMLX4Prompt(metalBatchTile/2)) &&
-		b.parkSharedHeader(entry) {
+	if entry.kind == sharedCheckpoint && b.model.canShareHeaderState() && b.parkSharedHeader(entry) {
 		return true
 	}
 	owner := entry.owner

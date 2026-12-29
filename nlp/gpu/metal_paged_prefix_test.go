@@ -777,3 +777,23 @@ func TestSharedHeaderRowsAcrossTiles(t *testing.T) {
 		t.Fatalf("broken chain reported %d rows", got)
 	}
 }
+
+func TestRoutedLiveHeaderPolicy(t *testing.T) {
+	d := &Decoder{qwen35: &qwen35Decoder{mlx4Experts: true}, nExperts: 256, blocks: []block{{moeBank: tailBank{grouped: true}}}}
+	b := &batchedMetalDecoder{model: d}
+	if !d.canShareHeaderState() {
+		t.Fatal("missing grouped MLX4 support")
+	}
+	if b.retainHeaderRows(256) || !b.retainHeaderRows(512) {
+		t.Fatal("changed the idle parking threshold")
+	}
+	d.blocks[0].moeBank = tailBank{}
+	if d.canShareHeaderState() {
+		t.Fatal("accepted ungrouped experts")
+	}
+	d.qwen35.mlx4Experts = false
+	d.blocks[0].moeBank = tailBank{grouped: true}
+	if d.canShareHeaderState() {
+		t.Fatal("accepted a different routed format")
+	}
+}
