@@ -1652,6 +1652,13 @@ Compare complete output and response time in both cases.
      Check an independent engine with both split and continuous input.
      [Direct continuation as a cache oracle](perf-notes-omlx.md#direct-continuation-as-a-cache-oracle).
 
+132. Test cache admission and replacement together. Fill the state
+     pool with long histories, interleave shorter ones, then revisit
+     the originals. Compare the parent, unrestricted admission and
+     a capacity-aware policy. Trace owner and prefix length for all
+     snapshot types, including ordinary prompt replay.
+     [Short live prefixes](perf-notes-omlx.md#short-live-prefixes-under-cache-pressure).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

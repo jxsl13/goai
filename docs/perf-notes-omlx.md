@@ -4905,3 +4905,101 @@ Run the live branch test with the 35B MLX checkpoint in MODEL35.
 ```sh
 GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^Test(RoutedMLXLivePrefixBranch|MetalLivePrefixBranch|RoutedLiveHeaderPolicy)$' -count=1
 ```
+
+## Short live prefixes under cache pressure
+
+Compare `b2baa8330` on a 19-core M2 Pro, Go 1.27.5. At 255
+tokens the [live branch protocol](#branch-sequence) still recomputed
+the whole prefix. Test retaining live state from the first full
+32-token page. The new range is 32 through 255 tokens. The existing
+model, paging, cache, media and adapter checks still apply.
+
+### Admission and eviction are separate decisions
+
+Start a single MLX4 slot and seed independent histories of lengths
+512, 384, 320, 288, 64, 80, 96, 112, 128, 144, 191, 224 and 255.
+Use the [seed formula](#branch-sequence) and one output. After each seed append
+IDs 1200 + i and 1402, with i the zero-based history index. Revisit
+288, 320, 384 and 512 in that order, appending 4001, 109 and 101
+to the original seed. Require the exact cached count for a full hit.
+
+The parent retained two of four long histories. Lowering the
+admission threshold alone lost both. Marking only newly saved
+short branches for early recycling kept two, but failed on later
+short branches. A trace of lengths, owners and state counts showed
+that ordinary replay snapshots for short prompts filled the pool.
+
+Classify a checkpoint by the length its page covers. For supported
+models, first look for a short private replay in an idle slot
+at the global limit. A 16-slot trial filled all five buffers with
+private states. Looking only at the shared page table left no room
+for the next branch. If no private candidate exists, prefer the
+oldest short page checkpoint without shared-header priority. At
+the per-slot limit consider only that slot's page checkpoints. Skip a speculative short
+snapshot when no eligible storage is available. Preserve the byte
+limit, shared-header priority and disk spill path.
+
+In revision, parent, parent, revision order the new policy retained
+288, 320 and 384 tokens on both passes. The parent retained only
+288 and 320. First text on the 384-token revisit fell from about
+1010 to 45 ms. Both missed at 512. This policy still spends one
+recurrent snapshot per saved prefix and can evict a shorter history
+earlier.
+
+### Branch latency
+
+Use the [branch sequence](#branch-sequence) with lengths 31, 32,
+48, 63, 64, 65, 96, 127, 128, 160, 192, 224, 255 and 256. Compare
+two processes per build and file. The table shows median milliseconds
+to first text on the three-token sibling.
+
+| Seed | MLX4 parent | MLX4 revised | IQ4_XS parent | IQ4_XS revised | 35B parent | 35B revised |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 31 | 133.63 | 133.82 | 126.00 | 124.84 | 144.08 | 141.95 |
+| 32 | 125.55 | 44.95 | 124.22 | 52.90 | 129.48 | 37.32 |
+| 63 | 244.92 | 45.90 | 246.92 | 53.35 | 171.18 | 37.52 |
+| 64 | 243.53 | 45.39 | 243.50 | 53.47 | 172.31 | 37.85 |
+| 96 | 320.99 | 45.42 | 324.18 | 53.11 | 220.32 | 38.61 |
+| 128 | 414.96 | 45.52 | 418.34 | 53.15 | 266.34 | 37.77 |
+| 192 | 553.01 | 45.70 | 597.97 | 53.10 | 350.89 | 38.55 |
+| 224 | 629.96 | 45.87 | 680.69 | 53.22 | 393.54 | 38.58 |
+| 255 | 709.82 | 45.51 | 793.01 | 53.18 | 411.85 | 39.20 |
+| 256 | 45.13 | 45.72 | 53.55 | 53.26 | 38.87 | 39.38 |
+
+MLX4 and IQ4_XS are Qwen3.5-9B. The routed model is Qwen3.6-35B-A3B
+MLX4. At 255 tokens the first extension rose from 34.98 to 36.46 ms,
+52.73 to 54.05 ms and 28.99 to 31.69 ms respectively. The benefit
+requires a later branch. A cold prompt gains nothing from this reuse.
+
+Repeat with automatic settings at 31, 32, 63, 64, 96, 128, 191,
+224, 255 and 256 tokens. The dense MLX4 planner selected 16 slots
+and the routed planner eight, both with 512-token prefill. Pool
+capacities varied between launches. Reverse the launch order for
+the routed model. At 128 and 255 tokens, dense sibling first text
+fell from 414.42 to 46.00 ms and 707.43 to 46.13 ms. Routed sibling
+first text fell from 272.21 to 40.35 ms and 403.97 to 39.76 ms.
+
+### Checking restored state
+
+All 124 seed text pairs matched. No branch lost cached tokens.
+All 504 dense fixed-plan and 180 dense automatic branch text pairs
+matched. Routed text matched in 250 of 252 fixed and 178 of 180
+automatic pairs. Each difference was the same follow-up after
+extending the three-token branch of a 32-token seed by five tokens.
+Both builds reported 34 cached tokens. The parent had recomputed
+the sibling from scratch, giving a different numerical history.
+
+Omit the two-token branch to continue directly from the live seed.
+Both builds then agreed with the revised output. Independent MLX-LM
+with float32 model dtype and greedy decoding returned IDs 421, 8311,
+303 and 264 for input splits (32, 3, 5), (32, 2, 6) and (40).
+This checks the changed example. It does not guarantee identical
+text across prefill schedules.
+
+Separately, use one output per request and record the full score
+vector for the seed plus the first five IDs of the second history.
+Visit a sibling using the first eight IDs of the third history, then
+return to the five-token suffix. Require a seed-length hit each time.
+For all 13 lengths from 32 through 256 in the fixed sweep across
+all three files, every restored vector matched direct continuation
+exactly (39 comparisons of 248,320 scores each).
