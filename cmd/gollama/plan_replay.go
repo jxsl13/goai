@@ -38,8 +38,12 @@ func denseReplayLayout(raw *gguf.RawFileHandle) bool {
 	if layers != 32 || width != 4096 {
 		return false
 	}
+	gate := raw.Tensors["blk.0.ffn_gate.weight"].GGType
+	if gate != uint32(gguf.MLX4) && gate != uint32(gguf.IQ4_XS) {
+		return false
+	}
 	for i := range layers {
-		if raw.Tensors[fmt.Sprintf("blk.%d.ffn_gate.weight", i)].GGType != uint32(gguf.MLX4) {
+		if raw.Tensors[fmt.Sprintf("blk.%d.ffn_gate.weight", i)].GGType != gate {
 			return false
 		}
 	}

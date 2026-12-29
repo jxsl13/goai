@@ -176,6 +176,13 @@ func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float3
 			batch := slices.ContainsFunc(prof.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == label })
 			eligible := n >= 2048 || n >= 1024 && m >= 3 || m >= 5
 			switch weight.qt {
+			case qtIQ4_XS:
+				if m == 2 && k >= 2048 && n >= 2048 && n%32 == 0 {
+					eligible = false
+					if !slices.ContainsFunc(prof.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "qmatmul.iq4_xs.pair" }) {
+						t.Fatalf("missing paired projection: %v", prof.Events)
+					}
+				}
 			case qtQ4_1:
 				eligible = n >= 4096 || m >= 5
 			case qtQ2_K:

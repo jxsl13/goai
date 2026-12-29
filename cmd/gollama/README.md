@@ -1355,7 +1355,7 @@ For a Go scheduler, `BatchSchedulerConfig.MaxCheckpoints` uses zero
 for the decoder's shared budget alone and −1 to disable snapshots.
 
 On M2 Pro, the automatic context and KV plan for dense Qwen3.5 9B
-MLX4 can reserve 256 MiB and borrow unused KV memory for additional
+MLX4 or IQ4_XS can reserve 256 MiB and borrow unused KV memory for additional
 snapshots. At 16 slots the combined limit is 804 MiB. The server
 prints the selected allowance at startup. A growing context can
 evict earlier snapshots. An explicit context or pool size disables

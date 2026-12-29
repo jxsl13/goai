@@ -166,6 +166,14 @@ func TestPlanDensePromptReplays(t *testing.T) {
 		change(&c)
 		check(c, 0)
 	}
+	for name := range raw.Tensors {
+		raw.Tensors[name] = gguf.QuantTensor{GGType: uint32(gguf.IQ4_XS)}
+	}
+	cfg.planning.denseReplays = denseReplayLayout(raw)
+	check(cfg, 804<<20)
+	raw.Tensors["blk.31.ffn_gate.weight"] = gguf.QuantTensor{GGType: uint32(gguf.MLX4)}
+	cfg.planning.denseReplays = denseReplayLayout(raw)
+	check(cfg, 0)
 	delete(raw.Tensors, "blk.31.ffn_gate.weight")
 	cfg.planning.denseReplays = denseReplayLayout(raw)
 	check(cfg, 0)
