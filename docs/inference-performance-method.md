@@ -1780,6 +1780,13 @@ Compare complete output and response time in both cases.
      additional states first. Verify both the recovered case and the
      original wins. [Midpoint edits](perf-notes-calibration.md#recovering-midpoint-edits).
 
+150. Trace a missing checkpoint from selection to eviction. Log
+     scheduled positions, retained positions and slot owners after each
+     completed request. Separate a checkpoint that was skipped from
+     one that was displaced. Swap positions within the same interval
+     and verify the count across budgets before timing fresh binaries.
+     [Midpoint selection under pressure](perf-notes-calibration.md#midpoint-selection-under-pressure).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

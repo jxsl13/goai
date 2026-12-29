@@ -90,6 +90,13 @@ func (b *batchedMetalDecoder) recycleBefore(i, j int) bool {
 	if a, c := b.parkedHeader(i), b.parkedHeader(j); a != c {
 		return !a
 	}
+	// A parked intermediate in an otherwise empty slot should yield
+	// before an entire history, even if the intermediate is newer.
+	if b.replayDepth >= 3 {
+		if a, c := len(b.prefixes[i].live) == 0, len(b.prefixes[j].live) == 0; a != c {
+			return a
+		}
+	}
 	return b.prefixes[i].used < b.prefixes[j].used
 }
 

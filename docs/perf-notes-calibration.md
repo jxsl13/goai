@@ -8677,3 +8677,79 @@ the original two-state allowance.
 ```sh
 GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K(MidpointsReturnKVSpace|MultiChunkReplays)$' -count=1 -v
 ```
+
+## Midpoint selection under pressure
+
+Compare `fe8034e45` with Qwen3.5-4B-MTP-Q4_K_M.gguf on the
+19-core M2 Pro and Go 1.27.5. Reproduce the [eight-client edit](#smaller-stream-count-and-memory-pressure)
+with automatic context and pool sizing, `-np 8 --calibrate off --spec-type none`.
+In the same process, follow the 2080-token round with 3104 tokens
+and change token 1537. Use the same seed formula, increasing the
+round index by one and cycling the source IDs to fill each input.
+Keep the edit for the five-token extension. Fill each round
+serially, then issue the edits and extensions in separate concurrent
+bursts. Generate eight greedy tokens per request. Reverse launch order in the second pair during development.
+After the spare-slot change, repeat both revised launches and
+compare them with the same two earlier controls.
+
+Before timing, trace checkpoint positions and owners on release.
+For the 2080-token input, a slot had saved both 512 and 1024 rows.
+The eviction search protected the midpoint at 1024 but did not
+recognize that it covered an earlier stop. Another client's private
+state moved into a spare slot. Count the midpoint when checking
+coverage while keeping it ineligible for replacement by this rule.
+
+For the longer prompt, inspect the scheduler first. The five-state
+selection budget included the private snapshot at 3103 and the full
+page at 3072. It spread the remaining three across the five preceding
+512-row stops, selecting 1024, 2048 and 2560. Row 1536 was already
+a prefill boundary but was absent from the selection. In three-state
+plans with no queued branch, use the midpoint in place of its own
+interval's last stop. This trades the 2048 position for 1536.
+Edits reaching row 2048 may consequently need more recomputation.
+Prefill splits, checkpoint count and the 1206 MiB ceiling stay fixed.
+
+Run `TestMidpointCheckpointCoverage`, `TestMidpointCoversEarlierStop`
+and `TestMidpointPreservesCheckpointCount`. The latter compares
+counts over 45,100 combinations of 1025 lengths, 11 capacities and
+four checkpoint limits.
+
+### Measured 4B results
+
+Both builds used 512 prefill rows and 491520 shared KV tokens.
+Times are medians in milliseconds until all clients saw text
+and until all eight greedy outputs finished. Count an edit as
+a full hit only when the decoder restores every unchanged token.
+The two serial fills took 26.55 and 39.73 seconds on the parent,
+26.52 and 39.69 on the revision.
+
+| Changed token | Everyone has text | All finished | Full hits out of 16 |
+| --- | ---: | ---: | ---: |
+| 1025 of 2080 | 15085 → 13216 | 15222 → 13448 | 14 → 16 |
+| 1537 of 3104 | 36409 → 20167 | 36636 → 20412 | 0 → 16 |
+
+All 32 edited responses and 32 initial fills matched. One of the
+32 extensions changed on the longer input. An instrumented run
+changing selection alone recovered the longer midpoint but still
+missed the first 2080-token request.
+
+Test the displaced position separately. Start a fresh server with
+3104 tokens at round index zero and edit token 2049. One run per
+build took 38.26 seconds on the parent and 29.56 seconds with the
+two checkpoint changes. Four of eight clients still restarted.
+A spare slot can hold a recently parked intermediate snapshot.
+In three-state plans prefer such a slot to an older complete
+history when recycling, while protecting a unique shared header.
+The resulting build took 20.19 seconds and restored 1536 tokens
+for all eight requests. All 24 texts matched the parent. See
+`TestMidpointPrefersSpareSlot` for the selection rules.
+
+For an independent check, run the two-length sweep once with
+llama-server `bb4caa754` and the same IDs at
+`-np 8 -c 32768 -ngl 999 -fa on -b 512 -ub 512`. It took 33.49
+and 49.72 seconds to first text for everyone on the two edits.
+It reported zero cached tokens on both edits. Across the two GoAI
+launches per build, agreement with that run was 93 of 96 texts
+before and 92 of 96 after. The peer used a smaller pool. These
+timings describe the tested reuse pattern and do not measure raw
+prefill throughput.

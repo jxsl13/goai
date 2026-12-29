@@ -230,3 +230,45 @@ func TestReplayVictimKeepsOneStopPerOwner(t *testing.T) {
 		t.Fatal("changed the single-state policy")
 	}
 }
+
+func TestMidpointCoversEarlierStop(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.replayDepth = 3
+	p := b.paged
+	early, mid, late := &metalCachedPage{}, &metalCachedPage{}, &metalCachedPage{}
+	p.installCheckpoint(early, 0, periodicCheckpoint, growBuffer{})
+	p.installCheckpoint(mid, 1, midpointCheckpoint, growBuffer{})
+	if b.replayVictim() != nil {
+		t.Fatal("midpoint covered an unrelated slot")
+	}
+	mid.owner = 0
+	if b.replayVictim() != early {
+		t.Fatal("did not recycle the stop preceding a midpoint")
+	}
+	p.takeCheckpoint(early)
+	p.installCheckpoint(late, 0, tailCheckpoint, growBuffer{})
+	if b.replayVictim() != nil {
+		t.Fatal("lost the protected midpoint or last stop")
+	}
+}
+
+func TestMidpointPrefersSpareSlot(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.slotSimilarity = new(float32(0.1))
+	b.prefixes[0] = metalSlotPrefix{live: []int{1, 2, 3}, used: 1}
+	b.prefixes[1] = metalSlotPrefix{parked: metalPrefixDigest{length: 512}, used: 2}
+	check := func(token, want int) {
+		t.Helper()
+		got, _ := b.preferredPromptSlot([]int{token, 4}, 1, "")
+		if got != want {
+			t.Fatalf("first token %d picked slot %d, want %d", token, got, want)
+		}
+	}
+	b.replayDepth = 2
+	check(9, 0)
+	b.replayDepth = 3
+	check(9, 1)
+	check(1, 0)
+	b.paged.byHash[b.prefixes[1].parked.key] = &metalCachedPage{kind: sharedCheckpoint}
+	check(9, 0)
+}

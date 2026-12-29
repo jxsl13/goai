@@ -442,3 +442,59 @@ func TestMidpointCheckpointPriority(t *testing.T) {
 		}
 	}
 }
+
+func TestMidpointCheckpointCoverage(t *testing.T) {
+	// For a 3104-token prompt the middle interval ends at row 2048,
+	// while its scheduled midpoint is row 1536.
+	const end = 3103
+	for _, tc := range []struct {
+		depth, queued int
+		want          []int
+	}{
+		{2, 0, []int{1024, 2048, 2560, 3072}},
+		{3, 0, []int{1024, 1536, 2560, 3072}},
+		{3, 512, []int{1536, 2560, 3072}},
+	} {
+		step := batchIteration{mixed: &batchedMetalDecoder{replayDepth: tc.depth}, checkpointSlots: 5, checkpointLimit: 32, checkpointSpacing: 512}
+		var got []int
+		for pos := tc.queued; pos < end; {
+			pos = step.nextQwenPromptCheckpoint(pos, end)
+			if pos < end && step.keepPromptCheckpoint(pos, end, tc.queued) {
+				got = append(got, pos)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("depth %d queued %d got %v want %v", tc.depth, tc.queued, got, tc.want)
+		}
+	}
+}
+
+func TestMidpointPreservesCheckpointCount(t *testing.T) {
+	d := &batchedMetalDecoder{}
+	for capacity := 3; capacity <= 13; capacity++ {
+		for _, limit := range []int{0, 3, 7, 32} {
+			for end := 1024; end <= 32768; end += 31 {
+				step := batchIteration{checkpointSlots: capacity, checkpointLimit: limit, checkpointSpacing: 512}
+				var before, after int
+				step.mixed = d
+				for pos := 0; pos < end; {
+					pos = step.nextQwenPromptCheckpoint(pos, end)
+					if pos == end {
+						break
+					}
+					d.replayDepth = 2
+					if step.keepPromptCheckpoint(pos, end, 0) {
+						before++
+					}
+					d.replayDepth = 3
+					if step.keepPromptCheckpoint(pos, end, 0) {
+						after++
+					}
+				}
+				if before != after {
+					t.Fatalf("capacity %d limit %d length %d saved %d instead of %d", capacity, limit, end, after, before)
+				}
+			}
+		}
+	}
+}
