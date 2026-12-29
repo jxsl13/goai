@@ -28,18 +28,35 @@ func groupedReplayLayout(raw *gguf.RawFileHandle) bool {
 	return true
 }
 
-// Match the measured dense Qwen3.5 9B projections.
+// Match only the generation blocks. GGUF includes trailing draft
+// blocks in block_count even when the server runs without a draft.
 func denseReplayLayout(raw *gguf.RawFileHandle) bool {
 	if raw.Metadata["general.architecture"] != "qwen35" {
 		return false
 	}
-	layers, _ := metadataInt(raw.Metadata["qwen35.block_count"])
-	width, _ := metadataInt(raw.Metadata["qwen35.embedding_length"])
-	if layers != 32 || width != 4096 {
+	layers, ok := metadataInt(raw.Metadata["qwen35.block_count"])
+	if !ok {
 		return false
 	}
+	if v := raw.Metadata["qwen35.nextn_predict_layers"]; v != nil {
+		draft, valid := metadataInt(v)
+		if !valid || draft >= layers {
+			return false
+		}
+		layers -= draft
+	}
+	width, _ := metadataInt(raw.Metadata["qwen35.embedding_length"])
 	gate := raw.Tensors["blk.0.ffn_gate.weight"].GGType
-	if gate != uint32(gguf.MLX4) && gate != uint32(gguf.IQ4_XS) {
+	switch gguf.QuantType(gate) {
+	case gguf.MLX4, gguf.IQ4_XS:
+		if layers != 32 || width != 4096 {
+			return false
+		}
+	case gguf.Q4_K:
+		if !(layers == 32 && (width == 4096 || width == 2560) || layers == 24 && width == 1024) {
+			return false
+		}
+	default:
 		return false
 	}
 	for i := range layers {

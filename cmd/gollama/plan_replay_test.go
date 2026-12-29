@@ -178,3 +178,40 @@ func TestPlanDensePromptReplays(t *testing.T) {
 	cfg.planning.denseReplays = denseReplayLayout(raw)
 	check(cfg, 0)
 }
+
+func TestDenseReplayTargetLayers(t *testing.T) {
+	for _, tc := range []struct {
+		layers, width int
+	}{{24, 1024}, {32, 2560}, {32, 4096}} {
+		t.Run(fmt.Sprint(tc.width), func(t *testing.T) {
+			meta := map[string]any{"general.architecture": "qwen35", "qwen35.embedding_length": uint32(tc.width), "qwen35.block_count": uint32(tc.layers)}
+			gates := make(map[string]gguf.QuantTensor)
+			for i := range tc.layers {
+				gates[fmt.Sprintf("blk.%d.ffn_gate.weight", i)] = gguf.QuantTensor{GGType: uint32(gguf.Q4_K)}
+			}
+			raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: meta, Tensors: gates}}
+			if !denseReplayLayout(raw) {
+				t.Fatal("missing generation-only Q4_K layout")
+			}
+			meta["qwen35.block_count"] = uint32(tc.layers + 1)
+			if denseReplayLayout(raw) {
+				t.Fatal("ignored an undeclared layer")
+			}
+			meta["qwen35.nextn_predict_layers"] = uint32(1)
+			if !denseReplayLayout(raw) {
+				t.Fatal("counted draft as a generation layer")
+			}
+			for _, bad := range []any{int32(-1), uint32(tc.layers + 1), "1", uint32(2)} {
+				meta["qwen35.nextn_predict_layers"] = bad
+				if denseReplayLayout(raw) {
+					t.Fatalf("accepted draft count %v", bad)
+				}
+			}
+			meta["qwen35.nextn_predict_layers"] = uint32(1)
+			delete(gates, fmt.Sprintf("blk.%d.ffn_gate.weight", tc.layers-1))
+			if denseReplayLayout(raw) {
+				t.Fatal("ignored missing final generation gate")
+			}
+		})
+	}
+}

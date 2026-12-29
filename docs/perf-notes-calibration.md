@@ -8316,3 +8316,71 @@ caches were not flushed.
 All eight responses per checkpoint matched by text digest. These are
 startup gains. The loader runs once per process, so the results do
 not imply faster steady-state token generation.
+
+## Qwen3.5 Q4_K_M prompt reuse
+
+Compare `126cae64d` on a 19-core M2 Pro with Go 1.27.5. All three
+Qwen3.5 Q4_K_M files include one trailing prediction block, even
+the 9B file without MTP in its filename. Compare the planner's
+`block_count` with the generation layers in `nlp/quant_qwen35_gguf.go`.
+Subtract `nextn_predict_layers` before verifying every generation
+gate. Reject missing or mixed gates. The automatic replay policy
+also needs a measured layout and enough available memory. It keeps
+the existing exclusions for active drafts and explicit KV sizes.
+
+Both builds selected 16 slots with 262144 tokens per request.
+The 4B and 9B checkpoints each need 50.25 MiB per recurrent
+snapshot despite their different embedding widths. The 0.8B model
+needs 19.27 MiB. At full occupancy the ordinary 256 MiB allowance
+holds five or thirteen states respectively. With automatic sizing
+the server can reserve 256 MiB and borrow up to 548 or 52.25 MiB
+respectively from uncommitted KV. A growing context can reclaim it.
+
+Repeat the [dense occupancy sweep](perf-notes-omlx.md#dense-replay-capacity-at-full-occupancy)
+on 9B. Use the same seed formula on 4B and 0.8B with two rounds
+of 16 clients at 64 then 128 tokens. Use fresh automatic calibration
+per launch, reverse the second pair of launches and compare every
+eight-token greedy response. Time from the earliest request until
+the last client receives text and until all finish. Count hits by
+nonzero cached tokens. Medians in milliseconds at 16 clients follow.
+
+| Model | Stage | Everyone has text | All finished | Hits |
+| --- | --- | ---: | ---: | ---: |
+| 0.8B | New | 512.7 → 493.6 | 597.4 → 579.4 | 0 → 0 of 64 |
+| 0.8B | Repeat | 129.4 → 24.3 | 215.2 → 114.8 | 52 → 64 of 64 |
+| 0.8B | Extend | 165.0 → 58.6 | 252.3 → 149.0 | 52 → 64 of 64 |
+| 4B | New | 2754.2 → 2780.6 | 2967.0 → 3019.9 | 0 → 0 of 64 |
+| 4B | Repeat | 2009.9 → 65.8 | 2268.9 → 388.9 | 18 → 64 of 64 |
+| 4B | Extend | 2116.7 → 213.0 | 2413.9 → 536.1 | 20 → 64 of 64 |
+| 9B | New | 11762.7 → 11760.0 | 12079.3 → 12076.5 | 0 → 0 of 96 |
+| 9B | Repeat | 8051.8 → 93.8 | 8475.0 → 605.8 | 30 → 94 of 96 |
+| 9B | Extend | 8534.1 → 333.3 | 8904.3 → 844.8 | 30 → 96 of 96 |
+
+At eight clients on 9B, one extension missed in the revised build.
+Median time until everyone received text rose from 208 to 494 ms
+across just two bursts. At twelve clients repeat time fell from
+1523 to 85 ms and extension time from 1865 to 270 ms. Expect the
+largest benefit when idle slots cannot cover missing snapshots.
+Cold time showed no consistent improvement.
+
+The 0.8B and 4B runs matched the original build on all 384 responses.
+On 9B, four of 408 responses changed, including two on cold prompts.
+Run llama-server `bb4caa754` once per file with identical IDs,
+`-np 16 -c 16384 -ngl 999 -fa on` and eight greedy outputs. Compare
+each GoAI launch against the corresponding peer responses. On 9B,
+agreement increased from 391 to 395 of 408, including all four
+changes. At 16 clients the peer took 14261, 533 and 918 ms on new,
+repeated and extended prompts respectively. This comparison uses
+one peer launch and a smaller peer context pool.
+
+Both builds agreed with llama.cpp on 94 of 96 responses per 4B
+launch and 82 of 96 per 0.8B launch. These text comparisons cannot
+establish numerical equivalence. To isolate the effect of returning
+memory, commit all remaining KV pages between prefill and decode,
+then compare every score with a second pass starting with the full
+pool committed. All 48 active score vectors matched exactly across
+the three files. Run once per checkpoint.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KReplayReturnsKVSpace$' -count=1 -v
+```
