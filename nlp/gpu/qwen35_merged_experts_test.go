@@ -24,9 +24,9 @@ type mergedPassProbe struct {
 	rows []int
 }
 
-func (d *mergedPassProbe) prefillMergedExperts(seq gpudecode.BatchSequence, prompt []int32, chunk int) error {
+func (d *mergedPassProbe) prefillMergedExperts(seq gpudecode.BatchSequence, prompt []int32, chunk int, prefix []int) error {
 	d.rows = append(d.rows, len(prompt))
-	return d.batchedMetalDecoder.prefillMergedExperts(seq, prompt, chunk)
+	return d.batchedMetalDecoder.prefillMergedExperts(seq, prompt, chunk, prefix)
 }
 
 func TestMergedExpertPrefillMatchesChunks(t *testing.T) {
@@ -142,12 +142,17 @@ func TestMergedExpertPrefillRejectsPartialChunks(t *testing.T) {
 		b.model.nExperts = experts
 		if paged {
 			for _, rows := range []int{0, 12, 72} {
-				if err := b.prefillMergedExperts(seq, make([]int32, rows), 8); err == nil {
+				if err := b.prefillMergedExperts(seq, make([]int32, rows), 8, nil); err == nil {
 					t.Errorf("accepted %d rows", rows)
 				}
 			}
-			if err := b.prefillMergedExperts(seq, []int32{1, 2, 3, int32(b.model.v)}, 2); err == nil {
+			if err := b.prefillMergedExperts(seq, []int32{1, 2, 3, int32(b.model.v)}, 2, nil); err == nil {
 				t.Error("accepted a token outside the vocabulary")
+			}
+			for _, header := range []int{0, 32, 33, 64, 96} {
+				if err := b.prefillMergedExperts(seq, make([]int32, 64), 32, make([]int, header)); err == nil {
+					t.Errorf("accepted merged checkpoint at %d", header)
+				}
 			}
 			if seq.Len() != 0 {
 				t.Errorf("rejected prompts advanced the sequence to %d", seq.Len())
@@ -198,7 +203,7 @@ func TestMLX4MergedExpertTail(t *testing.T) {
 			if !b.canMergeExperts(seq, chunk) || !b.canMergeExpertTail(len(prompt)-tail, chunk, tail) {
 				t.Fatal("merged tail unavailable")
 			}
-			if err := b.prefillMergedExperts(seq, prompt, chunk); err != nil {
+			if err := b.prefillMergedExperts(seq, prompt, chunk, nil); err != nil {
 				t.Fatal(err)
 			}
 		} else {
@@ -256,60 +261,81 @@ func TestMLX4SharedScan(t *testing.T) {
 	held := b.NewSequence()
 	defer held.Release()
 	for _, tail := range []int{1, 2, 7, 23, 24, 31, 32, 33, 64, 127, 128, 192, 255, 256} {
-		const header = 256
-		prompt := make([]int, header+tail+1)
-		tokens := make([]int32, len(prompt))
-		for i := range prompt {
-			prompt[i] = 100 + (17*i+i*i+tail)%8191
-			tokens[i] = int32(prompt[i])
-		}
-		run := func(seq gpudecode.BatchSequence, prefix []int) []float32 {
-			t.Helper()
-			defer seq.Release()
-			a := []gpudecode.BatchSequence{seq}
-			_, _, err := b.prefill(a, [][]int32{tokens[seq.Len() : len(tokens)-1]}, prefillCache, prefix)
-			if err != nil {
+		checkMLX4SharedScan(t, b, 256, tail)
+	}
+	for _, tc := range [][2]int{{288, 33}, {320, 49}, {352, 61}, {384, 32}, {416, 63}, {448, 44}, {448, 64}} {
+		checkMLX4SharedScan(t, b, tc[0], tc[1])
+	}
+}
+
+func checkMLX4SharedScan(t *testing.T, b *batchedMetalDecoder, header, tail int) {
+	t.Helper()
+	const chunk = 256
+	prompt := make([]int, header+tail+1)
+	tokens := make([]int32, len(prompt))
+	for i := range prompt {
+		prompt[i] = 100 + (17*i+i*i+tail+9*(header-chunk))%8191
+		tokens[i] = int32(prompt[i])
+	}
+	run := func(seq gpudecode.BatchSequence, prefix []int) []float32 {
+		t.Helper()
+		defer seq.Release()
+		a := []gpudecode.BatchSequence{seq}
+		rows := tokens[seq.Len() : len(tokens)-1]
+		switch {
+		case header == chunk:
+			if _, _, err := b.prefill(a, [][]int32{rows}, prefillCache, prefix); err != nil {
 				t.Fatal(err)
 			}
-			logits, err := b.Logits(a, tokens[len(tokens)-1:])
-			if err != nil {
+		case prefix != nil:
+			if err := b.prefillMergedExperts(seq, rows, chunk, prefix); err != nil {
 				t.Fatal(err)
 			}
-			defer logits.Free()
-			row := make([]float32, logits.Cols())
-			if err := logits.DownloadF32(row); err != nil {
-				t.Fatal(err)
+		default:
+			for part := range slices.Chunk(rows, chunk) {
+				if err := b.prefillBatchCache(a, [][]int32{part}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			return row
 		}
-		want := run(b.NewSequence(), nil)
-		got := run(b.NewSequenceForPrompt(prompt), prompt[:header])
-		if !slices.Equal(got, want) {
-			t.Errorf("tail %d changed cold logits", tail)
+		logits, err := b.Logits(a, tokens[len(tokens)-1:])
+		if err != nil {
+			t.Fatal(err)
 		}
-		seq := b.NewSequenceForPrompt(prompt)
-		if seq.Len() != header {
-			t.Fatalf("tail %d cached %d", tail, seq.Len())
+		defer logits.Free()
+		row := make([]float32, logits.Cols())
+		if err := logits.DownloadF32(row); err != nil {
+			t.Fatal(err)
 		}
-		warm := run(seq, nil)
-		top, ref := slices.Max(warm), slices.Max(want)
-		var dot, xx, yy, a, c float64
-		for i, v := range warm {
-			x, y := float64(v), float64(want[i])
-			dot += x * y
-			xx += x * x
-			yy += y * y
-			a += math.Exp(x - float64(top))
-			c += math.Exp(y - float64(ref))
-		}
-		var tv float64
-		for i, v := range warm {
-			tv += math.Abs(math.Exp(float64(v)-float64(top))/a-math.Exp(float64(want[i])-float64(ref))/c) * 0.5
-		}
-		cosine := dot / math.Sqrt(xx*yy)
-		t.Logf("tail %d cosine %.8f TV %.6f", tail, cosine, tv)
-		if !(cosine >= 0.995 && tv <= 0.10) || slices.Index(warm, top) != slices.Index(want, ref) {
-			t.Errorf("tail %d changed the continuation distribution or greedy token", tail)
-		}
+		return row
+	}
+	want := run(b.NewSequence(), nil)
+	got := run(b.NewSequenceForPrompt(prompt), prompt[:header])
+	if !slices.Equal(got, want) {
+		t.Errorf("tail %d changed cold logits", tail)
+	}
+	seq := b.NewSequenceForPrompt(prompt)
+	if seq.Len() != header {
+		t.Fatalf("tail %d cached %d", tail, seq.Len())
+	}
+	warm := run(seq, nil)
+	top, ref := slices.Max(warm), slices.Max(want)
+	var dot, xx, yy, a, c float64
+	for i, v := range warm {
+		x, y := float64(v), float64(want[i])
+		dot += x * y
+		xx += x * x
+		yy += y * y
+		a += math.Exp(x - float64(top))
+		c += math.Exp(y - float64(ref))
+	}
+	var tv float64
+	for i, v := range warm {
+		tv += math.Abs(math.Exp(float64(v)-float64(top))/a-math.Exp(float64(want[i])-float64(ref))/c) * 0.5
+	}
+	cosine := dot / math.Sqrt(xx*yy)
+	t.Logf("header %d tail %d cosine %.8f TV %.6f", header, tail, cosine, tv)
+	if !(cosine >= 0.995 && tv <= 0.10) || slices.Index(warm, top) != slices.Index(want, ref) {
+		t.Errorf("tail %d changed the continuation distribution or greedy token", tail)
 	}
 }

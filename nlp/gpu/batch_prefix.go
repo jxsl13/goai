@@ -79,6 +79,17 @@ func (b *batchIteration) firstSharedChunk(r *scheduledBatchRequest, rows int) bo
 		rows <= r.sharedPrefix && r.sharedPrefix < b.checkpointSpacing && rows < len(r.history)-1
 }
 
+func (r *scheduledBatchRequest) sharedPageEnd() int {
+	return r.sharedPrefix - r.sharedPrefix%sharedPromptBlock
+}
+
+// mergedHeaderEnd leaves one page of shared text to process on a
+// cache hit. Even a short question then keeps the second chunk's
+// grouped FP32 projection path, which starts at 32 rows.
+func (r *scheduledBatchRequest) mergedHeaderEnd() int {
+	return r.sharedPageEnd() - sharedPromptBlock
+}
+
 // scanHeader finds a shared page boundary inside a lone MLX4 tile.
 // Only the recurrent scan stops there. Projections and expert products
 // keep all their rows, including those after the shared header.
@@ -87,7 +98,7 @@ func (b *batchIteration) scanHeader(solo bool, rows int) (*batchedMetalDecoder, 
 		return nil, nil
 	}
 	r := b.prefill[0]
-	header := r.sharedPrefix - r.sharedPrefix%sharedPromptBlock
+	header := r.sharedPageEnd()
 	if r.drafts || r.background || header >= rows || !b.firstSharedChunk(r, header) {
 		return nil, nil
 	}

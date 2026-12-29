@@ -3735,3 +3735,85 @@ in every pair. The first chat per excerpt took between 2.58 ms less
 and 28.33 ms more to first output. All 80 response hashes matched.
 These measurements cover the 512-row plan. A calibrated plan with
 256-row solo chunks still uses its existing chunk checkpoint.
+
+## Shared headers in the second merged chunk
+
+Compare `edc693c0b` and the revision on the 19-core M2 Pro, 32 GiB,
+Go 1.27.5 and Qwen3.6-35B-A3B-4bit. In the automatic plan, a lone
+chat uses 256-row projections. Saving the first chunk checkpoint
+prevented two chunks from reading the same experts together. A 454-token
+shared header also left 198 shared tokens to recompute on every chat.
+
+When the entire cache pass fits in two such chunks, check whether
+another full page of the marked header ends inside the second chunk.
+Keep the existing merge and checkpoint constraints, including queued
+branches, context shifts and the quiet period after concurrent use.
+Capture recurrent state one page before the last full shared page.
+Leave at least 32 shared rows in the suffix so short questions
+retain the grouped FP32 projection path. Use the checkpoint offset
+within chunk two for the scan and its absolute position for the KV
+index. Publish only after the combined pass completes. This uses
+one shared checkpoint, replacing the one at row 256.
+
+### Why leave one page in the suffix
+
+First try saving the last complete page. At 454 shared tokens the
+median time to first output on follow-ups fell from 377 to 101 ms.
+All 70 report and 80 source-excerpt response hashes matched. Then
+alternate two related headers. Use the [chat trace](#reproduce-the-chat-trace)
+with N = 5, 6 and 7, speculation off and a calibrated plan. After
+the fourth report block insert `Region A. ` or `Region B. `, in order
+A, B, A, B, A, B. The user asks “Describe task I for the librarians.”
+with I from 0 to 5.
+
+One of 18 replies differed. For N = 6 and I = 5, the parent and
+uncached GoAI agreed. Reusing 384 of 413 cache rows left 29 rows.
+An independent FP32 MLX-LM run using the exact rendered token IDs
+chose a third continuation. Both builds matched the reference on
+14/18. Reject this faster variant and retain a page in the suffix.
+
+### Calibrated chat comparison
+
+Use the [chat trace](#reproduce-the-chat-trace) with automatic
+calibration and `--spec-type none`. Launch revision, parent, parent,
+revision. The first launch measured a fresh plan and
+the next three used cached plans. All used eight slots and 512/256/56
+concurrent, solo and mixed rows. GPU samples before launch ranged
+from 0 to 1%. Medians in ms over
+two first chats and eight follow-ups per header per build follow.
+
+| Shared tokens | Reused tokens | First output on first chat | First output on follow-ups | Last output on follow-ups |
+| ---: | ---: | ---: | ---: | ---: |
+| 330 | 256 → 288 | 599 → 540 | 220 → 179 | 426 → 383 |
+| 392 | 256 → 352 | 676 → 613 | 302 → 177 | 506 → 382 |
+| 454 | 256 → 416 | 752 → 687 | 377 → 177 | 582 → 382 |
+
+All 70 response hashes matched, including the four control lengths.
+All 24 follow-ups gaining cached rows improved both times. On the
+[separate source excerpts](#production-binaries-on-source-excerpts),
+use automatic settings including speculation and a fresh home per
+launch. Run parent, revision, revision, parent. All 80 hashes
+matched. Across the 56 follow-ups with extra hits, median first
+output fell from 305 to 177 ms and last output from 507 to 381 ms.
+Both improved in every affected pair.
+
+Repeat the alternating-header trace once per build, revision first.
+All 18 replies now matched the parent and uncached GoAI. Both builds
+matched FP32 MLX-LM on 14/18. The first B request no longer reused
+256 tokens, costing 305–316 ms to first output. All 12 subsequent
+requests to A or B improved. Summed time to first output for the six
+requests rose from 1763 to 1845 ms at N = 5, fell from 2259 to 1994 ms
+at N = 6 and fell from 2704 to 2139 ms at N = 7. A workload that
+continually switches headers may benefit more from the earlier stop.
+
+Run the full-model checks with the checkpoint directory in MODEL35.
+
+```sh
+GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -count=1 -v -run 'TestMLX4SharedScan|TestMLX4MergedExpertTail'
+```
+
+For the seven new cases with boundaries from 288 through 448, compare the
+first continuation's vocabulary scores against separate chunks.
+Saving state in the merged pass preserved those logits exactly.
+Restoring the shorter suffix preserved every greedy winner, with
+minimum cosine 0.99999996 and maximum total variation 0.000195.

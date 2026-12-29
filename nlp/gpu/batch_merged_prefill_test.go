@@ -26,7 +26,7 @@ func (p *mergeProbe) canMergeExperts(gpudecode.BatchSequence, int) bool { return
 
 func (p *mergeProbe) canMergeExpertTail(_, _, rows int) bool { return rows >= groupedExpertRows }
 
-func (p *mergeProbe) prefillMergedExperts(_ gpudecode.BatchSequence, prompt []int32, chunk int) error {
+func (p *mergeProbe) prefillMergedExperts(_ gpudecode.BatchSequence, prompt []int32, chunk int, _ []int) error {
 	p.passes++
 	for at := 0; at < len(prompt); at += chunk {
 		p.chunks = append(p.chunks, min(chunk, len(prompt)-at))
@@ -292,5 +292,40 @@ func TestMLX4SharedScanEligibility(t *testing.T) {
 	d.model.blocks[0].moeBank = tailBank{}
 	if _, got := b.scanHeader(true, 400); got != nil {
 		t.Error("unsupported expert backend")
+	}
+}
+
+func TestMergedHeaderBoundary(t *testing.T) {
+	const chunk = 256
+	d := &batchedMetalDecoder{paged: &metalPagedKV{}, model: &Decoder{
+		qwen35: &qwen35Decoder{mlx4Experts: true, prefillRows: 512},
+		blocks: []block{{moeBank: tailBank{grouped: true}}}, topK: 8, nExperts: 256,
+	}}
+	for _, tc := range []struct {
+		header, end, queued, want int
+	}{
+		{287, 320, 0, chunk}, // no additional shared page
+		{288, 288, 0, chunk},
+		{288, 289, 0, chunk},
+		{319, 360, 0, chunk}, // keep one page for the resumed projections
+		{320, 321, 0, 321},
+		{330, 345, 0, 345},
+		{454, 468, 0, 468},
+		{511, 512, 0, 512},
+		{454, 513, 0, chunk},   // beyond the second chunk
+		{454, 468, 256, chunk}, // required branch at the first boundary
+		{454, 468, 320, chunk}, // queued branch inside the second chunk
+	} {
+		r := &scheduledBatchRequest{
+			seq: &metalBatchSequence{decoder: d}, reusePrompt: true,
+			sharedPrefix: tc.header, queuedPrefix: tc.queued,
+			history: make([]int, tc.end+1), promptLen: tc.end + 1,
+			stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+		}
+		step := batchIteration{mixed: d, mergeRows: 2048, checkpointSpacing: 512, checkpointSlots: 2}
+		step.build([]*scheduledBatchRequest{r}, 512, chunk, 32, true, false, 2048)
+		if !step.saveShared || len(step.groups[0]) != tc.want || (step.mergeChunk == chunk) != (tc.want > chunk) {
+			t.Errorf("%+v: shared %t, %d rows, merge chunk %d", tc, step.saveShared, len(step.groups[0]), step.mergeChunk)
+		}
 	}
 }
