@@ -98,6 +98,7 @@ type batchIteration struct {
 	stepCredit        time.Duration // time saved against targetStep, see payStep
 	mixed             mixedBatchDecoder
 	ready, prefill    []*scheduledBatchRequest
+	sampleBatch       bool // every prompt in this pass includes its sampling row
 	seqs              []gpudecode.BatchSequence
 	groups            [][]int32
 	tokens            []int32
@@ -338,16 +339,33 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 	s.mu.Unlock()
 }
 
-// waitForPromptPeers lets simultaneous prompts share expert reads.
+const densePromptPeers = 8
+
+// Only fresh prompts that need no private checkpoint can share a
+// final-row pass. Leave media, shifts and speculative state untouched.
+func (r *scheduledBatchRequest) freshBatchPrompt() bool {
+	return r.promptLen >= 2 && r.pos == 0 && !r.reusePrompt && !r.preempted && !r.mtp && !r.drafts &&
+		!r.background && r.lora == nil && r.deferredTokens == 0 && len(r.media) == 0
+}
+
+// waitForPromptPeers lets simultaneous prompts share weight reads.
 // Called with s.mu held only when idle. A wake never resets the deadline.
-func (s *BatchScheduler) waitForPromptPeers() {
+func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	d, ok := s.dec.(*batchedMetalDecoder)
 	if !ok || d.model == nil || len(d.slots) < 2 || len(s.waiting) >= len(d.slots) {
 		return
 	}
 	first := s.waiting[0]
 	target := len(d.slots)
-	if !d.model.mlaCompact {
+	if d.model.denseQwen35() && d.freshSampleRows > 0 {
+		// A lone request after an idle period starts immediately. Collect
+		// peers only when a burst is queued or streams just ran together.
+		if !first.freshBatchPrompt() || len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
+			return
+		}
+		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch, d.freshSampleRows)
+		target = min(target, densePromptPeers, budget/first.promptLen)
+	} else if !d.model.mlaCompact {
 		// Late prompts run in small chunks between decode steps.
 		// Estimate how many equal prompts can share grouped experts
 		// before the first decode.
@@ -400,7 +418,7 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		})
 	}
 	if len(running) == 0 && len(s.waiting) > 0 {
-		s.waitForPromptPeers()
+		s.waitForPromptPeers(step.lastShared)
 	}
 	empty := len(s.waiting) == 0
 	s.mu.Unlock()
@@ -634,6 +652,7 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 
 func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefillBatch, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
+	b.sampleBatch = false
 	hadPrompts := len(b.prefill) > 0
 	finishing := b.finishMTP
 	b.finishMTP = nil
@@ -699,6 +718,14 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		remaining = min(remaining, chunk)
 	} else {
 		remaining = min(remaining, prefillBatch)
+	}
+	if len(b.ready) == 0 && b.canSampleTogether(running, remaining, ctxSize) {
+		b.sampleBatch = true
+		for _, r := range running {
+			b.prefill = append(b.prefill, r)
+			add(r, len(r.history))
+		}
+		return
 	}
 	pending := 0
 	spreadPrefill = spreadPrefill && len(b.ready) == 0
@@ -941,6 +968,47 @@ func (b *batchIteration) needsReplay(r *scheduledBatchRequest) bool {
 	return b.checkpointSpacing > 0 && r.reusePrompt && b.checkpointLimit >= 0
 }
 
+// Keep the entire batch within the measured dense prompt tile. A
+// partial prompt must still reserve its final token for a later step.
+func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, budget, ctxSize int) bool {
+	if len(running) < 2 || len(running) > densePromptPeers || len(b.prefillWait) != 0 || len(b.prefillEnd) != 0 {
+		return false
+	}
+	d, ok := b.mixed.(*batchedMetalDecoder)
+	if !ok || d.freshSampleRows == 0 || !d.model.denseQwen35() || d.paged == nil {
+		return false
+	}
+	limit := min(budget, d.freshSampleRows, d.model.qwen35.prefillRows)
+	total := 0
+	for _, r := range running {
+		if !r.freshBatchPrompt() || r.promptLen > limit-total || r.promptLen > ctxSize ||
+			!r.hasOutputSpace() || !b.canSamplePrefill(r, ctxSize) {
+			return false
+		}
+		total += r.promptLen
+	}
+	return true
+}
+
+// Use emit for the final row of each group, just like samplePrefill.
+// Only the preceding rows count toward the prefill metric.
+func (b *batchIteration) sampleTogether() error {
+	greedy := true
+	for _, r := range b.prefill {
+		greedy = greedy && r.greedy()
+	}
+	next, logits, err := b.mixed.(*batchedMetalDecoder).selectedStep(b.seqs, b.groups[:len(b.seqs)], 0, greedy)
+	if err != nil {
+		return err
+	}
+	for _, r := range b.prefill {
+		r.pos = r.promptLen - 1
+		b.metrics.PrefillTokens += uint64(r.pos)
+	}
+	b.ready = append(b.ready, b.prefill...)
+	return b.emit(next, logits, greedy)
+}
+
 // samplePrefill samples the final prompt row. Keep prefill time out of
 // the ordinary decode measurements used by admission and prompt lookup.
 func (b *batchIteration) samplePrefill(prefiller gpudecode.BatchedLlamaPrefiller) error {
@@ -1015,6 +1083,9 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		}
 	}
 	b.prepareGuidedMasks(solo)
+	if b.sampleBatch {
+		return b.sampleTogether()
+	}
 	if solo && len(b.prefill) == 1 && b.prefill[0].pos+len(b.groups[0]) == len(b.prefill[0].history) {
 		return b.samplePrefill(prefiller)
 	}

@@ -82,9 +82,17 @@ func (b *batchedMetalDecoder) canMix(decodeRows, total int) bool {
 // mixedStep records one forward for both prompt chunks and decoding
 // tokens. The first decodeRows sequences each supply one token and produce logits.
 func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error) {
+	if decodeRows <= 0 {
+		return nil, nil, fmt.Errorf("nlp/gpu: invalid mixed Metal batch")
+	}
+	return b.selectedStep(active, groups, decodeRows, greedy)
+}
+
+// With no leading decode rows each prompt contributes its final row.
+func (b *batchedMetalDecoder) selectedStep(active []gpudecode.BatchSequence, groups [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if decodeRows <= 0 || decodeRows >= len(active) {
+	if decodeRows < 0 || decodeRows >= len(active) {
 		return nil, nil, fmt.Errorf("nlp/gpu: invalid mixed Metal batch")
 	}
 	if err := b.selectSequences(active, len(groups)); err != nil {
@@ -92,7 +100,12 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 	}
 	d := b.model
 	tokens, states := b.promptInputs(metalBatchTile)
-	selected := make([]int, decodeRows)
+	outputs := decodeRows
+	if outputs == 0 {
+		outputs = len(active)
+		b.dropNextDecode()
+	}
+	selected := make([]int, outputs)
 	var spans []metalTokenSpan
 	if d.qwen35 != nil {
 		spans = make([]metalTokenSpan, 0, len(groups)-decodeRows)
@@ -102,6 +115,9 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 		if len(group) == 0 || len(group) > d.maxLen-seq.length ||
 			len(group) > metalBatchTile-len(tokens) || (i < decodeRows && len(group) != 1) {
 			return nil, nil, fmt.Errorf("nlp/gpu: invalid mixed Metal batch length at row %d", i)
+		}
+		if decodeRows == 0 {
+			selected[i] = len(tokens) + len(group) - 1
 		}
 		if i < decodeRows {
 			selected[i] = len(tokens)
@@ -120,7 +136,7 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 			states = append(states, base, uint32(seq.length+j))
 		}
 	}
-	if !b.canMix(decodeRows, len(tokens)) {
+	if decodeRows > 0 && !b.canMix(decodeRows, len(tokens)) {
 		return nil, nil, fmt.Errorf("nlp/gpu: unsupported mixed batch shape")
 	}
 	if b.paged != nil {
@@ -132,9 +148,9 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 	var owned *metalBatchLogits
 	var err error
 	if greedy {
-		logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, decodeRows, d.v)
+		logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, outputs, d.v)
 	} else {
-		owned, err = b.takeLogits(decodeRows)
+		owned, err = b.takeLogits(outputs)
 		if err == nil {
 			logits = owned.buf
 		}
@@ -150,7 +166,7 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 		return nil, nil, err
 	}
 	if greedy {
-		next := make([]int32, decodeRows)
+		next := make([]int32, outputs)
 		if err := batchArgmax(logits, d.v, next); err != nil {
 			b.invalidateRecurrent(len(groups))
 			return nil, nil, err

@@ -4511,3 +4511,113 @@ the recurrent state restored immediately before the final token.
 ```sh
 GOAI_TEST_MLX_QWEN35_9B="$MODEL9" go test ./nlp/gpu -count=1 -run '^TestDenseMLXShortPrompt$' -v
 ```
+
+## Short concurrent dense prompts
+
+Compare `36580f4a7` on a 19-core M2 Pro, 32 GiB and Go 1.27.5.
+For a fresh batch of two to eight uncached Qwen3.5-9B text requests,
+include the last row of each prompt and select those rows for scoring
+in a single pass. Keep each sequence's positions and recurrent state
+separate. Count all but the sampling rows as prefill. The full batch
+must fit the 64-row policy, step budget and recurrent scratch. The
+existing single-prompt and mixed decode paths stay available.
+
+When idle, collect peers until the earlier of the estimated batch
+filling or 500 µs from the first submission. Use that window only
+with at least two queued requests or a shared step within the last
+second. A lone request after a quiet second starts immediately. Keep
+prompt reuse, media, adapters, preemption, draft and MTP requests
+out of the combined pass.
+
+### Separating admission from scoring
+
+First test combined scoring without waiting. In the eight-client,
+eight-input MLX4 trial, arrival skew often let the first prompt
+start alone. Time until everyone had text barely changed, from
+279 to 280 ms. Next try the admission window alone, then the
+window with scoring. In the second trial the parent took 284 ms,
+the window alone 207 ms and both changes 187 ms. These two-burst
+trials isolate mechanisms. Use the reversed comparisons below to
+evaluate the final policy.
+
+Also compare keeping the separate pass when including the last
+rows crosses 32 total rows. Test client counts and inputs per client
+of 2 × 16, 3 × 11, 4 × 8, 5 × 7, 6 × 6 and 8 × 4 on MLX4.
+The combined pass reduced median time until everyone received
+text at all six shapes. With four clients and eight inputs it took
+110 ms versus 142 ms. All 112 paired responses matched.
+
+### Numerical checks
+
+For each of three histories and two through eight clients, use
+five groups of prompt lengths. Give all clients three tokens, eight
+tokens or the integer part of 64 divided by the client count.
+For the two uneven cases give client i either 2 + i tokens or
+4 + j + (i mod 3) tokens, with history index j and client index i
+starting at zero. Use the [dense histories](#find-the-crossover)
+at index (i + j) mod 3 and offset 47 × j + 7 × i.
+
+Compare the combined pass with prefill excluding the last token
+of each sequence followed by batched decode. Check sequence lengths
+and all vocabulary scores for the initial output and three more
+steps forced from separate scoring. There were 105 batches, 525
+prompts and 2100 score pairs per checkpoint.
+
+| File | Matching winners | Minimum cosine | Maximum TV |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-9B-4bit | 2098 | 0.99999931 | 0.001570 |
+| Qwen3.5-9B-IQ4_XS | 2100 | 0.99999880 | 0.001285 |
+
+The two changed winners were the same six-token prompt at the
+fourth score in two different groups. The separate pass favored
+3254 over 1560 by 0.000183 logits. Combined scoring and independent
+FP32 MLX-LM both selected 1560. Across all MLX4 scores, separate
+and combined scoring matched 2090 and 2092 of the 2100 MLX-LM
+winners respectively. Maximum TV versus MLX-LM stayed below 0.015
+for both. Near ties can change generated text.
+
+### Client bursts on M2 Pro
+
+Use the [HTTP prompt groups](#http-prompt-groups) protocol with
+eight greedy outputs, no prompt reuse and the two files above.
+For each launch run two cycles. Test two clients with 8, 12, 16,
+24 and 32 inputs each, three with 8 and 16, four with 8, 12 and
+16, then eight with 4 and 8. Rotate that order left by three in
+the second cycle. Measure from the first send. Compare medians
+over four bursts per build. All 352 paired responses matched.
+All 24 workloads improved time until everyone received first
+text and time until everyone finished.
+
+| File | Clients × inputs | All have text, ms | All finished, ms |
+| --- | ---: | ---: | ---: |
+| MLX4 | 2 × 8 | 91 → 63 | 328 → 299 |
+| MLX4 | 4 × 12 | 214 → 147 | 505 → 453 |
+| MLX4 | 8 × 8 | 280 → 186 | 599 → 507 |
+| IQ4_XS | 2 × 8 | 150 → 83 | 507 → 466 |
+| IQ4_XS | 4 × 12 | 279 → 144 | 655 → 536 |
+| IQ4_XS | 8 × 8 | 338 → 184 | 752 → 603 |
+
+The earliest client can wait longer when all clients start together.
+For eight clients with eight inputs, median time to the earliest
+text rose from 43 to 186 ms on MLX4 and 119 to 184 ms on IQ4_XS.
+The largest observed gap between text events fell from 107 to
+48 ms on MLX4 and 107 to 62 ms on IQ4_XS.
+
+For MLX4 repeat with automatic calibration, stream count, context
+and speculation. Continue disabling prompt reuse. Add a single
+eight-input request before the first case, run three cycles per
+launch and rotate by three cases each time. Launch revision,
+parent, parent, revision. Each chose 16 slots and 512 prefill
+rows. All 270 paired responses matched. At eight clients with
+eight inputs each, time until all had text fell from 283 to
+187 ms and completion fell from 597 to 509 ms. The single-client
+control took 42.7 and 43.4 ms to first text and 229.6 and 229.9 ms
+to finish.
+
+Use the virtual-clock tests for the admission deadline and the
+Metal fixture for sequence lengths, greedy and biased sampling,
+log probabilities, continuation logits and token accounting.
+
+```sh
+go test -race ./nlp/gpu -run '^Test(PromptPeerWindow|DensePromptGroupBudget|DensePromptGroupSampling|MetalMixedStep)$' -count=3
+```
