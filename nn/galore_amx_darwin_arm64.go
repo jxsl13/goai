@@ -6,10 +6,10 @@ import (
 	"github.com/jxsl13/goai/internal/bf16amx"
 )
 
-var galorePanels galoreBuffers
+var galorePanels f64ScratchPool
 
 // AMX loads the two operands in 128- and 256-byte groups respectively.
-func galorePanel(buf []float64) []float64 {
+func alignAMXPanel(buf []float64) []float64 {
 	off := int(-uintptr(unsafe.Pointer(&buf[0]))&255) / 8
 	return buf[off:]
 }
@@ -29,7 +29,7 @@ func galoreAMX[T float32 | float64](full []T, reduced, next []float64, proj [][]
 	}
 	ap := galorePanels.take(rows*k + 31)
 	defer galorePanels.put(ap)
-	a := galorePanel(ap)
+	a := alignAMXPanel(ap)
 	for i := 0; i < rows; i += 16 {
 		for f := range k {
 			block := a[i*k+f*16:][:16]
@@ -45,7 +45,7 @@ func galoreAMX[T float32 | float64](full []T, reduced, next []float64, proj [][]
 	parStepRows(wide/32, rows*wide*k, func(lo, hi int) {
 		buf := galorePanels.take(k*32 + 512 + 31)
 		defer galorePanels.put(buf)
-		scratch := galorePanel(buf)
+		scratch := alignAMXPanel(buf)
 		b, tile := scratch[:k*32], scratch[k*32:]
 		for c := lo * 32; c < hi*32; c += 32 {
 			if left {
