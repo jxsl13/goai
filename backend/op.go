@@ -185,6 +185,9 @@ const (
 	OpTokenLogProbs         // selected log-softmax values: logits [rows, vocab], target IDs [rows] → [rows]
 	OpTokenLogProbsBackward // logits, target IDs and row cotangents → logit gradients
 
+	OpGKD         // teacher and student probabilities → mean generalized divergence
+	OpGKDBackward // probabilities and scalar cotangent → probability gradients
+
 	numOps
 )
 
@@ -306,6 +309,8 @@ var opName = [...]string{
 	OpIRFFT2:                              "irfft2",
 	OpTokenLogProbs:                       "token_log_probs",
 	OpTokenLogProbsBackward:               "token_log_probs_backward",
+	OpGKD:                                 "gkd",
+	OpGKDBackward:                         "gkd_backward",
 }
 
 // String implements fmt.Stringer.

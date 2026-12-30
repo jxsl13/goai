@@ -623,6 +623,15 @@ type RetentionAttrs struct {
 
 func (RetentionAttrs) opAttrs() {}
 
+// GKDAttrs weights the teacher distribution in the generalized
+// Jensen-Shannon divergence. Zero and one select forward and reverse KL.
+type GKDAttrs struct {
+	Beta        float64 // Teacher weight in [0,1]. Zero selects forward KL and one selects reverse KL.
+	StudentOnly bool    // OpGKDBackward returns just the second input's gradient
+}
+
+func (GKDAttrs) opAttrs() {}
+
 // DistillAttrs parameterises knowledge-distillation loss (OpDistill).
 type DistillAttrs struct {
 	Temperature float64 // softmax temperature applied to both logits; 0 → 1
@@ -986,17 +995,19 @@ var opAttrsSpec = [numOps]attrsSpec{
 	OpRetentionBackward: attrsOf(RetentionAttrs{}),
 
 	// losses / alignment
-	OpDPO:     attrsOf(DPOAttrs{}),
-	OpIPO:     attrsOf(IPOAttrs{}),
-	OpKTO:     attrsOf(KTOAttrs{}),
-	OpCPO:     attrsOf(CPOAttrs{}),
-	OpSimPO:   attrsOf(SimPOAttrs{}),
-	OpORPO:    attrsOf(ORPOAttrs{}),
-	OpPPOClip: attrsOf(PPOClipAttrs{}),
-	OpGRPO:    attrsOf(GRPOAttrs{}),
-	OpGSPO:    attrsOf(GSPOAttrs{}),
-	OpDistill: attrsOf(DistillAttrs{}),
-	OpZLoss:   attrsOf(ZLossAttrs{}),
+	OpDPO:         attrsOf(DPOAttrs{}),
+	OpIPO:         attrsOf(IPOAttrs{}),
+	OpKTO:         attrsOf(KTOAttrs{}),
+	OpCPO:         attrsOf(CPOAttrs{}),
+	OpSimPO:       attrsOf(SimPOAttrs{}),
+	OpORPO:        attrsOf(ORPOAttrs{}),
+	OpPPOClip:     attrsOf(PPOClipAttrs{}),
+	OpGRPO:        attrsOf(GRPOAttrs{}),
+	OpGSPO:        attrsOf(GSPOAttrs{}),
+	OpGKD:         attrsOf(GKDAttrs{}),
+	OpGKDBackward: attrsOf(GKDAttrs{}),
+	OpDistill:     attrsOf(DistillAttrs{}),
+	OpZLoss:       attrsOf(ZLossAttrs{}),
 
 	OpSigmoidFocalCore:         attrsOf(SigmoidFocalAttrs{}),
 	OpSigmoidFocalCoreBackward: attrsOf(SigmoidFocalAttrs{}),

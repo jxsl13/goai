@@ -389,6 +389,10 @@ func init() {
 		return []*tensor.Tensor{nil, da, db}, nil
 	})
 
+	RegisterVJP(backend.OpGKD, func(ctx *backend.Context, in, _ []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
+		return backend.Execute(ctx, backend.OpGKDBackward, []*tensor.Tensor{in[0], in[1], g}, attrs)
+	})
+
 	// softmax (last axis): gin = y ⊙ (g − Σⱼ gⱼyⱼ) per row
 	RegisterVJP(backend.OpSoftmax, func(_ *backend.Context, in, out []*tensor.Tensor, _ backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		y := out[0]
@@ -405,30 +409,34 @@ func init() {
 		yc, gc := y.Contiguous(), g.Contiguous()
 		if in[0].Dtype() == tensor.F64 && yc.Dtype() == tensor.F64 && gc.Dtype() == tensor.F64 {
 			ys, gs, ds := yc.Storage().F64(), gc.Storage().F64(), gin.Storage().F64()
-			for r := range rows {
-				base := r * d
-				var dot float64
-				for j := range d {
-					dot += gs[base+j] * ys[base+j]
+			parallelBands(rows, d, func(lo, hi int) {
+				for r := lo; r < hi; r++ {
+					base := r * d
+					var dot float64
+					for j := range d {
+						dot += gs[base+j] * ys[base+j]
+					}
+					for j := range d {
+						ds[base+j] = ys[base+j] * (gs[base+j] - dot)
+					}
 				}
-				for j := range d {
-					ds[base+j] = ys[base+j] * (gs[base+j] - dot)
-				}
-			}
+			})
 			return []*tensor.Tensor{gin}, nil
 		}
 		if in[0].Dtype() == tensor.F32 && yc.Dtype() == tensor.F32 && gc.Dtype() == tensor.F32 {
 			ys, gs, ds := yc.Storage().F32(), gc.Storage().F32(), gin.Storage().F32()
-			for r := range rows {
-				base := r * d
-				var dot float64
-				for j := range d {
-					dot += float64(gs[base+j]) * float64(ys[base+j])
+			parallelBands(rows, d, func(lo, hi int) {
+				for r := lo; r < hi; r++ {
+					base := r * d
+					var dot float64
+					for j := range d {
+						dot += float64(gs[base+j]) * float64(ys[base+j])
+					}
+					for j := range d {
+						ds[base+j] = float32(float64(ys[base+j]) * (float64(gs[base+j]) - dot))
+					}
 				}
-				for j := range d {
-					ds[base+j] = float32(float64(ys[base+j]) * (float64(gs[base+j]) - dot))
-				}
-			}
+			})
 			return []*tensor.Tensor{gin}, nil
 		}
 		for r := range rows { // generic fallback (mixed dtype / exotic layout)

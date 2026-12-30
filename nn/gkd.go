@@ -15,19 +15,19 @@ import (
 //
 //	JSD^β(P‖Q) = β·KL(P‖M) + (1−β)·KL(Q‖M)          (β ∈ (0,1))
 //
-// averaged over rows. Unlike KL, the generalized JSD is bounded even for disjoint
-// supports, and it interpolates the distillation objective: β→0 behaves like the forward
-// KL(P‖Q) (teacher‖student) and β→1 like the reverse KL(Q‖P); β=0.5 is the standard
-// symmetric Jensen-Shannon divergence. The degenerate endpoints are taken literally —
-// β=0 is the forward KL(teacher‖student) and β=1 the reverse KL(student‖teacher) — so the
-// loss is continuous and useful across the whole [0,1] range. It is differentiable w.r.t.
-// the student logits (the distillation target). β must be in [0,1].
+// averaged over rows. At β=0.5 this is the symmetric Jensen-Shannon
+// divergence. The endpoints explicitly select forward KL(P‖Q) at β=0 and
+// reverse KL(Q‖P) at β=1. These can differ from the one-sided limits of
+// the unscaled divergence. Both logits are differentiable. β must be in [0,1].
 func GKDLoss(ctx *backend.Context, studentLogits, teacherLogits *tensor.Tensor, beta float64) (*tensor.Tensor, error) {
 	if studentLogits.Ndim() < 1 || !studentLogits.Shape().Equal(teacherLogits.Shape()) {
 		return nil, fmt.Errorf("nn: GKDLoss needs equal-shaped rank≥1 logits, got %v and %v", studentLogits.Shape(), teacherLogits.Shape())
 	}
 	if beta < 0 || beta > 1 {
 		return nil, fmt.Errorf("nn: GKDLoss beta must be in [0,1], got %g", beta)
+	}
+	if ctx == nil {
+		ctx = backend.NewContext()
 	}
 	//perfscan:ignore PS3024 rdropExec variadic-pack alloc, resource-only; softmax op dominates
 	p, err := rdropExec(ctx, backend.OpSoftmax, nil, teacherLogits) // P = teacher
@@ -38,6 +38,11 @@ func GKDLoss(ctx *backend.Context, studentLogits, teacherLogits *tensor.Tensor, 
 	q, err := rdropExec(ctx, backend.OpSoftmax, nil, studentLogits) // Q = student
 	if err != nil {
 		return nil, err
+	}
+	// Retain the two softmax outputs for backward. Fuse the vocabulary
+	// arithmetic and ordered reduction only on the ordinary CPU tape.
+	if p.Numel() > 0 && p.Dtype() == q.Dtype() && canFuseCPU(ctx, backend.OpGKD, p) {
+		return exec1(ctx, backend.OpGKD, backend.GKDAttrs{Beta: beta}, p, q)
 	}
 	//perfscan:ignore PS3024 variadic-pack alloc, resource-only; log op dominates
 	logP, err := rdropExec(ctx, backend.OpLog, nil, p)
