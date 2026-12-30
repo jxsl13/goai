@@ -281,6 +281,7 @@ func TestDenseBurstDeadline(t *testing.T) {
 	}{
 		{"single", 7, 16, 1, 0, 500 * time.Microsecond},
 		{"burst", 7, 16, 2, 0, 3 * time.Millisecond},
+		{"third", 96, 16, 2, 0, 3 * time.Millisecond},
 		{"arrivals", 7, 16, 1, 0, 3 * time.Millisecond},
 		{"aged", 7, 16, 3, time.Millisecond, 2 * time.Millisecond},
 		{"expired", 7, 16, 3, 4 * time.Millisecond, 0},
@@ -293,13 +294,13 @@ func TestDenseBurstDeadline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				dec := &batchedMetalDecoder{model: &Decoder{d: 2560, qwen35: &qwen35Decoder{prefillRows: 512}}, slots: make([]*metalBatchSequence, tc.slots), sampleRowLimit: 64, shortPrefillTile: 64}
-				if tc.name == "wide" || tc.name == "over" {
+				if tc.name == "wide" || tc.name == "over" || tc.name == "third" {
 					dec.model.d = 2048
 				}
 				s := &BatchScheduler{dec: dec, waiting: make([]*scheduledBatchRequest, tc.queued), cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				start := time.Now()
 				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), promptLen: tc.rows, submitted: start.Add(-tc.age)}
-				if tc.name == "arrivals" {
+				if tc.name == "arrivals" || tc.name == "third" {
 					s.wake = make(chan struct{}, 1)
 					go func() {
 						for _, delay := range []time.Duration{200 * time.Microsecond, time.Millisecond} {
@@ -340,7 +341,9 @@ func TestDenseBurstSeparateScoring(t *testing.T) {
 		{"mlx4-thirty-three", 4096, 0, 33, 3, 512, 3 * time.Millisecond},
 		{"mlx4-sixty-four", 4096, 0, 64, 7, 512, 3 * time.Millisecond},
 		{"mlx4-tile-full", 4096, 0, 64, 8, 512, 0},
-		{"mlx4-over", 4096, 0, 65, 2, 512, 0},
+		{"mlx4-pair", 4096, 0, 65, 2, 512, 500 * time.Microsecond},
+		{"mlx4-last", 4096, 0, 128, 3, 512, 3 * time.Millisecond},
+		{"mlx4-over", 4096, 0, 129, 2, 512, 0},
 		{"mlx4-four", 4096, 0, 64, 3, 256, 3 * time.Millisecond},
 		{"mlx4-three", 4096, 0, 64, 2, 255, 0},
 		{"mlx4-long-single", 4096, 0, 64, 1, 512, 500 * time.Microsecond},
@@ -354,7 +357,13 @@ func TestDenseBurstSeparateScoring(t *testing.T) {
 		{"q4-nine", 4096, 64, 64, 7, 512, 3 * time.Millisecond},
 		{"q4-full", 4096, 64, 64, 8, 512, 0},
 		{"q4-old-limit", 4096, 64, 32, 3, 512, 0},
-		{"q4-over", 4096, 64, 65, 2, 512, 0},
+		{"q4-four-over", 2560, 64, 65, 3, 512, 0},
+		{"q4-pair", 4096, 64, 65, 2, 512, 500 * time.Microsecond},
+		{"q4-last", 4096, 64, 128, 3, 512, 3 * time.Millisecond},
+		{"q4-full-last", 4096, 64, 128, 4, 512, 0},
+		{"q4-over", 4096, 64, 129, 2, 512, 0},
+		{"q4-budget", 4096, 64, 128, 3, 511, 0},
+		{"q4-unsupported", 4096, 0, 96, 3, 512, 0},
 		{"q4-just-fits", 4096, 64, 64, 3, 256, 3 * time.Millisecond},
 		{"q4-one-short", 4096, 64, 64, 2, 255, 0},
 		{"medium-no-tile", 2560, 0, 12, 9, 192, 0},
@@ -394,6 +403,9 @@ func TestDenseBurstRestoredRows(t *testing.T) {
 		wait  time.Duration
 	}{
 		{"exact", 63, true, 0},
+		{"mlx4-exact", 127, true, 0},
+		{"mlx4-extension", 122, true, 0},
+		{"mlx4-cold", 0, true, 3 * time.Millisecond},
 		{"extension", 58, true, 0},
 		{"32-left", 32, true, 0},
 		{"33-left", 31, true, 3 * time.Millisecond},
@@ -402,17 +414,26 @@ func TestDenseBurstRestoredRows(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				history := make([]int, 64)
+				size := 64
+				mlx := strings.HasPrefix(tc.name, "mlx4")
+				if mlx {
+					size = 128
+				}
+				history := make([]int, size)
 				d := &batchedMetalDecoder{
 					model:          &Decoder{d: 4096, qwen35: &qwen35Decoder{prefillRows: 512}},
 					sampleRowLimit: 64, shortPrefillTile: 64,
 					slots: make([]*metalBatchSequence, 8), prefixes: make([]metalSlotPrefix, 8),
 				}
-				d.prefixes[0].live = make([]int, 70)
+				if mlx {
+					d.shortPrefillTile = 0
+					d.mlx4PromptPeers = true
+				}
+				d.prefixes[0].live = make([]int, size+6)
 				d.prefixes[0].prompt = history[:tc.saved]
 				start := time.Now()
 				first := &scheduledBatchRequest{ctx: t.Context(), history: history, promptLen: len(history), reusePrompt: tc.reuse, submitted: start}
-				s := &BatchScheduler{dec: d, waiting: []*scheduledBatchRequest{first, {}}, cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
+				s := &BatchScheduler{dec: d, waiting: []*scheduledBatchRequest{first, {}, {}}, cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				s.mu.Lock()
 				s.waitForPromptPeers(start)
 				s.mu.Unlock()

@@ -9807,3 +9807,100 @@ total variation was 0.002931. Run once per checkpoint.
 GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KPromptPeers$' -count=1 -v
 go test -race ./nlp/gpu -run '^TestDenseBurst|^TestQueueEstimateRespectsCheckpoint' -count=10
 ```
+
+## Collect longer prefixes before separate scoring
+
+Compare `25c8fe52f` with the revised scheduler on a 19-core M2 Pro,
+Go 1.27.5. At 65 tokens the 112-row joint scoring budget fits one
+request. The idle scheduler could start that request before its peers
+arrived. Four prompts of up to 128 tokens fit in a 512-row tile
+when the last token runs separately. Keep the 64-row single prompt
+and 112-row combined scoring limits unchanged.
+
+For the eligible Qwen3.5 models below, check the slot and token
+budgets before waiting. With 33–128 tokens, discount recoverable
+prefixes and require more than 32 remaining rows. Give a pair
+500 microseconds and extend to 3 ms only on a third arrival.
+Measure both deadlines from the first submission. A single client
+after a quiet second still starts immediately.
+
+### Screen at fixed capacity and confirm with automatic calibration
+
+First screen at 16 slots with calibration off. For four clients
+at 65–128 tokens, median time until everyone saw text fell from
+303 to 266 ms on 2B Q4_K_M and from 1130 to 916 ms on 9B MLX4.
+The screen included first-use costs. All 216 paired texts matched.
+
+For confirmation use fresh homes and automatic calibration.
+Launch revision, parent, parent, revision. Submit simultaneous
+OpenAI streaming completions with eight greedy output tokens and
+prompt reuse enabled. Warm each shape once. Then run two sweeps
+with a new first ID per client and burst, followed by an exact
+repeat and a five-token extension. Use one client at 96 tokens,
+two at 40, 64, 65, 96 and 128, four at 64, 65, 72, 80, 96, 112,
+128 and 129, six at 80 and eight at 64 and 96.
+
+Report median milliseconds from earliest send to the last client
+receiving first text or final text. Each four-client row pools
+24 cold bursts per build at lengths 65 through 128. Six and eight
+clients have four cold bursts each at the indicated length.
+
+| Model | Clients | Tokens | First parent | First revised | Final parent | Final revised |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2B Q4_K_M | 4 | 65–128 | 273.6 | 264.6 | 373.7 | 362.8 |
+| 2B Q4_K_M | 6 | 80 | 375.0 | 351.8 | 477.2 | 455.4 |
+| 2B Q4_K_M | 8 | 96 | 578.5 | 580.5 | 687.3 | 678.4 |
+| 9B Q4_K_M | 4 | 65–128 | 1149.8 | 1018.3 | 1398.1 | 1342.2 |
+| 9B Q4_K_M | 6 | 80 | 1515.7 | 1378.3 | 1844.4 | 1711.5 |
+| 9B Q4_K_M | 8 | 96 | 2308.6 | 2384.6 | 2652.3 | 2701.7 |
+| 9B MLX4 | 4 | 65–128 | 1141.7 | 914.4 | 1369.9 | 1225.1 |
+| 9B MLX4 | 6 | 80 | 1564.5 | 1241.6 | 1879.6 | 1561.8 |
+| 9B MLX4 | 8 | 96 | 2229.8 | 2308.9 | 2559.6 | 2599.2 |
+
+All launches selected 16 slots and 512 prefill rows. Eight
+96-token prompts exceed one tile. First text regressed by 3.3%
+on 9B Q4_K_M and 3.5% on MLX4 there. Single clients and pairs
+at 65–128 tokens moved by at most 3.3 ms in median first text.
+For four clients the corresponding repeat and extension medians
+moved by at most 0.7 ms. All 2340 parent and revision text hashes
+matched across both launch orders and all three stages.
+
+Run the same warmed matrix once per GGUF with llama-server
+`bb4caa754` and `-np 16 -c 8192 -ngl 999 -fa on`. For the 12
+four-client cold bursts at 65–128 tokens, first and final text
+took 367.4 and 647.3 ms on 2B and 1480.0 and 2413.5 ms on 9B.
+Across all stages 382 of 390 texts on 2B and 379 of 390 on 9B
+matched GoAI. The servers have different context budgets and
+the timing comparison does not establish numerical equivalence.
+
+### Validate the longer groups per checkpoint
+
+Compare independent prefill with grouped scores and restored
+sampling rows. Sweep every added length with four clients, six
+pair lengths, one mixed burst and groups of seven at 65, six at
+80 and five at 96. Bound generated IDs by vocabulary size.
+Including earlier cases, 2B Q4_K_M passed 1536 comparisons,
+9B Q4_K_M passed 1294 and 9B MLX4 passed 2200. Maximum total
+variation was 0.002931 and all top tokens agreed.
+
+Reject the extension on 4B Q4_K_M. In the four-client 95-token
+case (round 80, client index 1), total variation was only
+0.000410 but the greedy token changed. Keep its 64-token limit.
+The 714 comparisons under that limit passed. Reproduce the
+rejected probe by including width 2560 in `densePromptLimit`.
+The scheduler controls waiting for arrivals. Already queued
+prompts can still run together.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KPromptPeers$' -count=1 -v
+GOAI_TEST_MLX_QWEN35_9B="$MLX_DIR" go test ./nlp/gpu -run '^TestDenseMLXPromptPeers$' -count=1 -v
+go test -race ./nlp/gpu -run '^TestDenseBurst|^TestPromptPeerWindow' -count=10
+```
+
+The following SHA-256 values identify the GGUFs and both Qwen3.5-9B-4bit shards.
+
+- `Qwen3.5-2B-Q4_K_M.gguf` `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`
+- `Qwen3.5-9B-Q4_K_M.gguf` `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`
+- `Qwen3.5-4B-MTP-Q4_K_M.gguf` `3874209241c9a397e2f62cd3f70f80fd2dfbf0dfccb6838416bdb48a714e8630`
+- `model-00001-of-00002.safetensors` `a68b87558c6ef43f74c2bd63ce7e9092ceddc3101f3def0030774bae5f42aadd`
+- `model-00002-of-00002.safetensors` `b0a770bf8469c7f3f18756a0e0283f1c1174344a83e059a4e483f6af4907352d`

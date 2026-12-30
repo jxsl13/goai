@@ -1179,6 +1179,15 @@ func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 		}
 		cases = append(cases, []int{33, 64, 34, 63, 40, 48, 56, 57}, []int{63, 64})
 	}
+	if (b.mlx4PromptPeers || b.shortPrefillTile == 64) && b.densePromptLimit() > 64 {
+		for n := 65; n <= 128; n++ {
+			cases = append(cases, slices.Repeat([]int{n}, 4))
+		}
+		for _, n := range []int{65, 72, 80, 96, 112, 128} {
+			cases = append(cases, []int{n, n})
+		}
+		cases = append(cases, []int{65, 128, 96, 112}, slices.Repeat([]int{65}, 7), slices.Repeat([]int{80}, 6), slices.Repeat([]int{96}, 5))
+	}
 	for round, lengths := range cases {
 		var groups [][]int32
 		var prompts, replays [][]int
@@ -1187,7 +1196,7 @@ func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 			tokens := make([]int32, n)
 			prompt := make([]int, n)
 			for j := range n {
-				prompt[j] = 1000 + round*2000 + i*100 + j
+				prompt[j] = (1000 + round*2000 + i*100 + j) % b.model.v
 				tokens[j] = int32(prompt[j])
 			}
 			seq := b.NewSequence()
