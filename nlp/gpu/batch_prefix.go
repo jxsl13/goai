@@ -250,6 +250,42 @@ func (s *BatchScheduler) planQueuedPrefix(running []*scheduledBatchRequest) {
 	}
 }
 
+// When each prompt prefix extends the previous one, the longest
+// prefill contains every shorter KV state. Let it run uninterrupted.
+// The next iteration can copy the exact prefix for each sampling row.
+func (b *batchIteration) planNestedPrompts(running []*scheduledBatchRequest) bool {
+	order := b.prefixOrder
+	if len(order) != len(running) {
+		return false
+	}
+	leader := order[len(order)-1]
+	longest := running[leader]
+	end := len(longest.history) - 1
+	short := len(running[order[0]].history) - 1
+	// Avoid reshaping first-page forks or delaying a short prompt
+	// for a much longer peer. Full pages are already shared.
+	if short < sharedPromptBlock || short%sharedPromptBlock < 8 || end == short || end-short >= sharedPromptBlock {
+		return false
+	}
+	for i, index := range order {
+		r := running[index]
+		if !r.batchPrompt() || r.promptLen != len(r.history) || r.pos != longest.pos || r.pos >= short {
+			return false
+		}
+		if i > 0 && b.prefixShared[i] != len(running[order[i-1]].history)-1 {
+			return false
+		}
+	}
+	if !longest.hasOutputSpace() {
+		return false
+	}
+	for i := range running {
+		b.prefillWait[i] = i != leader
+	}
+	b.prefillEnd[leader] = end
+	return true
+}
+
 // sharePromptPrefixes either reuses committed state or advances one request
 // to the next shared boundary before its followers run. Higher positions win
 // leadership, with admission order breaking ties, to keep dependencies acyclic.
@@ -342,6 +378,9 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	b.prefillEnd = slices.Grow(b.prefillEnd, len(running))[:len(running)]
 	b.prefillWait = slices.Grow(b.prefillWait, len(running))[:len(running)]
 	exact := dec.promptForkNeedsLiveState()
+	if firstPageRows != 0 && !exact && b.planNestedPrompts(running) {
+		return nil
+	}
 	b.prefixCandidates = b.prefixCandidates[:0]
 	defer func() { clear(b.prefixCandidates) }()
 	for position, i := range b.prefixOrder {

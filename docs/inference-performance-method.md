@@ -2021,6 +2021,11 @@ Compare complete output and response time in both cases.
      copies of the same parent and time both reads and writes
      as the number of branches grows.
      [Competing page branches](perf-notes-calibration.md#competing-page-branches).
+184. Replay a differing token with the same per-slot context
+     and rotary profile. Compare fresh split and unsplit prefill
+     before blaming cached state. Test overlapping prompts in
+     shuffled order, with all clients queued and over HTTP.
+     [Nested prompt prefill](perf-notes-calibration.md#nested-prompt-prefill).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

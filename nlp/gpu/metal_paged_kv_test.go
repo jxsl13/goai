@@ -1572,6 +1572,47 @@ func denseForkReference(t *testing.T, b *batchedMetalDecoder, prompts [][]int) [
 
 func checkDenseForkScores(t *testing.T, b *batchedMetalDecoder, shared int, prompts [][]int, want [][]float32) {
 	t.Helper()
+	cached := make([]int, len(prompts))
+	if shared >= b.minSharedRows {
+		rows := shared
+		if shared < metalKVPageTokens {
+			rows = min(shared, b.firstPageRows)
+		}
+		for i := 1; i < len(cached); i++ {
+			cached[i] = rows
+		}
+	}
+	checkDenseForkLengths(t, b, prompts, want, cached)
+}
+
+func TestDenseNestedPrompts(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 8, 512)
+	for _, short := range []int{40, 56, 60, 80, 120} {
+		var prompts [][]int
+		var cached []int
+		for _, extra := range []int{2, 4, 0, 7, 5, 3, 6, 1} {
+			n := short + extra
+			ids := make([]int, n+1)
+			for j := range n {
+				ids[j] = 1000 + short*100 + j
+			}
+			ids[n] = 13
+			prompts = append(prompts, ids)
+			if extra == 7 {
+				n = 0
+			}
+			cached = append(cached, n)
+		}
+		checkDenseForkLengths(t, b, prompts, denseForkReference(t, b, prompts), cached)
+	}
+}
+
+func checkDenseForkLengths(t *testing.T, b *batchedMetalDecoder, prompts [][]int, want [][]float32, cached []int) {
+	t.Helper()
 	s, err := newBatchScheduler(b, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
 	if err != nil {
 		t.Fatal(err)
@@ -1594,15 +1635,8 @@ func checkDenseForkScores(t *testing.T, b *batchedMetalDecoder, shared int, prom
 		if _, err := st.Next(t.Context()); err != io.EOF {
 			t.Fatalf("stream ended with %v", err)
 		}
-		cached := 0
-		if i > 0 && shared >= b.minSharedRows {
-			cached = shared
-			if shared < metalKVPageTokens {
-				cached = min(shared, b.firstPageRows)
-			}
-		}
-		if st.CachedPromptTokens() != cached {
-			t.Fatalf("header %d client %d cached %d, want %d", shared, i, st.CachedPromptTokens(), cached)
+		if st.CachedPromptTokens() != cached[i] {
+			t.Fatalf("prompt %d client %d cached %d, want %d", len(prompts[i]), i, st.CachedPromptTokens(), cached[i])
 		}
 		scores := samplers[i].logits
 		if len(scores) != len(want[i]) {
@@ -1612,7 +1646,7 @@ func checkDenseForkScores(t *testing.T, b *batchedMetalDecoder, shared int, prom
 		for j, v := range scores {
 			got[j] = float32(v)
 		}
-		checkMLX4Distribution(t, got, want[i], shared, i)
+		checkMLX4Distribution(t, got, want[i], cached[i], i)
 	}
 }
 
@@ -2141,5 +2175,56 @@ func TestDenseDisplacedBranches(t *testing.T) {
 			checkMLX4Distribution(t, readPagedLogits(t, b, seq, 17), want[2*i+1], n, i)
 			seq.Release()
 		}
+	}
+}
+
+// Queue the entire burst before starting the scheduler so arrival
+// timing cannot hide redundant work inside the final shared page.
+func BenchmarkDenseNestedPrompts(b *testing.B) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		b.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	const clients = 8
+	d := openDenseReplayBatch(b, path, clients, 512)
+	seed := 1000
+	for _, tc := range []struct {
+		name  string
+		short int
+	}{{"second", 56}, {"third", 80}, {"fourth", 120}} {
+		b.Run(tc.name, func(b *testing.B) {
+			var rows uint64
+			for b.Loop() {
+				s, err := newBatchScheduler(d, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
+				if err != nil {
+					b.Fatal(err)
+				}
+				s.borrowed = true
+				seed++
+				var streams [clients]*BatchStream
+				for i := range streams {
+					p := make([]int, tc.short+i+1)
+					p[0], p[len(p)-1] = seed, 13
+					streams[i], err = s.Submit(b.Context(), BatchRequest{Prompt: p, MaxNew: 1})
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				go s.run()
+				for _, st := range streams {
+					if _, err := st.Next(b.Context()); err != nil {
+						s.Close()
+						b.Fatal(err)
+					}
+				}
+				s.Close()
+				m := s.Metrics()
+				if m.PrefillTokens+m.PrefillTokensReused != uint64(clients*tc.short+clients*(clients-1)/2) {
+					b.Fatalf("unexpected row accounting: %+v", m)
+				}
+				rows += m.PrefillTokens
+			}
+			b.ReportMetric(float64(rows)/float64(b.N), "prefill-rows/op")
+		})
 	}
 }
