@@ -1835,6 +1835,13 @@ Compare complete output and response time in both cases.
      vocabulary scores before enabling a model. A matching text
      sweep can still hide a changed top token on another prompt.
      [Short 2B bursts above 112 rows](perf-notes-calibration.md#short-2b-bursts-above-112-rows).
+158. Separate arrival timing from scoring in the experiment.
+     Compare the parent, a longer collection window with the
+     existing scoring limit, and both changes together. Count
+     prefix rows separately from the sampling rows. Replay an
+     unequal output alone, in its original batch, and after the
+     preceding requests. Save token IDs for each reproduction.
+     [Collecting peers before separate scoring](perf-notes-calibration.md#collecting-peers-before-separate-scoring).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
