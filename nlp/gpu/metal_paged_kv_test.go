@@ -1381,3 +1381,91 @@ func checkQwen3PromptPeers(t *testing.T, b *batchedMetalDecoder, prefix []int) {
 		}
 	}
 }
+
+// Queue the entire burst before starting the scheduler so every follower
+// must wait for the same leader. Give each branch a different suffix.
+func TestDenseFirstPageFork(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 16, 512)
+	if b.qwen3PromptPeers() && b.model.d == 4096 {
+		if b.firstPageFork {
+			t.Fatal("unexpected first-page fork on Qwen3-8B")
+		}
+	} else if !b.firstPageFork {
+		t.Fatal("requires a measured first-page fork model or Qwen3-8B")
+	}
+	for shared := 8; shared < metalKVPageTokens; shared++ {
+		count := 4
+		if shared == 8 || shared == 31 {
+			count = 16
+		}
+		prompts := make([][]int, count)
+		want := make([][]float32, count)
+		for i := range prompts {
+			n := shared + 3 + i%4
+			p := make([]int, n)
+			tokens := make([]int32, n)
+			for j := range p {
+				p[j] = 1000 + shared*100 + j
+				if j >= shared {
+					p[j] += 10000 + i*10
+				}
+				tokens[j] = int32(p[j])
+			}
+			prompts[i] = p
+			seq := b.NewSequence()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[:n-1]}); err != nil {
+				t.Fatal(err)
+			}
+			want[i] = readPagedLogits(t, b, seq, tokens[n-1])
+			seq.Release()
+		}
+		checkDenseFirstPageFork(t, b, shared, prompts, want)
+	}
+}
+
+func checkDenseFirstPageFork(t *testing.T, b *batchedMetalDecoder, shared int, prompts [][]int, want [][]float32) {
+	t.Helper()
+	s, err := newBatchScheduler(b, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.borrowed = true
+	samplers := make([]prefixProbeSampler, len(prompts))
+	streams := make([]*BatchStream, len(prompts))
+	for i, p := range prompts {
+		streams[i], err = s.Submit(t.Context(), BatchRequest{Prompt: p, MaxNew: 1, Sampler: &samplers[i]})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	go s.run()
+	defer s.Close()
+	for i, st := range streams {
+		if _, err := st.Next(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Next(t.Context()); err != io.EOF {
+			t.Fatalf("stream ended with %v", err)
+		}
+		cached := 0
+		if b.firstPageFork && i > 0 {
+			cached = shared
+		}
+		if st.CachedPromptTokens() != cached {
+			t.Fatalf("header %d client %d cached %d, want %d", shared, i, st.CachedPromptTokens(), cached)
+		}
+		scores := samplers[i].logits
+		if len(scores) != len(want[i]) {
+			t.Fatalf("got %d scores, want %d", len(scores), len(want[i]))
+		}
+		got := make([]float32, len(scores))
+		for j, v := range scores {
+			got[j] = float32(v)
+		}
+		checkMLX4Distribution(t, got, want[i], shared, i)
+	}
+}

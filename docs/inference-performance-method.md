@@ -1930,6 +1930,14 @@ Compare complete output and response time in both cases.
      the same number of rows left after a prefill chunk to catch
      accidental changes outside the cache path.
      [Short Qwen3 suffixes after a shared prefix](perf-notes-calibration.md#short-qwen3-suffixes-after-a-shared-prefix).
+171. Sweep the shared length through the first KV page with
+     distinct suffixes. Give each burst a new first ID so a hit
+     must come from another active client. Count the followers
+     that actually reuse the header. Test unequal lengths, no
+     spare page, different adapters and disabled reuse. Compare
+     each branch with independent full prefill, including every
+     split point between the projection tile and page boundary.
+     [Share the first partial KV page](perf-notes-calibration.md#share-the-first-partial-kv-page).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

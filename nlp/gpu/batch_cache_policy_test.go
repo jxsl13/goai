@@ -495,3 +495,60 @@ func TestConcurrentMTPWaitsForCommittedBatch(t *testing.T) {
 		t.Fatalf("forked %d tokens from position %d, forks %d", target.pos, source.pos, dec.count)
 	}
 }
+
+// A first-page fork may stop the leader only at a real branch. A
+// shorter prompt ending inside the leader still leaves it unsplit.
+func TestFirstPagePromptFork(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		common, left, right, stop int
+	}{
+		{"below", 7, 3, 4, 0},
+		{"minimum", 8, 3, 4, 8},
+		{"equal", 16, 4, 4, 16},
+		{"partial", 31, 6, 3, 31},
+		{"full-page", 32, 4, 3, 32},
+		{"next-page", 40, 4, 3, 32},
+		{"ends-at-branch", 16, 5, 1, 0},
+		{"disabled", 12, 3, 3, 0},
+		{"no-reuse", 12, 3, 4, 0},
+		{"adapter", 12, 3, 4, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{}, firstPageFork: tc.name != "disabled"}
+			a := &scheduledBatchRequest{history: make([]int, tc.common+tc.left), reusePrompt: true}
+			b := &scheduledBatchRequest{history: make([]int, tc.common+tc.right), reusePrompt: tc.name != "no-reuse"}
+			b.history[tc.common] = 1
+			if tc.name == "adapter" {
+				b.lora = []float32{1}
+			}
+			var step batchIteration
+			if err := step.sharePromptPrefixes(dec, []*scheduledBatchRequest{a, b}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.stop == 0 && len(step.prefillWait) == 0 {
+				return
+			}
+			if step.prefillEnd[0] != tc.stop || step.prefillWait[1] != (tc.stop > 0) || step.prefillWait[0] || step.prefillEnd[1] != 0 {
+				t.Fatalf("stops %v waits %v, want leader stop %d", step.prefillEnd, step.prefillWait, tc.stop)
+			}
+		})
+	}
+}
+
+func TestFirstPagePromptForkWithoutSparePage(t *testing.T) {
+	dec := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{pages: [][]uint32{{0}, nil}}, firstPageFork: true}
+	src := &metalBatchSequence{decoder: dec, slot: 0, length: 16}
+	dst := &metalBatchSequence{decoder: dec, slot: 1}
+	dec.slots = []*metalBatchSequence{src, dst}
+	a := &scheduledBatchRequest{history: make([]int, 20), pos: 16, reusePrompt: true, seq: src}
+	b := &scheduledBatchRequest{history: make([]int, 20), reusePrompt: true, seq: dst, stream: new(BatchStream)}
+	b.history[16] = 1
+	var step batchIteration
+	if err := step.sharePromptPrefixes(dec, []*scheduledBatchRequest{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if step.prefillWait[1] || b.pos != 0 || dst.Len() != 0 || step.metrics.PrefixCacheHits != 0 || b.stream.CachedPromptTokens() != 0 {
+		t.Fatal("failed copy blocked the follower or credited uncopied rows")
+	}
+}

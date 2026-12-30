@@ -313,6 +313,8 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	})
 	// Between two sorted prompts the shared prefix is the minimum shared
 	// length of the adjacent pairs. Compute each pair's token match once.
+	d, ok := dec.(*batchedMetalDecoder)
+	firstPage := ok && d.firstPageFork
 	b.prefixShared = slices.Grow(b.prefixShared[:0], len(b.prefixOrder))[:len(b.prefixOrder)]
 	for i := 1; i < len(b.prefixOrder); i++ {
 		left, right := b.prefixOrder[i-1], b.prefixOrder[i]
@@ -322,12 +324,12 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		}
 		a, c := prefix(left), prefix(right)
 		n := sharedPromptTokens(a, c)
-		// With at least one full page in common, extend a fork through
-		// another eight-row projection tile. A complete match can also
-		// save a shorter tail without introducing a new split.
+		// A complete match saves even a small tail. Otherwise
+		// require a projection tile and, unless the decoder can
+		// split the first page, at least one shared full page.
 		if tails || running[left].mtp {
 			extra := generation.SharedPrefix(a[n:], c[n:])
-			if n+extra == min(len(a), len(c)) || n > 0 && extra >= 8 {
+			if n+extra == min(len(a), len(c)) || (n > 0 || firstPage) && extra >= 8 {
 				n += extra
 			}
 		}
@@ -351,8 +353,6 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 			if source.pos < target.pos || source.pos == target.pos && j > i {
 				return
 			}
-			// A shorter request must not split a longer prefill for a
-			// partial page. Equal prompts can wait for one leader.
 			if source.mtp {
 				// Let the leader run its normal groups. Once its next full
 				// batch could cross the fork, copy the committed state.
@@ -364,7 +364,11 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 					shared = source.pos
 				}
 			} else if source.pos < shared && len(prefix(i)) != len(prefix(j)) {
-				shared -= shared % sharedPromptBlock
+				// Unequal prompts can split inside the first page
+				// when both have a distinct suffix to process.
+				if !firstPage || shared >= sharedPromptBlock || shared == min(len(prefix(i)), len(prefix(j))) {
+					shared -= shared % sharedPromptBlock
+				}
 			}
 			ready := min(shared, source.pos)
 			if ready < shared && !source.mtp {
