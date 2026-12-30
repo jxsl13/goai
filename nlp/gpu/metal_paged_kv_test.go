@@ -1612,6 +1612,30 @@ func TestDenseNestedPrompts(t *testing.T) {
 }
 
 func TestDenseNestedPromptGroups(t *testing.T) {
+	checkNestedPromptGroups(t, 0)
+}
+
+func TestDenseNestedCachedHeader(t *testing.T) {
+	checkNestedPromptGroups(t, 64)
+}
+
+func primeDenseHeader(t testing.TB, b *batchedMetalDecoder, ids []int) {
+	t.Helper()
+	tokens := make([]int32, len(ids))
+	for i, id := range ids {
+		tokens[i] = int32(id)
+	}
+	s := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+	defer s.Release()
+	if err := b.prefillBatchCache([]gpudecode.BatchSequence{s}, [][]int32{tokens[s.Len():]}); err != nil {
+		t.Fatal(err)
+	}
+	s.RememberPrompt(ids)
+	s.RememberConsumed(ids)
+}
+
+func checkNestedPromptGroups(t *testing.T, header int) {
+	t.Helper()
 	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
@@ -1621,20 +1645,24 @@ func TestDenseNestedPromptGroups(t *testing.T) {
 		var prompts [][]int
 		var cached []int
 		for i, extra := range []int{1, 3, 2, 1, 3, 0, 0, 2} {
-			n := short + extra
+			n := header + short + extra
 			ids := make([]int, n+1)
 			for j := range n {
 				ids[j] = 1000 + short*100 + j
 			}
-			ids[0] += i % 2
+			ids[header] += i % 2
 			ids[n] = 13
 			prompts = append(prompts, ids)
 			if extra == 3 {
-				n = 0
+				n = header
 			}
 			cached = append(cached, n)
 		}
-		checkDenseForkLengths(t, b, prompts, denseForkReference(t, b, prompts), cached)
+		want := denseForkReference(t, b, prompts)
+		if header > 0 {
+			primeDenseHeader(t, b, prompts[0][:header])
+		}
+		checkDenseForkLengths(t, b, prompts, want, cached)
 	}
 }
 
@@ -2208,14 +2236,18 @@ func TestDenseDisplacedBranches(t *testing.T) {
 // Queue the entire burst before starting the scheduler so arrival
 // timing cannot hide redundant work inside the final shared page.
 func BenchmarkDenseNestedPrompts(b *testing.B) {
-	benchmarkDenseNestedPrompts(b, 1)
+	benchmarkDenseNestedPrompts(b, 1, 0)
 }
 
 func BenchmarkDenseNestedPromptGroups(b *testing.B) {
-	benchmarkDenseNestedPrompts(b, 2)
+	benchmarkDenseNestedPrompts(b, 2, 0)
 }
 
-func benchmarkDenseNestedPrompts(b *testing.B, groups int) {
+func BenchmarkDenseNestedCachedHeader(b *testing.B) {
+	benchmarkDenseNestedPrompts(b, 2, 64)
+}
+
+func benchmarkDenseNestedPrompts(b *testing.B, groups, header int) {
 	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		b.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
@@ -2228,6 +2260,9 @@ func benchmarkDenseNestedPrompts(b *testing.B, groups int) {
 		short int
 	}{{"second", 56}, {"third", 80}, {"fourth", 120}} {
 		b.Run(tc.name, func(b *testing.B) {
+			if header > 0 {
+				primeDenseHeader(b, d, make([]int, header))
+			}
 			var rows uint64
 			for b.Loop() {
 				s, err := newBatchScheduler(d, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
@@ -2238,8 +2273,8 @@ func benchmarkDenseNestedPrompts(b *testing.B, groups int) {
 				seed += groups
 				var streams [clients]*BatchStream
 				for i := range streams {
-					p := make([]int, tc.short+i/groups+1)
-					p[0], p[len(p)-1] = seed+i%groups, 13
+					p := make([]int, header+tc.short+i/groups+1)
+					p[header], p[len(p)-1] = seed+i%groups, 13
 					streams[i], err = s.Submit(b.Context(), BatchRequest{Prompt: p, MaxNew: 1})
 					if err != nil {
 						b.Fatal(err)
@@ -2254,12 +2289,63 @@ func benchmarkDenseNestedPrompts(b *testing.B, groups int) {
 				}
 				s.Close()
 				m := s.Metrics()
-				if m.PrefillTokens+m.PrefillTokensReused != uint64(clients*tc.short+clients*(clients/groups-1)/2) {
+				if m.PrefillTokens+m.PrefillTokensReused != uint64(clients*(header+tc.short)+clients*(clients/groups-1)/2) {
 					b.Fatalf("unexpected row accounting: %+v", m)
 				}
 				rows += m.PrefillTokens
 			}
 			b.ReportMetric(float64(rows)/float64(b.N), "prefill-rows/op")
+		})
+	}
+}
+
+// A leader can occupy the entire seed allocation without exhausting
+// the pool. The follower's writable page then lives in the next slab.
+func TestMetalForkGrows(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const limit = metalKVSeedPages * metalKVPageTokens
+	raw := batchPrefixFixture(t, "llama", limit)
+	for _, storage := range []string{"f16", "q8", "q8q4"} {
+		t.Run(storage, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(limit + metalKVPageTokens)}
+			switch storage {
+			case "q8":
+				opts = append(opts, WithMetalKVQ8())
+			case "q8q4":
+				opts = append(opts, WithMetalKVQ8Q4())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, limit, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			src := b.NewSequence().(*metalBatchSequence)
+			defer src.Release()
+			tokens := make([]int32, limit-16)
+			for i := range tokens {
+				tokens[i] = int32(i%29 + 1)
+			}
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{src}, [][]int32{tokens}); err != nil {
+				t.Fatal(err)
+			}
+			dst := b.NewSequence().(*metalBatchSequence)
+			defer dst.Release()
+			if len(b.paged.free) != 0 || len(b.paged.refs) != metalKVSeedPages {
+				t.Fatal("expected a full seed slab")
+			}
+			if err := b.forkPromptPrefixes([]promptPrefixFork{{src, dst, src.Len()}}); err != nil {
+				t.Fatal(err)
+			}
+			if dst.Len() != src.Len() || b.paged.pages[dst.slot][metalKVSeedPages-1] != metalKVSeedPages {
+				t.Fatal("follower did not get a private tail in the next slab")
+			}
+			want := readPagedLogits(t, b, src, 53)
+			if got := readPagedLogits(t, b, dst, 53); !slices.Equal(got, want) {
+				t.Fatal("cross-slab copy changed logits")
+			}
 		})
 	}
 }

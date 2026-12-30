@@ -669,3 +669,45 @@ func TestDenseSharedPageWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestDenseCachedPageWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		header, rows, budget int
+		previous, match      bool
+		want                 time.Duration
+	}{
+		{"header only", 64, 56, 256, false, false, 0},
+		{"prior sharing", 64, 56, 256, true, false, 500 * time.Microsecond},
+		{"new shared page", 128, 56, 112, false, true, 3 * time.Millisecond},
+		{"over budget", 128, 56, 111, false, true, 0},
+		{"short", 64, 40, 256, false, true, 0},
+		{"long", 64, 129, 512, false, true, 0},
+		{"tile", 384, 128, 512, false, true, 3 * time.Millisecond},
+		{"past tile", 416, 97, 512, false, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &batchedMetalDecoder{model: &Decoder{d: 3072}, firstPageRows: 31,
+					slots: make([]*metalBatchSequence, 16), prefixes: make([]metalSlotPrefix, 16), paged: &metalPagedKV{}}
+				d.prefixes[0].live = make([]int, tc.header)
+				s := &BatchScheduler{dec: d, cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: tc.budget}}
+				start := time.Now()
+				for i := range 3 {
+					ids := make([]int, tc.header+tc.rows)
+					ids[tc.header] = i + 1
+					if i == 2 && tc.match {
+						ids[tc.header] = 1
+					}
+					s.waiting = append(s.waiting, &scheduledBatchRequest{ctx: t.Context(), history: ids, promptLen: len(ids), reusePrompt: true, submitted: start})
+				}
+				s.mu.Lock()
+				s.waitForPromptPeers(start, tc.previous)
+				s.mu.Unlock()
+				if got := time.Since(start); got != tc.want {
+					t.Fatalf("waited %v, want %v", got, tc.want)
+				}
+			})
+		})
+	}
+}

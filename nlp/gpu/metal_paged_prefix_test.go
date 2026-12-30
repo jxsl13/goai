@@ -811,7 +811,7 @@ func (r forkPageRecorder) Finish() error { return r.err }
 func (forkPageRecorder) Free()           {}
 
 func TestPagedForkIdleVictim(t *testing.T) {
-	for _, name := range []string{"full", "can-grow", "checkpoint", "owns-tail", "copy-error"} {
+	for _, name := range []string{"full", "can-grow", "pressure", "checkpoint", "owns-tail", "copy-error"} {
 		t.Run(name, func(t *testing.T) {
 			p := &metalPagedKV{
 				layout: metalKVLayout{pages: 3, seed: 3, extent: 3},
@@ -839,8 +839,9 @@ func TestPagedForkIdleVictim(t *testing.T) {
 			p.matchPrefix(ids, false, "")
 			var copyErr error
 			switch name {
-			case "can-grow":
+			case "can-grow", "pressure":
 				p.layout.pages++
+				p.growthPaused = func() bool { return name == "pressure" }
 			case "checkpoint":
 				p.installCheckpoint(p.pageCache[first], 1, promptCheckpoint, growBuffer{b: &gptStorageBuffer{n: 16}, n: 16})
 			case "owns-tail":
@@ -861,6 +862,10 @@ func TestPagedForkIdleVictim(t *testing.T) {
 				t.Fatalf("reported %d, committed %d", forks[0].length, dst.Len())
 			}
 			switch name {
+			case "can-grow":
+				if dst.Len() != 16 || !slices.Equal(p.pages[1], []uint32{3}) || len(p.byHash) != 2 || len(p.free) != 0 {
+					t.Fatal("expected a private copy without evicting either cached page")
+				}
 			case "full":
 				if dst.Len() != 16 || !slices.Equal(p.pages[1], []uint32{1}) || p.refs[1] != 1 || p.pageCache[1] != nil || len(p.free) != 0 {
 					t.Fatal("expected a private copy in the unprotected idle page")

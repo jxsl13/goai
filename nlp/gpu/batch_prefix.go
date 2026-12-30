@@ -302,6 +302,7 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		minimum = 1
 	}
 	b.prefixOrder = b.prefixOrder[:0]
+	minPos := 0
 	pending := false
 	for i, r := range running {
 		// An MTP fork copies both live models. Only prompt rows have a
@@ -310,6 +311,9 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 			continue
 		}
 		if r.reusePrompt && len(r.history)-1 >= minimum {
+			if len(b.prefixOrder) == 0 || r.pos < minPos {
+				minPos = r.pos
+			}
 			b.prefixOrder = append(b.prefixOrder, i)
 			pending = pending || r.pos < len(r.history)-1
 		}
@@ -372,6 +376,11 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 			} else if n == 0 && extra >= minShared {
 				n = min(extra, firstPageRows)
 			}
+		}
+		// Rows already held by every participant cannot advance a
+		// follower. A cached system prompt must not join separate chains.
+		if n <= minPos {
+			n = 0
 		}
 		b.prefixShared[i] = n
 	}

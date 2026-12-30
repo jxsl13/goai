@@ -2032,6 +2032,12 @@ Compare complete output and response time in both cases.
      Include unrelated streams and compare first, mean and
      last client latency before extending a collection deadline.
      [Interleaved nested prompts](perf-notes-calibration.md#interleaved-nested-prompts).
+186. Prepend the same cached system prompt to otherwise
+     independent groups. Measure the extra work they can
+     still share after restoration. Test the group planner
+     separately from collection and check cache counters
+     across servers before comparing latencies.
+     [Nested groups behind a cached header](perf-notes-calibration.md#nested-groups-behind-a-cached-header).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

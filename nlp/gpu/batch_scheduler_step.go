@@ -396,18 +396,19 @@ func (d *batchedMetalDecoder) qwen3PromptPeers() bool {
 		d.paged != nil && !d.paged.layout.q8 && (d.model.d == 2560 || d.model.d == 4096)
 }
 
-// Inspect at most seven waiting requests. A common page justifies
-// extending the deadline even when unrelated clients are interleaved.
-func sharedOpening(waiting []*scheduledBatchRequest) bool {
+// Compare at most seven waiting requests through the first page
+// beyond the estimated hit. A cached header alone saves no new work.
+func sharedOpening(waiting []*scheduledBatchRequest, cached int) bool {
+	end := cached + sharedPromptBlock
 	eligible := func(r *scheduledBatchRequest) bool {
-		return r.reusePrompt && r.batchPrompt() && len(r.history) > sharedPromptBlock
+		return r.reusePrompt && r.batchPrompt() && len(r.history) > end
 	}
 	for i, r := range waiting {
 		if !eligible(r) {
 			continue
 		}
 		for _, peer := range waiting[:i] {
-			if eligible(peer) && slices.Equal(peer.history[:sharedPromptBlock], r.history[:sharedPromptBlock]) {
+			if eligible(peer) && slices.Equal(peer.history[:end], r.history[:end]) {
 				return true
 			}
 		}
@@ -427,10 +428,13 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time, sharedPage boo
 	window := 500 * time.Microsecond
 	extendAt := 2
 	shortQwen := d.qwen3PromptPeers()
-	// One full page, eight partial rows and a sampling row.
+	// Bound comparisons under the queue lock to one prefill tile.
+	// The outstanding work needs a page, eight rows and a sample.
+	const minPagePrompt = sharedPromptBlock + 8 + 1
 	pageBurst := d.firstPageRows != 0 && first.reusePrompt &&
-		first.promptLen >= sharedPromptBlock+8+1 && first.promptLen <= 128
+		first.promptLen >= minPagePrompt && first.promptLen <= metalBatchTile
 	collectPages := false
+	cachedRows := 0
 	if d.model.denseQwen35() && d.sampleRowLimit > 0 {
 		// A lone request after an idle period starts immediately. Collect
 		// peers only when a burst is queued or streams just ran together.
@@ -489,12 +493,13 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time, sharedPage boo
 			s.mu.Lock()
 		}
 		if !shortQwen || rows > qwen3PromptLimit(first.promptLen-rows) {
-			if !pageBurst || first.promptLen != rows || budget < 2*rows {
+			if !pageBurst || rows < minPagePrompt || rows > 128 || budget < 2*rows {
 				return
 			}
-			// Limit collection to fresh bursts with evidence of shared pages.
+			// Confirm a shared page beyond the restored prefix.
+			cachedRows = first.promptLen - rows
 			target = min(target, 8)
-			if len(s.waiting) >= target || (!sharedPage && !sharedOpening(s.waiting)) {
+			if len(s.waiting) >= target || (!sharedPage && !sharedOpening(s.waiting, cachedRows)) {
 				return
 			}
 			collectPages = true
@@ -530,7 +535,7 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time, sharedPage boo
 	deadline := first.submitted.Add(500 * time.Microsecond)
 	for len(s.waiting) < target && !s.closed {
 		// Extend only for a confirmed burst, always from the first arrival.
-		if len(s.waiting) >= extendAt && (!collectPages || sharedOpening(s.waiting)) {
+		if len(s.waiting) >= extendAt && (!collectPages || sharedOpening(s.waiting, cachedRows)) {
 			deadline = first.submitted.Add(window)
 		}
 		remaining := time.Until(deadline)
