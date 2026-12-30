@@ -8948,3 +8948,90 @@ All 188 paired texts matched. The improvement in completion time
 includes decode. At four input tokens and 16 clients, time until
 everyone saw text rose by 50 ms. Burst arrival and grouping affect
 that measurement.
+
+## Short 2B bursts above 112 rows
+
+Compare `8c3f05e23` on the same M2 Pro with Go 1.27.5. The existing
+[dense arrival window](perf-notes-omlx.md#dense-prompt-arrival-window)
+fits 16 seven-token prompts. One more token per client reduces the
+estimated group size to 14. Even when all 16 arrive together the
+112-row cap prevents a single scoring pass. Change both decisions
+together. Estimate the batch from the first request, then check the
+longest remaining input before scoring. Keep the token, scratch,
+individual scoring and checkpoint limits.
+
+For the measured 2B Q4_K layout, allow 9–16 requests of up to
+16 remaining tokens to share up to 256 rows. Once two requests
+are waiting, allow up to 3 ms from the first submission if the
+estimated batch can hold more than eight. This can add 2.5 ms to
+a smaller burst. A lone arrival after a quiet second still starts
+immediately. A longer member restores the previous scoring budget.
+
+### Screen across checkpoints
+
+Use the fixed-slot 2B command above with eight greedy outputs.
+Run 16 clients with 7, 8, 9, 10, 12, 14 and 16 input tokens each,
+then repeat with fresh seeds. Use the same short burst ID formula.
+Measure from first submission until every client sees text and
+until all finish. Exclude the seven-token control from the timing
+medians. Compare all 224 generated texts per launch pair. Reverse
+the second pair on 4B. This exploratory build allowed wider groups
+on each tested layout.
+
+| Qwen3.5 | First text for all (ms) | All finished (ms) | Unequal texts | Changed top tokens in score test |
+| --- | ---: | ---: | ---: | ---: |
+| 0.8B | 116.3 → 67.3 | 190.4 → 158.5 | 0/224 | 2/376 |
+| 2B | 236.7 → 137.9 | 347.1 → 289.2 | 0/224 | 0/376 |
+| 4B | 541.4 → 333.5 | 753.7 → 653.5 | 4/448 | 1/376 |
+| 9B | 869.2 → 523.9 | 1223.7 → 1025.7 | 1/224 | 0/376 |
+
+Only 2B passed both screens. On 0.8B and 4B the exploratory
+distribution test failed on the top token even though maximum
+total variation was 0.001805 and 0.002322 respectively. Keep the
+original paths for those models and 9B. Reproduce the 2B score
+test with the command below. It compares grouped and restored
+logits against separate prefill and decode, including unequal
+lengths. All 376 top tokens agreed with maximum TV 0.000980.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KPromptPeers$' -v -count=1
+go test -race ./nlp/gpu -run '^TestDense(PeerScoringLimits|BurstDeadline)$' -count=5
+```
+
+### Automatic 2B burst sweep
+
+Repeat the dense arrival protocol with isolated homes and fresh
+calibration, in parent, revision, revision, parent order. Each
+launch selected 16 slots and 753,664 shared KV tokens. Run these
+(client count, input tokens each) pairs twice per launch with
+fresh IDs, exact repeats and five-token extensions.
+
+```text
+(8,16) (9,16) (12,12) (12,16) (16,7) (16,8)
+(16,9) (16,10) (16,12) (16,14) (16,16) (16,17)
+```
+
+Include the nine shapes within the new window and above 112
+aggregate rows in the medians below. Each stage has 36 bursts
+and 516 requests per build. All cold prompts missed the cache.
+Every repeat and extension reused a prefix.
+
+| Stage | First text for all (ms) | All finished (ms) |
+| --- | ---: | ---: |
+| Cold | 178.6 → 151.6 | 320.3 → 301.6 |
+| Repeat | 33.3 → 33.1 | 187.1 → 183.6 |
+| Extend | 84.6 → 84.4 | 237.3 → 236.1 |
+
+At 16 clients with ten input tokens, median cold first text for all
+fell from 171.8 to 125.6 ms. Individual bursts varied. The first
+revised launch took 126.6 ms on that shape and 223.7 ms on the
+second sweep. The three controls in order of appearance took
+121.1 → 109.5, 140.1 → 139.7 and 242.9 → 233.9 ms. Across all
+shapes and stages all 2028 paired texts matched.
+
+One llama-server `bb4caa754` launch with the same IDs and
+`-np 16 -c 8192 -ngl 999 -fa on` took 332.7 ms to first text
+for all and 860.1 ms to completion across 18 cold bursts.
+The peer used a smaller pool. All requests fit and none reused
+tokens on the cold stage. Comparing each GoAI launch against the
+same peer run, both revisions matched 1894 of 2028 texts.

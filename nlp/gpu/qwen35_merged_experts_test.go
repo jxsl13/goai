@@ -1127,17 +1127,29 @@ func TestDenseIQ4XSPromptPeers(t *testing.T) {
 func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 	t.Helper()
 	b.ConfigurePromptReplays(16*b.snapshotBytes(), true)
-	if peers, rows := b.densePeerLimits(); peers != 16 || rows != 112 {
+	wide := b.model.d == 2048
+	wantRows := 112
+	if wide {
+		wantRows = 256
+	}
+	if peers, rows := b.densePeerLimits(16, 16); peers != 16 || rows != wantRows {
 		t.Fatalf("peer limits %d/%d", peers, rows)
 	}
 	if b.sampleRowLimit != 64 {
 		t.Fatalf("combined limit %d", b.sampleRowLimit)
 	}
-	for round, lengths := range [][]int{
+	cases := [][]int{
 		{4, 6, 9, 12}, {8, 8, 8, 8}, {7, 8, 8, 10}, {16, 16, 16, 16},
 		{32, 31, 2}, {48, 48}, {52, 60},
 		slices.Repeat([]int{2, 4, 6}, 4), slices.Repeat([]int{2, 4, 6, 8}, 4), slices.Repeat([]int{7}, 16),
-	} {
+	}
+	if wide {
+		for _, n := range []int{8, 9, 10, 12, 14, 16} {
+			cases = append(cases, slices.Repeat([]int{n}, 16))
+		}
+		cases = append(cases, slices.Repeat([]int{13}, 9), slices.Repeat([]int{8, 15, 12, 16}, 4))
+	}
+	for round, lengths := range cases {
 		var groups [][]int32
 		var prompts, replays [][]int
 		var want [][]float32

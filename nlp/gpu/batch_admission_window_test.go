@@ -287,10 +287,15 @@ func TestDenseBurstDeadline(t *testing.T) {
 		{"full", 7, 16, 16, 0, 0},
 		{"small", 7, 8, 2, 0, 500 * time.Microsecond},
 		{"longer", 10, 16, 2, 0, 500 * time.Microsecond},
+		{"wide", 16, 16, 2, 0, 3 * time.Millisecond},
+		{"over", 17, 16, 2, 0, 500 * time.Microsecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				dec := &batchedMetalDecoder{model: &Decoder{d: 2560, qwen35: &qwen35Decoder{prefillRows: 512}}, slots: make([]*metalBatchSequence, tc.slots), sampleRowLimit: 64, shortPrefillTile: 64}
+				if tc.name == "wide" || tc.name == "over" {
+					dec.model.d = 2048
+				}
 				s := &BatchScheduler{dec: dec, waiting: make([]*scheduledBatchRequest, tc.queued), cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				start := time.Now()
 				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), promptLen: tc.rows, submitted: start.Add(-tc.age)}

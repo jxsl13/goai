@@ -1360,22 +1360,29 @@ func TestMappedQ4KSamplingBoundaries(t *testing.T) {
 
 func TestDensePeerScoringLimits(t *testing.T) {
 	for _, tc := range []struct {
-		name                         string
-		peers, rows, budget, scratch int
-		want                         bool
+		name                                string
+		width, peers, rows, budget, scratch int
+		want                                bool
 	}{
-		{"full", 16, 7, 112, 112, true},
-		{"extra-peer", 17, 4, 112, 112, false},
-		{"extra-rows", 16, 8, 128, 128, false},
-		{"token-limit", 16, 7, 111, 112, false},
-		{"scratch-limit", 16, 7, 112, 111, false},
-		{"wide-gate", 12, 4, 112, 112, true},
-		{"narrow-gate", 12, 2, 112, 112, false},
-		{"per-request", 2, 48, 112, 112, true},
-		{"single-over", 2, 10, 112, 112, false},
+		{"full", 4096, 16, 7, 112, 112, true},
+		{"extra-peer", 4096, 17, 4, 112, 112, false},
+		{"extra-rows", 4096, 16, 8, 128, 128, false},
+		{"2B-full", 2048, 16, 16, 256, 256, true},
+		{"2B-small", 2048, 8, 16, 256, 256, false},
+		{"2B-nine", 2048, 9, 16, 256, 256, true},
+		{"2B-long", 2048, 12, 17, 256, 256, false},
+		{"2B-mixed", 2048, 16, 12, 256, 256, false},
+		{"2B-budget", 2048, 16, 16, 255, 256, false},
+		{"2B-scratch", 2048, 16, 16, 256, 255, false},
+		{"token-limit", 4096, 16, 7, 111, 112, false},
+		{"scratch-limit", 4096, 16, 7, 112, 111, false},
+		{"wide-gate", 4096, 12, 4, 112, 112, true},
+		{"narrow-gate", 4096, 12, 2, 112, 112, false},
+		{"per-request", 4096, 2, 48, 112, 112, true},
+		{"single-over", 4096, 2, 10, 112, 112, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := &batchedMetalDecoder{model: &Decoder{d: 4096, qwen35: &qwen35Decoder{prefillRows: tc.scratch}}, paged: &metalPagedKV{}, sampleRowLimit: 64, shortPrefillTile: 64}
+			d := &batchedMetalDecoder{model: &Decoder{d: tc.width, qwen35: &qwen35Decoder{prefillRows: tc.scratch}}, paged: &metalPagedKV{}, sampleRowLimit: 64, shortPrefillTile: 64}
 			if tc.name == "narrow-gate" {
 				d.sampleRowLimit = 32
 			}
@@ -1386,6 +1393,9 @@ func TestDensePeerScoringLimits(t *testing.T) {
 			var running []*scheduledBatchRequest
 			for i := range tc.peers {
 				n := tc.rows
+				if tc.name == "2B-mixed" && i == 15 {
+					n = 17
+				}
 				if tc.name == "single-over" && i == 0 {
 					n = 65
 				}
