@@ -29,13 +29,13 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 		copy(z[i*n:(i+1)*n], row)
 	}
 	d, e, h := make([]float64, n), make([]float64, n), make([]float64, n)
-	tridiagonalize(z, n, h, e)
+	first := tridiagonalize(z, n, h, e)
 	for i := range d {
 		d[i] = z[i*n+i]
 	}
 	// Bound storage even if the implicit shifts converge slowly.
-	tape := rotationLog{pairs: make([]rotation, 0, n*n*3/2), sweeps: make([]sweep, 0, 3*n)}
-	tql2(nil, n, d, e, &tape)
+	tape := rotationLog{pairs: make([]rotation, 0, rotationBudget(e)), sweeps: make([]sweep, 0, 3*n)}
+	tql2(nil, n, d, e, &tape, nil)
 	if tape.full {
 		v, q := SymEig(a)
 		clear(q[k:])
@@ -81,10 +81,16 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 					continue
 				}
 				var dot float64
-				for j, v := range z[i*n : i*n+i] {
-					dot += v * x[j]
+				for j := first[i]; j < i; j++ {
+					dot += z[i*n+j] * x[j]
 				}
-				for j := range i {
+				// A zero reflector coefficient can still change a signed zero.
+				for j, v := range z[i*n : i*n+first[i]] {
+					if x[j] == 0 {
+						x[j] -= dot * v
+					}
+				}
+				for j := first[i]; j < i; j++ {
 					x[j] -= dot * z[j*n+i]
 				}
 			}
@@ -97,4 +103,20 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 		work(0, k)
 	}
 	return vals, vecs
+}
+
+// Exact zeros split the tridiagonal matrix into independent QL problems.
+// Reserve space proportional to the sum of squared block sizes. The
+// existing full-solver fallback handles unusually slow convergence.
+func rotationBudget(e []float64) int {
+	total, start := 0, 0
+	for i := 1; i <= len(e); i++ {
+		if i == len(e) || e[i] == 0 {
+			if width := i - start; width > 1 {
+				total += width * width
+			}
+			start = i
+		}
+	}
+	return total * 3 / 2
 }

@@ -410,18 +410,3 @@ func squareN(a *tensor.Tensor) (int, error) {
 	}
 	return a.Shape()[0], nil
 }
-
-// toMatrix copies a into a fresh n×n [][]float64 (so the factorization never mutates the input).
-func toMatrix(a *tensor.Tensor, n int) [][]float64 {
-	m := make([][]float64, n)
-	for i := range n {
-		//perfscan:ignore PS2008,PS3064 alloc-only resource class, no wallclock | reference solver (stale line past EOF)
-		m[i] = make([]float64, n)
-		//perfscan:ignore PS1005 toMatrix one-time input copy typed-read
-		for j := range n {
-			//perfscan:ignore PS3016 reference solver (stale line past EOF)
-			m[i][j] = a.AtF64(i, j)
-		}
-	}
-	return m
-}

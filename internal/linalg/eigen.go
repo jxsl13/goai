@@ -2,7 +2,12 @@
 // (classic PCA, nn GaLore/Shampoo/SOAP) — currently a symmetric eigendecomposition. All f64.
 package linalg
 
-import "math"
+import (
+	"math"
+	"runtime"
+
+	"github.com/jxsl13/goai/internal/parallel"
+)
 
 // eigEps is the unit roundoff (2^-52), the subdiagonal-negligibility threshold in the QL sweep.
 const eigEps = 2.220446049250313e-16
@@ -25,29 +30,24 @@ func SymEig(a [][]float64) (vals []float64, vecs [][]float64) {
 	if n == 0 {
 		return nil, nil
 	}
-	// z is the flat [n*n] row-major working matrix: it starts as a copy of a (so a is not
-	// modified), tred2 overwrites it with the accumulated Householder Q, and tql2 rotates
-	// it into the eigenvector matrix — column c of z is the eigenvector for d[c].
+	// The reduction overwrites its working matrix.
 	z := make([]float64, n*n)
 	for i := range n {
 		copy(z[i*n:i*n+n], a[i])
 	}
+	return SymEigInPlace(z, n)
+}
+
+// SymEigInPlace consumes a private, row-major copy of a symmetric matrix.
+// It returns descending values and one contiguous slice per eigenvector.
+func SymEigInPlace(z []float64, n int) (vals []float64, vecs [][]float64) {
+	if n == 0 {
+		return nil, nil
+	}
 	d := make([]float64, n) // diagonal / eigenvalues
 	e := make([]float64, n) // subdiagonal
-	tred2(z, n, d, e)
-	// Transpose the Householder Q to COLUMN-major (zc[c*n+r] = column c of Q) before the QL
-	// sweep. tql2's dominant O(n³) cost is the per-rotation eigenvector update, which touches
-	// two logical COLUMNS across all n rows — column-strided (stride n) in row-major z, but two
-	// contiguous slices in zc. The O(n²) transpose is negligible against the O(n³) sweep.
-	// Storage layout only: the QL arithmetic, its order and operands are unchanged (bit-identical).
-	zc := make([]float64, n*n)
-	for r := range n {
-		zr := z[r*n : r*n+n]
-		for c := range n {
-			zc[c*n+r] = zr[c]
-		}
-	}
-	tql2(zc, n, d, e, nil)
+	zc := tred2(z, n, d, e)
+	tql2(zc, n, d, e, nil, z)
 
 	// extract + sort descending (same output layout the callers expect).
 	order := make([]int, n)
@@ -67,10 +67,7 @@ func SymEig(a [][]float64) (vals []float64, vecs [][]float64) {
 	vecs = make([][]float64, n) // vecs[k] = k-th eigenvector
 	for k, oi := range order {
 		vals[k] = d[oi]
-		//perfscan:ignore PS2008 resource-only order-array alloc, tiny n
-		col := make([]float64, n)
-		copy(col, zc[oi*n:oi*n+n]) // eigenvector oi is column oi of Q = contiguous row oi of zc
-		vecs[k] = col
+		vecs[k] = zc[oi*n : (oi+1)*n : (oi+1)*n]
 	}
 	return vals, vecs
 }
@@ -78,8 +75,8 @@ func SymEig(a [][]float64) (vals []float64, vecs [][]float64) {
 // tridiagonalize reduces the lower triangle and retains the Householder
 // vectors below the diagonal and their scaled copies above it. The
 // diagonal remains in z, d holds reflector flags, and e the subdiagonal.
-func tridiagonalize(z []float64, n int, d, e []float64) {
-	//perfscan:ignore PS1006 selection sort over tiny n; no strided reduction
+func tridiagonalize(z []float64, n int, d, e []float64) []int {
+	first := make([]int, n)
 	for i := n - 1; i > 0; i-- {
 		l := i - 1
 		h, scale := 0.0, 0.0
@@ -91,7 +88,16 @@ func tridiagonalize(z []float64, n int, d, e []float64) {
 			if scale == 0.0 {
 				e[i] = z[i*n+l] // skip transformation
 			} else {
-				for k := 0; k <= l; k++ {
+				// Rows before the first nonzero have zero reflector weight.
+				// Their lower triangles are unchanged, but their entries in
+				// A*u still receive contributions from later rows.
+				start := 0
+				for start < l && z[i*n+start] == 0 {
+					start++
+				}
+				first[i] = start
+				clear(e[:start])
+				for k := start; k <= l; k++ {
 					z[i*n+k] /= scale
 					h += z[i*n+k] * z[i*n+k]
 				}
@@ -108,27 +114,23 @@ func tridiagonalize(z []float64, n int, d, e []float64) {
 				// contributes to two outputs of A*u. For each output the
 				// products are still added in ascending column order.
 				u := z[i*n : i*n+i]
-				for j, uj := range u {
-					z[j*n+i] = uj / h
-					row := z[j*n : j*n+j+1]
-					g = 0
-					for k, v := range row[:j] {
-						g += v * u[k]
-						e[k] += v * uj
-					}
-					e[j] = g + row[j]*uj
+				for j := start; j < i; j++ {
+					z[j*n+i] = u[j] / h
 				}
+				symmetricProduct(z, n, u, e, start)
 				for j, uj := range u {
 					e[j] /= h
 					f += e[j] * uj
 				}
 				hh := f / (h + h)
-				for j, uj := range u {
+				for j := start; j < i; j++ {
+					uj := u[j]
 					g = e[j] - hh*uj
 					e[j] = g
 					row := z[j*n : j*n+j+1]
-					for k := range row {
-						row[k] -= uj*e[k] + g*u[k]
+					k := rankTwoPrefix(row, u, e, uj, g)
+					for ; k < len(row); k++ {
+						row[k] -= float64(uj*e[k]) + g*u[k]
 					}
 				}
 			}
@@ -139,37 +141,100 @@ func tridiagonalize(z []float64, n int, d, e []float64) {
 	}
 	d[0] = 0.0
 	e[0] = 0.0
+	return first
+}
+
+// Accumulate four independent dot products together. The mirrored
+// updates to e[k] follow the original row order. Finish the small
+// triangular corner of each group after its shared prefix.
+func symmetricProduct(z []float64, n int, u, e []float64, start int) {
+	j := start
+	if start == 0 {
+		for ; j+4 <= len(u); j += 4 {
+			a, b, c, d := z[j*n:][:j], z[(j+1)*n:][:j], z[(j+2)*n:][:j], z[(j+3)*n:][:j]
+			x, y, t, w := u[j], u[j+1], u[j+2], u[j+3]
+			var s0, s1, s2, s3 float64
+			for k, v := range a {
+				uk := u[k]
+				s0 += v * uk
+				s1 += b[k] * uk
+				s2 += c[k] * uk
+				s3 += d[k] * uk
+				h := e[k] + v*x
+				h += b[k] * y
+				h += c[k] * t
+				e[k] = h + d[k]*w
+			}
+			s := [4]float64{s0, s1, s2, s3}
+			for r := j; r < j+4; r++ {
+				sum := s[r-j]
+				row := z[r*n:][:r+1]
+				for k := j; k < r; k++ {
+					sum += row[k] * u[k]
+					e[k] += row[k] * u[r]
+				}
+				e[r] = sum + row[r]*u[r]
+			}
+		}
+	}
+	for ; j < len(u); j++ {
+		row := z[j*n:][:j+1]
+		uj := u[j]
+		var sum float64
+		for k, v := range row[:start] {
+			e[k] += v * uj
+		}
+		for k := start; k < j; k++ {
+			sum += row[k] * u[k]
+			e[k] += row[k] * uj
+		}
+		e[j] = sum + row[j]*uj
+	}
 }
 
 // tred2 forms the complete orthogonal basis for SymEig.
-func tred2(z []float64, n int, d, e []float64) {
-	tridiagonalize(z, n, d, e)
-	// accumulate the transformation matrices into z (eigenvectors of the reflectors).
-	//perfscan:ignore PS4004 memmove copy; one-time, tiny n
-	for i := 0; i < n; i++ {
-		l := i - 1
-		if d[i] != 0.0 {
-			//perfscan:ignore PS1006,PS6010 false-positive strided on tiny matrix | resource/invariant class; tiny n
-			for j := 0; j <= l; j++ {
-				g := 0.0
-				//perfscan:ignore PS3010 stale line; tiny-matrix Jacobi core, not hot
-				for k := 0; k <= l; k++ {
-					//perfscan:ignore PS6011 slice-of-slices false positive; already flat
-					g += z[i*n+k] * z[k*n+j]
+func tred2(z []float64, n int, d, e []float64) []float64 {
+	first := tridiagonalize(z, n, d, e)
+	q := make([]float64, n*n)
+	// Each column starts as a coordinate vector. All its reflectors
+	// run in order, and columns with larger indices require fewer steps.
+	// Interleave column assignments to balance work across workers.
+	parts := 1
+	if n >= 96 {
+		parts = min(n, parallel.Workers(), runtime.GOMAXPROCS(0))
+	}
+	parallel.Rows(parts, func(lo, hi int) {
+		scale := make([]float64, n)
+		for part := lo; part < hi; part++ {
+			for col := part; col < n; col += parts {
+				q[col*n+col] = 1
+			}
+			for i := 1; i < n; i++ {
+				if d[i] == 0 {
+					continue
 				}
-				for k := 0; k <= l; k++ {
-					//perfscan:ignore PS3075,PS6011 stale/structural; tiny matrix, not hot | slice-of-slices false positive; already flat
-					z[k*n+j] -= g * z[k*n+i]
+				start := first[i]
+				u := z[i*n+start : i*n+i]
+				for k := start; k < i; k++ {
+					scale[k] = z[k*n+i]
+				}
+				for col := part; col < i; col += parts {
+					x := q[col*n+start : col*n+i]
+					var sum float64
+					for k, v := range u {
+						sum += v * x[k]
+					}
+					for k := range x {
+						x[k] -= sum * scale[start+k]
+					}
 				}
 			}
 		}
+	})
+	for i := range n {
 		d[i] = z[i*n+i]
-		z[i*n+i] = 1.0
-		for j := 0; j <= l; j++ {
-			z[j*n+i] = 0.0
-			z[i*n+j] = 0.0
-		}
 	}
+	return q
 }
 
 // tql2 diagonalizes the symmetric tridiagonal matrix (diagonal d, subdiagonal e) by the
@@ -178,9 +243,24 @@ func tred2(z []float64, n int, d, e []float64) {
 // z[c*n+r] is row r of column c). On return d holds the eigenvalues (unordered) and column c
 // of z (the contiguous slice z[c*n:(c+1)*n]) is the eigenvector for d[c]. EISPACK tql2 /
 // Numerical Recipes §11.3, 0-indexed. (Golub & Van Loan §8.3.3.)
-func tql2(z []float64, n int, d, e []float64, tape *rotationLog) {
+func tql2(z []float64, n int, d, e []float64, tape *rotationLog, scratch []float64) {
 	if n == 1 {
 		return
+	}
+	// Batch the full eigenvector updates so each worker can replay
+	// the same ordered rotations on its own strip of rows.
+	batch := tape == nil && n >= 96
+	if batch {
+		budget := rotationBudget(e)
+		if budget == 0 {
+			return
+		}
+		tape = &rotationLog{pairs: make([]rotation, 0, max(n, min(128*n, budget))), sweeps: make([]sweep, 0, 512)}
+		// Reuse the reduction workspace to keep each strip contiguous.
+		// Flush the last batch before restoring column-major storage.
+		packStrips(z, scratch, n, false)
+		defer packStrips(z, scratch, n, true)
+		defer tape.flush(scratch, n)
 	}
 	for i := 1; i < n; i++ { // renumber e so the subdiagonal is e[0..n-2]
 		e[i-1] = e[i]
@@ -212,6 +292,9 @@ func tql2(z []float64, n int, d, e []float64, tape *rotationLog) {
 			p := 0.0
 			broke := false
 			if tape != nil {
+				if batch && (len(tape.pairs)+m-l > cap(tape.pairs) || len(tape.sweeps) == cap(tape.sweeps)) {
+					tape.flush(scratch, n)
+				}
 				tape.sweeps = append(tape.sweeps, sweep{m - 1, len(tape.pairs)})
 			}
 			for i := m - 1; i >= l; i-- { // chase the bulge, Givens rotations
@@ -259,4 +342,55 @@ func tql2(z []float64, n int, d, e []float64, tape *rotationLog) {
 			e[m] = 0.0
 		}
 	}
+}
+
+func packStrips(z, work []float64, n int, restore bool) {
+	for r := 0; r < n; r += 8 {
+		width := min(n-r, 8)
+		for col := range n {
+			a, b := z[col*n+r:][:width], work[r*n+col*width:][:width]
+			if restore {
+				copy(a, b)
+			} else {
+				copy(b, a)
+			}
+		}
+	}
+}
+
+// flush applies ordered sweeps on independent eight-row strips.
+func (t *rotationLog) flush(z []float64, n int) {
+	if len(t.pairs) != 0 {
+		parallel.Rows((n+7)/8, func(lo, hi int) {
+			for tile := lo; tile < hi; tile++ {
+				first := tile * 8
+				width := min(n-first, 8)
+				block := z[first*n:][:width*n]
+				for j, sw := range t.sweeps {
+					end := len(t.pairs)
+					if j+1 < len(t.sweeps) {
+						end = t.sweeps[j+1].offset
+					}
+					pairs := t.pairs[sw.offset:end]
+					if len(pairs) == 0 {
+						continue
+					}
+					if width == 8 && rotateEight(block, sw.high, pairs) {
+						continue
+					}
+					for p, r := range pairs {
+						i := (sw.high - p) * width
+						a, b := block[i:][:width], block[i+width:][:width]
+						for k, x := range a {
+							y := b[k]
+							b[k] = r.sin*x + float64(r.cos*y)
+							a[k] = r.cos*x - r.sin*y
+						}
+					}
+				}
+			}
+		})
+	}
+	t.pairs = t.pairs[:0]
+	t.sweeps = t.sweeps[:0]
 }

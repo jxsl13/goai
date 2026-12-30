@@ -21,26 +21,41 @@ func Eigh(a *tensor.Tensor) (w, v *tensor.Tensor, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	ma := toMatrix(a, n)
-	for i := range n {
-		for j := i + 1; j < n; j++ {
-			//perfscan:ignore PS3016 symmetry-validation loop once/call, tiny vs O(n^3) SymEig
-			if math.Abs(ma[i][j]-ma[j][i]) > 1e-9*(math.Abs(ma[i][j])+math.Abs(ma[j][i]))+1e-12 {
-				return nil, nil, fmt.Errorf("linalg: Eigh needs a symmetric matrix; A[%d,%d]=%g != A[%d,%d]=%g",
-					i, j, ma[i][j], j, i, ma[j][i])
+	// The solver returns its eigenvectors separately, so the input
+	// workspace can become the final row-major output.
+	v = tensor.New(tensor.F64, tensor.Shape{n, n})
+	ma := v.Storage().F64()
+	if a.Dtype() == tensor.F64 && a.IsContiguous() {
+		copy(ma, a.Storage().F64()[a.Offset():])
+	} else {
+		for i := range n {
+			for j := range n {
+				ma[i*n+j] = a.AtF64(i, j)
 			}
 		}
 	}
-	vals, vecs := intlinalg.SymEig(ma) // eigenvalues DESCENDING; vecs[k] = k-th eigenvector
-	wOut := make([]float64, n)
-	vOut := make([]float64, n*n)
-	for k := range n {
-		src := n - 1 - k // ascending index k ← descending index n−1−k
-		wOut[k] = vals[src]
-		for r := range n {
-			//perfscan:ignore PS3016,PS6011 eigenvector reorder O(n^2) << SymEig O(n^3) | false-positive: slice-of-slices vecs[src][r], no strided arithme
-			vOut[r*n+k] = vecs[src][r] // column k of V is the k-th (ascending) eigenvector
+	for i := range n {
+		for j := i + 1; j < n; j++ {
+			//perfscan:ignore PS3016 symmetry-validation loop once/call, tiny vs O(n^3) SymEig
+			if math.Abs(ma[i*n+j]-ma[j*n+i]) > 1e-9*(math.Abs(ma[i*n+j])+math.Abs(ma[j*n+i]))+1e-12 {
+				return nil, nil, fmt.Errorf("linalg: Eigh needs a symmetric matrix; A[%d,%d]=%g != A[%d,%d]=%g",
+					i, j, ma[i*n+j], j, i, ma[j*n+i])
+			}
 		}
 	}
-	return tensor.FromFloat64(tensor.Shape{n}, wOut), tensor.FromFloat64(tensor.Shape{n, n}, vOut), nil
+	vals, vecs := intlinalg.SymEigInPlace(ma, n) // eigenvalues DESCENDING; vecs[k] = k-th eigenvector
+	w = tensor.New(tensor.F64, tensor.Shape{n})
+	wOut, vOut := w.Storage().F64(), v.Storage().F64()
+	for k := range n {
+		wOut[k] = vals[n-1-k]
+	}
+	for start := 0; start < n; start += 32 {
+		for k := range n {
+			col := vecs[n-1-k]
+			for r := start; r < min(n, start+32); r++ {
+				vOut[r*n+k] = col[r]
+			}
+		}
+	}
+	return w, v, nil
 }
