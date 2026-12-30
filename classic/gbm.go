@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sort"
 
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/simd"
 )
 
@@ -230,20 +231,22 @@ func bestGBMSplit(x [][]float64, y []float64, idx []int, minLeaf int) (feat int,
 // order is irrelevant), but replaces the per-node sort.Slice with an O(d·m) copy
 // and O(d·m·depth) partition, and M presorts with one.
 type gbmBuilder struct {
-	x        [][]float64
 	y        []float64 // current round's target (set per round before fit)
 	n, d     int
 	maxDepth int
 	minLeaf  int
-	master   [][]int     // presorted [0..n) by each feature (built once, immutable)
-	cols     [][]int     // per-round working columns; cols[f][start:end] = node samples sorted by f
-	part     []int       // stable-partition scratch (len n)
-	goLeft   []bool      // per-sample split membership during a partition (len n)
-	inSet    []bool      // membership of a round's subsample (len n)
-	xt       []float64   // x FEATURE-MAJOR: xt[f*n+i] = x[i][f] (len n*d, built once, immutable)
-	vals     []float64   // bestSplit scratch: a node's feature values in sorted order (len n)
-	valsW    [][]float64 // per-worker gather scratch for the parallel feature scan (nw × n)
-	partW    [][]int     // per-worker right-partition scratch for the parallel column partition (nw × n)
+	master   [][]int   // presorted [0..n) by each feature (built once, immutable)
+	cols     [][]int   // per-round working columns; cols[f][start:end] = node samples sorted by f
+	part     []int     // stable-partition scratch (len n)
+	goLeft   []uint8   // one for a sample in the left child
+	inSet    []bool    // membership of a round's subsample (len n)
+	xt       []float64 // x FEATURE-MAJOR: xt[f*n+i] = x[i][f] (len n*d, built once, immutable)
+	distinct []bool    // every adjacent pair differs, even in a subset
+	factors  []float64 // nLeft*nRight/n shared by all features of this node
+	contrib  []float64 // leaf value for each sample of a full round
+	full     bool
+	results  []gbmSplit
+	partW    [][]int // per-worker right-partition scratch for the parallel column partition (nw × n)
 }
 
 // gbmRadixCutoff is the row count above which the ONE-TIME presort of a feature switches from
@@ -255,44 +258,15 @@ type gbmBuilder struct {
 //perfscan:ignore PS6023 one-time presort setup, resource-only
 const gbmRadixCutoff = 512
 
-// gbmSplitParWork gates the parallel feature scan in bestSplit: fork only when the node's
-// per-feature O(n) gather+scan over d features (≈ d·n element ops) amortizes the goroutine
-// spawn. Upper tree nodes carry most of the samples/time and are few, so a work gate forks only
-// those. Below it the serial scan (no fork) is faster.
-//
-// RE-TUNED WHEN THE FORK GOT CHEAPER, from 1<<15 to 1<<13. parallelBuild used to hand every job
-// through an unbuffered channel even when the jobs already fit the workers, which is how this
-// builder calls it; removing that rendezvous made forking cheap enough to be worth doing at
-// smaller nodes. Swept at 1<<12, 1<<13, 1<<14 and 1<<15 against the old value: BenchmarkGBMFit
-// 67.02 to 61.86 ms, -7.7%%, with every run at the new gate below every run at the old, and
-// GBMHist_exact_20k flat as a control because its nodes clear any of these gates anyway.
-//
-// A GATE IS CALIBRATED AGAINST A COST. When the cost moves, the gate is stale — re-sweep it
-// rather than assuming the old constant still holds.
-//
-//perfscan:ignore PS6023 one-time-per-Fit radix presort, resource-only
+// Two bands must each have enough samples across their features.
 const gbmSplitParWork = 1 << 13
 
 // newGBMBuilder argsorts every feature once and allocates the reusable scratch.
 func newGBMBuilder(x [][]float64, n, d, maxDepth, minLeaf int) *gbmBuilder {
-	b := &gbmBuilder{x: x, n: n, d: d, maxDepth: maxDepth, minLeaf: minLeaf}
+	b := &gbmBuilder{n: n, d: d, maxDepth: maxDepth, minLeaf: minLeaf}
 	b.master = make([][]int, d)
 	mbase := make([]int, n*d)
-	// Hoist the scattered x[id][ff] load out of the O(n log n) comparator: fill a
-	// contiguous id-indexed key column once (O(n)), then compare those — the same trick
-	// the CART builder's radixByFeature already uses for the identical operation.
-	// The comparator is the SAME PREDICATE (key[id] == x[id][ff]), so pdqsort on the
-	// same input produces the same permutation, ties included; this is not merely
-	// "unspecified tie order is irrelevant" but an exact match.
-	key := make([]float64, n)
-	// x FEATURE-MAJOR, built here because the presort already materializes each feature as a
-	// contiguous key column and throws it away. The two consumers of x in this builder both
-	// read ONE feature across scattered sample rows — the split scan's gather and the
-	// partition's threshold test — and x[i][f] makes each of those a pointer chase into a
-	// separate length-d row, so a single feature's n reads touch n cache lines spread over
-	// the whole n*d dataset and use 8 bytes of each. Feature-major turns the same access into
-	// a scattered read inside ONE contiguous length-n array. Pure copy: every value is the
-	// same float64, so nothing downstream moves by a bit.
+	b.distinct = make([]bool, d)
 	b.xt = make([]float64, n*d)
 	var rk, rtk []uint64
 	var rti []int
@@ -304,15 +278,20 @@ func newGBMBuilder(x [][]float64, n, d, maxDepth, minLeaf int) *gbmBuilder {
 		xf := b.xt[f*n : f*n+n : f*n+n]
 		for i := range col {
 			col[i] = i
-			//perfscan:ignore PS3016 subsample-only order-preserving filter, memory-streaming int moves
-			key[i] = x[i][f]
-			xf[i] = key[i]
+			xf[i] = x[i][f]
 		}
 		if n >= gbmRadixCutoff {
-			gbmRadixByKey(col, key, rk, rtk, rti)
+			gbmRadixByKey(col, xf, rk, rtk, rti)
 		} else {
 			//perfscan:ignore PS3002,PS6009 trivial membership reset loop, not a sort | resource-only; trivial reset loop
-			sort.Slice(col, func(a, c int) bool { return key[col[a]] < key[col[c]] })
+			sort.Slice(col, func(a, c int) bool { return xf[col[a]] < xf[col[c]] })
+		}
+		b.distinct[f] = true
+		for i := 1; i < n; i++ {
+			if !(xf[col[i-1]] < xf[col[i]]) {
+				b.distinct[f] = false
+				break
+			}
 		}
 		b.master[f] = col
 	}
@@ -321,20 +300,17 @@ func newGBMBuilder(x [][]float64, n, d, maxDepth, minLeaf int) *gbmBuilder {
 	for f := 0; f < d; f++ {
 		b.cols[f] = cbase[f*n : f*n+n : f*n+n]
 	}
-	b.part = make([]int, n)
-	b.goLeft = make([]bool, n)
+	b.goLeft = make([]uint8, n)
 	b.inSet = make([]bool, n)
-	b.vals = make([]float64, n)
-	nw := runtime.GOMAXPROCS(0)
-	if nw < 1 {
-		nw = 1
-	}
-	b.valsW = make([][]float64, nw)
+	b.factors = make([]float64, n)
+	b.contrib = make([]float64, n)
+	nw := min(d, runtime.GOMAXPROCS(0), max(1, d*n/(gbmSplitParWork/2)))
+	b.results = make([]gbmSplit, nw)
 	b.partW = make([][]int, nw)
-	for c := range b.valsW {
-		b.valsW[c] = make([]float64, n)
+	for c := range b.partW {
 		b.partW[c] = make([]int, n)
 	}
+	b.part = b.partW[0]
 	return b
 }
 
@@ -343,7 +319,8 @@ func newGBMBuilder(x [][]float64, n, d, maxDepth, minLeaf int) *gbmBuilder {
 // (a copy when idx is the full sample, else an order-preserving filter).
 func (b *gbmBuilder) fit(idx []int) *gbmTree {
 	m := len(idx)
-	if m == b.n {
+	b.full = m == b.n
+	if b.full {
 		for f := 0; f < b.d; f++ {
 			copy(b.cols[f][:m], b.master[f])
 		}
@@ -368,164 +345,138 @@ func (b *gbmBuilder) fit(idx []int) *gbmTree {
 	return &gbmTree{root: b.buildNode(0, m, 0)}
 }
 
+func (b *gbmBuilder) lastContrib() []float64 { return b.contrib }
+
 func (b *gbmBuilder) buildNode(start, end, depth int) *gbmNode {
-	value := mean(b.y, b.cols[0][start:end])
-	if depth >= b.maxDepth || (end-start) < 2*b.minLeaf {
-		return &gbmNode{leaf: true, value: value}
-	}
-	feat, thr, ok := b.bestSplit(start, end)
-	if !ok {
-		return &gbmNode{leaf: true, value: value}
-	}
-	mid := b.partition(start, end, feat, thr)
-	return &gbmNode{
-		feature:   feat,
-		threshold: thr,
-		left:      b.buildNode(start, mid, depth+1),
-		right:     b.buildNode(mid, end, depth+1),
-	}
-}
-
-// bestSplit mirrors bestGBMSplit exactly (variance-reduction gain, features
-// ascending, first strictly-improving split, midpoint threshold between distinct
-// adjacent values) but reads the presorted column instead of sorting per node.
-func (b *gbmBuilder) bestSplit(start, end int) (feat int, thr float64, ok bool) {
-	n := end - start
-	col0 := b.cols[0]
+	ids := b.cols[0][start:end]
 	var total float64
-	//perfscan:ignore PS3010 already-optimized flat stable-partition, memory-streaming
-	for p := start; p < end; p++ {
-		total += b.y[col0[p]]
+	for _, i := range ids {
+		total += b.y[i]
 	}
-	// Large nodes: scan the independent features over GOMAXPROCS (each worker reads
-	// cols[f]/x/y read-only into its OWN valsW scratch), then reduce. See bestSplitParallel.
-	if len(b.valsW) > 1 && b.d >= 2 && b.d*n >= gbmSplitParWork {
-		return b.bestSplitParallel(start, end, n, total)
-	}
-	feat, thr, _, ok = b.scanFeatures(0, b.d, start, n, total, b.vals)
-	return feat, thr, ok
-}
-
-// scanFeatures finds the best variance-reduction split over features [f0,f1) of the node
-// [start,start+n), gathering each feature's sorted values into vals. It returns the split and
-// its gain; on an exact-gain tie the LOWEST feature index (then lowest threshold) wins — the
-// ascending-f, strict-`>` behaviour of the original serial loop, so the parallel reduction is
-// bit-identical.
-func (b *gbmBuilder) scanFeatures(f0, f1, start, n int, total float64, vals []float64) (feat int, thr, gain float64, ok bool) {
-	for f := f0; f < f1; f++ {
-		cf := b.cols[f]
-		xf := b.xt[f*b.n : f*b.n+b.n : f*b.n+b.n]
-		//perfscan:ignore PS4004 tree-descent not a copy loop, depth-bounded
-		for k := 0; k < n; k++ {
-			vals[k] = xf[cf[start+k]]
-		}
-		var leftSum float64
-		for k := 0; k < n-1; k++ {
-			leftSum += b.y[cf[start+k]]
-			nl, nr := k+1, n-(k+1)
-			if nl < b.minLeaf || nr < b.minLeaf {
-				continue
-			}
-			vk, vn := vals[k], vals[k+1]
-			if vk == vn {
-				continue
-			}
-			meanL := leftSum / float64(nl)
-			meanR := (total - leftSum) / float64(nr)
-			diff := meanL - meanR
-			g := float64(nl) * float64(nr) / float64(n) * diff * diff
-			if g > gain {
-				gain = g
-				feat, thr, ok = f, (vk+vn)/2, true
+	if depth < b.maxDepth && len(ids) >= 2*b.minLeaf {
+		split := b.bestSplit(start, end, total)
+		if split.gain > 0 {
+			mid := b.partition(start, end, split.feature, split.threshold, depth+1 == b.maxDepth)
+			return &gbmNode{
+				feature: split.feature, threshold: split.threshold,
+				left:  b.buildNode(start, mid, depth+1),
+				right: b.buildNode(mid, end, depth+1),
 			}
 		}
 	}
-	return feat, thr, gain, ok
-}
-
-// bestSplitParallel runs scanFeatures over GOMAXPROCS contiguous feature chunks (each with its
-// own valsW scratch), then reduces: the global winner is the max-gain split, ties broken to the
-// LOWEST feature — reproducing the serial ascending-f `>` winner exactly (bit-identical).
-func (b *gbmBuilder) bestSplitParallel(start, end, n int, total float64) (feat int, thr float64, ok bool) {
-	nw := len(b.valsW)
-	if nw > b.d {
-		nw = b.d
-	}
-	type res struct {
-		feat      int
-		thr, gain float64
-		ok        bool
-	}
-	out := make([]res, nw)
-	_ = parallelBuild(nw, func(c int) error {
-		f0 := c * b.d / nw
-		f1 := (c + 1) * b.d / nw
-		ft, th, g, o := b.scanFeatures(f0, f1, start, n, total, b.valsW[c])
-		out[c] = res{ft, th, g, o}
-		return nil
-	})
-	var bestGain float64
-	for c := 0; c < nw; c++ {
-		if out[c].ok && out[c].gain > bestGain { // strict `>`, ascending chunk order → lowest feat wins ties
-			bestGain = out[c].gain
-			feat, thr, ok = out[c].feat, out[c].thr, true
+	value := total / float64(len(ids))
+	if b.full {
+		for _, i := range ids {
+			b.contrib[i] = value
 		}
 	}
-	return feat, thr, ok
+	return &gbmNode{leaf: true, value: value}
 }
 
-// partition splits the node range of every feature column into left|right in
-// place (stable) by the chosen test, returning the boundary mid.
-func (b *gbmBuilder) partition(start, end, feat int, thr float64) int {
-	col := b.cols[feat]
-	xf := b.xt[feat*b.n : feat*b.n+b.n : feat*b.n+b.n]
-	mid := start // the left count (identical for every feature); computed here to avoid a race
-	for p := start; p < end; p++ {
-		s := col[p]
-		gl := xf[s] <= thr
-		b.goLeft[s] = gl
-		if gl {
-			mid++
-		}
-	}
-	// Each feature's column is stable-partitioned independently (writes only cols[f], reads
-	// the shared goLeft read-only), so fan the feature loop over GOMAXPROCS with per-worker
-	// `part` scratch when the d·n work amortizes the fork — bit-identical (same per-feature
-	// stable rearrangement). mid = the left count, identical for every feature.
+type gbmSplit struct {
+	feature         int
+	threshold, gain float64
+}
+
+// The left/right size factor is identical across the feature scans.
+// Preserve the original multiplication and division order.
+func (b *gbmBuilder) bestSplit(start, end int, total float64) gbmSplit {
 	n := end - start
-	if len(b.partW) > 1 && b.d >= 2 && b.d*n >= gbmSplitParWork {
-		_ = parallelBuild(len(b.partW), func(c int) error {
-			f0 := c * b.d / len(b.partW)
-			f1 := (c + 1) * b.d / len(b.partW)
-			b.partitionFeatures(f0, f1, start, end, b.partW[c])
-			return nil
-		})
+	for left := b.minLeaf; left <= n-b.minLeaf; left++ {
+		b.factors[left] = float64(left) * float64(n-left) / float64(n)
+	}
+	nw := min(len(b.results), b.d*n/(gbmSplitParWork/2))
+	if nw <= 1 {
+		return b.scanFeatures(0, b.d, start, end, total)
+	}
+	parallel.Rows(nw, func(lo, hi int) {
+		for c := lo; c < hi; c++ {
+			b.results[c] = b.scanFeatures(c*b.d/nw, (c+1)*b.d/nw, start, end, total)
+		}
+	})
+	best := b.results[0]
+	for _, candidate := range b.results[1:nw] {
+		if candidate.gain > best.gain {
+			best = candidate
+		}
+	}
+	return best
+}
+
+// Stable partition preserves sorted order. For a distinct feature there
+// are no ties to check, so only the winning cut needs its feature values.
+func (b *gbmBuilder) scanFeatures(f0, f1, start, end int, total float64) gbmSplit {
+	n := end - start
+	best := gbmSplit{}
+	for f := f0; f < f1; f++ {
+		ids := b.cols[f][start:end]
+		values := b.xt[f*b.n : (f+1)*b.n]
+		distinct := b.distinct[f]
+		var leftSum float64
+		cut := 0
+		for left := 1; left <= n-b.minLeaf; left++ {
+			leftSum += b.y[ids[left-1]]
+			if left < b.minLeaf || (!distinct && values[ids[left-1]] == values[ids[left]]) {
+				continue
+			}
+			diff := leftSum/float64(left) - (total-leftSum)/float64(n-left)
+			gain := b.factors[left] * diff * diff
+			if gain > best.gain {
+				best.gain = gain
+				cut = left
+			}
+		}
+		if cut != 0 {
+			best.feature = f
+			best.threshold = (values[ids[cut-1]] + values[ids[cut]]) / 2
+		}
+	}
+	return best
+}
+
+// Terminal children only need column zero for their ordered means.
+// Internal nodes reuse the stable partition for every split candidate.
+func (b *gbmBuilder) partition(start, end, feat int, thr float64, terminal bool) int {
+	xf := b.xt[feat*b.n : (feat+1)*b.n]
+	mid := start
+	for _, id := range b.cols[feat][start:end] {
+		var left uint8
+		if xf[id] <= thr {
+			left = 1
+		}
+		b.goLeft[id] = left
+		mid += int(left)
+	}
+	if terminal || max(mid-start, end-mid) < 2*b.minLeaf {
+		b.partitionFeatures(0, 1, start, end, b.part)
 		return mid
 	}
-	b.partitionFeatures(0, b.d, start, end, b.part)
+	nw := min(len(b.partW), b.d*(end-start)/(gbmSplitParWork/2))
+	if nw <= 1 {
+		b.partitionFeatures(0, b.d, start, end, b.part)
+		return mid
+	}
+	parallel.Rows(nw, func(lo, hi int) {
+		for c := lo; c < hi; c++ {
+			b.partitionFeatures(c*b.d/nw, (c+1)*b.d/nw, start, end, b.partW[c])
+		}
+	})
 	return mid
 }
 
-// partitionFeatures stable-partitions the columns of features [f0,f1) of the node [start,end)
-// into left|right by b.goLeft, using `part` as the right-side scratch. Each feature's column is
-// independent (writes only cols[f], reads goLeft read-only), so callers may run disjoint feature
-// chunks concurrently with per-worker part scratch.
 func (b *gbmBuilder) partitionFeatures(f0, f1, start, end int, part []int) {
 	for f := f0; f < f1; f++ {
-		cf := b.cols[f]
-		w := start
-		r := 0
-		for p := start; p < end; p++ {
-			s := cf[p]
-			if b.goLeft[s] {
-				cf[w] = s
-				w++
-			} else {
-				part[r] = s
-				r++
-			}
+		col := b.cols[f][start:end]
+		left, right := 0, 0
+		for _, id := range col {
+			// The unused store is overwritten before it can be read.
+			col[left] = id
+			part[right] = id
+			side := int(b.goLeft[id])
+			left += side
+			right += 1 - side
 		}
-		copy(cf[w:end], part[:r])
+		copy(col[left:], part[:right])
 	}
 }
 
@@ -550,19 +501,11 @@ func (t *gbmTree) Predict(x [][]float64) []float64 {
 	return out
 }
 
-// subsampleIdx draws floor(subsample·n) row indices without replacement, or all
-// n indices (in order) when subsample ≥ 1 — the deterministic default path.
-// addTreeScore adds the freshly grown tree's contribution to every score:
-// f[i] += lr·(tree value for row i). When the grower captured each row's leaf
-// value during a full-sample grow (the histogram grower's bin partition already
-// routed every training row to its leaf), that value is reused directly —
-// bit-identical to walking the tree, since bin routing and float-threshold predict
-// send every training row to the same leaf — sparing an O(n·depth) retraversal.
-// Any other case (the exact grower, or a subsampled round whose out-of-bag rows the
-// tree never routed) falls back to tree.root.predict.
+// Full rounds already have the exact contribution of every sample.
+// Subsampled rounds also need predictions for the out-of-bag rows.
 func addTreeScore(f []float64, gb gbmGrower, tree *gbmTree, x [][]float64, lr float64, fullSample bool) {
-	if cg, ok := gb.(contribGrower); ok && fullSample {
-		c := cg.lastContrib()
+	if fullSample {
+		c := gb.lastContrib()
 		for i := range f {
 			f[i] += lr * c[i]
 		}
@@ -573,13 +516,13 @@ func addTreeScore(f []float64, gb gbmGrower, tree *gbmTree, x [][]float64, lr fl
 	}
 }
 
-func subsampleIdx(n int, subsample float64, rng *rand.Rand) []int {
-	idx := make([]int, n)
-	for i := range idx {
-		idx[i] = i
-	}
+func subsampleIdx(idx []int, subsample float64, rng *rand.Rand) []int {
 	if subsample >= 1 {
 		return idx
+	}
+	n := len(idx)
+	for i := range idx {
+		idx[i] = i
 	}
 	rng.Shuffle(n, func(i, j int) { idx[i], idx[j] = idx[j], idx[i] })
 	k := int(math.Floor(subsample * float64(n)))
@@ -636,8 +579,9 @@ func validX(x [][]float64, y int) (int, int, error) {
 // Machine", Annals of Statistics 29(5):1189–1232, 2001.
 type GradientBoostingRegressor struct {
 	cfg       gbmConfig
-	init      float64    // F_0 = mean(y)
-	nFeat     int        // feature count seen in Fit, for the Predict width guard
+	init      float64 // F_0 = mean(y)
+	nFeat     int     // feature count seen in Fit, for the Predict width guard
+	packed    []gbmShallow
 	trees     []*gbmTree // staged weak learners
 	trainLoss []float64  // per-round training MSE (length nEstimators+1)
 	fitted    bool
@@ -661,6 +605,9 @@ func (m *GradientBoostingRegressor) Fit(x [][]float64, y []float64) error {
 	if err != nil {
 		return err
 	}
+	if d == 0 && m.cfg.nEstimators > 0 {
+		return fmt.Errorf("classic: X has zero features")
+	}
 	if err := m.cfg.validate(n); err != nil {
 		return err
 	}
@@ -681,26 +628,30 @@ func (m *GradientBoostingRegressor) Fit(x [][]float64, y []float64) error {
 
 	rng := rand.New(rand.NewSource(m.cfg.seed))
 	resid := make([]float64, n)
+	var indices []int
 	var gb gbmGrower
 	if m.cfg.nEstimators > 0 {
+		indices = allIndices(n)
 		gb = newGBMGrower(m.cfg, x, n, d)
 	}
 	for round := 0; round < m.cfg.nEstimators; round++ {
 		for i := 0; i < n; i++ {
 			resid[i] = y[i] - f[i] // negative gradient of ½(y−f)²
 		}
-		idx := subsampleIdx(n, m.cfg.subsample, rng)
+		idx := subsampleIdx(indices, m.cfg.subsample, rng)
 		tree := gb.grow(resid, idx)
 		addTreeScore(f, gb, tree, x, m.cfg.learningRate, len(idx) == n)
 		m.trees = append(m.trees, tree)
 		m.trainLoss = append(m.trainLoss, mseLoss(y, f))
 	}
+	m.packed = packGBM(m.trees, m.cfg.maxDepth, d)
+	if m.packed != nil {
+		m.trees = nil
+	}
 	m.fitted = true
 	return nil
 }
 
-// Predict returns F_0 + learningRate·Σ_m tree_m(x) for each row of x. It errors
-// if called before Fit or on ragged input.
 // gbmWidthCheck rejects a prediction row whose width differs from the feature
 // count seen in Fit, matching every other estimator in this package. Without it a
 // short row panics with a raw index-out-of-range inside the tree walk.
@@ -717,40 +668,45 @@ func gbmWidthCheck(x [][]float64, nFeat int, who string) error {
 // across GOMAXPROCS. Each row is independent (writes only out[i]) and its trees are summed in
 // the same ascending order as the serial loop, so the result is BIT-IDENTICAL. Serial below a
 // small work threshold.
-func gbmPredictSum(init, lr float64, trees []*gbmTree, x [][]float64) []float64 {
+func gbmPredictSum(init, lr float64, trees []*gbmTree, packed []gbmShallow, x [][]float64) []float64 {
 	out := make([]float64, len(x))
-	nw := runtime.GOMAXPROCS(0)
-	if nw <= 1 || len(x)*len(trees) < 1<<13 {
-		for i := range x {
-			s := init
-			//perfscan:ignore PS3010 one-time-per-Fit grower construction
-			for _, t := range trees {
-				s += lr * t.root.predict(x[i])
+	work := func(lo, hi int) {
+		if packed != nil {
+			for ; lo+4 <= hi; lo += 4 {
+				a, b, c, d := x[lo], x[lo+1], x[lo+2], x[lo+3]
+				s0, s1, s2, s3 := init, init, init, init
+				for j := range packed {
+					t := &packed[j]
+					s0 += lr * t.predict(a)
+					s1 += lr * t.predict(b)
+					s2 += lr * t.predict(c)
+					s3 += lr * t.predict(d)
+				}
+				out[lo], out[lo+1], out[lo+2], out[lo+3] = s0, s1, s2, s3
 			}
-			out[i] = s
-		}
-		return out
-	}
-	if nw > len(x) {
-		nw = len(x)
-	}
-	csz := (len(x) + nw - 1) / nw
-	_ = parallelBuild(nw, func(c int) error {
-		lo := c * csz
-		hi := lo + csz
-		if hi > len(x) {
-			hi = len(x)
+			for i := lo; i < hi; i++ {
+				row := x[i]
+				s := init
+				for j := range packed {
+					s += lr * packed[j].predict(row)
+				}
+				out[i] = s
+			}
+			return
 		}
 		for i := lo; i < hi; i++ {
 			s := init
-			//perfscan:ignore PS3010 Fit boundary/init, one-time
-			for _, t := range trees {
-				s += lr * t.root.predict(x[i])
+			for _, tree := range trees {
+				s += lr * tree.root.predict(x[i])
 			}
 			out[i] = s
 		}
-		return nil
-	})
+	}
+	if runtime.GOMAXPROCS(0) <= 1 || len(x)*(len(trees)+len(packed)) < 1<<13 {
+		work(0, len(x))
+	} else {
+		parallel.Rows(len(x), work)
+	}
 	return out
 }
 
@@ -764,7 +720,7 @@ func (m *GradientBoostingRegressor) Predict(x [][]float64) ([]float64, error) {
 	if err := gbmWidthCheck(x, m.nFeat, "GradientBoostingRegressor.Predict"); err != nil {
 		return nil, err
 	}
-	return gbmPredictSum(m.init, m.cfg.learningRate, m.trees, x), nil
+	return gbmPredictSum(m.init, m.cfg.learningRate, m.trees, m.packed, x), nil
 }
 
 func mseLoss(y, f []float64) float64 {
@@ -812,6 +768,7 @@ type GradientBoostingClassifier struct {
 	cfg       gbmConfig
 	init      float64 // F_0 = log-odds of the base rate
 	nFeat     int     // feature count seen in Fit, for the predict width guard
+	packed    []gbmShallow
 	trees     []*gbmTree
 	trainLoss []float64 // per-round training log loss (length nEstimators+1)
 	fitted    bool
@@ -835,6 +792,9 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 	n, d, err := validX(x, len(y))
 	if err != nil {
 		return err
+	}
+	if d == 0 && m.cfg.nEstimators > 0 {
+		return fmt.Errorf("classic: X has zero features")
 	}
 	if err := m.cfg.validate(n); err != nil {
 		return err
@@ -868,8 +828,10 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 
 	rng := rand.New(rand.NewSource(m.cfg.seed))
 	resid := make([]float64, n)
+	var indices []int
 	var gb gbmGrower
 	if m.cfg.nEstimators > 0 {
+		indices = allIndices(n)
 		gb = newGBMGrower(m.cfg, x, n, d)
 	}
 	for round := 0; round < m.cfg.nEstimators; round++ {
@@ -881,11 +843,15 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 		for i := 0; i < n; i++ {
 			resid[i] = yf[i] - resid[i]
 		}
-		idx := subsampleIdx(n, m.cfg.subsample, rng)
+		idx := subsampleIdx(indices, m.cfg.subsample, rng)
 		tree := gb.grow(resid, idx)
 		addTreeScore(f, gb, tree, x, m.cfg.learningRate, len(idx) == n)
 		m.trees = append(m.trees, tree)
 		m.trainLoss = append(m.trainLoss, logLoss(yf, f))
+	}
+	m.packed = packGBM(m.trees, m.cfg.maxDepth, d)
+	if m.packed != nil {
+		m.trees = nil
 	}
 	m.fitted = true
 	return nil
@@ -893,7 +859,7 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 
 // decision returns the raw log-odds F(x) for each row.
 func (m *GradientBoostingClassifier) decision(x [][]float64) []float64 {
-	return gbmPredictSum(m.init, m.cfg.learningRate, m.trees, x)
+	return gbmPredictSum(m.init, m.cfg.learningRate, m.trees, m.packed, x)
 }
 
 // PredictProba returns P(y=1|x) = σ(F(x)) for each row. It errors before Fit.
@@ -905,12 +871,10 @@ func (m *GradientBoostingClassifier) PredictProba(x [][]float64) ([]float64, err
 		return nil, err
 	}
 	f := m.decision(x)
-	out := make([]float64, len(f))
-	//perfscan:ignore PS4003 output sigmoid over n, dominated by decision() tree traversal
 	for i, v := range f {
-		out[i] = sigmoid(v)
+		f[i] = sigmoid(v)
 	}
-	return out, nil
+	return f, nil
 }
 
 // Predict returns the hard 0/1 label for each row (σ(F) ≥ 0.5 ⇒ 1). It errors

@@ -7,23 +7,9 @@ import (
 	"testing"
 )
 
-// TestGBMParallelFeatureScanMatchesSerial pins the parallel feature scan to the serial one, which
-// is what the work gate switches between — and the gate was just lowered fourfold, so many more
-// nodes now take the parallel path.
-//
-// It gates the SPLIT, not the arithmetic: both arms run the same scanFeatures over the same
-// features, so what could differ is only the reduction — which chunk's winner survives, and how
-// ties resolve. bestSplitParallel claims to reproduce the serial ascending-feature `>` winner
-// exactly, and that claim is the one being held. A tolerance would be meaningless here: the two
-// paths either choose the same splits, in which case every predicted value is bit-equal, or they
-// diverge at one node and the trees below it are unrelated.
-//
-// What it does NOT catch: flipping the reduction's tie-break from `>` to `>=`. Two chunks would
-// have to produce exactly equal gains, which continuous features do not do. That mutation is
-// inert here rather than uncovered, and no fixture built from real-valued data can redden it.
-//
-// The fixture must CROSS the gate or both arms run the same serial code: d*n at the root is
-// 24*2400 = 57600, above gbmSplitParWork, and stays above it for the upper nodes that matter.
+// The fixture crosses the parallel threshold at the root and upper
+// nodes. Compare every prediction bit with a one-worker fit. Equal-gain
+// ties in different feature bands are covered by TestGBMSplitTieOrder.
 func TestGBMParallelFeatureScanMatchesSerial(t *testing.T) {
 	if runtime.GOMAXPROCS(0) < 2 {
 		t.Skip("needs more than one processor to exercise the parallel scan")
@@ -56,7 +42,7 @@ func TestGBMParallelFeatureScanMatchesSerial(t *testing.T) {
 		}
 		return out
 	}
-	prev := runtime.GOMAXPROCS(1) // one worker ⇒ len(valsW) == 1 ⇒ the serial scan
+	prev := runtime.GOMAXPROCS(1) // one worker ⇒ one result slot ⇒ the serial scan
 	serial := fit()
 	runtime.GOMAXPROCS(prev)
 	par := fit()

@@ -1,0 +1,63 @@
+scikit-learn 1.9.0, NumPy 2.5.1, median of five warm runs
+LightGBM 4.7.0, XGBoost 3.5.0
+case         reference  jobs    Go fit  ref fit   ratio  Go pred ref pred   ratio   Go quality ref quality
+tree-cls     sklearn       -     4.118   42.417  10.30x    0.092    0.623   6.78x    0.873169    0.872681
+tree-reg     sklearn       -     6.555   33.256   5.07x    0.171    0.780   4.57x    0.805440    0.803965
+forest-cls   sklearn       1    30.472  587.342  19.28x    4.838   42.953   8.88x    0.912964    0.911255
+forest-cls   sklearn      -1    30.472  111.604   3.66x    4.838   16.615   3.43x    0.912964    0.911255
+forest-reg   sklearn       1    57.757  743.851  12.88x    8.299   59.550   7.18x    0.881096    0.880338
+forest-reg   sklearn      -1    57.757  130.522   2.26x    8.299   29.498   3.55x    0.881096    0.880338
+boost-cls    sklearn       -    57.772 1286.624  22.27x    0.674    9.061  13.44x    0.885132    0.915649
+boost-reg    sklearn       -    44.932 1370.332  30.50x    0.591    7.117  12.05x    0.923833    0.923858
+hist-cls     sklearn       -    36.391  238.722   6.56x    0.643    7.958  12.37x    0.884277    0.914795
+hist-cls     LightGBM      1    36.391   35.617   0.98x    0.643    8.384  13.03x    0.884277    0.913574
+hist-cls     LightGBM     -1    36.391  172.237   4.73x    0.643    2.855   4.44x    0.884277    0.913574
+hist-cls     XGBoost       1    36.391   48.479   1.33x    0.643    3.365   5.23x    0.884277    0.915405
+hist-cls     XGBoost      -1    36.391   99.589   2.74x    0.643    1.143   1.78x    0.884277    0.915405
+hist-reg     sklearn       -    24.294  214.822   8.84x    0.695    8.170  11.75x    0.929360    0.933812
+hist-reg     LightGBM      1    24.294   29.907   1.23x    0.695    9.122  13.12x    0.929360    0.926298
+hist-reg     LightGBM     -1    24.294  136.504   5.62x    0.695    2.380   3.42x    0.929360    0.926298
+hist-reg     XGBoost       1    24.294   43.421   1.79x    0.695    3.255   4.68x    0.929360    0.926771
+hist-reg     XGBoost      -1    24.294   83.429   3.43x    0.695    0.982   1.41x    0.929360    0.926771
+scikit-learn 1.9.0, NumPy 2.5.1, median of five warm runs
+LightGBM 4.7.0, XGBoost 3.5.0
+case         reference  jobs    Go fit  ref fit   ratio  Go pred ref pred   ratio   Go quality ref quality
+tree-cls     sklearn       -     4.396   39.992   9.10x    0.115    0.507   4.42x    0.873169    0.872681
+tree-reg     sklearn       -     6.489   34.268   5.28x    0.166    0.925   5.57x    0.805440    0.803965
+forest-cls   sklearn       1    32.828  601.851  18.33x    5.659   43.558   7.70x    0.912964    0.911255
+forest-cls   sklearn      -1    32.828  114.337   3.48x    5.659   16.306   2.88x    0.912964    0.911255
+forest-reg   sklearn       1    60.997  772.443  12.66x    8.138   61.993   7.62x    0.881096    0.880338
+forest-reg   sklearn      -1    60.997  176.732   2.90x    8.138   29.571   3.63x    0.881096    0.880338
+boost-cls    sklearn       -    55.985 1490.823  26.63x    0.637   10.587  16.61x    0.885132    0.915649
+boost-reg    sklearn       -    44.222 1346.102  30.44x    0.575    7.152  12.44x    0.923833    0.923858
+hist-cls     sklearn       -    34.701  211.207   6.09x    0.672    8.109  12.07x    0.884277    0.914795
+hist-cls     LightGBM      1    34.701   35.786   1.03x    0.672    9.453  14.07x    0.884277    0.913574
+hist-cls     LightGBM     -1    34.701  135.888   3.92x    0.672    2.726   4.06x    0.884277    0.913574
+hist-cls     XGBoost       1    34.701   46.444   1.34x    0.672    3.238   4.82x    0.884277    0.915405
+hist-cls     XGBoost      -1    34.701   77.854   2.24x    0.672    0.979   1.46x    0.884277    0.915405
+hist-reg     sklearn       -    22.947  115.812   5.05x    0.901    5.560   6.17x    0.929360    0.933812
+hist-reg     LightGBM      1    22.947   29.741   1.30x    0.901    8.621   9.56x    0.929360    0.926298
+hist-reg     LightGBM     -1    22.947  127.642   5.56x    0.901    2.219   2.46x    0.929360    0.926298
+hist-reg     XGBoost       1    22.947   42.732   1.86x    0.901    3.209   3.56x    0.929360    0.926771
+hist-reg     XGBoost      -1    22.947   79.220   3.45x    0.901    0.902   1.00x    0.929360    0.926771
+scikit-learn 1.9.0, NumPy 2.5.1, median of five warm runs
+LightGBM 4.7.0, XGBoost 3.5.0
+case         reference  jobs    Go fit  ref fit   ratio  Go pred ref pred   ratio   Go quality ref quality
+tree-cls     sklearn       -     4.054   41.431  10.22x    0.083    0.643   7.72x    0.873169    0.872681
+tree-reg     sklearn       -     6.417   34.716   5.41x    0.174    0.908   5.21x    0.805440    0.803965
+forest-cls   sklearn       1    40.858  620.393  15.18x   14.361   44.304   3.08x    0.912964    0.911255
+forest-cls   sklearn      -1    40.858  115.711   2.83x   14.361   16.563   1.15x    0.912964    0.911255
+forest-reg   sklearn       1    82.566  766.728   9.29x   12.105   62.551   5.17x    0.881096    0.880338
+forest-reg   sklearn      -1    82.566  121.911   1.48x   12.105   22.593   1.87x    0.881096    0.880338
+boost-cls    sklearn       -    56.375 1371.953  24.34x    0.650    9.632  14.82x    0.885132    0.915649
+boost-reg    sklearn       -    43.630 1363.192  31.24x    0.758    7.107   9.38x    0.923833    0.923858
+hist-cls     sklearn       -    36.045  268.810   7.46x    0.748   10.282  13.74x    0.884277    0.914795
+hist-cls     LightGBM      1    36.045   36.356   1.01x    0.748    9.261  12.38x    0.884277    0.913574
+hist-cls     LightGBM     -1    36.045  160.363   4.45x    0.748    3.270   4.37x    0.884277    0.913574
+hist-cls     XGBoost       1    36.045   50.183   1.39x    0.748    3.347   4.47x    0.884277    0.915405
+hist-cls     XGBoost      -1    36.045   80.794   2.24x    0.748    0.982   1.31x    0.884277    0.915405
+hist-reg     sklearn       -    23.630  263.179  11.14x    0.644    9.212  14.31x    0.929360    0.933812
+hist-reg     LightGBM      1    23.630   30.533   1.29x    0.644    9.337  14.51x    0.929360    0.926298
+hist-reg     LightGBM     -1    23.630  141.850   6.00x    0.644    4.221   6.56x    0.929360    0.926298
+hist-reg     XGBoost       1    23.630   42.872   1.81x    0.644    3.232   5.02x    0.929360    0.926771
+hist-reg     XGBoost      -1    23.630   79.408   3.36x    0.644    0.881   1.37x    0.929360    0.926771
