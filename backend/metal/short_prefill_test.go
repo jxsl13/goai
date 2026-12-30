@@ -337,9 +337,13 @@ func BenchmarkMappedProjectionTails(b *testing.B) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		b.Skip("requires M2 Pro")
 	}
-	const k, n, count = 2048, 6144, 20
-	for _, format := range []coldProjectionFormat{{"Q4_K", gguf.Q4_K, nil}, {"Q6_K", gguf.Q6_K, nil}} {
+	for _, format := range []coldProjectionFormat{{"Q4_K", gguf.Q4_K, nil}, {"Q6_K", gguf.Q6_K, nil}, {"MLX4", gguf.MLX4, nil}} {
 		b.Run(format.name, func(b *testing.B) {
+			k, n, count := 2048, 6144, 20
+			if format.qt == gguf.MLX4 {
+				// Keep the same total weight count with the wider 9B gate.
+				k, n, count = 4096, 12288, 5
+			}
 			weights, _ := coldProjectionWeights(b, format, k, n, count)
 			input := make([]float32, 19*k)
 			for i := range input {
@@ -347,7 +351,7 @@ func BenchmarkMappedProjectionTails(b *testing.B) {
 			}
 			x := profileBuffer(b, input)
 			y := profileBuffer(b, make([]float32, 19*n))
-			for _, rows := range []int{9, 10, 11, 17, 18, 19} {
+			for _, rows := range []int{8, 9, 10, 11, 17, 18, 19} {
 				b.Run(fmt.Sprint(rows), func(b *testing.B) {
 					for b.Loop() {
 						r, err := (metal.Backend{}).NewDecodeRecorder()

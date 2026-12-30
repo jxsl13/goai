@@ -1856,6 +1856,13 @@ Compare complete output and response time in both cases.
      prompts separately. For text mismatches, compare each build
      with an independent reference using the same weights.
      [Collecting 9B MLX4 and IQ4_XS prefixes](perf-notes-omlx.md#collecting-9b-mlx4-and-iq4_xs-prefixes).
+161. Trace the first rejected stream before tuning a cache-hit
+     slowdown. Record both adjacent widths, sample counts, predicted
+     steps, measured throughput and the actual queue decision.
+     Benchmark the rejected width even if a much larger batch is
+     faster. Compare each sweep separately and extend the run past
+     the next observation window to see if the gain persists.
+     [The ninth MLX4 stream after online calibration](perf-notes-calibration.md#the-ninth-mlx4-stream-after-online-calibration).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

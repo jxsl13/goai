@@ -9271,3 +9271,140 @@ go test ./backend/metal -run '^$' -bench '^BenchmarkMappedProjectionTails$' -ben
 go test ./backend/metal -run '^TestQwenProjectionTails$' -count=1 -v
 GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K' -count=1 -v
 ```
+
+## The ninth MLX4 stream after online calibration
+
+Compare `851a6cac0` on a 19-core M2 Pro, Go 1.27.5, with
+Qwen3.5-9B-4bit. Repeat the [automatic MLX4 sweep](perf-notes-omlx.md#fresh-automatic-launches)
+with a diagnostic build. Record the stream count, KV positions
+and step duration at observation. At each rejection record the
+two step estimates and sample counts in `onlineAdmission.admit`.
+
+The plan selected 16 slots. The first rejection came at eight
+active streams with 120 live positions and a 16-token candidate.
+Both buckets had 32 samples. The estimates were 46.13 and
+55.33 ms. The medians of actual steps were 45.98 and 54.43 ms,
+or 174.0 and 165.4 aggregate tokens/s. All 257 policy rejections
+in the trace were at eight streams. Sixteen active streams had
+delivered 226.4 tokens/s, but admission checks adjacent widths.
+A repeated prompt could recover its state and still wait for
+another stream to finish. Keep the 1% minimum gain, per-stream
+floor and online sampling rules unchanged.
+
+### Reorder independent work inside the MLX4 kernel
+
+At nine and ten rows, the shader computes one complete matrix
+tile and one or two trailing dot products. The dot products
+depend on the decoded weight but have no dependency on the
+matrix accumulator. Issue them first, fold each lane's offset
+into the trailing input pointer and advance the full tile's
+packed input pointer once per block. Keep the original accumulation
+order within every output. The 17- and 18-row paths already
+schedule the trailing products first.
+
+Screen alternatives with the same resident matrices and input IDs.
+Check hashes before ranking timings. Moving just the dot product
+earlier reduced the 4096-to-12288 nine-row projection by about 3%.
+Advancing the activation pointer alone saved about 3%. Retest the
+combination on the full model after restricting it to the intended
+shapes. A variant that also changed high-nibble scaling produced
+essentially the same nine-stream rate, so leave weight conversion
+unchanged.
+
+Use 16 slots, 2048 positions per slot and 32768 shared KV tokens.
+Repeat the [four-token greedy protocol](#decode-and-first-text)
+at 8, 9, 10, 11, 12 and 16 streams. Time sixteen steps after
+four warmups and compare the next complete vocabulary logits.
+The table reports median aggregate tokens/s from two launches
+per build.
+
+| Streams | Parent | Revised |
+| ---: | ---: | ---: |
+| 8 | 172.51 | 172.46 |
+| 9 | 164.80 | 174.89 |
+| 10 | 166.57 | 170.90 |
+| 11 | 163.63 | 163.77 |
+| 12 | 177.50 | 176.79 |
+| 16 | 228.14 | 227.87 |
+
+The ninth stream added 1.4% on the revision in this isolated
+test. The tenth still reduced throughput. Online decisions depend
+on the step samples in each session. All 2640 paired greedy IDs
+and all final float32 logits matched bit for bit.
+
+```sh
+go test ./backend/metal -run '^TestMLX4(TailSchedule|ShortPrefill|SharedActivationPack)$' -count=1
+go test ./backend/metal -run '^$' -bench '^BenchmarkMappedProjectionTails$/^MLX4$' -benchtime=300ms
+```
+
+For the projection benchmark, copy the revised benchmark file to
+the parent. Each iteration submits five resident 4096-to-12288
+MLX4 products together and waits for completion. Run parent,
+revision, revision, parent. Median elapsed time per iteration
+went from 1.624 to 1.522 ms at nine rows and 1.811 to 1.735 ms
+at ten. The five control widths changed by at most 1.5%. The
+tail test compares nine and ten rows with the same inputs in
+the last nine or ten positions of a 17- or 18-row projection.
+This checks two different packing layouts and guards the output.
+
+### Replay the admission decision
+
+Launch revision, parent, parent, revision with isolated homes and
+fresh automatic calibration. All chose 16 slots. Use the same
+12 shapes, seed formula, cold requests, repeats and five-token
+extensions as the automatic burst sweep. Split the two sweeps
+before aggregating the five shapes with 8–12 input tokens and
+12 or 16 clients. Each cell gives median milliseconds over ten
+bursts per build from first submission.
+
+| Sweep | Stage | Everyone has text | All finished |
+| --- | --- | ---: | ---: |
+| First | Cold | 477.6 → 480.7 | 958.5 → 965.1 |
+| First | Repeat | 88.9 → 89.0 | 583.0 → 583.1 |
+| First | Extend | 311.1 → 311.3 | 806.4 → 806.1 |
+| Second | Cold | 782.2 → 470.0 | 1104.9 → 943.4 |
+| Second | Repeat | 434.2 → 89.0 | 755.9 → 583.5 |
+| Second | Extend | 650.0 → 311.3 | 973.0 → 807.1 |
+
+Every repeat and extension in the table reused tokens on both
+builds. The gain includes scheduling. A 6% projection improvement
+alone cannot explain a 345 ms reduction in repeat latency.
+
+Extend the diagnostic run to four sweeps with new prompt IDs.
+The revised build recorded 103 eight-stream and 87 nine-stream
+steps. Median times were 45.97 and 51.02 ms, or 174.0 and
+176.4 aggregate tokens/s. Two attempts still failed the 1%
+check at eight streams. Repeat medians over five bursts per
+sweep were 89.2, 89.6, 88.9 and 89.4 ms. Only ten steps ran
+at ten streams, below the 32-sample threshold. A workload with
+more requests at that width could encounter the next slowdown.
+
+### Separate kernel parity from scheduling differences
+
+Across the two uninstrumented launch pairs, 2025 of 2028 texts
+matched including controls. Compare differing prompts with
+float32 MLX-LM on the same weights. One parent launch matched
+the reference for burst zero, client two. Both parents matched
+it for burst 20, client seven. Both revised launches chose the
+other text on each prompt.
+
+To diagnose the differences, use the native token capture and
+[paired decision replay](inference-correctness.md#score-the-first-differing-greedy-token).
+With caching disabled, replay burst zero with 8, 4, 6, 7, 5 and
+3 clients and burst 20 with 8, 9, 10, 12 and 16. Match decoded
+text hashes to the automatic runs before scoring. The alternative
+sequences first differed at outputs three and six. The selected
+tokens ranked second, with respective gaps of 0.000750 and
+0.004589 logits. Both builds reproduced the runner-up at eight
+clients on the first input and sixteen on the second. Changing
+batch membership can change a greedy decision even when a
+fixed batch produces identical logits.
+
+Run the real-model checks with the 9B MLX4 directory and
+Qwen3.6-35B-A3B-4bit. All 602 dense vocabulary comparisons kept
+their top token with maximum total variation 0.000888. The routed
+checkpoint passed the merged expert tail test.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MLX" GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^Test(DenseMLX(ShortPrompt|PromptPeers)|MLX4MergedExpertTail)$' -count=1 -v
+```
