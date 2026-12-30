@@ -1820,6 +1820,13 @@ Compare complete output and response time in both cases.
      after concatenation. Isolate the kernel on identical plans and
      check that the wider batch adds throughput before recalibrating.
      [Qwen3.5 2B gate crossover](perf-notes-calibration.md#qwen35-2b-at-the-16-stream-boundary).
+156. Follow a projection through the recorder in dispatch order.
+     Check the stored type, packed dimensions and earlier returns
+     before widening a kernel threshold. Confirm the selected GPU
+     event and compare with the expanded result. Alternate shapes
+     within one process to catch incorrect pipeline reuse, then
+     separate first text from completion on the real server.
+     [Qwen3.8 27B recurrent projection](perf-notes-calibration.md#qwen38-27b-recurrent-projection).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

@@ -8852,3 +8852,99 @@ their top token. Maximum total variation was 0.000980.
 GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K' -count=1 -v
 go test ./backend/metal -run '^TestQwenNarrowQ8Gate$' -count=1
 ```
+
+## Qwen3.8 27B recurrent projection
+
+Check the stored type and the dimensions after loading. The local
+Qwen3.5 4B MTP file uses float32 for its separate gates. The 27B
+file in the table above has 48 recurrent layers with 5120 inputs
+and 96 packed Q8_0 outputs each. On M2 Pro, reuse the direct gate
+from 16 through 256 rows with 160 blocks per output. Key its pipeline
+by shape so loading the 2B, 9B and 27B in one process preserves the
+compiled loop bound. Keep the existing fallback for other shapes.
+
+Trace dispatch from the recorder entry point. An experiment extending
+the short matrix path for 5120 × 16384 above 64 rows gave essentially
+the same time at 128 rows (4.62 and 4.67 ms). The earlier FP32 path
+already accepts that projection. The 96-output gate falls below its
+512-output minimum and otherwise expands the weights on every call.
+
+Compare against `696ca8205` with Go 1.27.5 on the same M2 Pro.
+Copy the benchmark file to the parent for the same harness. Alternate
+parent, revision, revision, parent. Include recorder creation, command
+submission and GPU completion in each resident product.
+
+```sh
+go test ./backend/metal -run '^TestQwenNarrowQ8Gate$' -count=1
+go test ./backend/metal -run '^$' -bench '^BenchmarkMetalQ8Gate27B$' -benchtime=300ms
+```
+
+Median microseconds over two launches for each build follow.
+The two 256-row measurements on the direct path were 556 and
+298 µs. Treat the ratios as approximate.
+
+| Rows | Parent | Direct |
+| ---: | ---: | ---: |
+| 16 | 763 | 277 |
+| 32 | 805 | 298 |
+| 64 | 901 | 294 |
+| 96 | 892 | 313 |
+| 128 | 812 | 344 |
+| 192 | 842 | 380 |
+| 256 | 849 | 427 |
+
+### Single client with fresh calibration
+
+Use the same launch order with isolated homes and
+`--calibrate auto --no-mmproj`. Each plan selected one slot,
+512 prefill rows and between 67,328 and 72,704 KV tokens.
+Use the second token sequence from the short burst protocol
+with leading token `1000 + 100 * requestIndex` (zero based).
+Truncate the combined prompt to each length below and repeat
+the sweep once per launch, continuing the index. Request eight
+greedy tokens. All 48 paired responses matched and every prompt
+had zero cached tokens. Report median milliseconds to first
+nonempty text over four requests per length and build.
+
+| Prompt tokens | Parent | Direct |
+| ---: | ---: | ---: |
+| 8 | 162.0 | 163.3 |
+| 15 | 221.9 | 221.6 |
+| 16 | 245.8 | 222.6 |
+| 24 | 295.3 | 272.7 |
+| 32 | 357.8 | 335.3 |
+| 48 | 507.6 | 483.2 |
+| 64 | 640.0 | 616.2 |
+| 96 | 1066.8 | 1038.9 |
+| 128 | 1373.9 | 1326.8 |
+| 192 | 2007.4 | 1970.8 |
+| 256 | 2693.3 | 2584.3 |
+| 257 | 2619.0 | 2586.6 |
+
+The server timings used the initial implementation with a separate
+pipeline per width. The final implementation assigns those entries
+in the shape selector. The microbenchmark above uses that revision.
+The installed llama-server build `bb4caa754` stopped at load time
+looking for `blk.0.ssm_beta.weight` in this packed checkpoint.
+There is no peer timing for this file.
+
+### Fixed slots on 27B
+
+Repeat the 2B fixed-slot protocol with 16 greedy output tokens and
+six bursts per launch. Use 15, 16, 16 and 15 clients with four
+input tokens, then 16 clients with eight and sixteen input tokens.
+Divide the interval after everyone has text by 15 to estimate step
+time. Report medians in milliseconds over four bursts per build
+for the first two rows and two for the others.
+
+| Clients | Inputs each | Everyone has text | Estimated step | All finished |
+| ---: | ---: | ---: | ---: | ---: |
+| 15 | 4 | 1119 → 1057 | 239.2 → 238.2 | 4698 → 4625 |
+| 16 | 4 | 1266 → 1316 | 253.5 → 232.4 | 5079 → 4783 |
+| 16 | 8 | 2174 → 2169 | 241.6 → 224.3 | 5798 → 5533 |
+| 16 | 16 | 4051 → 3758 | 221.8 → 217.3 | 7377 → 7017 |
+
+All 188 paired texts matched. The improvement in completion time
+includes decode. At four input tokens and 16 clients, time until
+everyone saw text rose by 50 ms. Burst arrival and grouping affect
+that measurement.

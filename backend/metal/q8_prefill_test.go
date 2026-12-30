@@ -120,17 +120,24 @@ func TestQ8PrefillF32(t *testing.T) {
 
 // BenchmarkMetalQ8Prefill times a complete resident Q8_0 product, including GPU completion.
 func BenchmarkMetalQ8Prefill(b *testing.B) {
+	benchmarkQ8Prefill(b, 2048, 8192, []int{64, 65, 95, 127, 511, 1024})
+}
+
+func BenchmarkMetalQ8Gate27B(b *testing.B) {
+	benchmarkQ8Prefill(b, 5120, 96, []int{16, 32, 64, 96, 128, 192, 256})
+}
+
+func benchmarkQ8Prefill(b *testing.B, k, n int, sizes []int) {
 	dev := metal.Backend{}
 	if !metal.Available() {
 		b.Skip("requires Metal")
 	}
-	const k, n = 2048, 8192
 	w, err := dev.UploadDecodeWeight(q8PrefillBlocks(k, n), uint32(gguf.Q8_0), n, k)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer w.Close()
-	for _, rows := range []int{64, 65, 95, 127, 511, 1024} {
+	for _, rows := range sizes {
 		b.Run(fmt.Sprint(rows), func(b *testing.B) {
 			data := make([]float32, rows*k)
 			for i := range data {
