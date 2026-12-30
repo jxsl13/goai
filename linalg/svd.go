@@ -2,8 +2,11 @@ package linalg
 
 import (
 	"math"
+	"runtime"
 	"slices"
 
+	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -15,121 +18,47 @@ import (
 // A (never forming AᵀA), giving high relative accuracy even for tiny singular values. Returns fresh
 // f64 tensors; the input is not mutated.
 func SVD(a *tensor.Tensor) (u, s, v *tensor.Tensor, err error) {
+	return decompose(a, true)
+}
+
+// Callers that only use singular values can omit both vector matrices
+// and every rotation of V. These rotations never feed back into A.
+func decompose(a *tensor.Tensor, vectors bool) (u, s, v *tensor.Tensor, err error) {
 	m, n, err := shapeMN(a)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if m < n {
-		// SVD(A) from SVD(Aᵀ): Aᵀ = U'Σ'V'ᵀ ⇒ A = V'Σ'U'ᵀ, so U=V', V=U', s unchanged.
-		ut, st, vt, e := SVD(transposeT(a, m, n))
-		if e != nil {
-			return nil, nil, nil, e
+	wide := m < n
+	if wide {
+		a, err = a.Transpose(0, 1)
+		if err != nil {
+			return nil, nil, nil, err
 		}
-		return vt, st, ut, nil
+		m, n = n, m
 	}
-	// one-sided Jacobi on the columns of a working copy; V accumulates the right rotations.
-	// V is held TRANSPOSED in a flat [n*n] buffer — vT[i*n+k] is V[k][i] — because the rotation
-	// touches two COLUMNS of V, and transposed they are two contiguous rows. Held row-major it
-	// strode by n on every one of the 2n reads and 2n writes per rotation, which at n=192 was
-	// about a sixth of the whole factorization; the columns of A next to it were already
-	// contiguous for exactly this reason.
-	//
-	// Layout only: each entry takes the same two multiplies and one add, in the same order, from
-	// the same operands, so every bit of the result is unchanged. The transpose back happens once
-	// when the output is assembled.
-	col := toColMajor(a, m, n)
-	vT := make([]float64, n*n) // vT[i*n+k] = V[k][i]
-	for i := range n {
-		vT[i*n+i] = 1 // the identity is its own transpose
-	}
-	const tol = 1e-14
-	for range 100 { // sweeps until convergence (one-sided Jacobi converges in ~10)
-		off := 0.0
+	var vT []float64
+	if vectors {
+		vT = make([]float64, n*n)
 		for i := range n {
-			for j := i + 1; j < n; j++ {
-				ci, cj := col[i], col[j] // contiguous columns i,j (streamed by every loop below)
-				// THREE ACCUMULATORS, ONE PASS — and the two norms are not separable work. A
-				// profile attributes about half this function to the alpha and beta lines, which
-				// invites caching them and recomputing only after a rotation. That was measured
-				// and is 30 to 50%% SLOWER: this loop is bound by streaming the two columns, so
-				// the extra multiply-adds are free, while recomputing the norms after a rotation
-				// is a SECOND pass over the same memory. The cached form cannot win even in
-				// principle — a skipped pair still needs gamma, so it streams the columns either
-				// way. Do not retry it; fewer passes or fewer pairs are the only levers here.
-				//
-				// THE OBVIOUS REPAIR TO THAT ATTEMPT WAS ALSO TRIED, AND IS ALSO SLOWER. Keep a
-				// maintained nrm2[] and refresh the two entries INSIDE the rotation loop, from
-				// the values it is already writing. That adds no pass anywhere, so the earlier
-				// note's reasoning does not cover it — and it still lost: SVD_192x192 90.4 to
-				// 109.3 ms, SVD_128x128 26.0 to 30.8, SVDPCA 37.6 to 48.7, with Cholesky512 flat
-				// as a control. Bit-identical throughout (the refresh runs over ascending k with
-				// one accumulator on the same operands), so the digest test stayed green and only
-				// the clock disagreed.
-				//
-				// The reason generalizes past this function: alpha, beta and gamma are three
-				// INDEPENDENT chains over one streamed pair of columns, and independent chains
-				// interleave into the latency of a single chain. The three cost what one costs.
-				// Deleting two of them therefore buys nothing, while the rotation loop that
-				// absorbed the work gained two chains it did not have — a pure transfer of cost
-				// from a loop where it was free to one where it is not. Arithmetic is only worth
-				// removing from a loop that is throughput-bound, and a reduction over streamed
-				// memory usually is not.
-				var alpha, beta, gamma float64
-				//perfscan:ignore PS3010 SVD fit/analysis utility; callers Pinv/Rank/Cond only, no inference path
-				for k := range m {
-					alpha += ci[k] * ci[k]
-					beta += cj[k] * cj[k]
-					gamma += ci[k] * cj[k]
-				}
-				if alpha == 0 || beta == 0 {
-					continue // a zero column can't be rotated meaningfully
-				}
-				rel := math.Abs(gamma) / math.Sqrt(alpha*beta)
-				if rel > off {
-					off = rel
-				}
-				if rel <= tol {
-					continue // already orthogonal
-				}
-				// symmetric Jacobi rotation zeroing the (i,j) inner product; smaller root t=tanθ
-				zeta := (beta - alpha) / (2 * gamma)
-				var t float64
-				if zeta >= 0 {
-					t = 1 / (zeta + math.Sqrt(1+zeta*zeta))
-				} else {
-					t = -1 / (-zeta + math.Sqrt(1+zeta*zeta))
-				}
-				c := 1 / math.Sqrt(1+t*t)
-				sn := c * t
-				for k := range m { // rotate columns i,j of A (in place on their contiguous slices)
-					ai, aj := ci[k], cj[k]
-					ci[k] = c*ai - sn*aj
-					cj[k] = sn*ai + c*aj
-				}
-				vi, vj := vT[i*n:i*n+n], vT[j*n:j*n+n] // rows of vT = columns of V
-				for k := range n {
-					a, b := vi[k], vj[k]
-					vi[k] = c*a - sn*b
-					// Pin the contraction order. Go 1.27/arm64 otherwise fuses sn*a
-					// while Go 1.26/arm64 fuses c*b, changing iterative SVD bits.
-					vj[k] = svdRotateVSecond(c, b, sn, a)
-				}
-			}
-		}
-		if off <= tol {
-			break // all columns mutually orthogonal to working precision
+			vT[i*n+i] = 1
 		}
 	}
-	// singular values = final column norms; left vectors = normalized columns
+	var col [][]float64
 	sigma := make([]float64, n)
-	for j := range n {
-		cj := col[j]
-		var nrm float64
-		//perfscan:ignore PS3010 transposeT one-time copy; SVD utility, no hot caller
-		for k := range m {
-			nrm += cj[k] * cj[k]
+	disjoint := disjointSpectrum(a, m, n, sigma)
+	if vectors || !disjoint {
+		col = toColMajor(a, m, n)
+	}
+	if !disjoint {
+		jacobiSweeps(col, vT)
+		for j := range n {
+			cj := col[j]
+			var nrm float64
+			for k := range m {
+				nrm += cj[k] * cj[k]
+			}
+			sigma[j] = math.Sqrt(nrm)
 		}
-		sigma[j] = math.Sqrt(nrm)
 	}
 	// sort descending, permute U and V columns
 	order := make([]int, n)
@@ -149,11 +78,18 @@ func SVD(a *tensor.Tensor) (u, s, v *tensor.Tensor, err error) {
 		return 0
 	})
 
-	uMat := make([]float64, m*n)
-	sVec := make([]float64, n)
-	vOut := make([]float64, n*n)
+	s = tensor.New(tensor.F64, tensor.Shape{n})
+	sVec := s.Storage().F64()
 	for jj, j := range order {
 		sVec[jj] = sigma[j]
+	}
+	if !vectors {
+		return nil, s, nil, nil
+	}
+	u = tensor.New(tensor.F64, tensor.Shape{m, n})
+	v = tensor.New(tensor.F64, tensor.Shape{n, n})
+	uMat, vOut := u.Storage().F64(), v.Storage().F64()
+	for jj, j := range order {
 		cj := col[j]
 		for k := range m {
 			if sigma[j] > 0 {
@@ -165,39 +101,179 @@ func SVD(a *tensor.Tensor) (u, s, v *tensor.Tensor, err error) {
 			vOut[k*n+jj] = vT[j*n+k]
 		}
 	}
-	return tensor.FromFloat64(tensor.Shape{m, n}, uMat),
-		tensor.FromFloat64(tensor.Shape{n}, sVec),
-		tensor.FromFloat64(tensor.Shape{n, n}, vOut), nil
+
+	if wide {
+		return v, s, u, nil
+	}
+	return u, s, v, nil
 }
 
-// transposeT returns the n×m transpose of the m×n tensor a.
-func transposeT(a *tensor.Tensor, m, n int) *tensor.Tensor {
-	d := make([]float64, m*n)
-	for i := range n {
-		//perfscan:ignore PS1005 one-time col-major copy, sweep-dominated; SVD utility
-		for j := range m {
-			d[i*m+j] = a.AtF64(j, i)
+// One-hot and diagonal inputs already have orthogonal columns. A row
+// with two nonzeros disproves this shortcut, usually on the first row.
+// Restrict the shortcut to ordinary scales so that products of nonzero
+// squared norms are finite and nonzero in the original convergence test.
+func disjointSpectrum(a *tensor.Tensor, m, n int, sigma []float64) bool {
+	if n < 4 {
+		return false
+	}
+	st := a.Strides()
+	switch a.Dtype() {
+	case tensor.F64:
+		return disjointColumns(a.Storage().F64()[a.Offset():], m, n, st[0], st[1], sigma)
+	case tensor.F32:
+		return disjointColumns(a.Storage().F32()[a.Offset():], m, n, st[0], st[1], sigma)
+	default:
+		return false
+	}
+}
+
+func disjointColumns[T float32 | float64](data []T, m, n, sy, sx int, sigma []float64) bool {
+	for i := range m {
+		seen := false
+		pos := i * sy
+		for j := range n {
+			x := float64(data[pos])
+			pos += sx
+			if x == 0 {
+				continue
+			}
+			if seen {
+				return false
+			}
+			seen = true
+			sigma[j] += x * x
 		}
 	}
-	return tensor.FromFloat64(tensor.Shape{n, m}, d)
+	for j, v := range sigma {
+		if v != 0 && !(v >= 0x1p-500 && v <= 0x1p500) {
+			return false
+		}
+		sigma[j] = math.Sqrt(v)
+	}
+	return true
 }
 
-// toColMajor copies the m×n input into a COLUMN-major working buffer: col[j] is column j
-// as one contiguous length-m slice. The one-sided Jacobi body is entirely column-oriented
-// (every dot-product and rotation runs down the m rows of two columns), so this layout lets
-// each inner loop stream two contiguous arrays instead of striding across m separate row
-// slices — the cache-locality win for tall (m≫n) matrices. Same values as toRect, just
-// transposed, so the k-accumulation order and every float64 result are bit-identical.
+const jacobiTolerance = 1e-14
+
+// A column participates first as j in (0,j)...(j-1,j), then as i in
+// (i,i+1)...(i,n-1). The sum of the two block indices is nondecreasing
+// along that sequence. Distinct block pairs with the same sum share no
+// columns, so each wave can run concurrently in the original per-column
+// order. A barrier separates consecutive waves.
+func jacobiSweeps(col [][]float64, vT []float64) {
+	n, m := len(col), len(col[0])
+	if n < 24 || m*n*n < 1<<18 || runtime.GOMAXPROCS(0) == 1 || parallel.Workers() == 1 {
+		for range 100 {
+			if jacobiBlock(col, vT, 0, n, 0, n) <= jacobiTolerance {
+				return
+			}
+		}
+		return
+	}
+	tile := max(4, min(24, int(math.Sqrt(32768/float64(m)))))
+	blocks := (n + tile - 1) / tile
+	maxima := make([]float64, blocks)
+	// Rows waits for all readers before the next wave changes these bounds.
+	var wave, start int
+	run := func(lo, hi int) {
+		for k := lo; k < hi; k++ {
+			left := start + k
+			right := wave - left
+			maxima[k] = jacobiBlock(col, vT, left*tile, min(n, (left+1)*tile), right*tile, min(n, (right+1)*tile))
+		}
+	}
+	for range 100 {
+		var off float64
+		for wave = 0; wave < 2*blocks-1; wave++ {
+			start = max(0, wave-blocks+1)
+			count := wave/2 - start + 1
+			parallel.Rows(count, run)
+			off = max(off, slices.Max(maxima[:count]))
+		}
+		if off <= jacobiTolerance {
+			return
+		}
+	}
+}
+
+func jacobiBlock(col [][]float64, vT []float64, i0, i1, j0, j1 int) float64 {
+	n, m := len(col), len(col[0])
+	var off float64
+	for i := i0; i < i1; i++ {
+		for j := max(j0, i+1); j < j1; j++ {
+			ci, cj := col[i], col[j] // contiguous columns i,j (streamed by every loop below)
+			// These independent sums share one streaming pass. Prior tests
+			// that refreshed norms inside the rotation increased SVD_192x192
+			// time from 90.4 to 109.3 ms and SVDPCA from 37.6 to 48.7 ms.
+			var alpha, beta, gamma float64
+			//perfscan:ignore PS3010 SVD fit/analysis utility; callers Pinv/Rank/Cond only, no inference path
+			for k := range m {
+				alpha += ci[k] * ci[k]
+				beta += cj[k] * cj[k]
+				gamma += ci[k] * cj[k]
+			}
+			if alpha == 0 || beta == 0 {
+				continue // a zero column can't be rotated meaningfully
+			}
+			rel := math.Abs(gamma) / math.Sqrt(alpha*beta)
+			if rel > off {
+				off = rel
+			}
+			if rel <= jacobiTolerance {
+				continue // already orthogonal
+			}
+			// symmetric Jacobi rotation zeroing the (i,j) inner product; smaller root t=tanθ
+			zeta := (beta - alpha) / (2 * gamma)
+			var t float64
+			if zeta >= 0 {
+				t = 1 / (zeta + math.Sqrt(1+zeta*zeta))
+			} else {
+				t = -1 / (-zeta + math.Sqrt(1+zeta*zeta))
+			}
+			c := 1 / math.Sqrt(1+t*t)
+			sn := c * t
+			for k := rotatePairs(ci, cj, c, sn); k < m; k++ {
+				ai, aj := ci[k], cj[k]
+				ci[k] = c*ai - sn*aj
+				cj[k] = sn*ai + c*aj
+			}
+
+			if vT == nil {
+				continue
+			}
+			vi, vj := vT[i*n:i*n+n], vT[j*n:j*n+n] // rows of vT = columns of V
+			for k := rotatePairs(vi, vj, c, sn); k < n; k++ {
+				a, b := vi[k], vj[k]
+				vi[k] = c*a - sn*b
+				// Pin the contraction order. Go 1.27/arm64 otherwise fuses sn*a
+				// while Go 1.26/arm64 fuses c*b, changing iterative SVD bits.
+				vj[k] = svdRotateVSecond(c, b, sn, a)
+			}
+		}
+	}
+	return off
+}
+
+// Pack a transposed view into one contiguous workspace. A wide input
+// already has its original rows in the required order.
 func toColMajor(a *tensor.Tensor, m, n int) [][]float64 {
-	c := make([][]float64, n)
-	for j := range n {
-		//perfscan:ignore PS2008,PS3064 resource-only alloc/invariant, no wall-clock | SVD utility, no inference/training caller
-		c[j] = make([]float64, m)
-		//perfscan:ignore PS1005,PS4006 toColMajor one-time input copy, sweep-dominated; utility | flatten proven class but SVD has no hot-path caller
-		for k := range m {
-			//perfscan:ignore PS3016 SVD decomposition utility, no inference/training caller
-			c[j][k] = a.AtF64(k, j)
+	buf := make([]float64, n*m)
+	col := make([][]float64, n)
+	for j := range col {
+		col[j] = buf[j*m : (j+1)*m : (j+1)*m]
+	}
+	st := a.Strides()
+	switch a.Dtype() {
+	case tensor.F64:
+		strided.GatherMatrix(buf, a.Storage().F64(), n, m, m, st[1], st[0], a.Offset())
+	case tensor.F32:
+		strided.GatherMatrix(buf, a.Storage().F32(), n, m, m, st[1], st[0], a.Offset())
+	default:
+		for j := range n {
+			for i := range m {
+				col[j][i] = a.AtF64(i, j)
+			}
 		}
 	}
-	return c
+	return col
 }
