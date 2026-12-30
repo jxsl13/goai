@@ -1938,6 +1938,13 @@ Compare complete output and response time in both cases.
      each branch with independent full prefill, including every
      split point between the projection tile and page boundary.
      [Share the first partial KV page](perf-notes-calibration.md#share-the-first-partial-kv-page).
+172. Vary how many matching rows the scheduler actually copies.
+     Treat header length and copy length as separate variables.
+     Keep every failed prompt in the comparison. Reset the KV pool
+     between variants and fix admission order for score checks.
+     After choosing a split, repeat in reverse launch order and
+     test new headers and suffixes that were held out of selection.
+     [Bound the Qwen3-8B first-page copy](perf-notes-calibration.md#bound-the-qwen3-8b-first-page-copy).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

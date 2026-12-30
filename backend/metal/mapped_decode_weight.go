@@ -71,24 +71,25 @@ func (w *mappedDecodeWeight) CanReducePrefillRows(rows, tile int) bool {
 		C.mtl_can_reduce_prefill_rows(C.int(rows), C.int(tile), C.int(w.k), C.int(w.n), C.int(w.qt)) != 0
 }
 
-// CanForkFirstPage reports whether splitting a prompt before its first
-// full KV page passed the score checks for this down projection.
-// The 4096-wide Qwen3 changed a greedy token at a 27-row split.
-func (w *mappedDecodeWeight) CanForkFirstPage() bool {
+// FirstPageForkRows reports the minimum common header and maximum
+// number of rows to copy when prompts diverge inside the first page.
+func (w *mappedDecodeWeight) FirstPageForkRows() (minShared, copyLimit int) {
 	if w.qt != qtQ6_K || DeviceName() != "Apple M2 Pro" {
-		return false
+		return 0, 0
 	}
-	switch w.model.Metadata["general.architecture"] {
-	case "qwen3":
-		return w.n == 2560 && w.k == 9728
-	case "granite":
-		return w.n == 2560 && w.k == 8192
-	case "qwen2":
-		return w.n == 3584 && w.k == 18944
-	case "phi3":
-		return w.n == 3072 && w.k == 8192
+	arch, _ := w.model.Metadata["general.architecture"].(string)
+	switch {
+	case arch == "qwen3" && w.n == 4096 && w.k == 12288:
+		// Use the measured two-tile plus one dot-product row split.
+		// Copying the whole header changed a greedy token at 27 rows.
+		return 17, 17
+	case arch == "qwen3" && w.n == 2560 && w.k == 9728,
+		arch == "granite" && w.n == 2560 && w.k == 8192,
+		arch == "qwen2" && w.n == 3584 && w.k == 18944,
+		arch == "phi3" && w.n == 3072 && w.k == 8192:
+		return 8, 31
 	}
-	return false
+	return 0, 0
 }
 
 // ShortPrefillTile reports the row count that can project this mapped
