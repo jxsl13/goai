@@ -1207,6 +1207,15 @@ right-hand sides took 0.329 ms in GoAI, 0.926 ms with LAPACK dgels,
 QR and on the 8192×8 QR case. LAPACK led on the 8192×8 solve.
 [QR and solve results, accuracy checks and reproduction](internal/benchcompare/leadership/evidence/m2-qr-20261230/README.md).
 
+### Cholesky factorization and solves
+
+At a 12-worker limit on M2 Pro, solving a dense-input 1024×1024
+positive-definite system with 13 subdiagonals and eight right-hand
+sides took 0.352 ms in GoAI and 6.127 ms with SciPy's dense solver.
+SciPy took 0.182 ms with the band prepacked. On an unstructured
+1024×1024 input, SciPy led on factorization at 2.282 ms versus 8.683 ms.
+[Timing logs, memory and residuals](internal/benchcompare/leadership/evidence/m2-cholesky-20261230/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6
