@@ -252,7 +252,7 @@ func (m *KNNClassifier) Fit(x [][]float64, y []int) error {
 	m.yi = yi
 	m.classes = classes
 	m.nFeat = d
-	m.search = newKNNSearch(x, m.cfg)
+	m.search = newKNNClassifierSearch(x, m.cfg)
 	m.fitted = true
 	return nil
 }

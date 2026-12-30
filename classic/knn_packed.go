@@ -30,7 +30,7 @@ func newPackedKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
 	if cfg.metric != KNNEuclidean || cfg.k > knnTile {
 		return nil
 	}
-	p := newPackedIndex(x)
+	p := buildPackedIndex(x, knnMinPackedFeatures(len(x)))
 	if p == nil {
 		return nil
 	}
@@ -39,12 +39,36 @@ func newPackedKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
 	return p.nearest
 }
 
+// Full scans become more expensive relative to tree pruning as n grows.
+// Native byte dot products cross over earlier than portable word scoring.
+func knnMinPackedFeatures(n int) int {
+	switch {
+	case n <= 4096:
+		if knnLaneBits == 8 {
+			return 6
+		}
+		return 8
+	case n <= 65536:
+		if knnLaneBits == 8 {
+			return 10
+		}
+		return 12
+	default:
+		return 16
+	}
+}
+
+// Radius queries in DBSCAN have a different crossover.
 func newPackedIndex(x [][]float64) *packedKNN {
+	return buildPackedIndex(x, 16)
+}
+
+func buildPackedIndex(x [][]float64, minFeatures int) *packedKNN {
 	if len(x) < 256 || !knnPackedAvailable {
 		return nil
 	}
 	d := len(x[0])
-	if d < 16 || d > 128 {
+	if d < minFeatures || d > 128 {
 		return nil
 	}
 	stride := (len(x) + 255) / 256

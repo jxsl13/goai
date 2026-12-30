@@ -363,12 +363,7 @@ func (h *knnHeap) ranked() []neighbour {
 	// Preserve the visitation order around unordered distances. For
 	// ordinary large neighborhoods use an O(k log k) comparison sort.
 	if len(out) > 48 && !slices.ContainsFunc(out, func(v neighbour) bool { return math.IsNaN(v.dist) }) {
-		slices.SortFunc(out, func(a, b neighbour) int {
-			if a.dist != b.dist {
-				return cmp.Compare(a.dist, b.dist)
-			}
-			return cmp.Compare(a.idx, b.idx)
-		})
+		slices.SortFunc(out, compareNeighbors)
 		return out
 	}
 	for i := 1; i < len(out); i++ {
@@ -450,6 +445,13 @@ type knnHeap struct {
 
 func (h *knnHeap) full() bool     { return len(h.items) >= h.k }
 func (h *knnHeap) worst() float64 { return h.items[0].dist }
+
+func compareNeighbors(a, b neighbour) int {
+	if a.dist != b.dist {
+		return cmp.Compare(a.dist, b.dist)
+	}
+	return cmp.Compare(a.idx, b.idx)
+}
 
 // worseThan reports whether a ranks strictly after b under (dist, idx) order —
 // i.e. a is a "larger" (worse) neighbour than b.
