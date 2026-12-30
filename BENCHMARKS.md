@@ -1359,6 +1359,13 @@ with its default settings. Gray and straight-alpha inputs also matched
 Pillow byte for byte and ran faster at both worker counts.
 [Resampling measurements and reproduction](internal/benchcompare/leadership/evidence/m2-resample-20261230/README.md).
 
+With ARM64 vector conversion, one Go worker produced float32 planes from
+720p RGBA in 0.499 ms and grayscale in 0.425 ms. NumPy took 1.205 and
+0.631 ms. Normalizing a transposed float32 image to a contiguous output
+took 0.915 ms versus 2.608 ms in NumPy. The float64 crop was close at
+1.211 versus 1.239 ms.
+[Normalization comparisons, memory costs and reproduction](internal/benchcompare/leadership/evidence/m2-vision-planes-20261230/README.md).
+
 ### ViT inference graph on M2 Pro
 
 The default Metal build can run an eligible batched ViT forward in one

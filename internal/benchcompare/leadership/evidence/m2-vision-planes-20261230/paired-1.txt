@@ -1,0 +1,160 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	      22	   6263006 ns/op	11059584 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	      27	   5328744 ns/op	17203904 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	      15	   9432286 ns/op	22119104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/full         	      20	   6509092 ns/op	22118784 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	      22	   6473848 ns/op	34407104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      14	   9219759 ns/op	44237504 B/op	      11 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	     121	   1173382 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     217	    669314 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      66	   2170465 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	      16	   8431964 ns/op	11059552 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	     290	    436660 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	     265	    516946 ns/op	 8602048 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	     139	    998676 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/full         	     164	    864050 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	     100	   1258652 ns/op	17203648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      58	   2847830 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	     189	    946776 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     172	    712891 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      52	   4479678 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	       9	  15511852 ns/op	11059552 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	     319	    501418 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	     100	   3886497 ns/op	 8602048 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	      33	   8503173 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/full         	     100	   1255351 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	     100	   1721996 ns/op	17203648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      40	   7715601 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	      25	   5965588 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     144	   1226747 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      18	   6854625 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	      14	   9145247 ns/op	11059552 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	      19	   8579110 ns/op	11059584 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	      21	   8370698 ns/op	17203904 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	      12	  13360236 ns/op	22119104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/full         	      14	   9931086 ns/op	22118784 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	      20	   7107140 ns/op	34407104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      14	  13818714 ns/op	44237504 B/op	      11 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	      39	   3182456 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     100	   1548974 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      58	   2319490 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	      15	   8885536 ns/op	11059552 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	      22	   6431911 ns/op	11059584 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	      25	   6019847 ns/op	17203904 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	      14	   9718762 ns/op	22119104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/full         	      18	   7303734 ns/op	22118784 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	      21	   6679696 ns/op	34407104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      14	  11544173 ns/op	44237504 B/op	      11 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	     109	   1304532 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     192	    778226 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      57	   2432862 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	      15	   9250300 ns/op	11059552 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	     240	    609033 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	     205	    668121 ns/op	 8602048 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	     100	   1219909 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/full         	     135	   1037740 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	     100	   1533486 ns/op	17203648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      42	   3008505 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	     267	    557517 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     272	    479821 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      55	   2354887 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	      15	   8662517 ns/op	11059552 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	     270	    532886 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	     200	    651686 ns/op	 8602048 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	     100	   1240730 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/full         	     147	    983080 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	     100	   1590371 ns/op	17203648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      64	   3142326 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	     230	    575573 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     326	    489279 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      61	   2400690 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	      15	   8770586 ns/op	11059552 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	      21	   6931391 ns/op	11059584 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	      24	   5864432 ns/op	17203904 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	      15	   9132272 ns/op	22119104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/full         	      19	   7379660 ns/op	22118784 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	      21	   6800048 ns/op	34407104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      13	  10059625 ns/op	44237504 B/op	      11 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	     115	   1254120 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     200	    712417 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      60	   2410111 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	      15	   9158956 ns/op	11059552 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	      21	   6632036 ns/op	11059584 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	      25	   5705027 ns/op	17203904 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	      14	   9237196 ns/op	22119104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/full         	      19	   6909507 ns/op	22118784 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	      21	   6663849 ns/op	34407104 B/op	      11 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      14	   9876458 ns/op	44237504 B/op	      11 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	     112	   1269113 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     190	    753818 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      62	   2316244 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	      15	   8840856 ns/op	11059552 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionNormalize/f32/full         	     249	    549318 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/crop         	     278	    527957 ns/op	 8602048 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f32/transpose    	     144	    976680 ns/op	11059648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/full         	     158	    894429 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/crop         	     124	   1153147 ns/op	17203648 B/op	       5 allocs/op
+BenchmarkVisionNormalize/f64/transpose    	      50	   2500142 ns/op	22118848 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor         	     274	    533947 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor         	     344	    418645 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      62	   2354985 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor        	      15	   9090519 ns/op	11059552 B/op	       5 allocs/op
+PASS
