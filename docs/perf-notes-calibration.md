@@ -9904,3 +9904,103 @@ The following SHA-256 values identify the GGUFs and both Qwen3.5-9B-4bit shards.
 - `Qwen3.5-4B-MTP-Q4_K_M.gguf` `3874209241c9a397e2f62cd3f70f80fd2dfbf0dfccb6838416bdb48a714e8630`
 - `model-00001-of-00002.safetensors` `a68b87558c6ef43f74c2bd63ce7e9092ceddc3101f3def0030774bae5f42aadd`
 - `model-00002-of-00002.safetensors` `b0a770bf8469c7f3f18756a0e0283f1c1174344a83e059a4e483f6af4907352d`
+
+## Finish short MLX4 replies before a cold prefill
+
+Compare `a5d651581` with the revised scheduler using Go 1.27.5
+and the 19-core M2 Pro. Use the same Qwen3.5 checkpoints and
+[streaming setup](#collect-longer-prefixes-before-separate-scoring)
+as the preceding experiment.
+
+### Test the cost of waiting for everyone
+
+First try collecting eight clients for two passes. Splitting
+each prefix at 64 rows changed greedy tokens on all three
+eligible checkpoints in the independent score sweep. For each
+length from 65 through 128, compare eight grouped logits and
+eight restored rows with individual prefill. Keeping four
+whole prefixes per pass avoided those changes on 2B Q4_K_M
+and 9B MLX4 but still failed two comparisons on 9B Q4_K_M.
+
+Even where the scores passed, waiting for both passes before
+sampling penalized early clients. With automatic calibration,
+use four bursts per build at each of 72, 80, 96, 112 and 128
+tokens, eight simultaneous clients and eight greedy outputs.
+On 9B MLX4 the median time until everyone saw text fell from
+2310.9 to 1929.9 ms, but the mean across clients rose from
+1760.0 to 1972.8 ms. On 2B the mean rose from 527.0 to
+561.8 ms. Reject both collection changes.
+
+### Hold arrival order constant
+
+Launch the revised server, parent, parent and revision with
+fresh calibration directories. All selected 16 slots, 512
+prompt rows and 31 mixed rows. Use the 9B MLX4 checkpoint.
+Start one to four clients together, then send another four
+120 ms later during the first prefill. Use distinct first
+token IDs to prevent prefix hits. Warm each shape once with
+eight outputs and run two measured sweeps per launch.
+
+Four fresh 96-token inputs need 380 prefix rows. Eight decode
+steps could process at most 248 mixed rows, leaving another
+prompt pass. Finish the earlier short replies and run the
+four prefixes together. Only defer when the prefixes fit the
+prompt budget and exceed the available mixed rows. Limit this
+to 65–128 token prompts, at most eight output tokens in the
+active group and at most 32 mixed rows per step. A partial
+prefix, intervening checkpoint or new decode behind the
+waiting group prevents the deferral. No admission window or
+per-step row budget changes.
+
+Measure elapsed milliseconds from earliest send to final
+nonempty text. Average each group's last response and the
+mean across clients separately. Use 96 input tokens for one
+to three initial clients. For four initial clients pool 80,
+96 and 128 tokens. Each input length has four paired bursts
+per output length.
+
+| Earlier clients | Outputs | Earlier last, parent → revised | Later last, parent → revised | All clients mean, parent → revised |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 8 | 1128.4 → 483.9 | 1875.6 → 1776.5 | 1707.9 → 1499.6 |
+| 2 | 8 | 1361.5 → 759.8 | 2128.0 → 2051.5 | 1857.1 → 1596.2 |
+| 3 | 8 | 1624.2 → 1071.8 | 2411.2 → 2366.6 | 2060.8 → 1788.4 |
+| 4 | 4 | 1439.1 → 1171.7 | 2356.9 → 2340.0 | 1897.8 → 1755.7 |
+| 4 | 8 | 1883.3 → 1350.4 | 2710.8 → 2696.2 | 2285.6 → 2000.6 |
+
+At four plus four clients and eight outputs the later group
+lost 29.9 ms at 80 tokens but gained 44.9 ms at 96 and 28.8 ms
+at 128. Mean first text across clients fell from 1752.8 to
+1713.4 ms. Include 64-token inputs with four and eight outputs
+and 96-token inputs with two and sixteen outputs as additional
+checks. All 464 paired response hashes matched. Leave GGUF
+unchanged. In a separate fixed-slot screen the later group on
+9B Q4_K_M finished 151 ms later with eight outputs.
+
+### Check simultaneous arrivals and replay
+
+Repeat with simultaneous arrivals, eight output tokens and
+the opposite launch order. Use four clients at 128 tokens,
+six at 80, eight at 64, 65, 72, 80, 96, 112, 128 and 129, and
+twelve at 80. Run a cold request, exact repeat and five-token
+extension for each client. Median time to first text for all
+eight clients at 65–128 tokens was 1967.4 versus 1969.7 ms.
+At 96 tokens alone the median rose from 2125.8 to 2312.5 ms
+across four bursts while mean client time fell from 1812.2
+to 1750.4 ms. Simultaneous sends do not guarantee the same
+split between active and waiting clients. This policy does
+not resolve the general eight-client slowdown.
+
+Of 1032 paired texts, two extensions differed. The affected
+clients restored 111 and 79 rows, respectively, so their
+prefixes were ineligible. Across the simultaneous runs here
+and in the earlier two-pass experiment, the unmodified parent
+produced both hashes for each prompt. Independent MLX-LM
+replay with float32 model dtype matched one of two parent
+launches and neither revised launch for the first prompt,
+and both parent launches and one revised launch for the
+second. The cause of the existing variation remains open.
+
+The grouped and restored score sweep retained all 2200 top
+tokens with maximum total variation 0.000985. Reproduce with
+`TestDenseMLXPromptPeers` above. Use `TestDenseBurstFinishShortReplies`
+to check scheduling, budget limits and fallback cases.

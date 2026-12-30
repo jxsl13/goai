@@ -1906,6 +1906,14 @@ Compare complete output and response time in both cases.
      added length for each checkpoint. A small distance can still
      reverse the top two scores.
      [Collect longer prefixes before separate scoring](perf-notes-calibration.md#collect-longer-prefixes-before-separate-scoring).
+168. Measure who benefits when a burst exceeds one prefill pass.
+     A faster last response can hide higher latency for most clients.
+     Record first and final text per client. Then stagger two groups
+     so the second reaches the scheduler during the first prefill.
+     Compare the rows left to process with the mixed rows available
+     before decode finishes. Check each group, the mean across all
+     clients and the slowest response at each output length.
+     [Finish short MLX4 replies before a cold prefill](perf-notes-calibration.md#finish-short-mlx4-replies-before-a-cold-prefill).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

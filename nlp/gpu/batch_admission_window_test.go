@@ -444,3 +444,80 @@ func TestDenseBurstRestoredRows(t *testing.T) {
 		})
 	}
 }
+
+// A small mixed step would split a group that fits one prompt pass.
+func TestDenseBurstFinishShortReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name                                   string
+		active, length, outputs, chunk, budget int
+		deferGroup                             bool
+	}{
+		{"one", 1, 96, 8, 31, 512, true},
+		{"four", 4, 128, 8, 32, 508, true},
+		{"five", 5, 96, 8, 31, 512, false},
+		{"extension", 4, 117, 8, 31, 512, false},
+		{"budget", 4, 128, 8, 32, 507, false},
+		{"long-reply", 4, 96, 9, 31, 512, false},
+		{"fits-mixed", 4, 65, 8, 32, 512, false},
+		{"short", 4, 64, 8, 31, 512, false},
+		{"large", 4, 129, 8, 31, 512, false},
+		{"wide-chunk", 4, 96, 8, 33, 512, false},
+		{"other-format", 4, 96, 8, 31, 512, false},
+		{"partial", 4, 96, 8, 31, 512, false},
+		{"new-decode", 4, 96, 8, 31, 512, false},
+		{"dependency", 4, 96, 8, 31, 512, false},
+		{"checkpoint", 4, 96, 8, 31, 512, false},
+		{"blocked", 4, 96, 8, 31, 512, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &batchedMetalDecoder{
+				model: &Decoder{d: 4096, qwen35: &qwen35Decoder{}},
+				paged: &metalPagedKV{}, mlx4PromptPeers: tc.name != "other-format",
+			}
+			b := batchIteration{mixed: d}
+			running := make([]*scheduledBatchRequest, tc.active+4)
+			for i := range running {
+				r := &scheduledBatchRequest{
+					stream:  &BatchStream{tokens: make(chan BatchToken, 1)},
+					history: make([]int, tc.length), promptLen: tc.length, end: tc.length + tc.outputs,
+				}
+				if i < tc.active {
+					r.pos = tc.length - 1
+				}
+				running[i] = r
+			}
+			last := running[len(running)-1]
+			switch tc.name {
+			case "extension":
+				last.pos = 111
+			case "partial":
+				last.pos = 1
+			case "new-decode":
+				running[0], running[tc.active] = running[tc.active], running[0]
+			case "blocked":
+				running[0].stream.tokens <- BatchToken{}
+			case "dependency":
+				b.prefillWait = make([]bool, len(running))
+				b.prefillWait[len(running)-1] = true
+			case "checkpoint":
+				b.prefillEnd = make([]int, len(running))
+				b.prefillEnd[len(running)-1] = 32
+			}
+			b.build(running, 512, tc.budget, tc.chunk, true, true, 2048)
+			if (len(b.prefill) == 0) != tc.deferGroup || len(b.ready) == 0 {
+				t.Fatalf("ready %d, prefill %d", len(b.ready), len(b.prefill))
+			}
+			if tc.deferGroup {
+				b.build(running[tc.active:], 512, tc.budget, tc.chunk, true, true, 2048)
+				if len(b.prefill) != 4 {
+					t.Fatalf("prefilled %d prompts after drain", len(b.prefill))
+				}
+				for i := range b.prefill {
+					if len(b.groups[i]) != tc.length-1 {
+						t.Fatalf("prefix %d has %d rows", i, len(b.groups[i]))
+					}
+				}
+			}
+		})
+	}
+}
