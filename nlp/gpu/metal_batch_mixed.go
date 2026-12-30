@@ -29,6 +29,11 @@ func (b *batchedMetalDecoder) mixedPromptRows(decodeRows, limit, pending int) in
 	// rows. Keep at least seven eighths of the prompt allowance and
 	// avoid splitting a prompt that would otherwise finish this pass.
 	tile := b.denseTile
+	// Mapped Qwen3 pays for a fifth eight-row tile if the default
+	// prompt chunk is full before counting the active streams.
+	if limit == qwenMixedRows && b.qwen3PromptPeers() {
+		tile = qwenMixedRows
+	}
 	if tile > 0 && limit >= 32 && limit < 2*tile {
 		tile = 16
 	}

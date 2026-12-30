@@ -12274,3 +12274,124 @@ GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseFirstPageFork$' 
 GOAI_TEST_QWEN3_Q4_K="$QWEN8B" go test ./nlp/gpu -run '^TestQwen3(FirstPageDecisions|ShortHeaderForks)$' -count=1 -v
 go test -race ./nlp/gpu -run '^TestShortFirstPageForkLimit|^TestFirstPagePromptFork|^TestConcurrentPromptTailPolicy' -count=10
 ```
+
+## Qwen3 mixed prefill alignment
+
+At `096efc4fa`, the [longer private continuations](#automatic-and-held-out-comparisons)
+could reach the earliest client much later than an unrelated
+prompt. A prequeued burst and a prompt arriving while another
+client decodes exercise different code. Measure them separately.
+
+### Check the first-client tradeoff
+
+Use Qwen3-8B-Q4_K_M on a 19-core M2 Pro with Go 1.27.5.
+For the prequeued experiment, use the long private continuation
+formula above with eight slots, 512 tokens per slot and eight
+greedy outputs. Queue every client before starting the scheduler.
+Vary the common length through 8, 8, 10, 12, 13, 16, 9, 11,
+14 and 15 with b equal to the zero-based trial number. Discard
+the first trial. Measure all clients from one start time and
+record each gap between successive outputs. Report median ms
+across the remaining nine bursts.
+
+| Trial | Earliest | Mean | All clients | Finish | Worst gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent | 921.7 | 921.7 | 921.7 | 1222.1 | 43.8 |
+| Limit first private pass to 128 | 518.3 | 847.5 | 1049.7 | 1342.6 | 120.8 |
+| Also align mixed rows | 493.8 | 803.2 | 1004.0 | 1290.5 | 100.0 |
+| Score the first complete prompts within 128 rows | 367.9 | 790.4 | 1068.9 | 1359.9 | 100.2 |
+
+The staged passes moved work into the streaming interval.
+They delayed group completion and increased the longest gap.
+Keep the existing prompt-only schedule. For a live mixed
+pass, 32 prompt rows plus one to four decode rows can require
+a fifth eight-row projection tile. Use the existing dense
+alignment rule on the mapped Qwen3 paged F16 path at the
+32-row limit. Charge decoding rows against that limit,
+retain at least 28 prompt rows and keep the original limit
+if the longest prompt would otherwise need one more step
+to finish from this pass.
+
+### Interrupt active streams
+
+Use the [Qwen3 models](#short-qwen3-prompt-groups), streaming
+completions, temperature zero, repetition penalty one, prompt
+reuse disabled and EOS ignored. Prime with 32 inputs and
+four outputs. Start k clients together, each with eight
+input IDs and 24 outputs. Once all have received nonempty
+text, send one more prompt requesting four outputs. Include
+only gaps between nonempty text events on the original
+streams that overlap the wait for the incoming first text.
+
+Use prompt ID `1000 + 100*r + i`, the first L−2 IDs of the
+[cycled sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+continued to 187 and repeated as needed, and ID 13. Use
+r=0 for warmup, then increment r per interruption. Client i
+starts at zero and the incoming client uses i=k.
+
+First disable calibration and speculation. Use 16 slots,
+16,384 unified KV tokens and 2,048 tokens per request.
+For k=1, 2 and 4 visit lengths 257, 513, 288 and 480. Run
+parent then revision on 8B and reverse the order on 4B.
+At four active streams the 4B incoming first-text median
+rose from 940 to 960 ms, while completion fell from 1,158
+to 1,131 ms. All 80 paired texts matched.
+
+Repeat with fresh automatic plans on GoAI and lengths 257,
+481 and 513 for k=1, 2, 3 and 4. Run parent, revision,
+revision, parent on 8B and reverse the order on 4B. Both
+models selected 16 slots and 32 mixed prompt rows. Compare
+with llama-server build 10566 using 16 slots, 32,768 unified
+KV tokens, full GPU offload and flash attention.
+
+Report medians over 24 GoAI interruptions per build and
+model and 12 per peer. Start the clock when sending the
+new request. First measures its first text. Finish measures
+the latest final text of any stream. Take the longest and
+the mean gap per interruption before computing medians.
+All times are in milliseconds.
+
+| Model and build | First | Finish | Worst gap | Mean gap |
+| --- | ---: | ---: | ---: | ---: |
+| 4B parent | 1158.8 | 1306.5 | 76.7 | 65.7 |
+| 4B revised | 1142.7 | 1250.8 | 73.9 | 59.6 |
+| 4B llama.cpp | 890.1 | 1505.4 | 853.6 | 407.9 |
+| 8B parent | 1980.7 | 2230.9 | 129.8 | 112.5 |
+| 8B revised | 1804.2 | 1986.6 | 112.8 | 95.2 |
+| 8B llama.cpp | 1630.2 | 2629.4 | 1571.4 | 742.9 |
+
+The peer delivered new text sooner but paused existing
+streams longer. At four active clients on 4B, the incoming
+median rose from 1162.4 to 1185.1 ms. The revision reduced
+group completion time at each tested client count. All
+168 automatic response pairs matched. The first revised
+launch matched 78 of 84 peer responses.
+
+### Confirm mixed scores and the original burst
+
+For each active count, feed a fixed token to each decode
+stream while prefilling 256 new rows. Compare every active
+score vector to separate decode and both follow-up rows of
+the new request to standalone prefill and decode. All 196
+greedy choices agreed across 4B and 8B. Maximum total
+variation was 0.001738.
+
+```sh
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestQwen3MixedPromptRows$'
+GOAI_TEST_QWEN3_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestQwen3MixedPromptScores$' -count=1 -v
+```
+
+Replay the original eight-client, long-continuation HTTP
+sweep with the revision first, then the parent. Median
+earliest text fell from 167.5 to 156.4 ms, mean client
+time from 901.5 to 875.5 ms, last first text from 1130.5
+to 1044.9 ms and completion from 1420.7 to 1332.4 ms.
+Arrival timing determines whether a mixed step occurs.
+A fully queued prompt-only pass retains the earlier delay.
+
+Of 144 responses, 143 matched. At L=16 on pass zero for
+client 4 the same two texts appeared as in the
+[earlier comparison](#automatic-and-held-out-comparisons),
+this time with the parent matching CPU replay. The revised
+answer followed the second-ranked token at output three,
+0.0006485 logits below the first.
