@@ -170,6 +170,17 @@ func TestQwenPackedProjection(t *testing.T) {
 // The other rows must still match independent matrix fragments exactly.
 func CheckProjectionTail(t *testing.T, qt gguf.QuantType, raw []byte, input, got []float32) {
 	t.Helper()
+	rel, _ := projectionTailError(t, qt, raw, input, got)
+	t.Logf("tail relative L2 %.9g", rel)
+	if !(rel < 1e-6) {
+		t.Fatalf("tail relative L2 %.9g", rel)
+	}
+}
+
+// Repeated weight rows can all cancel at once. Also measure each
+// dot's error relative to the sum of absolute products.
+func projectionTailError(t *testing.T, qt gguf.QuantType, raw []byte, input, got []float32) (relative, worst float64) {
+	t.Helper()
 	k := len(input)
 	weights, err := gguf.Dequantize(raw, qt, len(got)*k)
 	if err != nil {
@@ -179,19 +190,20 @@ func CheckProjectionTail(t *testing.T, qt gguf.QuantType, raw []byte, input, got
 	x := tensor.WrapFloat32(tensor.Shape{k}, input).Cast(tensor.F16).Cast(tensor.F32).Storage().F32()
 	var diff, energy float64
 	for i, v := range got {
-		var sum float64
+		var sum, scale float64
 		for j, a := range x {
-			sum += float64(a) * float64(w[i*k+j])
+			product := float64(a) * float64(w[i*k+j])
+			sum += product
+			scale += math.Abs(product)
 		}
 		delta := float64(v) - sum
+		if scale != 0 || delta != 0 {
+			worst = max(worst, math.Abs(delta)/scale)
+		}
 		diff += delta * delta
 		energy += sum * sum
 	}
-	rel := math.Sqrt(diff / energy)
-	t.Logf("tail relative L2 %.9g", rel)
-	if !(rel < 1e-6) {
-		t.Fatalf("tail relative L2 %.9g", rel)
-	}
+	return math.Sqrt(diff / energy), worst
 }
 
 func TestQwenProjectionTails(t *testing.T) {
@@ -208,7 +220,7 @@ func TestQwenProjectionTails(t *testing.T) {
 		{qtQ4_K, 2560, 9216, false}, {qtQ6_K, 2560, 4096, false},
 	} {
 		qt, k, n := tc.qt, tc.k, tc.n
-		input := make([]float32, 19*k)
+		input := make([]float32, 51*k) // Three reference rows after the sixth full tile.
 		for i := range input {
 			input[i] = float32((i*37+i/17*13)%509-254) / 1000
 		}
@@ -221,12 +233,18 @@ func TestQwenProjectionTails(t *testing.T) {
 		w := weight.(*ResidentQWeight)
 		project := func(x []float32, rows int) []float32 { return projectQwenRows(t, w, x, rows, n, true, "") }
 		// Revisit each pipeline after a different tail size on the same tile grid.
-		for _, rows := range []int{10, 17, 18, 11, 19, 10, 18, 17} {
+		for _, rows := range []int{10, 17, 18, 11, 19, 10, 18, 17, 33, 34, 35, 49, 50, 34, 33} {
 			got := project(input, rows)
-			if tail := rows % 8; tail == 1 || tail == 2 && tc.twoRowTail {
+			if tail := rows % 8; tail == 1 || tail == 2 && (rows == 34 || rows <= 18 && tc.twoRowTail) {
 				for i := rows - tail; i < rows; i++ {
 					single := project(input[(i-8)*k:], 9)
-					if tail == 2 && (k == 2048 || k == 12288 && rows == 18) {
+					if rows > 32 {
+						rel, worst := projectionTailError(t, gguf.QuantType(qt), raw, input[i*k:(i+1)*k], got[i*n:(i+1)*n])
+						t.Logf("qt %d k %d row %d relative %.9g scaled %.9g", qt, k, i, rel, worst)
+						if !(worst < 1e-6) {
+							t.Fatalf("scaled tail error %.9g", worst)
+						}
+					} else if tail == 2 && (k == 2048 || k == 12288 && rows == 18) {
 						// Check the last output tile in float64 without expanding the full matrix.
 						const sample = 8
 						start := (n - sample) * (len(raw) / n)

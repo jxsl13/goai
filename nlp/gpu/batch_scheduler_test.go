@@ -233,6 +233,17 @@ func TestMetalPredictPrompt(t *testing.T) {
 			t.Errorf("unexpected prefill policy for %d rows", rows)
 		}
 	}
+	d.paged = &metalPagedKV{}
+	for _, width := range []int{2560, 4096} {
+		d.model.d = width
+		if !d.predictPrompt(33, 0, false) || d.predictPrompt(33, 1, false) {
+			t.Errorf("width %d: expected joint scoring only on a fresh 33-row prompt", width)
+		}
+	}
+	d.paged.layout.q8 = true
+	if d.predictPrompt(33, 0, false) {
+		t.Error("unexpected joint scoring with Q8 KV")
+	}
 }
 
 func TestCompleteMLAPromptSampling(t *testing.T) {

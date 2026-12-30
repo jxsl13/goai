@@ -2069,6 +2069,21 @@ func TestDenseDisplacedExtension(t *testing.T) {
 // Compare scoring inside the prompt pass with a standalone decode.
 // Replay must still restore the prefix before the final sampling row.
 func TestQwen3SecondTileScores(t *testing.T) {
+	var widths []int
+	for n := 65; n <= 128; n++ {
+		if n%16 != 1 {
+			widths = append(widths, n)
+		}
+	}
+	checkQwen3PromptScores(t, widths)
+}
+
+func TestQwen3ProjectionTailScores(t *testing.T) {
+	checkQwen3PromptScores(t, []int{32, 33, 34, 35, 48, 49, 50})
+}
+
+func checkQwen3PromptScores(t *testing.T, widths []int) {
+	t.Helper()
 	path := os.Getenv("GOAI_TEST_QWEN3_Q4_K")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_QWEN3_Q4_K")
@@ -2077,9 +2092,9 @@ func TestQwen3SecondTileScores(t *testing.T) {
 	if !b.qwen3PromptPeers() {
 		t.Fatal("requires mapped Qwen3 Q4_K")
 	}
-	for n := 65; n <= 128; n++ {
+	for _, n := range widths {
 		if !b.predictPrompt(n, 0, false) {
-			continue
+			t.Fatalf("expected joint prompt scoring at %d rows", n)
 		}
 		prompt := make([]int, n)
 		tokens := make([]int32, n)

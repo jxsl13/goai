@@ -2049,6 +2049,12 @@ Compare complete output and response time in both cases.
      as well as time to first text for the incoming request.
      Count the decoding rows when testing projection widths.
      [Qwen3 mixed prefill alignment](perf-notes-calibration.md#qwen3-mixed-prefill-alignment).
+189. Sweep the first two rows beyond a full tile with the aligned
+     width and the next padded width as controls. Check the actual
+     number of rows sent to the GPU. A scheduler that holds back
+     the sampling row can hide a faster kernel. Compare both fresh
+     and replayed scores with a standalone decode.
+     [Wide projection tails](perf-notes-calibration.md#wide-projection-tails).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

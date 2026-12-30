@@ -69,8 +69,8 @@ kernel void pack_prefill_tail(device const float *x [[buffer(0)]],
     uint rows = s.tokens % 8;
     uint tiles = s.tokens / 8;
     uint band, index;
-    if (tiles == 2) {
-        // Store the short rows first so the two full tiles can advance
+    if (tiles >= 2) {
+        // Store the short rows first so the full tiles can advance
         // together through contiguous bands without a padding tile.
         uint prefix = rows * (s.inputs / 8);
         if (id >= prefix) {
@@ -291,7 +291,7 @@ struct TailInputs {
     inline void accumulate(device const uint4 *packed, uint band, ushort column,
                            ushort part, ushort rows, half2 weight, thread float2 &sum) {
         if (part == 0) {
-            uint offset = tokenTiles == 3 ? band * 4 * rows : band * 64 + 32;
+            uint offset = tokenTiles >= 3 ? band * 4 * rows : band * 64 + 32;
             uint index = offset + column / 2;
             first = packed[index];
             if (rows == 2) second = packed[index + 4];
@@ -745,7 +745,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
         }
         return;
     }
-    bool tailFirst = (tail && tokenTiles == 3) || mlxTail;
+    bool tailFirst = (tail && tokenTiles >= 3) || mlxTail;
     ushort matrixTiles = tiles - (tail != 0);
     float2 extra = 0.f;
     simdgroup_float8x8 sum[8];
@@ -756,9 +756,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     // Compact slices read one vector per token tile and band. Advance
     // through all eight bands once per 256-input block.
     bool advance = compact && (tiles >= 3 || mlxTail);
-    uint prefix = tokenTiles == 3 ? tail * (s.inputs / 8) : 0;
+    uint prefix = tokenTiles >= 3 ? tail * (s.inputs / 8) : 0;
     // Eight-tile MLX4 groups can share a wider packed activation matrix.
-    uint stride = tail ? 2 : tokenTiles;
+    uint stride = tail && tokenTiles >= 3 ? tokenTiles - 1 : tokenTiles;
     if (mlx4Prefill && tokenTiles == 8) stride = compact_tiles(s.tokens);
     device const uint4 *packedInput = (device const uint4 *)x + prefix + lane;
     // Fold the MLX lane's pair offset into the base once per output tile.

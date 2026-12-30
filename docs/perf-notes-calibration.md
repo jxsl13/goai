@@ -12395,3 +12395,74 @@ client 4 the same two texts appeared as in the
 this time with the parent matching CPU replay. The revised
 answer followed the second-ranked token at output three,
 0.0006485 logits below the first.
+
+## Wide projection tails
+
+On M2 Pro, mapped Q4_K and Q6_K products with at least
+2048 inputs and 1024 outputs use a single compact slice at
+33, 34 and 49 rows. Pack the trailing rows first. Each lane
+can then walk the full tiles contiguously and reuse the
+unpacked weights for one or two dot products. Keep matrix
+accumulation for remainders of larger products. For fresh
+Qwen3 prompts with the 4B or 8B mapped tile policy and F16
+paged KV, include row 33 in the prompt pass to save a decode.
+
+Compare against `9c2341433` with the same benchmark widths.
+Stream twenty resident 2048 by 6144 matrices per iteration
+in one command buffer. Warm the pipeline for each width.
+In two paired runs, 33-row throughput rose 12–16% across
+both formats. At 50 rows Q6_K gained only 2–3% in the
+experiment, so keep that width on the padded path.
+
+```sh
+go test ./backend/metal -run '^$' -bench '^BenchmarkMappedProjectionTails$/^Q[46]_K$/^(32|33|34|35|48|49|50|51)$' -benchtime=10x
+go test ./backend/metal -run 'TestQwenProjectionTails|TestMappedPrefillSharedPack' -count=1
+GOAI_TEST_QWEN3_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestQwen3ProjectionTailScores$' -count=1 -v
+```
+
+For HTTP, use Go 1.27.5, Qwen3-4B-Instruct-2507 and Qwen3-8B
+Q4_K_M, one slot, 8192 unified KV tokens, calibration off
+and no speculation. Stream four greedy tokens with a repeat
+penalty of one. Measure from request start to first nonempty
+text. Run parent, revision, revision, parent in fresh servers.
+In each process prime with token 13, then sweep lengths 32,
+33, 34, 35, 48, 49 and 50 five times. Discard sweep zero for
+timings. For length L and sweep r start with 1000 + 1000r + L,
+take L minus two IDs from this list and end with 13.
+
+```text
+32 14689 6522 3790 28051 6265 11 30801 11 321 12266 30459
+13 39132 82 3150 33606 11 9403 854 11 5640 5821 11 321
+279 1324 314 6522 20406 13 2302 9150 1330 10964 321 1830
+836 22980 1754 1936 13 24323 287 2426 264 2880 314
+```
+
+Median first text in milliseconds. The last two columns
+are a separate five-sweep run at the three changed widths,
+revision first, then llama-server build 10566 with
+`-np 1 -c 8192 --kv-unified -ngl 999 -fa on`.
+
+| Model | Tokens | Parent | Revision | Revision repeat | llama.cpp |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4B | 33 | 77.6 | 64.0 | 64.3 | 124.3 |
+| 4B | 34 | 72.7 | 66.4 | 66.8 | 124.2 |
+| 4B | 49 | 95.6 | 86.2 | 86.1 | 126.9 |
+| 8B | 33 | 126.9 | 107.3 | 107.4 | 223.4 |
+| 8B | 34 | 123.1 | 111.9 | 112.8 | 223.1 |
+| 8B | 49 | 163.8 | 147.5 | 148.1 | 227.1 |
+
+Control medians moved at most 0.5 ms. All requests in the
+sweeps reported zero cached tokens. Generated text matched
+for all 70 distinct parent comparisons and all 30 llama.cpp
+comparisons. These are warm single-client measurements.
+
+Test every full tile against an independent eight-row call
+and every new dot against the existing nine-row GPU path.
+Both matched exactly. Keep the float64 relative L2 check
+on the shared-pack fixture. On repeated synthetic weight
+rows, cancellation produced relative L2 up to 5.03e-6.
+Also measure each absolute dot error divided by the sum of
+absolute products. The largest was 5.30e-8 rounded up.
+Across both models all 28 fresh and replayed greedy choices
+agreed with separate decode. Maximum total variation was
+0.000377.

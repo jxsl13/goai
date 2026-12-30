@@ -741,8 +741,12 @@ func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
 	if rows > 64 && rows <= 128 && pos == 0 && !drafting && b.qwen3PromptPeers() {
 		return rows%16 != 1
 	}
-	if rows > b.shortPrefillTile || rows == 33 && !drafting {
+	if rows > b.shortPrefillTile {
 		return false
+	}
+	// A trailing dot can score row 33 without another matrix tile.
+	if rows == 33 && !drafting {
+		return pos == 0 && b.qwen3PromptPeers()
 	}
 	// Qwen3.5 also breaks even at the 48-row boundary.
 	return rows != 49 || b.model.qwen35 == nil
