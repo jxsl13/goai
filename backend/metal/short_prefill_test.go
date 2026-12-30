@@ -223,7 +223,7 @@ func TestShortPrefillColdWeightCost(t *testing.T) {
 	}
 }
 
-func coldProjectionFixture(t *testing.T, format coldProjectionFormat, n, k, seed int) []byte {
+func coldProjectionFixture(t testing.TB, format coldProjectionFormat, n, k, seed int) []byte {
 	t.Helper()
 	if format.fixture != nil {
 		return format.fixture(n, k, seed)
@@ -239,8 +239,9 @@ func coldProjectionFixture(t *testing.T, format coldProjectionFormat, n, k, seed
 	return raw
 }
 
-func testColdProjection(t *testing.T, format coldProjectionFormat) {
-	const k, n, count, fixtureRows = 4096, 4096, 20, 32
+func coldProjectionWeights(t testing.TB, format coldProjectionFormat, k, n, count int) ([]gpudecode.Weight, int) {
+	t.Helper()
+	const fixtureRows = 32
 	// Rotate distinct resident matrices so repeated measurements stream weights from DRAM.
 	var raw []byte
 	weights := make([]gpudecode.Weight, count)
@@ -260,6 +261,12 @@ func testColdProjection(t *testing.T, format coldProjectionFormat) {
 		t.Cleanup(func() { _ = weight.Close() })
 		weights[i] = weight
 	}
+	return weights, len(raw)
+}
+
+func testColdProjection(t *testing.T, format coldProjectionFormat) {
+	const k, n, count = 4096, 4096, 20
+	weights, size := coldProjectionWeights(t, format, k, n, count)
 	input := make([]float32, 8*k)
 	for i := range input {
 		input[i] = float32((i*37)%509-254) / 1024
@@ -295,7 +302,7 @@ func testColdProjection(t *testing.T, format coldProjectionFormat) {
 		oneRow = min(oneRow, measure(1))
 	}
 	t.Logf("M=1 %.1f µs, %.1f GB/s (%d resident matrices)", oneRow*1e6/count,
-		float64(count*len(raw))/oneRow/1e9, count)
+		float64(count*size)/oneRow/1e9, count)
 
 	for rows := 2; rows <= 8; rows++ {
 		measure(rows)
@@ -322,6 +329,48 @@ func testColdProjection(t *testing.T, format coldProjectionFormat) {
 	hits, misses, bytes := metal.WeightCacheStats()
 	if hits != hitsBefore || misses != missesBefore || bytes != bytesBefore {
 		t.Fatal("cold-weight sweep accessed the expanded-weight cache")
+	}
+}
+
+// Each iteration streams a set of resident matrices in one command buffer.
+func BenchmarkMappedProjectionTails(b *testing.B) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		b.Skip("requires M2 Pro")
+	}
+	const k, n, count = 2048, 6144, 20
+	for _, format := range []coldProjectionFormat{{"Q4_K", gguf.Q4_K, nil}, {"Q6_K", gguf.Q6_K, nil}} {
+		b.Run(format.name, func(b *testing.B) {
+			weights, _ := coldProjectionWeights(b, format, k, n, count)
+			input := make([]float32, 19*k)
+			for i := range input {
+				input[i] = float32(i*37%509-254) / 1024
+			}
+			x := profileBuffer(b, input)
+			y := profileBuffer(b, make([]float32, 19*n))
+			for _, rows := range []int{9, 10, 11, 17, 18, 19} {
+				b.Run(fmt.Sprint(rows), func(b *testing.B) {
+					for b.Loop() {
+						r, err := (metal.Backend{}).NewDecodeRecorder()
+						if err != nil {
+							b.Fatal(err)
+						}
+						r.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
+						for _, w := range weights {
+							if err = r.QMatMulResident(x, w, y, rows); err != nil {
+								break
+							}
+						}
+						if err == nil {
+							err = r.Finish()
+						}
+						r.Free()
+						if err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		})
 	}
 }
 

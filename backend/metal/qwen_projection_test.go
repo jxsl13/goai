@@ -198,12 +198,16 @@ func TestQwenProjectionTails(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro profiling")
 	}
-	const n = 1031
 	for _, tc := range []struct {
-		qt uint32
-		k  int
-	}{{qtQ4_K, 4096}, {qtQ6_K, 4096}, {qtQ6_K, 12288}} {
-		qt, k := tc.qt, tc.k
+		qt         uint32
+		k, n       int
+		twoRowTail bool
+	}{
+		{qtQ4_K, 4096, 1031, true}, {qtQ6_K, 4096, 1031, true}, {qtQ6_K, 12288, 1031, true},
+		{qtQ4_K, 2048, 6144, true}, {qtQ6_K, 2048, 4096, true},
+		{qtQ4_K, 2560, 9216, false}, {qtQ6_K, 2560, 4096, false},
+	} {
+		qt, k, n := tc.qt, tc.k, tc.n
 		input := make([]float32, 19*k)
 		for i := range input {
 			input[i] = float32((i*37+i/17*13)%509-254) / 1000
@@ -219,10 +223,10 @@ func TestQwenProjectionTails(t *testing.T) {
 		// Revisit each pipeline after a different tail size on the same tile grid.
 		for _, rows := range []int{10, 17, 18, 11, 19, 10, 18, 17} {
 			got := project(input, rows)
-			if tail := rows % 8; tail == 1 || tail == 2 {
+			if tail := rows % 8; tail == 1 || tail == 2 && tc.twoRowTail {
 				for i := rows - tail; i < rows; i++ {
 					single := project(input[(i-8)*k:], 9)
-					if rows == 18 && k == 12288 {
+					if tail == 2 && (k == 2048 || k == 12288 && rows == 18) {
 						// Check the last output tile in float64 without expanding the full matrix.
 						const sample = 8
 						start := (n - sample) * (len(raw) / n)
@@ -234,6 +238,7 @@ func TestQwenProjectionTails(t *testing.T) {
 				}
 				got = got[:(rows-tail)*n]
 			}
+			// Include the partial matrix tile for shapes that keep the original reduction.
 			for start := 0; start < len(got); start += 8 * n {
 				count := min(8, (len(got)-start)/n)
 				ref := project(input[start/n*k:], max(3, count))
