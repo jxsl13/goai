@@ -1423,3 +1423,22 @@ func TestQwen3SecondPromptTile(t *testing.T) {
 		}
 	}
 }
+
+func TestQwen3MixedPromptRows(t *testing.T) {
+	for _, width := range []int{2560, 4096} {
+		d := &batchedMetalDecoder{model: &Decoder{d: width}, paged: &metalPagedKV{}, shortPrefillTile: 64}
+		for _, tc := range []struct{ active, limit, pending, want int }{
+			{0, 32, 113, 32}, {1, 32, 113, 31}, {2, 32, 113, 30}, {3, 32, 113, 29}, {4, 32, 113, 28}, {5, 32, 113, 32},
+			{4, 32, 28, 28}, {4, 32, 29, 32}, {4, 32, 32, 32}, {4, 32, 33, 28},
+			{2, 31, 513, 31}, {2, 33, 513, 33}, {2, 64, 513, 64}, {2, 128, 513, 128},
+		} {
+			if got := d.mixedPromptRows(tc.active, tc.limit, tc.pending); got != tc.want {
+				t.Errorf("width %d %+v got %d", width, tc, got)
+			}
+		}
+		d.paged.layout.q8 = true
+		if got := d.mixedPromptRows(1, 32, 513); got != 32 {
+			t.Errorf("changed Q8 KV to %d", got)
+		}
+	}
+}

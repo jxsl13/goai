@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -1066,5 +1067,66 @@ func TestDensePromptGroupSampling(t *testing.T) {
 			defer next.Free()
 			checkMixedLogits(t, got, next)
 		}()
+	}
+}
+
+// Compare active stream scores after every mixed step. Independently
+// prefill the incoming prompt and compare its first two predictions.
+func TestQwen3MixedPromptScores(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_QWEN3_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_QWEN3_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 10, 512)
+	if !b.qwen3PromptPeers() {
+		t.Fatal("requires mapped Qwen3 Q4_K")
+	}
+	for active := 1; active <= 4; active++ {
+		t.Run(fmt.Sprint(active), func(t *testing.T) {
+			mixed, reference := make([]gpudecode.BatchSequence, active+1), make([]gpudecode.BatchSequence, active+1)
+			for i := range mixed {
+				mixed[i], reference[i] = b.NewSequence(), b.NewSequence()
+				defer mixed[i].Release()
+				defer reference[i].Release()
+			}
+			prompt := make([]int32, 256)
+			for i := range prompt {
+				prompt[i] = int32(1000 + (17*i+active*301)%8192)
+			}
+			if err := b.prefillBatchCache(reference[active:], [][]int32{prompt}); err != nil {
+				t.Fatal(err)
+			}
+			ids := make([]int32, active)
+			groups := make([][]int32, len(mixed))
+			for pos := 0; pos < len(prompt); {
+				for i := range ids {
+					ids[i] = int32(2000 + 100*i + pos)
+					groups[i] = ids[i : i+1]
+				}
+				n := min(len(prompt)-pos, b.mixedPromptRows(active, 32, len(prompt)-pos))
+				groups[active] = prompt[pos : pos+n]
+				_, scores, err := b.mixedStep(mixed, groups, active, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				width := scores.Cols()
+				got := make([]float32, active*width)
+				err = scores.DownloadF32(got)
+				scores.Free()
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := batchLogits(t, b, reference[:active], ids)
+				for i := range ids {
+					checkMLX4Distribution(t, got[i*width:][:width], want[i*width:][:width], pos, i)
+				}
+				pos += n
+			}
+			for _, token := range []int32{13, 17} {
+				got := readPagedLogits(t, b, mixed[active], token)
+				want := readPagedLogits(t, b, reference[active], token)
+				checkMLX4Distribution(t, got, want, len(prompt), int(token))
+			}
+		})
 	}
 }

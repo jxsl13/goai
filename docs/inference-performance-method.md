@@ -2044,6 +2044,11 @@ Compare complete output and response time in both cases.
      the candidate on unseen branches, longer continuations
      and both sides of the dispatch boundaries.
      [Short Qwen3-8B first-page forks](perf-notes-calibration.md#short-qwen3-8b-first-page-forks).
+188. Compare prequeued bursts with prompts arriving during
+     decode. Record the longest gap seen by an existing stream
+     as well as time to first text for the incoming request.
+     Count the decoding rows when testing projection widths.
+     [Qwen3 mixed prefill alignment](perf-notes-calibration.md#qwen3-mixed-prefill-alignment).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
