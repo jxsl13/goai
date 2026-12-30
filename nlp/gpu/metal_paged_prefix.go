@@ -131,22 +131,27 @@ func (p *metalPagedKV) indexDisplacedTail(slot, keep int, tail metalPrefixDigest
 	if entry := p.pageCache[id]; entry != nil {
 		// Generation filled this page. Keep the full sequence
 		// indexed and attach at most one prompt key per page.
-		if entry.promptKey == nil {
-			entry.promptKey = new(tail.key)
-			p.byHash[tail.key] = entry
+		if entry.promptKey != nil {
+			return
 		}
-	} else if p.refs[id] == 1 {
+		entry.promptKey = new(tail.key)
+		p.byHash[tail.key] = entry
+	} else {
+		if p.refs[id] != 1 {
+			return
+		}
 		entry := &metalCachedPage{key: tail.key, page: id}
 		p.byHash[tail.key] = entry
 		p.pageCache[id] = entry
 	}
+	p.tailRows |= 1 << (tail.length % metalKVPageTokens)
 }
 
 // attachPromptTail runs under the decoder lock, after matching complete
 // pages. The last token is known but must be replayed for fresh logits.
 func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []int, start int, boundary *metalCachedPage, loraKey string) {
 	tail := tokens[start:]
-	if len(tail) < 2 || len(tail) > metalKVPageTokens {
+	if len(tail) < 2 {
 		return
 	}
 	p := b.paged
@@ -156,47 +161,76 @@ func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []i
 	} else {
 		parent = boundary.key
 	}
-	want := metalPrefixDigest{len(tokens) - 1, metalPrefixHash(parent, tail[:len(tail)-1])}
-	if s.length == want.length {
-		s.promptTail = want
-		return
-	}
-	if len(p.free) == 0 && p.idle.Len() == 0 {
-		return
-	}
 	index := start / metalKVPageTokens
-	install := func(source uint32) {
-		if b.copyTail(s.slot, index, source) {
-			s.length, s.promptTail = want.length, want
-		}
-	}
-	// A prompt pass can include the sampling row or leave it for decode.
-	whole := metalPrefixDigest{len(tokens), metalPrefixHash(parent, tail)}
-	entry := p.byHash[whole.key]
-	if entry == nil {
-		entry = p.byHash[want.key]
-	}
-	// A complete page must remain immutable even when the lookup
-	// used the shorter prompt key instead of its full key.
-	if entry != nil && (entry.promptKey != nil || len(tail) == metalKVPageTokens && entry.key == whole.key) {
-		install(entry.page)
-		return
-	}
-	// An idle partial page has no other owners. Remove its index
-	// before transferring the writable page to the new slot.
-	if entry != nil && entry.idle != nil {
-		id := b.evictIdlePage(entry.idle)
-		p.trim(s.slot, index)
-		p.appendPage(s.slot, id)
-		s.length, s.promptTail = want.length, want
-		return
-	}
-	for _, peer := range b.slots {
-		if peer != nil && peer.length >= peer.promptTail.length && (peer.promptTail == want || peer.promptTail == whole) {
-			install(p.pages[peer.slot][index])
+	if len(tail) <= metalKVPageTokens {
+		want := metalPrefixDigest{len(tokens) - 1, metalPrefixHash(parent, tail[:len(tail)-1])}
+		if s.length == want.length {
+			s.promptTail = want
 			return
 		}
+		// A prompt pass can include the sampling row or leave it for decode.
+		whole := metalPrefixDigest{len(tokens), metalPrefixHash(parent, tail)}
+		entry := p.byHash[whole.key]
+		if entry == nil {
+			entry = p.byHash[want.key]
+		}
+		if entry != nil {
+			full := len(tail) == metalKVPageTokens && entry.key == whole.key
+			if b.restoreTail(s.slot, index, entry, full) {
+				s.length, s.promptTail = want.length, want
+			}
+			return
+		}
+		for _, peer := range b.slots {
+			if peer != nil && peer.length >= peer.promptTail.length && (peer.promptTail == want || peer.promptTail == whole) {
+				if b.copyTail(s.slot, index, p.pages[peer.slot][index]) {
+					s.length, s.promptTail = want.length, want
+				}
+				return
+			}
+		}
 	}
+
+	// Exact replay already checked the row before sampling.
+	rows, entry := p.matchDisplacedTail(parent, tail[:len(tail)-2], s.length-start)
+	if entry != nil && b.restoreTail(s.slot, index, entry, false) {
+		s.length = start + rows
+	}
+}
+
+// matchDisplacedTail looks for the longest improvement within the
+// next page, even if the request crosses several page boundaries.
+// Length hints survive eviction, so verify the chained key on each hit.
+func (p *metalPagedKV) matchDisplacedTail(parent metalKVHash, tail []int, best int) (int, *metalCachedPage) {
+	for mask := p.tailRows; mask != 0; {
+		rows := bits.Len32(mask) - 1
+		mask &^= 1 << rows
+		if rows <= best {
+			break
+		}
+		if rows > len(tail) {
+			continue
+		}
+		if entry := p.byHash[metalPrefixHash(parent, tail[:rows])]; entry != nil {
+			return rows, entry
+		}
+	}
+	return 0, nil
+}
+
+// A complete page stays immutable even if it matched a shorter
+// prompt key. An idle partial page can transfer ownership directly.
+func (b *batchedMetalDecoder) restoreTail(slot, index int, entry *metalCachedPage, full bool) bool {
+	if full || entry.promptKey != nil {
+		return b.copyTail(slot, index, entry.page)
+	}
+	if entry.idle == nil {
+		return false
+	}
+	id := b.evictIdlePage(entry.idle)
+	b.paged.trim(slot, index)
+	b.paged.appendPage(slot, id)
+	return true
 }
 
 func (b *batchedMetalDecoder) takePagedPage() uint32 {

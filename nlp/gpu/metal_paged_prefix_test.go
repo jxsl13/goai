@@ -1017,7 +1017,7 @@ func TestPagedEditedTailAtCapacity(t *testing.T) {
 // A displaced prompt can own a partial page or share a full page with
 // its generated continuation. The two cases have different lifetimes.
 func TestPagedDisplacedPromptTail(t *testing.T) {
-	for _, name := range []string{"private", "sampled", "complete", "longer", "evict", "different-parent", "different-tail", "adapter", "slot-only", "short", "budget", "continue"} {
+	for _, name := range []string{"private", "sampled", "sampled-extend", "complete", "longer", "extend", "cross", "cross-full", "evict", "different-parent", "different-tail", "adapter", "slot-only", "short", "budget", "continue"} {
 		t.Run(name, func(t *testing.T) {
 			p := &metalPagedKV{
 				layout: metalKVLayout{pages: 4, seed: 4, extent: 4, pageBytes: 1},
@@ -1043,13 +1043,13 @@ func TestPagedDisplacedPromptTail(t *testing.T) {
 			tail := b.takePagedPage()
 			p.appendPage(0, tail)
 			s.length = n - 1
-			if name == "sampled" {
+			if name == "sampled" || name == "sampled-extend" {
 				s.length = n
 			}
 			s.RememberPrompt(ids[:s.length])
 			key := s.promptTail.key
 			s.length = n + 2
-			if name == "complete" || name == "evict" {
+			if name == "complete" || name == "evict" || name == "cross-full" {
 				s.length = len(ids)
 			}
 			s.RememberConsumed(ids[:s.length])
@@ -1088,6 +1088,13 @@ func TestPagedDisplacedPromptTail(t *testing.T) {
 			query := slices.Clone(ids[:n])
 			want := n - 1
 			switch name {
+			case "sampled-extend":
+				want = n
+				query = append(query, 8, 9)
+			case "extend":
+				query = append(query, 8, 9, 10, 11)
+			case "cross", "cross-full":
+				query = append(query, make([]int, 40)...)
 			case "different-parent":
 				query[0]++
 				want = 0
@@ -1102,21 +1109,93 @@ func TestPagedDisplacedPromptTail(t *testing.T) {
 			case "short":
 				want = 32
 			}
+			// Admission may inspect the request repeatedly before taking
+			// a slot. Preserve the previous match path and page ownership.
+			// Exact sampled replays also look up the final input ID
+			// during reservation. Admission only scans the prefix.
+			if name != "sampled" {
+				r := scheduledBatchRequest{history: query, reusePrompt: true}
+				p.matched = []uint32{3}
+				idle, free, entry := p.idle.Len(), len(p.free), p.byHash[key]
+				for range 2 {
+					if got := b.queuePrefix(&r); got != want {
+						t.Fatalf("estimated %d rows, want %d", got, want)
+					}
+					if !slices.Equal(p.matched, []uint32{3}) || p.idle.Len() != idle || len(p.free) != free || p.byHash[key] != entry {
+						t.Fatal("estimate changed the match path or cache")
+					}
+				}
+			}
 			next := b.NewSequenceForPrompt(query)
 			defer next.Release()
 			if next.Len() != want {
 				t.Fatalf("restored %d rows, want %d", next.Len(), want)
 			}
 			switch name {
-			case "private", "sampled", "longer":
+			case "private", "sampled", "sampled-extend", "longer", "extend", "cross":
 				if p.pages[0][1] != tail || p.refs[tail] != 1 || p.byHash[key] != nil || p.pageCache[tail] != nil {
 					t.Fatal("did not transfer private page")
 				}
-			case "complete":
+			case "complete", "cross-full":
 				pages, _ := p.matchPrefix(ids, false, "")
 				if len(pages) != 2 || pages[1] != tail || p.pages[0][1] == tail || p.byHash[key] == nil {
 					t.Fatal("lost published continuation")
 				}
+			}
+		})
+	}
+}
+
+func TestDisplacedPrefixLongestMatch(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 4, seed: 4, extent: 4},
+		stride: 2, pages: make([][]uint32, 1), tableHost: make([]float32, 2),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(4)
+	b := &batchedMetalDecoder{model: &Decoder{}, paged: p, slots: make([]*metalBatchSequence, 1)}
+	ids := make([]int, 48)
+	for i := range ids {
+		ids[i] = i + 1
+	}
+	for _, n := range []int{24, 12} {
+		p.appendPage(0, b.takePagedPage())
+		p.indexDisplacedTail(0, 0, metalPrefixDigest{n, metalPrefixHash(p.rootHash, ids[:n])})
+		p.trim(0, 0)
+	}
+	for _, want := range []int{24, 12, 0} {
+		seq := b.NewSequenceForPrompt(ids)
+		if seq.Len() != want {
+			t.Fatalf("restored %d rows, want %d", seq.Len(), want)
+		}
+		seq.Release()
+	}
+	if len(p.byHash) != 0 || len(p.free) != 4 {
+		t.Fatal("stale hints retained pages")
+	}
+}
+
+// A miss after eviction must stay bounded even for a long new prompt.
+func BenchmarkDisplacedPrefixMiss(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		mask uint32
+	}{
+		{"empty", 0},
+		{"three", 1<<7 | 1<<15 | 1<<23},
+		{"all", ^uint32(127)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			p := &metalPagedKV{tailRows: tc.mask, byHash: make(map[metalKVHash]*metalCachedPage)}
+			for i := range 64 {
+				p.byHash[metalKVHash{byte(i)}] = &metalCachedPage{}
+			}
+			d := &batchedMetalDecoder{model: &Decoder{}, paged: p}
+			seq := &metalBatchSequence{decoder: d}
+			prompt := make([]int, 1024)
+			b.ReportAllocs()
+			for b.Loop() {
+				d.attachPromptTail(seq, prompt, 0, nil, "")
 			}
 		})
 	}

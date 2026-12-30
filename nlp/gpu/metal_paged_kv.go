@@ -441,6 +441,7 @@ type metalPagedKV struct {
 	idle         list.List
 	states       list.List
 	rootHash     metalKVHash
+	tailRows     uint32   // bit n hints that a displaced prompt ended n rows into a page
 	diskMinPages int      // zero when persistence is disabled
 	queueMatch   []uint32 // scratch for read-only admission estimates
 	matched      []uint32

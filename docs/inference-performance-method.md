@@ -1983,6 +1983,13 @@ Compare complete output and response time in both cases.
      old tail. Measure committed KV pages and repeat with a tight
      cache budget to price the latency gain.
      [Recover prompts after slot rotation](perf-notes-calibration.md#recover-prompts-after-slot-rotation).
+178. Extend evicted prompts twice. Measure cache recovery and
+     scheduler estimates separately. First change only the lookup,
+     then let admission estimate the same prefix. Compare time
+     until every client sees text at equal recovered row counts.
+     Test stale hints, changes of adapter, page crossings and
+     generation that fills an otherwise private page.
+     [Extend displaced prompts](perf-notes-calibration.md#extend-displaced-prompts).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
