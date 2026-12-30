@@ -1,0 +1,75 @@
+//go:build !purego
+
+#include "textflag.h"
+
+// Four pairs of observations per feature. V16..V19 accumulate the
+// quadratic forms in feature order, without horizontal reduction.
+#define CENTER() \
+	VLD1.P 64(R0), [V0.D2, V1.D2, V2.D2, V3.D2]; \
+	VLD1R.P 8(R1), [V4.D2]; \
+	VFSUB V4.D2, V0.D2, V0.D2; \
+	VFSUB V4.D2, V1.D2, V1.D2; \
+	VFSUB V4.D2, V2.D2, V2.D2; \
+	VFSUB V4.D2, V3.D2, V3.D2
+
+TEXT ·gmmQuad8(SB), NOSPLIT, $0-56
+	MOVD x+0(FP), R0
+	MOVD mean+8(FP), R1
+	MOVD inv+16(FP), R2
+	MOVD lower+24(FP), R3
+	MOVD solve+32(FP), R4
+	MOVD quad+40(FP), R5
+	MOVD d+48(FP), R6
+	VEOR V16.B16, V16.B16, V16.B16
+	VEOR V17.B16, V17.B16, V17.B16
+	VEOR V18.B16, V18.B16, V18.B16
+	VEOR V19.B16, V19.B16, V19.B16
+	CBZ R3, diag
+	MOVD ZR, R7
+full:
+	CENTER()
+	MOVD R4, R8
+	MOVD R3, R9
+	MOVD R7, R10
+	CBZ R10, scale
+subtract:
+	VLD1.P 64(R8), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1R.P 8(R9), [V5.D2]
+	VFMLS V5.D2, V8.D2, V0.D2
+	VFMLS V5.D2, V9.D2, V1.D2
+	VFMLS V5.D2, V10.D2, V2.D2
+	VFMLS V5.D2, V11.D2, V3.D2
+	SUBS $1, R10
+	BNE subtract
+scale:
+	VLD1R.P 8(R2), [V6.D2]
+	VFMUL V6.D2, V0.D2, V0.D2
+	VFMUL V6.D2, V1.D2, V1.D2
+	VFMUL V6.D2, V2.D2, V2.D2
+	VFMUL V6.D2, V3.D2, V3.D2
+	VST1 [V0.D2, V1.D2, V2.D2, V3.D2], (R8)
+	VFMLA V0.D2, V0.D2, V16.D2
+	VFMLA V1.D2, V1.D2, V17.D2
+	VFMLA V2.D2, V2.D2, V18.D2
+	VFMLA V3.D2, V3.D2, V19.D2
+	ADD R6<<3, R3
+	ADD $1, R7
+	CMP R6, R7
+	BLT full
+	B done
+diag:
+	CENTER()
+	VLD1R.P 8(R2), [V6.D2]
+	VFMUL V0.D2, V0.D2, V0.D2
+	VFMUL V1.D2, V1.D2, V1.D2
+	VFMUL V2.D2, V2.D2, V2.D2
+	VFMUL V3.D2, V3.D2, V3.D2
+	VFMLA V6.D2, V0.D2, V16.D2
+	VFMLA V6.D2, V1.D2, V17.D2
+	VFMLA V6.D2, V2.D2, V18.D2
+	VFMLA V6.D2, V3.D2, V19.D2
+	SUBS $1, R6
+	BNE diag
+done:
+	VST1 [V16.D2, V17.D2, V18.D2, V19.D2], (R5)
+	RET

@@ -61,3 +61,20 @@ func BenchmarkGMMFitFull(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkGMMLabels(b *testing.B) {
+	for _, cov := range []GMMCovariance{GMMDiag, GMMFull} {
+		b.Run(cov.String(), func(b *testing.B) {
+			x, _ := spatialData(4096, 20)
+			m := NewGaussianMixture(WithGMMComponents(8), WithGMMCovariance(cov), WithGMMSeed(1), WithGMMMaxIter(10))
+			if err := m.Fit(x); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				if _, err := m.Predict(x); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/simd"
 )
 
@@ -14,9 +15,10 @@ import (
 // row, the four-wide triangular-solve scratch the full-covariance kernel jams over, and its
 // single-column twin. Every element is overwritten before use.
 type gmmScratch struct {
-	lr []float64
-	y4 [4][]float64
-	y  []float64
+	tile []float64
+	lr   []float64
+	y4   [4][]float64
+	y    []float64
 }
 
 // gmmScratchPool recycles those sets across calls. Each fan-out allocated one set PER WORKER per
@@ -278,21 +280,30 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 		return err
 	}
 	m.Weights = make([]float64, k)
-	m.Means = make([][]float64, k)
-	m.cov = make([][]float64, k)
-	// ONE slab for the n responsibility rows, not one make() per sample. The bytes are the same;
-	// the allocation COUNT drops from n to 1, and at n=20000 this site plus logResp below were
-	// issuing 2n = 40000 separate allocations per Fit. Rows are disjoint capped views (sample i
-	// owns [i*k, (i+1)*k)), so nothing can append across a boundary, and every row is written in
-	// place by eStep/mStep rather than replaced — so the views stay valid for the whole fit.
-	// Bit-identical: make() zeroes and so does a fresh slab, and no value or order changes.
-	resp := make([][]float64, n) // hard responsibilities from the warm start
-	respSlab := make([]float64, n*k)
+	// Fit owns fresh parameter storage. Each M-step overwrites it after
+	// the preceding E-step has finished reading every component.
+	m.Means = gmmRows(k, d)
+	m.logDetHalf = make([]float64, k)
+	var centered [][]float64
+	if m.cfg.covariance == GMMDiag {
+		m.cov = gmmRows(k, d)
+		m.invCov = gmmRows(k, d)
+	} else {
+		m.cov = gmmRows(k, d*d)
+		m.invCholDiag = gmmRows(k, d)
+		m.chol = make([][][]float64, k)
+		for c := range k {
+			m.chol[c] = gmmRows(d, d)
+		}
+		centered = gmmRows(k, 4*d)
+	}
+	errs := make([]error, k)
+	// One disjoint, capacity-capped row per sample, reused across EM steps.
+	resp := gmmRows(n, k)
 	for i := range resp {
-		resp[i] = respSlab[i*k : i*k+k : i*k+k]
 		resp[i][labels[i]] = 1
 	}
-	if err := m.mStep(x, resp); err != nil {
+	if err := m.mStep(x, resp, centered, errs); err != nil {
 		return err
 	}
 
@@ -300,24 +311,23 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 	m.llHistory = m.llHistory[:0]
 	prevLL := math.Inf(-1)
 	m.converged = false
-	logResp := make([][]float64, n)
-	logRespSlab := make([]float64, n*k)
-	for i := range logResp {
-		logResp[i] = logRespSlab[i*k : i*k+k : i*k+k]
-	}
+	logW := make([]float64, k)
+	ll := make([]float64, n)
 	for iter := 1; iter <= m.cfg.maxIter; iter++ {
-		meanLL, err := m.eStep(x, resp, logResp)
-		if err != nil {
-			return err
+		m.evaluate(x, logW, ll, resp, nil)
+		// Keep the reduction in input order, independent of worker count.
+		var total float64
+		for _, v := range ll {
+			total += v
 		}
+		meanLL := total / float64(n)
 		m.llHistory = append(m.llHistory, meanLL)
 		m.nIter = iter
-		if err := m.mStep(x, resp); err != nil {
+		if err := m.mStep(x, resp, centered, errs); err != nil {
 			return err
 		}
 		if iter > 1 && math.Abs(meanLL-prevLL) < m.cfg.tol {
 			m.converged = true
-			prevLL = meanLL
 			break
 		}
 		prevLL = meanLL
@@ -326,406 +336,221 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 	return nil
 }
 
-// eStep fills resp with the responsibilities r_{nk} and logResp with their
-// logs, and returns the mean log-likelihood (1/n)·Σ_n log p(x_n).
-func (m *GaussianMixture) eStep(x [][]float64, resp, logResp [][]float64) (float64, error) {
+// evaluate computes the requested outputs in one density pass. Each worker
+// reuses a short block of log probabilities across all its samples.
+// Weights are public and may have changed since the preceding call.
+func (m *GaussianMixture) evaluate(x [][]float64, logW, ll []float64, resp [][]float64, labels []int) {
 	k := m.cfg.k
-	logW := make([]float64, k)
-	for c := range k {
+	for c := range logW {
 		logW[c] = math.Log(m.Weights[c])
 	}
 	diag := m.cfg.covariance == GMMDiag
-
-	// rowBody computes sample i and RETURNS its log-likelihood contribution instead of
-	// accumulating it. That return is what makes the fan-out below legal: `total += norm` inside
-	// the loop fixes the summation order, and a partitioned accumulation would reassociate it.
-	// Each contribution is parked in llBuf and summed ASCENDING afterwards, which is the identical
-	// sequence the serial loop performed, so the mean log-likelihood is bit-identical. The extra
-	// pass is O(n) against O(n·k·d²) of density work.
-	rowBody := func(lr, ldBuf []float64, y4 [4][]float64, y []float64, i int) float64 {
-		row := x[i]
-		if diag {
-			m.logGaussianDiagBatch(row, ldBuf)
-		} else {
-			m.logGaussianFullBatch(row, ldBuf, y4, y)
-		}
-		for c := range k {
-			lr[c] = logW[c] + ldBuf[c]
-		}
-		// Fused log-sum-exp + responsibilities: ExpSumF64 writes resp[c]=exp(lr[c]−mx)
-		// and returns Σ in one 4-wide pass, so norm=mx+log(Σ) and the responsibility is
-		// resp[c]/Σ — HALVING the exp count (the old logSumExp discarded its exps) and
-		// vectorizing what remains (math.Exp was ~76% of GMM Fit). Args lr[c]−mx ≤ 0, so
-		// the SIMD exp is valid; EM is robust to the ≤1-ulp shift (monotone likelihood,
-		// §V1 golden rtol 1e-3).
-		mx := math.Inf(-1)
-		for _, v := range lr {
-			if v > mx {
-				mx = v
-			}
-		}
-		if math.IsInf(mx, -1) {
-			for c := range k {
-				lr[c] -= mx
-				//perfscan:ignore PS3016 degenerate all-−Inf fallback branch, rarely executed
-				resp[i][c] = math.Exp(lr[c])
-			}
-			return mx // degenerate all-−Inf row: preserve the scalar semantics
-		}
-		s := simd.ExpSumF64(resp[i], lr, mx)
-		norm := mx + math.Log(s)
-		inv := 1 / s
-		for c := range k {
-			lr[c] -= norm
-			resp[i][c] *= inv
-		}
-		return norm
-	}
-
-	// Per-WORKER scratch, never a receiver field. lr aliased logResp[i] before and still does;
-	// ldBuf and the full-cov solve buffers were receiver state that every worker would have
-	// raced on — the same shape this package already had to remove from the full-covariance
-	// density path.
-	newScratch := func() (*gmmScratch, func()) {
+	work := func(lo, hi int) {
 		sc := getGMMScratch(k, m.nFeat)
-		return sc, func() { putGMMScratch(sc) }
-	}
-
-	n := len(x)
-	llBuf := make([]float64, n)
-	nw := runtime.GOMAXPROCS(0)
-	if nw > n {
-		nw = n
-	}
-	if nw <= 1 || n*k < 1<<11 {
-		scr, rel := newScratch()
-		defer rel()
-		ldBuf, y4, y := scr.lr, scr.y4, scr.y
-		for i := range x {
-			llBuf[i] = rowBody(logResp[i], ldBuf, y4, y, i)
+		defer putGMMScratch(sc)
+		finish := func(i int, lr []float64) {
+			if labels != nil {
+				labels[i] = gmmLabel(lr)
+				return
+			}
+			var dst []float64
+			if resp != nil {
+				dst = resp[i]
+			}
+			norm := gmmNormalize(dst, lr, ll != nil)
+			if ll != nil {
+				ll[i] = norm
+			}
 		}
-	} else {
-		csz := (n + nw - 1) / nw
-		if err := parallelBuild(nw, func(cw int) error {
-			lo := cw * csz
-			hi := lo + csz
-			if hi > n {
-				hi = n
+
+		i := m.evaluateBlocks(x, lo, hi, logW, sc, finish)
+		lr := sc.lr
+		for ; i < hi; i++ {
+			if diag {
+				m.logGaussianDiagBatch(x[i], lr)
+			} else {
+				m.logGaussianFullBatch(x[i], lr, sc.y4, sc.y)
 			}
-			scr, rel := newScratch() // per-worker scratch, pooled
-			defer rel()
-			ldBuf, y4, y := scr.lr, scr.y4, scr.y
-			for i := lo; i < hi; i++ {
-				llBuf[i] = rowBody(logResp[i], ldBuf, y4, y, i)
+			for c := range k {
+				lr[c] = logW[c] + lr[c]
 			}
-			return nil
-		}); err != nil {
-			return 0, err
+			finish(i, lr)
 		}
 	}
-	var total float64
-	//perfscan:ignore PS3010 deliberate bit-identical ascending sum, O(n) vs O(n·k·d²)
-	for i := range llBuf { // ascending, exactly the serial accumulation order
-		total += llBuf[i]
-	}
-	return total / float64(n), nil
-}
-
-// forComponents runs body over disjoint component ranges, serially when the fan-out cannot pay and
-// in parallel otherwise. The gate mirrors the full-covariance branch's: one worker per component at
-// most, and a work floor below which the goroutine round trip costs more than the loop.
-//
-//perfscan:ignore PS3048,PS3061 forComponents has explicit work floor <1<<14, caps nw to k | worker count capped to component count k (small);
-func forComponents(k, work int, body func(lo, hi int)) {
-	nw := runtime.GOMAXPROCS(0)
-	if nw > k {
-		nw = k
-	}
-	if nw <= 1 || work < 1<<14 {
-		body(0, k)
+	if len(x)*k < 1<<11 || runtime.GOMAXPROCS(0) == 1 {
+		work(0, len(x))
 		return
 	}
-	csz := (k + nw - 1) / nw
-	_ = parallelBuild(nw, func(w int) error {
-		lo := w * csz
-		hi := lo + csz
-		if hi > k {
-			hi = k
-		}
-		if lo < hi {
-			body(lo, hi)
-		}
-		return nil
-	})
+	parallel.Rows(len(x), work)
 }
 
-// mStep recomputes Weights, Means and covariances (with Cholesky factors for
-// GMMFull) from the responsibilities resp.
-//
-//perfscan:ignore PS3058 mStep alloc O(k·d) negligible vs O(n·k·d²) compute per step
-func (m *GaussianMixture) mStep(x [][]float64, resp [][]float64) error {
-	n, d, k := len(x), m.nFeat, m.cfg.k
-	nk := make([]float64, k)
-	// Unroll-and-jam the mean accumulation over the component index c (4-wide):
-	// each x[i][j] load is reused across 4 independent per-component accumulators,
-	// cutting passes over X from k to ceil(k/4). Each mean[c][j]/sum[c] still sums
-	// i ascending over identical operands -> bit-identical.
-	// FANNED OUT OVER COMPONENTS. Each component owns its own mm/s accumulators, nk[c], Means[c]
-	// and Weights[c], so the partition changes no value: within a component the sample loop still
-	// runs i ascending over identical operands. Same argument as the full-covariance fan-out below,
-	// which shipped earlier — this path was simply never given it, and for GMMDiag mStep returns
-	// before ever reaching that code, leaving BOTH the mean and the variance accumulation serial.
-	//
-	// The 4-wide jam is preserved INSIDE each chunk; a chunk holding fewer than 4 components falls
-	// through to the scalar tail, which this file already documents as bit-identical to the jam.
-	meanRange := func(clo, chi int) {
-		c := clo
-		for ; c+4 <= chi; c += 4 {
-			var mm [4][]float64
-			for t := range mm {
-				mm[t] = make([]float64, d)
-			}
-			var s [4]float64
-			for i := range n {
-				ri, xi := resp[i], x[i]
-				r0, r1, r2, r3 := ri[c], ri[c+1], ri[c+2], ri[c+3]
-				s[0] += r0
-				s[1] += r1
-				s[2] += r2
-				s[3] += r3
-				m0, m1, m2, m3 := mm[0], mm[1], mm[2], mm[3]
-				for j := range d {
-					xv := xi[j]
-					m0[j] += r0 * xv
-					m1[j] += r1 * xv
-					m2[j] += r2 * xv
-					m3[j] += r3 * xv
-				}
-			}
-			for t := 0; t < 4; t++ {
-				cix, sc, mt := c+t, s[t], mm[t]
-				nk[cix] = sc
-				inv := 1.0 / (sc + 1e-300)
-				for j := range d {
-					mt[j] *= inv
-				}
-				m.Means[cix] = mt
-				m.Weights[cix] = sc / float64(n)
-			}
+// Ordering by log probability saves exponentiation. Near ties can round
+// to the same normalized probability, so resolve those with the exact
+// same operations and first-maximum rule as PredictProba.
+func gmmLabel(lr []float64) int {
+	best := 0
+	first, second := math.Inf(-1), math.Inf(-1)
+	for c, v := range lr {
+		if math.IsNaN(v) {
+			return 0
 		}
-		for ; c < chi; c++ {
-			mean := make([]float64, d)
+		if v > first {
+			second, first, best = first, v, c
+		} else if v > second {
+			second = v
+		}
+	}
+	if first-second > 1e-10 && !math.IsInf(first, 1) {
+		return best
+	}
+	gmmNormalize(lr, lr, false)
+	best = 0
+	for c, v := range lr {
+		if v > lr[best] {
+			best = c
+		}
+	}
+	return best
+}
+
+func gmmRows(n, d int) [][]float64 {
+	rows := make([][]float64, n)
+	data := make([]float64, n*d)
+	for i := range rows {
+		rows[i] = data[i*d : (i+1)*d : (i+1)*d]
+	}
+	return rows
+}
+
+// Each component has independent means and covariance, so a worker can
+// finish both before the next barrier. Within a component every sum still
+// follows input order. The first failing component wins, in index order.
+func (m *GaussianMixture) mStep(x, resp, centered [][]float64, errs []error) error {
+	n, d, k := len(x), m.nFeat, m.cfg.k
+	work := func(lo, hi int) {
+		for c := lo; c < hi; c++ {
+			mean := m.Means[c]
+			clear(mean)
 			var sum float64
-			//perfscan:ignore PS1007 scalar tail for k%4 components; main path 4-wide jammed
-			for i := range n {
-				//perfscan:ignore PS3016 scalar tail (k%4) c-invariant read; main path jammed
+			for i, row := range x {
 				r := resp[i][c]
 				sum += r
-				for j := range d {
-					//perfscan:ignore PS3016,PS3075 scalar tail (k%4); 4-wide main path already hoists xi | scalar tail (k%4) mean accumulation, low leverage
-					mean[j] += r * x[i][j]
+				for j, v := range row[:len(mean)] {
+					mean[j] += r * v
 				}
 			}
-			nk[c] = sum
-			inv := 1.0 / (sum + 1e-300)
-			for j := range d {
+			inv := 1 / (sum + 1e-300)
+			for j := range mean {
 				mean[j] *= inv
 			}
-			m.Means[c] = mean
 			m.Weights[c] = sum / float64(n)
+			clear(m.cov[c])
+			if m.cfg.covariance == GMMDiag {
+				errs[c] = m.updateDiag(x, resp, c, inv)
+			} else {
+				errs[c] = m.updateFull(x, resp, c, inv, centered[c])
+			}
 		}
 	}
-	// The mean accumulation stays SERIAL. Fanning it out too was measured and reverted: it is
-	// shared with the full-covariance branch, which already fans out its own per-component work, and
-	// adding a second fan-out there cost GMMFitFull +2.24% (p=0.000) for a diag gain that the
-	// variance fan-out below delivers on its own.
-	meanRange(0, k)
-	if m.cfg.covariance == GMMDiag {
-		m.logDetHalf = make([]float64, k)
-		m.invCov = make([][]float64, k)
-		// Unroll-and-jam the covariance accumulation over c (4-wide): reuse each
-		// x[i][j] load across 4 components. dv differs per component (its own mean),
-		// but each v[c][j] still sums i ascending as (r*dv)*dv -> bit-identical.
-		// Fanned out over components on the same terms as the means above: component c owns vv[t],
-		// cov[c], invCov[c] and logDetHalf[c], and reads only Means[c] and nk[c], both written by
-		// component c in the mean pass. Errors go to per-component slots and are scanned ASCENDING
-		// after the fan-out, so the reported component stays the lowest failing one exactly as the
-		// serial code returned it.
-		dcerr := make([]error, k)
-		varRange := func(clo, chi int) {
-			c := clo
-			for ; c+4 <= chi; c += 4 {
-				var vv [4][]float64
-				for t := range vv {
-					vv[t] = make([]float64, d)
-				}
-				mn0, mn1, mn2, mn3 := m.Means[c], m.Means[c+1], m.Means[c+2], m.Means[c+3]
-				for i := range n {
-					ri, xi := resp[i], x[i]
-					r0, r1, r2, r3 := ri[c], ri[c+1], ri[c+2], ri[c+3]
-					v0, v1, v2, v3 := vv[0], vv[1], vv[2], vv[3]
-					for j := range d {
-						xv := xi[j]
-						a0 := xv - mn0[j]
-						v0[j] += r0 * a0 * a0
-						a1 := xv - mn1[j]
-						v1[j] += r1 * a1 * a1
-						a2 := xv - mn2[j]
-						v2[j] += r2 * a2 * a2
-						a3 := xv - mn3[j]
-						v3[j] += r3 * a3 * a3
-					}
-				}
-				for t := 0; t < 4; t++ {
-					cix := c + t
-					v := vv[t]
-					iv := make([]float64, d)
-					inv := 1.0 / (nk[cix] + 1e-300)
-					var half float64
-					for j := range d {
-						v[j] = v[j]*inv + m.cfg.regCovar
-						if v[j] <= 0 {
-							dcerr[cix] = fmt.Errorf("classic: gmm component %d variance %g non-positive (raise regCovar)", cix, v[j])
-							break
-						}
-						half += 0.5 * math.Log(v[j])
-						iv[j] = 1 / v[j]
-					}
-					m.cov[cix] = v
-					m.invCov[cix] = iv
-					m.logDetHalf[cix] = half
-				}
-			}
-			for ; c < chi; c++ {
-				v := make([]float64, d)
-				iv := make([]float64, d)
-				inv := 1.0 / (nk[c] + 1e-300)
-				//perfscan:ignore PS1007 scalar tail (k%4) variance accum; main path 4-wide jammed
-				for i := range n {
-					r := resp[i][c]
-					for j := range d {
-						dv := x[i][j] - m.Means[c][j]
-						v[j] += r * dv * dv
-					}
-				}
-				var half float64
-				for j := range d {
-					v[j] = v[j]*inv + m.cfg.regCovar
-					if v[j] <= 0 {
-						dcerr[c] = fmt.Errorf("classic: gmm component %d variance %g non-positive (raise regCovar)", c, v[j])
-						break
-					}
-					half += 0.5 * math.Log(v[j])
-					iv[j] = 1 / v[j] // cached reciprocal for logGaussian's Mahalanobis term
-				}
-				m.cov[c] = v
-				m.invCov[c] = iv
-				m.logDetHalf[c] = half
-			}
-		}
-		forComponents(k, n*d*k, varRange)
-		for c := range dcerr { // ascending: the same component the serial loop would have reported
-			if dcerr[c] != nil {
-				return dcerr[c]
-			}
-		}
-		return nil
+	size := n * d * k
+	if centered != nil {
+		size *= d
 	}
-	// full covariance
-	m.chol = make([][][]float64, k)
-	m.invCholDiag = make([][]float64, k)
-	m.logDetHalf = make([]float64, k)
-	// PARALLEL over components. Component c owns its own accumulator s, its own Cholesky, and
-	// writes only m.cov[c]/m.chol[c]/m.invCholDiag[c]/m.logDetHalf[c] — nothing crosses c, and
-	// within a component the sample loop still runs i ascending over identical operands, so the
-	// partition is bit-identical.
-	//
-	// This is 42% of BenchmarkGMMFitFull and was the last serial block: after the E-step fan-out
-	// the GOMAXPROCS curve plateaued at 1.75x by 8 cores, which is Amdahl for a ~44% serial
-	// remainder. A 12-thread profile HID it — the serial work is one thread while eleven park, so
-	// mStep showed 2.9% of samples; at GOMAXPROCS=1 it is 37.4% flat, with the covariance
-	// outer-product line alone at 61% of the function.
-	//
-	// cen moves INSIDE the worker: at function scope it is one buffer every component would
-	// rewrite per sample, which is the receiver-scratch race this package has already had to fix
-	// twice. The error is collected PER COMPONENT and the lowest failing index is returned after
-	// the fan-out, so a non-positive-definite covariance reports the same component the serial
-	// loop reported rather than whichever worker happened to finish first.
-	cerr := make([]error, k)
-	body := func(c int, cen []float64) {
-		s := make([]float64, d*d)
-		inv := 1.0 / (nk[c] + 1e-300)
-		//perfscan:ignore PS3046 already component-parallel + lower-tri axpy; sample reduction inherent
-		for i := range n {
-			r := resp[i][c]
-			xi, mc := x[i], m.Means[c]
-			// Center the row ONCE (cen[b] = xi[b]−mc[b]) instead of recomputing xi[b]−mc[b]
-			// for every a, then accumulate s[a] += (r·cen[a])·cen as an equal-length slice
-			// axpy (auto-vectorizing). r·da·(xi[b]−mc[b]) = (r·cen[a])·cen[b] bit-identically.
-			for b := range cen {
-				cen[b] = xi[b] - mc[b]
-			}
-			for a := 0; a < d; a++ {
-				rda := r * cen[a]
-				sa := s[a*d : a*d+a+1] // LOWER triangle + diagonal only (b ≤ a): the
-				for b := range sa {    // covariance is symmetric, and gmmCholesky reads only
-					sa[b] += rda * cen[b] // a[i*d+j], j≤i — so skip the redundant upper half,
-				} // halving the O(n·k·d²) accumulation.
-			}
-		}
-		for a := range d {
-			for b := 0; b <= a; b++ { // normalize the accumulated lower triangle (incl diag)
-				s[a*d+b] *= inv
-			}
-			s[a*d+a] += m.cfg.regCovar
-			for b := 0; b < a; b++ { // mirror lower→upper so the STORED m.cov is symmetric
-				s[b*d+a] = s[a*d+b] // (Covariance(k) reads the full matrix). The Cholesky-
-			} // visible lower half is bit-identical to the full-accumulate; only the upper
-		} // half changes (from a ½-ulp-asymmetric artifact to exact symmetry).
-		l, half, err := gmmCholesky(s, d)
-		if err != nil {
-			cerr[c] = fmt.Errorf("classic: gmm component %d covariance not positive definite (raise regCovar): %w", c, err)
-			return
-		}
-		m.cov[c] = s
-		m.chol[c] = l
-		id := make([]float64, d)
-		for i := range d {
-			id[i] = 1 / l[i][i] // reciprocal of the Cholesky diagonal for the solve
-		}
-		m.invCholDiag[c] = id
-		m.logDetHalf[c] = half
-	}
-	nw := runtime.GOMAXPROCS(0)
-	if nw > k {
-		nw = k
-	}
-	if nw <= 1 || n*d*d < 1<<14 {
-		cen := make([]float64, d) // centered-row scratch, reused per sample
-		for c := range k {
-			body(c, cen)
-		}
+	if size < 1<<14 || runtime.GOMAXPROCS(0) == 1 || k == 1 {
+		work(0, k)
 	} else {
-		csz := (k + nw - 1) / nw
-		_ = parallelBuild(nw, func(w int) error {
-			lo := w * csz
-			hi := lo + csz
-			if hi > k {
-				hi = k
-			}
-			//perfscan:ignore PS6008 cen is per-worker (hoisted outside component loop); correct hoist
-			cen := make([]float64, d) // per-worker
-			for c := lo; c < hi; c++ {
-				body(c, cen)
-			}
-			return nil
-		})
+		parallel.Rows(k, work)
 	}
-	for c := range cerr { // ascending: the same component the serial loop would have reported
-		if cerr[c] != nil {
-			return cerr[c]
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func (m *GaussianMixture) updateDiag(x, resp [][]float64, c int, inv float64) error {
+	v, iv := m.cov[c], m.invCov[c]
+	mean := m.Means[c][:len(v)]
+	for i, row := range x {
+		r := resp[i][c]
+		for j, value := range row[:len(v)] {
+			dv := value - mean[j]
+			v[j] += r * dv * dv
+		}
+	}
+	var half float64
+	for j := range v {
+		v[j] = v[j]*inv + m.cfg.regCovar
+		if v[j] <= 0 {
+			return fmt.Errorf("classic: gmm component %d variance %g non-positive (raise regCovar)", c, v[j])
+		}
+		half += 0.5 * math.Log(v[j])
+		iv[j] = 1 / v[j]
+	}
+	m.logDetHalf[c] = half
+	return nil
+}
+
+func (m *GaussianMixture) updateFull(x, resp [][]float64, c int, inv float64, cen []float64) error {
+	s, mean, d := m.cov[c], m.Means[c], m.nFeat
+	// Accumulate just the lower triangle in sample order. Mirror the
+	// normalized result for the public covariance accessor.
+	// Reuse a covariance row across four samples, preserving each
+	// element's original sequence of multiply-adds.
+	i := 0
+	a, b, u, v := cen[:d], cen[d:2*d], cen[2*d:3*d], cen[3*d:4*d]
+	for ; i+4 <= len(x); i += 4 {
+		r0, r1, r2, r3 := resp[i][c], resp[i+1][c], resp[i+2][c], resp[i+3][c]
+		x0, x1, x2, x3 := x[i][:d], x[i+1][:d], x[i+2][:d], x[i+3][:d]
+		for j, m := range mean[:d] {
+			a[j] = x0[j] - m
+			b[j] = x1[j] - m
+			u[j] = x2[j] - m
+			v[j] = x3[j] - m
+		}
+		for j := range d {
+			s0, s1, s2, s3 := r0*a[j], r1*b[j], r2*u[j], r3*v[j]
+			row := s[j*d : j*d+j+1]
+			for l, val := range row {
+				val += s0 * a[l]
+				val += s1 * b[l]
+				val += s2 * u[l]
+				row[l] = val + s3*v[l]
+			}
+		}
+	}
+	for ; i < len(x); i++ {
+		r := resp[i][c]
+		for j := range a {
+			a[j] = x[i][j] - mean[j]
+		}
+		for j, value := range a {
+			scale := r * value
+			row := s[j*d : j*d+j+1]
+			for l := range row {
+				row[l] += scale * a[l]
+			}
+		}
+	}
+	for a := range d {
+		for b := 0; b < a; b++ {
+			s[a*d+b] *= inv
+			s[b*d+a] = s[a*d+b]
+		}
+		// Preserve the separate rounding before regularization.
+		s[a*d+a] = float64(s[a*d+a] * inv)
+		s[a*d+a] += m.cfg.regCovar
+	}
+	l := m.chol[c]
+	half, err := gmmCholesky(s, l)
+	if err != nil {
+		return fmt.Errorf("classic: gmm component %d covariance not positive definite (raise regCovar): %w", c, err)
+	}
+	for j := range d {
+		m.invCholDiag[c][j] = 1 / l[j][j]
+	}
+	m.logDetHalf[c] = half
 	return nil
 }
 
@@ -926,16 +751,11 @@ func (m *GaussianMixture) logGaussianDiagBatch(x []float64, ld []float64) {
 }
 
 // ScoreSamples returns the per-sample log-likelihood log p(x_n) for each row of
-// X, matching sklearn's score_samples. It panics if the model is unfitted and
-// errors on a feature-count mismatch.
+// X, matching sklearn's score_samples. It returns an error before Fit or
+// on a feature-count mismatch.
 func (m *GaussianMixture) ScoreSamples(x [][]float64) ([]float64, error) {
 	if !m.fitted {
 		return nil, fmt.Errorf("classic: gmm ScoreSamples before Fit")
-	}
-	k := m.cfg.k
-	logW := make([]float64, k)
-	for c := range k {
-		logW[c] = math.Log(m.Weights[c])
 	}
 	for _, row := range x {
 		if len(row) != m.nFeat {
@@ -943,58 +763,7 @@ func (m *GaussianMixture) ScoreSamples(x [][]float64) ([]float64, error) {
 		}
 	}
 	out := make([]float64, len(x))
-	diag := m.cfg.covariance == GMMDiag
-	// Each sample's density is independent (reads only shared read-only params, writes only
-	// out[i]). Full-cov's triangular solve needs a private y-scratch — the shared
-	// shared receiver-level scratch this used to keep is exactly why it stayed serial — so give
-	// every worker its OWN
-	// buf + solve buffers and fan the sample loop across GOMAXPROCS. Bit-identical to the serial
-	// scan; serial below a small work threshold.
-	rowScore := func(buf []float64, y4 [4][]float64, y []float64, i int) {
-		if diag {
-			m.logGaussianDiagBatch(x[i], buf)
-		} else {
-			m.logGaussianFullBatch(x[i], buf, y4, y)
-		}
-		for c := range k {
-			buf[c] = logW[c] + buf[c]
-		}
-		out[i] = softmaxLSE(buf, buf) // buf is scratch; we keep only the log-sum-exp
-	}
-	newScratch := func() (*gmmScratch, func()) {
-		sc := getGMMScratch(k, m.nFeat)
-		return sc, func() { putGMMScratch(sc) }
-	}
-	nw := runtime.GOMAXPROCS(0)
-	if nw > len(x) {
-		nw = len(x)
-	}
-	if nw <= 1 || len(x)*k < 1<<11 {
-		scr, rel := newScratch()
-		defer rel()
-		buf, y4, y := scr.lr, scr.y4, scr.y
-		for i := range x {
-			rowScore(buf, y4, y, i)
-		}
-		return out, nil
-	}
-	csz := (len(x) + nw - 1) / nw
-	if err := parallelBuild(nw, func(cw int) error {
-		lo := cw * csz
-		hi := lo + csz
-		if hi > len(x) {
-			hi = len(x)
-		}
-		scr, rel := newScratch() // per-worker scratch, pooled
-		defer rel()
-		buf, y4, y := scr.lr, scr.y4, scr.y
-		for i := lo; i < hi; i++ {
-			rowScore(buf, y4, y, i)
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
+	m.evaluate(x, make([]float64, m.cfg.k), out, nil, nil)
 	return out, nil
 }
 
@@ -1015,105 +784,36 @@ func (m *GaussianMixture) Score(x [][]float64) (float64, error) {
 // that each sample belongs to each component — as an [n][K] matrix. It errors
 // on a feature-count mismatch or before Fit.
 func (m *GaussianMixture) PredictProba(x [][]float64) ([][]float64, error) {
-	if !m.fitted {
-		return nil, fmt.Errorf("classic: gmm PredictProba before Fit")
+	if err := m.validatePrediction(x); err != nil {
+		return nil, err
 	}
 	k := m.cfg.k
-	logW := make([]float64, k)
-	for c := range k {
-		logW[c] = math.Log(m.Weights[c])
+	out := gmmRows(len(x), k)
+	m.evaluate(x, make([]float64, k), nil, out, nil)
+	return out, nil
+}
+
+func (m *GaussianMixture) validatePrediction(x [][]float64) error {
+	if !m.fitted {
+		return fmt.Errorf("classic: gmm PredictProba before Fit")
 	}
 	for _, row := range x {
 		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: gmm PredictProba feature mismatch: got %d want %d", len(row), m.nFeat)
+			return fmt.Errorf("classic: gmm PredictProba feature mismatch: got %d want %d", len(row), m.nFeat)
 		}
 	}
-	// ONE slab for every output row, handed out as capacity-capped views. rowBody used to
-	// make([]float64, k) per sample, which an allocation profile put at 1.06GB — 11.5% of the
-	// classic suite's total — for a result whose size is known up front. The slab is the same
-	// bytes in one allocation instead of len(x) of them.
-	//
-	// Capped so an append to one row copies rather than writing into the next; the rows are
-	// handed to the caller, so that is not hypothetical.
-	out := make([][]float64, len(x))
-	slab := make([]float64, len(x)*k)
-	for i := range out {
-		out[i] = slab[i*k : (i+1)*k : (i+1)*k]
-	}
-	diag := m.cfg.covariance == GMMDiag
-	rowBody := func(lr []float64, y4 [4][]float64, y []float64, i int) {
-		// Fused density: the per-component scalar logGaussian calls collapse into the
-		// unroll-and-jammed batch kernel (x[j] loaded once, reused across 4 components), so
-		// lr[c] is bit-identical to k scalar logGaussian calls. Full-cov's triangular solve
-		// uses the caller-owned (per-worker) y4/y scratch threaded in #618.
-		if diag {
-			m.logGaussianDiagBatch(x[i], lr)
-		} else {
-			m.logGaussianFullBatch(x[i], lr, y4, y)
-		}
-		for c := range k {
-			lr[c] = logW[c] + lr[c]
-		}
-		softmaxLSE(out[i], lr) // out[i] = normalized responsibilities (one fused SIMD exp pass)
-	}
-	newScratch := func() (*gmmScratch, func()) {
-		sc := getGMMScratch(k, m.nFeat)
-		return sc, func() { putGMMScratch(sc) }
-	}
-	// Each sample is independent (reads only shared read-only params, writes only out[i]/o);
-	// full-cov's solve now uses PER-WORKER scratch, so BOTH diag and full fan out
-	// bit-identically across GOMAXPROCS. Serial below a small work threshold.
-	nw := runtime.GOMAXPROCS(0)
-	if nw > len(x) {
-		nw = len(x)
-	}
-	if nw <= 1 || len(x)*k < 1<<11 {
-		sc, release := newScratch()
-		defer release()
-		lr, y4, y := sc.lr, sc.y4, sc.y
-		for i := range x {
-			rowBody(lr, y4, y, i)
-		}
-		return out, nil
-	}
-	csz := (len(x) + nw - 1) / nw
-	if err := parallelBuild(nw, func(cw int) error {
-		lo := cw * csz
-		hi := lo + csz
-		if hi > len(x) {
-			hi = len(x)
-		}
-		sc, release := newScratch()
-		defer release()
-		lr, y4, y := sc.lr, sc.y4, sc.y // per-worker scratch
-		for i := lo; i < hi; i++ {
-			rowBody(lr, y4, y, i)
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return nil
 }
 
 // Predict assigns each sample to the component with the highest responsibility
 // (a hard label in [0,K)). Ties go to the lowest component index. It errors on
 // a feature-count mismatch or before Fit.
 func (m *GaussianMixture) Predict(x [][]float64) ([]int, error) {
-	proba, err := m.PredictProba(x)
-	if err != nil {
+	if err := m.validatePrediction(x); err != nil {
 		return nil, err
 	}
-	out := make([]int, len(proba))
-	for i, p := range proba {
-		best, bv := 0, math.Inf(-1)
-		for c, v := range p {
-			if v > bv {
-				bv, best = v, c
-			}
-		}
-		out[i] = best
-	}
+	out := make([]int, len(x))
+	m.evaluate(x, make([]float64, m.cfg.k), nil, nil, out)
 	return out, nil
 }
 
@@ -1123,17 +823,8 @@ func (m *GaussianMixture) Predict(x [][]float64) ([]int, error) {
 // into its lower-triangular Cholesky factor L (a = L·Lᵀ), returning L and
 // 0.5·log|a| = Σ log L_ii. It mirrors the package cholSolve factorization but
 // also yields the log-determinant the Gaussian normaliser needs.
-func gmmCholesky(a []float64, d int) ([][]float64, float64, error) {
-	// ONE slab for the d rows of L. gmmCholesky runs once per COMPONENT per M-step, so at d=24,
-	// k=6 and 15 EM iterations that is 2160 separate allocations per Fit replaced by 15 slabs.
-	// Rows are disjoint capped views written in place; make() zeroes and so does a fresh slab, so
-	// this is bit-identical (PS2008). Allocation count only — the three prior measurements of this
-	// transform all moved allocs without moving the wall clock.
-	l := make([][]float64, d)
-	lslab := make([]float64, d*d)
-	for i := range l {
-		l[i] = lslab[i*d : i*d+d : i*d+d]
-	}
+func gmmCholesky(a []float64, l [][]float64) (float64, error) {
+	d := len(l)
 	var half float64
 	//perfscan:ignore PS3034 Cholesky inherently serial (triangular dep); already per-component parallel
 	for i := range d {
@@ -1144,7 +835,7 @@ func gmmCholesky(a []float64, d int) ([][]float64, float64, error) {
 			}
 			if i == j {
 				if sum <= 0 {
-					return nil, 0, fmt.Errorf("pivot %g non-positive at %d", sum, i)
+					return 0, fmt.Errorf("pivot %g non-positive at %d", sum, i)
 				}
 				l[i][i] = math.Sqrt(sum)
 				half += math.Log(l[i][i])
@@ -1154,17 +845,12 @@ func gmmCholesky(a []float64, d int) ([][]float64, float64, error) {
 			}
 		}
 	}
-	return l, half, nil
+	return half, nil
 }
 
-// logSumExp returns log Σ exp(v_i) computed stably by subtracting the max.
-// softmaxLSE writes dst[c] = softmax(src)[c] and returns the log-sum-exp of src, in a
-// single 4-wide SIMD exp pass: ExpSumF64 fills dst with exp(src−max) and returns Σ, so
-// the normalized responsibility is dst[c]/Σ and the LSE is max+log Σ. This is the same
-// fuse the E-step uses (halving GMM's exp count vs a separate logSumExp + exp); every
-// argument is ≤ 0 after the max shift so the SIMD exp is valid. The all−Inf row keeps
-// the scalar path. Callers that only need the LSE (ScoreSamples) pass a scratch dst.
-func softmaxLSE(dst, src []float64) float64 {
+// A nil dst requests only the log likelihood. In that case the temporary
+// input doubles as exponential scratch and no normalized values are stored.
+func gmmNormalize(dst, src []float64, needLog bool) float64 {
 	mx := math.Inf(-1)
 	for _, v := range src {
 		if v > mx {
@@ -1172,17 +858,23 @@ func softmaxLSE(dst, src []float64) float64 {
 		}
 	}
 	if math.IsInf(mx, -1) {
-		for c := range src {
+		for c := range dst {
 			dst[c] = math.Exp(src[c] - mx)
 		}
 		return mx
 	}
-	s := simd.ExpSumF64(dst, src, mx)
-	inv := 1 / s
+	if dst == nil {
+		return mx + math.Log(simd.ExpSumF64(src, src, mx))
+	}
+	sum := simd.ExpSumF64(dst, src, mx)
+	inv := 1 / sum
 	for c := range dst {
 		dst[c] *= inv
 	}
-	return mx + math.Log(s)
+	if needLog {
+		return mx + math.Log(sum)
+	}
+	return 0
 }
 
 // gmmKMeansPP picks k initial centers by the deterministic (seeded) k-means++

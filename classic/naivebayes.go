@@ -137,25 +137,47 @@ func (m *GaussianNB) Fit(x [][]float64, y []int) error {
 	nc := len(classes)
 	n := len(x)
 
-	// epsilon = var_smoothing · max over features of the population variance of
-	// that feature across the whole dataset (scikit-learn's epsilon_).
+	// Compute global and per-class statistics together. Each feature still
+	// sees samples in input order, including both variance reductions.
+	counts := make([]int, nc)
+	theta, sigma := make([][]float64, nc), make([][]float64, nc)
+	means, variances := make([]float64, nc*d), make([]float64, nc*d)
+	for c := range nc {
+		theta[c] = means[c*d : (c+1)*d : (c+1)*d]
+		sigma[c] = variances[c*d : (c+1)*d : (c+1)*d]
+	}
+	global := make([]float64, 2*d)
+	mean, variance := global[:d], global[d:]
+	for i, row := range x {
+		c := yi[i]
+		counts[c]++
+		tc := theta[c][:d]
+		for j, v := range row[:d] {
+			mean[j] += v
+			tc[j] += v
+		}
+	}
+	for j := range mean {
+		mean[j] /= float64(n)
+	}
+	for c, tc := range theta {
+		for j := range tc {
+			tc[j] /= float64(counts[c])
+		}
+	}
+	for i, row := range x {
+		c := yi[i]
+		tc, sc := theta[c][:d], sigma[c][:d]
+		for j, v := range row[:d] {
+			dv := v - mean[j]
+			variance[j] += dv * dv
+			dc := v - tc[j]
+			sc[j] += dc * dc
+		}
+	}
 	maxVar := 0.0
-	for j := 0; j < d; j++ {
-		var mean float64
-		//perfscan:ignore PS3010 Fit mean-accum streams input x; per-class accum tiny
-		for i := range x {
-			//perfscan:ignore PS1010,PS3016 Fit accumulator nc×d cache-resident; one-pass training | indirection on tiny Fit accumulator; memory-streaming
-			mean += x[i][j]
-		}
-		mean /= float64(n)
-		var v float64
-		for i := range x {
-			//perfscan:ignore PS1010 Fit mean-divide nc×d tiny loop, one-time
-			dv := x[i][j] - mean
-			v += dv * dv
-		}
-		v /= float64(n)
-		if v > maxVar {
+	for _, sum := range variance {
+		if v := sum / float64(n); v > maxVar {
 			maxVar = v
 		}
 	}
@@ -169,56 +191,6 @@ func (m *GaussianNB) Fit(x [][]float64, y []int) error {
 	}
 	epsilon := m.cfg.varSmoothing * maxVar
 
-	counts := make([]int, nc)
-	theta := make([][]float64, nc)
-	sigma := make([][]float64, nc)
-	for c := range theta {
-		//perfscan:ignore PS2008,PS3064 resource-only alloc, no wallclock win | logNorm cache-setup indirection, one-time at Fit
-		theta[c] = make([]float64, d)
-		//perfscan:ignore PS2008,PS3064 resource-only alloc, no wallclock | invSigma cache-setup indirection, one-time at Fit
-		sigma[c] = make([]float64, d)
-	}
-	//perfscan:ignore PS3066 one-time Fit cache-precompute loop nc×d
-	for i := range x {
-		counts[yi[i]]++
-	}
-	// per-class means
-	//
-	// The row headers are hoisted and both operands cut to one length because the inner loop
-	// otherwise carries three bounds checks — on theta[c], on theta[c][j] and on x[i][j] — and
-	// each is a panic edge that splits the body into a separate basic block. Go's SSA will not
-	// hoist across a block that can panic, so c*24, i*24 and BOTH slice headers were being
-	// recomputed on every j even though all four are invariant in j: 14 of the 19 instructions in
-	// the loop were address arithmetic that should have been loop-invariant. Bit-identical — same
-	// operands, same i-ascending then j-ascending order, one FADDD per term, nothing reassociated.
-	// validateXY rejects ragged input, so the row cuts cannot truncate; a short row would panic at
-	// the slice expression rather than one index later, which is the same panic class.
-	for i, row := range x {
-		tc := theta[yi[i]][:d]
-		r := row[:d]
-		r = r[:len(tc)]
-		for j := range tc {
-			tc[j] += r[j]
-		}
-	}
-	for c := 0; c < nc; c++ {
-		//perfscan:ignore PS4006 jointRow row-pointers already hoisted; per-class nc×d tiny
-		for j := 0; j < d; j++ {
-			//perfscan:ignore PS3016 jointRow already optimized unroll-and-jam
-			theta[c][j] /= float64(counts[c])
-		}
-	}
-	// per-class population variances (ddof=0, as in scikit-learn)
-	for i, row := range x {
-		c := yi[i]
-		sc, tc := sigma[c][:d], theta[c][:d]
-		r := row[:d]
-		tc, r = tc[:len(sc)], r[:len(sc)]
-		for j := range sc {
-			dv := r[j] - tc[j]
-			sc[j] += dv * dv
-		}
-	}
 	for c := 0; c < nc; c++ {
 		//perfscan:ignore PS4006 jointRow inner loop already 1-D hoisted rows
 		for j := 0; j < d; j++ {

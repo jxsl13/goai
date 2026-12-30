@@ -1,0 +1,55 @@
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.243        3.236        13.33x
+DBSCAN/plane        0.167        5.679        33.92x
+DBSCAN/dense        0.010       14.195      1384.85x
+DBSCAN/blobs        0.802       14.180        17.67x
+DBSCAN/sparse       0.774       10.430        13.47x
+KNN-fit-query       0.478        3.159         6.61x
+GaussianNB          0.103        0.735         7.12x
+OLS                 0.414        1.381         3.33x
+KMeans              4.712       10.274         2.18x
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.307        3.067        10.00x
+DBSCAN/plane        0.209        5.428        25.99x
+DBSCAN/dense        0.014       14.596      1045.70x
+DBSCAN/blobs        0.876       12.116        13.84x
+DBSCAN/sparse       0.652        8.210        12.59x
+KNN-fit-query       0.448        2.689         6.00x
+GaussianNB          0.100        0.686         6.85x
+OLS                 0.251        1.355         5.40x
+KMeans              4.512       11.076         2.45x
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.307        3.199        10.43x
+DBSCAN/plane        0.223        5.479        24.57x
+DBSCAN/dense        0.017       14.755       872.18x
+DBSCAN/blobs        1.018       11.699        11.49x
+DBSCAN/sparse       0.672        9.380        13.95x
+KNN-fit-query       0.490        2.934         5.99x
+GaussianNB          0.106        0.725         6.82x
+OLS                 0.357        1.371         3.84x
+KMeans              4.537       10.535         2.32x
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.230        3.144        13.66x
+DBSCAN/plane        0.166        5.500        33.11x
+DBSCAN/dense        0.010       13.749      1330.55x
+DBSCAN/blobs        0.760       12.150        15.99x
+DBSCAN/sparse       0.715        9.033        12.64x
+KNN-fit-query       0.434        2.673         6.16x
+GaussianNB          0.099        0.686         6.93x
+OLS                 0.377        1.342         3.56x
+KMeans              4.604       10.644         2.31x
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.344        3.064         8.90x
+DBSCAN/plane        0.209        5.332        25.50x
+DBSCAN/dense        0.014       13.542       967.25x
+DBSCAN/blobs        0.907       10.606        11.69x
+DBSCAN/sparse       0.679        8.814        12.99x
+KNN-fit-query       0.453        2.870         6.33x
+GaussianNB          0.105        0.697         6.62x
+OLS                 0.365        1.295         3.55x
+KMeans              4.620       11.654         2.52x

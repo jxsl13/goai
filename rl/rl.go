@@ -47,13 +47,21 @@ func (c *Chain) obs() []float64 {
 
 // Reset places the agent in the middle state and returns the initial observation.
 func (c *Chain) Reset() []float64 {
-	c.pos = c.N / 2
-	c.steps = 0
+	c.resetState()
 	return c.obs()
+}
+
+func (c *Chain) resetState() {
+	c.pos, c.steps = c.N/2, 0
 }
 
 // Step moves left (0) or right (1).
 func (c *Chain) Step(action int) ([]float64, float64, bool) {
+	reward, done := c.advance(action)
+	return c.obs(), reward, done
+}
+
+func (c *Chain) advance(action int) (float64, bool) {
 	c.steps++
 	if action == 1 {
 		c.pos++
@@ -62,13 +70,13 @@ func (c *Chain) Step(action int) ([]float64, float64, bool) {
 	}
 	switch {
 	case c.pos >= c.N-1:
-		return c.obs(), 1.0, true
+		return 1.0, true
 	case c.pos <= 0:
-		return c.obs(), 0.1, true
+		return 0.1, true
 	case c.steps >= c.MaxSteps:
-		return c.obs(), 0, true
+		return 0, true
 	default:
-		return c.obs(), 0, false
+		return 0, false
 	}
 }
 

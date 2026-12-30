@@ -66,18 +66,15 @@ func (m *LinearRegression) Fit(x [][]float64, y []float64) error {
 	if err != nil {
 		return err
 	}
-	// Materialise fresh [][]float64 / [] for cholSolve (which overwrites XᵀX).
+	// Both products are private temporaries. Factor the Gram matrix in
+	// place and solve directly into the right-hand side.
 	gf := gram[0].Storage().F64()
 	xtx := make([][]float64, da)
 	for i := range xtx {
-		//perfscan:ignore PS2008,PS3064 resource-only alloc; cold Gram materialize once per Fit, no wallclock | resource-only slab-backing of cold Gra
-		xtx[i] = make([]float64, da)
-		copy(xtx[i], gf[i*da:i*da+da])
+		xtx[i] = gf[i*da : (i+1)*da : (i+1)*da]
 	}
-	xty := make([]float64, da)
-	copy(xty, xtyRes[0].Storage().F64())
-	beta, err := cholSolve(xtx, xty)
-	if err != nil {
+	beta := xtyRes[0].Storage().F64()[:da:da]
+	if err := cholSolveTo(xtx, beta, xtx, beta); err != nil {
 		return err
 	}
 	m.Coef = beta[:d]
@@ -246,7 +243,64 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		steps = 1
 	}
 	loss := forward(theta)
-	//perfscan:ignore PS2004 per-worker wp alloc required (shared would race), tiny numPairs
+	// Reuse disjoint, cache-line padded weight buffers between Newton steps.
+	cuts := triangularBands(mAug, softmaxGramWorkers(n, mAug, numPairs))
+	stride := (numPairs + 15) &^ 15
+	weights := make([]float64, (len(cuts)-1)*stride)
+	mm := mAug * mAug
+	// Unroll-and-jam all kEff·(kEff+1)/2 class-pairs over ONE pass of X: each
+	// row[j] load feeds numPairs independent per-pair Gram accumulators (only
+	// the scalar weight differs per pair), instead of re-reading X once per
+	// pair. Each pair-Gram still sums i ascending with the same (w·row[a])·row[j]
+	// association -> bit-identical; the w==0/wa==0 skips are dropped (adding an
+	// exact 0.0 is identity for the finite softmax weights).
+	// The accumulation is a REDUCTION over samples — every sample contributes to every
+	// (pair, feature) window — so the SAMPLE loop cannot be split. Its destination is indexed
+	// by (pair, feature, column) and never by the sample, so the FEATURE dimension partitions
+	// it: a worker that owns features [a0,a1) owns the whole of every window it writes, and
+	// each window still sums its samples in ascending order with the same association. The
+	// split is therefore BIT-IDENTICAL, and the serial form's own claim above still holds.
+	//
+	// The bands are cut on CUMULATIVE work, not on feature count. Feature a writes mAug-a
+	// columns, so an equal-count split hands the first worker twenty times the last one's
+	// work at this shape and the makespan is the first band's.
+	gramBand := func(b int) {
+		a0, a1 := cuts[b], cuts[b+1]
+		wp := weights[b*stride : b*stride+numPairs]
+		for i := range n {
+			pr := probs[i]
+			pp := 0
+			for c1 := range kEff {
+				for c2 := c1; c2 < kEff; c2++ {
+					w := -pr[c1] * pr[c2]
+					if c1 == c2 {
+						w += pr[c1]
+					}
+					wp[pp] = w
+					pp++
+				}
+			}
+			row := xa[i]
+			for a := a0; a < a1; a++ {
+				ra := row[a]
+				r := row[a:mAug]
+				aoff := a*mAug + a
+				aend := a*mAug + mAug
+				for q := 0; q < numPairs; q++ {
+					wa := wp[q] * ra
+					g := grams[q*mm+aoff : q*mm+aend]
+					for j := range g {
+						g[j] += wa * r[j]
+					}
+				}
+			}
+		}
+	}
+
+	// Damping retries must preserve the Hessian. The factor and solution
+	// are overwritten in order on every solve, even after a failed pivot.
+	var factor [][]float64
+	var delta []float64
 	for range steps {
 		// Gradient g[a*kEff+c] = 1/n·Σ_i xa_ia·(p_ic − y_ic), c∈[0,kEff).
 		for i := range grad {
@@ -289,65 +343,12 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		for gi := range grams {
 			grams[gi] = 0
 		}
-		mm := mAug * mAug
-		// Unroll-and-jam all kEff·(kEff+1)/2 class-pairs over ONE pass of X: each
-		// row[j] load feeds numPairs independent per-pair Gram accumulators (only
-		// the scalar weight differs per pair), instead of re-reading X once per
-		// pair. Each pair-Gram still sums i ascending with the same (w·row[a])·row[j]
-		// association -> bit-identical; the w==0/wa==0 skips are dropped (adding an
-		// exact 0.0 is identity for the finite softmax weights).
-		// The accumulation is a REDUCTION over samples — every sample contributes to every
-		// (pair, feature) window — so the SAMPLE loop cannot be split. Its destination is indexed
-		// by (pair, feature, column) and never by the sample, so the FEATURE dimension partitions
-		// it: a worker that owns features [a0,a1) owns the whole of every window it writes, and
-		// each window still sums its samples in ascending order with the same association. The
-		// split is therefore BIT-IDENTICAL, and the serial form's own claim above still holds.
-		//
-		// The bands are cut on CUMULATIVE work, not on feature count. Feature a writes mAug-a
-		// columns, so an equal-count split hands the first worker twenty times the last one's
-		// work at this shape and the makespan is the first band's.
-		gramBand := func(a0, a1 int) {
-			wp := make([]float64, numPairs) // per worker: the shared one would race
-			for i := range n {
-				pr := probs[i]
-				pp := 0
-				for c1 := range kEff {
-					for c2 := c1; c2 < kEff; c2++ {
-						w := -pr[c1] * pr[c2]
-						if c1 == c2 {
-							w += pr[c1]
-						}
-						wp[pp] = w
-						pp++
-					}
-				}
-				row := xa[i]
-				for a := a0; a < a1; a++ {
-					ra := row[a]
-					r := row[a:mAug]
-					aoff := a*mAug + a
-					aend := a*mAug + mAug
-					for q := 0; q < numPairs; q++ {
-						wa := wp[q] * ra
-						g := grams[q*mm+aoff : q*mm+aend]
-						for j := range g {
-							g[j] += wa * r[j]
-						}
-					}
-				}
-			}
-		}
-		if nw := softmaxGramWorkers(n, mAug, numPairs); nw <= 1 {
-			gramBand(0, mAug)
+		if len(cuts) == 2 {
+			gramBand(0)
 		} else {
-			cuts := triangularBands(mAug, nw)
 			var wg sync.WaitGroup
 			for b := 0; b+1 < len(cuts); b++ {
-				wg.Add(1)
-				go func(a0, a1 int) {
-					defer wg.Done()
-					gramBand(a0, a1)
-				}(cuts[b], cuts[b+1])
+				wg.Go(func() { gramBand(b) })
 			}
 			wg.Wait()
 		}
@@ -378,7 +379,14 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		}
 
 		// Damped Newton solve (H + εI)·Δ = g, raising ε until PD.
-		var delta []float64
+		if factor == nil {
+			factor = make([][]float64, p)
+			data := make([]float64, p*p)
+			for j := range factor {
+				factor[j] = data[j*p : (j+1)*p]
+			}
+			delta = make([]float64, p)
+		}
 		eps := 1e-8
 		prevEps := 0.0
 		for {
@@ -387,9 +395,8 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 				h[r][r] += add
 			}
 			prevEps = eps
-			dsol, err := cholSolve(h, grad)
+			err := cholSolveTo(h, grad, factor, delta)
 			if err == nil {
-				delta = dsol
 				break
 			}
 			eps *= 10
@@ -516,13 +523,32 @@ func KMeans(x [][]float64, init [][]float64, maxIter int) (centers [][]float64, 
 	}
 	centers = make([][]float64, k)
 	for i := range centers {
-		if len(init[i]) != d {
-			return nil, nil, fmt.Errorf("classic: init center dim mismatch")
-		}
 		centers[i] = append([]float64(nil), init[i]...)
 	}
 	labels = make([]int, n)
-	// Assignment through the AVX GEMM: the nearest centre is argmin_c ‖x−c‖² =
+	be, ok := backend.Get(backend.CPU)
+	if !ok {
+		return nil, nil, fmt.Errorf("classic: cpu backend unavailable")
+	}
+	if maxIter <= 0 {
+		return centers, labels, nil
+	}
+	// With one cluster no scores are needed. Accumulate in the same
+	// order as the general centroid update, starting at positive zero.
+	if k == 1 {
+		center := centers[0]
+		clear(center)
+		for _, row := range x {
+			for j, v := range row {
+				center[j] += v
+			}
+		}
+		for j := range center {
+			center[j] /= float64(n)
+		}
+		return centers, labels, nil
+	}
+	// Assignment through the CPU GEMM: the nearest centre is argmin_c ‖x−c‖² =
 	// argmin_c (‖c‖² − 2 x·c) since ‖x‖² is constant per row, and the inner
 	// products x·c for all (row, centre) are exactly the matmul X·Cᵀ. This is
 	// scikit-learn's own BLAS decomposition — it reproduces its labels — while
@@ -533,17 +559,26 @@ func KMeans(x [][]float64, init [][]float64, maxIter int) (centers [][]float64, 
 	for r := range n {
 		copy(xf[r*d:r*d+d], x[r])
 	}
-	be, ok := backend.Get(backend.CPU)
-	if !ok {
-		return nil, nil, fmt.Errorf("classic: cpu backend unavailable")
-	}
 	ctx := backend.NewContext().WithBackend(be)
 	cnorm := make([]float64, k)
+	// The transpose is a view. Refill its backing storage each iteration,
+	// keeping a single score matrix and centroid workspace for the fit.
+	ct := tensor.New(tensor.F64, tensor.Shape{k, d})
+	cf := ct.Storage().F64()
+	ctT, err := ct.Transpose(0, 1)
+	if err != nil {
+		return nil, nil, err
+	}
+	scores := tensor.New(tensor.F64, tensor.Shape{n, k})
+	inputs, outputs := []*tensor.Tensor{xt, ctT}, []*tensor.Tensor{scores}
+	df := scores.Storage().F64()
+	counts := make([]int, k)
+	sums := make([]float64, k*d)
+	var changes []bool
+	if workers := min(runtime.GOMAXPROCS(0), n*k/8192); workers > 1 {
+		changes = make([]bool, workers)
+	}
 	for iter := range maxIter {
-		changed := false
-		//perfscan:ignore PS6016 per-iter Shape literal, trivial vs GEMM
-		ct := tensor.New(tensor.F64, tensor.Shape{k, d})
-		cf := ct.Storage().F64()
 		//perfscan:ignore PS3067 centroid tensor build O(k·d), <1% vs GEMM
 		for c := range k {
 			copy(cf[c*d:c*d+d], centers[c])
@@ -555,61 +590,31 @@ func KMeans(x [][]float64, init [][]float64, maxIter int) (centers [][]float64, 
 			}
 			cnorm[c] = s
 		}
-		ctT, terr := ct.Transpose(0, 1)
-		if terr != nil {
-			return nil, nil, terr
+		if err := backend.ExecuteInto(ctx, backend.OpMatMul, inputs, outputs, nil); err != nil {
+			return nil, nil, err
 		}
-		dres, terr := backend.Execute(ctx, backend.OpMatMul, []*tensor.Tensor{xt, ctT}, nil)
-		if terr != nil {
-			return nil, nil, terr
+		var changed bool
+		if changes == nil {
+			changed = lloydAssign(labels, df, cnorm)
+		} else {
+			changed = lloydParallel(labels, df, cnorm, changes)
 		}
-		df := dres[0].Storage().F64()
-		for i := 0; i < n; i++ {
-			drow := df[i*k : i*k+k]
-			best, bd := 0, cnorm[0]-2*drow[0]
-			//perfscan:ignore PS3068 argmin over GEMM output, memory-streaming, already flat-indexed
-			for c := 1; c < k; c++ {
-				if s := cnorm[c] - 2*drow[c]; s < bd {
-					bd, best = s, c
-				}
-			}
-			if labels[i] != best {
-				labels[i] = best
-				changed = true
-			}
+		// Unchanged assignments give the same means in the same row order.
+		if !changed && iter > 0 {
+			break
 		}
-		// recompute means
-		//perfscan:ignore PS3035 resource-only counts alloc
-		counts := make([]int, k)
-		//perfscan:ignore PS3035 resource-only sums alloc
-		sums := make([][]float64, k)
-		for c := range k {
-			//perfscan:ignore PS2008,PS3064 resource-only sums row alloc | resource-only slab-backing of sums
-			sums[c] = make([]float64, d)
-		}
-		//perfscan:ignore PS3074 centroid mean scatter-add, memory-streaming, cluster race
-		for i, row := range x {
-			c := labels[i]
-			counts[c]++
-			sc := sums[c]
-			//perfscan:ignore PS4006 resource-only sums row alloc
-			for j := 0; j < d; j++ {
-				//perfscan:ignore PS3075 mean-accum invariant, memory-streaming scatter
-				sc[j] += row[j]
-			}
-		}
+		clear(counts)
+		clear(sums)
+		lloydAccumulate(xf, labels, counts, sums, d)
 		for c := range k {
 			if counts[c] == 0 {
 				continue // keep empty cluster's center (sklearn relocates; our golden has none)
 			}
-			cc, sc, cnt := centers[c], sums[c], float64(counts[c])
+			cc, sc, cnt := centers[c], sums[c*d:(c+1)*d], float64(counts[c])
 			//perfscan:ignore PS5001 division kept deliberately for sklearn-parity bit-exactness (comment)
 			for j := 0; j < d; j++ {
 				cc[j] = sc[j] / cnt // keep division (bit-identical to the sklearn-parity golden)
 			}
-		}
-		if !changed && iter > 0 {
-			break
 		}
 	}
 	return centers, labels, nil
