@@ -1,6 +1,7 @@
 package classic
 
 import (
+	"cmp"
 	"math"
 	"runtime"
 	"slices"
@@ -351,11 +352,25 @@ func (bt *ballTree) kNNInto(query []float64, k int, h *knnHeap) []neighbour {
 }
 
 func (h *knnHeap) reset(k int) {
+	if cap(h.items) < k {
+		h.items = make([]neighbour, 0, k)
+	}
 	h.k, h.items, h.squaredLimit = k, h.items[:0], math.Inf(1)
 }
 
 func (h *knnHeap) ranked() []neighbour {
 	out := h.items
+	// Preserve the visitation order around unordered distances. For
+	// ordinary large neighborhoods use an O(k log k) comparison sort.
+	if len(out) > 48 && !slices.ContainsFunc(out, func(v neighbour) bool { return math.IsNaN(v.dist) }) {
+		slices.SortFunc(out, func(a, b neighbour) int {
+			if a.dist != b.dist {
+				return cmp.Compare(a.dist, b.dist)
+			}
+			return cmp.Compare(a.idx, b.idx)
+		})
+		return out
+	}
 	for i := 1; i < len(out); i++ {
 		c := out[i]
 		j := i - 1
