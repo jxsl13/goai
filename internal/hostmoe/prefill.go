@@ -1,4 +1,4 @@
-// Package hostmoe gathers and combines token rows for eager CPU mixture-of-experts inference.
+// Package hostmoe gathers and combines token rows for CPU mixture-of-experts layers.
 package hostmoe
 
 import (
@@ -41,7 +41,20 @@ func (Provider[B]) hostExpertPrefill(active backend.Backend) Kernel {
 
 // Select returns a kernel only when the active backend handles eager host routing itself.
 func Select(ctx *backend.Context, x *tensor.Tensor, experts int) Kernel {
-	if ctx.Recorder != nil || ctx.HasOpBackendOverrides() || experts == 0 {
+	if ctx.Recorder != nil || experts == 0 {
+		return nil
+	}
+	return selectHost(ctx, x)
+}
+
+// SupportsPackedRouting reports whether the same concrete host backend
+// can group recorded routing operations without bypassing explicit routes.
+func SupportsPackedRouting(ctx *backend.Context, x *tensor.Tensor) bool {
+	return selectHost(ctx, x) != nil
+}
+
+func selectHost(ctx *backend.Context, x *tensor.Tensor) Kernel {
+	if ctx.HasOpBackendOverrides() {
 		return nil
 	}
 	if x.Device() != tensor.CPU() || (x.Dtype() != tensor.F32 && x.Dtype() != tensor.F64) {

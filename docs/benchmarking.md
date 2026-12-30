@@ -15,6 +15,56 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Sparse MoE training on Apple M2 Pro, 2026-12-30
+
+On the 128-expert top-2 fixture, the default CPU build took **24.43 ms**
+per forward and backward pass, down from 43.27 ms. Allocation fell from
+309.12 to 41.74 MB. The Accelerate build took 11.59 ms, compared with
+10.78 ms for eager PyTorch 2.12.1.
+
+The recorded host path joins active expert outputs in expert order,
+gathers the selected gate weights once and scatters once into the output.
+The consuming backward pass can group adjacent input gathers into a single
+scatter. It visits the expert batches in reverse tape order and checks
+that each batch has strictly increasing row IDs. Repeated IDs within a
+batch keep their original local reduction. The ungrouped path remains
+available for explicit operator routing, unsupported backends and dense
+expert selection. Hooks and anomaly detection keep individual VJPs.
+
+| Tokens × width | Experts / selected | Pure Go before → after (ms) | Accelerate before → after (ms) | PyTorch (ms) | Pure Go MB before → after |
+|---|---:|---:|---:|---:|---:|
+| 256 × 128 | 8 / 2 | 7.69 → 7.17 | 2.28 → 2.06 | 2.01 | 16.97 → 13.87 |
+| 512 × 128 | 64 / 2 | 40.67 → 33.62 | 14.87 → 9.27 | 9.47 | 130.04 → 47.53 |
+| 1024 × 64 | 128 / 2 | 43.27 → 24.43 | 30.19 → 11.59 | 10.78 | 309.12 → 41.74 |
+| 128 × 64 | 8 / 8 | 4.92 → 4.41 | 2.18 → 2.17 | 1.72 | 9.12 → 9.11 |
+
+The all-expert control runs the original graph. Its timing spread illustrates
+why small differences should be treated cautiously. On the 128-expert
+fixture, packing the forward graph alone took 29.44 ms and allocated
+108.67 MB in the pure-Go build. A separate AMX tile-tail experiment had
+mixed results across shapes and was discarded.
+
+Go 1.27.5 darwin/arm64, eight workers, seven interleaved rounds, one warmup
+and five timed passes per sample. The FP32 workload includes the router,
+top-k selection, SwiGLU experts with twice the input width, and gradients
+of the input and participating parameters using an all-ones cotangent.
+It excludes optimizer updates. PyTorch reads the same weights and inputs,
+verifies the selected expert sets and uses stable routing by expert.
+The implementations use their native matrix accumulation and activation
+kernels. [Per-round timing and allocation data](../internal/benchcompare/leadership/evidence/m2-moe-training-20261230/timings.csv)
+label the pure-Go baseline, forward packing and final versions original,
+scat and final. The Accelerate versions are acc0 and acc1. Copy the
+benchmark file into revision `ac6db8a1f` for the baseline.
+
+```sh
+fixtures=$(mktemp -d)
+export GOMAXPROCS=8
+GOAI_BENCH_MOE_EXPORT="$fixtures" CGO_ENABLED=0 go test ./nn -run '^$' -bench '^BenchmarkRoutedMoE$' -benchtime 1x
+CGO_ENABLED=0 go test ./nn -run '^$' -bench '^BenchmarkRoutedMoE$' -benchtime 5x -benchmem
+CGO_ENABLED=1 GOEXPERIMENT=simd go test ./nn -run '^$' -bench '^BenchmarkRoutedMoE$' -benchtime 5x -benchmem
+.venv/bin/python internal/benchcompare/moe_routed_compare.py "$fixtures"
+```
+
 ## GPT AdamW session storage on Apple M2 Pro, 2026-12-30
 
 The default CPU build now uses the existing bounded GPT workspace on physical
