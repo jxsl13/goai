@@ -62,7 +62,7 @@ func cholSolve(a, b *tensor.Tensor, n int, dense bool) (*tensor.Tensor, error) {
 			row := out[i*cols+lo : i*cols+hi]
 			start := max(0, i-band)
 			if start < i {
-				cholUpdate(row, out[start*cols+lo:], lf[i*step+start:], cols, 1, i-start)
+				subtractRows(row, out[start*cols+lo:], lf[i*step+start:], cols, 1, i-start)
 			}
 			for j := range row {
 				row[j] /= lf[i*step+i]
@@ -71,7 +71,7 @@ func cholSolve(a, b *tensor.Tensor, n int, dense bool) (*tensor.Tensor, error) {
 		for i := n - 1; i >= 0; i-- {
 			row := out[i*cols+lo : i*cols+hi]
 			if count := min(n-i-1, band); count > 0 {
-				cholUpdate(row, out[(i+1)*cols+lo:], lf[(i+1)*step+i:], cols, step, count)
+				subtractRows(row, out[(i+1)*cols+lo:], lf[(i+1)*step+i:], cols, step, count)
 			}
 			for j := range row {
 				row[j] /= lf[i*step+i]
@@ -108,20 +108,6 @@ func cholSolve(a, b *tensor.Tensor, n int, dense bool) (*tensor.Tensor, error) {
 		}
 	}
 	return result, nil
-}
-
-func cholUpdate(row, src, weights []float64, stride, step, count int) {
-	first := cholVectors(row, src, weights, stride, step, count)
-	if first == len(row) {
-		return
-	}
-	for k := range count {
-		x := weights[k*step]
-		prev := src[k*stride:][:len(row)]
-		for j := first; j < len(row); j++ {
-			row[j] -= x * prev[j]
-		}
-	}
 }
 
 func copyCholRHS(out []float64, b *tensor.Tensor, n, cols int) {

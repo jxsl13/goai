@@ -1,0 +1,204 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/small/factor-12         	   12902	      9276 ns/op	    8512 B/op	       3 allocs/op
+BenchmarkLUWorkload/small/reuse-12          	   92236	      1316 ns/op	    1096 B/op	       7 allocs/op
+BenchmarkLUWorkload/small/solve-12          	   10000	     10562 ns/op	    9608 B/op	      10 allocs/op
+BenchmarkLUWorkload/small/inverse-12        	    2806	     43103 ns/op	   45615 B/op	      46 allocs/op
+BenchmarkLUWorkload/odd/factor-12           	     256	    473688 ns/op	  142784 B/op	      81 allocs/op
+BenchmarkLUWorkload/odd/reuse-12            	    2450	     50602 ns/op	   35703 B/op	      22 allocs/op
+BenchmarkLUWorkload/odd/solve-12            	     229	    522870 ns/op	  178480 B/op	     103 allocs/op
+BenchmarkLUWorkload/odd/inverse-12          	     146	    817680 ns/op	  620284 B/op	     127 allocs/op
+BenchmarkLUWorkload/dense/factor-12         	       6	  18345896 ns/op	 2396642 B/op	    9988 allocs/op
+BenchmarkLUWorkload/dense/reuse-12          	     237	    500297 ns/op	  197403 B/op	      31 allocs/op
+BenchmarkLUWorkload/dense/solve-12          	       6	  19258215 ns/op	 2593626 B/op	   10018 allocs/op
+BenchmarkLUWorkload/dense/inverse-12        	       4	  27778604 ns/op	 8885768 B/op	   10033 allocs/op
+BenchmarkLUWorkload/large/factor-12         	       3	  44732681 ns/op	 5216320 B/op	   16643 allocs/op
+BenchmarkLUWorkload/large/reuse-12          	     176	    674841 ns/op	   18760 B/op	       7 allocs/op
+BenchmarkLUWorkload/large/solve-12          	       3	  47349472 ns/op	 5235122 B/op	   16650 allocs/op
+BenchmarkLUWorkload/large/inverse-12        	       2	  66676834 ns/op	19668360 B/op	   16690 allocs/op
+BenchmarkLUWorkload/many/factor-12          	      37	   3214149 ns/op	  624704 B/op	    3331 allocs/op
+BenchmarkLUWorkload/many/reuse-12           	     158	    752361 ns/op	  623620 B/op	      43 allocs/op
+BenchmarkLUWorkload/many/solve-12           	      28	   4078769 ns/op	 1248488 B/op	    3374 allocs/op
+BenchmarkLUWorkload/many/inverse-12         	      27	   4412083 ns/op	 2297120 B/op	    3377 allocs/op
+BenchmarkLUWorkload/band/factor-12          	       6	  18287222 ns/op	 2396224 B/op	    9987 allocs/op
+BenchmarkLUWorkload/band/reuse-12           	     169	    724068 ns/op	  262944 B/op	      31 allocs/op
+BenchmarkLUWorkload/band/solve-12           	       6	  18971521 ns/op	 2659160 B/op	   10018 allocs/op
+BenchmarkLUWorkload/band/inverse-12         	       4	  25894427 ns/op	 8887938 B/op	   10036 allocs/op
+BenchmarkLUWorkload/diagonal/factor-12      	       6	  18195368 ns/op	 2396224 B/op	    9987 allocs/op
+BenchmarkLUWorkload/diagonal/reuse-12       	     404	    295382 ns/op	   12616 B/op	       7 allocs/op
+BenchmarkLUWorkload/diagonal/solve-12       	       6	  18341965 ns/op	 2408896 B/op	    9994 allocs/op
+BenchmarkLUWorkload/diagonal/inverse-12     	       5	  24290492 ns/op	 8885550 B/op	   10033 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/small/factor-12         	   22105	      5327 ns/op	    8688 B/op	       5 allocs/op
+BenchmarkLUWorkload/small/reuse-12          	   97460	      1228 ns/op	     480 B/op	       3 allocs/op
+BenchmarkLUWorkload/small/solve-12          	   18618	      6493 ns/op	    9168 B/op	       8 allocs/op
+BenchmarkLUWorkload/small/inverse-12        	    8248	     14567 ns/op	   17168 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor-12           	     536	    223020 ns/op	  141699 B/op	      21 allocs/op
+BenchmarkLUWorkload/odd/reuse-12            	    3148	     37811 ns/op	    5704 B/op	       6 allocs/op
+BenchmarkLUWorkload/odd/solve-12            	     452	    265968 ns/op	  147400 B/op	      27 allocs/op
+BenchmarkLUWorkload/odd/inverse-12          	     279	    429540 ns/op	  281347 B/op	      27 allocs/op
+BenchmarkLUWorkload/dense/factor-12         	      25	   4600673 ns/op	 2106454 B/op	      91 allocs/op
+BenchmarkLUWorkload/dense/reuse-12          	     352	    337606 ns/op	   33096 B/op	       6 allocs/op
+BenchmarkLUWorkload/dense/solve-12          	      22	   4994968 ns/op	 2139325 B/op	      97 allocs/op
+BenchmarkLUWorkload/dense/inverse-12        	      10	  10783246 ns/op	 4203750 B/op	      97 allocs/op
+BenchmarkLUWorkload/large/factor-12         	       9	  11636134 ns/op	 4732284 B/op	     139 allocs/op
+BenchmarkLUWorkload/large/reuse-12          	     175	    681919 ns/op	    6368 B/op	       3 allocs/op
+BenchmarkLUWorkload/large/solve-12          	       9	  12331222 ns/op	 4738640 B/op	     142 allocs/op
+BenchmarkLUWorkload/large/inverse-12        	       4	  30103771 ns/op	 9451192 B/op	     145 allocs/op
+BenchmarkLUWorkload/many/factor-12          	     100	   1017013 ns/op	  528754 B/op	      43 allocs/op
+BenchmarkLUWorkload/many/reuse-12           	     213	    556498 ns/op	  262511 B/op	       6 allocs/op
+BenchmarkLUWorkload/many/solve-12           	      74	   1622756 ns/op	  791224 B/op	      49 allocs/op
+BenchmarkLUWorkload/many/inverse-12         	      57	   2135607 ns/op	 1053436 B/op	      49 allocs/op
+BenchmarkLUWorkload/band/factor-12          	     361	    326644 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/band/reuse-12           	    1970	     60612 ns/op	   65864 B/op	       6 allocs/op
+BenchmarkLUWorkload/band/solve-12           	     306	    389985 ns/op	 2171304 B/op	      10 allocs/op
+BenchmarkLUWorkload/band/inverse-12         	     100	   1006407 ns/op	 4202978 B/op	      10 allocs/op
+BenchmarkLUWorkload/diagonal/factor-12      	     498	    277421 ns/op	 2105441 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/reuse-12       	   36958	      3159 ns/op	    4320 B/op	       3 allocs/op
+BenchmarkLUWorkload/diagonal/solve-12       	     560	    215451 ns/op	 2109760 B/op	       7 allocs/op
+BenchmarkLUWorkload/diagonal/inverse-12     	     271	    447748 ns/op	 4202927 B/op	      10 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/small/factor-12         	   22466	      5307 ns/op	    8688 B/op	       5 allocs/op
+BenchmarkLUWorkload/small/reuse-12          	   97707	      1241 ns/op	     480 B/op	       3 allocs/op
+BenchmarkLUWorkload/small/solve-12          	   17983	      6601 ns/op	    9168 B/op	       8 allocs/op
+BenchmarkLUWorkload/small/inverse-12        	    7170	     14603 ns/op	   17168 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor-12           	     536	    223103 ns/op	  141699 B/op	      21 allocs/op
+BenchmarkLUWorkload/odd/reuse-12            	    3097	     37476 ns/op	    5704 B/op	       6 allocs/op
+BenchmarkLUWorkload/odd/solve-12            	     450	    269069 ns/op	  147400 B/op	      27 allocs/op
+BenchmarkLUWorkload/odd/inverse-12          	     277	    429898 ns/op	  281349 B/op	      27 allocs/op
+BenchmarkLUWorkload/dense/factor-12         	      24	   4597118 ns/op	 2106233 B/op	      91 allocs/op
+BenchmarkLUWorkload/dense/reuse-12          	     352	    337662 ns/op	   33096 B/op	       6 allocs/op
+BenchmarkLUWorkload/dense/solve-12          	      22	   4888678 ns/op	 2139577 B/op	      97 allocs/op
+BenchmarkLUWorkload/dense/inverse-12        	      10	  10906633 ns/op	 4203760 B/op	      97 allocs/op
+BenchmarkLUWorkload/large/factor-12         	       9	  11632315 ns/op	 4732284 B/op	     139 allocs/op
+BenchmarkLUWorkload/large/reuse-12          	     174	    690557 ns/op	    6368 B/op	       3 allocs/op
+BenchmarkLUWorkload/large/solve-12          	       9	  12387005 ns/op	 4738652 B/op	     142 allocs/op
+BenchmarkLUWorkload/large/inverse-12        	       4	  31656396 ns/op	 9451192 B/op	     145 allocs/op
+BenchmarkLUWorkload/many/factor-12          	     123	    964888 ns/op	  528760 B/op	      43 allocs/op
+BenchmarkLUWorkload/many/reuse-12           	     214	    553984 ns/op	  262480 B/op	       6 allocs/op
+BenchmarkLUWorkload/many/solve-12           	      73	   1556731 ns/op	  791225 B/op	      49 allocs/op
+BenchmarkLUWorkload/many/inverse-12         	      60	   2090375 ns/op	 1053448 B/op	      49 allocs/op
+BenchmarkLUWorkload/band/factor-12          	     368	    322738 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/band/reuse-12           	    2024	     59649 ns/op	   65864 B/op	       6 allocs/op
+BenchmarkLUWorkload/band/solve-12           	     315	    378298 ns/op	 2171304 B/op	      10 allocs/op
+BenchmarkLUWorkload/band/inverse-12         	     120	    994636 ns/op	 4202976 B/op	      10 allocs/op
+BenchmarkLUWorkload/diagonal/factor-12      	     554	    217796 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/reuse-12       	   39595	      3033 ns/op	    4320 B/op	       3 allocs/op
+BenchmarkLUWorkload/diagonal/solve-12       	     546	    217235 ns/op	 2109760 B/op	       7 allocs/op
+BenchmarkLUWorkload/diagonal/inverse-12     	     270	    451522 ns/op	 4202932 B/op	      10 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/small/factor-12         	   12939	      9244 ns/op	    8512 B/op	       3 allocs/op
+BenchmarkLUWorkload/small/reuse-12          	   91612	      1316 ns/op	    1096 B/op	       7 allocs/op
+BenchmarkLUWorkload/small/solve-12          	   10000	     10486 ns/op	    9608 B/op	      10 allocs/op
+BenchmarkLUWorkload/small/inverse-12        	    2760	     43617 ns/op	   45616 B/op	      46 allocs/op
+BenchmarkLUWorkload/odd/factor-12           	     255	    471424 ns/op	  142785 B/op	      81 allocs/op
+BenchmarkLUWorkload/odd/reuse-12            	    2196	     51517 ns/op	   35698 B/op	      22 allocs/op
+BenchmarkLUWorkload/odd/solve-12            	     223	    547652 ns/op	  178480 B/op	     103 allocs/op
+BenchmarkLUWorkload/odd/inverse-12          	     148	    809477 ns/op	  620276 B/op	     127 allocs/op
+BenchmarkLUWorkload/dense/factor-12         	       6	  18640785 ns/op	 2398624 B/op	    9992 allocs/op
+BenchmarkLUWorkload/dense/reuse-12          	     241	    494506 ns/op	  197456 B/op	      31 allocs/op
+BenchmarkLUWorkload/dense/solve-12          	       6	  18975938 ns/op	 2593624 B/op	   10018 allocs/op
+BenchmarkLUWorkload/dense/inverse-12        	       5	  24910633 ns/op	 8885937 B/op	   10034 allocs/op
+BenchmarkLUWorkload/large/factor-12         	       3	  46016097 ns/op	 5216320 B/op	   16643 allocs/op
+BenchmarkLUWorkload/large/reuse-12          	     176	    674527 ns/op	   18760 B/op	       7 allocs/op
+BenchmarkLUWorkload/large/solve-12          	       3	  46858861 ns/op	 5236680 B/op	   16653 allocs/op
+BenchmarkLUWorkload/large/inverse-12        	       2	  63153458 ns/op	19668304 B/op	   16689 allocs/op
+BenchmarkLUWorkload/many/factor-12          	      36	   3209189 ns/op	  624713 B/op	    3331 allocs/op
+BenchmarkLUWorkload/many/reuse-12           	     166	    718357 ns/op	  623649 B/op	      43 allocs/op
+BenchmarkLUWorkload/many/solve-12           	      30	   4063462 ns/op	 1248534 B/op	    3374 allocs/op
+BenchmarkLUWorkload/many/inverse-12         	      27	   4365455 ns/op	 2297325 B/op	    3377 allocs/op
+BenchmarkLUWorkload/band/factor-12          	       6	  18150056 ns/op	 2396224 B/op	    9987 allocs/op
+BenchmarkLUWorkload/band/reuse-12           	     169	    706048 ns/op	  262936 B/op	      31 allocs/op
+BenchmarkLUWorkload/band/solve-12           	       6	  18875986 ns/op	 2659320 B/op	   10018 allocs/op
+BenchmarkLUWorkload/band/inverse-12         	       4	  25052333 ns/op	 8885528 B/op	   10033 allocs/op
+BenchmarkLUWorkload/diagonal/factor-12      	       6	  17972646 ns/op	 2396224 B/op	    9987 allocs/op
+BenchmarkLUWorkload/diagonal/reuse-12       	     403	    296280 ns/op	   12616 B/op	       7 allocs/op
+BenchmarkLUWorkload/diagonal/solve-12       	       6	  18362806 ns/op	 2408840 B/op	    9994 allocs/op
+BenchmarkLUWorkload/diagonal/inverse-12     	       5	  24868400 ns/op	 8886592 B/op	   10034 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/small/factor-12         	   12830	      9304 ns/op	    8512 B/op	       3 allocs/op
+BenchmarkLUWorkload/small/reuse-12          	   91304	      1326 ns/op	    1096 B/op	       7 allocs/op
+BenchmarkLUWorkload/small/solve-12          	   10000	     10512 ns/op	    9608 B/op	      10 allocs/op
+BenchmarkLUWorkload/small/inverse-12        	    2626	     44612 ns/op	   45613 B/op	      46 allocs/op
+BenchmarkLUWorkload/odd/factor-12           	     253	    470300 ns/op	  142828 B/op	      81 allocs/op
+BenchmarkLUWorkload/odd/reuse-12            	    2329	     50928 ns/op	   35704 B/op	      22 allocs/op
+BenchmarkLUWorkload/odd/solve-12            	     224	    532700 ns/op	  178481 B/op	     103 allocs/op
+BenchmarkLUWorkload/odd/inverse-12          	     150	    802939 ns/op	  620417 B/op	     127 allocs/op
+BenchmarkLUWorkload/dense/factor-12         	       6	  18649570 ns/op	 2396226 B/op	    9987 allocs/op
+BenchmarkLUWorkload/dense/reuse-12          	     306	    393996 ns/op	  197414 B/op	      31 allocs/op
+BenchmarkLUWorkload/dense/solve-12          	       6	  19112680 ns/op	 2593624 B/op	   10018 allocs/op
+BenchmarkLUWorkload/dense/inverse-12        	       4	  25531292 ns/op	 8885528 B/op	   10033 allocs/op
+BenchmarkLUWorkload/large/factor-12         	       3	  45885680 ns/op	 5216320 B/op	   16643 allocs/op
+BenchmarkLUWorkload/large/reuse-12          	     178	    669256 ns/op	   18760 B/op	       7 allocs/op
+BenchmarkLUWorkload/large/solve-12          	       3	  46940014 ns/op	 5235080 B/op	   16650 allocs/op
+BenchmarkLUWorkload/large/inverse-12        	       2	  64162438 ns/op	19668248 B/op	   16689 allocs/op
+BenchmarkLUWorkload/many/factor-12          	      37	   3174261 ns/op	  624713 B/op	    3331 allocs/op
+BenchmarkLUWorkload/many/reuse-12           	     159	    757499 ns/op	  623615 B/op	      43 allocs/op
+BenchmarkLUWorkload/many/solve-12           	      31	   4025222 ns/op	 1248404 B/op	    3374 allocs/op
+BenchmarkLUWorkload/many/inverse-12         	      27	   4409975 ns/op	 2297120 B/op	    3377 allocs/op
+BenchmarkLUWorkload/band/factor-12          	       6	  18836764 ns/op	 2396224 B/op	    9987 allocs/op
+BenchmarkLUWorkload/band/reuse-12           	     132	    900027 ns/op	  262938 B/op	      31 allocs/op
+BenchmarkLUWorkload/band/solve-12           	       6	  18963118 ns/op	 2659160 B/op	   10018 allocs/op
+BenchmarkLUWorkload/band/inverse-12         	       4	  26460916 ns/op	 8885528 B/op	   10033 allocs/op
+BenchmarkLUWorkload/diagonal/factor-12      	       6	  17865292 ns/op	 2396224 B/op	    9987 allocs/op
+BenchmarkLUWorkload/diagonal/reuse-12       	     410	    293728 ns/op	   12616 B/op	       7 allocs/op
+BenchmarkLUWorkload/diagonal/solve-12       	       6	  18105854 ns/op	 2408858 B/op	    9994 allocs/op
+BenchmarkLUWorkload/diagonal/inverse-12     	       4	  26992208 ns/op	 8885528 B/op	   10033 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/small/factor-12         	   22923	      5262 ns/op	    8688 B/op	       5 allocs/op
+BenchmarkLUWorkload/small/reuse-12          	   97309	      1237 ns/op	     480 B/op	       3 allocs/op
+BenchmarkLUWorkload/small/solve-12          	   18681	      6402 ns/op	    9168 B/op	       8 allocs/op
+BenchmarkLUWorkload/small/inverse-12        	    8586	     14374 ns/op	   17168 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor-12           	     564	    215114 ns/op	  141698 B/op	      21 allocs/op
+BenchmarkLUWorkload/odd/reuse-12            	    3176	     37278 ns/op	    5704 B/op	       6 allocs/op
+BenchmarkLUWorkload/odd/solve-12            	     465	    258477 ns/op	  147402 B/op	      27 allocs/op
+BenchmarkLUWorkload/odd/inverse-12          	     290	    414335 ns/op	  281352 B/op	      27 allocs/op
+BenchmarkLUWorkload/dense/factor-12         	      25	   4505862 ns/op	 2106437 B/op	      91 allocs/op
+BenchmarkLUWorkload/dense/reuse-12          	     355	    342739 ns/op	   33096 B/op	       6 allocs/op
+BenchmarkLUWorkload/dense/solve-12          	      22	   6720621 ns/op	 2139331 B/op	      97 allocs/op
+BenchmarkLUWorkload/dense/inverse-12        	       9	  11840875 ns/op	 4203716 B/op	      97 allocs/op
+BenchmarkLUWorkload/large/factor-12         	       9	  11620699 ns/op	 4732284 B/op	     139 allocs/op
+BenchmarkLUWorkload/large/reuse-12          	     172	    692351 ns/op	    6368 B/op	       3 allocs/op
+BenchmarkLUWorkload/large/solve-12          	       9	  12473111 ns/op	 4738652 B/op	     142 allocs/op
+BenchmarkLUWorkload/large/inverse-12        	       3	  34595125 ns/op	 9451229 B/op	     145 allocs/op
+BenchmarkLUWorkload/many/factor-12          	     100	   1018343 ns/op	  528754 B/op	      43 allocs/op
+BenchmarkLUWorkload/many/reuse-12           	     211	    561351 ns/op	  262509 B/op	       6 allocs/op
+BenchmarkLUWorkload/many/solve-12           	      75	   1623272 ns/op	  791225 B/op	      49 allocs/op
+BenchmarkLUWorkload/many/inverse-12         	      60	   2131999 ns/op	 1053425 B/op	      49 allocs/op
+BenchmarkLUWorkload/band/factor-12          	     358	    326419 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/band/reuse-12           	    1946	     60894 ns/op	   65864 B/op	       6 allocs/op
+BenchmarkLUWorkload/band/solve-12           	     301	    392873 ns/op	 2171304 B/op	      10 allocs/op
+BenchmarkLUWorkload/band/inverse-12         	     100	   1003213 ns/op	 4202965 B/op	      10 allocs/op
+BenchmarkLUWorkload/diagonal/factor-12      	     561	    206907 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/reuse-12       	   38590	      3036 ns/op	    4320 B/op	       3 allocs/op
+BenchmarkLUWorkload/diagonal/solve-12       	     524	    230098 ns/op	 2109760 B/op	       7 allocs/op
+BenchmarkLUWorkload/diagonal/inverse-12     	     258	    450500 ns/op	 4202935 B/op	      10 allocs/op
+PASS
