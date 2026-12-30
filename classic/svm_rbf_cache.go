@@ -16,6 +16,7 @@ type smallRBFCache struct {
 	positions    []int // positions of the uncomputed indices within order
 	left         int
 	values, slab []float64
+	packed       []float64
 }
 
 func newSmallRBFCache(x [][]float64) *smallRBFCache {
@@ -53,7 +54,7 @@ func (c *smallRBFCache) column(i int, x []float64, gamma float64) []float64 {
 	if len(x) == 4 {
 		rbfDistanceBandFourFeatures(values, x, c.rows[:c.left])
 	} else {
-		rbfDistanceBand(values, x, c.rows[:c.left])
+		svcProducts(values, x, c.rows[:c.left], c.packed, 0, true)
 	}
 	if simd.TryExpScaledF64Exact(values, values, -gamma) {
 		for k, j := range c.order[:c.left] {
@@ -70,6 +71,14 @@ func (c *smallRBFCache) column(i int, x []float64, gamma float64) []float64 {
 	c.order[pos], c.order[c.left] = moved, i
 	c.positions[moved] = pos
 	c.rows[pos], c.rows[c.left] = c.rows[c.left], c.rows[pos]
+	// Keep the panel in sync with the unordered active prefix. A moved
+	// row in a partial panel will only be read by the scalar tail.
+	if c.packed != nil && pos < c.left&^7 {
+		dst := c.packed[(pos&^7)*len(x):]
+		for j, v := range c.rows[pos] {
+			dst[8*j+pos%8] = v
+		}
+	}
 	c.columns[i] = col
 	return col
 }

@@ -1,0 +1,78 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCSingleScore/scorecard-rbf-12         	  146752	       982.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12     	    6280	     22878 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12        	   90729	      1589 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12          	   59094	      2437 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/noisy-8192-linear-12     	    6552	     21870 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       2	  68799708 ns/op	102003144 B/op	   35928 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 294318791 ns/op	650825584 B/op	  191407 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCSingleScore/scorecard-rbf-12         	  499695	       288.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12     	   22201	      6521 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12        	  177907	       806.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12          	   86334	      1682 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/noisy-8192-linear-12     	   10000	     12669 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       3	  43016806 ns/op	67930816 B/op	    2116 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 181311584 ns/op	69014888 B/op	    1105 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCSingleScore/scorecard-rbf-12         	  485331	       293.7 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12     	   21865	      6587 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12        	  175334	       819.9 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12          	   85916	      1678 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/noisy-8192-linear-12     	   10000	     12676 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       3	  43833236 ns/op	67930448 B/op	    2114 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 183919667 ns/op	69014984 B/op	    1105 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCSingleScore/scorecard-rbf-12         	  143684	      1024 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12     	    6178	     23996 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12        	   86275	      1803 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12          	   56365	      2628 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/noisy-8192-linear-12     	    6398	     22567 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       2	  68294020 ns/op	102003160 B/op	   35929 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 393138417 ns/op	650815264 B/op	  191383 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCSingleScore/scorecard-rbf-12         	  140462	      1020 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12     	    5996	     23795 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12        	   84282	      1633 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12          	   58046	      2497 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/noisy-8192-linear-12     	    6542	     27106 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       2	  91417292 ns/op	102005916 B/op	   35932 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 297023083 ns/op	650815560 B/op	  191377 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCSingleScore/scorecard-rbf-12         	  492693	       287.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12     	   21817	      6728 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12        	  170445	       813.2 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12          	   87196	      1673 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/noisy-8192-linear-12     	   10000	     12774 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       3	  41727945 ns/op	67929106 B/op	    2114 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 180123500 ns/op	69014520 B/op	    1105 allocs/op
+PASS

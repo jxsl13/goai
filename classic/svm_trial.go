@@ -25,7 +25,7 @@ func (s *svcDualTrial) finish(kc *kernelCache, alpha, errors, y []float64, fullG
 	// Each trial iteration can introduce two new kernel columns. A trial
 	// must leave every cached column available if the pair solver resumes.
 	if kc.cap < kc.n {
-		budget = min(budget, (kc.cap-len(kc.cols))/2)
+		budget = min(budget, (kc.cap-len(kc.order))/2)
 	}
 	if budget <= 0 {
 		return 0, 0, false
@@ -166,9 +166,13 @@ func (s *svcDualTrial) freeStep(kc *kernelCache, y []float64, C, tol float64) bo
 	if !(hi-lo > tol/4) {
 		return false
 	}
+	// Keep every selected column alive through the solve, even if a
+	// later fetch evicts one from the FIFO.
+	kc.hold = true
 	for j, i := range s.free {
 		s.cols[j] = kc.column(i)
 	}
+	kc.hold = false
 	refCol := s.cols[k]
 	var largest float64
 	for j, i := range s.free[:k] {

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"math"
 	"runtime"
-	"sync/atomic"
 
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/simd"
 )
 
@@ -151,6 +151,8 @@ type SVC struct {
 	nFeat    int
 	classNeg float64 // original label mapped to −1
 	classPos float64 // original label mapped to +1
+	linear   *svcLinearPredictor
+	poly     *svcPolynomialPredictor
 	fitted   bool
 
 	// Acceptance-only scalar control for value-changing kernel experiments. It
@@ -190,6 +192,12 @@ func (m *SVC) kernel(a, b []float64) float64 {
 // In this range the square and cube use normal intermediate and final
 // products. Direct multiplication preserves the integer-power result.
 func svcPolynomialPower(value float64, degree int) float64 {
+	if degree == 2 {
+		magnitude := math.Abs(value)
+		if magnitude == 0 || (magnitude >= 0x1p-510 && magnitude <= 0x1p510) {
+			return value * value
+		}
+	}
 	if degree == 3 {
 		magnitude := math.Abs(value)
 		if magnitude == 0 || (magnitude >= 0x1p-340 && magnitude <= 0x1p340) {
@@ -286,24 +294,37 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 	// into a working set (≈ the support vectors + KKT violators).
 	cache := newKernelCache(m, x, n)
 	alpha, b, steps := m.smo(cache, yi, n)
+	cache.releasePanels()
 
-	// keep support vectors (αᵢ > 0) in original index order
-	m.sv = m.sv[:0]
-	m.dualCoef = m.dualCoef[:0]
-	m.svAlpha = m.svAlpha[:0]
-	m.svY = m.svY[:0]
-	for i := range n {
-		if alpha[i] > 0 {
-			m.sv = append(m.sv, append([]float64(nil), x[i]...))
-			m.dualCoef = append(m.dualCoef, alpha[i]*yi[i])
-			m.svAlpha = append(m.svAlpha, alpha[i])
-			m.svY = append(m.svY, yi[i])
+	// Own a contiguous copy of just the support rows. Refit replaces
+	// the entire snapshot so a smaller model cannot pin the old rows.
+	count := 0
+	for _, a := range alpha {
+		if a > 0 {
+			count++
+		}
+	}
+	m.sv = make([][]float64, count)
+	rows := make([]float64, count*d)
+	coeff := make([]float64, 3*count)
+	m.dualCoef = coeff[:count:count]
+	m.svAlpha = coeff[count : 2*count : 2*count]
+	m.svY = coeff[2*count:]
+	j := 0
+	for i, a := range alpha {
+		if a > 0 {
+			m.sv[j] = rows[j*d : (j+1)*d : (j+1)*d]
+			copy(m.sv[j], x[i])
+			m.dualCoef[j], m.svAlpha[j], m.svY[j] = a*yi[i], a, yi[i]
+			j++
 		}
 	}
 	// SMO tracks Platt's threshold in u(x)=ΣαyK−b; we expose the decision
 	// function as f(x)=ΣαyK+intercept, so intercept = −b (matching sklearn's
 	// intercept_ = −rho).
 	m.b = -b
+	m.linear = m.prepareLinearPredictor()
+	m.poly = m.preparePolynomialPredictor()
 	m.fitted = true
 	return steps, nil
 }
@@ -314,14 +335,18 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 // small fraction of the full O(n²) Gram matrix. The cache is bounded (FIFO
 // eviction past a memory budget) and single-threaded, so it needs no locking.
 type kernelCache struct {
+	packed   []float64
 	smallRBF *smallRBFCache
 	m        *SVC
 	x        [][]float64
 	n        int
-	diag     []float64 // K(xᵢ,xᵢ), precomputed (the QP curvature diagonal)
-	cols     map[int][]float64
-	order    []int // FIFO insertion order for eviction
-	cap      int   // max cached columns (0 ⇒ unbounded)
+	diag     []float64   // K(xᵢ,xᵢ), precomputed (the QP curvature diagonal)
+	cols     [][]float64 // indexed by training row, nil until first use
+	next     int         // oldest column in the FIFO ring
+	spare    []float64   // retired on the last miss, safe for the next pair
+	hold     bool        // the dual trial can keep more than a pair of columns
+	order    []int       // FIFO insertion order for eviction
+	cap      int         // max cached columns (0 ⇒ unbounded)
 }
 
 func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
@@ -353,7 +378,19 @@ func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
 	if n <= 256 && m.cfg.kernel == SVMKernelRBF && !m.forceScalarRBF {
 		kc.smallRBF = newSmallRBFCache(x)
 	} else {
-		kc.cols = make(map[int][]float64)
+		kc.cols = make([][]float64, n)
+	}
+	d := len(x[0])
+	// Pack once per fit, up to 16 MiB. The small RBF cache only
+	// processes rows that have not yet been selected as columns.
+	if svcVectorRows && !m.forceScalarRBF && d <= (2<<20)/n {
+		if kc.smallRBF != nil {
+			if n >= 32 && d >= 12 && d <= 128 {
+				kc.smallRBF.packed = svcTrainingPanels(x, d)
+			}
+		} else if n >= 128 && d >= 4 {
+			kc.packed = svcTrainingPanels(x, d)
+		}
 	}
 	return kc
 }
@@ -406,49 +443,82 @@ func dotColumnBand(dst, x []float64, rows [][]float64) {
 	}
 }
 
-// column returns K(:,i): K(xᵢ,xₜ) for every t, computing and caching on a miss.
+// column computes K(:,i) on a miss. Returned storage stays valid through
+// the next column call. Trials holding more columns suspend recycling.
 func (kc *kernelCache) column(i int) []float64 {
 	if kc.smallRBF != nil {
 		return kc.smallRBF.column(i, kc.x[i], kc.m.gammaVal)
 	}
-	if col, ok := kc.cols[i]; ok {
+	if col := kc.cols[i]; col != nil {
 		return col
 	}
-	col := make([]float64, kc.n)
-	xi := kc.x[i]
-	// Each band owns its output rows. The RBF path accumulates squared
-	// feature differences directly, in order, and batches exponentials
-	// after the distances are complete. Rounding in these columns can
-	// change the solver's working-set trajectory.
-	if kc.m.cfg.kernel == SVMKernelRBF && !kc.m.forceScalarRBF {
-		parallelBands(kc.n, len(xi), func(lo, hi int) {
-			rbfColumnBand(col[lo:hi], xi, kc.x[lo:hi], kc.m.gammaVal)
-		})
-	} else if kc.m.cfg.kernel == SVMKernelLinear || kc.m.cfg.kernel == SVMKernelPoly {
-		parallelBands(kc.n, len(xi), func(lo, hi int) {
-			band := col[lo:hi]
-			dotColumnBand(band, xi, kc.x[lo:hi])
-			if kc.m.cfg.kernel == SVMKernelPoly {
-				for i, v := range band {
-					band[i] = svcPolynomialPower(kc.m.gammaVal*v+kc.m.cfg.coef0, kc.m.cfg.degree)
-				}
-			}
-		})
-	} else {
-		parallelBands(kc.n, len(xi), func(lo, hi int) {
-			for t := lo; t < hi; t++ {
-				col[t] = kc.m.kernel(xi, kc.x[t])
-			}
-		})
+	// A step can still read its first column after fetching the second.
+	// The preceding eviction has already passed this grace period.
+	col := kc.spare
+	kc.spare = nil
+	if col == nil {
+		col = make([]float64, kc.n)
 	}
-	if kc.cap > 0 && len(kc.cols) >= kc.cap {
-		evict := kc.order[0]
-		kc.order = kc.order[1:]
-		delete(kc.cols, evict)
+	kc.fillColumn(col, kc.x[i])
+	if kc.cap > 0 && len(kc.order) == kc.cap {
+		old := kc.order[kc.next]
+		if !kc.hold {
+			kc.spare = kc.cols[old]
+		}
+		kc.cols[old] = nil
+		kc.order[kc.next] = i
+		kc.next = (kc.next + 1) % kc.cap
+	} else {
+		kc.order = append(kc.order, i)
 	}
 	kc.cols[i] = col
-	kc.order = append(kc.order, i)
 	return col
+}
+
+// Preserve RBF band boundaries, including scalar tails in vector
+// builds. Packed dot products need more work to amortize dispatch.
+func (kc *kernelCache) fillColumn(col, xi []float64) {
+	n := len(col)
+	grain := classicBandGrain
+	if kc.packed != nil && kc.m.cfg.kernel != SVMKernelRBF {
+		grain *= 8
+	}
+	workers := min(n, runtime.GOMAXPROCS(0), n*len(xi)/grain)
+	if workers <= 1 {
+		kc.fillBand(col, xi, 0)
+		return
+	}
+	chunk := (n + workers - 1) / workers
+	parallel.Rows((n+chunk-1)/chunk, func(first, last int) {
+		for part := first; part < last; part++ {
+			lo, hi := part*chunk, min(n, (part+1)*chunk)
+			kc.fillBand(col[lo:hi], xi, lo)
+		}
+	})
+}
+
+func (kc *kernelCache) fillBand(band, xi []float64, lo int) {
+	rows := kc.x[lo : lo+len(band)]
+	m := kc.m
+	if m.cfg.kernel == SVMKernelRBF && !m.forceScalarRBF {
+		if kc.packed == nil {
+			rbfColumnBand(band, xi, rows, m.gammaVal)
+			return
+		}
+		svcProducts(band, xi, rows, kc.packed, lo, true)
+		simd.ExpScaledF64(band, band, -m.gammaVal)
+	} else if m.cfg.kernel == SVMKernelLinear || m.cfg.kernel == SVMKernelPoly {
+		svcProducts(band, xi, rows, kc.packed, lo, false)
+		if m.cfg.kernel == SVMKernelPoly {
+			for i, v := range band {
+				band[i] = svcPolynomialPower(m.gammaVal*v+m.cfg.coef0, m.cfg.degree)
+			}
+		}
+	} else {
+		for i, row := range rows {
+			band[i] = m.kernel(xi, row)
+		}
+	}
 }
 
 // smo solves the soft-margin dual by libsvm-style SMO and returns the dual
@@ -757,70 +827,14 @@ func (m *SVC) decision(x []float64) float64 {
 // X. It is positive for the positive class and its magnitude is ≈1 on the
 // margin for support vectors. Returns an error if called before [SVC.Fit].
 func (m *SVC) DecisionFunction(x [][]float64) ([]float64, error) {
-	if !m.fitted {
-		return nil, fmt.Errorf("classic: svc DecisionFunction before Fit")
-	}
-	for i, row := range x {
-		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: SVC.DecisionFunction row %d width %d, want %d", i, len(row), m.nFeat)
-		}
-	}
-	out := make([]float64, len(x))
-	// Rows are independent: decision only READS the immutable fitted support vectors
-	// (sv/dualCoef/b) and m.kernel is a pure function, and each row writes only out[i].
-	// So chunk the row loop across GOMAXPROCS bit-identically to the serial loop (each
-	// decision sums the support vectors in the same ascending order). Serial below a
-	// small work threshold.
-	nw := runtime.GOMAXPROCS(0)
-	if nw > len(x) {
-		nw = len(x)
-	}
-	if nw <= 1 || len(x)*len(m.sv) < 1<<12 {
-		//perfscan:ignore PS3041 deliberate small-work serial fallback arm
-		for i := range x {
-			out[i] = m.decision(x[i])
-		}
-		return out, nil
-	}
-	// Claimed in blocks rather than dealt — see the forest predictor for the screen that selected
-	// this shape. SVCPredict also got SLOWER from 8 to 12 cores (610846 -> 698660 ns/op).
-	const grain = 64
-	var next atomic.Int64
-	_ = parallelBuild(nw, func(int) error {
-		for {
-			lo := int(next.Add(grain)) - grain
-			if lo >= len(x) {
-				return nil
-			}
-			hi := min(lo+grain, len(x))
-			//perfscan:ignore PS3041 already parallelized predict block
-			for i := lo; i < hi; i++ {
-				out[i] = m.decision(x[i])
-			}
-		}
-	})
-	return out, nil
+	return m.scores(x, false)
 }
 
 // Predict returns the predicted class label (one of the two values seen in Fit)
 // for each row of X: the positive class where f(x) ≥ 0, else the negative
 // class. Returns an error if called before [SVC.Fit].
 func (m *SVC) Predict(x [][]float64) ([]float64, error) {
-	// Route through DecisionFunction so the fitted-state and per-row width guards
-	// live in exactly one place; here we only threshold the decision values.
-	f, err := m.DecisionFunction(x)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]float64, len(f))
-	for i, fi := range f {
-		if fi >= 0 {
-			out[i] = m.classPos
-		} else {
-			out[i] = m.classNeg
-		}
-	}
-	return out, nil
+	return m.scores(x, true)
 }
 
 // SupportVectors returns a copy of the fitted support vectors (the training
