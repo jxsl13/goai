@@ -1922,6 +1922,14 @@ Compare complete output and response time in both cases.
      prefix, verify the response hashes and record the logit gap.
      Repeat the failing input after changing the scoring path.
      [Short Qwen3 prompt groups](perf-notes-calibration.md#short-qwen3-prompt-groups).
+170. Test a short prompt twice, once alone and once after a long
+     shared prefix. Prime the prefix outside the timer. Verify the
+     exact restored row count per client and keep the new tokens
+     distinct. Compare the admission estimate with the position
+     returned by the real reservation. Include a long prompt with
+     the same number of rows left after a prefill chunk to catch
+     accidental changes outside the cache path.
+     [Short Qwen3 suffixes after a shared prefix](perf-notes-calibration.md#short-qwen3-suffixes-after-a-shared-prefix).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

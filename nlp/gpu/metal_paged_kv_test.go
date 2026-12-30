@@ -1275,6 +1275,36 @@ func TestQwen3PromptPeers(t *testing.T) {
 	if !b.qwen3PromptPeers() {
 		t.Fatal("requires mapped Qwen3 Q4_K")
 	}
+	checkQwen3PromptPeers(t, b, nil)
+
+	// Share four published KV pages between clients. Compare the
+	// remaining work against one independent suffix at a time.
+	prefix := make([]int, 4*metalKVPageTokens)
+	tokens := make([]int32, len(prefix))
+	for i := range prefix {
+		prefix[i] = 100 + i
+		tokens[i] = int32(prefix[i])
+	}
+	seq := b.NewSequenceForPrompt(prefix)
+	if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+		t.Fatal(err)
+	}
+	seq.(*metalBatchSequence).RememberPrompt(prefix)
+	seq.(*metalBatchSequence).RememberConsumed(prefix)
+	seq.Release()
+	checkQwen3PromptPeers(t, b, prefix)
+}
+
+func checkQwen3PromptPeers(t *testing.T, b *batchedMetalDecoder, prefix []int) {
+	t.Helper()
+	reserve := func(prompt []int) gpudecode.BatchSequence {
+		t.Helper()
+		seq := b.NewSequenceForPrompt(prompt)
+		if seq == nil || seq.Len() != len(prefix) {
+			t.Fatalf("expected %d cached rows", len(prefix))
+		}
+		return seq
+	}
 	var cases [][]int
 	for _, count := range []int{2, 4, 8, 16} {
 		for n := 2; n <= 8; n++ {
@@ -1294,7 +1324,8 @@ func TestQwen3PromptPeers(t *testing.T) {
 				prompt[j] = 1000 + round*1000 + i*10 + j
 				tokens[j] = int32(prompt[j])
 			}
-			seq := b.NewSequence()
+			prompt = append(slices.Clone(prefix), prompt...)
+			seq := reserve(prompt)
 			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[:n-1]}); err != nil {
 				t.Fatal(err)
 			}
@@ -1304,7 +1335,7 @@ func TestQwen3PromptPeers(t *testing.T) {
 			prompts = append(prompts, prompt)
 		}
 		for _, p := range prompts {
-			active = append(active, b.NewSequenceForPrompt(p))
+			active = append(active, reserve(p))
 		}
 		var data []float32
 		if b.model.d == 4096 {
@@ -1316,7 +1347,7 @@ func TestQwen3PromptPeers(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, seq := range active {
-				seq.(*metalBatchSequence).RememberPrompt(prompts[i][:len(groups[i])])
+				seq.(*metalBatchSequence).RememberPrompt(prompts[i][:len(prefix)+len(groups[i])])
 			}
 			data = batchLogits(t, b, active, last)
 		} else {
