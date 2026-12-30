@@ -645,6 +645,17 @@ func (d *Decoder) recordQwen35Block(r recorder, features *modelRecorders, s qwen
 	return firstErr(e, d.recordQwen35FFN(r, features.experts, b, ffnRows, true), recordBarrier(r))
 }
 
+// IQ4_XS supports the same short scoring limit as MLX4 but differs
+// on replay after longer multi-request prefills.
+func qwen35MLX4Gates(raw *gguf.RawFileHandle, layers int) bool {
+	for i := range layers {
+		if raw.Tensors[fmt.Sprintf("blk.%d.ffn_gate.weight", i)].GGType != uint32(gguf.MLX4) {
+			return false
+		}
+	}
+	return layers > 0
+}
+
 func qwen35MLX4Experts(raw *gguf.RawFileHandle, layers int) bool {
 	for i := range layers {
 		for _, suffix := range []string{"gate", "up", "down"} {

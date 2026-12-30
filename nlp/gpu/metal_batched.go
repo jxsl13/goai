@@ -26,6 +26,7 @@ type batchedMetalDecoder struct {
 	mu               sync.Mutex
 	cacheWeights     bool
 	shortPrefillTile int
+	mlx4PromptPeers  bool
 	sampleRowLimit   int
 	llamaSampleMin   int
 	mlaPrefillRows   int
@@ -246,6 +247,9 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	}
 	if config.usesPagedKV() && !config.q8KV && len(config.lora) == 0 && len(config.cpuExperts) == 0 {
 		batch.sampleRowLimit = d.shortPromptSampleRows()
+		if batch.sampleRowLimit == 64 && d.denseQwen35() && d.d == 4096 {
+			batch.mlx4PromptPeers = qwen35MLX4Gates(raw, len(d.blocks))
+		}
 		if arch == "llama" && !batch.cacheWeights && !config.cpuPrefill && len(config.cpuFFN) == 0 {
 			batch.llamaSampleMin = d.llamaPromptMinRows()
 		}

@@ -1111,7 +1111,11 @@ func TestDenseMLXPromptPeers(t *testing.T) {
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
 	}
-	checkDensePromptPeers(t, openQwen35MLXBatch(t, path, 16))
+	b := openQwen35MLXBatch(t, path, 16)
+	if !b.mlx4PromptPeers {
+		t.Fatal("MLX4 prompt collection disabled")
+	}
+	checkDensePromptPeers(t, b)
 }
 
 func TestDenseIQ4XSPromptPeers(t *testing.T) {
@@ -1119,7 +1123,11 @@ func TestDenseIQ4XSPromptPeers(t *testing.T) {
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro and GOAI_TEST_IQ4_XS_QWEN35_9B")
 	}
-	checkDensePromptPeers(t, openDenseReplayBatch(t, path, 16, 4096))
+	b := openDenseReplayBatch(t, path, 16, 4096)
+	if b.mlx4PromptPeers {
+		t.Fatal("IQ4_XS used MLX4 prompt collection")
+	}
+	checkDensePromptPeers(t, b)
 }
 
 // Compare grouped prompt scores and each restored sampling row with
@@ -1149,6 +1157,15 @@ func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 		}
 		cases = append(cases, slices.Repeat([]int{13}, 9), slices.Repeat([]int{8, 15, 12, 16}, 4))
 	}
+	// The 9B MLX4 path collects longer prefixes but
+	// reserves the last token of each request for a separate step.
+	separateFrom := len(cases)
+	if b.mlx4PromptPeers {
+		for n := 8; n <= 12; n++ {
+			cases = append(cases, slices.Repeat([]int{n}, 16))
+		}
+		cases = append(cases, slices.Repeat([]int{12}, 12), slices.Repeat([]int{8, 9, 10, 12}, 4))
+	}
 	for round, lengths := range cases {
 		var groups [][]int32
 		var prompts, replays [][]int
@@ -1177,17 +1194,33 @@ func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 				t.Fatal("unexpected hit on cold prompt")
 			}
 		}
-		_, scores, err := b.selectedStep(active, groups, 0, false, replays)
-		if err != nil {
-			t.Fatal(err)
+		var data []float32
+		if round >= separateFrom {
+			last := make([]int32, len(groups))
+			for i, g := range groups {
+				last[i] = g[len(g)-1]
+				groups[i] = g[:len(g)-1]
+			}
+			if err := b.prefillBatchCache(active, groups); err != nil {
+				t.Fatal(err)
+			}
+			for i, seq := range active {
+				seq.(*metalBatchSequence).RememberPrompt(replays[i])
+			}
+			data = batchLogits(t, b, active, last)
+		} else {
+			_, scores, err := b.selectedStep(active, groups, 0, false, replays)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = make([]float32, len(active)*scores.Cols())
+			err = scores.DownloadF32(data)
+			scores.Free()
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
-		width := scores.Cols()
-		data := make([]float32, len(active)*width)
-		err = scores.DownloadF32(data)
-		scores.Free()
-		if err != nil {
-			t.Fatal(err)
-		}
+		width := len(data) / len(active)
 		for i, seq := range active {
 			checkMLX4Distribution(t, data[i*width:][:width], want[i], round, i)
 			seq.(*metalBatchSequence).RememberConsumed(prompts[i])
