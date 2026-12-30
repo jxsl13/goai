@@ -78,7 +78,7 @@ func ImageTensor(img image.Image) (*tensor.Tensor, error) {
 			switch src := img.(type) {
 			case *image.RGBA:
 				row := src.Pix[y*src.Stride:][:4*w]
-				for x := range w {
+				for x := rgbaPlanes(row, r, g, blue); x < w; x++ {
 					p := row[4*x:][:3]
 					r[x], g[x], blue[x] = imageUnit[p[0]], imageUnit[p[1]], imageUnit[p[2]]
 				}
@@ -93,11 +93,13 @@ func ImageTensor(img image.Image) (*tensor.Tensor, error) {
 					blue[x] = imageUnit[uint32(p[2])*a/255>>8]
 				}
 			case *image.Gray:
-				for x, v := range src.Pix[y*src.Stride:][:w] {
-					r[x] = imageUnit[v]
+				row := src.Pix[y*src.Stride:][:w]
+				start := grayPlanes(row, r, g, blue)
+				for x := start; x < w; x++ {
+					r[x] = imageUnit[row[x]]
 				}
-				copy(g, r)
-				copy(blue, r)
+				copy(g[start:], r[start:])
+				copy(blue[start:], r[start:])
 			case *image.YCbCr:
 				ycbcrRow(src, b.Min.Y+y, nil, r, g, blue)
 			default:
@@ -148,27 +150,72 @@ func NormalizeImage(x *tensor.Tensor, mean, std []float64) (*tensor.Tensor, erro
 	if out.Numel() == 0 {
 		return out, nil
 	}
-	src := x.Contiguous()
 	switch x.Dtype() {
 	case tensor.F32:
-		normalizeImagePlanes(out.Storage().F32(), src.Storage().F32(), mean, std, s[0]*s[1], s[2]*s[3])
+		normalizeImagePlanes(out.Storage().F32(), x.Storage().F32(), x, mean, std, normalize32, transpose32)
 	case tensor.F64:
-		normalizeImagePlanes(out.Storage().F64(), src.Storage().F64(), mean, std, s[0]*s[1], s[2]*s[3])
+		normalizeImagePlanes(out.Storage().F64(), x.Storage().F64(), x, mean, std, normalize64, transpose64)
 	}
 	return out, nil
 }
 
-func normalizeImagePlanes[T float32 | float64](dst, src []T, mean, std []float64, planes, area int) {
-	resizeRows(planes, area, func(lo, hi int) {
-		for p := lo; p < hi; p++ {
-			channel := p % len(mean)
-			m, d := T(mean[channel]), T(std[channel])
-			out := dst[p*area:][:area]
-			for i, v := range src[p*area:][:area] {
-				out[i] = normalizeImageValue(v, m, d)
+// Read each view directly. Splitting rows also parallelizes a single plane.
+func normalizeImagePlanes[T float32 | float64](dst, src []T, x *tensor.Tensor, mean, std []float64, unit func([]T, []T, T, T), transpose func(*T, *T, int, int, T, T)) {
+	s, st := x.Shape(), x.Strides()
+	channels, h, w := s[1], s[2], s[3]
+	offset := x.Offset()
+	resizeRows(s[0]*channels*h, w, func(lo, hi int) {
+		for lo < hi {
+			p, y := lo/h, lo%h
+			c := p % channels
+			m, d := T(mean[c]), T(std[c])
+			rows := min(h-y, hi-lo)
+			base := offset + (p/channels)*st[0] + c*st[1] + y*st[2]
+			out := dst[lo*w:][:rows*w]
+			switch {
+			case st[3] == 1 && st[2] == w:
+				unit(out, src[base:][:len(out)], m, d)
+			case st[3] == 1:
+				for row := range rows {
+					unit(out[row*w:][:w], src[base+row*st[2]:][:w], m, d)
+				}
+			default:
+				normalizeStrided(out, src, base, rows, w, st[2], st[3], m, d, transpose)
 			}
+			lo += rows
 		}
 	})
+}
+
+// Keep adjacent rows in cache. When the source is contiguous along
+// height, load four adjacent values per column and transpose in registers.
+func normalizeStrided[T float32 | float64](out, src []T, base, rows, w, sy, sx int, m, d T, transpose func(*T, *T, int, int, T, T)) {
+	first := 0
+	// Bound the entire read before passing raw pointers to the kernel.
+	if transpose != nil && sy == 1 && w%4 == 0 && sx > 0 && base >= 0 && base <= len(src)-rows && sx <= (len(src)-base-rows)/(w-1) {
+		for ; first+4 <= rows; first += 4 {
+			transpose(&out[first*w], &src[base+first], w, sx, m, d)
+		}
+	}
+	for block := first; block < rows; block += 16 {
+		for col := 0; col < w; col += 32 {
+			for row := block; row < min(rows, block+16); row++ {
+				start := base + row*sy
+				dst := out[row*w+col : row*w+min(w, col+32)]
+				pos := start + col*sx
+				for j := range dst {
+					dst[j] = normalizeImageValue(src[pos], m, d)
+					pos += sx
+				}
+			}
+		}
+	}
+}
+
+func normalizeScalar[T float32 | float64](dst, src []T, m, d T) {
+	for i, v := range src {
+		dst[i] = normalizeImageValue(v, m, d)
+	}
 }
 
 func normalizeImageValue[T float32 | float64](v, mean, std T) T { return (v - mean) / std }
