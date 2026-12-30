@@ -17,15 +17,20 @@ func TestExpSumF32Exact(t *testing.T) {
 		for _, bias := range []float64{0, 0.125} {
 			exp := make([]float64, len(values))
 			got := ExpSumF32Exact(exp, values, bias)
+			rounded := make([]float32, len(values))
+			unroundedSum := ExpSumSoftmaxF32(rounded, values, bias)
 			var want float64
 			for i, value := range values {
 				w := math.Exp(float64(value) - bias)
+				if math.Float32bits(rounded[i]) != math.Float32bits(float32(w)) && !(math.IsNaN(w) && math.IsNaN(float64(rounded[i]))) {
+					t.Fatalf("softmax exponential %d got %v want %v", i, rounded[i], float32(w))
+				}
 				if math.Float64bits(exp[i]) != math.Float64bits(w) && !(math.IsNaN(exp[i]) && math.IsNaN(w)) {
 					t.Fatalf("length %d, bias %g, element %d: got %x, want %x", len(values), bias, i, exp[i], w)
 				}
 				want += w
 			}
-			for _, sum := range []float64{got, ExpSumF32Exact(nil, values, bias)} {
+			for _, sum := range []float64{got, unroundedSum, ExpSumF32Exact(nil, values, bias)} {
 				if math.Float64bits(sum) != math.Float64bits(want) && !(math.IsNaN(sum) && math.IsNaN(want)) {
 					t.Fatalf("length %d, bias %g: sum = %x, want %x", len(values), bias, sum, want)
 				}

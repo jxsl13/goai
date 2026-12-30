@@ -108,3 +108,13 @@ func roundedF32Prefix(dst, src []float32, bias float32) (float64, int) {
 	}
 	return expSumRoundedF32NEON(out, &src[0], len(src)&^1, bias)
 }
+
+//go:noescape
+func expSumSoftmaxF32NEON(dst, src *float32, length int, bias float64) (sum float64, done int)
+
+func softmaxF32Prefix(dst, src []float32, bias float64) (float64, int) {
+	if len(src) < 2 {
+		return 0, 0
+	}
+	return expSumSoftmaxF32NEON(&dst[0], &src[0], len(src)&^1, bias)
+}

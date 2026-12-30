@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fused CPU generalized distillation and parallelized softmax gradients. On M2 Pro the 64 × 128256 FP32 loss and student gradient fell from 190.58 to 54.61 ms in the default build. [Distillation and softmax measurements](docs/benchmarking.md#generalized-distillation-and-softmax-on-apple-m2-pro-2026-12-30)
+
 - Accelerated MuonClip attention probes and in-place weight correction. The 1024-token causal probe on M2 Pro fell from 445.19 to 1.91 ms. [QK-Clip measurements](docs/benchmarking.md#qk-clip-on-apple-m2-pro-2026-12-30)
 
 - Fused CPU token log probabilities and their backward pass. The 64 × 128256 GRPO fixture fell from 361.32 MB to 32.84 MB allocated per call. [Preference-training measurements](docs/benchmarking.md#preference-training-log-probabilities-on-apple-m2-pro-2026-12-30)

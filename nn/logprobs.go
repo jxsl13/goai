@@ -26,7 +26,7 @@ func TokenLogProbs(ctx *backend.Context, logits *tensor.Tensor, targets []int) (
 	if ctx == nil {
 		ctx = backend.NewContext()
 	}
-	fused := seq > 0 && vocab > 1 && canFuseTokenLogProbs(ctx, logits)
+	fused := seq > 0 && vocab > 1 && canFuseCPU(ctx, backend.OpTokenLogProbs, logits)
 	// Copy the IDs because the tape needs them after the caller returns.
 	// FP64 represents flat indices above the FP32 exact-integer limit.
 	fidx := tensor.New(tensor.F64, tensor.Shape{seq})
@@ -107,7 +107,7 @@ func SequenceLogProbs(ctx *backend.Context, logits *tensor.Tensor, targets []int
 	return out[0], nil
 }
 
-func canFuseTokenLogProbs(ctx *backend.Context, logits *tensor.Tensor) bool {
+func canFuseCPU(ctx *backend.Context, op backend.Op, logits *tensor.Tensor) bool {
 	if ctx.Backend == nil || ctx.HasOpBackendOverrides() || !logits.IsContiguous() {
 		return false
 	}
@@ -121,6 +121,6 @@ func canFuseTokenLogProbs(ctx *backend.Context, logits *tensor.Tensor) bool {
 	if !ok || ctx.Backend != cpu {
 		return false
 	}
-	_, ok = cpu.Kernel(backend.OpTokenLogProbs, logits.Dtype())
+	_, ok = cpu.Kernel(op, logits.Dtype())
 	return ok
 }

@@ -209,6 +209,21 @@ func (t *Tape) backwardNode(i int, n node, firstUse gradientUses) error {
 			if !needA || !needB {
 				return t.backwardFrozenMatMul(n, gout, needA, needB)
 			}
+		case backend.OpGKD:
+			// The first input is the teacher distribution. A training
+			// graph may share its ancestors with the student.
+			if !firstUse[n.inputs[0]].needed {
+				if !firstUse[n.inputs[1]].needed {
+					return nil
+				}
+				attrs, _ := n.attrs.(backend.GKDAttrs)
+				attrs.StudentOnly = true
+				grads, err := backend.Execute(t.exec, backend.OpGKDBackward, []*tensor.Tensor{n.inputs[0], n.inputs[1], gout}, attrs)
+				if err != nil {
+					return fmt.Errorf("autograd: student GKD gradient: %w", err)
+				}
+				return t.accumulate(n.inputs[1], grads[0])
+			}
 		case backend.OpEmbed:
 			// Indices are non-differentiable. A frozen table with no
 			// trainable ancestor needs no vocabulary-sized scatter.

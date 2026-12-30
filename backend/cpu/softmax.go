@@ -74,14 +74,12 @@ func softmaxTyped[T normFloat](x, out []T, rows, d int) {
 		softmaxWide(x, out, rows, d, nw)
 		return
 	}
-	// F64 fast path: the per-row exp+sum is the softmax's dominant cost (~62% of
-	// the f64 kernel was math.Exp) — route it through the 4-wide AVX2 f64 exp
-	// (internal/simd.ExpSumF64) when the concrete dtype is f64. The check is once
-	// per call (T is fixed per instantiation); f32 keeps the scalar widen path.
-	// Rides the softmax ulp tolerance (§V9, assertCloseUlps) — the F32 sibling is
-	// already vexp'd.
+	// The default FP32 path accumulates unrounded FP64 exponentials
+	// while writing the rounded values directly into the output row.
 	xf64, isF64 := any(x).([]float64)
 	of64, _ := any(out).([]float64)
+	xf32, _ := any(x).([]float32)
+	of32, _ := any(out).([]float32)
 	parallelWork(rows, 4*d, func(lo, hi int) {
 		for r := lo; r < hi; r++ {
 			base := r * d
@@ -94,15 +92,10 @@ func softmaxTyped[T normFloat](x, out []T, rows, d int) {
 				}
 			}
 			var sum float64
-			//perfscan:ignore PS3054 F64 hot path vectorized (ExpSumF64); f32 scalar declined arm
 			if isF64 {
 				sum = simd.ExpSumF64(of64[base:base+d], xf64[base:base+d], m)
 			} else {
-				for j, v := range xr {
-					ev := math.Exp(float64(v) - m)
-					sum += ev
-					or[j] = T(ev)
-				}
+				sum = simd.ExpSumSoftmaxF32(of32[base:base+d], xf32[base:base+d], m)
 			}
 			inv := 1 / sum
 			for j, v := range or {
@@ -166,11 +159,8 @@ func softmaxWide[T normFloat](x, out []T, rows, d, nw int) {
 				simd.ExpSumF64Exact(scratch[lo:hi], input[lo:hi], m)
 			})
 		} else {
-			parallelWork(d, 4, func(lo, hi int) {
-				for j := lo; j < hi; j++ {
-					scratch[j] = math.Exp(float64(xr[j]) - m)
-				}
-			})
+			input := any(xr).([]float32)
+			parallelWork(d, 4, func(lo, hi int) { simd.ExpSumF32Exact(scratch[lo:hi], input[lo:hi], m) })
 		}
 		// pass 3: serial ordered sum (parity-exact with the row-serial path).
 		var sum float64

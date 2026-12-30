@@ -15,6 +15,72 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Generalized distillation and softmax on Apple M2 Pro, 2026-12-30
+
+For 64 rows of 128256 FP32 logits, the generalized distillation loss
+and student gradient fell from **190.58 to 54.61 ms** in the default
+build and from **138.41 to 24.97 ms** with Go SIMD. Eager PyTorch took
+24.33 ms. The default build allocated 136.42 MB per call, down from
+1182.02 MB. The SIMD build allocated 164.37 MB after fusion.
+
+The original profile showed exponential, logarithm and gradient passes
+over the full vocabulary. The CPU tape now keeps two softmax outputs
+and a single divergence operation. Its backward pass recomputes logarithms
+in tiles of 1024 elements. When only student gradients are needed,
+`BackwardOnce` skips the teacher branch unless it has a requested ancestor.
+The default build reduces at most 1048576 terms at a time in the original
+order. Native FP32 SIMD retains the full term buffer for large inputs to
+preserve vector and scalar log boundaries. Custom recorders, explicit
+routing and anomaly detection keep the original operations.
+
+The default ARM64 softmax stores FP32 exponentials while summing unrounded
+FP64 values in feature order. Backward distributes independent rows across
+workers. Original and optimized GoAI outputs and gradients matched bit for
+bit for all ten fixtures in each build.
+
+### Median milliseconds per forward and backward pass
+
+| Operation and shape | Default before | Default after | SIMD before | SIMD after | PyTorch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GKD FP32 128 × 8192 | 26.522 | 8.861 | 19.996 | 3.808 | 3.073 |
+| GKD FP32 64 × 128256 | 190.583 | 54.611 | 138.406 | 24.966 | 24.333 |
+| Softmax FP32 1 × 32000 | 0.248 | 0.202 | 0.110 | 0.104 | 0.074 |
+| Softmax FP32 32 × 2048 | 0.352 | 0.197 | 0.209 | 0.153 | 0.132 |
+| Softmax FP32 512 × 512 | 1.281 | 0.536 | 0.714 | 0.415 | 0.206 |
+| Softmax FP32 64 × 128256 | 33.464 | 8.022 | 17.281 | 5.261 | 3.264 |
+| Softmax FP64 1 × 32000 | 0.205 | 0.210 | 0.252 | 0.227 | 0.154 |
+| Softmax FP64 32 × 2048 | 0.301 | 0.226 | 0.342 | 0.253 | 0.159 |
+| Softmax FP64 512 × 512 | 0.882 | 0.559 | 0.986 | 0.699 | 0.300 |
+| Softmax FP64 64 × 128256 | 24.405 | 9.510 | 25.126 | 12.125 | 8.477 |
+
+PyTorch was faster on every fixture. The single-row default FP64 control
+took 2.8% longer. Multi-row backward dispatch adds small worker allocations.
+The shared host had background media indexing, so small gaps are uncertain.
+
+### Reproducing the comparison
+
+Go 1.27.5 darwin/arm64 and PyTorch 2.12.1 eager CPU used eight threads.
+Seven interleaved rounds each timed six calls per case. GKD uses β=0.5
+and recomputes both distributions with a fixed teacher. Softmax uses a
+nonuniform upstream gradient. Inputs use identical periodic values.
+GoAI uses ordered FP64 reductions, while PyTorch uses native reductions.
+The measurements exclude the language model, optimizer and input setup.
+
+[Per-round timings and Go allocations](../internal/benchcompare/leadership/evidence/m2-gkd-20261230/timings.csv)
+
+Build the same benchmark file in both trees. Set `BASE` to a checkout of
+`554a05bfd` with `nn/gkd_training_bench_test.go` copied into it. From the
+candidate root run the following commands.
+
+```sh
+(cd "$BASE" && CGO_ENABLED=0 go test -c -o /tmp/gkd-before ./nn)
+CGO_ENABLED=0 go test -c -o /tmp/gkd-after ./nn
+(cd "$BASE" && GOEXPERIMENT=simd go test -c -o /tmp/gkd-before-simd ./nn)
+GOEXPERIMENT=simd go test -c -o /tmp/gkd-after-simd ./nn
+GOMAXPROCS=8 python3 internal/benchcompare/gkd_compare.py \
+  /tmp/gkd-before /tmp/gkd-after /tmp/gkd-before-simd /tmp/gkd-after-simd
+```
+
 ## QK-Clip on Apple M2 Pro, 2026-12-30
 
 The 1024-token causal probe for MuonClip fell from 445.19 to 1.91 ms

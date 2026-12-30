@@ -49,3 +49,16 @@ func ExpSumRoundedF32(dst, src []float32, bias float32) float64 {
 	}
 	return sum
 }
+
+// ExpSumSoftmaxF32 stores FP32 exponentials but sums their unrounded
+// FP64 values, in order, as required by the default CPU softmax.
+func ExpSumSoftmaxF32(dst, src []float32, bias float64) float64 {
+	dst = dst[:len(src)]
+	sum, done := softmaxF32Prefix(dst, src, bias)
+	for i := done; i < len(src); i++ {
+		e := math.Exp(float64(src[i]) - bias)
+		sum += e
+		dst[i] = float32(e)
+	}
+	return sum
+}
