@@ -1169,6 +1169,12 @@ SciPy led on the three-feature Manhattan case. All 13 workloads matched
 both libraries' labels at one and 12 workers.
 [Timings, limitations and reproduction](internal/benchcompare/leadership/evidence/m2-knn-20261230/README.md).
 
+On the same host, Euclidean k-NN at eight features and k=5 took
+0.265 ms for 512 queries with 12 workers, compared with 1.215 ms for
+SciPy including voting and 17.172 ms for scikit-learn auto. At k=1,024
+and 64 queries, GoAI took 0.747 ms, SciPy 1.895 ms and scikit-learn
+17.755 ms. [Search thresholds, memory costs and timings](internal/benchcompare/leadership/evidence/m2-knn-euclidean-20261230/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce

@@ -13,7 +13,7 @@ func TestPackedKNNMatchesExhaustive(t *testing.T) {
 		t.Skip("requires packed k-NN scoring")
 	}
 	rng := rand.New(rand.NewPCG(80, 31))
-	for _, d := range []int{16, 17, 32, 127, 128} {
+	for _, d := range []int{knnMinPackedFeatures(513), 9, 15, 16, 17, 32, 127, 128} {
 		for _, exp := range []int{-479, 0, 479} {
 			const n = 513
 			x := make([][]float64, n)
@@ -106,7 +106,10 @@ func TestPackedKNNChoosesGeometry(t *testing.T) {
 		want    bool
 	}{
 		{255, 20, 5, "uniform", false}, {256, 16, 5, "uniform", true},
-		{512, 15, 5, "uniform", false}, {512, 129, 5, "uniform", false},
+		{512, 5, 5, "uniform", false}, {512, 8, 5, "uniform", true},
+		{512, 15, 5, "uniform", true},
+		{4097, 8, 5, "uniform", false}, {4097, 12, 5, "uniform", true},
+		{65536, 8, 5, "grid", false}, {65537, 15, 5, "uniform", false}, {4096, 8, 5, "line", false}, {512, 129, 5, "uniform", false},
 		{512, 20, 17, "uniform", false}, {4000, 20, 5, "line", false},
 		{4000, 64, 5, "line", false}, {4000, 64, 5, "grid", true},
 	} {

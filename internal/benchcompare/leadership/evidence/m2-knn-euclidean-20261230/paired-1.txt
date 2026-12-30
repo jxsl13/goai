@@ -1,0 +1,100 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	      92	   1500602 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      30	   4575157 ns/op	    4187 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	     100	   1379803 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      12	  11618570 ns/op	    1980 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     996	    143479 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      96	   1413893 ns/op	    4179 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	   14371	     10036 ns/op	   32992 B/op	       6 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      30	   4778219 ns/op	    2785 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     978	    146024 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      97	   1411191 ns/op	    4179 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	   14342	     10041 ns/op	   32992 B/op	       6 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      28	   4833312 ns/op	    2942 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	      98	   1411759 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      30	   4662700 ns/op	    4187 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	     100	   1380504 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      12	  11518250 ns/op	    1980 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     100	   1387408 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      31	   4563774 ns/op	    4187 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	     100	   1379402 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      12	  11546042 ns/op	    1980 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     999	    143813 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      99	   1392441 ns/op	    4179 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	   14660	      9818 ns/op	   32992 B/op	       6 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      30	   4701710 ns/op	    2785 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     974	    144108 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      98	   1396408 ns/op	    4179 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	   14637	      9841 ns/op	   32992 B/op	       6 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      30	   4770526 ns/op	    2785 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	      99	   1387222 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      31	   4572844 ns/op	    4187 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	     100	   1384301 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      12	  11532052 ns/op	    1980 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     100	   1384507 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      31	   4553364 ns/op	    4187 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	     100	   1379853 ns/op	  172256 B/op	    1033 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      12	  11507754 ns/op	    1980 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	    1004	    143905 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      98	   1392415 ns/op	    4179 B/op	       3 allocs/op
+BenchmarkKNNWorkload/largeK/Fit     	   14295	     10351 ns/op	   32992 B/op	       6 allocs/op
+BenchmarkKNNWorkload/largeK/Predict 	      28	   4811887 ns/op	    2942 B/op	       3 allocs/op
+PASS
