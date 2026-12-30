@@ -46,6 +46,15 @@ func roundImageSize(w, h, tile float64, minPixels, maxPixels int) (float64, floa
 	return rw, rh
 }
 
+// Keep division rounding identical to float32(v)/255.
+var imageUnit = func() [256]float32 {
+	var values [256]float32
+	for i := range values {
+		values[i] = float32(i) / 255
+	}
+	return values
+}()
+
 // ImageTensor converts a Go image to a CPU tensor [1,3,H,W] of float32
 // RGB values in [0,1]. It uses the high bytes of color.Color.RGBA, so
 // translucent pixels are alpha-premultiplied and the alpha channel is dropped.
@@ -61,13 +70,49 @@ func ImageTensor(img image.Image) (*tensor.Tensor, error) {
 	out := tensor.New(tensor.F32, tensor.Shape{1, 3, h, w})
 	data := out.Storage().F32()
 	plane := w * h
-	for y := range h {
-		start := y * w
-		rrow, grow, brow := data[start:][:w], data[plane+start:][:w], data[2*plane+start:][:w]
-		for x := range w {
-			r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
-			rrow[x], grow[x], brow[x] = float32(r>>8)/255, float32(g>>8)/255, float32(bl>>8)/255
+	// Only standard in-memory images guarantee independent pixel reads.
+	fill := func(lo, hi int) {
+		for y := lo; y < hi; y++ {
+			start := y * w
+			r, g, blue := data[start:][:w], data[plane+start:][:w], data[2*plane+start:][:w]
+			switch src := img.(type) {
+			case *image.RGBA:
+				row := src.Pix[y*src.Stride:][:4*w]
+				for x := range w {
+					p := row[4*x:][:3]
+					r[x], g[x], blue[x] = imageUnit[p[0]], imageUnit[p[1]], imageUnit[p[2]]
+				}
+			case *image.NRGBA:
+				row := src.Pix[y*src.Stride:][:4*w]
+				for x := range w {
+					p := row[4*x:][:4]
+					// Match color.NRGBA.RGBA's 16-bit premultiplication before truncating.
+					a := uint32(p[3]) * 257
+					r[x] = imageUnit[uint32(p[0])*a/255>>8]
+					g[x] = imageUnit[uint32(p[1])*a/255>>8]
+					blue[x] = imageUnit[uint32(p[2])*a/255>>8]
+				}
+			case *image.Gray:
+				for x, v := range src.Pix[y*src.Stride:][:w] {
+					r[x] = imageUnit[v]
+				}
+				copy(g, r)
+				copy(blue, r)
+			case *image.YCbCr:
+				ycbcrRow(src, b.Min.Y+y, nil, r, g, blue)
+			default:
+				for x := range w {
+					rr, gg, bb, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+					r[x], g[x], blue[x] = float32(rr>>8)/255, float32(gg>>8)/255, float32(bb>>8)/255
+				}
+			}
 		}
+	}
+	switch img.(type) {
+	case *image.RGBA, *image.NRGBA, *image.Gray, *image.YCbCr:
+		resizeRows(h, w, fill)
+	default:
+		fill(0, h)
 	}
 	return out, nil
 }
