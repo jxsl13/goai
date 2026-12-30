@@ -1192,6 +1192,13 @@ columns let GoAI skip Jacobi rotations. Dense 192×192 reduced SVD took
 column sums while NumPy led on the Frobenius norm.
 [Measurements, accuracy checks and reproduction](internal/benchcompare/leadership/evidence/m2-spectrum-20261230/README.md).
 
+Reusing the Jacobi workspace reduced the 4096×128 one-hot pseudoinverse
+median from 80.20 to 1.50 ms with 12 workers. In the separate comparison
+GoAI took 1.79 ms versus 25.12 ms for NumPy. NumPy and SciPy remained
+faster on dense inputs. The 192×192 dense SVD median fell from 34.63 to
+27.75 ms in the paired run.
+[Column grouping, timings and residuals](internal/benchcompare/leadership/evidence/m2-jacobi-20261230/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6

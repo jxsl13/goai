@@ -24,60 +24,12 @@ func SVD(a *tensor.Tensor) (u, s, v *tensor.Tensor, err error) {
 // Callers that only use singular values can omit both vector matrices
 // and every rotation of V. These rotations never feed back into A.
 func decompose(a *tensor.Tensor, vectors bool) (u, s, v *tensor.Tensor, err error) {
-	m, n, err := shapeMN(a)
+	f, err := factorJacobi(a, vectors)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	wide := m < n
-	if wide {
-		a, err = a.Transpose(0, 1)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		m, n = n, m
-	}
-	var vT []float64
-	if vectors {
-		vT = make([]float64, n*n)
-		for i := range n {
-			vT[i*n+i] = 1
-		}
-	}
-	var col [][]float64
-	sigma := make([]float64, n)
-	disjoint := disjointSpectrum(a, m, n, sigma)
-	if vectors || !disjoint {
-		col = toColMajor(a, m, n)
-	}
-	if !disjoint {
-		jacobiSweeps(col, vT)
-		for j := range n {
-			cj := col[j]
-			var nrm float64
-			for k := range m {
-				nrm += cj[k] * cj[k]
-			}
-			sigma[j] = math.Sqrt(nrm)
-		}
-	}
-	// sort descending, permute U and V columns
-	order := make([]int, n)
-	for i := range order {
-		order[i] = i
-	}
-	// slices.SortStableFunc, not sort.SliceStable: the latter reaches its swap through reflection
-	// and allocates on every call (PS6009). Same comparator, same stable order.
-	//perfscan:ignore PS3002 sorts n singular values (dim-sized); radix precond fails; utility
-	slices.SortStableFunc(order, func(a, b int) int {
-		switch {
-		case sigma[a] > sigma[b]:
-			return -1
-		case sigma[a] < sigma[b]:
-			return 1
-		}
-		return 0
-	})
-
+	m, n := f.m, f.n
+	order, sigma, col, vT, wide := f.order, f.sigma, f.col, f.vT, f.wide
 	s = tensor.New(tensor.F64, tensor.Shape{n})
 	sVec := s.Storage().F64()
 	for jj, j := range order {
@@ -106,6 +58,87 @@ func decompose(a *tensor.Tensor, vectors bool) (u, s, v *tensor.Tensor, err erro
 		return v, s, u, nil
 	}
 	return u, s, v, nil
+}
+
+// Keep the rotated columns and permutation until the caller chooses an
+// output layout. Pinv consumes columns directly, without forming U and V.
+type jacobiFactors struct {
+	m, n      int
+	wide      bool
+	col       [][]float64
+	vT, sigma []float64
+	order     []int
+}
+
+func factorJacobi(a *tensor.Tensor, vectors bool) (jacobiFactors, error) {
+	m, n, err := shapeMN(a)
+	if err != nil {
+		return jacobiFactors{}, err
+	}
+	wide := m < n
+	if wide {
+		a, err = a.Transpose(0, 1)
+		if err != nil {
+			return jacobiFactors{}, err
+		}
+		m, n = n, m
+	}
+	var vT []float64
+	if vectors {
+		vT = make([]float64, n*n)
+		for i := range n {
+			vT[i*n+i] = 1
+		}
+	}
+	var col [][]float64
+	sigma := make([]float64, n)
+	disjoint := disjointSpectrum(a, m, n, sigma)
+	if vectors || !disjoint {
+		col = toColMajor(a, m, n)
+	}
+	if !disjoint {
+		if groups := jacobiGroups(col); groups == nil {
+			jacobiSweeps(col, vT)
+		} else if !rotateGroups(col, vT, groups) {
+			// A nearly dependent group can produce extremely small columns.
+			// Replay the original convergence arithmetic including zero products.
+			col = toColMajor(a, m, n)
+			if vectors {
+				clear(vT)
+				for i := range n {
+					vT[i*n+i] = 1
+				}
+			}
+			jacobiSweeps(col, vT)
+		}
+		for j := range n {
+			cj := col[j]
+			var nrm float64
+			for k := range m {
+				nrm += cj[k] * cj[k]
+			}
+			sigma[j] = math.Sqrt(nrm)
+		}
+	}
+	// sort descending, permute U and V columns
+	order := make([]int, n)
+	for i := range order {
+		order[i] = i
+	}
+	// slices.SortStableFunc, not sort.SliceStable: the latter reaches its swap through reflection
+	// and allocates on every call (PS6009). Same comparator, same stable order.
+	//perfscan:ignore PS3002 sorts n singular values (dim-sized); radix precond fails; utility
+	slices.SortStableFunc(order, func(a, b int) int {
+		switch {
+		case sigma[a] > sigma[b]:
+			return -1
+		case sigma[a] < sigma[b]:
+			return 1
+		}
+		return 0
+	})
+
+	return jacobiFactors{m: m, n: n, wide: wide, col: col, vT: vT, sigma: sigma, order: order}, nil
 }
 
 // One-hot and diagonal inputs already have orthogonal columns. A row
@@ -162,9 +195,22 @@ const jacobiTolerance = 1e-14
 // order. A barrier separates consecutive waves.
 func jacobiSweeps(col [][]float64, vT []float64) {
 	n, m := len(col), len(col[0])
+	var vectors [][]float64
+	if vT != nil {
+		vectors = make([][]float64, n)
+		for i := range vectors {
+			vectors[i] = vT[i*n:][:n]
+		}
+	}
+	var last []int
+	if n >= 24 {
+		last = make([]int, n)
+	}
+	work := jacobiSweep{col: col, vectors: vectors, last: last}
 	if n < 24 || m*n*n < 1<<18 || runtime.GOMAXPROCS(0) == 1 || parallel.Workers() == 1 {
-		for range 100 {
-			if jacobiBlock(col, vT, 0, n, 0, n) <= jacobiTolerance {
+		for sweep := 0; sweep < 100; sweep++ {
+			work.epoch = sweep * n
+			if work.block(0, n, 0, n) <= jacobiTolerance {
 				return
 			}
 		}
@@ -179,10 +225,11 @@ func jacobiSweeps(col [][]float64, vT []float64) {
 		for k := lo; k < hi; k++ {
 			left := start + k
 			right := wave - left
-			maxima[k] = jacobiBlock(col, vT, left*tile, min(n, (left+1)*tile), right*tile, min(n, (right+1)*tile))
+			maxima[k] = work.block(left*tile, min(n, (left+1)*tile), right*tile, min(n, (right+1)*tile))
 		}
 	}
-	for range 100 {
+	for sweep := 0; sweep < 100; sweep++ {
+		work.epoch = sweep * n
 		var off float64
 		for wave = 0; wave < 2*blocks-1; wave++ {
 			start = max(0, wave-blocks+1)
@@ -196,11 +243,26 @@ func jacobiSweeps(col [][]float64, vT []float64) {
 	}
 }
 
-func jacobiBlock(col [][]float64, vT []float64, i0, i1, j0, j1 int) float64 {
+type jacobiSweep struct {
+	col, vectors [][]float64
+	last         []int // last rotation of each column, encoded as epoch + partner
+	epoch        int
+	guard        bool // signal cancellation when groups are processed separately
+}
+
+func (work *jacobiSweep) block(i0, i1, j0, j1 int) float64 {
+	col, vectors, last, epoch := work.col, work.vectors, work.last, work.epoch
 	n, m := len(col), len(col[0])
 	var off float64
 	for i := i0; i < i1; i++ {
 		for j := max(j0, i+1); j < j1; j++ {
+			// Each column sees its partners in ascending order. If neither
+			// column has rotated since this pair's previous comparison, the
+			// same inner product is still within tolerance. Equality means
+			// this pair itself rotated and must be checked again.
+			if last != nil && epoch != 0 && last[i] < epoch-n+j && last[j] < epoch-n+i {
+				continue
+			}
 			ci, cj := col[i], col[j] // contiguous columns i,j (streamed by every loop below)
 			// These independent sums share one streaming pass. Prior tests
 			// that refreshed norms inside the rotation increased SVD_192x192
@@ -222,6 +284,9 @@ func jacobiBlock(col [][]float64, vT []float64, i0, i1, j0, j1 int) float64 {
 			if rel <= jacobiTolerance {
 				continue // already orthogonal
 			}
+			if last != nil {
+				last[i], last[j] = epoch+j, epoch+i
+			}
 			// symmetric Jacobi rotation zeroing the (i,j) inner product; smaller root t=tanθ
 			zeta := (beta - alpha) / (2 * gamma)
 			var t float64
@@ -238,11 +303,14 @@ func jacobiBlock(col [][]float64, vT []float64, i0, i1, j0, j1 int) float64 {
 				cj[k] = sn*ai + c*aj
 			}
 
-			if vT == nil {
+			if work.guard && (!ordinaryColumn(ci) || !ordinaryColumn(cj)) {
+				return math.Inf(1)
+			}
+			if vectors == nil {
 				continue
 			}
-			vi, vj := vT[i*n:i*n+n], vT[j*n:j*n+n] // rows of vT = columns of V
-			for k := rotatePairs(vi, vj, c, sn); k < n; k++ {
+			vi, vj := vectors[i], vectors[j]
+			for k := rotatePairs(vi, vj, c, sn); k < len(vi); k++ {
 				a, b := vi[k], vj[k]
 				vi[k] = c*a - sn*b
 				// Pin the contraction order. Go 1.27/arm64 otherwise fuses sn*a
