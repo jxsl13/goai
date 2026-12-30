@@ -1883,6 +1883,13 @@ Compare complete output and response time in both cases.
      prefixes and restored logits. Compare simultaneous clients
      with smaller bursts that may pay the extra wait.
      [Full prefill window for dense 9B MLX4](perf-notes-omlx.md#full-prefill-window-for-dense-9b-mlx4).
+165. Sweep client count and input length independently at the
+     same prefill budget. When a full group no longer fits, check
+     whether a smaller group still saves a pass. Compare collection
+     deadlines at fixed capacity and report the slow individual
+     bursts alongside the median. Include clients above the target
+     and pairs on a server with spare slots.
+     [Smaller MLX4 bursts with longer inputs](perf-notes-omlx.md#smaller-mlx4-bursts-with-longer-inputs).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

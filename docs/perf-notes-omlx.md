@@ -6551,3 +6551,130 @@ one. Each alternative ranked second under float32 replay.
 | Fixed | 12 | 1 | 17 | 3 | 0.001011 | Revision |
 | Automatic | 8 | 12 | 24 | 1 | 0.001297 | Parent |
 | Automatic | 23 | 0 | 33 | 6 | 0.002936 | One launch of each build |
+
+## Smaller MLX4 bursts with longer inputs
+
+Compare `d41522a78` on a 19-core M2 Pro, Go 1.27.5, with
+Qwen3.5-9B-4bit. The [full prefill window](#full-prefill-window-for-dense-9b-mlx4)
+covered up to 32 tokens, the largest input that fits 16 times
+in 512 rows. At 33 tokens the 112-row scoring budget again
+limited collection to three clients. At 64 tokens it allowed
+one. Eight 64-token prompts need only 504 prefill rows before
+the separate sampling step.
+
+For the existing dense MLX4 layout, allow collection through
+the per-request scoring limit of 64 when the available slots
+and configured budgets fit at least four equal prompts. Keep the
+earlier policy for lengths through 32 and above 64. The scheduler
+still caps arrivals by the first prompt length, slot count,
+token budget and prefill budget. It checks actual lengths when
+scheduling the pass. The 112-row joint scoring limit and all
+GGUF policies stay unchanged.
+
+### Choose the collection deadline
+
+Use the [short prompt seed formula](#cold-q4_k-prompt-bursts)
+with 16 slots, calibration and speculation off, no projector
+and eight greedy outputs. At each length in 32, 33, 40, 48, 56,
+64 and 65, submit 2, 4 and 8 clients at a barrier. Launch parent,
+candidate, candidate, parent. In this screen the candidate also
+allowed collection when only two prompts fit. Report median
+milliseconds over ten cold bursts per build and client count,
+excluding the 32- and 65-token controls.
+
+| Clients | Everyone has text | All finished |
+| ---: | ---: | ---: |
+| 2 | 275.8 → 275.7 | 513.1 → 513.8 |
+| 4 | 635.6 → 537.2 | 925.0 → 842.8 |
+| 8 | 1380.0 → 999.9 | 1679.1 → 1322.4 |
+
+One of 196 paired texts differed. At eight clients and 64 tokens
+both candidate runs matched one parent launch on client zero.
+The other parent matched independent float32 MLX-LM.
+
+Require capacity for four because pairs gained little. This is
+a capacity estimate before the rest of the requests arrive. A
+pair on a larger server can still wait. Compare 500 µs with 3 ms
+from the first submission once a second request has arrived.
+Repeat 4 and 8 clients at 33, 48 and 64 tokens twice per launch
+in both launch orders. At four clients the shorter deadline
+improved median first text from 539.0 to 536.3 ms. At eight
+clients with 64 tokens two of four shorter-deadline bursts took
+1469 and 1695 ms. All four 3 ms bursts finished first text within
+1306 ms. Keep 3 ms for a confirmed burst. A lone request after a
+quiet second still starts immediately. A recent burst can leave
+a lone request waiting up to 500 µs.
+
+Compare batched prefixes and restored final rows with independent
+prefill for all 32 added lengths at eight clients, six lengths
+at four clients, one mixed burst and one two-client case. All
+1620 distribution comparisons including existing cases kept
+the top token. Maximum total variation was 0.000985.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MLX" go test ./nlp/gpu -run '^TestDenseMLXPromptPeers$' -count=1 -v
+go test -race ./nlp/gpu -run '^TestDenseBurstSeparateScoring$' -count=10
+```
+
+### Eight-client natural prompts
+
+Repeat the [natural prompt comparison](#natural-prompts-through-33-tokens)
+with eight slots on both servers and the first eight place names.
+Append “and how far is the airport from the city center by train
+or bus and what time does the last train leave for the city each
+night during the summer months of the year” to the previous text.
+Take prefixes of 32, 33, 40, 48, 56, 64 and 65 tokens. Check
+token IDs against oMLX before timing. Use the longest Paris
+prompt for warmup. Run two ascending sweeps per process with
+caching disabled and verify zero cached tokens and eight outputs.
+
+Launch parent, revision, oMLX 0.8.9, oMLX, revision, parent.
+Use the same 9B MLX4 directory. oMLX loaded the vision-language
+engine and GoAI disabled the projector. The table covers 20
+affected bursts per server. Times include scheduling and streaming
+through the HTTP endpoints.
+
+| Server | Everyone has text (ms) | All finished (ms) | Exact float32 MLX-LM texts |
+| --- | ---: | ---: | ---: |
+| GoAI parent | 1357.2 | 1662.1 | 160/160 |
+| GoAI revision | 988.0 | 1309.3 | 160/160 |
+| oMLX | 3393.5 | 3653.4 | 28/160 |
+
+Removing one leading space from the reference accounts for 119
+additional oMLX texts. Another 13 differed further. Both GoAI
+builds matched the reference on all 224 requests including the
+controls. At 32 tokens median first text for all moved from
+932.6 to 946.9 ms and at 65 from 1610.6 to 1611.1 ms.
+
+### Automatic plans and requests beyond one tile
+
+Use the same model with `--calibrate auto --no-mmproj` and
+isolated homes. Run revision, parent, parent, revision. Each
+launch selected 16 slots and 512 prefill rows with fresh
+calibration. Run the following (client count, input length)
+pairs twice with fresh IDs, exact repeats and five-token
+extensions. Keep numbering continuously from zero.
+
+```text
+(1,48) (2,40) (4,33) (4,48) (4,64)
+(8,32) (8,33) (8,40) (8,48) (8,56) (8,64) (8,65)
+(12,40) (16,48) (16,64)
+```
+
+Exclude lengths 32 and 65 from the medians below. Times are
+milliseconds from the earliest submission. All 396 cold requests
+per build missed and all 396 requests per warm stage reused
+tokens. The 16-client cases require more than one 512-row pass.
+
+| Clients | Bursts per build and stage | Cold first text for all | Cold completion | Repeat first text | Extension first text |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4 | 150.3 → 150.9 | 339.3 → 338.9 | 29.5 → 30.0 | 47.5 → 47.0 |
+| 2 | 4 | 233.8 → 237.6 | 477.9 → 482.1 | 37.8 → 41.5 | 63.5 → 67.3 |
+| 4 | 12 | 692.1 → 539.2 | 943.6 → 844.6 | 50.2 → 53.7 | 91.5 → 94.0 |
+| 8 | 20 | 1383.5 → 1000.9 | 1683.0 → 1323.3 | 56.7 → 59.8 | 165.1 → 167.7 |
+| 12 | 4 | 1568.5 → 1244.1 | 1949.6 → 1679.7 | 77.5 → 76.5 | 251.8 → 252.9 |
+| 16 | 8 | 2814.7 → 2795.8 | 3182.7 → 3109.5 | 87.5 → 90.3 | 312.3 → 312.6 |
+
+Of 1380 paired texts including controls, 1379 matched. The
+difference was client three of cold burst 23 at 48 input tokens.
+Both revisions and the second parent matched float32 MLX-LM.
