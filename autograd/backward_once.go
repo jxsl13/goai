@@ -36,11 +36,7 @@ func (t *Tape) backwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.
 		return t.anomalyErr
 	}
 	defer func() { t.nodes = nil }()
-	const retain = -1
-	firstUse := make(gradientUses, len(t.nodes)+len(inputs))
-	for _, input := range inputs {
-		firstUse[input] = gradientUse{first: retain, needed: true}
-	}
+	firstUse := requestedGradients(len(t.nodes), inputs, nil)
 	if cotangent == nil {
 		cotangent = scaledLike(out, 1)
 	}
@@ -51,9 +47,7 @@ func (t *Tape) backwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.
 		// once the hooks have run.
 		err = t.runBackward()
 	} else {
-		for i, n := range t.nodes {
-			firstUse.record(n, i+1)
-		}
+		firstUse.trace(t.nodes)
 		err = t.walkBackward(firstUse)
 	}
 	if err != nil {
@@ -61,7 +55,7 @@ func (t *Tape) backwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.
 		return err
 	}
 	for x := range t.grads {
-		if firstUse[x].first != retain {
+		if firstUse[x].first != retainGradient {
 			delete(t.grads, x)
 		}
 	}
@@ -74,6 +68,36 @@ type gradientUse struct {
 }
 
 type gradientUses map[*tensor.Tensor]gradientUse
+
+const retainGradient = -1
+
+// A checkpoint's private tape retains only boundary gradients that
+// lead back to requested tensors in its parent. A nil parent denotes
+// the top-level request.
+func requestedGradients(nodes int, inputs []*tensor.Tensor, parent gradientUses) gradientUses {
+	uses := make(gradientUses, nodes+len(inputs))
+	for _, x := range inputs {
+		if parent == nil || parent[x].needed {
+			uses[x] = gradientUse{first: retainGradient, needed: true}
+		}
+	}
+	return uses
+}
+
+func (uses gradientUses) trace(nodes []node) {
+	for i, n := range nodes {
+		uses.record(n, i+1)
+	}
+}
+
+func (uses gradientUses) needsAny(inputs []*tensor.Tensor) bool {
+	for _, x := range inputs {
+		if uses[x].needed {
+			return true
+		}
+	}
+	return false
+}
 
 // Follow dependencies in recording order while computing gradient lifetimes.
 // A frozen input can still carry gradients to a trainable ancestor. Propagate

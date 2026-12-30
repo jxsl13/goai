@@ -186,7 +186,7 @@ func (t *Tape) backwardNode(i int, n node, firstUse gradientUses) error {
 		}
 	}
 	if n.ckpt != nil {
-		return t.backwardCheckpoint(n)
+		return t.backwardCheckpoint(n, firstUse)
 	}
 	if len(n.outputs) > 1 {
 		return t.backwardMulti(i, n)
@@ -203,6 +203,26 @@ func (t *Tape) backwardNode(i int, n node, firstUse gradientUses) error {
 	// have no dependency map, and anomaly checks need the full VJP.
 	if firstUse != nil && !t.anomaly {
 		switch n.op {
+		case backend.OpIA3:
+			needX, needScale := firstUse[n.inputs[0]].needed, firstUse[n.inputs[1]].needed
+			if !needX && !needScale {
+				return nil
+			}
+			return t.accumulateGrads(n, ia3Grad(n.inputs, gout, needX, needScale))
+		case backend.OpAdd:
+			// A residual connection need not send a gradient back into
+			// a frozen branch. Preserve any broadcast reduction on the live side.
+			a, b := n.inputs[0], n.inputs[1]
+			needA, needB := firstUse[a].needed, firstUse[b].needed
+			if !needA && !needB {
+				return nil
+			}
+			if needA != needB {
+				if needB {
+					a = b
+				}
+				return t.accumulate(a, bcastReduce(gout, a.Shape()))
+			}
 		case backend.OpMatMul:
 			needA := firstUse[n.inputs[0]].needed
 			needB := firstUse[n.inputs[1]].needed
