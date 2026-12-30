@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Grouped sparse MoE routing operations during CPU training. The 128-expert top-2 fixture fell from 309.12 MB to 41.74 MB allocated per forward and backward pass. [MoE training measurements](docs/benchmarking.md#sparse-moe-training-on-apple-m2-pro-2026-12-30)
+
 - Reused temporary CPU storage in eligible M2 GPT AdamW sessions. On M2 Pro the six-layer benchmark fell from 244.36 MB to 1.60 MB allocated per step after warmup. [Training measurements](docs/benchmarking.md#gpt-adamw-session-storage-on-apple-m2-pro-2026-12-30)
 
 - Gathered only requested embedding rows from sliced and transposed tables on the reference backend. A 16-token lookup in a 32768 × 512 view avoids a 64 MiB copy. [Embedding benchmarks](docs/benchmarking.md#embedding-table-views-on-apple-m2-pro-2026-12-30)

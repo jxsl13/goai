@@ -372,6 +372,23 @@ func (m *SparseMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (y, gateLogi
 	if err != nil {
 		return nil, nil, err
 	}
+	// Only pack when there is enough sparsity to repay concatenation.
+	// Keep the per-expert graph for dense routing and backend overrides.
+	if m.TopK > 0 && m.TopK <= e/2 && hostmoe.SupportsPackedRouting(ctx, x) {
+		active := 0
+		for _, tokens := range perTok {
+			if len(tokens) > 0 {
+				active++
+			}
+		}
+		if active >= 4 && m.TopK <= active/2 {
+			y, err = m.packedTraining(ctx, x, rweights, perTok, active)
+			if err != nil {
+				return nil, nil, err
+			}
+			return y, logits, nil
+		}
+	}
 	for i := range e {
 		n := len(perTok[i])
 		if n == 0 {
@@ -416,6 +433,68 @@ func (m *SparseMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (y, gateLogi
 		y = tensor.New(x.Dtype(), tensor.Shape{tks, x.Shape()[1]})
 	}
 	return y, logits, nil
+}
+
+// packedTraining concatenates active expert outputs in expert order.
+// Each routed row has one token index and one flattened gate index.
+// A single gather and scatter replace one full [T,E] gate gradient and
+// one full [T,D] output per expert. The ordinary VJPs keep the gates,
+// expert weights and input differentiable.
+func (m *SparseMoE) packedTraining(ctx *backend.Context, x, weights *tensor.Tensor, perTok [][]int, active int) (*tensor.Tensor, error) {
+	count := x.Shape()[0] * m.TopK
+	tokens := tensor.New(tensor.F64, tensor.Shape{count})
+	gates := tensor.New(tensor.F64, tensor.Shape{count})
+	tokenIDs, gateIDs := tokens.Storage().F64(), gates.Storage().F64()
+	parts := make([]*tensor.Tensor, 0, active)
+	experts := make([]int, 0, active)
+	pos := 0
+	for expert, rows := range perTok {
+		if len(rows) == 0 {
+			continue
+		}
+		start := pos
+		for _, t := range rows {
+			tokenIDs[pos] = float64(t)
+			gateIDs[pos] = float64(t*len(perTok) + expert)
+			pos++
+		}
+		idx, err := tokens.Slice(0, start, pos)
+		if err != nil {
+			return nil, err
+		}
+		batch, err := exec1(ctx, backend.OpEmbed, nil, x, idx)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, batch)
+		experts = append(experts, expert)
+	}
+	// Keep the input gathers adjacent so their backward scatters can
+	// run together. Experts still run in the same ascending order.
+	for i, expert := range experts {
+		out, err := m.Experts[expert].Forward(ctx, parts[i])
+		if err != nil {
+			return nil, err
+		}
+		parts[i] = out
+	}
+	outputs, err := exec1(ctx, backend.OpConcat, backend.ConcatAttrs{Axis: 0}, parts...)
+	if err != nil {
+		return nil, err
+	}
+	flat, err := exec1(ctx, backend.OpReshape, backend.ReshapeAttrs{Shape: tensor.Shape{weights.Numel(), 1}}, weights)
+	if err != nil {
+		return nil, err
+	}
+	selected, err := exec1(ctx, backend.OpEmbed, nil, flat, gates)
+	if err != nil {
+		return nil, err
+	}
+	scaled, err := exec1(ctx, backend.OpMul, nil, outputs, selected)
+	if err != nil {
+		return nil, err
+	}
+	return exec1(ctx, backend.OpEmbedBackward, nil, x, tokens, scaled)
 }
 
 // ForwardDecode is the inference-only sparse counterpart of [SparseMoE.Forward]: it

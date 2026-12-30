@@ -151,6 +151,14 @@ func (t *Tape) walkBackward(firstUse gradientUses) error {
 	for i := len(t.nodes) - 1; i >= 0; i-- {
 		n := t.nodes[i]
 		if firstUse != nil {
+			if n.op == backend.OpEmbed && i > 0 && t.nodes[i-1].op == backend.OpEmbed && !t.anomaly {
+				if count, err := t.backwardGatherGroup(i, firstUse); err != nil {
+					return err
+				} else if count > 0 {
+					i -= count - 1
+					continue
+				}
+			}
 			t.nodes[i] = node{}
 		}
 		if err := t.backwardNode(i, n, firstUse); err != nil {
