@@ -11077,3 +11077,99 @@ on 4B at length 45 and Granite at 127. Both pairs occurred
 in the earlier held-out replay experiment. A longer suffix
 reduces the share of prefill that can be skipped. Cold
 latency rose by up to 4% in this single-launch comparison.
+
+## Cold Qwen3 prompt batches
+
+The scheduler at `664b16f4a` stopped collecting at eight
+remaining rows. A ninth token could send the first arrival
+through prefill alone and leave its peers to share the mixed
+prompt budget with its decode. Compare collecting first with
+also scoring the last input row in the same pass on 4B.
+Keep separate scoring on 8B.
+
+Screen lengths 9 through 80 before widening the window.
+For example, at 32 tokens with eight 4B clients, collecting
+reduced time until everyone saw text from 575 to 462 ms
+but raised mean client latency from 369 to 462 ms. At ten
+tokens and four 4B clients, collection alone took 98 ms to
+reach everyone and joint scoring took 78 ms. Use these single
+bursts to select a range for repeated tests.
+
+### Separate fresh prompts and extensions
+
+Try 12 remaining tokens on both cold requests and suffixes
+after 128 cached tokens. For 2, 4, 8 and 16 clients, check
+lengths 2 through 12 in order with client IDs spaced 16 apart
+in `checkQwen3PromptPeers`. Compare each final logit vector
+with independent prefill and decode. Repeat on exact replay.
+
+Cold prompts passed. With the cached prefix, the initial
+scoring pass changed the greedy token for client 0 of two
+at ten tokens on 4B and client 1 of four at eleven tokens
+on 8B. Total variation was only 0.000485 and 0.000299.
+Keep the suffix limit at eight. Check the original suffix
+corpus and the expanded cold corpus on each checkpoint.
+
+```sh
+GOAI_TEST_QWEN3_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestQwen3PromptPeers$' -count=1 -v
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestQwen3Prompt(Window|Scoring)$'
+```
+
+### Compare client latency
+
+Use the [Qwen3 checkpoints](#short-qwen3-prompt-groups)
+on M2 Pro with Go 1.27.5. Start GoAI with fresh automatic
+calibration and llama-server build 10566 with 16 slots,
+8192 shared KV tokens, full GPU offload and flash attention.
+Use cached streaming completions, temperature zero, repeat
+penalty one, EOS ignored and four output tokens.
+
+Visit 1, 2, 4, 8 and 16 simultaneous clients, each at lengths
+8 through 13 in order. Run three sweeps. For zero-based burst
+j across all sweeps and client i, use ID `1000 + 100*j + i`,
+the first L−2 IDs of the
+[128-token sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+and ID 13. Check the cache counters. Include warmup and the
+unchanged boundaries in text comparisons. For timing, use
+only lengths 9 through 12 in the last two sweeps.
+
+Both revised model tests passed. All 2,288 greedy choices
+agreed with independent decoding. Maximum total variation
+was 0.002208. The matrix covers 346 cold and 226 cached
+inputs per model, each scored at first use and on replay.
+
+Time each client from the earliest send. Take the minimum,
+mean and maximum time to first text within each burst and
+the maximum time to final text. Report the median of each
+across eight bursts per cell in milliseconds. Use one process
+per build and model. The first screen allowed cached suffixes
+up to twelve rows. Repeat on the final cold-only policy
+with a new calibration home. All inputs had zero cached rows.
+
+| Model and clients | Earliest parent → revised | Mean parent → revised | All parent → revised | All llama.cpp | Final parent → revised | Final llama.cpp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4B × 1 | 35.7 → 36.9 | 35.7 → 36.9 | 35.7 → 36.9 | 78.9 | 89.5 → 90.2 | 132.7 |
+| 4B × 2 | 68.8 → 49.6 | 68.9 → 49.7 | 69.5 → 49.7 | 80.6 | 139.1 → 121.3 | 168.8 |
+| 4B × 4 | 86.6 → 84.3 | 104.3 → 84.4 | 116.4 → 84.5 | 128.4 | 188.8 → 156.7 | 260.2 |
+| 4B × 8 | 36.7 → 151.2 | 173.3 → 151.4 | 218.5 → 151.5 | 184.2 | 287.1 → 224.5 | 410.5 |
+| 4B × 16 | 71.5 → 306.9 | 291.1 → 307.4 | 425.9 → 307.7 | 322.5 | 499.4 → 418.5 | 586.4 |
+| 8B × 1 | 57.5 → 57.9 | 57.5 → 57.9 | 57.5 → 57.9 | 125.2 | 143.8 → 144.9 | 215.1 |
+| 8B × 2 | 60.7 → 115.7 | 111.1 → 115.8 | 139.0 → 115.8 | 127.4 | 241.8 → 238.9 | 274.8 |
+| 8B × 4 | 99.3 → 162.6 | 163.1 → 162.7 | 197.2 → 162.7 | 229.4 | 319.5 → 284.1 | 448.0 |
+| 8B × 8 | 57.9 → 263.5 | 295.6 → 263.7 | 369.3 → 263.9 | 328.7 | 487.4 → 385.5 | 719.7 |
+| 8B × 16 | 57.9 → 476.8 | 500.3 → 488.5 | 724.8 → 497.1 | 562.5 | 850.8 → 679.2 | 974.9 |
+
+The earliest client can wait much longer for the group.
+Mean latency also rose for 4B with 16 clients and 8B with
+two clients. A lone request after a quiet second still skips
+collection. The data support faster burst completion within
+this range. They do not predict performance on longer prompts.
+
+Of 1,116 texts, 1,114 matched the parent and 1,062 matched
+llama.cpp. Both parent differences were on 4B. CPU greedy
+decoding matched the revised text in both cases. In burst 79,
+client 6 at nine tokens, CPU ranked ID 659 ahead of 16 by
+0.000210 logits. llama.cpp agreed with the revision. In burst
+17, client 2 at thirteen tokens, CPU ranked ID 220 ahead of
+18 by 0.001040 logits. llama.cpp agreed with the parent.
+Thirteen tokens falls outside the changed window.

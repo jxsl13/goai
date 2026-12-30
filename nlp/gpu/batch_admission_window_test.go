@@ -540,7 +540,8 @@ func TestQwen3PromptWindow(t *testing.T) {
 		{"exact", 8, 3, 128, 7, 3 * time.Millisecond},
 		{"full", 8, 16, 128, 0, 0},
 		{"budget", 8, 3, 31, 0, 0},
-		{"over", 9, 3, 512, 0, 0},
+		{"limit", 12, 3, 512, 0, 3 * time.Millisecond},
+		{"over", 13, 3, 512, 0, 0},
 		{"q8", 8, 3, 512, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -575,7 +576,8 @@ func TestQwen3PromptScoring(t *testing.T) {
 		{"8B", 8, 6, 128, false},
 		{"budget", 16, 8, 127, false},
 		{"too-many", 17, 4, 128, false},
-		{"long", 4, 9, 128, false},
+		{"limit", 16, 12, 192, true},
+		{"long", 4, 13, 128, false},
 		{"chunk", 4, 8, 128, false},
 		{"suffix", 4, 40, 32, true},
 		{"suffix-long", 4, 41, 128, false},
