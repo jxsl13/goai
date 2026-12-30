@@ -1157,8 +1157,8 @@ func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 		}
 		cases = append(cases, slices.Repeat([]int{13}, 9), slices.Repeat([]int{8, 15, 12, 16}, 4))
 	}
-	// The 9B MLX4 path collects longer prefixes but
-	// reserves the last token of each request for a separate step.
+	// These larger batches share prefix work and
+	// reserve the last token of each request for a separate step.
 	separateFrom := len(cases)
 	if b.mlx4PromptPeers {
 		for n := 8; n <= 12; n++ {
@@ -1169,6 +1169,8 @@ func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 			cases = append(cases, slices.Repeat([]int{n}, 16))
 		}
 		cases = append(cases, slices.Repeat([]int{16}, 9), slices.Repeat([]int{13, 17, 24, 32}, 4))
+	}
+	if b.mlx4PromptPeers || b.shortPrefillTile == 64 {
 		for n := 33; n <= 64; n++ {
 			cases = append(cases, slices.Repeat([]int{n}, 8))
 		}

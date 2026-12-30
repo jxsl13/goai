@@ -349,6 +349,14 @@ func TestDenseBurstSeparateScoring(t *testing.T) {
 		{"mlx4-one-short", 4096, 0, 32, 8, 287, 0},
 		{"mlx4-budget-full", 4096, 0, 32, 9, 288, 0},
 		{"mlx4-limited", 4096, 0, 12, 8, 96, 0},
+		{"q4-two", 2048, 64, 33, 3, 512, 3 * time.Millisecond},
+		{"q4-four", 2560, 64, 48, 9, 512, 3 * time.Millisecond},
+		{"q4-nine", 4096, 64, 64, 7, 512, 3 * time.Millisecond},
+		{"q4-full", 4096, 64, 64, 8, 512, 0},
+		{"q4-old-limit", 4096, 64, 32, 3, 512, 0},
+		{"q4-over", 4096, 64, 65, 2, 512, 0},
+		{"q4-just-fits", 4096, 64, 64, 3, 256, 3 * time.Millisecond},
+		{"q4-one-short", 4096, 64, 64, 2, 255, 0},
 		{"medium-no-tile", 2560, 0, 12, 9, 192, 0},
 		{"over", 4096, 64, 13, 8, 512, 0},
 		{"nine-clients", 2560, 64, 16, 7, 256, 0},
@@ -370,6 +378,46 @@ func TestDenseBurstSeparateScoring(t *testing.T) {
 				}
 				if _, rows := d.densePeerLimits(16, tc.length); rows != 112 {
 					t.Fatalf("scoring limit %d, want 112", rows)
+				}
+			})
+		})
+	}
+}
+
+// A repeated prompt and a short extension already have most of their
+// recurrent state. Only credit a prefix the decoder can actually restore.
+func TestDenseBurstRestoredRows(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		saved int
+		reuse bool
+		wait  time.Duration
+	}{
+		{"exact", 63, true, 0},
+		{"extension", 58, true, 0},
+		{"32-left", 32, true, 0},
+		{"33-left", 31, true, 3 * time.Millisecond},
+		{"no-checkpoint", 0, true, 3 * time.Millisecond},
+		{"disabled", 63, false, 3 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				history := make([]int, 64)
+				d := &batchedMetalDecoder{
+					model:          &Decoder{d: 4096, qwen35: &qwen35Decoder{prefillRows: 512}},
+					sampleRowLimit: 64, shortPrefillTile: 64,
+					slots: make([]*metalBatchSequence, 8), prefixes: make([]metalSlotPrefix, 8),
+				}
+				d.prefixes[0].live = make([]int, 70)
+				d.prefixes[0].prompt = history[:tc.saved]
+				start := time.Now()
+				first := &scheduledBatchRequest{ctx: t.Context(), history: history, promptLen: len(history), reusePrompt: tc.reuse, submitted: start}
+				s := &BatchScheduler{dec: d, waiting: []*scheduledBatchRequest{first, {}}, cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
+				s.mu.Lock()
+				s.waitForPromptPeers(start)
+				s.mu.Unlock()
+				if elapsed := time.Since(start); elapsed != tc.wait {
+					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
 				}
 			})
 		})

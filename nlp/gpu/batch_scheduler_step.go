@@ -383,14 +383,23 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 		peers, rows := d.densePeerLimits(target, first.promptLen)
 		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch)
 		target = min(target, peers, budget/first.promptLen)
-		// A dense MLX4 burst can share prefix work even when its last
-		// tokens need a separate scoring pass. Keep the existing slot,
-		// token and prefill limits and require room for at least four
-		// of the longer prompts before extending the collection window.
-		if d.mlx4PromptPeers && first.promptLen <= d.sampleRowLimit &&
-			(target > 8 || target >= 4 && first.promptLen > metalBatchTile/peers) {
+		// Keep joint scoring separate from collection. A long prompt
+		// can share prefill even when its final row is scored later.
+		mappedQ4 := d.shortPrefillTile == 64 && d.sampleRowLimit == 64
+		limit := metalBatchTile / peers
+		longer := target >= 4 && first.promptLen > limit && first.promptLen <= d.sampleRowLimit
+		if longer && mappedQ4 && first.reusePrompt && len(s.waiting) < target {
+			// Estimate only the work that remains after restoring state.
+			// As in admission, let submitters append during the lookup.
+			s.mu.Unlock()
+			cached := d.queuePrefix(first)
+			s.mu.Lock()
+			longer = first.promptLen-cached > limit
+		}
+		collectMLX4 := d.mlx4PromptPeers && (longer || target > 8 && first.promptLen <= d.sampleRowLimit)
+		if collectMLX4 || mappedQ4 && longer {
 			rows = metalBatchTile
-		} else if target > 8 && d.sampleRowLimit == 64 && d.shortPrefillTile == 64 && first.promptLen <= rows/9 {
+		} else if target > 8 && mappedQ4 && first.promptLen <= rows/9 {
 			rows = denseBurstRows
 		}
 		target = min(target, rows/first.promptLen)
