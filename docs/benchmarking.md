@@ -15,6 +15,59 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Preference-training log probabilities on Apple M2 Pro, 2026-12-30
+
+For 64 tokens and a vocabulary of 128256 entries, computing the selected
+log probabilities, GRPO loss and policy-logit gradient fell from **35.92
+to 10.20 ms** in the default CPU build. Allocated bytes fell from 361.32 MB
+to 32.84 MB. PyTorch 2.12.1 took 4.58 ms with log-softmax and gather.
+
+The CPU implementation processes vocabulary rows independently. It
+subtracts the maximum before taking the log normalizer, rounds at the
+same dtype boundaries as the individual operations, and recomputes
+exponentials into the final gradient buffer during backward. This avoids
+keeping intermediate logits and exponentials on the tape. The gradient
+keeps the original ordered reduction and first-maximum tie rule. Explicit
+routing, custom recorders, anomaly detection and unsupported layouts keep
+the composite path. The native SIMD build uses a flat temporary when it
+cannot preserve its exponential kernel's vector and scalar split with
+row tiling.
+
+| Tokens × vocabulary | Work | Default before → after (ms) | SIMD before → after (ms) | PyTorch gather (ms) | PyTorch CE (ms) |
+|---|---|---:|---:|---:|---:|
+| 32 × 4096 | Forward | 0.512 → 0.104 | 0.337 → 0.185 | 0.112 | 0.109 |
+| 32 × 4096 | Weighted gradient | 1.33 → 0.29 | 1.02 → 0.39 | 0.29 | 0.28 |
+| 32 × 4096 | GRPO | 1.24 → 0.30 | 1.13 → 0.40 | 0.31 | 0.37 |
+| 128 × 32000 | Forward | 8.36 → 2.00 | 3.55 → 1.74 | 1.20 | 1.04 |
+| 128 × 32000 | Weighted gradient | 18.02 → 5.23 | 12.82 → 4.59 | 2.70 | 2.36 |
+| 128 × 32000 | GRPO | 18.51 → 5.21 | 13.05 → 4.03 | 2.51 | 2.59 |
+| 64 × 128256 | Forward | 16.90 → 3.93 | 6.31 → 3.04 | 2.37 | 2.16 |
+| 64 × 128256 | Weighted gradient | 34.68 → 10.21 | 25.72 → 7.90 | 5.24 | 4.70 |
+| 64 × 128256 | GRPO | 35.92 → 10.20 | 23.56 → 8.66 | 4.58 | 4.76 |
+
+Go 1.27.5 darwin/arm64, eight workers, seven interleaved rounds, one
+warmup and five timed calls per sample. All cases start from matching
+FP32 logits and integer targets. Both gradient rows include the forward
+pass. The weighted gradient uses a nonuniform cotangent. GRPO uses the
+same weights as advantages, fixed old and reference log probabilities
+of −10 and −10.25, clipping at 0.2 and KL coefficient 0.04. It excludes
+model evaluation, sampling and optimizer updates. PyTorch uses eager
+log-softmax with gather or negated unreduced cross-entropy, each with
+native floating-point arithmetic. The default GoAI build widens the
+exponential evaluation and sums rounded exponentials in FP64.
+
+[Individual timings and allocation counts](../internal/benchcompare/leadership/evidence/m2-logprobs-20261230/timings.csv)
+label the two Go builds before/after and simdbefore/simdafter. Copy
+`nn/logprobs_training_bench_test.go` to revision `b33910a26` for the
+baseline.
+
+```sh
+export GOMAXPROCS=8
+CGO_ENABLED=0 go test ./nn -run '^$' -bench '^BenchmarkPreferenceLogProbs$' -benchtime 5x -benchmem
+CGO_ENABLED=1 GOEXPERIMENT=simd go test ./nn -run '^$' -bench '^BenchmarkPreferenceLogProbs$' -benchtime 5x -benchmem
+.venv/bin/python internal/benchcompare/token_logprobs_compare.py
+```
+
 ## Sparse MoE training on Apple M2 Pro, 2026-12-30
 
 On the 128-expert top-2 fixture, the default CPU build took **24.43 ms**

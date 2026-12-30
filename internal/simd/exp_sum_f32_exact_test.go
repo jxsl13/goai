@@ -53,3 +53,36 @@ func TestExpSumScaledF32Exact(t *testing.T) {
 		}
 	}
 }
+
+func TestExpSumRoundedF32(t *testing.T) {
+	row := make([]float32, 1025)
+	for i := range row {
+		row[i] = float32(i*1237%3001-3000) / 31
+	}
+	row[0], row[1], row[2] = 0, math.Float32frombits(1<<31), -math.SmallestNonzeroFloat32
+	edge := []float32{-1, -2, -700, -750, 0, 4, float32(math.Inf(-1)), float32(math.Inf(1)), float32(math.NaN())}
+	same := func(a, b float64) bool {
+		return math.Float64bits(a) == math.Float64bits(b) || math.IsNaN(a) && math.IsNaN(b)
+	}
+	for _, x := range [][]float32{nil, row[:1], row[1:], row, edge} {
+		for _, bias := range []float32{0, 0.123456, 12.875} {
+			dst := make([]float32, len(x)+2)
+			dst[0], dst[len(dst)-1] = 7, 9
+			sum := ExpSumRoundedF32(dst[1:len(dst)-1], x, bias)
+			var want float64
+			for i, v := range x {
+				e := float32(math.Exp(float64(v - bias)))
+				if !same(float64(dst[1+i]), float64(e)) {
+					t.Fatalf("bias %g exponent %d got %g want %g", bias, i, dst[i+1], e)
+				}
+				want += float64(e)
+			}
+			if !same(sum, want) || !same(ExpSumRoundedF32(nil, x, bias), want) {
+				t.Fatalf("bias %g length %d sum %g want %g", bias, len(x), sum, want)
+			}
+			if dst[0] != 7 || dst[len(dst)-1] != 9 {
+				t.Fatal("destination guard overwritten")
+			}
+		}
+	}
+}

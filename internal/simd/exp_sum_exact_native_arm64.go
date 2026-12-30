@@ -94,3 +94,17 @@ func expSumScaledF32ExactPrefix(src []float32, scale, bias float64) (sum float64
 	}
 	return expSumF32ScaledExactNEON(&src[0], len(src)&^1, scale, bias)
 }
+
+//go:noescape
+func expSumRoundedF32NEON(dst, src *float32, length int, bias float32) (sum float64, done int)
+
+func roundedF32Prefix(dst, src []float32, bias float32) (float64, int) {
+	if len(src) < 2 {
+		return 0, 0
+	}
+	var out *float32
+	if dst != nil {
+		out = &dst[0]
+	}
+	return expSumRoundedF32NEON(out, &src[0], len(src)&^1, bias)
+}

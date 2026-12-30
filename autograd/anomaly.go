@@ -68,6 +68,10 @@ func WithAnomalyDetection() TapeOption {
 	return func(t *Tape) { t.anomaly = true }
 }
 
+// AnomalyDetectionEnabled reports whether the tape checks intermediate
+// results. Composite layers can preserve individual operations for diagnostics.
+func (t *Tape) AnomalyDetectionEnabled() bool { return t.anomaly }
+
 // Err returns the anomaly stored by a forward-pass scan (nil when none, and
 // always nil outside anomaly mode). Checking it right after the forward pass
 // pinpoints forward overflows without waiting for Backward — but waiting is

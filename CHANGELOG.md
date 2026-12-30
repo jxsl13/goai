@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fused CPU token log probabilities and their backward pass. The 64 × 128256 GRPO fixture fell from 361.32 MB to 32.84 MB allocated per call. [Preference-training measurements](docs/benchmarking.md#preference-training-log-probabilities-on-apple-m2-pro-2026-12-30)
+
 - Grouped sparse MoE routing operations during CPU training. The 128-expert top-2 fixture fell from 309.12 MB to 41.74 MB allocated per forward and backward pass. [MoE training measurements](docs/benchmarking.md#sparse-moe-training-on-apple-m2-pro-2026-12-30)
 
 - Reused temporary CPU storage in eligible M2 GPT AdamW sessions. On M2 Pro the six-layer benchmark fell from 244.36 MB to 1.60 MB allocated per step after warmup. [Training measurements](docs/benchmarking.md#gpt-adamw-session-storage-on-apple-m2-pro-2026-12-30)
