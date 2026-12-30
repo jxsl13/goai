@@ -162,12 +162,10 @@ func apolloProjection(rows, cols, rank int, seed1, seed2 uint64) (proj [][]float
 	std := 1 / math.Sqrt(float64(r))
 	rng := rand.New(rand.NewPCG(seed1, seed2))
 	proj = make([][]float64, r)
-	for k := range r {
-		//perfscan:ignore PS2008,PS3064 resource-only per-step proj alloc, no wallclock | proj generation NormFloat64/RNG-bound; alloc-class
-		proj[k] = make([]float64, d)
-		//perfscan:ignore PS4006 proj gen RNG-bound, per-step; consumer hoists row ptr
-		for i := range d {
-			//perfscan:ignore PS3016 proj gen loop RNG-bound; resource
+	data := make([]float64, r*d)
+	for k := range proj {
+		proj[k] = data[k*d : (k+1)*d : (k+1)*d]
+		for i := range proj[k] {
 			proj[k][i] = rng.NormFloat64() * std
 		}
 	}
@@ -269,102 +267,143 @@ func (a *APOLLO) stepParamCompute(pi int, p, gt *tensor.Tensor, b1c, b2c float64
 		return
 	}
 
-	mat := matAt(gt)
+	a.stepMatrix(p, gt, st, st.projection(p.Shape()[0], p.Shape()[1]), b1c, b2c)
+}
+
+// stepMatrix takes a freshly generated basis. Only seeds, moments and
+// the previous norm survive a training step.
+func (a *APOLLO) stepMatrix(p, gt *tensor.Tensor, st *apolloState, proj [][]float64, b1c, b2c float64) {
+	// Snapshot overlapping views before updating the weights. A strided
+	// or half gradient also needs a contiguous representation for the sketch.
+	if p.Storage() == gt.Storage() || !gt.IsContiguous() || gt.Dtype().IsFloat16() {
+		gt = gt.Cast(tensor.F64)
+	}
 	rows, cols := p.Shape()[0], p.Shape()[1]
-	// Sketch the gradient (R = P·G or G·Pᵀ) and run Adam on the sketch only.
-	proj := st.projection(rows, cols)
-	red := galoreProjectDown(mat, proj, st.left)
-	upd := make([]float64, len(red))
-	//perfscan:ignore PS5001 sketch Adam loop O(r·dim) small + per-elem sqrt-dominated
-	for i := range red {
-		st.m[i] = a.Beta1*st.m[i] + (1-a.Beta1)*red[i]
-		st.v[i] = a.Beta2*st.v[i] + (1-a.Beta2)*red[i]*red[i]
-		upd[i] = (st.m[i] / b1c) / (math.Sqrt(st.v[i]/b2c) + a.Eps)
+	red := galoreReduce(gt, nil, proj, st.left)
+	defer galoreReduced.put(red)
+
+	// Save just the per-channel energies before Adam overwrites the sketch.
+	// The longer axis indexes channels. Mini uses one norm for the matrix.
+	channels := max(rows, cols)
+	if a.Mini {
+		channels = 1
+	}
+	stats := make([]float64, 2*channels)
+	s, updated := stats[:channels], stats[channels:]
+	apolloSquares(s, red, st.left)
+	galoreAdam(red, st.m, st.v, a.Beta1, a.Beta2, b1c, b2c, a.Eps)
+	apolloSquares(updated, red, st.left)
+	for i, raw := range s {
+		if raw != 0 {
+			s[i] = math.Sqrt(updated[i]) / math.Sqrt(raw)
+		}
 	}
 
-	// Channel-wise (or tensor-wise for Mini) scaling factors s = ‖Ř‖/‖R‖.
-	// The sketch's channel axis is the larger dim: columns j when left
-	// (red is [r,cols] row-major), rows i otherwise (red is [rows,r]).
-	r := st.rank
-	ratio := func(nUpd, nRaw float64) float64 {
-		if nRaw == 0 {
-			return 0 // zero sketch ⇒ no scaling information; skip the channel
-		}
-		return math.Sqrt(nUpd) / math.Sqrt(nRaw)
+	if grad := flatF32(gt); grad != nil {
+		apolloApply(p, grad, s, st, a)
+	} else {
+		apolloApply(p, flatF64(gt), s, st, a)
 	}
-	var s []float64
-	switch {
-	case a.Mini: // single tensor-wise factor
-		var nu, nr float64
-		//perfscan:ignore PS3010 raw-grad scaling O(numel) but Step is projection-matmul(×rank)-dominated
-		for i := range red {
-			nu += upd[i] * upd[i]
-			nr += red[i] * red[i]
-		}
-		s = []float64{ratio(nu, nr)}
-	case st.left: // s[j] over columns of the [r,cols] sketch
-		s = make([]float64, cols)
-		//perfscan:ignore PS1006 false-positive: mat[i][j] j-inner is contiguous matAt row, not strided
-		for j := range cols {
-			var nu, nr float64
-			//perfscan:ignore PS3010 clip loop rarely taken + projection-dominated Step
-			for k := range r {
-				//perfscan:ignore PS6011 mat is [][]float64 slice-of-slices, false positive
-				nu += upd[k*cols+j] * upd[k*cols+j]
-				//perfscan:ignore PS6011 slice-of-slices false positive
-				nr += red[k*cols+j] * red[k*cols+j]
-			}
-			s[j] = ratio(nu, nr)
-		}
-	default: // s[i] over rows of the [rows,r] sketch
-		s = make([]float64, rows)
+}
+
+// The limiter needs the norm before any weight changes. Compute it in
+// row-major order, then regenerate the scaled values directly at writeback.
+// This keeps the original FP64 rounding without a full-size update matrix.
+func apolloApply[G float32 | float64](p *tensor.Tensor, grad []G, scale []float64, st *apolloState, a *APOLLO) {
+	rows, cols := p.Shape()[0], p.Shape()[1]
+	var sum float64
+	if st.left && !a.Mini {
 		for i := range rows {
-			var nu, nr float64
-			//perfscan:ignore PS3010 clip loop, projection-matmul-dominated Step
-			for k := range r {
-				nu += upd[i*r+k] * upd[i*r+k]
-				nr += red[i*r+k] * red[i*r+k]
+			for j, x := range grad[i*cols : (i+1)*cols] {
+				v := float64(x) * scale[j]
+				sum += v * v
 			}
-			s[i] = ratio(nu, nr)
 		}
-	}
-
-	// Scale the RAW full-rank gradient channel-wise: u = s ⊙ G (the weight and
-	// its update stay full-rank; only the moments above were low-rank).
-	var norm float64
-	for i := range rows {
-		for j := range cols {
-			f := s[0]
+	} else {
+		for i := range rows {
+			f := scale[0]
 			if !a.Mini {
-				if st.left {
-					f = s[j]
-				} else {
-					f = s[i]
-				}
+				f = scale[i]
 			}
-			//perfscan:ignore PS3016 matrix update O(numel) ~1/rank of Step; projection dominates
-			mat[i][j] *= f
-			norm += mat[i][j] * mat[i][j]
+			for _, x := range grad[i*cols : (i+1)*cols] {
+				v := float64(x) * f
+				sum += v * v
+			}
 		}
 	}
-	norm = math.Sqrt(norm)
-
-	// Norm-Growth Limiter (eq. 4): cap this step's update norm at γ× the last.
+	norm, clip := math.Sqrt(sum), 1.0
 	if a.Gamma > 0 && st.prev > 0 && norm > a.Gamma*st.prev {
-		clip := a.Gamma * st.prev / norm
-		for i := range rows {
-			for j := range cols {
-				mat[i][j] *= clip
-			}
-		}
+		clip = a.Gamma * st.prev / norm
 		norm = a.Gamma * st.prev
 	}
 	st.prev = norm
-
-	for i := range rows {
-		//perfscan:ignore PS1001 matrix SetF64/AtF64 O(numel) ~1/rank of Step; projection matmul dominates
-		for j := range cols {
-			p.SetF64(p.AtF64(i, j)-a.LR*a.Scale*mat[i][j], i, j)
+	rate := a.LR * a.Scale
+	if w := flatF32(p); w != nil {
+		apolloUpdateDense(w, grad, scale, clip, rate, rows, cols, st.left, a.Mini)
+	} else if w := flatF64(p); w != nil {
+		apolloUpdateDense(w, grad, scale, clip, rate, rows, cols, st.left, a.Mini)
+	} else {
+		for i := range rows {
+			for j := range cols {
+				f := scale[0]
+				if !a.Mini {
+					if st.left {
+						f = scale[j]
+					} else {
+						f = scale[i]
+					}
+				}
+				v := float64(grad[i*cols+j]) * f * clip
+				p.SetF64(p.AtF64(i, j)-rate*v, i, j)
+			}
 		}
 	}
+}
+
+func apolloUpdateDense[W, G float32 | float64](w []W, grad []G, scale []float64, clip, rate float64, rows, cols int, left, mini bool) {
+	parStepRows(rows, len(grad), func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			dst := w[i*cols : (i+1)*cols]
+			src := grad[i*cols : (i+1)*cols]
+			if left && !mini {
+				for j, x := range src {
+					v := float64(x) * scale[j] * clip
+					dst[j] = W(float64(dst[j]) - rate*v)
+				}
+			} else {
+				f := scale[0]
+				if !mini {
+					f = scale[i]
+				}
+				for j, x := range src {
+					v := float64(x) * f * clip
+					dst[j] = W(float64(dst[j]) - rate*v)
+				}
+			}
+		}
+	})
+}
+
+// Each channel accumulates squares in its original rank order. Visit
+// adjacent columns together for the left projection to avoid strided reads.
+func apolloSquares(out, sketch []float64, left bool) {
+	parStepRows(len(out), len(sketch), func(lo, hi int) {
+		if left {
+			dst := out[lo:hi]
+			for i := 0; i < len(sketch); i += len(out) {
+				for j, v := range sketch[i+lo : i+hi] {
+					dst[j] += v * v
+				}
+			}
+			return
+		}
+		width := len(sketch) / len(out)
+		for i := lo; i < hi; i++ {
+			var sum float64
+			for _, v := range sketch[i*width : (i+1)*width] {
+				sum += v * v
+			}
+			out[i] = sum
+		}
+	})
 }

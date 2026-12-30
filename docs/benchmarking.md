@@ -278,6 +278,70 @@ Alternating buffers alone won only four of nine pairs and required a second
 CGO_ENABLED=0 go test ./internal/benchcompare -run '^$' -bench '^BenchmarkCPUGPTTrainingStep$' -cpu 8 -benchtime 6x
 ```
 
+## APOLLO optimizer updates on Apple M2 Pro, 2026-12-30
+
+The full rank-128 APOLLO update for a 4096 × 256 matrix fell from
+154.20 ms to 2.99 ms. The optimizer still regenerates the Gaussian basis
+from the same two seeds each step. It reads dense gradients directly,
+saves channel energies before overwriting the projected gradient with
+its Adam update, and recomputes scaled values during weight writeback.
+The norm-growth limiter uses the original row-major sum. Overlapping
+weights and gradients keep an independent snapshot.
+
+### Full update including basis generation
+
+Median milliseconds per update, one FP32 weight matrix. Rank 1 selects
+APOLLO-Mini with tensor-wide scaling. The projection column measures
+the intermediate implementation that uses the shared GaLore projection
+and Adam routines but still materializes the full scaled gradient.
+
+| Shape | Rank | Before | Projection | Final | Allocated MB before → after |
+|---|---:|---:|---:|---:|---:|
+| 256 × 4096 | 1 | 7.77 | 7.94 | 1.77 | 8.46 → 0.003 |
+| 256 × 4096 | 16 | 14.86 | 8.39 | 2.10 | 9.51 → 0.109 |
+| 256 × 4096 | 128 | 67.03 | 9.72 | 3.02 | 17.08 → 0.590 |
+| 4096 × 256 | 1 | 8.29 | 7.44 | 1.86 | 8.55 → 0.003 |
+| 4096 × 256 | 16 | 25.02 | 8.20 | 2.04 | 9.60 → 0.109 |
+| 4096 × 256 | 128 | 154.20 | 9.82 | 2.99 | 17.17 → 1.035 |
+
+The existing eight-matrix 512 × 512 FP64 benchmark took 3.02 ms per
+optimizer step versus 23.93 ms before. The byte counts measure allocations
+and exclude scratch retained by the shared projection pools.
+
+### Matched update after sampling the projection
+
+GoAI exports the Gaussian bases before timing. Both implementations use
+these exact values and the same FP32 weight and gradient patterns. The
+measured work includes projection, FP64 Adam moments, adaptive scaling,
+the norm-growth limiter and the full weight update. The external comparison
+uses the equations in eager PyTorch 2.12.1. It excludes random generation,
+model evaluation and file I/O. Both use a learning rate of 0.001 and
+a growth cap of 1.01. Native arithmetic and reduction orders may differ.
+
+| Shape | Rank | GoAI (ms) | PyTorch (ms) | PyTorch time / GoAI time |
+|---|---:|---:|---:|---:|
+| 256 × 4096 | 1 | 1.88 | 1.44 | 0.77× |
+| 256 × 4096 | 16 | 2.11 | 3.15 | 1.49× |
+| 256 × 4096 | 128 | 2.67 | 4.01 | 1.50× |
+| 4096 × 256 | 1 | 1.85 | 1.34 | 0.72× |
+| 4096 × 256 | 16 | 2.12 | 1.92 | 0.91× |
+| 4096 × 256 | 128 | 3.08 | 2.54 | 0.82× |
+
+Go 1.27.5 darwin/arm64, eight workers. Seven interleaved rounds of eight
+updates per sample. The single-matrix cases use one warmup step.
+[Per-round times and allocations](../internal/benchcompare/leadership/evidence/m2-apollo-20261230/timings.csv)
+label the original, intermediate and final implementations old, project
+and par. Short samples vary with system load and pool reuse. Copy the
+full-update benchmark file into revision `35fa06b2a` for the baseline.
+
+```sh
+fixtures=$(mktemp -d)
+export GOMAXPROCS=8 CGO_ENABLED=0
+GOAI_BENCH_APOLLO_EXPORT="$fixtures" go test ./nn -run '^$' -bench '^BenchmarkAPOLLOProjectedStep$' -benchtime 1x
+go test ./nn -run '^$' -bench '^BenchmarkAPOLLO(Training|ProjectedStep|StepMulti8x512)$' -benchtime 8x -benchmem
+.venv/bin/python internal/benchcompare/apollo_compare.py "$fixtures"
+```
+
 ## GaLore and Q-GaLore on Apple M2 Pro, 2026-12-30
 
 Between projection refreshes, the dense GaLore path reads gradients
