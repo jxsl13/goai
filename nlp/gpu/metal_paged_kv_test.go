@@ -1108,6 +1108,19 @@ func TestMetalPagedDenseTailAcrossLiveSlots(t *testing.T) {
 			want := readPagedLogits(t, b, first, input[len(ids)-1])
 			if tc.rows == 2*page {
 				first.RememberConsumed(ids)
+				// An edit inside an active published page must copy it
+				// before writing, or fall back if the pool is full.
+				edited := slices.Clone(ids)
+				edited[page+8]++
+				fork := b.NewSequenceForPrompt(edited).(*metalBatchSequence)
+				if tc.pages == 2 {
+					if fork.Len() != page {
+						t.Fatalf("full pool credited %d rows", fork.Len())
+					}
+				} else if fork.Len() != page+8 || b.paged.pages[first.slot][1] == b.paged.pages[fork.slot][1] {
+					t.Fatal("edited prefix did not get a private copy")
+				}
+				fork.Release()
 			}
 			if tc.pages == 3 {
 				spare := b.NewSequenceForPrompt(ids[1 : page+1]).(*metalBatchSequence)
@@ -1941,12 +1954,16 @@ func TestDenseDisplacedExtension(t *testing.T) {
 		s.Release()
 		b.NewSequenceForPrompt([]int{7, 9}).Release()
 		seq := b.NewSequenceForPrompt(next)
-		if seq.Len() != n-1 {
-			t.Fatalf("prompt %d restored %d rows", n, seq.Len())
+		keep := n - 1
+		if len(old)/metalKVPageTokens > keep/metalKVPageTokens {
+			keep = n // Generation published the page containing the last prompt row.
 		}
-		suffix := make([]int32, extra)
+		if seq.Len() != keep {
+			t.Fatalf("prompt %d restored %d rows, want %d", n, seq.Len(), keep)
+		}
+		suffix := make([]int32, len(next)-keep-1)
 		for j := range suffix {
-			suffix[j] = int32(next[n-1+j])
+			suffix[j] = int32(next[keep+j])
 		}
 		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{suffix}); err != nil {
 			t.Fatal(err)
@@ -2008,5 +2025,53 @@ func TestQwen3SecondTileScores(t *testing.T) {
 		}
 		checkMLX4Distribution(t, readPagedLogits(t, b, replay, tokens[n-1]), want, n, 1)
 		replay.Release()
+	}
+}
+
+// A displaced page may still hold the old continuation past the edit.
+// Compare the edited suffix and the next decode against full prefill.
+func TestDenseDisplacedEdit(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 1, 1024)
+	for round, n := range []int{16, 24, 31, 32, 48, 56, 63, 64, 80, 95, 96, 127, 128, 257} {
+		edit := n - 3
+		if round%2 != 0 {
+			edit = n - 7
+		}
+		prompt := make([]int, n)
+		old := make([]int, n+3)
+		tokens := make([]int32, len(old))
+		for j := range old {
+			old[j] = 1000 + round*400 + j
+			tokens[j] = int32(old[j])
+		}
+		copy(prompt, old)
+		prompt[edit] += 10000
+		want := denseForkReference(t, b, [][]int{prompt, append(slices.Clone(prompt), 17)})
+		s := b.NewSequenceForPrompt(old[:n]).(*metalBatchSequence)
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{s}, [][]int32{tokens[:n-1]}); err != nil {
+			t.Fatal(err)
+		}
+		s.RememberPrompt(old[:n-1])
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{s}, [][]int32{tokens[n-1:]}); err != nil {
+			t.Fatal(err)
+		}
+		s.RememberConsumed(old)
+		s.Release()
+		b.NewSequenceForPrompt([]int{7, 9}).Release()
+		next := b.NewSequenceForPrompt(prompt)
+		if next.Len() != edit {
+			t.Fatalf("prompt %d restored %d rows, want %d", n, next.Len(), edit)
+		}
+		tokens[edit] = int32(prompt[edit])
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{next}, [][]int32{tokens[edit : n-1]}); err != nil {
+			t.Fatal(err)
+		}
+		checkMLX4Distribution(t, readPagedLogits(t, b, next, tokens[n-1]), want[0], n, 0)
+		checkMLX4Distribution(t, readPagedLogits(t, b, next, 17), want[1], n, 1)
+		next.Release()
 	}
 }

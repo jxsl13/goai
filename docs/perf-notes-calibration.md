@@ -11417,3 +11417,137 @@ All 144 paired responses matched the GoAI parent. Of these,
 at 127 tokens on 4B and once at 113 on 8B. These timings
 exclude startup. Direct projection rounds activations to
 binary16, so other prompts can change near a tied decision.
+
+## Edits after slot rotation
+
+At `ac6db8a1f`, extending an unchanged prompt could recover
+its last partial page after slot rotation. Changing one token
+inside that page invalidated its digest. A live slot could
+compare token IDs up to the edit. After displacement, the
+server often stopped at the previous 32-row boundary.
+
+For dense paged attention, use the chained digest of the
+first eight IDs of a page as a secondary index. The parent
+chain includes the adapter mix. Compare up to 24 remaining
+IDs and stop at the first difference. Keep exact keys for
+all branches and one candidate per start. If several branches
+share the same start, a lookup can miss a better partial match.
+Evicting an older branch must leave the new hint intact.
+
+Index complete pages when published and partial pages when
+displaced. Verify a displaced partial page against the original
+digest before indexing its live IDs. Transfer an idle private
+page or copy a complete page before writing. Keep the existing
+match if no private copy fits. The scheduler uses the same
+estimate without taking ownership. The last sampling row must
+still run, even on an exact hit.
+
+### Measure the index cost
+
+The host retains up to 24 token IDs per indexed page until
+eviction. Copy the IDs to avoid retaining an entire prompt
+through a slice. No extra KV page is reserved for the index.
+On a 19-core M2 Pro with Go 1.27.5, replacing a hint in a
+256-key map cost 137 ns and allocated 240 bytes. This excludes
+map growth. Median miss and 29-row hit times were 96 and
+100 ns with no allocations over three 300 ms runs.
+
+```sh
+CGO_ENABLED=0 go test ./nlp/gpu -run '^$' -bench '^BenchmarkPagedEditIndex$' -benchmem -count=3 -benchtime=300ms
+go test -race ./nlp/gpu -run '^Test(PagedEditSharedStart|PagedDisplacedPromptTail|DisplacedPrefixLongestMatch)$' -count=10
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseDisplaced' -count=1 -v
+```
+
+### Compare independent conversations
+
+Use the [Qwen3 checkpoints](#short-qwen3-prompt-groups)
+with fresh automatic calibration. Launch revised, parent,
+parent, revised on 4B and reverse the order on 8B.
+Send eight simultaneous streaming completions per burst
+with caching, temperature zero, repeat penalty one, EOS
+ignored and four outputs.
+
+Visit lengths 16, 24, 31, 32, 48, 56, 64, 80, 95, 96, 127 and
+128. For zero-based burst j and client i at length L use ID
+`3000 + 100*j + i`, the L−2 IDs starting at position 17 of
+the [cycled sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+and ID 13. Visit all 96 prompts before the next wave. In
+wave one, change ID L−3 to `21000 + 10*j + i`. In wave two,
+start from the original and change ID L−7 to
+`22000 + 10*j + i`. Positions start at zero.
+
+Measure median milliseconds from earliest send to first
+and final text for all eight clients. Compare against
+llama-server build 10566 with 16 slots, 8,192 unified KV
+tokens, full GPU offload and flash attention. Each GoAI
+cell covers 24 bursts and each peer cell covers 12.
+
+| Qwen3 and visit | Parent | Revised | llama.cpp |
+| --- | ---: | ---: | ---: |
+| 4B cold | 949.1 / 1015.5 | 931.7 / 995.6 | 793.7 / 1021.3 |
+| 4B L−3 | 551.3 / 621.2 | 56.8 / 131.9 | 93.6 / 321.6 |
+| 4B L−7 | 558.7 / 628.5 | 105.9 / 181.0 | 144.1 / 376.0 |
+| 8B cold | 1512.8 / 1637.7 | 1508.1 / 1630.9 | 1462.8 / 1856.3 |
+| 8B L−3 | 938.6 / 1053.3 | 107.1 / 231.7 | 146.6 / 543.9 |
+| 8B L−7 | 945.1 / 1067.7 | 188.0 / 312.4 | 250.7 / 648.5 |
+
+The revised server and llama.cpp processed only the last
+three or seven rows. The parent processed 26.4 rows per
+request on average in both waves. On cold prompts all
+servers reported zero hits and llama.cpp led on first text.
+The large speedups require a retained page with a matching
+start. The peer comparison used a fixed pool while GoAI
+selected 16 slots automatically.
+
+### Check the first differing decision
+
+The revised launches agreed on all 576 texts. Pairing by
+launch order, 1,149 of 1,152 matched the parent. All three
+differences also occurred between parent launches, each in
+wave two. The first revised launch matched 559 of 576 peer
+responses. Replay the three prompts independently on the CPU
+using QuantQwen3 and compare four-token decoded text hashes.
+
+| Model, burst, client | CPU and revised text agree | CPU top two IDs | Logit gap | Output position |
+| --- | --- | --- | ---: | ---: |
+| 4B, 9, 1 | yes | 279, 8059 | 0.001536 | 1 |
+| 8B, 3, 3 | yes | 15, 24 | 0.001034 | 3 |
+| 8B, 7, 1 | no | 1760, 13 | 0.001389 | 2 |
+
+On the third prompt, choosing 13 after 576 and resuming
+greedy CPU decoding reproduced the revised response. It
+also matched llama.cpp and the second parent launch.
+The CPU preferred 1760. Batch-dependent numerical differences
+can change close greedy decisions.
+
+### Held-out edits and independent scores
+
+Use the [dense checkpoints](#share-the-first-partial-kv-page)
+below with one fixed launch per build, calibration and
+speculation off, 16 slots, 8,192 shared KV tokens and 256
+per slot. Request eight output tokens. Repeat the same
+three waves at lengths 23, 30, 51, 61, 83, 94, 115 and 126.
+Change positions L−5 and L−10. Each cell reports the median
+time until all clients saw text over eight bursts in ms.
+
+| Checkpoint | Cold parent → revised | L−5 | L−10 |
+| --- | ---: | ---: | ---: |
+| Phi-4 Mini | 1092.0 → 1085.1 | 415.5 → 92.1 | 433.8 → 161.1 |
+| Granite-4.2-3B | 1069.3 → 1065.0 | 434.8 → 93.7 | 428.1 → 163.4 |
+| Qwen2.5-Coder-7B | 1890.3 → 1886.9 | 725.8 → 157.3 | 753.8 → 275.2 |
+
+Of 576 responses, 575 matched. At length 115 in wave two,
+client 2 on Granite matched independent CPU decoding on
+the revision. CPU ranked ID 9622 above 7515 by 0.003748
+logits at output six. Continuing from 7515 reproduced the
+parent text.
+
+For a fixed-order comparison on all five checkpoints, force
+a different request through the only slot. Compare the edit
+and one further decode against independent full prefill.
+Include edits on the first page, full and partial final
+pages, and an earlier page of a 257-token prompt. Generation
+can finish a page, allowing reuse of the previous sampling
+row on an extension. Verify its token before crediting it.
+All 140 edit and 80 extension comparisons agreed on greedy
+choice. The largest total variation distance was 0.000869.

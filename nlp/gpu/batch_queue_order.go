@@ -40,7 +40,7 @@ func (b *batchedMetalDecoder) queuePrefix(r *scheduledBatchRequest) int {
 	if choice.slot >= 0 && p != nil && b.model.qwen35 != nil && !r.mtp && !b.slotOnly && length < limit && (len(p.free) > 0 || p.idle.Len() > 0) {
 		length, _, _ = b.recurrentPromptSource(prefix, key, length)
 	}
-	if choice.slot >= 0 && p != nil && p.tailRows != 0 && b.model.qwen35 == nil && !r.mtp && !b.slotOnly && length < limit {
+	if choice.slot >= 0 && p != nil && (p.tailRows != 0 || len(p.byStart) != 0) && b.model.qwen35 == nil && !r.mtp && !b.slotOnly && length < limit {
 		var parent metalKVHash
 		if boundary != nil {
 			parent = boundary.key
