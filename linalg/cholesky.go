@@ -3,7 +3,10 @@ package linalg
 import (
 	"fmt"
 	"math"
+	"runtime"
 
+	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -18,17 +21,8 @@ func Cholesky(a *tensor.Tensor) (*tensor.Tensor, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := requireSymmetric(a, n); err != nil {
-		return nil, err
-	}
-	lf, err := cholFactor(a, n)
-	if err != nil {
-		return nil, err
-	}
-	// lf is already the lower-triangular L in row-major order: cholFactor writes
-	// only the diagonal and sub-diagonal, leaving the strictly-upper entries at
-	// their make() zero, so it IS the returned factor (no lower-triangle copy).
-	return tensor.FromFloat64(tensor.Shape{n, n}, lf), nil
+	l, _, err := cholFactor(a, n, false, false)
+	return l, err
 }
 
 // CholSolve solves the SPD system A·X = B via the Cholesky factorization (LAPACK dpotrs): forward-
@@ -42,162 +36,282 @@ func CholSolve(a, b *tensor.Tensor) (*tensor.Tensor, error) {
 	if b.Ndim() < 1 || b.Ndim() > 2 || b.Shape()[0] != n {
 		return nil, fmt.Errorf("linalg: CholSolve rhs must be [%d] or [%d,k], got %v", n, n, b.Shape())
 	}
-	if err := requireSymmetric(a, n); err != nil {
-		return nil, err
-	}
-	lf, err := cholFactor(a, n)
+	return cholSolve(a, b, n, false)
+}
+
+func cholSolve(a, b *tensor.Tensor, n int, dense bool) (*tensor.Tensor, error) {
+	l, band, err := cholFactor(a, n, true, dense)
 	if err != nil {
 		return nil, err
 	}
-	vec := b.Ndim() == 1
 	cols := 1
-	if !vec {
+	if b.Ndim() == 2 {
 		cols = b.Shape()[1]
 	}
-	out := make([]float64, n*cols) // [n,cols] row-major
-	// One forward-substitution buffer for the whole solve, not one per right-hand side. Nothing
-	// carries across columns — every entry is written before it is read — so a fresh allocation
-	// per column bought only garbage: 128 columns cost 128 allocations of it.
-	// Read the right-hand side through its storage when it is already F64. AtF64 walks the
-	// shape to a flat offset and dispatches on the storage type for EVERY element, and this
-	// loop touches n*cols of them: it was 9.9%% of the profile at n=256, cols=8. Values are
-	// identical — the same float64 out of the same storage — and any other dtype or layout
-	// falls through to AtF64 unchanged.
-	var bf []float64
-	if bc := b.Contiguous(); bc.Dtype() == tensor.F64 {
-		bf = bc.Storage().F64()
+	result := tensor.New(tensor.F64, b.Shape())
+	if cols == 0 {
+		return result, nil
 	}
-	// Right-hand sides are independent: column c reads the factor and its own column of b, and
-	// writes only out[·*cols+c]. Every column costs the same 2*n*n/2 substitution terms, so equal
-	// bands need no balancing, and the work gate keeps a narrow solve serial. The buffer is one
-	// per WORKER — hoisted out of the column loop but inside the band — so the fan-out does not
-	// give back the allocation this loop just stopped making.
-	parallelCols(cols, n*n, func(lo, hi int) {
-		//perfscan:ignore PS6008 resource/invariant class, reference solver, no wallclock
-		y := make([]float64, n)
-		//perfscan:ignore PS1006 back-sub strided read in reference solver, cold fit-path
-		for c := lo; c < hi; c++ {
-			//perfscan:ignore PS1005 typed-walk in reference CholSolve, fit-time cold
-			for i := range n { // forward: L·y = b
-				var s float64
-				switch {
-				case bf != nil && vec:
-					s = bf[i]
-				case bf != nil:
-					//perfscan:ignore PS6011 resource-class on result build, no wallclock
-					s = bf[i*cols+c]
-				case vec:
-					s = b.AtF64(i)
-				default:
-					s = b.AtF64(i, c)
-				}
-				li := lf[i*n : i*n+n] // contiguous factor row i (was l[i], a scattered slice)
-				for k := range i {
-					s -= li[k] * y[k]
-				}
-				y[i] = s / li[i]
+	out := result.Storage().F64()
+	copyCholRHS(out, b, n, cols)
+	lf, step := cholLayout(l, n)
+	// Work along neighboring right-hand sides, keeping the substitutions
+	// in ascending k order for each column.
+	run := func(lo, hi int) {
+		for i := range n {
+			row := out[i*cols+lo : i*cols+hi]
+			start := max(0, i-band)
+			if start < i {
+				cholUpdate(row, out[start*cols+lo:], lf[i*step+start:], cols, 1, i-start)
 			}
-			for i := n - 1; i >= 0; i-- { // back: Lᵀ·x = y (Lᵀ[i,k] = L[k,i])
-				s := y[i]
-				for k := i + 1; k < n; k++ {
-					//perfscan:ignore PS6011 resource-class in cholFactor reference impl
-					s -= lf[k*n+i] * out[k*cols+c] // L[k,i], a strided column read (unchanged)
-				}
-				out[i*cols+c] = s / lf[i*n+i]
+			for j := range row {
+				row[j] /= lf[i*step+i]
 			}
 		}
-	})
-	if vec {
-		return tensor.FromFloat64(tensor.Shape{n}, out), nil
+		for i := n - 1; i >= 0; i-- {
+			row := out[i*cols+lo : i*cols+hi]
+			if count := min(n-i-1, band); count > 0 {
+				cholUpdate(row, out[(i+1)*cols+lo:], lf[(i+1)*step+i:], cols, step, count)
+			}
+			for j := range row {
+				row[j] /= lf[i*step+i]
+			}
+		}
 	}
-	return tensor.FromFloat64(tensor.Shape{n, cols}, out), nil
+	if cols == 1 {
+		for i := range n {
+			s := out[i]
+			for k := max(0, i-band); k < i; k++ {
+				s -= lf[i*step+k] * out[k]
+			}
+			out[i] = s / lf[i*step+i]
+		}
+		for i := n - 1; i >= 0; i-- {
+			s := out[i]
+			for k := i + 1; k < min(n, i+band+1); k++ {
+				s -= lf[k*step+i] * out[k]
+			}
+			out[i] = s / lf[i*step+i]
+		}
+	} else if cols >= 16 && n*band*cols >= 1<<17 {
+		parallel.Rows((cols+15)/16, func(lo, hi int) { run(lo*16, min(cols, hi*16)) })
+	} else {
+		run(0, cols)
+	}
+	// An infinite intermediate can give NaNs even where the multiplier
+	// is zero. Replay the dense arithmetic to retain that propagation.
+	if band < n-1 {
+		for _, v := range out {
+			if math.IsInf(v, 0) || math.IsNaN(v) {
+				return cholSolve(a, b, n, true)
+			}
+		}
+	}
+	return result, nil
 }
 
-// cholFactor computes the lower-triangular Cholesky factor L of the n×n SPD matrix a as a FLAT
-// row-major []float64 (L[i][j] at lf[i*n+j]), erroring if a is not positive definite. The flat
-// buffer replaces the previous [][]float64 (one heap slice per row, scattered in memory with a
-// slice-header dereference on every l[i][k] access): a single contiguous block gives the O(n³)
-// inner dot-product sequential, pointer-chase-free reads of the already-computed columns. The
-// inner Σ l[i][k]·l[j][k] runs through dot4 — a 4-accumulator sum that breaks the single-
-// accumulator dependency chain (each fma waited a full add-latency on the previous), so four
-// independent chains retire in parallel. This REASSOCIATES the sum (four partial sums combined
-// (s0+s1)+(s2+s3) then the <4 tail), which relaxes L off bit-identity to the incumbent tolerance
-// (numpy/LAPACK dpotrf blocks the same accumulation); the SPD reconstruction A≈L·Lᵀ stays well
-// inside the §V16 1e-9 gate. Same `s / L[j][j]` DIVISION (no hoisted reciprocal).
-func cholFactor(a *tensor.Tensor, n int) ([]float64, error) {
-	lf := make([]float64, n*n)
-	// Read the input through its storage when it is already F64. AtF64 walks the shape to a flat
-	// offset and dispatches on the storage type for EVERY element of the column sweep, and that
-	// was 57%% of this factorization's profile at n=512 — more than four times the arithmetic it
-	// guards. Values are identical; any other dtype or layout keeps the accessor.
-	var af []float64
-	if ac := a.Contiguous(); ac.Dtype() == tensor.F64 {
-		af = ac.Storage().F64()
+func cholUpdate(row, src, weights []float64, stride, step, count int) {
+	first := cholVectors(row, src, weights, stride, step, count)
+	if first == len(row) {
+		return
 	}
-	//perfscan:ignore PS1005 typed-walk reference solver (stale line past EOF)
-	for j := range n {
-		lj := lf[j*n : j*n+n] // contiguous row j
-		ajj := a.AtF64(j, j)
-		if af != nil {
-			ajj = af[j*n+j]
+	for k := range count {
+		x := weights[k*step]
+		prev := src[k*stride:][:len(row)]
+		for j := first; j < len(row); j++ {
+			row[j] -= x * prev[j]
 		}
-		d := ajj - dot4(lj, lj, j)
-		if d <= 0 {
-			return nil, fmt.Errorf("linalg: matrix is not positive definite (non-positive pivot %g at leading minor %d)", d, j)
+	}
+}
+
+func copyCholRHS(out []float64, b *tensor.Tensor, n, cols int) {
+	sy, sx := b.Strides()[0], 0
+	if b.Ndim() == 2 {
+		sx = b.Strides()[1]
+	}
+	switch b.Dtype() {
+	case tensor.F64:
+		strided.GatherMatrix(out, b.Storage().F64(), n, cols, cols, sy, sx, b.Offset())
+	case tensor.F32:
+		strided.GatherMatrix(out, b.Storage().F32(), n, cols, cols, sy, sx, b.Offset())
+	default:
+		for i := range n {
+			if b.Ndim() == 1 {
+				out[i] = b.AtF64(i)
+				continue
+			}
+			for j := range cols {
+				out[i*cols+j] = b.AtF64(i, j)
+			}
 		}
-		ljj := math.Sqrt(d)
-		lj[j] = ljj
-		// The two arms are duplicated rather than sharing a helper: this is the inner loop of an
-		// O(n^3) factorization, and routing it through a closure or a per-element branch gives
-		// back what the typed read wins. Any edit has to be made twice.
-		if af != nil {
-			i := j + 1
-			// FOUR ROWS PER PASS. Every row's dot streams the same pivot row lj; taking four at
-			// once reads it once for all four and puts sixteen independent chains in flight.
-			// BIT-IDENTICAL — the jammed dimension is the FREE one, and each row keeps its own
-			// four accumulators over the same ascending k (see dot4x4).
-			// TWO ROWS PER PASS. Every row's dot streams the SAME lj; taking two at once loads
-			// it once for both and doubles the independent chains in flight. BIT-IDENTICAL:
-			// each row keeps dot4's own four accumulators over the same ascending k and the
-			// same ((s0+s1)+(s2+s3)) combination, so the jammed dimension is the free one.
-			//perfscan:ignore PS5001 divide-by-invariant micro, numerics-sensitive solver
-			for ; i+3 < n; i += 4 {
-				l0 := lf[(i+0)*n : (i+0)*n+j]
-				l1 := lf[(i+1)*n : (i+1)*n+j]
-				l2 := lf[(i+2)*n : (i+2)*n+j]
-				l3 := lf[(i+3)*n : (i+3)*n+j]
-				d0, d1, d2, d3 := dot4x4(l0, l1, l2, l3, lj, j)
-				lf[(i+0)*n+j] = (af[(i+0)*n+j] - d0) / ljj
-				lf[(i+1)*n+j] = (af[(i+1)*n+j] - d1) / ljj
-				lf[(i+2)*n+j] = (af[(i+2)*n+j] - d2) / ljj
-				lf[(i+3)*n+j] = (af[(i+3)*n+j] - d3) / ljj
+	}
+}
+
+// Validate symmetry in cache-sized tiles and measure the lower bandwidth.
+// Fall back to the original row order to report the first invalid pair.
+func cholInput[T float32 | float64](src []T, n, sy, sx int) (int, bool) {
+	blocks := (n + cholTile - 1) / cholTile
+	if n < 384 || runtime.GOMAXPROCS(0) == 1 {
+		width := cholBand(src, n, sy, sx, 0, blocks)
+		return width, width >= 0
+	}
+	bands := make([]int, blocks)
+	parallel.Rows(blocks, func(lo, hi int) {
+		for k := lo; k < hi; k++ {
+			bands[k] = cholBand(src, n, sy, sx, k, k+1)
+		}
+	})
+	band := 0
+	for _, w := range bands {
+		if w < 0 {
+			return 0, false
+		}
+		band = max(band, w)
+	}
+	return band, true
+}
+
+const cholTile = 32
+
+func cholBand[T float32 | float64](src []T, n, sy, sx, lo, hi int) int {
+	band := 0
+	for i0 := lo * cholTile; i0 < hi*cholTile; i0 += cholTile {
+		for j0 := i0; j0 < n; j0 += cholTile {
+			for i := i0; i < min(n, i0+cholTile); i++ {
+				if i0 == j0 && !(math.Abs(float64(src[i*sy+i*sx])) < math.Inf(1)) {
+					return -1
+				}
+				for j := max(j0, i+1); j < min(n, j0+cholTile); j++ {
+					x, y := float64(src[i*sy+j*sx]), float64(src[j*sy+i*sx])
+					if x != y && math.Abs(x-y) > 1e-9*(math.Abs(x)+math.Abs(y))+1e-12 {
+						return -1
+					}
+					if math.Float64bits(y) != 0 {
+						if !(math.Abs(y) < math.Inf(1)) {
+							return -1
+						}
+						band = max(band, j-i)
+					}
+				}
 			}
-			//perfscan:ignore PS5001 divide-by-invariant micro in reference solver
-			for ; i < n; i++ {
-				li := lf[i*n : i*n+n] // contiguous row i
-				s := af[i*n+j] - dot4(li, lj, j)
-				li[j] = s / ljj
+		}
+	}
+	return band
+}
+
+// In compact storage the diagonal is the last entry of each row.
+// Offsetting once makes L[i,j] addressable as data[i*step+j] in either layout.
+func cholLayout(l *tensor.Tensor, n int) ([]float64, int) {
+	pitch := l.Shape()[1]
+	if pitch == n {
+		return l.Storage().F64(), n
+	}
+	return l.Storage().F64()[pitch-1:], pitch - 1
+}
+
+func cholFactor(a *tensor.Tensor, n int, compact, dense bool) (*tensor.Tensor, int, error) {
+	st := a.Strides()
+	band, ok := n-1, false
+	switch a.Dtype() {
+	case tensor.F64:
+		band, ok = cholInput(a.Storage().F64()[a.Offset():], n, st[0], st[1])
+	case tensor.F32:
+		band, ok = cholInput(a.Storage().F32()[a.Offset():], n, st[0], st[1])
+	}
+	if dense {
+		band = n - 1
+	}
+	if !ok {
+		if err := requireSymmetric(a, n); err != nil {
+			return nil, 0, err
+		}
+		band = n - 1
+	}
+	// A pivot at j can touch row j+band and read back to j-band,
+	// rounded down by up to three elements for the dot4 lanes.
+	pitch := n
+	if compact {
+		pitch = min(n, 2*band+4)
+	}
+	l := tensor.New(tensor.F64, tensor.Shape{n, pitch})
+	lf, step := cholLayout(l, n)
+	for i := range n {
+		start := max(0, i-band)
+		row := lf[i*step+start : i*step+i+1]
+		pos := a.Offset() + i*st[0] + start*st[1]
+		switch a.Dtype() {
+		case tensor.F64:
+			src := a.Storage().F64()
+			if st[1] == 1 {
+				copy(row, src[pos:][:len(row)])
+			} else {
+				for j := range row {
+					row[j] = src[pos+j*st[1]]
+				}
 			}
+		case tensor.F32:
+			src := a.Storage().F32()
+			for j := range row {
+				row[j] = float64(src[pos+j*st[1]])
+			}
+		default:
+			for j := range row {
+				row[j] = a.AtF64(i, start+j)
+			}
+		}
+	}
+	// Factor the diagonal block first. Rows below it then depend only
+	// on completed pivots and their own earlier entries.
+	const block = 32
+	for first := 0; first < n; first += block {
+		end := min(n, first+block)
+		for j := first; j < end; j++ {
+			start := max(0, j-band) &^ 3
+			pivot := lf[j*step+start : j*step+j]
+			diag := lf[j*step+j] - dot4(pivot, pivot, j-start)
+			if diag <= 0 {
+				return nil, 0, fmt.Errorf("linalg: matrix is not positive definite (non-positive pivot %g at leading minor %d)", diag, j)
+			}
+			lf[j*step+j] = math.Sqrt(diag)
+			cholRows(lf, step, j, j+1, min(end, j+band+1), start)
+		}
+		stop := min(n, end+band)
+		if stop <= end {
 			continue
 		}
-		i := j + 1
-		//perfscan:ignore PS3066,PS5001 reference Cholesky solver, cold fit-path | divide-by-invariant micro, sub-1pct
-		for ; i+3 < n; i += 4 { // the same jam; the two arms must not diverge
-			d0, d1, d2, d3 := dot4x4(lf[(i+0)*n:(i+0)*n+j], lf[(i+1)*n:(i+1)*n+j],
-				lf[(i+2)*n:(i+2)*n+j], lf[(i+3)*n:(i+3)*n+j], lj, j)
-			lf[(i+0)*n+j] = (a.AtF64(i+0, j) - d0) / ljj
-			lf[(i+1)*n+j] = (a.AtF64(i+1, j) - d1) / ljj
-			lf[(i+2)*n+j] = (a.AtF64(i+2, j) - d2) / ljj
-			lf[(i+3)*n+j] = (a.AtF64(i+3, j) - d3) / ljj
+		run := func(lo, hi int) {
+			for j := first; j < end; j++ {
+				cholRows(lf, step, j, end+lo, min(end+hi, j+band+1), max(0, j-band)&^3)
+			}
 		}
-		//perfscan:ignore PS5001 divide-by-invariant micro in solver
-		for ; i < n; i++ {
-			li := lf[i*n : i*n+n]
-			s := a.AtF64(i, j) - dot4(li, lj, j)
-			li[j] = s / ljj
+		if (stop-end)*block*min(end, band) >= 1<<18 {
+			parallel.Rows(stop-end, run)
+		} else {
+			run(0, stop-end)
 		}
 	}
-	return lf, nil
+	return l, band, nil
+}
+
+// Cholesky preserves the lower bandwidth. Rounding start down to a
+// multiple of four preserves the dot4 accumulator assigned to each term.
+func cholRows(l []float64, stride, j, lo, hi, start int) {
+	pivot := l[j*stride+start : j*stride+j]
+	diag := l[j*stride+j]
+	i := lo
+	for ; i+3 < hi; i += 4 {
+		base := i*stride + start
+		d0, d1, d2, d3 := cholDotRows(l[base:], l[base+stride:], l[base+2*stride:], l[base+3*stride:], pivot, j-start)
+		at := i*stride + j
+		l[at] = (l[at] - d0) / diag
+		l[at+stride] = (l[at+stride] - d1) / diag
+		l[at+2*stride] = (l[at+2*stride] - d2) / diag
+		l[at+3*stride] = (l[at+3*stride] - d3) / diag
+	}
+	for ; i < hi; i++ {
+		at := i*stride + j
+		l[at] = (l[at] - dot4(l[i*stride+start:at], pivot, j-start)) / diag
+	}
 }
 
 // dot4 returns Σ_{k<n} x[k]·y[k] with four independent accumulators. The single-accumulator
@@ -268,7 +382,6 @@ func dot4x4(x0, x1, x2, x3, y []float64, n int) (float64, float64, float64, floa
 // requireSymmetric errors if a is not symmetric to a relative tolerance.
 func requireSymmetric(a *tensor.Tensor, n int) error {
 	for i := range n {
-		//perfscan:ignore PS1005 typed-walk reference solver (stale line past EOF)
 		for j := i + 1; j < n; j++ {
 			if math.Abs(a.AtF64(i, j)-a.AtF64(j, i)) > 1e-9*(math.Abs(a.AtF64(i, j))+math.Abs(a.AtF64(j, i)))+1e-12 {
 				return fmt.Errorf("linalg: expected a symmetric matrix; A[%d,%d]=%g != A[%d,%d]=%g",
