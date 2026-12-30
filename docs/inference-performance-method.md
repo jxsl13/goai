@@ -1842,6 +1842,13 @@ Compare complete output and response time in both cases.
      unequal output alone, in its original batch, and after the
      preceding requests. Save token IDs for each reproduction.
      [Collecting peers before separate scoring](perf-notes-calibration.md#collecting-peers-before-separate-scoring).
+159. Sweep both dimensions of a partial matrix tile before
+     generalizing a kernel crossover. Compare the remaining rows
+     with an independent float64 dot product of the rounded operands.
+     Keep full tiles bit-exact and test the first rejected shape on
+     its original path. Verify the effect on adjacent stream rates
+     before claiming an admission gain.
+     [Two trailing rows on 2048-input projections](perf-notes-calibration.md#two-trailing-rows-on-2048-input-projections).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

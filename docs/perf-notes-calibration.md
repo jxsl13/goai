@@ -9190,3 +9190,84 @@ Replay the same boundary sweep once more on the final executable.
 All 448 texts matched the first parent launch across both files.
 First text for all took 323.6 ms on 4B and 492.0 ms on 9B in
 the affected range.
+
+## Two trailing rows on 2048-input projections
+
+Compare `1e71be736` on a 19-core M2 Pro with Go 1.27.5. At ten
+or eighteen rows the final eight-row tile has six empty positions.
+The existing tail kernel can reuse decoded weights for two dot
+products. Extend it to mapped Q4_K and Q6_K products with 2048
+inputs and at least 4096 outputs in multiples of 256. At eighteen
+rows this also reduces the packed activation request from 24 to
+18 rows, or 96 to 72 KiB. Recorder scratch may already be larger.
+
+### Screen the crossover
+
+Rotate resident matrices as in the cold-weight test. Time nine
+passes after warmup and divide GPU time by the number of matrices.
+Use up to 32 matrices with a total of at most 268,435,456 weights.
+Compare two process medians in each build, reversing the second
+launch pair. At 2048 inputs, Q4_K with 4096, 6144 and 8192 outputs
+took 12.9–14.3% less GPU time at ten and eighteen rows. Q6_K
+with 4096 and 32768 outputs took 9.5–13.1% less.
+
+A first version also included 2560 inputs. All greedy IDs matched
+in the four-token 4B decode sweep, but the ten-row Q4_K projection
+with 9216 outputs failed the float64 comparison on its last row.
+Relative L2 error was 0.00000304 against a limit of 0.000001,
+including when comparing the entire output row. Splitting the
+sums by channel pair, band or vector component did not pass all
+checks. Retain the matrix reduction at 2560 and verify its partial
+tile exactly. Packing nine inputs into nine rows instead of sixteen
+also slowed the 2560-to-9216 Q4_K projection by about 3.5%.
+
+### Decode and first text
+
+Use 24 slots, 512 positions per sequence and 8192 shared KV tokens.
+At each width in 9, 10, 11, 17, 18, 19, start fresh sequences.
+Prefill four IDs `1 + (13*j + 11*i) % 1024` for stream i and
+position j, both zero based. Start greedy decode at `130 + i`.
+Warm up four steps, time sixteen including ID capture and read the
+next full logits. Run parent, revision, revision, parent. Report
+median aggregate output tokens/s across two processes per build.
+
+| Q4_K_M checkpoint | Ten streams | Eighteen streams |
+| --- | ---: | ---: |
+| Qwen3.5 2B | 499.48 → 521.64 | 667.68 → 704.42 |
+| TinyLlama 1.1B Chat v1.0 | 932.41 → 980.76 | 1234.39 → 1286.19 |
+| SmolLM2 1.7B Instruct | 610.87 → 634.66 | 808.61 → 840.06 |
+
+All 10,080 paired token IDs matched, including warmup and repeated
+runs. All final logits were finite. The four neighboring widths
+matched bit for bit. In the retained ten- and eighteen-stream
+dumps only the final two rows differed. Maximum relative L2
+error was 0.001255 and all top tokens agreed. Ten streams still
+produced fewer tokens/s than nine on each checkpoint. Keep the
+admission policy unchanged.
+
+For Qwen3.5 2B use the dense burst seed formula with a single
+client, eight greedy outputs, isolated homes and fresh automatic
+calibration. Sweep the same six lengths five times per launch
+with fresh IDs. All four launches selected 16 slots. Median
+milliseconds to first text for lengths 9–11 were 16.7 → 16.9,
+19.4 → 18.4 and 19.2 → 19.1. At lengths 17–19 they were
+21.7 → 21.6, 23.6 → 22.6 and 23.9 → 23.9. All 60 paired
+texts matched. Completion at ten tokens moved from 84.3 to
+83.6 ms and at eighteen from 88.8 to 87.9 ms.
+
+### Repeat the paired timing check
+
+Use the revised `short_prefill_test.go` on both builds. Each
+benchmark iteration includes submission and GPU completion for
+20 resident 2048-to-6144 products in a single command buffer with
+the expanded-weight cache disabled. Use the same launch order.
+Median milliseconds per iteration at ten and eighteen rows were
+2.263 → 1.978 and 3.008 → 2.626 for Q4_K, and 2.428 → 2.231
+and 3.166 → 2.862 for Q6_K. Neighboring widths varied by
+up to 2.3% in either direction.
+
+```sh
+go test ./backend/metal -run '^$' -bench '^BenchmarkMappedProjectionTails$' -benchtime=300ms
+go test ./backend/metal -run '^TestQwenProjectionTails$' -count=1 -v
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K' -count=1 -v
+```

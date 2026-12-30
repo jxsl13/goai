@@ -8456,9 +8456,13 @@ static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad, boo
 
 // The compact packer shares at most two trailing rows. On M2 Pro the
 // second dot product pays off on wide projections.
-static uint16_t short_tail_rows(int m, int k, int n) {
+static uint16_t short_tail_rows(int m, int k, int n, int qt) {
     if (m == 9 || m == 17) return 1;
-    if ((m == 10 || m == 18) && k >= 4096 && n >= 1024) return 2;
+    if (m != 10 && m != 18) return 0;
+    if (k >= 4096 && n >= 1024) return 2;
+    // Wide Q4_K and Q6_K outputs also amortize two trailing dots on
+    // the shorter Qwen3.5 projections. Other formats keep matrix tiles.
+    if ((qt == 12 || qt == 14) && k == 2048 && n >= 4096 && n % 256 == 0) return 2;
     return 0;
 }
 
@@ -8586,7 +8590,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     // A sliced MLX4 projection used matrix accumulation for every row
     // before splitting. A 9/10/17/18-row remainder must not switch to a dot.
     const bool matrixRemainder = mlx4 && xOffset != 0;
-    const uint16_t tail = mapped && gDeviceIsM2Pro && !matrixRemainder ? short_tail_rows(m, k, n) : 0;
+    const uint16_t tail = mapped && gDeviceIsM2Pro && !matrixRemainder ? short_tail_rows(m, k, n, qt) : 0;
     id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad, tail);
     if (!pack) return NO;
     uint16_t sliceTiles = tiles;
@@ -8751,7 +8755,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     // Large Q5_K matrices benefit from one SIMD group per threadgroup.
     // Four and six tiles also use this grid on small matrices.
     const bool singleQ5 = q5 && half && (MIN(k, n) >= 4096 || tiles == 4 || tiles == 6);
-    const uint16_t tail = singleQ5 ? short_tail_rows(m, k, n) : 0;
+    const uint16_t tail = singleQ5 ? short_tail_rows(m, k, n, qt) : 0;
     if (tail) kind = (tiles == 2 ? q5Tail9 : q5Tail17) + tail - 1;
     else if (singleQ5) kind = singleQ5Base + tiles - 1;
     else if (mappedTile) kind = mappedQ5Tile;
