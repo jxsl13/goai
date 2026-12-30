@@ -521,3 +521,87 @@ func TestDenseBurstFinishShortReplies(t *testing.T) {
 		})
 	}
 }
+
+func TestQwen3PromptWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		length, queued, budget, cached int
+		want                           time.Duration
+	}{
+		{"idle", 4, 1, 128, 0, 0},
+		{"pair", 4, 2, 128, 0, 500 * time.Microsecond},
+		{"burst", 8, 3, 128, 0, 3 * time.Millisecond},
+		{"partial", 8, 3, 128, 3, 0},
+		{"exact", 8, 3, 128, 7, 3 * time.Millisecond},
+		{"full", 8, 16, 128, 0, 0},
+		{"budget", 8, 3, 31, 0, 0},
+		{"over", 9, 3, 512, 0, 0},
+		{"q8", 8, 3, 512, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &batchedMetalDecoder{
+					model: &Decoder{d: 4096}, shortPrefillTile: 64,
+					slots: make([]*metalBatchSequence, 32), prefixes: make([]metalSlotPrefix, 32),
+					paged: &metalPagedKV{layout: metalKVLayout{q8: tc.name == "q8"}, pages: [][]uint32{{0}}, refs: []int32{1}, pageCache: make([]*metalCachedPage, 1)},
+				}
+				start := time.Now()
+				s := &BatchScheduler{dec: d, waiting: make([]*scheduledBatchRequest, tc.queued), cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: tc.budget}}
+				d.prefixes[0].live = make([]int, tc.cached)
+				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), history: make([]int, tc.length), promptLen: tc.length, reusePrompt: true, submitted: start}
+				s.mu.Lock()
+				s.waitForPromptPeers(start.Add(-time.Second))
+				s.mu.Unlock()
+				if got := time.Since(start); got != tc.want {
+					t.Fatalf("waited %v, want %v", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestQwen3PromptScoring(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		clients, length, budget int
+		want                    bool
+	}{
+		{"full", 16, 8, 128, true},
+		{"8B", 8, 6, 128, false},
+		{"budget", 16, 8, 127, false},
+		{"too-many", 17, 4, 128, false},
+		{"long", 4, 9, 128, false},
+		{"cached", 4, 8, 128, false},
+		{"shared", 4, 8, 128, false},
+		{"blocked", 4, 8, 128, false},
+		{"scores", 4, 8, 128, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := Decoder{d: 2560}
+			if tc.name == "8B" {
+				model.d = 4096
+			}
+			step := batchIteration{mixed: &batchedMetalDecoder{model: &model, shortPrefillTile: 64, paged: &metalPagedKV{}}}
+			running := make([]*scheduledBatchRequest, tc.clients)
+			for i := range running {
+				running[i] = &scheduledBatchRequest{
+					history: make([]int, tc.length), promptLen: tc.length, end: tc.length + 8,
+					stream: &BatchStream{tokens: make(chan BatchToken, 1)}, reusePrompt: true, logprobs: -1,
+				}
+			}
+			switch tc.name {
+			case "cached":
+				running[1].pos = 1
+			case "shared":
+				running[1].queuedPrefix = 3
+			case "blocked":
+				running[1].stream.tokens <- BatchToken{}
+			case "scores":
+				running[1].logprobs = 3
+			}
+			if got := step.canSampleTogether(running, tc.budget, 512); got != tc.want {
+				t.Fatalf("joint scoring %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
