@@ -1199,6 +1199,14 @@ faster on dense inputs. The 192×192 dense SVD median fell from 34.63 to
 27.75 ms in the paired run.
 [Column grouping, timings and residuals](internal/benchcompare/leadership/evidence/m2-jacobi-20261230/README.md).
 
+### Householder QR and least squares
+
+On M2 Pro at a 12-worker limit, a 256×64 least-squares fit with 128
+right-hand sides took 0.329 ms in GoAI, 0.926 ms with LAPACK dgels,
+1.067 ms with SciPy gelsy and 1.160 ms with NumPy. SciPy led on square
+QR and on the 8192×8 QR case. LAPACK led on the 8192×8 solve.
+[QR and solve results, accuracy checks and reproduction](internal/benchcompare/leadership/evidence/m2-qr-20261230/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6

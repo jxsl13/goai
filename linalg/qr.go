@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -19,28 +21,28 @@ func QR(a *tensor.Tensor) (q, r *tensor.Tensor, err error) {
 	if m < n {
 		return nil, nil, fmt.Errorf("linalg: QR needs m ≥ n (tall/square), got %dx%d", m, n)
 	}
-	rm := toFlat(a, m, n) // row-major working copy, becomes R (upper triangle)
-	t := make([]float64, n)
-	vs, betas := householder(rm, m, n, t)
-
-	// R = the top n×n upper triangle
-	rMat := make([]float64, n*n)
-	for i := range n {
-		//perfscan:ignore PS4004 O(n2) R-copy inside O(mn2) factorization, PS4004 own note: no wall-clock
-		for j := i; j < n; j++ {
-			rMat[i*n+j] = rm[i*n+j]
+	r = tensor.New(tensor.F64, tensor.Shape{n, n})
+	f := factorQR(a, m, n, r.Storage().F64())
+	q = tensor.New(tensor.F64, tensor.Shape{m, n})
+	dst := q.Storage().F64()
+	f.panels(n, func(p qrPanel) {
+		clear(p.data)
+		for j := range p.width {
+			p.data[(p.first+j)*p.pitch+j] = 1
 		}
-	}
-	// reduced Q = H_0·H_1·…·H_{n−1} applied to the first n columns of I_m (apply reflectors in
-	// reverse). qMat is the row-major [m,n] buffer, initialized to the first n columns of I_m.
-	qMat := make([]float64, m*n)
-	for i := range n {
-		qMat[i*n+i] = 1
-	}
-	for k := n - 1; k >= 0; k-- {
-		applyReflector(qMat, vs[k], betas[k], k, m, n, t)
-	}
-	return tensor.FromFloat64(tensor.Shape{m, n}, qMat), tensor.FromFloat64(tensor.Shape{n, n}, rMat), nil
+		// Reflectors below this identity panel initially see only zeros.
+		last := p.first + p.width
+		if !f.finite {
+			last = n
+		}
+		for k := last - 1; k >= 0; k-- {
+			if f.h[k].beta != 0 {
+				p.reflect(k, f.h[k].v, f.h[k].beta)
+			}
+		}
+		p.store(dst, n, m)
+	})
+	return q, r, nil
 }
 
 // Lstsq solves the least-squares problem min‖A·x − b‖₂ for an m×n matrix a with m ≥ n (overdetermined
@@ -58,181 +60,232 @@ func Lstsq(a, b *tensor.Tensor) (*tensor.Tensor, error) {
 	if b.Ndim() < 1 || b.Ndim() > 2 || b.Shape()[0] != m {
 		return nil, fmt.Errorf("linalg: Lstsq rhs must be [%d] or [%d,k], got %v", m, m, b.Shape())
 	}
-	rm := toFlat(a, m, n)
-	t := make([]float64, n)
-	vs, betas := householder(rm, m, n, t)
+	f := factorQR(a, m, n, make([]float64, n*n))
 	for k := range n {
-		if rm[k*n+k] == 0 {
+		if f.r[k*n+k] == 0 {
 			return nil, fmt.Errorf("linalg: Lstsq of a rank-deficient matrix (zero R[%d,%d])", k, k)
 		}
 	}
-	vec := b.Ndim() == 1
 	cols := 1
-	if !vec {
+	shape := tensor.Shape{n}
+	if b.Ndim() == 2 {
 		cols = b.Shape()[1]
+		shape = tensor.Shape{n, cols}
 	}
-	out := make([]float64, n*cols) // [n,cols] row-major
-	// Read the right-hand side through its storage when it is already F64: AtF64 walks the shape
-	// to a flat offset and dispatches on the storage type for every one of the m*cols elements.
-	// Same values out of the same storage; any other dtype or layout keeps the accessor.
-	var bf []float64
-	if bc := b.Contiguous(); bc.Dtype() == tensor.F64 {
-		bf = bc.Storage().F64()
-	}
-	// Right-hand sides are independent: column c reads the reflectors and R, and its own column of
-	// b, and writes only out[·*cols+c]. Every column costs the same Qᵀb plus back substitution, so
-	// equal bands need no balancing, and the buffer is allocated once per WORKER rather than once
-	// per column — inside the band, so the fan-out does not give back the hoist.
-	parallelCols(cols, m*n, func(lo, hi int) {
-		//perfscan:ignore PS6008 per-worker cvec scratch, once per Lstsq call, GOMAXPROCS-bounded sanctioned
-		cvec := make([]float64, m)
-		//perfscan:ignore PS1006 per-column b gather, c is parallel outer, O(m) small share, no interchange
-		for c := lo; c < hi; c++ {
-			//perfscan:ignore PS1005 typed bf fast path already present, AtF64 is exotic-dtype fallback
-			for i := range m {
-				switch {
-				case bf != nil && vec:
-					cvec[i] = bf[i]
-				case bf != nil:
-					//perfscan:ignore PS6011 strided column gather into per-column scratch, O(m) small share
-					cvec[i] = bf[i*cols+c]
-				case vec:
-					cvec[i] = b.AtF64(i)
-				default:
-					cvec[i] = b.AtF64(i, c)
+	result := tensor.New(tensor.F64, shape)
+	dst := result.Storage().F64()
+	f.panels(cols, func(p qrPanel) {
+		p.load(b, m)
+		for k := range n {
+			p.reflect(k, f.h[k].v, f.h[k].beta)
+		}
+		// Each row consumes solved rows in ascending order, independently
+		// for every right-hand side in the panel.
+		for i := n - 1; i >= 0; i-- {
+			row := p.data[i*p.pitch:][:p.width]
+			for j := i + 1; j < n; j++ {
+				x := f.r[i*n+j]
+				solved := p.data[j*p.pitch:][:p.width]
+				for c, v := range solved {
+					row[c] -= x * v
 				}
 			}
-			// Qᵀb: apply H_0,…,H_{n−1} in forward order (each reflector is symmetric)
-			for k := range n {
-				s := 0.0
-				//perfscan:ignore PS4012 not quantized: beta is f64 reflector coeff; plain-dot covered by PS3010
-				for i := k; i < m; i++ {
-					s += vs[k][i] * cvec[i]
-				}
-				bt := betas[k] * s
-				for i := k; i < m; i++ {
-					//perfscan:ignore PS3075 memory-bound axpy (cvec streamed), bandwidth-bound; jam regresses
-					cvec[i] -= bt * vs[k][i]
-				}
-			}
-			// back-substitute R·x = (Qᵀb)[0:n]
-			for i := n - 1; i >= 0; i-- {
-				sum := cvec[i]
-				for j := i + 1; j < n; j++ {
-					//perfscan:ignore PS6011 back-sub recurrence, PS6011 own note: this Lstsq site measured -0.02% rejected
-					sum -= rm[i*n+j] * out[j*cols+c]
-				}
-				out[i*cols+c] = sum / rm[i*n+i]
+			for c := range row {
+				row[c] /= f.r[i*n+i]
 			}
 		}
+		p.store(dst, cols, n)
 	})
-	if vec {
-		return tensor.FromFloat64(tensor.Shape{n}, out), nil
-	}
-	return tensor.FromFloat64(tensor.Shape{n, cols}, out), nil
+	return result, nil
 }
 
-// householder reduces the m×n matrix rm (in place) to upper-triangular R via Householder reflectors,
-// returning the reflector vectors vs[k] (nonzero in rows k..m−1) and coefficients β_k such that
-// H_k = I − β_k·v_k·v_kᵀ. R is left in rm's upper triangle.
-func householder(rm []float64, m, n int, t []float64) (vs [][]float64, betas []float64) {
-	vs = make([][]float64, n)
-	betas = make([]float64, n)
-	//perfscan:ignore PS1006,PS3059 column-norm reduction, strided column, no j-loop to interchange, O(mn) small | householder k-loop is sequentia
-	for k := range n {
-		// x = rm[k:m, k]; norm below (incl.) the diagonal
-		var norm float64
-		for i := k; i < m; i++ {
-			//perfscan:ignore PS6011 column-norm read strided, unavoidable, O(m)/reflector small share
-			x := rm[i*n+k]
-			norm += x * x
-		}
-		norm = math.Sqrt(norm)
-		//perfscan:ignore PS2008 reflector v alloc, PS2008 resource-only (no wall-clock per own note)
-		v := make([]float64, m)
-		vs[k] = v
-		if norm == 0 {
-			continue // column already zero → β=0, no reflection
-		}
-		// α = −sign(x₀)·‖x‖ (sign opposite to x₀ avoids cancellation in v₀)
-		alpha := -norm
-		if rm[k*n+k] < 0 {
-			alpha = norm
-		}
-		//perfscan:ignore PS4004 false-positive: source rm[i*n+k] column-strided, no contiguous run, copy() inapplicable
-		for i := k; i < m; i++ {
-			//perfscan:ignore PS6011 strided column copy v[i]=rm[i*n+k], O(m)/reflector small share
-			v[i] = rm[i*n+k]
-		}
-		v[k] -= alpha
-		var vtv float64
-		//perfscan:ignore PS3010 reflector norm dot O(m)/reflector, small vs O(mn2) rank-1 core; tol-risk in stable QR
-		for i := k; i < m; i++ {
-			vtv += v[i] * v[i]
-		}
-		if vtv == 0 {
-			continue
-		}
-		beta := 2 / vtv
-		betas[k] = beta
-		// Apply H_k to the trailing submatrix rm[k:m, k:n] as a rank-1 update, i-OUTER so each
-		// row segment rm[i*n+k:i*n+n] streams CONTIGUOUSLY (row-major) instead of the former
-		// column-strided rm[i][j] scatter across m separate row slices. t[j] = Σ_i v[i]·rm[i,j]
-		// in ascending i, scaled to β·t[j], then rm[i,j] -= (β·t[j])·v[i]. Same operands, same
-		// ascending-i order, and the (β·s)·v[i] product grouping preserved → bit-identical.
-		for j := k; j < n; j++ {
-			t[j] = 0
-		}
-		for i := k; i < m; i++ {
-			vi := v[i]
-			row := rm[i*n : i*n+n]
-			for j := k; j < n; j++ {
-				t[j] += vi * row[j]
-			}
-		}
-		for j := k; j < n; j++ {
-			t[j] *= beta
-		}
-		for i := k; i < m; i++ {
-			vi := v[i]
-			row := rm[i*n : i*n+n]
-			for j := k; j < n; j++ {
-				row[j] -= t[j] * vi
-			}
-		}
-		rm[k*n+k] = alpha // exact diagonal
-		for i := k + 1; i < m; i++ {
-			rm[i*n+k] = 0 // annihilated below the diagonal
-		}
-	}
-	return vs, betas
+const qrWidth = 16
+
+type qrReflector struct {
+	v      []float64
+	beta   float64
+	active bool // factorization applied this reflector, even if beta underflowed
 }
 
-// applyReflector applies H_k = I − β·v·vᵀ to the rows k..m−1 of every column of the m×cols matrix q.
-func applyReflector(q []float64, v []float64, beta float64, k, m, cols int, t []float64) {
-	if beta == 0 {
+type qrFactor struct {
+	m, n    int
+	r       []float64
+	h       []qrReflector
+	scratch []float64
+	finite  bool
+}
+
+// Process a few adjacent columns at a time. Every column receives the
+// preceding reflectors in order. Save its upper triangle before reusing
+// the panel for the next columns.
+func factorQR(a *tensor.Tensor, m, n int, r []float64) qrFactor {
+	f := qrFactor{
+		m: m, n: n, r: r, finite: true,
+		h:       make([]qrReflector, n),
+		scratch: make([]float64, m*qrPitch(min(qrWidth, n))),
+	}
+	vectors := make([]float64, m*n-n*(n-1)/2)
+	for first := 0; first < n; first += qrWidth {
+		width := min(qrWidth, n-first)
+		p := qrPanel{data: f.scratch, first: first, width: width, pitch: qrPitch(width)}
+		p.load(a, m)
+		for k := range first {
+			if f.h[k].active {
+				p.reflect(k, f.h[k].v, f.h[k].beta)
+			}
+		}
+		for j := range width {
+			k := first + j
+			for i := range k {
+				r[i*n+k] = p.data[i*p.pitch+j]
+			}
+			v := vectors[: m-k : m-k]
+			vectors = vectors[m-k:]
+			f.h[k].v = v
+			var norm float64
+			for i := range v {
+				x := p.data[(k+i)*p.pitch+j]
+				v[i] = x
+				norm += x * x
+			}
+			r[k*n+k] = v[0]
+			if norm == 0 {
+				clear(v)
+				continue
+			}
+			alpha := -math.Sqrt(norm)
+			if v[0] < 0 {
+				alpha = -alpha
+			}
+			v[0] -= alpha
+			var vtv float64
+			for _, x := range v {
+				vtv += x * x
+			}
+			if vtv == 0 {
+				continue
+			}
+			beta := 2 / vtv
+			if math.IsNaN(beta) || math.IsInf(beta, 0) || math.IsInf(vtv, 0) {
+				f.finite = false
+			}
+			f.h[k].beta = beta
+			f.h[k].active = true
+			r[k*n+k] = alpha
+			if j+1 < width {
+				p.reflect(k, v, beta)
+			}
+		}
+	}
+	return f
+}
+
+// Share the factorization scratch with the first output panel. Each
+// additional worker owns a separate panel and writes disjoint columns.
+func (f qrFactor) panels(cols int, body func(qrPanel)) {
+	count := (cols + qrWidth - 1) / qrWidth
+	if count == 0 {
 		return
 	}
-	// i-OUTER rank-1 update (see householder): stream each row q[i*cols:i*cols+cols]
-	// contiguously instead of the column-strided q[i][j] scatter. Bit-identical.
-	for j := range cols {
-		t[j] = 0
-	}
-	for i := k; i < m; i++ {
-		vi := v[i]
-		row := q[i*cols : i*cols+cols]
-		for j := range cols {
-			t[j] += vi * row[j]
+	run := func(lo, hi int) {
+		work := f.scratch
+		size := f.m * qrPitch(min(qrWidth, cols-lo*qrWidth))
+		if lo != 0 || len(work) < size {
+			work = make([]float64, size)
+		}
+		for p := lo; p < hi; p++ {
+			first := p * qrWidth
+			width := min(qrWidth, cols-first)
+			body(qrPanel{data: work, first: first, width: width, pitch: qrPitch(width)})
 		}
 	}
-	for j := range cols {
-		t[j] *= beta
+	if count > 1 && f.m*f.n*cols >= 1<<17 {
+		// For many right-hand sides, keep the total panel workspace
+		// bounded by roughly the size of the input plus one panel.
+		parts := min(count, max(1, (f.n+qrWidth-1)/qrWidth))
+		parallel.Rows(parts, func(lo, hi int) { run(lo*count/parts, hi*count/parts) })
+	} else {
+		run(0, count)
 	}
-	for i := k; i < m; i++ {
-		vi := v[i]
-		row := q[i*cols : i*cols+cols]
-		for j := range cols {
-			row[j] -= t[j] * vi
+}
+
+// A final partial panel may have unused lanes. Arithmetic on each
+// column is independent, and only the logical width is stored.
+type qrPanel struct {
+	data                []float64
+	first, width, pitch int
+}
+
+func (p qrPanel) load(a *tensor.Tensor, m int) {
+	dst, first, width := p.data, p.first, p.width
+	sy, sx := a.Strides()[0], 0
+	if a.Ndim() == 2 {
+		sx = a.Strides()[1]
+	}
+	off := a.Offset() + first*sx
+	switch a.Dtype() {
+	case tensor.F64:
+		data := a.Storage().F64()
+		if sx == 1 {
+			for i := range m {
+				copy(dst[i*p.pitch:][:width], data[off+i*sy:][:width])
+			}
+		} else {
+			strided.GatherMatrix(dst, data, m, width, p.pitch, sy, sx, off)
+		}
+	case tensor.F32:
+		strided.GatherMatrix(dst, a.Storage().F32(), m, width, p.pitch, sy, sx, off)
+	default:
+		for i := range m {
+			if a.Ndim() == 1 {
+				dst[i] = a.AtF64(i)
+				continue
+			}
+			for j := range width {
+				dst[i*p.pitch+j] = a.AtF64(i, first+j)
+			}
+		}
+	}
+}
+
+func (p qrPanel) store(dst []float64, stride, m int) {
+	for i := range m {
+		copy(dst[i*stride+p.first:][:p.width], p.data[i*p.pitch:][:p.width])
+	}
+}
+
+// Apply H = I - beta*v*vᵀ. Each dot product uses the original row order.
+func (p qrPanel) reflect(k int, v []float64, beta float64) {
+	panel, width := p.data[k*p.pitch:], p.pitch
+	if width == 1 {
+		var dot float64
+		for i, x := range v {
+			dot += x * panel[i]
+		}
+		dot *= beta
+		for i, x := range v {
+			panel[i] -= dot * x
+		}
+		return
+	}
+	if vectorReflect(panel, v, beta, width) {
+		return
+	}
+	var tmp [qrWidth]float64
+	sums := tmp[:width]
+	for i, x := range v {
+		row := panel[i*width:][:width]
+		for j, y := range row {
+			sums[j] += x * y
+		}
+	}
+	for j := range sums {
+		sums[j] *= beta
+	}
+	for i, x := range v {
+		row := panel[i*width:][:width]
+		for j, y := range sums {
+			row[j] -= y * x
 		}
 	}
 }
@@ -247,16 +300,4 @@ func shapeMN(a *tensor.Tensor) (m, n int, err error) {
 		return 0, 0, fmt.Errorf("linalg: empty matrix %v", a.Shape())
 	}
 	return m, n, nil
-}
-
-// toFlat copies a into a fresh m×n row-major []float64 (one contiguous allocation).
-func toFlat(a *tensor.Tensor, m, n int) []float64 {
-	r := make([]float64, m*n)
-	for i := range m {
-		//perfscan:ignore PS1005 one-time O(mn) toFlat input flatten, small share vs O(mn2) factorization
-		for j := range n {
-			r[i*n+j] = a.AtF64(i, j)
-		}
-	}
-	return r
 }
