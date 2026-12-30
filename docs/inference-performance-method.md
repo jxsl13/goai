@@ -1961,6 +1961,13 @@ Compare complete output and response time in both cases.
      maximum possible saving and check that failed copies
      leave no references to uncommitted data.
      [Recycle idle pages at the KV limit](perf-notes-calibration.md#recycle-idle-pages-at-the-kv-limit).
+175. Probe exact repeats just before, on and after a page
+     boundary. Time priming and replay separately. Check the
+     minimum cached rows per client and the worst burst as well
+     as the median. Exercise a growing pool and a full pool.
+     Put the source page first in eviction order to catch a
+     copy that accidentally recycles its own input.
+     [Recover the last page on exact replay](perf-notes-calibration.md#recover-the-last-page-on-exact-replay).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

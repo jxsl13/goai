@@ -10594,3 +10594,111 @@ GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseForkFullPool$' -
 go test ./nlp/gpu -run '^TestMetalForkRecyclesIdlePage$' -count=3
 CGO_ENABLED=0 go test ./nlp/gpu -run '^TestPagedForkIdleVictim|^TestBranchCopyProtectsMatchedIdlePages'
 ```
+
+## Recover the last page on exact replay
+
+Compare `3985c9236` with the revised scheduler using Go 1.27.5
+on the 19-core M2 Pro. Use the same Qwen3-4B-Instruct-2507
+and Qwen3-8B Q4_K_M files as the [short prompt runs](#short-qwen3-prompt-groups).
+
+The decoder excludes the final input token from the prefix
+lookup so it can produce fresh logits. At a 32-token boundary
+the page containing that token may already be published. If
+the free list was empty, the parent could recompute 31 rows
+even with idle pages available.
+
+When a matching tail needs a new page, try the ordinary pool
+reservation before copying if growth is possible and idle
+pages exist. At capacity, use the protected idle-page recycler
+also used by [active forks](#recycle-idle-pages-at-the-kv-limit).
+Protect the source explicitly. It can be first in the idle
+queue and outside the prefix chain. Leave the published page
+intact so other requests can still read it. If no eligible page
+exists, keep the full-page fallback.
+
+### Separate the page boundary from cache capacity
+
+Use eight simultaneous streaming completions, 16 slots and
+the preceding 2048-token shared pool configuration with a
+256-token per-slot limit. Run revision, parent, parent,
+revision. For zero-based burst j and client i at length L,
+start with ID `1000 + 100*j + i`, append the first L−2 IDs
+of the [128-token sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+and end with ID `100 + 13*j + i`. Use prompt caching, temperature
+zero, repeat penalty one and ignore EOS. Prime each burst with
+one output token and wait for every response before replaying.
+
+Visit 32, 64, 96 and 128 tokens three times with one output on
+replay. Discard the first sweep. Then visit 63 and 65 with one
+output, followed by 64, 96, 128 and 32 with eight replay outputs.
+Report median milliseconds from earliest send to the last client
+receiving first or final text. Each build contributes 16 measured
+aligned bursts with one output and eight with eight outputs.
+
+| Model | Replay outputs | First parent → revised | Final parent → revised |
+| --- | ---: | ---: | ---: |
+| 4B | 1 | 483.4 → 31.1 | 483.4 → 31.1 |
+| 8B | 1 | 788.6 → 47.9 | 788.6 → 47.9 |
+| 4B | 8 | 581.1 → 32.9 | 750.0 → 205.6 |
+| 8B | 8 | 973.9 → 49.0 | 1257.3 → 339.5 |
+
+On the aligned one-token repeats every revised request reused
+at least L−1 tokens. Every parent request reused L−32. At
+eight outputs, 60 of 64 revised clients per model reused
+L−1, compared with eight on the parent. At 63 and 65 input
+tokens both builds reused all but the sampling token. The 4B
+63-token median rose from 31.5 to 33.3 ms. Across all shapes
+and priming requests, 895 of 896 paired texts matched.
+
+### Check the automatic plan
+
+Repeat in the same order with fresh homes and automatic
+calibration, without explicit slot, context, pool or speculation
+settings. Aligned one-token median replay stayed at 34.8 ms on
+4B and moved from 52.0 to 51.9 ms on 8B. The parent missed 31
+rows on five of 128 requests on 4B and six of 128 on 8B. The
+revision had no such misses. The slowest of 16 bursts went from
+147.0 to 37.4 ms on 4B and 234.1 to 55.1 ms on 8B. These are
+observed maxima from small samples. Cold 8B median latency rose
+from 1505.1 to 1523.1 ms. Again 895 of 896 paired texts matched.
+
+In each configuration only 4B burst 17 client 7 differed, in
+one revised launch. All builds reported 31 cached rows for
+that client's differing pair when using automatic calibration.
+Independent CPU decoding at the first divergence ranked ID
+220 first and 2515 second by 0.003499 logits. Decoding the two
+token sequences reproduced both text hashes. Varying arrival
+order in a separate native replay returned only the first
+choice. The cause of the variation remains unresolved.
+
+### Compare native output tokens
+
+The original one-token workload produced empty streams and
+a content parsing error on llama-server `bb4caa754`. For a
+separate matched comparison, end every prompt with ID 13
+and use the native completion endpoint with returned token
+IDs on all three builds. Keep the 2048-token budget and use
+`-np 16 --kv-unified -ngl 999 -fa on` on llama.cpp. Run once
+per build, timing until every client receives its response.
+
+| Model | Replay outputs | Parent ms | Revised ms | llama.cpp ms |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 1 | 488.6 | 31.0 | 89.3 |
+| 8B | 1 | 784.0 | 47.6 | 143.9 |
+| 4B | 8 | 724.8 | 203.1 | 619.9 |
+| 8B | 8 | 1184.4 | 342.3 | 1057.2 |
+
+All 448 GoAI token sequences matched between builds. Of 224
+per model, 224 on 4B and 210 on 8B matched llama.cpp.
+
+Fill a pool with sixteen unrelated 64-token prompts and
+replay the newest eight together. On the five checkpoints
+above, all 40 top tokens agreed with independent scoring.
+Maximum total variation was 0.001068. Check source ownership,
+copy failure, growth, pressure and live copies separately.
+
+```sh
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseReplayFullPool$' -count=1 -v
+go test ./nlp/gpu -run '^TestMetalPagedDenseTailAcrossLiveSlots$' -count=3
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestPagedReplayProtectsIdleSource$'
+```
