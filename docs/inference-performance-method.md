@@ -1968,6 +1968,13 @@ Compare complete output and response time in both cases.
      Put the source page first in eviction order to catch a
      copy that accidentally recycles its own input.
      [Recover the last page on exact replay](perf-notes-calibration.md#recover-the-last-page-on-exact-replay).
+176. Vary the edit distance from the end of a published prompt.
+     Hold the input length constant and replace 1, 4, 8, 16, 32
+     and 33 final tokens. Compare the restored position with the
+     first changed token. Check both the private copy and the old
+     published page. Repeat with automatic sizing to distinguish a
+     capacity-dependent gain from a general throughput gain.
+     [Rewind inside a published KV page](perf-notes-calibration.md#rewind-inside-a-published-kv-page).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

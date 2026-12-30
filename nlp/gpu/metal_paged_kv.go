@@ -622,8 +622,27 @@ func (p *metalPagedKV) pageSpan(layer int, id uint32, v, part int) (buffer, int)
 	return p.slabs[layer][p.layout.parts()*slab+v], index * part
 }
 
+// Dense KV can rewind inside a published page if an idle page
+// provides room for a private copy. Recurrent state cannot rewind.
+func (b *batchedMetalDecoder) canRecycleTail() bool {
+	return b.model.qwen35 == nil && !b.slotOnly && b.paged.idle.Len() > 0
+}
+
 func (b *batchedMetalDecoder) copyTail(slot, index int, src uint32) bool {
-	dst, ok := b.copyPromptPage(slot, index, src)
+	p := b.paged
+	if len(p.free) == 0 {
+		// Copy a protected page in its own slot or attach a missing
+		// page. Keep an existing private destination on a peer hit.
+		if !b.canRecycleTail() || index < len(p.pages[slot]) && p.pages[slot][index] != src {
+			return false
+		}
+		if len(p.refs) < p.layout.pages {
+			if err := b.preparePagedSpace(1); err != nil || len(p.free) == 0 {
+				return false
+			}
+		}
+	}
+	dst, ok := b.copyBranchPage(src)
 	if !ok {
 		return false
 	}
