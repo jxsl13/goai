@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Reused temporary CPU storage in eligible M2 GPT AdamW sessions. On M2 Pro the six-layer benchmark fell from 244.36 MB to 1.60 MB allocated per step after warmup. [Training measurements](docs/benchmarking.md#gpt-adamw-session-storage-on-apple-m2-pro-2026-12-30)
+
 - Gathered only requested embedding rows from sliced and transposed tables on the reference backend. A 16-token lookup in a 32768 × 512 view avoids a 64 MiB copy. [Embedding benchmarks](docs/benchmarking.md#embedding-table-views-on-apple-m2-pro-2026-12-30)
 
 - Skipped dense embedding gradients and matrix products on frozen branches in `BackwardOnce`. The [LoRA benchmark](docs/benchmarking.md#frozen-embeddings-and-lora-on-apple-m2-pro-2026-12-30) saved 64 MiB per adapter-only step. The fully trainable pure-Go control took 4.2% longer.
