@@ -353,9 +353,9 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	})
 	// Between two sorted prompts the shared prefix is the minimum shared
 	// length of the adjacent pairs. Compute each pair's token match once.
-	var firstPageRows, minShared int
+	var firstPageRows, minShared, shortForkRows int
 	if d, ok := dec.(*batchedMetalDecoder); ok {
-		firstPageRows, minShared = d.firstPageRows, d.minSharedRows
+		firstPageRows, minShared, shortForkRows = d.firstPageRows, d.minSharedRows, d.shortForkRows
 	}
 	b.prefixShared = slices.Grow(b.prefixShared[:0], len(b.prefixOrder))[:len(b.prefixOrder)]
 	for i := 1; i < len(b.prefixOrder); i++ {
@@ -375,6 +375,9 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 				n += extra
 			} else if n == 0 && extra >= minShared {
 				n = min(extra, firstPageRows)
+				if shortForkRows > 0 && extra < firstPageRows {
+					n = min(n, shortForkRows)
+				}
 			}
 		}
 		// Rows already held by every participant cannot advance a
