@@ -135,19 +135,56 @@ func (p *metalPagedKV) matchesParked(saved metalPrefixDigest) bool {
 	return index >= 0 && index < len(p.matched) && p.pageCache[p.matched[index]].key == saved.key
 }
 
-// Keep one candidate per adapter, parent and first eight rows. A
-// newer branch may replace the hint without evicting the exact keys.
+func (s *metalPageStart) suffix() []int {
+	return s.rest[:s.count]
+}
+
+func comparePageSuffix(entry *metalCachedPage, suffix []int) int {
+	return slices.Compare(entry.start.suffix(), suffix)
+}
+
+// The digest fixes the adapter, preceding pages and first eight IDs.
+// Keep all resident branches in suffix order within that bucket.
 func (p *metalPagedKV) indexPageStart(entry *metalCachedPage, parent metalKVHash, tokens []int) {
 	if len(tokens) < pageStartRows {
 		return
 	}
 	if p.byStart == nil {
-		p.byStart = make(map[metalKVHash]*metalCachedPage)
+		p.byStart = make(map[metalKVHash][]*metalCachedPage)
 	}
 	key := metalPrefixHash(parent, tokens[:pageStartRows])
 	entry.start = &metalPageStart{key: key}
 	entry.start.count = copy(entry.start.rest[:], tokens[pageStartRows:])
-	p.byStart[key] = entry
+	branches := p.byStart[key]
+	i, found := slices.BinarySearchFunc(branches, entry.start.suffix(), comparePageSuffix)
+	if found {
+		branches[i] = entry
+		return
+	}
+	p.byStart[key] = slices.Insert(branches, i, entry)
+}
+
+func (p *metalPagedKV) removePageStart(entry *metalCachedPage) {
+	start := entry.start
+	if start == nil {
+		return
+	}
+	branches := p.byStart[start.key]
+	i, ok := slices.BinarySearchFunc(branches, start.suffix(), comparePageSuffix)
+	if !ok || branches[i] != entry {
+		return
+	}
+	if len(branches) == 1 {
+		delete(p.byStart, start.key)
+		return
+	}
+	branches = slices.Delete(branches, i, i+1)
+	// A single long-lived conversation should not retain a burst's
+	// entire backing array after the other pages have been recycled.
+	if cap(branches) >= 16 && len(branches) <= cap(branches)/4 {
+		branches = slices.Clone(branches)
+	}
+	p.byStart[start.key] = branches
 }
 
 // indexDisplacedTail lets trim put an otherwise discarded prompt
@@ -175,28 +212,22 @@ func (p *metalPagedKV) indexDisplacedTail(slot, keep int, prefix *metalSlotPrefi
 		entry := &metalCachedPage{key: tail.key, page: id, partial: true}
 		p.byHash[tail.key] = entry
 		p.pageCache[id] = entry
-		p.indexPrivateStart(entry, slot, prefix)
+		p.indexPrivateStart(entry, prefix)
 	}
 	p.tailRows |= 1 << (tail.length % metalKVPageTokens)
 }
 
 // A preceding page can have a different canonical owner. Only use
 // the live token IDs if they reproduce the original chained digest.
-func (p *metalPagedKV) indexPrivateStart(entry *metalCachedPage, slot int, prefix *metalSlotPrefix) {
+func (p *metalPagedKV) indexPrivateStart(entry *metalCachedPage, prefix *metalSlotPrefix) {
 	end := prefix.promptTail.length
 	first := end - end%metalKVPageTokens
 	if end > len(prefix.live) || end-first < pageStartRows {
 		return
 	}
-	var parent metalKVHash
+	parent := prefix.tailParent
 	if first == 0 {
 		parent = p.rootFor(prefix.lora)
-	} else {
-		prev := p.pageCache[p.pages[slot][first/metalKVPageTokens-1]]
-		if prev == nil {
-			return
-		}
-		parent = prev.key
 	}
 	tokens := prefix.live[first:end]
 	if metalPrefixHash(parent, tokens) == entry.key {
@@ -260,9 +291,13 @@ func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []i
 func (p *metalPagedKV) matchDisplacedTail(parent metalKVHash, tail []int, best int) (int, *metalCachedPage) {
 	var match *metalCachedPage
 	if len(p.byStart) != 0 && len(tail) >= pageStartRows && best < min(len(tail), metalKVPageTokens) {
-		if entry := p.byStart[metalPrefixHash(parent, tail[:pageStartRows])]; entry != nil {
-			start := entry.start
-			rows := pageStartRows + generation.SharedPrefix(tail[pageStartRows:], start.rest[:start.count])
+		branches := p.byStart[metalPrefixHash(parent, tail[:pageStartRows])]
+		suffix := tail[pageStartRows:]
+		// All suffixes sharing a prefix form a contiguous range.
+		// A longest match must be adjacent to the insertion point.
+		i, _ := slices.BinarySearchFunc(branches, suffix, comparePageSuffix)
+		for _, entry := range branches[max(0, i-1):min(len(branches), i+1)] {
+			rows := pageStartRows + generation.SharedPrefix(suffix, entry.start.suffix())
 			if rows > best {
 				best, match = rows, entry
 			}
@@ -319,9 +354,7 @@ func (b *batchedMetalDecoder) evictIdlePage(e *list.Element) uint32 {
 	b.spillCheckpoint(entry, false)
 	p.idle.Remove(entry.idle)
 	delete(p.byHash, entry.key)
-	if entry.start != nil && p.byStart[entry.start.key] == entry {
-		delete(p.byStart, entry.start.key)
-	}
+	p.removePageStart(entry)
 	if entry.promptKey != nil {
 		delete(p.byHash, *entry.promptKey)
 	}

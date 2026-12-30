@@ -2,6 +2,8 @@ package gpu
 
 import (
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"slices"
 	"testing"
 )
@@ -1281,5 +1283,134 @@ func BenchmarkPagedEditIndex(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// Compare both sides of the binary search with an exhaustive scan as
+// pages of different lengths enter and leave the same bucket.
+func TestPagedEditBranchOrder(t *testing.T) {
+	var p metalPagedKV
+	rng := rand.New(rand.NewPCG(179, 1928))
+	const count = 257
+	ids := make([]int, metalKVPageTokens)
+	key := metalPrefixHash(p.rootHash, ids[:pageStartRows])
+	live := make(map[*metalCachedPage][]int)
+	check := func(query []int) {
+		t.Helper()
+		common := func(a, b []int) int {
+			i := 0
+			for i < min(len(a), len(b)) && a[i] == b[i] {
+				i++
+			}
+			return i
+		}
+		want := 0
+		for _, branch := range live {
+			want = max(want, common(query, branch))
+		}
+		n, entry := p.matchDisplacedTail(p.rootHash, query, 0)
+		if n != want || entry == nil || common(query, live[entry]) != want {
+			t.Fatalf("%d branches, query %v: got %d from %v, want %d", len(live), query, n, live[entry], want)
+		}
+	}
+	entries := make([]metalCachedPage, count)
+	for _, i := range rng.Perm(count) {
+		ids[9], ids[11] = i%13, i
+		branch := slices.Clone(ids[:12+rng.IntN(21)])
+		live[&entries[i]] = branch
+		p.indexPageStart(&entries[i], p.rootHash, branch)
+	}
+	for _, i := range rng.Perm(count) {
+		query := slices.Clone(live[&entries[i]])
+		check(query)
+		at := pageStartRows + rng.IntN(len(query)-pageStartRows)
+		query[at] += 1 - 2*rng.IntN(2)
+		check(query)
+		check(query[:at])
+		p.removePageStart(&entries[i])
+		delete(live, &entries[i])
+		if len(p.byStart[key]) != len(live) {
+			t.Fatal("eviction retained or lost a branch")
+		}
+		if len(live) > 0 {
+			check(query)
+		}
+	}
+	if len(p.byStart) != 0 {
+		t.Fatal("empty bucket survived eviction")
+	}
+}
+
+func BenchmarkPagedEditBranches(b *testing.B) {
+	for _, count := range []int{1, 8, 64, 1024, 8192} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			var p metalPagedKV
+			ids := make([]int, metalKVPageTokens)
+			for i := range count {
+				ids[pageStartRows] = i
+				p.indexPageStart(new(metalCachedPage), p.rootHash, ids)
+			}
+			ids[29] = 1
+			b.Run("lookup", func(b *testing.B) {
+				b.ReportAllocs()
+				i := 0
+				for b.Loop() {
+					ids[pageStartRows] = i % count
+					if n, _ := p.matchDisplacedTail(p.rootHash, ids, 0); n != 29 {
+						b.Fatal(n)
+					}
+					i++
+				}
+			})
+			b.Run("insert-remove", func(b *testing.B) {
+				b.ReportAllocs()
+				ids[pageStartRows] = count / 2
+				for b.Loop() {
+					entry := new(metalCachedPage)
+					p.indexPageStart(entry, p.rootHash, ids)
+					p.removePageStart(entry)
+				}
+			})
+		})
+	}
+}
+
+// Concurrent prefill may write the same first page into two physical
+// pages. Only the first owner appears in the complete-page index.
+func TestPagedEditDuplicateParent(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 4, seed: 4, extent: 4},
+		stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(4)
+	b := &batchedMetalDecoder{model: &Decoder{}, paged: p, slots: make([]*metalBatchSequence, 2)}
+	ids := make([]int, 56)
+	for i := range ids {
+		ids[i] = i + 1
+	}
+	first := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+	second := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+	for i, s := range []*metalBatchSequence{first, second} {
+		p.appendPage(s.slot, b.takePagedPage())
+		p.appendPage(s.slot, b.takePagedPage())
+		ids[42] = 100 + i
+		s.length = len(ids)
+		s.RememberPrompt(ids)
+		s.RememberConsumed(ids)
+		s.Release()
+	}
+	for i := range b.prefixes {
+		p.indexDisplacedTail(i, 0, &b.prefixes[i])
+		p.trim(i, 0)
+	}
+	ids[53]++
+	parent := metalPrefixHash(p.rootHash, ids[:metalKVPageTokens])
+	for i := range 2 {
+		ids[42] = 100 + i
+		rows, entry := p.matchDisplacedTail(parent, ids[metalKVPageTokens:], 0)
+		if rows != 21 || entry == nil {
+			t.Fatalf("branch %d recovered %d rows, want 21", i, rows)
+		}
 	}
 }
