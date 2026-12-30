@@ -1086,6 +1086,14 @@ Other kernels vs the same-box incumbents:
 
 ## 5. Classical ML — vs scikit-learn
 
+On the December 30 M2 Pro SVC suite, three linear label benchmarks exceeded
+1,000× against scikit-learn's SVC.predict. On 8,192 noisy training rows,
+2,048 predictions took 6.76 µs with GoAI and 85.90 ms with SVC.predict.
+NumPy evaluating cached linear weights was slightly faster than GoAI on
+that fixture. Computing the complete scores was 29.25× as fast as
+scikit-learn's decision_function.
+[All 33 prediction cases, fit measurements and numerical checks](internal/benchcompare/leadership/evidence/m2-svc-20261230/README.md)
+
 On M2 Pro, the 100-tree random forest classifier fit 3.48× as fast as
 scikit-learn with all cores and scored 91.30% versus 91.13% accuracy.
 Histogram boosting predicted 1.46× as fast as all-core XGBoost on the
