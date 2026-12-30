@@ -750,3 +750,21 @@ func TestNestedPromptCachedHeader(t *testing.T) {
 		})
 	}
 }
+
+func TestShortFirstPageForkLimit(t *testing.T) {
+	d := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{}, minSharedRows: 8, shortForkRows: 13, firstPageRows: 17}
+	for _, tc := range []struct{ common, want int }{
+		{7, 0}, {8, 8}, {12, 12}, {13, 13}, {14, 13}, {15, 13}, {16, 13}, {17, 17}, {18, 17}, {31, 17}, {32, 32}, {48, 48},
+	} {
+		a := &scheduledBatchRequest{history: make([]int, tc.common+3), reusePrompt: true}
+		b := &scheduledBatchRequest{history: make([]int, tc.common+5), reusePrompt: true}
+		b.history[tc.common] = 1
+		var step batchIteration
+		if err := step.sharePromptPrefixes(d, []*scheduledBatchRequest{a, b}); err != nil {
+			t.Fatal(err)
+		}
+		if step.prefillEnd[0] != tc.want || step.prefillWait[1] != (tc.want != 0) {
+			t.Errorf("shared %d: stop %d, wait %t, want stop %d", tc.common, step.prefillEnd[0], step.prefillWait[1], tc.want)
+		}
+	}
+}

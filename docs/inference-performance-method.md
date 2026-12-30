@@ -2038,6 +2038,12 @@ Compare complete output and response time in both cases.
      separately from collection and check cache counters
      across servers before comparing latencies.
      [Nested groups behind a cached header](perf-notes-calibration.md#nested-groups-behind-a-cached-header).
+187. Separate the minimum shared length from the copy limit.
+     When a full copy changes a greedy decision, replay every
+     earlier split on that input with fresh KV storage. Test
+     the candidate on unseen branches, longer continuations
+     and both sides of the dispatch boundaries.
+     [Short Qwen3-8B first-page forks](perf-notes-calibration.md#short-qwen3-8b-first-page-forks).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

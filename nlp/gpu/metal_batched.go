@@ -27,6 +27,7 @@ type batchedMetalDecoder struct {
 	cacheWeights     bool
 	shortPrefillTile int
 	minSharedRows    int
+	shortForkRows    int
 	firstPageRows    int
 	mlx4PromptPeers  bool
 	sampleRowLimit   int
@@ -253,8 +254,8 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		if len(d.blocks) > 0 && !batch.cacheWeights && !config.cpuPrefill && len(config.cpuFFN) == 0 &&
 			raw.Tensors["blk.0.ffn_up.weight"].GGType == uint32(gguf.Q4_K) {
 			if down, ok := d.blocks[0].wD.(quantLinear); ok && !down.float32Projection {
-				if policy, ok := down.w.(interface{ FirstPageForkRows() (int, int) }); ok {
-					batch.minSharedRows, batch.firstPageRows = policy.FirstPageForkRows()
+				if policy, ok := down.w.(interface{ FirstPageForkRows() (int, int, int) }); ok {
+					batch.minSharedRows, batch.shortForkRows, batch.firstPageRows = policy.FirstPageForkRows()
 				}
 			}
 		}

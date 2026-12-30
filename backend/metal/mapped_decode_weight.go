@@ -71,25 +71,25 @@ func (w *mappedDecodeWeight) CanReducePrefillRows(rows, tile int) bool {
 		C.mtl_can_reduce_prefill_rows(C.int(rows), C.int(tile), C.int(w.k), C.int(w.n), C.int(w.qt)) != 0
 }
 
-// FirstPageForkRows reports the minimum common header and maximum
-// number of rows to copy when prompts diverge inside the first page.
-func (w *mappedDecodeWeight) FirstPageForkRows() (minShared, copyLimit int) {
+// FirstPageForkRows reports the minimum shared rows and two copy limits.
+// Below the full limit, a nonzero short limit caps the partial copy.
+func (w *mappedDecodeWeight) FirstPageForkRows() (minShared, shortLimit, copyLimit int) {
 	if w.qt != qtQ6_K || DeviceName() != "Apple M2 Pro" {
-		return 0, 0
+		return 0, 0, 0
 	}
 	arch, _ := w.model.Metadata["general.architecture"].(string)
 	switch {
 	case arch == "qwen3" && w.n == 4096 && w.k == 12288:
-		// Use the measured two-tile plus one dot-product row split.
-		// Copying the whole header changed a greedy token at 27 rows.
-		return 17, 17
+		// Full copies changed greedy decisions on the 16- and 27-row
+		// probes. Keep the independently verified splits for both.
+		return 8, 13, 17
 	case arch == "qwen3" && w.n == 2560 && w.k == 9728,
 		arch == "granite" && w.n == 2560 && w.k == 8192,
 		arch == "qwen2" && w.n == 3584 && w.k == 18944,
 		arch == "phi3" && w.n == 3072 && w.k == 8192:
-		return 8, 31
+		return 8, 0, 31
 	}
-	return 0, 0
+	return 0, 0, 0
 }
 
 // ShortPrefillTile reports the row count that can project this mapped

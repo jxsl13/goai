@@ -12150,3 +12150,127 @@ Use the same per-slot context as the server, including
 Pass and client indices start at zero. Output positions
 start at one. These near ties show why first-token score
 checks alone cannot establish full response equivalence.
+
+## Short Qwen3-8B first-page forks
+
+At `a96b422c5`, the [17-row copy limit](#bound-the-qwen3-8b-first-page-copy)
+also served as the minimum shared length. A 16-token
+opening shared by 16 branches could therefore require
+256 projections of input rows instead of a single shared
+pass followed by private suffixes.
+
+On a 19-core M2 Pro with Go 1.27.5, keep the same mapped
+Qwen3-8B-Q4_K_M weights, paged F16 KV and the five existing
+sensitive bursts. First lower only the minimum to eight.
+The 120 general checks passed but client 4 of the 16-client
+burst with 16 shared rows changed its greedy choice.
+The total variation distance was only 0.000566.
+
+For burst 32 in `TestQwen3FirstPageDecisions`, retain the
+independent reference vectors and use a fresh pool for each
+copy width from 8 to 16. Only copying 13 rows kept all 16
+top tokens. Use this as a candidate for held-out testing.
+Copy all 8–13 common rows, 13 of 14–16 and the existing 17
+of 17–31. Exact matches and complete pages keep the original
+policy. The shorter split trades some recomputation for a
+different projection width. It does not guarantee identical
+rounding for every prompt.
+
+### First-page serving sweep
+
+Use the [short prompt setup](#automatic-short-prompt-sweep)
+with streaming completions, caching, temperature zero,
+repeat penalty one and EOS ignored. Prime each server with
+ID 13. Visit common lengths L from 7 through 17 then 24,
+twice. For zero-based pass r, length index j and client i,
+let b equal `20*r+j`. Start with ID `1000+100*b` and take
+the first L−1 IDs from the
+[cycled sequence](#short-qwen3-suffixes-after-a-shared-prefix).
+Append ID `20000+100*b+i`, the first `2+i%4` IDs below and
+ID 13.
+
+```text
+4291 87 3122 16 18 24712 2075 37825 33902 36879 2805 72 32814 3359 58659
+```
+
+With calibration and speculation off, 16 slots, 8,192
+unified KV tokens, 256 tokens per slot and four outputs,
+run the candidate and then the parent. Pool 18 changed
+bursts per client count. Measure milliseconds from earliest
+send. Take the median across bursts of the earliest client,
+the mean client time, the last client to see text and the
+last client to finish.
+
+| Clients | Earliest parent → revised | Mean | All clients | Finish |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 137.6 → 156.8 | 241.7 → 164.6 | 292.5 → 166.4 | 403.8 → 286.8 |
+| 8 | 77.3 → 81.6 | 430.9 → 210.3 | 560.6 → 246.3 | 687.5 → 364.6 |
+| 16 | 82.1 → 80.8 | 756.6 → 350.6 | 1078.4 → 457.1 | 1203.4 → 598.8 |
+
+All 672 paired responses matched including controls.
+Earlier arrivals can wait longer when the shared pass runs.
+
+### Automatic and held-out comparisons
+
+Use the same lengths with eight clients, eight output tokens
+and fresh calibration homes in revision, parent, parent,
+revision order. All plans selected 16 slots and 40,960
+tokens per request. Compare against llama-server build
+10566 with 16 slots, 8,192 unified KV tokens, flash attention
+and full GPU offload. Report milliseconds as above over 36
+changed bursts per GoAI build and 18 for the peer.
+
+| Server | Earliest | Mean | All clients | Finish |
+| --- | ---: | ---: | ---: | ---: |
+| GoAI parent | 81.8 | 422.9 | 557.1 | 850.6 |
+| GoAI revised | 81.8 | 217.4 | 251.6 | 535.4 |
+| llama.cpp | 513.1 | 513.7 | 514.5 | 1425.8 |
+
+The revised server reported seven followers per changed
+burst. The parent and peer reported no shared rows there.
+The controls at 7, 17 and 24 shared IDs went from 344.2 to
+363.9 ms to reach every client. All 384 paired GoAI texts
+matched including controls. Of 192 peer texts, 187 matched
+the first revised launch.
+
+For a separate sweep, use the fixed configuration with
+eight outputs. Visit L=8 through 16 twice with the same b
+formula. Start with `9000+b` and take L−1 IDs from the
+15-ID array above. Append `23000+100*b+i`, then `1+i%7`
+IDs starting at position 17 of the cycled sequence, then
+ID 13. Run the parent before the revision at four and 16
+clients. Reverse the order at eight clients and increase
+the private continuation to `32+i%7` IDs before ID 13.
+
+| Clients and continuation | Earliest parent → revised | Mean | All clients | Finish |
+| --- | ---: | ---: | ---: | ---: |
+| 4 short | 197.2 → 81.2 | 234.3 → 149.0 | 262.2 → 160.5 | 541.6 → 445.4 |
+| 16 short | 83.8 → 82.4 | 773.1 → 363.6 | 1117.2 → 466.8 | 1482.4 → 858.5 |
+| 8 long | 273.9 → 907.4 | 956.1 → 911.5 | 1260.5 → 925.0 | 1549.4 → 1232.1 |
+
+Longer private continuations cost the earliest client
+substantial time even as the last client finished sooner.
+Across all three sweeps, 503 of 504 paired responses
+matched. In the long case at L=16, pass zero, client 4,
+CPU replay at the same context length ranked ID 18 ahead
+of 15 by 0.0006485 logits at output three. Greedy CPU
+replay reproduced the revision. Taking ID 15 and continuing
+greedily reproduced the parent text.
+
+### Check the split against independent scores
+
+Queue all clients before scheduling. Compare each sampled
+row with separate full prefill and decode. The 8B grid
+covered 120 first-page cases, the 60 earlier sensitive
+cases and 72 new branches with 32–39 private tokens. All
+252 top choices matched with maximum total variation
+0.001177. Repeat the 120 first-page cases on the other
+[four dense checkpoints](#share-the-first-partial-kv-page).
+All 480 choices matched, with maximum total variation
+0.001906.
+
+```sh
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseFirstPageFork$' -count=1 -v
+GOAI_TEST_QWEN3_Q4_K="$QWEN8B" go test ./nlp/gpu -run '^TestQwen3(FirstPageDecisions|ShortHeaderForks)$' -count=1 -v
+go test -race ./nlp/gpu -run '^TestShortFirstPageForkLimit|^TestFirstPagePromptFork|^TestConcurrentPromptTailPolicy' -count=10
+```

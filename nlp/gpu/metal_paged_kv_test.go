@@ -1437,12 +1437,12 @@ func TestDenseFirstPageFork(t *testing.T) {
 		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
 	}
 	b := openDenseReplayBatch(t, path, 16, 512)
-	minShared, limit := 8, metalKVPageTokens-1
+	minShared, short, limit := 8, 0, metalKVPageTokens-1
 	if b.qwen3PromptPeers() && b.model.d == 4096 {
-		minShared, limit = 17, 17
+		minShared, short, limit = 8, 13, 17
 	}
-	if b.minSharedRows != minShared || b.firstPageRows != limit {
-		t.Fatalf("minimum/limit %d/%d, want %d/%d", b.minSharedRows, b.firstPageRows, minShared, limit)
+	if b.minSharedRows != minShared || b.shortForkRows != short || b.firstPageRows != limit {
+		t.Fatalf("minimum/short/limit %d/%d/%d, want %d/%d/%d", b.minSharedRows, b.shortForkRows, b.firstPageRows, minShared, short, limit)
 	}
 	checkDensePageForks(t, b, 0)
 }
@@ -1577,6 +1577,9 @@ func checkDenseForkScores(t *testing.T, b *batchedMetalDecoder, shared int, prom
 		rows := shared
 		if shared < metalKVPageTokens {
 			rows = min(shared, b.firstPageRows)
+			if b.firstPageRows == 17 && shared < 17 {
+				rows = min(rows, 13)
+			}
 		}
 		for i := 1; i < len(cached); i++ {
 			cached[i] = rows
@@ -2347,5 +2350,32 @@ func TestMetalForkGrows(t *testing.T) {
 				t.Fatal("cross-slab copy changed logits")
 			}
 		})
+	}
+}
+
+// Exercise the short first-page splits with private continuations
+// crossing a second page. The shared prefix ends before any branch ID.
+func TestQwen3ShortHeaderForks(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_QWEN3_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_QWEN3_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 8, 512)
+	if !b.qwen3PromptPeers() || b.model.d != 4096 {
+		t.Skip("requires Qwen3-8B Q4_K_M")
+	}
+	for shared := 8; shared <= 16; shared++ {
+		prompts := make([][]int, 8)
+		for i := range prompts {
+			prompt := make([]int, shared+32+i)
+			for j := range prompt {
+				prompt[j] = 1000 + shared*300 + 17*j
+				if j >= shared {
+					prompt[j] += 10000 + i*100
+				}
+			}
+			prompts[i] = prompt
+		}
+		checkDensePageFork(t, b, shared, prompts)
 	}
 }
