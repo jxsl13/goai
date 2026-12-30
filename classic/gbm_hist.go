@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"sort"
 	"sync"
+
+	"github.com/jxsl13/goai/internal/parallel"
 )
 
 // histRadixCutoff is the column length above which the per-feature quantile sort switches
@@ -17,55 +19,7 @@ const histRadixCutoff = 512
 // gbmHistSetupParWork gates the one-time parallel per-feature binning in newHistBuilder (n·d work).
 //
 //perfscan:ignore PS6023 tuning const; coverage-gap not a throughput change
-const gbmHistSetupParWork = 1 << 17
-
-// radixSortF64 sorts col ascending with an 8-pass LSD radix on the order-preserving u64
-// transform of the float64 bits (negatives → ^bits, non-negatives → bits|sign — monotone in
-// the value). keys/tmp are caller-provided scratch of length ≥ len(col), reused across
-// features. newHistBuilder needs only the SORTED VALUES (the quantile positions), which are
-// identical to sort.Float64s's (ties at a quantile hold the same value), so binning is
-// unchanged. Assumes no NaN, as the tree radix does.
-func radixSortF64(col []float64, keys, tmp []uint64) {
-	n := len(col)
-	for i, v := range col {
-		u := math.Float64bits(v)
-		if u&(1<<63) != 0 {
-			u = ^u
-		} else {
-			u |= 1 << 63
-		}
-		keys[i] = u
-	}
-	src, dst := keys[:n], tmp[:n]
-	var count [256]int
-	//perfscan:ignore PS3078 one-time setup binning (newHistBuilder), radix micro-opt
-	for shift := uint(0); shift < 64; shift += 8 {
-		count = [256]int{}
-		for _, u := range src {
-			count[(u>>shift)&0xff]++
-		}
-		sum := 0
-		for i := range count {
-			c := count[i]
-			count[i] = sum
-			sum += c
-		}
-		for _, u := range src {
-			b := (u >> shift) & 0xff
-			dst[count[b]] = u
-			count[b]++
-		}
-		src, dst = dst, src
-	}
-	for i, u := range src { // src holds the sorted keys (8 passes → back in keys); invert
-		if u&(1<<63) != 0 {
-			u &^= 1 << 63
-		} else {
-			u = ^u
-		}
-		col[i] = math.Float64frombits(u)
-	}
-}
+const gbmHistSetupParWork = 1 << 16
 
 // histBuilder is the histogram weak-learner grower for gradient boosting — the
 // fast large-N path, opt-in via WithGBMHistogram. It bins every feature into
@@ -98,7 +52,6 @@ type histBin struct {
 }
 
 type histBuilder struct {
-	x                 [][]float64
 	y                 []float64 // current round's target (residual); set per round via grow
 	n, d              int
 	maxDepth, minLeaf int
@@ -116,57 +69,67 @@ func newHistBuilder(x [][]float64, n, d, maxDepth, minLeaf, nbins int) *histBuil
 	if nbins < 2 {
 		nbins = 2
 	}
-	b := &histBuilder{x: x, n: n, d: d, maxDepth: maxDepth, minLeaf: minLeaf, nbins: nbins}
+	b := &histBuilder{n: n, d: d, maxDepth: maxDepth, minLeaf: minLeaf, nbins: nbins}
 	b.edges = make([][]float64, d)
 	b.binned = make([]uint16, n*d)
-	// Bin every feature ONCE (sort → quantile edges → assign bin codes). Features are
-	// independent — each writes only edges[f] and the strided binned[·*d+f] column — so fan the
-	// one-time setup over GOMAXPROCS with PER-WORKER sort scratch (col/rkeys/rtmp). Bit-identical:
-	// each feature's binning is deterministic and independent of the others.
+	// Keep row IDs during the radix sort. In sorted order the bin index
+	// can only advance, so one walk replaces a binary search per sample.
 	binFeatures := func(f0, f1 int) {
 		col := make([]float64, n)
-		var rkeys, rtmp []uint64
+		var keys, tmp []uint64
+		var ids, work []int
 		if n >= histRadixCutoff {
-			rkeys = make([]uint64, n)
-			rtmp = make([]uint64, n)
+			keys, tmp = make([]uint64, n), make([]uint64, n)
+			ids, work = make([]int, n), make([]int, n)
 		}
 		for f := f0; f < f1; f++ {
-			for i := 0; i < n; i++ {
-				//perfscan:ignore PS3016 one-time setup binning column gather, already parallel-gated
-				col[i] = x[i][f]
+			for i, row := range x {
+				col[i] = row[f]
 			}
-			if n >= histRadixCutoff {
-				radixSortF64(col, rkeys, rtmp)
+			if ids != nil {
+				for i := range ids {
+					ids[i] = i
+				}
+				gbmRadixByKey(ids, col, keys, tmp, work)
 			} else {
 				sort.Float64s(col)
 			}
-			ne := nbins - 1
-			ed := make([]float64, 0, ne)
-			for q := 1; q <= ne; q++ {
-				v := col[q*n/nbins]
-				if len(ed) == 0 || v > ed[len(ed)-1] {
-					ed = append(ed, v) // keep strictly ascending, drop duplicate quantiles
+			edges := make([]float64, 0, nbins-1)
+			for q := 1; q < nbins; q++ {
+				pos := q * n / nbins
+				if ids != nil {
+					pos = ids[pos]
+				}
+				v := col[pos]
+				if len(edges) == 0 || v > edges[len(edges)-1] {
+					edges = append(edges, v)
 				}
 			}
-			b.edges[f] = ed
-			for i := 0; i < n; i++ {
-				// bin = #edges strictly < x[i][f]  (SearchFloat64s: first idx with ed[idx] ≥ x)
-				b.binned[i*d+f] = uint16(sort.SearchFloat64s(ed, x[i][f]))
+			b.edges[f] = edges
+			if ids == nil || math.IsNaN(edges[0]) {
+				for i, row := range x {
+					b.binned[i*d+f] = uint16(sort.SearchFloat64s(edges, row[f]))
+				}
+				continue
+			}
+			bin := 0
+			for _, i := range ids {
+				v := col[i]
+				if math.IsNaN(v) {
+					b.binned[i*d+f] = uint16(len(edges))
+					continue
+				}
+				for bin < len(edges) && v > edges[bin] {
+					bin++
+				}
+				b.binned[i*d+f] = uint16(bin)
 			}
 		}
 	}
-	if d >= 2 && n*d >= gbmHistSetupParWork {
-		nw := runtime.GOMAXPROCS(0)
-		if nw > d {
-			nw = d
-		}
-		_ = parallelBuild(nw, func(c int) error {
-			binFeatures(c*d/nw, (c+1)*d/nw)
-			return nil
-		})
-	} else {
-		binFeatures(0, d)
-	}
+	// Each band needs one value column and four sorting buffers.
+	// Limit that scratch to 32 MiB or one band for very large n.
+	bands := min(runtime.GOMAXPROCS(0), d, max(1, n*d/(gbmHistSetupParWork/2)), max(1, (32<<20)/40/n))
+	parallel.Rows(bands, func(lo, hi int) { binFeatures(lo*d/bands, hi*d/bands) })
 	// One histogram buffer per recursion level (the histogram-subtraction scheme
 	// keeps the parent's histogram live while its children are grown).
 	levels := maxDepth + 1
@@ -194,7 +157,7 @@ func (b *histBuilder) leafNode(idx []int, value float64) *gbmNode {
 }
 
 // lastContrib returns the per-sample leaf values captured while growing the most
-// recent full-sample tree (see leafNode); satisfies contribGrower.
+// recent full-sample tree (see leafNode).
 func (b *histBuilder) lastContrib() []float64 { return b.contrib }
 
 // histBuildParWork gates the feature split in buildHist: fork only when the node's work —
@@ -274,9 +237,9 @@ func (b *histBuilder) buildHistBand(idx []int, buf, f0, f1 int) {
 // subHist turns buffer `par` (the parent histogram) into the LARGER child's by
 // subtracting the already-built smaller child in buffer `small` — the
 // histogram-subtraction trick that builds only one child per node.
-func (b *histBuilder) subHist(par, small int) {
+func (b *histBuilder) subHist(par, small, features int) {
 	h, sh, nb := b.hist[par], b.hist[small], b.nbins
-	for f := 0; f < b.d; f++ {
+	for f := 0; f < features; f++ {
 		base := f * nb
 		for j := 0; j <= len(b.edges[f]); j++ {
 			h[base+j].sum -= sh[base+j].sum
@@ -352,14 +315,24 @@ func (b *histBuilder) buildNode(idx []int, depth, buf int) *gbmNode {
 	// reuses buffers ≥buf+1, so the larger child's histogram in buf survives.
 	nl, nr := bestNL, m-bestNL
 	node := &gbmNode{feature: bestFeat, threshold: b.edges[bestFeat][bestBin]}
-	if nl <= nr { // small = left (buf+1), large = right (buf)
-		b.buildHist(left, buf+1)
-		b.subHist(buf, buf+1)
+	small := left
+	if nr < nl {
+		small = right
+	}
+	// Leaves use only feature zero's bin totals, in the same order as
+	// an internal node. Preserve subtraction for the larger child so
+	// the floating-point operations producing both means are unchanged.
+	if depth+1 == b.maxDepth || max(nl, nr) < 2*b.minLeaf {
+		b.buildHistBand(small, buf+1, 0, 1)
+		b.subHist(buf, buf+1, 1)
+	} else {
+		b.buildHist(small, buf+1)
+		b.subHist(buf, buf+1, b.d)
+	}
+	if nl <= nr {
 		node.left = b.buildNode(left, depth+1, buf+1)
 		node.right = b.buildNode(right, depth+1, buf)
-	} else { // small = right (buf+1), large = left (buf)
-		b.buildHist(right, buf+1)
-		b.subHist(buf, buf+1)
+	} else {
 		node.right = b.buildNode(right, depth+1, buf+1)
 		node.left = b.buildNode(left, depth+1, buf)
 	}
@@ -371,14 +344,7 @@ func (b *histBuilder) buildNode(idx []int, depth, buf int) *gbmNode {
 // returns one tree over the sample set idx.
 type gbmGrower interface {
 	grow(y []float64, idx []int) *gbmTree
-}
-
-// contribGrower is an optional gbmGrower extension: after a full-sample grow, it
-// exposes the per-sample leaf value of the tree it just built, so the boosting
-// loop can update its scores without re-walking the tree for every row. Only the
-// histogram grower implements it (it routes every sample during its bin
-// partition); the exact grower falls back to tree.root.predict.
-type contribGrower interface {
+	// Only valid when grow received the complete training set.
 	lastContrib() []float64
 }
 

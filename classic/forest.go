@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+
+	"github.com/jxsl13/goai/internal/parallel"
 )
 
 // ForestOption configures a [RandomForestClassifier] or [RandomForestRegressor]
@@ -85,13 +87,52 @@ func resolveMaxFeatures(m, d int, regression bool) int {
 	return m
 }
 
-// bootstrap draws n indices in [0,n) with replacement using the given LCG.
-func bootstrap(n int, rng *lcg) []int {
-	out := make([]int, n)
-	for i := range out {
-		out[i] = rng.intn(n)
-	}
-	return out
+// Claim each tree together with its bootstrap draws and split seed.
+// Only the draw sequence is serialized. The worker keeps its sample
+// indices until the fit completes and then reuses them for its next tree.
+func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes, d int) []forestTree {
+	n, nt := len(x), cfg.nTrees
+	regression := yf != nil
+	cfg.tree.maxFeatures = resolveMaxFeatures(cfg.maxFeatures, d, regression)
+	ranks := makeForestRanks(x, nt, cfg.tree.maxFeatures)
+	trees := make([]forestTree, nt)
+	rng := lcg{state: seedState(cfg.seed)}
+	var mu sync.Mutex
+	next := 0
+	parallel.Rows(min(nt, runtime.GOMAXPROCS(0)), func(_, _ int) {
+		gb := gatherPool.Get().(*gatherBuf)
+		defer func() {
+			clear(gb.bx)
+			gatherPool.Put(gb)
+		}()
+		gb.sample = grownTo(gb.sample, n)
+		for {
+			mu.Lock()
+			if next >= nt {
+				mu.Unlock()
+				return
+			}
+			t := next
+			next++
+			for i := range gb.sample {
+				gb.sample[i] = rng.intn(n)
+			}
+			seed := rng.next()
+			mu.Unlock()
+
+			b := cartBuilder{
+				cfg: cfg.tree, nClasses: classes, regression: regression,
+				ranks: ranks, sample: gb.sample, rng: &lcg{state: nonzero(seed)},
+			}
+			if regression {
+				b.x, b.yf = gb.takeFloat(x, yf, gb.sample)
+			} else {
+				b.x, b.yi = gb.take(x, yi, gb.sample)
+			}
+			trees[t] = b.buildForestTree(n, d)
+		}
+	})
+	return trees
 }
 
 // --- classifier ---------------------------------------------------------------
@@ -105,7 +146,7 @@ func bootstrap(n int, rng *lcg) []int {
 // prediction has lower variance than a single deep tree on noisy data. Fitting
 // is deterministic given the seed ([WithSeed]).
 type RandomForestClassifier struct {
-	trees    []*DecisionTreeClassifier
+	trees    []forestTree
 	classes  []int
 	nFeature int
 	cfg      forestConfig
@@ -134,46 +175,7 @@ func (m *RandomForestClassifier) Fit(x [][]float64, y []int) error {
 		return err
 	}
 	classes, indices := encodeLabels(y)
-	mf := resolveMaxFeatures(m.cfg.maxFeatures, d, false)
-	n := len(x)
-	nt := m.cfg.nTrees
-
-	// Pre-derive every tree's bootstrap sample and split-RNG seed sequentially
-	// from the single forest RNG, reproducing the exact draw order of the old
-	// sequential loop (per tree: n bootstrap draws, then one rng.next() seed).
-	// The trees are then built concurrently, but because each already owns a
-	// fixed sample+seed the result is bit-identical regardless of completion
-	// order — determinism is decoupled from goroutine scheduling.
-	samples, seeds := deriveTreeInputs(n, nt, m.cfg.seed)
-
-	m.trees = make([]*DecisionTreeClassifier, nt)
-	if err := parallelBuild(nt, func(t int) error {
-		// RECYCLE THE GATHER BUFFERS ACROSS TREES. Every tree materialized its own row-pointer
-		// slice and label copy — two allocations the size of the training set, once per tree,
-		// and together they were the largest single source of bytes in a forest fit.
-		//
-		// SAFE BECAUSE THE TREE KEEPS NEITHER: fitEncoded stores only the fitted root, the
-		// class set and the feature count, and the builder that holds x and y dies with the
-		// call. Both buffers are fully overwritten before they are read, so a recycled one
-		// carries nothing forward.
-		gb := gatherPool.Get().(*gatherBuf)
-		defer gatherPool.Put(gb)
-		bx, by := gb.take(x, indices, samples[t])
-		tree := NewDecisionTreeClassifier(
-			WithMaxDepth(m.cfg.tree.maxDepth),
-			WithMinSamplesSplit(m.cfg.tree.minSamplesSplit),
-			WithMinSamplesLeaf(m.cfg.tree.minSamplesLeaf),
-			WithCriterion(m.cfg.tree.criterion),
-			withMaxFeatures(mf),
-		)
-		// each tree gets its own deterministic split RNG stream
-		tree.fitEncoded(bx, by, classes, d, seeds[t])
-		m.trees[t] = tree // goroutine writes only its own slot — race-free
-		return nil
-	}); err != nil {
-		m.trees = nil
-		return err
-	}
+	m.trees = m.cfg.fitTrees(x, indices, nil, len(classes), d)
 	m.classes = classes
 	m.nFeature = d
 	return nil
@@ -211,13 +213,13 @@ func (m *RandomForestClassifier) Predict(x [][]float64) ([]int, error) {
 		width = max(1, min(16, 256/len(m.classes)))
 	}
 	var next atomic.Int64
-	_ = parallelBuild(nw, func(int) error {
+	parallel.Rows(nw, func(_, _ int) {
 		//perfscan:ignore PS6008 one vote buffer per worker, reused across claimed rows
 		votes := make([]int, width*len(m.classes))
 		for {
 			lo := int(next.Add(grain)) - grain
 			if lo >= len(x) {
-				return nil
+				return
 			}
 			hi := min(lo+grain, len(x))
 			if width > 1 {
@@ -238,7 +240,7 @@ func (m *RandomForestClassifier) vote(row []float64, votes []int) int {
 	clear(votes)
 	majority := len(m.trees)/2 + 1
 	for _, tree := range m.trees {
-		class := tree.root.predict(row).predClass
+		class := tree.predict(row).index
 		votes[class]++
 		if votes[class] == majority {
 			return m.classes[class]
@@ -251,8 +253,16 @@ func (m *RandomForestClassifier) voteRows(x [][]float64, out, votes []int) {
 	clear(votes)
 	k := len(m.classes)
 	for _, tree := range m.trees {
-		for i, row := range x {
-			votes[i*k+tree.root.predict(row).predClass]++
+		i := 0
+		for ; i+4 <= len(x); i += 4 {
+			a, b, c, d := tree.four(x[i:])
+			votes[i*k+a.index]++
+			votes[(i+1)*k+b.index]++
+			votes[(i+2)*k+c.index]++
+			votes[(i+3)*k+d.index]++
+		}
+		for ; i < len(x); i++ {
+			votes[i*k+tree.predict(x[i]).index]++
 		}
 	}
 	for i := range x {
@@ -277,7 +287,7 @@ func mostVotes(votes []int) int {
 // §C18). Each tree is fit on a bootstrap sample and considers a random d/3-sized
 // feature subset at each split; Predict averages the tree outputs.
 type RandomForestRegressor struct {
-	trees    []*DecisionTreeRegressor
+	trees    []forestTree
 	nFeature int
 	cfg      forestConfig
 }
@@ -302,36 +312,7 @@ func (m *RandomForestRegressor) Fit(x [][]float64, y []float64) error {
 	if err != nil {
 		return err
 	}
-	mf := resolveMaxFeatures(m.cfg.maxFeatures, d, true)
-	n := len(x)
-	nt := m.cfg.nTrees
-
-	// Same deterministic pre-derivation as the classifier: fix each tree's
-	// bootstrap sample and split seed in RNG-draw order, then build in parallel.
-	samples, seeds := deriveTreeInputs(n, nt, m.cfg.seed)
-
-	m.trees = make([]*DecisionTreeRegressor, nt)
-	if err := parallelBuild(nt, func(t int) error {
-		// The regressor's trees recycle the same way, for the same reason and under the same
-		// retention argument as the classifier's above.
-		gb := gatherPool.Get().(*gatherBuf)
-		defer gatherPool.Put(gb)
-		bx, by := gb.takeFloat(x, y, samples[t])
-		tree := NewDecisionTreeRegressor(
-			WithMaxDepth(m.cfg.tree.maxDepth),
-			WithMinSamplesSplit(m.cfg.tree.minSamplesSplit),
-			WithMinSamplesLeaf(m.cfg.tree.minSamplesLeaf),
-			withMaxFeatures(mf),
-		)
-		if err := tree.fitWithSeed(bx, by, seeds[t]); err != nil {
-			return err
-		}
-		m.trees[t] = tree // goroutine writes only its own slot — race-free
-		return nil
-	}); err != nil {
-		m.trees = nil
-		return err
-	}
+	m.trees = m.cfg.fitTrees(x, nil, y, 0, d)
 	m.nFeature = d
 	return nil
 }
@@ -348,63 +329,39 @@ func (m *RandomForestRegressor) Predict(x [][]float64) ([]float64, error) {
 		}
 	}
 	out := make([]float64, len(x))
-	// Single-row tree walk avoids the per-(sample,tree) wrapper/result allocation; each row
-	// sums in tree order then divides — no shared scratch (s is local, cartNode.predict is
-	// pure), so chunk-parallel across GOMAXPROCS is bit-identical (each out[i] disjoint).
-	// Serial below a small work threshold.
-	predictRow := func(i int) {
-		var s float64
-		//perfscan:ignore PS3010 goroutine job-dispatch worker loop, not a compute kernel
-		for _, tree := range m.trees {
-			s += tree.root.predict(x[i]).value
+	// Walk one tree over a short block before moving on. Each row
+	// still sees its trees in ascending order, with the same final division.
+	work := func(lo, hi int) {
+		for start := lo; start < hi; start += 32 {
+			end := min(start+32, hi)
+			rows, values := x[start:end], out[start:end]
+			for _, tree := range m.trees {
+				i := 0
+				for ; i+4 <= len(rows); i += 4 {
+					a, b, c, d := tree.four(rows[i:])
+					values[i] += a.value
+					values[i+1] += b.value
+					values[i+2] += c.value
+					values[i+3] += d.value
+				}
+				for ; i < len(rows); i++ {
+					values[i] += tree.predict(rows[i]).value
+				}
+			}
+			for i := range values {
+				values[i] /= float64(len(m.trees))
+			}
 		}
-		out[i] = s / float64(len(m.trees))
 	}
-	nw := runtime.GOMAXPROCS(0)
-	if nw > len(x) {
-		nw = len(x)
+	if len(x)*len(m.trees) < 1<<13 || runtime.GOMAXPROCS(0) == 1 {
+		work(0, len(x))
+	} else {
+		parallel.Rows(len(x), work)
 	}
-	if nw <= 1 || len(x)*len(m.trees) < 1<<13 {
-		for i := range x {
-			predictRow(i)
-		}
-		return out, nil
-	}
-	csz := (len(x) + nw - 1) / nw
-	_ = parallelBuild(nw, func(c int) error {
-		lo := c * csz
-		hi := lo + csz
-		if hi > len(x) {
-			hi = len(x)
-		}
-		for i := lo; i < hi; i++ {
-			predictRow(i)
-		}
-		return nil
-	})
 	return out, nil
 }
 
 // --- helpers ------------------------------------------------------------------
-
-// deriveTreeInputs pre-computes, sequentially from a single forest RNG, each
-// tree's bootstrap sample and per-tree split seed. It reproduces the exact draw
-// order of the original sequential Fit loop — for every tree, n bootstrap draws
-// followed by one rng.next() seed — so the parallel build produces bit-identical
-// trees to the sequential forest for the same seed. Doing all RNG consumption up
-// front (not inside the goroutines) is what keeps determinism independent of
-// goroutine scheduling.
-func deriveTreeInputs(n, nTrees int, seed int64) (samples [][]int, seeds []uint64) {
-	rng := &lcg{state: seedState(seed)}
-	samples = make([][]int, nTrees)
-	seeds = make([]uint64, nTrees)
-	//perfscan:ignore PS3065 gatherFloat row-pointer copy, once-per-tree bootstrap setup
-	for t := 0; t < nTrees; t++ {
-		samples[t] = bootstrap(n, rng)
-		seeds[t] = rng.next()
-	}
-	return samples, seeds
-}
 
 // parallelBuild runs work(t) for t in [0,n) across a bounded pool of
 // GOMAXPROCS workers. Each invocation is independent and must write only its own
@@ -485,9 +442,10 @@ func seedState(seed int64) uint64 {
 
 // gatherBuf is one tree's row-pointer and label scratch, recycled across trees.
 type gatherBuf struct {
-	bx  [][]float64
-	by  []int
-	byf []float64
+	sample []int
+	bx     [][]float64
+	by     []int
+	byf    []float64
 }
 
 var gatherPool = sync.Pool{New: func() any { return &gatherBuf{} }}
@@ -509,16 +467,6 @@ func (g *gatherBuf) take(x [][]float64, y []int, idx []int) ([][]float64, []int)
 	return bx, by
 }
 
-func gatherInt(x [][]float64, y []int, idx []int) ([][]float64, []int) {
-	bx := make([][]float64, len(idx))
-	by := make([]int, len(idx))
-	for i, j := range idx {
-		bx[i] = x[j]
-		by[i] = y[j]
-	}
-	return bx, by
-}
-
 // takeFloat is take for a float target. It keeps its own label buffer rather than reinterpreting
 // the integer one, so a buffer recycled between a classifier and a regressor cannot alias.
 func (g *gatherBuf) takeFloat(x [][]float64, y []float64, idx []int) ([][]float64, []float64) {
@@ -529,16 +477,6 @@ func (g *gatherBuf) takeFloat(x [][]float64, y []float64, idx []int) ([][]float6
 		g.byf = make([]float64, len(idx))
 	}
 	bx, by := g.bx[:len(idx)], g.byf[:len(idx)]
-	for i, j := range idx {
-		bx[i] = x[j]
-		by[i] = y[j]
-	}
-	return bx, by
-}
-
-func gatherFloat(x [][]float64, y []float64, idx []int) ([][]float64, []float64) {
-	bx := make([][]float64, len(idx))
-	by := make([]float64, len(idx))
 	for i, j := range idx {
 		bx[i] = x[j]
 		by[i] = y[j]

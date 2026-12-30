@@ -1086,6 +1086,12 @@ Other kernels vs the same-box incumbents:
 
 ## 5. Classical ML — vs scikit-learn
 
+On M2 Pro, the 100-tree random forest classifier fit 3.48× as fast as
+scikit-learn with all cores and scored 91.30% versus 91.13% accuracy.
+Histogram boosting predicted 1.46× as fast as all-core XGBoost on the
+same 8,192 held-out rows, with 88.43% versus 91.54% accuracy.
+[Tree and ensemble timings, quality checks and memory costs](internal/benchcompare/leadership/evidence/m2-ensemble-20261230/README.md)
+
 On five PCA fixtures, GoAI was 2.22–7.50× as fast as scikit-learn's
 full SVD on M2 Pro. The automatic solver was faster than GoAI on both tall
 matrices. GoAI led by 2.20–6.24× on the three wide matrices.

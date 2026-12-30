@@ -95,10 +95,6 @@ func WithMinSamplesLeaf(n int) TreeOption {
 // (default) or [Entropy]; regressors always use [MSE] and ignore this option.
 func WithCriterion(cr Criterion) TreeOption { return func(c *cartConfig) { c.criterion = cr } }
 
-// withMaxFeatures (unexported) restricts each split to a random subset of
-// features — used by the random forest to decorrelate trees. 0 means all.
-func withMaxFeatures(m int) TreeOption { return func(c *cartConfig) { c.maxFeatures = m } }
-
 // cartNode is one node of a fitted tree. Internal nodes carry a (feature,
 // threshold) test; leaves carry a prediction.
 type cartNode struct {
@@ -146,6 +142,8 @@ func nonzero(s uint64) uint64 {
 // splits, because thresholds only ever fall between DISTINCT adjacent values, so
 // the ordering of tied values never affects a split decision.
 type cartBuilder struct {
+	ranks      *forestRanks
+	sample     []int
 	x          [][]float64
 	yi         []int     // class indices (classification)
 	yf         []float64 // targets (regression)
@@ -171,7 +169,6 @@ type cartBuilder struct {
 	featPool   []int      // reused pool for feature subsampling (maxFeatures>0)
 	featSub    []int      // reused subsample result (maxFeatures>0)
 	sortBuf    []int      // reused per-feature sort scratch for the subsampled path
-	partIdx    []int      // reused right-side buffer for buildIdx's in-place partition
 	nodeSlab   []cartNode // current node chunk; see newNode
 	// radix-sort scratch (reused): keys = order-preserving u64 of the feature value,
 	// tmpI/tmpK = ping-pong buffers for the 8-pass LSD radix (replaces the sort.Slice
@@ -197,16 +194,17 @@ type cartBuilder struct {
 // A random forest built 7 of these per tree and threw them away: initIdx was 32% of the fit's
 // allocated bytes.
 type cartScratch struct {
-	sortBuf   []int
-	radixKeys []uint64
-	radixTmpI []int
-	radixTmpK []uint64
-	sweepVals []float64
-	keyByID   []float64
-	partIdx   []int
-	idxBuf    []int
-	totCnt    []int
-	leftCnt   []int
+	nodes             forestTree
+	sortBuf           []int
+	radixKeys         []uint64
+	radixTmpI         []int
+	radixTmpK         []uint64
+	sweepVals         []float64
+	keyByID           []float64
+	featPool, featSub []int
+	idxBuf            []int
+	totCnt            []int
+	leftCnt           []int
 	// clogc[c] = c·ln c, and its entries do NOT depend on n — a table built for a bigger
 	// tree stays exactly right for a smaller one, so it is only ever extended.
 	clogc []float64
@@ -223,8 +221,7 @@ func grownTo[T any](s []T, n int) []T {
 	return make([]T, n)
 }
 
-// release returns the builder's scratch to the pool. Safe because nothing the fit keeps — the
-// node slab and the values inside the nodes — points into any of these buffers.
+// release returns scratch after the forest has copied its final nodes.
 func (b *cartBuilder) release() {
 	if b.scratch != nil {
 		cartScratchPool.Put(b.scratch)
@@ -259,13 +256,16 @@ func (b *cartBuilder) initIdx(n int) {
 	sc.sortBuf = grownTo(sc.sortBuf, n)
 	sc.radixKeys = grownTo(sc.radixKeys, n)
 	sc.radixTmpI = grownTo(sc.radixTmpI, n)
-	sc.radixTmpK = grownTo(sc.radixTmpK, n)
+	if b.ranks == nil {
+		sc.radixTmpK = grownTo(sc.radixTmpK, n)
+	}
 	sc.sweepVals = grownTo(sc.sweepVals, n)
 	sc.keyByID = grownTo(sc.keyByID, n)
-	sc.partIdx = grownTo(sc.partIdx, n)
+	sc.featPool = grownTo(sc.featPool, len(b.x[0]))
+	sc.featSub = grownTo(sc.featSub, b.cfg.maxFeatures)
+	b.featPool, b.featSub = sc.featPool, sc.featSub
 	b.sortBuf, b.radixKeys, b.radixTmpI = sc.sortBuf, sc.radixKeys, sc.radixTmpI
 	b.radixTmpK, b.sweepVals, b.keyByID = sc.radixTmpK, sc.sweepVals, sc.keyByID
-	b.partIdx = sc.partIdx
 	b.buildCLogC(n)
 }
 
@@ -360,6 +360,10 @@ func (b *cartBuilder) radixByFeature(order []int, ff int) {
 		})
 		return
 	}
+	if b.ranks != nil {
+		b.sortRanks(order, ff)
+		return
+	}
 	k := b.radixKeys[:n]
 	for i, id := range order {
 		u := math.Float64bits(b.x[id][ff])
@@ -451,13 +455,15 @@ func (b *cartBuilder) initColumns(n, d int) {
 	// for radix indices until all column sorts have finished.
 	sortWorkers := min(workers, max(1, len(base)/treeSplitParWork))
 	parallel.Rows(sortWorkers, func(lo, hi int) {
-		sorter := cartBuilder{x: b.x}
+		sorter := cartBuilder{x: b.x, ranks: b.ranks, sample: b.sample}
 		if n < treeRadixCutoff {
 			sorter.keyByID = b.sweepValsW[lo]
 		} else {
 			sorter.radixTmpI = b.partW[lo]
 			sorter.radixKeys = make([]uint64, n)
-			sorter.radixTmpK = make([]uint64, n)
+			if b.ranks == nil {
+				sorter.radixTmpK = make([]uint64, n)
+			}
 		}
 		for f := lo * d / sortWorkers; f < hi*d/sortWorkers; f++ {
 			col := base[f*n : (f+1)*n : (f+1)*n]
@@ -510,13 +516,14 @@ func (b *cartBuilder) partition(start, end, feat int, thr float64) int {
 		copy(col[left:], part[:right])
 	}
 	if len(b.partW) > 1 && d > 1 && d*(end-start) >= treeSplitParWork {
-		_ = parallelBuild(len(b.partW), func(c int) error {
-			f0 := c * d / len(b.partW)
-			f1 := (c + 1) * d / len(b.partW)
-			for f := f0; f < f1; f++ {
-				one(f, b.partW[c])
+		parallel.Rows(len(b.partW), func(lo, hi int) {
+			for c := lo; c < hi; c++ {
+				f0 := c * d / len(b.partW)
+				f1 := (c + 1) * d / len(b.partW)
+				for f := f0; f < f1; f++ {
+					one(f, b.partW[c])
+				}
 			}
-			return nil
 		})
 		return mid
 	}
@@ -562,7 +569,7 @@ func (b *cartBuilder) build(start, end, depth int) *cartNode {
 	var imp float64
 	if b.regression {
 		node.value = b.mean(samples)
-		imp = b.impurity(samples)
+		imp = b.variance(samples, node.value)
 	} else {
 		// Fuse the leaf-class and impurity histograms: both scanned samples to
 		// rebuild the identical totCnt. classifyCounts does it once.
@@ -622,16 +629,16 @@ func (b *cartBuilder) newNode() *cartNode {
 // only the sampled features at each node (cheaper than maintaining all d presort
 // columns when only √d are examined per split). Split decisions and the RNG
 // feature-subsample sequence are identical to the original builder, so forest
-// goldens stay bit-exact; only the sort/count buffers are now reused.
-func (b *cartBuilder) buildIdx(idx []int, depth int) *cartNode {
+// goldens stay bit-exact.
+func (b *cartBuilder) buildIdx(idx []int, depth int) forestNode {
 	n := len(idx)
-	node := b.newNode()
+	var node forestNode
 	var imp float64
 	if b.regression {
 		node.value = b.mean(idx)
-		imp = b.impurity(idx)
+		imp = b.variance(idx, node.value)
 	} else {
-		node.predClass, imp = b.classifyCounts(idx)
+		node.index, imp = b.classifyCounts(idx)
 	}
 
 	pure := imp <= 1e-12
@@ -647,20 +654,10 @@ func (b *cartBuilder) buildIdx(idx []int, depth int) *cartNode {
 		return node
 	}
 
-	// Partition idx IN PLACE, using one reused buffer for the right side instead of allocating
-	// two per node. Two allocations per node is a per-NODE cost, so it scales with the tree: it
-	// was 44% of what a random-forest fit still allocated after the sort fix.
-	//
-	// Writing idx[mid] while ranging over idx is safe because mid never exceeds the read
-	// position — it only advances on a write, and every write consumes a value already read. The
-	// left side keeps its relative order by construction and the right side is copied back in
-	// order, so both sides hold exactly the sequences the two appends produced. Split decisions
-	// depend on the SET at a node, and the sweep sorts each feature anyway, so this is
-	// bit-identical on the goldens.
-	if cap(b.partIdx) < n {
-		b.partIdx = make([]int, n)
-	}
-	rbuf := b.partIdx[:n]
+	// Sorting is finished. Reuse its temporary buffer for the right
+	// child while compacting the left child into the consumed prefix.
+	// Copy the right child back before descending so both orders survive.
+	rbuf := b.radixTmpI[:n]
 	mid, r := 0, 0
 	for _, i := range idx {
 		if b.x[i][feat] <= thr {
@@ -673,12 +670,14 @@ func (b *cartBuilder) buildIdx(idx []int, depth int) *cartNode {
 	}
 	copy(idx[mid:], rbuf[:r])
 	left, right := idx[:mid], idx[mid:]
-	node.leaf = false
-	node.feature = feat
-	node.threshold = thr
-	node.left = b.buildIdx(left, depth+1)
-	node.right = b.buildIdx(right, depth+1)
-	return node
+	// Reserve adjacent slots before descending. Recursion can grow the
+	// slice, so write through the current header once both children return.
+	slot := len(b.scratch.nodes)
+	b.scratch.nodes = append(b.scratch.nodes, forestNode{}, forestNode{})
+	leftNode := b.buildIdx(left, depth+1)
+	rightNode := b.buildIdx(right, depth+1)
+	b.scratch.nodes[slot], b.scratch.nodes[slot+1] = leftNode, rightNode
+	return forestNode{left: slot, index: feat, value: thr}
 }
 
 // bestSplitIdx finds the best split over an explicit index slice, sorting each
@@ -687,21 +686,13 @@ func (b *cartBuilder) bestSplitIdx(idx []int) (feat int, thr float64, ok bool) {
 	d := len(b.x[0])
 	bestCost := math.Inf(1)
 	minLeaf := b.cfg.minSamplesLeaf
-	var total []int
-	if !b.regression {
-		total = b.totCnt
-		for k := range total {
-			total[k] = 0
-		}
-		for _, i := range idx {
-			total[b.yi[i]]++
-		}
-	}
+	// classifyCounts has already filled the histogram for this node.
+	// Sweeps only read it, and recursion starts after all sweeps finish.
+	total := b.totCnt
 	for _, f := range b.candidateFeatures(d) {
 		order := b.sortBuf[:len(idx)]
 		copy(order, idx)
-		ff := f
-		b.radixByFeature(order, ff)
+		b.radixByFeature(order, f)
 		cost, cut, found := b.sweep(order, f, minLeaf, total)
 		if found && cost < bestCost {
 			bestCost = cost
@@ -767,16 +758,9 @@ func (b *cartBuilder) bestSplit(start, end int) (feat int, thr float64, ok bool)
 	bestCost := math.Inf(1)
 	minLeaf := b.cfg.minSamplesLeaf
 	feats := b.candidateFeatures(d)
-	var total []int
-	if !b.regression && len(feats) > 0 {
-		total = b.totCnt
-		for k := range total {
-			total[k] = 0
-		}
-		for _, i := range b.cols[feats[0]][start:end] { // any feature's order is the same sample set
-			total[b.yi[i]]++
-		}
-	}
+	// classifyCounts has already filled the histogram for this node.
+	// Sweeps only read it, and recursion starts after all sweeps finish.
+	total := b.totCnt
 	// FEATURES ARE INDEPENDENT at a node: each sweep reads its own presorted column plus the
 	// shared read-only y, and writes only its own scratch. The GBM builder has fanned this out
 	// since it was written; the CART builder never did, and a whole tree fit scaled at 1.01x
@@ -831,25 +815,26 @@ func (b *cartBuilder) bestSplitParallel(feats []int, start, end, minLeaf int,
 		ok   bool
 	}
 	out := make([]winner, nw)
-	_ = parallelBuild(nw, func(c int) error {
-		f0 := c * len(feats) / nw
-		f1 := (c + 1) * len(feats) / nw
-		w := winner{cost: math.Inf(1)}
-		for _, f := range feats[f0:f1] {
-			order := b.cols[f][start:end]
-			cost, cut, found := b.sweepInto(order, f, minLeaf, total, b.sweepValsW[c], b.leftCntW[c])
-			if found && cost < w.cost {
-				a := b.x[order[cut-1]][f]
-				cv := b.x[order[cut]][f]
-				t := (a + cv) / 2
-				if t == cv || math.IsInf(t, 0) {
-					t = a
+	parallel.Rows(nw, func(lo, hi int) {
+		for c := lo; c < hi; c++ {
+			f0 := c * len(feats) / nw
+			f1 := (c + 1) * len(feats) / nw
+			w := winner{cost: math.Inf(1)}
+			for _, f := range feats[f0:f1] {
+				order := b.cols[f][start:end]
+				cost, cut, found := b.sweepInto(order, f, minLeaf, total, b.sweepValsW[c], b.leftCntW[c])
+				if found && cost < w.cost {
+					a := b.x[order[cut-1]][f]
+					cv := b.x[order[cut]][f]
+					t := (a + cv) / 2
+					if t == cv || math.IsInf(t, 0) {
+						t = a
+					}
+					w = winner{cost: cost, feat: f, thr: t, ok: true}
 				}
-				w = winner{cost: cost, feat: f, thr: t, ok: true}
 			}
+			out[c] = w
 		}
-		out[c] = w
-		return nil
 	})
 	bestCost := math.Inf(1)
 	for _, w := range out { // ascending chunk order, strict < ⇒ lowest feature wins ties
@@ -1065,13 +1050,7 @@ func (b *cartBuilder) classifyCounts(idx []int) (predClass int, imp float64) {
 // stopping rule).
 func (b *cartBuilder) impurity(idx []int) float64 {
 	if b.regression {
-		m := b.mean(idx)
-		var v float64
-		for _, i := range idx {
-			d := b.yf[i] - m
-			v += d * d
-		}
-		return v / float64(len(idx))
+		return b.variance(idx, b.mean(idx))
 	}
 	counts := b.totCnt
 	for k := range counts {
@@ -1081,6 +1060,15 @@ func (b *cartBuilder) impurity(idx []int) float64 {
 		counts[b.yi[i]]++
 	}
 	return b.impurityCounts(counts, len(idx))
+}
+
+func (b *cartBuilder) variance(idx []int, mean float64) float64 {
+	var v float64
+	for _, i := range idx {
+		delta := b.yf[i] - mean
+		v += delta * delta
+	}
+	return v / float64(len(idx))
 }
 
 func (b *cartBuilder) mean(idx []int) float64 {
@@ -1164,24 +1152,12 @@ func (m *DecisionTreeClassifier) Fit(x [][]float64, y []int) error {
 		return err
 	}
 	classes, indices := encodeLabels(y)
-	m.fitEncoded(x, indices, classes, d, 0x9e3779b97f4a7c15)
-	return nil
-}
-
-// fitEncoded builds a tree from validated rows and labels indexed into classes.
-// A forest uses the same class indices for all its bootstrap samples.
-func (m *DecisionTreeClassifier) fitEncoded(x [][]float64, yi, classes []int, d int, seed uint64) {
-	b := &cartBuilder{x: x, yi: yi, nClasses: len(classes), cfg: m.cfg, rng: &lcg{state: nonzero(seed)}}
-	if b.subsampled(d) {
-		b.initIdx(len(x))
-		defer b.release()
-		m.root = b.buildIdx(b.allIdx(len(x)), 0)
-	} else {
-		b.initColumns(len(x), d)
-		m.root = b.build(0, len(x), 0)
-	}
+	b := cartBuilder{x: x, yi: indices, nClasses: len(classes), cfg: m.cfg}
+	b.initColumns(len(x), d)
+	m.root = b.build(0, len(x), 0)
 	m.classes = classes
 	m.nFeature = d
+	return nil
 }
 
 // Predict returns the predicted label for each row of X. It errors if called
@@ -1233,25 +1209,13 @@ func NewDecisionTreeRegressor(opts ...TreeOption) *DecisionTreeRegressor {
 // Fit grows the tree from X[n][d] and real targets y[n]. Errors on empty or
 // mismatched input.
 func (m *DecisionTreeRegressor) Fit(x [][]float64, y []float64) error {
-	return m.fitWithSeed(x, y, 0x9e3779b97f4a7c15)
-}
-
-// fitWithSeed grows the regressor with a caller-supplied split RNG seed. Used by
-// RandomForestRegressor so each tree gets an independent, deterministic stream.
-func (m *DecisionTreeRegressor) fitWithSeed(x [][]float64, y []float64, seed uint64) error {
 	d, err := validateXY(x, len(x), len(y))
 	if err != nil {
 		return err
 	}
-	b := &cartBuilder{x: x, yf: y, regression: true, cfg: m.cfg, rng: &lcg{state: nonzero(seed)}}
-	if b.subsampled(d) {
-		b.initIdx(len(x))
-		defer b.release()
-		m.root = b.buildIdx(b.allIdx(len(x)), 0)
-	} else {
-		b.initColumns(len(x), d)
-		m.root = b.build(0, len(x), 0)
-	}
+	b := cartBuilder{x: x, yf: y, regression: true, cfg: m.cfg}
+	b.initColumns(len(x), d)
+	m.root = b.build(0, len(x), 0)
 	m.nFeature = d
 	return nil
 }
