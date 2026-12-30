@@ -12,6 +12,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 - Vectorized the output check for widened F32 AMX matrix products. The six-layer M2 Pro GPT forward and backward benchmark took 6.28% less time.
 
+- Reduced GaLore and Q-GaLore optimizer memory traffic by reading dense gradients directly and applying projected updates in tiles. [M2 Pro measurements](docs/benchmarking.md#galore-and-q-galore-on-apple-m2-pro-2026-12-30) include fixed-basis and refresh workloads.
+
 - Reduced CPU adapter training time by skipping unused matrix gradients in `BackwardOnce`, decoding NF4 directly into F32 and F64 tensors, and parallelizing DoRA column reductions. [M2 Pro adapter benchmarks](docs/benchmarking.md#cpu-adapter-training-on-apple-m2-pro-2026-12-30) include the PyTorch LoRA comparison.
 
 - Let optional M2 Pro MLX4 expert replays borrow uncommitted KV capacity. Fully automatic sizing now retains at least 90% of context and pool capacity. At a 230000-token minimum, eight-client Qwen3.6-35B-A3B repeats reached first text for everyone in 59.8 ms versus 2193.9 ms. KV growth can evict replays (#1928).
