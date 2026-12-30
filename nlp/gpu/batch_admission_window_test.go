@@ -159,7 +159,7 @@ func TestPromptPeerWindow(t *testing.T) {
 					s.admit(&batchIteration{pressureAt: 1}, []*scheduledBatchRequest{{}})
 				} else {
 					s.mu.Lock()
-					s.waitForPromptPeers(lastShared)
+					s.waitForPromptPeers(lastShared, false)
 					s.mu.Unlock()
 				}
 				if elapsed := time.Since(start); elapsed != tc.want {
@@ -313,7 +313,7 @@ func TestDenseBurstDeadline(t *testing.T) {
 					}()
 				}
 				s.mu.Lock()
-				s.waitForPromptPeers(start)
+				s.waitForPromptPeers(start, false)
 				s.mu.Unlock()
 				if elapsed := time.Since(start); elapsed != tc.wait {
 					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
@@ -380,7 +380,7 @@ func TestDenseBurstSeparateScoring(t *testing.T) {
 				start := time.Now()
 				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), promptLen: tc.length, submitted: start}
 				s.mu.Lock()
-				s.waitForPromptPeers(start)
+				s.waitForPromptPeers(start, false)
 				s.mu.Unlock()
 				if elapsed := time.Since(start); elapsed != tc.wait {
 					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
@@ -435,7 +435,7 @@ func TestDenseBurstRestoredRows(t *testing.T) {
 				first := &scheduledBatchRequest{ctx: t.Context(), history: history, promptLen: len(history), reusePrompt: tc.reuse, submitted: start}
 				s := &BatchScheduler{dec: d, waiting: []*scheduledBatchRequest{first, {}, {}}, cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: 512}}
 				s.mu.Lock()
-				s.waitForPromptPeers(start)
+				s.waitForPromptPeers(start, false)
 				s.mu.Unlock()
 				if elapsed := time.Since(start); elapsed != tc.wait {
 					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
@@ -556,7 +556,7 @@ func TestQwen3PromptWindow(t *testing.T) {
 				d.prefixes[0].live = make([]int, tc.cached)
 				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), history: make([]int, tc.length), promptLen: tc.length, reusePrompt: tc.name != "suffix-disabled", submitted: start}
 				s.mu.Lock()
-				s.waitForPromptPeers(start.Add(-time.Second))
+				s.waitForPromptPeers(start.Add(-time.Second), false)
 				s.mu.Unlock()
 				if got := time.Since(start); got != tc.want {
 					t.Fatalf("waited %v, want %v", got, tc.want)
@@ -618,6 +618,54 @@ func TestQwen3PromptScoring(t *testing.T) {
 			if got := step.canSampleTogether(running, tc.budget, 512); got != tc.want {
 				t.Fatalf("joint scoring %v, want %v", got, tc.want)
 			}
+		})
+	}
+}
+
+func TestDenseSharedPageWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		length, budget int
+		previous       bool
+		keys           []int
+		want           time.Duration
+	}{
+		{"independent", 56, 256, false, []int{1, 2, 3}, 0},
+		{"previous", 56, 256, true, []int{1}, 500 * time.Microsecond},
+		{"no-repeat", 56, 256, true, []int{1, 2, 3}, 500 * time.Microsecond},
+		{"pair", 56, 256, false, []int{1, 1}, 500 * time.Microsecond},
+		{"interleaved", 56, 256, false, []int{1, 2, 1}, 3 * time.Millisecond},
+		{"small", 40, 256, true, []int{1, 2, 1}, 0},
+		{"large", 129, 512, true, []int{1, 2, 1}, 0},
+		{"budget", 56, 111, true, []int{1, 2, 1}, 0},
+		{"phi", 56, 256, false, []int{1, 2, 1}, 3 * time.Millisecond},
+		{"unmeasured", 56, 256, true, []int{1, 2, 1}, 0},
+		{"full", 56, 256, true, []int{1, 2, 1, 2, 1, 2, 1, 2}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &batchedMetalDecoder{model: &Decoder{d: 4096}, shortPrefillTile: 64, firstPageRows: 17,
+					slots: make([]*metalBatchSequence, 16), paged: &metalPagedKV{}}
+				switch tc.name {
+				case "phi":
+					d.model.d, d.shortPrefillTile, d.firstPageRows = 3072, 0, 31
+				case "unmeasured":
+					d.firstPageRows = 0
+				}
+				s := &BatchScheduler{dec: d, cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: tc.budget}}
+				start := time.Now()
+				for _, key := range tc.keys {
+					tokens := make([]int, tc.length)
+					tokens[0] = key
+					s.waiting = append(s.waiting, &scheduledBatchRequest{ctx: t.Context(), history: tokens, promptLen: tc.length, reusePrompt: true, submitted: start})
+				}
+				s.mu.Lock()
+				s.waitForPromptPeers(start, tc.previous)
+				s.mu.Unlock()
+				if got := time.Since(start); got != tc.want {
+					t.Fatalf("waited %v, want %v", got, tc.want)
+				}
+			})
 		})
 	}
 }

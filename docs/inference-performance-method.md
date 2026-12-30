@@ -2026,6 +2026,12 @@ Compare complete output and response time in both cases.
      before blaming cached state. Test overlapping prompts in
      shuffled order, with all clients queued and over HTTP.
      [Nested prompt prefill](perf-notes-calibration.md#nested-prompt-prefill).
+185. Interleave several independent prefix chains in one burst.
+     Hold client count constant while varying the number of
+     chains. Separate leader selection from arrival timing.
+     Include unrelated streams and compare first, mean and
+     last client latency before extending a collection deadline.
+     [Interleaved nested prompts](perf-notes-calibration.md#interleaved-nested-prompts).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

@@ -1611,6 +1611,33 @@ func TestDenseNestedPrompts(t *testing.T) {
 	}
 }
 
+func TestDenseNestedPromptGroups(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 8, 512)
+	for _, short := range []int{44, 56, 62, 80, 120} {
+		var prompts [][]int
+		var cached []int
+		for i, extra := range []int{1, 3, 2, 1, 3, 0, 0, 2} {
+			n := short + extra
+			ids := make([]int, n+1)
+			for j := range n {
+				ids[j] = 1000 + short*100 + j
+			}
+			ids[0] += i % 2
+			ids[n] = 13
+			prompts = append(prompts, ids)
+			if extra == 3 {
+				n = 0
+			}
+			cached = append(cached, n)
+		}
+		checkDenseForkLengths(t, b, prompts, denseForkReference(t, b, prompts), cached)
+	}
+}
+
 func checkDenseForkLengths(t *testing.T, b *batchedMetalDecoder, prompts [][]int, want [][]float32, cached []int) {
 	t.Helper()
 	s, err := newBatchScheduler(b, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
@@ -2181,6 +2208,14 @@ func TestDenseDisplacedBranches(t *testing.T) {
 // Queue the entire burst before starting the scheduler so arrival
 // timing cannot hide redundant work inside the final shared page.
 func BenchmarkDenseNestedPrompts(b *testing.B) {
+	benchmarkDenseNestedPrompts(b, 1)
+}
+
+func BenchmarkDenseNestedPromptGroups(b *testing.B) {
+	benchmarkDenseNestedPrompts(b, 2)
+}
+
+func benchmarkDenseNestedPrompts(b *testing.B, groups int) {
 	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		b.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
@@ -2200,11 +2235,11 @@ func BenchmarkDenseNestedPrompts(b *testing.B) {
 					b.Fatal(err)
 				}
 				s.borrowed = true
-				seed++
+				seed += groups
 				var streams [clients]*BatchStream
 				for i := range streams {
-					p := make([]int, tc.short+i+1)
-					p[0], p[len(p)-1] = seed, 13
+					p := make([]int, tc.short+i/groups+1)
+					p[0], p[len(p)-1] = seed+i%groups, 13
 					streams[i], err = s.Submit(b.Context(), BatchRequest{Prompt: p, MaxNew: 1})
 					if err != nil {
 						b.Fatal(err)
@@ -2219,7 +2254,7 @@ func BenchmarkDenseNestedPrompts(b *testing.B) {
 				}
 				s.Close()
 				m := s.Metrics()
-				if m.PrefillTokens+m.PrefillTokensReused != uint64(clients*tc.short+clients*(clients-1)/2) {
+				if m.PrefillTokens+m.PrefillTokensReused != uint64(clients*tc.short+clients*(clients/groups-1)/2) {
 					b.Fatalf("unexpected row accounting: %+v", m)
 				}
 				rows += m.PrefillTokens

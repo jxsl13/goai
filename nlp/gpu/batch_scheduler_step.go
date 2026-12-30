@@ -161,6 +161,7 @@ type batchIteration struct {
 	prefixForks       []promptPrefixFork
 	saveShared        bool      // save a checkpoint inside a short system prompt
 	mergeRows         int       // most prompt rows in a pass with merged experts
+	sharedPage        bool      // the previous burst copied a full prompt page
 	lastShared        time.Time // last step with several requests
 	mergeChunk        int       // chunk size of the current merged pass, or zero
 }
@@ -395,9 +396,28 @@ func (d *batchedMetalDecoder) qwen3PromptPeers() bool {
 		d.paged != nil && !d.paged.layout.q8 && (d.model.d == 2560 || d.model.d == 4096)
 }
 
+// Inspect at most seven waiting requests. A common page justifies
+// extending the deadline even when unrelated clients are interleaved.
+func sharedOpening(waiting []*scheduledBatchRequest) bool {
+	eligible := func(r *scheduledBatchRequest) bool {
+		return r.reusePrompt && r.batchPrompt() && len(r.history) > sharedPromptBlock
+	}
+	for i, r := range waiting {
+		if !eligible(r) {
+			continue
+		}
+		for _, peer := range waiting[:i] {
+			if eligible(peer) && slices.Equal(peer.history[:sharedPromptBlock], r.history[:sharedPromptBlock]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // waitForPromptPeers lets simultaneous prompts share weight reads.
 // Called with s.mu held only when idle. All deadlines start at the first submission.
-func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
+func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time, sharedPage bool) {
 	d, ok := s.dec.(*batchedMetalDecoder)
 	if !ok || d.model == nil || len(d.slots) < 2 || len(s.waiting) >= len(d.slots) {
 		return
@@ -406,6 +426,11 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	target := len(d.slots)
 	window := 500 * time.Microsecond
 	extendAt := 2
+	shortQwen := d.qwen3PromptPeers()
+	// One full page, eight partial rows and a sampling row.
+	pageBurst := d.firstPageRows != 0 && first.reusePrompt &&
+		first.promptLen >= sharedPromptBlock+8+1 && first.promptLen <= 128
+	collectPages := false
 	if d.model.denseQwen35() && d.sampleRowLimit > 0 {
 		// A lone request after an idle period starts immediately. Collect
 		// peers only when a burst is queued or streams just ran together.
@@ -445,7 +470,7 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 		if rows == metalBatchTile || target > 8 && (first.promptLen <= 9 || rows == denseBurstRows) {
 			window = 3 * time.Millisecond
 		}
-	} else if d.qwen3PromptPeers() {
+	} else if shortQwen || pageBurst {
 		if first.pos != 0 || !first.batchPrompt() ||
 			len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
 			return
@@ -463,10 +488,19 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 			rows -= d.queuePrefix(first)
 			s.mu.Lock()
 		}
-		if rows > qwen3PromptLimit(first.promptLen-rows) {
-			return
+		if !shortQwen || rows > qwen3PromptLimit(first.promptLen-rows) {
+			if !pageBurst || first.promptLen != rows || budget < 2*rows {
+				return
+			}
+			// Limit collection to fresh bursts with evidence of shared pages.
+			target = min(target, 8)
+			if len(s.waiting) >= target || (!sharedPage && !sharedOpening(s.waiting)) {
+				return
+			}
+			collectPages = true
+		} else {
+			target = min(target, budget/rows)
 		}
-		target = min(target, budget/rows)
 		extendAt = 3
 		window = 3 * time.Millisecond
 	} else if !d.model.mlaCompact {
@@ -496,7 +530,7 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	deadline := first.submitted.Add(500 * time.Microsecond)
 	for len(s.waiting) < target && !s.closed {
 		// Extend only for a confirmed burst, always from the first arrival.
-		if len(s.waiting) >= extendAt {
+		if len(s.waiting) >= extendAt && (!collectPages || sharedOpening(s.waiting)) {
 			deadline = first.submitted.Add(window)
 		}
 		remaining := time.Until(deadline)
@@ -526,7 +560,8 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		})
 	}
 	if len(running) == 0 && len(s.waiting) > 0 {
-		s.waitForPromptPeers(step.lastShared)
+		s.waitForPromptPeers(step.lastShared, step.sharedPage)
+		step.sharedPage = false
 	}
 	empty := len(s.waiting) == 0
 	s.mu.Unlock()
