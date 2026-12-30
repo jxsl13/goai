@@ -1407,3 +1407,19 @@ func TestDensePeerScoringLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestQwen3SecondPromptTile(t *testing.T) {
+	for _, width := range []int{2560, 4096} {
+		d := &batchedMetalDecoder{model: &Decoder{d: width}, shortPrefillTile: 64, paged: &metalPagedKV{}}
+		for rows := 65; rows <= 129; rows++ {
+			want := rows <= 128 && rows%16 != 1
+			if d.predictPrompt(rows, 0, false) != want || d.predictPrompt(rows, 1, false) || d.predictPrompt(rows, 0, true) {
+				t.Fatalf("unexpected sampling policy at width %d, rows %d", width, rows)
+			}
+		}
+		d.paged.layout.q8 = true
+		if d.predictPrompt(128, 0, false) {
+			t.Fatal("enabled second tile for quantized KV")
+		}
+	}
+}

@@ -10291,7 +10291,11 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     if ((qtype == 8 || (qtype == 1000 && groupedPrefill)) &&
         encode_quant_prefill_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype == 1000)) return 0;
     if (M == 1 && encode_packed_iq_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
-    if (!ordinaryCache && (qtype == 12 || qtype == 14) &&
+    // At 128 rows direct slices can still share one activation pack.
+    // Avoid expanding every weight for a single uncached product.
+    bool direct128 = gDeviceIsM2Pro && allowHalf && cacheWeights == MTLProjectionScratch &&
+                     M == 128 && K >= 2048;
+    if (!ordinaryCache && !direct128 && (qtype == 12 || qtype == 14) &&
         encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
             cacheWeights == MTLProjectionBatchCache, allowHalf)) return 0;
     if (qtype == 0 || qtype == 1 || qtype == 30) {
