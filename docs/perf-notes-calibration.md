@@ -9035,3 +9035,158 @@ for all and 860.1 ms to completion across 18 cold bursts.
 The peer used a smaller pool. All requests fit and none reused
 tokens on the cold stage. Comparing each GoAI launch against the
 same peer run, both revisions matched 1894 of 2028 texts.
+
+## Collecting peers before separate scoring
+
+The [2B experiment](#short-2b-bursts-above-112-rows) changed two
+decisions together. A server can also collect more arrivals while
+keeping the existing score calculation. At 16 tokens per prompt,
+the 112-row scoring budget stopped collection after seven arrivals.
+The other nine requests could arrive during decode. With 16 slots
+and a 256-row budget, all 16 prefixes of 15 tokens fit in one
+prefill pass. The 16 final rows can share the next step.
+
+In an exploratory build, use a 256-row estimate for collecting
+dense Qwen3.5 Q4_K bursts on M2 Pro with more than eight slots
+and a first prompt of at most 16 tokens. Keep the token and
+prefill budgets. A second arrival
+can extend the deadline from 500 µs to 3 ms after the first
+submission. A burst that stays small can pay the extra 2.5 ms.
+The 0.8B gate has 1024 inputs and no short tile. On the wider
+layouts the 64-row mapped tile distinguishes Q4_K from IQ4_XS
+and MLX4. Only 2B keeps joint scoring above 112 rows.
+
+### Recover the unequal 9B decision
+
+Start with the previous fixed-slot sweep's last burst, client
+index four. The request starts with token 2304 followed by the
+first 15 IDs of the third sequence. Capture all eight output
+IDs using the native completion endpoint with `return_tokens`.
+
+```text
+input  2304 1662 37158 271 464 318 198 197 1 7066 1 198 197 39441 36176 1
+output 198 197 69283 1 271 197 9458 877
+```
+
+Solo GoAI and llama-server `bb4caa754` agreed on these IDs.
+Both fresh 16-client GoAI builds also agreed. Repeat after all
+13 preceding bursts in order. The parent, collection alone and
+collection plus wider scoring again chose those IDs. The text
+hash matched the previous wider output. The earlier parent
+difference did not reproduce on the native endpoint. A text
+hash alone cannot identify the first differing token or its cause.
+
+Across the preceding 13 bursts, exclude the two seven-token
+controls. Median time until everyone saw text was 795.1 ms on
+the parent, 546.4 ms with collection alone and 475.8 ms with
+both changes. Keep the original scoring path on 9B, 4B and
+0.8B given the earlier correctness results.
+
+### Exploratory 16-slot collection benchmark
+
+Compare `1b439e76b` on M2 Pro, Go 1.27.5. Run the fixed-slot
+screen above in parent, revision, revision, parent order for
+each file. Keep the 112-row scoring limit in both builds.
+Use medians over 24 cold bursts per build with 128–256 combined
+input rows. Include all 28 bursts in the text comparison.
+
+| Model | First text for all (ms) | All finished (ms) | Seven-token control first text (ms) | Equal texts |
+| --- | ---: | ---: | ---: | ---: |
+| 0.8B | 117.5 → 81.8 | 186.3 → 171.1 | 53.0 → 60.6 | 448/448 |
+| 4B | 587.5 → 358.3 | 801.8 → 680.9 | 222.7 → 292.1 | 448/448 |
+| 9B | 881.5 → 532.8 | 1235.5 → 1032.3 | 347.8 → 350.5 | 447/448 |
+
+The seven-token control has the same 16-peer target and deadline
+in both builds. Four samples per build include the first burst on
+each server. The 4B control varied by 69.4 ms between medians.
+
+The one unequal pair was the 9B request above. With streaming
+`/v1/completions`, the first parent launch reproduced the earlier
+parent hash. The other parent launch and both revised launches
+matched the solo output. This distinguishes variation between
+parent runs from a consistent change in the generated text.
+
+### Why the first collection rule was too broad
+
+Repeat the [automatic 2B burst sweep](#automatic-2b-burst-sweep)
+on the other three files. Compare both launch pairs individually.
+For each unequal text, rerun the same input IDs alone through
+GoAI and llama-server with 16 fixed slots, greedy decoding and
+empty caches. Inspect the same input at different client counts.
+
+On 9B the 16-token example above recurred in burst 13 (zero based)
+with nine clients. Both parents matched the solo servers. Both
+exploratory revisions produced the other text. On 4B the same
+nine-client burst took 47.6 and 45.3 ms until everyone received
+text on exact repeats with the parent, versus 271.2 and 271.6 ms
+with the longer collection window. Every request hit the cache.
+The other 4B repeat bursts with 12 or 16 clients were already slow
+on both builds in that second sweep. A pooled median hid how few
+bursts crossed the boundary.
+
+### Require room for nine prompts
+
+Keep the original estimate unless the scoring budget already fits
+nine equal prompts and the slot, prefill and token limits allow
+more than eight. With 112 rows the longest eligible first prompt
+has 12 tokens. At 13 tokens only eight fit. At seven tokens the
+old estimate already reaches 16 peers. This leaves an effective
+range of 8–12 for the expanded collection target. The actual
+scoring rules are unchanged. Test the deadlines under virtual
+time, including a smaller token budget and an unsupported format.
+
+```sh
+go test -race ./nlp/gpu -run '^TestDense(Burst|PeerScoring)' -count=10
+```
+
+### Automatic results with the nine-prompt requirement
+
+Use the same automatic sweep and launch order. Allow each pair
+to share a calibration directory and record the actual selected
+plan. All 4B and 9B runs used fresh calibration and 16 slots.
+Include the 12-client burst of 12 tokens and the 16-client bursts
+of 8, 9, 10 and 12 tokens. Report medians over 20 bursts per stage
+and build. No cold request reused tokens. All 304 requests per
+warm stage and build did.
+
+| Model | Cold first text for all (ms) | Cold completion (ms) | Repeat first text (ms) | Extension first text (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 464.9 → 402.2 | 676.3 → 656.1 | 171.2 → 172.9 | 283.6 → 284.2 |
+| 9B | 672.4 → 472.7 | 1061.0 → 953.5 | 89.7 → 90.0 | 309.8 → 309.9 |
+
+All 1824 paired texts in these shapes matched across the three
+stages. The nine-client 4B repeat took 45.8 and 45.1 ms on the
+parent and 45.4 and 45.7 ms on the revision. Controls still
+varied. At seven tokens and 16 clients, cold first text for all
+on 4B moved from 309.9 to 399.9 ms over four samples per build
+despite identical collection limits.
+
+Including controls, 4055 of 4056 paired texts matched. The one
+difference occurred on 9B at burst 22, client one (16 clients,
+16 tokens each), outside the new window. The revised output in
+one launch matched solo llama.cpp. Both parents and the other
+revised launch matched solo GoAI. Both texts had also appeared
+on the parent in the exploratory sweep.
+
+Keep the 0.8B path unchanged. An experiment including its 1024-input
+gate yielded different outputs in the affected shapes with
+automatic plans of 29 versus 16 slots. These runs cannot isolate
+the change. The final rule requires the 64-row mapped Q4_K tile.
+
+### Fixed-slot boundary check
+
+Repeat the 16-client fixed-slot protocol with lengths seven through
+thirteen inclusive. For each file, take medians over the 20 bursts
+per build in the 8–12 range. Include both controls in text checks.
+The timing runs used the same collection rule on 4B and 9B as
+the final build, before dropping 0.8B eligibility.
+
+| Model | First text for all (ms) | All finished (ms) | 13-token control first text (ms) | Equal texts |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 502.5 → 323.7 | 727.2 → 641.9 | 655.8 → 654.4 | 448/448 |
+| 9B | 816.9 → 493.0 | 1167.6 → 992.3 | 1067.7 → 1060.3 | 448/448 |
+
+Replay the same boundary sweep once more on the final executable.
+All 448 texts matched the first parent launch across both files.
+First text for all took 323.6 ms on 4B and 492.0 ms on 9B in
+the affected range.

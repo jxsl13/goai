@@ -381,8 +381,16 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 			return
 		}
 		peers, rows := d.densePeerLimits(target, first.promptLen)
-		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch, rows)
+		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch)
 		target = min(target, peers, budget/first.promptLen)
+		// Keep the original deadline for small groups. When nine short
+		// Q4_K prompts already fit, collect up to a full prefill pass.
+		// canSampleTogether still enforces the separate scoring limit.
+		if d.sampleRowLimit == 64 && d.shortPrefillTile == 64 &&
+			target > 8 && first.promptLen <= rows/9 {
+			rows = denseBurstRows
+		}
+		target = min(target, rows/first.promptLen)
 		if target > 8 && (first.promptLen <= 9 || rows == denseBurstRows) {
 			window = 3 * time.Millisecond
 		}

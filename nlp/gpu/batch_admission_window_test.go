@@ -286,7 +286,7 @@ func TestDenseBurstDeadline(t *testing.T) {
 		{"expired", 7, 16, 3, 4 * time.Millisecond, 0},
 		{"full", 7, 16, 16, 0, 0},
 		{"small", 7, 8, 2, 0, 500 * time.Microsecond},
-		{"longer", 10, 16, 2, 0, 500 * time.Microsecond},
+		{"longer", 10, 16, 2, 0, 3 * time.Millisecond},
 		{"wide", 16, 16, 2, 0, 3 * time.Millisecond},
 		{"over", 17, 16, 2, 0, 500 * time.Microsecond},
 	} {
@@ -316,6 +316,42 @@ func TestDenseBurstDeadline(t *testing.T) {
 				s.mu.Unlock()
 				if elapsed := time.Since(start); elapsed != tc.wait {
 					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
+				}
+			})
+		})
+	}
+}
+
+// Collecting a full burst need not put all sampling rows in one pass.
+func TestDenseBurstSeparateScoring(t *testing.T) {
+	for _, tc := range []struct {
+		name                                string
+		width, tile, length, queued, budget int
+		wait                                time.Duration
+	}{
+		{"small", 1024, 0, 12, 9, 192, 0},
+		{"medium", 2560, 64, 12, 15, 192, 3 * time.Millisecond},
+		{"large", 4096, 64, 12, 15, 192, 3 * time.Millisecond},
+		{"other-format", 4096, 0, 12, 9, 192, 0},
+		{"over", 4096, 64, 13, 8, 512, 0},
+		{"nine-clients", 2560, 64, 16, 7, 256, 0},
+		{"limited", 2560, 64, 12, 8, 96, 0},
+		{"partial", 2560, 64, 12, 7, 96, 500 * time.Microsecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &batchedMetalDecoder{model: &Decoder{d: tc.width, qwen35: &qwen35Decoder{prefillRows: 512}}, slots: make([]*metalBatchSequence, 16), sampleRowLimit: 64, shortPrefillTile: tc.tile}
+				s := &BatchScheduler{dec: d, waiting: make([]*scheduledBatchRequest, tc.queued), cfg: BatchSchedulerConfig{TokenBudget: tc.budget, PrefillBatch: 512}}
+				start := time.Now()
+				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), promptLen: tc.length, submitted: start}
+				s.mu.Lock()
+				s.waitForPromptPeers(start)
+				s.mu.Unlock()
+				if elapsed := time.Since(start); elapsed != tc.wait {
+					t.Fatalf("waited %v, want %v", elapsed, tc.wait)
+				}
+				if _, rows := d.densePeerLimits(16, tc.length); rows != 112 {
+					t.Fatalf("scoring limit %d, want 112", rows)
 				}
 			})
 		})
