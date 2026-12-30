@@ -10103,3 +10103,83 @@ variation was 0.002423.
 GOAI_TEST_QWEN3_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestQwen3PromptPeers$' -count=1 -v
 go test -race ./nlp/gpu -run '^TestQwen3Prompt|^TestDenseBurst|^TestDensePeerScoring' -count=10
 ```
+
+## Short Qwen3 suffixes after a shared prefix
+
+At `c5c1b5f44` a four-token prompt could share a prefill pass
+with other arrivals. The same four tokens appended to a cached
+128-token prefix exceeded the eight-row admission limit because
+the scheduler counted all 132 input tokens.
+
+Estimate the reusable prefix outside the queue lock only when
+it could change admission. Charge the remaining rows against
+both budgets, including the final token needed for exact replay.
+On 4B, use the actual restored position to check joint scoring.
+A short remainder created by processing a chunk in the current
+request stays on the ordinary path. Keep 8B scoring separate.
+
+Repeat the [short prompt sweep](#automatic-short-prompt-sweep)
+on the same M2 Pro, Go 1.27.5 and Q4_K_M checkpoints. Use fresh
+automatic calibration in revision, parent, parent, revision order
+on each model. Before warmup, send the shared prefix once and
+wait for completion. Prepend it to every request. To reproduce
+the prefix, start with ID 32 and cycle through the following
+IDs until there are 128 tokens in total.
+
+```text
+14689 6522 3790 28051 6265 11 30801 11 321 12266 30459 13 39132
+82 3150 33606 11 9403 854 11 5640 5821 11 321 279 1324 314 6522
+20406 13 2302 9150 1330 10964 321 1830 836 22980 1754 1936 13
+24323 287 2426 264 2880 314 279 8059 1433 748 5395 628 1716
+9403 12348 321 3019 836 14856 13 357
+```
+
+All measured GoAI and llama.cpp requests reported the expected
+cached tokens.
+For a suffix of length n these were 128 on first use, 128+n−1
+on exact repeat and 128+n on the five-token extension. Pool
+16 bursts per client count and build at n = 2, 4, 6 and 8.
+Report median milliseconds until all clients saw first text
+and mean milliseconds across clients, both from earliest send.
+
+| Model | Clients | Parent | Revised | Mean parent | Mean revised |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4B | 1 | 26.1 | 26.6 | 26.2 | 26.6 |
+| 4B | 2 | 62.2 | 39.6 | 54.0 | 39.8 |
+| 4B | 4 | 88.3 | 50.3 | 73.6 | 50.3 |
+| 4B | 8 | 114.9 | 84.3 | 107.2 | 83.8 |
+| 4B | 16 | 228.4 | 150.3 | 179.0 | 168.9 |
+| 8B | 1 | 43.2 | 43.6 | 43.2 | 43.7 |
+| 8B | 2 | 89.6 | 95.5 | 90.7 | 91.6 |
+| 8B | 4 | 141.5 | 115.2 | 118.0 | 115.4 |
+| 8B | 8 | 183.4 | 148.9 | 177.0 | 149.2 |
+| 8B | 16 | 381.4 | 253.1 | 294.3 | 252.4 |
+
+At 16 clients the earliest response moved from 27.2 to 149.7 ms
+on 4B and 44.6 to 252.4 ms on 8B. Median time until everyone
+received final text fell from 481.3 to 419.2 ms and 793.2 to
+691.7 ms respectively. The 8B pair regressed by 5.9 ms to first
+text. Single-client medians changed by at most 0.5 ms.
+
+Including nine-token controls, repeats and extensions, 3718 of
+3720 paired responses matched on text. One extension per model
+varied between parent launches. Both revised launches agreed
+with one parent output in each case. In the initial fixed-slot
+screen, one 4B suffix differed. Both builds reproduced both
+answers in native replay. Independent Qwen3 CPU decoding
+ranked the two choices first and second, 0.001372 logits apart.
+
+Run `TestQwen3PromptPeers` as above on each model. Compare cold
+and cached prompts against individual prefill and decode, then
+restore every sequence and compare the scores again. All 1808
+comparisons kept their greedy token. Maximum total variation
+was 0.002423.
+
+Use one llama-server `bb4caa754` launch per model with
+`--kv-unified -np 16 -c 8192 -ngl 999 -fa on` and the same
+priming and sweeps. Context capacity differs from GoAI's.
+At 16 clients the median until everyone saw text was 189.6 ms
+on 4B and 311.4 ms on 8B. Across all stages, 917 of 930 4B
+responses and 865 of 930 8B responses matched the revised
+server. For the two variable extensions llama.cpp matched
+the revised output on 8B and the other parent output on 4B.

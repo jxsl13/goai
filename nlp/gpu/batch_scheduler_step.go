@@ -436,20 +436,27 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 			window = 3 * time.Millisecond
 		}
 	} else if d.qwen3PromptPeers() {
-		if first.pos != 0 || !first.batchPrompt() || first.promptLen > qwen3PeerRows ||
+		if first.pos != 0 || !first.batchPrompt() ||
 			len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
 			return
 		}
-		target = min(target, qwen3PeerLimit, min(s.cfg.TokenBudget, s.cfg.PrefillBatch)/first.promptLen)
-		if first.reusePrompt && len(s.waiting) < target {
-			s.mu.Unlock()
-			cached := d.queuePrefix(first)
-			s.mu.Lock()
-			// Exact hits share a decode step. Partial hits need a separate suffix.
-			if cached > 0 && cached < first.promptLen-1 {
-				return
-			}
+		target = min(target, qwen3PeerLimit)
+		if len(s.waiting) >= target {
+			return
 		}
+		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch)
+		rows := first.promptLen
+		// Estimate reuse only when it can affect the decision. An
+		// exact hit still needs its last row for fresh logits.
+		if first.reusePrompt && (rows > qwen3PeerRows || rows > budget/target) {
+			s.mu.Unlock()
+			rows -= d.queuePrefix(first)
+			s.mu.Lock()
+		}
+		if rows > qwen3PeerRows {
+			return
+		}
+		target = min(target, budget/rows)
 		extendAt = 3
 		window = 3 * time.Millisecond
 	} else if !d.model.mlaCompact {
@@ -1131,7 +1138,9 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		if len(b.prefillWait) != 0 && b.prefillWait[i] || len(b.prefillEnd) != 0 && b.prefillEnd[i] != 0 || r.queuedPrefix > 0 {
 			return false
 		}
-		if qwen3 && (r.pos != 0 || r.promptLen > qwen3PeerRows) {
+		// Keep short remainders from earlier prefill chunks on the
+		// regular path. Only the admission position qualifies.
+		if qwen3 && (r.promptLen-r.pos > qwen3PeerRows || r.pos != r.stream.CachedPromptTokens()) {
 			return false
 		}
 		if !r.batchPrompt() || r.reusePrompt != reuse || !reuse && r.pos != 0 {

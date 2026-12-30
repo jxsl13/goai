@@ -531,7 +531,12 @@ func TestQwen3PromptWindow(t *testing.T) {
 		{"idle", 4, 1, 128, 0, 0},
 		{"pair", 4, 2, 128, 0, 500 * time.Microsecond},
 		{"burst", 8, 3, 128, 0, 3 * time.Millisecond},
-		{"partial", 8, 3, 128, 3, 0},
+		{"partial", 8, 3, 128, 3, 3 * time.Millisecond},
+		{"suffix", 40, 3, 32, 32, 3 * time.Millisecond},
+		{"suffix-budget", 40, 3, 31, 32, 0},
+		{"suffix-long", 41, 3, 128, 32, 0},
+		{"suffix-disabled", 40, 3, 128, 32, 0},
+		{"long-exact", 33, 3, 4, 32, 3 * time.Millisecond},
 		{"exact", 8, 3, 128, 7, 3 * time.Millisecond},
 		{"full", 8, 16, 128, 0, 0},
 		{"budget", 8, 3, 31, 0, 0},
@@ -548,7 +553,7 @@ func TestQwen3PromptWindow(t *testing.T) {
 				start := time.Now()
 				s := &BatchScheduler{dec: d, waiting: make([]*scheduledBatchRequest, tc.queued), cfg: BatchSchedulerConfig{TokenBudget: 512, PrefillBatch: tc.budget}}
 				d.prefixes[0].live = make([]int, tc.cached)
-				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), history: make([]int, tc.length), promptLen: tc.length, reusePrompt: true, submitted: start}
+				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), history: make([]int, tc.length), promptLen: tc.length, reusePrompt: tc.name != "suffix-disabled", submitted: start}
 				s.mu.Lock()
 				s.waitForPromptPeers(start.Add(-time.Second))
 				s.mu.Unlock()
@@ -571,14 +576,18 @@ func TestQwen3PromptScoring(t *testing.T) {
 		{"budget", 16, 8, 127, false},
 		{"too-many", 17, 4, 128, false},
 		{"long", 4, 9, 128, false},
-		{"cached", 4, 8, 128, false},
+		{"chunk", 4, 8, 128, false},
+		{"suffix", 4, 40, 32, true},
+		{"suffix-long", 4, 41, 128, false},
+		{"suffix-budget", 4, 40, 31, false},
+		{"suffix-8B", 4, 40, 32, false},
 		{"shared", 4, 8, 128, false},
 		{"blocked", 4, 8, 128, false},
 		{"scores", 4, 8, 128, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := Decoder{d: 2560}
-			if tc.name == "8B" {
+			if tc.name == "8B" || tc.name == "suffix-8B" {
 				model.d = 4096
 			}
 			step := batchIteration{mixed: &batchedMetalDecoder{model: &model, shortPrefillTile: 64, paged: &metalPagedKV{}}}
@@ -590,7 +599,12 @@ func TestQwen3PromptScoring(t *testing.T) {
 				}
 			}
 			switch tc.name {
-			case "cached":
+			case "suffix", "suffix-long", "suffix-budget", "suffix-8B":
+				for _, r := range running {
+					r.pos = 32
+					r.stream.cached.Store(32)
+				}
+			case "chunk":
 				running[1].pos = 1
 			case "shared":
 				running[1].queuedPrefix = 3
