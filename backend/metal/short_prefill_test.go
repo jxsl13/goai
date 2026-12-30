@@ -351,9 +351,9 @@ func BenchmarkMappedProjectionTails(b *testing.B) {
 			}
 			x := profileBuffer(b, input)
 			y := profileBuffer(b, make([]float32, 19*n))
-			for _, rows := range []int{8, 9, 10, 11, 17, 18, 19} {
+			for _, rows := range []int{8, 9, 10, 11, 12, 13, 16, 17, 18, 19} {
 				b.Run(fmt.Sprint(rows), func(b *testing.B) {
-					for b.Loop() {
+					run := func() {
 						r, err := (metal.Backend{}).NewDecodeRecorder()
 						if err != nil {
 							b.Fatal(err)
@@ -371,6 +371,10 @@ func BenchmarkMappedProjectionTails(b *testing.B) {
 						if err != nil {
 							b.Fatal(err)
 						}
+					}
+					run() // Compile this width's Metal pipeline before timing.
+					for b.Loop() {
+						run()
 					}
 				})
 			}

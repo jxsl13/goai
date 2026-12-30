@@ -8454,9 +8454,10 @@ static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad, boo
     return pack[kind].maxTotalThreadsPerThreadgroup >= 128 ? pack[kind] : nil;
 }
 
-// The compact packer shares at most two trailing rows. On M2 Pro the
-// second dot product pays off on wide projections.
+// MLX4 can use up to four trailing rows alongside one full tile.
+// Other formats and larger batches use at most two.
 static uint16_t short_tail_rows(int m, int k, int n, int qt) {
+    if ((m == 11 || m == 12) && qt == 1000 && k >= 4096 && n >= 1024 && n % 8 == 0) return m - 8;
     if (m == 9 || m == 17) return 1;
     if (m != 10 && m != 18) return 0;
     if (k >= 4096 && n >= 1024) return 2;
@@ -8469,8 +8470,9 @@ static uint16_t short_tail_rows(int m, int k, int n, int qt) {
 // format selects the weight blocks: 0 Q4_K or Q6_K (by q6), 1 MLX4, 2 IQ4_XS, 3 IQ4_NL, 4 Q2_K, 5 Q3_K, 6 Q4_1,
 // 7-11 IQ2_XXS, IQ2_XS, IQ3_XXS, IQ3_S, IQ2_S, 12-13 IQ1_S, IQ1_M, 14 Q5_K, 15-16 Q5_0, Q5_1, 17 Q4_0.
 static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles, uint16_t tail, int format) {
-    static dispatch_once_t init[18][14][16][2];
-    static id<MTLComputePipelineState> project[18][14][16][2];
+    // Kinds 10–17 reserve a pair of entries per tail length.
+    static dispatch_once_t init[18][18][16][2];
+    static id<MTLComputePipelineState> project[18][18][16][2];
     if (format < 0 || format > 17 || (format && (q6 || grouped || stripe))) return nil;
     int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
     // Distinguish compact slices from two-tile slices at the same batch width.
@@ -8588,7 +8590,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
         });
     }
     // A sliced MLX4 projection used matrix accumulation for every row
-    // before splitting. A 9/10/17/18-row remainder must not switch to a dot.
+    // before splitting. A partial tile in a remainder must not switch to a dot.
     const bool matrixRemainder = mlx4 && xOffset != 0;
     const uint16_t tail = mapped && gDeviceIsM2Pro && !matrixRemainder ? short_tail_rows(m, k, n, qt) : 0;
     id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad, tail);
