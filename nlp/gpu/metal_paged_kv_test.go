@@ -2075,3 +2075,71 @@ func TestDenseDisplacedEdit(t *testing.T) {
 		next.Release()
 	}
 }
+
+// Give each client a different branch in the same page, rotate all
+// slots, then resume branches in reverse order after a later edit.
+func TestDenseDisplacedBranches(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	const clients = 8
+	b := openDenseReplayBatch(t, path, clients, 512)
+	for _, n := range []int{24, 32, 63, 88} {
+		old := make([][]int, clients)
+		prompts := make([][]int, clients)
+		var refs [][]int
+		for i := range clients {
+			row := make([]int, n)
+			for j := range row {
+				row[j] = 1000 + n*100 + j
+			}
+			row[(n-1)/metalKVPageTokens*metalKVPageTokens+8] += i
+			old[i] = slices.Clone(row)
+			row[n-5] += 10000
+			prompts[i] = row
+			refs = append(refs, row, append(slices.Clone(row), 17))
+		}
+		want := denseForkReference(t, b, refs)
+		active := make([]gpudecode.BatchSequence, clients)
+		for i := range active {
+			active[i] = b.NewSequenceForPrompt(old[i])
+		}
+		for i, seq := range active {
+			tokens := make([]int32, n)
+			for j, id := range old[i] {
+				tokens[j] = int32(id)
+			}
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+				t.Fatal(err)
+			}
+			s := seq.(*metalBatchSequence)
+			s.RememberPrompt(old[i])
+			s.RememberConsumed(old[i])
+			s.Release()
+		}
+		for i := range active {
+			active[i] = b.NewSequenceForPrompt([]int{7, 9 + i})
+		}
+		for _, seq := range active {
+			seq.Release()
+		}
+		for i := clients - 1; i >= 0; i-- {
+			row := prompts[i]
+			seq := b.NewSequenceForPrompt(row)
+			if seq.Len() != n-5 {
+				t.Fatalf("branch %d of length %d matched %d rows", i, n, seq.Len())
+			}
+			tokens := make([]int32, 4)
+			for j := range tokens {
+				tokens[j] = int32(row[n-5+j])
+			}
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+				t.Fatal(err)
+			}
+			checkMLX4Distribution(t, readPagedLogits(t, b, seq, int32(row[n-1])), want[2*i], n, i)
+			checkMLX4Distribution(t, readPagedLogits(t, b, seq, 17), want[2*i+1], n, i)
+			seq.Release()
+		}
+	}
+}

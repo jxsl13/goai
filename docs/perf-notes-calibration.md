@@ -11551,3 +11551,148 @@ can finish a page, allowing reuse of the previous sampling
 row on an extension. Verify its token before crediting it.
 All 140 edit and 80 extension comparisons agreed on greedy
 choice. The largest total variation distance was 0.000869.
+
+## Competing page branches
+
+At `b33910a26`, [edits after slot rotation](#edits-after-slot-rotation)
+could recover a page when each conversation had a distinct
+opening. If several branches shared the preceding pages and
+first eight IDs of the next page, a newer branch replaced
+the previous hint. Exact keys survived but an edit could
+send the server back to the shared opening.
+
+Keep the resident pages for each start in lexicographic
+order by their remaining IDs. All suffixes with a given
+prefix are contiguous. Binary search locates the insertion
+point, so comparing its two neighbors suffices to find a
+longest match. Keep the existing live match when equally
+good. Eviction removes the specific page by identity. Shrink
+a large pointer array when only a quarter remains in use.
+
+Concurrent requests can also compute two physical copies of
+the same parent before either publishes it. Only one owns
+the complete-page index entry. A test with two such parents
+recovered 10 of 21 reusable rows on the second branch even
+after sorting. Save the parent digest in the slot and
+recompute the chained tail digest before indexing. This
+recovers both branches without requiring their parent pages
+to have the same physical address.
+
+### Measure the cost of competing branches
+
+On a 19-core M2 Pro with Go 1.27.5, keep the first eight
+IDs fixed and vary ID nine. Change the 30th ID and cycle
+through the branches. For writes, insert a distinct page
+near the middle and remove it. Take the median of three
+150 ms runs in nanoseconds per operation.
+
+| Branches | Lookup | Insert and remove |
+| ---: | ---: | ---: |
+| 1 | 122 | 288 |
+| 8 | 140 | 328 |
+| 64 | 164 | 363 |
+| 1024 | 184 | 491 |
+| 8192 | 192 | 1224 |
+
+Lookup allocated nothing. The write benchmark allocated
+400 bytes for the page record and hint. The bucket also
+needs a slice and one pointer per entry plus spare capacity.
+Inserting and removing can move a linear number of pointers.
+These costs are in addition to the KV itself.
+
+Compare the index with a full scan over 257 mixed-length
+branches. Insert and remove in independently shuffled orders.
+Check exact suffixes, earlier and later token values and
+truncated queries. Verify that no bucket survives the last
+eviction.
+
+```sh
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestPagedEdit' -bench '^BenchmarkPagedEditBranches$' -benchmem -count=3 -benchtime=150ms
+go test -race ./nlp/gpu -run '^TestPagedEdit|^TestPagedDisplaced|^TestDisplaced' -count=10
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseDisplacedBranches$' -count=1 -v
+```
+
+### Rotate branches through fewer slots
+
+Use the [automatic edit protocol](#compare-independent-conversations)
+with fresh calibration on Qwen3-4B and 8B. Keep the 16 slots,
+eight simultaneous clients and four output tokens. Visit lengths
+20, 24, 31, 32, 52, 56, 63, 64, 84, 95, 96 and 128 in order.
+Use first ID `3000 + 100*j` for all clients in burst j. Change
+the ninth ID of the last page to `10000 + 10*j + i` for
+client i. Retain the same later edits at L−3 and L−7.
+This ensures that all eight branches initially share a key.
+Even the first visit can share work across those clients.
+
+First isolate the sorted lookup. Run two launches per build
+in opposite order, pooling 24 bursts per wave. Median ms
+until all clients saw first text at L−3 fell from 309.4 to
+57.8 on 4B and from 524.0 to 105.9 on 8B. At L−7 it fell
+from 311.5 to 104.5 and from 521.1 to 187.1 respectively.
+A separate test then exposed the duplicate-parent case.
+Rerun the final policy with the slot digest in a fresh process
+on each checkpoint.
+
+For the score test on the [five dense checkpoints](#share-the-first-partial-kv-page),
+reserve all eight slots before publishing any pages. Use
+lengths 24, 32, 63 and 88. Displace every slot and edit the
+fifth token from the end. Visit branches in reverse order.
+Compare the edited prompt and one more decode with full
+prefill. All 320 greedy choices agreed. The maximum total
+variation distance was 0.001234.
+
+### Final branch results
+
+The table gives median milliseconds until all clients saw
+first and final text. Each parent cell covers 24 bursts.
+The final build and llama-server build 10566 each cover 12.
+The peer used 16 slots, 8,192 unified KV tokens, flash
+attention and full GPU offload. GoAI used automatic plans.
+
+| Model and wave | Parent | Revised | llama.cpp |
+| --- | ---: | ---: | ---: |
+| 4B first visit | 426.3 / 498.8 | 416.7 / 489.4 | 793.9 / 1021.8 |
+| 4B L−3 | 309.4 / 382.8 | 56.8 / 130.8 | 95.5 / 326.5 |
+| 4B L−7 | 311.5 / 385.1 | 104.4 / 177.9 | 142.9 / 372.4 |
+| 8B first visit | 777.5 / 907.3 | 762.6 / 881.5 | 1459.6 / 1851.1 |
+| 8B L−3 | 524.0 / 645.7 | 106.8 / 229.7 | 151.8 / 557.4 |
+| 8B L−7 | 521.1 / 650.9 | 189.3 / 311.7 | 251.8 / 654.6 |
+
+GoAI reported within-burst sharing on the first visit.
+llama.cpp reported zero hits there. On both edited waves
+the revision and peer recomputed only three or seven rows.
+The parent recomputed 17.8–19.3 rows on average.
+
+The final build matched all 576 texts from the first parent
+launch and 574 from the second. It matched 556 llama.cpp
+responses. Both parent differences were first visits on 4B
+at length 56. Independent CPU replay selected ID 17 for
+output two on clients 4 and 7. The runner-up was 11 by
+0.003085 logits and 13 by 0.000875 respectively. Continuing
+from each runner-up reproduced the other text. The final
+build selected 11 and 17 respectively.
+
+### Change the branch and edit positions
+
+Use the [held-out edit settings](#held-out-edits-and-independent-scores)
+at lengths 23, 29, 53, 60, 85, 94, 119 and 125. Share ID
+`3000 + 100*j` across clients. Put ID `10000 + 10*j + i`
+at the eleventh position of the final page. Change positions
+L−5 and L−10 as before. Each cell covers eight bursts and
+measures time until all clients saw first text in ms.
+
+| Model | First visit parent → revised | L−5 | L−10 |
+| --- | ---: | ---: | ---: |
+| Phi-4 Mini | 348.3 → 336.9 | 258.2 → 92.6 | 234.5 → 161.9 |
+| Granite-4.2-3B | 348.7 → 349.2 | 242.1 → 92.9 | 236.8 → 161.7 |
+| Qwen2.5-Coder-7B | 591.5 → 611.7 | 406.7 → 160.6 | 400.3 → 289.9 |
+
+Of 576 held-out texts, 574 matched. On the first Coder visit
+at length 60, client 5, CPU replay matched the parent.
+It ranked token 90 above 13 by 0.000626 logits at output
+two. Continuing from 13 reproduced the revised response.
+On Phi at length 119, client 3, L−5, CPU replay matched the
+revision. Forcing the closest first-token alternative did
+not reproduce the parent text. The exact cause of the Phi
+difference remains unresolved. First-visit latency rose by
+3.4% on Coder in this single launch.

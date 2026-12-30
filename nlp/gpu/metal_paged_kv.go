@@ -438,7 +438,7 @@ type metalPagedKV struct {
 	free         []uint32
 	pageCache    []*metalCachedPage
 	byHash       map[metalKVHash]*metalCachedPage
-	byStart      map[metalKVHash]*metalCachedPage
+	byStart      map[metalKVHash][]*metalCachedPage
 	idle         list.List
 	states       list.List
 	rootHash     metalKVHash

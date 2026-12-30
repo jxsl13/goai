@@ -2015,6 +2015,12 @@ Compare complete output and response time in both cases.
      finished by generation, branch replacement, full pools
      and a check of the next decode against full prefill.
      [Edits after slot rotation](perf-notes-calibration.md#edits-after-slot-rotation).
+183. Hold the prefix index key constant while varying the
+     first token after it. Compare each lookup to an exhaustive
+     search during eviction. Repeat with separately allocated
+     copies of the same parent and time both reads and writes
+     as the number of branches grows.
+     [Competing page branches](perf-notes-calibration.md#competing-page-branches).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

@@ -19,6 +19,7 @@ type metalBlockCheckpoint struct {
 }
 
 type metalSlotPrefix struct {
+	tailParent   metalKVHash
 	promptTail   metalPrefixDigest
 	idleReplay   bool // replay placed in the live state of a spare slot
 	parked       metalPrefixDigest
@@ -1068,6 +1069,9 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 			// before sampling. Skip smaller partial matches.
 			if tail := s.promptTail; tail.length%metalKVPageTokens >= 7 && tail.length <= s.length {
 				slot.promptTail = tail
+				// Duplicate physical pages need not own an index entry.
+				// An unfinished tail follows the last published block.
+				slot.tailParent = s.cachedHash
 			}
 		}
 	}
