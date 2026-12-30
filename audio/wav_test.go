@@ -130,3 +130,32 @@ func FuzzDecodeWAV(f *testing.F) {
 		}
 	})
 }
+
+func TestPCM16Frames(t *testing.T) {
+	for _, channels := range []int{1, 2, 3} {
+		for n := 1; n <= 35; n++ {
+			// Unaligned input, all tail lengths and the two stereo sum extremes.
+			pcm := make([]byte, n*channels*2+1)[1:]
+			want := make([]float32, n)
+			for i := range want {
+				sum := 0
+				for c := range channels {
+					x := int16(i*4711 + c*11939)
+					switch i % 9 {
+					case 0:
+						x = math.MinInt16
+					case 1:
+						x = math.MaxInt16
+					}
+					little.PutUint16(pcm[2*(i*channels+c):], uint16(x))
+					sum += int(x)
+				}
+				want[i] = float32(float64(sum) / float64(channels*32768))
+			}
+			got, err := DecodePCM16(pcm, SampleRate, channels)
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("channels %d n %d got %v want %v err %v", channels, n, got, want, err)
+			}
+		}
+	}
+}

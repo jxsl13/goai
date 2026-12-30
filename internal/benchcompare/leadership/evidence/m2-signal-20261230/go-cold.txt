@@ -1,0 +1,29 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkResampleCold/8000Hz-12         	    2828	     60915 ns/op	   71968 B/op	      10 allocs/op
+BenchmarkResampleCold/8000Hz-12         	    2952	     60765 ns/op	   71960 B/op	      10 allocs/op
+BenchmarkResampleCold/8000Hz-12         	    2960	     60590 ns/op	   71960 B/op	      10 allocs/op
+BenchmarkResampleCold/22050Hz-12        	     648	    278034 ns/op	  582071 B/op	      11 allocs/op
+BenchmarkResampleCold/22050Hz-12        	     650	    276015 ns/op	  582067 B/op	      11 allocs/op
+BenchmarkResampleCold/22050Hz-12        	     654	    274712 ns/op	  582061 B/op	      11 allocs/op
+BenchmarkResampleCold/44100Hz-12        	     574	    311583 ns/op	  582065 B/op	      11 allocs/op
+BenchmarkResampleCold/44100Hz-12        	     578	    315555 ns/op	  582066 B/op	      11 allocs/op
+BenchmarkResampleCold/44100Hz-12        	     571	    317647 ns/op	  582066 B/op	      11 allocs/op
+BenchmarkResampleCold/48000Hz-12        	    1730	    103914 ns/op	   84120 B/op	      10 allocs/op
+BenchmarkResampleCold/48000Hz-12        	    1741	    103743 ns/op	   84121 B/op	      10 allocs/op
+BenchmarkResampleCold/48000Hz-12        	    1756	    103612 ns/op	   84120 B/op	      10 allocs/op
+BenchmarkResampleCold/96000Hz-12        	    1128	    159102 ns/op	  102168 B/op	      10 allocs/op
+BenchmarkResampleCold/96000Hz-12        	    1126	    159372 ns/op	  102168 B/op	      10 allocs/op
+BenchmarkResampleCold/96000Hz-12        	    1128	    159230 ns/op	  102168 B/op	      10 allocs/op
+BenchmarkResampleCold/192000Hz-12       	     650	    277239 ns/op	  138264 B/op	      10 allocs/op
+BenchmarkResampleCold/192000Hz-12       	     650	    277554 ns/op	  138264 B/op	      10 allocs/op
+BenchmarkResampleCold/192000Hz-12       	     654	    275905 ns/op	  138265 B/op	      10 allocs/op
+BenchmarkResampleCold/44101Hz-12        	     154	   1152662 ns/op	 1606097 B/op	      10 allocs/op
+BenchmarkResampleCold/44101Hz-12        	     157	   1143363 ns/op	 1606152 B/op	      10 allocs/op
+BenchmarkResampleCold/44101Hz-12        	     156	   1144712 ns/op	 1606104 B/op	      10 allocs/op
+BenchmarkPaddedMel-12                   	     246	    717455 ns/op	 1540450 B/op	       6 allocs/op
+BenchmarkPaddedMel-12                   	     250	    715745 ns/op	 1540452 B/op	       6 allocs/op
+BenchmarkPaddedMel-12                   	     258	    685261 ns/op	 1540450 B/op	       6 allocs/op
+PASS
