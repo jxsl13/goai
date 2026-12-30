@@ -1224,6 +1224,15 @@ with a dense input and 0.156 ms with the band prepacked. On the 512×512
 dense factorization GoAI took 2.915 ms and SciPy took 1.625 ms.
 [Factorization, repeated solves, inverse timings and residuals](internal/benchcompare/leadership/evidence/m2-lu-20261230/README.md).
 
+### Symmetric eigenpairs
+
+On M2 Pro at a 12-worker limit, full eigendecomposition of a 512×512
+matrix with 32×32 diagonal blocks took 4.386 ms in GoAI, 16.241 ms
+in NumPy and 20.316 ms in SciPy. On dense inputs of the same size
+NumPy led at 21.242 ms versus 44.724 ms in GoAI. Fitting 20 PCA
+components to 512×128 data improved from 1.559 to 1.358 ms.
+[Eigenpair comparisons, PCA timings and residuals](internal/benchcompare/leadership/evidence/m2-eigen-20261231/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6
