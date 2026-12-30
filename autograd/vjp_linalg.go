@@ -139,6 +139,14 @@ func init() {
 		return []*tensor.Tensor{out[0], nil}, nil // targets non-differentiable
 	})
 
+	RegisterVJP(backend.OpTokenLogProbs, func(ctx *backend.Context, in, _ []*tensor.Tensor, _ backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
+		dx, err := exec1(ctx, backend.OpTokenLogProbsBackward, in[0], in[1], g)
+		if err != nil {
+			return nil, err
+		}
+		return []*tensor.Tensor{dx, nil}, nil
+	})
+
 	// z = αx + y → (α·g, g)
 	RegisterVJP(backend.OpAXPY, func(_ *backend.Context, in, _ []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		pX, _ := attrs.(backend.AXPYAttrs)

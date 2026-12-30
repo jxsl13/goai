@@ -182,6 +182,9 @@ const (
 	OpRFFT2                               // real FFT over the last two axes (FFT2Attrs)
 	OpIRFFT2                              // inverse packed real FFT (FFT2Attrs)
 
+	OpTokenLogProbs         // selected log-softmax values: logits [rows, vocab], target IDs [rows] → [rows]
+	OpTokenLogProbsBackward // logits, target IDs and row cotangents → logit gradients
+
 	numOps
 )
 
@@ -301,6 +304,8 @@ var opName = [...]string{
 	OpConvTranspose2D:                     "conv_transpose2d",
 	OpRFFT2:                               "rfft2",
 	OpIRFFT2:                              "irfft2",
+	OpTokenLogProbs:                       "token_log_probs",
+	OpTokenLogProbsBackward:               "token_log_probs_backward",
 }
 
 // String implements fmt.Stringer.

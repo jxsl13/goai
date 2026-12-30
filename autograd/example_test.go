@@ -166,11 +166,14 @@ func ExampleTape_Record() {
 func ExampleTape_Err() {
 	options := []autograd.TapeOption{autograd.WithAnomalyDetection()}
 	tape := autograd.NewTape(options...)
+	fmt.Println("anomaly checks enabled", tape.AnomalyDetectionEnabled())
 	x := tensor.FromFloat64(tensor.Shape{2}, []float64{1, 1000})
 
 	if _, err := backend.Execute(tape.Context(), backend.OpExp, []*tensor.Tensor{x}, nil); err != nil {
 		panic(err)
 	}
 	fmt.Println("overflow detected before backward:", tape.Err() != nil)
-	// Output: overflow detected before backward: true
+	// Output:
+	// anomaly checks enabled true
+	// overflow detected before backward: true
 }

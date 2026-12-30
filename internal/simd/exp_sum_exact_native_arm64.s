@@ -73,9 +73,15 @@ GLOBL expSumExactConsts<>(SB), RODATA|NOPTR, $208
 #define LOAD_EXP_SUM_F32 VLD1.P 8(R1), [V0.S2]; VFCVTL V0.S2, V0.D2
 #define LOAD_EXP_SUM_SCALED_F32 LOAD_EXP_SUM_F32; WORD $0x6e6fdc00 /* FMUL V0.2D, V0.2D, V15.2D */
 
+// The token-log-probability path rounds the shift and the exponential
+// to FP32 before widening them for the polynomial and sum respectively.
+#define LOAD_EXP_ROUNDED_F32 VLD1.P 8(R1), [V0.S2]; WORD $0x0eafd400; /* FSUB V0.2S, V0.2S, V15.2S */ VFCVTL V0.S2, V0.D2
+#define STORE_EXP_F64 CBZ R0, no_store; VST1.P [V1.D2], 16(R0); no_store:
+#define STORE_EXP_ROUNDED_F32 VFCVTN V1.D2, V1.S2; CBZ R0, skip_store; VST1.P [V1.S2], 8(R0); skip_store: VFCVTL V1.S2, V1.D2
+
 // k = trunc(x*log2(e)-0.5). Keep the scalar math.Exp's fused
 // range reduction and rational polynomial in each lane.
-#define EXP_SUM_EXACT_LOOP(LOAD, SUMOFF, DONEOFF) \
+#define EXP_SUM_EXACT_LOOP(LOAD, STORE, SUMOFF, DONEOFF) \
 	pair: \
 	LOAD; \
 	WORD $0x4efcd400; /* FSUB V0.2D, V0.2D, V28.2D */ \
@@ -90,9 +96,7 @@ GLOBL expSumExactConsts<>(SB), RODATA|NOPTR, $208
 	WORD $0x6efae401; /* FCMGT V1.2D, V0.2D, V26.2D */ \
 	WORD $0x4e60d700; /* FADD V0.2D, V24.2D, V0.2D */ \
 	VBSL V10.B16, V0.B16, V1.B16; \
-	CBZ R0, no_store; \
-	VST1.P [V1.D2], 16(R0); \
-	no_store: \
+	STORE; \
 	FADDD F1, F31, F31; \
 	VMOV V1.D[1], R6; \
 	FMOVD R6, F2; \
@@ -116,7 +120,7 @@ TEXT ·expSumF64ExactNEON(SB), NOSPLIT, $0-48
 	LOAD_EXP_F64_EXACT_CONSTS
 	MOVD ZR, R4
 	FMOVD ZR, F31
-	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F64, 32, 40)
+	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F64, STORE_EXP_F64, 32, 40)
 
 TEXT ·expSumF32ExactNEON(SB), NOSPLIT, $0-48
 	MOVD dst+0(FP), R0
@@ -127,7 +131,7 @@ TEXT ·expSumF32ExactNEON(SB), NOSPLIT, $0-48
 	LOAD_EXP_F64_EXACT_CONSTS
 	MOVD ZR, R4
 	FMOVD ZR, F31
-	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F32, 32, 40)
+	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F32, STORE_EXP_F64, 32, 40)
 
 TEXT ·expSumF32ScaledExactNEON(SB), NOSPLIT, $0-48
 	MOVD ZR, R0
@@ -140,7 +144,7 @@ TEXT ·expSumF32ScaledExactNEON(SB), NOSPLIT, $0-48
 	LOAD_EXP_F64_EXACT_CONSTS
 	MOVD ZR, R4
 	FMOVD ZR, F31
-	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_SCALED_F32, 32, 40)
+	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_SCALED_F32, STORE_EXP_F64, 32, 40)
 
 // Evaluate exp(scale*src[i]) for an even-length prefix of normal exponents.
 // Return the start of the first pair left to the scalar implementation.
@@ -216,3 +220,16 @@ sigmoid_pair:
 sigmoid_done:
 	MOVD R4, done+24(FP)
 	RET
+
+// The shift is already included in LOAD_EXP_ROUNDED_F32.
+TEXT ·expSumRoundedF32NEON(SB), NOSPLIT, $0-48
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD length+16(FP), R2
+	FMOVS bias+24(FP), F15
+	VDUP V15.S[0], V15.S4
+	VEOR V28.B16, V28.B16, V28.B16
+	LOAD_EXP_F64_EXACT_CONSTS
+	MOVD ZR, R4
+	FMOVD ZR, F31
+	EXP_SUM_EXACT_LOOP(LOAD_EXP_ROUNDED_F32, STORE_EXP_ROUNDED_F32, 32, 40)

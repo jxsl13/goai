@@ -3,6 +3,7 @@ package nn
 import (
 	"fmt"
 
+	"github.com/jxsl13/goai/autograd"
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -11,10 +12,9 @@ import (
 // under logits [seq, vocab] (§T464) — the differentiable bridge from a language
 // model's logits to every preference/RL objective in this package (DPO/IPO/KTO/
 // SimPO/CPO take sequence log-probs, GRPOLoss/PPOClipLoss take per-token ones).
-// Computed as a stable log-softmax gather composed from dispatched ops (max-shift →
-// exp → sum → log, then a flat OpEmbed gather of each target's shifted logit — NOT a
-// [seq,vocab] one-hot·mul·sum), so gradients flow into logits through the standard VJPs
-// and the computation runs on the active backend without materializing a full-vocab one-hot.
+// The CPU kernel streams the stable log-softmax gather one row at a time.
+// The composite fallback retains individual operations for explicit routing,
+// unsupported backends, custom recorders and anomaly detection.
 func TokenLogProbs(ctx *backend.Context, logits *tensor.Tensor, targets []int) (*tensor.Tensor, error) {
 	if logits.Ndim() != 2 {
 		return nil, fmt.Errorf("nn: TokenLogProbs needs logits [seq,vocab], got %v", logits.Shape())
@@ -23,16 +23,26 @@ func TokenLogProbs(ctx *backend.Context, logits *tensor.Tensor, targets []int) (
 	if len(targets) != seq {
 		return nil, fmt.Errorf("nn: TokenLogProbs targets len %d != seq %d", len(targets), seq)
 	}
-	// Flat gather indices into z reshaped [seq·vocab, 1]: row i's target column is at i·vocab+targets[i].
-	// F64 holds these integers exactly (< 2^53 for any real seq·vocab), so the gather is exact at any
-	// vocab — the disguised-gather insight (#660/#661): the one-hot·logp·sum consumed ONLY logp at the
-	// target column, never the full row, so gather it directly instead of materializing [seq,vocab].
+	if ctx == nil {
+		ctx = backend.NewContext()
+	}
+	fused := seq > 0 && vocab > 1 && canFuseTokenLogProbs(ctx, logits)
+	// Copy the IDs because the tape needs them after the caller returns.
+	// FP64 represents flat indices above the FP32 exact-integer limit.
 	fidx := tensor.New(tensor.F64, tensor.Shape{seq})
+	ids := fidx.Storage().F64()
 	for i, t := range targets {
 		if t < 0 || t >= vocab {
 			return nil, fmt.Errorf("nn: TokenLogProbs target[%d]=%d out of vocab %d", i, t, vocab)
 		}
-		fidx.SetF64(float64(i*vocab+t), i)
+		if fused {
+			ids[i] = float64(t)
+		} else {
+			ids[i] = float64(i*vocab + t)
+		}
+	}
+	if fused {
+		return exec1(ctx, backend.OpTokenLogProbs, nil, logits, fidx)
 	}
 	ex := func(op backend.Op, attrs backend.Attrs, ins ...*tensor.Tensor) (*tensor.Tensor, error) {
 		out, err := backend.Execute(ctx, op, ins, attrs)
@@ -95,4 +105,22 @@ func SequenceLogProbs(ctx *backend.Context, logits *tensor.Tensor, targets []int
 		return nil, err
 	}
 	return out[0], nil
+}
+
+func canFuseTokenLogProbs(ctx *backend.Context, logits *tensor.Tensor) bool {
+	if ctx.Backend == nil || ctx.HasOpBackendOverrides() || !logits.IsContiguous() {
+		return false
+	}
+	if ctx.Recorder != nil {
+		tape, ok := ctx.Recorder.(*autograd.Tape)
+		if !ok || tape.AnomalyDetectionEnabled() {
+			return false
+		}
+	}
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok || ctx.Backend != cpu {
+		return false
+	}
+	_, ok = cpu.Kernel(backend.OpTokenLogProbs, logits.Dtype())
+	return ok
 }

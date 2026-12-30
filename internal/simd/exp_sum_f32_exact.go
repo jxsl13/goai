@@ -31,3 +31,21 @@ func ExpSumScaledF32Exact(src []float32, scale, bias float64) float64 {
 	}
 	return sum
 }
+
+// ExpSumRoundedF32 sums exp(src-bias) in input order with both the
+// subtraction and the exponential rounded to FP32. An optional destination
+// receives those FP32 exponentials for the log-softmax derivative.
+func ExpSumRoundedF32(dst, src []float32, bias float32) float64 {
+	if dst != nil {
+		dst = dst[:len(src)]
+	}
+	sum, done := roundedF32Prefix(dst, src, bias)
+	for i := done; i < len(src); i++ {
+		e := float32(math.Exp(float64(src[i] - bias)))
+		sum += float64(e)
+		if dst != nil {
+			dst[i] = e
+		}
+	}
+	return sum
+}
