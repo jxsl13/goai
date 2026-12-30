@@ -10702,3 +10702,118 @@ GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseReplayFullPool$'
 go test ./nlp/gpu -run '^TestMetalPagedDenseTailAcrossLiveSlots$' -count=3
 CGO_ENABLED=0 go test ./nlp/gpu -run '^TestPagedReplayProtectsIdleSource$'
 ```
+
+## Rewind inside a published KV page
+
+Compare `63e5f41e8` with the revised scheduler using Go 1.27.5
+and the 19-core M2 Pro. Use the same Qwen3 Q4_K_M checkpoints
+and [eight-client replay setup](#recover-the-last-page-on-exact-replay).
+
+On an exact repeat the digest can identify the final page.
+After an edit the digest differs, but the slot still knows how
+many tokens match. The parent rounded the match down to the
+page boundary when no free page remained. A change to just the
+last token could require processing all 32 rows again.
+
+Keep the common rows in the dense slot estimate if idle pages
+are available. Copy the protected page before overwriting its
+suffix. Try growth within the existing budget first and recycle
+an unrelated idle page at capacity. Preserve the full-page
+fallback on a failed copy. Keep the existing rules for recurrent
+state and slot-only caching.
+
+### Change the suffix while holding the prefix constant
+
+Run revision, parent, parent, revision, with 16 slots and a
+2048-token unified pool. Prime with one greedy output. For
+lengths 64 then 96, test edits of 1, 4, 8 and 16 tokens in turn.
+Visit the eight shapes three times and discard the first pass.
+Use the preceding initial ID formula. For a suffix of e tokens
+replace its first ID with `10000 + 100*j + i`, using zero-based
+burst j and client i. Fill the rest with the first e−1 IDs from
+array 2 in the [unequal-length sweep](#compare-arrival-timing),
+extended with these IDs after its first 17 entries.
+
+```text
+9458 877 4291 87 3122 16 18 24712 2075 67649 4691 79 768 1787 1
+```
+
+Append a 32-token edit at length 64 and a 33-token edit at
+length 96. All those trials request one output after editing.
+Finally request eight outputs on four more edits, using
+(length, edit) pairs (96, 1), (64, 4), (96, 8), (64, 16).
+
+Measure median milliseconds from earliest send until every
+client received the single output. Each row covers eight
+measured bursts per build and model.
+
+| Changed tokens | 4B parent → revised | 8B parent → revised |
+| ---: | ---: | ---: |
+| 1 | 484.7 → 34.8 | 787.5 → 52.0 |
+| 4 | 485.8 → 72.8 | 788.2 → 130.2 |
+| 8 | 485.6 → 122.9 | 788.0 → 212.3 |
+| 16 | 507.1 → 232.3 | 784.1 → 385.4 |
+
+The revision restored the full common prefix in every case.
+At a 32-token edit both versions restored the same number
+of rows. The 4B median there rose from 483.5 to 512.1 ms in
+two bursts per build. On 8B the 33-token edit crossed a page
+boundary and fell from 1474.1 to 765.0 ms.
+
+With eight output tokens, median time until everyone received
+final text went from 753.2 to 272.3 ms on 4B and from 1262.7
+to 464.1 ms on 8B. Median first text went from 582.4 to 97.2 ms
+and from 978.3 to 171.0 ms respectively.
+
+With automatic calibration and no explicit pool, context, slot
+or speculation settings, run parent and revision once each.
+Both builds already restored all common rows. The one-output
+median across the first four edit sizes changed from 97.4 to
+97.3 ms on 4B and 171.1 to 170.8 ms on 8B. All 704 pairs matched.
+The large gains above require pressure on the KV pool.
+
+### Replay and verify
+
+Of 1408 paired streaming responses in the fixed pool, 1407
+matched. In 8B burst 16, client 7, one parent launch picked
+ID 13. Both revised launches and the other parent launch
+picked 1087. Independent CPU decoding ranked 1087 first by
+0.000838 logits and decoding both choices reproduced the
+response hashes.
+
+Run the edited-tail and exact-replay score tests once per model
+on the same five checkpoints as the [full-pool checks](#verify-page-ownership).
+All 80 comparisons kept the independent top token. Maximum total
+variation was 0.001068. The small Metal fixture checks F16,
+Q8 and mixed Q8/Q4 copies against cold logits. The page-table
+tests cover growth, pressure warnings, slot-only caching and
+recorder failure.
+
+```sh
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDense(EditedTail|Replay)FullPool$' -count=1 -v
+go test ./nlp/gpu -run '^TestMetalPagedDensePrivateTail$' -count=3
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestPagedEditedTailAtCapacity$'
+```
+
+### Native control for suffix edits
+
+Run the same sequence of edits through the native completion
+endpoint with returned token IDs, using ID 13 for the final
+token of each priming prompt. Run revision, parent and
+llama-server `bb4caa754` once each with the preceding fixed
+pool settings. Report median milliseconds to receive the last
+complete response across the four main edit sizes.
+
+| Model | Outputs | Parent | Revised | llama.cpp |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 1 | 485.6 | 97.1 | 120.2 |
+| 8B | 1 | 784.0 | 171.6 | 195.8 |
+| 4B | 8 | 756.8 | 273.6 | 648.0 |
+| 8B | 8 | 1239.9 | 462.8 | 1115.9 |
+
+Of 704 paired GoAI token sequences, 703 matched. The one
+difference occurred on the initial 8B prompt in burst 28,
+client 4. The revised server and llama.cpp picked 10964.
+CPU replay ranked it 0.006551 logits above the parent token
+576. Out of 352 responses per model the revision matched
+351 llama.cpp responses on 4B and 345 on 8B.

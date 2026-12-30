@@ -967,6 +967,7 @@ func TestMetalPagedDensePrivateTail(t *testing.T) {
 		pages int
 	}{
 		{"f16", false, 4}, {"q8", true, 4}, {"q8q4", true, 4}, {"q8q4 next slab", true, metalKVSeedPages + 1}, {"full", false, 2},
+		{"idle", false, 4}, {"idle Q8", true, 4}, {"q8q4 idle", true, 4},
 		{"next slab", true, metalKVSeedPages + 1}, {"recorder error", false, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1004,6 +1005,22 @@ func TestMetalPagedDensePrivateTail(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			idle := strings.Contains(tc.name, "idle")
+			if idle {
+				other := slices.Clone(ids)
+				other[0] = 58
+				rows := slices.Clone(input)
+				rows[0] = 58
+				spare := b.NewSequenceForPrompt(other).(*metalBatchSequence)
+				if err := b.prefillBatchCache([]gpudecode.BatchSequence{spare}, [][]int32{rows}); err != nil {
+					t.Fatal(err)
+				}
+				spare.RememberPrompt(other)
+				spare.Release()
+				if len(b.paged.free) != 0 || b.paged.idle.Len() != 2 {
+					t.Fatal("expected a full pool with two idle pages")
+				}
+			}
 			if tc.name == "recorder error" {
 				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("unavailable recorder") }
 			}
@@ -1012,7 +1029,7 @@ func TestMetalPagedDensePrivateTail(t *testing.T) {
 			branch[len(ids)-1] = 57
 			next := b.NewSequenceForPrompt(branch).(*metalBatchSequence)
 			defer next.Release()
-			if free == 0 || tc.name == "recorder error" {
+			if free == 0 && !idle || tc.name == "recorder error" {
 				if next.Len() != page || len(b.paged.free) != free {
 					t.Fatalf("fallback restored %d rows with %d free pages, want %d and %d", next.Len(), len(b.paged.free), page, free)
 				}
@@ -1764,6 +1781,77 @@ func TestDenseReplayFullPool(t *testing.T) {
 		pages, _ := pool.matchPrefix(p, false, "")
 		if len(pages) != 2 || pages[1] == pool.pages[active[i].(*metalBatchSequence).slot][1] {
 			t.Fatalf("prompt %d lost or overwrote its published page", i)
+		}
+	}
+}
+
+// Keep each original in its own idle slot. Changing the suffix must
+// preserve the published pages while restoring the exact common rows.
+func TestDenseEditedTailFullPool(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	const clients, rows = 8, 2 * metalKVPageTokens
+	b := openDenseReplayBatch(t, path, clients, 2*rows)
+	edits := []int{1, 2, 4, 8, 12, 16, 24, 31}
+	originals := make([][]int, clients)
+	branches := make([][]int, clients)
+	for i, n := range edits {
+		p := make([]int, rows)
+		for j := range p {
+			p[j] = 1000 + i*rows + j
+		}
+		originals[i] = p
+		branches[i] = slices.Clone(p)
+		for j := rows - n; j < rows; j++ {
+			branches[i][j] += 2000
+		}
+	}
+	want := denseForkReference(t, b, branches)
+	for i := range 2 * clients {
+		p := slices.Clone(originals[i%clients])
+		if i < clients {
+			p[0] += 4000
+		}
+		seq := b.NewSequenceForPrompt(p).(*metalBatchSequence)
+		tokens := make([]int32, rows)
+		for j, v := range p {
+			tokens[j] = int32(v)
+		}
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberPrompt(p)
+		if i >= clients {
+			seq.RememberConsumed(p)
+		}
+		seq.Release()
+	}
+	pool := b.paged
+	if len(pool.free) != 0 || pool.idle.Len() != 2*clients {
+		t.Fatalf("free %d, idle %d", len(pool.free), pool.idle.Len())
+	}
+	for i, p := range branches {
+		seq := b.NewSequenceForPrompt(p).(*metalBatchSequence)
+		defer seq.Release()
+		n := rows - edits[i]
+		if seq.Len() != n {
+			t.Fatalf("edit %d restored %d rows, want %d", edits[i], seq.Len(), n)
+		}
+		if n < rows-1 {
+			tokens := make([]int32, rows-n-1)
+			for j := range tokens {
+				tokens[j] = int32(p[n+j])
+			}
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkMLX4Distribution(t, readPagedLogits(t, b, seq, int32(p[rows-1])), want[i], n, i)
+		pages, _ := pool.matchPrefix(originals[i], false, "")
+		if len(pages) != 2 || pages[1] == pool.pages[seq.slot][1] {
+			t.Fatal("lost or overwrote original page")
 		}
 	}
 }

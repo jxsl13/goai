@@ -951,3 +951,65 @@ func TestPagedReplayProtectsIdleSource(t *testing.T) {
 		})
 	}
 }
+
+// An edited prompt cannot use the exact replay digest. The idle slot
+// must retain its match until it can copy the published tail.
+func TestPagedEditedTailAtCapacity(t *testing.T) {
+	const page = metalKVPageTokens
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"idle", 2*page - 4},
+		{"growth", 2*page - 4},
+		{"pressure", page},
+		{"copy-error", page},
+		{"slot-only", page},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &metalPagedKV{
+				layout: metalKVLayout{pages: 3, seed: 3, extent: 3},
+				stride: 2, pages: make([][]uint32, 1), tableHost: make([]float32, 2),
+				byHash: make(map[metalKVHash]*metalCachedPage),
+			}
+			p.addPages(3)
+			ids := make([]int, 2*page)
+			b := &batchedMetalDecoder{model: &Decoder{}, paged: p, slotOnly: tc.name == "slot-only",
+				slots: make([]*metalBatchSequence, 1), prefixes: []metalSlotPrefix{{live: ids}}}
+			other := make([]int, page)
+			other[0] = 1
+			p.appendPage(0, b.takePagedPage())
+			idle := p.publishPrefix(&metalBatchSequence{}, other)
+			p.trim(0, 0)
+			p.appendPage(0, b.takePagedPage())
+			p.appendPage(0, b.takePagedPage())
+			src := p.publishPrefix(&metalBatchSequence{}, ids)
+			if tc.name == "growth" || tc.name == "pressure" {
+				p.layout.pages++
+				p.growthPaused = func() bool { return tc.name == "pressure" }
+			}
+			b.model.ops.newRecorder = func() (recorder, error) {
+				if tc.name == "copy-error" {
+					return nil, errors.New("no recorder")
+				}
+				return forkPageRecorder{}, nil
+			}
+			branch := slices.Clone(ids)
+			branch[2*page-4] = 2
+			seq := b.NewSequenceForPrompt(branch)
+			if seq == nil || seq.Len() != tc.want {
+				t.Fatalf("expected %d cached rows", tc.want)
+			}
+			defer seq.Release()
+			if p.byHash[src.key] != src || p.refs[src.page] != 0 || src.idle == nil {
+				t.Fatal("original page no longer reusable")
+			}
+			if tc.name == "growth" && p.byHash[idle.key] != idle {
+				t.Fatal("evicted before growing")
+			}
+			if tc.want > page && p.pages[0][1] == src.page {
+				t.Fatal("writing into original page")
+			}
+		})
+	}
+}

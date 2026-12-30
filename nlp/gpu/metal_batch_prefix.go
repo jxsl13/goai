@@ -379,7 +379,7 @@ func (b *batchedMetalDecoder) selectPrefixSlot(tokens []int, limit int, mtp bool
 				if !p.idleReplay || len(b.paged.free) == 0 {
 					n, checkpoint = 0, nil
 				}
-			} else if len(b.paged.free) == 0 {
+			} else if len(b.paged.free) == 0 && !b.canRecycleTail() {
 				n -= n % metalKVPageTokens
 			}
 		}

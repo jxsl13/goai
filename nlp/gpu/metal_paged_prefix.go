@@ -142,13 +142,6 @@ func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []i
 	}
 	index := start / metalKVPageTokens
 	install := func(source uint32) {
-		// Reserve the page the next decode would need anyway. Grow
-		// before evicting an idle prefix when the pool has room.
-		if len(p.free) == 0 && len(p.refs) < p.layout.pages && len(p.pages[s.slot]) <= index {
-			if err := b.preparePagedSpace(1); err != nil {
-				return
-			}
-		}
 		if b.copyTail(s.slot, index, source) {
 			s.length, s.promptTail = want.length, want
 		}
