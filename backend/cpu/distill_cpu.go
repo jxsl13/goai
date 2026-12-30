@@ -10,12 +10,12 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// distillKernelCPU is the knowledge-distillation KL loss with (a) both softmax exp passes
+// The fast F64 path for knowledge distillation has (a) both softmax exp passes
 // vectorised via simd.ExpSumF64 and (b) the two per-element math.Log eliminated: since
 // log p[j] = zt[j]/T − mt − log Σt and log q[j] = zs[j]/T − ms − log Σs, the KL term
 // collapses to p[j]·((zt[j]−zs[j])/T + C) with a per-ROW constant C = (ms−mt)+(logΣs−logΣt)
 // — 2 logs/row instead of 2c. Tolerance-gated (ADR-0021 f64 vexp), gated by vexpF64Fast;
-// F32 / non-rank-2 / bad temp fall back to the reference kernel.
+// F32 keeps the exact reference KL formula and uses ordered vector exponentials.
 func distillKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) == 2 && vexpF64Fast &&
 		in[0].Dtype() == tensor.F64 && in[1].Dtype() == tensor.F64 &&
@@ -73,9 +73,7 @@ func distillKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 	// F32 fast path: close the dtype-gap (OpDistill was cpu-registered F64-only, so F32
 	// fell to backend/ref's serial scan). The rows are independent KL contributions, so we
 	// compute each row's temp²·kl in parallel over disjoint row blocks and sum them back in
-	// index order — BYTE-IDENTICAL to the serial ref F32 path (which widens F32→F64 up front
-	// and runs the same z/temp softmax + log-KL sequence per row). We read F32 directly and
-	// widen per element, skipping ref's b·c F64 materialization.
+	// index order, matching the reference's FP64 softmax and ordered KL reduction.
 	if len(in) == 2 &&
 		in[0].Dtype() == tensor.F32 && in[1].Dtype() == tensor.F32 &&
 		in[0].Ndim() == 2 && in[1].Ndim() == 2 {
@@ -112,38 +110,8 @@ func distillRowScanF32(ss, ts []float32, contrib []float64, c int, temp float64,
 	for i := lo; i < hi; i++ {
 		zti := ts[i*c : i*c+c]
 		zsi := ss[i*c : i*c+c]
-		// teacher soft targets p
-		mt := math.Inf(-1)
-		for _, z := range zti {
-			if v := float64(z) / temp; v > mt {
-				mt = v
-			}
-		}
-		var sumT float64
-		for j, z := range zti {
-			e := math.Exp(float64(z)/temp - mt)
-			p[j] = e
-			sumT += e
-		}
-		for j := range p {
-			p[j] /= sumT
-		}
-		// student soft distribution q
-		ms := math.Inf(-1)
-		for _, z := range zsi {
-			if v := float64(z) / temp; v > ms {
-				ms = v
-			}
-		}
-		var sumS float64
-		for j, z := range zsi {
-			e := math.Exp(float64(z)/temp - ms)
-			q[j] = e
-			sumS += e
-		}
-		for j := range q {
-			q[j] /= sumS
-		}
+		simd.TemperatureSoftmaxExact(p, zti, temp)
+		simd.TemperatureSoftmaxExact(q, zsi, temp)
 		var kl float64
 		for j := 0; j < c; j++ {
 			if p[j] > 0 {

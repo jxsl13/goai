@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -29,58 +30,12 @@ func init() {
 		scale := gv * temp / float64(b)
 
 		gs := tensor.New(zs.Dtype(), zs.Shape())
-		// Fast paths: softmaxRowT re-read each logit through z.AtF64 twice (max pass +
-		// exp pass) and the result was written back cell-by-cell via gs.SetF64 —
-		// interface dispatch dominating an O(b·c) kernel. When teacher and student
-		// share a contiguous dtype, walk the row slices directly. Bit-identical: the
-		// same v/temp, max, exp(·−m), sum and division, in the same j order.
 		switch {
 		case zs.Dtype() == tensor.F64 && zt.Dtype() == tensor.F64:
-			zss := zs.Contiguous().Storage().F64()
-			zts := zt.Contiguous().Storage().F64()
-			ds := gs.Storage().F64()
-			// Rows are independent (each writes only ds[i*c:i*c+c] and reads frozen
-			// zss/zts), so split the batch across workers. p/q are PRIVATIZED per chunk —
-			// pure per-row scratch, fully overwritten before read, never shared across rows.
-			// Bit-identical: each row's softmax + scale·(q−p) uses the same operands in the
-			// same j order regardless of which goroutine runs it.
-			distillParallelRows(b, c, func() [2][]float64 {
-				return [2][]float64{make([]float64, c), make([]float64, c)}
-			}, func(rlo, rhi int, s [2][]float64) {
-				p, q := s[0], s[1]
-				for i := rlo; i < rhi; i++ {
-					base := i * c
-					softmaxRowTInto(p, zts[base:base+c], temp)
-					softmaxRowTInto(q, zss[base:base+c], temp)
-					for j := 0; j < c; j++ {
-						ds[base+j] = scale * (q[j] - p[j])
-					}
-				}
-			})
+			distillGradRows(gs.Storage().F64(), zs.Contiguous().Storage().F64(), zt.Contiguous().Storage().F64(), b, c, temp, scale)
 			return []*tensor.Tensor{gs, nil}, nil
 		case zs.Dtype() == tensor.F32 && zt.Dtype() == tensor.F32:
-			zss := zs.Contiguous().Storage().F32()
-			zts := zt.Contiguous().Storage().F32()
-			ds := gs.Storage().F32()
-			distillParallelRows(b, c, func() [3][]float64 {
-				return [3][]float64{make([]float64, c), make([]float64, c), make([]float64, c)}
-			}, func(rlo, rhi int, s [3][]float64) {
-				p, q, row := s[0], s[1], s[2] // row: teacher/student widen buffer
-				for i := rlo; i < rhi; i++ {
-					base := i * c
-					for j := 0; j < c; j++ {
-						row[j] = float64(zts[base+j])
-					}
-					softmaxRowTInto(p, row, temp)
-					for j := 0; j < c; j++ {
-						row[j] = float64(zss[base+j])
-					}
-					softmaxRowTInto(q, row, temp)
-					for j := 0; j < c; j++ {
-						ds[base+j] = float32(scale * (q[j] - p[j]))
-					}
-				}
-			})
+			distillGradRows(gs.Storage().F32(), zs.Contiguous().Storage().F32(), zt.Contiguous().Storage().F32(), b, c, temp, scale)
 			return []*tensor.Tensor{gs, nil}, nil
 		}
 
@@ -92,6 +47,24 @@ func init() {
 			}
 		}
 		return []*tensor.Tensor{gs, nil}, nil // teacher frozen
+	})
+}
+
+// Widen the logits at use. Workers only need private teacher and student
+// probability rows and write disjoint student gradient ranges.
+func distillGradRows[T float32 | float64](ds, zss, zts []T, b, c int, temp, scale float64) {
+	distillParallelRows(b, c, func() [2][]float64 {
+		return [2][]float64{make([]float64, c), make([]float64, c)}
+	}, func(lo, hi int, s [2][]float64) {
+		p, q := s[0], s[1]
+		for i := lo; i < hi; i++ {
+			base := i * c
+			simd.TemperatureSoftmaxExact(p, zts[base:base+c], temp)
+			simd.TemperatureSoftmaxExact(q, zss[base:base+c], temp)
+			for j := range c {
+				ds[base+j] = T(scale * (q[j] - p[j]))
+			}
+		}
 	})
 }
 
@@ -134,27 +107,6 @@ func distillParallelRows[S any](b, workPerRow int, newScratch func() S, body fun
 		}()
 	}
 	wg.Wait()
-}
-
-// softmaxRowTInto writes the stable softmax of the logit row (scaled by 1/temp)
-// into out (len(out) == len(zrow)). Same passes as softmaxRowT on a typed slice.
-func softmaxRowTInto(out, zrow []float64, temp float64) {
-	m := math.Inf(-1)
-	//perfscan:ignore PS5001 divide by temp; bit-identity required, memory-bound softmax
-	for j := range zrow {
-		if v := zrow[j] / temp; v > m {
-			m = v
-		}
-	}
-	var sum float64
-	for j := range zrow {
-		e := math.Exp(zrow[j]/temp - m)
-		out[j] = e
-		sum += e
-	}
-	for j := range out {
-		out[j] /= sum
-	}
 }
 
 // softmaxRowT returns the stable softmax of row i of z scaled by 1/temp.

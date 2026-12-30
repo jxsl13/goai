@@ -44,39 +44,18 @@ func distillKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 	}
 
 	var total float64
-	// Devirtualised typed core (§T646 follow-up): flat []float64 views replace
-	// the per-element AtF64 dispatch inside the softmax rows, and the p/q buffers
-	// are hoisted out of the batch loop. Same max/exp/normalize/KL sequence per
-	// row — bit-identical.
-	ss, sok := f64Data(zs)
-	ts, tok := f64Data(zt)
-	if sok && tok {
-		// Parallelize the per-row softmax+KL (the O(b·c) exp/log compute) over batch rows;
-		// each row writes its own contrib[i], then the batch sum runs SERIALLY in row order —
-		// byte-identical to the serial loop (same per-row value, same left-fold, no reassociation).
-		contrib := make([]float64, b)
-		parallel.Rows(b, func(ilo, ihi int) {
-			//perfscan:ignore PS6008 reference oracle: intentionally simple, correctness baseline not an optimization target
-			p := make([]float64, c)
-			//perfscan:ignore PS6008 reference oracle: intentionally simple, correctness baseline not an optimization target
-			q := make([]float64, c)
-			for i := ilo; i < ihi; i++ {
-				softmaxRowFlat(p, ts[i*c:i*c+c], temp) // teacher soft targets
-				softmaxRowFlat(q, ss[i*c:i*c+c], temp) // student soft distribution
-				var kl float64
-				for j := range c {
-					if p[j] > 0 {
-						kl += p[j] * (math.Log(p[j]) - math.Log(q[j]))
-					}
-				}
-				contrib[i] = temp * temp * kl
-			}
-		})
-		//perfscan:ignore PS3010 reference oracle: intentionally simple, correctness baseline not an optimization target
-		for i := range b {
-			total += contrib[i]
-		}
-	} else {
+	// Only the two probability rows per worker need FP64 storage.
+	// Widen FP32 logits as they are read, preserving FP64 arithmetic.
+	switch {
+	case zs.Dtype() == tensor.F32 && zt.Dtype() == tensor.F32:
+		total = distillRows(zs.Contiguous().Storage().F32(), zt.Contiguous().Storage().F32(), b, c, temp)
+	case zs.Dtype() == tensor.F64 && zt.Dtype() == tensor.F64:
+		total = distillRows(zs.Contiguous().Storage().F64(), zt.Contiguous().Storage().F64(), b, c, temp)
+	case zs.Dtype() == tensor.F32 && zt.Dtype() == tensor.F64:
+		total = distillRows(zs.Contiguous().Storage().F32(), zt.Contiguous().Storage().F64(), b, c, temp)
+	case zs.Dtype() == tensor.F64 && zt.Dtype() == tensor.F32:
+		total = distillRows(zs.Contiguous().Storage().F64(), zt.Contiguous().Storage().F32(), b, c, temp)
+	default:
 		// Generic fallback for exotic dtypes (verbatim original loop).
 		for i := range b {
 			p := softmaxRow(zt, i, c, temp) // teacher soft targets
@@ -95,19 +74,47 @@ func distillKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 	return []*tensor.Tensor{out}, nil
 }
 
+// Keep each row independent and fold the contributions in input order.
+func distillRows[S, T float32 | float64](ss []S, ts []T, b, c int, temp float64) float64 {
+	var total float64
+	contrib := make([]float64, b)
+	parallel.Rows(b, func(ilo, ihi int) {
+		//perfscan:ignore PS6008 reference oracle: intentionally simple, correctness baseline not an optimization target
+		p := make([]float64, c)
+		//perfscan:ignore PS6008 reference oracle: intentionally simple, correctness baseline not an optimization target
+		q := make([]float64, c)
+		for i := ilo; i < ihi; i++ {
+			softmaxRowFlat(p, ts[i*c:i*c+c], temp) // teacher soft targets
+			softmaxRowFlat(q, ss[i*c:i*c+c], temp) // student soft distribution
+			var kl float64
+			for j := range c {
+				if p[j] > 0 {
+					kl += p[j] * (math.Log(p[j]) - math.Log(q[j]))
+				}
+			}
+			contrib[i] = temp * temp * kl
+		}
+	})
+	//perfscan:ignore PS3010 reference oracle: intentionally simple, correctness baseline not an optimization target
+	for i := range b {
+		total += contrib[i]
+	}
+	return total
+}
+
 // softmaxRowFlat writes the stable softmax of the flat row zrow (scaled by
 // 1/temp) into out — the devirtualised twin of softmaxRow with the identical
 // max/exp/normalize sequence.
-func softmaxRowFlat(out, zrow []float64, temp float64) {
+func softmaxRowFlat[T float32 | float64](out []float64, zrow []T, temp float64) {
 	m := math.Inf(-1)
 	for _, z := range zrow {
-		if v := z / temp; v > m {
+		if v := float64(z) / temp; v > m {
 			m = v
 		}
 	}
 	var sum float64
 	for j, z := range zrow {
-		e := math.Exp(z/temp - m)
+		e := math.Exp(float64(z)/temp - m)
 		out[j] = e
 		sum += e
 	}
