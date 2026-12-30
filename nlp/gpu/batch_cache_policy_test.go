@@ -598,3 +598,63 @@ func TestPromptForkTailWithoutSparePage(t *testing.T) {
 		t.Fatalf("pages %v, references %v", pool.pages, pool.refs)
 	}
 }
+
+func TestNestedPromptPlan(t *testing.T) {
+	for _, name := range []string{"nested", "restored", "fork", "blocked", "long", "first-page", "full-page", "different-pos", "draft", "cold", "background", "recurrent", "unmeasured"} {
+		t.Run(name, func(t *testing.T) {
+			d := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{}, firstPageRows: 31, minSharedRows: 8}
+			length := 48
+			switch name {
+			case "first-page":
+				length = 24
+			case "full-page":
+				length = 64
+			case "recurrent":
+				d.model.qwen35 = &qwen35Decoder{}
+			case "unmeasured":
+				d.firstPageRows = 0
+			}
+			running := make([]*scheduledBatchRequest, 3)
+			for i, extra := range []int{1, 7, 0} {
+				n := length + extra + 1
+				if name == "long" && i == 1 {
+					n = length + 33
+				}
+				r := &scheduledBatchRequest{history: make([]int, n), promptLen: n, end: n + 4, reusePrompt: true, stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+				r.history[n-1] = i + 1
+				if name == "restored" {
+					r.pos = 32
+				}
+				running[i] = r
+			}
+			switch name {
+			case "fork":
+				running[2].history[43]++
+			case "blocked":
+				running[1].stream.tokens <- BatchToken{}
+			case "different-pos":
+				running[0].pos = 1
+			case "draft":
+				running[0].drafts = true
+			case "cold":
+				running[0].reusePrompt = false
+			case "background":
+				running[0].background = true
+			}
+			b := batchIteration{mixed: d}
+			if err := b.sharePromptPrefixes(d, running); err != nil {
+				t.Fatal(err)
+			}
+			got := slices.Equal(b.prefillWait, []bool{true, false, true}) && b.prefillEnd[1] == length+7
+			if got != (name == "nested" || name == "restored") {
+				t.Fatalf("wait %v, stops %v", b.prefillWait, b.prefillEnd)
+			}
+			if got {
+				b.build(running, 128, 128, 32, true, true, 256)
+				if len(b.prefill) != 1 || b.prefill[0] != running[1] || len(b.groups[0]) != length+7-running[1].pos {
+					t.Fatalf("unexpected leader prefill: %d requests, groups %v", len(b.prefill), b.groups)
+				}
+			}
+		})
+	}
+}

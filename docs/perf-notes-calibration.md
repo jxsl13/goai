@@ -11691,8 +11691,149 @@ Of 576 held-out texts, 574 matched. On the first Coder visit
 at length 60, client 5, CPU replay matched the parent.
 It ranked token 90 above 13 by 0.000626 logits at output
 two. Continuing from 13 reproduced the revised response.
-On Phi at length 119, client 3, L−5, CPU replay matched the
-revision. Forcing the closest first-token alternative did
-not reproduce the parent text. The exact cause of the Phi
-difference remains unresolved. First-visit latency rose by
+The initial Phi replay used the wrong context limit.
+[Matching the rotary profile](#replay-the-phi-decision)
+reproduced both texts. First-visit latency rose by
 3.4% on Coder in this single launch.
+
+### Replay the Phi decision
+
+For the Phi-4 Mini L−5 edit at length 119, client 3, the
+original CPU comparison kept the checkpoint context of
+131,072. The HTTP server had 256 tokens per slot. This
+crossed the LongRoPE threshold of 4,096. Set the CPU
+model's context before allocating the cache, as described
+in the [context check](inference-correctness.md).
+
+The first token can be a space (220) followed by 30459,
+or a single token (55110) encoding both. They render the
+same opening. With a fixed budget of eight outputs, the
+single token leaves room for one more token at the end.
+The following values give logit 55110 minus logit 220.
+
+| Path | Context | Gap | First token |
+| --- | ---: | ---: | ---: |
+| CPU, original comparison | 131072 | −0.130126 | 220 |
+| CPU, matched | 256 | +0.004257 | 55110 |
+| Metal, 118 prompt rows | 256 | −0.001116 | 220 |
+| Metal, 96 then 22 rows | 256 | +0.000111 | 55110 |
+
+All four runs used the same final sampling ID 13. Both
+Metal schedules started empty. This reproduces the token
+flip without any restored pages. The matched CPU output
+agreed with the old parent. A repeat of the edited HTTP
+burst also produced the parent text on both builds.
+Compare distributions and the top-two margin when the
+greedy choice can change with projection width.
+
+```sh
+GOAI_TEST_PHI4_MINI_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestPhi4MiniPrefillContext$' -count=1 -v
+```
+
+## Nested prompt prefill
+
+At `957b80b3f`, different prompt lengths could prevent
+sharing beyond the last complete page even when all prefixes
+formed a single chain. Exclude each request's sampling row
+before comparing. When every shorter prefix matches the
+beginning of the next one, a dense causal model can recover
+the earlier rows from the longest prefill. Each client still
+scores its own final ID.
+
+Use the existing sorted prefix order and adjacent matches.
+Apply this only when all requests are eligible, share the
+same current position and differ in length by less than
+one page. The shortest prefix must span a complete page
+and at least eight rows of its current partial page.
+Keep the existing policy for equal lengths, distinct
+branches, blocked leaders, recurrent state, drafts,
+preemption and models without the measured page fork policy.
+A first screen that included shorter prompts gave inconsistent
+results. At 16 shared rows, one 4B burst went from 152 to
+198 ms until all clients saw text.
+
+### Compare with independent prefill
+
+Queue eight prompts in order of length offsets 2, 4, 0,
+7, 5, 3, 6 and 1. For a shortest prefix of 40, 56, 60,
+80 or 120 rows, give every client the same opening and
+use ID 13 for sampling. Verify each reused length and
+compare the first scores with independent prefill and decode.
+On the [five dense checkpoints](#share-the-first-partial-kv-page),
+all 200 greedy choices agreed and maximum total variation
+was 0.001270. The 60-row case crosses a page boundary.
+
+```sh
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestNestedPromptPlan$'
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseNestedPrompts$' -count=1 -v
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^$' -bench '^BenchmarkDenseNestedPrompts$' -benchtime=4x
+```
+
+### Isolate arrival order
+
+On M2 Pro with Go 1.27.5, run the prequeued benchmark with
+the parent scheduler and the revision, then reverse the order.
+Use the same benchmark source in both builds. A burst has
+eight clients, offsets zero through seven, and one output.
+Vary the first input ID on every iteration. Report the mean
+of four iterations from the second process for each build.
+The first 4B parent process included a 700 ms first case.
+Count actual prefill rows and require prefill plus reused
+rows to equal the sum of all prefixes.
+
+| Shortest prefix | Rows parent → revised | 4B ms | 8B ms |
+| ---: | ---: | ---: | ---: |
+| 56 | 252 → 63 | 482.5 → 145.3 | 787.1 → 236.1 |
+| 80 | 220 → 87 | 414.0 → 177.6 | 679.4 → 298.7 |
+| 120 | 316 → 127 | 587.9 → 227.0 | 948.1 → 384.0 |
+
+### Live arrivals
+
+Use the [Qwen3 checkpoints](#short-qwen3-prompt-groups)
+with fresh automatic plans, 16 slots and eight simultaneous
+streaming clients. Enable caching, set temperature zero and
+repeat penalty one, ignore EOS and request four outputs.
+Visit shortest prefix lengths 40, 44, 48, 52, 56, 72, 80,
+88, 104, 112 and 120 twice. For zero-based pass r, length
+index j, length L and client i, start with
+`3000 + 100*(20*r+j)`. Append L+i−1 IDs from zero-based
+position 17 of the [cycled sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+and sampling ID 13.
+
+Screen revision, parent, parent, revision on 4B and reverse
+the order on 8B. Then repeat on the final build after adding
+the output-space and request eligibility checks. Compare to
+llama-server build 10566 with 16 slots, 8,192 unified KV
+tokens, flash attention and full GPU offload. Report median
+ms from earliest send to first and final text for all eight
+clients. Pool 44 bursts per parent and screen, 22 per final
+and peer. Late arrivals sometimes miss the shared pass.
+
+| Model | Parent | Screen | Final | llama.cpp |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 249.4 / 324.9 | 202.4 / 275.2 | 211.9 / 286.5 | 1080.3 / 1309.7 |
+| 8B | 411.2 / 535.2 | 361.8 / 486.6 | 303.6 / 427.8 | 1983.8 / 2376.7 |
+
+GoAI reported within-burst sharing. The peer reported zero
+cached rows. The median of mean client times to first text
+fell from 237.6 to 203.3 ms on 4B and 397.9 to 303.4 ms on
+8B. Neither comparison describes unrelated prompt batches.
+
+Repeat once per build with fixed 16 slots, 8,192 unified KV
+tokens, 256 tokens per slot, calibration and speculation off.
+Use eight outputs and two passes at 43, 50, 59, 76, 86, 109
+and 117 rows. Median time to first text for all clients
+went from 262.7 to 175.2 ms on Phi-4 Mini, 232.0 to 186.6
+on Granite-4.2-3B and 450.2 to 355.6 on Qwen2.5-Coder-7B.
+
+### Check the differing texts
+
+The final Qwen3 build matched 350 of 352 texts in the first
+parent run, 351 in the second and 345 from llama.cpp. The
+fixed-slot comparisons matched 335 of 336. Independent CPU
+replay preferred the first parent answer for 4B at L=104
+and the revision for 8B at L=40 and Granite at L=86. The
+smallest CPU top-two gaps along those continuations were
+0.003306, 0.000004 and 0.001840 logits respectively. The
+two 4B parent launches also differed at L=104. These small
+margins warrant separate score and text checks.
