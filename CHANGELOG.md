@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated mixed CPU updates for Adam, AdamW, SGD and Lion. On M2 Pro an eight-thread 1024 × 1024 AdamW step with FP32 weights and BF16 gradients fell from 12.08 ms to 0.329 ms. [Optimizer measurements](docs/benchmarking.md#mixed-optimizer-steps-on-apple-m2-pro-2026-12-30)
+
 - Accelerated microbatch gradient accumulation and deferred FP64 sum allocation until a parameter receives a gradient. On M2 Pro, four 1024 × 1024 BF16 microbatches with an FP32 SGD update fell from 24.50 to 1.39 ms. [Accumulation measurements](docs/benchmarking.md#microbatch-gradient-accumulation-on-apple-m2-pro-2026-12-30)
 
 - Fused CPU generalized distillation and parallelized softmax gradients. On M2 Pro the 64 × 128256 FP32 loss and student gradient fell from 190.58 to 54.61 ms in the default build. [Distillation and softmax measurements](docs/benchmarking.md#generalized-distillation-and-softmax-on-apple-m2-pro-2026-12-30)

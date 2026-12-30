@@ -15,6 +15,64 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed optimizer steps on Apple M2 Pro, 2026-12-30
+
+AdamW with FP32 weights and BF16 gradients on a 1024 × 1024 matrix fell
+from **12.08 ms to 0.329 ms** with eight threads. PyTorch took 0.588 ms.
+The largest external lead was 12.26× on an isolated rank-16 Lion update.
+These measurements exclude the model forward pass and gradient computation.
+
+The original profile showed per-element index reconstruction and tensor
+access dominating mixed updates. The CPU kernels now process up to 1024
+values at a time and gather transposed gradients in 16 × 64 tiles.
+FP64 sums and optimizer state keep their original precision. The ARM64
+Adam kernel rounds the gradient contribution before adding the old moment,
+matching the original scalar mixed-dtype calculation. Overlapping storage
+on the mixed path and strided parameters keep the scalar fallback.
+
+### Median microseconds per update with eight threads
+
+All rows here have FP32 parameters and BF16 gradients.
+
+| Optimizer | Matrix | Before | After | PyTorch | Before / after | PyTorch / after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| AdamW | 4096 × 16 | 764.35 | 51.19 | 244.35 | 14.93× | 4.77× |
+| AdamW | 1024 × 1024 | 12076.33 | 328.88 | 587.99 | 36.72× | 1.79× |
+| AdamW | 512 × 512, transposed gradient | 3133.33 | 155.08 | 296.90 | 20.20× | 1.91× |
+| SGD | 1024 × 1024 | 9521.83 | 117.84 | 349.13 | 80.80× | 2.96× |
+| Momentum SGD | 1024 × 1024 | 9529.19 | 242.86 | 532.97 | 39.24× | 2.19× |
+| Lion | 4096 × 16 | 672.22 | 35.01 | 429.04 | 19.20× | 12.26× |
+| Lion | 1024 × 1024 | 10685.85 | 238.13 | 1156.76 | 44.87× | 4.86× |
+
+[All 80 comparisons, controls and raw timings](../internal/benchcompare/leadership/evidence/m2-optim-mixed-20261230/README.md)
+
+Go 1.27.5 and eager PyTorch 2.12.1 CPU used one or eight threads. Each
+of seven interleaved rounds timed six updates after one warmup. Learning
+rate was 1/1024, with 0.01 decay for AdamW and Lion and 0.9 momentum for
+momentum SGD. PyTorch ran fused AdamW and momentum SGD, scaled addition
+for SGD and a tensor expression for Lion. The times include staging into
+FP64 working buffers and converting back to the parameter dtype to match
+GoAI's arithmetic. Native lower-precision state and compiled Lion were
+outside this comparison. The host had other workloads during timing.
+
+After seven updates the optimized parameters and serialized optimizer state
+matched the original bit for bit on all 40 fixtures at eight threads.
+PyTorch matched 38 parameter tensors exactly. Maximum absolute differences
+in FP64 weights were 3.89e-16 for AdamW and 3.47e-18 for momentum SGD.
+
+### Reproducing the original and final comparison
+
+Run from the candidate root. Both binaries use the same test file.
+
+```sh
+tmp=$(mktemp -d)
+git show e903d7304:nn/optim.go > "$tmp/old.go"
+echo "{\"Replace\":{\"$PWD/nn/optim.go\":\"$tmp/old.go\"}}" > "$tmp/before.json"
+CGO_ENABLED=0 go test -c -overlay="$tmp/before.json" -o "$tmp/before" ./nn
+CGO_ENABLED=0 go test -c -o "$tmp/after" ./nn
+python3 internal/benchcompare/optim_mixed_compare.py "$tmp/before" "$tmp/after"
+```
+
 ## Microbatch gradient accumulation on Apple M2 Pro, 2026-12-30
 
 Four BF16 microbatches on a 1024 × 1024 matrix fell from **30.61 to
