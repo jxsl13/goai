@@ -20,7 +20,8 @@ func vectorReflect(panel, v []float64, beta float64, width int) bool {
 	return true
 }
 
-func qrPitch(width int) int {
+// QRPitch returns the working width for a panel of up to 16 columns.
+func QRPitch(width int) int {
 	if width > 8 {
 		return 16
 	}

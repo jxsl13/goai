@@ -1,0 +1,90 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAWide/tiny/n9_d53_k4-12         	   13492	     11996 ns/op	   11120 B/op	      32 allocs/op
+BenchmarkPCAWide/short/n16_d512_k6-12      	    2528	     58849 ns/op	  106395 B/op	      32 allocs/op
+BenchmarkPCAWide/wide/n32_d1024_k10-12     	     769	    246891 ns/op	  504166 B/op	      36 allocs/op
+BenchmarkPCAWide/pixels/n64_d4096_k16-12   	     100	   1598209 ns/op	 3285552 B/op	      46 allocs/op
+BenchmarkPCAWide/odd/n47_d777_k13-12       	     463	    367377 ns/op	  587738 B/op	      38 allocs/op
+BenchmarkPCAWide/squareGram/n128_d384_k32-12         	     100	   1420946 ns/op	 1483865 B/op	      48 allocs/op
+BenchmarkPCAWide/weak/n32_d1024_k12-12               	     100	   1791369 ns/op	  483354 B/op	      60 allocs/op
+BenchmarkPCAWide/all/n64_d512_k64-12                 	      31	   5981687 ns/op	  675865 B/op	      95 allocs/op
+BenchmarkPCAWide/null/n33_d513_k50-12                	      88	   1928074 ns/op	  432571 B/op	      79 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAWide/tiny/n9_d53_k4-12         	   30830	      5417 ns/op	    6165 B/op	      17 allocs/op
+BenchmarkPCAWide/short/n16_d512_k6-12      	    4285	     38931 ns/op	   37080 B/op	      17 allocs/op
+BenchmarkPCAWide/wide/n32_d1024_k10-12     	     926	    180541 ns/op	  119275 B/op	      19 allocs/op
+BenchmarkPCAWide/pixels/n64_d4096_k16-12   	     184	    900406 ns/op	  749672 B/op	      23 allocs/op
+BenchmarkPCAWide/odd/n47_d777_k13-12       	     553	    303231 ns/op	  150245 B/op	      19 allocs/op
+BenchmarkPCAWide/squareGram/n128_d384_k32-12         	     100	   1401951 ns/op	 1446422 B/op	      47 allocs/op
+BenchmarkPCAWide/weak/n32_d1024_k12-12               	     313	    538884 ns/op	  180799 B/op	      43 allocs/op
+BenchmarkPCAWide/all/n64_d512_k64-12                 	     182	    914785 ns/op	  582081 B/op	      34 allocs/op
+BenchmarkPCAWide/null/n33_d513_k50-12                	     452	    370702 ns/op	  357446 B/op	      32 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAWide/tiny/n9_d53_k4-12         	   30894	      5417 ns/op	    6164 B/op	      17 allocs/op
+BenchmarkPCAWide/short/n16_d512_k6-12      	    4354	     38879 ns/op	   36911 B/op	      17 allocs/op
+BenchmarkPCAWide/wide/n32_d1024_k10-12     	     952	    175186 ns/op	  119541 B/op	      19 allocs/op
+BenchmarkPCAWide/pixels/n64_d4096_k16-12   	     195	    856326 ns/op	  749020 B/op	      23 allocs/op
+BenchmarkPCAWide/odd/n47_d777_k13-12       	     543	    301570 ns/op	  150827 B/op	      19 allocs/op
+BenchmarkPCAWide/squareGram/n128_d384_k32-12         	     120	   1387838 ns/op	 1488488 B/op	      48 allocs/op
+BenchmarkPCAWide/weak/n32_d1024_k12-12               	     325	    515267 ns/op	  179598 B/op	      43 allocs/op
+BenchmarkPCAWide/all/n64_d512_k64-12                 	     193	    865991 ns/op	  578765 B/op	      34 allocs/op
+BenchmarkPCAWide/null/n33_d513_k50-12                	     480	    348566 ns/op	  336610 B/op	      32 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAWide/tiny/n9_d53_k4-12         	   26355	      6301 ns/op	   11119 B/op	      32 allocs/op
+BenchmarkPCAWide/short/n16_d512_k6-12      	    3415	     48565 ns/op	  106571 B/op	      32 allocs/op
+BenchmarkPCAWide/wide/n32_d1024_k10-12     	     742	    222591 ns/op	  484748 B/op	      36 allocs/op
+BenchmarkPCAWide/pixels/n64_d4096_k16-12   	     136	   1211631 ns/op	 3554006 B/op	      48 allocs/op
+BenchmarkPCAWide/odd/n47_d777_k13-12       	     456	    366851 ns/op	  587053 B/op	      38 allocs/op
+BenchmarkPCAWide/squareGram/n128_d384_k32-12         	     120	   1387040 ns/op	 1505697 B/op	      49 allocs/op
+BenchmarkPCAWide/weak/n32_d1024_k12-12               	     100	   1585861 ns/op	  473073 B/op	      60 allocs/op
+BenchmarkPCAWide/all/n64_d512_k64-12                 	      33	   4986682 ns/op	  675992 B/op	      94 allocs/op
+BenchmarkPCAWide/null/n33_d513_k50-12                	      94	   1738044 ns/op	  432902 B/op	      79 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAWide/tiny/n9_d53_k4-12         	   26330	      6246 ns/op	   11121 B/op	      32 allocs/op
+BenchmarkPCAWide/short/n16_d512_k6-12      	    3553	     47387 ns/op	  106144 B/op	      32 allocs/op
+BenchmarkPCAWide/wide/n32_d1024_k10-12     	     765	    220007 ns/op	  486056 B/op	      36 allocs/op
+BenchmarkPCAWide/pixels/n64_d4096_k16-12   	     139	   1203085 ns/op	 3484643 B/op	      48 allocs/op
+BenchmarkPCAWide/odd/n47_d777_k13-12       	     459	    362746 ns/op	  579267 B/op	      38 allocs/op
+BenchmarkPCAWide/squareGram/n128_d384_k32-12         	     122	   1373180 ns/op	 1491117 B/op	      48 allocs/op
+BenchmarkPCAWide/weak/n32_d1024_k12-12               	     100	   1587776 ns/op	  482587 B/op	      60 allocs/op
+BenchmarkPCAWide/all/n64_d512_k64-12                 	      33	   4983330 ns/op	  675050 B/op	      94 allocs/op
+BenchmarkPCAWide/null/n33_d513_k50-12                	      93	   1755720 ns/op	  432703 B/op	      79 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAWide/tiny/n9_d53_k4-12         	   31861	      5276 ns/op	    6165 B/op	      17 allocs/op
+BenchmarkPCAWide/short/n16_d512_k6-12      	    4230	     38596 ns/op	   37069 B/op	      17 allocs/op
+BenchmarkPCAWide/wide/n32_d1024_k10-12     	     967	    171279 ns/op	  119521 B/op	      19 allocs/op
+BenchmarkPCAWide/pixels/n64_d4096_k16-12   	     194	    858036 ns/op	  770701 B/op	      23 allocs/op
+BenchmarkPCAWide/odd/n47_d777_k13-12       	     546	    299386 ns/op	  149706 B/op	      19 allocs/op
+BenchmarkPCAWide/squareGram/n128_d384_k32-12         	     100	   1400237 ns/op	 1493636 B/op	      49 allocs/op
+BenchmarkPCAWide/weak/n32_d1024_k12-12               	     325	    513533 ns/op	  178233 B/op	      43 allocs/op
+BenchmarkPCAWide/all/n64_d512_k64-12                 	     193	    870599 ns/op	  566142 B/op	      34 allocs/op
+BenchmarkPCAWide/null/n33_d513_k50-12                	     476	    351970 ns/op	  356982 B/op	      32 allocs/op
+PASS

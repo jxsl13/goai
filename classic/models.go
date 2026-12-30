@@ -661,6 +661,11 @@ func (p *PCA) Fit(x [][]float64, ncomp int) error {
 		p.ExplainedVariance, p.Components = pcaTall(x, p.Mean, ncomp)
 		return nil
 	}
+	if d >= 2*n && n <= 96 {
+		if done, err := p.tryShortWide(be, x, n, d, ncomp); done {
+			return err
+		}
+	}
 	// The same centered matrix is used by both covariance orientations.
 	xc := tensor.New(tensor.F64, tensor.Shape{n, d})
 	xcf := xc.Storage().F64()

@@ -47,7 +47,7 @@ func (p *PCA) fitWide(ctx *backend.Context, x *tensor.Tensor, n, d, k int) error
 		}
 		// Back-projection amplifies roundoff for small singular values. Use
 		// an orthogonal reduction instead when a requested direction is weak.
-		if vals[k-1] > 1e-6*vals[0] && vals[k-1] > 1e-280 && vals[0] < math.MaxFloat64/float64(n) {
+		if strongPCA(vals, n, k) {
 			left := tensor.New(tensor.F64, tensor.Shape{k, n})
 			data := left.Storage().F64()
 			for i := range k {
@@ -86,63 +86,19 @@ func (p *PCA) fitWideQR(ctx *backend.Context, data []float64, n, d, k int) error
 	r := tensor.New(tensor.F64, tensor.Shape{n, n})
 	upper := r.Storage().F64()
 	beta := make([]float64, n)
-	for i := range n {
-		col := data[i*d : (i+1)*d]
-		for j := 0; j < i; j++ {
-			upper[j*n+i] = col[j]
-		}
-		h := col[i:]
-		var scale float64
-		for _, v := range h {
-			scale = max(scale, math.Abs(v))
-		}
-		if scale == 0 {
-			continue
-		}
-		var norm float64
-		for j := range h {
-			h[j] /= scale
-			norm += h[j] * h[j]
-		}
-		alpha := -math.Copysign(math.Sqrt(norm), h[0])
-		upper[i*n+i] = alpha * scale
-		h[0] -= alpha
-		beta[i] = 1 / (-alpha * h[0])
-		for j := i + 1; j < n; j++ {
-			pcaReflect(data[j*d+i:(j+1)*d], h, beta[i])
-		}
-	}
+	pcaQR(data, upper, beta, n, d)
 	vals, u, err := pcaGram(ctx, r, true, n, n, min(n, k))
 	if err != nil {
 		return err
 	}
 	p.ExplainedVariance = make([]float64, k)
-	p.Components = make([][]float64, k)
-	for c := range k {
-		v := make([]float64, d)
-		if c < n {
-			p.ExplainedVariance[c] = max(0, vals[c])
-			copy(v, u[c])
-		} else {
-			v[c] = 1
-		}
-		for j := n - 1; j >= 0; j-- {
-			if beta[j] != 0 {
-				pcaReflect(v[j:], data[j*d+j:(j+1)*d], beta[j])
-			}
-		}
-		p.Components[c] = v
+	for i, v := range vals {
+		p.ExplainedVariance[i] = max(0, v)
 	}
+	p.Components = pcaQRComponents(data, beta, u, n, d, k)
 	return nil
 }
 
-func pcaReflect(x, h []float64, beta float64) {
-	var dot float64
-	for j, v := range h {
-		dot += v * x[j]
-	}
-	factor := beta * dot
-	for j, v := range h {
-		x[j] -= factor * v
-	}
+func strongPCA(vals []float64, n, k int) bool {
+	return vals[k-1] > 1e-6*vals[0] && vals[k-1] > 1e-280 && vals[0] < math.MaxFloat64/float64(n)
 }
