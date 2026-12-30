@@ -1890,6 +1890,13 @@ Compare complete output and response time in both cases.
      bursts alongside the median. Include clients above the target
      and pairs on a server with spare slots.
      [Smaller MLX4 bursts with longer inputs](perf-notes-omlx.md#smaller-mlx4-bursts-with-longer-inputs).
+166. Before increasing a collection deadline, distinguish the
+     submitted length from the work left after prefix restoration.
+     Benchmark cold, exact repeat and short extension separately.
+     Compare a length-only rule with a checkpoint-aware rule, using
+     the same warmup shapes. Test a matching history without a
+     restorable state as well as a real checkpoint.
+     [Estimate uncached Q4_K prompt rows before waiting](perf-notes-calibration.md#estimate-uncached-q4_k-prompt-rows-before-waiting).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

@@ -9685,3 +9685,125 @@ token 14791 at position six, second to token 279 by 0.002342
 logits. Both builds reproduced that runner-up with 8, 10, 11
 and 12 clients under fixed slots. The diagnostic does not
 isolate the cause of the original difference.
+
+## Estimate uncached Q4_K prompt rows before waiting
+
+Compare `334e91d12` on a 19-core M2 Pro with Go 1.27.5.
+Repeat the [smaller MLX4 burst experiment](perf-notes-omlx.md#smaller-mlx4-bursts-with-longer-inputs)
+on Qwen3.5-2B-Q4_K_M, Qwen3.5-4B-MTP-Q4_K_M and
+Qwen3.5-9B-Q4_K_M. The mapped Q4_K gate must support the
+64-row tile and every layer must pass the 64-row scoring check.
+The 0.8B model has no such tile. IQ4_XS also stays on its
+earlier policy.
+
+For 33–64 input tokens, the original 112-row scoring budget
+estimated room for only one to three requests. Up to eight
+64-token requests can share a 512-row prefill pass by reserving
+the final token of each for scoring. Require capacity for at
+least four equal requests. Check the actual slot, token and
+prefill limits before extending the window.
+
+### Separate prompt length from remaining work
+
+First try collecting arrivals based on input length alone.
+At eight clients the 2B model reached everyone on cold requests
+in 288.1 versus 313.2 ms. But exact repeats took 24.9 versus
+21.2 ms and extensions took 49.9 versus 46.4 ms. Most input
+rows were already in the cache.
+
+Use the queue's existing prefix estimate on the first request
+when prompt reuse is enabled and there is room to wait. Release
+the queue lock during the estimate. A shared token prefix alone
+cannot rewind a recurrent model. Require a restorable state.
+If at most 32 rows remain, keep the old collection budget.
+This estimate only chooses a deadline. Sequence reservation
+and scoring still check actual prompt state. The first request
+after a quiet second starts immediately. A pair on a server
+with spare capacity may still wait for more clients.
+
+### Reproduce the warmed serving comparison
+
+Use the same [short burst ID formula](perf-notes-omlx.md#cold-q4_k-prompt-bursts)
+and eight greedy output tokens. Repeat these pairs of client
+count and prompt length three times per process, numbering the
+bursts continuously from zero.
+
+```text
+(1,48) (2,40) (4,33) (4,48) (4,64)
+(8,32) (8,33) (8,40) (8,48) (8,56) (8,64) (8,65)
+(12,40) (16,48) (16,64)
+```
+
+Warm up every shape with a cold request per client in the first
+sweep. Exclude that sweep. In the next two, issue cold prompts,
+exact repeats and five-token extensions. Use isolated homes and
+`--calibrate auto --no-mmproj`. Launch revision, parent, parent,
+revision. For the peer run llama-server `bb4caa754` once per
+checkpoint with the same warmup and cold IDs, `-np 16 -c 8192
+-ngl 999 -fa on`. The peer uses a smaller context pool.
+Compare cold timings only across servers.
+
+All 12 GoAI launches used fresh calibration and selected 16 slots.
+Each build and model had 460 cold misses, 460 exact hits and 460
+extensions with cached tokens. Report median milliseconds from
+the first submission over 12 four-client bursts, 20 eight-client
+bursts and four twelve-client bursts per build. Exclude the 32-
+and 65-token controls from timings. The peer has half as many
+bursts.
+
+| Model | Clients | Cold first text for all | Cold completion | llama.cpp first text | llama.cpp completion |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2B | 4 | 165.7 → 152.3 | 261.2 → 249.1 | 214.8 | 422.6 |
+| 2B | 8 | 313.2 → 286.8 | 411.8 → 389.0 | 377.3 | 811.7 |
+| 2B | 12 | 392.1 → 360.0 | 527.5 → 503.8 | 502.4 | 1084.1 |
+| 4B | 4 | 403.2 → 351.0 | 583.0 → 544.3 | 512.5 | 958.4 |
+| 4B | 8 | 797.6 → 664.4 | 998.7 → 871.8 | 887.6 | 1856.4 |
+| 4B | 12 | 935.0 → 840.2 | 1224.6 → 1142.6 | 1200.6 | 2481.8 |
+| 9B | 4 | 674.3 → 574.0 | 984.6 → 893.3 | 853.5 | 1523.9 |
+| 9B | 8 | 1316.2 → 1090.7 | 1646.9 → 1427.5 | 1490.2 | 2972.6 |
+| 9B | 12 | 1527.6 → 1391.4 | 1951.1 → 1872.7 | 2024.8 | 3957.3 |
+
+At eight clients the repeat medians were 21.1 → 21.4 ms on 2B,
+39.5 → 40.0 ms on 4B and 58.7 → 58.2 ms on 9B. Extensions took
+46.5 → 46.6, 103.5 → 103.8 and 160.3 → 160.3 ms respectively.
+Solo cold medians moved by at most 0.4 ms. Two-client cold
+medians increased by 3.6–3.8 ms. At 16 clients, where the inputs
+exceeded one tile, cold first text moved from 691.5 to 649.7 ms,
+1721.7 to 1748.7 ms and 2932.4 to 2876.7 ms in model order.
+
+### Replay the differing decisions
+
+All 1380 paired texts on 2B matched, as did 1375 on 4B and 1379
+on 9B. Both revised launches and one parent launch produced the
+same text in each unequal pair. Against the 460 cold llama.cpp
+comparisons per model, exact agreement was 432 → 432, 447 → 446
+and 448 → 448 respectively.
+
+Capture emitted IDs separately using `/completion` with
+`return_tokens`, 16 fixed slots, calibration and speculation off.
+Reproduce the same client count, burst index and stages. Verify
+the decoded hashes against the original responses. Feed the prompt
+and common continuation one token at a time through
+`QuantQwen35.DecodeStep` with the CPU backend on the same GGUF.
+At the first different position both choices ranked in the top
+two. The CPU reference uses a different execution path and can
+also differ from llama.cpp.
+
+| Model | Burst | Client | Stage | Output position | CPU logit gap | Revised rank |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| 4B | 27 | 6 | Extension | 7 | 0.000380 | 2 |
+| 4B | 39 | 5 | Cold and repeat | 7 | 0.000059 | 1 |
+| 4B | 43 | 9 | Extension | 1 | 0.001211 | 2 |
+| 4B | 44 | 8 | Extension | 5 | 0.000378 | 2 |
+| 9B | 36 | 6 | Extension | 1 | 0.001827 | 2 |
+
+Compare independent prefill, batched scoring and restored states
+at all 32 added lengths with eight clients, six lengths with four,
+one mixed burst and a pair. Including the earlier cases, all
+2384 distribution comparisons kept their top tokens. Maximum
+total variation was 0.002931. Run once per checkpoint.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KPromptPeers$' -count=1 -v
+go test -race ./nlp/gpu -run '^TestDenseBurst|^TestQueueEstimateRespectsCheckpoint' -count=10
+```
