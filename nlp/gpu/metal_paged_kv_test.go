@@ -1460,7 +1460,52 @@ func TestQwen3FirstPageDecisions(t *testing.T) {
 	}
 }
 
+// Fill the pool with complete, published pages before admitting the
+// burst. The leader uses idle pages, leaving no free page for a copy.
+func TestDenseForkFullPool(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	const clients, contextSize, shared = 16, 128, 95
+	b := openDenseReplayBatch(t, path, clients, contextSize)
+	prompts := make([][]int, clients)
+	for i := range prompts {
+		p := make([]int, shared+3+i)
+		for j := range p {
+			p[j] = 100 + j
+		}
+		p[shared] += 1000 + i
+		prompts[i] = p
+	}
+	want := denseForkReference(t, b, prompts)
+	for i := range clients {
+		p := make([]int, contextSize)
+		tokens := make([]int32, len(p))
+		for j := range p {
+			p[j] = 2000 + i*contextSize + j
+			tokens[j] = int32(p[j])
+		}
+		seq := b.NewSequenceForPrompt(p).(*metalBatchSequence)
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberPrompt(p)
+		seq.Release()
+	}
+	pool := b.paged
+	if len(pool.free) != 0 || pool.idle.Len() != pool.layout.pages {
+		t.Fatalf("free %d, idle %d, capacity %d", len(pool.free), pool.idle.Len(), pool.layout.pages)
+	}
+	checkDenseForkScores(t, b, shared, prompts, want)
+}
+
 func checkDensePageFork(t *testing.T, b *batchedMetalDecoder, shared int, prompts [][]int) {
+	t.Helper()
+	checkDenseForkScores(t, b, shared, prompts, denseForkReference(t, b, prompts))
+}
+
+func denseForkReference(t *testing.T, b *batchedMetalDecoder, prompts [][]int) [][]float32 {
 	t.Helper()
 	want := make([][]float32, len(prompts))
 	for i, p := range prompts {
@@ -1475,6 +1520,11 @@ func checkDensePageFork(t *testing.T, b *batchedMetalDecoder, shared int, prompt
 		want[i] = readPagedLogits(t, b, seq, int32(p[len(p)-1]))
 		seq.Release()
 	}
+	return want
+}
+
+func checkDenseForkScores(t *testing.T, b *batchedMetalDecoder, shared int, prompts [][]int, want [][]float32) {
+	t.Helper()
 	s, err := newBatchScheduler(b, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
 	if err != nil {
 		t.Fatal(err)
@@ -1586,5 +1636,65 @@ func BenchmarkDensePromptForkTail(b *testing.B) {
 				b.ReportMetric(float64(rows)/float64(b.N), "prefill-rows/op")
 			})
 		}
+	}
+}
+
+func TestMetalForkRecyclesIdlePage(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const page = metalKVPageTokens
+	raw := batchPrefixFixture(t, "llama", 3*page)
+	for _, storage := range []string{"f16", "q8", "q8q4"} {
+		t.Run(storage, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(3 * page)}
+			switch storage {
+			case "q8":
+				opts = append(opts, WithMetalKVQ8())
+			case "q8q4":
+				opts = append(opts, WithMetalKVQ8Q4())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 2*page, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			prefill := func(n, id int) *metalBatchSequence {
+				t.Helper()
+				prompt := make([]int, n)
+				tokens := make([]int32, n)
+				for i := range prompt {
+					prompt[i] = id + i%17
+					tokens[i] = int32(prompt[i])
+				}
+				seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+				if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+					t.Fatal(err)
+				}
+				seq.RememberPrompt(prompt)
+				return seq
+			}
+			src := prefill(page+16, 1)
+			defer src.Release()
+			old := prefill(page, 31)
+			victim := b.paged.pages[old.slot][0]
+			old.Release()
+			dst := b.NewSequence().(*metalBatchSequence)
+			defer dst.Release()
+			if len(b.paged.free) != 0 || b.paged.idle.Len() != 1 {
+				t.Fatal("expected one idle page and no free pages")
+			}
+			if err := b.forkPromptPrefixes([]promptPrefixFork{{src, dst, src.Len()}}); err != nil {
+				t.Fatal(err)
+			}
+			if dst.Len() != src.Len() || b.paged.pages[dst.slot][1] != victim || b.paged.pageCache[victim] != nil {
+				t.Fatal("follower did not get a private tail from the idle page")
+			}
+			want := readPagedLogits(t, b, src, 53)
+			if got := readPagedLogits(t, b, dst, 53); !slices.Equal(got, want) {
+				t.Fatal("recycled page changed logits")
+			}
+		})
 	}
 }
