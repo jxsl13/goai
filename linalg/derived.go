@@ -21,52 +21,60 @@ const f64Eps = 2.220446049250313e-16
 //
 //perfscan:ignore PS6004 correctness/invariant check, no wall-clock; Pinv is utility
 func Pinv(a *tensor.Tensor) (*tensor.Tensor, error) {
-	u, s, v, err := SVD(a)
+	f, err := factorJacobi(a, true)
 	if err != nil {
 		return nil, err
 	}
-	m, n := a.Shape()[0], a.Shape()[1]
-	p := s.Numel()
-	cutoff := 1e-15 * s.AtF64(0) // rcond·σ_max
-	out := make([]float64, n*m)  // A⁺ is [n,m]
-	// The innermost accumulation runs O(p·n·m) times and read U through AtF64 —
-	// an interface hop into storage plus a variadic index — for one multiply-add.
-	// SVD returns freshly built contiguous tensors, so a flat row-major view is
-	// available and the read becomes uf[j*p+k]. Same operands, same order, same
-	// accumulation into out, so bit-identical; the accessor path is retained for
-	// tensors a flat view cannot expose.
-	uf, uok := flatRowMajor(u)
-	vf, vok := flatRowMajor(v)
-	//perfscan:ignore PS1006,PS3046 Pinv already has flat fast path; SVD-dominated utility, no hot caller | Pinv reconstruction, SVD-dominated fit
-	for k := range p {
-		sk := s.AtF64(k)
+	rows, cols := a.Shape()[1], a.Shape()[0]
+	out := tensor.New(tensor.F64, tensor.Shape{rows, cols})
+	data := out.Storage().F64()
+	cutoff := 1e-15 * f.sigma[f.order[0]]
+	// Normalize in the working columns exactly as SVD does for U.
+	// Apply the inverse to the same factor as V in the public orientation.
+	active := f.order[:0]
+	inv := make([]float64, f.n)
+	for _, k := range f.order {
+		sk := f.sigma[k]
 		if sk <= cutoff {
 			continue
 		}
-		inv := 1 / sk
-		//perfscan:ignore PS3040 Pinv inner loop already flat fast-pathed; SVD-dominated utility
-		for i := range n { // A⁺[i,j] += V[i,k]·(1/σ_k)·U[j,k]
-			var vik float64
-			if vok {
-				//perfscan:ignore PS6011 strided uf read but flat fast path present; utility, no hot caller
-				vik = vf[i*p+k] * inv
+		active = append(active, k)
+		inv[k] = 1 / sk
+		for j, v := range f.col[k] {
+			if sk > 0 {
+				f.col[k][j] = v / sk
 			} else {
-				vik = v.AtF64(i, k) * inv
+				f.col[k][j] = 0
 			}
-			row := out[i*m : i*m+m]
-			if uok {
-				for j := range m {
-					//perfscan:ignore PS6011 strided uf read, flat fast path present; SVD-dominated utility
-					row[j] += vik * uf[j*p+k]
+		}
+	}
+	if len(active) == 0 {
+		return out, nil
+	}
+	work := func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			row := data[i*cols:][:cols]
+			for _, k := range active {
+				left, right := f.vT[k*f.n:][:f.n], f.col[k]
+				if f.wide {
+					left, right = right, left
 				}
-			} else {
-				for j := range m {
-					row[j] += vik * u.AtF64(j, k)
+				scale := left[i] * inv[k]
+				if scale == 0 {
+					continue
+				}
+				for j, x := range right {
+					row[j] += scale * x
 				}
 			}
 		}
 	}
-	return tensor.FromFloat64(tensor.Shape{n, m}, out), nil
+	if rows*cols*len(active) >= 1<<17 {
+		parallel.Rows(rows, work)
+	} else {
+		work(0, rows)
+	}
+	return out, nil
 }
 
 // Rank returns the numerical rank of a — the number of singular values greater than the tolerance
@@ -239,19 +247,4 @@ func absSumRange[T float32 | float64](data []T, lo, hi, n, sy, sx int) float64 {
 		}
 	}
 	return best
-}
-
-// flatRowMajor exposes a rank-2 tensor's storage as a row-major []float64 when the
-// layout permits it, so a hot loop can index arithmetically instead of dispatching
-// through AtF64. Reports false for anything strided, offset, or of another dtype,
-// leaving the caller's accessor path in charge.
-func flatRowMajor(t *tensor.Tensor) ([]float64, bool) {
-	if t == nil || t.Ndim() != 2 || t.Dtype() != tensor.F64 || !t.IsContiguous() || t.Offset() != 0 {
-		return nil, false
-	}
-	d := t.Storage().F64()
-	if len(d) < t.Numel() {
-		return nil, false
-	}
-	return d, true
 }
