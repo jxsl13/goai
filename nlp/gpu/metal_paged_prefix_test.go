@@ -875,3 +875,79 @@ func TestPagedForkIdleVictim(t *testing.T) {
 		})
 	}
 }
+
+// A boundary replay matches complete pages before the sampling token.
+// The published page containing that token can itself lead the idle queue.
+func TestPagedReplayProtectsIdleSource(t *testing.T) {
+	for _, name := range []string{"full", "only-source", "can-grow", "pressure", "copy-error", "different-token"} {
+		t.Run(name, func(t *testing.T) {
+			p := &metalPagedKV{
+				layout: metalKVLayout{pages: 3, seed: 3, extent: 3},
+				stride: 2, pages: make([][]uint32, 1), tableHost: make([]float32, 2),
+				byHash: make(map[metalKVHash]*metalCachedPage),
+			}
+			if name == "only-source" {
+				p.layout.pages = 2
+			}
+			p.addPages(p.layout.pages)
+			b := &batchedMetalDecoder{model: &Decoder{}, paged: p}
+			p.appendPage(0, b.takePagedPage())
+			p.appendPage(0, b.takePagedPage())
+			ids := make([]int, 2*metalKVPageTokens)
+			src := p.publishPrefix(&metalBatchSequence{}, ids)
+			p.trim(0, 0)
+			if name != "only-source" {
+				p.appendPage(0, b.takePagedPage())
+				other := make([]int, metalKVPageTokens)
+				other[0] = 1
+				p.publishPrefix(&metalBatchSequence{}, other)
+				p.trim(0, 0)
+			}
+			if name == "can-grow" || name == "pressure" {
+				p.layout.pages++
+				p.growthPaused = func() bool { return name == "pressure" }
+			}
+			if name == "different-token" {
+				ids[len(ids)-1]++
+			}
+			pages, boundary := p.matchPrefix(ids[:len(ids)-1], false, "")
+			p.installPrefix(0, pages, metalKVPageTokens, 0)
+			if p.idle.Front().Value != src || len(p.free) != 0 {
+				t.Fatal("expected source at the front of a full pool")
+			}
+			b.model.ops.newRecorder = func() (recorder, error) {
+				if name == "copy-error" {
+					return nil, errors.New("no recorder")
+				}
+				return forkPageRecorder{}, nil
+			}
+			seq := &metalBatchSequence{decoder: b, length: metalKVPageTokens}
+			b.attachPromptTail(seq, ids, seq.length, boundary, "")
+			if p.byHash[src.key] != src || p.pageCache[src.page] != src || p.refs[src.page] != 0 || src.idle == nil {
+				t.Fatal("evicted or modified replay source")
+			}
+			if name == "can-grow" {
+				if seq.Len() != len(ids)-1 || !slices.Equal(p.pages[0], []uint32{0, 3}) || p.refs[3] != 1 || len(p.byHash) != 3 {
+					t.Fatal("expected a fresh page without eviction")
+				}
+				return
+			}
+			if name == "full" {
+				if seq.Len() != len(ids)-1 || !slices.Equal(p.pages[0], []uint32{0, 2}) || p.refs[2] != 1 || p.pageCache[2] != nil {
+					t.Fatal("missing private replay copy")
+				}
+				return
+			}
+			if seq.Len() != metalKVPageTokens || len(p.pages[0]) != 1 {
+				t.Fatal("credited an uncopied tail")
+			}
+			if name == "copy-error" {
+				if !slices.Equal(p.free, []uint32{2}) {
+					t.Fatal("lost destination on failure")
+				}
+			} else if len(p.byHash) != len(p.refs) {
+				t.Fatal("unexpected eviction")
+			}
+		})
+	}
+}

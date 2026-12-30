@@ -137,11 +137,18 @@ func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []i
 		s.promptTail = want
 		return
 	}
-	if len(p.free) == 0 {
+	if len(p.free) == 0 && p.idle.Len() == 0 {
 		return
 	}
 	index := start / metalKVPageTokens
 	install := func(source uint32) {
+		// Reserve the page the next decode would need anyway. Grow
+		// before evicting an idle prefix when the pool has room.
+		if len(p.free) == 0 && len(p.refs) < p.layout.pages && len(p.pages[s.slot]) <= index {
+			if err := b.preparePagedSpace(1); err != nil {
+				return
+			}
+		}
 		if b.copyTail(s.slot, index, source) {
 			s.length, s.promptTail = want.length, want
 		}
@@ -187,11 +194,13 @@ func (b *batchedMetalDecoder) evictIdlePage(e *list.Element) uint32 {
 
 // copyBranchPage may recycle an idle page when the pool has no spare.
 // Keep the chain just walked by matchPrefix and all recurrent snapshots
-// intact. The source is either live or a cached branch with a snapshot.
+// intact. On exact replay the source can itself be idle and beyond
+// the matched chain, which excludes the final sampling token.
 func (b *batchedMetalDecoder) copyBranchPage(src uint32) (uint32, bool) {
 	p := b.paged
 	if len(p.free) == 0 && p.idle.Len() > 0 {
 		keep := p.seenPages()
+		keep[src] = true
 		for _, id := range p.matched {
 			keep[id] = true
 		}

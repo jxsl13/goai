@@ -1059,6 +1059,8 @@ func TestMetalPagedDenseTailAcrossLiveSlots(t *testing.T) {
 	}{
 		{"f16", false, 5, 64}, {"q8", true, 5, 64}, {"q8q4", true, 5, 64}, {"full", false, 2, 64},
 		{"partial", false, 5, 47}, {"partial Q8", true, 5, 47}, {"partial full pool", false, 2, 47},
+		{"idle", false, 3, 64}, {"idle Q8", true, 3, 64}, {"q8q4 idle", true, 3, 64},
+		{"partial idle", false, 3, 47},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := []MetalBatchOption{WithMetalKVPoolTokens(tc.pages * page)}
@@ -1089,6 +1091,17 @@ func TestMetalPagedDenseTailAcrossLiveSlots(t *testing.T) {
 			want := readPagedLogits(t, b, first, input[len(ids)-1])
 			if tc.rows == 2*page {
 				first.RememberConsumed(ids)
+			}
+			if tc.pages == 3 {
+				spare := b.NewSequenceForPrompt(ids[1 : page+1]).(*metalBatchSequence)
+				if err := b.prefillBatchCache([]gpudecode.BatchSequence{spare}, [][]int32{input[1 : page+1]}); err != nil {
+					t.Fatal(err)
+				}
+				spare.RememberPrompt(ids[1 : page+1])
+				spare.Release()
+				if len(b.paged.free) != 0 || b.paged.idle.Len() != 1 {
+					t.Fatal("expected one idle page and no free pages")
+				}
 			}
 			peer := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
 			defer peer.Release()
@@ -1696,5 +1709,61 @@ func TestMetalForkRecyclesIdlePage(t *testing.T) {
 				t.Fatal("recycled page changed logits")
 			}
 		})
+	}
+}
+
+// Publish enough unrelated prompts to fill the pool, then replay the
+// newest half together. Each needs a private writable sampling row.
+func TestDenseReplayFullPool(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	const clients, rows = 8, 2 * metalKVPageTokens
+	b := openDenseReplayBatch(t, path, clients, 2*rows)
+	var prompts [][]int
+	var want [][]float32
+	var last []int32
+	for i := range 2 * clients {
+		p := make([]int, rows)
+		tokens := make([]int32, rows)
+		for j := range p {
+			p[j] = 1000 + i*rows + j
+			tokens[j] = int32(p[j])
+		}
+		seq := b.NewSequenceForPrompt(p).(*metalBatchSequence)
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[:rows-1]}); err != nil {
+			t.Fatal(err)
+		}
+		scores := readPagedLogits(t, b, seq, tokens[rows-1])
+		seq.RememberPrompt(p)
+		seq.Release()
+		if i >= clients {
+			prompts = append(prompts, p)
+			want = append(want, scores)
+			last = append(last, tokens[rows-1])
+		}
+	}
+	pool := b.paged
+	if len(pool.free) != 0 || pool.idle.Len() != pool.layout.pages {
+		t.Fatalf("free %d, idle %d, capacity %d", len(pool.free), pool.idle.Len(), pool.layout.pages)
+	}
+	var active []gpudecode.BatchSequence
+	for i, p := range prompts {
+		seq := b.NewSequenceForPrompt(p)
+		if seq == nil || seq.Len() != rows-1 {
+			t.Fatalf("prompt %d did not recover its private tail", i)
+		}
+		defer seq.Release()
+		active = append(active, seq)
+	}
+	scores := batchLogits(t, b, active, last)
+	width := len(scores) / len(active)
+	for i, p := range prompts {
+		checkMLX4Distribution(t, scores[i*width:][:width], want[i], rows, i)
+		pages, _ := pool.matchPrefix(p, false, "")
+		if len(pages) != 2 || pages[1] == pool.pages[active[i].(*metalBatchSequence).slot][1] {
+			t.Fatalf("prompt %d lost or overwrote its published page", i)
+		}
 	}
 }

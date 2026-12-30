@@ -623,13 +623,23 @@ func (p *metalPagedKV) pageSpan(layer int, id uint32, v, part int) (buffer, int)
 }
 
 func (b *batchedMetalDecoder) copyTail(slot, index int, src uint32) bool {
-	dst, ok := b.copyPagedKV(src)
+	dst, ok := b.copyPromptPage(slot, index, src)
 	if !ok {
 		return false
 	}
 	b.paged.trim(slot, index)
 	b.paged.appendPage(slot, dst)
 	return true
+}
+
+// A follower that needs a new page would also need one to recompute
+// the tail. At capacity, try recycling an idle page before recomputing.
+func (b *batchedMetalDecoder) copyPromptPage(slot, index int, src uint32) (uint32, bool) {
+	p := b.paged
+	if len(p.refs) == p.layout.pages && len(p.pages[slot]) <= index {
+		return b.copyBranchPage(src)
+	}
+	return b.copyPagedKV(src)
 }
 
 // copyPagedKV copies a page into spare storage without growing the pool
@@ -879,14 +889,7 @@ func (b *batchedMetalDecoder) sharePagedPrefixes(forks []promptPrefixFork) error
 		var tail uint32
 		if fork.length%metalKVPageTokens != 0 {
 			var ok bool
-			src := p.pages[source.slot][full]
-			if len(p.refs) == p.layout.pages && len(p.pages[target.slot]) <= full {
-				// The follower needs another page even if it recomputes
-				// the tail. At capacity, reuse an idle page now.
-				tail, ok = b.copyBranchPage(src)
-			} else {
-				tail, ok = b.copyPagedKV(src)
-			}
+			tail, ok = b.copyPromptPage(target.slot, full, p.pages[source.slot][full])
 			if !ok {
 				fork.length = max(target.length, full*metalKVPageTokens)
 				if fork.length == target.length {
