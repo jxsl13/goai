@@ -71,6 +71,26 @@ func (w *mappedDecodeWeight) CanReducePrefillRows(rows, tile int) bool {
 		C.mtl_can_reduce_prefill_rows(C.int(rows), C.int(tile), C.int(w.k), C.int(w.n), C.int(w.qt)) != 0
 }
 
+// CanForkFirstPage reports whether splitting a prompt before its first
+// full KV page passed the score checks for this down projection.
+// The 4096-wide Qwen3 changed a greedy token at a 27-row split.
+func (w *mappedDecodeWeight) CanForkFirstPage() bool {
+	if w.qt != qtQ6_K || DeviceName() != "Apple M2 Pro" {
+		return false
+	}
+	switch w.model.Metadata["general.architecture"] {
+	case "qwen3":
+		return w.n == 2560 && w.k == 9728
+	case "granite":
+		return w.n == 2560 && w.k == 8192
+	case "qwen2":
+		return w.n == 3584 && w.k == 18944
+	case "phi3":
+		return w.n == 3072 && w.k == 8192
+	}
+	return false
+}
+
 // ShortPrefillTile reports the row count that can project this mapped
 // weight directly when a partial batch would need a transposed expansion.
 func (w *mappedDecodeWeight) ShortPrefillTile() int {

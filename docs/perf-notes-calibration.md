@@ -10183,3 +10183,99 @@ on 4B and 311.4 ms on 8B. Across all stages, 917 of 930 4B
 responses and 865 of 930 8B responses matched the revised
 server. For the two variable extensions llama.cpp matched
 the revised output on 8B and the other parent output on 4B.
+
+## Share the first partial KV page
+
+At `f5523a314`, concurrent prompts could share complete 32-token
+pages and a partial tail after a complete page. Distinct branches
+sharing just 8–31 initial tokens recomputed those rows for every
+client. For the measured dense models, let the leader stop at
+the branch even for unequal lengths. Each follower copies a
+private page before writing its suffix. Charge only committed
+rows as hits. If no spare page is available, the follower can
+prefill its own rows. The existing reuse and adapter checks
+still apply. No new wait is added.
+
+### First-page benchmark
+
+Use Go 1.27.5 and the 19-core M2 Pro with these Q4_K_M files.
+
+| Checkpoint | SHA-256 |
+| --- | --- |
+| Qwen3-4B-Instruct-2507 | `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597` |
+| Qwen2.5-Coder-7B-Instruct | `9a961bb225cb2b9fd84b2297df0d53089895c049d7d9dc5f5f8aebbcd3247872` |
+| Granite-4.2-3B | `d8c0c39e0b775ff4e7ed1ed7f0593d27158acb063b07b132fa4f134b2075567f` |
+| Phi-4-mini-instruct | `88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a` |
+
+Use the [short prompt streaming setup](#automatic-short-prompt-sweep)
+and its three token arrays, extending the first with the
+[128-token sequence](#short-qwen3-suffixes-after-a-shared-prefix).
+Launch revision, parent, parent, revision with fresh calibration
+directories. Use 2, 4, 8 and 16 concurrent clients, each at 8,
+16, 24 and 31 common tokens. Add eight-client controls with 7
+and 32 common tokens and a 20-token prompt with distinct first
+IDs. Warm these 19 shapes once, then run two more sweeps.
+
+For zero-based burst j including warmup and zero-based client i,
+use ID `1000 + 100*j` followed by the first L−1 IDs from array 0
+for a common length L. Append ID `20000 + 100*j + i` and the
+first `2 + i%4` IDs from array `(i+j)%3`. At eight clients and
+16 shared tokens, also repeat once and append five tokens as
+in the preceding sweep. Use eight greedy output tokens throughout.
+
+At 16 clients the table pools 16 cold bursts per build. Times in
+milliseconds start at the earliest send. First and final columns
+are medians until everyone saw text or finished receiving text.
+The mean covers all clients' first text times.
+
+| Model | First parent → revised | Mean parent → revised | Final parent → revised |
+| --- | ---: | ---: | ---: |
+| Qwen3 | 897.8 → 225.7 | 605.7 → 194.0 | 1098.2 → 471.2 |
+| Qwen2.5-Coder | 1411.8 → 361.4 | 962.7 → 309.8 | 1716.1 → 724.3 |
+| Granite | 797.6 → 195.7 | 538.2 → 175.5 | 984.8 → 420.6 |
+| Phi | 811.5 → 193.4 | 552.7 → 174.6 | 1005.6 → 427.8 |
+
+The earliest client's median at 16 clients improved by 5.6 ms
+on Qwen3 and 1.1 ms on Phi. It regressed by 14.5 ms on Coder
+and 5.2 ms on Granite. Across all four client counts the parent
+reported zero shared header hits. The revision reused the
+header for every follower in 255 of 256 eligible bursts. In
+one eight-client Qwen3 burst five followers reused 31 rows.
+
+### Check the branch independently
+
+Queue all clients before running the scheduler. Sweep every
+header length from 8 to 31 with four clients, using sixteen at
+the endpoints. Compare the entire score vector of each branch
+to a separate full prefill and decode. All 480 comparisons kept
+their top token with maximum total variation 0.001906. Exclude
+Qwen3-8B. At 27 common tokens, client 3 changed its greedy token
+despite total variation of 0.000581. The parent passed that case.
+
+```sh
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseFirstPageFork$' -count=1 -v
+go test -race ./nlp/gpu -run '^TestFirstPagePromptFork|^TestConcurrentPromptTailPolicy' -count=10
+```
+
+Of 2560 paired response hashes, 2559 matched. Granite burst
+26, client 0 differed at output token two in one launch. Both
+hashes also occurred in fixed-slot native replay. Independent
+CPU decoding ranked ID 3900 first and 220 second by 0.001887
+logits. Both automatic parent launches and one revised launch
+picked 3900. The remaining revised launch picked 220.
+
+### Unified KV control
+
+Run llama-server `bb4caa754` once per checkpoint with the same
+IDs, warmup and two measured sweeps. Use `--kv-unified -np 16
+-c 8192 -ngl 999 -fa on`. GoAI used its automatic context limits.
+For 16 clients the first-text medians were 695.3 ms on Qwen3,
+1245.9 ms on Coder and 609.2 ms on Granite. Across all stages
+312, 312 and 270 of 320 texts respectively matched the first
+revised launch. These timings do not establish numerical parity.
+
+Exclude Phi from the peer timing comparison. The streaming
+client received neither text nor usage for 23 measured requests
+across 20 of 42 bursts, including a missing response in each
+16-client burst with an 8–31 token header. A separate retry
+with special-token output also failed during warmup.

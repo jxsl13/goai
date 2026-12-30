@@ -26,6 +26,7 @@ type batchedMetalDecoder struct {
 	mu               sync.Mutex
 	cacheWeights     bool
 	shortPrefillTile int
+	firstPageFork    bool
 	mlx4PromptPeers  bool
 	sampleRowLimit   int
 	llamaSampleMin   int
@@ -246,6 +247,16 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		d.all = append(d.all, batch.latentWindow)
 	}
 	if config.usesPagedKV() && !config.q8KV && len(config.lora) == 0 && len(config.cpuExperts) == 0 {
+		// Phi packs gate and up together. Check the mapped down
+		// projection, which stays intact on all measured families.
+		if len(d.blocks) > 0 && !batch.cacheWeights && !config.cpuPrefill && len(config.cpuFFN) == 0 &&
+			raw.Tensors["blk.0.ffn_up.weight"].GGType == uint32(gguf.Q4_K) {
+			if down, ok := d.blocks[0].wD.(quantLinear); ok && !down.float32Projection {
+				if policy, ok := down.w.(interface{ CanForkFirstPage() bool }); ok {
+					batch.firstPageFork = policy.CanForkFirstPage()
+				}
+			}
+		}
 		batch.sampleRowLimit = d.shortPromptSampleRows()
 		if batch.sampleRowLimit == 64 && d.denseQwen35() && d.d == 4096 {
 			batch.mlx4PromptPeers = qwen35MLX4Gates(raw, len(d.blocks))
