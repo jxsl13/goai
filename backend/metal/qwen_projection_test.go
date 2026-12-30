@@ -65,7 +65,7 @@ func TestQwenNarrowQ8Gate(t *testing.T) {
 	}
 	// Alternate the specialized shapes in one process to catch shared
 	// pipeline cache entries with different block counts.
-	for _, shape := range [][2]int{{2048, 64}, {4096, 64}, {2048, 32}, {8192, 64}, {4096, 32}} {
+	for _, shape := range [][2]int{{2048, 64}, {5120, 96}, {4096, 64}, {5120, 64}, {2048, 32}, {8192, 64}, {4096, 32}} {
 		testQwenGateWidth(t, shape[0], shape[1])
 	}
 }
@@ -90,7 +90,7 @@ func testQwenGateWidth(t *testing.T, k, n int) {
 		input[i] = float32(math.Cos(float64(i)*.017)) / 8
 	}
 	label := "convert.f16_to_f32"
-	if k == 4096 && n == 64 || k == 2048 && n == 32 {
+	if k == 4096 && n == 64 || k == 2048 && n == 32 || k == 5120 && n == 96 {
 		label = "qmatmul.q8_0.matrix"
 	}
 	for rows := 16; rows <= 256; rows++ {

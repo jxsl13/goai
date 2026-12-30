@@ -8673,11 +8673,17 @@ static id<MTLComputePipelineState> q4_short_batch_pipeline(int m, int k, int n) 
     return pipeline.threadExecutionWidth == 32 && pipeline.maxTotalThreadsPerThreadgroup >= 64 ? pipeline : nil;
 }
 
-// Use only the two measured shapes. The 4096-input gate avoids
-// nonfinite state at 48 slots. The 2048-input gate avoids expanding
-// the recurrent weights at the 16-stream admission boundary.
-static bool qwen_gate_shape(int m, int k, int n) {
-    return m >= 16 && m <= 256 && ((k == 4096 && n == 64) || (gDeviceIsM2Pro && k == 2048 && n == 32));
+// Each input width specializes q8GateBlocks and needs a separate pipeline.
+enum { noGate, gate2048, gate4096, gate5120, gateCount };
+
+static unsigned qwen_gate_shape(int m, int k, int n) {
+    if (m < 16 || m > 256) return noGate;
+    // The 4096-input gate avoids nonfinite state at 48 slots.
+    if (k == 4096 && n == 64) return gate4096;
+    if (!gDeviceIsM2Pro) return noGate;
+    if (k == 2048 && n == 32) return gate2048;
+    if (k == 5120 && n == 96) return gate5120;
+    return noGate;
 }
 
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
@@ -8687,13 +8693,14 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         q8MatrixTiles = 16, q4Matrix = q8MatrixTiles, q6Matrix, q5MatrixBase,
         mappedQ5Tile = q5MatrixBase + 8, singleQ5Base,
         legacyQ4MatrixBase = singleQ5Base + 8, legacyQ4MatrixTiles = 16,
-        q8GateMatrix = legacyQ4MatrixBase + legacyQ4MatrixTiles + 1, q8GateSmallMatrix, q5Tail9, q5Tail10, q5Tail17, q5Tail18, projectionCount
+        q8GateBase = legacyQ4MatrixBase + legacyQ4MatrixTiles,
+        q5Tail9 = q8GateBase + gateCount, q5Tail10, q5Tail17, q5Tail18, projectionCount
     };
     bool legacyQ4 = qt == 2;
     bool q4 = qt == 12;
     bool q5 = qt == 13;
     bool q6 = qt == 14;
-    bool narrowGate = qt == 8 && mapped && qwen_gate_shape(m, k, n);
+    unsigned narrowGate = qt == 8 && mapped ? qwen_gate_shape(m, k, n) : noGate;
     if (q4 || q5 || q6) {
         if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || m > (q5 ? 64 : 8))
             return false;
@@ -8749,7 +8756,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     else if (singleQ5) kind = singleQ5Base + tiles - 1;
     else if (mappedTile) kind = mappedQ5Tile;
     if (legacyQ4) kind = legacyQ4MatrixBase + (half ? tiles : 0);
-    if (narrowGate) kind = k == 2048 ? q8GateSmallMatrix : q8GateMatrix;
+    if (narrowGate) kind = q8GateBase + narrowGate;
     static dispatch_once_t packInit, projectInit[projectionCount];
     static id<MTLComputePipelineState> pack, projects[projectionCount];
     dispatch_once(&packInit, ^{
