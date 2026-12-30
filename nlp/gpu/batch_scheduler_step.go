@@ -712,6 +712,35 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 	return !r.lastToken.IsZero() && r.pos+1 == len(r.history) && r.hasOutputSpace()
 }
 
+// A mixed step can split four cold MLX4 prefixes across many small
+// projections. Finish short replies first if even the full mixed budget
+// cannot cover the prefixes before the last reply ends. Only older rows
+// may delay the waiting group, so new arrivals cannot extend its wait.
+func (b *batchIteration) drainShortBatch(running []*scheduledBatchRequest, budget, chunk, ctxSize int) bool {
+	d, ok := b.mixed.(*batchedMetalDecoder)
+	active := len(b.ready)
+	if !ok || !d.mlx4PromptPeers || active > 4 || len(running)-active != 4 || chunk < 1 || chunk > qwenMixedRows {
+		return false
+	}
+	steps, rows := 0, 0
+	for i, r := range running {
+		if i < active {
+			if r != b.ready[i] || r.end-r.promptLen > 8 || r.deferredTokens != 0 || r.preempted || r.drafts || r.mtp {
+				return false
+			}
+			steps = max(steps, r.end-len(r.history))
+			continue
+		}
+		if r.pos != 0 || !r.batchPrompt() || r.promptLen <= 64 || r.promptLen > d.densePromptLimit() ||
+			len(b.prefillWait) > 0 && b.prefillWait[i] || len(b.prefillEnd) > 0 && b.prefillEnd[i] != 0 ||
+			b.promptStop(r, 0, ctxSize) != r.promptLen-1 {
+			return false
+		}
+		rows += r.promptLen - 1
+	}
+	return steps > 0 && rows > chunk*steps && rows <= budget
+}
+
 func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefillBatch, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
 	b.sampleBatch = false
@@ -774,6 +803,9 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	remaining := budget - len(b.ready)
 	// A stream with a full output buffer contributes no decode row this pass.
 	if len(b.ready) > 0 {
+		if longestPrompt > 0 && b.drainShortBatch(running, min(budget, prefillBatch), chunk, ctxSize) {
+			return
+		}
 		if b.mixed != nil && longestPrompt > 0 {
 			chunk = b.mixed.mixedPromptRows(len(b.ready), chunk, longestPrompt)
 		}
