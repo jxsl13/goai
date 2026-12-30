@@ -1,0 +1,36 @@
+scikit-learn 1.9.0, NumPy 2.5.1, median of nine warm fits
+case              solver           GoAI ms  sklearn ms   ratio   max rel var err   min |cos|
+4000x40-k10      full               0.452      2.904    6.43x          2.2e-14  1.00000000
+4000x40-k10      covariance_eigh    0.452      0.360    0.80x         3.52e-14  1.00000000
+512x128-k20      full               1.644      4.922    2.99x         5.66e-15  1.00000000
+512x128-k20      randomized         1.644      1.323    0.80x           0.0442  0.04606934
+128x256-k32      full               1.581      3.512    2.22x         8.88e-15  1.00000000
+128x256-k32      full               1.581      3.471    2.20x         8.88e-15  1.00000000
+64x512-k16       full               0.409      2.029    4.96x         5.55e-15  1.00000000
+64x512-k16       randomized         0.409      0.955    2.33x           0.0623  0.08528389
+32x1024-k10      full               0.192      1.442    7.50x         9.99e-15  1.00000000
+32x1024-k10      randomized         0.192      1.198    6.24x            0.022  0.02390220
+scikit-learn 1.9.0, NumPy 2.5.1, median of nine warm fits
+case              solver           GoAI ms  sklearn ms   ratio   max rel var err   min |cos|
+4000x40-k10      full               0.351      3.439    9.79x          2.2e-14  1.00000000
+4000x40-k10      covariance_eigh    0.351      0.375    1.07x         3.52e-14  1.00000000
+512x128-k20      full               1.452      4.902    3.38x         5.66e-15  1.00000000
+512x128-k20      randomized         1.452      1.298    0.89x           0.0442  0.04606934
+128x256-k32      full               1.576      3.467    2.20x         8.88e-15  1.00000000
+128x256-k32      full               1.576      3.456    2.19x         8.88e-15  1.00000000
+64x512-k16       full               0.414      2.029    4.91x         5.55e-15  1.00000000
+64x512-k16       randomized         0.414      0.949    2.29x           0.0623  0.08528389
+32x1024-k10      full               0.188      1.430    7.62x         9.99e-15  1.00000000
+32x1024-k10      randomized         0.188      1.195    6.37x            0.022  0.02390220
+scikit-learn 1.9.0, NumPy 2.5.1, median of nine warm fits
+case              solver           GoAI ms  sklearn ms   ratio   max rel var err   min |cos|
+4000x40-k10      full               0.468      3.078    6.58x          2.2e-14  1.00000000
+4000x40-k10      covariance_eigh    0.468      0.359    0.77x         3.52e-14  1.00000000
+512x128-k20      full               1.658      4.714    2.84x         5.66e-15  1.00000000
+512x128-k20      randomized         1.658      1.293    0.78x           0.0442  0.04606934
+128x256-k32      full               1.517      3.416    2.25x         8.88e-15  1.00000000
+128x256-k32      full               1.517      3.411    2.25x         8.88e-15  1.00000000
+64x512-k16       full               0.428      1.995    4.66x         5.55e-15  1.00000000
+64x512-k16       randomized         0.428      0.932    2.18x           0.0623  0.08528389
+32x1024-k10      full               0.204      1.429    7.02x         9.99e-15  1.00000000
+32x1024-k10      randomized         0.204      1.213    5.96x            0.022  0.02390220

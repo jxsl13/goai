@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/jxsl13/goai/backend"
-	"github.com/jxsl13/goai/internal/linalg"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -622,8 +621,8 @@ func KMeans(x [][]float64, init [][]float64, maxIter int) (centers [][]float64, 
 
 // --- PCA ---
 
-// PCA fits principal components via Jacobi eigendecomposition of the sample
-// covariance (denominator n−1, matching sklearn). Components carry a sign
+// PCA computes principal components of the centered sample covariance
+// (denominator n−1, matching sklearn). Components carry a sign
 // ambiguity — compare |cosine| against reference implementations.
 type PCA struct {
 	Components        [][]float64 // [ncomp][d]
@@ -641,25 +640,28 @@ func (p *PCA) Fit(x [][]float64, ncomp int) error {
 	if ncomp < 1 || ncomp > d {
 		return fmt.Errorf("classic: ncomp %d outside [1,%d]", ncomp, d)
 	}
+	mean := make([]float64, d)
 	for _, row := range x {
 		if len(row) != d {
 			return fmt.Errorf("classic: PCA ragged X (row width %d, want %d)", len(row), d)
 		}
-	}
-	p.Mean = make([]float64, d)
-	for _, row := range x {
-		for j := range d {
-			p.Mean[j] += row[j]
+		for j, v := range row {
+			mean[j] += v
 		}
 	}
-	for j := range d {
-		p.Mean[j] /= float64(n)
+	for j := range mean {
+		mean[j] /= float64(n)
 	}
-	// cov = Xcᵀ·Xc / (n−1) through the vectorized AVX GEMM (backend OpMatMul) — the same
-	// normal-equations routing that brings LinearRegression.Fit to BLAS class — instead of a
-	// scalar rank-1 outer-product accumulation. Tolerance-gated: the GEMM reassociates the
-	// length-n sum (~1e-13 relative), which TestPCAParity's 1e-9 eigenvalue / sign-invariant
-	// component gate absorbs; the covariance eigenspectrum is unchanged to that tolerance.
+	p.Mean = mean
+	be, ok := backend.Get(backend.CPU)
+	if !ok {
+		return fmt.Errorf("classic: cpu backend unavailable")
+	}
+	if n >= 1024 && d >= 8 && d <= pcaTallLimit && n*d*d >= 1<<18 {
+		p.ExplainedVariance, p.Components = pcaTall(x, p.Mean, ncomp)
+		return nil
+	}
+	// The same centered matrix is used by both covariance orientations.
 	xc := tensor.New(tensor.F64, tensor.Shape{n, d})
 	xcf := xc.Storage().F64()
 	for r := range n {
@@ -669,34 +671,16 @@ func (p *PCA) Fit(x [][]float64, ncomp int) error {
 			xcf[base+j] = row[j] - p.Mean[j]
 		}
 	}
-	be, ok := backend.Get(backend.CPU)
-	if !ok {
-		return fmt.Errorf("classic: cpu backend unavailable")
-	}
 	ctx := backend.NewContext().WithBackend(be)
-	xcT, err := xc.Transpose(0, 1)
+	if d >= 2*n {
+		return p.fitWide(ctx, xc, n, d, ncomp)
+	}
+	vals, vecs, err := pcaGram(ctx, xc, false, d, n, ncomp)
 	if err != nil {
 		return err
 	}
-	gramRes, err := backend.Execute(ctx, backend.OpMatMul, []*tensor.Tensor{xcT, xc}, nil)
-	if err != nil {
-		return err
-	}
-	gf := gramRes[0].Storage().F64() // [d,d] = Σ_k Xc[k,i]·Xc[k,j], symmetric
-	cov := make([][]float64, d)
-	for i := range d {
-		//perfscan:ignore PS2008,PS3064 resource-only cov row alloc, cold once per Fit | resource-only slab-backing of cov
-		cov[i] = make([]float64, d)
-		base := i * d
-		//perfscan:ignore PS4006 resource-only cov row alloc
-		for j := range d {
-			//perfscan:ignore PS3016 cov materialize O(d²) once per Fit, cold path
-			cov[i][j] = gf[base+j] / float64(n-1)
-		}
-	}
-	vals, vecs := linalg.SymEig(cov)
-	p.ExplainedVariance = vals[:ncomp]
-	p.Components = vecs[:ncomp]
+	p.ExplainedVariance = vals
+	p.Components = vecs
 	return nil
 }
 
