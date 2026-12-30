@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated microbatch gradient accumulation and deferred FP64 sum allocation until a parameter receives a gradient. On M2 Pro, four 1024 × 1024 BF16 microbatches with an FP32 SGD update fell from 24.50 to 1.39 ms. [Accumulation measurements](docs/benchmarking.md#microbatch-gradient-accumulation-on-apple-m2-pro-2026-12-30)
+
 - Fused CPU generalized distillation and parallelized softmax gradients. On M2 Pro the 64 × 128256 FP32 loss and student gradient fell from 190.58 to 54.61 ms in the default build. [Distillation and softmax measurements](docs/benchmarking.md#generalized-distillation-and-softmax-on-apple-m2-pro-2026-12-30)
 
 - Accelerated MuonClip attention probes and in-place weight correction. The 1024-token causal probe on M2 Pro fell from 445.19 to 1.91 ms. [QK-Clip measurements](docs/benchmarking.md#qk-clip-on-apple-m2-pro-2026-12-30)

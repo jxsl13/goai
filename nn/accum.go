@@ -1,6 +1,13 @@
 package nn
 
-import "github.com/jxsl13/goai/tensor"
+import (
+	"runtime"
+
+	"github.com/jxsl13/goai/internal/half"
+	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/internal/strided"
+	"github.com/jxsl13/goai/tensor"
+)
 
 // GradAccumulator sums the gradients of several microbatches so a large effective
 // batch can be trained on limited memory (§R56). For a mean-reduction loss the
@@ -12,15 +19,17 @@ import "github.com/jxsl13/goai/tensor"
 // the intended number of microbatches call opt.Step(acc.GradFn()) then Reset().
 type GradAccumulator struct {
 	params []*tensor.Tensor
-	sums   map[*tensor.Tensor][]float64 // flat accumulated gradient per parameter
-	steps  int
+	// An empty slice is logically zero. Its capacity can hold a previous
+	// window's storage. Parameters with no gradients never need a buffer.
+	sums  map[*tensor.Tensor][]float64
+	steps int
 }
 
 // NewGradAccumulator builds an accumulator over the given parameters.
 func NewGradAccumulator(params []*tensor.Tensor) *GradAccumulator {
 	a := &GradAccumulator{params: params, sums: make(map[*tensor.Tensor][]float64, len(params))}
 	for _, p := range params {
-		a.sums[p] = make([]float64, p.Numel())
+		a.sums[p] = nil
 	}
 	return a
 }
@@ -34,38 +43,37 @@ func (a *GradAccumulator) Add(grad GradFn) {
 			continue
 		}
 		s := a.sums[p]
-		// Contiguous fast path: accumulate the raw gradient slice in a tight loop
-		// instead of readGen's per-element closure — the identical running sum
-		// (same order), so bit-identical to the general path. Add runs once per
-		// microbatch, so the ~1M-closure-calls-per-param overhead is on the hot
-		// training loop; non-contiguous or F16/BF16 grads keep the fallback.
-		if g.IsContiguous() && g.Offset() == 0 {
-			switch g.Dtype() {
-			case tensor.F64:
-				d := g.Storage().F64()
-				// per-element (s[i] written once) ⇒ chunking is bit-identical; large params fan out.
-				parStep(len(s), func(lo, hi int) {
-					for i := lo; i < hi; i++ {
-						s[i] += d[i]
-					}
-				})
+		first := len(s) == 0
+		if first {
+			if s == nil {
+				s = make([]float64, p.Numel())
+			} else {
+				s = s[:p.Numel()]
+			}
+			a.sums[p] = s
+		}
+		if g.Numel() == len(s) {
+			if d := flatF64(g); d != nil {
+				parStep(len(s), func(lo, hi int) { accumulateChunk(s[lo:hi], d[lo:hi], first) })
 				continue
-			case tensor.F32:
-				d := g.Storage().F32()
-				parStep(len(s), func(lo, hi int) {
-					for i := lo; i < hi; i++ {
-						s[i] += float64(d[i])
-					}
-				})
+			}
+			if d := flatF32(g); d != nil {
+				parAccum(len(s), func(lo, hi int) { accumulateChunk(s[lo:hi], d[lo:hi], first) })
+				continue
+			}
+			if d := flatHalf(g); d != nil {
+				accumulateHalf(s, d, g.Dtype(), first)
+				continue
+			}
+			if g.Ndim() == 2 && accumulateMatrix(s, g, first) {
 				continue
 			}
 		}
+		if first {
+			clear(s)
+		}
 		idx := 0
-		//perfscan:ignore PS1002 declined-dtype fallback; F64/F32 contiguous fast path above
-		readGen(g, func(v float64) {
-			s[idx] += v
-			idx++
-		})
+		readGen(g, func(v float64) { s[idx] += v; idx++ })
 	}
 	a.steps++
 }
@@ -77,33 +85,44 @@ func (a *GradAccumulator) Steps() int { return a.steps }
 // microbatches (sum ÷ Steps) — for a per-microbatch mean-reduction loss this
 // equals the full-batch mean gradient. Returns nil grads before any Add.
 func (a *GradAccumulator) GradFn() GradFn {
-	k := float64(a.steps)
-	ik := 1 / k // average by multiplying the invariant reciprocal, not dividing per element
+	ik := 1 / float64(a.steps)
 	return func(p *tensor.Tensor) *tensor.Tensor {
 		s, ok := a.sums[p]
 		if !ok || a.steps == 0 {
 			return nil
 		}
 		out := tensor.New(p.Dtype(), p.Shape())
-		// out is freshly allocated (contiguous, offset 0), so write its raw slice
-		// directly rather than through fillGen's per-element closure — the same
-		// sum÷Steps average with the identical float32 rounding, so bit-identical.
+		if len(s) == 0 {
+			return out
+		}
 		switch out.Dtype() {
 		case tensor.F64:
 			d := out.Storage().F64()
-			for i := range s {
-				d[i] = s[i] * ik
-			}
+			parStep(len(s), func(lo, hi int) { scaleClippedGradients(d[lo:hi], s[lo:hi], ik) })
 			return out
 		case tensor.F32:
 			d := out.Storage().F32()
-			for i := range s {
-				d[i] = float32(s[i] * ik)
-			}
+			parStep(len(s), func(lo, hi int) { accumMeanF32(d[lo:hi], s[lo:hi], ik) })
+			return out
+		case tensor.F16, tensor.BF16:
+			d := out.Storage().U16()
+			parStep(len(s), func(lo, hi int) {
+				var buf [1024]float32
+				for i := lo; i < hi; i += len(buf) {
+					end := min(hi, i+len(buf))
+					tmp := buf[:end-i]
+					accumMeanF32(tmp, s[i:end], ik)
+					if out.Dtype() == tensor.F16 {
+						half.NarrowF16Words(d[i:end], tmp)
+					} else {
+						half.NarrowBF16Words(d[i:end], tmp)
+					}
+				}
+			})
 			return out
 		}
 		idx := 0
-		//perfscan:ignore PS1002 declined-dtype fallback; F64/F32 fast path above
+		//perfscan:ignore PS1002 fallback for future dtypes
 		fillGen(out, func() float64 {
 			v := s[idx] * ik
 			idx++
@@ -113,12 +132,112 @@ func (a *GradAccumulator) GradFn() GradFn {
 	}
 }
 
-// Reset zeroes the accumulated gradients and the step count.
+// Reset discards the accumulated gradients and resets the step count.
+// The next non-nil gradient overwrites each buffer on first use.
 func (a *GradAccumulator) Reset() {
-	for _, s := range a.sums {
-		for i := range s {
-			s[i] = 0
+	for p, s := range a.sums {
+		if len(s) != 0 {
+			a.sums[p] = s[:0]
 		}
 	}
 	a.steps = 0
+}
+
+func accumMeanF32(out []float32, s []float64, scale float64) {
+	done := meanPrefix(out, s, scale)
+	for i, v := range s[done:] {
+		out[done+i] = float32(v * scale)
+	}
+}
+
+func accumulateChunk[T float32 | float64](s []float64, d []T, first bool) {
+	s = s[:len(d)]
+	done := accumPrefix(s, d, first)
+	s, d = s[done:], d[done:]
+	if first {
+		// Add positive zero just as a cleared buffer would, including for -0.
+		for i, v := range d {
+			s[i] = 0 + float64(v)
+		}
+		return
+	}
+	for i, v := range d {
+		s[i] += float64(v)
+	}
+}
+
+func accumulateHalf(s []float64, d []uint16, dt tensor.Dtype, first bool) {
+	parAccum(len(s), func(lo, hi int) {
+		lo += accumHalfPrefix(s[lo:hi], d[lo:hi], dt == tensor.BF16, first)
+		if lo == hi {
+			return
+		}
+		var buf [1024]float32
+		for i := lo; i < hi; i += len(buf) {
+			end := min(hi, i+len(buf))
+			tmp := buf[:end-i]
+			if dt == tensor.F16 {
+				half.WidenF16Words(tmp, d[i:end])
+			} else {
+				half.WidenBF16Words(tmp, d[i:end])
+			}
+			accumulateChunk(s[i:end], tmp, first)
+		}
+	})
+}
+
+// Tile both axes so a transposed gradient reuses adjacent source
+// elements without materializing a contiguous copy of the full tensor.
+func accumulateMatrix(s []float64, g *tensor.Tensor, first bool) bool {
+	rows, cols := g.Shape()[0], g.Shape()[1]
+	rs, cs := g.Strides()[0], g.Strides()[1]
+	dt := g.Dtype()
+	if dt != tensor.F32 && dt != tensor.F64 && !dt.IsFloat16() {
+		return false
+	}
+	parStepRows(rows, len(s), func(lo, hi int) {
+		const r = 16
+		const c = 64
+		var buf [r * c]float64
+		var halfBuf [r * c]float32
+		for i := lo; i < hi; i += r {
+			nr := min(r, hi-i)
+			for j := 0; j < cols; j += c {
+				nc := min(c, cols-j)
+				start := g.Offset() + i*rs + j*cs
+				switch dt {
+				case tensor.F64:
+					strided.GatherMatrix(buf[:], g.Storage().F64(), nr, nc, c, rs, cs, start)
+				case tensor.F32:
+					strided.GatherMatrix(buf[:], g.Storage().F32(), nr, nc, c, rs, cs, start)
+				default:
+					half.WidenMatrix(halfBuf[:], g.Storage().U16(), nr, nc, c, rs, cs, start, dt == tensor.BF16)
+				}
+				for k := range nr {
+					dst := s[(i+k)*cols+j:][:nc]
+					if dt.IsFloat16() {
+						accumulateChunk(dst, halfBuf[k*c:][:nc], first)
+					} else {
+						accumulateChunk(dst, buf[k*c:][:nc], first)
+					}
+				}
+			}
+		}
+	})
+	return true
+}
+
+// Widening narrow gradients on ARM64 is bandwidth bound. The M2
+// sweep favored fewer workers for large arrays. Partition these
+// into chunks of up to 4 MiB of sums, retaining the optimizer's
+// standard dispatch for smaller inputs and portable kernels.
+func parAccum(n int, body func(int, int)) {
+	const grain = 1 << 19
+	if runtime.GOARCH != "arm64" || n <= grain || n < parStepMinElems {
+		parStep(n, body)
+		return
+	}
+	parts := (n + grain - 1) / grain
+	chunk := (n + parts - 1) / parts
+	parallel.Rows(parts, func(lo, hi int) { body(lo*chunk, min(n, hi*chunk)) })
 }

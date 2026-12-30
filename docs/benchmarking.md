@@ -15,6 +15,98 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Microbatch gradient accumulation on Apple M2 Pro, 2026-12-30
+
+Four BF16 microbatches on a 1024 × 1024 matrix fell from **30.61 to
+1.27 ms** at eight threads. Including the update of FP32 master weights,
+the corresponding SGD fixture fell from 24.50 to 1.39 ms. PyTorch took
+1.08 and 1.27 ms respectively. It led on all six large eight-thread
+cases and on single-thread FP64. The largest GoAI lead was 2.49× on
+single-thread 128 × 128 BF16. The portable variant also beat the native
+path on three large eight-thread cases, including FP16 SGD.
+
+The original half-precision and view paths rebuilt tensor indices per
+element. Contiguous windows now add directly into FP64 sums. ARM64 widens
+eight gradients at a time, keeping each element's microbatch order. The
+average still multiplies by the FP64 reciprocal before narrowing. A tiled
+gather handles transposed and gapped matrices without a full layout copy.
+
+The first non-nil gradient allocates a parameter's sum. Reset marks buffers
+empty and the next contribution overwrites them, starting at positive zero.
+Missing gradients still count toward the divisor. A parameter with no
+contributions returns a zero tensor once a window has started. In the
+32-expert fixture, two active 512 × 512 matrices need 4 MiB of FP64 sums
+instead of 64 MiB. Buffers for previously active parameters stay available
+for reuse, so the saving depends on how many experts have ever been active.
+
+### Accumulation window medians in microseconds
+
+Each window includes four distinct microbatches, a fresh mean per active
+parameter and reset. The SGD rows also apply a plain update to FP32 master
+weights at a learning rate of 1/256. Other rows use the gradient dtype for
+the parameters. The sparse case requests the means of just two active
+experts. The offset case drops the first row of a larger allocation.
+
+Go 1.27.5 darwin/arm64 with cgo disabled and eager PyTorch 2.12.1 CPU used
+the thread counts shown. Both use FP64 sums. PyTorch overwrites the sum on
+the first batch, adds the next three, then scales and converts. All
+12 first-window outputs or updated weights matched byte for byte between
+both GoAI versions and PyTorch. Input creation, warmup and the initial sum
+allocation are outside timing. Two sets of seven interleaved rounds used
+eight windows per timed sample. Other builds and GPU tests shared the host.
+Treat small differences with caution.
+
+The portable column disables only the new ARM64 assembly. The last two
+columns divide the old GoAI and PyTorch times by the optimized GoAI time.
+
+| Threads | Gradient and case | Before | Portable | After | PyTorch | Before / after | PyTorch / after |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | FP32 1024² dense | 1961.49 | 2125.83 | 1538.30 | 1115.05 | 1.28× | 0.72× |
+| 8 | FP64 1024² dense | 2189.16 | 1588.78 | 1647.30 | 766.94 | 1.33× | 0.47× |
+| 8 | FP16 1024² dense | 31653.64 | 1386.03 | 1465.72 | 1103.41 | 21.60× | 0.75× |
+| 8 | BF16 1024² dense | 30613.86 | 1324.33 | 1272.29 | 1081.51 | 24.06× | 0.85× |
+| 8 | FP16 1024² SGD | 24371.86 | 1606.94 | 1822.90 | 1220.25 | 13.37× | 0.67× |
+| 8 | BF16 1024² SGD | 24501.89 | 1542.20 | 1388.87 | 1269.03 | 17.64× | 0.91× |
+| 8 | FP16 128² dense | 500.55 | 47.34 | 18.76 | 35.23 | 26.68× | 1.88× |
+| 8 | BF16 128² dense | 478.36 | 45.12 | 18.28 | 41.03 | 26.17× | 2.24× |
+| 8 | FP32 512² offset | 5437.61 | 434.50 | 279.61 | 500.77 | 19.45× | 1.79× |
+| 8 | FP32 512² transpose | 5499.28 | 499.08 | 479.21 | 836.01 | 11.48× | 1.74× |
+| 8 | BF16 512² transpose | 7652.15 | 472.53 | 465.42 | 850.22 | 16.44× | 1.83× |
+| 8 | FP32 512² sparse | 1693.57 | 898.34 | 623.42 | 984.67 | 2.72× | 1.58× |
+| 1 | FP32 1024² dense | 3070.87 | 2406.05 | 1224.67 | 1837.17 | 2.51× | 1.50× |
+| 1 | FP64 1024² dense | 3413.64 | 2641.39 | 1813.00 | 1286.89 | 1.88× | 0.71× |
+| 1 | FP16 1024² dense | 31856.23 | 2594.79 | 1024.72 | 1840.29 | 31.09× | 1.80× |
+| 1 | BF16 1024² dense | 31168.16 | 2416.44 | 1036.31 | 2097.80 | 30.08× | 2.02× |
+| 1 | FP16 1024² SGD | 24902.02 | 2852.06 | 1242.85 | 1927.71 | 20.04× | 1.55× |
+| 1 | BF16 1024² SGD | 24707.35 | 2572.34 | 1219.86 | 1933.06 | 20.25× | 1.58× |
+| 1 | FP16 128² dense | 504.14 | 46.17 | 16.11 | 35.67 | 31.29× | 2.21× |
+| 1 | BF16 128² dense | 482.99 | 43.41 | 16.24 | 40.39 | 29.74× | 2.49× |
+| 1 | FP32 512² offset | 5504.92 | 537.04 | 272.00 | 414.23 | 20.24× | 1.52× |
+| 1 | FP32 512² transpose | 5518.54 | 1005.50 | 859.12 | 1488.59 | 6.42× | 1.73× |
+| 1 | BF16 512² transpose | 7758.39 | 1121.62 | 972.97 | 1474.07 | 7.97× | 1.52× |
+| 1 | FP32 512² sparse | 2036.44 | 1132.21 | 527.19 | 835.67 | 3.86× | 1.59× |
+
+[Raw timings and allocation counts in bytes](../internal/benchcompare/leadership/evidence/m2-accum-20261230/timings.csv)
+
+### Reproducing the accumulation benchmarks
+
+From the candidate root on ARM64, compile the same benchmark with the
+original accumulator, with the portable helpers and with native helpers.
+The Python driver runs seven rounds per invocation.
+
+```sh
+tmp=$(mktemp -d)
+git show 365a3f036:nn/accum.go > "$tmp/before.go"
+tail -n +3 nn/accum_other.go > "$tmp/portable.go"
+echo "{\"Replace\":{\"$PWD/nn/accum.go\":\"$tmp/before.go\"}}" > "$tmp/before.json"
+echo "{\"Replace\":{\"$PWD/nn/accum_arm64.go\":\"$tmp/portable.go\",\"$PWD/nn/accum_arm64.s\":\"\"}}" > "$tmp/portable.json"
+export CGO_ENABLED=0
+go test -c -overlay="$tmp/before.json" -o "$tmp/before" ./nn
+go test -c -overlay="$tmp/portable.json" -o "$tmp/portable" ./nn
+go test -c -o "$tmp/after" ./nn
+python3 internal/benchcompare/accum_compare.py "$tmp/before" "$tmp/portable" "$tmp/after"
+```
+
 ## Generalized distillation and softmax on Apple M2 Pro, 2026-12-30
 
 For 64 rows of 128256 FP32 logits, the generalized distillation loss
