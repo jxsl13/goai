@@ -16,6 +16,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 - Vectorized the output check for widened F32 AMX matrix products. The six-layer M2 Pro GPT forward and backward benchmark took 6.28% less time.
 
+- Accelerated APOLLO and APOLLO-Mini updates by reading dense gradients directly and reusing the projected gradient buffer. [M2 Pro measurements](docs/benchmarking.md#apollo-optimizer-updates-on-apple-m2-pro-2026-12-30) include matched PyTorch equations.
+
 - Reduced GaLore and Q-GaLore optimizer memory traffic by reading dense gradients directly and applying projected updates in tiles. [M2 Pro measurements](docs/benchmarking.md#galore-and-q-galore-on-apple-m2-pro-2026-12-30) include fixed-basis and refresh workloads.
 
 - Reduced CPU adapter training time by skipping unused matrix gradients in `BackwardOnce`, decoding NF4 directly into F32 and F64 tensors, and parallelizing DoRA column reductions. [M2 Pro adapter benchmarks](docs/benchmarking.md#cpu-adapter-training-on-apple-m2-pro-2026-12-30) include the PyTorch LoRA comparison.
