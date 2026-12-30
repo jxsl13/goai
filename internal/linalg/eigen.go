@@ -47,7 +47,7 @@ func SymEig(a [][]float64) (vals []float64, vecs [][]float64) {
 			zc[c*n+r] = zr[c]
 		}
 	}
-	tql2(zc, n, d, e)
+	tql2(zc, n, d, e, nil)
 
 	// extract + sort descending (same output layout the callers expect).
 	order := make([]int, n)
@@ -75,11 +75,10 @@ func SymEig(a [][]float64) (vals []float64, vecs [][]float64) {
 	return vals, vecs
 }
 
-// tred2 reduces the symmetric matrix z (flat [n*n] row-major) to tridiagonal form by
-// Householder transformations, accumulating the orthogonal reduction matrix Q back into z.
-// On return d holds the diagonal, e[1..n-1] the subdiagonal (e[0]=0), and z = Q. This is
-// the classic EISPACK tred2 / Numerical Recipes §11.2, 0-indexed. (Golub & Van Loan §8.3.1.)
-func tred2(z []float64, n int, d, e []float64) {
+// tridiagonalize reduces the lower triangle and retains the Householder
+// vectors below the diagonal and their scaled copies above it. The
+// diagonal remains in z, d holds reflector flags, and e the subdiagonal.
+func tridiagonalize(z []float64, n int, d, e []float64) {
 	//perfscan:ignore PS1006 selection sort over tiny n; no strided reduction
 	for i := n - 1; i > 0; i-- {
 		l := i - 1
@@ -105,29 +104,31 @@ func tred2(z []float64, n int, d, e []float64) {
 				h -= f * g
 				z[i*n+l] = f - g
 				f = 0.0
-				for j := 0; j <= l; j++ {
-					z[j*n+i] = z[i*n+j] / h // store u/h in column i for the Q accumulation
-					g = 0.0
-					//perfscan:ignore PS3010 stale line; already flat-refactored, tiny-matrix Jacobi
-					for k := 0; k <= j; k++ {
-						g += z[j*n+k] * z[i*n+k]
+				// Visit the lower triangle in contiguous rows. Each entry
+				// contributes to two outputs of A*u. For each output the
+				// products are still added in ascending column order.
+				u := z[i*n : i*n+i]
+				for j, uj := range u {
+					z[j*n+i] = uj / h
+					row := z[j*n : j*n+j+1]
+					g = 0
+					for k, v := range row[:j] {
+						g += v * u[k]
+						e[k] += v * uj
 					}
-					//perfscan:ignore PS3010 stale line; already flat-refactored, tiny-matrix Jacobi
-					for k := j + 1; k <= l; k++ {
-						//perfscan:ignore PS6011 slice-of-slices false positive; already flat buffers
-						g += z[k*n+j] * z[i*n+k]
-					}
-					e[j] = g / h // p, provisionally in e
-					f += e[j] * z[i*n+j]
+					e[j] = g + row[j]*uj
+				}
+				for j, uj := range u {
+					e[j] /= h
+					f += e[j] * uj
 				}
 				hh := f / (h + h)
-				for j := 0; j <= l; j++ {
-					f = z[i*n+j]
-					g = e[j] - hh*f // q = p - K·u
+				for j, uj := range u {
+					g = e[j] - hh*uj
 					e[j] = g
-					for k := 0; k <= j; k++ {
-						//perfscan:ignore PS3075 stale/structural; tiny symmetric matrix, not hot path
-						z[j*n+k] -= f*e[k] + g*z[i*n+k] // rank-2 update of the trailing block
+					row := z[j*n : j*n+j+1]
+					for k := range row {
+						row[k] -= uj*e[k] + g*u[k]
 					}
 				}
 			}
@@ -138,6 +139,11 @@ func tred2(z []float64, n int, d, e []float64) {
 	}
 	d[0] = 0.0
 	e[0] = 0.0
+}
+
+// tred2 forms the complete orthogonal basis for SymEig.
+func tred2(z []float64, n int, d, e []float64) {
+	tridiagonalize(z, n, d, e)
 	// accumulate the transformation matrices into z (eigenvectors of the reflectors).
 	//perfscan:ignore PS4004 memmove copy; one-time, tiny n
 	for i := 0; i < n; i++ {
@@ -172,7 +178,7 @@ func tred2(z []float64, n int, d, e []float64) {
 // z[c*n+r] is row r of column c). On return d holds the eigenvalues (unordered) and column c
 // of z (the contiguous slice z[c*n:(c+1)*n]) is the eigenvector for d[c]. EISPACK tql2 /
 // Numerical Recipes §11.3, 0-indexed. (Golub & Van Loan §8.3.3.)
-func tql2(z []float64, n int, d, e []float64) {
+func tql2(z []float64, n int, d, e []float64, tape *rotationLog) {
 	if n == 1 {
 		return
 	}
@@ -205,6 +211,9 @@ func tql2(z []float64, n int, d, e []float64) {
 			s, c := 1.0, 1.0
 			p := 0.0
 			broke := false
+			if tape != nil {
+				tape.sweeps = append(tape.sweeps, sweep{m - 1, len(tape.pairs)})
+			}
 			for i := m - 1; i >= l; i-- { // chase the bulge, Givens rotations
 				f := s * e[i]
 				b := c * e[i]
@@ -224,6 +233,14 @@ func tql2(z []float64, n int, d, e []float64) {
 				p = s * r
 				d[i+1] = g + p
 				g = c*r - b
+				if tape != nil {
+					if len(tape.pairs) == cap(tape.pairs) {
+						tape.full = true
+						return
+					}
+					tape.pairs = append(tape.pairs, rotation{c, s})
+					continue
+				}
 				// z is COLUMN-major here, so eigenvector columns i and i+1 are two contiguous
 				// slices — the rotation streams them instead of striding z by n per row k.
 				ci := z[i*n : i*n+n]

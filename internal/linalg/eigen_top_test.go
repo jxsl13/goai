@@ -1,0 +1,58 @@
+package linalg
+
+import (
+	"math"
+	"math/rand/v2"
+	"slices"
+	"testing"
+)
+
+func TestSymEigTop(t *testing.T) {
+	rng := rand.New(rand.NewPCG(42, 33))
+	for _, n := range []int{1, 17, 48, 53, 96, 129} {
+		for _, kind := range []string{"dense", "diagonal", "clustered", "disconnected"} {
+			a := make([][]float64, n)
+			for i := range a {
+				a[i] = make([]float64, n)
+			}
+			for i := range n {
+				for j := 0; j <= i; j++ {
+					v := rng.NormFloat64()
+					switch kind {
+					case "diagonal":
+						v = 0
+						if i == j {
+							v = float64(j % 3)
+						}
+					case "clustered":
+						v *= 1e-10
+						if i == j {
+							v += 2
+						}
+					case "disconnected":
+						if (i < n/2) != (j < n/2) {
+							v = 0
+						}
+					}
+					a[i][j], a[j][i] = v, v
+				}
+			}
+			vals, vectors := SymEig(a)
+			for _, k := range []int{1, max(1, n/3), n} {
+				got, rows := SymEigTop(a, k)
+				if !slices.Equal(got, vals[:k]) || len(rows) != k {
+					t.Fatalf("%s n=%d k=%d eigenvalues differ", kind, n, k)
+				}
+				for i, row := range rows {
+					var dot float64
+					for j, v := range row {
+						dot += v * vectors[i][j]
+					}
+					if !(math.Abs(math.Abs(dot)-1) < 1e-10) {
+						t.Fatalf("%s n=%d k=%d eigenvector %d dot=%g", kind, n, k, i, dot)
+					}
+				}
+			}
+		}
+	}
+}

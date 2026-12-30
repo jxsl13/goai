@@ -1086,6 +1086,11 @@ Other kernels vs the same-box incumbents:
 
 ## 5. Classical ML — vs scikit-learn
 
+On five PCA fixtures, GoAI was 2.22–7.50× as fast as scikit-learn's
+full SVD on M2 Pro. The automatic solver was faster than GoAI on both tall
+matrices. GoAI led by 2.20–6.24× on the three wide matrices.
+[Solver choices, accuracy and raw PCA timings](internal/benchcompare/leadership/evidence/m2-pca-20261230/README.md)
+
 On December 30, five M2 Pro runs measured median speedups of 3.56× for
 ordinary least squares, 6.16× for 5-NN fit plus queries and 6.85× for
 Gaussian naive Bayes. DBSCAN ranged from 10.43× to 25.99×
