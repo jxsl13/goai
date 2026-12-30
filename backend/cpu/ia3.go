@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -56,9 +57,7 @@ func ia3KernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([
 		parallelWork(rows, d, func(rlo, rhi int) {
 			for r := rlo; r < rhi; r++ {
 				base := r * d
-				for j := 0; j < d; j++ {
-					os[base+j] = float32(float64(xs[base+j]) * float64(ls[j]))
-				}
+				simd.ScaleRowF32(os[base:base+d], xs[base:base+d], ls)
 			}
 		})
 		return []*tensor.Tensor{out}, nil

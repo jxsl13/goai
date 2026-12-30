@@ -15,6 +15,78 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Checkpointed adapters on Apple M2 Pro, 2026-12-31
+
+For a 16-token rank-eight adapter with two checkpoint segments, Accelerate
+fell from **963.94 to 104.55 µs** per forward and backward pass. PyTorch
+took 227.41 µs. Go allocations fell from 68.76 to 0.30 MB. The fully
+trainable Accelerate control took 4.8% longer and still allocated the
+dense embedding gradient.
+
+Previously, replay computed gradients for every checkpoint input. The
+embedding scatter accounted for 89% of sampled allocation bytes on the
+16-token whole-block adapter profile. Consuming backward passes now
+propagate requested gradients into each replay and skip frozen segments.
+Residual additions reduce gradients only on requested branches. Hooks,
+anomaly detection and ordinary backward retain full replay.
+
+The residual benchmark gathers repeated IDs from a 32768 × 512 embedding
+table and evaluates `SiLU(XW) + X + (XA)B`. The two segments share the
+lookup output. The IA³ benchmark rescales each feature by a trainable
+vector. Its backward pass partitions features across workers and keeps
+each FP64 reduction in row order. ARM64 vectorizes independent features.
+
+### Median microseconds per forward and backward pass
+
+| Workload | Backend | Before | After | PyTorch |
+| --- | --- | ---: | ---: | ---: |
+| 16 tokens, split, adapter | CPU | 1657.56 | 212.63 | 227.41 |
+| 16 tokens, split, adapter | Accelerate | 963.94 | 104.55 | 227.41 |
+| 16 tokens, split, all weights | Accelerate | 964.40 | 1010.86 | 1098.47 |
+| 256 tokens, split, adapter | Accelerate | 2486.74 | 724.24 | 646.43 |
+| 16 × 4096 IA³, checkpointed scale | CPU | 200.75 | 93.50 | 280.36 |
+| 512 × 11008 IA³, checkpointed scale | CPU | 7696.00 | 2227.61 | 1639.82 |
+
+[All 54 comparisons, controls, allocation figures and raw samples](../internal/benchcompare/leadership/evidence/m2-checkpoint-20261231/README.md)
+
+Go 1.27.5 and eager PyTorch 2.12.1 CPU used eight workers or intra-op
+threads. Eight rounds alternated Go build order and timed 64 FP32
+iterations per case after warmup. PyTorch used non-reentrant checkpointing
+without RNG state preservation. Inputs were deterministic. The timings
+exclude the optimizer. The host ran concurrent background jobs.
+
+Within each Go backend, forward outputs and requested gradients matched
+the original implementation bit for bit across all 54 cases. IA³ matched
+PyTorch exactly. Maximum absolute differences for the residual block
+were 2.10e-5 on CPU and 1.15e-5 on Accelerate. PyTorch was faster on
+all 256-token residual cases.
+
+### Reproducing the checkpoint comparison
+
+Run from the candidate root on macOS. The baseline uses the same
+benchmark files with the five modified production files from `662e07a4d`.
+
+```sh
+tmp=$(mktemp -d)
+python3 - "$tmp" <<'PY'
+import json, pathlib, subprocess, sys
+tmp = pathlib.Path(sys.argv[1])
+overlay = {}
+for src in ("autograd/autograd.go", "autograd/backward_once.go",
+            "autograd/checkpoint.go", "autograd/vjp_ia3.go", "backend/cpu/ia3.go"):
+    old = tmp / pathlib.Path(src).name
+    old.write_bytes(subprocess.check_output(["git", "show", "662e07a4d:" + src]))
+    overlay[str(pathlib.Path(src).resolve())] = str(old)
+(tmp / "before.json").write_text(json.dumps({"Replace": overlay}))
+PY
+CGO_ENABLED=0 go test -c -overlay="$tmp/before.json" -o "$tmp/before" ./autograd
+CGO_ENABLED=0 go test -c -o "$tmp/after" ./autograd
+CGO_ENABLED=1 go test -c -tags blas -overlay="$tmp/before.json" -o "$tmp/old-blas" ./autograd
+CGO_ENABLED=1 go test -c -tags blas -o "$tmp/new-blas" ./autograd
+python3 internal/benchcompare/checkpoint_compare.py \
+  "$tmp/before" "$tmp/after" "$tmp/old-blas" "$tmp/new-blas"
+```
+
 ## Mixed optimizer steps on Apple M2 Pro, 2026-12-30
 
 AdamW with FP32 weights and BF16 gradients on a 1024 × 1024 matrix fell

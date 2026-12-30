@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Skipped frozen checkpoint replay and unrequested IA³ gradients during adapter training. A 16-token split checkpoint on M2 Pro with Accelerate fell from 68.76 to 0.30 MB allocated per pass. [Checkpoint measurements](docs/benchmarking.md#checkpointed-adapters-on-apple-m2-pro-2026-12-31)
+
 - Accelerated mixed CPU updates for Adam, AdamW, SGD and Lion. On M2 Pro an eight-thread 1024 × 1024 AdamW step with FP32 weights and BF16 gradients fell from 12.08 ms to 0.329 ms. [Optimizer measurements](docs/benchmarking.md#mixed-optimizer-steps-on-apple-m2-pro-2026-12-30)
 
 - Accelerated microbatch gradient accumulation and deferred FP64 sum allocation until a parameter receives a gradient. On M2 Pro, four 1024 × 1024 BF16 microbatches with an FP32 SGD update fell from 24.50 to 1.39 ms. [Accumulation measurements](docs/benchmarking.md#microbatch-gradient-accumulation-on-apple-m2-pro-2026-12-30)

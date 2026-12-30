@@ -9,7 +9,7 @@ import (
 
 // CheckpointFunc is the forward of a checkpointed segment: it builds ops on ctx from inputs and
 // returns the segment outputs. It MUST be deterministic (same inputs → same outputs) and free of
-// side effects, because Checkpoint runs it a second time during backward to regenerate the
+// side effects, because Checkpoint may run it again during backward to regenerate the
 // intermediate activations; a stochastic segment (e.g. containing dropout with fresh RNG) would
 // recompute different activations and yield wrong gradients (§R109).
 type CheckpointFunc func(ctx *backend.Context, inputs []*tensor.Tensor) ([]*tensor.Tensor, error)
@@ -31,6 +31,10 @@ type checkpoint struct {
 // gradients are IDENTICAL (bit-for-bit) to running the segment without checkpointing; only memory
 // and compute change. Placing a checkpoint every √n blocks of an n-block network cuts activation
 // memory from O(n) to O(√n) for ~one extra forward (§R109).
+//
+// BackwardOnce and BackwardOnceGrad skip replay when no declared input
+// can carry a requested gradient. Otherwise the private tape follows the
+// requested input dependencies. Hooks and anomaly detection retain full replay.
 //
 // fn must be deterministic (see CheckpointFunc). Wrap the memory-heavy repeated segments of a
 // deep model — e.g. each transformer block — in Checkpoint to train longer sequences or bigger
@@ -56,7 +60,16 @@ func Checkpoint(t *Tape, fn CheckpointFunc, inputs ...*tensor.Tensor) ([]*tensor
 // backwardCheckpoint rematerializes a checkpoint node's activations by re-running its forward on a
 // fresh recording sub-tape, seeds that sub-tape with the incoming output cotangents, runs its
 // reverse pass, and propagates the resulting input gradients into the parent tape.
-func (t *Tape) backwardCheckpoint(n node) error {
+func (t *Tape) backwardCheckpoint(n node, parent gradientUses) error {
+	// Full walks, hooks and anomaly detection need the original replay.
+	// Otherwise, even a live output can belong to a fully frozen segment.
+	if t.anomaly {
+		parent = nil
+	}
+	if parent != nil && !parent.needsAny(n.inputs) {
+		return nil
+	}
+
 	// Skip if no downstream gradient reached any of this segment's outputs.
 	any := false
 	for _, o := range n.outputs {
@@ -90,11 +103,21 @@ func (t *Tape) backwardCheckpoint(n node) error {
 			sub.grads[subOuts[i]] = g
 		}
 	}
-	if err := sub.runBackward(); err != nil {
+	if parent == nil || sub.hooks != nil {
+		err = sub.runBackward()
+	} else {
+		uses := requestedGradients(len(sub.nodes), n.inputs, parent)
+		uses.trace(sub.nodes)
+		err = sub.walkBackward(uses)
+	}
+	if err != nil {
 		return fmt.Errorf("autograd: checkpoint sub-backward: %w", err)
 	}
 	// Propagate gradients w.r.t. the segment inputs back into the parent tape.
 	for k, in := range n.ckpt.inputs {
+		if parent != nil && !parent[in].needed {
+			continue
+		}
 		if g := sub.Grad(in); g != nil {
 			if err := t.accumulate(n.inputs[k], g); err != nil {
 				return err
