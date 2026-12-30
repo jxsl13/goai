@@ -972,7 +972,7 @@ func openDenseQ4KReplayBatch(t *testing.T, slots, context int) *batchedMetalDeco
 	return openDenseReplayBatch(t, path, slots, context)
 }
 
-func openDenseReplayBatch(t *testing.T, path string, slots, context int) *batchedMetalDecoder {
+func openDenseReplayBatch(t testing.TB, path string, slots, context int) *batchedMetalDecoder {
 	t.Helper()
 	raw, err := gguf.OpenRawModel(path)
 	if err != nil {

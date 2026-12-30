@@ -1945,6 +1945,14 @@ Compare complete output and response time in both cases.
      After choosing a split, repeat in reverse launch order and
      test new headers and suffixes that were held out of selection.
      [Bound the Qwen3-8B first-page copy](perf-notes-calibration.md#bound-the-qwen3-8b-first-page-copy).
+173. Cross the KV page boundary with unequal suffix lengths.
+     Compare simultaneous HTTP arrivals with an already queued
+     burst. Count executed and reused rows, checking their sum
+     against all submitted prefixes before sampling. Late followers
+     may copy extra rows after a leader commits its state. Test an
+     exhausted pool separately to verify that an unavailable copy
+     only credits complete pages.
+     [Share partial pages after a complete prefix](perf-notes-calibration.md#share-partial-pages-after-a-complete-prefix).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

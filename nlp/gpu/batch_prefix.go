@@ -368,9 +368,10 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 					shared = source.pos
 				}
 			} else if source.pos < shared && len(prefix(i)) != len(prefix(j)) {
-				// Unequal prompts can split inside the first page
-				// when both have a distinct suffix to process.
-				if firstPageRows == 0 || shared >= sharedPromptBlock || shared == min(len(prefix(i)), len(prefix(j))) {
+				// On measured models, keep the partial page when
+				// both prompts have a distinct suffix. A shorter
+				// prompt ending here must not split a longer one.
+				if firstPageRows == 0 || shared == min(len(prefix(i)), len(prefix(j))) {
 					shared -= shared % sharedPromptBlock
 				}
 			}
