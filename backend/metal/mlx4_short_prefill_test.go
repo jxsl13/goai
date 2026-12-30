@@ -496,3 +496,43 @@ func TestMLX4ShortPromptSampleRows(t *testing.T) {
 		}
 	}
 }
+
+// Compare the same eight matrix rows and one or two trailing dot products
+// under the adjacent and prefix packing layouts. Alternate widths so the
+// pipelines must also select the correct stride on reuse.
+func TestMLX4TailSchedule(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro Metal profiling")
+	}
+	for _, shape := range [][2]int{{4096, 1031}, {12288, 1024}} {
+		k, n := shape[0], shape[1]
+		rng := rand.New(rand.NewPCG(uint64(k), uint64(n)))
+		w := tensor.New(tensor.F32, tensor.Shape{n, k})
+		for i := range w.Storage().F32() {
+			w.Storage().F32()[i] = rng.Float32() - .5
+		}
+		raw, err := gguf.Quantize(w, gguf.MLX4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		weight, err := (Backend{}).UploadQuant(raw, qtMLX4, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer weight.Close()
+		input := make([]float32, 18*k)
+		for i := range input {
+			input[i] = rng.Float32() - .5
+		}
+		project := func(x []float32, rows int) []float32 {
+			return projectQwenRows(t, weight.(*ResidentQWeight), x, rows, n, true, "qmatmul.short.mlx4")
+		}
+		for _, rows := range []int{9, 10, 9} {
+			got := project(input[8*k:], rows)
+			want := project(input, 8+rows)[8*n:]
+			if !slices.Equal(got, want) {
+				t.Fatalf("inputs %d rows %d: different results across packing layouts", k, rows)
+			}
+		}
+	}
+}

@@ -632,10 +632,10 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
     // MLX4 rows hold all codes before the group parameters; see mlx4Prefill.
     device const uchar *mlx4Row = block;
-    // With two full tiles, start the independent dot product before
-    // issuing the matrix operations. The single-tile path is faster
-    // with the adjacent tail loaded last. Both orders unroll at compile time.
-    bool tailFirst = tail && tokenTiles == 3;
+    // MLX4 can start its independent tail dot before the matrix multiply
+    // even with just one full tile. Other formats keep their previous order.
+    bool mlxTail = mlx4Prefill && tokenTiles == 2 && tail != 0;
+    bool tailFirst = (tail && tokenTiles == 3) || mlxTail;
     ushort matrixTiles = tiles - (tail != 0);
     float2 extra = 0.f;
     simdgroup_float8x8 sum[8];
@@ -645,12 +645,14 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
 
     // Compact slices read one vector per token tile and band. Advance
     // through all eight bands once per 256-input block.
-    bool advance = compact && tiles >= 3;
+    bool advance = compact && (tiles >= 3 || mlxTail);
     uint prefix = tokenTiles == 3 ? tail * (s.inputs / 8) : 0;
     // Eight-tile MLX4 groups can share a wider packed activation matrix.
     uint stride = tail ? 2 : tokenTiles;
     if (mlx4Prefill && tokenTiles == 8) stride = compact_tiles(s.tokens);
     device const uint4 *packedInput = (device const uint4 *)x + prefix + lane;
+    // Fold the MLX lane's pair offset into the base once per output tile.
+    device const uint4 *tailBase = (device const uint4 *)x + (mlxTail ? pos.y / 2 : 0);
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));
         float dmin = sixBit ? 0 : float(*(device const half *)(block + 2));
@@ -791,8 +793,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         }
                     }
                     if (tailFirst) {
-                        trailing.accumulate((device const uint4 *)x, b * 8 + band,
-                                            pos.y, part, tail, pair, extra);
+                        trailing.accumulate(tailBase, b * 8 + band,
+                                            mlxTail ? 0 : pos.y, part, tail, pair, extra);
                     }
                     simdgroup_half8x8 w;
                     w.thread_elements()[0] = pair.x;
