@@ -46,3 +46,17 @@ func TestQwen35MLX4Experts(t *testing.T) {
 		t.Fatal("accepted a mixed expert bank")
 	}
 }
+
+func TestQwen35MLX4Gates(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Tensors: map[string]gguf.QuantTensor{
+		"blk.0.ffn_gate.weight": {GGType: uint32(gguf.MLX4)},
+		"blk.1.ffn_gate.weight": {GGType: uint32(gguf.MLX4)},
+	}}}
+	if !qwen35MLX4Gates(raw, 2) || qwen35MLX4Gates(raw, 3) || qwen35MLX4Gates(raw, 0) {
+		t.Fatal("expected exactly two complete MLX4 layers")
+	}
+	raw.Tensors["blk.1.ffn_gate.weight"] = gguf.QuantTensor{GGType: uint32(gguf.IQ4_XS)}
+	if qwen35MLX4Gates(raw, 2) {
+		t.Fatal("accepted mixed MLX4 and IQ4_XS gates")
+	}
+}

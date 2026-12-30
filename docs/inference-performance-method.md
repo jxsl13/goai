@@ -1849,6 +1849,13 @@ Compare complete output and response time in both cases.
      its original path. Verify the effect on adjacent stream rates
      before claiming an admission gain.
      [Two trailing rows on 2048-input projections](perf-notes-calibration.md#two-trailing-rows-on-2048-input-projections).
+160. When a batching rule depends on a kernel tile, inspect whether
+     that tile is needed to collect requests or only to score them.
+     Hold the scoring cap fixed and test formats with different
+     kernel layouts on the same model. Report synthetic and natural
+     prompts separately. For text mismatches, compare each build
+     with an independent reference using the same weights.
+     [Collecting 9B MLX4 and IQ4_XS prefixes](perf-notes-omlx.md#collecting-9b-mlx4-and-iq4_xs-prefixes).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

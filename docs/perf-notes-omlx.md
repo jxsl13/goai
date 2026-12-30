@@ -6292,3 +6292,134 @@ short prompt passes. The largest apparent improvement was one
 response and did not justify the added completion time. Keep
 the production kernels unchanged. These one-launch screens do
 not establish a statistically significant ranking.
+
+## Collecting 9B MLX4 and IQ4_XS prefixes
+
+Compare `ae4bd5d44` on a 19-core M2 Pro with Go 1.27.5. The
+[separate scoring experiment](perf-notes-calibration.md#collecting-peers-before-separate-scoring)
+showed that prompt prefixes can share prefill even when the last
+tokens need a separate step. The scheduler used a mapped Q4_K
+tile to identify candidates. Dense Qwen3.5 9B MLX4 and IQ4_XS
+pass the same 64-row check in every layer without that tile.
+
+The screen allowed both layouts to collect up to 16 peers within
+a 256-row estimate when nine equal prompts already fit the old
+budget. The final change enables this only for 9B MLX4. IQ4_XS
+failed the restored score check below and keeps the previous rule.
+At 12 tokens the old target was nine. With 16 slots and enough
+budget all 16 can now share prefill of 176 prefix rows. The
+112-row scoring cap stays in place. At 13 tokens the original
+eight-peer target still applies. Small bursts can pay up to
+2.5 ms more once a second request arrives. The first request
+after a quiet second still starts immediately.
+
+### Fixed-slot synthetic sweep
+
+Repeat the [dense arrival window](#dense-prompt-arrival-window)
+protocol with `-np 16 --calibrate off --spec-type none --no-mmproj`.
+Use 16 clients, lengths seven through thirteen, two sweeps
+per launch, fresh IDs and eight greedy outputs. Run parent,
+revision, revision, parent. Report median milliseconds across
+the 20 bursts of 8–12 input tokens per build. Include both
+controls in the 448 text comparisons per checkpoint.
+
+| File | Everyone has text | All finished | Equal texts |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-9B-4bit | 739.9 → 490.5 | 1106.2 → 986.0 | 446/448 |
+| Qwen3.5-9B-IQ4_XS.gguf | 759.0 → 517.1 | 1232.5 → 1150.0 | 447/448 |
+
+On MLX4, client two in burst eight (zero based) differed in both
+pairs. Greedy float32 MLX-LM with a fresh cache on the same weights
+matched the revised text both times. On IQ4_XS the difference
+occurred in the 13-token control on one parent launch. The other
+parent and both revised launches agreed.
+
+### Same-weight natural prompts
+
+Repeat the [oMLX comparison](#same-weight-omlx-comparison) using
+the same 16 place names. Append successive words of “is the capital
+of which country and what is its population today” to reach seven
+through thirteen tokens. Warm up with the longest Paris prompt.
+Verify each tokenizer result against oMLX before timing. Use the
+cache-disabled streaming completion method, checking 16 requests
+per burst, zero cached tokens and eight outputs per request.
+
+Run parent, revision, oMLX 0.8.9, oMLX, revision, parent. Each
+launch runs two sweeps. These are HTTP times with the same MLX4
+model. oMLX loaded its vision-language engine while GoAI disabled
+the vision projector. For the 20 affected bursts per server,
+compare decoded text hashes against independent greedy float32
+MLX-LM continuations.
+
+| Server | Everyone has text (ms) | All finished (ms) | Exact texts |
+| --- | ---: | ---: | ---: |
+| GoAI parent | 733.5 | 1114.6 | 320/320 |
+| GoAI revision | 478.5 | 972.7 | 320/320 |
+| oMLX | 2910.1 | 3318.6 | 54/320 |
+
+Removing one leading space from the reference accounts for 233
+additional oMLX responses. The remaining 33 differed further.
+Both GoAI builds agreed on all 448 texts including the controls,
+with four differences from MLX-LM on the 13-token control.
+
+### Fresh automatic launches
+
+Repeat the [automatic burst sweep](perf-notes-calibration.md#automatic-2b-burst-sweep)
+with both 9B files. All eight launches selected 16 slots with fresh
+calibration. Take the five affected shapes per sweep, 12 clients
+at 12 tokens and 16 clients at 8, 9, 10 and 12 tokens. Report
+milliseconds over 20 bursts per build. All 304 cold requests
+per file and build missed the cache. Every repeat and five-token
+extension reported cached tokens.
+
+| Layout | Cold first text for all | Cold completion | Repeat first text | Extension first text |
+| --- | ---: | ---: | ---: | ---: |
+| MLX4 | 757.8 → 640.8 | 1082.0 → 1049.4 | 258.6 → 260.6 | 444.8 → 445.6 |
+| IQ4_XS | 827.2 → 700.5 | 1233.7 → 1226.1 | 330.8 → 330.9 | 503.6 → 503.3 |
+
+Split by sweep before interpreting these medians. On MLX4, cold
+first text fell from 586.7 to 470.9 ms in the first sweep and
+moved from 782.9 to 783.2 ms in the second. IQ4_XS went from
+662.8 to 493.5 ms and from 878.7 to 879.1 ms respectively.
+The change did not resolve the second-sweep slowdown. Even on
+exact repeats the revised MLX4 median went from 88.5 ms to
+434.8 ms between sweeps. For IQ4_XS it went from 108.2 to
+560.3 ms. A reported cache hit does not measure wait time.
+
+Of 1824 paired texts in the affected shapes, 1823 matched.
+The MLX4 difference occurred in burst eight on client two with
+12 input tokens. Both revised launches and one parent launch
+matched float32 MLX-LM. There was one further IQ4_XS difference
+in the 16-token control.
+Both solo GoAI and llama.cpp matched the two parent responses
+on that IQ4_XS prompt.
+
+### Separate scoring and restored state
+
+Check each checkpoint against independent prefill of each prefix
+and one final scoring token. In the extended cases, prefill all
+prefixes, remember each prefix before processing its final token
+and compare the resulting vocabulary distributions. Release all
+sequences and compare again after restoring each prefix. Use 16
+prompts of each length from eight through twelve, 12 prompts of
+length twelve, and four repetitions of the lengths 8, 9, 10, 12
+in one mixed batch.
+
+On IQ4_XS the exploratory test changed the top token for client
+15 after restoring the eight-token case. Total variation was
+0.000242. Keep the original IQ4_XS collection policy even though
+the synthetic sweep showed a speedup. At model load, verify all
+32 feed-forward gates are MLX4 in addition to the existing device,
+layout and per-layer checks. Reject mixed and incomplete gate sets.
+
+The final tests enable the longer cases on MLX4 and check that
+IQ4_XS keeps its previous path. All 484 distribution comparisons
+retained the top token, with maximum total variation 0.002123.
+Replay the fixed-slot sweeps once on the final build. All 448
+responses matched the corresponding exploratory MLX4 runs.
+Median first text for all on affected natural prompts was 478.0 ms.
+
+```sh
+go test -race ./nlp/gpu -run '^TestDense(Burst|PeerScoring)|^TestQwen35MLX4Gates$' -count=10
+GOAI_TEST_MLX_QWEN35_9B="$MLX" GOAI_TEST_IQ4_XS_QWEN35_9B="$IQ" go test ./nlp/gpu -run '^TestDense(MLX|IQ4XS)PromptPeers$' -count=1 -v
+```

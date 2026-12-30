@@ -333,6 +333,11 @@ func TestDenseBurstSeparateScoring(t *testing.T) {
 		{"medium", 2560, 64, 12, 15, 192, 3 * time.Millisecond},
 		{"large", 4096, 64, 12, 15, 192, 3 * time.Millisecond},
 		{"other-format", 4096, 0, 12, 9, 192, 0},
+		{"mlx4", 4096, 0, 12, 15, 192, 3 * time.Millisecond},
+		{"mlx4-eight", 4096, 0, 8, 14, 128, 3 * time.Millisecond},
+		{"mlx4-over", 4096, 0, 13, 8, 208, 0},
+		{"mlx4-limited", 4096, 0, 12, 8, 96, 0},
+		{"medium-no-tile", 2560, 0, 12, 9, 192, 0},
 		{"over", 4096, 64, 13, 8, 512, 0},
 		{"nine-clients", 2560, 64, 16, 7, 256, 0},
 		{"limited", 2560, 64, 12, 8, 96, 0},
@@ -341,6 +346,7 @@ func TestDenseBurstSeparateScoring(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				d := &batchedMetalDecoder{model: &Decoder{d: tc.width, qwen35: &qwen35Decoder{prefillRows: 512}}, slots: make([]*metalBatchSequence, 16), sampleRowLimit: 64, shortPrefillTile: tc.tile}
+				d.mlx4PromptPeers = strings.HasPrefix(tc.name, "mlx4")
 				s := &BatchScheduler{dec: d, waiting: make([]*scheduledBatchRequest, tc.queued), cfg: BatchSchedulerConfig{TokenBudget: tc.budget, PrefillBatch: 512}}
 				start := time.Now()
 				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), promptLen: tc.length, submitted: start}
