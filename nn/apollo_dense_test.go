@@ -247,3 +247,38 @@ func TestAPOLLOOverlappingContiguousRows(t *testing.T) {
 	}
 	assertFlatBitsEqual(t, flatF64(weight), flatF64(ref), "overlapping update", true, rows, cols, 5)
 }
+
+func TestAPOLLOSeparatelyWrappedOverlap(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		rows, cols, offset int
+	}{
+		{"serial", 2, 4, 2},
+		{"parallel", 512, 512, 512},
+		{"reverse", 512, 512, -512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := tc.rows * tc.cols
+			startW, startG := max(tc.offset, 0), max(-tc.offset, 0)
+			data := make([]float32, n+startW+startG)
+			for i := range data {
+				data[i] = float32(i%239-119) / 64
+			}
+			shape := tensor.Shape{tc.rows, tc.cols}
+			weight := tensor.WrapFloat32(shape, data[startW:startW+n])
+			grad := tensor.WrapFloat32(shape, data[startG:startG+n])
+			ref, snapshot := weight.Cast(tensor.F32), grad.Cast(tensor.F32)
+			for _, pair := range []struct{ p, g *tensor.Tensor }{{weight, grad}, {ref, snapshot}} {
+				opt := NewAPOLLO([]*tensor.Tensor{pair.p}, 0.01, 42, WithAPOLLORank(5))
+				if err := opt.Step(func(*tensor.Tensor) *tensor.Tensor { return pair.g }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, x := range flatF32(weight) {
+				if math.Float32bits(x) != math.Float32bits(flatF32(ref)[i]) {
+					t.Fatalf("overlapping update differs at %d: got %g want %g", i, x, flatF32(ref)[i])
+				}
+			}
+		})
+	}
+}
