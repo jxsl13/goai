@@ -39,8 +39,7 @@ Go 1.27.5 darwin/arm64, eight workers. Seven interleaved rounds against
 `31fa94b10`'s embed.go using the same benchmark. Each Go case ran for
 200 ms. Each PyTorch sample used 5000 calls to functional.embedding after
 50 warmups. The identical 16 token IDs include three repeats. GoAI takes
-FP32 indices and PyTorch takes int64 indices. See [per-round timing and
-allocation measurements](../internal/benchcompare/leadership/evidence/m2-amp-prefix-20261230/timings.csv).
+FP32 indices and PyTorch takes int64 indices. See [per-round measurements](../internal/benchcompare/leadership/evidence/m2-amp-prefix-20261230/timings.csv).
 
 ```sh
 CGO_ENABLED=0 GOMAXPROCS=8 go test ./backend/ref -run '^$' -bench '^BenchmarkEmbedViews$' -benchtime 200ms
@@ -78,8 +77,7 @@ backend accumulation, an all-ones cotangent and dense table gradients
 when requested. GoAI uses F32 token IDs and PyTorch uses integer indices.
 Go 1.27.5 darwin/arm64, eight workers. Seven interleaved rounds, 200 ms
 per Go case, 1000 PyTorch iterations per sample for the frozen cases and
-50 for all parameters after warmup. [Per-round timings for this and the
-mixed-precision comparison](../internal/benchcompare/leadership/evidence/m2-amp-prefix-20261230/timings.csv)
+50 for all parameters after warmup. [Per-round timings for both comparisons](../internal/benchcompare/leadership/evidence/m2-amp-prefix-20261230/timings.csv)
 include minima, maxima and Go allocation medians.
 
 ```sh
