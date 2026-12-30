@@ -1863,6 +1863,13 @@ Compare complete output and response time in both cases.
      faster. Compare each sweep separately and extend the run past
      the next observation window to see if the gain persists.
      [The ninth MLX4 stream after online calibration](perf-notes-calibration.md#the-ninth-mlx4-stream-after-online-calibration).
+162. Check the sample count at the next width after a throughput
+     improvement. A wide burst can skip over the newly exposed
+     bottleneck before its timing bucket matures. Alternate just
+     the two adjacent client counts, trace the first rejection,
+     then restore the wider mix. Compare equal slot plans and
+     cache hits before attributing latency to scheduling.
+     [Ten-row MLX4 projection](perf-notes-calibration.md#ten-row-mlx4-projection).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

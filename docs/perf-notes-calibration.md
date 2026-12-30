@@ -9408,3 +9408,124 @@ checkpoint passed the merged expert tail test.
 ```sh
 GOAI_TEST_MLX_QWEN35_9B="$MLX" GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^Test(DenseMLX(ShortPrompt|PromptPeers)|MLX4MergedExpertTail)$' -count=1 -v
 ```
+
+## Ten-row MLX4 projection
+
+Compare `a68b1521b` on a 19-core M2 Pro with Go 1.27.5 and
+Qwen3.5-9B-4bit. The [nine-stream sweep](#the-ninth-mlx4-stream-after-online-calibration)
+included only ten decode steps at width ten. To exercise that
+admission decision, include ten clients in every round and run
+past 32 observations per width.
+
+### Shorten the inner loop
+
+Use the existing two-row tail layout. Each SIMD group computes
+eight full outputs across eight tokens and two trailing dot
+products. The generic projection loop unrolled four 64-input
+MLX4 groups together. For ten rows process one group at a time,
+sharing one scale and bias across the two 32-input bands and
+advancing the packed matrix, tail and weight pointers together.
+The order of the products within a result stays the same.
+The new loop runs only when the existing dispatcher selects an
+MLX4 two-row tail beside one full tile and the output width
+is a multiple of eight.
+
+Screen candidates against preloaded rotating weights and reject
+any output hash change. One experiment placed rounded activations
+in the spare packing space as float32 to remove conversions from
+the inner loop. At 4096 inputs and 12288 outputs this increased
+ten-row GPU time by about 14%. Compare one and two quantization
+groups per iteration in a full decoder as well. A two-group
+prototype delivered 180.4 tokens/s at ten streams. Repeat the
+comparison after integrating the selected loop and reusing the
+existing tail accumulator.
+
+### Four rounds under automatic admission
+
+Start with isolated home directories and `--calibrate auto
+--no-mmproj`. Use the short burst ID formula, eight-token inputs
+and eight greedy output tokens. Run 8, 9, 10 and 16 clients in
+that order four times per process. Continue the burst index across
+rounds. For every burst request the cold prompt, an exact repeat
+and a five-token extension. Launch revision, parent, parent,
+revision. Keep the two pairs separate as well as reporting pooled
+results. Both revisions and the first parent selected 16 slots.
+The first parent had provisional calibration. The second parent
+selected 18 slots.
+
+Report median milliseconds from earliest submission over the
+last two rounds of both launches per build. All 1032 paired
+responses matched across the four rounds and all stages.
+
+| Clients | Stage | Everyone has text | All finished | Hits per build |
+| ---: | --- | ---: | ---: | ---: |
+| 8 | Repeat | 60.0 → 59.4 | 382.4 → 380.8 | 32 → 32 |
+| 9 | Repeat | 66.2 → 65.8 | 423.6 → 422.8 | 36 → 36 |
+| 10 | Cold | 637.3 → 246.9 | 824.1 → 628.7 | 0 → 0 |
+| 10 | Repeat | 461.1 → 70.2 | 647.5 → 450.2 | 38 → 40 |
+| 10 | Extend | 585.5 → 208.6 | 772.3 → 589.9 | 40 → 40 |
+| 16 | Cold | 765.9 → 390.1 | 1090.2 → 883.0 | 0 → 0 |
+| 16 | Repeat | 606.2 → 88.9 | 938.4 → 582.5 | 43 → 64 |
+| 16 | Extend | 824.6 → 311.4 | 1156.2 → 805.9 | 48 → 64 |
+
+In the matched 16-slot pair, all 20 ten-client repeats and all
+32 sixteen-client repeats in the final two rounds hit on both
+builds. Time until everyone had text fell from 449.4 to 70.3 ms
+and from 480.1 to 88.7 ms respectively. The other pair includes
+different cache behavior. These are scheduling effects on this
+workload. They do not predict the speedup of an isolated product.
+
+### Isolate adjacent widths
+
+The mixed workload alone cannot identify the first slow transition.
+In a separate six-round diagnostic, the parent rejected requests
+at eight streams before both nine- and ten-stream timings matured.
+The revision recorded 132 ordinary decode steps each at eight,
+nine and ten streams and accepted every admission check. At ten
+clients the six repeat latencies ranged from 69.6 to 70.5 ms.
+The earlier eight-stream limit can still recur with slower timings.
+
+Repeat with only nine and ten clients alternating for four rounds.
+At the first decision with both buckets mature, nine streams held
+108 positions and the next request needed 13. The parent estimated
+51.02 and 58.19 ms and rejected the tenth request. The revision
+estimated 51.03 and 54.24 ms and accepted it. The respective
+predicted aggregate gains were about −2.6% and +4.6%. The same
+1% minimum, sample count and throughput floor applied to both.
+The last two ten-client repeats took 447.8 and 448.7 ms until
+everyone saw text on the parent and 70.5 and 70.3 ms on the
+revision. No eleven-client timing bucket matured in this test.
+
+### Validate the final shape guard
+
+The automatic comparisons above used the candidate before
+excluding incomplete output groups. At 4352 inputs and 1025
+outputs that candidate took 55.0 µs versus 51.9 µs in the
+rotating-weight test. With the original path restored, the
+same control took 52.0 versus 52.1 µs. The final executable
+repeated the four-round automatic trace with 16 slots and
+matched all 516 parent texts. Ten-client repeat latency ranged
+from 70.0 to 70.3 ms and sixteen-client repeats took 87.9–91.5 ms.
+
+For fixed widths run revision, parent, parent, revision. Repeat
+the preceding four-token greedy protocol using widths 8, 9, 10,
+11, 12 and 16. The median at ten streams rose from 171.18 to
+183.88 aggregate tokens/s. At nine it moved from 174.73 to
+175.88 and at eleven from 163.09 to 163.73. The eleventh stream
+still lowers throughput. All 2640 paired greedy IDs and all final
+logits matched bit for bit.
+
+For the projection sweep add widths 17 and 18 and omit 12.
+Use 4096 inputs with 1024, 4096, 8192, 12288 and 32768 outputs,
+the incomplete group above, and 12288 and 16384 inputs with
+4096 outputs. All 56 output hashes matched on each pass. At
+4096 inputs, the ten-row projection with 12288 outputs fell
+from 308.6 to 282.4 µs. With 32768 outputs it fell from 778.6
+to 701.1 µs. The two longer input widths changed by less than
+0.5%. Check exact rounded weights with one-hot inputs at band
+and group boundaries, including the final two channels.
+
+```sh
+go test ./backend/metal -run '^TestMLX4(TailSchedule|ShortPrefill|SharedActivationPack)$' -count=1
+go test ./backend/metal -run '^$' -bench '^BenchmarkMappedProjectionTails$/^MLX4$' -benchtime=300ms
+```

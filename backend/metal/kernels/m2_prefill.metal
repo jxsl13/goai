@@ -613,6 +613,57 @@ inline float2 low_k_pair(device const uchar *block, uint band, uint part, ushort
     return scale * v - minimum;
 }
 
+// One complete 8-row matrix and two trailing dots. Process a 64-input
+// MLX4 group per iteration to keep only two activation bands live.
+inline void project_mlx4_ten(device const half2 *x, device const uchar *weight,
+                             device float *out, constant Shape &s, uint row,
+                             ushort lane, ushort column) {
+    auto total = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    float2 extra = 0.f;
+    device const uint *parameters = (device const uint *)(weight + s.inputs / 2);
+    device const uchar *codes = weight + column / 2;
+    // Each 32-input band starts with 32 matrix vectors. Its two trailing
+    // rows occupy four vectors each in the adjacent slot.
+    device const uint4 *matrix = (device const uint4 *)x + lane;
+    device const uint4 *tails = (device const uint4 *)x + column / 2;
+    const uint groups = s.inputs / 64;
+    #pragma clang loop unroll_count(1)
+    for (uint group = 0; group < groups; group++) {
+        uint p = parameters[group];
+        float scale = as_type<float>(p << 16);
+        float bias = as_type<float>(p & 0xffff0000u);
+        #pragma clang loop unroll(full)
+        for (ushort band = 0; band < 2; band++) {
+            uint4 full = matrix[64 * band];
+            TailInputs trailing;
+            #pragma clang loop unroll(full)
+            for (ushort part = 0; part < 4; part++) {
+                uchar q = codes[16 * band + 4 * part];
+                float2 levels(q & 15, float(q & 240) * 0.0625f);
+                half2 pair = half2(scale * levels + bias);
+                half2 input = as_type<half2>(full[part]);
+                simdgroup_half8x8 w, a;
+                w.thread_elements()[0] = pair.x;
+                w.thread_elements()[1] = pair.y;
+                a.thread_elements()[0] = input.x;
+                a.thread_elements()[1] = input.y;
+                trailing.accumulate(tails, band, 0, part, 2, pair, extra);
+                simdgroup_multiply_accumulate(total, w, a, total);
+            }
+        }
+        if (group + 1 < groups) {
+            matrix += 128;
+            tails += 128;
+            codes += 32;
+        }
+    }
+    store_tail(out, s, extra, row, column, 2);
+    if (row < s.outputs) {
+        out[ulong(column) * s.outputs + row] = total.thread_elements()[0];
+        out[ulong(column + 1) * s.outputs + row] = total.thread_elements()[1];
+    }
+}
+
 // Each group processes one slice of the packed activation buffer.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
 template<bool sixBit>
@@ -635,6 +686,10 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     // MLX4 can start its independent tail dot before the matrix multiply
     // even with just one full tile. Other formats keep their previous order.
     bool mlxTail = mlx4Prefill && tokenTiles == 2 && tail != 0;
+    if (mlxTail && tail == 2 && !ragged) {
+        project_mlx4_ten(x, mlx4Row, out, s, row, lane, pos.y);
+        return;
+    }
     bool tailFirst = (tail && tokenTiles == 3) || mlxTail;
     ushort matrixTiles = tiles - (tail != 0);
     float2 extra = 0.f;
