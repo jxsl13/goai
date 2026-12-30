@@ -253,9 +253,9 @@ func (s *BatchScheduler) planQueuedPrefix(running []*scheduledBatchRequest) {
 // When each prompt prefix extends the previous one, the longest
 // prefill contains every shorter KV state. Let it run uninterrupted.
 // The next iteration can copy the exact prefix for each sampling row.
-func (b *batchIteration) planNestedPrompts(running []*scheduledBatchRequest) bool {
-	order := b.prefixOrder
-	if len(order) != len(running) {
+func (b *batchIteration) planNestedPrompts(running []*scheduledBatchRequest, first, last int) bool {
+	order := b.prefixOrder[first:last]
+	if len(order) < 2 {
 		return false
 	}
 	leader := order[len(order)-1]
@@ -272,14 +272,14 @@ func (b *batchIteration) planNestedPrompts(running []*scheduledBatchRequest) boo
 		if !r.batchPrompt() || r.promptLen != len(r.history) || r.pos != longest.pos || r.pos >= short {
 			return false
 		}
-		if i > 0 && b.prefixShared[i] != len(running[order[i-1]].history)-1 {
+		if i > 0 && b.prefixShared[first+i] != len(running[order[i-1]].history)-1 {
 			return false
 		}
 	}
 	if !longest.hasOutputSpace() {
 		return false
 	}
-	for i := range running {
+	for _, i := range order {
 		b.prefillWait[i] = i != leader
 	}
 	b.prefillEnd[leader] = end
@@ -378,12 +378,22 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	b.prefillEnd = slices.Grow(b.prefillEnd, len(running))[:len(running)]
 	b.prefillWait = slices.Grow(b.prefillWait, len(running))[:len(running)]
 	exact := dec.promptForkNeedsLiveState()
-	if firstPageRows != 0 && !exact && b.planNestedPrompts(running) {
-		return nil
-	}
 	b.prefixCandidates = b.prefixCandidates[:0]
 	defer func() { clear(b.prefixCandidates) }()
-	for position, i := range b.prefixOrder {
+	for position := 0; position < len(b.prefixOrder); position++ {
+		// A zero shared length separates independent groups. Planning
+		// one chain must leave unrelated requests free to make progress.
+		if firstPageRows != 0 && !exact && (position == 0 || b.prefixShared[position] == 0) {
+			last := position + 1
+			for last < len(b.prefixOrder) && b.prefixShared[last] != 0 {
+				last++
+			}
+			if b.planNestedPrompts(running, position, last) {
+				position = last - 1
+				continue
+			}
+		}
+		i := b.prefixOrder[position]
 		target := running[i]
 		if target.pos >= len(target.history)-1 {
 			continue
@@ -492,6 +502,9 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 			}
 		}
 		target := fork.target
+		if fork.length >= sharedPromptBlock && fork.length > target.pos {
+			b.sharedPage = true
+		}
 		saved := fork.length - target.pos
 		target.pos = fork.length
 		b.recordPrefixHit(saved)

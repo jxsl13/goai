@@ -118,6 +118,9 @@ func TestColdRequestsNeitherGiveNorReceiveConcurrentPrefixes(t *testing.T) {
 			if err := b.sharePromptPrefixes(d, []*scheduledBatchRequest{source, target}); err != nil {
 				t.Fatal(err)
 			}
+			if b.sharedPage != (spec.copies > 0) {
+				t.Fatalf("shared page = %t with %d copies", b.sharedPage, spec.copies)
+			}
 			if d.count != spec.copies || target.pos != 32*spec.copies {
 				t.Fatalf("copied %d prefixes, target position is %d", d.count, target.pos)
 			}
@@ -654,6 +657,51 @@ func TestNestedPromptPlan(t *testing.T) {
 				if len(b.prefill) != 1 || b.prefill[0] != running[1] || len(b.groups[0]) != length+7-running[1].pos {
 					t.Fatalf("unexpected leader prefill: %d requests, groups %v", len(b.prefill), b.groups)
 				}
+			}
+		})
+	}
+}
+
+// Two interleaved chains use different leaders. A third unrelated
+// request can run immediately, even when it opts out of prompt reuse.
+func TestNestedPromptGroups(t *testing.T) {
+	d := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{}, firstPageRows: 31, minSharedRows: 8}
+	var step batchIteration
+	for _, tc := range []struct {
+		name          string
+		cold, blocked bool
+	}{
+		{"independent", false, false}, {"uncached", true, false}, {"blocked", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var running []*scheduledBatchRequest
+			for i, p := range []struct{ key, length int }{{3, 48}, {1, 59}, {2, 45}, {1, 56}, {3, 51}} {
+				n := p.length + 1
+				r := &scheduledBatchRequest{history: make([]int, n), promptLen: n, end: n + 4,
+					reusePrompt: !tc.cold || i != 2, stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+				r.history[0] = p.key
+				r.history[n-1] = i + 1
+				running = append(running, r)
+			}
+			if tc.blocked {
+				running[4].stream.tokens <- BatchToken{}
+			}
+			if err := step.sharePromptPrefixes(d, running); err != nil {
+				t.Fatal(err)
+			}
+			wait := []bool{true, false, false, true, false}
+			end := []int{0, 59, 0, 0, 51}
+			if tc.blocked {
+				// The blocked group falls back to its normal page boundary.
+				wait[0], wait[4] = false, true
+				end[0], end[4] = 32, 0
+			}
+			if !slices.Equal(step.prefillWait, wait) || !slices.Equal(step.prefillEnd, end) {
+				t.Fatalf("wait %v, stops %v", step.prefillWait, step.prefillEnd)
+			}
+			step.build(running, 256, 256, 32, true, true, 256)
+			if len(step.prefill) != 3 {
+				t.Fatalf("got %d prefill requests, want 3", len(step.prefill))
 			}
 		})
 	}
