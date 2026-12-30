@@ -104,3 +104,24 @@ func TestDistillVJPParallelBitExact(t *testing.T) {
 		}
 	}
 }
+
+// softmaxRowTInto writes the stable softmax of the logit row (scaled by 1/temp)
+// into out (len(out) == len(zrow)). Same passes as softmaxRowT on a typed slice.
+func softmaxRowTInto(out, zrow []float64, temp float64) {
+	m := math.Inf(-1)
+	//perfscan:ignore PS5001 divide by temp; bit-identity required, memory-bound softmax
+	for j := range zrow {
+		if v := zrow[j] / temp; v > m {
+			m = v
+		}
+	}
+	var sum float64
+	for j := range zrow {
+		e := math.Exp(zrow[j]/temp - m)
+		out[j] = e
+		sum += e
+	}
+	for j := range out {
+		out[j] /= sum
+	}
+}

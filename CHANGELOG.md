@@ -8,6 +8,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 - Skipped dense embedding gradients and matrix products on frozen branches in `BackwardOnce`. The [LoRA benchmark](docs/benchmarking.md#frozen-embeddings-and-lora-on-apple-m2-pro-2026-12-30) saved 64 MiB per adapter-only step. The fully trainable pure-Go control took 4.2% longer.
 
+- Reused probability rows and ordered vector exponentials for knowledge distillation. On M2 Pro the 256 × 50000 FP32 loss and student gradient fell from 84.56 to 36.49 ms. [Distillation measurements](docs/benchmarking.md#knowledge-distillation-on-apple-m2-pro-2026-12-30)
+
 - Accelerated FP16 and BF16 master-weight sync, gradient unscaling and clipping. The M2 Pro FP16 unscale, AdamW and sync benchmark fell from 21.04 ms to 0.455 ms per million weights. [Mixed-precision measurements](docs/benchmarking.md#mixed-precision-cpu-updates-on-apple-m2-pro-2026-12-30)
 
 - Vectorized the output check for widened F32 AMX matrix products. The six-layer M2 Pro GPT forward and backward benchmark took 6.28% less time.

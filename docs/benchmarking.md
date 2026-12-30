@@ -86,6 +86,37 @@ GOMAXPROCS=8 go test -tags blas ./nn -run '^$' -bench '^BenchmarkBLASFrozenPrefi
 .venv/bin/python internal/benchcompare/frozen_prefix_compare.py
 ```
 
+## Knowledge distillation on Apple M2 Pro, 2026-12-30
+
+The CPU forward and backward passes now reuse the probability rows for
+temperature-scaled logits and evaluate exponentials with the existing
+ordered FP64 sum. The two divisions and the KL formula keep their original
+order. The reference forward pass widens FP32 logits on demand, avoiding
+two full FP64 arrays. At 256 × 50000 this saved 204.8 MB per evaluation.
+
+| Workload | GoAI before (ms) | GoAI after (ms) | PyTorch 2.12.1 (ms) | GoAI allocated MB before → after |
+|---|---:|---:|---:|---:|
+| CPU loss and student gradient, 128 × 8192 | 7.36 | 3.53 | 2.30 | 6.83 → 6.30 |
+| CPU loss and student gradient, 256 × 50000 | 84.56 | 36.49 | 18.80 | 67.26 → 64.05 |
+| Reference loss only, 256 × 50000 | 54.29 | 42.78 | — | 211.23 → 6.43 |
+
+Go 1.27.5 darwin/arm64, eight workers, seven interleaved rounds of four
+iterations each. The two training cases use matching FP32 logits, a
+frozen teacher, temperature 2 and a batch mean scaled by 4. PyTorch uses
+eager softmax, log-softmax and KL divergence with FP32 arithmetic. GoAI
+retains FP64 intermediates. The student gradient still takes longer with
+GoAI. The benchmark excludes model projections and optimizer updates.
+The reference-only case uses its existing sinusoidal input fixture.
+[Individual timings](../internal/benchcompare/leadership/evidence/m2-distillation-20261230/timings.csv)
+cover all three cases. Run the new benchmark against the parent sources for
+the baseline.
+
+```sh
+CGO_ENABLED=0 GOMAXPROCS=8 go test ./nn -run '^$' -bench '^BenchmarkDistillTraining$' -benchtime 4x
+CGO_ENABLED=0 GOMAXPROCS=8 go test ./backend/ref -run '^$' -bench '^BenchmarkDistill_F32_256x50000$' -benchtime 4x
+.venv/bin/python internal/benchcompare/distill_compare.py
+```
+
 ## Fused half-gradient unscaling on Apple M2 Pro, 2026-12-30
 
 The Darwin arm64 kernel widens half values, scales them and checks input
