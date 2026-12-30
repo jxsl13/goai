@@ -1,0 +1,7 @@
+input,operation,workers,go_ns,reference,reference_ns
+rgba,tensor,1,1275935.0,NumPy,1218917
+rgba,resize,1,2108503.0,Pillow,4623833
+gray,tensor,1,727826.0,NumPy,543417
+gray,resize,1,563396.0,Pillow,1002125
+nrgba,tensor,1,2375090.0,NumPy,12861333
+nrgba,resize,1,1840394.0,Pillow,4230167

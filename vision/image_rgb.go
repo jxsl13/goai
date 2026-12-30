@@ -1,6 +1,7 @@
 package vision
 
 import (
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -36,7 +37,18 @@ var (
 	bilinearFilter = resampleFilter{1, func(u float64) float64 { return max(0, 1-u) }}
 )
 
+// A nil kernel selects scalar filtering for that axis.
+type resampleKernels struct {
+	gray4      func(dst, src *byte, taps *bicubicTap, count, stride int)
+	horizontal func(out, in []byte, step int, taps []bicubicTap)
+	vertical   func(out, stage []byte, taps []bicubicTap, rowBytes int, size image.Point)
+}
+
 func resizeRGB(img image.Image, size image.Point, filter resampleFilter) ([]byte, error) {
+	return resizeWithKernels(img, size, filter, nativeResample)
+}
+
+func resizeWithKernels(img image.Image, size image.Point, filter resampleFilter, kernels resampleKernels) ([]byte, error) {
 	if img == nil {
 		return nil, fmt.Errorf("vision: ResizeRGB needs an image")
 	}
@@ -72,13 +84,23 @@ func resizeRGB(img image.Image, size image.Point, filter resampleFilter) ([]byte
 		rowBytes = size.X
 	}
 	stage := make([]uint8, rowBytes*src.Y)
-	horizontal := resampleTaps(src.X, size.X, filter)
+	// Align wider horizontal filters to eight samples for vector loads.
+	align := 1
+	if kernels.horizontal != nil && src.X/size.X >= 2 && size.X >= 8 && filter.radius <= 2 {
+		align = 8
+	}
+	horizontal := resampleTaps(src.X, size.X, filter, align)
 	resizeRows(src.Y, size.X, func(lo, hi int) {
 		// Reuse one decoded source row per worker. Opaque RGBA rows can
 		// be read in place, just like NRGBA.
 		var scratch []byte
 		if jpeg != nil && src.X != size.X {
 			scratch = make([]byte, 3*src.X)
+		}
+		if align == 8 && channels == 1 && kernels.gray4 != nil {
+			for ; lo+4 <= hi; lo += 4 {
+				kernels.gray4(&stage[lo*rowBytes], &pix[lo*stride], &horizontal[0], size.X, stride)
+			}
 		}
 		for y := lo; y < hi; y++ {
 			out := stage[y*rowBytes:][:rowBytes]
@@ -105,7 +127,11 @@ func resizeRGB(img image.Image, size image.Point, filter resampleFilter) ([]byte
 					in, step = scratch, 3
 				}
 			}
-			filterRGBRow(out, in, step, horizontal)
+			if align == 8 && step != 1 {
+				kernels.horizontal(out, in, step, horizontal)
+			} else {
+				filterRGBRow(out, in, step, horizontal)
+			}
 		}
 	})
 	if src.Y == size.Y && channels != 1 {
@@ -119,7 +145,11 @@ func resizeRGB(img image.Image, size image.Point, filter resampleFilter) ([]byte
 		}
 		return out, nil
 	}
-	vertical := resampleTaps(src.Y, size.Y, filter)
+	vertical := resampleTaps(src.Y, size.Y, filter, 1)
+	if kernels.vertical != nil && rowBytes >= 16 {
+		kernels.vertical(out, stage, vertical, rowBytes, size)
+		return out, nil
+	}
 	resizeRows(size.Y, size.X, func(lo, hi int) {
 		sums := make([]int32, rowBytes)
 		for y := lo; y < hi; y++ {
@@ -200,6 +230,13 @@ func packRGB(img image.Image, b image.Rectangle) []uint8 {
 }
 
 func opaqueRow(pix []byte) bool {
+	const mask = 0xff000000ff000000
+	for len(pix) >= 8 {
+		if binary.LittleEndian.Uint64(pix)&mask != mask {
+			return false
+		}
+		pix = pix[8:]
+	}
 	for i := 3; i < len(pix); i += 4 {
 		if pix[i] != 255 {
 			return false
@@ -252,7 +289,7 @@ type bicubicTap struct {
 
 // resampleTaps uses 22-bit fixed-point coefficients. Downsampling widens
 // the kernel before normalizing the weights, providing antialiasing.
-func resampleTaps(src, dst int, filter resampleFilter) []bicubicTap {
+func resampleTaps(src, dst int, filter resampleFilter, align int) []bicubicTap {
 	if src == dst {
 		return nil
 	}
@@ -260,7 +297,7 @@ func resampleTaps(src, dst int, filter resampleFilter) []bicubicTap {
 	support := max(1, ratio)
 	taps := make([]bicubicTap, dst)
 	scratch := make([]float64, 0, int(min(float64(src), 2*filter.radius*support+1)))
-	fixed := make([]int32, 0, len(taps)*cap(scratch))
+	fixed := make([]int32, 0, len(taps)*((cap(scratch)+align-1)/align*align))
 	for i := range taps {
 		center := (float64(i) + .5) * ratio
 		start := int(max(0, center-filter.radius*support+.5))
@@ -271,11 +308,16 @@ func resampleTaps(src, dst int, filter resampleFilter) []bicubicTap {
 			v := filter.weight(math.Abs((float64(start+j) + .5 - center) / support))
 			weight[j], total = v, total+v
 		}
+		// Zero coefficients may cover extra pixels within this same row.
+		// Shift the final window back so no load crosses the right edge.
+		width := (len(weight) + align - 1) / align * align
+		first := min(start, src-width)
 		begin := len(fixed)
-		for _, w := range weight {
-			fixed = append(fixed, int32(math.Round(w/total*(1<<22))))
+		fixed = fixed[:begin+width]
+		for j, w := range weight {
+			fixed[begin+start-first+j] = int32(math.Round(w / total * (1 << 22)))
 		}
-		taps[i] = bicubicTap{start: start, weights: fixed[begin:len(fixed):len(fixed)]}
+		taps[i] = bicubicTap{start: first, weights: fixed[begin:len(fixed):len(fixed)]}
 	}
 	return taps
 }

@@ -1353,6 +1353,12 @@ one Go worker, NumPy and Pillow led on this input. The six external
 comparisons matched every output value.
 [Single-worker and parallel timings, fixtures and reproduction](internal/benchcompare/leadership/evidence/m2-vision-preprocessing-20261230/README.md).
 
+With ARM64 vector filtering, the same opaque RGBA resize took 2.109 ms
+on one Go worker and 0.495 ms on 12. Pillow took 4.624 and 4.249 ms
+with its default settings. Gray and straight-alpha inputs also matched
+Pillow byte for byte and ran faster at both worker counts.
+[Resampling measurements and reproduction](internal/benchcompare/leadership/evidence/m2-resample-20261230/README.md).
+
 ### ViT inference graph on M2 Pro
 
 The default Metal build can run an eligible batched ViT forward in one
