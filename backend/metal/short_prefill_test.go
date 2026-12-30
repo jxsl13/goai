@@ -392,7 +392,7 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 	requireMetalProfile(t)
 	// Exercise both output grids in one process. Their pipeline keys
 	// must distinguish compact slices from 16-row slices for the same input.
-	for _, n := range []int{1031, 4097} {
+	for _, n := range []int{1031, 4097, 1024, 4096} {
 		t.Run(fmt.Sprintf("outputs=%d", n), func(t *testing.T) {
 			checkMappedPrefillPack(t, n)
 		})
@@ -412,6 +412,10 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 		}},
 		{"Q6_K", gguf.Q6_K, syntheticQ6K},
 	} {
+		aligned := n%8 == 0
+		if aligned && tc.qt == gguf.Q5_K {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			k := 2048
 			if tc.qt == gguf.Q5_K && n >= 4096 {
@@ -424,7 +428,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			}
 			defer weight.Close()
 			referenceRows := 128
-			if tc.qt != gguf.Q5_K {
+			if !aligned && tc.qt != gguf.Q5_K {
 				referenceRows = 512
 			}
 			input := make([]float32, referenceRows*k)
@@ -519,6 +523,12 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 						t.Fatalf("%d rows: [%d,%d] got %g, want %g", rows, i/n, i%n, v, want[i])
 					}
 				}
+			}
+			if aligned {
+				// These widths also qualify for row-major expansion.
+				// Check both output grids at the direct crossover.
+				check(128)
+				return
 			}
 			// Cover every partial tile and both the shared and split paths.
 			for rows := 3; rows <= 64; rows++ {

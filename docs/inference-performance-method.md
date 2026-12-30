@@ -2002,6 +2002,13 @@ Compare complete output and response time in both cases.
      grouping, key partitions and direct attention. Verify the
      selected dispatch and causal outputs on reordered pages.
      [Grouped attention for short appends](perf-notes-calibration.md#grouped-attention-for-short-appends).
+181. Sweep the prompt length and the number of projected rows
+     separately. Reserving one sampling row shifts an expensive
+     kernel transition by one token. Compare a separate decode,
+     scoring in the prompt pass, smaller prompt chunks and
+     direct projection at the same width. Check cache policy,
+     output guards and independent scores before combining wins.
+     [Cold prompts around 128 rows](perf-notes-calibration.md#cold-prompts-around-128-rows).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

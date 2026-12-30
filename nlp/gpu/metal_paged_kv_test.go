@@ -1956,3 +1956,57 @@ func TestDenseDisplacedExtension(t *testing.T) {
 		checkMLX4Distribution(t, got, want, n, extra)
 	}
 }
+
+// Compare scoring inside the prompt pass with a standalone decode.
+// Replay must still restore the prefix before the final sampling row.
+func TestQwen3SecondTileScores(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_QWEN3_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_QWEN3_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 1, 512)
+	if !b.qwen3PromptPeers() {
+		t.Fatal("requires mapped Qwen3 Q4_K")
+	}
+	for n := 65; n <= 128; n++ {
+		if !b.predictPrompt(n, 0, false) {
+			continue
+		}
+		prompt := make([]int, n)
+		tokens := make([]int32, n)
+		for j := range prompt {
+			prompt[j] = 1000 + (17*j+301*n)%8192
+			tokens[j] = int32(prompt[j])
+		}
+		cold := b.NewSequence()
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, [][]int32{tokens[:n-1]}); err != nil {
+			t.Fatal(err)
+		}
+		want := readPagedLogits(t, b, cold, tokens[n-1])
+		cold.Release()
+		seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
+		if seq.Len() != 0 {
+			t.Fatalf("unexpected cached rows at length %d", n)
+		}
+		_, scores, err := b.prefill([]gpudecode.BatchSequence{seq}, [][]int32{tokens}, prefillScores, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]float32, scores.Cols())
+		err = scores.DownloadF32(got)
+		scores.Free()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkMLX4Distribution(t, got, want, n, 0)
+		seq.RememberPrompt(prompt)
+		seq.RememberConsumed(prompt)
+		seq.Release()
+		replay := b.NewSequenceForPrompt(prompt)
+		if replay.Len() != n-1 {
+			t.Fatalf("%d tokens restored %d rows", n, replay.Len())
+		}
+		checkMLX4Distribution(t, readPagedLogits(t, b, replay, tokens[n-1]), want, n, 1)
+		replay.Release()
+	}
+}

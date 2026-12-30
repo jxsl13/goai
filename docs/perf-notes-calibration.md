@@ -11306,3 +11306,114 @@ matched the parent. All three builds recovered exactly 7,168
 rows per request. llama.cpp produced a different text on 8B
 at length 33 in pass 2. These timings exclude the initial
 fill of the prefix and do not measure uncached prefill.
+
+## Cold prompts around 128 rows
+
+At `35fa06b2a`, moving from 128 to 129 input tokens on
+Qwen3-4B raised median time to first text from 219 to 302 ms
+in a single-slot screen. The scheduler reserved the last
+token for decode, so the step occurred at 128 projected rows.
+That width qualified for row-major expansion of mapped Q4_K
+and Q6_K weights. Without a retained expansion the next
+request paid the same cost again.
+
+### Isolate scoring and projection
+
+Use Go 1.27.5 on the 19-core M2 Pro with the
+[Qwen3 Q4_K_M files](#short-qwen3-prompt-groups).
+Start one slot with 8,192 unified KV tokens and speculation
+and calibration off. Send streaming completions one at a time
+with caching enabled, temperature zero, repeat penalty one,
+EOS ignored and four output tokens. Prime with ID 13. For
+length L and zero-based pass r, use ID `1000 + 1000*r + L`,
+the first L−2 IDs of the
+[short suffix sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+continued to 187 IDs and repeated as needed, then ID 13.
+Check that each measured request reports zero cached rows.
+
+First change only scoring. Over three passes, visit 64, then
+the first two and last two lengths of each eight-row group
+from 65 through 128, then 129. Exclude the first pass from
+timings. Including the sampling row helped inside most tiles
+but starting a new pair of eight-row tiles could cost more
+than decoding separately. On 4B, scoring 128 rows together
+raised latency from 219 to 288 ms. This moved the expansion
+cost one token earlier.
+
+Next keep sampling separate. Compare 64-row prompt chunks,
+direct quantized projections and the parent at 129, 193,
+257, 321, 385 and 449 tokens, again for three passes. At
+129 tokens on 4B these took 237, 226 and 311 ms respectively.
+At 449 tokens the parent led at 740 ms versus 778 and
+801 ms. Limit the projection change to exactly 128 rows.
+
+Use direct projection on M2 Pro when the caller permits half
+precision, weights use scratch storage and there are at least
+2,048 inputs. Direct slices share a single activation pack.
+Preserve cached expansions. For mapped Qwen3 with paged F16
+KV, include the sampling row on fresh 66–128 token prompts
+unless the length is one past a multiple of 16. Keep drafts
+and appends on their existing sampling policy.
+
+### Cross-check the boundary
+
+Run the combined revision then the parent on the
+[five dense checkpoints](#share-the-first-partial-kv-page)
+and Qwen3.5-9B-Q4_K_M. Visit lengths 127, 128, 129 and 130
+in order for four passes. All 96 paired texts matched.
+Medians for 129 tokens after the first pass follow in ms.
+
+| Model | Parent | Revised |
+| --- | ---: | ---: |
+| Qwen3-4B | 295.8 | 217.7 |
+| Qwen3-8B | 408.7 | 367.5 |
+| Phi-4 Mini | 248.8 | 201.2 |
+| Granite-4.2-3B | 258.3 | 195.9 |
+| Qwen2.5-Coder-7B | 387.2 | 365.3 |
+| Qwen3.5-9B | 391.8 | 369.9 |
+
+Check aligned 1,024- and 4,096-output projections against
+independent eight-row calls, including a guard past the
+output. Confirm one activation pack and repeat the existing
+retained-weight checks. For each of 60 changed scoring lengths
+on each Qwen3 model, compare the scored prompt and exact
+replay with standalone decode after prefill. All 240 greedy
+choices matched. Maximum total variation was 0.000588.
+
+```sh
+go test ./backend/metal -run '^TestMapped(PrefillSharedPack|BatchProjectionCache.*)$' -count=1
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestQwen3SecondPromptTile$'
+GOAI_TEST_QWEN3_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestQwen3SecondTileScores$' -count=1 -v
+```
+
+### Automatic cold prompt comparison
+
+Repeat with fresh automatic calibration on GoAI. Each launch
+selected 16 slots. Run revision then parent on 4B and reverse
+the order on 8B. Use llama-server build 10566 (`bb4caa754`)
+with full GPU offload, flash attention, one slot and 8,192
+unified KV tokens. These are single-client measurements.
+
+Visit 64, 65, 68, 72, 76, 81, 84, 93, 97, 102, 109, 113,
+116, 124, 127, 128, 129 and 130 tokens for four passes.
+Report median milliseconds to first and final text after
+the first pass. The scoring rows pool 33 requests per build
+at the eleven changed lengths through 128. The 129-token
+rows isolate the projection change. Controls pool the six
+remaining lengths.
+
+| Qwen3 and inputs | Parent | Revised | llama.cpp |
+| --- | ---: | ---: | ---: |
+| 4B scoring | 194.4 / 249.1 | 179.8 / 235.1 | 225.4 / 280.6 |
+| 4B 129 | 299.6 / 352.9 | 219.7 / 272.9 | 274.5 / 330.2 |
+| 4B controls | 177.3 / 231.8 | 176.8 / 231.0 | 224.7 / 280.5 |
+| 8B scoring | 324.3 / 411.6 | 303.1 / 391.4 | 415.3 / 508.2 |
+| 8B 129 | 405.4 / 491.6 | 369.1 / 455.4 | 503.5 / 596.6 |
+| 8B controls | 292.0 / 379.1 | 291.8 / 379.2 | 414.9 / 507.9 |
+
+All three servers reported zero cached tokens on the sweep.
+All 144 paired responses matched the GoAI parent. Of these,
+141 matched llama.cpp. The peer differences occurred twice
+at 127 tokens on 4B and once at 113 on 8B. These timings
+exclude startup. Direct projection rounds activations to
+binary16, so other prompts can change near a tied decision.

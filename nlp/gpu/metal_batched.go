@@ -735,6 +735,11 @@ func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
 	if b.denseTile > 0 && !b.cacheWeights && !drafting && rows < 2*b.denseTile && rows%8 != 1 {
 		return true
 	}
+	// For fresh mapped Qwen3 prompts, score the last row in the same
+	// pass unless it starts another pair of eight-row tiles.
+	if rows > 64 && rows <= 128 && pos == 0 && !drafting && b.qwen3PromptPeers() {
+		return rows%16 != 1
+	}
 	if rows > b.shortPrefillTile || rows == 33 && !drafting {
 		return false
 	}
