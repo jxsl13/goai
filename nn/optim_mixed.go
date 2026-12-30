@@ -19,7 +19,7 @@ type mixedUpdate struct {
 }
 
 func (u mixedUpdate) run(p, g *tensor.Tensor) bool {
-	if !p.IsContiguous() || p.Storage() == g.Storage() || (!g.IsContiguous() && g.Ndim() != 2) {
+	if !p.IsContiguous() || optimizerStorageOverlaps(p, g) || (!g.IsContiguous() && g.Ndim() != 2) {
 		return false
 	}
 	if p.Dtype() == tensor.F64 || g.Dtype() == tensor.F64 {

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"unsafe"
 
 	"github.com/jxsl13/goai/tensor"
 )
@@ -271,27 +270,12 @@ func (a *APOLLO) stepParamCompute(pi int, p, gt *tensor.Tensor, b1c, b2c float64
 	a.stepMatrix(p, gt, st, st.projection(p.Shape()[0], p.Shape()[1]), b1c, b2c)
 }
 
-// WrapFloat32 can create distinct storage objects over overlapping slices.
-// Compare the full backing ranges so strided weight views are covered too.
-func apolloGradientOverlaps(p, g *tensor.Tensor) bool {
-	if p.Storage() == g.Storage() {
-		return true
-	}
-	if p.Dtype() != tensor.F32 || g.Dtype() != tensor.F32 {
-		return false
-	}
-	a, b := p.Storage().F32(), g.Storage().F32()
-	return len(a) != 0 && len(b) != 0 &&
-		uintptr(unsafe.Pointer(&a[0])) <= uintptr(unsafe.Pointer(&b[len(b)-1])) &&
-		uintptr(unsafe.Pointer(&b[0])) <= uintptr(unsafe.Pointer(&a[len(a)-1]))
-}
-
 // stepMatrix takes a freshly generated basis. Only seeds, moments and
 // the previous norm survive a training step.
 func (a *APOLLO) stepMatrix(p, gt *tensor.Tensor, st *apolloState, proj [][]float64, b1c, b2c float64) {
 	// Snapshot overlapping views before updating the weights. A strided
 	// or half gradient also needs a contiguous representation for the sketch.
-	if !gt.IsContiguous() || gt.Dtype().IsFloat16() || apolloGradientOverlaps(p, gt) {
+	if !gt.IsContiguous() || gt.Dtype().IsFloat16() || optimizerStorageOverlaps(p, gt) {
 		gt = gt.Cast(tensor.F64)
 	}
 	rows, cols := p.Shape()[0], p.Shape()[1]

@@ -3,6 +3,7 @@ package nn
 import (
 	"fmt"
 	"math"
+	"unsafe"
 
 	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
@@ -37,6 +38,21 @@ func flatF32(t *tensor.Tensor) []float32 {
 	}
 	off := t.Offset()
 	return t.Storage().F32()[off : off+t.Numel()]
+}
+
+// WrapFloat32 can create distinct storage objects over overlapping slices.
+// Compare the full backing ranges so strided weight views are covered too.
+func optimizerStorageOverlaps(p, g *tensor.Tensor) bool {
+	if p.Storage() == g.Storage() {
+		return true
+	}
+	if p.Dtype() != tensor.F32 || g.Dtype() != tensor.F32 {
+		return false
+	}
+	a, b := p.Storage().F32(), g.Storage().F32()
+	return len(a) != 0 && len(b) != 0 &&
+		uintptr(unsafe.Pointer(&a[0])) <= uintptr(unsafe.Pointer(&b[len(b)-1])) &&
+		uintptr(unsafe.Pointer(&b[0])) <= uintptr(unsafe.Pointer(&a[len(a)-1]))
 }
 
 // Optimizer updates its parameters from gradients.

@@ -141,3 +141,29 @@ func TestMixedOptimizerOverlappingHalfViews(t *testing.T) {
 		}
 	}
 }
+
+// Separate WrapFloat32 calls can share memory even though their Storage
+// objects differ. The scalar walk reads earlier writes through the view.
+func TestMixedOptimizerWrappedOverlap(t *testing.T) {
+	for _, offset := range []int{0, 1} {
+		backing := []float32{1, 2, 3, 4, 5}
+		shape := tensor.Shape{2, 2}
+		p := tensor.WrapFloat32(shape, backing[offset:offset+4])
+		g, err := tensor.WrapFloat32(shape, backing[:4]).Transpose(0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []float32{1, 2, 3, 4, 5}
+		for i := range 4 {
+			want[offset+i] -= want[(i%2)*2+i/2]
+		}
+		if err = nn.NewSGD([]*tensor.Tensor{p}, 1, 0).Step(func(*tensor.Tensor) *tensor.Tensor { return g }); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range want {
+			if backing[i] != v {
+				t.Fatalf("offset %d got %v want %v", offset, backing, want)
+			}
+		}
+	}
+}
