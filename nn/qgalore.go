@@ -570,6 +570,16 @@ func (g *QGaLore) Step(grad GradFn) error {
 		} else {
 			pd.st.wq, pd.st.weightScales, pd.st.weightZeros = nil, nil, nil
 		}
+		if dst := flatF64(pd.p); dst != nil {
+			copy(dst, pd.next)
+			continue
+		}
+		if dst := flatF32(pd.p); dst != nil {
+			for i, v := range pd.next {
+				dst[i] = float32(v)
+			}
+			continue
+		}
 		for i := range pd.rows {
 			for j := range pd.cols {
 				pd.p.SetF64(pd.next[i*pd.cols+j], i, j)
@@ -605,7 +615,10 @@ func (g *QGaLore) stepParamCompute(pi int, p, gt *tensor.Tensor, b1c, b2c float6
 		return qgalorePending{}
 	}
 
-	mat := matAt(gt)
+	var mat [][]float64
+	if st == nil || (st.gap > 0 && g.t%st.gap == 0) {
+		mat = matAt(gt)
+	}
 	rows, cols := p.Shape()[0], p.Shape()[1]
 	if st == nil {
 		proj, left := galoreProjection(mat, g.Rank)
@@ -632,7 +645,8 @@ func (g *QGaLore) stepParamCompute(pi int, p, gt *tensor.Tensor, b1c, b2c float6
 
 	// project → dequantize moments → Adam in subspace → requantize → project back.
 	proj := st.projection(bs)
-	red := galoreProjectDown(mat, proj, st.left)
+	red := galoreReduce(gt, mat, proj, st.left)
+	defer galoreReduced.put(red)
 	mf, vf := st.mf, st.vf
 	if quant {
 		mf = make([]float64, st.n)
@@ -640,24 +654,12 @@ func (g *QGaLore) stepParamCompute(pi int, p, gt *tensor.Tensor, b1c, b2c float6
 		dequantizeBlockwise(st.mq, st.ms, bs, mf)
 		dequantizeBlockwise(st.vq, st.vs, bs, vf)
 	}
-	upd := make([]float64, len(red))
-	//perfscan:ignore PS5001 b1c divide memory-bound elementwise; speedup evaporates
-	for i := range red {
-		mf[i] = g.Beta1*mf[i] + (1-g.Beta1)*red[i]
-		vf[i] = g.Beta2*vf[i] + (1-g.Beta2)*red[i]*red[i]
-		upd[i] = (mf[i] / b1c) / (math.Sqrt(vf[i]/b2c) + g.Eps)
-	}
+	galoreAdam(red, mf, vf, g.Beta1, g.Beta2, b1c, b2c, g.Eps)
 	if quant {
 		quantizeBlockwise(mf, bs, st.mq, st.ms)
 		quantizeBlockwise(vf, bs, st.vq, st.vs)
 	}
-	n := galoreProjectUp(upd, proj, st.left, rows, cols)
-	next := make([]float64, 0, rows*cols)
-	for i := range rows {
-		for j := range cols {
-			//perfscan:ignore PS3016 row-hoist dominated by co-located AtF64/SetF64 dispatch
-			next = append(next, p.AtF64(i, j)-g.LR*g.Scale*n[i][j])
-		}
-	}
+	next := make([]float64, rows*cols)
+	galoreApply(p, next, red, proj, st.left, g.LR*g.Scale)
 	return qgalorePending{p: p, st: st, next: next, rows: rows, cols: cols}
 }

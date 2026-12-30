@@ -278,6 +278,53 @@ Alternating buffers alone won only four of nine pairs and required a second
 CGO_ENABLED=0 go test ./internal/benchcompare -run '^$' -bench '^BenchmarkCPUGPTTrainingStep$' -cpu 8 -benchtime 6x
 ```
 
+## GaLore and Q-GaLore on Apple M2 Pro, 2026-12-30
+
+Between projection refreshes, the dense GaLore path reads gradients
+directly and applies projected updates in rows or tiles. Q-GaLore retains
+a separate FP64 weight buffer for its ordered stochastic rounding pass.
+The Gram matrix calculation now computes one triangle for either orientation
+and pairs opposite rows to distribute work. Physical M2 systems can use
+the existing FP64 AMX tile kernel for compatible dimensions.
+
+Median milliseconds per update, eight workers. The portable column measures
+the direct projection loops before the Gram, AMX, parallel Adam and pooling
+changes. The PyTorch column uses eager equations for this same update in
+PyTorch 2.12.1, with the same basis and FP64 intermediates. It does not
+measure an installed third-party GaLore optimizer.
+
+| Weight shape | Rank | GoAI before | Portable | GoAI after | PyTorch | PyTorch time / GoAI time |
+|---|---:|---:|---:|---:|---:|---:|
+| 256 × 4096 | 16 | 21.07 | 4.22 | 0.587 | 1.426 | 2.43× |
+| 256 × 4096 | 128 | 113.82 | 26.36 | 1.292 | 2.018 | 1.56× |
+| 4096 × 256 | 16 | 31.38 | 1.72 | 0.715 | 1.288 | 1.80× |
+| 4096 × 256 | 128 | 187.81 | 12.39 | 1.466 | 1.731 | 1.18× |
+
+The comparison uses FP32 weights and gradients, a fixed orthonormal Walsh
+basis, FP64 moments, learning rate 0.001 and update scale 0.25. It times
+the optimizer alone after one warmup step. For the last row, allocated
+bytes per step fell from 25.36 MB to 0.17 MB. Pools may retain buffers of
+up to 8 MiB each between steps. Allocation figures exclude retained memory.
+
+A separate 128 × 1024 rank-16 test times initialization and four updates
+including two basis calculations. GaLore took 9.32 ms versus 57.42 ms before.
+Q-GaLore with quantization enabled took 20.74 ms versus 69.23 ms before.
+These are GoAI-only comparisons. A first parallel moment loop changed the
+last bit in the collapse test. Explicit rounding now preserves the serial
+multiplication order. Tests compare ordered moments, both Gram orientations,
+strided updates and individual projections at bit precision.
+
+Go 1.27.5 darwin/arm64, seven interleaved rounds, eight iterations per
+sample. [Timing and allocation samples](../internal/benchcompare/leadership/evidence/m2-galore-20261230/timings.csv)
+label the original implementation base, portable projection go, all changes
+except scratch pooling mom, and the final version pool. To reproduce the
+baseline, copy the new benchmark file into revision `98fb11905`.
+
+```sh
+CGO_ENABLED=0 GOMAXPROCS=8 go test ./nn -run '^$' -bench '^BenchmarkGaLore(Training|RefreshCycle)$' -benchtime 8x
+.venv/bin/python internal/benchcompare/galore_compare.py
+```
+
 ## CPU adapter training on Apple M2 Pro, 2026-12-30
 
 PyTorch 2.12.1 eager ran the LoRA forward and backward pass in **81.7 µs**.

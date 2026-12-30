@@ -93,15 +93,12 @@ func NewGaLore(params []*tensor.Tensor, lr float64, opts ...GaLoreOption) *GaLor
 //perfscan:ignore PS3033 [][]float64 fn signature, structural not a loop win
 func matAt(t *tensor.Tensor) [][]float64 {
 	r, c := t.Shape()[0], t.Shape()[1]
+	// The caller may mutate this matrix. Cast always creates independent
+	// storage, including when the input is already FP64.
+	data := t.Cast(tensor.F64).Storage().F64()
 	m := make([][]float64, r)
-	for i := range r {
-		//perfscan:ignore PS2008,PS3064 alloc, resource-only no wall-clock | make-in-loop alloc, resource-only
-		m[i] = make([]float64, c)
-		//perfscan:ignore PS4006 same matAt AtF64 loop; PS1001 flagged as the lever
-		for j := range c {
-			//perfscan:ignore PS3016 same matAt AtF64 loop flagged via PS1001
-			m[i][j] = t.AtF64(i, j)
-		}
+	for i := range m {
+		m[i] = data[i*c : (i+1)*c : (i+1)*c]
 	}
 	return m
 }
@@ -111,67 +108,53 @@ func matAt(t *tensor.Tensor) [][]float64 {
 // vectors V[:, :r] (from GᵀG). proj[k] is the k-th vector; left reports the side.
 func galoreProjection(g [][]float64, rank int) (proj [][]float64, left bool) {
 	m, n := len(g), len(g[0])
-	if m <= n {
-		// GGᵀ [m,m]; its eigenvectors are the left singular vectors of G.
-		gg := make([][]float64, m)
-		//perfscan:ignore PS3034,PS5002 gram alloc, resource-only | loop-invariant/alloc resource-only; refresh-only path
-		for i := range m {
-			//perfscan:ignore PS2008,PS3064 alloc, resource-only
-			gg[i] = make([]float64, m)
-			//perfscan:ignore PS3040,PS4006,PS6010 contiguous gram dot, refresh-only + param-parallelized | same gram loop, refresh-amortized 1/Gap | same gram l
-			for j := range m {
-				var s float64
-				//perfscan:ignore PS3010 contiguous k-dot, refresh-only, already param-parallel
-				for k := range n {
-					//perfscan:ignore PS3016 same gram inner, refresh-only
-					s += g[i][k] * g[j][k]
+	gram := galoreGram(g)
+	_, vecs := linalg.SymEig(gram)
+	return vecs[:min(rank, len(gram))], m <= n
+}
+
+// Both GGᵀ and GᵀG are symmetric. Pair opposite rows to balance the
+// triangular workload. Each entry still sums in ascending feature order.
+func galoreGram(g [][]float64) [][]float64 {
+	m, n := len(g), len(g[0])
+	d := min(m, n)
+	data := make([]float64, d*d)
+	gram := make([][]float64, d)
+	for i := range gram {
+		gram[i] = data[i*d : (i+1)*d : (i+1)*d]
+	}
+	parStepRows((d+1)/2, d*d*max(m, n), func(lo, hi int) {
+		for a := lo; a < hi; a++ {
+			for side, i := range [2]int{a, d - 1 - a} {
+				if side == 1 && i == a {
+					break
 				}
-				//perfscan:ignore PS3016 gram write, refresh-only
-				gg[i][j] = s
+				row := gram[i]
+				if m <= n {
+					x := g[i]
+					for j := i; j < d; j++ {
+						y := g[j][:n]
+						var sum float64
+						for k, v := range x {
+							sum += v * y[k]
+						}
+						row[j] = sum
+					}
+				} else {
+					for _, x := range g {
+						v := x[i]
+						for j := i; j < d; j++ {
+							row[j] += v * x[j]
+						}
+					}
+				}
+				for j := i + 1; j < d; j++ {
+					gram[j][i] = row[j]
+				}
 			}
 		}
-		_, vecs := linalg.SymEig(gg)
-		r := min(rank, m)
-		return vecs[:r], true
-	}
-	// GᵀG [n,n]; eigenvectors are the right singular vectors of G.
-	// k-OUTER rank-1 reblock (PS4009): the natural gtg[i][j]=Σ_k g[k][i]·g[k][j] has
-	// k innermost, so g[k][i] strides by n each step — every load a cache miss once
-	// n·m exceeds cache (12.85× slower at m=4096,n=1024). Accumulating one contiguous
-	// row g[k] into gtg at a time makes both operands and the write stream stride-1 in
-	// the inner j loop. BIT-IDENTICAL: each gtg[i][j] still sums over k in ascending
-	// order from a freshly-zeroed cell.
-	gtg := make([][]float64, n)
-	for i := range n {
-		//perfscan:ignore PS2008,PS3064 alloc, resource-only
-		gtg[i] = make([]float64, n)
-	}
-	// GᵀG is symmetric, so accumulate only the UPPER triangle (j≥i) and mirror once — halving the
-	// O(m·n²) gram. BIT-IDENTICAL: gtg[j][i] = Σ_k g[k][j]·g[k][i] equals gtg[i][j] = Σ_k g[k][i]·g[k][j]
-	// term-for-term (float mult commutes, same ascending-k order), so the mirror reproduces the value
-	// the full loop would have computed. (Now worth it — SymEig's 8.9× speedup #890/#891 shrank the
-	// eigensolve, so the gram is a much larger fraction of galoreProjection than before.)
-	for k := range m {
-		gk := g[k]
-		for i := range n {
-			gki := gk[i]
-			gi := gtg[i]
-			//perfscan:ignore PS4006 already PS4009-reblocked upper-triangle gram
-			for j := i; j < n; j++ {
-				//perfscan:ignore PS3075 already-optimized ikj gram, refresh-only
-				gi[j] += gki * gk[j]
-			}
-		}
-	}
-	for i := range n {
-		for j := i + 1; j < n; j++ {
-			//perfscan:ignore PS3016 cheap O(n^2/2) symmetric mirror copy
-			gtg[j][i] = gtg[i][j]
-		}
-	}
-	_, vecs := linalg.SymEig(gtg)
-	r := min(rank, n)
-	return vecs[:r], false
+	})
+	return gram
 }
 
 // project maps the full gradient G into the low-rank subspace: R = PᵀG (left) or
@@ -278,8 +261,8 @@ func (g *GaLore) Step(grad GradFn) error {
 	b2c := 1 - math.Pow(g.Beta2, float64(g.t))
 	// GradFn is the caller's and is not documented thread-safe, so gather every gradient SERIALLY
 	// first; the per-parameter projection/Adam/update below touches only that parameter's own
-	// galoreState slot, its own p, and self-contained scratch (matAt/galoreProjection/ProjectDown/Up
-	// each allocate their own buffers), so it fans out — BIT-IDENTICALLY, since each parameter's
+	// galoreState slot, its own p, and private scratch, so it fans out
+	// bit-identically, since each parameter's
 	// arithmetic is untouched and only which goroutine runs it moves. The expensive refresh-step
 	// eigendecomposition (galoreProjection→SymEig) then runs concurrently across parameters.
 	grads := make([]*tensor.Tensor, len(g.Params))
@@ -325,7 +308,10 @@ func (g *GaLore) stepParam(pi int, p, gt *tensor.Tensor, b1c, b2c float64) {
 		}
 		return
 	}
-	mat := matAt(gt)
+	var mat [][]float64
+	if st == nil || (g.Gap > 0 && g.t%g.Gap == 0) {
+		mat = matAt(gt)
+	}
 	rows, cols := p.Shape()[0], p.Shape()[1]
 	if st == nil {
 		proj, left := galoreProjection(mat, g.Rank)
@@ -340,19 +326,22 @@ func (g *GaLore) stepParam(pi int, p, gt *tensor.Tensor, b1c, b2c float64) {
 		st.proj, st.left = galoreProjection(mat, g.Rank) // refresh subspace; keep moments
 	}
 	// project → Adam in subspace → project back.
-	red := galoreProjectDown(mat, st.proj, st.left)
-	upd := make([]float64, len(red))
-	//perfscan:ignore PS5001 per-element sqrt not invariant; O(mr) minor
-	for i := range red {
-		st.m[i] = g.Beta1*st.m[i] + (1-g.Beta1)*red[i]
-		st.v[i] = g.Beta2*st.v[i] + (1-g.Beta2)*red[i]*red[i]
-		upd[i] = (st.m[i] / b1c) / (math.Sqrt(st.v[i]/b2c) + g.Eps)
-	}
-	nm := galoreProjectUp(upd, st.proj, st.left, rows, cols)
-	for i := range rows {
-		for j := range cols {
-			//perfscan:ignore PS3016 same writeback loop flagged via PS1001
-			p.SetF64(p.AtF64(i, j)-g.LR*g.Scale*nm[i][j], i, j)
+	red := galoreReduce(gt, mat, st.proj, st.left)
+	defer galoreReduced.put(red)
+	galoreAdam(red, st.m, st.v, g.Beta1, g.Beta2, b1c, b2c, g.Eps)
+	galoreApply(p, nil, red, st.proj, st.left, g.LR*g.Scale)
+}
+
+// Replace each projected gradient with its Adam update after both moments
+// consume it. Explicit rounding fixes the same products as in the serial
+// loop before the compiler contracts the other terms on ARM64.
+func galoreAdam(red, m, v []float64, beta1, beta2, b1c, b2c, eps float64) {
+	parStep(len(red), func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			x := red[i]
+			m[i] = float64(beta1*m[i]) + (1-beta1)*x
+			v[i] = beta2*v[i] + float64((1-beta2)*x*x)
+			red[i] = (m[i] / b1c) / (math.Sqrt(v[i]/b2c) + eps)
 		}
-	}
+	})
 }
