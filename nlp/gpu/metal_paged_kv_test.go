@@ -1336,8 +1336,12 @@ func checkQwen3PromptPeers(t *testing.T, b *batchedMetalDecoder, prefix []int) {
 		return seq
 	}
 	var cases [][]int
+	stride := 10
+	if len(prefix) == 0 {
+		stride = 16
+	}
 	for _, count := range []int{2, 4, 8, 16} {
-		for n := 2; n <= 8; n++ {
+		for n := 2; n <= qwen3PromptLimit(len(prefix)); n++ {
 			cases = append(cases, slices.Repeat([]int{n}, count))
 		}
 	}
@@ -1351,7 +1355,7 @@ func checkQwen3PromptPeers(t *testing.T, b *batchedMetalDecoder, prefix []int) {
 			tokens := make([]int32, n)
 			prompt := make([]int, n)
 			for j := range n {
-				prompt[j] = 1000 + round*1000 + i*10 + j
+				prompt[j] = 1000 + round*1000 + i*stride + j
 				tokens[j] = int32(prompt[j])
 			}
 			prompt = append(slices.Clone(prefix), prompt...)

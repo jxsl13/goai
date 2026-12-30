@@ -374,11 +374,21 @@ func (r *scheduledBatchRequest) batchPrompt() bool {
 }
 
 // The mapped Qwen3 gate sets shortPrefillTile on M2 Pro. Keep
-// simultaneous scoring within the measured 16 by 8 prompt grid.
+// simultaneous scoring within the measured 16 by 12 prompt grid.
 const (
 	qwen3PeerLimit = 16
 	qwen3PeerRows  = 8
+	qwen3ColdRows  = 12
 )
+
+// Longer suffixes after a cached prefix changed greedy tokens in
+// independent replay on both Qwen3 models. Only widen fresh prompts.
+func qwen3PromptLimit(cached int) int {
+	if cached == 0 {
+		return qwen3ColdRows
+	}
+	return qwen3PeerRows
+}
 
 func (d *batchedMetalDecoder) qwen3PromptPeers() bool {
 	return d.model != nil && d.model.qwen35 == nil && d.shortPrefillTile == 64 &&
@@ -453,7 +463,7 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 			rows -= d.queuePrefix(first)
 			s.mu.Lock()
 		}
-		if rows > qwen3PeerRows {
+		if rows > qwen3PromptLimit(first.promptLen-rows) {
 			return
 		}
 		target = min(target, budget/rows)
@@ -1140,7 +1150,7 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		}
 		// Keep short remainders from earlier prefill chunks on the
 		// regular path. Only the admission position qualifies.
-		if qwen3 && (r.promptLen-r.pos > qwen3PeerRows || r.pos != r.stream.CachedPromptTokens()) {
+		if qwen3 && (r.promptLen-r.pos > qwen3PromptLimit(r.pos) || r.pos != r.stream.CachedPromptTokens()) {
 			return false
 		}
 		if !r.batchPrompt() || r.reusePrompt != reuse || !reuse && r.pos != 0 {

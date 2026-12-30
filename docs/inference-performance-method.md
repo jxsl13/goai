@@ -1990,6 +1990,12 @@ Compare complete output and response time in both cases.
      Test stale hints, changes of adapter, page crossings and
      generation that fills an otherwise private page.
      [Extend displaced prompts](perf-notes-calibration.md#extend-displaced-prompts).
+179. Sweep both sides of the scheduler's prompt length cutoff.
+     Time the first client, the average client and the last
+     client from the same clock. Compare collection alone with
+     joint scoring. Repeat independent logit checks with no
+     cache and with a fixed prefix before choosing either limit.
+     [Cold Qwen3 prompt batches](perf-notes-calibration.md#cold-qwen3-prompt-batches).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
