@@ -657,8 +657,15 @@ func (b *batchedMetalDecoder) copyTail(slot, index int, src uint32) bool {
 // the tail. At capacity, try recycling an idle page before recomputing.
 func (b *batchedMetalDecoder) copyPromptPage(slot, index int, src uint32) (uint32, bool) {
 	p := b.paged
-	if len(p.refs) == p.layout.pages && len(p.pages[slot]) <= index {
-		return b.copyBranchPage(src)
+	if len(p.free) == 0 && len(p.pages[slot]) <= index {
+		if len(p.refs) == p.layout.pages {
+			return b.copyBranchPage(src)
+		}
+		// Recomputing the missing rows would grow the pool on the
+		// next pass. Reserve the same space before copying instead.
+		if b.slotOnly || p.pressured() || b.preparePagedSpace(1) != nil {
+			return 0, false
+		}
 	}
 	return b.copyPagedKV(src)
 }

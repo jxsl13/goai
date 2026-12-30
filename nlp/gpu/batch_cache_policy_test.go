@@ -706,3 +706,47 @@ func TestNestedPromptGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestNestedPromptCachedHeader(t *testing.T) {
+	d := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{}, firstPageRows: 31, minSharedRows: 8}
+	var step batchIteration
+	for _, tc := range []struct {
+		name     string
+		pos      int
+		reuse    bool
+		separate bool
+	}{
+		{"restored", 64, true, true},
+		{"uncached bystander", 0, false, true},
+		{"cold follower", 0, true, false},
+		{"partial follower", 32, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var running []*scheduledBatchRequest
+			for i, n := range []int{120, 120, 120, 123, 123} {
+				ids := make([]int, n+1)
+				if i > 0 {
+					ids[64] = 1 + i%2
+				}
+				r := &scheduledBatchRequest{history: ids, promptLen: n + 1, pos: 64, reusePrompt: true, stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+				if i == 0 {
+					r.pos, r.reusePrompt = tc.pos, tc.reuse
+				}
+				running = append(running, r)
+			}
+			if !tc.separate {
+				// Let the existing planner wait for the missing part of the header.
+				for _, r := range running[1:] {
+					r.pos = tc.pos
+				}
+			}
+			if err := step.sharePromptPrefixes(d, running); err != nil {
+				t.Fatal(err)
+			}
+			got := slices.Equal(step.prefillWait, []bool{false, true, true, false, false}) && slices.Equal(step.prefillEnd, []int{0, 0, 0, 123, 123})
+			if got != tc.separate {
+				t.Fatalf("wait %v, stops %v", step.prefillWait, step.prefillEnd)
+			}
+		})
+	}
+}

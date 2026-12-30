@@ -11989,3 +11989,164 @@ responses differed in the earlier planning-only screen.
 CPU replay agreed once with each build, with first-token
 margins of 0.002429 and 0.000476 logits. Arrival order can
 change batch widths and close greedy decisions.
+
+## Nested groups behind a cached header
+
+At `2d6669705`, [interleaved groups](#interleaved-nested-prompts)
+could share prefill when their first tokens differed.
+Prepending a common cached system prompt joined the groups
+because the sorted planner saw a positive shared length.
+That header could no longer advance any request.
+
+Track the minimum position among participants in prefix
+reuse. Treat adjacent matches through that position as zero
+for planning. This preserves longer matches and ignores
+requests that opted out. A participant missing part of the
+header keeps it available as a potential fork.
+
+For the measured dense models, apply the 41–128 row collection
+range and the two-prompt budget check after estimating reuse.
+Require the waiting pair to match through 32 more rows beyond
+the estimated hit before extending the collection deadline.
+Limit total input length on this path to one 512-row tile to
+bound comparisons under the queue lock. The 500 µs initial
+and 3 ms extended deadlines still start at first submission.
+
+### Isolate the header effect
+
+Use a 19-core M2 Pro, Go 1.27.5 and the
+[interleaved prompt protocol](#separate-planning-from-collection)
+with two groups and four output tokens. Prepend the first H
+IDs of the [cycled sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+to every prompt. Continue the sequence to 187 and repeat
+that block when necessary. Prime each server with the header
+and ID 13 before the timed bursts. Use H=64 for the fixed
+screen. Visit all eight shortest suffix lengths in order
+twice per process.
+
+In the first 4B process pair, changing only the shared-length
+comparison reduced median time until every client saw text
+from 405 to 379 ms on pass one and 401 to 357 ms on pass two.
+Then run the combined policy followed by the parent. On 4B
+the two medians fell from 382 and 394 ms to 287 and 311 ms.
+On 8B they fell from 613 and 675 ms to 457 and 499 ms.
+All 256 combined-policy responses matched the parent.
+
+### Exercise the transition between slabs
+
+Use the [five dense checkpoints](#share-the-first-partial-kv-page)
+with eight slots of 512 tokens. Run the existing interleaved
+score test both without a header and with a primed 64-token
+header. Request offsets 1, 3, 2, 1, 3, 0, 0 and 2 at shortest
+suffixes of 44, 56, 62, 80 and 120. Keep the same decoder
+across lengths to exercise pool growth.
+
+The first version failed the 120-row case on both Qwen3
+models. Client 2 could reuse only 160 of the expected 186
+rows. The initial slab had no free page. The pool could
+grow, but a follower only recycled an idle page at the hard
+capacity limit. It fell back to the full page boundary and
+had to acquire a page to recompute the omitted rows anyway.
+
+For a missing writable page, try the existing pool reservation
+before copying. Preserve the hard-capacity recycling path.
+Under allocation pressure or if the slot already has a
+destination, keep the fallback. Growth may commit the next
+slab earlier. The configured pool limit is unchanged.
+
+After this change all 400 first-token choices matched
+independent prefill and decode. The largest total variation
+distance was 0.001436. Also check a full initial slab with a
+single page of remaining capacity. Compare the next logits
+of the leader and follower on F16, Q8 and mixed Q8/Q4 caches.
+
+```sh
+go test ./nlp/gpu -run '^TestMetalForkGrows$|^TestPagedForkIdleVictim$'
+go test -race ./nlp/gpu -run '^TestNestedPrompt|^TestDense(Cached|Shared)PageWindow' -count=10
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseNested(CachedHeader|PromptGroups)$' -count=1 -v
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^$' -bench '^BenchmarkDenseNestedCachedHeader$' -benchtime=4x
+```
+
+### Prequeued and live results
+
+Prequeue two groups of four behind 64 cached tokens.
+Use the [interleaved benchmark](#prequeue-both-groups)
+with the original planner and the final build in revised,
+parent, parent, revised order. Report the four-iteration
+mean from the second process of each build. The row counts
+exclude the header and sampling IDs.
+
+| Shortest suffix prefix | Rows parent → revised | 4B ms | 8B ms |
+| --- | ---: | ---: | ---: |
+| 56 | 268 → 118 | 522.7 → 225.3 | 833.8 → 379.5 |
+| 80 | 268 → 166 | 506.3 → 335.6 | 811.8 → 525.4 |
+| 120 | 396 → 246 | 781.0 → 458.7 | 1217.6 → 739.5 |
+
+Repeat the HTTP sweep with H=128. Use fresh automatic
+calibration, which selected 16 slots. Screen the scheduler
+change before the allocation fix in revised, parent, parent,
+revised order on 4B and reverse the order on 8B. Also run
+llama-server build 10566 with 16 slots, 8,192 unified KV
+tokens, full GPU offload and flash attention. Repeat once
+per model after the allocation fix. Parent cells cover 32
+bursts and final and peer cells cover 16. Times in ms start
+at the earliest send. Take medians across bursts of the
+earliest, mean and latest client times to first text and
+the last client time to final text.
+
+| Model and build | Earliest | Mean | All clients | Finish |
+| --- | ---: | ---: | ---: | ---: |
+| 4B parent | 233.9 | 318.5 | 419.5 | 489.3 |
+| 4B final | 288.1 | 294.4 | 333.0 | 406.0 |
+| 4B llama.cpp | 1022.4 | 1161.2 | 1162.0 | 1392.1 |
+| 8B parent | 380.6 | 540.0 | 612.3 | 726.9 |
+| 8B final | 459.3 | 459.5 | 509.1 | 630.1 |
+| 8B llama.cpp | 1862.7 | 2116.9 | 2117.8 | 2519.2 |
+
+Earlier arrivals waited longer in both GoAI comparisons.
+The peer reported 128 cached rows on 121 requests per model
+and zero on seven first-burst requests. GoAI also shared
+rows within each burst. The final build matched 253 of 256
+peer texts. The comparison includes scheduling and reuse.
+
+### Held-out contexts and numerical checks
+
+Use the [held-out families](#confirm-on-held-out-families-and-unrelated-requests)
+with H=320 and 512 tokens per slot. Run the initial change,
+parent and final build separately. Each cell below covers
+14 bursts. Repeat the 4B controls at H=64 with one, four
+and eight groups for 16 bursts each. The table gives median
+ms to first text for every client and to final text.
+
+| Model or control | Parent | Final |
+| --- | ---: | ---: |
+| Phi-4 Mini | 372.4 / 549.1 | 304.0 / 478.2 |
+| Granite-4.2-3B | 388.4 / 561.0 | 287.8 / 458.4 |
+| Qwen2.5-Coder-7B | 707.5 / 975.7 | 507.3 / 790.9 |
+| 4B one group | 198.8 / 273.7 | 173.4 / 247.6 |
+| 4B four groups | 669.1 / 742.2 | 540.6 / 616.2 |
+| 4B eight independent inputs | 1072.5 / 1147.9 | 1084.4 / 1166.8 |
+
+The independent control had no additional prefix to share.
+Time to reach everyone rose 1.1%. With four pairs the
+earliest client waited 540 ms versus 217 ms on the parent.
+Measure both when choosing a collection policy.
+
+The final build matched 973 of 976 texts from the first
+parent launches. The three differences also occurred with
+the initial scheduler change. CPU greedy replay matched the
+first parent in all three. Continuing from the second-ranked
+token at the indicated decision reproduced the revised text.
+On 8B the second parent launch also produced the revised text.
+Use the same per-slot context as the server, including
+512 tokens on Phi.
+
+| Model | Pass | Shortest suffix | Client | Output position | CPU first / second ID | Gap |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| 8B | 0 | 120 | 3 | 1 | 3094 / 39132 | 0.005344 |
+| Phi | 1 | 85 | 6 | 5 | 272 / 11 | 0.005601 |
+| Granite | 1 | 110 | 2 | 5 | 279 / 856 | 0.002182 |
+
+Pass and client indices start at zero. Output positions
+start at one. These near ties show why first-token score
+checks alone cannot establish full response equivalence.
