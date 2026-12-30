@@ -504,7 +504,7 @@ func TestMLX4TailSchedule(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro Metal profiling")
 	}
-	for _, shape := range [][2]int{{4096, 1031}, {12288, 1024}} {
+	for _, shape := range [][2]int{{4096, 1031}, {4096, 4096}, {12288, 1024}} {
 		k, n := shape[0], shape[1]
 		rng := rand.New(rand.NewPCG(uint64(k), uint64(n)))
 		w := tensor.New(tensor.F32, tensor.Shape{n, k})
@@ -532,6 +532,28 @@ func TestMLX4TailSchedule(t *testing.T) {
 			want := project(input, 8+rows)[8*n:]
 			if !slices.Equal(got, want) {
 				t.Fatalf("inputs %d rows %d: different results across packing layouts", k, rows)
+			}
+		}
+		// A one-hot input selects an exact rounded weight. Cross the
+		// 32-input bands and 64-input groups, then exercise both nibbles
+		// of the very last code byte in the two trailing rows.
+		columns := [...]int{0, 1, 31, 32, 63, 64, k - 65, k - 64, k - 2, k - 1}
+		clear(input)
+		for i, col := range columns {
+			input[i*k+col] = 1
+		}
+		got := project(input, len(columns))
+		rowBytes := len(raw) / n
+		for _, row := range []int{0, n / 2, n - 1} {
+			decoded, err := gguf.Dequantize(raw[row*rowBytes:(row+1)*rowBytes], gguf.MLX4, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := decoded.Cast(tensor.F16).Cast(tensor.F32).Storage().F32()
+			for i, col := range columns {
+				if v := got[i*n+row]; v != want[col] {
+					t.Fatalf("inputs %d token %d output %d: got %g, want weight[%d]=%g", k, i, row, v, col, want[col])
+				}
 			}
 		}
 	}
