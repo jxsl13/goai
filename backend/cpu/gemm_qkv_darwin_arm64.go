@@ -22,8 +22,16 @@ func (b *Backend) QKVMatMul(ctx *backend.Context, x *tensor.Tensor, weights [3]*
 		return out, false
 	}
 	if ctx.Backend != b {
-		scope, ok := ctx.Backend.(*gptAttentionF64Backend)
-		if dtype != tensor.F64 || !ok || scope == nil || scope.Backend != b {
+		switch scope := ctx.Backend.(type) {
+		case *gptAttentionF64Backend:
+			if dtype != tensor.F64 || scope == nil || scope.Backend != b {
+				return out, false
+			}
+		case *gptAdamWWorkspaceBackend:
+			if dtype != tensor.F32 || scope == nil || scope.Backend != b {
+				return out, false
+			}
+		default:
 			return out, false
 		}
 	}

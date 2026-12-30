@@ -15,6 +15,63 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## GPT AdamW session storage on Apple M2 Pro, 2026-12-30
+
+The default CPU build now uses the existing bounded GPT workspace on physical
+M2 systems for eligible FP32 sessions of at least 128 tokens. In the six-layer
+case, median allocation per step fell from 244.36 MB to 1.60 MB after warmup.
+The workspace can hold up to 256 MiB until the session closes. Allocation per
+step excludes that retained capacity and does not measure peak memory.
+
+The embedding scatter uses the reference kernel on the session device.
+This avoids allocating a new dense embedding gradient on the heap for
+every step. Combined QKV projection and private residual reuse remain
+available. Tests compare all parameter bits against the ordinary gradient
+and optimizer path across three changing batches and check that previously
+returned losses survive buffer reuse.
+
+| Shape | Pure Go before (ms) | Pure Go after (ms) | Allocated MB before → after | GoAI Accelerate (ms) | PyTorch 2.12.1 (ms) |
+|---|---:|---:|---:|---:|---:|
+| GPT | 100.18 | 95.15 | 244.36 → 1.60 | 51.33 | 54.75 |
+| WideVocabulary | 37.42 | 37.26 | 137.32 → 35.08 | 18.94 | 19.89 |
+| Short | 7.27 | 6.98 | 15.27 → 0.23 | 3.20 | 4.72 |
+| Long | 34.71 | 34.30 | 79.31 → 3.05 | 14.65 | 17.36 |
+
+Go 1.27.5 darwin/arm64, eight workers. Seven interleaved rounds per
+implementation, one warmup step then six timed updates per round.
+Each update includes token and position lookup, causal attention,
+mean cross-entropy, backward and FP32 AdamW. The learning rate is 0.001
+and weight decay is 0.1. All runs start from the same FP32 weights and use
+token IDs and targets 0 through sequence length minus one. PyTorch uses
+scaled dot product attention and fused AdamW. The pure-Go build uses
+FP64 accumulation for FP32 matrix products. The opt-in cgo SIMD build
+uses Accelerate. Native arithmetic differs between implementations.
+
+| Shape | Vocabulary | Tokens | Width | Heads | Layers | FFN |
+|---|---:|---:|---:|---:|---:|---:|
+| GPT | 4096 | 256 | 512 | 8 | 6 | 2048 |
+| WideVocabulary | 32768 | 128 | 256 | 4 | 2 | 1024 |
+| Short | 4096 | 128 | 128 | 2 | 2 | 512 |
+| Long | 4096 | 512 | 256 | 4 | 2 | 1024 |
+
+The wide and long time differences are small. The clear benefit in both
+cases is lower allocation. A separate Accelerate trial moved the scatter
+and enabled in-place residual reuse there too. Its eight-step medians
+were mixed, including 14.52 → 14.75 ms for Long. That change was discarded.
+[Per-round timings and allocated bytes](../internal/benchcompare/leadership/evidence/m2-adamw-workspace-20261230/timings.csv)
+cover both experiments. To reproduce the baseline, run the same benchmark
+with the CPU backend files from the parent revision. Export weights once
+before timing so disk I/O stays outside the comparison.
+
+```sh
+fixtures=$(mktemp -d)
+export GOMAXPROCS=8
+GOAI_BENCH_ADAMW_EXPORT="$fixtures" CGO_ENABLED=0 go test ./internal/benchcompare -run '^$' -bench '^BenchmarkCPUAdamWTraining$' -benchtime 1x
+CGO_ENABLED=0 go test ./internal/benchcompare -run '^$' -bench '^BenchmarkCPUAdamWTraining$' -benchtime 6x
+CGO_ENABLED=1 GOEXPERIMENT=simd go test ./internal/benchcompare -run '^$' -bench '^BenchmarkCPUAdamWTraining$' -benchtime 6x
+.venv/bin/python internal/benchcompare/cpu_adamw_compare.py "$fixtures"
+```
+
 ## Embedding table views on Apple M2 Pro, 2026-12-30
 
 Gathering 16 tokens from an offset FP32 embedding table now takes **1.60 µs**

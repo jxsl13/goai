@@ -1,4 +1,4 @@
-//go:build cgo && goexperiment.simd
+//go:build cgo || !goexperiment.simd
 
 package nlp_test
 
