@@ -358,6 +358,15 @@ func (d *batchedMetalDecoder) densePeerLimits(count, longest int) (peers, rows i
 	return 8, d.sampleRowLimit
 }
 
+// densePromptLimit bounds collection when sampling runs separately.
+// The 2560-wide Q4_K model changed a greedy token in longer groups.
+func (d *batchedMetalDecoder) densePromptLimit() int {
+	if d.mlx4PromptPeers || d.model.d == 2048 || d.model.d == 4096 {
+		return metalBatchTile / 4
+	}
+	return d.sampleRowLimit
+}
+
 // Short text prompts may fit the same pass before or after a cache hit.
 func (r *scheduledBatchRequest) batchPrompt() bool {
 	return r.promptLen-r.pos >= 2 && !r.preempted && !r.mtp && !r.drafts &&
@@ -374,6 +383,7 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	first := s.waiting[0]
 	target := len(d.slots)
 	window := 500 * time.Microsecond
+	extendAt := 2
 	if d.model.denseQwen35() && d.sampleRowLimit > 0 {
 		// A lone request after an idle period starts immediately. Collect
 		// peers only when a burst is queued or streams just ran together.
@@ -387,8 +397,11 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 		// can share prefill even when its final row is scored later.
 		mappedQ4 := d.shortPrefillTile == 64 && d.sampleRowLimit == 64
 		limit := metalBatchTile / peers
-		longer := target >= 4 && first.promptLen > limit && first.promptLen <= d.sampleRowLimit
-		if longer && mappedQ4 && first.reusePrompt && len(s.waiting) < target {
+		// Fit at least four equal prompts in one prefill pass. The
+		// scoring limit does not apply to a separately sampled prefix.
+		longer := (mappedQ4 || d.mlx4PromptPeers) && target >= 4 &&
+			first.promptLen > limit && first.promptLen <= d.densePromptLimit()
+		if longer && first.reusePrompt && len(s.waiting) < target {
 			// Estimate only the work that remains after restoring state.
 			// As in admission, let submitters append during the lookup.
 			s.mu.Unlock()
@@ -396,8 +409,12 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 			s.mu.Lock()
 			longer = first.promptLen-cached > limit
 		}
-		collectMLX4 := d.mlx4PromptPeers && (longer || target > 8 && first.promptLen <= d.sampleRowLimit)
-		if collectMLX4 || mappedQ4 && longer {
+		if longer {
+			// A pair can start after the initial window. Only extend
+			// the deadline once a third request confirms a larger burst.
+			extendAt = 3
+		}
+		if longer || d.mlx4PromptPeers && target > 8 && first.promptLen <= limit {
 			rows = metalBatchTile
 		} else if target > 8 && mappedQ4 && first.promptLen <= rows/9 {
 			rows = denseBurstRows
@@ -433,7 +450,7 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 	deadline := first.submitted.Add(500 * time.Microsecond)
 	for len(s.waiting) < target && !s.closed {
 		// Extend only for a confirmed burst, always from the first arrival.
-		if len(s.waiting) > 1 {
+		if len(s.waiting) >= extendAt {
 			deadline = first.submitted.Add(window)
 		}
 		remaining := time.Until(deadline)

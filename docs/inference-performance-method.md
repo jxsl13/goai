@@ -1897,6 +1897,15 @@ Compare complete output and response time in both cases.
      the same warmup shapes. Test a matching history without a
      restorable state as well as a real checkpoint.
      [Estimate uncached Q4_K prompt rows before waiting](perf-notes-calibration.md#estimate-uncached-q4_k-prompt-rows-before-waiting).
+167. Check the first prompt length above each scoring limit.
+     If prefill can run independently, measure how many prefixes
+     fit before the next tile boundary. Time pairs and larger
+     bursts separately. Inject a third arrival during the initial
+     wait and check the deadline against the first submission.
+     Compare top tokens as well as distribution distances at every
+     added length for each checkpoint. A small distance can still
+     reverse the top two scores.
+     [Collect longer prefixes before separate scoring](perf-notes-calibration.md#collect-longer-prefixes-before-separate-scoring).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
