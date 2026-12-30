@@ -1,4 +1,4 @@
-// Package half widens binary16 and bfloat16 storage values.
+// Package half converts binary16 and bfloat16 storage values.
 package half
 
 import (

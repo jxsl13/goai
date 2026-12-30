@@ -15,6 +15,227 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Embedding table views on Apple M2 Pro, 2026-12-30
+
+Gathering 16 tokens from an offset FP32 embedding table now takes **1.60 µs**
+versus **1.99 µs in PyTorch 2.12.1**. The GoAI reference kernel, also used
+by the CPU fallback, previously copied all 32768 × 512 elements to gather
+8192. Sliced, padded and transposed tables now allocate 33,000 bytes per
+call, down from about 67.1 MB. Dense tables already avoided that allocation.
+
+| Table layout | GoAI before (µs) | GoAI after (µs) | PyTorch (µs) | GoAI speedup vs PyTorch |
+|---|---:|---:|---:|---:|
+| Dense | 1.706 | 1.665 | 2.035 | 1.22× |
+| One-row offset | 3141.430 | 1.602 | 1.989 | 1.24× |
+| Padded stride 515 | 3772.551 | 1.700 | 1.989 | 1.17× |
+| Transposed | 21241.396 | 18.894 | 25.111 | 1.33× |
+
+GoAI uses the actual view offset and strides. A short strip of eight columns
+at a time reduced the transposed gather from 26.0 to 19.0 µs in a separate
+four-round comparison with direct row-wise strided reads. Both approaches
+return a fresh dense result. These are forward lookups only.
+
+Go 1.27.5 darwin/arm64, eight workers. Seven interleaved rounds against
+`31fa94b10`'s embed.go using the same benchmark. Each Go case ran for
+200 ms. Each PyTorch sample used 5000 calls to functional.embedding after
+50 warmups. The identical 16 token IDs include three repeats. GoAI takes
+FP32 indices and PyTorch takes int64 indices. See [per-round measurements](../internal/benchcompare/leadership/evidence/m2-amp-prefix-20261230/timings.csv).
+
+```sh
+CGO_ENABLED=0 GOMAXPROCS=8 go test ./backend/ref -run '^$' -bench '^BenchmarkEmbedViews$' -benchtime 200ms
+.venv/bin/python internal/benchcompare/embedding_views_compare.py
+```
+
+## Frozen embeddings and LoRA on Apple M2 Pro, 2026-12-30
+
+Training only the adapter took **53 µs with Accelerate** versus **62 µs
+with PyTorch 2.12.1**. The pure-Go CPU backend took 184 µs. GoAI's
+`BackwardOnce` tracks which tensors depend on requested gradients. It skips
+matrix products and dense embedding scatters on frozen branches. Hooks
+and anomaly checks still see the full backward pass. In the adapter-only
+case, Accelerate allocated 268,506 bytes per call, down from 67,509,973.
+
+Median microseconds per forward and backward pass, excluding updates.
+The baseline already skipped unused leaf matrix gradients but did not
+track dependencies through the lookup and projection.
+
+| Trainable parameters | CPU before | CPU after | Accelerate before | Accelerate after | PyTorch |
+|---|---:|---:|---:|---:|---:|
+| Adapter only | 1303 | 184 | 777 | 53 | 62 |
+| Adapter and projection | 1361 | 553 | 770 | 123 | 117 |
+| All, including the embedding table | 1634 | 1698 | 814 | 879 | 929 |
+
+The all-trainable control gained no pruning. A separate ten-round check
+alternating which binary ran first, 500 ms per case, measured 1727 → 1800 µs
+on pure Go and 805 → 809 µs with Accelerate. The pure-Go median remained
+4.2% slower. The large gains apply to frozen parameters.
+
+The forward pass gathers 16 tokens, including repeats, from a 32768 × 512
+table, applies a 512 × 512 projection, and runs a 512 × 512 LoRA layer
+with rank 8 and alpha 16. The workload uses deterministic F32 data, native
+backend accumulation, an all-ones cotangent and dense table gradients
+when requested. GoAI uses F32 token IDs and PyTorch uses integer indices.
+Go 1.27.5 darwin/arm64, eight workers. Seven interleaved rounds, 200 ms
+per Go case, 1000 PyTorch iterations per sample for the frozen cases and
+50 for all parameters after warmup. [Per-round timings for both comparisons](../internal/benchcompare/leadership/evidence/m2-amp-prefix-20261230/timings.csv)
+include minima, maxima and Go allocation medians.
+
+```sh
+CGO_ENABLED=0 GOMAXPROCS=8 go test ./nn -run '^$' -bench '^BenchmarkFrozenPrefix$' -benchtime 200ms
+GOMAXPROCS=8 go test -tags blas ./nn -run '^$' -bench '^BenchmarkBLASFrozenPrefix$' -benchtime 200ms
+.venv/bin/python internal/benchcompare/frozen_prefix_compare.py
+```
+
+## Fused half-gradient unscaling on Apple M2 Pro, 2026-12-30
+
+The Darwin arm64 kernel widens half values, scales them and checks input
+exponents in one pass. It runs only when the reciprocal is finite and
+exactly representable in FP32, with default floating-point control settings.
+Nonfinite chunks replay through the original path. This preserves the FP64
+overflow decision even when the final FP32 conversion overflows.
+
+| 1024 × 1024, median µs | Before fusion | Fused | PyTorch 2.12.1 |
+|---|---:|---:|---:|
+| FP16 into existing storage | 103.2 | 62.9 | — |
+| BF16 into existing storage | 95.0 | 63.7 | — |
+| FP16 unscale with allocation | 229.4 | 157.4 | 130.9 |
+| BF16 unscale with allocation | 220.1 | 152.3 | 130.5 |
+| FP16 unscale + AdamW + sync | 425.1 | 376.4 | 344.1 |
+| BF16 unscale + AdamW + sync | 433.2 | 378.5 | 410.8 |
+
+The portable single-pass scalar prototype was slower than the existing
+two vector passes and was discarded. This follow-up uses the same inputs
+and scale as the mixed-precision benchmark below. Go 1.27.5 darwin/arm64,
+eight workers, nine interleaved rounds, 200 ms per Go case and 200 PyTorch
+iterations per sample after warmup. The PyTorch FP16 update was faster in
+this run. The earlier comparison and this one differ in both timing and
+ordering, so the small lead in either direction is inconclusive.
+[Individual samples](../internal/benchcompare/leadership/evidence/m2-amp-prefix-20261230/timings.csv)
+are under the unscale suite. To reproduce the two-pass baseline, return
+zero from unscaleHalfPrefix in the Darwin arm64 build.
+
+```sh
+CGO_ENABLED=0 GOMAXPROCS=8 go test ./nn -run '^$' -bench '^BenchmarkUnscaleInto$' -benchtime 200ms
+CGO_ENABLED=0 GOMAXPROCS=8 go test ./nn -run '^$' -bench '^BenchmarkAMPStorage$/./(Unscale|AdamW)$' -benchtime 200ms
+.venv/bin/python internal/benchcompare/amp_storage_compare.py
+```
+
+## Mixed-precision CPU updates on Apple M2 Pro, 2026-12-30
+
+On a 1024 × 1024 matrix, GoAI's FP16 unscale, AdamW update and weight
+sync took **455 µs**, compared with **482 µs** for PyTorch 2.12.1 fused
+AdamW. The largest change was in weight sync. The original code allocated
+two half tensors and indexed each element individually. The new path writes
+directly to the compute view, preserving the master and all values outside
+the view. Unscaling alone remains slower than PyTorch.
+
+Times are median microseconds per operation. The portable column measures
+the new Go loops with existing widening and optimizer kernels, before the
+new NEON narrowing and buffered conversions. A dash means no matched
+external measurement.
+
+| Operation | Baseline | Portable | Final | PyTorch | Baseline / final |
+|---|---:|---:|---:|---:|---:|
+| FP16 sync | 12649 | 458 | 56.8 | 69.5 | 222.5× |
+| BF16 sync | 9526 | 211 | 72.5 | 96.8 | 131.5× |
+| Simulated FP16 in FP32 storage | 2365 | 478 | 86.1 | — | 27.5× |
+| Simulated BF16 in FP32 storage | 995 | 217 | 87.2 | — | 11.4× |
+| FP16 unscale and finite check | 8366 | 228 | 231 | 158 | 36.2× |
+| BF16 unscale and finite check | 8115 | 227 | 227 | 160 | 35.7× |
+| FP16 norm and clipping | 15418 | 1917 | 1431 | — | 10.8× |
+| BF16 norm and clipping | 13270 | 1619 | 1453 | — | 9.1× |
+| FP16 unscale + AdamW + sync | 21036 | 931 | 455 | 482 | 46.3× |
+| BF16 unscale + AdamW + sync | 17646 | 557 | 455 | 489 | 38.8× |
+| Tensor cast from FP32 to FP16 | 2283 | — | 180 | — | 12.7× |
+| Tensor cast from FP32 to BF16 | 754 | — | 231 | — | 3.3× |
+
+The matched cases use identical finite input patterns, FP32 master weights,
+FP32 moments, loss scale 65536, learning rate 0.0001 and weight decay 0.01.
+Both unscale implementations allocate a fresh FP32 gradient. GoAI checks
+the product in FP64 before narrowing. PyTorch uses its native AMP check
+and FP32 scaling. The chosen power-of-two scale is exact on this input.
+The combined benchmark excludes forward and backward. The two optimizers
+use their native update order and are not assumed bit-identical across
+libraries. The tensor cast includes allocation, while sync reuses the
+destination. Seven interleaved rounds, Go 1.27.5 darwin/arm64, eight
+workers, 150 ms per Go case, 200 iterations per PyTorch case after warmup.
+For the baseline use the versions of nn/amp.go, nn/optim.go, tensor/half.go
+and tensor/tensor.go from `31fa94b10` with the same benchmark files.
+
+```sh
+CGO_ENABLED=0 GOMAXPROCS=8 go test ./nn -run '^$' -bench '^BenchmarkAMPStorage$' -benchtime 150ms
+CGO_ENABLED=0 GOMAXPROCS=8 go test ./tensor -run '^$' -bench '^BenchmarkCastHalfStorage$' -benchtime 150ms
+.venv/bin/python internal/benchcompare/amp_storage_compare.py
+```
+
+## GPT CPU training on Apple M2 Pro, 2026-12-30
+
+The direct CPU forward, cross-entropy and backward pass fell from **103.69 ms
+to 97.18 ms** per sequence (6.28% less time). The model uses F32, six layers,
+256 tokens, width 512, eight heads, FFN width 2048 and vocabulary 4096.
+The benchmark excludes parameter updates. This is a GoAI-only comparison.
+
+A profile identified the widened AMX matrix path. The output scan now uses
+the existing NEON finite check. A nonfinite result still receives the scalar
+NaN check so infinity remains valid and NaN triggers the original replay.
+The adapter measurements below preceded this independent change.
+
+Go 1.27.5 darwin/arm64, eight workers, nine interleaved rounds with six timed
+steps per arm. Median times were 103.69 ms unchanged, 97.18 ms with the scan,
+103.15 ms with alternating tile buffers, and 94.89 ms with both changes.
+Alternating buffers alone won only four of nine pairs and required a second
+4 KiB scratch tile per worker. Only the scan was retained.
+
+```sh
+CGO_ENABLED=0 go test ./internal/benchcompare -run '^$' -bench '^BenchmarkCPUGPTTrainingStep$' -cpu 8 -benchtime 6x
+```
+
+## CPU adapter training on Apple M2 Pro, 2026-12-30
+
+PyTorch 2.12.1 eager ran the LoRA forward and backward pass in **81.7 µs**.
+GoAI took **96.5 µs** with the existing Accelerate backend and **277.4 µs**
+with the pure-Go CPU backend. GoAI still takes 18% longer with Accelerate.
+The speedups below compare GoAI with its own baseline at `31fa94b10`.
+There is no external comparison here for DoRA or NF4.
+
+| Work per call | Before (µs) | After (µs) | Speedup | Allocated KiB before → after |
+|---|---:|---:|---:|---:|
+| DoRA construction | 3804.9 | 171.4 | 22.19× | 69 → 77 |
+| QLoRA base reconstruction | 4488.2 | 236.2 | 19.00× | 12288 → 4097 |
+| LoRA forward + backward | 1578.2 | 277.4 | 5.69× | 9794 → 569 |
+| LoRA forward + backward, Accelerate | 444.4 | 96.5 | 4.60× | 4678 → 453 |
+| QLoRA forward + backward | 6082.2 | 610.1 | 9.97× | 25253 → 4730 |
+| QLoRA including input gradient | 6121.3 | 1015.5 | 6.03× | 25400 → 4894 |
+| DoRA forward + backward | 6061.7 | 3767.1 | 1.61× | 33375 → 36097 |
+
+The test uses one F32 layer with 16 tokens, 1024 input and output features,
+rank 8, alpha 16, and NF4 block size 64 where applicable. Inputs, base and
+nonzero adapters follow the same deterministic pattern on both implementations.
+Each training call runs a fresh forward pass and differentiates with an all-ones
+cotangent for the adapter parameters. Only the indicated row requests the
+activation gradient. Optimizer updates and model construction are excluded.
+The base reconstruction row isolates work included in every QLoRA forward.
+
+`BackwardOnce` skips matrix products for unrequested inputs first encountered
+at that operation. Earlier producers, gradient hooks and anomaly checks retain
+their required gradients. NF4 decodes directly into fresh F32/F64 storage.
+DoRA partitions columns across workers while keeping the row reduction order.
+DoRA allocated more bytes in this run. The table reports total allocations per
+call, which include backend scratch buffers and can vary with pool reuse.
+
+Go 1.27.5, darwin/arm64, eight Go workers or eight PyTorch intra-op threads.
+Medians of seven interleaved rounds, 250 ms per Go benchmark and 2000 steps
+per PyTorch sample after warmup. To repeat, copy the two adapter benchmark
+files into the baseline checkout and alternate baseline and current binaries
+for each backend, then run one PyTorch sample per round. The standalone
+Python command reports the median of seven samples.
+
+```sh
+CGO_ENABLED=0 go test ./nn -run '^$' -bench '^BenchmarkAdapterTraining$' -cpu 8 -benchtime 250ms
+go test -tags blas ./nn -run '^$' -bench '^BenchmarkBLASAdapterTraining$/^LoRA$' -cpu 8 -benchtime 250ms
+.venv/bin/python internal/benchcompare/adapter_compare.py
+```
+
 ## Running
 
 The compact CPU tile comparison records single and concurrent request throughput, complete logit agreement, prepared weight sizes and whole-process peak memory. [NEON, VNNI and AVX2 fallback qualification](../internal/benchcompare/leadership/evidence/tinyllama-cpu-compact-q6-20261204/README.md)

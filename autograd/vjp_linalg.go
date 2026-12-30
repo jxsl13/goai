@@ -1,9 +1,11 @@
 package autograd
 
 import (
+	"fmt"
+	"sync"
+
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
-	"sync"
 )
 
 // Linear-algebra VJPs (§T14). MatMul composes backend ops (transpose views cost
@@ -146,4 +148,29 @@ func init() {
 		scaleInto(gx, g, alpha) // ∂/∂x = α·g
 		return []*tensor.Tensor{gx, g}, nil
 	})
+}
+
+// backwardFrozenMatMul handles at most one requested product. The full VJP
+// retains its backend-specific parallel dispatch when both sides are live.
+func (t *Tape) backwardFrozenMatMul(n node, g *tensor.Tensor, needA, needB bool) error {
+	if !needA && !needB {
+		return nil
+	}
+	target, other := n.inputs[0], n.inputs[1]
+	if needB {
+		target, other = other, target
+	}
+	transposed, err := other.Transpose(0, 1)
+	if err != nil {
+		return fmt.Errorf("autograd: VJP %v: %w", n.op, err)
+	}
+	left, right := g, transposed
+	if needB {
+		left, right = transposed, g
+	}
+	grad, err := exec1(t.exec, backend.OpMatMul, left, right)
+	if err != nil {
+		return fmt.Errorf("autograd: VJP %v: %w", n.op, err)
+	}
+	return t.accumulate(target, grad)
 }

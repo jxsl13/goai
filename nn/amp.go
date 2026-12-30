@@ -2,7 +2,9 @@ package nn
 
 import (
 	"math"
+	"runtime"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -98,15 +100,29 @@ func NewMixedPrecision(weights []*tensor.Tensor, dtype tensor.Dtype) *MixedPreci
 func (mp *MixedPrecision) Sync() {
 	for i, m := range mp.Masters {
 		w := mp.Compute[i]
-		// Round the WHOLE master to half precision in two bulk casts instead of calling
-		// roundHalf per element — roundHalf allocates a 1-element tensor and casts it on
-		// every call, so the old loop did O(Numel) allocations per weight. m.Cast applies
-		// the identical element-wise rounding, so this is bit-identical (§base-perf).
-		// F32 master → F32 compute: round through half in ONE pass straight into w, no
-		// intermediate F16 + F32 tensors (bit-identical to the two-Cast form below).
-		if wf, mf := flatF32(w), flatF32(m); wf != nil && mf != nil {
-			tensor.RoundToHalfF32(wf, mf, mp.Dtype)
-			continue
+		// Write directly into dense compute storage. A different half format
+		// still needs both conversions in order, as does the generic fallback.
+		if mf := flatF32(m); mf != nil && w.IsContiguous() {
+			switch {
+			case w.Dtype() == tensor.F32:
+				wf := flatF32(w)
+				if len(mf) < parStepMinElems {
+					syncRounded(wf, mf, mp.Dtype)
+				} else {
+					parStep(len(mf), func(lo, hi int) { syncRounded(wf[lo:hi], mf[lo:hi], mp.Dtype) })
+				}
+				continue
+			case w.Dtype() == mp.Dtype:
+				dst := flatHalf(w)
+				parStep(len(mf), func(lo, hi int) {
+					if mp.Dtype == tensor.F16 {
+						half.NarrowF16Words(dst[lo:hi], mf[lo:hi])
+					} else {
+						half.NarrowBF16Words(dst[lo:hi], mf[lo:hi])
+					}
+				})
+				continue
+			}
 		}
 		src := m.Cast(mp.Dtype).Cast(w.Dtype()) // F32 master → half (round) → w's storage dtype
 		if wf, sf := flatF32(w), flatF32(src); wf != nil && sf != nil {
@@ -148,6 +164,10 @@ func (mp *MixedPrecision) UnscaleGrads(grad GradFn, scale float64, foundInf *boo
 			if unscaleGradients(of, gf, inv) {
 				*foundInf = true
 			}
+		} else if gf := flatHalf(g); gf != nil {
+			if unscaleHalfGradients(of, gf, g.Dtype(), inv) {
+				*foundInf = true
+			}
 		} else {
 			for j := range g.Numel() {
 				idx := tensor.Unravel(j, g.Shape())
@@ -162,23 +182,52 @@ func (mp *MixedPrecision) UnscaleGrads(grad GradFn, scale float64, foundInf *boo
 	}
 }
 
-func unscaleGradients[T float32 | float64](out []float32, grad []T, inv float64) bool {
-	chunk := func(lo, hi int) bool {
-		dst, g := out[lo:hi], grad[lo:hi]
-		done, bad := unscaleGradVectorPrefix(dst, g, inv)
-		for i, value := range g[done:] {
-			v := float64(value) * inv
-			if math.IsInf(v, 0) || math.IsNaN(v) {
-				bad = true
-			}
-			dst[done+i] = float32(v)
+func flatHalf(t *tensor.Tensor) []uint16 {
+	if !t.Dtype().IsFloat16() || !t.IsContiguous() {
+		return nil
+	}
+	return t.Storage().U16()[t.Offset() : t.Offset()+t.Numel()]
+}
+
+// Widen into the final output, then unscale in place while each chunk is hot.
+// The original gradient stays intact for other consumers of the tape.
+func unscaleHalfGradients(out []float32, grad []uint16, dt tensor.Dtype, inv float64) bool {
+	return unscaleChunks(len(grad), func(lo, hi int) bool {
+		lo += unscaleHalfPrefix(out[lo:hi], grad[lo:hi], dt, inv)
+		if lo == hi {
+			return false
 		}
-		return bad
+		dst := out[lo:hi]
+		if dt == tensor.F16 {
+			half.WidenF16Words(dst, grad[lo:hi])
+		} else {
+			half.WidenBF16Words(dst, grad[lo:hi])
+		}
+		return unscaleChunk(dst, dst, inv)
+	})
+}
+
+func unscaleGradients[T float32 | float64](out []float32, grad []T, inv float64) bool {
+	return unscaleChunks(len(grad), func(lo, hi int) bool { return unscaleChunk(out[lo:hi], grad[lo:hi], inv) })
+}
+
+func unscaleChunk[T float32 | float64](dst []float32, g []T, inv float64) bool {
+	done, bad := unscaleGradVectorPrefix(dst, g, inv)
+	for i, value := range g[done:] {
+		v := float64(value) * inv
+		if math.IsInf(v, 0) || math.IsNaN(v) {
+			bad = true
+		}
+		dst[done+i] = float32(v)
 	}
-	if len(grad) < parStepMinElems {
-		return chunk(0, len(grad))
+	return bad
+}
+
+func unscaleChunks(n int, chunk func(int, int) bool) bool {
+	if n < parStepMinElems {
+		return chunk(0, n)
 	}
-	return parallel.SumF64(len(grad), func(lo, hi int) float64 {
+	return parallel.SumF64(n, func(lo, hi int) float64 {
 		if chunk(lo, hi) {
 			return 1
 		}
@@ -186,9 +235,23 @@ func unscaleGradients[T float32 | float64](out []float32, grad []T, inv float64)
 	}) > 0
 }
 
-// roundHalf rounds v to the given 16-bit float format and back to f64, so callers
-// observe exactly the value the half-precision weight would hold.
-func roundHalf(v float64, dt tensor.Dtype) float64 {
-	h := tensor.FromFloat64(tensor.Shape{1}, []float64{v}).Cast(dt)
-	return h.AtF64(0)
+// Keep the temporary half representation in a bounded stack buffer so
+// simulated storage can use the same bulk kernels as real half weights.
+func syncRounded(dst, src []float32, dt tensor.Dtype) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || len(src) < 256 {
+		tensor.RoundToHalfF32(dst, src, dt)
+		return
+	}
+	var buf [512]uint16
+	for off := 0; off < len(src); off += len(buf) {
+		end := min(off+len(buf), len(src))
+		words := buf[:end-off]
+		if dt == tensor.F16 {
+			half.NarrowF16Words(words, src[off:end])
+			half.WidenF16Words(dst[off:end], words)
+		} else {
+			half.NarrowBF16Words(words, src[off:end])
+			half.WidenBF16Words(dst[off:end], words)
+		}
+	}
 }

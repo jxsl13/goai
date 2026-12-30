@@ -37,9 +37,9 @@ func (t *Tape) backwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.
 	}
 	defer func() { t.nodes = nil }()
 	const retain = -1
-	firstUse := make(map[*tensor.Tensor]int, len(t.nodes)+len(inputs))
+	firstUse := make(gradientUses, len(t.nodes)+len(inputs))
 	for _, input := range inputs {
-		firstUse[input] = retain
+		firstUse[input] = gradientUse{first: retain, needed: true}
 	}
 	if cotangent == nil {
 		cotangent = scaledLike(out, 1)
@@ -52,8 +52,7 @@ func (t *Tape) backwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.
 		err = t.runBackward()
 	} else {
 		for i, n := range t.nodes {
-			recordGradientFirstUse(firstUse, n.inputs, i+1)
-			recordGradientFirstUse(firstUse, n.outputs, i+1)
+			firstUse.record(n, i+1)
 		}
 		err = t.walkBackward(firstUse)
 	}
@@ -62,25 +61,46 @@ func (t *Tape) backwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.
 		return err
 	}
 	for x := range t.grads {
-		if firstUse[x] != retain {
+		if firstUse[x].first != retain {
 			delete(t.grads, x)
 		}
 	}
 	return nil
 }
 
-// Store one-based indices so zero remains the absent-entry sentinel.
-func recordGradientFirstUse(firstUse map[*tensor.Tensor]int, values []*tensor.Tensor, index int) {
-	for _, x := range values {
-		if firstUse[x] == 0 {
-			firstUse[x] = index
+type gradientUse struct {
+	first  int  // one-based first appearance, -1 for a requested gradient
+	needed bool // reachable from a requested tensor in the forward graph
+}
+
+type gradientUses map[*tensor.Tensor]gradientUse
+
+// Follow dependencies in recording order while computing gradient lifetimes.
+// A frozen input can still carry gradients to a trainable ancestor. Propagate
+// through every output conservatively, including checkpoints and multi-output
+// ops. A reused pointer keeps its first appearance and any previous dependency.
+func (uses gradientUses) record(n node, index int) {
+	needed := false
+	for _, x := range n.inputs {
+		u := uses[x]
+		if u.first == 0 {
+			uses[x] = gradientUse{first: index}
 		}
+		needed = needed || u.needed
+	}
+	for _, x := range n.outputs {
+		u := uses[x]
+		if u.first == 0 {
+			u.first = index
+		}
+		u.needed = u.needed || needed
+		uses[x] = u
 	}
 }
 
-func (t *Tape) dropConsumedGradients(firstUse map[*tensor.Tensor]int, values []*tensor.Tensor, index int) {
+func (t *Tape) dropConsumedGradients(firstUse gradientUses, values []*tensor.Tensor, index int) {
 	for _, x := range values {
-		if firstUse[x] == index {
+		if firstUse[x].first == index {
 			delete(firstUse, x)
 			delete(t.grads, x)
 		}

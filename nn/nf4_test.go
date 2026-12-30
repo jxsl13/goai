@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/autograd"
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -250,4 +252,118 @@ func ExampleQuantizeScalesNF4() {
 	codes, am2, _ := nn.QuantizeScalesNF4(scales, 256)
 	fmt.Printf("%d scales -> %d code bytes + %d block constants\n", len(scales), len(codes), len(am2))
 	// Output: 300 scales -> 300 code bytes + 2 block constants
+}
+
+func TestNF4DecodeBlocks(t *testing.T) {
+	for _, bs := range []int{0, 1, 3, 7, 64, 65, 257, 32768} {
+		const n = 16387
+		packed := make([]byte, (n+1)/2)
+		for i := range packed {
+			packed[i] = byte(i * 37)
+		}
+		size := bs
+		if size == 0 {
+			size = 64
+		}
+		scales := make([]float64, 1+(n-1)/size)
+		for i := range scales {
+			scales[i] = math.Sqrt(float64(i))
+		}
+		got := nn.DequantizeNF4(packed, scales, bs, n)
+		for i, v := range got {
+			idx := (packed[i/2] >> (4 * (i % 2))) & 15
+			want := scales[i/size] * nn.NF4Code(int(idx))
+			if math.Float64bits(v) != math.Float64bits(want) {
+				t.Fatalf("block %d element %d got %g want %g", bs, i, v, want)
+			}
+		}
+	}
+}
+
+func TestQLoRABaseViews(t *testing.T) {
+	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64, tensor.BF16} {
+		w := tensor.New(dtype, tensor.Shape{134, 131})
+		for i := range 134 {
+			for j := range 131 {
+				w.SetF64(math.Sin(float64(i*131+j)), i, j)
+			}
+		}
+		view, err := w.Slice(0, 1, 132)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trans, err := view.Transpose(0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, src := range []*tensor.Tensor{view, trans} {
+			flat := make([]float64, src.Numel())
+			for i := range flat {
+				flat[i] = src.AtF64(i/131, i%131)
+			}
+			p, s := nn.QuantizeNF4(flat, 65)
+			want := nn.DequantizeNF4(p, s, 65, len(flat))
+			q, err := nn.NewQLoRA(src, 65, 4, 8, 42)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := q.Base(dtype)
+			ref := tensor.New(dtype, src.Shape())
+			for i, v := range want {
+				r, c := i/131, i%131
+				ref.SetF64(v, r, c)
+				if got.AtF64(r, c) != ref.AtF64(r, c) {
+					t.Fatalf("%v at %d,%d", dtype, r, c)
+				}
+			}
+			got.SetF64(777, 0, 0)
+			if q.Base(dtype).AtF64(0, 0) == 777 {
+				t.Fatal("base aliases previous result")
+			}
+		}
+	}
+}
+
+func TestQLoRABackwardOnceMatchesFullTape(t *testing.T) {
+	w := tensor.New(tensor.F32, tensor.Shape{17, 23})
+	x := tensor.New(tensor.F32, tensor.Shape{5, 17})
+	fill := func(t *tensor.Tensor) {
+		for i := range t.Storage().F32() {
+			t.Storage().F32()[i] = float32(math.Sin(float64(i + 1)))
+		}
+	}
+	fill(w)
+	fill(x)
+	q, err := nn.NewQLoRA(w, 64, 4, 8, 17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fill(q.B)
+	run := func(inputs []*tensor.Tensor) *autograd.Tape {
+		tape := autograd.NewTape()
+		y, err := q.Forward(tape.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inputs == nil {
+			err = tape.Backward(y)
+		} else {
+			err = tape.BackwardOnce(y, inputs)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tape
+	}
+	full := run(nil)
+	for _, params := range [][]*tensor.Tensor{q.Params(), append(q.Params(), x)} {
+		once := run(params)
+		for _, p := range params {
+			want := full.Grad(p).Storage().F32()
+			got := once.Grad(p).Storage().F32()
+			if !slices.Equal(got, want) {
+				t.Fatalf("gradient mismatch for %v", p.Shape())
+			}
+		}
+	}
 }

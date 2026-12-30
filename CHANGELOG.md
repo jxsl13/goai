@@ -4,6 +4,16 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Gathered only requested embedding rows from sliced and transposed tables on the reference backend. A 16-token lookup in a 32768 × 512 view avoids a 64 MiB copy. [Embedding benchmarks](docs/benchmarking.md#embedding-table-views-on-apple-m2-pro-2026-12-30)
+
+- Skipped dense embedding gradients and matrix products on frozen branches in `BackwardOnce`. The [LoRA benchmark](docs/benchmarking.md#frozen-embeddings-and-lora-on-apple-m2-pro-2026-12-30) saved 64 MiB per adapter-only step. The fully trainable pure-Go control took 4.2% longer.
+
+- Accelerated FP16 and BF16 master-weight sync, gradient unscaling and clipping. The M2 Pro FP16 unscale, AdamW and sync benchmark fell from 21.04 ms to 0.455 ms per million weights. [Mixed-precision measurements](docs/benchmarking.md#mixed-precision-cpu-updates-on-apple-m2-pro-2026-12-30)
+
+- Vectorized the output check for widened F32 AMX matrix products. The six-layer M2 Pro GPT forward and backward benchmark took 6.28% less time.
+
+- Reduced CPU adapter training time by skipping unused matrix gradients in `BackwardOnce`, decoding NF4 directly into F32 and F64 tensors, and parallelizing DoRA column reductions. [M2 Pro adapter benchmarks](docs/benchmarking.md#cpu-adapter-training-on-apple-m2-pro-2026-12-30) include the PyTorch LoRA comparison.
+
 - Let optional M2 Pro MLX4 expert replays borrow uncommitted KV capacity. Fully automatic sizing now retains at least 90% of context and pool capacity. At a 230000-token minimum, eight-client Qwen3.6-35B-A3B repeats reached first text for everyone in 59.8 ms versus 2193.9 ms. KV growth can evict replays (#1928).
 
 - Budget up to one recurrent replay per slot for supported MLX4 expert models in gollama on M2 Pro. Eight-client Qwen3.6-35B-A3B automatic repeats reached first text for everyone in 58.8 ms versus 2281.3 ms. Explicit capacities keep a separate replay reservation (#1928, #2363).

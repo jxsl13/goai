@@ -48,15 +48,20 @@ func NewDoRA(w *tensor.Tensor, r int, alpha float64, seed uint64) (*DoRALinear, 
 	b := tensor.New(w.Dtype(), tensor.Shape{r, out})
 	Zeros(b)
 	m := tensor.New(w.Dtype(), tensor.Shape{out})
-	//perfscan:ignore PS1001 NewDoRA constructor; one-time column-norm init
-	for j := range out {
-		var ss float64
-		//perfscan:ignore PS1001 NewDoRA constructor; one-time column-norm init
-		for i := range in {
-			v := w.AtF64(i, j)
-			ss += v * v
+	switch w.Dtype() {
+	case tensor.F32:
+		doraMagnitudes(w.Contiguous().Storage().F32(), m.Storage().F32(), in, out)
+	case tensor.F64:
+		doraMagnitudes(w.Contiguous().Storage().F64(), m.Storage().F64(), in, out)
+	default:
+		for j := range out {
+			var ss float64
+			for i := range in {
+				v := w.AtF64(i, j)
+				ss += v * v
+			}
+			m.SetF64(math.Sqrt(ss), j) // m = ‖W[:,j]‖ per output column
 		}
-		m.SetF64(math.Sqrt(ss), j) // m = ‖W[:,j]‖ per output column
 	}
 	return &DoRALinear{W: w, A: a, B: b, M: m, R: r, Alpha: alpha}, nil
 }
@@ -93,3 +98,19 @@ func (d *DoRALinear) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Te
 // Params returns the trainable adapter matrices A, B and the magnitude m (W is
 // frozen).
 func (d *DoRALinear) Params() []*tensor.Tensor { return []*tensor.Tensor{d.A, d.B, d.M} }
+
+// Read contiguous row segments while accumulating each column in row order.
+func doraMagnitudes[T float32 | float64](w, m []T, rows, cols int) {
+	parallelRows(cols, rows, func(lo, hi int) {
+		sums := make([]float64, hi-lo)
+		for i := range rows {
+			for j, val := range w[i*cols+lo : i*cols+hi] {
+				x := float64(val)
+				sums[j] += x * x
+			}
+		}
+		for j, ss := range sums {
+			m[lo+j] = T(math.Sqrt(ss))
+		}
+	})
+}

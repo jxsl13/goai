@@ -1,6 +1,7 @@
 package autograd_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/autograd"
@@ -93,5 +94,167 @@ func TestBackwardOnceGradUsesCotangent(t *testing.T) {
 	if tape.Len() != 0 || tape.Grad(y) != nil || tape.Grad(out) != nil ||
 		g == nil || g.AtF64(0) != -6 || g.AtF64(1) != 3.5 {
 		t.Fatalf("unexpected retained gradients: %v", g)
+	}
+}
+
+type countingMatMul struct {
+	backend.Backend
+	calls int
+}
+
+func (b *countingMatMul) Name() backend.Name { return "countingMatMul" }
+
+func (b *countingMatMul) Kernel(op backend.Op, dt tensor.Dtype) (backend.Kernel, bool) {
+	k, ok := b.Backend.Kernel(op, dt)
+	if !ok || op != backend.OpMatMul {
+		return k, ok
+	}
+	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+		b.calls++
+		return k(ctx, in, attrs)
+	}, true
+}
+
+func TestBackwardOnceMatMulProducts(t *testing.T) {
+	x := tensor.FromFloat64(tensor.Shape{1, 2}, []float64{2, 3})
+	w := tensor.FromFloat64(tensor.Shape{2, 1}, []float64{5, 7})
+	for _, tc := range []struct {
+		name     string
+		inputs   []*tensor.Tensor
+		products int
+	}{
+		{"both", []*tensor.Tensor{x, w}, 2},
+		{"activation", []*tensor.Tensor{x}, 1},
+		{"weight", []*tensor.Tensor{w}, 1},
+		{"neither", nil, 0},
+		{"hook", []*tensor.Tensor{x}, 2},
+		{"anomaly", []*tensor.Tensor{x}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &countingMatMul{Backend: backend.Default()}
+			var opts []autograd.TapeOption
+			if tc.name == "anomaly" {
+				opts = append(opts, autograd.WithAnomalyDetection())
+			}
+			tape := autograd.NewTapeOn(b, opts...)
+			fired := false
+			if tc.name == "hook" {
+				tape.RegisterGradHook(w, func(g *tensor.Tensor) *tensor.Tensor { fired = true; return g })
+			}
+			y := mustExec(t, tape.Context(), backend.OpMatMul, x, w)
+			b.calls = 0
+			if err := tape.BackwardOnceGrad(y, tensor.Full(tensor.F64, y.Shape(), 2), tc.inputs); err != nil {
+				t.Fatal(err)
+			}
+			if b.calls != tc.products {
+				t.Fatalf("got %d products, want %d", b.calls, tc.products)
+			}
+			if tc.name == "hook" && !fired {
+				t.Fatal("missing hook")
+			}
+			for _, p := range tc.inputs {
+				got := tape.Grad(p).Storage().F64()
+				want := []float64{10, 14}
+				if p == w {
+					want = []float64{4, 6}
+				}
+				if got[0] != want[0] || got[1] != want[1] {
+					t.Fatalf("got %v want %v", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestBackwardOnceMatMulSharedProducer(t *testing.T) {
+	x := tensor.Full(tensor.F64, tensor.Shape{1, 1}, 2)
+	w := tensor.Full(tensor.F64, tensor.Shape{1, 1}, 3)
+	tape := autograd.NewTape()
+	ctx := tape.Context()
+	h := mustExec(t, ctx, backend.OpMatMul, x, w)
+	y := mustExec(t, ctx, backend.OpMatMul, h, h)
+	if err := tape.BackwardOnce(y, []*tensor.Tensor{x}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tape.Grad(x).AtF64(0, 0); got != 36 {
+		t.Fatalf("got %g want 36", got)
+	}
+}
+
+type countingEmbed struct {
+	backend.Backend
+	scatters int
+}
+
+func (b *countingEmbed) Name() backend.Name { return "countingEmbed" }
+
+func (b *countingEmbed) Kernel(op backend.Op, dt tensor.Dtype) (backend.Kernel, bool) {
+	k, ok := b.Backend.Kernel(op, dt)
+	if !ok || op != backend.OpEmbedBackward {
+		return k, ok
+	}
+	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+		b.scatters++
+		return k(ctx, in, attrs)
+	}, true
+}
+
+func TestBackwardOnceFrozenPrefix(t *testing.T) {
+	table := tensor.FromFloat64(tensor.Shape{3, 2}, []float64{1, 2, 3, 4, 5, 6})
+	ids := tensor.FromFloat64(tensor.Shape{3}, []float64{2, 0, 2})
+	bias := tensor.Ones(tensor.F64, table.Shape())
+	w := tensor.FromFloat64(tensor.Shape{2, 1}, []float64{2, 3})
+	for _, tc := range []struct {
+		name     string
+		params   []*tensor.Tensor
+		scatters int
+	}{
+		{"frozen", []*tensor.Tensor{w}, 0},
+		{"indices", []*tensor.Tensor{w, ids}, 0},
+		{"trainable table", []*tensor.Tensor{w, table}, 1},
+		{"trainable ancestor", []*tensor.Tensor{bias}, 1},
+		{"hook", []*tensor.Tensor{w}, 1},
+		{"anomaly", []*tensor.Tensor{w}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &countingEmbed{Backend: backend.Reference()}
+			var opts []autograd.TapeOption
+			if tc.name == "anomaly" {
+				opts = append(opts, autograd.WithAnomalyDetection())
+			}
+			tape := autograd.NewTapeOn(b, opts...)
+			fired := false
+			if tc.name == "hook" {
+				tape.RegisterGradHook(table, func(g *tensor.Tensor) *tensor.Tensor { fired = true; return g })
+			}
+			ctx := tape.Context()
+			h := mustExec(t, ctx, backend.OpAdd, table, bias)
+			x := mustExec(t, ctx, backend.OpEmbed, h, ids)
+			y := mustExec(t, ctx, backend.OpMatMul, x, w)
+			if err := tape.BackwardOnce(y, tc.params); err != nil {
+				t.Fatal(err)
+			}
+			if b.scatters != tc.scatters {
+				t.Fatalf("got %d scatters, want %d", b.scatters, tc.scatters)
+			}
+			if tc.name == "hook" && !fired {
+				t.Fatal("missing table gradient hook")
+			}
+			if tape.Grad(ids) != nil {
+				t.Fatal("indices should be non-differentiable")
+			}
+			for _, p := range tc.params {
+				if p == ids {
+					continue
+				}
+				want := []float64{2, 3, 0, 0, 4, 6}
+				if p == w {
+					want = []float64{14, 17}
+				}
+				if got := tape.Grad(p); got == nil || !slices.Equal(got.Storage().F64(), want) {
+					t.Fatalf("gradient %v, want %v", got, want)
+				}
+			}
+		})
 	}
 }

@@ -178,3 +178,67 @@ func ExampleDoRALinear() {
 	fmt.Printf("%.1f %.1f\n", y.AtF64(0, 0), y.AtF64(0, 1)) // == x·W row: [1-5, 2-6]
 	// Output: -4.0 -4.0
 }
+
+// Exercise multiple worker bands, a partial last band and a zero column.
+// Compare with independent serial column reductions in the original order.
+func TestDoRAParallelGradients(t *testing.T) {
+	const rows, cols = 137, 259
+	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
+		v := tensor.New(dt, tensor.Shape{rows, cols})
+		g := tensor.New(dt, v.Shape())
+		for i := range rows {
+			for j := 1; j < cols; j++ {
+				v.SetF64(math.Sin(float64(i*cols+j)), i, j)
+				g.SetF64(math.Cos(float64(i+3*j)), i, j)
+			}
+		}
+		d, err := nn.NewDoRA(v, 4, 8, 42)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := tensor.Full(dt, d.M.Shape(), 1.25)
+		tape := autograd.NewTape()
+		y, err := backend.Execute(tape.Context(), backend.OpDoRAWeight, []*tensor.Tensor{v, m}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = tape.BackwardGrad(y[0], g); err != nil {
+			t.Fatal(err)
+		}
+		dv, dm := tape.Grad(v), tape.Grad(m)
+		round := func(x float64) float64 {
+			if dt == tensor.F32 {
+				return float64(float32(x))
+			}
+			return x
+		}
+		for j := range cols {
+			var ss, dot float64
+			for i := range rows {
+				x := v.AtF64(i, j)
+				ss += x * x
+				dot += g.AtF64(i, j) * x
+			}
+			n := math.Sqrt(ss)
+			if d.M.AtF64(j) != round(n) {
+				t.Fatalf("%v norm column %d", dt, j)
+			}
+			wantM := 0.0
+			if n != 0 {
+				wantM = round(dot / n)
+			}
+			if dm.AtF64(j) != wantM {
+				t.Fatalf("%v dm column %d", dt, j)
+			}
+			for i := range rows {
+				want := 0.0
+				if n != 0 {
+					want = round(1.25 / n * (g.AtF64(i, j) - v.AtF64(i, j)*dot/(n*n)))
+				}
+				if got := dv.AtF64(i, j); got != want {
+					t.Fatalf("%v dv[%d,%d]=%g want %g", dt, i, j, got, want)
+				}
+			}
+		}
+	}
+}
