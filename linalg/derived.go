@@ -2,7 +2,10 @@ package linalg
 
 import (
 	"math"
+	"runtime"
+	"slices"
 
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -73,7 +76,7 @@ func Rank(a *tensor.Tensor) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	_, s, _, err := SVD(a)
+	_, s, _, err := decompose(a, false)
 	if err != nil {
 		return 0, err
 	}
@@ -91,7 +94,7 @@ func Rank(a *tensor.Tensor) (int, error) {
 // Cond returns the 2-norm condition number σ_max/σ_min of a (numpy.linalg.cond); +Inf when a is
 // singular (σ_min = 0). §R118.
 func Cond(a *tensor.Tensor) (float64, error) {
-	_, s, _, err := SVD(a)
+	_, s, _, err := decompose(a, false)
 	if err != nil {
 		return 0, err
 	}
@@ -104,7 +107,7 @@ func Cond(a *tensor.Tensor) (float64, error) {
 
 // Norm2 returns the spectral (induced 2-) norm ‖A‖₂ = σ_max, the largest singular value. §R118.
 func Norm2(a *tensor.Tensor) (float64, error) {
-	_, s, _, err := SVD(a)
+	_, s, _, err := decompose(a, false)
 	if err != nil {
 		return 0, err
 	}
@@ -117,55 +120,125 @@ func NormFro(a *tensor.Tensor) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var s float64
+	st := a.Strides()
+	switch a.Dtype() {
+	case tensor.F64:
+		return frobenius(a.Storage().F64()[a.Offset():], m, n, st[0], st[1]), nil
+	case tensor.F32:
+		return frobenius(a.Storage().F32()[a.Offset():], m, n, st[0], st[1]), nil
+	}
+	var sum float64
 	for i := range m {
-		//perfscan:ignore PS1005 NormFro linalg util, zero DL-path callers; cold analysis fn
 		for j := range n {
 			v := a.AtF64(i, j)
-			s += v * v
+			sum += v * v
 		}
 	}
-	return math.Sqrt(s), nil
+	return math.Sqrt(sum), nil
 }
 
-// Norm1 returns the induced 1-norm ‖A‖₁ = max_j Σ_i |a_ij| (maximum absolute column sum). §R118.
-func Norm1(a *tensor.Tensor) (float64, error) {
-	m, n, err := shapeMN(a)
-	if err != nil {
-		return 0, err
-	}
-	best := 0.0
-	for j := range n {
-		var c float64
-		//perfscan:ignore PS1005 Norm1 linalg util, no hot-path caller; cold analysis fn
-		for i := range m {
-			c += math.Abs(a.AtF64(i, j))
-		}
-		if c > best {
-			best = c
-		}
-	}
-	return best, nil
-}
-
-// NormInf returns the induced ∞-norm ‖A‖_∞ = max_i Σ_j |a_ij| (maximum absolute row sum). §R118.
-func NormInf(a *tensor.Tensor) (float64, error) {
-	m, n, err := shapeMN(a)
-	if err != nil {
-		return 0, err
-	}
-	best := 0.0
+// Keep one row-major accumulator so strided views round like the accessor loop.
+func frobenius[T float32 | float64](data []T, m, n, sy, sx int) float64 {
+	var sum float64
 	for i := range m {
-		var r float64
-		//perfscan:ignore PS1005 NormInf linalg util, no hot-path caller; cold analysis fn
-		for j := range n {
-			r += math.Abs(a.AtF64(i, j))
+		pos := i * sy
+		for range n {
+			v := float64(data[pos])
+			sum += v * v
+			pos += sx
 		}
-		if r > best {
-			best = r
+	}
+	return math.Sqrt(sum)
+}
+
+// Norm1 returns the maximum absolute column sum.
+func Norm1(a *tensor.Tensor) (float64, error) { return normAbs(a, true) }
+
+// NormInf returns the maximum absolute row sum.
+func NormInf(a *tensor.Tensor) (float64, error) { return normAbs(a, false) }
+
+func normAbs(a *tensor.Tensor, columns bool) (float64, error) {
+	m, n, err := shapeMN(a)
+	if err != nil {
+		return 0, err
+	}
+	sy, sx := a.Strides()[0], a.Strides()[1]
+	if columns {
+		m, n = n, m
+		sy, sx = sx, sy
+	}
+	switch a.Dtype() {
+	case tensor.F64:
+		return maxAbsSum(a.Storage().F64()[a.Offset():], m, n, sy, sx), nil
+	case tensor.F32:
+		return maxAbsSum(a.Storage().F32()[a.Offset():], m, n, sy, sx), nil
+	}
+	var best float64
+	for i := range m {
+		var sum float64
+		for j := range n {
+			if columns {
+				sum += math.Abs(a.AtF64(j, i))
+			} else {
+				sum += math.Abs(a.AtF64(i, j))
+			}
+		}
+		if sum > best {
+			best = sum
 		}
 	}
 	return best, nil
+}
+
+func maxAbsSum[T float32 | float64](data []T, m, n, sy, sx int) float64 {
+	if m*n < 65536 || m < 16 || runtime.GOMAXPROCS(0) == 1 {
+		return absSumRange(data, 0, m, n, sy, sx)
+	}
+	parts := min(runtime.GOMAXPROCS(0), parallel.Workers(), m/8)
+	best := make([]float64, parts)
+	parallel.Rows(parts, func(lo, hi int) {
+		for k := lo; k < hi; k++ {
+			best[k] = absSumRange(data, m*k/parts, m*(k+1)/parts, n, sy, sx)
+		}
+	})
+	return slices.Max(best)
+}
+
+// Each sum visits its elements in index order. For column sums process
+// neighboring columns together to stream contiguous input rows.
+func absSumRange[T float32 | float64](data []T, lo, hi, n, sy, sx int) float64 {
+	var best float64
+	if sy == 1 && sx != 1 {
+		var buf [256]float64
+		for first := lo; first < hi; first += len(buf) {
+			sums := buf[:min(len(buf), hi-first)]
+			clear(sums)
+			for j := range n {
+				row := data[first+j*sx:][:len(sums)]
+				for k, v := range row {
+					sums[k] += math.Abs(float64(v))
+				}
+			}
+			for _, sum := range sums {
+				if sum > best {
+					best = sum
+				}
+			}
+		}
+		return best
+	}
+	for i := lo; i < hi; i++ {
+		var sum float64
+		pos := i * sy
+		for range n {
+			sum += math.Abs(float64(data[pos]))
+			pos += sx
+		}
+		if sum > best {
+			best = sum
+		}
+	}
+	return best
 }
 
 // flatRowMajor exposes a rank-2 tensor's storage as a row-major []float64 when the

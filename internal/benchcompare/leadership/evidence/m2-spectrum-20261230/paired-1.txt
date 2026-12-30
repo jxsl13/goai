@@ -1,0 +1,150 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSpectrum/small/svd         	    2026	     82109 ns/op	   20000 B/op	      32 allocs/op
+BenchmarkSpectrum/small/norm2       	    2134	     95525 ns/op	   20000 B/op	      32 allocs/op
+BenchmarkSpectrum/square/svd        	       2	 110267521 ns/op	 1781152 B/op	     208 allocs/op
+BenchmarkSpectrum/square/norm2      	       2	 113752208 ns/op	 1781152 B/op	     208 allocs/op
+BenchmarkSpectrum/tall/svd          	       4	  38787302 ns/op	 2418080 B/op	      64 allocs/op
+BenchmarkSpectrum/tall/norm2        	       3	  52444972 ns/op	 2418080 B/op	      64 allocs/op
+BenchmarkSpectrum/wide/svd          	       3	  43007764 ns/op	 3991168 B/op	      68 allocs/op
+BenchmarkSpectrum/wide/norm2        	       2	  69477292 ns/op	 3991168 B/op	      68 allocs/op
+BenchmarkSpectrum/onehot/svd        	       2	  65297730 ns/op	12984096 B/op	     144 allocs/op
+BenchmarkSpectrum/onehot/norm2      	       3	  46962722 ns/op	12984096 B/op	     144 allocs/op
+BenchmarkMatrixNorms/64x32/one      	   15400	      9288 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/inf      	   12828	     11538 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/fro      	   17475	      8538 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/one   	      25	   5602792 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/inf   	      36	   4274818 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/fro   	      34	   4003065 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/one   	      27	   4447923 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/inf   	      34	   4846498 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/fro   	      34	   4016181 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSpectrum/small/svd         	     100	   1593936 ns/op	   13728 B/op	      14 allocs/op
+BenchmarkSpectrum/small/norm2       	    1507	    265390 ns/op	    5088 B/op	       7 allocs/op
+BenchmarkSpectrum/square/svd        	       2	  84798458 ns/op	 1189792 B/op	      14 allocs/op
+BenchmarkSpectrum/square/norm2      	       2	  72763708 ns/op	  304608 B/op	       7 allocs/op
+BenchmarkSpectrum/tall/svd          	       4	  35989250 ns/op	 1612832 B/op	      14 allocs/op
+BenchmarkSpectrum/tall/norm2        	       4	  38957896 ns/op	  789088 B/op	       7 allocs/op
+BenchmarkSpectrum/wide/svd          	       4	  36418562 ns/op	 1612944 B/op	      15 allocs/op
+BenchmarkSpectrum/wide/norm2        	       4	  31896021 ns/op	  789200 B/op	       8 allocs/op
+BenchmarkSpectrum/onehot/svd        	      69	   2094188 ns/op	 8657696 B/op	      14 allocs/op
+BenchmarkSpectrum/onehot/norm2      	     367	    352173 ns/op	    3296 B/op	       5 allocs/op
+BenchmarkMatrixNorms/64x32/one      	  161161	       915.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/inf      	  122918	      1294 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/fro      	   57868	      2759 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/one   	     319	    529894 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/inf   	     150	    915269 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/fro   	     100	   1440908 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/one   	     294	    519068 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/inf   	     138	   1017845 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/fro   	     109	   1313140 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSpectrum/small/svd         	    1915	     78331 ns/op	   13728 B/op	      14 allocs/op
+BenchmarkSpectrum/small/norm2       	    2401	     64298 ns/op	    5088 B/op	       7 allocs/op
+BenchmarkSpectrum/square/svd        	       2	  80490084 ns/op	 1189792 B/op	      14 allocs/op
+BenchmarkSpectrum/square/norm2      	       2	  76083334 ns/op	  304608 B/op	       7 allocs/op
+BenchmarkSpectrum/tall/svd          	       5	  27529483 ns/op	 1612832 B/op	      14 allocs/op
+BenchmarkSpectrum/tall/norm2        	       4	  30337927 ns/op	  789088 B/op	       7 allocs/op
+BenchmarkSpectrum/wide/svd          	       4	  32963250 ns/op	 1612944 B/op	      15 allocs/op
+BenchmarkSpectrum/wide/norm2        	       4	  30245834 ns/op	  789200 B/op	       8 allocs/op
+BenchmarkSpectrum/onehot/svd        	      73	   1898643 ns/op	 8657696 B/op	      14 allocs/op
+BenchmarkSpectrum/onehot/norm2      	     379	    342181 ns/op	    3296 B/op	       5 allocs/op
+BenchmarkMatrixNorms/64x32/one      	  179737	      1199 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/inf      	  129099	      1355 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/fro      	   57746	      2511 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/one   	     342	    416236 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/inf   	     171	    825572 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/fro   	     100	   1264912 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/one   	     319	    489666 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/inf   	     150	    953239 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/fro   	     100	   1285501 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSpectrum/small/svd         	    1989	     68693 ns/op	   20000 B/op	      32 allocs/op
+BenchmarkSpectrum/small/norm2       	    2161	     68328 ns/op	   20000 B/op	      32 allocs/op
+BenchmarkSpectrum/square/svd        	       2	  88706979 ns/op	 1781152 B/op	     208 allocs/op
+BenchmarkSpectrum/square/norm2      	       2	  89813375 ns/op	 1781152 B/op	     208 allocs/op
+BenchmarkSpectrum/tall/svd          	       4	  33253677 ns/op	 2418080 B/op	      64 allocs/op
+BenchmarkSpectrum/tall/norm2        	       4	  33282250 ns/op	 2418080 B/op	      64 allocs/op
+BenchmarkSpectrum/wide/svd          	       4	  36953427 ns/op	 3991168 B/op	      68 allocs/op
+BenchmarkSpectrum/wide/norm2        	       4	  36931354 ns/op	 3991168 B/op	      68 allocs/op
+BenchmarkSpectrum/onehot/svd        	       3	  46105569 ns/op	12984096 B/op	     144 allocs/op
+BenchmarkSpectrum/onehot/norm2      	       3	  46510889 ns/op	12984096 B/op	     144 allocs/op
+BenchmarkMatrixNorms/64x32/one      	   19489	      7393 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/inf      	   21249	      6824 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/fro      	   18714	      7586 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/one   	      30	   4167196 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/inf   	      34	   3884819 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/fro   	      36	   3921995 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/one   	      30	   4171392 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/inf   	      34	   3999831 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/fro   	      34	   4024776 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSpectrum/small/svd         	    2042	     71701 ns/op	   20000 B/op	      32 allocs/op
+BenchmarkSpectrum/small/norm2       	    2055	     71733 ns/op	   20000 B/op	      32 allocs/op
+BenchmarkSpectrum/square/svd        	       2	  92189229 ns/op	 1781152 B/op	     208 allocs/op
+BenchmarkSpectrum/square/norm2      	       2	  92675584 ns/op	 1781152 B/op	     208 allocs/op
+BenchmarkSpectrum/tall/svd          	       4	  33539125 ns/op	 2418080 B/op	      64 allocs/op
+BenchmarkSpectrum/tall/norm2        	       4	  33487750 ns/op	 2418080 B/op	      64 allocs/op
+BenchmarkSpectrum/wide/svd          	       4	  36836458 ns/op	 3991168 B/op	      68 allocs/op
+BenchmarkSpectrum/wide/norm2        	       4	  36947146 ns/op	 3991168 B/op	      68 allocs/op
+BenchmarkSpectrum/onehot/svd        	       3	  46211056 ns/op	12984096 B/op	     144 allocs/op
+BenchmarkSpectrum/onehot/norm2      	       3	  46146736 ns/op	12984096 B/op	     144 allocs/op
+BenchmarkMatrixNorms/64x32/one      	   19449	      7332 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/inf      	   20972	      6865 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/fro      	   18871	      7694 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/one   	      12	  10603566 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/inf   	      34	   3845023 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/fro   	      36	   3953287 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/one   	      31	   4521704 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/inf   	      36	   3895317 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/fro   	      36	   3952987 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSpectrum/small/svd         	    2161	     67082 ns/op	   13728 B/op	      14 allocs/op
+BenchmarkSpectrum/small/norm2       	    2346	     61259 ns/op	    5088 B/op	       7 allocs/op
+BenchmarkSpectrum/square/svd        	       2	  75625750 ns/op	 1189792 B/op	      14 allocs/op
+BenchmarkSpectrum/square/norm2      	       2	  67683334 ns/op	  304608 B/op	       7 allocs/op
+BenchmarkSpectrum/tall/svd          	       5	  27943417 ns/op	 1612832 B/op	      14 allocs/op
+BenchmarkSpectrum/tall/norm2        	       5	  27395975 ns/op	  789088 B/op	       7 allocs/op
+BenchmarkSpectrum/wide/svd          	       4	  30544896 ns/op	 1612944 B/op	      15 allocs/op
+BenchmarkSpectrum/wide/norm2        	       4	  30691000 ns/op	  789200 B/op	       8 allocs/op
+BenchmarkSpectrum/onehot/svd        	      94	   1503742 ns/op	 8657696 B/op	      14 allocs/op
+BenchmarkSpectrum/onehot/norm2      	     475	    303087 ns/op	    3296 B/op	       5 allocs/op
+BenchmarkMatrixNorms/64x32/one      	  167901	       835.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/inf      	  143035	      1010 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/64x32/fro      	   55939	      2533 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/one   	     342	    421227 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/inf   	     170	    843625 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/4096x256/fro   	     100	   1336211 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/one   	     324	    440807 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/inf   	     142	   1002379 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMatrixNorms/256x4096/fro   	     100	   1336474 ns/op	       0 B/op	       0 allocs/op
+PASS

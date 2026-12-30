@@ -1183,6 +1183,15 @@ exactly, but scikit-learn sped up on the tree and SVC (flipping parity/1.2× to
 Recording the incumbent version (§V13) and committing the companion is what makes
 the scorecard rot-proof from here.
 
+### Matrix norms and singular values
+
+On an M2 Pro with 12 workers, GoAI computed the spectral norm of a
+4096×128 one-hot matrix in 0.296 ms versus NumPy at 10.269 ms. Disjoint
+columns let GoAI skip Jacobi rotations. Dense 192×192 reduced SVD took
+30.710 ms versus 3.301 ms for NumPy. GoAI led on large maximum row and
+column sums while NumPy led on the Frobenius norm.
+[Measurements, accuracy checks and reproduction](internal/benchcompare/leadership/evidence/m2-spectrum-20261230/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6
