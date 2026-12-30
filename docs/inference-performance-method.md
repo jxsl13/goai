@@ -1996,6 +1996,12 @@ Compare complete output and response time in both cases.
      joint scoring. Repeat independent logit checks with no
      cache and with a fixed prefix before choosing either limit.
      [Cold Qwen3 prompt batches](perf-notes-calibration.md#cold-qwen3-prompt-batches).
+180. Recheck old dispatch thresholds when a neighboring kernel
+     changes. Sweep one sequence across query tile boundaries
+     with a long retained prefix. Vary head width and compare
+     grouping, key partitions and direct attention. Verify the
+     selected dispatch and causal outputs on reordered pages.
+     [Grouped attention for short appends](perf-notes-calibration.md#grouped-attention-for-short-appends).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

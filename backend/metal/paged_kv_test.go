@@ -19,22 +19,29 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
 		dim, prefix, queries int
-		wantTiled            bool
+		wantTiled, wantGroup bool
 	}{
-		{"wide", 256, 257, 513, true},
-		{"short128", 128, 1024, 32, true},
-		{"short256", 256, 1537, 47, true},
-		{"partial128", 128, 1024, 16, m2Pro},
-		{"partial256", 256, 1537, 31, m2Pro},
-		{"shortPrefix", 256, 1023, 31, false},
-		{"shortSpan", 128, 1024, 15, false},
+		{"wide", 256, 257, 513, true, false},
+		{"short128", 128, 1024, 32, true, false},
+		{"group128", 128, 2048, 16, m2Pro, m2Pro},
+		{"below128", 128, 2047, 16, m2Pro, false},
+		{"ragged128", 128, 1057, 33, true, m2Pro},
+		{"above128", 128, 2048, 49, true, false},
+		{"aligned128", 128, 1104, 48, true, m2Pro},
+		{"ragged256", 256, 1024, 63, true, false},
+		{"aligned256", 256, 1072, 16, m2Pro, false},
+		{"short256", 256, 1537, 47, true, false},
+		{"partial128", 128, 1024, 16, m2Pro, false},
+		{"partial256", 256, 1537, 31, m2Pro, false},
+		{"shortPrefix", 256, 1023, 31, false, false},
+		{"shortSpan", 128, 1024, 15, false, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) { checkPagedFlashSlabs(t, tc.dim, tc.prefix, tc.queries, tc.wantTiled) })
+		t.Run(tc.name, func(t *testing.T) { checkPagedFlashSlabs(t, tc.dim, tc.prefix, tc.queries, tc.wantTiled, tc.wantGroup) })
 	}
 }
 
-func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int, wantTiled bool) {
-	const heads, kvHeads, tableStride = 4, 1, 64
+func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int, wantTiled, wantGroup bool) {
+	const heads, kvHeads, tableStride = 4, 1, 96
 	context := prefix + queries
 	rows := queries + 2
 	qWidth := heads * dim
@@ -48,7 +55,7 @@ func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int, wantTiled bool
 	for i, page := range pages {
 		tableData[tableStride+i] = math.Float32frombits(page)
 	}
-	tableData[2*tableStride] = math.Float32frombits(63)
+	tableData[2*tableStride] = math.Float32frombits(tableStride - 1)
 
 	f32 := func(data []float32) *DeviceBuffer {
 		t.Helper()
@@ -81,7 +88,7 @@ func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int, wantTiled bool
 	kb, vb := f32(keys), f32(values)
 	denseK, denseV := f16(context*dim), f16(context*dim)
 	slabs := []gpudecode.Buffer{
-		f16(64 * 32 * dim), f16(64 * 32 * dim),
+		f16(tableStride * 32 * dim), f16(tableStride * 32 * dim),
 		f16(3 * 32 * dim), f16(3 * 32 * dim),
 		f16(32 * dim), f16(32 * dim),
 	}
@@ -139,8 +146,12 @@ func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int, wantTiled bool
 			t.Fatal(err)
 		}
 		var tiledCalls, compactCalls int
+		var grouped bool
 		for _, event := range profile.Events {
 			switch event.Label {
+			case "mha.paged.f16.grouped_append":
+				grouped = true
+				tiledCalls++
 			case "mha.paged.f16.flash_mm":
 				tiledCalls++
 			case "mha.paged.f16.attention":
@@ -148,6 +159,9 @@ func checkPagedFlashSlabs(t *testing.T, dim, prefix, queries int, wantTiled bool
 			}
 		}
 		expectTile := tiled && wantTiled
+		if grouped != (tiled && wantGroup) {
+			t.Fatalf("grouped append = %v, want %v", grouped, tiled && wantGroup)
+		}
 		if expectTile && (tiledCalls != 1 || compactCalls != 2) || !expectTile && (tiledCalls != 0 || compactCalls != 1) {
 			t.Fatalf("tiled=%v recorded %d tiled and %d compact dispatches", tiled, tiledCalls, compactCalls)
 		}
@@ -451,6 +465,71 @@ func checkPagedLongDecode(t *testing.T, dim, heads, kvHeads, window int) {
 						t.Fatalf("%d rows: slot %d head %d channel %d error %g", count, i, h, c, delta)
 					}
 				}
+			}
+		}
+	}
+}
+
+// BenchmarkPagedPromptAppend times consecutive rows of a single sequence.
+// Include the compact path and the full-tile crossover on either side.
+func BenchmarkPagedPromptAppend(b *testing.B) {
+	if !(Backend{}).PagedF16KVAvailable() {
+		b.Skip("requires argument buffers")
+	}
+	const layers, capacity, width, kvWidth = 4, 8192, 4096, 1024
+	const stride = capacity / 32
+	for _, dim := range []int{128, 256} {
+		var slabs []gpudecode.Buffer
+		for range 2 {
+			buf, err := NewDeviceBufferF16Zeros(capacity * kvWidth)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(buf.Release)
+			slabs = append(slabs, buf)
+		}
+		f32 := func(data []float32) *DeviceBuffer {
+			buf, err := NewDeviceBufferF32(data)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(buf.Release)
+			return buf
+		}
+		pages := make([]float32, stride)
+		for i := range pages {
+			pages[i] = math.Float32frombits(uint32(i))
+		}
+		table, inv := f32(pages), f32(make([]float32, dim/2))
+		q, out := f32(make([]float32, 64*width)), f32(make([]float32, 64*width))
+		k, v := f32(make([]float32, 64*kvWidth)), f32(make([]float32, 64*kvWidth))
+		for _, prefix := range []int{1024, 2048, 7936} {
+			for _, rows := range []int{15, 16, 17, 24, 32, 33, 40, 48, 49, 63, 64} {
+				b.Run(fmt.Sprintf("dim%d/prefix%d/rows%d", dim, prefix, rows), func(b *testing.B) {
+					states := make([]uint32, 2*rows)
+					for i := range rows {
+						states[2*i+1] = uint32(prefix + i)
+					}
+					for b.Loop() {
+						r, err := NewRecorder()
+						if err != nil {
+							b.Fatal(err)
+						}
+						for range layers {
+							if err := (decodeRecorder{r}).RecordPagedAttentionF16KV(q, k, v, inv, out, table, slabs, states, rows,
+								width/dim, kvWidth/dim, dim, dim, width, kvWidth, 0, 0, stride, 0, 1, .0625, 1, false, true); err != nil {
+								r.Free()
+								b.Fatal(err)
+							}
+						}
+						err = r.Finish()
+						r.Free()
+						if err != nil {
+							b.Fatal(err)
+						}
+					}
+					b.ReportMetric(float64(b.Elapsed().Microseconds())/float64(b.N*layers), "µs/layer")
+				})
 			}
 		}
 	}
