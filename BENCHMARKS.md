@@ -1233,6 +1233,14 @@ NumPy led at 21.242 ms versus 44.724 ms in GoAI. Fitting 20 PCA
 components to 512×128 data improved from 1.559 to 1.358 ms.
 [Eigenpair comparisons, PCA timings and residuals](internal/benchcompare/leadership/evidence/m2-eigen-20261231/README.md).
 
+### Wide PCA fitting
+
+At 12 workers on M2 Pro, fitting ten components to 32×1024 data took
+0.180 ms in GoAI, 1.425 ms with scikit-learn full and 1.209 ms with
+auto. The 64×512 fit requesting all 64 components improved from
+4.987 to 0.871 ms over the previous GoAI build.
+[Paired timings, rank-deficient cases and external comparisons](internal/benchcompare/leadership/evidence/m2-wide-pca-20261231/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6

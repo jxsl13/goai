@@ -2,7 +2,8 @@
 
 package linalg
 
-func qrPitch(width int) int { return width }
+// QRPitch returns the working width for a panel of up to 16 columns.
+func QRPitch(width int) int { return width }
 
 // Keep eight independent reductions local for the common panel widths.
 // Each sum follows the original row order, including its rounding points.

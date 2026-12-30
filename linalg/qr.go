@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	internal "github.com/jxsl13/goai/internal/linalg"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
@@ -122,12 +123,12 @@ func factorQR(a *tensor.Tensor, m, n int, r []float64) qrFactor {
 	f := qrFactor{
 		m: m, n: n, r: r, finite: true,
 		h:       make([]qrReflector, n),
-		scratch: make([]float64, m*qrPitch(min(qrWidth, n))),
+		scratch: make([]float64, m*internal.QRPitch(min(qrWidth, n))),
 	}
 	vectors := make([]float64, m*n-n*(n-1)/2)
 	for first := 0; first < n; first += qrWidth {
 		width := min(qrWidth, n-first)
-		p := qrPanel{data: f.scratch, first: first, width: width, pitch: qrPitch(width)}
+		p := qrPanel{data: f.scratch, first: first, width: width, pitch: internal.QRPitch(width)}
 		p.load(a, m)
 		for k := range first {
 			if f.h[k].active {
@@ -189,14 +190,14 @@ func (f qrFactor) panels(cols int, body func(qrPanel)) {
 	}
 	run := func(lo, hi int) {
 		work := f.scratch
-		size := f.m * qrPitch(min(qrWidth, cols-lo*qrWidth))
+		size := f.m * internal.QRPitch(min(qrWidth, cols-lo*qrWidth))
 		if lo != 0 || len(work) < size {
 			work = make([]float64, size)
 		}
 		for p := lo; p < hi; p++ {
 			first := p * qrWidth
 			width := min(qrWidth, cols-first)
-			body(qrPanel{data: work, first: first, width: width, pitch: qrPitch(width)})
+			body(qrPanel{data: work, first: first, width: width, pitch: internal.QRPitch(width)})
 		}
 	}
 	if count > 1 && f.m*f.n*cols >= 1<<17 {
@@ -256,38 +257,7 @@ func (p qrPanel) store(dst []float64, stride, m int) {
 
 // Apply H = I - beta*v*vᵀ. Each dot product uses the original row order.
 func (p qrPanel) reflect(k int, v []float64, beta float64) {
-	panel, width := p.data[k*p.pitch:], p.pitch
-	if width == 1 {
-		var dot float64
-		for i, x := range v {
-			dot += x * panel[i]
-		}
-		dot *= beta
-		for i, x := range v {
-			panel[i] -= dot * x
-		}
-		return
-	}
-	if vectorReflect(panel, v, beta, width) {
-		return
-	}
-	var tmp [qrWidth]float64
-	sums := tmp[:width]
-	for i, x := range v {
-		row := panel[i*width:][:width]
-		for j, y := range row {
-			sums[j] += x * y
-		}
-	}
-	for j := range sums {
-		sums[j] *= beta
-	}
-	for i, x := range v {
-		row := panel[i*width:][:width]
-		for j, y := range sums {
-			row[j] -= y * x
-		}
-	}
+	internal.ReflectPanel(p.data[k*p.pitch:], v, beta, p.pitch)
 }
 
 // shapeMN validates a rank-2 non-empty matrix and returns its dimensions.
