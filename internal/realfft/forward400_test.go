@@ -26,3 +26,23 @@ func TestForward400(t *testing.T) {
 		}
 	}
 }
+
+func TestSpeechEightMatchesPlan(t *testing.T) {
+	rng := rand.New(rand.NewPCG(92, 47))
+	var samples [400]float64
+	for i := range samples {
+		samples[i] = rng.NormFloat64()
+	}
+	for i := range 25 {
+		var got, want [8]complex128
+		for j := range want {
+			k := 2 * (i + 25*j)
+			want[j] = complex(samples[k], samples[k+1])
+		}
+		AxisPlan(8).Apply(want[:], false)
+		speechEight(&got, &samples, 2*i)
+		if got != want {
+			t.Fatalf("row %d got %v want %v", i, got, want)
+		}
+	}
+}

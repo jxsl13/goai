@@ -96,22 +96,54 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 	if err := checkSamples(samples); err != nil {
 		return nil, err
 	}
+	// Partition the useful frames across workers before filling the
+	// constant suffix of a zero-padded recording. A final reflected
+	// window never reaches left of its own start for a complete hop.
+	end := len(samples)
+	for end > 0 && samples[end-1] == 0 {
+		end--
+	}
+	active := min(frames, (end+windowSize/2+hop-1)/hop)
+	if end == 0 {
+		active = 0
+	}
 	out := make([]float32, bins*frames)
 	work := func(lo, hi int) {
 		var window [windowSize]float64
 		var spectrum [frequencies]complex128
 		var power [frequencies]float64
+		// Track how far a run of zeros extends across overlapping
+		// windows. Ordinary speech normally stops this check immediately.
+		quietEnd := 0
 		for frame := lo; frame < hi; frame++ {
 			start := frame*hop - windowSize/2
-			for j, w := range hann {
-				k := start + j
-				if k < 0 {
-					k = -k
+			stop := start + windowSize
+			if start >= 0 && stop <= len(samples) {
+				quietEnd = max(quietEnd, start)
+				for quietEnd < stop && samples[quietEnd] == 0 {
+					quietEnd++
 				}
-				if k >= len(samples) {
-					k = len(samples) - 2 - (k - len(samples))
+				if quietEnd == stop {
+					for m := range bank {
+						out[m*frames+frame] = -10
+					}
+					continue
 				}
-				window[j] = float64(samples[k]) * w
+				row := samples[start:stop]
+				for j, w := range hann {
+					window[j] = float64(row[j]) * w
+				}
+			} else {
+				for j, w := range hann {
+					k := start + j
+					if k < 0 {
+						k = -k
+					}
+					if k >= len(samples) {
+						k = len(samples) - 2 - (k - len(samples))
+					}
+					window[j] = float64(samples[k]) * w
+				}
 			}
 			realfft.Forward400(&spectrum, &window)
 			for k := range power {
@@ -120,24 +152,34 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 			}
 			for m, filter := range bank {
 				sum := 0.0
+				bandPower := power[filter.first : filter.first+len(filter.weights)]
 				for j, w := range filter.weights {
-					sum += power[filter.first+j] * w
+					sum += bandPower[j] * w
 				}
 				out[m*frames+frame] = float32(math.Log10(max(1e-10, sum)))
 			}
 		}
 	}
-	if frames >= 16 {
-		parallel.Rows(frames, work)
+	if active >= 16 {
+		parallel.Rows(active, work)
 	} else {
-		work(0, frames)
+		work(0, active)
 	}
 	peak := float32(-10)
-	for _, x := range out {
-		peak = max(peak, x)
+	for m := range bank {
+		for _, v := range out[m*frames : m*frames+active] {
+			peak = max(peak, v)
+		}
 	}
-	for i, x := range out {
-		out[i] = (max(x, peak-8) + 4) * 0.25
+	silence := (max(-10, peak-8) + 4) * .25
+	for m := range bank {
+		row := out[m*frames : (m+1)*frames]
+		for i, v := range row[:active] {
+			row[i] = (max(v, peak-8) + 4) * .25
+		}
+		for i := active; i < frames; i++ {
+			row[i] = silence
+		}
 	}
 	return tensor.WrapFloat32(tensor.Shape{bins, frames}, out), nil
 }

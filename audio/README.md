@@ -24,7 +24,16 @@ model-specific padding before the transform and windowing afterwards.
 For Qwen3-ASR, pass the samples directly to `Qwen3Projector.Project`.
 It computes the features and projects them into the text embedding space.
 
-## Verification on Apple M2 Pro
+## Resampling and feature benchmarks
+
+On Apple M2 Pro, the December 30 measurements showed warm 20 ms
+resampling 1.42–4.91× faster than soxr HQ across six rates. For one-second
+clips, soxr was faster at 8 and 44.1 kHz. GoAI reuses up to 12 MiB of
+filter coefficients across calls. The cache holds no recording data.
+
+[Cold and warm timings, filter differences, log-mel accuracy and reproduction](../internal/benchcompare/leadership/evidence/m2-signal-20261230/README.md)
+
+## Earlier verification on Apple M2 Pro
 
 Go 1.27.5, 12 logical CPUs. The fixed 400-point transform uses two
 radix-five stages and 8-point FFTs. It agrees with the general Bluestein

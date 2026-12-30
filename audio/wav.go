@@ -83,6 +83,27 @@ func decodePCM(pcm []byte, kind uint16, bits, channels, rate, stride int) ([]flo
 		return nil, errors.New("audio: invalid PCM frame layout or sample rate")
 	}
 	mono := make([]float32, len(pcm)/stride)
+	// PCM16 channels are exact multiples of 2^-15. A mono sample
+	// or a pairwise sum fits exactly in float32 and needs no finite scan.
+	if kind == 1 && bits == 16 && channels <= 2 {
+		n := pcm16Blocks(mono, pcm, channels)
+		tail := mono[n:]
+		pcm = pcm[n*stride:]
+		if channels == 1 {
+			for i := range tail {
+				tail[i] = float32(int16(little.Uint16(pcm[2*i:]))) * (1.0 / 32768)
+			}
+		} else {
+			for i := range tail {
+				a, b := int16(little.Uint16(pcm[4*i:])), int16(little.Uint16(pcm[4*i+2:]))
+				tail[i] = float32(int32(a)+int32(b)) * (1.0 / 65536)
+			}
+		}
+		if rate == SampleRate && len(mono) > 0 {
+			return mono, nil
+		}
+		return Resample(mono, rate)
+	}
 	for i := range mono {
 		var sum float64
 		for range channels {

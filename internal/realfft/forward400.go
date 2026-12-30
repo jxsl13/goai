@@ -13,17 +13,24 @@ var speechRoots = func() [200]complex128 {
 	return roots
 }()
 
+// Both radix-five stages use the same twiddles. The shorter stage
+// visits every fifth entry of the larger one.
+var speechTwiddles = func() [40][4]complex128 {
+	var table [40][4]complex128
+	for i := range table {
+		for j := range table[i] {
+			table[i][j] = speechRoot(2 * i * (j + 1))
+		}
+	}
+	return table
+}()
+
 // Forward400 computes the nonnegative frequencies of a real 400-point DFT.
 // It is unnormalized, like Plan.Apply with inverse=false.
 func Forward400(dst *[201]complex128, samples *[400]float64) {
 	var scratch [200]complex128
 	for i := range 25 {
-		row := scratch[i*8:][:8]
-		for j := range row {
-			k := 2 * (i + 25*j)
-			row[j] = complex(samples[k], samples[k+1])
-		}
-		speechFFT.Apply(row, false)
+		speechEight((*[8]complex128)(scratch[i*8:]), samples, i*2)
 	}
 	// Combine every fifth row into a 40-point transform, then combine
 	// the five interleaved transforms into one contiguous spectrum.
@@ -35,6 +42,31 @@ func Forward400(dst *[201]complex128, samples *[400]float64) {
 	packHalfRow(dst[:], 1, scratch[:], speechRoots[:])
 }
 
+// Gather the interleaved pairs in bit-reversed order and run the
+// three fixed butterfly stages without the general plan dispatch.
+func speechEight(dst *[8]complex128, x *[400]float64, base int) {
+	pair := func(offset int) complex128 { return complex(x[base+offset], x[base+offset+1]) }
+	a, b, c, d := pair(0), pair(200), pair(100), pair(300)
+	e, f, g, h := pair(50), pair(250), pair(150), pair(350)
+	a, b, c, d = a+b, a-b, c+d, c-d
+	e, f, g, h = e+f, e-f, g+h, g-h
+	w := speechFFT.roots
+	// Round the first product in each component as in Plan.radix.
+	// An unrolled complex multiply can otherwise fuse the other term.
+	mul := func(w, z complex128) complex128 {
+		return complex(float64(real(w)*real(z))-imag(w)*imag(z),
+			float64(real(w)*imag(z))+imag(w)*real(z))
+	}
+	d = mul(w[2], d)
+	h = mul(w[2], h)
+	a, b, c, d = a+c, b+d, a-c, b-d
+	e, f, g, h = e+g, mul(w[1], f+h), mul(w[2], e-g), mul(w[3], f-h)
+	dst[0], dst[4] = a+e, a-e
+	dst[1], dst[5] = b+f, b-f
+	dst[2], dst[6] = c+g, c-g
+	dst[3], dst[7] = d+h, d-h
+}
+
 func radixFive(dst, src []complex128, width, stride int) {
 	const (
 		c1 = 0.30901699437494745
@@ -42,13 +74,14 @@ func radixFive(dst, src []complex128, width, stride int) {
 		s1 = 0.9510565162951535i
 		s2 = 0.5877852522924731i
 	)
+	step := 40 / width
 	for k := range width {
-		j := k * (400 / (5 * width))
+		w := &speechTwiddles[k*step]
 		a := src[k]
-		b := src[stride+k] * speechRoots[j]
-		c := src[2*stride+k] * speechRoot(2*j)
-		d := src[3*stride+k] * speechRoot(3*j)
-		e := src[4*stride+k] * speechRoot(4*j)
+		b := src[stride+k] * w[0]
+		c := src[2*stride+k] * w[1]
+		d := src[3*stride+k] * w[2]
+		e := src[4*stride+k] * w[3]
 		sum1, sum2 := b+e, c+d
 		diff1, diff2 := b-e, c-d
 		u, v := a+c1*sum1+c2*sum2, s1*diff1+s2*diff2

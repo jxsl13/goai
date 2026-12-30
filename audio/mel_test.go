@@ -88,3 +88,30 @@ func BenchmarkWhisperLogMel(b *testing.B) {
 		}
 	}
 }
+
+// A zero-padded suffix must get the same clip-wide normalization as
+// silent internal frames. A tiny nonzero tail forces the ordinary path
+// without changing any frame's float32 energy above the log floor.
+func TestWhisperPaddedSuffix(t *testing.T) {
+	for _, n := range []int{160, 1733, 16000, 16051} {
+		for _, last := range []int{0, 1, 159, 160, 199, 200, 201, n / 2, n - 1} {
+			if last >= n {
+				continue
+			}
+			x := waveform(n)
+			clear(x[last:])
+			for _, bins := range []int{80, 128} {
+				a, err := WhisperLogMel(x, bins)
+				if err != nil {
+					t.Fatal(err)
+				}
+				x[n-1] = 1e-30
+				b, err := WhisperLogMel(x, bins)
+				x[n-1] = 0
+				if err != nil || !slices.Equal(a.Storage().F32(), b.Storage().F32()) {
+					t.Fatalf("n=%d last=%d bins=%d: %v", n, last, bins, err)
+				}
+			}
+		}
+	}
+}
