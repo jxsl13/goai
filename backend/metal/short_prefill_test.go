@@ -345,13 +345,13 @@ func BenchmarkMappedProjectionTails(b *testing.B) {
 				k, n, count = 4096, 12288, 5
 			}
 			weights, _ := coldProjectionWeights(b, format, k, n, count)
-			input := make([]float32, 19*k)
+			input := make([]float32, 51*k)
 			for i := range input {
 				input[i] = float32(i*37%509-254) / 1024
 			}
 			x := profileBuffer(b, input)
-			y := profileBuffer(b, make([]float32, 19*n))
-			for _, rows := range []int{8, 9, 10, 11, 12, 13, 16, 17, 18, 19} {
+			y := profileBuffer(b, make([]float32, 51*n))
+			for _, rows := range []int{8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 32, 33, 34, 35, 48, 49, 50, 51} {
 				b.Run(fmt.Sprint(rows), func(b *testing.B) {
 					run := func() {
 						r, err := (metal.Backend{}).NewDecodeRecorder()
@@ -492,16 +492,18 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			check := func(rows int) {
 				t.Helper()
 				got := project(input[:rows*k])
-				// The packed tail precedes both full tiles. Isolate it without
+				// The packed tail precedes the full tiles. Isolate it without
 				// changing the pipeline or its floating-point reduction order.
-				if rows == 17 || rows == 18 {
+				wideTail := tc.qt != gguf.Q5_K && (rows == 33 || rows == 34 || rows == 49)
+				full := rows - rows%8
+				if rows == 17 || rows == 18 || wideTail {
 					isolated := make([]float32, rows*k)
-					copy(isolated[16*k:], input[16*k:rows*k])
+					copy(isolated[full*k:], input[full*k:rows*k])
 					tail := project(isolated)
-					if !slices.Equal(got[16*n:], tail[16*n:]) {
+					if !slices.Equal(got[full*n:], tail[full*n:]) {
 						t.Fatalf("%d rows: full tiles affected the tail", rows)
 					}
-					for i, v := range tail[:16*n] {
+					for i, v := range tail[:full*n] {
 						if v != 0 {
 							t.Fatalf("%d rows: tail leaked into full tile at %d", rows, i)
 						}
@@ -512,11 +514,11 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 					metal.CheckProjectionTail(t, tc.qt, raw, input[(rows-1)*k:rows*k], got[start:])
 					got = got[:start]
 				}
-				if k == 4096 && (rows == 10 || rows == 18) {
-					for row := rows - 2; row < rows; row++ {
+				if wideTail || k == 4096 && (rows == 10 || rows == 18) {
+					for row := full; row < rows; row++ {
 						metal.CheckProjectionTail(t, tc.qt, raw, input[row*k:(row+1)*k], got[row*n:(row+1)*n])
 					}
-					got = got[:(rows-2)*n]
+					got = got[:full*n]
 				}
 				for i, v := range got {
 					if math.Float32bits(v) != math.Float32bits(want[i]) {
@@ -527,7 +529,9 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			if aligned {
 				// These widths also qualify for row-major expansion.
 				// Check both output grids at the direct crossover.
-				check(128)
+				for _, rows := range []int{33, 34, 49, 128} {
+					check(rows)
+				}
 				return
 			}
 			// Cover every partial tile and both the shared and split paths.
@@ -541,7 +545,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				check(rows)
 			}
 			// Ragged output widths cannot use the row-major MPS path.
-			for _, rows := range []int{129, 159, 191, 224, 255, 256, 257, 511} {
+			for _, rows := range []int{129, 159, 161, 162, 177, 191, 224, 255, 256, 257, 511} {
 				check(rows)
 			}
 		})

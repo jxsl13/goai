@@ -8466,6 +8466,10 @@ static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad, boo
 // Other formats and larger batches use at most two.
 static uint16_t short_tail_rows(int m, int k, int n, int qt) {
     if ((m == 11 || m == 12) && qt == 1000 && k >= 4096 && n >= 1024 && n % 8 == 0) return m - 8;
+    // Five and seven tiles run as a single compact slice. Spend the
+    // last weight load on dot products only where they beat padding.
+    if ((qt == 12 || qt == 14) && k >= 2048 && n >= 1024 &&
+        (m == 33 || m == 34 || m == 49)) return m % 8;
     if (m == 9 || m == 17) return 1;
     if (m != 10 && m != 18) return 0;
     if (k >= 4096 && n >= 1024) return 2;
@@ -8597,9 +8601,9 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
             });
         });
     }
-    // A sliced MLX4 projection used matrix accumulation for every row
+    // A sliced MLX4 or wide K-quant projection used matrix accumulation for every row
     // before splitting. A partial tile in a remainder must not switch to a dot.
-    const bool matrixRemainder = mlx4 && xOffset != 0;
+    const bool matrixRemainder = xOffset != 0 && (mlx4 || m > 32);
     const uint16_t tail = mapped && gDeviceIsM2Pro && !matrixRemainder ? short_tail_rows(m, k, n, qt) : 0;
     id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad, tail);
     if (!pack) return NO;
@@ -8618,7 +8622,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
 
     // Reuse storage within a command buffer. Independent recorders can encode
     // concurrently and a pending command keeps its own activation storage alive.
-    size_t bytes = (size_t)(tail && tiles == 3 ? m : packedTiles * 8) * k * sizeof(uint16_t);
+    size_t bytes = (size_t)(tail && tiles >= 3 ? m : packedTiles * 8) * k * sizeof(uint16_t);
     id<MTLBuffer> packed = recorder_prefill_scratch(rec, M2PackedProjection, bytes);
     if (!packed) return NO;
 
