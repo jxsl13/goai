@@ -9529,3 +9529,159 @@ and group boundaries, including the final two channels.
 go test ./backend/metal -run '^TestMLX4(TailSchedule|ShortPrefill|SharedActivationPack)$' -count=1
 go test ./backend/metal -run '^$' -bench '^BenchmarkMappedProjectionTails$/^MLX4$' -benchtime=300ms
 ```
+
+## Extending MLX4 beyond ten rows
+
+Compare `bd04e6dd6` on a 19-core M2 Pro, Go 1.27.5, with
+Qwen3.5-9B-4bit. The [ten-row experiment](#ten-row-mlx4-projection)
+did not mature an eleven-stream timing bucket. Changing the sweep
+to 10, 11, 12 and 16 clients exposes the next admission decision.
+
+### Test the whole range in one build
+
+One eight-token matrix tile leaves three active rows at eleven
+streams. Computing two full tiles per 64-input quantization group
+increased an exploratory eleven-stream run from 164 to 172
+aggregate tokens/s. Ten streams were already above 180. Try
+the same full tile with three trailing dot products instead.
+Then remeasure twelve streams. Optimizing only eleven rows can
+move the rejection to twelve.
+
+For MLX4 projections with at least 4096 inputs, at least 1024
+outputs and a complete final eight-output group, keep three or
+four trailing rows in the adjacent packing slot. Accumulate
+each pair of input channels with two vector multiply-adds.
+Compiling a three-component accumulator separately yielded
+about 188 tokens/s at eleven streams versus 182 with a padded
+four-component accumulator in an early experiment. Use the same
+64-input loop with a second matrix tile for the remaining rows
+through sixteen. Preserve the matrix path for sliced remainders.
+The extra three- and four-row pipeline entries have distinct
+cache keys. Keep the existing admission and sampling rules.
+
+### Four-round serving comparison
+
+Use the preceding automatic protocol with eight input tokens,
+eight greedy outputs, a barrier per burst, exact repeats and
+five-token extensions. Each round visits 10, 11, 12 and 16
+clients in order. Continue the burst index across four rounds.
+Launch parent, revision, revision, parent with isolated homes.
+Every plan chose 16 slots. The first revision was provisional.
+Both parents and the other revision used fresh calibration.
+
+Report median milliseconds from earliest submission for rounds
+three and four, four bursts per build and cell. All cold requests
+in the table missed the cache. Every repeat and extension reused
+tokens. The 1176 paired response texts across all rounds matched.
+
+| Clients | Stage | Everyone has text | All finished |
+| --- | --- | ---: | ---: |
+| 10 | Repeat | 69.5 → 69.8 | 449.6 → 450.1 |
+| 11 | Cold | 683.4 → 276.9 | 891.2 → 686.9 |
+| 11 | Repeat | 492.4 → 75.6 | 680.1 → 484.0 |
+| 11 | Extend | 634.5 → 246.4 | 822.2 → 656.5 |
+| 12 | Cold | 689.8 → 288.1 | 926.9 → 723.3 |
+| 12 | Repeat | 487.7 → 79.4 | 723.8 → 515.0 |
+| 12 | Extend | 655.2 → 250.2 | 892.6 → 686.5 |
+| 16 | Cold | 777.7 → 384.7 | 1091.8 → 855.8 |
+| 16 | Repeat | 504.7 → 85.2 | 821.3 → 558.0 |
+| 16 | Extend | 730.8 → 310.2 | 1049.2 → 785.7 |
+
+In the fresh-only pair the repeat medians until everyone saw
+text were 477.7 → 75.6 ms at eleven clients, 487.1 → 79.7 ms
+at twelve and 500.3 → 85.7 ms at sixteen. The baseline's first
+eleven-client repeat was already under 85 ms in both launches.
+The large difference appears after online timing updates.
+
+### Fixed-width throughput and accuracy
+
+Repeat the [four-token greedy protocol](#decode-and-first-text)
+with 16 slots and 2048 positions per slot on the same checkpoint.
+Run every width from ten through sixteen in order. Use the same
+two launch pairs as above. Report median aggregate output tokens/s
+over two processes per build.
+
+| Streams | Parent | Revision |
+| ---: | ---: | ---: |
+| 10 | 183.29 | 183.40 |
+| 11 | 163.51 | 188.14 |
+| 12 | 176.49 | 194.11 |
+| 13 | 189.94 | 199.46 |
+| 14 | 202.65 | 212.75 |
+| 15 | 215.30 | 225.34 |
+| 16 | 227.82 | 238.45 |
+
+All 3640 paired greedy IDs matched, including warmup, and all
+final logits were finite. The final logits at ten and thirteen
+through sixteen matched bit for bit. At eleven and twelve, the
+last three and four rows respectively changed reduction order.
+In the retained dumps those were the only rows that differed.
+Maximum relative L2 error against the parent was 0.000947.
+All top tokens agreed.
+
+Alternate widths in `TestMLX4TailSchedule` to exercise pipeline
+reuse. Compare full tiles and the incomplete output group fallback
+exactly with a 24-row matrix projection. For each new dot row
+use a float64 reference with the same half operands. Maximum
+relative L2 error was 0.000000901 across 28 checks. One-hot inputs
+select individual weights at group and band boundaries. Guard
+rows check the last write. Run the existing 9B dense and 35B
+routed checks. All 602 dense vocabulary comparisons kept their
+top token with maximum total variation 0.000985. The routed
+merged expert tail test also passed.
+
+```sh
+go test ./backend/metal -run '^TestMLX4(TailSchedule|ShortPrefill|SharedActivationPack)$' -count=1
+GOAI_TEST_MLX_QWEN35_9B="$MLX" GOAI_TEST_MLX_QWEN36_35B="$MODEL35" go test ./nlp/gpu -run '^Test(DenseMLX(ShortPrompt|PromptPeers)|MLX4MergedExpertTail)$' -count=1 -v
+```
+
+### Warm the control pipelines
+
+Use five rotating 4096-to-12288 MLX4 matrices per iteration.
+Warm each width before starting the timer and copy the same
+benchmark file to the parent. Run revision, parent, parent,
+revision. An initial run without explicit warmup put 18 rows
+at 2.405 → 2.688 ms and 19 at 3.015 → 2.712 ms. Remeasure both
+controls since neither width uses this specialization.
+
+| Rows | Parent ms | Revised ms |
+| ---: | ---: | ---: |
+| 10 | 1.600 | 1.601 |
+| 11 | 2.005 | 1.678 |
+| 12 | 2.019 | 1.792 |
+| 13 | 2.018 | 1.929 |
+| 16 | 2.022 | 1.932 |
+| 17 | 2.198 | 2.196 |
+| 18 | 2.404 | 2.403 |
+| 19 | 2.712 | 2.708 |
+
+In the same launch order, repeat the fixed-width decoder protocol
+at 16–19 streams with 24 slots. The 18-stream median moved from
+216.23 to 215.83 tokens/s. The initial 18-row regression did
+not reproduce in either warm projections or model throughput.
+
+```sh
+go test ./backend/metal -run '^$' -bench '^BenchmarkMappedProjectionTails$/^MLX4$' -benchtime=500ms
+```
+
+### Trace all six transitions
+
+Use one additional automatic diagnostic launch per build. Log
+the estimated steps, sample counts and decision for each candidate
+above ten streams. Repeat the serving protocol with all widths
+from ten through sixteen in order. Both plans had 16 slots.
+At the first mature ten-to-eleven decision, ten active sequences
+had 120 positions and the candidate needed 13. The parent
+estimated 54.54 and 67.16 ms, the revision 54.39 and 58.47 ms.
+The parent rejected 247 attempts at ten active streams. The
+revision admitted across all six transitions after their timing
+buckets matured and recorded no rejections in this run.
+
+One of 1092 paired diagnostic texts differed. Replay the extension
+for burst 16, client zero, using the native token capture and
+[paired reference check](inference-correctness.md#score-the-first-differing-greedy-token).
+The parent matched float32 MLX-LM. The revised output selected
+token 14791 at position six, second to token 279 by 0.002342
+logits. Both builds reproduced that runner-up with 8, 10, 11
+and 12 clients under fixed slots. The diagnostic does not
+isolate the cause of the original difference.

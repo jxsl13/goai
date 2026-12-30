@@ -1870,6 +1870,12 @@ Compare complete output and response time in both cases.
      then restore the wider mix. Compare equal slot plans and
      cache hits before attributing latency to scheduling.
      [Ten-row MLX4 projection](perf-notes-calibration.md#ten-row-mlx4-projection).
+163. After optimizing a partial tile, test every remaining width
+     through the next full tile in the same binary. A faster width
+     raises the throughput required to admit its neighbor. Compare
+     full-tile and trailing-dot schedules, check single-channel
+     indexing and bound the error on each changed row independently.
+     [Extending MLX4 beyond ten rows](perf-notes-calibration.md#extending-mlx4-beyond-ten-rows).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

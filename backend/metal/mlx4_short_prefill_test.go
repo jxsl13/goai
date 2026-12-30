@@ -520,7 +520,7 @@ func TestMLX4TailSchedule(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer weight.Close()
-		input := make([]float32, 18*k)
+		input := make([]float32, 24*k)
 		for i := range input {
 			input[i] = rng.Float32() - .5
 		}
@@ -534,25 +534,45 @@ func TestMLX4TailSchedule(t *testing.T) {
 				t.Fatalf("inputs %d rows %d: different results across packing layouts", k, rows)
 			}
 		}
+		// A 24-row projection uses matrix accumulation throughout.
+		// Compare all unchanged rows exactly and each new trailing dot
+		// with a float64 product of the same rounded operands.
+		wantMatrix := project(input, 24)
+		for _, rows := range []int{11, 12, 13, 16, 12, 11} {
+			got := project(input, rows)
+			full := rows
+			if rows <= 12 && n%8 == 0 {
+				full = 8
+			}
+			if !slices.Equal(got[:full*n], wantMatrix[:full*n]) {
+				t.Fatalf("inputs %d rows %d: changed a matrix row", k, rows)
+			}
+			for i := full; i < rows; i++ {
+				CheckProjectionTail(t, gguf.MLX4, raw, input[i*k:(i+1)*k], got[i*n:(i+1)*n])
+			}
+		}
 		// A one-hot input selects an exact rounded weight. Cross the
 		// 32-input bands and 64-input groups, then exercise both nibbles
-		// of the very last code byte in the two trailing rows.
-		columns := [...]int{0, 1, 31, 32, 63, 64, k - 65, k - 64, k - 2, k - 1}
-		clear(input)
-		for i, col := range columns {
-			input[i*k+col] = 1
-		}
-		got := project(input, len(columns))
-		rowBytes := len(raw) / n
-		for _, row := range []int{0, n / 2, n - 1} {
-			decoded, err := gguf.Dequantize(raw[row*rowBytes:(row+1)*rowBytes], gguf.MLX4, k)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := decoded.Cast(tensor.F16).Cast(tensor.F32).Storage().F32()
+		// of the last code byte in each tail layout.
+		for _, rows := range []int{10, 11, 12} {
+			columns := []int{0, 1, 31, 32, 63, 64, k - 65, k - 64, k - 33, k - 32}
+			columns = append(columns[:rows-2], k-2, k-1)
+			clear(input)
 			for i, col := range columns {
-				if v := got[i*n+row]; v != want[col] {
-					t.Fatalf("inputs %d token %d output %d: got %g, want weight[%d]=%g", k, i, row, v, col, want[col])
+				input[i*k+col] = 1
+			}
+			got := project(input, len(columns))
+			rowBytes := len(raw) / n
+			for _, row := range []int{0, n / 2, n - 1} {
+				decoded, err := gguf.Dequantize(raw[row*rowBytes:(row+1)*rowBytes], gguf.MLX4, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := decoded.Cast(tensor.F16).Cast(tensor.F32).Storage().F32()
+				for i, col := range columns {
+					if v := got[i*n+row]; v != want[col] {
+						t.Fatalf("inputs %d token %d output %d: got %g, want weight[%d]=%g", k, i, row, v, col, want[col])
+					}
 				}
 			}
 		}

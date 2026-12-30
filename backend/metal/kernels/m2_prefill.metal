@@ -613,17 +613,23 @@ inline float2 low_k_pair(device const uchar *block, uint band, uint part, ushort
     return scale * v - minimum;
 }
 
-// One complete 8-row matrix and two trailing dots. Process a 64-input
-// MLX4 group per iteration to keep only two activation bands live.
-inline void project_mlx4_ten(device const half2 *x, device const uchar *weight,
+// One MLX4 group spans two 32-input bands. After the first eight
+// tokens, trailingRows selects two to four dots or a second tile (0).
+// Keep three- and four-row accumulators distinct so the three-row
+// specialization never carries a fourth lane through the inner loop.
+template<ushort trailingRows>
+inline void project_mlx4_tiles(device const half2 *x, device const uchar *weight,
                              device float *out, constant Shape &s, uint row,
                              ushort lane, ushort column) {
     auto total = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    auto high = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
     float2 extra = 0.f;
+    float3 triple = 0.f;
+    float4 quad = 0.f;
     device const uint *parameters = (device const uint *)(weight + s.inputs / 2);
     device const uchar *codes = weight + column / 2;
-    // Each 32-input band starts with 32 matrix vectors. Its two trailing
-    // rows occupy four vectors each in the adjacent slot.
+    // Each 32-input band starts with 32 matrix vectors. Trailing rows
+    // occupy four vectors each in the adjacent slot.
     device const uint4 *matrix = (device const uint4 *)x + lane;
     device const uint4 *tails = (device const uint4 *)x + column / 2;
     const uint groups = s.inputs / 64;
@@ -634,7 +640,16 @@ inline void project_mlx4_ten(device const half2 *x, device const uchar *weight,
         float bias = as_type<float>(p & 0xffff0000u);
         #pragma clang loop unroll(full)
         for (ushort band = 0; band < 2; band++) {
-            uint4 full = matrix[64 * band];
+            uint4 full = matrix[(trailingRows >= 3 ? 128 * group : 0) + 64 * band];
+            uint4 x0, x1, x2, x3;
+            if (trailingRows >= 3) {
+                x0 = tails[64 * band + 32];
+                x1 = tails[64 * band + 36];
+                x2 = tails[64 * band + 40];
+                if (trailingRows == 4) x3 = tails[64 * band + 44];
+            }
+            uint4 second;
+            if (trailingRows == 0) second = matrix[64 * band + 32];
             TailInputs trailing;
             #pragma clang loop unroll(full)
             for (ushort part = 0; part < 4; part++) {
@@ -647,17 +662,52 @@ inline void project_mlx4_ten(device const half2 *x, device const uchar *weight,
                 w.thread_elements()[1] = pair.y;
                 a.thread_elements()[0] = input.x;
                 a.thread_elements()[1] = input.y;
-                trailing.accumulate(tails, band, 0, part, 2, pair, extra);
+                if (trailingRows == 0) {
+                    half2 value = as_type<half2>(second[part]);
+                    simdgroup_half8x8 right;
+                    right.thread_elements()[0] = value.x;
+                    right.thread_elements()[1] = value.y;
+                    simdgroup_multiply_accumulate(high, w, right, high);
+                } else if (trailingRows >= 3) {
+                    half2 u = as_type<half2>(x0[part]);
+                    half2 v = as_type<half2>(x1[part]);
+                    half2 z = as_type<half2>(x2[part]);
+                    if (trailingRows == 3) {
+                        triple = fma(float3(float(pair.x)), float3(u.x, v.x, z.x), triple);
+                        triple = fma(float3(float(pair.y)), float3(u.y, v.y, z.y), triple);
+                    } else {
+                        half2 t = as_type<half2>(x3[part]);
+                        quad = fma(float4(float(pair.x)), float4(u.x, v.x, z.x, t.x), quad);
+                        quad = fma(float4(float(pair.y)), float4(u.y, v.y, z.y, t.y), quad);
+                    }
+                } else {
+                    trailing.accumulate(tails, band, 0, part, 2, pair, extra);
+                }
                 simdgroup_multiply_accumulate(total, w, a, total);
             }
         }
         if (group + 1 < groups) {
-            matrix += 128;
+            if (trailingRows < 3) matrix += 128;
             tails += 128;
             codes += 32;
         }
     }
-    store_tail(out, s, extra, row, column, 2);
+    if (trailingRows >= 3) {
+        float4 dots = trailingRows == 3 ? float4(triple, 0.f) : quad;
+        dots += simd_shuffle_xor(dots, 1);
+        dots += simd_shuffle_xor(dots, 8);
+        if (column == 0) {
+            out[8ul * s.outputs + row] = dots.x;
+            out[9ul * s.outputs + row] = dots.y;
+            out[10ul * s.outputs + row] = dots.z;
+            if (trailingRows == 4) out[11ul * s.outputs + row] = dots.w;
+        }
+    } else if (trailingRows == 0) {
+        if (column + 8 < s.tokens) out[ulong(column + 8) * s.outputs + row] = high.thread_elements()[0];
+        if (column + 9 < s.tokens) out[ulong(column + 9) * s.outputs + row] = high.thread_elements()[1];
+    } else {
+        store_tail(out, s, extra, row, column, 2);
+    }
     if (row < s.outputs) {
         out[ulong(column) * s.outputs + row] = total.thread_elements()[0];
         out[ulong(column + 1) * s.outputs + row] = total.thread_elements()[1];
@@ -686,8 +736,13 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     // MLX4 can start its independent tail dot before the matrix multiply
     // even with just one full tile. Other formats keep their previous order.
     bool mlxTail = mlx4Prefill && tokenTiles == 2 && tail != 0;
-    if (mlxTail && tail == 2 && !ragged) {
-        project_mlx4_ten(x, mlx4Row, out, s, row, lane, pos.y);
+    if (mlx4Prefill && tokenTiles == 2 && wideSum && !ragged && tail != 1) {
+        switch (tail) {
+            case 2: project_mlx4_tiles<2>(x, mlx4Row, out, s, row, lane, pos.y); break;
+            case 3: project_mlx4_tiles<3>(x, mlx4Row, out, s, row, lane, pos.y); break;
+            case 4: project_mlx4_tiles<4>(x, mlx4Row, out, s, row, lane, pos.y); break;
+            default: project_mlx4_tiles<0>(x, mlx4Row, out, s, row, lane, pos.y); break;
+        }
         return;
     }
     bool tailFirst = (tail && tokenTiles == 3) || mlxTail;
