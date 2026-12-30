@@ -1165,6 +1165,10 @@ func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 			cases = append(cases, slices.Repeat([]int{n}, 16))
 		}
 		cases = append(cases, slices.Repeat([]int{12}, 12), slices.Repeat([]int{8, 9, 10, 12}, 4))
+		for n := 13; n <= 32; n++ {
+			cases = append(cases, slices.Repeat([]int{n}, 16))
+		}
+		cases = append(cases, slices.Repeat([]int{16}, 9), slices.Repeat([]int{13, 17, 24, 32}, 4))
 	}
 	for round, lengths := range cases {
 		var groups [][]int32

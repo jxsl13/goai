@@ -6423,3 +6423,131 @@ Median first text for all on affected natural prompts was 478.0 ms.
 go test -race ./nlp/gpu -run '^TestDense(Burst|PeerScoring)|^TestQwen35MLX4Gates$' -count=10
 GOAI_TEST_MLX_QWEN35_9B="$MLX" GOAI_TEST_IQ4_XS_QWEN35_9B="$IQ" go test ./nlp/gpu -run '^TestDense(MLX|IQ4XS)PromptPeers$' -count=1 -v
 ```
+
+## Full prefill window for dense 9B MLX4
+
+Compare `441410fd2` on a 19-core M2 Pro, Go 1.27.5, with
+Qwen3.5-9B-4bit. After the [eleven-row change](perf-notes-calibration.md#extending-mlx4-beyond-ten-rows),
+retest the [previous 12-token boundary](#collecting-9b-mlx4-and-iq4_xs-prefixes).
+The decoder can keep 16 streams busy, yet the 112-row scoring
+budget stopped collection at eight clients for 13-token inputs
+and three clients for 32-token inputs.
+
+For this layout the scheduler can prefill up to 16 prefixes and
+score their last tokens separately. Estimate arrivals from the
+512-row Metal tile when the first prompt has at most 32 tokens
+and at least nine clients fit the configured budgets. Sixteen
+32-token requests need 496 prefix rows. Keep the 112-row joint
+scoring limit, the actual slot and token budgets and the existing
+admission checks. The first request after a quiet second still
+starts immediately. Smaller bursts may wait an additional 2.5 ms
+after a second request arrives. At 33 tokens keep the original
+target. IQ4_XS and Q4_K retain their previous rules.
+
+### Synthetic boundary sweep
+
+Use the [short prompt seed formula](#cold-q4_k-prompt-bursts),
+16 simultaneous clients and eight greedy outputs. Run
+`-np 16 --calibrate off --spec-type none --no-mmproj`. Sweep
+12, 13, 16, 17, 20, 24, 28, 32 and 33 input tokens twice per
+process, continuing the burst index. Launch parent, candidate,
+candidate, parent. Each request reported zero cached tokens.
+The candidate used a literal 32-token bound. The final code
+derives it from tile size and maximum peer count.
+
+Median milliseconds from earliest submission follow. The middle
+row covers 28 bursts per build. Each control covers four bursts.
+
+| Tokens per client | Everyone has text | All finished |
+| --- | ---: | ---: |
+| 12 | 599.1 → 599.1 | 1072.1 → 1071.6 |
+| 13–32 | 1389.1 → 857.0 | 1702.2 → 1330.6 |
+| 33 | 1731.8 → 1715.2 | 2177.5 → 2173.3 |
+
+Of 576 paired texts, two differed. Both were client one of burst
+12, a 17-token input. Both candidate outputs matched independent
+float32 MLX-LM with a fresh cache. For every length from 13 to
+32 compare grouped prefix prefill, final scoring and restored
+sampling rows with independent requests. Include nine 16-token
+prompts and a mixed burst repeating lengths 13, 17, 24 and 32.
+All 1040 comparisons including existing cases kept their top
+token with maximum total variation 0.000985.
+
+```sh
+GOAI_TEST_MLX_QWEN35_9B="$MLX" go test ./nlp/gpu -run '^TestDenseMLXPromptPeers$' -count=1 -v
+go test -race ./nlp/gpu -run '^TestDense(Burst|PeerScoring)' -count=10
+```
+
+### Natural prompts through 33 tokens
+
+Repeat the [same-weight natural prompt comparison](#same-weight-natural-prompts)
+with the final executable. Use the same 16 place names. Append
+successive words of “is the capital of which country and what is
+its population today and how many people live in the largest city
+in that country and which major languages are spoken there now”.
+Check every input against the tokenizer and the oMLX tokenize
+endpoint. Warm up on the longest Paris prompt, then run the
+nine lengths in the same order as the synthetic sweep.
+
+Disable caching and check the reported input and output lengths
+and zero cache hits. Run parent, revision, oMLX, oMLX, revision,
+parent. oMLX 0.8.9 loaded its vision-language engine. GoAI used
+`--no-mmproj`. These are streaming HTTP measurements, including
+scheduling and server overhead. The table covers the affected
+lengths only, 28 bursts and 448 responses per server.
+
+| Server | Everyone has text (ms) | All finished (ms) | Exact float32 MLX-LM texts |
+| --- | ---: | ---: | ---: |
+| GoAI parent | 1365.7 | 1683.6 | 444/448 |
+| GoAI revision | 838.8 | 1310.8 | 444/448 |
+| oMLX | 4128.7 | 4538.0 | 124/448 |
+
+Removing one leading space from the reference accounts for 283
+more oMLX texts. Another 41 differed further. All 576 GoAI texts
+including controls matched across builds. Both builds agreed with
+the float32 reference on 572.
+
+### Automatic 9B prefill sweep
+
+Repeat the synthetic method with fresh homes, automatic calibration
+and `--no-mmproj`. Launch revision, parent, parent, revision. Each
+launch selected 16 slots and 512 prefill rows. Repeat the following
+(client count, prompt length) sequence twice with fresh IDs, exact
+repeats and five-token extensions.
+
+```text
+(8,20) (9,16) (12,20) (16,12) (16,13) (16,16)
+(16,17) (16,20) (16,24) (16,28) (16,32) (16,33)
+```
+
+Exclude the eight-client control and the 12- and 33-token controls
+from the table. Each stage covers 36 bursts per build. All 532
+cold requests missed the cache. All repeats and extensions reused
+tokens. Report median milliseconds from earliest submission.
+
+| Stage | Everyone has text | All finished |
+| --- | ---: | ---: |
+| Cold | 1161.0 → 721.4 | 1491.0 → 1193.3 |
+| Repeat | 87.2 → 85.6 | 559.1 → 558.0 |
+| Extend | 310.5 → 311.4 | 784.1 → 784.9 |
+
+The nine-client repeat took 62.5 → 66.2 ms until everyone saw
+text over four bursts per build. At 16 clients the 12-token cold
+control took 567.7 → 567.3 ms and the 33-token cold control took
+1714.9 → 1716.4 ms.
+
+Across all stages and controls 2070 of 2076 paired texts matched.
+Two differences came from the same 24-token cold input in both
+launch pairs. Four came from the 33-token control, where both
+builds produced both texts. Use the [paired decision method](inference-correctness.md#score-the-first-differing-greedy-token)
+with the native completion endpoint and 16 and 13 clients.
+Match the captured token sequences to the original text hashes.
+The following rows include the fixed-slot discrepancy above.
+Burst and client indices start at zero. Output positions start at
+one. Each alternative ranked second under float32 replay.
+
+| Sweep | Burst | Client | Inputs | First unequal output | Reference margin | Reference matched |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Fixed | 12 | 1 | 17 | 3 | 0.001011 | Revision |
+| Automatic | 8 | 12 | 24 | 1 | 0.001297 | Parent |
+| Automatic | 23 | 0 | 33 | 6 | 0.002936 | One launch of each build |
