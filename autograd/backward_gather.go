@@ -5,6 +5,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/hostmoe"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -73,4 +74,114 @@ func (t *Tape) backwardGatherGroup(last int, uses gradientUses) (int, error) {
 		t.nodes[i] = node{}
 	}
 	return len(ids), nil
+}
+
+// sharedScatter accumulates directly into a private gradient of a leaf
+// embedding table. Borrowed gradients, including checkpoint seeds, stay
+// on the ordinary path. After a fallback the result may be shared.
+func (t *Tape) sharedScatter(n node, g *tensor.Tensor, uses gradientUses, use gradientUse) (bool, error) {
+	table, ids := n.inputs[0], n.inputs[1]
+	dst := t.grads[table]
+	first := use.gather == sharedGather
+	// If positions outnumber table elements the index chains alone
+	// can cost more memory than the original scatter.
+	if (first && dst != nil) || (!first && dst == nil) ||
+		!hostmoe.SupportsPackedRouting(t.exec, table) ||
+		ids.Device() != tensor.CPU() || g.Device() != tensor.CPU() || g.Dtype() != table.Dtype() ||
+		table.Ndim() != 2 || ids.Ndim() != 1 || g.Ndim() != 2 || g.Shape()[0] != ids.Numel() ||
+		g.Shape()[1] != table.Shape()[1] || !g.IsContiguous() || ids.Numel() > table.Numel() {
+		use.gather = otherUse
+		uses[table] = use
+		return false, nil
+	}
+	if first {
+		dst = tensor.New(table.Dtype(), table.Shape())
+		t.grads[table] = dst
+	} else if use.gather == privateTranspose {
+		// Dense addition adds positive zero even to untouched rows.
+		// Preserve that behavior for signed zero and signaling NaNs.
+		if table.Dtype() == tensor.F32 {
+			addScatterZero(dst.Storage().F32())
+		} else {
+			addScatterZero(dst.Storage().F64())
+		}
+	}
+	use.gather = privateScatter
+	uses[table] = use
+	rows, d := table.Shape()[0], table.Shape()[1]
+	var err error
+	if table.Dtype() == tensor.F32 {
+		err = scatterLookup(dst.Storage().F32(), g.Storage().F32()[g.Offset():][:g.Numel()], ids, rows, d, first)
+	} else {
+		err = scatterLookup(dst.Storage().F64(), g.Storage().F64()[g.Offset():][:g.Numel()], ids, rows, d, first)
+	}
+	if err != nil {
+		return true, fmt.Errorf("autograd: VJP %v: %w", n.op, err)
+	}
+	return true, nil
+}
+
+// Each individual lookup sums its repeated IDs before the tape adds
+// that lookup to the running gradient. Group positions by row without
+// changing either reduction order. Only one scratch row is needed.
+func scatterLookup[T float32 | float64](dst, g []T, ids *tensor.Tensor, rows, d int, first bool) error {
+	count := ids.Numel()
+	if first {
+		for i := range count {
+			row := int(ids.AtF64(i))
+			if row < 0 || row >= rows {
+				return fmt.Errorf("embed-backward index %d out of range [0,%d)", row, rows)
+			}
+			addLookupRow(dst[row*d:][:d], g[i*d:][:d])
+		}
+		return nil
+	}
+	// Linked lists use one-based positions so zero terminates a chain.
+	heads := make(map[int]int, min(rows, count))
+	next := make([]int, count)
+	for i := count - 1; i >= 0; i-- {
+		row := int(ids.AtF64(i))
+		if row < 0 || row >= rows {
+			return fmt.Errorf("embed-backward index %d out of range [0,%d)", row, rows)
+		}
+		next[i] = heads[row]
+		heads[row] = i + 1
+	}
+	var tmp []T
+	for row, head := range heads {
+		out := dst[row*d:][:d]
+		if next[head-1] == 0 {
+			addLookupRow(out, g[(head-1)*d:][:d])
+			continue
+		}
+		if tmp == nil {
+			tmp = make([]T, d)
+		} else {
+			clear(tmp)
+		}
+		for pos := head; pos != 0; pos = next[pos-1] {
+			addLookupRow(tmp, g[(pos-1)*d:][:d])
+		}
+		addLookupRow(out, tmp)
+	}
+	return nil
+}
+
+func addLookupRow[T float32 | float64](dst, g []T) {
+	for j, v := range g {
+		dst[j] = T(float64(dst[j]) + float64(v))
+	}
+}
+
+func addScatterZero[T float32 | float64](dst []T) {
+	work := func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			dst[i] += 0
+		}
+	}
+	if len(dst) < 1<<16 {
+		work(0, len(dst))
+		return
+	}
+	parallel.Rows(len(dst), work)
 }
