@@ -11173,3 +11173,136 @@ client 6 at nine tokens, CPU ranked ID 659 ahead of 16 by
 17, client 2 at thirteen tokens, CPU ranked ID 220 ahead of
 18 by 0.001040 logits. llama.cpp agreed with the parent.
 Thirteen tokens falls outside the changed window.
+
+## Grouped attention for short appends
+
+At `f77eec03e`, 15 rows after a long retained prefix could
+use [shared prefix attention](perf-notes-shared-prefix.md).
+At 16 rows the paged kernel instead staged keys independently
+for each query head. A second jump at 33 rows added another
+32-row tile. Measure both sides with one sequence. Several
+concurrent clients can hide a shortage of GPU work.
+
+On M2 Pro, group four query heads per KV load when the number
+of query heads per KV head is divisible by four. Stage 64 rows
+in binary16 and accumulate in float32. Each group covers 16
+positions. Split the prefix across more threadgroups to keep
+the GPU occupied. Bound the partial results by the existing
+scratch limit and keep at least 64 prefix keys per partition.
+
+Only change paged F16 at head width 128 with at least 1,024
+retained tokens. A second partially filled group can cost more
+than it saves. Group 33–48 queries, plus exactly 16 queries with at
+least 2,048 retained tokens. Full tiles, short contexts, local
+windows that exclude prefix keys and quantized KV retain their
+previous dispatch.
+
+### Compare attention kernels
+
+Use Go 1.27.5 on a 19-core M2 Pro. Record four calls per
+command buffer and wait for completion. Divide elapsed time
+by four. Use 32 query and eight KV heads at width 128, or 16
+and four at width 256. Fill a single 8,192-token slab with
+zeros and use consecutive positions in the same slot.
+
+Screen prefixes 1,024, 2,048 and 7,936 with query counts
+16, 17, 20, 24, 25, 28, 31, 32, 33, 40, 47, 48, 49, 56, 63,
+64, 65, 80, 96, 112 and 128. Compare direct attention,
+grouped 32- and 64-row tiles and different partition counts.
+For the screening grid run candidate, parent, parent, candidate.
+Take the median of five measurements after one warmup, then
+the median across the two launches. All 14 changed shapes at width 128 improved, with a median
+speedup of 1.30×. An experimental width 256 path improved
+45 shapes by a median 1.32×. It was excluded after replay. Times below are microseconds per layer.
+
+| Width | Prefix | Queries | Parent | Screen |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 2048 | 16 | 555 | 377 |
+| 128 | 7936 | 16 | 2024 | 1113 |
+| 128 | 7936 | 40 | 3828 | 2752 |
+| 256 | 1024 | 33 | 918 | 679 |
+| 256 | 7936 | 16 | 3097 | 1329 |
+| 256 | 7936 | 40 | 5858 | 4880 |
+
+The width 256 screen changed one of 44 four-token replies on
+Qwen3.5-9B-Q4_K_M. Use the single-client protocol below with
+a 4,096-token prefix and lengths 15, 16, 17, 24, 32, 33, 40,
+48, 57, 63 and 64 for four passes. Pass 3 at 17 tokens
+diverged despite matching cache counts. Keep width 256 on
+the parent dispatch. All 44 texts matched when replayed with
+the final width 128 change alone.
+
+The committed benchmark covers a smaller boundary grid and
+includes 15 rows. The correctness test compares nonzero
+reordered pages with dense attention to absolute error
+0.000002 and checks the recorded kernel, neighboring compact
+rows and both inline and buffer-backed slab addresses.
+
+```sh
+go test ./backend/metal -run '^TestPagedFlashAttentionReorderedSlabs$' -count=1
+go test ./backend/metal -run '^$' -bench '^BenchmarkPagedPromptAppend$' -benchtime=5x -count=2
+```
+
+### Single-client continuation
+
+Use the [Qwen3 Q4_K_M checkpoints](#short-qwen3-prompt-groups)
+with streaming completions, temperature zero, repeat penalty
+one, four outputs, EOS ignored and prompt caching enabled.
+Make a 187-ID block using the
+[short suffix sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+by continuing the cycle to 187. Repeat the block and truncate
+to 7,168 IDs. Prime the cache with this prefix and ID 13.
+
+On each turn append a fresh suffix to the original prefix.
+For zero-based pass r and length L use ID `1000 + 100*r + L`,
+the first L−2 IDs below and ID 13. Include all passes in
+response checks. Discard pass zero for timings.
+
+```text
+2 5805 15015 271 58 20077 5674 9251 2349 1074 5039 877 4291 87
+3122 16 18 24712 2075 37825 33902 36879 2805 72 32814 3359 58659
+14784 7025 7 2349 1074 5039 877 4291 87 3122 16 18 24712 2075
+37825 33902 36879 2805 72 32814 8 271 32 5805 15141 11 2400
+1284 37424 14791 6522 25 74451 11 2979
+```
+
+For the initial screen with calibration and speculation off,
+one slot and 8,192
+unified KV tokens, visit lengths 16, 17, 32, 33, 34, 40,
+41, 47, 48, 49, 50, 63 and 64 for four passes. Reverse
+the build order between models. All 104 pairs matched on
+text and recovered exactly 7,168 rows. At 40 tokens the
+median time to first text fell from 197 to 162 ms on 4B
+and from 252 to 213 ms on 8B. At 64 tokens the unchanged
+4B path went from 228 to 231 ms.
+
+Repeat with fresh automatic calibration on GoAI and with
+llama-server build 10566 using one slot, 8,192 unified KV
+tokens, full GPU offload and flash attention. Both automatic
+GoAI plans selected 16 slots. Send one request at a time.
+Visit lengths 15, 16, 17, 33, 34, 36, 39, 44, 48 and 49 in
+order for five passes. Rerun the final build after the parent
+and peer measurements. Each triple gives median milliseconds to first text
+on parent, revision and llama.cpp respectively.
+
+| Suffix | Qwen3-4B | Qwen3-8B |
+| ---: | ---: | ---: |
+| 15 | 75.2 / 74.3 / 156.7 | 97.8 / 104.6 / 202.9 |
+| 16 | 101.9 / 74.2 / 162.1 | 125.2 / 100.8 / 209.1 |
+| 17 | 107.1 / 107.0 / 168.8 | 133.7 / 134.4 / 217.0 |
+| 33 | 147.1 / 146.8 / 187.2 | 195.6 / 195.1 / 290.3 |
+| 34 | 196.4 / 160.6 / 186.9 | 246.6 / 211.8 / 288.8 |
+| 36 | 195.9 / 161.1 / 187.0 | 246.7 / 213.6 / 287.8 |
+| 39 | 196.2 / 161.5 / 187.7 | 247.2 / 213.6 / 288.7 |
+| 44 | 212.5 / 177.5 / 209.3 | 267.8 / 233.2 / 309.1 |
+| 48 | 213.4 / 178.4 / 210.2 | 268.5 / 234.3 / 309.9 |
+| 49 | 220.4 / 220.0 / 217.3 | 288.4 / 290.7 / 316.7 |
+
+The scheduler can reserve the sampling row, so suffix length
+and query count can differ. At 49 tokens on 4B, llama.cpp
+still reached first text sooner. The unchanged 15-token path
+on 8B rose by 6.8 ms. All 100 final GoAI responses
+matched the parent. All three builds recovered exactly 7,168
+rows per request. llama.cpp produced a different text on 8B
+at length 33 in pass 2. These timings exclude the initial
+fill of the prefix and do not measure uncached prefill.

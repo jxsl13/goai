@@ -8301,7 +8301,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
                         heads == 3 && sq > 320 && sq <= 576;
     // A single 64-row query tile shares each key/value load across all
     // 33–63 queries. Two 32-row tiles would read the retained prefix twice.
-    bool large = (sq >= 64 || (cachedRect && sq > 32)) && !splitEncoder && !halfRectTile;
+    bool large = ((paged && cachedGroup) || sq >= 64 || (cachedRect && sq > 32)) && !splitEncoder && !halfRectTile;
     unsigned tile = large ? 64 : 32;
     unsigned keyTile = dk == 64 && !ordered ? tile : 32;
     if (dk == 256) keyTile = 16;
@@ -8330,9 +8330,16 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         parts = (unsigned)MAX((size_t)1, MIN(limit, MIN(target, (size_t)(sk - sq) / 64)));
     }
 
-    if (cachedGroup && sk - sq >= 4096 && groups < 640) {
+    // A partial grouped tile exposes few independent head groups.
+    // Split the cached keys to keep enough work in flight, leaving at
+    // least one 64-key block per partition and bounding merge storage.
+    bool shortGrouped = paged && cachedGroup && sq < 64;
+    if (cachedGroup && (shortGrouped || sk - sq >= 4096) && groups < 640) {
         size_t limit = m2FlashPartialsLimit / ((dk + 2) * sizeof(float)) / rows;
         size_t target = MAX((size_t)2, MIN((size_t)5, (640 + groups - 1) / groups));
+        if (shortGrouped) {
+            target = MIN((size_t)(sk - sq) / 64, MAX((size_t)2, 256 / groups));
+        }
         parts = (unsigned)MAX((size_t)1, MIN(limit, target));
     }
 
@@ -8383,6 +8390,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     if (parts > 1) recorder_memory_barrier(rec);
     NSString *label = paged ? (q4Values ? @"mha.paged.q8q4.flash_mm" : q8KV ? @"mha.paged.q8.flash_mm" : @"mha.paged.f16.flash_mm") : cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
         (rectangular ? @"mha.rect.flash_mm" : dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
+    if (shortGrouped) label = @"mha.paged.f16.grouped_append";
     if (rectangular && parts > 1) label = @"mha.rect.flash_mm.split";
     if (halfRectTile) label = @"mha.rect.prefill.f16";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
@@ -14588,7 +14596,14 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
                 NSUInteger qOffset = (NSUInteger)first * qStride * sizeof(float);
                 NSUInteger outOffset = (NSUInteger)first * heads * dk * sizeof(float);
                 int group = heads / kvHeads;
-                uint16_t reuse = (dk == 128 || dk == 256) && queries >= 64 && position >= 256
+                // Four heads share each KV load. At width 128, prefer
+                // grouping for one full tile or when a second
+                // 32-row tile would be at most half occupied.
+                bool partial = shortPaged && dk == 128 && storage == 0 && group % 4 == 0 &&
+                               ((queries == 16 && position >= 2048) ||
+                                (queries > 32 && queries <= 48 && position >= 1024));
+                bool full = (dk == 128 || dk == 256) && queries >= 64 && position >= 256;
+                uint16_t reuse = full || partial
                     ? (group % 4 == 0 ? 4 : group % 2 == 0 ? 2 : 1) : 0;
                 // Paged Q8 tiles locate each page's scales themselves; a nonzero
                 // offset only selects the Q8 loader, or 2 the four-bit value loader.
