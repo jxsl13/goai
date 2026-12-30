@@ -131,6 +131,9 @@ func (s *SGD) Step(grad GradFn) error {
 				continue
 			}
 		}
+		if (mixedUpdate{sgd: s, m: vel}).run(p, g) {
+			continue
+		}
 		// Generic fallback: any dtype/layout via the widening accessors.
 		for i := range p.Numel() {
 			idx := tensor.Unravel(i, p.Shape())
@@ -290,6 +293,9 @@ func (a *Adam) Step(grad GradFn) error {
 				})
 				continue
 			}
+		}
+		if (mixedUpdate{adam: &rates, m: m, v: v}).run(p, g) {
+			continue
 		}
 		// Generic fallback: any dtype/layout via the widening accessors.
 		for i := range p.Numel() {
@@ -628,6 +634,9 @@ func (l *Lion) Step(grad GradFn) error {
 				})
 				continue
 			}
+		}
+		if (mixedUpdate{lion: l, m: m}).run(p, g) {
+			continue
 		}
 		// Generic fallback: any dtype/layout via the widening accessors.
 		for i := range p.Numel() {

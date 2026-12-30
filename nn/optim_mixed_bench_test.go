@@ -1,0 +1,75 @@
+package nn_test
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/jxsl13/goai/nn"
+	"github.com/jxsl13/goai/tensor"
+)
+
+// BenchmarkMixedOptimizerStep measures a warmed optimizer with persistent
+// FP64 state. The smaller AdamW case represents a rank-16 adapter.
+func BenchmarkMixedOptimizerStep(b *testing.B) {
+	for _, name := range []string{"adamw", "sgd", "momentum", "lion"} {
+		for _, tc := range []struct {
+			p, g       tensor.Dtype
+			rows, cols int
+			transpose  bool
+		}{
+			{tensor.F32, tensor.BF16, 4096, 16, false},
+			{tensor.F32, tensor.F16, 1024, 1024, false},
+			{tensor.F32, tensor.BF16, 1024, 1024, false},
+			{tensor.F16, tensor.F16, 1024, 1024, false},
+			{tensor.BF16, tensor.BF16, 1024, 1024, false},
+			{tensor.BF16, tensor.F32, 1024, 1024, false},
+			{tensor.F64, tensor.BF16, 1024, 1024, false},
+			{tensor.F32, tensor.F32, 1024, 1024, false},
+			{tensor.F32, tensor.F32, 512, 512, true},
+			{tensor.F32, tensor.BF16, 512, 512, true},
+		} {
+			suffix := ""
+			if tc.transpose {
+				suffix = "-transpose"
+			}
+			b.Run(fmt.Sprintf("%s-%s-%s-%dx%d%s", name, tc.p, tc.g, tc.rows, tc.cols, suffix), func(b *testing.B) {
+				shape := tensor.Shape{tc.rows, tc.cols}
+				p, g := tensor.New(tc.p, shape), tensor.New(tc.g, shape)
+				for i := range p.Numel() {
+					p.SetF64(float64(i%251-125)/256, i/tc.cols, i%tc.cols)
+					g.SetF64(float64(i%239-119)/1024, i/tc.cols, i%tc.cols)
+				}
+				if tc.transpose {
+					var err error
+					g, err = g.Transpose(0, 1)
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				params := []*tensor.Tensor{p}
+				var opt nn.Optimizer
+				const lr = 1.0 / 1024
+				switch name {
+				case "adamw":
+					opt = nn.NewAdamW(params, lr, 0.01)
+				case "sgd":
+					opt = nn.NewSGD(params, lr, 0)
+				case "momentum":
+					opt = nn.NewSGD(params, lr, 0.9)
+				case "lion":
+					opt = nn.NewLion(params, lr, nn.WithLionWeightDecay(0.01))
+				}
+				grad := func(*tensor.Tensor) *tensor.Tensor { return g }
+				if err := opt.Step(grad); err != nil {
+					b.Fatal(err)
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					if err := opt.Step(grad); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
