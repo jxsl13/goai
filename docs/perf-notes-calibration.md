@@ -10817,3 +10817,140 @@ client 4. The revised server and llama.cpp picked 10964.
 CPU replay ranked it 0.006551 logits above the parent token
 576. Out of 352 responses per model the revision matched
 351 llama.cpp responses on 4B and 345 on 8B.
+
+## Recover prompts after slot rotation
+
+At `e7d674956`, complete KV pages survived slot replacement but
+a prompt ending partway through a page could lose up to 31
+rows. Even with ample free memory, rotating 32 prompts through
+16 slots made a 48-token replay recompute 15 rows per client.
+
+Keep the digest of a dense prompt tail with at least seven rows
+in its page. Seven rows can precede the sampling token of an
+eight-token prompt. Index the page when a different request
+displaces it. A continuing request can still write its own
+private page. When the old prompt returns, transfer an idle
+partial page to the requesting slot. If generation completed
+that page, retain the prompt digest as a second key and copy
+the page before writing. Both keys expire on eviction.
+
+Two failures shaped the comparison. Keeping only unfinished
+pages missed 31-token prompts after generating four tokens.
+A 56-token replay lost its tail on the second rotation when
+the new request installed a longer chain. Count the rows that
+stay in the original slot when deciding whether to save its tail.
+
+### Automatic replay after displacement
+
+Use the 19-core M2 Pro, Go 1.27.5 and the Q4_K_M files in the
+[short Qwen3 sweep](#short-qwen3-prompt-groups). Launch parent,
+revision, revision, parent with fresh automatic calibration.
+Each selected 16 slots. Send eight simultaneous streaming
+requests per burst with prompt caching, temperature zero,
+repeat penalty one, EOS ignored and four greedy outputs.
+
+Visit lengths 16, 24, 31, 32, 40, 48, 56, 64 and 80 in order.
+For zero-based burst j and client i at length L, use ID
+`1000 + 100*j + i`, the first L−2 IDs of the
+[128-token sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+and ID `100 + 13*j + i`. Repeat the same 72 prompts twice in
+order. None of the first visits reported a cache hit.
+
+Measure median milliseconds from earliest send until every
+client receives first or final text. Each column covers 28
+replay bursts per build at lengths ending inside a page,
+eight replay bursts on full pages or 18 cold bursts.
+
+| Qwen3 | Partial first, parent → revised | Partial final | Full page first | Cold first |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 316.6 → 46.5 | 385.8 → 120.4 | 29.9 → 29.7 | 625.2 → 630.2 |
+| 8B | 531.3 → 74.0 | 646.0 → 198.6 | 47.2 → 47.0 | 1073.8 → 1050.6 |
+
+All 448 partial-page replays on the revision recovered the
+full prefix before sampling. The parent stopped at the last
+complete page. Of 864 paired responses, 861 matched on text.
+All three differences concerned 4B burst 6 client 4, including
+the first visit. Both builds produced both answers when the
+arrival order varied in native replay. Independent CPU decoding
+at output token three ranked ID 8059 first and ID 220 second by
+0.002187 logits. Both revised automatic launches picked 8059.
+
+### Storage and cache controls
+
+Repeat with 16 fixed slots, 8192 shared KV tokens, 256 tokens
+per request and speculation and calibration off. In a separate
+instrumented run, record the committed page count after the last
+release. Both Qwen3 models went from 112 to 168 pages of 4.5 MiB
+each, an additional 252 MiB committed. The cache and pool limits
+are unchanged. Pool allocation grows in slabs, so the change in
+committed memory depends on the working set.
+
+For a matched peer comparison use ID 13 for the last input
+token on every server. The original inputs produced empty
+llama.cpp streams. Run each server once. Use llama-server
+`bb4caa754` with `-np 16 -c 8192 --kv-unified -ngl 999 -fa on`.
+On partial pages, median first text was 317.8, 45.9 and 83.3 ms
+on 4B for parent, revision and llama.cpp respectively. On 8B
+it was 531.7, 74.2 and 137.8 ms. Of 216 texts per model the
+revision matched 206 llama.cpp responses on 4B and 204 on 8B.
+The GoAI builds agreed on 212 and 216 responses respectively.
+
+With the same last ID on 4B, repeat using `--cache-ram 0` and
+`--cache-ram 48`. Neither retained the rotating working set.
+Median first text went from 627.0 to 632.1 ms with slot-only
+reuse and from 632.0 to 628.6 ms with 48 MiB. The large gains
+require enough idle cache space to retain the displaced pages.
+
+### Held-out prompt lengths and independent scores
+
+Run the parent and revised automatic server once each on the
+[five dense checkpoints](#share-the-first-partial-kv-page).
+Visit lengths 12, 22, 29, 45, 57, 79, 91, 112 and 127.
+Use ID `3000 + 100*j + i`, then L−2 IDs starting at zero-based
+position 17 of the same sequence, then ID 13. Continue cycling
+the sequence as needed. Generate eight tokens and visit all
+72 prompts three times. Report median milliseconds to first
+and final text for all eight clients over 18 replay bursts.
+
+| Checkpoint | First parent → revised | Final parent → revised | Text matches including cold |
+| --- | ---: | ---: | ---: |
+| Qwen3-4B | 415.9 → 45.4 | 588.9 → 215.6 | 211/216 |
+| Qwen3-8B | 702.8 → 73.6 | 994.3 → 361.8 | 216/216 |
+| Qwen2.5-Coder-7B | 627.3 → 69.3 | 898.1 → 338.0 | 216/216 |
+| Granite-4.2-3B | 371.6 → 43.5 | 537.2 → 203.6 | 209/216 |
+| Phi-4 Mini | 374.0 → 44.9 | 544.2 → 209.2 | 216/216 |
+
+The revised builds restored L−1 rows on all 720 replays.
+Comparing each replay to its own cold output, the parent
+varied six times and the revision three times. Across builds,
+12 of 1080 pairs differed, covering six prompts. Use native
+token IDs to locate the first divergence, verify the decoded
+hashes and score the common output prefix on the CPU.
+
+| Model | Length | Client | First different output | CPU top-two gap | Revised rank on differing visits |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Qwen3-4B | 45 | 4 | 1 | 0.001130 | 2 |
+| Qwen3-4B | 57 | 1 | 2 | 0.000371 | 2, 1, 1 |
+| Qwen3-4B | 127 | 4 | 2 | 0.006100 | 1 |
+| Granite | 45 | 1 | 5 | 0.011051 | 1, 1, 1 |
+| Granite | 112 | 2 | 3 | 0.000008 | 2, 2 |
+| Granite | 127 | 7 | 3 | 0.001738 | 1, 1 |
+
+Varying concurrency and arrival order recovered both texts
+for five prompts. For Qwen3-4B at 127 tokens, the alternate
+output came from another client in the same burst and matched
+the original text hash. Score that pair on client 4's prompt.
+These close scores do not establish numerical equivalence
+between differently scheduled batches.
+
+For a fixed-order test, force another prompt through the only
+slot before each of two replays. Check lengths 8, 16, 24, 31,
+32, 40, 48, 56, 63, 64 and 80 on all five checkpoints. All 220
+logit vectors matched bit for bit at the sampling row and
+the following decode. Check that eviction removes both keys
+and that a different adapter or parent cannot claim the page.
+
+```sh
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseDisplacedPromptTail$' -count=1 -v
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestPagedDisplacedPromptTail$'
+```

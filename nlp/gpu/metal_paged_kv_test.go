@@ -1855,3 +1855,46 @@ func TestDenseEditedTailFullPool(t *testing.T) {
 		}
 	}
 }
+
+// Force an unrelated request through the only slot between visits.
+// Check both the sampling logits and the next step after rewriting KV.
+func TestDenseDisplacedPromptTail(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 1, 1024)
+	for _, n := range []int{8, 16, 24, 31, 32, 40, 48, 56, 63, 64, 80} {
+		p := make([]int, n+3)
+		tokens := make([]int32, len(p))
+		for j := range p {
+			p[j] = 1000 + 100*n + j
+			tokens[j] = int32(p[j])
+		}
+		seq := b.NewSequenceForPrompt(p[:n]).(*metalBatchSequence)
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[:n-1]}); err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberPrompt(p[:n-1])
+		want := readPagedLogits(t, b, seq, tokens[n-1])
+		after := readPagedLogits(t, b, seq, tokens[n])
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[n+1:]}); err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberConsumed(p)
+		seq.Release()
+		for round := range 2 {
+			b.NewSequenceForPrompt([]int{7, 9}).Release()
+			next := b.NewSequenceForPrompt(p[:n]).(*metalBatchSequence)
+			if next.Len() != n-1 {
+				t.Fatalf("prompt %d round %d restored %d rows", n, round, next.Len())
+			}
+			next.RememberPrompt(p[:n-1])
+			if !slices.Equal(readPagedLogits(t, b, next, tokens[n-1]), want) || !slices.Equal(readPagedLogits(t, b, next, tokens[n]), after) {
+				t.Fatalf("prompt %d round %d changed logits", n, round)
+			}
+			next.RememberConsumed(p[:n+1])
+			next.Release()
+		}
+	}
+}

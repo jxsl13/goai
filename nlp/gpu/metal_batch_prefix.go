@@ -19,6 +19,7 @@ type metalBlockCheckpoint struct {
 }
 
 type metalSlotPrefix struct {
+	promptTail   metalPrefixDigest
 	idleReplay   bool // replay placed in the live state of a spare slot
 	parked       metalPrefixDigest
 	live, prompt []int
@@ -214,6 +215,15 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	p := &b.prefixes[slot]
 	if b.paged != nil {
 		pool := b.paged
+		if p.promptTail.length != 0 {
+			keep := length
+			if useShared {
+				// Installing another chain replaces every page in this slot.
+				keep = 0
+			}
+			pool.indexDisplacedTail(slot, keep, p.promptTail)
+			p.promptTail = metalPrefixDigest{}
+		}
 		var peerLength int
 		var peerState buffer
 		if b.model.qwen35 != nil && !mtp && length < limit && (len(pool.free) > 0 || pool.idle.Len() > 0) {
@@ -1053,6 +1063,12 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 		// an earlier prompt when generation crosses a page boundary.
 		if b.paged != nil && b.model.qwen35 == nil && !s.slotOnlyCache() {
 			b.paged.publishPrefix(s, tokens)
+			slot.promptTail = metalPrefixDigest{}
+			// A short eight-token prompt can leave seven rows
+			// before sampling. Skip smaller partial matches.
+			if tail := s.promptTail; tail.length%metalKVPageTokens >= 7 && tail.length <= s.length {
+				slot.promptTail = tail
+			}
 		}
 	}
 }
