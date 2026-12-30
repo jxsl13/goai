@@ -313,8 +313,10 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	})
 	// Between two sorted prompts the shared prefix is the minimum shared
 	// length of the adjacent pairs. Compute each pair's token match once.
-	d, ok := dec.(*batchedMetalDecoder)
-	firstPage := ok && d.firstPageFork
+	var firstPageRows, minShared int
+	if d, ok := dec.(*batchedMetalDecoder); ok {
+		firstPageRows, minShared = d.firstPageRows, d.minSharedRows
+	}
 	b.prefixShared = slices.Grow(b.prefixShared[:0], len(b.prefixOrder))[:len(b.prefixOrder)]
 	for i := 1; i < len(b.prefixOrder); i++ {
 		left, right := b.prefixOrder[i-1], b.prefixOrder[i]
@@ -329,8 +331,10 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		// split the first page, at least one shared full page.
 		if tails || running[left].mtp {
 			extra := generation.SharedPrefix(a[n:], c[n:])
-			if n+extra == min(len(a), len(c)) || (n > 0 || firstPage) && extra >= 8 {
+			if n+extra == min(len(a), len(c)) || n > 0 && extra >= 8 {
 				n += extra
+			} else if n == 0 && extra >= minShared {
+				n = min(extra, firstPageRows)
 			}
 		}
 		b.prefixShared[i] = n
@@ -366,7 +370,7 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 			} else if source.pos < shared && len(prefix(i)) != len(prefix(j)) {
 				// Unequal prompts can split inside the first page
 				// when both have a distinct suffix to process.
-				if !firstPage || shared >= sharedPromptBlock || shared == min(len(prefix(i)), len(prefix(j))) {
+				if firstPageRows == 0 || shared >= sharedPromptBlock || shared == min(len(prefix(i)), len(prefix(j))) {
 					shared -= shared % sharedPromptBlock
 				}
 			}

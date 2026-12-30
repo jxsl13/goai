@@ -10279,3 +10279,101 @@ client received neither text nor usage for 23 measured requests
 across 20 of 42 bursts, including a missing response in each
 16-client burst with an 8–31 token header. A separate retry
 with special-token output also failed during warmup.
+
+## Bound the Qwen3-8B first-page copy
+
+On the 19-core M2 Pro with Go 1.27.5, compare `70da4cc65`
+with the revised scheduler using Qwen3-8B-Q4_K_M
+(SHA-256 `d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785`).
+The [previous sweep](#share-the-first-partial-kv-page) excluded
+8B after a changed greedy token on a 27-token common header.
+
+For branches sharing 17–31 tokens, copy 17 rows of the first
+KV page and recompute the remaining rows in each branch.
+The mapped Metal projection can use two eight-row tiles and
+a single dot-product row at 17 rows. This split is empirical.
+Complete matches and full pages keep their existing rules.
+The other four measured families retain their eight-row
+minimum and can share all 31 rows of a partial page.
+
+### Search and replay
+
+Rounding the 27-row split down to 24 still changed the token.
+Capping copies at 16 passed the original 120 checks. Server
+replay then exposed another sensitive case at 24 common rows.
+The CPU and independent Metal paths disagreed on that case,
+so keep both comparisons separate. With a fresh KV pool for
+each variant, the 17-row copy retained the independent Metal
+top token on the 24-, 27- and 31-row probes. Keep all five
+sensitive bursts in `TestQwen3FirstPageDecisions`. They compare
+the scores for the first generated token. Check later tokens
+through the streaming runs.
+
+### Confirmation
+
+Use the [first-page benchmark](#first-page-benchmark) with 2,
+4, 8 and 16 clients and headers of 19, 21, 24, 27 and 31 tokens.
+Append eight-client cases at 18, 32 and zero shared tokens
+and a 16-client case at 16. Repeat and extend the eight-client
+24-token burst. Run all 24 shapes once for warmup and twice
+for measurement. Use fresh automatic calibration in parent,
+revision, revision, parent order. Each chose 16 slots and
+512 prefill rows.
+
+Then run held-out bursts without changing the policy. At 4,
+8 and 16 clients use 17, 18, 22, 25, 28 and 30 common tokens.
+For zero-based burst j starting at 72 and client i, start
+with ID `9000+j`, take the first L−1 IDs from the first line
+below, append ID `23000+100*j+i` and take the first `1+i%7`
+IDs of the second line.
+
+```text
+13 198 1267 28336 10314 2535 23 271 989 318 198 197 18721 291 89494 28336 10314 283 79084 198 3139 589 89494 493 434 799 314 279 1483 1330
+2483 4797 198 29 25045 11 59666
+```
+
+Report median milliseconds from earliest send until everyone
+saw first or final text. Mean first text includes all clients.
+Exclude repeats, extensions and headers outside 17–31 rows.
+Each model build has 20 initial bursts per client count (24
+at eight clients) and 12 held-out bursts per client count.
+
+| Set | Clients | First parent → revised | Mean first parent → revised | Final parent → revised |
+| --- | ---: | ---: | ---: | ---: |
+| Initial | 2 | 217.9 → 190.9 | 197.2 → 176.9 | 497.3 → 464.5 |
+| Initial | 4 | 442.2 → 244.6 | 351.8 → 234.3 | 718.6 → 529.4 |
+| Initial | 8 | 840.3 → 365.2 | 606.3 → 342.8 | 1120.9 → 653.3 |
+| Initial | 16 | 1724.5 → 814.2 | 1162.3 → 610.5 | 2028.4 → 1195.1 |
+| Held out | 4 | 452.9 → 224.7 | 325.5 → 217.8 | 732.7 → 513.1 |
+| Held out | 8 | 867.7 → 369.3 | 604.6 → 342.4 | 1159.6 → 657.2 |
+| Held out | 16 | 1737.1 → 822.7 | 1126.4 → 555.8 | 2028.4 → 1189.8 |
+
+Every follower in the 120 eligible revised bursts reused 17
+rows. In held-out four-client bursts, the earliest client
+waited 203.7 ms instead of 101.5 ms. At 16 clients that
+median stayed at 102.2 ms. With the same IDs and unified
+KV flags as above, one llama-server `bb4caa754` launch took
+1427.7 ms until all 16 held-out clients saw text. Both revised
+launches matched 535 of its 580 response hashes. Parent
+launches matched 534 and 533.
+
+All 336 held-out text pairs matched. Across the full comparison,
+1155 of 1160 matched. Four inputs accounted for the five
+differences. Both revised launches agreed on all 580 responses.
+Three inputs varied between parent launches, including one
+with no shared header. On the fourth, burst 63 client 10, both
+builds were internally consistent but differed at output token
+four. CPU replay ranked the revised token 697 first and the
+parent token 279 second by 0.003305 logits. The first different
+token on all four inputs agreed with the CPU on the revised
+path. This is a local check at the common prefix of each pair.
+
+Run the first-page sweep on all five checkpoints above and
+the extra decision cases on Qwen3-8B. All 660 comparisons with
+independent Metal scoring preserved the top token. Maximum
+total variation was 0.001906.
+
+```sh
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseFirstPageFork$' -count=1 -v
+GOAI_TEST_QWEN3_Q4_K="$QWEN3_8B" go test ./nlp/gpu -run '^TestQwen3FirstPageDecisions$' -count=1 -v
+```

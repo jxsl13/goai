@@ -1390,12 +1390,12 @@ func TestDenseFirstPageFork(t *testing.T) {
 		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
 	}
 	b := openDenseReplayBatch(t, path, 16, 512)
+	minShared, limit := 8, metalKVPageTokens-1
 	if b.qwen3PromptPeers() && b.model.d == 4096 {
-		if b.firstPageFork {
-			t.Fatal("unexpected first-page fork on Qwen3-8B")
-		}
-	} else if !b.firstPageFork {
-		t.Fatal("requires a measured first-page fork model or Qwen3-8B")
+		minShared, limit = 17, 17
+	}
+	if b.minSharedRows != minShared || b.firstPageRows != limit {
+		t.Fatalf("minimum/limit %d/%d, want %d/%d", b.minSharedRows, b.firstPageRows, minShared, limit)
 	}
 	for shared := 8; shared < metalKVPageTokens; shared++ {
 		count := 4
@@ -1403,32 +1403,63 @@ func TestDenseFirstPageFork(t *testing.T) {
 			count = 16
 		}
 		prompts := make([][]int, count)
-		want := make([][]float32, count)
 		for i := range prompts {
-			n := shared + 3 + i%4
-			p := make([]int, n)
-			tokens := make([]int32, n)
+			p := make([]int, shared+3+i%4)
 			for j := range p {
 				p[j] = 1000 + shared*100 + j
 				if j >= shared {
 					p[j] += 10000 + i*10
 				}
-				tokens[j] = int32(p[j])
 			}
 			prompts[i] = p
-			seq := b.NewSequence()
-			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[:n-1]}); err != nil {
-				t.Fatal(err)
-			}
-			want[i] = readPagedLogits(t, b, seq, tokens[n-1])
-			seq.Release()
 		}
-		checkDenseFirstPageFork(t, b, shared, prompts, want)
+		checkDenseFirstPageFork(t, b, shared, prompts)
 	}
 }
 
-func checkDenseFirstPageFork(t *testing.T, b *batchedMetalDecoder, shared int, prompts [][]int, want [][]float32) {
+// These bursts had close token decisions in the 8B sweeps.
+// Keep their real token IDs and admission order when changing the split.
+func TestQwen3FirstPageDecisions(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_QWEN3_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_QWEN3_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 16, 512)
+	if !b.qwen3PromptPeers() || b.model.d != 4096 {
+		t.Skip("requires Qwen3-8B Q4_K_M")
+	}
+	arrays := [][]int{
+		{32, 14689, 6522, 3790, 28051, 6265, 11, 30801, 11, 321, 12266, 30459, 13, 39132, 82, 3150, 33606, 11, 9403, 854, 11, 5640, 5821, 11, 321, 279, 1324, 314, 6522, 20406},
+		{2, 5805, 15015, 271, 58},
+		{1662, 37158, 271, 464, 318},
+	}
+	for _, tc := range []struct{ shared, burst, count int }{{31, 26, 4}, {16, 32, 16}, {27, 37, 8}, {19, 63, 16}, {24, 65, 16}} {
+		prompts := make([][]int, tc.count)
+		for i := range prompts {
+			p := []int{1000 + 100*tc.burst}
+			p = append(p, arrays[0][:tc.shared-1]...)
+			p = append(p, 20000+100*tc.burst+i)
+			prompts[i] = append(p, arrays[(i+tc.burst)%3][:2+i%4]...)
+		}
+		checkDenseFirstPageFork(t, b, tc.shared, prompts)
+	}
+}
+
+func checkDenseFirstPageFork(t *testing.T, b *batchedMetalDecoder, shared int, prompts [][]int) {
 	t.Helper()
+	want := make([][]float32, len(prompts))
+	for i, p := range prompts {
+		tokens := make([]int32, len(p)-1)
+		for j := range tokens {
+			tokens[j] = int32(p[j])
+		}
+		seq := b.NewSequence()
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+			t.Fatal(err)
+		}
+		want[i] = readPagedLogits(t, b, seq, int32(p[len(p)-1]))
+		seq.Release()
+	}
 	s, err := newBatchScheduler(b, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
 	if err != nil {
 		t.Fatal(err)
@@ -1452,8 +1483,8 @@ func checkDenseFirstPageFork(t *testing.T, b *batchedMetalDecoder, shared int, p
 			t.Fatalf("stream ended with %v", err)
 		}
 		cached := 0
-		if b.firstPageFork && i > 0 {
-			cached = shared
+		if i > 0 && shared >= b.minSharedRows {
+			cached = min(shared, b.firstPageRows)
 		}
 		if st.CachedPromptTokens() != cached {
 			t.Fatalf("header %d client %d cached %d, want %d", shared, i, st.CachedPromptTokens(), cached)

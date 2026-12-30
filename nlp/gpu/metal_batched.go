@@ -26,7 +26,8 @@ type batchedMetalDecoder struct {
 	mu               sync.Mutex
 	cacheWeights     bool
 	shortPrefillTile int
-	firstPageFork    bool
+	minSharedRows    int
+	firstPageRows    int
 	mlx4PromptPeers  bool
 	sampleRowLimit   int
 	llamaSampleMin   int
@@ -252,8 +253,8 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		if len(d.blocks) > 0 && !batch.cacheWeights && !config.cpuPrefill && len(config.cpuFFN) == 0 &&
 			raw.Tensors["blk.0.ffn_up.weight"].GGType == uint32(gguf.Q4_K) {
 			if down, ok := d.blocks[0].wD.(quantLinear); ok && !down.float32Projection {
-				if policy, ok := down.w.(interface{ CanForkFirstPage() bool }); ok {
-					batch.firstPageFork = policy.CanForkFirstPage()
+				if policy, ok := down.w.(interface{ FirstPageForkRows() (int, int) }); ok {
+					batch.minSharedRows, batch.firstPageRows = policy.FirstPageForkRows()
 				}
 			}
 		}

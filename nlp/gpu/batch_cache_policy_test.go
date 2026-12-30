@@ -496,26 +496,32 @@ func TestConcurrentMTPWaitsForCommittedBatch(t *testing.T) {
 	}
 }
 
-// A first-page fork may stop the leader only at a real branch. A
-// shorter prompt ending inside the leader still leaves it unsplit.
+// Only a divergent first page uses the row cap. Complete matches and
+// later pages keep their existing sharing boundaries.
 func TestFirstPagePromptFork(t *testing.T) {
 	for _, tc := range []struct {
-		name                      string
-		common, left, right, stop int
+		name                                      string
+		minimum, limit, common, left, right, stop int
 	}{
-		{"below", 7, 3, 4, 0},
-		{"minimum", 8, 3, 4, 8},
-		{"equal", 16, 4, 4, 16},
-		{"partial", 31, 6, 3, 31},
-		{"full-page", 32, 4, 3, 32},
-		{"next-page", 40, 4, 3, 32},
-		{"ends-at-branch", 16, 5, 1, 0},
-		{"disabled", 12, 3, 3, 0},
-		{"no-reuse", 12, 3, 4, 0},
-		{"adapter", 12, 3, 4, 0},
+		{"below", 8, 31, 7, 3, 4, 0},
+		{"minimum", 8, 31, 8, 3, 4, 8},
+		{"equal", 8, 31, 16, 4, 4, 16},
+		{"partial", 8, 31, 31, 6, 3, 31},
+		{"below-wide", 17, 17, 16, 3, 6, 0},
+		{"wide", 17, 17, 17, 3, 6, 17},
+		{"capped", 17, 17, 27, 3, 6, 17},
+		{"equal-capped", 17, 17, 31, 4, 4, 17},
+		{"complete", 17, 17, 27, 1, 1, 27},
+		{"full-page", 17, 17, 32, 4, 3, 32},
+		{"next-page", 17, 17, 40, 4, 3, 32},
+		{"later-tail", 17, 17, 40, 4, 4, 40},
+		{"ends-at-branch", 17, 17, 27, 5, 1, 0},
+		{"disabled", 0, 0, 12, 3, 3, 0},
+		{"no-reuse", 8, 31, 12, 3, 4, 0},
+		{"adapter", 8, 31, 12, 3, 4, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dec := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{}, firstPageFork: tc.name != "disabled"}
+			dec := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{}, minSharedRows: tc.minimum, firstPageRows: tc.limit}
 			a := &scheduledBatchRequest{history: make([]int, tc.common+tc.left), reusePrompt: true}
 			b := &scheduledBatchRequest{history: make([]int, tc.common+tc.right), reusePrompt: tc.name != "no-reuse"}
 			b.history[tc.common] = 1
@@ -537,7 +543,7 @@ func TestFirstPagePromptFork(t *testing.T) {
 }
 
 func TestFirstPagePromptForkWithoutSparePage(t *testing.T) {
-	dec := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{pages: [][]uint32{{0}, nil}}, firstPageFork: true}
+	dec := &batchedMetalDecoder{model: &Decoder{}, paged: &metalPagedKV{pages: [][]uint32{{0}, nil}}, minSharedRows: 8, firstPageRows: 31}
 	src := &metalBatchSequence{decoder: dec, slot: 0, length: 16}
 	dst := &metalBatchSequence{decoder: dec, slot: 1}
 	dec.slots = []*metalBatchSequence{src, dst}
