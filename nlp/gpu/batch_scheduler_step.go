@@ -383,16 +383,18 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 		peers, rows := d.densePeerLimits(target, first.promptLen)
 		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch)
 		target = min(target, peers, budget/first.promptLen)
-		// On dense 9B MLX4, collect a full prefill tile when all 16
-		// equal-length prompts would fit. The actual target is still
-		// bounded by slots and budgets. Scoring keeps its own limit.
-		if target > 8 && d.mlx4PromptPeers && first.promptLen <= metalBatchTile/peers {
+		// A dense MLX4 burst can share prefix work even when its last
+		// tokens need a separate scoring pass. Keep the existing slot,
+		// token and prefill limits and require room for at least four
+		// of the longer prompts before extending the collection window.
+		if d.mlx4PromptPeers && first.promptLen <= d.sampleRowLimit &&
+			(target > 8 || target >= 4 && first.promptLen > metalBatchTile/peers) {
 			rows = metalBatchTile
 		} else if target > 8 && d.sampleRowLimit == 64 && d.shortPrefillTile == 64 && first.promptLen <= rows/9 {
 			rows = denseBurstRows
 		}
 		target = min(target, rows/first.promptLen)
-		if target > 8 && (first.promptLen <= 9 || rows >= denseBurstRows) {
+		if rows == metalBatchTile || target > 8 && (first.promptLen <= 9 || rows == denseBurstRows) {
 			window = 3 * time.Millisecond
 		}
 	} else if !d.model.mlaCompact {
