@@ -1263,3 +1263,90 @@ func TestMetalColdTailWithoutSparePage(t *testing.T) {
 		}
 	}
 }
+
+// Compare simultaneous Qwen3 scoring and exact replay to an independent
+// prefill followed by a single-row decode for every client.
+func TestQwen3PromptPeers(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_QWEN3_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_QWEN3_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 16, 512)
+	if !b.qwen3PromptPeers() {
+		t.Fatal("requires mapped Qwen3 Q4_K")
+	}
+	var cases [][]int
+	for _, count := range []int{2, 4, 8, 16} {
+		for n := 2; n <= 8; n++ {
+			cases = append(cases, slices.Repeat([]int{n}, count))
+		}
+	}
+	cases = append(cases, slices.Repeat([]int{2, 4, 6, 8}, 4))
+	for round, lengths := range cases {
+		var groups [][]int32
+		var prompts [][]int
+		var want [][]float32
+		var active []gpudecode.BatchSequence
+		for i, n := range lengths {
+			tokens := make([]int32, n)
+			prompt := make([]int, n)
+			for j := range n {
+				prompt[j] = 1000 + round*1000 + i*10 + j
+				tokens[j] = int32(prompt[j])
+			}
+			seq := b.NewSequence()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens[:n-1]}); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, readPagedLogits(t, b, seq, tokens[n-1]))
+			seq.Release()
+			groups = append(groups, tokens)
+			prompts = append(prompts, prompt)
+		}
+		for _, p := range prompts {
+			active = append(active, b.NewSequenceForPrompt(p))
+		}
+		var data []float32
+		if b.model.d == 4096 {
+			last := make([]int32, len(groups))
+			for i, g := range groups {
+				last[i], groups[i] = g[len(g)-1], g[:len(g)-1]
+			}
+			if err := b.prefillBatchCache(active, groups); err != nil {
+				t.Fatal(err)
+			}
+			for i, seq := range active {
+				seq.(*metalBatchSequence).RememberPrompt(prompts[i][:len(groups[i])])
+			}
+			data = batchLogits(t, b, active, last)
+		} else {
+			_, scores, err := b.selectedStep(active, groups, 0, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = make([]float32, len(active)*scores.Cols())
+			err = scores.DownloadF32(data)
+			scores.Free()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, seq := range active {
+				seq.(*metalBatchSequence).RememberPrompt(prompts[i])
+			}
+		}
+		width := len(data) / len(active)
+		for i, seq := range active {
+			checkMLX4Distribution(t, data[i*width:][:width], want[i], round, i)
+			seq.(*metalBatchSequence).RememberConsumed(prompts[i])
+			seq.Release()
+		}
+		for i, p := range prompts {
+			seq := b.NewSequenceForPrompt(p)
+			if seq.Len() != len(p)-1 {
+				t.Fatalf("prompt %d restored %d rows", i, seq.Len())
+			}
+			checkMLX4Distribution(t, readPagedLogits(t, b, seq, int32(p[len(p)-1])), want[i], round, i)
+			seq.Release()
+		}
+	}
+}

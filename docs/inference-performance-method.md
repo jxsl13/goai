@@ -1914,6 +1914,14 @@ Compare complete output and response time in both cases.
      before decode finishes. Check each group, the mean across all
      clients and the slowest response at each output length.
      [Finish short MLX4 replies before a cold prefill](perf-notes-calibration.md#finish-short-mlx4-replies-before-a-cold-prefill).
+169. Separate the timing of admission from the precision of sampling.
+     Compare immediate admission, grouped prefixes with separate
+     decode, and grouped prompts with selected scoring rows. Check
+     full continuations even when all first-token tests pass. Replay
+     the first disagreement on the CPU using the common generated
+     prefix, verify the response hashes and record the logit gap.
+     Repeat the failing input after changing the scoring path.
+     [Short Qwen3 prompt groups](perf-notes-calibration.md#short-qwen3-prompt-groups).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

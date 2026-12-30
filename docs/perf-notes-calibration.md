@@ -10004,3 +10004,102 @@ The grouped and restored score sweep retained all 2200 top
 tokens with maximum total variation 0.000985. Reproduce with
 `TestDenseMLXPromptPeers` above. Use `TestDenseBurstFinishShortReplies`
 to check scheduling, budget limits and fallback cases.
+
+## Short Qwen3 prompt groups
+
+Compare `99b49ec1d` with the revised scheduler on a 19-core M2 Pro,
+Go 1.27.5. Use Qwen3-4B-Instruct-2507-Q4_K_M and Qwen3-8B-Q4_K_M.
+Their SHA-256 digests are
+`3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597`
+and `d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785`.
+
+The first request could start before the other clients arrived.
+On a busy server the late prompts then competed with decode for
+32 mixed rows per step. First try collecting requests before
+prefill. At 16 clients with 32 input tokens each on 8B, the
+fixed-slot screen improved the median time until everyone saw
+text from 1936 to 1444 ms but raised mean client time from
+1114 to 1444 ms. Keep the window to 2–8 tokens.
+
+Use the mapped Q4_K tile policy with paged F16 KV. A lone
+request after a quiet second starts immediately. Otherwise wait
+up to 500 microseconds, extending to 3 ms after a third request.
+Count from the first submission. Stop at 16 requests or earlier
+when slots or row budgets run out. An estimated partial hit on
+the first request skips the wait. Exact hits can decode together.
+
+On 4B, score the last row of each fresh prompt in the same pass
+and remember the full prompt for reuse. Keep the separate decode
+on 8B. Joint scoring passed the independent first-token checks
+on both models but changed the sixth generated token for client
+2 of burst 67 on 8B. After input `7702 32 14689 6522 3790 28051`
+and common output `573 11 2515 403 526`, the CPU QuantQwen3
+decoder ranked token 11 first and token 8 second by 0.002703.
+The joint pass picked 8. Separate scoring restored 11 and the
+full response hash agreed with the parent and llama.cpp.
+
+### Automatic short prompt sweep
+
+Use fresh calibration homes and run revision, parent, parent,
+revision on 4B and the reverse order on 8B. All selected 16 slots,
+with 256 prefill rows on 4B and 512 on 8B. Start after three GPU
+utilization samples below 5%. Submit simultaneous streaming
+completions with prompt caching, temperature zero, repeat penalty
+one, EOS ignored and eight outputs. For 1, 2, 4, 8 and 16 clients
+in turn, visit lengths 2, 4, 6, 8 and 9. Use these arrays in order.
+
+- `32 14689 6522 3790 28051 6265 11 30801`
+- `2 5805 15015 271 58 20077 5674 9251`
+- `1662 37158 271 464 318 198 197 1`
+
+For zero-based
+burst j and client i, prepend ID `1000 + 100*j + i` to the
+first length minus one IDs of array `(i+j)%3`. Warm up all 25
+shapes once, then run two more sweeps with an exact repeat and
+an extension by `623 13983 3665 25 4156` after each cold burst.
+
+The table reports median milliseconds from earliest send until
+all clients saw first text. The mean includes every client's
+first text time from that same origin. Pool 16 cold bursts per
+GoAI build and client count across lengths 2, 4, 6 and 8.
+Run one llama-server `bb4caa754` sweep with the same warmup,
+two measured passes and `-np 16 -c 8192 -ngl 999 -fa on`.
+Its context budget differs from GoAI's automatic plan.
+
+| Model | Clients | Parent | Revised | Mean parent | Mean revised | llama.cpp median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4B | 1 | 25.3 | 25.7 | 25.3 | 25.6 | 51.1 |
+| 4B | 2 | 74.8 | 37.8 | 50.7 | 35.0 | 77.2 |
+| 4B | 4 | 85.0 | 48.5 | 70.4 | 48.1 | 90.2 |
+| 4B | 8 | 108.8 | 79.7 | 103.6 | 78.9 | 160.8 |
+| 4B | 16 | 218.5 | 140.4 | 170.9 | 159.1 | 187.8 |
+| 8B | 1 | 42.3 | 42.4 | 42.3 | 42.5 | 85.4 |
+| 8B | 2 | 96.1 | 94.8 | 86.8 | 89.8 | 126.7 |
+| 8B | 4 | 138.5 | 112.2 | 116.9 | 112.8 | 138.7 |
+| 8B | 8 | 176.9 | 143.6 | 172.4 | 143.9 | 259.6 |
+| 8B | 16 | 366.9 | 243.8 | 286.4 | 243.0 | 308.9 |
+
+The earliest client can wait longer. With 16 clients its median
+rose from 26.3 to 139.7 ms on 4B and 43.4 to 243.1 ms on 8B.
+Median time until everyone received final text fell from 460.5
+to 396.6 ms and 764.9 to 667.9 ms, respectively. On exact repeats
+the corresponding first-text medians fell from 58.9 to 41.2 ms
+and 94.0 to 65.5 ms.
+
+All 1860 paired 4B hashes matched. On 8B, 1859 of 1860 matched.
+One six-token input with a five-token extension varied between
+parent runs. Both revised outputs matched llama.cpp on that case.
+Across the full sweep the revised builds matched 911 of 930
+llama.cpp texts on 4B and 828 of 930 on 8B. These timings do
+not establish numerical equivalence across engines.
+
+For each model compare independent Metal prefill and decode
+against the grouped result and exact replay at every length
+from 2 through 8 with 2, 4, 8 and 16 clients plus a mixed group.
+All 904 comparisons kept their greedy token. Maximum total
+variation was 0.002423.
+
+```sh
+GOAI_TEST_QWEN3_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestQwen3PromptPeers$' -count=1 -v
+go test -race ./nlp/gpu -run '^TestQwen3Prompt|^TestDenseBurst|^TestDensePeerScoring' -count=10
+```

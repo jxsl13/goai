@@ -373,6 +373,18 @@ func (r *scheduledBatchRequest) batchPrompt() bool {
 		!r.background && r.lora == nil && r.deferredTokens == 0 && len(r.media) == 0
 }
 
+// The mapped Qwen3 gate sets shortPrefillTile on M2 Pro. Keep
+// simultaneous scoring within the measured 16 by 8 prompt grid.
+const (
+	qwen3PeerLimit = 16
+	qwen3PeerRows  = 8
+)
+
+func (d *batchedMetalDecoder) qwen3PromptPeers() bool {
+	return d.model != nil && d.model.qwen35 == nil && d.shortPrefillTile == 64 &&
+		d.paged != nil && !d.paged.layout.q8 && (d.model.d == 2560 || d.model.d == 4096)
+}
+
 // waitForPromptPeers lets simultaneous prompts share weight reads.
 // Called with s.mu held only when idle. All deadlines start at the first submission.
 func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
@@ -423,6 +435,23 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 		if rows == metalBatchTile || target > 8 && (first.promptLen <= 9 || rows == denseBurstRows) {
 			window = 3 * time.Millisecond
 		}
+	} else if d.qwen3PromptPeers() {
+		if first.pos != 0 || !first.batchPrompt() || first.promptLen > qwen3PeerRows ||
+			len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
+			return
+		}
+		target = min(target, qwen3PeerLimit, min(s.cfg.TokenBudget, s.cfg.PrefillBatch)/first.promptLen)
+		if first.reusePrompt && len(s.waiting) < target {
+			s.mu.Unlock()
+			cached := d.queuePrefix(first)
+			s.mu.Lock()
+			// Exact hits share a decode step. Partial hits need a separate suffix.
+			if cached > 0 && cached < first.promptLen-1 {
+				return
+			}
+		}
+		extendAt = 3
+		window = 3 * time.Millisecond
 	} else if !d.model.mlaCompact {
 		// Late prompts run in small chunks between decode steps.
 		// Estimate how many equal prompts can share grouped experts
@@ -1069,26 +1098,40 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
-	if !ok || d.sampleRowLimit == 0 || !d.model.denseQwen35() || d.paged == nil {
+	if !ok || d.paged == nil {
 		return false
 	}
 	reuse := running[0].reusePrompt
-	if reuse && (!b.needsReplay(running[0]) || d.model.qwen35.taps <= 1) {
-		return false
+	qwen3 := d.qwen3PromptPeers()
+	limit := budget
+	if qwen3 {
+		// Keep the sampling row separate on 8B. Joint scoring
+		// changed a greedy continuation on a six-token prompt.
+		if d.model.d != 2560 || len(running) > qwen3PeerLimit {
+			return false
+		}
+	} else {
+		if d.sampleRowLimit == 0 || !d.model.denseQwen35() ||
+			reuse && (!b.needsReplay(running[0]) || d.model.qwen35.taps <= 1) {
+			return false
+		}
+		longest := 0
+		for _, r := range running {
+			longest = max(longest, r.promptLen-r.pos)
+		}
+		peers, rows := d.densePeerLimits(len(running), longest)
+		if len(running) > peers {
+			return false
+		}
+		limit = min(budget, rows, d.model.qwen35.prefillRows)
 	}
-	longest := 0
-	for _, r := range running {
-		longest = max(longest, r.promptLen-r.pos)
-	}
-	peers, rows := d.densePeerLimits(len(running), longest)
-	if len(running) > peers {
-		return false
-	}
-	limit := min(budget, rows, d.model.qwen35.prefillRows)
 	total := 0
 	for i, r := range running {
 		// Prefix discovery also allocates these lists for unrelated prompts.
 		if len(b.prefillWait) != 0 && b.prefillWait[i] || len(b.prefillEnd) != 0 && b.prefillEnd[i] != 0 || r.queuedPrefix > 0 {
+			return false
+		}
+		if qwen3 && (r.pos != 0 || r.promptLen > qwen3PeerRows) {
 			return false
 		}
 		if !r.batchPrompt() || r.reusePrompt != reuse || !reuse && r.pos != 0 {
@@ -1117,19 +1160,23 @@ func (b *batchIteration) sampleTogether() error {
 		greedy = greedy && r.greedy()
 	}
 	var replay [][]int
-	if b.prefill[0].reusePrompt {
+	d := b.mixed.(*batchedMetalDecoder)
+	if b.prefill[0].reusePrompt && d.model.qwen35 != nil {
 		replay = make([][]int, len(b.prefill))
 		for i, r := range b.prefill {
 			replay[i] = r.history[:r.promptLen-1]
 		}
 	}
-	next, logits, err := b.mixed.(*batchedMetalDecoder).selectedStep(b.seqs, b.groups[:len(b.seqs)], 0, greedy, replay)
+	next, logits, err := d.selectedStep(b.seqs, b.groups[:len(b.seqs)], 0, greedy, replay)
 	if err != nil {
 		return err
 	}
 	for _, r := range b.prefill {
 		b.metrics.PrefillTokens += uint64(r.promptLen - 1 - r.pos)
 		r.pos = r.promptLen - 1
+		if seq, ok := r.seq.(promptBatchSequence); ok && r.reusePrompt && replay == nil && r.ctx.Err() == nil {
+			seq.RememberPrompt(r.history)
+		}
 		r.promptRemembered = r.reusePrompt
 	}
 	b.ready = append(b.ready, b.prefill...)
