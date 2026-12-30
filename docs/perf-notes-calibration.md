@@ -8753,3 +8753,102 @@ launches per build, agreement with that run was 93 of 96 texts
 before and 92 of 96 after. The peer used a smaller pool. These
 timings describe the tested reuse pattern and do not measure raw
 prefill throughput.
+
+## Qwen3.5 2B at the 16-stream boundary
+
+Compare `4654ee964` on a 19-core M2 Pro, Go 1.27.5, with
+Qwen3.5-2B-Q4_K_M.gguf, SHA-256
+`aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`.
+Its 24 generation layers have 2048 input and 6144 gate output
+channels. The recurrent state is 19.27 MiB per stream. Enable the
+[dense prompt arrival window](perf-notes-omlx.md#dense-prompt-arrival-window)
+and automatic replay fitting for this layout. At 16 slots the
+snapshot ceiling is 924.75 MiB, of which 256 MiB is reserved.
+
+### Separate the timing model from the kernel
+
+In a first test with only those two changes, all 416 repeated
+requests hit the cache but median time until everyone saw text
+was still 189 ms. After 32 decode samples, the wider batch could
+miss the 1% incremental throughput threshold. Fifteen requests
+finished before the last request started. Compare the measured
+steps at 15 and 16 streams instead of assuming every cache hit
+has low latency.
+
+An experiment scaling the estimated width difference by the observed
+speedup kept the last stream active in two launches. With the same
+saved calibration and no previous online samples, however, median
+repeat times were about 36 ms with and without that intervention.
+The baseline could genuinely lose throughput at 16 streams. Keep
+the admission rules unchanged.
+
+Inspect the projections after concatenation. Each of 18 recurrent
+layers combines two 16-output Q8_0 gates. The 2048 × 32 product
+reaches the 65536-weight threshold for expansion at 16 input rows.
+Use the direct gate kernel on M2 Pro from 16 through 256 rows.
+Specialize the number of 32-weight blocks at pipeline creation,
+with separate pipeline entries for 64 and 128 blocks. Check direct
+against expanded output, guards and nearby unsupported shapes in
+`TestQwenNarrowQ8Gate`.
+
+Compare two builds with the same grouping and replay changes,
+one with the old gate and one with the new gate. Set `-np 16
+--calibrate off --spec-type none --no-mmproj`. Use the short
+burst seed formula with 4 input and 64 greedy output tokens.
+Run 15, 16, 16 and 15 clients per launch and reverse the second
+launch pair. Estimate step time by subtracting time until all
+clients have text from time until all finish and dividing by 63.
+Aggregate output throughput includes prefill. The table shows
+medians over four bursts per width and build.
+
+| Clients | Estimated step (ms) | Aggregate tokens/s |
+| ---: | ---: | ---: |
+| 15 | 21.21 → 21.29 | 666.3 → 679.9 |
+| 16 | 24.85 → 21.57 | 629.2 → 721.7 |
+
+All 124 paired texts matched. The gain at 16 streams removed the
+throughput drop without changing the configured floor.
+
+### Fresh automatic launches on 2B
+
+Repeat the [12–16 client protocol](perf-notes-omlx.md#client-and-row-sweep)
+with automatic calibration in a new directory per launch. Use the
+parent, revision, revision, parent order. Every server selected 16
+slots, 262144 tokens per request and 753664 shared KV tokens. At
+16 streams and 8192 live KV tokens, calibration measured 25.61 ms
+on both parent launches and 22.46 and 22.38 ms on the revision.
+The two revised calibrations took 18.55 and 17.62 seconds.
+
+The table covers 28 bursts per build with 32–112 combined input
+rows. Each request generated eight greedy tokens. Report medians
+in milliseconds from the earliest submission. Count nonzero
+cached tokens as a hit. For comparison run llama-server
+`bb4caa754` once with identical IDs and
+`-np 16 -c 8192 -ngl 999 -fa on`. The peer had a smaller pool
+and reported only 88 hits out of 208 per warm stage.
+
+| Stage | Everyone has text | All finished | Hits out of 416 | llama.cpp first text for all |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 109.4 → 57.5 | 260.5 → 208.9 | 0 → 0 | 174.0 |
+| Repeat | 72.6 → 32.9 | 227.9 → 183.0 | 343 → 416 | 138.1 |
+| Extend | 107.4 → 83.9 | 274.4 → 235.7 | 342 → 416 | 251.8 |
+
+The timing gains include admission, grouping and reuse. Small
+calibration differences can move an entire burst across the 1%
+threshold, so use the fixed-width comparison to isolate the gate.
+Solo cold completion was 84 ms in both builds. At eight clients
+with eight tokens each, repeat time to first text for everyone
+rose from 21.4 to 24.8 ms. At 16 clients with 128–256 combined
+rows it fell from 226.0 to 33.0 ms.
+
+Across all shapes two of 1932 paired responses differed, both
+on three-token prompts. One matched the peer before the change
+and one after. Both builds agreed with the peer on 1736 of 1932.
+Run the seven 2B checks below for grouped and separate scoring,
+replay and KV reclamation. All 378 distribution comparisons kept
+their top token. Maximum total variation was 0.000980.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4K' -count=1 -v
+go test ./backend/metal -run '^TestQwenNarrowQ8Gate$' -count=1
+```

@@ -608,7 +608,7 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 }
 
 // A prompt-level choice must fit every layer. The dense gate policy
-// covers the measured 0.8B, 4B and 9B layouts. Routed layers use their expert bank.
+// covers the measured 0.8B, 2B, 4B and 9B layouts. Routed layers use their expert bank.
 func (d *Decoder) shortPromptSampleRows() int {
 	dense := d.denseQwen35()
 	if d.qwen35 == nil || len(d.blocks) == 0 || !dense && d.topK != 8 {
@@ -616,7 +616,7 @@ func (d *Decoder) shortPromptSampleRows() int {
 	}
 	if dense {
 		switch d.d {
-		case 1024:
+		case 1024, 2048:
 			if len(d.blocks) != 24 {
 				return 0
 			}

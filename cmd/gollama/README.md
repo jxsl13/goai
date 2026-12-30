@@ -1357,15 +1357,16 @@ for the decoder's shared budget alone and −1 to disable snapshots.
 On M2 Pro, automatic context and KV planning can reserve 256 MiB
 and borrow unused KV memory for additional dense Qwen3.5 snapshots.
 This applies to 9B MLX4 and IQ4_XS and to the tested
-[0.8B, 4B and 9B Q4_K_M layouts](../../docs/perf-notes-calibration.md#qwen35-q4_k_m-prompt-reuse).
-At 16 slots, one snapshot per stream needs 308.25 MiB for 0.8B
+[0.8B, 4B and 9B Q4_K_M layouts](../../docs/perf-notes-calibration.md#qwen35-q4_k_m-prompt-reuse)
+and [2B Q4_K_M](../../docs/perf-notes-calibration.md#qwen35-2b-at-the-16-stream-boundary).
+At 16 slots, one snapshot per stream needs 308.25 MiB for 0.8B and 2B
 and 804 MiB for 4B and 9B. If the memory and cache limits permit,
 the server can also save a [page near the prompt end](../../docs/perf-notes-calibration.md#keeping-a-branch-point-and-a-final-prompt)
 for later edits. At 16 slots that uses up to 616.5 or 1608 MiB.
 When three snapshots per stream fit the 2 GiB ceiling, the cache
 and the checkpoint limit, the plan can also keep an existing stop
 [near the midpoint](../../docs/perf-notes-calibration.md#recovering-midpoint-edits).
-At 16 slots this increases the 0.8B limit to 924.75 MiB. The 4B
+At 16 slots this increases the 0.8B and 2B limits to 924.75 MiB. The 4B
 and 9B plans remain at two snapshots per stream at this width.
 
 The server prints its selected allowance at startup. A growing

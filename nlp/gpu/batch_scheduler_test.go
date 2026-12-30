@@ -1332,7 +1332,7 @@ func checkQwenSuffixBudget(t *testing.T, d *batchedMetalDecoder, cases []suffixB
 
 func TestDenseShortPromptLayouts(t *testing.T) {
 	for _, tc := range []struct{ width, layers, want int }{
-		{1024, 24, 64}, {2560, 32, 64}, {4096, 32, 64}, {1024, 32, 0}, {2560, 24, 0}, {2048, 32, 0},
+		{1024, 24, 64}, {2048, 24, 64}, {2560, 32, 64}, {4096, 32, 64}, {1024, 32, 0}, {2560, 24, 0}, {2048, 32, 0},
 	} {
 		d := &Decoder{d: tc.width, qwen35: &qwen35Decoder{}, blocks: make([]block, tc.layers)}
 		for i := range d.blocks {

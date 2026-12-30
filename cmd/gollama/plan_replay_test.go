@@ -190,7 +190,7 @@ func TestPlanDensePromptReplays(t *testing.T) {
 func TestDenseReplayTargetLayers(t *testing.T) {
 	for _, tc := range []struct {
 		layers, width int
-	}{{24, 1024}, {32, 2560}, {32, 4096}} {
+	}{{24, 1024}, {24, 2048}, {32, 2560}, {32, 4096}} {
 		t.Run(fmt.Sprint(tc.width), func(t *testing.T) {
 			meta := map[string]any{"general.architecture": "qwen35", "qwen35.embedding_length": uint32(tc.width), "qwen35.block_count": uint32(tc.layers)}
 			gates := make(map[string]gguf.QuantTensor)

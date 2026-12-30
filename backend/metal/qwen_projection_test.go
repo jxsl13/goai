@@ -63,14 +63,15 @@ func TestQwenNarrowQ8Gate(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro profiling")
 	}
-	for _, k := range []int{2048, 4096, 8192} {
-		testQwenGateWidth(t, k)
+	// Alternate the specialized shapes in one process to catch shared
+	// pipeline cache entries with different block counts.
+	for _, shape := range [][2]int{{2048, 64}, {4096, 64}, {2048, 32}, {8192, 64}, {4096, 32}} {
+		testQwenGateWidth(t, shape[0], shape[1])
 	}
 }
 
-func testQwenGateWidth(t *testing.T, k int) {
+func testQwenGateWidth(t *testing.T, k, n int) {
 	t.Helper()
-	const n = 64
 	w := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range w.Storage().F32() {
 		w.Storage().F32()[i] = float32(math.Sin(float64(i)*.031)) / 16
@@ -88,9 +89,8 @@ func testQwenGateWidth(t *testing.T, k int) {
 	for i := range input {
 		input[i] = float32(math.Cos(float64(i)*.017)) / 8
 	}
-	// Only the 4096-channel shape can use the fixed block count.
 	label := "convert.f16_to_f32"
-	if k == 4096 {
+	if k == 4096 && n == 64 || k == 2048 && n == 32 {
 		label = "qmatmul.q8_0.matrix"
 	}
 	for rows := 16; rows <= 256; rows++ {
