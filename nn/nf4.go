@@ -114,11 +114,40 @@ func DequantizeNF4(packed []uint8, absmax []float64, blockSize, n int) []float64
 		blockSize = 64
 	}
 	out := make([]float64, n)
-	for i := range n {
-		idx := (packed[i/2] >> (4 * (i % 2))) & 0x0F
-		out[i] = absmax[i/blockSize] * nf4Codes[idx]
-	}
+	decodeNF4(out, packed, absmax, blockSize)
 	return out
+}
+
+// Decode directly into the destination, rounding only after the fp64 product.
+// Odd blocks can share a source byte, but destination ranges never overlap.
+func decodeNF4[T float32 | float64](out []T, packed []byte, scales []float64, blockSize int) {
+	n := len(out)
+	if n == 0 {
+		return
+	}
+	blocks := 1 + (n-1)/blockSize
+	// Check malformed public inputs on the caller's goroutine.
+	_ = packed[(n-1)/2]
+	_ = scales[blocks-1]
+	parallelRows(blocks, blockSize, func(lo, hi int) {
+		for b := lo; b < hi; b++ {
+			scale := scales[b]
+			i := b * blockSize
+			end := i + min(blockSize, n-i)
+			if i&1 != 0 {
+				out[i] = T(scale * nf4Codes[packed[i/2]>>4])
+				i++
+			}
+			for ; i+1 < end; i += 2 {
+				v := packed[i/2]
+				out[i] = T(scale * nf4Codes[v&15])
+				out[i+1] = T(scale * nf4Codes[v>>4])
+			}
+			if i < end {
+				out[i] = T(scale * nf4Codes[packed[i/2]&15])
+			}
+		}
+	})
 }
 
 // QuantizeScalesNF4 is QLoRA "double quantization" (Dettmers et al. 2023,
@@ -208,12 +237,11 @@ func NewQLoRA(w *tensor.Tensor, blockSize, r int, alpha float64, seed uint64) (*
 	if r <= 0 || r > in || r > out {
 		return nil, fmt.Errorf("nn: QLoRA rank %d out of range for [%d,%d]", r, in, out)
 	}
-	flat := make([]float64, in*out)
-	for i := range in {
-		//perfscan:ignore PS1001 NewQLoRA one-time construction flatten; load-time
-		for j := range out {
-			flat[i*out+j] = w.AtF64(i, j)
-		}
+	var flat []float64
+	if w.Dtype() == tensor.F64 && w.IsContiguous() {
+		flat = w.Storage().F64()[w.Offset() : w.Offset()+w.Numel()]
+	} else {
+		flat = w.Cast(tensor.F64).Storage().F64()
 	}
 	packed, absmax := QuantizeNF4(flat, blockSize)
 	a := tensor.New(w.Dtype(), tensor.Shape{in, r})
@@ -229,11 +257,18 @@ func NewQLoRA(w *tensor.Tensor, blockSize, r int, alpha float64, seed uint64) (*
 
 // Base returns the dequantized NF4 base weight [in,out] (a fresh constant tensor).
 func (q *QLoRALinear) Base(dtype tensor.Dtype) *tensor.Tensor {
-	flat := DequantizeNF4(q.packed, q.absmax, q.blockSize, q.In*q.Out)
 	w := tensor.New(dtype, tensor.Shape{q.In, q.Out})
-	for i := range q.In {
-		for j := range q.Out {
-			w.SetF64(flat[i*q.Out+j], i, j)
+	switch dtype {
+	case tensor.F32:
+		decodeNF4(w.Storage().F32(), q.packed, q.absmax, q.blockSize)
+	case tensor.F64:
+		decodeNF4(w.Storage().F64(), q.packed, q.absmax, q.blockSize)
+	default:
+		flat := DequantizeNF4(q.packed, q.absmax, q.blockSize, q.In*q.Out)
+		for i := range q.In {
+			for j := range q.Out {
+				w.SetF64(flat[i*q.Out+j], i, j)
+			}
 		}
 	}
 	return w

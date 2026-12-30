@@ -22,30 +22,19 @@ func embedKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]
 	n, d := table.Shape()[0], table.Shape()[1]
 	m := idx.Shape()[0]
 	out := tensor.NewOn(ctx.Device(), table.Dtype(), tensor.Shape{m, d})
-	// Devirtualised row gather (§T646 follow-up): the inner loop is a plain
-	// same-dtype row copy (AtF64→SetF64 widen/narrow round-trips exactly), so a
-	// typed copy() is byte-identical and skips the per-element dispatch.
+	// Only read selected rows. Materializing a sliced or transposed table
+	// copies the whole vocabulary even for a single token.
 	switch table.Dtype() {
 	case tensor.F64:
-		ts := table.Contiguous().Storage().F64()[:n*d]
-		os := out.Storage().F64()
-		for i := range m {
-			t := int(idx.AtF64(i))
-			if t < 0 || t >= n {
-				return nil, fmt.Errorf("ref: embed index %d out of range [0,%d)", t, n)
-			}
-			copy(os[i*d:i*d+d], ts[t*d:t*d+d])
+		err := gatherEmbeddingRows(out.Storage().F64(), table.Storage().F64(), table, idx)
+		if err != nil {
+			return nil, err
 		}
 		return []*tensor.Tensor{out}, nil
 	case tensor.F32:
-		ts := table.Contiguous().Storage().F32()[:n*d]
-		os := out.Storage().F32()
-		for i := range m {
-			t := int(idx.AtF64(i))
-			if t < 0 || t >= n {
-				return nil, fmt.Errorf("ref: embed index %d out of range [0,%d)", t, n)
-			}
-			copy(os[i*d:i*d+d], ts[t*d:t*d+d])
+		err := gatherEmbeddingRows(out.Storage().F32(), table.Storage().F32(), table, idx)
+		if err != nil {
+			return nil, err
 		}
 		return []*tensor.Tensor{out}, nil
 	}
@@ -60,6 +49,48 @@ func embedKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]
 		}
 	}
 	return []*tensor.Tensor{out}, nil
+}
+
+func gatherEmbeddingRows[T float32 | float64](dst, src []T, table, idx *tensor.Tensor) error {
+	rows, cols := table.Shape()[0], table.Shape()[1]
+	offset, rs, cs := table.Offset(), table.Strides()[0], table.Strides()[1]
+	if cs != 1 && cols != 0 {
+		// Traverse a transposed table in short strips. Keep the active
+		// source pages bounded and issue contiguous destination stores.
+		var starts [32]int
+		for base := 0; base < idx.Shape()[0]; base += len(starts) {
+			block := starts[:min(len(starts), idx.Shape()[0]-base)]
+			for i := range block {
+				row := int(idx.AtF64(base + i))
+				if row < 0 || row >= rows {
+					return fmt.Errorf("ref: embed index %d out of range [0,%d)", row, rows)
+				}
+				block[i] = offset + row*rs
+			}
+			for j := 0; j < cols; j += 8 {
+				width := min(8, cols-j)
+				for i, start := range block {
+					pos := (base+i)*cols + j
+					out := dst[pos : pos+width]
+					for k := range out {
+						out[k] = src[start+(j+k)*cs]
+					}
+				}
+			}
+		}
+		return nil
+	}
+	for i := range idx.Shape()[0] {
+		row := int(idx.AtF64(i))
+		if row < 0 || row >= rows {
+			return fmt.Errorf("ref: embed index %d out of range [0,%d)", row, rows)
+		}
+		if cols != 0 {
+			start := offset + row*rs
+			copy(dst[i*cols:(i+1)*cols], src[start:start+cols])
+		}
+	}
+	return nil
 }
 
 // embedBackwardKernel is the embedding gradient (§T34): inputs (table[n,d], idx[m],

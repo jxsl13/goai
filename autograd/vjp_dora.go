@@ -34,75 +34,14 @@ func init() {
 			if mc.Dtype() == tensor.F64 && gc.Dtype() == tensor.F64 {
 				vs, ms, gs := vc.Storage().F64(), mc.Storage().F64(), gc.Storage().F64()
 				dvs, dms := dv.Storage().F64(), dm.Storage().F64()
-				// PS1006: both the per-column norm/sum reductions and the ∂V write walked DOWN columns
-				// (stride cols → one cache line touched per row). Restructure to ROW-MAJOR (i outer, j
-				// inner) with per-column accumulators so V/g/∂V stream contiguously. Bit-identical: each
-				// column's reduction still accumulates in i-ascending order, and the ∂V expression is
-				// unchanged element-for-element.
-				ssA := make([]float64, cols) // Σ_i V[i,j]²
-				sA := make([]float64, cols)  // Σ_i g[i,j]·V[i,j]
-				for i := 0; i < rows; i++ {
-					base := i * cols
-					for j := 0; j < cols; j++ {
-						x := vs[base+j]
-						ssA[j] += x * x
-						sA[j] += gs[base+j] * x
-					}
-				}
-				nA := make([]float64, cols)
-				for j := 0; j < cols; j++ {
-					n := math.Sqrt(ssA[j])
-					nA[j] = n
-					if n != 0 {
-						dms[j] = sA[j] / n
-					}
-				}
-				for i := 0; i < rows; i++ {
-					base := i * cols
-					for j := 0; j < cols; j++ {
-						n := nA[j]
-						if n == 0 {
-							continue
-						}
-						dvs[base+j] = ms[j] / n * (gs[base+j] - vs[base+j]*sA[j]/(n*n))
-					}
-				}
+				doraGrad(vs, ms, gs, dvs, dms, rows, cols)
 				return []*tensor.Tensor{dv, dm}, nil
 			}
 		case tensor.F32:
 			if mc.Dtype() == tensor.F32 && gc.Dtype() == tensor.F32 {
 				vs, ms, gs := vc.Storage().F32(), mc.Storage().F32(), gc.Storage().F32()
 				dvs, dms := dv.Storage().F32(), dm.Storage().F32()
-				// PS1006 row-major restructure (see the F64 path) — bit-identical: same i-ascending
-				// per-column reduction order and the same ∂V expression element-for-element.
-				ssA := make([]float64, cols)
-				sA := make([]float64, cols)
-				for i := 0; i < rows; i++ {
-					base := i * cols
-					for j := 0; j < cols; j++ {
-						x := float64(vs[base+j])
-						ssA[j] += x * x
-						sA[j] += float64(gs[base+j]) * x
-					}
-				}
-				nA := make([]float64, cols)
-				for j := 0; j < cols; j++ {
-					n := math.Sqrt(ssA[j])
-					nA[j] = n
-					if n != 0 {
-						dms[j] = float32(sA[j] / n)
-					}
-				}
-				for i := 0; i < rows; i++ {
-					base := i * cols
-					for j := 0; j < cols; j++ {
-						n := nA[j]
-						if n == 0 {
-							continue
-						}
-						dvs[base+j] = float32(float64(ms[j]) / n * (float64(gs[base+j]) - float64(vs[base+j])*sA[j]/(n*n)))
-					}
-				}
+				doraGrad(vs, ms, gs, dvs, dms, rows, cols)
 				return []*tensor.Tensor{dv, dm}, nil
 			}
 		}
@@ -124,5 +63,40 @@ func init() {
 			}
 		}
 		return []*tensor.Tensor{dv, dm}, nil
+	})
+}
+
+// Each worker owns a contiguous range of columns. Keep the row order of
+// both reductions and the fp64 expression order, including for F32 inputs.
+func doraGrad[T float32 | float64](v, m, g, dv, dm []T, rows, cols int) {
+	parallelBands(cols, 2*rows, func(lo, hi int) {
+		norms := make([]float64, hi-lo)
+		dots := make([]float64, hi-lo)
+		for i := range rows {
+			base := i * cols
+			for j, val := range v[base+lo : base+hi] {
+				x := float64(val)
+				norms[j] += x * x
+				dots[j] += float64(g[base+lo+j]) * x
+			}
+		}
+		scales := make([]float64, hi-lo)
+		for j, ss := range norms {
+			n := math.Sqrt(ss)
+			norms[j] = n
+			if n != 0 {
+				dm[lo+j] = T(dots[j] / n)
+				scales[j] = float64(m[lo+j]) / n
+			}
+		}
+		for i := range rows {
+			for j, n := range norms {
+				if n == 0 {
+					continue
+				}
+				k := i*cols + lo + j
+				dv[k] = T(scales[j] * (float64(g[k]) - float64(v[k])*dots[j]/(n*n)))
+			}
+		}
 	})
 }

@@ -144,7 +144,7 @@ func (t *Tape) runBackward() error {
 	return t.walkBackward(nil)
 }
 
-func (t *Tape) walkBackward(firstUse map[*tensor.Tensor]int) error {
+func (t *Tape) walkBackward(firstUse gradientUses) error {
 	if t.hooks != nil {
 		t.hookFired = make(map[*tensor.Tensor]bool, len(t.hooks))
 	}
@@ -153,7 +153,7 @@ func (t *Tape) walkBackward(firstUse map[*tensor.Tensor]int) error {
 		if firstUse != nil {
 			t.nodes[i] = node{}
 		}
-		if err := t.backwardNode(i, n); err != nil {
+		if err := t.backwardNode(i, n, firstUse); err != nil {
 			return err
 		}
 		if firstUse != nil {
@@ -169,7 +169,7 @@ func (t *Tape) walkBackward(firstUse map[*tensor.Tensor]int) error {
 	return nil
 }
 
-func (t *Tape) backwardNode(i int, n node) error {
+func (t *Tape) backwardNode(i int, n node, firstUse gradientUses) error {
 	// All consumers of the node's outputs have already contributed their
 	// gradients. Output hooks can replace the final cotangents before the VJP.
 	if t.hooks != nil {
@@ -190,6 +190,24 @@ func (t *Tape) backwardNode(i int, n node) error {
 	rule, ok := vjps[n.op]
 	if !ok {
 		return fmt.Errorf("autograd: no VJP registered for op %v", n.op)
+	}
+	// Only consuming walks know all requested gradients. Hooked walks
+	// have no dependency map, and anomaly checks need the full VJP.
+	if firstUse != nil && !t.anomaly {
+		switch n.op {
+		case backend.OpMatMul:
+			needA := firstUse[n.inputs[0]].needed
+			needB := firstUse[n.inputs[1]].needed
+			if !needA || !needB {
+				return t.backwardFrozenMatMul(n, gout, needA, needB)
+			}
+		case backend.OpEmbed:
+			// Indices are non-differentiable. A frozen table with no
+			// trainable ancestor needs no vocabulary-sized scatter.
+			if !firstUse[n.inputs[0]].needed {
+				return nil
+			}
+		}
 	}
 	gins, err := rule(t.exec, n.inputs, n.outputs, n.attrs, gout)
 	if err != nil {

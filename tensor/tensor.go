@@ -406,9 +406,7 @@ func (t *Tensor) Cast(dtype Dtype) *Tensor {
 		case sd == F32 && dtype == F16:
 			src := t.storage.F32()[b : b+n]
 			dst := out.storage.U16()[:n]
-			for i, v := range src {
-				dst[i] = f32ToF16(v)
-			}
+			half.NarrowF16Words(dst, src)
 			return out
 		case sd == F64 && dtype == F16:
 			src := t.storage.F64()[b : b+n]
@@ -420,9 +418,7 @@ func (t *Tensor) Cast(dtype Dtype) *Tensor {
 		case sd == F32 && dtype == BF16:
 			src := t.storage.F32()[b : b+n]
 			dst := out.storage.U16()[:n]
-			for i, v := range src {
-				dst[i] = f32ToBF16(v)
-			}
+			half.NarrowBF16Words(dst, src)
 			return out
 		case sd == F64 && dtype == BF16:
 			src := t.storage.F64()[b : b+n]

@@ -5,6 +5,7 @@ package cpu
 import (
 	"github.com/jxsl13/goai/internal/bf16amx"
 	"github.com/jxsl13/goai/internal/hostmatmul"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -57,6 +58,10 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 	})
 	// Replay exceptional products with the ordinary kernel's NaN payload rules.
 	for _, projection := range projections {
+		// Infinities are valid outputs. Inspect exceptional results for NaN only.
+		if simd.AllFiniteF32(projection.out) {
+			continue
+		}
 		for _, v := range projection.out {
 			if v != v {
 				return false

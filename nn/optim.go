@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -414,6 +415,22 @@ func ClipGradNorm(params []*tensor.Tensor, grad GradFn, maxNorm float64) (GradFn
 			sumsq = parSumSqF32(gf, sumsq)
 			continue
 		}
+		// The half fallback accumulated in strict parameter and element
+		// order. Keep that order even above the parallel F32 threshold.
+		if gf := flatHalf(g); gf != nil {
+			if g.Dtype() == tensor.F16 {
+				for _, h := range gf {
+					v := float64(half.WidenF16(h))
+					sumsq += v * v
+				}
+			} else {
+				for _, h := range gf {
+					v := float64(half.WidenBF16(h))
+					sumsq += v * v
+				}
+			}
+			continue
+		}
 		for i := range g.Numel() {
 			v := g.AtF64(tensor.Unravel(i, g.Shape())...)
 			sumsq += v * v
@@ -450,12 +467,38 @@ func ClipGradNorm(params []*tensor.Tensor, grad GradFn, maxNorm float64) (GradFn
 			})
 			return out
 		}
+		if gf := flatHalf(g); gf != nil {
+			of := out.Storage().U16()
+			parStep(len(gf), func(lo, hi int) {
+				scaleHalfGradients(of[lo:hi], gf[lo:hi], g.Dtype(), scale)
+			})
+			return out
+		}
 		for i := range g.Numel() {
 			idx := tensor.Unravel(i, g.Shape())
 			out.SetF64(g.AtF64(idx...)*scale, idx...)
 		}
 		return out
 	}, norm
+}
+
+// Apply the same FP64 scale and single FP32 rounding as SetF64 before
+// narrowing. The temporary stays local to the current worker.
+func scaleHalfGradients(dst, src []uint16, dt tensor.Dtype, scale float64) {
+	var buf [512]float32
+	for off := 0; off < len(src); off += len(buf) {
+		end := min(off+len(buf), len(src))
+		values := buf[:end-off]
+		if dt == tensor.F16 {
+			half.WidenF16Words(values, src[off:end])
+			scaleClippedGradients(values, values, scale)
+			half.NarrowF16Words(dst[off:end], values)
+		} else {
+			half.WidenBF16Words(values, src[off:end])
+			scaleClippedGradients(values, values, scale)
+			half.NarrowBF16Words(dst[off:end], values)
+		}
+	}
 }
 
 func scaleClippedGradients[T float32 | float64](out, grad []T, scale float64) {
