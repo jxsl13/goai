@@ -30,6 +30,13 @@ func packBF16AMXFourColumns(packed *float64, weights *byte, k int)
 // Available reports whether the physical machine supports the AMX kernels.
 func Available() bool { return available }
 
+// PackTransposeF32 widens a strided FP32 panel into feature-major FP64
+// storage for TileF64. Width must be 16 or 32, features a positive
+// multiple of four and stride the source row pitch in elements.
+//
+//go:noescape
+func PackTransposeF32(dst *float64, src *float32, width, features, stride int)
+
 // TileF64 stores one 16×32 product tile. The feature-major input panels
 // have 16 and 32 float64 values per feature and are 128-byte and 256-byte
 // aligned respectively. The output stride is in elements. k must be positive.

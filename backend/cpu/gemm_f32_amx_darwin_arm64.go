@@ -75,9 +75,6 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 func packWidenedAMXRows(dst *float64, src *float32, width, features, stride int)
 
 //go:noescape
-func packWidenedAMXTranspose(dst *float64, src *float32, width, features, stride int)
-
-//go:noescape
 func narrowAMXTileF32(dst *float32, src *float64, stride int)
 
 func packWidenedAMXPanel(dst []float64, src []float32, start, width, features, stride int, featureMajor bool) {
@@ -86,7 +83,7 @@ func packWidenedAMXPanel(dst []float64, src []float32, start, width, features, s
 		return
 	}
 	prefix := features &^ 3
-	packWidenedAMXTranspose(&dst[0], &src[start*stride], width, prefix, stride)
+	bf16amx.PackTransposeF32(&dst[0], &src[start*stride], width, prefix, stride)
 	for p := prefix; p < features; p++ {
 		row := dst[p*width:][:width]
 		for i := range row {

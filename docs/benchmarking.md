@@ -15,6 +15,69 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## QK-Clip on Apple M2 Pro, 2026-12-30
+
+The 1024-token causal probe for MuonClip fell from 445.19 to 1.91 ms
+(233×). PyTorch took 2.34 ms (1.23×). These measurements cover the
+per-head maxima and the optional weight correction separately. They do
+not measure a training step.
+
+The scalar profile attributed about 75% of CPU samples to tensor reads.
+The portable implementation reads each query feature once for four keys
+and keeps the original FP64 accumulation order. The M2 kernel packs up to
+1024 keys at a time and reduces a single 16 × 32 score tile per worker.
+It skips future blocks and masks the causal diagonal and incomplete tiles.
+Half and strided inputs need extra scratch for one head per worker.
+Clipping scales only the affected columns, in parallel across rows.
+
+Median microseconds per call, seven interleaved rounds of eight calls,
+Go 1.27.5 with cgo disabled and eight workers, PyTorch 2.12.1 eager CPU
+with eight intra-op threads. Each row lists query length, key length,
+head count and head width. The portable trial covers FP32 probes only.
+
+| Probe | Mask | Before | Portable | M2 | PyTorch |
+| --- | --- | ---: | ---: | ---: | ---: |
+| FP32 64 × 64 × 4 × 64 | causal | 661.92 | 79.81 | 26.58 | 25.92 |
+| FP32 256 × 256 × 8 × 64 | causal | 12716.30 | 821.47 | 133.00 | 220.73 |
+| FP32 512 × 512 × 8 × 64 | full | 104445.09 | 4822.58 | 576.83 | 461.40 |
+| FP32 1024 × 1024 × 8 × 128 | causal | 445194.59 | 23614.24 | 1911.47 | 2342.19 |
+| FP32 259 × 413 × 8 × 64 | causal | 17777.56 | 771.77 | 165.89 | 412.14 |
+| FP32 128 × 256 × 4 × 37 | full | 6728.44 | 409.97 | 75.68 | 70.54 |
+| FP16 512 × 512 × 8 × 64 | causal | 61357.56 | — | 422.82 | 762.57 |
+| BF16 512 × 512 × 8 × 64 | causal | 63714.20 | — | 410.31 | 724.40 |
+
+PyTorch uses FP32 batched matrix multiplication, a prebuilt causal mask
+where needed, a maximum reduction and FP64 scaling. The deterministic
+inputs are multiples of 1/64 with products and sums exactly representable
+in FP32. All 56 head maxima matched exactly. Arbitrary inputs can round
+differently. PyTorch was faster on both full probes and the smallest
+causal probe. The widest lead over PyTorch was 2.48× on unequal lengths,
+where GoAI can skip the unreachable suffix of keys.
+
+For two 2048 × 2048 projections, four of 16 heads exceed the threshold
+of 225 with peaks of 256. Both implementations multiply their columns
+in place by 15/16. PyTorch was faster for every weight dtype. GoAI
+retains FP64 scale arithmetic and adds worker dispatch allocations.
+
+| Weight dtype | Before (µs) | After (µs) | PyTorch (µs) |
+| --- | ---: | ---: | ---: |
+| FP32 | 11953.64 | 572.71 | 432.69 |
+| FP64 | 12822.63 | 948.60 | 770.77 |
+| FP16 | 15346.37 | 986.88 | 348.24 |
+| BF16 | 13749.10 | 1001.82 | 373.23 |
+
+[Per-round timings and Go allocations](../internal/benchcompare/leadership/evidence/m2-qkclip-20261230/timings.csv)
+
+Use the same benchmark file with the original implementation from
+`957b80b3f`. To isolate the portable scan on M2, make `qkPeakAMX` return
+`0, false`. Run each Go variant once per round and time the Python
+script's cases in the same round. The standalone script runs seven rounds.
+
+```sh
+CGO_ENABLED=0 go test ./nn -run '^$' -bench '^BenchmarkQK(ProbeF32|ProbeHalf|ClipWeights)$' -cpu 8 -benchtime 8x -benchmem
+python3 internal/benchcompare/qkclip_compare.py
+```
+
 ## Preference-training log probabilities on Apple M2 Pro, 2026-12-30
 
 For 64 tokens and a vocabulary of 128256 entries, computing the selected

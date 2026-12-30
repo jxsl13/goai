@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -23,6 +25,50 @@ func MaxAttentionLogits(q, k *tensor.Tensor, heads int, scale float64, causal bo
 	dk := dm / heads
 	sq, sk := q.Shape()[0], k.Shape()[0]
 	out := make([]float64, heads)
+	if sq == 0 || sk == 0 {
+		for h := range out {
+			out[h] = math.Inf(-1)
+		}
+		return out, nil
+	}
+	if (q.Dtype() == tensor.F32 || q.Dtype().IsFloat16()) && (k.Dtype() == tensor.F32 || k.Dtype().IsFloat16()) && dk > 0 {
+		// Half inputs widen exactly into FP32. For views without dense
+		// rows, gather just the current head before the quadratic scan.
+		if causal {
+			sk = min(sk, sq)
+		}
+		qs, ks := flatF32(q), flatF32(k)
+		parallelRows(heads, sq*sk*dk, func(lo, hi int) {
+			x, y, stride := qs, ks, dm
+			pack := qs == nil || ks == nil
+			if pack {
+				stride = dk
+				n := (sq + sk) * dk
+				var tmp []float32
+				if n <= 1<<20 {
+					tmp = qkHeadPool.Alloc(tensor.F32, n).([]float32)
+					defer qkHeadPool.Free(tmp)
+				} else {
+					tmp = make([]float32, n)
+				}
+				x, y = tmp[:sq*dk], tmp[sq*dk:]
+			}
+			for h := lo; h < hi; h++ {
+				offset := h * dk
+				if pack {
+					qkGatherHead(x, q, sq, dk, offset)
+					qkGatherHead(y, k, sk, dk, offset)
+					offset = 0
+				}
+				if peak, ok := qkPeakAMX(x, y, offset, sq, sk, stride, dk, scale, causal); ok {
+					out[h] = peak
+				} else {
+					out[h] = qkPeakF32(x, y, offset, sq, sk, stride, dk, scale, causal)
+				}
+			}
+		})
+		return out, nil
+	}
 	dm2 := k.Shape()[1]
 	// F64 fast path: q[i] and k[j] were re-dispatched via AtF64 across the O(heads·seq²·dk)
 	// score scan (q per j, k per i). Hoist the query row, walk k's row contiguously, and
@@ -128,6 +174,23 @@ func QKClip(wq, wk *tensor.Tensor, heads int, maxLogits []float64, tau float64) 
 		gamma := math.Sqrt(tau / maxLogits[h])
 		for _, w := range []*tensor.Tensor{wq, wk} {
 			rows := w.Shape()[0]
+			if data := flatF32(w); data != nil {
+				scaleQKColumns(data, rows, dm, h*dk, dk, gamma)
+				continue
+			}
+			if data := flatF64(w); data != nil {
+				scaleQKColumns(data, rows, dm, h*dk, dk, gamma)
+				continue
+			}
+			if data := flatHalf(w); data != nil {
+				parStepRows(rows, rows*dk, func(lo, hi int) {
+					for i := lo; i < hi; i++ {
+						row := data[i*dm+h*dk:][:dk]
+						scaleHalfGradients(row, row, w.Dtype(), gamma)
+					}
+				})
+				continue
+			}
 			for r := range rows {
 				//perfscan:ignore PS1001 rare per-step corrective rescale, clipped heads only
 				for c := h * dk; c < (h+1)*dk; c++ {
@@ -138,4 +201,80 @@ func QKClip(wq, wk *tensor.Tensor, heads int, maxLogits []float64, tau float64) 
 		clipped++
 	}
 	return clipped, nil
+}
+
+// Evaluate four keys per query load. Each individual dot product still
+// accumulates in ascending feature order, including for cancellation.
+func qkPeakF32(q, k []float32, offset, sq, sk, stride, dk int, scale float64, causal bool) float64 {
+	peak := math.Inf(-1)
+	for i := range sq {
+		query := q[i*stride+offset:][:dk]
+		end := sk
+		if causal {
+			end = min(end, i+1)
+		}
+		j := 0
+		for ; j+3 < end; j += 4 {
+			start := j*stride + offset
+			a, b := k[start:][:dk], k[start+stride:][:dk]
+			c, d := k[start+2*stride:][:dk], k[start+3*stride:][:dk]
+			var x0, x1, x2, x3 float64
+			for f, v := range query {
+				x := float64(v)
+				x0 += x * float64(a[f])
+				x1 += x * float64(b[f])
+				x2 += x * float64(c[f])
+				x3 += x * float64(d[f])
+			}
+			for _, dot := range [4]float64{x0, x1, x2, x3} {
+				if score := dot * scale; score > peak {
+					peak = score
+				}
+			}
+		}
+		for ; j < end; j++ {
+			key := k[j*stride+offset:][:dk]
+			var sum float64
+			for f, v := range query {
+				sum += float64(v) * float64(key[f])
+			}
+			if score := sum * scale; score > peak {
+				peak = score
+			}
+		}
+	}
+	return peak
+}
+
+func scaleQKColumns[T float32 | float64](data []T, rows, stride, offset, width int, scale float64) {
+	parStepRows(rows, rows*width, func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			columns := data[i*stride+offset:][:width]
+			scaleClippedGradients(columns, columns, scale)
+		}
+	})
+}
+
+var qkHeadPool = tensor.NewPool()
+
+func qkGatherHead(dst []float32, t *tensor.Tensor, rows, dk, offset int) {
+	rs, cs := t.Strides()[0], t.Strides()[1]
+	start := t.Offset() + offset*cs
+	if t.Dtype() == tensor.F32 {
+		strided.GatherMatrix(dst, t.Storage().F32(), rows, dk, dk, rs, cs, start)
+	} else {
+		if cs == 1 {
+			src := t.Storage().U16()
+			for i := range rows {
+				from, to := src[start+i*rs:][:dk], dst[i*dk:][:dk]
+				if t.Dtype() == tensor.F16 {
+					half.WidenF16Words(to, from)
+				} else {
+					half.WidenBF16Words(to, from)
+				}
+			}
+			return
+		}
+		half.WidenMatrix(dst, t.Storage().U16(), rows, dk, dk, rs, cs, start, t.Dtype() == tensor.BF16)
+	}
 }

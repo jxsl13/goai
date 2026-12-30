@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated MuonClip attention probes and in-place weight correction. The 1024-token causal probe on M2 Pro fell from 445.19 to 1.91 ms. [QK-Clip measurements](docs/benchmarking.md#qk-clip-on-apple-m2-pro-2026-12-30)
+
 - Fused CPU token log probabilities and their backward pass. The 64 × 128256 GRPO fixture fell from 361.32 MB to 32.84 MB allocated per call. [Preference-training measurements](docs/benchmarking.md#preference-training-log-probabilities-on-apple-m2-pro-2026-12-30)
 
 - Grouped sparse MoE routing operations during CPU training. The 128-expert top-2 fixture fell from 309.12 MB to 41.74 MB allocated per forward and backward pass. [MoE training measurements](docs/benchmarking.md#sparse-moe-training-on-apple-m2-pro-2026-12-30)

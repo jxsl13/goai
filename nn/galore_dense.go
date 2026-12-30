@@ -9,9 +9,9 @@ import (
 // Recycle short-lived FP64 storage independently of optimizer state.
 // Oversized buffers are discarded. Every borrower overwrites its output,
 // except the additive left reduction which explicitly clears the slice.
-type galoreBuffers struct{ pool sync.Pool }
+type f64ScratchPool struct{ pool sync.Pool }
 
-func (b *galoreBuffers) take(n int) []float64 {
+func (b *f64ScratchPool) take(n int) []float64 {
 	if n <= 1<<20 {
 		if buf, ok := b.pool.Get().([]float64); ok && cap(buf) >= n {
 			return buf[:n]
@@ -20,13 +20,13 @@ func (b *galoreBuffers) take(n int) []float64 {
 	return make([]float64, n)
 }
 
-func (b *galoreBuffers) put(buf []float64) {
+func (b *f64ScratchPool) put(buf []float64) {
 	if cap(buf) <= 1<<20 {
 		b.pool.Put(buf)
 	}
 }
 
-var galoreReduced galoreBuffers
+var galoreReduced f64ScratchPool
 
 // Project the gradient directly from the compute dtype between refreshes.
 // A strided view can still use the snapshot prepared for the eigensolver.
