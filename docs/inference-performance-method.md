@@ -1975,6 +1975,14 @@ Compare complete output and response time in both cases.
      published page. Repeat with automatic sizing to distinguish a
      capacity-dependent gain from a general throughput gain.
      [Rewind inside a published KV page](perf-notes-calibration.md#rewind-inside-a-published-kv-page).
+177. Rotate more independent prompts than there are serving slots.
+     Measure cold, first replay and second replay separately. Include
+     prompts that end just before a page boundary and vary output
+     length so generation fills some of those pages. Check whether
+     replacing a short history with a longer cached chain drops the
+     old tail. Measure committed KV pages and repeat with a tight
+     cache budget to price the latency gain.
+     [Recover prompts after slot rotation](perf-notes-calibration.md#recover-prompts-after-slot-rotation).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

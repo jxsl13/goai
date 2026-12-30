@@ -11,6 +11,7 @@ import (
 type metalKVHash [sha256.Size]byte
 
 type metalCachedPage struct {
+	promptKey  *metalKVHash // optional second key if generation completed a prompt page
 	kind       checkpointKind
 	short      bool // checkpoint covers less than half a prefill tile
 	queued     bool // explicitly saved for a queued branch, not promoted by a hit
@@ -118,6 +119,29 @@ func (p *metalPagedKV) matchesParked(saved metalPrefixDigest) bool {
 	return index >= 0 && index < len(p.matched) && p.pageCache[p.matched[index]].key == saved.key
 }
 
+// indexDisplacedTail lets trim put an otherwise discarded prompt
+// page on the normal idle list. Leave a page that the slot will
+// continue writing private, and keep the first copy of a duplicate.
+func (p *metalPagedKV) indexDisplacedTail(slot, keep int, tail metalPrefixDigest) {
+	index := tail.length / metalKVPageTokens
+	if keep > index*metalKVPageTokens || index >= len(p.pages[slot]) || p.byHash[tail.key] != nil {
+		return
+	}
+	id := p.pages[slot][index]
+	if entry := p.pageCache[id]; entry != nil {
+		// Generation filled this page. Keep the full sequence
+		// indexed and attach at most one prompt key per page.
+		if entry.promptKey == nil {
+			entry.promptKey = new(tail.key)
+			p.byHash[tail.key] = entry
+		}
+	} else if p.refs[id] == 1 {
+		entry := &metalCachedPage{key: tail.key, page: id}
+		p.byHash[tail.key] = entry
+		p.pageCache[id] = entry
+	}
+}
+
 // attachPromptTail runs under the decoder lock, after matching complete
 // pages. The last token is known but must be replayed for fresh logits.
 func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []int, start int, boundary *metalCachedPage, loraKey string) {
@@ -146,14 +170,26 @@ func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []i
 			s.length, s.promptTail = want.length, want
 		}
 	}
-	// Greedy prefill can commit the sampling row as well. In either
-	// case only the rows before it count toward the new sequence.
+	// A prompt pass can include the sampling row or leave it for decode.
 	whole := metalPrefixDigest{len(tokens), metalPrefixHash(parent, tail)}
-	if len(tail) == metalKVPageTokens {
-		if entry := p.byHash[whole.key]; entry != nil {
-			install(entry.page)
-			return
-		}
+	entry := p.byHash[whole.key]
+	if entry == nil {
+		entry = p.byHash[want.key]
+	}
+	// A complete page must remain immutable even when the lookup
+	// used the shorter prompt key instead of its full key.
+	if entry != nil && (entry.promptKey != nil || len(tail) == metalKVPageTokens && entry.key == whole.key) {
+		install(entry.page)
+		return
+	}
+	// An idle partial page has no other owners. Remove its index
+	// before transferring the writable page to the new slot.
+	if entry != nil && entry.idle != nil {
+		id := b.evictIdlePage(entry.idle)
+		p.trim(s.slot, index)
+		p.appendPage(s.slot, id)
+		s.length, s.promptTail = want.length, want
+		return
 	}
 	for _, peer := range b.slots {
 		if peer != nil && peer.length >= peer.promptTail.length && (peer.promptTail == want || peer.promptTail == whole) {
@@ -180,6 +216,9 @@ func (b *batchedMetalDecoder) evictIdlePage(e *list.Element) uint32 {
 	b.spillCheckpoint(entry, false)
 	p.idle.Remove(entry.idle)
 	delete(p.byHash, entry.key)
+	if entry.promptKey != nil {
+		delete(p.byHash, *entry.promptKey)
+	}
 	p.pageCache[entry.page] = nil
 	b.releasePrefixState(p.takeCheckpoint(entry))
 	return entry.page

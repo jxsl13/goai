@@ -1013,3 +1013,111 @@ func TestPagedEditedTailAtCapacity(t *testing.T) {
 		})
 	}
 }
+
+// A displaced prompt can own a partial page or share a full page with
+// its generated continuation. The two cases have different lifetimes.
+func TestPagedDisplacedPromptTail(t *testing.T) {
+	for _, name := range []string{"private", "sampled", "complete", "longer", "evict", "different-parent", "different-tail", "adapter", "slot-only", "short", "budget", "continue"} {
+		t.Run(name, func(t *testing.T) {
+			p := &metalPagedKV{
+				layout: metalKVLayout{pages: 4, seed: 4, extent: 4, pageBytes: 1},
+				stride: 4, pages: make([][]uint32, 2), tableHost: make([]float32, 8),
+				byHash: make(map[metalKVHash]*metalCachedPage),
+			}
+			p.addPages(4)
+			b := &batchedMetalDecoder{model: &Decoder{}, paged: p, slotOnly: name == "slot-only", slots: make([]*metalBatchSequence, 1)}
+			b.model.ops.newRecorder = func() (recorder, error) { return forkPageRecorder{}, nil }
+			ids := make([]int, 64)
+			for i := range ids {
+				ids[i] = 100 + i
+			}
+			n := 48
+			switch name {
+			case "short":
+				n = 36
+			case "adapter":
+				n = 16 // no full pages to isolate the tail
+			}
+			s := b.NewSequenceForPrompt(ids[:n]).(*metalBatchSequence)
+			p.appendPage(0, b.takePagedPage())
+			tail := b.takePagedPage()
+			p.appendPage(0, tail)
+			s.length = n - 1
+			if name == "sampled" {
+				s.length = n
+			}
+			s.RememberPrompt(ids[:s.length])
+			key := s.promptTail.key
+			s.length = n + 2
+			if name == "complete" || name == "evict" {
+				s.length = len(ids)
+			}
+			s.RememberConsumed(ids[:s.length])
+			s.Release()
+			if p.byHash[key] != nil {
+				t.Fatal("indexed the prompt before displacement")
+			}
+			if name == "continue" {
+				next := b.NewSequenceForPrompt(ids[:n+2])
+				defer next.Release()
+				if next.Len() != n+1 || p.pageCache[tail] != nil || p.pages[0][1] != tail {
+					t.Fatal("sealed a continuing private page")
+				}
+				return
+			}
+			other := []int{7, 9}
+			if name == "longer" {
+				other = make([]int, 65)
+				p.appendPage(1, b.takePagedPage())
+				p.appendPage(1, b.takePagedPage())
+				p.publishPrefix(&metalBatchSequence{slot: 1}, other[:64])
+				p.trim(1, 0)
+			}
+			replacement := b.NewSequenceForPrompt(other)
+			if name == "longer" && replacement.Len() != 64 {
+				t.Fatal("failed to attach the longer chain")
+			}
+			replacement.Release()
+			if name == "budget" || name == "evict" {
+				b.trimPromptCache(0)
+				if len(p.byHash) != 0 || len(p.free) != 4 || p.idle.Len() != 0 {
+					t.Fatal("eviction retained a key or a page")
+				}
+				return
+			}
+			query := slices.Clone(ids[:n])
+			want := n - 1
+			switch name {
+			case "different-parent":
+				query[0]++
+				want = 0
+			case "different-tail":
+				query[39]++
+				want = 32
+			case "adapter":
+				b.lora = &metalLoRA{defaults: []float32{1}}
+				want = 0
+			case "slot-only":
+				want = 0
+			case "short":
+				want = 32
+			}
+			next := b.NewSequenceForPrompt(query)
+			defer next.Release()
+			if next.Len() != want {
+				t.Fatalf("restored %d rows, want %d", next.Len(), want)
+			}
+			switch name {
+			case "private", "sampled", "longer":
+				if p.pages[0][1] != tail || p.refs[tail] != 1 || p.byHash[key] != nil || p.pageCache[tail] != nil {
+					t.Fatal("did not transfer private page")
+				}
+			case "complete":
+				pages, _ := p.matchPrefix(ids, false, "")
+				if len(pages) != 2 || pages[1] != tail || p.pages[0][1] == tail || p.byHash[key] == nil {
+					t.Fatal("lost published continuation")
+				}
+			}
+		})
+	}
+}
