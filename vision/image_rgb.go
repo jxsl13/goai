@@ -46,45 +46,79 @@ func resizeRGB(img image.Image, size image.Point, filter resampleFilter) ([]byte
 		return nil, fmt.Errorf("vision: invalid RGB resize from %v to %v", src, size)
 	}
 	var pix []uint8
+	var jpeg *image.YCbCr
+	var rgba *image.RGBA
 	stride, channels := 3*src.X, 3
-	if nrgba, ok := img.(*image.NRGBA); ok {
-		pix = nrgba.Pix[nrgba.PixOffset(bounds.Min.X, bounds.Min.Y):]
-		stride, channels = nrgba.Stride, 4
-	} else {
+	switch im := img.(type) {
+	case *image.NRGBA:
+		pix, stride, channels = im.Pix, im.Stride, 4
+	case *image.RGBA:
+		rgba = im
+		pix, stride, channels = im.Pix, im.Stride, 4
+	case *image.YCbCr:
+		jpeg = im
+	case *image.Gray:
+		pix, stride, channels = im.Pix, im.Stride, 1
+	default:
 		pix = packRGB(img, bounds)
-	}
-	if src == size && channels == 3 {
-		return pix, nil
+		if src == size {
+			return pix, nil
+		}
 	}
 
-	stage := make([]uint8, 3*size.X*src.Y)
+	// Gray channels have identical filtered values. Expand only at output.
+	rowBytes := 3 * size.X
+	if channels == 1 {
+		rowBytes = size.X
+	}
+	stage := make([]uint8, rowBytes*src.Y)
 	horizontal := resampleTaps(src.X, size.X, filter)
 	resizeRows(src.Y, size.X, func(lo, hi int) {
+		// Reuse one decoded source row per worker. Opaque RGBA rows can
+		// be read in place, just like NRGBA.
+		var scratch []byte
+		if jpeg != nil && src.X != size.X {
+			scratch = make([]byte, 3*src.X)
+		}
 		for y := lo; y < hi; y++ {
-			in := pix[y*stride:][:src.X*channels]
-			out := stage[y*size.X*3:][:size.X*3]
-			if src.X == size.X {
-				copyRGBRow(out, in, channels)
-				continue
-			}
-			for x, tap := range horizontal {
-				r, g, b := int32(1<<21), int32(1<<21), int32(1<<21)
-				for j, w := range tap.weights {
-					c := in[(tap.start+j)*channels:][:3]
-					r += w * int32(c[0])
-					g += w * int32(c[1])
-					b += w * int32(c[2])
+			out := stage[y*rowBytes:][:rowBytes]
+			var in []byte
+			step := channels
+			if jpeg != nil {
+				if src.X == size.X {
+					ycbcrRow(jpeg, bounds.Min.Y+y, out, nil, nil, nil)
+					continue
 				}
-				out[x*3], out[x*3+1], out[x*3+2] = bicubicByte(r), bicubicByte(g), bicubicByte(b)
+				ycbcrRow(jpeg, bounds.Min.Y+y, scratch, nil, nil, nil)
+				in = scratch
+			} else {
+				in = pix[y*stride:][:src.X*channels]
+				if rgba != nil && !opaqueRow(in) {
+					if src.X == size.X {
+						straightRGBRow(out, in)
+						continue
+					}
+					if scratch == nil {
+						scratch = make([]byte, 3*src.X)
+					}
+					straightRGBRow(scratch, in)
+					in, step = scratch, 3
+				}
 			}
+			filterRGBRow(out, in, step, horizontal)
 		}
 	})
-	if src.Y == size.Y {
+	if src.Y == size.Y && channels != 1 {
 		return stage, nil
 	}
 
 	out := make([]uint8, 3*size.X*size.Y)
-	rowBytes := 3 * size.X
+	if src.Y == size.Y {
+		for i, v := range stage {
+			out[3*i], out[3*i+1], out[3*i+2] = v, v, v
+		}
+		return out, nil
+	}
 	vertical := resampleTaps(src.Y, size.Y, filter)
 	resizeRows(size.Y, size.X, func(lo, hi int) {
 		sums := make([]int32, rowBytes)
@@ -99,13 +133,52 @@ func resizeRGB(img image.Image, size image.Point, filter resampleFilter) ([]byte
 					sums[i] += w * int32(value)
 				}
 			}
-			row := out[y*rowBytes:][:rowBytes]
+			row := out[y*3*size.X:][:3*size.X]
+			if channels == 1 {
+				for i, v := range sums {
+					c := bicubicByte(v)
+					row[3*i], row[3*i+1], row[3*i+2] = c, c, c
+				}
+				continue
+			}
 			for i, v := range sums {
 				row[i] = bicubicByte(v)
 			}
 		}
 	})
 	return out, nil
+}
+
+func filterRGBRow(out, in []byte, step int, taps []bicubicTap) {
+	if taps == nil {
+		if step == 1 {
+			copy(out, in)
+		} else {
+			copyRGBRow(out, in, step)
+		}
+		return
+	}
+	if step == 1 {
+		for x, tap := range taps {
+			sum := int32(1 << 21)
+			for j, w := range tap.weights {
+				sum += w * int32(in[tap.start+j])
+			}
+			out[x] = bicubicByte(sum)
+		}
+		return
+	}
+	for x, tap := range taps {
+		r, g, b := int32(1<<21), int32(1<<21), int32(1<<21)
+		row := in[tap.start*step:]
+		for _, w := range tap.weights {
+			r += w * int32(row[0])
+			g += w * int32(row[1])
+			b += w * int32(row[2])
+			row = row[step:]
+		}
+		out[3*x], out[3*x+1], out[3*x+2] = bicubicByte(r), bicubicByte(g), bicubicByte(b)
+	}
 }
 
 func validRGBSize(size image.Point) bool {
@@ -115,22 +188,6 @@ func validRGBSize(size image.Point) bool {
 func packRGB(img image.Image, b image.Rectangle) []uint8 {
 	w, h := b.Dx(), b.Dy()
 	out := make([]uint8, 3*w*h)
-	// Standard JPEG images expose decoded luma and chroma without an interface
-	// conversion. Each worker reads the source and writes disjoint rows.
-	if src, ok := img.(*image.YCbCr); ok {
-		resizeRows(h, w, func(lo, hi int) {
-			for y := lo; y < hi; y++ {
-				sy := b.Min.Y + y
-				yi := src.YOffset(b.Min.X, sy)
-				row := out[y*w*3:][:w*3]
-				for x := range w {
-					ci := src.COffset(b.Min.X+x, sy)
-					row[x*3], row[x*3+1], row[x*3+2] = color.YCbCrToRGB(src.Y[yi+x], src.Cb[ci], src.Cr[ci])
-				}
-			}
-		})
-		return out
-	}
 	// image.Image does not require concurrent At calls.
 	for y := range h {
 		row := out[y*w*3:][:w*3]
@@ -140,6 +197,32 @@ func packRGB(img image.Image, b image.Rectangle) []uint8 {
 		}
 	}
 	return out
+}
+
+func opaqueRow(pix []byte) bool {
+	for i := 3; i < len(pix); i += 4 {
+		if pix[i] != 255 {
+			return false
+		}
+	}
+	return true
+}
+
+// Cancel the common factor 257 in color.NRGBAModel's 16-bit division.
+func straightRGBRow(row, in []byte) {
+	for x := 0; x < len(row)/3; x++ {
+		p, dst := in[4*x:][:4], row[3*x:][:3]
+		switch a := uint32(p[3]); a {
+		case 255:
+			copy(dst, p)
+		case 0:
+			clear(dst)
+		default:
+			for j := range dst {
+				dst[j] = byte((uint32(p[j]) * 65535 / a) >> 8)
+			}
+		}
+	}
 }
 
 func copyRGBRow(out, in []uint8, channels int) {
@@ -177,7 +260,7 @@ func resampleTaps(src, dst int, filter resampleFilter) []bicubicTap {
 	support := max(1, ratio)
 	taps := make([]bicubicTap, dst)
 	scratch := make([]float64, 0, int(min(float64(src), 2*filter.radius*support+1)))
-	var fixed []int32
+	fixed := make([]int32, 0, len(taps)*cap(scratch))
 	for i := range taps {
 		center := (float64(i) + .5) * ratio
 		start := int(max(0, center-filter.radius*support+.5))
@@ -198,3 +281,45 @@ func resampleTaps(src, dst int, filter resampleFilter) []bicubicTap {
 }
 
 func bicubicByte(sum int32) uint8 { return uint8(max(0, min(255, sum>>22))) }
+
+// ycbcrRow emits either interleaved RGB bytes or planar float32 samples.
+// Adjacent samples share chroma in typical JPEG rows. Use COffset for
+// odd origins, negative coordinates, other layouts and the final odd pixel.
+func ycbcrRow(src *image.YCbCr, y int, rgb []byte, r, g, b []float32) {
+	x0 := src.Rect.Min.X
+	yi := src.YOffset(x0, y)
+	row := src.Y[yi:][:src.Rect.Dx()]
+	x := 0
+	if x0 >= 0 && x0%2 == 0 && (src.SubsampleRatio == image.YCbCrSubsampleRatio420 || src.SubsampleRatio == image.YCbCrSubsampleRatio422) {
+		ci := src.COffset(x0, y)
+		for ; x+1 < len(row); x += 2 {
+			cb, cr := int32(src.Cb[ci])-128, int32(src.Cr[ci])-128
+			ci++
+			// Same integer coefficients and rounding as color.YCbCrToRGB.
+			dr, dg, db := 91881*cr, -22554*cb-46802*cr, 116130*cb
+			r0, g0, b0 := jpegRGB(row[x], dr, dg, db)
+			r1, g1, b1 := jpegRGB(row[x+1], dr, dg, db)
+			if rgb != nil {
+				p := rgb[x*3:][:6]
+				p[0], p[1], p[2], p[3], p[4], p[5] = r0, g0, b0, r1, g1, b1
+			} else {
+				r[x], g[x], b[x] = imageUnit[r0], imageUnit[g0], imageUnit[b0]
+				r[x+1], g[x+1], b[x+1] = imageUnit[r1], imageUnit[g1], imageUnit[b1]
+			}
+		}
+	}
+	for ; x < len(row); x++ {
+		j := src.COffset(x0+x, y)
+		red, green, blue := color.YCbCrToRGB(row[x], src.Cb[j], src.Cr[j])
+		if rgb != nil {
+			rgb[x*3], rgb[x*3+1], rgb[x*3+2] = red, green, blue
+		} else {
+			r[x], g[x], b[x] = imageUnit[red], imageUnit[green], imageUnit[blue]
+		}
+	}
+}
+
+func jpegRGB(y byte, dr, dg, db int32) (byte, byte, byte) {
+	yy := int32(y) * 0x10101
+	return byte(max(0, min(255, (yy+dr)>>16))), byte(max(0, min(255, (yy+dg)>>16))), byte(max(0, min(255, (yy+db)>>16)))
+}

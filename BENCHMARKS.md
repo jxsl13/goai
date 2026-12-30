@@ -1343,6 +1343,16 @@ leads its matched torch-mps cell:
   over the exact materialized control with a 1.216x floor; multi-step parity,
   checkpoint sync, stale-host isolation, and lifetime tests pass. Evidence:
   `internal/benchcompare/leadership/evidence/m2-metal-vit-adamw-session-20260824/`.
+
+### CPU image preprocessing on M2 Pro
+
+Converting a 1280×720 opaque RGBA image to three float32 planes took
+0.386 ms with 12 Go workers versus 1.113 ms in NumPy. Bicubic resizing
+to packed 224×224 RGB took 1.003 ms versus 4.234 ms in Pillow. With
+one Go worker, NumPy and Pillow led on this input. The six external
+comparisons matched every output value.
+[Single-worker and parallel timings, fixtures and reproduction](internal/benchcompare/leadership/evidence/m2-vision-preprocessing-20261230/README.md).
+
 ### ViT inference graph on M2 Pro
 
 The default Metal build can run an eligible batched ViT forward in one
