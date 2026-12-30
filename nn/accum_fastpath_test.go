@@ -42,6 +42,12 @@ func slowGradAccumulatorAdd(a *GradAccumulator, grad GradFn) {
 			continue
 		}
 		s := a.sums[p]
+		// The scalar oracle owns a zeroed buffer even when production
+		// storage is lazy. Keep the loop over the entire parameter.
+		if len(s) == 0 {
+			s = make([]float64, p.Numel())
+			a.sums[p] = s
+		}
 		for i := range s {
 			s[i] += g.AtF64(tensor.Unravel(i, p.Shape())...)
 		}
