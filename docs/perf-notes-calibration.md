@@ -10954,3 +10954,126 @@ and that a different adapter or parent cannot claim the page.
 GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseDisplacedPromptTail$' -count=1 -v
 CGO_ENABLED=0 go test ./nlp/gpu -run '^TestPagedDisplacedPromptTail$'
 ```
+
+## Extend displaced prompts
+
+An exact replay hides work on the next turn. After rotating
+through more prompts than slots, append five IDs to each prompt
+and then five more. The parent at `dcb1c98a0` indexed the end
+of a displaced prompt but missed it when the input grew.
+
+Use one bit per possible partial length in a 32-row page.
+Try longer candidates first, stopping at the best live match.
+Verify each candidate against the adapter and preceding page
+chain. Transfer a private idle page or copy a published page
+before writing. An eviction can leave a stale bit. It cannot
+authorize reuse. Check miss cost with all lengths populated.
+
+Measure a second effect separately. When the scheduler counts
+only full pages, a short suffix can look too large to collect
+peers. Let admission inspect the same candidate lengths without
+taking pages. Compare this with a build that changes only the
+reservation. The estimate can be conservative on exact replays
+because it excludes the final sampling ID.
+
+### Automatic extension sweep
+
+Use the [automatic replay setup](#automatic-replay-after-displacement)
+and the same ID formula with lengths 16, 24, 31, 40, 48, 56, 64
+and 80. Append `623 13983 3665 25 4156` on visit two and
+`488 1144 310 2706 264` on visit three. Each visit covers all
+64 prompts before the next begins. Use fresh calibration for
+lookup only, parent, parent, lookup only, then two launches
+with admission enabled. Each cell gives median milliseconds
+to first and final text across all eight clients in 16 bursts.
+
+| Model and visit | Parent | Lookup only | Lookup and admission |
+| --- | ---: | ---: | ---: |
+| 4B cold | 687.0 / 758.1 | 690.8 / 762.1 | 684.7 / 755.8 |
+| 4B +5 | 401.6 / 470.0 | 131.9 / 206.0 | 94.6 / 169.0 |
+| 4B +10 | 465.9 / 541.4 | 152.1 / 220.4 | 80.4 / 154.6 |
+| 8B cold | 1142.7 / 1265.9 | 1142.5 / 1265.3 | 1142.2 / 1265.1 |
+| 8B +5 | 686.0 / 800.1 | 255.5 / 368.4 | 165.1 / 291.1 |
+| 8B +10 | 826.8 / 953.0 | 258.5 / 372.3 | 175.1 / 304.2 |
+
+On the first extension both models recovered 28 rows per
+request on average on the parent and 44.1 on both variants.
+The additional gain at equal reuse is consistent with the
+scheduler collecting peers for at most eight outstanding rows.
+Pairing launches by ordinal, 767 of 768 response hashes matched
+between the parent and the combined change. On 4B the parent
+varied at length 64 plus five IDs, client 7. The revised runs
+both agreed with CPU replay, which ranked 220 ahead of 279 by
+0.000984 logits. On 8B both builds varied on the same cold
+56-ID prompt for client 0. CPU replay preferred 319 to 271 by
+0.002687 logits. Normalize invalid UTF-8 before comparing the
+decoded bytes with the JSON responses.
+
+### Fixed capacity and peer comparison
+
+Use the [fixed setup](#storage-and-cache-controls) with 16
+slots, 8192 shared KV tokens and ID 13 ending each original
+prompt. Keep the appended IDs unchanged. Run llama-server
+build 10566 (`bb4caa754`) with unified KV, full GPU offload
+and flash attention. Each cell covers eight bursts in one
+launch per model and server, in milliseconds to first and
+final text for all eight clients.
+
+| Model and visit | GoAI revised | llama.cpp |
+| --- | ---: | ---: |
+| 4B cold | 689.6 / 761.6 | 586.7 / 813.7 |
+| 4B +5 | 93.7 / 166.9 | 142.0 / 369.5 |
+| 4B +10 | 79.8 / 153.3 | 140.9 / 368.8 |
+| 8B cold | 1141.6 / 1262.9 | 1075.4 / 1468.3 |
+| 8B +5 | 166.1 / 289.2 | 245.2 / 637.5 |
+| 8B +10 | 168.0 / 291.7 | 244.5 / 637.2 |
+
+llama.cpp delivered first text sooner on both cold sweeps.
+Of 384 texts, 365 matched llama.cpp and 383 matched the GoAI
+parent. Treat this as a latency comparison. With 4B and
+`--cache-ram 0` or `48`, the parent and lookup-only runs
+reported zero recovered rows and no consistent benefit.
+
+### Check extensions against full prefill
+
+Force an unrelated request through the only slot. Compare
+restoring the preceding prompt and processing its suffix
+with full prefill of the extended prompt. Make the old
+generated continuation diverge immediately. Over five
+checkpoints and 80 comparisons, greedy IDs agreed and the
+largest observed total variation distance was 0.000472.
+The 220 exact replay vectors still matched bit for bit.
+
+```sh
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseDisplaced(Extension|PromptTail)$' -count=1 -v
+CGO_ENABLED=0 go test ./nlp/gpu -run '^Test(PagedDisplacedPromptTail|DisplacedPrefixLongestMatch)$'
+CGO_ENABLED=0 go test ./nlp/gpu -run '^$' -bench '^BenchmarkDisplacedPrefixMiss$' -benchmem -count=3
+```
+
+For a 1024-token miss, median lookup cost in three 300 ms
+runs was 9 ns with no hints, 372 ns with three and 3464 ns
+with all 25 possible stale lengths. None allocated. This
+measures one lookup. A queue scan can perform several.
+
+### Isolate reuse across architectures
+
+Run the [held-out sweep](#held-out-prompt-lengths-and-independent-scores)
+with eight output tokens. Append five IDs from position 140
+of the cycled sequence, then 40 more starting at 145. Compare
+the parent with lookup alone to isolate reuse from scheduling.
+Each cell gives median milliseconds until all clients saw
+text over nine bursts per build.
+
+| Checkpoint | Cold | +5 | +45 |
+| --- | ---: | ---: | ---: |
+| Qwen3-4B | 910.0 → 946.2 | 501.4 → 124.3 | 762.8 → 714.4 |
+| Qwen3-8B | 1575.7 → 1604.3 | 802.7 → 198.6 | 1301.0 → 1207.6 |
+| Qwen2.5-Coder-7B | 1532.3 → 1536.2 | 784.7 → 189.8 | 1258.6 → 1138.4 |
+| Granite-4.2-3B | 897.1 → 893.3 | 447.2 → 143.4 | 923.4 → 642.2 |
+| Phi-4 Mini | 911.6 → 915.9 | 452.1 → 112.5 | 946.0 → 661.2 |
+
+All 720 follow-up texts matched. Two cold texts differed,
+on 4B at length 45 and Granite at 127. Both pairs occurred
+in the earlier held-out replay experiment. A longer suffix
+reduces the share of prefill that can be skipped. Cold
+latency rose by up to 4% in this single-launch comparison.

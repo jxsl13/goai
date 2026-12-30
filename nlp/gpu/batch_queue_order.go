@@ -22,6 +22,7 @@ func (b *batchedMetalDecoder) queuePrefix(r *scheduledBatchRequest) int {
 	limit := len(r.history) - 1
 	prefix := r.history[:limit]
 	shared := 0
+	var boundary *metalCachedPage
 	p := b.paged
 	if p != nil {
 		// matchPrefix and matchesParked share path scratch. An estimate must
@@ -30,13 +31,25 @@ func (b *batchedMetalDecoder) queuePrefix(r *scheduledBatchRequest) int {
 		defer func() { p.matched, p.queueMatch = p.queueMatch, p.matched }()
 	}
 	if p != nil && !b.slotOnly && !r.mtp {
-		pages, _ := p.matchPrefix(prefix, b.model.qwen35 != nil, key)
+		pages, last := p.matchPrefix(prefix, b.model.qwen35 != nil, key)
+		boundary = last
 		shared = len(pages) * metalKVPageTokens
 	}
 	choice := b.selectPrefixSlot(r.history, limit, r.mtp, key, shared)
 	length := choice.length
 	if choice.slot >= 0 && p != nil && b.model.qwen35 != nil && !r.mtp && !b.slotOnly && length < limit && (len(p.free) > 0 || p.idle.Len() > 0) {
 		length, _, _ = b.recurrentPromptSource(prefix, key, length)
+	}
+	if choice.slot >= 0 && p != nil && p.tailRows != 0 && b.model.qwen35 == nil && !r.mtp && !b.slotOnly && length < limit {
+		var parent metalKVHash
+		if boundary != nil {
+			parent = boundary.key
+		} else {
+			parent = p.rootFor(key)
+		}
+		if rows, entry := p.matchDisplacedTail(parent, prefix[shared:], length-shared); entry != nil {
+			length = shared + rows
+		}
 	}
 	return length
 }

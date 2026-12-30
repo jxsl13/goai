@@ -1898,3 +1898,57 @@ func TestDenseDisplacedPromptTail(t *testing.T) {
 		}
 	}
 }
+
+// Compare an extension after displacement with full prefill. The old
+// generation diverges immediately after the shared prompt.
+func TestDenseDisplacedExtension(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 1, 1024)
+	for round, n := range []int{8, 16, 24, 31, 40, 48, 56, 63, 80, 95, 16, 31, 48, 63, 80, 95} {
+		extra := 5
+		if round >= 10 {
+			extra = 40
+		}
+		next := make([]int, n+extra)
+		for j := range next {
+			next[j] = 1000 + 200*round + j
+		}
+		want := denseForkReference(t, b, [][]int{next})[0]
+		old := slices.Clone(next[:n+3])
+		tokens := make([]int32, len(old))
+		for j := range old {
+			if j >= n {
+				old[j] += 10000
+			}
+			tokens[j] = int32(old[j])
+		}
+		s := b.NewSequenceForPrompt(old[:n]).(*metalBatchSequence)
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{s}, [][]int32{tokens[:n-1]}); err != nil {
+			t.Fatal(err)
+		}
+		s.RememberPrompt(old[:n-1])
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{s}, [][]int32{tokens[n-1:]}); err != nil {
+			t.Fatal(err)
+		}
+		s.RememberConsumed(old)
+		s.Release()
+		b.NewSequenceForPrompt([]int{7, 9}).Release()
+		seq := b.NewSequenceForPrompt(next)
+		if seq.Len() != n-1 {
+			t.Fatalf("prompt %d restored %d rows", n, seq.Len())
+		}
+		suffix := make([]int32, extra)
+		for j := range suffix {
+			suffix[j] = int32(next[n-1+j])
+		}
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{suffix}); err != nil {
+			t.Fatal(err)
+		}
+		got := readPagedLogits(t, b, seq, int32(next[len(next)-1]))
+		seq.Release()
+		checkMLX4Distribution(t, got, want, n, extra)
+	}
+}
