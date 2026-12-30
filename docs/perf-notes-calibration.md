@@ -10497,3 +10497,100 @@ same respective choices on both builds. At burst 46 both builds
 varied across runs. Each revised launch matched 433 of 440
 llama.cpp texts on 4B and 412 of 440 on 8B. Matching cache
 lengths alone cannot establish score parity.
+
+## Recycle idle pages at the KV limit
+
+Compare `82e5578b9` with the revised scheduler using Go 1.27.5
+on the 19-core M2 Pro. Use the same five checkpoints and
+[prequeued benchmark](#count-work-before-measuring-the-server).
+The 255-token case previously computed 624 rows. Sharing all
+255 rows leaves 407 rows to compute across 16 clients.
+
+Trace the pool on the old path when the free list is empty.
+On Qwen3-4B, 255-token copies failed with 256 of 256 pages
+committed and 222–240 of those pages idle. The follower had
+zero or seven pages and needed eight. Recomputing the tail
+would also require a destination page.
+
+In the dense paged fork path, try the existing idle-page
+recycler when the pool has reached capacity and the follower
+needs another page. Protect the matched chain and recurrent
+checkpoints. The source remains live. If the pool can grow,
+or the follower already owns a tail, keep the free-page-only
+copy path. If recording fails, the reclaimed destination stays
+free and the follower can still use the full shared pages.
+
+### Compare committed work
+
+Run the entire benchmark in the same order on each build.
+Use the second three-iteration mean for the tail arm. The
+first arm and earlier lengths affect how many pages remain
+available. Times are milliseconds for one prequeued burst
+with a single greedy output per client.
+
+| Model | 56 tokens, parent → revised | 95 tokens, parent → revised | 255 tokens, parent → revised |
+| --- | ---: | ---: | ---: |
+| Qwen3-4B | 411.3 → 411.7 | 591.5 → 479.1 | 1163.2 → 788.7 |
+| Qwen3-8B | 665.0 → 660.3 | 952.0 → 770.3 | 1869.6 → 1265.1 |
+| Qwen2.5-Coder-7B | 645.6 → 646.2 | 945.6 → 768.0 | 1850.3 → 1239.8 |
+| Phi-4 Mini | 373.3 → 372.6 | 538.2 → 437.5 | 1065.4 → 715.7 |
+| Granite-3B | 371.2 → 371.0 | 534.1 → 435.3 | 1052.8 → 712.7 |
+
+All five checkpoints processed the same row counts. The
+56-token control stayed at 208 rows. At 95 tokens the count
+fell from 309 to 247. At 255 tokens it fell from 624 to 407.
+
+### Exercise eviction through the server
+
+Use the preceding streaming setup with `--calibrate off -np 16
+--kv-unified -c 2048 --kv-unified-per-slot 256 --spec-type none`.
+This sets a 64-page shared budget. Run parent, revision, revision,
+parent with fresh processes. Release 16 clients together at
+common lengths L = 52, 84, 116, 50, 82 and 114. Use the same
+header ID formula as the [first-page benchmark](#first-page-benchmark).
+After each distinct branch ID take the first `24 - (L % 32)`
+IDs of its suffix array. Eight greedy outputs leave a complete
+last page in the cache after consuming seven generated tokens.
+Warm up once and time two sweeps per process.
+
+Report median milliseconds from earliest send until everyone
+received first or final text across 24 measured bursts per build.
+The mean first-text column includes all clients.
+
+| Model | First parent → revised | Mean first parent → revised | Final parent → revised |
+| --- | ---: | ---: | ---: |
+| Qwen3-4B | 1062.4 → 369.2 | 739.3 → 334.9 | 1249.9 → 622.7 |
+| Qwen3-8B | 1756.9 → 631.7 | 1241.6 → 555.4 | 2061.5 → 1045.1 |
+
+All 15 followers in each measured burst reported the entire
+header on the revised build. The parent reported only complete
+pages. The earliest client's median moved from 224.4 to 228.7 ms
+on 4B and from 454.2 to 379.9 ms on 8B. All 768 paired texts
+matched.
+
+Repeat once per build with 16384 shared tokens and 1024 per
+slot. Median first text for all clients went from 402.0 to
+399.3 ms on 4B and 659.5 to 670.2 ms on 8B. All 384 text
+pairs matched. The large gains require a saturated pool with
+idle pages available for eviction.
+
+Run llama-server `bb4caa754` once per model with the same IDs
+and `-np 16 -c 2048 --kv-unified -ngl 999 -fa on`. Median first
+text for all clients took 2369.9 ms on 4B and 4381.2 ms on 8B.
+Of 192 responses per model, 187 and 171 respectively matched
+GoAI. The servers differ in cache policy and per-slot limits.
+
+### Verify page ownership
+
+Fill a 64-page pool with published prompts before admitting
+16 requests with a common 95-token prefix. All 80 score vectors
+across the five models preserved the independent greedy token.
+Maximum total variation was 0.002522. The small Metal fixture
+also produced identical source and follower logits for F16,
+Q8 and mixed Q8/Q4 KV.
+
+```sh
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseForkFullPool$' -count=1 -v
+go test ./nlp/gpu -run '^TestMetalForkRecyclesIdlePage$' -count=3
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestPagedForkIdleVictim|^TestBranchCopyProtectsMatchedIdlePages'
+```

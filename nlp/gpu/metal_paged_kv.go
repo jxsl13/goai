@@ -879,7 +879,14 @@ func (b *batchedMetalDecoder) sharePagedPrefixes(forks []promptPrefixFork) error
 		var tail uint32
 		if fork.length%metalKVPageTokens != 0 {
 			var ok bool
-			tail, ok = b.copyPagedKV(p.pages[source.slot][full])
+			src := p.pages[source.slot][full]
+			if len(p.refs) == p.layout.pages && len(p.pages[target.slot]) <= full {
+				// The follower needs another page even if it recomputes
+				// the tail. At capacity, reuse an idle page now.
+				tail, ok = b.copyBranchPage(src)
+			} else {
+				tail, ok = b.copyPagedKV(src)
+			}
 			if !ok {
 				fork.length = max(target.length, full*metalKVPageTokens)
 				if fork.length == target.length {

@@ -1953,6 +1953,14 @@ Compare complete output and response time in both cases.
      exhausted pool separately to verify that an unavailable copy
      only credits complete pages.
      [Share partial pages after a complete prefix](perf-notes-calibration.md#share-partial-pages-after-a-complete-prefix).
+174. When reuse falls short of the expected row count, trace
+     committed capacity, free pages, idle pages, the protected
+     prefix chain and the follower's existing pages at every
+     failed copy. Repeat the same token IDs with a full pool
+     and a larger pool. Compare the rows saved against the
+     maximum possible saving and check that failed copies
+     leave no references to uncommitted data.
+     [Recycle idle pages at the KV limit](perf-notes-calibration.md#recycle-idle-pages-at-the-kv-limit).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

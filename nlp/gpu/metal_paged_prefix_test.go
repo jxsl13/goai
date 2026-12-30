@@ -797,3 +797,81 @@ func TestRoutedLiveHeaderPolicy(t *testing.T) {
 		t.Fatal("accepted a different routed format")
 	}
 }
+
+// No slabs are needed to check the page table and eviction order.
+// TestDenseForkFullPool also checks the copied data on Metal.
+type forkPageRecorder struct {
+	recorder
+	err error
+}
+
+func (r forkPageRecorder) Finish() error { return r.err }
+func (forkPageRecorder) Free()           {}
+
+func TestPagedForkIdleVictim(t *testing.T) {
+	for _, name := range []string{"full", "can-grow", "checkpoint", "owns-tail", "copy-error"} {
+		t.Run(name, func(t *testing.T) {
+			p := &metalPagedKV{
+				layout: metalKVLayout{pages: 3, seed: 3, extent: 3},
+				stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
+				byHash: make(map[metalKVHash]*metalCachedPage),
+			}
+			p.addPages(3)
+			b := &batchedMetalDecoder{model: &Decoder{}, paged: p}
+			src := &metalBatchSequence{decoder: b, slot: 0, length: 24}
+			dst := &metalBatchSequence{decoder: b, slot: 1}
+			b.slots = []*metalBatchSequence{src, dst}
+			p.appendPage(0, b.takePagedPage())
+			// Publish two independent idle prefixes, putting page 2
+			// first in eviction order. Keep its actual match protected.
+			first, second := b.takePagedPage(), b.takePagedPage()
+			ids := make([]int, metalKVPageTokens)
+			p.appendPage(1, second)
+			p.publishPrefix(dst, ids)
+			p.trim(1, 0)
+			p.appendPage(1, first)
+			other := slices.Clone(ids)
+			other[0] = 1
+			p.publishPrefix(&metalBatchSequence{slot: 1}, other)
+			p.trim(1, 0)
+			p.matchPrefix(ids, false, "")
+			var copyErr error
+			switch name {
+			case "can-grow":
+				p.layout.pages++
+			case "checkpoint":
+				p.installCheckpoint(p.pageCache[first], 1, promptCheckpoint, growBuffer{b: &gptStorageBuffer{n: 16}, n: 16})
+			case "owns-tail":
+				p.appendPage(1, 2)
+				dst.length = 1
+			case "copy-error":
+				copyErr = errors.New("failed blit")
+			}
+			b.model.ops.newRecorder = func() (recorder, error) { return forkPageRecorder{err: copyErr}, nil }
+			forks := []promptPrefixFork{{source: src, target: dst, length: 16}}
+			if err := b.sharePagedPrefixes(forks); err != nil {
+				t.Fatal(err)
+			}
+			if p.pageCache[2] == nil || p.refs[0] != 1 || src.Len() != 24 {
+				t.Fatal("lost protected page or active source")
+			}
+			if dst.Len() != forks[0].length {
+				t.Fatalf("reported %d, committed %d", forks[0].length, dst.Len())
+			}
+			switch name {
+			case "full":
+				if dst.Len() != 16 || !slices.Equal(p.pages[1], []uint32{1}) || p.refs[1] != 1 || p.pageCache[1] != nil || len(p.free) != 0 {
+					t.Fatal("expected a private copy in the unprotected idle page")
+				}
+			case "copy-error":
+				if dst.Len() != 0 || len(p.pages[1]) != 0 || !slices.Equal(p.free, []uint32{1}) || p.refs[1] != 0 {
+					t.Fatal("failed copy did not leave its destination free")
+				}
+			default:
+				if dst.Len() >= 16 || len(p.byHash) != 2 || len(p.free) != 0 {
+					t.Fatal("unexpected reuse or eviction")
+				}
+			}
+		})
+	}
+}
