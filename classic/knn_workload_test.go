@@ -1,0 +1,108 @@
+package classic
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+type knnCase struct {
+	name       string
+	n, d, k, q int
+	metric     KNNMetric
+	classes    int
+}
+
+var knnWorkloads = []knnCase{
+	{"tiny", 16, 4, 5, 512, KNNEuclidean, 3},
+	{"line", 16384, 1, 5, 1024, KNNEuclidean, 3},
+	{"plane", 16384, 2, 5, 1024, KNNEuclidean, 3},
+	{"space", 8192, 3, 7, 512, KNNManhattan, 3},
+	{"low", 4096, 4, 5, 512, KNNEuclidean, 3},
+	{"medium", 4096, 8, 5, 512, KNNEuclidean, 3},
+	{"mediumL1", 4096, 8, 5, 512, KNNManhattan, 3},
+	{"dense", 4096, 20, 5, 512, KNNEuclidean, 3},
+	{"denseL1", 4096, 20, 5, 512, KNNManhattan, 3},
+	{"wide", 4096, 64, 5, 512, KNNEuclidean, 3},
+	{"wideL1", 4096, 64, 5, 512, KNNManhattan, 3},
+	{"largeK", 4096, 8, 1024, 64, KNNEuclidean, 3},
+	{"manyClasses", 8192, 2, 7, 512, KNNEuclidean, 8192},
+}
+
+func (tc knnCase) data() ([][]float64, []int, [][]float64) {
+	x, y := knnGeometryData(tc.n+tc.q, tc.d, "uniform")
+	for i := range tc.n {
+		y[i] = i % tc.classes
+	}
+	return x[:tc.n], y[:tc.n], x[tc.n:]
+}
+func BenchmarkKNNWorkload(b *testing.B) {
+	for _, tc := range knnWorkloads {
+		x, y, q := tc.data()
+		m := NewKNNClassifier(WithKNNMetric(tc.metric), WithKNNK(tc.k))
+		if err := m.Fit(x, y); err != nil {
+			b.Fatal(err)
+		}
+		b.Run(tc.name, func(b *testing.B) {
+			b.Run("Fit", func(b *testing.B) {
+				for b.Loop() {
+					if err := m.Fit(x, y); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+			b.Run("Predict", func(b *testing.B) {
+				for b.Loop() {
+					if _, err := m.Predict(q); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		})
+	}
+}
+
+func BenchmarkKNNOutputs(b *testing.B) {
+	x, y, q := knnWorkloads[0].data()
+	m := NewKNNClassifier(WithKNNWeights(KNNDistance))
+	if err := m.Fit(x, y); err != nil {
+		b.Fatal(err)
+	}
+	for _, n := range []int{1, 32, 512} {
+		b.Run(fmt.Sprintf("n%d", n), func(b *testing.B) {
+			for b.Loop() {
+				if _, err := m.PredictProba(q[:n]); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// TestExportKNNWorkloads supplies identical inputs to bench_knn_workloads.py.
+func TestExportKNNWorkloads(t *testing.T) {
+	dir := os.Getenv("GOAI_KNN_WORKLOAD_DIR")
+	if dir == "" {
+		t.Skip("set GOAI_KNN_WORKLOAD_DIR to export")
+	}
+	for _, tc := range knnWorkloads {
+		x, y, q := tc.data()
+		m := NewKNNClassifier(WithKNNMetric(tc.metric), WithKNNK(tc.k))
+		if err := m.Fit(x, y); err != nil {
+			t.Fatal(err)
+		}
+		pred, err := m.Predict(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := 2
+		if tc.metric == KNNManhattan {
+			p = 1
+		}
+		prefix := filepath.Join(dir, fmt.Sprintf("%s-%d-%d", tc.name, tc.k, p))
+		perfWriteCSV(t, prefix+"-x.csv", append(x, q...), nil)
+		perfWriteCSV(t, prefix+"-y.csv", nil, y)
+		perfWriteCSV(t, prefix+"-pred.csv", nil, pred)
+	}
+}

@@ -5,6 +5,9 @@ import (
 	"math"
 	"runtime"
 	"sort"
+	"sync"
+
+	"github.com/jxsl13/goai/internal/parallel"
 )
 
 // KNNMetric selects the distance function a k-nearest-neighbours estimator uses
@@ -163,6 +166,9 @@ func knnWeightsInto(nb []neighbour, w KNNWeights, s *knnScratch) []float64 {
 type knnSearch func(query []float64, scratch *knnScratch) []neighbour
 
 func newKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
+	if search := newManhattanSearch(x, cfg); search != nil {
+		return search
+	}
 	if search := newPackedKNNSearch(x, cfg); search != nil {
 		return search
 	}
@@ -171,7 +177,19 @@ func newKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
 			return tree.kNNInto(q, cfg.k, &s.h)
 		}
 	}
-	return func(q []float64, _ *knnScratch) []neighbour { return nearest(x, q, cfg) }
+	return func(q []float64, s *knnScratch) []neighbour {
+		// Avoid a fresh candidate array and a full sort for each tiny query.
+		// Leave the original sort in charge of unordered distances.
+		s.h.reset(cfg.k)
+		for i, row := range x {
+			dist := knnDist(row, q, cfg.metric)
+			if math.IsNaN(dist) {
+				return nearest(x, q, cfg)
+			}
+			s.h.consider(neighbour{dist, i})
+		}
+		return s.h.ranked()
+	}
 }
 
 // --- classifier ---------------------------------------------------------------
@@ -239,7 +257,6 @@ func (m *KNNClassifier) Fit(x [][]float64, y []int) error {
 	return nil
 }
 
-// vote returns the per-class summed neighbour weights for one query row.
 // knnParallelRows runs body over the n query rows chunk-parallel across GOMAXPROCS. Each
 // query reads the fitted index and training data and allocates its own result
 // (the tree is concurrency-safe — the same property DBSCAN.Fit relies on), and body writes
@@ -266,19 +283,7 @@ func knnParallelChunks(n int, body func(lo, hi int)) {
 		body(0, n)
 		return
 	}
-	if nw > n {
-		nw = n
-	}
-	csz := (n + nw - 1) / nw
-	_ = parallelBuild(nw, func(c int) error {
-		lo := c * csz
-		hi := lo + csz
-		if hi > n {
-			hi = n
-		}
-		body(lo, hi)
-		return nil
-	})
+	parallel.Rows(n, body)
 }
 
 // knnScratch is the buffer set one worker reuses across every query in its chunk: the k-best
@@ -306,28 +311,73 @@ func (s *knnScratch) classScores(n int) []float64 {
 	return s.scores
 }
 
-// knnParallelScratch runs body over the n query rows chunk-parallel, giving each worker its own
-// scratch. Bit-identical to the serial loop: the scratch is worker-private and body writes only
-// its own out index.
+// Each worker owns a scratch until all its queries finish. Nothing in
+// the pool points into a fitted model, a query or a returned result.
+var knnScratchPool = sync.Pool{New: func() any { return new(knnScratch) }}
+
 func knnParallelScratch(n int, body func(i int, s *knnScratch)) {
+	if n == 0 {
+		return
+	}
 	knnParallelChunks(n, func(lo, hi int) {
-		var s knnScratch
+		s := knnScratchPool.Get().(*knnScratch)
 		for i := lo; i < hi; i++ {
-			body(i, &s)
+			body(i, s)
+		}
+		// Don't pin the scratch of an unusually large k or class count.
+		if cap(s.h.items) <= 4096 && cap(s.w) <= 4096 && cap(s.scores) <= 4096 {
+			knnScratchPool.Put(s)
 		}
 	})
 }
 
-// voteInto returns the per-class summed neighbour weights for one query row, using s for every
-// intermediate. The returned slice is s's own buffer and is valid only until the next call.
-func (m *KNNClassifier) voteInto(row []float64, s *knnScratch) []float64 {
-	nb := m.search(row, s)
+// accumulate adds votes to an initially zero row in neighbor order.
+func (m *KNNClassifier) accumulate(scores []float64, nb []neighbour, s *knnScratch) {
+	if m.cfg.weights == KNNUniform {
+		for _, n := range nb {
+			scores[m.yi[n.idx]]++
+		}
+		return
+	}
 	w := knnWeightsInto(nb, m.cfg.weights, s)
-	scores := s.classScores(len(m.classes))
 	for i, n := range nb {
 		scores[m.yi[n.idx]] += w[i]
 	}
-	return scores
+}
+
+// For sparse votes with a small k, tally only the labels represented
+// among the neighbors. Ties still go to the smallest class index.
+func (m *KNNClassifier) sparseWinner(nb []neighbour, s *knnScratch) (int, bool) {
+	var labels [16]int
+	var totals [16]float64
+	var weights []float64
+	if m.cfg.weights != KNNUniform {
+		weights = knnWeightsInto(nb, m.cfg.weights, s)
+	}
+	used, best, bestScore := 0, 0, 0.
+	for i, n := range nb {
+		weight := 1.
+		if weights != nil {
+			weight = weights[i]
+			if math.IsNaN(weight) {
+				return 0, false
+			}
+		}
+		label := m.yi[n.idx]
+		j := 0
+		for j < used && labels[j] != label {
+			j++
+		}
+		if j == used {
+			labels[j] = label
+			used++
+		}
+		totals[j] += weight
+		if score := totals[j]; score > bestScore || score == bestScore && label < best {
+			best, bestScore = label, score
+		}
+	}
+	return best, true
 }
 
 // Predict returns the predicted label for each row of X. It errors if called
@@ -343,7 +393,15 @@ func (m *KNNClassifier) Predict(x [][]float64) ([]int, error) {
 	}
 	out := make([]int, len(x))
 	knnParallelScratch(len(x), func(i int, s *knnScratch) {
-		scores := m.voteInto(x[i], s)
+		nb := m.search(x[i], s)
+		if len(nb) <= 16 && len(m.classes) > 4*len(nb) {
+			if best, ok := m.sparseWinner(nb, s); ok {
+				out[i] = m.classes[best]
+				return
+			}
+		}
+		scores := s.classScores(len(m.classes))
+		m.accumulate(scores, nb, s)
 		best, bestScore := 0, math.Inf(-1)
 		for c, s := range scores {
 			if s > bestScore { // strict ⇒ lowest label wins ties
@@ -369,18 +427,21 @@ func (m *KNNClassifier) PredictProba(x [][]float64) ([][]float64, error) {
 		}
 	}
 	out := make([][]float64, len(x))
+	width := len(m.classes)
+	data := make([]float64, len(x)*width)
 	knnParallelScratch(len(x), func(i int, s *knnScratch) {
-		scores := m.voteInto(x[i], s)
-		var sum float64
-		for _, s := range scores {
-			sum += s
+		p := data[i*width : (i+1)*width : (i+1)*width]
+		m.accumulate(p, m.search(x[i], s), s)
+		var total float64
+		for _, v := range p {
+			total += v
 		}
-		//perfscan:ignore PS6008 Regressor.Predict guard/alloc; classic-ML small per-row
-		p := make([]float64, len(scores))
-		if sum > 0 {
-			for c, s := range scores {
-				p[c] = s / sum
+		if total > 0 {
+			for j := range p {
+				p[j] /= total
 			}
+		} else {
+			clear(p)
 		}
 		out[i] = p
 	})

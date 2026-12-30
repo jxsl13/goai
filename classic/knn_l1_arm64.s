@@ -1,0 +1,49 @@
+//go:build !purego
+
+#include "textflag.h"
+
+// Set a nibble for each point with sum(abs(codes-query)) <= limit.
+TEXT ·knnL1Masks(SB), NOSPLIT, $0-48
+	MOVD dst+0(FP), R0
+	MOVD codes+8(FP), R1
+	MOVD q+16(FP), R2
+	MOVD d+24(FP), R3
+	MOVD tiles+32(FP), R4
+	MOVD limit+40(FP), R5
+	VDUP R5, V8.H8
+tile:
+	MOVD R2, R6
+	LSR $1, R3, R7
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	VEOR V2.B16, V2.B16, V2.B16
+	VEOR V3.B16, V3.B16, V3.B16
+	CBZ R7, odd
+feature:
+	VLD1R.P 1(R6), [V4.B16]
+	VLD1.P 16(R1), [V5.B16]
+	WORD $0x2e255080 // UABAL V0.8H, V4.8B, V5.8B
+	WORD $0x6e255081 // UABAL2 V1.8H, V4.16B, V5.16B
+	VLD1R.P 1(R6), [V6.B16]
+	VLD1.P 16(R1), [V7.B16]
+	WORD $0x2e2750c2 // UABAL V2.8H, V6.8B, V7.8B
+	WORD $0x6e2750c3 // UABAL2 V3.8H, V6.16B, V7.16B
+	SUBS $1, R7, R7
+	BNE feature
+	TBZ $0, R3, reduce
+odd:
+	VLD1R (R6), [V4.B16]
+	VLD1.P 16(R1), [V5.B16]
+	WORD $0x2e255080 // UABAL V0.8H, V4.8B, V5.8B
+	WORD $0x6e255081 // UABAL2 V1.8H, V4.16B, V5.16B
+reduce:
+	VADD V2.H8, V0.H8, V0.H8
+	VADD V3.H8, V1.H8, V1.H8
+	VCMHS V0.H8, V8.H8, V0.H8
+	VCMHS V1.H8, V8.H8, V1.H8
+	VUZP1 V1.B16, V0.B16, V0.B16
+	VSHRN $4, V0.H8, V0.B8
+	FMOVD.P F0, 8(R0)
+	SUBS $1, R4, R4
+	BNE tile
+	RET

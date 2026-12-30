@@ -1162,6 +1162,13 @@ The portable 64-bit implementation subsequently completed fit and prediction on
 one worker in 3.648 ms on M2 Pro, 5.061 ms on Intel Xeon 6975P-C,
 and 5.194 ms on Neoverse-N2. [Matched scikit-learn and SciPy results on all three hosts](internal/benchcompare/leadership/evidence/portable-knn-20261203/README.md).
 
+On M2 Pro with 12 workers, fitted Manhattan k-NN predicted 512 labels
+from 4,096 training rows with 64 features and k=5 in 1.252 ms. SciPy
+cKDTree plus voting took 24.878 ms and scikit-learn auto took 27.774 ms.
+SciPy led on the three-feature Manhattan case. All 13 workloads matched
+both libraries' labels at one and 12 workers.
+[Timings, limitations and reproduction](internal/benchcompare/leadership/evidence/m2-knn-20261230/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce
