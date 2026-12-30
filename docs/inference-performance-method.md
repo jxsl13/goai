@@ -1876,6 +1876,13 @@ Compare complete output and response time in both cases.
      full-tile and trailing-dot schedules, check single-channel
      indexing and bound the error on each changed row independently.
      [Extending MLX4 beyond ten rows](perf-notes-calibration.md#extending-mlx4-beyond-ten-rows).
+164. Retest the arrival window after improving sustained concurrency.
+     Divide the prefill tile by the maximum peer count and sweep
+     through that boundary with the scoring cap fixed. Include the
+     first excluded length, a one-token budget shortfall, mixed
+     prefixes and restored logits. Compare simultaneous clients
+     with smaller bursts that may pay the extra wait.
+     [Full prefill window for dense 9B MLX4](perf-notes-omlx.md#full-prefill-window-for-dense-9b-mlx4).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

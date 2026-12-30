@@ -383,15 +383,16 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 		peers, rows := d.densePeerLimits(target, first.promptLen)
 		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch)
 		target = min(target, peers, budget/first.promptLen)
-		// The 9B MLX4 gates support short prompts without a
-		// Q4_K tile. Let them share prefill when nine prompts already fit.
-		// canSampleTogether still enforces the separate scoring limit.
-		if d.sampleRowLimit == 64 && (d.shortPrefillTile == 64 || d.mlx4PromptPeers) &&
-			target > 8 && first.promptLen <= rows/9 {
+		// On dense 9B MLX4, collect a full prefill tile when all 16
+		// equal-length prompts would fit. The actual target is still
+		// bounded by slots and budgets. Scoring keeps its own limit.
+		if target > 8 && d.mlx4PromptPeers && first.promptLen <= metalBatchTile/peers {
+			rows = metalBatchTile
+		} else if target > 8 && d.sampleRowLimit == 64 && d.shortPrefillTile == 64 && first.promptLen <= rows/9 {
 			rows = denseBurstRows
 		}
 		target = min(target, rows/first.promptLen)
-		if target > 8 && (first.promptLen <= 9 || rows == denseBurstRows) {
+		if target > 8 && (first.promptLen <= 9 || rows >= denseBurstRows) {
 			window = 3 * time.Millisecond
 		}
 	} else if !d.model.mlaCompact {
