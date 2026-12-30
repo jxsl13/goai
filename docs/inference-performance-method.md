@@ -1827,6 +1827,14 @@ Compare complete output and response time in both cases.
      within one process to catch incorrect pipeline reuse, then
      separate first text from completion on the real server.
      [Qwen3.8 27B recurrent projection](perf-notes-calibration.md#qwen38-27b-recurrent-projection).
+157. Sweep both sides of the total prompt row budget at fixed
+     concurrency, then change concurrency at the same row count.
+     Check how the arrival deadline and the scoring pass each use
+     the budget. Recheck every remaining input length after arrival.
+     Compare both generated text and independent versus grouped
+     vocabulary scores before enabling a model. A matching text
+     sweep can still hide a changed top token on another prompt.
+     [Short 2B bursts above 112 rows](perf-notes-calibration.md#short-2b-bursts-above-112-rows).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

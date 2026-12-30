@@ -344,10 +344,15 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 	s.mu.Unlock()
 }
 
-// Keep each prompt on its measured scoring path. A wider batch can
-// share projections below the 128-row expansion crossover.
-func (d *batchedMetalDecoder) densePeerLimits() (peers, rows int) {
+const denseBurstRows = 256
+
+// Estimate the batch from the first arrival, then check every remaining
+// prompt length before scoring. The wider pass is verified on Qwen3.5 2B.
+func (d *batchedMetalDecoder) densePeerLimits(count, longest int) (peers, rows int) {
 	if d.sampleRowLimit == 64 {
+		if d.model.d == 2048 && count > 8 && longest <= 16 {
+			return 16, denseBurstRows
+		}
 		return 16, 112
 	}
 	return 8, d.sampleRowLimit
@@ -375,10 +380,10 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time) {
 		if first.pos != 0 || !first.batchPrompt() || len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
 			return
 		}
-		peers, rows := d.densePeerLimits()
+		peers, rows := d.densePeerLimits(target, first.promptLen)
 		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch, rows)
 		target = min(target, peers, budget/first.promptLen)
-		if target > 8 && first.promptLen <= 9 {
+		if target > 8 && (first.promptLen <= 9 || rows == denseBurstRows) {
 			window = 3 * time.Millisecond
 		}
 	} else if !d.model.mlaCompact {
@@ -1002,7 +1007,11 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 	if reuse && (!b.needsReplay(running[0]) || d.model.qwen35.taps <= 1) {
 		return false
 	}
-	peers, rows := d.densePeerLimits()
+	longest := 0
+	for _, r := range running {
+		longest = max(longest, r.promptLen-r.pos)
+	}
+	peers, rows := d.densePeerLimits(len(running), longest)
 	if len(running) > peers {
 		return false
 	}
