@@ -88,12 +88,13 @@ type tabularAgent struct {
 	Gamma   float64     // discount factor γ ∈ [0,1]
 	Epsilon float64     // current ε-greedy exploration rate ∈ [0,1]
 
-	numStates  int
-	numActions int
-	stateIndex func(obs []float64) (int, error)
-	epsDecay   float64 // per-episode multiplicative ε decay (1 = no decay)
-	epsMin     float64 // ε floor under decay
-	rng        *rand.Rand
+	numStates    int
+	numActions   int
+	defaultIndex bool
+	stateIndex   func(obs []float64) (int, error)
+	epsDecay     float64 // per-episode multiplicative ε decay (1 = no decay)
+	epsMin       float64 // ε floor under decay
+	rng          *rand.Rand
 }
 
 // newTabularAgent builds the shared state and applies options, validating ranges.
@@ -119,6 +120,7 @@ func newTabularAgent(env Env, alpha, gamma, epsilon float64, seed uint64, opts .
 		opt(&a)
 	}
 	if a.stateIndex == nil {
+		a.defaultIndex = true
 		a.stateIndex = oneHotStateIndex(a.numStates)
 	}
 	if a.epsDecay <= 0 || a.epsDecay > 1 {
@@ -132,6 +134,31 @@ func newTabularAgent(env Env, alpha, gamma, epsilon float64, seed uint64, opts .
 		a.Q[s] = make([]float64, a.numActions)
 	}
 	return a
+}
+
+// A Chain already has the exact state index. Only bypass observations
+// for the built-in mapping and matching dimensions. Wrappers may override
+// Reset or Step, so they continue through the ordinary Env path.
+func (a *tabularAgent) start(env Env) (*Chain, int, error) {
+	if c, ok := env.(*Chain); ok && a.defaultIndex && c.N == a.numStates && c.N >= 3 {
+		c.resetState()
+		return c, c.pos, nil
+	}
+	i, err := a.stateIndex(env.Reset())
+	return nil, i, err
+}
+
+func (a *tabularAgent) transition(env Env, c *Chain, action int) (int, float64, bool, error) {
+	if c != nil {
+		r, done := c.advance(action)
+		return c.pos, r, done, nil
+	}
+	obs, r, done := env.Step(action)
+	if done {
+		return 0, r, true, nil
+	}
+	i, err := a.stateIndex(obs)
+	return i, r, false, err
 }
 
 // oneHotStateIndex returns the default indexer: argmax of a one-hot observation,
@@ -246,21 +273,20 @@ func NewQLearning(env Env, alpha, gamma, epsilon float64, seed uint64, opts ...T
 // once at the end if decay is configured. An error from the state-index function
 // aborts the episode.
 func (q *QLearning) Episode(env Env) (float64, error) {
-	s, err := q.stateIndex(env.Reset())
+	chain, s, err := q.start(env)
 	if err != nil {
 		return 0, err
 	}
 	var total float64
 	for {
 		a := q.epsilonGreedy(s)
-		next, reward, done := env.Step(a)
+		s2, reward, done, err := q.transition(env, chain, a)
+		if err != nil {
+			return 0, err
+		}
 		total += reward
 		target := reward
-		var s2 int
 		if !done {
-			if s2, err = q.stateIndex(next); err != nil {
-				return 0, err
-			}
 			target += q.Gamma * q.maxQ(s2) // off-policy: greedy bootstrap
 		}
 		//perfscan:ignore PS6007 inherently sequential MDP rollout scalar TD update
@@ -295,21 +321,21 @@ func NewSARSA(env Env, alpha, gamma, epsilon float64, seed uint64, opts ...Tabul
 // bootstraps from the actual next ε-greedy action rather than the greedy max. It
 // decays ε once at the end if decay is configured.
 func (s *SARSA) Episode(env Env) (float64, error) {
-	st, err := s.stateIndex(env.Reset())
+	chain, st, err := s.start(env)
 	if err != nil {
 		return 0, err
 	}
 	a := s.epsilonGreedy(st)
 	var total float64
 	for {
-		next, reward, done := env.Step(a)
+		st2, reward, done, err := s.transition(env, chain, a)
+		if err != nil {
+			return 0, err
+		}
 		total += reward
 		target := reward
-		var st2, a2 int
+		var a2 int
 		if !done {
-			if st2, err = s.stateIndex(next); err != nil {
-				return 0, err
-			}
 			a2 = s.epsilonGreedy(st2)
 			target += s.Gamma * s.Q[st2][a2] // on-policy: actual next action
 		}

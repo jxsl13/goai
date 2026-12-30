@@ -1,4 +1,4 @@
-//go:build darwin && arm64 && goexperiment.simd
+//go:build darwin && arm64 && !purego
 
 package classic
 

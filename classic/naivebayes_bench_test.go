@@ -17,3 +17,21 @@ func BenchmarkGaussianNBPredict(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkGaussianNBFit(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		n, d int
+	}{
+		{"small", 256, 8}, {"medium", 4000, 20}, {"wide", 8192, 128},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			x, y := spatialData(tc.n, tc.d)
+			for b.Loop() {
+				if err := NewGaussianNB().Fit(x, y); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

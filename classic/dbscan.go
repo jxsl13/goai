@@ -1,9 +1,11 @@
 package classic
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 )
 
@@ -96,7 +98,7 @@ func WithDBSCANMetric(m DBSCANMetric) DBSCANOption { return func(c *dbscanConfig
 // clusters, −1 for noise) and [DBSCAN.CoreSampleIndices] for the core points.
 // The result is deterministic given (eps, minSamples, metric, point order),
 // matching scikit-learn's labels up to a renumbering of cluster ids. Cost is
-// O(n²) distance evaluations (no spatial index). Tuning is mostly eps; a common
+// O(n log n) in one dimension and up to O(n²) with the ball tree. A common
 // heuristic sets minSamples ≥ d+1 for d-dimensional data.
 //
 // # For everyone else
@@ -152,31 +154,156 @@ func (m *DBSCAN) Fit(x [][]float64) ([]int, error) {
 		}
 	}
 
-	// Precompute eps-neighborhoods (self included) and core flags. A ball-tree
-	// radius query replaces the brute-force O(n²) scan; it returns the identical
-	// neighbour set (ascending index order, self included) so labels are
-	// unchanged. For tiny n the tree is not built and we fall back to the scan.
-	eps2 := m.cfg.eps * m.cfg.eps
-	tree := buildBallTree(x, ballMetricOfDBSCAN(m.cfg.metric))
-	neighbors := make([][]int, n)
 	m.core = make([]bool, n)
-	// Neighbour search dominates Fit and each query is independent: tree.radius reads the
-	// immutable tree, and the brute-force fallback only reads x — so distributing the outer
-	// loop over goroutines writes each neighbors[i]/core[i] exactly once and is
-	// bit-identical to the serial scan (§V1 exact-label parity holds). (The share is
-	// regime-dependent: at the degenerate eps of the original single benchmark arm there
-	// are no neighbours at all and the tree BUILD is most of Fit. See BenchmarkDBSCANFit.)
+	labels := make([]int, n)
+	if m.cfg.minSamples <= n && n >= 64 && m.coversBox(x) {
+		// All labels are already zero.
+		for i := range m.core {
+			m.core[i] = true
+		}
+	} else {
+		for i := range labels {
+			labels[i] = DBSCANLabelNoise
+		}
+		if m.cfg.minSamples <= n && !(n >= 64 && d == 1 && m.fitLine(x, labels)) {
+			m.fitNeighborhoods(x, labels)
+		}
+	}
+	m.labels, m.fitted = labels, true
+	return labels, nil
+}
+
+// The diagonal bounds every pair under either metric. Stop as soon as the
+// growing box is too wide, so sparse data usually needs only a few rows.
+func (m *DBSCAN) coversBox(x [][]float64) bool {
+	eps2 := m.cfg.eps * m.cfg.eps
+	// A ball with diameter below eps also certifies all pairs. Keep
+	// ample rounding slack for the two sums and avoid extreme scales.
+	if m.cfg.metric == DBSCANEuclidean && len(x[0]) <= 4096 && eps2 >= 0x1p-960 && eps2 <= 0x1p960 {
+		covered := true
+		for _, row := range x[1:] {
+			sq := squaredEuclidean(x[0], row)
+			if sq > eps2 {
+				return false
+			}
+			if !(sq <= eps2*0.249999) {
+				covered = false
+				break
+			}
+		}
+		if covered {
+			return true
+		}
+	}
+	lo, hi := slices.Clone(x[0]), slices.Clone(x[0])
+	for _, row := range x {
+		for j, v := range row {
+			lo[j], hi[j] = min(lo[j], v), max(hi[j], v)
+		}
+		if !m.dist(lo, hi, eps2) {
+			return false
+		}
+	}
+	return true
+}
+
+// On a line the neighborhood is a contiguous window with monotone ends.
+// Use the original distance predicate even at rounded or subnormal boundaries.
+func (m *DBSCAN) fitLine(x [][]float64, labels []int) bool {
+	if math.IsNaN(m.cfg.eps) {
+		return false
+	}
+	order := make([]int, len(x))
+	for i, row := range x {
+		if math.IsNaN(row[0]) || math.IsInf(row[0], 0) {
+			return false
+		}
+		order[i] = i
+	}
+	slices.SortFunc(order, func(i, j int) int { return cmp.Compare(x[i][0], x[j][0]) })
+	eps2 := m.cfg.eps * m.cfg.eps
+	near := func(i, j int) bool { return m.dist(x[i], x[j], eps2) }
+	lo, hi, prev, groups := 0, 0, -1, 0
+	for _, i := range order {
+		for !near(i, order[lo]) {
+			lo++
+		}
+		for hi < len(order) && near(i, order[hi]) {
+			hi++
+		}
+		if hi-lo < m.cfg.minSamples {
+			continue
+		}
+		m.core[i] = true
+		if prev < 0 || !near(i, prev) {
+			groups++
+		}
+		labels[i] = groups - 1
+		prev = i
+	}
+	// Number components by first core in INPUT order, as in the flood fill.
+	ids := make([]int, groups)
+	next := 0
+	for i, g := range labels {
+		if g < 0 {
+			continue
+		}
+		if ids[g] == 0 {
+			next++
+			ids[g] = next
+		}
+		labels[i] = ids[g] - 1
+	}
+	// All reachable cores on one side of a border point are connected.
+	// Only the nearest on each side matters. The earlier component wins.
+	for range 2 {
+		prev = -1
+		for _, i := range order {
+			if m.core[i] {
+				prev = i
+				continue
+			}
+			if prev >= 0 && near(i, prev) && (labels[i] < 0 || labels[prev] < labels[i]) {
+				labels[i] = labels[prev]
+			}
+		}
+		slices.Reverse(order)
+	}
+	return true
+}
+
+func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
+	n := len(x)
+	eps2 := m.cfg.eps * m.cfg.eps
+	var packed *packedKNN
+	if m.cfg.metric == DBSCANEuclidean && eps2 > 0 && !math.IsInf(eps2, 1) {
+		packed = newPackedIndex(x)
+		if packed != nil && m.packedDense(packed, labels, eps2) {
+			return
+		}
+	}
+	if n >= 256 && len(x[0]) == 2 && m.cfg.metric == DBSCANEuclidean {
+		if grid := newPlaneGrid(x, m.cfg.eps); grid != nil {
+			grid.fit(x, m, labels, eps2)
+			return
+		}
+	}
+	var tree *ballTree
+	if packed == nil {
+		tree = buildBallTree(x, ballMetricOfDBSCAN(m.cfg.metric))
+	}
+	neighbors := make([][]int, n)
+	// The indexes are immutable. Each worker owns a band of output rows.
 	ng := runtime.GOMAXPROCS(0)
 	if ng > n {
 		ng = n
 	}
 	neigh := func(lo, hi int) {
-		// One reuse buffer per GOROUTINE, declared inside the body that each goroutine
-		// runs — a buffer declared outside this closure would be captured by all ng
-		// goroutines and raced on. radius() opens with dst = dst[:0], so a passed buffer
-		// is truncated rather than appended to and needs no reset here; the brute-force
-		// branch truncates explicitly.
 		var buf []int
+		var masks []uint64
+		if packed != nil {
+			masks = make([]uint64, (n+knnTile-1)/knnTile)
+		}
 		// Core neighbourhoods are carved from a per-goroutine SLAB rather than allocated one at a
 		// time. Every core list is retained in neighbors for the whole of Fit and dropped together
 		// when it returns — neighbors is a local, never returned and never stored on the receiver
@@ -189,8 +316,10 @@ func (m *DBSCAN) Fit(x [][]float64) ([]int, error) {
 		var slab []int
 		//perfscan:ignore PS2004 one-time Fit; escaping neighbor slice, resource-only
 		for i := lo; i < hi; i++ {
-			if tree != nil {
-				buf = tree.radius(x[i], m.cfg.eps, buf)
+			if packed != nil {
+				buf, _ = packed.radiusCandidates(x[i], m.cfg.eps, eps2, masks, buf[:0], 0)
+			} else if tree != nil {
+				buf = tree.searchRadius(tree.root, x[i], m.cfg.eps, eps2, buf[:0])
 			} else {
 				buf = buf[:0]
 				for j := range n {
@@ -243,44 +372,31 @@ func (m *DBSCAN) Fit(x [][]float64) ([]int, error) {
 		wg.Wait()
 	}
 
-	// Cluster expansion — a faithful port of scikit-learn's dbscan_inner: scan
-	// points in index order; each unlabeled core point seeds a new cluster and a
-	// depth-first flood over eps-reachable core points. Border points are
-	// labeled when first reached but do not expand further.
-	labels := make([]int, n)
-	for i := range labels {
-		labels[i] = DBSCANLabelNoise
-	}
+	// Seed order alone determines border ownership. Mark on discovery so
+	// each core is queued at most once, regardless of neighborhood order.
 	label := 0
 	var stack []int
-	//perfscan:ignore PS3059 inherently-serial DFS flood; one-time fit
 	for i := range n {
 		if labels[i] != DBSCANLabelNoise || !m.core[i] {
 			continue
 		}
-		cur := i
-		for {
-			if labels[cur] == DBSCANLabelNoise {
-				labels[cur] = label
-				if m.core[cur] {
-					for _, j := range neighbors[cur] {
-						if labels[j] == DBSCANLabelNoise {
-							stack = append(stack, j)
-						}
-					}
+		labels[i] = label
+		stack = append(stack, i)
+		for len(stack) > 0 {
+			cur := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, j := range neighbors[cur] {
+				if labels[j] != DBSCANLabelNoise {
+					continue
+				}
+				labels[j] = label
+				if m.core[j] {
+					stack = append(stack, j)
 				}
 			}
-			if len(stack) == 0 {
-				break
-			}
-			cur = stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
 		}
 		label++
 	}
-	m.labels = labels
-	m.fitted = true
-	return labels, nil
 }
 
 // dist reports whether the distance between a and b is within eps, i.e. ≤ eps

@@ -1,0 +1,85 @@
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.236        3.335        14.12x
+DBSCAN/plane        0.177        5.623        31.82x
+DBSCAN/dense        0.010       13.893      1366.45x
+DBSCAN/blobs        0.806       11.668        14.48x
+DBSCAN/sparse       0.780        9.330        11.96x
+KNN-fit-query       0.544        3.084         5.67x
+GaussianNB          0.101        0.693         6.84x
+OLS                 0.438        1.477         3.37x
+KMeans              2.345       11.033         4.70x
+GMM-diag-score      0.034        0.146         4.31x
+GMM-diag-proba      0.031        0.156         5.10x
+GMM-diag-label      0.028        0.084         3.04x
+GMM-full-score      0.059        0.364         6.21x
+GMM-full-proba      0.056        0.378         6.70x
+GMM-full-label      0.058        0.306         5.32x
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.237        3.114        13.15x
+DBSCAN/plane        0.159        5.547        34.95x
+DBSCAN/dense        0.010       13.522      1346.70x
+DBSCAN/blobs        0.680       68.903       101.26x
+DBSCAN/sparse       0.720        9.333        12.97x
+KNN-fit-query       0.438        2.764         6.31x
+GaussianNB          0.097        0.690         7.12x
+OLS                 0.324        1.432         4.42x
+KMeans              1.975        9.560         4.84x
+GMM-diag-score      0.030        0.145         4.84x
+GMM-diag-proba      0.034        0.156         4.65x
+GMM-diag-label      0.022        0.084         3.80x
+GMM-full-score      0.055        0.376         6.78x
+GMM-full-proba      0.056        0.385         6.82x
+GMM-full-label      0.046        0.309         6.74x
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.231        3.235        14.00x
+DBSCAN/plane        0.410        5.326        12.98x
+DBSCAN/dense        0.011       13.518      1184.12x
+DBSCAN/blobs        0.960       13.468        14.02x
+DBSCAN/sparse       0.729       16.221        22.26x
+KNN-fit-query       0.516        3.899         7.56x
+GaussianNB          0.104        0.731         7.03x
+OLS                 0.228        1.446         6.35x
+KMeans              1.740       13.283         7.64x
+GMM-diag-score      0.028        0.145         5.21x
+GMM-diag-proba      0.029        0.160         5.46x
+GMM-diag-label      0.021        0.084         3.95x
+GMM-full-score      0.052        0.364         7.07x
+GMM-full-proba      0.054        0.379         6.99x
+GMM-full-label      0.050        0.309         6.14x
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.230        3.061        13.28x
+DBSCAN/plane        0.170        5.473        32.15x
+DBSCAN/dense        0.010       13.782      1361.22x
+DBSCAN/blobs        0.715       14.073        19.67x
+DBSCAN/sparse       0.753       11.272        14.97x
+KNN-fit-query       0.510        3.150         6.17x
+GaussianNB          0.102        0.694         6.83x
+OLS                 0.517        1.419         2.74x
+KMeans              2.230       11.384         5.10x
+GMM-diag-score      0.032        0.144         4.56x
+GMM-diag-proba      0.035        0.155         4.42x
+GMM-diag-label      0.023        0.082         3.59x
+GMM-full-score      0.047        0.366         7.78x
+GMM-full-proba      0.047        0.378         8.04x
+GMM-full-label      0.043        0.307         7.11x
+scikit-learn 1.9.0, median of 9 timed runs after warmup
+case              GoAI ms   sklearn ms   sklearn/GoAI
+DBSCAN/line         0.228        3.173        13.93x
+DBSCAN/plane        0.173        5.649        32.68x
+DBSCAN/dense        0.011       14.457      1266.28x
+DBSCAN/blobs        0.702       14.064        20.04x
+DBSCAN/sparse       0.752       11.732        15.60x
+KNN-fit-query       0.514        3.474         6.76x
+GaussianNB          0.101        0.688         6.78x
+OLS                 0.306        1.217         3.97x
+KMeans              2.050        8.007         3.91x
+GMM-diag-score      0.030        0.144         4.79x
+GMM-diag-proba      0.028        0.156         5.49x
+GMM-diag-label      0.026        0.083         3.19x
+GMM-full-score      0.070        0.363         5.17x
+GMM-full-proba      0.071        0.378         5.36x
+GMM-full-label      0.059        0.305         5.12x

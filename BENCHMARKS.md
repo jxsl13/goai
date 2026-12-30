@@ -1086,6 +1086,15 @@ Other kernels vs the same-box incumbents:
 
 ## 5. Classical ML — vs scikit-learn
 
+On December 30, five M2 Pro runs measured median speedups of 3.56× for
+ordinary least squares, 6.16× for 5-NN fit plus queries and 6.85× for
+Gaussian naive Bayes. DBSCAN ranged from 10.43× to 25.99×
+on four datasets. A fifth, fully connected dataset allowed a single scan
+and reached 1045.70× at the median. A follow-up series measured 4.84×
+for Lloyd K-means fitting and 3.59–6.82× for Gaussian mixture scoring,
+probabilities and labels on held-out observations.
+[Inputs, correctness checks and individual runs](internal/benchcompare/leadership/evidence/m2-classic-20261230/README.md)
+
 The December depth-12 decision-tree comparison repeated the original 4,000-row training fixture. On eight M2 Pro workers, GoAI fit it in 1.308 ms and scikit-learn 1.9.1 in 15.343 ms. Their held-out accuracies were 511/512 and 512/512 respectively. [Ten fixtures, Linux results, prediction quality and allocations](internal/benchcompare/leadership/evidence/cart-fit-20261204/README.md)
 
 The small-RBF extension adds fourteen overlapping and separated datasets.

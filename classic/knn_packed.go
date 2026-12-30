@@ -27,8 +27,24 @@ type packedKNN struct {
 }
 
 func newPackedKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
+	if cfg.metric != KNNEuclidean || cfg.k > knnTile {
+		return nil
+	}
+	p := newPackedIndex(x)
+	if p == nil {
+		return nil
+	}
+	p.k = cfg.k
+	p.fallback = sync.OnceValue(func() *ballTree { return newBallTree(x, ballL2, true) })
+	return p.nearest
+}
+
+func newPackedIndex(x [][]float64) *packedKNN {
+	if len(x) < 256 || !knnPackedAvailable {
+		return nil
+	}
 	d := len(x[0])
-	if !knnPackedAvailable || cfg.metric != KNNEuclidean || len(x) < 256 || d < 16 || d > 128 || cfg.k > knnTile {
+	if d < 16 || d > 128 {
 		return nil
 	}
 	stride := (len(x) + 255) / 256
@@ -42,10 +58,9 @@ func newPackedKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
 			return nil
 		}
 	}
-	p := &packedKNN{points: x, order: make([]int, len(x)), scale: scale, center: center, groups: (d + 3) / 4, k: cfg.k}
+	p := &packedKNN{points: x, order: make([]int, len(x)), scale: scale, center: center, groups: (d + 3) / 4}
 	p.pack(axis)
-	p.fallback = sync.OnceValue(func() *ballTree { return newBallTree(x, ballL2, true) })
-	return p.nearest
+	return p
 }
 
 // Center each feature and use the widest feature to set one shared scale.
@@ -208,28 +223,12 @@ func (p *packedKNN) nearest(q []float64, scratch *knnScratch) []neighbour {
 		scratch.queryCodes = make([]knnWord, p.groups)
 	}
 	codes := scratch.queryCodes
-	clear(codes)
-	var qNorm int32
-	var errSq, pos float64
-	for j, v := range q {
-		delta := v - p.center[j]
-		scaled := delta * p.scale
-		if !(scaled >= -0x1p20 && scaled <= 0x1p20) {
-			return p.fallback().kNNInto(q, p.k, &scratch.h)
-		}
-		b, e := knnByte(scaled)
-		lane := j % 4
-		if knnReverseQuery {
-			lane = 3 - lane
-		}
-		codes[j/4] |= knnWord(b) << uint(lane*knnLaneBits)
-		pos += delta * p.direction[j]
-		qNorm += int32(b) * int32(b)
-		errSq += e * e
+	qNorm, pos, margin, ok := p.encodeQuery(q, codes)
+	if !ok {
+		return p.fallback().kNNInto(q, p.k, &scratch.h)
 	}
 	h := &scratch.h
 	h.reset(p.k)
-	pos *= p.scale
 	bin := p.bin(pos)
 	seed := min((p.start[bin]+p.start[int(bin)+1])/2, len(p.order)-knnTile) / knnTile * knnTile
 	for _, id := range p.order[seed : seed+knnTile] {
@@ -241,7 +240,6 @@ func (p *packedKNN) nearest(q []float64, scratch *knnScratch) []neighbour {
 	loBin, hiBin := p.bin(pos-radius), p.bin(pos+radius)
 	lo := p.start[loBin] / knnTile * knnTile
 	hi := min(len(p.order), (p.start[hiBin+1]+knnTile-1)/knnTile*knnTile)
-	margin := math.Sqrt(errSq) + p.maxError + pruneSlack
 	p.scan(q, codes, qNorm, margin, max(lo, seed+knnTile), hi, h)
 	p.scan(q, codes, qNorm, margin, lo, min(seed, hi), h)
 	return h.ranked()
@@ -294,4 +292,27 @@ func (p *packedKNN) scan(q []float64, codes []knnWord, qNorm int32, margin float
 			}
 		}
 	}
+}
+
+func (p *packedKNN) encodeQuery(q []float64, codes []knnWord) (qNorm int32, pos, margin float64, ok bool) {
+	clear(codes)
+	var errSq float64
+	for j, v := range q {
+		delta := v - p.center[j]
+		scaled := delta * p.scale
+		if !(scaled >= -0x1p20 && scaled <= 0x1p20) {
+			return 0, 0, 0, false
+		}
+		b, e := knnByte(scaled)
+		lane := j % 4
+		if knnReverseQuery {
+			lane = 3 - lane
+		}
+		codes[j/4] |= knnWord(b) << uint(lane*knnLaneBits)
+		pos += delta * p.direction[j]
+		qNorm += int32(b) * int32(b)
+		errSq += e * e
+	}
+
+	return qNorm, pos * p.scale, math.Sqrt(errSq) + p.maxError + pruneSlack, true
 }

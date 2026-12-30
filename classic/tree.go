@@ -1280,6 +1280,38 @@ func (m *DecisionTreeRegressor) Predict(x [][]float64) ([]float64, error) {
 // encodeLabels returns the sorted distinct labels and, for each sample, its
 // index into that slice.
 func encodeLabels(y []int) (classes []int, idx []int) {
+	// Dense integer classes are common. Use a stack table for small spans
+	// and keep arbitrary labels (including both integer extremes) on the
+	// map path. Unsigned subtraction represents the full span without wrap.
+	if len(y) > 0 {
+		lo, hi := y[0], y[0]
+		for _, v := range y {
+			lo = min(lo, v)
+			hi = max(hi, v)
+		}
+		var positions [256]uint8
+		if uint(hi)-uint(lo) < uint(len(positions)) {
+			count := 0
+			for _, v := range y {
+				if positions[v-lo] == 0 {
+					positions[v-lo] = 1
+					count++
+				}
+			}
+			classes = make([]int, 0, count)
+			for offset, present := range positions[:hi-lo+1] {
+				if present != 0 {
+					positions[offset] = uint8(len(classes))
+					classes = append(classes, lo+offset)
+				}
+			}
+			idx = make([]int, len(y))
+			for i, v := range y {
+				idx[i] = int(positions[v-lo])
+			}
+			return classes, idx
+		}
+	}
 	seen := map[int]struct{}{}
 	for _, v := range y {
 		seen[v] = struct{}{}
