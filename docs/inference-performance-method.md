@@ -2009,6 +2009,12 @@ Compare complete output and response time in both cases.
      direct projection at the same width. Check cache policy,
      output guards and independent scores before combining wins.
      [Cold prompts around 128 rows](perf-notes-calibration.md#cold-prompts-around-128-rows).
+182. Change a single token inside a cached page after more
+     requests than slots. Count recomputed rows past the first
+     difference and time each visit separately. Include pages
+     finished by generation, branch replacement, full pools
+     and a check of the next decode against full prefill.
+     [Edits after slot rotation](perf-notes-calibration.md#edits-after-slot-rotation).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

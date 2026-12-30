@@ -221,7 +221,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 				// Installing another chain replaces every page in this slot.
 				keep = 0
 			}
-			pool.indexDisplacedTail(slot, keep, p.promptTail)
+			pool.indexDisplacedTail(slot, keep, p)
 			p.promptTail = metalPrefixDigest{}
 		}
 		var peerLength int

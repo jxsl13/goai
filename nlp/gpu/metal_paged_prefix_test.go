@@ -1017,7 +1017,7 @@ func TestPagedEditedTailAtCapacity(t *testing.T) {
 // A displaced prompt can own a partial page or share a full page with
 // its generated continuation. The two cases have different lifetimes.
 func TestPagedDisplacedPromptTail(t *testing.T) {
-	for _, name := range []string{"private", "sampled", "sampled-extend", "complete", "longer", "extend", "cross", "cross-full", "evict", "different-parent", "different-tail", "adapter", "slot-only", "short", "budget", "continue"} {
+	for _, name := range []string{"private", "sampled", "sampled-extend", "complete", "longer", "extend", "cross", "cross-full", "edit", "edit-full", "edit-boundary", "evict", "different-parent", "different-tail", "adapter", "slot-only", "short", "budget", "continue"} {
 		t.Run(name, func(t *testing.T) {
 			p := &metalPagedKV{
 				layout: metalKVLayout{pages: 4, seed: 4, extent: 4, pageBytes: 1},
@@ -1049,7 +1049,7 @@ func TestPagedDisplacedPromptTail(t *testing.T) {
 			s.RememberPrompt(ids[:s.length])
 			key := s.promptTail.key
 			s.length = n + 2
-			if name == "complete" || name == "evict" || name == "cross-full" {
+			if name == "complete" || name == "evict" || name == "cross-full" || name == "edit-full" {
 				s.length = len(ids)
 			}
 			s.RememberConsumed(ids[:s.length])
@@ -1080,7 +1080,7 @@ func TestPagedDisplacedPromptTail(t *testing.T) {
 			replacement.Release()
 			if name == "budget" || name == "evict" {
 				b.trimPromptCache(0)
-				if len(p.byHash) != 0 || len(p.free) != 4 || p.idle.Len() != 0 {
+				if len(p.byHash) != 0 || len(p.byStart) != 0 || len(p.free) != 4 || p.idle.Len() != 0 {
 					t.Fatal("eviction retained a key or a page")
 				}
 				return
@@ -1094,10 +1094,19 @@ func TestPagedDisplacedPromptTail(t *testing.T) {
 			case "extend":
 				query = append(query, 8, 9, 10, 11)
 			case "cross", "cross-full":
+				if name == "cross-full" {
+					want = n // The published page also contains the sampling row.
+				}
 				query = append(query, make([]int, 40)...)
 			case "different-parent":
 				query[0]++
 				want = 0
+			case "edit", "edit-full":
+				query[45]++
+				want = 45
+			case "edit-boundary":
+				query[40]++
+				want = 40
 			case "different-tail":
 				query[39]++
 				want = 32
@@ -1132,11 +1141,11 @@ func TestPagedDisplacedPromptTail(t *testing.T) {
 				t.Fatalf("restored %d rows, want %d", next.Len(), want)
 			}
 			switch name {
-			case "private", "sampled", "sampled-extend", "longer", "extend", "cross":
+			case "private", "sampled", "sampled-extend", "longer", "extend", "cross", "edit", "edit-boundary":
 				if p.pages[0][1] != tail || p.refs[tail] != 1 || p.byHash[key] != nil || p.pageCache[tail] != nil {
 					t.Fatal("did not transfer private page")
 				}
-			case "complete", "cross-full":
+			case "complete", "cross-full", "edit-full":
 				pages, _ := p.matchPrefix(ids, false, "")
 				if len(pages) != 2 || pages[1] != tail || p.pages[0][1] == tail || p.byHash[key] == nil {
 					t.Fatal("lost published continuation")
@@ -1160,7 +1169,7 @@ func TestDisplacedPrefixLongestMatch(t *testing.T) {
 	}
 	for _, n := range []int{24, 12} {
 		p.appendPage(0, b.takePagedPage())
-		p.indexDisplacedTail(0, 0, metalPrefixDigest{n, metalPrefixHash(p.rootHash, ids[:n])})
+		p.indexDisplacedTail(0, 0, &metalSlotPrefix{live: ids, promptTail: metalPrefixDigest{n, metalPrefixHash(p.rootHash, ids[:n])}})
 		p.trim(0, 0)
 	}
 	for _, want := range []int{24, 12, 0} {
@@ -1196,6 +1205,80 @@ func BenchmarkDisplacedPrefixMiss(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				d.attachPromptTail(seq, prompt, 0, nil, "")
+			}
+		})
+	}
+}
+
+func TestPagedEditSharedStart(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 2, seed: 2, extent: 2},
+		stride: 1, pages: make([][]uint32, 1), tableHost: make([]float32, 1),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(2)
+	b := &batchedMetalDecoder{model: &Decoder{}, paged: p}
+	ids := make([]int, metalKVPageTokens)
+	for i := range ids {
+		ids[i] = i + 1
+	}
+	publish := func() *metalCachedPage {
+		p.appendPage(0, b.takePagedPage())
+		entry := p.publishPrefix(&metalBatchSequence{decoder: b}, ids)
+		p.trim(0, 0)
+		return entry
+	}
+	first := publish()
+	ids[13]++
+	second := publish()
+	ids[27]++ // Mutating caller storage must not change the retained suffix.
+	check := func() {
+		t.Helper()
+		if n, got := p.matchDisplacedTail(p.rootHash, ids, 0); n != 27 || got != second {
+			t.Fatalf("matched %d rows from %p, want 27 from %p", n, got, second)
+		}
+		if _, got := p.matchDisplacedTail(p.rootHash, ids, 27); got != nil {
+			t.Fatal("replaced an equally good live match")
+		}
+		if _, got := p.matchDisplacedTail(p.rootFor("adapter"), ids, 0); got != nil {
+			t.Fatal("matched another adapter")
+		}
+	}
+	check()
+	b.evictIdlePage(first.idle)
+	check()
+	b.evictIdlePage(second.idle)
+	if len(p.byStart) != 0 || len(p.byHash) != 0 {
+		t.Fatal("retained evicted branches")
+	}
+}
+
+func BenchmarkPagedEditIndex(b *testing.B) {
+	var p metalPagedKV
+	ids := make([]int, metalKVPageTokens)
+	for i := range 256 {
+		ids[0] = i
+		p.indexPageStart(new(metalCachedPage), p.rootHash, ids)
+	}
+	b.Run("publish", func(b *testing.B) {
+		var entry metalCachedPage
+		b.ReportAllocs()
+		for b.Loop() {
+			p.indexPageStart(&entry, p.rootHash, ids)
+		}
+	})
+	for _, tc := range []struct {
+		name       string
+		edit, want int
+	}{{"miss", 0, 0}, {"match", 29, 29}} {
+		b.Run(tc.name, func(b *testing.B) {
+			tokens := slices.Clone(ids)
+			tokens[tc.edit]++
+			b.ReportAllocs()
+			for b.Loop() {
+				if n, _ := p.matchDisplacedTail(p.rootHash, tokens, 0); n != tc.want {
+					b.Fatalf("matched %d rows, want %d", n, tc.want)
+				}
 			}
 		})
 	}
