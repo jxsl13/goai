@@ -1216,6 +1216,14 @@ SciPy took 0.182 ms with the band prepacked. On an unstructured
 1024×1024 input, SciPy led on factorization at 2.282 ms versus 8.683 ms.
 [Timing logs, memory and residuals](internal/benchcompare/leadership/evidence/m2-cholesky-20261230/README.md).
 
+### Pivoted LU factorization and reuse
+
+With a 12-worker limit on M2 Pro, the 512×512 banded solve with 16
+right-hand sides took 0.362 ms from a dense input. SciPy took 1.764 ms
+with a dense input and 0.156 ms with the band prepacked. On the 512×512
+dense factorization GoAI took 2.915 ms and SciPy took 1.625 ms.
+[Factorization, repeated solves, inverse timings and residuals](internal/benchcompare/leadership/evidence/m2-lu-20261230/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6
