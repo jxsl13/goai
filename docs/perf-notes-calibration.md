@@ -10377,3 +10377,123 @@ total variation was 0.001906.
 GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseFirstPageFork$' -count=1 -v
 GOAI_TEST_QWEN3_Q4_K="$QWEN3_8B" go test ./nlp/gpu -run '^TestQwen3FirstPageDecisions$' -count=1 -v
 ```
+
+## Share partial pages after a complete prefix
+
+At `46febf238` a group could reuse a partial first KV page.
+After a full page, a pending leader stopped at the previous
+32-token boundary if a follower had a different prompt length.
+For a shared 56-token header this could duplicate the last 24
+rows across the burst. A leader that had already processed the
+header could supply all 56 rows, making the result sensitive to
+arrival order.
+
+Allow the five measured dense models to stop at the branch when
+both prompts have distinct suffixes and the partial page has at
+least eight shared rows. The first-page limits stay unchanged.
+A prompt ending at the branch still cannot force an unaligned
+stop on a longer prompt. Without a spare page, reuse the full
+pages and let the follower compute the remaining rows.
+
+### Count work before measuring the server
+
+Use Go 1.27.5 on the 19-core M2 Pro and the five Q4_K_M files
+identified in the [four-model sweep](#first-page-benchmark) and
+[Qwen3-8B sweep](#bound-the-qwen3-8b-first-page-copy). Queue
+16 distinct prompts before starting the scheduler. Vary suffix
+length from 3 to 18 tokens. Request one greedy token per client.
+In the same binary disable partial stops for the pages arm and
+enable them for the tail arm. Run each arm twice and report the
+second three-iteration mean in milliseconds, after first use.
+These runs include scheduler startup and completion.
+
+| Model | 56 tokens, pages → tail | 95 tokens, pages → tail | 255 tokens, pages → tail |
+| --- | ---: | ---: | ---: |
+| Qwen3-4B | 902.2 → 404.7 | 1059.0 → 591.7 | 1472.8 → 1162.4 |
+| Qwen3-8B | 1658.4 → 665.6 | 1885.3 → 953.4 | 2548.6 → 1877.8 |
+| Qwen2.5-Coder | 1515.1 → 646.1 | 1729.0 → 945.1 | 2361.3 → 1848.5 |
+| Granite | 757.3 → 371.0 | 923.6 → 534.6 | 1286.8 → 1053.7 |
+| Phi | 834.2 → 372.7 | 1001.1 → 537.9 | 1377.5 → 1065.0 |
+
+Executed prefill rows dropped from 546 to 208, 650 to 309 and
+872 to 624 respectively on each checkpoint. At 255 tokens a
+perfect fork would use 407 rows. The measured result reflects
+limited spare pages. Each run checks actual row accounting.
+
+```sh
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseSecondPageFork$' -count=1 -v
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^$' -bench '^BenchmarkDensePromptForkTail$' -benchtime=3x -count=2
+```
+
+### Compare arrival timing
+
+Repeat the [first-page streaming protocol](#first-page-benchmark)
+with automatic calibration, revision, parent, parent, revision.
+For 2, 4, 8 and 16 clients visit common lengths 40, 48, 56, 63,
+88 and 95. Use the same ID formula, taking the first `2+i`
+entries of the suffix array for client i. Use array 0 from the
+128-token shared prefix above. Extend arrays 1 and 2 as follows.
+
+```text
+2 5805 15015 271 58 20077 5674 9251 2349 1074 5039 877 4291 87 3122 16 18
+1662 37158 271 464 318 198 197 1 7066 1 198 197 39441 36176 1 271 197
+```
+
+Include eight-client
+controls at 39 and 64 common tokens and the distinct-first-ID
+control. Repeat and extend the eight-client 56-token burst.
+Warm the 27 shapes once and measure two sweeps per process.
+
+Pool 24 cold bursts per build and client count across the six
+eligible lengths. Report median milliseconds to first text for
+all clients and mean milliseconds across clients, both from
+earliest send. Compare one llama-server `bb4caa754` launch with
+the same inputs, `--kv-unified -np 16 -c 8192 -ngl 999 -fa on`.
+GoAI used automatic context sizes.
+
+| Model | Clients | Parent → revised median | Parent → revised mean | llama.cpp median |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 2 | 177.6 → 156.1 | 184.5 → 158.6 | 252.5 |
+| 4B | 4 | 188.0 → 171.7 | 204.2 → 176.0 | 461.4 |
+| 4B | 8 | 266.9 → 246.8 | 303.7 → 230.6 | 911.5 |
+| 4B | 16 | 545.5 → 537.4 | 467.6 → 415.9 | 1888.5 |
+| 8B | 2 | 325.6 → 253.3 | 321.2 → 265.5 | 461.1 |
+| 8B | 4 | 315.5 → 276.9 | 361.5 → 288.1 | 844.4 |
+| 8B | 8 | 467.3 → 399.5 | 581.3 → 381.0 | 1678.8 |
+| 8B | 16 | 900.2 → 865.4 | 736.6 → 685.9 | 3480.5 |
+
+The revised scheduler reused the whole header for every follower
+in 192 of 192 eligible bursts. The parent managed that in 113.
+At 16 clients the earliest response regressed from 203.0 to
+222.3 ms on 4B and from 339.5 to 369.0 ms on 8B. At eight
+clients it improved from 232.4 to 202.2 ms and 386.5 to 339.6 ms.
+
+### Verify scores and replay differences
+
+Queue all requests before scheduling and compare each branch
+with independent Metal prefill followed by decode. Test every
+common length from 40 to 63 with four clients and sixteen at
+the endpoints. All 600 comparisons across the five models kept
+their top token. Maximum total variation was 0.001582.
+
+Of 1760 paired streaming texts, 1755 matched. Replay all four
+affected bursts in fixed order on both Qwen3 checkpoints.
+All 60 first-token score comparisons passed. Use native token
+outputs to reproduce both response hashes and teacher-force
+the common output prefix on the CPU. These are the first
+different tokens. The rank column refers to the revised token
+in the differing pair.
+
+| Model | Burst | Client | Output position | CPU top-two gap | Revised rank |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4B | 33 | 0 | 6 | 0.006059 | 1 |
+| 4B | 66 | 0 | 2 | 0.001705 | 2 |
+| 8B | 31 | 0 | 1 | 0.002761 | 1 |
+| 8B | 46 | 8 | 5 | 0.001065 | 2 and 1 |
+
+Burst 33 needed a timing control to recover both outputs.
+Sending client 0 first or 20 ms after its peers produced the
+same respective choices on both builds. At burst 46 both builds
+varied across runs. Each revised launch matched 433 of 440
+llama.cpp texts on 4B and 412 of 440 on 8B. Matching cache
+lengths alone cannot establish score parity.

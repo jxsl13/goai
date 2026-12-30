@@ -1397,9 +1397,24 @@ func TestDenseFirstPageFork(t *testing.T) {
 	if b.minSharedRows != minShared || b.firstPageRows != limit {
 		t.Fatalf("minimum/limit %d/%d, want %d/%d", b.minSharedRows, b.firstPageRows, minShared, limit)
 	}
-	for shared := 8; shared < metalKVPageTokens; shared++ {
+	checkDensePageForks(t, b, 0)
+}
+
+func TestDenseSecondPageFork(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 16, 512)
+	checkDensePageForks(t, b, metalKVPageTokens)
+}
+
+func checkDensePageForks(t *testing.T, b *batchedMetalDecoder, base int) {
+	t.Helper()
+	for tail := 8; tail < metalKVPageTokens; tail++ {
+		shared := base + tail
 		count := 4
-		if shared == 8 || shared == 31 {
+		if tail == 8 || tail == 31 {
 			count = 16
 		}
 		prompts := make([][]int, count)
@@ -1413,7 +1428,7 @@ func TestDenseFirstPageFork(t *testing.T) {
 			}
 			prompts[i] = p
 		}
-		checkDenseFirstPageFork(t, b, shared, prompts)
+		checkDensePageFork(t, b, shared, prompts)
 	}
 }
 
@@ -1441,11 +1456,11 @@ func TestQwen3FirstPageDecisions(t *testing.T) {
 			p = append(p, 20000+100*tc.burst+i)
 			prompts[i] = append(p, arrays[(i+tc.burst)%3][:2+i%4]...)
 		}
-		checkDenseFirstPageFork(t, b, tc.shared, prompts)
+		checkDensePageFork(t, b, tc.shared, prompts)
 	}
 }
 
-func checkDenseFirstPageFork(t *testing.T, b *batchedMetalDecoder, shared int, prompts [][]int) {
+func checkDensePageFork(t *testing.T, b *batchedMetalDecoder, shared int, prompts [][]int) {
 	t.Helper()
 	want := make([][]float32, len(prompts))
 	for i, p := range prompts {
@@ -1484,7 +1499,10 @@ func checkDenseFirstPageFork(t *testing.T, b *batchedMetalDecoder, shared int, p
 		}
 		cached := 0
 		if i > 0 && shared >= b.minSharedRows {
-			cached = min(shared, b.firstPageRows)
+			cached = shared
+			if shared < metalKVPageTokens {
+				cached = min(shared, b.firstPageRows)
+			}
 		}
 		if st.CachedPromptTokens() != cached {
 			t.Fatalf("header %d client %d cached %d, want %d", shared, i, st.CachedPromptTokens(), cached)
@@ -1498,5 +1516,75 @@ func checkDenseFirstPageFork(t *testing.T, b *batchedMetalDecoder, shared int, p
 			got[j] = float32(v)
 		}
 		checkMLX4Distribution(t, got, want[i], shared, i)
+	}
+}
+
+// Queue the entire burst to separate the scheduler's work from HTTP
+// arrival timing. Distinct suffix lengths used to round the fork down
+// to the preceding page. Each trial starts with a new first token.
+func BenchmarkDensePromptForkTail(b *testing.B) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		b.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	const clients = 16
+	d := openDenseReplayBatch(b, path, clients, 512)
+	if d.firstPageRows == 0 {
+		b.Fatal("requires a measured dense Q4_K model")
+	}
+	seed := 1000
+	for _, tc := range []struct {
+		name   string
+		shared int
+	}{
+		{"second", 56}, {"third", 95}, {"eighth", 255},
+	} {
+		for _, mode := range []string{"pages", "tail"} {
+			b.Run(tc.name+"/"+mode, func(b *testing.B) {
+				limit := d.firstPageRows
+				defer func() { d.firstPageRows = limit }()
+				if mode == "pages" {
+					d.firstPageRows = 0
+				}
+				var rows uint64
+				for b.Loop() {
+					s, err := newBatchScheduler(d, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
+					if err != nil {
+						b.Fatal(err)
+					}
+					s.borrowed = true
+					seed++
+					var streams [clients]*BatchStream
+					for i := range streams {
+						p := make([]int, tc.shared+3+i)
+						p[0] = seed
+						p[tc.shared] = 100 + i
+						streams[i], err = s.Submit(b.Context(), BatchRequest{Prompt: p, MaxNew: 1})
+						if err != nil {
+							b.Fatal(err)
+						}
+					}
+					go s.run()
+					for _, st := range streams {
+						if _, err := st.Next(b.Context()); err != nil {
+							s.Close()
+							b.Fatal(err)
+						}
+					}
+					s.Close()
+					m := s.Metrics()
+					// Later steps can pick up a committed tail in either
+					// mode. Under pressure only full pages may be available.
+					minimum := (clients - 1) * (tc.shared - tc.shared%metalKVPageTokens)
+					total := clients*(tc.shared+2) + clients*(clients-1)/2
+					if m.PrefillTokensReused < uint64(minimum) || m.PrefillTokensReused > uint64((clients-1)*tc.shared) ||
+						m.PrefillTokens+m.PrefillTokensReused != uint64(total) {
+						b.Fatalf("unexpected row accounting: %+v", m)
+					}
+					rows += m.PrefillTokens
+				}
+				b.ReportMetric(float64(rows)/float64(b.N), "prefill-rows/op")
+			})
+		}
 	}
 }

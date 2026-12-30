@@ -497,7 +497,7 @@ func TestConcurrentMTPWaitsForCommittedBatch(t *testing.T) {
 }
 
 // Only a divergent first page uses the row cap. Complete matches and
-// later pages keep their existing sharing boundaries.
+// complete pages retain their full length.
 func TestFirstPagePromptFork(t *testing.T) {
 	for _, tc := range []struct {
 		name                                      string
@@ -513,7 +513,12 @@ func TestFirstPagePromptFork(t *testing.T) {
 		{"equal-capped", 17, 17, 31, 4, 4, 17},
 		{"complete", 17, 17, 27, 1, 1, 27},
 		{"full-page", 17, 17, 32, 4, 3, 32},
-		{"next-page", 17, 17, 40, 4, 3, 32},
+		{"short-tail", 8, 31, 39, 3, 6, 32},
+		{"next-page", 17, 17, 40, 4, 3, 40},
+		{"second-page", 8, 31, 63, 3, 6, 63},
+		{"third-page", 8, 31, 88, 3, 6, 88},
+		{"later-end", 8, 31, 48, 1, 4, 32},
+		{"later-disabled", 0, 0, 48, 3, 6, 32},
 		{"later-tail", 17, 17, 40, 4, 4, 40},
 		{"ends-at-branch", 17, 17, 27, 5, 1, 0},
 		{"disabled", 0, 0, 12, 3, 3, 0},
@@ -556,5 +561,40 @@ func TestFirstPagePromptForkWithoutSparePage(t *testing.T) {
 	}
 	if step.prefillWait[1] || b.pos != 0 || dst.Len() != 0 || step.metrics.PrefixCacheHits != 0 || b.stream.CachedPromptTokens() != 0 {
 		t.Fatal("failed copy blocked the follower or credited uncopied rows")
+	}
+}
+
+// A leader can stop inside a page and then run out of spare pages.
+// Credit only the full shared page and let the follower prefill the rest.
+func TestPromptForkTailWithoutSparePage(t *testing.T) {
+	pool := &metalPagedKV{
+		layout: metalKVLayout{seed: 2}, pages: [][]uint32{{0, 1}, nil},
+		refs: []int32{1, 1}, pageCache: make([]*metalCachedPage, 2),
+		stride: 2, tableHost: make([]float32, 4),
+	}
+	dec := &batchedMetalDecoder{model: &Decoder{}, paged: pool, minSharedRows: 8, firstPageRows: 31}
+	src := &metalBatchSequence{decoder: dec, slot: 0}
+	dst := &metalBatchSequence{decoder: dec, slot: 1}
+	dec.slots = []*metalBatchSequence{src, dst}
+	a := &scheduledBatchRequest{history: make([]int, 52), reusePrompt: true, seq: src}
+	b := &scheduledBatchRequest{history: make([]int, 54), reusePrompt: true, seq: dst, stream: new(BatchStream)}
+	b.history[48] = 1
+	var step batchIteration
+	running := []*scheduledBatchRequest{a, b}
+	if err := step.sharePromptPrefixes(dec, running); err != nil {
+		t.Fatal(err)
+	}
+	if step.prefillEnd[0] != 48 || !step.prefillWait[1] {
+		t.Fatal("missing partial-page stop")
+	}
+	src.length, a.pos = 48, 48
+	if err := step.sharePromptPrefixes(dec, running); err != nil {
+		t.Fatal(err)
+	}
+	if step.prefillWait[1] || b.pos != 32 || dst.Len() != 32 || step.metrics.PrefillTokensReused != 32 || b.stream.CachedPromptTokens() != 32 {
+		t.Fatalf("position %d, cached %d, metrics %+v", b.pos, b.stream.CachedPromptTokens(), step.metrics)
+	}
+	if !slices.Equal(pool.pages[1], []uint32{0}) || !slices.Equal(pool.refs, []int32{2, 1}) {
+		t.Fatalf("pages %v, references %v", pool.pages, pool.refs)
 	}
 }
