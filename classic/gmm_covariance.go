@@ -24,12 +24,23 @@ func sameHardAssignments(resp [][]float64, labels []int) bool {
 }
 
 // Reverse feature order so the lower covariance triangle becomes the
-// upper triangle used by weightedGram4. This preserves (r*delta_i)*delta_j
+// upper triangle used by the Gram kernels. This preserves (r*delta_i)*delta_j
 // for i>=j, including which product rounds first. Rows are packed in
 // input order and zero-weight samples with finite differences can be skipped.
 func (m *GaussianMixture) packedCovariance(x, resp [][]float64, c int, buf []float64, stride int) {
 	d, mean, s := m.nFeat, m.Means[c], m.cov[c]
-	var weights [4]float64
+	// Include padding rows in the last tile. Only the d real features
+	// are unpacked. Each complete group of four rows shortens the
+	// stored triangle by four columns.
+	const batch = 64
+	panels := len(x) >= 16 && stride <= 512 && stride*(stride+4)/2 <= len(s)
+	var weights [batch]float64
+	if panels {
+		sc := getGMMScratch(m.cfg.k, d)
+		defer putGMMScratch(sc)
+		sc.tile = gmmFit(sc.tile, batch*stride)
+		buf = sc.tile
+	}
 	used := 0
 	for i, row := range x {
 		w := resp[i][c]
@@ -51,10 +62,19 @@ func (m *GaussianMixture) packedCovariance(x, resp [][]float64, c int, buf []flo
 		}
 		weights[used] = w
 		used++
-		if used == 4 {
-			weightedGram4(s, buf, stride, 0, d, &weights)
+		if panels {
+			if used == batch {
+				gramPanel4(s, buf, weights[:], stride, 0, stride)
+				used = 0
+			}
+		} else if used == 4 {
+			weightedGram4(s, buf, stride, 0, d, (*[4]float64)(weights[:]))
 			used = 0
 		}
+	}
+	if panels && used > 0 {
+		gramPanel4(s, buf, weights[:used], stride, 0, stride)
+		used = 0
 	}
 	// The old Cholesky factor is no longer needed. Use its lower
 	// triangle for unpacking until the dense covariance is restored.

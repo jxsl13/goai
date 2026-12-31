@@ -13,6 +13,65 @@ TEXT ·gmmMomentRows(SB), NOSPLIT, $0-64
 	MOVD d+40(FP), R5
 	MOVD c+48(FP), R6
 	FMOVD ZR, F16
+	// Amortize each sum load over four rows, keeping the additions
+	// in observation order. Odd widths and variance use the tail loop.
+	CBNZ R1, row
+	TST $7, R5
+	BNE row
+	CMP $4, R4
+	BLT row
+group:
+	MOVD.P 24(R2), R7
+	MOVD.P 24(R3), R11
+	ADD R6<<3, R11
+	VLD1R (R11), [V20.D2]
+	MOVD.P 24(R2), R8
+	MOVD.P 24(R3), R11
+	ADD R6<<3, R11
+	VLD1R (R11), [V21.D2]
+	MOVD.P 24(R2), R9
+	MOVD.P 24(R3), R11
+	ADD R6<<3, R11
+	VLD1R (R11), [V22.D2]
+	MOVD.P 24(R2), R10
+	MOVD.P 24(R3), R11
+	ADD R6<<3, R11
+	VLD1R (R11), [V23.D2]
+	FADDD F20, F16, F16
+	FADDD F21, F16, F16
+	FADDD F22, F16, F16
+	FADDD F23, F16, F16
+	MOVD R0, R11
+	MOVD R5, R12
+features:
+	VLD1 (R11), [V24.D2, V25.D2, V26.D2, V27.D2]
+	VLD1.P 64(R7), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P 64(R8), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1.P 64(R9), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1.P 64(R10), [V12.D2, V13.D2, V14.D2, V15.D2]
+	VFMLA V20.D2, V0.D2, V24.D2
+	VFMLA V20.D2, V1.D2, V25.D2
+	VFMLA V20.D2, V2.D2, V26.D2
+	VFMLA V20.D2, V3.D2, V27.D2
+	VFMLA V21.D2, V4.D2, V24.D2
+	VFMLA V21.D2, V5.D2, V25.D2
+	VFMLA V21.D2, V6.D2, V26.D2
+	VFMLA V21.D2, V7.D2, V27.D2
+	VFMLA V22.D2, V8.D2, V24.D2
+	VFMLA V22.D2, V9.D2, V25.D2
+	VFMLA V22.D2, V10.D2, V26.D2
+	VFMLA V22.D2, V11.D2, V27.D2
+	VFMLA V23.D2, V12.D2, V24.D2
+	VFMLA V23.D2, V13.D2, V25.D2
+	VFMLA V23.D2, V14.D2, V26.D2
+	VFMLA V23.D2, V15.D2, V27.D2
+	VST1.P [V24.D2, V25.D2, V26.D2, V27.D2], 64(R11)
+	SUBS $8, R12
+	BNE features
+	SUB $4, R4
+	CMP $4, R4
+	BGE group
+	CBZ R4, done
 row:
 	MOVD.P 24(R2), R7
 	MOVD.P 24(R3), R8
@@ -70,8 +129,12 @@ varTail:
 next:
 	SUBS $1, R4
 	BNE row
+done:
 	FMOVD F16, ret+56(FP)
 	RET
+
+// FMLA Vout.2D, Vdata.2D, Vcoeff.D[lane].
+#define COV_ADD(out, data, coeff, lane) WORD $(0x4fc01000 | (coeff)<<16 | (data)<<5 | (out) | (lane)<<11)
 
 // Positive n and d, d a multiple of eight. Each tile loads and stores
 // its 32 accumulators once per batch of observations.
@@ -99,27 +162,23 @@ covCols:
 	MOVD R3, R14
 covSamples:
 	VLD1 (R12), [V16.D2, V17.D2, V18.D2, V19.D2]
-	MOVD R13, R15
-	VLD1R.P 8(R15), [V20.D2]
-	VLD1R.P 8(R15), [V21.D2]
-	VLD1R.P 8(R15), [V22.D2]
-	VLD1R (R15), [V23.D2]
-	VFMLA V20.D2, V16.D2, V0.D2
-	VFMLA V20.D2, V17.D2, V1.D2
-	VFMLA V20.D2, V18.D2, V2.D2
-	VFMLA V20.D2, V19.D2, V3.D2
-	VFMLA V21.D2, V16.D2, V4.D2
-	VFMLA V21.D2, V17.D2, V5.D2
-	VFMLA V21.D2, V18.D2, V6.D2
-	VFMLA V21.D2, V19.D2, V7.D2
-	VFMLA V22.D2, V16.D2, V8.D2
-	VFMLA V22.D2, V17.D2, V9.D2
-	VFMLA V22.D2, V18.D2, V10.D2
-	VFMLA V22.D2, V19.D2, V11.D2
-	VFMLA V23.D2, V16.D2, V12.D2
-	VFMLA V23.D2, V17.D2, V13.D2
-	VFMLA V23.D2, V18.D2, V14.D2
-	VFMLA V23.D2, V19.D2, V15.D2
+	VLD1 (R13), [V20.D2, V21.D2]
+	COV_ADD(0, 16, 20, 0)
+	COV_ADD(1, 17, 20, 0)
+	COV_ADD(2, 18, 20, 0)
+	COV_ADD(3, 19, 20, 0)
+	COV_ADD(4, 16, 20, 1)
+	COV_ADD(5, 17, 20, 1)
+	COV_ADD(6, 18, 20, 1)
+	COV_ADD(7, 19, 20, 1)
+	COV_ADD(8, 16, 21, 0)
+	COV_ADD(9, 17, 21, 0)
+	COV_ADD(10, 18, 21, 0)
+	COV_ADD(11, 19, 21, 0)
+	COV_ADD(12, 16, 21, 1)
+	COV_ADD(13, 17, 21, 1)
+	COV_ADD(14, 18, 21, 1)
+	COV_ADD(15, 19, 21, 1)
 	ADD R5, R12
 	ADD R5, R13
 	SUBS $1, R14

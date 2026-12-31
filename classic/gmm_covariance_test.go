@@ -163,3 +163,59 @@ func TestGMMCovariancePanels(t *testing.T) {
 		}
 	}
 }
+
+// Exercise the final partial Gram panel after compaction of zero weights.
+// Each input row is separately allocated and starts one element into its
+// backing store. Padding in the workspace must not affect real entries.
+func TestGMMPackedPanelEdges(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3137, 91))
+	for _, d := range []int{12, 13, 14, 15, 16, 23, 24, 31, 32, 33, 65, 511, 513} {
+		stride := (d + 3) &^ 3
+		x := make([][]float64, 135)
+		resp := gmmRows(len(x), 2)
+		mean := make([]float64, d)
+		for j := range mean {
+			mean[j] = rng.NormFloat64()
+		}
+		for i := range x {
+			row := make([]float64, d+2)
+			row[0], row[d+1] = math.NaN(), math.NaN()
+			x[i] = row[1 : d+1 : d+1]
+			for j := range x[i] {
+				x[i][j] = rng.NormFloat64()
+			}
+			if i%19 != 0 {
+				resp[i][1] = rng.Float64()
+			}
+		}
+		backing := make([]float64, d*d+2)
+		backing[0], backing[len(backing)-1] = 41, 52
+		cov := backing[1 : len(backing)-1 : len(backing)-1]
+		m := GaussianMixture{nFeat: d, Means: [][]float64{nil, mean}, cov: [][]float64{nil, cov}, chol: [][][]float64{nil, gmmRows(d, d)}}
+		buf := make([]float64, 4*stride)
+		for i := range buf {
+			buf[i] = math.NaN()
+		}
+		for _, n := range []int{15, 16, 67, 68, 69, 135} {
+			clear(cov)
+			m.packedCovariance(x[:n], resp[:n], 1, buf, stride)
+			if backing[0] != 41 || backing[len(backing)-1] != 52 {
+				t.Fatal("covariance wrote outside its slab")
+			}
+			for a := range d {
+				if d > 128 && a%31 != 0 && a != d-1 {
+					continue
+				}
+				for b := 0; b <= a; b++ {
+					var want float64
+					for i, row := range x[:n] {
+						want += (resp[i][1] * (row[a] - mean[a])) * (row[b] - mean[b])
+					}
+					if got := cov[a*d+b]; got != want {
+						t.Fatalf("d=%d n=%d entry %d,%d got %g want %g", d, n, a, b, got, want)
+					}
+				}
+			}
+		}
+	}
+}
