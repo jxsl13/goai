@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated FP32 NF4 decoding on ARM64 using NEON table lookups. A two-layer, width-1024 QLoRA workspace pass with Accelerate fell from 1383 to 685 µs with one Go worker on M2 Pro. [NF4 lookup measurements](docs/benchmarking.md#arm64-nf4-lookup-on-apple-m2-pro-2026-12-31)
+
 - Added `nn.NewQLoRAWorkspace` and `nn.QLoRAScratch` to share decoded weights across layers. A two-layer, width-1024 training step with Accelerate on M2 Pro fell from 1154 to 833 µs and from 9.52 MB to 560 bytes of warmed Go allocations. [QLoRA measurements](docs/benchmarking.md#shared-qlora-decoding-on-apple-m2-pro-2026-12-31)
 
 - Added `nn.NewLoRAWorkspace` for repeated FP32 adapter training on CPU and BLAS. With input gradients at width 256, the warmed Accelerate step fell from 173 to 92 µs and from 1.08 MB to 112 bytes of Go allocations on M2 Pro. [LoRA workspace measurements](docs/benchmarking.md#lora-workspace-on-apple-m2-pro-2026-12-31)
