@@ -1130,3 +1130,125 @@ func TestQwen3MixedPromptScores(t *testing.T) {
 		})
 	}
 }
+
+// Compare both emitted rows with the old mixed prefill followed by
+// grouped decode. Also check the active stream's next row and replay.
+func TestLiveDensePromptScores(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 4, 512)
+	if b.denseSampleRows == 0 {
+		t.Skip("requires mapped dense prompt scoring")
+	}
+	for _, pos := range []int{0, 128} {
+		for rows := 3; rows <= 7; rows++ {
+			t.Run(fmt.Sprintf("prefix=%d/rows=%d", pos, rows), func(t *testing.T) {
+				checkLiveDensePrompt(t, b, pos, rows, false)
+			})
+		}
+	}
+	t.Run("greedy incoming", func(t *testing.T) {
+		checkLiveDensePrompt(t, b, 32, 5, true)
+	})
+}
+
+func checkLiveDensePrompt(t *testing.T, b *batchedMetalDecoder, pos, rows int, greedyIncoming bool) {
+	t.Helper()
+	prompt := make([]int, pos+rows)
+	suffix := make([]int32, rows)
+	for i := range prompt {
+		prompt[i] = 1000 + 100*rows + i
+		if greedyIncoming {
+			prompt[i] += 3000
+		}
+		if i >= pos {
+			suffix[i-pos] = int32(prompt[i])
+		}
+	}
+	if pos > 0 {
+		primeDenseHeader(t, b, prompt[:pos])
+	}
+	live := []int32{21, 22, 23, 24, 25, 26, 27, 28}
+	reserve := func() []gpudecode.BatchSequence {
+		pair := []gpudecode.BatchSequence{b.NewSequence(), b.NewSequenceForPrompt(prompt)}
+		if pair[1].Len() != pos {
+			t.Fatalf("restored %d rows, want %d", pair[1].Len(), pos)
+		}
+		if err := b.prefillBatchCache(pair[:1], [][]int32{live}); err != nil {
+			t.Fatal(err)
+		}
+		return pair
+	}
+	ref := reserve()
+	defer ref[0].Release()
+	defer ref[1].Release()
+	_, scores, err := b.mixedStep(ref, [][]int32{{29}, suffix[:rows-1]}, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	width := scores.Cols()
+	wantLive := make([]float32, width)
+	err = scores.DownloadF32(wantLive)
+	scores.Free()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := batchLogits(t, b, ref, []int32{30, suffix[rows-1]})
+
+	pair := reserve()
+	defer pair[0].Release()
+	probes := [2]prefixProbeSampler{}
+	request := func(i int, history []int) *scheduledBatchRequest {
+		r := &scheduledBatchRequest{ctx: t.Context(), seq: pair[i], pos: pair[i].Len(), history: history,
+			promptLen: len(history), end: len(history) + 3, reusePrompt: true, logprobs: -1, sampler: &probes[i],
+			stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+		return r
+	}
+	active := request(0, []int{21, 22, 23, 24, 25, 26, 27, 28, 29})
+	active.promptLen, active.lastToken, active.promptRemembered = len(live), time.Now(), true
+	incoming := request(1, prompt)
+	if greedyIncoming {
+		// Only the live client needs logits. Its sampler must still run.
+		incoming.sampler = nil
+	}
+	incoming.stream.cached.Store(int64(pos))
+	step := batchIteration{mixed: b}
+	step.build([]*scheduledBatchRequest{incoming, active}, 128, 128, 32, true, true, 512)
+	if !step.sampleBatch {
+		t.Fatal("expected combined scoring")
+	}
+	if err := step.execute(b, b, false, SpeculativeOff); err != nil {
+		t.Fatal(err)
+	}
+	if step.metrics.Generated != 2 || step.metrics.PrefillTokens != uint64(rows-1) || active.pos != 9 || incoming.pos != len(prompt) {
+		t.Fatalf("positions %d and %d, metrics %+v", active.pos, incoming.pos, step.metrics)
+	}
+	for i, expected := range [][]float32{wantLive, want[width:]} {
+		r := []*scheduledBatchRequest{active, incoming}[i]
+		if len(r.stream.tokens) != 1 || (<-r.stream.tokens).ID != slices.Index(expected, slices.Max(expected)) {
+			t.Fatalf("wrong emitted token for client %d", i)
+		}
+		if i == 1 && greedyIncoming {
+			continue
+		}
+		if len(probes[i].logits) != width {
+			t.Fatal("missing sampled scores")
+		}
+		got := make([]float32, width)
+		for j, x := range probes[i].logits {
+			got[j] = float32(x)
+		}
+		checkMLX4Distribution(t, got, expected, pos, i)
+	}
+	checkMLX4Distribution(t, readPagedLogits(t, b, pair[0], 30), want[:width], pos, 2)
+	pair[1].(promptBatchSequence).RememberConsumed(prompt)
+	pair[1].Release()
+	replay := b.NewSequenceForPrompt(prompt)
+	defer replay.Release()
+	if replay.Len() != len(prompt)-1 {
+		t.Fatalf("replayed %d rows", replay.Len())
+	}
+	checkMLX4Distribution(t, readPagedLogits(t, b, replay, suffix[rows-1]), want[width:], pos, 3)
+}

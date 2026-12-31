@@ -2093,6 +2093,11 @@ Compare complete output and response time in both cases.
      arrivals on an idle server and behind an active prefill.
      Record both the first and last client to receive text.
      [Scoring queued dense prompts](perf-notes-calibration.md#scoring-queued-dense-prompts).
+197. While one stream decodes, time a second prompt from its
+     arrival through first text. Check the original stream's
+     largest overlapping gap and joint completion. Include the
+     decode row when deciding whether another row fits a tile.
+     [Scoring beside a live stream](perf-notes-calibration.md#scoring-beside-a-live-stream).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
