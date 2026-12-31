@@ -7040,8 +7040,8 @@ requests and already retained headers saw little change.
 
 The first 32-token page had no parent in the cache. An extension
 could consume a shorter saved prompt and leave no way to find
-it again. For dense Qwen3.5 on Metal, keep the most recent such
-fork at the root of the hash chain. Use the existing eight-token
+it again. The first fix for dense Qwen3.5 on Metal kept the
+most recent such fork at the root of the hash chain. Use the existing eight-token
 page-start threshold as a minimum for spending a whole KV page.
 Check longer matches first and clear the root on state eviction.
 The snapshot counts against the same budget as longer prompts.
@@ -7082,8 +7082,9 @@ report the precise length during eviction.
 
 All 180 paired responses matched across builds and all 360
 exact repeats restored the expected token counts and text.
-Alternating distinct short headers can still miss because
-only the latest retained branch has a root snapshot.
+Alternating distinct short headers could still miss because
+only the latest retained branch had a root snapshot. See
+[Alternating short headers](#alternating-short-headers).
 
 ```sh
 go test -race ./nlp/gpu -run '^TestMetal(RootReplayReplacement|IdleReplaySibling|PrivateReplaySibling)$' -count=10
@@ -7134,3 +7135,115 @@ CPU decode ranked 6265 above 6522 by 0.00144 logits at step
 four. Choosing 6522 reproduced the original Metal text hash.
 The harness recorded a mismatch flag for the repeat, so its
 winning token is unknown.
+
+## Alternating short headers
+
+A run of siblings from one prompt tests whether a replay
+survives one extension. Alternating two prompts tests whether
+it survives an intervening branch. With one root snapshot,
+the second header could displace the first even when their
+combined state fit in the cache.
+
+Keep at most two short replays. Recycle the least recently
+used state when a third arrives. Update recency after a
+successful attachment or explicit reuse. A lookup alone must
+leave the eviction order unchanged. Choose the longest match
+even if the shorter one was used more recently.
+
+Use the existing page and snapshot budgets. For a second root,
+allow space for four snapshots in the ordinary allowance and
+for four snapshots plus two pages under an explicit byte cap.
+This leaves room for the incoming request and a live stream.
+A two-checkpoint slot limit keeps the single-root policy.
+
+### Separate ownership from reuse
+
+The two-entry index alone restored all 20 alternating requests
+on 9B MLX4 at fixed capacity. On 2B Q4_K_M it restored only six
+of 16. The decoder could copy a private prompt to an empty slot
+to preserve the original continuation. When the original slot
+was recycled, the copy had already advanced past the shared
+header. Mark the spare copy as a replay source before its first
+extension. The same length, model and budget checks apply.
+
+For a correctness check, prefill two 31-token headers that
+differ only in their final token. Extend each through a spare
+slot, discard the original owner's state and alternate six
+restores. Require exact agreement with each original logit
+vector. Also check overlapping lengths, eviction order,
+adapter isolation and release accounting.
+
+```sh
+go test -race ./nlp/gpu -run '^TestMetal(RootReplay.*|IdleReplaySibling|PrivateReplaySibling)$' -count=10
+```
+
+### Reproduce the alternating requests
+
+Compare against `6b52ae042` on M2 Pro. Use the
+[pressure sequence](#reproduce-the-pressure-sequence) with
+one live stream. For each suffix length, visit every header in
+order. Number headers from zero and add 256 times this index
+to the first token ID so even equal lengths have distinct
+content. Prime each header immediately before its first use.
+Continue numbering requests across all visits. Repeat the
+incoming request and the live request after each pair.
+
+For Qwen3.5-9B MLX4, alternate 24 and 31 tokens with suffixes
+2, 3, 4, 5, 6, 3, 4, 5, 6 and 2. Run automatic calibration
+in parent, revision, revision, parent order with fresh homes.
+All four servers chose 16 slots, 512 prompt rows, 31 mixed
+rows and F16 KV. Shared KV ranged from 313920 to 318464
+tokens. Report medians in milliseconds over 20 trials per
+header per build. The gap is the longest pause between live
+text events overlapping the incoming wait.
+
+| Header | Full hits | First text | Both finished | Live gap |
+| ---: | ---: | ---: | ---: | ---: |
+| 24 | 8 → 20 | 162.62 → 73.52 | 343.69 → 282.68 | 99.70 → 46.33 |
+| 31 | 20 → 20 | 73.58 → 73.53 | 283.07 → 283.00 | 46.51 → 46.61 |
+
+All 40 original responses agreed across all four launches.
+All 160 exact repeats restored their expected counts and text.
+
+### Capacity and output controls
+
+Use fixed capacity with 16 slots, 16384 unified tokens and
+2048 tokens per slot. Run revision then parent. Cycle through
+21, 27 and 31 tokens with suffixes 2 through 6. Full hits
+improved from 7 to 11 of 15. The 27-token median fell from
+163.12 to 73.25 ms. The 31-token header still missed four
+times on each build. Two snapshots cannot retain every
+branch in this workload.
+
+All 30 original responses matched across builds and all 60
+exact repeats restored the expected count. On both builds the
+incoming text in trial 13 ended in “The TRA regional” and its
+repeat ended in “The TRA”. This discrepancy remains unresolved.
+
+Alternate two distinct 30-token headers with the ten suffixes
+from the automatic run. Hits increased from 12 to 20 of 20.
+The median moved only from 73.58 to 73.19 ms because most
+requests already hit. Repeat the earlier sequential sweep at
+31, 30, 29, 25, 24, 16, 8, 7, 0 and 32 tokens, with suffixes
+2 through 6. Both builds retained all 35 eligible headers.
+The zero-header control measured 71.88 and 71.69 ms. Across
+these two checks, all 140 paired responses matched and all
+280 exact repeats agreed in count and text.
+
+### Held-out alternating GGUF prompts
+
+Run parent then revision with the same fixed capacity. Alternate
+23 and 29 tokens with suffixes 2, 3, 4, 5, 6, 3, 4 and 5.
+Times are median milliseconds to first text over eight trials
+per header. Hits combine the two headers.
+
+| Qwen3.5 model | Full hits | 23 tokens | 29 tokens |
+| --- | ---: | ---: | ---: |
+| 2B Q4_K_M | 6 → 16 | 50.94 → 39.64 | 59.39 → 39.09 |
+| 9B Q4_K_M | 10 → 16 | 181.36 → 127.26 | 128.02 → 127.87 |
+| 9B IQ4_XS | 10 → 16 | 195.70 → 126.16 | 125.81 → 125.53 |
+
+All 96 paired original responses matched and all 192 exact
+repeats restored the expected count and text. These results
+measure reuse across sibling prompts on GoAI. They do not
+establish a cold prefill gain or a lead over another server.

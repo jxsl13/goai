@@ -429,11 +429,20 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 	if p.reuseCheckpoint(entry, kind) {
 		return
 	}
-	// Limit the root to one snapshot. Accumulating tiny branches
+	// Allow two alternating headers. Accumulating tiny branches
 	// can crowd out the private replay needed to start the next one.
 	var state growBuffer
-	if rootReplay && p.rootBranch != nil {
-		state = p.takeCheckpoint(p.rootBranch)
+	if rootReplay && p.rootBranches[0] != nil {
+		victim := p.rootBranches[1]
+		// Keep room for the incoming prompt and a concurrent stream.
+		size := b.snapshotBytes()
+		if victim == nil && (seq.maxSnapshots == 2 || 4*size > metalPrefixCheckpointBytes ||
+			seq.cacheBytes > 0 && seq.cacheBytes < 4*size+2*p.layout.pageBytes) {
+			victim = p.rootBranches[0]
+		}
+		if victim != nil {
+			state = p.takeCheckpoint(victim)
+		}
 	}
 	// The branch now has an independent copy of the writable tail.
 	// Move the existing prompt snapshot only after that copy succeeds.
@@ -485,8 +494,15 @@ func (p *metalPagedKV) reuseCheckpoint(entry *metalCachedPage, kind checkpointKi
 	}
 	entry.queued = entry.queued || kind == branchCheckpoint
 	entry.kind = max(entry.kind, kind)
-	p.states.MoveToBack(entry.checkpoint)
+	p.touchCheckpoint(entry)
 	return true
+}
+
+func (p *metalPagedKV) touchCheckpoint(entry *metalCachedPage) {
+	if p.rootBranches[1] == entry {
+		p.rootBranches[0], p.rootBranches[1] = entry, p.rootBranches[0]
+	}
+	p.states.MoveToBack(entry.checkpoint)
 }
 
 func (p *metalPagedKV) installCheckpoint(entry *metalCachedPage, owner int, kind checkpointKind, state growBuffer) {
@@ -496,7 +512,7 @@ func (p *metalPagedKV) installCheckpoint(entry *metalCachedPage, owner int, kind
 	entry.state = state
 	entry.checkpoint = p.states.PushBack(entry)
 	if entry.rootRows != 0 {
-		p.rootBranch = entry
+		p.rootBranches[1], p.rootBranches[0] = p.rootBranches[0], entry
 	}
 }
 
@@ -505,8 +521,11 @@ func (p *metalPagedKV) takeCheckpoint(entry *metalCachedPage) growBuffer {
 		return growBuffer{}
 	}
 	p.states.Remove(entry.checkpoint)
-	if p.rootBranch == entry {
-		p.rootBranch = nil
+	if entry.rootRows != 0 {
+		if p.rootBranches[0] == entry {
+			p.rootBranches[0] = p.rootBranches[1]
+		}
+		p.rootBranches[1] = nil
 	}
 	entry.checkpoint = nil
 	state := entry.state
@@ -537,10 +556,17 @@ func (p *metalPagedKV) matchBranch(tokens []int, lora string, best int) (int, *m
 			}
 		}
 	}
-	if root := p.rootBranch; root != nil {
-		if n := int(root.rootRows); n > best && n <= len(tokens) && metalPrefixHash(p.rootFor(lora), tokens[:n]) == root.key {
-			return n, root
+	var match *metalCachedPage
+	for _, root := range p.rootBranches {
+		if root == nil {
+			break
 		}
+		if n := int(root.rootRows); n > best && n <= len(tokens) && metalPrefixHash(p.rootFor(lora), tokens[:n]) == root.key {
+			best, match = n, root
+		}
+	}
+	if match != nil {
+		return best, match
 	}
 	return 0, nil
 }
