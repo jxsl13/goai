@@ -1616,6 +1616,13 @@ solvers on all ten fixtures at one and 12 workers. Two capped runs
 still differed in final reassignment.
 [Paired fits, memory costs and label comparisons](internal/benchcompare/leadership/evidence/m2-lloyd-tiles-20261231/README.md).
 
+On M2 Pro, updating only changed assignments for sparse binary data
+reduced the 2048×1024 fit with 32 centers from 60.39 to 5.75 ms on
+one worker. At 12 workers, a separate comparison took 2.42 ms in
+GoAI and 14.87 ms for scikit-learn Lloyd with prebuilt CSR input.
+Weighted Lloyd led on one worker when given pre-grouped duplicate rows.
+[Binary K-means timings, memory and capped assignments](internal/benchcompare/leadership/evidence/m2-lloyd-bits-20261231/README.md).
+
 ### DBSCAN neighborhood search
 
 Streaming dense neighborhoods reduced allocation traffic on a 4096×8

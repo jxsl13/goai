@@ -40,7 +40,13 @@ func useLloydBounds(n, d, k, steps int) bool {
 // Retain the remaining gap across iterations and recompute every score
 // whenever the gap cannot certify the old assignment.
 func lloydBounded(x, centers [][]float64, labels []int, d, maxIter int) {
-	n, k := len(x), len(centers)
+	lloydRun(x, centers, labels, d, maxIter, nil)
+}
+
+// The binary path passes only active feature indices and one label per
+// representative. Both representations share pruning and tie handling.
+func lloydRun(x, centers [][]float64, labels []int, d, maxIter int, p *binaryLloyd) {
+	n, k := len(labels), len(centers)
 	norms := make([]float64, n)
 	var largest float64
 	for i, row := range x {
@@ -51,19 +57,28 @@ func lloydBounded(x, centers [][]float64, labels []int, d, maxIter int) {
 		norms[i] = norm
 		largest = max(largest, norm)
 	}
+	work := n * k * d
+	if p != nil {
+		work = 0
+		for i, row := range p.rows {
+			norms[i] = float64(len(row))
+			largest = max(largest, norms[i])
+			work += k * (len(row) + 4)
+		}
+	}
 	gaps := make([]float64, n)
 	movement := make([]float64, k)
 	cnorm := make([]float64, k)
 	counts := make([]int, k)
 	sums := make([]float64, k*d)
 	var packed []float64
-	if lloydPacked {
+	if lloydPacked || p != nil {
 		packed = make([]float64, ((k+7)&^7)*d)
 	}
-	workers := min(parallel.Workers(), runtime.GOMAXPROCS(0), max(1, n*k*d/(1<<16)))
+	workers := min(parallel.Workers(), runtime.GOMAXPROCS(0), max(1, work/(1<<16)))
 	changes := make([]bool, workers)
 	var grouped func()
-	if workers >= 4 && k >= 4 && n*d >= 1<<18 && d%8 == 0 {
+	if p == nil && workers >= 4 && k >= 4 && n*d >= 1<<18 && d%8 == 0 {
 		grouped = lloydGroupedUpdate(x, labels, counts, sums, d)
 	}
 	var maxMove, slack float64
@@ -117,12 +132,22 @@ func lloydBounded(x, centers [][]float64, labels []int, d, maxIter int) {
 			changes[b] = changed
 		}
 	}
+	if p != nil {
+		assign = func(lo, hi int) {
+			p.assign(lo, hi, changes, packed, cnorm, norms, gaps, movement, labels, maxMove, slack)
+		}
+	}
 	for iter := range maxIter {
 		for c, row := range centers {
+			if p != nil && iter > 0 && !p.changed[c] {
+				continue
+			}
 			var norm float64
 			for j, v := range row {
 				norm += v * v
-				if lloydPacked {
+				if p != nil {
+					packed[j*((k+7)&^7)+c] = v
+				} else if lloydPacked {
 					packed[(c/8*d+j)*8+c%8] = v
 				}
 			}
@@ -152,18 +177,22 @@ func lloydBounded(x, centers [][]float64, labels []int, d, maxIter int) {
 		if !changed && iter > 0 {
 			return
 		}
-		clear(counts)
-		clear(sums)
-		if grouped != nil {
-			grouped()
+		if p != nil {
+			p.update(labels, counts, sums, d)
 		} else {
-			lloydAccumulateRows(x, labels, counts, sums, d)
+			clear(counts)
+			clear(sums)
+			if grouped != nil {
+				grouped()
+			} else {
+				lloydAccumulateRows(x, labels, counts, sums, d)
+			}
 		}
 		moved := false
 		maxMove = 0
 		for c, row := range centers {
 			movement[c] = 0
-			if counts[c] == 0 {
+			if counts[c] == 0 || p != nil && !p.changed[c] {
 				continue
 			}
 			var dist float64

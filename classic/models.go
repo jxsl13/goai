@@ -555,6 +555,14 @@ func KMeans(x [][]float64, init [][]float64, maxIter int) (centers [][]float64, 
 		}
 		return centers, labels, nil
 	}
+	if p := newBinaryLloyd(x, centers); p != nil {
+		lloydRun(nil, centers, labels[:len(p.rows)], d, maxIter, p)
+		// Each representative precedes or equals its original row.
+		for i := len(p.owner) - 1; i >= 0; i-- {
+			labels[i] = labels[p.owner[i]]
+		}
+		return centers, labels, nil
+	}
 	if useLloydBounds(n, d, k, maxIter) {
 		lloydBounded(x, centers, labels, d, maxIter)
 		return centers, labels, nil

@@ -11,16 +11,19 @@ import tempfile
 from time import perf_counter_ns
 
 import numpy as np
+from scipy.sparse import csr_matrix
 from sklearn.cluster import KMeans
 from threadpoolctl import threadpool_limits
 
 
-def measure(x, k, steps, algorithm, rounds):
+def measure(x, init, steps, algorithm, rounds, weights=None, inverse=None):
     samples = []
     for _ in range(rounds + 1):
         start = perf_counter_ns()
-        model = KMeans(n_clusters=k, init=x[:k], n_init=1, algorithm=algorithm,
-                       tol=0, max_iter=steps, random_state=0).fit(x)
+        model = KMeans(n_clusters=len(init), init=init, n_init=1, algorithm=algorithm,
+                       tol=0, max_iter=steps, random_state=0).fit(x, sample_weight=weights)
+        if inverse is not None:
+            model.labels_ = model.labels_[inverse]
         samples.append(perf_counter_ns() - start)
     return model, median(samples[1:])
 
@@ -39,7 +42,8 @@ def compare(args, directory):
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "n", "d", "k", "limit", "workers", "go_ns", "lloyd_ns", "elkan_ns",
-                     "iterations", "max_center_error", "label_differences", "relative_inertia_error"])
+                     "iterations", "max_center_error", "label_differences", "relative_inertia_error",
+                     "csr_lloyd_ns", "csr_elkan_ns", "weighted_lloyd_ns", "weighted_elkan_ns"])
     for path in sorted(directory.glob("*.bin")):
         name = path.stem
         samples = times[name]
@@ -54,7 +58,17 @@ def compare(args, directory):
         for c in range(k):
             np.testing.assert_allclose(x[labels == c].mean(axis=0), centers[c], rtol=1e-12, atol=1e-12)
         inertia = np.sum((x - centers[labels]) ** 2)
-        runs = [measure(x, k, limit, algo, args.rounds) for algo in ("lloyd", "elkan")]
+        algorithms = ("lloyd", "elkan")
+        runs = [measure(x, x[:k], limit, algo, args.rounds) for algo in algorithms]
+        if name == "flags" or name.endswith("Bits"):
+            # Time already converted sparse inputs. GoAI includes its
+            # binary detection, packing and grouping inside the fit.
+            sparse = csr_matrix(x)
+            runs.extend(measure(sparse, x[:k], limit, algo, args.rounds) for algo in algorithms)
+            if name == "repeatBits":
+                rows, reverse, counts = np.unique(x, axis=0, return_inverse=True, return_counts=True)
+                runs.extend(measure(rows, x[:k], limit, algo, args.rounds,
+                                    counts, reverse.reshape(-1)) for algo in algorithms)
         for model, _ in runs:
             np.testing.assert_allclose(centers, model.cluster_centers_, atol=1e-10, rtol=1e-10)
             if model.n_iter_ < limit:
@@ -62,7 +76,8 @@ def compare(args, directory):
         writer.writerow([name, n, d, k, limit, args.workers, median(samples), runs[0][1], runs[1][1],
                          runs[0][0].n_iter_, max(np.max(np.abs(centers - m.cluster_centers_)) for m, _ in runs),
                          max(np.count_nonzero(labels != m.labels_) for m, _ in runs),
-                         max(abs(inertia / m.inertia_ - 1) for m, _ in runs)])
+                         max(abs(inertia / m.inertia_ - 1) for m, _ in runs),
+                         *[ns for _, ns in runs[2:]], *([""] * (6 - len(runs)))])
 
 
 if __name__ == "__main__":

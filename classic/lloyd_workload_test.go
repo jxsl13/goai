@@ -25,10 +25,43 @@ var lloydCases = []lloydCase{
 	{"odd", 4099, 37, 13, 100, .3},
 	{"singleStep", 4096, 16, 16, 1, .5},
 	{"partial", 4096, 16, 16, 8, .5},
+	{"flags", 4096, 128, 16, 30, 0},
+	{"sparseBits", 4096, 512, 16, 30, 0},
+	{"partialBits", 2048, 257, 9, 3, 0},
+	{"repeatBits", 8192, 256, 16, 30, 0},
+	{"wideBits", 2048, 1024, 32, 30, 0},
+	{"denseBits", 2048, 256, 8, 30, 0},
 }
 
 func (tc lloydCase) data() ([][]float64, [][]float64) {
 	rng := rand.New(rand.NewPCG(1234, 17))
+	if tc.gap == 0 {
+		x := gmmRows(tc.n, tc.d)
+		for i, row := range x {
+			if tc.name == "repeatBits" && i >= 128 {
+				copy(row, x[i%128])
+				continue
+			}
+			rate := 32
+			if tc.name == "denseBits" || tc.name == "repeatBits" {
+				rate = 2
+			}
+			for j := range row {
+				if rng.IntN(rate) == 0 {
+					row[j] = 1
+				}
+			}
+			// Distinct initial centers, with an overlapping signal on later rows.
+			for j := range tc.k {
+				row[j] = 0
+			}
+			row[i%tc.k] = 1
+			if i >= tc.k && rng.IntN(3) == 0 {
+				row[rng.IntN(tc.k)] = 1
+			}
+		}
+		return x, x[:tc.k]
+	}
 	centers := gmmRows(tc.k, tc.d)
 	for _, center := range centers {
 		for j := range center {

@@ -1,0 +1,132 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydWorkload/tiny-12         	   17342	      8242 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12        	      31	   4541530 ns/op	  199661 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12          	      56	   2481441 ns/op	  106722 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12      	      22	   6046138 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12    	     877	    166175 ns/op	  101602 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12         	       6	  21116382 ns/op	  546765 B/op	     169 allocs/op
+BenchmarkLloydWorkload/wide-12         	       5	  29346150 ns/op	  282643 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12          	      18	   7943546 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12   	    1024	    141268 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12      	     177	    805837 ns/op	  103618 B/op	      35 allocs/op
+BenchmarkLloydWorkload/flags-12        	      49	   2708326 ns/op	  165568 B/op	      53 allocs/op
+BenchmarkLloydWorkload/sparseBits-12   	      19	   6704502 ns/op	18079239 B/op	      91 allocs/op
+BenchmarkLloydWorkload/partialBits-12  	      99	   1230718 ns/op	 4517965 B/op	      55 allocs/op
+BenchmarkLloydWorkload/repeatBits-12   	      49	   2495825 ns/op	18112551 B/op	      56 allocs/op
+BenchmarkLloydWorkload/wideBits-12     	       5	  28665675 ns/op	23836236 B/op	     220 allocs/op
+BenchmarkLloydWorkload/denseBits-12    	      16	   7556732 ns/op	 4824570 B/op	     229 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydWorkload/tiny-12         	   17718	      8080 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12        	      31	   4591468 ns/op	  199836 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12          	      51	   2491357 ns/op	  106745 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12      	      22	   6055384 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12    	     866	    166415 ns/op	  101601 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12         	       6	  20950611 ns/op	  546765 B/op	     169 allocs/op
+BenchmarkLloydWorkload/wide-12         	       5	  29388800 ns/op	  282640 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12          	      18	   7958558 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12   	    1034	    141957 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12      	     178	    802687 ns/op	  103617 B/op	      35 allocs/op
+BenchmarkLloydWorkload/flags-12        	     139	   1030793 ns/op	  386804 B/op	      49 allocs/op
+BenchmarkLloydWorkload/sparseBits-12   	      93	   1380744 ns/op	  829077 B/op	      43 allocs/op
+BenchmarkLloydWorkload/partialBits-12  	     290	    491201 ns/op	  336048 B/op	      33 allocs/op
+BenchmarkLloydWorkload/repeatBits-12   	     202	    700475 ns/op	  543563 B/op	      59 allocs/op
+BenchmarkLloydWorkload/wideBits-12     	      46	   3050038 ns/op	 1305319 B/op	      72 allocs/op
+BenchmarkLloydWorkload/denseBits-12    	      18	   7472366 ns/op	 4824911 B/op	     229 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydWorkload/tiny-12         	   17916	      8014 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12        	      31	   4592551 ns/op	  199668 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12          	      51	   2486444 ns/op	  106845 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12      	      22	   6034256 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12    	     873	    166435 ns/op	  101602 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12         	       6	  21041188 ns/op	  546784 B/op	     169 allocs/op
+BenchmarkLloydWorkload/wide-12         	       5	  29338833 ns/op	  282640 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12          	      18	   7944185 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12   	    1053	    139440 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12      	     182	    786563 ns/op	  103617 B/op	      35 allocs/op
+BenchmarkLloydWorkload/flags-12        	     138	   1037509 ns/op	  386806 B/op	      49 allocs/op
+BenchmarkLloydWorkload/sparseBits-12   	      93	   1373041 ns/op	  829076 B/op	      43 allocs/op
+BenchmarkLloydWorkload/partialBits-12  	     290	    490617 ns/op	  336047 B/op	      33 allocs/op
+BenchmarkLloydWorkload/repeatBits-12   	     204	    700302 ns/op	  543560 B/op	      59 allocs/op
+BenchmarkLloydWorkload/wideBits-12     	      48	   3053894 ns/op	 1305320 B/op	      72 allocs/op
+BenchmarkLloydWorkload/denseBits-12    	      18	   7429537 ns/op	 4823065 B/op	     229 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydWorkload/tiny-12         	   17442	      8207 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12        	      30	   4603728 ns/op	  199662 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12          	      49	   2497725 ns/op	  106856 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12      	      22	   6047475 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12    	     870	    165504 ns/op	  101602 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12         	       6	  21063521 ns/op	  546768 B/op	     169 allocs/op
+BenchmarkLloydWorkload/wide-12         	       5	  29417567 ns/op	  282640 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12          	      18	   7938775 ns/op	  133174 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12   	    1059	    139036 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12      	     178	    800873 ns/op	  103619 B/op	      35 allocs/op
+BenchmarkLloydWorkload/flags-12        	      50	   2702771 ns/op	  165568 B/op	      53 allocs/op
+BenchmarkLloydWorkload/sparseBits-12   	      19	   6677114 ns/op	18089571 B/op	      91 allocs/op
+BenchmarkLloydWorkload/partialBits-12  	     115	   1238018 ns/op	 4517964 B/op	      56 allocs/op
+BenchmarkLloydWorkload/repeatBits-12   	      56	   2489614 ns/op	18107611 B/op	      55 allocs/op
+BenchmarkLloydWorkload/wideBits-12     	       5	  28476683 ns/op	23993361 B/op	     220 allocs/op
+BenchmarkLloydWorkload/denseBits-12    	      16	   7563438 ns/op	 4819476 B/op	     229 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydWorkload/tiny-12         	   17480	      8232 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12        	      30	   4596342 ns/op	  199666 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12          	      49	   2492029 ns/op	  106639 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12      	      22	   6040339 ns/op	  102965 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12    	     874	    166100 ns/op	  101602 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12         	       6	  21084278 ns/op	  547652 B/op	     170 allocs/op
+BenchmarkLloydWorkload/wide-12         	       5	  29306975 ns/op	  282640 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12          	      18	   7931734 ns/op	  133180 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12   	    1047	    138628 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12      	     183	    790184 ns/op	  103616 B/op	      35 allocs/op
+BenchmarkLloydWorkload/flags-12        	      50	   2714372 ns/op	  165568 B/op	      53 allocs/op
+BenchmarkLloydWorkload/sparseBits-12   	      18	   6700789 ns/op	18091030 B/op	      91 allocs/op
+BenchmarkLloydWorkload/partialBits-12  	     116	   1233057 ns/op	 4517277 B/op	      55 allocs/op
+BenchmarkLloydWorkload/repeatBits-12   	      56	   2510178 ns/op	18108178 B/op	      55 allocs/op
+BenchmarkLloydWorkload/wideBits-12     	       5	  28771533 ns/op	24098331 B/op	     222 allocs/op
+BenchmarkLloydWorkload/denseBits-12    	      18	   7541667 ns/op	 4824916 B/op	     229 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydWorkload/tiny-12         	   17914	      8025 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12        	      30	   4595053 ns/op	  199665 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12          	      51	   2493299 ns/op	  106845 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12      	      22	   6043390 ns/op	  102965 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12    	     872	    166816 ns/op	  101602 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12         	       6	  21089694 ns/op	  546765 B/op	     169 allocs/op
+BenchmarkLloydWorkload/wide-12         	       5	  29463375 ns/op	  282640 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12          	      16	   7968206 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12   	    1046	    139198 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12      	     177	    807586 ns/op	  103616 B/op	      35 allocs/op
+BenchmarkLloydWorkload/flags-12        	     138	   1034529 ns/op	  386802 B/op	      49 allocs/op
+BenchmarkLloydWorkload/sparseBits-12   	      94	   1373913 ns/op	  829076 B/op	      43 allocs/op
+BenchmarkLloydWorkload/partialBits-12  	     291	    489673 ns/op	  336049 B/op	      33 allocs/op
+BenchmarkLloydWorkload/repeatBits-12   	     204	    699382 ns/op	  543561 B/op	      59 allocs/op
+BenchmarkLloydWorkload/wideBits-12     	      46	   3045725 ns/op	 1305318 B/op	      72 allocs/op
+BenchmarkLloydWorkload/denseBits-12    	      18	   7554204 ns/op	 4819295 B/op	     228 allocs/op
+PASS
