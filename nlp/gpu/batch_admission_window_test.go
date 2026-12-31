@@ -971,6 +971,7 @@ func TestFirstResponseColdGroups(t *testing.T) {
 		name                          string
 		count, length, outputs, first int
 	}{
+		{"mapped", 7, 96, 2, 4}, {"mapped over", 7, 112, 2, 0},
 		{"odd", 7, 96, 2, 4}, {"even", 8, 96, 2, 4}, {"full", 15, 65, 1, 8},
 		{"one tile", 8, 65, 2, 0}, {"small tail", 7, 80, 2, 0}, {"over", 15, 66, 2, 0},
 		{"long replies", 7, 96, 3, 0}, {"no leader", 7, 96, 2, 0},
@@ -979,6 +980,9 @@ func TestFirstResponseColdGroups(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &batchedMetalDecoder{model: &Decoder{d: 4096, qwen35: &qwen35Decoder{}}, paged: &metalPagedKV{}, mlx4PromptPeers: true}
+			if strings.HasPrefix(tc.name, "mapped") {
+				d.model.d, d.shortPrefillTile, d.sampleRowLimit, d.mlx4PromptPeers = 2048, 64, 64, false
+			}
 			step := batchIteration{mixed: d, ready: []*scheduledBatchRequest{{burstLeader: tc.name != "no leader"}}}
 			running := make([]*scheduledBatchRequest, tc.count)
 			for i := range running {
@@ -1049,6 +1053,47 @@ func TestFirstResponseColdGroups(t *testing.T) {
 					t.Fatal("split remaining prefix")
 				}
 			}
+		})
+	}
+}
+
+func TestMappedBurstProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		width, tile, sample, length int
+		enabled                     bool
+	}{
+		{"2B", 2048, 64, 64, 96, true},
+		{"2B over", 2048, 64, 64, 97, false},
+		{"2B replay control", 2048, 64, 64, 112, false},
+		{"9B", 4096, 64, 64, 96, true},
+		{"9B over", 4096, 64, 64, 97, false},
+		{"9B control", 4096, 64, 64, 112, false},
+		{"4B", 2560, 64, 64, 96, false},
+		{"IQ4_XS", 4096, 0, 64, 96, false},
+		{"no scoring policy", 4096, 64, 0, 96, false},
+		{"short", 2048, 64, 64, 64, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &batchedMetalDecoder{model: &Decoder{d: tc.width, qwen35: &qwen35Decoder{}},
+					slots: make([]*metalBatchSequence, 8), shortPrefillTile: tc.tile, sampleRowLimit: tc.sample}
+				start := time.Now()
+				r := &scheduledBatchRequest{ctx: t.Context(), history: make([]int, tc.length), promptLen: tc.length, end: tc.length + 8, submitted: start}
+				s := &BatchScheduler{dec: d, waiting: []*scheduledBatchRequest{r}, cfg: BatchSchedulerConfig{
+					TokenBudget: 512, PrefillBatch: 512, PreferFirstResponse: true}}
+				if got := s.startColdBurst(r, time.Time{}); got != tc.enabled {
+					t.Fatalf("first response enabled = %t", got)
+				}
+				s.cfg.PreferFirstResponse = false
+				s.cfg.PreferPrefillThroughput = true
+				s.mu.Lock()
+				s.waitForPromptPeers(start.Add(-time.Second), false)
+				s.mu.Unlock()
+				if got := time.Since(start); got != 0 {
+					t.Fatalf("changed the throughput window by %v", got)
+				}
+			})
 		})
 	}
 }

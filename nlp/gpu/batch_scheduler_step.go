@@ -708,6 +708,23 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 	return running
 }
 
+// firstResponseLimit bounds the optional first-response policy
+// independently of ordinary prompt collection. At 112 tokens the
+// mapped Q4_K layouts changed greedy decisions on replay or prefill.
+func (d *batchedMetalDecoder) firstResponseLimit() int {
+	if d.mlx4PromptPeers {
+		return d.densePromptLimit()
+	}
+	if d.shortPrefillTile != 64 || d.sampleRowLimit != 64 || !d.model.denseQwen35() {
+		return 0
+	}
+	switch d.model.d {
+	case 2048, 4096:
+		return 3 * metalKVPageTokens
+	}
+	return 0
+}
+
 // startColdBurst gives one new short request a solo prefill. The next
 // admission still reserves the other streams before the leader finishes.
 func (s *BatchScheduler) startColdBurst(r *scheduledBatchRequest, lastShared time.Time) bool {
@@ -716,9 +733,9 @@ func (s *BatchScheduler) startColdBurst(r *scheduledBatchRequest, lastShared tim
 		return false
 	}
 	d, ok := s.dec.(*batchedMetalDecoder)
-	return ok && d.mlx4PromptPeers && len(d.slots) >= 4 &&
+	return ok && len(d.slots) >= 4 &&
 		min(s.cfg.TokenBudget, s.cfg.PrefillBatch) == metalBatchTile &&
-		r.promptLen > 2*metalKVPageTokens && r.promptLen <= d.densePromptLimit()
+		r.promptLen > 2*metalKVPageTokens && r.promptLen <= d.firstResponseLimit()
 }
 
 func (b *batchIteration) admitKV(dec gpudecode.BatchedLlama, running []*scheduledBatchRequest, next *scheduledBatchRequest) bool {
@@ -842,14 +859,15 @@ func (b *batchIteration) coldGroup(running []*scheduledBatchRequest, rows, ctxSi
 		return 0
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
-	if !ok || !d.mlx4PromptPeers {
+	if !ok {
 		return 0
 	}
+	limit := d.firstResponseLimit()
 	half := (len(running) + 1) / 2
 	var used [2]int
 	for i, r := range running {
 		if r.end <= r.promptLen || r.end-r.promptLen > 2 || !r.hasOutputSpace() ||
-			!b.coldPrefix(r, i, ctxSize, d.densePromptLimit()) {
+			!b.coldPrefix(r, i, ctxSize, limit) {
 			return 0
 		}
 		used[i/half] += r.promptLen - 1
@@ -868,14 +886,18 @@ func (b *batchIteration) coldPrefix(r *scheduledBatchRequest, i, ctxSize, limit 
 		b.promptStop(r, 0, ctxSize) == r.promptLen-1
 }
 
-// A mixed step can split cold MLX4 prefixes across many small
+// A mixed step can split cold Qwen3.5 prefixes across many small
 // projections. Finish short replies first if even the full mixed budget
 // cannot cover the prefixes before the last reply ends. Only older rows
 // may delay the waiting group, so new arrivals cannot extend its wait.
 func (b *batchIteration) drainShortBatch(running []*scheduledBatchRequest, budget, chunk, ctxSize int) bool {
 	d, ok := b.mixed.(*batchedMetalDecoder)
 	active := len(b.ready)
-	if !ok || !d.mlx4PromptPeers || active == 0 || chunk < 1 || chunk > qwenMixedRows {
+	if !ok || active == 0 || chunk < 1 || chunk > qwenMixedRows {
+		return false
+	}
+	// Outside the first-response profile only MLX4 uses this policy.
+	if !d.mlx4PromptPeers && !b.ready[0].burstLeader && !b.ready[0].shortGroup {
 		return false
 	}
 	// Once the leader finishes, spread the remaining prefixes across
@@ -885,6 +907,7 @@ func (b *batchIteration) drainShortBatch(running []*scheduledBatchRequest, budge
 	} else if (active > 4 || len(running)-active != 4) && !b.ready[0].shortGroup {
 		return false
 	}
+	limit := d.firstResponseLimit()
 	steps, rows := 0, 0
 	for i, r := range running {
 		if i < active {
@@ -894,7 +917,7 @@ func (b *batchIteration) drainShortBatch(running []*scheduledBatchRequest, budge
 			steps = max(steps, r.end-len(r.history))
 			continue
 		}
-		if !b.coldPrefix(r, i, ctxSize, d.densePromptLimit()) {
+		if !b.coldPrefix(r, i, ctxSize, limit) {
 			return false
 		}
 		rows += r.promptLen - 1

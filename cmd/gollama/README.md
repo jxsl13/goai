@@ -685,8 +685,10 @@ the completion routes. To print the plan as JSON and exit, run
   an absolute per-stream rate.
   The first-response profile uses balanced admission limits and
   gives one short request in a cold burst a head start. It applies
-  to dense Qwen3.5-9B MLX4 on Metal with at least four slots, a
-  512-row budget, 65–128 input tokens and up to eight output tokens.
+  on M2 Pro with at least four slots, a 512-row budget and up to
+  eight output tokens. For dense Qwen3.5, it covers 65–128 input
+  tokens on 9B MLX4 and 65–96 on 2B and 9B mapped Q4_K.
+  See the [GGUF measurements](../../docs/perf-notes-omlx.md#first-response-on-mapped-q4_k-models).
   Use it when the first reply matters more than typical client latency.
   Other clients can wait longer. When 7–15 remaining prompts
   request at most two outputs each and require two well-filled

@@ -2150,6 +2150,13 @@ Compare complete output and response time in both cases.
      wait across all clients. Check the smaller pass for rounding
      changes against independent decoding.
      [Completing short replies between passes](perf-notes-omlx.md#completing-short-replies-between-passes).
+207. Check both the grouped prediction and the restored
+     sampling row before extending a scheduler policy to a
+     different weight format. Distribute remainder rows as
+     the scheduler does. On a changed winner, compare the top
+     two logits with independent prefill and CPU decoding of
+     exactly the same token IDs.
+     [First response on mapped Q4_K models](perf-notes-omlx.md#first-response-on-mapped-q4_k-models).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
