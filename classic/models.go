@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"math"
 	"runtime"
-	"sync"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -163,70 +163,62 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 	// Parameters are flattened feature-major as theta[a*kEff+c], c∈[0,kEff).
 	mAug := d + 1
 	kEff := k - 1
-	// Augmented design and per-sample probability rows, each backed by ONE contiguous
-	// buffer instead of n separate make()s: the [][]float64 view still hands each consumer
-	// an mAug- / k-long row, but xa[i]/probs[i] are sub-slices of xaFlat/probFlat, so this
-	// drops ~2n allocations per Fit and streams the rows contiguously. Bit-identical: same
-	// values, same slice lengths — only the backing storage layout changes.
-	xaFlat := make([]float64, n*mAug)
-	xa := make([][]float64, n)
+	// The last four-feature load may extend past the intercept.
+	// Zero padding keeps each load inside the same observation.
+	xaStride := (mAug + 3) &^ 3
+	xaFlat := make([]float64, n*xaStride)
 	for i := range n {
-		row := xaFlat[i*mAug : i*mAug+mAug : i*mAug+mAug]
+		row := xaFlat[i*xaStride : i*xaStride+mAug : i*xaStride+mAug]
 		copy(row, x[i])
 		row[d] = 1
-		xa[i] = row
 	}
 	p := mAug * kEff
 	theta := make([]float64, p)
 
 	probFlat := make([]float64, n*k)
-	probs := make([][]float64, n)
-	for i := range probs {
-		probs[i] = probFlat[i*k : i*k+k : i*k+k]
-	}
-	// forward computes softmax probabilities into probs and returns mean
+	// forward computes softmax probabilities into probFlat and returns mean
 	// cross-entropy loss, both from the given weights. The reference class k−1
 	// carries logit 0; log-sum-exp keeps the exponentials bounded.
+	losses := make([]float64, n)
 	forward := func(th []float64) float64 {
+		work := func(lo, hi int) {
+			for i := lo; i < hi; i++ {
+				pr := probFlat[i*k:][:k]
+				softmaxLogits(pr[:kEff], xaFlat[i*xaStride:][:mAug], th)
+				pr[kEff] = 0
+				var maxz float64
+				for _, v := range pr[:kEff] {
+					if v > maxz {
+						maxz = v
+					}
+				}
+				var sum float64
+				for j, z := range pr {
+					v := math.Exp(z - maxz)
+					pr[j] = v
+					sum += v
+				}
+				inv := 1 / sum
+				for j := range pr {
+					pr[j] *= inv
+				}
+				losses[i] = -math.Log(pr[y[i]])
+			}
+		}
+		if n*mAug*k >= 1<<16 {
+			parallel.Rows(n, work)
+		} else {
+			work(0, n)
+		}
+		// Preserve the line search's serial reduction order.
 		var loss float64
-		//perfscan:ignore PS3034 forward logits <1% vs gram-dominated step; gram already parallel
-		for i := range n {
-			row, pr := xa[i], probs[i]
-			maxz := 0.0 // reference class logit is 0
-			//perfscan:ignore PS1006,PS3067,PS6010 forward strided-th logit dot, <1% at realistic feature count | forward cc-loop, <1% vs already-parallel gram |
-			for cc := range kEff {
-				var z float64
-				//perfscan:ignore PS3010,PS4008 forward inner dot accumulator, <1% fraction | forward scalar-dot→GEMM, <1% vs gram-dominated step
-				for a := range mAug {
-					//perfscan:ignore PS6011 forward strided th index, <1% fraction
-					z += th[a*kEff+cc] * row[a]
-				}
-				pr[cc] = z
-				if z > maxz {
-					maxz = z
-				}
-			}
-			pr[k-1] = 0
-			var s float64
-			for cc := range k {
-				e := math.Exp(pr[cc] - maxz)
-				pr[cc] = e
-				s += e
-			}
-			inv := 1 / s
-			for cc := range k {
-				pr[cc] *= inv
-			}
-			loss += -math.Log(pr[y[i]])
+		for _, v := range losses {
+			loss += v
 		}
 		return loss / float64(n)
 	}
 
-	// Preallocate gradient, Hessian, and workspace once. The Hessian is stored
-	// flat (contiguous) with the [][]float64 view h sharing the same backing
-	// array so cholSolve can index it directly. Each class pair's contribution
-	// is first accumulated into a small mAug×mAug Gram block (L1-resident) and
-	// then scattered into H — far more cache-friendly than scattering per sample.
+	// Reuse the same contiguous Hessian and workspace for each step.
 	grad := make([]float64, p)
 	hf := make([]float64, p*p)
 	h := make([][]float64, p)
@@ -234,13 +226,14 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		h[i] = hf[i*p : (i+1)*p : (i+1)*p]
 	}
 	numPairs := kEff * (kEff + 1) / 2
-	//perfscan:ignore PS3028 per-call grams scratch, resource-only no wallclock
-	grams := make([]float64, numPairs*mAug*mAug)
-	// Per-step line-search trial point, hoisted out of the Newton loop: it is fully
-	// overwritten (trial[i] = theta[i] − α·delta[i] over all p) before forward(trial)
-	// reads it each line-search iteration, single-threaded, and never escapes (only
-	// copy(theta, trial) out) — so one reused buffer is bit-identical to a fresh make
-	// per step, dropping O(steps) allocations.
+	// Only the upper triangle of a feature-pair block is unique.
+	// Round its start down for aligned four-column loads.
+	offsets := make([]int, mAug+1)
+	for a := range mAug {
+		offsets[a+1] = offsets[a] + xaStride - (a &^ 3)
+	}
+	grams := make([]float64, numPairs*offsets[mAug])
+	// The line search overwrites the entire trial point on each attempt.
 	trial := make([]float64, p)
 	invN := 1 / float64(n)
 
@@ -252,90 +245,58 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		steps = 1
 	}
 	loss := forward(theta)
-	// Reuse disjoint, cache-line padded weight buffers between Newton steps.
-	cuts := triangularBands(mAug, softmaxGramWorkers(n, mAug, numPairs))
-	stride := (numPairs + 15) &^ 15
-	weights := make([]float64, (len(cuts)-1)*stride)
-	mm := mAug * mAug
-	// Unroll-and-jam all kEff·(kEff+1)/2 class-pairs over ONE pass of X: each
-	// row[j] load feeds numPairs independent per-pair Gram accumulators (only
-	// the scalar weight differs per pair), instead of re-reading X once per
-	// pair. Each pair-Gram still sums i ascending with the same (w·row[a])·row[j]
-	// association -> bit-identical; the w==0/wa==0 skips are dropped (adding an
-	// exact 0.0 is identity for the finite softmax weights).
-	// The accumulation is a REDUCTION over samples — every sample contributes to every
-	// (pair, feature) window — so the SAMPLE loop cannot be split. Its destination is indexed
-	// by (pair, feature, column) and never by the sample, so the FEATURE dimension partitions
-	// it: a worker that owns features [a0,a1) owns the whole of every window it writes, and
-	// each window still sums its samples in ascending order with the same association. The
-	// split is therefore BIT-IDENTICAL, and the serial form's own claim above still holds.
-	//
-	// The bands are cut on CUMULATIVE work, not on feature count. Feature a writes mAug-a
-	// columns, so an equal-count split hands the first worker twenty times the last one's
-	// work at this shape and the makespan is the first band's.
-	gramBand := func(b int) {
-		a0, a1 := cuts[b], cuts[b+1]
-		wp := weights[b*stride : b*stride+numPairs]
-		for i := range n {
-			pr := probs[i]
-			pp := 0
-			for c1 := range kEff {
-				for c2 := c1; c2 < kEff; c2++ {
-					w := -pr[c1] * pr[c2]
-					if c1 == c2 {
-						w += pr[c1]
+	// Split class pairs first. When there are too few pairs to keep
+	// workers busy, split each upper triangle by cumulative feature work.
+	workers := softmaxGramWorkers(n, mAug, numPairs)
+	cuts := triangularBands(mAug, max(1, workers/max(1, numPairs)))
+	pairs := make([][2]int, 0, numPairs)
+	for i := range kEff {
+		for j := i; j < kEff; j++ {
+			pairs = append(pairs, [2]int{i, j})
+		}
+	}
+	bands := len(cuts) - 1
+	tasks := bands * numPairs
+	gramBands := func(lo, hi int) {
+		for t := lo; t < hi; t++ {
+			q, band := t/bands, t%bands
+			c, j := pairs[q][0], pairs[q][1]
+			softmaxGramPair(grams[q*offsets[mAug]:], offsets, xaFlat, xaStride, probFlat, k, cuts[band], cuts[band+1], c, j)
+		}
+	}
+	// Accumulate contiguous class gradients in the trial workspace.
+	// Each class sees every observation in the same order as the loss.
+	gradient := func(lo, hi int) {
+		for c := lo; c < hi; c++ {
+			sums := trial[c*mAug:][:mAug]
+			clear(sums)
+			for i, yi := range y {
+				g := probFlat[i*k+c]
+				if c == yi {
+					g--
+				}
+				if g != 0 {
+					row := xaFlat[i*xaStride:][:mAug]
+					for a, x := range row {
+						sums[a] += g * x
 					}
-					wp[pp] = w
-					pp++
 				}
 			}
-			row := xa[i]
-			for a := a0; a < a1; a++ {
-				ra := row[a]
-				r := row[a:mAug]
-				aoff := a*mAug + a
-				aend := a*mAug + mAug
-				for q := 0; q < numPairs; q++ {
-					wa := wp[q] * ra
-					g := grams[q*mm+aoff : q*mm+aend]
-					for j := range g {
-						g[j] += wa * r[j]
-					}
-				}
+			for a, v := range sums {
+				grad[a*kEff+c] = v * invN
 			}
 		}
 	}
-
-	// Damping retries must preserve the Hessian. The factor and solution
-	// are overwritten in order on every solve, even after a failed pivot.
-	var factor [][]float64
 	var delta []float64
 	for range steps {
-		// Gradient g[a*kEff+c] = 1/n·Σ_i xa_ia·(p_ic − y_ic), c∈[0,kEff).
-		for i := range grad {
-			grad[i] = 0
+		if kEff > 1 && n*p >= 1<<17 {
+			parallel.Rows(kEff, gradient)
+		} else {
+			gradient(0, kEff)
 		}
 		var gInf float64
-		for i := range n {
-			row, pr := xa[i], probs[i]
-			yi := y[i]
-			//perfscan:ignore PS1006,PS3067 gradient accum <<gram (already parallel), small fraction | gradient c-loop, small vs gram-dominated step
-			for c := range kEff {
-				g := pr[c]
-				if c == yi {
-					g -= 1
-				}
-				if g != 0 {
-					for a := range mAug {
-						//perfscan:ignore PS3075,PS6011 gradient reduction target, <1% vs gram | gradient strided store, small fraction of step
-						grad[a*kEff+c] += g * row[a]
-					}
-				}
-			}
-		}
-		for i := range grad {
-			grad[i] *= invN
-			if v := math.Abs(grad[i]); v > gInf {
+		for _, g := range grad {
+			if v := math.Abs(g); v > gInf {
 				gInf = v
 			}
 		}
@@ -345,66 +306,23 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 
 		// Hessian: for each unique class pair (c1≤c2) accumulate the weighted
 		// Gram Σ_i wᵢ·xa_i·xa_iᵀ with wᵢ = p_i,c1·(δ − p_i,c2) into a small block,
-		// then scatter (with the class transpose) into the full symmetric H.
-		for i := range hf {
-			hf[i] = 0
-		}
-		for gi := range grams {
-			grams[gi] = 0
-		}
-		if len(cuts) == 2 {
-			gramBand(0)
+		// then scatter the required lower triangle into H.
+		clear(grams)
+		if workers == 1 || tasks == 1 {
+			gramBands(0, tasks)
 		} else {
-			var wg sync.WaitGroup
-			for b := 0; b+1 < len(cuts); b++ {
-				wg.Go(func() { gramBand(b) })
-			}
-			wg.Wait()
-		}
-		// Scatter each pair-Gram into blocks (c1,c2) and (c2,c1).
-		pp := 0
-		//perfscan:ignore PS3034 gram scatter O(numPairs·mAug²), not sample-scaled, cheap
-		for c1 := range kEff {
-			//perfscan:ignore PS3034 gram scatter inner, not sample-scaled, cheap
-			for c2 := c1; c2 < kEff; c2++ {
-				gbase := pp * mm
-				for a := range mAug {
-					ra := a * kEff
-					for b := range mAug {
-						lo, hi := a, b
-						if lo > hi {
-							lo, hi = hi, lo
-						}
-						g := grams[gbase+lo*mAug+hi] * invN
-						//perfscan:ignore PS3075 gram scatter invariant, non-sample loop, cheap
-						hf[(ra+c1)*p+b*kEff+c2] += g
-						if c1 != c2 {
-							hf[(ra+c2)*p+b*kEff+c1] += g
-						}
-					}
-				}
-				pp++
-			}
+			parallel.Rows(tasks, gramBands)
 		}
 
-		// Damped Newton solve (H + εI)·Δ = g, raising ε until PD.
-		if factor == nil {
-			factor = make([][]float64, p)
-			data := make([]float64, p*p)
-			for j := range factor {
-				factor[j] = data[j*p : (j+1)*p]
-			}
+		// The solve may overwrite the lower triangle. Rebuild from the
+		// unmodified Gram blocks if a larger damping term is required.
+		if delta == nil {
 			delta = make([]float64, p)
 		}
 		eps := 1e-8
-		prevEps := 0.0
 		for {
-			add := eps - prevEps
-			for r := range p {
-				h[r][r] += add
-			}
-			prevEps = eps
-			err := cholSolveTo(h, grad, factor, delta)
+			softmaxHessian(h, grams, offsets, kEff, invN, eps)
+			err := cholSolveTo(h, grad, h, delta)
 			if err == nil {
 				break
 			}
@@ -436,7 +354,6 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		}
 		if !accepted {
 			// No decrease found: at (or numerically at) the optimum.
-			forward(theta) // restore probs for the final weights
 			break
 		}
 		copy(theta, trial)
@@ -472,15 +389,24 @@ func (m *SoftmaxRegression) PredictProba(x [][]float64) ([][]float64, error) {
 	}
 	n, d := len(x), m.W.Shape()[0]
 	k := m.W.Shape()[1]
+	for i, row := range x {
+		if len(row) != d {
+			return nil, fmt.Errorf("classic: SoftmaxRegression.PredictProba row %d width %d, want %d", i, len(row), d)
+		}
+	}
+	// Fitted CPU models can write logits and probabilities into the
+	// same result slab. Retain backend dispatch for other layouts.
+	if k > 0 && k <= 64 && m.B != nil && m.B.Ndim() == 1 && m.B.Numel() == k &&
+		m.W.Dtype() == tensor.F64 && m.B.Dtype() == tensor.F64 &&
+		m.W.IsContiguous() && m.B.IsContiguous() &&
+		m.W.Device().Kind() == tensor.KindCPU && m.B.Device().Kind() == tensor.KindCPU &&
+		backend.Default().Name() == backend.CPU {
+		return predictSoftmaxRows(x, m.W.Storage().F64()[m.W.Offset():][:d*k], m.B.Storage().F64()[m.B.Offset():][:k]), nil
+	}
 	xt := tensor.New(tensor.F64, tensor.Shape{n, d})
-	for i := range n {
-		if len(x[i]) != d {
-			return nil, fmt.Errorf("classic: SoftmaxRegression.PredictProba row %d width %d, want %d", i, len(x[i]), d)
-		}
-		for j := range d {
-			//perfscan:ignore PS3016 same element-copy loop as 456 PS1001; flat copy covers it
-			xt.SetF64(x[i][j], i, j)
-		}
+	data := xt.Storage().F64()
+	for i, row := range x {
+		copy(data[i*d:][:d], row)
 	}
 	ctx := backend.NewContext()
 	z, err := backend.Execute(ctx, backend.OpMatMul, []*tensor.Tensor{xt, m.W}, nil)
