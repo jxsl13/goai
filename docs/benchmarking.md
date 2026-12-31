@@ -15,6 +15,55 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Pairwise preference training on Apple M2 Pro, 2026-12-31
+
+DPO and IPO allocated 5.77 MB per 65536-pair FP32 training call.
+Forward and backward now read typed vectors and widen values during
+arithmetic. Logistic objectives batch exponentials in tiles of 128 and
+reduce individual loss terms in input order. IPO uses a serial squared
+error loop because worker setup slowed its short gradient calculation.
+Explicit `nn.Gamma(0)` selects CPO with a zero regularization weight to
+avoid restoring the default margin. A disabled penalty skips the product
+with the chosen log probability, including when that value is infinite.
+
+Median milliseconds for 65536 FP32 pairs on eight workers. Each call
+starts with log probabilities and computes the loss and both policy
+gradients. The GoAI timings include tape creation. Reference probabilities
+are frozen. Memory figures are decimal MB allocated per GoAI call.
+
+| Objective | Before | After | Speedup | MB before → after | PyTorch |
+|---|---:|---:|---:|---:|---:|
+| DPO | 3.177 | 0.455 | 6.98× | 5.77 → 0.82 | 0.479 |
+| IPO | 1.405 | 0.199 | 7.07× | 5.77 → 0.53 | 0.241 |
+| CPO | 2.483 | 0.393 | 6.32× | 3.67 → 0.89 | 0.512 |
+| SimPO | 2.788 | 0.413 | 6.74× | 2.62 → 0.85 | 0.466 |
+| ORPO | 8.437 | 0.611 | 13.80× | 2.62 → 0.79 | 1.064 |
+
+PyTorch 2.12.1 used the fastest median of eager autograd with softplus,
+a log-sigmoid variant and analytic gradients. The latter two precompute
+the frozen reference difference where applicable. IPO uses squared
+error in all three. At 4096 FP32 pairs on eight workers PyTorch led
+all except ORPO. It also led all five at 65536 FP64 pairs on one worker.
+On the eight-call samples some small FP64 cases slowed down. A second
+eight-round comparison with 512 calls per sample found 32-pair DPO
+faster on both worker counts. IPO at 4096 pairs on eight workers still
+took 16.22 µs versus 15.90 µs before.
+
+All 40 default-parameter fixtures matched the previous GoAI loss and
+both policy gradients byte for byte. Across the PyTorch implementations
+maximum absolute loss and gradient differences were 1.91e-6 and 3.73e-9
+in FP32 and 2.79e-13 and 6.94e-18 in FP64.
+
+Keep `nn/pair_training_bench_test.go` on baseline fe1c1367e and this
+revision. Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn`
+with and without `GOEXPERIMENT=simd`. From the repository root run
+`python3 internal/benchcompare/pair_training_compare.py` with absolute
+paths in order before, after, SIMD before, SIMD after. Eight alternating
+rounds measure eight calls per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-pair-training-20261231/timings.csv)
+and the [longer FP64 check](../internal/benchcompare/leadership/evidence/m2-pair-training-20261231/recheck.csv)
+use the same fixtures.
+
 ## GSPO training on Apple M2 Pro, 2026-12-31
 
 Profiling 256 variable-length FP32 responses averaging 512 tokens showed

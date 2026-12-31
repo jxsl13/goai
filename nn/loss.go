@@ -208,6 +208,7 @@ func UndesirableWeight(w float64) PrefOption {
 }
 
 // Gamma sets SimPO's target reward margin γ (default 1). Any value is accepted.
+// A zero margin uses the equivalent CPO operation with zero NLL weight.
 func Gamma(g float64) PrefOption { return func(c *prefConfig) { c.gamma = g } }
 
 // Lambda sets ORPO's odds-ratio weight λ (default 0.1); non-positive is ignored.
@@ -320,6 +321,11 @@ func SimPO(ctx *backend.Context, policyChosenAvg, policyRejectedAvg *tensor.Tens
 	cfg := prefConfig{beta: 2, gamma: 1} // SimPO paper defaults
 	for _, o := range opts {
 		o(&cfg)
+	}
+	if cfg.gamma == 0 {
+		// SimPOAttrs reserves zero for the default margin. The unregularized
+		// CPO objective is exactly the zero-margin logistic loss.
+		return CPO(ctx, policyChosenAvg, policyRejectedAvg, Beta(cfg.beta), CPOAlpha(0))
 	}
 	//perfscan:ignore PS3038 single-op preference-loss dispatch wrapper; no loop/fusion
 	out, err := backend.Execute(ctx, backend.OpSimPO,
