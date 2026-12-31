@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Batched ARM64 RWKV exponentials and grouped training gradients by adjacent channels. On M2 Pro, FP32 WKV forward and backward at 512 × 1024 fell from 6.43 to 2.49 ms. [RWKV measurements](docs/benchmarking.md#batched-rwkv-exponentials-on-apple-m2-pro-2026-12-31)
+
 - Accelerated RWKV-4 training with mixed FP32 and FP64 inputs. A 2048 × 16 WKV forward and backward pass fell from 747.40 to 0.53 ms on eight M2 Pro workers. Mixed gradients now round once on store. [WKV measurements](docs/benchmarking.md#mixed-rwkv-training-on-apple-m2-pro-2026-12-31)
 
 - Added `nn.DistillLossAndGrad` for terminal distillation objectives. Padded FP32 loss and student gradient at 256 × 50000 fell from 44.87 to 23.27 ms on M2 Pro. [One-pass distillation measurements](docs/benchmarking.md#one-pass-distillation-on-apple-m2-pro-2026-12-31)

@@ -15,6 +15,60 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Batched RWKV exponentials on Apple M2 Pro, 2026-12-31
+
+The 512-token, 1024-channel RWKV-4 WKV forward and all four gradients
+fell from **6.43 to 2.49 ms** in FP32 on eight workers. FP64 fell from
+7.53 to 2.96 ms. The faster of two eager PyTorch cumulative-sum
+implementations took 5.48 and 7.45 ms respectively. The 127 × 131 FP32
+case improved from 0.270 to 0.148 ms after lowering the batching threshold.
+
+The CPU profile identified scalar exponentials and strided channel
+access. The running maximum depends on the keys and decay alone, so the
+scan can prepare exponential arguments before updating its numerator
+and denominator. One weight in each finite pair is exactly one. The
+other is the exponential of the negative absolute difference. Starting
+at eight tokens, ARM64 evaluates those exponentials in batches. The
+forward pass handles the initial −1e38 state separately, then advances
+in strips of up to 32 tokens and 16 channels. The existing native FP64
+SIMD forward path keeps its lane grouping. Exceptional strips replay
+the original scan from the start of the affected channels.
+
+Backward groups eight adjacent channels when the layer has at least
+128 channels and the sequence has 8–1024 tokens. It writes gradients
+into the private key and value columns after their last read. A six-round
+threshold sweep favored single-channel scratch for 2048 × 128. At
+512 × 1024 the eight-worker FP32 allocation median grew from 6.38 to
+6.50 MB. Forward and gradient tensors matched the prior implementation
+bit for bit on all 16 fixtures in default and SIMD builds.
+
+| Tokens × channels | Activation / parameter | Workers | Prior GoAI ms | Updated GoAI ms | PyTorch native ms | PyTorch widened ms |
+|---|---|---:|---:|---:|---:|---:|
+| 7 × 32 | FP32 / FP64 | 1 | 0.0199 | 0.0210 | 0.1248 | 0.1212 |
+| 8 × 32 | FP32 / FP64 | 1 | 0.0195 | 0.0115 | 0.1171 | 0.1174 |
+| 2048 × 128 | FP32 / FP32 | 1 | 16.301 | 5.975 | 3.387 | 7.537 |
+| 512 × 1024 | FP32 / FP32 | 1 | 36.247 | 11.344 | 15.989 | 23.116 |
+| 512 × 1024 | FP32 / FP32 | 8 | 6.426 | 2.490 | 5.484 | 7.934 |
+| 512 × 1024 | FP64 / FP64 | 8 | 7.532 | 2.964 | 7.486 | 7.453 |
+| 2048 × 16 | FP32 / FP64 | 8 | 0.546 | 0.441 | 0.857 | 0.840 |
+
+Darwin arm64, Go 1.27.5 without CGO, PyTorch 2.12.1 CPU. The
+[raw data](../internal/benchcompare/leadership/evidence/m2-wide-wkv-20261231/timings.csv)
+cover eight interleaved rounds reversing order each round, eight calls
+per sample. PyTorch uses native type promotion or explicit FP64
+intermediates on the same bounded inputs and nonuniform cotangents.
+The comparison covers the WKV operation with autograd. Python dispatch
+contributes to the gap at eight tokens. The seven-token control slowed
+by roughly 5% on one worker. These figures exclude the rest of the
+model, optimizer and specialized GPU kernels.
+
+Copy `autograd/wkv_training_bench_test.go` to a checkout of `6d51901e8`.
+Build both revisions with `CGO_ENABLED=0 go test -c ./autograd` and
+repeat with `GOEXPERIMENT=simd`. Run the
+[comparison driver](../internal/benchcompare/wkv_training_compare.py)
+with absolute binary paths in default before, default after, SIMD after,
+SIMD before order.
+
 ## Mixed RWKV training on Apple M2 Pro, 2026-12-31
 
 On eight workers, a 2048-token, 16-channel RWKV-4 weighted key-value

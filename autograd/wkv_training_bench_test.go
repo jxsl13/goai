@@ -18,6 +18,8 @@ func BenchmarkWKVTraining(b *testing.B) {
 		seq, d     int
 		act, param tensor.Dtype
 	}{
+		{7, 32, tensor.F32, tensor.F64},
+		{8, 32, tensor.F32, tensor.F64},
 		{64, 32, tensor.F32, tensor.F64},
 		{256, 32, tensor.F32, tensor.F64},
 		{512, 32, tensor.F32, tensor.F64},
@@ -26,6 +28,10 @@ func BenchmarkWKVTraining(b *testing.B) {
 		{256, 32, tensor.F64, tensor.F32},
 		{256, 32, tensor.F32, tensor.F32},
 		{256, 32, tensor.F64, tensor.F64},
+		{127, 131, tensor.F32, tensor.F32},
+		{129, 131, tensor.F32, tensor.F64},
+		{256, 256, tensor.F32, tensor.F32},
+		{2048, 128, tensor.F32, tensor.F32},
 		{512, 1024, tensor.F32, tensor.F32},
 		{512, 1024, tensor.F64, tensor.F64},
 	} {
