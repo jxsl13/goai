@@ -1,0 +1,21 @@
+scikit-learn 1.9.0, NumPy 2.5.1, median of five warm runs
+LightGBM 4.7.0, XGBoost 3.5.0
+case         reference  jobs    Go fit  ref fit   ratio  Go pred ref pred   ratio   Go quality ref quality
+tree-cls     sklearn       -     4.044   41.563  10.28x    0.060    0.584   9.67x    0.873169    0.872681
+tree-reg     sklearn       -     6.718   34.264   5.10x    0.085    0.822   9.68x    0.805440    0.803965
+forest-cls   sklearn       1    26.901  609.336  22.65x    1.872   44.261  23.64x    0.912964    0.911255
+forest-cls   sklearn      -1    26.901  123.631   4.60x    1.872   16.826   8.99x    0.912964    0.911255
+forest-reg   sklearn       1    54.972 1228.062  22.34x    2.078   62.938  30.29x    0.881096    0.880338
+forest-reg   sklearn      -1    54.972  213.430   3.88x    2.078   44.642  21.48x    0.881096    0.880338
+boost-cls    sklearn       -    47.486 1604.015  33.78x    0.297    9.863  33.19x    0.885132    0.915649
+boost-reg    sklearn       -    44.699 1348.722  30.17x    0.275    7.013  25.52x    0.923833    0.923858
+hist-cls     sklearn       -    22.100  287.099  12.99x    0.290   10.210  35.25x    0.884277    0.914795
+hist-cls     LightGBM      1    22.100   38.946   1.76x    0.290    9.199  31.76x    0.884277    0.913574
+hist-cls     LightGBM     -1    22.100  148.840   6.73x    0.290    2.704   9.33x    0.884277    0.913574
+hist-cls     XGBoost       1    22.100   48.907   2.21x    0.290    3.424  11.82x    0.884277    0.915405
+hist-cls     XGBoost      -1    22.100   86.410   3.91x    0.290    1.015   3.50x    0.884277    0.915405
+hist-reg     sklearn       -    17.986  292.840  16.28x    0.266   11.066  41.54x    0.929360    0.933812
+hist-reg     LightGBM      1    17.986   30.963   1.72x    0.266    9.088  34.12x    0.929360    0.926298
+hist-reg     LightGBM     -1    17.986  132.932   7.39x    0.266    2.210   8.30x    0.929360    0.926298
+hist-reg     XGBoost       1    17.986   44.787   2.49x    0.266    3.345  12.56x    0.929360    0.926771
+hist-reg     XGBoost      -1    17.986   74.816   4.16x    0.266    0.913   3.43x    0.929360    0.926771

@@ -1,0 +1,132 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkHistogramFit/small/classify-12         	     150	   1440798 ns/op	  125796 B/op	     847 allocs/op
+BenchmarkHistogramFit/small/regress-12          	     218	    988071 ns/op	  121569 B/op	     844 allocs/op
+BenchmarkHistogramFit/heldout/classify-12       	      10	  20267454 ns/op	 1111246 B/op	     865 allocs/op
+BenchmarkHistogramFit/heldout/regress-12        	      15	  13564511 ns/op	 1078428 B/op	     864 allocs/op
+BenchmarkHistogramFit/large/classify-12         	       3	  63848361 ns/op	12138328 B/op	    2109 allocs/op
+BenchmarkHistogramFit/large/regress-12          	       6	  34477549 ns/op	11916938 B/op	    1689 allocs/op
+BenchmarkHistogramFit/wide/classify-12          	       4	  48375916 ns/op	 4882120 B/op	    3154 allocs/op
+BenchmarkHistogramFit/wide/regress-12           	       5	  41267325 ns/op	 4826708 B/op	    2724 allocs/op
+BenchmarkHistogramFit/deep/classify-12          	       6	  32999646 ns/op	 1149690 B/op	    6345 allocs/op
+BenchmarkHistogramFit/deep/regress-12           	       7	  27291720 ns/op	 1102120 B/op	    6036 allocs/op
+BenchmarkHistogramFit/manybins/classify-12      	       3	  82534972 ns/op	 5602744 B/op	    2080 allocs/op
+BenchmarkHistogramFit/manybins/regress-12       	       3	  71537347 ns/op	 5581554 B/op	    2069 allocs/op
+BenchmarkGBMHist_exact_20k-12                   	       3	 100863195 ns/op	13173312 B/op	    1696 allocs/op
+BenchmarkGBMHist_hist_20k-12                    	       4	  57621062 ns/op	12074180 B/op	    1686 allocs/op
+BenchmarkGBMHist_hist_80k-12                    	       1	 207857708 ns/op	39943896 B/op	    2599 allocs/op
+BenchmarkGBMPredictBatch-12                     	     349	    614870 ns/op	   65688 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkHistogramFit/small/classify-12         	     171	   1252080 ns/op	  126022 B/op	     851 allocs/op
+BenchmarkHistogramFit/small/regress-12          	     274	    790454 ns/op	  121600 B/op	     844 allocs/op
+BenchmarkHistogramFit/heldout/classify-12       	      16	  12259651 ns/op	 1112204 B/op	     919 allocs/op
+BenchmarkHistogramFit/heldout/regress-12        	      20	  10563856 ns/op	 1078456 B/op	     864 allocs/op
+BenchmarkHistogramFit/large/classify-12         	       5	  39117367 ns/op	12052971 B/op	    1177 allocs/op
+BenchmarkHistogramFit/large/regress-12          	       6	  31681035 ns/op	11881189 B/op	    1053 allocs/op
+BenchmarkHistogramFit/wide/classify-12          	       5	  37193092 ns/op	 4812203 B/op	    1977 allocs/op
+BenchmarkHistogramFit/wide/regress-12           	       6	  33391188 ns/op	 4776213 B/op	    1830 allocs/op
+BenchmarkHistogramFit/deep/classify-12          	       8	  25281734 ns/op	 1150666 B/op	    6399 allocs/op
+BenchmarkHistogramFit/deep/regress-12           	       8	  23706802 ns/op	 1102180 B/op	    6036 allocs/op
+BenchmarkHistogramFit/manybins/classify-12      	       5	  41956067 ns/op	 5578475 B/op	    1825 allocs/op
+BenchmarkHistogramFit/manybins/regress-12       	       5	  39157292 ns/op	 5560248 B/op	    1720 allocs/op
+BenchmarkGBMHist_exact_20k-12                   	       3	  73822875 ns/op	13175840 B/op	    1847 allocs/op
+BenchmarkGBMHist_hist_20k-12                    	       7	  29520083 ns/op	12046104 B/op	    1111 allocs/op
+BenchmarkGBMHist_hist_80k-12                    	       2	 106512292 ns/op	39880896 B/op	    1267 allocs/op
+BenchmarkGBMPredictBatch-12                     	     356	    609964 ns/op	   65683 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkHistogramFit/small/classify-12         	     170	   1249943 ns/op	  126024 B/op	     851 allocs/op
+BenchmarkHistogramFit/small/regress-12          	     266	    801695 ns/op	  121601 B/op	     844 allocs/op
+BenchmarkHistogramFit/heldout/classify-12       	      18	  12211685 ns/op	 1112200 B/op	     919 allocs/op
+BenchmarkHistogramFit/heldout/regress-12        	      19	  10698761 ns/op	 1078439 B/op	     864 allocs/op
+BenchmarkHistogramFit/large/classify-12         	       5	  39901375 ns/op	12052907 B/op	    1177 allocs/op
+BenchmarkHistogramFit/large/regress-12          	       6	  31724160 ns/op	11881392 B/op	    1055 allocs/op
+BenchmarkHistogramFit/wide/classify-12          	       5	  37222492 ns/op	 4812142 B/op	    1978 allocs/op
+BenchmarkHistogramFit/wide/regress-12           	       6	  33396417 ns/op	 4776042 B/op	    1829 allocs/op
+BenchmarkHistogramFit/deep/classify-12          	       8	  25346036 ns/op	 1150666 B/op	    6399 allocs/op
+BenchmarkHistogramFit/deep/regress-12           	       7	  26366988 ns/op	 1102149 B/op	    6036 allocs/op
+BenchmarkHistogramFit/manybins/classify-12      	       5	  42124467 ns/op	 5578433 B/op	    1825 allocs/op
+BenchmarkHistogramFit/manybins/regress-12       	       5	  39515100 ns/op	 5560292 B/op	    1720 allocs/op
+BenchmarkGBMHist_exact_20k-12                   	       3	  72325014 ns/op	13175872 B/op	    1849 allocs/op
+BenchmarkGBMHist_hist_20k-12                    	       7	  29331161 ns/op	12046021 B/op	    1110 allocs/op
+BenchmarkGBMHist_hist_80k-12                    	       2	 106469188 ns/op	39880896 B/op	    1267 allocs/op
+BenchmarkGBMPredictBatch-12                     	     350	    624643 ns/op	   65685 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkHistogramFit/small/classify-12         	     153	   1395105 ns/op	  125796 B/op	     847 allocs/op
+BenchmarkHistogramFit/small/regress-12          	     226	    938174 ns/op	  121568 B/op	     844 allocs/op
+BenchmarkHistogramFit/heldout/classify-12       	      10	  18700417 ns/op	 1111179 B/op	     865 allocs/op
+BenchmarkHistogramFit/heldout/regress-12        	      15	  13230789 ns/op	 1078420 B/op	     864 allocs/op
+BenchmarkHistogramFit/large/classify-12         	       3	  61857458 ns/op	12142717 B/op	    2120 allocs/op
+BenchmarkHistogramFit/large/regress-12          	       6	  33492486 ns/op	11921768 B/op	    1700 allocs/op
+BenchmarkHistogramFit/wide/classify-12          	       4	  47446104 ns/op	 4877948 B/op	    3146 allocs/op
+BenchmarkHistogramFit/wide/regress-12           	       5	  39893000 ns/op	 4823057 B/op	    2715 allocs/op
+BenchmarkHistogramFit/deep/classify-12          	       6	  31917528 ns/op	 1149666 B/op	    6345 allocs/op
+BenchmarkHistogramFit/deep/regress-12           	       7	  26430643 ns/op	 1102149 B/op	    6036 allocs/op
+BenchmarkHistogramFit/manybins/classify-12      	       3	  73411986 ns/op	 5597944 B/op	    2070 allocs/op
+BenchmarkHistogramFit/manybins/regress-12       	       3	  69484375 ns/op	 5581560 B/op	    2069 allocs/op
+BenchmarkGBMHist_exact_20k-12                   	       3	  88944611 ns/op	13173312 B/op	    1696 allocs/op
+BenchmarkGBMHist_hist_20k-12                    	       4	  46909552 ns/op	12074176 B/op	    1686 allocs/op
+BenchmarkGBMHist_hist_80k-12                    	       2	 178575583 ns/op	39943952 B/op	    2599 allocs/op
+BenchmarkGBMPredictBatch-12                     	     313	    670355 ns/op	   65681 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkHistogramFit/small/classify-12         	     156	   1375778 ns/op	  125795 B/op	     847 allocs/op
+BenchmarkHistogramFit/small/regress-12          	     229	    932160 ns/op	  121568 B/op	     844 allocs/op
+BenchmarkHistogramFit/heldout/classify-12       	      10	  18654725 ns/op	 1111225 B/op	     865 allocs/op
+BenchmarkHistogramFit/heldout/regress-12        	      15	  13043278 ns/op	 1078412 B/op	     864 allocs/op
+BenchmarkHistogramFit/large/classify-12         	       3	  61940208 ns/op	12144272 B/op	    2123 allocs/op
+BenchmarkHistogramFit/large/regress-12          	       6	  33557299 ns/op	11915969 B/op	    1687 allocs/op
+BenchmarkHistogramFit/wide/classify-12          	       4	  47881864 ns/op	 4880048 B/op	    3151 allocs/op
+BenchmarkHistogramFit/wide/regress-12           	       5	  40608592 ns/op	 4829630 B/op	    2729 allocs/op
+BenchmarkHistogramFit/deep/classify-12          	       6	  31561729 ns/op	 1149746 B/op	    6345 allocs/op
+BenchmarkHistogramFit/deep/regress-12           	       7	  26297131 ns/op	 1102152 B/op	    6036 allocs/op
+BenchmarkHistogramFit/manybins/classify-12      	       3	  75251889 ns/op	 5601341 B/op	    2077 allocs/op
+BenchmarkHistogramFit/manybins/regress-12       	       3	  70279931 ns/op	 5581629 B/op	    2069 allocs/op
+BenchmarkGBMHist_exact_20k-12                   	       3	  86658403 ns/op	13173312 B/op	    1696 allocs/op
+BenchmarkGBMHist_hist_20k-12                    	       4	  46760042 ns/op	12074204 B/op	    1686 allocs/op
+BenchmarkGBMHist_hist_80k-12                    	       2	 170356812 ns/op	39943952 B/op	    2599 allocs/op
+BenchmarkGBMPredictBatch-12                     	     351	    633538 ns/op	   65683 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkHistogramFit/small/classify-12         	     178	   1212909 ns/op	  125991 B/op	     851 allocs/op
+BenchmarkHistogramFit/small/regress-12          	     278	    767155 ns/op	  121600 B/op	     844 allocs/op
+BenchmarkHistogramFit/heldout/classify-12       	      18	  11782440 ns/op	 1112195 B/op	     919 allocs/op
+BenchmarkHistogramFit/heldout/regress-12        	      20	  10297623 ns/op	 1078438 B/op	     864 allocs/op
+BenchmarkHistogramFit/large/classify-12         	       5	  37220908 ns/op	12051750 B/op	    1175 allocs/op
+BenchmarkHistogramFit/large/regress-12          	       6	  30394243 ns/op	11882132 B/op	    1055 allocs/op
+BenchmarkHistogramFit/wide/classify-12          	       6	  34124889 ns/op	 4812114 B/op	    1976 allocs/op
+BenchmarkHistogramFit/wide/regress-12           	       6	  30250083 ns/op	 4776058 B/op	    1829 allocs/op
+BenchmarkHistogramFit/deep/classify-12          	       8	  24228641 ns/op	 1150666 B/op	    6399 allocs/op
+BenchmarkHistogramFit/deep/regress-12           	       8	  23021177 ns/op	 1102150 B/op	    6036 allocs/op
+BenchmarkHistogramFit/manybins/classify-12      	       5	  39252242 ns/op	 5578424 B/op	    1825 allocs/op
+BenchmarkHistogramFit/manybins/regress-12       	       5	  38991975 ns/op	 5560251 B/op	    1720 allocs/op
+BenchmarkGBMHist_exact_20k-12                   	       3	  75331625 ns/op	13175824 B/op	    1842 allocs/op
+BenchmarkGBMHist_hist_20k-12                    	       6	  35314118 ns/op	12045989 B/op	    1109 allocs/op
+BenchmarkGBMHist_hist_80k-12                    	       2	 103030708 ns/op	39880840 B/op	    1267 allocs/op
+BenchmarkGBMPredictBatch-12                     	     313	    648747 ns/op	   65681 B/op	       3 allocs/op
+PASS

@@ -672,6 +672,7 @@ func gbmPredictSum(init, lr float64, trees []*gbmTree, packed []gbmShallow, x []
 	out := make([]float64, len(x))
 	work := func(lo, hi int) {
 		if packed != nil {
+			lo += gbmScorePrefix(out[lo:hi], x[lo:hi], packed, init, lr)
 			for ; lo+4 <= hi; lo += 4 {
 				a, b, c, d := x[lo], x[lo+1], x[lo+2], x[lo+3]
 				s0, s1, s2, s3 := init, init, init, init
@@ -824,8 +825,6 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 	}
 	m.trees = m.trees[:0]
 	m.trainLoss = m.trainLoss[:0]
-	m.trainLoss = append(m.trainLoss, logLoss(yf, f))
-
 	rng := rand.New(rand.NewSource(m.cfg.seed))
 	resid := make([]float64, n)
 	var indices []int
@@ -834,6 +833,21 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 		indices = allIndices(n)
 		gb = newGBMGrower(m.cfg, x, n, d)
 	}
+	// The loss for the current scores and the next tree use separate
+	// inputs. Finish both before updating f. This preserves the order
+	// of the scalar loss reduction and every entry of the loss curve.
+	var tree *gbmTree
+	var loss float64
+	var idx []int
+	growAndMeasure := func(lo, hi int) {
+		if lo == 0 {
+			tree = gb.grow(resid, idx)
+		}
+		if hi == 2 {
+			loss = logLoss(yf, f)
+		}
+	}
+	concurrent := n >= 2048 && runtime.GOMAXPROCS(0) > 1 && parallel.Workers() > 1
 	for round := 0; round < m.cfg.nEstimators; round++ {
 		// negative gradient of log loss: resid = y − σ(f). Vectorize σ over the whole
 		// score vector (recomputed every boosting round — ~18% of GBM fit); σ writes
@@ -843,12 +857,17 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 		for i := 0; i < n; i++ {
 			resid[i] = yf[i] - resid[i]
 		}
-		idx := subsampleIdx(indices, m.cfg.subsample, rng)
-		tree := gb.grow(resid, idx)
+		idx = subsampleIdx(indices, m.cfg.subsample, rng)
+		if concurrent {
+			parallel.Rows(2, growAndMeasure)
+		} else {
+			growAndMeasure(0, 2)
+		}
+		m.trainLoss = append(m.trainLoss, loss)
 		addTreeScore(f, gb, tree, x, m.cfg.learningRate, len(idx) == n)
 		m.trees = append(m.trees, tree)
-		m.trainLoss = append(m.trainLoss, logLoss(yf, f))
 	}
+	m.trainLoss = append(m.trainLoss, logLoss(yf, f))
 	m.packed = packGBM(m.trees, m.cfg.maxDepth, d)
 	if m.packed != nil {
 		m.trees = nil
