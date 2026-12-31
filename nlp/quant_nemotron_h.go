@@ -91,9 +91,13 @@ func nemotronHCounts(meta map[string]any, key string, layers int, fallback int) 
 }
 
 func loadQuantNemotronH(raw *gguf.RawFileHandle) (*quantNemotronH, error) {
-	const prefix = "nemotron_h_moe."
 	meta, weights := raw.Metadata, nemotronHWeights(raw.Tensors)
-	cfg, err := mamba2ConfigFromGGUF(meta, "nemotron_h_moe")
+	arch, _ := meta[ggufArch].(string)
+	if arch != "nemotron_h" && arch != "nemotron_h_moe" {
+		return nil, fmt.Errorf("nlp: expected Nemotron-H GGUF, got %q", arch)
+	}
+	prefix := arch + "."
+	cfg, err := mamba2ConfigFromGGUF(meta, arch)
 	if err != nil {
 		return nil, err
 	}

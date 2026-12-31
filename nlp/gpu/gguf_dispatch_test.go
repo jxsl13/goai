@@ -10,6 +10,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/testutil"
 )
 
 func TestDeepSeekMetalCacheOptionsRejectOtherFamilies(t *testing.T) {
@@ -52,7 +53,7 @@ func TestGGUFDispatchUnknownArchitecture(t *testing.T) {
 		families []string
 	}{
 		{backend.Metal, func(r *gguf.RawFileHandle, n int) (*Decoder, error) { return NewMetalFromGGUF(r, n) },
-			[]string{"deepseek2", "gemma3", "gemma4", "gpt-oss", "granite", "hunyuan-dense", "inkling2_loop", "k2-horizon", "lfm2", "lfm2moe", "lfm3", "llama", "mixtral", "nemotron_h_moe", "paddleocr", "phi3", "qwen2", "qwen2moe", "qwen3", "qwen35", "qwen35moe", "qwen3moe", "qwen3vl", "spark2_5"}},
+			[]string{"deepseek2", "gemma3", "gemma4", "gpt-oss", "granite", "hunyuan-dense", "inkling2_loop", "k2-horizon", "lfm2", "lfm2moe", "lfm3", "llama", "mixtral", "nemotron_h", "nemotron_h_moe", "paddleocr", "phi3", "qwen2", "qwen2moe", "qwen3", "qwen35", "qwen35moe", "qwen3moe", "qwen3vl", "spark2_5"}},
 		{backend.CUDA, NewCUDAFromGGUF, []string{"granite", "llama", "paddleocr", "phi3", "qwen2", "qwen3", "qwen3vl"}},
 		{backend.Vulkan, NewVulkanFromGGUF, []string{"granite", "llama", "paddleocr", "phi3", "qwen2", "qwen3", "qwen35", "qwen3vl"}},
 	} {
@@ -117,5 +118,46 @@ func TestGPUFromGGUFConstructorsAreDispatched(t *testing.T) {
 		if !registered[name] {
 			t.Errorf("%s is missing from the GGUF dispatch tables", name)
 		}
+	}
+}
+
+func TestDenseNemotronHMemory(t *testing.T) {
+	raw := testutil.DenseNemotronHFixture(t)
+	m, err := ProfileGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the middle layer stores keys and values, one 64-wide KV head.
+	if m.architecture != "nemotron_h" || m.Batchable || m.TrainedContext != 64 || m.StatePerStream == 0 || m.KVBytes(false) != 2*64*2 {
+		t.Fatalf("unexpected Nemotron-H memory profile: %+v", m)
+	}
+}
+
+func TestNemotronHContiguousLimit(t *testing.T) {
+	raw := testutil.DenseNemotronHFixture(t)
+	// The largest layer needs eight 128-wide heads per key and value.
+	// Four such layers fit the working set, but a full 2^20 rows would
+	// require exactly 2^31 bytes in each buffer.
+	raw.Metadata["nemotron_h.context_length"] = uint32(1 << 20)
+	model, w, err := loadNemotronHMetalWeights(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.Close()
+	w.HeadDim = 128
+	layout := nemotronHMetalLayoutFor(w)
+	layout.heads, layout.kvHeads, layout.totalKVHeads = 40, 8, 32
+	m, err := nemotronHMemoryProfile(raw, w, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := MetalMemoryRequest{Slots: 1, ScratchRows: 512, Budget: 32 << 30}
+	fit, err := m.PlanMetalMemory(req)
+	if err != nil || fit.Context != (1<<20)-1 || m.TrainedContext != 1<<20 {
+		t.Fatalf("auto context %d trained %d: %v", fit.Context, m.TrainedContext, err)
+	}
+	req.Context = 1 << 20
+	if _, err := m.PlanMetalMemory(req); err == nil {
+		t.Fatal("oversized contiguous cache accepted")
 	}
 }

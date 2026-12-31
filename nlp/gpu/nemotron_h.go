@@ -488,7 +488,15 @@ func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout
 	var err error
 	m.KVPerToken, err = memoryKVByStorage(max(1, layout.totalKVHeads), w.HeadDim, attention, false)
 	m.f32KV = !compactKVHead(w.HeadDim)
-	m.f32KV = !compactKVHead(w.HeadDim)
+	// Each layer allocates keys and values separately. The Metal
+	// allocator accepts a signed 32-bit byte count for each buffer.
+	if layout.totalKVHeads > 0 {
+		rowBytes := m.kvFormat(false).bytesFor(int64(layout.kvHeads) * int64(w.HeadDim))
+		if rowBytes > math.MaxInt32 {
+			return ModelMemory{}, fmt.Errorf("nlp/gpu: Nemotron-H KV row exceeds Metal buffer limit")
+		}
+		m.contiguousLimit = int(math.MaxInt32 / rowBytes)
+	}
 	if err != nil {
 		return ModelMemory{}, err
 	}

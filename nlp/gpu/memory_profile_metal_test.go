@@ -132,7 +132,7 @@ func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots
 	}
 	var loadedContext int
 	switch memory.architecture {
-	case "deepseek2", "gpt-oss", "hunyuan-dense", "inkling2_loop", "lfm2", "lfm2moe", "lfm3", "mixtral", "nemotron_h_moe", "qwen2moe", "qwen3moe", "spark2_5":
+	case "deepseek2", "gpt-oss", "hunyuan-dense", "inkling2_loop", "lfm2", "lfm2moe", "lfm3", "mixtral", "nemotron_h", "nemotron_h_moe", "qwen2moe", "qwen3moe", "spark2_5":
 		model, err := NewMetalFromGGUF(raw, context)
 		if err != nil {
 			t.Fatal(err)

@@ -64,14 +64,15 @@ type ModelMemory struct {
 	wideMLAPrefill   bool
 	reconstructedMLA bool
 
-	architecture  string
-	layers        int
-	f32KV         bool
-	singleHistory int64
-	logitRowBytes int64
-	routedWeights []routedDecodeWeights
-	routed        expertMemory
-	windowKV      []windowKVMemory
+	architecture    string
+	layers          int
+	f32KV           bool
+	singleHistory   int64
+	contiguousLimit int // maximum tokens addressable by a single KV buffer, zero if unrestricted
+	logitRowBytes   int64
+	routedWeights   []routedDecodeWeights
+	routed          expertMemory
+	windowKV        []windowKVMemory
 }
 
 type windowKVMemory struct {
@@ -199,7 +200,7 @@ func profileMetalGGUF(raw *gguf.RawFileHandle, config metalBatchConfig) (ModelMe
 		return profileMappedMoE(raw, nlp.QuantQwen2MoEFromMappedGGUF)
 	case "qwen3moe":
 		return profileMappedMoE(raw, nlp.QuantQwen3MoEFromMappedGGUF)
-	case "nemotron_h_moe":
+	case "nemotron_h", "nemotron_h_moe":
 		model, w, err := loadNemotronHMetalWeights(raw)
 		if err != nil {
 			return ModelMemory{}, err
@@ -449,6 +450,12 @@ func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStor
 		return 0, fmt.Errorf("nlp/gpu: invalid %s decoder memory geometry", m.architecture)
 	}
 	context := m.TrainedContext
+	if m.contiguousLimit > 0 && poolBytes == 0 {
+		context = min(context, m.contiguousLimit)
+		if request > context {
+			return 0, fmt.Errorf("nlp/gpu: %s context %d exceeds the Metal KV buffer limit of %d tokens", m.architecture, request, context)
+		}
+	}
 	if known {
 		budget = max(0, budget)
 		fixed, err := m.fixedMetalBytes(slots)

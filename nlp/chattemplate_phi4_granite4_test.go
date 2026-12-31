@@ -10,6 +10,8 @@ import (
 // microsoft/Phi-4-mini-instruct and ibm-granite/granite-4.2-3b tokenizers.
 func TestPhi4AndGranite4ChatTemplates(t *testing.T) {
 	const phiSignature = "<|/tool|> <|assistant|> + '|>' + message['content'] + '<|end|>'"
+	// Rendered independently with Jinja from NVIDIA's Nano 4B GGUF.
+	const nanoSignature = `<|im_start|> enable_thinking truncate_history_thinking last_user_idx render_extra_keys <function= <think></think> system_message = ""`
 	const graniteSignature = "<|im_start|> enable_thinking truncate_history_thinking last_user_idx tool_to_json"
 	dialog := []nlp.ChatMessage{
 		{Role: "system", Content: "Be precise.\nUse short sentences."},
@@ -35,6 +37,9 @@ func TestPhi4AndGranite4ChatTemplates(t *testing.T) {
 		{"Phi4-generation", phiSignature, "phi4", phiPrompt + "<|assistant|>", dialog, generate},
 		{"Phi4-GGUF-training", phiSignature, "phi4", phiPrompt, dialog, nil},
 		{"Phi4-HF-training", phiSignature + " {{ eos_token }}", "phi4", phiPrompt + "<|endoftext|>", dialog, nil},
+		{"Nano4B-default", nanoSignature, "nemotron-h", granitePrompt + "<think>\n", dialog, generate},
+		{"Nano4B-thinking-off", nanoSignature, "nemotron-h", granitePrompt + "<think></think>", dialog, noThinking},
+		{"Nano4B-history", nanoSignature, "nemotron-h", graniteHistory, history, noThinking},
 		{"Granite4-default", graniteSignature, "granite4", granitePrompt + "<think>\n", dialog, generate},
 		{"Granite4-thinking-off", graniteSignature, "granite4", granitePrompt + "<think></think>", dialog, noThinking},
 		{"Granite4-history", graniteSignature, "granite4", graniteHistory, history, noThinking},
