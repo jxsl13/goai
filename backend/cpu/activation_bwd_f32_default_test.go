@@ -59,3 +59,56 @@ func TestDefaultF32ActivationGradientsExact(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultActivationTileBoundaries(t *testing.T) {
+	cpu := backend.NewContext().WithBackend(cpuBackend(t))
+	for _, n := range []int{1, 31, 32, 33, 127, 128, 129, 513, 131073} {
+		x := tensor.New(tensor.F32, tensor.Shape{n})
+		g := tensor.New(tensor.F32, tensor.Shape{n})
+		for i := range n {
+			x.Storage().F32()[i] = float32(i*71%239-119) / 32
+			g.Storage().F32()[i] = float32(i*31%197-98) / 128
+		}
+		edges := []float32{0, math.Float32frombits(1 << 31), math.SmallestNonzeroFloat32, -math.SmallestNonzeroFloat32, 1e-10, -1e-10, 700, -700, 701, -701, math.MaxFloat32, -math.MaxFloat32, float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN())}
+		copy(x.Storage().F32()[max(0, n/2-3):], edges)
+		for _, op := range []backend.Op{backend.OpSiLU, backend.OpSigmoid, backend.OpSoftplus, backend.OpSiLUBackward, backend.OpSoftplusBackward} {
+			in := []*tensor.Tensor{x}
+			if op == backend.OpSiLUBackward || op == backend.OpSoftplusBackward {
+				in = append(in, g)
+			}
+			out, err := backend.Execute(cpu, op, in, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, got := range out[0].Storage().F32() {
+				v := float64(x.Storage().F32()[i])
+				seed := float64(g.Storage().F32()[i])
+				s := 1 / (1 + math.Exp(-v))
+				if v < 0 {
+					e := math.Exp(v)
+					s = e / (1 + e)
+				}
+				var want float64
+				switch op {
+				case backend.OpSiLU:
+					want = v / (1 + math.Exp(-v))
+				case backend.OpSigmoid:
+					want = s
+				case backend.OpSoftplus:
+					if v > 0 {
+						want = v + math.Log1p(math.Exp(-v))
+					} else {
+						want = math.Log1p(math.Exp(v))
+					}
+				case backend.OpSiLUBackward:
+					want = seed * s * (1 + v*(1-s))
+				case backend.OpSoftplusBackward:
+					want = seed * s
+				}
+				if math.Float32bits(got) != math.Float32bits(float32(want)) && !(math.IsNaN(float64(got)) && math.IsNaN(want)) {
+					t.Fatalf("%v n=%d i=%d got %08x want %08x", op, n, i, math.Float32bits(got), math.Float32bits(float32(want)))
+				}
+			}
+		}
+	}
+}

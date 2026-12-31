@@ -162,6 +162,36 @@ TEXT ·expSumF32ScaledExactNEON(SB), NOSPLIT, $0-48
 	FMOVD ZR, F31
 	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_SCALED_F32, SHIFT_EXP_F64, STORE_EXP_F64, 32, 40)
 
+#define SIGNED_EXP_PAIR(stop) \
+	WORD $0x4ee0f80e; /* FABS V14.2D, V0.2D */ \
+	WORD $0x6e6ee761; /* FCMGE V1.2D, V27.2D, V14.2D */ \
+	WORD $0x6e31a821; /* UMINV B1, V1.16B */ \
+	VMOV V1.B[0], R6; \
+	CBZ R6, stop; \
+	WORD $0x4ee0e803; /* FCMLT V3.2D, V0.2D, #0.0 */ \
+	VBSL V30.B16, V29.B16, V3.B16; \
+	EXP_F64_EXACT_APPROX; \
+	WORD $0x6eeee741; /* FCMGT V1.2D, V26.2D, V14.2D */ \
+	WORD $0x4e60d700; /* FADD V0.2D, V24.2D, V0.2D */ \
+	VBSL V10.B16, V0.B16, V1.B16;
+
+#define SIGMOID_PAIR(stop) \
+	WORD $0x4ee0e80f; /* FCMLT V15.2D, V0.2D, #0.0 */ \
+	WORD $0x4ee0f800; /* FABS V0.2D, V0.2D */ \
+	WORD $0x6ee0f800; /* FNEG V0.2D, V0.2D */ \
+	WORD $0x6e7be401; /* FCMGE V1.2D, V0.2D, V27.2D */ \
+	WORD $0x6e31a821; /* UMINV B1, V1.16B */ \
+	VMOV V1.B[0], R6; \
+	CBZ R6, stop; \
+	VMOV V29.B16, V3.B16; \
+	EXP_F64_EXACT_APPROX; \
+	WORD $0x6efae401; /* FCMGT V1.2D, V0.2D, V26.2D */ \
+	WORD $0x4e60d700; /* FADD V0.2D, V24.2D, V0.2D */ \
+	VBSL V10.B16, V0.B16, V1.B16; \
+	VBSL V24.B16, V1.B16, V15.B16; \
+	WORD $0x4e61d702; /* FADD V2.2D, V24.2D, V1.2D */ \
+	WORD $0x6e62fdef; /* FDIV V15.2D, V15.2D, V2.2D */
+
 // Evaluate exp(scale*src[i]) for an even-length prefix of normal exponents.
 // Return the start of the first pair left to the scalar implementation.
 TEXT ·expScaledF64ExactNEON(SB), NOSPLIT, $0-40
@@ -180,18 +210,7 @@ TEXT ·expScaledF64ExactNEON(SB), NOSPLIT, $0-40
 scaled_pair:
 	VLD1.P 16(R1), [V0.D2]
 	WORD $0x6e7cdc00 // FMUL V0.2D, V0.2D, V28.2D
-	WORD $0x4ee0f80e // FABS V14.2D, V0.2D
-	WORD $0x6e6ee761 // FCMGE V1.2D, V27.2D, V14.2D
-	WORD $0x6e31a821 // UMINV B1, V1.16B
-	VMOV V1.B[0], R6
-	CBZ R6, scaled_done
-
-	WORD $0x4ee0e803 // FCMLT V3.2D, V0.2D, #0.0
-	VBSL V30.B16, V29.B16, V3.B16
-	EXP_F64_EXACT_APPROX
-	WORD $0x6eeee741 // FCMGT V1.2D, V26.2D, V14.2D
-	WORD $0x4e60d700 // FADD V0.2D, V24.2D, V0.2D
-	VBSL V10.B16, V0.B16, V1.B16
+	SIGNED_EXP_PAIR(scaled_done)
 	VST1.P [V1.D2], 16(R0)
 	ADD $2, R4, R4
 	CMP R2, R4
@@ -212,22 +231,7 @@ TEXT ·sigmoidF64ExactNEON(SB), NOSPLIT, $0-32
 
 sigmoid_pair:
 	VLD1.P 16(R1), [V0.D2]
-	WORD $0x4ee0e80f // FCMLT V15.2D, V0.2D, #0.0
-	WORD $0x4ee0f800 // FABS V0.2D, V0.2D
-	WORD $0x6ee0f800 // FNEG V0.2D, V0.2D
-	WORD $0x6e7be401 // FCMGE V1.2D, V0.2D, V27.2D
-	WORD $0x6e31a821 // UMINV B1, V1.16B
-	VMOV V1.B[0], R6
-	CBZ R6, sigmoid_done
-
-	VMOV V29.B16, V3.B16
-	EXP_F64_EXACT_APPROX
-	WORD $0x6efae401 // FCMGT V1.2D, V0.2D, V26.2D
-	WORD $0x4e60d700 // FADD V0.2D, V24.2D, V0.2D
-	VBSL V10.B16, V0.B16, V1.B16
-	VBSL V24.B16, V1.B16, V15.B16
-	WORD $0x4e61d702 // FADD V2.2D, V24.2D, V1.2D
-	WORD $0x6e62fdef // FDIV V15.2D, V15.2D, V2.2D
+	SIGMOID_PAIR(sigmoid_done)
 	VST1.P [V15.D2], 16(R0)
 	ADD $2, R4, R4
 	CMP R2, R4
@@ -248,3 +252,57 @@ TEXT ·expSumRoundedF32NEON(SB), NOSPLIT, $0-48
 	MOVD ZR, R4
 	FMOVD ZR, F31
 	EXP_SUM_EXACT_LOOP(LOAD_EXP_ROUNDED_F32, CLAMP_EXP_ROUNDED_F32, STORE_EXP_ROUNDED_F32, 32, 40)
+
+// Widen FP32 input pairs and narrow once at the output, as in the
+// scalar CPU kernels. A nil gradient selects the forward pass.
+TEXT ·activationPairNEON(SB), NOSPLIT, $0-48
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD grad+16(FP), R7
+	MOVD length+24(FP), R2
+	MOVBU silu+32(FP), R8
+	LOAD_EXP_F64_EXACT_CONSTS
+	MOVD ZR, R4
+	CBZ R8, logistic
+	CBNZ R7, logistic
+	WORD $0x6ee0fb7b // FNEG V27.2D, V27.2D
+	WORD $0x6ee0fb5a // FNEG V26.2D, V26.2D
+	FMOVD $0.5, F30
+	VDUP V30.D[0], V30.D2
+forward:
+	VLD1.P 8(R1), [V0.S2]
+	VFCVTL V0.S2, V28.D2
+	WORD $0x6ee0fb80 // FNEG V0.2D, V28.2D
+	SIGNED_EXP_PAIR(done)
+	VFADD V1.D2, V24.D2, V2.D2
+	VFDIV V2.D2, V28.D2, V15.D2
+	VFCVTN V15.D2, V0.S2
+	VST1.P [V0.S2], 8(R0)
+	ADD $2, R4, R4
+	CMP R2, R4
+	BLT forward
+	B done
+logistic:
+	VLD1.P 8(R1), [V0.S2]
+	VFCVTL V0.S2, V0.D2
+	VMOV V0.B16, V28.B16
+	SIGMOID_PAIR(done)
+	CBZ R7, store
+	VLD1.P 8(R7), [V2.S2]
+	VFCVTL V2.S2, V2.D2
+	VFMUL V15.D2, V2.D2, V2.D2
+	VFSUB V15.D2, V24.D2, V3.D2
+	VMOV V2.B16, V15.B16
+	CBZ R8, store
+	VMOV V24.B16, V4.B16
+	VFMLA V3.D2, V28.D2, V4.D2
+	VFMUL V4.D2, V2.D2, V15.D2
+store:
+	VFCVTN V15.D2, V0.S2
+	VST1.P [V0.S2], 8(R0)
+	ADD $2, R4, R4
+	CMP R2, R4
+	BLT logistic
+done:
+	MOVD R4, done+40(FP)
+	RET

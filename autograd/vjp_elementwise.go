@@ -2,6 +2,7 @@ package autograd
 
 import (
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -199,20 +200,37 @@ func sigmoidVJP(_ *backend.Context, in, out []*tensor.Tensor, attrs backend.Attr
 	yc, gc := y.Contiguous(), g.Contiguous()
 	if x.Dtype() == tensor.F64 && yc.Dtype() == tensor.F64 && gc.Dtype() == tensor.F64 {
 		ys, gs, ds := yc.Storage().F64(), gc.Storage().F64(), gin.Storage().F64()
-		for i := 0; i < n; i++ {
-			ds[i] = gs[i] * ys[i] * (1 - ys[i])
-		}
+		sigmoidGradient(ds[:n], ys, gs)
 		return []*tensor.Tensor{gin}, nil
 	}
 	if x.Dtype() == tensor.F32 && yc.Dtype() == tensor.F32 && gc.Dtype() == tensor.F32 {
 		ys, gs, ds := yc.Storage().F32(), gc.Storage().F32(), gin.Storage().F32()
-		for i := 0; i < n; i++ {
-			yv := float64(ys[i])
-			ds[i] = float32(float64(gs[i]) * yv * (1 - yv))
-		}
+		sigmoidGradient(ds[:n], ys, gs)
 		return []*tensor.Tensor{gin}, nil
 	}
 	return unaryVJP(func(_, yv, gv float64) float64 { return gv * yv * (1 - yv) })(nil, in, out, attrs, g)
+}
+
+// Every sigmoid gradient is independent. Split large tensors only,
+// keeping small gates on the caller and rounding once at the store.
+func sigmoidGradient[T float32 | float64](dst, y, g []T) {
+	// Short operands must fail by indexing on the caller, even if a
+	// backing slice has spare capacity. Never reslice them on a worker.
+	if len(dst) < 1<<17 || len(y) < len(dst) || len(g) < len(dst) {
+		sigmoidRange(dst, y, g)
+		return
+	}
+	parallel.Rows(len(dst), func(lo, hi int) { sigmoidRange(dst[lo:hi], y[lo:hi], g[lo:hi]) })
+}
+
+func sigmoidRange[T float32 | float64](dst, y, g []T) {
+	if len(y) >= len(dst) && len(g) >= len(dst) {
+		y, g = y[:len(dst)], g[:len(dst)]
+	}
+	for i := range dst {
+		v := float64(y[i])
+		dst[i] = T(float64(g[i]) * v * (1 - v))
+	}
 }
 
 func init() {
