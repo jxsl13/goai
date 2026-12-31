@@ -62,7 +62,11 @@ func TestDeltaTrainingMatchesComposite(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if (tape.Len() == 11) == composite {
+					nodes := 3 // two normalizations and one delta rule
+					if k == 1 {
+						nodes = 11
+					} // width one keeps the same-shape division path
+					if (!composite && tape.Len() != nodes) || (composite && tape.Len() <= 11) {
 						t.Fatalf("unexpected tape length %d", tape.Len())
 					}
 					if once {

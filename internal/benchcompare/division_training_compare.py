@@ -32,9 +32,9 @@ def training(case, mode):
     return step
 
 
-def main():
+def compare(bench, expected, local_modes, make_step):
     variants = ("before", "after", "simd-before", "simd-after")
-    arms = list(zip(variants, sys.argv[1:], strict=True)) + [(name, None) for name in ("torch", "torch32", "torch64", "torch128")]
+    arms = list(zip(variants, sys.argv[1:], strict=True)) + [(name, None) for name in (*local_modes, "torch32", "torch64", "torch128")]
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "iterations", "ns_per_op", "bytes_per_op"))
     cases = []
@@ -45,16 +45,18 @@ def main():
                 count = 8
                 if binary is None:
                     for case in cases:
-                        if label != "torch" and not case.endswith("-true"):
+                        if case.endswith("-true") and label not in ("torch", "torch32", "torch64", "torch128"):
                             continue
-                        step = training(case, label)
+                        if not case.endswith("-true") and label not in local_modes:
+                            continue
+                        step = make_step(case, label)
                         y, grads = step()
                         assert all(torch.isfinite(x).all() for x in (y, *grads))
                         ns = round(timeit.timeit(step, number=count) * 1e9 / count)
                         out.writerow((threads, trial, label, case, count, ns, ""))
                     continue
                 lines = subprocess.check_output(
-                    [binary, "-test.run=^$", "-test.bench=^Benchmark(Division|Delta)Training$/^([0-9]+x[0-9]+-(row|feature)|(64x32x32|128x32x64|256x64x64|512x8x8)-f32-true)$",
+                    [binary, "-test.run=^$", f"-test.bench={bench}",
                      f"-test.benchtime={count}x", f"-test.cpu={threads}", "-test.benchmem"],
                     cwd="nn", text=True, env=dict(os.environ, GOMAXPROCS=str(threads)),
                 )
@@ -65,10 +67,11 @@ def main():
                         case = name.split("/")[1].removesuffix(f"-{threads}")
                         seen.append(case)
                         out.writerow((threads, trial, label, case, count, ns, size))
-                assert len(seen) == 10 and (not cases or cases == seen)
+                assert len(seen) == expected and (not cases or cases == seen)
                 cases = seen
                 sys.stdout.flush()
 
 
 if __name__ == "__main__":
-    main()
+    compare("^Benchmark(Division|Delta)Training$/^([0-9]+x[0-9]+-(row|feature)|(64x32x32|128x32x64|256x64x64|512x8x8)-f32-true)$",
+            10, ("torch",), training)
