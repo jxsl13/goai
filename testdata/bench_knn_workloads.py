@@ -69,7 +69,7 @@ def compare(args, directory):
 
         def predict():
             ids = tree.query(q, k=k, p=p, workers=args.workers)[1]
-            labels = y[ids]
+            labels = y[ids].reshape(len(q), k)
             if y.max() < 64:
                 width = int(y.max()) + 1
                 bins = labels + np.arange(len(q))[:, None] * width

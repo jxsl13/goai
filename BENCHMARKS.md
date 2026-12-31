@@ -1199,6 +1199,13 @@ SciPy including voting and 17.172 ms for scikit-learn auto. At k=1,024
 and 64 queries, GoAI took 0.747 ms, SciPy 1.895 ms and scikit-learn
 17.755 ms. [Search thresholds, memory costs and timings](internal/benchcompare/leadership/evidence/m2-knn-euclidean-20261230/README.md).
 
+On M2 Pro, the packed Euclidean index fit 4096 rows with 64 features
+in 0.328 ms at one worker. Scikit-learn took 0.288 ms. Predicting 512
+labels at k=5 took 2.98 ms in GoAI and 4.29 ms in scikit-learn. At 128
+features, scikit-learn led prediction at one worker. All 28 fixtures
+matched both SciPy and scikit-learn labels.
+[Packed search bounds, memory and fit comparisons](internal/benchcompare/leadership/evidence/m2-knn-blocks-20261231/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce

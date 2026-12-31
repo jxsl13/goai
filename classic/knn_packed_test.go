@@ -125,24 +125,24 @@ func TestPackedKNNDistanceWeightedRegression(t *testing.T) {
 	if !knnPackedAvailable {
 		t.Skip("requires packed k-NN scoring")
 	}
-	x, labels := knnGeometryData(600, 20, "uniform")
+	x, labels := knnGeometryData(613, 20, "uniform")
 	target := make([]float64, len(labels))
 	for i, label := range labels {
 		target[i] = float64(label)
 	}
 	x[2] = slices.Clone(x[1])
 	model := NewKNNRegressor(WithKNNWeights(KNNDistance))
-	if err := model.Fit(x[:500], target[:500]); err != nil {
+	if err := model.Fit(x[:513], target[:513]); err != nil {
 		t.Fatal(err)
 	}
-	queries := append([][]float64{x[1]}, x[500:]...)
+	queries := append([][]float64{x[1]}, x[513:]...)
 	got, err := model.Predict(queries)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := knnConfig{k: 5, metric: KNNEuclidean, weights: KNNDistance}
 	for i, q := range queries {
-		nb := nearest(x[:500], q, cfg)
+		nb := nearest(x[:513], q, cfg)
 		var scratch knnScratch
 		w := knnWeightsInto(nb, KNNDistance, &scratch)
 		var sum, weight float64
@@ -189,10 +189,31 @@ func TestKNNPackedWordScores(t *testing.T) {
 				}
 			}
 		}
+		var mins [knnTile]int32
+		block := make([]int32, len(scores)+2)
+		block[0], block[len(block)-1] = math.MinInt32, math.MaxInt32
+		knnBlockScores(block[1:len(block)-1], codes, query, norms, &mins)
+		if block[0] != math.MinInt32 || block[len(block)-1] != math.MaxInt32 || !slices.Equal(block[1:len(block)-1], scores) {
+			t.Fatalf("groups=%d block scores differ", groups)
+		}
+		for lane, got := range mins {
+			want := scores[lane]
+			for i := lane + knnTile; i < len(scores); i += knnTile {
+				want = min(want, scores[i])
+			}
+			if got != want {
+				t.Fatalf("groups=%d lane=%d got %d want %d", groups, lane, got, want)
+			}
+		}
 		for _, score := range scores {
 			for _, limit := range []int32{score - 1, score, score + 1} {
 				var masks [tiles]uint64
 				knnScoreMasks(masks[:], codes, query, norms, limit)
+				var fromBlock [tiles]uint64
+				knnBlockMasks(fromBlock[:], scores, limit)
+				if fromBlock != masks {
+					t.Fatalf("groups=%d limit=%d block mask mismatch", groups, limit)
+				}
 				for i, v := range scores {
 					active := masks[i/knnTile]&(1<<uint(4*(i%knnTile))) != 0
 					if active != (v <= limit) {
@@ -231,6 +252,134 @@ func TestPackedKNNProjectionBoundaries(t *testing.T) {
 			if got, want := search(q, &scratch), nearest(x, q, cfg); !slices.Equal(got, want) {
 				t.Fatalf("shift %g row %d: got %v, want %v", shift, i, got, want)
 			}
+		}
+	}
+}
+
+func TestKNNSeedBlockRanks(t *testing.T) {
+	if !knnPackedAvailable {
+		t.Skip("requires packed k-NN scoring")
+	}
+	var scratch knnScratch
+	for _, shape := range []string{"uniform", "blobs", "grid"} {
+		for _, n := range []int{512, 1027, 4096, 4111, 8193} {
+			x, _ := knnGeometryData(n+4, 33, shape)
+			// Match across separate tiles and at the unpadded end of the data.
+			for i := 0; i < n; i += 127 {
+				x[i] = x[n-1]
+			}
+			for _, k := range []int{1, 5, 16} {
+				cfg := knnConfig{k: k, metric: KNNEuclidean}
+				search := newPackedKNNSearch(x[:n], cfg)
+				if search == nil {
+					t.Fatalf("no index n=%d shape=%s", n, shape)
+				}
+				for i, q := range x[n-1:] {
+					got, want := search(q, &scratch), nearest(x[:n], q, cfg)
+					if !slices.Equal(got, want) {
+						t.Fatalf("shape=%s n=%d k=%d q=%d got %v want %v", shape, n, k, i, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestKNNSeedBlockRoundedTie(t *testing.T) {
+	if !knnPackedAvailable {
+		t.Skip("requires packed k-NN scoring")
+	}
+	x, _ := knnGeometryData(4111, 64, "uniform")
+	q := make([]float64, 64)
+	x[0], x[1] = slices.Clone(q), slices.Clone(q)
+	x[0][0], x[1][0], x[0][1] = 1, 1, math.Ldexp(1, -26)
+	var s knnScratch
+	search := newPackedKNNSearch(x, knnConfig{k: 1, metric: KNNEuclidean})
+	if got := search(q, &s)[0]; got != (neighbour{1, 0}) {
+		t.Fatalf("rounded tie %v", got)
+	}
+	if len(s.packedScores) == 0 {
+		t.Fatal("did not exercise block search")
+	}
+}
+
+func TestKNNTrainingCodes(t *testing.T) {
+	if !knnPackedAvailable {
+		t.Skip("requires packed k-NN scoring")
+	}
+	// Exercise ties-to-even and both sides of each half-integer.
+	for i := 1 - knnZero; i < knnZero-1; i++ {
+		x := float64(i) + .5
+		for _, v := range []float64{math.Nextafter(x, math.Inf(-1)), x, math.Nextafter(x, math.Inf(1))} {
+			b, e := packedCoordinate(v, 0, 1)
+			want, err := knnByte(v)
+			if b != knnWord(want) || e != err {
+				t.Fatalf("v=%.17g got (%d,%g) want (%d,%g)", v, b, e, want, err)
+			}
+		}
+	}
+	for _, d := range []int{4, 7, 8, 13, 15, 16, 17, 20, 31, 32, 63, 64, 65, 127, 128} {
+		x, _ := knnGeometryData(515, d, "uniform")
+		for i, row := range x {
+			for j := range row {
+				row[j] = 2*row[j] - 1
+				if i == 0 {
+					row[j] = -1
+				}
+				if i == 1 {
+					row[j] = 1
+				}
+				if i == 2 {
+					row[j] = (float64(j%16) - 7.5) / float64(knnZero-1)
+				}
+			}
+		}
+		p := buildPackedIndex(x, 1)
+		if p == nil {
+			t.Fatalf("no index d=%d", d)
+		}
+		maxError := 0.
+		for pos, id := range p.order {
+			var norm int32
+			var errSq, projection float64
+			for j, v := range x[id] {
+				delta := v - p.center[j]
+				projection += delta * p.direction[j]
+				want, e := knnByte(delta * p.scale)
+				word := p.codes[(pos/knnTile*p.groups+j/4)*knnTile+pos%knnTile]
+				got := byte(word >> uint(j%4*knnLaneBits))
+				if got != want {
+					t.Fatalf("d=%d id=%d j=%d got %d want %d", d, id, j, got, want)
+				}
+				norm += int32(want) * int32(want)
+				errSq += e * e
+			}
+			if p.norms[pos] != norm {
+				t.Fatalf("norm d=%d id=%d got %d want %d", d, id, p.norms[pos], norm)
+			}
+			if diff := math.Abs((knnProjectRow(x[id], p.center, p.direction) - projection) * p.scale); !(diff < pruneSlack) {
+				t.Fatalf("projection d=%d id=%d delta=%g", d, id, diff)
+			}
+			maxError = max(maxError, math.Sqrt(errSq))
+		}
+		if !(math.Abs(p.maxError-maxError) < 1e-12) {
+			t.Fatalf("d=%d residual got %g want %g", d, p.maxError, maxError)
+		}
+	}
+}
+
+func TestKNNRangeNonfinite(t *testing.T) {
+	for _, d := range []int{7, 8, 15, 16, 17, 64, 127, 128} {
+		x, _ := knnGeometryData(37, d, "uniform")
+		for j := range d {
+			saved := x[18][j]
+			for _, v := range []float64{math.NaN(), math.Inf(-1), math.Inf(1)} {
+				x[18][j] = v
+				if _, _, _, ok := knnEncodingRange(x, 1); ok {
+					t.Fatalf("accepted nonfinite coordinate d=%d j=%d", d, j)
+				}
+			}
+			x[18][j] = saved
 		}
 	}
 }

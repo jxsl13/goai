@@ -1,0 +1,156 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     783	    148202 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      75	   1423291 ns/op	    4180 B/op	       3 allocs/op
+BenchmarkKNNWorkload/dense/Fit      	     388	    306895 ns/op	  182552 B/op	      19 allocs/op
+BenchmarkKNNWorkload/dense/Predict  	      54	   2138090 ns/op	    4182 B/op	       3 allocs/op
+BenchmarkKNNWorkload/wide/Fit       	     129	    920817 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/wide/Predict   	      25	   4680177 ns/op	    4192 B/op	       3 allocs/op
+BenchmarkKNNWorkload/pair/Fit       	     511	    235915 ns/op	  135928 B/op	      19 allocs/op
+BenchmarkKNNWorkload/pair/Predict   	      84	   1331734 ns/op	    4180 B/op	       3 allocs/op
+BenchmarkKNNWorkload/tail/Fit       	     135	    884668 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/tail/Predict   	      21	   5357796 ns/op	    4197 B/op	       3 allocs/op
+BenchmarkKNNWorkload/one/Fit        	     132	    908677 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/one/Predict    	      37	   3156318 ns/op	    4185 B/op	       3 allocs/op
+BenchmarkKNNWorkload/sixteen/Fit    	     130	    914829 ns/op	  364576 B/op	      19 allocs/op
+BenchmarkKNNWorkload/sixteen/Predict         	      14	   8134405 ns/op	    4221 B/op	       3 allocs/op
+BenchmarkKNNWorkload/larger/Fit              	      63	   1823648 ns/op	  716792 B/op	      19 allocs/op
+BenchmarkKNNWorkload/larger/Predict          	      31	   3544747 ns/op	    2141 B/op	       3 allocs/op
+BenchmarkKNNWorkload/long/Fit                	      62	   1826352 ns/op	  936696 B/op	      19 allocs/op
+BenchmarkKNNWorkload/long/Predict            	      33	   3469300 ns/op	    2139 B/op	       3 allocs/op
+BenchmarkKNNWorkload/widest/Fit              	      66	   1849948 ns/op	  629240 B/op	      19 allocs/op
+BenchmarkKNNWorkload/widest/Predict          	      13	   8611647 ns/op	    4212 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     894	    135310 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      81	   1428213 ns/op	    4180 B/op	       3 allocs/op
+BenchmarkKNNWorkload/dense/Fit      	     600	    192747 ns/op	  182552 B/op	      19 allocs/op
+BenchmarkKNNWorkload/dense/Predict  	      82	   1388088 ns/op	    4380 B/op	       3 allocs/op
+BenchmarkKNNWorkload/wide/Fit       	     355	    333071 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/wide/Predict   	      38	   3021906 ns/op	    4618 B/op	       3 allocs/op
+BenchmarkKNNWorkload/pair/Fit       	    1026	    117689 ns/op	  135928 B/op	      19 allocs/op
+BenchmarkKNNWorkload/pair/Predict   	     127	    935270 ns/op	    4243 B/op	       3 allocs/op
+BenchmarkKNNWorkload/tail/Fit       	     313	    382371 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/tail/Predict   	      36	   3273839 ns/op	    4644 B/op	       3 allocs/op
+BenchmarkKNNWorkload/one/Fit        	     357	    331184 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/one/Predict    	      45	   2567133 ns/op	    4548 B/op	       3 allocs/op
+BenchmarkKNNWorkload/sixteen/Fit    	     356	    333724 ns/op	  364576 B/op	      19 allocs/op
+BenchmarkKNNWorkload/sixteen/Predict         	      20	   5271869 ns/op	    5028 B/op	       3 allocs/op
+BenchmarkKNNWorkload/larger/Fit              	     181	    653661 ns/op	  716792 B/op	      19 allocs/op
+BenchmarkKNNWorkload/larger/Predict          	      43	   2683909 ns/op	    2519 B/op	       3 allocs/op
+BenchmarkKNNWorkload/long/Fit                	     138	    867989 ns/op	  936696 B/op	      19 allocs/op
+BenchmarkKNNWorkload/long/Predict            	      39	   2927839 ns/op	    2558 B/op	       3 allocs/op
+BenchmarkKNNWorkload/widest/Fit              	     217	    551171 ns/op	  629240 B/op	      19 allocs/op
+BenchmarkKNNWorkload/widest/Predict          	      20	   5483229 ns/op	    5020 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     886	    134972 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      80	   1406145 ns/op	    4181 B/op	       3 allocs/op
+BenchmarkKNNWorkload/dense/Fit      	     616	    190950 ns/op	  182552 B/op	      19 allocs/op
+BenchmarkKNNWorkload/dense/Predict  	      84	   1385823 ns/op	    4375 B/op	       3 allocs/op
+BenchmarkKNNWorkload/wide/Fit       	     354	    331955 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/wide/Predict   	      39	   3026172 ns/op	    4607 B/op	       3 allocs/op
+BenchmarkKNNWorkload/pair/Fit       	    1026	    117445 ns/op	  135928 B/op	      19 allocs/op
+BenchmarkKNNWorkload/pair/Predict   	     127	    942814 ns/op	    4243 B/op	       3 allocs/op
+BenchmarkKNNWorkload/tail/Fit       	     308	    383181 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/tail/Predict   	      36	   3269443 ns/op	    4644 B/op	       3 allocs/op
+BenchmarkKNNWorkload/one/Fit        	     356	    336380 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/one/Predict    	      45	   2587522 ns/op	    4548 B/op	       3 allocs/op
+BenchmarkKNNWorkload/sixteen/Fit    	     357	    333167 ns/op	  364576 B/op	      19 allocs/op
+BenchmarkKNNWorkload/sixteen/Predict         	      21	   5304581 ns/op	    4987 B/op	       3 allocs/op
+BenchmarkKNNWorkload/larger/Fit              	     181	    653613 ns/op	  716792 B/op	      19 allocs/op
+BenchmarkKNNWorkload/larger/Predict          	      43	   2684607 ns/op	    2519 B/op	       3 allocs/op
+BenchmarkKNNWorkload/long/Fit                	     138	    866551 ns/op	  936696 B/op	      19 allocs/op
+BenchmarkKNNWorkload/long/Predict            	      39	   2949754 ns/op	    2558 B/op	       3 allocs/op
+BenchmarkKNNWorkload/widest/Fit              	     213	    556522 ns/op	  629240 B/op	      19 allocs/op
+BenchmarkKNNWorkload/widest/Predict          	      21	   5497577 ns/op	    4980 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     805	    145395 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      81	   1411527 ns/op	    4180 B/op	       3 allocs/op
+BenchmarkKNNWorkload/dense/Fit      	     396	    301474 ns/op	  182552 B/op	      19 allocs/op
+BenchmarkKNNWorkload/dense/Predict  	      50	   2114692 ns/op	    4183 B/op	       3 allocs/op
+BenchmarkKNNWorkload/wide/Fit       	     132	    904515 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/wide/Predict   	      25	   4605240 ns/op	    4192 B/op	       3 allocs/op
+BenchmarkKNNWorkload/pair/Fit       	     516	    233217 ns/op	  135928 B/op	      19 allocs/op
+BenchmarkKNNWorkload/pair/Predict   	      88	   1315580 ns/op	    4179 B/op	       3 allocs/op
+BenchmarkKNNWorkload/tail/Fit       	     135	    877294 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/tail/Predict   	      20	   5280710 ns/op	    4198 B/op	       3 allocs/op
+BenchmarkKNNWorkload/one/Fit        	     133	    898240 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/one/Predict    	      38	   3094141 ns/op	    4185 B/op	       3 allocs/op
+BenchmarkKNNWorkload/sixteen/Fit    	     133	    899327 ns/op	  364576 B/op	      19 allocs/op
+BenchmarkKNNWorkload/sixteen/Predict         	      14	   7919202 ns/op	    4221 B/op	       3 allocs/op
+BenchmarkKNNWorkload/larger/Fit              	      66	   1780624 ns/op	  716792 B/op	      19 allocs/op
+BenchmarkKNNWorkload/larger/Predict          	      33	   3518836 ns/op	    2140 B/op	       3 allocs/op
+BenchmarkKNNWorkload/long/Fit                	      67	   1777458 ns/op	  936696 B/op	      19 allocs/op
+BenchmarkKNNWorkload/long/Predict            	      34	   3456594 ns/op	    2139 B/op	       3 allocs/op
+BenchmarkKNNWorkload/widest/Fit              	      64	   1794103 ns/op	  629240 B/op	      19 allocs/op
+BenchmarkKNNWorkload/widest/Predict          	      13	   8528631 ns/op	    4212 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     825	    145231 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      81	   1410615 ns/op	    4180 B/op	       3 allocs/op
+BenchmarkKNNWorkload/dense/Fit      	     396	    301062 ns/op	  182552 B/op	      19 allocs/op
+BenchmarkKNNWorkload/dense/Predict  	      55	   2119661 ns/op	    4182 B/op	       3 allocs/op
+BenchmarkKNNWorkload/wide/Fit       	     130	    917045 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/wide/Predict   	      25	   4571943 ns/op	    4192 B/op	       3 allocs/op
+BenchmarkKNNWorkload/pair/Fit       	     520	    230175 ns/op	  135928 B/op	      19 allocs/op
+BenchmarkKNNWorkload/pair/Predict   	      90	   1303135 ns/op	    4179 B/op	       3 allocs/op
+BenchmarkKNNWorkload/tail/Fit       	     138	    866360 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/tail/Predict   	      22	   5218241 ns/op	    4196 B/op	       3 allocs/op
+BenchmarkKNNWorkload/one/Fit        	     134	    887724 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/one/Predict    	      38	   3048168 ns/op	    4185 B/op	       3 allocs/op
+BenchmarkKNNWorkload/sixteen/Fit    	     134	    890252 ns/op	  364576 B/op	      19 allocs/op
+BenchmarkKNNWorkload/sixteen/Predict         	      14	   7853423 ns/op	    4221 B/op	       3 allocs/op
+BenchmarkKNNWorkload/larger/Fit              	      67	   1776953 ns/op	  716792 B/op	      19 allocs/op
+BenchmarkKNNWorkload/larger/Predict          	      33	   3485553 ns/op	    2140 B/op	       3 allocs/op
+BenchmarkKNNWorkload/long/Fit                	      67	   1762278 ns/op	  936696 B/op	      19 allocs/op
+BenchmarkKNNWorkload/long/Predict            	      33	   3402826 ns/op	    2139 B/op	       3 allocs/op
+BenchmarkKNNWorkload/widest/Fit              	      66	   1781188 ns/op	  629240 B/op	      19 allocs/op
+BenchmarkKNNWorkload/widest/Predict          	      13	   8438279 ns/op	    4212 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNWorkload/medium/Fit     	     886	    134073 ns/op	  132920 B/op	      19 allocs/op
+BenchmarkKNNWorkload/medium/Predict 	      81	   1399256 ns/op	    4180 B/op	       3 allocs/op
+BenchmarkKNNWorkload/dense/Fit      	     632	    188968 ns/op	  182552 B/op	      19 allocs/op
+BenchmarkKNNWorkload/dense/Predict  	      84	   1371025 ns/op	    4375 B/op	       3 allocs/op
+BenchmarkKNNWorkload/wide/Fit       	     362	    327836 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/wide/Predict   	      38	   2987379 ns/op	    4618 B/op	       3 allocs/op
+BenchmarkKNNWorkload/pair/Fit       	    1039	    115364 ns/op	  135928 B/op	      19 allocs/op
+BenchmarkKNNWorkload/pair/Predict   	     128	    928076 ns/op	    4242 B/op	       3 allocs/op
+BenchmarkKNNWorkload/tail/Fit       	     316	    377096 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/tail/Predict   	      36	   3273084 ns/op	    4644 B/op	       3 allocs/op
+BenchmarkKNNWorkload/one/Fit        	     345	    398920 ns/op	  364536 B/op	      19 allocs/op
+BenchmarkKNNWorkload/one/Predict    	      45	   2583631 ns/op	    4548 B/op	       3 allocs/op
+BenchmarkKNNWorkload/sixteen/Fit    	     348	    335749 ns/op	  364576 B/op	      19 allocs/op
+BenchmarkKNNWorkload/sixteen/Predict         	      21	   5282188 ns/op	    4987 B/op	       3 allocs/op
+BenchmarkKNNWorkload/larger/Fit              	     182	    652110 ns/op	  716792 B/op	      19 allocs/op
+BenchmarkKNNWorkload/larger/Predict          	      44	   2683688 ns/op	    2510 B/op	       3 allocs/op
+BenchmarkKNNWorkload/long/Fit                	     138	    866543 ns/op	  936696 B/op	      19 allocs/op
+BenchmarkKNNWorkload/long/Predict            	      39	   2926343 ns/op	    2558 B/op	       3 allocs/op
+BenchmarkKNNWorkload/widest/Fit              	     216	    553666 ns/op	  629240 B/op	      19 allocs/op
+BenchmarkKNNWorkload/widest/Predict          	      20	   5488110 ns/op	    5020 B/op	       3 allocs/op
+PASS
