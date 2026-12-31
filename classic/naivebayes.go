@@ -4,45 +4,9 @@ import (
 	"fmt"
 	"math"
 	"runtime"
-	"sync/atomic"
-)
 
-// nbPredictParallel runs body over the rows of x chunk-parallel across GOMAXPROCS (each
-// row is independent — jointRow only reads the immutable fitted params and body writes only
-// its own out index), so the result is bit-identical to the serial loop. Serial below a
-// small work threshold. Widths are pre-validated by the caller.
-//
-//perfscan:ignore PS3048,PS3061,PS6021 config struct field decl; no loop or runtime cost | config struct field decl; no runtime cost | verification-g
-func nbPredictParallel(n, feat int, body func(i int)) {
-	nw := runtime.GOMAXPROCS(0)
-	if nw <= 1 || n*feat < 1<<13 {
-		for i := 0; i < n; i++ {
-			body(i)
-		}
-		return
-	}
-	if nw > n {
-		nw = n
-	}
-	// Rows are CLAIMED in blocks rather than dealt in one equal chunk per worker. An equal split
-	// waits for the slowest chunk, and four of this host's twelve cores are efficiency cores
-	// (§PS3011). Both of that check's preconditions hold here: a claim's working set is the rows it
-	// covers, and the body allocates nothing per call.
-	const grain = 256 // rows per claim: large enough to amortize the atomic, small enough to balance
-	var next atomic.Int64
-	_ = parallelBuild(nw, func(int) error {
-		for {
-			lo := int(next.Add(grain)) - grain
-			if lo >= n {
-				return nil
-			}
-			hi := min(lo+grain, n)
-			for i := lo; i < hi; i++ {
-				body(i)
-			}
-		}
-	})
-}
+	"github.com/jxsl13/goai/internal/parallel"
+)
 
 // NBOption configures a [GaussianNB]. Options follow the functional-options
 // idiom (§C12) and are prefixed WithNB* so they never collide with the other
@@ -140,39 +104,43 @@ func (m *GaussianNB) Fit(x [][]float64, y []int) error {
 	// Compute global and per-class statistics together. Each feature still
 	// sees samples in input order, including both variance reductions.
 	counts := make([]int, nc)
-	theta, sigma := make([][]float64, nc), make([][]float64, nc)
-	means, variances := make([]float64, nc*d), make([]float64, nc*d)
-	for c := range nc {
-		theta[c] = means[c*d : (c+1)*d : (c+1)*d]
-		sigma[c] = variances[c*d : (c+1)*d : (c+1)*d]
-	}
+	// The native statistics kernels use a contiguous class stride of d.
+	params := nbMatrix(4*nc, d)
+	theta, sigma := params[:nc:nc], params[nc:2*nc:2*nc]
+	logNorm, invSigma := params[2*nc:3*nc:3*nc], params[3*nc:]
 	global := make([]float64, 2*d)
 	mean, variance := global[:d], global[d:]
-	for i, row := range x {
-		c := yi[i]
-		counts[c]++
-		tc := theta[c][:d]
-		for j, v := range row[:d] {
-			mean[j] += v
-			tc[j] += v
+	// Keep the fused count and mean pass on serial portable builds.
+	if d < 4 || !nbVectorFit && (d < 192 || n*d < 1<<18 || runtime.GOMAXPROCS(0) == 1 || parallel.Workers() == 1) {
+		for i, row := range x {
+			c := yi[i]
+			counts[c]++
+			tc := theta[c][:d]
+			for j, v := range row[:d] {
+				mean[j] += v
+				tc[j] += v
+			}
 		}
-	}
-	for j := range mean {
-		mean[j] /= float64(n)
-	}
-	for c, tc := range theta {
-		for j := range tc {
-			tc[j] /= float64(counts[c])
+		nbScaleMeans(mean, theta, counts, n, 0, d)
+		for i, row := range x {
+			c := yi[i]
+			tc, sc := theta[c][:d], sigma[c][:d]
+			for j, v := range row[:d] {
+				dv, dc := v-mean[j], v-tc[j]
+				variance[j] += dv * dv
+				sc[j] += dc * dc
+			}
 		}
-	}
-	for i, row := range x {
-		c := yi[i]
-		tc, sc := theta[c][:d], sigma[c][:d]
-		for j, v := range row[:d] {
-			dv := v - mean[j]
-			variance[j] += dv * dv
-			dc := v - tc[j]
-			sc[j] += dc * dc
+	} else {
+		for _, c := range yi {
+			counts[c]++
+		}
+		if n*d >= 1<<18 && d >= 192 {
+			parallel.Rows((d+63)/64, func(lo, hi int) {
+				nbFitBand(x, yi, counts, theta, sigma, mean, variance, lo*64, min(hi*64, d))
+			})
+		} else {
+			nbFitBand(x, yi, counts, theta, sigma, mean, variance, 0, d)
 		}
 	}
 	maxVar := 0.0
@@ -191,36 +159,15 @@ func (m *GaussianNB) Fit(x [][]float64, y []int) error {
 	}
 	epsilon := m.cfg.varSmoothing * maxVar
 
-	for c := 0; c < nc; c++ {
-		//perfscan:ignore PS4006 jointRow inner loop already 1-D hoisted rows
-		for j := 0; j < d; j++ {
-			//perfscan:ignore PS3016 jointRow already optimized unroll-and-jam
-			sigma[c][j] = sigma[c][j]/float64(counts[c]) + epsilon
-		}
-	}
-
 	logPrior := make([]float64, nc)
-	for c := 0; c < nc; c++ {
-		logPrior[c] = math.Log(float64(counts[c]) / float64(n))
-	}
-
-	// Cache the Gaussian log-normalisation constant −½·log(2πσ²) per (class,feature):
-	// it depends only on the fitted variance, so recomputing math.Log in jointRow for
-	// every query row (Predict/PredictProba/JointLogLikelihood) was n×nc×d redundant
-	// logs. Precomputing it here is bit-identical (same math.Log on the same σ²).
-	logNorm := make([][]float64, nc)
-	invSigma := make([][]float64, nc)
-	for c := 0; c < nc; c++ {
-		//perfscan:ignore PS2008,PS3064 resource-only out-slice alloc, no wallclock | jointRow already optimized; return indirection
-		logNorm[c] = make([]float64, d)
-		//perfscan:ignore PS2008,PS3064 resource-only alloc, no wallclock | jointRow already optimized unroll-and-jam
-		invSigma[c] = make([]float64, d)
-		//perfscan:ignore PS4006 jointRow already row-pointer-hoisted 1-D inner loop
-		for j := 0; j < d; j++ {
-			//perfscan:ignore PS3016 jointRow already optimized
-			logNorm[c][j] = -0.5 * math.Log(2*math.Pi*sigma[c][j])
-			//perfscan:ignore PS3016 jointRow already optimized
-			invSigma[c][j] = 1 / sigma[c][j] // reciprocal of the fitted variance, so jointRow multiplies instead of dividing per (class,feature,row)
+	for c := range nc {
+		count := float64(counts[c])
+		logPrior[c] = math.Log(count / float64(n))
+		for j, v := range sigma[c] {
+			smoothed := v/count + epsilon
+			sigma[c][j] = smoothed
+			logNorm[c][j] = -0.5 * math.Log(2*math.Pi*smoothed)
+			invSigma[c][j] = 1 / smoothed
 		}
 	}
 
@@ -239,8 +186,13 @@ func (m *GaussianNB) Fit(x [][]float64, y []int) error {
 // jointRow returns the unnormalised log-posterior log P(y)+Σ log N(xᵢ;μ,σ²) for
 // each class on one query row.
 func (m *GaussianNB) jointRow(row []float64) []float64 {
+	out := make([]float64, len(m.classes))
+	m.jointInto(row, out)
+	return out
+}
+
+func (m *GaussianNB) jointInto(row, out []float64) {
 	nc := len(m.classes)
-	out := make([]float64, nc)
 	// Unroll-and-jam the class loop by 2: each row[j] load feeds two independent
 	// per-class accumulators, while each class keeps its own contiguous theta/
 	// logNorm/invSigma row (locality preserved). Each ll_c still sums j ascending
@@ -271,15 +223,9 @@ func (m *GaussianNB) jointRow(row []float64) []float64 {
 		}
 		out[c] = ll
 	}
-	return out
 }
 
-// jointArgmax returns the predicted class label for one row — the argmax of the
-// per-class log-posterior — WITHOUT materialising the length-nc joint vector that
-// jointRow allocates per row. It runs the identical unroll-by-2 accumulation as
-// jointRow and folds in the argmax inline, scanning classes in ASCENDING order with
-// a strict `>` so the lowest label wins ties, exactly as Predict's argmax over the
-// jointRow vector did — bit-identical prediction, one fewer allocation per row.
+// jointArgmax handles a single query without allocating a score vector.
 func (m *GaussianNB) jointArgmax(row []float64) int {
 	nc := len(m.classes)
 	best, bestLL := 0, math.Inf(-1)
@@ -332,11 +278,7 @@ func (m *GaussianNB) JointLogLikelihood(x [][]float64) ([][]float64, error) {
 			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeat)
 		}
 	}
-	out := make([][]float64, len(x))
-	nbPredictParallel(len(x), m.nFeat, func(i int) {
-		out[i] = m.jointRow(x[i])
-	})
-	return out, nil
+	return m.scoreRows(x, false), nil
 }
 
 // Predict returns the predicted label (argmax log-posterior, ties to the lowest
@@ -352,9 +294,13 @@ func (m *GaussianNB) Predict(x [][]float64) ([]int, error) {
 		}
 	}
 	out := make([]int, len(x))
-	nbPredictParallel(len(x), m.nFeat, func(i int) {
-		out[i] = m.jointArgmax(x[i]) // inline argmax, no per-row joint-vector alloc
-	})
+	if len(x) < 4 {
+		for i, row := range x {
+			out[i] = m.jointArgmax(row)
+		}
+	} else {
+		m.scoreBatch(x, nil, out, false)
+	}
 	return out, nil
 }
 
@@ -372,29 +318,7 @@ func (m *GaussianNB) PredictProba(x [][]float64) ([][]float64, error) {
 			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeat)
 		}
 	}
-	out := make([][]float64, len(x))
-	nbPredictParallel(len(x), m.nFeat, func(i int) {
-		joint := m.jointRow(x[i])
-		mx := math.Inf(-1)
-		for _, ll := range joint {
-			if ll > mx {
-				mx = ll
-			}
-		}
-		var sum float64
-		//perfscan:ignore PS6008 verification-gap class; no throughput win
-		p := make([]float64, len(joint))
-		//perfscan:ignore PS3010 copyMatrix accessor-copy range; not hot
-		for c, ll := range joint {
-			p[c] = math.Exp(ll - mx)
-			sum += p[c]
-		}
-		for c := range p {
-			p[c] /= sum
-		}
-		out[i] = p
-	})
-	return out, nil
+	return m.scoreRows(x, true), nil
 }
 
 // Classes returns a copy of the sorted distinct labels seen during Fit; column j
@@ -421,4 +345,44 @@ func copyMatrix(a [][]float64) [][]float64 {
 		out[i] = append([]float64(nil), r...)
 	}
 	return out
+}
+
+func nbScaleMeans(mean []float64, theta [][]float64, counts []int, n, lo, hi int) {
+	for j := lo; j < hi; j++ {
+		mean[j] /= float64(n)
+	}
+	for c, row := range theta {
+		tc := row[lo:hi]
+		for j := range tc {
+			tc[j] /= float64(counts[c])
+		}
+	}
+}
+
+// Workers own disjoint features. Each reduction visits samples in input
+// order, and class counts are already available to all workers.
+func nbFitBand(x [][]float64, yi, counts []int, theta, sigma [][]float64, mean, variance []float64, lo, hi int) {
+	first := nbMeans(x, yi, theta, mean, lo, hi)
+	if first < hi {
+		for i, row := range x {
+			tc := theta[yi[i]]
+			for j := first; j < hi; j++ {
+				mean[j] += row[j]
+				tc[j] += row[j]
+			}
+		}
+	}
+	nbScaleMeans(mean, theta, counts, len(x), lo, hi)
+	first = nbVariances(x, yi, theta, sigma, mean, variance, lo, hi)
+	if first < hi {
+		for i, row := range x {
+			c := yi[i]
+			tc, sc := theta[c], sigma[c]
+			for j := first; j < hi; j++ {
+				dv, dc := row[j]-mean[j], row[j]-tc[j]
+				variance[j] += dv * dv
+				sc[j] += dc * dc
+			}
+		}
+	}
 }

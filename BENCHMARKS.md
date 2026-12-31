@@ -1260,6 +1260,14 @@ single-worker fits. Held-out probabilities differed from scikit-learn
 by less than 1.81e-7 across all cases.
 [Fit and probability benchmarks, errors and reproduction](internal/benchcompare/leadership/evidence/m2-softmax-20261231/README.md).
 
+### Gaussian naive Bayes
+
+At 12 workers on M2 Pro, predicting probabilities for 1024 rows with
+784 features and ten classes took 0.420 ms in GoAI, 8.055 ms with
+scikit-learn and 0.591 ms with a cached NumPy quadratic score. NumPy
+led on 32-class joint scores at 0.074 ms versus GoAI at 0.176 ms.
+[Fit, label, joint score and probability benchmarks](internal/benchcompare/leadership/evidence/m2-gnb-20261231/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6
