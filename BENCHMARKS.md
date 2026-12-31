@@ -1315,6 +1315,14 @@ with a dense input and 0.156 ms with the band prepacked. On the 512×512
 dense factorization GoAI took 2.915 ms and SciPy took 1.625 ms.
 [Factorization, repeated solves, inverse timings and residuals](internal/benchcompare/leadership/evidence/m2-lu-20261230/README.md).
 
+On M2 Pro at 12 workers, packing dense LU panels and sharing four
+forward-substitution rows reduced the 768×768 fresh solve from 6.967
+to 5.357 ms. Reusing the factor reduced solve time from 680 to 436 µs
+across builds. The independent reuse comparison took 435 µs in GoAI
+and 257 µs in SciPy. Packing the panel requires 192 KiB of scratch
+for this matrix.
+[LU benchmarks, allocation tradeoffs and accuracy](internal/benchcompare/leadership/evidence/m2-lu-tiles-20261231/README.md).
+
 ### Symmetric eigenpairs
 
 On M2 Pro at a 12-worker limit, full eigendecomposition of a 512×512

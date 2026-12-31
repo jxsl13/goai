@@ -128,17 +128,22 @@ func (f *LU) pivot(k, stop int) bool {
 		return false
 	}
 	if p != k {
-		a, b := m[k*n:][:n], m[p*n:][:n]
-		for j := range a {
-			a[j], b[j] = b[j], a[j]
-		}
-		f.piv[k], f.piv[p] = f.piv[p], f.piv[k]
-		if f.first != nil {
-			f.first[k], f.first[p] = f.first[p], f.first[k]
-		}
-		f.sign = -f.sign
+		f.swap(k, p)
 	}
 	return true
+}
+
+func (f *LU) swap(k, p int) {
+	m, n := f.lu, f.n
+	a, b := m[k*n:][:n], m[p*n:][:n]
+	for j := range a {
+		a[j], b[j] = b[j], a[j]
+	}
+	f.piv[k], f.piv[p] = f.piv[p], f.piv[k]
+	if f.first != nil {
+		f.first[k], f.first[p] = f.first[p], f.first[k]
+	}
+	f.sign = -f.sign
 }
 
 func (f *LU) factorBand(lower, upper int) bool {
@@ -172,30 +177,47 @@ func (f *LU) factorBand(lower, upper int) bool {
 	return true
 }
 
+func (f *LU) panelRows(start, end int) bool {
+	n, m := f.n, f.lu
+	singular := false
+	for k := start; k < end; k++ {
+		if !f.pivot(k, n) {
+			singular = true
+			continue
+		}
+		pivot := m[k*n:][:end]
+		for i := k + 1; i < n; i++ {
+			row := m[i*n:][:end]
+			mult := row[k] / pivot[k]
+			row[k] = mult
+			for j := k + 1; j < end; j++ {
+				row[j] -= mult * pivot[j]
+			}
+		}
+	}
+	return singular
+}
+
+// A packed 32-column panel pays for its transpose on larger matrices.
+const luPackMin = 128
+
 // Factor a panel with full row swaps. Apply the panel's eliminations
 // to the remaining columns only after all its pivots are known. Each
 // destination entry still receives its subtractions in increasing k.
 func (f *LU) factorDense() {
-	const block = 16
+	block := 16
+	var scratch []float64
+	if luPacked && f.n >= luPackMin {
+		block = 32
+		scratch = make([]float64, block*f.n)
+	}
 	n, m := f.n, f.lu
 	for start := 0; start < n; start += block {
-		end := min(n, start+block)
-		singular := false
-		for k := start; k < end; k++ {
-			if !f.pivot(k, n) {
-				singular = true
-				continue
-			}
-			pivot := m[k*n:][:end]
-			for i := k + 1; i < n; i++ {
-				row := m[i*n:][:end]
-				mult := row[k] / pivot[k]
-				row[k] = mult
-				for j := k + 1; j < end; j++ {
-					row[j] -= mult * pivot[j]
-				}
-			}
+		if luPacked && n-start < luPackMin {
+			block = 8
 		}
+		end := min(n, start+block)
+		singular := f.factorPanel(start, end, scratch)
 		if end == n {
 			break
 		}
@@ -216,8 +238,24 @@ func (f *LU) factorDense() {
 			}
 			subtractRows(dst, m[start*n+end:], weights, n, 1, stop-start)
 		}
-		for i := start + 1; i < end; i++ {
-			update(i, i)
+		// Solve the top rows of U from completed groups, then apply
+		// the dependencies inside each group in increasing pivot order.
+		i := start
+		if !singular && n-end >= 8 && luPacked {
+			for ; i+4 <= end; i += 4 {
+				if i > start {
+					luRows4(m, n, start, end, i)
+				}
+				for r := i + 1; r < i+4; r++ {
+					dst := m[r*n+end:][:n-end]
+					for k := i; k < r; k++ {
+						bidiagAdd(dst, m[k*n+end:][:n-end], -m[r*n+k])
+					}
+				}
+			}
+		}
+		for r := max(i, start+1); r < end; r++ {
+			update(r, r)
 		}
 		run := func(lo, hi int) {
 			i := end + lo
@@ -230,8 +268,9 @@ func (f *LU) factorDense() {
 				update(i, end)
 			}
 		}
-		if (n-end)*(n-end)*block >= 1<<17 {
-			parallel.Rows(n-end, run)
+		if (n-end)*(n-end)*block >= luUpdateThreshold {
+			// Assign complete groups of four. Only the last worker has a tail.
+			parallel.Rows((n-end+3)/4, func(lo, hi int) { run(lo*4, min(n-end, hi*4)) })
 		} else {
 			run(0, n-end)
 		}
@@ -321,7 +360,11 @@ func (f *LU) solve(b *tensor.Tensor) (*tensor.Tensor, error) {
 func (f *LU) substitute(out []float64, cols int) {
 	n := f.n
 	if cols == 1 {
-		for i := range n {
+		i := 0
+		if f.first == nil && n >= 32 {
+			i = f.forwardColumn(out, 1)
+		}
+		for ; i < n; i++ {
 			start := 0
 			if f.first != nil {
 				start = f.first[i]
@@ -342,7 +385,17 @@ func (f *LU) substitute(out []float64, cols int) {
 		return
 	}
 	run := func(lo, hi int) {
-		for i := range n {
+		i := 0
+		if f.first == nil && n >= 32 {
+			if hi-lo <= 3 {
+				for j := lo; j < hi; j++ {
+					i = f.forwardColumn(out[j:], cols)
+				}
+			} else {
+				i = f.forwardTiles(out, cols, lo, hi)
+			}
+		}
+		for ; i < n; i++ {
 			start := 0
 			if f.first != nil {
 				start = f.first[i]
@@ -413,4 +466,30 @@ func squareN(a *tensor.Tensor) (int, error) {
 		return 0, fmt.Errorf("linalg: empty matrix")
 	}
 	return a.Shape()[0], nil
+}
+
+// Forward substitution can update four rows from the same completed
+// prefix before applying their within-group dependencies.
+func (f *LU) forwardColumn(out []float64, stride int) int {
+	i, n := 0, f.n
+	for ; i+4 <= n; i += 4 {
+		x := out[i*stride:]
+		a, b, c, d := x[0], x[stride], x[2*stride], x[3*stride]
+		p, q, r, s := f.lu[i*n:][:n], f.lu[(i+1)*n:][:n], f.lu[(i+2)*n:][:n], f.lu[(i+3)*n:][:n]
+		for j := range i {
+			v := out[j*stride]
+			a -= p[j] * v
+			b -= q[j] * v
+			c -= r[j] * v
+			d -= s[j] * v
+		}
+		b -= q[i] * a
+		c -= r[i] * a
+		d -= s[i] * a
+		c -= r[i+1] * b
+		d -= s[i+1] * b
+		d -= s[i+2] * c
+		x[0], x[stride], x[2*stride], x[3*stride] = a, b, c, d
+	}
+	return i
 }

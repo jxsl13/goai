@@ -17,6 +17,7 @@ type luCase struct {
 }
 
 var luCases = []luCase{
+	{"pair", 96, 2, 95}, {"triple", 384, 3, 383}, {"tail", 513, 17, 512}, {"block", 512, 64, 511},
 	{"small", 32, 1, 31}, {"odd", 131, 5, 130}, {"dense", 512, 8, 511}, {"large", 768, 1, 767}, {"many", 256, 128, 255}, {"band", 512, 16, 7}, {"diagonal", 512, 1, 0},
 }
 
