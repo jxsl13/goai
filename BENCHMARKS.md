@@ -1355,6 +1355,13 @@ NumPy led at 21.242 ms versus 44.724 ms in GoAI. Fitting 20 PCA
 components to 512×128 data improved from 1.559 to 1.358 ms.
 [Eigenpair comparisons, PCA timings and residuals](internal/benchcompare/leadership/evidence/m2-eigen-20261231/README.md).
 
+A later M2 Pro run with batched eigenvector construction reduced
+the 512×512 dense full solve from 38.97 to 28.59 ms at 12 workers.
+A separate comparison measured 28.81 ms in GoAI, 31.60 ms in SciPy
+and 21.25 ms in NumPy. Top 32 took 20.83 ms in GoAI and 18.56 ms
+in SciPy. The full solve used about 720 KiB more scratch space.
+[Paired solves, PCA fits and external comparisons](internal/benchcompare/leadership/evidence/m2-eigen-panels-20261231/README.md).
+
 ### Wide PCA fitting
 
 At 12 workers on M2 Pro, fitting ten components to 32×1024 data took
