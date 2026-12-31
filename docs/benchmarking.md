@@ -15,6 +15,69 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Long-sequence RetNet training on Apple M2 Pro, 2026-12-31
+
+FP32 retention for 4096 tokens at key and value width 16 fell from
+**97.24 to 0.385 ms** for the forward pass and all three gradients on
+eight workers. This was 253× faster than the previous GoAI kernel and
+4.45× faster than the best of five eager PyTorch CPU implementations
+on that fixture. At 1024 tokens and width 8 the respective speedups
+were 100× and 13.25×. Shorter or wider heads favored PyTorch in several
+cases, particularly on one worker.
+
+The CPU profile concentrated in the backward pass over causal pairs.
+For each time step the new path updates a state with the decayed previous
+state plus the outer product of the current key and value. Multiplying
+the query by that state yields the output. The query gradient uses the
+same scan with permuted inputs. The key and value gradients use that scan
+in reverse. All three gradients are independent and share a worker dispatch.
+
+For fixed widths this makes training linear in sequence length. Each
+worker maintains eight output columns in FP64, narrowing only on store.
+At 512 × 64 × 64 the eight-worker pilot measured 750 µs with four-column
+Go loops, 825 µs with eight-column Go loops and 362 µs with eight-column
+ARM64 vectors. Partial columns and odd contraction widths use Go.
+
+The scan runs for finite FP32 inputs with at least 128 tokens, positive
+widths up to 4096 and a smaller width at most half the token count.
+Other shapes, FP64 and nonfinite inputs keep the pairwise implementation.
+Reassociation can change low bits. In a separate comparison the outputs
+and gradients for all nine fixtures matched dense FP64 PyTorch rounded
+to FP32. Tests include offset inputs, decay endpoints, finite differences
+and scalar versus vector checks across time blocks.
+
+| Tokens × key × value | Workers | Prior GoAI ms | Updated GoAI ms | Best PyTorch ms |
+|---|---:|---:|---:|---:|
+| 64 × 32 × 32 (control) | 8 | 0.184 | 0.157 | 0.054 |
+| 128 × 64 × 64 | 8 | 0.531 | 0.168 | 0.063 |
+| 512 × 64 × 64 | 8 | 6.620 | 0.369 | 0.383 |
+| 1024 × 64 × 128 | 1 | 165.187 | 5.718 | 0.673 |
+| 1024 × 64 × 128 | 8 | 40.582 | 1.249 | 1.233 |
+| 2048 × 32 × 32 | 8 | 49.697 | 0.509 | 1.269 |
+| 4096 × 16 × 16 | 1 | 401.141 | 0.800 | 1.069 |
+| 4096 × 16 × 16 | 8 | 97.238 | 0.385 | 1.713 |
+| 1024 × 8 × 8 | 8 | 3.908 | 0.039 | 0.516 |
+
+M2 Pro, Darwin arm64, Go 1.27.5 without CGO and PyTorch 2.12.1 CPU.
+The [raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-retention-20261231/timings.csv)
+cover eight interleaved rounds reversing order each round. Each sample
+uses two calls for the old binary, dense PyTorch and cumulative sums,
+and eight for updated GoAI and chunked PyTorch. The table uses the
+lowest PyTorch median across dense causal matrix products, chunked
+matrix products at 32, 64 and 128 tokens, and scaled cumulative sums.
+PyTorch masks and decay factors are precomputed outside the timer.
+All variants use identical FP32 inputs, decay 0.96875 and nonuniform
+cotangents. This is one retention head with autograd. Python dispatch
+contributes to the small-head results. Model projections, optimizer
+steps and GPU kernels are excluded.
+
+Copy `autograd/retention_training_bench_test.go` to a checkout of
+`ef8bc90e6`. Build both revisions with `CGO_ENABLED=0 go test -c ./autograd`
+and also build the updated revision with `GOEXPERIMENT=simd`. Run the
+[comparison driver](../internal/benchcompare/retention_training_compare.py)
+from the updated repository root with absolute binary paths in baseline,
+updated and updated SIMD order.
+
 ## Mamba selective scan on Apple M2 Pro, 2026-12-31
 
 With eight workers, a 256-token mixed-precision selective scan with

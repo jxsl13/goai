@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added linear-time forward and backward scans for long FP32 RetNet sequences on CPU. A 4096-token retention head of width 16 fell from 97.24 to 0.385 ms on eight M2 Pro workers. [Retention measurements](docs/benchmarking.md#long-sequence-retnet-training-on-apple-m2-pro-2026-12-31)
+
 - Accelerated Mamba training with mixed FP32 and FP64 inputs. A 128-token mixed block forward and backward pass fell from 16.82 to 2.34 ms on eight M2 Pro workers. Mixed gradient accumulation now uses channel groups. [Selective scan measurements](docs/benchmarking.md#mamba-selective-scan-on-apple-m2-pro-2026-12-31)
 
 - Batched ARM64 RWKV exponentials and grouped training gradients by adjacent channels. On M2 Pro, FP32 WKV forward and backward at 512 × 1024 fell from 6.43 to 2.49 ms. [RWKV measurements](docs/benchmarking.md#batched-rwkv-exponentials-on-apple-m2-pro-2026-12-31)

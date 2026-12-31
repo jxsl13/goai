@@ -580,11 +580,12 @@ func retentionKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend
 		return nil, fmt.Errorf("cpu: retention gamma %g out of [0,1]", g)
 	}
 	out := tensor.NewOn(ctx.Device(), q.Dtype(), tensor.Shape{l, dv})
-	decay := decayTable(g, l)
-	// §T602-style devirtualization: concrete []T slices so every access inlines,
-	// instead of the f64at/f64set per-element closures. f64 accumulation + op order
-	// unchanged → parity within ulps (§V9). Q,K,V,out share one dtype.
 	qc, kc, vc := q.Contiguous(), k.Contiguous(), v.Contiguous()
+	if retentionScanEligible(l, dk, dv, g, qc, kc, vc) {
+		retentionScanForward(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32(), l, dk, dv, g)
+		return []*tensor.Tensor{out}, nil
+	}
+	decay := decayTable(g, l)
 	switch q.Dtype() {
 	case tensor.F32:
 		retentionFwd(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32(), l, dk, dv, decay)
@@ -690,18 +691,20 @@ func retentionBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs
 	}
 	l, kd := q.Shape()[0], q.Shape()[1]
 	vd := v.Shape()[1]
-	if k.Shape()[0] != l || g.Shape()[0] != l || k.Shape()[1] != kd || g.Shape()[1] != vd {
+	if k.Shape()[0] != l || v.Shape()[0] != l || g.Shape()[0] != l || k.Shape()[1] != kd || g.Shape()[1] != vd {
 		return nil, fmt.Errorf("cpu: retention-backward needs Q,K [L,dk], V,dO [L,dv]; got Q%v K%v V%v dO%v", q.Shape(), k.Shape(), v.Shape(), g.Shape())
 	}
 	pa, _ := attrs.(backend.RetentionAttrs)
-	decay := decayTable(pa.Gamma, l)
 	dq := tensor.NewOn(ctx.Device(), q.Dtype(), q.Shape())
 	dK := tensor.NewOn(ctx.Device(), k.Dtype(), k.Shape())
 	dV := tensor.NewOn(ctx.Device(), v.Dtype(), v.Shape())
-	// §T602-style devirtualization: concrete []T slices with direct indexed access
-	// replace the f64at/f64set per-element closures. f64 accumulation + per-pass
-	// op order unchanged → parity within ulps (§V9/§V10). Q,K,V,dO,dQ,dK,dV share dtype.
 	qc, kc, vc, gc := q.Contiguous(), k.Contiguous(), v.Contiguous(), g.Contiguous()
+	if retentionScanEligible(l, kd, vd, pa.Gamma, qc, kc, vc, gc) {
+		retentionScanBackward(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), gc.Storage().F32(),
+			dq.Storage().F32(), dK.Storage().F32(), dV.Storage().F32(), l, kd, vd, pa.Gamma)
+		return []*tensor.Tensor{dq, dK, dV}, nil
+	}
+	decay := decayTable(pa.Gamma, l)
 	switch q.Dtype() {
 	case tensor.F32:
 		retentionBwd(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), gc.Storage().F32(),

@@ -1,0 +1,69 @@
+#include "textflag.h"
+
+// Four FP64 pairs hold eight independent columns. K and V are widened
+// FP32 values, so K*V is exact before adding the decayed previous state.
+#define UPDATE(lane) \
+	VLD1 (R11), [V8.D2, V9.D2, V10.D2, V11.D2]; \
+	VDUP V17.D[lane], V18.D2; \
+	VDUP V16.D[lane], V19.D2; \
+	VFMUL V18.D2, V4.D2, V12.D2; \
+	VFMUL V18.D2, V5.D2, V13.D2; \
+	VFMUL V18.D2, V6.D2, V14.D2; \
+	VFMUL V18.D2, V7.D2, V15.D2; \
+	VFMLA V20.D2, V8.D2, V12.D2; \
+	VFMLA V20.D2, V9.D2, V13.D2; \
+	VFMLA V20.D2, V10.D2, V14.D2; \
+	VFMLA V20.D2, V11.D2, V15.D2; \
+	VFMLA V19.D2, V12.D2, V0.D2; \
+	VFMLA V19.D2, V13.D2, V1.D2; \
+	VFMLA V19.D2, V14.D2, V2.D2; \
+	VFMLA V19.D2, V15.D2, V3.D2; \
+	VST1.P [V12.D2, V13.D2, V14.D2, V15.D2], 64(R11)
+
+TEXT ·retentionEightNEON(SB), NOSPLIT, $0-80
+	MOVD q+0(FP), R0
+	MOVD k+8(FP), R1
+	MOVD v+16(FP), R2
+	MOVD out+24(FP), R3
+	MOVD state+32(FP), R4
+	MOVD rows+40(FP), R5
+	MOVD pairs+48(FP), R6
+	MOVD qstep+56(FP), R7
+	MOVD vstep+64(FP), R8
+	FMOVD gamma+72(FP), F20
+	VDUP V20.D[0], V20.D2
+row:
+	MOVD R0, R9
+	MOVD R1, R10
+	MOVD R4, R11
+	MOVD R6, R12
+	VLD1 (R2), [V21.S4, V22.S4]
+	VFCVTL V21.S2, V4.D2
+	VFCVTL2 V21.S4, V5.D2
+	VFCVTL V22.S2, V6.D2
+	VFCVTL2 V22.S4, V7.D2
+	VMOVI $0, V0.B16
+	VMOVI $0, V1.B16
+	VMOVI $0, V2.B16
+	VMOVI $0, V3.B16
+pair:
+	VLD1.P 8(R9), [V16.S2]
+	VLD1.P 8(R10), [V17.S2]
+	VFCVTL V16.S2, V16.D2
+	VFCVTL V17.S2, V17.D2
+	UPDATE(0)
+	UPDATE(1)
+	SUBS $1, R12, R12
+	BNE pair
+	VFCVTN V0.D2, V21.S2
+	VFCVTN2 V1.D2, V21.S4
+	VFCVTN V2.D2, V22.S2
+	VFCVTN2 V3.D2, V22.S4
+	VST1 [V21.S4, V22.S4], (R3)
+	ADD R7, R0, R0
+	ADD R7, R1, R1
+	ADD R8, R2, R2
+	ADD R8, R3, R3
+	SUBS $1, R5, R5
+	BNE row
+	RET
