@@ -5,6 +5,7 @@ import (
 	"runtime"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/distill"
 	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -75,17 +76,10 @@ func distillKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 		(in[0].Dtype() == tensor.F32 || runtime.GOARCH == "arm64" && in[0].Dtype() == tensor.F64) &&
 		in[0].Ndim() == 2 && in[1].Ndim() == 2 {
 		zs, zt := in[0], in[1]
-		b, c := zs.Shape()[0], zs.Shape()[1]
 		pa, _ := attrs.(backend.DistillAttrs)
 		temp := pa.WithDefaults().Temperature
-		if b > 0 && zt.Shape().Equal(zs.Shape()) && temp > 0 {
-			s, t := zs.Contiguous().Storage(), zt.Contiguous().Storage()
-			var loss float64
-			if zs.Dtype() == tensor.F32 {
-				loss = distillExact(s.F32(), t.F32(), b, c, temp)
-			} else {
-				loss = distillExact(s.F64(), t.F64(), b, c, temp)
-			}
+		if zs.Shape()[0] > 0 && zt.Shape().Equal(zs.Shape()) && temp > 0 {
+			loss := distillExact(zs, zt, nil, temp)
 			out := tensor.NewOn(ctx.Device(), zs.Dtype(), tensor.Shape{})
 			out.SetF64(loss)
 			return []*tensor.Tensor{out}, nil
@@ -94,17 +88,62 @@ func distillKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 	return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpDistill, in, attrs)
 }
 
-// Compute each KL contribution independently, preserving the reference
-// order both within each vocabulary and across training rows.
-func distillExact[T float32 | float64](student, teacher []T, rows, width int, temp float64) float64 {
+// DistillLossAndGrad computes a terminal distillation loss and its unit-seeded
+// student gradient. Return nils to request the ordinary tape for other modes.
+func (b *Backend) DistillLossAndGrad(student, teacher *tensor.Tensor, temp float64) (*tensor.Tensor, *tensor.Tensor) {
+	if b != std || student == nil || teacher == nil || student.Ndim() != 2 || !student.Shape().Equal(teacher.Shape()) ||
+		student.Device().Kind() != tensor.KindCPU || teacher.Device().Kind() != tensor.KindCPU ||
+		student.Dtype() != teacher.Dtype() || !(temp > 0) {
+		return nil, nil
+	}
+	dt := student.Dtype()
+	if dt != tensor.F32 && (dt != tensor.F64 || vexpF64Fast || runtime.GOARCH != "arm64") {
+		return nil, nil
+	}
+	rows, width := student.Shape()[0], student.Shape()[1]
+	if rows == 0 || width == 0 {
+		return nil, nil
+	}
+	grad := tensor.New(dt, student.Shape())
+	v := distillExact(student, teacher, grad, temp)
+	return tensor.Full(dt, tensor.Shape{}, v), grad
+}
+
+func distillExact(student, teacher, grad *tensor.Tensor, temp float64) float64 {
+	rows, width := student.Shape()[0], student.Shape()[1]
+	s, so, ss := distill.Rows(student)
+	t, to, ts := distill.Rows(teacher)
+	if student.Dtype() == tensor.F32 {
+		var dst []float32
+		if grad != nil {
+			dst = grad.Storage().F32()
+		}
+		return distillRows(s.F32()[so:], t.F32()[to:], dst, ss, ts, rows, width, temp)
+	}
+	var dst []float64
+	if grad != nil {
+		dst = grad.Storage().F64()
+	}
+	return distillRows(s.F64()[so:], t.F64()[to:], dst, ss, ts, rows, width, temp)
+}
+
+// Preserve the reference order within each vocabulary and across training rows.
+func distillRows[T float32 | float64](student, teacher, grad []T, ss, ts, rows, width int, temp float64) float64 {
+	scale := temp / float64(rows)
 	contrib := make([]float64, rows)
 	parallelWork(rows, 16*width, func(lo, hi int) {
 		buf := getF64Raw(2 * width)
 		defer putF64(buf)
 		p, q := (*buf)[:width], (*buf)[width:]
 		for i := lo; i < hi; i++ {
-			simd.TemperatureSoftmaxExact(p, teacher[i*width:][:width], temp)
-			simd.TemperatureSoftmaxExact(q, student[i*width:][:width], temp)
+			simd.TemperatureSoftmaxExact(p, teacher[i*ts:][:width], temp)
+			simd.TemperatureSoftmaxExact(q, student[i*ss:][:width], temp)
+			// distillKL overwrites q. Write the derivative first, with
+			// exactly the same FP64 arithmetic as the tape's VJP.
+			if grad != nil {
+				dst := grad[i*width:][:width]
+				distill.StudentGradient(dst, q, p, scale)
+			}
 			contrib[i] = temp * temp * distillKL(p, q)
 		}
 	})

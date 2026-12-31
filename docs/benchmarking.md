@@ -15,6 +15,69 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## One-pass distillation on Apple M2 Pro, 2026-12-31
+
+For a frozen teacher and 256 × 50000 padded FP32 logits, loss and student
+gradient took **44.87 ms before, 30.56 ms on the updated tape and 23.27 ms
+with the one-pass helper**. Allocations fell from 264.04 MB to 54.42 MB
+and 52.81 MB respectively. Eager PyTorch took 25.13 ms with autograd
+and 22.74 ms with an explicit derivative.
+
+Use `nn.DistillLossAndGrad` when distillation is the terminal objective.
+It returns detached loss and gradient tensors and leaves the caller's tape
+untouched. Given student logits recorded on the tape, the training step
+can propagate that gradient directly to the student parameters.
+
+```go
+loss, seed, err := nn.DistillLossAndGrad(tape.Context(), logits, teacher, 2)
+if err != nil {
+    return nil, err
+}
+if err = tape.BackwardOnceGrad(logits, seed, student.Params()); err != nil {
+    return nil, err
+}
+return loss, nil
+```
+
+For combined objectives or a scaled loss seed, keep using `nn.DistillLoss`.
+The regular backward pass now normalizes each pair of exponentials as
+it computes the gradient and reuses bounded worker buffers. Both paths
+can read offset rows directly when vocabulary entries are consecutive.
+The new helper writes the unit-seeded gradient before the KL calculation
+overwrites the student probabilities. This avoids computing both softmax
+rows again. It uses the CPU kernel for matching host FP32 logits and
+ARM64 FP64 logits on CPU or BLAS. Explicit routing and other cases use
+a private tape.
+
+| Shape and layout | Prior tape, ms | Updated tape, ms | One pass, ms | PyTorch autograd, ms | PyTorch direct, ms |
+|---|---:|---:|---:|---:|---:|
+| FP32 128 × 8192 | 3.37 | 3.11 | 2.33 | 2.81 | 2.45 |
+| FP32 256 × 50000 | 31.58 | 29.52 | 21.18 | 24.43 | 22.81 |
+| FP64 128 × 8192 | 3.35 | 3.07 | 2.33 | 4.74 | 4.39 |
+| FP64 64 × 32768 | 6.73 | 6.15 | 4.42 | 8.91 | 8.45 |
+| Padded FP32 128 × 8192 | 4.72 | 3.24 | 2.30 | 2.61 | 2.38 |
+| Padded FP32 256 × 50000 | 44.87 | 30.56 | 23.27 | 25.13 | 22.74 |
+
+M2 Pro, Darwin arm64, Go 1.27.5 without CGO, PyTorch 2.12.1 eager CPU,
+eight workers. [Repeat medians](../internal/benchcompare/leadership/evidence/m2-distill-gradient-20261231/timings.csv)
+cover eight alternating rounds of four calls per sample with temperature
+2, identical logits and 64 extra columns per padded row. Timing excludes
+model evaluation and optimizer updates. PyTorch uses native KL and
+log-softmax with either autograd or the analytic student gradient.
+Both runs overlapped other CPU work. Small differences are inconclusive.
+The [first run](../internal/benchcompare/leadership/evidence/m2-distill-gradient-20261231/contended.csv)
+had a 5% slowdown on the updated dense 128 × 8192 FP32 tape. The repeat
+had up to 15% slower dense tape medians in the experimental SIMD build.
+The one-pass helper improved over the prior tape in all measured cases
+in both builds and runs.
+
+For reproduction copy `nn/distill_training_bench_test.go` to a checkout of
+`40da955d9`. Build both revisions with `CGO_ENABLED=0 go test -c ./nn`
+and repeat with `GOEXPERIMENT=simd`. Run the
+[comparison driver](../internal/benchcompare/distill_gradient_compare.py)
+from the updated repository root with absolute binary paths in default
+before, default after, SIMD before, SIMD after order.
+
 ## Distillation logarithms on Apple M2 Pro, 2026-12-31
 
 With eight workers, the FP64 temperature-scaled loss and student gradient
