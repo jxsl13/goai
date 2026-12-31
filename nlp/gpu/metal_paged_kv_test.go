@@ -2079,7 +2079,7 @@ func TestQwen3SecondTileScores(t *testing.T) {
 }
 
 func TestQwen3ProjectionTailScores(t *testing.T) {
-	checkQwen3PromptScores(t, []int{32, 33, 34, 35, 48, 49, 50})
+	checkQwen3PromptScores(t, []int{24, 25, 26, 27, 32, 33, 34, 35, 40, 41, 42, 48, 49, 50, 56, 57, 58})
 }
 
 func checkQwen3PromptScores(t *testing.T, widths []int) {

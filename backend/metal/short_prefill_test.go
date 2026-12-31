@@ -38,7 +38,7 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 	}
 	if device == "Apple M2 Pro" {
 		// 1,031 outputs leave an incomplete stripe and a ragged final matrix row tile.
-		cases = append(cases, testShape{gguf.Q4_K, syntheticQ4K, 2048, 1031, "qmatmul.short.q4_k.striped", []int{25, 31, 32}})
+		cases = append(cases, testShape{gguf.Q4_K, syntheticQ4K, 2048, 1031, "qmatmul.short.q4_k.striped", []int{25, 26, 27, 31, 32}})
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -345,13 +345,17 @@ func BenchmarkMappedProjectionTails(b *testing.B) {
 				k, n, count = 4096, 12288, 5
 			}
 			weights, _ := coldProjectionWeights(b, format, k, n, count)
-			input := make([]float32, 51*k)
+			input := make([]float32, 59*k)
 			for i := range input {
 				input[i] = float32(i*37%509-254) / 1024
 			}
 			x := profileBuffer(b, input)
-			y := profileBuffer(b, make([]float32, 51*n))
-			for _, rows := range []int{8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 32, 33, 34, 35, 48, 49, 50, 51} {
+			y := profileBuffer(b, make([]float32, 59*n))
+			for _, rows := range []int{
+				8, 9, 10, 11, 12, 13, 16, 17, 18, 19,
+				24, 25, 26, 27, 32, 33, 34, 35, 40, 41, 42, 43,
+				48, 49, 50, 51, 56, 57, 58, 59,
+			} {
 				b.Run(fmt.Sprint(rows), func(b *testing.B) {
 					run := func() {
 						r, err := (metal.Backend{}).NewDecodeRecorder()
@@ -435,6 +439,13 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			for i := range input {
 				input[i] = float32((i*37+i/17*13)%509-254) / 1024
 			}
+			wideTail := func(rows int) bool {
+				switch rows {
+				case 25, 26, 33, 34, 41, 42, 49, 57:
+					return tc.qt != gguf.Q5_K
+				}
+				return false
+			}
 			project := func(x []float32) []float32 {
 				t.Helper()
 				m := len(x) / k
@@ -458,6 +469,9 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				}
 				packs := 0
 				for _, event := range profile.Events {
+					if wideTail(m) && event.Label == "qmatmul.short.q4_k.striped" {
+						t.Fatalf("%d rows: mapped tail was split across stripes", m)
+					}
 					if event.Label == "qmatmul.short.pack" || event.Label == "qmatmul.q5_k.matrix.pack" {
 						packs++
 					}
@@ -494,9 +508,8 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				got := project(input[:rows*k])
 				// The packed tail precedes the full tiles. Isolate it without
 				// changing the pipeline or its floating-point reduction order.
-				wideTail := tc.qt != gguf.Q5_K && (rows == 33 || rows == 34 || rows == 49)
 				full := rows - rows%8
-				if rows == 17 || rows == 18 || wideTail {
+				if rows == 17 || rows == 18 || wideTail(rows) {
 					isolated := make([]float32, rows*k)
 					copy(isolated[full*k:], input[full*k:rows*k])
 					tail := project(isolated)
@@ -514,7 +527,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 					metal.CheckProjectionTail(t, tc.qt, raw, input[(rows-1)*k:rows*k], got[start:])
 					got = got[:start]
 				}
-				if wideTail || k == 4096 && (rows == 10 || rows == 18) {
+				if wideTail(rows) || k == 4096 && (rows == 10 || rows == 18) {
 					for row := full; row < rows; row++ {
 						metal.CheckProjectionTail(t, tc.qt, raw, input[row*k:(row+1)*k], got[row*n:(row+1)*n])
 					}
@@ -529,7 +542,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			if aligned {
 				// These widths also qualify for row-major expansion.
 				// Check both output grids at the direct crossover.
-				for _, rows := range []int{33, 34, 49, 128} {
+				for _, rows := range []int{25, 26, 27, 33, 34, 41, 42, 49, 57, 58, 128} {
 					check(rows)
 				}
 				return
@@ -545,7 +558,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				check(rows)
 			}
 			// Ragged output widths cannot use the row-major MPS path.
-			for _, rows := range []int{129, 159, 161, 162, 177, 191, 224, 255, 256, 257, 511} {
+			for _, rows := range []int{129, 130, 153, 154, 159, 161, 162, 169, 170, 177, 185, 191, 224, 255, 256, 257, 511} {
 				check(rows)
 			}
 		})
