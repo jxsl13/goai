@@ -300,14 +300,21 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 	errs := make([]error, k)
 	// One disjoint, capacity-capped row per sample, reused across EM steps.
 	resp := gmmRows(n, k)
-	for i := range resp {
-		if k == 1 {
-			resp[i][0] = 1
-		} else {
-			resp[i][labels[i]] = 1
+	groups := newGMMGroups(x, k)
+	var initial *gmmGroups
+	if groups != nil {
+		defer groups.release()
+		initial = groups.initial(x, resp, labels)
+	} else {
+		for i := range resp {
+			if k == 1 {
+				resp[i][0] = 1
+			} else {
+				resp[i][labels[i]] = 1
+			}
 		}
 	}
-	if err := m.mStep(x, resp, centered, errs); err != nil {
+	if err := m.mStepGroups(x, resp, centered, errs, initial); err != nil {
 		return err
 	}
 
@@ -336,7 +343,7 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 			m.converged = true
 			break
 		}
-		if err := m.mStep(x, resp, centered, errs); err != nil {
+		if err := m.mStepGroups(x, resp, centered, errs, groups.active(x, resp)); err != nil {
 			return err
 		}
 		if iter > 1 && math.Abs(meanLL-prevLL) < m.cfg.tol {
@@ -440,16 +447,25 @@ func gmmRows(n, d int) [][]float64 {
 	return rows
 }
 
+func (m *GaussianMixture) mStep(x, resp, centered [][]float64, errs []error) error {
+	return m.mStepGroups(x, resp, centered, errs, nil)
+}
+
 // Each component has independent means and covariance, so a worker can
 // finish both before the next barrier. Within a component every sum still
 // follows input order. The first failing component wins, in index order.
-func (m *GaussianMixture) mStep(x, resp, centered [][]float64, errs []error) error {
+func (m *GaussianMixture) mStepGroups(x, resp, centered [][]float64, errs []error, groups *gmmGroups) error {
 	n, d, k := len(x), m.nFeat, m.cfg.k
 	work := func(lo, hi int) {
 		for c := lo; c < hi; c++ {
+			samples, weights := x, resp
+			if groups != nil {
+				start, end := groups.offsets[c], groups.offsets[c+1]
+				samples, weights = groups.rows[start:end], groups.weights[start:end]
+			}
 			mean := m.Means[c]
 			clear(mean)
-			sum := gmmMoment(mean, nil, x, resp, c)
+			sum := gmmMoment(mean, nil, samples, weights, c)
 			inv := 1 / (sum + 1e-300)
 			for j := range mean {
 				mean[j] *= inv
@@ -457,9 +473,9 @@ func (m *GaussianMixture) mStep(x, resp, centered [][]float64, errs []error) err
 			m.Weights[c] = sum / float64(n)
 			clear(m.cov[c])
 			if m.cfg.covariance == GMMDiag {
-				errs[c] = m.updateDiag(x, resp, c, inv)
+				errs[c] = m.updateDiag(samples, weights, c, inv)
 			} else {
-				errs[c] = m.updateFull(x, resp, c, inv, centered[c])
+				errs[c] = m.updateFull(samples, weights, c, inv, centered[c])
 			}
 		}
 	}

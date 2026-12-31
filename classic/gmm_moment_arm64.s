@@ -14,8 +14,8 @@ TEXT ·gmmMomentRows(SB), NOSPLIT, $0-64
 	MOVD c+48(FP), R6
 	FMOVD ZR, F16
 	// Amortize each sum load over four rows, keeping the additions
-	// in observation order. Odd widths and variance use the tail loop.
-	CBNZ R1, row
+	// in observation order. Unaligned widths use the tail loop.
+	CBNZ R1, varianceCheck
 	TST $7, R5
 	BNE row
 	CMP $4, R4
@@ -71,6 +71,63 @@ features:
 	SUB $4, R4
 	CMP $4, R4
 	BGE group
+	CBZ R4, done
+	B row
+
+// For aligned widths, share the mean and variance accumulators across
+// two observations. Round each weighted difference before multiplying.
+varianceCheck:
+	TST $7, R5
+	BNE row
+	CMP $2, R4
+	BLT row
+variancePair:
+	MOVD.P 24(R2), R7
+	MOVD.P 24(R2), R8
+	MOVD.P 24(R3), R9
+	MOVD.P 24(R3), R10
+	ADD R6<<3, R9
+	ADD R6<<3, R10
+	VLD1R (R9), [V25.D2]
+	VLD1R (R10), [V26.D2]
+	MOVD R0, R9
+	MOVD R1, R11
+	MOVD R5, R10
+varianceFeatures:
+	VLD1.P 64(R7), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P 64(R8), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1.P 64(R11), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1 (R9), [V12.D2, V13.D2, V14.D2, V15.D2]
+	VFSUB V8.D2, V0.D2, V0.D2
+	VFSUB V9.D2, V1.D2, V1.D2
+	VFSUB V10.D2, V2.D2, V2.D2
+	VFSUB V11.D2, V3.D2, V3.D2
+	VFSUB V8.D2, V4.D2, V4.D2
+	VFSUB V9.D2, V5.D2, V5.D2
+	VFSUB V10.D2, V6.D2, V6.D2
+	VFSUB V11.D2, V7.D2, V7.D2
+	VFMUL V25.D2, V0.D2, V17.D2
+	VFMUL V25.D2, V1.D2, V18.D2
+	VFMUL V25.D2, V2.D2, V19.D2
+	VFMUL V25.D2, V3.D2, V20.D2
+	VFMUL V26.D2, V4.D2, V21.D2
+	VFMUL V26.D2, V5.D2, V22.D2
+	VFMUL V26.D2, V6.D2, V23.D2
+	VFMUL V26.D2, V7.D2, V24.D2
+	VFMLA V17.D2, V0.D2, V12.D2
+	VFMLA V18.D2, V1.D2, V13.D2
+	VFMLA V19.D2, V2.D2, V14.D2
+	VFMLA V20.D2, V3.D2, V15.D2
+	VFMLA V21.D2, V4.D2, V12.D2
+	VFMLA V22.D2, V5.D2, V13.D2
+	VFMLA V23.D2, V6.D2, V14.D2
+	VFMLA V24.D2, V7.D2, V15.D2
+	VST1.P [V12.D2, V13.D2, V14.D2, V15.D2], 64(R9)
+	SUBS $8, R10
+	BNE varianceFeatures
+	SUB $2, R4
+	CMP $2, R4
+	BGE variancePair
 	CBZ R4, done
 row:
 	MOVD.P 24(R2), R7

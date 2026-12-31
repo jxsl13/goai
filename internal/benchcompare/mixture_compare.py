@@ -46,7 +46,7 @@ def compare(args, directory):
         name = path.stem
         data = np.fromfile(path, "<f8")
         n, d, k, q, iters = map(int, data[:5])
-        kind = "diag" if name in ("diag", "multi", "wide") else "full"
+        kind = "diag" if name in ("diag", "multi", "wide", "islands") else "full"
         cov_count = k*d if kind == "diag" else k*d*d
         sizes = [n*d, q*d, k*d, cov_count, q*k, k, q, iters]
         x, query, means, cov, prob, weights, scores, history, labels = np.split(
