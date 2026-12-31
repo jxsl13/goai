@@ -114,7 +114,7 @@ var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"mamba2":         quantGGUFLoader(QuantMamba2FromGGUF),
 	"mixtral":        quantMappedGGUFLoader(QuantMixtralFromMappedGGUF),
 	"mpt":            quantGGUFLoader(QuantMPTFromGGUF),
-	"nemotron":       quantGGUFLoader(QuantNemotronFromGGUF),
+	"nemotron":       quantMappedGGUFLoader(QuantNemotronFromMappedGGUF),
 	"nemotron_h":     quantMappedGGUFLoader(loadQuantNemotronH),
 	"nemotron_h_moe": quantMappedGGUFLoader(loadQuantNemotronH),
 	"olmo2":          quantGGUFLoader(QuantOLMo2FromGGUF),

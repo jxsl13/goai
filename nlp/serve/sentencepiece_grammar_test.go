@@ -59,3 +59,15 @@ func TestSentencePieceGrammarPreservesInteriorSpace(t *testing.T) {
 		}
 	}
 }
+
+func TestSPMCompletionContinuesPrompt(t *testing.T) {
+	spm, err := nlp.NewSPM([]nlp.UnigramPiece{{Piece: "<unk>"}, {Piece: "▁Paris"}, {Piece: "▁is"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, requests := nativeHandler(t, "\x01\x00", func(c *Config) { c.Tokenizer = spm; c.Vocabulary = 3 })
+	got := nativeReplyOf(t, h, "/completion", `{"prompt":[2],"n_predict":2}`)
+	if got.Content != " Paris" || (*requests)[0].Prompt[0] != 2 {
+		t.Fatalf("completion %q, prompt %v", got.Content, (*requests)[0].Prompt)
+	}
+}

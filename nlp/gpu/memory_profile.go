@@ -200,6 +200,13 @@ func profileMetalGGUF(raw *gguf.RawFileHandle, config metalBatchConfig) (ModelMe
 		return profileMappedMoE(raw, nlp.QuantQwen2MoEFromMappedGGUF)
 	case "qwen3moe":
 		return profileMappedMoE(raw, nlp.QuantQwen3MoEFromMappedGGUF)
+	case "nemotron":
+		model, err := nlp.QuantNemotronFromMappedGGUF(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return nemotronMemoryProfile(raw, model.Config)
 	case "nemotron_h", "nemotron_h_moe":
 		model, w, err := loadNemotronHMetalWeights(raw)
 		if err != nil {

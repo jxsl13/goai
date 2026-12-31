@@ -68,10 +68,12 @@ func decodeJSONRequest[T any](w http.ResponseWriter, r *http.Request, limit int6
 }
 
 type generationRequest struct {
-	batch     gpu.BatchRequest
-	stops     []string
-	tools     []json.RawMessage
-	ignoreEOS bool
+	// A raw completion continues the prompt for SentencePiece detokenization.
+	continuePrompt bool
+	batch          gpu.BatchRequest
+	stops          []string
+	tools          []json.RawMessage
+	ignoreEOS      bool
 	// logprobs reports each generated token's log probability.
 	logprobs bool
 	// reasoning moves a chat reply's thinking block to reasoning_content.
@@ -312,6 +314,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		}
 		constrained = true
 	}
+	out.continuePrompt = !chat && !constrained && req.grammar == "" && req.schema == nil
 	if constrained {
 		// Constrained output cannot close a thinking block, so it is all
 		// content even when the prompt opened one.

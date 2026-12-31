@@ -8,7 +8,7 @@ single Hugging Face model class can produce different GGUF layouts.
 
 | GGUF architecture | CPU entry point | Metal serving | Layer layout |
 | --- | --- | --- | --- |
-| `nemotron` | `nlp.QuantModelFromGGUF` or `nlp.QuantNemotronFromGGUF` | No direct Metal dispatch | LayerNorm1P transformer with partial rotary attention |
+| `nemotron` | `nlp.QuantModelFromGGUF` or `nlp.QuantNemotronFromGGUF` | Single stream | LayerNorm1P transformer with partial rotary attention |
 | `nemotron_h` | `nlp.QuantModelFromGGUF` | Single stream | Mamba-2, attention without rotary embedding and dense squared-ReLU blocks |
 | `nemotron_h_moe` | `nlp.QuantModelFromGGUF` | Single stream | Mamba-2, attention and routed squared-ReLU experts with optional shared experts |
 
@@ -202,3 +202,62 @@ renderer took 19.35 µs and 275 allocations per render. Reusing
 the decoder within a request, retaining spans of the input and
 reserving prompt capacity took 9.85 µs and 158 allocations
 (median of three runs). These timings exclude inference.
+
+## Mini 4B transformer prefill
+
+Use the [Mini 4B Instruct Q4_K_M release](https://huggingface.co/bartowski/Nemotron-Mini-4B-Instruct-GGUF/tree/fb49cde090c86092d89905bea2ffc41c23c2615e)
+with SHA-256 `2bf02846dbd45e9580b9338b90505fb54e00d185713d4b7f06699e2d5d298e48`.
+The original transformer has 24 query heads, eight KV heads and 64
+rotary channels per 128-wide head. Metal uses 128 KiB of FP16 KV per
+token across 32 layers. Keep the mapping open until the decoder closes.
+The embedded template selects `nemotron` for text chat. Tool calls,
+scaled RoPE and projection biases are unsupported here.
+
+```sh
+export GOAI_TEST_NEMOTRON_MINI_4B=/path/to/Nemotron-Mini-4B-Instruct-Q4_K_M.gguf
+CGO_ENABLED=0 go test ./nlp -run '^$' -bench '^BenchmarkNemotronMiniPrefill$' -benchtime=1x -count=3
+go test ./nlp/gpu -run '^TestNemotronMini4BMetal$' -count=1 -v
+```
+
+On M2 Pro with Go 1.27.5, compare CPU `Generate(prompt, 1, Greedy())`
+with the old token loop using the same mapped weights. Exclude loading,
+warm with five tokens, alternate 32 and 128 rows three times per process
+and repeat in reverse binary order. Medians include sampling. The new
+path also skips decoding the last emitted token.
+
+| Prompt tokens | Serial median | Chunked median | Speedup |
+| --- | ---: | ---: | ---: |
+| 32 | 3187 ms | 863 ms | 3.69× |
+| 128 | 11248.5 ms | 1721 ms | 6.54× |
+
+The first tokens stayed 3 (EOS) and 3238 respectively. For 16 to 512
+rows a single causal pass saves rotated keys and raw values. Only the
+last prompt row needs the 256,000-way projection. Longer inputs append
+chunks at their absolute positions. Below 16 rows the matrix-vector path
+avoids setup costs. Mapped lookup also avoids a 3,145,728,000-byte
+float32 embedding allocation. The typed `QuantNemotronFromGGUF`
+constructor still expands the table for callers that access `TokEmb`.
+
+For the server comparison use one slot, context 2048, eight greedy
+tokens, repeat penalty one, EOS suppressed and no speculation or prompt
+reuse. Warm once with 32 rows. Run GoAI, llama-server 10566, then both
+in reverse order, with two repetitions per process. Disable GoAI
+calibration and use full Metal offload with flash attention on llama-server.
+Measure from HTTP submission to first nonempty streamed text on identical
+token arrays and require zero cached tokens in usage.
+
+| Prompt tokens | GoAI median | llama-server median |
+| --- | ---: | ---: |
+| 32 | 73.82 ms | 58.67 ms |
+| 128 | 190.73 ms | 170.35 ms |
+| 512 | 717.70 ms | 622.15 ms |
+| 513 | 626.44 ms | 635.37 ms |
+
+The 512-row slowdown merits separate profiling. Four observations per
+length provide limited evidence for the small difference at 513.
+Both servers agreed on all 72 generated IDs and all completion bytes
+across these four lengths and five short prompts. Verify IDs with
+`/completion` and `return_tokens`. CPU greedy generation agreed on
+the five short prompts with EOS enabled. Standalone SentencePiece
+decoding strips a dummy space. Raw unconstrained completions must
+preserve the space between the prompt and the first generated word.

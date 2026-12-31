@@ -94,10 +94,10 @@ for some archs and *split-half* pairs (`ROPE_TYPE_NEOX`) for others; GoAI's
 
 ## Quantized decode (20 families — the full float matrix)
 
-For [NVIDIA language models](nvidia-models.md), dispatch dense
-`nemotron_h` and routed `nemotron_h_moe` with `nlp.QuantModelFromGGUF`
-or `gpu.NewMetalFromGGUF`. The `nemotron` transformer loader expects
-a different layer layout.
+For [NVIDIA language models](nvidia-models.md), dispatch the original
+`nemotron` transformer, dense `nemotron_h` and routed `nemotron_h_moe` with `nlp.QuantModelFromGGUF`
+or `gpu.NewMetalFromGGUF`. For the transformer, both paths gather
+packed embedding rows on demand. See the [Mini 4B measurements](nvidia-models.md#mini-4b-transformer-prefill).
 
 `QuantLlamaFromGGUF` (llama), `QuantQwen2FromGGUF`, `QuantQwen3FromGGUF`,
 `QuantPhi3FromGGUF`, `QuantGemmaFromGGUF`, `QuantMixtralFromGGUF`, `QuantGraniteFromGGUF` (the
