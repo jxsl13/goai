@@ -1,12 +1,12 @@
 package autograd
 
 import (
-	"math"
 	"runtime"
 	"sync"
 	"sync/atomic"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/routerloss"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -52,112 +52,15 @@ func moeParallelTokens(tks, work, scratchLen int, body func(tLo, tHi int, scratc
 //	∂L/∂logits_{t,j} = g·(α·N/T)·p_{t,j}·(F_j − Σ_i F_i·p_{t,i})
 //
 // The assignments (hard dispatch counts) are constant → nil gradient (§R61).
-//
-// The per-token softmax loops run on typed contiguous storage (dtype switched once,
-// not per element) to avoid AtF64/SetF64 dispatch on the training backward path
-// (§base-perf, C25); a generic AtF64/SetF64 fallback covers exotic dtypes.
 func init() {
 	RegisterVJP(backend.OpMoEBalance, func(_ *backend.Context, in, _ []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
-		logits, assign := in[0], in[1]
-		tks, n := logits.Shape()[0], logits.Shape()[1]
-		pX, _ := attrs.(backend.MoEBalanceAttrs)
-		alpha := pX.WithDefaults().Alpha
-
-		// dispatch fractions F_i = count_i / T (detached) — cheap O(T) pass.
-		F := make([]float64, n)
-		for t := range tks {
-			F[int(assign.AtF64(t))]++
+		a, _ := attrs.(backend.MoEBalanceAttrs)
+		c := routerloss.Config{Balance: true, Alpha: a.WithDefaults().Alpha, Gradient: true, Seed: g.AtF64()}
+		_, dx, err := c.Run(in[0], in[1])
+		if err != nil {
+			return nil, err
 		}
-		for i := range n {
-			F[i] /= float64(tks)
-		}
-
-		gv := g.AtF64()
-		coef := gv * alpha * float64(n) / float64(tks)
-		gl := tensor.New(logits.Dtype(), logits.Shape())
-		lc := logits.Contiguous()
-		p := make([]float64, n)
-
-		switch logits.Dtype() {
-		case tensor.F64:
-			ls, ds := lc.Storage().F64(), gl.Storage().F64()
-			for t := range tks {
-				base := t * n
-				m := math.Inf(-1)
-				for i := range n {
-					if v := ls[base+i]; v > m {
-						m = v
-					}
-				}
-				var sum float64
-				//perfscan:ignore PS3010 exp-dominated reduction over n experts, add in latency shadow
-				for i := range n {
-					p[i] = math.Exp(ls[base+i] - m)
-					sum += p[i]
-				}
-				var c float64 // Σ_i F_i·p_{t,i}
-				//perfscan:ignore PS3066 false-positive: 2nd loop needs full reduction c, not mergeable
-				for i := range n {
-					p[i] /= sum
-					c += F[i] * p[i]
-				}
-				for j := range n {
-					ds[base+j] = coef * p[j] * (F[j] - c)
-				}
-			}
-			return []*tensor.Tensor{gl, nil}, nil // assignments frozen
-		case tensor.F32:
-			ls, ds := lc.Storage().F32(), gl.Storage().F32()
-			for t := range tks {
-				base := t * n
-				m := math.Inf(-1)
-				for i := range n {
-					if v := float64(ls[base+i]); v > m {
-						m = v
-					}
-				}
-				var sum float64
-				//perfscan:ignore PS3010 exp-dominated softmax reduction over n, latency shadow
-				for i := range n {
-					p[i] = math.Exp(float64(ls[base+i]) - m)
-					sum += p[i]
-				}
-				var c float64 // Σ_i F_i·p_{t,i}
-				for i := range n {
-					p[i] /= sum
-					c += F[i] * p[i]
-				}
-				for j := range n {
-					ds[base+j] = float32(coef * p[j] * (F[j] - c))
-				}
-			}
-			return []*tensor.Tensor{gl, nil}, nil // assignments frozen
-		}
-
-		// generic fallback (exotic dtype)
-		for t := range tks {
-			m := math.Inf(-1)
-			for i := range n {
-				if v := logits.AtF64(t, i); v > m {
-					m = v
-				}
-			}
-			var sum float64
-			//perfscan:ignore PS3010 exotic-dtype fallback, exp-dominated, cold
-			for i := range n {
-				p[i] = math.Exp(logits.AtF64(t, i) - m)
-				sum += p[i]
-			}
-			var c float64 // Σ_i F_i·p_{t,i}
-			for i := range n {
-				p[i] /= sum
-				c += F[i] * p[i]
-			}
-			for j := range n {
-				gl.SetF64(coef*p[j]*(F[j]-c), t, j)
-			}
-		}
-		return []*tensor.Tensor{gl, nil}, nil // assignments frozen
+		return []*tensor.Tensor{dx, nil}, nil
 	})
 
 	// MoE combine VJP (Mixtral §R61). With ŵ_i = w_i/denom, denom = Σ_i w_i, and
@@ -354,84 +257,12 @@ func init() {
 	// z-loss VJP (§R113). L = Coeff·mean_i(lseᵢ²), lseᵢ = logsumexp(logits_i). With
 	// d(lse)/d(logit_j) = softmax_j, ∂L/∂logits_{i,j} = g·Coeff·2·lseᵢ·softmax_{i,j}/B.
 	RegisterVJP(backend.OpZLoss, func(_ *backend.Context, in, _ []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
-		z := in[0]
-		b, c := z.Shape()[0], z.Shape()[1]
-		coeff := 0.0
-		if pX, ok := attrs.(backend.ZLossAttrs); ok {
-			coeff = pX.Coeff
+		a, _ := attrs.(backend.ZLossAttrs)
+		c := routerloss.Config{Z: true, Coeff: a.Coeff, Gradient: true, Seed: g.AtF64()}
+		_, dx, err := c.Run(in[0], nil)
+		if err != nil {
+			return nil, err
 		}
-		gv := g.AtF64()
-		gz := tensor.New(z.Dtype(), z.Shape())
-		zc := z.Contiguous()
-
-		switch z.Dtype() {
-		case tensor.F64:
-			zs, ds := zc.Storage().F64(), gz.Storage().F64()
-			for i := range b {
-				base := i * c
-				m := math.Inf(-1)
-				for j := range c {
-					if v := zs[base+j]; v > m {
-						m = v
-					}
-				}
-				var sum float64
-				//perfscan:ignore PS3010 z-loss exp-dominated reduction, add in latency shadow
-				for j := range c {
-					sum += math.Exp(zs[base+j] - m)
-				}
-				lse := m + math.Log(sum)
-				scale := gv * coeff * 2 * lse / float64(b)
-				for j := range c {
-					p := math.Exp(zs[base+j]-m) / sum // softmax
-					ds[base+j] = scale * p
-				}
-			}
-			return []*tensor.Tensor{gz}, nil
-		case tensor.F32:
-			zs, ds := zc.Storage().F32(), gz.Storage().F32()
-			for i := range b {
-				base := i * c
-				m := math.Inf(-1)
-				for j := range c {
-					if v := float64(zs[base+j]); v > m {
-						m = v
-					}
-				}
-				var sum float64
-				//perfscan:ignore PS3010 z-loss F32 exp-dominated reduction, latency shadow
-				for j := range c {
-					sum += math.Exp(float64(zs[base+j]) - m)
-				}
-				lse := m + math.Log(sum)
-				scale := gv * coeff * 2 * lse / float64(b)
-				for j := range c {
-					p := math.Exp(float64(zs[base+j])-m) / sum // softmax
-					ds[base+j] = float32(scale * p)
-				}
-			}
-			return []*tensor.Tensor{gz}, nil
-		}
-
-		// generic fallback (exotic dtype)
-		for i := range b {
-			m := math.Inf(-1)
-			for j := range c {
-				if v := z.AtF64(i, j); v > m {
-					m = v
-				}
-			}
-			var sum float64
-			for j := range c {
-				sum += math.Exp(z.AtF64(i, j) - m)
-			}
-			lse := m + math.Log(sum)
-			scale := gv * coeff * 2 * lse / float64(b)
-			for j := range c {
-				p := math.Exp(z.AtF64(i, j)-m) / sum // softmax
-				gz.SetF64(scale*p, i, j)
-			}
-		}
-		return []*tensor.Tensor{gz}, nil
+		return []*tensor.Tensor{dx}, nil
 	})
 }
