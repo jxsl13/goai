@@ -17,12 +17,12 @@ import (
 // accumulation in feature order. Widening makes each finite product exact.
 func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const rowTile, columnTile = 16, 32
-	// Short prompts amortize a padded row tile only on large projections.
+	// Wide vocabulary projections also benefit from a single padded row tile.
 	short := m >= 8 && m < rowTile && n >= 128 && k >= 128 && k*n >= 1<<20
 	if !bf16amx.Available() || n < columnTile || n%columnTile != 0 || k < 2 {
 		return false
 	}
-	if !short && (m < rowTile || m%rowTile != 0) {
+	if !compactProjection(m, k, n) && !short && (m < rowTile || m%rowTile != 0) {
 		return false
 	}
 	lda, transposedA, okA := hostmatmul.BLASLayout(a)
@@ -37,9 +37,10 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 		if m >= 4096 && n >= 128 {
 			return runVocabularyRows(a, b, out, m, k, n, lda, ldb)
 		}
-		// For the untied head gradient Xᵀ dY the vocabulary is the
-		// column axis. Reuse the packed hidden panel across output tiles.
-		if k < 8 || m < 64 || n < 4096 {
+		// Xᵀ dY reduces over the routed token count, often below 32.
+		// The large vocabulary case keeps its existing column split.
+		small := k >= 8 && m >= 64 && m <= 512 && n >= 64 && n <= 512
+		if !small && (k < 8 || m < 64 || n < 4096) {
 			return false
 		}
 	}
@@ -53,17 +54,23 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 
 func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, projections []amxProjection[float32]) bool {
 	const rowTile, columnTile = 16, 32
-	left := borrowF64AMXScratch(max(m, rowTile) * k)
+	// Only the last tile can be partial. Pack full tiles using the
+	// ordinary widening path and write back only live output rows.
+	padded := (m + rowTile - 1) &^ (rowTile - 1)
+	left := borrowF64AMXScratch(padded * k)
 	defer releaseF64AMXScratch(left)
-	packed := alignF64GemmPanel(*left, max(m, rowTile)*k)
-	if m < rowTile {
-		clear(packed)
-		rs, cs := 1, stride
+	packed := alignF64GemmPanel(*left, padded*k)
+	if m%rowTile != 0 {
+		start := m / rowTile * rowTile
+		tail := packed[start*k:]
+		clear(tail)
+		rs, cs, offset := 1, stride, start*stride
 		if featureMajor {
-			rs, cs = stride, 1
+			rs, cs, offset = stride, 1, start
 		}
-		strided.GatherMatrix(packed, x, k, m, rowTile, rs, cs, 0)
-	} else {
+		strided.GatherMatrix(tail, x, k, m-start, rowTile, rs, cs, offset)
+	}
+	if m >= rowTile {
 		parallelWork(m/rowTile, rowTile*k, func(lo, hi int) {
 			for tile := lo; tile < hi; tile++ {
 				row := tile * rowTile
@@ -72,7 +79,7 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 		})
 	}
 	columns := n / columnTile
-	parallelWork(columns*len(projections), columnTile*m*k, func(lo, hi int) {
+	work := func(lo, hi int) {
 		buffer := getF64GemmPack(k*columnTile + rowTile*columnTile + 32)
 		defer putF64GemmPack(buffer)
 		aligned := alignF64GemmPanel(*buffer, (k+rowTile)*columnTile)
@@ -83,10 +90,17 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 			packWidenedAMXPanel(panel, projection.weight, col, columnTile, k, projection.stride, projection.featureMajor)
 			for row := 0; row < m; row += rowTile {
 				bf16amx.TileF64(&packed[row*k], &panel[0], &result[0], k, columnTile)
-				narrowAMXTileF32(&projection.out[row*n+col], &result[0], n, min(m, rowTile))
+				narrowAMXTileF32(&projection.out[row*n+col], &result[0], n, min(m-row, rowTile))
 			}
 		}
-	})
+	}
+	// Small single projections finish faster on the caller than with
+	// a barrier per expert. Keep wide heads and shared QKV unchanged.
+	if len(projections) == 1 && m <= 512 && k <= 512 && n <= 512 && (m <= 64 || k < 32) && m*k*n <= 1<<20 {
+		work(0, columns)
+	} else {
+		parallelWork(columns*len(projections), columnTile*m*k, work)
+	}
 	// Replay exceptional products with the ordinary kernel's NaN payload rules.
 	for _, projection := range projections {
 		// Infinities are valid outputs. Inspect exceptional results for NaN only.
