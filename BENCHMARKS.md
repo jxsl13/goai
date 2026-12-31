@@ -1213,6 +1213,12 @@ with 784 features, scikit-learn led at one worker (2.47 versus 2.59 ms)
 and GoAI led at 12 workers (0.59 versus 2.24 ms).
 [Batch timings, scratch memory and wider feature sets](internal/benchcompare/leadership/evidence/m2-knn-triples-20261231/README.md).
 
+With two-pass candidate verification, GoAI took 1.66 ms for 128
+queries at 784 features with one worker, versus 2.16 ms in scikit-learn.
+At 1024 features the respective times were 1.07 and 1.16 ms for 96
+queries. Scikit-learn still fit both indexes faster.
+[Candidate verification, timing repeats and numerical checks](internal/benchcompare/leadership/evidence/m2-knn-refine-20261231/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce

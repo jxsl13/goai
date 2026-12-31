@@ -2,6 +2,23 @@
 
 #include "textflag.h"
 
+// UDOT by element reuses four words of each query vector. The
+// lane bits select the four-byte group in V28, V29 and V30.
+#define DOT_LANE(lane) \
+	VLD1.P 64(R1), [V24.B16, V25.B16, V26.B16, V27.B16]; \
+	WORD $(0x6f9ce300 | lane); \
+	WORD $(0x6f9ce321 | lane); \
+	WORD $(0x6f9ce342 | lane); \
+	WORD $(0x6f9ce363 | lane); \
+	WORD $(0x6f9de304 | lane); \
+	WORD $(0x6f9de325 | lane); \
+	WORD $(0x6f9de346 | lane); \
+	WORD $(0x6f9de367 | lane); \
+	WORD $(0x6f9ee308 | lane); \
+	WORD $(0x6f9ee329 | lane); \
+	WORD $(0x6f9ee34a | lane); \
+	WORD $(0x6f9ee36b | lane)
+
 // Share each training tile across three queries. V0..V11 hold dot
 // products and V12..V23 track independent per-lane minima.
 TEXT ·knnDotThree(SB), NOSPLIT, $0-56
@@ -31,7 +48,6 @@ tile:
 	MOVD R2, R9
 	ADD R4<<2, R9, R10
 	ADD R4<<2, R10, R11
-	MOVD R4, R12
 	VEOR V0.B16, V0.B16, V0.B16
 	VEOR V1.B16, V1.B16, V1.B16
 	VEOR V2.B16, V2.B16, V2.B16
@@ -44,6 +60,21 @@ tile:
 	VEOR V9.B16, V9.B16, V9.B16
 	VEOR V10.B16, V10.B16, V10.B16
 	VEOR V11.B16, V11.B16, V11.B16
+	LSR $2, R4, R12
+	CBZ R12, tail
+wide:
+	VLD1.P 16(R9), [V28.B16]
+	VLD1.P 16(R10), [V29.B16]
+	VLD1.P 16(R11), [V30.B16]
+	DOT_LANE(0x000000)
+	DOT_LANE(0x200000)
+	DOT_LANE(0x000800)
+	DOT_LANE(0x200800)
+	SUBS $1, R12
+	BNE wide
+tail:
+	ANDS $3, R4, R12
+	BEQ finish
 group:
 	VLD1.P 64(R1), [V24.B16, V25.B16, V26.B16, V27.B16]
 	VLD1R.P 4(R9), [V28.S4]
@@ -66,6 +97,7 @@ group:
 	WORD $0x6e9e976b
 	SUBS $1, R12
 	BNE group
+finish:
 	VLD1.P 64(R3), [V24.S4, V25.S4, V26.S4, V27.S4]
 	VSHL $1, V0.S4, V0.S4
 	VSHL $1, V1.S4, V1.S4

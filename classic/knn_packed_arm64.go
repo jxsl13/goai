@@ -71,3 +71,15 @@ func knnProjectionPrefix(row, center, direction []float64) (int, float64) {
 	}
 	return blocks * 8, knnProjection(&row[0], &center[0], &direction[0], blocks)
 }
+
+//go:noescape
+func knnQuery16(dst *uint32, row, center *float64, blocks int, scale, bias float64) (norm int32, residual float64)
+
+func packQueryPrefix(dst []knnWord, row, center []float64, scale float64) (int, int32, float64) {
+	blocks := len(row) / 16
+	if blocks < 2 {
+		return 0, 0, 0
+	}
+	norm, errSq := knnQuery16(&dst[0], &row[0], &center[0], blocks, scale, 0x1.8p52+knnZero)
+	return blocks * 16, norm, errSq
+}

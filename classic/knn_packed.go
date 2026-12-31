@@ -352,9 +352,17 @@ func (p *packedKNN) scan(q []float64, codes []knnWord, qNorm int32, margin float
 }
 
 func (p *packedKNN) encodeQuery(q []float64, codes []knnWord) (qNorm int32, pos, margin float64, ok bool) {
-	clear(codes)
-	var errSq float64
-	for j, v := range q {
+	start, qNorm, errSq := packQueryPrefix(codes, q, p.center, p.scale)
+	if !(errSq <= 64*64) {
+		// Recheck exceptional values with the scalar range guard.
+		start, qNorm, errSq = 0, 0, 0
+	}
+	clear(codes[start/4:])
+	if start != 0 {
+		pos = knnProjectRow(q[:start], p.center, p.direction)
+	}
+	for j := start; j < len(q); j++ {
+		v := q[j]
 		delta := v - p.center[j]
 		scaled := delta * p.scale
 		if !(scaled >= -0x1p20 && scaled <= 0x1p20) {
@@ -408,8 +416,6 @@ func (p *packedKNN) broadScan(bin, n int) bool {
 const knnScoreBlock = 4096
 
 func (p *packedKNN) verifyScores(q []float64, h *knnHeap, norm int32, margin float64, lo int, scores []int32, mins *[knnTile]int32) {
-	var masks [knnScoreBlock / knnTile]uint64
-	tiles := len(scores) / knnTile
 	// Each lane represents a disjoint set of points. The kth smallest
 	// lane minimum witnesses at least k distinct candidates. Expand for
 	// quantization errors of both witnesses and possible replacements.
@@ -431,13 +437,31 @@ func (p *packedKNN) verifyScores(q []float64, h *knnHeap, norm int32, margin flo
 	}
 	bound := radius*(1+pruneSlack) + margin + pruneSlack
 	limit := int32(bound*bound) - norm
-	knnBlockMasks(masks[:tiles], scores, limit)
+	// Verify the closest encoded rows first. The kth lane minimum
+	// guarantees at least k real candidates, even with repeated scores.
+	first := int32(math.MinInt32)
+	if len(q) >= 128 && !h.full() {
+		p.verifyMask(q, h, norm, margin, lo, scores, first, kth)
+		bound = h.worst()*p.scale*(1+pruneSlack) + margin
+		limit = min(limit, int32(min(bound*bound, float64(math.MaxInt32)))-norm)
+		if limit <= kth {
+			return
+		}
+		first = kth + 1
+	}
+	p.verifyMask(q, h, norm, margin, lo, scores, first, limit)
+}
+
+func (p *packedKNN) verifyMask(q []float64, h *knnHeap, norm int32, margin float64, lo int, scores []int32, first, limit int32) {
+	var scratch [knnScoreBlock / knnTile]uint64
+	masks := scratch[:len(scores)/knnTile]
+	knnBlockMasks(masks, scores, limit)
 	var ids [4]int
 	count := 0
-	for t, m := range masks[:tiles] {
+	for t, m := range masks {
 		for mask := m & 0x1111111111111111; mask != 0; mask &= mask - 1 {
 			index := t*knnTile + bits.TrailingZeros64(mask)/4
-			if scores[index] > limit {
+			if scores[index] < first || scores[index] > limit {
 				continue
 			}
 			ids[count] = p.order[lo+index]
@@ -446,14 +470,36 @@ func (p *packedKNN) verifyScores(q []float64, h *knnHeap, norm int32, margin flo
 				p.verifyFour(q, h, ids)
 				count = 0
 				if h.full() {
-					bound = h.worst()*p.scale*(1+pruneSlack) + margin
+					bound := h.worst()*p.scale*(1+pruneSlack) + margin
 					limit = min(limit, int32(min(bound*bound, float64(math.MaxInt32)))-norm)
 				}
 			}
 		}
 	}
-	for _, id := range ids[:count] {
-		h.considerSquared(squaredEuclidean(q, p.points[id]), id)
+	p.verifyTail(q, h, ids[:count])
+}
+
+// Keep independent sums in flight even when the last group is short.
+func (p *packedKNN) verifyTail(q []float64, h *knnHeap, ids []int) {
+	switch len(ids) {
+	case 1:
+		h.considerSquared(squaredEuclidean(q, p.points[ids[0]]), ids[0])
+	case 2:
+		a, b := p.points[ids[0]], p.points[ids[1]]
+		var sa, sb float64
+		for j, v := range q {
+			da, db := v-a[j], v-b[j]
+			sa += da * da
+			sb += db * db
+		}
+		h.considerSquared(sa, ids[0])
+		h.considerSquared(sb, ids[1])
+	case 3:
+		a, b, c := p.points[ids[0]], p.points[ids[1]], p.points[ids[2]]
+		sa, sb, sc, _ := squaredDistances4(q, a, b, c, c)
+		h.considerSquared(sa, ids[0])
+		h.considerSquared(sb, ids[1])
+		h.considerSquared(sc, ids[2])
 	}
 }
 
