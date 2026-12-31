@@ -841,3 +841,48 @@ func TestLiveDensePromptPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestDenseThroughputWindow(t *testing.T) {
+	const initial = 500 * time.Microsecond
+	const burst = 3 * time.Millisecond
+	for _, tc := range []struct {
+		name                                  string
+		length, queued, slots, budget, cached int
+		want                                  time.Duration
+	}{
+		{"idle", 65, 1, 8, 512, 0, initial},
+		{"recent pair", 96, 2, 8, 512, 0, initial},
+		{"first pass full", 96, 5, 8, 512, 0, burst},
+		{"sampling separate", 65, 15, 16, 512, 0, burst},
+		{"two passes full", 66, 15, 16, 512, 0, 0},
+		{"last length", 128, 7, 16, 512, 0, burst},
+		{"at capacity", 128, 8, 16, 512, 0, 0},
+		{"short", 64, 1, 16, 512, 0, 0},
+		{"long", 129, 1, 16, 512, 0, 0},
+		{"small pool", 96, 1, 7, 512, 0, 0},
+		{"small budget", 96, 1, 8, 511, 0, 0},
+		{"warm", 96, 1, 8, 512, 32, 0},
+		{"warm first pass", 96, 5, 8, 512, 32, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &batchedMetalDecoder{
+					model: &Decoder{d: 4096, qwen35: &qwen35Decoder{prefillRows: 512}},
+					slots: make([]*metalBatchSequence, tc.slots), prefixes: make([]metalSlotPrefix, tc.slots),
+					sampleRowLimit: 64, mlx4PromptPeers: true,
+				}
+				d.prefixes[0].live = make([]int, tc.cached)
+				s := &BatchScheduler{dec: d, waiting: make([]*scheduledBatchRequest, tc.queued),
+					cfg: BatchSchedulerConfig{TokenBudget: tc.budget, PrefillBatch: 512, PreferPrefillThroughput: true}}
+				start := time.Now()
+				s.waiting[0] = &scheduledBatchRequest{ctx: t.Context(), history: make([]int, tc.length), promptLen: tc.length, submitted: start, reusePrompt: true}
+				s.mu.Lock()
+				s.waitForPromptPeers(start.Add(-time.Second), false)
+				s.mu.Unlock()
+				if got := time.Since(start); got != tc.want {
+					t.Fatalf("waited %v, want %v", got, tc.want)
+				}
+			})
+		})
+	}
+}
