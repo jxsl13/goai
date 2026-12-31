@@ -7247,3 +7247,108 @@ All 96 paired original responses matched and all 192 exact
 repeats restored the expected count and text. These results
 measure reuse across sibling prompts on GoAI. They do not
 establish a cold prefill gain or a lead over another server.
+
+## Parking short headers in idle slots
+
+Two snapshots can serve two alternating families. To find out
+where the next two went, trace the selected source, writable
+destination, private prompt lengths, idle states and the two
+root lengths before each admission. A 31-token header followed
+by a two-token suffix is a useful diagnostic. Replaying all
+but the final token lands exactly on a 32-token page boundary.
+
+In a fixed-capacity screen with four families, the parent
+restored 12 of 20 extensions. Copying an overflow prompt
+to an ordinary idle history restored 13. Keeping a digest
+with the idle state and leaving its page evictable restored
+16. The exact repeat could still consume the 31-token slot
+even though a full-page checkpoint supplied the answer.
+Using another destination for that repeat restored all 20.
+
+That prototype still tied parking to exhaustion of the
+ordinary snapshot budget. Automatic calibration could enlarge
+the budget, leaving the two-entry index as the limiting
+factor. Both builds then restored only 14 of 20. The revised
+policy checks idle slots separately once both root entries
+are occupied. It uses at most a quarter of the slots for
+these extra states, requires room under any explicit cache
+budget and keeps the KV pages evictable. A match needs the
+correct token digest, a resident page and a free writable
+page. The two ordinary snapshots retain their existing limits.
+
+### Verification
+
+Compare against `0f61a14ba` on M2 Pro. Follow the
+[alternating protocol](#reproduce-the-alternating-requests)
+with Qwen3.5-9B MLX4. Visit 21, 27, 31 and 24 tokens for
+each suffix length from 2 through 6. Prime each family once
+and repeat both requests after every pair. Measure first
+nonempty text, completion of both requests and the longest
+live text gap overlapping the incoming wait, in milliseconds.
+
+```sh
+CGO_ENABLED=0 go test ./nlp/gpu -run '^TestParkedRootSelection$'
+go test -race ./nlp/gpu -run '^TestMetal(ParkedRootReplay|RootReplay.*|IdleReplaySibling|PrivateReplaySibling)$' -count=10
+```
+
+The Metal fixture compares the complete logits with the
+original prefill for F16 and Q8 KV. It refreshes one of two
+parked headers, inserts another, checks the older one missed,
+then evicts the refreshed header's page and requires a miss.
+
+### Four rotating headers
+
+Run automatic calibration in parent, revision, revision,
+parent order with fresh homes. All servers chose 16 slots,
+512 prompt rows, 31 mixed rows and F16 KV. Shared KV ranged
+from 306528 to 362304 tokens. Each cell covers ten trials
+per build. Times are medians, parent → revision.
+
+| Header | Full hits | First text | Both finished | Live gap |
+| ---: | ---: | ---: | ---: | ---: |
+| 21 | 4 → 10 | 162.64 → 73.85 | 344.15 → 282.06 | 99.55 → 46.38 |
+| 27 | 4 → 10 | 163.44 → 73.56 | 348.64 → 282.88 | 100.28 → 46.57 |
+| 31 | 10 → 10 | 74.30 → 73.15 | 285.12 → 282.52 | 46.92 → 46.54 |
+| 24 | 10 → 10 | 74.65 → 73.59 | 284.68 → 282.02 | 47.09 → 46.12 |
+
+All 40 original responses agreed across all four launches.
+All 160 exact repeats restored the expected counts and text.
+
+Repeat with 16 slots and 16384 unified KV tokens, 2048 per
+slot, calibration and speculation off. Run revision then
+parent. With five trials per header, the misses shifted to
+the last two families. Full hits improved from 12 to 20 of
+20. At 31 tokens first text fell from 212.23 to 73.10 ms,
+completion from 367.51 to 282.17 ms and the live gap from
+107.29 to 45.74 ms. At 24 tokens first text fell from
+162.55 to 72.96 ms. Both other medians stayed below 74 ms.
+All 40 paired responses matched and all 80 exact repeats
+agreed in count and text.
+
+### Pressure controls and held-out models
+
+At fixed capacity, repeat the sequential sweep over 31, 30,
+29, 25, 24, 16, 8, 7, 0 and 32 tokens, suffixes 2 through 6.
+Both builds hit all 35 eligible short branches. The zero-header
+median was 71.67 ms on the parent and 71.56 ms on the revision.
+Then rotate seven families in order, 21, 27, 31, 24, 16, 19
+and 23, with suffixes 3 through 5. Hits rose from 11 to 19 of
+21. The 31-token family still missed twice in three visits.
+The two tests ran revision first. All 142 paired original
+responses and all 284 exact repeats agreed, including counts
+on the repeats.
+
+For Qwen3.5 GGUF, run parent then revision with the same fixed
+capacity. Visit 23, 29, 28 and 30 tokens for each suffix from
+3 through 6. Times are median milliseconds to first text over
+four trials per family. Hits combine the four families.
+
+| Model | Full hits | 23 tokens | 29 tokens | 28 tokens | 30 tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2B Q4_K_M | 11 → 16 | 51.62 → 39.37 | 53.39 → 38.97 | 39.51 → 39.84 | 39.38 → 39.12 |
+| 9B Q4_K_M | 10 → 16 | 127.72 → 128.18 | 127.78 → 127.72 | 205.01 → 127.34 | 227.53 → 127.70 |
+| 9B IQ4_XS | 10 → 16 | 125.55 → 126.06 | 126.36 → 126.20 | 192.55 → 125.18 | 228.28 → 125.34 |
+
+All 96 paired original responses matched and all 192 exact
+repeats restored the expected counts and text. The gains
+depend on repeated branches and available idle slots.

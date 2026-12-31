@@ -78,12 +78,18 @@ func (b *batchedMetalDecoder) retainHeaderRows(rows int) bool {
 // resident. If another snapshot now covers that page, its slot can yield.
 func (b *batchedMetalDecoder) parkedHeader(slot int) bool {
 	saved := b.prefixes[slot].parked
-	if !b.retainHeaderRows(saved.length) || b.paged == nil ||
+	if saved.length == 0 || b.paged == nil ||
 		b.slotSimilarity != nil && *b.slotSimilarity == 0 {
 		return false
 	}
 	entry := b.paged.byHash[saved.key]
-	return entry != nil && entry.kind == sharedCheckpoint && entry.state.b == nil
+	if entry == nil || entry.state.b != nil {
+		return false
+	}
+	if saved.length < metalKVPageTokens {
+		return int(entry.rootRows) == saved.length
+	}
+	return b.retainHeaderRows(saved.length) && entry.kind == sharedCheckpoint
 }
 
 // Prefer recycling a duplicate or ordinary history before the only
@@ -141,7 +147,7 @@ func (b *batchedMetalDecoder) preferredPromptSlot(tokens []int, limit int, key s
 			}
 		}
 		if n := p.parked.length; n > saved && float32(n)/float32(len(tokens)) > threshold &&
-			b.paged != nil && b.paged.matchesParked(p.parked) {
+			b.paged != nil && b.paged.matchesParkedPrompt(p.parked, tokens[:limit], key) {
 			parked, saved = i, n
 		}
 	}
@@ -240,6 +246,22 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 				pool.states.MoveToBack(boundary.checkpoint)
 			}
 			b.dropSlotPrefix(slot)
+		} else if p.parked.withinFirstPage() && length == p.parked.length {
+			// Copy the writable tail before touching either slot. If the
+			// state copy fails we can still resume in the source slot.
+			entry := pool.byHash[p.parked.key]
+			if tail, ok := b.copyPagedKV(entry.page); ok {
+				if oldest := choice.oldest; oldest != slot && !b.parkedHeader(oldest) &&
+					len(b.prefixes[oldest].live) <= 2*metalKVPageTokens && b.copyIdleState(slot, oldest, length) {
+					b.prefixEpoch++
+					p.used = b.prefixEpoch
+					slot, p = oldest, &b.prefixes[oldest]
+				}
+				pool.installPrefix(slot, nil, length, tail)
+				pool.idle.MoveToBack(entry.idle)
+			} else {
+				length = 0
+			}
 		} else if p.parked.length != 0 && length == p.parked.length {
 			// Preserve a hot checkpoint by copying its state to an older
 			// idle slot. Otherwise resume directly in the parked slot.
@@ -367,7 +389,7 @@ func (b *batchedMetalDecoder) selectPrefixSlot(tokens []int, limit int, mtp bool
 			}
 			continue
 		}
-		if !mtp && p.parked.length > max(length, sharedLength) && b.paged.matchesParked(p.parked) {
+		if !mtp && p.parked.length > max(length, sharedLength) && b.paged.matchesParkedPrompt(p.parked, prefix, key) {
 			slot, length, restore = i, p.parked.length, nil
 			continue
 		}
@@ -415,7 +437,9 @@ func (b *batchedMetalDecoder) selectPrefixSlot(tokens []int, limit int, mtp bool
 	useShared := sharedLength > length
 	if useShared {
 		slot, length, restore = oldest, sharedLength, nil
-		if preferred >= 0 {
+		// An exact repeat can already have a longer aligned checkpoint.
+		// Leave the shorter parked source for the next divergent suffix.
+		if preferred >= 0 && !b.prefixes[preferred].parked.withinFirstPage() {
 			slot = preferred
 		}
 	}

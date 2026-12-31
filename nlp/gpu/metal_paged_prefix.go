@@ -129,11 +129,29 @@ type metalPrefixDigest struct {
 	key    metalKVHash
 }
 
+func (d metalPrefixDigest) withinFirstPage() bool {
+	return d.length > 0 && d.length < metalKVPageTokens
+}
+
 // matchesParked checks the adapter-specific page chain walked by
 // matchPrefix. Parked states do not pin any of the pages they need.
 func (p *metalPagedKV) matchesParked(saved metalPrefixDigest) bool {
 	index := saved.length/metalKVPageTokens - 1
 	return index >= 0 && index < len(p.matched) && p.pageCache[p.matched[index]].key == saved.key
+}
+
+func (p *metalPagedKV) matchesParkedPrompt(saved metalPrefixDigest, tokens []int, key string) bool {
+	if saved.length >= metalKVPageTokens {
+		return p.matchesParked(saved)
+	}
+	// A writable copy needs a free page. The parked state may have
+	// outlived its idle tail, so check both before selecting the slot.
+	if saved.length <= 0 || saved.length > len(tokens) || len(p.free) == 0 {
+		return false
+	}
+	entry := p.byHash[saved.key]
+	return entry != nil && entry.idle != nil && int(entry.rootRows) == saved.length &&
+		saved.key == metalPrefixHash(p.rootFor(key), tokens[:saved.length])
 }
 
 func (s *metalPageStart) suffix() []int {
@@ -427,6 +445,9 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		}
 	}
 	if p.reuseCheckpoint(entry, kind) {
+		return
+	}
+	if rootReplay && p.rootBranches[1] != nil && seq.parkRootReplay(entry) {
 		return
 	}
 	// Allow two alternating headers. Accumulating tiny branches
