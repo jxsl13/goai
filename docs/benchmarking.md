@@ -15,6 +15,59 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Distillation logarithms on Apple M2 Pro, 2026-12-31
+
+With eight workers, the FP64 temperature-scaled loss and student gradient
+for 64 × 32768 logits fell from **9.73 to 4.69 ms**. PyTorch took 6.37 ms.
+FP32 generalized distillation at 64 × 128256 fell from 48.95 to 30.67 ms,
+with PyTorch faster at 20.31 ms.
+
+A profile of `BenchmarkBLASGKD/64x128256` put `math.log` first among
+arithmetic costs. For 65536 positive FP32 values on one worker, a pilot
+measured 328 µs with the baseline, 210 µs with scalar exponent extraction
+and 121 µs with ARM64 vectors. The vector implementation widens FP32 to
+FP64, reduces two positive normal FP64 values at once and follows the
+fused operations in Go 1.27.5 ARM64 `math.log`. At the first exceptional
+pair the remaining elements go through `math.Log`. Short slices and other
+architectures use the scalar implementation. The optional native FP32
+SIMD logarithm keeps its existing path.
+
+Standard distillation now reuses two probability rows per worker.
+The ARM64 kernel transforms the student row in place and keeps 512
+teacher logarithms at a time for the ordered KL sum. Forward and
+backward softmax can scale wide rows by the exact reciprocal of a
+power-of-two temperature. Tests compare output bits at exponent
+boundaries, for random values, in-place writes, exceptional inputs,
+underflow and partial tiles.
+
+| Loss and student gradient | Shape | Default before → after, ms | SIMD before → after, ms | PyTorch, ms |
+|---|---|---:|---:|---:|
+| FP32 KL | 128 × 8192 | 3.58 → 2.47 | 3.85 → 2.76 | 1.86 |
+| FP32 KL | 256 × 50000 | 37.73 → 24.40 | 41.49 → 27.88 | 16.87 |
+| FP64 KL | 128 × 8192 | 5.29 → 2.61 | 5.61 → 2.76 | 3.44 |
+| FP64 KL | 64 × 32768 | 9.73 → 4.69 | 9.95 → 5.00 | 6.37 |
+| FP32 generalized | 128 × 8192 | 7.09 → 4.78 | 4.00 → 3.87 | 3.25 |
+| FP32 generalized | 64 × 128256 | 48.95 → 30.67 | 24.72 → 24.72 | 20.31 |
+
+Darwin arm64, Go 1.27.5 without CGO and PyTorch 2.12.1 eager CPU.
+Medians of eight rounds reversing implementation order each round.
+Four training calls per sample with the same logits, frozen teacher,
+temperature 2 for KL and mixture weight 0.5 for generalized distillation.
+No model forward or optimizer step is included. PyTorch uses native
+log-softmax and KL divergence or the explicit mixture objective.
+The [raw measurements](../internal/benchcompare/leadership/evidence/m2-distillation-log-20261231/timings.csv)
+also include 32-call standalone logarithm samples at one and eight workers.
+For 1048576 FP32 values with eight workers GoAI took 0.45 ms versus
+0.28 ms in PyTorch. For FP64 it took 0.46 versus 0.64 ms.
+
+Copy `backend/cpu/log_training_bench_test.go` and
+`nn/distill_training_bench_test.go` to a checkout of `d4fab0f35`.
+Build both revisions with `CGO_ENABLED=0 go test -c` for `./backend/cpu`
+and `./nn`, then repeat `./nn` with `GOEXPERIMENT=simd`. Run the
+[comparison driver](../internal/benchcompare/distillation_log_compare.py)
+from the updated repository root with absolute binary paths in CPU,
+nn and SIMD nn order, each before then after.
+
 ## Preference training with padded logits and BLAS, 2026-12-31
 
 For 64 tokens and 128256 vocabulary entries, padded CPU GRPO fell

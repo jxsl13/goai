@@ -1,22 +1,43 @@
 package simd
 
-import "math"
+import (
+	"math"
+	"runtime"
+
+	"github.com/jxsl13/goai/internal/fmath"
+)
 
 // TemperatureSoftmaxExact writes a probability row with FP64 intermediates.
-// Preserve both divisions and the input order of the exponential sum. The
+// Preserve division rounding and the input order of the exponential sum. The
 // destination first holds scaled logits and then the shifted exponentials.
 func TemperatureSoftmaxExact[T float32 | float64](dst []float64, logits []T, temp float64) {
 	dst = dst[:len(logits)]
 	peak := math.Inf(-1)
-	for i, z := range logits {
-		v := float64(z) / temp
-		dst[i] = v
-		if v > peak {
-			peak = v
+	// Only replace division when the reciprocal is exactly representable.
+	// Scan the scaled row so overflow and underflow keep their tie rules.
+	if runtime.GOARCH == "arm64" && len(logits) >= 128 && exactTemperatureScale(temp) {
+		scale := 1 / temp
+		for i, z := range logits {
+			dst[i] = float64(z) * scale
+		}
+		peak = fmath.RowMax(dst)
+	} else {
+		for i, z := range logits {
+			v := float64(z) / temp
+			dst[i] = v
+			if v > peak {
+				peak = v
+			}
 		}
 	}
 	sum := ExpSumF64Exact(dst, dst, peak)
 	for i := range dst {
 		dst[i] /= sum
 	}
+}
+
+// 2^-1023 is the smallest binary power with a finite FP64 reciprocal.
+func exactTemperatureScale(temp float64) bool {
+	frac, _ := math.Frexp(temp)
+	return frac == 0.5 && temp >= 0x1p-1023
 }

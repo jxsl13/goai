@@ -7,10 +7,10 @@ import torch
 import torch.nn.functional as F
 
 
-def distill(batch, vocab):
+def distill(batch, vocab, dtype=torch.float32):
     index = torch.arange(batch * vocab, dtype=torch.int32).reshape(batch, vocab)
-    student = ((index % 251 - 125).float() / 64).requires_grad_()
-    teacher = (index % 239 - 119).float() / 64
+    student = ((index % 251 - 125).to(dtype) / 64).requires_grad_()
+    teacher = (index % 239 - 119).to(dtype) / 64
 
     def step():
         loss = 4 * F.kl_div(
