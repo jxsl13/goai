@@ -1419,3 +1419,43 @@ func TestPagedEditDuplicateParent(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalRootReplayReplacement(t *testing.T) {
+	b := idleSlotCacheFixture()
+	p := b.paged
+	s := &metalBatchSequence{decoder: b, replayPrefix: true}
+	tokens := make([]int, 32)
+	for _, n := range []int{8, 31, 8} {
+		// The page can outlive its snapshot. Exercise both initial installation
+		// and a later return to an existing page.
+		key := metalPrefixHash(p.rootHash, tokens[:n])
+		if p.byHash[key] == nil {
+			p.byHash[key] = &metalCachedPage{key: key, parent: p.rootHash}
+		}
+		b.prefixes[0].prompt = tokens[:n]
+		b.prefixes[0].state = growBuffer{b: &gptStorageBuffer{}, n: 1}
+		b.checkpointBytes += 4
+		b.rememberPagedCheckpoint(s, tokens[:n], promptCheckpoint)
+		if got, entry := p.matchBranch(tokens, "", 0); got != n || entry != p.byHash[key] || p.states.Len() != 1 || b.checkpointBytes != 4 {
+			t.Fatalf("replaced %d rows with %d, states=%d bytes=%d", n, got, p.states.Len(), b.checkpointBytes)
+		}
+		if _, entry := p.matchBranch(tokens, "adapter", 0); entry != nil {
+			t.Fatal("crossed adapter namespace")
+		}
+		if _, entry := p.matchBranch(tokens, "", n); entry != nil {
+			t.Fatal("replaced an equal match")
+		}
+		if _, entry := p.matchBranch(tokens[:n-1], "", 0); entry != nil {
+			t.Fatal("restored a longer or stale branch")
+		}
+		tokens[n-1]++
+		if _, entry := p.matchBranch(tokens, "", 0); entry != nil {
+			t.Fatal("ignored final token")
+		}
+		tokens[n-1]--
+	}
+	b.releasePrefixState(p.takeCheckpoint(p.rootBranch))
+	if _, entry := p.matchBranch(tokens, "", 0); entry != nil || b.checkpointBytes != 0 {
+		t.Fatal("evicted state still indexed or charged")
+	}
+}

@@ -2113,6 +2113,11 @@ Compare complete output and response time in both cases.
      even when both report the same hit. Inject a failed tail
      copy and verify ownership before timing the next branch.
      [Retaining partial replay pages](perf-notes-omlx.md#retaining-partial-replay-pages).
+201. Move a failing header to the front of a fresh server's
+     workload. If the miss moves to another length, vary the
+     number of retained snapshots. Count the first extension
+     separately from later siblings and replay both streams.
+     [Reusing a header before the first full page](perf-notes-omlx.md#reusing-a-header-before-the-first-full-page).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

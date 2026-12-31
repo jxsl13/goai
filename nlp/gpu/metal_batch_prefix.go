@@ -297,9 +297,10 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	// Extending a saved prompt consumes its idle scan or replaces
 	// the slot's private snapshot. Preserve the branch before either.
 	fromSlot := length > 0 && length == len(p.live) && restore == nil && !useShared
-	livePrefix := fromSlot && !p.idleReplay
+	livePrefix := fromSlot && !p.idleReplay && length >= metalKVPageTokens
 	privateReplay := restore != nil && restore == p.state.b && length == len(p.prompt)
-	replayPrefix := length >= metalKVPageTokens && length < limit && b.model.denseQwen35() &&
+	// Charge a whole tail page only for at least one page-start key.
+	replayPrefix := length >= pageStartRows && length < limit && b.model.denseQwen35() &&
 		(fromSlot && p.idleReplay || privateReplay)
 	p.parked = metalPrefixDigest{}
 	p.idleReplay = false
@@ -462,7 +463,7 @@ func (b *batchedMetalDecoder) recurrentPromptSource(prefix []int, key string, be
 		}
 	}
 	p := b.paged
-	if n, branch := p.matchBranch(prefix, best); branch != nil {
+	if n, branch := p.matchBranch(prefix, key, best); branch != nil {
 		return n, -1, branch
 	}
 	return best, source, nil
@@ -549,7 +550,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 // The prompt checkpoint ends before the sampling token.
 // Save the current scan before appending, so a sibling can reuse it.
 func (s *metalBatchSequence) rememberLivePrefix(tokens []int) {
-	if (!s.livePrefix && !s.replayPrefix) || len(tokens) < metalKVPageTokens || s.maxSnapshots < 0 || s.maxSnapshots == 1 {
+	if (!s.livePrefix && !s.replayPrefix) || s.maxSnapshots < 0 || s.maxSnapshots == 1 {
 		return
 	}
 	b := s.decoder
@@ -950,6 +951,9 @@ func (b *batchedMetalDecoder) parkPrivatePrompt(owner int, evictBefore uint64) i
 // sharedHeaderRows returns zero for a broken chain. A complete prefix
 // visits each resident page at most once, even across many prefill tiles.
 func (p *metalPagedKV) sharedHeaderRows(page *metalCachedPage) int {
+	if page != nil && page.rootRows != 0 {
+		return int(page.rootRows)
+	}
 	for depth := 1; page != nil && depth <= len(p.byHash); depth++ {
 		if page.parent == p.rootHash {
 			return depth * metalKVPageTokens
