@@ -10,12 +10,12 @@ import (
 // For large neighborhoods, partition a distance buffer once per query.
 // Limit the buffer to eight times the space of the usual k-element heap.
 // Weighted votes and regression retain their original summation order.
-func newKNNClassifierSearch(x [][]float64, cfg knnConfig) knnSearch {
+func newKNNClassifierSearch(x [][]float64, cfg knnConfig) knnIndex {
 	if cfg.weights != KNNUniform || cfg.k < 128 || cfg.k < (len(x)+7)/8 {
 		return newKNNSearch(x, cfg)
 	}
 	fallback := sync.OnceValue(func() *ballTree { return buildBallTree(x, ballMetricOf(cfg.metric)) })
-	return func(q []float64, s *knnScratch) []neighbour {
+	return knnIndex{search: func(q []float64, s *knnScratch) []neighbour {
 		s.h.reset(len(x))
 		candidates := s.h.items[:len(x)]
 		for i, row := range x {
@@ -27,7 +27,7 @@ func newKNNClassifierSearch(x [][]float64, cfg knnConfig) knnSearch {
 		}
 		partitionNeighbors(candidates, cfg.k)
 		return candidates[:cfg.k]
-	}
+	}}
 }
 
 // Put the first k neighbors under (distance, index) order in a[:k].

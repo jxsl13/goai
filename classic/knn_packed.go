@@ -13,6 +13,10 @@ import (
 const knnTile = 16
 const knnBins = 1024
 
+// 1024 unsigned byte coordinates keep norms, doubled dot products and
+// expanded distance thresholds well within signed 32-bit arithmetic.
+const knnMaxFeatures = 1024
+
 type packedKNN struct {
 	points             [][]float64
 	order              []int
@@ -26,7 +30,7 @@ type packedKNN struct {
 	fallback           func() *ballTree
 }
 
-func newPackedKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
+func newPackedKNNSearch(x [][]float64, cfg knnConfig) *packedKNN {
 	if cfg.metric != KNNEuclidean || cfg.k > knnTile {
 		return nil
 	}
@@ -36,7 +40,7 @@ func newPackedKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
 	}
 	p.k = cfg.k
 	p.fallback = sync.OnceValue(func() *ballTree { return newBallTree(x, ballL2, true) })
-	return p.nearest
+	return p
 }
 
 // Full scans become more expensive relative to tree pruning as n grows.
@@ -58,8 +62,11 @@ func knnMinPackedFeatures(n int) int {
 	}
 }
 
-// Radius queries in DBSCAN have a different crossover.
+// Radius queries in DBSCAN use a separate fixed-size query buffer.
 func newPackedIndex(x [][]float64) *packedKNN {
+	if len(x) == 0 || len(x[0]) > 128 {
+		return nil
+	}
 	// For larger data sets, a narrow tree query can skip more
 	// work than even a projected scan of low-dimensional tiles.
 	minFeatures := 4
@@ -74,7 +81,7 @@ func buildPackedIndex(x [][]float64, minFeatures int) *packedKNN {
 		return nil
 	}
 	d := len(x[0])
-	if d < minFeatures || d > 128 {
+	if d < minFeatures || d > knnMaxFeatures {
 		return nil
 	}
 	stride := (len(x) + 255) / 256
@@ -298,7 +305,8 @@ func (p *packedKNN) nearest(q []float64, scratch *knnScratch) []neighbour {
 	}
 	// The relative and absolute slack cover roundoff in the radius, unit
 	// direction and bounded scaled projections. All bin endpoints are inclusive.
-	radius := h.worst()*p.scale*(1+pruneSlack) + pruneSlack
+	// Allow the absolute error budget to grow with the number of terms.
+	radius := h.worst()*p.scale*(1+pruneSlack) + max(pruneSlack, float64(len(q))*1e-11)
 	loBin, hiBin := p.bin(pos-radius), p.bin(pos+radius)
 	lo := p.start[loBin] / knnTile * knnTile
 	hi := min(len(p.order), (p.start[hiBin+1]+knnTile-1)/knnTile*knnTile)
@@ -330,20 +338,7 @@ func (p *packedKNN) scan(q []float64, codes []knnWord, qNorm int32, margin float
 				ids[count] = p.order[i]
 				count++
 				if count == len(ids) {
-					a, b, c, d := ids[0], ids[1], ids[2], ids[3]
-					da, db, dc, dd := squaredDistances4(q, p.points[a], p.points[b], p.points[c], p.points[d])
-					if da <= h.squaredLimit {
-						h.considerSquared(da, a)
-					}
-					if db <= h.squaredLimit {
-						h.considerSquared(db, b)
-					}
-					if dc <= h.squaredLimit {
-						h.considerSquared(dc, c)
-					}
-					if dd <= h.squaredLimit {
-						h.considerSquared(dd, d)
-					}
+					p.verifyFour(q, h, ids)
 					count = 0
 				}
 			}
@@ -382,26 +377,39 @@ func (p *packedKNN) encodeQuery(q []float64, codes []knnWord) (qNorm int32, pos,
 // seedBlock fills the exact heap using an interval of complete tiles.
 // The returned half-open range is excluded from subsequent scans.
 func (p *packedKNN) seedBlock(q []float64, s *knnScratch, norm int32, bin, center int, margin float64) (int, int) {
-	const block = 4096
 	n := len(p.order) / knnTile * knnTile
 	// A wide projection can distinguish well separated populations.
 	// In that case establish a local bound before scanning other bins.
 	// Portable scoring also favors a smaller block.
-	span := p.start[min(knnBins, bin+knnBins/8+1)] - p.start[max(0, bin-knnBins/8)]
-	size := min(n, block)
-	if knnLaneBits != 8 || span < n-n/4 {
+	size := min(n, knnScoreBlock)
+	if knnLaneBits != 8 || !p.broadScan(bin, n) {
 		size = 512
 	}
 	if cap(s.packedScores) < size {
 		s.packedScores = make([]int32, size)
 	}
 	scores := s.packedScores[:size]
-	var masks [block / knnTile]uint64
+
 	// Use complete tiles so every lane is a real training row.
 	lo := min(n-len(scores), max(0, center-len(scores)/2)) / knnTile * knnTile
-	tiles := len(scores) / knnTile
 	var mins [knnTile]int32
 	knnBlockScores(scores, p.codes[lo*p.groups:], s.queryCodes, p.norms[lo:], &mins)
+	p.verifyScores(q, &s.h, norm, margin, lo, scores, &mins)
+	return lo, lo + len(scores)
+}
+
+// Return true if a quarter of the projection range around the query
+// already contains at least three quarters of the training rows.
+func (p *packedKNN) broadScan(bin, n int) bool {
+	span := p.start[min(knnBins, bin+knnBins/8+1)] - p.start[max(0, bin-knnBins/8)]
+	return span >= n-n/4
+}
+
+const knnScoreBlock = 4096
+
+func (p *packedKNN) verifyScores(q []float64, h *knnHeap, norm int32, margin float64, lo int, scores []int32, mins *[knnTile]int32) {
+	var masks [knnScoreBlock / knnTile]uint64
+	tiles := len(scores) / knnTile
 	// Each lane represents a disjoint set of points. The kth smallest
 	// lane minimum witnesses at least k distinct candidates. Expand for
 	// quantization errors of both witnesses and possible replacements.
@@ -415,35 +423,62 @@ func (p *packedKNN) seedBlock(q []float64, s *knnScratch, norm int32, bin, cente
 		slices.Sort(mins[:])
 		kth = mins[p.k-1]
 	}
-	// At most 128 byte coordinates and margin <= 64 keep the
+	// At most 1024 byte coordinates and margin <= 64 keep the
 	// expanded squared bound comfortably within int32.
 	radius := math.Sqrt(float64(kth+norm)) + margin
+	if h.full() {
+		radius = min(radius, h.worst()*p.scale)
+	}
 	bound := radius*(1+pruneSlack) + margin + pruneSlack
 	limit := int32(bound*bound) - norm
 	knnBlockMasks(masks[:tiles], scores, limit)
+	var ids [4]int
+	count := 0
 	for t, m := range masks[:tiles] {
 		for mask := m & 0x1111111111111111; mask != 0; mask &= mask - 1 {
 			index := t*knnTile + bits.TrailingZeros64(mask)/4
 			if scores[index] > limit {
 				continue
 			}
-			id := p.order[lo+index]
-			sq := squaredEuclidean(q, p.points[id])
-			if sq <= s.h.squaredLimit {
-				s.h.considerSquared(sq, id)
-				if s.h.full() {
-					bound = s.h.worst()*p.scale*(1+pruneSlack) + margin
+			ids[count] = p.order[lo+index]
+			count++
+			if count == len(ids) {
+				p.verifyFour(q, h, ids)
+				count = 0
+				if h.full() {
+					bound = h.worst()*p.scale*(1+pruneSlack) + margin
 					limit = min(limit, int32(min(bound*bound, float64(math.MaxInt32)))-norm)
 				}
 			}
 		}
 	}
-	return lo, lo + len(scores)
+	for _, id := range ids[:count] {
+		h.considerSquared(squaredEuclidean(q, p.points[id]), id)
+	}
+}
+
+// Interleave four independent exact sums in feature order. Delaying a
+// radius update can admit extra candidates but cannot discard a neighbor.
+func (p *packedKNN) verifyFour(q []float64, h *knnHeap, ids [4]int) {
+	a, b, c, d := ids[0], ids[1], ids[2], ids[3]
+	da, db, dc, dd := squaredDistances4(q, p.points[a], p.points[b], p.points[c], p.points[d])
+	if da <= h.squaredLimit {
+		h.considerSquared(da, a)
+	}
+	if db <= h.squaredLimit {
+		h.considerSquared(db, b)
+	}
+	if dc <= h.squaredLimit {
+		h.considerSquared(dc, c)
+	}
+	if dd <= h.squaredLimit {
+		h.considerSquared(dd, d)
+	}
 }
 
 // Independent partial sums keep long projections off a single dependency
 // chain. These positions only determine bins. The absolute pruning slack
-// covers the change of order for at most 128 bounded scaled terms.
+// covers the change of order for the bounded scaled terms.
 func knnProjectRow(row, center, direction []float64) float64 {
 	var b, c, d float64
 	j, a := knnProjectionPrefix(row, center, direction)

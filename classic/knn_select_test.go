@@ -76,8 +76,8 @@ func TestKNNLargeUniformVotes(t *testing.T) {
 func TestKNNLargeUnorderedFallback(t *testing.T) {
 	x, _ := knnGeometryData(513, 6, "uniform")
 	cfg := knnConfig{k: 128}
-	search := newKNNClassifierSearch(x, cfg)
-	ref := newKNNSearch(x, cfg)
+	search := newKNNClassifierSearch(x, cfg).search
+	ref := newKNNSearch(x, cfg).search
 	q := []float64{math.NaN(), 0, 1, 2, 3, 4}
 	got, want := search(q, new(knnScratch)), ref(q, new(knnScratch))
 	for i, v := range want {

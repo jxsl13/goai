@@ -19,7 +19,7 @@ func TestKNNRankAgainstSort(t *testing.T) {
 			queries[len(queries)-1][0] = 1e20
 			for _, k := range []int{1, min(n, 13), min(n, 64), n} {
 				cfg := knnConfig{k: k, metric: KNNManhattan}
-				search := newKNNSearch(x[:n], cfg)
+				search := newKNNSearch(x[:n], cfg).search
 				for i, q := range queries {
 					got, want := search(q, &scratch), nearest(x[:n], q, cfg)
 					if !slices.Equal(got, want) {

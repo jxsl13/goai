@@ -32,8 +32,10 @@ func BenchmarkKNNCrossover(b *testing.B) {
 						}
 					}
 				}
+				m.packed = nil
 				m.search = func(q []float64, s *knnScratch) []neighbour { return tree.kNNInto(q, m.cfg.k, &s.h) }
 				b.Run(name+"/tree", run)
+				m.packed = p
 				m.search = p.nearest
 				b.Run(name+"/packed", run)
 			}

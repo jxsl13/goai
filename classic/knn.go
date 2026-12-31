@@ -165,22 +165,27 @@ func knnWeightsInto(nb []neighbour, w KNNWeights, s *knnScratch) []float64 {
 
 type knnSearch func(query []float64, scratch *knnScratch) []neighbour
 
-func newKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
+type knnIndex struct {
+	search knnSearch
+	packed *packedKNN
+}
+
+func newKNNSearch(x [][]float64, cfg knnConfig) knnIndex {
 	if search := newKDSearch(x, cfg); search != nil {
-		return search
+		return knnIndex{search: search}
 	}
 	if search := newManhattanSearch(x, cfg); search != nil {
-		return search
+		return knnIndex{search: search}
 	}
-	if search := newPackedKNNSearch(x, cfg); search != nil {
-		return search
+	if p := newPackedKNNSearch(x, cfg); p != nil {
+		return knnIndex{search: p.nearest, packed: p}
 	}
 	if tree := buildBallTree(x, ballMetricOf(cfg.metric)); tree != nil {
-		return func(q []float64, s *knnScratch) []neighbour {
+		return knnIndex{search: func(q []float64, s *knnScratch) []neighbour {
 			return tree.kNNInto(q, cfg.k, &s.h)
-		}
+		}}
 	}
-	return func(q []float64, s *knnScratch) []neighbour {
+	return knnIndex{search: func(q []float64, s *knnScratch) []neighbour {
 		// Avoid a fresh candidate array and a full sort for each tiny query.
 		// Leave the original sort in charge of unordered distances.
 		s.h.reset(cfg.k)
@@ -192,7 +197,7 @@ func newKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
 			s.h.consider(neighbour{dist, i})
 		}
 		return s.h.ranked()
-	}
+	}}
 }
 
 // --- classifier ---------------------------------------------------------------
@@ -226,8 +231,8 @@ type KNNClassifier struct {
 	yi      []int // class index per training row (into classes)
 	classes []int // sorted distinct labels
 	nFeat   int
-	search  knnSearch
-	fitted  bool
+	knnIndex
+	fitted bool
 }
 
 // NewKNNClassifier constructs an unfitted classifier. Defaults match
@@ -255,7 +260,7 @@ func (m *KNNClassifier) Fit(x [][]float64, y []int) error {
 	m.yi = yi
 	m.classes = classes
 	m.nFeat = d
-	m.search = newKNNClassifierSearch(x, m.cfg)
+	m.knnIndex = newKNNClassifierSearch(x, m.cfg)
 	m.fitted = true
 	return nil
 }
@@ -275,7 +280,7 @@ func knnParallelRows(n int, body func(i int)) {
 	})
 }
 
-// knnParallelChunks is the chunking knnParallelRows and knnParallelScratch share. It hands
+// knnParallelChunks is the chunking knnParallelRows and predictRows share. It hands
 // each worker its whole [lo, hi) range rather than one index at a time, which is what lets a
 // query loop allocate its buffers ONCE per chunk instead of once per row.
 //
@@ -301,6 +306,7 @@ type knnScratch struct {
 	h            knnHeap
 	queryCodes   []knnWord
 	packedScores []int32
+	triple       [3]knnHeap
 	w            []float64
 	scores       []float64
 }
@@ -319,14 +325,31 @@ func (s *knnScratch) classScores(n int) []float64 {
 // the pool points into a fitted model, a query or a returned result.
 var knnScratchPool = sync.Pool{New: func() any { return new(knnScratch) }}
 
-func knnParallelScratch(n int, body func(i int, s *knnScratch)) {
+// Consume each ranked slice before its worker reuses the heap.
+// Short batches and rejected triples take the ordinary single-row path.
+func (index knnIndex) predictRows(x [][]float64, body func(i int, nb []neighbour, s *knnScratch)) {
+	n := len(x)
 	if n == 0 {
 		return
 	}
 	knnParallelChunks(n, func(lo, hi int) {
 		s := knnScratchPool.Get().(*knnScratch)
-		for i := lo; i < hi; i++ {
-			body(i, s)
+		i := lo
+		if p := index.packed; p != nil && p.useTriples() {
+			for ; i+3 <= hi; i += 3 {
+				if p.nearestThree(x[i:i+3], s) {
+					for j := range 3 {
+						body(i+j, s.triple[j].ranked(), s)
+					}
+				} else {
+					for j := range 3 {
+						body(i+j, index.search(x[i+j], s), s)
+					}
+				}
+			}
+		}
+		for ; i < hi; i++ {
+			body(i, index.search(x[i], s), s)
 		}
 		// Don't pin the scratch of an unusually large k or class count.
 		if cap(s.h.items) <= 4096 && cap(s.w) <= 4096 && cap(s.scores) <= 4096 {
@@ -396,8 +419,7 @@ func (m *KNNClassifier) Predict(x [][]float64) ([]int, error) {
 		}
 	}
 	out := make([]int, len(x))
-	knnParallelScratch(len(x), func(i int, s *knnScratch) {
-		nb := m.search(x[i], s)
+	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
 		if len(nb) <= 16 && len(m.classes) > 4*len(nb) {
 			if best, ok := m.sparseWinner(nb, s); ok {
 				out[i] = m.classes[best]
@@ -433,9 +455,9 @@ func (m *KNNClassifier) PredictProba(x [][]float64) ([][]float64, error) {
 	out := make([][]float64, len(x))
 	width := len(m.classes)
 	data := make([]float64, len(x)*width)
-	knnParallelScratch(len(x), func(i int, s *knnScratch) {
+	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
 		p := data[i*width : (i+1)*width : (i+1)*width]
-		m.accumulate(p, m.search(x[i], s), s)
+		m.accumulate(p, nb, s)
 		var total float64
 		for _, v := range p {
 			total += v
@@ -476,10 +498,10 @@ func (m *KNNClassifier) Classes() []int { return append([]int(nil), m.classes...
 // known points. Nothing is learned in advance — the neighbours are looked up
 // fresh for each query.
 type KNNRegressor struct {
-	cfg    knnConfig
-	y      []float64
-	nFeat  int
-	search knnSearch
+	cfg   knnConfig
+	y     []float64
+	nFeat int
+	knnIndex
 	fitted bool
 }
 
@@ -505,7 +527,7 @@ func (m *KNNRegressor) Fit(x [][]float64, y []float64) error {
 	}
 	m.y = y
 	m.nFeat = d
-	m.search = newKNNSearch(x, m.cfg)
+	m.knnIndex = newKNNSearch(x, m.cfg)
 	m.fitted = true
 	return nil
 }
@@ -522,8 +544,7 @@ func (m *KNNRegressor) Predict(x [][]float64) ([]float64, error) {
 		}
 	}
 	out := make([]float64, len(x))
-	knnParallelScratch(len(x), func(i int, s *knnScratch) {
-		nb := m.search(x[i], s)
+	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
 		w := knnWeightsInto(nb, m.cfg.weights, s)
 		var num, den float64
 		//perfscan:ignore PS3010 line out of range (file 387 lines); stale finding

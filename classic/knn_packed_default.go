@@ -113,3 +113,6 @@ func packKNNPrefix(_ []knnWord, _, _ []float64, _ float64) (int, int32, float64)
 func knnRangePrefix(_, _, _ []float64) int { return 0 }
 
 func knnProjectionPrefix(_, _, _ []float64) (int, float64) { return 0, 0 }
+
+func (*packedKNN) useTriples() bool                               { return false }
+func (*packedKNN) nearestThree(_ [][]float64, _ *knnScratch) bool { return false }
