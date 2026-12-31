@@ -89,8 +89,8 @@ go run ./cmd/gollama -m "$MODEL"
 
 The embedded template selects `nemotron-h` for text chat. The
 renderer supports system, user and assistant turns, thinking
-on or off and truncation of past reasoning. Tool declarations
-and calls are unsupported. Both thinking settings returned
+on or off, truncation of past reasoning and [function calls](#nano-function-calls).
+Both thinking settings returned
 Paris for a one-word capital question via `/v1/chat/completions`.
 
 The GGUF declares 1,048,576 positions. Each attention layer
@@ -137,3 +137,68 @@ All 36 paired completions agreed in full text. The 513-token
 case crosses the 512-row prefill boundary. The five short
 prompts also matched pure Go CPU generation. The CPU reference
 and llama.cpp tokenizer agreed on the five input ID sequences.
+
+### Nano function calls
+
+Send OpenAI-style functions to `/v1/chat/completions`. The client
+executes the chosen function and sends its result back using
+the generated call ID. The server buffers tool-enabled replies
+until parsing completes, including when streaming is requested.
+
+```json
+{
+  "model": "matrix",
+  "messages": [
+    {"role": "user", "content": "Use get_weather to get the current weather in Paris in C. Call the tool now."}
+  ],
+  "tools": [{
+    "type": "function",
+    "function": {
+      "name": "get_weather",
+      "description": "Get the current weather for a city.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {"type": "string", "description": "City name"},
+          "unit": {"type": "string", "enum": ["C", "F"]}
+        },
+        "required": ["city", "unit"]
+      }
+    }
+  }],
+  "chat_template_kwargs": {"enable_thinking": false},
+  "temperature": 0,
+  "repeat_penalty": 1,
+  "max_tokens": 256
+}
+```
+
+Launch with `-m "$MODEL" --alias matrix -c 2048 --calibrate off`
+to reproduce the test. The parent `3fd26d844` rejected the
+declaration with HTTP 400. Across two launches of Nano 4B
+Q4_K_M on M2 Pro, all four streaming and thinking combinations
+returned `get_weather`
+with `{"city":"Paris","unit":"C"}` in both runs. In each launch a follow-up
+with a mock result of 18 °C produced an answer containing 18.
+No weather service was contacted.
+
+For the library, use `nlp.WithChatTools`, `nlp.ParseToolCalls`
+and `nlp.ToolCallGrammar("nemotron-h")`. Pass the same declarations
+to the parser so numeric-looking strings retain their type.
+The renderer preserves property order, serializes nested values
+as JSON and groups consecutive tool results into one user turn.
+Granite 4.2 still uses its text-only renderer.
+
+```sh
+go test ./nlp ./nlp/serve -run 'TestNemotronTool|TestToolCallGrammar' -count=1
+go test ./nlp -run '^$' -bench '^BenchmarkNemotronToolHistory$' -benchmem -count=3
+```
+
+The prompt fixture is a byte comparison against the checkpoint's
+Jinja output with ordered JSON members and literal Unicode. It
+includes two declarations, parallel calls, typed arguments, two
+results and a subsequent user turn. On M2 Pro the initial schema
+renderer took 19.35 µs and 275 allocations per render. Reusing
+the decoder within a request, retaining spans of the input and
+reserving prompt capacity took 9.85 µs and 158 allocations
+(median of three runs). These timings exclude inference.

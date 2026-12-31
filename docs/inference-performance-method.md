@@ -2163,6 +2163,12 @@ Compare complete output and response time in both cases.
      sampling rows. Repeat with automatic calibration, since a
      larger mixed step can hide a gain from the first pass.
      [Short prompts beside long inputs](perf-notes-omlx.md#short-prompts-beside-long-inputs).
+209. For tool requests, compare the rendered bytes with the
+     published template before timing a model. Include history,
+     parallel results and typed arguments. Benchmark schema parsing
+     separately from streamed generation so a faster renderer is
+     not mistaken for faster prefill.
+     [Nano function calls](nvidia-models.md#nano-function-calls).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

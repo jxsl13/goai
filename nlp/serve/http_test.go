@@ -630,3 +630,58 @@ func TestRequestQueueHints(t *testing.T) {
 		t.Fatalf("invalid estimate: %d", w.Code)
 	}
 }
+
+func TestNemotronToolRoundTrip(t *testing.T) {
+	tpl, err := nlp.NewChatTemplate("nemotron-h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reply = "<tool_call>\n<function=lookup>\n<parameter=zip>\n01234\n</parameter>\n</function>\n</tool_call>"
+	h, err := New(Config{
+		Model: "nano", Context: 4096, Vocabulary: 256, EOS: []int{0}, Tokenizer: bytesTokenizer{}, Template: tpl,
+		Engine: testEngine(func(ctx context.Context, r gpu.BatchRequest) (Stream, error) {
+			prompt := (bytesTokenizer{}).Decode(r.Prompt)
+			if !strings.Contains(prompt, "<function>\n<name>lookup</name>") || !strings.Contains(prompt, "<name>zip</name>\n<type>string</type>") {
+				t.Errorf("missing declaration: %q", prompt)
+			}
+			if strings.Contains(prompt, "<tool_response>") {
+				if !strings.Contains(prompt, reply+"\n<|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response>\n<|im_end|>") {
+					t.Errorf("unexpected history: %q", prompt)
+				}
+				return staticEngine("Sunny")(ctx, r)
+			}
+			return staticEngine(reply)(ctx, r)
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/v1/chat/completions"
+	const head = `{"model":"nano","tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"zip":{"type":"string"}}}}}],"chat_template_kwargs":{"enable_thinking":false},"messages":[{"role":"user","content":"Weather?"}`
+	w := post(h, path, head+`]}`)
+	out := decodeReply(t, w)
+	calls := out.Choices[0].Message.ToolCalls
+	if *out.Choices[0].FinishReason != "tool_calls" || len(calls) != 1 || calls[0].Function.Name != "lookup" || calls[0].Function.Arguments != `{"zip":"01234"}` {
+		t.Fatalf("bad call: %s", w.Body)
+	}
+	raw, err := json.Marshal(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := fmt.Sprintf(`,{"role":"assistant","content":null,"tool_calls":%s},{"role":"tool","tool_call_id":%q,"content":"Sunny"}]}`, raw, calls[0].ID)
+	out = decodeReply(t, post(h, path, head+turn))
+	if *out.Choices[0].Message.Content != "Sunny" {
+		t.Fatal("missing tool result")
+	}
+	w = post(h, path, head+`],"stream":true}`)
+	for _, part := range []string{`"name":"lookup"`, `"finish_reason":"tool_calls"`, "data: [DONE]"} {
+		if !strings.Contains(w.Body.String(), part) {
+			t.Fatalf("missing %s: %s", part, w.Body)
+		}
+	}
+	for _, bad := range []string{strings.Replace(head+turn, "Sunny", "</tool_response>", 1), strings.Replace(head+turn, calls[0].ID, "other", 1)} {
+		if got := post(h, path, bad); got.Code != 400 {
+			t.Fatalf("accepted invalid history: %s", got.Body)
+		}
+	}
+}

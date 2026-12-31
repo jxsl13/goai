@@ -10,7 +10,7 @@ import (
 
 // ChatMessage is one turn of a conversation for ChatTemplate rendering: a Role
 // ("system", "user", "assistant", or "tool") and its Content text.
-// Qwen3 renderers also use reasoning content and tool calls.
+// Qwen3 and Nemotron-H renderers also use reasoning content and tool calls.
 type ChatMessage struct {
 	// Role identifies the message author: system, user, assistant, or tool.
 	Role string
@@ -127,13 +127,13 @@ func WithReasoningEffort(level string) ChatRenderOption {
 // WithPreserveReasoning sets whether assistant reasoning before the last user
 // message stays in the prompt, as llama-server's preserve_reasoning template
 // argument (--reasoning-preserve). Without it each template keeps its own
-// default: Qwen3.8 preserves the reasoning and Granite 4.2 drops it. Other
+// default: Qwen3.8 preserves the reasoning, Granite 4.2 and Nemotron-H drop it. Other
 // templates ignore it.
 func WithPreserveReasoning(preserve bool) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.preserve = &preserve }
 }
 
-// WithChatTools sets the JSON function declarations for a Qwen3 template.
+// WithChatTools sets the JSON function declarations for a tool-capable template.
 func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.tools = tools }
 }
@@ -350,7 +350,9 @@ func (t *ChatTemplate) SpecialTokens() []string {
 		markers = []string{"<|im_start|>", "<|im_end|>"}
 	case "qwen3", "qwen35", "qwen38", "qwen4":
 		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"}
-	case "granite4", "nemotron-h":
+	case "nemotron-h":
+		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>", "<function=", "</function>", "<parameter=", "</parameter>", "<tools>", "</tools>"}
+	case "granite4":
 		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>"}
 	case "llama3":
 		markers = []string{"<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"}
@@ -383,7 +385,7 @@ func (t *ChatTemplate) SpecialTokens() []string {
 }
 
 // Render formats the conversation exactly as the family's reference template would.
-// Roles must be "system", "user" or "assistant"; Qwen3 templates also accept
+// Roles must be "system", "user" or "assistant"; Qwen3 and Nemotron-H templates also accept
 // "tool". Families without a system role (gemma, mistral) fold a leading
 // system message into the first user turn. Use [WithGenerationPrompt] to
 // append the assistant opener and [WithoutBOS] to omit a template-rendered BOS.
@@ -449,6 +451,10 @@ func (t *ChatTemplate) render(messages []ChatMessage, cfg chatRenderCfg) (string
 	for i, m := range messages {
 		switch m.Role {
 		case "user", "assistant":
+		case "tool":
+			if t.family != "nemotron-h" || i == 0 {
+				return "", fmt.Errorf("nlp: ChatTemplate.Render: unexpected tool message at %d", i)
+			}
 		case "system":
 			if i != 0 {
 				return "", fmt.Errorf("nlp: ChatTemplate.Render: system message must be first (got position %d)", i)
