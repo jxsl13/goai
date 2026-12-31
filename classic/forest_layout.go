@@ -109,13 +109,16 @@ func (t forestTree) predict(row []float64) float64 {
 	return n.value
 }
 
-// leaves stores in out[i] the leaf that row reaches in the tree at roots[i].
+// leaves stores in out[i] the value of the leaf that row reaches in the tree at roots[i].
 //
 // One descent is a chain of dependent loads. Advancing every unfinished tree by
 // one level per sweep lets those loads overlap. Finished trees are dropped by
 // not advancing the write position, which avoids an unpredictable branch for
 // each leaf. There may be at most walkBlock roots.
-func (t forestTree) leaves(roots []int, row []float64, out *[walkBlock]int) {
+func (t forestTree) leaves(roots []int, row []float64, out *[walkBlock]float64) {
+	if nativeLeaves(t, roots, row, out) {
+		return
+	}
 	const mask = walkBlock - 1
 	var pos [walkBlock]int
 	var id [walkBlock]uint8
@@ -133,7 +136,7 @@ func (t forestTree) leaves(roots []int, row []float64, out *[walkBlock]int) {
 			if row[n.feature] <= n.value {
 				next = left
 			}
-			out[tree&mask] = p
+			out[tree&mask] = n.value
 			pos[kept&mask], id[kept&mask] = next, tree
 			advanced := kept + 1
 			if n.left == 0 {
@@ -148,7 +151,10 @@ func (t forestTree) leaves(roots []int, row []float64, out *[walkBlock]int) {
 // leavesRows is the counterpart of leaves for many rows in the tree at root.
 // It reuses the cached tree, which matters once a forest outgrows the cache.
 // There may be at most walkBlock rows.
-func (t forestTree) leavesRows(root int, rows [][]float64, out *[walkBlock]int) {
+func (t forestTree) leavesRows(root int, rows [][]float64, out *[walkBlock]float64) {
+	if nativeLeavesRows(t, root, rows, out) {
+		return
+	}
 	const mask = walkBlock - 1
 	var pos [walkBlock]int
 	var id [walkBlock]uint8
@@ -166,7 +172,7 @@ func (t forestTree) leavesRows(root int, rows [][]float64, out *[walkBlock]int) 
 			if rows[r][n.feature] <= n.value {
 				next = left
 			}
-			out[r&mask] = p
+			out[r&mask] = n.value
 			pos[kept&mask], id[kept&mask] = next, r
 			advanced := kept + 1
 			if n.left == 0 {
@@ -185,13 +191,13 @@ func (f *forest) acrossRows(n int) bool { return len(f.roots) < min(n, 24) }
 
 // sum adds the leaf values of one row in ascending tree order.
 func (f *forest) sum(row []float64) float64 {
-	var leaf [walkBlock]int
+	var leaf [walkBlock]float64
 	var s float64
 	for roots := f.roots; len(roots) > 0; {
 		k := min(walkBlock, len(roots))
 		f.nodes.leaves(roots[:k], row, &leaf)
-		for _, p := range leaf[:k] {
-			s += f.nodes[p].value
+		for _, value := range leaf[:k] {
+			s += value
 		}
 		roots = roots[k:]
 	}
@@ -200,13 +206,13 @@ func (f *forest) sum(row []float64) float64 {
 
 // sumRows adds each tree's leaf values to out in ascending tree order.
 func (f *forest) sumRows(rows [][]float64, out []float64) {
-	var leaf [walkBlock]int
+	var leaf [walkBlock]float64
 	for len(rows) > 0 {
 		k := min(walkBlock, len(rows))
 		for _, root := range f.roots {
 			f.nodes.leavesRows(root, rows[:k], &leaf)
-			for i, p := range leaf[:k] {
-				out[i] += f.nodes[p].value
+			for i, value := range leaf[:k] {
+				out[i] += value
 			}
 		}
 		rows, out = rows[k:], out[k:]

@@ -1,0 +1,16 @@
+scikit-learn 1.9.0, NumPy 2.5.1, 4096 training rows, 20 features
+one row per call: ns, tuned = assume_finite and skip_parameter_validation
+model                GoAI     sklearn       tuned    ratio  tuned/Go |  batch Go  batch sk  ratio
+OLS                  17.8       24693       20494    1386x     1150x |       3.7      58.5  15.6x
+Logistic-proba      158.8       33045       28799     208x      181x |      46.6      78.7   1.7x
+GaussianNB           33.0       39485       35525    1195x     1075x |      14.6     160.6  11.0x
+KNN-5              2781.8      529960      538821     191x      194x |     413.7    4210.5  10.2x
+SVC-rbf            9193.4      104875       96133      11x       10x |    1011.6   51313.8  50.7x
+Tree                 52.2       29989       25911     575x      497x |      22.9      90.7   4.0x
+Tree-reg             74.1       28634       24615     387x      332x |      25.6      96.2   3.8x
+Forest-100         1175.0     2767875     2684240    2356x     2285x |     297.9   12397.7  41.6x
+Forest-reg-100     1924.1     2827125     2803665    1469x     1457x |     394.1   18394.8  46.7x
+Boosting-proba      533.9       89583       78915     168x      148x |     115.2    1524.5  13.2x
+Boosting-reg        470.1       76634       69620     163x      148x |      97.9    1061.1  10.8x
+Forest-100      direct Cython trees    221343 ns per row
+Forest-reg-100  direct Cython trees    253045 ns per row

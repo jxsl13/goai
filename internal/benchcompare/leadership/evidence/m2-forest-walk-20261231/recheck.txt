@@ -1,0 +1,100 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    8780	     47715 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    1624	    260337 ns/op	   32906 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    5269	     86099 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	     859	    460430 ns/op	   32906 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    8526	     43312 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    2040	    207777 ns/op	   32907 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    4947	     78765 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	    1092	    397047 ns/op	   32906 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    9568	     44121 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    2010	    203744 ns/op	   32909 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    5038	     76282 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	    1207	    345918 ns/op	   32911 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    8976	     44502 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    2132	    199687 ns/op	   32907 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    5860	     65493 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	    1200	    366149 ns/op	   32906 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    8479	     48617 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    1784	    234537 ns/op	   32907 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    4633	     80829 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	    1068	    369361 ns/op	   32907 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    8121	     51906 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    1764	    240000 ns/op	   32909 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    4202	     99781 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	    1002	    424668 ns/op	   32906 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    9787	     42908 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    2050	    218928 ns/op	   32909 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    5448	     83648 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	     962	    427057 ns/op	   32906 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    8924	     45464 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    1946	    213429 ns/op	   32907 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    4876	     82676 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	    1035	    396024 ns/op	   32907 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    8572	     49858 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    1634	    245120 ns/op	   32908 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    5437	     75855 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	    1093	    391941 ns/op	   32906 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch512-12         	    9165	     44020 ns/op	    4232 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12        	    2173	    195113 ns/op	   32907 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch512-12         	    5521	     76005 ns/op	    4233 B/op	       5 allocs/op
+BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12        	    1203	    347479 ns/op	   32906 B/op	       5 allocs/op
+PASS

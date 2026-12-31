@@ -1179,12 +1179,12 @@ func (m *DecisionTreeClassifier) predictRows(x [][]float64, out []int) {
 		}
 		return
 	}
-	var leaf [walkBlock]int
+	var leaf [walkBlock]float64
 	for len(x) > 0 {
 		n := min(len(x), walkBlock)
 		m.nodes.leavesRows(0, x[:n], &leaf)
-		for i, p := range leaf[:n] {
-			out[i] = m.classes[int(m.nodes[p].value)]
+		for i, value := range leaf[:n] {
+			out[i] = m.classes[int(value)]
 		}
 		x, out = x[n:], out[n:]
 	}
@@ -1258,13 +1258,11 @@ func (m *DecisionTreeRegressor) predictRows(x [][]float64, out []float64) {
 		}
 		return
 	}
-	var leaf [walkBlock]int
+	var leaf [walkBlock]float64
 	for len(x) > 0 {
 		n := min(len(x), walkBlock)
 		m.nodes.leavesRows(0, x[:n], &leaf)
-		for i, p := range leaf[:n] {
-			out[i] = m.nodes[p].value
-		}
+		copy(out[:n], leaf[:n])
 		x, out = x[n:], out[n:]
 	}
 }

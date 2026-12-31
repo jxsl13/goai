@@ -1,0 +1,126 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestHeldOut/classify 	      12	  14352688 ns/op	   65600 B/op	       2 allocs/op
+BenchmarkForestHeldOut/regress  	      10	  14965642 ns/op	   65601 B/op	       2 allocs/op
+BenchmarkTreeRequests/cls/batch1         	 3674449	        45.51 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch1         	 1947920	        86.94 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch16        	  417688	       427.0 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch16        	  280938	       613.6 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch512       	   15625	     10755 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch512       	   10000	     14278 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/cls/batch4096      	    1978	     85153 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch4096      	    1477	    113892 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkForestNoisyMulticlass           	     100	   1419990 ns/op	    6592 B/op	       2 allocs/op
+BenchmarkForestRegressorPredict          	     141	   1183715 ns/op	    6592 B/op	       2 allocs/op
+BenchmarkForestPredictBatch/1            	 1000000	       167.5 ns/op	      72 B/op	       2 allocs/op
+BenchmarkForestPredictBatch/32           	   35257	      4783 ns/op	     320 B/op	       2 allocs/op
+BenchmarkForestPredictBatch/800          	    1393	    120886 ns/op	    6592 B/op	       2 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestHeldOut/classify 	      15	  10539386 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkForestHeldOut/regress  	      10	  14556621 ns/op	   65537 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch1         	 3749040	        44.98 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch1         	 2106189	        79.54 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch16        	  424483	       409.9 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch16        	  290617	       585.7 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch512       	   17160	      9783 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch512       	   12888	     13037 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/cls/batch4096      	    2179	     76793 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch4096      	    1640	    102397 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkForestNoisyMulticlass           	     128	   1303851 ns/op	    6528 B/op	       1 allocs/op
+BenchmarkForestRegressorPredict          	     151	   1109713 ns/op	    6528 B/op	       1 allocs/op
+BenchmarkForestPredictBatch/1            	 1000000	       143.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestPredictBatch/32           	   35253	      4763 ns/op	     256 B/op	       1 allocs/op
+BenchmarkForestPredictBatch/800          	    1395	    120851 ns/op	    6528 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestHeldOut/classify 	      14	  10983423 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkForestHeldOut/regress  	      10	  14745421 ns/op	   65537 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch1         	 3752767	        44.92 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch1         	 2076924	        80.47 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch16        	  422866	       408.9 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch16        	  292760	       592.9 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch512       	   17100	      9796 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch512       	   12711	     13189 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/cls/batch4096      	    2168	     77230 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch4096      	    1627	    104278 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkForestNoisyMulticlass           	     128	   1306498 ns/op	    6528 B/op	       1 allocs/op
+BenchmarkForestRegressorPredict          	     150	   1118997 ns/op	    6528 B/op	       1 allocs/op
+BenchmarkForestPredictBatch/1            	 1000000	       146.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestPredictBatch/32           	   35228	      4789 ns/op	     256 B/op	       1 allocs/op
+BenchmarkForestPredictBatch/800          	    1390	    120719 ns/op	    6528 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestHeldOut/classify 	      12	  13333483 ns/op	   65600 B/op	       2 allocs/op
+BenchmarkForestHeldOut/regress  	      12	  13756278 ns/op	   65601 B/op	       2 allocs/op
+BenchmarkTreeRequests/cls/batch1         	 3740394	        45.06 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch1         	 1951526	        85.92 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch16        	  406828	       421.4 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch16        	  290793	       595.0 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch512       	   16770	      9964 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch512       	   12633	     13302 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/cls/batch4096      	    2144	     79082 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch4096      	    1612	    104913 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkForestNoisyMulticlass           	     127	   1308854 ns/op	    6592 B/op	       2 allocs/op
+BenchmarkForestRegressorPredict          	     153	   1089390 ns/op	    6592 B/op	       2 allocs/op
+BenchmarkForestPredictBatch/1            	 1000000	       164.1 ns/op	      72 B/op	       2 allocs/op
+BenchmarkForestPredictBatch/32           	   35056	      4813 ns/op	     320 B/op	       2 allocs/op
+BenchmarkForestPredictBatch/800          	    1394	    120716 ns/op	    6592 B/op	       2 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestHeldOut/classify 	      12	  13324878 ns/op	   65600 B/op	       2 allocs/op
+BenchmarkForestHeldOut/regress  	      12	  13937694 ns/op	   65601 B/op	       2 allocs/op
+BenchmarkTreeRequests/cls/batch1         	 3682611	        46.09 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch1         	 1932636	        86.45 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch16        	  418569	       417.5 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch16        	  290316	       598.7 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch512       	   16712	      9999 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch512       	   12531	     13462 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/cls/batch4096      	    2126	     80189 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch4096      	    1507	    108199 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkForestNoisyMulticlass           	     126	   1332170 ns/op	    6592 B/op	       2 allocs/op
+BenchmarkForestRegressorPredict          	     152	   1098829 ns/op	    6592 B/op	       2 allocs/op
+BenchmarkForestPredictBatch/1            	 1000000	       163.7 ns/op	      72 B/op	       2 allocs/op
+BenchmarkForestPredictBatch/32           	   34934	      4801 ns/op	     320 B/op	       2 allocs/op
+BenchmarkForestPredictBatch/800          	    1393	    120927 ns/op	    6592 B/op	       2 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestHeldOut/classify 	      15	  10366306 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkForestHeldOut/regress  	      10	  14292242 ns/op	   65537 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch1         	 3679986	        45.97 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch1         	 2103151	        79.83 ns/op	       8 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch16        	  424170	       409.9 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/reg/batch16        	  293227	       584.1 ns/op	     128 B/op	       1 allocs/op
+BenchmarkTreeRequests/cls/batch512       	   17215	      9751 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch512       	   12880	     13085 ns/op	    4160 B/op	       2 allocs/op
+BenchmarkTreeRequests/cls/batch4096      	    2157	     77521 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkTreeRequests/reg/batch4096      	    1629	    102717 ns/op	   32832 B/op	       2 allocs/op
+BenchmarkForestNoisyMulticlass           	     128	   1297899 ns/op	    6528 B/op	       1 allocs/op
+BenchmarkForestRegressorPredict          	     151	   1106615 ns/op	    6528 B/op	       1 allocs/op
+BenchmarkForestPredictBatch/1            	 1000000	       143.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestPredictBatch/32           	   35239	      4759 ns/op	     256 B/op	       1 allocs/op
+BenchmarkForestPredictBatch/800          	    1396	    120721 ns/op	    6528 B/op	       1 allocs/op
+PASS
