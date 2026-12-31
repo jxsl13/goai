@@ -15,6 +15,54 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Language loss and softmax on Apple M2 Pro, 2026-12-31
+
+With eight workers, FP32 cross-entropy and its logit gradient for
+8 × 8192 logits fell from **189 to 153 µs**. Eager PyTorch took 187 µs.
+At 8 × 128256 the same operation fell from 1198 to 883 µs and PyTorch
+took 493 µs. The eight-token training fixture including row selection,
+projection and both matrix gradients improved only 3% on eight workers.
+
+The profile of `BenchmarkProjectedLoss/n2048-k8-tiedfalse-frozenfalse/select`
+included the ordered exponential sum. Both the loss and its gradient
+scan for the maximum before that sum. The CPU kernels now share the ARM64
+vector maximum with softmax, including intra-row chunks. They preserve
+the first signed zero on ties and skip NaNs. The gradient skips clearing
+scratch that the exponential pass fully overwrites. When the retained
+count is a power of two, multiplying by its exact reciprocal replaces
+the final division. The probability division and order of operations
+stay intact. Other counts still use division.
+
+| Operation | Workers | Prior GoAI µs | Updated GoAI µs | PyTorch µs |
+|---|---:|---:|---:|---:|
+| FP32 loss and gradient 16 × 32768 | 1 | 3033 | 1839 | 1228 |
+| FP32 loss and gradient 16 × 32768 | 8 | 684 | 513 | 343 |
+| FP32 smoothed loss and gradient 8 × 8192 | 8 | 207 | 165 | 287 |
+| FP64 loss and gradient 8 × 128256 | 1 | 6815 | 3897 | 6775 |
+| FP64 loss and gradient 8 × 128256 | 8 | 1272 | 855 | 1079 |
+| FP32 softmax 16 × 32768 | 8 | 460 | 332 | 130 |
+| FP64 softmax 16 × 32768 | 1 | 1624 | 1110 | 1893 |
+| FP32 trainable head, 8 of 2048 | 8 | 836 | 810 | 520 |
+| FP32 frozen tied head, 16 of 512 | 1 | 1553 | 1253 | 457 |
+
+M2 Pro, Darwin arm64, Go 1.27.5 without CGO, PyTorch 2.12.1 CPU.
+The table reports [repeat medians](../internal/benchcompare/leadership/evidence/m2-language-loss-20261231/timings.csv)
+from eight alternating rounds of ten operations. The
+[first run](../internal/benchcompare/leadership/evidence/m2-language-loss-20261231/background.csv)
+used the same protocol. A macOS background task occupied about one core
+during both runs, so small differences have limited precision. GoAI uses
+FP64 intermediates for both input types. PyTorch uses native math and
+autograd, while GoAI invokes explicit forward and backward kernels in
+the standalone loss benchmark. Smoothed cases use 0.1 label smoothing.
+The projected fixtures use autograd in both libraries.
+
+Copy `backend/cpu/language_loss_bench_test.go` to a checkout of
+`87d9792ca`. Build both revisions with `CGO_ENABLED=0 go test -c`
+for each of `./backend/cpu` and `./nn`. Run the
+[comparison driver](../internal/benchcompare/language_loss_compare.py)
+from the updated repository root with absolute binary paths in CPU before,
+CPU after, nn before, nn after order.
+
 ## Short weight gradients on ARM64, 2026-12-31
 
 With eight supervised tokens out of 2048, the default CPU projection,

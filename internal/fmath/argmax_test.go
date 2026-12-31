@@ -77,3 +77,46 @@ func verifyLargeArgmax[T float32 | float64](t *testing.T) {
 		}
 	}
 }
+
+func TestRowMax(t *testing.T) {
+	checkRowMax[float32](t)
+	checkRowMax[float64](t)
+}
+
+func checkRowMax[T float32 | float64](t *testing.T) {
+	for _, n := range []int{0, 1, 127, 128, 129, 257, 8193} {
+		row := make([]T, n)
+		check := func() {
+			t.Helper()
+			want := math.Inf(-1)
+			for _, x := range row {
+				if float64(x) > want {
+					want = float64(x)
+				}
+			}
+			if got := RowMax(row); math.Float64bits(got) != math.Float64bits(want) {
+				t.Fatalf("length %d got %x want %x", n, got, want)
+			}
+		}
+		for i := range row {
+			row[i] = T(math.NaN())
+		}
+		check()
+		if n == 0 {
+			continue
+		}
+		for i := range row {
+			row[i] = T(math.Inf(-1))
+		}
+		check()
+		row[n/3] = T(math.Copysign(0, -1))
+		row[n-1] = 0
+		check()
+		row[n-1] = 7
+		check()
+		row[0] = T(math.NaN())
+		check()
+		row[n/2] = T(math.Inf(1))
+		check()
+	}
+}

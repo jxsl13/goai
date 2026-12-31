@@ -15,8 +15,9 @@ func TestCrossEntropyPlainGradientF32NEONBits(t *testing.T) {
 		}
 		exp[1] = 0
 		for _, target := range []int{0, classes - 1} {
-			for _, divisor := range []float64{1, 257} {
-				if !tryCrossEntropyPlainGradientF32(got, exp, target, total, divisor) {
+			for _, divisor := range []float64{1, 2, 8, 127, 256, 257} {
+				factor, multiply := crossEntropyBatchFactor(divisor)
+				if !tryCrossEntropyPlainGradientF32(got, exp, target, total, divisor, factor, multiply) {
 					t.Fatal("expected the native gradient")
 				}
 				for i, value := range got {

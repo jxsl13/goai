@@ -8,6 +8,23 @@ import (
 
 const argmaxBlockSize = 128
 
+// RowMax returns the first maximum, skipping NaNs as a left-to-right
+// greater-than scan would. Empty and all-NaN rows return negative infinity.
+func RowMax[T float32 | float64](values []T) float64 {
+	if len(values) >= argmaxBlockSize {
+		if i := vectorArgmax(values); i >= 0 {
+			return float64(values[i])
+		}
+	}
+	peak := math.Inf(-1)
+	for _, x := range values {
+		if v := float64(x); v > peak {
+			peak = v
+		}
+	}
+	return peak
+}
+
 // Argmax returns the first index of the largest non-NaN value. It returns
 // zero if no value exceeds negative infinity, including for an empty slice.
 func Argmax[T float32 | float64](values []T) int {

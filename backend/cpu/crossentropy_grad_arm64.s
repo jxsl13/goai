@@ -1,13 +1,14 @@
 #include "textflag.h"
 
-// Preserve both Float64 divisions before narrowing. The caller corrects the
+// Apply the batch factor after probability division in FP64. The caller corrects the
 // target class and handles the scalar tail.
-TEXT ·crossEntropyPlainGradientF32NEON(SB), NOSPLIT, $0-40
+TEXT ·crossEntropyPlainGradientF32NEON(SB), NOSPLIT, $0-41
 	MOVD dst+0(FP), R0
 	MOVD exp+8(FP), R1
 	MOVD count+16(FP), R2
 	FMOVD sum+24(FP), F16
-	FMOVD divisor+32(FP), F17
+	FMOVD factor+32(FP), F17
+	MOVBU multiply+40(FP), R3
 	VDUP V16.D[0], V16.D2
 	VDUP V17.D[0], V17.D2
 
@@ -17,10 +18,18 @@ grad8:
 	WORD $0x6E70FC21 // FDIV V1.2D, V1.2D, V16.2D
 	WORD $0x6E70FC42 // FDIV V2.2D, V2.2D, V16.2D
 	WORD $0x6E70FC63 // FDIV V3.2D, V3.2D, V16.2D
+	CBNZ R3, scale8
 	WORD $0x6E71FC00 // FDIV V0.2D, V0.2D, V17.2D
 	WORD $0x6E71FC21 // FDIV V1.2D, V1.2D, V17.2D
 	WORD $0x6E71FC42 // FDIV V2.2D, V2.2D, V17.2D
 	WORD $0x6E71FC63 // FDIV V3.2D, V3.2D, V17.2D
+	B narrow8
+scale8:
+	WORD $0x6E71DC00 // FMUL V0.2D, V0.2D, V17.2D
+	WORD $0x6E71DC21 // FMUL V1.2D, V1.2D, V17.2D
+	WORD $0x6E71DC42 // FMUL V2.2D, V2.2D, V17.2D
+	WORD $0x6E71DC63 // FMUL V3.2D, V3.2D, V17.2D
+narrow8:
 	VFCVTN V0.D2, V4.S2
 	VFCVTN2 V1.D2, V4.S4
 	VFCVTN V2.D2, V5.S2
