@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fused gated linear attention training on CPU and BLAS tapes. At 1024 tokens and width 8, FP32 forward and backward allocations fell from 285.12 to 0.171 MB. [Gated linear attention measurements](docs/benchmarking.md#gated-linear-attention-training-on-apple-m2-pro-2026-12-31)
+
 - Added linear-time forward and backward scans for long FP32 RetNet sequences on CPU. A 4096-token retention head of width 16 fell from 97.24 to 0.385 ms on eight M2 Pro workers. [Retention measurements](docs/benchmarking.md#long-sequence-retnet-training-on-apple-m2-pro-2026-12-31)
 
 - Accelerated Mamba training with mixed FP32 and FP64 inputs. A 128-token mixed block forward and backward pass fell from 16.82 to 2.34 ms on eight M2 Pro workers. Mixed gradient accumulation now uses channel groups. [Selective scan measurements](docs/benchmarking.md#mamba-selective-scan-on-apple-m2-pro-2026-12-31)

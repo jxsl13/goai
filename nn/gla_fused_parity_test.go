@@ -17,7 +17,7 @@ func TestGLAFusedBitExactVsDispatch(t *testing.T) {
 	const seq, dk, dv = 96, 40, 48
 	q, k, v := randMat(rng, seq, dk), randMat(rng, seq, dk), randMat(rng, seq, dv)
 	gate := randGate(rng, seq, dk)
-	disp, err := nn.GatedLinearAttention(autograd.NewTape().Context(), q, k, v, gate)
+	disp, err := nn.GatedLinearAttention(autograd.NewTape().Context().WithOpBackend(backend.OpMul, backend.CPU), q, k, v, gate)
 	if err != nil {
 		t.Fatal(err)
 	}

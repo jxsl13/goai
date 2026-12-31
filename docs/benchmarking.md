@@ -15,6 +15,60 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Gated linear attention training on Apple M2 Pro, 2026-12-31
+
+With eight workers, one FP32 gated linear attention head at 1024 tokens
+and key and value width 8 fell from **39.88 to 0.218 ms** for forward and
+all four gradients. Allocation fell from 285.12 to 0.171 MB per call.
+The faster eager PyTorch implementation took 0.791 ms. At 256 tokens
+and width 64, GoAI improved from 21.09 to 1.14 ms and PyTorch's dense
+form still led at 0.298 ms.
+
+The previous training graph sliced each input and built a state matrix
+at every step. The 1024-token pilot counted over 185000 allocations
+per call. Ordinary CPU and BLAS tapes now record one operation. Forward
+and the value gradient process strips of eight columns, with the latter
+running backward in time. Workers replay a single key row for the query,
+key and gate gradients. Starting at 256 tokens, checkpoints spaced about
+the square root of the sequence length apart bound per-worker history
+to O(√L × value width). This avoids division by a gate, including at a
+zero gate. The first gate remains unused.
+
+Explicit routing, custom recorders, anomaly checks and single-token
+training keep the original sequence of operations. The existing FP64
+inference path remains separate. All 12 default CPU fixtures matched
+the composite tape bit for bit for outputs and gradients in a separate
+comparison. Tests cover padded views, partial blocks, a NaN in the
+unused gate, nonuniform cotangents and finite differences.
+
+| Tokens × key × value | Type | Prior GoAI ms | Updated GoAI ms | PyTorch dense ms | PyTorch prefix ms |
+|---|---|---:|---:|---:|---:|
+| 8 × 8 × 8 | FP64 | 0.0727 | 0.0061 | 0.1532 | 0.0731 |
+| 64 × 32 × 32 | FP32 | 1.861 | 0.145 | 0.169 | 0.957 |
+| 128 × 32 × 64 | FP32 | 6.180 | 0.327 | 0.187 | 1.572 |
+| 256 × 64 × 64 | FP32 | 21.085 | 1.140 | 0.298 | 5.235 |
+| 512 × 16 × 16 | FP64 | 28.554 | 0.265 | 0.516 | 1.016 |
+| 1024 × 8 × 8 | FP32 | 39.881 | 0.218 | 0.791 | 0.850 |
+| 1024 × 8 × 8 | FP64 | 58.811 | 0.222 | 1.527 | 0.877 |
+
+M2 Pro, Darwin arm64, Go 1.27.5 without CGO and PyTorch 2.12.1 eager
+CPU. The table shows eight-worker medians. The
+[raw measurements](../internal/benchcompare/leadership/evidence/m2-gla-20261231/timings.csv)
+cover one and eight workers, default and experimental SIMD GoAI, and
+eight alternating rounds. Each sample uses two calls for the old binary
+and eight for updated GoAI and PyTorch. Both PyTorch implementations
+factor out cumulative gate products on identical positive, bounded
+inputs. One uses causal matrix products and the other cumulative sums
+of outer products. Python dispatch contributes to the short-case timing.
+Only the attention operation and gradients are included. These timings
+exclude projection layers, optimizers and specialized GPU kernels.
+
+Copy `nn/gla_training_bench_test.go` to a checkout of `fe28166b7`.
+Build both revisions with `CGO_ENABLED=0 go test -c ./nn` and repeat with
+`GOEXPERIMENT=simd`. Run the [comparison driver](../internal/benchcompare/gla_training_compare.py)
+from the updated repository root with absolute binary paths in default
+before, default after, SIMD before, SIMD after order.
+
 ## Long-sequence RetNet training on Apple M2 Pro, 2026-12-31
 
 FP32 retention for 4096 tokens at key and value width 16 fell from
