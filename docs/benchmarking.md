@@ -15,6 +15,68 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mamba selective scan on Apple M2 Pro, 2026-12-31
+
+With eight workers, a 256-token mixed-precision selective scan with
+512 channels and 16 state entries per channel fell from **120.02 to
+2.40 ms** for forward and all six gradients. Go allocations fell from
+35.49 to 2.74 MB per call. The faster of the two vectorized PyTorch
+CPU comparisons took 17.15 ms. The full mixed Mamba block at 128 tokens
+and model width 64 fell from 16.82 to 2.34 ms. PyTorch took 16.37 ms
+with eight workers and 6.25 ms with one.
+
+A profile of `BenchmarkSelectiveTraining` showed tensor element access
+and scalar exponentials in the mixed loop. The CPU scan now reads the
+transition and skip separately from the token matrices. FP64 channel
+parameters can accompany FP32 activations without widening all tokens.
+When the token matrices themselves differ in type, the FP32 operands
+are widened. Exact vector exponentials cover the ordinary ARM64 forward
+path. The native FP64 SIMD path retains its existing implementation.
+
+The mixed reverse scan previously kept two full time × channel × state
+arrays. Each worker now stores one channel's history at a time and
+accumulates private partials for the shared B and C gradients. Each
+pooled workspace retains at most 8 MiB. The reduction and rounding order
+can change mixed gradients in their low bits. In an eight-worker comparison
+of all 14 default fixtures, forward results and uniform-type gradients
+matched the parent bits. The largest absolute difference from the widened
+PyTorch scan on the mixed 256 × 512 × 16 fixture fell from 1.97e−6 to
+2.38e−7. Tests compare against the scalar reference and a separate serial
+adjoint with and without the skip input.
+
+| Training workload | Prior GoAI ms | Updated GoAI ms | PyTorch native ms | PyTorch widened scan ms |
+|---|---:|---:|---:|---:|
+| Mixed scan 32 × 64 × 8 | 1.025 | 0.165 | 0.455 | 0.445 |
+| Mixed scan 128 × 256 × 16 | 29.93 | 0.83 | 3.48 | 3.43 |
+| Mixed scan 256 × 512 × 16 | 120.02 | 2.40 | 17.21 | 17.15 |
+| FP32 scan 256 × 512 × 16 | 5.53 | 2.34 | 7.53 | 17.12 |
+| FP64 scan 256 × 512 × 16 | 5.32 | 2.74 | 16.96 | 16.94 |
+| Mixed scan 256 × 128 × 64 | 114.45 | 2.30 | 15.73 | 15.56 |
+| Mixed Mamba block | 16.82 | 2.34 | 16.57 | 16.37 |
+| FP32 Mamba block | 2.73 | 2.26 | 15.61 | 16.35 |
+
+Darwin arm64, Go 1.27.5 without CGO, PyTorch 2.12.1 eager CPU. The table
+uses eight workers and the median of eight alternating rounds with three
+calls per sample. [All rounds](../internal/benchcompare/leadership/evidence/m2-mamba-scan-20261231/timings.csv)
+include single-worker measurements and experimental SIMD, where FP64
+256 × 512 × 16 slowed from 2.66 to 2.76 ms at eight workers.
+
+Mixed cases use FP64 transition and skip parameters with FP32 token
+matrices. The block includes input and output projections, causal
+depthwise convolution, step-size and state projections, the scan,
+SiLU gating and gradients for the input and every parameter. It excludes
+optimizer updates. PyTorch computes the recurrence with cumulative sums
+on the same bounded inputs, using 32-token chunks for the full block
+and either native type promotion or FP64 scan intermediates. These are
+CPU timings for those implementations and do not cover GPU Mamba kernels.
+
+Copy `autograd/ssm_training_bench_test.go` to a checkout of `db8fa96d8`.
+Build both revisions with `CGO_ENABLED=0 go test -c ./autograd` and
+repeat with `GOEXPERIMENT=simd`. Run the
+[comparison driver](../internal/benchcompare/ssm_training_compare.py)
+from the updated repository root with absolute paths in default before,
+default after, SIMD before, SIMD after order.
+
 ## Batched RWKV exponentials on Apple M2 Pro, 2026-12-31
 
 The 512-token, 1024-channel RWKV-4 WKV forward and all four gradients
