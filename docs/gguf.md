@@ -27,7 +27,7 @@ For quantized decode the tensors stay in their ggml block form:
 ```go
 raw, err := gguf.OpenRawModel("model-00001-of-00003.gguf")
 if err != nil {
-    return err
+	return err
 }
 defer raw.Close() // keep open while the quantized model uses raw.Tensors
 qmodel, err := nlp.QuantLlamaFromGGUF(raw.Metadata, raw.Tensors)
@@ -93,6 +93,11 @@ for some archs and *split-half* pairs (`ROPE_TYPE_NEOX`) for others; GoAI's
 | `jamba` | `JambaFromGGUF` | hybrid: mixer interleave in the per-layer `head_count_kv` vector (0=Mamba); NoPE attention; dedicated `ssm_{dt,b,c}_norm`; fused-expert MoE |
 
 ## Quantized decode (20 families — the full float matrix)
+
+For [NVIDIA language models](nvidia-models.md), dispatch dense
+`nemotron_h` and routed `nemotron_h_moe` with `nlp.QuantModelFromGGUF`
+or `gpu.NewMetalFromGGUF`. The `nemotron` transformer loader expects
+a different layer layout.
 
 `QuantLlamaFromGGUF` (llama), `QuantQwen2FromGGUF`, `QuantQwen3FromGGUF`,
 `QuantPhi3FromGGUF`, `QuantGemmaFromGGUF`, `QuantMixtralFromGGUF`, `QuantGraniteFromGGUF` (the

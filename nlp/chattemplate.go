@@ -45,7 +45,7 @@ type ChatToolCall struct {
 // "qwen3", "qwen35", "qwen38", "qwen4", "lfm2", "lfm2moe", and "lfm3" (Liquid text chat).
 // System and turn formatting also supports "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "gemma4" (text chat), "mistral"
 // (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "phi4" (Phi-4-mini-instruct), "granite"
-// (IBM Granite 3.x instruct), "granite4" (Granite 4.2 text chat), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class),
+// (IBM Granite 3.x instruct), "granite4" (Granite 4.2 text chat), "nemotron-h" (Nano 4B text chat), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class),
 // "hunyuan-dense" (Tencent Hunyuan 0.5B–4B class, Hy-MT 1.5–3 1.8B: <｜hy_User｜>/<｜hy_Assistant｜>), and
 // "hunyuan-moe" (Hunyuan-A13B and Hunyuan-7B class, Hy-MT3-7B: <|startoftext|>…<|extra_0|>).
 // The family names follow llama.cpp's chat-template names.
@@ -109,7 +109,7 @@ func WithoutBOS() ChatRenderOption {
 	return func(c *chatRenderCfg) { c.withoutBOS = true }
 }
 
-// WithThinking controls thinking for Qwen3, Gemma 4, Granite 4, and Liquid thinking templates. Without this option,
+// WithThinking controls thinking for Qwen3, Gemma 4, Granite 4, Nemotron-H, and Liquid thinking templates. Without this option,
 // the renderer uses the checkpoint family's default.
 func WithThinking(enabled bool) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.thinking = &enabled }
@@ -140,13 +140,13 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 
 var chatTemplateFamilies = [...]string{
 	"chatml", "qwen3", "qwen35", "qwen38", "qwen4", "llama3", "gemma", "gemma4",
-	"mistral", "phi3", "phi4", "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
+	"mistral", "phi3", "phi4", "granite", "granite4", "nemotron-h", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
 	"hunyuan-dense", "hunyuan-moe",
 }
 
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
 // "qwen3", "qwen35", "qwen38", "qwen4", "llama3", "gemma", "gemma4", "mistral", "phi3", "phi4",
-// "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
+// "granite", "granite4", "nemotron-h", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
 // "hunyuan-dense", or "hunyuan-moe".
 // Select "olmo2", "deepseek" and "zephyr" explicitly because their markers
 // overlap with other families.
@@ -200,6 +200,10 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 		switch {
 		case strings.Contains(jinja, "truncate_history_thinking") && strings.Contains(jinja, "last_user_idx") && strings.Contains(jinja, "tool_to_json"):
 			return &ChatTemplate{family: "granite4"}, nil
+		case strings.Contains(jinja, "truncate_history_thinking") && strings.Contains(jinja, "last_user_idx") &&
+			strings.Contains(jinja, "render_extra_keys") && strings.Contains(jinja, "<function=") &&
+			strings.Contains(jinja, "<think></think>") && strings.Contains(jinja, `system_message = ""`):
+			return &ChatTemplate{family: "nemotron-h"}, nil
 		case strings.Contains(jinja, "resolved_reasoning_effort") && strings.Contains(jinja, "last_query_index"):
 			return &ChatTemplate{family: "qwen38"}, nil
 		case strings.Contains(jinja, "last_query_index") && strings.Contains(jinja, "render_content") && strings.Contains(jinja, "<function="):
@@ -268,7 +272,7 @@ func (t *ChatTemplate) SupportsThinking() bool {
 		return false
 	}
 	switch t.family {
-	case "qwen3", "qwen35", "qwen38", "qwen4", "gemma4", "granite4", "lfm2moe", "lfm3":
+	case "qwen3", "qwen35", "qwen38", "qwen4", "gemma4", "granite4", "nemotron-h", "lfm2moe", "lfm3":
 		return true
 	default:
 		return false
@@ -284,7 +288,7 @@ func (t *ChatTemplate) ReasoningTags() (open, close string, ok bool) {
 		return "", "", false
 	}
 	switch t.family {
-	case "qwen3", "qwen35", "qwen38", "qwen4", "granite4", "lfm2moe", "lfm3":
+	case "qwen3", "qwen35", "qwen38", "qwen4", "granite4", "nemotron-h", "lfm2moe", "lfm3":
 		return "<think>", "</think>", true
 	default:
 		return "", "", false
@@ -346,7 +350,7 @@ func (t *ChatTemplate) SpecialTokens() []string {
 		markers = []string{"<|im_start|>", "<|im_end|>"}
 	case "qwen3", "qwen35", "qwen38", "qwen4":
 		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"}
-	case "granite4":
+	case "granite4", "nemotron-h":
 		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>"}
 	case "llama3":
 		markers = []string{"<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"}
@@ -481,8 +485,8 @@ func (t *ChatTemplate) render(messages []ChatMessage, cfg chatRenderCfg) (string
 			out += "<|endoftext|>"
 		}
 		return out, nil
-	case "granite4":
-		return renderGranite4Text(messages, cfg)
+	case "granite4", "nemotron-h":
+		return renderThinkingChatML(messages, cfg, t.family)
 	case "gemma":
 		msgs, err := foldSystem(messages, t.family)
 		if err != nil {

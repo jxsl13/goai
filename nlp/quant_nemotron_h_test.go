@@ -66,3 +66,47 @@ func TestNemotronHybridGGUF(t *testing.T) {
 		t.Fatalf("hybrid generation was not repeatable: %v %v %v", one, two, err)
 	}
 }
+
+func TestDenseNemotronHDispatch(t *testing.T) {
+	raw := testutil.DenseNemotronHFixture(t)
+	model, err := QuantModelFromGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.Close()
+	m, ok := model.(*quantNemotronH)
+	if !ok || len(m.layers) != 3 {
+		t.Fatalf("unexpected dense decoder %T", model)
+	}
+	a := m.layers[1].attention
+	if m.layers[0].mixer == nil || a == nil || a.packed != nil || a.qkv.Wq == nil || m.layers[2].ffn == nil || m.layers[2].moe != nil {
+		t.Fatal("missing recurrent, separate attention or dense FFN layer")
+	}
+	prompt := []int{1, 3, 7, 5}
+	out, err := model.Generate(prompt, 3, Greedy())
+	if err != nil || len(out) != len(prompt)+3 || !slices.Equal(out[:len(prompt)], prompt) {
+		t.Fatalf("dense generation: %v, %v", out, err)
+	}
+}
+
+func TestDenseNemotronHRejectsMalformedLayers(t *testing.T) {
+	for _, name := range []string{"wrong prefix", "truncated layer list", "missing key", "missing dense projection"} {
+		t.Run(name, func(t *testing.T) {
+			raw := testutil.DenseNemotronHFixture(t)
+			switch name {
+			case "wrong prefix":
+				raw.Metadata[ggufArch] = "nemotron_h_moe"
+			case "truncated layer list":
+				raw.Metadata["nemotron_h.feed_forward_length"] = []any{uint32(0)}
+			case "missing key":
+				delete(raw.Tensors, "blk.1.attn_k.weight")
+			case "missing dense projection":
+				delete(raw.Tensors, "blk.2.ffn_up.weight")
+			}
+			if model, err := QuantModelFromGGUF(raw); err == nil {
+				model.Close()
+				t.Fatal("accepted malformed checkpoint")
+			}
+		})
+	}
+}

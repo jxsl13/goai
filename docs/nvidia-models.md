@@ -1,0 +1,139 @@
+# NVIDIA language model coverage
+
+Select the decoder from the checkpoint metadata. NVIDIA publishes
+different architectures under the same model family name. Even a
+single Hugging Face model class can produce different GGUF layouts.
+
+## Nemotron text decoders
+
+| GGUF architecture | CPU entry point | Metal serving | Layer layout |
+| --- | --- | --- | --- |
+| `nemotron` | `nlp.QuantModelFromGGUF` or `nlp.QuantNemotronFromGGUF` | No direct Metal dispatch | LayerNorm1P transformer with partial rotary attention |
+| `nemotron_h` | `nlp.QuantModelFromGGUF` | Single stream | Mamba-2, attention without rotary embedding and dense squared-ReLU blocks |
+| `nemotron_h_moe` | `nlp.QuantModelFromGGUF` | Single stream | Mamba-2, attention and routed squared-ReLU experts with optional shared experts |
+
+For hybrid models use `gpu.ProfileGGUF` before `gpu.NewMetalFromGGUF`.
+The memory plan charges recurrent state per stream and attention KV
+per token. Keep the GGUF mapping open for the decoder's lifetime.
+Check [the existing Lightning measurements](perf-notes-gguf-coverage.md#nemotron-h-hybrid-text-decoding)
+for the routed path.
+
+The [4B configuration](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16/blob/main/config.json)
+and [30B configuration](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16/blob/main/config.json)
+both declare `NemotronHForCausalLM`. The dense GGUF uses the
+`nemotron_h.` namespace. Read per-layer KV head counts and
+feed-forward widths to identify the actual blocks. Only blocks with
+both counts zero run Mamba-2. The 4B model has 42 blocks, four
+attention layers with 40 query heads and eight KV heads, and 80-wide
+Mamba heads. Its attention head width is 128. Deriving either head
+width from the residual width would give the wrong shape.
+
+## How to audit another release
+
+The [NVIDIA text-generation catalog](https://huggingface.co/api/models?author=nvidia&pipeline_tag=text-generation&limit=1000&config=true)
+returned 301 records in the 2026-12-31 survey. There were 45 distinct
+declared architecture names and 52 records without a declared class
+in the listing. The [full catalog](https://huggingface.co/api/models?author=nvidia&config=true&limit=1000)
+returned 1138 records across pages and included multimodal variants.
+Follow the next link until exhausted. These counts describe the
+catalog, including quantizations and auxiliary models. They do not
+count independently verified open-weight decoders.
+
+1. Inspect the repository's config and the actual GGUF header.
+   Record the model revision, layer pattern, normalization, attention,
+   tokenizer, recurrent state, expert routing and weight formats.
+2. Check both the [CPU registry](../nlp/quant_gguf_dispatch.go)
+   and the [device registry](../nlp/gpu/gguf_dispatch.go). Check
+   [planning](../nlp/gpu/memory_profile.go) separately. A registered
+   name alone does not establish support for a tensor format.
+3. Exercise independent prompt evaluation, split prefill, a forced
+   next token and a restart at position zero. Compare all logits on
+   a small fixture and use identical token IDs on a real model.
+   Check the server's tokenizer and generation endpoints separately.
+
+### Additional families to verify
+
+- [Nemotron Mini](https://huggingface.co/nvidia/Nemotron-Mini-4B-Instruct/blob/main/config.json)
+  uses the original transformer. [Nemotron-H 4B](https://huggingface.co/nvidia/Nemotron-H-4B-Base-8K/blob/main/config.json)
+  and [Nano 9B v2](https://huggingface.co/nvidia/NVIDIA-Nemotron-Nano-9B-v2/blob/main/config.json)
+  are candidates for the dense hybrid path. Test each conversion.
+- [Nemotron Flash](https://huggingface.co/nvidia/Nemotron-Flash-1B/blob/main/config.json)
+  mixes DeltaNet and Mamba blocks. [Hymba](https://huggingface.co/nvidia/Hymba-1.5B-Base/blob/main/config.json),
+  [NAS](https://huggingface.co/nvidia/Llama-3_3-Nemotron-Super-49B-v1/blob/main/config.json)
+  and [Puzzle](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-BF16/blob/main/config.json)
+  also require separate layout checks.
+- [Dory](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16/blob/main/config.json),
+  [Dory 2](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16/blob/main/config.json),
+  [Sigma](https://huggingface.co/nvidia/Nemotron-Labs-Sigma-distill-spec-3B/blob/main/config.json)
+  and [Diffusion](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-3B/blob/main/config.json)
+  declare separate classes. The hybrid tests do not establish parity
+  for their generation algorithms.
+- [Bolt E4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16/blob/main/config.json)
+  uses Gemma 4. Other NVIDIA releases derive from Llama, Mistral,
+  Mixtral, Qwen, Phi, DeepSeek, GPT-OSS, Kimi, GLM and MiniMax.
+  Verify each backbone and quantization independently, especially
+  NVFP4 and FP8. Check multimodal projectors, draft heads, reward
+  models and embedding models against their own interfaces.
+
+## Reproduce Nano 4B on Apple Silicon
+
+Use NVIDIA's [Nano 4B GGUF](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF/tree/ba223d14e45525f7fae81db77ea8cabeb2fc6c25).
+The file `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf` has SHA-256
+`be5d9a656a51922f24f1f09a759cebb694e1f5d9728bf0ef9f8c972c5a0b5ef2`.
+
+```sh
+export MODEL=/path/to/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf
+GOAI_TEST_NEMOTRON_NANO_4B="$MODEL" go test ./nlp/gpu -run '^TestNemotronNano4BMetal$' -count=1 -v
+go run ./cmd/gollama -m "$MODEL"
+```
+
+The embedded template selects `nemotron-h` for text chat. The
+renderer supports system, user and assistant turns, thinking
+on or off and truncation of past reasoning. Tool declarations
+and calls are unsupported. Both thinking settings returned
+Paris for a one-word capital question via `/v1/chat/completions`.
+
+The GGUF declares 1,048,576 positions. Each attention layer
+stores eight 128-wide half-precision heads in separate key
+and value buffers. At that length each buffer would need
+2,147,483,648 bytes. The Metal allocator accepts at most
+2,147,483,647 bytes. The automatic plan on a 32 GiB M2 Pro
+selected 1,048,575 tokens with 16 KiB KV per token and
+83.43 MiB of recurrent state. The working-set budget can
+reduce that limit further. Startup at that capacity does
+not verify long-context accuracy.
+
+### Server benchmark
+
+The parent `04990ebb0` rejected this checkpoint as an unsupported
+architecture. Compare GoAI with llama.cpp build 10566
+(`bb4caa754`) on a 19-core M2 Pro. Run GoAI, llama.cpp,
+llama.cpp, GoAI with one slot and 2048 tokens of context.
+Disable the prompt cache, speculation and projector. Disable
+calibration in GoAI and use GPU offload and flash attention
+in llama.cpp. Warm each process with 32 input tokens, then
+make two sweeps over the five prompts in the test and
+lengths 32, 128, 512 and 513. For longer prompts cycle the
+token IDs of the following text including a trailing space.
+
+```text
+The quick brown fox jumps over the lazy dog. Explain how to count the words in the following sentence.
+```
+
+Use identical input IDs, eight greedy outputs, repetition
+penalty one and ignored EOS. Check zero cached rows. Stream
+HTTP completions and measure time to first nonempty text.
+Compute decode rate from the seven subsequent intervals.
+Medians below cover four requests per server and input length.
+
+| Input tokens | GoAI first text (ms) | llama.cpp first text (ms) | GoAI decode (tok/s) | llama.cpp decode (tok/s) |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 127.58 | 166.32 | 54.44 | 39.39 |
+| 128 | 267.66 | 368.67 | 54.83 | 39.09 |
+| 512 | 883.53 | 1233.85 | 54.72 | 39.29 |
+| 513 | 899.85 | 1234.00 | 54.73 | 39.27 |
+
+All 36 paired completions agreed in full text. The 513-token
+case crosses the 512-row prefill boundary. The five short
+prompts also matched pure Go CPU generation. The CPU reference
+and llama.cpp tokenizer agreed on the five input ID sequences.

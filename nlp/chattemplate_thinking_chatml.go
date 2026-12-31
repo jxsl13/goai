@@ -5,13 +5,14 @@ import (
 	"strings"
 )
 
-// renderGranite4Text renders Granite 4.2 chat and its per-turn thinking blocks.
-func renderGranite4Text(messages []ChatMessage, cfg chatRenderCfg) (string, error) {
+// Granite 4.2 and Nemotron Nano 4B share the same text turns and
+// per-turn thinking blocks. Their tool formats differ.
+func renderThinkingChatML(messages []ChatMessage, cfg chatRenderCfg, family string) (string, error) {
 	if len(messages) == 0 {
-		return "", fmt.Errorf("nlp: granite4: no messages provided")
+		return "", fmt.Errorf("nlp: %s: no messages provided", family)
 	}
 	if len(cfg.tools) > 0 {
-		return "", fmt.Errorf("nlp: granite4 text renderer does not accept tool declarations")
+		return "", fmt.Errorf("nlp: %s text renderer does not accept tool declarations", family)
 	}
 	var b strings.Builder
 	system := ""
@@ -31,10 +32,10 @@ func renderGranite4Text(messages []ChatMessage, cfg chatRenderCfg) (string, erro
 		content := m.Content
 		if m.Role == "assistant" {
 			if len(m.ToolCalls) != 0 {
-				return "", fmt.Errorf("nlp: granite4 text renderer does not accept tool calls")
+				return "", fmt.Errorf("nlp: %s text renderer does not accept tool calls", family)
 			}
 			truncate := cfg.preserve == nil || !*cfg.preserve
-			content = granite4AssistantText(m, truncate && i < lastUser)
+			content = thinkingChatMLAssistantText(m, truncate && i < lastUser)
 		}
 		writeChatMLTurn(&b, m.Role, content)
 	}
@@ -49,7 +50,7 @@ func renderGranite4Text(messages []ChatMessage, cfg chatRenderCfg) (string, erro
 	return b.String(), nil
 }
 
-func granite4AssistantText(m ChatMessage, truncateThinking bool) string {
+func thinkingChatMLAssistantText(m ChatMessage, truncateThinking bool) string {
 	content := m.Content
 	const emptyThought = "<think></think>"
 	if m.ReasoningContent != nil && qwenTrimSpace(*m.ReasoningContent) != "" {
