@@ -1,4 +1,4 @@
-"""Interleave autograd test binaries (before, after, SIMD after) and PyTorch."""
+"""Interleave autograd test binaries (before, after, SIMD after, optional SIMD before) and PyTorch."""
 
 import csv
 import os
@@ -42,11 +42,14 @@ def training(case, widen):
 
 
 def main():
-    before, after, simd = sys.argv[1:]
+    before, after, simd = sys.argv[1:4]
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "iterations", "ns_per_op", "bytes_per_op"))
     arms = [("before", before), ("after", after), ("simd", simd),
             ("torch", None), ("torch-f64", None)]
+    wide = len(sys.argv) == 5
+    if wide:
+        arms.insert(2, ("simd-before", sys.argv[4]))
     cases = []
     for threads in (1, 8):
         torch.set_num_threads(threads)
@@ -59,7 +62,7 @@ def main():
                         ns = round(timeit.timeit(step, number=8) * 1e9 / 8)
                         out.writerow((threads, trial, label, case, 8, ns, ""))
                     continue
-                count = 2 if label == "before" else 8
+                count = 2 if label == "before" and not wide else 8
                 lines = subprocess.check_output(
                     [binary, "-test.run=^$", "-test.bench=^BenchmarkWKVTraining$",
                      f"-test.benchtime={count}x", f"-test.cpu={threads}", "-test.benchmem"],
@@ -72,7 +75,7 @@ def main():
                         case = name.split("/")[1].removesuffix(f"-{threads}")
                         seen.append(case)
                         out.writerow((threads, trial, label, case, iterations, ns, size))
-                assert len(seen) == 10 and (not cases or cases == seen)
+                assert len(seen) in ((16,) if wide else (10, 16)) and (not cases or cases == seen)
                 cases = seen
                 sys.stdout.flush()
 

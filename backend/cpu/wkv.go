@@ -32,7 +32,8 @@ func wkvKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 	// raw typed slices once; (t,c) of [seq,d] at t*d+c, channel c of [d] at c).
 	kc, vc := k.Contiguous(), v.Contiguous()
 	if kc.Dtype() == tensor.F64 && vc.Dtype() == tensor.F64 &&
-		w.Dtype() == tensor.F64 && u.Dtype() == tensor.F64 {
+		w.Dtype() == tensor.F64 && u.Dtype() == tensor.F64 &&
+		(runtime.GOARCH != "arm64" || f32NativeKernels || seq < 8) {
 		wkvParallelScanF64(kc.Storage().F64(), vc.Storage().F64(),
 			w.Contiguous().Storage().F64(), u.Contiguous().Storage().F64(), out.Storage().F64(), seq, d)
 		return []*tensor.Tensor{out}, nil
@@ -116,9 +117,24 @@ func wkvExp(x float64) float64 {
 
 func wkvChannels[K, V float32 | float64](k []K, v []V, w, u *tensor.Tensor, out []K, seq, d int) {
 	parallelWork(d, 32*seq, func(lo, hi int) {
-		const block = 16
+		const block = wkvBandWidth
 		for base := lo; base < hi; base += block {
 			n := min(hi-base, block)
+			if runtime.GOARCH == "arm64" && seq >= 8 {
+				if n >= 4 && wkvBatch(k, v, w, u, out, seq, d, base, n) {
+					continue
+				}
+				// A rejected band can contain partial output. Replay
+				// it from the fresh state with the original kernel.
+				if w.Dtype() == tensor.F64 && u.Dtype() == tensor.F64 {
+					k64, okK := any(k).([]float64)
+					v64, okV := any(v).([]float64)
+					if okK && okV {
+						simd.WKVScanRangeF64(k64, v64, w.Contiguous().Storage().F64(), u.Contiguous().Storage().F64(), any(out).([]float64), seq, d, base, base+n)
+						continue
+					}
+				}
+			}
 			var aa, bb, pp, wc, uc [block]float64
 			for c := range n {
 				pp[c], wc[c], uc[c] = -1e38, w.AtF64(base+c), u.AtF64(base+c)
@@ -146,4 +162,75 @@ func wkvChannels[K, V float32 | float64](k []K, v []V, w, u *tensor.Tensor, out 
 func init() {
 	std.add(backend.OpWKV, tensor.F64, wkvKernelCPU)
 	std.add(backend.OpWKV, tensor.F32, wkvKernelCPU)
+}
+
+const wkvBandWidth = 16
+
+// Batch the two nontrivial exponentials per token over a short strip
+// of adjacent channels. Only the running peak is needed to form the
+// arguments. The numerator and denominator advance in the second pass.
+func wkvBatch[K, V float32 | float64](k []K, v []V, w, u *tensor.Tensor, out []K, seq, d, base, n int) bool {
+	const block = wkvBandWidth
+	var aa, bb, pp, wc, uc [block]float64
+	// The initial -1e38 peak puts the first difference outside the
+	// vector exponent range. Start with the ordinary scalar step.
+	for c := range n {
+		j := base + c
+		wc[c], uc[c] = w.AtF64(j), u.AtF64(j)
+		kk, vv := float64(k[j]), float64(v[j])
+		ww := uc[c] + kk
+		const init = -1e38
+		if !(math.Abs(ww) <= math.MaxFloat64 && math.Abs(kk) <= math.MaxFloat64) {
+			return false
+		}
+		q := max(init, ww)
+		e1, e2 := wkvExp(init-q), wkvExp(ww-q)
+		out[j] = K((e1*aa[c] + e2*vv) / (e1*bb[c] + e2))
+		q = max(init-wc[c], kk)
+		e1, e2 = wkvExp(init-wc[c]-q), wkvExp(kk-q)
+		aa[c], bb[c], pp[c] = e1*aa[c]+e2*vv, e1*bb[c]+e2, q
+	}
+	const steps = 32
+	var args, sign [steps * block * 2]float64
+	for first := 1; first < seq; first += steps {
+		end := min(first+steps, seq)
+		off := 0
+		for t := first; t < end; t++ {
+			for c := range n {
+				key := float64(k[t*d+base+c])
+				old := pp[c] - wc[c]
+				x, y := pp[c]-(uc[c]+key), old-key
+				if !(math.Abs(x) <= math.MaxFloat64 && math.Abs(y) <= math.MaxFloat64) {
+					return false
+				}
+				args[off], args[off+1] = -math.Abs(x), -math.Abs(y)
+				sign[off], sign[off+1] = x, y
+				pp[c] = max(old, key)
+				off += 2
+			}
+		}
+		if !simd.TryExpScaledF64Exact(args[:off], args[:off], 1) {
+			return false
+		}
+		off = 0
+		for t := first; t < end; t++ {
+			for c := range n {
+				j := t*d + base + c
+				vv := float64(v[j])
+				e1, e2 := 1.0, args[off]
+				if sign[off] < 0 {
+					e1, e2 = e2, 1
+				}
+				out[j] = K((e1*aa[c] + e2*vv) / (e1*bb[c] + e2))
+				e1, e2 = 1, args[off+1]
+				if sign[off+1] < 0 {
+					e1, e2 = e2, 1
+				}
+				aa[c] = e1*aa[c] + e2*vv
+				bb[c] = e1*bb[c] + e2
+				off += 2
+			}
+		}
+	}
+	return true
 }

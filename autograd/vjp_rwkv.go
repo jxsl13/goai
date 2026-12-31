@@ -28,12 +28,41 @@ import (
 // The linear scan uses one set of FP64 columns per worker. Every
 // element is overwritten on each channel, including both gradients.
 type wkvScratch struct {
-	kcol, vcol, gcol, dvcol, dkcol      []float64
+	kcol, vcol, gcol                    []float64
 	weight, alpha, wkvs, qdiag, rescale []float64
 }
 
+// The running maximum depends only on keys and decay. Compute the
+// smaller log weight in each pair first, so the two exponentials per
+// step can run in batches. The other weight is exp(0). The scan replaces
+// these temporary signs and factors with the reverse-pass state.
+func wkvFactors(k []float64, decay, bonus float64, s *wkvScratch) bool {
+	if runtime.GOARCH != "arm64" || len(k) < 8 {
+		return false
+	}
+	peak := k[0] + 0*decay
+	if math.IsInf(peak, 0) || math.IsNaN(peak) {
+		return false
+	}
+	s.alpha[0], s.rescale[0] = 0, 0
+	s.qdiag[0], s.weight[0] = 0, 0
+	for i := 1; i < len(k); i++ {
+		left := peak - float64(i-1)*decay
+		diagonal := bonus + k[i]
+		key := k[i] + float64(i)*decay
+		x, y := left-diagonal, peak-key
+		if !(math.Abs(x) <= math.MaxFloat64 && math.Abs(y) <= math.MaxFloat64) {
+			return false
+		}
+		s.alpha[i], s.qdiag[i] = -math.Abs(x), x
+		s.rescale[i], s.weight[i] = -math.Abs(y), y
+		peak = max(peak, key)
+	}
+	return simd.TryExpScaledF64Exact(s.alpha, s.alpha, 1) && simd.TryExpScaledF64Exact(s.rescale, s.rescale, 1)
+}
+
 // wkvChannelBackward computes one channel's WKV gradients in O(seq) instead of O(seq^2), writing
-// dv and dk into dvcol/dkcol and returning dw and du.
+// dk and dv back to the private key and value columns and returning dw and du.
 //
 // THE ALGEBRA. The exponent k_i - (t-1-i)w rearranges to b_i - (t-1)w with b_i = k_i + i*w, and the
 // (t-1)w term is constant across i, so it cancels in the softmax: for i<t the unnormalized weight
@@ -60,32 +89,35 @@ type wkvScratch struct {
 //
 // Verified against the O(seq^2) form to 1.3e-12 worst relative error over 300 random cases with
 // seq up to 40 and w up to 3.0, before any of this was written in Go.
-func wkvChannelBackward(seq int, kcol, vcol, gcol []float64, wc, uc float64, sc *wkvScratch,
-	dvcol, dkcol []float64) (dwc, duc float64) {
+func wkvChannelBackward(seq int, kcol, vcol, gcol []float64, wc, uc float64, sc *wkvScratch, batch bool) (dwc, duc float64) {
 	weight, alpha, wkvs, qdiag, rescale := sc.weight, sc.alpha, sc.wkvs, sc.qdiag, sc.rescale
 	var sS, sN, sS1, sN1 float64 // sums of E_i, E_i*v_i, i*E_i, i*E_i*v_i, all at scale curM
 	curM := math.Inf(-1)
 	for t := 0; t < seq; t++ {
-		dgt := uc + kcol[t]
-		var at, z, dt, pT, qT, nT float64
-		// ed is exp(dgt-z), shared by dt and the diagonal below. Because z is the maximum of the
-		// two exponents, one of them equals z and its exp is exactly 1 — so the skipped call is
-		// replaced by the literal it would have returned, and the result is BIT-IDENTICAL rather
-		// than a reassociation (contrast dotAndNorm, which is not). Testing z against the argument
-		// rather than branching on a comparison keeps NaN propagating: a NaN argument makes z NaN,
-		// z != arg is then true, and the exp still runs (PS3018).
+		var at, dt, pT, qT, nT float64
+		// One shifted exponential equals 1 for finite inputs.
+		// The scalar comparisons preserve NaN propagation on fallback.
 		ed := 1.0
 		if t == 0 {
-			z, dt = dgt, 1
+			dt = 1
 		} else {
-			l := curM - float64(t-1)*wc
-			z = fmath.Max(l, dgt)
 			el := 1.0
-			if z != l {
-				el = math.Exp(l - z)
-			}
-			if z != dgt {
-				ed = math.Exp(dgt - z)
+			if batch {
+				if qdiag[t] < 0 {
+					el = alpha[t]
+				} else {
+					ed = alpha[t]
+				}
+			} else {
+				l := curM - float64(t-1)*wc
+				dgt := uc + kcol[t]
+				z := fmath.Max(l, dgt)
+				if z != l {
+					el = math.Exp(l - z)
+				}
+				if z != dgt {
+					ed = math.Exp(dgt - z)
+				}
 			}
 			dt = el*sS + ed
 			at = el / dt
@@ -104,28 +136,39 @@ func wkvChannelBackward(seq int, kcol, vcol, gcol []float64, wc, uc float64, sc 
 		}
 		// Save the two exponential factors for the reverse sweep.
 		// A finite unchanged peak contributes exactly exp(0).
-		key := kcol[t] + float64(t)*wc
-		nm := key
-		r := 1.0
-		if !math.IsInf(curM, -1) {
-			nm = fmath.Max(curM, key)
-			if nm != curM {
-				r = math.Exp(curM - nm)
-				sS, sN, sS1, sN1 = sS*r, sN*r, sS1*r, sN1*r
-			}
-		}
-		if t > 0 && math.IsInf(curM, 0) {
-			r = math.Exp(curM - nm)
-		}
-		rescale[t] = r
-		curM = nm
 		e := 1.0
-		if key != curM {
-			e = math.Exp(key - curM)
-		}
-		weight[t] = e
-		if math.IsInf(curM, 0) {
-			weight[t] = math.Exp(key - curM)
+		if batch {
+			if weight[t] < 0 {
+				r := rescale[t]
+				sS, sN, sS1, sN1 = sS*r, sN*r, sS1*r, sN1*r
+			} else {
+				e = rescale[t]
+				rescale[t] = 1
+			}
+			weight[t] = e
+		} else {
+			key := kcol[t] + float64(t)*wc
+			nm := key
+			r := 1.0
+			if !math.IsInf(curM, -1) {
+				nm = fmath.Max(curM, key)
+				if nm != curM {
+					r = math.Exp(curM - nm)
+					sS, sN, sS1, sN1 = sS*r, sN*r, sS1*r, sN1*r
+				}
+			}
+			if t > 0 && math.IsInf(curM, 0) {
+				r = math.Exp(curM - nm)
+			}
+			rescale[t] = r
+			curM = nm
+			if key != curM {
+				e = math.Exp(key - curM)
+			}
+			weight[t] = e
+			if math.IsInf(curM, 0) {
+				weight[t] = math.Exp(key - curM)
+			}
 		}
 		sS += e
 		sN += e * vcol[t]
@@ -142,22 +185,28 @@ func wkvChannelBackward(seq int, kcol, vcol, gcol []float64, wc, uc float64, sc 
 		}
 		e := weight[i]
 		gd := gcol[i] * qdiag[i]
-		dvcol[i] = e*accA + gd
-		dkcol[i] = e*(vcol[i]*accA-accB) + gd*(vcol[i]-wkvs[i])
+		// Neither column is read again at this position.
+		kcol[i] = e*(vcol[i]*accA-accB) + gd*(vcol[i]-wkvs[i])
+		vcol[i] = e*accA + gd
 	}
 	return dwc, duc
 }
 
 var wkvScratchPool sync.Pool
 
-func getWKVScratch(seq int) *wkvScratch {
+func getWKVScratch(seq, lanes int) *wkvScratch {
 	s, _ := wkvScratchPool.Get().(*wkvScratch)
 	if s == nil {
 		s = &wkvScratch{}
 	}
-	if len(s.kcol) != seq {
-		data := make([]float64, 10*seq)
-		for _, col := range []*[]float64{&s.kcol, &s.vcol, &s.gcol, &s.dvcol, &s.dkcol, &s.weight, &s.alpha, &s.wkvs, &s.qdiag, &s.rescale} {
+	size := seq * lanes
+	if len(s.kcol) != size || len(s.alpha) != seq {
+		data := make([]float64, 3*size+5*seq)
+		for _, col := range []*[]float64{&s.kcol, &s.vcol, &s.gcol} {
+			*col = data[:size:size]
+			data = data[size:]
+		}
+		for _, col := range []*[]float64{&s.weight, &s.alpha, &s.wkvs, &s.qdiag, &s.rescale} {
 			*col = data[:seq:seq]
 			data = data[seq:]
 		}
@@ -165,7 +214,7 @@ func getWKVScratch(seq int) *wkvScratch {
 	return s
 }
 
-// wkvParallelChannels runs body over the d independent channels, each worker with its own scratch.
+// wkvParallelChannels runs body over d independent groups of channels, each worker with its own scratch.
 // Channels write disjoint output columns and each channel's accumulation order is unchanged, so the
 // result is bit-identical to the serial loop and to any other partition.
 //
@@ -175,13 +224,13 @@ func getWKVScratch(seq int) *wkvScratch {
 // BenchmarkWKVVJP_F64 with the static split, more cores made it SLOWER — GOMAXPROCS=8 ran 3.36ms
 // against 3.76ms at 12 — because the extra workers were all E cores and every P core then waited on
 // them. pthread_cond_wait was 47.96% of the profile, more than every line of this kernel combined.
-func wkvParallelChannels(d, seq int, body func(c int, s *wkvScratch)) {
+func wkvParallelChannels(d, seq, lanes int, body func(c int, s *wkvScratch)) {
 	nw := runtime.GOMAXPROCS(0)
 	if nw > d {
 		nw = d
 	}
 	if nw <= 1 {
-		s := getWKVScratch(seq)
+		s := getWKVScratch(seq, lanes)
 		defer wkvScratchPool.Put(s)
 		for c := range d {
 			body(c, s)
@@ -190,14 +239,14 @@ func wkvParallelChannels(d, seq int, body func(c int, s *wkvScratch)) {
 	}
 	// Claim adjacent channels together on wide shapes so their
 	// gradient stores do not fight over the same cache lines.
-	grain := min(16, max(1, d/(4*nw)))
+	grain := min(16/lanes, max(1, d/(4*nw)))
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	wg.Add(nw)
 	for range nw {
 		go func() {
 			defer wg.Done()
-			s := getWKVScratch(seq)
+			s := getWKVScratch(seq, lanes)
 			defer wkvScratchPool.Put(s)
 			for {
 				c := int(next.Add(int64(grain))) - grain
@@ -336,18 +385,37 @@ func wkvValueBackward[K float32 | float64](k, g, dk []K, v *tensor.Storage, dv, 
 }
 
 func wkvTypedBackward[K, V float32 | float64](k, g, dk []K, v, dv []V, w, u, dw, du *tensor.Tensor, seq, d int) {
-	wkvParallelChannels(d, seq, func(c int, sc *wkvScratch) {
+	// Adjacent channels share cache lines on the way in and out. Bound
+	// the extra worker storage for long sequences and keep independent
+	// channels available for parallelism on narrow layers.
+	lanes := 1
+	if d >= 128 && seq >= 8 && seq <= 1024 {
+		lanes = 8
+	}
+	wkvParallelChannels((d+lanes-1)/lanes, seq, lanes, func(group int, sc *wkvScratch) {
+		base := group * lanes
+		n := min(lanes, d-base)
 		for i := range seq {
-			j := i*d + c
-			sc.kcol[i], sc.vcol[i], sc.gcol[i] = float64(k[j]), float64(v[j]), float64(g[j])
+			j := i*d + base
+			for c := range n {
+				l := c*seq + i
+				sc.kcol[l], sc.vcol[l], sc.gcol[l] = float64(k[j+c]), float64(v[j+c]), float64(g[j+c])
+			}
 		}
-		decay, bonus := wkvChannelBackward(seq, sc.kcol, sc.vcol, sc.gcol, w.AtF64(c), u.AtF64(c), sc, sc.dvcol, sc.dkcol)
+		for c := range n {
+			x, y, z := sc.kcol[c*seq:][:seq], sc.vcol[c*seq:][:seq], sc.gcol[c*seq:][:seq]
+			wc, uc := w.AtF64(base+c), u.AtF64(base+c)
+			batch := wkvFactors(x, wc, uc, sc)
+			decay, bonus := wkvChannelBackward(seq, x, y, z, wc, uc, sc, batch)
+			dw.SetF64(decay, base+c)
+			du.SetF64(bonus, base+c)
+		}
 		for i := range seq {
-			j := i*d + c
-			dk[j] = K(sc.dkcol[i])
-			dv[j] = V(sc.dvcol[i])
+			j := i*d + base
+			for c := range n {
+				l := c*seq + i
+				dk[j+c], dv[j+c] = K(sc.kcol[l]), V(sc.vcol[l])
+			}
 		}
-		dw.SetF64(decay, c)
-		du.SetF64(bonus, c)
 	})
 }
