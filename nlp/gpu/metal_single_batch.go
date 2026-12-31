@@ -33,7 +33,11 @@ func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int, optio
 	if err != nil {
 		return nil, err
 	}
-	return &singleDecoder{dec: dec, reusable: dec.eager != nil || MetalSupportsBatching(ggufdispatch.Family(raw)), hybrid: dec.qwen35 != nil}, nil
+	// Original Nemotron stores a full KV history and can branch at any
+	// matching position even though it has no multi-slot decoder.
+	family := ggufdispatch.Family(raw)
+	reusable := dec.eager != nil || family == "nemotron" || MetalSupportsBatching(family)
+	return &singleDecoder{dec: dec, reusable: reusable, hybrid: dec.qwen35 != nil}, nil
 }
 
 // Adapt a single-sequence decoder to the scheduler's admission queue.
@@ -254,6 +258,17 @@ func (d *singleDecoder) Logits(active []gpudecode.BatchSequence, tokens []int32)
 }
 
 func (d *singleDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
+	return d.prefill(active, prompts, false)
+}
+
+// The scheduler samples the last token separately. Earlier prompt rows
+// need KV, but their final projection and vocabulary readback are unused.
+func (d *singleDecoder) prefillBatchCache(active []gpudecode.BatchSequence, prompts [][]int32) error {
+	_, err := d.prefill(active, prompts, true)
+	return err
+}
+
+func (d *singleDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]int32, cacheOnly bool) ([]int32, error) {
 	if len(active) != 1 || len(prompts) != 1 || d.seq == nil || active[0] != d.seq {
 		return nil, fmt.Errorf("nlp/gpu: invalid single-decoder prefill")
 	}
@@ -261,11 +276,23 @@ func (d *singleDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]in
 	for i, id := range prompts[0] {
 		tokens[i] = int(id)
 	}
-	row, err := d.dec.StepNLast(tokens, d.seq.pos)
+	var row []float32
+	var err error
+	switch {
+	case !cacheOnly:
+		row, err = d.dec.StepNLast(tokens, d.seq.pos)
+	case d.seq.pos == 0:
+		err = d.dec.prefillCache(tokens)
+	default:
+		err = d.dec.runPrefill(tokens, d.seq.pos, true, true, nil)
+	}
 	if err != nil {
 		return nil, err
 	}
 	d.seq.pos += len(tokens)
+	if cacheOnly {
+		return nil, nil
+	}
 	return []int32{int32(sampling.Argmax(row))}, nil
 }
 

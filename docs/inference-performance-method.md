@@ -2188,6 +2188,15 @@ Compare complete output and response time in both cases.
      hits, misses and retained bytes after a second dispatch.
      [Partial Metal tiles on Mini 4B](nvidia-models.md#partial-metal-tiles-on-mini-4b).
 
+212. Audit cache eligibility separately from multi-stream support.
+     For one slot, record actual reused rows on an exact repeat,
+     a branch, a continuation containing prior output and a forced
+     cache miss. Check the first new row against fresh generation.
+     Separate cache savings from any change to cold prefill by
+     repeating the branch with reuse disabled. Compare servers only
+     when both report the same number of reused rows.
+     [Single-slot Nemotron reuse](nvidia-models.md#single-slot-nemotron-reuse).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/internal/generation"
 )
 
 type cachePolicyDecoder struct {
@@ -882,5 +883,38 @@ func TestNestedPromptHeaderWithoutSparePage(t *testing.T) {
 	step.build(running, 256, 256, 32, true, true, 256)
 	if len(step.groups) != 2 || len(step.groups[0]) != 59 || len(step.groups[1]) != 59 {
 		t.Fatalf("expected two 59-row prefills, got %v", step.groups)
+	}
+}
+
+func TestSingleDecoderCacheOnlyPrefill(t *testing.T) {
+	var consumed []int
+	eager := &generation.EagerDecode{Step: func(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
+		if !lastOnly || pos != len(consumed) || cacheOnly != (out == nil) {
+			t.Fatalf("position %d, lastOnly %v, cacheOnly %v, output size %d", pos, lastOnly, cacheOnly, len(out))
+		}
+		if (pos < 4) != cacheOnly {
+			t.Fatalf("cacheOnly=%v at %d", cacheOnly, pos)
+		}
+		if !cacheOnly {
+			out[2] = 1
+		}
+		consumed = append(consumed, tokens...)
+		return nil
+	}}
+	d := &singleDecoder{dec: &Decoder{v: 8, maxLen: 16, eager: eager}}
+	seq := d.NewSequence()
+	defer seq.Release()
+	active := []gpudecode.BatchSequence{seq}
+	for _, part := range [][]int32{{3, 1}, {5, 4}} {
+		if err := cacheBatchPrompts(d, active, [][]int32{part}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cacheBatchPrompts(d, active, [][]int32{{8}}); err == nil || seq.Len() != 4 {
+		t.Fatalf("invalid prompt advanced to %d, error %v", seq.Len(), err)
+	}
+	next, err := d.Prefill(active, [][]int32{{6, 7}})
+	if err != nil || !slices.Equal(next, []int32{2}) || seq.Len() != 6 || !slices.Equal(consumed, []int{3, 1, 5, 4, 6, 7}) {
+		t.Fatalf("next %v, position %d, consumed %v, error %v", next, seq.Len(), consumed, err)
 	}
 }
