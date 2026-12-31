@@ -1093,6 +1093,13 @@ SciPy led on most shapes. GoAI led both directions for 127×257 images
 and 128 independent 400-sample rows at 12 workers.
 [Forward and inverse timings, memory, errors and reproduction](internal/benchcompare/leadership/evidence/m2-fft-20261231/README.md).
 
+With additional ARM64 vectorization and four-column processing, the
+paired one-worker 720×1280 forward median fell from 6.28 to 4.27 ms.
+In a separate 12-worker comparison GoAI took 0.90 ms on this case
+and SciPy took 0.49 ms. GoAI led both directions on the 127×257
+and 128×1×400 cases at 12 workers. SciPy still led most comparisons.
+[Vectorized kernels, worker memory and repeat measurements](internal/benchcompare/leadership/evidence/m2-fft-blocks-20261231/README.md).
+
 ## 5. Classical ML — vs scikit-learn
 
 On the December 30 M2 Pro SVC suite, three linear label benchmarks exceeded

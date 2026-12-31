@@ -67,3 +67,35 @@ pair:
 	SUBS R4, R3
 	BNE group
 	RET
+
+// The first stage needs no rotations. Each vector holds one complex
+// value. Swap the difference lanes and flip the high sign bit for -i.
+TEXT ·firstFour(SB), NOSPLIT, $0-24
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD quarter+16(FP), R2
+	ADD R2<<4, R1, R3
+	ADD R2<<4, R3, R4
+	ADD R2<<4, R4, R5
+	VEOR V16.B16, V16.B16, V16.B16
+	MOVD $0x8000000000000000, R6
+	VMOV R6, V16.D[1]
+first:
+	VLD1.P 16(R3), [V1.D2]
+	VLD1.P 16(R5), [V3.D2]
+	VLD1.P 16(R1), [V0.D2]
+	VLD1.P 16(R4), [V2.D2]
+	VFSUB V3.D2, V1.D2, V7.D2
+	VFADD V3.D2, V1.D2, V6.D2
+	VFADD V2.D2, V0.D2, V4.D2
+	VFSUB V2.D2, V0.D2, V5.D2
+	VEXT $8, V7.B16, V7.B16, V7.B16
+	VEOR V16.B16, V7.B16, V7.B16
+	VFADD V6.D2, V4.D2, V8.D2
+	VFSUB V6.D2, V4.D2, V10.D2
+	VFADD V7.D2, V5.D2, V9.D2
+	VFSUB V7.D2, V5.D2, V11.D2
+	VST1.P [V8.D2, V9.D2, V10.D2, V11.D2], 64(R0)
+	SUBS $1, R2
+	BNE first
+	RET

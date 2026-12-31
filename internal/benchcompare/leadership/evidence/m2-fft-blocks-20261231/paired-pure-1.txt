@@ -1,0 +1,168 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward 	     474	    249884 ns/op	  223686 B/op	       8 allocs/op
+BenchmarkImageFFT/patch/inverse 	     462	    258038 ns/op	  206608 B/op	       8 allocs/op
+BenchmarkImageFFT/small/forward 	     766	    154392 ns/op	  141813 B/op	       8 allocs/op
+BenchmarkImageFFT/small/inverse 	     771	    156639 ns/op	  134608 B/op	       8 allocs/op
+BenchmarkImageFFT/crop/forward  	     136	    873403 ns/op	  638596 B/op	       8 allocs/op
+BenchmarkImageFFT/crop/inverse  	     134	    887693 ns/op	  618960 B/op	       8 allocs/op
+BenchmarkImageFFT/photo/forward 	      60	   2031242 ns/op	 1326287 B/op	       8 allocs/op
+BenchmarkImageFFT/photo/inverse 	      60	   1967333 ns/op	 1255888 B/op	       8 allocs/op
+BenchmarkImageFFT/square/forward         	      79	   1493447 ns/op	 1073972 B/op	       8 allocs/op
+BenchmarkImageFFT/square/inverse         	      64	   1701611 ns/op	 1073616 B/op	       8 allocs/op
+BenchmarkImageFFT/video/forward          	      18	   6581380 ns/op	 4196458 B/op	       9 allocs/op
+BenchmarkImageFFT/video/inverse          	      16	   6707008 ns/op	 3731920 B/op	       8 allocs/op
+BenchmarkImageFFT/mixed/forward          	     127	    932927 ns/op	 1103234 B/op	       8 allocs/op
+BenchmarkImageFFT/mixed/inverse          	     127	    939050 ns/op	 1099728 B/op	       8 allocs/op
+BenchmarkImageFFT/odd/forward            	     213	    561510 ns/op	  502535 B/op	       8 allocs/op
+BenchmarkImageFFT/odd/inverse            	     206	    583167 ns/op	  505040 B/op	       8 allocs/op
+BenchmarkImageFFT/prime/forward          	      96	   1204598 ns/op	  292570 B/op	       8 allocs/op
+BenchmarkImageFFT/prime/inverse          	      98	   1190937 ns/op	  289232 B/op	       8 allocs/op
+BenchmarkImageFFT/power/forward          	     324	    364879 ns/op	  544418 B/op	       8 allocs/op
+BenchmarkImageFFT/power/inverse          	     326	    368736 ns/op	  537040 B/op	       8 allocs/op
+BenchmarkImageFFT/rows/forward           	     562	    210939 ns/op	  424828 B/op	       7 allocs/op
+BenchmarkImageFFT/rows/inverse           	     592	    201380 ns/op	  416592 B/op	       7 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward 	     492	    243739 ns/op	  222776 B/op	       6 allocs/op
+BenchmarkImageFFT/patch/inverse 	     466	    256658 ns/op	  205286 B/op	       6 allocs/op
+BenchmarkImageFFT/small/forward 	     814	    147157 ns/op	  139788 B/op	       6 allocs/op
+BenchmarkImageFFT/small/inverse 	     786	    152380 ns/op	  131552 B/op	       6 allocs/op
+BenchmarkImageFFT/crop/forward  	     136	    870060 ns/op	  630466 B/op	       6 allocs/op
+BenchmarkImageFFT/crop/inverse  	     135	    877720 ns/op	  606763 B/op	       6 allocs/op
+BenchmarkImageFFT/photo/forward 	      60	   1773640 ns/op	 1309334 B/op	       6 allocs/op
+BenchmarkImageFFT/photo/inverse 	      62	   1712566 ns/op	 1229375 B/op	       6 allocs/op
+BenchmarkImageFFT/square/forward         	      84	   1428345 ns/op	 1058557 B/op	       6 allocs/op
+BenchmarkImageFFT/square/inverse         	      78	   1383910 ns/op	 1049148 B/op	       6 allocs/op
+BenchmarkImageFFT/video/forward          	      20	   5772088 ns/op	 4121883 B/op	       8 allocs/op
+BenchmarkImageFFT/video/inverse          	      19	   5808539 ns/op	 3686988 B/op	       6 allocs/op
+BenchmarkImageFFT/mixed/forward          	     144	    833997 ns/op	 1090543 B/op	       6 allocs/op
+BenchmarkImageFFT/mixed/inverse          	     147	    806476 ns/op	 1081905 B/op	       6 allocs/op
+BenchmarkImageFFT/odd/forward            	     249	    479536 ns/op	  492109 B/op	       6 allocs/op
+BenchmarkImageFFT/odd/inverse            	     235	    509882 ns/op	  491988 B/op	       6 allocs/op
+BenchmarkImageFFT/prime/forward          	     100	   1081863 ns/op	  266246 B/op	       6 allocs/op
+BenchmarkImageFFT/prime/inverse          	     100	   1095286 ns/op	  262613 B/op	       6 allocs/op
+BenchmarkImageFFT/power/forward          	     346	    340016 ns/op	  536214 B/op	       6 allocs/op
+BenchmarkImageFFT/power/inverse          	     367	    324553 ns/op	  524839 B/op	       6 allocs/op
+BenchmarkImageFFT/rows/forward           	     550	    208264 ns/op	  418334 B/op	       6 allocs/op
+BenchmarkImageFFT/rows/inverse           	     628	    190669 ns/op	  410066 B/op	       6 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward 	     481	    246004 ns/op	  222801 B/op	       6 allocs/op
+BenchmarkImageFFT/patch/inverse 	     468	    255230 ns/op	  205286 B/op	       6 allocs/op
+BenchmarkImageFFT/small/forward 	     796	    148687 ns/op	  139788 B/op	       6 allocs/op
+BenchmarkImageFFT/small/inverse 	     783	    153416 ns/op	  131553 B/op	       6 allocs/op
+BenchmarkImageFFT/crop/forward  	     136	    873801 ns/op	  630466 B/op	       6 allocs/op
+BenchmarkImageFFT/crop/inverse  	     135	    876925 ns/op	  606763 B/op	       6 allocs/op
+BenchmarkImageFFT/photo/forward 	      58	   1764565 ns/op	 1311804 B/op	       6 allocs/op
+BenchmarkImageFFT/photo/inverse 	      64	   1716716 ns/op	 1229379 B/op	       6 allocs/op
+BenchmarkImageFFT/square/forward         	      84	   1399009 ns/op	 1058557 B/op	       6 allocs/op
+BenchmarkImageFFT/square/inverse         	      80	   1353934 ns/op	 1049148 B/op	       6 allocs/op
+BenchmarkImageFFT/video/forward          	      19	   5866853 ns/op	 4144342 B/op	       8 allocs/op
+BenchmarkImageFFT/video/inverse          	      20	   5662371 ns/op	 3687000 B/op	       6 allocs/op
+BenchmarkImageFFT/mixed/forward          	     144	    829468 ns/op	 1090543 B/op	       6 allocs/op
+BenchmarkImageFFT/mixed/inverse          	     150	    797576 ns/op	 1081904 B/op	       6 allocs/op
+BenchmarkImageFFT/odd/forward            	     247	    486078 ns/op	  492109 B/op	       6 allocs/op
+BenchmarkImageFFT/odd/inverse            	     232	    517418 ns/op	  492023 B/op	       6 allocs/op
+BenchmarkImageFFT/prime/forward          	     100	   1097255 ns/op	  266246 B/op	       6 allocs/op
+BenchmarkImageFFT/prime/inverse          	     100	   1095936 ns/op	  262613 B/op	       6 allocs/op
+BenchmarkImageFFT/power/forward          	     350	    337185 ns/op	  536178 B/op	       6 allocs/op
+BenchmarkImageFFT/power/inverse          	     372	    322309 ns/op	  524939 B/op	       6 allocs/op
+BenchmarkImageFFT/rows/forward           	     566	    204841 ns/op	  418334 B/op	       6 allocs/op
+BenchmarkImageFFT/rows/inverse           	     638	    187921 ns/op	  410067 B/op	       6 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward 	     484	    246866 ns/op	  223662 B/op	       8 allocs/op
+BenchmarkImageFFT/patch/inverse 	     466	    255937 ns/op	  206608 B/op	       8 allocs/op
+BenchmarkImageFFT/small/forward 	     760	    157069 ns/op	  141813 B/op	       8 allocs/op
+BenchmarkImageFFT/small/inverse 	     739	    160108 ns/op	  134608 B/op	       8 allocs/op
+BenchmarkImageFFT/crop/forward  	     135	    880582 ns/op	  638711 B/op	       8 allocs/op
+BenchmarkImageFFT/crop/inverse  	     134	    890619 ns/op	  618960 B/op	       8 allocs/op
+BenchmarkImageFFT/photo/forward 	      55	   1964939 ns/op	 1332684 B/op	       8 allocs/op
+BenchmarkImageFFT/photo/inverse 	      50	   2011836 ns/op	 1255888 B/op	       8 allocs/op
+BenchmarkImageFFT/square/forward         	      76	   1539025 ns/op	 1073985 B/op	       8 allocs/op
+BenchmarkImageFFT/square/inverse         	      74	   1606260 ns/op	 1073616 B/op	       8 allocs/op
+BenchmarkImageFFT/video/forward          	      18	   6606512 ns/op	 4196458 B/op	       9 allocs/op
+BenchmarkImageFFT/video/inverse          	      15	   7129978 ns/op	 3731920 B/op	       8 allocs/op
+BenchmarkImageFFT/mixed/forward          	     127	    936306 ns/op	 1103234 B/op	       8 allocs/op
+BenchmarkImageFFT/mixed/inverse          	     127	    939603 ns/op	 1099728 B/op	       8 allocs/op
+BenchmarkImageFFT/odd/forward            	     214	    559163 ns/op	  502534 B/op	       8 allocs/op
+BenchmarkImageFFT/odd/inverse            	     202	    592344 ns/op	  505040 B/op	       8 allocs/op
+BenchmarkImageFFT/prime/forward          	      96	   1230786 ns/op	  292570 B/op	       8 allocs/op
+BenchmarkImageFFT/prime/inverse          	      93	   1243470 ns/op	  289232 B/op	       8 allocs/op
+BenchmarkImageFFT/power/forward          	     314	    376511 ns/op	  544521 B/op	       8 allocs/op
+BenchmarkImageFFT/power/inverse          	     316	    377858 ns/op	  537040 B/op	       8 allocs/op
+BenchmarkImageFFT/rows/forward           	     537	    217721 ns/op	  424829 B/op	       7 allocs/op
+BenchmarkImageFFT/rows/inverse           	     607	    202004 ns/op	  416592 B/op	       7 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward 	     456	    253528 ns/op	  223729 B/op	       8 allocs/op
+BenchmarkImageFFT/patch/inverse 	     452	    255266 ns/op	  206608 B/op	       8 allocs/op
+BenchmarkImageFFT/small/forward 	     796	    152005 ns/op	  141812 B/op	       8 allocs/op
+BenchmarkImageFFT/small/inverse 	     777	    162139 ns/op	  134608 B/op	       8 allocs/op
+BenchmarkImageFFT/crop/forward  	     136	    868275 ns/op	  638596 B/op	       8 allocs/op
+BenchmarkImageFFT/crop/inverse  	     135	    878508 ns/op	  618960 B/op	       8 allocs/op
+BenchmarkImageFFT/photo/forward 	      60	   1968745 ns/op	 1326287 B/op	       8 allocs/op
+BenchmarkImageFFT/photo/inverse 	      51	   2022086 ns/op	 1255888 B/op	       8 allocs/op
+BenchmarkImageFFT/square/forward         	      76	   1551922 ns/op	 1073985 B/op	       8 allocs/op
+BenchmarkImageFFT/square/inverse         	      74	   1597812 ns/op	 1073616 B/op	       8 allocs/op
+BenchmarkImageFFT/video/forward          	      18	   6567653 ns/op	 4196458 B/op	       9 allocs/op
+BenchmarkImageFFT/video/inverse          	      16	   6748190 ns/op	 3731920 B/op	       8 allocs/op
+BenchmarkImageFFT/mixed/forward          	     127	    937016 ns/op	 1103234 B/op	       8 allocs/op
+BenchmarkImageFFT/mixed/inverse          	     126	    948915 ns/op	 1099728 B/op	       8 allocs/op
+BenchmarkImageFFT/odd/forward            	     214	    548947 ns/op	  502534 B/op	       8 allocs/op
+BenchmarkImageFFT/odd/inverse            	     208	    573232 ns/op	  505040 B/op	       8 allocs/op
+BenchmarkImageFFT/prime/forward          	      99	   1180817 ns/op	  292470 B/op	       8 allocs/op
+BenchmarkImageFFT/prime/inverse          	      93	   1227133 ns/op	  289232 B/op	       8 allocs/op
+BenchmarkImageFFT/power/forward          	     326	    362265 ns/op	  544398 B/op	       8 allocs/op
+BenchmarkImageFFT/power/inverse          	     328	    381929 ns/op	  537040 B/op	       8 allocs/op
+BenchmarkImageFFT/rows/forward           	     561	    209722 ns/op	  424828 B/op	       7 allocs/op
+BenchmarkImageFFT/rows/inverse           	     616	    194036 ns/op	  416592 B/op	       7 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward 	     475	    284151 ns/op	  222815 B/op	       6 allocs/op
+BenchmarkImageFFT/patch/inverse 	     460	    254328 ns/op	  205286 B/op	       6 allocs/op
+BenchmarkImageFFT/small/forward 	     807	    146079 ns/op	  139788 B/op	       6 allocs/op
+BenchmarkImageFFT/small/inverse 	     806	    149281 ns/op	  131552 B/op	       6 allocs/op
+BenchmarkImageFFT/crop/forward  	     139	    854137 ns/op	  630130 B/op	       6 allocs/op
+BenchmarkImageFFT/crop/inverse  	     135	    882481 ns/op	  606763 B/op	       6 allocs/op
+BenchmarkImageFFT/photo/forward 	      58	   1870917 ns/op	 1311804 B/op	       6 allocs/op
+BenchmarkImageFFT/photo/inverse 	      62	   1770017 ns/op	 1229375 B/op	       6 allocs/op
+BenchmarkImageFFT/square/forward         	      82	   1410989 ns/op	 1058584 B/op	       6 allocs/op
+BenchmarkImageFFT/square/inverse         	      79	   1373975 ns/op	 1049148 B/op	       6 allocs/op
+BenchmarkImageFFT/video/forward          	      19	   5873704 ns/op	 4144342 B/op	       8 allocs/op
+BenchmarkImageFFT/video/inverse          	      18	   6170424 ns/op	 3686990 B/op	       6 allocs/op
+BenchmarkImageFFT/mixed/forward          	     142	    835317 ns/op	 1090549 B/op	       6 allocs/op
+BenchmarkImageFFT/mixed/inverse          	     147	    810819 ns/op	 1081905 B/op	       6 allocs/op
+BenchmarkImageFFT/odd/forward            	     248	    482861 ns/op	  492110 B/op	       6 allocs/op
+BenchmarkImageFFT/odd/inverse            	     234	    509138 ns/op	  491988 B/op	       6 allocs/op
+BenchmarkImageFFT/prime/forward          	     100	   1076384 ns/op	  266246 B/op	       6 allocs/op
+BenchmarkImageFFT/prime/inverse          	     100	   1090268 ns/op	  262613 B/op	       6 allocs/op
+BenchmarkImageFFT/power/forward          	     350	    338811 ns/op	  536177 B/op	       6 allocs/op
+BenchmarkImageFFT/power/inverse          	     372	    322070 ns/op	  524838 B/op	       6 allocs/op
+BenchmarkImageFFT/rows/forward           	     560	    209835 ns/op	  418334 B/op	       6 allocs/op
+BenchmarkImageFFT/rows/inverse           	     634	    190317 ns/op	  410066 B/op	       6 allocs/op
+PASS

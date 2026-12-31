@@ -1,0 +1,128 @@
+//go:build !purego
+
+#include "textflag.h"
+
+// The radix-two pass is always last. Combine two adjacent positions.
+TEXT ·twoPairs(SB), NOSPLIT, $0-32
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD roots+16(FP), R2
+	MOVD width+24(FP), R3
+	ADD R3<<4, R1, R4
+	ADD R3<<4, R0, R5
+two:
+	VLD2.P 32(R4), [V2.D2, V3.D2]
+	VLD2.P 32(R2), [V4.D2, V5.D2]
+	VLD2.P 32(R1), [V0.D2, V1.D2]
+	VFMUL V4.D2, V2.D2, V6.D2
+	VFMUL V5.D2, V2.D2, V7.D2
+	VFMLS V5.D2, V3.D2, V6.D2
+	VFMLA V4.D2, V3.D2, V7.D2
+	VFADD V6.D2, V0.D2, V8.D2
+	VFADD V7.D2, V1.D2, V9.D2
+	VFSUB V6.D2, V0.D2, V10.D2
+	VFSUB V7.D2, V1.D2, V11.D2
+	VST2.P [V8.D2, V9.D2], 32(R0)
+	VST2.P [V10.D2, V11.D2], 32(R5)
+	SUBS $2, R3
+	BNE two
+	RET
+
+// Read three streams, rotating the second and third before the
+// sum and difference. The output rows of each group are contiguous.
+TEXT ·threePairs(SB), NOSPLIT, $0-48
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD roots+16(FP), R2
+	MOVD third+24(FP), R3
+	MOVD width+32(FP), R4
+	FMOVD sine+40(FP), F20
+	FMOVD $0.5, F21
+	VDUP V20.D[0], V20.D2
+	VDUP V21.D[0], V21.D2
+	ADD R3<<4, R1, R5
+	ADD R3<<4, R5, R6
+group:
+	MOVD R2, R7
+	ADD R4<<4, R7, R8
+	ADD R4<<4, R0, R9
+	ADD R4<<4, R9, R10
+	MOVD R4, R11
+three:
+	VLD2.P 32(R5), [V2.D2, V3.D2]
+	VLD2.P 32(R7), [V6.D2, V7.D2]
+	VLD2.P 32(R6), [V4.D2, V5.D2]
+	VLD2.P 32(R8), [V8.D2, V9.D2]
+	VFMUL V6.D2, V2.D2, V10.D2
+	VFMUL V6.D2, V3.D2, V11.D2
+	VFMUL V8.D2, V4.D2, V12.D2
+	VFMUL V8.D2, V5.D2, V13.D2
+	VLD2.P 32(R1), [V0.D2, V1.D2]
+	VFMLS V7.D2, V3.D2, V10.D2
+	VFMLA V7.D2, V2.D2, V11.D2
+	VFMLS V9.D2, V5.D2, V12.D2
+	VFMLA V9.D2, V4.D2, V13.D2
+	VFADD V12.D2, V10.D2, V2.D2
+	VFADD V13.D2, V11.D2, V3.D2
+	VFSUB V12.D2, V10.D2, V4.D2
+	VFSUB V13.D2, V11.D2, V5.D2
+	VFMUL V21.D2, V2.D2, V6.D2
+	VFMUL V21.D2, V3.D2, V7.D2
+	VFMUL V20.D2, V4.D2, V8.D2
+	VFMUL V20.D2, V5.D2, V9.D2
+	VFADD V2.D2, V0.D2, V10.D2
+	VFADD V3.D2, V1.D2, V11.D2
+	VFSUB V6.D2, V0.D2, V6.D2
+	VFSUB V7.D2, V1.D2, V7.D2
+	VST2.P [V10.D2, V11.D2], 32(R0)
+	VFADD V9.D2, V6.D2, V12.D2
+	VFSUB V8.D2, V7.D2, V13.D2
+	VFSUB V9.D2, V6.D2, V14.D2
+	VFADD V8.D2, V7.D2, V15.D2
+	VST2.P [V12.D2, V13.D2], 32(R9)
+	VST2.P [V14.D2, V15.D2], 32(R10)
+	SUBS $2, R11
+	BNE three
+	MOVD R10, R0
+	SUBS R4, R3
+	BNE group
+	RET
+
+// Each pair combines bins k,k+1 with the conjugates at n-k,n-k-1.
+// Keep dr*wi and dr*wr rounded before accumulating terms in di.
+TEXT ·splitBins(SB), NOSPLIT, $0-56
+	MOVD dst+0(FP), R0
+	MOVD lo+8(FP), R1
+	MOVD hi+16(FP), R2
+	MOVD roots+24(FP), R3
+	MOVD stride+32(FP), R4
+	MOVD count+40(FP), R5
+	FMOVD scale+48(FP), F16
+	VDUP V16.D[0], V16.D2
+	LSL $4, R4, R4
+bins:
+	VLD2 (R2), [V2.D2, V3.D2]
+	VLD2.P 32(R1), [V0.D2, V1.D2]
+	VLD2.P 32(R3), [V4.D2, V5.D2]
+	VEXT $8, V2.B16, V2.B16, V2.B16
+	VEXT $8, V3.B16, V3.B16, V3.B16
+	VFSUB V2.D2, V0.D2, V6.D2
+	VFADD V3.D2, V1.D2, V7.D2
+	VFADD V2.D2, V0.D2, V8.D2
+	VFSUB V3.D2, V1.D2, V9.D2
+	VFMUL V5.D2, V6.D2, V10.D2
+	VFMUL V4.D2, V6.D2, V11.D2
+	VFMLA V4.D2, V7.D2, V10.D2
+	VFMLS V5.D2, V7.D2, V11.D2
+	VFADD V10.D2, V8.D2, V12.D2
+	VFSUB V11.D2, V9.D2, V13.D2
+	VFMUL V16.D2, V12.D2, V12.D2
+	VFMUL V16.D2, V13.D2, V13.D2
+	VZIP1 V13.D2, V12.D2, V14.D2
+	VZIP2 V13.D2, V12.D2, V15.D2
+	VST1.P [V14.D2], (R0)(R4)
+	VST1.P [V15.D2], (R0)(R4)
+	SUB $32, R2
+	SUBS $1, R5
+	BNE bins
+	RET
