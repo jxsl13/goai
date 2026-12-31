@@ -1,0 +1,90 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	     884	    159419 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      57	   2458570 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	      26	   5265413 ns/op	24887648 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	    2548	     78533 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      58	   2285779 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	      45	   2812447 ns/op	24887648 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	    2542	     55130 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	     228	    652874 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	     103	   1401879 ns/op	24887648 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	     978	    149925 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      49	   2463980 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	      25	   5235742 ns/op	24887648 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	     937	    148901 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      61	   2356719 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	      26	   5176800 ns/op	24887648 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	    2160	     59105 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	     217	    653153 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	      99	   1416364 ns/op	24887648 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	    2230	     57711 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	     218	    648420 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	     100	   1399389 ns/op	24887648 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	     937	    150541 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      60	   2368135 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	      24	   5204411 ns/op	24887648 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	    1010	    152301 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	      60	   2363192 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	      24	   5221891 ns/op	24887648 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/nrgba/224x224/tensor         	    2335	     57996 ns/op	  606560 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor        	     231	    610603 ns/op	11059552 B/op	       5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor       	      99	   1408153 ns/op	24887648 B/op	       5 allocs/op
+PASS

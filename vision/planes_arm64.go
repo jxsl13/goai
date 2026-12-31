@@ -10,6 +10,14 @@ func rgbaPlanes(src []byte, r, g, b []float32) int {
 	return n
 }
 
+func nrgbaPlanes(src []byte, r, g, b []float32) int {
+	n := len(r) &^ 15
+	if n > 0 {
+		nrgba16(&src[0], &r[0], &g[0], &b[0], n)
+	}
+	return n
+}
+
 func grayPlanes(src []byte, r, g, b []float32) int {
 	n := len(r) &^ 15
 	if n > 0 {
@@ -36,6 +44,9 @@ func normalize64(dst, src []float64, m, d float64) {
 
 //go:noescape
 func rgba16(src *byte, r, green, b *float32, n int)
+
+//go:noescape
+func nrgba16(src *byte, r, green, b *float32, n int)
 
 //go:noescape
 func gray16(src *byte, r, green, b *float32, n int)

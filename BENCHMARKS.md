@@ -1735,6 +1735,12 @@ took 0.915 ms versus 2.608 ms in NumPy. The float64 crop was close at
 1.211 versus 1.239 ms.
 [Normalization comparisons, memory costs and reproduction](internal/benchcompare/leadership/evidence/m2-vision-planes-20261230/README.md).
 
+On ARM64, 720p straight-alpha NRGBA conversion to float32 planes fell
+from 2.368 to 0.653 ms with one worker and from 0.560 to 0.321 ms with
+12. In a separate run, GoAI took 0.595 and 0.272 ms versus 12.801 and
+13.348 ms for a NumPy lookup with identical output.
+[NRGBA results and reproduction](internal/benchcompare/leadership/evidence/m2-nrgba-20261231/README.md).
+
 ### ViT inference graph on M2 Pro
 
 The default Metal build can run an eligible batched ViT forward in one
