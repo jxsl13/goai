@@ -11,6 +11,15 @@ import (
 // Preserve division rounding and the input order of the exponential sum. The
 // destination first holds scaled logits and then the shifted exponentials.
 func TemperatureSoftmaxExact[T float32 | float64](dst []float64, logits []T, temp float64) {
+	sum := TemperatureExpSumExact(dst, logits, temp)
+	for i := range logits {
+		dst[i] /= sum
+	}
+}
+
+// TemperatureExpSumExact writes shifted exponentials and returns their
+// ordered FP64 sum. A gradient can divide as it consumes each element.
+func TemperatureExpSumExact[T float32 | float64](dst []float64, logits []T, temp float64) float64 {
 	dst = dst[:len(logits)]
 	peak := math.Inf(-1)
 	// Only replace division when the reciprocal is exactly representable.
@@ -30,10 +39,7 @@ func TemperatureSoftmaxExact[T float32 | float64](dst []float64, logits []T, tem
 			}
 		}
 	}
-	sum := ExpSumF64Exact(dst, dst, peak)
-	for i := range dst {
-		dst[i] /= sum
-	}
+	return ExpSumF64Exact(dst, dst, peak)
 }
 
 // 2^-1023 is the smallest binary power with a finite FP64 reciprocal.

@@ -29,7 +29,7 @@ func TestDistillExactLogTiles(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got := distillExact(a, b, rows, width, temp)
+				got := distillExact(s, p, nil, temp)
 				if math.Float64bits(got) != math.Float64bits(want[0].AtF64()) {
 					t.Fatalf("width=%d temp=%g extreme=%t got %x want %x", width, temp, extreme, got, want[0].AtF64())
 				}
