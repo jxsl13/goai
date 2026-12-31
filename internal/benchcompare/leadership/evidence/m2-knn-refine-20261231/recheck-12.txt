@@ -1,0 +1,90 @@
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNIndexGeometry/512_20_uniform/Predict-12 	    3978	     42437 ns/op	    1185 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_uniform/Predict-12         	    2152	     83136 ns/op	    1680 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_line/Predict-12            	    3927	     45334 ns/op	    1155 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_grid/Predict-12            	    2061	     85494 ns/op	    1684 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/16384_20_blobs/Predict-12          	     958	    183965 ns/op	    1201 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_blobs/Predict-12           	    1202	    146442 ns/op	    1176 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_line/Predict-12            	    2340	     76086 ns/op	    1156 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_uniform/Predict-12         	    1683	    105901 ns/op	    1717 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_8_blobs/Predict-12            	    2407	     71996 ns/op	    1155 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNIndexGeometry/512_20_uniform/Predict-12 	    4087	     42663 ns/op	    1187 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_uniform/Predict-12         	    2167	     81950 ns/op	    1530 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_line/Predict-12            	    3954	     45200 ns/op	    1155 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_grid/Predict-12            	    2054	     85315 ns/op	    1653 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/16384_20_blobs/Predict-12          	     976	    180310 ns/op	    1200 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_blobs/Predict-12           	    1218	    145180 ns/op	    1175 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_line/Predict-12            	    2386	     76941 ns/op	    1156 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_uniform/Predict-12         	    1638	    108514 ns/op	    1702 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_8_blobs/Predict-12            	    2341	     74843 ns/op	    1156 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNIndexGeometry/512_20_uniform/Predict-12 	    4124	     42147 ns/op	    1178 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_uniform/Predict-12         	    2088	     84033 ns/op	    1508 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_line/Predict-12            	    3916	     44854 ns/op	    1155 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_grid/Predict-12            	    2035	     86941 ns/op	    1565 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/16384_20_blobs/Predict-12          	     996	    177135 ns/op	    1193 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_blobs/Predict-12           	    1245	    139170 ns/op	    1175 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_line/Predict-12            	    2311	     77859 ns/op	    1157 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_uniform/Predict-12         	    1615	    108985 ns/op	    1741 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_8_blobs/Predict-12            	    2349	     74391 ns/op	    1156 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNIndexGeometry/512_20_uniform/Predict-12 	    3972	     42503 ns/op	    1180 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_uniform/Predict-12         	    2031	     83017 ns/op	    1596 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_line/Predict-12            	    5305	     44310 ns/op	    1154 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_grid/Predict-12            	    2068	     86529 ns/op	    1705 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/16384_20_blobs/Predict-12          	     982	    178356 ns/op	    1194 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_blobs/Predict-12           	    1246	    137223 ns/op	    1194 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_line/Predict-12            	    2324	     77936 ns/op	    1156 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_uniform/Predict-12         	    1770	    101130 ns/op	    1604 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_8_blobs/Predict-12            	    2320	     74394 ns/op	    1156 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNIndexGeometry/512_20_uniform/Predict-12 	    4041	     42635 ns/op	    1180 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_uniform/Predict-12         	    2120	     83554 ns/op	    1669 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_line/Predict-12            	    4015	     44861 ns/op	    1155 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_grid/Predict-12            	    2038	     86628 ns/op	    1604 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/16384_20_blobs/Predict-12          	     991	    177327 ns/op	    1194 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_blobs/Predict-12           	    1272	    136460 ns/op	    1174 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_line/Predict-12            	    2286	     77873 ns/op	    1156 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_uniform/Predict-12         	    1777	    100854 ns/op	    1631 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_8_blobs/Predict-12            	    2328	     74852 ns/op	    1157 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNIndexGeometry/512_20_uniform/Predict-12 	    4021	     43942 ns/op	    1185 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_uniform/Predict-12         	    2140	     83306 ns/op	    1624 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_line/Predict-12            	    4008	     44599 ns/op	    1155 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_20_grid/Predict-12            	    2020	     86451 ns/op	    1751 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/16384_20_blobs/Predict-12          	     986	    184694 ns/op	    1199 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_blobs/Predict-12           	    1170	    148573 ns/op	    1176 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_line/Predict-12            	    2330	     77064 ns/op	    1156 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_64_uniform/Predict-12         	    1545	    118588 ns/op	    1541 B/op	       4 allocs/op
+BenchmarkKNNIndexGeometry/4000_8_blobs/Predict-12            	    2287	     74448 ns/op	    1154 B/op	       4 allocs/op
+PASS
