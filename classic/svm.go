@@ -151,6 +151,7 @@ type SVC struct {
 	nFeat    int
 	classNeg float64 // original label mapped to −1
 	classPos float64 // original label mapped to +1
+	binary   *svcBinary
 	linear   *svcLinearPredictor
 	poly     *svcPolynomialPredictor
 	fitted   bool
@@ -324,6 +325,10 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 	// function as f(x)=ΣαyK+intercept, so intercept = −b (matching sklearn's
 	// intercept_ = −rho).
 	m.b = -b
+	m.binary = cache.binary.supports(alpha, count)
+	if cache.smallRBF != nil {
+		m.binary = newSVCBinary(m, m.sv)
+	}
 	m.linear = m.prepareLinearPredictor()
 	m.poly = m.preparePolynomialPredictor()
 	m.fitted = true
@@ -336,6 +341,7 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 // small fraction of the full O(n²) Gram matrix. The cache is bounded (FIFO
 // eviction past a memory budget) and single-threaded, so it needs no locking.
 type kernelCache struct {
+	binary   *svcBinary
 	storage  svcColumns
 	packed   []float64
 	smallRBF *smallRBFCache
@@ -353,12 +359,25 @@ type kernelCache struct {
 
 func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
 	kc := &kernelCache{m: m, x: x, n: n, diag: make([]float64, n)}
-	// Every diagonal entry is an independent kernel evaluation writing only its own slot.
-	parallelBands(n, len(x[0]), func(lo, hi int) {
-		for i := lo; i < hi; i++ {
-			kc.diag[i] = m.kernel(x[i], x[i])
+	if n > 256 || m.cfg.kernel != SVMKernelRBF {
+		kc.binary = newSVCBinary(m, x)
+	}
+	if p := kc.binary; p != nil {
+		for i := range kc.diag {
+			if p.norms == nil {
+				kc.diag[i] = p.table[0]
+			} else {
+				kc.diag[i] = p.table[p.norms[i]]
+			}
 		}
-	})
+	} else {
+		// Every diagonal entry is an independent kernel evaluation writing only its own slot.
+		parallelBands(n, len(x[0]), func(lo, hi int) {
+			for i := lo; i < hi; i++ {
+				kc.diag[i] = m.kernel(x[i], x[i])
+			}
+		})
+	}
 	// Raising this to 256 MB (libsvm's default is 200) was measured and changes nothing: 5.84/5.92
 	// against 5.86/5.68 ms on the 4000x20 scorecard fit. At n=4000 the 64 MB budget already holds
 	// 2097 of 4000 columns, and the fit touches fewer distinct columns than that, so the cache
@@ -385,7 +404,7 @@ func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
 	d := len(x[0])
 	// Pack once per fit, up to 16 MiB. The small RBF cache only
 	// processes rows that have not yet been selected as columns.
-	if svcVectorRows && !m.forceScalarRBF && d <= (2<<20)/n {
+	if kc.binary == nil && svcVectorRows && !m.forceScalarRBF && d <= (2<<20)/n {
 		if kc.smallRBF != nil {
 			if n >= 32 && d >= 12 && d <= 128 {
 				kc.smallRBF.packed = svcTrainingPanels(x, d)
@@ -461,7 +480,11 @@ func (kc *kernelCache) column(i int) []float64 {
 	if col == nil {
 		col = kc.storage.alloc(kc.n)
 	}
-	kc.fillColumn(col, kc.x[i])
+	if kc.binary != nil {
+		kc.binary.column(col, i, kc.m.gammaVal)
+	} else {
+		kc.fillColumn(col, kc.x[i])
+	}
 	if kc.cap > 0 && len(kc.order) == kc.cap {
 		old := kc.order[kc.next]
 		if !kc.hold {
@@ -477,6 +500,8 @@ func (kc *kernelCache) column(i int) []float64 {
 	return col
 }
 
+func svcBandWorkers(n, d, grain int) int { return min(n, runtime.GOMAXPROCS(0), n*d/grain) }
+
 // Preserve RBF band boundaries, including scalar tails in vector
 // builds. Packed dot products need more work to amortize dispatch.
 func (kc *kernelCache) fillColumn(col, xi []float64) {
@@ -485,7 +510,7 @@ func (kc *kernelCache) fillColumn(col, xi []float64) {
 	if kc.packed != nil && kc.m.cfg.kernel != SVMKernelRBF {
 		grain *= 8
 	}
-	workers := min(n, runtime.GOMAXPROCS(0), n*len(xi)/grain)
+	workers := svcBandWorkers(n, len(xi), grain)
 	if workers <= 1 {
 		kc.fillBand(col, xi, 0)
 		return

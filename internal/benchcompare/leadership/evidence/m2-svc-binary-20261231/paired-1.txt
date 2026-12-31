@@ -1,0 +1,198 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/digits_rbf/predict 	     126	    934478 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_rbf/scores  	     134	    890098 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/predict         	     232	    518254 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/scores          	     217	    543478 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/predict       	   34720	      3425 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/scores        	     264	    449513 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/predict                	     140	    850288 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/scores                 	     139	    844679 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/predict               	      38	   3047808 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/scores                	      39	   2970647 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/predict               	      38	   3036300 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/scores                	      39	   3012583 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/predict              	      19	   6135121 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/scores               	      19	   6089472 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/predict                	      18	   6336546 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/scores                 	      18	   6471556 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/predict          	     286	    422060 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/scores           	     290	    413854 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/digits_rbf                 	      12	   9400708 ns/op	  496755 B/op	      46 allocs/op
+BenchmarkSVCWorkingSets/digits_poly                	      12	  10055635 ns/op	  353907 B/op	      45 allocs/op
+BenchmarkSVCWorkingSets/digits_linear              	      10	  10966542 ns/op	  486885 B/op	      47 allocs/op
+BenchmarkSVCWorkingSets/tail                       	      22	   5262301 ns/op	  566110 B/op	      27 allocs/op
+BenchmarkSVCWorkingSets/dense                      	       3	  34682681 ns/op	 4207154 B/op	      31 allocs/op
+BenchmarkSVCWorkingSets/mixed                      	       3	  34098875 ns/op	 4207154 B/op	      31 allocs/op
+BenchmarkSVCWorkingSets/sparse                     	       2	  67858354 ns/op	 8522800 B/op	      46 allocs/op
+BenchmarkSVCWorkingSets/wide                       	       4	  32843812 ns/op	 8465588 B/op	      40 allocs/op
+BenchmarkSVCWorkingSets/continuous                 	      38	   3138280 ns/op	  299710 B/op	      40 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/digits_rbf/predict 	     688	    179511 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_rbf/scores  	     644	    187879 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/predict         	     572	    208080 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/scores          	     602	    205337 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/predict       	   35932	      3372 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/scores        	     423	    273381 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/predict                	    1075	    112369 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/scores                 	    1070	    108429 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/predict               	     514	    229891 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/scores                	     512	    240960 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/predict               	      34	   3172583 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/scores                	      39	   3127920 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/predict              	     373	    328786 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/scores               	     363	    332405 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/predict                	     466	    255236 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/scores                 	     433	    261241 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/predict          	     291	    425302 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/scores           	     280	    433331 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/digits_rbf                 	      38	   3032285 ns/op	  449656 B/op	      51 allocs/op
+BenchmarkSVCWorkingSets/digits_poly                	      21	   5223913 ns/op	  379384 B/op	      52 allocs/op
+BenchmarkSVCWorkingSets/digits_linear              	      19	   5800965 ns/op	  513896 B/op	      54 allocs/op
+BenchmarkSVCWorkingSets/tail                       	     117	   1015261 ns/op	  585000 B/op	      32 allocs/op
+BenchmarkSVCWorkingSets/dense                      	      27	   4266204 ns/op	 2178072 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/mixed                      	      26	   4428062 ns/op	 2178072 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/sparse                     	      22	   5172379 ns/op	 4464664 B/op	      51 allocs/op
+BenchmarkSVCWorkingSets/wide                       	      58	   1909070 ns/op	 4346440 B/op	      43 allocs/op
+BenchmarkSVCWorkingSets/continuous                 	      39	   2906932 ns/op	  299565 B/op	      40 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/digits_rbf/predict 	     645	    187307 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_rbf/scores  	     628	    185939 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/predict         	     566	    199593 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/scores          	     594	    198810 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/predict       	   35102	      3469 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/scores        	     420	    263644 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/predict                	    1056	    106916 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/scores                 	    1149	    110485 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/predict               	     475	    244324 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/scores                	     506	    232770 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/predict               	      36	   3162759 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/scores                	      38	   3058979 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/predict              	     388	    304731 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/scores               	     394	    309103 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/predict                	     488	    247026 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/scores                 	     486	    246486 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/predict          	     301	    396903 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/scores           	     302	    396691 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/digits_rbf                 	      39	   2964542 ns/op	  449656 B/op	      51 allocs/op
+BenchmarkSVCWorkingSets/digits_poly                	      21	   5272734 ns/op	  379384 B/op	      52 allocs/op
+BenchmarkSVCWorkingSets/digits_linear              	      21	   5403446 ns/op	  513896 B/op	      54 allocs/op
+BenchmarkSVCWorkingSets/tail                       	     100	   1020099 ns/op	  585000 B/op	      32 allocs/op
+BenchmarkSVCWorkingSets/dense                      	      28	   4129414 ns/op	 2178072 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/mixed                      	      28	   4108443 ns/op	 2178072 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/sparse                     	      25	   4423608 ns/op	 4464664 B/op	      51 allocs/op
+BenchmarkSVCWorkingSets/wide                       	      69	   1618539 ns/op	 4346440 B/op	      43 allocs/op
+BenchmarkSVCWorkingSets/continuous                 	      43	   2720457 ns/op	  298939 B/op	      40 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/digits_rbf/predict 	     132	    899372 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_rbf/scores  	     134	    886587 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/predict         	     236	    506659 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/scores          	     236	    506603 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/predict       	   36744	      3213 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/scores        	     276	    422376 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/predict                	     151	    790265 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/scores                 	     152	    784799 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/predict               	      40	   2892574 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/scores                	      40	   2894262 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/predict               	      40	   2891817 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/scores                	      40	   2890866 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/predict              	      19	   5902445 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/scores               	      19	   5892759 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/predict                	      19	   5855921 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/scores                 	      20	   5840915 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/predict          	     315	    379739 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/scores           	     315	    380443 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/digits_rbf                 	      13	   8722026 ns/op	  491713 B/op	      46 allocs/op
+BenchmarkSVCWorkingSets/digits_poly                	      12	   9354729 ns/op	  353907 B/op	      45 allocs/op
+BenchmarkSVCWorkingSets/digits_linear              	      12	   9650719 ns/op	  486883 B/op	      47 allocs/op
+BenchmarkSVCWorkingSets/tail                       	      25	   4548482 ns/op	  566109 B/op	      27 allocs/op
+BenchmarkSVCWorkingSets/dense                      	       4	  30475250 ns/op	 4207152 B/op	      31 allocs/op
+BenchmarkSVCWorkingSets/mixed                      	       4	  30271010 ns/op	 4207152 B/op	      31 allocs/op
+BenchmarkSVCWorkingSets/sparse                     	       2	  60781396 ns/op	 8522800 B/op	      46 allocs/op
+BenchmarkSVCWorkingSets/wide                       	       4	  29910448 ns/op	 8465588 B/op	      40 allocs/op
+BenchmarkSVCWorkingSets/continuous                 	      44	   2655882 ns/op	  298768 B/op	      40 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/digits_rbf/predict 	     138	    868241 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_rbf/scores  	     138	    866194 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/predict         	     235	    515435 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/scores          	     231	    516474 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/predict       	   37135	      3208 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/scores        	     282	    430120 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/predict                	     148	    801832 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/scores                 	     150	    797671 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/predict               	      39	   2941583 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/scores                	      40	   2946622 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/predict               	      39	   2981714 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/scores                	      40	   2990344 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/predict              	      15	   6741533 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/scores               	      16	   7040576 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/predict                	      19	   6131989 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/scores                 	      19	   6108425 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/predict          	     304	    394767 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/scores           	     303	    395309 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/digits_rbf                 	      12	   9338872 ns/op	  496755 B/op	      46 allocs/op
+BenchmarkSVCWorkingSets/digits_poly                	      12	   9600785 ns/op	  353907 B/op	      45 allocs/op
+BenchmarkSVCWorkingSets/digits_linear              	      12	   9689826 ns/op	  486883 B/op	      47 allocs/op
+BenchmarkSVCWorkingSets/tail                       	      25	   4725760 ns/op	  566109 B/op	      27 allocs/op
+BenchmarkSVCWorkingSets/dense                      	       4	  31448875 ns/op	 4207152 B/op	      31 allocs/op
+BenchmarkSVCWorkingSets/mixed                      	       4	  30631188 ns/op	 4207152 B/op	      31 allocs/op
+BenchmarkSVCWorkingSets/sparse                     	       2	  62919312 ns/op	 8522800 B/op	      46 allocs/op
+BenchmarkSVCWorkingSets/wide                       	       3	  33391680 ns/op	 8465586 B/op	      40 allocs/op
+BenchmarkSVCWorkingSets/continuous                 	      42	   2826614 ns/op	  299052 B/op	      40 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/digits_rbf/predict 	     686	    171955 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_rbf/scores  	     694	    172286 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/predict         	     619	    193458 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_poly/scores          	     621	    193238 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/predict       	   37252	      3183 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/digits_linear/scores        	     458	    254894 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/predict                	    1162	    103264 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/tail/scores                 	    1164	    103088 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/predict               	     535	    223641 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/dense/scores                	     536	    223407 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/predict               	      38	   3029010 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/mixed/scores                	      38	   3031073 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/predict              	     393	    302831 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/sparse/scores               	     396	    302464 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/predict                	     484	    246204 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/wide/scores                 	     487	    246931 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/predict          	     300	    396819 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/continuous/scores           	     300	    398256 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/digits_rbf                 	      38	   2975036 ns/op	  449656 B/op	      51 allocs/op
+BenchmarkSVCWorkingSets/digits_poly                	      21	   5236006 ns/op	  379384 B/op	      52 allocs/op
+BenchmarkSVCWorkingSets/digits_linear              	      21	   5383030 ns/op	  513896 B/op	      54 allocs/op
+BenchmarkSVCWorkingSets/tail                       	     100	   1017025 ns/op	  585000 B/op	      32 allocs/op
+BenchmarkSVCWorkingSets/dense                      	      28	   4076232 ns/op	 2178072 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/mixed                      	      28	   4053074 ns/op	 2178072 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/sparse                     	      25	   4626157 ns/op	 4464664 B/op	      51 allocs/op
+BenchmarkSVCWorkingSets/wide                       	      64	   1784402 ns/op	 4346440 B/op	      43 allocs/op
+BenchmarkSVCWorkingSets/continuous                 	      42	   2801774 ns/op	  299084 B/op	      40 allocs/op
+PASS

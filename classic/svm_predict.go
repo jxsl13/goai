@@ -136,6 +136,8 @@ func (m *SVC) scoreRows(out []float64, x [][]float64, labels bool) {
 		for i, row := range x {
 			out[i] = m.decision(row)
 		}
+	case m.binary != nil:
+		m.scoreBinary(out, x)
 	case len(x) < 4:
 		for i, row := range x {
 			out[i] = m.scoreOne(row)
