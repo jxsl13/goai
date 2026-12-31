@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated CPU cross-entropy gradients and shared the ARM64 row maximum with softmax. On M2 Pro, FP32 loss and backward for 16 × 32768 logits fell from 3.03 to 1.84 ms with one worker. [Language loss measurements](docs/benchmarking.md#language-loss-and-softmax-on-apple-m2-pro-2026-12-31)
+
 - Accelerated short ARM64 weight gradients for tied and untied language-model heads. On M2 Pro the eight-worker loss and backward pass for eight supervised tokens out of 2048 fell from 1.81 to 1.29 ms. [Weight gradient measurements](docs/benchmarking.md#short-weight-gradients-on-arm64-2026-12-31)
 
 - Accelerated short vocabulary gradients on Apple M2 CPUs. With one worker on M2 Pro, the loss and backward pass for 16 supervised tokens out of 512 fell from 4.42 to 3.02 ms. [Gradient measurements](docs/benchmarking.md#short-vocabulary-gradients-on-apple-m2-pro-2026-12-31)

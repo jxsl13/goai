@@ -31,12 +31,16 @@ def operation(case):
 
 def main():
     old, new, nn_old, nn_new = sys.argv[1:]
-    out = csv.writer(sys.stdout, lineterminator="\n")
-    out.writerow(("threads", "round", "implementation", "case", "ns_per_op", "bytes_per_op"))
     suites = [
         ("backend/cpu", old, new, "^Benchmark(LogitGradient|HeadGradient)$", 30),
         ("nn", nn_old, nn_new, "^BenchmarkProjectedLoss$/^n(2048-k8|512-k16)-.*/^select$", 4),
     ]
+    compare(suites, operation)
+
+
+def compare(suites, operation):
+    out = csv.writer(sys.stdout, lineterminator="\n")
+    out.writerow(("threads", "round", "implementation", "case", "ns_per_op", "bytes_per_op"))
     for threads in (1, 8):
         torch.set_num_threads(threads)
         for cwd, before, after, bench, count in suites:

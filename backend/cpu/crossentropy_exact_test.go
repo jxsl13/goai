@@ -11,7 +11,13 @@ import (
 )
 
 func TestParallelCrossEntropyExactReductions(t *testing.T) {
-	const rows, classes = 37, 113
+	// With every third row ignored these retain 24 and 8 rows. Exercise
+	// both batch factors and the vector maximum with a one-element tail.
+	t.Run("24 retained", func(t *testing.T) { checkExactReductions(t, 37, 113) })
+	t.Run("8 retained", func(t *testing.T) { checkExactReductions(t, 13, 257) })
+}
+
+func checkExactReductions(t *testing.T, rows, classes int) {
 	ctx := backend.NewContext().WithBackend(std)
 	ref := ctx.WithBackend(backend.Reference())
 	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64} {

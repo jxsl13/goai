@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/fmath"
 	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -80,16 +81,6 @@ func crossEntropyIgnored(pa backend.CrossEntropyAttrs, index int) bool {
 	return pa.HasIgnoreIndex && index == pa.IgnoreIndex
 }
 
-func crossEntropyRowMax[T float32 | float64](row []T) float64 {
-	maximum := math.Inf(-1)
-	for _, value := range row {
-		if v := float64(value); v > maximum {
-			maximum = v
-		}
-	}
-	return maximum
-}
-
 func crossEntropyExactRows[T float32 | float64](out, logits []T, targets []int, classes, stride, retained int, pa backend.CrossEntropyAttrs) {
 	type rowLoss struct{ base, logSumExp float64 }
 	var losses []rowLoss
@@ -105,7 +96,7 @@ func crossEntropyExactRows[T float32 | float64](out, logits []T, targets []int, 
 				continue
 			}
 			row := logits[i*stride:][:classes]
-			m := crossEntropyRowMax(row)
+			m := fmath.RowMax(row)
 			var sum float64
 			if isF64 {
 				sum = simd.ExpSumF64Exact(nil, logitsF64[i*stride:][:classes], m)
@@ -194,16 +185,26 @@ func crossEntropyBackwardExactCPU(ctx *backend.Context, in []*tensor.Tensor, att
 	return []*tensor.Tensor{dz}, nil
 }
 
+// A power-of-two batch divisor has an exact reciprocal. Otherwise
+// retain the original divisor to avoid rounding twice.
+func crossEntropyBatchFactor(divisor float64) (factor float64, multiply bool) {
+	if frac, _ := math.Frexp(divisor); divisor >= 1 && frac == 0.5 {
+		return 1 / divisor, true
+	}
+	return divisor, false
+}
+
 func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []float64, targets []int, rowGrad, losses []float64, classes, stride int, scalarGrad, divisor float64, pa backend.CrossEntropyAttrs) {
 	eps, zl := pa.LabelSmoothing, pa.ZLoss
 	q0 := eps / float64(classes)
+	factor, multiply := crossEntropyBatchFactor(divisor)
 	logitsF64, isF64 := any(logits).([]float64)
 	logitsF32, _ := any(logits).([]float32)
 	dstF32, _ := any(dst).([]float32)
 	parallelWork(len(targets), 8*classes, func(lo, hi int) {
 		var scratch []float64
 		if reuse == nil {
-			buf := getF64(classes)
+			buf := getF64Raw(classes)
 			defer putF64(buf)
 			scratch = *buf
 		}
@@ -222,7 +223,7 @@ func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []flo
 			if losses != nil {
 				targetLogit = float64(src[target])
 			}
-			m := crossEntropyRowMax(src)
+			m := fmath.RowMax(src)
 			var sum float64
 			if isF64 {
 				sum = simd.ExpSumF64Exact(exp, logitsF64[i*stride:][:classes], m)
@@ -241,7 +242,20 @@ func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []flo
 				g = rowGrad[i]
 			}
 			if crossEntropyPlainF32NEON && !isF64 && eps == 0 && zl == 0 && g == 1 &&
-				tryCrossEntropyPlainGradientF32(dstF32[base:][:classes], exp, target, sum, divisor) {
+				tryCrossEntropyPlainGradientF32(dstF32[base:][:classes], exp, target, sum, divisor, factor, multiply) {
+				continue
+			}
+			// Preserve the division by the exponential sum and perform
+			// the batch scaling last, after rounding the upstream product.
+			if multiply && sum > 0 && sum <= math.MaxFloat64 && target >= 0 && target < classes {
+				// The FP64 path may overwrite exp in place.
+				p := exp[target] / sum
+				t := T(g * (p - (q0 + (1 - eps)) + lseTerm*p) / divisor)
+				for j, e := range exp {
+					p := e / sum
+					grad[j] = T(g * (p - q0 + lseTerm*p) * factor)
+				}
+				grad[target] = t
 				continue
 			}
 			// Keep the reference's float64 operation order and narrow only

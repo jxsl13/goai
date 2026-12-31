@@ -6,6 +6,7 @@ import (
 	"runtime"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/fmath"
 	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -64,7 +65,7 @@ func softmaxKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs
 // §V9 parity budget (f64 rtol 1e-15, f32 5e-5); for F32 the exp value is
 // rounded to f32 once before the scale (second rounding ≤2⁻²⁴ relative), while
 // the row sum still accumulates the unrounded f64 exp values.
-func softmaxTyped[T normFloat](x, out []T, rows, d int) {
+func softmaxTyped[T float32 | float64](x, out []T, rows, d int) {
 	// Single huge row (LLM logit shape, 1×32000): the row-parallel path below is
 	// fully serial here, so split the row across cores instead — measured
 	// −44% at 1×32000 (§C3). Gated to rows==1: at 4 huge rows the row path
@@ -85,12 +86,7 @@ func softmaxTyped[T normFloat](x, out []T, rows, d int) {
 			base := r * d
 			xr := x[base : base+d : base+d] // row-local slices: one bounds check
 			or := out[base : base+d : base+d]
-			m := math.Inf(-1) // −Inf start keeps ref's NaN/−Inf row semantics
-			for _, v := range xr {
-				if f := float64(v); f > m {
-					m = f
-				}
-			}
+			m := fmath.RowMax(xr)
 			var sum float64
 			if isF64 {
 				sum = simd.ExpSumF64(of64[base:base+d], xf64[base:base+d], m)
@@ -120,7 +116,7 @@ const wideSoftmaxMinD = 8192
 // ulps budget at d=32000), and the scale multiplies by the same 1/sum. F64 is
 // bit-identical to the row-serial path; F32 skips that path's second rounding
 // (scratch keeps unrounded f64 exp), landing bit-identical to ref's order.
-func softmaxWide[T normFloat](x, out []T, rows, d, nw int) {
+func softmaxWide[T float32 | float64](x, out []T, rows, d, nw int) {
 	xf64, isF64 := any(x).([]float64)
 	of64, _ := any(out).([]float64)
 	var scratch []float64
@@ -136,13 +132,7 @@ func softmaxWide[T normFloat](x, out []T, rows, d, nw int) {
 		// pass 1: chunked max (workPerItem 4*chunk keeps this over parThreshold).
 		parallelWork(nch, 4*chunk, func(lo, hi int) {
 			for c := lo; c < hi; c++ {
-				m := math.Inf(-1)
-				for _, v := range xr[c*chunk : min((c+1)*chunk, d)] {
-					if f := float64(v); f > m {
-						m = f
-					}
-				}
-				maxs[c] = m
+				maxs[c] = fmath.RowMax(xr[c*chunk : min((c+1)*chunk, d)])
 			}
 		})
 		m := math.Inf(-1)
