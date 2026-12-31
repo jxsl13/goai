@@ -1251,6 +1251,15 @@ CSR input. GoAI uses normal equations, which square the design matrix's
 condition number.
 [Fit and prediction measurements, accuracy and reproduction](internal/benchcompare/leadership/evidence/m2-ols-20261231/README.md).
 
+### Multinomial logistic regression
+
+At a 12-worker limit on M2 Pro, fitting five classes on 10000×32 data
+took 8.631 ms in GoAI, 11.431 ms with scikit-learn L-BFGS and 19.365 ms
+with Newton-Cholesky. L-BFGS led on the 2048×64 fit and four of seven
+single-worker fits. Held-out probabilities differed from scikit-learn
+by less than 1.81e-7 across all cases.
+[Fit and probability benchmarks, errors and reproduction](internal/benchcompare/leadership/evidence/m2-softmax-20261231/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6
