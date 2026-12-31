@@ -1318,7 +1318,7 @@ func TestQwen3PromptPeers(t *testing.T) {
 	if !b.qwen3PromptPeers() {
 		t.Fatal("requires mapped Qwen3 Q4_K")
 	}
-	checkQwen3PromptPeers(t, b, nil)
+	checkPagedPromptPeers(t, b, nil)
 
 	// Share four published KV pages between clients. Compare the
 	// remaining work against one independent suffix at a time.
@@ -1335,10 +1335,28 @@ func TestQwen3PromptPeers(t *testing.T) {
 	seq.(*metalBatchSequence).RememberPrompt(prefix)
 	seq.(*metalBatchSequence).RememberConsumed(prefix)
 	seq.Release()
-	checkQwen3PromptPeers(t, b, prefix)
+	checkPagedPromptPeers(t, b, prefix)
 }
 
-func checkQwen3PromptPeers(t *testing.T, b *batchedMetalDecoder, prefix []int) {
+func TestMappedDensePromptPeers(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 4, 512)
+	if b.denseSampleRows == 0 {
+		t.Skip("requires mapped dense prompt scoring")
+	}
+	checkPagedPromptPeers(t, b, nil)
+	prefix := make([]int, 128)
+	for i := range prefix {
+		prefix[i] = 100 + i
+	}
+	primeDenseHeader(t, b, prefix)
+	checkPagedPromptPeers(t, b, prefix)
+}
+
+func checkPagedPromptPeers(t *testing.T, b *batchedMetalDecoder, prefix []int) {
 	t.Helper()
 	reserve := func(prompt []int) gpudecode.BatchSequence {
 		t.Helper()
@@ -1349,16 +1367,24 @@ func checkQwen3PromptPeers(t *testing.T, b *batchedMetalDecoder, prefix []int) {
 		return seq
 	}
 	var cases [][]int
-	stride := 10
+	counts := []int{2, 4, 8, 16}
+	lo, hi := 2, qwen3PromptLimit(len(prefix))
+	mixed := slices.Repeat([]int{2, 4, 6, 8}, 4)
+	if b.denseSampleRows > 0 {
+		counts = []int{2, 3, 4}
+		lo, hi = 3, 12
+		mixed = []int{3, 5, 8, 12}
+	}
+	stride := hi + 2
 	if len(prefix) == 0 {
 		stride = 16
 	}
-	for _, count := range []int{2, 4, 8, 16} {
-		for n := 2; n <= qwen3PromptLimit(len(prefix)); n++ {
+	for _, count := range counts {
+		for n := lo; n <= hi; n++ {
 			cases = append(cases, slices.Repeat([]int{n}, count))
 		}
 	}
-	cases = append(cases, slices.Repeat([]int{2, 4, 6, 8}, 4))
+	cases = append(cases, mixed)
 	for round, lengths := range cases {
 		var groups [][]int32
 		var prompts [][]int
@@ -1384,20 +1410,36 @@ func checkQwen3PromptPeers(t *testing.T, b *batchedMetalDecoder, prefix []int) {
 		for _, p := range prompts {
 			active = append(active, reserve(p))
 		}
-		var data []float32
-		if b.model.d == 4096 {
+		// Match the parent scheduler's batch geometry for the first
+		// draw. Grouped and standalone projection widths can round
+		// differently. Replay still uses the standalone reference.
+		var data, grouped []float32
+		if b.model.d == 4096 || b.denseSampleRows > 0 {
 			last := make([]int32, len(groups))
+			prefixes := make([][]int32, len(groups))
 			for i, g := range groups {
-				last[i], groups[i] = g[len(g)-1], g[:len(g)-1]
+				last[i], prefixes[i] = g[len(g)-1], g[:len(g)-1]
 			}
-			if err := b.prefillBatchCache(active, groups); err != nil {
+			if err := b.prefillBatchCache(active, prefixes); err != nil {
 				t.Fatal(err)
 			}
-			for i, seq := range active {
-				seq.(*metalBatchSequence).RememberPrompt(prompts[i][:len(prefix)+len(groups[i])])
+			if b.model.d == 4096 {
+				for i, seq := range active {
+					seq.(*metalBatchSequence).RememberPrompt(prompts[i][:len(prefix)+len(prefixes[i])])
+				}
 			}
 			data = batchLogits(t, b, active, last)
-		} else {
+			if b.denseSampleRows > 0 {
+				grouped = data
+				for _, seq := range active {
+					seq.Release()
+				}
+				for i, p := range prompts {
+					active[i] = reserve(p)
+				}
+			}
+		}
+		if b.model.d != 4096 {
 			_, scores, err := b.selectedStep(active, groups, 0, false, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -1414,7 +1456,11 @@ func checkQwen3PromptPeers(t *testing.T, b *batchedMetalDecoder, prefix []int) {
 		}
 		width := len(data) / len(active)
 		for i, seq := range active {
-			checkMLX4Distribution(t, data[i*width:][:width], want[i], round, i)
+			ref := want[i]
+			if grouped != nil {
+				ref = grouped[i*width:][:width]
+			}
+			checkMLX4Distribution(t, data[i*width:][:width], ref, round, i)
 			seq.(*metalBatchSequence).RememberConsumed(prompts[i])
 			seq.Release()
 		}

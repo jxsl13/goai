@@ -2088,6 +2088,11 @@ Compare complete output and response time in both cases.
      ways and check exact cache replay at every changed width.
      Include prompts just outside the selected interval.
      [Scoring short mapped dense prompts](perf-notes-calibration.md#scoring-short-mapped-dense-prompts).
+196. Separate the cost of waiting for peers from the cost of
+     scoring them. Prequeue the same requests, then compare
+     arrivals on an idle server and behind an active prefill.
+     Record both the first and last client to receive text.
+     [Scoring queued dense prompts](perf-notes-calibration.md#scoring-queued-dense-prompts).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

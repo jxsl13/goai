@@ -1172,6 +1172,13 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		if d.model.d != 2560 || len(running) > qwen3PeerLimit {
 			return false
 		}
+	} else if d.denseSampleRows > 0 {
+		// Score already admitted prompts without extending the collection
+		// window. Larger groups can pay more for another projection tile
+		// than they save by skipping the decode pass.
+		if len(running) > 4 {
+			return false
+		}
 	} else {
 		if d.sampleRowLimit == 0 || !d.model.denseQwen35() ||
 			reuse && (!b.needsReplay(running[0]) || d.model.qwen35.taps <= 1) {
@@ -1207,6 +1214,9 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 			return false
 		}
 		rows := r.promptLen - r.pos
+		if d.denseSampleRows > 0 && rows > 12 {
+			return false
+		}
 		if rows > limit-total || r.promptLen > ctxSize ||
 			!r.hasOutputSpace() || !b.canSamplePrefill(r, ctxSize) {
 			return false

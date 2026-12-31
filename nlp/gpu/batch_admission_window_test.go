@@ -711,3 +711,61 @@ func TestDenseCachedPageWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestMappedDensePromptPeersPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		lengths     []int
+		pos, budget int
+		want        bool
+	}{
+		{"pair", []int{3, 4}, 0, 7, true},
+		{"cached", []int{4, 5, 8, 12}, 128, 29, true},
+		{"short extension", []int{3, 5, 8, 12}, 128, 28, true},
+		{"full", []int{12, 12, 12, 12}, 0, 48, true},
+		{"budget", []int{4, 5, 8, 12}, 128, 28, false},
+		{"large group", []int{3, 3, 3, 3, 3}, 0, 48, false},
+		{"long", []int{4, 13}, 0, 48, false},
+		{"short", []int{4, 2}, 0, 48, false},
+		{"chunk", []int{4, 4}, 128, 48, false},
+		{"draft", []int{4, 4}, 0, 48, false},
+		{"blocked", []int{4, 4}, 0, 48, false},
+		{"shared", []int{4, 4}, 0, 48, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &batchedMetalDecoder{model: &Decoder{}, denseSampleRows: 64, paged: &metalPagedKV{}}
+			step := batchIteration{mixed: d}
+			var running []*scheduledBatchRequest
+			for _, rows := range tc.lengths {
+				n := tc.pos + rows
+				r := &scheduledBatchRequest{
+					history: make([]int, n), promptLen: n, pos: tc.pos, end: n + 4,
+					stream: &BatchStream{tokens: make(chan BatchToken, 1)}, reusePrompt: true, logprobs: -1,
+				}
+				r.stream.cached.Store(int64(tc.pos))
+				running = append(running, r)
+			}
+			switch tc.name {
+			case "chunk":
+				running[1].stream.cached.Store(0)
+			case "draft":
+				running[1].drafts = true
+			case "blocked":
+				running[1].stream.tokens <- BatchToken{}
+			case "shared":
+				running[1].queuedPrefix = 3
+			}
+			step.build(running, tc.budget, tc.budget, 32, true, true, 512)
+			if step.sampleBatch != tc.want {
+				t.Fatalf("joint scoring %t, want %t", step.sampleBatch, tc.want)
+			}
+			if tc.want {
+				for i, n := range tc.lengths {
+					if len(step.groups[i]) != n {
+						t.Errorf("client %d got %d rows, want %d", i, len(step.groups[i]), n)
+					}
+				}
+			}
+		})
+	}
+}

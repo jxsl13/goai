@@ -12891,3 +12891,125 @@ Create a three-item packing list for hiking.
 Return only the JSON object for a user named Sam with id 42.
 Is zero an even number?
 ```
+
+## Scoring queued dense prompts
+
+At `866ae7469`, the [short dense prompt path](#scoring-short-mapped-dense-prompts)
+saved a decode for one request. Two or more queued prompts
+still reserved the final token of each for another pass.
+On the same M2 Pro layouts, score two to four eligible
+prompts together when every remaining prompt has 3–12
+tokens, including suffixes after a cache hit.
+Keep the existing admission and collection rules. Shared
+prefix stops, blocked outputs and incomplete batches
+retain their original paths.
+
+### Separate collection from scoring
+
+On Phi-4 Mini, try the Qwen3 collection window with eight
+simultaneous clients, fresh lengths 3, 4, 6, 8, 9, 10, 12
+and 16, two sweeps and four output tokens. With collection
+and joint scoring, median time until everyone saw text
+fell from 164.5 to 111.5 ms. The earliest client's median
+wait rose from 35.0 to 101.9 ms. Reject the extra wait.
+
+Instead queue all clients before starting the scheduler.
+Generate one token per client and check row accounting.
+Compare two, four, eight and sixteen clients. At 16 clients
+with nine tokens each, including the final rows increased
+latency by 13–15% across the three models. Limit the
+optimization to smaller groups and verify three clients
+independently.
+
+Use Go 1.27.5 on the 19-core M2 Pro. Run the same benchmark
+with the parent and revised `batch_scheduler_step.go` in
+parent, revision, revision, parent order. Average the two
+five-iteration timings for each prompt length, then take
+the median across lengths 3, 4, 6, 8, 9, 10 and 12. These
+are milliseconds to finish a fully queued batch. Arrival
+timing can reduce or eliminate the saving over HTTP.
+
+| Model | Clients | Parent ms | Joint ms |
+| --- | ---: | ---: | ---: |
+| Phi-4 Mini | 2 | 53.68 | 33.75 |
+| Phi-4 Mini | 3 | 61.92 | 42.99 |
+| Phi-4 Mini | 4 | 73.75 | 54.93 |
+| Granite-4.2-3B | 2 | 54.65 | 33.66 |
+| Granite-4.2-3B | 3 | 62.65 | 42.45 |
+| Granite-4.2-3B | 4 | 74.66 | 54.21 |
+| Qwen2.5-Coder-7B | 2 | 89.12 | 54.76 |
+| Qwen2.5-Coder-7B | 3 | 106.57 | 74.07 |
+| Qwen2.5-Coder-7B | 4 | 128.13 | 96.20 |
+
+```sh
+go test -race ./nlp/gpu -run '^TestMappedDensePromptPeersPlan$' -count=10
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestMappedDensePromptPeers$' -count=1 -v
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^$' -bench '^BenchmarkMappedDensePromptPeers$/^clients=[234]$' -benchtime=5x
+```
+
+### Preserve batch geometry in the reference
+
+Compare each first draw to the previous scheduler's
+grouped prefill followed by grouped decode. Independently
+check each exact replay against a standalone prefill and
+decode. Test every length from 3 to 12 with two, three
+and four clients, plus a mixed 3, 5, 8, 12 batch. Repeat
+with a shared 128-token prefix. All 1128 greedy choices
+agreed with their corresponding references. Maximum total
+variation was 0.002713.
+
+The distinction matters on Phi. With prefix IDs 100
+through 227 and three extensions of three tokens starting
+at 11000, 11014 and 11028, the first client received token
+459 ahead of 334 by 0.004223 logits on both grouped paths.
+The two standalone paths picked 334 instead, by 0.002937
+with separate decode and 0.001225 with joint scoring.
+The difference across batch sizes predates the change.
+
+### Time arrivals during a prefill
+
+Use the [short dense settings](#scoring-short-mapped-dense-prompts)
+with 16 slots and 8192 unified KV tokens, 256 per slot.
+Start a 64-token request for one output. After 25 ms,
+while its response is pending, release four clients
+together. Measure from the earliest of their sends,
+including the remaining queue delay. Request one token
+per client. Sweep lengths 3 through 12 in order, first
+fresh and then with 128 cached tokens. Repeat in parent,
+revision, revision, parent order.
+
+For zero-based sweep index r and length index j, set
+`q = 20*r + j`. Start the lead request with ID `12000 + q`
+and each client i with `3000 + 100*q + i`. Fill each to
+length minus one from the [cycled sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+then append ID 13. For the cached sweep, prime the first
+128 sequence IDs with ID 13 appended and prepend those
+128 IDs to the four clients only.
+
+Median milliseconds until all four clients saw text follow.
+Every client reported the expected cache count and all
+480 paired client responses matched.
+
+| Model | Fresh parent | Fresh joint | Cached parent | Cached joint |
+| --- | ---: | ---: | ---: | ---: |
+| Phi-4 Mini | 131.7 | 118.6 | 139.5 | 126.4 |
+| Granite-4.2-3B | 133.5 | 118.2 | 139.2 | 123.9 |
+| Qwen2.5-Coder-7B | 268.3 | 250.2 | 271.3 | 251.4 |
+
+Repeat once with automatic calibration, revision first,
+and four output tokens per queued client. Keep one output
+for the lead request. All six processes selected 16 slots
+and F16 KV. The parent selected a 256-row prompt limit
+on Phi and all other runs selected 512. The tested batches
+fit both limits. All 240 paired client texts matched.
+
+| Model | Fresh parent | Fresh joint | Cached parent | Cached joint |
+| --- | ---: | ---: | ---: | ---: |
+| Phi-4 Mini | 132.9 | 117.2 | 135.0 | 122.5 |
+| Granite-4.2-3B | 132.4 | 122.5 | 139.5 | 130.0 |
+| Qwen2.5-Coder-7B | 267.5 | 247.3 | 269.6 | 252.4 |
+
+These timings depend on requests being ready together.
+Simultaneous sends to an idle server may instead start
+with one request followed by a mixed decode and prefill
+step. The optimization adds no wait to assemble a batch.
