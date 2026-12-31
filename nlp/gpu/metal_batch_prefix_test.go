@@ -2492,7 +2492,11 @@ func TestMetalIdleReplaySibling(t *testing.T) {
 		{"exact", header, 1, 0, false, false, false},
 		{"partial", header + 1, 2, 0, false, false, true},
 		{"last row", header + metalKVPageTokens - 1, 2, 0, true, false, true},
-		{"short", metalKVPageTokens - 1, 2, 0, false, false, false},
+		{"short", metalKVPageTokens - 1, 2, 0, false, false, true},
+		{"minimum", 8, 2, 0, true, false, true},
+		{"below minimum", 7, 2, 0, false, false, false},
+		{"short exact", 15, 1, 0, false, false, false},
+		{"short copy failure", 15, 2, 0, false, true, false},
 		{"partial exact", header + 1, 1, 0, false, false, false},
 		{"partial copy failure", header + 1, 2, 0, false, true, false},
 		{"no spare", header + 1, 2, 0, false, false, false},
@@ -2567,6 +2571,9 @@ func TestMetalIdleReplaySibling(t *testing.T) {
 			if tc.save {
 				wantBytes = b.snapshotBytes()
 				key := first.(*metalBatchSequence).cachedHash
+				if tc.length < metalKVPageTokens {
+					key = b.paged.rootHash
+				}
 				if tail != 0 {
 					key = metalPrefixHash(key, ids[tc.length-tail:tc.length])
 				}
@@ -2602,9 +2609,14 @@ func TestMetalPrivateReplaySibling(t *testing.T) {
 		t.Skip("requires paged Metal KV")
 	}
 	raw := batchPrefixFixture(t, "qwen35", 128)
-	const end = 2*metalKVPageTokens - 1
-	for _, fail := range []bool{false, true} {
-		t.Run(fmt.Sprintf("fail=%t", fail), func(t *testing.T) {
+	for _, tc := range []struct {
+		end  int
+		fail bool
+	}{
+		{8, false}, {8, true}, {31, false}, {31, true}, {63, false}, {63, true},
+	} {
+		end, fail := tc.end, tc.fail
+		t.Run(fmt.Sprintf("rows=%d/fail=%t", end, fail), func(t *testing.T) {
 			dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
 			if err != nil {
 				t.Fatal(err)
@@ -2660,7 +2672,7 @@ func TestMetalPrivateReplaySibling(t *testing.T) {
 				t.Fatal("incorrect branch ownership")
 			}
 			entry := b.paged.states.Front().Value.(*metalCachedPage)
-			if entry.state.b != state || entry.page == b.paged.pages[first.slot][1] {
+			if entry.state.b != state || entry.page == b.paged.pages[first.slot][end/metalKVPageTokens] {
 				t.Fatal("expected original snapshot and distinct tail")
 			}
 			readPagedLogits(t, b, first, 17)

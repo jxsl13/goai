@@ -7035,3 +7035,102 @@ matched. All 160 exact repeats restored their expected
 counts and reproduced the originals. The large gains
 require siblings that would otherwise miss. Unrelated
 requests and already retained headers saw little change.
+
+## Reusing a header before the first full page
+
+The first 32-token page had no parent in the cache. An extension
+could consume a shorter saved prompt and leave no way to find
+it again. For dense Qwen3.5 on Metal, keep the most recent such
+fork at the root of the hash chain. Use the existing eight-token
+page-start threshold as a minimum for spending a whole KV page.
+Check longer matches first and clear the root on state eviction.
+The snapshot counts against the same budget as longer prompts.
+
+### Check the order of the misses
+
+Compare against `a8b73feb2` on M2 Pro with Qwen3.5-9B MLX4,
+16 slots, 16384 unified KV tokens and 2048 per slot.
+Follow the [pressure sequence](#reproduce-the-pressure-sequence)
+with suffixes 2 through 6. Start a fresh server for each sweep.
+
+- Visit 0, 7, 8, 12, 16, 24, 31 and 32 tokens.
+- Then visit 31, 30, 29, 25, 24, 16, 8, 7, 0 and 32 tokens.
+
+The first prototype indexed multiple short snapshots. It missed
+all five extensions at 31 tokens in the first sweep. Moving 31
+to the front restored all five, but the prototype then missed
+all five at 25. Limiting the root to one snapshot restored 60
+of 60 eligible extensions across both sweeps, up from 15 with
+the parent. The parent already hit four of five at 31 when it
+came first. Both builds hit twice in ten trials at seven tokens
+and ten times in ten at 32.
+
+Median milliseconds to first nonempty text in the first sweep,
+five trials per cell, before the final bookkeeping change to
+report the precise length during eviction.
+
+| Header | Parent | One snapshot |
+| ---: | ---: | ---: |
+| 0 | 71.44 | 71.31 |
+| 7 | 117.72 | 115.71 |
+| 8 | 116.95 | 71.97 |
+| 12 | 120.99 | 72.12 |
+| 16 | 140.12 | 73.06 |
+| 24 | 162.22 | 72.82 |
+| 31 | 212.37 | 72.06 |
+| 32 | 72.35 | 71.96 |
+
+All 180 paired responses matched across builds and all 360
+exact repeats restored the expected token counts and text.
+Alternating distinct short headers can still miss because
+only the latest retained branch has a root snapshot.
+
+```sh
+go test -race ./nlp/gpu -run '^TestMetal(RootReplayReplacement|IdleReplaySibling|PrivateReplaySibling)$' -count=10
+```
+
+### Automatic calibration with the final build
+
+Run parent, revision, revision, parent with fresh calibration
+directories, lengths 0, 8, 16, 24, 31 and 32 and the same five
+suffixes. All four servers chose 16 slots, F16 KV, 512 prompt
+rows and 31 mixed rows. Shared KV varied from 322528 to 387232
+tokens. The table shows full hits out of ten and median times
+in milliseconds. The gap is the longest pause between live
+text events overlapping the incoming wait.
+
+| Header | Hits | First text | Both finished | Live gap |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | n/a | 70.84 → 71.41 | 278.18 → 280.22 | 43.90 → 44.16 |
+| 8 | 6 → 10 | 73.19 → 71.44 | 281.47 → 277.69 | 45.47 → 44.94 |
+| 16 | 2 → 10 | 140.56 → 71.76 | 320.66 → 277.91 | 78.05 → 45.09 |
+| 24 | 2 → 10 | 161.40 → 72.29 | 342.49 → 279.79 | 99.44 → 45.50 |
+| 31 | 2 → 10 | 210.32 → 71.76 | 364.21 → 278.64 | 106.25 → 45.09 |
+| 32 | 10 → 10 | 72.76 → 72.32 | 280.78 → 281.27 | 45.41 → 45.45 |
+
+All 60 response texts agreed across all four launches.
+All 240 exact repeats matched in text and cached token count.
+These are cache reuse gains for sibling requests. Cold prompts
+and headers already hitting the cache saw little change.
+
+### Held-out GGUF lengths
+
+Run the final build then the parent with fixed capacity,
+Qwen3.5 Q4_K_M weights, lengths 0, 9, 15, 21, 30, 33 and 63
+and suffixes 3 through 6. Here are the median milliseconds
+to first text at the four eligible lengths.
+
+| Model | Full hits | 9 | 15 | 21 | 30 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2B | 6 → 16 | 40.67 → 39.29 | 46.48 → 39.28 | 50.37 → 40.52 | 64.16 → 39.83 |
+| 9B | 4 → 16 | 141.41 → 127.59 | 161.70 → 127.56 | 170.57 → 127.41 | 224.82 → 127.84 |
+
+All 112 original responses agreed across builds. All 224 exact
+repeats restored the expected count. Two repeats changed text,
+both at the same 9B control outside the new path. In trial 21
+with a 33-token header and three-token suffix, both builds
+originally returned the same text. Independent token-by-token
+CPU decode ranked 6265 above 6522 by 0.00144 logits at step
+four. Choosing 6522 reproduced the original Metal text hash.
+The harness recorded a mismatch flag for the repeat, so its
+winning token is unknown.

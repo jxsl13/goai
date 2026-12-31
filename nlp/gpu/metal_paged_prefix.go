@@ -25,9 +25,10 @@ type metalCachedPage struct {
 	start      *metalPageStart
 	promptKey  *metalKVHash // optional second key if generation completed a prompt page
 	kind       checkpointKind
-	short      bool // checkpoint covers less than half a prefill tile
-	queued     bool // explicitly saved for a queued branch, not promoted by a hit
-	partial    bool // only a displaced partial page can transfer ownership
+	short      bool  // checkpoint covers less than half a prefill tile
+	queued     bool  // explicitly saved for a queued branch, not promoted by a hit
+	partial    bool  // only a displaced partial page can transfer ownership
+	rootRows   uint8 // nonzero for a fork within the first page
 	key        metalKVHash
 	parent     metalKVHash // key of the page before; names no page for the first
 	page       uint32
@@ -391,12 +392,19 @@ func (b *batchedMetalDecoder) copyBranchPage(src uint32) (uint32, bool) {
 func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, tokens []int, kind checkpointKind) {
 	p := b.paged
 	entry := p.publishPrefix(seq, tokens)
-	if entry == nil {
+	rootReplay := seq.replayPrefix && kind == promptCheckpoint && len(tokens) >= pageStartRows && len(tokens) < metalKVPageTokens
+	if entry == nil && !rootReplay {
 		return
 	}
 	if rows := len(tokens) % metalKVPageTokens; rows != 0 {
 		parent := entry
-		key := metalPrefixHash(parent.key, tokens[len(tokens)-rows:])
+		var parentKey metalKVHash
+		if rootReplay {
+			parentKey = p.rootFor(seq.loraKey())
+		} else {
+			parentKey = parent.key
+		}
+		key := metalPrefixHash(parentKey, tokens[len(tokens)-rows:])
 		entry = p.byHash[key]
 		if entry == nil {
 			if len(p.free) == 0 && p.idle.Len() > 0 {
@@ -407,28 +415,43 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 			if !ok {
 				return
 			}
-			entry = &metalCachedPage{key: key, parent: parent.key, page: page, short: len(tokens) < metalBatchTile/2}
+			entry = &metalCachedPage{key: key, parent: parentKey, page: page, short: len(tokens) < metalBatchTile/2}
 			entry.idle = p.idle.PushBack(entry)
 			p.pageCache[page] = entry
 			p.byHash[key] = entry
 		}
-		parent.branchRows |= 1 << rows
+		if rootReplay {
+			entry.rootRows = uint8(rows)
+		} else {
+			parent.branchRows |= 1 << rows
+		}
 	}
 	if p.reuseCheckpoint(entry, kind) {
 		return
+	}
+	// Limit the root to one snapshot. Accumulating tiny branches
+	// can crowd out the private replay needed to start the next one.
+	var state growBuffer
+	if rootReplay && p.rootBranch != nil {
+		state = p.takeCheckpoint(p.rootBranch)
 	}
 	// The branch now has an independent copy of the writable tail.
 	// Move the existing prompt snapshot only after that copy succeeds.
 	if seq.replayPrefix && kind == promptCheckpoint {
 		slot := &b.prefixes[seq.slot]
 		if slot.state.b != nil && !slot.promptMTP && slices.Equal(slot.prompt, tokens) {
+			if state.b != nil {
+				b.releasePrefixState(state)
+			}
 			p.installCheckpoint(entry, seq.slot, kind, slot.state)
 			slot.state = growBuffer{}
 			slot.prompt = nil
 			return
 		}
 	}
-	state := seq.promptState()
+	if state.b == nil {
+		state = seq.promptState()
+	}
 	if state.b == nil {
 		return
 	}
@@ -472,6 +495,9 @@ func (p *metalPagedKV) installCheckpoint(entry *metalCachedPage, owner int, kind
 	entry.owner = owner
 	entry.state = state
 	entry.checkpoint = p.states.PushBack(entry)
+	if entry.rootRows != 0 {
+		p.rootBranch = entry
+	}
 }
 
 func (p *metalPagedKV) takeCheckpoint(entry *metalCachedPage) growBuffer {
@@ -479,16 +505,19 @@ func (p *metalPagedKV) takeCheckpoint(entry *metalCachedPage) growBuffer {
 		return growBuffer{}
 	}
 	p.states.Remove(entry.checkpoint)
+	if p.rootBranch == entry {
+		p.rootBranch = nil
+	}
 	entry.checkpoint = nil
 	state := entry.state
 	entry.state = growBuffer{}
 	return state
 }
 
-// matchBranch checks the complete pages visited by matchPrefix, longest
-// first. Branch lengths are hints. Their pages and recurrent states can
+// matchBranch checks complete pages first, then the shorter root replay.
+// Branch lengths are hints. Their pages and recurrent states can
 // be evicted independently of the parent.
-func (p *metalPagedKV) matchBranch(tokens []int, best int) (int, *metalCachedPage) {
+func (p *metalPagedKV) matchBranch(tokens []int, lora string, best int) (int, *metalCachedPage) {
 	for i := len(p.matched); i > 0 && (i+1)*metalKVPageTokens > best; i-- {
 		parent := p.pageCache[p.matched[i-1]]
 		start := i * metalKVPageTokens
@@ -506,6 +535,11 @@ func (p *metalPagedKV) matchBranch(tokens []int, best int) (int, *metalCachedPag
 			if entry != nil && entry.state.b != nil {
 				return end, entry
 			}
+		}
+	}
+	if root := p.rootBranch; root != nil {
+		if n := int(root.rootRows); n > best && n <= len(tokens) && metalPrefixHash(p.rootFor(lora), tokens[:n]) == root.key {
+			return n, root
 		}
 	}
 	return 0, nil
