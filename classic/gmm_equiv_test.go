@@ -10,7 +10,7 @@ import (
 // vector blocks, scalar tails, normalization and direct label selection.
 func TestGMMOutputsMatchScalar(t *testing.T) {
 	for _, cov := range []GMMCovariance{GMMDiag, GMMFull} {
-		for _, d := range []int{1, 5, 6, 7, 8, 17, 32} {
+		for _, d := range []int{1, 3, 4, 5, 6, 7, 8, 17, 30, 31, 32, 33, 64} {
 			for _, k := range []int{1, 3, 6, 8} {
 				x, _ := spatialData(313, d)
 				m := NewGaussianMixture(WithGMMComponents(k), WithGMMCovariance(cov), WithGMMMaxIter(3), WithGMMSeed(1))
