@@ -1,6 +1,7 @@
 package cpu
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 
@@ -85,7 +86,13 @@ func distillKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 			return []*tensor.Tensor{out}, nil
 		}
 	}
-	return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpDistill, in, attrs)
+	// WithBackend preserves explicit routes. Reusing an OpDistill CPU
+	// override here would dispatch the same fallback recursively.
+	ref := backend.Reference()
+	if ref == nil {
+		return nil, fmt.Errorf("cpu: distillation fallback requires the reference backend")
+	}
+	return backend.Execute(&backend.Context{Backend: ref}, backend.OpDistill, in, attrs)
 }
 
 // DistillLossAndGrad computes a terminal distillation loss and its unit-seeded

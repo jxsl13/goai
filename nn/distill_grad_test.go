@@ -209,3 +209,34 @@ func TestDistillPaddedScaled(t *testing.T) {
 		}
 	}
 }
+
+func TestDistillRoutedCPUFallback(t *testing.T) {
+	// Mixed dtypes require the reference kernel even on ARM64.
+	s := tensor.FromFloat32(tensor.Shape{2, 3}, []float32{1, 2, -1, -3, 2, 1})
+	teacher := tensor.FromFloat64(tensor.Shape{2, 3}, []float64{-2, 3, 7, 0, 1, -1})
+	be := backend.Reference()
+	tape := autograd.NewTapeOn(be)
+	want, err := nn.DistillLoss(tape.Context(), s, teacher, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tape.Backward(want); err != nil {
+		t.Fatal(err)
+	}
+	ctx := tape.Context().WithOpBackend(backend.OpDistill, backend.CPU)
+	got, g, err := nn.DistillLossAndGrad(ctx, s, teacher, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AtF64() != want.AtF64() || tape.Len() != 1 {
+		t.Fatalf("routed loss %g want %g, tape length %d", got.AtF64(), want.AtF64(), tape.Len())
+	}
+	for i, v := range g.Storage().F32() {
+		if v != tape.Grad(s).Storage().F32()[i] {
+			t.Fatalf("routed gradient mismatch at %d", i)
+		}
+	}
+	if _, _, err = nn.DistillLossAndGrad(ctx, s, tensor.New(tensor.F32, tensor.Shape{2, 4}), 2); err == nil {
+		t.Fatal("routed shape mismatch accepted")
+	}
+}
