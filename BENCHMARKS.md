@@ -1305,6 +1305,13 @@ The 4096×128 one-hot pseudoinverse used about half the allocated bytes
 and took 0.217 ms versus 20.323 ms for NumPy and 22.933 ms for SciPy.
 [Reflector benchmarks and numerical comparisons](internal/benchcompare/leadership/evidence/m2-svd-reflectors-20261231/README.md).
 
+Batching the bidiagonal QR rotations and reflector updates reduced the
+M2 Pro 12-worker median for 320×320 SVD from 25.77 to 13.53 ms and
+192×192 SVD from 6.14 to 3.80 ms. The independent 320×320 comparison
+measured 13.84 ms in GoAI, 10.35 ms in NumPy and 10.27 ms in SciPy.
+GoAI led both on all 21 dense rectangular operations at 12 workers.
+[Rotation replay, paired timings and numerical checks](internal/benchcompare/leadership/evidence/m2-svd-sweeps-20261231/README.md).
+
 ### Householder QR and least squares
 
 On M2 Pro at a 12-worker limit, a 256×64 least-squares fit with 128

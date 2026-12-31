@@ -41,7 +41,7 @@ func bidiagonalSVD(r []float64, n int, vectors bool) (col [][]float64, vt, d []f
 		vt = make([]float64, n*n)
 		formBidiagonalVectors(r, left, right, ut, vt, work, n)
 	}
-	if !diagonalize(d, e, ut, vt) {
+	if !diagonalize(d, e, ut, vt, r) {
 		return nil, nil, nil, false
 	}
 	if vectors {
@@ -126,16 +126,45 @@ func reflectColumns(a []float64, stride, rows int, tau float64, work []float64) 
 	if len(v) == 0 {
 		return
 	}
+	// Keep each partial dot live for four consecutive rows. On portable
+	// builds these loops cover the whole trailing matrix.
 	clear(v)
-	for i := range rows {
-		w := a[i*stride]
-		row := a[i*stride+1+offset:][:len(v)]
-		bidiagAdd(v, row, w)
+	off := 1 + offset
+	i := 0
+	for ; i+4 <= rows; i += 4 {
+		base := a[i*stride:]
+		x, y, z, t := base[0], base[stride], base[2*stride], base[3*stride]
+		a0, a1 := base[off:][:len(v)], base[stride+off:][:len(v)]
+		a2, a3 := base[2*stride+off:][:len(v)], base[3*stride+off:][:len(v)]
+		for j, w := range v {
+			w += x * a0[j]
+			w += y * a1[j]
+			w += z * a2[j]
+			v[j] = w + t*a3[j]
+		}
 	}
-	for i := range rows {
-		w := tau * a[i*stride]
-		row := a[i*stride+1+offset:][:len(v)]
-		bidiagAdd(row, v, -w)
+	for ; i < rows; i++ {
+		row := a[i*stride:]
+		for j, w := range row[off:][:len(v)] {
+			v[j] += w * row[0]
+		}
+	}
+	i = 0
+	for ; i+4 <= rows; i += 4 {
+		base := a[i*stride:]
+		x, y, z, t := tau*base[0], tau*base[stride], tau*base[2*stride], tau*base[3*stride]
+		a0, a1 := base[off:][:len(v)], base[stride+off:][:len(v)]
+		a2, a3 := base[2*stride+off:][:len(v)], base[3*stride+off:][:len(v)]
+		for j, w := range v {
+			a0[j] -= x * w
+			a1[j] -= y * w
+			a2[j] -= z * w
+			a3[j] -= t * w
+		}
+	}
+	for ; i < rows; i++ {
+		row := a[i*stride:]
+		bidiagAdd(row[off:][:len(v)], v, -tau*row[0])
 	}
 }
 
@@ -195,9 +224,18 @@ func bidiagLength(x, y float64) float64 {
 // Implicit shifted QR on a bidiagonal matrix. Chase one off-band
 // element with alternating right and left Givens rotations. The shift
 // uses only the trailing two-by-two symmetric block.
-func diagonalize(d, e, ut, vt []float64) bool {
+func diagonalize(d, e, ut, vt, scratch []float64) bool {
 	n := len(d)
 	budget := 40 * n
+	// Once the basis is built, the reduction workspace can store both
+	// sides of the QR sweeps. Values-only callers skip rotation storage.
+	var tape svdTape
+	if ut != nil && n >= 128 {
+		size := len(scratch) / 4 * 2
+		tape.left = scratch[:0:size]
+		tape.right = scratch[size : size : 2*size]
+		tape.sweeps = make([]svdSweep, 0, n)
+	}
 	for hi := n - 1; hi > 0; {
 		lo := hi
 		for lo > 0 && math.Abs(e[lo-1]) > 4*f64Eps*(math.Abs(d[lo-1])+math.Abs(d[lo])) {
@@ -222,6 +260,12 @@ func diagonalize(d, e, ut, vt []float64) bool {
 			mu -= b * b / (delta + math.Copysign(math.Hypot(delta, b), delta))
 		}
 		x, y := d[lo]*d[lo]-mu, d[lo]*e[lo]
+		if tape.left != nil {
+			if len(tape.left)+2*(hi-lo) > cap(tape.left) || len(tape.sweeps) == cap(tape.sweeps) {
+				tape.flush(ut, vt, n)
+			}
+			tape.sweeps = append(tape.sweeps, svdSweep{lo, hi - lo})
+		}
 		for i := lo; i < hi; i++ {
 			r := bidiagLength(x, y)
 			if !(r > 0) {
@@ -233,7 +277,11 @@ func diagonalize(d, e, ut, vt []float64) bool {
 			}
 			u, v := c*d[i]+s*e[i], c*e[i]-s*d[i]
 			w, z := s*d[i+1], c*d[i+1]
-			rotateBidiagonal(vt, n, i, c, s)
+			if tape.left != nil {
+				tape.right = append(tape.right, c, s)
+			} else {
+				rotateBidiagonal(vt, n, i, c, s)
+			}
 			r = bidiagLength(u, w)
 			if !(r > 0) {
 				return false
@@ -241,12 +289,87 @@ func diagonalize(d, e, ut, vt []float64) bool {
 			c, s = u/r, w/r
 			d[i] = r
 			e[i], d[i+1] = c*v+s*z, c*z-s*v
-			rotateBidiagonal(ut, n, i, c, s)
+			if tape.left != nil {
+				tape.left = append(tape.left, c, s)
+			} else {
+				rotateBidiagonal(ut, n, i, c, s)
+			}
 			if i+1 < hi {
 				x, y = e[i], s*e[i+1]
 				e[i+1] *= c
 			}
 		}
 	}
+	tape.flush(ut, vt, n)
 	return true
+}
+
+type svdSweep struct{ first, count int }
+type svdTape struct {
+	left, right []float64
+	sweeps      []svdSweep
+}
+
+// Mutually disjoint column ranges can replay the same rotations independently.
+// Within each column, every rotation still observes the original sweep order.
+func (t *svdTape) flush(ut, vt []float64, n int) {
+	if len(t.sweeps) == 0 {
+		return
+	}
+	const tile = 32
+	groups := (n + tile - 1) / tile
+	parallel.Rows(2*groups, func(lo, hi int) {
+		for group := lo; group < hi; group++ {
+			data, pairs := ut, t.left
+			if group >= groups {
+				data, pairs = vt, t.right
+			}
+			first := (group % groups) * tile
+			width := min(n-first, tile)
+			for _, sw := range t.sweeps {
+				applySVDSweep(data[sw.first*n+first:], n, width, pairs[:2*sw.count])
+				pairs = pairs[2*sw.count:]
+			}
+		}
+	})
+	t.left = t.left[:0]
+	t.right = t.right[:0]
+	t.sweeps = t.sweeps[:0]
+}
+
+func applySVDSweep(data []float64, n, width int, pairs []float64) {
+	j := sweepPrefix(data, n, width, pairs)
+	if j == width {
+		return
+	}
+	// Combine four successive rotations so each intermediate result
+	// feeds its successor directly. Explicit rounding keeps the cosine
+	// product separate from the multiply-add, as in the direct loop.
+	for ; len(pairs) >= 8; pairs = pairs[8:] {
+		c0, s0, c1, s1 := pairs[0], pairs[1], pairs[2], pairs[3]
+		c2, s2, c3, s3 := pairs[4], pairs[5], pairs[6], pairs[7]
+		a, b := data[j:width], data[n+j:n+width]
+		c, d := data[2*n+j:2*n+width], data[3*n+j:3*n+width]
+		e := data[4*n+j : 4*n+width]
+		for k, x := range a {
+			y := b[k]
+			a[k], x = float64(c0*x)+s0*y, float64(c0*y)-s0*x
+			y = c[k]
+			b[k], x = float64(c1*x)+s1*y, float64(c1*y)-s1*x
+			y = d[k]
+			c[k], x = float64(c2*x)+s2*y, float64(c2*y)-s2*x
+			y = e[k]
+			d[k], e[k] = float64(c3*x)+s3*y, float64(c3*y)-s3*x
+		}
+		data = data[4*n:]
+	}
+	for i := 0; i < len(pairs); i += 2 {
+		c, s := pairs[i], pairs[i+1]
+		a, b := data[j:width], data[n+j:n+width]
+		for k, x := range a {
+			y := b[k]
+			a[k], b[k] = c*x+s*y, c*y-s*x
+		}
+		data = data[n:]
+	}
 }
