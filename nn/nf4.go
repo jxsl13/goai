@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -129,6 +130,25 @@ func decodeNF4[T float32 | float64](out []T, packed []byte, scales []float64, bl
 	// Check malformed public inputs on the caller's goroutine.
 	_ = packed[(n-1)/2]
 	_ = scales[blocks-1]
+	// The standard block has 32 complete bytes. Decode a block at a
+	// time so the inner loop needs no parity tests or tail handling.
+	if blockSize == 64 && n >= 1<<14 && n%64 == 0 {
+		parallel.Rows(blocks, func(lo, hi int) {
+			for b := lo; b < hi; b++ {
+				scale := scales[b]
+				dst := out[b*64:][:64]
+				src := packed[b*32:][:32]
+				for j := 0; j < 32; j += 2 {
+					a, c := src[j], src[j+1]
+					dst[2*j] = T(scale * nf4Codes[a&15])
+					dst[2*j+1] = T(scale * nf4Codes[a>>4])
+					dst[2*j+2] = T(scale * nf4Codes[c&15])
+					dst[2*j+3] = T(scale * nf4Codes[c>>4])
+				}
+			}
+		})
+		return
+	}
 	parallelRows(blocks, blockSize, func(lo, hi int) {
 		for b := lo; b < hi; b++ {
 			scale := scales[b]

@@ -15,6 +15,62 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Shared QLoRA decoding on Apple M2 Pro, 2026-12-31
+
+A 1024 × 1024 base alone allocated 4 MiB on every forward pass. Use
+`nn.NewQLoRAWorkspace` with a common `nn.QLoRAScratch` to share one FP32
+base across same-shaped layers. Each layer still has its own
+[LoRA workspace buffers](#lora-workspace-on-apple-m2-pro-2026-12-31).
+Each forward decodes the frozen NF4 weights. Backward needs them only
+for dX and decodes again if another pass used the shared buffer. Sharing
+serializes access. Complete 64-value blocks in large tensors now decode
+four weights per iteration on both the tape and workspace paths.
+
+Median µs per warmed FP32 forward and backward pass with eight Go workers
+or PyTorch threads. Accelerate controls its own worker count. Each GoAI
+column shows previous tape → updated tape → workspace. Adapter trains
+A and B. Input also returns dX. Stack chains two different layers with
+one shared buffer and computes all adapter and input gradients.
+
+| Rows × width × rank | Mode | Pure Go | Accelerate | Torch decode | Torch dense |
+|---|---|---:|---:|---:|---:|
+| 16 × 1024 × 8 | Adapter | 613 → 610 → 394 | 462 → 424 → 223 | 873 | 93 |
+| 16 × 1024 × 8 | Input | 749 → 761 → 549 | 571 → 568 → 356 | 986 | 210 |
+| 16 × 1024 × 8 | Stack | 1450 → 1380 → 1202 | 1154 → 1107 → 833 | 2064 | 421 |
+| 64 × 512 × 16 | Adapter | 509 → 510 → 391 | 300 → 247 → 135 | 522 | 84 |
+| 64 × 512 × 16 | Input | 684 → 674 → 524 | 345 → 317 → 214 | 564 | 137 |
+| 64 × 512 × 16 | Stack | 1339 → 1338 → 1106 | 680 → 610 → 463 | 1104 | 261 |
+
+For the 1024-wide stack the Accelerate workspace reduced Go allocations
+from 9.52 MB to 560 bytes per step. On one worker the extra decode
+made that stack 1.3% slower than the updated Accelerate tape and 3.7%
+slower than the updated pure Go tape. The pure Go input case at width
+1024 regressed 1.7% on the updated tape with eight workers. Background
+macOS analysis and compilation were active. Small differences are noisy.
+
+Eager PyTorch 2.12.1 unpacked the exported nibbles with tensor operations,
+indexed the FP64 codebook and multiplied by FP64 block scales before
+casting to FP32. This measures an eager implementation, with no fused
+NF4 library. The Accelerate workspace was up to 3.91× faster at eight
+workers. The dense control retained every decoded base and was faster
+throughout. All 52 workspace outputs and gradients at eight workers
+matched their respective GoAI tapes bitwise. Maximum absolute differences
+from PyTorch were zero for Accelerate and below 2.15e-6 for pure Go.
+
+Use Go 1.27.5. Build the previous binaries with this revision's workspace
+files and benchmark but restore `nn/nf4.go` from `9aabc49de`. The driver
+only invokes their tape cases. Eight alternating rounds time ten steps
+per sample after warmup, excluding quantization, setup and optimizer steps.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-nf4-workspace-20261231/timings.csv)
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/nf4-cpu ./nn
+go test -tags=blas -c -o /tmp/nf4-blas ./nn
+mkdir -p /tmp/nf4-export
+GOAI_BENCH_NF4_EXPORT=/tmp/nf4-export /tmp/nf4-cpu -test.run=^$ -test.bench='^BenchmarkNF4Training$' -test.benchtime=1x
+python3 internal/benchcompare/nf4_training_compare.py /tmp/nf4-cpu /tmp/nf4-blas /tmp/nf4-export /tmp/old-cpu /tmp/old-blas
+```
+
 ## LoRA workspace on Apple M2 Pro, 2026-12-31
 
 The allocation profile for rank 8 and width 256 attributed 74% of bytes
