@@ -1460,6 +1460,14 @@ to 4.63 ms. In a separate comparison GoAI took 4.61 ms, L-BFGS
 led on 2048×64 and 10000×32.
 [Paired fits, prediction controls and gradient checks](internal/benchcompare/leadership/evidence/m2-softmax-panels-20261231/README.md).
 
+Compressing sparse features and reusing the upper Hessian triangle
+for ARM64 Cholesky updates reduced the 4096×96 three-class fit from
+5.079 to 2.513 ms at 12 workers on M2 Pro. In a separate comparison
+GoAI took 2.515 ms versus 13.641 ms for scikit-learn L-BFGS on
+prepacked CSR input. L-BFGS still led on the two larger single-worker
+dense fits.
+[Sparse and dense fits, memory and probability checks](internal/benchcompare/leadership/evidence/m2-softmax-sparse-20261231/README.md).
+
 ### Gaussian naive Bayes
 
 At 12 workers on M2 Pro, predicting probabilities for 1024 rows with

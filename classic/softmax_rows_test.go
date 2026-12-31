@@ -161,7 +161,7 @@ func TestSoftmaxGramPanels(t *testing.T) {
 				for i := range dst {
 					dst[i] = math.NaN()
 				}
-				build := softmaxGramBuilder(dst[1:len(dst)-1], offsets, x, stride, probs, k, pairs, softmaxBands(m, nw), nw)
+				build := softmaxGramBuilder(dst[1:len(dst)-1], offsets, nil, x, stride, probs, k, pairs, softmaxBands(m, nw), nw)
 				build()
 				build()
 				if !math.IsNaN(dst[0]) || !math.IsNaN(dst[len(dst)-1]) {
