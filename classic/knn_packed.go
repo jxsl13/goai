@@ -18,6 +18,7 @@ const knnBins = 1024
 const knnMaxFeatures = 1024
 
 type packedKNN struct {
+	regions            []knnRegion
 	points             [][]float64
 	order              []int
 	start              [knnBins + 1]int
@@ -34,11 +35,10 @@ func newPackedKNNSearch(x [][]float64, cfg knnConfig) *packedKNN {
 	if cfg.metric != KNNEuclidean || cfg.k > knnTile {
 		return nil
 	}
-	p := buildPackedIndex(x, knnMinPackedFeatures(len(x)))
+	p := buildSearchIndex(x, knnMinPackedFeatures(len(x)), cfg.k)
 	if p == nil {
 		return nil
 	}
-	p.k = cfg.k
 	p.fallback = sync.OnceValue(func() *ballTree { return newBallTree(x, ballL2, true) })
 	return p
 }
@@ -77,6 +77,10 @@ func newPackedIndex(x [][]float64) *packedKNN {
 }
 
 func buildPackedIndex(x [][]float64, minFeatures int) *packedKNN {
+	return buildSearchIndex(x, minFeatures, 0)
+}
+
+func buildSearchIndex(x [][]float64, minFeatures, k int) *packedKNN {
 	if len(x) < 256 || !knnPackedAvailable {
 		return nil
 	}
@@ -90,10 +94,16 @@ func buildPackedIndex(x [][]float64, minFeatures int) *packedKNN {
 	}
 	stride := (len(x) + samples - 1) / samples
 	axis, center, scale, ok := knnEncodingRange(x, stride)
-	if !ok || !knnVariesWithinBins(x, axis, center[axis], scale, stride) {
+	if !ok {
 		return nil
 	}
-	p := &packedKNN{points: x, groups: (d + 3) / 4}
+	p := &packedKNN{points: x, groups: (d + 3) / 4, k: k}
+	if k > 0 && p.splitRegions(axis, stride, center[axis], scale) {
+		return p
+	}
+	if !knnVariesWithinBins(x, axis, center[axis], scale, stride) {
+		return nil
+	}
 	if p.tryCommonIndex(axis, center, scale) {
 		return p
 	}
@@ -331,6 +341,9 @@ func (p *packedKNN) bin(pos float64) int {
 }
 
 func (p *packedKNN) nearest(q []float64, scratch *knnScratch) []neighbour {
+	if p.regions != nil {
+		return p.regionNeighbors(q, scratch)
+	}
 	if len(scratch.queryCodes) != p.groups {
 		scratch.queryCodes = make([]knnWord, p.groups)
 	}
@@ -446,17 +459,20 @@ func (p *packedKNN) seedBlock(q []float64, s *knnScratch, norm int32, bin, cente
 	if knnLaneBits != 8 || !p.broadScan(bin, n) {
 		size = 512
 	}
+	// Use complete tiles so every lane is a real training row.
+	lo := min(n-size, max(0, center-size/2)) / knnTile * knnTile
+	p.scoreBlock(q, s, norm, margin, lo, size)
+	return lo, lo + size
+}
+
+func (p *packedKNN) scoreBlock(q []float64, s *knnScratch, norm int32, margin float64, lo, size int) {
 	if cap(s.packedScores) < size {
 		s.packedScores = make([]int32, size)
 	}
 	scores := s.packedScores[:size]
-
-	// Use complete tiles so every lane is a real training row.
-	lo := min(n-len(scores), max(0, center-len(scores)/2)) / knnTile * knnTile
 	var mins [knnTile]int32
 	knnBlockScores(scores, p.codes[lo*p.groups:], s.queryCodes, p.norms[lo:], &mins)
 	p.verifyScores(q, &s.h, norm, margin, lo, scores, &mins)
-	return lo, lo + len(scores)
 }
 
 // Return true if a quarter of the projection range around the query
@@ -522,7 +538,9 @@ func (p *packedKNN) verifyMask(q []float64, h *knnHeap, norm int32, margin float
 			if count == len(ids) {
 				p.verifyFour(q, h, ids)
 				count = 0
-				if h.full() {
+				// Rescaled exterior queries pass zero margin because their
+				// adjusted scores have a different constant offset.
+				if margin != 0 && h.full() {
 					bound := h.worst()*p.scale*(1+pruneSlack) + margin
 					limit = min(limit, int32(min(bound*bound, float64(math.MaxInt32)))-norm)
 				}
