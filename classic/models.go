@@ -7,6 +7,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -166,10 +167,17 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 	// The last four-feature load may extend past the intercept.
 	// Zero padding keeps each load inside the same observation.
 	xaStride := (mAug + 3) &^ 3
+	finite := true
 	xaFlat := make([]float64, n*xaStride)
 	for i := range n {
 		row := xaFlat[i*xaStride : i*xaStride+mAug : i*xaStride+mAug]
 		copy(row, x[i])
+		for _, v := range x[i] {
+			if !(math.Abs(v) < math.Inf(1)) {
+				finite = false
+				break
+			}
+		}
 		row[d] = 1
 	}
 	p := mAug * kEff
@@ -182,9 +190,17 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 	losses := make([]float64, n)
 	forward := func(th []float64) float64 {
 		work := func(lo, hi int) {
+			batchEnd := lo
+			if mAug >= 8 && (k == 2 || k == 3 || k == 5) {
+				for ; batchEnd+4 <= hi; batchEnd += 4 {
+					softmaxTrain4(probFlat[batchEnd*k:][:4*k], xaFlat[batchEnd*xaStride:][:4*xaStride], th, xaStride, mAug, k)
+				}
+			}
 			for i := lo; i < hi; i++ {
 				pr := probFlat[i*k:][:k]
-				softmaxLogits(pr[:kEff], xaFlat[i*xaStride:][:mAug], th)
+				if i >= batchEnd {
+					softmaxLogits(pr[:kEff], xaFlat[i*xaStride:][:mAug], th)
+				}
 				pr[kEff] = 0
 				var maxz float64
 				for _, v := range pr[:kEff] {
@@ -192,12 +208,7 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 						maxz = v
 					}
 				}
-				var sum float64
-				for j, z := range pr {
-					v := math.Exp(z - maxz)
-					pr[j] = v
-					sum += v
-				}
+				sum := simd.ExpSumF64Exact(pr, pr, maxz)
 				inv := 1 / sum
 				for j := range pr {
 					pr[j] *= inv
@@ -244,51 +255,51 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 	if steps < 1 {
 		steps = 1
 	}
-	loss := forward(theta)
+	// Zero coefficients give identical initial probabilities on finite
+	// input. Repeat the scalar loss addition to preserve line search rounding.
+	var loss float64
+	if finite {
+		p0 := 1 / float64(k)
+		for i := range probFlat {
+			probFlat[i] = p0
+		}
+		l0 := -math.Log(p0)
+		for range n {
+			loss += l0
+		}
+		loss /= float64(n)
+	} else {
+		loss = forward(theta)
+	}
 	// Split class pairs first. When there are too few pairs to keep
 	// workers busy, split each upper triangle by cumulative feature work.
 	workers := softmaxGramWorkers(n, mAug, numPairs)
-	cuts := triangularBands(mAug, max(1, workers/max(1, numPairs)))
+	cuts := softmaxBands(mAug, max(1, workers/max(1, numPairs)))
 	pairs := make([][2]int, 0, numPairs)
 	for i := range kEff {
 		for j := i; j < kEff; j++ {
 			pairs = append(pairs, [2]int{i, j})
 		}
 	}
-	bands := len(cuts) - 1
-	tasks := bands * numPairs
-	gramBands := func(lo, hi int) {
-		for t := lo; t < hi; t++ {
-			q, band := t/bands, t%bands
-			c, j := pairs[q][0], pairs[q][1]
-			softmaxGramPair(grams[q*offsets[mAug]:], offsets, xaFlat, xaStride, probFlat, k, cuts[band], cuts[band+1], c, j)
-		}
+	buildGrams := softmaxGramBuilder(grams, offsets, xaFlat, xaStride, probFlat, k, pairs, cuts, workers)
+	var buildInitial func()
+	if finite && numPairs > 2 {
+		initialCuts := softmaxBands(mAug, max(1, workers/2))
+		buildInitial = softmaxGramBuilder(grams, offsets, xaFlat, xaStride, probFlat, k, pairs[:2], initialCuts, workers)
 	}
 	// Accumulate contiguous class gradients in the trial workspace.
 	// Each class sees every observation in the same order as the loss.
 	gradient := func(lo, hi int) {
 		for c := lo; c < hi; c++ {
 			sums := trial[c*mAug:][:mAug]
-			clear(sums)
-			for i, yi := range y {
-				g := probFlat[i*k+c]
-				if c == yi {
-					g--
-				}
-				if g != 0 {
-					row := xaFlat[i*xaStride:][:mAug]
-					for a, x := range row {
-						sums[a] += g * x
-					}
-				}
-			}
+			softmaxGradient(sums, xaFlat, probFlat, y, xaStride, k, c, finite)
 			for a, v := range sums {
 				grad[a*kEff+c] = v * invN
 			}
 		}
 	}
 	var delta []float64
-	for range steps {
+	for step := range steps {
 		if kEff > 1 && n*p >= 1<<17 {
 			parallel.Rows(kEff, gradient)
 		} else {
@@ -307,11 +318,20 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		// Hessian: for each unique class pair (c1≤c2) accumulate the weighted
 		// Gram Σ_i wᵢ·xa_i·xa_iᵀ with wᵢ = p_i,c1·(δ − p_i,c2) into a small block,
 		// then scatter the required lower triangle into H.
-		clear(grams)
-		if workers == 1 || tasks == 1 {
-			gramBands(0, tasks)
+		if step == 0 && buildInitial != nil {
+			// At zero weights, all diagonal blocks are identical and all
+			// off-diagonal blocks are identical. Compute one of each.
+			buildInitial()
+			size := offsets[mAug]
+			for q := 2; q < numPairs; q++ {
+				src := 0
+				if pairs[q][0] != pairs[q][1] {
+					src = size
+				}
+				copy(grams[q*size:][:size], grams[src:src+size])
+			}
 		} else {
-			parallel.Rows(tasks, gramBands)
+			buildGrams()
 		}
 
 		// The solve may overwrite the lower triangle. Rebuild from the

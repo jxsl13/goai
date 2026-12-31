@@ -134,3 +134,106 @@ func TestSoftmaxOutputRows(t *testing.T) {
 		}
 	}
 }
+
+// Exercise multi-batch panels, the lone intercept and unaligned tails.
+// Each coefficient is summed independently in the scalar reference.
+func TestSoftmaxGramPanels(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1235, 419))
+	const k = 4
+	pairs := [][2]int{{0, 0}, {0, 1}, {2, 2}}
+	for _, m := range []int{4, 5, 8, 9, 13, 16, 17, 18, 19, 24, 33, 65, 68} {
+		stride := (m + 3) &^ 3
+		offsets := make([]int, m+1)
+		for a := range m {
+			offsets[a+1] = offsets[a] + stride - (a &^ 3)
+		}
+		for _, n := range []int{15, 16, 63, 64, 65, 131} {
+			x, probs := make([]float64, n*stride), make([]float64, n*k)
+			for i := range x {
+				x[i] = rng.NormFloat64()
+			}
+			for i := range probs {
+				probs[i] = rng.Float64()
+			}
+			size := offsets[m]
+			for _, nw := range []int{1, 3, 11} {
+				dst := make([]float64, size*len(pairs)+2)
+				for i := range dst {
+					dst[i] = math.NaN()
+				}
+				build := softmaxGramBuilder(dst[1:len(dst)-1], offsets, x, stride, probs, k, pairs, softmaxBands(m, nw), nw)
+				build()
+				build()
+				if !math.IsNaN(dst[0]) || !math.IsNaN(dst[len(dst)-1]) {
+					t.Fatal("panel overrun")
+				}
+				for q, pair := range pairs {
+					c, j := pair[0], pair[1]
+					for a := range m {
+						for b := a; b < m; b++ {
+							var want float64
+							for i := range n {
+								u, v := probs[i*k+c], probs[i*k+j]
+								w := -u * v
+								if c == j {
+									w += u
+								}
+								want += (w * x[i*stride+a]) * x[i*stride+b]
+							}
+							if got := dst[1+q*size+offsets[a]+b-(a&^3)]; got != want {
+								t.Fatalf("m=%d n=%d workers=%d pair=%v entry=%d,%d got %g want %g", m, n, nw, pair, a, b, got, want)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSoftmaxTrainingPanels(t *testing.T) {
+	rng := rand.New(rand.NewPCG(44, 8))
+	for _, k := range []int{2, 3, 5} {
+		for _, m := range []int{8, 9, 15, 16, 17, 33, 65} {
+			stride := (m + 3) &^ 3
+			const n = 19
+			x, theta := make([]float64, n*stride), make([]float64, m*(k-1))
+			for i := range x {
+				x[i] = rng.NormFloat64()
+			}
+			for i := range theta {
+				theta[i] = rng.NormFloat64()
+			}
+			y, prob := make([]int, n), make([]float64, n*k)
+			for i := range y {
+				y[i] = rng.IntN(k)
+			}
+			for i := range prob {
+				prob[i] = rng.Float64()
+			}
+			dst := make([]float64, 4*k)
+			softmaxTrain4(dst, x, theta, stride, m, k)
+			for i := range 4 {
+				for c := range k - 1 {
+					var want float64
+					for j, v := range x[i*stride:][:m] {
+						want += v * theta[j*(k-1)+c]
+					}
+					if got := dst[i*k+c]; got != want {
+						t.Fatalf("k=%d m=%d logit %d,%d got %g want %g", k, m, i, c, got, want)
+					}
+				}
+			}
+			for c := range k - 1 {
+				got, want := make([]float64, m), make([]float64, m)
+				softmaxGradient(got, x, prob, y, stride, k, c, true)
+				softmaxGradient(want, x, prob, y, stride, k, c, false)
+				for j, v := range want {
+					if got[j] != v {
+						t.Fatalf("k=%d m=%d gradient %d,%d got %g want %g", k, m, j, c, got[j], v)
+					}
+				}
+			}
+		}
+	}
+}
