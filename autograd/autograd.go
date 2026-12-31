@@ -175,8 +175,12 @@ func (t *Tape) walkBackward(firstUse gradientUses) error {
 		if firstUse != nil {
 			t.dropConsumedGradients(firstUse, n.inputs, i+1)
 			t.dropConsumedGradients(firstUse, n.outputs, i+1)
-			if n.op == backend.OpConcat && !t.anomaly && t.hooks == nil {
-				count, err := t.backwardExperts(i, n.inputs, firstUse)
+			if (n.op == backend.OpConcat || n.op == backend.OpRoutedCombine) && !t.anomaly && t.hooks == nil {
+				experts := n.inputs
+				if n.op == backend.OpRoutedCombine {
+					experts = experts[2:]
+				}
+				count, err := t.backwardExperts(i, experts, firstUse)
 				if err != nil {
 					return err
 				}

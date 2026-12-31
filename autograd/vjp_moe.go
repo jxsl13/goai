@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/hostmoe"
 	"github.com/jxsl13/goai/internal/routerloss"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -53,6 +54,9 @@ func moeParallelTokens(tks, work, scratchLen int, body func(tLo, tHi int, scratc
 //
 // The assignments (hard dispatch counts) are constant → nil gradient (§R61).
 func init() {
+	RegisterVJP(backend.OpRoutedCombine, func(_ *backend.Context, in, _ []*tensor.Tensor, _ backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
+		return hostmoe.CombineGrad(in, g)
+	})
 	RegisterVJP(backend.OpMoEBalance, func(_ *backend.Context, in, _ []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		a, _ := attrs.(backend.MoEBalanceAttrs)
 		c := routerloss.Config{Balance: true, Alpha: a.WithDefaults().Alpha, Gradient: true, Seed: g.AtF64()}
