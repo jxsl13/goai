@@ -15,6 +15,59 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Batched token gradients on Apple M2 Pro, 2026-12-31
+
+A single-worker profile of dense FP32 GRPO at 64 × 128256 attributed
+52% of sampled CPU time to exponentials and 35% to the gradient loop.
+The gradient includes an ordered correction at the first maximum. Workers
+now process four independent rows together so each correction can advance
+without waiting for another row. The loop splits at target columns to
+avoid testing every vocabulary entry. Narrow rows and incomplete batches
+keep a single-row calculation. The implementation uses the same dense
+gradient buffer and preserves the order of every row's subtraction chain.
+
+Median milliseconds for token scoring, GRPO loss and dense logit gradients
+on eight workers. Direct columns use `nn.TokenLossAndGrad`. Tape columns
+use `nn.TokenLogProbs` followed by `nn.GRPOLoss` and backward. PyTorch
+2.12.1 used the faster median of log-softmax with gather and unreduced
+cross entropy. Both PyTorch paths differentiate through the loss.
+Inputs are precomputed logits, with the same layouts as the next section.
+
+| Tokens × vocabulary | Layout | Tape before → after | Direct before → after | PyTorch |
+|---|---|---:|---:|---:|
+| 32 × 4096 | Dense | 0.295 → 0.196 | 0.166 → 0.132 | 0.274 |
+| 32 × 4096 | Padded | 0.231 → 0.203 | 0.165 → 0.130 | 0.315 |
+| 32 × 4096 | Masked | 0.230 → 0.204 | 0.166 → 0.133 | 0.263 |
+| 128 × 32000 | Dense | 4.931 → 4.080 | 2.916 → 2.373 | 2.673 |
+| 128 × 32000 | Padded | 4.789 → 4.007 | 2.907 → 2.311 | 2.798 |
+| 128 × 32000 | Masked | 4.834 → 4.052 | 2.918 → 2.310 | 2.684 |
+| 64 × 128256 | Dense | 9.474 → 8.038 | 5.694 → 4.608 | 5.122 |
+| 64 × 128256 | Padded | 9.242 → 7.856 | 5.666 → 4.521 | 5.434 |
+| 64 × 128256 | Masked | 9.511 → 7.913 | 5.650 → 4.518 | 5.083 |
+
+With one worker, dense 64 × 128256 GRPO fell from 25.93 to 18.74 ms
+on the direct path against 19.64 ms in PyTorch. The direct path had
+lower medians on all 18 fixtures at both worker counts in this run.
+Some differences were under 1% and the machine was shared. PyTorch still
+led the ordinary GoAI tape at the two larger vocabulary sizes. Compare
+within rounds because background CPU load varied across runs.
+
+Four short SIMD tape medians regressed in the four-call samples. A repeat
+with 128 calls per sample measured 1.07–1.11× speedups for all six short
+cases. All 18 fixtures matched the previous GoAI binary byte for byte
+in both builds. Tests cover tied maxima, coincident targets, signed zeros,
+masked values and partially filled batches in FP32 and FP64.
+
+Build the nn test binaries from 0e1a0e562 and this revision with Go 1.27.5
+using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn` both with and without
+`GOEXPERIMENT=simd`. From the repository root run
+`GOAI_TOKEN_DIRECT_BASELINE=1 python3 internal/benchcompare/token_direct_compare.py`
+with absolute paths in order before, after, SIMD before, SIMD after.
+Eight alternating rounds time four calls per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-gradient-rows-training-20261231/timings.csv)
+and the [longer SIMD comparison](../internal/benchcompare/leadership/evidence/m2-gradient-rows-training-20261231/recheck.csv)
+include the fixed-weight gradient cases.
+
 ## Token loss and logit gradients on Apple M2 Pro, 2026-12-31
 
 The 64 × 128256 FP32 GRPO profile showed two full vocabulary exponential

@@ -76,6 +76,7 @@ func (k Kernel) Run(ctx *backend.Context, in []*tensor.Tensor, backward bool) ([
 
 func compute[T float32 | float64](dst, src []T, targets []int, width, stride int, g *tensor.Tensor, schedule func(int, int, func(int, int)), rowSum func([]T, []T, T) float64) {
 	work := func(lo, hi int) {
+		var batch GradientBatch[T]
 		for i := lo; i < hi; i++ {
 			row := src[i*stride:][:width]
 			var peak Peak[T]
@@ -105,8 +106,13 @@ func compute[T float32 | float64](dst, src []T, targets []int, width, stride int
 				dst[i] = (row[target] - peak.Value) - T(math.Log(float64(T(sum))))
 				continue
 			}
-			Gradient(grad, row, peak, target, T(g.AtF64(i)), sum)
+			if schedule == nil {
+				Gradient(grad, row, peak, target, T(g.AtF64(i)), sum)
+			} else {
+				batch.Add(grad, row, peak, target, T(g.AtF64(i)), sum)
+			}
 		}
+		batch.Flush()
 	}
 	if schedule == nil {
 		work(0, len(targets))
@@ -152,16 +158,28 @@ func scalarPeak[T float32 | float64](x []T) Peak[T] {
 // original Sub → Exp → Sum → Log reverse pass.
 func Gradient[T float32 | float64](grad, row []T, peak Peak[T], target int, cot T, sum float64) {
 	factor := T(-float64(cot) / float64(T(sum)))
-	var correction T
+	gradient(grad, row, peak, target, cot, factor)
+}
+
+func gradient[T float32 | float64](grad, row []T, peak Peak[T], target int, cot, factor T) {
+	// Keep the target addition at its original position in the sum.
+	correction := scaleSegment(grad[:target], factor, 0)
+	grad[target] = (0 + cot) + T(grad[target]*factor)
+	correction -= grad[target]
+	correction = scaleSegment(grad[target+1:], factor, correction)
+	correct(grad, row, peak, correction)
+}
+
+func scaleSegment[T float32 | float64](grad []T, factor, correction T) T {
 	for j, e := range grad {
-		var gathered T
-		if j == target {
-			gathered += cot
-		}
-		value := gathered + T(e*factor)
+		value := 0 + T(e*factor)
 		grad[j] = value
 		correction -= value
 	}
+	return correction
+}
+
+func correct[T float32 | float64](grad, row []T, peak Peak[T], correction T) {
 	if peak.index >= 0 {
 		grad[peak.index] += correction
 		return
