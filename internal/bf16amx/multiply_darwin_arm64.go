@@ -44,6 +44,12 @@ func PackTransposeF32(dst *float64, src *float32, width, features, stride int)
 //go:noescape
 func TileF64(activation, weights, output *float64, k, stride int)
 
+// TileF64Add continues a TileF64 product from the current FP64 output.
+// It has the same layout, alignment and positive k requirements as TileF64.
+//
+//go:noescape
+func TileF64Add(activation, weights, output *float64, k, stride int)
+
 //go:noescape
 func packResidentBF16AMXEightColumns(packed *float64, weights *uint16, k int)
 

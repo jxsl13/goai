@@ -68,7 +68,7 @@ func TestVocabularyRowsAMX(t *testing.T) {
 		t.Skip("physical M2 AMX is unavailable")
 	}
 	const m, n = 4096, 128
-	for _, k := range []int{8, 17, 31} {
+	for _, k := range []int{2, 3, 4, 7, 8, 17, 31} {
 		a := widenedFixture(t, m, k, true, 13)
 		b := widenedFixture(t, k, n, false, 31)
 		out := tensor.Full(tensor.F32, tensor.Shape{m, n}, 77)

@@ -15,6 +15,63 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Short vocabulary gradients on Apple M2 Pro, 2026-12-31
+
+For masked language-model training, the hidden gradient multiplies a short
+matrix of logit gradients by the transposed output weights. A CPU profile
+of `BenchmarkProjectedLoss/n512-k16-tiedfalse-frozenfalse/select` identified
+`portableCheckpointFourRows` in that reduction. Packing the entire vocabulary
+would scale scratch with vocabulary size. A sweep of 64, 128, 256 and 512
+features per panel favored 512 for the 16–32 row cases. On physical M2
+machines the default CPU path now saves and restores FP64 tiles between
+panels, visits features in order and rounds once to FP32. Each worker uses
+at most 288 KiB of panel and tile data plus alignment and short-row padding.
+NaNs trigger ordinary replay to preserve payloads.
+
+The dispatch covers 12–32 rows (8–32 with one worker), reductions of at
+least 2048 features and 128–8160 output columns in multiples of 32. For
+tied weights the gradient has vocabulary rows and a short reduction. The
+existing row kernel now also handles two through seven supervised tokens.
+A trial extending this to untied weights slowed some shapes, so those keep
+the existing implementation. The one-token case also stays unchanged.
+
+| Operation (M × K × N) | Workers | Prior GoAI | Updated GoAI | PyTorch |
+|---|---:|---:|---:|---:|
+| Hidden 32 × 8192 × 128 | 1 | 3813.39 | 630.60 | 123.30 |
+| Hidden 32 × 8192 × 128 | 8 | 922.05 | 384.93 | 135.81 |
+| Hidden 16 × 128256 × 128 | 8 | 7726.11 | 3112.47 | 2510.71 |
+| Hidden 16 × 32768 × 512 | 8 | 7401.58 | 4094.54 | 4406.96 |
+| Hidden 8 × 8192 × 128 (control) | 8 | 268.34 | 311.06 | 112.24 |
+| Tied weight 8192 × 4 × 128 | 1 | 1543.67 | 831.32 | 36.70 |
+| Tied weight 8192 × 4 × 128 | 8 | 673.76 | 464.21 | 42.80 |
+| Untied loss, 16 of 512 | 1 | 4415.69 | 3015.99 | 636.64 |
+| Untied loss, 16 of 512 | 8 | 1737.74 | 1501.59 | 833.98 |
+| Untied loss, 8 of 2048 (control) | 8 | 1604.31 | 1634.84 | 789.72 |
+
+The 16-token loss improved 1.46× with one worker and 1.16× with eight.
+PyTorch remained faster on the full loss. The shared machine had intermittent
+compiler activity and unchanged controls varied by up to 16% in the table.
+In a [separate run under heavy contention](../internal/benchcompare/leadership/evidence/m2-logit-gradient-20261231/contended.csv)
+the eight-worker 16-token loss regressed from 2877 to 3162 µs and the
+16 × 32768 × 512 hidden gradient took 4688 µs versus 4343 µs in PyTorch.
+Small differences across libraries are inconclusive.
+
+Measured on Darwin arm64 with Go 1.27.5, CGO disabled and eager PyTorch
+2.12.1 CPU. Times are medians in microseconds over eight alternating rounds
+of ten operations. Inputs, layouts and requested thread counts match.
+PyTorch uses native FP32 math and its own threading and allocation policies.
+The Go tests compare output bits against the ordered CPU implementation.
+The loss includes selection, projection, cross entropy and backward for
+a trainable head of width 128 and vocabulary 8192. Both libraries select
+supervised rows before projection.
+
+[All rounds including controls and Go allocation counts](../internal/benchcompare/leadership/evidence/m2-logit-gradient-20261231/timings.csv)
+come from [the comparison driver](../internal/benchcompare/logit_gradient_compare.py).
+Build `CGO_ENABLED=0 go test -c` for `./backend/cpu` and `./nn` at
+`812a4d4c4` with `backend/cpu/logit_gradient_bench_test.go` copied in, then
+at the updated revision. From the repository root pass the four absolute
+binary paths in CPU before, CPU after, nn before, nn after order.
+
 ## Supervised vocabulary rows on Apple M2 Pro, 2026-12-31
 
 For eight supervised tokens out of 2048, the FP32 projection, cross entropy
