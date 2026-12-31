@@ -14,6 +14,8 @@
 //     arXiv:1506.02438): turns rewards and value estimates into the advantages a
 //     clipped policy-gradient loss trains on. λ=0 is one-step TD (temporal-difference), λ=1 is
 //     Monte-Carlo; it produces exactly the advantages nn.PPOClipLoss consumes.
+//   - [DiscountedReturnsBatchInto] and [GAEBatchInto] process time-major
+//     trajectories from multiple environments using caller-owned outputs.
 //   - [Reinforce] — the REINFORCE policy-gradient agent (Williams 1992) with a
 //     cross-episode EMA baseline.
 //   - [DQN (deep Q-network)] — a minimal deep Q-learner (Mnih et al. 2015): replay buffer, target

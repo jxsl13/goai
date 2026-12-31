@@ -1,0 +1,104 @@
+//go:build !purego && !race
+
+#include "textflag.h"
+
+// Both kernels traverse eight time-major samples backwards. The next
+// time step starts envs doubles ahead and has already been computed.
+TEXT ·discount8(SB), NOSPLIT, $0-40
+	MOVD dst+0(FP), R0
+	MOVD r+8(FP), R1
+	MOVD envs+16(FP), R2
+	MOVD count+24(FP), R3
+	MOVD gamma+32(FP), R4
+	VDUP R4, V28.D2
+	ADD R2<<3, R0, R5
+discount:
+	VLD1 (R5), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1 (R1), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VFMLA V28.D2, V0.D2, V4.D2
+	VFMLA V28.D2, V1.D2, V5.D2
+	VFMLA V28.D2, V2.D2, V6.D2
+	VFMLA V28.D2, V3.D2, V7.D2
+	VST1 [V4.D2, V5.D2, V6.D2, V7.D2], (R0)
+	SUB $64, R0
+	SUB $64, R1
+	SUB $64, R5
+	SUBS $8, R3
+	BNE discount
+	RET
+
+TEXT ·gae8(SB), NOSPLIT, $0-72
+	MOVD adv+0(FP), R0
+	MOVD ret+8(FP), R1
+	MOVD r+16(FP), R2
+	MOVD v+24(FP), R3
+	MOVD d+32(FP), R4
+	MOVD envs+40(FP), R5
+	MOVD count+48(FP), R6
+	MOVD gamma+56(FP), R7
+	MOVD decay+64(FP), R8
+	VDUP R7, V28.D2
+	VDUP R8, V29.D2
+	MOVD $0x3ff0000000000000, R9
+	VDUP R9, V30.D2
+	ADD R5<<3, R0, R10
+	ADD R5<<3, R3, R11
+gae:
+	// Widen the done flags to float64 and subtract from one.
+	VLD1 (R4), [V20.B8]
+	VUXTL V20.B8, V21.H8
+	VUXTL V21.H4, V22.S4
+	VUXTL2 V21.H8, V23.S4
+	VLD1 (R11), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VUXTL V22.S2, V0.D2
+	VUXTL2 V22.S4, V1.D2
+	VUXTL V23.S2, V2.D2
+	VUXTL2 V23.S4, V3.D2
+	VFMUL V28.D2, V4.D2, V4.D2
+	VFMUL V28.D2, V5.D2, V5.D2
+	VFMUL V28.D2, V6.D2, V6.D2
+	VFMUL V28.D2, V7.D2, V7.D2
+	VUCVTF V0.D2, V0.D2
+	VUCVTF V1.D2, V1.D2
+	VUCVTF V2.D2, V2.D2
+	VUCVTF V3.D2, V3.D2
+	VLD1 (R2), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1 (R3), [V12.D2, V13.D2, V14.D2, V15.D2]
+	VLD1 (R10), [V16.D2, V17.D2, V18.D2, V19.D2]
+	VFSUB V0.D2, V30.D2, V0.D2
+	VFSUB V1.D2, V30.D2, V1.D2
+	VFSUB V2.D2, V30.D2, V2.D2
+	VFSUB V3.D2, V30.D2, V3.D2
+	// Match scalar rounding, including zero times non-finite inputs.
+	VFMLA V0.D2, V4.D2, V8.D2
+	VFMLA V1.D2, V5.D2, V9.D2
+	VFMLA V2.D2, V6.D2, V10.D2
+	VFMLA V3.D2, V7.D2, V11.D2
+	VFMUL V29.D2, V0.D2, V0.D2
+	VFMUL V29.D2, V1.D2, V1.D2
+	VFMUL V29.D2, V2.D2, V2.D2
+	VFMUL V29.D2, V3.D2, V3.D2
+	VFSUB V12.D2, V8.D2, V8.D2
+	VFSUB V13.D2, V9.D2, V9.D2
+	VFSUB V14.D2, V10.D2, V10.D2
+	VFSUB V15.D2, V11.D2, V11.D2
+	VFMLA V0.D2, V16.D2, V8.D2
+	VFMLA V1.D2, V17.D2, V9.D2
+	VFMLA V2.D2, V18.D2, V10.D2
+	VFMLA V3.D2, V19.D2, V11.D2
+	VFADD V12.D2, V8.D2, V12.D2
+	VFADD V13.D2, V9.D2, V13.D2
+	VFADD V14.D2, V10.D2, V14.D2
+	VFADD V15.D2, V11.D2, V15.D2
+	VST1 [V8.D2, V9.D2, V10.D2, V11.D2], (R0)
+	VST1 [V12.D2, V13.D2, V14.D2, V15.D2], (R1)
+	SUB $64, R0
+	SUB $64, R1
+	SUB $64, R2
+	SUB $64, R3
+	SUB $64, R10
+	SUB $64, R11
+	SUB $8, R4
+	SUBS $8, R6
+	BNE gae
+	RET

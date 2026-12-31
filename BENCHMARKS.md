@@ -1527,6 +1527,16 @@ per call the ratios were 41.6× and 46.7×. On GoAI's separate
 regression 1.31× over the preceding GoAI build.
 [Traversal comparisons, controls and reproduction](internal/benchcompare/leadership/evidence/m2-forest-walk-20261231/README.md).
 
+### Batched return and advantage estimation
+
+With one M2 Pro worker, computing discounted returns for 1024 steps
+across 512 environments took 126.55 µs versus 3546.48 µs gathering
+and scattering one trajectory at a time. GAE fell from 6555.89 to
+271.85 µs. Both batch functions reused caller output buffers without
+allocating. A separate GAE run took 296.29 µs in GoAI and 633.89 µs
+in compiled Numba. Numba narrowly led on a single 65536-step trajectory.
+[Time-major benchmarks, single-trajectory controls and accuracy](internal/benchcompare/leadership/evidence/m2-returns-20261231/README.md).
+
 ### Tabular Q-learning and SARSA
 
 On M2 Pro at a 12-worker limit, policy extraction for 256 states and

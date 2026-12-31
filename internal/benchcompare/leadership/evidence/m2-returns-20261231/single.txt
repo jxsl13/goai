@@ -1,0 +1,120 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1816682	        99.61 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	  928870	       194.6 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   25611	      6988 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	   19354	      9217 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1645	    112410 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	    1268	    146040 ns/op	 1048576 B/op	       2 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1772326	        99.14 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	 1000000	       190.1 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   25219	      7166 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	   19647	      9158 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1537	    115732 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	    1058	    160101 ns/op	 1048576 B/op	       2 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1624947	       110.7 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	  869266	       200.0 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   25310	      7173 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	   19311	      9298 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1543	    115705 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	    1221	    152073 ns/op	 1048576 B/op	       2 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1846788	       102.8 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	  897027	       324.9 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   17982	      9970 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	   14065	     11857 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1628	    111764 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	    1154	    168663 ns/op	 1048576 B/op	       2 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1610629	       106.6 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	 1000000	       194.9 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   25549	      6930 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	   19562	      9404 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1597	    113071 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	    1273	    147892 ns/op	 1048576 B/op	       2 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1631952	       118.0 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	  935185	       198.8 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   25848	      7164 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	   19416	      9407 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1612	    114514 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	    1216	    152206 ns/op	 1048576 B/op	       2 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1692334	       136.4 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	  614850	       368.9 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   18088	      9194 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	   19798	      9218 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1587	    116889 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	    1189	    160796 ns/op	 1048576 B/op	       2 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1787365	        99.26 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	  963790	       203.5 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   24414	      7636 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	   16254	     10691 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1561	    142757 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	     930	    876794 ns/op	 1048576 B/op	       2 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1527397	       112.3 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	  904579	       207.4 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   24962	      9760 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	    7594	     24755 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1485	    115556 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	    1239	    151528 ns/op	 1048576 B/op	       2 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutSingle/short/discount         	 1637582	       108.4 ns/op	     512 B/op	       1 allocs/op
+BenchmarkRolloutSingle/short/gae              	  927994	       206.1 ns/op	    1024 B/op	       2 allocs/op
+BenchmarkRolloutSingle/single/discount        	   13593	     12122 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkRolloutSingle/single/gae             	   10000	     26100 ns/op	   65536 B/op	       2 allocs/op
+BenchmarkRolloutSingle/long/discount          	    1447	    125475 ns/op	  524288 B/op	       1 allocs/op
+BenchmarkRolloutSingle/long/gae               	    1162	    166456 ns/op	 1048576 B/op	       2 allocs/op
+PASS
