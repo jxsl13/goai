@@ -1652,7 +1652,16 @@ func checkNestedPromptGroups(t *testing.T, header int, prime bool) {
 		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
 	}
 	b := openDenseReplayBatch(t, path, 8, 512)
-	for _, length := range []int{44, 56, 62, 80, 120} {
+	lengths := []int{44, 56, 62, 80, 120}
+	if header >= metalKVPageTokens && !prime {
+		for _, suffix := range []int{8, 12, 16, 24, 31} {
+			length := header%metalKVPageTokens + suffix
+			if length%metalKVPageTokens >= 8 {
+				lengths = append(lengths, length)
+			}
+		}
+	}
+	for _, length := range lengths {
 		short := length - header%metalKVPageTokens
 		var prompts [][]int
 		var cached []int
@@ -2293,10 +2302,15 @@ func benchmarkDenseNestedPrompts(b *testing.B, groups, header int, prime bool) {
 	const clients = 8
 	d := openDenseReplayBatch(b, path, clients, 512)
 	seed := 1000
-	for _, tc := range []struct {
+	type shape struct {
 		name  string
 		short int
-	}{{"second", 56}, {"third", 80}, {"fourth", 120}} {
+	}
+	shapes := []shape{{"second", 56}, {"third", 80}, {"fourth", 120}}
+	if header == 64 && !prime {
+		shapes = append(shapes, shape{"eight", 8}, shape{"sixteen", 16}, shape{"tail", 31})
+	}
+	for _, tc := range shapes {
 		b.Run(tc.name, func(b *testing.B) {
 			// Keep total prompt lengths fixed as the header moves inside a page.
 			short := tc.short - header%metalKVPageTokens

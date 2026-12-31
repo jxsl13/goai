@@ -2077,6 +2077,12 @@ Compare complete output and response time in both cases.
      and recomputed rows. Exhaust the page pool to check that
      requests receive credit only for committed copies.
      [Nested prompts with partial header pages](perf-notes-calibration.md#nested-prompts-with-partial-header-pages).
+194. Sweep the length shared within each branch separately
+     from the length shared across the batch. Compare against
+     the distinct prefix rows and track any client outside
+     the groups separately. Reject a faster batch that delays
+     that client's first response.
+     [Short nested suffixes](perf-notes-calibration.md#short-nested-suffixes).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
