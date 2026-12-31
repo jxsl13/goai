@@ -73,6 +73,20 @@ func ExampleSoftmaxRegression() {
 	// Output: true
 }
 
+// Read two consecutive class probabilities for each observation.
+func ExampleSoftmaxRegression_PredictProbaInto() {
+	var m classic.SoftmaxRegression
+	if err := m.Fit([][]float64{{0}, {1}, {8}, {9}}, []int{0, 0, 1, 1}, 2, 100); err != nil {
+		panic(err)
+	}
+	dst := make([]float64, 4)
+	if err := m.PredictProbaInto(dst, [][]float64{{0.5}, {8.5}}); err != nil {
+		panic(err)
+	}
+	fmt.Println(dst[0] > dst[1], dst[3] > dst[2])
+	// Output: true true
+}
+
 // Reuse the same row-major destination for scores and probabilities.
 func ExampleGaussianNB_PredictProbaInto() {
 	m := classic.NewGaussianNB()
