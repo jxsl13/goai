@@ -15,6 +15,61 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## MoE router losses on Apple M2 Pro, 2026-12-31
+
+The standalone z-loss backward pass evaluated every exponential twice.
+Load balancing also materialized a full FP64 token-by-expert matrix in
+forward. The CPU kernels now process independent rows concurrently,
+reuse row exponentials and fold probabilities into each expert in
+token order. The temporary matrix for parallel balance holds at most
+524288 values or one wide row. A serial worker needs just one row.
+The FP64 backward pass can store exponentials in the gradient itself.
+
+Use `nn.MoERouterLossAndGrad` for the sum of load balancing and z-loss.
+It shares the softmax between both terms and returns the detached sum
+and gradient with respect to the gate logits. The top-one assignments
+remain frozen. `nn.MoEBalanceLossAndGrad` and `nn.ZLossAndGrad` compute
+the individual objectives. The standalone z-loss accepts arbitrary
+logits. Cross-entropy with an integrated z-loss is a separate operation.
+
+Median milliseconds on eight workers for loss and logit gradient from
+precomputed FP32 logits. The load-balancing weight is 0.01 and the
+z-loss coefficient is 0.001. The PyTorch 2.12.1 column uses the fastest
+median of eager autograd, an analytic gradient using softmax and
+logsumexp, and an analytic gradient sharing shifted exponentials.
+The benchmarks include assignment counting for balance and exclude
+expert execution. Only the taped GoAI columns include tape creation.
+
+| Objective | Tokens × width | Previous tape | New tape | One pass | PyTorch |
+|---|---|---:|---:|---:|---:|
+| Both | 256 × 8 | 0.125 | 0.068 | 0.026 | 0.047 |
+| Both | 4096 × 64 | 8.658 | 1.410 | 0.481 | 0.586 |
+| Both | 8192 × 128 | 33.092 | 3.329 | 1.186 | 0.961 |
+| Balance | 8192 × 128 | 14.792 | 2.109 | 1.268 | 0.559 |
+| Z-loss | 8192 × 128 | 18.896 | 1.158 | 0.599 | 0.495 |
+| Z-loss | 64 × 128256 | 144.320 | 5.328 | 3.143 | 3.114 |
+
+At 8192 × 128 the combined FP32 call fell from 29.43 MB on the previous
+tape to 16.16 MB on the new tape and 5.66 MB in one pass. PyTorch led
+there in FP32. In FP64 the combined call took 1.413 ms against 1.794 ms
+in PyTorch. With one worker PyTorch led both larger FP32 router batches.
+The machine was shared. The less than 1% difference on the largest
+vocabulary is too small to establish a reliable lead.
+
+All 20 loss and gradient fixtures matched the previous GoAI binary byte
+for byte. Maximum absolute differences against the PyTorch implementations
+were 1.50e-8 for FP32 loss and 3.64e-12 for FP32 gradients, and 8.89e-16
+and 6.78e-21 respectively for FP64. Tests also compare the gradient with
+the scalar formula across padded and transposed inputs and tile boundaries.
+
+Keep `nn/router_training_bench_test.go` on baseline 82fde3a99 and this
+revision. Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn`
+both with and without `GOEXPERIMENT=simd`. From the repository root run
+`python3 internal/benchcompare/router_training_compare.py` with absolute
+paths in order before, after, SIMD before, SIMD after. Eight alternating
+rounds measure three calls per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-router-training-20261231/timings.csv)
+
 ## Batched token gradients on Apple M2 Pro, 2026-12-31
 
 A single-worker profile of dense FP32 GRPO at 64 × 128256 attributed

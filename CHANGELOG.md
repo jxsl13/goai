@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated standalone z-loss and MoE load balancing on CPU. Added detached gradient functions that can share one softmax across both terms. At 8192 tokens and 128 experts, the FP32 router loss and gradient fell from 33.09 to 3.33 ms on tape or 1.19 ms in one pass on eight M2 Pro workers. [Router measurements](docs/benchmarking.md#moe-router-losses-on-apple-m2-pro-2026-12-31)
+
 - Accelerated token logit gradients by processing four rows together. On eight M2 Pro workers, dense FP32 GRPO scoring, loss and gradient at 64 × 128256 fell from 5.69 to 4.61 ms with `nn.TokenLossAndGrad`. [Gradient measurements](docs/benchmarking.md#batched-token-gradients-on-apple-m2-pro-2026-12-31)
 
 - Added `nn.TokenLogProbsAndGrad` and `nn.TokenLossAndGrad` to reuse exponentials in the dense logit gradient. Masked FP32 logits now stay vectorized on ARM64. At 64 × 128256 on eight M2 Pro workers, masked GRPO fell from 15.68 to 5.99 ms on tape or 3.95 ms with the new API. [Token gradient measurements](docs/benchmarking.md#token-loss-and-logit-gradients-on-apple-m2-pro-2026-12-31)
