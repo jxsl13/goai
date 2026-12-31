@@ -2083,6 +2083,11 @@ Compare complete output and response time in both cases.
      the groups separately. Reject a faster batch that delays
      that client's first response.
      [Short nested suffixes](perf-notes-calibration.md#short-nested-suffixes).
+195. Count how many times the decoder reads the weights to
+     serve a short prompt. Time the final sampling row both
+     ways and check exact cache replay at every changed width.
+     Include prompts just outside the selected interval.
+     [Scoring short mapped dense prompts](perf-notes-calibration.md#scoring-short-mapped-dense-prompts).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

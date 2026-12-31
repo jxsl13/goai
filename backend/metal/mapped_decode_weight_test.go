@@ -484,3 +484,32 @@ func TestMappedShortPromptSampleRows(t *testing.T) {
 		}
 	}
 }
+
+func TestMappedDensePromptSampleRows(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	for _, tc := range []struct {
+		arch       string
+		k, n, want int
+	}{
+		{"phi3", 8192, 3072, 64},
+		{"granite", 8192, 2560, 64},
+		{"qwen2", 18944, 3584, 64},
+		{"qwen3", 9728, 2560, 0},
+		{"llama", 8192, 3072, 0},
+		{"phi3", 8192, 2560, 0},
+		{"granite", 9728, 2560, 0},
+	} {
+		w := mappedDecodeWeight{k: tc.k, n: tc.n, qt: qtQ6_K, model: &gguf.RawFileHandle{
+			RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": tc.arch}},
+		}}
+		if got := w.DensePromptSampleRows(); got != tc.want {
+			t.Errorf("%+v: got %d rows", tc, got)
+		}
+		w.qt = qtQ4_K
+		if w.DensePromptSampleRows() != 0 {
+			t.Errorf("%+v: accepted unmeasured down projection", tc)
+		}
+	}
+}

@@ -1453,3 +1453,44 @@ func TestQwen3MixedPromptRows(t *testing.T) {
 		}
 	}
 }
+
+func TestMappedDensePromptSampling(t *testing.T) {
+	d := &batchedMetalDecoder{model: &Decoder{}, denseSampleRows: 64}
+	for _, pos := range []int{0, 37, 128} {
+		for _, rows := range []int{1, 2, 3, 8, 33, 49, 64, 65, 128} {
+			want := rows >= 3 && rows <= 64
+			if d.predictPrompt(rows, pos, false) != want || d.predictPrompt(rows, pos, true) {
+				t.Errorf("position %d, rows %d: unexpected scoring policy", pos, rows)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name                 string
+		cached, budget, want int
+		media, control       bool
+	}{
+		{"complete", 37, 8, 8, false, false},
+		{"remainder", 0, 8, 7, false, false},
+		{"budget", 37, 7, 7, false, false},
+		{"media", 37, 8, 7, true, false},
+		{"control", 37, 8, 7, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &scheduledBatchRequest{history: make([]int, 45), pos: 37, promptLen: 45, end: 49, logprobs: 0,
+				reusePrompt: true, stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+			r.stream.cached.Store(int64(tc.cached))
+			if tc.media {
+				r.media = []mediaSpan{{}}
+			}
+			if tc.control {
+				d.control = []buffer{nil}
+				defer func() { d.control = nil }()
+			}
+			step := batchIteration{mixed: d}
+			step.build([]*scheduledBatchRequest{r}, tc.budget, 8, 8, true, false, 128)
+			if got := len(step.groups[0]); got != tc.want {
+				t.Fatalf("built %d rows, want %d", got, tc.want)
+			}
+		})
+	}
+}

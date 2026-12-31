@@ -32,6 +32,7 @@ type batchedMetalDecoder struct {
 	mlx4PromptPeers  bool
 	sampleRowLimit   int
 	llamaSampleMin   int
+	denseSampleRows  int
 	mlaPrefillRows   int
 	denseTile        int
 	model            *Decoder
@@ -256,6 +257,9 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 			if down, ok := d.blocks[0].wD.(quantLinear); ok && !down.float32Projection {
 				if policy, ok := down.w.(interface{ FirstPageForkRows() (int, int, int) }); ok {
 					batch.minSharedRows, batch.shortForkRows, batch.firstPageRows = policy.FirstPageForkRows()
+				}
+				if policy, ok := down.w.(interface{ DensePromptSampleRows() int }); ok {
+					batch.denseSampleRows = policy.DensePromptSampleRows()
 				}
 			}
 		}
@@ -706,6 +710,10 @@ func (d *Decoder) llamaPromptMinRows() int {
 // Crossing a token tile boundary for just the sampling row can cost
 // as much as a separate decode. A draft can reuse the combined pass.
 func (b *batchedMetalDecoder) predictPrompt(rows, pos int, drafting bool) bool {
+	if b.denseSampleRows > 0 {
+		// A two-row Granite prompt changed its greedy continuation.
+		return rows >= 3 && rows <= b.denseSampleRows && !drafting && len(b.control) == 0
+	}
 	if b.llamaSampleMin > 0 {
 		// At 32 rows these projections switch to binary16 operands.
 		// An extra tile for one row can cost more than a decode.

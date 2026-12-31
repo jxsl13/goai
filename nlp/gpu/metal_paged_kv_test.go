@@ -2113,27 +2113,64 @@ func checkQwen3PromptScores(t *testing.T, widths []int) {
 	if !b.qwen3PromptPeers() {
 		t.Fatal("requires mapped Qwen3 Q4_K")
 	}
-	for _, n := range widths {
-		if !b.predictPrompt(n, 0, false) {
+	checkDensePromptScores(t, b, widths, 0)
+}
+
+func TestMappedDensePromptScores(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
+	}
+	b := openDenseReplayBatch(t, path, 1, 512)
+	if b.denseSampleRows == 0 {
+		t.Skip("requires mapped Phi-4 Mini, Granite 4.2 3B or Qwen2.5-Coder 7B Q4_K_M")
+	}
+	var widths []int
+	for n := 3; n <= 64; n++ {
+		widths = append(widths, n)
+	}
+	for _, pos := range []int{0, 64} {
+		checkDensePromptScores(t, b, widths, pos)
+	}
+}
+
+func checkDensePromptScores(t *testing.T, b *batchedMetalDecoder, widths []int, pos int) {
+	t.Helper()
+	prefix := make([]int, pos)
+	for j := range prefix {
+		prefix[j] = 100 + j
+	}
+	if pos > 0 {
+		primeDenseHeader(t, b, prefix)
+	}
+	for _, rows := range widths {
+		n := pos + rows
+		if !b.predictPrompt(rows, pos, false) {
 			t.Fatalf("expected joint prompt scoring at %d rows", n)
 		}
 		prompt := make([]int, n)
 		tokens := make([]int32, n)
 		for j := range prompt {
 			prompt[j] = 1000 + (17*j+301*n)%8192
+			if j < pos {
+				prompt[j] = prefix[j]
+			}
 			tokens[j] = int32(prompt[j])
 		}
-		cold := b.NewSequence()
-		if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, [][]int32{tokens[:n-1]}); err != nil {
+		cold := b.NewSequenceForPrompt(prompt)
+		if cold.Len() != pos {
+			t.Fatalf("%d tokens restored %d rows before standalone decode, want %d", n, cold.Len(), pos)
+		}
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, [][]int32{tokens[pos : n-1]}); err != nil {
 			t.Fatal(err)
 		}
 		want := readPagedLogits(t, b, cold, tokens[n-1])
 		cold.Release()
 		seq := b.NewSequenceForPrompt(prompt).(*metalBatchSequence)
-		if seq.Len() != 0 {
+		if seq.Len() != pos {
 			t.Fatalf("unexpected cached rows at length %d", n)
 		}
-		_, scores, err := b.prefill([]gpudecode.BatchSequence{seq}, [][]int32{tokens}, prefillScores, nil)
+		_, scores, err := b.prefill([]gpudecode.BatchSequence{seq}, [][]int32{tokens[pos:]}, prefillScores, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

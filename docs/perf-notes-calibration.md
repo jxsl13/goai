@@ -12774,3 +12774,120 @@ rose from 628.2 to 797.4 ms. One chain of seven requests
 with an independent eighth client also increased the
 independent client's median wait on both models. Reject
 both changes and retain the independent-client fallback.
+
+## Scoring short mapped dense prompts
+
+At `621794fb3`, a single Phi-4 Mini, Granite-4.2-3B or
+Qwen2.5-Coder-7B request could finish prefill and then
+read the model again to score one last row. Use the existing
+joint scoring path for 3–64 uncached rows of a complete
+text prompt or a suffix after a cache hit. Identify the
+measured M2 Pro Q4_K_M layouts from the mapped Q6_K down
+projection. The gate and up projections are packed together
+on Phi. Require paged F16 KV and keep separate drafts,
+control vectors, media, chunk remainders and concurrent
+requests on their previous paths.
+
+First sweep 45 fresh prompt lengths from 2 through 128.
+The exploratory build changed one Granite response at
+length two on pass one. At 65, adding the last row cost
+more than a separate decode on all three models. Within
+the second tile the savings were smaller and depended on
+alignment. Keep the two-token case and widths above 64
+on the existing schedule.
+
+For every eligible width, compare logits with a separate
+last-token decode on a fresh sequence and after a 64-token
+prefix. Also restore the completed prompt and require a
+hit through the penultimate token before decoding again.
+All 744 greedy decisions matched. Maximum total variation
+was 0.001978.
+
+```sh
+go test ./backend/metal -run '^TestMappedDensePromptSampleRows$' -count=1
+go test -race ./nlp/gpu -run '^TestMappedDensePromptSampling$' -count=10
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestMappedDensePromptScores$' -count=1 -v
+```
+
+Use Go 1.27.5 on a 19-core M2 Pro with the
+[short prompt protocol](#isolate-scoring-and-projection).
+Visit lengths 2, 3, 4, 8, 9, 12, 16, 17, 24, 25, 32, 33,
+40, 48, 57, 64 and 65 for four sweeps. Repeat with a
+128-token prefix from the same sequence, primed with
+ID 13 appended. Run parent, revision, revision, parent
+and discard sweep zero per process and prefix for timings.
+
+Median milliseconds to first nonempty text across the 15
+eligible widths follow. Each width contributes six timed
+requests. The 2- and 65-token controls retain separate
+scoring. Every request reported the expected cached
+length. All 816 paired four-token texts matched including
+warmup and controls.
+
+| Model | Cached tokens | Parent | Joint scoring | Parent at 3–8 | Joint at 3–8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Phi-4 Mini | 0 | 57.7 | 44.4 | 39.1 | 24.4 |
+| Phi-4 Mini | 128 | 60.2 | 46.6 | 40.2 | 25.1 |
+| Granite-4.2-3B | 0 | 57.8 | 43.0 | 38.7 | 23.1 |
+| Granite-4.2-3B | 128 | 60.4 | 45.4 | 39.6 | 23.9 |
+| Qwen2.5-Coder-7B | 0 | 98.3 | 75.1 | 63.7 | 40.3 |
+| Qwen2.5-Coder-7B | 128 | 100.1 | 77.2 | 66.0 | 40.5 |
+
+### Held-out short text requests
+
+For each checkpoint encode the lines below individually
+with its GGUF tokenizer. Pass the same token IDs to each
+server without a chat template. These inputs span 5–17
+tokens and have distinct first IDs within each model.
+Run revision, parent and llama-server build 10566 in that
+order. Use fresh automatic calibration for GoAI and
+`-np 1 -c 8192 --kv-unified -ngl 999 -fa on` for llama.cpp.
+Send one request at a time after the one-token prime.
+Keep the four-token sampling settings above. All requests
+reported zero cached tokens.
+
+All GoAI launches selected 16 slots and F16 KV. On Phi
+the parent selected a 256-row prompt limit and the revision
+selected 512. The other models selected 512 in both runs.
+These prompts fit both limits. Medians in milliseconds
+measure warm first text over one sweep of 24 prompts.
+The servers have different slot and capacity settings.
+
+| Model | Parent | Revision | llama.cpp |
+| --- | ---: | ---: | ---: |
+| Phi-4 Mini | 39.12 | 24.34 | 67.80 |
+| Granite-4.2-3B | 38.74 | 24.71 | 62.08 |
+| Qwen2.5-Coder-7B | 63.88 | 44.04 | 118.29 |
+
+All 72 generated texts matched the parent and 69 matched
+llama.cpp. Both GoAI builds differed from llama.cpp on
+Granite prompts 1, 7 and 16. Greedy CPU replay with
+`QuantGraniteFromGGUF` matched GoAI Metal on all three.
+The source of the cross-engine difference remains open.
+
+```text
+Write a Go function that returns the larger of two integers.
+What does a mutex protect?
+How many hours are there in two days?
+Translate good morning into French.
+Name three programming languages.
+List the steps for making tea.
+Implement a binary search over a sorted slice of strings.
+Explain why a buffered channel might block.
+Find the missing number in 2, 4, 6, 8,
+Calculate the sum of the first ten positive integers.
+Describe a rainy day in one sentence.
+Give an example of a SQL join.
+Complete this Python function: def square(x):
+Suggest a name for a small coffee shop.
+Define a linked list.
+Why is the sky blue?
+Summarize how a solar panel produces electricity.
+When would you use a hash map?
+Where is the Eiffel Tower?
+Which planet is closest to the Sun?
+Convert 100 degrees Celsius to Fahrenheit.
+Create a three-item packing list for hiking.
+Return only the JSON object for a user named Sam with id 42.
+Is zero an even number?
+```
