@@ -1227,6 +1227,14 @@ clusters exposed a one-worker prediction gap, 3.49 ms for GoAI versus
 0.82 ms for scikit-learn.
 [Fit measurements, outlier checks and repeated timings](internal/benchcompare/leadership/evidence/m2-knn-fit-20261231/README.md).
 
+With separate scales for compact groups, the same one-worker
+separated-cluster case took 0.354 ms for GoAI, 0.815 ms for
+scikit-learn and 3.564 ms for SciPy cKDTree with voting. For queries
+between two groups, GoAI took 0.672 ms and scikit-learn 0.710 ms.
+All 39 fixtures matched both reference label sets. The separated
+case allocated 365 KB during fitting, up from 322 KB.
+[Group selection, boundary queries and repeated timings](internal/benchcompare/leadership/evidence/m2-knn-regions-20261231/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce
