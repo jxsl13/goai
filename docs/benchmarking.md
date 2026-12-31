@@ -15,6 +15,60 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Routed expert combination on Apple M2 Pro, 2026-12-31
+
+The dense eight-expert training profile showed repeated scaling, scattering
+and gradient allocations. The new host operation reads the flattened gate
+indices and expert batches directly. It writes weighted rows into token
+order, preserving expert order and rounding each product before addition.
+Backward computes each expert gradient and gate dot product together.
+It avoids concatenating the expert outputs and materializing scaled copies.
+
+Larger dense batches can now use the same parallel expert execution as
+sparse batches. This extension requires at least 128 tokens and four active
+experts and bounds the packed output to 4194304 elements. If all experts
+are selected, each sees every token in input order. The router can skip
+ranking and the all-ones mask while still normalizing the gate weights and
+updating the load counts. Explicit routes, custom recorders and anomaly
+detection retain the component operations.
+
+Median milliseconds per FP32 forward and backward step on eight workers.
+Each includes routing, active experts, combination, input gradients and
+all participating parameter gradients. PyTorch 2.12.1 used the same
+weights and inputs and checked the selected expert sets. The hidden
+width is twice the model width.
+
+| Tokens | Width | Experts | Top k | GoAI before | GoAI after | Speedup | PyTorch |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 128 | 8 | 2 | 2.795 | 2.740 | 1.02× | 1.918 |
+| 512 | 128 | 64 | 2 | 7.285 | 7.029 | 1.04× | 8.223 |
+| 1024 | 64 | 128 | 2 | 7.686 | 6.874 | 1.12× | 9.196 |
+| 128 | 64 | 8 | 8 | 3.807 | 1.691 | 2.25× | 1.635 |
+| 256 | 64 | 8 | 6 | 6.096 | 2.458 | 2.48× | 1.907 |
+| 128 | 128 | 16 | 16 | 13.362 | 5.862 | 2.28× | 4.919 |
+
+GoAI led the 64- and 128-expert cases on eight workers. PyTorch led
+the other four and all one-worker comparisons. The 128-expert case
+fell from 39.83 to 36.09 MB per call. At top-16 of 16, allocations
+fell from 3859 to 2424 per step while bytes rose from 38.40 to 40.64 MB.
+The machine was shared and the smallest differences may be noise.
+
+All 720 outputs and gradients matched the previous GoAI build byte for
+byte. Maximum absolute differences from PyTorch were below 9.7e-8.
+Parity tests compare the component graph in both tape modes, including
+biased selection and inactive experts. The operation tests also cover
+repeated indices and malformed routing inputs.
+
+Keep `nn/moe_routed_bench_test.go` on baseline 532b1f549 and this revision.
+Build the nn test binaries using Go 1.27.5 and
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn`. Create an empty directory
+and run the baseline binary with `GOAI_BENCH_MOE_EXPORT` set to its absolute
+path and flags `-test.run=^$ -test.bench=^BenchmarkRoutedMoE$ -test.benchtime=1x`.
+From the repository root run `python3 internal/benchcompare/moe_expert_compare.py`
+with absolute paths to the before binary, after binary and export directory.
+Eight alternating rounds time five steps per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-routed-combine-20261231/timings.csv)
+
 ## Parallel expert training on Apple M2 Pro, 2026-12-31
 
 The packed MoE training graph evaluated each active expert in sequence.

@@ -199,6 +199,8 @@ const (
 	OpL2Normalize         // divide last-axis vectors by sqrt(sum of squares + epsilon)
 	OpL2NormalizeBackward // input and output cotangent → input gradient
 
+	OpRoutedCombine // normalized weights, flat gate indices and expert batches → mixed token rows
+
 	numOps
 )
 
@@ -329,6 +331,7 @@ var opName = [...]string{
 	OpDeltaRuleBackward:                   "delta_rule_backward",
 	OpL2Normalize:                         "l2_normalize",
 	OpL2NormalizeBackward:                 "l2_normalize_backward",
+	OpRoutedCombine:                       "routed_combine",
 }
 
 // String implements fmt.Stringer.

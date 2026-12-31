@@ -14,16 +14,21 @@ import (
 )
 
 func TestSparseMoEPackedTraining(t *testing.T) {
+	for _, tokens := range []int{67, 129} {
+		t.Run(fmt.Sprintf("tokens%d", tokens), func(t *testing.T) { checkSparseMoEPackedTraining(t, tokens) })
+	}
+}
+func checkSparseMoEPackedTraining(t *testing.T, tokens int) {
 	cpu, ok := backend.Get(backend.CPU)
 	if !ok {
 		t.Fatal("missing CPU backend")
 	}
-	const tokens, dim, experts = 67, 32, 8
+	const dim, experts = 32, 8
 	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
 		for _, tc := range []struct {
 			k        int
 			balanced bool
-		}{{1, false}, {2, false}, {3, true}, {4, true}, {8, false}} {
+		}{{1, false}, {2, false}, {3, true}, {4, true}, {7, false}, {8, true}, {8, false}} {
 			t.Run(fmt.Sprintf("%v/k%d/balance%v", dt, tc.k, tc.balanced), func(t *testing.T) {
 				var opts []nn.SparseMoEOption
 				if tc.balanced {
@@ -79,11 +84,11 @@ func TestSparseMoEPackedTraining(t *testing.T) {
 					if !slices.Equal(loads, gotLoads) {
 						t.Fatalf("loads %v want %v", gotLoads, loads)
 					}
-					if tc.k <= 3 && nodes >= controlNodes {
+					if (tc.k <= 3 || tokens >= 128) && nodes >= controlNodes {
 						t.Fatalf("packed path not taken: %d vs %d nodes", nodes, controlNodes)
 					}
-					if tc.k >= 4 && nodes != controlNodes {
-						t.Fatal("dense route should keep the original graph")
+					if tc.k >= 4 && tokens < 128 && nodes != controlNodes {
+						t.Fatal("short dense route should keep the original graph")
 					}
 					for i, v := range want {
 						if v == nil || got[i] == nil {

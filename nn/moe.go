@@ -344,65 +344,43 @@ func (m *SparseMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (y, gateLogi
 		return y, logits, nil
 	}
 
-	// top-k routing mask (constant: the discrete choice is non-differentiable) + per-expert token lists.
-	mask := tensor.New(logits.Dtype(), tensor.Shape{tks, e})
-	perTok := make([][]int, e)
-	row := make([]float64, e)
-	var ids [16]int
-	var scores [16]float64
-	var flat []float32
-	if logits.Dtype() == tensor.F32 && logits.IsContiguous() {
-		flat = logits.Storage().F32()[logits.Offset():]
-	}
-	for t := range tks {
-		if flat != nil {
-			for i, v := range flat[t*e:][:e] {
-				row[i] = float64(v)
-			}
-		} else {
-			for i := range e {
-				row[i] = logits.AtF64(t, i)
+	// Only ordinary host tapes can replace the individual gate operations.
+	packed := hostmoe.SupportsPackedRouting(ctx, x)
+	fused := packed && canFuseHost(ctx, backend.OpRoutedCombine, x.Dtype()) && gates[0].Dtype() == x.Dtype()
+	// For dense routes bound the packed expert outputs to four million
+	// elements. Small batches retain the per-expert graph.
+	dense := fused && tks >= 128 && e >= 4 && m.TopK > 0 && m.TopK <= e && x.Numel() <= (4<<20)/m.TopK
+	var perTok [][]int
+	masked := gates[0]
+	if dense && m.TopK == e {
+		// Every expert receives every token in input order. Ranking and
+		// multiplying the gates by an all-ones mask would have no effect.
+		rows := make([]int, tks)
+		for i := range rows {
+			rows[i] = i
+		}
+		perTok = make([][]int, e)
+		for i := range perTok {
+			perTok[i] = rows
+			if m.balancer != nil {
+				m.loadCount[i] += tks
 			}
 		}
-		// Biased selection when auxiliary-loss-free balancing is enabled; the
-		// sigmoid gate values computed above are unaffected by the bias. When
-		// disabled this is exactly the historical softmax TopKGating path.
-		var selected []int
-		if m.balancer != nil {
-			selected, _ = TopKGatingBiased(row, m.balancer.Bias, m.TopK)
-			for _, i := range selected {
-				m.loadCount[i]++ // accumulate per-expert routed-token load for UpdateLoadBias
-			}
-		} else if m.TopK > 0 && m.TopK <= len(ids) && m.TopK <= e/2 {
-			selected = trainingExperts(row, ids[:m.TopK], scores[:m.TopK])
-		} else {
-			selected, _ = TopKGating(row, m.TopK)
-		}
-		//perfscan:ignore PS1001 Txk mask scatter, negligible vs expert FFNs
-		for _, i := range selected {
-			mask.SetF64(1, t, i)
-			perTok[i] = append(perTok[i], t)
+	} else {
+		var mask *tensor.Tensor
+		mask, perTok = m.trainingRoutes(logits)
+		masked, err = exec1(ctx, backend.OpMul, nil, gates[0], mask)
+		if err != nil {
+			return nil, nil, err
 		}
 	}
-	// Differentiable token-sparse expert evaluation (training/prefill): run each expert only on its
-	// routed tokens instead of the dense all-E×all-tokens path + OpMoECombine, which recomputes each
-	// expert FFN GEMM on the (E−topK)/E of tokens it does not serve. The renormalized top-k combine
-	// weights rweights = (gates⊙mask)/rowsum are formed with dispatched (VJP-backed) ops, then per
-	// expert we gather its tokens (OpEmbed) and their weights, run the FFN, weight, and scatter-add
-	// (OpEmbedBackward). Every op is differentiable, so autograd yields the exact gradient of this
-	// forward — the same renormalized-top-k MoE OpMoECombine computes (within f64 tol on the renorm),
-	// so gradients reach x, the experts, and the router (through the gathered gate weights). Bit-exact
-	// values not required for training; gradcheck-validated.
+	// Preserve the differentiable renormalization over selected gates.
 	ex := func(op backend.Op, at backend.Attrs, in ...*tensor.Tensor) (*tensor.Tensor, error) {
 		o, e2 := backend.Execute(ctx, op, in, at)
 		if e2 != nil {
 			return nil, e2
 		}
 		return o[0], nil
-	}
-	masked, err := ex(backend.OpMul, nil, gates[0], mask) // [T,E], 0 for unselected
-	if err != nil {
-		return nil, nil, err
 	}
 	denom, err := ex(backend.OpSum, backend.ReduceAttrs{Axes: []int{1}, KeepDims: true}, masked) // [T,1]
 	if err != nil {
@@ -412,17 +390,15 @@ func (m *SparseMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (y, gateLogi
 	if err != nil {
 		return nil, nil, err
 	}
-	// Only pack when there is enough sparsity to repay concatenation.
-	// Keep the per-expert graph for dense routing and backend overrides.
-	if m.TopK > 0 && m.TopK <= e/2 && hostmoe.SupportsPackedRouting(ctx, x) {
+	if packed && m.TopK > 0 && (m.TopK <= e/2 || dense) {
 		active := 0
 		for _, tokens := range perTok {
 			if len(tokens) > 0 {
 				active++
 			}
 		}
-		if active >= 4 && m.TopK <= active/2 {
-			y, err = m.packedTraining(ctx, x, rweights, perTok, active)
+		if active >= 4 && (m.TopK <= active/2 || dense) {
+			y, err = m.packedTraining(ctx, x, rweights, perTok, active, fused)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -475,12 +451,56 @@ func (m *SparseMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (y, gateLogi
 	return y, logits, nil
 }
 
-// packedTraining concatenates active expert outputs in expert order.
+func (m *SparseMoE) trainingRoutes(logits *tensor.Tensor) (mask *tensor.Tensor, perTok [][]int) {
+	tks, e := logits.Shape()[0], logits.Shape()[1]
+	// top-k routing mask (constant: the discrete choice is non-differentiable) + per-expert token lists.
+	mask = tensor.New(logits.Dtype(), tensor.Shape{tks, e})
+	perTok = make([][]int, e)
+	row := make([]float64, e)
+	var ids [16]int
+	var scores [16]float64
+	var flat []float32
+	if logits.Dtype() == tensor.F32 && logits.IsContiguous() {
+		flat = logits.Storage().F32()[logits.Offset():]
+	}
+	for t := range tks {
+		if flat != nil {
+			for i, v := range flat[t*e:][:e] {
+				row[i] = float64(v)
+			}
+		} else {
+			for i := range e {
+				row[i] = logits.AtF64(t, i)
+			}
+		}
+		// Biased selection when auxiliary-loss-free balancing is enabled; the
+		// sigmoid gate values computed above are unaffected by the bias. When
+		// disabled this is exactly the historical softmax TopKGating path.
+		var selected []int
+		if m.balancer != nil {
+			selected, _ = TopKGatingBiased(row, m.balancer.Bias, m.TopK)
+			for _, i := range selected {
+				m.loadCount[i]++ // accumulate per-expert routed-token load for UpdateLoadBias
+			}
+		} else if m.TopK > 0 && m.TopK <= len(ids) && m.TopK <= e/2 {
+			selected = trainingExperts(row, ids[:m.TopK], scores[:m.TopK])
+		} else {
+			selected, _ = TopKGating(row, m.TopK)
+		}
+		//perfscan:ignore PS1001 Txk mask scatter, negligible vs expert FFNs
+		for _, i := range selected {
+			mask.SetF64(1, t, i)
+			perTok[i] = append(perTok[i], t)
+		}
+	}
+	return mask, perTok
+}
+
+// packedTraining processes active expert batches in expert order.
 // Each routed row has one token index and one flattened gate index.
-// A single gather and scatter replace one full [T,E] gate gradient and
-// one full [T,D] output per expert. The ordinary VJPs keep the gates,
-// expert weights and input differentiable.
-func (m *SparseMoE) packedTraining(ctx *backend.Context, x, weights *tensor.Tensor, perTok [][]int, active int) (*tensor.Tensor, error) {
+// Ordinary host tapes combine the batches directly. Other recorders
+// retain the separate concatenate, scale and scatter operations.
+func (m *SparseMoE) packedTraining(ctx *backend.Context, x, weights *tensor.Tensor, perTok [][]int, active int, fused bool) (*tensor.Tensor, error) {
 	count := x.Shape()[0] * m.TopK
 	tokens := tensor.New(tensor.F64, tensor.Shape{count})
 	gates := tensor.New(tensor.F64, tensor.Shape{count})
@@ -512,6 +532,11 @@ func (m *SparseMoE) packedTraining(ctx *backend.Context, x, weights *tensor.Tens
 	// Keep the gathers adjacent so their backward scatters can run together.
 	if err := m.trainExperts(ctx, parts, experts); err != nil {
 		return nil, err
+	}
+	if fused {
+		inputs := make([]*tensor.Tensor, 2, len(parts)+2)
+		inputs[0], inputs[1] = weights, gates
+		return exec1(ctx, backend.OpRoutedCombine, nil, append(inputs, parts...)...)
 	}
 	outputs, err := exec1(ctx, backend.OpConcat, backend.ConcatAttrs{Axis: 0}, parts...)
 	if err != nil {

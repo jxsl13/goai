@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fused routed expert combination on CPU training tapes and extended packed execution to larger dense MoE batches. At 256 tokens and six of eight experts, forward and backward fell from 6.10 to 2.46 ms on eight M2 Pro workers. [Routed combination measurements](docs/benchmarking.md#routed-expert-combination-on-apple-m2-pro-2026-12-31)
+
 - Parallelized independent packed SwiGLU experts during host training and kept gradient accumulation in reverse tape order. A 512-token, 64-expert step fell from 18.26 to 5.98 ms on eight M2 Pro workers. [Parallel expert measurements](docs/benchmarking.md#parallel-expert-training-on-apple-m2-pro-2026-12-31)
 
 - Accelerated FP32 SiLU, sigmoid and softplus training on ARM64. At 1024 tokens and 128 experts, a full routed MoE step fell from 19.86 to 15.84 ms on eight M2 Pro workers. [Activation training measurements](docs/benchmarking.md#activation-training-on-apple-m2-pro-2026-12-31)
