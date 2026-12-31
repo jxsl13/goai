@@ -143,3 +143,34 @@ func TestShortWideHeadGradientAMX(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutedAMXTails(t *testing.T) {
+	if !bf16amx.Available() {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	for _, shape := range [][3]int{{8, 64, 128}, {15, 128, 64}, {17, 65, 96}, {31, 64, 128}, {33, 256, 128}, {63, 128, 64}} {
+		testWidenedMatMulBits(t, matmulWidenedF32AMX, shape[0], shape[1], shape[2])
+	}
+}
+
+func TestRoutedAMXGradient(t *testing.T) {
+	if !bf16amx.Available() {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	for _, k := range []int{8, 9, 16, 23, 31} {
+		const m, n = 128, 64
+		a, b := widenedFixture(t, m, k, true, 13), widenedFixture(t, k, n, false, 31)
+		out := tensor.Full(tensor.F32, tensor.Shape{m, n}, -4)
+		if !matmulWidenedF32AMX(a, b, out, m, k, n) {
+			t.Fatalf("missed gradient k=%d", k)
+		}
+		acc := make([]float64, m*n)
+		gemmF32Band(a.Contiguous().Storage().F32(), b.Contiguous().Storage().F32(), acc, 0, m, k, n)
+		for i, v := range out.Storage().F32() {
+			if math.Float32bits(v) != math.Float32bits(float32(acc[i])) {
+				t.Fatalf("k=%d element %d got %g want %g", k, i, v, float32(acc[i]))
+			}
+		}
+	}
+}

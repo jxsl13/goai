@@ -7,6 +7,12 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+// compactProjection covers the short token batches common after expert
+// routing. Keep larger checkpoints on their existing packing schedules.
+func compactProjection(m, k, n int) bool {
+	return m >= 8 && m <= 64 && k >= 32 && k <= 512 && n >= 64 && n <= 512
+}
+
 // matmulRightTransposedF32 avoids copying checkpoint-order weights for short
 // batches. The portable kernel uses the same float64 accumulation as
 // the dense path and narrows each output once.
@@ -35,8 +41,8 @@ func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 		(m >= 12 || runtime.GOMAXPROCS(0) == 1) && logitGradientAMX(a, b, out, m, k, n) {
 		return true
 	}
-	// For wide vocabulary projections, pack a short final panel only once.
-	if m >= 8 && n >= 8192 && matmulWidenedF32AMX(a, b, out, m, k, n) {
+	// Both compact input gradients and wide vocabulary heads can reuse a packed panel.
+	if (m >= 8 && n >= 8192 || compactProjection(m, k, n)) && matmulWidenedF32AMX(a, b, out, m, k, n) {
 		return true
 	}
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()

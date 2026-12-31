@@ -72,6 +72,21 @@ func TopKGating(gateLogits []float64, k int) (experts []int, weights []float64) 
 func topSoftmaxExperts(exps []float64, sum float64, k int) ([]int, []float64) {
 	ids := make([]int, 0, k)
 	weights := make([]float64, k)
+	ids = rankSoftmaxExperts(exps, sum, ids, weights)
+	var selectedSum float64
+	for _, p := range weights {
+		selectedSum += p
+	}
+	for i := range weights {
+		weights[i] /= selectedSum
+	}
+	return ids, weights
+}
+
+// rankSoftmaxExperts keeps the rounded probabilities only until ranking
+// is complete. Training obtains differentiable weights from the tape.
+func rankSoftmaxExperts(exps []float64, sum float64, ids []int, weights []float64) []int {
+	k := len(weights)
 	cutoff := -1.0 // every exponential is nonnegative
 	for id, exp := range exps {
 		if exp <= cutoff {
@@ -93,14 +108,26 @@ func topSoftmaxExperts(exps []float64, sum float64, k int) ([]int, []float64) {
 			cutoff = exps[ids[k-1]]
 		}
 	}
-	var selectedSum float64
-	for _, p := range weights {
-		selectedSum += p
+	return ids
+}
+
+// trainingExperts reuses the temporary row and ranking buffers across
+// tokens. Match TopKGating's tie order even when all probabilities are NaN.
+func trainingExperts(row []float64, ids []int, weights []float64) []int {
+	peak := math.Inf(-1)
+	for _, v := range row {
+		if v > peak {
+			peak = v
+		}
 	}
-	for i := range weights {
-		weights[i] /= selectedSum
+	sum := simd.ExpSumF64Exact(row, row, peak)
+	if math.IsNaN(sum) {
+		for i := range ids {
+			ids[i] = i
+		}
+		return ids
 	}
-	return ids, weights
+	return rankSoftmaxExperts(row, sum, ids[:0], weights)
 }
 
 // topExpertIndices keeps earlier expert indices first on ties.
@@ -321,10 +348,21 @@ func (m *SparseMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (y, gateLogi
 	mask := tensor.New(logits.Dtype(), tensor.Shape{tks, e})
 	perTok := make([][]int, e)
 	row := make([]float64, e)
+	var ids [16]int
+	var scores [16]float64
+	var flat []float32
+	if logits.Dtype() == tensor.F32 && logits.IsContiguous() {
+		flat = logits.Storage().F32()[logits.Offset():]
+	}
 	for t := range tks {
-		//perfscan:ignore PS1001 TxE logit copy, <1pct vs dense expert FFN GEMMs
-		for i := range e {
-			row[i] = logits.AtF64(t, i)
+		if flat != nil {
+			for i, v := range flat[t*e:][:e] {
+				row[i] = float64(v)
+			}
+		} else {
+			for i := range e {
+				row[i] = logits.AtF64(t, i)
+			}
 		}
 		// Biased selection when auxiliary-loss-free balancing is enabled; the
 		// sigmoid gate values computed above are unaffected by the bias. When
@@ -335,6 +373,8 @@ func (m *SparseMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (y, gateLogi
 			for _, i := range selected {
 				m.loadCount[i]++ // accumulate per-expert routed-token load for UpdateLoadBias
 			}
+		} else if m.TopK > 0 && m.TopK <= len(ids) && m.TopK <= e/2 {
+			selected = trainingExperts(row, ids[:m.TopK], scores[:m.TopK])
 		} else {
 			selected, _ = TopKGating(row, m.TopK)
 		}
