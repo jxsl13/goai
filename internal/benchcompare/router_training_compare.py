@@ -55,6 +55,9 @@ def main():
     arms = [("before", before), ("after", after), ("direct", after),
             ("simd-before", old_simd), ("simd-after", new_simd), ("simd-direct", new_simd),
             ("torch", None), ("shared", None), ("analytic", None)]
+    if os.environ.get("GOAI_ROUTER_DIRECT_BASELINE") == "1":
+        arms.insert(1, ("before-direct", before))
+        arms.insert(5, ("simd-before-direct", old_simd))
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "iterations", "ns_per_op", "bytes_per_op"))
     cases = []

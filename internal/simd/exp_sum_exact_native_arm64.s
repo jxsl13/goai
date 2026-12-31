@@ -1,5 +1,3 @@
-//go:build !goexperiment.simd
-
 // Based on math/exp_arm64.s from the Go standard library.
 // Copyright 2017 The Go Authors. All rights reserved. See LICENSE-Go.
 

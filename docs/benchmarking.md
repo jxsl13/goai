@@ -15,6 +15,49 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Ordered router reductions on Apple M2 Pro, 2026-12-31
+
+The router profile showed time spent clearing temporary storage and
+checking the selected loss inside the expert loops. The parallel balance
+path now retains at most one 4 MiB probability buffer. Each worker
+overwrites its rows before the ordered reduction reads them. Concurrent
+calls use separate buffers. ARM64 adds 16 experts at a time in blocks of
+128 tokens for widths divisible by 16, preserving token order per expert.
+The optional ARM64 SIMD build now uses the same exact FP32-to-FP64
+exponential sum as the default build.
+
+Median milliseconds on eight workers for detached loss and logit gradient
+from precomputed logits. Both means the sum of load balancing and z-loss.
+The PyTorch 2.12.1 column uses the fastest median of the three equivalent
+CPU formulations described in the next section.
+
+| Objective | Tokens × width | Default before → after | SIMD before → after | PyTorch |
+|---|---|---:|---:|---:|
+| Both FP32 | 256 × 8 | 0.024 → 0.023 | 0.033 → 0.023 | 0.047 |
+| Both FP32 | 4096 × 64 | 0.580 → 0.518 | 0.854 → 0.527 | 0.650 |
+| Both FP32 | 8192 × 128 | 1.549 → 1.383 | 2.764 → 1.352 | 1.106 |
+| Z-loss FP32 | 64 × 128256 | 4.554 → 4.163 | 12.354 → 3.928 | 3.724 |
+
+At 8192 × 128 the combined default FP64 result fell from 1.769 to
+1.335 ms against PyTorch at 2.191 ms. Default FP32 allocated 4.26 MB
+per call, down from 5.66 MB, excluding retained storage. PyTorch led
+both larger FP32 widths in the table. On one worker the combined default
+FP32 case at 8192 × 128 slowed from 4.50 to 4.64 ms, while SIMD fell
+from 9.80 to 4.68 ms. Standalone default FP32 z-loss at 4096 × 64 took
+0.446 ms versus 0.429 ms before on eight workers. The machine was shared.
+
+All 20 fixtures matched the prior loss and every gradient element in both
+builds. Tests check nonzero initial accumulators, partial blocks, uneven
+widths, stale NaN buffers and concurrent calls.
+
+Build the nn test binaries from cdf83f0f0 and this revision with Go 1.27.5
+using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn` both with and without
+`GOEXPERIMENT=simd`. From the repository root run
+`GOAI_ROUTER_DIRECT_BASELINE=1 python3 internal/benchcompare/router_training_compare.py`
+with absolute paths in order before, after, SIMD before, SIMD after.
+Eight alternating rounds time three calls per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-router-fold-20261231/timings.csv)
+
 ## MoE router losses on Apple M2 Pro, 2026-12-31
 
 The standalone z-loss backward pass evaluated every exponential twice.

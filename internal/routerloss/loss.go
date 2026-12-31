@@ -15,6 +15,33 @@ import (
 
 var scratch = tensor.NewPool()
 
+// Retain at most one probability tile across calls. A worker overwrites
+// every entry of its own rows before foldRows sees them. Unlike tensor
+// allocation this buffer needs no clearing and never escapes to a caller.
+const tileSize = 1 << 19
+
+var probabilityTile = make(chan []float64, 1)
+
+func acquireTile(size int) []float64 {
+	select {
+	case buf := <-probabilityTile:
+		if cap(buf) >= size {
+			return buf[:size]
+		}
+	default:
+	}
+	return make([]float64, size)
+}
+
+func releaseTile(buf []float64) {
+	if cap(buf) <= tileSize {
+		select {
+		case probabilityTile <- buf:
+		default:
+		}
+	}
+}
+
 // Config selects the terms explicitly so a zero coefficient can retain
 // the same nonfinite behavior as the separate operations.
 type Config struct {
@@ -108,9 +135,9 @@ func compute[T float32 | float64](c Config, src, dst []T, freq []float64, rows, 
 	span := rows
 	var probs []float64
 	if means != nil && !serial {
-		span = min(rows, max(1, (1<<19)/width))
-		probs = scratch.Alloc(tensor.F64, span*width).([]float64)
-		defer scratch.Free(probs)
+		span = min(rows, max(1, tileSize/width))
+		probs = acquireTile(span * width)
+		defer releaseTile(probs)
 	}
 	// A dense FP64 gradient can hold each row's exponentials until the
 	// derivative consumes them. FP32 needs unrounded FP64 probabilities.
@@ -152,24 +179,37 @@ func compute[T float32 | float64](c Config, src, dst []T, freq []float64, rows, 
 					continue
 				}
 				var dot float64
-				for j, v := range p {
-					prob := v / sum
-					p[j] = prob
-					if c.Gradient {
-						dot += freq[j] * prob
+				if c.Gradient {
+					f := freq[:len(p)]
+					for j, v := range p {
+						prob := v / sum
+						p[j] = prob
+						dot += f[j] * prob
 					}
-					if serial && c.Loss {
-						means[j] += prob
+				} else {
+					for j, v := range p {
+						p[j] = v / sum
+					}
+				}
+				// In serial FP64 the output can alias p. Finish the loss contribution
+				// before overwriting probabilities with derivatives.
+				if serial && c.Loss {
+					for j, v := range p {
+						means[j] += v
 					}
 				}
 				if c.Gradient {
+					f := freq[:len(p)]
 					out := dst[i*width:][:width]
-					for j, prob := range p {
-						v := T(scale * prob * (freq[j] - dot))
-						if c.Z {
-							v += T(zScale * prob)
+					if c.Z {
+						for j, prob := range p {
+							v := T(scale * prob * (f[j] - dot))
+							out[j] = v + T(zScale*prob)
 						}
-						out[j] = v
+					} else {
+						for j, prob := range p {
+							out[j] = T(scale * prob * (f[j] - dot))
+						}
 					}
 				}
 			}
@@ -210,6 +250,9 @@ func compute[T float32 | float64](c Config, src, dst []T, freq []float64, rows, 
 // tokens. Left-associative additions preserve the full token order.
 func foldRows(means, probs []float64) {
 	n := len(means)
+	if foldWide(means, probs) {
+		return
+	}
 	for len(probs) >= 8*n {
 		a, b, c, d := probs[:n], probs[n:2*n], probs[2*n:3*n], probs[3*n:4*n]
 		e, f, g, h := probs[4*n:5*n], probs[5*n:6*n], probs[6*n:7*n], probs[7*n:8*n]
