@@ -1171,7 +1171,7 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 	if len(b.ready) > 0 {
 		// Keep one live stream and one complete prompt in the same
 		// eight-row tile. Wider batches can delay the next live token.
-		if d.denseSampleRows == 0 || len(b.ready) != 1 || len(running) != 2 {
+		if (d.denseSampleRows == 0 && !d.mlx4PromptPeers) || len(b.ready) != 1 || len(running) != 2 {
 			return false
 		}
 		active := b.ready[0]
@@ -1208,7 +1208,7 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		if len(running) > peers {
 			return false
 		}
-		limit = min(budget, rows, d.model.qwen35.prefillRows)
+		limit = min(limit, rows, d.model.qwen35.prefillRows)
 	}
 	total := 0
 	for i, r := range running {
@@ -1216,8 +1216,13 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		if len(b.prefillWait) != 0 && b.prefillWait[i] || len(b.prefillEnd) != 0 && b.prefillEnd[i] != 0 || r.queuedPrefix > 0 {
 			return false
 		}
-		if len(b.ready) > 0 && r == b.ready[0] {
-			continue
+		if len(b.ready) > 0 {
+			if r == b.ready[0] {
+				continue
+			}
+			if r.pos != r.stream.CachedPromptTokens() {
+				return false
+			}
 		}
 		// Keep short remainders from earlier prefill chunks on the
 		// regular path. Only the admission position qualifies.
@@ -1258,9 +1263,10 @@ func (b *batchIteration) sampleTogether() error {
 	var replay [][]int
 	d := b.mixed.(*batchedMetalDecoder)
 	if b.prefill[0].reusePrompt && d.model.qwen35 != nil {
-		replay = make([][]int, len(b.prefill))
+		// The leading decode row does not publish a new prompt snapshot.
+		replay = make([][]int, len(b.seqs))
 		for i, r := range b.prefill {
-			replay[i] = r.history[:r.promptLen-1]
+			replay[len(b.ready)+i] = r.history[:r.promptLen-1]
 		}
 	}
 	next, logits, err := d.selectedStep(b.seqs, b.groups[:len(b.seqs)], 0, greedy, replay)

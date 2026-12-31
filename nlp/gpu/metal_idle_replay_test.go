@@ -242,3 +242,48 @@ func TestStaggeredReplayGrowth(t *testing.T) {
 		t.Fatal("parked an aligned replay instead of reusing its private buffer")
 	}
 }
+
+// One spare KV page and an idle slot suffice for the incoming
+// prompt. Do not spend either on the live decode row.
+func TestLiveMLXReplayPlan(t *testing.T) {
+	for _, warm := range []bool{false, true} {
+		b, spans, state := warmReplayFixture(5)
+		b.prefixes[0] = b.prefixes[2]
+		b.prefixes[2] = metalSlotPrefix{}
+		b.paged.free = []uint32{0}
+		spans[0].rows = 1
+		spans[1].start = 1
+		if !warm {
+			spans[1].pos = 0
+		}
+		b.prepareBatchReplays(spans)
+		if spans[0].replay != nil || b.prefixes[0].state != state || len(b.prefixes[0].prompt) != 1 {
+			t.Fatalf("warm %t: lost live snapshot", warm)
+		}
+		if r := spans[1].replay; r == nil || r.data != nil || r.idleSlot != 2 || r.rows != 1 {
+			t.Fatalf("warm %t: replay %+v", warm, r)
+		}
+		batch, err := b.qwen35SpanBatch(spans)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batch.prefix) != 1 || batch.prefix[0] != [4]uint32{1, 1, 1, uint32(spans[1].pos)} ||
+			len(batch.tail) != 2 || batch.tail[0] != spans[0].fields() || batch.tail[1] != [4]uint32{2, 1, 1, uint32(spans[1].pos + 1)} {
+			t.Fatalf("prefix %v, tail %v", batch.prefix, batch.tail)
+		}
+	}
+}
+
+func TestLiveMLXReplayFallback(t *testing.T) {
+	b, spans, state := warmReplayFixture(4)
+	spans[0].rows = 1
+	spans[1].start, spans[1].pos = 1, 0
+	b.active[1].length = 0
+	// No spare KV page. Recycling the idle history must supply the
+	// incoming prompt, never a zero-row snapshot of the active stream.
+	b.prepareBatchReplays(spans)
+	if spans[0].replay != nil || spans[1].replay == nil || spans[1].replay.data != state.b ||
+		spans[1].replay.rows != 1 || b.prefixes[2].state.b != nil {
+		t.Fatalf("unexpected replay targets: %v, %v", spans[0].replay, spans[1].replay)
+	}
+}

@@ -2098,6 +2098,11 @@ Compare complete output and response time in both cases.
      largest overlapping gap and joint completion. Include the
      decode row when deciding whether another row fits a tile.
      [Scoring beside a live stream](perf-notes-calibration.md#scoring-beside-a-live-stream).
+198. For recurrent models, distinguish advancing a live
+     stream from creating a prompt snapshot. Verify both
+     streams after the shared step, including exact replay
+     and the cases with one spare KV page or none.
+     [Live MLX4 scoring](perf-notes-omlx.md#live-mlx4-scoring).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

@@ -781,6 +781,8 @@ func TestLiveDensePromptPlan(t *testing.T) {
 		{"draft", 5, 32, false}, {"unpublished", 5, 32, false}, {"resident", 5, 32, false},
 		{"second stream", 5, 32, false}, {"second prompt", 5, 32, false},
 		{"split", 5, 32, false}, {"pending", 5, 32, false}, {"other model", 5, 32, false},
+		{"mlx minimum", 2, 32, true}, {"mlx full", 7, 32, true}, {"mlx over", 8, 32, false},
+		{"mlx split", 5, 32, false}, {"mlx no replay", 5, 32, false}, {"mlx budget", 6, 5, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &batchedMetalDecoder{model: &Decoder{}, denseSampleRows: 64, paged: &metalPagedKV{}}
@@ -798,7 +800,16 @@ func TestLiveDensePromptPlan(t *testing.T) {
 			prompt.pos = 32
 			prompt.stream.cached.Store(32)
 			running := []*scheduledBatchRequest{active, prompt}
+			if strings.HasPrefix(tc.name, "mlx ") {
+				d.denseSampleRows, d.mlx4PromptPeers, d.sampleRowLimit = 0, true, 64
+				d.model.qwen35 = &qwen35Decoder{taps: 4, prefillRows: 512}
+				step.checkpointSpacing = qwenPromptCheckpointTokens
+			}
 			switch tc.name {
+			case "mlx split":
+				prompt.stream.cached.Store(0)
+			case "mlx no replay":
+				step.checkpointLimit = -1
 			case "reversed":
 				running[0], running[1] = prompt, active
 			case "draft":

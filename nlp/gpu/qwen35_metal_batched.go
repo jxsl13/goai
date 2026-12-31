@@ -242,11 +242,15 @@ func (b *batchedMetalDecoder) qwen35SpanBatch(spans []metalTokenSpan) (qwen35Del
 	// Only the recurrent scan and history split at the sampling rows.
 	// Keep the full spans for preparation and reuse both lists in every layer.
 	if len(spans) > 1 && slices.ContainsFunc(spans, func(s metalTokenSpan) bool { return s.replay != nil }) {
-		batch.prefix = make([][4]uint32, len(spans))
+		batch.prefix = make([][4]uint32, 0, len(spans))
 		batch.tail = make([][4]uint32, len(spans))
 		for i, s := range spans {
-			batch.prefix[i] = s.fields()
-			batch.prefix[i][1]--
+			// A live stream contributes only its decode row in the tail.
+			if s.rows > 1 {
+				fields := s.fields()
+				fields[1]--
+				batch.prefix = append(batch.prefix, fields)
+			}
 			batch.tail[i] = [4]uint32{uint32(s.start + s.rows - 1), 1, uint32(s.slot), uint32(s.pos + s.rows - 1)}
 		}
 	}

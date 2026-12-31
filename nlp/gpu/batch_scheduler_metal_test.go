@@ -1142,8 +1142,25 @@ func TestLiveDensePromptScores(t *testing.T) {
 	if b.denseSampleRows == 0 {
 		t.Skip("requires mapped dense prompt scoring")
 	}
+	checkLivePromptScores(t, b, 3)
+}
+
+func TestLiveMLXPromptScores(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_MLX_QWEN35_9B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
+	}
+	b := openQwen35MLXBatch(t, path, 4)
+	if !b.mlx4PromptPeers {
+		t.Fatal("requires mapped Qwen3.5-9B MLX4")
+	}
+	checkLivePromptScores(t, b, 2)
+}
+
+func checkLivePromptScores(t *testing.T, b *batchedMetalDecoder, first int) {
+	t.Helper()
 	for _, pos := range []int{0, 128} {
-		for rows := 3; rows <= 7; rows++ {
+		for rows := first; rows <= 7; rows++ {
 			t.Run(fmt.Sprintf("prefix=%d/rows=%d", pos, rows), func(t *testing.T) {
 				checkLiveDensePrompt(t, b, pos, rows, false)
 			})
@@ -1215,6 +1232,9 @@ func checkLiveDensePrompt(t *testing.T, b *batchedMetalDecoder, pos, rows int, g
 	}
 	incoming.stream.cached.Store(int64(pos))
 	step := batchIteration{mixed: b}
+	if b.model.qwen35 != nil {
+		step.checkpointSpacing = qwenPromptCheckpointTokens
+	}
 	step.build([]*scheduledBatchRequest{incoming, active}, 128, 128, 32, true, true, 512)
 	if !step.sampleBatch {
 		t.Fatal("expected combined scoring")

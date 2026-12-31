@@ -117,8 +117,12 @@ func (b *batchedMetalDecoder) selectedStep(active []gpudecode.BatchSequence, gro
 	}
 	for i, group := range groups {
 		seq := b.active[i]
-		if replay != nil && (len(group) < 2 || len(replay[i]) != seq.length+len(group)-1) {
-			return nil, nil, fmt.Errorf("nlp/gpu: invalid prompt replay at row %d", i)
+		if replay != nil {
+			// Only a leading live token has no prompt state to save.
+			live := b.mlx4PromptPeers && i == 0 && len(groups) == 2 && len(group) == 1 && seq.length > 0 && replay[i] == nil
+			if !live && (len(group) < 2 || len(replay[i]) != seq.length+len(group)-1) {
+				return nil, nil, fmt.Errorf("nlp/gpu: invalid prompt replay at row %d", i)
+			}
 		}
 		if len(group) == 0 || len(group) > d.maxLen-seq.length ||
 			len(group) > metalBatchTile-len(tokens) || (i < decodeRows && len(group) != 1) {
@@ -214,17 +218,22 @@ func (b *batchedMetalDecoder) planBatchReplays(spans []metalTokenSpan, warmOnly 
 	for i, span := range spans {
 		spans[i].replay = nil
 		seq := b.active[i]
-		if seq.slotOnlyCache() || seq.maxSnapshots < 0 {
+		if span.rows == 1 || seq.slotOnlyCache() || seq.maxSnapshots < 0 {
 			continue
 		}
 		if state := b.prefixes[span.slot].state.b; state != nil {
 			spans[i].replay = &qwen35Replay{data: state, rows: span.rows - 1}
 			continue
 		}
-		if warmOnly && span.pos == 0 {
+		// A leading live token never reserves an idle slot. Try the
+		// incoming replay there before recycling a saved prompt.
+		reserved := spans[:i]
+		if i == 1 && spans[0].rows == 1 {
+			reserved = nil
+		} else if warmOnly && span.pos == 0 {
 			return false
 		}
-		if target := seq.idleReplaySlot(span.pos+span.rows-1, spans[:i]); target >= 0 {
+		if target := seq.idleReplaySlot(span.pos+span.rows-1, reserved); target >= 0 {
 			spans[i].replay = &qwen35Replay{idleSlot: target, rows: span.rows - 1}
 		} else if warmOnly {
 			return false
@@ -239,7 +248,7 @@ func (b *batchedMetalDecoder) prepareBatchReplays(spans []metalTokenSpan) {
 		// may recycle the first buffer or occupy an idle destination.
 		for i := range spans {
 			seq := b.active[i]
-			if seq.slotOnlyCache() || seq.maxSnapshots < 0 {
+			if spans[i].rows == 1 || seq.slotOnlyCache() || seq.maxSnapshots < 0 {
 				continue
 			}
 			p := &b.prefixes[seq.slot]
