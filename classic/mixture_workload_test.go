@@ -25,6 +25,8 @@ var mixtureCases = []mixtureCase{
 	{"odd", 1027, 33, 5, 257, GMMFull, .3},
 	{"dense", 4096, 64, 4, 1024, GMMFull, .22},
 	{"separated", 2048, 32, 8, 1024, GMMFull, 16},
+	{"paired", 4096, 32, 8, 1024, GMMFull, 16},
+	{"islands", 4096, 64, 16, 1024, GMMDiag, 16},
 }
 
 func (tc mixtureCase) data() ([][]float64, [][]float64) {
@@ -33,6 +35,15 @@ func (tc mixtureCase) data() ([][]float64, [][]float64) {
 	for _, center := range centers {
 		for i := range center {
 			center[i] = rng.NormFloat64() * tc.gap
+		}
+	}
+	// Nearby pairs with a large gap between groups produce both soft
+	// assignments and exact zeros in the same responsibility matrix.
+	if tc.name == "paired" || tc.name == "islands" {
+		for c := 1; c < tc.k; c += 2 {
+			for j, v := range centers[c-1] {
+				centers[c][j] = v + .22*rng.NormFloat64()
+			}
 		}
 	}
 	x := gmmRows(tc.n+tc.q, tc.d)

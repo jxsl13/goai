@@ -1,0 +1,170 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     622	    268439 ns/op	  105056 B/op	      27 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      54	   3122193 ns/op	 1154877 B/op	     224 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      27	   6077559 ns/op	  301524 B/op	     134 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      81	   2002235 ns/op	 2393488 B/op	      93 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     258	    632227 ns/op	  177975 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      46	   3567264 ns/op	  722265 B/op	     189 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      48	   3406622 ns/op	  266183 B/op	     133 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       7	  21672726 ns/op	 2930442 B/op	     298 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     213	    784082 ns/op	  444860 B/op	      82 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	      19	   8251454 ns/op	  693094 B/op	     133 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	      14	  11104408 ns/op	  882286 B/op	     169 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     619	    268697 ns/op	  104894 B/op	      27 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      52	   3114021 ns/op	 1219491 B/op	     223 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      27	   6014000 ns/op	  325563 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      85	   2024978 ns/op	 2434151 B/op	      98 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     267	    630489 ns/op	  178022 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      45	   4392114 ns/op	  748341 B/op	     200 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      48	   3246822 ns/op	  286242 B/op	     139 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       7	  21958030 ns/op	 3105002 B/op	     329 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     220	    763666 ns/op	  474861 B/op	      87 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	      19	   9845614 ns/op	 1057778 B/op	     152 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	       5	  32657567 ns/op	 1381158 B/op	     191 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     572	    272671 ns/op	  105273 B/op	      28 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      62	   3223016 ns/op	 1237471 B/op	     231 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      26	   6373139 ns/op	  324852 B/op	     137 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      85	   2269774 ns/op	 2427155 B/op	      97 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     219	    711126 ns/op	  177969 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      37	  10678304 ns/op	  737478 B/op	     195 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	       9	  18673546 ns/op	  261632 B/op	     134 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       2	 110858250 ns/op	 3120708 B/op	     325 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	      57	   2504654 ns/op	  464061 B/op	      86 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	      18	  10209391 ns/op	 1111532 B/op	     157 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	      15	  10700114 ns/op	 1281414 B/op	     187 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     621	    281972 ns/op	  105786 B/op	      28 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      58	   4140915 ns/op	 1153951 B/op	     218 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	       9	  25337375 ns/op	  301815 B/op	     134 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      26	   5739739 ns/op	 2395233 B/op	      95 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     171	    960496 ns/op	  178012 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      38	   7755705 ns/op	  733571 B/op	     197 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      31	   5523575 ns/op	  276029 B/op	     137 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       6	  30625674 ns/op	 3054856 B/op	     328 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     136	   1205514 ns/op	  453264 B/op	      86 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	      12	  20253490 ns/op	  711376 B/op	     143 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	       3	  51203931 ns/op	  884610 B/op	     175 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     252	    605677 ns/op	  104082 B/op	      27 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      39	   4228171 ns/op	 1154487 B/op	     220 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      20	   9488058 ns/op	  304056 B/op	     140 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      56	   3463167 ns/op	 2396619 B/op	      97 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     199	    863923 ns/op	  178016 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      32	   5583503 ns/op	  727778 B/op	     193 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      32	   5268435 ns/op	  267695 B/op	     133 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       3	  66045805 ns/op	 2952498 B/op	     299 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     133	   1192625 ns/op	  452075 B/op	      86 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	      10	  14269496 ns/op	  718577 B/op	     147 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	       7	  22153006 ns/op	  898444 B/op	     207 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     484	    369274 ns/op	  105597 B/op	      28 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      38	   4625341 ns/op	 1223735 B/op	     231 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      14	  16038824 ns/op	  330789 B/op	     138 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      27	   6763782 ns/op	 2416494 B/op	      94 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     169	    948899 ns/op	  178021 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      30	   5790668 ns/op	  741495 B/op	     194 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      31	   5378993 ns/op	  279910 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       5	  34041133 ns/op	 3130923 B/op	     329 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     132	   1355611 ns/op	  480742 B/op	      91 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	      12	  14787712 ns/op	 1144757 B/op	     160 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	      10	  23235475 ns/op	 1081997 B/op	     179 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     427	    461643 ns/op	  105378 B/op	      28 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      36	   4885256 ns/op	 1224440 B/op	     229 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      10	  16255162 ns/op	  345913 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      25	   7505648 ns/op	 2414458 B/op	      94 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     100	   1804497 ns/op	  177930 B/op	     134 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      12	  15288712 ns/op	  739078 B/op	     195 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      16	   9140346 ns/op	  300542 B/op	     145 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       3	  54879319 ns/op	 3030344 B/op	     304 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	      70	   2107251 ns/op	  460040 B/op	      84 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	       6	  24670444 ns/op	 1139833 B/op	     156 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	       8	  23027948 ns/op	 1389416 B/op	     211 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     394	    404183 ns/op	  105549 B/op	      28 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      50	   4809181 ns/op	 1154008 B/op	     218 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      15	  11678711 ns/op	  302176 B/op	     135 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      36	   4166170 ns/op	 2396490 B/op	      97 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     147	   1101578 ns/op	  178058 B/op	     137 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      22	   6953047 ns/op	  725681 B/op	     192 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      26	   7324144 ns/op	  271166 B/op	     135 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       5	  32188650 ns/op	 3001836 B/op	     316 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     121	   1521567 ns/op	  446694 B/op	      82 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	      15	  17364264 ns/op	  726781 B/op	     149 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	       8	  24134636 ns/op	  887075 B/op	     180 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     448	    400044 ns/op	  105594 B/op	      28 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      30	   5630028 ns/op	 1153774 B/op	     216 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      16	  10856607 ns/op	  301394 B/op	     133 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      84	   3519798 ns/op	 2394887 B/op	      95 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     166	    948084 ns/op	  178054 B/op	     137 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      26	   5760346 ns/op	  730245 B/op	     195 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      50	   5758968 ns/op	  275244 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       4	  36193792 ns/op	 2947842 B/op	     301 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     126	   1442533 ns/op	  447735 B/op	      83 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	      10	  14281275 ns/op	  702423 B/op	     138 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	       8	  17968245 ns/op	  886233 B/op	     178 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     638	    257092 ns/op	  106537 B/op	      28 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      62	   2829204 ns/op	 1228556 B/op	     225 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      27	   6088395 ns/op	  329430 B/op	     137 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      81	   2035316 ns/op	 2423649 B/op	      97 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     256	    646159 ns/op	  178021 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      44	   3709057 ns/op	  749100 B/op	     199 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      46	   3542927 ns/op	  276743 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       7	  21658554 ns/op	 3025274 B/op	     303 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     225	    741220 ns/op	  472875 B/op	      86 allocs/op
+BenchmarkMixtureWorkload/paired/fit-12         	      19	   8530783 ns/op	 1193148 B/op	     157 allocs/op
+BenchmarkMixtureWorkload/islands/fit-12        	      15	   9973153 ns/op	 1311282 B/op	     180 allocs/op
+PASS

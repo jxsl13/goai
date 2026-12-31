@@ -42,7 +42,10 @@ func (m *GaussianMixture) tiledCovariance(x, resp [][]float64, c int) bool {
 	if zeros >= 16 {
 		return false
 	}
-	const batch = 32
+	batch := 32
+	if d <= 64 {
+		batch = 64
+	}
 	sc := getGMMScratch(m.cfg.k, d)
 	defer putGMMScratch(sc)
 	sc.tile = gmmFit(sc.tile, 2*batch*d)

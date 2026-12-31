@@ -1522,6 +1522,15 @@ The longer native single-worker comparison measured 33.36 ms for
 GoAI and 32.25 ms for scikit-learn. Both reached eight steps.
 [Coefficient loads, covariance batches and repeat timings](internal/benchcompare/leadership/evidence/m2-mixture-coefficients-20261231/README.md).
 
+Grouping observations by nonzero responsibility reduced the
+single-worker fit for eight full-covariance components on 4096×32
+paired-cluster data from 20.91 to 15.58 ms on M2 Pro. A separate
+run took 15.36 ms versus 33.87 ms in scikit-learn. Both reached
+the eight-step cap. Scikit-learn led on the single-worker diagonal
+16-component fit. Grouping increased allocation traffic on parallel
+fits.
+[Grouped updates, repeat measurements and held-out likelihoods](internal/benchcompare/leadership/evidence/m2-mixture-groups-20261231/README.md).
+
 ### One-row predictions
 
 On M2 Pro, GoAI answered single-row requests 1,138–1,362× faster than
