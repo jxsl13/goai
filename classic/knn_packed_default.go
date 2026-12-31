@@ -118,3 +118,5 @@ func (*packedKNN) useTriples() bool                               { return false
 func (*packedKNN) nearestThree(_ [][]float64, _ *knnScratch) bool { return false }
 
 func packQueryPrefix(_ []knnWord, _, _ []float64, _ float64) (int, int32, float64) { return 0, 0, 0 }
+
+func (*packedKNN) tryCommonIndex(_ int, _ []float64, _ float64) bool { return false }

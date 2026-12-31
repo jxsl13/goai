@@ -1219,6 +1219,14 @@ At 1024 features the respective times were 1.07 and 1.16 ms for 96
 queries. Scikit-learn still fit both indexes faster.
 [Candidate verification, timing repeats and numerical checks](internal/benchcompare/leadership/evidence/m2-knn-refine-20261231/README.md).
 
+With the common-range packing path on M2 Pro, fitting 2048 rows
+with 784 features at 12 workers took 0.24 ms versus 0.58 ms in
+scikit-learn. Scikit-learn led at one worker, 0.53 versus 0.63 ms.
+All 36 prediction fixtures matched both references. The new separated
+clusters exposed a one-worker prediction gap, 3.49 ms for GoAI versus
+0.82 ms for scikit-learn.
+[Fit measurements, outlier checks and repeated timings](internal/benchcompare/leadership/evidence/m2-knn-fit-20261231/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce

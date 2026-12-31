@@ -44,6 +44,10 @@ var knnWorkloads = []knnCase{
 	{"features", 2048, 256, 5, 256, KNNEuclidean, 3},
 	{"image", 2048, 784, 5, 128, KNNEuclidean, 10},
 	{"big", 1024, 1024, 5, 96, KNNEuclidean, 3},
+	{"clusters", 2048, 128, 5, 128, KNNEuclidean, 3},
+	{"offsets", 2048, 128, 5, 128, KNNEuclidean, 3},
+	{"outlier", 2048, 129, 5, 128, KNNEuclidean, 3},
+	{"separated", 2048, 128, 5, 128, KNNEuclidean, 3},
 	{"wideL1", 4096, 64, 5, 512, KNNManhattan, 3},
 	{"largeK", 4096, 8, 1024, 64, KNNEuclidean, 3},
 	{"manyClasses", 8192, 2, 7, 512, KNNEuclidean, 8192},
@@ -51,6 +55,24 @@ var knnWorkloads = []knnCase{
 
 func (tc knnCase) data() ([][]float64, []int, [][]float64) {
 	x, y := knnGeometryData(tc.n+tc.q, tc.d, "uniform")
+	switch tc.name {
+	case "clusters":
+		x, y = knnGeometryData(tc.n+tc.q, tc.d, "blobs")
+	case "offsets":
+		for _, row := range x {
+			for j := range row {
+				row[j] += float64(j % 8)
+			}
+		}
+	case "outlier":
+		x[tc.n-1][tc.d-1] = 4
+	case "separated":
+		for i, row := range x {
+			for j := range row {
+				row[j] = row[j]*.03 + float64(i%3)*.45
+			}
+		}
+	}
 	for i := range tc.n {
 		y[i] = i % tc.classes
 	}

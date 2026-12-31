@@ -84,10 +84,18 @@ func buildPackedIndex(x [][]float64, minFeatures int) *packedKNN {
 	if d < minFeatures || d > knnMaxFeatures {
 		return nil
 	}
-	stride := (len(x) + 255) / 256
+	samples := 256
+	if d >= 64 {
+		samples = 128
+	}
+	stride := (len(x) + samples - 1) / samples
 	axis, center, scale, ok := knnEncodingRange(x, stride)
 	if !ok || !knnVariesWithinBins(x, axis, center[axis], scale, stride) {
 		return nil
+	}
+	p := &packedKNN{points: x, groups: (d + 3) / 4}
+	if p.tryCommonIndex(axis, center, scale) {
+		return p
 	}
 	if stride > 1 {
 		axis, center, scale, ok = knnEncodingRange(x, 1)
@@ -95,7 +103,8 @@ func buildPackedIndex(x [][]float64, minFeatures int) *packedKNN {
 			return nil
 		}
 	}
-	p := &packedKNN{points: x, order: make([]int, len(x)), scale: scale, center: center, groups: (d + 3) / 4}
+	p.scale, p.center = scale, center
+	p.allocate()
 	p.pack(axis)
 	return p
 }
@@ -145,7 +154,7 @@ func knnVariesWithinBins(x [][]float64, axis int, center, scale float64, stride 
 		switch {
 		case first[bin] == nil:
 			first[bin] = row
-		case squaredEuclidean(row, first[bin]) <= limit:
+		case knnClose(row, first[bin], limit):
 			near++
 		default:
 			far++
@@ -154,9 +163,46 @@ func knnVariesWithinBins(x [][]float64, axis int, center, scale float64, stride 
 	return far > near
 }
 
+// Only the comparison is needed here. Distant rows often exceed the
+// threshold within the first few coordinates of a wide sample.
+func knnClose(a, b []float64, limit float64) bool {
+	var sum float64
+	for j, v := range a {
+		d := v - b[j]
+		sum += d * d
+		if sum > limit {
+			return false
+		}
+	}
+	return true
+}
+
 func knnByte(x float64) (byte, float64) {
 	v := max(-knnZero, min(knnZero-1, math.RoundToEven(x)))
 	return byte(int(v) + knnZero), x - v
+}
+
+// A failed common-range attempt leaves allocated buffers that the full
+// packer overwrites, including partially written feature words.
+func (p *packedKNN) allocate() {
+	if p.codes != nil {
+		return
+	}
+	p.order = make([]int, len(p.points))
+	size := (len(p.points) + knnTile - 1) / knnTile * knnTile
+	p.codes = make([]knnWord, size*p.groups)
+	p.norms = make([]int32, size)
+}
+
+func (p *packedKNN) singleBin() {
+	clear(p.direction)
+	p.projScale = 0
+	for i := 1; i < len(p.start); i++ {
+		p.start[i] = len(p.order)
+	}
+	for i := range p.order {
+		p.order[i] = i
+	}
 }
 
 // Order the rows by their projection on a unit vector between two separated
@@ -188,27 +234,31 @@ func (p *packedKNN) pack(axis int) {
 	p.projMin = -knnZero * math.Sqrt(float64(len(low)))
 	p.projScale = (knnBins - 1) / (-2 * p.projMin)
 	parts := min(runtime.GOMAXPROCS(0), (len(p.order)+511)/512)
-	bins := make([]uint16, len(p.points))
-	p.fitBands(parts, func(_ int, lo, hi int) {
-		for i := lo; i < hi; i++ {
-			pos := knnProjectRow(p.points[i], p.center, p.direction)
-			bins[i] = uint16(p.bin(pos * p.scale))
+	// If sampled projections are tightly grouped, sorting costs a full
+	// pass and rarely excludes a tile. A single bin is exact because
+	// every row participates in the packed scan, in input order.
+	if len(low) >= 64 && p.narrowProjection() {
+		p.singleBin()
+	} else {
+		bins := make([]uint16, len(p.points))
+		p.fitBands(parts, func(_ int, lo, hi int) {
+			for i := lo; i < hi; i++ {
+				pos := knnProjectRow(p.points[i], p.center, p.direction)
+				bins[i] = uint16(p.bin(pos * p.scale))
+			}
+		})
+		for _, bin := range bins {
+			p.start[int(bin)+1]++
 		}
-	})
-	for _, bin := range bins {
-		p.start[int(bin)+1]++
+		for i := range knnBins {
+			p.start[i+1] += p.start[i]
+		}
+		next := p.start
+		for id, bin := range bins {
+			p.order[next[bin]] = id
+			next[bin]++
+		}
 	}
-	for i := range knnBins {
-		p.start[i+1] += p.start[i]
-	}
-	next := p.start
-	for id, bin := range bins {
-		p.order[next[bin]] = id
-		next[bin]++
-	}
-	size := (len(p.points) + knnTile - 1) / knnTile * knnTile
-	p.codes = make([]knnWord, size*p.groups)
-	p.norms = make([]int32, size)
 	errors := make([]float64, parts)
 	p.fitBands(parts, func(part, lo, hi int) { errors[part] = p.packRows(lo, hi) })
 	p.maxError = math.Sqrt(slices.Max(errors))
@@ -260,6 +310,9 @@ func (p *packedKNN) packRows(lo, hi int) float64 {
 			errSq += r1 * r1
 			errSq += r2 * r2
 			errSq += r3 * r3
+		}
+		if j < len(row) {
+			tile[j/4*knnTile+i%knnTile] = 0
 		}
 		for ; j < len(row); j++ {
 			b, e := packedCoordinate(row[j], p.center[j], p.scale)
@@ -358,7 +411,7 @@ func (p *packedKNN) encodeQuery(q []float64, codes []knnWord) (qNorm int32, pos,
 		start, qNorm, errSq = 0, 0, 0
 	}
 	clear(codes[start/4:])
-	if start != 0 {
+	if start != 0 && p.projScale != 0 {
 		pos = knnProjectRow(q[:start], p.center, p.direction)
 	}
 	for j := start; j < len(q); j++ {
@@ -541,4 +594,30 @@ func knnProjectRow(row, center, direction []float64) float64 {
 		a += (row[j] - center[j]) * direction[j]
 	}
 	return (a + b) + (c + d)
+}
+
+func (p *packedKNN) narrowProjection() bool {
+	lo, hi := math.Inf(1), math.Inf(-1)
+	for i := range 32 {
+		pos := knnProjectRow(p.points[i*len(p.points)/32], p.center, p.direction) * p.scale
+		lo, hi = min(lo, pos), max(hi, pos)
+	}
+	if (hi-lo)*p.projScale >= knnBins/4 {
+		return false
+	}
+	// Even a small fraction of the full range can separate clusters.
+	// Keep projection pruning if the observed spread spans typical
+	// distances between nearby rows.
+	spread := (hi - lo) / p.scale
+	return !knnCloseSample(p.points, spread*spread)
+}
+
+func knnCloseSample(x [][]float64, limit float64) bool {
+	for i := range 8 {
+		j := i * len(x) / 8
+		if knnClose(x[j], x[j+i+1], limit) {
+			return true
+		}
+	}
+	return false
 }
