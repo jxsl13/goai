@@ -1,5 +1,6 @@
 """Time speech preprocessing on shared synthetic float32 inputs."""
 
+import argparse
 import math
 import os
 from pathlib import Path
@@ -12,9 +13,6 @@ import numpy as np
 import scipy
 from scipy.signal import upfirdn
 import soxr
-import transformers
-from transformers.utils import is_torch_available
-from transformers import WhisperFeatureExtractor
 
 
 def timed(run):
@@ -49,17 +47,22 @@ def scipy_filter(rate):
     return fir, up, down, offset
 
 
-def compare(directory):
+def compare(directory, resample_only=False):
     output = subprocess.check_output(
         ["go", "test", "./audio", "-run", "^TestSignalCompare$", "-v", "-count=1"],
-        env={**os.environ, "SIGNAL_COMPARE_DIR": str(directory)},
+        env={**os.environ, "SIGNAL_COMPARE_DIR": str(directory),
+             "GOAI_RESAMPLE_ONLY": "1" if resample_only else "0"},
         text=True,
     )
-    print(f"NumPy {np.__version__}, SciPy {scipy.__version__}, "
-          f"soxr {soxr.__version__}, Transformers {transformers.__version__}")
-    if is_torch_available():
-        import torch
-        print(f"Transformers default uses PyTorch {torch.__version__}, threads {torch.get_num_threads()}")
+    print(f"NumPy {np.__version__}, SciPy {scipy.__version__}, soxr {soxr.__version__}")
+    if not resample_only:
+        import transformers
+        from transformers.utils import is_torch_available
+        from transformers import WhisperFeatureExtractor
+        print(f"Transformers {transformers.__version__}")
+        if is_torch_available():
+            import torch
+            print(f"Transformers default uses PyTorch {torch.__version__}, threads {torch.get_num_threads()}")
     print("case                 GoAI us   reference us    ratio   reference      max error      RMS")
     for line in output.splitlines():
         if not line.startswith("SIGNAL "):
@@ -100,5 +103,9 @@ def compare(directory):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resample-only", action="store_true",
+                        help="compare twelve sample rates and omit mel features")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        compare(Path(tmp))
+        compare(Path(tmp), args.resample_only)

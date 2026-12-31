@@ -30,9 +30,9 @@ tap:
 	VST1 [V0.S4, V1.S4], (R0)
 	RET
 
-// When the phase pattern repeats after eight outputs, two windows
+// When the phase pattern repeats twice, two windows
 // share each coefficient vector. No tap reordering is needed.
-TEXT ·convolve16(SB), NOSPLIT, $0-40
+TEXT ·convolve16(SB), NOSPLIT, $0-48
 	MOVD out+0(FP), R0
 	MOVD samples+8(FP), R1
 	MOVD weights+16(FP), R2
@@ -71,5 +71,104 @@ pair:
 	VFCVTN2 V11.D2, V2.S4
 	VFCVTN V12.D2, V3.S2
 	VFCVTN2 V13.D2, V3.S4
-	VST1 [V0.S4, V1.S4, V2.S4, V3.S4], (R0)
+	MOVD period+40(FP), R5
+	LSL $2, R5
+	VST1.P [V0.S4, V1.S4], (R0)(R5)
+	VST1 [V2.S4, V3.S4], (R0)
+	RET
+
+// Four matching windows share each coefficient vector. shift counts input
+// samples between windows and period counts output samples between stores.
+// Multiplying by the two lanes in order keeps each tap's original rounding.
+#define TAP(out, weights, sample, lane) WORD $(0x4fc01000 | (sample)<<16 | (weights)<<5 | (out) | (lane)<<11)
+#define WINDOW(i, a, b, c, d, x, lane) \
+	TAP(i, a, x, lane); \
+	TAP(i+1, b, x, lane); \
+	TAP(i+2, c, x, lane); \
+	TAP(i+3, d, x, lane)
+
+TEXT ·filter32(SB), NOSPLIT, $0-48
+	MOVD out+0(FP), R0
+	MOVD samples+8(FP), R1
+	MOVD weights+16(FP), R2
+	MOVD taps+24(FP), R3
+	MOVD shift+32(FP), R4
+	MOVD period+40(FP), R5
+	ADD R4<<2, R1, R6
+	ADD R4<<2, R6, R7
+	ADD R4<<2, R7, R8
+	LSL $2, R5
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	VEOR V2.B16, V2.B16, V2.B16
+	VEOR V3.B16, V3.B16, V3.B16
+	VEOR V4.B16, V4.B16, V4.B16
+	VEOR V5.B16, V5.B16, V5.B16
+	VEOR V6.B16, V6.B16, V6.B16
+	VEOR V7.B16, V7.B16, V7.B16
+	VEOR V8.B16, V8.B16, V8.B16
+	VEOR V9.B16, V9.B16, V9.B16
+	VEOR V10.B16, V10.B16, V10.B16
+	VEOR V11.B16, V11.B16, V11.B16
+	VEOR V12.B16, V12.B16, V12.B16
+	VEOR V13.B16, V13.B16, V13.B16
+	VEOR V14.B16, V14.B16, V14.B16
+	VEOR V15.B16, V15.B16, V15.B16
+	LSR $1, R3, R9
+pair:
+	VLD1.P 64(R2), [V16.D2, V17.D2, V18.D2, V19.D2]
+	VLD1.P 64(R2), [V20.D2, V21.D2, V22.D2, V23.D2]
+	VLD1.P 8(R1), [V24.S2]
+	VLD1.P 8(R6), [V25.S2]
+	VLD1.P 8(R7), [V26.S2]
+	VLD1.P 8(R8), [V27.S2]
+	VFCVTL V24.S2, V24.D2
+	VFCVTL V25.S2, V25.D2
+	VFCVTL V26.S2, V26.D2
+	VFCVTL V27.S2, V27.D2
+	WINDOW(0, 16, 17, 18, 19, 24, 0)
+	WINDOW(4, 16, 17, 18, 19, 25, 0)
+	WINDOW(8, 16, 17, 18, 19, 26, 0)
+	WINDOW(12, 16, 17, 18, 19, 27, 0)
+	WINDOW(0, 20, 21, 22, 23, 24, 1)
+	WINDOW(4, 20, 21, 22, 23, 25, 1)
+	WINDOW(8, 20, 21, 22, 23, 26, 1)
+	WINDOW(12, 20, 21, 22, 23, 27, 1)
+	SUBS $1, R9
+	BNE pair
+	TBZ $0, R3, store
+	VLD1 (R2), [V16.D2, V17.D2, V18.D2, V19.D2]
+	VLD1R (R1), [V24.S2]
+	VLD1R (R6), [V25.S2]
+	VLD1R (R7), [V26.S2]
+	VLD1R (R8), [V27.S2]
+	VFCVTL V24.S2, V24.D2
+	VFCVTL V25.S2, V25.D2
+	VFCVTL V26.S2, V26.D2
+	VFCVTL V27.S2, V27.D2
+	WINDOW(0, 16, 17, 18, 19, 24, 0)
+	WINDOW(4, 16, 17, 18, 19, 25, 0)
+	WINDOW(8, 16, 17, 18, 19, 26, 0)
+	WINDOW(12, 16, 17, 18, 19, 27, 0)
+store:
+	VFCVTN V0.D2, V16.S2
+	VFCVTN2 V1.D2, V16.S4
+	VFCVTN V2.D2, V17.S2
+	VFCVTN2 V3.D2, V17.S4
+	VFCVTN V4.D2, V18.S2
+	VFCVTN2 V5.D2, V18.S4
+	VFCVTN V6.D2, V19.S2
+	VFCVTN2 V7.D2, V19.S4
+	VFCVTN V8.D2, V20.S2
+	VFCVTN2 V9.D2, V20.S4
+	VFCVTN V10.D2, V21.S2
+	VFCVTN2 V11.D2, V21.S4
+	VFCVTN V12.D2, V22.S2
+	VFCVTN2 V13.D2, V22.S4
+	VFCVTN V14.D2, V23.S2
+	VFCVTN2 V15.D2, V23.S4
+	VST1.P [V16.S4, V17.S4], (R0)(R5)
+	VST1.P [V18.S4, V19.S4], (R0)(R5)
+	VST1.P [V20.S4, V21.S4], (R0)(R5)
+	VST1.P [V22.S4, V23.S4], (R0)(R5)
 	RET

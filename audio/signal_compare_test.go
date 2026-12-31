@@ -50,7 +50,12 @@ func TestSignalCompare(t *testing.T) {
 		write(name+".out", result)
 		fmt.Printf("SIGNAL %s %d\n", name, times[len(times)/2])
 	}
-	for _, rate := range []int{8000, 22050, 44100, 48000, 96000, 192000} {
+	rates := []int{8000, 22050, 44100, 48000, 96000, 192000}
+	resampleOnly := os.Getenv("GOAI_RESAMPLE_ONLY") == "1"
+	if resampleOnly {
+		rates = append(rates, 11025, 12000, 24000, 32000, 64000, 88200)
+	}
+	for _, rate := range rates {
 		for _, ms := range []int{20, 1000} {
 			x := make([]float32, rate*ms/1000)
 			for i := range x {
@@ -59,6 +64,9 @@ func TestSignalCompare(t *testing.T) {
 			}
 			measure(fmt.Sprintf("resample-%d-%d", rate, ms), x, func() ([]float32, error) { return Resample(x, rate) })
 		}
+	}
+	if resampleOnly {
+		return
 	}
 	for _, active := range []int{1, 3, 30} {
 		sec := active
