@@ -803,13 +803,13 @@ func TestNestedPromptHeaderChains(t *testing.T) {
 			case "short":
 				step.prefixShared[2] = 96
 			case "unaligned":
-				step.prefixShared[2] = 65
+				step.prefixShared[2] = 76
 			}
 			if tc != "missing" {
 				running[source].pos = step.prefixShared[2]
 			}
 			ok := step.planHeaderChains(running, 0, 4)
-			want := tc == "follower source" || tc == "leader source" || tc == "partial"
+			want := tc == "follower source" || tc == "leader source" || tc == "partial" || tc == "unaligned"
 			if ok != want {
 				t.Fatalf("planned %t, want %t", ok, want)
 			}
@@ -825,12 +825,54 @@ func TestNestedPromptHeaderChains(t *testing.T) {
 			var forks []scheduledPrefixFork
 			for _, leader := range running[2:] {
 				if leader != running[source] {
-					forks = append(forks, scheduledPrefixFork{running[source], leader, 64})
+					forks = append(forks, scheduledPrefixFork{running[source], leader, step.prefixShared[2]})
 				}
 			}
 			if !slices.Equal(step.prefixCandidates, forks) {
 				t.Fatalf("forks %v, want %v", step.prefixCandidates, forks)
 			}
 		})
+	}
+}
+
+// Both leaders need private tails. With no spare pages, share only
+// the full page and include the remaining header rows in each prefill.
+func TestNestedPromptHeaderWithoutSparePage(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{seed: 2, pages: 2}, pages: [][]uint32{{0, 1}, nil, nil, nil},
+		refs: []int32{1, 1}, pageCache: make([]*metalCachedPage, 2),
+		stride: 4, tableHost: make([]float32, 16),
+	}
+	d := &batchedMetalDecoder{model: &Decoder{}, paged: p, minSharedRows: 8, firstPageRows: 31}
+	var running []*scheduledBatchRequest
+	for i, n := range []int{88, 88, 91, 91} {
+		seq := &metalBatchSequence{decoder: d, slot: i}
+		if i == 0 {
+			seq.length = 48
+		}
+		d.slots = append(d.slots, seq)
+		r := &scheduledBatchRequest{
+			history: make([]int, n+1), promptLen: n + 1, pos: seq.length,
+			reusePrompt: true, seq: seq, stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+		}
+		r.history[48] = i % 2
+		running = append(running, r)
+	}
+	var step batchIteration
+	if err := step.sharePromptPrefixes(d, running); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(step.prefillWait, []bool{true, true, false, false}) ||
+		step.metrics.PrefillTokensReused != 64 || !slices.Equal(p.refs, []int32{3, 1}) {
+		t.Fatalf("wait %v, reused %d, refs %v", step.prefillWait, step.metrics.PrefillTokensReused, p.refs)
+	}
+	for _, r := range running[2:] {
+		if r.pos != 32 || r.seq.Len() != 32 || r.stream.CachedPromptTokens() != 32 {
+			t.Fatalf("leader position %d, length %d, hit %d", r.pos, r.seq.Len(), r.stream.CachedPromptTokens())
+		}
+	}
+	step.build(running, 256, 256, 32, true, true, 256)
+	if len(step.groups) != 2 || len(step.groups[0]) != 59 || len(step.groups[1]) != 59 {
+		t.Fatalf("expected two 59-row prefills, got %v", step.groups)
 	}
 }

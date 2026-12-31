@@ -1626,6 +1626,10 @@ func TestDenseNestedColdHeader(t *testing.T) {
 	checkNestedPromptGroups(t, 64, false)
 }
 
+func TestDenseNestedPartialHeader(t *testing.T) {
+	checkNestedPromptGroups(t, 76, false)
+}
+
 func primeDenseHeader(t testing.TB, b *batchedMetalDecoder, ids []int) {
 	t.Helper()
 	tokens := make([]int32, len(ids))
@@ -1648,7 +1652,8 @@ func checkNestedPromptGroups(t *testing.T, header int, prime bool) {
 		t.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
 	}
 	b := openDenseReplayBatch(t, path, 8, 512)
-	for _, short := range []int{44, 56, 62, 80, 120} {
+	for _, length := range []int{44, 56, 62, 80, 120} {
+		short := length - header%metalKVPageTokens
 		var prompts [][]int
 		var cached []int
 		for i, extra := range []int{1, 3, 2, 1, 3, 0, 0, 2} {
@@ -2272,6 +2277,10 @@ func BenchmarkDenseNestedCachedHeader(b *testing.B) {
 	benchmarkDenseNestedPrompts(b, 2, 64, true)
 }
 
+func BenchmarkDenseNestedPartialHeader(b *testing.B) {
+	benchmarkDenseNestedPrompts(b, 2, 76, false)
+}
+
 func BenchmarkDenseNestedColdHeader(b *testing.B) {
 	benchmarkDenseNestedPrompts(b, 2, 64, false)
 }
@@ -2289,6 +2298,8 @@ func benchmarkDenseNestedPrompts(b *testing.B, groups, header int, prime bool) {
 		short int
 	}{{"second", 56}, {"third", 80}, {"fourth", 120}} {
 		b.Run(tc.name, func(b *testing.B) {
+			// Keep total prompt lengths fixed as the header moves inside a page.
+			short := tc.short - header%metalKVPageTokens
 			if prime {
 				primeDenseHeader(b, d, make([]int, header))
 			}
@@ -2302,7 +2313,7 @@ func benchmarkDenseNestedPrompts(b *testing.B, groups, header int, prime bool) {
 				seed += groups
 				var streams [clients]*BatchStream
 				for i := range streams {
-					p := make([]int, header+tc.short+i/groups+1)
+					p := make([]int, header+short+i/groups+1)
 					p[header], p[len(p)-1] = seed+i%groups, 13
 					if header > 0 && !prime {
 						p[0] = seed
@@ -2321,7 +2332,7 @@ func benchmarkDenseNestedPrompts(b *testing.B, groups, header int, prime bool) {
 				}
 				s.Close()
 				m := s.Metrics()
-				if m.PrefillTokens+m.PrefillTokensReused != uint64(clients*(header+tc.short)+clients*(clients/groups-1)/2) {
+				if m.PrefillTokens+m.PrefillTokensReused != uint64(clients*(header+short)+clients*(clients/groups-1)/2) {
 					b.Fatalf("unexpected row accounting: %+v", m)
 				}
 				rows += m.PrefillTokens
