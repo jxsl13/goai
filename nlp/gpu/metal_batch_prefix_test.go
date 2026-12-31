@@ -2490,13 +2490,23 @@ func TestMetalIdleReplaySibling(t *testing.T) {
 		{"aligned", header, 2, 0, false, false, true},
 		{"q8", header, 2, 0, true, false, true},
 		{"exact", header, 1, 0, false, false, false},
-		{"partial", header + 1, 2, 0, false, false, false},
+		{"partial", header + 1, 2, 0, false, false, true},
+		{"last row", header + metalKVPageTokens - 1, 2, 0, true, false, true},
+		{"short", metalKVPageTokens - 1, 2, 0, false, false, false},
+		{"partial exact", header + 1, 1, 0, false, false, false},
+		{"partial copy failure", header + 1, 2, 0, false, true, false},
+		{"no spare", header + 1, 2, 0, false, false, false},
+		{"byte limit", header + 1, 2, 0, false, false, false},
 		{"single snapshot", header, 2, 1, false, false, false},
 		{"disabled", header, 2, -1, false, false, false},
 		{"copy failure", header, 2, 0, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts := []MetalBatchOption{WithMetalKVPoolTokens(3 * 192)}
+			capacity := 3 * 192
+			if tc.name == "no spare" {
+				capacity = header + 2*metalKVPageTokens
+			}
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(capacity)}
 			if tc.q8 {
 				opts = append(opts, WithMetalKVQ8())
 			}
@@ -2521,28 +2531,46 @@ func TestMetalIdleReplaySibling(t *testing.T) {
 				t.Fatal("failed to park replay")
 			}
 			want := readPagedLogits(t, b, owner, 11)
-			owner.Release()
+			if tc.name == "no spare" {
+				defer owner.Release()
+			} else {
+				owner.Release()
+			}
 			first := b.NewSequenceForPrompt(ids)
 			defer first.Release()
 			if first.Len() != tc.length {
 				t.Fatalf("restored %d rows", first.Len())
 			}
 			before := len(b.paged.free)
+			if tc.name == "no spare" && before != 0 {
+				t.Fatal("expected a full page pool")
+			}
 			start := b.model.ops.newRecorder
 			if tc.fail {
 				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("no recorder") }
 			}
 			scheduler := BatchScheduler{cfg: BatchSchedulerConfig{MaxCheckpoints: tc.limit}}
+			if tc.name == "byte limit" {
+				scheduler.cfg.PromptCacheBytes = 2*b.snapshotBytes() + b.paged.layout.pageBytes - 1
+			}
 			req := &scheduledBatchRequest{history: ids, promptLen: len(ids), reusePrompt: true, stream: new(BatchStream)}
 			scheduler.configureSequence(req, first)
 			b.model.ops.newRecorder = start
+			tail := tc.length % metalKVPageTokens
+			if tc.save && tail != 0 {
+				before--
+			}
 			if len(b.paged.free) != before {
-				t.Fatal("checkpoint consumed a KV page")
+				t.Fatalf("free pages %d, want %d", len(b.paged.free), before)
 			}
 			var wantBytes int64
 			if tc.save {
 				wantBytes = b.snapshotBytes()
-				entry := b.paged.byHash[first.(*metalBatchSequence).cachedHash]
+				key := first.(*metalBatchSequence).cachedHash
+				if tail != 0 {
+					key = metalPrefixHash(key, ids[tc.length-tail:tc.length])
+				}
+				entry := b.paged.byHash[key]
 				if entry == nil || entry.kind != promptCheckpoint || entry.queued {
 					t.Fatal("missing prompt checkpoint or unexpected queue protection")
 				}
@@ -2562,6 +2590,84 @@ func TestMetalIdleReplaySibling(t *testing.T) {
 			}
 			if next.Len() != tc.length || !slices.Equal(readPagedLogits(t, b, next, 11), want) {
 				t.Fatalf("sibling did not resume correctly at %d", tc.length)
+			}
+		})
+	}
+}
+
+// A private snapshot already holds the correct state. The cache must
+// transfer that buffer once, and only after copying the writable page.
+func TestMetalPrivateReplaySibling(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	const end = 2*metalKVPageTokens - 1
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fail=%t", fail), func(t *testing.T) {
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, WithMetalKVPoolTokens(256))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			ids := make([]int, end+2)
+			tokens := make([]int32, end)
+			for i := range tokens {
+				ids[i] = 1 + i%29
+				tokens[i] = int32(ids[i])
+			}
+			ids[end] = 11
+			owner := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			// Block the spare-slot continuation path during admission.
+			holder := b.NewSequence()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{owner}, [][]int32{tokens}); err != nil {
+				t.Fatal(err)
+			}
+			owner.RememberPrompt(ids[:end])
+			state := b.prefixes[owner.slot].state.b
+			if state == nil {
+				t.Fatal("missing private snapshot")
+			}
+			want := readPagedLogits(t, b, owner, 11)
+			owner.RememberConsumed(ids[:end+1])
+			owner.Release()
+			ids[end] = 17
+			first := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			defer first.Release()
+			if first.Len() != end || !first.replayPrefix {
+				t.Fatal("private replay not selected")
+			}
+			holder.Release()
+			free := len(b.paged.free)
+			start := b.model.ops.newRecorder
+			if fail {
+				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("no recorder") }
+			}
+			first.rememberLivePrefix(ids[:end])
+			b.model.ops.newRecorder = start
+			slot := &b.prefixes[first.slot]
+			if int64(b.checkpointBytes) != b.snapshotBytes() {
+				t.Fatal("snapshot accounting changed")
+			}
+			if fail {
+				if slot.state.b != state || !slices.Equal(slot.prompt, ids[:end]) || len(b.paged.free) != free || b.paged.states.Len() != 0 {
+					t.Fatal("failed copy consumed private state or storage")
+				}
+				return
+			}
+			if slot.state.b != nil || len(slot.prompt) != 0 || b.paged.states.Len() != 1 || len(b.paged.free) != free-1 {
+				t.Fatal("incorrect branch ownership")
+			}
+			entry := b.paged.states.Front().Value.(*metalCachedPage)
+			if entry.state.b != state || entry.page == b.paged.pages[first.slot][1] {
+				t.Fatal("expected original snapshot and distinct tail")
+			}
+			readPagedLogits(t, b, first, 17)
+			sibling := b.NewSequenceForPrompt(append(slices.Clone(ids[:end]), 11))
+			defer sibling.Release()
+			if sibling.Len() != end || !slices.Equal(readPagedLogits(t, b, sibling, 11), want) {
+				t.Fatal("sibling logits changed")
 			}
 		})
 	}
