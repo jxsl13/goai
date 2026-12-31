@@ -149,7 +149,11 @@ func TestRoutedAMXTails(t *testing.T) {
 		t.Skip("physical M2 AMX is unavailable")
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	for _, shape := range [][3]int{{8, 64, 128}, {15, 128, 64}, {17, 65, 96}, {31, 64, 128}, {33, 256, 128}, {63, 128, 64}} {
+	for _, shape := range [][3]int{
+		{3, 128, 256}, {7, 65, 96}, {8, 64, 128}, {15, 128, 64},
+		{17, 65, 96}, {31, 64, 128}, {33, 256, 128}, {63, 128, 64},
+		{65, 128, 256}, {73, 768, 384}, {197, 64, 128}, {255, 256, 64},
+	} {
 		testWidenedMatMulBits(t, matmulWidenedF32AMX, shape[0], shape[1], shape[2])
 	}
 }
@@ -158,7 +162,7 @@ func TestRoutedAMXGradient(t *testing.T) {
 	if !bf16amx.Available() {
 		t.Skip("physical M2 AMX is unavailable")
 	}
-	for _, k := range []int{8, 9, 16, 23, 31} {
+	for _, k := range []int{3, 4, 5, 6, 7, 8, 9, 16, 23, 31} {
 		const m, n = 128, 64
 		a, b := widenedFixture(t, m, k, true, 13), widenedFixture(t, k, n, false, 31)
 		out := tensor.Full(tensor.F32, tensor.Shape{m, n}, -4)
@@ -181,7 +185,10 @@ func TestConcurrentAMXExpertPanels(t *testing.T) {
 	}
 	// Mix shapes and data across concurrent calls, including both sides
 	// of the 64K-element left panel limit.
-	for i, shape := range [][3]int{{128, 256, 128}, {256, 256, 64}, {272, 256, 64}, {128, 128, 256}, {96, 129, 128}} {
+	for i, shape := range [][3]int{
+		{128, 256, 128}, {256, 256, 64}, {272, 256, 64},
+		{71, 768, 384}, {193, 128, 64}, {128, 128, 256}, {96, 129, 128},
+	} {
 		t.Run(tensor.Shape(shape[:]).String(), func(t *testing.T) {
 			t.Parallel()
 			m, k, n := shape[0], shape[1], shape[2]

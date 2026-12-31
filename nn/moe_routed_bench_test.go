@@ -28,6 +28,8 @@ func BenchmarkRoutedMoE(b *testing.B) {
 		{128, 64, 128, 8, 8},
 		{256, 64, 128, 8, 6},
 		{128, 128, 256, 16, 16},
+		{128, 128, 256, 32, 2},
+		{144, 384, 768, 4, 2},
 	} {
 		name := fmt.Sprintf("t%d-d%d-e%d-k%d", tc.tokens, tc.dim, tc.experts, tc.k)
 		b.Run(name, func(b *testing.B) {
