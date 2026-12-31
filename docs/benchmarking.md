@@ -15,6 +15,41 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Expert matrix packing on Apple M2 Pro, 2026-12-31
+
+A 64-step allocation profile of the 16-expert dense training case attributed
+23% of allocated bytes to left matrix panels. Concurrent expert products
+exhausted the two shared buffers. Single FP32 AMX projections with up to
+512 output columns and 65536 padded left elements now reuse the existing
+Go pack pool. Each column worker still borrows its own right panel.
+The short serial path keeps its combined loan. Larger products and shared
+QKV retain their previous scratch policy.
+
+Median milliseconds and decimal MB allocated per FP32 forward and backward
+step on eight workers, including routing and all active gradients.
+
+| Tokens | Width | Experts | Top k | Before ms | After ms | Before MB | After MB | PyTorch ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 128 | 8 | 2 | 2.680 | 2.668 | 12.89 | 12.03 | 1.903 |
+| 512 | 128 | 64 | 2 | 6.750 | 6.697 | 42.58 | 43.28 | 8.139 |
+| 1024 | 64 | 128 | 2 | 6.686 | 6.666 | 35.77 | 36.29 | 9.567 |
+| 128 | 64 | 8 | 8 | 1.712 | 1.519 | 9.96 | 7.60 | 1.577 |
+| 256 | 64 | 8 | 6 | 2.462 | 2.378 | 13.33 | 12.41 | 1.954 |
+| 128 | 128 | 16 | 16 | 5.842 | 5.348 | 40.62 | 31.79 | 4.799 |
+
+Dense top-16 allocated 22% fewer bytes. The two largest sparse expert
+counts allocated 1–2% more. One-worker medians changed by less than 2%
+and PyTorch led all six there. Eager PyTorch 2.12.1 led three cases on
+eight workers. Another single-core benchmark was active on this shared
+machine, so small timing differences are inconclusive. All 720 GoAI
+outputs and gradients matched the baseline bitwise. Maximum absolute
+error against PyTorch was below 9.7e-8.
+
+Repeat the [routed combination procedure](#routed-expert-combination-on-apple-m2-pro-2026-12-31)
+with baseline `3a6c2cc82` and this revision, using the same six fixtures,
+eight alternating rounds and five steps per sample.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-expert-scratch-20261231/timings.csv)
+
 ## Routed expert combination on Apple M2 Pro, 2026-12-31
 
 The dense eight-expert training profile showed repeated scaling, scattering
