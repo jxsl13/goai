@@ -1389,6 +1389,13 @@ single-worker fits. Held-out probabilities differed from scikit-learn
 by less than 1.81e-7 across all cases.
 [Fit and probability benchmarks, errors and reproduction](internal/benchcompare/leadership/evidence/m2-softmax-20261231/README.md).
 
+Batching observations and reusing identical initial Hessian blocks
+reduced the M2 Pro 12-worker median for the 10000×32 fit from 8.54
+to 4.63 ms. In a separate comparison GoAI took 4.61 ms, L-BFGS
+11.00 ms and Newton-Cholesky 18.30 ms. At one worker L-BFGS still
+led on 2048×64 and 10000×32.
+[Paired fits, prediction controls and gradient checks](internal/benchcompare/leadership/evidence/m2-softmax-panels-20261231/README.md).
+
 ### Gaussian naive Bayes
 
 At 12 workers on M2 Pro, predicting probabilities for 1024 rows with
