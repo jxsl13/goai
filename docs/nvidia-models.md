@@ -261,3 +261,48 @@ across these four lengths and five short prompts. Verify IDs with
 the five short prompts with EOS enabled. Standalone SentencePiece
 decoding strips a dummy space. Raw unconstrained completions must
 preserve the space between the prompt and the first generated word.
+
+### Partial Metal tiles on Mini 4B
+
+At `e08149ee3`, tracing the single-stream decoder showed that a
+512-token request projected 511 prompt rows and reserved the last
+token for sampling. With 513 tokens the projection ran on 512 rows.
+The mixed-precision Metal Performance Shaders (MPS) path needs
+complete 64-row groups. A remainder previously sent the entire
+uncached product to the direct quantized kernels.
+
+On M2 Pro, reuse the bounded row-major FP16 expansion for complete
+groups of a 257–511 row projection and read the remaining 1–63 rows
+directly from Q4_K or Q6_K weights. This uses up to 64 MiB of
+temporary expansion storage per command buffer and leaves the
+persistent weight cache untouched. Larger weights keep the fallback.
+Widening the direct slices alone saved about 5% at 512 tokens.
+Lowering the transposed expansion threshold alone saved less than 1%.
+
+Repeat the single-slot server protocol above on the same M2 Pro.
+Warm each process with 32 rows, cycle the token IDs from
+`BenchmarkNemotronMiniPrefill`, and launch baseline, candidate,
+candidate, baseline. These are medians of two observations per
+version. The aligned 513-token control gives a sense of run variability.
+
+| Prompt tokens | Baseline ms | Revised ms |
+| --- | ---: | ---: |
+| 258 | 412.4 | 383.7 |
+| 320 | 448.7 | 427.6 |
+| 384 | 534.4 | 508.1 |
+| 420 | 614.6 | 534.0 |
+| 450 | 660.9 | 560.3 |
+| 480 | 670.1 | 592.1 |
+| 500 | 710.4 | 615.1 |
+| 512 | 710.8 | 626.6 |
+| 513 | 626.7 | 618.0 |
+
+For correctness, cycle three prompts about counting words, capitals
+and right triangles. Use lengths 257, 258, 288, 320, 350, 384, 420,
+448, 450, 480, 500, 512 and 513. With eight greedy tokens per request,
+Mini 4B, Phi-4 Mini Instruct, Qwen3 4B Instruct 2507 and Granite 4.2
+3B Q4_K_M matched the baseline on all 416 IDs and completion strings.
+Mini also matched llama-server 10566 on all 104 IDs and strings.
+These checks cover sampled outputs. MPS and the direct kernels can
+round logits differently. Run the per-tile CPU comparison on M2 Pro
+with `go test ./backend/metal -run '^TestMappedBatchProjectionCacheTail$' -v`.

@@ -2179,6 +2179,15 @@ Compare complete output and response time in both cases.
      bytes with the same EOS policy.
      [Mini 4B transformer prefill](nvidia-models.md#mini-4b-transformer-prefill).
 
+211. Trace the actual matrix row count before sweeping a Metal tile
+     boundary. A reserved sampling token shifts the boundary by one.
+     Compare equal inputs with only the direct slice width changed,
+     only the expansion threshold changed and only the incomplete
+     group handled separately. Check the last group independently
+     against CPU output. Include an aligned control and verify cache
+     hits, misses and retained bytes after a second dispatch.
+     [Partial Metal tiles on Mini 4B](nvidia-models.md#partial-metal-tiles-on-mini-4b).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

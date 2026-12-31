@@ -9876,10 +9876,10 @@ static bool recorder_bf16_prefill(void *rec, void *x, void *weights, size_t offs
 static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t offset,
                                           void *out, int m, int k, int n, uint16_t type, bool retain, bool allowHalf) {
     // Mixed-type MPS products can return non-finite values on partial
-    // 64-row tiles. For large cached batches, project the tail directly
+    // 64-row tiles. For large M2 Pro batches, project the tail directly
     // from the quantized weights and keep MPS on complete tiles.
     const int tail = m % 64;
-    if (tail && (!gDeviceIsM2Pro || !allowHalf || !retain || m <= 256 || m > 512 || !wcache_limit())) return false;
+    if (tail && (!gDeviceIsM2Pro || !allowHalf || m <= 256 || m > 512 || (retain && !wcache_limit()))) return false;
     if (!m2Sources[M2Prefill] || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
     unsigned q6 = type == 14;
     static dispatch_once_t init[2];
@@ -9897,7 +9897,9 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
     int needsFill = 1;
     GOAIWeightExpansion *entry = retain ? wcache_lookup(cmd, source, bytes, offset, true, &needsFill) : nil;
-    if (!entry && (tail || m < 96 || bytes > (64u << 20))) return false;
+    // Keep the cached fallback on a miss. Scratch projections reuse the
+    // same bounded expansion as aligned prompts, with separate tail storage.
+    if (!entry && ((tail && retain) || m < 96 || bytes > (64u << 20))) return false;
     id<MTLBuffer> expanded = entry.buffer ?: recorder_prefill_scratch(rec, M2ExpandWeight, bytes);
     if (!expanded) return false;
     if (needsFill) {

@@ -19,7 +19,7 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
 		t.Skip("requires Apple M2")
 	}
-	testMappedBatchProjectionCache(t, 64, 512, "qmatmul.wide.expand")
+	testMappedBatchProjectionCache(t, 64, 512, "qmatmul.wide.expand", true)
 }
 
 func TestMappedBatchProjectionCacheTail(t *testing.T) {
@@ -29,7 +29,8 @@ func TestMappedBatchProjectionCacheTail(t *testing.T) {
 	}
 	for _, rows := range []int{257, 288, 319, 420, 511} {
 		t.Run(fmt.Sprint(rows), func(t *testing.T) {
-			testMappedBatchProjectionCache(t, rows, 512, "qmatmul.wide.expand")
+			t.Run("cached", func(t *testing.T) { testMappedBatchProjectionCache(t, rows, 512, "qmatmul.wide.expand", true) })
+			t.Run("scratch", func(t *testing.T) { testMappedBatchProjectionCache(t, rows, 512, "qmatmul.wide.expand", false) })
 		})
 	}
 }
@@ -38,10 +39,10 @@ func TestMappedBatchProjectionCacheFallback(t *testing.T) {
 	requireMetalProfile(t)
 	// A width not divisible by eight forces the transposed expansion,
 	// including on devices that support mixed-type matrix products.
-	testMappedBatchProjectionCache(t, 256, 516, "dequant.")
+	testMappedBatchProjectionCache(t, 256, 516, "dequant.", true)
 }
 
-func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string) {
+func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string, retain bool) {
 	t.Helper()
 	const k = 256
 	expandedBytes := n * k * 2
@@ -86,7 +87,7 @@ func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string)
 					t.Fatal(err)
 				}
 				defer r.Free()
-				r.(interface{ SetBatchWeightCache(bool) }).SetBatchWeightCache(true)
+				r.(interface{ SetBatchWeightCache(bool) }).SetBatchWeightCache(retain)
 				if err := r.QMatMulResident(x, w, out, rows); err != nil {
 					t.Fatal(err)
 				}
@@ -105,7 +106,11 @@ func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string)
 				if rows%64 != 0 && tails != 1 {
 					t.Fatalf("run %d: tail dispatches=%d, want 1", run, tails)
 				}
-				if fills != 1-run || trace.OmittedMPS != 1 {
+				wantFills := 1
+				if retain {
+					wantFills -= run
+				}
+				if fills != wantFills || trace.OmittedMPS != 1 {
 					t.Fatalf("run %d: expansion dispatches=%d, GEMMs=%d", run, fills, trace.OmittedMPS)
 				}
 				if err := out.DownloadF32(got); err != nil {
@@ -133,7 +138,11 @@ func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string)
 				}
 			}
 			hits, misses, bytes := metal.WeightCacheStats()
-			if hits != 1 || misses != 1 || bytes != float64(expandedBytes) {
+			if !retain {
+				if hits != 0 || misses != 0 || bytes != 0 {
+					t.Fatalf("scratch projection touched cache: hits=%d misses=%d bytes=%.0f", hits, misses, bytes)
+				}
+			} else if hits != 1 || misses != 1 || bytes != float64(expandedBytes) {
 				t.Fatalf("cache hits=%d misses=%d bytes=%.0f", hits, misses, bytes)
 			}
 			if err := w.Close(); err != nil {
