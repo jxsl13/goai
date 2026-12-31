@@ -2066,6 +2066,12 @@ Compare complete output and response time in both cases.
      prompt tree, then compare the earliest and last first
      responses with requests arriving over HTTP.
      [Nested groups behind a cold header](perf-notes-calibration.md#nested-groups-behind-a-cold-header).
+192. Separate the cost of reading active KV from finding and
+     loading cold pages. Give the first experiment the correct
+     pages for free. Replay the entire question under the same
+     policy to catch answer leakage through hidden states. Budget
+     both average and refresh-step latency before adding storage.
+     [HorizonKV feasibility on M2 Pro](perf-notes-horizonkv.md).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
