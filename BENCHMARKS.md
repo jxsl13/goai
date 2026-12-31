@@ -1474,6 +1474,14 @@ centers agreed to 1.1e-14. Two capped runs had different labels due to
 scikit-learn's final reassignment.
 [Timing logs, memory and capped-run inertia differences](internal/benchcompare/leadership/evidence/m2-lloyd-20261231/README.md).
 
+Batched nearest-center selection and ordered parallel centroid sums
+reduced the 12-worker median for 16384×32 with 32 centers from 22.47
+to 13.17 ms on M2 Pro. In the separate comparison GoAI took 13.90 ms
+against 38.77 ms for Lloyd and 53.57 ms for Elkan. GoAI led both
+solvers on all ten fixtures at one and 12 workers. Two capped runs
+still differed in final reassignment.
+[Paired fits, memory costs and label comparisons](internal/benchcompare/leadership/evidence/m2-lloyd-tiles-20261231/README.md).
+
 ### DBSCAN neighborhood search
 
 Streaming dense neighborhoods reduced allocation traffic on a 4096×8
