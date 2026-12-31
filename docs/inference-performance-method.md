@@ -2207,6 +2207,14 @@ Compare complete output and response time in both cases.
      startup cost and whether the measurement was provisional.
      [Batched Mini 4B on Metal](nvidia-models.md#batched-mini-4b-on-metal).
 
+214. Before attributing timing drift to GPU contention, verify the
+     workload at both ends of the run. For screened output heads,
+     compare the exact candidate count and winner per step in a
+     separate diagnostic pass. Repeat with a fresh history. Measure
+     process readiness independently of the stored calibration
+     duration and include provisional runs in launch totals.
+     [Repeatable drift checks](perf-notes-calibration.md#repeatable-drift-checks-for-screened-output-heads).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

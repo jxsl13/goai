@@ -119,7 +119,24 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 	grid := cfg.grid(contextLimit, run.poolPages)
 	initial.weightNanos = max(initial.weightNanos, float64(time.Millisecond))
 	fit := initial
+	// Positioning over uncomputed KV is sufficient for the cost grid.
+	// A screened head, however, can rescore a different number of logits
+	// once those pages hold earlier probe results. Start its drift checks
+	// with identical empty histories and keep them out of the cost fit.
 	anchor := grid[0]
+	var opening time.Duration
+	if d, ok := dec.(interface{ needsEmptyCalibrationAnchor() bool }); ok && d.needsEmptyCalibrationAnchor() && anchor.position > 0 {
+		empty := calibrationPoint{streams: 1}
+		estimate := initial.StepTime(1, anchor.kvTokens())
+		// Leave room for the first grid point and a closing measurement.
+		if run.hasSamples(estimate, 3*calibrationSteps) {
+			anchor = empty
+			opening, err = run.decode(anchor, estimate)
+			if err != nil {
+				return cal, err
+			}
+		}
+	}
 	cal.Decode = make([]DecodeTiming, len(grid))
 	for i, point := range grid {
 		cal.Decode[i] = DecodeTiming{Streams: point.streams, KVTokens: point.kvTokens(), Estimated: true}
@@ -159,7 +176,7 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 	}
 	run.deadline = deadline
 	if hasPrefill {
-		if err := run.prompts(&cal, prefiller, cfg.Capacity, contextLimit, fit.StepTime(1, anchor.kvTokens())); err != nil {
+		if err := run.prompts(&cal, prefiller, cfg.Capacity, contextLimit, fit.StepTime(1, grid[0].kvTokens())); err != nil {
 			return cal, err
 		}
 	}
@@ -177,6 +194,9 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 		return cal, err
 	}
 	first := cal.Decode[0].Step
+	if anchor != grid[0] {
+		first = opening
+	}
 	if cfg.GPUUtilization != nil {
 		cal.GPUUtilizationAfter = cfg.GPUUtilization()
 	}
@@ -191,6 +211,7 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 		}
 		cal.Provisional = again == 0 || calibrationDrift(first, again) > calibrationWarmed
 	}
+	cal.Provisional = cal.Provisional || cal.Decode[0].Estimated
 	fillCalibrationEstimates(cal.Decode, fit, cfg.Progress)
 	return cal, ctx.Err()
 }

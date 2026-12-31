@@ -663,3 +663,57 @@ func TestCalibrateWidePromptFirst(t *testing.T) {
 		})
 	}
 }
+
+// An uncomputed prefix can contain KV left by other measurements. A
+// screened output projection then has less work on a second visit.
+type screenedCalibrationDecoder struct {
+	scriptedCalibrationDecoder
+	positions []int
+}
+
+func (*screenedCalibrationDecoder) needsEmptyCalibrationAnchor() bool { return true }
+
+func (d *screenedCalibrationDecoder) AdvanceUncomputed(seq gpudecode.BatchSequence, pos int) error {
+	d.positions = append(d.positions, pos)
+	return d.scriptedCalibrationDecoder.AdvanceUncomputed(seq, pos)
+}
+
+func (d *screenedCalibrationDecoder) Decode(active []gpudecode.BatchSequence, tokens []int32) ([]int32, error) {
+	pos := active[0].Len()
+	if pos >= calibrationSteps && slices.Contains(d.positions[:len(d.positions)-1], d.positions[len(d.positions)-1]) {
+		d.now = d.now.Add(-5 * time.Millisecond)
+	}
+	return d.scriptedCalibrationDecoder.Decode(active, tokens)
+}
+
+func TestScreenedCalibrationAnchor(t *testing.T) {
+	for _, drift := range []time.Duration{0, 3 * time.Millisecond} {
+		t.Run(drift.String(), func(t *testing.T) {
+			dec := new(screenedCalibrationDecoder)
+			cfg := CalibrationConfig{Capacity: 1, Progress: func(p DecodeTiming) {
+				if p.KVTokens > 512 {
+					dec.drift = drift
+				}
+			}}
+			cal, err := calibrate(t.Context(), dec, cfg, func() time.Time { return dec.now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(dec.positions, []int{0, 512 - calibrationMid, 16384 - calibrationMid, 0}) || dec.active != 0 {
+				t.Fatalf("probe positions %v, live %d", dec.positions, dec.active)
+			}
+			if cal.Provisional != (drift != 0) || len(cal.Decode) != 2 || cal.Decode[0].Estimated || cal.Decode[0].Step != scriptedCalibrationTime(1, 512) {
+				t.Fatalf("calibration %+v", cal)
+			}
+		})
+	}
+}
+
+func TestScreenedCalibrationShortBudget(t *testing.T) {
+	dec := new(screenedCalibrationDecoder)
+	cfg := CalibrationConfig{Capacity: 1, Budget: 600 * time.Millisecond, InitialCost: FitDecodeCost(nil, float64(20*time.Millisecond), 0)}
+	cal, err := calibrate(t.Context(), dec, cfg, func() time.Time { return dec.now })
+	if err != nil || len(dec.positions) == 0 || dec.positions[0] != 512-calibrationMid || cal.Decode[0].Estimated || cal.Duration > cfg.Budget {
+		t.Fatalf("positions %v calibration %+v, error %v", dec.positions, cal, err)
+	}
+}

@@ -94,3 +94,7 @@ func (d *Decoder) recordGreedyLogits(r recorder, normalized, logits buffer, rows
 	}
 	return true, path.GreedyLogits(normalized, d.headScreen, logits, rows)
 }
+
+func (b *batchedMetalDecoder) needsEmptyCalibrationAnchor() bool {
+	return b.model.headScreen != nil
+}
