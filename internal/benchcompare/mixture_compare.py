@@ -31,11 +31,12 @@ def compare(args, directory):
     env = dict(os.environ, GOAI_MIXTURE_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, "-test.run=^TestExportMixture$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
+    bench = "MixtureCombined" if args.combined else "MixtureWorkload"
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkMixtureWorkload$",
+        [args.binary, "-test.run=^$", f"-test.bench=^Benchmark{bench}$",
          "-test.benchtime=100ms", f"-test.count={args.rounds}"], text=True, env=env)
     times = {}
-    pattern = r"^BenchmarkMixtureWorkload/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    pattern = rf"^Benchmark{bench}/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     for case, op, ns in re.findall(pattern, raw, re.M):
         times.setdefault((case, op), []).append(float(ns))
 
@@ -73,6 +74,27 @@ def compare(args, directory):
             model.precisions_cholesky_ = np.stack([
                 solve_triangular(np.linalg.cholesky(c), np.eye(d), lower=True).T
                 for c in model.covariances_])
+        if args.combined:
+            # Use sklearn's internal one-pass calculation to avoid
+            # evaluating the same densities in three public calls.
+            def combined():
+                logp, log_resp = model._estimate_log_prob_resp(query)
+                post = np.exp(log_resp, out=log_resp)
+                return logp, post, post.argmax(axis=1)
+
+            (logp, post, winners), ns = measure(combined, args.rounds)
+            np.testing.assert_array_equal(labels, winners)
+            np.testing.assert_allclose(scores, logp, rtol=1e-9, atol=1e-9)
+            np.testing.assert_allclose(prob.reshape(q, k), post, rtol=1e-9, atol=1e-9)
+            err = max(np.max(np.abs(scores - logp)), np.max(np.abs(prob.reshape(q, k) - post)))
+            for op in ("allocate", "reuse"):
+                samples = times[name, op]
+                if len(samples) != args.rounds:
+                    raise ValueError(f"missing samples for {name} {op}")
+                writer.writerow([name, op, args.workers, median(samples), ns, err, iters,
+                                 model.n_iter_, scores.mean(), fitted_ll])
+            continue
+
         for op, actual, run in [("fit", None, None),
                                 ("score", scores, lambda: model.score_samples(query)),
                                 ("proba", prob.reshape(q, k), lambda: model.predict_proba(query)),
@@ -97,6 +119,8 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--combined", action="store_true",
+                        help="compare all three outputs in a single density pass")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
         compare(args, Path(tmp))

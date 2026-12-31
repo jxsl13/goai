@@ -16,6 +16,7 @@ import (
 // single-column twin. Every element is overwritten before use.
 type gmmScratch struct {
 	tile []float64
+	logW []float64
 	lr   []float64
 	y4   [4][]float64
 	y    []float64
@@ -325,7 +326,7 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 	logW := make([]float64, k)
 	ll := make([]float64, n)
 	for iter := 1; iter <= m.cfg.maxIter; iter++ {
-		m.evaluate(x, logW, ll, resp, nil)
+		m.evaluate(x, logW, gmmOutputs{scores: ll, rows: resp})
 		// Keep the reduction in input order, independent of worker count.
 		var total float64
 		for _, v := range ll {
@@ -356,57 +357,85 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 	return nil
 }
 
-// evaluate computes the requested outputs in one density pass. Each worker
-// reuses a short block of log probabilities across all its samples.
-// Weights are public and may have changed since the preceding call.
-func (m *GaussianMixture) evaluate(x [][]float64, logW, ll []float64, resp [][]float64, labels []int) {
-	k := m.cfg.k
-	for c := range logW {
-		logW[c] = math.Log(m.Weights[c])
-	}
-	diag := m.cfg.covariance == GMMDiag
-	work := func(lo, hi int) {
-		sc := getGMMScratch(k, m.nFeat)
-		defer putGMMScratch(sc)
-		finish := func(i int, lr []float64) {
-			if labels != nil {
-				labels[i] = gmmLabel(lr)
-				return
-			}
-			var dst []float64
-			if resp != nil {
-				dst = resp[i]
-			}
-			norm := gmmNormalize(dst, lr, ll != nil)
-			if ll != nil {
-				ll[i] = norm
-			}
-		}
+// gmmOutputs can target the training rows or the caller's flat buffer.
+type gmmOutputs struct {
+	scores        []float64
+	rows          [][]float64
+	probabilities []float64
+	labels        []int
+}
 
-		i := m.evaluateBlocks(x, lo, hi, logW, sc, finish)
-		lr := sc.lr
-		for ; i < hi; i++ {
-			if diag {
-				m.logGaussianDiagBatch(x[i], lr)
-			} else {
-				m.logGaussianFullBatch(x[i], lr, sc.y4, sc.y)
-			}
-			for c := range k {
-				lr[c] = logW[c] + lr[c]
-			}
-			finish(i, lr)
-		}
+// Weights are public. Read them once per call, even on a scratch hit.
+func (m *GaussianMixture) logWeights(dst []float64) {
+	for c := range dst {
+		dst[c] = math.Log(m.Weights[c])
 	}
+}
+
+// Evaluate all requested outputs in one density pass. A serial call can
+// borrow the worker's log weights. Parallel evaluation shares one copy.
+func (m *GaussianMixture) evaluate(x [][]float64, logW []float64, out gmmOutputs) {
+	k := m.cfg.k
 	workPerRow := m.nFeat * k
-	if !diag {
+	if m.cfg.covariance != GMMDiag {
 		workPerRow *= m.nFeat
 	}
 	if len(x) < 32 || len(x)*workPerRow < 1<<15 || runtime.GOMAXPROCS(0) == 1 {
-		work(0, len(x))
+		m.evaluateRange(x, 0, len(x), nil, out)
 		return
 	}
-	// Align every worker boundary to a complete eight-row density block.
-	parallel.Rows((len(x)+7)/8, func(lo, hi int) { work(8*lo, min(8*hi, len(x))) })
+	if logW == nil {
+		logW = make([]float64, k)
+	}
+	m.logWeights(logW)
+	parallel.Rows((len(x)+7)/8, func(lo, hi int) { m.evaluateRange(x, 8*lo, min(8*hi, len(x)), logW, out) })
+}
+
+func (m *GaussianMixture) evaluateRange(x [][]float64, lo, hi int, logW []float64, out gmmOutputs) {
+	k := m.cfg.k
+	sc := getGMMScratch(k, m.nFeat)
+	defer putGMMScratch(sc)
+	if logW == nil {
+		sc.logW = gmmFit(sc.logW, k)
+		logW = sc.logW
+		m.logWeights(logW)
+	}
+	finish := func(i int, lr []float64) {
+		var dst []float64
+		switch {
+		case out.rows != nil:
+			dst = out.rows[i]
+		case out.probabilities != nil:
+			dst = out.probabilities[i*k:][:k]
+		case out.labels != nil:
+			if out.scores == nil {
+				out.labels[i] = gmmLabel(lr)
+				return
+			}
+			// The normalized row is needed only until the label is chosen.
+			dst = lr
+		}
+		norm := gmmNormalize(dst, lr, out.scores != nil)
+		if out.scores != nil {
+			out.scores[i] = norm
+		}
+		if out.labels != nil {
+			out.labels[i] = gmmArgmax(dst)
+		}
+	}
+	i := m.evaluateBlocks(x, lo, hi, logW, sc, finish)
+	lr := sc.lr
+	for ; i < hi; i++ {
+		if m.cfg.covariance == GMMDiag {
+			m.logGaussianDiagBatch(x[i], lr)
+		} else {
+			m.logGaussianFullBatch(x[i], lr, sc.y4, sc.y)
+		}
+		for c := range k {
+			lr[c] = logW[c] + lr[c]
+		}
+		finish(i, lr)
+	}
 }
 
 // Ordering by log probability saves exponentiation. Near ties can round
@@ -429,7 +458,11 @@ func gmmLabel(lr []float64) int {
 		return best
 	}
 	gmmNormalize(lr, lr, false)
-	best = 0
+	return gmmArgmax(lr)
+}
+
+func gmmArgmax(lr []float64) int {
+	best := 0
 	for c, v := range lr {
 		if v > lr[best] {
 			best = c
@@ -787,20 +820,48 @@ func (m *GaussianMixture) logGaussianDiagBatch(x []float64, ld []float64) {
 	}
 }
 
+// EvaluateInto computes [GaussianMixture.ScoreSamples], [GaussianMixture.PredictProba]
+// and [GaussianMixture.Predict] in one pass. Pass nil for any unwanted
+// output. Scores and labels have one entry per input row. Probabilities
+// have len(x)*len(m.Weights) entries in row-major component order.
+// The destinations must be disjoint from one another, the input and the
+// model. Validation errors leave all destinations unchanged.
+func (m *GaussianMixture) EvaluateInto(scores, probabilities []float64, labels []int, x [][]float64) error {
+	if err := m.validatePrediction(x, "EvaluateInto"); err != nil {
+		return err
+	}
+	n, k := len(x), m.cfg.k
+	if scores != nil && len(scores) != n {
+		return fmt.Errorf("classic: gmm EvaluateInto scores length %d, want %d", len(scores), n)
+	}
+	if labels != nil && len(labels) != n {
+		return fmt.Errorf("classic: gmm EvaluateInto labels length %d, want %d", len(labels), n)
+	}
+	if probabilities != nil && (len(probabilities)%k != 0 || len(probabilities)/k != n) {
+		return fmt.Errorf("classic: gmm EvaluateInto needs %d rows of %d probabilities", n, k)
+	}
+	if scores == nil && probabilities == nil {
+		if labels == nil {
+			return nil
+		}
+		if k == 1 {
+			clear(labels)
+			return nil
+		}
+	}
+	m.evaluate(x, nil, gmmOutputs{scores: scores, probabilities: probabilities, labels: labels})
+	return nil
+}
+
 // ScoreSamples returns the per-sample log-likelihood log p(x_n) for each row of
 // X, matching sklearn's score_samples. It returns an error before Fit or
 // on a feature-count mismatch.
 func (m *GaussianMixture) ScoreSamples(x [][]float64) ([]float64, error) {
-	if !m.fitted {
-		return nil, fmt.Errorf("classic: gmm ScoreSamples before Fit")
-	}
-	for _, row := range x {
-		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: gmm ScoreSamples feature mismatch: got %d want %d", len(row), m.nFeat)
-		}
+	if err := m.validatePrediction(x, "ScoreSamples"); err != nil {
+		return nil, err
 	}
 	out := make([]float64, len(x))
-	m.evaluate(x, make([]float64, m.cfg.k), out, nil, nil)
+	m.evaluate(x, nil, gmmOutputs{scores: out})
 	return out, nil
 }
 
@@ -821,22 +882,22 @@ func (m *GaussianMixture) Score(x [][]float64) (float64, error) {
 // that each sample belongs to each component — as an [n][K] matrix. It errors
 // on a feature-count mismatch or before Fit.
 func (m *GaussianMixture) PredictProba(x [][]float64) ([][]float64, error) {
-	if err := m.validatePrediction(x); err != nil {
+	if err := m.validatePrediction(x, "PredictProba"); err != nil {
 		return nil, err
 	}
 	k := m.cfg.k
 	out := gmmRows(len(x), k)
-	m.evaluate(x, make([]float64, k), nil, out, nil)
+	m.evaluate(x, nil, gmmOutputs{rows: out})
 	return out, nil
 }
 
-func (m *GaussianMixture) validatePrediction(x [][]float64) error {
+func (m *GaussianMixture) validatePrediction(x [][]float64, method string) error {
 	if !m.fitted {
-		return fmt.Errorf("classic: gmm PredictProba before Fit")
+		return fmt.Errorf("classic: gmm %s before Fit", method)
 	}
 	for _, row := range x {
 		if len(row) != m.nFeat {
-			return fmt.Errorf("classic: gmm PredictProba feature mismatch: got %d want %d", len(row), m.nFeat)
+			return fmt.Errorf("classic: gmm %s feature mismatch: got %d want %d", method, len(row), m.nFeat)
 		}
 	}
 	return nil
@@ -846,14 +907,14 @@ func (m *GaussianMixture) validatePrediction(x [][]float64) error {
 // (a hard label in [0,K)). Ties go to the lowest component index. It errors on
 // a feature-count mismatch or before Fit.
 func (m *GaussianMixture) Predict(x [][]float64) ([]int, error) {
-	if err := m.validatePrediction(x); err != nil {
+	if err := m.validatePrediction(x, "Predict"); err != nil {
 		return nil, err
 	}
 	out := make([]int, len(x))
 	if m.cfg.k == 1 {
 		return out, nil
 	}
-	m.evaluate(x, make([]float64, m.cfg.k), nil, nil, out)
+	m.evaluate(x, nil, gmmOutputs{labels: out})
 	return out, nil
 }
 
@@ -939,9 +1000,9 @@ func gmmNormalize(dst, src []float64, needLog bool) float64 {
 		return mx
 	}
 	if dst == nil {
-		return mx + math.Log(simd.ExpSumF64(src, src, mx))
+		return mx + math.Log(gmmExpSum(src, src, mx))
 	}
-	sum := simd.ExpSumF64(dst, src, mx)
+	sum := gmmExpSum(dst, src, mx)
 	inv := 1 / sum
 	for c := range dst {
 		dst[c] *= inv
@@ -1000,3 +1061,28 @@ func gmmKMeansPP(x [][]float64, k int, seed int64) [][]float64 {
 	}
 	return centers
 }
+
+// exp(-746) is below half the smallest positive float64. Widely
+// separated mixtures often have only a few surviving components.
+// Test the endpoints to avoid an extra scan on dense rows.
+func gmmExpSum(dst, src []float64, mx float64) float64 {
+	// A finite gap this large selects the ordered scalar fallback even
+	// with experimental ARM64 SIMD. Other architectures can reduce in
+	// a different order, so leave their dispatch unchanged.
+	if runtime.GOARCH == "arm64" && len(src) >= 8 && (gmmUnderflows(src[0]-mx) || gmmUnderflows(src[len(src)-1]-mx)) {
+		var sum float64
+		for i, v := range src {
+			delta := v - mx
+			var e float64
+			if !(delta < -746) {
+				e = math.Exp(delta)
+			}
+			dst[i] = e
+			sum += e
+		}
+		return sum
+	}
+	return simd.ExpSumF64(dst, src, mx)
+}
+
+func gmmUnderflows(x float64) bool { return x < -746 && !math.IsInf(x, -1) }

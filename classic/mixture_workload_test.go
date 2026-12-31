@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -117,6 +118,20 @@ func TestExportMixture(t *testing.T) {
 		labels, err := m.Predict(q)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Require the single-pass outputs to match all three public calls
+		// before the external driver times either version.
+		a, b, l := make([]float64, tc.q), make([]float64, tc.q*tc.k), make([]int, tc.q)
+		if err := m.EvaluateInto(a, b, l, q); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(a, scores) || !slices.Equal(l, labels) {
+			t.Fatalf("%s combined scores or labels differ", tc.name)
+		}
+		for i, row := range prob {
+			if !slices.Equal(row, b[i*tc.k:][:tc.k]) {
+				t.Fatalf("%s combined probabilities differ at %d", tc.name, i)
+			}
 		}
 		f, err := os.Create(filepath.Join(dir, tc.name+".bin"))
 		if err != nil {

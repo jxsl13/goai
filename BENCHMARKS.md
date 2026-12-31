@@ -1531,6 +1531,13 @@ the eight-step cap. Scikit-learn led on the single-worker diagonal
 fits.
 [Grouped updates, repeat measurements and held-out likelihoods](internal/benchcompare/leadership/evidence/m2-mixture-groups-20261231/README.md).
 
+GaussianMixture.EvaluateInto computes scores, probabilities and labels
+in one density pass. On M2 Pro, the 1024-query full-covariance case
+with 64 features took 113 µs with 12 workers and fresh outputs,
+versus 315 µs for three separate calls. A separate comparison took
+113 µs in GoAI and 558 µs using scikit-learn's single-pass routine.
+[Mixture evaluation, output reuse and accuracy](internal/benchcompare/leadership/evidence/m2-mixture-eval-20261231/README.md).
+
 ### One-row predictions
 
 On M2 Pro, GoAI answered single-row requests 1,138–1,362× faster than

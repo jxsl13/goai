@@ -39,7 +39,19 @@ func (m *GaussianMixture) logJoint8(rows [][]float64, logW, work []float64) []fl
 	const log2pi = 1.8378770664093453
 	dlog2pi := float64(d) * log2pi
 	var q [8]float64
-	for c := range k {
+	c := 0
+	if m.cfg.covariance == GMMDiag {
+		var pair [16]float64
+		for ; c+2 <= k; c += 2 {
+			a, b := m.Means[c][:d], m.Means[c+1][:d]
+			gmmDiagPair(&x[0], &a[0], &b[0], &m.invCov[c][0], &m.invCov[c+1][0], &pair[0], d)
+			for r := range 8 {
+				out[r*k+c] = logW[c] + (-0.5*(dlog2pi+pair[r]) - m.logDetHalf[c])
+				out[r*k+c+1] = logW[c+1] + (-0.5*(dlog2pi+pair[r+8]) - m.logDetHalf[c+1])
+			}
+		}
+	}
+	for ; c < k; c++ {
 		mean := m.Means[c][:d]
 		if m.cfg.covariance == GMMDiag {
 			gmmQuad8(&x[0], &mean[0], &m.invCov[c][0], nil, nil, &q[0], d)
@@ -54,3 +66,6 @@ func (m *GaussianMixture) logJoint8(rows [][]float64, logW, work []float64) []fl
 	}
 	return out
 }
+
+//go:noescape
+func gmmDiagPair(x, a, b, invA, invB, quad *float64, d int)
