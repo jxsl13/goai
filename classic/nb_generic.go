@@ -10,3 +10,5 @@ func nbVariances(_ [][]float64, _ []int, _, _ [][]float64, _, _ []float64, lo, _
 func nbScore4(x [][]float64, theta, norm, inv []float64, prior float64) [4]float64 {
 	return nbScalar4(x, theta, norm, inv, prior)
 }
+
+func (m *GaussianNB) scoreTiles(_, _ [][]float64, _ []int, first, _ int) int { return first }

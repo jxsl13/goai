@@ -1,0 +1,100 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     457	   1221147 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     313	   1895118 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     319	   1868300 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     316	   1918503 ns/op	  109296 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     486	   1241568 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     300	   1924191 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     325	   1839653 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     319	   1875731 ns/op	  109296 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     502	   1187652 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     310	   1921947 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     316	   1912790 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     310	   1930467 ns/op	  109296 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     496	   1197382 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     308	   1954813 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     320	   1851572 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     320	   1878968 ns/op	  109296 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     498	   1184206 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     319	   1869708 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     326	   1839585 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     319	   1876579 ns/op	  109296 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     502	   1182335 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     319	   1871638 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     325	   1842094 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     318	   1880189 ns/op	  109296 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     504	   1189408 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     318	   1875483 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     324	   1851261 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     318	   1882074 ns/op	  109296 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     504	   1182818 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     319	   1870045 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     326	   1836204 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     319	   1875155 ns/op	  109296 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     501	   1183908 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     318	   1873843 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     325	   1839865 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     319	   1878869 ns/op	  109296 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBWorkload/pixels/fit         	     505	   1209461 ns/op	  285360 B/op	       8 allocs/op
+BenchmarkNBWorkload/pixels/labels      	     302	   1980599 ns/op	    8304 B/op	       2 allocs/op
+BenchmarkNBWorkload/pixels/joint       	     306	   1950630 ns/op	  109296 B/op	       3 allocs/op
+BenchmarkNBWorkload/pixels/proba       	     301	   1995232 ns/op	  109296 B/op	       3 allocs/op
+PASS
