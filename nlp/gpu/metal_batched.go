@@ -327,7 +327,8 @@ type metalBatchSequence struct {
 	length       int
 	mtp          *metalMTPSlot
 	shiftState   metalBlockCheckpoint // private to this live request
-	livePrefix   bool                 // admitted from the slot’s live recurrent state
+	livePrefix   bool                 // admitted from a completed continuation
+	replayPrefix bool                 // extending a page-aligned idle prompt replay
 	cachedBlocks int
 	cachedHash   metalKVHash
 	promptTail   metalPrefixDigest
