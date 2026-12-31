@@ -37,7 +37,17 @@ func tokenLogProbsAligned(rows, width int) bool {
 // differently. Run its exp and log kernels over the same flat ranges as
 // the composite path. The backward pass reuses the result for exponentials.
 func tokenLogProbsNative32(dst, src []float32, targets []int, width, stride int, g *tensor.Tensor) {
+	nativeTokenRows(dst, src, targets, width, stride, g, nil, nil)
+}
+
+// When scoring for a later gradient, saved holds the exponentials and
+// sums retains the rounded denominators before vlogF32 overwrites them.
+func nativeTokenRows(dst, src []float32, targets []int, width, stride int, g *tensor.Tensor, saved, sums []float32) []tokenlogprobs.Peak[float32] {
 	rows := len(targets)
+	exps := saved
+	if g != nil {
+		exps = dst
+	}
 	peaks := make([]tokenlogprobs.Peak[float32], rows)
 	if tokenLogProbsAligned(rows, width) {
 		parallelWork(rows, width, func(lo, hi int) {
@@ -50,8 +60,8 @@ func tokenLogProbsNative32(dst, src []float32, targets []int, width, stride int,
 				for off := 0; off < width; off += len(scratch) {
 					end := min(off+len(scratch), width)
 					buf := scratch[:end-off]
-					if g != nil {
-						buf = dst[i*width+off : i*width+end]
+					if exps != nil {
+						buf = exps[i*width+off : i*width+end]
 					}
 					for j, v := range row[off:end] {
 						buf[j] = v - peak.Value
@@ -69,8 +79,7 @@ func tokenLogProbsNative32(dst, src []float32, targets []int, width, stride int,
 			}
 		})
 	} else {
-		exps := dst
-		if g == nil {
+		if exps == nil {
 			exps = make([]float32, rows*width)
 		}
 		parallelWork(rows, width, func(lo, hi int) {
@@ -103,9 +112,11 @@ func tokenLogProbsNative32(dst, src []float32, targets []int, width, stride int,
 		})
 	}
 	if g == nil {
+		copy(sums, dst)
 		parallelWork(rows, 1, func(lo, hi int) { vlogF32(dst[lo:hi], dst[lo:hi]) })
 		for i, id := range targets {
 			dst[i] = (src[i*stride+id] - peaks[i].Value) - dst[i]
 		}
 	}
+	return peaks
 }

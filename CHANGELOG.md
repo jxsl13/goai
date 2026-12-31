@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `nn.TokenLogProbsAndGrad` and `nn.TokenLossAndGrad` to reuse exponentials in the dense logit gradient. Masked FP32 logits now stay vectorized on ARM64. At 64 × 128256 on eight M2 Pro workers, masked GRPO fell from 15.68 to 5.99 ms on tape or 3.95 ms with the new API. [Token gradient measurements](docs/benchmarking.md#token-loss-and-logit-gradients-on-apple-m2-pro-2026-12-31)
+
 - Accelerated KTO on CPU and added detached loss and gradient functions for KTO, DPO, IPO, SimPO, CPO and ORPO. At 65536 FP32 examples on eight M2 Pro workers, KTO fell from 2.331 to 0.349 ms on tape or 0.239 ms in one pass. [Preference gradient measurements](docs/benchmarking.md#one-pass-preference-training-on-apple-m2-pro-2026-12-31)
 
 - Accelerated DPO, IPO, CPO, SimPO and ORPO loss and policy gradients on CPU. At 65536 FP32 pairs on eight M2 Pro workers, ORPO fell from 8.44 to 0.61 ms. Fixed explicit zero SimPO margins and disabled CPO penalties on infinite log probabilities. [Pairwise preference measurements](docs/benchmarking.md#pairwise-preference-training-on-apple-m2-pro-2026-12-31)

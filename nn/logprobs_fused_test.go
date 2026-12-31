@@ -90,15 +90,25 @@ func checkTokenFusion(t *testing.T, be backend.Backend, padding int) {
 					return lp, tape.Grad(logits), n
 				}
 				want, dwant, full := run(true)
+				direct, ddirect, err := nn.TokenLogProbsAndGrad(backend.NewContext().WithBackend(be), logits, targets, upstream)
+				if err != nil {
+					t.Fatal(err)
+				}
 				got, dgot, fused := run(false)
 				if full <= 1 || fused != 1 {
 					t.Fatalf("node counts %d and %d", full, fused)
 				}
 				for i := range rows {
+					if math.Float64bits(direct.AtF64(i)) != math.Float64bits(want.AtF64(i)) {
+						t.Fatalf("direct value %d", i)
+					}
 					if math.Float64bits(got.AtF64(i)) != math.Float64bits(want.AtF64(i)) {
 						t.Fatalf("value %d = %.17g want %.17g", i, got.AtF64(i), want.AtF64(i))
 					}
 					for j := range width {
+						if math.Float64bits(ddirect.AtF64(i, j)) != math.Float64bits(dwant.AtF64(i, j)) {
+							t.Fatalf("direct gradient [%d,%d]", i, j)
+						}
 						if math.Float64bits(dgot.AtF64(i, j)) != math.Float64bits(dwant.AtF64(i, j)) {
 							t.Fatalf("gradient [%d,%d] = %.17g want %.17g", i, j, dgot.AtF64(i, j), dwant.AtF64(i, j))
 						}
