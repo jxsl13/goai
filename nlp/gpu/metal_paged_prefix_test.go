@@ -1423,7 +1423,7 @@ func TestPagedEditDuplicateParent(t *testing.T) {
 func TestMetalRootReplayReplacement(t *testing.T) {
 	b := idleSlotCacheFixture()
 	p := b.paged
-	s := &metalBatchSequence{decoder: b, replayPrefix: true}
+	s := &metalBatchSequence{decoder: b, replayPrefix: true, maxSnapshots: 2}
 	tokens := make([]int, 32)
 	for _, n := range []int{8, 31, 8} {
 		// The page can outlive its snapshot. Exercise both initial installation
@@ -1454,8 +1454,58 @@ func TestMetalRootReplayReplacement(t *testing.T) {
 		}
 		tokens[n-1]--
 	}
-	b.releasePrefixState(p.takeCheckpoint(p.rootBranch))
+	b.releasePrefixState(p.takeCheckpoint(p.rootBranches[0]))
 	if _, entry := p.matchBranch(tokens, "", 0); entry != nil || b.checkpointBytes != 0 {
 		t.Fatal("evicted state still indexed or charged")
+	}
+}
+
+func TestMetalRootReplayPair(t *testing.T) {
+	b := idleSlotCacheFixture()
+	p := b.paged
+	s := &metalBatchSequence{decoder: b, replayPrefix: true}
+	save := func(tokens []int) *metalCachedPage {
+		t.Helper()
+		key := metalPrefixHash(p.rootHash, tokens)
+		entry := &metalCachedPage{key: key, parent: p.rootHash}
+		p.byHash[key] = entry
+		b.prefixes[0].prompt = tokens
+		b.prefixes[0].state = growBuffer{b: &gptStorageBuffer{}, n: 1}
+		b.checkpointBytes += 4
+		b.rememberPagedCheckpoint(s, tokens, promptCheckpoint)
+		return entry
+	}
+	tokens := make([]int, 31)
+	long := save(tokens)
+	short := save(tokens[:8])
+	if n, e := p.matchBranch(tokens, "", 0); n != 31 || e != long {
+		t.Fatal("more recent short header hid a longer match")
+	}
+	if n, e := p.matchBranch(tokens[:23], "", 0); n != 8 || e != short {
+		t.Fatal("short fallback unavailable")
+	}
+	if p.rootBranches[0] != short {
+		t.Fatal("lookup changed recency before attachment")
+	}
+	p.touchCheckpoint(long)
+	other := slices.Clone(tokens)
+	other[30] = 1
+	peer := save(other)
+	if short.state.b != nil || p.states.Len() != 2 || b.checkpointBytes != 8 {
+		t.Fatal("did not recycle the least recently used snapshot")
+	}
+	for _, e := range []*metalCachedPage{long, peer} {
+		if n, got := p.matchBranch(tokens, "", 0); n != 31 || got != e {
+			t.Fatal("equal length headers aliased")
+		}
+		tokens[30]++
+	}
+	b.releasePrefixState(p.takeCheckpoint(peer))
+	if p.rootBranches[0] != long || p.rootBranches[1] != nil {
+		t.Fatal("eviction lost the other header")
+	}
+	b.releasePrefixState(p.takeCheckpoint(long))
+	if p.rootBranches[0] != nil || b.checkpointBytes != 0 {
+		t.Fatal("retained evicted snapshot")
 	}
 }

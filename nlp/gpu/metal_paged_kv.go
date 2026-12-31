@@ -442,10 +442,10 @@ type metalPagedKV struct {
 	idle         list.List
 	states       list.List
 	rootHash     metalKVHash
-	rootBranch   *metalCachedPage // most recent replay shorter than a page
-	tailRows     uint32           // bit n hints that a displaced prompt ended n rows into a page
-	diskMinPages int              // zero when persistence is disabled
-	queueMatch   []uint32         // scratch for read-only admission estimates
+	rootBranches [2]*metalCachedPage // short replays, most recently used first
+	tailRows     uint32              // bit n hints that a displaced prompt ended n rows into a page
+	diskMinPages int                 // zero when persistence is disabled
+	queueMatch   []uint32            // scratch for read-only admission estimates
 	matched      []uint32
 	slabs        [][]buffer
 	index        [][]buffer // per layer, one buffer per slab if the layout has an index

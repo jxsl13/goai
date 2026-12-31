@@ -2118,6 +2118,12 @@ Compare complete output and response time in both cases.
      number of retained snapshots. Count the first extension
      separately from later siblings and replay both streams.
      [Reusing a header before the first full page](perf-notes-omlx.md#reusing-a-header-before-the-first-full-page).
+202. Vary the number of intervening headers independently of
+     their lengths. Alternate distinct headers of equal length
+     to catch key collisions. Compare private, idle and spare-slot
+     restores, and require matching logits after the original
+     owners have released their state.
+     [Alternating short headers](perf-notes-omlx.md#alternating-short-headers).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

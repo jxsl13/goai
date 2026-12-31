@@ -328,7 +328,7 @@ type metalBatchSequence struct {
 	mtp          *metalMTPSlot
 	shiftState   metalBlockCheckpoint // private to this live request
 	livePrefix   bool                 // admitted from a completed continuation
-	replayPrefix bool                 // extending a saved prompt in its own slot
+	replayPrefix bool                 // extending a saved prompt or its spare-slot copy
 	cachedBlocks int
 	cachedHash   metalKVHash
 	promptTail   metalPrefixDigest

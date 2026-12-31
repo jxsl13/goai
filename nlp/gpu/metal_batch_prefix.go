@@ -260,6 +260,9 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 				length == len(p.prompt) && p.divergesAfter(tokens, length) {
 				if target := b.parkPrivatePrompt(slot, 0); target >= 0 {
 					slot, p, restore = target, &b.prefixes[target], nil
+					// Even a spare-slot copy needs a replay point before
+					// the first complete page. The owner can be recycled.
+					p.idleReplay = length < metalKVPageTokens
 				}
 			}
 			if pool.protectedTail(slot, length) {
@@ -431,7 +434,7 @@ func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key 
 			return 0, nil
 		}
 		p.installPrefix(slot, p.matched, n, tail)
-		p.states.MoveToBack(branch.checkpoint)
+		p.touchCheckpoint(branch)
 		p.idle.MoveToBack(branch.idle)
 		b.dropSlotPrefix(slot)
 		return n, branch.state.b

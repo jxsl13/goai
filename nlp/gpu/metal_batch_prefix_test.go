@@ -2684,3 +2684,60 @@ func TestMetalPrivateReplaySibling(t *testing.T) {
 		})
 	}
 }
+
+// Two equal-length prompts that differ only at the last row need
+// independent tail pages and recurrent states after either writer advances.
+func TestMetalRootReplayLogits(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 3, 128, WithMetalKVPoolTokens(384))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	const n = 31
+	ids := make([]int, n+1)
+	ids[n] = 11
+	var want [2][]float32
+	for i := range want {
+		ids[n-1] = i + 1
+		seq := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+		if seq.Len() != 0 {
+			t.Fatal("unrelated tail matched")
+		}
+		rows := make([]int32, n)
+		rows[n-1] = int32(i + 1)
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{rows}); err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberPrompt(ids[:n])
+		want[i] = readPagedLogits(t, b, seq, 11)
+		seq.RememberConsumed(ids)
+		seq.Release()
+		extension := append(slices.Clone(ids[:n]), 17, 13)
+		first := b.NewSequenceForPrompt(extension).(*metalBatchSequence)
+		if first.slot == seq.slot || first.Len() != n || !first.replayPrefix {
+			t.Fatal("missing spare-slot replay")
+		}
+		first.rememberLivePrefix(extension[:n])
+		readPagedLogits(t, b, first, 17)
+		first.Release()
+		// Remove the original private prompt so only the root can hit.
+		b.dropSlotPrefix(seq.slot)
+		b.paged.trim(seq.slot, 0)
+	}
+	if slices.Equal(want[0], want[1]) {
+		t.Fatal("fixture did not distinguish tails")
+	}
+	for i := range 6 {
+		ids[n-1] = 1 + i%2
+		seq := b.NewSequenceForPrompt(ids)
+		if seq.Len() != n || !slices.Equal(readPagedLogits(t, b, seq, 11), want[i%2]) {
+			t.Fatalf("replay %d restored incorrect state", i)
+		}
+		seq.Release()
+	}
+}
