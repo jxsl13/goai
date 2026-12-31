@@ -7743,3 +7743,154 @@ Across 122 distribution checks per model, every grouped and
 replayed top token agreed with independent Metal prefill.
 The maximum total variation was 0.004026 for 2B and 0.000661
 for 9B.
+
+## Short prompts beside long inputs
+
+A short prompt that shares a full 512-row pass with a long
+one must wait for all the rows in that pass. Separate the
+time to reach the sampling row from the time to score it.
+When automatic calibration picked 256 mixed rows on 2B,
+the first short-only pass still left the short clients
+waiting for another large projection.
+
+### Choose the amount of work before sampling
+
+On M2 Pro with Qwen3.5-2B Q4_K_M, submit three 16-token
+prompts with one 512-token prompt. In the initial screen
+the short clients waited a median 225 ms for text. Limiting
+the long prompt to 64 rows took 137 ms. Running just the
+short prefixes first took 62 ms. Finishing the short replies
+before touching the long prompt took 38 ms, but prevented
+progress on that prompt during decode.
+
+Keep one short-only pass and allow the long request to start
+during scoring. Cap the prompt allowance for this mixed step at 32 rows
+before the decoder adjusts for active streams. The next step
+uses the configured allowance again. Test progress after
+cancellation and output backpressure. A long prompt that
+already participated in a shared step cannot yield again.
+
+The policy needs continuous batching, a 512-row budget and
+two to eight independent cold requests. Short inputs span
+2–65 tokens for mapped Q4_K or 33–65 for MLX4. Require up
+to eight outputs on short requests and long inputs
+of at least 384 tokens. The short prefixes together must fit
+in half a tile. Leave partial prompts and planned prefix
+dependencies on the usual path. The measured gate covers
+dense MLX4 9B and mapped Q4_K 2B and 9B on M2 Pro.
+
+A long request arriving just before the others can start
+without any peers. After a busy period with a short prompt,
+allow up to 500 µs from submission to collect up to four
+requests when the first input has 384–1024 tokens and asks
+for up to eight outputs. Skip the wait on a known cache hit
+or a lone arrival after a quiet second. Waiting after every
+long burst also delayed some homogeneous groups in a screen,
+so remember whether a short request was present.
+
+### Mixed burst protocol
+
+Use the first four [natural prompts](#cold-comparison-protocol)
+at 128 tokens each. Warm with the first one. Number bursts
+and clients from zero. Cycle each client's IDs to its assigned
+length and replace the first ID with `8000 + 16*burst + client`.
+The first clients take the long inputs. At a barrier submit
+the following groups twice per launch in order. Require zero
+cached tokens and eight greedy outputs for each HTTP stream.
+
+| Short tokens | Long tokens | Long clients | Short clients |
+| ---: | ---: | ---: | ---: |
+| 16 | 512 | 1 | 3 |
+| 32 | 512 | 2 | 2 |
+| 33 | 384 | 1 | 3 |
+| 48 | 512 | 3 | 1 |
+| 64 | 768 | 1 | 3 |
+
+Measure from earliest submission to first nonempty text
+and final text for each client. Use the maximum final time
+per burst for group completion. Separate the short and long
+clients before computing medians. Compare against `fb556f95d`
+in parent, revision, revision, parent order. Use the default
+balanced profile. Fix four slots, 16384 unified tokens and
+4096 per slot. Disable calibration, speculation, projector
+and prompt caching for this comparison.
+
+```sh
+go test -race ./nlp/gpu -run '^TestShortBeforeLong$|^TestLongBurstWindow$' -count=10
+```
+
+### Balanced results on GGUF
+
+Report median milliseconds for cold Qwen3.5 Q4_K_M requests.
+Each GoAI build covers 20 bursts with 48 short and 32 long
+requests per model. Compare with llama.cpp build 10566
+(`bb4caa754`) from a separate launch per model, ten bursts,
+identical IDs, four slots, 16384 unified tokens, GPU offload
+and flash attention. Every llama.cpp text matched its paired
+GoAI parent text. All 160 paired GoAI texts matched.
+
+| Model | Server | Short first | Short finish | Long first | Long finish | All finished |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2B | Parent | 250 | 448 | 798 | 891 | 834 |
+| 2B | Revision | 92 | 291 | 800 | 896 | 784 |
+| 2B | llama.cpp | 671 | 901 | 894 | 1110 | 1044 |
+| 9B | Parent | 987 | 1648 | 3105 | 3333 | 3109 |
+| 9B | Revision | 364 | 1089 | 3236 | 3562 | 3095 |
+| 9B | llama.cpp | 2767 | 3482 | 3809 | 4479 | 4203 |
+
+The long-request median weights a three-long-client burst
+three times as heavily as a single-long-client burst. The
+group completion median weights every burst equally. At 9B
+the median long request finished 229 ms later even though
+group completion changed little.
+
+Repeat the four-client 2B test with automatic calibration,
+speculation and prompt caching enabled, no explicit parallel
+or context settings, and fresh calibration directories.
+Launch revision, parent, parent, revision. Each selected 16
+slots, 753664 shared tokens, 512 prefill rows and 256 mixed
+rows. All 80 original response texts matched across builds
+and cached counts were zero. First text on short requests
+fell from 401 to 85 ms. Their completion median rose from
+640 to 661 ms. Long first text rose from 767 to 826 ms
+and median group completion from 797 to 804 ms. This policy
+targets short-request latency in mixed batches.
+
+A separate 2B control used equal lengths of 384, 512 and
+768 plus one 512 alongside three 80s and one 256 alongside
+three 16s. Visit twice per build, revision first. All 40
+paired texts agreed. Group completion varied from 1221 to
+1130 ms. Arrival order can change the grouping even when
+the new pass is ineligible.
+
+### MLX4 boundary and held-out concurrency
+
+On Qwen3.5-9B-4bit, one 32-token input changed greedy text
+when the initial group varied with arrival order. In the
+first screen the parent and one revision launch agreed with
+independent float32 MLX-LM. The other revision launch differed.
+Keep the ordinary prefill path for MLX4 groups containing a
+short input of at most 32 tokens.
+
+Repeat the four-client protocol on the final revision in
+revision, parent, parent, revision order. For the 33-, 48-
+and 64-token groups, median short first text fell from 899
+to 375 ms and short completion from 1678 to 1153 ms. Long
+first text rose from 4110 to 4221 ms and long completion
+from 4511 to 4525 ms. All 80 paired responses matched across
+builds. Each build reproduced all 48 eligible float32 texts
+and 30 of the 32 controls. The 32-token prompt that motivated
+the guard agreed with the reference in both builds.
+
+For a separate eight-client 2B Q4_K_M check, use short length,
+long length and long-client count of (8, 448, 1), (24, 512, 2),
+(40, 448, 3) and (63, 512, 4). Run two sweeps in one process
+per build, parent first, with 32768 unified tokens. All 64
+paired responses matched. Median short first text fell from
+363 to 164 ms. Long completion rose from 1186 to 1214 ms.
+Group completion fell from 1157 to 1129 ms.
+
+The scheduling decision depends on which prompts reach the
+queue together. It cannot interrupt a pass already submitted
+to Metal. These results cover mixed cold bursts and do not
+predict a speedup for a lone request.

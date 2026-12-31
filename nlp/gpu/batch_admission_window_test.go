@@ -1097,3 +1097,147 @@ func TestMappedBurstProfiles(t *testing.T) {
 		})
 	}
 }
+
+func TestShortBeforeLong(t *testing.T) {
+	request := func(n int) *scheduledBatchRequest {
+		return &scheduledBatchRequest{
+			submitted: time.Now(), history: make([]int, n), promptLen: n, end: n + 8,
+			stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+		}
+	}
+	decoder := func() *batchedMetalDecoder {
+		return &batchedMetalDecoder{model: &Decoder{d: 2048, qwen35: &qwen35Decoder{}},
+			paged: &metalPagedKV{}, sampleRowLimit: 64, shortPrefillTile: 64}
+	}
+	for _, name := range []string{"mapped", "mlx4", "cancelled", "blocked after prefill"} {
+		t.Run(name, func(t *testing.T) {
+			d := decoder()
+			if name == "mlx4" {
+				d.shortPrefillTile, d.model.d, d.mlx4PromptPeers = 0, 4096, true
+			}
+			b := batchIteration{mixed: d, nextPrefill: 2}
+			long, a, c := request(384), request(65), request(33)
+			running := []*scheduledBatchRequest{long, a, c}
+			b.build(running, 512, 512, 256, true, true, 4096)
+			if len(b.prefill) != 2 || b.prefill[0] != a || b.prefill[1] != c || len(b.groups[0]) != 64 || len(b.groups[1]) != 32 {
+				t.Fatal("short prefixes did not reach their sampling rows together")
+			}
+			a.pos, c.pos = 64, 32
+			switch name {
+			case "cancelled":
+				running = []*scheduledBatchRequest{long, request(33), request(48)}
+			case "blocked after prefill":
+				a.stream.tokens <- BatchToken{}
+				c.stream.tokens <- BatchToken{}
+			}
+			b.build(running, 512, 512, 256, true, true, 4096)
+			for i, r := range b.prefill {
+				if r == long {
+					rows := len(b.groups[len(b.ready)+i])
+					if rows == 0 || len(b.ready) > 0 && rows > 32 {
+						t.Fatalf("long prefix got %d rows", rows)
+					}
+					if len(b.ready) > 0 {
+						long.pos += rows
+						b.build(running, 512, 512, 256, true, true, 4096)
+						if len(b.prefill) != 1 || len(b.groups[len(b.ready)]) != 256 {
+							t.Fatal("did not resume calibrated budget")
+						}
+					}
+					return
+				}
+			}
+			t.Fatal("long request deferred twice")
+		})
+	}
+	for _, name := range []string{"medium", "too many rows", "long answer", "cached", "partial", "blocked", "fork", "queued", "checkpoint", "unsupported layout", "no mixing", "small budget", "same age", "mlx4 page"} {
+		t.Run(name, func(t *testing.T) {
+			d := decoder()
+			b := batchIteration{mixed: d}
+			long, short := request(512), request(33)
+			running := []*scheduledBatchRequest{long, short}
+			budget := 512
+			var prev time.Time
+			switch name {
+			case "medium":
+				running[0] = request(383)
+			case "too many rows":
+				running = append(running, request(65), request(65), request(65), request(65))
+			case "long answer":
+				short.end++
+			case "cached":
+				short.pos = 1
+			case "partial":
+				long.pos = 1
+			case "blocked":
+				long.stream.tokens <- BatchToken{}
+			case "fork":
+				b.prefillWait = []bool{false, true}
+			case "queued":
+				long.queuedPrefix = 32
+			case "checkpoint":
+				b.prefillEnd = []int{32, 0}
+			case "unsupported layout":
+				d.shortPrefillTile = 0
+			case "no mixing":
+				b.deferPrompts = true
+			case "small budget":
+				budget--
+			case "same age":
+				prev = long.submitted
+			case "mlx4 page":
+				d.mlx4PromptPeers = true
+				running[1] = request(32)
+			}
+			if b.shortBeforeLong(running, budget, 4096, prev) {
+				t.Fatal("unexpected short pass")
+			}
+		})
+	}
+}
+
+func TestLongBurstWindow(t *testing.T) {
+	const initial = 500 * time.Microsecond
+	for _, tc := range []struct {
+		name           string
+		length, queued int
+		wait           time.Duration
+	}{
+		{"recent", 384, 1, initial}, {"idle", 512, 1, 0}, {"confirmed", 512, 2, initial}, {"long only", 512, 2, 0},
+		{"full", 512, 4, 0}, {"cached", 512, 1, 0}, {"below", 383, 2, 0},
+		{"above", 1025, 2, 0}, {"long reply", 512, 2, 0}, {"no mixing", 512, 2, 0},
+		{"partial", 512, 2, 0}, {"other layout", 512, 2, 0}, {"old", 512, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &batchedMetalDecoder{model: &Decoder{d: 4096, qwen35: &qwen35Decoder{}},
+					slots: make([]*metalBatchSequence, 8), prefixes: make([]metalSlotPrefix, 8),
+					sampleRowLimit: 64, mlx4PromptPeers: tc.name != "other layout"}
+				s := BatchScheduler{dec: d, sawShortPrompt: tc.name != "long only", waiting: make([]*scheduledBatchRequest, tc.queued), cfg: BatchSchedulerConfig{
+					TokenBudget: 512, PrefillBatch: 512, DisableContinuousBatching: tc.name == "no mixing"}}
+				start := time.Now()
+				last := start
+				r := &scheduledBatchRequest{ctx: t.Context(), history: make([]int, tc.length), promptLen: tc.length, end: tc.length + 8, submitted: start, reusePrompt: true}
+				s.waiting[0] = r
+				switch tc.name {
+				case "idle":
+					last = start.Add(-time.Second)
+				case "cached":
+					d.prefixes[0].live = make([]int, 32)
+				case "long reply":
+					r.end++
+				case "partial":
+					r.pos = 1
+				case "old":
+					r.submitted = start.Add(-initial)
+				}
+				s.mu.Lock()
+				s.waitForPromptPeers(last, false)
+				s.mu.Unlock()
+				if got := time.Since(start); got != tc.wait {
+					t.Fatalf("waited %v, want %v", got, tc.wait)
+				}
+			})
+		})
+	}
+}
