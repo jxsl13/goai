@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -175,6 +176,11 @@ func (a *Adafactor) Step(grad GradFn) error {
 		// path divides by V directly. Values are bit-identical to the two-step form.
 		u := growF64(a.uScr, n)
 		a.uScr = u
+		// U is dead until the moment reductions finish. Reuse it for
+		// half and strided gradients, reading each element before replacing it.
+		if gf64 == nil && gf32 == nil && loadAdafactorGradient(g, u) {
+			gf64 = u
+		}
 		if p.Ndim() == 2 {
 			rows, cols := p.Shape()[0], p.Shape()[1]
 			rowsum := growF64(a.rowScr, rows)
@@ -188,28 +194,9 @@ func (a *Adafactor) Step(grad GradFn) error {
 			}
 			switch {
 			case gf64 != nil:
-				for i := range rows {
-					base := i * cols
-					for j := range cols {
-						gv := gf64[base+j]
-						g2 := gv*gv + a.Eps1
-						rowsum[i] += g2
-						//perfscan:ignore PS3075 fused row+col second-moment reduction; memory-bound on g, colsum in cache
-						colsum[j] += g2
-					}
-				}
+				adafactorSums(gf64, rowsum, colsum, a.Eps1)
 			case gf32 != nil:
-				for i := range rows {
-					base := i * cols
-					//perfscan:ignore PS3044 colsum shared reduction across rows blocks map; memory-bound on g
-					for j := range cols {
-						gv := float64(gf32[base+j])
-						g2 := gv*gv + a.Eps1
-						rowsum[i] += g2
-						//perfscan:ignore PS3075 fused col-sum reduction, memory-bound streaming of g
-						colsum[j] += g2
-					}
-				}
+				adafactorSums(gf32, rowsum, colsum, a.Eps1)
 			default:
 				for i := range rows {
 					//perfscan:ignore PS3044 generic AtF64 declined-dtype fallback; fast paths gf64/gf32
@@ -240,22 +227,18 @@ func (a *Adafactor) Step(grad GradFn) error {
 			invSumR := 1 / sumR
 			nc := len(C)
 			switch {
+			case n >= parStepMinElems && parallel.Workers() > 1 && (gf64 != nil || gf32 != nil):
+				parallel.Rows(rows, func(lo, hi int) {
+					if gf64 != nil {
+						adafactorRows(u, gf64, R, C, invSumR, lo, hi)
+					} else {
+						adafactorRows(u, gf32, R, C, invSumR, lo, hi)
+					}
+				})
 			case gf64 != nil:
-				for i, rv := range R {
-					ri := rv * invSumR
-					base := i * nc
-					for j, cv := range C {
-						u[base+j] = gf64[base+j] / math.Sqrt(ri*cv)
-					}
-				}
+				adafactorRows(u, gf64, R, C, invSumR, 0, rows)
 			case gf32 != nil:
-				for i, rv := range R {
-					ri := rv * invSumR
-					base := i * nc
-					for j, cv := range C {
-						u[base+j] = float64(gf32[base+j]) / math.Sqrt(ri*cv)
-					}
-				}
+				adafactorRows(u, gf32, R, C, invSumR, 0, rows)
 			default:
 				for i, rv := range R {
 					ri := rv * invSumR
@@ -300,6 +283,7 @@ func (a *Adafactor) Step(grad GradFn) error {
 				u[i] = M[i]
 			}
 		}
+		ph := flatHalf(p)
 		var su, sp float64
 		switch {
 		case pf64 != nil:
@@ -312,6 +296,17 @@ func (a *Adafactor) Step(grad GradFn) error {
 				su += u[i] * u[i]
 				pv := float64(pf32[i])
 				sp += pv * pv
+			}
+		case ph != nil:
+			var buf [stepTile]float32
+			for base := 0; base < n; base += stepTile {
+				end := min(base+stepTile, n)
+				vals := loadStepTile(p, base, end, buf[:end-base])
+				for j, val := range vals {
+					pv := float64(val)
+					su += u[base+j] * u[base+j]
+					sp += pv * pv
+				}
 			}
 		default:
 			for i := range n {
@@ -326,16 +321,23 @@ func (a *Adafactor) Step(grad GradFn) error {
 		//perfscan:ignore PS3082 single scalar math.Max, not in a loop
 		alpha := math.Max(a.Eps2, math.Sqrt(sp/float64(n))) * rho
 		switch {
+		case n >= parStepMinElems && parallel.Workers() > 1 && (pf64 != nil || pf32 != nil || ph != nil):
+			parallel.Rows(n, func(lo, hi int) {
+				switch {
+				case pf64 != nil:
+					adafactorApply(pf64[lo:hi], u[lo:hi], alpha, clip)
+				case pf32 != nil:
+					adafactorApply(pf32[lo:hi], u[lo:hi], alpha, clip)
+				default:
+					adafactorHalf(p, u, alpha, clip, lo, hi)
+				}
+			})
+		case ph != nil:
+			adafactorHalf(p, u, alpha, clip, 0, n)
 		case pf64 != nil:
-			//perfscan:ignore PS5001 memory-bound update pass; reciprocal-mul not bit-identical (PS5001 decline)
-			for i := range pf64 {
-				pf64[i] = pf64[i] - alpha*(u[i]/clip)
-			}
+			adafactorApply(pf64, u, alpha, clip)
 		case pf32 != nil:
-			//perfscan:ignore PS5001 memory-bound gf32 update; invariant-divide hidden by bandwidth, non-exact
-			for i := range pf32 {
-				pf32[i] = float32(float64(pf32[i]) - alpha*(u[i]/clip))
-			}
+			adafactorApply(pf32, u, alpha, clip)
 		default:
 			//perfscan:ignore PS5001 generic Unravel/SetF64 declined-dtype fallback
 			for i := range n {
