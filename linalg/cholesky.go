@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/strided"
@@ -212,6 +213,17 @@ func cholFactor(a *tensor.Tensor, n int, compact, dense bool) (*tensor.Tensor, i
 	switch a.Dtype() {
 	case tensor.F64:
 		src := a.Storage().F64()[a.Offset():]
+		// A nonzero bottom-left entry proves full lower bandwidth.
+		// Validate the reflected entries while copying into the factor.
+		if n >= 128 && st[1] == 1 && st[0] >= n && src[(n-1)*st[0]] != 0 {
+			l := tensor.New(tensor.F64, tensor.Shape{n, n})
+			if !copySymmetric(l.Storage().F64(), src, n, st[0]) {
+				if err := requireSymmetric(a, n); err != nil {
+					return nil, 0, err
+				}
+			}
+			return finishCholesky(l, n, n-1)
+		}
 		if n >= 64 && st[1] == 1 {
 			band, ok = cholNarrowInput(src, n, st[0])
 		}
@@ -299,7 +311,7 @@ func finishCholesky(l *tensor.Tensor, n, band int) (*tensor.Tensor, int, error) 
 		}
 		return l, band, nil
 	}
-	if cholPanelNative && band == n-1 && n >= 12 {
+	if band == n-1 && (n >= 128 || cholPanelNative && n >= 12) {
 		if err := cholDense(lf, n); err != nil {
 			return nil, 0, err
 		}
@@ -342,42 +354,108 @@ func finishCholesky(l *tensor.Tensor, n, band int) (*tensor.Tensor, int, error) 
 // group below the diagonal depends only on completed pivots and its
 // own row prefixes, so workers need to synchronize once per panel.
 func cholDense(l []float64, n int) error {
-	const block = 64
-	for first := 0; first < n; first += block {
-		end := min(first+block, n)
-		// Advance the diagonal in groups of four. Each group can solve
-		// all preceding columns of this panel using the paired kernel.
-		for i := first; i < end; i += 4 {
-			stop := min(i+4, end)
-			if stop == i+4 && i > first {
-				cholPanel(l, n, first, i, i)
-			} else {
-				for j := first; j < i; j++ {
-					cholRows(l, n, j, i, stop, 0)
-				}
+	if n <= 80 {
+		return cholDiagonalPanel(l, n, 0, n)
+	}
+	workers := min(parallel.Workers(), runtime.GOMAXPROCS(0))
+	if workers == 1 || n < 224 {
+		return cholSerial(l, n)
+	}
+	const block = 40
+	end := block
+	if err := cholDiagonalPanel(l, n, 0, end); err != nil {
+		return err
+	}
+	// A parallel panel has a full successor block. Part zero updates its
+	// rows and factors it while other parts solve independent rows below.
+	// The next dispatch waits for both tasks before reading those pivots.
+	var panel struct {
+		first, end, groups, parts int
+		err                       error
+	}
+	run := func(lo, hi int) {
+		const lead = block / 4
+		for part := lo; part < hi; part++ {
+			start, stop := 0, lead
+			if part != 0 {
+				rest := panel.groups - lead
+				start = lead + rest*(part-1)/(panel.parts-1)
+				stop = lead + rest*part/(panel.parts-1)
 			}
-			if err := cholDiag4(l, n, i, stop, 0); err != nil {
-				return err
+			for g := start; g < stop; g++ {
+				cholPanel(l, n, panel.first, panel.end, panel.end+4*g)
+			}
+			if part == 0 {
+				panel.err = cholDiagonalPanel(l, n, panel.end, panel.end+block)
 			}
 		}
-		if end == n {
-			break
-		}
+	}
+	for first := 0; end < n; first += block {
+		next := min(end+block, n)
 		groups := (n - end) / 4
-		run := func(lo, hi int) {
-			for g := lo; g < hi; g++ {
+		concurrent := groups > block/4 && (n-end)*block*end >= 1<<19
+		if concurrent {
+			panel.first, panel.end, panel.groups = first, end, groups
+			panel.parts = min(workers, groups-block/4+1)
+			parallel.Rows(panel.parts, run)
+			if panel.err != nil {
+				return panel.err
+			}
+		} else {
+			for g := 0; g < groups; g++ {
 				cholPanel(l, n, first, end, end+4*g)
 			}
 		}
-		if (n-end)*block*end >= 1<<20 {
-			parallel.Rows(groups, run)
-		} else {
-			run(0, groups)
-		}
-		if end+groups*4 < n {
-			for j := first; j < end; j++ {
-				cholRows(l, n, j, end+groups*4, n, 0)
+		cholPanelTail(l, n, first, end, end+4*groups)
+		if !concurrent {
+			if err := cholDiagonalPanel(l, n, end, next); err != nil {
+				return err
 			}
+		}
+		end = next
+	}
+	return nil
+}
+
+// Without competing workers use wider panels and avoid dispatch state.
+func cholSerial(l []float64, n int) error {
+	const block = 64
+	for first := 0; first < n; first += block {
+		end := min(first+block, n)
+		if err := cholDiagonalPanel(l, n, first, end); err != nil {
+			return err
+		}
+		i := end
+		for ; i+4 <= n; i += 4 {
+			cholPanel(l, n, first, end, i)
+		}
+		cholPanelTail(l, n, first, end, i)
+	}
+	return nil
+}
+
+func cholPanelTail(l []float64, n, first, end, i int) {
+	if i < n {
+		for j := first; j < end; j++ {
+			cholRows(l, n, j, i, n, 0)
+		}
+	}
+}
+
+func cholDiagonalPanel(l []float64, n, first, end int) error {
+	// Advance the diagonal in groups of four. Each group can solve
+	// all preceding columns of this panel using the paired kernel.
+	for i := first; i < end; i += 4 {
+		stop := min(i+4, end)
+		if stop == i+4 && i > first {
+			cholPanel(l, n, first, i, i)
+		} else {
+			for j := first; j < i; j++ {
+				cholRows(l, n, j, i, stop, 0)
+			}
+		}
+		if err := cholDiag4(l, n, i, stop, 0); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -571,4 +649,46 @@ func cholNarrowPanel(l []float64, n, step, band int) error {
 		}
 	}
 	return nil
+}
+
+// Tile along the diagonal to keep reads of the opposite triangle local.
+// Pair the first strip with the last so each worker copies similar areas.
+func copySymmetric(dst, src []float64, n, stride int) bool {
+	const tile = cholTile
+	strips := (n + tile - 1) / tile
+	var invalid atomic.Bool
+	run := func(lo, hi int) {
+		for part := lo; part < hi; part++ {
+			i0 := part / 2
+			if part%2 != 0 {
+				i0 = strips - 1 - i0
+			}
+			i0 *= tile
+			end := min(i0+tile, n)
+			for j0 := 0; j0 <= i0; j0 += tile {
+				if j0 < i0 && end-i0 == tile && copyMirror(dst, src, n, stride, i0, j0) {
+					continue
+				}
+				for i := i0; i < end; i++ {
+					a := src[i*stride+j0:][:min(i-j0+1, tile)]
+					b := dst[i*n+j0:][:len(a)]
+					for j, y := range a {
+						b[j] = y
+						x := src[(j+j0)*stride+i]
+						if x != y && math.Abs(x-y) > 1e-9*(math.Abs(x)+math.Abs(y))+1e-12 {
+							invalid.Store(true)
+							copy(b[j+1:], a[j+1:])
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if n >= 384 && runtime.GOMAXPROCS(0) > 1 {
+		parallel.Rows(strips, run)
+	} else {
+		run(0, strips)
+	}
+	return !invalid.Load()
 }

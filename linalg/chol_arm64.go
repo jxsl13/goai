@@ -49,3 +49,10 @@ func cholPanel4(rows, pivot *float64, stride, first, end int)
 func cholPanel(l []float64, n, first, end, i int) {
 	cholPanel4(&l[i*n], &l[first*n], n, first, end)
 }
+
+//go:noescape
+func cholMirror(dst, lower, upper *float64, pitch, stride, count int) uint64
+
+func copyMirror(dst, src []float64, pitch, stride, i, j int) bool {
+	return cholMirror(&dst[i*pitch+j], &src[i*stride+j], &src[j*stride+i], pitch, stride, cholTile) == 0
+}

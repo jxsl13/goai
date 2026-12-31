@@ -133,3 +133,52 @@ solve:
 	CMP R4, R3
 	BLT pair
 	RET
+
+// Copy one full off-diagonal tile of even order. Compare each 2x2
+// group with its transpose. Any differing bit requests the Go check
+// for signed zero and the public symmetry tolerance.
+TEXT ·cholMirror(SB), NOSPLIT, $0-56
+	MOVD dst+0(FP), R0
+	MOVD lower+8(FP), R1
+	MOVD upper+16(FP), R2
+	MOVD pitch+24(FP), R3
+	MOVD stride+32(FP), R4
+	MOVD count+40(FP), R5
+	LSL $3, R3
+	LSL $3, R4
+	MOVD R5, R6
+	VEOR V8.B16, V8.B16, V8.B16
+	VEOR V9.B16, V9.B16, V9.B16
+rows:
+	MOVD R0, R7
+	ADD R3, R0, R8
+	MOVD R1, R9
+	ADD R4, R1, R10
+	MOVD R2, R11
+	MOVD R5, R12
+cols:
+	VLD1.P (R11)(R4), [V0.D2]
+	VLD1.P (R11)(R4), [V1.D2]
+	VLD1.P 16(R9), [V2.D2]
+	VLD1.P 16(R10), [V3.D2]
+	VZIP1 V1.D2, V0.D2, V4.D2
+	VZIP2 V1.D2, V0.D2, V5.D2
+	VST1.P [V2.D2], 16(R7)
+	VST1.P [V3.D2], 16(R8)
+	VEOR V4.B16, V2.B16, V6.B16
+	VEOR V5.B16, V3.B16, V7.B16
+	VORR V6.B16, V8.B16, V8.B16
+	VORR V7.B16, V9.B16, V9.B16
+	SUBS $2, R12
+	BNE cols
+	ADD R3<<1, R0
+	ADD R4<<1, R1
+	ADD $16, R2
+	SUBS $2, R6
+	BNE rows
+	VORR V8.B16, V9.B16, V8.B16
+	VMOV V8.D[0], R0
+	VMOV V8.D[1], R1
+	ORR R1, R0
+	MOVD R0, ret+48(FP)
+	RET
