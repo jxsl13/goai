@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated short vocabulary gradients on Apple M2 CPUs. With one worker on M2 Pro, the loss and backward pass for 16 supervised tokens out of 512 fell from 4.42 to 3.02 ms. [Gradient measurements](docs/benchmarking.md#short-vocabulary-gradients-on-apple-m2-pro-2026-12-31)
+
 - Added `nn.LinearCrossEntropy` and `nn.TiedCrossEntropy` for masked fine-tuning. DiffusionLM and Coconut now select supervised rows before projecting to vocabulary logits. [Training measurements](docs/benchmarking.md#supervised-vocabulary-rows-on-apple-m2-pro-2026-12-31)
 
 - Fixed missing output-layer gradients on the tied embedding in recorded Gemma and Gemma 2 forwards. Added `nn.TiedProjection` for direct vocabulary projection. On M2 Pro the 16-token CPU training fixture fell from 28.30 to 12.10 ms. [Projection measurements](docs/benchmarking.md#direct-tied-vocabulary-projection-on-apple-m2-pro-2026-12-31)

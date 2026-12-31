@@ -29,6 +29,12 @@ func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 		k*n >= 1<<18 && runtime.GOMAXPROCS(0) == 1 {
 		return false
 	}
+	// A short hidden gradient reduces over vocabulary rather than
+	// hidden width. Bound packing memory for this long contraction.
+	if m >= 8 && k >= 2048 && n >= 128 && n < 8192 && n%32 == 0 &&
+		(m >= 12 || runtime.GOMAXPROCS(0) == 1) && logitGradientAMX(a, b, out, m, k, n) {
+		return true
+	}
 	// For wide vocabulary projections, pack a short final panel only once.
 	if m >= 8 && n >= 8192 && matmulWidenedF32AMX(a, b, out, m, k, n) {
 		return true

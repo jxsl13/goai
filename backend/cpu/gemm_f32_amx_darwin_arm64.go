@@ -19,7 +19,7 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const rowTile, columnTile = 16, 32
 	// Short prompts amortize a padded row tile only on large projections.
 	short := m >= 8 && m < rowTile && n >= 128 && k >= 128 && k*n >= 1<<20
-	if !bf16amx.Available() || n < columnTile || n%columnTile != 0 || k < 8 {
+	if !bf16amx.Available() || n < columnTile || n%columnTile != 0 || k < 2 {
 		return false
 	}
 	if !short && (m < rowTile || m%rowTile != 0) {
@@ -39,7 +39,7 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 		}
 		// For the untied head gradient Xᵀ dY the vocabulary is the
 		// column axis. Reuse the packed hidden panel across output tiles.
-		if m < 64 || n < 4096 {
+		if k < 8 || m < 64 || n < 4096 {
 			return false
 		}
 	}
@@ -114,7 +114,9 @@ func packWidenedAMXPanel(dst []float64, src []float32, start, width, features, s
 		return
 	}
 	prefix := features &^ 3
-	bf16amx.PackTransposeF32(&dst[0], &src[start*stride], width, prefix, stride)
+	if prefix != 0 {
+		bf16amx.PackTransposeF32(&dst[0], &src[start*stride], width, prefix, stride)
+	}
 	for p := prefix; p < features; p++ {
 		row := dst[p*width:][:width]
 		for i := range row {

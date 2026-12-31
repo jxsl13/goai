@@ -52,69 +52,96 @@ bf16_amx_pack:
 #define BF16_AMX_NOP3 WORD $0xD503201F; WORD $0xD503201F; WORD $0xD503201F
 #define BF16_AMX_SET BF16_AMX_NOP3; WORD $0x00201220
 #define BF16_AMX_CLR BF16_AMX_NOP3; WORD $0x00201221
+// LDZ and STZ use identical descriptors. Reload the previous
+// 16 × 32 partial result in exactly the bank order used to store it.
+#define BF16_AMX_LOAD_BANK ORR R7, R2, R8; WORD $0x00201088; ADD R19, R7, R7; ADD $64, R2, R2
 #define BF16_AMX_STORE_BANK ORR R7, R2, R8; WORD $0x002010A8; ADD R19, R7, R7; ADD $64, R2, R2
 
-// X has four packed eight-column vectors and Y has two eight-row vectors.
-// Eight independent F64 banks cover the full output tile. Each bank receives
-// products in ascending feature order, with no scheduler call inside the frame.
+#define BF16_AMX_TRANSFER(BANK, UPPER, LOWER) \
+	MOVD $0x0100000000000000, R19; \
+	MOVD $0x0400000000000000, R20; \
+	MOVD $0, R7; \
+	MOVD $8, R6; \
+	UPPER: \
+	BANK; \
+	BANK; \
+	BANK; \
+	BANK; \
+	ADD R20, R7, R7; \
+	ADD R4, R2, R2; \
+	SUBS $1, R6, R6; \
+	BNE UPPER; \
+	MOVD R20, R7; \
+	MOVD $8, R6; \
+	LOWER: \
+	BANK; \
+	BANK; \
+	BANK; \
+	BANK; \
+	ADD R20, R7, R7; \
+	ADD R4, R2, R2; \
+	SUBS $1, R6, R6; \
+	BNE LOWER
+
+#define BF16_AMX_SETUP \
+	LSL $3, R4, R4; \
+	SUB $256, R4, R4; \
+	ORR $0x4000000000000000, R0, R0; \
+	ORR $0x5000000000000000, R1, R1; \
+	MOVD $0x00000000, R10; \
+	MOVD $0x00110000, R11; \
+	MOVD $0x00220000, R12; \
+	MOVD $0x00330000, R13; \
+	MOVD $0x00400040, R14; \
+	MOVD $0x00510040, R15; \
+	MOVD $0x00620040, R16; \
+	MOVD $0x00730040, R17
+
+// X has four packed eight-column vectors and Y has two eight-row
+// vectors. The eight FP64 banks visit features in ascending order.
+#define BF16_AMX_PRODUCTS \
+	bf16_amx_features: \
+	WORD $0x00201020; \
+	WORD $0x00201001; \
+	WORD $0x0020114a; \
+	WORD $0x0020114b; \
+	WORD $0x0020114c; \
+	WORD $0x0020114d; \
+	WORD $0x0020114e; \
+	WORD $0x0020114f; \
+	WORD $0x00201150; \
+	WORD $0x00201151; \
+	ADD $128, R0, R0; \
+	ADD $256, R1, R1; \
+	SUBS $1, R3, R3; \
+	BNE bf16_amx_features
+
 TEXT ·TileF64(SB), NOSPLIT, $0-40
 	MOVD activation+0(FP), R0
 	MOVD weights+8(FP), R1
 	MOVD output+16(FP), R2
 	MOVD k+24(FP), R3
 	MOVD stride+32(FP), R4
-	LSL $3, R4, R4
-	SUB $256, R4, R4
-	ORR $0x4000000000000000, R0, R0
-	ORR $0x5000000000000000, R1, R1
-	MOVD $0x00000000, R10
-	MOVD $0x00110000, R11
-	MOVD $0x00220000, R12
-	MOVD $0x00330000, R13
-	MOVD $0x00400040, R14
-	MOVD $0x00510040, R15
-	MOVD $0x00620040, R16
-	MOVD $0x00730040, R17
+	BF16_AMX_SETUP
 	BF16_AMX_SET
-bf16_amx_features:
-	WORD $0x00201020 // ldy pair, Y0–Y1 from R0
-	WORD $0x00201001 // ldx quad, X0–X3 from R1
-	WORD $0x0020114a // fma64 bank 0
-	WORD $0x0020114b // fma64 bank 1
-	WORD $0x0020114c // fma64 bank 2
-	WORD $0x0020114d // fma64 bank 3
-	WORD $0x0020114e // fma64 bank 4
-	WORD $0x0020114f // fma64 bank 5
-	WORD $0x00201150 // fma64 bank 6
-	WORD $0x00201151 // fma64 bank 7
-	ADD $128, R0, R0
-	ADD $256, R1, R1
-	SUBS $1, R3, R3
-	BNE bf16_amx_features
-	MOVD $0x0100000000000000, R19
-	MOVD $0x0400000000000000, R20
-	MOVD $0, R7
-	MOVD $8, R6
-bf16_amx_store_upper:
-	BF16_AMX_STORE_BANK
-	BF16_AMX_STORE_BANK
-	BF16_AMX_STORE_BANK
-	BF16_AMX_STORE_BANK
-	ADD R20, R7, R7
-	ADD R4, R2, R2
-	SUBS $1, R6, R6
-	BNE bf16_amx_store_upper
-	MOVD R20, R7
-	MOVD $8, R6
-bf16_amx_store_lower:
-	BF16_AMX_STORE_BANK
-	BF16_AMX_STORE_BANK
-	BF16_AMX_STORE_BANK
-	BF16_AMX_STORE_BANK
-	ADD R20, R7, R7
-	ADD R4, R2, R2
-	SUBS $1, R6, R6
-	BNE bf16_amx_store_lower
+	BF16_AMX_PRODUCTS
+	BF16_AMX_TRANSFER(BF16_AMX_STORE_BANK, storeUpper, storeLower)
+	BF16_AMX_CLR
+	RET
+
+TEXT ·TileF64Add(SB), NOSPLIT, $0-40
+	MOVD activation+0(FP), R0
+	MOVD weights+8(FP), R1
+	MOVD output+16(FP), R2
+	MOVD k+24(FP), R3
+	MOVD stride+32(FP), R4
+	BF16_AMX_SETUP
+	MOVD R2, R5
+	BF16_AMX_SET
+	BF16_AMX_TRANSFER(BF16_AMX_LOAD_BANK, loadUpper, loadLower)
+	MOVD R5, R2
+	BF16_AMX_PRODUCTS
+	BF16_AMX_TRANSFER(BF16_AMX_STORE_BANK, storeUpper, storeLower)
 	BF16_AMX_CLR
 	RET
 
