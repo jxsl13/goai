@@ -1344,6 +1344,13 @@ took 0.056 ms versus 0.146 ms for SciPy's banded solve with a cached
 factor. SciPy led on fresh tridiagonal solves from compact storage.
 [Banded inputs, repeated solves and LU comparisons](internal/benchcompare/leadership/evidence/m2-chol-band-20261231/README.md).
 
+Overlapping the next dense diagonal panel with independent row updates
+and validating symmetry during the input copy reduced the longer
+1024×1024 factorization median from 4.33 to 3.59 ms at 12 workers
+on M2 Pro. The separate comparison took 3.56 ms in GoAI, 7.91 ms in
+NumPy and 2.20 ms in SciPy.
+[Dense Cholesky scheduling, solve timings and residuals](internal/benchcompare/leadership/evidence/m2-chol-lookahead-20261231/README.md).
+
 ### Pivoted LU factorization and reuse
 
 With a 12-worker limit on M2 Pro, the 512×512 banded solve with 16

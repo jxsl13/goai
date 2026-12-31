@@ -186,3 +186,94 @@ func TestSubtractRowsWidths(t *testing.T) {
 		}
 	}
 }
+
+// Feed the dense copy unaligned rows with sentinel padding. Include every
+// combination of final two-row and two-column residues around a tile.
+func TestCholCopySymmetric(t *testing.T) {
+	for _, n := range []int{128, 129, 130, 159, 160, 161, 384, 385, 386, 387} {
+		stride := n + 3
+		data := make([]float64, n*stride+1)
+		src := data[1:]
+		for i := range src {
+			src[i] = math.NaN()
+		}
+		want := make([]float64, n*n)
+		for i := range n {
+			for j := 0; j <= i; j++ {
+				v := float64(1 + i*n + j)
+				src[i*stride+j], src[j*stride+i] = v, v
+				want[i*n+j] = v
+			}
+		}
+		// The fast path must retain the lower entry when the upper one
+		// differs by less than the tolerance, including negative zero.
+		src[32*stride], src[32] = math.Copysign(0, -1), 0
+		want[32*n] = math.Copysign(0, -1)
+		src[stride+63] += 1e-10
+		dst := make([]float64, n*n+2)
+		dst[0], dst[n*n+1] = 31, 41
+		if !copySymmetric(dst[1:n*n+1], src, n, stride) {
+			t.Fatalf("n=%d rejected tolerance", n)
+		}
+		for i, v := range want {
+			if math.Float64bits(v) != math.Float64bits(dst[i+1]) {
+				t.Fatalf("n=%d index %d copy differs", n, i)
+			}
+		}
+		if dst[0] != 31 || dst[n*n+1] != 41 {
+			t.Fatal("out-of-range write")
+		}
+		for _, pos := range []int{33, 62, stride + 32, stride + 63, 31*stride + 63, 32*stride + 65, n - 1, (n-2)*stride + n - 1} {
+			old := src[pos]
+			src[pos] += 1
+			if copySymmetric(dst[1:n*n+1], src, n, stride) {
+				t.Fatalf("n=%d missed asymmetric entry %d", n, pos)
+			}
+			src[pos] = old
+		}
+	}
+}
+
+func TestCholLookahead(t *testing.T) {
+	rng := rand.New(rand.NewPCG(563, 92))
+	for _, n := range []int{239, 240, 241, 383, 384, 385, 401, 402, 403, 444} {
+		a := make([]float64, n*n)
+		for i := range n {
+			a[i*n+i] = float64(n + 1)
+			for j := range i {
+				a[i*n+j] = rng.NormFloat64() * .125
+			}
+		}
+		want := slices.Clone(a)
+		if err := cholSerial(want, n); err != nil {
+			t.Fatal(err)
+		}
+		if err := cholDense(a, n); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(a, want) {
+			t.Fatalf("n=%d parallel and serial factors differ", n)
+		}
+	}
+}
+
+func TestCholLookaheadErrors(t *testing.T) {
+	const n = 401
+	a := tensor.Eye(tensor.F64, n)
+	a.SetF64(.1, 0, n-1)
+	a.SetF64(.1, n-1, 0)
+	for _, bad := range []int{39, 40, 41, 79, 80, 81, 238, 239, 240, 356, 399, 400} {
+		a.SetF64(-1, bad, bad)
+		_, err := Cholesky(a)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("leading minor %d)", bad)) {
+			t.Fatalf("bad=%d got %v", bad, err)
+		}
+		a.SetF64(1, bad, bad)
+	}
+	a.SetF64(1, 33, 359)
+	a.SetF64(1, 1, 397)
+	_, err := Cholesky(a)
+	if err == nil || !strings.Contains(err.Error(), "A[1,397]") {
+		t.Fatalf("wrong first asymmetric entry %v", err)
+	}
+}

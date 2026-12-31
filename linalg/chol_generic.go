@@ -14,3 +14,5 @@ func cholPanel(l []float64, n, first, end, i int) {
 		cholRows(l, n, j, i, i+4, 0)
 	}
 }
+
+func copyMirror(_, _ []float64, _, _, _, _ int) bool { return false }
