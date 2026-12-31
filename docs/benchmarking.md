@@ -15,6 +15,56 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Parallel expert training on Apple M2 Pro, 2026-12-31
+
+The packed MoE training graph evaluated each active expert in sequence.
+Host workers now run independent SwiGLU branches with private recorders.
+The caller replays the ordinary operations on its tape in expert order.
+During consuming backward walks the tape checks the gather, projection,
+activation, multiplication and concatenation dependencies before running
+the branches concurrently. Workers compute private gradients and the
+caller merges them in reverse tape order. Hooked backward walks, anomaly
+checks, requested intermediate gradients and cross-branch dependencies
+retain the ordinary reverse walk.
+
+In the 128-expert pilot, concurrent projections contended for the two
+shared AMX packing slots. The resulting temporary allocations raised the
+step from about 40 to 46 MB. Compact projections now obtain both panels
+from one worker-local buffer with separate alignment for each panel.
+
+Median milliseconds per FP32 forward and backward step on eight workers.
+Each includes routing, active experts, combination, input gradients and
+all participating parameter gradients. PyTorch 2.12.1 used the same
+weights and inputs and checked that each token selected the same experts.
+The hidden width is twice the model width.
+
+| Tokens | Width | Experts | Top k | GoAI before | GoAI after | Speedup | PyTorch |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 128 | 8 | 2 | 5.532 | 2.611 | 2.12× | 1.760 |
+| 512 | 128 | 64 | 2 | 18.260 | 5.981 | 3.05× | 7.323 |
+| 1024 | 64 | 128 | 2 | 14.502 | 6.738 | 2.15× | 8.413 |
+| 128 | 64 | 8 | 8 | 3.310 | 3.349 | 0.99× | 1.472 |
+
+GoAI led the two larger sparse cases. PyTorch led both eight-expert
+cases and all one-worker comparisons. The dense control stayed on the
+existing graph and slowed about 1% with eight workers. On one worker
+the 128-expert step rose from 14.88 to 15.50 ms. With eight workers its
+allocations rose from 39.54 to 39.67 MB per step. The machine was shared.
+
+All 640 output and gradient tensors matched the prior GoAI binary byte
+for byte. The largest absolute difference from PyTorch was below 9.7e-8.
+Tests cover shared and frozen weights, aliased projections, retained
+intermediates, hooks, anomaly detection and routing overrides.
+
+Build the nn test binaries from 0756f385f and this revision with Go 1.27.5
+using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn`. Create an empty directory
+and run the baseline binary with `GOAI_BENCH_MOE_EXPORT` set to its absolute
+path and flags `-test.run=^$ -test.bench=^BenchmarkRoutedMoE$ -test.benchtime=1x`.
+From the repository root run `python3 internal/benchcompare/moe_expert_compare.py`
+with absolute paths to the before binary, after binary and export directory.
+Eight alternating rounds time five steps per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-moe-experts-20261231/timings.csv)
+
 ## Activation training on Apple M2 Pro, 2026-12-31
 
 A profile of the 128-expert training step showed scalar exponentials

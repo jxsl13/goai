@@ -57,9 +57,22 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 	// Only the last tile can be partial. Pack full tiles using the
 	// ordinary widening path and write back only live output rows.
 	padded := (m + rowTile - 1) &^ (rowTile - 1)
-	left := borrowF64AMXScratch(padded * k)
-	defer releaseF64AMXScratch(left)
-	packed := alignF64GemmPanel(*left, padded*k)
+	// Concurrent short expert projections would contend for the two
+	// shared left-panel slots. Keep both panels in one worker-local loan,
+	// with separate alignment slack for odd feature counts.
+	compact := len(projections) == 1 && m <= 512 && k <= 512 && n <= 512 && (m <= 64 || k < 32) && m*k*n <= 1<<20
+	var packed, local []float64
+	if compact {
+		split := padded*k + 32
+		buf := getF64GemmPack(split + (k+rowTile)*columnTile + 32)
+		defer putF64GemmPack(buf)
+		packed = alignF64GemmPanel((*buf)[:split:split], padded*k)
+		local = alignF64GemmPanel((*buf)[split:], (k+rowTile)*columnTile)
+	} else {
+		left := borrowF64AMXScratch(padded * k)
+		defer releaseF64AMXScratch(left)
+		packed = alignF64GemmPanel(*left, padded*k)
+	}
 	if m%rowTile != 0 {
 		start := m / rowTile * rowTile
 		tail := packed[start*k:]
@@ -80,9 +93,12 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 	}
 	columns := n / columnTile
 	work := func(lo, hi int) {
-		buffer := getF64GemmPack(k*columnTile + rowTile*columnTile + 32)
-		defer putF64GemmPack(buffer)
-		aligned := alignF64GemmPanel(*buffer, (k+rowTile)*columnTile)
+		aligned := local
+		if aligned == nil {
+			buffer := getF64GemmPack((k+rowTile)*columnTile + 32)
+			defer putF64GemmPack(buffer)
+			aligned = alignF64GemmPanel(*buffer, (k+rowTile)*columnTile)
+		}
 		panel, result := aligned[:k*columnTile], aligned[k*columnTile:]
 		for tile := lo; tile < hi; tile++ {
 			projection := projections[tile/columns]
@@ -96,7 +112,7 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 	}
 	// Small single projections finish faster on the caller than with
 	// a barrier per expert. Keep wide heads and shared QKV unchanged.
-	if len(projections) == 1 && m <= 512 && k <= 512 && n <= 512 && (m <= 64 || k < 32) && m*k*n <= 1<<20 {
+	if compact {
 		work(0, columns)
 	} else {
 		parallelWork(columns*len(projections), columnTile*m*k, work)
