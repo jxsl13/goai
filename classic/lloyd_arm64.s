@@ -97,15 +97,19 @@ store:
 	RET
 
 // Sum adjacent columns together, keeping the rows strictly sequential.
-TEXT ·lloydAddRows(SB), NOSPLIT, $0-48
+TEXT ·lloydAddRows(SB), NOSPLIT, $0-56
 	MOVD x+0(FP), R0
-	MOVD labels+8(FP), R1
-	MOVD counts+16(FP), R2
-	MOVD sums+24(FP), R3
-	MOVD n+32(FP), R4
-	MOVD d+40(FP), R5
+	MOVD rows+8(FP), R12
+	MOVD labels+16(FP), R1
+	MOVD counts+24(FP), R2
+	MOVD sums+32(FP), R3
+	MOVD n+40(FP), R4
+	MOVD d+48(FP), R5
 	LSL $3, R5, R6
 row:
+	CBZ R12, loaded
+	MOVD.P 24(R12), R0
+loaded:
 	MOVD.P 8(R1), R7
 	MADD R6, R3, R7, R8
 	ADD R7<<3, R2, R9
@@ -148,4 +152,72 @@ one:
 next:
 	SUBS $1, R4, R4
 	BNE row
+	RET
+
+// Four arbitrary query rows share a panel of eight centers. Each lane
+// sees all features in order. The outputs are four contiguous score rows.
+TEXT ·lloydDots4x8(SB), NOSPLIT, $0-64
+	MOVD out+0(FP), R0
+	MOVD a+8(FP), R1
+	MOVD b+16(FP), R2
+	MOVD c+24(FP), R3
+	MOVD d+32(FP), R4
+	MOVD packed+40(FP), R5
+	MOVD features+48(FP), R6
+	MOVD groups+56(FP), R7
+	ADD R7<<6, R0, R13
+	ADD R7<<6, R13, R14
+	ADD R7<<6, R14, R15
+group:
+	MOVD R1, R8
+	MOVD R2, R9
+	MOVD R3, R10
+	MOVD R4, R11
+	MOVD R6, R12
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	VEOR V2.B16, V2.B16, V2.B16
+	VEOR V3.B16, V3.B16, V3.B16
+	VEOR V4.B16, V4.B16, V4.B16
+	VEOR V5.B16, V5.B16, V5.B16
+	VEOR V6.B16, V6.B16, V6.B16
+	VEOR V7.B16, V7.B16, V7.B16
+	VEOR V8.B16, V8.B16, V8.B16
+	VEOR V9.B16, V9.B16, V9.B16
+	VEOR V10.B16, V10.B16, V10.B16
+	VEOR V11.B16, V11.B16, V11.B16
+	VEOR V12.B16, V12.B16, V12.B16
+	VEOR V13.B16, V13.B16, V13.B16
+	VEOR V14.B16, V14.B16, V14.B16
+	VEOR V15.B16, V15.B16, V15.B16
+feature:
+	VLD1.P 64(R5), [V16.D2, V17.D2, V18.D2, V19.D2]
+	VLD1R.P 8(R8), [V20.D2]
+	VLD1R.P 8(R9), [V21.D2]
+	VLD1R.P 8(R10), [V22.D2]
+	VLD1R.P 8(R11), [V23.D2]
+	VFMLA V20.D2, V16.D2, V0.D2
+	VFMLA V20.D2, V17.D2, V1.D2
+	VFMLA V20.D2, V18.D2, V2.D2
+	VFMLA V20.D2, V19.D2, V3.D2
+	VFMLA V21.D2, V16.D2, V4.D2
+	VFMLA V21.D2, V17.D2, V5.D2
+	VFMLA V21.D2, V18.D2, V6.D2
+	VFMLA V21.D2, V19.D2, V7.D2
+	VFMLA V22.D2, V16.D2, V8.D2
+	VFMLA V22.D2, V17.D2, V9.D2
+	VFMLA V22.D2, V18.D2, V10.D2
+	VFMLA V22.D2, V19.D2, V11.D2
+	VFMLA V23.D2, V16.D2, V12.D2
+	VFMLA V23.D2, V17.D2, V13.D2
+	VFMLA V23.D2, V18.D2, V14.D2
+	VFMLA V23.D2, V19.D2, V15.D2
+	SUBS $1, R12
+	BNE feature
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	VST1.P [V4.D2, V5.D2, V6.D2, V7.D2], 64(R13)
+	VST1.P [V8.D2, V9.D2, V10.D2, V11.D2], 64(R14)
+	VST1.P [V12.D2, V13.D2, V14.D2, V15.D2], 64(R15)
+	SUBS $1, R7
+	BNE group
 	RET

@@ -1278,6 +1278,15 @@ scoring 1024 rows took 0.261 ms in GoAI and 0.587 ms in scikit-learn.
 Scikit-learn led on this shape with one worker.
 [Mixture fit quality, scoring and reproduction](internal/benchcompare/leadership/evidence/m2-mixture-20261231/README.md).
 
+### K-means reassignment
+
+On M2 Pro at a 12-worker limit, fitting 32 centers to 16384×32 data
+took 22.91 ms in GoAI, 42.38 ms in scikit-learn Lloyd and 121.47 ms
+in Elkan. With one worker sklearn Lloyd led on this case. All final
+centers agreed to 1.1e-14. Two capped runs had different labels due to
+scikit-learn's final reassignment.
+[Timing logs, memory and capped-run inertia differences](internal/benchcompare/leadership/evidence/m2-lloyd-20261231/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6
