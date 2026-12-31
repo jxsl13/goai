@@ -264,7 +264,7 @@ func TestNemotronHBranchCheckpoint(t *testing.T) {
 				}
 				size := dec.(*singleDecoder).dec.promptSnapshotBytes()
 				profile, err := ProfileGGUF(raw)
-				if err != nil || profile.singleHistory != 2*size {
+				if err != nil || profile.singleHistory != 3*size {
 					dec.Close()
 					t.Fatalf("snapshot reserve %d for %d: %v", profile.singleHistory, size, err)
 				}
@@ -300,6 +300,81 @@ func TestNemotronHBranchCheckpoint(t *testing.T) {
 				run(prompt, 3, 0, true)
 				edit[512] ^= 1
 				run(edit, 3, 0, true)
+			})
+		}
+	}
+}
+
+func TestNemotronHPeriodicCheckpoints(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	for _, raw := range []*gguf.RawFileHandle{testutil.DenseNemotronHFixture(t), testutil.NemotronHFixture(t)} {
+		arch := raw.Metadata["general.architecture"].(string)
+		raw.Metadata[arch+".context_length"] = uint32(2048)
+		for _, tc := range []struct {
+			name            string
+			limit, interval int
+			shortage        int64
+			recent, older   int
+		}{
+			{"both", 0, 512, 0, 1536, 1024},
+			{"one", 3, 512, 0, 1536, 0},
+			{"short", 4, 512, 1, 1536, 0},
+			{"suffix", 2, 512, 0, 0, 0},
+			{"wider", 4, 1024, 0, 1024, 1024},
+		} {
+			t.Run(arch+"/"+tc.name, func(t *testing.T) {
+				dec, err := NewSingleMetalBatchDecoder(raw, 2048)
+				if err != nil {
+					t.Fatal(err)
+				}
+				size := dec.(*singleDecoder).dec.promptSnapshotBytes()
+				profile, err := ProfileGGUF(raw)
+				if err != nil || profile.singleHistory != 4*size {
+					dec.Close()
+					t.Fatalf("checkpoint reserve %d for %d: %v", profile.singleHistory, size, err)
+				}
+				sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+					ReusePrompt: true, TokenBudget: 2048, PrefillBatch: 2048,
+					MaxCheckpoints: tc.limit, PromptCacheBytes: 4*size - tc.shortage, CheckpointInterval: tc.interval,
+				})
+				if err != nil {
+					dec.Close()
+					t.Fatal(err)
+				}
+				defer sch.Close()
+				run := singlePromptProbe(t, sch)
+				p := make([]int, 1792)
+				for i := range p {
+					p[i] = (i*7 + 3) % 32
+				}
+				run(p, 2, 0, true)
+				run(p, 2, 1791, true)
+				tail := slices.Clone(p)
+				tail[1728] ^= 1
+				run(tail, 2, 1728, true)
+				recent := slices.Clone(p)
+				recent[1536] ^= 2
+				run(recent, 2, tc.recent, true)
+				older := slices.Clone(p)
+				older[1024] ^= 3
+				warm, a := run(older, 2, tc.older, true)
+				// The former 1536-token prefix was overwritten by the rewind.
+				run(recent, 2, tc.older, true)
+				cold, b := run(older, 2, 0, false)
+				if !slices.Equal(warm, cold) || len(a) != 32 || len(a) != len(b) {
+					t.Fatalf("warm %v cold %v", warm, cold)
+				}
+				for i, v := range a {
+					if !(math.Abs(v-b[i]) < 0.006*max(1, math.Abs(b[i]))) {
+						t.Fatalf("logit %d warm %g, cold %g", i, v, b[i])
+					}
+				}
+				// No snapshot from the initial 512 rows may outlive eviction.
+				run(p, 2, 0, true)
+				p[512] ^= 1
+				run(p, 2, 0, true)
 			})
 		}
 	}

@@ -2232,6 +2232,14 @@ Compare complete output and response time in both cases.
      original scan still computes all later outputs.
      [Nemotron-H suffix edits](nvidia-models.md#nemotron-h-suffix-edits).
 
+217. For a bounded recurrent cache, force a rewind past the newest
+     checkpoint, then revisit the former branch. Verify the matched
+     position and fresh output after each overwrite. Include an
+     edit before the oldest retained state and a prompt just too
+     short for the next checkpoint. Measure the first pass and
+     record the maximum additional device storage.
+     [Periodic Nemotron-H checkpoints](nvidia-models.md#periodic-nemotron-h-checkpoints).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

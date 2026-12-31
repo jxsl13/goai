@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -167,5 +168,30 @@ func TestNemotronHContiguousLimit(t *testing.T) {
 	req.Context = 1 << 20
 	if _, err := m.PlanMetalMemory(req); err == nil {
 		t.Fatal("oversized contiguous cache accepted")
+	}
+}
+
+func TestNemotronHCheckpointCuts(t *testing.T) {
+	for _, tc := range []struct {
+		n, limit, interval int
+		want               []int
+	}{
+		{639, 2, 512, []int{575}}, {640, 2, 512, []int{512, 576}},
+		{1792, 2, 512, []int{1024, 1536, 1728}},
+		{1792, 1, 512, []int{1536, 1728}},
+		{1792, 0, 512, []int{1728}},
+		{1792, 2, 1024, []int{1024, 1728}},
+		{4096, 2, 512, []int{3072, 3584, 4032}},
+	} {
+		s := singleSequence{branch: make([]int, tc.n-nemotronBranchRows), interval: tc.interval, periodicLimit: tc.limit}
+		var got []int
+		for start := 0; start < tc.n-1; start += nemotronChunkRows {
+			if cut := s.checkpointCut(start, min(tc.n-1, start+nemotronChunkRows)); cut != 0 {
+				got = append(got, cut)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%+v got %v", tc, got)
+		}
 	}
 }

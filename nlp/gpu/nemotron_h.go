@@ -14,6 +14,8 @@ import (
 
 const (
 	nemotronChunkRows = 512
+	// Bound the extra device memory even when the server allows many checkpoints.
+	nemotronPeriodicLimit = 2
 	// Leave one 64-row projection tile for an edited suffix. Reserve
 	// the extra state only for prompts that can skip at least three tiles.
 	nemotronBranchRows = 64
@@ -291,10 +293,10 @@ func nemotronHMetalLayoutFor(w nemotronh.Weights) nemotronHMetalLayout {
 }
 
 func (m *metalNemotronH) step(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
-	return m.stepWithCheckpoint(tokens, pos, lastOnly, cacheOnly, out, nil, 0)
+	return m.stepWithCheckpoints(tokens, pos, lastOnly, cacheOnly, out, nil)
 }
 
-func (m *metalNemotronH) stepWithCheckpoint(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32, snapshot buffer, cut int) error {
+func (m *metalNemotronH) stepWithCheckpoints(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32, seq *singleSequence) error {
 	vocab := m.decoder.v
 	for start := 0; start < len(tokens); {
 		end := min(start+nemotronChunkRows, len(tokens))
@@ -306,11 +308,18 @@ func (m *metalNemotronH) stepWithCheckpoint(tokens []int, pos int, lastOnly, cac
 			output = out[start*vocab : end*vocab]
 		}
 		var save buffer
-		if cut > start && cut <= end {
-			save = snapshot
+		var cut int
+		if seq != nil {
+			cut, save = seq.prepareNemotronCheckpoint(pos+start, pos+end)
 		}
-		if err := m.stepChunk(tokens[start:end], pos+start, lastOnly, cacheChunk, output, save, cut-start); err != nil {
+		if err := m.stepChunk(tokens[start:end], pos+start, lastOnly, cacheChunk, output, save, cut-(pos+start)); err != nil {
+			if save != nil {
+				save.Release()
+			}
 			return err
+		}
+		if save != nil {
+			seq.commitNemotronCheckpoint(cut, save)
 		}
 		start = end
 	}
@@ -520,7 +529,7 @@ func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout
 	m.StatePerStream = layout.stateBytes
 	m.singleHistory = layout.snapshotBytes
 	if w.Context >= nemotronBranchMin {
-		m.singleHistory += layout.snapshotBytes
+		m.singleHistory += layout.snapshotBytes * int64(1+nemotronPeriodicCount(w.Context))
 	}
 	if w.HeadDim < 1 || layout.heads > math.MaxInt32/w.HeadDim {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Nemotron-H memory geometry")

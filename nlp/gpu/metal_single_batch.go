@@ -48,6 +48,7 @@ type singleDecoder struct {
 	mixerState       buffer
 	branch           []int
 	branchState      buffer
+	periodic         []nemotronCheckpoint
 }
 
 type singleSequence struct {
@@ -59,6 +60,8 @@ type singleSequence struct {
 	skipCheckpoint bool
 	branch         []int // requested snapshot prefix, borrowed during prefill
 	cacheBytes     int64
+	interval       int
+	periodicLimit  int
 }
 
 func (s *singleSequence) Len() int { return s.pos }
@@ -134,6 +137,7 @@ func (d *singleDecoder) newPromptSequence(prompt []int, useFinalRow bool) gpudec
 	d.live = nil
 	// Rewinding invalidates later checkpoints because the next append
 	// can overwrite their attention KV.
+	d.trimPeriodic(pos)
 	if pos < len(d.branch) {
 		d.clearBranch()
 	}
@@ -172,11 +176,21 @@ func (d *singleDecoder) singlePrefixMatch(prompt []int, useFinalRow bool) (int, 
 	if len(d.branch) > pos && len(prefix) >= len(d.branch) && slices.Equal(prefix[:len(d.branch)], d.branch) {
 		pos, restore = len(d.branch), true
 	}
+	for i := len(d.periodic) - 1; i >= 0; i-- {
+		p := d.periodic[i].prefix
+		if len(p) <= pos {
+			break
+		}
+		if len(prefix) >= len(p) && slices.Equal(prefix[:len(p)], p) {
+			return len(p), false, true
+		}
+	}
 	return pos, final, restore
 }
 
 func (d *singleDecoder) clearPrompt() {
 	d.live = nil
+	d.trimPeriodic(0)
 	d.clearBranch()
 	d.clearCheckpoint()
 }
@@ -189,6 +203,11 @@ func (d *singleDecoder) clearBranch() {
 }
 
 func (d *singleDecoder) restoreCheckpoint(pos int) error {
+	for _, p := range d.periodic {
+		if len(p.prefix) == pos {
+			return d.dec.nemotronH.copyPromptState(p.state, pos, true)
+		}
+	}
 	if pos == len(d.branch) && d.branchState != nil {
 		return d.dec.nemotronH.copyPromptState(d.branchState, pos, true)
 	}
@@ -213,6 +232,16 @@ func (s *singleSequence) setPromptLimits(cfg *BatchSchedulerConfig) {
 	s.cacheBytes = cacheBytes
 	if s.skipCheckpoint || limit == 1 || cacheBytes > 0 && s.owner.dec.promptSnapshotBytes() > cacheBytes/2 {
 		s.branch = nil
+	}
+	if len(s.branch) > 0 {
+		s.interval = max(nemotronChunkRows, cfg.CheckpointInterval)
+		s.periodicLimit = nemotronPeriodicLimit
+		if limit > 0 {
+			s.periodicLimit = min(s.periodicLimit, limit-2)
+		}
+		if size := s.owner.dec.promptSnapshotBytes(); cacheBytes > 0 && size > 0 {
+			s.periodicLimit = min(s.periodicLimit, int(cacheBytes/size)-2)
+		}
 	}
 }
 
@@ -337,25 +366,12 @@ func (d *singleDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]in
 	}
 	var row []float32
 	var err error
-	cut := len(d.seq.branch) - d.seq.pos
-	var snapshot buffer
-	if cacheOnly && cut > 0 && cut <= len(tokens) && d.dec.nemotronH.snapshotBytes > 0 {
+	switch {
+	case cacheOnly && len(d.seq.branch) > 0 && d.dec.nemotronH.snapshotBytes > 0:
 		if err := d.dec.validatePrefill(tokens, d.seq.pos); err != nil {
 			return nil, err
 		}
-		d.clearBranch()
-		// Allocation is optional. On failure keep the ordinary prefill path.
-		snapshot, _ = d.dec.ops.scratchBuffer(int(d.dec.nemotronH.snapshotBytes / 4))
-	}
-	switch {
-	case snapshot != nil:
-		err = d.dec.nemotronH.stepWithCheckpoint(tokens, d.seq.pos, true, true, nil, snapshot, cut)
-		if err != nil {
-			snapshot.Release()
-			return nil, err
-		}
-		d.branch, d.branchState = slices.Clone(d.seq.branch), snapshot
-		d.seq.branch = nil
+		err = d.dec.nemotronH.stepWithCheckpoints(tokens, d.seq.pos, true, true, nil, d.seq)
 	case !cacheOnly:
 		row, err = d.dec.StepNLast(tokens, d.seq.pos)
 	case d.seq.pos == 0:
