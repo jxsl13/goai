@@ -43,6 +43,24 @@ func decompose(a *tensor.Tensor, vectors bool) (u, s, v *tensor.Tensor, err erro
 	u = tensor.New(tensor.F64, tensor.Shape{m, n})
 	v = tensor.New(tensor.F64, tensor.Shape{n, n})
 	uMat, vOut := u.Storage().F64(), v.Storage().F64()
+	if f.entries != nil {
+		// V is a permutation of the identity. Each row of U has
+		// at most one nonzero entry, in the corresponding sorted column.
+		rank := make([]int, n)
+		for jj, j := range order {
+			rank[j] = jj
+			vOut[j*n+jj] = 1
+		}
+		for i, e := range f.entries {
+			if e.x != 0 && sigma[e.j] > 0 {
+				uMat[i*n+rank[e.j]] = e.x / sigma[e.j]
+			}
+		}
+		if wide {
+			return v, s, u, nil
+		}
+		return u, s, v, nil
+	}
 	if f.qr != nil {
 		f.expandLeft(uMat)
 	}
@@ -68,6 +86,7 @@ func decompose(a *tensor.Tensor, vectors bool) (u, s, v *tensor.Tensor, err erro
 // Keep the rotated columns and permutation until the caller chooses an
 // output layout. Pinv consumes columns directly, without forming U and V.
 type svdFactors struct {
+	entries   []svdEntry // one entry per row for disjoint columns
 	m, n      int
 	wide      bool
 	col       [][]float64
@@ -113,6 +132,10 @@ func factorJacobi(a *tensor.Tensor, vectors bool) (svdFactors, error) {
 		}
 		m, n = n, m
 	}
+	sigma := make([]float64, n)
+	if entries, ok := disjointSpectrum(a, m, n, sigma, vectors); ok {
+		return svdFactors{m: m, n: n, wide: wide, sigma: sigma, order: singularOrder(sigma), entries: entries}, nil
+	}
 	var vT []float64
 	if vectors {
 		vT = make([]float64, n*n)
@@ -120,35 +143,28 @@ func factorJacobi(a *tensor.Tensor, vectors bool) (svdFactors, error) {
 			vT[i*n+i] = 1
 		}
 	}
-	var col [][]float64
-	sigma := make([]float64, n)
-	disjoint := disjointSpectrum(a, m, n, sigma)
-	if vectors || !disjoint {
+	col := toColMajor(a, m, n)
+	if groups := jacobiGroups(col); groups == nil {
+		jacobiSweeps(col, vT)
+	} else if !rotateGroups(col, vT, groups) {
+		// A nearly dependent group can produce extremely small columns.
+		// Replay the original convergence arithmetic including zero products.
 		col = toColMajor(a, m, n)
+		if vectors {
+			clear(vT)
+			for i := range n {
+				vT[i*n+i] = 1
+			}
+		}
+		jacobiSweeps(col, vT)
 	}
-	if !disjoint {
-		if groups := jacobiGroups(col); groups == nil {
-			jacobiSweeps(col, vT)
-		} else if !rotateGroups(col, vT, groups) {
-			// A nearly dependent group can produce extremely small columns.
-			// Replay the original convergence arithmetic including zero products.
-			col = toColMajor(a, m, n)
-			if vectors {
-				clear(vT)
-				for i := range n {
-					vT[i*n+i] = 1
-				}
-			}
-			jacobiSweeps(col, vT)
+	for j := range n {
+		cj := col[j]
+		var nrm float64
+		for k := range m {
+			nrm += cj[k] * cj[k]
 		}
-		for j := range n {
-			cj := col[j]
-			var nrm float64
-			for k := range m {
-				nrm += cj[k] * cj[k]
-			}
-			sigma[j] = math.Sqrt(nrm)
-		}
+		sigma[j] = math.Sqrt(nrm)
 	}
 	return svdFactors{m: m, n: n, wide: wide, col: col, vT: vT, sigma: sigma, order: singularOrder(sigma)}, nil
 }
@@ -175,49 +191,92 @@ func singularOrder(sigma []float64) []int {
 	return order
 }
 
+type svdEntry struct {
+	j int
+	x float64
+}
+
 // One-hot and diagonal inputs already have orthogonal columns. A row
 // with two nonzeros disproves this shortcut, usually on the first row.
 // Restrict the shortcut to ordinary scales so that products of nonzero
 // squared norms are finite and nonzero in the original convergence test.
-func disjointSpectrum(a *tensor.Tensor, m, n int, sigma []float64) bool {
+func disjointSpectrum(a *tensor.Tensor, m, n int, sigma []float64, vectors bool) ([]svdEntry, bool) {
 	if n < 4 {
-		return false
+		return nil, false
 	}
 	st := a.Strides()
 	switch a.Dtype() {
 	case tensor.F64:
-		return disjointColumns(a.Storage().F64()[a.Offset():], m, n, st[0], st[1], sigma)
+		return disjointColumns(a.Storage().F64()[a.Offset():], m, n, st[0], st[1], sigma, vectors)
 	case tensor.F32:
-		return disjointColumns(a.Storage().F32()[a.Offset():], m, n, st[0], st[1], sigma)
+		return disjointColumns(a.Storage().F32()[a.Offset():], m, n, st[0], st[1], sigma, vectors)
 	default:
-		return false
+		return nil, false
 	}
 }
 
-func disjointColumns[T float32 | float64](data []T, m, n, sy, sx int, sigma []float64) bool {
+func disjointColumns[T float32 | float64](data []T, m, n, sy, sx int, sigma []float64, vectors bool) ([]svdEntry, bool) {
+	var entries []svdEntry
 	for i := range m {
-		seen := false
-		pos := i * sy
-		for j := range n {
-			x := float64(data[pos])
-			pos += sx
-			if x == 0 {
-				continue
-			}
-			if seen {
-				return false
-			}
-			seen = true
-			sigma[j] += x * x
+		j, x := disjointEntry(data[i*sy:], n, sx)
+		if j < 0 {
+			return nil, false
 		}
+		if vectors {
+			if i == 0 {
+				entries = make([]svdEntry, m)
+			}
+			entries[i] = svdEntry{j, x}
+		}
+		sigma[j] += x * x
 	}
 	for j, v := range sigma {
 		if v != 0 && !(v >= 0x1p-500 && v <= 0x1p500) {
-			return false
+			return nil, false
 		}
 		sigma[j] = math.Sqrt(v)
 	}
-	return true
+	return entries, true
+}
+
+// A zero row is represented by (0,0). A negative index means the
+// row has more than one occupied column. Skip runs of eight zeros in
+// contiguous inputs using their bit patterns, without summing values
+// that could cancel or underflow.
+func disjointEntry[T float32 | float64](data []T, n, sx int) (int, float64) {
+	var index int
+	var value float64
+	j := 0
+	if sx == 1 {
+		for ; j+8 <= n; j += 8 {
+			row := (*[8]T)(data[j:])
+			bits := math.Float64bits(float64(row[0])) | math.Float64bits(float64(row[1])) |
+				math.Float64bits(float64(row[2])) | math.Float64bits(float64(row[3])) |
+				math.Float64bits(float64(row[4])) | math.Float64bits(float64(row[5])) |
+				math.Float64bits(float64(row[6])) | math.Float64bits(float64(row[7]))
+			if bits == 0 {
+				continue
+			}
+			for k, x := range row {
+				if x != 0 {
+					if value != 0 {
+						return -1, 0
+					}
+					index, value = j+k, float64(x)
+				}
+			}
+		}
+	}
+	for ; j < n; j++ {
+		x := float64(data[j*sx])
+		if x != 0 {
+			if value != 0 {
+				return -1, 0
+			}
+			index, value = j, x
+		}
+	}
+	return index, value
 }
 
 const jacobiTolerance = 1e-14

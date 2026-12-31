@@ -2,5 +2,8 @@
 
 package linalg
 
-func bidiagDotPrefix(_, _ []float64) (int, float64) { return 0, 0 }
 func bidiagAddPrefix(_, _ []float64, _ float64) int { return 0 }
+
+func bidiagLeft(_ []float64, _, _ int, _ float64) int { return 0 }
+
+func vectorReflectRows(_ []float64, _, _ int, _ []float64, _ float64) bool { return false }

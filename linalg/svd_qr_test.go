@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/bits"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -196,7 +197,7 @@ func TestBidiagonalRowKernels(t *testing.T) {
 		for j := range v {
 			want[j+1] -= .4 * dot * v[j]
 		}
-		reflectRow(row[1:n+1], v, .4)
+		reflectRows(row[1:n+1], n, 1, v, .4)
 		for j, x := range row {
 			if !(math.Abs(x-want[j]) < 2e-14) {
 				t.Fatalf("width=%d index=%d", n, j)
@@ -222,6 +223,80 @@ func TestReducedSVDIllConditionedUnitDiagonal(t *testing.T) {
 	for _, vectors := range []bool{false, true} {
 		if _, ok := reducedSVD(a, m, n, false, vectors); ok {
 			t.Fatalf("accepted ill-conditioned matrix with vectors=%v", vectors)
+		}
+	}
+}
+
+func TestBidiagonalStridedReflectors(t *testing.T) {
+	rng := rand.New(rand.NewPCG(92, 12))
+	for n := 2; n <= 99; n++ {
+		stride := n + 3
+		a := make([]float64, stride*n+2)
+		for j := range a {
+			a[j] = rng.Float64() - .5
+		}
+		want := slices.Clone(a)
+		for j := 1; j < n; j++ {
+			var dot float64
+			for i := range n {
+				dot += want[i*stride+1] * want[i*stride+1+j]
+			}
+			for i := range n {
+				want[i*stride+1+j] -= .25 * dot * want[i*stride+1]
+			}
+		}
+		reflectColumns(a[1:], stride, n, .25, make([]float64, n))
+		for j, v := range a {
+			if !(math.Abs(v-want[j]) < 2e-14) {
+				t.Fatalf("left n=%d j=%d", n, j)
+			}
+		}
+		v := slices.Clone(a[1 : n+1])
+		copy(want, a)
+		for i := range n {
+			row := want[1+i*stride:][:n]
+			var dot float64
+			for j, x := range v {
+				dot += x * row[j]
+			}
+			for j, x := range v {
+				row[j] -= .375 * dot * x
+			}
+		}
+		reflectRows(a[1:], stride, n, v, .375)
+		for j, x := range a {
+			if !(math.Abs(x-want[j]) < 2e-14) {
+				t.Fatalf("right n=%d j=%d", n, j)
+			}
+		}
+	}
+}
+
+func TestBidiagonalWorkerCounts(t *testing.T) {
+	const n = 129
+	rng := rand.New(rand.NewPCG(5, 16))
+	r := make([]float64, n*n)
+	for j := range r {
+		r[j] = rng.NormFloat64()
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	u, v, d, ok := bidiagonalSVD(slices.Clone(r), n, true)
+	if !ok {
+		t.Fatal("serial convergence")
+	}
+	for _, workers := range []int{2, 3, 5} {
+		runtime.GOMAXPROCS(workers)
+		gotU, gotV, gotD, ok := bidiagonalSVD(slices.Clone(r), n, true)
+		if !ok || !slices.Equal(d, gotD) || !slices.Equal(v, gotV) || !slices.EqualFunc(u, gotU, slices.Equal[[]float64]) {
+			t.Fatalf("different factors with %d workers", workers)
+		}
+	}
+}
+
+func TestBidiagonalLength(t *testing.T) {
+	for _, x := range []float64{0, 0x1p-1020, 0x1p-520, 1, 0x1p520, 0x1p1000} {
+		if got, want := bidiagLength(3*x, -4*x), 5*x; got != want {
+			t.Fatalf("got %g want %g", got, want)
 		}
 	}
 }

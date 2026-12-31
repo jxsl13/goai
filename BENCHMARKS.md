@@ -1266,6 +1266,15 @@ GoAI took 1.166 ms versus 2.576 ms for NumPy and 3.044 ms for SciPy.
 Both references still led on 192×192 SVD at about 3.3 ms versus 9.038 ms.
 [Dense SVD, pseudoinverse and spectral norm results](internal/benchcompare/leadership/evidence/m2-reduced-svd-20261231/README.md).
 
+Parallel construction of the singular vectors and ARM64 reflector kernels
+reduced 192×192 SVD from 8.954 to 6.102 ms on M2 Pro at 12 workers.
+In a separate comparison, GoAI led both NumPy and SciPy on all 21 dense
+rectangular workloads at this worker limit. Both references led on all
+nine square workloads, including 192×192 SVD at 3.260 ms versus 6.165 ms.
+The 4096×128 one-hot pseudoinverse used about half the allocated bytes
+and took 0.217 ms versus 20.323 ms for NumPy and 22.933 ms for SciPy.
+[Reflector benchmarks and numerical comparisons](internal/benchcompare/leadership/evidence/m2-svd-reflectors-20261231/README.md).
+
 ### Householder QR and least squares
 
 On M2 Pro at a 12-worker limit, a 256×64 least-squares fit with 128

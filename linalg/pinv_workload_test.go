@@ -11,6 +11,7 @@ import (
 )
 
 var inverseCases = append([]spectrumCase{
+	{"odd", 129, 129}, {"large", 320, 320},
 	{"thin", 8192, 8}, {"panel", 1025, 25},
 	{"rect", 512, 96}, {"reverse", 96, 512}, {"edge", 256, 64},
 	{"sparse", 512, 128}, {"blocks", 512, 128}, {"dependent", 256, 64},
