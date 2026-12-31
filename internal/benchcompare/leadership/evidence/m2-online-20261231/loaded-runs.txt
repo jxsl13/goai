@@ -1,0 +1,12 @@
+# Five later runs after rebasing on 812a4d4c4, one-minute load average 7 to 15.
+# model GoAI-ns sklearn-ns tuned-ns ratio tuned-ratio
+Forest-100         1937.3     2707875     2568789    1398x     1326x
+Forest-reg-100     3054.0     2747921     3095638     900x     1014x
+Forest-100         1951.1     2571807     2927530    1318x     1500x
+Forest-reg-100     2657.5     2826026     2733532    1063x     1029x
+Forest-100         1911.3     2592081     2646341    1356x     1385x
+Forest-reg-100     2779.9     2742925     2758180     987x      992x
+Forest-100         1911.6     2486333     2630842    1301x     1376x
+Forest-reg-100     2418.7     2748575     2677180    1136x     1107x
+Forest-100         1924.0     2921092     2871823    1518x     1493x
+Forest-reg-100     2849.4     2869838     2934535    1007x     1030x

@@ -235,9 +235,10 @@ func (m *GaussianNB) jointArgmax(row []float64) int {
 		ll0, ll1 := m.logPrior[c], m.logPrior[c+1]
 		ln0, iv0, th0 := m.logNorm[c], m.invSigma[c], m.theta[c]
 		ln1, iv1, th1 := m.logNorm[c+1], m.invSigma[c+1], m.theta[c+1]
+		ln0, iv0, th0 = ln0[:len(row)], iv0[:len(row)], th0[:len(row)]
+		ln1, iv1, th1 = ln1[:len(row)], iv1[:len(row)], th1[:len(row)]
 		//perfscan:ignore PS3010 PredictProba exp loop over nc classes; small
-		for j := 0; j < m.nFeat; j++ {
-			rj := row[j]
+		for j, rj := range row {
 			d0 := rj - th0[j]
 			ll0 += ln0[j] - 0.5*d0*d0*iv0[j]
 			d1 := rj - th1[j]
