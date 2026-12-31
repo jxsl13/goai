@@ -9,7 +9,7 @@ import (
 )
 
 // TestWKVF32CPUByteIdenticalToRef locks the fresh F32 CPU WKV fast path
-// (wkvParallelScanF32) to backend/ref's F32 typed scan. The CPU kernel mirrors the
+// (wkvChannels) to backend/ref's F32 typed scan. The CPU kernel mirrors the
 // ref recurrence exactly — F32 reads widened to F64, running state kept in F64, only
 // the store rounded to F32 — and merely fans the independent channels across
 // goroutines. Since each channel is an independent recurrence writing a disjoint

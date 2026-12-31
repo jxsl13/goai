@@ -12,15 +12,8 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// wkvKernelCPU is the channel-vectorized RWKV-4 WKV time-mixing recurrence (Peng et
-// al. 2023, arXiv:2305.13048). The d channels each carry an independent running
-// numerator/denominator/max-exponent, so simd.WKVScanF64 runs the numerically-stable
-// log-space scan in architecture-native channel groups (four on AVX, two on Apple
-// arm64 NEON). Same recurrence and iteration order as ref.wkvKernel's F64 fast path;
-// portable builds use the byte-for-byte scalar scan. F64-only — F32 and
-// exotic/mixed-dtype inputs fall through to the ref scalar kernel; the mixed-dtype
-// path below (verbatim ref) guards the rare case where OpWKV dispatches here on F64
-// output with a non-F64 input.
+// The native FP64 scan retains its established lane grouping. FP32 and
+// mixed floating-point rows use independent channel bands with FP64 state.
 func wkvKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) != 4 {
 		return nil, fmt.Errorf("cpu: wkv wants (k,v,w,u), got %d inputs", len(in))
@@ -37,26 +30,23 @@ func wkvKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 
 	// Fast path: all inputs F64-contiguous → the channel-vectorized scan (grabs the
 	// raw typed slices once; (t,c) of [seq,d] at t*d+c, channel c of [d] at c).
-	kc, vc, wcv, ucv := k.Contiguous(), v.Contiguous(), w.Contiguous(), u.Contiguous()
+	kc, vc := k.Contiguous(), v.Contiguous()
 	if kc.Dtype() == tensor.F64 && vc.Dtype() == tensor.F64 &&
-		wcv.Dtype() == tensor.F64 && ucv.Dtype() == tensor.F64 {
+		w.Dtype() == tensor.F64 && u.Dtype() == tensor.F64 {
 		wkvParallelScanF64(kc.Storage().F64(), vc.Storage().F64(),
-			wcv.Storage().F64(), ucv.Storage().F64(), out.Storage().F64(), seq, d)
+			w.Contiguous().Storage().F64(), u.Contiguous().Storage().F64(), out.Storage().F64(), seq, d)
 		return []*tensor.Tensor{out}, nil
 	}
-	// F32 fast path: same channel-parallel scan, raw F32 slices. Running state stays F64
-	// and only the store rounds — bit-identical to backend/ref's F32 WKV typed scan (which
-	// this op fell back to serially before it was registered for F32). Channels are
-	// independent recurrences, so the disjoint-column fan-out is bit-identical to the serial
-	// ref path (§dtype-gap: cpu registered only F64, so F32 silently hit the serial ref).
-	if kc.Dtype() == tensor.F32 && vc.Dtype() == tensor.F32 &&
-		wcv.Dtype() == tensor.F32 && ucv.Dtype() == tensor.F32 {
-		wkvParallelScanF32(kc.Storage().F32(), vc.Storage().F32(),
-			wcv.Storage().F32(), ucv.Storage().F32(), out.Storage().F32(), seq, d)
+	if vc.Dtype() == tensor.F32 || vc.Dtype() == tensor.F64 {
+		if kc.Dtype() == tensor.F32 {
+			wkvScan(kc.Storage().F32(), vc, w, u, out.Storage().F32(), seq, d)
+		} else {
+			wkvScan(kc.Storage().F64(), vc, w, u, out.Storage().F64(), seq, d)
+		}
 		return []*tensor.Tensor{out}, nil
 	}
 
-	// Mixed/exotic dtype fallback: the generic scalar scan (verbatim ref path).
+	// Other value dtypes retain the generic scan.
 	for c := range d {
 		wc, uc := w.AtF64(c), u.AtF64(c)
 		aa, bb, pp := 0.0, 0.0, -1e38
@@ -107,53 +97,50 @@ func wkvParallelScanF64(k, v, w, u, out []float64, seq, d int) {
 	wg.Wait()
 }
 
-// wkvScanRangeF32 runs the fresh forward WKV scan over channels [cLo,cHi) of the [seq,d]
-// F32 tensors, widening reads to F64 and rounding only on store — the exact arithmetic of
-// backend/ref's F32 typed scan, so the result is bit-identical.
-func wkvScanRangeF32(k, v, w, u, out []float32, seq, d, cLo, cHi int) {
-	for c := cLo; c < cHi; c++ {
-		wc, uc := float64(w[c]), float64(u[c])
-		aa, bb, pp := 0.0, 0.0, -1e38 // running state stays float64; only the store rounds
-		for t := 0; t < seq; t++ {
-			//perfscan:ignore PS6011 stale line; exotic/mixed-dtype scalar fallback, correct to keep serial
-			kk, vv := float64(k[t*d+c]), float64(v[t*d+c])
-			ww := uc + kk
-			q := fmath.Max(pp, ww)
-			e1, e2 := math.Exp(pp-q), math.Exp(ww-q)
-			out[t*d+c] = float32((e1*aa + e2*vv) / (e1*bb + e2))
-			q = fmath.Max(pp-wc, kk)
-			e1, e2 = math.Exp(pp-wc-q), math.Exp(kk-q)
-			aa = e1*aa + e2*vv
-			bb = e1*bb + e2
-			pp = q
-		}
+func wkvScan[K float32 | float64](k []K, v, w, u *tensor.Tensor, out []K, seq, d int) {
+	if v.Dtype() == tensor.F32 {
+		wkvChannels(k, v.Storage().F32(), w, u, out, seq, d)
+	} else {
+		wkvChannels(k, v.Storage().F64(), w, u, out, seq, d)
 	}
 }
 
-// wkvParallelScanF32 runs wkvScanRangeF32 across GOMAXPROCS goroutines over disjoint channel
-// blocks (channels are independent recurrences → bit-identical to the serial scan). Mirrors
-// wkvParallelScanF64's grain gate.
-func wkvParallelScanF32(k, v, w, u, out []float32, seq, d int) {
-	nw := runtime.GOMAXPROCS(0)
-	//perfscan:ignore PS3011 stale line; declined-dtype fallback, simd fast path present
-	chunk := ((d+nw-1)/nw + 3) &^ 3
-	if nw <= 1 || chunk >= d || seq*d < 1<<14 {
-		wkvScanRangeF32(k, v, w, u, out, seq, d, 0, d)
-		return
+// One of the two max-shifted arguments is normally zero. Compare the
+// difference itself so inf-inf continues through math.Exp as NaN.
+func wkvExp(x float64) float64 {
+	if x == 0 {
+		return 1
 	}
-	var wg sync.WaitGroup
-	for lo := 0; lo < d; lo += chunk {
-		hi := lo + chunk
-		if hi > d {
-			hi = d
+	return math.Exp(x)
+}
+
+func wkvChannels[K, V float32 | float64](k []K, v []V, w, u *tensor.Tensor, out []K, seq, d int) {
+	parallelWork(d, 32*seq, func(lo, hi int) {
+		const block = 16
+		for base := lo; base < hi; base += block {
+			n := min(hi-base, block)
+			var aa, bb, pp, wc, uc [block]float64
+			for c := range n {
+				pp[c], wc[c], uc[c] = -1e38, w.AtF64(base+c), u.AtF64(base+c)
+			}
+			for t := range seq {
+				i := t*d + base
+				for c := range n {
+					j := i + c
+					kk, vv := float64(k[j]), float64(v[j])
+					ww := uc[c] + kk
+					q := fmath.Max(pp[c], ww)
+					e1, e2 := wkvExp(pp[c]-q), wkvExp(ww-q)
+					out[j] = K((e1*aa[c] + e2*vv) / (e1*bb[c] + e2))
+					q = fmath.Max(pp[c]-wc[c], kk)
+					e1, e2 = wkvExp(pp[c]-wc[c]-q), wkvExp(kk-q)
+					aa[c] = e1*aa[c] + e2*vv
+					bb[c] = e1*bb[c] + e2
+					pp[c] = q
+				}
+			}
 		}
-		wg.Add(1)
-		go func(lo, hi int) {
-			defer wg.Done()
-			wkvScanRangeF32(k, v, w, u, out, seq, d, lo, hi)
-		}(lo, hi)
-	}
-	wg.Wait()
+	})
 }
 
 func init() {
