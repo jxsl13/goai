@@ -20,10 +20,15 @@ def torch_cases():
 
 
 def main():
+    # The initial revision predates the detached APIs. Later comparisons
+    # can time both implementations of the direct path as well.
     before, after, old_simd, new_simd = sys.argv[1:]
     arms = [("before", before), ("after", after), ("direct", after),
             ("simd-before", old_simd), ("simd-after", new_simd), ("simd-direct", new_simd),
             ("torch", None)]
+    if os.environ.get("GOAI_TOKEN_DIRECT_BASELINE") == "1":
+        arms.insert(1, ("before-direct", before))
+        arms.insert(5, ("simd-before-direct", old_simd))
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "iterations", "ns_per_op", "bytes_per_op"))
     count = 4

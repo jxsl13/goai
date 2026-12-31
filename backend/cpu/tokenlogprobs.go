@@ -51,6 +51,7 @@ func nativeTokenRows(dst, src []float32, targets []int, width, stride int, g *te
 	peaks := make([]tokenlogprobs.Peak[float32], rows)
 	if tokenLogProbsAligned(rows, width) {
 		parallelWork(rows, width, func(lo, hi int) {
+			var batch tokenlogprobs.GradientBatch[float32]
 			var scratch [2048]float32
 			for i := lo; i < hi; i++ {
 				row := src[i*stride:][:width]
@@ -74,9 +75,10 @@ func nativeTokenRows(dst, src []float32, targets []int, width, stride int, g *te
 				if g == nil {
 					dst[i] = float32(sum)
 				} else {
-					tokenlogprobs.Gradient(dst[i*width:(i+1)*width], row, peak, targets[i], float32(g.AtF64(i)), sum)
+					batch.Add(dst[i*width:(i+1)*width], row, peak, targets[i], float32(g.AtF64(i)), sum)
 				}
 			}
+			batch.Flush()
 		})
 	} else {
 		if exps == nil {
@@ -96,6 +98,7 @@ func nativeTokenRows(dst, src []float32, targets []int, width, stride int, g *te
 		})
 		parallelWork(len(exps), 1, func(lo, hi int) { vexpFullF32(exps[lo:hi], exps[lo:hi]) })
 		parallelWork(rows, width, func(lo, hi int) {
+			var batch tokenlogprobs.GradientBatch[float32]
 			for i := lo; i < hi; i++ {
 				offset := i * width
 				row := exps[offset : offset+width]
@@ -106,9 +109,10 @@ func nativeTokenRows(dst, src []float32, targets []int, width, stride int, g *te
 				if g == nil {
 					dst[i] = float32(sum)
 				} else {
-					tokenlogprobs.Gradient(row, src[i*stride:][:width], peaks[i], targets[i], float32(g.AtF64(i)), sum)
+					batch.Add(row, src[i*stride:][:width], peaks[i], targets[i], float32(g.AtF64(i)), sum)
 				}
 			}
+			batch.Flush()
 		})
 	}
 	if g == nil {

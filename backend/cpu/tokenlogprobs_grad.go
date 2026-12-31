@@ -51,9 +51,11 @@ func (b *Backend) TokenLogProbsAndGrad(x *tensor.Tensor, targets []int, cot *ten
 			}
 		}
 		parallelWork(rows, width, func(lo, hi int) {
+			var batch tokenlogprobs.GradientBatch[float32]
 			for i := lo; i < hi; i++ {
-				tokenlogprobs.Gradient(dst[i*width:][:width], src[i*stride:][:width], peaks[i], targets[i], float32(cot.AtF64(i)), float64(sums[i]))
+				batch.Add(dst[i*width:][:width], src[i*stride:][:width], peaks[i], targets[i], float32(cot.AtF64(i)), float64(sums[i]))
 			}
+			batch.Flush()
 		})
 	} else if x.Dtype() == tensor.F32 {
 		err = scoreAndGrad(x.Storage().F32()[x.Offset():], lp.Storage().F32(), dx.Storage().F32(), targets, width, x.Strides()[0], lp, cot, derive, simd.ExpSumRoundedF32)
@@ -79,6 +81,7 @@ func scoreAndGrad[T float32 | float64](src, scores, dst []T, targets []int, widt
 		saved = make([]state, len(targets))
 	}
 	parallelWork(len(targets), width*8, func(lo, hi int) {
+		var batch tokenlogprobs.GradientBatch[T]
 		for i := lo; i < hi; i++ {
 			row := src[i*stride:][:width]
 			grad := dst[i*width:][:width]
@@ -88,9 +91,10 @@ func scoreAndGrad[T float32 | float64](src, scores, dst []T, targets []int, widt
 			if derive != nil {
 				saved[i] = state{peak, sum}
 			} else {
-				tokenlogprobs.Gradient(grad, row, peak, targets[i], T(cot.AtF64(i)), sum)
+				batch.Add(grad, row, peak, targets[i], T(cot.AtF64(i)), sum)
 			}
 		}
+		batch.Flush()
 	})
 	if derive == nil {
 		return nil
@@ -103,9 +107,11 @@ func scoreAndGrad[T float32 | float64](src, scores, dst []T, targets []int, widt
 		return fmt.Errorf("token scores: expected gradient matching log probabilities")
 	}
 	parallelWork(len(targets), width, func(lo, hi int) {
+		var batch tokenlogprobs.GradientBatch[T]
 		for i := lo; i < hi; i++ {
-			tokenlogprobs.Gradient(dst[i*width:][:width], src[i*stride:][:width], saved[i].peak, targets[i], T(g.AtF64(i)), saved[i].sum)
+			batch.Add(dst[i*width:][:width], src[i*stride:][:width], saved[i].peak, targets[i], T(g.AtF64(i)), saved[i].sum)
 		}
+		batch.Flush()
 	})
 	return nil
 }
