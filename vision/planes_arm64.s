@@ -49,6 +49,39 @@ rgbaLoop:
 	BNE rgbaLoop
 	RET
 
+// For p = channel * alpha in [0,65025], the high byte of p*257/255
+// is (p + ((p + (p >> 8)) >> 7)) >> 8. The shift correction
+// approximates 2*p/255 without changing the final byte (exhaustively
+// checked in TestImageUnitEveryByte). The largest sum is 65534.
+#define PREMULTIPLY(INPUT) \
+	VUMULL V3.B8, INPUT.B8, V14.H8; \
+	VUMULL2 V3.B16, INPUT.B16, V15.H8; \
+	VMOV V14.B16, V16.B16; \
+	VMOV V15.B16, V17.B16; \
+	VUSRA $8, V14.H8, V16.H8; \
+	VUSRA $8, V15.H8, V17.H8; \
+	VUSRA $7, V16.H8, V14.H8; \
+	VUSRA $7, V17.H8, V15.H8; \
+	VSHRN $8, V14.H8, INPUT.B8; \
+	VSHRN2 $8, V15.H8, INPUT.B16
+
+TEXT ·nrgba16(SB), NOSPLIT, $0-40
+	LOAD_PLANES
+nrgbaLoop:
+	VLD4.P 64(R0), [V0.B16, V1.B16, V2.B16, V3.B16]
+	PREMULTIPLY(V0)
+	PREMULTIPLY(V1)
+	PREMULTIPLY(V2)
+	CONVERT16(V0)
+	VST1.P [V10.S4, V11.S4, V12.S4, V13.S4], 64(R1)
+	CONVERT16(V1)
+	VST1.P [V10.S4, V11.S4, V12.S4, V13.S4], 64(R2)
+	CONVERT16(V2)
+	VST1.P [V10.S4, V11.S4, V12.S4, V13.S4], 64(R3)
+	SUBS $16, R4
+	BNE nrgbaLoop
+	RET
+
 TEXT ·gray16(SB), NOSPLIT, $0-40
 	LOAD_PLANES
 grayLoop:

@@ -84,7 +84,7 @@ func ImageTensor(img image.Image) (*tensor.Tensor, error) {
 				}
 			case *image.NRGBA:
 				row := src.Pix[y*src.Stride:][:4*w]
-				for x := range w {
+				for x := nrgbaPlanes(row, r, g, blue); x < w; x++ {
 					p := row[4*x:][:4]
 					// Match color.NRGBA.RGBA's 16-bit premultiplication before truncating.
 					a := uint32(p[3]) * 257

@@ -13,11 +13,15 @@ func TestImageUnitEveryByte(t *testing.T) {
 	for _, width := range []int{15, 16, 17, 31, 32, 33, 257} {
 		bounds := image.Rect(-2, 3, width-2, 260)
 		gray, rgba := image.NewGray(bounds), image.NewRGBA(bounds)
+		nrgba := image.NewNRGBA(bounds)
 		for i := range gray.Pix {
 			gray.Pix[i] = byte(i)
 			rgba.Pix[4*i], rgba.Pix[4*i+1], rgba.Pix[4*i+2], rgba.Pix[4*i+3] = byte(i), byte(i*7), byte(255-i), 255
+			copy(nrgba.Pix[4*i:4*i+3], rgba.Pix[4*i:])
+			// At width 257 every byte and alpha pair occurs in a vector lane.
+			nrgba.Pix[4*i+3] = byte(i / width)
 		}
-		for _, im := range []image.Image{gray, rgba} {
+		for _, im := range []image.Image{gray, rgba, nrgba} {
 			got, err := vision.ImageTensor(im)
 			if err != nil {
 				t.Fatal(err)
