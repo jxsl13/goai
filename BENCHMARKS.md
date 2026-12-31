@@ -1124,6 +1124,13 @@ Histogram boosting predicted 1.46× as fast as all-core XGBoost on the
 same 8,192 held-out rows, with 88.43% versus 91.54% accuracy.
 [Tree and ensemble timings, quality checks and memory costs](internal/benchcompare/leadership/evidence/m2-ensemble-20261230/README.md)
 
+The updated histogram classifier fit 20,000 rows in 29.85 ms on M2 Pro
+at 12 workers, down from 48.49 ms. On the separate held-out comparison,
+GoAI fit the 4000-row classifier in 22.10 ms and predicted 8192 rows
+in 0.343 ms. All-core XGBoost took 76.53 and 0.987 ms respectively.
+Accuracy remained 88.43% in GoAI versus 91.54% in XGBoost.
+[Boosting benchmarks, controls and reproducibility](internal/benchcompare/leadership/evidence/m2-boost-20261231/README.md)
+
 On five PCA fixtures, GoAI was 2.22–7.50× as fast as scikit-learn's
 full SVD on M2 Pro. The automatic solver was faster than GoAI on both tall
 matrices. GoAI led by 2.20–6.24× on the three wide matrices.

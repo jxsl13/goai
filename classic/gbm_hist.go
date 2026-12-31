@@ -4,7 +4,6 @@ import (
 	"math"
 	"runtime"
 	"sort"
-	"sync"
 
 	"github.com/jxsl13/goai/internal/parallel"
 )
@@ -44,11 +43,12 @@ const gbmHistSetupParWork = 1 << 16
 // scatter that fills the histogram (buildHist) and the sweep that reads it
 // (buildNode) both touch a bin's sum AND count at the same index, so keeping them
 // interleaved lands both in one cache line — half the line traffic of the old
-// parallel []float64 / []int32 arrays. The 4 bytes of tail padding are cheaper than
-// the second cache miss on the memory-bound scatter.
+// parallel []float64 / []int32 arrays. The final four bytes hold an immutable
+// full-sample count in buffer zero, reusing the old alignment padding.
 type histBin struct {
-	sum float64
-	cnt int32
+	sum       float64
+	cnt       int32
+	rootCount int32
 }
 
 type histBuilder struct {
@@ -57,11 +57,14 @@ type histBuilder struct {
 	maxDepth, minLeaf int
 	nbins             int
 	edges             [][]float64 // [d][≤nbins-1] ascending split thresholds
-	binned            []uint16    // [n*d] row-major bin index (bin = #edges < x)
+	binned            []uint16    // [n*d] row-major bin codes, local until flattened
 	hist              [][]histBin // [maxDepth+1][d*nbins] per-level (gradient sum, count) histograms
 	idxbuf            []int       // reusable full-sample index scratch
 	contrib           []float64   // [n] per-sample leaf value of the last grown tree (full-sample rounds)
-	wantContrib       bool        // capture contrib this round (only when the round grows on all n samples)
+	results           []histSplit
+	flat              bool // codes include the feature offset
+	canonical         bool // all rows in natural order
+	wantContrib       bool // capture contrib this round (only when the round grows on all n samples)
 }
 
 // newHistBuilder bins every feature once and allocates the reusable scratch.
@@ -70,6 +73,7 @@ func newHistBuilder(x [][]float64, n, d, maxDepth, minLeaf, nbins int) *histBuil
 		nbins = 2
 	}
 	b := &histBuilder{n: n, d: d, maxDepth: maxDepth, minLeaf: minLeaf, nbins: nbins}
+
 	b.edges = make([][]float64, d)
 	b.binned = make([]uint16, n*d)
 	// Keep row IDs during the radix sort. In sorted order the bin index
@@ -130,6 +134,14 @@ func newHistBuilder(x [][]float64, n, d, maxDepth, minLeaf, nbins int) *histBuil
 	// Limit that scratch to 32 MiB or one band for very large n.
 	bands := min(runtime.GOMAXPROCS(0), d, max(1, n*d/(gbmHistSetupParWork/2)), max(1, (32<<20)/40/n))
 	parallel.Rows(bands, func(lo, hi int) { binFeatures(lo*d/bands, hi*d/bands) })
+	// Only populated ranges contribute to the scan work estimate.
+	candidates := 0
+	for _, edges := range b.edges {
+		candidates += len(edges)
+	}
+	if workers := min(d, runtime.GOMAXPROCS(0), parallel.Workers(), candidates/8192); workers > 1 {
+		b.results = make([]histSplit, workers)
+	}
 	// One histogram buffer per recursion level (the histogram-subtraction scheme
 	// keeps the parent's histogram live while its children are grown).
 	levels := maxDepth + 1
@@ -194,41 +206,72 @@ func (b *histBuilder) buildHist(idx []int, buf int) {
 		b.buildHistBand(idx, buf, 0, d)
 		return
 	}
-	//perfscan:ignore PS3011 uniform per-feature cost; equal chunks already balanced
-	chunk := (d + nw - 1) / nw
-	var wg sync.WaitGroup
-	for f0 := 0; f0 < d; f0 += chunk {
-		wg.Add(1)
-		go func(f0, f1 int) {
-			defer wg.Done()
-			b.buildHistBand(idx, buf, f0, f1)
-		}(f0, min(f0+chunk, d))
-	}
-	wg.Wait()
+	parallel.Rows(nw, func(lo, hi int) { b.buildHistBand(idx, buf, lo*d/nw, hi*d/nw) })
 }
 
 // buildHistBand clears and accumulates the histogram columns of features [f0,f1).
 func (b *histBuilder) buildHistBand(idx []int, buf, f0, f1 int) {
 	h, nb := b.hist[buf], b.nbins
+	// Full rounds have identical root counts. Restore those counts
+	// and stream the residuals directly without reading row indices.
+	if buf == 0 && b.canonical {
+		for j := f0 * nb; j < f1*nb; j++ {
+			h[j].sum = 0
+			h[j].cnt = h[j].rootCount
+		}
+		d := b.d
+		for i, yi := range b.y[:b.n] {
+			row := b.binned[i*d+f0 : i*d+f1]
+			for _, bin := range row {
+				h[bin].sum += yi
+			}
+		}
+		return
+	}
 	for f := f0; f < f1; f++ {
 		base := f * nb
-		for j := 0; j <= len(b.edges[f]); j++ {
-			h[base+j] = histBin{}
+		if buf == 0 && b.flat {
+			for j := base; j <= base+len(b.edges[f]); j++ {
+				h[j].sum = 0
+				h[j].cnt = 0
+			}
+		} else {
+			clear(h[base:][:len(b.edges[f])+1])
 		}
 	}
-	// Hoist the struct fields and take a per-sample bounds-check-elided slice of
-	// the binned row; strength-reduce f*nb to a running base. c is computed to the
-	// identical value in the identical (sample, feature) order, so the histogram
-	// (and every downstream split) is bit-identical.
+	// A flat index fits in the same uint16 as a local bin for
+	// common feature counts. Each input row still contributes in order.
 	y, binned, d := b.y, b.binned, b.d
+	if b.flat {
+		for _, i := range idx {
+			yi := y[i]
+			row := binned[i*d+f0 : i*d+f1]
+			for ; len(row) >= 4; row = row[4:] {
+				p, q, r, s := row[0], row[1], row[2], row[3]
+				h[p].sum += yi
+				h[q].sum += yi
+				h[r].sum += yi
+				h[s].sum += yi
+				h[p].cnt++
+				h[q].cnt++
+				h[r].cnt++
+				h[s].cnt++
+			}
+			for _, bin := range row {
+				h[bin].sum += yi
+				h[bin].cnt++
+			}
+		}
+		return
+	}
 	for _, i := range idx {
 		yi := y[i]
-		br := binned[i*d : i*d+d : i*d+d]
+		row := binned[i*d+f0 : i*d+f1]
 		base := f0 * nb
-		for f := f0; f < f1; f++ {
-			c := base + int(br[f])
-			h[c].sum += yi
-			h[c].cnt++
+		for _, v := range row {
+			bin := base + int(v)
+			h[bin].sum += yi
+			h[bin].cnt++
 			base += nb
 		}
 	}
@@ -241,15 +284,38 @@ func (b *histBuilder) subHist(par, small, features int) {
 	h, sh, nb := b.hist[par], b.hist[small], b.nbins
 	for f := 0; f < features; f++ {
 		base := f * nb
-		for j := 0; j <= len(b.edges[f]); j++ {
-			h[base+j].sum -= sh[base+j].sum
-			h[base+j].cnt -= sh[base+j].cnt
+		n := len(b.edges[f]) + 1
+		left, right := h[base:][:n], sh[base:][:n]
+		for j := range left {
+			left[j].sum -= right[j].sum
+			left[j].cnt -= right[j].cnt
 		}
 	}
 }
 
 // grow sets the round target and grows one weak-learner tree over sample set idx.
 func (b *histBuilder) grow(y []float64, idx []int) *gbmTree {
+	// Convert the local codes once when the full histogram fits in
+	// uint16. Feature zero keeps its original local bin numbers.
+	if !b.flat && b.d <= (1<<16)/b.nbins {
+		b.flat = true
+		for i := range b.n {
+			row := b.binned[i*b.d:][:b.d]
+			for f := range row {
+				row[f] += uint16(f * b.nbins)
+				b.hist[0][row[f]].rootCount++
+			}
+		}
+	}
+	b.canonical = b.flat && len(idx) == b.n
+	if b.canonical {
+		for i, j := range idx {
+			if i != j {
+				b.canonical = false
+				break
+			}
+		}
+	}
 	b.y = y
 	b.wantContrib = len(idx) == b.n // full-sample round: every sample lands in a leaf, so contrib is complete
 	work := b.idxbuf[:len(idx)]
@@ -258,11 +324,88 @@ func (b *histBuilder) grow(y []float64, idx []int) *gbmTree {
 	return &gbmTree{root: b.buildNode(work, 0, 0)}
 }
 
+type histSplit struct {
+	feature, bin, nl int
+	gain             float64
+}
+
+func (b *histBuilder) bestSplit(h []histBin, m int, total float64) histSplit {
+	workers := len(b.results)
+	if workers < 2 {
+		return b.scanFeatures(h, m, total, 0, b.d)
+	}
+	parallel.Rows(workers, func(lo, hi int) {
+		for j := lo; j < hi; j++ {
+			b.results[j] = b.scanFeatures(h, m, total, j*b.d/workers, (j+1)*b.d/workers)
+		}
+	})
+	// Reduce in feature order with a strict comparison so the first
+	// feature and first threshold win ties, just as in the serial scan.
+	best := b.results[0]
+	for _, candidate := range b.results[1:] {
+		if candidate.gain > best.gain {
+			best = candidate
+		}
+	}
+	return best
+}
+
+// For left count L, right count R, prefix S and total T, exact gain
+// is D²/(m L R), where D = m S - L T. Screen only strict losers. The
+// usual division-based calculation still decides every potential winner.
+//
+// The two formulas start from the same rounded S and T. Since m|S|
+// <= |D| + m|T|, rounding the products, differences and means introduces
+// error on the numerator scale bounded by a few dozen binary64 epsilons
+// times |D| + m|T|. Allow 2^-42 m|T| for cancellation and shrink the
+// squared comparison by 2^-40 for relative error. Restrict the limit
+// so its product stays normal and finite even with 30-bit counts.
+// Subnormal errors are negligible at that scale. Nonfinite gaps fail
+// the strict test and fall through to the original calculation.
+func (b *histBuilder) scanFeatures(h []histBin, m int, total float64, f0, f1 int) histSplit {
+	nb := b.nbins
+	bestGain := 0.0
+	var limit float64
+	slack := math.Abs(total) * float64(m) * 0x1p-42
+	bestFeat, bestBin, bestNL := -1, -1, 0
+
+	for f := f0; f < f1; f++ {
+		base := f * nb
+		var leftSum float64
+		var nl int
+		ne := len(b.edges[f])
+		for sb, bin := range h[base:][:ne] {
+			leftSum += bin.sum
+			nl += int(bin.cnt)
+			nr := m - nl
+			if nl < b.minLeaf || nr < b.minLeaf {
+				continue
+			}
+			gap := math.Abs(leftSum*float64(m)-total*float64(nl)) + slack
+			if gap*gap < limit*float64(nl)*float64(nr) {
+				continue
+			}
+			meanL := leftSum / float64(nl)
+			meanR := (total - leftSum) / float64(nr)
+			diff := meanL - meanR
+			gain := float64(nl) * float64(nr) / float64(m) * diff * diff
+			if gain > bestGain {
+				bestGain, bestFeat, bestBin, bestNL = gain, f, sb, nl
+				limit = 0
+				if m <= 1<<30 && gain >= 0x1p-900 && gain <= 0x1p900 {
+					limit = gain * float64(m) * (1 - 0x1p-40)
+				}
+			}
+		}
+	}
+	return histSplit{bestFeat, bestBin, bestNL, bestGain}
+}
+
 // buildNode grows the subtree over idx whose histogram is ALREADY in buffer buf
 // (built by the caller — the root by grow, each child by buildHist/subHist).
 func (b *histBuilder) buildNode(idx []int, depth, buf int) *gbmNode {
 	m := len(idx)
-	h, nb := b.hist[buf], b.nbins
+	h := b.hist[buf]
 	var total float64 // = Σ residual over idx = sum of feature-0's histogram bins
 	//perfscan:ignore PS3010 O(nbins) per-node partial sum, ~1/d of split loop, tiny share
 	for j := 0; j <= len(b.edges[0]); j++ {
@@ -272,38 +415,20 @@ func (b *histBuilder) buildNode(idx []int, depth, buf int) *gbmNode {
 	if depth >= b.maxDepth || m < 2*b.minLeaf {
 		return b.leafNode(idx, value)
 	}
-	bestGain := 0.0
-	bestFeat, bestBin, bestNL := -1, -1, 0
-	//perfscan:ignore PS3068 per-node split work d*nbins below fork threshold; buildHist carries parallel win
-	for f := 0; f < b.d; f++ {
-		base := f * nb
-		var leftSum float64
-		var nl int
-		ne := len(b.edges[f])
-		for sb := 0; sb < ne; sb++ { // split after bin sb → left = {x ≤ edges[f][sb]}
-			leftSum += h[base+sb].sum
-			nl += int(h[base+sb].cnt)
-			nr := m - nl
-			if nl < b.minLeaf || nr < b.minLeaf {
-				continue
-			}
-			meanL := leftSum / float64(nl)
-			meanR := (total - leftSum) / float64(nr)
-			diff := meanL - meanR
-			gain := float64(nl) * float64(nr) / float64(m) * diff * diff
-			if gain > bestGain {
-				bestGain, bestFeat, bestBin, bestNL = gain, f, sb, nl
-			}
-		}
-	}
+	split := b.bestSplit(h, m, total)
+	bestFeat, bestBin, bestNL := split.feature, split.bin, split.nl
 	if bestFeat < 0 {
 		return b.leafNode(idx, value)
 	}
 	// Partition idx in place (unstable): bin ≤ bestBin goes left. nl==bestNL.
+	cut := bestBin
+	if b.flat {
+		cut += bestFeat * b.nbins
+	}
 	lo := 0
 	for k := 0; k < m; k++ {
 		s := idx[k]
-		if int(b.binned[s*b.d+bestFeat]) <= bestBin {
+		if int(b.binned[s*b.d+bestFeat]) <= cut {
 			idx[lo], idx[k] = idx[k], idx[lo]
 			lo++
 		}
