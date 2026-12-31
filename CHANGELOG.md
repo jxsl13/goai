@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated DPO, IPO, CPO, SimPO and ORPO loss and policy gradients on CPU. At 65536 FP32 pairs on eight M2 Pro workers, ORPO fell from 8.44 to 0.61 ms. Fixed explicit zero SimPO margins and disabled CPO penalties on infinite log probabilities. [Pairwise preference measurements](docs/benchmarking.md#pairwise-preference-training-on-apple-m2-pro-2026-12-31)
+
 - Accelerated GSPO training on CPU and added `nn.GSPOLossAndGrad` for terminal objectives. On eight M2 Pro workers, 256 variable-length FP32 responses averaging 512 tokens fell from 550 to 139 µs on tape or 97 µs in one pass. The tape now preserves response boundaries when callers reuse length buffers. [GSPO measurements](docs/benchmarking.md#gspo-training-on-apple-m2-pro-2026-12-31)
 
 - Accelerated CPU PPO and GRPO training and added detached `nn.PPOClipLossAndGrad` and `nn.GRPOLossAndGrad`. At 262144 FP32 tokens, GRPO fell from 14.04 ms to 1.02 ms on tape or 0.75 ms in one pass on eight M2 Pro workers. Fixed `nn.WithKLBeta(0)` so it disables the reference penalty as documented. [Policy training measurements](docs/benchmarking.md#ppo-and-grpo-training-on-apple-m2-pro-2026-12-31)

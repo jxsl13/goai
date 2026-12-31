@@ -42,14 +42,22 @@ func cpoKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) (
 		for i := range b {
 			lw := ws[i]
 			z := beta * (lw - ls[i])
-			total += softplus(-z) + alpha*(-lw)
+			if alpha == 0 {
+				total += softplus(-z) // A disabled penalty must not multiply an infinite log-probability by zero.
+			} else {
+				total += softplus(-z) + alpha*(-lw)
+			}
 		}
 	} else {
 		// Generic fallback for dtypes f64Data cannot expose (verbatim original loop).
 		for i := range b {
 			lw := w.AtF64(i)
 			z := beta * (lw - l.AtF64(i))
-			total += softplus(-z) + alpha*(-lw)
+			if alpha == 0 {
+				total += softplus(-z) // A disabled penalty must not multiply an infinite log-probability by zero.
+			} else {
+				total += softplus(-z) + alpha*(-lw)
+			}
 		}
 	}
 	out := tensor.NewOn(ctx.Device(), w.Dtype(), tensor.Shape{})
