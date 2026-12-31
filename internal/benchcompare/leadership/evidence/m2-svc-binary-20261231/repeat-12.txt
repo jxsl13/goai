@@ -1,0 +1,150 @@
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     272	   1277546 ns/op	    1342 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     262	   1120630 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	    1947	    142275 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	    2298	    143375 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    1483	    236335 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    1174	    256024 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	      64	   5600801 ns/op	 2178097 B/op	      37 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	     100	   2516720 ns/op	 4346471 B/op	      44 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      67	   4356656 ns/op	  353751 B/op	     899 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     255	   1118587 ns/op	    1305 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     240	   1282278 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	     162	   1871506 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	     157	   1944399 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    1314	    201953 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    1526	    198883 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	       7	  38733756 ns/op	 4304341 B/op	    1991 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	       7	  38443310 ns/op	 8516453 B/op	    1093 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      58	   4641222 ns/op	  351980 B/op	     899 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     304	   1006561 ns/op	    1334 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     270	   1079880 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	     129	   2258069 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	     100	   2562002 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    1666	    202251 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    1720	    203255 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	       7	  39458988 ns/op	 4302138 B/op	    1987 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	       6	  45556958 ns/op	 8516090 B/op	    1091 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      70	   4639636 ns/op	  348914 B/op	     899 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     306	   1061557 ns/op	    1351 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     277	   1189872 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	    2034	    136259 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	    2140	    151049 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    1648	    217442 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    1394	    222019 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	      72	   4920858 ns/op	 2178093 B/op	      37 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	     138	   2054651 ns/op	 4346463 B/op	      44 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      67	   4598657 ns/op	  349780 B/op	     899 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     322	   1074496 ns/op	    1347 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     277	   1123933 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	    2856	    124547 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	    2026	    139052 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    2001	    143055 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    1230	    224418 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	      73	   4314661 ns/op	 2178096 B/op	      37 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	     135	   2166567 ns/op	 4346467 B/op	      44 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      55	   5202970 ns/op	  353303 B/op	     899 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     248	   1145577 ns/op	    1371 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     298	   1146165 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	     160	   1880048 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	     142	   1852049 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    2133	    185065 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    1857	    182438 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	       8	  36320833 ns/op	 4302520 B/op	    1990 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	      12	  39191615 ns/op	 8517001 B/op	    1092 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      76	   5318550 ns/op	  344258 B/op	     899 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     270	   1072334 ns/op	    1343 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     327	   1038434 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	     163	   1725652 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	     210	   1810932 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    2238	    187623 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    1333	    205035 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	       7	  39963458 ns/op	 4302721 B/op	    1987 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	       6	  43640278 ns/op	 8517581 B/op	    1093 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      61	   4589921 ns/op	  351087 B/op	     899 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     307	    989391 ns/op	    1351 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     265	   1071046 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	    3367	    143539 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	    2203	    133257 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    1465	    228014 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    2818	    224871 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	      70	   5341498 ns/op	 2178092 B/op	      37 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	     100	   2549004 ns/op	 4346466 B/op	      44 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      64	   4253893 ns/op	  354666 B/op	     899 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     274	   1111772 ns/op	    1361 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     260	   1183148 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	    2046	    140777 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	    1737	    143999 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    2372	    221692 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    1213	    220913 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	      68	   4963019 ns/op	 2178095 B/op	      37 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	     136	   2118475 ns/op	 4346466 B/op	      44 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      66	   4389289 ns/op	  350044 B/op	     899 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/mixed/predict-12 	     356	    835858 ns/op	    1339 B/op	       3 allocs/op
+BenchmarkSVCPrediction/mixed/scores-12  	     272	   1046454 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/predict-12  	     177	   1635176 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide/scores-12   	     157	   1914851 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/predict-12         	    1490	    224591 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12          	    1497	    212174 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCWorkingSets/mixed-12                     	       8	  40206781 ns/op	 4302244 B/op	    1987 allocs/op
+BenchmarkSVCWorkingSets/wide-12                      	       7	  37733982 ns/op	 8516883 B/op	    1092 allocs/op
+BenchmarkSVCWorkingSets/continuous-12                	      75	   3747483 ns/op	  347875 B/op	     899 allocs/op
+PASS

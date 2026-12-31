@@ -1132,6 +1132,13 @@ matched the preceding GoAI build. Kernel columns now share up to
 8 MiB of idle buffers across fits.
 [SVC fitting, memory, working-set checks and reproduction](internal/benchcompare/leadership/evidence/m2-svc-working-20261231/README.md).
 
+With binary features, a 512×1024 RBF fit on M2 Pro fell from
+32.84 to 1.78 ms at one worker. Scoring 129 held-out rows fell
+from 6.108 to 0.247 ms. FAISS and NumPy took 0.312 ms together
+with the same coefficients. Continuous scoring took about 10%
+longer at 12 workers in the repeat.
+[Binary kernel timings, continuous controls and quality checks](internal/benchcompare/leadership/evidence/m2-svc-binary-20261231/README.md).
+
 On M2 Pro with a 12-worker limit, the updated CART split scan reduced
 the 4000-row tree fit from 6.730 to 4.234 ms and allocations from 1185
 to 102 per fit. In a separate comparison, a 32-class entropy tree fit
