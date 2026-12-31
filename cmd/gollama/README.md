@@ -678,6 +678,13 @@ the completion routes. To print the plan as JSON and exit, run
   can continue from committed pages until pressure clears. If those pages run
   out, the newest requests go back to the queue. The last running request waits
   up to five minutes for the warning to end and then fails.
+- On M2 Pro, the scheduler can [start short prompts first](../../docs/perf-notes-omlx.md#short-prompts-beside-long-inputs)
+  when independent cold requests arrive alongside inputs of at least
+  384 tokens. Short prompts span 2–65 tokens on dense Qwen3.5 Q4_K
+  2B and 9B, and 33–65 tokens on 9B MLX4. This also applies
+  to balanced mode. A long prompt can yield one prefill pass. After
+  recent concurrency that included a short request, a cold long
+  prompt can wait up to 500 µs for peers.
 - `--profile balanced|latency|first-response|throughput` selects the admission policy.
   The latency profile admits another request only when its estimated batch
   rate retains at least 98% of the single-stream rate at the shortest

@@ -2157,6 +2157,12 @@ Compare complete output and response time in both cases.
      two logits with independent prefill and CPU decoding of
      exactly the same token IDs.
      [First response on mapped Q4_K models](perf-notes-omlx.md#first-response-on-mapped-q4_k-models).
+208. Mix short and long inputs in the same burst and report
+     each population separately. Compare the long prompt's
+     progress before and after the short requests reach their
+     sampling rows. Repeat with automatic calibration, since a
+     larger mixed step can hide a gain from the first pass.
+     [Short prompts beside long inputs](perf-notes-omlx.md#short-prompts-beside-long-inputs).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

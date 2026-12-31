@@ -256,7 +256,8 @@ type BatchScheduler struct {
 
 	metrics BatchMetrics
 
-	backgroundRows int // prompt rows per background step, set by the run loop
+	backgroundRows int  // prompt rows per background step, set by the run loop
+	sawShortPrompt bool // the current busy period admitted a short text prompt
 }
 
 type scheduledBatchRequest struct {

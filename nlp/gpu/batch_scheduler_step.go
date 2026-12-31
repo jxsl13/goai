@@ -94,6 +94,7 @@ func (s *BatchScheduler) configureSequence(r *scheduledBatchRequest, seq gpudeco
 }
 
 type batchIteration struct {
+	shortPass         bool                   // short prompts reach their sampling rows together on the next step
 	ahead             *scheduledBatchRequest // its next step is already submitted
 	alone             bool                   // one request is running and none waits
 	plainSteps        int                    // since prompt lookup last had something to propose
@@ -490,6 +491,21 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time, sharedPage boo
 		if rows == metalBatchTile || target > 8 && (first.promptLen <= 9 || rows == denseBurstRows) {
 			window = 3 * time.Millisecond
 		}
+		// A long prompt can fill the pass by itself. Wait briefly
+		// for shorter peers only if the previous group had one.
+		if s.sawShortPrompt && budget == metalBatchTile && first.promptLen >= longBurstPrompt && first.promptLen <= 2*metalBatchTile &&
+			first.end > first.promptLen && first.end-first.promptLen <= 8 && d.firstResponseLimit() > 0 &&
+			!s.cfg.DisableContinuousBatching && len(s.waiting) < 4 {
+			if first.reusePrompt {
+				s.mu.Unlock()
+				cached := d.queuePrefix(first)
+				s.mu.Lock()
+				if cached > 0 {
+					return
+				}
+			}
+			target = min(4, len(d.slots))
+		}
 	} else if shortQwen || pageBurst {
 		if first.pos != 0 || !first.batchPrompt() ||
 			len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
@@ -582,6 +598,7 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 	}
 	if len(running) == 0 && len(s.waiting) > 0 {
 		s.waitForPromptPeers(step.lastShared, step.sharedPage)
+		s.sawShortPrompt = false
 		step.sharedPage = false
 	}
 	empty := len(s.waiting) == 0
@@ -685,6 +702,9 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		next.seq = seq
 		step.recordPrefixHit(seq.Len())
 		running = append(running, next)
+		if next.promptLen <= shortBurstPrompt && next.pos == 0 && next.batchPrompt() {
+			s.sawShortPrompt = true
+		}
 		next.burstLeader = len(running) == 1 && s.startColdBurst(next, step.lastShared)
 		if next.burstLeader && len(waiting) > 1 {
 			// Even a one-token reply must not cause another queued
@@ -851,6 +871,54 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 	return !r.lastToken.IsZero() && r.pos+1 == len(r.history) && r.hasOutputSpace()
 }
 
+const (
+	shortBurstPrompt = 2*metalKVPageTokens + 1 // reserve the last token for sampling
+	longBurstPrompt  = 3 * metalBatchTile / 4
+)
+
+// shortBeforeLong lets short requests reach their sampling rows before
+// an unrelated long prompt fills a tile. The next mixed step can make
+// progress on the long prompt while those requests generate.
+func (b *batchIteration) shortBeforeLong(running []*scheduledBatchRequest, rows, ctxSize int, lastShared time.Time) bool {
+	if b.deferPrompts || rows != metalBatchTile || len(running) < 2 || len(running) > 8 {
+		return false
+	}
+	d, ok := b.mixed.(*batchedMetalDecoder)
+	if !ok || d.firstResponseLimit() == 0 {
+		return false
+	}
+	shortRows := 0
+	long := false
+	for i, r := range running {
+		if r.pos != 0 || !r.batchPrompt() || r.promptLen != len(r.history) || !r.hasOutputSpace() || r.queuedPrefix != 0 ||
+			len(b.prefillWait) != 0 && b.prefillWait[i] || len(b.prefillEnd) != 0 && b.prefillEnd[i] != 0 {
+			return false
+		}
+		switch {
+		case r.promptLen <= shortBurstPrompt:
+			// A one-page MLX4 prompt changed a greedy continuation
+			// when the first row group varied with arrival order.
+			if d.mlx4PromptPeers && r.promptLen <= metalKVPageTokens {
+				return false
+			}
+			if r.end <= r.promptLen || r.end-r.promptLen > 8 || r.deferredTokens != 0 || b.promptStop(r, 0, ctxSize) != r.promptLen-1 {
+				return false
+			}
+			shortRows += r.promptLen - 1
+		case r.promptLen >= longBurstPrompt:
+			// Never defer the same prompt again, even if the shorter
+			// streams are cancelled and another group arrives.
+			if !r.submitted.After(lastShared) {
+				return false
+			}
+			long = true
+		default:
+			return false
+		}
+	}
+	return long && shortRows > 0 && shortRows <= metalBatchTile/2
+}
+
 // coldGroup returns the number of complete prefixes to run after the
 // leader. If two passes are necessary, finish the older half first so
 // they can be sampled without waiting for the second pass.
@@ -929,11 +997,19 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	b.tokenBudget = budget
 	b.sampleBatch = false
 	hadPrompts := len(b.prefill) > 0
+	if b.shortPass {
+		// A calibrated mixed pass can be nearly as large as the
+		// prompt tile. Give the long prompt one mixed tile while
+		// scoring the short rows, then resume the usual budget.
+		chunk = min(chunk, qwenMixedRows)
+		b.shortPass = false
+	}
 	afterLeader := len(b.ready) == 1 && b.ready[0].burstLeader && b.ready[0].seq == nil
 	finishing := b.finishMTP
 	b.finishMTP = nil
 	b.mergeChunk = 0
 	b.saveShared = false
+	lastShared := b.lastShared
 	if len(running) > 1 {
 		b.lastShared = time.Now()
 	}
@@ -997,6 +1073,17 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		remaining = min(remaining, chunk)
 	} else {
 		remaining = min(remaining, prefillBatch)
+	}
+	if len(b.ready) == 0 && spreadPrefill && longestPrompt >= longBurstPrompt-1 &&
+		b.shortBeforeLong(running, remaining, ctxSize, lastShared) {
+		b.shortPass = true
+		for _, r := range running {
+			if r.promptLen <= shortBurstPrompt {
+				b.prefill = append(b.prefill, r)
+				add(r, r.promptLen-1)
+			}
+		}
+		return
 	}
 	if afterLeader && len(b.ready) == 0 && spreadPrefill {
 		if count := b.coldGroup(running, remaining, ctxSize); count > 0 {
