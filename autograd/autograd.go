@@ -175,6 +175,13 @@ func (t *Tape) walkBackward(firstUse gradientUses) error {
 		if firstUse != nil {
 			t.dropConsumedGradients(firstUse, n.inputs, i+1)
 			t.dropConsumedGradients(firstUse, n.outputs, i+1)
+			if n.op == backend.OpConcat && !t.anomaly && t.hooks == nil {
+				count, err := t.backwardExperts(i, n.inputs, firstUse)
+				if err != nil {
+					return err
+				}
+				i -= count
+			}
 		}
 	}
 	// Leaf tensors have no producer node; their gradients are final only now,

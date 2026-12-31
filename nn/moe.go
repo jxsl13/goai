@@ -509,14 +509,9 @@ func (m *SparseMoE) packedTraining(ctx *backend.Context, x, weights *tensor.Tens
 		parts = append(parts, batch)
 		experts = append(experts, expert)
 	}
-	// Keep the input gathers adjacent so their backward scatters can
-	// run together. Experts still run in the same ascending order.
-	for i, expert := range experts {
-		out, err := m.Experts[expert].Forward(ctx, parts[i])
-		if err != nil {
-			return nil, err
-		}
-		parts[i] = out
+	// Keep the gathers adjacent so their backward scatters can run together.
+	if err := m.trainExperts(ctx, parts, experts); err != nil {
+		return nil, err
 	}
 	outputs, err := exec1(ctx, backend.OpConcat, backend.ConcatAttrs{Axis: 0}, parts...)
 	if err != nil {
