@@ -36,14 +36,14 @@ func tokenLogProbsAligned(rows, width int) bool {
 // The optional native FP32 build treats vector lanes and scalar tails
 // differently. Run its exp and log kernels over the same flat ranges as
 // the composite path. The backward pass reuses the result for exponentials.
-func tokenLogProbsNative32(dst, src []float32, targets []int, width int, g *tensor.Tensor) {
+func tokenLogProbsNative32(dst, src []float32, targets []int, width, stride int, g *tensor.Tensor) {
 	rows := len(targets)
-	peaks := make([]float32, rows)
+	peaks := make([]tokenlogprobs.Peak[float32], rows)
 	if tokenLogProbsAligned(rows, width) {
 		parallelWork(rows, width, func(lo, hi int) {
 			var scratch [2048]float32
 			for i := lo; i < hi; i++ {
-				row := src[i*width : (i+1)*width]
+				row := src[i*stride:][:width]
 				peak := tokenlogprobs.RowMax(row)
 				peaks[i] = peak
 				var sum float64
@@ -54,7 +54,7 @@ func tokenLogProbsNative32(dst, src []float32, targets []int, width int, g *tens
 						buf = dst[i*width+off : i*width+end]
 					}
 					for j, v := range row[off:end] {
-						buf[j] = v - peak
+						buf[j] = v - peak.Value
 					}
 					vexpFullF32(buf, buf)
 					for _, v := range buf {
@@ -71,17 +71,17 @@ func tokenLogProbsNative32(dst, src []float32, targets []int, width int, g *tens
 	} else {
 		exps := dst
 		if g == nil {
-			exps = make([]float32, len(src))
+			exps = make([]float32, rows*width)
 		}
 		parallelWork(rows, width, func(lo, hi int) {
 			for i := lo; i < hi; i++ {
 				offset := i * width
-				row := src[offset : offset+width]
+				row := src[i*stride:][:width]
 				peak := tokenlogprobs.RowMax(row)
 				peaks[i] = peak
 				shifted := exps[offset : offset+width]
 				for j, v := range row {
-					shifted[j] = v - peak
+					shifted[j] = v - peak.Value
 				}
 			}
 		})
@@ -97,7 +97,7 @@ func tokenLogProbsNative32(dst, src []float32, targets []int, width int, g *tens
 				if g == nil {
 					dst[i] = float32(sum)
 				} else {
-					tokenlogprobs.Gradient(row, src[offset:offset+width], peaks[i], targets[i], float32(g.AtF64(i)), sum)
+					tokenlogprobs.Gradient(row, src[i*stride:][:width], peaks[i], targets[i], float32(g.AtF64(i)), sum)
 				}
 			}
 		})
@@ -105,7 +105,7 @@ func tokenLogProbsNative32(dst, src []float32, targets []int, width int, g *tens
 	if g == nil {
 		parallelWork(rows, 1, func(lo, hi int) { vlogF32(dst[lo:hi], dst[lo:hi]) })
 		for i, id := range targets {
-			dst[i] = (src[i*width+id] - peaks[i]) - dst[i]
+			dst[i] = (src[i*stride+id] - peaks[i].Value) - dst[i]
 		}
 	}
 }

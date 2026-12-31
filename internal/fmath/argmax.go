@@ -8,6 +8,18 @@ import (
 
 const argmaxBlockSize = 128
 
+// TryRowPeak returns the first maximum index for whole vector blocks.
+// Decline rows containing NaNs, signed-zero peaks and unsupported layouts
+// so callers can retain their own reduction and tie semantics.
+func TryRowPeak[T float32 | float64](values []T) (int, bool) {
+	if len(values) >= argmaxBlockSize && len(values)%argmaxBlockSize == 0 {
+		if i := vectorArgmax(values); i >= 0 && values[i] != 0 {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 // RowMax returns the first maximum, skipping NaNs as a left-to-right
 // greater-than scan would. Empty and all-NaN rows return negative infinity.
 func RowMax[T float32 | float64](values []T) float64 {

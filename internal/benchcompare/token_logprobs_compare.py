@@ -7,9 +7,13 @@ import torch
 import torch.nn.functional as F
 
 
-def cases(rows, vocab):
+def cases(rows, vocab, padding=0):
     index = torch.arange(rows * vocab, dtype=torch.int64).view(rows, vocab)
     logits = ((index * 131 + 7) % 1000).float() / 500
+    if padding:
+        padded = torch.zeros(rows, vocab + padding)
+        padded[:, :vocab] = logits
+        logits = padded[:, :vocab]
     targets = torch.arange(rows) * 977 % vocab
     cot = (torch.arange(rows) % 17 - 8).float() / 16
     train = logits.detach().requires_grad_()

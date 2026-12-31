@@ -12,7 +12,8 @@ import (
 // under logits [seq, vocab] (§T464) — the differentiable bridge from a language
 // model's logits to every preference/RL objective in this package (DPO/IPO/KTO/
 // SimPO/CPO take sequence log-probs, GRPOLoss/PPOClipLoss take per-token ones).
-// The CPU kernel streams the stable log-softmax gather one row at a time.
+// The CPU and BLAS backends stream the stable log-softmax gather for dense
+// and padded rows with unit vocabulary stride.
 // The composite fallback retains individual operations for explicit routing,
 // unsupported backends, custom recorders and anomaly detection.
 func TokenLogProbs(ctx *backend.Context, logits *tensor.Tensor, targets []int) (*tensor.Tensor, error) {
@@ -108,7 +109,10 @@ func SequenceLogProbs(ctx *backend.Context, logits *tensor.Tensor, targets []int
 }
 
 func canFuseCPU(ctx *backend.Context, op backend.Op, logits *tensor.Tensor) bool {
-	if ctx.Backend == nil || ctx.HasOpBackendOverrides() || !logits.IsContiguous() {
+	if ctx.Backend == nil || ctx.HasOpBackendOverrides() {
+		return false
+	}
+	if !logits.IsContiguous() && (op != backend.OpTokenLogProbs || logits.Strides()[1] != 1 || logits.Strides()[0] < logits.Shape()[1]) {
 		return false
 	}
 	if ctx.Recorder != nil {
@@ -118,8 +122,16 @@ func canFuseCPU(ctx *backend.Context, op backend.Op, logits *tensor.Tensor) bool
 		}
 	}
 	cpu, ok := backend.Get(backend.CPU)
-	if !ok || ctx.Backend != cpu {
+	if !ok {
 		return false
+	}
+	// The registered BLAS provider delegates these loss operations and
+	// their backward passes to CPU through ordinary backend dispatch.
+	if ctx.Backend != cpu {
+		blas, registered := backend.Get(backend.BLAS)
+		if !registered || ctx.Backend != blas {
+			return false
+		}
 	}
 	_, ok = cpu.Kernel(op, logits.Dtype())
 	return ok

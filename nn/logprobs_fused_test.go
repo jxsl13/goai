@@ -16,14 +16,32 @@ func TestTokenLogProbsFusedMatchesComposite(t *testing.T) {
 	if !ok {
 		t.Fatal("missing CPU backend")
 	}
+	checkTokenFusion(t, cpu, 0)
+}
+
+func TestPaddedTokenLogProbs(t *testing.T) {
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("missing CPU backend")
+	}
+	checkTokenFusion(t, cpu, 7)
+}
+
+func checkTokenFusion(t *testing.T, be backend.Backend, padding int) {
 	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
 		for _, width := range []int{2, 17, 512, 513, 32000} {
 			t.Run(fmt.Sprintf("%v/%d", dt, width), func(t *testing.T) {
 				const rows = 9
-				base := tensor.New(dt, tensor.Shape{rows + 1, width})
+				base := tensor.Full(dt, tensor.Shape{rows + 1, width + padding}, math.NaN())
 				logits, err := base.Slice(0, 1, rows+1)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if padding > 0 {
+					logits, err = logits.Slice(1, 1, width+1)
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
 				targets := make([]int, rows)
 				upstream := tensor.New(dt, tensor.Shape{rows})
@@ -54,7 +72,7 @@ func TestTokenLogProbsFusedMatchesComposite(t *testing.T) {
 					}
 				}
 				run := func(composite bool) (*tensor.Tensor, *tensor.Tensor, int) {
-					tape := autograd.NewTapeOn(cpu)
+					tape := autograd.NewTapeOn(be)
 					ctx := tape.Context()
 					if composite {
 						ctx = ctx.WithOpBackend(backend.OpExp, backend.CPU)

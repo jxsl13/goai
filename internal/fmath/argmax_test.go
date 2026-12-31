@@ -120,3 +120,28 @@ func checkRowMax[T float32 | float64](t *testing.T) {
 		check()
 	}
 }
+
+func TestTryRowPeak(t *testing.T) {
+	checkTryRowPeak[float32](t)
+	checkTryRowPeak[float64](t)
+}
+
+func checkTryRowPeak[T float32 | float64](t *testing.T) {
+	row := make([]T, 3*argmaxBlockSize)
+	row[0] = T(math.Copysign(0, -1))
+	if _, ok := TryRowPeak(row); ok {
+		t.Fatal("zero tie needs caller semantics")
+	}
+	row[135], row[270] = 3, 3
+	if i, ok := TryRowPeak(row); ok && i != 135 {
+		t.Fatalf("first maximum at %d, want 135", i)
+	}
+	row[303] = T(math.NaN())
+	if _, ok := TryRowPeak(row); ok {
+		t.Fatal("NaN after the maximum must propagate")
+	}
+	row[303] = 1
+	if _, ok := TryRowPeak(row[:len(row)-1]); ok {
+		t.Fatal("partial block should fall back")
+	}
+}

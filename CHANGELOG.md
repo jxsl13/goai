@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fused preference scoring on padded CPU logits and enabled fused scoring and generalized distillation in BLAS sessions. Padded GRPO for 64 × 128256 logits fell from 33.27 to 5.92 ms on M2 Pro. [Preference measurements](docs/benchmarking.md#preference-training-with-padded-logits-and-blas-2026-12-31)
+
 - Accelerated CPU cross-entropy gradients and shared the ARM64 row maximum with softmax. On M2 Pro, FP32 loss and backward for 16 × 32768 logits fell from 3.03 to 1.84 ms with one worker. [Language loss measurements](docs/benchmarking.md#language-loss-and-softmax-on-apple-m2-pro-2026-12-31)
 
 - Accelerated short ARM64 weight gradients for tied and untied language-model heads. On M2 Pro the eight-worker loss and backward pass for eight supervised tokens out of 2048 fell from 1.81 to 1.29 ms. [Weight gradient measurements](docs/benchmarking.md#short-weight-gradients-on-arm64-2026-12-31)
