@@ -20,8 +20,8 @@ func TestDeltaNetFusedBitExactVsDispatch(t *testing.T) {
 	_, alpha := randBeta(rng, seq)
 	_, beta := randBeta(rng, seq)
 
-	// dispatch path forces the op-graph loop via a tape context (Recorder != nil).
-	disp, err := nn.GatedDeltaNet(autograd.NewTape().Context(), q, k, v, alpha, beta)
+	// dispatch path forces the op-graph loop via an explicit route.
+	disp, err := nn.GatedDeltaNet(autograd.NewTape().Context().WithOpBackend(backend.OpMul, backend.CPU), q, k, v, alpha, beta)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestDeltaNetFusedBitExactVsDispatch(t *testing.T) {
 		}
 	}
 
-	dispD, _ := nn.DeltaNet(autograd.NewTape().Context(), q, k, v, beta)
+	dispD, _ := nn.DeltaNet(autograd.NewTape().Context().WithOpBackend(backend.OpMul, backend.CPU), q, k, v, beta)
 	fusedD, _ := nn.DeltaNet(backend.NewContext(), q, k, v, beta)
 	for i := range dispD.Numel() {
 		c := tensor.Unravel(i, dispD.Shape())

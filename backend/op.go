@@ -193,6 +193,9 @@ const (
 	OpGLA         // gated linear attention: Q,K,V,gate → output
 	OpGLABackward // Q,K,V,gate,dOutput → dQ,dK,dV,dGate
 
+	OpDeltaRule         // normalized Q,K, values, write strength and optional decay → output
+	OpDeltaRuleBackward // delta rule inputs and cotangent → one gradient per input
+
 	numOps
 )
 
@@ -319,6 +322,8 @@ var opName = [...]string{
 	OpTiedProjection:                      "tied_projection",
 	OpGLA:                                 "gla",
 	OpGLABackward:                         "gla_backward",
+	OpDeltaRule:                           "delta_rule",
+	OpDeltaRuleBackward:                   "delta_rule_backward",
 }
 
 // String implements fmt.Stringer.
