@@ -309,4 +309,6 @@ func gemvColsToF64[T float32 | float64](A, B []T, c []float64, k, stride, lo, hi
 func init() {
 	std.add(backend.OpMatMul, tensor.F32, matmulKernel)
 	std.add(backend.OpMatMul, tensor.F64, matmulKernel)
+	std.add(backend.OpTiedProjection, tensor.F32, hostmatmul.TiedProjection)
+	std.add(backend.OpTiedProjection, tensor.F64, hostmatmul.TiedProjection)
 }

@@ -29,6 +29,10 @@ func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 		k*n >= 1<<18 && runtime.GOMAXPROCS(0) == 1 {
 		return false
 	}
+	// For wide vocabulary projections, pack a short final panel only once.
+	if m >= 8 && n >= 8192 && matmulWidenedF32AMX(a, b, out, m, k, n) {
+		return true
+	}
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()
 	lda, ldb := a.Strides()[0], b.Strides()[1]
 	if !checkpointNarrowF32(x, weights, dst, m, k, n, lda, ldb) {

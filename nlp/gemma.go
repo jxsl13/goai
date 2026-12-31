@@ -82,6 +82,9 @@ func (c GemmaConfig) kvHeads() int {
 }
 
 // Forward computes logits [seq, vocab] for the prompt tokens.
+// Recorded forwards project with the live token embedding, so the tape
+// accumulates both lookup and output gradients. Refresh the inference
+// cache with RefreshTiedHead after updating the embedding.
 func (m *Gemma) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
 	return m.forwardCapture(ctx, tokens, nil)
 }
@@ -189,6 +192,9 @@ func (m *Gemma) forwardCapture(ctx *backend.Context, tokens []int, capture func(
 		return nil, err
 	}
 	// Tied LM head: logits = hidden · embedᵀ.
+	if ctx != nil && ctx.Recorder != nil {
+		return nn.TiedProjection(ctx, x, m.TokEmb)
+	}
 	return exec1(ctx, backend.OpMatMul, nil, x, m.tiedHead())
 }
 

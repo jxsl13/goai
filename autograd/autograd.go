@@ -244,12 +244,24 @@ func (t *Tape) backwardNode(i int, n node, firstUse gradientUses) error {
 				}
 				return t.accumulate(n.inputs[1], grads[0])
 			}
+		case backend.OpTiedProjection:
+			x, table := n.inputs[0], n.inputs[1]
+			use := firstUse[table]
+			grads, err := tiedGrad(t.exec, n.inputs, gout, firstUse[x].needed, use.needed)
+			if err != nil {
+				return fmt.Errorf("autograd: VJP %v: %w", n.op, err)
+			}
+			if use.gather == tiedGather && t.grads[table] == nil && grads[1] != nil {
+				use.gather = privateProjection
+				firstUse[table] = use
+			}
+			return t.accumulateGrads(n, grads)
 		case backend.OpTranspose:
 			// The transpose VJP always creates an independent buffer.
 			// A pre-existing seed must instead be treated as borrowed.
 			table := n.inputs[0]
 			if use := firstUse[table]; use.gather == tiedGather && t.grads[table] == nil {
-				use.gather = privateTranspose
+				use.gather = privateProjection
 				firstUse[table] = use
 			}
 		case backend.OpEmbed:
@@ -259,7 +271,7 @@ func (t *Tape) backwardNode(i int, n node, firstUse gradientUses) error {
 			if !use.needed {
 				return nil
 			}
-			if use.gather == sharedGather || use.gather == privateScatter || use.gather == privateTranspose {
+			if use.gather == sharedGather || use.gather == privateScatter || use.gather == privateProjection {
 				if handled, err := t.sharedScatter(n, gout, firstUse, use); handled {
 					return err
 				}

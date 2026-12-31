@@ -188,6 +188,8 @@ const (
 	OpGKD         // teacher and student probabilities → mean generalized divergence
 	OpGKDBackward // probabilities and scalar cotangent → probability gradients
 
+	OpTiedProjection // hidden [tokens,width] times the transpose of a [vocab,width] embedding
+
 	numOps
 )
 
@@ -311,6 +313,7 @@ var opName = [...]string{
 	OpTokenLogProbsBackward:               "token_log_probs_backward",
 	OpGKD:                                 "gkd",
 	OpGKDBackward:                         "gkd_backward",
+	OpTiedProjection:                      "tied_projection",
 }
 
 // String implements fmt.Stringer.

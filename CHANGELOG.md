@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fixed missing output-layer gradients on the tied embedding in recorded Gemma and Gemma 2 forwards. Added `nn.TiedProjection` for direct vocabulary projection. On M2 Pro the 16-token CPU training fixture fell from 28.30 to 12.10 ms. [Projection measurements](docs/benchmarking.md#direct-tied-vocabulary-projection-on-apple-m2-pro-2026-12-31)
+
 - Reused private CPU embedding gradients across repeated lookups. Eight 64-token segments on a 32768 × 512 table fell from 1009.79 to 70.30 MB allocated per pass. [Shared embedding measurements](docs/benchmarking.md#shared-embedding-gradients-on-apple-m2-pro-2026-12-31)
 
 - Skipped frozen checkpoint replay and unrequested IA³ gradients during adapter training. A 16-token split checkpoint on M2 Pro with Accelerate fell from 68.76 to 0.30 MB allocated per pass. [Checkpoint measurements](docs/benchmarking.md#checkpointed-adapters-on-apple-m2-pro-2026-12-31)

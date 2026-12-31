@@ -86,9 +86,13 @@ func benchSharedEmbedding(b *testing.B, be backend.Backend) {
 
 // BenchmarkTiedEmbedding includes the input lookup, tied vocabulary
 // projection, cross entropy and the gradient of the shared table.
-func BenchmarkTiedEmbedding(b *testing.B) { benchTiedEmbedding(b, backend.Default()) }
+func BenchmarkTiedEmbedding(b *testing.B) { benchTiedEmbedding(b, backend.Default(), false) }
 
-func benchTiedEmbedding(b *testing.B, be backend.Backend) {
+// BenchmarkTiedProjection measures the same loss and gradient with
+// a single projection op and the original table layout.
+func BenchmarkTiedProjection(b *testing.B) { benchTiedEmbedding(b, backend.Default(), true) }
+
+func benchTiedEmbedding(b *testing.B, be backend.Backend, direct bool) {
 	for _, tc := range []struct{ vocab, width, tokens int }{{8192, 256, 8}, {32768, 512, 16}} {
 		b.Run(fmt.Sprintf("v%d-d%d-t%d", tc.vocab, tc.width, tc.tokens), func(b *testing.B) {
 			table := tensor.New(tensor.F32, tensor.Shape{tc.vocab, tc.width})
@@ -112,8 +116,13 @@ func benchTiedEmbedding(b *testing.B, be backend.Backend) {
 					return y[0]
 				}
 				x := op(backend.OpEmbed, table, ids)
-				head := op(backend.OpTranspose, table)
-				logits := op(backend.OpMatMul, x, head)
+				var logits *tensor.Tensor
+				if direct {
+					logits = op(backend.OpTiedProjection, x, table)
+				} else {
+					head := op(backend.OpTranspose, table)
+					logits = op(backend.OpMatMul, x, head)
+				}
 				loss := op(backend.OpCrossEntropy, logits, targets)
 				if err := tape.BackwardOnce(loss, []*tensor.Tensor{table}); err != nil {
 					b.Fatal(err)

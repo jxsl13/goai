@@ -97,7 +97,7 @@ func (t *Tape) sharedScatter(n node, g *tensor.Tensor, uses gradientUses, use gr
 	if first {
 		dst = tensor.New(table.Dtype(), table.Shape())
 		t.grads[table] = dst
-	} else if use.gather == privateTranspose {
+	} else if use.gather == privateProjection {
 		// Dense addition adds positive zero even to untouched rows.
 		// Preserve that behavior for signed zero and signaling NaNs.
 		if table.Dtype() == tensor.F32 {

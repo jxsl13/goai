@@ -4,8 +4,10 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/bf16amx"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -14,6 +16,13 @@ func TestFloat32AMXMatchesPortable(t *testing.T) {
 	if !bf16amx.Available() {
 		t.Skip("physical M2 AMX is unavailable")
 	}
+	t.Run("partial row tile", func(t *testing.T) {
+		// The helper's oracle is a single serial band. For two different
+		// NaNs the band size affects operand order. Check parallel replay
+		// against the actual parallel baseline separately below.
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+		testWidenedMatMulBits(t, matmulWidenedF32AMX, 9, 129, 8192)
+	})
 	t.Run("one tile", func(t *testing.T) {
 		testWidenedMatMulBits(t, matmulWidenedF32AMX, 16, 35, 32)
 	})
@@ -51,5 +60,60 @@ func TestFloat32AMXOddTileDrain(t *testing.T) {
 	b.SetF64(math.NaN(), k-1, n-1)
 	if matmulWidenedF32AMX(a, b, out, m, k, n) {
 		t.Fatal("expected NaN replay")
+	}
+}
+
+func TestVocabularyRowsAMX(t *testing.T) {
+	if !bf16amx.Available() {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	const m, n = 4096, 128
+	for _, k := range []int{8, 17, 31} {
+		a := widenedFixture(t, m, k, true, 13)
+		b := widenedFixture(t, k, n, false, 31)
+		out := tensor.Full(tensor.F32, tensor.Shape{m, n}, 77)
+		if !matmulWidenedF32AMX(a, b, out, m, k, n) {
+			t.Fatal("missed short contraction")
+		}
+		want := make([]float64, m*n)
+		gemmF32Band(a.Contiguous().Storage().F32(), b.Contiguous().Storage().F32(), want, 0, m, k, n)
+		for i, v := range out.Storage().F32() {
+			if math.Float32bits(v) != math.Float32bits(float32(want[i])) {
+				t.Fatalf("k=%d element %d got %x want %x", k, i, v, float32(want[i]))
+			}
+		}
+		a.SetF64(math.NaN(), m-1, k-1)
+		if matmulWidenedF32AMX(a, b, out, m, k, n) {
+			t.Fatal("NaN should trigger replay")
+		}
+	}
+}
+
+func TestPartialAMXRowsParallelReplay(t *testing.T) {
+	if !bf16amx.Available() {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	const m, k, n = 9, 129, 8192
+	a, b := widenedFixture(t, m, k, true, 13), widenedFixture(t, k, n, true, 31)
+	ctx := backend.NewContext().WithBackend(std)
+	out := tensor.New(tensor.F32, tensor.Shape{m, n})
+	want := make([]float32, m*n)
+	for _, bad := range []bool{false, true} {
+		if bad {
+			a.Storage().F32()[a.Offset()] = math.Float32frombits(0x7fc00123)
+			b.Storage().F32()[b.Offset()] = math.Float32frombits(0x7fc00456)
+		}
+		gemmF32(a.Contiguous().Storage().F32(), b.Contiguous().Storage().F32(), want, m, k, n)
+		if ok := matmulWidenedF32AMX(a, b, out, m, k, n); ok == bad {
+			t.Fatalf("accepted=%v bad=%v", ok, bad)
+		}
+		if err := backend.ExecuteInto(ctx, backend.OpMatMul, []*tensor.Tensor{a, b}, []*tensor.Tensor{out}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range out.Storage().F32() {
+			if math.Float32bits(v) != math.Float32bits(want[i]) {
+				t.Fatalf("element %d got %08x want %08x", i, math.Float32bits(v), math.Float32bits(want[i]))
+			}
+		}
 	}
 }
