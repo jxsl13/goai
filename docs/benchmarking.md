@@ -15,6 +15,53 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Preference training with padded logits and BLAS, 2026-12-31
+
+For 64 tokens and 128256 vocabulary entries, padded CPU GRPO fell
+from **33.27 to 5.92 ms** and from 459.82 to 32.84 MB allocated per call.
+The same loss on dense logits with a BLAS context fell from 28.71 to
+5.92 ms. PyTorch log-softmax and gather took 3.47 ms for the padded view
+and 3.23 ms for dense logits.
+
+The registered BLAS backend delegates these operations to CPU. It now
+uses the fused token scorer and generalized distillation loss on ordinary
+tapes. Padded rows with consecutive vocabulary entries stream directly
+from the view. The gradient stays dense. Explicit routing, anomaly
+detection, custom recorders and transposed vocabulary lanes keep the
+individual operations. On ARM64 the vector scan records the first maximum
+for the backward correction when the row consists of complete 128-element
+blocks. NaNs and zero maxima keep the original comparison rules.
+
+| FP32 workload | Shape | Default before → after, ms | SIMD before → after, ms | PyTorch, ms |
+|---|---|---:|---:|---:|
+| Padded CPU scoring | 128 × 32000 | 9.02 → 1.07 | 4.46 → 1.07 | 0.87 |
+| Padded CPU GRPO | 32 × 4096 | 1.28 → 0.23 | 1.20 → 0.33 | 0.31 |
+| Padded CPU GRPO | 64 × 128256 | 33.27 → 5.92 | 25.13 → 5.87 | 3.47 |
+| Dense CPU GRPO | 64 × 128256 | 8.37 → 5.93 | 6.30 → 5.89 | 3.23 |
+| Dense BLAS GRPO | 64 × 128256 | 28.71 → 5.92 | 21.49 → 5.88 | 3.23 |
+| BLAS generalized distillation | 64 × 128256 | 128.13 → 46.74 | 103.62 → 24.36 | 19.56 |
+
+M2 Pro, Darwin arm64, Go 1.27.5 with the blas tag, eight workers,
+PyTorch 2.12.1 eager CPU. Medians of eight interleaved rounds reversing
+order each round, four timed calls per sample. Both libraries use the
+same logits, targets and row pitch, including 64 extra FP32 elements per
+padded row. GRPO includes scoring, loss and policy-logit gradient. The
+distillation fixture includes both softmaxes and the student gradient
+with a fixed teacher and mixture weight 0.5. Model and optimizer steps
+are excluded. PyTorch uses native math. The GoAI SIMD build uses its
+native exponential and logarithm paths.
+
+[Raw rounds](../internal/benchcompare/leadership/evidence/m2-preference-20261231/timings.csv)
+also include nonuniform cotangents, Go allocations and PyTorch unreduced
+cross-entropy. For the baseline copy the updated nn test files
+`logprobs_training_bench_test.go`, `gkd_training_bench_test.go`,
+`logprobs_fused_test.go`, `gkd_fused_test.go` and `preference_blas_test.go`
+into a checkout of `d68c0f7a9`. Build both revisions with
+`go test -c -tags=blas ./nn` and repeat with `GOEXPERIMENT=simd`.
+Run the [comparison driver](../internal/benchcompare/preference_compare.py)
+from the updated repository root with absolute binary paths in default
+before, default after, SIMD before, SIMD after order.
+
 ## Language loss and softmax on Apple M2 Pro, 2026-12-31
 
 With eight workers, FP32 cross-entropy and its logit gradient for

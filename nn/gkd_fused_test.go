@@ -13,6 +13,10 @@ import (
 
 func TestGKDFused(t *testing.T) {
 	cpu, _ := backend.Get(backend.CPU)
+	checkGKDFusion(t, cpu)
+}
+
+func checkGKDFusion(t *testing.T, be backend.Backend) {
 	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
 		for _, width := range []int{1, 17, 1023, 1024, 1025, 8193} {
 			for _, beta := range []float64{0, 0.17, 0.5, 0.95, 1} {
@@ -25,7 +29,7 @@ func TestGKDFused(t *testing.T) {
 					}
 					g := tensor.Full(dt, tensor.Shape{}, -1.37)
 					run := func(composite, once bool) []*tensor.Tensor {
-						tape := autograd.NewTapeOn(cpu)
+						tape := autograd.NewTapeOn(be)
 						ctx := tape.Context()
 						if composite {
 							ctx = ctx.WithOpBackend(backend.OpLog, backend.CPU)

@@ -17,11 +17,24 @@ func BenchmarkPreferenceLogProbs(b *testing.B) {
 	if !ok {
 		b.Fatal("CPU unavailable")
 	}
+	benchPreferenceLogProbs(b, cpu, 0)
+}
+
+func BenchmarkPaddedPreference(b *testing.B) {
+	cpu, _ := backend.Get(backend.CPU)
+	benchPreferenceLogProbs(b, cpu, 64)
+}
+
+func benchPreferenceLogProbs(b *testing.B, cpu backend.Backend, padding int) {
 	for _, shape := range []tensor.Shape{{32, 4096}, {128, 32000}, {64, 128256}} {
 		seq, vocab := shape[0], shape[1]
-		x := tensor.New(tensor.F32, shape)
-		for i := range x.Storage().F32() {
-			x.Storage().F32()[i] = float32((i*131+7)%1000) / 500
+		buf := tensor.New(tensor.F32, tensor.Shape{seq, vocab + padding})
+		x, err := buf.Slice(1, 0, vocab)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for i := range x.Numel() {
+			buf.Storage().F32()[i+i/vocab*padding] = float32((i*131+7)%1000) / 500
 		}
 		targets := make([]int, seq)
 		cot := tensor.New(tensor.F32, tensor.Shape{seq})

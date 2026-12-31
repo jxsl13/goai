@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/fmath"
 	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -15,7 +16,7 @@ import (
 // value runs the ordered reference calculation on a single thread.
 type Kernel struct {
 	Parallel func(int, int, func(int, int))
-	Native32 func([]float32, []float32, []int, int, *tensor.Tensor)
+	Native32 func([]float32, []float32, []int, int, int, *tensor.Tensor)
 }
 
 // Run validates the entire request before any worker indexes a target.
@@ -54,27 +55,35 @@ func (k Kernel) Run(ctx *backend.Context, in []*tensor.Tensor, backward bool) ([
 	if rows == 0 {
 		return []*tensor.Tensor{out}, nil
 	}
-	if !x.IsContiguous() {
+	// Vocabulary lanes must be consecutive. Leave any row padding
+	// outside the reduction and write the gradient densely.
+	if x.Strides()[1] != 1 || x.Strides()[0] < width {
 		x = x.Contiguous()
 	}
+	stride := x.Strides()[0]
 	if x.Dtype() == tensor.F32 {
-		src := x.Storage().F32()[x.Offset():][:x.Numel()]
+		src := x.Storage().F32()[x.Offset():][:(rows-1)*stride+width]
 		if k.Native32 != nil {
-			k.Native32(out.Storage().F32(), src, targets, width, g)
+			k.Native32(out.Storage().F32(), src, targets, width, stride, g)
 		} else {
-			compute(out.Storage().F32(), src, targets, width, g, k.Parallel, simd.ExpSumRoundedF32)
+			compute(out.Storage().F32(), src, targets, width, stride, g, k.Parallel, simd.ExpSumRoundedF32)
 		}
 	} else {
-		compute(out.Storage().F64(), x.Storage().F64()[x.Offset():], targets, width, g, k.Parallel, simd.ExpSumF64Exact)
+		compute(out.Storage().F64(), x.Storage().F64()[x.Offset():], targets, width, stride, g, k.Parallel, simd.ExpSumF64Exact)
 	}
 	return []*tensor.Tensor{out}, nil
 }
 
-func compute[T float32 | float64](dst, src []T, targets []int, width int, g *tensor.Tensor, schedule func(int, int, func(int, int)), rowSum func([]T, []T, T) float64) {
+func compute[T float32 | float64](dst, src []T, targets []int, width, stride int, g *tensor.Tensor, schedule func(int, int, func(int, int)), rowSum func([]T, []T, T) float64) {
 	work := func(lo, hi int) {
 		for i := lo; i < hi; i++ {
-			row := src[i*width : (i+1)*width]
-			peak := RowMax(row)
+			row := src[i*stride:][:width]
+			var peak Peak[T]
+			if schedule == nil {
+				peak = scalarPeak(row)
+			} else {
+				peak = RowMax(row)
+			}
 			var grad []T
 			if g != nil {
 				grad = dst[i*width : (i+1)*width]
@@ -82,18 +91,18 @@ func compute[T float32 | float64](dst, src []T, targets []int, width int, g *ten
 			var sum float64
 			if schedule == nil {
 				for j, v := range row {
-					e := T(math.Exp(float64(v - peak)))
+					e := T(math.Exp(float64(v - peak.Value)))
 					if g != nil {
 						grad[j] = e
 					}
 					sum += float64(e)
 				}
 			} else {
-				sum = rowSum(grad, row, peak)
+				sum = rowSum(grad, row, peak.Value)
 			}
 			target := targets[i]
 			if g == nil {
-				dst[i] = (row[target] - T(peak)) - T(math.Log(float64(T(sum))))
+				dst[i] = (row[target] - peak.Value) - T(math.Log(float64(T(sum))))
 				continue
 			}
 			Gradient(grad, row, peak, target, T(g.AtF64(i)), sum)
@@ -106,8 +115,22 @@ func compute[T float32 | float64](dst, src []T, targets []int, width int, g *ten
 	}
 }
 
-// RowMax finds the largest logit. Independent maxima reduce the dependency chain across a wide vocabulary.
-func RowMax[T float32 | float64](x []T) T {
+// Peak carries the first maximum index when the vector scan found it.
+// A negative index asks Gradient to locate the first match itself.
+type Peak[T float32 | float64] struct {
+	Value T
+	index int
+}
+
+// RowMax keeps the original NaN propagation and signed-zero tie rule.
+func RowMax[T float32 | float64](x []T) Peak[T] {
+	if i, ok := fmath.TryRowPeak(x); ok {
+		return Peak[T]{x[i], i}
+	}
+	return scalarPeak(x)
+}
+
+func scalarPeak[T float32 | float64](x []T) Peak[T] {
 	a := T(math.Inf(-1))
 	b, c, d := a, a, a
 	j := 0
@@ -121,13 +144,13 @@ func RowMax[T float32 | float64](x []T) T {
 	for _, v := range x[j:] {
 		m = max(m, v)
 	}
-	return m
+	return Peak[T]{m, -1}
 }
 
 // Gradient replaces a row of stored exponentials with the logit gradient.
 // Reproduce the intermediate rounding and first-maximum correction in the
 // original Sub → Exp → Sum → Log reverse pass.
-func Gradient[T float32 | float64](grad, row []T, peak T, target int, cot T, sum float64) {
+func Gradient[T float32 | float64](grad, row []T, peak Peak[T], target int, cot T, sum float64) {
 	factor := T(-float64(cot) / float64(T(sum)))
 	var correction T
 	for j, e := range grad {
@@ -139,8 +162,12 @@ func Gradient[T float32 | float64](grad, row []T, peak T, target int, cot T, sum
 		grad[j] = value
 		correction -= value
 	}
+	if peak.index >= 0 {
+		grad[peak.index] += correction
+		return
+	}
 	for j, v := range row {
-		if v == peak {
+		if v == peak.Value {
 			grad[j] += correction
 			break
 		}

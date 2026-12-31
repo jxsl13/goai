@@ -13,6 +13,10 @@ import (
 // BenchmarkGKDTraining measures generalized Jensen-Shannon loss and student
 // gradients for a fixed teacher. No optimizer or output head is timed.
 func BenchmarkGKDTraining(b *testing.B) {
+	benchGKDTraining(b, backend.Default())
+}
+
+func benchGKDTraining(b *testing.B, be backend.Backend) {
 	for _, shape := range []tensor.Shape{{128, 8192}, {64, 128256}} {
 		b.Run(fmt.Sprintf("%dx%d", shape[0], shape[1]), func(b *testing.B) {
 			student, teacher := tensor.New(tensor.F32, shape), tensor.New(tensor.F32, shape)
@@ -23,7 +27,7 @@ func BenchmarkGKDTraining(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				tape := autograd.NewTape()
+				tape := autograd.NewTapeOn(be)
 				loss, err := nn.GKDLoss(tape.Context(), student, teacher, 0.5)
 				if err != nil {
 					b.Fatal(err)

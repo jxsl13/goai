@@ -40,7 +40,7 @@ func GKDLoss(ctx *backend.Context, studentLogits, teacherLogits *tensor.Tensor, 
 		return nil, err
 	}
 	// Retain the two softmax outputs for backward. Fuse the vocabulary
-	// arithmetic and ordered reduction only on the ordinary CPU tape.
+	// arithmetic and ordered reduction on ordinary CPU and BLAS tapes.
 	if p.Numel() > 0 && p.Dtype() == q.Dtype() && canFuseCPU(ctx, backend.OpGKD, p) {
 		return exec1(ctx, backend.OpGKD, backend.GKDAttrs{Beta: beta}, p, q)
 	}
