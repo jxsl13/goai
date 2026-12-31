@@ -46,3 +46,6 @@ func vectorReflect(panel, v []float64, beta float64, width int) bool {
 	}
 	return true
 }
+
+// BuildPanel leaves the reflector norm and application to the caller.
+func BuildPanel(_, _ []float64, _, _ int) (float64, bool) { return 0, false }

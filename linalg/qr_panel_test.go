@@ -81,3 +81,27 @@ func TestQRZeroColumnPanel(t *testing.T) {
 		t.Fatal("accepted zero diagonal")
 	}
 }
+
+// Compare batching to the original column-at-a-time algorithm on
+// matrices large enough to activate several parallel panel batches.
+func TestQRParallelOrder(t *testing.T) {
+	for _, n := range []int{48, 71, 81, 96, 129, 161} {
+		m := max(211, 1+(1<<21)/(n*n))
+		rng := rand.New(rand.NewPCG(8, 19))
+		a := tensor.New(tensor.F64, tensor.Shape{m, n})
+		for j := range a.Storage().F64() {
+			a.Storage().F64()[j] = rng.NormFloat64()
+		}
+		for i := range m {
+			a.SetF64(0, i, 17)
+		}
+		wantQ, wantR, _, _ := refQR(a)
+		q, r, err := QR(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(q.Storage().F64(), wantQ) || !slices.Equal(r.Storage().F64(), wantR) {
+			t.Fatalf("m=%d n=%d factors differ", m, n)
+		}
+	}
+}
