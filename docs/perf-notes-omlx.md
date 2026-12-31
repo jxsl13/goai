@@ -6788,3 +6788,130 @@ the top token. Maximum total variation was 0.000497.
 go test -race ./nlp/gpu -run '^TestLive(MLXReplay|DensePromptPlan)' -count=10
 GOAI_TEST_MLX_QWEN35_9B="$MODEL" go test ./nlp/gpu -run '^TestLiveMLXPromptScores$' -count=1 -v
 ```
+
+## Retaining aligned idle replays
+
+At `35898e091`, [both exact replays](#live-mlx4-scoring)
+could succeed while the next extension of their shared
+header recomputed the entire prompt. Reproduce this with
+16 slots on the 19-core M2 Pro and Go 1.27.5. Record each
+slot's live length, private snapshot, idle replay flag,
+selected length and shared page checkpoint count.
+
+On Qwen3.5-9B-4bit, five private snapshots filled the
+buffer pool. The 128-token header survived as an idle
+slot's live recurrent state. Its first extension resumed
+there, moving the scan beyond row 128. The KV pages alone
+could not rewind that scan. The next extension hit zero
+rows. Re-priming the header between requests hid the miss.
+
+### Compare three ways to retain the header
+
+* Copy the scan into the oldest idle slot before advancing.
+  All seven extensions hit, but the destination could own
+  another useful snapshot. Excluding protected slots and
+  newer or longer histories left four hits out of seven.
+* Save the aligned replay through the bounded checkpoint
+  allocator as an intermediate stop. This restored all
+  seven hits at 64, 128 and 160 rows on the 9B MLX4 model.
+  At 256 rows the next allocation recycled the stop.
+* Keep the original prompt priority when converting the
+  idle replay to a page checkpoint. It remains evictable
+  and receives no queue protection. The normal per-slot,
+  byte and short-checkpoint limits still apply. Exact
+  repeats and partial-page replays keep their old behavior.
+
+This change applies to dense Qwen3.5. An eligible extension
+can spend one snapshot or displace another cache entry.
+It requires no new KV page and does not increase the
+configured budget.
+
+### Reproduce the pressure sequence
+
+Use the [live stream timing protocol](perf-notes-calibration.md#scoring-beside-a-live-stream)
+with caching enabled throughout. After warmup, visit
+header lengths 0, 64, 128, 160 and 256. For nonempty
+headers replace the first ID with 8000 plus the header
+length and continue the 187-ID sequence cyclically. Prime
+once with ID 13 appended and eight output tokens. For
+each length sweep incoming suffixes 2 through 8 once.
+Number the trials continuously from one. After each pair
+finishes, repeat the incoming request and then the original
+stream. Require full replay through the penultimate row
+and compare complete response text.
+
+```sh
+go test ./nlp/gpu -run '^TestMetalIdleReplaySibling$' -count=1
+go test -race ./nlp/gpu -run '^TestShortCheckpointPressure$|^TestIdleReplay' -count=10
+```
+
+### Fixed-capacity results
+
+Compare one process per model and build, using the parent
+timings from the checkpoint-priority screen. Report median
+milliseconds to first nonempty text over seven extensions
+per cell. Each pair is parent → revision.
+
+| Model | No header | 64 tokens | 128 tokens | 160 tokens | 256 tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 9B MLX4 | 72.4 → 70.5 | 319.4 → 72.0 | 545.9 → 72.0 | 646.2 → 72.2 | 955.7 → 72.1 |
+| 9B Q4_K_M | 127.4 → 124.9 | 337.4 → 125.7 | 533.5 → 127.9 | 658.3 → 126.0 | 918.2 → 127.9 |
+| 9B IQ4_XS | 123.5 → 124.6 | 338.0 → 124.8 | 567.1 → 125.1 | 670.9 → 124.2 | 949.4 → 124.1 |
+| 2B Q4_K_M | 36.9 → 38.5 | 91.9 → 38.4 | 145.3 → 38.2 | 174.2 → 37.6 | 243.0 → 37.6 |
+
+The parent hit the first extension of every header and
+missed the next six. The revision hit all 112 extensions.
+At 256 tokens on MLX4, median time until both streams
+finished fell from 1041.6 to 282.3 ms and the median
+largest overlapping live gap fell from 109.3 to 45.1 ms.
+The benefit depends on repeated branches after snapshot
+pressure. Cold medians on 9B IQ4_XS and 2B Q4_K_M
+increased by up to 1.53 ms.
+
+All 560 exact replay requests across the two builds
+restored the expected number of rows. Of 280 original
+responses, 279 matched across builds. Trial 17 on 9B
+Q4_K_M changed the active stream, which ran alongside
+four uncached rows instead of 132. Its exact repeat on
+the revision also differed from that first response.
+Token-by-token CPU replay of the active prompt starting
+with ID 2700 chose token 220 at output six, ahead of
+393 by 0.002035 logits. Continuing greedily after either
+choice reproduced the parent and revised texts respectively.
+The incoming response matched. Cache reuse changes the
+projection width and can change a near-tied decision.
+
+### Held-out lengths and automatic calibration
+
+Repeat on 9B MLX4 in parent, revision, revision, parent
+order with lengths 0, 32, 63, 96, 192 and 224. Use incoming
+suffix lengths 3 through 7. Both builds retained all ten
+32-token hits and missed eight of ten 63-token extensions.
+The latter ends inside a page. For each of the last three
+lengths the parent hit twice and the revision hit ten times.
+
+| Header | Parent first text (ms) | Revised first text (ms) |
+| ---: | ---: | ---: |
+| 0 | 69.95 | 70.66 |
+| 32 | 71.13 | 71.17 |
+| 63 | 315.65 | 316.12 |
+| 96 | 425.22 | 72.16 |
+| 192 | 754.88 | 72.11 |
+| 224 | 859.49 | 72.31 |
+
+All 240 exact repeats restored the expected counts and
+reproduced their original texts. Of 60 distinct first
+responses, 59 matched across builds in both orders. The
+exception was trial 27, a four-token extension of the
+224-token header. FP32 MLX-LM favored the revision's first
+token 198 over 271 by 0.003915 logits. Forcing 271 and
+continuing greedily reproduced the parent text.
+
+Repeat the initial 0–256 sweep with fresh automatic
+calibration, parent then revision. Both selected 16 slots,
+512 prompt rows, 31 mixed rows and F16 KV. Both already
+retained all 28 nonempty header hits and all 70 exact
+replays per build. All 70 paired original texts matched.
+Median first text at 128 tokens was 72.22 versus 72.12 ms
+and at 256 tokens 73.01 versus 72.55 ms. This workload
+shows no material gain with sufficient replay capacity.

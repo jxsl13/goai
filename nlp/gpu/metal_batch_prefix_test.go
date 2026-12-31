@@ -2472,3 +2472,97 @@ func TestMetalDeferredReplayTail(t *testing.T) {
 		})
 	}
 }
+
+// An extension consumes the idle scan. Its sibling must still be
+// able to restore the full pages and the state at their boundary.
+func TestMetalIdleReplaySibling(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 192)
+	const header = 4 * metalKVPageTokens
+	for _, tc := range []struct {
+		name                 string
+		length, extra, limit int
+		q8, fail, save       bool
+	}{
+		{"one page", metalKVPageTokens, 2, 0, false, false, true},
+		{"aligned", header, 2, 0, false, false, true},
+		{"q8", header, 2, 0, true, false, true},
+		{"exact", header, 1, 0, false, false, false},
+		{"partial", header + 1, 2, 0, false, false, false},
+		{"single snapshot", header, 2, 1, false, false, false},
+		{"disabled", header, 2, -1, false, false, false},
+		{"copy failure", header, 2, 0, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(3 * 192)}
+			if tc.q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 3, 192, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			ids := make([]int, tc.length+tc.extra)
+			rows := make([]int32, tc.length)
+			for i := range rows {
+				ids[i] = 1 + i%29
+				rows[i] = int32(ids[i])
+			}
+			ids[tc.length] = 17
+			owner := b.NewSequenceForPrompt(ids)
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{owner}, [][]int32{rows}); err != nil {
+				t.Fatal(err)
+			}
+			if !b.copyIdleState(0, 1, tc.length) || !b.publishIdleReplay(0, 1, ids[:tc.length]) {
+				t.Fatal("failed to park replay")
+			}
+			want := readPagedLogits(t, b, owner, 11)
+			owner.Release()
+			first := b.NewSequenceForPrompt(ids)
+			defer first.Release()
+			if first.Len() != tc.length {
+				t.Fatalf("restored %d rows", first.Len())
+			}
+			before := len(b.paged.free)
+			start := b.model.ops.newRecorder
+			if tc.fail {
+				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("no recorder") }
+			}
+			scheduler := BatchScheduler{cfg: BatchSchedulerConfig{MaxCheckpoints: tc.limit}}
+			req := &scheduledBatchRequest{history: ids, promptLen: len(ids), reusePrompt: true, stream: new(BatchStream)}
+			scheduler.configureSequence(req, first)
+			b.model.ops.newRecorder = start
+			if len(b.paged.free) != before {
+				t.Fatal("checkpoint consumed a KV page")
+			}
+			var wantBytes int64
+			if tc.save {
+				wantBytes = b.snapshotBytes()
+				entry := b.paged.byHash[first.(*metalBatchSequence).cachedHash]
+				if entry == nil || entry.kind != promptCheckpoint || entry.queued {
+					t.Fatal("missing prompt checkpoint or unexpected queue protection")
+				}
+			}
+			if int64(b.checkpointBytes) != wantBytes {
+				t.Fatalf("snapshot bytes %d, want %d", b.checkpointBytes, wantBytes)
+			}
+			readPagedLogits(t, b, first, 17)
+			sibling := append(slices.Clone(ids[:tc.length]), 11)
+			next := b.NewSequenceForPrompt(sibling)
+			defer next.Release()
+			if !tc.save {
+				if next.Len() != 0 {
+					t.Fatalf("unexpected sibling hit %d", next.Len())
+				}
+				return
+			}
+			if next.Len() != tc.length || !slices.Equal(readPagedLogits(t, b, next, 11), want) {
+				t.Fatalf("sibling did not resume correctly at %d", tc.length)
+			}
+		})
+	}
+}

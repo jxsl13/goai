@@ -294,9 +294,12 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			draft = p.liveMTP
 		}
 	}
-	// A replay is already a checkpoint. Saving it again during admission
-	// could evict a sibling that has not yet started.
-	livePrefix := !p.idleReplay && length > 0 && length == len(p.live) && restore == nil && !useShared
+	// Distinguish a completed continuation from the saved prompt
+	// itself. Extending an idle replay consumes its only scan state.
+	fromSlot := length > 0 && length == len(p.live) && restore == nil && !useShared
+	livePrefix := fromSlot && !p.idleReplay
+	replayPrefix := fromSlot && p.idleReplay && length < limit &&
+		length%metalKVPageTokens == 0 && b.model.denseQwen35()
 	p.parked = metalPrefixDigest{}
 	p.idleReplay = false
 	p.live, p.liveMTP = nil, nil
@@ -309,7 +312,10 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	}
 	b.prefixEpoch++
 	p.used = b.prefixEpoch
-	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, livePrefix: livePrefix, mtp: draft, lora: slices.Clone(scales)}
+	seq := &metalBatchSequence{
+		decoder: b, slot: slot, length: length, mtp: draft, lora: slices.Clone(scales),
+		livePrefix: livePrefix, replayPrefix: replayPrefix,
+	}
 	if b.model.qwen35 != nil && b.model.qwen35.qwen4 != nil {
 		seq.prompt = slices.Clone(tokens)
 	}
@@ -542,7 +548,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 // The prompt checkpoint ends before the sampling token.
 // Save the current scan before appending, so a sibling can reuse it.
 func (s *metalBatchSequence) rememberLivePrefix(tokens []int) {
-	if !s.livePrefix || len(tokens) < metalKVPageTokens || s.maxSnapshots < 0 || s.maxSnapshots == 1 {
+	if (!s.livePrefix && !s.replayPrefix) || len(tokens) < metalKVPageTokens || s.maxSnapshots < 0 || s.maxSnapshots == 1 {
 		return
 	}
 	b := s.decoder
@@ -559,7 +565,13 @@ func (s *metalBatchSequence) rememberLivePrefix(tokens []int) {
 	if len(tokens) < metalBatchTile/2 && !s.canSaveShortCheckpoint() {
 		return
 	}
-	b.rememberPagedCheckpoint(s, tokens, tailCheckpoint)
+	// A replay was already a complete prompt. Treating it as an
+	// intermediate stop lets the next allocation recycle it immediately.
+	kind := tailCheckpoint
+	if s.replayPrefix {
+		kind = promptCheckpoint
+	}
+	b.rememberPagedCheckpoint(s, tokens, kind)
 }
 
 // rememberBlockPrefix retains recurrent state at a committed page or fork

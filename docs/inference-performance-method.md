@@ -2103,6 +2103,11 @@ Compare complete output and response time in both cases.
      streams after the shared step, including exact replay
      and the cases with one spare KV page or none.
      [Live MLX4 scoring](perf-notes-omlx.md#live-mlx4-scoring).
+199. Interleave exact replays with different continuations
+     of the same header. Trace which slot owns the recurrent
+     state before and after each extension. Check whether a
+     retained state survives the next allocation under pressure.
+     [Retaining aligned idle replays](perf-notes-omlx.md#retaining-aligned-idle-replays).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
