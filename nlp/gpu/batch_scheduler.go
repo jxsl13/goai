@@ -30,6 +30,10 @@ type BatchSchedulerConfig struct {
 	// first response while reducing the time to serve the whole burst.
 	// Each pass still respects PrefillBatch and TokenBudget.
 	PreferPrefillThroughput bool
+	// PreferFirstResponse lets a short cold request start ahead of a
+	// dense Qwen3.5 MLX4 burst. This can delay the other responses.
+	// PreferPrefillThroughput takes precedence if both options are set.
+	PreferFirstResponse bool
 	// SoloPrefillBatch optionally lowers the prompt chunk size when only
 	// one request is running. Zero keeps PrefillBatch. MergedPrefill may
 	// still group several chunks while preserving their projection widths.
@@ -293,6 +297,7 @@ type scheduledBatchRequest struct {
 	priority, expectedReply int
 	bypasses                int
 	queuedAtWork            uint64 // evaluated prompt rows and output tokens at enqueue
+	burstLeader             bool   // first cold request under PreferFirstResponse
 	waitedForAdmission      bool   // observed contention on a decoder without a slot count
 	background              bool   // evaluates its prompt while the scheduler is idle
 }

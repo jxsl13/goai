@@ -685,6 +685,13 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		next.seq = seq
 		step.recordPrefixHit(seq.Len())
 		running = append(running, next)
+		next.burstLeader = len(running) == 1 && s.startColdBurst(next, step.lastShared)
+		if next.burstLeader && len(waiting) > 1 {
+			// Even a one-token reply must not cause another queued
+			// request from this burst to run alone.
+			step.lastShared = time.Now()
+			break
+		}
 		if next.resident != nil {
 			// Sample before another admission can reuse the output buffer.
 			break
@@ -699,6 +706,19 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		}
 	}
 	return running
+}
+
+// startColdBurst gives one new short request a solo prefill. The next
+// admission still reserves the other streams before the leader finishes.
+func (s *BatchScheduler) startColdBurst(r *scheduledBatchRequest, lastShared time.Time) bool {
+	if !s.cfg.PreferFirstResponse || s.cfg.PreferPrefillThroughput || !r.submitted.After(lastShared) ||
+		r.pos != 0 || !r.batchPrompt() || r.deferredTokens != 0 || r.end <= r.promptLen || r.end-r.promptLen > 8 {
+		return false
+	}
+	d, ok := s.dec.(*batchedMetalDecoder)
+	return ok && d.mlx4PromptPeers && len(d.slots) >= 4 &&
+		min(s.cfg.TokenBudget, s.cfg.PrefillBatch) == metalBatchTile &&
+		r.promptLen > 2*metalKVPageTokens && r.promptLen <= d.densePromptLimit()
 }
 
 func (b *batchIteration) admitKV(dec gpudecode.BatchedLlama, running []*scheduledBatchRequest, next *scheduledBatchRequest) bool {
@@ -814,14 +834,21 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 	return !r.lastToken.IsZero() && r.pos+1 == len(r.history) && r.hasOutputSpace()
 }
 
-// A mixed step can split four cold MLX4 prefixes across many small
+// A mixed step can split cold MLX4 prefixes across many small
 // projections. Finish short replies first if even the full mixed budget
 // cannot cover the prefixes before the last reply ends. Only older rows
 // may delay the waiting group, so new arrivals cannot extend its wait.
 func (b *batchIteration) drainShortBatch(running []*scheduledBatchRequest, budget, chunk, ctxSize int) bool {
 	d, ok := b.mixed.(*batchedMetalDecoder)
 	active := len(b.ready)
-	if !ok || !d.mlx4PromptPeers || active > 4 || len(running)-active != 4 || chunk < 1 || chunk > qwenMixedRows {
+	if !ok || !d.mlx4PromptPeers || active > 4 || chunk < 1 || chunk > qwenMixedRows {
+		return false
+	}
+	// Once the leader finishes, spread the remaining prefixes across
+	// at most two prompt passes. Each pass still has its own row limit.
+	if active == 1 && b.ready[0].burstLeader && len(running) >= 4 && len(running) <= 16 {
+		budget *= 2
+	} else if len(running)-active != 4 {
 		return false
 	}
 	steps, rows := 0, 0

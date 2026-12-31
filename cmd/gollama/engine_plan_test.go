@@ -192,11 +192,21 @@ func TestAdaptivePlanPacesPromptSteps(t *testing.T) {
 	}
 }
 
-func TestThroughputPrefillProfile(t *testing.T) {
-	for _, profile := range []string{"", "latency", "balanced", "throughput"} {
-		var cfg settings
-		cfg.planning.profile = profile
-		if got := plannedSchedulerConfig(cfg, Plan{}).PreferPrefillThroughput; got != (profile == "throughput") {
+func TestPrefillProfiles(t *testing.T) {
+	for _, profile := range []string{"", "latency", "balanced", "throughput", "first-response"} {
+		args := []string{"-m", "fixture"}
+		if profile != "" {
+			args = append(args, "--profile", profile)
+		}
+		cfg, err := parseSettings(args, io.Discard, noEnvironment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := plannedSchedulerConfig(cfg, Plan{})
+		if got := plan.PreferFirstResponse; got != (profile == "first-response") {
+			t.Errorf("profile %q set PreferFirstResponse to %t", profile, got)
+		}
+		if got := plan.PreferPrefillThroughput; got != (profile == "throughput") {
 			t.Errorf("profile %q set PreferPrefillThroughput to %t", profile, got)
 		}
 	}

@@ -82,7 +82,7 @@ func TestMakePlanModelAndHostMatrix(t *testing.T) {
 			for storage, bytes := range m.KVPerToken {
 				m.KVPerToken[storage] = bytes * (int64(model.kvKiB) << 10) / fixture.KVBytes(false)
 			}
-			for _, profile := range []string{"balanced", "latency", "throughput"} {
+			for _, profile := range []string{"balanced", "latency", "throughput", "first-response"} {
 				t.Run(fmt.Sprintf("%dGiB/%s/%s", ram, model.name, profile), func(t *testing.T) {
 					cfg := settings{parallel: -1, batchSize: 512, planning: plannerSettings{profile: profile}}
 					budget := memoryBudget(host, m, gib)
@@ -108,7 +108,7 @@ func TestMakePlanModelAndHostMatrix(t *testing.T) {
 					if _, err := m.PlanMetalMemory(request); err != nil {
 						t.Fatalf("decoder memory check disagrees: %v", err)
 					}
-					if profile == "balanced" && p.Admission.MinStreamTPS != 10 ||
+					if (profile == "balanced" || profile == "first-response") && p.Admission.MinStreamTPS != 10 ||
 						profile == "throughput" && p.Admission.MinStreamTPS != 5.3 ||
 						profile == "latency" && p.Admission.MinStreamTPS <= 0 {
 						t.Fatalf("wrong floor for %s: %g", profile, p.Admission.MinStreamTPS)

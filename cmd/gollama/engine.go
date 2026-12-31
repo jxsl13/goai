@@ -189,6 +189,7 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 		Ngram:                     cfg.ngram,
 		DisableContinuousBatching: cfg.noContinuousBatching,
 		PreferPrefillThroughput:   cfg.planning.profile == "throughput",
+		PreferFirstResponse:       cfg.planning.profile == "first-response",
 	}
 	if plan.Admission.Adaptive && plan.Admission.retainedTPS == 0 && plan.Admission.MinStreamTPS > 0 {
 		config.TargetStep = time.Duration(min(float64(time.Hour), float64(time.Second)/plan.Admission.MinStreamTPS))

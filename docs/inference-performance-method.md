@@ -2136,6 +2136,13 @@ Compare complete output and response time in both cases.
      on each side of the pass boundary. Keep a throughput win
      that delays early clients behind the throughput profile.
      [Collecting two passes of cold dense prompts](perf-notes-omlx.md#collecting-two-passes-of-cold-dense-prompts).
+205. Sort each burst by time to first nonempty text. Compare
+     the first, second and last arrivals and the median across
+     individual requests. A faster first reply can move most
+     clients into a slower group even when the last reply also
+     improves. Check a one-token reply to catch accidental
+     serialization of the queue.
+     [Prioritizing the first response](perf-notes-omlx.md#prioritizing-the-first-response).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

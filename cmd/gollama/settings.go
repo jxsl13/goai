@@ -370,7 +370,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, mtp, or draft")
 	fs.StringVar(&calibrate, "calibrate", "auto", "Metal calibration: auto, off, force, or only")
 	fs.DurationVar(&cfg.planning.calibrateBudget, "calibrate-budget", 20*time.Second, "time budget for startup calibration")
-	fs.StringVar(&cfg.planning.profile, "profile", "balanced", "Metal planner profile: balanced, latency, or throughput")
+	fs.StringVar(&cfg.planning.profile, "profile", "balanced", "Metal planner profile: balanced, latency, first-response, or throughput")
 	fs.Float64Var(&cfg.planning.minStreamTPS, "min-stream-tps", 10, "minimum decode tokens per second for an admitted stream")
 	fs.StringVar(&mlaCache, "mla-cache", "compact", "DeepSeek-V2 Metal KV layout: compact or reconstructed (contiguous F16 per head)")
 	fs.StringVar(&kvType, "kv-type", "f16", "Metal attention cache: f16, q8, or q8q4 (Q8 keys, four-bit values)")
@@ -855,9 +855,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("gollama: --calibrate must be auto, off, force, or only")
 	}
 	switch cfg.planning.profile {
-	case "balanced", "latency", "throughput":
+	case "balanced", "latency", "first-response", "throughput":
 	default:
-		return cfg, fmt.Errorf("gollama: --profile must be balanced, latency, or throughput")
+		return cfg, fmt.Errorf("gollama: --profile must be balanced, latency, first-response, or throughput")
 	}
 	switch kvType {
 	case "f16", "q8", "q8q4":
