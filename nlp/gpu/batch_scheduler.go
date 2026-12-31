@@ -31,7 +31,7 @@ type BatchSchedulerConfig struct {
 	// Each pass still respects PrefillBatch and TokenBudget.
 	PreferPrefillThroughput bool
 	// PreferFirstResponse lets a short cold request start ahead of a
-	// dense Qwen3.5 MLX4 burst. This can delay the other responses.
+	// dense Qwen3.5 MLX4 or Q4_K burst. This can delay the other responses.
 	// PreferPrefillThroughput takes precedence if both options are set.
 	PreferFirstResponse bool
 	// SoloPrefillBatch optionally lowers the prompt chunk size when only

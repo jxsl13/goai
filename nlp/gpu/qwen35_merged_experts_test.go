@@ -1207,6 +1207,23 @@ func TestDenseMLXThroughputPeers(t *testing.T) {
 	checkDensePromptGroups(t, b, cases, 0)
 }
 
+// Compare complete groups and the seven remaining streams after a
+// solo first response, including an uneven first tile.
+func TestDenseQ4KBurstProfiles(t *testing.T) {
+	b := openDenseQ4KReplayBatch(t, 16, 4096)
+	if b.firstResponseLimit() != 96 {
+		t.Fatal("mapped Q4_K burst profiles unavailable")
+	}
+	b.ConfigurePromptReplays(16*b.snapshotBytes(), true)
+	cases := [][]int{slices.Repeat([]int{65}, 16)}
+	for _, n := range []int{65, 80, 96} {
+		for _, k := range []int{7, 8} {
+			cases = append(cases, slices.Repeat([]int{n}, k))
+		}
+	}
+	checkDensePromptGroups(t, b, cases, 0)
+}
+
 func checkDensePromptGroups(t *testing.T, b *batchedMetalDecoder, cases [][]int, separateFrom int) {
 	t.Helper()
 	for round, lengths := range cases {
@@ -1244,16 +1261,19 @@ func checkDensePromptGroups(t *testing.T, b *batchedMetalDecoder, cases [][]int,
 				last[i] = g[len(g)-1]
 				groups[i] = g[:len(g)-1]
 			}
-			// The throughput cases have equal prefix lengths and a
-			// stream count that divides the scheduler's first tile.
+			// Spread a full tile over equal-length prefixes. The
+			// earliest groups receive any remainder rows.
 			rows := 0
 			for _, g := range groups {
 				rows += len(g)
 			}
 			if rows > metalBatchTile {
 				first := make([][]int32, len(groups))
-				split := metalBatchTile / len(groups)
 				for i, g := range groups {
+					split := metalBatchTile / len(groups)
+					if i < metalBatchTile%len(groups) {
+						split++
+					}
 					first[i], groups[i] = g[:split], g[split:]
 				}
 				if err := b.prefillBatchCache(active, first); err != nil {

@@ -7636,3 +7636,110 @@ At the unchanged 72- and 80-token controls both reproduced
 63 of 64, differing once on the same 80-token input. Both
 also reproduced all 24 eight-output controls at 96, 112 and
 128 tokens, one sweep per build in revision then parent order.
+
+## First response on mapped Q4_K models
+
+A dense Qwen3.5 GGUF can use the same scheduling policy as
+the [MLX4 first-response profile](#prioritizing-the-first-response)
+when its mapped gate and scoring kernels support the measured
+shapes. On M2 Pro, require the 64-row mapped Q4_K tile and
+64-row scoring limit. Use 65–96 tokens for widths 2048 and
+4096. Check the first prompt at admission
+and each remaining prefix before grouping. Other profiles
+keep their existing scheduling rules.
+
+### Check the replay separately
+
+Use 16 streams with 65 tokens, then seven and eight streams
+at lengths 65, 80 and 96.
+Compare the complete first-token distribution of each grouped
+prompt with independent prefill. Restore each saved prompt and
+compare again. When a group of seven crosses 512 rows, give
+the first prefix 74 rows and the other six 73 rows before
+the next pass. Equal 73-row chunks would leave one unused row.
+
+An initial 2B screen also included 112 and 128. For the fifth
+of eight 112-token prompts, IDs 17400 through 17511 inclusive,
+the grouped result and independent Metal prefill chose 7642.
+The replay chose 13. Independent Metal favored 7642 by
+0.000097 logits. The replay favored 13 by 0.000068 and
+token-by-token CPU decoding favored 13 by 0.000848. Total
+variation between replay and independent Metal was 0.000257.
+Keep the shorter 2B limit despite CPU agreement. This limits
+the new scheduling policy. It does not resolve the underlying
+sensitivity to rounding.
+
+```sh
+GOAI_TEST_Q4_K_QWEN35="$MODEL" go test ./nlp/gpu -run '^TestDenseQ4KBurstProfiles$' -count=1 -v
+go test -race ./nlp/gpu -run '^TestMappedBurstProfiles$|^TestFirstResponseColdGroups$' -count=10
+```
+
+The initial 9B screen passed all 182 synthetic distribution
+comparisons through 128 tokens. The natural prompts exposed
+another difference at 112 tokens. On the sixth client both
+parent runs, CPU decoding and both llama.cpp runs agreed.
+Both candidate
+runs returned a different continuation. The same three-page
+limit applies to both GGUF sizes. This is a limit on the
+first prompt used to choose the policy. Ordinary batching
+can still produce a different greedy decision near a tie.
+
+### Cold GGUF comparison
+
+Use the [cold comparison protocol](#cold-comparison-protocol)
+with the first eight clients, the same prompt IDs and eight
+greedy outputs. Load the local Qwen3.5 Q4_K_M GGUF at each
+size. Warm with 128 tokens, then visit 64, 65, 80, 96, 112
+and 128 once per process. Check eight output tokens, the
+input length and an explicit zero cached count in every
+response. Use eight slots, 32768 unified KV tokens and no
+projector, prompt cache or speculation. GoAI uses a 4096
+per-slot cap, calibration off and `--profile first-response`.
+Use the same GGUF and IDs with llama.cpp build 10566
+(`bb4caa754`), GPU offload and flash attention enabled.
+
+An IQ4_XS screen at 9B showed little first-response benefit.
+A separate experiment widened the throughput window. On 2B
+the apparent gain across 65–128 tokens disappeared after
+excluding inputs above 96. The 9B throughput experiment
+reduced time until everyone received text but delayed the
+first response. Keep both changes out of this policy.
+
+### Results within the three-page limit
+
+Compare `2325501f8` with the revision in parent, revision,
+revision, parent order. Use the two llama.cpp runs from the
+preceding comparison on the same host. Include lengths 65,
+80 and 96 for six bursts per build and model. Measure from
+earliest submission to the first nonempty text on each stream
+and the last text event across the burst. The individual
+median pools all 48 clients. Other columns are medians across
+bursts. All times are milliseconds.
+
+| Model | Server | First client | Individual median | Everyone has text | All finished |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2B | Parent | 360 | 361 | 540 | 636 |
+| 2B | Revision | 66 | 492 | 493 | 594 |
+| 2B | llama.cpp | 566 | 567 | 568 | 937 |
+| 9B | Parent | 1423 | 1426 | 1929 | 2262 |
+| 9B | Revision | 256 | 2073 | 2079 | 2412 |
+| 9B | llama.cpp | 2380 | 2381 | 2383 | 3654 |
+
+Use this policy when one early reply matters. It increased
+the individual median on both models and delayed completion
+on 9B. Do not extrapolate these short bursts to sustained load.
+
+For each eligible prompt, decode eight tokens independently
+with GoAI's pure Go CPU backend on the same GGUF. Compare
+the full decoded text including leading whitespace. Both
+GoAI builds matched all 96 texts. llama.cpp matched 38 of
+48 on 2B and 48 of 48 on 9B. Timing therefore includes some
+different continuations. A two-output check on 96-token
+prompts also matched all 16 CPU references per GoAI build.
+At 112 tokens, outside the new policy, each 9B build produced
+both variants of the sixth client's answer across two runs.
+
+Across 122 distribution checks per model, every grouped and
+replayed top token agreed with independent Metal prefill.
+The maximum total variation was 0.004026 for 2B and 0.000661
+for 9B.
