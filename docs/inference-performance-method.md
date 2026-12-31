@@ -2281,6 +2281,14 @@ Compare complete output and response time in both cases.
      chunk against serial logits, KV and recurrent state.
      [Lightning CPU scheduling](nvidia-models.md#lightning-cpu-scheduling).
 
+223. Measure matrix packing separately from multiplication. Hold
+     the logical shape fixed and vary the temporary row stride to
+     distinguish transpose throughput from cache conflicts. Sweep
+     both sides of the physical tile boundary after subtracting
+     the sampling row. Compare every score bit against the parent
+     and run an independent reference with the same input IDs.
+     [M2 panel packing](nvidia-models.md#m2-panel-packing).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -87,7 +87,7 @@ func alignF32(values []float32, n int) []float32 {
 	return values[offset:][:n]
 }
 
-// MinKQuantRows is the smallest prompt sent to the AMX K-quant dispatcher.
+// MinKQuantRows is the standard AMX threshold for K-quant projections.
 const MinKQuantRows = 16
 
 // Eligible reports whether the physical processor and the matrix size
@@ -171,7 +171,13 @@ func multiplyBlock(input, output []float32, a []float64, first, m, n, k int,
 			clear(a[start+m%rowTile : start+rowTile])
 		}
 	}
-	for row := range m {
+	full := 0
+	if k%4 == 0 {
+		for ; full+rowTile <= m; full += rowTile {
+			PackTransposeF32(&a[full*k], &input[full*k], rowTile, k, k)
+		}
+	}
+	for row := full; row < m; row++ {
 		panel, lane := row/rowTile, row%rowTile
 		dst := a[panel*k*rowTile+lane:]
 		for feature, value := range input[row*k:][:k] {
@@ -225,12 +231,30 @@ func Dequantized(input, output []float32, m, n, k int,
 	if m >= 64 {
 		maxWidth = 16384
 	}
-	if n%columnTile != 0 || !eligible(m, n, k, maxWidth) {
+	// A partial tile pays for itself on large projections even before
+	// the first full tile. Leave small expert matrices on their own path.
+	short := available && m >= 4 && m < MinKQuantRows && n >= 128 &&
+		k >= 128 && k <= maxWidth && (n > 2048 || k > 2048) && n*k >= 1<<20
+	if n%columnTile != 0 || (!short && !eligible(m, n, k, maxWidth)) {
 		return false
 	}
 	multiply(input, output, m, n, k, parallel, func(column int, panel []float64) {
 		holder := dequantizedRows.Get().(*[]float32)
 		defer dequantizedRows.Put(holder)
+		if k%4 == 0 {
+			// Offset neighboring source rows by 64 extra bytes to avoid
+			// cache set conflicts at power-of-two feature widths.
+			stride := k + 16
+			if cap(*holder) < stride*columnTile {
+				*holder = make([]float32, stride*columnTile)
+			}
+			rows := (*holder)[:stride*columnTile]
+			for c := range columnTile {
+				decode(rows[c*stride:][:k:k], column+c)
+			}
+			PackTransposeF32(&panel[0], &rows[0], columnTile, k, stride)
+			return
+		}
 		if cap(*holder) < k {
 			*holder = make([]float32, k)
 		}

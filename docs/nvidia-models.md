@@ -835,3 +835,92 @@ At 514 tokens the CPU checkpoint test consumed 512 prompt rows,
 one additional row and the sampling token. The winner matched the
 serial decoder and full-vocabulary softmax total variation was
 6.41 × 10⁻¹⁰ rounded up.
+
+## M2 panel packing
+
+After Q5_0 unpacking was vectorized, a Nano CPU profile combining
+128 and 512 input tokens attributed 45.7% of samples to the FP64
+matrix kernel and 23.5% directly to its weight packing callback.
+The scalar packer wrote a single double every 256 bytes. Decode
+32 rows together, transpose four features at a time with NEON
+and widen the values to FP64. Separate adjacent source rows by
+16 extra floats. Leave the feature reduction order unchanged.
+
+For 32 rows of 4096 features the scalar transpose took 131.88 µs.
+The vector transpose took 38.43 µs with contiguous source rows and
+21.35 µs with padding. At 2688 features the same three medians
+were 84.34, 14.93 and 13.89 µs. The sweep used three 100 ms runs
+with the source already decoded. The largest temporary weight
+buffer now holds 32 rows of 16384 features plus padding, just
+over 2 MiB per active packing worker.
+
+```sh
+CGO_ENABLED=0 go test ./internal/bf16amx -run TestDequantizedPartialTile \
+  -bench BenchmarkDequantizedPanel -benchtime=100ms -count=3
+CGO_ENABLED=0 go test ./format/gguf -run TestKQuantAMXPrefillMatchesPortable
+```
+
+A 16-token prompt leaves only 15 rows before the sampling step.
+On physical M2 machines, large eligible dequantized projections
+can use a partial 16-row tile from four rows onward. The existing
+small expert path remains in place. Compare against `5bd755b45`
+using Nano 4B Q4_K_M on M2 Pro with Go 1.27.5 and cgo disabled.
+
+Use the repeated word-count input above. Warm each process with
+three tokens. Run parent, revision, llama.cpp twice, revision and
+parent. GoAI used 12 logical CPUs in this sequence. Sample for
+compilers, other benchmark jobs and test processes once per second.
+An earlier run overlapped compilation and included a 5368 ms
+outlier at 32 tokens on the revision. The repeat below had no
+detected overlap. Time one greedy output including state creation.
+Both observations are in milliseconds.
+
+| Input | Parent | Revision | Ratio of means |
+| --- | --- | --- | --- |
+| 4 | 843, 697 | 704, 715 | 1.09× |
+| 5 | 1052, 810 | 552, 559 | 1.68× |
+| 8 | 1501, 1250 | 676, 668 | 2.05× |
+| 12 | 1115, 1131 | 672, 663 | 1.68× |
+| 16 | 1654, 1659 | 838, 838 | 1.98× |
+| 17 | 882, 834 | 629, 615 | 1.38× |
+| 32 | 1258, 1068 | 928, 879 | 1.29× |
+| 128 | 2564, 2494 | 2215, 2157 | 1.16× |
+| 512 | 9576, 9587 | 8392, 8229 | 1.15× |
+
+Four inputs are below the new dispatch threshold and serve as
+a noise control. Peak process footprints measured by macOS
+`/usr/bin/time -l` were 659 and 807 MB on the parent and 696
+and 698 MB on the revision.
+
+For correctness, compare all scores passed to the sampler on
+Pythia 70M Q8_0, Mamba 370M Q8_0, LFM2.5 1.2B, Gemma 3 1B,
+Qwen3.5 2B and Nano 4B. The last four use Q4_K_M. For each
+length 5, 16, 17, 33 and 65, supply token IDs
+`5 + (193*i) % 1900` starting at zero-based position `i`.
+All 30 CPU score vectors matched the parent bit for bit. These
+are regression controls across architectures. Some models use
+different projection paths.
+
+### Matched CPU reference
+
+Use the same Nano file and input IDs in llama.cpp build 10566
+(`bb4caa754`). Set both thread counts to the worker limit, context
+to 1024, batch and microbatch to 512 and GPU layers to zero.
+Disable KQV and operation offload. Reuse a context cleared before
+each timer. Measure `llama_decode` followed by an argmax over the
+last row. GoAI creates fresh request state inside `Generate`.
+The comparison therefore includes different state setup costs.
+The eight-thread reference and twelve-worker GoAI runs came from
+the sequence above. In a separate control run the twelve-thread
+reference then eight-worker GoAI twice, with the four lengths below.
+
+| Input | GoAI 8 ms | llama.cpp 8 ms | GoAI 12 ms | llama.cpp 12 ms |
+| --- | --- | --- | --- | --- |
+| 16 | 1005, 973 | 267, 267 | 838, 838 | 1234, 260 |
+| 32 | 1008, 955 | 579, 586 | 928, 879 | 995, 850 |
+| 128 | 2224, 2242 | 1245, 1248 | 2215, 2157 | 1616, 1575 |
+| 512 | 8544, 8549 | 3995, 4013 | 8392, 8229 | 5310, 4400 |
+
+All shared greedy winners agreed. The best observed llama.cpp
+configuration still led at each length. At 512 tokens GoAI took
+about 2.08 times as long even with its faster worker setting.
