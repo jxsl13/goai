@@ -1411,6 +1411,15 @@ for these models when 512 rows share a call, where GoAI also uses more
 threads. Nearest neighbors reached 59× and the RBF SVC 10×.
 [All eleven models, limits and reproduction](internal/benchcompare/leadership/evidence/m2-online-20261231/README.md).
 
+On identical 100-tree forests, the updated ARM64 traversal took
+1.177 µs per classification call and 1.987 µs per regression call
+with one row. The median paired speedups over scikit-learn were
+2356× and 1418×, including Python dispatch overhead. At 512 rows
+per call the ratios were 41.6× and 46.7×. On GoAI's separate
+8192-row fixture at 12 workers, classification improved 1.56× and
+regression 1.31× over the preceding GoAI build.
+[Traversal comparisons, controls and reproduction](internal/benchcompare/leadership/evidence/m2-forest-walk-20261231/README.md).
+
 ### K-means reassignment
 
 On M2 Pro at a 12-worker limit, fitting 32 centers to 16384×32 data

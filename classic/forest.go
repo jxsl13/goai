@@ -195,20 +195,25 @@ func (m *RandomForestClassifier) Predict(x [][]float64) ([]int, error) {
 		}
 	}
 	out := make([]int, len(x))
-	forestRows(len(x), len(m.trees.roots), func(lo, hi int) { m.vote(x[lo:hi], out[lo:hi]) })
+	if serialForest(len(x), len(m.trees.roots)) {
+		m.vote(x, out)
+	} else {
+		forestRows(len(x), func(lo, hi int) { m.vote(x[lo:hi], out[lo:hi]) })
+	}
 	return out, nil
+}
+
+// Dispatch small requests before constructing a closure that escapes
+// into the worker pool.
+func serialForest(n, trees int) bool {
+	return n <= 1 || n*trees < 1<<13 || runtime.GOMAXPROCS(0) == 1
 }
 
 // forestRows gives work consecutive rows. Workers claim blocks to balance
 // different tree depths and core speeds.
-func forestRows(n, trees int, work func(lo, hi int)) {
+func forestRows(n int, work func(lo, hi int)) {
 	workers := min(runtime.GOMAXPROCS(0), n)
-	if workers <= 1 || n*trees < 1<<13 {
-		work(0, n)
-		return
-	}
-	// A multiple of walkBlock keeps full blocks for large batches. Smaller
-	// batches still give every worker something to claim.
+	// Full blocks for large batches, smaller chunks for short requests.
 	grain := max(1, min(walkBlock, n/(4*workers)))
 	var next atomic.Int64
 	parallel.Rows(workers, func(_, _ int) {
@@ -229,8 +234,12 @@ func (m *RandomForestClassifier) vote(x [][]float64, out []int) {
 		return
 	}
 	k, nodes, roots := len(m.classes), m.trees.nodes, m.trees.roots
+	if k == 2 && len(roots) >= 32 {
+		m.voteBinary(x, out)
+		return
+	}
 	var small [walkBlock]int
-	var leaf [walkBlock]int
+	var leaf [walkBlock]float64
 	if !m.trees.acrossRows(len(x)) || k > walkBlock {
 		votes := small[:]
 		if k > len(small) {
@@ -244,8 +253,8 @@ func (m *RandomForestClassifier) vote(x [][]float64, out []int) {
 			// A unanimous first group already holds the majority.
 			for lo, hi := 0, min(majority, walkBlock); lo < len(roots) && best < 0; lo, hi = hi, min(hi+walkBlock, len(roots)) {
 				nodes.leaves(roots[lo:hi], row, &leaf)
-				for _, p := range leaf[:hi-lo] {
-					class := int(nodes[p].value)
+				for _, value := range leaf[:hi-lo] {
+					class := int(value)
 					votes[class]++
 					if votes[class] == majority {
 						best = class
@@ -259,14 +268,19 @@ func (m *RandomForestClassifier) vote(x [][]float64, out []int) {
 		}
 		return
 	}
-	votes := make([]int, min(len(x), walkBlock)*k)
+	size := min(len(x), walkBlock) * k
+	votes := small[:]
+	if size > len(votes) {
+		votes = make([]int, size)
+	}
+	votes = votes[:size]
 	for len(x) > 0 {
 		rows := x[:min(len(x), walkBlock)]
 		clear(votes)
 		for _, root := range roots {
 			nodes.leavesRows(root, rows, &leaf)
-			for i, p := range leaf[:len(rows)] {
-				votes[i*k+int(nodes[p].value)]++
+			for i, value := range leaf[:len(rows)] {
+				votes[i*k+int(value)]++
 			}
 		}
 		for i := range rows {
@@ -276,11 +290,47 @@ func (m *RandomForestClassifier) vote(x [][]float64, out []int) {
 	}
 }
 
+// A tie favors class zero, so it only needs half the votes in an
+// even-sized forest. Check for an irreversible decision at block
+// boundaries without changing the order of the trees.
+func (m *RandomForestClassifier) voteBinary(x [][]float64, out []int) {
+	var values [walkBlock]float64
+	f := m.trees
+	neg, pos := (len(f.roots)+1)/2, len(f.roots)/2+1
+	for i, row := range x {
+		ones, seen := 0, 0
+		for {
+			// Neither class can win before need more trees. A minimum
+			// block amortizes the traversal setup on close votes.
+			need := min(pos-ones, neg-(seen-ones))
+			n := min(len(f.roots)-seen, walkBlock, max(24, need))
+			f.nodes.leaves(f.roots[seen:seen+n], row, &values)
+			for _, v := range values[:n] {
+				ones += int(v)
+			}
+			seen += n
+			if ones >= pos {
+				out[i] = m.classes[1]
+				break
+			}
+			if seen-ones >= neg {
+				out[i] = m.classes[0]
+				break
+			}
+		}
+	}
+}
+
 // voteQuick visits one tree at a time and stops at the tree that completes a
 // majority. It returns the number of splits it evaluated.
 func (m *RandomForestClassifier) voteQuick(x [][]float64, out []int) (splits int) {
 	nodes, roots := m.trees.nodes, m.trees.roots
-	votes := make([]int, len(m.classes))
+	var small [32]int
+	votes := small[:]
+	if len(m.classes) > len(votes) {
+		votes = make([]int, len(m.classes))
+	}
+	votes = votes[:len(m.classes)]
 	majority := len(roots)/2 + 1
 rows:
 	for i, row := range x {
@@ -381,19 +431,25 @@ func (m *RandomForestRegressor) Predict(x [][]float64) ([]float64, error) {
 	}
 	out := make([]float64, len(x))
 	f := m.trees
-	forestRows(len(x), len(f.roots), func(lo, hi int) {
-		if f.acrossRows(hi - lo) {
-			f.sumRows(x[lo:hi], out[lo:hi])
-		} else {
-			for i := lo; i < hi; i++ {
-				out[i] = f.sum(x[i])
-			}
-		}
-		for i := lo; i < hi; i++ {
-			out[i] /= float64(len(f.roots))
-		}
-	})
+	if serialForest(len(x), len(f.roots)) {
+		f.average(x, out)
+	} else {
+		forestRows(len(x), func(lo, hi int) { f.average(x[lo:hi], out[lo:hi]) })
+	}
 	return out, nil
+}
+
+func (f *forest) average(x [][]float64, out []float64) {
+	if f.acrossRows(len(x)) {
+		f.sumRows(x, out)
+	} else {
+		for i, row := range x {
+			out[i] = f.sum(row)
+		}
+	}
+	for i := range out {
+		out[i] /= float64(len(f.roots))
+	}
 }
 
 // --- helpers ------------------------------------------------------------------
