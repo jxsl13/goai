@@ -14,9 +14,7 @@ import (
 // and can be overwritten by the next Forward. Use LoRALinear.Forward on
 // a tape instead for hooks, recording or gradients of the base weight.
 type LoRAWorkspace struct {
-	ctx                       *backend.Context
-	inputs                    [2]*tensor.Tensor
-	output                    [1]*tensor.Tensor
+	adapterProducts
 	layer                     *LoRALinear
 	base, a, b                *tensor.Tensor
 	wt, at, bt, xat           *tensor.Tensor
@@ -30,25 +28,11 @@ type LoRAWorkspace struct {
 // backend. Update A and B in place between steps. Replacing a matrix
 // requires a new workspace because the workspace holds transpose views.
 func NewLoRAWorkspace(be backend.Backend, l *LoRALinear, rows int) (*LoRAWorkspace, error) {
-	cpu, ok := backend.Get(backend.CPU)
-	blas, has := backend.Get(backend.BLAS)
-	if !(ok && be == cpu || has && be == blas) {
-		return nil, fmt.Errorf("nn: LoRA workspace requires CPU or BLAS")
+	if err := validateAdapter(be, l, rows); err != nil {
+		return nil, err
 	}
-	if l == nil || rows <= 0 || l.R <= 0 {
-		return nil, fmt.Errorf("nn: invalid LoRA layer, rows or rank")
-	}
-	for _, p := range []*tensor.Tensor{l.W, l.A, l.B} {
-		if p == nil || p.Device() != tensor.CPU() || p.Dtype() != tensor.F32 || p.Ndim() != 2 {
-			return nil, fmt.Errorf("nn: LoRA workspace requires FP32 host matrices")
-		}
-	}
-	in, out := l.W.Shape()[0], l.W.Shape()[1]
-	if l.R > min(in, out) || !l.A.Shape().Equal(tensor.Shape{in, l.R}) ||
-		!l.B.Shape().Equal(tensor.Shape{l.R, out}) || l.W == l.A || l.W == l.B || l.A == l.B {
-		return nil, fmt.Errorf("nn: LoRA workspace needs distinct compatible matrices")
-	}
-	w := &LoRAWorkspace{ctx: backend.NewContext().WithBackend(be), layer: l, base: l.W, a: l.A, b: l.B,
+	out := l.W.Shape()[1]
+	w := &LoRAWorkspace{adapterProducts: adapterProducts{ctx: backend.NewContext().WithBackend(be)}, layer: l, base: l.W, a: l.A, b: l.B,
 		y: tensor.New(tensor.F32, tensor.Shape{rows, out}), delta: tensor.New(tensor.F32, tensor.Shape{rows, out}),
 		xa: tensor.New(tensor.F32, tensor.Shape{rows, l.R}), dxa: tensor.New(tensor.F32, tensor.Shape{rows, l.R}),
 		da: tensor.New(tensor.F32, l.A.Shape()), db: tensor.New(tensor.F32, l.B.Shape())}
@@ -60,7 +44,35 @@ func NewLoRAWorkspace(be backend.Backend, l *LoRALinear, rows int) (*LoRAWorkspa
 	return w, nil
 }
 
-func (w *LoRAWorkspace) product(out, a, b *tensor.Tensor) error {
+type adapterProducts struct {
+	ctx    *backend.Context
+	inputs [2]*tensor.Tensor
+	output [1]*tensor.Tensor
+}
+
+func validateAdapter(be backend.Backend, l *LoRALinear, rows int) error {
+	cpu, ok := backend.Get(backend.CPU)
+	blas, has := backend.Get(backend.BLAS)
+	if !(ok && be == cpu || has && be == blas) {
+		return fmt.Errorf("nn: adapter workspace requires CPU or BLAS")
+	}
+	if l == nil || rows <= 0 || l.R <= 0 {
+		return fmt.Errorf("nn: invalid adapter layer, rows or rank")
+	}
+	for _, p := range []*tensor.Tensor{l.W, l.A, l.B} {
+		if p == nil || p.Device() != tensor.CPU() || p.Dtype() != tensor.F32 || p.Ndim() != 2 {
+			return fmt.Errorf("nn: adapter workspace requires FP32 host matrices")
+		}
+	}
+	in, out := l.W.Shape()[0], l.W.Shape()[1]
+	if l.R > min(in, out) || !l.A.Shape().Equal(tensor.Shape{in, l.R}) ||
+		!l.B.Shape().Equal(tensor.Shape{l.R, out}) || l.W == l.A || l.W == l.B || l.A == l.B {
+		return fmt.Errorf("nn: adapter workspace needs distinct compatible matrices")
+	}
+	return nil
+}
+
+func (w *adapterProducts) product(out, a, b *tensor.Tensor) error {
 	// Both registered host kernels consume the descriptors synchronously.
 	w.inputs[0], w.inputs[1], w.output[0] = a, b, out
 	err := backend.ExecuteInto(w.ctx, backend.OpMatMul, w.inputs[:], w.output[:], nil)
@@ -68,11 +80,11 @@ func (w *LoRAWorkspace) product(out, a, b *tensor.Tensor) error {
 	return err
 }
 
-func (w *LoRAWorkspace) validInput(x *tensor.Tensor, cols int) bool {
-	if x == nil || x.Device() != tensor.CPU() || x.Dtype() != tensor.F32 || !x.Shape().Equal(tensor.Shape{w.y.Shape()[0], cols}) {
+func validAdapterInput(x *tensor.Tensor, rows, cols int, gradients ...*tensor.Tensor) bool {
+	if x == nil || x.Device() != tensor.CPU() || x.Dtype() != tensor.F32 || !x.Shape().Equal(tensor.Shape{rows, cols}) {
 		return false
 	}
-	for _, buf := range []*tensor.Tensor{w.da, w.db, w.dx} {
+	for _, buf := range gradients {
 		if buf != nil && strided.OverlapF32(buf.Storage().F32(), x.Storage().F32()) {
 			return false
 		}
@@ -87,7 +99,7 @@ func (w *LoRAWorkspace) Forward(x *tensor.Tensor) (*tensor.Tensor, error) {
 	w.x = nil
 	l := w.layer
 	if l == nil || l.W != w.base || l.A != w.a || l.B != w.b || l.R != w.xa.Shape()[1] ||
-		!w.validInput(x, w.base.Shape()[0]) || x == l.W || x == l.A || x == l.B {
+		!validAdapterInput(x, w.y.Shape()[0], w.base.Shape()[0], w.da, w.db, w.dx) || x == l.W || x == l.A || x == l.B {
 		return nil, fmt.Errorf("nn: invalid LoRA workspace input or changed layer")
 	}
 	if err := w.product(w.y, x, l.W); err != nil {
@@ -115,7 +127,7 @@ func (w *LoRAWorkspace) Forward(x *tensor.Tensor) (*tensor.Tensor, error) {
 func (w *LoRAWorkspace) Backward(dy *tensor.Tensor, needInput bool) (da, db, dx *tensor.Tensor, err error) {
 	x := w.x
 	w.x = nil
-	if x == nil || dy != nil && !w.validInput(dy, w.y.Shape()[1]) {
+	if x == nil || dy != nil && !validAdapterInput(dy, w.y.Shape()[0], w.y.Shape()[1], w.da, w.db, w.dx) {
 		return nil, nil, nil, fmt.Errorf("nn: missing LoRA forward or invalid cotangent")
 	}
 	// Reuse the dead delta for the scaled cotangent. The tape scales in FP32.

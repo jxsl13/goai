@@ -216,13 +216,13 @@ func TestLowRankAMX(t *testing.T) {
 		t.Skip("physical M2 AMX is unavailable")
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	for _, shape := range [][3]int{{16, 8, 1024}, {67, 16, 512}, {128, 8, 256}, {8, 16, 1024}} {
+	for _, shape := range [][3]int{{1024, 8, 1024}, {16, 8, 1024}, {67, 16, 512}, {128, 8, 256}, {8, 16, 1024}} {
 		testWidenedMatMulBits(t, matmulWidenedF32AMX, shape[0], shape[1], shape[2])
 	}
 	for _, tc := range []struct {
 		m, k, n int
 		left    bool
-	}{{8, 64, 1024, true}, {16, 1024, 1024, false}} {
+	}{{8, 1024, 1024, true}, {8, 64, 1024, true}, {16, 1024, 1024, false}} {
 		m, k, n := tc.m, tc.k, tc.n
 		a, b := widenedFixture(t, m, k, tc.left, 13), widenedFixture(t, k, n, !tc.left, 31)
 		kernel := matmulRightTransposedF32

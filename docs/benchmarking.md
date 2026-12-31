@@ -15,6 +15,60 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## DoRA training on Apple M2 Pro, 2026-12-31
+
+A width-1024 DoRA step allocated 25.4 MB on Accelerate. The direction,
+normalized weights and their gradients accounted for most of it.
+`nn.NewDoRAWorkspace` uses two full matrices. Forward combines the
+low-rank update and base while accumulating column norms. Backward
+computes dX before replacing the normalized weights with their gradient,
+then transforms that gradient in place. It differentiates through the
+norm, including the projection term. Tall rank-8 and rank-16 ARM64
+gradients now pack the right side once and distribute four-row tiles.
+Apple AMX also handles the wider low-rank update and weight gradient.
+
+Median µs per warmed forward and backward step with eight Go workers
+or PyTorch intra-op threads. Accelerate controls its own worker count.
+Pure Go shows previous tape → new tape → workspace. Accelerate shows
+tape → workspace. Both train A, B and the column magnitudes. The base
+stays frozen and dX requests the input gradient.
+
+| Rows | Width | Rank | dX | Pure Go | Accelerate | PyTorch 2.12.1 |
+|---|---:|---:|---|---:|---:|---:|
+| 16 | 1024 | 8 | No | 4449 → 3883 → 2613 | 3079 → 1883 | 1802 |
+| 16 | 1024 | 8 | Yes | 4573 → 3743 → 2781 | 3100 → 1977 | 1895 |
+| 64 | 512 | 16 | No | 1414 → 1317 → 924 | 923 → 611 | 845 |
+| 64 | 512 | 16 | Yes | 1452 → 1438 → 1005 | 938 → 633 | 879 |
+| 128 | 256 | 8 | No | 610 → 684 → 452 | 503 → 190 | 571 |
+| 128 | 256 | 8 | Yes | 733 → 727 → 499 | 525 → 209 | 594 |
+
+Eager PyTorch led both 1024-wide cases and all one-worker comparisons.
+The Accelerate workspace led at widths 256 and 512 with eight workers.
+The unchanged width-256 matrix shapes showed a 12% slower tape median
+without dX. Another CPU benchmark started late in this shared-machine
+run. The width-1024 Accelerate workspace without dX allocated 400 Go
+bytes per step after warmup. This excludes setup, persistent storage,
+native allocations and optimizer updates. The two retained FP32 weight
+buffers alone require 8 MiB at width 1024. Use a fixed batch size and
+consume the borrowed results before the next forward.
+
+GoAI accumulates column reductions in FP64. PyTorch uses native FP32
+norms and a differentiable scale. Across 54 outputs and gradients the
+maximum absolute difference was below 4.86e-6 and the maximum relative
+L2 error was below 5.85e-6. Each workspace matched its own backend's tape
+bitwise, including zero columns, transposed views and updated parameters.
+
+Use Go 1.27.5. For the previous CPU tape, build with this revision's
+benchmark and workspace files and baseline `95cca713a` CPU kernels.
+Eight alternating rounds time ten steps per sample on one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-dora-workspace-20261231/timings.csv)
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/dora-cpu ./nn
+go test -tags=blas -c -o /tmp/dora-blas ./nn
+python3 internal/benchcompare/dora_training_compare.py /tmp/old-cpu /tmp/dora-cpu /tmp/dora-blas
+```
+
 ## ARM64 NF4 lookup on Apple M2 Pro, 2026-12-31
 
 Sharing one decoded base across two QLoRA layers requires a third decode

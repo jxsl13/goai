@@ -24,8 +24,8 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	}
 	// Low-rank expansion and its weight gradient have a short
 	// contraction or a short transposed left matrix, respectively.
-	expansion := (k == 8 || k == 16) && m >= 8 && m <= 512
-	gradient := m == 8 && k >= 32 && k <= 512 && a.Strides()[0] == 1
+	expansion := (k == 8 || k == 16) && m >= 8 && m <= 1024
+	gradient := m == 8 && k >= 32 && k <= 1024 && a.Strides()[0] == 1
 	adapter := (expansion || gradient) && n >= 128 && n <= 4096
 	if !adapter && !compactProjection(m, k, n) && !short && (m < rowTile || m%rowTile != 0) {
 		return false

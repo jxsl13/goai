@@ -97,3 +97,25 @@ func TestLowRankWidenedMatMul(t *testing.T) {
 		testWidenedMatMulBits(t, matmulWidenedF32NEON, shape[0], shape[1], shape[2])
 	}
 }
+
+func TestTallAdapterGradient(t *testing.T) {
+	for _, shape := range [][3]int{{512, 513, 16}, {1024, 1024, 8}} {
+		m, k, n := shape[0], shape[1], shape[2]
+		a, b := widenedFixture(t, m, k, false, 13), widenedFixture(t, k, n, true, 31)
+		out := tensor.Full(tensor.F32, tensor.Shape{m, n}, -4)
+		want := make([]float64, m*n)
+		gemmF32Band(a.Contiguous().Storage().F32(), b.Contiguous().Storage().F32(), want, 0, m, k, n)
+		if !matmulWidenedF32NEON(a, b, out, m, k, n) {
+			t.Fatalf("missed gradient %v", shape)
+		}
+		for i, v := range out.Storage().F32() {
+			if math.Float32bits(v) != math.Float32bits(float32(want[i])) {
+				t.Fatalf("%v element %d got %g want %g", shape, i, v, want[i])
+			}
+		}
+		a.SetF64(math.NaN(), m-1, k-1)
+		if matmulWidenedF32NEON(a, b, out, m, k, n) {
+			t.Fatal("NaN should trigger replay")
+		}
+	}
+}

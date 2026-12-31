@@ -31,7 +31,11 @@ func matmulWidenedF32NEON(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const minWork = 1 << 18
 	// One or two full register panels cover common adapter ranks.
 	narrow := (n == 8 || n == 16) && m >= 16 && m <= 512 && k >= 128 && k <= 4096
-	if !narrow && (m < 16 || k < 64 || n < 64 || int64(m)*int64(k)*int64(n) < minWork) {
+	// The gradient of a tall adapter is d(AB) Bᵀ. A column split
+	// would leave at most two workers busy and widen the entire left side.
+	tall := (n == 8 || n == 16) && m >= 512 && m%4 == 0 && k >= 128 && k <= 4096 &&
+		a.Strides()[1] == 1 && b.Strides()[0] == 1
+	if !tall && !narrow && (m < 16 || k < 64 || n < 64 || int64(m)*int64(k)*int64(n) < minWork) {
 		return false
 	}
 	lda, ta, ok := hostmatmul.BLASLayout(a)
@@ -47,6 +51,9 @@ func matmulWidenedF32NEON(a, b, out *tensor.Tensor, m, k, n int) bool {
 	dst := out.Storage().F32()[:m*n]
 
 	const tileRows, tileCols = 4, 8
+	if tall && !ta && tb {
+		return tallAdapterGradient(left, right, dst, m, k, n)
+	}
 	paddedRows := (m + tileRows - 1) &^ (tileRows - 1)
 	widened := getF64GemmPack(paddedRows * k)
 	defer putF64GemmPack(widened)
@@ -135,4 +142,33 @@ func storeWidenedTile(a, b []float64, out []float32, k, stride, rows, cols int) 
 	for r := range rows {
 		copy(out[r*stride:][:cols], tile[r*8:][:cols])
 	}
+}
+
+// tallAdapterGradient packs B once. Each worker widens four rows of
+// the gradient at a time and uses them across all rank columns.
+func tallAdapterGradient(left, right widenedGemmOperand, dst []float32, m, k, n int) bool {
+	const rows, cols = 4, 8
+	packed := getF64GemmPack(k * n)
+	defer putF64GemmPack(packed)
+	for col := 0; col < n; col += cols {
+		right.packPanel((*packed)[col*k:], k, col, cols)
+	}
+	parallelWork(m/rows, rows*k*n, func(lo, hi int) {
+		buf := getF64GemmPack(rows * k)
+		defer putF64GemmPack(buf)
+		for i := lo * rows; i < hi*rows; i += rows {
+			band := left
+			band.data = left.data[i*left.stride:]
+			band.widenRows(*buf, 0, rows, k)
+			for col := 0; col < n; col += cols {
+				storeWidenedTile(*buf, (*packed)[col*k:], dst[i*n+col:], k, n, rows, cols)
+			}
+		}
+	})
+	for _, v := range dst {
+		if v != v {
+			return false
+		}
+	}
+	return true
 }
