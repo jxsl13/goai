@@ -26,7 +26,7 @@ func toolSyntax(family string) (toolCallSyntax, error) {
 	switch family {
 	case "qwen3":
 		return toolCallSyntax{open: qwenToolOpen, thinkOpen: "<think>", thinkClose: "</think>", json: true}, nil
-	case "qwen35", "qwen38", "qwen4":
+	case "qwen35", "qwen38", "qwen4", "nemotron-h":
 		return toolCallSyntax{open: qwenToolOpen, thinkOpen: "<think>", thinkClose: "</think>"}, nil
 	case "gemma4":
 		return toolCallSyntax{open: gemmaToolOpen, thinkOpen: "<|channel>thought", thinkClose: "<channel|>", gemma: true}, nil
@@ -36,7 +36,7 @@ func toolSyntax(family string) (toolCallSyntax, error) {
 }
 
 // ParseToolCalls extracts tool calls from one generated assistant response.
-// It supports qwen3, qwen35, qwen38, qwen4, and gemma4. Qwen3 calls are a JSON
+// It supports qwen3, qwen35, qwen38, qwen4, nemotron-h, and gemma4. Qwen3 calls are a JSON
 // object {"name": ..., "arguments": {...}} between <tool_call> tags. Calls and JSON object members
 // retain their emitted order. Other response text is returned verbatim.
 // A malformed or truncated call returns an error and leaves that call and the
@@ -45,7 +45,7 @@ func toolSyntax(family string) (toolCallSyntax, error) {
 // Optional tools are function declarations of the kind accepted by [WithChatTools].
 // Their parameter types disambiguate bare Qwen values such as a numeric postal
 // code. Without a declaration Qwen4 preserves parameter text as strings, and
-// Qwen3.5 and Qwen3.8 infer JSON types from unquoted non-string literals.
+// Nemotron-H, Qwen3.5 and Qwen3.8 infer JSON types from unquoted non-string literals.
 // A value that cannot be converted to a declared type is preserved as text.
 func ParseToolCalls(family, text string, tools ...json.RawMessage) ([]ChatToolCall, string, error) {
 	syntax, err := toolSyntax(family)
@@ -280,7 +280,7 @@ func trimToolParameterFrame(raw string) string {
 
 func qwenArgument(family, raw, kind string) []byte {
 	literal := strings.Trim(raw, " \t\r\n")
-	if family == "qwen35" {
+	if family == "qwen35" || family == "nemotron-h" {
 		switch literal {
 		case "True":
 			literal = "true"

@@ -812,8 +812,8 @@ func (s *server) renderChat(ctx context.Context, req completionRequest, hints *p
 		return nil, nil, "", nil, err
 	}
 	family := tpl.Family()
-	qwenTools := family == "qwen3" || family == "qwen35" || family == "qwen38" || family == "qwen4"
-	if len(req.Tools) != 0 && !qwenTools {
+	supportsTools := family == "qwen3" || family == "qwen35" || family == "qwen38" || family == "qwen4" || family == "nemotron-h"
+	if len(req.Tools) != 0 && !supportsTools {
 		return nil, nil, "", nil, fmt.Errorf("tools are unsupported by the %s template", family)
 	}
 	var tools []json.RawMessage
@@ -886,7 +886,7 @@ func (s *server) renderChat(ctx context.Context, req completionRequest, hints *p
 		}
 		for _, call := range m.ToolCalls {
 			a := json.RawMessage(call.Function.Arguments)
-			if !qwenTools || call.Type != "function" || call.ID == "" || pending[call.ID] ||
+			if !supportsTools || call.Type != "function" || call.ID == "" || pending[call.ID] ||
 				!validToolName(call.Function.Name) || !jsonObject(a) {
 				return nil, nil, "", nil, fmt.Errorf("message %d contains an invalid tool call", i)
 			}

@@ -139,6 +139,7 @@ func TestToolCallGrammar(t *testing.T) {
 		{"qwen3", "<tool_call>\n{\"name\": \"f\", \"arguments\": {\"x\": [1, {\"y\": null}]}}\n</tool_call>", "<tool_call>{\"name\": \"f\"}</tool_call>"},
 		{"qwen35", "<tool_call><function=f><parameter=src>\nfunc[T < 2]\n<x>hi</x>\n</parameter></function></tool_call>", "<tool_call><function=f></tool_call>"},
 		{"qwen38", "<tool_call><function=f><parameter=x>\n</parameter></function></tool_call>", "<tool_call><parameter=x>2</parameter></tool_call>"},
+		{"nemotron-h", "<tool_call><function=f><parameter=x>True</parameter></function></tool_call>", "<tool_call><function=f></tool_call>"},
 		{"qwen4", qwen4ToolGolden, "<tool_call><function=f><parameter=x>value</function></tool_call>"},
 		{"gemma4", gemma4ToolGolden, "<|tool_call>call:f{x:[1,2}}<tool_call|>"},
 	} {
@@ -166,7 +167,7 @@ func FuzzParseToolCalls(f *testing.F) {
 	f.Add("<tool_call><function=x><parameter=y></parameter>")
 	f.Add(`<|tool_call>call:x{k:[<|"|>a<|"|>,{y:null}]}<tool_call|>`)
 	f.Fuzz(func(t *testing.T, text string) {
-		for _, family := range []string{"qwen3", "qwen35", "qwen38", "qwen4", "gemma4"} {
+		for _, family := range []string{"qwen3", "qwen35", "qwen38", "qwen4", "gemma4", "nemotron-h"} {
 			calls, rest, _ := nlp.ParseToolCalls(family, text)
 			if len(calls) == 0 && rest != text {
 				t.Fatal("discarded text without a parsed call")
