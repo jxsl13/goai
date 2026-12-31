@@ -72,3 +72,104 @@ next:
 	BNE row
 	FMOVD F16, ret+56(FP)
 	RET
+
+// Positive n and d, d a multiple of eight. Each tile loads and stores
+// its 32 accumulators once per batch of observations.
+TEXT ·gmmCov4x8(SB), NOSPLIT, $0-40
+	MOVD dst+0(FP), R0
+	MOVD centered+8(FP), R1
+	MOVD weighted+16(FP), R2
+	MOVD n+24(FP), R3
+	MOVD d+32(FP), R4
+	LSL $3, R4, R5
+	MOVD ZR, R6
+covRows:
+	MOVD ZR, R7
+covCols:
+	ADD R7<<3, R0, R8
+	ADD R5, R8, R9
+	ADD R5, R9, R10
+	ADD R5, R10, R11
+	VLD1 (R8), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1 (R9), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1 (R10), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1 (R11), [V12.D2, V13.D2, V14.D2, V15.D2]
+	ADD R7<<3, R1, R12
+	ADD R6<<3, R2, R13
+	MOVD R3, R14
+covSamples:
+	VLD1 (R12), [V16.D2, V17.D2, V18.D2, V19.D2]
+	MOVD R13, R15
+	VLD1R.P 8(R15), [V20.D2]
+	VLD1R.P 8(R15), [V21.D2]
+	VLD1R.P 8(R15), [V22.D2]
+	VLD1R (R15), [V23.D2]
+	VFMLA V20.D2, V16.D2, V0.D2
+	VFMLA V20.D2, V17.D2, V1.D2
+	VFMLA V20.D2, V18.D2, V2.D2
+	VFMLA V20.D2, V19.D2, V3.D2
+	VFMLA V21.D2, V16.D2, V4.D2
+	VFMLA V21.D2, V17.D2, V5.D2
+	VFMLA V21.D2, V18.D2, V6.D2
+	VFMLA V21.D2, V19.D2, V7.D2
+	VFMLA V22.D2, V16.D2, V8.D2
+	VFMLA V22.D2, V17.D2, V9.D2
+	VFMLA V22.D2, V18.D2, V10.D2
+	VFMLA V22.D2, V19.D2, V11.D2
+	VFMLA V23.D2, V16.D2, V12.D2
+	VFMLA V23.D2, V17.D2, V13.D2
+	VFMLA V23.D2, V18.D2, V14.D2
+	VFMLA V23.D2, V19.D2, V15.D2
+	ADD R5, R12
+	ADD R5, R13
+	SUBS $1, R14
+	BNE covSamples
+	VST1 [V0.D2, V1.D2, V2.D2, V3.D2], (R8)
+	VST1 [V4.D2, V5.D2, V6.D2, V7.D2], (R9)
+	VST1 [V8.D2, V9.D2, V10.D2, V11.D2], (R10)
+	VST1 [V12.D2, V13.D2, V14.D2, V15.D2], (R11)
+	ADD $8, R7
+	CMP R6, R7
+	BLE covCols
+	ADD R5<<2, R0
+	ADD $4, R6
+	CMP R4, R6
+	BLT covRows
+	RET
+
+// Pack n validated observations, d a positive multiple of eight.
+// Round the weighted differences before the covariance multiplication.
+TEXT ·gmmPackMoments(SB), NOSPLIT, $0-64
+	MOVD raw+0(FP), R0
+	MOVD weighted+8(FP), R1
+	MOVD mean+16(FP), R2
+	MOVD rows+24(FP), R3
+	MOVD resp+32(FP), R4
+	MOVD n+40(FP), R5
+	MOVD d+48(FP), R6
+	MOVD c+56(FP), R7
+packRow:
+	MOVD.P 24(R3), R8
+	MOVD.P 24(R4), R9
+	ADD R7<<3, R9
+	VLD1R (R9), [V12.D2]
+	MOVD R2, R10
+	MOVD R6, R11
+packCols:
+	VLD1.P 64(R8), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P 64(R10), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VFSUB V4.D2, V0.D2, V0.D2
+	VFSUB V5.D2, V1.D2, V1.D2
+	VFSUB V6.D2, V2.D2, V2.D2
+	VFSUB V7.D2, V3.D2, V3.D2
+	VFMUL V12.D2, V0.D2, V8.D2
+	VFMUL V12.D2, V1.D2, V9.D2
+	VFMUL V12.D2, V2.D2, V10.D2
+	VFMUL V12.D2, V3.D2, V11.D2
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	VST1.P [V8.D2, V9.D2, V10.D2, V11.D2], 64(R1)
+	SUBS $8, R11
+	BNE packCols
+	SUBS $1, R5
+	BNE packRow
+	RET

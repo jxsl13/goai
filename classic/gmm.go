@@ -504,10 +504,12 @@ func (m *GaussianMixture) updateFull(x, resp [][]float64, c int, inv float64, ce
 	// shorter. Verify the padded triangle fits in the covariance slab.
 	groups := d / 4
 	packed := d*stride - 4*(2*groups*(groups-1)+groups*(d%4))
-	if d >= 12 && packed <= len(s) && len(cen) >= 4*stride {
-		m.packedCovariance(x, resp, c, cen, stride)
-	} else {
-		m.smallCovariance(x, resp, c, cen)
+	if !m.tiledCovariance(x, resp, c) {
+		if d >= 12 && packed <= len(s) && len(cen) >= 4*stride {
+			m.packedCovariance(x, resp, c, cen, stride)
+		} else {
+			m.smallCovariance(x, resp, c, cen)
+		}
 	}
 	for a := range d {
 		for b := 0; b < a; b++ {
@@ -850,7 +852,32 @@ func gmmCholesky(a []float64, l [][]float64) (float64, error) {
 	var half float64
 	//perfscan:ignore PS3034 Cholesky inherently serial (triangular dep); already per-component parallel
 	for i := range d {
-		for j := 0; j <= i; j++ {
+		row := l[i][:i+1]
+		j := 0
+		// Four off-diagonal entries share the same prefix of this row.
+		// Apply the short dependent corner in column order before division.
+		for ; j+4 <= i; j += 4 {
+			p := a[i*d+j:][:4]
+			x, y, z, w := p[0], p[1], p[2], p[3]
+			r0, r1, r2, r3 := l[j][:j+1], l[j+1][:j+2], l[j+2][:j+3], l[j+3][:j+4]
+			for h, v := range row[:j] {
+				x -= v * r0[h]
+				y -= v * r1[h]
+				z -= v * r2[h]
+				w -= v * r3[h]
+			}
+			row[j] = x / r0[j]
+			y -= row[j] * r1[j]
+			z -= row[j] * r2[j]
+			w -= row[j] * r3[j]
+			row[j+1] = y / r1[j+1]
+			z -= row[j+1] * r2[j+1]
+			w -= row[j+1] * r3[j+1]
+			row[j+2] = z / r2[j+2]
+			w -= row[j+2] * r3[j+2]
+			row[j+3] = w / r3[j+3]
+		}
+		for ; j <= i; j++ {
 			sum := a[i*d+j]
 			for kk := range j {
 				sum -= l[i][kk] * l[j][kk]

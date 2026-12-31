@@ -41,3 +41,5 @@ func gmmMoment(dst, mean []float64, x, resp [][]float64, c int) float64 {
 	}
 	return sum
 }
+
+func (*GaussianMixture) tiledCovariance(_, _ [][]float64, _ int) bool { return false }

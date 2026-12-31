@@ -1415,6 +1415,13 @@ scoring 1024 rows took 0.261 ms in GoAI and 0.587 ms in scikit-learn.
 Scikit-learn led on this shape with one worker.
 [Mixture fit quality, scoring and reproduction](internal/benchcompare/leadership/evidence/m2-mixture-20261231/README.md).
 
+Batching four features per solve and reusing covariance tiles reduced
+the M2 Pro 12-worker median for the 4096×64 fit from 19.46 to 12.23 ms.
+At one worker, scoring 1024 rows took 0.507 ms against 0.580 ms for
+scikit-learn. The single-worker fit still took 43.93 ms against 34.99 ms.
+Both reached the eight-step cap.
+[Mixture panels, accuracy and external timings](internal/benchcompare/leadership/evidence/m2-mixture-panels-20261231/README.md).
+
 ### One-row predictions
 
 On M2 Pro, GoAI answered single-row requests 1,138–1,362× faster than

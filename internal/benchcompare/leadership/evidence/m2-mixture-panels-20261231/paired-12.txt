@@ -1,0 +1,252 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     484	    248435 ns/op	  102890 B/op	      27 allocs/op
+BenchmarkMixtureWorkload/single/score-12       	    2722	     42025 ns/op	    8496 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/single/proba-12       	    2448	     47154 ns/op	   36231 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/single/labels-12      	   90375	      1494 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      46	   2366314 ns/op	  412853 B/op	      88 allocs/op
+BenchmarkMixtureWorkload/diag/score-12         	    2060	     58229 ns/op	   16850 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/diag/proba-12         	    1704	     71743 ns/op	  116203 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/diag/labels-12        	    2828	     42311 ns/op	   16790 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      24	   4960634 ns/op	  309611 B/op	     131 allocs/op
+BenchmarkMixtureWorkload/multi/score-12        	    1891	     64377 ns/op	    8951 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/proba-12        	    1564	     76144 ns/op	   96435 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/multi/labels-12       	    2103	     55674 ns/op	    8864 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      69	   1573486 ns/op	  242767 B/op	      58 allocs/op
+BenchmarkMixtureWorkload/wide/score-12         	    1918	     61851 ns/op	    8825 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/proba-12         	    1844	     66592 ns/op	   62684 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/wide/labels-12        	    2096	     56497 ns/op	    8907 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     195	    611337 ns/op	  178255 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/small/score-12        	    8196	     15260 ns/op	    2490 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/small/proba-12        	    9226	     13027 ns/op	   13248 B/op	       4 allocs/op
+BenchmarkMixtureWorkload/small/labels-12       	   19695	      6080 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      38	   3033070 ns/op	  260538 B/op	     120 allocs/op
+BenchmarkMixtureWorkload/full/score-12         	    1726	     69762 ns/op	    8543 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/full/proba-12         	    1618	     75623 ns/op	   61125 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/full/labels-12        	    1834	     63751 ns/op	    8544 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      33	   3474200 ns/op	  256336 B/op	     132 allocs/op
+BenchmarkMixtureWorkload/odd/score-12          	    2385	     48048 ns/op	    2613 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/proba-12          	    2535	     49549 ns/op	   17874 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/odd/labels-12         	    2710	     44167 ns/op	    2607 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       6	  18438812 ns/op	  696248 B/op	     122 allocs/op
+BenchmarkMixtureWorkload/dense/score-12        	     548	    218240 ns/op	    8612 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/proba-12        	     535	    227919 ns/op	   61704 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/dense/labels-12       	     549	    210550 ns/op	    8499 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     163	    736606 ns/op	  435118 B/op	      81 allocs/op
+BenchmarkMixtureWorkload/separated/score-12    	    1033	    118794 ns/op	    8699 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/proba-12    	     954	    136027 ns/op	   95187 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/separated/labels-12   	     820	    144661 ns/op	    8645 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     607	    187463 ns/op	  105817 B/op	      27 allocs/op
+BenchmarkMixtureWorkload/single/score-12       	    3847	     30836 ns/op	    8527 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/single/proba-12       	    3230	     37441 ns/op	   36123 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/single/labels-12      	   78858	      1554 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      54	   2314519 ns/op	  411404 B/op	      85 allocs/op
+BenchmarkMixtureWorkload/diag/score-12         	    2071	     61172 ns/op	   16860 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/diag/proba-12         	    1729	     71831 ns/op	  116113 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/diag/labels-12        	    2780	     42754 ns/op	   16778 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      22	   5131051 ns/op	  316120 B/op	     135 allocs/op
+BenchmarkMixtureWorkload/multi/score-12        	    1714	     67390 ns/op	    8920 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/proba-12        	    1540	     76523 ns/op	   96537 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/multi/labels-12       	    2124	     55345 ns/op	    8870 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      75	   1596912 ns/op	  245162 B/op	      58 allocs/op
+BenchmarkMixtureWorkload/wide/score-12         	    1980	     61448 ns/op	    8837 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/proba-12         	    1826	     66507 ns/op	   62565 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/wide/labels-12        	    2126	     57235 ns/op	    8833 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     194	    612344 ns/op	  178246 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/small/score-12        	    8318	     14211 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/small/proba-12        	    9688	     12274 ns/op	   13248 B/op	       4 allocs/op
+BenchmarkMixtureWorkload/small/labels-12       	   22455	      5347 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      45	   2544486 ns/op	  270921 B/op	     121 allocs/op
+BenchmarkMixtureWorkload/full/score-12         	    2115	     57544 ns/op	    8554 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/full/proba-12         	    1942	     62848 ns/op	   60915 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/full/labels-12        	    2378	     50459 ns/op	    8560 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      37	   3073102 ns/op	  253139 B/op	     128 allocs/op
+BenchmarkMixtureWorkload/odd/score-12          	    3148	     37870 ns/op	    2592 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/proba-12          	    3291	     39237 ns/op	   17909 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/odd/labels-12         	    3451	     34566 ns/op	    2610 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       9	  12359778 ns/op	  699888 B/op	     122 allocs/op
+BenchmarkMixtureWorkload/dense/score-12        	     865	    141204 ns/op	    8766 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/proba-12        	     831	    142159 ns/op	   62099 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/dense/labels-12       	     926	    130590 ns/op	    8679 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     169	    704786 ns/op	  436545 B/op	      83 allocs/op
+BenchmarkMixtureWorkload/separated/score-12    	    1281	     93547 ns/op	    8704 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/proba-12    	    1125	    107450 ns/op	   95242 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/separated/labels-12   	    1389	     87999 ns/op	    8686 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     656	    179282 ns/op	  105733 B/op	      27 allocs/op
+BenchmarkMixtureWorkload/single/score-12       	    3855	     31590 ns/op	    8528 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/single/proba-12       	    3133	     37140 ns/op	   36123 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/single/labels-12      	   87494	      1365 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      56	   2259966 ns/op	  412705 B/op	      88 allocs/op
+BenchmarkMixtureWorkload/diag/score-12         	    2173	     58807 ns/op	   16860 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/diag/proba-12         	    1687	     70588 ns/op	  116050 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/diag/labels-12        	    2899	     41986 ns/op	   16786 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      22	   5011994 ns/op	  309752 B/op	     131 allocs/op
+BenchmarkMixtureWorkload/multi/score-12        	    1816	     65494 ns/op	    8898 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/proba-12        	    1548	     75425 ns/op	   96312 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/multi/labels-12       	    2044	     56006 ns/op	    8815 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      76	   1563813 ns/op	  250394 B/op	      60 allocs/op
+BenchmarkMixtureWorkload/wide/score-12         	    1876	     62108 ns/op	    8808 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/proba-12         	    1782	     66465 ns/op	   62112 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/wide/labels-12        	    2100	     56805 ns/op	    8815 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     198	    608026 ns/op	  178250 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/small/score-12        	    8618	     14166 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/small/proba-12        	   10000	     12060 ns/op	   13249 B/op	       4 allocs/op
+BenchmarkMixtureWorkload/small/labels-12       	   23026	      5197 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      48	   2484764 ns/op	  267734 B/op	     119 allocs/op
+BenchmarkMixtureWorkload/full/score-12         	    2102	     57712 ns/op	    8570 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/full/proba-12         	    1882	     62941 ns/op	   60982 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/full/labels-12        	    2353	     50889 ns/op	    8542 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      38	   3009011 ns/op	  255850 B/op	     131 allocs/op
+BenchmarkMixtureWorkload/odd/score-12          	    3127	     37656 ns/op	    2600 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/proba-12          	    3170	     39275 ns/op	   17901 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/odd/labels-12         	    3397	     34270 ns/op	    2595 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       9	  12229551 ns/op	  699688 B/op	     122 allocs/op
+BenchmarkMixtureWorkload/dense/score-12        	     841	    141588 ns/op	    8688 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/proba-12        	     842	    142869 ns/op	   62194 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/dense/labels-12       	     910	    130599 ns/op	    8723 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     170	    708334 ns/op	  437276 B/op	      84 allocs/op
+BenchmarkMixtureWorkload/separated/score-12    	    1322	     93058 ns/op	    8731 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/proba-12    	    1156	    107530 ns/op	   95053 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/separated/labels-12   	    1398	     88482 ns/op	    8690 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     487	    241975 ns/op	  103065 B/op	      27 allocs/op
+BenchmarkMixtureWorkload/single/score-12       	    3099	     39974 ns/op	    8527 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/single/proba-12       	    2670	     45638 ns/op	   36165 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/single/labels-12      	   84236	      1457 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      55	   2269765 ns/op	  413480 B/op	      90 allocs/op
+BenchmarkMixtureWorkload/diag/score-12         	    2074	     58855 ns/op	   16847 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/diag/proba-12         	    1714	     72392 ns/op	  116152 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/diag/labels-12        	    2712	     43229 ns/op	   16786 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      20	   5322742 ns/op	  312350 B/op	     132 allocs/op
+BenchmarkMixtureWorkload/multi/score-12        	    1636	     62882 ns/op	    8865 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/proba-12        	    1622	     76970 ns/op	   96510 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/multi/labels-12       	    2066	     67880 ns/op	    8936 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      70	   2459546 ns/op	  248459 B/op	      60 allocs/op
+BenchmarkMixtureWorkload/wide/score-12         	    1815	     88418 ns/op	    8794 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/proba-12         	    1567	     94977 ns/op	   62782 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/wide/labels-12        	    1752	     81634 ns/op	    8779 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     170	    687482 ns/op	  178155 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/small/score-12        	    7998	     14871 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/small/proba-12        	    9826	     14555 ns/op	   13248 B/op	       4 allocs/op
+BenchmarkMixtureWorkload/small/labels-12       	   20456	      5832 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      38	   3134844 ns/op	  259767 B/op	     119 allocs/op
+BenchmarkMixtureWorkload/full/score-12         	    1930	     62512 ns/op	    8563 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/full/proba-12         	    1544	     76437 ns/op	   60978 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/full/labels-12        	    2306	     49774 ns/op	    8556 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      43	   4166901 ns/op	  254287 B/op	     129 allocs/op
+BenchmarkMixtureWorkload/odd/score-12          	    2019	     56269 ns/op	    2603 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/proba-12          	    3014	     46830 ns/op	   17980 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/odd/labels-12         	    2673	     43117 ns/op	    2595 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       6	  20249368 ns/op	  720722 B/op	     138 allocs/op
+BenchmarkMixtureWorkload/dense/score-12        	     534	    235438 ns/op	    8671 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/proba-12        	     508	    240885 ns/op	   61970 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/dense/labels-12       	     548	    217998 ns/op	    8611 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     100	   1027955 ns/op	  435637 B/op	      82 allocs/op
+BenchmarkMixtureWorkload/separated/score-12    	     884	    135550 ns/op	    8720 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/proba-12    	     836	    143534 ns/op	   95167 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/separated/labels-12   	     960	    138251 ns/op	    8681 B/op	       5 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     506	    234996 ns/op	  103157 B/op	      28 allocs/op
+BenchmarkMixtureWorkload/single/score-12       	    3636	     37172 ns/op	    8572 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/single/proba-12       	    2876	     45406 ns/op	   36212 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/single/labels-12      	   98672	      1483 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      58	   2241603 ns/op	  412780 B/op	      88 allocs/op
+BenchmarkMixtureWorkload/diag/score-12         	    2011	     58477 ns/op	   16877 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/diag/proba-12         	    1808	     63957 ns/op	  116195 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/diag/labels-12        	    3639	     37754 ns/op	   16814 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      26	   4679111 ns/op	  311870 B/op	     132 allocs/op
+BenchmarkMixtureWorkload/multi/score-12        	    2354	     59395 ns/op	    8876 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/proba-12        	    1618	     73409 ns/op	   96360 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/multi/labels-12       	    2240	     54684 ns/op	    8846 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      74	   1644645 ns/op	  246555 B/op	      59 allocs/op
+BenchmarkMixtureWorkload/wide/score-12         	    2472	     49353 ns/op	    8819 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/proba-12         	    1834	     84959 ns/op	   62385 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/wide/labels-12        	    2235	     58373 ns/op	    8817 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     194	    621768 ns/op	  178188 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/small/score-12        	    8079	     15023 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/small/proba-12        	    9963	     12980 ns/op	   13248 B/op	       4 allocs/op
+BenchmarkMixtureWorkload/small/labels-12       	   20958	      5928 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      43	   3012751 ns/op	  260758 B/op	     121 allocs/op
+BenchmarkMixtureWorkload/full/score-12         	    1870	     65527 ns/op	    8547 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/full/proba-12         	    1740	     71452 ns/op	   61023 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/full/labels-12        	    1988	     64867 ns/op	    8534 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      39	   2983286 ns/op	  255775 B/op	     131 allocs/op
+BenchmarkMixtureWorkload/odd/score-12          	    2499	     46412 ns/op	    2599 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/proba-12          	    2568	     47683 ns/op	   17872 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/odd/labels-12         	    2779	     42387 ns/op	    2599 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       6	  19463694 ns/op	  696248 B/op	     122 allocs/op
+BenchmarkMixtureWorkload/dense/score-12        	     594	    203447 ns/op	    8660 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/proba-12        	     570	    208186 ns/op	   62032 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/dense/labels-12       	     600	    199105 ns/op	    8474 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     164	    728405 ns/op	  436193 B/op	      82 allocs/op
+BenchmarkMixtureWorkload/separated/score-12    	    1020	    121211 ns/op	    8702 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/proba-12    	     643	    161591 ns/op	   95430 B/op	       9 allocs/op
+BenchmarkMixtureWorkload/separated/labels-12   	    1093	    110641 ns/op	    8628 B/op	       5 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureWorkload/single/fit-12         	     682	    175605 ns/op	  105934 B/op	      27 allocs/op
+BenchmarkMixtureWorkload/single/score-12       	    3925	     31150 ns/op	    8516 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/single/proba-12       	    3219	     35999 ns/op	   36030 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/single/labels-12      	   90088	      1298 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkMixtureWorkload/diag/fit-12           	      57	   2534659 ns/op	  410057 B/op	      83 allocs/op
+BenchmarkMixtureWorkload/diag/score-12         	    2072	     57519 ns/op	   16853 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/diag/proba-12         	    1797	     68818 ns/op	  116167 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/diag/labels-12        	    2916	     40967 ns/op	   16804 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/fit-12          	      24	   4846030 ns/op	  312678 B/op	     133 allocs/op
+BenchmarkMixtureWorkload/multi/score-12        	    1930	     62513 ns/op	    8877 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/multi/proba-12        	    1633	     69556 ns/op	   96523 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/multi/labels-12       	    2259	     46874 ns/op	    8816 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/fit-12           	      72	   1629888 ns/op	  248212 B/op	      59 allocs/op
+BenchmarkMixtureWorkload/wide/score-12         	    2522	     59587 ns/op	    8887 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/wide/proba-12         	    2451	     57577 ns/op	   62391 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/wide/labels-12        	    2812	     48828 ns/op	    8851 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/small/fit-12          	     201	    591921 ns/op	  178191 B/op	     136 allocs/op
+BenchmarkMixtureWorkload/small/score-12        	    8668	     14100 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/small/proba-12        	   10000	     12262 ns/op	   13248 B/op	       4 allocs/op
+BenchmarkMixtureWorkload/small/labels-12       	   22819	      5243 ns/op	    2489 B/op	       3 allocs/op
+BenchmarkMixtureWorkload/full/fit-12           	      48	   2379203 ns/op	  267431 B/op	     119 allocs/op
+BenchmarkMixtureWorkload/full/score-12         	    2215	     57445 ns/op	    8559 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/full/proba-12         	    1987	     61292 ns/op	   60948 B/op	       7 allocs/op
+BenchmarkMixtureWorkload/full/labels-12        	    2203	     50578 ns/op	    8543 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/fit-12            	      43	   2920292 ns/op	  255663 B/op	     131 allocs/op
+BenchmarkMixtureWorkload/odd/score-12          	    3201	     35549 ns/op	    2617 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/odd/proba-12          	    3242	     38277 ns/op	   17927 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/odd/labels-12         	    3492	     31310 ns/op	    2608 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/fit-12          	       9	  12046023 ns/op	  703529 B/op	     122 allocs/op
+BenchmarkMixtureWorkload/dense/score-12        	     906	    133985 ns/op	    8643 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/dense/proba-12        	     787	    137370 ns/op	   61668 B/op	       6 allocs/op
+BenchmarkMixtureWorkload/dense/labels-12       	     958	    130119 ns/op	    8658 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/fit-12      	     174	    696411 ns/op	  436682 B/op	      83 allocs/op
+BenchmarkMixtureWorkload/separated/score-12    	    1369	     88255 ns/op	    8670 B/op	       5 allocs/op
+BenchmarkMixtureWorkload/separated/proba-12    	    1195	    100942 ns/op	   95134 B/op	       8 allocs/op
+BenchmarkMixtureWorkload/separated/labels-12   	    1455	     83303 ns/op	    8646 B/op	       5 allocs/op
+PASS

@@ -93,3 +93,73 @@ func TestGMMExactFixedPoint(t *testing.T) {
 		}
 	}
 }
+
+// Compare both covariance paths and the factorization to ordered scalar
+// updates. Include short final batches and both sides of the sparsity cutoff.
+func TestGMMCovariancePanels(t *testing.T) {
+	rng := rand.New(rand.NewPCG(913, 75))
+	for _, d := range []int{8, 15, 16, 17, 24, 32, 63, 64, 72} {
+		x := make([][]float64, 67)
+		resp := gmmRows(len(x), 2)
+		for i := range x {
+			x[i] = make([]float64, d+2)[1 : d+1]
+			for j := range x[i] {
+				x[i][j] = rng.NormFloat64()
+			}
+		}
+		m := NewGaussianMixture(WithGMMComponents(2), WithGMMCovariance(GMMFull), WithGMMRegCovar(.2), WithGMMMaxIter(0))
+		if err := m.Fit(x); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []int{31, 32, 33, 63, 64, 67} {
+			for _, zeros := range []int{0, 15, 16, 23} {
+				var total float64
+				for i, r := range resp[:n] {
+					r[1] = rng.Float64()
+					if i < zeros || i >= 32 && i%5 == 0 {
+						r[1] = 0
+					}
+					total += r[1]
+				}
+				inv := 1 / total
+				clear(m.cov[1])
+				if err := m.updateFull(x[:n], resp[:n], 1, inv, make([]float64, 4*((d+3)&^3))); err != nil {
+					t.Fatal(err)
+				}
+				mean := m.Means[1]
+				want := gmmRows(d, d)
+				var half float64
+				for i := range d {
+					for j := 0; j <= i; j++ {
+						var sum float64
+						for r, row := range x[:n] {
+							sum += (resp[r][1] * (row[i] - mean[i])) * (row[j] - mean[j])
+						}
+						sum = float64(sum * inv)
+						if i == j {
+							sum += m.cfg.regCovar
+						}
+						if sum != m.cov[1][i*d+j] || sum != m.cov[1][j*d+i] {
+							t.Fatalf("d=%d n=%d zeros=%d covariance %d,%d", d, n, zeros, i, j)
+						}
+						for k := range j {
+							sum -= want[i][k] * want[j][k]
+						}
+						if i == j {
+							want[i][j] = math.Sqrt(sum)
+							half += math.Log(want[i][j])
+						} else {
+							want[i][j] = sum / want[j][j]
+						}
+						if want[i][j] != m.chol[1][i][j] {
+							t.Fatalf("d=%d n=%d zeros=%d factor %d,%d", d, n, zeros, i, j)
+						}
+					}
+				}
+				if half != m.logDetHalf[1] {
+					t.Fatalf("d=%d n=%d log determinant", d, n)
+				}
+			}
+		}
+	}
+}
