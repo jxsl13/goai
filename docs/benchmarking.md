@@ -15,6 +15,57 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## LoRA workspace on Apple M2 Pro, 2026-12-31
+
+The allocation profile for rank 8 and width 256 attributed 74% of bytes
+to fresh FP32 storage. For fixed batches, `nn.NewLoRAWorkspace` reuses
+matrix destinations and transpose views. Forward recomputes the frozen
+projection and both adapter products. Backward accepts a supplied
+cotangent or seeds ones and optionally computes dX. Update the adapter
+matrices in place between passes. Each workspace holds one pending
+forward pass. Consume or copy its borrowed results before the next pass.
+Recorded graphs and hooks continue to use `LoRALinear.Forward`.
+
+Median µs per warmed forward and backward step with eight Go workers
+or PyTorch threads. Each GoAI column shows tape → workspace. The BLAS
+backend uses Apple Accelerate, which manages its own threads. Pure Go
+accumulates in FP64. Accelerate and PyTorch use native FP32 products.
+
+| Tokens | Width | Rank | dX | Pure Go | Accelerate | PyTorch 2.12.1 |
+|---|---:|---:|---|---:|---:|---:|
+| 16 | 1024 | 8 | No | 277.87 → 235.85 | 102.53 → 65.80 | 87.49 |
+| 16 | 1024 | 8 | Yes | 432.83 → 385.32 | 216.88 → 181.99 | 205.06 |
+| 64 | 512 | 16 | No | 397.77 → 314.44 | 143.81 → 70.02 | 79.70 |
+| 64 | 512 | 16 | Yes | 566.82 → 464.28 | 211.17 → 122.03 | 133.39 |
+| 128 | 256 | 8 | No | 328.35 → 239.32 | 120.90 → 57.79 | 68.15 |
+| 128 | 256 | 8 | Yes | 466.78 → 367.09 | 172.66 → 91.68 | 101.65 |
+| 32 | 512 | 32 | No | 297.06 → 235.90 | 91.07 → 41.13 | 61.03 |
+| 32 | 512 | 32 | Yes | 405.60 → 332.56 | 136.80 → 76.74 | 100.03 |
+
+Both workspaces improved over their own tapes in all 16 combinations
+of shapes and worker settings. Accelerate led eager PyTorch by 1.04–1.48×.
+PyTorch led pure Go throughout. Small differences may be noise. The
+Accelerate workspace allocated 112 bytes per step versus 398–1128 kB on
+tape. These are Go allocations during steady state. Construction, the
+first pass, native allocator costs and optimizer updates are excluded.
+For M rows, input width I, output width O and rank R, persistent FP32
+buffers hold 2MO + 2MR + IR + RO elements, plus 2MI when requesting
+dX and MO more for its implicit ones seed.
+
+The workspace matched its backend's tape bitwise, including nonuniform
+cotangents, changed weights and transposed views. Across the eight
+fixtures at eight workers, maximum absolute differences from PyTorch were
+zero for Accelerate and below 7.46e-9 for pure Go. The comparison uses
+the [same data and scaling as the tape benchmark](#low-rank-training-on-apple-m2-pro-2026-12-31).
+Eight alternating rounds time 100 steps per sample on one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-lora-workspace-20261231/timings.csv)
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/lora-cpu ./nn
+go test -tags=blas -c -o /tmp/lora-blas ./nn
+python3 internal/benchcompare/lowrank_training_compare.py --workspace /tmp/lora-cpu /tmp/lora-blas
+```
+
 ## Low-rank training on Apple M2 Pro, 2026-12-31
 
 The default ARM64 CPU backend now uses widened NEON tiles for narrow

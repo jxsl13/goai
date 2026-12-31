@@ -17,6 +17,18 @@ func BenchmarkLowRankTraining(b *testing.B) {
 	if !ok {
 		b.Fatal("CPU unavailable")
 	}
+	benchLowRankTraining(b, cpu, false)
+}
+
+func BenchmarkLowRankWorkspace(b *testing.B) {
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		b.Fatal("CPU unavailable")
+	}
+	benchLowRankTraining(b, cpu, true)
+}
+
+func benchLowRankTraining(b *testing.B, cpu backend.Backend, reuse bool) {
 	for _, tc := range [][3]int{{16, 1024, 8}, {64, 512, 16}, {128, 256, 8}, {32, 512, 32}} {
 		m, d, r := tc[0], tc[1], tc[2]
 		w := tensor.New(tensor.F32, tensor.Shape{d, d})
@@ -37,6 +49,26 @@ func BenchmarkLowRankTraining(b *testing.B) {
 			}
 			b.Run(fmt.Sprintf("m%d-d%d-r%d-dx%t", m, d, r, dx), func(b *testing.B) {
 				b.ReportAllocs()
+				if reuse {
+					ws, err := nn.NewLoRAWorkspace(cpu, l, m)
+					if err != nil {
+						b.Fatal(err)
+					}
+					step := func() {
+						if _, err := ws.Forward(x); err != nil {
+							b.Fatal(err)
+						}
+						a, g, input, err := ws.Backward(nil, dx)
+						if err != nil || a == nil || g == nil || dx != (input != nil) {
+							b.Fatalf("invalid gradients: %v", err)
+						}
+					}
+					step()
+					for b.Loop() {
+						step()
+					}
+					return
+				}
 				for b.Loop() {
 					tape := autograd.NewTapeOn(cpu)
 					y, err := l.Forward(tape.Context(), x)

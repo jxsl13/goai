@@ -24,3 +24,13 @@ func BenchmarkBLASFrozenPrefix(b *testing.B) {
 	}
 	benchFrozenPrefix(b, be)
 }
+
+func BenchmarkBLASLowRankTraining(b *testing.B) {
+	be, _ := backend.Get(backend.BLAS)
+	benchLowRankTraining(b, be, false)
+}
+
+func BenchmarkBLASLowRankWorkspace(b *testing.B) {
+	be, _ := backend.Get(backend.BLAS)
+	benchLowRankTraining(b, be, true)
+}
