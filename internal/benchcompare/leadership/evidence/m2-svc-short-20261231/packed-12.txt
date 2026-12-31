@@ -1,0 +1,110 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/small-12         	    1428	    103217 ns/op	  176299 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/small-12         	    1399	    102874 ns/op	  176302 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/small-12         	    1435	    104225 ns/op	  176280 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/continuous-12    	      28	   4571372 ns/op	  471254 B/op	     982 allocs/op
+BenchmarkSVCWorkingSets/continuous-12    	      31	   4394702 ns/op	  358518 B/op	     981 allocs/op
+BenchmarkSVCWorkingSets/continuous-12    	      32	   4539663 ns/op	  358727 B/op	     981 allocs/op
+BenchmarkSVCWorkingSets/linear-12        	       5	  30179167 ns/op	 2552478 B/op	    1600 allocs/op
+BenchmarkSVCWorkingSets/linear-12        	       5	  29745500 ns/op	 1294155 B/op	    1595 allocs/op
+BenchmarkSVCWorkingSets/linear-12        	       5	  29803925 ns/op	 1501150 B/op	    1590 allocs/op
+BenchmarkSVCWorkingSets/poly-12          	      27	   5054738 ns/op	  697813 B/op	      44 allocs/op
+BenchmarkSVCWorkingSets/poly-12          	      27	   5078302 ns/op	  600722 B/op	      44 allocs/op
+BenchmarkSVCWorkingSets/poly-12          	      27	   5071701 ns/op	  659124 B/op	      44 allocs/op
+BenchmarkSVCWorkingSets/medium-12        	       4	  39300906 ns/op	 4909960 B/op	    2065 allocs/op
+BenchmarkSVCWorkingSets/medium-12        	       4	  39612812 ns/op	 4385672 B/op	    2063 allocs/op
+BenchmarkSVCWorkingSets/medium-12        	       4	  39632156 ns/op	 4385076 B/op	    2062 allocs/op
+BenchmarkSVCWorkingSets/image-12         	       4	  30363552 ns/op	 6572028 B/op	    1100 allocs/op
+BenchmarkSVCWorkingSets/image-12         	       4	  30690688 ns/op	 6568772 B/op	    1093 allocs/op
+BenchmarkSVCWorkingSets/image-12         	       4	  30558396 ns/op	 6568788 B/op	    1094 allocs/op
+BenchmarkSVCWorkingSets/wide-12          	       2	  94663875 ns/op	17026856 B/op	    2118 allocs/op
+BenchmarkSVCWorkingSets/wide-12          	       2	  96111125 ns/op	17029516 B/op	    2121 allocs/op
+BenchmarkSVCWorkingSets/wide-12          	       2	  94630917 ns/op	17030668 B/op	    2123 allocs/op
+BenchmarkSVCPackedShort/small/q1-12      	  299902	       484.5 ns/op	     14336 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/small/q1-12      	  294357	       482.4 ns/op	     14336 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/small/q1-12      	  298530	       481.9 ns/op	     14336 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/small/q4-12      	   39328	      3685 ns/op	     14336 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/small/q4-12      	   39193	      3676 ns/op	     14336 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/small/q4-12      	   39412	      3663 ns/op	     14336 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/small/q16-12     	   22862	      6316 ns/op	     14336 packed-B	     128 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/small/q16-12     	   22880	      6327 ns/op	     14336 packed-B	     128 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/small/q16-12     	   22862	      6302 ns/op	     14336 packed-B	     128 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/small/fit-12     	    1395	    103960 ns/op	  190624 B/op	      42 allocs/op
+BenchmarkSVCPackedShort/small/fit-12     	    1400	    106150 ns/op	  190647 B/op	      42 allocs/op
+BenchmarkSVCPackedShort/small/fit-12     	    1375	    103170 ns/op	  190613 B/op	      42 allocs/op
+BenchmarkSVCPackedShort/continuous/q1-12 	   32872	      4380 ns/op	    233472 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/continuous/q1-12 	   33121	      4373 ns/op	    233472 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/continuous/q1-12 	   33018	      4382 ns/op	    233472 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/continuous/q4-12 	    5119	     28227 ns/op	    233472 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/continuous/q4-12 	    5050	     28255 ns/op	    233472 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/continuous/q4-12 	    5072	     28435 ns/op	    233472 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/continuous/q16-12         	    2481	     58725 ns/op	    233472 packed-B	     240 B/op	       3 allocs/op
+BenchmarkSVCPackedShort/continuous/q16-12         	    2583	     56321 ns/op	    233472 packed-B	     240 B/op	       3 allocs/op
+BenchmarkSVCPackedShort/continuous/q16-12         	    2636	     57418 ns/op	    233472 packed-B	     240 B/op	       3 allocs/op
+BenchmarkSVCPackedShort/continuous/fit-12         	      38	   4472402 ns/op	  630525 B/op	     982 allocs/op
+BenchmarkSVCPackedShort/continuous/fit-12         	      33	   4596566 ns/op	  603962 B/op	     982 allocs/op
+BenchmarkSVCPackedShort/continuous/fit-12         	      38	   4608100 ns/op	  596045 B/op	     982 allocs/op
+BenchmarkSVCPackedShort/linear/q1-12              	   14397	     10009 ns/op	    720896 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/linear/q1-12              	   14398	      9991 ns/op	    720896 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/linear/q1-12              	   14391	     10015 ns/op	    720896 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/linear/q4-12              	    3736	     38918 ns/op	    720896 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/linear/q4-12              	    3716	     38440 ns/op	    720896 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/linear/q4-12              	    3729	     39306 ns/op	    720896 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/linear/q16-12             	    2060	     73476 ns/op	    720896 packed-B	     240 B/op	       3 allocs/op
+BenchmarkSVCPackedShort/linear/q16-12             	    2048	     72103 ns/op	    720896 packed-B	     240 B/op	       3 allocs/op
+BenchmarkSVCPackedShort/linear/q16-12             	    1843	     72282 ns/op	    720896 packed-B	     240 B/op	       3 allocs/op
+BenchmarkSVCPackedShort/linear/fit-12             	       4	  30120531 ns/op	 2327230 B/op	    1592 allocs/op
+BenchmarkSVCPackedShort/linear/fit-12             	       5	  29570650 ns/op	 2223518 B/op	    1594 allocs/op
+BenchmarkSVCPackedShort/linear/fit-12             	       5	  29897450 ns/op	 2223902 B/op	    1595 allocs/op
+BenchmarkSVCPackedShort/poly/q1-12                	   17595	      8200 ns/op	    520192 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/poly/q1-12                	   17444	      8239 ns/op	    520192 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/poly/q1-12                	   17490	      8225 ns/op	    520192 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/poly/q4-12                	    3853	     37418 ns/op	    520192 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/poly/q4-12                	    3802	     37185 ns/op	    520192 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/poly/q4-12                	    3843	     37223 ns/op	    520192 packed-B	      32 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/poly/q16-12               	    2185	     70329 ns/op	    520192 packed-B	     240 B/op	       3 allocs/op
+BenchmarkSVCPackedShort/poly/q16-12               	    2145	     71147 ns/op	    520192 packed-B	     240 B/op	       3 allocs/op
+BenchmarkSVCPackedShort/poly/q16-12               	    2028	     69742 ns/op	    520192 packed-B	     240 B/op	       3 allocs/op
+BenchmarkSVCPackedShort/poly/fit-12               	      27	   5160836 ns/op	 1203396 B/op	      46 allocs/op
+BenchmarkSVCPackedShort/poly/fit-12               	      27	   5097821 ns/op	 1222239 B/op	      45 allocs/op
+BenchmarkSVCPackedShort/poly/fit-12               	      27	   5100596 ns/op	 1222173 B/op	      45 allocs/op
+BenchmarkSVCPackedShort/medium/q1-12              	    4714	     30188 ns/op	   2015232 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/medium/q1-12              	    4741	     30026 ns/op	   2015232 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/medium/q1-12              	    4711	     30062 ns/op	   2015232 packed-B	       8 B/op	       1 allocs/op
+BenchmarkSVCPackedShort/medium/q4-12              	    1626	     94869 ns/op	   2015232 packed-B	     205 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/medium/q4-12              	    1669	     94605 ns/op	   2015232 packed-B	     204 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/medium/q4-12              	    1687	     93192 ns/op	   2015232 packed-B	     185 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/medium/q16-12             	     615	    224653 ns/op	   2015232 packed-B	     549 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/medium/q16-12             	     673	    219807 ns/op	   2015232 packed-B	     526 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/medium/q16-12             	     626	    222415 ns/op	   2015232 packed-B	     544 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/medium/fit-12             	       4	  38762448 ns/op	 6399020 B/op	    2061 allocs/op
+BenchmarkSVCPackedShort/medium/fit-12             	       4	  39436688 ns/op	 6398984 B/op	    2060 allocs/op
+BenchmarkSVCPackedShort/medium/fit-12             	       4	  38780469 ns/op	 6398992 B/op	    2060 allocs/op
+BenchmarkSVCPackedShort/image/q1-12               	    3542	     41513 ns/op	   3211264 packed-B	     161 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/image/q1-12               	    3363	     41545 ns/op	   3211264 packed-B	     161 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/image/q1-12               	    3685	     41368 ns/op	   3211264 packed-B	     161 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/image/q4-12               	    1358	    104505 ns/op	   3211264 packed-B	     198 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/image/q4-12               	    1272	    105936 ns/op	   3211264 packed-B	     199 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/image/q4-12               	    1363	    104406 ns/op	   3211264 packed-B	     198 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/image/q16-12              	     469	    299192 ns/op	   3211264 packed-B	     650 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/image/q16-12              	     483	    296294 ns/op	   3211264 packed-B	     639 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/image/q16-12              	     487	    297430 ns/op	   3211264 packed-B	     283 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/image/fit-12              	       4	  31270354 ns/op	 9781236 B/op	    1097 allocs/op
+BenchmarkSVCPackedShort/image/fit-12              	       4	  31414219 ns/op	 9781732 B/op	    1098 allocs/op
+BenchmarkSVCPackedShort/image/fit-12              	       4	  31019916 ns/op	 9780056 B/op	    1094 allocs/op
+BenchmarkSVCPackedShort/wide/q1-12                	    1693	     82171 ns/op	   8323072 packed-B	     165 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/wide/q1-12                	    1914	     82162 ns/op	   8323072 packed-B	     165 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/wide/q1-12                	    1833	     81076 ns/op	   8323072 packed-B	     165 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/wide/q4-12                	     693	    217283 ns/op	   8323072 packed-B	     233 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/wide/q4-12                	     697	    217624 ns/op	   8323072 packed-B	     233 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/wide/q4-12                	     654	    218976 ns/op	   8323072 packed-B	     236 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/wide/q16-12               	     267	    530549 ns/op	   8323072 packed-B	    1288 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/wide/q16-12               	     276	    520707 ns/op	   8323072 packed-B	    1236 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/wide/q16-12               	     273	    523477 ns/op	   8323072 packed-B	    1246 B/op	       4 allocs/op
+BenchmarkSVCPackedShort/wide/fit-12               	       2	  95683021 ns/op	25349872 B/op	    2118 allocs/op
+BenchmarkSVCPackedShort/wide/fit-12               	       2	  95533958 ns/op	25351544 B/op	    2121 allocs/op
+BenchmarkSVCPackedShort/wide/fit-12               	       2	  94461458 ns/op	25351904 B/op	    2123 allocs/op
+PASS

@@ -45,14 +45,15 @@ func (k SVMKernel) String() string {
 type SVMOption func(*svmConfig)
 
 type svmConfig struct {
-	c         float64
-	kernel    SVMKernel
-	gamma     float64 // resolved value; used only when gammaScale is false
-	gammaScal bool    // true ⇒ γ = 1/(d·Var(X)) ("scale", sklearn default)
-	degree    int
-	coef0     float64
-	tol       float64
-	maxIter   int
+	c            float64
+	kernel       SVMKernel
+	gamma        float64 // resolved value; used only when gammaScale is false
+	gammaScal    bool    // true ⇒ γ = 1/(d·Var(X)) ("scale", sklearn default)
+	degree       int
+	coef0        float64
+	tol          float64
+	maxIter      int
+	packSupports bool
 }
 
 func defaultSVMConfig() svmConfig {
@@ -87,6 +88,15 @@ func WithSVMDegree(d int) SVMOption { return func(cfg *svmConfig) { cfg.degree =
 
 // WithSVMCoef0 sets the polynomial-kernel independent term coef0 (default 0).
 func WithSVMCoef0(c float64) SVMOption { return func(cfg *svmConfig) { cfg.coef0 = c } }
+
+// WithSVMPackedSupports requests an extra feature-major copy of the
+// support vectors for repeated short queries. Off by default. Native
+// ARM64 builds pack complete groups of eight during Fit for continuous
+// models with at least 32 supports and eight features, up to 8 MiB.
+// Other models and builds keep their ordinary scoring paths.
+func WithSVMPackedSupports(enable bool) SVMOption {
+	return func(cfg *svmConfig) { cfg.packSupports = enable }
+}
 
 // WithSVMTol sets the KKT tolerance for the SMO stopping test (default 1e-3,
 // as in libsvm/sklearn).
@@ -151,6 +161,7 @@ type SVC struct {
 	nFeat    int
 	classNeg float64 // original label mapped to −1
 	classPos float64 // original label mapped to +1
+	short    []float64
 	binary   *svcBinary
 	linear   *svcLinearPredictor
 	poly     *svcPolynomialPredictor
@@ -328,6 +339,12 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 	m.binary = cache.binary.supports(alpha, count)
 	if cache.smallRBF != nil {
 		m.binary = newSVCBinary(m, m.sv)
+	}
+	m.short = nil
+	if m.cfg.packSupports && svcVectorRows && m.binary == nil && count >= 32 && d >= 8 && d <= (1<<20)/count {
+		nPacked := count &^ 7
+		m.short = make([]float64, nPacked*d)
+		svcPack(m.short, m.sv[:nPacked], d)
 	}
 	m.linear = m.prepareLinearPredictor()
 	m.poly = m.preparePolynomialPredictor()

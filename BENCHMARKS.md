@@ -1139,6 +1139,13 @@ with the same coefficients. Continuous scoring took about 10%
 longer at 12 workers in the repeat.
 [Binary kernel timings, continuous controls and quality checks](internal/benchcompare/leadership/evidence/m2-svc-binary-20261231/README.md).
 
+Splitting continuous SVC queries across support vectors reduced
+four 1024-feature scores from 760 to 269 µs at 12 workers on M2 Pro.
+Opt-in support packing took 218 µs and retained 8.32 MB of extra
+model data. Direct NumPy took 210 µs. In a separate three-build
+repeat, the preceding continuous control stayed within 0.3%.
+[Short-query results, fit costs and controls](internal/benchcompare/leadership/evidence/m2-svc-short-20261231/README.md).
+
 On M2 Pro with a 12-worker limit, the updated CART split scan reduced
 the 4000-row tree fit from 6.730 to 4.234 ms and allocations from 1185
 to 102 per fit. In a separate comparison, a 32-class entropy tree fit

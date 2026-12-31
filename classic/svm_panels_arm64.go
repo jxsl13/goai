@@ -2,6 +2,8 @@
 
 package classic
 
+import "github.com/jxsl13/goai/internal/parallel"
+
 const svcVectorRows = true
 
 //go:noescape
@@ -68,4 +70,62 @@ func svcSupportProducts(dst, query []float64, rows [][]float64, rbf bool) int {
 	}
 	svcSupport8(&dst[0], &query[0], &rows[0], n/8, len(query), rbf)
 	return n
+}
+
+// The same eight-row transpose is used for Gaussian mixture queries.
+func svcPack8(dst []float64, rows [][]float64, d int) {
+	gmmPack8(&dst[0], &rows[0], d/2)
+	if d%2 != 0 {
+		for i, row := range rows {
+			dst[8*(d-1)+i] = row[d-1]
+		}
+	}
+}
+
+// For one or two eight-query panels, retain the four-support kernel.
+// Compute disjoint runs of tiles, then accumulate in support order.
+func (m *SVC) parallelTiles(out []float64, x [][]float64, workers int) bool {
+	d := m.nFeat
+	groups := (len(x) + 7) / 8
+	n := groups * 8
+	tiles := len(m.sv) / 4
+	stride := n * 4
+	if d > svcMaxQueryWidth || n*d+tiles*stride > svcMaxPoolElements {
+		return false
+	}
+	buf := svcPanelBuffer(n*d + tiles*stride)
+	packed, values := buf[:n*d], buf[n*d:]
+	var q [16][]float64
+	copy(q[:], x)
+	for j := len(x); j < n; j++ {
+		q[j] = x[0]
+	}
+	svcPack(packed, q[:n], d)
+	parallel.Rows(workers, func(lo, hi int) {
+		first, last := lo*tiles/workers, hi*tiles/workers
+		for i := first; i < last; i++ {
+			if m.cfg.kernel == SVMKernelRBF {
+				svcDistances4(&values[i*stride], &m.sv[i*4], &packed[0], groups, d)
+			} else {
+				svcDots4(&values[i*stride], &m.sv[i*4], &packed[0], groups, d)
+			}
+		}
+		m.transformKernels(values[first*stride : last*stride])
+	})
+	var scores [16]float64
+	for i := range n {
+		scores[i] = m.b
+	}
+	for i := range tiles {
+		svcAccumulate4(&scores[0], &values[i*stride], &m.dualCoef[i*4], groups)
+	}
+	for i := tiles * 4; i < len(m.sv); i++ {
+		m.kernelBand(values[:n], m.sv[i], q[:n], packed)
+		for j, v := range values[:n] {
+			scores[j] += m.dualCoef[i] * v
+		}
+	}
+	copy(out, scores[:len(x)])
+	releaseSVCBuffer(buf)
+	return true
 }

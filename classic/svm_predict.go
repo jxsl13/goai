@@ -112,6 +112,12 @@ func (m *SVC) scores(x [][]float64, labels bool) ([]float64, error) {
 		}
 		workers = min(workers, len(x)*len(m.sv)*m.nFeat/workPerWorker)
 	}
+	if len(x) > 0 && len(x) <= 16 && !linear && !poly && m.binary == nil && !m.forceScalarRBF && m.parallelShort(out, x) {
+		if labels {
+			m.scoreLabels(out)
+		}
+		return out, nil
+	}
 	if workers <= 1 {
 		m.scoreRows(out, x, labels)
 	} else {
@@ -146,13 +152,17 @@ func (m *SVC) scoreRows(out []float64, x [][]float64, labels bool) {
 		m.scoreBatch(out, x)
 	}
 	if labels {
-		for i, v := range out {
-			label := m.classNeg
-			if v >= 0 {
-				label = m.classPos
-			}
-			out[i] = label
+		m.scoreLabels(out)
+	}
+}
+
+func (m *SVC) scoreLabels(out []float64) {
+	for i, v := range out {
+		label := m.classNeg
+		if v >= 0 {
+			label = m.classPos
 		}
+		out[i] = label
 	}
 }
 
@@ -165,7 +175,12 @@ func (m *SVC) scoreOne(row []float64) float64 {
 		v := tmp[:end-i]
 		rows := m.sv[i:end]
 		rbf := m.cfg.kernel == SVMKernelRBF
-		n := svcSupportProducts(v, row, rows, rbf)
+		n := len(v) &^ 7
+		if len(m.short) > 0 && n > 0 {
+			svcPanelKernel(v[:n], row, m.short[i*m.nFeat:], rbf)
+		} else {
+			n = svcSupportProducts(v, row, rows, rbf)
+		}
 		if n < len(v) {
 			svcPlainProducts(v[n:], row, rows[n:], rbf)
 		}
@@ -281,4 +296,53 @@ func (m *SVC) scoreBlocks(out []float64, x [][]float64, scratch []float64) {
 		}
 		x, out = x[n:], out[n:]
 	}
+}
+
+// Small batches offer few independent query panels. Compute kernel
+// values over disjoint support ranges and accumulate in support order.
+func (m *SVC) parallelShort(out []float64, x [][]float64) bool {
+	n := len(m.sv)
+	groups := n / 8
+	workers := min(runtime.GOMAXPROCS(0), groups, n*m.nFeat*len(x)/(1<<16))
+	if workers < 4 || n*len(x) > svcMaxPoolElements || n*m.nFeat < 1<<17 || m.nFeat < 8 {
+		return false
+	}
+
+	if svcVectorRows && len(x) >= 8 {
+		return m.parallelTiles(out, x, workers)
+	}
+	packed := m.short
+	vals := svcPanelBuffer(n * len(x))
+	parallel.Rows(workers, func(lo, hi int) {
+		first, stop := lo*groups*len(x)/workers, hi*groups*len(x)/workers
+		for first < stop {
+			i := first / groups
+			start := (first % groups) * 8
+			last := min(stop, (i+1)*groups)
+			end := (last - i*groups) * 8
+			v := vals[i*n:][:n]
+			if packed != nil {
+				svcPanelKernel(v[start:end], x[i], packed[start*m.nFeat:], m.cfg.kernel == SVMKernelRBF)
+			} else if svcVectorRows {
+				svcSupportProducts(v[start:end], x[i], m.sv[start:end], m.cfg.kernel == SVMKernelRBF)
+			} else {
+				svcPlainProducts(v[start:end], x[i], m.sv[start:end], m.cfg.kernel == SVMKernelRBF)
+			}
+			if end == groups*8 {
+				svcPlainProducts(v[end:], x[i], m.sv[end:], m.cfg.kernel == SVMKernelRBF)
+				end = n
+			}
+			m.transformKernels(v[start:end])
+			first = last
+		}
+	})
+	for i := range x {
+		score := m.b
+		for j, v := range vals[i*n:][:n] {
+			score += m.dualCoef[j] * v
+		}
+		out[i] = score
+	}
+	releaseSVCBuffer(vals)
+	return true
 }

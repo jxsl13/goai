@@ -1,0 +1,120 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1742	    171227 ns/op	    1145 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1654	    170283 ns/op	    1136 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1704	    170754 ns/op	    1142 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1744	    170597 ns/op	    1136 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1730	    170008 ns/op	    1142 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1674	    170099 ns/op	    1136 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1663	    172335 ns/op	    1145 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1802	    169872 ns/op	    1136 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1699	    170811 ns/op	    1145 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1665	    171966 ns/op	    1136 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1838	    171507 ns/op	    1141 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1765	    171170 ns/op	    1136 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1750	    170288 ns/op	    1139 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1856	    170332 ns/op	    1136 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1747	    164262 ns/op	    1148 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1671	    170580 ns/op	    1136 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1800	    170145 ns/op	    1147 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1730	    171200 ns/op	    1136 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1754	    171855 ns/op	    1142 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1755	    170144 ns/op	    1136 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1732	    171538 ns/op	    1139 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1766	    169568 ns/op	    1136 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1704	    171028 ns/op	    1139 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1699	    170121 ns/op	    1136 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1683	    169562 ns/op	    1142 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1846	    170673 ns/op	    1136 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1898	    169583 ns/op	    1144 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1696	    171157 ns/op	    1136 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/continuous/predict-12 	    1764	    172124 ns/op	    1142 B/op	       3 allocs/op
+BenchmarkSVCPrediction/continuous/scores-12  	    1737	    171175 ns/op	    1136 B/op	       3 allocs/op
+PASS

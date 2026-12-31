@@ -45,6 +45,11 @@ func releaseSVCBuffer(packed []float64) {
 // Pack only complete groups. Partial groups retain the ordered Go loop.
 func svcPack(dst []float64, rows [][]float64, d int) {
 	for i := 0; i+8 <= len(rows); i += 8 {
+		if svcVectorRows && d >= 8 && d <= svcMaxQueryWidth {
+			svcPack8(dst, rows[i:i+8], d)
+			dst = dst[8*d:]
+			continue
+		}
 		for lane, row := range rows[i : i+8] {
 			for j, v := range row[:d] {
 				dst[j*8+lane] = v

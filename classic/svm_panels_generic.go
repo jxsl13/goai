@@ -25,3 +25,6 @@ func (m *SVC) linearPrefix(out []float64, x [][]float64) int { return 0 }
 func (m *SVC) scorePanels(_, _ []float64) int { return 0 }
 
 func svcSupportProducts(_, _ []float64, _ [][]float64, _ bool) int { return 0 }
+
+func svcPack8(_ []float64, _ [][]float64, _ int)                    { panic("unreachable") }
+func (m *SVC) parallelTiles(_ []float64, _ [][]float64, _ int) bool { return false }

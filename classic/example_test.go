@@ -112,3 +112,24 @@ func ExampleGaussianNB_PredictProbaInto() {
 	// [2 7] true
 	// 1.00 1.00
 }
+
+// Request support panels during fitting for a stream of short queries.
+func ExampleWithSVMPackedSupports() {
+	model := classic.NewSVC(classic.WithSVMPackedSupports(true))
+	x := make([][]float64, 64)
+	y := make([]float64, len(x))
+	for i := range x {
+		x[i] = make([]float64, 8)
+		x[i][0] = float64(i) / 64
+		y[i] = float64(i % 2)
+	}
+	if err := model.Fit(x, y); err != nil {
+		panic(err)
+	}
+	score, err := model.DecisionFunction(x[:1])
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(len(score))
+	// Output: 1
+}
