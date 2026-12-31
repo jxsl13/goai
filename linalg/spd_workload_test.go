@@ -17,6 +17,7 @@ type cholCase struct {
 }
 
 var cholCases = []cholCase{
+	{"mid", 384, 3, 383}, {"tail", 769, 16, 768}, {"multi", 1024, 32, 1023},
 	{"small", 32, 1, 31}, {"odd", 129, 5, 128}, {"dense", 512, 8, 511}, {"large", 1024, 1, 1023}, {"many", 256, 128, 255}, {"band", 1024, 8, 13}, {"diagonal", 1024, 1, 0},
 }
 

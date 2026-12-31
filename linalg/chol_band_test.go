@@ -1,9 +1,11 @@
 package linalg
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/tensor"
@@ -109,6 +111,77 @@ func TestCholDotRows(t *testing.T) {
 		for i, val := range []float64{a, b, c, d} {
 			if val != dot4(x[i][:], x[4][:], n) {
 				t.Fatalf("row=%d length=%d", i, n)
+			}
+		}
+	}
+}
+
+func TestCholPanelMatchesColumnOrder(t *testing.T) {
+	rng := rand.New(rand.NewPCG(231, 35))
+	for _, n := range []int{1, 2, 3, 4, 7, 63, 64, 65, 66, 67, 95, 96, 127, 128, 129, 130, 131, 195, 388} {
+		a := make([]float64, n*n)
+		for i := range n {
+			for j := range i {
+				a[i*n+j] = rng.Float64() - .5
+			}
+			a[i*n+i] = float64(n) + 1
+		}
+		want := slices.Clone(a)
+		for j := range n {
+			p := want[j*n:][:j]
+			want[j*n+j] = math.Sqrt(want[j*n+j] - dot4(p, p, j))
+			for i := j + 1; i < n; i++ {
+				want[i*n+j] = (want[i*n+j] - dot4(want[i*n:][:j], p, j)) / want[j*n+j]
+			}
+		}
+		if err := cholDense(a, n); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range a {
+			if math.Float64bits(v) != math.Float64bits(want[k]) {
+				t.Fatalf("n=%d (%d,%d) got %g want %g", n, k/n, k%n, v, want[k])
+			}
+		}
+	}
+}
+
+func TestCholPanelBadPivot(t *testing.T) {
+	const n = 195
+	for _, bad := range []int{0, 3, 63, 64, 65, 127, 128, 194} {
+		a := make([]float64, n*n)
+		for i := range n {
+			a[i*n+i] = 1
+		}
+		a[bad*n+bad] = -1
+		err := cholDense(a, n)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("leading minor %d)", bad)) {
+			t.Fatalf("pivot=%d err=%v", bad, err)
+		}
+	}
+}
+
+func TestSubtractRowsWidths(t *testing.T) {
+	rng := rand.New(rand.NewPCG(33, 75))
+	for width := 1; width <= 51; width++ {
+		stride := width + 5
+		for _, step := range []int{1, 19} {
+			for _, count := range []int{1, 7, 8, 33} {
+				src, w, dst := make([]float64, stride*count), make([]float64, step*count), make([]float64, width+2)
+				for _, data := range [][]float64{src, w, dst} {
+					for j := range data {
+						data[j] = rng.NormFloat64()
+					}
+				}
+				want := slices.Clone(dst)
+				for j := range width {
+					for k := range count {
+						want[j+1] -= w[k*step] * src[k*stride+j]
+					}
+				}
+				subtractRows(dst[1:width+1], src, w, stride, step, count)
+				if !slices.Equal(dst, want) {
+					t.Fatalf("width=%d step=%d count=%d", width, step, count)
+				}
 			}
 		}
 	}

@@ -1,0 +1,156 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSPDWorkload/mid/factor-12         	     124	   1337002 ns/op	 1181123 B/op	      29 allocs/op
+BenchmarkSPDWorkload/mid/solve-12          	      93	   1804686 ns/op	 1190783 B/op	      33 allocs/op
+BenchmarkSPDWorkload/tail/factor-12        	      26	   5871665 ns/op	 4738061 B/op	      54 allocs/op
+BenchmarkSPDWorkload/tail/solve-12         	      19	   8574439 ns/op	 4844279 B/op	      59 allocs/op
+BenchmarkSPDWorkload/multi/factor-12       	      14	  11704342 ns/op	 8391718 B/op	      69 allocs/op
+BenchmarkSPDWorkload/multi/solve-12        	       8	  17543938 ns/op	 8654258 B/op	      75 allocs/op
+BenchmarkSPDWorkload/small/factor-12       	   42843	      3840 ns/op	    8424 B/op	       4 allocs/op
+BenchmarkSPDWorkload/small/solve-12        	   32895	      5092 ns/op	    9000 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/factor-12         	    1485	    113903 ns/op	  139752 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/solve-12          	    1142	    148104 ns/op	  145448 B/op	      12 allocs/op
+BenchmarkSPDWorkload/dense/factor-12       	      67	   2361596 ns/op	 2098845 B/op	      37 allocs/op
+BenchmarkSPDWorkload/dense/solve-12        	      57	   2929925 ns/op	 2131928 B/op	      41 allocs/op
+BenchmarkSPDWorkload/large/factor-12       	      13	  11681308 ns/op	 8391703 B/op	      69 allocs/op
+BenchmarkSPDWorkload/large/solve-12        	      12	  13113191 ns/op	 8400217 B/op	      73 allocs/op
+BenchmarkSPDWorkload/many/factor-12        	     277	    604410 ns/op	  525054 B/op	      16 allocs/op
+BenchmarkSPDWorkload/many/solve-12         	     146	   1138695 ns/op	  787565 B/op	      22 allocs/op
+BenchmarkSPDWorkload/band/factor-12        	     364	    445629 ns/op	 8391224 B/op	      38 allocs/op
+BenchmarkSPDWorkload/band/solve-12         	     444	    369046 ns/op	  314201 B/op	      42 allocs/op
+BenchmarkSPDWorkload/diagonal/factor-12    	     484	    338353 ns/op	 8389259 B/op	       7 allocs/op
+BenchmarkSPDWorkload/diagonal/solve-12     	     819	    206429 ns/op	   41880 B/op	      11 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSPDWorkload/mid/factor-12         	     124	   1342494 ns/op	 1181171 B/op	      29 allocs/op
+BenchmarkSPDWorkload/mid/solve-12          	     100	   1516799 ns/op	 1190781 B/op	      33 allocs/op
+BenchmarkSPDWorkload/tail/factor-12        	      26	   5891019 ns/op	 4738072 B/op	      54 allocs/op
+BenchmarkSPDWorkload/tail/solve-12         	      19	   8530963 ns/op	 4844309 B/op	      59 allocs/op
+BenchmarkSPDWorkload/multi/factor-12       	      13	  11678663 ns/op	 8391713 B/op	      69 allocs/op
+BenchmarkSPDWorkload/multi/solve-12        	       8	  17864990 ns/op	 8654214 B/op	      75 allocs/op
+BenchmarkSPDWorkload/small/factor-12       	   42253	      3869 ns/op	    8424 B/op	       4 allocs/op
+BenchmarkSPDWorkload/small/solve-12        	   32967	      5066 ns/op	    9000 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/factor-12         	    1458	    115397 ns/op	  139752 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/solve-12          	    1087	    150607 ns/op	  145448 B/op	      12 allocs/op
+BenchmarkSPDWorkload/dense/factor-12       	      67	   2346603 ns/op	 2098836 B/op	      37 allocs/op
+BenchmarkSPDWorkload/dense/solve-12        	      56	   2948437 ns/op	 2131924 B/op	      41 allocs/op
+BenchmarkSPDWorkload/large/factor-12       	      13	  11583840 ns/op	 8391696 B/op	      69 allocs/op
+BenchmarkSPDWorkload/large/solve-12        	      12	  13030611 ns/op	 8400225 B/op	      73 allocs/op
+BenchmarkSPDWorkload/many/factor-12        	     318	    582557 ns/op	  525057 B/op	      16 allocs/op
+BenchmarkSPDWorkload/many/solve-12         	     100	   2782589 ns/op	  787579 B/op	      22 allocs/op
+BenchmarkSPDWorkload/band/factor-12        	      73	   4535454 ns/op	 8391202 B/op	      38 allocs/op
+BenchmarkSPDWorkload/band/solve-12         	     100	   2785640 ns/op	  314202 B/op	      42 allocs/op
+BenchmarkSPDWorkload/diagonal/factor-12    	      61	   3823518 ns/op	 8389234 B/op	       7 allocs/op
+BenchmarkSPDWorkload/diagonal/solve-12     	     100	   1749335 ns/op	   41880 B/op	      11 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSPDWorkload/mid/factor-12         	      50	   3858429 ns/op	 1181546 B/op	      30 allocs/op
+BenchmarkSPDWorkload/mid/solve-12          	      55	   2815171 ns/op	 1190990 B/op	      33 allocs/op
+BenchmarkSPDWorkload/tail/factor-12        	      20	  28889471 ns/op	 4737473 B/op	      54 allocs/op
+BenchmarkSPDWorkload/tail/solve-12         	      16	  10194456 ns/op	 4844620 B/op	      59 allocs/op
+BenchmarkSPDWorkload/multi/factor-12       	      10	  21672583 ns/op	 8391716 B/op	      69 allocs/op
+BenchmarkSPDWorkload/multi/solve-12        	       8	  20761088 ns/op	 8654200 B/op	      75 allocs/op
+BenchmarkSPDWorkload/small/factor-12       	   41913	      4262 ns/op	    8424 B/op	       4 allocs/op
+BenchmarkSPDWorkload/small/solve-12        	   12493	     13494 ns/op	    9000 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/factor-12         	     552	    282776 ns/op	  139758 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/solve-12          	     444	    327022 ns/op	  145451 B/op	      12 allocs/op
+BenchmarkSPDWorkload/dense/factor-12       	      33	   4597707 ns/op	 2098861 B/op	      37 allocs/op
+BenchmarkSPDWorkload/dense/solve-12        	      49	   3313207 ns/op	 2131923 B/op	      41 allocs/op
+BenchmarkSPDWorkload/large/factor-12       	      10	  15950479 ns/op	 8391716 B/op	      69 allocs/op
+BenchmarkSPDWorkload/large/solve-12        	      12	  14163858 ns/op	 8400217 B/op	      73 allocs/op
+BenchmarkSPDWorkload/many/factor-12        	     280	    600227 ns/op	  525056 B/op	      16 allocs/op
+BenchmarkSPDWorkload/many/solve-12         	     127	   1301072 ns/op	  787574 B/op	      22 allocs/op
+BenchmarkSPDWorkload/band/factor-12        	     303	    555412 ns/op	 8391202 B/op	      38 allocs/op
+BenchmarkSPDWorkload/band/solve-12         	     303	    547309 ns/op	  314201 B/op	      42 allocs/op
+BenchmarkSPDWorkload/diagonal/factor-12    	     246	    649623 ns/op	 8389225 B/op	       7 allocs/op
+BenchmarkSPDWorkload/diagonal/solve-12     	     426	    344516 ns/op	   41880 B/op	      11 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSPDWorkload/mid/factor-12         	     100	   1555305 ns/op	 1181160 B/op	      29 allocs/op
+BenchmarkSPDWorkload/mid/solve-12          	      81	   1974415 ns/op	 1190846 B/op	      33 allocs/op
+BenchmarkSPDWorkload/tail/factor-12        	      22	   7044006 ns/op	 4737938 B/op	      54 allocs/op
+BenchmarkSPDWorkload/tail/solve-12         	      15	  10470269 ns/op	 4844287 B/op	      59 allocs/op
+BenchmarkSPDWorkload/multi/factor-12       	      12	  13451476 ns/op	 8392186 B/op	      69 allocs/op
+BenchmarkSPDWorkload/multi/solve-12        	       7	  20213464 ns/op	 8654216 B/op	      75 allocs/op
+BenchmarkSPDWorkload/small/factor-12       	   40714	      4140 ns/op	    8424 B/op	       4 allocs/op
+BenchmarkSPDWorkload/small/solve-12        	   31498	      5330 ns/op	    9000 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/factor-12         	    1383	    122137 ns/op	  139752 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/solve-12          	     975	    160104 ns/op	  145448 B/op	      12 allocs/op
+BenchmarkSPDWorkload/dense/factor-12       	      62	   2672657 ns/op	 2098840 B/op	      37 allocs/op
+BenchmarkSPDWorkload/dense/solve-12        	      50	   3273884 ns/op	 2131922 B/op	      41 allocs/op
+BenchmarkSPDWorkload/large/factor-12       	      12	  13156312 ns/op	 8391705 B/op	      69 allocs/op
+BenchmarkSPDWorkload/large/solve-12        	      10	  14618792 ns/op	 8400240 B/op	      73 allocs/op
+BenchmarkSPDWorkload/many/factor-12        	     278	    621121 ns/op	  525055 B/op	      16 allocs/op
+BenchmarkSPDWorkload/many/solve-12         	     124	   1333692 ns/op	  787561 B/op	      22 allocs/op
+BenchmarkSPDWorkload/band/factor-12        	     316	    536368 ns/op	 8391220 B/op	      38 allocs/op
+BenchmarkSPDWorkload/band/solve-12         	     405	    420780 ns/op	  314202 B/op	      42 allocs/op
+BenchmarkSPDWorkload/diagonal/factor-12    	     406	    417183 ns/op	 8389236 B/op	       7 allocs/op
+BenchmarkSPDWorkload/diagonal/solve-12     	     670	    247188 ns/op	   41880 B/op	      11 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSPDWorkload/mid/factor-12         	     114	   1453830 ns/op	 1181136 B/op	      29 allocs/op
+BenchmarkSPDWorkload/mid/solve-12          	      91	   1926152 ns/op	 1190786 B/op	      33 allocs/op
+BenchmarkSPDWorkload/tail/factor-12        	      24	   6664665 ns/op	 4738115 B/op	      54 allocs/op
+BenchmarkSPDWorkload/tail/solve-12         	      16	  10181427 ns/op	 4844290 B/op	      59 allocs/op
+BenchmarkSPDWorkload/multi/factor-12       	      12	  13100705 ns/op	 8391733 B/op	      69 allocs/op
+BenchmarkSPDWorkload/multi/solve-12        	       8	  19539870 ns/op	 8654242 B/op	      75 allocs/op
+BenchmarkSPDWorkload/small/factor-12       	   40630	      4096 ns/op	    8424 B/op	       4 allocs/op
+BenchmarkSPDWorkload/small/solve-12        	   31165	      5303 ns/op	    9000 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/factor-12         	    1447	    121903 ns/op	  139753 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/solve-12          	    1081	    154654 ns/op	  145448 B/op	      12 allocs/op
+BenchmarkSPDWorkload/dense/factor-12       	      63	   2625317 ns/op	 2098845 B/op	      37 allocs/op
+BenchmarkSPDWorkload/dense/solve-12        	      51	   3393343 ns/op	 2131924 B/op	      41 allocs/op
+BenchmarkSPDWorkload/large/factor-12       	      10	  14949754 ns/op	 8391696 B/op	      69 allocs/op
+BenchmarkSPDWorkload/large/solve-12        	      10	  15726733 ns/op	 8400228 B/op	      73 allocs/op
+BenchmarkSPDWorkload/many/factor-12        	     279	    612634 ns/op	  525055 B/op	      16 allocs/op
+BenchmarkSPDWorkload/many/solve-12         	     100	   1513413 ns/op	  787565 B/op	      22 allocs/op
+BenchmarkSPDWorkload/band/factor-12        	     261	    609963 ns/op	 8391212 B/op	      38 allocs/op
+BenchmarkSPDWorkload/band/solve-12         	     368	    444896 ns/op	  314201 B/op	      42 allocs/op
+BenchmarkSPDWorkload/diagonal/factor-12    	     331	    470245 ns/op	 8389240 B/op	       7 allocs/op
+BenchmarkSPDWorkload/diagonal/solve-12     	     607	    284360 ns/op	   41880 B/op	      11 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkSPDWorkload/mid/factor-12         	     100	   1476768 ns/op	 1181155 B/op	      29 allocs/op
+BenchmarkSPDWorkload/mid/solve-12          	      96	   1739331 ns/op	 1190788 B/op	      33 allocs/op
+BenchmarkSPDWorkload/tail/factor-12        	      21	   7161067 ns/op	 4737955 B/op	      54 allocs/op
+BenchmarkSPDWorkload/tail/solve-12         	      14	  10785848 ns/op	 4844290 B/op	      59 allocs/op
+BenchmarkSPDWorkload/multi/factor-12       	      10	  14280021 ns/op	 8391729 B/op	      69 allocs/op
+BenchmarkSPDWorkload/multi/solve-12        	       6	  23749028 ns/op	 8654218 B/op	      75 allocs/op
+BenchmarkSPDWorkload/small/factor-12       	   38726	      4289 ns/op	    8424 B/op	       4 allocs/op
+BenchmarkSPDWorkload/small/solve-12        	   30148	      5600 ns/op	    9000 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/factor-12         	    1320	    128158 ns/op	  139752 B/op	       8 allocs/op
+BenchmarkSPDWorkload/odd/solve-12          	    1016	    167786 ns/op	  145448 B/op	      12 allocs/op
+BenchmarkSPDWorkload/dense/factor-12       	      60	   2789047 ns/op	 2098844 B/op	      37 allocs/op
+BenchmarkSPDWorkload/dense/solve-12        	      48	   3502490 ns/op	 2131925 B/op	      41 allocs/op
+BenchmarkSPDWorkload/large/factor-12       	      10	  14307312 ns/op	 8392239 B/op	      69 allocs/op
+BenchmarkSPDWorkload/large/solve-12        	      10	  15307779 ns/op	 8400208 B/op	      73 allocs/op
+BenchmarkSPDWorkload/many/factor-12        	     264	    638420 ns/op	  525057 B/op	      16 allocs/op
+BenchmarkSPDWorkload/many/solve-12         	     122	   1368211 ns/op	  787570 B/op	      22 allocs/op
+BenchmarkSPDWorkload/band/factor-12        	     289	    572478 ns/op	 8391207 B/op	      38 allocs/op
+BenchmarkSPDWorkload/band/solve-12         	     376	    466402 ns/op	  314202 B/op	      42 allocs/op
+BenchmarkSPDWorkload/diagonal/factor-12    	     357	    454501 ns/op	 8389241 B/op	       7 allocs/op
+BenchmarkSPDWorkload/diagonal/solve-12     	     595	    289425 ns/op	   41880 B/op	      11 allocs/op
+PASS

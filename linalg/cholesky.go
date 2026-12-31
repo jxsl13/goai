@@ -246,6 +246,12 @@ func cholFactor(a *tensor.Tensor, n int, compact, dense bool) (*tensor.Tensor, i
 			}
 		}
 	}
+	if cholPanelNative && band == n-1 && n >= 96 {
+		if err := cholDense(lf, n); err != nil {
+			return nil, 0, err
+		}
+		return l, band, nil
+	}
 	// Factor the diagonal block first. Rows below it then depend only
 	// on completed pivots and their own earlier entries.
 	const block = 32
@@ -277,6 +283,72 @@ func cholFactor(a *tensor.Tensor, n int, compact, dense bool) (*tensor.Tensor, i
 		}
 	}
 	return l, band, nil
+}
+
+// cholDense solves a full-width panel in groups of four rows. Each
+// group below the diagonal depends only on completed pivots and its
+// own row prefixes, so workers need to synchronize once per panel.
+func cholDense(l []float64, n int) error {
+	const block = 64
+	for first := 0; first < n; first += block {
+		end := min(first+block, n)
+		// Advance the diagonal in groups of four. Each group can solve
+		// all preceding columns of this panel using the paired kernel.
+		for i := first; i < end; i += 4 {
+			stop := min(i+4, end)
+			if stop == i+4 && i > first {
+				cholPanel(l, n, first, i, i)
+			} else {
+				for j := first; j < i; j++ {
+					cholRows(l, n, j, i, stop, 0)
+				}
+			}
+			if err := cholDiag4(l, n, i, stop); err != nil {
+				return err
+			}
+		}
+		if end == n {
+			break
+		}
+		groups := (n - end) / 4
+		run := func(lo, hi int) {
+			for g := lo; g < hi; g++ {
+				cholPanel(l, n, first, end, end+4*g)
+			}
+		}
+		if (n-end)*block*end >= 1<<20 {
+			parallel.Rows(groups, run)
+		} else {
+			run(0, groups)
+		}
+		if end+groups*4 < n {
+			for j := first; j < end; j++ {
+				cholRows(l, n, j, end+groups*4, n, 0)
+			}
+		}
+	}
+	return nil
+}
+
+// Reduce the pivot and its remaining rows together. In a partial
+// final group repeat the last row in the unused lanes.
+func cholDiag4(l []float64, n, i, stop int) error {
+	a, b := l[i*n:], l[min(i+1, stop-1)*n:]
+	c, d := l[min(i+2, stop-1)*n:], l[(stop-1)*n:]
+	for j := i; j < stop; j++ {
+		p := l[j*n:]
+		s0, s1, s2, s3 := cholDotRows(a, b, c, d, p, j)
+		sums := [4]float64{s0, s1, s2, s3}
+		diag := p[j] - sums[j-i]
+		if diag <= 0 {
+			return fmt.Errorf("linalg: matrix is not positive definite (non-positive pivot %g at leading minor %d)", diag, j)
+		}
+		p[j] = math.Sqrt(diag)
+		for k := j + 1; k < stop; k++ {
+			l[k*n+j] = (l[k*n+j] - sums[k-i]) / p[j]
+		}
+	}
+	return nil
 }
 
 // Cholesky preserves the lower bandwidth. Rounding start down to a
