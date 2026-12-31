@@ -37,10 +37,15 @@ def compare(args, directory):
     env = dict(os.environ, GOAI_QR_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, "-test.run=^TestExportQRWorkload$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
+    if args.explicit:
+        subprocess.run([args.binary, "-test.run=^TestQRExplicit$"], check=True,
+                       env=env, stdout=subprocess.DEVNULL)
     if args.reuse:
         subprocess.run([args.binary, "-test.run=^TestQRReuse$"], check=True,
                        env=env, stdout=subprocess.DEVNULL)
     bench = "BenchmarkQRReuse" if args.reuse else "BenchmarkQRWorkload"
+    if args.explicit:
+        bench = "BenchmarkQRExplicit"
     raw = subprocess.check_output(
         [args.binary, "-test.run=^$", f"-test.bench=^{bench}$",
          "-test.benchtime=180ms", f"-test.count={args.rounds}"], text=True, env=env)
@@ -51,7 +56,7 @@ def compare(args, directory):
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
     refs = (["numpy_qr_solve_ns", "scipy_qr_triangular_ns", "ormqr_triangular_ns"]
-            if args.reuse else ["numpy_ns", "scipy_ns", "dgels_ns"])
+            if args.reuse or args.explicit else ["numpy_ns", "scipy_ns", "dgels_ns"])
     writer.writerow(["case", "operation", "workers", "go_ns", *refs, "max_relative_error"])
     for name, (m, n, c) in SHAPES.items():
         def read(suffix):
@@ -59,11 +64,15 @@ def compare(args, directory):
 
         a, b = read("a").reshape(m, n), read("b").reshape(m, c)
         q, r, x = read("q").reshape(m, n), read("r").reshape(n, n), read("x").reshape(n, c)
-        for op in (("reuse",) if args.reuse else ("qr", "solve")):
+        ops = ("reuse",) if args.reuse else ("qr", "solve")
+        if args.explicit:
+            x = read("explicit").reshape(n, c)
+            ops = ("explicit",)
+        for op in ops:
             samples = times[name, op]
             if len(samples) != args.rounds:
                 raise ValueError(f"missing samples for {name} {op}")
-            if op == "reuse":
+            if op in ("reuse", "explicit"):
                 qn, rn = np.linalg.qr(a, mode="reduced")
                 qs, rs = linalg.qr(a, mode="economic")
                 (reflectors, tau), upper = linalg.qr(a, mode="raw")
@@ -110,7 +119,9 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--reuse", action="store_true", help="time solves with existing QR factors")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reuse", action="store_true", help="time solves with compact QR factors")
+    mode.add_argument("--explicit", action="store_true", help="time solves with explicit reduced Q")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
         compare(args, Path(tmp))

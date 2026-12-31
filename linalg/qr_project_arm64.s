@@ -1,0 +1,71 @@
+//go:build !purego && !race
+
+#include "textflag.h"
+
+// FMLA Vout.2D, Vdata.2D, Vcoeff.D[lane].
+#define PROJECT(out, data, coeff, lane) WORD $(0x4fc01000 | (coeff)<<16 | (data)<<5 | (out) | (lane)<<11)
+
+// Four columns of Q times eight right-hand sides. Every output lane
+// sees the m observations in their original order.
+TEXT ·qrProject4x8(SB), NOSPLIT, $0-56
+	MOVD dst+0(FP), R0
+	MOVD q+8(FP), R1
+	MOVD b+16(FP), R2
+	MOVD m+24(FP), R3
+	MOVD n+32(FP), R4
+	MOVD cols+40(FP), R5
+	MOVD groups+48(FP), R6
+	LSL $3, R4
+	LSL $3, R5
+	ADD R5, R0, R10
+	ADD R5, R10, R11
+	ADD R5, R11, R12
+group:
+	MOVD R1, R7
+	MOVD R2, R8
+	MOVD R3, R9
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	VEOR V2.B16, V2.B16, V2.B16
+	VEOR V3.B16, V3.B16, V3.B16
+	VEOR V4.B16, V4.B16, V4.B16
+	VEOR V5.B16, V5.B16, V5.B16
+	VEOR V6.B16, V6.B16, V6.B16
+	VEOR V7.B16, V7.B16, V7.B16
+	VEOR V8.B16, V8.B16, V8.B16
+	VEOR V9.B16, V9.B16, V9.B16
+	VEOR V10.B16, V10.B16, V10.B16
+	VEOR V11.B16, V11.B16, V11.B16
+	VEOR V12.B16, V12.B16, V12.B16
+	VEOR V13.B16, V13.B16, V13.B16
+	VEOR V14.B16, V14.B16, V14.B16
+	VEOR V15.B16, V15.B16, V15.B16
+row:
+	VLD1.P (R7)(R4), [V20.D2, V21.D2]
+	VLD1.P (R8)(R5), [V16.D2, V17.D2, V18.D2, V19.D2]
+	PROJECT(0, 16, 20, 0)
+	PROJECT(1, 17, 20, 0)
+	PROJECT(2, 18, 20, 0)
+	PROJECT(3, 19, 20, 0)
+	PROJECT(4, 16, 20, 1)
+	PROJECT(5, 17, 20, 1)
+	PROJECT(6, 18, 20, 1)
+	PROJECT(7, 19, 20, 1)
+	PROJECT(8, 16, 21, 0)
+	PROJECT(9, 17, 21, 0)
+	PROJECT(10, 18, 21, 0)
+	PROJECT(11, 19, 21, 0)
+	PROJECT(12, 16, 21, 1)
+	PROJECT(13, 17, 21, 1)
+	PROJECT(14, 18, 21, 1)
+	PROJECT(15, 19, 21, 1)
+	SUBS $1, R9
+	BNE row
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	VST1.P [V4.D2, V5.D2, V6.D2, V7.D2], 64(R10)
+	VST1.P [V8.D2, V9.D2, V10.D2, V11.D2], 64(R11)
+	VST1.P [V12.D2, V13.D2, V14.D2, V15.D2], 64(R12)
+	ADD $64, R2
+	SUBS $1, R6
+	BNE group
+	RET

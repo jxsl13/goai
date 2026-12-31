@@ -1327,6 +1327,13 @@ that solve to 104 µs. Explicit cached Q was faster on five of six
 repeated solves.
 [QR factors, repeated solves, accuracy and workspace](internal/benchcompare/leadership/evidence/m2-qr-reuse-20261231/README.md).
 
+For repeated solves, FactorQRExplicit stores the reduced Q alongside R.
+At 12 workers on M2 Pro, the 8192×8 solve took 9.85 µs versus 107.63 µs
+with FactorQR. The additional setup cost broke even at about two solves.
+GoAI led all three cached references on three of six shapes. SciPy with
+explicit Q led the other three.
+[Explicit QR construction, reuse and numerical comparisons](internal/benchcompare/leadership/evidence/m2-qr-explicit-20261231/README.md).
+
 ### Cholesky factorization and solves
 
 At a 12-worker limit on M2 Pro, solving a dense-input 1024×1024
