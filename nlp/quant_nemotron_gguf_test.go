@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -433,5 +435,146 @@ func TestQuantNemotronFromGGUFRejects(t *testing.T) {
 	rf3.Tensors["blk.0.attn_qkv.weight"] = rf3.Tensors["blk.0.attn_k.weight"]
 	if _, err := nlp.QuantNemotronFromGGUF(rf3.Metadata, rf3.Tensors); err == nil {
 		t.Error("QuantNemotronFromGGUF must reject a fused attn_qkv with wrong rows")
+	}
+}
+
+func TestMappedNemotronEmbedding(t *testing.T) {
+	m := newQuantTestNemotron()
+	m.Config.Ctx = 550
+	meta, ts := nlp.NemotronToGGUF(m)
+	formats := map[string]gguf.QuantType{}
+	for name, x := range ts {
+		if x.Ndim() == 2 {
+			formats[name] = gguf.Q8_0
+		}
+	}
+	var buf bytes.Buffer
+	if err := gguf.WriteQuantized(&buf, &gguf.File{Version: 3, Metadata: meta, Tensors: ts}, formats); err != nil {
+		t.Fatal(err)
+	}
+	rf, err := gguf.ReadRaw(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := &gguf.RawFileHandle{RawFile: rf}
+	model, err := nlp.QuantModelFromGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.Close()
+	q := model.(*nlp.QuantNemotron)
+	if q.TokEmb != nil {
+		t.Fatal("mapped dispatch expanded the embedding table")
+	}
+	ref, err := nlp.QuantNemotronFromGGUF(rf.Metadata, rf.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ref.Close()
+	prompt := []int{3, 7, 9, 3, 1}
+	ctx := backend.NewContext()
+	a, err := q.Forward(ctx, prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ref.Forward(ctx, prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.Storage().F32(), b.Storage().F32()) {
+		t.Fatal("mapped logits differ")
+	}
+	for _, n := range []int{5, 16, 513, 529} {
+		prompt := slices.Repeat(prompt, n/len(prompt)+1)[:n]
+		got, err := q.Generate(prompt, 4, nlp.Greedy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Independently prefill and decode one token at a time.
+		want := slices.Clone(prompt)
+		cache := ref.NewCache()
+		for i := 0; i < len(prompt)+3; i++ {
+			logits, err := ref.DecodeStep(ctx, cache, want[i], i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i >= len(prompt)-1 {
+				values := logits.Storage().F32()
+				want = append(want, slices.Index(values, slices.Max(values)))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("mapped %v, expanded %v", got, want)
+		}
+	}
+	for _, name := range []string{"token_embd.weight", "blk.0.attn_norm.bias", "blk.0.attn_k.weight", "blk.0.ffn_up.weight", "output.weight"} {
+		orig := rf.Tensors[name]
+		invalid := orig
+		invalid.Shape = slices.Clone(orig.Shape)
+		invalid.Shape[0]--
+		rf.Tensors[name] = invalid
+		if _, err := nlp.QuantNemotronFromMappedGGUF(raw); err == nil {
+			t.Errorf("accepted wrong %s shape", name)
+		}
+		rf.Tensors[name] = orig
+	}
+}
+
+func TestNemotronMiniChat(t *testing.T) {
+	tpl, err := nlp.DetectChatTemplate("<extra_id_0>System <extra_id_1>User <extra_id_1>Assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := []nlp.ChatMessage{{Role: "system", Content: " brief "}, {Role: "user", Content: " hi "}, {Role: "assistant", Content: "hello"}, {Role: "user", Content: " why?"}}
+	for _, tc := range []struct {
+		start int
+		want  string
+	}{
+		{0, "<extra_id_0>System\nbrief\n\n<extra_id_1>User\nhi\n<extra_id_1>Assistant\nhello\n<extra_id_1>User\nwhy?\n<extra_id_1>Assistant\n"},
+		{3, "<extra_id_0>System\n\n<extra_id_1>User\nwhy?\n<extra_id_1>Assistant\n"},
+	} {
+		got, err := tpl.Render(msgs[tc.start:], nlp.WithGenerationPrompt())
+		if err != nil || got != tc.want {
+			t.Fatalf("rendered %q, want %q, error %v", got, tc.want, err)
+		}
+	}
+	if _, err := tpl.Render(msgs, nlp.WithChatTools([]byte("{}"))); err == nil {
+		t.Fatal("silently dropped tools")
+	}
+}
+
+func BenchmarkNemotronMiniPrefill(b *testing.B) {
+	path := os.Getenv("GOAI_TEST_NEMOTRON_MINI_4B")
+	if path == "" {
+		b.Skip("requires Mini 4B Instruct Q4_K_M")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	tok, err := nlp.SPMFromGGUF(raw.Metadata)
+	if err != nil {
+		b.Fatal(err)
+	}
+	model, err := nlp.QuantNemotronFromMappedGGUF(raw)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer model.Close()
+	ids := tok.Encode("The quick brown fox jumps over the lazy dog. Explain how to count the words in the following sentence. ")
+	for _, tc := range []struct{ n, want int }{{32, 3}, {128, 3238}, {512, 1276}, {513, 29944}} {
+		b.Run(fmt.Sprintf("rows%d", tc.n), func(b *testing.B) {
+			prompt := slices.Repeat(ids, tc.n/len(ids)+1)[:tc.n]
+			for b.Loop() {
+				out, err := model.Generate(prompt, 1, nlp.Greedy())
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(out) != tc.n+1 || out[tc.n] != tc.want {
+					b.Fatalf("unexpected continuation %v", out[tc.n:])
+				}
+			}
+		})
 	}
 }

@@ -45,7 +45,7 @@ type ChatToolCall struct {
 // "qwen3", "qwen35", "qwen38", "qwen4", "lfm2", "lfm2moe", and "lfm3" (Liquid text chat).
 // System and turn formatting also supports "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "gemma4" (text chat), "mistral"
 // (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "phi4" (Phi-4-mini-instruct), "granite"
-// (IBM Granite 3.x instruct), "granite4" (Granite 4.2 text chat), "nemotron-h" (Nano 4B text chat), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class),
+// (IBM Granite 3.x instruct), "granite4" (Granite 4.2 text chat), "nemotron" (Mini 4B text chat), "nemotron-h" (Nano 4B text chat), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class),
 // "hunyuan-dense" (Tencent Hunyuan 0.5B–4B class, Hy-MT 1.5–3 1.8B: <｜hy_User｜>/<｜hy_Assistant｜>), and
 // "hunyuan-moe" (Hunyuan-A13B and Hunyuan-7B class, Hy-MT3-7B: <|startoftext|>…<|extra_0|>).
 // The family names follow llama.cpp's chat-template names.
@@ -140,13 +140,13 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 
 var chatTemplateFamilies = [...]string{
 	"chatml", "qwen3", "qwen35", "qwen38", "qwen4", "llama3", "gemma", "gemma4",
-	"mistral", "phi3", "phi4", "granite", "granite4", "nemotron-h", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
+	"mistral", "phi3", "phi4", "granite", "granite4", "nemotron", "nemotron-h", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
 	"hunyuan-dense", "hunyuan-moe",
 }
 
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
 // "qwen3", "qwen35", "qwen38", "qwen4", "llama3", "gemma", "gemma4", "mistral", "phi3", "phi4",
-// "granite", "granite4", "nemotron-h", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
+// "granite", "granite4", "nemotron", "nemotron-h", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
 // "hunyuan-dense", or "hunyuan-moe".
 // Select "olmo2", "deepseek" and "zephyr" explicitly because their markers
 // overlap with other families.
@@ -178,6 +178,8 @@ func NewChatTemplate(family string) (*ChatTemplate, error) {
 // template's own output — do not assume a successful detection means an exact match.
 func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 	switch {
+	case strings.Contains(jinja, "<extra_id_0>System") && strings.Contains(jinja, "<extra_id_1>User") && strings.Contains(jinja, "<extra_id_1>Assistant"):
+		return &ChatTemplate{family: "nemotron"}, nil
 	case strings.Contains(jinja, "<|turn>") && strings.Contains(jinja, "<|channel>"):
 		if strings.Contains(jinja, "continue_same_model_turn") && strings.Contains(jinja, "<|think|>") {
 			return &ChatTemplate{family: "gemma4"}, nil
@@ -350,6 +352,8 @@ func (t *ChatTemplate) SpecialTokens() []string {
 		markers = []string{"<|im_start|>", "<|im_end|>"}
 	case "qwen3", "qwen35", "qwen38", "qwen4":
 		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"}
+	case "nemotron":
+		markers = []string{"<extra_id_0>", "<extra_id_1>"}
 	case "nemotron-h":
 		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>", "<function=", "</function>", "<parameter=", "</parameter>", "<tools>", "</tools>"}
 	case "granite4":
@@ -491,6 +495,37 @@ func (t *ChatTemplate) render(messages []ChatMessage, cfg chatRenderCfg) (string
 			out += "<|endoftext|>"
 		}
 		return out, nil
+	case "nemotron":
+		if len(cfg.tools) > 0 {
+			return "", fmt.Errorf("nlp: nemotron text renderer does not accept tools")
+		}
+		var b strings.Builder
+		b.WriteString("<extra_id_0>System")
+		if len(messages) == 0 || messages[0].Role != "system" {
+			b.WriteString("\n\n")
+		}
+		for _, m := range messages {
+			if len(m.ToolCalls) != 0 {
+				return "", fmt.Errorf("nlp: nemotron text renderer does not accept tool calls")
+			}
+			switch m.Role {
+			case "system":
+				b.WriteByte('\n')
+			case "assistant":
+				b.WriteString("<extra_id_1>Assistant\n")
+			case "user":
+				b.WriteString("<extra_id_1>User\n")
+			}
+			b.WriteString(qwenTrimSpace(m.Content))
+			if m.Role == "system" {
+				b.WriteByte('\n')
+			}
+			b.WriteByte('\n')
+		}
+		if cfg.generationPrompt {
+			b.WriteString("<extra_id_1>Assistant\n")
+		}
+		return b.String(), nil
 	case "granite4", "nemotron-h":
 		return renderThinkingChatML(messages, cfg, t.family)
 	case "gemma":

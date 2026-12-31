@@ -381,6 +381,10 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 	}
 	scored, _ := stream.(scoredStream)
 	var prev []int
+	if _, ok := s.cfg.Tokenizer.(*nlp.SPM); ok && req.continuePrompt && len(req.batch.Prompt) > 0 {
+		// Seed a separate slice because the loop overwrites prev in place.
+		prev = []int{req.batch.Prompt[len(req.batch.Prompt)-1]}
+	}
 	for tokens < req.batch.MaxNew {
 		var token gpu.BatchToken
 		var err error

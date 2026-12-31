@@ -2562,14 +2562,9 @@ func newCohereDecoder(m *nlp.Cohere, ops backendOps) (*Decoder, error) {
 	return d, nil
 }
 
-// newNemotronDecoder builds a device Decoder for an nlp.Nemotron. Nemotron is a SEQUENTIAL
-// two-norm decoder (input_layernorm feeds attention, post_attention_layernorm feeds the MLP, each
-// on its own residual add) with three departures from Llama, all reusing existing plumbing:
-// LayerNorm1P (an ordinary mean-centered LayerNorm — lnBias — whose γ=w+1 and β are folded in by
-// NemotronFromHF), a squared-ReLU 2-layer MLP (ffnReLU2: down(relu²(up(x))), no gate, no bias), and
-// PARTIAL rotary. cuda-only (partial rotary + the relu² unary are cuda-only).
-func newNemotronDecoder(m *nlp.Nemotron, ops backendOps) (*Decoder, error) {
-	cfg := m.Config
+// Nemotron uses sequential LayerNorm1P with the gain already folded,
+// bias-free squared ReLU, and split-half rotary on part of each head.
+func nemotronDecoderCore(cfg nlp.NemotronConfig, embedding *tensor.Tensor, ops backendOps) (*Decoder, error) {
 	kvH := cfg.KVHeads
 	if kvH <= 0 {
 		kvH = cfg.Heads
@@ -2593,7 +2588,7 @@ func newNemotronDecoder(m *nlp.Nemotron, ops backendOps) (*Decoder, error) {
 		Vocab: cfg.Vocab, Ctx: cfg.Ctx, Dim: cfg.Dim, Heads: cfg.Heads, KVHeads: kvH,
 		Layers: cfg.Layers, Hidden: cfg.Hidden, Eps: cfg.Eps, RopeBase: cfg.RopeBase,
 	}
-	d, derr := newDecoderCommon(lc, m.TokEmb, ops)
+	d, derr := newDecoderCommon(lc, embedding, ops)
 	if derr != nil {
 		return nil, derr
 	}
@@ -2610,6 +2605,15 @@ func newNemotronDecoder(m *nlp.Nemotron, ops backendOps) (*Decoder, error) {
 	}
 	d.posDiv = float32(posDiv64)
 
+	d.profiledRotary = ops.name == string(backend.Metal)
+	return d, nil
+}
+
+func newNemotronDecoder(m *nlp.Nemotron, ops backendOps) (*Decoder, error) {
+	d, derr := nemotronDecoderCore(m.Config, m.TokEmb, ops)
+	if derr != nil {
+		return nil, derr
+	}
 	var err error
 	mk := d.mkBuf(&err)
 	lin := d.mkLin(mk, ops, &err)

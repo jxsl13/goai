@@ -101,6 +101,7 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 		"lfm3":           {defaultCache: newLFMMetal},
 		"spark2_5":       {defaultCache: newSparkMetal},
 		"mixtral":        {defaultCache: NewQuantMixtralMetalFromGGUF},
+		"nemotron":       {defaultCache: newNemotronMetal},
 		"nemotron_h":     {defaultCache: newNemotronHMetal},
 		"nemotron_h_moe": {defaultCache: newNemotronHMetal},
 		"qwen2moe":       {defaultCache: NewQuantQwen2MoEMetalFromGGUF},

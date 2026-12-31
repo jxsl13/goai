@@ -2,6 +2,8 @@ package nlp
 
 import (
 	"fmt"
+	"math"
+	"slices"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nn"
@@ -49,9 +51,27 @@ import (
 //     token_embd feeds the f32 lookup table via dequantization, whatever its storage
 //     type (real quantized files may keep it F16/F32 or quantized).
 func QuantNemotronFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantNemotron, error) {
+	return quantNemotronFromGGUF(meta, tensors, false)
+}
+
+// QuantNemotronFromMappedGGUF keeps the token embedding in GGUF storage
+// and decodes only the requested rows. Keep raw open until the model closes.
+func QuantNemotronFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantNemotron, error) {
+	if raw == nil || raw.RawFile == nil {
+		return nil, fmt.Errorf("nlp: missing Nemotron GGUF")
+	}
+	return quantNemotronFromGGUF(raw.Metadata, raw.Tensors, true)
+}
+
+func quantNemotronFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, mapped bool) (*QuantNemotron, error) {
 	cfg, err := nemotronCfgFromGGUFMeta(meta)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Dim <= 0 || cfg.Dim > math.MaxInt32/3 || cfg.Hidden <= 0 || cfg.Hidden > math.MaxInt32 || cfg.Layers <= 0 || cfg.Layers > len(tensors) || cfg.Ctx <= 0 ||
+		cfg.KVHeads <= 0 || cfg.Heads%cfg.KVHeads != 0 || cfg.RotaryDim <= 0 || cfg.RotaryDim > cfg.HeadDim || cfg.RotaryDim%2 != 0 ||
+		!(cfg.Eps > 0 && cfg.Eps <= math.MaxFloat32 && cfg.RopeBase > 0 && cfg.RopeBase <= math.MaxFloat32) {
+		return nil, fmt.Errorf("nlp: invalid Nemotron GGUF geometry or normalization")
 	}
 	dim, kvSize := cfg.Dim, cfg.kvHeads()*cfg.HeadDim
 
@@ -59,6 +79,9 @@ func QuantNemotronFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 	mkQ := func(name string, qt gguf.QuantTensor) (*nn.QuantLinear, error) {
 		if len(qt.Shape) != 2 {
 			return nil, fmt.Errorf("nlp: GGUF %s must be 2-D, got %v", name, qt.Shape)
+		}
+		if err := qt.GatherRowsF32(nil, nil); err != nil {
+			return nil, fmt.Errorf("nlp: Nemotron %s: %w", name, err)
 		}
 		if !quantMatMulSupported(qt.GGType) {
 			return nil, fmt.Errorf("nlp: GGUF %s ggml type %d is not a quantized-matmul format", name, qt.GGType)
@@ -70,6 +93,9 @@ func QuantNemotronFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 		qt, ok := tensors[name]
 		if !ok {
 			return nil, fmt.Errorf("nlp: GGUF missing %s", name)
+		}
+		if !slices.Equal(qt.Shape, tensor.Shape{dim}) {
+			return nil, fmt.Errorf("nlp: Nemotron %s shape %v, want [%d]", name, qt.Shape, dim)
 		}
 		v, err := qt.Dequantize()
 		if err != nil {
@@ -96,16 +122,19 @@ func QuantNemotronFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 	if !ok {
 		return nil, fmt.Errorf("nlp: GGUF missing token_embd.weight")
 	}
-	if len(tok.Shape) != 2 {
-		return nil, fmt.Errorf("nlp: GGUF token_embd.weight must be 2-D, got %v", tok.Shape)
+	if len(tok.Shape) != 2 || tok.Shape[0] < 1 || tok.Shape[0] > math.MaxInt32 || tok.Shape[1] != dim {
+		return nil, fmt.Errorf("nlp: invalid Nemotron embedding shape %v", tok.Shape)
 	}
 	cfg.Vocab = tok.Shape[0]
-	emb, err := tok.Dequantize() // embedding lookup needs a float (f32) table
-	if err != nil {
+	q := &QuantNemotron{Config: cfg}
+	if mapped {
+		if err := tok.GatherRowsF32(nil, nil); err != nil {
+			return nil, fmt.Errorf("nlp: token_embd.weight: %w", err)
+		}
+		q.mappedEmbed = &tok
+	} else if q.TokEmb, err = tok.Dequantize(); err != nil {
 		return nil, fmt.Errorf("nlp: GGUF token_embd.weight: %w", err)
 	}
-
-	q := &QuantNemotron{Config: cfg, TokEmb: emb}
 	for l := range cfg.Layers {
 		p := fmt.Sprintf("blk.%d.", l)
 		// Reject the optional projection biases GoAI's Nemotron form cannot represent
@@ -122,7 +151,7 @@ func QuantNemotronFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 		if qkv, ok := tensors[p+"attn_qkv.weight"]; ok {
 			// Fused form (create_tensor_qkv's alternative layout): rows [q; k; v],
 			// unpacked losslessly by quantized row-slice at the float loader's offsets.
-			if len(qkv.Shape) != 2 || qkv.Shape[0] != dim+2*kvSize {
+			if !slices.Equal(qkv.Shape, tensor.Shape{dim + 2*kvSize, dim}) {
 				return nil, fmt.Errorf("nlp: Nemotron GGUF %sattn_qkv.weight shape %v, want [%d, in] = [dim+2·kv·hd, in]",
 					p, qkv.Shape, dim+2*kvSize)
 			}
@@ -182,6 +211,18 @@ func QuantNemotronFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 		if qb.PostAttnNorm, err = mkLN(p + "ffn_norm"); err != nil {
 			return nil, err
 		}
+		for _, proj := range []struct {
+			name    string
+			w       *nn.QuantLinear
+			out, in int
+		}{
+			{"attn_q", qb.Wq, dim, dim}, {"attn_k", qb.Wk, kvSize, dim}, {"attn_v", qb.Wv, kvSize, dim},
+			{"attn_output", qb.Wo, dim, dim}, {"ffn_up", qb.Wup, cfg.Hidden, dim}, {"ffn_down", qb.Wdown, dim, cfg.Hidden},
+		} {
+			if proj.w.Out != proj.out || proj.w.In != proj.in {
+				return nil, fmt.Errorf("nlp: Nemotron %s%s shape [%d %d], want [%d %d]", p, proj.name, proj.w.Out, proj.w.In, proj.out, proj.in)
+			}
+		}
 		q.Blocks = append(q.Blocks, qb)
 	}
 	if q.Norm, err = mkLN("output_norm"); err != nil {
@@ -190,6 +231,9 @@ func QuantNemotronFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 	head, ok := tensors["output.weight"]
 	if !ok {
 		return nil, fmt.Errorf("nlp: GGUF missing output.weight (the nemotron architecture's LM head is untied and required)")
+	}
+	if !slices.Equal(head.Shape, tensor.Shape{cfg.Vocab, dim}) {
+		return nil, fmt.Errorf("nlp: invalid Nemotron output shape %v", head.Shape)
 	}
 	if q.Out, err = mkQ("output.weight", head); err != nil {
 		return nil, err

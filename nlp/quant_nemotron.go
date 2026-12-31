@@ -35,19 +35,19 @@ import (
 //
 // Dtype discipline (the §B quant-bias lesson): the quantized residual stream is f32 —
 // QuantLinear outputs f32 activations — so every small tensor that touches it is f32
-// too: the LayerNorm γ/β pairs and the dequantized embedding table. Real
-// llama.cpp-quantized nemotron files store all of these as F32 (1-D tensors are never
-// block-quantized), so the GGUF path and [QuantizeNemotron] land on identical bytes.
+// too, including the LayerNorm γ/β pairs and the selected embedding rows.
+// Mapped GGUF models decode those rows directly from the packed table.
 // Inference-only: the quantized weights are frozen and bypass the tape.
 //
 // Load a llama.cpp-quantized checkpoint with [QuantNemotronFromGGUF], or quantize a
 // float model with [QuantizeNemotron].
 type QuantNemotron struct {
-	Config NemotronConfig        // model geometry, shared with float Nemotron (see NemotronConfig)
-	TokEmb *tensor.Tensor        // [vocab, dim] f32 token embedding (lookup only)
-	Blocks []*QuantNemotronBlock // the quantized Nemotron blocks
-	Norm   *nn.LayerNorm         // final LayerNorm1P (f32 γ=1+w folded, β)
-	Out    *nn.QuantLinear       // untied LM head (output.weight, required)
+	Config      NemotronConfig // model geometry, shared with float Nemotron (see NemotronConfig)
+	TokEmb      *tensor.Tensor // [vocab, dim] f32 embedding, nil with mapped row lookup
+	mappedEmbed *gguf.QuantTensor
+	Blocks      []*QuantNemotronBlock // the quantized Nemotron blocks
+	Norm        *nn.LayerNorm         // final LayerNorm1P (f32 γ=1+w folded, β)
+	Out         *nn.QuantLinear       // untied LM head (output.weight, required)
 }
 
 // QuantNemotronBlock is one sequential-residual QuantNemotron block: f32 LayerNorm1P
@@ -130,26 +130,24 @@ func QuantizeNemotron(m *Nemotron, qt gguf.QuantType) (*QuantNemotron, error) {
 // and the quantized untied head — but every projection is a quantized in-kernel
 // matmul, all activations f32.
 func (m *QuantNemotron) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+	return m.forward(ctx, tokens, nil, 0, true)
+}
+
+// During generation append KV in chunks and project only the last prompt row.
+func (m *QuantNemotron) forward(ctx *backend.Context, tokens []int, cache *NemotronCache, pos int, project bool) (*tensor.Tensor, error) {
 	cfg := m.Config
 	seq := len(tokens)
 	if seq == 0 || seq > cfg.Ctx {
 		return nil, fmt.Errorf("nlp: Nemotron prompt length %d outside (0,%d]", seq, cfg.Ctx)
 	}
-	idx := tensor.New(m.TokEmb.Dtype(), tensor.Shape{seq})
-	for i, t := range tokens {
-		if t < 0 || t >= cfg.Vocab {
-			return nil, fmt.Errorf("nlp: token %d outside vocab %d", t, cfg.Vocab)
-		}
-		idx.SetF64(float64(t), i)
-	}
-	x, err := exec1(ctx, backend.OpEmbed, nil, m.TokEmb, idx)
+	x, err := m.embedPrompt(ctx, tokens)
 	if err != nil {
 		return nil, err
 	}
 	kv := cfg.kvHeads()
 	rot := cfg.rotaryDim()
 	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true}
-	for _, b := range m.Blocks {
+	for i, b := range m.Blocks {
 		// Attention sublayer: input_layernorm → bias-free q/k/v → partial RoPE →
 		// causal GQA → bias-free o_proj → residual add.
 		xn, err := b.InputNorm.Forward(ctx, x)
@@ -169,12 +167,18 @@ func (m *QuantNemotron) Forward(ctx *backend.Context, tokens []int) (*tensor.Ten
 			return nil, err
 		}
 		//perfscan:ignore PS6016 partialRoPE attrs per-layer; invariant-only, op-dominated
-		if q, err = partialRoPE(ctx, q, cfg.Heads, rot, backend.RoPEAttrs{Base: cfg.RopeBase}); err != nil {
+		if q, err = partialRoPE(ctx, q, cfg.Heads, rot, backend.RoPEAttrs{Base: cfg.RopeBase, PosOffset: pos}); err != nil {
 			return nil, err
 		}
 		//perfscan:ignore PS6016 partialRoPE attrs per-layer; invariant-only, op-dominated
-		if k, err = partialRoPE(ctx, k, kv, rot, backend.RoPEAttrs{Base: cfg.RopeBase}); err != nil {
+		if k, err = partialRoPE(ctx, k, kv, rot, backend.RoPEAttrs{Base: cfg.RopeBase, PosOffset: pos}); err != nil {
 			return nil, err
+		}
+		if cache != nil {
+			if pos != 0 {
+				k, v = cache.bufs.appendKV(cache.K, cache.V, i, k, v)
+			}
+			cache.K[i], cache.V[i] = k, v
 		}
 		//perfscan:ignore PS6017 OpMHA dispatch in forward loop; attention-dominated
 		a, err := exec1(ctx, backend.OpMHA, attn, q, k, v)
@@ -199,6 +203,15 @@ func (m *QuantNemotron) Forward(ctx *backend.Context, tokens []int) (*tensor.Ten
 		}
 		//perfscan:ignore PS6017 OpAdd residual dispatch; negligible vs MLP GEMMs
 		if x, err = exec1(ctx, backend.OpAdd, nil, x, f); err != nil {
+			return nil, err
+		}
+	}
+	if !project {
+		return nil, nil
+	}
+	if cache != nil {
+		x, err = x.Slice(0, seq-1, seq)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -235,11 +248,32 @@ func (m *QuantNemotron) NewCache() *NemotronCache {
 	return &NemotronCache{K: make([]*tensor.Tensor, len(m.Blocks)), V: make([]*tensor.Tensor, len(m.Blocks))}
 }
 
+func (m *QuantNemotron) embedPrompt(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+	if m.mappedEmbed != nil {
+		x := tensor.New(tensor.F32, tensor.Shape{len(tokens), m.Config.Dim})
+		if err := m.mappedEmbed.GatherRowsF32(x.Storage().F32(), tokens); err != nil {
+			return nil, err
+		}
+		return x, nil
+	}
+	idx := tensor.New(m.TokEmb.Dtype(), tensor.Shape{len(tokens)})
+	for i, t := range tokens {
+		if t < 0 || t >= m.Config.Vocab {
+			return nil, fmt.Errorf("nlp: token %d outside vocab %d", t, m.Config.Vocab)
+		}
+		idx.SetF64(float64(t), i)
+	}
+	return exec1(ctx, backend.OpEmbed, nil, m.TokEmb, idx)
+}
+
 // embedOne returns the f32 embedding row [1, dim] of a single token (Nemotron has no
 // embedding scale).
 func (m *QuantNemotron) embedOne(token int) (*tensor.Tensor, error) {
 	if token < 0 || token >= m.Config.Vocab {
 		return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
+	}
+	if m.mappedEmbed != nil {
+		return m.embedPrompt(nil, []int{token})
 	}
 	return embedRow(m.TokEmb, token, m.Config.Dim), nil
 }
@@ -323,7 +357,7 @@ func (m *QuantNemotron) DecodeStep(ctx *backend.Context, cache *NemotronCache, t
 }
 
 // Generate autoregressively decodes up to maxNew tokens after the prompt on the
-// quantized model, using the KV-cache (each step is one token, not a full re-forward),
+// quantized model, using chunked prompt prefill and single-token KV-cache decode,
 // and returns prompt+new. The sampler s selects each token (Greedy() for deterministic
 // argmax). Stops at the context limit. The same shape as [QuantLlama.Generate].
 func (m *QuantNemotron) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
@@ -335,22 +369,37 @@ func (m *QuantNemotron) Generate(prompt []int, maxNew int, s TokenSampler, opts 
 	cache := m.NewCache()
 	out := append([]int(nil), prompt...)
 	var logits *tensor.Tensor
-	pos := 0
-	for _, tok := range prompt {
-		l, err := m.DecodeStep(ctx, cache, tok, pos)
+	pos := len(prompt)
+	if pos > m.Config.Ctx {
+		return nil, fmt.Errorf("nlp: Nemotron prompt length %d exceeds context %d", pos, m.Config.Ctx)
+	}
+	// Bound temporary activations while retaining the full attention prefix.
+	const chunk = 512
+	for start := 0; start < pos; start += chunk {
+		end := min(start+chunk, pos)
+		var err error
+		// Tiny tails cost less as matrix-vector products on Mini 4B.
+		if end-start < 16 {
+			for i := start; i < end; i++ {
+				logits, err = m.DecodeStep(ctx, cache, prompt[i], i)
+				if err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		logits, err = m.forward(ctx, prompt[start:end], cache, start, end == pos)
 		if err != nil {
 			return nil, err
 		}
-		logits = l
-		pos++
 	}
-	for range maxNew {
+	for i := range maxNew {
 		if pos >= m.Config.Ctx {
 			break
 		}
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
-		if gc.Stop(next, s) {
+		if gc.Stop(next, s) || i+1 == maxNew || pos+1 >= m.Config.Ctx {
 			break
 		}
 		l, err := m.DecodeStep(ctx, cache, next, pos)

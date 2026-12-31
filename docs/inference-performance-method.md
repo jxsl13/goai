@@ -2170,6 +2170,15 @@ Compare complete output and response time in both cases.
      not mistaken for faster prefill.
      [Nano function calls](nvidia-models.md#nano-function-calls).
 
+210. Count vocabulary projections per prompt and decode steps per
+     emitted token. Keep the embedding representation identical in
+     both binaries to isolate execution time. Check prompts below
+     and above the matrix-vector crossover, then test a full chunk
+     followed by one row and a second multi-row chunk. Compare against
+     serial KV decoding and check token IDs separately from streamed
+     bytes with the same EOS policy.
+     [Mini 4B transformer prefill](nvidia-models.md#mini-4b-transformer-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
