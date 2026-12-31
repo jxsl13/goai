@@ -147,8 +147,12 @@ func (s startupPlan) print(log io.Writer, name string) {
 	if p.Plan.ExpertSlots > 0 {
 		estimate = "no estimate while experts are read on demand"
 	}
+	duration := s.Measurement.Round(time.Millisecond).String()
+	if s.Source == "cache" {
+		duration = "original probe " + duration
+	}
 	fmt.Fprintf(log, "speed: %s, %.1f tok/s admission floor, profile %s, calibration %s (%s)\n",
-		estimate, p.Plan.MinStreamTPS, p.Plan.Profile, p.Plan.Calibration, s.Measurement.Round(time.Millisecond))
+		estimate, p.Plan.MinStreamTPS, p.Plan.Profile, p.Plan.Calibration, duration)
 	if s.CachePath != "" && (s.Source == "cache" || s.Source == "fresh") {
 		fmt.Fprintln(log, "calibration cache", s.CachePath)
 	}

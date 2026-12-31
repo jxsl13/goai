@@ -13109,3 +13109,72 @@ agreed on the best token. Maximum total variation was
 go test -race ./nlp/gpu -run '^TestLiveDensePromptPlan$' -count=10
 GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestLiveDensePromptScores$' -count=1 -v
 ```
+
+## Repeatable drift checks for screened output heads
+
+A decoder can advance a synthetic sequence to position 505 without
+evaluating the prefix. That gives the intended attention dimensions
+for a 512-token midpoint. The KV values in those pages can change
+between the opening and closing measurements. A screened Q6_K output
+head uses the resulting activations to decide how many vocabulary
+entries to score exactly. Equal row counts alone do not ensure equal
+work.
+
+On M2 Pro, use the [Mini 4B Q4_K_M release](nvidia-models.md#mini-4b-transformer-prefill)
+and the same first calibration token for all twelve calls. In a separate
+diagnostic build, read the greedy logits after stopping each timer.
+Count scores other than negative infinity and record the winning ID.
+Repeat the positioned probe after the grid. Run a second pair of probes
+from position zero around the same grid. These are medians after dropping
+three warmups per probe.
+
+| Initial position | Opening candidates | Closing candidates | Opening ms | Closing ms |
+| --- | ---: | ---: | ---: | ---: |
+| 505 | 253650 | 776 | 17.462 | 14.187 |
+| 0 | 45505 | 45505 | 14.045 | 14.144 |
+
+The empty-history candidate counts and winners matched at every step.
+The server uses that pair for drift detection when screening is active
+and the budget can accommodate the extra opening probe. It still fits
+the decode curve with the original context lengths. Tight budgets keep
+the original grid priority. The GPU utilization check, drift thresholds,
+warmups and timed sample counts are unchanged.
+
+### Measure repeated launches
+
+Build both binaries with Go 1.27.5. Run the revision, parent
+`532b1f549`, parent and revision. Give each group its own empty home
+directory and start the same server three times within it. Keep the
+default calibration mode and model path. Wait for three GPU utilization
+samples below 5% before each launch. Time from process launch through
+HTTP readiness, then request eight greedy tokens with caching of prompt
+tokens disabled. Verify completion text and stop the process before
+the next launch. Record the calibration source separately. On a hit,
+the duration shown for the original probe is historical.
+
+| Group | Start 1 | Start 2 | Start 3 |
+| --- | ---: | ---: | ---: |
+| Revision A | 16.778 s provisional | 17.916 s fresh | 0.513 s cache |
+| Parent A | 17.783 s provisional | 17.982 s provisional | 17.720 s provisional |
+| Parent B | 16.927 s provisional | 16.783 s provisional | 17.398 s provisional |
+| Revision B | 17.654 s fresh | 0.527 s cache | 0.514 s cache |
+
+The six launch times totaled 104.593 s on the parent and 53.902 s
+on the revision. All twelve replies matched. The benefit depends on
+cache reuse. A separate parent pilot also produced a cache hit, and
+real contention can still force a retry. The median for launches
+that actually ran calibration was 17.559 s on the parent and 17.654 s
+on the revision. This experiment measures startup only.
+
+```sh
+go test ./nlp/gpu -run 'TestScreenedCalibration|TestCalibrateRejectsDriftAndLoadedGPU' -count=3
+go test ./cmd/gollama -run TestCachedProbeDuration
+```
+
+In additional startup checks on Q4_K_M models, Qwen3 4B Instruct
+2507 went from provisional to fresh to a cache hit (0.277 s to
+readiness). Phi-4 Mini Instruct recorded two provisional starts
+before a fresh result. Its three calibration durations were 14.736,
+18.283 and 18.270 s. Full process readiness also includes model
+setup and exceeded 20 s for Phi. Each model returned the same
+eight-token completion across its three launches.

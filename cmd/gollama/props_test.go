@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // GET /props, POST /props and GET /slots answer as llama-server b13171.
@@ -120,5 +121,14 @@ func TestEmbeddingSlotStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(false)
+	}
+}
+
+func TestCachedProbeDuration(t *testing.T) {
+	s := startupPlan{Source: "cache", Measurement: 17 * time.Second}
+	var log strings.Builder
+	s.print(&log, "test")
+	if !strings.Contains(log.String(), "calibration cache (original probe 17s)") || s.props().Plan.CalibrationMS != 17000 {
+		t.Fatal(log.String())
 	}
 }
