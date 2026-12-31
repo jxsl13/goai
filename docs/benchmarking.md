@@ -15,6 +15,60 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## One-pass preference training on Apple M2 Pro, 2026-12-31
+
+For a terminal preference objective, `nn.KTOAndGrad` returns the loss
+and policy gradient. The paired functions `nn.DPOAndGrads`,
+`nn.IPOAndGrads`, `nn.CPOAndGrads`, `nn.SimPOAndGrads` and
+`nn.ORPOAndGrads` return the loss, chosen gradient and rejected gradient
+in that order. These results are detached. Use the existing loss functions
+for objectives that will be combined on the caller's tape.
+
+The host implementation computes each margin once and reuses the result.
+DPO shares its exponential between softplus and the stable sigmoid.
+ORPO shares both probability and log-odds calculations. KTO batches
+sigmoids directly from policy and reference values, keeping the ordered
+FP64 weighted sum. A 4096-example FP32 KTO profile had 247 KB of
+allocations per step. The new tape used 18 KB and one pass used 17 KB.
+
+Median milliseconds for 65536 FP32 examples or pairs on eight workers.
+Inputs are precomputed log probabilities and, for KTO, binary feedback.
+The measurements include all policy gradients. Only taped columns include
+GoAI tape construction. PyTorch 2.12.1 used the fastest median of three
+eager implementations including analytic gradients. KTO compares a
+conditional reward sign, precomputed signed weights and analytic gradients.
+The other five use the pairwise comparison described below.
+
+| Objective | Previous tape | New tape | One pass | PyTorch |
+|---|---:|---:|---:|---:|
+| KTO | 2.331 | 0.349 | 0.239 | 0.313 |
+| DPO | 0.439 | 0.438 | 0.322 | 0.493 |
+| IPO | 0.207 | 0.207 | 0.123 | 0.247 |
+| CPO | 0.407 | 0.407 | 0.329 | 0.546 |
+| SimPO | 0.397 | 0.396 | 0.315 | 0.490 |
+| ORPO | 0.612 | 0.619 | 0.422 | 1.122 |
+
+At 4096 FP32 examples on eight workers, one-pass IPO took 8.56 µs
+against PyTorch at 12.73 µs, and ORPO took 67.95 against 203.86 µs.
+PyTorch led the other four. At 65536 FP32 examples on one worker PyTorch
+led all six. Small taped timings varied in both directions. At 32 FP32
+pairs on one worker the SimPO tape slowed by about 19%.
+
+All 48 detached fixtures matched the previous GoAI loss and policy
+gradients byte for byte. Across the three PyTorch comparisons the maximum
+absolute loss and gradient differences were 1.91e-6 and 3.73e-9 in FP32
+and 2.79e-13 and 6.94e-18 in FP64.
+
+Keep `nn/kto_training_bench_test.go` on baseline ab62eba2c and this
+revision. Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn`
+with and without `GOEXPERIMENT=simd`. From the repository root run
+`python3 internal/benchcompare/preference_training_compare.py` with
+absolute paths in order before, after, SIMD before, SIMD after.
+Eight alternating rounds measure 32 calls per sample at one and eight
+workers. The machine was shared. An earlier run during a concurrent
+six-core reference job was discarded.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-preference-direct-training-20261231/timings.csv)
+
 ## Pairwise preference training on Apple M2 Pro, 2026-12-31
 
 DPO and IPO allocated 5.77 MB per 65536-pair FP32 training call.

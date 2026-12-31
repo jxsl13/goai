@@ -1,8 +1,6 @@
 package autograd
 
 import (
-	"math"
-
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/preference"
 	"github.com/jxsl13/goai/tensor"
@@ -22,13 +20,4 @@ func init() {
 	RegisterVJP(backend.OpDPO, func(_ *backend.Context, in, _ []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		return preference.Run(backend.OpDPO, in, attrs, g)
 	})
-}
-
-// sigmoidStable computes 1/(1+e^{-x}) without overflow for large |x|.
-func sigmoidStable(x float64) float64 {
-	if x >= 0 {
-		return 1 / (1 + math.Exp(-x))
-	}
-	e := math.Exp(x)
-	return e / (1 + e)
 }

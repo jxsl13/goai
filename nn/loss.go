@@ -151,10 +151,8 @@ func ZLoss(ctx *backend.Context, logits *tensor.Tensor, coeff float64) (*tensor.
 	return out[0], nil
 }
 
-// PrefOption configures a preference-alignment loss (DPO, IPO, KTO) via the
-// functional-options idiom — the required log-prob tensors stay positional, the
-// hyperparameters are optional. Beta applies to all three; ReferencePoint,
-// DesirableWeight and UndesirableWeight are KTO-only.
+// PrefOption configures a preference loss or its detached gradient function.
+// ReferencePoint, DesirableWeight and UndesirableWeight apply only to KTO.
 type PrefOption func(*prefConfig)
 
 type prefConfig struct {
@@ -167,12 +165,43 @@ type prefConfig struct {
 	cpoAlpha float64 // CPO NLL/BC regularizer weight (TRL cpo_alpha)
 }
 
-func newPrefConfig(opts []PrefOption) prefConfig {
-	c := prefConfig{beta: 0.1, zRef: 0, lambdaD: 1, lambdaU: 1} // paper defaults
-	for _, o := range opts {
-		o(&c)
+func preferenceAttrs(op backend.Op, opts []PrefOption) (backend.Op, backend.Attrs) {
+	cfg := prefConfig{beta: 0.1, lambdaD: 1, lambdaU: 1, cpoAlpha: 1, lambdaOR: 0.1}
+	if op == backend.OpSimPO {
+		cfg.beta, cfg.gamma = 2, 1
 	}
-	return c
+	for _, o := range opts {
+		o(&cfg)
+	}
+	switch op {
+	case backend.OpDPO:
+		return op, backend.DPOAttrs{Beta: cfg.beta}
+	case backend.OpIPO:
+		return op, backend.IPOAttrs{Beta: cfg.beta}
+	case backend.OpKTO:
+		return op, backend.KTOAttrs{Beta: cfg.beta, ZRef: cfg.zRef, LambdaD: cfg.lambdaD, LambdaU: cfg.lambdaU}
+	case backend.OpSimPO:
+		if cfg.gamma == 0 {
+			// SimPOAttrs reserves zero for the default margin.
+			return backend.OpCPO, backend.CPOAttrs{Beta: cfg.beta, Alpha: 0}
+		}
+		return op, backend.SimPOAttrs{Beta: cfg.beta, Gamma: cfg.gamma}
+	case backend.OpCPO:
+		return op, backend.CPOAttrs{Beta: cfg.beta, Alpha: cfg.cpoAlpha}
+	case backend.OpORPO:
+		return op, backend.ORPOAttrs{Lambda: cfg.lambdaOR}
+	default:
+		panic("unknown preference objective")
+	}
+}
+
+func preferenceLoss(ctx *backend.Context, op backend.Op, in []*tensor.Tensor, opts []PrefOption) (*tensor.Tensor, error) {
+	op, attrs := preferenceAttrs(op, opts)
+	out, err := backend.Execute(ctx, op, in, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return out[0], nil
 }
 
 // Beta sets the KL/regularization strength β (default 0.1) for DPO, IPO and KTO.
@@ -245,14 +274,7 @@ func CPOAlpha(a float64) PrefOption {
 // model), so gradients flow only into the policy log-probs. Fused + stable
 // (§R48, §V16). Pair it with SequenceLogProbs to get the inputs from logits.
 func DPO(ctx *backend.Context, policyChosen, policyRejected, refChosen, refRejected *tensor.Tensor, opts ...PrefOption) (*tensor.Tensor, error) {
-	cfg := newPrefConfig(opts)
-	out, err := backend.Execute(ctx, backend.OpDPO,
-		[]*tensor.Tensor{policyChosen, policyRejected, refChosen, refRejected},
-		backend.DPOAttrs{Beta: cfg.beta})
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return preferenceLoss(ctx, backend.OpDPO, []*tensor.Tensor{policyChosen, policyRejected, refChosen, refRejected}, opts)
 }
 
 // IPO is the Identity Preference Optimization loss (Azar et al. 2023) — a DPO
@@ -267,14 +289,7 @@ func DPO(ctx *backend.Context, policyChosen, policyRejected, refChosen, refRejec
 // β (regularization strength, default 0.1, set with Beta) sets the target margin.
 // The reference log-probs are frozen; gradients flow only into the policy (§R58).
 func IPO(ctx *backend.Context, policyChosen, policyRejected, refChosen, refRejected *tensor.Tensor, opts ...PrefOption) (*tensor.Tensor, error) {
-	cfg := newPrefConfig(opts)
-	out, err := backend.Execute(ctx, backend.OpIPO,
-		[]*tensor.Tensor{policyChosen, policyRejected, refChosen, refRejected},
-		backend.IPOAttrs{Beta: cfg.beta})
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return preferenceLoss(ctx, backend.OpIPO, []*tensor.Tensor{policyChosen, policyRejected, refChosen, refRejected}, opts)
 }
 
 // KTO is the Kahneman-Tversky Optimization loss (Ethayarajh et al. 2024). Unlike
@@ -295,15 +310,7 @@ func IPO(ctx *backend.Context, policyChosen, policyRejected, refChosen, refRejec
 //
 //	nn.KTO(ctx, pl, rl, labels, nn.Beta(0.1), nn.ReferencePoint(z))
 func KTO(ctx *backend.Context, policyLogps, refLogps, labels *tensor.Tensor, opts ...PrefOption) (*tensor.Tensor, error) {
-	cfg := newPrefConfig(opts)
-	//perfscan:ignore PS3038 single-op preference-loss dispatch wrapper; no loop/fusion
-	out, err := backend.Execute(ctx, backend.OpKTO,
-		[]*tensor.Tensor{policyLogps, refLogps, labels},
-		backend.KTOAttrs{Beta: cfg.beta, ZRef: cfg.zRef, LambdaD: cfg.lambdaD, LambdaU: cfg.lambdaU})
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return preferenceLoss(ctx, backend.OpKTO, []*tensor.Tensor{policyLogps, refLogps, labels}, opts)
 }
 
 // SimPO is the Simple Preference Optimization loss (Meng et al. 2024) — a
@@ -318,23 +325,7 @@ func KTO(ctx *backend.Context, policyLogps, refLogps, labels *tensor.Tensor, opt
 // win by a margin. β (default 2, set with Beta) and γ (default 1, set with Gamma).
 // Gradients flow into both log-prob vectors (§C12, §R71).
 func SimPO(ctx *backend.Context, policyChosenAvg, policyRejectedAvg *tensor.Tensor, opts ...PrefOption) (*tensor.Tensor, error) {
-	cfg := prefConfig{beta: 2, gamma: 1} // SimPO paper defaults
-	for _, o := range opts {
-		o(&cfg)
-	}
-	if cfg.gamma == 0 {
-		// SimPOAttrs reserves zero for the default margin. The unregularized
-		// CPO objective is exactly the zero-margin logistic loss.
-		return CPO(ctx, policyChosenAvg, policyRejectedAvg, Beta(cfg.beta), CPOAlpha(0))
-	}
-	//perfscan:ignore PS3038 single-op preference-loss dispatch wrapper; no loop/fusion
-	out, err := backend.Execute(ctx, backend.OpSimPO,
-		[]*tensor.Tensor{policyChosenAvg, policyRejectedAvg},
-		backend.SimPOAttrs{Beta: cfg.beta, Gamma: cfg.gamma})
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return preferenceLoss(ctx, backend.OpSimPO, []*tensor.Tensor{policyChosenAvg, policyRejectedAvg}, opts)
 }
 
 // ORPO is the Odds Ratio Preference Optimization loss (Hong et al. 2024) — a
@@ -352,18 +343,7 @@ func SimPO(ctx *backend.Context, policyChosenAvg, policyRejectedAvg *tensor.Tens
 // Lambda) weights the odds-ratio term. Requires average log-probs < 0 (P < 1).
 // Gradients flow into both log-prob vectors (§C12, §R71).
 func ORPO(ctx *backend.Context, policyChosenAvg, policyRejectedAvg *tensor.Tensor, opts ...PrefOption) (*tensor.Tensor, error) {
-	cfg := prefConfig{lambdaOR: 0.1} // ORPO paper default
-	for _, o := range opts {
-		o(&cfg)
-	}
-	//perfscan:ignore PS3038 single-op preference-loss dispatch wrapper; no loop/fusion
-	out, err := backend.Execute(ctx, backend.OpORPO,
-		[]*tensor.Tensor{policyChosenAvg, policyRejectedAvg},
-		backend.ORPOAttrs{Lambda: cfg.lambdaOR})
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return preferenceLoss(ctx, backend.OpORPO, []*tensor.Tensor{policyChosenAvg, policyRejectedAvg}, opts)
 }
 
 // CPO is the Contrastive Preference Optimization loss (Xu et al. 2024,
@@ -384,18 +364,7 @@ func ORPO(ctx *backend.Context, policyChosenAvg, policyRejectedAvg *tensor.Tenso
 // preference term). Gradients flow into both log-prob vectors (§C12, §R121).
 // Pair it with SequenceLogProbs to get the summed log-probs from logits.
 func CPO(ctx *backend.Context, policyChosen, policyRejected *tensor.Tensor, opts ...PrefOption) (*tensor.Tensor, error) {
-	cfg := prefConfig{beta: 0.1, cpoAlpha: 1} // CPO paper / TRL defaults
-	for _, o := range opts {
-		o(&cfg)
-	}
-	//perfscan:ignore PS3038 single-op preference-loss dispatch wrapper; no loop/fusion
-	out, err := backend.Execute(ctx, backend.OpCPO,
-		[]*tensor.Tensor{policyChosen, policyRejected},
-		backend.CPOAttrs{Beta: cfg.beta, Alpha: cfg.cpoAlpha})
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return preferenceLoss(ctx, backend.OpCPO, []*tensor.Tensor{policyChosen, policyRejected}, opts)
 }
 
 // PPOClipLoss is the Proximal Policy Optimization clipped surrogate policy loss
