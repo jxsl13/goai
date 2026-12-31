@@ -6915,3 +6915,123 @@ replays per build. All 70 paired original texts matched.
 Median first text at 128 tokens was 72.22 versus 72.12 ms
 and at 256 tokens 73.01 versus 72.55 ms. This workload
 shows no material gain with sufficient replay capacity.
+
+## Retaining partial replay pages
+
+At `36a6dd7e1`, [aligned idle replays](#retaining-aligned-idle-replays)
+survived an extension. With a 63-token header, the first
+extension hit but later siblings still missed. Compare the
+cache owner before extending, after extending and after an
+exact repeat. Log the private buffer, live scan length and
+idle replay flag separately from the reported token count.
+
+On Qwen3.5-9B-4bit, extending the idle-slot policy to partial
+pages restored all five hits at 76, 127, 159 and 255 tokens.
+It still missed four of five extensions at 33 and 63.
+Those headers lived in private snapshots. Saving the next
+prompt in that slot replaced the previous snapshot.
+
+Use the existing branch-page copy for dense Qwen3.5 once
+the header contains at least one full page. Only the last
+page is writable. If the restored slot owns a matching
+private snapshot, transfer that buffer to the branch after
+copying the tail. Otherwise save the idle scan under the
+existing checkpoint limits. Budget one extra page for
+the tail when the caller specifies a cache byte limit.
+An exact repeat still needs only the sampling row.
+
+The Metal tests write a different token in the first
+continuation before checking the sibling's logits bit
+for bit. Check both F16 and Q8 KV, snapshot accounting,
+a full pool and a byte budget one byte below the required
+amount. Force recorder failure and verify the private
+snapshot and page count survive unchanged.
+
+```sh
+go test ./nlp/gpu -run '^TestMetal(IdleReplaySibling|PrivateReplaySibling|DeferredReplayTail|BranchReusesIdlePage)$' -count=1
+```
+
+### Fixed-capacity comparison
+
+Follow the [pressure sequence](#reproduce-the-pressure-sequence)
+on a 19-core M2 Pro with Go 1.27.5. Run revision then
+parent in separate processes. Visit 0, 33, 63, 76, 127,
+159 and 255 header tokens, with suffixes 2 through 6.
+Use 16 slots and 16384 unified KV tokens with 2048 per
+slot, calibration and speculation off. The table shows
+median milliseconds until first text for the incoming
+request across five extensions, parent → revision.
+
+| Model | No header | 63 tokens | 127 tokens | 255 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| 9B MLX4 | 71.7 → 71.8 | 318.2 → 72.4 | 537.5 → 72.7 | 941.9 → 72.1 |
+| 9B Q4_K_M | 126.4 → 127.6 | 326.0 → 127.5 | 528.4 → 128.0 | 912.4 → 128.0 |
+| 9B IQ4_XS | 124.5 → 124.7 | 332.6 → 125.2 | 542.6 → 123.5 | 950.4 → 125.9 |
+| 2B Q4_K_M | 37.2 → 39.2 | 90.0 → 39.4 | 149.9 → 39.6 | 252.1 → 40.1 |
+
+Across the nonempty headers, full hits rose from 28 to
+120 out of 120. At 255 tokens on MLX4, time until both
+clients finished fell from 1025.0 to 279.1 ms. The
+median largest overlapping gap on the live stream fell
+from 108.6 to 45.1 ms. Cold control medians rose by up
+to 2 ms. Savings depend on the parent losing a header
+that later requests need.
+
+All 560 exact replay requests restored the expected token
+counts. Of 280 original texts, 279 matched across builds.
+On 9B Q4_K_M the active stream in trial 17 differed from
+its own repeat on the parent. This is the [same near tie](#fixed-capacity-results)
+with first ID 2700. The incoming request now has three new
+tokens after a 76-token header. The revised stream matched
+CPU greedy replay. Forcing the CPU runner-up at output
+six reproduced the parent text. All revised texts matched
+their own repeats.
+
+### Held-out partial headers
+
+Repeat on 9B MLX4 in parent, revision, revision, parent
+order. Use lengths 0, 31, 32, 47, 95, 129, 193 and 257,
+and four extensions of 3 through 6 tokens per header.
+Each cell covers eight trials per build. Every original
+text matched across builds and all 256 exact repeats
+restored the expected count and reproduced their text.
+
+| Header | Parent first text (ms) | Revised first text (ms) |
+| ---: | ---: | ---: |
+| 0 | 71.83 | 71.98 |
+| 31 | 211.49 | 211.61 |
+| 32 | 72.62 | 72.43 |
+| 47 | 246.01 | 72.68 |
+| 95 | 424.62 | 72.70 |
+| 129 | 544.61 | 72.63 |
+| 193 | 763.11 | 72.98 |
+| 257 | 948.04 | 73.09 |
+
+The 31-token case has no complete page to index.
+Both builds missed six of its eight extensions.
+The aligned 32-token control hit every time.
+
+### Automatic calibration
+
+Repeat on 9B MLX4 in parent, revision, revision, parent
+order with fresh calibration directories. Use lengths
+0, 63, 127 and 255 and suffixes 2 through 6. All four
+launches selected 16 slots, 512 prompt rows, 31 mixed
+rows and F16 KV. Shared KV capacity varied from 302848
+to 376000 tokens. The parent still lost the longer
+headers in both orders.
+
+| Header | Full hits, parent → revision | First text (ms) | Both finished (ms) | Live gap (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | n/a | 71.62 → 71.55 | 279.68 → 278.89 | 44.84 → 44.49 |
+| 63 | 10 → 10 | 73.05 → 72.27 | 281.63 → 280.43 | 46.08 → 45.81 |
+| 127 | 2 → 10 | 534.78 → 72.41 | 628.92 → 280.94 | 107.54 → 45.73 |
+| 255 | 2 → 10 | 946.67 → 73.65 | 1027.88 → 283.63 | 108.88 → 46.31 |
+
+Each cell covers ten trials per build. Times are medians.
+The live gap is the longest pause between live text events
+overlapping the incoming wait. All 80 paired response texts
+matched. All 160 exact repeats restored their expected
+counts and reproduced the originals. The large gains
+require siblings that would otherwise miss. Unrelated
+requests and already retained headers saw little change.

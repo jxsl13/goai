@@ -2108,6 +2108,11 @@ Compare complete output and response time in both cases.
      state before and after each extension. Check whether a
      retained state survives the next allocation under pressure.
      [Retaining aligned idle replays](perf-notes-omlx.md#retaining-aligned-idle-replays).
+200. Test one row past a page boundary and one row before
+     the next. Distinguish an idle slot from a private snapshot
+     even when both report the same hit. Inject a failed tail
+     copy and verify ownership before timing the next branch.
+     [Retaining partial replay pages](perf-notes-omlx.md#retaining-partial-replay-pages).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

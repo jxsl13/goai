@@ -294,12 +294,13 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			draft = p.liveMTP
 		}
 	}
-	// Distinguish a completed continuation from the saved prompt
-	// itself. Extending an idle replay consumes its only scan state.
+	// Extending a saved prompt consumes its idle scan or replaces
+	// the slot's private snapshot. Preserve the branch before either.
 	fromSlot := length > 0 && length == len(p.live) && restore == nil && !useShared
 	livePrefix := fromSlot && !p.idleReplay
-	replayPrefix := fromSlot && p.idleReplay && length < limit &&
-		length%metalKVPageTokens == 0 && b.model.denseQwen35()
+	privateReplay := restore != nil && restore == p.state.b && length == len(p.prompt)
+	replayPrefix := length >= metalKVPageTokens && length < limit && b.model.denseQwen35() &&
+		(fromSlot && p.idleReplay || privateReplay)
 	p.parked = metalPrefixDigest{}
 	p.idleReplay = false
 	p.live, p.liveMTP = nil, nil
@@ -559,8 +560,14 @@ func (s *metalBatchSequence) rememberLivePrefix(tokens []int) {
 		return
 	}
 	// Leave space for the new prompt's own replay state.
-	if s.cacheBytes > 0 && s.cacheBytes < 2*b.snapshotBytes() {
-		return
+	if s.cacheBytes > 0 {
+		need := 2 * b.snapshotBytes()
+		if s.replayPrefix && len(tokens)%metalKVPageTokens != 0 {
+			need += b.paged.layout.pageBytes
+		}
+		if s.cacheBytes < need {
+			return
+		}
 	}
 	if len(tokens) < metalBatchTile/2 && !s.canSaveShortCheckpoint() {
 		return

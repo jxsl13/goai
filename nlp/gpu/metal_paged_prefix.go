@@ -417,6 +417,17 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 	if p.reuseCheckpoint(entry, kind) {
 		return
 	}
+	// The branch now has an independent copy of the writable tail.
+	// Move the existing prompt snapshot only after that copy succeeds.
+	if seq.replayPrefix && kind == promptCheckpoint {
+		slot := &b.prefixes[seq.slot]
+		if slot.state.b != nil && !slot.promptMTP && slices.Equal(slot.prompt, tokens) {
+			p.installCheckpoint(entry, seq.slot, kind, slot.state)
+			slot.state = growBuffer{}
+			slot.prompt = nil
+			return
+		}
+	}
 	state := seq.promptState()
 	if state.b == nil {
 		return
