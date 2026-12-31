@@ -32,6 +32,10 @@ ratios. The last column sets `assume_finite` and `skip_parameter_validation`.
 Labels match exactly. Shared models agree to 1e-10 and the separately trained
 SVCs to 1e-4.
 
+The forest regressor depends on a quiet machine. In [five later runs](loaded-runs.txt)
+with other jobs active it took 2.42–3.05 µs and reached 900–1,136×, with a median
+of 1,007×. The classifier stayed at 1,301–1,518×.
+
 ### What the ratios mean
 
 Most of the gap is fixed cost per call: validation, array conversion, Python
