@@ -1,0 +1,35 @@
+//go:build !purego && !race
+
+#include "textflag.h"
+
+// x contains a positive multiple of 16 doubles.
+TEXT ·zeroBlocks(SB), NOSPLIT, $0-25
+	MOVD x_base+0(FP), R0
+	MOVD x_len+8(FP), R1
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	VEOR V2.B16, V2.B16, V2.B16
+	VEOR V3.B16, V3.B16, V3.B16
+loop:
+	VLD1.P 64(R0), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1.P 64(R0), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VORR V8.B16, V4.B16, V4.B16
+	VORR V9.B16, V5.B16, V5.B16
+	VORR V10.B16, V6.B16, V6.B16
+	VORR V11.B16, V7.B16, V7.B16
+	VORR V4.B16, V0.B16, V0.B16
+	VORR V5.B16, V1.B16, V1.B16
+	VORR V6.B16, V2.B16, V2.B16
+	VORR V7.B16, V3.B16, V3.B16
+	SUBS $16, R1
+	BNE loop
+	VORR V1.B16, V0.B16, V0.B16
+	VORR V3.B16, V2.B16, V2.B16
+	VORR V2.B16, V0.B16, V0.B16
+	VMOV V0.D[0], R0
+	VMOV V0.D[1], R1
+	ORR R1, R0, R0
+	CMP $0, R0
+	CSET EQ, R0
+	MOVB R0, ret+24(FP)
+	RET
