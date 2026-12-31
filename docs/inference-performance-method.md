@@ -2289,6 +2289,14 @@ Compare complete output and response time in both cases.
      and run an independent reference with the same input IDs.
      [M2 panel packing](nvidia-models.md#m2-panel-packing).
 
+224. For a hybrid model, profile each build mode separately. Check
+     the quantization format of each dominant projection against
+     the backend dispatch table. Verify the recurrent kernel against
+     the actual scalar rounding sequence. For each parallel loop,
+     compare the work estimate with the product of all loop bounds.
+     Recheck memory, distributions and latency after changing the
+     chunk size. [Nano SIMD prefill](nvidia-models.md#nano-simd-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

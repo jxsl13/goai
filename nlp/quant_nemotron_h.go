@@ -106,7 +106,7 @@ func loadQuantNemotronH(raw *gguf.RawFileHandle) (*quantNemotronH, error) {
 		cfg.N > math.MaxInt32/cfg.NGroups/2 || cfg.Intermediate > math.MaxInt32-2*cfg.NGroups*cfg.N {
 		return nil, fmt.Errorf("nlp: invalid Nemotron-H mixer geometry")
 	}
-	m := &quantNemotronH{dim: cfg.DModel, cpuChunk: 128}
+	m := &quantNemotronH{dim: cfg.DModel, cpuChunk: 256}
 	if m.context, err = metaPositiveInt(meta, prefix+"context_length"); err != nil {
 		return nil, err
 	}

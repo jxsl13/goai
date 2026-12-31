@@ -303,7 +303,7 @@ func (b *QuantMamba2Mixer) scan(ctx *backend.Context, state *Mamba2LayerState, u
 	}
 	// Depthwise conv: channel c writes only column c of every xc[t] (disjoint), so parallelize
 	// over channels with a per-worker cwrow (sharing it would race). Bit-identical to serial.
-	parallelChunks(b.ConvDim, seq*b.DConv, func(clo, chi int) {
+	parallelChunks(b.ConvDim, seq*b.DConv*b.ConvDim, func(clo, chi int) {
 		//perfscan:ignore PS6008 per-seq y row alloc, resource/micro
 		cwrow := make([]float64, b.DConv) // conv weights for channel c, hoisted out of the t loop
 		for c := clo; c < chi; c++ {
@@ -405,13 +405,17 @@ func (b *QuantMamba2Mixer) scan(ctx *backend.Context, state *Mamba2LayerState, u
 				// Accumulate the readout while the updated state row is hot.
 				// Each channel still visits state indices in ascending order.
 				result := y[t][hOff:][:b.HeadDim]
-				for i := range b.N {
-					bi, ci := xc[t][bOff+i], xc[t][cOff+i]
-					hb := hst[i*b.HeadDim:][:b.HeadDim]
-					for j, v := range hb {
-						next := at*v + bi*xrow[j]
-						hb[j] = next
-						result[j] += ci * next
+				first := scanMambaChannels(result, hst, xrow, xc[t][bOff:][:b.N], xc[t][cOff:][:b.N], at)
+				if first < b.HeadDim {
+					for i := range b.N {
+						bi, ci := xc[t][bOff+i], xc[t][cOff+i]
+						hb := hst[i*b.HeadDim:][:b.HeadDim]
+						for j := first; j < len(hb); j++ {
+							v := hb[j]
+							next := at*v + bi*xrow[j]
+							hb[j] = next
+							result[j] += ci * next
+						}
 					}
 				}
 				for j := range result {

@@ -624,7 +624,7 @@ straddle the first periodic checkpoint.
 ## Nemotron-H CPU prefill
 
 The mapped model evaluates routed CPU prompts in chunks of up to
-512 tokens. Dense CPU and CPUQ8K use up to 128 tokens. Each processes
+512 tokens. Dense CPU uses up to 256 and CPUQ8K up to 128. Each processes
 the sampling row with the ordinary single-token decoder. This bounds temporary activation storage as
 context grows. Other backends keep their previous single-row path.
 
@@ -638,12 +638,12 @@ each token's original top-k order.
 
 To check the boundary, compare full logits and KV against serial
 decoding at every row of the dense and routed fixtures. Include a
-short initial chunk, a full 128- or 512-row chunk and a final single row.
+short initial chunk, a full 256- or 512-row chunk and a final single row.
 Run the checkpoint check separately on the [Nano](#reproduce-nano-4b-on-apple-silicon)
 and [Lightning](perf-notes-gguf-coverage.md#nemotron-h-hybrid-text-decoding)
 GGUF files. It compares all 131,072 vocabulary entries at prompt
 lengths 16, 32, 64 and 130 with the serial decoder on the same backend.
-Routed checkpoints with sufficient context also run at 514 tokens.
+Checkpoints with sufficient context also run at 514 tokens.
 
 ```sh
 export GOAI_TEST_NEMOTRON_H_CPU=/path/to/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf
@@ -924,3 +924,75 @@ reference then eight-worker GoAI twice, with the four lengths below.
 All shared greedy winners agreed. The best observed llama.cpp
 configuration still led at each length. At 512 tokens GoAI took
 about 2.08 times as long even with its faster worker setting.
+
+## Nano SIMD prefill
+
+In the pure Go SIMD build on M2 Pro, the FP64 tile still accounted
+for 36% of CPU samples across 16, 32, 128 and 512 input tokens.
+The accelerated CPU dispatch covered Q4_K and Q6_K. Nano also
+has Q5_0 projections. Eligible Q5_0 matrices now use FP32
+accumulation in the macOS ARM64 SIMD build. The ordinary
+`gguf.QMatMul` path retains its ordered FP64 arithmetic.
+We tested a half-operand variant and kept full FP32 operands
+for Q5_0 to avoid additional rounding.
+
+ARM64 SIMD builds process eight independent Mamba-2 channels
+together. The update rounds the decayed state before fusing
+the input product and accumulates the readout in ascending
+state order. Remaining channels use the scalar loop. Across
+builds, the depthwise convolution work estimate now includes
+the channel count. Previously a chunk of 128 rows and four
+taps counted as 512 operations regardless of model width.
+
+On Nano with cgo and SIMD, two 512-token trials took 3588
+and 3655 ms with 128-row chunks and 3237 and 3320 ms with
+256-row chunks. A separate pure Go SIMD trial at 512 rows
+raised peak footprint from 649 MB at 256 rows to 782 MB for
+a further 109 ms reduction. Dense CPU uses the 256-row limit.
+
+### CPU comparison with SIMD enabled
+
+Use Go 1.27.5 with `GOEXPERIMENT=simd`, cgo enabled and 12 logical
+CPUs on M2 Pro. Run the same [CPU reference](#matched-cpu-reference)
+with eight threads. Supply identical Nano 4B Q4_K_M input IDs
+and time one greedy output per request. Warm with three input
+tokens. Start six processes in sequence, parent `9a47dd51f`,
+revision, llama.cpp twice, revision and parent. A first sweep
+overlapped builds. Repeat the full sequence and sample once a
+second for competing compilers, benchmark jobs and test processes.
+None were detected during the repeat. Times below are milliseconds.
+
+| Input | Parent | Revision | llama.cpp | Parent / revision |
+| --- | --- | --- | --- | --- |
+| 16 | 800, 817 | 793, 753 | 264, 265 | 1.05× |
+| 17 | 491, 494 | 408, 410 | 278, 279 | 1.20× |
+| 32 | 651, 651 | 519, 460 | 588, 593 | 1.33× |
+| 128 | 1654, 1668 | 985, 972 | 1242, 1240 | 1.70× |
+| 256 | 3148, 3154 | 1604, 1605 | 2122, 2157 | 1.96× |
+| 512 | 6158, 6139 | 3057, 3047 | 3989, 4004 | 2.01× |
+
+All greedy winners agreed. In separate four-, six-, ten- and
+twelve-thread llama.cpp controls the 512-token times were 6261,
+4746, 4560 and 5235 ms. GoAI led the tested CPU reference at
+32 through 512 inputs. llama.cpp led at 16 and 17. With 16 inputs
+only 15 rows enter prefill, below the FP32 tile threshold. The
+GoAI process peak footprints were 654 and 649 MB on the parent,
+642 and 646 MB on the revision.
+
+The Nano checkpoint test compared full distributions against
+serial generation at 16, 32, 64, 130 and 514 inputs. Maximum
+softmax total variation was below 0.000141 on CPU and 0.008757
+on CPUQ8K. All ten greedy winners matched.
+
+```sh
+GOEXPERIMENT=simd go test ./nlp -run '^TestNemotronHCPUCheckpoint$' -count=1 -v
+GOEXPERIMENT=simd go test ./nlp ./format/gguf -run 'Mamba2ScanChannels|KQuantAMXF32Prefill'
+```
+
+Repeat the [six-model score comparison](#m2-panel-packing) with
+SIMD and cgo enabled on both revisions. All 30 greedy winners
+matched the parent. Of the 30 complete vectors, 24 matched bit
+for bit. FP32 accumulation changed Gemma 3 and Nano scores at
+17, 33 and 65 inputs. Maximum softmax total variation was below
+0.003137 on Gemma 3 and 0.000241 on Nano. This check covers the
+listed prompts and cannot establish identical longer generations.
