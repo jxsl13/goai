@@ -1,0 +1,132 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryKNN/short/fit-12         	    1467	     79675 ns/op	  152968 B/op	      21 allocs/op
+BenchmarkBinaryKNN/short/predict-12     	    1880	     65034 ns/op	    1321 B/op	       4 allocs/op
+BenchmarkBinaryKNN/word/fit-12          	     332	    360873 ns/op	  296250 B/op	       9 allocs/op
+BenchmarkBinaryKNN/word/predict-12      	     223	    537661 ns/op	    2253 B/op	       4 allocs/op
+BenchmarkBinaryKNN/tail/fit-12          	     690	    168803 ns/op	  369099 B/op	      23 allocs/op
+BenchmarkBinaryKNN/tail/predict-12      	    1063	    108323 ns/op	    1545 B/op	       4 allocs/op
+BenchmarkBinaryKNN/dense/fit-12         	     325	    350636 ns/op	 1202443 B/op	      23 allocs/op
+BenchmarkBinaryKNN/dense/predict-12     	     327	    362084 ns/op	    4018 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12        	      10	  11443425 ns/op	 2334451 B/op	    1091 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12    	       3	  37116722 ns/op	    3608 B/op	      16 allocs/op
+BenchmarkBinaryKNN/image/fit-12         	     213	    555775 ns/op	 1724556 B/op	      23 allocs/op
+BenchmarkBinaryKNN/image/predict-12     	     304	    391579 ns/op	    2188 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12          	     170	    714403 ns/op	 2224392 B/op	      23 allocs/op
+BenchmarkBinaryKNN/wide/predict-12      	     253	    436600 ns/op	    2403 B/op	       4 allocs/op
+BenchmarkBinaryKNN/largeK/fit-12        	   21718	      5395 ns/op	   16648 B/op	       6 allocs/op
+BenchmarkBinaryKNN/largeK/predict-12    	      63	   1825314 ns/op	    6971 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryKNN/short/fit-12         	    1436	     78294 ns/op	  152972 B/op	      21 allocs/op
+BenchmarkBinaryKNN/short/predict-12     	    1911	     61528 ns/op	    1365 B/op	       4 allocs/op
+BenchmarkBinaryKNN/word/fit-12          	    1918	     63004 ns/op	   65937 B/op	      10 allocs/op
+BenchmarkBinaryKNN/word/predict-12      	     698	    169410 ns/op	    2201 B/op	       4 allocs/op
+BenchmarkBinaryKNN/tail/fit-12          	    1454	     82559 ns/op	   59791 B/op	      10 allocs/op
+BenchmarkBinaryKNN/tail/predict-12      	    1327	     88882 ns/op	    1284 B/op	       4 allocs/op
+BenchmarkBinaryKNN/dense/fit-12         	    1183	     99792 ns/op	  164237 B/op	      10 allocs/op
+BenchmarkBinaryKNN/dense/predict-12     	     514	    230667 ns/op	    2189 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12        	     693	    154917 ns/op	  295309 B/op	      10 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12    	     626	    190120 ns/op	    1164 B/op	       4 allocs/op
+BenchmarkBinaryKNN/image/fit-12         	     962	    124089 ns/op	  246157 B/op	      10 allocs/op
+BenchmarkBinaryKNN/image/predict-12     	     718	    165683 ns/op	    1161 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12          	     751	    147603 ns/op	  278924 B/op	      10 allocs/op
+BenchmarkBinaryKNN/wide/predict-12      	     663	    178694 ns/op	    1162 B/op	       4 allocs/op
+BenchmarkBinaryKNN/largeK/fit-12        	    2451	     49083 ns/op	   49549 B/op	      10 allocs/op
+BenchmarkBinaryKNN/largeK/predict-12    	    1135	    103264 ns/op	     783 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryKNN/short/fit-12         	    1465	     77692 ns/op	  152968 B/op	      21 allocs/op
+BenchmarkBinaryKNN/short/predict-12     	    1896	     62386 ns/op	    1259 B/op	       4 allocs/op
+BenchmarkBinaryKNN/word/fit-12          	    1933	     62452 ns/op	   65934 B/op	      10 allocs/op
+BenchmarkBinaryKNN/word/predict-12      	     708	    168547 ns/op	    2208 B/op	       4 allocs/op
+BenchmarkBinaryKNN/tail/fit-12          	    1440	     82619 ns/op	   59790 B/op	      10 allocs/op
+BenchmarkBinaryKNN/tail/predict-12      	    1324	     88877 ns/op	    1284 B/op	       4 allocs/op
+BenchmarkBinaryKNN/dense/fit-12         	    1190	     99726 ns/op	  164238 B/op	      10 allocs/op
+BenchmarkBinaryKNN/dense/predict-12     	     518	    230518 ns/op	    2189 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12        	     708	    154431 ns/op	  295310 B/op	      10 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12    	     626	    190643 ns/op	    1164 B/op	       4 allocs/op
+BenchmarkBinaryKNN/image/fit-12         	     967	    123951 ns/op	  246157 B/op	      10 allocs/op
+BenchmarkBinaryKNN/image/predict-12     	     717	    166300 ns/op	    1161 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12          	     704	    149806 ns/op	  278925 B/op	      10 allocs/op
+BenchmarkBinaryKNN/wide/predict-12      	     661	    181696 ns/op	    1162 B/op	       4 allocs/op
+BenchmarkBinaryKNN/largeK/fit-12        	    2478	     47950 ns/op	   49549 B/op	      10 allocs/op
+BenchmarkBinaryKNN/largeK/predict-12    	    1141	    102265 ns/op	     782 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryKNN/short/fit-12         	    1426	     77871 ns/op	  152972 B/op	      21 allocs/op
+BenchmarkBinaryKNN/short/predict-12     	    1878	     63066 ns/op	    1260 B/op	       4 allocs/op
+BenchmarkBinaryKNN/word/fit-12          	     334	    354517 ns/op	  296248 B/op	       9 allocs/op
+BenchmarkBinaryKNN/word/predict-12      	     223	    535186 ns/op	    2277 B/op	       4 allocs/op
+BenchmarkBinaryKNN/tail/fit-12          	     715	    159138 ns/op	  369102 B/op	      23 allocs/op
+BenchmarkBinaryKNN/tail/predict-12      	    1146	    102753 ns/op	    1503 B/op	       4 allocs/op
+BenchmarkBinaryKNN/dense/fit-12         	     331	    350810 ns/op	 1202443 B/op	      23 allocs/op
+BenchmarkBinaryKNN/dense/predict-12     	     326	    358745 ns/op	    4023 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12        	      10	  10714121 ns/op	 2334400 B/op	    1091 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12    	       4	  28160844 ns/op	    2994 B/op	      13 allocs/op
+BenchmarkBinaryKNN/image/fit-12         	     198	    586168 ns/op	 1724554 B/op	      23 allocs/op
+BenchmarkBinaryKNN/image/predict-12     	     362	    328801 ns/op	    2022 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12          	     184	    628176 ns/op	 2224395 B/op	      23 allocs/op
+BenchmarkBinaryKNN/wide/predict-12      	     294	    405345 ns/op	    2229 B/op	       4 allocs/op
+BenchmarkBinaryKNN/largeK/fit-12        	   21244	      5535 ns/op	   16648 B/op	       6 allocs/op
+BenchmarkBinaryKNN/largeK/predict-12    	      63	   1795446 ns/op	    6445 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryKNN/short/fit-12         	    1440	     78563 ns/op	  152976 B/op	      21 allocs/op
+BenchmarkBinaryKNN/short/predict-12     	    1833	     63326 ns/op	    1388 B/op	       4 allocs/op
+BenchmarkBinaryKNN/word/fit-12          	     332	    356598 ns/op	  296248 B/op	       9 allocs/op
+BenchmarkBinaryKNN/word/predict-12      	     223	    537229 ns/op	    2277 B/op	       4 allocs/op
+BenchmarkBinaryKNN/tail/fit-12          	     698	    161428 ns/op	  369100 B/op	      23 allocs/op
+BenchmarkBinaryKNN/tail/predict-12      	    1143	    103698 ns/op	    1504 B/op	       4 allocs/op
+BenchmarkBinaryKNN/dense/fit-12         	     330	    351421 ns/op	 1202444 B/op	      23 allocs/op
+BenchmarkBinaryKNN/dense/predict-12     	     330	    357185 ns/op	    4001 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12        	      10	  10863450 ns/op	 2334568 B/op	    1092 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12    	       4	  28667406 ns/op	    3082 B/op	      14 allocs/op
+BenchmarkBinaryKNN/image/fit-12         	     193	    601711 ns/op	 1724558 B/op	      23 allocs/op
+BenchmarkBinaryKNN/image/predict-12     	     360	    329880 ns/op	    2027 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12          	     184	    631925 ns/op	 2224394 B/op	      23 allocs/op
+BenchmarkBinaryKNN/wide/predict-12      	     291	    407291 ns/op	    2240 B/op	       4 allocs/op
+BenchmarkBinaryKNN/largeK/fit-12        	   21189	      5562 ns/op	   16648 B/op	       6 allocs/op
+BenchmarkBinaryKNN/largeK/predict-12    	      64	   1805515 ns/op	    6872 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryKNN/short/fit-12         	    1431	     80188 ns/op	  152972 B/op	      21 allocs/op
+BenchmarkBinaryKNN/short/predict-12     	    1878	     62905 ns/op	    1260 B/op	       4 allocs/op
+BenchmarkBinaryKNN/word/fit-12          	    1938	     61254 ns/op	   65937 B/op	      10 allocs/op
+BenchmarkBinaryKNN/word/predict-12      	     702	    169221 ns/op	    2192 B/op	       4 allocs/op
+BenchmarkBinaryKNN/tail/fit-12          	    1437	     82750 ns/op	   59790 B/op	      10 allocs/op
+BenchmarkBinaryKNN/tail/predict-12      	    1328	     88539 ns/op	    1284 B/op	       4 allocs/op
+BenchmarkBinaryKNN/dense/fit-12         	    1174	     99813 ns/op	  164237 B/op	      10 allocs/op
+BenchmarkBinaryKNN/dense/predict-12     	     512	    231504 ns/op	    2200 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12        	     708	    155222 ns/op	  295310 B/op	      10 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12    	     624	    190642 ns/op	    1164 B/op	       4 allocs/op
+BenchmarkBinaryKNN/image/fit-12         	     963	    124505 ns/op	  246157 B/op	      10 allocs/op
+BenchmarkBinaryKNN/image/predict-12     	     718	    166805 ns/op	    1161 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12          	     722	    148306 ns/op	  278926 B/op	      10 allocs/op
+BenchmarkBinaryKNN/wide/predict-12      	     664	    183229 ns/op	    1162 B/op	       4 allocs/op
+BenchmarkBinaryKNN/largeK/fit-12        	    2419	     49732 ns/op	   49549 B/op	      10 allocs/op
+BenchmarkBinaryKNN/largeK/predict-12    	    1120	    109065 ns/op	     785 B/op	       4 allocs/op
+PASS
