@@ -15,6 +15,59 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Token loss and logit gradients on Apple M2 Pro, 2026-12-31
+
+The 64 × 128256 FP32 GRPO profile showed two full vocabulary exponential
+passes, one for token scoring and one for the logit gradient.
+`nn.TokenLogProbsAndGrad` finishes each row with supplied token weights.
+`nn.TokenLossAndGrad` runs a scalar objective on a private tape and
+uses its score gradients as weights. Both return detached results.
+The host path stores exponentials directly in the eventual logit gradient.
+At 64 × 128256 the GRPO call allocated 32.84 MB, essentially the same
+as the original tape. The dense gradient alone occupies 32.83 MB.
+
+A negative infinity near the start of a row also forced the default
+ARM64 kernel to evaluate almost all remaining exponentials serially.
+The FP32 path now bounds the shifted exponent below at −700. Its
+exponential and all smaller values round to positive zero in FP32.
+The FP64 path retains its original range check.
+
+Median milliseconds on eight workers for scoring, GRPO loss and the
+dense logit gradient from existing logits. Padded rows have 64 unused
+values. Masked rows set one of the first two logits to negative infinity,
+always keeping the target finite. PyTorch 2.12.1 used the faster median
+of log-softmax with gather and unreduced cross entropy, both with autograd.
+
+| Tokens × vocabulary | Layout | Previous tape | New tape | TokenLossAndGrad | PyTorch |
+|---|---|---:|---:|---:|---:|
+| 32 × 4096 | Dense | 0.229 | 0.227 | 0.171 | 0.276 |
+| 32 × 4096 | Padded | 0.227 | 0.230 | 0.164 | 0.294 |
+| 32 × 4096 | Masked | 0.415 | 0.228 | 0.163 | 0.273 |
+| 128 × 32000 | Dense | 3.109 | 3.080 | 2.145 | 1.752 |
+| 128 × 32000 | Padded | 3.093 | 3.112 | 2.081 | 1.879 |
+| 128 × 32000 | Masked | 7.877 | 3.085 | 2.060 | 1.725 |
+| 64 × 128256 | Dense | 6.035 | 6.042 | 4.039 | 3.352 |
+| 64 × 128256 | Padded | 6.035 | 6.109 | 4.006 | 3.683 |
+| 64 × 128256 | Masked | 15.680 | 5.993 | 3.946 | 3.363 |
+
+GoAI led the three 4096-vocabulary GRPO cases and PyTorch led both
+larger sizes. On one worker masked 64 × 128256 GRPO took 116.04 ms
+before, 25.86 ms with the new API and 19.75 ms in PyTorch.
+For fixed weights on eight workers, masked 64 × 128256 fell from 16.04
+to 4.21 ms against PyTorch at 3.22 ms. Across all 18 fixtures, scores
+or loss and every gradient element matched the previous default GoAI
+binary byte for byte. Maximum absolute differences in the dense gradient
+against PyTorch were 9.12e-6 for fixed weights and 1.37e-7 for GRPO.
+
+Keep `nn/logprobs_training_bench_test.go` on baseline fb556f95d and
+this revision. Build the nn test binaries with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn` both with and without
+`GOEXPERIMENT=simd`. From the repository root run
+`python3 internal/benchcompare/token_direct_compare.py` with absolute
+paths in order before, after, SIMD before, SIMD after. Eight alternating
+rounds measure four calls per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-token-direct-training-20261231/timings.csv)
+
 ## One-pass preference training on Apple M2 Pro, 2026-12-31
 
 For a terminal preference objective, `nn.KTOAndGrad` returns the loss

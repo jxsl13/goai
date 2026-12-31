@@ -65,7 +65,7 @@ func TestExpSumRoundedF32(t *testing.T) {
 		row[i] = float32(i*1237%3001-3000) / 31
 	}
 	row[0], row[1], row[2] = 0, math.Float32frombits(1<<31), -math.SmallestNonzeroFloat32
-	edge := []float32{-1, -2, -700, -750, 0, 4, float32(math.Inf(-1)), float32(math.Inf(1)), float32(math.NaN())}
+	edge := []float32{-1, -2, -700, -750, -math.MaxFloat32, -103, float32(math.Inf(-1)), -0.5, -1000, -104, 0, 4, float32(math.Inf(-1)), float32(math.Inf(1)), float32(math.NaN())}
 	same := func(a, b float64) bool {
 		return math.Float64bits(a) == math.Float64bits(b) || math.IsNaN(a) && math.IsNaN(b)
 	}
