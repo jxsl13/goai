@@ -128,6 +128,14 @@ func TestDenseNemotronHMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Only the middle layer stores keys and values, one 64-wide KV head.
+	// One active history is retained alongside the state matrix. The
+	// second history is scratch for the next chunk.
+	const history = 2 * (32 + 2*2*128) * 4
+	const state = 32 * 128 * 4
+	if m.StatePerStream != state+2*history || m.singleHistory != state+history ||
+		m.stateBytes(1) != 2*state+3*history {
+		t.Fatalf("Nemotron-H recurrent bytes: live %d, snapshot %d", m.StatePerStream, m.singleHistory)
+	}
 	if m.architecture != "nemotron_h" || m.Batchable || m.TrainedContext != 64 || m.StatePerStream == 0 || m.KVBytes(false) != 2*64*2 {
 		t.Fatalf("unexpected Nemotron-H memory profile: %+v", m)
 	}

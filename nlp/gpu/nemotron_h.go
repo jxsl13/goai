@@ -21,6 +21,7 @@ type metalNemotronH struct {
 	zero              growBuffer
 	widths            [4]int
 	position, history int
+	snapshotBytes     int64
 	failed            bool
 }
 
@@ -33,9 +34,10 @@ type metalNemotronLayer struct {
 }
 
 type metalNemotronMixer struct {
-	in, out linear
-	args    gpudecode.Mamba2Buffers
-	shape   gpudecode.Mamba2Geometry
+	in, out                    linear
+	stateFloats, historyFloats int
+	args                       gpudecode.Mamba2Buffers
+	shape                      gpudecode.Mamba2Geometry
 }
 
 type metalNemotronAttention struct {
@@ -113,7 +115,7 @@ func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return nil, err
 	}
 	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = storage, w.Embedding, !layout.packed
-	m := &metalNemotronH{decoder: d, layers: make([]metalNemotronLayer, len(w.Layers)), widths: layout.widths}
+	m := &metalNemotronH{decoder: d, layers: make([]metalNemotronLayer, len(w.Layers)), widths: layout.widths, snapshotBytes: memory.singleHistory}
 	mk := d.mkBuf(&err)
 	makeKV := d.mkKVBuf(mk, &err)
 	upload := d.loadMappedProjection(mapWeight, &err)
@@ -154,12 +156,13 @@ func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 				break
 			}
 			inner := v.Heads * v.HeadWidth
-			conv := inner + 2*v.Groups*v.StateWidth
+			state, history := inner*v.StateWidth, (v.Taps-1)*(inner+2*v.Groups*v.StateWidth)
 			layer.mixer = &metalNemotronMixer{
 				in: upload(v.In), out: upload(v.Out),
+				stateFloats: state, historyFloats: history,
 				shape: gpudecode.Mamba2Geometry{Heads: v.Heads, HeadWidth: v.HeadWidth, Groups: v.Groups, Taps: v.Taps, Epsilon: v.Epsilon},
 				args: gpudecode.Mamba2Buffers{Filter: vector(v.Filter), Bias: vector(v.Bias),
-					History: zero((v.Taps - 1) * conv), NextHistory: zero((v.Taps - 1) * conv), State: zero(inner * v.StateWidth),
+					History: zero(history), NextHistory: zero(history), State: zero(state),
 					Decay: vector(v.A), Skip: vector(v.Skip), DeltaBias: vector(v.DeltaBias), Gain: vector(v.Gain)},
 			}
 		case l.Attention != nil:
@@ -210,6 +213,7 @@ func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		d.Release()
 		return nil, err
 	}
+	d.nemotronH = m
 	d.eager = &generation.EagerDecode{Vocab: cfg.Vocab, Context: limit, Step: m.step, Close: func() error {
 		for i := range m.scratch {
 			m.scratch[i].release()
@@ -234,11 +238,11 @@ func loadNemotronHMetalWeights(raw *gguf.RawFileHandle) (nlp.QuantModel, nemotro
 }
 
 type nemotronHMetalLayout struct {
-	heads, kvHeads, hidden int
-	totalKVHeads           int
-	stateBytes             int64
-	packed                 bool
-	widths                 [4]int
+	heads, kvHeads, hidden    int
+	totalKVHeads              int
+	stateBytes, snapshotBytes int64
+	packed                    bool
+	widths                    [4]int
 }
 
 func nemotronHMetalLayoutFor(w nemotronh.Weights) nemotronHMetalLayout {
@@ -255,7 +259,10 @@ func nemotronHMetalLayoutFor(w nemotronh.Weights) nemotronHMetalLayout {
 			conv := int64(inner) + 2*int64(mixer.Groups)*int64(mixer.StateWidth)
 			layout.hidden = max(layout.hidden, inner)
 			layout.widths[0] = max(layout.widths[0], mixer.In.Out)
-			layout.stateBytes += 4 * (2*int64(mixer.Taps-1)*conv + int64(inner)*int64(mixer.StateWidth))
+			history := int64(mixer.Taps-1) * conv
+			state := int64(inner) * int64(mixer.StateWidth)
+			layout.stateBytes += 4 * (state + 2*history)
+			layout.snapshotBytes += 4 * (state + history)
 		}
 		if layer.FFN != nil {
 			layout.hidden = max(layout.hidden, layer.FFN.Up.Out)
@@ -478,6 +485,10 @@ func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout
 	m := newMemoryProfile(raw, len(w.Layers))
 	m.TrainedContext = w.Context
 	m.StatePerStream = layout.stateBytes
+	// A prompt snapshot uses one signed 32-bit Metal allocation.
+	if layout.snapshotBytes <= math.MaxInt32 {
+		m.singleHistory = layout.snapshotBytes
+	}
 	if w.HeadDim < 1 || layout.heads > math.MaxInt32/w.HeadDim {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Nemotron-H memory geometry")
 	}
@@ -508,4 +519,53 @@ func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout
 		m.ScratchPerRow += 4 * int64(width)
 	}
 	return m, nil
+}
+
+// copyPromptState moves only the recurrent state. Attention appends to
+// existing KV, so its prefix remains valid until a shorter restart.
+func (m *metalNemotronH) copyPromptState(data buffer, pos int, restore bool) error {
+	if data == nil || pos <= 0 || pos > m.position || (!restore && (pos != m.position || m.failed)) {
+		return fmt.Errorf("nlp/gpu: invalid Nemotron-H checkpoint at %d", pos)
+	}
+	r, err := m.decoder.ops.newRecorder()
+	if err != nil {
+		return err
+	}
+	defer r.Free()
+	offset := 0
+	move := func(b buffer, n int) error {
+		start := offset
+		offset += n
+		if restore {
+			return r.Blit(data, start, b, 0, n)
+		}
+		return r.Blit(b, 0, data, start, n)
+	}
+	for i := range m.layers {
+		mix := m.layers[i].mixer
+		if mix == nil {
+			continue
+		}
+		// History buffers alternate once per chunk, independent of token parity.
+		history := mix.args.History
+		if m.history != 0 {
+			history = mix.args.NextHistory
+		}
+		if err := move(mix.args.State, mix.stateFloats); err != nil {
+			return err
+		}
+		if err := move(history, mix.historyFloats); err != nil {
+			return err
+		}
+	}
+	if err := r.Finish(); err != nil {
+		if restore {
+			m.failed = true
+		}
+		return err
+	}
+	if restore {
+		m.position, m.failed = pos, false
+	}
+	return nil
 }

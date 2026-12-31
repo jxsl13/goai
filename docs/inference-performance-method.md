@@ -2215,6 +2215,15 @@ Compare complete output and response time in both cases.
      duration and include provisional runs in launch totals.
      [Repeatable drift checks](perf-notes-calibration.md#repeatable-drift-checks-for-screened-output-heads).
 
+215. For a recurrent model, generate multiple tokens before testing
+     prompt reuse. A one-token reply can leave its logits resident
+     and conceal a missing checkpoint. Vary chunk boundaries and
+     odd and even decode counts independently. Compare all logits
+     after restoration, force a restart by editing an earlier token,
+     and test the snapshot budget at its exact size and one byte
+     below. Include snapshot memory and the first save in the report.
+     [Nemotron-H prompt checkpoints](nvidia-models.md#nemotron-h-prompt-checkpoints).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

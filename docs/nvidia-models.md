@@ -420,3 +420,79 @@ keeps the existing measured cache policy.
 go test ./nlp/gpu -run 'TestBatchedNemotronMetal|TestMetalContiguousLimitAcrossSlots' -v
 go run ./cmd/gollama -m "$GOAI_TEST_NEMOTRON_MINI_4B" -np 4 -c 2048 --calibrate off
 ```
+
+## Nemotron-H prompt checkpoints
+
+On single-slot Metal, generating several tokens advances Mamba-2
+past the original prompt. To resume, the scheduler saves one
+device-side checkpoint just before sampling the last prompt token.
+It contains the state matrices and the active convolution history.
+The two history buffers alternate once per chunk. Select the live
+buffer at each copy because the number of tokens does not identify it.
+The attention KV for the matching prefix remains in the slot.
+
+A repeat, an edit of only the final token or an extension can reuse
+the saved prefix. A match with the live state can be longer. An edit
+inside the saved prefix requires a fresh pass. A new checkpoint
+replaces the old one. A failed restore falls back to position zero.
+Disable snapshots with `--ctx-checkpoints 0` or `--cache-ram 0`.
+A request with `cache_prompt=false` bypasses reuse.
+
+| Checkpoint | Live state bytes | Additional snapshot bytes |
+| --- | ---: | ---: |
+| Nano 4B Q4_K_M | 87,478,272 | 85,026,816 |
+| Lightning 30B-A3B Q4_0 | 51,625,984 | 49,930,240 |
+
+The memory planner reserves space for one snapshot. The scheduler
+allocates it on demand when the prompt cache budget permits.
+A snapshot above the signed 32-bit Metal allocation limit is skipped.
+
+### Reproduce the timing comparison
+
+Use the [Nano checkpoint](#reproduce-nano-4b-on-apple-silicon)
+and [Lightning checkpoint](perf-notes-gguf-coverage.md#nemotron-h-hybrid-text-decoding)
+on M2 Pro. Run one slot at context 2048 with speculation, calibration
+and projector disabled. Keep prompt reuse enabled. Cycle the IDs of
+the word-count prompt from the Nano benchmark and request eight
+greedy tokens per call with EOS suppressed and repeat penalty one.
+Run the original prompt, a repeat, the same prompt with its final
+ID replaced by the second ID of “The capital of France is Paris.”
+and the edited prompt with caching disabled. Check cached tokens
+in the usage response. Measure HTTP time to first nonempty text.
+
+For Nano, launch parent `b2f5ddfe1`, revision and llama-server
+10566, then reverse the order. For Lightning, run revision, parent,
+parent, revision. Each process runs two sweeps after an uncached
+warmup. These are medians of four requests per configuration, in
+milliseconds to first nonempty text.
+
+| Model | Tokens | Request | Parent | Revision | llama-server |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Nano | 32 | Repeat | 125.00 | 20.86 | 67.32 |
+| Nano | 128 | Repeat | 262.10 | 20.54 | 66.99 |
+| Nano | 512 | Repeat | 861.26 | 20.55 | 67.15 |
+| Nano | 1024 | Repeat | 1748.78 | 20.45 | 67.51 |
+| Nano | 1024 | Last ID changed | 1742.50 | 20.37 | 67.86 |
+| Nano | 1024 | Cache disabled | 1741.95 | 1747.77 | 2409.17 |
+| Lightning | 32 | Repeat | 185.00 | 20.74 | — |
+| Lightning | 128 | Repeat | 286.68 | 21.42 | — |
+| Lightning | 256 | Repeat | 457.38 | 21.30 | — |
+| Lightning | 256 | Last ID changed | 454.75 | 21.19 | — |
+| Lightning | 256 | Cache disabled | 456.30 | 453.63 | — |
+
+The revision reused N−1 rows on repeats and last-ID edits. The
+parent reused zero and llama-server reused N−4. The comparison
+includes these differences in cache policy. The first 512-token
+Nano pass including the save took 869.00 ms versus 863.22 ms on
+the parent. The 1,024-token repeat completed all eight tokens in
+147.08 ms versus 1,875.29 ms on the parent. The gain depends on
+prefix reuse.
+
+Completion text agreed across configurations for all 192 Nano and
+96 Lightning requests. A separate Nano run checked eight greedy IDs
+against fresh generation at 33, 128, 513 and 1,024 input tokens.
+Repeats, final-token edits and seven-token extensions hit the saved
+prefix. Changing the last eight tokens forced fresh prefill.
+All 128 output IDs matched. Run the synthetic dense and routed
+checks, including failed saves and restores, with
+`go test ./nlp/gpu -run 'TestNemotronH(PromptCheckpoint|CheckpointFailure)' -v`.

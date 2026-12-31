@@ -3,6 +3,9 @@ package gpu
 // promptSnapshotBytes is the recurrent state copied for one prompt
 // checkpoint. Dense attention reuses the slot's KV without a snapshot.
 func (d *Decoder) promptSnapshotBytes() int64 {
+	if d.nemotronH != nil {
+		return d.nemotronH.snapshotBytes
+	}
 	if d.qwen35 == nil {
 		return 0
 	}
