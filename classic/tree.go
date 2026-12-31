@@ -158,18 +158,18 @@ type cartBuilder struct {
 	goLeft  []uint8   // 1 for a sample in the left child, 0 for the right child
 	totCnt  []int     // reused class-count buffer (len nClasses); classification only
 	leftCnt []int     // reused running left-count buffer (len nClasses); classification only
+	delta   []float64 // delta[c] = clogc[c+1] - clogc[c]
 	clogc   []float64 // Entropy only: clogc[c] = c·ln c cache (counts are integers), so a
 	// node's weighted entropy is clogc[n] − Σ clogc[countₖ] with no per-split math.Log.
-	sweepVals []float64 // sweep scratch: a node's feature values in sorted order (len n)
-	// per-worker twins of the two sweep scratches, for the parallel feature scan.
-	sweepValsW [][]float64
-	leftCntW   [][]int
-	partW      [][]int
-	allFeats   []int      // reused ascending [0..d) for the all-features split path
-	featPool   []int      // reused pool for feature subsampling (maxFeatures>0)
-	featSub    []int      // reused subsample result (maxFeatures>0)
-	sortBuf    []int      // reused per-feature sort scratch for the subsampled path
-	nodeSlab   []cartNode // current node chunk; see newNode
+	codes [][]uint16 // optional exact tie codes by feature and sample
+	// Per-worker counts and stable partition space.
+	leftCntW [][]int
+	partW    [][]int
+	allFeats []int      // reused ascending [0..d) for the all-features split path
+	featPool []int      // reused pool for feature subsampling (maxFeatures>0)
+	featSub  []int      // reused subsample result (maxFeatures>0)
+	sortBuf  []int      // reused per-feature sort scratch for the subsampled path
+	nodeSlab []cartNode // current node chunk; see newNode
 	// radix-sort scratch (reused): keys = order-preserving u64 of the feature value,
 	// tmpI/tmpK = ping-pong buffers for the 8-pass LSD radix (replaces the sort.Slice
 	// closure sort — the split-search's dominant cost).
@@ -186,7 +186,7 @@ type cartBuilder struct {
 // cartScratch is the subsampled builder's working memory, recycled ACROSS trees. Recycling it
 // is exactly as safe as the reuse the builder already does across the nodes of one tree: every
 // buffer here is fully written before it is read at each node — keyByID and radixKeys are
-// filled from the node's order, sweepVals from its feature values, leftCnt is zeroed at the top
+// filled from the node's order, leftCnt is zeroed at the top
 // of each sweep, totCnt is recomputed per node — which is what already lets one tree share them
 // between thousands of nodes. Nothing distinguishes the first node of a new tree from the
 // hundredth node of the old one.
@@ -199,7 +199,6 @@ type cartScratch struct {
 	radixKeys         []uint64
 	radixTmpI         []int
 	radixTmpK         []uint64
-	sweepVals         []float64
 	keyByID           []float64
 	featPool, featSub []int
 	idxBuf            []int
@@ -207,7 +206,7 @@ type cartScratch struct {
 	leftCnt           []int
 	// clogc[c] = c·ln c, and its entries do NOT depend on n — a table built for a bigger
 	// tree stays exactly right for a smaller one, so it is only ever extended.
-	clogc []float64
+	clogc, delta []float64
 }
 
 var cartScratchPool sync.Pool
@@ -259,13 +258,12 @@ func (b *cartBuilder) initIdx(n int) {
 	if b.ranks == nil {
 		sc.radixTmpK = grownTo(sc.radixTmpK, n)
 	}
-	sc.sweepVals = grownTo(sc.sweepVals, n)
 	sc.keyByID = grownTo(sc.keyByID, n)
 	sc.featPool = grownTo(sc.featPool, len(b.x[0]))
 	sc.featSub = grownTo(sc.featSub, b.cfg.maxFeatures)
 	b.featPool, b.featSub = sc.featPool, sc.featSub
 	b.sortBuf, b.radixKeys, b.radixTmpI = sc.sortBuf, sc.radixKeys, sc.radixTmpI
-	b.radixTmpK, b.sweepVals, b.keyByID = sc.radixTmpK, sc.sweepVals, sc.keyByID
+	b.radixTmpK, b.keyByID = sc.radixTmpK, sc.keyByID
 	b.buildCLogC(n)
 }
 
@@ -287,27 +285,20 @@ func (b *cartBuilder) buildCLogC(n int) {
 	if b.regression || b.cfg.criterion != Entropy {
 		return
 	}
+	// Forest workers can reuse both tables across bootstrap samples.
 	sc := b.scratch
-	if sc == nil { // presort path: no pooled scratch
-		b.clogc = make([]float64, n+1)
-		for c := 1; c <= n; c++ {
-			b.clogc[c] = float64(c) * math.Log(float64(c))
-		}
-		return
+	if sc == nil {
+		sc = &cartScratch{}
 	}
-	// Extend only. c·ln c does not depend on n, so entries a previous, larger tree filled
-	// are already the values this one needs, and the O(n) log sweep is paid once per pool
-	// entry rather than once per tree.
-	if from := len(sc.clogc); from < n+1 {
-		sc.clogc = append(sc.clogc, make([]float64, n+1-from)...)
-		if from < 1 {
-			from = 1
-		}
-		for c := from; c <= n; c++ {
+	if from := len(sc.delta); from < n {
+		sc.clogc = append(sc.clogc, make([]float64, n+1-len(sc.clogc))...)
+		sc.delta = append(sc.delta, make([]float64, n-from)...)
+		for c := from + 1; c <= n; c++ {
 			sc.clogc[c] = float64(c) * math.Log(float64(c))
+			sc.delta[c-1] = sc.clogc[c] - sc.clogc[c-1]
 		}
 	}
-	b.clogc = sc.clogc
+	b.clogc, b.delta = sc.clogc[:n+1], sc.delta[:n]
 }
 
 // initColumns argsorts every feature once and allocates the reusable scratch the
@@ -400,15 +391,18 @@ func (b *cartBuilder) radixByFeature(order []int, ff int) {
 	//perfscan:ignore PS3044 already-fused single-scan histogram (classifyCounts); optimal
 	for p := range 8 {
 		shift := uint(p * 8)
-		count := hist[p]
+		count := &hist[p]
 		if count[(srcK[0]>>shift)&0xff] == n {
 			continue // every key in one bucket: this pass is the identity
 		}
 		sum := 0
-		for i := range count {
-			c := count[i]
-			count[i] = sum
-			sum += c
+		// Form four exclusive offsets before advancing the running
+		// bucket position. Counts sum to n, so integer grouping is exact.
+		for i := 0; i < 256; i += 4 {
+			c0, c1, c2, c3 := count[i], count[i+1], count[i+2], count[i+3]
+			count[i], count[i+1] = sum, sum+c0
+			count[i+2], count[i+3] = sum+c0+c1, sum+c0+c1+c2
+			sum += (c0 + c1) + (c2 + c3)
 		}
 		for i, u := range srcK {
 			bkt := (u >> shift) & 0xff
@@ -432,20 +426,20 @@ func (b *cartBuilder) radixByFeature(order []int, ff int) {
 //perfscan:ignore PS3058 buildIdx docstring region; classic fit already swept
 func (b *cartBuilder) initColumns(n, d int) {
 	b.cols = make([][]int, d)
+	b.codes = make([][]uint16, d)
 	base := make([]int, n*d)
 	workers := min(d, runtime.GOMAXPROCS(0))
 	if len(base) < treeSplitParWork {
 		workers = 1
 	}
-	b.sweepValsW = make([][]float64, workers)
+
 	b.leftCntW = make([][]int, workers)
 	b.partW = make([][]int, workers)
 	for i := range workers {
-		b.sweepValsW[i] = make([]float64, n)
 		b.leftCntW[i] = make([]int, b.nClasses)
 		b.partW[i] = make([]int, n)
 	}
-	b.sweepVals, b.leftCnt, b.part = b.sweepValsW[0], b.leftCntW[0], b.partW[0]
+	b.leftCnt, b.part = b.leftCntW[0], b.partW[0]
 	b.goLeft = make([]uint8, n)
 	if !b.regression {
 		b.totCnt = make([]int, b.nClasses)
@@ -457,7 +451,7 @@ func (b *cartBuilder) initColumns(n, d int) {
 	parallel.Rows(sortWorkers, func(lo, hi int) {
 		sorter := cartBuilder{x: b.x, ranks: b.ranks, sample: b.sample}
 		if n < treeRadixCutoff {
-			sorter.keyByID = b.sweepValsW[lo]
+			sorter.keyByID = make([]float64, n)
 		} else {
 			sorter.radixTmpI = b.partW[lo]
 			sorter.radixKeys = make([]uint64, n)
@@ -472,6 +466,7 @@ func (b *cartBuilder) initColumns(n, d int) {
 			}
 			sorter.radixByFeature(col, f)
 			b.cols[f] = col
+			b.codes[f] = b.tieCodes(col, f)
 		}
 	})
 	b.buildCLogC(n)
@@ -485,23 +480,90 @@ func (b *cartBuilder) initColumns(n, d int) {
 	}
 }
 
-// partition splits the node range [start,end) of every feature column into
-// left|right in place (stable), by the chosen (feat, thr) test, and returns the
-// left/right boundary mid. After it returns, cols[f][start:mid] holds the left
-// child's samples sorted by f, and cols[f][mid:end] the right child's — for all
-// f — so recursion just re-uses the sub-ranges.
-func (b *cartBuilder) partition(start, end, feat int, thr float64) int {
+// Exact runs are worth encoding when at least one eighth of the
+// column repeats. Require a strict gap between distinct values so the
+// same codes remain valid after any stable partition. In particular,
+// a chain of near ties can become separable when its middle disappears.
+func (b *cartBuilder) tieCodes(order []int, f int) []uint16 {
+	n := len(order)
+	if n < 8 || n > 1<<16 {
+		return nil
+	}
+	ties := 0
+	prev := b.x[order[0]][f]
+	if math.IsNaN(prev) || math.IsInf(prev, 0) {
+		return nil
+	}
+	for _, id := range order[1:] {
+		x := b.x[id][f]
+		if x == prev {
+			ties++
+		} else if !(x-prev > featureThreshold) || math.IsInf(x, 0) {
+			return nil
+		}
+		prev = x
+	}
+	if ties < n/8 {
+		return nil
+	}
+	codes := make([]uint16, n)
+	prev = b.x[order[0]][f]
+	var code uint16
+	for _, id := range order {
+		x := b.x[id][f]
+		if x != prev {
+			code++
+			prev = x
+		}
+		codes[id] = code
+	}
+	return codes
+}
+
+// partition stably separates the sorted columns at the winning split.
+// Terminal children only read column zero for their leaf statistics.
+// Skip rewriting the winning column when the left rows form a prefix.
+func (b *cartBuilder) partition(start, end, feat int, thr float64, terminal bool) int {
 	d := len(b.cols)
 	mid := start
-	for _, sample := range b.cols[feat][start:end] {
+	ordered := true
+	for rank, sample := range b.cols[feat][start:end] {
 		var left uint8
 		if b.x[sample][feat] <= thr {
 			left = 1
+			if rank != mid-start {
+				ordered = false
+			}
 		}
 		b.goLeft[sample] = left
 		mid += int(left)
 	}
-	one := func(f int, part []int) {
+	if terminal || max(mid-start, end-mid) < max(b.cfg.minSamplesSplit, 2*b.cfg.minSamplesLeaf) {
+		d = 1
+	}
+	if !ordered {
+		feat = -1
+	}
+	if len(b.partW) > 1 && d > 1 && d*(end-start) >= treeSplitParWork {
+		parallel.Rows(len(b.partW), func(lo, hi int) {
+			for c := lo; c < hi; c++ {
+				f0 := c * d / len(b.partW)
+				f1 := (c + 1) * d / len(b.partW)
+				b.partitionColumns(start, end, feat, f0, f1, b.partW[c])
+			}
+		})
+		return mid
+	}
+	b.partitionColumns(start, end, feat, 0, d, b.part)
+	return mid
+}
+
+// Pass the scratch explicitly so serial nodes need no heap closure.
+func (b *cartBuilder) partitionColumns(start, end, skip, f0, f1 int, part []int) {
+	for f := f0; f < f1; f++ {
+		if f == skip {
+			continue
+		}
 		col := b.cols[f][start:end]
 		left, right := 0, 0
 		for _, sample := range col {
@@ -515,22 +577,6 @@ func (b *cartBuilder) partition(start, end, feat int, thr float64) int {
 		}
 		copy(col[left:], part[:right])
 	}
-	if len(b.partW) > 1 && d > 1 && d*(end-start) >= treeSplitParWork {
-		parallel.Rows(len(b.partW), func(lo, hi int) {
-			for c := lo; c < hi; c++ {
-				f0 := c * d / len(b.partW)
-				f1 := (c + 1) * d / len(b.partW)
-				for f := f0; f < f1; f++ {
-					one(f, b.partW[c])
-				}
-			}
-		})
-		return mid
-	}
-	for f := 0; f < d; f++ {
-		one(f, b.part)
-	}
-	return mid
 }
 
 // allIndices returns the slice [0, 1, …, n-1].
@@ -590,7 +636,7 @@ func (b *cartBuilder) build(start, end, depth int) *cartNode {
 		return node // no admissible split (e.g. constant features)
 	}
 
-	mid := b.partition(start, end, feat, thr)
+	mid := b.partition(start, end, feat, thr, b.cfg.maxDepth >= 0 && depth+1 >= b.cfg.maxDepth)
 	node.leaf = false
 	node.feature = feat
 	node.threshold = thr
@@ -694,7 +740,7 @@ func (b *cartBuilder) bestSplitIdx(idx []int) (feat int, thr float64, ok bool) {
 		order := b.sortBuf[:len(idx)]
 		copy(order, idx)
 		b.radixByFeature(order, f)
-		cost, cut, found := b.sweep(order, f, minLeaf, total)
+		cost, cut, found := b.sweepInto(order, f, minLeaf, total, b.leftCnt, bestCost)
 		if found && cost < bestCost {
 			bestCost = cost
 			feat = f
@@ -705,6 +751,9 @@ func (b *cartBuilder) bestSplitIdx(idx []int) (feat int, thr float64, ok bool) {
 				thr = a
 			}
 			ok = true
+			if b.optimalGini(cost, len(order)) {
+				break
+			}
 		}
 	}
 	return feat, thr, ok
@@ -771,12 +820,12 @@ func (b *cartBuilder) bestSplit(start, end int) (feat int, thr float64, ok bool)
 	// ascending order and takes a new best only on strict <, so the lowest feature wins a tie;
 	// the parallel version keeps that by having each chunk apply the same rule within itself
 	// and then folding the chunks in ascending order with the same strict <.
-	if len(b.sweepValsW) > 1 && len(feats) > 1 && len(feats)*(end-start) >= treeSplitParWork {
+	if len(b.leftCntW) > 1 && len(feats) > 1 && len(feats)*(end-start) >= treeSplitParWork {
 		return b.bestSplitParallel(feats, start, end, minLeaf, total)
 	}
 	for _, f := range feats {
 		order := b.cols[f][start:end]
-		cost, cut, found := b.sweep(order, f, minLeaf, total)
+		cost, cut, found := b.sweepInto(order, f, minLeaf, total, b.leftCnt, bestCost)
 		if found && cost < bestCost {
 			bestCost = cost
 			feat = f
@@ -788,6 +837,9 @@ func (b *cartBuilder) bestSplit(start, end int) (feat int, thr float64, ok bool)
 				thr = a
 			}
 			ok = true
+			if b.optimalGini(cost, len(order)) {
+				break
+			}
 		}
 	}
 	return feat, thr, ok
@@ -805,7 +857,7 @@ const treeSplitParWork = 1 << 14
 // uses — so the chosen split is identical, ties included.
 func (b *cartBuilder) bestSplitParallel(feats []int, start, end, minLeaf int,
 	total []int) (feat int, thr float64, ok bool) {
-	nw := len(b.sweepValsW)
+	nw := len(b.leftCntW)
 	if nw > len(feats) {
 		nw = len(feats)
 	}
@@ -823,7 +875,7 @@ func (b *cartBuilder) bestSplitParallel(feats []int, start, end, minLeaf int,
 			w := winner{cost: math.Inf(1)}
 			for _, f := range feats[f0:f1] {
 				order := b.cols[f][start:end]
-				cost, cut, found := b.sweepInto(order, f, minLeaf, total, b.sweepValsW[c], b.leftCntW[c])
+				cost, cut, found := b.sweepInto(order, f, minLeaf, total, b.leftCntW[c], w.cost)
 				if found && cost < w.cost {
 					a := b.x[order[cut-1]][f]
 					cv := b.x[order[cut]][f]
@@ -832,6 +884,9 @@ func (b *cartBuilder) bestSplitParallel(feats []int, start, end, minLeaf int,
 						t = a
 					}
 					w = winner{cost: cost, feat: f, thr: t, ok: true}
+					if b.optimalGini(cost, len(order)) {
+						break
+					}
 				}
 			}
 			out[c] = w
@@ -846,25 +901,34 @@ func (b *cartBuilder) bestSplitParallel(feats []int, start, end, minLeaf int,
 	return feat, thr, ok
 }
 
-// sweep scans the sorted-by-feature order and returns the minimal weighted child
-// impurity together with the left-child size (cut) achieving it.
-func (b *cartBuilder) sweep(order []int, f, minLeaf int, total []int) (bestCost float64, cut int, found bool) {
-	return b.sweepInto(order, f, minLeaf, total, b.sweepVals, b.leftCnt)
+// Within this range the squared integer counts are exactly representable.
+// A zero Gini cost cannot be improved and later features lose ties.
+func (b *cartBuilder) optimalGini(cost float64, n int) bool {
+	return cost == 0 && !b.regression && b.cfg.criterion == Gini && n <= 1<<26
 }
 
-// sweepInto is sweep with its two scratch buffers supplied, so a parallel feature scan can give
-// every worker its own. The serial caller passes the builder's.
+// Keep the original ordered comparison even for nonfinite values.
+func (b *cartBuilder) nearTie(order []int, f, p int) bool {
+	return b.x[order[p]][f]-b.x[order[p-1]][f] <= featureThreshold
+}
+
+// sweepInto reports only cuts strictly better than the incumbent.
+// Without tie codes, gather the feature pair only for a potential
+// winner. Impurity sums depend on the target and sample order alone.
 func (b *cartBuilder) sweepInto(order []int, f, minLeaf int, total []int,
-	sweepVals []float64, leftCnt []int) (bestCost float64, cut int, found bool) {
+	leftCnt []int, incumbent float64) (bestCost float64, cut int, found bool) {
 	n := len(order)
-	bestCost = math.Inf(1)
-	// Hoist this node's sorted feature values once (n gathers into b.x), then the sweep
-	// reads them sequentially. The old inline b.x[order[p]][f] / b.x[order[p-1]][f]
-	// re-gathered every value TWICE across adjacent iterations — halved to one here.
-	vals := sweepVals[:n]
-	for k := 0; k < n; k++ {
-		//perfscan:ignore PS3009,PS3057 fitWithSeed setup; cold one-time per tree
-		vals[k] = b.x[order[k]][f]
+	if n < 2 {
+		return incumbent, 0, false
+	}
+	minLeaf = max(1, minLeaf)
+	bestCost = incumbent
+	var codes []uint16
+	if b.codes != nil {
+		codes = b.codes[f]
+		if codes != nil && codes[order[0]] == codes[order[n-1]] {
+			return bestCost, 0, false
+		}
 	}
 	if b.regression {
 		var totSum, totSq float64
@@ -875,21 +939,21 @@ func (b *cartBuilder) sweepInto(order []int, f, minLeaf int, total []int,
 		}
 		var lSum, lSq float64
 		//perfscan:ignore PS3068 label-encode map pos[]; one-time O(n) per fit
-		for p := 1; p < n; p++ {
+		for p := 1; p <= n-minLeaf; p++ {
 			v := b.yf[order[p-1]]
 			lSum += v
 			lSq += v * v
-			if p < minLeaf || n-p < minLeaf {
+			if p < minLeaf {
 				continue
 			}
-			if vals[p]-vals[p-1] <= featureThreshold {
+			if codes != nil && codes[order[p]] == codes[order[p-1]] {
 				continue
 			}
 			nl := float64(p)
 			nr := float64(n - p)
 			costL := lSq - lSum*lSum/nl
 			costR := (totSq - lSq) - (totSum-lSum)*(totSum-lSum)/nr
-			if c := costL + costR; c < bestCost {
+			if c := costL + costR; c < bestCost && (codes != nil || !b.nearTie(order, f, p)) {
 				bestCost, cut, found = c, p, true
 			}
 		}
@@ -918,37 +982,59 @@ func (b *cartBuilder) sweepInto(order []int, f, minLeaf int, total []int,
 			sumRightSq += tf * tf
 		}
 		//perfscan:ignore PS3068 stale line (struct field); label-encode one-time
-		for p := 1; p < n; p++ {
+		for p := 1; p <= n-minLeaf; p++ {
 			c := b.yi[order[p-1]]
 			v := left[c]
 			rc := total[c] - v
 			sumLeftSq += float64(2*v + 1)
 			sumRightSq += float64(1 - 2*rc)
 			left[c] = v + 1
-			if p < minLeaf || n-p < minLeaf {
+			if p < minLeaf {
 				continue
 			}
-			if vals[p]-vals[p-1] <= featureThreshold {
+			if codes != nil && codes[order[p]] == codes[order[p-1]] {
 				continue
 			}
 			pf := float64(p)
 			nrf := float64(n - p)
 			cost := pf*(1-sumLeftSq/(pf*pf)) + nrf*(1-sumRightSq/(nrf*nrf))
-			if cost < bestCost {
+			if cost < bestCost && (codes != nil || !b.nearTie(order, f, p)) {
 				bestCost, cut, found = cost, p, true
 			}
 		}
 		return bestCost, cut, found
 	}
-	// entropy — per-split (the clogc terms are floats, so an incremental running sum
-	// would not be bit-identical to the fresh Σ; keep the exact per-candidate rescan).
-	//perfscan:ignore PS3068 regressor fitWithSeed setup; cold one-time
-	for p := 1; p < n; p++ {
-		left[b.yi[order[p-1]]]++
-		if p < minLeaf || n-p < minLeaf {
+	// Moving one sample changes four c*log(c) terms. The estimate
+	// screens only clear losers. Recompute the original ordered cost
+	// for every competitive split, including ties.
+	//
+	// All terms and partial sums have scale at most n*log(n).
+	// Both paths start with identical cached terms. Each transfer
+	// takes fewer than ten rounded operations, and each ordered sum
+	// has at most n nonzero terms. Allow 1024 binary64 epsilons per
+	// sample and disable screening outside the bounded range.
+	estimate := b.clogc[n]
+	for _, c := range total {
+		estimate -= b.clogc[c]
+	}
+	margin := 0x1p-42 * float64(n) * b.clogc[n]
+	if n > 1<<30 {
+		margin = math.Inf(1)
+	}
+	for p := 1; p <= n-minLeaf; p++ {
+		c := b.yi[order[p-1]]
+		v := left[c]
+		rc := total[c] - v
+		left[c] = v + 1
+		estimate += (b.delta[p-1] - b.delta[n-p]) + (b.delta[rc-1] - b.delta[v])
+		if p < minLeaf || estimate > bestCost+margin {
 			continue
 		}
-		if vals[p]-vals[p-1] <= featureThreshold {
+		if codes != nil {
+			if codes[order[p]] == codes[order[p-1]] {
+				continue
+			}
+		} else if b.nearTie(order, f, p) {
 			continue
 		}
 		cost := b.weightedImpurityClf(left, p) + b.weightedImpurityClfComp(left, total, n-p)

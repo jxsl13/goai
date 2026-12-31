@@ -1,0 +1,156 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCARTWorkload/binary/gini         	      28	   5555308 ns/op	  865016 B/op	     251 allocs/op
+BenchmarkCARTWorkload/binary/entropy      	      15	  10539381 ns/op	  892696 B/op	     181 allocs/op
+BenchmarkCARTWorkload/binary/regress      	      21	   7771165 ns/op	 1201704 B/op	    2082 allocs/op
+BenchmarkCARTWorkload/many/gini           	      25	   6718375 ns/op	  986264 B/op	     871 allocs/op
+BenchmarkCARTWorkload/many/entropy        	       5	  32265842 ns/op	 1169880 B/op	    1580 allocs/op
+BenchmarkCARTWorkload/many/regress        	      21	   7748639 ns/op	 1201704 B/op	    2082 allocs/op
+BenchmarkCARTWorkload/quantized/gini      	      31	   5415046 ns/op	 1038424 B/op	    1063 allocs/op
+BenchmarkCARTWorkload/quantized/entropy   	      27	   6065992 ns/op	 1074360 B/op	    1163 allocs/op
+BenchmarkCARTWorkload/quantized/regress   	      25	   6555165 ns/op	 1174760 B/op	    2007 allocs/op
+BenchmarkCARTWorkload/wide/gini           	       4	  37900417 ns/op	 4581840 B/op	     253 allocs/op
+BenchmarkCARTWorkload/wide/entropy        	       2	  97639230 ns/op	 4650288 B/op	     177 allocs/op
+BenchmarkCARTWorkload/wide/regress        	       3	  47836556 ns/op	 4958344 B/op	    2564 allocs/op
+BenchmarkCARTWorkload/narrow/gini         	     123	   1358806 ns/op	  397424 B/op	     504 allocs/op
+BenchmarkCARTWorkload/narrow/entropy      	      55	   3009653 ns/op	  432944 B/op	     423 allocs/op
+BenchmarkCARTWorkload/narrow/regress      	      84	   2062968 ns/op	  737832 B/op	    2452 allocs/op
+BenchmarkCARTWorkload/tiny/gini           	    4207	     40872 ns/op	   29368 B/op	      45 allocs/op
+BenchmarkCARTWorkload/tiny/entropy        	    2076	     79540 ns/op	   29848 B/op	      43 allocs/op
+BenchmarkCARTWorkload/tiny/regress        	    2949	     55590 ns/op	   32936 B/op	     111 allocs/op
+BenchmarkTreeFit                          	      21	   7728349 ns/op	 1039440 B/op	    1100 allocs/op
+BenchmarkForestFit                        	       1	 383779916 ns/op	 7193128 B/op	     356 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCARTWorkload/binary/gini         	      43	   3667052 ns/op	  825376 B/op	      21 allocs/op
+BenchmarkCARTWorkload/binary/entropy      	      48	   3492182 ns/op	  888096 B/op	      23 allocs/op
+BenchmarkCARTWorkload/binary/regress      	      36	   4705530 ns/op	 1103824 B/op	      32 allocs/op
+BenchmarkCARTWorkload/many/gini           	      39	   4188655 ns/op	  926944 B/op	      26 allocs/op
+BenchmarkCARTWorkload/many/entropy        	      32	   5274599 ns/op	 1120864 B/op	      34 allocs/op
+BenchmarkCARTWorkload/many/regress        	      34	   4838336 ns/op	 1103824 B/op	      32 allocs/op
+BenchmarkCARTWorkload/quantized/gini      	      34	   4803249 ns/op	 1136864 B/op	      48 allocs/op
+BenchmarkCARTWorkload/quantized/entropy   	      37	   4579957 ns/op	 1202400 B/op	      50 allocs/op
+BenchmarkCARTWorkload/quantized/regress   	      30	   5651562 ns/op	 1243088 B/op	      51 allocs/op
+BenchmarkCARTWorkload/wide/gini           	       6	  25588403 ns/op	 4510680 B/op	      21 allocs/op
+BenchmarkCARTWorkload/wide/entropy        	       6	  24787590 ns/op	 4647128 B/op	      23 allocs/op
+BenchmarkCARTWorkload/wide/regress        	       5	  30953458 ns/op	 4813680 B/op	      35 allocs/op
+BenchmarkCARTWorkload/narrow/gini         	     170	    975085 ns/op	  349368 B/op	      23 allocs/op
+BenchmarkCARTWorkload/narrow/entropy      	     176	    948203 ns/op	  420280 B/op	      25 allocs/op
+BenchmarkCARTWorkload/narrow/regress      	     100	   1488332 ns/op	  627792 B/op	      34 allocs/op
+BenchmarkCARTWorkload/tiny/gini           	    5197	     33582 ns/op	   28000 B/op	      20 allocs/op
+BenchmarkCARTWorkload/tiny/entropy        	    4557	     37761 ns/op	   29344 B/op	      22 allocs/op
+BenchmarkCARTWorkload/tiny/regress        	    3864	     44966 ns/op	   29328 B/op	      16 allocs/op
+BenchmarkTreeFit                          	      33	   5023306 ns/op	  972856 B/op	      28 allocs/op
+BenchmarkForestFit                        	       1	 270880041 ns/op	 7160496 B/op	     357 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCARTWorkload/binary/gini         	      43	   3671073 ns/op	  825376 B/op	      21 allocs/op
+BenchmarkCARTWorkload/binary/entropy      	      49	   3440334 ns/op	  888096 B/op	      23 allocs/op
+BenchmarkCARTWorkload/binary/regress      	      34	   4721520 ns/op	 1103824 B/op	      32 allocs/op
+BenchmarkCARTWorkload/many/gini           	      39	   4225327 ns/op	  926944 B/op	      26 allocs/op
+BenchmarkCARTWorkload/many/entropy        	      32	   5191113 ns/op	 1120864 B/op	      34 allocs/op
+BenchmarkCARTWorkload/many/regress        	      36	   4726289 ns/op	 1103824 B/op	      32 allocs/op
+BenchmarkCARTWorkload/quantized/gini      	      36	   4617000 ns/op	 1136864 B/op	      48 allocs/op
+BenchmarkCARTWorkload/quantized/entropy   	      38	   4339479 ns/op	 1202400 B/op	      50 allocs/op
+BenchmarkCARTWorkload/quantized/regress   	      31	   5409995 ns/op	 1243088 B/op	      51 allocs/op
+BenchmarkCARTWorkload/wide/gini           	       6	  24090215 ns/op	 4510680 B/op	      21 allocs/op
+BenchmarkCARTWorkload/wide/entropy        	       6	  23556326 ns/op	 4647128 B/op	      23 allocs/op
+BenchmarkCARTWorkload/wide/regress        	       5	  28634350 ns/op	 4813680 B/op	      35 allocs/op
+BenchmarkCARTWorkload/narrow/gini         	     178	    932821 ns/op	  349368 B/op	      23 allocs/op
+BenchmarkCARTWorkload/narrow/entropy      	     183	    908896 ns/op	  420280 B/op	      25 allocs/op
+BenchmarkCARTWorkload/narrow/regress      	     100	   1433739 ns/op	  627792 B/op	      34 allocs/op
+BenchmarkCARTWorkload/tiny/gini           	    5523	     32081 ns/op	   28000 B/op	      20 allocs/op
+BenchmarkCARTWorkload/tiny/entropy        	    4825	     36189 ns/op	   29344 B/op	      22 allocs/op
+BenchmarkCARTWorkload/tiny/regress        	    4074	     42665 ns/op	   29328 B/op	      16 allocs/op
+BenchmarkTreeFit                          	      34	   4840286 ns/op	  972856 B/op	      28 allocs/op
+BenchmarkForestFit                        	       1	 270385250 ns/op	 7160360 B/op	     355 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCARTWorkload/binary/gini         	      28	   5488905 ns/op	  865016 B/op	     251 allocs/op
+BenchmarkCARTWorkload/binary/entropy      	      15	  10425153 ns/op	  892696 B/op	     181 allocs/op
+BenchmarkCARTWorkload/binary/regress      	      21	   7642605 ns/op	 1201704 B/op	    2082 allocs/op
+BenchmarkCARTWorkload/many/gini           	      25	   6661240 ns/op	  986264 B/op	     871 allocs/op
+BenchmarkCARTWorkload/many/entropy        	       5	  31817958 ns/op	 1169880 B/op	    1580 allocs/op
+BenchmarkCARTWorkload/many/regress        	      21	   7722288 ns/op	 1201704 B/op	    2082 allocs/op
+BenchmarkCARTWorkload/quantized/gini      	      31	   5347668 ns/op	 1038424 B/op	    1063 allocs/op
+BenchmarkCARTWorkload/quantized/entropy   	      27	   5941273 ns/op	 1074360 B/op	    1163 allocs/op
+BenchmarkCARTWorkload/quantized/regress   	      26	   6451189 ns/op	 1174760 B/op	    2007 allocs/op
+BenchmarkCARTWorkload/wide/gini           	       4	  37449625 ns/op	 4581840 B/op	     253 allocs/op
+BenchmarkCARTWorkload/wide/entropy        	       2	  96123166 ns/op	 4650288 B/op	     177 allocs/op
+BenchmarkCARTWorkload/wide/regress        	       3	  47754153 ns/op	 4958344 B/op	    2564 allocs/op
+BenchmarkCARTWorkload/narrow/gini         	     124	   1335953 ns/op	  397424 B/op	     504 allocs/op
+BenchmarkCARTWorkload/narrow/entropy      	      56	   2964285 ns/op	  432944 B/op	     423 allocs/op
+BenchmarkCARTWorkload/narrow/regress      	      85	   2046636 ns/op	  737832 B/op	    2452 allocs/op
+BenchmarkCARTWorkload/tiny/gini           	    4252	     44930 ns/op	   29368 B/op	      45 allocs/op
+BenchmarkCARTWorkload/tiny/entropy        	    1750	     92339 ns/op	   29848 B/op	      43 allocs/op
+BenchmarkCARTWorkload/tiny/regress        	    2847	     65281 ns/op	   32936 B/op	     111 allocs/op
+BenchmarkTreeFit                          	      20	  12835712 ns/op	 1039440 B/op	    1100 allocs/op
+BenchmarkForestFit                        	       1	 396423459 ns/op	 7193128 B/op	     356 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCARTWorkload/binary/gini         	      28	   5964490 ns/op	  865016 B/op	     251 allocs/op
+BenchmarkCARTWorkload/binary/entropy      	      14	  10937321 ns/op	  892697 B/op	     181 allocs/op
+BenchmarkCARTWorkload/binary/regress      	      19	   8082423 ns/op	 1201704 B/op	    2082 allocs/op
+BenchmarkCARTWorkload/many/gini           	      19	   7776127 ns/op	  986264 B/op	     871 allocs/op
+BenchmarkCARTWorkload/many/entropy        	       5	  32781800 ns/op	 1169880 B/op	    1580 allocs/op
+BenchmarkCARTWorkload/many/regress        	      21	   7752877 ns/op	 1201704 B/op	    2082 allocs/op
+BenchmarkCARTWorkload/quantized/gini      	      31	   5657653 ns/op	 1038424 B/op	    1063 allocs/op
+BenchmarkCARTWorkload/quantized/entropy   	      27	   6291931 ns/op	 1074360 B/op	    1163 allocs/op
+BenchmarkCARTWorkload/quantized/regress   	      25	   7683292 ns/op	 1174760 B/op	    2007 allocs/op
+BenchmarkCARTWorkload/wide/gini           	       3	  80336847 ns/op	 4581840 B/op	     253 allocs/op
+BenchmarkCARTWorkload/wide/entropy        	       1	 150759250 ns/op	 4650288 B/op	     177 allocs/op
+BenchmarkCARTWorkload/wide/regress        	       3	  49590486 ns/op	 4958344 B/op	    2564 allocs/op
+BenchmarkCARTWorkload/narrow/gini         	     100	   1433690 ns/op	  397424 B/op	     504 allocs/op
+BenchmarkCARTWorkload/narrow/entropy      	      55	   3676115 ns/op	  432944 B/op	     423 allocs/op
+BenchmarkCARTWorkload/narrow/regress      	      80	   2104001 ns/op	  737832 B/op	    2452 allocs/op
+BenchmarkCARTWorkload/tiny/gini           	    4213	     42800 ns/op	   29368 B/op	      45 allocs/op
+BenchmarkCARTWorkload/tiny/entropy        	    2007	     82881 ns/op	   29848 B/op	      43 allocs/op
+BenchmarkCARTWorkload/tiny/regress        	    2980	     80065 ns/op	   32936 B/op	     111 allocs/op
+BenchmarkTreeFit                          	      20	  11176979 ns/op	 1039440 B/op	    1100 allocs/op
+BenchmarkForestFit                        	       1	 401296958 ns/op	 7193128 B/op	     356 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCARTWorkload/binary/gini         	      42	   3885835 ns/op	  825376 B/op	      21 allocs/op
+BenchmarkCARTWorkload/binary/entropy      	      46	   3506495 ns/op	  888096 B/op	      23 allocs/op
+BenchmarkCARTWorkload/binary/regress      	      36	   4783909 ns/op	 1103824 B/op	      32 allocs/op
+BenchmarkCARTWorkload/many/gini           	      39	   4299297 ns/op	  926944 B/op	      26 allocs/op
+BenchmarkCARTWorkload/many/entropy        	      32	   5195197 ns/op	 1120864 B/op	      34 allocs/op
+BenchmarkCARTWorkload/many/regress        	      36	   4620162 ns/op	 1103824 B/op	      32 allocs/op
+BenchmarkCARTWorkload/quantized/gini      	      37	   4602043 ns/op	 1136864 B/op	      48 allocs/op
+BenchmarkCARTWorkload/quantized/entropy   	      38	   4381661 ns/op	 1202400 B/op	      50 allocs/op
+BenchmarkCARTWorkload/quantized/regress   	      31	   5430683 ns/op	 1243088 B/op	      51 allocs/op
+BenchmarkCARTWorkload/wide/gini           	       6	  24183076 ns/op	 4510680 B/op	      21 allocs/op
+BenchmarkCARTWorkload/wide/entropy        	       7	  23271339 ns/op	 4647128 B/op	      23 allocs/op
+BenchmarkCARTWorkload/wide/regress        	       5	  28891808 ns/op	 4813680 B/op	      35 allocs/op
+BenchmarkCARTWorkload/narrow/gini         	     180	    934012 ns/op	  349368 B/op	      23 allocs/op
+BenchmarkCARTWorkload/narrow/entropy      	     184	    905699 ns/op	  420280 B/op	      25 allocs/op
+BenchmarkCARTWorkload/narrow/regress      	     100	   1419910 ns/op	  627792 B/op	      34 allocs/op
+BenchmarkCARTWorkload/tiny/gini           	    5472	     32061 ns/op	   28000 B/op	      20 allocs/op
+BenchmarkCARTWorkload/tiny/entropy        	    4749	     36477 ns/op	   29344 B/op	      22 allocs/op
+BenchmarkCARTWorkload/tiny/regress        	    3858	     44512 ns/op	   29328 B/op	      16 allocs/op
+BenchmarkTreeFit                          	      34	   4875228 ns/op	  972856 B/op	      28 allocs/op
+BenchmarkForestFit                        	       1	 267676500 ns/op	 7160360 B/op	     355 allocs/op
+PASS
