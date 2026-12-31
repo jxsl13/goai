@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated CPU PPO and GRPO training and added detached `nn.PPOClipLossAndGrad` and `nn.GRPOLossAndGrad`. At 262144 FP32 tokens, GRPO fell from 14.04 ms to 1.02 ms on tape or 0.75 ms in one pass on eight M2 Pro workers. Fixed `nn.WithKLBeta(0)` so it disables the reference penalty as documented. [Policy training measurements](docs/benchmarking.md#ppo-and-grpo-training-on-apple-m2-pro-2026-12-31)
+
 - Fused last-axis L2 normalization on CPU and BLAS training tapes for QKNorm, DeltaNet, normalized GPT, Titans and MaxSim. FP32 forward and backward allocations at 1024 × 128 fell from 4.23 to 1.05 MB. [Normalization measurements](docs/benchmarking.md#last-axis-l2-training-on-apple-m2-pro-2026-12-31)
 
 - Accelerated wide FP32 DeltaNet and Gated DeltaNet training on ARM64. At 256 tokens and width 64, a gated forward and backward pass fell from 2.75 to 1.52 ms on eight M2 Pro workers. [ARM64 DeltaNet measurements](docs/benchmarking.md#wide-deltanet-training-on-arm64-2026-12-31)

@@ -15,6 +15,58 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## PPO and GRPO training on Apple M2 Pro, 2026-12-31
+
+A 65536-token FP32 GRPO profile showed scalar exponentials and repeated
+conversion of rollout tensors to FP64. The CPU forward and policy gradient
+now widen values in tiles of 256 tokens and share the exact exponential
+implementation. Workers produce independent terms for batches of 4096
+or more and sum them in token order. FP32 GRPO allocations at 65536
+tokens fell from 4.98 MB to 0.46 MB on tape and 0.33 MB in one pass.
+At 262144 tokens the FP64 tape allocated more scratch space, rising from
+2.10 MB to 3.15 MB.
+
+Use `nn.GRPOLossAndGrad` or `nn.PPOClipLossAndGrad` for a terminal objective.
+The returned gradient seeds `Tape.BackwardOnceGrad` at the new policy log
+probabilities. The detached host path shares the ratios between the loss
+and gradient. The existing tape APIs support composing multiple losses.
+Explicit `nn.WithKLBeta(0)` uses the clipped PPO objective. Previously the
+backend restored a 0.04 penalty even when the caller disabled it.
+
+Median milliseconds on eight workers for loss and the new policy gradient
+from precomputed log probabilities. The measurements exclude model forward,
+token scoring and rollout generation. PyTorch 2.12.1 used eager autograd
+with the same inputs. Its column shows the faster median of ordinary
+clipping and a precomputed bound for each fixed advantage. All PPO cases
+use epsilon 0.2 and GRPO adds the default 0.04 reference penalty.
+
+| FP32 objective | Tokens | Previous tape | New tape | One pass | PyTorch |
+|---|---:|---:|---:|---:|---:|
+| PPO | 128 | 0.0116 | 0.0075 | 0.0049 | 0.0372 |
+| GRPO | 128 | 0.0128 | 0.0066 | 0.0038 | 0.0578 |
+| PPO | 4096 | 0.1960 | 0.0570 | 0.0394 | 0.1000 |
+| GRPO | 4096 | 0.2385 | 0.0590 | 0.0401 | 0.1715 |
+| PPO | 65536 | 2.9681 | 0.3286 | 0.2573 | 0.5499 |
+| GRPO | 65536 | 3.6665 | 0.3830 | 0.2973 | 1.0048 |
+| PPO | 262144 | 11.5995 | 0.9042 | 0.6744 | 0.7083 |
+| GRPO | 262144 | 14.0421 | 1.0156 | 0.7502 | 1.3259 |
+
+At 262144 FP32 tokens PyTorch led the taped PPO loss. With one worker it
+also led both GoAI paths for FP32 at 65536 and 262144 tokens. Across the
+16 FP32 and FP64 fixtures, maximum absolute differences from both PyTorch
+formulations were 1.87e-9 and 3.23e-16 for loss and 2.33e-10 and 4.34e-19
+for policy gradients, respectively. Tests also check the scalar gradient
+formula, frozen inputs and a NaN reference when KL is disabled.
+
+Build the nn test binaries on 9341bbf90 with the taped benchmark and
+on this revision using Go 1.27.5 and `CGO_ENABLED=0 go test -c -o /tmp/name ./nn`
+with and without `GOEXPERIMENT=simd`. The baseline only needs
+`BenchmarkPolicyTraining`, with the direct branch removed. From the
+repository root run `python3 internal/benchcompare/policy_training_compare.py`
+with absolute binary paths in order before, after, SIMD before, SIMD after.
+Each of eight alternating rounds measures eight calls at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-policy-training-20261231/timings.csv)
+
 ## Last-axis L2 training on Apple M2 Pro, 2026-12-31
 
 QKNorm, DeltaNet, normalized GPT, Titans and MaxSim share a helper that
