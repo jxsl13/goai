@@ -21,14 +21,14 @@ var shortFive, longFive = fiveTable(8), fiveTable(40)
 var fiveFactors = [4]float64{speechC1, speechC2, speechS1, speechS2}
 
 //go:noescape
-func fivePairs(dst, src *complex128, rotations *fivePair, factors *[4]float64, width int)
+func fivePairs(dst, src *complex128, rotations *fivePair, factors *[4]float64, width, stride int)
 
 func radixFive(dst, src []complex128, width int) {
 	table := longFive
 	if width == 8 {
 		table = shortFive
 	}
-	fivePairs(&dst[0], &src[0], &table[0], &fiveFactors, width)
+	fivePairs(&dst[0], &src[0], &table[0], &fiveFactors, width, 40)
 }
 
 // Both rotations for each pair of bins, in increasing and decreasing

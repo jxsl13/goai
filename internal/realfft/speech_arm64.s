@@ -3,21 +3,24 @@
 #include "textflag.h"
 
 // Two independent radix-five butterflies. Each source row starts
-// 40 complex values after the last. Output rows are width apart.
-TEXT ·fivePairs(SB), NOSPLIT, $0-40
+// stride complex values after the last. Output rows are width apart.
+TEXT ·fivePairs(SB), NOSPLIT, $0-48
 	MOVD dst+0(FP), R0
 	MOVD src+8(FP), R1
 	MOVD rotations+16(FP), R2
 	MOVD factors+24(FP), R3
 	MOVD width+32(FP), R4
-	ADD $640, R1, R5
-	ADD $640, R5, R6
-	ADD $640, R6, R7
-	ADD $640, R7, R8
+	MOVD stride+40(FP), R13
+	ADD R13<<4, R1, R5
+	ADD R13<<4, R5, R6
+	ADD R13<<4, R6, R7
+	ADD R13<<4, R7, R8
 	ADD R4<<4, R0, R9
 	ADD R4<<4, R9, R10
 	ADD R4<<4, R10, R11
 	ADD R4<<4, R11, R12
+	// With odd row spacing the caller has already handled bin zero.
+	BIC $1, R4, R4
 	VLD1R.P 8(R3), [V26.D2]
 	VLD1R.P 8(R3), [V27.D2]
 	VLD1R.P 8(R3), [V28.D2]

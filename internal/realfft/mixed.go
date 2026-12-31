@@ -18,6 +18,7 @@ type cpuAxis struct {
 }
 
 type fftStage struct {
+	stageData
 	radix, width int
 	roots        []complex128
 }
@@ -117,6 +118,7 @@ func (p *cpuAxis) factor(n int) bool {
 				s.roots[(j-1)*s.width+k] = phase(-2 * math.Pi * float64(j*k) / float64(s.radix*s.width))
 			}
 		}
+		s.prepare()
 	}
 	return true
 }
@@ -168,7 +170,7 @@ func (p *cpuAxis) forward(src, dst []complex128) ([]complex128, []complex128) {
 	return src, dst
 }
 
-func (s *fftStage) two(dst, src []complex128) {
+func (s *fftStage) scalarTwo(dst, src []complex128) {
 	// A remaining factor of two is always the last stage.
 	n := s.width
 	for k, w := range s.roots {
@@ -177,16 +179,35 @@ func (s *fftStage) two(dst, src []complex128) {
 	}
 }
 
-func (s *fftStage) three(dst, src []complex128) {
+// Slice each input, rotation and output stream once per group. This
+// keeps bounds checks out of the portable butterfly loops.
+func (s *fftStage) scalarThree(dst, src []complex128) {
 	n, m := len(src)/3, s.width
-	for i := 0; i < n; i += m {
-		for k := range m {
-			j, out := i+k, 3*i+k
-			a, b, c := src[j], src[n+j]*s.roots[k], src[2*n+j]*s.roots[m+k]
+	if m == 1 {
+		for i := range n {
+			a, b, c := src[i], src[n+i], src[2*n+i]
 			sum := b + c
 			u := a - speechScale(.5, sum)
 			v := speechRotate(.8660254037844386, b-c)
-			dst[out], dst[out+m], dst[out+2*m] = a+sum, u-v, u+v
+			*(*[3]complex128)(dst[3*i:]) = [3]complex128{a + sum, u - v, u + v}
+		}
+		return
+	}
+	w1 := s.roots[:m]
+	w2 := s.roots[m : 2*m]
+	for i := 0; i < n; i += m {
+		ar := src[i:][:m]
+		br := src[n+i:][:m]
+		cr := src[2*n+i:][:m]
+		out0 := dst[3*i:][:m]
+		out1 := dst[3*i+m:][:m]
+		out2 := dst[3*i+2*m:][:m]
+		for k := range m {
+			a, b, c := ar[k], br[k]*w1[k], cr[k]*w2[k]
+			sum := b + c
+			u := a - speechScale(.5, sum)
+			v := speechRotate(.8660254037844386, b-c)
+			out0[k], out1[k], out2[k] = a+sum, u-v, u+v
 		}
 	}
 }
@@ -203,34 +224,72 @@ func (s *fftStage) scalarFour(dst, src []complex128) {
 		}
 		return
 	}
+	w1 := s.roots[:m]
+	w2 := s.roots[m : 2*m]
+	w3 := s.roots[2*m : 3*m]
 	for i := 0; i < n; i += m {
+		ar := src[i:][:m]
+		br := src[n+i:][:m]
+		cr := src[2*n+i:][:m]
+		dr := src[3*n+i:][:m]
+		out0 := dst[4*i:][:m]
+		out1 := dst[4*i+m:][:m]
+		out2 := dst[4*i+2*m:][:m]
+		out3 := dst[4*i+3*m:][:m]
 		for k := range m {
-			j, out := i+k, 4*i+k
-			a, b := src[j], src[n+j]*s.roots[k]
-			c, d := src[2*n+j]*s.roots[m+k], src[3*n+j]*s.roots[2*m+k]
+			a, b, c, d := ar[k], br[k]*w1[k], cr[k]*w2[k], dr[k]*w3[k]
 			u, v := a+c, a-c
 			x, y := b+d, b-d
 			t := complex(imag(y), -real(y))
-			dst[out], dst[out+m], dst[out+2*m], dst[out+3*m] = u+x, v+t, u-x, v-t
+			out0[k], out1[k], out2[k], out3[k] = u+x, v+t, u-x, v-t
 		}
 	}
 }
 
-func (s *fftStage) five(dst, src []complex128) {
+// fiveZero handles the unrotated first bin of a radix-five stage.
+func fiveZero(dst, src []complex128, m, n int) {
+	a, b, c, d, e := src[0], src[n], src[2*n], src[3*n], src[4*n]
+	sum1, sum2 := b+e, c+d
+	diff1, diff2 := b-e, c-d
+	u, v := a+speechScale(speechC1, sum1)+speechScale(speechC2, sum2), speechRotate(speechS1, diff1)+speechRotate(speechS2, diff2)
+	x, y := a+speechScale(speechC2, sum1)+speechScale(speechC1, sum2), speechRotate(speechS2, diff1)-speechRotate(speechS1, diff2)
+	dst[0] = a + sum1 + sum2
+	dst[m], dst[4*m] = u-v, u+v
+	dst[2*m], dst[3*m] = x-y, x+y
+}
+
+func (s *fftStage) scalarFive(dst, src []complex128) {
 	n, m := len(src)/5, s.width
+	if m == 1 {
+		for i := range n {
+			fiveZero(dst[5*i:], src[i:], m, n)
+		}
+		return
+	}
+	w1 := s.roots[:m]
+	w2 := s.roots[m : 2*m]
+	w3 := s.roots[2*m : 3*m]
+	w4 := s.roots[3*m : 4*m]
 	for i := 0; i < n; i += m {
+		ar := src[i:][:m]
+		br := src[n+i:][:m]
+		cr := src[2*n+i:][:m]
+		dr := src[3*n+i:][:m]
+		er := src[4*n+i:][:m]
+		out0 := dst[5*i:][:m]
+		out1 := dst[5*i+m:][:m]
+		out2 := dst[5*i+2*m:][:m]
+		out3 := dst[5*i+3*m:][:m]
+		out4 := dst[5*i+4*m:][:m]
 		for k := range m {
-			j, out := i+k, 5*i+k
-			a, b := src[j], src[n+j]*s.roots[k]
-			c, d := src[2*n+j]*s.roots[m+k], src[3*n+j]*s.roots[2*m+k]
-			e := src[4*n+j] * s.roots[3*m+k]
+			a, b, c, d, e := ar[k], br[k]*w1[k], cr[k]*w2[k], dr[k]*w3[k], er[k]*w4[k]
 			sum1, sum2 := b+e, c+d
 			diff1, diff2 := b-e, c-d
 			u, v := a+speechScale(speechC1, sum1)+speechScale(speechC2, sum2), speechRotate(speechS1, diff1)+speechRotate(speechS2, diff2)
 			x, y := a+speechScale(speechC2, sum1)+speechScale(speechC1, sum2), speechRotate(speechS2, diff1)-speechRotate(speechS1, diff2)
-			dst[out] = a + sum1 + sum2
-			dst[out+m], dst[out+4*m] = u-v, u+v
-			dst[out+2*m], dst[out+3*m] = x-y, x+y
+			out0[k] = a + sum1 + sum2
+			out1[k], out4[k] = u-v, u+v
+			out2[k], out3[k] = x-y, x+y
 		}
 	}
 }

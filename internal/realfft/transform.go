@@ -24,12 +24,22 @@ func Transform(dev tensor.Device, g Geometry, parallelize bool) *tensor.Tensor {
 	return out
 }
 
+type imagePlan struct {
+	rows, cols *cpuAxis
+	rotations  []complex128
+	pitch      int
+	blocked    bool
+}
+
 func transform[T float32 | float64](g Geometry, input, output []T, parallelize bool) {
 	h, w, half := g.Height, g.Width, g.Width/2+1
-	// A power-of-two column stride maps successive stores into the
-	// same cache sets. Shift the next column by a cache line.
+	cols := cpuPlan(h)
+	// Keep large images row-major for the four-column pass. Short
+	// axes and Bluestein convolutions use less scratch one at a time.
+	blocked := h >= 256 && h <= 4096 && half >= 128 && cols.chirp == nil
+	// Pad transposed columns to avoid mapping all stores to the same cache sets.
 	pitch := h
-	if !g.Inverse && h >= 128 && h%128 == 0 {
+	if !blocked && !g.Inverse && h >= 128 && h%128 == 0 {
 		pitch += 4
 	}
 	buffer, class := acquirePlane(g.Planes * pitch * half)
@@ -43,34 +53,63 @@ func transform[T float32 | float64](g Geometry, input, output []T, parallelize b
 	} else {
 		rows = cpuPlan(w)
 	}
-	cols := cpuPlan(h)
+	plan := imagePlan{rows, cols, rotations, pitch, blocked}
+	// For batches of small images keep both passes with the same worker.
+	// This avoids a second dispatch and sharing cache lines between columns.
+	if parallelize && parallel.Workers() > 1 && g.Planes >= 4 && h*w <= 16384 && g.Planes*h*w >= 4096 {
+		in, out := h*w, 2*h*half
+		if g.Inverse {
+			in, out = out, in
+		}
+		parallel.Rows(g.Planes, func(lo, hi int) {
+			part := g
+			part.Planes = hi - lo
+			transformBatch(part, input[lo*in:hi*in], output[lo*out:hi*out], temp[lo*pitch*half:hi*pitch*half], plan, false)
+		})
+		return
+	}
+	transformBatch(g, input, output, temp, plan, parallelize)
+}
+
+func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []complex128, plan imagePlan, parallelize bool) {
+	rows, cols, rotations := plan.rows, plan.cols, plan.rotations
+	pitch, blocked := plan.pitch, plan.blocked
+	h, w, half := g.Height, g.Width, g.Width/2+1
 	scale := g.Scale()
 	if g.Inverse {
 		// Carry the conjugated spectrum through both passes so the same
 		// forward kernels serve both directions. Undo the sign on output
 		// only for the imaginary lanes that hold odd samples.
-		run(parallelize, g.Planes*half, h, func(lo, hi int) {
-			if h == 1 {
+		if blocked {
+			columns4(g, cols, temp, input, scale, parallelize)
+		} else {
+			run(parallelize, g.Planes*half, h, func(lo, hi int) {
+				if h == 1 {
+					for i := lo; i < hi; i++ {
+						temp[i] = complex(float64(input[2*i]), -float64(input[2*i+1]))
+					}
+					return
+				}
+				buf, slot := acquireWorker(cols.work)
+				defer releaseWorker(buf, slot)
+				work := (*buf)[:cols.work]
 				for i := lo; i < hi; i++ {
-					temp[i] = complex(float64(input[2*i]), -float64(input[2*i+1]))
+					plane, x := i/half, i%half
+					for y := range h {
+						at := 2 * ((plane*h+y)*half + x)
+						work[y] = complex(float64(input[at]), -float64(input[at+1]))
+					}
+					result := cols.apply(work)
+					for y := range h {
+						temp[(plane*h+y)*half+x] = result[y]
+					}
 				}
-				return
-			}
-			work := make([]complex128, cols.work)
-			for i := lo; i < hi; i++ {
-				plane, x := i/half, i%half
-				for y := range h {
-					at := 2 * ((plane*h+y)*half + x)
-					work[y] = complex(float64(input[at]), -float64(input[at+1]))
-				}
-				result := cols.apply(work)
-				for y := range h {
-					temp[(plane*h+y)*half+x] = result[y]
-				}
-			}
-		})
+			})
+		}
 		run(parallelize, g.Planes*h, w, func(lo, hi int) {
-			work := make([]complex128, rows.work)
+			buf, slot := acquireWorker(rows.work)
+			defer releaseWorker(buf, slot)
+			work := (*buf)[:rows.work]
 			for i := lo; i < hi; i++ {
 				spectrum := temp[i*half:][:half]
 				if rotations != nil {
@@ -97,29 +136,42 @@ func transform[T float32 | float64](g Geometry, input, output []T, parallelize b
 		})
 		return
 	}
+	stride := pitch
+	if blocked {
+		stride = 1
+	}
 	run(parallelize, g.Planes*h, w, func(lo, hi int) {
-		work := make([]complex128, rows.work)
+		buf, slot := acquireWorker(rows.work)
+		defer releaseWorker(buf, slot)
+		work := (*buf)[:rows.work]
 		for i := lo; i < hi; i++ {
-			plane, y := i/h, i%h
 			row := input[i*w:][:w]
-			dst := temp[plane*half*pitch+y:]
+			offset := i * half
+			if !blocked {
+				offset = (i/h)*half*pitch + i%h
+			}
+			dst := temp[offset:]
 			if rotations != nil {
 				for k := range w / 2 {
 					work[k] = complex(float64(row[2*k]), float64(row[2*k+1]))
 				}
 				result := rows.apply(work)
-				packHalfRow(dst, pitch, result, rotations)
+				packHalfRow(dst, stride, result, rotations)
 			} else {
 				for x, v := range row {
 					work[x] = complex(float64(v), 0)
 				}
 				result := rows.apply(work)
 				for x := range half {
-					dst[x*pitch] = result[x]
+					dst[x*stride] = result[x]
 				}
 			}
 		}
 	})
+	if blocked {
+		columns4(g, cols, temp, output, scale, parallelize)
+		return
+	}
 	run(parallelize, g.Planes*half, h, func(lo, hi int) {
 		if h == 1 {
 			for i := lo; i < hi; i++ {
@@ -132,7 +184,9 @@ func transform[T float32 | float64](g Geometry, input, output []T, parallelize b
 		if cols.chirp == nil {
 			scratch = h
 		}
-		work := make([]complex128, scratch)
+		buf, slot := acquireWorker(scratch)
+		defer releaseWorker(buf, slot)
+		work := (*buf)[:scratch]
 		for i := lo; i < hi; i++ {
 			plane, x := i/half, i%half
 			col := temp[i*pitch:][:h]
@@ -158,7 +212,7 @@ func packHalfRow(dst []complex128, stride int, work, rotations []complex128) {
 	n := len(rotations)
 	a, b := real(work[0]), imag(work[0])
 	dst[0], dst[n*stride] = complex(a+b, 0), complex(a-b, 0)
-	for k := 1; k < n; k++ {
+	for k := splitPairs(dst, stride, work, rotations, .5); k < n; k++ {
 		z, mirror := work[k], cmplx.Conj(work[n-k])
 		delta := z - mirror
 		odd := complex(imag(delta), -real(delta))
@@ -173,7 +227,7 @@ func unpackHalfRow(work, spectrum, rotations []complex128) {
 	n := len(rotations)
 	a, b := real(spectrum[0]), real(spectrum[n])
 	work[0] = complex(a+b, b-a)
-	for k := 1; k < n; k++ {
+	for k := splitPairs(work, 1, spectrum, rotations, 1); k < n; k++ {
 		z, mirror := spectrum[k], cmplx.Conj(spectrum[n-k])
 		odd := (z - mirror) * rotations[k]
 		work[k] = z + mirror + complex(imag(odd), -real(odd))
