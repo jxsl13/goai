@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/hostmatmul"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -83,4 +84,10 @@ func matmulKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([
 func init() {
 	std.add(backend.OpMatMul, tensor.F32, matmulKernel)
 	std.add(backend.OpMatMul, tensor.F64, matmulKernel)
+	std.add(backend.OpTiedProjection, tensor.F32, tiedProjectionKernel)
+	std.add(backend.OpTiedProjection, tensor.F64, tiedProjectionKernel)
+}
+
+func tiedProjectionKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]*tensor.Tensor, error) {
+	return hostmatmul.TiedProjection(ctx, in, nil)
 }

@@ -22,5 +22,13 @@ func BenchmarkBLASTiedEmbedding(b *testing.B) {
 	if !ok {
 		b.Fatal("missing BLAS backend")
 	}
-	benchTiedEmbedding(b, be)
+	benchTiedEmbedding(b, be, false)
+}
+
+func BenchmarkBLASTiedProjection(b *testing.B) {
+	be, ok := backend.Get(backend.BLAS)
+	if !ok {
+		b.Fatal("missing BLAS backend")
+	}
+	benchTiedEmbedding(b, be, true)
 }

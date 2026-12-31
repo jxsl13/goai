@@ -64,6 +64,9 @@ func (provider) Device() tensor.Device { return tensor.CPU() }
 func (provider) Synchronize() error    { return nil }
 
 func (provider) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool) {
+	if op == backend.OpTiedProjection && (dtype == tensor.F32 || dtype == tensor.F64) {
+		return hostmatmul.TiedProjection, true
+	}
 	if op == backend.OpMatMul && (dtype == tensor.F32 || dtype == tensor.F64) {
 		return product, true
 	}

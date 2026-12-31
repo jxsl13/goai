@@ -15,6 +15,67 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Direct tied vocabulary projection on Apple M2 Pro, 2026-12-31
+
+For a 32768 × 512 table and 16 tokens, a full FP32 lookup, projection,
+cross entropy and backward pass fell from **28.30 to 12.10 ms** on the
+default CPU backend. Go allocations fell from 268.70 to 72.67 MB per pass.
+The direct Accelerate path took 8.98 ms and eager PyTorch took 8.19 ms.
+
+`nn.TiedProjection(ctx, hidden, table)` takes the same table as the token
+lookup. Given logits Y = X Wᵀ and upstream gradient G, the backward pass
+computes G W and Gᵀ X. This writes the weight gradient directly in the
+embedding layout. Consuming backward walks can accumulate the lookup
+gradient into that private result. The M2 kernel assigns contiguous output
+rows to workers for short contractions and pads partial prompt tiles.
+
+Recorded Gemma and Gemma 2 forwards use the live embedding. The former
+inference cache detached the output projection from the trainable table.
+Finite differences on an unseen token and a repeated prompt token check
+both gradient paths. Call `RefreshTiedHead` after updating weights before
+using cached inference. The comparisons below use a correctly differentiated
+explicit transpose as the baseline. They exclude optimizer updates.
+
+### Median milliseconds per tied embedding step
+
+| Backend | Table and tokens | Previous explicit | Current explicit | Direct | PyTorch | Previous / direct |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 8192 × 256, 8 | 3.732 | 3.205 | 1.903 | 1.326 | 1.96× |
+| Accelerate | 8192 × 256, 8 | 2.499 | 2.455 | 1.349 | 1.326 | 1.85× |
+| CPU | 32768 × 512, 16 | 28.303 | 26.964 | 12.100 | 8.190 | 2.34× |
+| Accelerate | 32768 × 512, 16 | 18.205 | 18.143 | 8.976 | 8.190 | 2.03× |
+
+[Interleaved release comparison and allocation samples](../internal/benchcompare/leadership/evidence/m2-tied-projection-20261231/timings.csv)
+
+Go 1.27.5 darwin/arm64 and eager PyTorch 2.12.1 CPU used eight workers
+or intra-op threads. Eight rounds reversed Go variant order every other
+round. Each sample timed 16 steps after one warmup. PyTorch used integer
+IDs, a transpose view and dense autograd. GoAI used FP32 IDs and dense
+gradients. The shared host had other workloads. An earlier
+[paired run](../internal/benchcompare/leadership/evidence/m2-tied-projection-20261231/paired.csv)
+without the previous binary measured 8.36 ms for direct Accelerate and
+8.77 ms for PyTorch on the larger shape. The ordering varied between runs.
+
+The direct and explicit paths matched bit for bit on the loss and all
+table gradient elements within each backend on these fixtures. Maximum
+absolute differences versus PyTorch were 9.54e-7 for loss and 1.64e-6
+for the gradient. Matrix multiplication order can affect rounding for
+other inputs and backends.
+
+### Reproducing the tied projection comparison
+
+Set `BASE` to a checkout of `88e43bd96`. Run from the candidate root on macOS.
+
+```sh
+tmp=$(mktemp -d)
+(cd "$BASE" && CGO_ENABLED=0 go test -c -o "$tmp/old" ./autograd)
+(cd "$BASE" && CGO_ENABLED=1 go test -tags blas -c -o "$tmp/old-blas" ./autograd)
+CGO_ENABLED=0 go test -c -o "$tmp/new" ./autograd
+CGO_ENABLED=1 go test -tags blas -c -o "$tmp/new-blas" ./autograd
+python3 internal/benchcompare/tied_projection_compare.py \
+  "$tmp/old" "$tmp/old-blas" "$tmp/new" "$tmp/new-blas"
+```
+
 ## Shared embedding gradients on Apple M2 Pro, 2026-12-31
 
 Eight 64-token lookups into a 32768 × 512 table, concatenation and dense

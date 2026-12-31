@@ -65,16 +65,16 @@ func (t *Tape) backwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.
 
 // An embedding accumulator may be mutated only if this walk created
 // it and the table is a leaf used only for lookups and at most one
-// output projection transpose.
+// output projection.
 type gatherUse uint8
 
 const (
 	noGather gatherUse = iota
 	singleGather
 	sharedGather
-	tiedGather // lookups followed by a single transpose
+	tiedGather // lookups followed by one output projection
 	otherUse
-	privateTranspose // fresh transpose gradient, not yet added to a scatter
+	privateProjection // fresh output gradient, not yet added to a scatter
 	privateScatter
 )
 
@@ -128,6 +128,7 @@ func (uses gradientUses) record(n node, index int) {
 		if u.first == 0 {
 			u.first = index
 		}
+		projection := (k == 0 && n.op == backend.OpTranspose) || (k == 1 && n.op == backend.OpTiedProjection)
 		switch {
 		case k == 0 && n.op == backend.OpEmbed && u.gather <= sharedGather:
 			if u.gather == noGather {
@@ -135,7 +136,7 @@ func (uses gradientUses) record(n node, index int) {
 			} else {
 				u.gather = sharedGather
 			}
-		case k == 0 && n.op == backend.OpTranspose && (u.gather == singleGather || u.gather == sharedGather):
+		case projection && (u.gather == singleGather || u.gather == sharedGather):
 			u.gather = tiedGather
 		default:
 			u.gather = otherUse

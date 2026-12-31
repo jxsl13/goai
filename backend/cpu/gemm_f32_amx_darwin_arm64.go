@@ -3,9 +3,13 @@
 package cpu
 
 import (
+	"math"
+	"sync/atomic"
+
 	"github.com/jxsl13/goai/internal/bf16amx"
 	"github.com/jxsl13/goai/internal/hostmatmul"
 	"github.com/jxsl13/goai/internal/simd"
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -13,13 +17,24 @@ import (
 // accumulation in feature order. Widening makes each finite product exact.
 func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const rowTile, columnTile = 16, 32
-	if !bf16amx.Available() || m < rowTile || n < columnTile || k < 32 || m%rowTile != 0 || n%columnTile != 0 {
+	// Short prompts amortize a padded row tile only on large projections.
+	short := m >= 8 && m < rowTile && n >= 128 && k >= 128 && k*n >= 1<<20
+	if !bf16amx.Available() || n < columnTile || n%columnTile != 0 || k < 8 {
+		return false
+	}
+	if !short && (m < rowTile || m%rowTile != 0) {
 		return false
 	}
 	lda, transposedA, okA := hostmatmul.BLASLayout(a)
 	ldb, transposedB, okB := hostmatmul.BLASLayout(b)
 	if !okA || !okB {
 		return false
+	}
+	if k < 32 {
+		if m < 4096 || n < 128 || !transposedA || transposedB {
+			return false
+		}
+		return runVocabularyRows(a, b, out, m, k, n, lda, ldb)
 	}
 	x := a.Storage().F32()[a.Offset():]
 	projection := amxProjection[float32]{
@@ -31,15 +46,24 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 
 func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, projections []amxProjection[float32]) bool {
 	const rowTile, columnTile = 16, 32
-	left := borrowF64AMXScratch(m * k)
+	left := borrowF64AMXScratch(max(m, rowTile) * k)
 	defer releaseF64AMXScratch(left)
-	packed := alignF64GemmPanel(*left, m*k)
-	parallelWork(m/rowTile, rowTile*k, func(lo, hi int) {
-		for tile := lo; tile < hi; tile++ {
-			row := tile * rowTile
-			packWidenedAMXPanel(packed[row*k:][:rowTile*k], x, row, rowTile, k, stride, featureMajor)
+	packed := alignF64GemmPanel(*left, max(m, rowTile)*k)
+	if m < rowTile {
+		clear(packed)
+		rs, cs := 1, stride
+		if featureMajor {
+			rs, cs = stride, 1
 		}
-	})
+		strided.GatherMatrix(packed, x, k, m, rowTile, rs, cs, 0)
+	} else {
+		parallelWork(m/rowTile, rowTile*k, func(lo, hi int) {
+			for tile := lo; tile < hi; tile++ {
+				row := tile * rowTile
+				packWidenedAMXPanel(packed[row*k:][:rowTile*k], x, row, rowTile, k, stride, featureMajor)
+			}
+		})
+	}
 	columns := n / columnTile
 	parallelWork(columns*len(projections), columnTile*m*k, func(lo, hi int) {
 		buffer := getF64GemmPack(k*columnTile + rowTile*columnTile + 32)
@@ -52,7 +76,7 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 			packWidenedAMXPanel(panel, projection.weight, col, columnTile, k, projection.stride, projection.featureMajor)
 			for row := 0; row < m; row += rowTile {
 				bf16amx.TileF64(&packed[row*k], &panel[0], &result[0], k, columnTile)
-				narrowAMXTileF32(&projection.out[row*n+col], &result[0], n)
+				narrowAMXTileF32(&projection.out[row*n+col], &result[0], n, min(m, rowTile))
 			}
 		}
 	})
@@ -75,7 +99,7 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 func packWidenedAMXRows(dst *float64, src *float32, width, features, stride int)
 
 //go:noescape
-func narrowAMXTileF32(dst *float32, src *float64, stride int)
+func narrowAMXTileF32(dst *float32, src *float64, stride, rows int)
 
 func packWidenedAMXPanel(dst []float64, src []float32, start, width, features, stride int, featureMajor bool) {
 	if featureMajor {
@@ -90,4 +114,45 @@ func packWidenedAMXPanel(dst []float64, src []float32, start, width, features, s
 			row[i] = float64(src[(start+i)*stride+p])
 		}
 	}
+}
+
+// For a short contraction dYᵀ X, X fits in a small feature-major
+// panel. Assign complete vocabulary rows to each worker. This keeps
+// the output stores contiguous across tiles and avoids packing dY
+// into a second vocabulary-sized buffer.
+func runVocabularyRows(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) bool {
+	const rows, cols = 16, 32
+	src := a.Storage().F32()[a.Offset():]
+	right := b.Storage().F32()[b.Offset():]
+	dst := out.Storage().F32()[:m*n]
+	packed := borrowF64AMXScratch(n * k)
+	defer releaseF64AMXScratch(packed)
+	panels := alignF64GemmPanel(*packed, n*k)
+	for j := 0; j < n; j += cols {
+		packWidenedAMXRows(&panels[j*k], &right[j], cols, k, ldb)
+	}
+	var invalid atomic.Bool
+	parallelWork(m/rows, rows*k*n, func(lo, hi int) {
+		buf := getF64GemmPack(rows*k + rows*cols + 32)
+		defer putF64GemmPack(buf)
+		scratch := alignF64GemmPanel(*buf, rows*k+rows*cols)
+		left, tmp := scratch[:rows*k], scratch[rows*k:]
+		for i := lo * rows; i < hi*rows; i += rows {
+			packWidenedAMXRows(&left[0], &src[i], rows, k, lda)
+			for j := 0; j < n; j += cols {
+				bf16amx.TileF64(&left[0], &panels[j*k], &tmp[0], k, cols)
+				narrowAMXTileF32(&dst[i*n+j], &tmp[0], n, rows)
+			}
+		}
+		band := dst[lo*rows*n : hi*rows*n]
+		if !simd.AllFiniteF32(band) {
+			for _, v := range band {
+				if math.IsNaN(float64(v)) {
+					invalid.Store(true)
+					break
+				}
+			}
+		}
+	})
+	return !invalid.Load()
 }

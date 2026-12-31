@@ -114,6 +114,9 @@ func (c Gemma2Config) queryScale() float64 {
 }
 
 // Forward computes logits [seq, vocab] for the prompt tokens.
+// Recorded forwards project with the live token embedding, so the tape
+// accumulates both lookup and output gradients. Refresh the inference
+// cache with RefreshTiedHead after updating the embedding.
 func (m *Gemma2) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
 	return m.forwardCapture(ctx, tokens, nil)
 }
@@ -198,7 +201,12 @@ func (m *Gemma2) forwardCapture(ctx *backend.Context, tokens []int, capture func
 		return nil, err
 	}
 	// Tied LM head: logits = hidden · embedᵀ.
-	logits, err := exec1(ctx, backend.OpMatMul, nil, x, m.tiedHead())
+	var logits *tensor.Tensor
+	if ctx != nil && ctx.Recorder != nil {
+		logits, err = nn.TiedProjection(ctx, x, m.TokEmb)
+	} else {
+		logits, err = exec1(ctx, backend.OpMatMul, nil, x, m.tiedHead())
+	}
 	if err != nil {
 		return nil, err
 	}

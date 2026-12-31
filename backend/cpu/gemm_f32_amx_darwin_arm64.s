@@ -38,13 +38,13 @@ widen8:
 	VFCVTN2 V3.D2, V5.S4; \
 	VST1.P [V4.S4, V5.S4], 32(R4)
 
-// Write the 16×32 packed AMX result into the strided Float32 destination.
-TEXT ·narrowAMXTileF32(SB), NOSPLIT, $0-24
+// Write the active rows of the 16×32 packed AMX result into the strided Float32 destination.
+TEXT ·narrowAMXTileF32(SB), NOSPLIT, $0-32
 	MOVD dst+0(FP), R0
 	MOVD src+8(FP), R1
 	MOVD stride+16(FP), R2
 	LSL $2, R2, R2
-	MOVD $16, R3
+	MOVD rows+24(FP), R3
 narrow_row:
 	MOVD R0, R4
 	NARROW_AMX8
