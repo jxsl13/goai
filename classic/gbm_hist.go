@@ -37,7 +37,7 @@ const gbmHistSetupParWork = 1 << 16
 // dense subset of the exact candidates and the boosted model matches within
 // noise (that is precisely why histogram GBMs are the production default in
 // LightGBM / sklearn HistGradientBoosting). It produces the same gbmTree shape,
-// so prediction is unchanged. Same mean-of-residual leaves as gbmBuilder, so it
+// so prediction is unchanged. It shares leaf updates with gbmBuilder, so it
 // is a drop-in for both the regressor and the classifier weak learners.
 // histBin holds one histogram bin's gradient sum and sample count together. The
 // scatter that fills the histogram (buildHist) and the sweep that reads it
@@ -52,13 +52,15 @@ type histBin struct {
 }
 
 type histBuilder struct {
+	leafSums          []float64
+	newton            bool
 	y                 []float64 // current round's target (residual); set per round via grow
 	n, d              int
 	maxDepth, minLeaf int
 	nbins             int
 	edges             [][]float64 // [d][≤nbins-1] ascending split thresholds
 	binned            []uint16    // [n*d] row-major bin codes, local until flattened
-	hist              [][]histBin // [maxDepth+1][d*nbins] per-level (gradient sum, count) histograms
+	hist              [][]histBin // [maxDepth][d*nbins] per-level (gradient sum, count) histograms
 	idxbuf            []int       // reusable full-sample index scratch
 	contrib           []float64   // [n] per-sample leaf value of the last grown tree (full-sample rounds)
 	results           []histSplit
@@ -142,13 +144,13 @@ func newHistBuilder(x [][]float64, n, d, maxDepth, minLeaf, nbins int) *histBuil
 	if workers := min(d, runtime.GOMAXPROCS(0), parallel.Workers(), candidates/8192); workers > 1 {
 		b.results = make([]histSplit, workers)
 	}
-	// One histogram buffer per recursion level (the histogram-subtraction scheme
-	// keeps the parent's histogram live while its children are grown).
-	levels := maxDepth + 1
-	b.hist = make([][]histBin, levels)
-	for l := 0; l < levels; l++ {
+	// Internal nodes use full histograms. Terminal children only
+	// need the sums of feature zero, shared across every leaf pair.
+	b.hist = make([][]histBin, maxDepth)
+	for l := range b.hist {
 		b.hist[l] = make([]histBin, d*nbins)
 	}
+	b.leafSums = make([]float64, nbins)
 	b.idxbuf = make([]int, n)
 	b.contrib = make([]float64, n)
 	return b
@@ -160,6 +162,9 @@ func newHistBuilder(x [][]float64, n, d, maxDepth, minLeaf, nbins int) *histBuil
 // ⟺ x ≤ edges[bestBin]), so contrib[s] equals tree.root.predict(x[s]) exactly —
 // letting the boosting loop skip the O(n·depth) retraversal (§C-gbm).
 func (b *histBuilder) leafNode(idx []int, value float64) *gbmNode {
+	if b.newton {
+		value = gbmNewtonLeaf(b.y, idx)
+	}
 	if b.wantContrib {
 		for _, s := range idx {
 			b.contrib[s] = value
@@ -426,12 +431,14 @@ func (b *histBuilder) buildNode(idx []int, depth, buf int) *gbmNode {
 		cut += bestFeat * b.nbins
 	}
 	lo := 0
-	for k := 0; k < m; k++ {
-		s := idx[k]
-		if int(b.binned[s*b.d+bestFeat]) <= cut {
-			idx[lo], idx[k] = idx[k], idx[lo]
-			lo++
-		}
+	for k, s := range idx {
+		bin := int(b.binned[s*b.d+bestFeat])
+		// Keep the original in-place swap order. A right-hand row
+		// swaps with itself and leaves the left count unchanged.
+		right := (cut - bin) >> 63
+		to := (lo &^ right) | (k & right)
+		idx[to], idx[k] = s, idx[to]
+		lo += 1 + right
 	}
 	left, right := idx[:lo], idx[lo:]
 	// Build the SMALLER child's histogram into buf+1, then subtract from this
@@ -448,12 +455,31 @@ func (b *histBuilder) buildNode(idx []int, depth, buf int) *gbmNode {
 	// an internal node. Preserve subtraction for the larger child so
 	// the floating-point operations producing both means are unchanged.
 	if depth+1 == b.maxDepth || max(nl, nr) < 2*b.minLeaf {
-		b.buildHistBand(small, buf+1, 0, 1)
-		b.subHist(buf, buf+1, 1)
-	} else {
-		b.buildHist(small, buf+1)
-		b.subHist(buf, buf+1, b.d)
+		if b.newton {
+			// Both Newton leaves use their sampled residuals directly.
+			node.left = b.leafNode(left, 0)
+			node.right = b.leafNode(right, 0)
+			return node
+		}
+		sums := b.leafSums[:len(b.edges[0])+1]
+		clear(sums)
+		for _, id := range small {
+			sums[b.binned[id*b.d]] += b.y[id]
+		}
+		var leftTotal, rightTotal float64
+		for j, v := range sums {
+			leftTotal += v
+			rightTotal += h[j].sum - v
+		}
+		if nr < nl {
+			leftTotal, rightTotal = rightTotal, leftTotal
+		}
+		node.left = b.leafNode(left, leftTotal/float64(nl))
+		node.right = b.leafNode(right, rightTotal/float64(nr))
+		return node
 	}
+	b.buildHist(small, buf+1)
+	b.subHist(buf, buf+1, b.d)
 	if nl <= nr {
 		node.left = b.buildNode(left, depth+1, buf+1)
 		node.right = b.buildNode(right, depth+1, buf)
@@ -479,7 +505,11 @@ func (b *gbmBuilder) grow(y []float64, idx []int) *gbmTree { b.y = y; return b.f
 // newGBMGrower builds the histogram grower when cfg enables it, else the exact one.
 func newGBMGrower(c gbmConfig, x [][]float64, n, d int) gbmGrower {
 	if c.histBins > 0 {
-		return newHistBuilder(x, n, d, c.maxDepth, c.minSamplesLeaf, c.histBins)
+		b := newHistBuilder(x, n, d, c.maxDepth, c.minSamplesLeaf, c.histBins)
+		b.newton = c.newton
+		return b
 	}
-	return newGBMBuilder(x, n, d, c.maxDepth, c.minSamplesLeaf)
+	b := newGBMBuilder(x, n, d, c.maxDepth, c.minSamplesLeaf)
+	b.newton = c.newton
+	return b
 }

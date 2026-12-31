@@ -25,6 +25,7 @@ import (
 // gbmConfig holds the boosting hyper-parameters shared by the regressor and the
 // classifier. Fields are unexported; callers set them through GBMOption values.
 type gbmConfig struct {
+	newton         bool    // use per-leaf logistic curvature in the classifier
 	nEstimators    int     // number of boosting rounds M (sklearn default 100)
 	learningRate   float64 // shrinkage applied to each tree (sklearn default 0.1)
 	maxDepth       int     // maximum depth of each regression tree (sklearn default 3)
@@ -68,6 +69,14 @@ func WithGBMMaxDepth(d int) GBMOption { return func(c *gbmConfig) { c.maxDepth =
 // WithGBMMinSamplesLeaf sets the minimum number of training samples a leaf must
 // contain. Must be ≥ 1. Larger values regularise the trees. sklearn default: 1.
 func WithGBMMinSamplesLeaf(n int) GBMOption { return func(c *gbmConfig) { c.minSamplesLeaf = n } }
+
+// WithGBMNewtonLeaves enables curvature-adjusted leaf values for binary
+// classification. Splits still use the residuals. Each leaf divides the
+// sum of its residuals by the summed logistic curvature, clipping the
+// result to [-4,4] before applying the learning rate. This can reduce
+// the number of boosting rounds needed to reach a target loss.
+// The default uses mean residuals. Regressors ignore this option.
+func WithGBMNewtonLeaves() GBMOption { return func(c *gbmConfig) { c.newton = true } }
 
 // WithGBMHistogram switches the weak-learner grower to the histogram algorithm,
 // binning each feature into nbins quantile bins and finding splits by scanning
@@ -117,7 +126,7 @@ func (c *gbmConfig) validate(n int) error {
 // an internal split on feature ≤ threshold.
 type gbmNode struct {
 	leaf        bool
-	value       float64 // leaf prediction (mean of the targets that reach it)
+	value       float64 // leaf prediction before learning-rate shrinkage
 	feature     int     // split feature index (internal nodes)
 	threshold   float64 // split threshold; row goes left iff x[feature] ≤ threshold
 	left, right *gbmNode
@@ -126,8 +135,8 @@ type gbmNode struct {
 // gbmTree is a shallow CART regression tree used as the boosting weak learner.
 // It is grown greedily by maximising squared-error (variance) reduction at each
 // split — equivalent to the split ranking of sklearn's "friedman_mse" criterion,
-// since both are monotone in (n_l·n_r/n)·(mean_l − mean_r)². Leaves predict the
-// mean of the targets that reach them.
+// since both are monotone in (n_l·n_r/n)·(mean_l − mean_r)². By default leaves
+// predict the mean of the targets that reach them.
 type gbmTree struct {
 	root *gbmNode
 }
@@ -231,6 +240,7 @@ func bestGBMSplit(x [][]float64, y []float64, idx []int, minLeaf int) (feat int,
 // order is irrelevant), but replaces the per-node sort.Slice with an O(d·m) copy
 // and O(d·m·depth) partition, and M presorts with one.
 type gbmBuilder struct {
+	newton   bool
 	y        []float64 // current round's target (set per round before fit)
 	n, d     int
 	maxDepth int
@@ -365,6 +375,9 @@ func (b *gbmBuilder) buildNode(start, end, depth int) *gbmNode {
 		}
 	}
 	value := total / float64(len(ids))
+	if b.newton {
+		value = gbmNewtonLeaf(b.y, ids)
+	}
 	if b.full {
 		for _, i := range ids {
 			b.contrib[i] = value
@@ -595,6 +608,7 @@ func NewGradientBoostingRegressor(opts ...GBMOption) *GradientBoostingRegressor 
 	for _, o := range opts {
 		o(&cfg)
 	}
+	cfg.newton = false
 	return &GradientBoostingRegressor{cfg: cfg}
 }
 
@@ -752,10 +766,9 @@ func mseLoss(y, f []float64) float64 {
 // # For AI practitioners
 //
 // Same options and sklearn-matching defaults as [GradientBoostingRegressor].
-// This variant fits regression trees to the log-loss gradient with leaves set to
-// the mean residual (it omits sklearn's per-leaf Newton refinement), so it
-// matches sklearn on classification accuracy rather than on exact probabilities.
-// The per-round training log loss is monotonically non-increasing.
+// By default each leaf predicts its mean log-loss residual. The optional
+// [WithGBMNewtonLeaves] update uses local curvature to adjust the step.
+// Tree structure, probabilities and the training loss curve can change.
 //
 // # For everyone else
 //
@@ -984,4 +997,24 @@ func gbmRadixByKey(col []int, key []float64, k, tmpK []uint64, tmpI []int) {
 		srcK, dstK = dstK, srcK
 	}
 	// 8 (even) passes ⇒ src is the caller's col again, holding the sorted ids.
+}
+
+// For a binary label and r=y-p, |r|(1-|r|) equals p(1-p). This
+// recovers the logistic curvature without another sigmoid or buffer.
+func gbmNewtonLeaf(resid []float64, idx []int) float64 {
+	var sum, curvature float64
+	for _, i := range idx {
+		r := resid[i]
+		sum += r
+		z := math.Abs(r)
+		curvature += z * (1 - z)
+	}
+	if sum == 0 {
+		return 0
+	}
+	// Bound steps for saturated probabilities, including zero curvature.
+	if math.Abs(sum) >= 4*curvature {
+		return math.Copysign(4, sum)
+	}
+	return sum / curvature
 }

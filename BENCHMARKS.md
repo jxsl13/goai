@@ -1153,6 +1153,14 @@ in 0.343 ms. All-core XGBoost took 76.53 and 0.987 ms respectively.
 Accuracy remained 88.43% in GoAI versus 91.54% in XGBoost.
 [Boosting benchmarks, controls and reproducibility](internal/benchcompare/leadership/evidence/m2-boost-20261231/README.md)
 
+On M2 Pro at 12 workers the default 50-round histogram classifier
+on 20000×20 data improved from 38.23 to 33.52 ms. On the shared
+4000-row synthetic training fixture, 30 rounds with WithGBMNewtonLeaves
+took 6.66 ms and reached 89.55% held-out accuracy versus 18.87 ms
+and 88.43% for 100 default rounds. At 100 rounds the optional Newton
+update reached 91.72% in 18.49 ms.
+[Equal-round comparisons, log loss and memory](internal/benchcompare/leadership/evidence/m2-boost-newton-20261231/README.md).
+
 On five PCA fixtures, GoAI was 2.22–7.50× as fast as scikit-learn's
 full SVD on M2 Pro. The automatic solver was faster than GoAI on both tall
 matrices. GoAI led by 2.20–6.24× on the three wide matrices.
