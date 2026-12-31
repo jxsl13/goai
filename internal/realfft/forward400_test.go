@@ -46,3 +46,23 @@ func TestSpeechEightMatchesPlan(t *testing.T) {
 		}
 	}
 }
+
+func TestPower400(t *testing.T) {
+	rng := rand.New(rand.NewPCG(8, 81))
+	var x [400]float64
+	var got [201]float64
+	var spectrum [201]complex128
+	for trial := range 128 {
+		for i := range x {
+			x[i] = rng.NormFloat64()
+		}
+		Forward400(&spectrum, &x)
+		Power400(&got, &x)
+		for k, z := range spectrum {
+			want := real(z)*real(z) + imag(z)*imag(z)
+			if got[k] != want {
+				t.Fatalf("trial %d bin %d got %.17g want %.17g", trial, k, got[k], want)
+			}
+		}
+	}
+}

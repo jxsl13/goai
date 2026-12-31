@@ -12,6 +12,7 @@ package audio
 import (
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/realfft"
@@ -93,24 +94,28 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 	if frames == 0 {
 		return nil, fmt.Errorf("audio: need at least %d samples", hop)
 	}
-	if err := checkSamples(samples); err != nil {
-		return nil, err
-	}
 	// Partition the useful frames across workers before filling the
 	// constant suffix of a zero-padded recording. A final reflected
 	// window never reaches left of its own start for a complete hop.
-	end := len(samples)
-	for end > 0 && samples[end-1] == 0 {
-		end--
+	end := melEnd(samples)
+	// The discarded suffix contains only signed zeros.
+	if err := checkSamples(samples[:end]); err != nil {
+		return nil, err
 	}
 	active := min(frames, (end+windowSize/2+hop-1)/hop)
 	if end == 0 {
 		active = 0
 	}
 	out := make([]float32, bins*frames)
+	var clip struct {
+		mu   sync.Mutex
+		peak float32
+	}
+	clip.peak = -10
 	work := func(lo, hi int) {
+		local := float32(-10)
 		var window [windowSize]float64
-		var spectrum [frequencies]complex128
+
 		var power [frequencies]float64
 		// Track how far a run of zeros extends across overlapping
 		// windows. Ordinary speech normally stops this check immediately.
@@ -129,12 +134,9 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 					}
 					continue
 				}
-				row := samples[start:stop]
-				for j, w := range hann {
-					window[j] = float64(row[j]) * w
-				}
+				melWindow(&window, (*[windowSize]float32)(samples[start:stop]), &hann)
 			} else {
-				for j, w := range hann {
+				for j, w := range &hann {
 					k := start + j
 					if k < 0 {
 						k = -k
@@ -145,41 +147,42 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 					window[j] = float64(samples[k]) * w
 				}
 			}
-			realfft.Forward400(&spectrum, &window)
-			for k := range power {
-				z := spectrum[k]
-				power[k] = real(z)*real(z) + imag(z)*imag(z)
-			}
+			realfft.Power400(&power, &window)
 			for m, filter := range bank {
 				sum := 0.0
 				bandPower := power[filter.first : filter.first+len(filter.weights)]
 				for j, w := range filter.weights {
 					sum += bandPower[j] * w
 				}
-				out[m*frames+frame] = float32(math.Log10(max(1e-10, sum)))
+				v := melLog(sum)
+				local = max(local, v)
+				out[m*frames+frame] = v
 			}
 		}
+		clip.mu.Lock()
+		clip.peak = max(clip.peak, local)
+		clip.mu.Unlock()
 	}
 	if active >= 16 {
 		parallel.Rows(active, work)
 	} else {
 		work(0, active)
 	}
-	peak := float32(-10)
-	for m := range bank {
-		for _, v := range out[m*frames : m*frames+active] {
-			peak = max(peak, v)
+	floor := clip.peak - 8
+	silence := (max(-10, floor) + 4) * .25
+	normalize := func(lo, hi int) {
+		for m := lo; m < hi; m++ {
+			row := out[m*frames : (m+1)*frames]
+			melNormalize(row[:active], floor)
+			for i := active; i < frames; i++ {
+				row[i] = silence
+			}
 		}
 	}
-	silence := (max(-10, peak-8) + 4) * .25
-	for m := range bank {
-		row := out[m*frames : (m+1)*frames]
-		for i, v := range row[:active] {
-			row[i] = (max(v, peak-8) + 4) * .25
-		}
-		for i := active; i < frames; i++ {
-			row[i] = silence
-		}
+	if len(out) >= 65536 {
+		parallel.Rows(bins, normalize)
+	} else {
+		normalize(0, bins)
 	}
 	return tensor.WrapFloat32(tensor.Shape{bins, frames}, out), nil
 }

@@ -33,6 +33,15 @@ filter coefficients across calls. The cache holds no recording data.
 
 [Cold and warm timings, filter differences, log-mel accuracy and reproduction](../internal/benchcompare/leadership/evidence/m2-signal-20261230/README.md)
 
+On December 31 the 30-second broadband benchmark at 128 bins fell
+from 2.45 to 1.19 ms on the same M2 Pro with 12 workers. The new
+path computes power directly from the packed transform and uses a
+short logarithm series with a fallback near float32 rounding boundaries.
+The PyTorch backend of WhisperFeatureExtractor was faster on the full
+30-second tone mixture with one worker.
+
+[Log-mel timing logs, independent comparisons and numerical errors](../internal/benchcompare/leadership/evidence/m2-mel-20261231/README.md)
+
 ## Earlier verification on Apple M2 Pro
 
 Go 1.27.5, 12 logical CPUs. The fixed 400-point transform uses two

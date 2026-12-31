@@ -29,6 +29,38 @@ var speechTwiddles = func() [40][4]complex128 {
 // It is unnormalized, like Plan.Apply with inverse=false.
 func Forward400(dst *[201]complex128, samples *[400]float64) {
 	var scratch [200]complex128
+	speechTransform(&scratch, samples)
+	packHalfRow(dst[:], 1, scratch[:], speechRoots[:])
+}
+
+// Power400 computes the squared magnitudes of Forward400 without
+// materializing the complex spectrum. Opposite bins share their sums
+// and differences but keep their separately rounded rotations.
+func Power400(dst *[201]float64, samples *[400]float64) {
+	var scratch [200]complex128
+	speechTransform(&scratch, samples)
+	a, b := real(scratch[0]), imag(scratch[0])
+	dst[0], dst[200] = (a+b)*(a+b), (a-b)*(a-b)
+	for k := 1; k < 100; k++ {
+		z, w := scratch[k], scratch[200-k]
+		sr, si := real(z)+real(w), imag(z)-imag(w)
+		dr, di := real(z)-real(w), imag(z)+imag(w)
+		dst[k] = speechPower(sr, si, di, -dr, speechRoots[k])
+		dst[200-k] = speechPower(sr, -si, di, dr, speechRoots[200-k])
+	}
+	z := scratch[100]
+	dst[100] = speechPower(2*real(z), 0, 2*imag(z), 0, speechRoots[100])
+}
+
+// Match packHalfRow's rotation before scaling by one half. Explicit
+// rounding keeps the same term separate on fused multiply-add targets.
+func speechPower(sr, si, oddR, oddI float64, root complex128) float64 {
+	r := (sr + (real(root)*oddR - float64(imag(root)*oddI))) * .5
+	i := (si + (imag(root)*oddR + float64(real(root)*oddI))) * .5
+	return float64(r*r) + i*i
+}
+
+func speechTransform(scratch *[200]complex128, samples *[400]float64) {
 	for i := range 25 {
 		speechEight((*[8]complex128)(scratch[i*8:]), samples, i*2)
 	}
@@ -39,7 +71,6 @@ func Forward400(dst *[201]complex128, samples *[400]float64) {
 		radixFive(intermediate[i*40:][:40], scratch[i*8:], 8, 40)
 	}
 	radixFive(scratch[:], intermediate[:], 40, 40)
-	packHalfRow(dst[:], 1, scratch[:], speechRoots[:])
 }
 
 // Gather the interleaved pairs in bit-reversed order and run the
@@ -71,8 +102,8 @@ func radixFive(dst, src []complex128, width, stride int) {
 	const (
 		c1 = 0.30901699437494745
 		c2 = -0.8090169943749473
-		s1 = 0.9510565162951535i
-		s2 = 0.5877852522924731i
+		s1 = 0.9510565162951535
+		s2 = 0.5877852522924731
 	)
 	step := 40 / width
 	for k := range width {
@@ -84,8 +115,8 @@ func radixFive(dst, src []complex128, width, stride int) {
 		e := src[4*stride+k] * w[3]
 		sum1, sum2 := b+e, c+d
 		diff1, diff2 := b-e, c-d
-		u, v := a+c1*sum1+c2*sum2, s1*diff1+s2*diff2
-		x, y := a+c2*sum1+c1*sum2, s2*diff1-s1*diff2
+		u, v := a+speechScale(c1, sum1)+speechScale(c2, sum2), speechRotate(s1, diff1)+speechRotate(s2, diff2)
+		x, y := a+speechScale(c2, sum1)+speechScale(c1, sum2), speechRotate(s2, diff1)-speechRotate(s1, diff2)
 		dst[k] = a + sum1 + sum2
 		dst[width+k], dst[4*width+k] = u-v, u+v
 		dst[2*width+k], dst[3*width+k] = x-y, x+y
@@ -97,4 +128,13 @@ func speechRoot(k int) complex128 {
 		return -speechRoots[k-200]
 	}
 	return speechRoots[k]
+}
+
+// The radix-five coefficients are purely real or purely imaginary.
+// Round each component before adding to preserve the complex product.
+func speechScale(s float64, z complex128) complex128 {
+	return complex(float64(s*real(z)), float64(s*imag(z)))
+}
+func speechRotate(s float64, z complex128) complex128 {
+	return complex(float64(-s*imag(z)), float64(s*real(z)))
 }
