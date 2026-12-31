@@ -9,10 +9,14 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/format/safetensors"
+	"github.com/jxsl13/goai/internal/bench"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func mappedNemotronFixture(t *testing.T) *gguf.RawFileHandle {
@@ -110,7 +114,7 @@ func TestNemotronMini4BMetal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if profile.Batchable || profile.KVBytes(false) != 128<<10 || profile.TrainedContext != 4096 {
+	if !profile.Batchable || profile.KVBytes(false) != 128<<10 || profile.TrainedContext != 4096 {
 		t.Fatalf("memory plan %+v", profile)
 	}
 	d, err := NewMetalFromGGUF(raw, 128)
@@ -134,5 +138,113 @@ func TestNemotronMini4BMetal(t *testing.T) {
 				logits, err = d.Step(want, len(tc.prompt)+i)
 			}
 		}
+	}
+}
+
+// Use Mini's partial rotary and 3:1 grouped-query layout at a smaller width.
+// Nonzero norm biases expose an accidental RMSNorm or missing final beta.
+func TestBatchedNemotronMetal(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	const dim, kv, hidden, vocab = 192, 64, 256, 96
+	model := &nlp.Nemotron{Config: nlp.NemotronConfig{
+		Dim: dim, Heads: 3, KVHeads: 1, HeadDim: kv, RotaryDim: 32, Layers: 2, Hidden: hidden, Vocab: vocab, Ctx: 128, Eps: 1e-5, RopeBase: 10000,
+	}}
+	seed := uint64(40)
+	weight := func(shape ...int) *tensor.Tensor {
+		seed++
+		x := bench.RandF32(shape, seed)
+		for i := range x.Storage().F32() {
+			x.Storage().F32()[i] *= 0.07
+		}
+		return x
+	}
+	norm := func() *nn.LayerNorm {
+		n := nn.NewLayerNorm(tensor.F32, dim)
+		n.Beta = weight(dim)
+		return n
+	}
+	model.TokEmb, model.Out, model.Norm = weight(vocab, dim), weight(dim, vocab), norm()
+	for range model.Config.Layers {
+		model.Blocks = append(model.Blocks, &nlp.NemotronBlock{
+			InputNorm: norm(), PostAttnNorm: norm(), Wq: weight(dim, dim), Wk: weight(dim, kv), Wv: weight(dim, kv), Wo: weight(dim, dim),
+			Wup: weight(dim, hidden), Wdown: weight(hidden, dim),
+		})
+	}
+	meta, ts := nlp.NemotronToGGUF(model)
+	raw := mappedQuantFixture(t, meta, ts, func(string) gguf.QuantType { return gguf.Q8_0 })
+	profile, err := ProfileGGUF(raw)
+	if err != nil || !profile.Batchable || profile.SupportsPagedQ8KV {
+		t.Fatalf("profile %+v, error %v", profile, err)
+	}
+	cpu, err := nlp.QuantNemotronFromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cpu.Close()
+	cpuBackend, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("missing CPU backend")
+	}
+	ctx := backend.NewContext().WithBackend(cpuBackend)
+	for _, paged := range []bool{false, true} {
+		name := "contiguous"
+		if paged {
+			name = "paged"
+		}
+		t.Run(name, func(t *testing.T) {
+			var opts []MetalBatchOption
+			if paged {
+				if !(metal.Backend{}).PagedF16KVAvailable() {
+					t.Skip("requires Metal tier-2 argument buffers")
+				}
+				opts = append(opts, WithMetalKVPoolTokens(256))
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 128, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			seqs := []gpudecode.BatchSequence{dec.NewSequence(), dec.NewSequence()}
+			defer seqs[0].Release()
+			defer seqs[1].Release()
+			prompts := [][]int32{make([]int32, 31), make([]int32, 65)}
+			for i, p := range prompts {
+				for j := range p {
+					p[j] = int32((j*11 + i*7) % vocab)
+				}
+			}
+			prefillChunks(t, dec, seqs, prompts, 23)
+			for step := range 3 {
+				// Change slot order across a page transition.
+				slices.Reverse(seqs)
+				slices.Reverse(prompts)
+				ids := []int32{int32(step + 1), int32(step + 11)}
+				got := batchLogits(t, dec, seqs, ids)
+				for i, id := range ids {
+					prompts[i] = append(prompts[i], id)
+					tokens := make([]int, len(prompts[i]))
+					for j, x := range prompts[i] {
+						tokens[j] = int(x)
+					}
+					want, err := cpu.Forward(ctx, tokens)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if seqs[i].Len() != len(tokens) {
+						t.Fatal("incorrect KV position")
+					}
+					var delta float64
+					for j, v := range got[i*vocab : (i+1)*vocab] {
+						delta = max(delta, math.Abs(float64(v)-want.AtF64(len(tokens)-1, j)))
+					}
+					t.Logf("step %d row %d maximum logit delta %g", step, i, delta)
+					if !(delta < 0.003) {
+						t.Fatal("batched logits differ from CPU")
+					}
+				}
+			}
+		})
 	}
 }

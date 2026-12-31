@@ -33,10 +33,8 @@ func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int, optio
 	if err != nil {
 		return nil, err
 	}
-	// Original Nemotron stores a full KV history and can branch at any
-	// matching position even though it has no multi-slot decoder.
 	family := ggufdispatch.Family(raw)
-	reusable := dec.eager != nil || family == "nemotron" || MetalSupportsBatching(family)
+	reusable := dec.eager != nil || MetalSupportsBatching(family)
 	return &singleDecoder{dec: dec, reusable: reusable, hybrid: dec.qwen35 != nil}, nil
 }
 

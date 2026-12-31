@@ -395,9 +395,11 @@ func concurrentMetalDecodeEligible(d *Decoder) bool {
 }
 
 func denseMetalBatchEligible(d *Decoder) bool {
+	// Nemotron pairs biased LayerNorm with squared ReLU. Both sublayers
+	// use the ordinary residual path and support multiple rows.
 	if d == nil || d.kvStorage == kvF32 || d.rwkv || d.mamba || d.mamba2 || d.jamba || d.mla ||
 		d.postNorm || d.sandwich != d.ffnGeGLUTanh || d.parallelRes || d.parallelTwoNorm || d.noRope ||
-		d.lnBias || d.ffnGELU || d.ffnReLU2 || d.ffnGEGLU || (d.rotaryDim != d.dk && !d.profiledRotary) ||
+		d.lnBias != d.ffnReLU2 || d.ffnGELU || d.ffnGEGLU || (d.rotaryDim != d.dk && !d.profiledRotary) ||
 		d.attnCap != 0 || d.aliBiSlopes != nil || d.outBias != nil {
 		return false
 	}

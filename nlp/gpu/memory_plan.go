@@ -104,6 +104,9 @@ func (m *ModelMemory) prepareMetalMemory(req MetalMemoryRequest) (int64, error) 
 		return 0, fmt.Errorf("nlp/gpu: %s does not support Q8 pages in a shared pool", m.architecture)
 	}
 	if !req.Paged {
+		if m.contiguousLimit > 0 && max(1, req.Context) > m.contiguousLimit/req.Slots {
+			return 0, fmt.Errorf("nlp/gpu: %s context exceeds the Metal KV buffer limit for %d slots", m.architecture, req.Slots)
+		}
 		if req.PoolTokens != 0 || req.PoolBytes != 0 {
 			return 0, fmt.Errorf("nlp/gpu: a shared pool requires paged Metal KV")
 		}

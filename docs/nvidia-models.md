@@ -8,7 +8,7 @@ single Hugging Face model class can produce different GGUF layouts.
 
 | GGUF architecture | CPU entry point | Metal serving | Layer layout |
 | --- | --- | --- | --- |
-| `nemotron` | `nlp.QuantModelFromGGUF` or `nlp.QuantNemotronFromGGUF` | Single stream | LayerNorm1P transformer with partial rotary attention |
+| `nemotron` | `nlp.QuantModelFromGGUF` or `nlp.QuantNemotronFromGGUF` | [Batched F16 KV](#batched-mini-4b-on-metal) | LayerNorm1P transformer with partial rotary attention |
 | `nemotron_h` | `nlp.QuantModelFromGGUF` | Single stream | Mamba-2, attention without rotary embedding and dense squared-ReLU blocks |
 | `nemotron_h_moe` | `nlp.QuantModelFromGGUF` | Single stream | Mamba-2, attention and routed squared-ReLU experts with optional shared experts |
 
@@ -309,8 +309,8 @@ with `go test ./backend/metal -run '^TestMappedBatchProjectionCacheTail$' -v`.
 
 ### Single-slot Nemotron reuse
 
-The original transformer keeps a full KV history in its one Metal
-slot. The scheduler can rewind to a common prefix when the next
+The single-slot adapter keeps a full KV history for the original
+transformer. The scheduler can rewind to a common prefix when the next
 prompt branches, even though the model cannot batch independent
 streams. It keeps IDs only for consumed rows, including generated
 tokens that were fed back into the decoder. On an exact repeat it
@@ -360,3 +360,63 @@ of 0, 1, 7, 32, 63, 64 and 127 tokens. Matrix and single-row
 arithmetic can round differently. Check logits on the small fixture
 and the scheduler's cache-only contract with
 `go test ./nlp/gpu -run 'TestSingleMetalNemotronPromptBranch|TestSingleDecoderCacheOnlyPrefill'`.
+
+### Batched Mini 4B on Metal
+
+Use `gpu.ProfileGGUF` to check `Batchable` and
+`gpu.NewBatchedMetalFromGGUF` for independent sequences. The
+original Nemotron transformer supports binary16 KV with contiguous
+slots or a paged pool on tier-2 Metal devices. Head widths 64, 96,
+128 and 256 support batching. Smaller test fixtures with float32 KV
+remain single-stream. The batched path excludes LoRA, CPU feed-forward
+placement and quantized KV. The recurrent Nemotron-H models retain
+their single-stream dispatch.
+
+The M2 Pro results below use the Mini 4B Q4_K_M release above with
+Go 1.27.5. For a fixed comparison, run the parent `2b23f9ea8` with
+one slot and the new server with four. Use `--calibrate off` on both.
+Run llama-server 10566 with four slots, `-ngl 999 -fa on`. All use
+`-c 2048 --spec-type none --no-cache-prompt` without a projector.
+These prompts fit each server's context even when it is split across
+four slots.
+
+Synchronize the clients before sending native `/completion` requests
+with 24 greedy tokens, repeat penalty one, EOS suppressed and
+`return_tokens` enabled. The short prompts are “The capital of France
+is”, “The first five prime numbers are”, “Water freezes at” and
+“Once upon a time”. For mixed lengths, take 32, 65, 113 and 128 IDs
+from the word-count sequence above starting at offsets 0, 1, 2 and
+3 respectively. Use the first N prompts for N clients. Warm both
+workloads at four clients. Run two rounds per process in parent,
+revision, llama-server order and repeat in reverse. Each cell reports
+median aggregate generated tokens/s over four bursts, including prompt
+time and queuing.
+
+| Clients | Inputs | Parent | Revision | llama-server |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Short | 61.06 | 60.76 | 58.72 |
+| 1 | Mixed set | 56.64 | 56.27 | 56.89 |
+| 2 | Short | 61.34 | 89.45 | 56.99 |
+| 2 | Mixed set | 54.33 | 74.21 | 51.23 |
+| 4 | Short | 60.62 | 171.19 | 98.25 |
+| 4 | Mixed set | 49.08 | 91.33 | 67.98 |
+
+All 1,344 timed output IDs per server matched by prompt. The largest
+absolute logit error against CPU was 0.000405 on a two-layer synthetic
+model with three query heads per KV head. Both layouts passed with
+slot order reversed on each step. A separate four-slot Mini run
+matched fresh generation on 28 cached requests with suffix lengths
+from zero through 127.
+
+Two automatic launches chose 16 slots and 4,096 tokens per request,
+with 65,536 tokens of shared KV capacity. Four-client throughput
+reached 171.82 and 93.73 tokens/s for the short and mixed sets.
+Both calibrations were provisional and cost about 16.5 seconds per
+launch, excluded from throughput. The standalone weight-cache pilot
+saved time at 320 prompt tokens but slowed some shorter inputs. The server
+keeps the existing measured cache policy.
+
+```sh
+go test ./nlp/gpu -run 'TestBatchedNemotronMetal|TestMetalContiguousLimitAcrossSlots' -v
+go run ./cmd/gollama -m "$GOAI_TEST_NEMOTRON_MINI_4B" -np 4 -c 2048 --calibrate off
+```
