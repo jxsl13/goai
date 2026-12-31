@@ -1110,6 +1110,14 @@ that fixture. Computing the complete scores was 29.25× as fast as
 scikit-learn's decision_function.
 [All 33 prediction cases, fit measurements and numerical checks](internal/benchcompare/leadership/evidence/m2-svc-20261230/README.md)
 
+Sharing four SVC supports across eight queries on ARM64 reduced
+784-feature RBF score time for 97 queries from 917 to 319 µs at
+12 workers on M2 Pro. A single score fell from 52.43 to 26.93 µs.
+In the external run GoAI took 216 µs for 396 digits-parity RBF
+scores versus 6955 µs for scikit-learn. All 7953 labels matched the
+preceding GoAI build. Two linear labels differed from scikit-learn.
+[All 37 cases, memory costs and reproduction](internal/benchcompare/leadership/evidence/m2-svc-tiles-20261231/README.md)
+
 On M2 Pro, the 100-tree random forest classifier fit 3.48× as fast as
 scikit-learn with all cores and scored 91.30% versus 91.13% accuracy.
 Histogram boosting predicted 1.46× as fast as all-core XGBoost on the

@@ -21,3 +21,7 @@ func svcPanelKernel(dst, query, packed []float64, rbf bool) {
 }
 
 func (m *SVC) linearPrefix(out []float64, x [][]float64) int { return 0 }
+
+func (m *SVC) scorePanels(_, _ []float64) int { return 0 }
+
+func svcSupportProducts(_, _ []float64, _ [][]float64, _ bool) int { return 0 }
