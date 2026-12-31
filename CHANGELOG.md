@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated FP32 LoRA training on ARM64. A rank-8, width-1024 pass including the input gradient fell from 836 to 481 µs on eight M2 Pro workers. [Low-rank training measurements](docs/benchmarking.md#low-rank-training-on-apple-m2-pro-2026-12-31)
+
 - Extended Apple AMX matrix multiplication to uneven FP32 expert batches. The 144-token, width-384 MoE training step fell from 32.18 to 13.36 ms on one M2 Pro worker and from 6.92 to 4.72 ms on eight. [Uneven expert measurements](docs/benchmarking.md#uneven-expert-batches-on-apple-m2-pro-2026-12-31)
 
 - Reused private SwiGLU gradients in packed CPU expert training and skipped frozen product derivatives. Dense top-16 training on eight M2 Pro workers fell from 31.94 to 27.82 MB allocated and from 5.04 to 4.84 ms per step. [Expert gradient measurements](docs/benchmarking.md#expert-product-gradients-on-apple-m2-pro-2026-12-31)

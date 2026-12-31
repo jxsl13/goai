@@ -14,7 +14,7 @@ type widenedGemmOperand struct {
 }
 
 func matmulWidenedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
-	if k <= 12 && shortHeadGradient(a, b, out, m, k, n) {
+	if (k <= 12 || n == 8 || n == 16) && shortHeadGradient(a, b, out, m, k, n) {
 		return true
 	}
 	if matmulWidenedF32AMX(a, b, out, m, k, n) {
@@ -29,7 +29,9 @@ func matmulWidenedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 func matmulWidenedF32NEON(a, b, out *tensor.Tensor, m, k, n int) bool {
 	// Below this crossover the portable loop avoids the cost of packing.
 	const minWork = 1 << 18
-	if m < 16 || k < 64 || n < 64 || int64(m)*int64(k)*int64(n) < minWork {
+	// One or two full register panels cover common adapter ranks.
+	narrow := (n == 8 || n == 16) && m >= 16 && m <= 512 && k >= 128 && k <= 4096
+	if !narrow && (m < 16 || k < 64 || n < 64 || int64(m)*int64(k)*int64(n) < minWork) {
 		return false
 	}
 	lda, ta, ok := hostmatmul.BLASLayout(a)
@@ -49,12 +51,17 @@ func matmulWidenedF32NEON(a, b, out *tensor.Tensor, m, k, n int) bool {
 	widened := getF64GemmPack(paddedRows * k)
 	defer putF64GemmPack(widened)
 	clear((*widened)[m*k:])
-	parallelWork(m, k, func(lo, hi int) {
+	// A barrier for just one or two short panels costs more than the work.
+	schedule := parallelWork
+	if narrow && m*k*n <= 1<<20 {
+		schedule = func(count, _ int, work func(int, int)) { work(0, count) }
+	}
+	schedule(m, k, func(lo, hi int) {
 		left.widenRows(*widened, lo, hi, k)
 	})
 
 	panels := (n + tileCols - 1) / tileCols
-	parallelWork(panels, tileCols*m*k, func(lo, hi int) {
+	schedule(panels, tileCols*m*k, func(lo, hi int) {
 		pack := getF64GemmPack(k * tileCols)
 		defer putF64GemmPack(pack)
 		for panel := lo; panel < hi; panel++ {

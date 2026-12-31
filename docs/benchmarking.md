@@ -15,6 +15,47 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Low-rank training on Apple M2 Pro, 2026-12-31
+
+The default ARM64 CPU backend now uses widened NEON tiles for narrow
+rank-8 and rank-16 matrix products. The first adapter weight gradient
+can read transposed activations directly. On Apple M2 the short expansion
+and second weight gradient can also use AMX. Full row tiles avoid the
+scalar transposed path when differentiating a frozen 1024-wide projection.
+
+Median microseconds per FP32 LoRA forward and backward pass, excluding
+optimizer updates. Both adapter matrices train. The dX cases also request
+the gradient that earlier layers need. The base weight stays frozen.
+
+| Tokens | Width | Rank | dX | GoAI 1 worker | PyTorch 1 | GoAI 8 workers | PyTorch 8 |
+|---|---:|---:|---|---:|---:|---:|---:|
+| 16 | 1024 | 8 | No | 541 → 455 | 92 | 318 → 311 | 94 |
+| 16 | 1024 | 8 | Yes | 2529 → 858 | 209 | 836 → 481 | 234 |
+| 64 | 512 | 16 | No | 611 → 450 | 84 | 468 → 401 | 83 |
+| 64 | 512 | 16 | Yes | 914 → 708 | 137 | 674 → 584 | 139 |
+| 128 | 256 | 8 | No | 407 → 309 | 71 | 381 → 332 | 71 |
+| 128 | 256 | 8 | Yes | 585 → 472 | 102 | 540 → 475 | 102 |
+| 32 | 512 | 32 | No | 303 → 314 | 63 | 300 → 295 | 63 |
+| 32 | 512 | 32 | Yes | 467 → 478 | 103 | 424 → 413 | 101 |
+
+At width 1024 with dX the speedup was 2.95× on one worker and 1.74×
+on eight. Eight-worker allocations fell from 747 to 656 kB per call.
+The rank-32 controls slowed by 2.4–3.7% on one worker. The machine was
+shared, so small changes may be noise. Eager PyTorch 2.12.1 was faster
+in every case. GoAI widens FP32 operands for FP64 accumulation. PyTorch
+uses native FP32 matrix multiplication. All 28 outputs and gradients
+matched the baseline bitwise, with maximum absolute difference below
+7.46e-9 against PyTorch.
+
+Use this revision's `nn/lowrank_training_bench_test.go` on baseline
+`5ae3de3fb` and this revision. Build each with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn`. Run
+`python3 internal/benchcompare/lowrank_training_compare.py /tmp/before /tmp/after`
+from the repository root. Eight rounds alternate implementation order,
+timing 100 steps per sample. All matrices use the same deterministic
+nonzero pattern and alpha is twice the rank. Each pass seeds the output
+with ones. [Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-lowrank-training-20261231/timings.csv)
+
 ## Uneven expert batches on Apple M2 Pro, 2026-12-31
 
 Five of eight experts in the 256-token top-2 fixture received 67–77

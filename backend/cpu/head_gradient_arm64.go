@@ -12,8 +12,10 @@ import (
 // and an output-sized FP64 scratch buffer. Longer reductions favor packing,
 // especially for tall (tied) vocabulary gradients.
 func shortHeadGradient(a, b, out *tensor.Tensor, m, k, n int) bool {
-	if k < 1 || k > 12 || k > 8 && n < 4096 ||
-		m < 32 || m%4 != 0 || n < 64 || n%8 != 0 || m*n < 1<<16 ||
+	// Xᵀ dY for the first adapter matrix also fits this tile exactly.
+	adapter := (n == 8 || n == 16) && k >= 8 && k <= 4096 && m*k*n >= 1<<15
+	head := k >= 1 && k <= 12 && (k <= 8 || n >= 4096) && n >= 64 && m*n >= 1<<16
+	if (!adapter && !head) || m < 32 || m%4 != 0 || n%8 != 0 ||
 		a.Strides()[0] != 1 || a.Strides()[1] < m || b.Strides()[1] != 1 || b.Strides()[0] < n {
 		return false
 	}
