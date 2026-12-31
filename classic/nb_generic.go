@@ -11,4 +11,4 @@ func nbScore4(x [][]float64, theta, norm, inv []float64, prior float64) [4]float
 	return nbScalar4(x, theta, norm, inv, prior)
 }
 
-func (m *GaussianNB) scoreTiles(_, _ [][]float64, _ []int, first, _ int) int { return first }
+func (m *GaussianNB) scoreTiles(_ [][]float64, _ []float64, _ []int, first, _ int) int { return first }

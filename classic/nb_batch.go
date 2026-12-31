@@ -20,25 +20,44 @@ func nbMatrix(n, k int) [][]float64 {
 }
 
 func (m *GaussianNB) scoreRows(x [][]float64, normalize bool) [][]float64 {
-	rows := nbMatrix(len(x), len(m.classes))
-	if len(x) < 4 {
-		for i, row := range x {
-			m.jointInto(row, rows[i])
-			if normalize {
-				nbNormalize(rows[i])
-			}
+	if len(x) == 1 {
+		row := m.jointRow(x[0])
+		if normalize {
+			nbNormalize(row)
 		}
-	} else {
-		m.scoreBatch(x, rows, nil, normalize)
+		return [][]float64{row}
+	}
+	k := len(m.classes)
+	data := make([]float64, len(x)*k)
+	m.fillScores(x, data, normalize)
+	rows := make([][]float64, len(x))
+	for i := range rows {
+		rows[i] = data[i*k:][:k:k]
 	}
 	return rows
 }
 
+func (m *GaussianNB) fillScores(x [][]float64, data []float64, normalize bool) {
+	if len(x) < 4 {
+		k := len(m.classes)
+		for i, row := range x {
+			dst := data[i*k:][:k]
+			m.jointInto(row, dst)
+			if normalize {
+				nbNormalize(dst)
+			}
+		}
+	} else {
+		m.scoreBatch(x, data, nil, normalize)
+	}
+}
+
 const nbTileFeatures = 128
+const nbWideFeatures = 1024
 
 // A batch either streams the winning label or stores the scores in
 // the returned rows. Visit classes in order so ties use the lowest label.
-func (m *GaussianNB) scoreBatch(x, rows [][]float64, labels []int, normalize bool) {
+func (m *GaussianNB) scoreBatch(x [][]float64, rows []float64, labels []int, normalize bool) {
 	n := len(x)
 	// A 16-row tile amortizes packing over classes. For wide rows with
 	// few classes the four-row kernel is cheaper when writing all scores.
@@ -49,58 +68,16 @@ func (m *GaussianNB) scoreBatch(x, rows [][]float64, labels []int, normalize boo
 	staticPair := nbVectorFit && k == 2 && rows != nil && terms < 1<<17 &&
 		parallel.Workers() > 1 && runtime.GOMAXPROCS(0) > 1
 	step := 4
-	if nbVectorFit && !staticPair && n >= 16 && d >= 8 && d <= nbTileFeatures && k >= 2 && k <= 512 &&
+	if nbVectorFit && !staticPair && n >= 16 && d >= 8 && d <= nbWideFeatures && k >= 2 && k <= 512 &&
 		(labels != nil || d <= 64 || k >= 8) {
 		step = 16
 	}
-	work := func(lo, hi int) {
-		first, stop := lo*step, min(n, hi*step)
-		i := first
-		if step == 16 {
-			i = m.scoreTiles(x, rows, labels, first, stop)
-		}
-		for ; i+4 <= stop; i += 4 {
-			var best [4]int
-			var high [4]float64
-			if labels != nil {
-				for j := range high {
-					high[j] = math.Inf(-1)
-				}
-			}
-			for c := range m.classes {
-				scores := nbScore4(x[i:i+4], m.theta[c], m.logNorm[c], m.invSigma[c], m.logPrior[c])
-				if labels != nil {
-					for j, v := range scores {
-						if v > high[j] {
-							best[j], high[j] = c, v
-						}
-					}
-				} else {
-					for j, v := range scores {
-						rows[i+j][c] = v
-					}
-				}
-			}
-			if labels != nil {
-				for j, c := range best {
-					labels[i+j] = m.classes[c]
-				}
-			}
-		}
-		for ; i < stop; i++ {
-			if labels != nil {
-				labels[i] = m.jointArgmax(x[i])
-			} else {
-				m.jointInto(x[i], rows[i])
-			}
-		}
-		if normalize {
-			for _, row := range rows[first:stop] {
-				nbNormalize(row)
-			}
-		}
-	}
 	groups := (n + step - 1) / step
+	if terms < 1<<15 || groups == 1 || parallel.Workers() == 1 || runtime.GOMAXPROCS(0) == 1 {
+		m.scoreRange(x, rows, labels, normalize, step, 0, groups)
+		return
+	}
+	work := func(lo, hi int) { m.scoreRange(x, rows, labels, normalize, step, lo, hi) }
 	// Let faster workers pick up more chunks. Claim whole row groups so
 	// task order never changes the summation order for a prediction.
 	// Limit dispatch overhead for smaller batches. Allow another worker
@@ -118,10 +95,57 @@ func (m *GaussianNB) scoreBatch(x, rows [][]float64, labels []int, normalize boo
 				work(lo, min(groups, lo+chunk))
 			}
 		})
-	} else if terms >= 1<<15 && groups > 1 {
-		parallel.Rows(groups, work)
 	} else {
-		work(0, groups)
+		parallel.Rows(groups, work)
+	}
+}
+
+func (m *GaussianNB) scoreRange(x [][]float64, rows []float64, labels []int, normalize bool, step, lo, hi int) {
+	n, k := len(x), len(m.classes)
+	first, stop := lo*step, min(n, hi*step)
+	i := first
+	if step == 16 {
+		i = m.scoreTiles(x, rows, labels, first, stop)
+	}
+	for ; i+4 <= stop; i += 4 {
+		var best [4]int
+		var high [4]float64
+		if labels != nil {
+			for j := range high {
+				high[j] = math.Inf(-1)
+			}
+		}
+		for c := range m.classes {
+			scores := nbScore4(x[i:i+4], m.theta[c], m.logNorm[c], m.invSigma[c], m.logPrior[c])
+			if labels != nil {
+				for j, v := range scores {
+					if v > high[j] {
+						best[j], high[j] = c, v
+					}
+				}
+			} else {
+				for j, v := range scores {
+					rows[(i+j)*k+c] = v
+				}
+			}
+		}
+		if labels != nil {
+			for j, c := range best {
+				labels[i+j] = m.classes[c]
+			}
+		}
+	}
+	for ; i < stop; i++ {
+		if labels != nil {
+			labels[i] = m.jointArgmax(x[i])
+		} else {
+			m.jointInto(x[i], rows[i*k:][:k])
+		}
+	}
+	if normalize {
+		for i := first; i < stop; i++ {
+			nbNormalize(rows[i*k:][:k])
+		}
 	}
 }
 
@@ -139,7 +163,9 @@ func nbNormalize(row []float64) {
 }
 
 func nbScalar4(x [][]float64, theta, norm, inv []float64, prior float64) [4]float64 {
-	a, b, c, d := x[0], x[1], x[2], x[3]
+	n := len(theta)
+	a, b, c, d := x[0][:n], x[1][:n], x[2][:n], x[3][:n]
+	norm, inv = norm[:n], inv[:n]
 	s0, s1, s2, s3 := prior, prior, prior, prior
 	for j, mu := range theta {
 		l, w := norm[j], inv[j]

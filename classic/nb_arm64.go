@@ -2,7 +2,12 @@
 
 package classic
 
-import "math"
+import (
+	"math"
+	"sync"
+)
+
+var nbWidePool sync.Pool
 
 //go:noescape
 func nbScorePairs(out *[4]float64, rows *[]float64, theta, norm, inv *float64, pairs int, prior float64)
@@ -51,13 +56,22 @@ func nbScore4(x [][]float64, theta, norm, inv []float64, prior float64) (out [4]
 func nbPack8(dst *float64, rows *[]float64, pairs int)
 
 //go:noescape
-func nbTile16(out, packed, theta, norm, inv, prior *float64, d, k int, classes, labels *int, best *float64)
+func nbTile16(out, packed, theta, norm, inv, prior *float64, d, k int, classes, labels *int, best *float64, safe int)
 
 // scoreTiles consumes complete tiles and returns the first unprocessed
-// row. Both Fit parameters and scoreRows outputs use contiguous nbMatrix
-// storage. Only the input query rows may have separate backing arrays.
-func (m *GaussianNB) scoreTiles(x, rows [][]float64, labels []int, first, stop int) int {
-	var packed [16 * nbTileFeatures]float64
+// row. Parameters and outputs use contiguous storage. Input rows may
+// have separate backing arrays.
+func (m *GaussianNB) scoreTiles(x [][]float64, rows []float64, labels []int, first, stop int) int {
+	var local [16 * nbTileFeatures]float64
+	packed := local[:]
+	if m.nFeat > nbTileFeatures {
+		p, _ := nbWidePool.Get().(*[16 * nbWideFeatures]float64)
+		if p == nil {
+			p = new([16 * nbWideFeatures]float64)
+		}
+		defer nbWidePool.Put(p)
+		packed = p[:]
+	}
 	var best [16]float64
 	d, k := m.nFeat, len(m.classes)
 	i := first
@@ -72,7 +86,7 @@ func (m *GaussianNB) scoreTiles(x, rows [][]float64, labels []int, first, stop i
 		var dst *float64
 		var pred *int
 		if labels == nil {
-			dst = &rows[i][0]
+			dst = &rows[i*k]
 		} else {
 			for j := range best {
 				best[j] = math.Inf(-1)
@@ -80,7 +94,11 @@ func (m *GaussianNB) scoreTiles(x, rows [][]float64, labels []int, first, stop i
 			}
 			pred = &labels[i]
 		}
-		nbTile16(dst, &packed[0], &m.theta[0][0], &m.logNorm[0][0], &m.invSigma[0][0], &m.logPrior[0], d, k, &m.classes[0], pred, &best[0])
+		safe := 0
+		if m.halfSafe && nbHalfSafeValues(packed[:16*d]) {
+			safe = 1
+		}
+		nbTile16(dst, &packed[0], &m.theta[0][0], &m.logNorm[0][0], &m.invSigma[0][0], &m.logPrior[0], d, k, &m.classes[0], pred, &best[0], safe)
 	}
 	return i
 }

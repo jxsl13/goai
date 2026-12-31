@@ -44,11 +44,17 @@ def compare(args, directory):
     env = dict(os.environ, GOAI_NB_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, "-test.run=^TestExportNBWorkload$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
+    if args.reuse:
+        # The export is shared. Check the Into APIs against scalar scoring
+        # on every exported fixture before timing the reusable buffers.
+        subprocess.run([args.binary, "-test.run=^TestGaussianNBInto$"], check=True,
+                       env=env, stdout=subprocess.DEVNULL)
+    bench = "BenchmarkNBInto" if args.reuse else "BenchmarkNBWorkload"
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkNBWorkload$",
+        [args.binary, "-test.run=^$", f"-test.bench=^{bench}$",
          "-test.benchtime=100ms", f"-test.count={args.rounds}"], text=True, env=env)
     times = {}
-    pattern = r"^BenchmarkNBWorkload/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    pattern = rf"^{bench}/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     for case, op, ns in re.findall(pattern, raw, re.M):
         times.setdefault((case, op), []).append(float(ns))
 
@@ -71,16 +77,48 @@ def compare(args, directory):
         const = np.log(model.class_prior_) - 0.5 * (
             np.log(2 * np.pi * model.var_) + model.theta_ ** 2 / model.var_).sum(axis=1)
 
+        if args.reuse:
+            squared = np.empty_like(query)
+            result = np.empty((q, k))
+            scratch = np.empty_like(result)
+            column = np.empty((q, 1))
+            ids = np.empty(q, dtype=np.intp)
+            predicted = np.empty(q, dtype=model.classes_.dtype)
+
         def joint():
-            return (query * query) @ quad + query @ linear + const
+            if not args.reuse:
+                return (query * query) @ quad + query @ linear + const
+            np.square(query, out=squared)
+            np.matmul(squared, quad, out=result)
+            np.matmul(query, linear, out=scratch)
+            np.add(result, scratch, out=result)
+            return np.add(result, const, out=result)
+
+        def classify():
+            if not args.reuse:
+                return model.classes_[joint().argmax(axis=1)]
+            np.argmax(joint(), axis=1, out=ids)
+            return np.take(model.classes_, ids, out=predicted, mode="clip")
+
+        def probabilities():
+            if not args.reuse:
+                return posterior(joint())
+            values = joint()
+            np.max(values, axis=1, keepdims=True, out=column)
+            np.subtract(values, column, out=values)
+            np.exp(values, out=values)
+            np.sum(values, axis=1, keepdims=True, out=column)
+            return np.divide(values, column, out=values)
 
         for op, actual, sklearn_run, numpy_run in [
                 ("fit", fitted, None, None),
                 ("labels", labels, lambda: model.predict(query),
-                 lambda: model.classes_[joint().argmax(axis=1)]),
+                 classify),
                 ("joint", scores.reshape(q, k), lambda: model.predict_joint_log_proba(query), joint),
                 ("proba", prob.reshape(q, k), lambda: model.predict_proba(query),
-                 lambda: posterior(joint()))]:
+                 probabilities)]:
+            if args.reuse and op == "fit":
+                continue
             samples = times[name, op]
             if len(samples) != args.rounds:
                 raise ValueError(f"missing samples for {name} {op}")
@@ -103,6 +141,7 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--reuse", action="store_true", help="reuse Go and NumPy output buffers")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
         compare(args, Path(tmp))
