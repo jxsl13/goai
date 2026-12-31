@@ -569,6 +569,11 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 	dequantInto := func(scratch []float32, ni int) {
 		decode(scratch, weight[ni*rowBytes:(ni+1)*rowBytes])
 	}
+	// Q5_0 uses the full F32 panel. The half packers below expect
+	// K-quant superblocks with a different scale and code layout.
+	if allowF32 && xf32 != nil && qt == Q5_0 && quantDecodeAMXF32(xf32, outf, m, n, k, dequantInto) {
+		return out, nil
+	}
 	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) {
 		if m == 2 && qt == Q4_K && q4kTwoInputsNative != nil && q4kTwoInputsNative(xf32, weight, outf, n, k, rowBytes) {
 			return out, nil

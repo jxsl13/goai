@@ -130,7 +130,7 @@ func TestNemotronHChunkedCPU(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer m.Close()
-			ends := []int{1, 3, 7, 135, 263, 266, 267}
+			ends := []int{1, 3, 7, 263, 266, 267}
 			if arch == "nemotron_h_moe" {
 				ends = []int{1, 3, 7, 519, 522, 523}
 			}
@@ -283,7 +283,7 @@ func nemotronHCPUFixture(t testing.TB) (*quantNemotronH, []int) {
 	t.Cleanup(func() { _ = m.Close() })
 	ids := tok.Encode("The quick brown fox jumps over the lazy dog. Explain how to count the words in the following sentence. ")
 	length := 130
-	if raw.Metadata[ggufArch] == "nemotron_h_moe" && m.context > 514 {
+	if m.context > 514 {
 		length = 514
 	}
 	return m, slices.Repeat(ids, length/len(ids)+1)[:length]

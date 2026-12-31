@@ -34,7 +34,7 @@ func checkKQuantAMXF32Prefill(t *testing.T, k int, batches []int) {
 	for i := range matrix.Storage().F32() {
 		matrix.Storage().F32()[i] = float32(math.Sin(float64(i) * .63))
 	}
-	for _, qt := range []QuantType{Q4_K, Q6_K} {
+	for _, qt := range []QuantType{Q4_K, Q6_K, Q5_0} {
 		raw, err := Quantize(matrix, qt)
 		if err != nil {
 			t.Fatal(err)
@@ -43,13 +43,9 @@ func checkKQuantAMXF32Prefill(t *testing.T, k int, batches []int) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		unpack := quantRowDecoder(qt)
 		decode := func(dst []float32, row int) {
-			data := raw[row*rowBytes:][:rowBytes]
-			if qt == Q4_K {
-				dequantQ4_KInto(dst, data)
-			} else {
-				dequantQ6_KInto(dst, data)
-			}
+			unpack(dst, raw[row*rowBytes:][:rowBytes])
 		}
 		for _, rows := range batches {
 			t.Run(fmt.Sprintf("%v/%d", qt, rows), func(t *testing.T) {
@@ -65,6 +61,15 @@ func checkKQuantAMXF32Prefill(t *testing.T, k int, batches []int) {
 				exact, err := QMatMul(x, raw, qt, n, k)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if qt == Q5_0 {
+					fast, err := QMatMulF32(x, raw, qt, n, k)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(fast.Storage().F32(), output) {
+						t.Fatal("Q5_0 skipped the FP32 tile")
+					}
 				}
 				for i, want := range exact.Storage().F32() {
 					if diff := math.Abs(float64(output[i] - want)); diff > 2e-5*max(1, math.Abs(float64(want))) {
