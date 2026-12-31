@@ -620,3 +620,76 @@ A separate native comparison covered 639, 640, 1,536 and 1,792 input
 tokens with edits of 1, 64, 128, 512 and, where possible, 768 tokens.
 All 288 greedy IDs matched fresh generation. The 639 and 640 cases
 straddle the first periodic checkpoint.
+
+## Nemotron-H CPU prefill
+
+On CPU and CPUQ8K the mapped model evaluates the prompt in chunks
+of up to 128 tokens and processes the sampling row with the ordinary
+single-token decoder. This bounds temporary activation storage as
+context grows. Other backends keep their previous single-row path.
+
+The Mamba-2 projections operate on a whole chunk. The scan carries
+the active convolution history and each head's state into the next
+chunk. It accumulates the readout as each state row is updated,
+in ascending state-channel order. Attention appends the chunk's
+keys and values and masks future tokens. For routed blocks, gather
+rows by expert, project each nonempty group, then accumulate in
+each token's original top-k order.
+
+To check the boundary, compare full logits and KV against serial
+decoding at every row of the dense and routed fixtures. Include a
+short initial chunk, full 128-row chunks and a final single row.
+Run the checkpoint check separately on the [Nano](#reproduce-nano-4b-on-apple-silicon)
+and [Lightning](perf-notes-gguf-coverage.md#nemotron-h-hybrid-text-decoding)
+GGUF files. It compares all 131,072 vocabulary entries at prompt
+lengths 16, 32, 64 and 130 with the serial decoder on the same backend.
+
+```sh
+export GOAI_TEST_NEMOTRON_H_CPU=/path/to/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf
+go test ./nlp -run '^TestNemotronH(ChunkedCPU|CPUCheckpoint)$' -count=1 -v
+CGO_ENABLED=0 go test ./nlp -run '^$' -bench '^BenchmarkNemotronHCPUGeneration$' -benchtime=1x -count=2
+```
+
+### CPU timing protocol
+
+On a 12-core M2 Pro with Go 1.27.5, build the serial parent
+`1f9edabf5` and the revision with `CGO_ENABLED=0` and the ordinary
+CPU backend. Load each GGUF once per process. Cycle the word-count
+prompt above, warm with three tokens and time `Generate` for one
+greedy output, including state allocation and sampling. Use fresh
+state for every request. Run revision, parent, parent, revision.
+The table reports median milliseconds over two processes per
+version. These are CPU library measurements. The Metal server
+runs a separate decoder.
+
+| Input tokens | Nano parent | Nano revised | Lightning parent | Lightning revised |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 636.5 | 700.0 | 565.5 | 524.0 |
+| 3 | 932.5 | 940.0 | 934.0 | 814.0 |
+| 4 | 1244.0 | 1016.5 | 1194.0 | 1121.5 |
+| 8 | 2462.5 | 1707.5 | 2548.0 | 1836.5 |
+| 16 | 5184.0 | 2038.5 | 4888.5 | 2839.5 |
+| 32 | 9895.5 | 1377.0 | 9118.5 | 3464.5 |
+| 64 | 20222.0 | 2005.0 | 19033.5 | 5270.0 |
+| 128 | 40449.5 | 2917.5 | 36026.0 | 7137.5 |
+
+The largest gains came from processing more prompt rows per weight
+read. Two input tokens leave only one row before the sampling step.
+That control used the same single-row computations and ran slower on
+Nano in this sweep. All sampled IDs matched at each input length.
+For a separate Nano comparison at 128 tokens, reading the recurrent
+state in a second pass took 3,225 ms versus 2,906.5 ms when accumulating
+the readout during the update.
+
+The full-distribution checks on CPU and CPUQ8K agreed with serial
+decoding on all 16 top tokens. Minimum cosine was 0.9997296 and
+maximum softmax total variation was 0.004038 rounded up. Both
+extremes occurred on Nano with CPUQ8K. Use a separate process
+for each checkpoint to avoid overlapping model allocations.
+
+The Lightning Metal kernels were also profiled before changing
+the CPU path. A vectorized transpose
+trial took 840 ms on a 512-row prefill versus 753 ms on the parent.
+Four register layouts and two larger threadgroups produced no
+comparable improvement in the Q8 projection benchmark. Those
+experimental Metal changes were discarded.

@@ -2,9 +2,13 @@ package nlp
 
 import (
 	"math"
+	"os"
 	"slices"
+	"strconv"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -106,6 +110,194 @@ func TestDenseNemotronHRejectsMalformedLayers(t *testing.T) {
 			if model, err := QuantModelFromGGUF(raw); err == nil {
 				model.Close()
 				t.Fatal("accepted malformed checkpoint")
+			}
+		})
+	}
+}
+
+func TestNemotronHChunkedCPU(t *testing.T) {
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Skip("requires CPU")
+	}
+	ctx := backend.NewContext().WithBackend(cpu)
+	for _, raw := range []*gguf.RawFileHandle{testutil.DenseNemotronHFixture(t), testutil.NemotronHFixture(t)} {
+		arch := raw.Metadata[ggufArch].(string)
+		raw.Metadata[arch+".context_length"] = uint32(320)
+		t.Run(arch, func(t *testing.T) {
+			m, err := loadQuantNemotronH(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			tokens := make([]int, 267)
+			for i := range tokens {
+				tokens[i] = (7*i + 11) % 32
+			}
+			serial, batch := m.newState(), m.newState()
+			start := 0
+			for _, end := range []int{1, 3, 7, 135, 263, 266, 267} {
+				part := tokens[start:end]
+				got, err := m.run(ctx, batch, part, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, id := range part {
+					want, err := m.decode(ctx, serial, id, true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for j, v := range rowLogits(want) {
+						if delta := math.Abs(got.AtF64(i, j) - v); !(delta <= 1e-5*max(1, math.Abs(v))) {
+							t.Fatalf("row %d logit %d: %g vs %g", start+i, j, got.AtF64(i, j), v)
+						}
+					}
+				}
+				// A matrix projection and a sequence of vector products can
+				// round differently even on the first convolution input.
+				check := func(name string, a, b []float64) {
+					t.Helper()
+					if len(a) != len(b) {
+						t.Fatalf("%s length %d vs %d", name, len(a), len(b))
+					}
+					for j, x := range a {
+						if !(math.Abs(x-b[j]) <= 1e-5*max(1, math.Abs(b[j]))) {
+							t.Fatalf("%s after %d rows at %d: %g vs %g", name, end, j, x, b[j])
+						}
+					}
+				}
+				check("history", batch.mix[0].ConvBuf, serial.mix[0].ConvBuf)
+				check("state", batch.mix[0].H, serial.mix[0].H)
+				for _, kv := range [][2]*tensor.Tensor{{batch.kv.K[1], serial.kv.K[1]}, {batch.kv.V[1], serial.kv.V[1]}} {
+					a, b := rows2D(kv[0]), rows2D(kv[1])
+					if len(a) != end || len(b) != end {
+						t.Fatalf("KV length after %d rows", end)
+					}
+					for j := range a {
+						check("KV", a[j], b[j])
+					}
+				}
+				start = end
+			}
+			prompt := append(slices.Clone(tokens), 1)
+			want := slices.Clone(prompt)
+			for range 4 {
+				logits, err := m.decode(ctx, serial, want[len(want)-1], true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, sampleToken(Greedy(), logits, want))
+			}
+			got, err := m.Generate(prompt, 4, Greedy(), WithBackend(cpu))
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("generation mismatch: %v vs %v, %v", got, want, err)
+			}
+		})
+	}
+}
+
+// Compare public generation with the original token-at-a-time algorithm
+// on a mapped Nano or Lightning checkpoint. No model download is needed.
+func TestNemotronHCPUCheckpoint(t *testing.T) {
+	m, prompt := nemotronHCPUFixture(t)
+	for _, name := range []backend.Name{backend.CPU, backend.CPUQ8K} {
+		if cpu, ok := backend.Get(name); ok {
+			t.Run(string(name), func(t *testing.T) { checkNemotronHCPU(t, m, prompt, cpu) })
+		}
+	}
+}
+
+func checkNemotronHCPU(t *testing.T, m *quantNemotronH, prompt []int, cpu backend.Backend) {
+	t.Helper()
+	ctx := backend.NewContext().WithBackend(cpu)
+	serial := m.newState()
+	for i, id := range prompt {
+		score := i == 15 || i == 31 || i == 63 || i == 129
+		logits, err := m.decode(ctx, serial, id, score)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !score {
+			continue
+		}
+		sampler := new(nemotronCPUProbe)
+		if _, err := m.Generate(prompt[:i+1], 1, sampler, WithBackend(cpu)); err != nil {
+			t.Fatal(err)
+		}
+		a, b := rowLogits(logits), sampler.row
+		if len(a) != len(b) || slices.Index(a, slices.Max(a)) != slices.Index(b, slices.Max(b)) {
+			t.Fatalf("different greedy winner at %d", i+1)
+		}
+		var dot, aa, bb, za, zb, tv float64
+		ma, mb := slices.Max(a), slices.Max(b)
+		for j, x := range a {
+			y := b[j]
+			dot += x * y
+			aa += x * x
+			bb += y * y
+			za += math.Exp(x - ma)
+			zb += math.Exp(y - mb)
+		}
+		for j, x := range a {
+			tv += math.Abs(math.Exp(x-ma)/za-math.Exp(b[j]-mb)/zb) / 2
+		}
+		cosine := dot / math.Sqrt(aa*bb)
+		t.Logf("%d rows: cosine %.9g TV %.9g", i+1, cosine, tv)
+		if !(cosine >= 0.995 && tv <= 0.10) {
+			t.Fatalf("distribution changed at %d", i+1)
+		}
+	}
+}
+
+type nemotronCPUProbe struct{ row []float64 }
+
+func (s *nemotronCPUProbe) Sample(v []float64) int {
+	s.row = slices.Clone(v)
+	return slices.Index(v, slices.Max(v))
+}
+func (s *nemotronCPUProbe) SampleWithHistory(v []float64, _ []int) int { return s.Sample(v) }
+
+func nemotronHCPUFixture(t testing.TB) (*quantNemotronH, []int) {
+	t.Helper()
+	path := os.Getenv("GOAI_TEST_NEMOTRON_H_CPU")
+	if path == "" {
+		t.Skip("set GOAI_TEST_NEMOTRON_H_CPU to a Nemotron-H GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	tok, err := BPEFromGGUF(raw.Metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := loadQuantNemotronH(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	ids := tok.Encode("The quick brown fox jumps over the lazy dog. Explain how to count the words in the following sentence. ")
+	return m, slices.Repeat(ids, 130/len(ids)+1)[:130]
+}
+
+func BenchmarkNemotronHCPUGeneration(b *testing.B) {
+	m, prompt := nemotronHCPUFixture(b)
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		b.Skip("requires CPU")
+	}
+	generate := func(n int) {
+		b.Helper()
+		if _, err := m.Generate(prompt[:n], 1, Greedy(), WithBackend(cpu)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	generate(3)
+	for _, n := range []int{16, 32, 64, 128} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			for b.Loop() {
+				generate(n)
 			}
 		})
 	}

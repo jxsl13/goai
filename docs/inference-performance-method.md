@@ -2248,6 +2248,14 @@ Compare complete output and response time in both cases.
      and use a longer decode control to isolate time to first text.
      [Short Lightning prefill](perf-notes-grouped-experts.md#short-lightning-prefill-on-m2-pro).
 
+219. For a hybrid CPU decoder, time projections and recurrent work
+     separately. Hold the sampled row on the normal decode path.
+     Compare serial and batched histories across chunk boundaries,
+     checking convolution inputs, recurrent state, attention KV and
+     final score distributions. Group expert projections by weight
+     reuse while preserving each token's original reduction order.
+     [Nemotron-H CPU prefill](nvidia-models.md#nemotron-h-cpu-prefill).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
