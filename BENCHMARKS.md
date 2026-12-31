@@ -1268,6 +1268,16 @@ scikit-learn and 0.591 ms with a cached NumPy quadratic score. NumPy
 led on 32-class joint scores at 0.074 ms versus GoAI at 0.176 ms.
 [Fit, label, joint score and probability benchmarks](internal/benchcompare/leadership/evidence/m2-gnb-20261231/README.md).
 
+### Gaussian mixtures
+
+At 12 workers on M2 Pro, fitting four full-covariance components on
+4096×64 inputs took 19.30 ms in GoAI and 38.14 ms in scikit-learn.
+Both fits reached the eight-step cap. Their held-out mean log likelihoods
+were −92.636 and −92.651 respectively. With the same model parameters,
+scoring 1024 rows took 0.261 ms in GoAI and 0.587 ms in scikit-learn.
+Scikit-learn led on this shape with one worker.
+[Mixture fit quality, scoring and reproduction](internal/benchcompare/leadership/evidence/m2-mixture-20261231/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6

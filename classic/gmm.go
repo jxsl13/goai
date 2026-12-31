@@ -222,11 +222,7 @@ func (m *GaussianMixture) Covariance(k int) [][]float64 {
 		panic(fmt.Sprintf("classic: component %d out of range [0,%d)", k, m.cfg.k))
 	}
 	d := m.nFeat
-	out := make([][]float64, d)
-	for i := range out {
-		//perfscan:ignore PS2008,PS3064 Covariance() getter cold path; fresh d×d returned on demand | Covariance() getter, small d×d built on demand;
-		out[i] = make([]float64, d)
-	}
+	out := gmmRows(d, d)
 	if m.cfg.covariance == GMMDiag {
 		for j := range d {
 			out[j][j] = m.cov[k][j]
@@ -274,10 +270,14 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 	m.nFeat = d
 
 	// --- initialization: seeded k-means++ warm start (like sklearn) -------
-	initCenters := gmmKMeansPP(x, k, m.cfg.seed)
-	_, labels, err := KMeans(x, initCenters, 100)
-	if err != nil {
-		return err
+	var labels []int
+	if k > 1 {
+		initCenters := gmmKMeansPP(x, k, m.cfg.seed)
+		var err error
+		_, labels, err = KMeans(x, initCenters, 100)
+		if err != nil {
+			return err
+		}
 	}
 	m.Weights = make([]float64, k)
 	// Fit owns fresh parameter storage. Each M-step overwrites it after
@@ -295,13 +295,17 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 		for c := range k {
 			m.chol[c] = gmmRows(d, d)
 		}
-		centered = gmmRows(k, 4*d)
+		centered = gmmRows(k, 4*((d+3)&^3))
 	}
 	errs := make([]error, k)
 	// One disjoint, capacity-capped row per sample, reused across EM steps.
 	resp := gmmRows(n, k)
 	for i := range resp {
-		resp[i][labels[i]] = 1
+		if k == 1 {
+			resp[i][0] = 1
+		} else {
+			resp[i][labels[i]] = 1
+		}
 	}
 	if err := m.mStep(x, resp, centered, errs); err != nil {
 		return err
@@ -323,6 +327,15 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 		meanLL := total / float64(n)
 		m.llHistory = append(m.llHistory, meanLL)
 		m.nIter = iter
+		// If the initial hard assignments survive the first E-step
+		// exactly, another deterministic M-step would reproduce the same
+		// parameters. Preserve the ordinary convergence test and history.
+		if iter == 1 && m.cfg.maxIter >= 2 && m.cfg.tol > 0 && !math.IsInf(meanLL, 0) && !math.IsNaN(meanLL) && sameHardAssignments(resp, labels) {
+			m.llHistory = append(m.llHistory, meanLL)
+			m.nIter = 2
+			m.converged = true
+			break
+		}
 		if err := m.mStep(x, resp, centered, errs); err != nil {
 			return err
 		}
@@ -377,11 +390,16 @@ func (m *GaussianMixture) evaluate(x [][]float64, logW, ll []float64, resp [][]f
 			finish(i, lr)
 		}
 	}
-	if len(x)*k < 1<<11 || runtime.GOMAXPROCS(0) == 1 {
+	workPerRow := m.nFeat * k
+	if !diag {
+		workPerRow *= m.nFeat
+	}
+	if len(x) < 32 || len(x)*workPerRow < 1<<15 || runtime.GOMAXPROCS(0) == 1 {
 		work(0, len(x))
 		return
 	}
-	parallel.Rows(len(x), work)
+	// Align every worker boundary to a complete eight-row density block.
+	parallel.Rows((len(x)+7)/8, func(lo, hi int) { work(8*lo, min(8*hi, len(x))) })
 }
 
 // Ordering by log probability saves exponentiation. Near ties can round
@@ -431,14 +449,7 @@ func (m *GaussianMixture) mStep(x, resp, centered [][]float64, errs []error) err
 		for c := lo; c < hi; c++ {
 			mean := m.Means[c]
 			clear(mean)
-			var sum float64
-			for i, row := range x {
-				r := resp[i][c]
-				sum += r
-				for j, v := range row[:len(mean)] {
-					mean[j] += r * v
-				}
-			}
+			sum := gmmMoment(mean, nil, x, resp, c)
 			inv := 1 / (sum + 1e-300)
 			for j := range mean {
 				mean[j] *= inv
@@ -472,13 +483,7 @@ func (m *GaussianMixture) mStep(x, resp, centered [][]float64, errs []error) err
 func (m *GaussianMixture) updateDiag(x, resp [][]float64, c int, inv float64) error {
 	v, iv := m.cov[c], m.invCov[c]
 	mean := m.Means[c][:len(v)]
-	for i, row := range x {
-		r := resp[i][c]
-		for j, value := range row[:len(v)] {
-			dv := value - mean[j]
-			v[j] += r * dv * dv
-		}
-	}
+	gmmMoment(v, mean, x, resp, c)
 	var half float64
 	for j := range v {
 		v[j] = v[j]*inv + m.cfg.regCovar
@@ -493,6 +498,39 @@ func (m *GaussianMixture) updateDiag(x, resp [][]float64, c int, inv float64) er
 }
 
 func (m *GaussianMixture) updateFull(x, resp [][]float64, c int, inv float64, cen []float64) error {
+	s, d := m.cov[c], m.nFeat
+	stride := (d + 3) &^ 3
+	// Each successive group of four packed rows is four entries
+	// shorter. Verify the padded triangle fits in the covariance slab.
+	groups := d / 4
+	packed := d*stride - 4*(2*groups*(groups-1)+groups*(d%4))
+	if d >= 12 && packed <= len(s) && len(cen) >= 4*stride {
+		m.packedCovariance(x, resp, c, cen, stride)
+	} else {
+		m.smallCovariance(x, resp, c, cen)
+	}
+	for a := range d {
+		for b := 0; b < a; b++ {
+			s[a*d+b] *= inv
+			s[b*d+a] = s[a*d+b]
+		}
+		// Preserve the separate rounding before regularization.
+		s[a*d+a] = float64(s[a*d+a] * inv)
+		s[a*d+a] += m.cfg.regCovar
+	}
+	l := m.chol[c]
+	half, err := gmmCholesky(s, l)
+	if err != nil {
+		return fmt.Errorf("classic: gmm component %d covariance not positive definite (raise regCovar): %w", c, err)
+	}
+	for j := range d {
+		m.invCholDiag[c][j] = 1 / l[j][j]
+	}
+	m.logDetHalf[c] = half
+	return nil
+}
+
+func (m *GaussianMixture) smallCovariance(x, resp [][]float64, c int, cen []float64) {
 	s, mean, d := m.cov[c], m.Means[c], m.nFeat
 	// Accumulate just the lower triangle in sample order. Mirror the
 	// normalized result for the public covariance accessor.
@@ -533,25 +571,6 @@ func (m *GaussianMixture) updateFull(x, resp [][]float64, c int, inv float64, ce
 			}
 		}
 	}
-	for a := range d {
-		for b := 0; b < a; b++ {
-			s[a*d+b] *= inv
-			s[b*d+a] = s[a*d+b]
-		}
-		// Preserve the separate rounding before regularization.
-		s[a*d+a] = float64(s[a*d+a] * inv)
-		s[a*d+a] += m.cfg.regCovar
-	}
-	l := m.chol[c]
-	half, err := gmmCholesky(s, l)
-	if err != nil {
-		return fmt.Errorf("classic: gmm component %d covariance not positive definite (raise regCovar): %w", c, err)
-	}
-	for j := range d {
-		m.invCholDiag[c][j] = 1 / l[j][j]
-	}
-	m.logDetHalf[c] = half
-	return nil
 }
 
 // logGaussian returns log N(x; μ_c, Σ_c) for component c.
@@ -813,6 +832,9 @@ func (m *GaussianMixture) Predict(x [][]float64) ([]int, error) {
 		return nil, err
 	}
 	out := make([]int, len(x))
+	if m.cfg.k == 1 {
+		return out, nil
+	}
 	m.evaluate(x, make([]float64, m.cfg.k), nil, nil, out)
 	return out, nil
 }
@@ -851,6 +873,16 @@ func gmmCholesky(a []float64, l [][]float64) (float64, error) {
 // A nil dst requests only the log likelihood. In that case the temporary
 // input doubles as exponential scratch and no normalized values are stored.
 func gmmNormalize(dst, src []float64, needLog bool) float64 {
+	if len(src) == 1 && math.Abs(src[0]) < math.Inf(1) {
+		value := src[0]
+		if dst != nil {
+			dst[0] = 1
+		}
+		if needLog {
+			return value
+		}
+		return 0
+	}
 	mx := math.Inf(-1)
 	for _, v := range src {
 		if v > mx {
@@ -882,7 +914,7 @@ func gmmNormalize(dst, src []float64, needLog bool) float64 {
 // each subsequent center is chosen with probability proportional to its squared
 // distance to the nearest center already chosen.
 func gmmKMeansPP(x [][]float64, k int, seed int64) [][]float64 {
-	n, d := len(x), len(x[0])
+	n := len(x)
 	rng := rand.New(rand.NewSource(seed))
 	centers := make([][]float64, 0, k)
 	first := rng.Intn(n)
@@ -894,13 +926,18 @@ func gmmKMeansPP(x [][]float64, k int, seed int64) [][]float64 {
 	for len(centers) < k {
 		last := centers[len(centers)-1]
 		var total float64
-		for i := range n {
-			var dd float64
-			for j := range d {
-				//perfscan:ignore PS3016 k-means++ init one-time warm-start, cold path
-				dv := x[i][j] - last[j]
-				dd += dv * dv
+		i := 0
+		for ; i+4 <= n; i += 4 {
+			a, b, c, e := squaredDistances4(last, x[i], x[i+1], x[i+2], x[i+3])
+			for j, dd := range [4]float64{a, b, c, e} {
+				if dd < dist2[i+j] {
+					dist2[i+j] = dd
+				}
+				total += dist2[i+j]
 			}
+		}
+		for ; i < n; i++ {
+			dd := squaredEuclidean(x[i], last)
 			if dd < dist2[i] {
 				dist2[i] = dd
 			}

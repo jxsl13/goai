@@ -4,7 +4,7 @@ package classic
 
 // evaluateBlocks returns the first row left for the scalar tail.
 func (m *GaussianMixture) evaluateBlocks(x [][]float64, lo, hi int, logW []float64, sc *gmmScratch, finish func(int, []float64)) int {
-	if m.nFeat < 6 || hi-lo < 8 {
+	if m.nFeat < 3 || hi-lo < 8 {
 		return lo
 	}
 	k := m.cfg.k
@@ -27,10 +27,12 @@ func gmmQuad8(x, mean, inv, lower, solve, quad *float64, d int)
 func (m *GaussianMixture) logJoint8(rows [][]float64, logW, work []float64) []float64 {
 	d, k := m.nFeat, m.cfg.k
 	x, solve, out := work[:8*d], work[8*d:16*d], work[16*d:]
-	for r, row := range rows {
-		for j, v := range row[:d] {
-			x[8*j+r] = v
-		}
+	a, b, c, e := rows[0][:d], rows[1][:d], rows[2][:d], rows[3][:d]
+	f, g, h, t := rows[4][:d], rows[5][:d], rows[6][:d], rows[7][:d]
+	for j, v := range a {
+		dst := x[8*j:][:8]
+		dst[0], dst[1], dst[2], dst[3] = v, b[j], c[j], e[j]
+		dst[4], dst[5], dst[6], dst[7] = f[j], g[j], h[j], t[j]
 	}
 	const log2pi = 1.8378770664093453
 	dlog2pi := float64(d) * log2pi
