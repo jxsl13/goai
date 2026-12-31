@@ -2060,6 +2060,12 @@ Compare complete output and response time in both cases.
      separately from the wide ones. Replay longer products whose
      first slice happens to equal the optimized prompt length.
      [Compact tails on even tile counts](perf-notes-calibration.md#compact-tails-on-even-tile-counts).
+191. Change only the first token of a shared header between
+     bursts to separate cold reuse within a batch from prior
+     cache hits. Count work against the distinct rows in the
+     prompt tree, then compare the earliest and last first
+     responses with requests arriving over HTTP.
+     [Nested groups behind a cold header](perf-notes-calibration.md#nested-groups-behind-a-cold-header).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

@@ -768,3 +768,69 @@ func TestShortFirstPageForkLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedPromptHeaderChains(t *testing.T) {
+	for _, tc := range []string{
+		"follower source", "leader source", "partial", "blocked", "advanced",
+		"singleton", "divergent", "draft", "short", "unaligned", "missing",
+	} {
+		t.Run(tc, func(t *testing.T) {
+			var running []*scheduledBatchRequest
+			for _, n := range []int{120, 120, 123, 123} {
+				r := &scheduledBatchRequest{history: make([]int, n+1), promptLen: n + 1, stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+				running = append(running, r)
+			}
+			step := batchIteration{
+				prefixOrder: []int{0, 2, 1, 3}, prefixShared: []int{0, 120, 64, 120},
+				prefillWait: make([]bool, 4), prefillEnd: make([]int, 4),
+			}
+			source := 0
+			switch tc {
+			case "leader source":
+				source = 2
+			case "partial":
+				running[3].pos = 32
+			case "blocked":
+				running[3].stream.tokens <- BatchToken{}
+			case "advanced":
+				running[1].pos = 65
+			case "singleton":
+				step.prefixShared[3] = 64
+			case "divergent":
+				step.prefixShared[3] = 112
+			case "draft":
+				running[3].drafts = true
+			case "short":
+				step.prefixShared[2] = 96
+			case "unaligned":
+				step.prefixShared[2] = 65
+			}
+			if tc != "missing" {
+				running[source].pos = step.prefixShared[2]
+			}
+			ok := step.planHeaderChains(running, 0, 4)
+			want := tc == "follower source" || tc == "leader source" || tc == "partial"
+			if ok != want {
+				t.Fatalf("planned %t, want %t", ok, want)
+			}
+			if !ok {
+				if len(step.prefixCandidates) != 0 || slices.Contains(step.prefillWait, true) || slices.Max(step.prefillEnd) != 0 {
+					t.Fatal("failed plan changed ordinary fork state")
+				}
+				return
+			}
+			if !slices.Equal(step.prefillWait, []bool{true, true, false, false}) || !slices.Equal(step.prefillEnd, []int{0, 0, 123, 123}) {
+				t.Fatalf("wait %v, stops %v", step.prefillWait, step.prefillEnd)
+			}
+			var forks []scheduledPrefixFork
+			for _, leader := range running[2:] {
+				if leader != running[source] {
+					forks = append(forks, scheduledPrefixFork{running[source], leader, 64})
+				}
+			}
+			if !slices.Equal(step.prefixCandidates, forks) {
+				t.Fatalf("forks %v, want %v", step.prefixCandidates, forks)
+			}
+		})
+	}
+}

@@ -1615,11 +1615,15 @@ func TestDenseNestedPrompts(t *testing.T) {
 }
 
 func TestDenseNestedPromptGroups(t *testing.T) {
-	checkNestedPromptGroups(t, 0)
+	checkNestedPromptGroups(t, 0, false)
 }
 
 func TestDenseNestedCachedHeader(t *testing.T) {
-	checkNestedPromptGroups(t, 64)
+	checkNestedPromptGroups(t, 64, true)
+}
+
+func TestDenseNestedColdHeader(t *testing.T) {
+	checkNestedPromptGroups(t, 64, false)
 }
 
 func primeDenseHeader(t testing.TB, b *batchedMetalDecoder, ids []int) {
@@ -1637,7 +1641,7 @@ func primeDenseHeader(t testing.TB, b *batchedMetalDecoder, ids []int) {
 	s.RememberConsumed(ids)
 }
 
-func checkNestedPromptGroups(t *testing.T, header int) {
+func checkNestedPromptGroups(t *testing.T, header int, prime bool) {
 	t.Helper()
 	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
@@ -1662,8 +1666,11 @@ func checkNestedPromptGroups(t *testing.T, header int) {
 			cached = append(cached, n)
 		}
 		want := denseForkReference(t, b, prompts)
-		if header > 0 {
+		if prime {
 			primeDenseHeader(t, b, prompts[0][:header])
+		} else {
+			// The first request computed the shared header itself.
+			cached[0] -= header
 		}
 		checkDenseForkLengths(t, b, prompts, want, cached)
 	}
@@ -2254,18 +2261,22 @@ func TestDenseDisplacedBranches(t *testing.T) {
 // Queue the entire burst before starting the scheduler so arrival
 // timing cannot hide redundant work inside the final shared page.
 func BenchmarkDenseNestedPrompts(b *testing.B) {
-	benchmarkDenseNestedPrompts(b, 1, 0)
+	benchmarkDenseNestedPrompts(b, 1, 0, false)
 }
 
 func BenchmarkDenseNestedPromptGroups(b *testing.B) {
-	benchmarkDenseNestedPrompts(b, 2, 0)
+	benchmarkDenseNestedPrompts(b, 2, 0, false)
 }
 
 func BenchmarkDenseNestedCachedHeader(b *testing.B) {
-	benchmarkDenseNestedPrompts(b, 2, 64)
+	benchmarkDenseNestedPrompts(b, 2, 64, true)
 }
 
-func benchmarkDenseNestedPrompts(b *testing.B, groups, header int) {
+func BenchmarkDenseNestedColdHeader(b *testing.B) {
+	benchmarkDenseNestedPrompts(b, 2, 64, false)
+}
+
+func benchmarkDenseNestedPrompts(b *testing.B, groups, header int, prime bool) {
 	path := os.Getenv("GOAI_TEST_DENSE_Q4_K")
 	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
 		b.Skip("requires M2 Pro and GOAI_TEST_DENSE_Q4_K")
@@ -2278,7 +2289,7 @@ func benchmarkDenseNestedPrompts(b *testing.B, groups, header int) {
 		short int
 	}{{"second", 56}, {"third", 80}, {"fourth", 120}} {
 		b.Run(tc.name, func(b *testing.B) {
-			if header > 0 {
+			if prime {
 				primeDenseHeader(b, d, make([]int, header))
 			}
 			var rows uint64
@@ -2293,6 +2304,9 @@ func benchmarkDenseNestedPrompts(b *testing.B, groups, header int) {
 				for i := range streams {
 					p := make([]int, header+tc.short+i/groups+1)
 					p[header], p[len(p)-1] = seed+i%groups, 13
+					if header > 0 && !prime {
+						p[0] = seed
+					}
 					streams[i], err = s.Submit(b.Context(), BatchRequest{Prompt: p, MaxNew: 1})
 					if err != nil {
 						b.Fatal(err)
