@@ -688,7 +688,11 @@ the completion routes. To print the plan as JSON and exit, run
   to dense Qwen3.5-9B MLX4 on Metal with at least four slots, a
   512-row budget, 65–128 input tokens and up to eight output tokens.
   Use it when the first reply matters more than typical client latency.
-  Other clients can wait longer. See the [burst measurements](../../docs/perf-notes-omlx.md#prioritizing-the-first-response).
+  Other clients can wait longer. When 7–15 remaining prompts
+  request at most two outputs each and require two well-filled
+  passes, the scheduler finishes the first half before the second.
+  This can reduce median latency at the cost of a later last reply.
+  See the [burst measurements](../../docs/perf-notes-omlx.md#prioritizing-the-first-response).
   With at least eight slots and a 512-row prefill budget, the
   throughput profile can collect two passes of cold 65–128 token
   prompts on dense Qwen3.5-9B MLX4. A lone request may wait up to
