@@ -1428,6 +1428,15 @@ per call the ratios were 41.6× and 46.7×. On GoAI's separate
 regression 1.31× over the preceding GoAI build.
 [Traversal comparisons, controls and reproduction](internal/benchcompare/leadership/evidence/m2-forest-walk-20261231/README.md).
 
+### Tabular Q-learning and SARSA
+
+On M2 Pro at a 12-worker limit, policy extraction for 256 states and
+1024 actions fell from 308.17 to 22.91 µs. A separate comparison took
+23.06 µs in GoAI, 165.51 µs in NumPy and 85.58 µs in PyTorch. The
+4096-state one-hot Q-learning episode fell from 780.79 to 92.53 µs
+for 256 transitions. Episodes run sequentially.
+[Table allocation, policies and online updates](internal/benchcompare/leadership/evidence/m2-tabular-20261231/README.md).
+
 ### K-means reassignment
 
 On M2 Pro at a 12-worker limit, fitting 32 centers to 16384×32 data

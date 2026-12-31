@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"runtime"
+
+	"github.com/jxsl13/goai/internal/fmath"
+	"github.com/jxsl13/goai/internal/parallel"
 )
 
 // Tabular temporal-difference (TD) control: Q-learning and SARSA.
@@ -129,9 +133,16 @@ func newTabularAgent(env Env, alpha, gamma, epsilon float64, seed uint64, opts .
 	if a.epsMin < 0 || a.epsMin > 1 {
 		panic(fmt.Sprintf("rl: tabular epsilon floor must be in [0,1], got %v", a.epsMin))
 	}
+	if a.numStates > 0 && (a.numActions < 0 || a.numActions > math.MaxInt/a.numStates) {
+		panic("rl: invalid Q-table dimensions")
+	}
+	// Keep each live row independently appendable without allowing
+	// an append to overwrite the next state's actions.
 	a.Q = make([][]float64, a.numStates)
+	values := make([]float64, a.numStates*a.numActions)
 	for s := range a.Q {
-		a.Q[s] = make([]float64, a.numActions)
+		a.Q[s] = values[:a.numActions:a.numActions]
+		values = values[a.numActions:]
 	}
 	return a
 }
@@ -168,6 +179,11 @@ func oneHotStateIndex(numStates int) func(obs []float64) (int, error) {
 		if len(obs) != numStates {
 			return 0, fmt.Errorf("rl: tabular observation has length %d, want %d (one state per one-hot slot); supply WithStateIndexFunc for non-one-hot observations", len(obs), numStates)
 		}
+		if len(obs) >= 32 {
+			if index := oneHotExact(obs); index >= 0 {
+				return index, nil
+			}
+		}
 		idx := -1
 		for i, v := range obs {
 			switch {
@@ -187,24 +203,128 @@ func oneHotStateIndex(numStates int) func(obs []float64) (int, error) {
 	}
 }
 
+// oneHotExact accepts one +1 and otherwise zero entries.
+// Any other encoding returns to the tolerance-aware validation loop.
+func oneHotExact(obs []float64) int {
+	end := len(obs) &^ 15
+	if end == 0 {
+		return -1
+	}
+	start := hotBlock(obs[:end])
+	if start < 0 {
+		return -1
+	}
+	found := -1
+	if start < end {
+		for j, x := range obs[start : start+16] {
+			if x != 0 {
+				if x != 1 || found >= 0 {
+					return -1
+				}
+				found = start + j
+			}
+		}
+	}
+	for j, x := range obs[end:] {
+		if x != 0 {
+			if x != 1 || found >= 0 {
+				return -1
+			}
+			found = end + j
+		}
+	}
+	return found
+}
+
 // greedyAction returns argmax_a Q[s][a], breaking ties toward the lowest index for
 // determinism.
 func (a *tabularAgent) greedyAction(s int) int {
-	best, bv := 0, a.Q[s][0]
+	row := a.Q[s]
+	if a.numActions == 2 {
+		if row[1] > row[0] {
+			return 1
+		}
+		return 0
+	}
+	best, bv := 0, row[0]
 	//perfscan:ignore PS3068 argmax over small numActions, low trip count
-	for act := 1; act < a.numActions; act++ {
-		if v := a.Q[s][act]; v > bv {
-			bv, best = v, act
+	for act, v := range row[1:a.numActions] {
+		if v > bv {
+			bv, best = v, act+1
 		}
 	}
 	return best
 }
 
+// Reduce independent lanes, then find the earliest occurrence. A NaN
+// at action zero always wins the original strict comparison. Later NaNs
+// are ignored. Returning the index preserves the sign of a tied zero.
+func greedyWide(row []float64) int {
+	if winner := nativeGreedy(row); winner >= 0 {
+		return winner
+	}
+	best, bv := 0, row[0]
+	if math.IsNaN(bv) {
+		return 0
+	}
+	if len(row) >= 128 {
+		return fmath.Argmax(row)
+	}
+	a, b, c, d := bv, bv, bv, bv
+	j := 0
+	for ; j+4 <= len(row); j += 4 {
+		block := (*[4]float64)(row[j:])
+		a = max(a, block[0])
+		b = max(b, block[1])
+		c = max(c, block[2])
+		d = max(d, block[3])
+	}
+	peak := max(a, b, c, d)
+	for _, v := range row[j:] {
+		peak = max(peak, v)
+	}
+	if !math.IsNaN(peak) {
+		for j, v := range row {
+			if v == peak {
+				return j
+			}
+		}
+	}
+	for i, v := range row[1:] {
+		if v > bv {
+			best, bv = i+1, v
+		}
+	}
+	return best
+}
+
+// Strict comparisons keep the first maximum, including signed zeros.
+func maxFour(m float64, values []float64) float64 {
+	block := (*[4]float64)(values)
+	if block[0] > m {
+		m = block[0]
+	}
+	if block[1] > m {
+		m = block[1]
+	}
+	if block[2] > m {
+		m = block[2]
+	}
+	if block[3] > m {
+		m = block[3]
+	}
+	return m
+}
+
 // maxQ returns max_a Q[s][a], the greedy value of state s.
 func (a *tabularAgent) maxQ(s int) float64 {
-	m := a.Q[s][0]
-	for act := 1; act < a.numActions; act++ {
-		if v := a.Q[s][act]; v > m {
+	row := a.Q[s]
+	if a.numActions == 8 {
+		return maxFour(maxFour(row[0], row), row[4:])
+	}
+	m := row[0]
+	for _, v := range row[1:a.numActions] {
+		if v > m {
 			m = v
 		}
 	}
@@ -212,10 +332,17 @@ func (a *tabularAgent) maxQ(s int) float64 {
 }
 
 // epsilonGreedy picks a uniform-random action with probability ε and the greedy
-// action otherwise.
-func (a *tabularAgent) epsilonGreedy(s int) int {
+// action otherwise. A nonnegative known action is a still-valid
+// maximum from the previous bootstrap. Always consume the RNG draw.
+func (a *tabularAgent) epsilonGreedy(s, known int) int {
 	if a.rng.Float64() < a.Epsilon {
 		return a.rng.IntN(a.numActions)
+	}
+	if known >= 0 {
+		return known
+	}
+	if a.numActions >= 16 {
+		return greedyWide(a.Q[s][:a.numActions])
 	}
 	return a.greedyAction(s)
 }
@@ -233,17 +360,64 @@ func (a *tabularAgent) decayEpsilon() {
 // GreedyAction returns the learned greedy action argmax_a Q(stateIdx, a) — the
 // extracted deterministic policy at that state. Ties break toward the lowest
 // action index. stateIdx must lie in [0, numStates).
-func (a *tabularAgent) GreedyAction(stateIdx int) int { return a.greedyAction(stateIdx) }
+func (a *tabularAgent) GreedyAction(stateIdx int) int {
+	if a.numActions >= 16 {
+		return greedyWide(a.Q[stateIdx][:a.numActions])
+	}
+	return a.greedyAction(stateIdx)
+}
 
 // Policy returns the greedy action for every state, policy[s] = argmax_a Q(s,a) —
 // the full deterministic policy extracted from the learned Q-table.
 func (a *tabularAgent) Policy() []int {
 	p := make([]int, a.numStates)
-	//perfscan:ignore PS3065 one-time policy extraction, small per-state work
-	for s := range p {
-		p[s] = a.greedyAction(s)
+	if a.numStates*a.numActions >= 1<<17 && runtime.GOMAXPROCS(0) > 1 {
+		parallel.Rows(len(p), func(lo, hi int) { a.policyRows(p, lo, hi) })
+	} else {
+		a.policyRows(p, 0, len(p))
 	}
 	return p
+}
+
+func (a *tabularAgent) policyRows(p []int, lo, hi int) {
+	if a.numActions == 2 {
+		for s := lo; s < hi; s++ {
+			row := a.Q[s]
+			best := 0
+			if row[1] > row[0] {
+				best = 1
+			}
+			p[s] = best
+		}
+		return
+	}
+	if a.numActions == 4 {
+		for s := lo; s < hi; s++ {
+			row := (*[4]float64)(a.Q[s])
+			best, v := 0, row[0]
+			if row[1] > v {
+				best, v = 1, row[1]
+			}
+			if row[2] > v {
+				best, v = 2, row[2]
+			}
+			if row[3] > v {
+				best = 3
+			}
+			p[s] = best
+		}
+		return
+	}
+	lo += policyPrefix(p[lo:hi], a.Q[lo:hi], a.numActions)
+	if a.numActions < 16 {
+		for s := lo; s < hi; s++ {
+			p[s] = a.greedyAction(s)
+		}
+	} else {
+		for s := lo; s < hi; s++ {
+			p[s] = greedyWide(a.Q[s][:a.numActions])
+		}
+	}
 }
 
 // QTable returns the live Q-value table Q[state][action]. The slice is the agent's
@@ -278,21 +452,46 @@ func (q *QLearning) Episode(env Env) (float64, error) {
 		return 0, err
 	}
 	var total float64
+	known := -1
 	for {
-		a := q.epsilonGreedy(s)
+		a := q.epsilonGreedy(s, known)
+		known = -1
 		s2, reward, done, err := q.transition(env, chain, a)
 		if err != nil {
 			return 0, err
 		}
 		total += reward
 		target := reward
+		var peak float64
 		if !done {
-			target += q.Gamma * q.maxQ(s2) // off-policy: greedy bootstrap
+			if q.numActions == 2 {
+				row := q.Q[s2]
+				peak = row[0]
+				if row[1] > peak {
+					peak = row[1]
+				}
+			} else if q.numActions == 4 {
+				row := q.Q[s2]
+				peak = maxFour(row[0], row)
+			} else if q.numActions >= 16 {
+				row := q.Q[s2][:q.numActions]
+				known = greedyWide(row)
+				peak = row[known]
+			} else {
+				peak = q.maxQ(s2)
+			}
+			target += q.Gamma * peak
 		}
 		//perfscan:ignore PS6007 inherently sequential MDP rollout scalar TD update
 		q.Q[s][a] += q.Alpha * (target - q.Q[s][a])
 		if done {
 			break
+		}
+		// The only write was to Q[s][a]. Even for a self-transition
+		// or overlapping live rows, the old winner remains first if
+		// its value survived and the new entry is strictly smaller.
+		if known >= 0 && !(q.Q[s2][known] == peak && q.Q[s][a] < peak) {
+			known = -1
 		}
 		s = s2
 	}
@@ -325,7 +524,7 @@ func (s *SARSA) Episode(env Env) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
-	a := s.epsilonGreedy(st)
+	a := s.epsilonGreedy(st, -1)
 	var total float64
 	for {
 		st2, reward, done, err := s.transition(env, chain, a)
@@ -336,7 +535,7 @@ func (s *SARSA) Episode(env Env) (float64, error) {
 		target := reward
 		var a2 int
 		if !done {
-			a2 = s.epsilonGreedy(st2)
+			a2 = s.epsilonGreedy(st2, -1)
 			target += s.Gamma * s.Q[st2][a2] // on-policy: actual next action
 		}
 		s.Q[st][a] += s.Alpha * (target - s.Q[st][a])

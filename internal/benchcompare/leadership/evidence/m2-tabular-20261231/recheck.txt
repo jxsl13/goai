@@ -1,0 +1,170 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  212721	      1694 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  219762	      1609 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	13036196	        26.45 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  137029	      2626 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  130394	      2745 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	   20295	     17647 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	  100190	      3575 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  118929	      2947 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	    1165	    308500 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	     580	    619701 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	    1150	    313813 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  230731	      1583 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  227947	      1576 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	17509124	        19.51 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  143918	      2498 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  133172	      2690 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	   41834	      8651 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	  106484	      3395 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  115560	      3095 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	   15187	     23637 ns/op	    2112 B/op	       3 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	    6288	     56518 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	   11662	     30045 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  230860	      1550 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  226678	      1581 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	17627724	        19.45 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  145792	      2501 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  132975	      2708 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	   41296	      8534 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	  108756	      3299 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  115820	      3041 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	   15504	     23164 ns/op	    2112 B/op	       3 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	    6368	     56075 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	   11488	     30491 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  217754	      1668 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  221607	      2205 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	 8365075	        40.26 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  132075	      2787 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  130714	      2826 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	    9254	     35240 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	   96766	      3719 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  118498	      3087 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	    1120	    321453 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	     556	    660471 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	    1009	    337107 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  211687	      1714 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  225154	      1598 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	13161622	        26.37 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  133610	      2652 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  128932	      2730 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	   20307	     17684 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	  100530	      3562 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  123560	      2900 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	    1165	    308545 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	     580	    619523 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	    1144	    313281 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  230173	      1567 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  234438	      1597 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	18288616	        19.35 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  142234	      2543 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  133458	      2740 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	   42241	      8530 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	  107425	      3337 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  119500	      2995 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	   15088	     23829 ns/op	    2112 B/op	       3 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	    6296	     56285 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	   11806	     29712 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  234126	      1534 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  229474	      1554 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	18133773	        19.18 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  143875	      2461 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  134648	      2676 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	   41895	      8587 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	  108961	      3316 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  117273	      3041 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	   15586	     23284 ns/op	    2112 B/op	       3 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	    6415	     55483 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	   11888	     29600 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  213154	      1668 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  223560	      1589 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	13335369	        26.50 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  135602	      2673 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  128890	      2788 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	   19774	     18142 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	   97976	      3641 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  119836	      2948 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	    1166	    308601 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	     580	    619207 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	    1148	    313772 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  213386	      1655 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  231043	      1568 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	13316481	        26.16 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  136167	      2641 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  131238	      2734 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	   20370	     17640 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	   99795	      3586 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  122532	      2919 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	    1166	    308312 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	     580	    619396 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	    1150	    313727 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularChain/Q-12     	  234459	      1564 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularChain/SARSA-12 	  220861	      1626 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/policy-12         	17552198	        19.83 ns/op	      64 B/op	       1 allocs/op
+BenchmarkTabularWorkload/tiny/q-index-12        	  141286	      2566 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index-12    	  129229	      2796 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/policy-12        	   41614	      8600 ns/op	   32768 B/op	       1 allocs/op
+BenchmarkTabularWorkload/large/q-index-12       	  104766	      3441 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index-12   	  116473	      3110 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/policy-12       	   17708	     20371 ns/op	    2112 B/op	       3 allocs/op
+BenchmarkTabularWorkload/bandit/q-index-12      	    6124	     58082 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index-12  	   11227	     31261 ns/op	       0 B/op	       0 allocs/op
+PASS
