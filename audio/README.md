@@ -33,6 +33,14 @@ filter coefficients across calls. The cache holds no recording data.
 
 [Cold and warm timings, filter differences, log-mel accuracy and reproduction](../internal/benchcompare/leadership/evidence/m2-signal-20261230/README.md)
 
+Sharing filters across matching windows reduced one-second 44.1 kHz
+conversion from 147 to 71 µs in a longer 12-worker repeat on M2 Pro.
+In the external comparison GoAI led soxr HQ on 23 of 24 cases at
+that worker limit. The one-second 8 kHz case still favored soxr.
+The two implementations use different filters.
+
+[Window grouping, timing logs and sample comparisons](../internal/benchcompare/leadership/evidence/m2-resample-periods-20261231/README.md)
+
 On December 31 the 30-second broadband benchmark at 128 bins fell
 from 2.45 to 1.19 ms on the same M2 Pro with 12 workers. The new
 path computes power directly from the packed transform and uses a

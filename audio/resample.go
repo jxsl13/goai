@@ -195,7 +195,7 @@ func (f *filterBank) pack(groups, span int) {
 
 func (f *filterBank) apply(out, samples []float32) {
 	if len(f.packed) == 0 {
-		work := func(lo, hi int) { f.scalar(out, samples, lo, hi) }
+		work := func(lo, hi int) { f.unpacked(out, samples, lo, hi) }
 		if len(out) >= 4096 {
 			parallel.Rows(len(out), work)
 		} else {
@@ -216,45 +216,76 @@ func (f *filterBank) apply(out, samples []float32) {
 func (f *filterBank) blocks(out, samples []float32, lo, hi int) {
 	stride := 8 * f.span
 	groups := len(f.packed) / stride
-	step := 8 * f.rate / SampleRate
-	for block := lo; block < hi; block++ {
-		start := int(int64(block*8)*int64(f.rate)/SampleRate) + 1 - f.radius
-		w := f.packed[block%groups*stride:][:stride]
-		if groups == 1 && !f.short && block+1 < hi && start >= 0 && start+f.span+step <= len(samples) {
-			filter16(out[block*8:], samples[start:], w, f.span, step)
-			block++
-		} else if start >= 0 && start+f.span <= len(samples) {
-			filter8(out[block*8:], samples[start:start+f.span], w)
-		} else {
-			filterEdge(out[block*8:], samples, w, start, f.span)
+	// Each period repeats the same filter coefficients at an integral
+	// input offset. Short clips instead store one filter per output.
+	period := 8 * groups
+	shift := period * f.rate / SampleRate
+	for lo < hi {
+		count := 1
+		if !f.short {
+			if wideFilter && hi-lo >= 4*groups {
+				count = 4
+			} else if hi-lo >= 2*groups {
+				count = 2
+			}
 		}
+		end := min(hi, lo+groups)
+		for block := lo; block < end; block++ {
+			start := int(int64(block*8)*int64(f.rate)/SampleRate) + 1 - f.radius
+			w := f.packed[block%groups*stride:][:stride]
+			dst := out[block*8:]
+			if count > 1 && start >= 0 && start+(count-1)*shift+f.span <= len(samples) {
+				if count == 4 {
+					filter32(&dst[0], &samples[start], &w[0], f.span, shift, period)
+				} else {
+					filter16(dst, samples[start:], w, f.span, shift, period)
+				}
+				continue
+			}
+			for lane := range count {
+				pos := start + lane*shift
+				if pos >= 0 && pos+f.span <= len(samples) {
+					filter8(dst[lane*period:], samples[pos:pos+f.span], w)
+				} else {
+					filterEdge(dst[lane*period:], samples, w, pos, f.span)
+				}
+			}
+		}
+		lo += count * groups
 	}
 }
 
 func filterEdge(out, samples []float32, w []float64, start, span int) {
-	// At 192 kHz the widest supported filter uses 818 taps and
-	// the last lane starts 84 samples after the first.
-	var padded [902]float32
+	// Samples outside the clip are zero. Skip those taps in all eight
+	// lanes without clearing or copying a padded input window.
 	left, right := max(0, -start), min(span, len(samples)-start)
-	copy(padded[left:right], samples[start+left:start+right])
-	filter8(out, padded[:span], w)
+	if right <= left {
+		clear(out[:8])
+		return
+	}
+	filter8(out, samples[start+left:start+right], w[left*8:right*8])
+}
+
+// Locate the first tap and the coefficient row for one output.
+// Rounding can advance the sample when a phase wraps back to zero.
+func (f *filterBank) window(i int) (int, []float64) {
+	pos := int64(i) * int64(f.rate)
+	start := int(pos/SampleRate) + 1 - f.radius
+	phase := (int(pos%SampleRate)*f.phases + SampleRate/2) / SampleRate
+	if f.short {
+		phase = i
+	} else if phase == f.phases {
+		start++
+		phase = 0
+	}
+	width := 2 * f.radius
+	return start, f.weights[phase*width:][:width]
 }
 
 func (f *filterBank) scalar(out, samples []float32, lo, hi int) {
-	rate, phases, radius, short, weights := f.rate, f.phases, f.radius, f.short, f.weights
-	width := 2 * radius
 	for i := lo; i < hi; i++ {
-		pos := int64(i) * int64(rate)
-		start := int(pos/SampleRate) + 1 - radius
-		phase := (int(pos%SampleRate)*phases + SampleRate/2) / SampleRate
-		if short {
-			phase = i
-		} else if phase == phases {
-			start++
-			phase = 0
-		}
-		row := weights[phase*width:][:width]
-		left, right := max(0, -start), min(width, len(samples)-start)
+		start, row := f.window(i)
+		left, right := max(0, -start), min(len(row), len(samples)-start)
 		src := samples[start+left : start+right]
 		w := row[left:right]
 		var sum float64
@@ -263,4 +294,45 @@ func (f *filterBank) scalar(out, samples []float32, lo, hi int) {
 		}
 		out[i] = float32(sum)
 	}
+}
+
+// For rounded phases or filters too large to pack, interleave four
+// independent sums. Only the interior windows have a common tap count.
+func (f *filterBank) unpacked(out, samples []float32, lo, hi int) {
+	width := 2 * f.radius
+	// Peel the left edge. Window starts are nondecreasing even
+	// when the rounded phase advances the sample.
+	for lo < hi {
+		start, _ := f.window(lo)
+		if start >= 0 {
+			break
+		}
+		f.scalar(out, samples, lo, lo+1)
+		lo++
+	}
+	for lo+4 <= hi {
+		var w [4][]float64
+		var src [4][]float32
+		for j := range 4 {
+			start, weights := f.window(lo + j)
+			if start+width > len(samples) {
+				f.scalar(out, samples, lo, hi)
+				return
+			}
+			src[j] = samples[start:][:width]
+			w[j] = weights
+		}
+		a, b, c, d := src[0][:width], src[1][:width], src[2][:width], src[3][:width]
+		u, v, r, t := w[0][:width], w[1][:width], w[2][:width], w[3][:width]
+		var s0, s1, s2, s3 float64
+		for j, y := range a {
+			s0 += float64(y) * u[j]
+			s1 += float64(b[j]) * v[j]
+			s2 += float64(c[j]) * r[j]
+			s3 += float64(d[j]) * t[j]
+		}
+		out[lo], out[lo+1], out[lo+2], out[lo+3] = float32(s0), float32(s1), float32(s2), float32(s3)
+		lo += 4
+	}
+	f.scalar(out, samples, lo, hi)
 }
