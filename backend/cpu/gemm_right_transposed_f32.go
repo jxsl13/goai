@@ -49,8 +49,9 @@ func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 		(m >= 12 || runtime.GOMAXPROCS(0) == 1) && logitGradientAMX(a, b, out, m, k, n) {
 		return true
 	}
-	// Both compact input gradients and wide vocabulary heads can reuse a packed panel.
-	if (m >= 8 && n >= 8192 || compactProjection(m, k, n)) && matmulWidenedF32AMX(a, b, out, m, k, n) {
+	// Full tiles also handle the frozen projection's input gradient.
+	fullTiles := m >= 16 && m%16 == 0 && k >= 32 && k <= 2048 && n >= 64 && n <= 2048
+	if (fullTiles || m >= 8 && n >= 8192 || compactProjection(m, k, n)) && matmulWidenedF32AMX(a, b, out, m, k, n) {
 		return true
 	}
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()

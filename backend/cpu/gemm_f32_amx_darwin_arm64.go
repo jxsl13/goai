@@ -22,7 +22,12 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	if !bf16amx.Available() || n < columnTile || n%columnTile != 0 || k < 2 {
 		return false
 	}
-	if !compactProjection(m, k, n) && !short && (m < rowTile || m%rowTile != 0) {
+	// Low-rank expansion and its weight gradient have a short
+	// contraction or a short transposed left matrix, respectively.
+	expansion := (k == 8 || k == 16) && m >= 8 && m <= 512
+	gradient := m == 8 && k >= 32 && k <= 512 && a.Strides()[0] == 1
+	adapter := (expansion || gradient) && n >= 128 && n <= 4096
+	if !adapter && !compactProjection(m, k, n) && !short && (m < rowTile || m%rowTile != 0) {
 		return false
 	}
 	lda, transposedA, okA := hostmatmul.BLASLayout(a)
@@ -30,7 +35,7 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	if !okA || !okB {
 		return false
 	}
-	if k < 32 {
+	if k < 32 && !adapter {
 		if !transposedA || transposedB {
 			return false
 		}
@@ -60,7 +65,9 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 	// Concurrent short expert projections would contend for the two
 	// shared left-panel slots. Keep both panels in one worker-local loan,
 	// with separate alignment slack for odd feature counts.
-	compact := len(projections) == 1 && m <= 512 && k <= 512 && n <= 512 && (m <= 64 || k < 32) && m*k*n <= 1<<20
+	expert := m <= 512 && k <= 512 && n <= 512 && (m <= 64 || k < 32)
+	adapter := (k <= 16 && m <= 128 || m <= 16 && k <= 128) && n <= 2048
+	compact := len(projections) == 1 && (expert || adapter) && m*k*n <= 1<<20
 	var packed, local []float64
 	if compact {
 		split := padded*k + 32

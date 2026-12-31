@@ -4,6 +4,7 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -87,4 +88,12 @@ func widenedFixture(t *testing.T, rows, cols int, transposed bool, seed int) *te
 		}
 	}
 	return view
+}
+
+func TestLowRankWidenedMatMul(t *testing.T) {
+	// Keep the NaN replay oracle and dispatch on the same row band.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	for _, shape := range [][3]int{{16, 1024, 8}, {64, 512, 16}, {127, 257, 8}, {129, 513, 16}} {
+		testWidenedMatMulBits(t, matmulWidenedF32NEON, shape[0], shape[1], shape[2])
+	}
 }
