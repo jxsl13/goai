@@ -1419,6 +1419,13 @@ on joint log scores at 86.71 µs versus 142.70 µs. All 11 exported
 fixtures matched the preceding GoAI build byte for byte.
 [Batch scoring, accuracy checks and longer runs](internal/benchcompare/leadership/evidence/m2-gnb-tiles-20261231/README.md).
 
+GaussianNB now supports reusable destinations through PredictInto,
+JointLogLikelihoodInto and PredictProbaInto. At 12 workers on M2 Pro,
+2048×16 joint scoring with 32 classes allocated 184 bytes per call
+with reuse versus 573630 bytes for the standard API. The reusable
+external comparison took 135.17 µs against 86.29 µs in cached NumPy.
+[Buffer usage, native and portable results, and repeats](internal/benchcompare/leadership/evidence/m2-gnb-buffers-20261231/README.md).
+
 ### Gaussian mixtures
 
 At 12 workers on M2 Pro, fitting four full-covariance components on

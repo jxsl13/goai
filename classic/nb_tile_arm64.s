@@ -42,7 +42,7 @@ pack:
 
 // Each lane scores one query row in ascending feature order. Parameters
 // for successive classes are contiguous. A nil output selects labels.
-TEXT ·nbTile16(SB), NOSPLIT, $0-88
+TEXT ·nbTile16(SB), NOSPLIT, $0-96
 	MOVD out+0(FP), R0
 	MOVD packed+8(FP), R1
 	MOVD theta+16(FP), R2
@@ -57,6 +57,7 @@ TEXT ·nbTile16(SB), NOSPLIT, $0-88
 	LSL $3, R7, R11
 	MOVD $0x3fe0000000000000, R12
 	VDUP R12, V31.D2
+	MOVD safe+88(FP), R17
 classes:
 	MOVD R6, R13
 	MOVD R1, R14
@@ -82,6 +83,19 @@ feature:
 	VFSUB V24.D2, V13.D2, V13.D2
 	VFSUB V24.D2, V14.D2, V14.D2
 	VFSUB V24.D2, V15.D2, V15.D2
+	// Only scale the shared weight when nbHalfSafeValues succeeded.
+	CBZ R17, original
+	VFMUL V31.D2, V26.D2, V26.D2
+	VFMUL V8.D2, V8.D2, V16.D2
+	VFMUL V9.D2, V9.D2, V17.D2
+	VFMUL V10.D2, V10.D2, V18.D2
+	VFMUL V11.D2, V11.D2, V19.D2
+	VFMUL V12.D2, V12.D2, V20.D2
+	VFMUL V13.D2, V13.D2, V21.D2
+	VFMUL V14.D2, V14.D2, V22.D2
+	VFMUL V15.D2, V15.D2, V23.D2
+	B accum
+original:
 	VFMUL V31.D2, V8.D2, V16.D2
 	VFMUL V31.D2, V9.D2, V17.D2
 	VFMUL V31.D2, V10.D2, V18.D2
@@ -98,6 +112,7 @@ feature:
 	VFMUL V13.D2, V21.D2, V21.D2
 	VFMUL V14.D2, V22.D2, V22.D2
 	VFMUL V15.D2, V23.D2, V23.D2
+accum:
 	VMOV V25.B16, V8.B16
 	VMOV V25.B16, V9.B16
 	VMOV V25.B16, V10.B16

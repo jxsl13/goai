@@ -77,6 +77,7 @@ type GaussianNB struct {
 	epsilon  float64     // absolute variance-smoothing amount added
 	nFeat    int
 	fitted   bool
+	halfSafe bool
 }
 
 // NewGaussianNB constructs an unfitted Gaussian Naive Bayes classifier. The
@@ -171,6 +172,16 @@ func (m *GaussianNB) Fit(x [][]float64, y []int) error {
 		}
 	}
 
+	// Checking each query tile pays off only across many classes.
+	m.halfSafe = nbVectorFit && nc >= 24 && nc <= 512 && d >= 8 && d <= nbWideFeatures
+	if m.halfSafe {
+		for c := range nc {
+			if !nbHalfSafeValues(theta[c]) || !nbHalfSafeValues(invSigma[c]) {
+				m.halfSafe = false
+				break
+			}
+		}
+	}
 	m.classes = classes
 	m.theta = theta
 	m.sigma = sigma
@@ -271,13 +282,8 @@ func (m *GaussianNB) jointArgmax(row []float64) int {
 // _joint_log_likelihood). Column j corresponds to [GaussianNB.Classes]()[j]. It
 // errors if called before Fit or on a width mismatch.
 func (m *GaussianNB) JointLogLikelihood(x [][]float64) ([][]float64, error) {
-	if !m.fitted {
-		return nil, fmt.Errorf("classic: GaussianNB.JointLogLikelihood before Fit")
-	}
-	for i, row := range x {
-		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeat)
-		}
+	if err := m.validateNB(x, "JointLogLikelihood"); err != nil {
+		return nil, err
 	}
 	return m.scoreRows(x, false), nil
 }
@@ -286,22 +292,14 @@ func (m *GaussianNB) JointLogLikelihood(x [][]float64) ([][]float64, error) {
 // label) for each row of X. It errors if called before Fit or on a width
 // mismatch.
 func (m *GaussianNB) Predict(x [][]float64) ([]int, error) {
-	if !m.fitted {
-		return nil, fmt.Errorf("classic: GaussianNB.Predict before Fit")
+	if err := m.validateNB(x, "Predict"); err != nil {
+		return nil, err
 	}
-	for i, row := range x {
-		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeat)
-		}
+	if len(x) == 1 {
+		return []int{m.jointArgmax(x[0])}, nil
 	}
 	out := make([]int, len(x))
-	if len(x) < 4 {
-		for i, row := range x {
-			out[i] = m.jointArgmax(row)
-		}
-	} else {
-		m.scoreBatch(x, nil, out, false)
-	}
+	m.predictLabels(x, out)
 	return out, nil
 }
 
@@ -311,15 +309,81 @@ func (m *GaussianNB) Predict(x [][]float64) ([]int, error) {
 // corresponds to [GaussianNB.Classes]()[j]. It errors if called before Fit or on
 // a width mismatch.
 func (m *GaussianNB) PredictProba(x [][]float64) ([][]float64, error) {
+	if err := m.validateNB(x, "PredictProba"); err != nil {
+		return nil, err
+	}
+	return m.scoreRows(x, true), nil
+}
+
+// JointLogLikelihoodInto writes the same scores as JointLogLikelihood to
+// dst in row-major order. Its length must equal len(x) times the number of
+// classes. The destination must not overlap the input observations.
+// Validation errors leave dst unchanged.
+func (m *GaussianNB) JointLogLikelihoodInto(dst []float64, x [][]float64) error {
+	return m.predictScoresInto(dst, x, false, "JointLogLikelihoodInto")
+}
+
+// PredictProbaInto writes the same probabilities as PredictProba to dst
+// in row-major order, with columns in Classes order. Its length must equal
+// len(x) times the number of classes. The destination must not overlap
+// the input observations. Validation errors leave dst unchanged.
+func (m *GaussianNB) PredictProbaInto(dst []float64, x [][]float64) error {
+	return m.predictScoresInto(dst, x, true, "PredictProbaInto")
+}
+
+// PredictInto writes one predicted class label per observation to dst.
+// Its length must equal len(x). Validation errors leave dst unchanged.
+func (m *GaussianNB) PredictInto(dst []int, x [][]float64) error {
+	if err := m.validateNB(x, "PredictInto"); err != nil {
+		return err
+	}
+	if len(dst) != len(x) {
+		return fmt.Errorf("classic: GaussianNB.PredictInto destination length %d, want %d", len(dst), len(x))
+	}
+	m.predictLabels(x, dst)
+	return nil
+}
+
+func (m *GaussianNB) validateNB(x [][]float64, op string) error {
+	// Keep the common single-observation check small enough to inline.
+	if m.fitted && len(x) == 1 && len(x[0]) == m.nFeat {
+		return nil
+	}
+	return m.checkNBRows(x, op)
+}
+
+func (m *GaussianNB) checkNBRows(x [][]float64, op string) error {
 	if !m.fitted {
-		return nil, fmt.Errorf("classic: GaussianNB.PredictProba before Fit")
+		return fmt.Errorf("classic: GaussianNB.%s before Fit", op)
 	}
 	for i, row := range x {
 		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeat)
+			return fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeat)
 		}
 	}
-	return m.scoreRows(x, true), nil
+	return nil
+}
+
+func (m *GaussianNB) predictScoresInto(dst []float64, x [][]float64, normalize bool, op string) error {
+	if err := m.validateNB(x, op); err != nil {
+		return err
+	}
+	k := len(m.classes)
+	if len(dst)/k != len(x) || len(dst)%k != 0 {
+		return fmt.Errorf("classic: GaussianNB.%s destination length %d, want %d rows of %d", op, len(dst), len(x), k)
+	}
+	m.fillScores(x, dst, normalize)
+	return nil
+}
+
+func (m *GaussianNB) predictLabels(x [][]float64, out []int) {
+	if len(x) < 4 {
+		for i, row := range x {
+			out[i] = m.jointArgmax(row)
+		}
+	} else {
+		m.scoreBatch(x, nil, out, false)
+	}
 }
 
 // Classes returns a copy of the sorted distinct labels seen during Fit; column j
@@ -386,4 +450,20 @@ func nbFitBand(x [][]float64, yi, counts []int, theta, sigma [][]float64, mean, 
 			}
 		}
 	}
+}
+
+// For accepted inputs a nonzero difference between a feature and its
+// mean has magnitude in [2^-503, 2^511]. Both its square and half its
+// square are normal. Halving an accepted inverse variance is exact too,
+// so the ARM64 kernel can move the factor of 1/2 onto the shared weight
+// without changing either rounding step. Reject nonfinite values.
+// The unsigned subtraction also rejects magnitudes below the lower bound.
+func nbHalfSafeValues(a []float64) bool {
+	lo, hi := math.Float64bits(0x1p-450), math.Float64bits(0x1p510)
+	for _, v := range a {
+		if math.Float64bits(math.Abs(v))-lo > hi-lo && v != 0 {
+			return false
+		}
+	}
+	return true
 }
