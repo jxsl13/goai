@@ -2224,6 +2224,14 @@ Compare complete output and response time in both cases.
      below. Include snapshot memory and the first save in the report.
      [Nemotron-H prompt checkpoints](nvidia-models.md#nemotron-h-prompt-checkpoints).
 
+216. Sweep edit distance as well as prompt length. Include a change
+     just outside the reusable suffix and record actual cached rows
+     per engine. Place a checkpoint on the first token of a chunk
+     to expose missing convolution history. Compare the saved state
+     with an independent scalar recurrence and confirm that the
+     original scan still computes all later outputs.
+     [Nemotron-H suffix edits](nvidia-models.md#nemotron-h-suffix-edits).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

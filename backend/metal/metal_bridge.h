@@ -971,7 +971,8 @@ int mtl_record_liquid_window(void *rec, void *old_k, void *old_v, void *current_
 int mtl_init_mamba2(const char *source, size_t length);
 int mtl_recorder_mamba2_mix(void *rec, void *projected, void *filter, void *bias, void *history, void *next,
     void *a, void *skip, void *dtBias, void *gain, void *state, void *out, int rows, int heads,
-    int headWidth, int groups, int taps, float eps, int reset, int barrierBefore);
+    int headWidth, int groups, int taps, float eps, int reset, int barrierBefore,
+    void *snapshot, size_t snapshotOffset, int checkpointRows);
 
 #endif
 

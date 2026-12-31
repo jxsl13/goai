@@ -46,6 +46,8 @@ type singleDecoder struct {
 	live, prompt     []int
 	checkpoint       *Qwen35Checkpoint
 	mixerState       buffer
+	branch           []int
+	branchState      buffer
 }
 
 type singleSequence struct {
@@ -55,6 +57,7 @@ type singleSequence struct {
 	verify         greedyVerifier
 	rollback       speculativeRollback
 	skipCheckpoint bool
+	branch         []int // requested snapshot prefix, borrowed during prefill
 	cacheBytes     int64
 }
 
@@ -125,14 +128,25 @@ func (d *singleDecoder) newPromptSequence(prompt []int, useFinalRow bool) gpudec
 		return d.NewSequence()
 	}
 	pos, final, restore := d.singlePrefixMatch(prompt, useFinalRow)
-	if restore && d.restoreCheckpoint() != nil {
+	if restore && d.restoreCheckpoint(pos) != nil {
 		pos = 0
 	}
 	d.live = nil
+	// Rewinding invalidates later checkpoints because the next append
+	// can overwrite their attention KV.
+	if pos < len(d.branch) {
+		d.clearBranch()
+	}
 	if pos < len(d.prompt) {
 		d.clearCheckpoint()
 	}
 	d.seq = &singleSequence{owner: d, pos: pos, residentFinal: final}
+	if d.dec.nemotronH != nil && len(prompt) >= nemotronBranchMin {
+		cut := len(prompt) - nemotronBranchRows
+		if cut > pos {
+			d.seq.branch = prompt[:cut]
+		}
+	}
 	return d.seq
 }
 
@@ -155,15 +169,29 @@ func (d *singleDecoder) singlePrefixMatch(prompt []int, useFinalRow bool) (int, 
 	if restore {
 		pos = len(d.prompt)
 	}
+	if len(d.branch) > pos && len(prefix) >= len(d.branch) && slices.Equal(prefix[:len(d.branch)], d.branch) {
+		pos, restore = len(d.branch), true
+	}
 	return pos, final, restore
 }
 
 func (d *singleDecoder) clearPrompt() {
 	d.live = nil
+	d.clearBranch()
 	d.clearCheckpoint()
 }
 
-func (d *singleDecoder) restoreCheckpoint() error {
+func (d *singleDecoder) clearBranch() {
+	if d.branchState != nil {
+		d.branchState.Release()
+	}
+	d.branch, d.branchState = nil, nil
+}
+
+func (d *singleDecoder) restoreCheckpoint(pos int) error {
+	if pos == len(d.branch) && d.branchState != nil {
+		return d.dec.nemotronH.copyPromptState(d.branchState, pos, true)
+	}
 	if m := d.dec.nemotronH; m != nil {
 		return m.copyPromptState(d.mixerState, len(d.prompt), true)
 	}
@@ -183,6 +211,9 @@ func (s *singleSequence) setPromptLimits(cfg *BatchSchedulerConfig) {
 	limit, cacheBytes := cfg.MaxCheckpoints, cfg.PromptCacheBytes
 	s.skipCheckpoint = limit < 0 || cacheBytes > 0 && s.owner.dec.promptSnapshotBytes() > cacheBytes
 	s.cacheBytes = cacheBytes
+	if s.skipCheckpoint || limit == 1 || cacheBytes > 0 && s.owner.dec.promptSnapshotBytes() > cacheBytes/2 {
+		s.branch = nil
+	}
 }
 
 func (s *singleSequence) RememberPrompt(tokens []int) {
@@ -306,7 +337,25 @@ func (d *singleDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]in
 	}
 	var row []float32
 	var err error
+	cut := len(d.seq.branch) - d.seq.pos
+	var snapshot buffer
+	if cacheOnly && cut > 0 && cut <= len(tokens) && d.dec.nemotronH.snapshotBytes > 0 {
+		if err := d.dec.validatePrefill(tokens, d.seq.pos); err != nil {
+			return nil, err
+		}
+		d.clearBranch()
+		// Allocation is optional. On failure keep the ordinary prefill path.
+		snapshot, _ = d.dec.ops.scratchBuffer(int(d.dec.nemotronH.snapshotBytes / 4))
+	}
 	switch {
+	case snapshot != nil:
+		err = d.dec.nemotronH.stepWithCheckpoint(tokens, d.seq.pos, true, true, nil, snapshot, cut)
+		if err != nil {
+			snapshot.Release()
+			return nil, err
+		}
+		d.branch, d.branchState = slices.Clone(d.seq.branch), snapshot
+		d.seq.branch = nil
 	case !cacheOnly:
 		row, err = d.dec.StepNLast(tokens, d.seq.pos)
 	case d.seq.pos == 0:
