@@ -2,6 +2,8 @@
 
 package classic
 
+import "math"
+
 //go:noescape
 func nbScorePairs(out *[4]float64, rows *[]float64, theta, norm, inv *float64, pairs int, prior float64)
 
@@ -43,4 +45,42 @@ func nbScore4(x [][]float64, theta, norm, inv []float64, prior float64) (out [4]
 		}
 	}
 	return
+}
+
+//go:noescape
+func nbPack8(dst *float64, rows *[]float64, pairs int)
+
+//go:noescape
+func nbTile16(out, packed, theta, norm, inv, prior *float64, d, k int, classes, labels *int, best *float64)
+
+// scoreTiles consumes complete tiles and returns the first unprocessed
+// row. Both Fit parameters and scoreRows outputs use contiguous nbMatrix
+// storage. Only the input query rows may have separate backing arrays.
+func (m *GaussianNB) scoreTiles(x, rows [][]float64, labels []int, first, stop int) int {
+	var packed [16 * nbTileFeatures]float64
+	var best [16]float64
+	d, k := m.nFeat, len(m.classes)
+	i := first
+	for ; i+16 <= stop; i += 16 {
+		nbPack8(&packed[0], &x[i], d/2)
+		nbPack8(&packed[8], &x[i+8], d/2)
+		if d%2 != 0 {
+			for j := range 16 {
+				packed[(d-1)*16+j] = x[i+j][d-1]
+			}
+		}
+		var dst *float64
+		var pred *int
+		if labels == nil {
+			dst = &rows[i][0]
+		} else {
+			for j := range best {
+				best[j] = math.Inf(-1)
+				labels[i+j] = m.classes[0]
+			}
+			pred = &labels[i]
+		}
+		nbTile16(dst, &packed[0], &m.theta[0][0], &m.logNorm[0][0], &m.invSigma[0][0], &m.logPrior[0], d, k, &m.classes[0], pred, &best[0])
+	}
+	return i
 }

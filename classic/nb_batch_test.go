@@ -94,3 +94,60 @@ func TestGaussianNBBatchTies(t *testing.T) {
 		}
 	}
 }
+
+func TestGaussianNBTileBoundaries(t *testing.T) {
+	for _, tc := range []nbCase{
+		{"narrow", 91, 7, 3, 32}, {"pair", 91, 8, 2, 17},
+		{"odd", 385, 15, 17, 1031}, {"wide", 233, 128, 8, 529},
+		{"overflow", 233, 129, 8, 37}, {"many", 1024, 9, 512, 33},
+		{"more", 1026, 9, 513, 33},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x, y, q := tc.data()
+			m := NewGaussianNB()
+			if err := m.Fit(x, y); err != nil {
+				t.Fatal(err)
+			}
+			// Give each row an offset and a different underlying allocation.
+			for i, row := range q {
+				q[i] = append(make([]float64, i%5), row...)[i%5:]
+			}
+			for _, n := range []int{15, 16, tc.q} {
+				labels, err := m.Predict(q[:n])
+				if err != nil {
+					t.Fatal(err)
+				}
+				joint, err := m.JointLogLikelihood(q[:n])
+				if err != nil {
+					t.Fatal(err)
+				}
+				prob, err := m.PredictProba(q[:n])
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, row := range q[:n] {
+					want := m.jointRow(row)
+					if !slices.Equal(joint[i], want) || labels[i] != m.jointArgmax(row) {
+						t.Fatalf("row %d of %d scores or label differ", i, n)
+					}
+					nbNormalize(want)
+					if !slices.Equal(prob[i], want) {
+						t.Fatalf("row %d of %d probabilities differ", i, n)
+					}
+				}
+			}
+			for i, v := range []float64{math.Inf(1), math.Inf(-1), math.NaN(), math.MaxFloat64, math.SmallestNonzeroFloat64} {
+				q[i][tc.d-1] = v
+			}
+			labels, err := m.Predict(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, row := range q {
+				if labels[i] != m.jointArgmax(row) {
+					t.Fatalf("nonfinite batch label differs at %d", i)
+				}
+			}
+		})
+	}
+}

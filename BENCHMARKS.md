@@ -1344,6 +1344,14 @@ scikit-learn and 0.591 ms with a cached NumPy quadratic score. NumPy
 led on 32-class joint scores at 0.074 ms versus GoAI at 0.176 ms.
 [Fit, label, joint score and probability benchmarks](internal/benchcompare/leadership/evidence/m2-gnb-20261231/README.md).
 
+Packing 16 query rows at a time reduced the 12-worker median for
+2048×16 label prediction with 32 classes from 127.76 to 78.07 µs.
+In a separate comparison, GoAI took 77.25 µs, cached NumPy took
+124.96 µs and scikit-learn took 2145.62 µs. Cached NumPy still led
+on joint log scores at 86.71 µs versus 142.70 µs. All 11 exported
+fixtures matched the preceding GoAI build byte for byte.
+[Batch scoring, accuracy checks and longer runs](internal/benchcompare/leadership/evidence/m2-gnb-tiles-20261231/README.md).
+
 ### Gaussian mixtures
 
 At 12 workers on M2 Pro, fitting four full-covariance components on

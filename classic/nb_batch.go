@@ -2,6 +2,8 @@ package classic
 
 import (
 	"math"
+	"runtime"
+	"sync/atomic"
 
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/simd"
@@ -32,13 +34,31 @@ func (m *GaussianNB) scoreRows(x [][]float64, normalize bool) [][]float64 {
 	return rows
 }
 
+const nbTileFeatures = 128
+
 // A batch either streams the winning label or stores the scores in
 // the returned rows. Visit classes in order so ties use the lowest label.
 func (m *GaussianNB) scoreBatch(x, rows [][]float64, labels []int, normalize bool) {
 	n := len(x)
+	// A 16-row tile amortizes packing over classes. For wide rows with
+	// few classes the four-row kernel is cheaper when writing all scores.
+	d, k := m.nFeat, len(m.classes)
+	terms := n * d * k
+	// For small batches with two output columns, parallel packing and chunk claims cost
+	// more than they save. Keep static groups for that score layout.
+	staticPair := nbVectorFit && k == 2 && rows != nil && terms < 1<<17 &&
+		parallel.Workers() > 1 && runtime.GOMAXPROCS(0) > 1
+	step := 4
+	if nbVectorFit && !staticPair && n >= 16 && d >= 8 && d <= nbTileFeatures && k >= 2 && k <= 512 &&
+		(labels != nil || d <= 64 || k >= 8) {
+		step = 16
+	}
 	work := func(lo, hi int) {
-		first, stop := lo*4, min(n, hi*4)
+		first, stop := lo*step, min(n, hi*step)
 		i := first
+		if step == 16 {
+			i = m.scoreTiles(x, rows, labels, first, stop)
+		}
 		for ; i+4 <= stop; i += 4 {
 			var best [4]int
 			var high [4]float64
@@ -80,8 +100,25 @@ func (m *GaussianNB) scoreBatch(x, rows [][]float64, labels []int, normalize boo
 			}
 		}
 	}
-	groups := (n + 3) / 4
-	if n*m.nFeat*len(m.classes) >= 1<<15 && groups > 1 {
+	groups := (n + step - 1) / step
+	// Let faster workers pick up more chunks. Claim whole row groups so
+	// task order never changes the summation order for a prediction.
+	// Limit dispatch overhead for smaller batches. Allow another worker
+	// per 32K terms, then split the work into roughly six chunks per worker.
+	workers := min(groups, parallel.Workers(), runtime.GOMAXPROCS(0), max(4, terms>>15))
+	if !staticPair && groups >= 32 && terms >= 1<<16 && workers > 1 {
+		var next atomic.Int64
+		chunk := max(1, groups/(6*workers))
+		parallel.Rows(workers, func(_, _ int) {
+			for {
+				lo := int(next.Add(int64(chunk))) - chunk
+				if lo >= groups {
+					return
+				}
+				work(lo, min(groups, lo+chunk))
+			}
+		})
+	} else if terms >= 1<<15 && groups > 1 {
 		parallel.Rows(groups, work)
 	} else {
 		work(0, groups)
