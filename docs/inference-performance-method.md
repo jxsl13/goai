@@ -2265,6 +2265,13 @@ Compare complete output and response time in both cases.
      Repeat the entire timing sequence if another workload overlaps.
      [Nano Q5 projections](nvidia-models.md#nano-q5-projections).
 
+221. When reusing a SIMD kernel across formats, compare the cost of
+     a fused scalar loop with unpacking into bounded scratch followed
+     by a vector dot. Include scratch traffic and worker scheduling in
+     the timing. Measure any extra batch dispatch change separately.
+     A shared bit width alone does not predict the best batch tile.
+     [Lightning Q4 projections](nvidia-models.md#lightning-q4-projections).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

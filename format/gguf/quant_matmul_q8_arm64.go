@@ -94,7 +94,8 @@ func init() {
 	dequantQ8Into0 = dequantQ8IntoNeon
 	q8TwoInputsNative = q8TwoInputsNeon
 	dequantQ50Native = dequantQ50IntoNeon
-	q50EightNative = q50EightNeon
+	orderedEightNative = orderedEightNeon
+	dequantQ40Native = dequantQ40IntoNeon
 }
 
 // For each 16-code half, duplicate the two bytes of the fifth-bit plane
@@ -113,4 +114,11 @@ func dequantQ50IntoNeon(dst []float32, raw []byte) {
 }
 
 //go:noescape
-func q50EightNeon(x, w, out *float32, k int)
+func orderedEightNeon(x, w, out *float32, k int)
+
+//go:noescape
+func dequantQ40BlocksNeon(dst *float32, raw *byte, scales *float32, indexes *byte, blocks int)
+
+func dequantQ40IntoNeon(dst []float32, raw []byte) {
+	dequantQ40BlocksNeon(&dst[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], len(dst)/blockElems)
+}

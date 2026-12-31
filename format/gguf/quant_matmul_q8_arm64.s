@@ -284,7 +284,7 @@ q50block:
 // V0..V3 hold eight independent output columns. Zip adjacent rows
 // before widening. Each lane accumulates feature i then i+1, so there
 // is no horizontal reduction or change in the scalar f64 sum order.
-TEXT ·q50EightNeon(SB), NOSPLIT, $0-32
+TEXT ·orderedEightNeon(SB), NOSPLIT, $0-32
 	MOVD x+0(FP), R0
 	MOVD w+8(FP), R1
 	MOVD out+16(FP), R2
@@ -300,7 +300,7 @@ TEXT ·q50EightNeon(SB), NOSPLIT, $0-32
 	VEOR V1.B16, V1.B16, V1.B16
 	VEOR V2.B16, V2.B16, V2.B16
 	VEOR V3.B16, V3.B16, V3.B16
-q50pair:
+orderedPair:
 	VLD1.P 8(R0), [V16.S2]
 	WORD $0x0e617a10 // FCVTL V16.2D, V16.2S
 	VLD1.P 8(R1), [V4.S2]
@@ -336,10 +336,40 @@ q50pair:
 	WORD $0x4fd01922 // FMLA V2.2D, V9.2D, V16.D[1]
 	WORD $0x4fd01963 // FMLA V3.2D, V11.2D, V16.D[1]
 	SUBS $2, R3, R3
-	BNE q50pair
+	BNE orderedPair
 	WORD $0x0e616800 // FCVTN V0.2S, V0.2D
 	WORD $0x0e616821 // FCVTN V1.2S, V1.2D
 	WORD $0x0e616842 // FCVTN V2.2S, V2.2D
 	WORD $0x0e616863 // FCVTN V3.2S, V3.2D
 	VST1 [V0.S2, V1.S2, V2.S2, V3.S2], (R2)
+	RET
+
+// Q4_0 stores features 0..15 in the low nibbles, then 16..31 in
+// the high nibbles. Center both halves before signed Q8 widening.
+TEXT ·dequantQ40BlocksNeon(SB), NOSPLIT, $0-40
+	MOVD dst+0(FP), R0
+	MOVD raw+8(FP), R1
+	MOVD scales+16(FP), R2
+	MOVD indexes+24(FP), R3
+	MOVD blocks+32(FP), R7
+	VLD1 (R3), [V24.B16, V25.B16, V26.B16, V27.B16]
+	VMOVI $15, V19.B16
+	VMOVI $8, V20.B16
+q40block:
+	MOVHU (R1), R5
+	ADD R5<<2, R2, R5
+	VLD1R (R5), [V28.S4]
+	ADD $2, R1, R5
+	VLD1 (R5), [V1.B16]
+	VAND V19.B16, V1.B16, V4.B16
+	VUSHR $4, V1.B16, V5.B16
+	VSUB V20.B16, V4.B16, V4.B16
+	VSUB V20.B16, V5.B16, V5.B16
+	DEQUANT_Q8(V4)
+	VST1.P [V8.S4, V9.S4, V10.S4, V11.S4], 64(R0)
+	DEQUANT_Q8(V5)
+	VST1.P [V8.S4, V9.S4, V10.S4, V11.S4], 64(R0)
+	ADD $18, R1, R1
+	SUBS $1, R7, R7
+	BNE q40block
 	RET

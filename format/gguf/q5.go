@@ -44,10 +44,7 @@ func dequantQ5Into(dst []float32, raw []byte, affine bool) {
 	}
 }
 
-var (
-	dequantQ50Native func([]float32, []byte)
-	q50EightNative   func(x, w, out *float32, k int)
-)
+var dequantQ50Native func([]float32, []byte)
 
 func dequantQ5_0Into(dst []float32, raw []byte) {
 	if dequantQ50Native != nil && len(dst) >= blockElems && len(dst)/blockElems <= len(raw)/q50BlockSize {

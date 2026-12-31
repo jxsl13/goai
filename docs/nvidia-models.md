@@ -754,3 +754,43 @@ Two earlier sweeps overlapped other tests. One showed a 14% increase
 in mean latency at 16 input tokens. We repeated the complete sequence
 above while sampling for competing test processes every second.
 The small sample and variation in parent timings limit precision.
+
+## Lightning Q4 projections
+
+Lightning 30B-A3B Q4_0 used a fused scalar loop for single inputs
+and scalar unpacking for batches. In a combined CPU profile of six
+generated tokens and 32- and 128-token prompts, those loops took
+18.3% and 15.6% of samples respectively. The ordered eight-column
+kernel from Nano can consume Q4_0 weights after centering each
+nibble by eight. This trades an intermediate scratch write for
+parallel dot products without changing their summation order.
+
+On M2 Pro with Go 1.27.5, 12 logical CPUs and cgo disabled, compare
+`5bf9dc08c` with the revised code. Use the same prompt and warmup
+as [Nano](#nano-q5-projections), with one process per repetition
+in parent, revised, revised, parent order. Times include greedy
+sampling. Each row gives the elapsed milliseconds for both runs.
+
+| Input | Output | Parent ms | Revised ms | Ratio of means |
+| --- | --- | --- | --- | --- |
+| 1 | 12 | 3809, 3144 | 1497, 1507 | 2.31× |
+| 16 | 1 | 3328, 2841 | 2015, 2192 | 1.47× |
+| 32 | 1 | 3991, 3527 | 2557, 2960 | 1.36× |
+| 64 | 1 | 5706, 6401 | 4461, 4318 | 1.38× |
+| 128 | 1 | 7081, 7336 | 6731, 6143 | 1.12× |
+
+All greedy token IDs matched. The maximum softmax total variation
+against serial CPU decoding was below 0.00000081 across 16, 32, 64
+and 130 input tokens. A separate trial added the four-by-four
+short projection path for Q4_0. It took 2734 versus 2509 ms at
+32 tokens and 6286 versus 6189 ms at 128. A single pair gives
+little evidence of a benefit, so dispatch for those batches stays
+unchanged.
+
+For the isolated 768-output, 2048-feature projection, run
+`BenchmarkQ40Projection` with cgo disabled, 300 ms per shape
+and five repetitions per version. Median microseconds for 1, 3,
+8, 16 and 128 inputs changed from 314, 402, 377, 490 and 1235
+to 123, 409, 344, 438 and 1179. Three inputs showed a small
+slowdown. The single-row case kept 29 allocations per call,
+with median allocated bytes increasing from 4080 to 5261.
