@@ -1,6 +1,11 @@
 package linalg
 
-import "math"
+import (
+	"math"
+	"runtime"
+
+	"github.com/jxsl13/goai/internal/parallel"
+)
 
 // Reduce the square factor to upper bidiagonal form. Below the diagonal
 // store the left reflectors and above it the right reflectors. The two
@@ -17,25 +22,12 @@ func bidiagonalSVD(r []float64, n int, vectors bool) (col [][]float64, vt, d []f
 			break
 		}
 		if left[k] != 0 {
-			v := work[:n-k-1]
-			clear(v)
-			for i := k; i < n; i++ {
-				w := r[i*n+k]
-				row := r[i*n+k+1 : (i+1)*n]
-				bidiagAdd(v, row, w)
-			}
-			for i := k; i < n; i++ {
-				w := left[k] * r[i*n+k]
-				row := r[i*n+k+1 : (i+1)*n]
-				bidiagAdd(row, v, -w)
-			}
+			reflectColumns(r[start:], n, n-k, left[k], work)
 		}
 		e[k], right[k] = bidiagonalReflector(r[start+1:], 1, n-k-1)
 		if right[k] != 0 {
 			v := r[start+1 : (k+1)*n]
-			for i := k + 1; i < n; i++ {
-				reflectRow(r[i*n+k+1:(i+1)*n], v, right[k])
-			}
+			reflectRows(r[(k+1)*n+k+1:], n, n-k-1, v, right[k])
 		}
 	}
 	for i, diag := range d {
@@ -47,28 +39,7 @@ func bidiagonalSVD(r []float64, n int, vectors bool) (col [][]float64, vt, d []f
 	if vectors {
 		ut = make([]float64, n*n)
 		vt = make([]float64, n*n)
-		for i := range n {
-			ut[i*n+i], vt[i*n+i] = 1, 1
-		}
-		// Form the transposed factors in reverse reflector order. Only
-		// the trailing square can differ from identity at each step.
-		for k := n - 1; k >= 0; k-- {
-			if left[k] != 0 {
-				v := work[:n-k]
-				for j := range v {
-					v[j] = r[(k+j)*n+k]
-				}
-				for i := k; i < n; i++ {
-					reflectRow(ut[i*n+k:(i+1)*n], v, left[k])
-				}
-			}
-			if right[k] != 0 {
-				v := r[k*n+k+1 : (k+1)*n]
-				for i := k + 1; i < n; i++ {
-					reflectRow(vt[i*n+k+1:(i+1)*n], v, right[k])
-				}
-			}
-		}
+		formBidiagonalVectors(r, left, right, ut, vt, work, n)
 	}
 	if !diagonalize(d, e, ut, vt) {
 		return nil, nil, nil, false
@@ -86,6 +57,46 @@ func bidiagonalSVD(r []float64, n int, vectors bool) (col [][]float64, vt, d []f
 		d[i] = math.Abs(s)
 	}
 	return col, vt, d, true
+}
+
+// Each output row applies reflectors in reverse order. Schedule row
+// blocks independently, pairing short rows with long rows across U and V.
+func formBidiagonalVectors(r, left, right, ut, vt, work []float64, n int) {
+	parts := 1
+	if n >= 96 {
+		parts = min(n/24, runtime.GOMAXPROCS(0), parallel.Workers())
+	}
+	parallel.Rows(parts, func(lo, hi int) {
+		v := work
+		if lo != 0 {
+			v = make([]float64, n)
+		}
+		for part := lo; part < hi; part++ {
+			first, end := part*n/parts, (part+1)*n/parts
+			for i := first; i < end; i++ {
+				ut[i*n+i] = 1
+				vt[(n-1-i)*(n+1)] = 1
+			}
+			for k := end - 1; k >= 0; k-- {
+				if left[k] == 0 {
+					continue
+				}
+				for j := k; j < n; j++ {
+					v[j] = r[j*n+k]
+				}
+				start := max(k, first)
+				reflectRows(ut[start*n+k:], n, end-start, v[k:], left[k])
+			}
+			for k := n - first - 2; k >= 0; k-- {
+				if right[k] == 0 {
+					continue
+				}
+				row := r[k*n+k+1 : (k+1)*n]
+				start := max(k+1, n-end)
+				reflectRows(vt[start*n+k+1:], n, n-first-start, row, right[k])
+			}
+		}
+	})
 }
 
 func bidiagonalReflector(v []float64, stride, n int) (float64, float64) {
@@ -107,15 +118,45 @@ func bidiagonalReflector(v []float64, stride, n int) (float64, float64) {
 	return alpha, tau
 }
 
+// The first column holds the reflector. Apply it to the trailing
+// columns, processing any columns beyond the vector blocks in Go.
+func reflectColumns(a []float64, stride, rows int, tau float64, work []float64) {
+	offset := bidiagLeft(a, stride, rows, tau)
+	v := work[:rows-1-offset]
+	if len(v) == 0 {
+		return
+	}
+	clear(v)
+	for i := range rows {
+		w := a[i*stride]
+		row := a[i*stride+1+offset:][:len(v)]
+		bidiagAdd(v, row, w)
+	}
+	for i := range rows {
+		w := tau * a[i*stride]
+		row := a[i*stride+1+offset:][:len(v)]
+		bidiagAdd(row, v, -w)
+	}
+}
+
 func bidiagAdd(dst, src []float64, scale float64) {
 	for j := bidiagAddPrefix(dst, src, scale); j < len(dst); j++ {
 		dst[j] += scale * src[j]
 	}
 }
 
+func reflectRows(a []float64, stride, count int, v []float64, tau float64) {
+	if vectorReflectRows(a, stride, count, v, tau) {
+		return
+	}
+	for i := range count {
+		reflectRow(a[i*stride:][:len(v)], v, tau)
+	}
+}
+
 func reflectRow(row, v []float64, tau float64) {
-	var b, c, d float64
-	j, a := bidiagDotPrefix(row, v)
+	var a, b, c, d float64
+	j := 0
 	for ; j+4 <= len(row); j += 4 {
 		x := (*[4]float64)(row[j:])
 		y := (*[4]float64)(v[j:])
@@ -140,6 +181,15 @@ func rotateBidiagonal(data []float64, n, i int, c, s float64) {
 		x, y := a[j], b[j]
 		a[j], b[j] = c*x+s*y, c*y-s*x
 	}
+}
+
+// Avoid scaling in the common range, retaining Hypot for tiny or huge pairs.
+func bidiagLength(x, y float64) float64 {
+	z := x*x + y*y
+	if z >= 0x1p-1022 && z <= math.MaxFloat64 {
+		return math.Sqrt(z)
+	}
+	return math.Hypot(x, y)
 }
 
 // Implicit shifted QR on a bidiagonal matrix. Chase one off-band
@@ -173,7 +223,7 @@ func diagonalize(d, e, ut, vt []float64) bool {
 		}
 		x, y := d[lo]*d[lo]-mu, d[lo]*e[lo]
 		for i := lo; i < hi; i++ {
-			r := math.Hypot(x, y)
+			r := bidiagLength(x, y)
 			if !(r > 0) {
 				return false
 			}
@@ -184,7 +234,7 @@ func diagonalize(d, e, ut, vt []float64) bool {
 			u, v := c*d[i]+s*e[i], c*e[i]-s*d[i]
 			w, z := s*d[i+1], c*d[i+1]
 			rotateBidiagonal(vt, n, i, c, s)
-			r = math.Hypot(u, w)
+			r = bidiagLength(u, w)
 			if !(r > 0) {
 				return false
 			}

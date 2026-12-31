@@ -29,6 +29,22 @@ func Pinv(a *tensor.Tensor) (*tensor.Tensor, error) {
 	out := tensor.New(tensor.F64, tensor.Shape{rows, cols})
 	data := out.Storage().F64()
 	cutoff := 1e-15 * f.sigma[f.order[0]]
+	if f.entries != nil {
+		// A disjoint column contributes only to its own rows. Keep
+		// the normalization and reciprocal in the same order as SVD.
+		for i, e := range f.entries {
+			sk := f.sigma[e.j]
+			if e.x == 0 || sk <= cutoff {
+				continue
+			}
+			pos := e.j*f.m + i
+			if f.wide {
+				pos = i*f.n + e.j
+			}
+			data[pos] = (e.x / sk) * (1 / sk)
+		}
+		return out, nil
+	}
 	// Normalize in the working columns exactly as SVD does for U.
 	// Apply the inverse to the same factor as V in the public orientation.
 	active := f.order[:0]
@@ -67,9 +83,7 @@ func Pinv(a *tensor.Tensor) (*tensor.Tensor, error) {
 				if scale == 0 {
 					continue
 				}
-				for j, x := range right {
-					row[j] += scale * x
-				}
+				bidiagAdd(row, right, scale)
 			}
 		}
 	}

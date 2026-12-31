@@ -111,3 +111,84 @@ func TestPinvOrderedProducts(t *testing.T) {
 		}
 	}
 }
+
+func TestDisjointFactors(t *testing.T) {
+	// Include zero rows, tied norms, a truncated column and an empty column.
+	const m, n = 47, 19
+	for _, dtype := range []tensor.Dtype{tensor.F64, tensor.F32} {
+		for _, strided := range []bool{false, true} {
+			a := tensor.New(dtype, tensor.Shape{m, n + 2})
+			if strided {
+				var err error
+				a, err = tensor.New(dtype, tensor.Shape{n + 2, m}).Transpose(0, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, err := a.Slice(1, 1, n+1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for j := 1; j < n; j++ {
+				a.SetF64(3, j, j)
+				a.SetF64(-4, n+j, j)
+			}
+			a.SetF64(12, 2*n, 8)
+			a.SetF64(1e-17, 1, 1)
+			a.SetF64(0, n+1, 1)
+			trans, err := a.Transpose(0, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range []*tensor.Tensor{a, trans} {
+				f, err := factorSVD(x, true)
+				if err != nil || len(f.entries) != m || f.col != nil || f.vT != nil {
+					t.Fatal("expected compact disjoint factors")
+				}
+				u, s, v, err := SVD(x)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s.AtF64(0) != 13 || s.AtF64(1) != 5 || s.AtF64(n-1) != 0 {
+					t.Fatal("wrong singular values")
+				}
+				p, err := Pinv(x)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := range x.Shape()[0] {
+					for j := range x.Shape()[1] {
+						var got float64
+						for k, sk := range s.Storage().F64() {
+							got += u.AtF64(i, k) * sk * v.AtF64(j, k)
+						}
+						value := x.AtF64(i, j)
+						if !(math.Abs(got-value) < 1e-15) {
+							t.Fatalf("reconstruction (%d,%d) %g want %g", i, j, got, value)
+						}
+						col := j
+						if f.wide {
+							col = i
+						}
+						var want float64
+						if col > 1 {
+							want = value / 25
+						}
+						if col == 8 {
+							want = value / 169
+						}
+						if !(math.Abs(p.AtF64(j, i)-want) < 1e-15) {
+							t.Fatalf("pinv (%d,%d) got %g want %g", j, i, p.AtF64(j, i), want)
+						}
+					}
+				}
+			}
+			// Opposite entries in different blocks must still reject the shortcut.
+			a.SetF64(1, m-1, 0)
+			a.SetF64(-1, m-1, n-1)
+			if _, ok := disjointSpectrum(a, m, n, make([]float64, n), true); ok {
+				t.Fatal("missed overlap in the last row")
+			}
+		}
+	}
+}

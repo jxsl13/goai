@@ -14,7 +14,8 @@ import numpy as np
 from scipy import linalg
 from threadpoolctl import threadpool_limits
 
-SHAPES = {"thin": (8192, 8), "panel": (1025, 25), "rect": (512, 96),
+SHAPES = {"odd": (129, 129), "large": (320, 320),
+          "thin": (8192, 8), "panel": (1025, 25), "rect": (512, 96),
           "reverse": (96, 512), "edge": (256, 64), "small": (32, 16), "square": (192, 192), "tall": (2048, 48),
           "wide": (48, 2048), "onehot": (4096, 128), "sparse": (512, 128),
           "blocks": (512, 128), "dependent": (256, 64)}
