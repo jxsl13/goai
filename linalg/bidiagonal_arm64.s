@@ -1,0 +1,46 @@
+//go:build !purego && !race
+
+#include "textflag.h"
+
+// Both operations receive a positive multiple of eight doubles.
+TEXT ·bidiagDot8(SB), NOSPLIT, $0-32
+	MOVD x+0(FP), R0
+	MOVD y+8(FP), R1
+	MOVD n+16(FP), R2
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	VEOR V2.B16, V2.B16, V2.B16
+	VEOR V3.B16, V3.B16, V3.B16
+dot:
+	VLD1.P 64(R0), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1.P 64(R1), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VFMLA V4.D2, V8.D2, V0.D2
+	VFMLA V5.D2, V9.D2, V1.D2
+	VFMLA V6.D2, V10.D2, V2.D2
+	VFMLA V7.D2, V11.D2, V3.D2
+	SUBS $8, R2
+	BNE dot
+	VFADD V1.D2, V0.D2, V0.D2
+	VFADD V3.D2, V2.D2, V2.D2
+	VFADD V2.D2, V0.D2, V0.D2
+	VFADDP V0.D2, V0.D2, V0.D2
+	FMOVD F0, ret+24(FP)
+	RET
+
+TEXT ·bidiagAdd8(SB), NOSPLIT, $0-32
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD n+16(FP), R2
+	MOVD scale+24(FP), R3
+	VDUP R3, V8.D2
+add:
+	VLD1 (R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P 64(R1), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VFMLA V4.D2, V8.D2, V0.D2
+	VFMLA V5.D2, V8.D2, V1.D2
+	VFMLA V6.D2, V8.D2, V2.D2
+	VFMLA V7.D2, V8.D2, V3.D2
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	SUBS $8, R2
+	BNE add
+	RET

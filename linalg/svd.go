@@ -10,13 +10,15 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// SVD computes the reduced (economy) singular value decomposition A = U·Σ·Vᵀ of an m×n matrix via
-// the one-sided Jacobi (Hestenes) method (§R117; Golub & Van Loan §8.6.3, Demmel §5.4.3, Hestenes
-// 1958). With p = min(m,n): U ∈ R^{m×p} has orthonormal columns (the left singular vectors), s holds
-// the singular values σ₁ ≥ σ₂ ≥ … ≥ σ_p ≥ 0 (a length-p vector), and V ∈ R^{n×p} has orthonormal
-// columns (the right singular vectors), so A = U · diag(s) · Vᵀ. One-sided Jacobi works directly on
-// A (never forming AᵀA), giving high relative accuracy even for tiny singular values. Returns fresh
-// f64 tensors; the input is not mutated.
+// SVD computes the reduced singular value decomposition A = U·diag(s)·Vᵀ.
+// For an m×n input and p = min(m,n), U is m×p, V is n×p and s contains
+// p nonnegative singular values in descending order. The returned f64
+// tensors are fresh and the input is unchanged.
+//
+// Large dense problems use Householder bidiagonalization and shifted QR,
+// with a preliminary thin QR for rectangular inputs. Small, structured or
+// ill-conditioned inputs use one-sided Jacobi to preserve the relative
+// accuracy of small singular values. Neither method forms AᵀA.
 func SVD(a *tensor.Tensor) (u, s, v *tensor.Tensor, err error) {
 	return decompose(a, true)
 }
@@ -24,7 +26,7 @@ func SVD(a *tensor.Tensor) (u, s, v *tensor.Tensor, err error) {
 // Callers that only use singular values can omit both vector matrices
 // and every rotation of V. These rotations never feed back into A.
 func decompose(a *tensor.Tensor, vectors bool) (u, s, v *tensor.Tensor, err error) {
-	f, err := factorJacobi(a, vectors)
+	f, err := factorSVD(a, vectors)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -41,10 +43,13 @@ func decompose(a *tensor.Tensor, vectors bool) (u, s, v *tensor.Tensor, err erro
 	u = tensor.New(tensor.F64, tensor.Shape{m, n})
 	v = tensor.New(tensor.F64, tensor.Shape{n, n})
 	uMat, vOut := u.Storage().F64(), v.Storage().F64()
+	if f.qr != nil {
+		f.expandLeft(uMat)
+	}
 	for jj, j := range order {
-		cj := col[j]
-		for k := range m {
-			if sigma[j] > 0 {
+		if f.qr == nil && sigma[j] > 0 {
+			cj := col[j]
+			for k := range m {
 				//perfscan:ignore PS6011 out-of-range/refactored; SVD decomposition utility
 				uMat[k*n+jj] = cj[k] / sigma[j]
 			}
@@ -62,24 +67,49 @@ func decompose(a *tensor.Tensor, vectors bool) (u, s, v *tensor.Tensor, err erro
 
 // Keep the rotated columns and permutation until the caller chooses an
 // output layout. Pinv consumes columns directly, without forming U and V.
-type jacobiFactors struct {
+type svdFactors struct {
 	m, n      int
 	wide      bool
 	col       [][]float64
 	vT, sigma []float64
 	order     []int
+	qr        *svdReduction // non-nil when col holds the rotated columns of R
 }
 
-func factorJacobi(a *tensor.Tensor, vectors bool) (jacobiFactors, error) {
+func factorSVD(a *tensor.Tensor, vectors bool) (svdFactors, error) {
 	m, n, err := shapeMN(a)
 	if err != nil {
-		return jacobiFactors{}, err
+		return svdFactors{}, err
+	}
+	short, long := min(m, n), max(m, n)
+	// Amortize reduction on large square factors or long columns.
+	if short >= 96 || (long >= 256 && short >= 8 && long/short >= 4) {
+		x := a
+		if m < n {
+			x, err = a.Transpose(0, 1)
+			if err != nil {
+				return svdFactors{}, err
+			}
+		}
+		if denseFirstRow(x, short) {
+			if f, ok := reducedSVD(x, long, short, m < n, vectors); ok {
+				return f, nil
+			}
+		}
+	}
+	return factorJacobi(a, vectors)
+}
+
+func factorJacobi(a *tensor.Tensor, vectors bool) (svdFactors, error) {
+	m, n, err := shapeMN(a)
+	if err != nil {
+		return svdFactors{}, err
 	}
 	wide := m < n
 	if wide {
 		a, err = a.Transpose(0, 1)
 		if err != nil {
-			return jacobiFactors{}, err
+			return svdFactors{}, err
 		}
 		m, n = n, m
 	}
@@ -120,7 +150,11 @@ func factorJacobi(a *tensor.Tensor, vectors bool) (jacobiFactors, error) {
 			sigma[j] = math.Sqrt(nrm)
 		}
 	}
-	// sort descending, permute U and V columns
+	return svdFactors{m: m, n: n, wide: wide, col: col, vT: vT, sigma: sigma, order: singularOrder(sigma)}, nil
+}
+
+func singularOrder(sigma []float64) []int {
+	n := len(sigma)
 	order := make([]int, n)
 	for i := range order {
 		order[i] = i
@@ -138,7 +172,7 @@ func factorJacobi(a *tensor.Tensor, vectors bool) (jacobiFactors, error) {
 		return 0
 	})
 
-	return jacobiFactors{m: m, n: n, wide: wide, col: col, vT: vT, sigma: sigma, order: order}, nil
+	return order
 }
 
 // One-hot and diagonal inputs already have orthogonal columns. A row

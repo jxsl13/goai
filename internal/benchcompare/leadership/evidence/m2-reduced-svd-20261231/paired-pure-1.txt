@@ -1,0 +1,270 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkInverseWorkload/thin/norm2         	      57	   2567658 ns/op	  524992 B/op	       8 allocs/op
+BenchmarkInverseWorkload/thin/pinv          	      49	   2974887 ns/op	 1050192 B/op	      12 allocs/op
+BenchmarkInverseWorkload/thin/svd           	      54	   2625481 ns/op	 1050944 B/op	      16 allocs/op
+BenchmarkInverseWorkload/panel/norm2        	      33	   4092838 ns/op	  214784 B/op	       9 allocs/op
+BenchmarkInverseWorkload/panel/pinv         	      31	   4402407 ns/op	  434000 B/op	      13 allocs/op
+BenchmarkInverseWorkload/panel/svd          	      34	   4167278 ns/op	  439617 B/op	      17 allocs/op
+BenchmarkInverseWorkload/rect/norm2         	       4	  37901250 ns/op	  399296 B/op	       9 allocs/op
+BenchmarkInverseWorkload/rect/pinv          	       3	  41390222 ns/op	  869136 B/op	      13 allocs/op
+BenchmarkInverseWorkload/rect/svd           	       4	  39550021 ns/op	  943104 B/op	      17 allocs/op
+BenchmarkInverseWorkload/reverse/norm2      	       4	  36812052 ns/op	  399408 B/op	      10 allocs/op
+BenchmarkInverseWorkload/reverse/pinv       	       3	  40275014 ns/op	  869248 B/op	      14 allocs/op
+BenchmarkInverseWorkload/reverse/svd        	       4	  38217896 ns/op	  943216 B/op	      18 allocs/op
+BenchmarkInverseWorkload/edge/norm2         	      16	   8111148 ns/op	  135232 B/op	       9 allocs/op
+BenchmarkInverseWorkload/edge/pinv          	      15	   9080736 ns/op	  301072 B/op	      13 allocs/op
+BenchmarkInverseWorkload/edge/svd           	      15	   8620353 ns/op	  334083 B/op	      17 allocs/op
+BenchmarkInverseWorkload/sparse/norm2       	     135	   1057543 ns/op	  540880 B/op	      19 allocs/op
+BenchmarkInverseWorkload/sparse/pinv        	     100	   1207331 ns/op	 1196832 B/op	      23 allocs/op
+BenchmarkInverseWorkload/sparse/svd         	     120	   1201228 ns/op	 1328144 B/op	      27 allocs/op
+BenchmarkInverseWorkload/blocks/norm2       	      20	   6993383 ns/op	  545304 B/op	      61 allocs/op
+BenchmarkInverseWorkload/blocks/pinv        	      16	   8028615 ns/op	 1203945 B/op	      72 allocs/op
+BenchmarkInverseWorkload/blocks/svd         	      19	   7547849 ns/op	 1335256 B/op	      76 allocs/op
+BenchmarkInverseWorkload/dependent/norm2    	      13	  10724978 ns/op	  135232 B/op	       9 allocs/op
+BenchmarkInverseWorkload/dependent/pinv     	      12	  11848344 ns/op	  301072 B/op	      13 allocs/op
+BenchmarkInverseWorkload/dependent/svd      	      12	  11404417 ns/op	  334080 B/op	      17 allocs/op
+BenchmarkInverseWorkload/small/norm2        	    2344	     62465 ns/op	    5184 B/op	       8 allocs/op
+BenchmarkInverseWorkload/small/pinv         	    1957	     73186 ns/op	   11920 B/op	      12 allocs/op
+BenchmarkInverseWorkload/small/svd          	    2115	     69732 ns/op	   14208 B/op	      16 allocs/op
+BenchmarkInverseWorkload/square/norm2       	       2	  65825916 ns/op	  306240 B/op	       9 allocs/op
+BenchmarkInverseWorkload/square/pinv        	       2	  85277229 ns/op	  901136 B/op	      13 allocs/op
+BenchmarkInverseWorkload/square/svd         	       2	  82055792 ns/op	 1196288 B/op	      17 allocs/op
+BenchmarkInverseWorkload/tall/norm2         	       4	  32042938 ns/op	  789568 B/op	       9 allocs/op
+BenchmarkInverseWorkload/tall/pinv          	       4	  34367552 ns/op	 1595920 B/op	      13 allocs/op
+BenchmarkInverseWorkload/tall/svd           	       4	  32496427 ns/op	 1614592 B/op	      17 allocs/op
+BenchmarkInverseWorkload/wide/norm2         	       4	  32262177 ns/op	  789680 B/op	      10 allocs/op
+BenchmarkInverseWorkload/wide/pinv          	       4	  34323938 ns/op	 1596032 B/op	      14 allocs/op
+BenchmarkInverseWorkload/wide/svd           	       4	  32387688 ns/op	 1614704 B/op	      18 allocs/op
+BenchmarkInverseWorkload/onehot/norm2       	     408	    349050 ns/op	    3296 B/op	       5 allocs/op
+BenchmarkInverseWorkload/onehot/pinv        	      94	   1501476 ns/op	 8526384 B/op	      10 allocs/op
+BenchmarkInverseWorkload/onehot/svd         	      93	   1480784 ns/op	 8657696 B/op	      14 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkInverseWorkload/thin/norm2         	     321	    435789 ns/op	 1067280 B/op	      52 allocs/op
+BenchmarkInverseWorkload/thin/pinv          	     206	    696000 ns/op	 1593600 B/op	      61 allocs/op
+BenchmarkInverseWorkload/thin/svd           	     212	    677863 ns/op	 1594512 B/op	      66 allocs/op
+BenchmarkInverseWorkload/panel/norm2        	     291	    490365 ns/op	  401920 B/op	      36 allocs/op
+BenchmarkInverseWorkload/panel/pinv         	     147	    972474 ns/op	  627120 B/op	      45 allocs/op
+BenchmarkInverseWorkload/panel/svd          	     150	    957111 ns/op	  632896 B/op	      50 allocs/op
+BenchmarkInverseWorkload/rect/norm2         	      72	   2032678 ns/op	  509552 B/op	      14 allocs/op
+BenchmarkInverseWorkload/rect/pinv          	      25	   5505458 ns/op	 1053600 B/op	      23 allocs/op
+BenchmarkInverseWorkload/rect/svd           	      27	   4980060 ns/op	 1127728 B/op	      28 allocs/op
+BenchmarkInverseWorkload/reverse/norm2      	      67	   2079459 ns/op	  509664 B/op	      15 allocs/op
+BenchmarkInverseWorkload/reverse/pinv       	      25	   5487018 ns/op	 1053712 B/op	      24 allocs/op
+BenchmarkInverseWorkload/reverse/svd        	      28	   4993070 ns/op	 1127840 B/op	      29 allocs/op
+BenchmarkInverseWorkload/edge/norm2         	     226	    633191 ns/op	  195056 B/op	      14 allocs/op
+BenchmarkInverseWorkload/edge/pinv          	      99	   1498624 ns/op	  394144 B/op	      23 allocs/op
+BenchmarkInverseWorkload/edge/svd           	     100	   1354034 ns/op	  427312 B/op	      28 allocs/op
+BenchmarkInverseWorkload/sparse/norm2       	     134	   1070634 ns/op	  540880 B/op	      19 allocs/op
+BenchmarkInverseWorkload/sparse/pinv        	     100	   1217415 ns/op	 1196848 B/op	      23 allocs/op
+BenchmarkInverseWorkload/sparse/svd         	     121	   1184062 ns/op	 1328144 B/op	      27 allocs/op
+BenchmarkInverseWorkload/blocks/norm2       	      19	   7065215 ns/op	  545304 B/op	      61 allocs/op
+BenchmarkInverseWorkload/blocks/pinv        	      16	   8111073 ns/op	 1203961 B/op	      72 allocs/op
+BenchmarkInverseWorkload/blocks/svd         	      18	   7593333 ns/op	 1335256 B/op	      76 allocs/op
+BenchmarkInverseWorkload/dependent/norm2    	      12	  11133767 ns/op	  326480 B/op	      14 allocs/op
+BenchmarkInverseWorkload/dependent/pinv     	      10	  12145392 ns/op	  492336 B/op	      18 allocs/op
+BenchmarkInverseWorkload/dependent/svd      	      12	  11802556 ns/op	  525328 B/op	      22 allocs/op
+BenchmarkInverseWorkload/small/norm2        	    2286	     63171 ns/op	    5184 B/op	       8 allocs/op
+BenchmarkInverseWorkload/small/pinv         	    1945	     73814 ns/op	   11936 B/op	      12 allocs/op
+BenchmarkInverseWorkload/small/svd          	    2074	     70312 ns/op	   14208 B/op	      16 allocs/op
+BenchmarkInverseWorkload/square/norm2       	      26	   5480700 ns/op	  305888 B/op	      10 allocs/op
+BenchmarkInverseWorkload/square/pinv        	       7	  17994184 ns/op	 1195712 B/op	      15 allocs/op
+BenchmarkInverseWorkload/square/svd         	       8	  15201838 ns/op	 1490848 B/op	      19 allocs/op
+BenchmarkInverseWorkload/tall/norm2         	      76	   1796232 ns/op	 1321376 B/op	      40 allocs/op
+BenchmarkInverseWorkload/tall/pinv          	      34	   4025888 ns/op	 2146800 B/op	      50 allocs/op
+BenchmarkInverseWorkload/tall/svd           	      37	   3902861 ns/op	 2165632 B/op	      55 allocs/op
+BenchmarkInverseWorkload/wide/norm2         	      80	   1818296 ns/op	 1321488 B/op	      41 allocs/op
+BenchmarkInverseWorkload/wide/pinv          	      34	   4013055 ns/op	 2146912 B/op	      51 allocs/op
+BenchmarkInverseWorkload/wide/svd           	      36	   3939078 ns/op	 2165744 B/op	      56 allocs/op
+BenchmarkInverseWorkload/onehot/norm2       	     457	    311594 ns/op	    3296 B/op	       5 allocs/op
+BenchmarkInverseWorkload/onehot/pinv        	      96	   1471444 ns/op	 8526400 B/op	      10 allocs/op
+BenchmarkInverseWorkload/onehot/svd         	      99	   1465731 ns/op	 8657696 B/op	      14 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkInverseWorkload/thin/norm2         	     338	    430989 ns/op	 1067280 B/op	      52 allocs/op
+BenchmarkInverseWorkload/thin/pinv          	     204	    703606 ns/op	 1593600 B/op	      61 allocs/op
+BenchmarkInverseWorkload/thin/svd           	     207	    688826 ns/op	 1594512 B/op	      66 allocs/op
+BenchmarkInverseWorkload/panel/norm2        	     290	    496663 ns/op	  401920 B/op	      36 allocs/op
+BenchmarkInverseWorkload/panel/pinv         	     146	    979021 ns/op	  627120 B/op	      45 allocs/op
+BenchmarkInverseWorkload/panel/svd          	     148	    963247 ns/op	  632896 B/op	      50 allocs/op
+BenchmarkInverseWorkload/rect/norm2         	      68	   2064169 ns/op	  509552 B/op	      14 allocs/op
+BenchmarkInverseWorkload/rect/pinv          	      26	   5453324 ns/op	 1053600 B/op	      23 allocs/op
+BenchmarkInverseWorkload/rect/svd           	      28	   4990527 ns/op	 1127728 B/op	      28 allocs/op
+BenchmarkInverseWorkload/reverse/norm2      	      68	   2081953 ns/op	  509664 B/op	      15 allocs/op
+BenchmarkInverseWorkload/reverse/pinv       	      25	   5484198 ns/op	 1053712 B/op	      24 allocs/op
+BenchmarkInverseWorkload/reverse/svd        	      27	   4974869 ns/op	 1127840 B/op	      29 allocs/op
+BenchmarkInverseWorkload/edge/norm2         	     225	    631972 ns/op	  195056 B/op	      14 allocs/op
+BenchmarkInverseWorkload/edge/pinv          	     100	   1497219 ns/op	  394144 B/op	      23 allocs/op
+BenchmarkInverseWorkload/edge/svd           	     100	   1278676 ns/op	  427312 B/op	      28 allocs/op
+BenchmarkInverseWorkload/sparse/norm2       	     142	    999920 ns/op	  540880 B/op	      19 allocs/op
+BenchmarkInverseWorkload/sparse/pinv        	     124	   1149702 ns/op	 1196848 B/op	      23 allocs/op
+BenchmarkInverseWorkload/sparse/svd         	     129	   1105772 ns/op	 1328144 B/op	      27 allocs/op
+BenchmarkInverseWorkload/blocks/norm2       	      21	   6666397 ns/op	  545304 B/op	      61 allocs/op
+BenchmarkInverseWorkload/blocks/pinv        	      19	   7589138 ns/op	 1203960 B/op	      72 allocs/op
+BenchmarkInverseWorkload/blocks/svd         	      20	   7190269 ns/op	 1335256 B/op	      76 allocs/op
+BenchmarkInverseWorkload/dependent/norm2    	      12	  11120260 ns/op	  326480 B/op	      14 allocs/op
+BenchmarkInverseWorkload/dependent/pinv     	      10	  12154788 ns/op	  492336 B/op	      18 allocs/op
+BenchmarkInverseWorkload/dependent/svd      	      12	  11921420 ns/op	  525328 B/op	      22 allocs/op
+BenchmarkInverseWorkload/small/norm2        	    2256	     64146 ns/op	    5184 B/op	       8 allocs/op
+BenchmarkInverseWorkload/small/pinv         	    1959	     74613 ns/op	   11936 B/op	      12 allocs/op
+BenchmarkInverseWorkload/small/svd          	    2053	     71316 ns/op	   14208 B/op	      16 allocs/op
+BenchmarkInverseWorkload/square/norm2       	      25	   5472520 ns/op	  305888 B/op	      10 allocs/op
+BenchmarkInverseWorkload/square/pinv        	       7	  17933262 ns/op	 1195712 B/op	      15 allocs/op
+BenchmarkInverseWorkload/square/svd         	       9	  14237236 ns/op	 1490848 B/op	      19 allocs/op
+BenchmarkInverseWorkload/tall/norm2         	      86	   1691068 ns/op	 1321376 B/op	      40 allocs/op
+BenchmarkInverseWorkload/tall/pinv          	      38	   3822291 ns/op	 2146800 B/op	      50 allocs/op
+BenchmarkInverseWorkload/tall/svd           	      37	   3930292 ns/op	 2165632 B/op	      55 allocs/op
+BenchmarkInverseWorkload/wide/norm2         	      79	   1818703 ns/op	 1321488 B/op	      41 allocs/op
+BenchmarkInverseWorkload/wide/pinv          	      34	   3999843 ns/op	 2146912 B/op	      51 allocs/op
+BenchmarkInverseWorkload/wide/svd           	      34	   3934816 ns/op	 2165744 B/op	      56 allocs/op
+BenchmarkInverseWorkload/onehot/norm2       	     457	    314854 ns/op	    3296 B/op	       5 allocs/op
+BenchmarkInverseWorkload/onehot/pinv        	      97	   1477340 ns/op	 8526400 B/op	      10 allocs/op
+BenchmarkInverseWorkload/onehot/svd         	      84	   1476532 ns/op	 8657696 B/op	      14 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkInverseWorkload/thin/norm2         	      54	   2542250 ns/op	  524992 B/op	       8 allocs/op
+BenchmarkInverseWorkload/thin/pinv          	      44	   2947140 ns/op	 1050193 B/op	      12 allocs/op
+BenchmarkInverseWorkload/thin/svd           	      55	   2608617 ns/op	 1050944 B/op	      16 allocs/op
+BenchmarkInverseWorkload/panel/norm2        	      33	   4096965 ns/op	  214784 B/op	       9 allocs/op
+BenchmarkInverseWorkload/panel/pinv         	      31	   4446856 ns/op	  434000 B/op	      13 allocs/op
+BenchmarkInverseWorkload/panel/svd          	      34	   4177814 ns/op	  439617 B/op	      17 allocs/op
+BenchmarkInverseWorkload/rect/norm2         	       4	  37965781 ns/op	  399296 B/op	       9 allocs/op
+BenchmarkInverseWorkload/rect/pinv          	       3	  41601861 ns/op	  869136 B/op	      13 allocs/op
+BenchmarkInverseWorkload/rect/svd           	       4	  39593427 ns/op	  943104 B/op	      17 allocs/op
+BenchmarkInverseWorkload/reverse/norm2      	       4	  36531354 ns/op	  399408 B/op	      10 allocs/op
+BenchmarkInverseWorkload/reverse/pinv       	       3	  40685347 ns/op	  869248 B/op	      14 allocs/op
+BenchmarkInverseWorkload/reverse/svd        	       4	  38043886 ns/op	  943216 B/op	      18 allocs/op
+BenchmarkInverseWorkload/edge/norm2         	      16	   8129310 ns/op	  135232 B/op	       9 allocs/op
+BenchmarkInverseWorkload/edge/pinv          	      15	   9178208 ns/op	  301072 B/op	      13 allocs/op
+BenchmarkInverseWorkload/edge/svd           	      15	   8705356 ns/op	  334080 B/op	      17 allocs/op
+BenchmarkInverseWorkload/sparse/norm2       	     134	   1062984 ns/op	  540880 B/op	      19 allocs/op
+BenchmarkInverseWorkload/sparse/pinv        	     100	   1222479 ns/op	 1196832 B/op	      23 allocs/op
+BenchmarkInverseWorkload/sparse/svd         	     100	   1204528 ns/op	 1328144 B/op	      27 allocs/op
+BenchmarkInverseWorkload/blocks/norm2       	      19	   7099518 ns/op	  545304 B/op	      61 allocs/op
+BenchmarkInverseWorkload/blocks/pinv        	      18	   8038558 ns/op	 1203944 B/op	      72 allocs/op
+BenchmarkInverseWorkload/blocks/svd         	      19	   7635695 ns/op	 1335256 B/op	      76 allocs/op
+BenchmarkInverseWorkload/dependent/norm2    	      13	  10874712 ns/op	  135232 B/op	       9 allocs/op
+BenchmarkInverseWorkload/dependent/pinv     	      12	  11806354 ns/op	  301072 B/op	      13 allocs/op
+BenchmarkInverseWorkload/dependent/svd      	      12	  11519111 ns/op	  334080 B/op	      17 allocs/op
+BenchmarkInverseWorkload/small/norm2        	    2174	     63243 ns/op	    5184 B/op	       8 allocs/op
+BenchmarkInverseWorkload/small/pinv         	    1875	     74325 ns/op	   11920 B/op	      12 allocs/op
+BenchmarkInverseWorkload/small/svd          	    2091	     70506 ns/op	   14208 B/op	      16 allocs/op
+BenchmarkInverseWorkload/square/norm2       	       2	  67269833 ns/op	  306240 B/op	       9 allocs/op
+BenchmarkInverseWorkload/square/pinv        	       2	  84908562 ns/op	  901136 B/op	      13 allocs/op
+BenchmarkInverseWorkload/square/svd         	       2	  81514958 ns/op	 1196288 B/op	      17 allocs/op
+BenchmarkInverseWorkload/tall/norm2         	       4	  32178948 ns/op	  789568 B/op	       9 allocs/op
+BenchmarkInverseWorkload/tall/pinv          	       4	  34294177 ns/op	 1595920 B/op	      13 allocs/op
+BenchmarkInverseWorkload/tall/svd           	       4	  32921198 ns/op	 1614592 B/op	      17 allocs/op
+BenchmarkInverseWorkload/wide/norm2         	       4	  32380792 ns/op	  789680 B/op	      10 allocs/op
+BenchmarkInverseWorkload/wide/pinv          	       4	  34484719 ns/op	 1596032 B/op	      14 allocs/op
+BenchmarkInverseWorkload/wide/svd           	       4	  32641542 ns/op	 1614704 B/op	      18 allocs/op
+BenchmarkInverseWorkload/onehot/norm2       	     412	    340538 ns/op	    3296 B/op	       5 allocs/op
+BenchmarkInverseWorkload/onehot/pinv        	      96	   1481980 ns/op	 8526384 B/op	      10 allocs/op
+BenchmarkInverseWorkload/onehot/svd         	      92	   1484208 ns/op	 8657696 B/op	      14 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkInverseWorkload/thin/norm2         	      52	   2409001 ns/op	  524992 B/op	       8 allocs/op
+BenchmarkInverseWorkload/thin/pinv          	      50	   2854388 ns/op	 1050192 B/op	      12 allocs/op
+BenchmarkInverseWorkload/thin/svd           	      58	   2474828 ns/op	 1050944 B/op	      16 allocs/op
+BenchmarkInverseWorkload/panel/norm2        	      37	   3868056 ns/op	  214784 B/op	       9 allocs/op
+BenchmarkInverseWorkload/panel/pinv         	      34	   4176093 ns/op	  434000 B/op	      13 allocs/op
+BenchmarkInverseWorkload/panel/svd          	      36	   3935985 ns/op	  439616 B/op	      17 allocs/op
+BenchmarkInverseWorkload/rect/norm2         	       4	  36498125 ns/op	  399296 B/op	       9 allocs/op
+BenchmarkInverseWorkload/rect/pinv          	       3	  42060653 ns/op	  869136 B/op	      13 allocs/op
+BenchmarkInverseWorkload/rect/svd           	       3	  40309819 ns/op	  943104 B/op	      17 allocs/op
+BenchmarkInverseWorkload/reverse/norm2      	       4	  37335417 ns/op	  399408 B/op	      10 allocs/op
+BenchmarkInverseWorkload/reverse/pinv       	       3	  40177250 ns/op	  869248 B/op	      14 allocs/op
+BenchmarkInverseWorkload/reverse/svd        	       4	  38509010 ns/op	  943216 B/op	      18 allocs/op
+BenchmarkInverseWorkload/edge/norm2         	      16	   8339662 ns/op	  135232 B/op	       9 allocs/op
+BenchmarkInverseWorkload/edge/pinv          	      14	   9265964 ns/op	  301072 B/op	      13 allocs/op
+BenchmarkInverseWorkload/edge/svd           	      15	   8767958 ns/op	  334080 B/op	      17 allocs/op
+BenchmarkInverseWorkload/sparse/norm2       	     136	   1051017 ns/op	  540880 B/op	      19 allocs/op
+BenchmarkInverseWorkload/sparse/pinv        	     100	   1207935 ns/op	 1196832 B/op	      23 allocs/op
+BenchmarkInverseWorkload/sparse/svd         	     121	   1188024 ns/op	 1328144 B/op	      27 allocs/op
+BenchmarkInverseWorkload/blocks/norm2       	      19	   6973888 ns/op	  545304 B/op	      61 allocs/op
+BenchmarkInverseWorkload/blocks/pinv        	      16	   8034294 ns/op	 1203945 B/op	      72 allocs/op
+BenchmarkInverseWorkload/blocks/svd         	      19	   7659090 ns/op	 1335256 B/op	      76 allocs/op
+BenchmarkInverseWorkload/dependent/norm2    	      12	  10852844 ns/op	  135232 B/op	       9 allocs/op
+BenchmarkInverseWorkload/dependent/pinv     	      12	  11818229 ns/op	  301072 B/op	      13 allocs/op
+BenchmarkInverseWorkload/dependent/svd      	      12	  11250184 ns/op	  334080 B/op	      17 allocs/op
+BenchmarkInverseWorkload/small/norm2        	    2353	     62675 ns/op	    5184 B/op	       8 allocs/op
+BenchmarkInverseWorkload/small/pinv         	    1934	     72768 ns/op	   11920 B/op	      12 allocs/op
+BenchmarkInverseWorkload/small/svd          	    2161	     70265 ns/op	   14208 B/op	      16 allocs/op
+BenchmarkInverseWorkload/square/norm2       	       2	  65640667 ns/op	  306240 B/op	       9 allocs/op
+BenchmarkInverseWorkload/square/pinv        	       2	  84050646 ns/op	  901136 B/op	      13 allocs/op
+BenchmarkInverseWorkload/square/svd         	       2	  82581396 ns/op	 1196288 B/op	      17 allocs/op
+BenchmarkInverseWorkload/tall/norm2         	       4	  32251688 ns/op	  789568 B/op	       9 allocs/op
+BenchmarkInverseWorkload/tall/pinv          	       4	  33892740 ns/op	 1595920 B/op	      13 allocs/op
+BenchmarkInverseWorkload/tall/svd           	       4	  32108906 ns/op	 1614592 B/op	      17 allocs/op
+BenchmarkInverseWorkload/wide/norm2         	       4	  32371875 ns/op	  789680 B/op	      10 allocs/op
+BenchmarkInverseWorkload/wide/pinv          	       4	  34705510 ns/op	 1596032 B/op	      14 allocs/op
+BenchmarkInverseWorkload/wide/svd           	       4	  32373636 ns/op	 1614704 B/op	      18 allocs/op
+BenchmarkInverseWorkload/onehot/norm2       	     426	    342324 ns/op	    3296 B/op	       5 allocs/op
+BenchmarkInverseWorkload/onehot/pinv        	      93	   1511572 ns/op	 8526384 B/op	      10 allocs/op
+BenchmarkInverseWorkload/onehot/svd         	      93	   1505771 ns/op	 8657696 B/op	      14 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkInverseWorkload/thin/norm2         	     331	    436156 ns/op	 1067280 B/op	      52 allocs/op
+BenchmarkInverseWorkload/thin/pinv          	     204	    702090 ns/op	 1593600 B/op	      61 allocs/op
+BenchmarkInverseWorkload/thin/svd           	     206	    692138 ns/op	 1594512 B/op	      66 allocs/op
+BenchmarkInverseWorkload/panel/norm2        	     289	    495185 ns/op	  401920 B/op	      36 allocs/op
+BenchmarkInverseWorkload/panel/pinv         	     146	    977117 ns/op	  627120 B/op	      45 allocs/op
+BenchmarkInverseWorkload/panel/svd          	     150	    960278 ns/op	  632896 B/op	      50 allocs/op
+BenchmarkInverseWorkload/rect/norm2         	      69	   2062384 ns/op	  509552 B/op	      14 allocs/op
+BenchmarkInverseWorkload/rect/pinv          	      25	   5452053 ns/op	 1053600 B/op	      23 allocs/op
+BenchmarkInverseWorkload/rect/svd           	      27	   4968775 ns/op	 1127728 B/op	      28 allocs/op
+BenchmarkInverseWorkload/reverse/norm2      	      67	   2072934 ns/op	  509664 B/op	      15 allocs/op
+BenchmarkInverseWorkload/reverse/pinv       	      26	   5460804 ns/op	 1053712 B/op	      24 allocs/op
+BenchmarkInverseWorkload/reverse/svd        	      30	   4988731 ns/op	 1127840 B/op	      29 allocs/op
+BenchmarkInverseWorkload/edge/norm2         	     228	    630767 ns/op	  195056 B/op	      14 allocs/op
+BenchmarkInverseWorkload/edge/pinv          	      94	   1501137 ns/op	  394144 B/op	      23 allocs/op
+BenchmarkInverseWorkload/edge/svd           	     100	   1337092 ns/op	  427312 B/op	      28 allocs/op
+BenchmarkInverseWorkload/sparse/norm2       	     134	   1065808 ns/op	  540880 B/op	      19 allocs/op
+BenchmarkInverseWorkload/sparse/pinv        	     100	   1220384 ns/op	 1196848 B/op	      23 allocs/op
+BenchmarkInverseWorkload/sparse/svd         	     100	   1202726 ns/op	 1328144 B/op	      27 allocs/op
+BenchmarkInverseWorkload/blocks/norm2       	      20	   7064071 ns/op	  545304 B/op	      61 allocs/op
+BenchmarkInverseWorkload/blocks/pinv        	      18	   8061625 ns/op	 1203960 B/op	      72 allocs/op
+BenchmarkInverseWorkload/blocks/svd         	      19	   7594015 ns/op	 1335256 B/op	      76 allocs/op
+BenchmarkInverseWorkload/dependent/norm2    	      12	  10957368 ns/op	  326480 B/op	      14 allocs/op
+BenchmarkInverseWorkload/dependent/pinv     	      10	  12238833 ns/op	  492336 B/op	      18 allocs/op
+BenchmarkInverseWorkload/dependent/svd      	      12	  11755049 ns/op	  525328 B/op	      22 allocs/op
+BenchmarkInverseWorkload/small/norm2        	    2319	     63163 ns/op	    5184 B/op	       8 allocs/op
+BenchmarkInverseWorkload/small/pinv         	    1972	     73635 ns/op	   11936 B/op	      12 allocs/op
+BenchmarkInverseWorkload/small/svd          	    2080	     70585 ns/op	   14208 B/op	      16 allocs/op
+BenchmarkInverseWorkload/square/norm2       	      25	   5450698 ns/op	  305888 B/op	      10 allocs/op
+BenchmarkInverseWorkload/square/pinv        	       7	  18212131 ns/op	 1195712 B/op	      15 allocs/op
+BenchmarkInverseWorkload/square/svd         	       8	  15207109 ns/op	 1490848 B/op	      19 allocs/op
+BenchmarkInverseWorkload/tall/norm2         	      85	   1798928 ns/op	 1321376 B/op	      40 allocs/op
+BenchmarkInverseWorkload/tall/pinv          	      36	   4002358 ns/op	 2146800 B/op	      50 allocs/op
+BenchmarkInverseWorkload/tall/svd           	      37	   3905529 ns/op	 2165632 B/op	      55 allocs/op
+BenchmarkInverseWorkload/wide/norm2         	      79	   1818584 ns/op	 1321488 B/op	      41 allocs/op
+BenchmarkInverseWorkload/wide/pinv          	      36	   3994396 ns/op	 2146912 B/op	      51 allocs/op
+BenchmarkInverseWorkload/wide/svd           	      37	   3948524 ns/op	 2165744 B/op	      56 allocs/op
+BenchmarkInverseWorkload/onehot/norm2       	     459	    312102 ns/op	    3296 B/op	       5 allocs/op
+BenchmarkInverseWorkload/onehot/pinv        	      97	   1460233 ns/op	 8526400 B/op	      10 allocs/op
+BenchmarkInverseWorkload/onehot/svd         	      99	   1450461 ns/op	 8657696 B/op	      14 allocs/op
+PASS
