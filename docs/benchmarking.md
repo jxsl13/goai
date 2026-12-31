@@ -15,6 +15,54 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Activation training on Apple M2 Pro, 2026-12-31
+
+A profile of the 128-expert training step showed scalar exponentials
+in SiLU and its backward pass. The default ARM64 kernels now widen
+pairs of FP32 activations in registers and reuse the exact FP64
+exponential and stable sigmoid calculations. The scalar loops handle
+odd tails and exceptional inputs. Softplus forward uses tiles of 128
+exponentials with the existing log1p formula. Sigmoid backward splits
+independent gradients over workers starting at 131072 elements.
+
+Median milliseconds on eight workers. Activation rows include forward,
+a nonuniform cotangent and the input gradient. The MoE rows include
+routing, active experts and all participating parameter and input gradients.
+The GoAI measurements include tape creation. PyTorch 2.12.1 used eager
+CPU autograd on the same fixtures.
+
+| FP32 workload | Size | Before | After | Speedup | PyTorch |
+|---|---|---:|---:|---:|---:|
+| SiLU | 2048 | 0.0388 | 0.0138 | 2.82× | 0.0191 |
+| Sigmoid | 2048 | 0.0190 | 0.0084 | 2.26× | 0.0153 |
+| Softplus | 2048 | 0.0491 | 0.0223 | 2.20× | 0.0223 |
+| SiLU | 1048576 | 3.902 | 1.276 | 3.06× | 0.632 |
+| Sigmoid | 1048576 | 2.639 | 0.867 | 3.04× | 0.380 |
+| Softplus | 1048576 | 5.321 | 2.431 | 2.19× | 1.229 |
+| Top-2 MoE | 256 tokens, 8 experts | 6.699 | 5.711 | 1.17× | 1.829 |
+| Top-2 MoE | 512 tokens, 64 experts | 23.169 | 19.273 | 1.20× | 8.636 |
+| Top-2 MoE | 1024 tokens, 128 experts | 19.862 | 15.836 | 1.25× | 9.851 |
+| Dense MoE control | 128 tokens, 8 experts | 4.660 | 3.523 | 1.32× | 1.640 |
+
+PyTorch led all four MoE shapes and the larger activations. On one
+worker the 1048576-element SiLU case fell from 16.97 to 4.38 ms and
+PyTorch took 2.36 ms. Large sigmoid gradients added two allocations per
+call on eight workers. All 664 output and gradient tensors matched the
+previous GoAI build byte for byte. Maximum absolute differences from
+PyTorch were below 2.39e-7 for activations and 9.69e-8 for MoE.
+Tests also cover signed zeros, nonfinite values, worker and tile
+boundaries and the original indexing errors for malformed cotangents.
+
+Keep `nn/activation_training_bench_test.go` on baseline 94e326df4 and
+this revision. Build with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn`. Export the routed models
+as in the next section. Run
+`python3 internal/benchcompare/activation_training_compare.py` from the
+repository root with absolute paths to the before binary, after binary
+and export directory. Eight alternating rounds time 12 activation calls
+and five MoE steps per sample at one and eight workers on a shared machine.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-activation-training-20261231/timings.csv)
+
 ## Routed expert training on Apple M2 Pro, 2026-12-31
 
 The 128-expert training profile attributed 24% of single-worker CPU

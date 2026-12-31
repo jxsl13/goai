@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated FP32 SiLU, sigmoid and softplus training on ARM64. At 1024 tokens and 128 experts, a full routed MoE step fell from 19.86 to 15.84 ms on eight M2 Pro workers. [Activation training measurements](docs/benchmarking.md#activation-training-on-apple-m2-pro-2026-12-31)
+
 - Accelerated sparse MoE training with compact Apple M2 matrix products and reusable top-k ranking buffers. A 512-token, 64-expert forward and backward step fell from 33.85 to 22.92 ms with eight workers. [Routed expert measurements](docs/benchmarking.md#routed-expert-training-on-apple-m2-pro-2026-12-31)
 
 - Accelerated ordered MoE router reductions on ARM64 and enabled exact widened FP32 vector exponentials in the optional SIMD build. At 8192 tokens and 128 experts, combined FP32 loss and gradient fell from 2.76 to 1.35 ms with SIMD enabled on eight M2 Pro workers. [Router reduction measurements](docs/benchmarking.md#ordered-router-reductions-on-apple-m2-pro-2026-12-31)

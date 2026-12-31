@@ -595,6 +595,9 @@ func sigmoidKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs
 			break
 		}
 		parallel(len(o), func(lo, hi int) {
+			if wideActivation && hi-lo >= 32 {
+				lo += simd.ActivationPrefix(o[lo:hi], d[lo:hi], nil, false)
+			}
 			//perfscan:ignore PS4002 F32 no-simd fallback; vsigmoidF32 sibling exists
 			for i := lo; i < hi; i++ {
 				x := float64(d[i])
@@ -653,6 +656,9 @@ func siluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) (
 			break
 		}
 		parallel(len(o), func(lo, hi int) {
+			if wideActivation && hi-lo >= 32 {
+				lo += simd.ActivationPrefix(o[lo:hi], d[lo:hi], nil, true)
+			}
 			//perfscan:ignore PS4002 F32 no-simd fallback; vsiluF32 sibling exists
 			for i := lo; i < hi; i++ {
 				x := float64(d[i])
@@ -710,6 +716,10 @@ func softplusKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attr
 		// softplus()) evaluated in f64 with a single round on store — bit-identical to
 		// ref's F32 path; disjoint outputs.
 		parallel(len(o), func(lo, hi int) {
+			if wideActivation && hi-lo >= 32 {
+				softplusExactF32(o[lo:hi], d[lo:hi])
+				return
+			}
 			//perfscan:ignore PS4002 F32 no-simd fallback; vsoftplusF32 sibling exists
 			for i := lo; i < hi; i++ {
 				x := float64(d[i])
@@ -792,6 +802,9 @@ func siluBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs back
 			parallelSiLU(len(ds), func(lo, hi int) { vsiluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
 		} else {
 			parallelWork(len(ds), 8, func(lo, hi int) {
+				if wideActivation && hi-lo >= 32 {
+					lo += simd.ActivationPrefix(ds[lo:hi], xs[lo:hi], gs[lo:hi], true)
+				}
 				for i := lo; i < hi; i++ {
 					x := float64(xs[i])
 					sigmoid := stableSigmoid64(x)
@@ -824,6 +837,9 @@ func softplusBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs 
 			parallel(len(ds), func(lo, hi int) { vsoftplusGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
 		} else {
 			parallelWork(len(ds), 8, func(lo, hi int) {
+				if wideActivation && hi-lo >= 32 {
+					lo += simd.ActivationPrefix(ds[lo:hi], xs[lo:hi], gs[lo:hi], false)
+				}
 				for i := lo; i < hi; i++ {
 					ds[i] = float32(float64(gs[i]) * stableSigmoid64(float64(xs[i])))
 				}
