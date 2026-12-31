@@ -40,3 +40,22 @@ func lloydDots4x8(out, a, b, c, d, packed *float64, features, groups int)
 func lloydScoreFour(scores []float64, x [][]float64, ids [4]int, packed []float64, centers [][]float64, width int) {
 	lloydDots4x8(&scores[0], &x[ids[0]][0], &x[ids[1]][0], &x[ids[2]][0], &x[ids[3]][0], &packed[0], len(centers[0]), width/8)
 }
+
+//go:noescape
+func lloydTopTwo(out *lloydRanks, scores, norms *float64, width, k int)
+
+//go:noescape
+func lloydCluster(dst *float64, rows *[]float64, ids *int, n, d int)
+
+func lloydSumCluster(dst []float64, x [][]float64, ids []int) {
+	// Bound each assembly call even if almost all rows share a label.
+	for len(ids) > 0 {
+		n := min(len(ids), 1024)
+		lloydCluster(&dst[0], &x[0], &ids[0], n, len(dst))
+		ids = ids[n:]
+	}
+}
+
+func lloydRankFour(out *lloydRanks, scores, norms []float64, width int) {
+	lloydTopTwo(out, &scores[0], &norms[0], width, len(norms))
+}

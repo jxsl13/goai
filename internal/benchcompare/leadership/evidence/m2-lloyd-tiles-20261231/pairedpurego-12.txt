@@ -1,0 +1,230 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   25120	      5730 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     800	    177860 ns/op	  398017 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      51	   2704913 ns/op	  102165 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      32	   4062062 ns/op	  104080 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       2	  74119104 ns/op	 9419860 B/op	     823 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       5	  26141867 ns/op	 9396523 B/op	     378 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      27	   5112917 ns/op	  106784 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   17119	      8295 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      24	   5790174 ns/op	  199674 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      38	   3631111 ns/op	  106530 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      16	   8191161 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     661	    216445 ns/op	  101603 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       3	  50340889 ns/op	 9129728 B/op	     565 allocs/op
+BenchmarkLloydWorkload/wide-12               	       2	  62961292 ns/op	 9925156 B/op	     845 allocs/op
+BenchmarkLloydWorkload/odd-12                	      12	  10962941 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	     531	    272542 ns/op	 1094264 B/op	      45 allocs/op
+BenchmarkLloydWorkload/partial-12            	     100	   1466884 ns/op	 1114833 B/op	     105 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   25254	      5670 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     805	    176645 ns/op	  398016 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      67	   2073711 ns/op	  102051 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      46	   2987751 ns/op	  104087 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       5	  27718867 ns/op	  550262 B/op	     234 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       9	  14328315 ns/op	  280768 B/op	     105 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      38	   3692776 ns/op	  106796 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   17348	      8199 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      31	   4617386 ns/op	  199653 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      54	   2489272 ns/op	  106530 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      22	   6080549 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     849	    169436 ns/op	  101602 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       6	  21077847 ns/op	  544992 B/op	     167 allocs/op
+BenchmarkLloydWorkload/wide-12               	       4	  30018542 ns/op	  282640 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12                	      18	   7949780 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	    1022	    142615 ns/op	  103506 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12            	     176	    813997 ns/op	  103616 B/op	      35 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   25064	      5808 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     789	    179698 ns/op	  398017 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      67	   2076256 ns/op	  102051 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      48	   2978053 ns/op	  104195 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       5	  27608142 ns/op	  549220 B/op	     233 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       9	  14346857 ns/op	  280768 B/op	     105 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      38	   3695385 ns/op	  106784 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   16520	      8605 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      31	   4531851 ns/op	  199658 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      56	   2502548 ns/op	  106530 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      22	   6033994 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     888	    167049 ns/op	  101601 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       6	  21192361 ns/op	  544992 B/op	     167 allocs/op
+BenchmarkLloydWorkload/wide-12               	       4	  32185188 ns/op	  282640 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12                	      18	   7765500 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	    1046	    136657 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12            	     187	    769023 ns/op	  103617 B/op	      35 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   25383	      5727 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     795	    174784 ns/op	  398016 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      54	   2652813 ns/op	  102056 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      34	   4059605 ns/op	  104240 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       2	  74441750 ns/op	 9420148 B/op	     826 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       5	  26266233 ns/op	 9406206 B/op	     379 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      26	   5282606 ns/op	  106784 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   17593	      8115 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      24	   5684490 ns/op	  199664 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      37	   3842582 ns/op	  106534 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      16	   8245133 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     662	    216663 ns/op	  101601 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       3	  50194444 ns/op	 9122477 B/op	     561 allocs/op
+BenchmarkLloydWorkload/wide-12               	       2	  63067458 ns/op	 9925156 B/op	     845 allocs/op
+BenchmarkLloydWorkload/odd-12                	      12	  11066319 ns/op	  133169 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	     523	    268907 ns/op	 1094147 B/op	      45 allocs/op
+BenchmarkLloydWorkload/partial-12            	     100	   1487623 ns/op	 1115384 B/op	     106 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   24739	      5767 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     801	    177977 ns/op	  398023 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      50	   2720465 ns/op	  102161 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      34	   4070191 ns/op	  104080 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       2	  74028625 ns/op	 9432624 B/op	     831 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       5	  25882700 ns/op	 9394273 B/op	     375 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      27	   5151025 ns/op	  106784 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   17053	      8346 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      24	   5789564 ns/op	  199668 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      34	   3657363 ns/op	  106531 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      16	   8216568 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     660	    217166 ns/op	  101603 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       3	  49765583 ns/op	 9125194 B/op	     562 allocs/op
+BenchmarkLloydWorkload/wide-12               	       2	  62350917 ns/op	 9925156 B/op	     845 allocs/op
+BenchmarkLloydWorkload/odd-12                	      12	  11114979 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	     518	    275356 ns/op	 1094296 B/op	      45 allocs/op
+BenchmarkLloydWorkload/partial-12            	     100	   1471953 ns/op	 1115033 B/op	     105 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   25174	      5694 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     800	    177428 ns/op	  398016 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      67	   2078340 ns/op	  102129 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      48	   3013107 ns/op	  104087 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       5	  27844967 ns/op	  549176 B/op	     232 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       9	  14418088 ns/op	  280768 B/op	     105 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      38	   3693481 ns/op	  106789 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   17037	      8377 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      31	   4594321 ns/op	  199661 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      52	   2493293 ns/op	  106532 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      22	   6080239 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     859	    168697 ns/op	  101602 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       6	  21062451 ns/op	  544994 B/op	     167 allocs/op
+BenchmarkLloydWorkload/wide-12               	       5	  29682958 ns/op	  282662 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12                	      18	   7955572 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	    1044	    140904 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12            	     176	    815004 ns/op	  103616 B/op	      35 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   24942	      5758 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     792	    178717 ns/op	  398024 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      67	   2075256 ns/op	  102049 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      46	   2948709 ns/op	  104085 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       5	  27358583 ns/op	  549220 B/op	     233 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       9	  14437565 ns/op	  280768 B/op	     105 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      38	   3702293 ns/op	  106786 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   17250	      8295 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      30	   4601382 ns/op	  199654 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      56	   2487619 ns/op	  106534 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      22	   6066534 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     852	    168065 ns/op	  101602 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       6	  21032715 ns/op	  544992 B/op	     167 allocs/op
+BenchmarkLloydWorkload/wide-12               	       5	  29847383 ns/op	  282643 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12                	      18	   7954785 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	    1032	    139397 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12            	     175	    820483 ns/op	  103616 B/op	      35 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   25255	      5632 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     813	    177274 ns/op	  398023 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      50	   2717225 ns/op	  102163 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      34	   4057301 ns/op	  104087 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       2	  74557334 ns/op	 9416104 B/op	     826 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       5	  25845558 ns/op	 9398096 B/op	     378 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      25	   5143948 ns/op	  106784 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   17240	      8246 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      22	   5833148 ns/op	  199670 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      38	   3638860 ns/op	  106528 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      16	   8245802 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     662	    216956 ns/op	  101603 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       3	  50255167 ns/op	 9114202 B/op	     559 allocs/op
+BenchmarkLloydWorkload/wide-12               	       2	  62978896 ns/op	 9925156 B/op	     845 allocs/op
+BenchmarkLloydWorkload/odd-12                	      12	  11089403 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	     518	    270065 ns/op	 1094248 B/op	      45 allocs/op
+BenchmarkLloydWorkload/partial-12            	     100	   1475590 ns/op	 1115157 B/op	     106 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   25195	      5688 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     804	    176364 ns/op	  398016 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      51	   2711758 ns/op	  102272 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      34	   4061213 ns/op	  104083 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       2	  73272146 ns/op	 9436732 B/op	     832 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       5	  26043025 ns/op	 9396417 B/op	     377 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      27	   5139836 ns/op	  106788 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   17190	      8305 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      24	   5787750 ns/op	  199664 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      39	   3640519 ns/op	  106530 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      16	   8218307 ns/op	  102967 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     664	    213517 ns/op	  101602 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       3	  51947778 ns/op	 9133432 B/op	     564 allocs/op
+BenchmarkLloydWorkload/wide-12               	       2	  63060271 ns/op	 9925156 B/op	     845 allocs/op
+BenchmarkLloydWorkload/odd-12                	      12	  11129781 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	     516	    271673 ns/op	 1094200 B/op	      45 allocs/op
+BenchmarkLloydWorkload/partial-12            	     100	   1494021 ns/op	 1115540 B/op	     106 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydGeometry/n256_d2_k3-12         	   25126	      5700 ns/op	   14128 B/op	      28 allocs/op
+BenchmarkLloydGeometry/n2000_d20_k3-12       	     802	    177452 ns/op	  398023 B/op	      32 allocs/op
+BenchmarkLloydGeometry/n4000_d20_k8-12       	      67	   2072815 ns/op	  102049 B/op	      49 allocs/op
+BenchmarkLloydGeometry/n4096_d16_k16-12      	      48	   2981642 ns/op	  104190 B/op	      64 allocs/op
+BenchmarkLloydGeometry/n16384_d32_k32-12     	       5	  27606825 ns/op	  548112 B/op	     231 allocs/op
+BenchmarkLloydGeometry/n8192_d128_k8-12      	       9	  14411829 ns/op	  280780 B/op	     105 allocs/op
+BenchmarkLloydGeometry/n4096_d4_k64-12       	      37	   3703246 ns/op	  106784 B/op	     121 allocs/op
+BenchmarkLloydWorkload/tiny-12               	   17203	      8259 ns/op	    9456 B/op	      44 allocs/op
+BenchmarkLloydWorkload/plane-12              	      30	   4602879 ns/op	  199659 B/op	     118 allocs/op
+BenchmarkLloydWorkload/low-12                	      56	   2495525 ns/op	  106536 B/op	     105 allocs/op
+BenchmarkLloydWorkload/overlap-12            	      22	   6066805 ns/op	  102960 B/op	     106 allocs/op
+BenchmarkLloydWorkload/separated-12          	     864	    168710 ns/op	  101601 B/op	      21 allocs/op
+BenchmarkLloydWorkload/many-12               	       6	  22196167 ns/op	  544994 B/op	     167 allocs/op
+BenchmarkLloydWorkload/wide-12               	       5	  29841692 ns/op	  282640 B/op	     222 allocs/op
+BenchmarkLloydWorkload/odd-12                	      16	   8002641 ns/op	  133168 B/op	      90 allocs/op
+BenchmarkLloydWorkload/singleStep-12         	    1036	    139367 ns/op	  103505 B/op	      28 allocs/op
+BenchmarkLloydWorkload/partial-12            	     182	    797536 ns/op	  103618 B/op	      35 allocs/op
+PASS

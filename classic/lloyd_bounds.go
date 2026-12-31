@@ -10,10 +10,15 @@ import (
 // Bound each worker's score scratch to 4 × 96 doubles.
 const lloydLimit = 96
 
-// A full matrix product wins when there are few chances to reuse
-// assignments. Large serial products also favor the packed backend.
+type lloydRanks struct {
+	best          [4]int
+	first, second [4]float64
+}
+
+// Even a single step can avoid the full score matrix. Retain the
+// backend product for very wide inputs and narrow portable cases.
 func useLloydBounds(n, d, k, steps int) bool {
-	if steps <= 8 || k > lloydLimit || d == 0 || d > 128 {
+	if steps <= 0 || k > lloydLimit || d == 0 || d > 128 {
 		return false
 	}
 	// With very few centers the portable scalar comparison costs
@@ -21,14 +26,11 @@ func useLloydBounds(n, d, k, steps int) bool {
 	if !lloydPacked && k < 5 {
 		return false
 	}
-	if d <= 2 {
+	if lloydPacked || d <= 2 {
 		return true
 	}
 	if runtime.GOMAXPROCS(0) == 1 || parallel.Workers() == 1 {
-		return !lloydPacked && d <= 4
-	}
-	if !lloydPacked && d > 4 && (d > 48 || k > 24) {
-		return false
+		return d <= 64
 	}
 	return n*k*d >= 1<<16
 }
@@ -58,8 +60,12 @@ func lloydBounded(x, centers [][]float64, labels []int, d, maxIter int) {
 	if lloydPacked {
 		packed = make([]float64, ((k+7)&^7)*d)
 	}
-	workers := min(parallel.Workers(), runtime.GOMAXPROCS(0), max(1, n*k*d/(1<<14)))
+	workers := min(parallel.Workers(), runtime.GOMAXPROCS(0), max(1, n*k*d/(1<<16)))
 	changes := make([]bool, workers)
+	var grouped func()
+	if workers >= 4 && k >= 4 && n*d >= 1<<18 && d%8 == 0 {
+		grouped = lloydGroupedUpdate(x, labels, counts, sums, d)
+	}
 	var maxMove, slack float64
 	assign := func(lo, hi int) {
 		var scores [4 * lloydLimit]float64
@@ -80,9 +86,23 @@ func lloydBounded(x, centers [][]float64, labels []int, d, maxIter int) {
 				used++
 				if used == 4 {
 					lloydScoreFour(scores[:], x, ids, packed, centers, width)
-					for r, id := range ids {
-						if lloydChoose(scores[r*width:][:k], cnorm, norms, gaps, labels, id, slack) {
-							changed = true
+					// Vector min/max require finite scores. The slack guard
+					// excludes nonfinite norms and possible dot overflows.
+					if k >= 2 && slack < math.Inf(1) {
+						var out lloydRanks
+						lloydRankFour(&out, scores[:], cnorm, width)
+						for r, id := range ids {
+							if out.best[r] != labels[id] {
+								changed = true
+							}
+							labels[id] = out.best[r]
+							gaps[id] = math.Sqrt(max(0, norms[id]+out.second[r])) - math.Sqrt(max(0, norms[id]+out.first[r])) - slack
+						}
+					} else {
+						for r, id := range ids {
+							if lloydChoose(scores[r*width:][:k], cnorm, norms, gaps, labels, id, slack) {
+								changed = true
+							}
 						}
 					}
 					used = 0
@@ -134,7 +154,11 @@ func lloydBounded(x, centers [][]float64, labels []int, d, maxIter int) {
 		}
 		clear(counts)
 		clear(sums)
-		lloydAccumulateRows(x, labels, counts, sums, d)
+		if grouped != nil {
+			grouped()
+		} else {
+			lloydAccumulateRows(x, labels, counts, sums, d)
+		}
 		moved := false
 		maxMove = 0
 		for c, row := range centers {
@@ -196,4 +220,37 @@ func lloydChoose(scores, cnorm, norms, gaps []float64, labels []int, i int, slac
 	labels[i] = best
 	gaps[i] = math.Sqrt(max(0, norms[i]+second)) - math.Sqrt(max(0, norms[i]+first)) - slack
 	return changed
+}
+
+// Large centroid sums can dominate a parallel fit. Stable counting
+// sort partitions the observation indices by label, so independent
+// workers can sum whole clusters without changing addition order.
+// The caller clears counts and sums before each update.
+func lloydGroupedUpdate(x [][]float64, labels, counts []int, sums []float64, d int) func() {
+	order := make([]int, len(labels))
+	offsets := make([]int, len(counts))
+	update := func(lo, hi int) {
+		for c := lo; c < hi; c++ {
+			if count := counts[c]; count > 0 {
+				lloydSumCluster(sums[c*d:][:d], x, order[offsets[c]:][:count])
+			}
+		}
+	}
+	return func() {
+		for _, c := range labels {
+			counts[c]++
+		}
+		end := 0
+		for c, count := range counts {
+			end += count
+			offsets[c] = end
+		}
+		for i := len(labels) - 1; i >= 0; i-- {
+			c := labels[i]
+			offsets[c]--
+			order[offsets[c]] = i
+		}
+
+		parallel.Rows(len(counts), update)
+	}
 }

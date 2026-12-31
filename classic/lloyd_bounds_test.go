@@ -118,3 +118,89 @@ func TestLloydBoundedScatteredRows(t *testing.T) {
 		}
 	}
 }
+
+func TestLloydRankFour(t *testing.T) {
+	rng := rand.New(rand.NewPCG(719, 92))
+	for k := 2; k <= lloydLimit; k++ {
+		width := (k + 7) &^ 7
+		scores, norms := make([]float64, 4*width), make([]float64, k)
+		for i := range norms {
+			norms[i] = float64(i % 7)
+		}
+		for trial := range 10 {
+			for r := range 4 {
+				for j := range width {
+					v := math.NaN()
+					if j < k {
+						v = rng.NormFloat64()
+						if trial == 0 {
+							v = norms[j] / 2
+						}
+						if trial == 1 {
+							v = float64(j) + norms[j]/2
+						}
+						if trial == 2 {
+							v = math.Round(v)
+						}
+					}
+					scores[r*width+j] = v
+				}
+			}
+			var out lloydRanks
+			lloydRankFour(&out, scores, norms, width)
+			for r := range 4 {
+				best := 0
+				first, second := math.Inf(1), math.Inf(1)
+				for c, norm := range norms {
+					v := norm - 2*scores[r*width+c]
+					if v < first {
+						best, first, second = c, v, first
+					} else if v < second {
+						second = v
+					}
+				}
+				if out.best[r] != best || out.first[r] != first || out.second[r] != second {
+					t.Fatalf("k=%d trial=%d row=%d got %v want %d %g %g", k, trial, r, out, best, first, second)
+				}
+			}
+		}
+	}
+}
+
+func TestLloydGroupedOrder(t *testing.T) {
+	const n, k = 2083, 11
+	for _, d := range []int{8, 24, 32, 128} {
+		x, _ := spatialData(n, d)
+		for i := range x {
+			x[i] = slices.Clone(x[i])
+		}
+		labels := make([]int, n)
+		sums, counts := make([]float64, k*d), make([]int, k)
+		update := lloydGroupedUpdate(x, labels, counts, sums, d)
+		for trial := range 3 {
+			clear(sums)
+			clear(counts)
+			want, nums := make([]float64, k*d), make([]int, k)
+			for i, row := range x {
+				c := 0
+				switch trial {
+				case 1:
+					c = i % k
+				case 2:
+					if i < 36 {
+						c = 1 + i%9
+					}
+				}
+				labels[i] = c
+				nums[c]++
+				for j, v := range row {
+					want[c*d+j] += v
+				}
+			}
+			update()
+			if !slices.Equal(counts, nums) || !slices.Equal(sums, want) {
+				t.Fatalf("d=%d trial=%d grouped sums or counts differ", d, trial)
+			}
+		}
+	}
+}

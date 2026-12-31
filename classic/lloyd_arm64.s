@@ -154,6 +154,9 @@ next:
 	BNE row
 	RET
 
+// FMLA Vout.2D, Vdata.2D, Vcoeff.D[lane].
+#define LLOYD_FMLA(out, data, coeff, lane) WORD $(0x4fc01000 | (coeff)<<16 | (data)<<5 | (out) | (lane)<<11)
+
 // Four arbitrary query rows share a panel of eight centers. Each lane
 // sees all features in order. The outputs are four contiguous score rows.
 TEXT ·lloydDots4x8(SB), NOSPLIT, $0-64
@@ -190,7 +193,51 @@ group:
 	VEOR V13.B16, V13.B16, V13.B16
 	VEOR V14.B16, V14.B16, V14.B16
 	VEOR V15.B16, V15.B16, V15.B16
-feature:
+	LSR $1, R12
+	CBZ R12, odd
+features:
+	VLD1.P 64(R5), [V16.D2, V17.D2, V18.D2, V19.D2]
+	VLD1.P 64(R5), [V24.D2, V25.D2, V26.D2, V27.D2]
+	VLD1.P 16(R8), [V20.D2]
+	VLD1.P 16(R9), [V21.D2]
+	VLD1.P 16(R10), [V22.D2]
+	VLD1.P 16(R11), [V23.D2]
+	LLOYD_FMLA(0, 16, 20, 0)
+	LLOYD_FMLA(1, 17, 20, 0)
+	LLOYD_FMLA(2, 18, 20, 0)
+	LLOYD_FMLA(3, 19, 20, 0)
+	LLOYD_FMLA(4, 16, 21, 0)
+	LLOYD_FMLA(5, 17, 21, 0)
+	LLOYD_FMLA(6, 18, 21, 0)
+	LLOYD_FMLA(7, 19, 21, 0)
+	LLOYD_FMLA(8, 16, 22, 0)
+	LLOYD_FMLA(9, 17, 22, 0)
+	LLOYD_FMLA(10, 18, 22, 0)
+	LLOYD_FMLA(11, 19, 22, 0)
+	LLOYD_FMLA(12, 16, 23, 0)
+	LLOYD_FMLA(13, 17, 23, 0)
+	LLOYD_FMLA(14, 18, 23, 0)
+	LLOYD_FMLA(15, 19, 23, 0)
+	LLOYD_FMLA(0, 24, 20, 1)
+	LLOYD_FMLA(1, 25, 20, 1)
+	LLOYD_FMLA(2, 26, 20, 1)
+	LLOYD_FMLA(3, 27, 20, 1)
+	LLOYD_FMLA(4, 24, 21, 1)
+	LLOYD_FMLA(5, 25, 21, 1)
+	LLOYD_FMLA(6, 26, 21, 1)
+	LLOYD_FMLA(7, 27, 21, 1)
+	LLOYD_FMLA(8, 24, 22, 1)
+	LLOYD_FMLA(9, 25, 22, 1)
+	LLOYD_FMLA(10, 26, 22, 1)
+	LLOYD_FMLA(11, 27, 22, 1)
+	LLOYD_FMLA(12, 24, 23, 1)
+	LLOYD_FMLA(13, 25, 23, 1)
+	LLOYD_FMLA(14, 26, 23, 1)
+	LLOYD_FMLA(15, 27, 23, 1)
+	SUBS $1, R12
+	BNE features
+	TBZ $0, R6, write
+odd:
 	VLD1.P 64(R5), [V16.D2, V17.D2, V18.D2, V19.D2]
 	VLD1R.P 8(R8), [V20.D2]
 	VLD1R.P 8(R9), [V21.D2]
@@ -212,12 +259,153 @@ feature:
 	VFMLA V23.D2, V17.D2, V13.D2
 	VFMLA V23.D2, V18.D2, V14.D2
 	VFMLA V23.D2, V19.D2, V15.D2
-	SUBS $1, R12
-	BNE feature
+write:
 	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
 	VST1.P [V4.D2, V5.D2, V6.D2, V7.D2], 64(R13)
 	VST1.P [V8.D2, V9.D2, V10.D2, V11.D2], 64(R14)
 	VST1.P [V12.D2, V13.D2, V14.D2, V15.D2], 64(R15)
 	SUBS $1, R7
 	BNE group
+	RET
+
+// A candidate can replace the winner only on strict improvement.
+// The larger of the candidate and the old winner competes for second.
+#define TOP2(A,B) \
+	VADD V20.D2, V21.D2, V21.D2; \
+	VFCMGT A.D2, V10.D2, V14.D2; \
+	VFCMGT B.D2, V11.D2, V15.D2; \
+	VFMAX A.D2, V10.D2, V16.D2; \
+	VFMAX B.D2, V11.D2, V17.D2; \
+	VFMIN A.D2, V10.D2, V10.D2; \
+	VFMIN B.D2, V11.D2, V11.D2; \
+	VFMIN V16.D2, V18.D2, V18.D2; \
+	VFMIN V17.D2, V19.D2, V19.D2; \
+	VBIT V14.B16, V21.B16, V12.B16; \
+	VBIT V15.B16, V21.B16, V13.B16
+
+// Four padded score rows with at least two finite center scores.
+TEXT ·lloydTopTwo(SB), NOSPLIT, $0-40
+	MOVD out+0(FP), R0
+	MOVD scores+8(FP), R1
+	MOVD norms+16(FP), R9
+	MOVD width+24(FP), R5
+	MOVD k+32(FP), R4
+	LSL $3, R5
+	ADD R5, R1, R6
+	ADD R5, R6, R7
+	ADD R5, R7, R8
+	MOVD $1, R10
+	VDUP R10, V20.D2
+	VEOR V21.B16, V21.B16, V21.B16
+	VEOR V12.B16, V12.B16, V12.B16
+	VEOR V13.B16, V13.B16, V13.B16
+	MOVD $0x7ff0000000000000, R10
+	VDUP R10, V18.D2
+	VDUP R10, V19.D2
+	SCORES()
+	VMOV V5.B16, V10.B16
+	VMOV V7.B16, V11.B16
+	TOP2(V6,V8)
+	SUB $2, R4, R10
+	CMP $2, R10
+	BLT tail
+pair:
+	SCORES()
+	TOP2(V5,V7)
+	TOP2(V6,V8)
+	SUB $2, R10
+	CMP $2, R10
+	BGE pair
+tail:
+	CBZ R10, store
+	FMOVD (R1), F0
+	FMOVD (R6), F1
+	FMOVD (R7), F2
+	FMOVD (R8), F3
+	VLD1R (R9), [V4.D2]
+	VZIP1 V1.D2, V0.D2, V5.D2
+	VZIP1 V3.D2, V2.D2, V7.D2
+	VFADD V5.D2, V5.D2, V5.D2
+	VFADD V7.D2, V7.D2, V7.D2
+	VFSUB V5.D2, V4.D2, V5.D2
+	VFSUB V7.D2, V4.D2, V7.D2
+	TOP2(V5,V7)
+store:
+	VST1.P [V12.D2, V13.D2], 32(R0)
+	VST1.P [V10.D2, V11.D2], 32(R0)
+	VST1 [V18.D2, V19.D2], (R0)
+	RET
+
+// Accumulate one nonempty cluster in the original observation order.
+TEXT ·lloydCluster(SB), NOSPLIT, $0-40
+	MOVD dst+0(FP), R0
+	MOVD rows+8(FP), R1
+	MOVD ids+16(FP), R2
+	MOVD n+24(FP), R3
+	MOVD d+32(FP), R4
+	MOVD $24, R5
+	CMP $4, R3
+	BLT row
+group:
+	LDP (R2), (R6, R10)
+	LDP 16(R2), (R11, R12)
+	ADD $32, R2
+	MADD R5, R1, R6, R7
+	MADD R5, R1, R10, R10
+	MADD R5, R1, R11, R11
+	MADD R5, R1, R12, R12
+	MOVD (R7), R7
+	MOVD (R10), R10
+	MOVD (R11), R11
+	MOVD (R12), R12
+	MOVD R0, R8
+	MOVD R4, R9
+fourcols:
+	VLD1 (R8), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P 64(R7), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1.P 64(R10), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1.P 64(R11), [V12.D2, V13.D2, V14.D2, V15.D2]
+	VLD1.P 64(R12), [V16.D2, V17.D2, V18.D2, V19.D2]
+	VFADD V4.D2, V0.D2, V0.D2
+	VFADD V5.D2, V1.D2, V1.D2
+	VFADD V6.D2, V2.D2, V2.D2
+	VFADD V7.D2, V3.D2, V3.D2
+	VFADD V8.D2, V0.D2, V0.D2
+	VFADD V9.D2, V1.D2, V1.D2
+	VFADD V10.D2, V2.D2, V2.D2
+	VFADD V11.D2, V3.D2, V3.D2
+	VFADD V12.D2, V0.D2, V0.D2
+	VFADD V13.D2, V1.D2, V1.D2
+	VFADD V14.D2, V2.D2, V2.D2
+	VFADD V15.D2, V3.D2, V3.D2
+	VFADD V16.D2, V0.D2, V0.D2
+	VFADD V17.D2, V1.D2, V1.D2
+	VFADD V18.D2, V2.D2, V2.D2
+	VFADD V19.D2, V3.D2, V3.D2
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R8)
+	SUBS $8, R9
+	BNE fourcols
+	SUB $4, R3
+	CMP $4, R3
+	BGE group
+	CBZ R3, done
+row:
+	MOVD.P 8(R2), R6
+	MADD R5, R1, R6, R7
+	MOVD (R7), R7
+	MOVD R0, R8
+	MOVD R4, R9
+cols:
+	VLD1.P 64(R7), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1 (R8), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VFADD V0.D2, V4.D2, V4.D2
+	VFADD V1.D2, V5.D2, V5.D2
+	VFADD V2.D2, V6.D2, V6.D2
+	VFADD V3.D2, V7.D2, V7.D2
+	VST1.P [V4.D2, V5.D2, V6.D2, V7.D2], 64(R8)
+	SUBS $8, R9
+	BNE cols
+	SUBS $1, R3
+	BNE row
+done:
 	RET
