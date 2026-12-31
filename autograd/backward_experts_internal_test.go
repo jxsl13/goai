@@ -57,3 +57,33 @@ func TestExpertBranchGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestExpertProductScratch(t *testing.T) {
+	var scratch []float32
+	for _, size := range []int{17, 3, 33} {
+		shape := tensor.Shape{size, 3}
+		act, up := tensor.Full(tensor.F32, shape, 2), tensor.Full(tensor.F32, shape, -3)
+		out := tensor.New(tensor.F32, shape)
+		g := tensor.Full(tensor.F32, shape, 5)
+		tape := Tape{grads: map[*tensor.Tensor]*tensor.Tensor{out: g}}
+		uses := requestedGradients(1, []*tensor.Tensor{act, up}, nil)
+		n := node{op: backend.OpMul, inputs: []*tensor.Tensor{act, up}, outputs: []*tensor.Tensor{out}}
+		if !tape.expertProduct(n, uses, &scratch) || tape.grads[up] != g {
+			t.Fatal("expected private gradient reuse")
+		}
+		for x, want := range map[*tensor.Tensor]float32{act: 2, up: -3, tape.grads[act]: -15, tape.grads[up]: 10} {
+			if !x.Shape().Equal(shape) {
+				t.Fatalf("got shape %v want %v", x.Shape(), shape)
+			}
+			for _, v := range x.Storage().F32() {
+				if v != want {
+					t.Fatalf("got %g want %g", v, want)
+				}
+			}
+		}
+		n.inputs[1] = tensor.Ones(tensor.F32, tensor.Shape{1, 3})
+		if tape.expertProduct(n, uses, &scratch) {
+			t.Fatal("broadcast needs reduction")
+		}
+	}
+}

@@ -13,7 +13,7 @@ import (
 func TestMoEExpertBranches(t *testing.T) {
 	cpu, _ := backend.Get(backend.CPU)
 	const dim = 32
-	for _, mode := range []string{"shared", "frozen", "hook", "anomaly", "aliased"} {
+	for _, mode := range []string{"shared", "frozen", "gate-only", "up-only", "down-only", "hook", "anomaly", "aliased"} {
 		t.Run(mode, func(t *testing.T) {
 			m := nn.NewSparseMoE(tensor.F32, dim, 64, 16, 2, 123)
 			x := tensor.New(tensor.F32, tensor.Shape{257, dim})
@@ -33,6 +33,19 @@ func TestMoEExpertBranches(t *testing.T) {
 			inputs := append(m.Params(), x)
 			if mode == "frozen" {
 				inputs = []*tensor.Tensor{x, m.Router.W, m.Experts[0].Wgate}
+			}
+			if mode == "gate-only" || mode == "up-only" || mode == "down-only" {
+				inputs = nil
+				for _, e := range m.Experts {
+					switch mode {
+					case "gate-only":
+						inputs = append(inputs, e.Wgate)
+					case "up-only":
+						inputs = append(inputs, e.Wup)
+					case "down-only":
+						inputs = append(inputs, e.Wdown)
+					}
+				}
 			}
 			run := func(control bool) []*tensor.Tensor {
 				var opts []autograd.TapeOption
