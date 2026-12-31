@@ -72,3 +72,29 @@ func ExampleSoftmaxRegression() {
 	fmt.Println(probs[0][1] > probs[0][0]) // class 1 is more likely
 	// Output: true
 }
+
+// Reuse the same row-major destination for scores and probabilities.
+func ExampleGaussianNB_PredictProbaInto() {
+	m := classic.NewGaussianNB()
+	if err := m.Fit([][]float64{{0}, {1}, {8}, {9}}, []int{2, 2, 7, 7}); err != nil {
+		panic(err)
+	}
+	q := [][]float64{{0.5}, {8.5}}
+	labels := make([]int, len(q))
+	scores := make([]float64, len(q)*len(m.Classes()))
+	if err := m.PredictInto(labels, q); err != nil {
+		panic(err)
+	}
+	if err := m.JointLogLikelihoodInto(scores, q); err != nil {
+		panic(err)
+	}
+	fmt.Println(labels, scores[0] > scores[1])
+	// Each row has columns for classes 2 and 7, in that order.
+	if err := m.PredictProbaInto(scores, q); err != nil {
+		panic(err)
+	}
+	fmt.Printf("%.2f %.2f\n", scores[0], scores[3])
+	// Output:
+	// [2 7] true
+	// 1.00 1.00
+}
