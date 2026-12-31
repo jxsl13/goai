@@ -2,8 +2,10 @@ package cpu
 
 import (
 	"fmt"
+	"runtime"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -66,6 +68,16 @@ func transposeKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs)
 		parallelWork(m, n, func(lo, hi int) { transposeBand(os, xs, m, n, lo, hi) })
 	case tensor.F32:
 		os, xs := out.Storage().F32(), xc.Storage().F32()[:m*n]
+		// Full ARM64 tiles are transposed in registers. Give each
+		// worker complete destination rows, including any scalar tail.
+		if runtime.GOARCH == "arm64" && m >= 32 && n >= 32 {
+			if !par {
+				strided.TransposeF32(os, xs, m, n, 0, n)
+			} else {
+				parallelWork(n, m, func(lo, hi int) { strided.TransposeF32(os, xs, m, n, lo, hi) })
+			}
+			break
+		}
 		if !par {
 			transposeBand(os, xs, m, n, 0, m)
 			break

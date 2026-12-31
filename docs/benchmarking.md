@@ -15,6 +15,75 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Shared embedding gradients on Apple M2 Pro, 2026-12-31
+
+Eight 64-token lookups into a 32768 × 512 table, concatenation and dense
+backpropagation fell from **19.99 to 1.30 ms** on the default CPU backend.
+PyTorch 2.12.1 eager CPU took 14.20 ms. Go allocations fell from 1009.79
+to 70.30 MB per pass. All three produced identical values and gradients
+for this fixture.
+
+The allocation profile attributed 53% of sampled bytes to embedding
+scatter and another 42% to gradient accumulation. A consuming backward
+walk now reuses a private dense result for eligible repeated lookups.
+Each lookup sums its own duplicate IDs in source order before adding
+one row to the running gradient in reverse tape order. A tied projection
+can contribute a fresh transpose gradient. Borrowed gradients, gradient
+hooks, anomaly detection and unsupported backends keep ordinary dispatch.
+Large FP32 transposes use 32 × 32 tiles with ARM64 register shuffles.
+
+### Median milliseconds per forward and backward pass
+
+| Workload | Backend | Before | After | PyTorch |
+| --- | --- | ---: | ---: | ---: |
+| Eight 64-token segments | CPU | 19.99 | 1.30 | 14.20 |
+| Eight 64-token segments with SiLU | CPU | 22.78 | 4.29 | 14.74 |
+| Eight 512-token segments with SiLU, 8192 × 256 table | CPU | 10.25 | 5.90 | 3.75 |
+| Tied 32768 × 512 projection and cross entropy | CPU | 42.44 | 28.95 | 7.78 |
+| Tied 32768 × 512 projection and cross entropy | Accelerate | 32.45 | 19.38 | 7.78 |
+
+PyTorch was faster on the tied cases and the longer SiLU workload.
+The fully trainable 16-token checkpoint control was 4.3% slower on CPU
+and 7.1% slower with Accelerate. A longer run with 128 iterations per
+sample measured 1.4% faster and 1.1% slower respectively. Background
+workloads shared the host, so small gaps are uncertain.
+
+[All cases, raw samples and longer controls](../internal/benchcompare/leadership/evidence/m2-shared-embedding-20261231/README.md)
+
+Go 1.27.5 and PyTorch used eight workers or intra-op threads. Eight
+interleaved rounds timed 16 FP32 iterations per case after warmup.
+Original and optimized GoAI outputs and gradients matched bit for bit
+for all 16 shared and tied cases across both backends. Maximum absolute
+differences from PyTorch were below 1e-6 for outputs and 2.63e-6 for
+gradients. Inputs, parameters and upstream gradients were fixed.
+
+### Reproducing the embedding comparison
+
+Run from the candidate root on macOS. The baseline uses the same
+benchmarks with the modified production files restored from `873cb8b6c`.
+
+```sh
+tmp=$(mktemp -d)
+python3 - "$tmp" <<'PY'
+import json, pathlib, subprocess, sys
+tmp = pathlib.Path(sys.argv[1])
+overlay = {}
+for src in ("autograd/autograd.go", "autograd/backward_gather.go",
+            "autograd/backward_once.go", "autograd/vjp_transpose.go",
+            "backend/cpu/transpose.go"):
+    old = tmp / pathlib.Path(src).name
+    old.write_bytes(subprocess.check_output(["git", "show", "873cb8b6c:" + src]))
+    overlay[str(pathlib.Path(src).resolve())] = str(old)
+(tmp / "before.json").write_text(json.dumps({"Replace": overlay}))
+PY
+CGO_ENABLED=0 go test -c -overlay="$tmp/before.json" -o "$tmp/before" ./autograd
+CGO_ENABLED=0 go test -c -o "$tmp/after" ./autograd
+CGO_ENABLED=1 go test -c -tags blas -overlay="$tmp/before.json" -o "$tmp/old-blas" ./autograd
+CGO_ENABLED=1 go test -c -tags blas -o "$tmp/new-blas" ./autograd
+python3 internal/benchcompare/shared_embedding_compare.py \
+  "$tmp/before" "$tmp/after" "$tmp/old-blas" "$tmp/new-blas"
+```
+
 ## Checkpointed adapters on Apple M2 Pro, 2026-12-31
 
 For a 16-token rank-eight adapter with two checkpoint segments, Accelerate

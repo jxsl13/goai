@@ -3,6 +3,7 @@ package autograd
 import (
 	"fmt"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -62,9 +63,25 @@ func (t *Tape) backwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.
 	return nil
 }
 
+// An embedding accumulator may be mutated only if this walk created
+// it and the table is a leaf used only for lookups and at most one
+// output projection transpose.
+type gatherUse uint8
+
+const (
+	noGather gatherUse = iota
+	singleGather
+	sharedGather
+	tiedGather // lookups followed by a single transpose
+	otherUse
+	privateTranspose // fresh transpose gradient, not yet added to a scatter
+	privateScatter
+)
+
 type gradientUse struct {
 	first  int  // one-based first appearance, -1 for a requested gradient
 	needed bool // reachable from a requested tensor in the forward graph
+	gather gatherUse
 }
 
 type gradientUses map[*tensor.Tensor]gradientUse
@@ -105,10 +122,26 @@ func (uses gradientUses) needsAny(inputs []*tensor.Tensor) bool {
 // ops. A reused pointer keeps its first appearance and any previous dependency.
 func (uses gradientUses) record(n node, index int) {
 	needed := false
-	for _, x := range n.inputs {
+	for k, x := range n.inputs {
 		u := uses[x]
+		old := u
 		if u.first == 0 {
-			uses[x] = gradientUse{first: index}
+			u.first = index
+		}
+		switch {
+		case k == 0 && n.op == backend.OpEmbed && u.gather <= sharedGather:
+			if u.gather == noGather {
+				u.gather = singleGather
+			} else {
+				u.gather = sharedGather
+			}
+		case k == 0 && n.op == backend.OpTranspose && (u.gather == singleGather || u.gather == sharedGather):
+			u.gather = tiedGather
+		default:
+			u.gather = otherUse
+		}
+		if old != u {
+			uses[x] = u
 		}
 		needed = needed || u.needed
 	}
@@ -117,6 +150,7 @@ func (uses gradientUses) record(n node, index int) {
 		if u.first == 0 {
 			u.first = index
 		}
+		u.gather = otherUse
 		u.needed = u.needed || needed
 		uses[x] = u
 	}

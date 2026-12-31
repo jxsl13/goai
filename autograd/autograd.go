@@ -244,11 +244,25 @@ func (t *Tape) backwardNode(i int, n node, firstUse gradientUses) error {
 				}
 				return t.accumulate(n.inputs[1], grads[0])
 			}
+		case backend.OpTranspose:
+			// The transpose VJP always creates an independent buffer.
+			// A pre-existing seed must instead be treated as borrowed.
+			table := n.inputs[0]
+			if use := firstUse[table]; use.gather == tiedGather && t.grads[table] == nil {
+				use.gather = privateTranspose
+				firstUse[table] = use
+			}
 		case backend.OpEmbed:
 			// Indices are non-differentiable. A frozen table with no
 			// trainable ancestor needs no vocabulary-sized scatter.
-			if !firstUse[n.inputs[0]].needed {
+			use := firstUse[n.inputs[0]]
+			if !use.needed {
 				return nil
+			}
+			if use.gather == sharedGather || use.gather == privateScatter || use.gather == privateTranspose {
+				if handled, err := t.sharedScatter(n, gout, firstUse, use); handled {
+					return err
+				}
 			}
 		}
 	}

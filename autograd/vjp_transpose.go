@@ -2,6 +2,7 @@ package autograd
 
 import (
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -53,22 +54,7 @@ func init() {
 			if g.Dtype() == tensor.F32 {
 				gs := g.Contiguous().Storage().F32()
 				ds := gin.Storage().F32()
-				parallelBands(m, n, func(lo, hi int) {
-					for ii := lo; ii < hi; ii += blockT {
-						iMax := min(ii+blockT, hi)
-						for jj := 0; jj < n; jj += blockT {
-							jMax := min(jj+blockT, n)
-							for i := ii; i < iMax; i++ {
-								dbase := i * n
-								//perfscan:ignore PS4004 false-positive: F32 transpose read strided, copy inapplicable
-								for j := jj; j < jMax; j++ {
-									//perfscan:ignore PS6011 inherent transpose stride, already tiled+parallel; resource-only
-									ds[dbase+j] = gs[j*m+i]
-								}
-							}
-						}
-					}
-				})
+				parallelBands(m, n, func(lo, hi int) { strided.TransposeF32(ds, gs, n, m, lo, hi) })
 				return []*tensor.Tensor{gin}, nil
 			}
 		}
