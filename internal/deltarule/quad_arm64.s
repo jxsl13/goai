@@ -1,0 +1,201 @@
+#include "textflag.h"
+
+// Four FP32 state lanes in V0, shared key or query in V1.
+// Accumulate each lane in FP64, in increasing key order.
+#define DOT4 \
+ VFCVTL V0.S2, V2.D2; VFCVTL2 V0.S4, V3.D2; \
+ VFCVTL V1.S2, V4.D2; \
+ VFMLA V4.D2, V2.D2, V6.D2; VFMLA V4.D2, V3.D2, V7.D2
+
+TEXT ·step4(SB), NOSPLIT, $0-66
+ MOVD row+0(FP), R0
+ MOVD key+8(FP), R1
+ MOVD q+16(FP), R2
+ MOVD val+24(FP), R3
+ MOVD beta+32(FP), R4
+ MOVD alpha+40(FP), R5
+ MOVD out+48(FP), R6
+ MOVD k+56(FP), R7
+ MOVBU reverse+64(FP), R8
+ MOVBU first+65(FP), R9
+ VLD1 (R3), [V8.S4]
+ VLD1R (R4), [V9.S4]
+ MOVD R0, R10
+ MOVD R1, R11
+ MOVD R7, R12
+ VEOR V6.B16, V6.B16, V6.B16
+ VEOR V7.B16, V7.B16, V7.B16
+ CBNZ R9, first
+ MOVD $0x3f800000, R13
+ VDUP R13, V10.S4
+ CBZ R5, ready
+ VLD1R (R5), [V10.S4]
+ready:
+ CBNZ R8, adjoint
+predict:
+ VLD1 (R10), [V0.S4]
+ VLD1R.P 4(R11), [V1.S4]
+ VFMUL V10.S4, V0.S4, V0.S4
+ VST1.P [V0.S4], 16(R10)
+ DOT4
+ SUBS $1, R12
+ BNE predict
+ VFCVTN V6.D2, V5.S2
+ VFCVTN2 V7.D2, V5.S4
+ VFSUB V5.S4, V8.S4, V8.S4
+first:
+ VFMUL V9.S4, V8.S4, V8.S4
+ VEOR V6.B16, V6.B16, V6.B16
+ VEOR V7.B16, V7.B16, V7.B16
+update:
+ VLD1R.P 4(R1), [V1.S4]
+ VFMUL V8.S4, V1.S4, V0.S4
+ CBNZ R9, store
+ VLD1 (R0), [V2.S4]
+ VFADD V2.S4, V0.S4, V0.S4
+store:
+ VST1.P [V0.S4], 16(R0)
+ CBZ R6, next
+ VLD1R.P 4(R2), [V1.S4]
+ DOT4
+next:
+ SUBS $1, R7
+ BNE update
+ CBZ R6, done
+ VFCVTN V6.D2, V5.S2
+ VFCVTN2 V7.D2, V5.S4
+ VST1 [V5.S4], (R6)
+done:
+ RET
+
+// Read gradient first, then reverse the correction and gate.
+adjoint:
+ VLD1 (R10), [V0.S4]
+ VLD1R.P 4(R2), [V5.S4]
+ VLD1R.P 4(R11), [V1.S4]
+ VFMUL V5.S4, V8.S4, V5.S4
+ VFADD V5.S4, V0.S4, V0.S4
+ VST1.P [V0.S4], 16(R10)
+ DOT4
+ SUBS $1, R12
+ BNE adjoint
+ VFCVTN V6.D2, V5.S2
+ VFCVTN2 V7.D2, V5.S4
+ VFMUL V9.S4, V5.S4, V8.S4
+decay:
+ VLD1 (R0), [V0.S4]
+ VLD1R.P 4(R1), [V1.S4]
+ VFMUL V1.S4, V8.S4, V1.S4
+ VFSUB V1.S4, V0.S4, V0.S4
+ VFMUL V10.S4, V0.S4, V0.S4
+ VST1.P [V0.S4], 16(R0)
+ SUBS $1, R7
+ BNE decay
+ RET
+
+// Update the three per-key accumulators in FP64. Each value channel
+// visits them in order. The horizontal sums below also stay ordered.
+#define ACCUM(ptr,scale) \
+ VLD1 (ptr), [V20.D2,V21.D2]; \
+ VFMLA scale, V2.D2, V20.D2; VFMLA scale, V3.D2, V21.D2; \
+ VST1.P [V20.D2,V21.D2], 32(ptr)
+
+TEXT ·gradient4(SB), NOSPLIT, $0-137
+ MOVD ds+0(FP), R0
+ MOVD cur+8(FP), R1
+ MOVD q+24(FP), R2
+ MOVD key+32(FP), R3
+ MOVD y+40(FP), R4
+ MOVD write+48(FP), R5
+ MOVD query+104(FP), R6
+ MOVD writeKey+112(FP), R7
+ MOVD k+128(FP), R8
+ VLD1R (R4), [V8.S4]
+ VLD1R (R5), [V9.S4]
+ VFCVTL V8.S2, V10.D2
+ VFCVTL V9.S2, V11.D2
+ VEOR V12.B16, V12.B16, V12.B16
+grad:
+ VLD1.P 16(R1), [V0.S4]
+ VLD1.P 16(R2), [V1.S4]
+ VLD1 (R0), [V4.S4]
+ VLD1.P 16(R3), [V5.S4]
+ VFMUL V8.S4, V1.S4, V1.S4
+ VFADD V1.S4, V4.S4, V4.S4
+ VST1.P [V4.S4], 16(R0)
+ VFCVTL V0.S2, V2.D2
+ VFCVTL2 V0.S4, V3.D2
+ ACCUM(R6,V10.D2)
+ VFCVTL V4.S2, V2.D2
+ VFCVTL2 V4.S4, V3.D2
+ ACCUM(R7,V11.D2)
+ VFCVTL V5.S2, V6.D2
+ VFCVTL2 V5.S4, V7.D2
+ VFMUL V6.D2, V2.D2, V2.D2
+ VFMUL V7.D2, V3.D2, V3.D2
+ VDUP V2.D[1], V6.D2
+ VDUP V3.D[1], V7.D2
+ FADDD F2, F12, F12
+ FADDD F6, F12, F12
+ FADDD F3, F12, F12
+ FADDD F7, F12, F12
+ SUBS $4, R8
+ BNE grad
+ MOVD beta+56(FP), R1
+ MOVD err+64(FP), R2
+ MOVD dv+72(FP), R3
+ MOVD db+80(FP), R4
+ FCVTDS F12, F12
+ FMOVS (R1), F1
+ FMOVS (R2), F2
+ FMOVS (R4), F4
+ FMULS F12, F1, F1
+ FMULS F12, F2, F2
+ FMOVS F1, (R3)
+ FADDS F2, F4, F4
+ FMOVS F4, (R4)
+ MOVBU first+136(FP), R5
+ CBNZ R5, finish
+ FNEGS F1, F1
+ VDUP V1.S[0], V8.S4
+ VFCVTL V8.S2, V10.D2
+ MOVD ds+0(FP), R0
+ MOVD prev+16(FP), R1
+ MOVD key+32(FP), R2
+ MOVD alpha+88(FP), R3
+ MOVD da+96(FP), R4
+ MOVD readKey+120(FP), R6
+ MOVD k+128(FP), R8
+ MOVD $0x3f800000, R9
+ VDUP R9, V9.S4
+ CBZ R3, read
+ VLD1R (R3), [V9.S4]
+ FMOVS (R4), F12
+read:
+ VLD1.P 16(R1), [V0.S4]
+ VLD1.P 16(R2), [V1.S4]
+ VLD1 (R0), [V4.S4]
+ VFMUL V9.S4, V0.S4, V5.S4
+ VFMUL V8.S4, V1.S4, V1.S4
+ VFADD V1.S4, V4.S4, V4.S4
+ VFCVTL V5.S2, V2.D2
+ VFCVTL2 V5.S4, V3.D2
+ ACCUM(R6,V10.D2)
+ CBZ R3, save
+ VFMUL V0.S4, V4.S4, V5.S4
+ VFMUL V9.S4, V4.S4, V4.S4
+ VDUP V5.S[1], V6.S4
+ VDUP V5.S[2], V7.S4
+ VDUP V5.S[3], V13.S4
+ FADDS F5, F12, F12
+ FADDS F6, F12, F12
+ FADDS F7, F12, F12
+ FADDS F13, F12, F12
+save:
+ VST1.P [V4.S4], 16(R0)
+ SUBS $4, R8
+ BNE read
+ CBZ R3, finish
+ FMOVS F12, (R4)
+finish:
+ RET
