@@ -96,3 +96,12 @@ func basis16(panel, v *float64, n int, scale *float64)
 
 //go:noescape
 func reverseFour(dst *float64, last *rotation, count int)
+
+//go:noescape
+func symmetric8(rows, u, e, sums *float64, stride, count int)
+
+//go:noescape
+func rankTwo4(rows, u, e *float64, stride, row, width int)
+
+//go:noescape
+func basis4(panel, v *float64, n int, scale *float64)

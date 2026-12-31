@@ -168,3 +168,31 @@ func TestEigenPanelTails(t *testing.T) {
 		}
 	}
 }
+
+func TestRankTwoTriangle(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1234, 61))
+	for size := 1; size <= 67; size++ {
+		n := size + 3
+		u, e, z := make([]float64, size), make([]float64, size), make([]float64, n*n)
+		for i := range z {
+			z[i] = rng.NormFloat64()
+		}
+		for i := range u {
+			u[i], e[i] = rng.NormFloat64(), rng.NormFloat64()
+		}
+		for _, start := range []int{0, 1, size / 2, size - 1} {
+			want := slices.Clone(z)
+			for r := start; r < size; r++ {
+				for k := 0; k <= r; k++ {
+					want[r*n+k] -= float64(u[r]*e[k]) + e[r]*u[k]
+				}
+			}
+			rankTwoTriangle(z, n, u, e, start)
+			for i, x := range z {
+				if math.Float64bits(x) != math.Float64bits(want[i]) {
+					t.Fatalf("size=%d start=%d index=%d got %g want %g", size, start, i, x, want[i])
+				}
+			}
+		}
+	}
+}

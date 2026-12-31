@@ -1,6 +1,10 @@
 package linalg
 
-import "github.com/jxsl13/goai/internal/parallel"
+import (
+	"slices"
+
+	"github.com/jxsl13/goai/internal/parallel"
+)
 
 type rotation struct{ cos, sin float64 }
 
@@ -62,6 +66,9 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 	if useEigenPanels && k >= 4 && len(tape.pairs) >= n*4 {
 		width = 4
 	}
+	// Dense reflectors can act directly on four interleaved vectors.
+	// Keep the per-column handling of signed zeros on sparse prefixes.
+	densePanel := width == 4 && slices.Max(first) == 0
 	work := func(lo, hi int) {
 		var panel []float64
 		if width == 4 {
@@ -72,12 +79,23 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 			limit := min(k, base+width)
 			if width == 4 {
 				tape.reversePanel(panel, order[base:limit])
+				if densePanel {
+					for i := 1; i < n; i++ {
+						if h[i] != 0 {
+							basis4(&panel[0], &z[i*n], i, &scaledReflector(z, n, i)[0])
+						}
+					}
+				}
 			}
 			for col := base; col < limit; col++ {
 				x := data[col*n : (col+1)*n : (col+1)*n]
 				if width == 4 {
 					for j := range x {
 						x[j] = panel[4*j+col-base]
+					}
+					if densePanel {
+						vecs[col] = x
+						continue
 					}
 				} else {
 					x[order[col]] = 1

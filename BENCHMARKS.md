@@ -1419,6 +1419,13 @@ and 21.25 ms in NumPy. Top 32 took 20.83 ms in GoAI and 18.56 ms
 in SciPy. The full solve used about 720 KiB more scratch space.
 [Paired solves, PCA fits and external comparisons](internal/benchcompare/leadership/evidence/m2-eigen-panels-20261231/README.md).
 
+With ARM64 vectorized reduction, the dense 512×512 top-32 solve
+fell from 21.22 to 16.88 ms on M2 Pro with 12 workers. A separate
+run took 16.60 ms versus 18.32 ms in SciPy. NumPy led on the full
+spectrum at 21.11 ms versus 24.58 ms in GoAI. Fitting 20 PCA
+components to 512×128 data fell from 1.116 to 0.995 ms.
+[Reduction benchmarks, controls and residuals](internal/benchcompare/leadership/evidence/m2-eigen-reduction-20261231/README.md).
+
 ### Wide PCA fitting
 
 At 12 workers on M2 Pro, fitting ten components to 32×1024 data took

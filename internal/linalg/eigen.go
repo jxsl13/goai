@@ -132,15 +132,9 @@ func tridiagonalize(z []float64, n int, d, e []float64) []int {
 				}
 				hh := f / (h + h)
 				for j := start; j < i; j++ {
-					uj := u[j]
-					g = e[j] - hh*uj
-					e[j] = g
-					row := z[j*n : j*n+j+1]
-					k := rankTwoPrefix(row, u, e, uj, g)
-					for ; k < len(row); k++ {
-						row[k] -= float64(uj*e[k]) + g*u[k]
-					}
+					e[j] -= hh * u[j]
 				}
+				rankTwoTriangle(z, n, u, e, start)
 			}
 		} else {
 			e[i] = z[i*n+l]
@@ -152,6 +146,35 @@ func tridiagonalize(z []float64, n int, d, e []float64) []int {
 	return first
 }
 
+// Update the lower triangle in groups of four rows. Each group shares
+// the common prefix, leaving its diagonal corner to the scalar loop.
+func rankTwoTriangle(z []float64, n int, u, e []float64, start int) {
+	j := start
+	if useEigenPanels {
+		for ; j+4 <= len(u); j += 4 {
+			width := j &^ 3
+			if width > 0 {
+				rankTwo4(&z[j*n], &u[0], &e[0], n, j, width)
+			}
+			for r := j; r < j+4; r++ {
+				row := z[r*n:][:r+1]
+				a, b := u[r], e[r]
+				for k := width; k <= r; k++ {
+					row[k] -= float64(a*e[k]) + b*u[k]
+				}
+			}
+		}
+	}
+	for ; j < len(u); j++ {
+		row := z[j*n:][:j+1]
+		a, b := u[j], e[j]
+		k := rankTwoPrefix(row, u, e, a, b)
+		for ; k < len(row); k++ {
+			row[k] -= float64(a*e[k]) + b*u[k]
+		}
+	}
+}
+
 // Accumulate eight independent dot products together. The mirrored
 // updates to e[k] follow the original row order. Finish the small
 // triangular corner of each group after its shared prefix.
@@ -160,45 +183,50 @@ func symmetricProduct(z []float64, n int, u, e []float64, start int) {
 	j := start
 	if start == 0 {
 		for ; j+8 <= len(u); j += 8 {
-			row0 := z[j*n:][:j]
-			row1 := z[(j+1)*n:][:j]
-			row2 := z[(j+2)*n:][:j]
-			row3 := z[(j+3)*n:][:j]
-			row4 := z[(j+4)*n:][:j]
-			row5 := z[(j+5)*n:][:j]
-			row6 := z[(j+6)*n:][:j]
-			row7 := z[(j+7)*n:][:j]
-			x0 := u[j]
-			x1 := u[j+1]
-			x2 := u[j+2]
-			x3 := u[j+3]
-			x4 := u[j+4]
-			x5 := u[j+5]
-			x6 := u[j+6]
-			x7 := u[j+7]
-			var s0, s1, s2, s3, s4, s5, s6, s7 float64
-			for k, v := range row0 {
-				uk := u[k]
-				h := e[k]
-				s0 += v * uk
-				h += v * x0
-				s1 += row1[k] * uk
-				h += row1[k] * x1
-				s2 += row2[k] * uk
-				h += row2[k] * x2
-				s3 += row3[k] * uk
-				h += row3[k] * x3
-				s4 += row4[k] * uk
-				h += row4[k] * x4
-				s5 += row5[k] * uk
-				h += row5[k] * x5
-				s6 += row6[k] * uk
-				h += row6[k] * x6
-				s7 += row7[k] * uk
-				h += row7[k] * x7
-				e[k] = h
+			var s [8]float64
+			if useEigenPanels && j >= 8 {
+				symmetric8(&z[j*n], &u[0], &e[0], &s[0], n, j)
+			} else {
+				row0 := z[j*n:][:j]
+				row1 := z[(j+1)*n:][:j]
+				row2 := z[(j+2)*n:][:j]
+				row3 := z[(j+3)*n:][:j]
+				row4 := z[(j+4)*n:][:j]
+				row5 := z[(j+5)*n:][:j]
+				row6 := z[(j+6)*n:][:j]
+				row7 := z[(j+7)*n:][:j]
+				x0 := u[j]
+				x1 := u[j+1]
+				x2 := u[j+2]
+				x3 := u[j+3]
+				x4 := u[j+4]
+				x5 := u[j+5]
+				x6 := u[j+6]
+				x7 := u[j+7]
+				var s0, s1, s2, s3, s4, s5, s6, s7 float64
+				for k, v := range row0 {
+					uk := u[k]
+					h := e[k]
+					s0 += v * uk
+					h += v * x0
+					s1 += row1[k] * uk
+					h += row1[k] * x1
+					s2 += row2[k] * uk
+					h += row2[k] * x2
+					s3 += row3[k] * uk
+					h += row3[k] * x3
+					s4 += row4[k] * uk
+					h += row4[k] * x4
+					s5 += row5[k] * uk
+					h += row5[k] * x5
+					s6 += row6[k] * uk
+					h += row6[k] * x6
+					s7 += row7[k] * uk
+					h += row7[k] * x7
+					e[k] = h
+				}
+				s = [8]float64{s0, s1, s2, s3, s4, s5, s6, s7}
 			}
-			s := [8]float64{s0, s1, s2, s3, s4, s5, s6, s7}
 			for r := j; r < j+8; r++ {
 				sum := s[r-j]
 				row := z[r*n:][:r+1]

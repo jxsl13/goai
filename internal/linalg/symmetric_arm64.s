@@ -1,0 +1,168 @@
+//go:build !purego && !race
+
+#include "textflag.h"
+
+// Eight rows share the reflector and mirrored output. Each iteration
+// reads two columns. Transpose row pairs to accumulate the eight dots
+// in column order and apply the mirrored contributions in row order.
+// count is a positive multiple of eight. u[count:] supplies row weights.
+TEXT ·symmetric8(SB), NOSPLIT, $0-48
+	MOVD rows+0(FP), R0
+	MOVD u+8(FP), R1
+	MOVD e+16(FP), R2
+	MOVD sums+24(FP), R3
+	MOVD stride+32(FP), R4
+	MOVD count+40(FP), R5
+	LSL $3, R4
+	ADD R5<<3, R1, R6
+	VLD1R.P 8(R6), [V8.D2]
+	MOVD R0, R7
+	VLD1R.P 8(R6), [V9.D2]
+	ADD R4, R7, R8
+	VLD1R.P 8(R6), [V10.D2]
+	ADD R4, R8, R9
+	VLD1R.P 8(R6), [V11.D2]
+	ADD R4, R9, R10
+	VLD1R.P 8(R6), [V12.D2]
+	ADD R4, R10, R11
+	VLD1R.P 8(R6), [V13.D2]
+	ADD R4, R11, R12
+	VLD1R.P 8(R6), [V14.D2]
+	ADD R4, R12, R13
+	VLD1R.P 8(R6), [V15.D2]
+	ADD R4, R13, R14
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	VEOR V2.B16, V2.B16, V2.B16
+	VEOR V3.B16, V3.B16, V3.B16
+symloop:
+	VLD1R.P 8(R1), [V4.D2]
+	VLD1R.P 8(R1), [V5.D2]
+	VLD1 (R2), [V6.D2]
+	VLD1.P 16(R7), [V16.D2]
+	VLD1.P 16(R8), [V17.D2]
+	VLD1.P 16(R9), [V18.D2]
+	VLD1.P 16(R10), [V19.D2]
+	VLD1.P 16(R11), [V20.D2]
+	VLD1.P 16(R12), [V21.D2]
+	VLD1.P 16(R13), [V22.D2]
+	VLD1.P 16(R14), [V23.D2]
+	VZIP1 V17.D2, V16.D2, V24.D2
+	VZIP2 V17.D2, V16.D2, V25.D2
+	VZIP1 V19.D2, V18.D2, V26.D2
+	VZIP2 V19.D2, V18.D2, V27.D2
+	VZIP1 V21.D2, V20.D2, V28.D2
+	VZIP2 V21.D2, V20.D2, V29.D2
+	VZIP1 V23.D2, V22.D2, V30.D2
+	VZIP2 V23.D2, V22.D2, V31.D2
+	VFMLA V8.D2, V16.D2, V6.D2
+	VFMLA V4.D2, V24.D2, V0.D2
+	VFMLA V9.D2, V17.D2, V6.D2
+	VFMLA V4.D2, V26.D2, V1.D2
+	VFMLA V10.D2, V18.D2, V6.D2
+	VFMLA V4.D2, V28.D2, V2.D2
+	VFMLA V11.D2, V19.D2, V6.D2
+	VFMLA V4.D2, V30.D2, V3.D2
+	VFMLA V12.D2, V20.D2, V6.D2
+	VFMLA V5.D2, V25.D2, V0.D2
+	VFMLA V13.D2, V21.D2, V6.D2
+	VFMLA V5.D2, V27.D2, V1.D2
+	VFMLA V14.D2, V22.D2, V6.D2
+	VFMLA V5.D2, V29.D2, V2.D2
+	VFMLA V15.D2, V23.D2, V6.D2
+	VFMLA V5.D2, V31.D2, V3.D2
+	VST1.P [V6.D2], 16(R2)
+	SUBS $2, R5
+	BNE symloop
+	VST1 [V0.D2, V1.D2, V2.D2, V3.D2], (R3)
+	RET
+
+// Four lower-triangle rows share u and e. Round u[row]*e[k] before
+// the fused addition of e[row]*u[k]. width is a positive multiple of four.
+TEXT ·rankTwo4(SB), NOSPLIT, $0-48
+	MOVD rows+0(FP), R0
+	MOVD u+8(FP), R1
+	MOVD e+16(FP), R2
+	MOVD stride+24(FP), R3
+	MOVD row+32(FP), R4
+	MOVD width+40(FP), R5
+	LSL $3, R3
+	ADD R4<<3, R1, R6
+	ADD R4<<3, R2, R7
+	VLD1R.P 8(R6), [V4.D2]
+	VLD1R.P 8(R7), [V8.D2]
+	MOVD R0, R8
+	VLD1R.P 8(R6), [V5.D2]
+	VLD1R.P 8(R7), [V9.D2]
+	ADD R3, R8, R9
+	VLD1R.P 8(R6), [V6.D2]
+	VLD1R.P 8(R7), [V10.D2]
+	ADD R3, R9, R10
+	VLD1R.P 8(R6), [V7.D2]
+	VLD1R.P 8(R7), [V11.D2]
+	ADD R3, R10, R11
+rank4loop:
+	VLD1.P 32(R2), [V0.D2, V1.D2]
+	VLD1.P 32(R1), [V2.D2, V3.D2]
+	VLD1 (R8), [V12.D2, V13.D2]
+	VLD1 (R9), [V14.D2, V15.D2]
+	VLD1 (R10), [V16.D2, V17.D2]
+	VLD1 (R11), [V18.D2, V19.D2]
+	VFMUL V4.D2, V0.D2, V20.D2
+	VFMUL V4.D2, V1.D2, V21.D2
+	VFMUL V5.D2, V0.D2, V22.D2
+	VFMUL V5.D2, V1.D2, V23.D2
+	VFMUL V6.D2, V0.D2, V24.D2
+	VFMUL V6.D2, V1.D2, V25.D2
+	VFMUL V7.D2, V0.D2, V26.D2
+	VFMUL V7.D2, V1.D2, V27.D2
+	VFMLA V8.D2, V2.D2, V20.D2
+	VFMLA V8.D2, V3.D2, V21.D2
+	VFMLA V9.D2, V2.D2, V22.D2
+	VFMLA V9.D2, V3.D2, V23.D2
+	VFMLA V10.D2, V2.D2, V24.D2
+	VFMLA V10.D2, V3.D2, V25.D2
+	VFMLA V11.D2, V2.D2, V26.D2
+	VFMLA V11.D2, V3.D2, V27.D2
+	VFSUB V20.D2, V12.D2, V12.D2
+	VFSUB V21.D2, V13.D2, V13.D2
+	VFSUB V22.D2, V14.D2, V14.D2
+	VFSUB V23.D2, V15.D2, V15.D2
+	VFSUB V24.D2, V16.D2, V16.D2
+	VFSUB V25.D2, V17.D2, V17.D2
+	VFSUB V26.D2, V18.D2, V18.D2
+	VFSUB V27.D2, V19.D2, V19.D2
+	VST1.P [V12.D2, V13.D2], 32(R8)
+	VST1.P [V14.D2, V15.D2], 32(R9)
+	VST1.P [V16.D2, V17.D2], 32(R10)
+	VST1.P [V18.D2, V19.D2], 32(R11)
+	SUBS $4, R5
+	BNE rank4loop
+	RET
+
+// Apply a dense Householder reflector to four interleaved eigenvectors.
+TEXT ·basis4(SB), NOSPLIT, $0-32
+	MOVD panel+0(FP), R0
+	MOVD v+8(FP), R1
+	MOVD n+16(FP), R2
+	MOVD scale+24(FP), R3
+	MOVD R0, R4
+	MOVD R2, R5
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+dot4:
+	VLD1R.P 8(R1), [V4.D2]
+	VLD1.P 32(R4), [V2.D2, V3.D2]
+	VFMLA V4.D2, V2.D2, V0.D2
+	VFMLA V4.D2, V3.D2, V1.D2
+	SUBS $1, R5
+	BNE dot4
+update4:
+	VLD1R.P 8(R3), [V4.D2]
+	VLD1 (R0), [V2.D2, V3.D2]
+	VFMLS V4.D2, V0.D2, V2.D2
+	VFMLS V4.D2, V1.D2, V3.D2
+	VST1.P [V2.D2, V3.D2], 32(R0)
+	SUBS $1, R2
+	BNE update4
+	RET
