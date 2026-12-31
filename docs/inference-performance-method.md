@@ -2256,6 +2256,15 @@ Compare complete output and response time in both cases.
      reuse while preserving each token's original reduction order.
      [Nemotron-H CPU prefill](nvidia-models.md#nemotron-h-cpu-prefill).
 
+220. Profile the actual tensor encodings inside mixed GGUF files.
+     Sample one long generation and one long prompt separately.
+     Compare unpacking alone, then the dot product with the same
+     unpacker. To preserve ordered sums, put independent output
+     columns in SIMD lanes and advance every lane in feature order.
+     Test all scale patterns, cancellation and dispatch boundaries.
+     Repeat the entire timing sequence if another workload overlaps.
+     [Nano Q5 projections](nvidia-models.md#nano-q5-projections).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

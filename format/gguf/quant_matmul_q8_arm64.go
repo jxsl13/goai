@@ -93,4 +93,24 @@ func init() {
 	q8FusedDecodeM1 = q8FusedDecodeM1Neon
 	dequantQ8Into0 = dequantQ8IntoNeon
 	q8TwoInputsNative = q8TwoInputsNeon
+	dequantQ50Native = dequantQ50IntoNeon
+	q50EightNative = q50EightNeon
 }
+
+// For each 16-code half, duplicate the two bytes of the fifth-bit plane
+// and select one bit per lane.
+var q50Masks = [48]byte{
+	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+	2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,
+	1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+}
+
+//go:noescape
+func dequantQ50BlocksNeon(dst *float32, raw *byte, scales *float32, indexes, masks *byte, blocks int)
+
+func dequantQ50IntoNeon(dst []float32, raw []byte) {
+	dequantQ50BlocksNeon(&dst[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], &q50Masks[0], len(dst)/blockElems)
+}
+
+//go:noescape
+func q50EightNeon(x, w, out *float32, k int)

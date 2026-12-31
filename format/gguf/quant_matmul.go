@@ -557,6 +557,20 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 	dequantInto := func(scratch []float32, ni int) {
 		decode(scratch, weight[ni*rowBytes:(ni+1)*rowBytes])
 	}
+	// Decode eight contiguous weight rows together so each activation
+	// feeds eight ordered sums. Keep the tile within the scratch pool.
+	if qt == Q5_0 && m == 1 && xf32 != nil && q50EightNative != nil &&
+		n%8 == 0 && k >= 256 && k <= maxQuantScratchFloats/8 {
+		qmatmulParallelChunksAligned(n, k, 8, func(lo, hi int) {
+			buf, h := borrowQuantScratch(8 * k)
+			defer releaseQuantScratch(h)
+			for col := lo; col < hi; col += 8 {
+				decode(buf, weight[col*rowBytes:(col+8)*rowBytes])
+				q50EightNative(&xf32[0], &buf[0], &outf[col], k)
+			}
+		})
+		return out, nil
+	}
 	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) {
 		if m == 2 && qt == Q4_K && q4kTwoInputsNative != nil && q4kTwoInputsNative(xf32, weight, outf, n, k, rowBytes) {
 			return out, nil
